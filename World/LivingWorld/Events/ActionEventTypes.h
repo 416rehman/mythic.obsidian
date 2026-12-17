@@ -40,6 +40,7 @@ struct MYTHIC_API FMythicActionEvent {
     float Significance = 0.5f;
 
     FMythicCellCoord OverrideCell = FMythicCellCoord(-1, -1);
+    TOptional<FVector> IncidentLocation;
 
     FMythicFactionId PerpFactionOverride;
     FMythicFactionId VictimFactionOverride;
@@ -84,7 +85,7 @@ struct FMythicViolenceDecision {
     EMythicCrimeKind CrimeKind = EMythicCrimeKind::None;
     FMythicFactionId Jurisdiction;
     EMythicViolenceReportOutcome ReportOutcome = EMythicViolenceReportOutcome::NotReportable;
-    uint16 DirectWitnessCount = 0;
+    int32 DirectWitnessCount = 0;
     bool bVictimReported = false;
     TArray<FMythicEntityId, TInlineAllocator<4>> BystanderWitnessIds;
     double WorldTime = 0.0;
@@ -92,7 +93,7 @@ struct FMythicViolenceDecision {
 
 struct FMythicFactionLawReportStatus {
     EMythicViolenceReportOutcome Outcome = EMythicViolenceReportOutcome::NotReportable;
-    uint16 DirectWitnessCount = 0;
+    int32 DirectWitnessCount = 0;
     bool bVictimReported = false;
 };
 
@@ -139,8 +140,6 @@ struct FMythicPendingActionEvent {
     FVector IncidentLocation = FVector::ZeroVector;
     TWeakObjectPtr<AActor> Perpetrator;
     TWeakObjectPtr<AActor> Victim;
-
-    int32 WitnessesProcessed = 0;
 
     bool bFullyProcessed = false;
     bool bAwaitingPawn = false;

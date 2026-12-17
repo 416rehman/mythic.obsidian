@@ -2,10 +2,11 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/NPCs/MythicAIController.h"
-#include "AI/NPCs/MythicNPCAIController.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "AI/NPCs/MythicNpcHusk.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
+#include "MassEntitySubsystem.h"
+#include "MassEntityView.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -79,24 +80,17 @@ bool FMythicNoNameIdentityTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    FActorSpawnParameters SpawnParams;
-    SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    AMythicNPCCharacter *NpcA = World->SpawnActor<AMythicNPCCharacter>(FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams);
-    AMythicNPCCharacter *NpcB = World->SpawnActor<AMythicNPCCharacter>(FVector(300.0f, 0.0f, 0.0f), FRotator::ZeroRotator, SpawnParams);
-    if (!TestTrue(TEXT("two NPC embodiments spawned"), NpcA != nullptr && NpcB != nullptr)) {
-        return false;
-    }
-
-    const FMythicEntityId NpcId =
-        FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
-    NpcA->BindDesignerIdentity(NpcId);
-    NpcB->BindDesignerIdentity(NpcId);
-
-    TestEqual(TEXT("NpcA resolves typed entity id"), MythicCurrency::ResolveEntityId(NpcA), NpcId);
-    TestEqual(TEXT("NpcB resolves same typed entity id"), MythicCurrency::ResolveEntityId(NpcB), NpcId);
-
-    const FGameplayTag FactionTag = FGameplayTag::RequestGameplayTag(TEXT("Faction.AzrianRepublic"), false);
-    const FGameplayTag RoleTag = FGameplayTag::RequestGameplayTag(TEXT("NPC.Role.Guard"), false);
+    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    if (!Living || !Living->IsSystemActive()) return false;
+    const auto Faction = MythicTestIdentity::CivicFaction(*Living);
+    const auto RoleTag = MythicTestIdentity::GuardRole();
+    const auto Entity = MythicTestIdentity::SpawnNpc(*Living, RoleTag, Faction);
+    auto* NpcA = MythicTestIdentity::BorrowForEffect(*Living, Entity);
+    if (!TestNotNull(TEXT("the guard receives a GAS host"), NpcA)) return false;
+    const auto NpcId = NpcA->GetEntityId();
+    const auto FactionTag = MythicCurrency::ResolveActorFactionTag(NpcA);
+    TestTrue(TEXT("the host belongs to the guard"),
+        NpcId.IsValid() && FactionTag.IsValid() && MythicCurrency::ResolveEntityId(NpcA) == NpcId);
     const float WarmthAfterTrade = Acquaintance->ServerRecordInteractionForActor(NpcA, FactionTag, EMythicNpcInteraction::Traded);
     TestTrue(TEXT("trade interaction grants warmth"), WarmthAfterTrade > 0.0f);
     Acquaintance->ServerRecordInteraction(NpcId, FactionTag, EMythicNpcInteraction::Saved);
@@ -110,9 +104,18 @@ bool FMythicNoNameIdentityTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("renaming actor keeps typed entity id"), MythicCurrency::ResolveEntityId(NpcA), NpcId);
     TestEqual(TEXT("renaming actor preserves warmth tier"), Acquaintance->GetWarmthTierForActor(NpcA), TierBeforeRename);
 
-    TestEqual(TEXT("re-embodied NpcB preserves warmth tier"), Acquaintance->GetWarmthTierForActor(NpcB), TierBeforeRename);
-    TestEqual(TEXT("re-embodied entity keeps exact warmth"), Acquaintance->GetCurrentWarmth(MythicCurrency::ResolveEntityId(NpcB)),
-              WarmthBeforeRename, 0.01f);
+    if (!TestTrue(TEXT("the first host returns to the pool"), MythicTestIdentity::ReleaseEffectHost(*Living, Entity))) return false;
+    const auto Other = MythicTestIdentity::SpawnNpc(*Living, RoleTag, Faction);
+    auto* Next = MythicTestIdentity::BorrowForEffect(*Living, Other);
+    if (!TestTrue(TEXT("another guard uses the released host"), Next == NpcA && Next->GetEntityId() != NpcId)) return false;
+    TestTrue(TEXT("a new occupant starts as a stranger"), Acquaintance->GetWarmthTierForActor(Next) == EMythicWarmthTier::Stranger);
+    const auto Original = MythicCurrency::ResolveNpc(*World, NpcId);
+    TestTrue(TEXT("the original guard keeps its identity without a host"), Original.IsSet() && Original.GetEntity() == Entity);
+    auto* NpcB = MythicTestIdentity::BorrowForEffect(*Living, Entity);
+    if (!TestTrue(TEXT("the guard gets a different GAS host"), NpcB && NpcB != NpcA)) return false;
+    TestEqual(TEXT("a different host preserves the warmth tier"), Acquaintance->GetWarmthTierForActor(NpcB), TierBeforeRename);
+    TestEqual(TEXT("the same identity keeps exact warmth"), Acquaintance->GetCurrentWarmth(MythicCurrency::ResolveEntityId(NpcB)),
+        WarmthBeforeRename, 0.01f);
 
     FMythicNpcRelation Rel;
     TestTrue(TEXT("acquaintance relation lookup by typed entity id succeeds"), Acquaintance->GetRelation(NpcId, Rel));
@@ -227,43 +230,21 @@ bool FMythicOneFactionAnswerTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    FMythicFactionId FactionA;
-    FactionA.Index = 0;
-    FMythicFactionId FactionB;
-    FactionB.Index = 1;
-    FMythicFactionData DataA;
-    FMythicFactionData DataB;
-    if (!TestTrue(TEXT("at least two factions exist in FactionDB"),
-                  FactionDB->GetFaction(FactionA, DataA) && FactionDB->GetFaction(FactionB, DataB))) {
-        return false;
-    }
-
-    FActorSpawnParameters SpawnParams;
-    SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    AMythicNPCCharacter *Npc = World->SpawnActor<AMythicNPCCharacter>(FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams);
-    AMythicNPCCharacter *Ally = World->SpawnActor<AMythicNPCCharacter>(FVector(250.0f, 0.0f, 0.0f), FRotator::ZeroRotator, SpawnParams);
-    AMythicAIController *AI = World->SpawnActor<AMythicNPCAIController>(FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams);
-    if (!TestTrue(TEXT("actors spawned"), Npc != nullptr && Ally != nullptr && AI != nullptr)) {
-        return false;
-    }
-
-    UMythicCognitiveBrainComponent *NpcBrain = Npc->FindComponentByClass<UMythicCognitiveBrainComponent>();
-    UMythicCognitiveBrainComponent *AllyBrain = Ally->FindComponentByClass<UMythicCognitiveBrainComponent>();
-    if (!TestTrue(TEXT("cognitive brains exist on NPCs"), NpcBrain != nullptr && AllyBrain != nullptr)) {
-        return false;
-    }
-
-    // Initialize live cognition on FactionB while leaving authored NPCData.Faction empty/different so all callers agree on FactionB.
-    FMythicPersonalityFragment Personality;
-    NpcBrain->InitializeBrain(FactionB, FMythicCellCoord(0, 0), Personality, FMassEntityHandle());
-    AllyBrain->InitializeBrain(FactionB, FMythicCellCoord(0, 0), Personality, FMassEntityHandle());
-    AI->Possess(Npc);
-
-    TestEqual(TEXT("shared resolver resolves live NPC faction"), MythicCurrency::ResolveActorFaction(Npc, FactionDB), FactionB);
-    TestEqual(TEXT("ActionEventSubsystem agrees with shared resolver"), Actions->ResolveActorFaction(Npc), FactionB);
-    TestEqual(TEXT("controller unwrap resolves identical faction"), MythicCurrency::ResolveActorFaction(AI, FactionDB), FactionB);
-    TestEqual(TEXT("faction tag matches live faction tag"), MythicCurrency::ResolveActorFactionTag(Npc, FactionDB), DataB.FactionTag);
-    TestTrue(TEXT("AI attitude agrees on same-faction ally"), AI->GetTeamAttitudeTowards(*Ally) == ETeamAttitude::Friendly);
+    const auto Faction = MythicTestIdentity::CivicFaction(*Living);
+    FMythicFactionData Data;
+    if (!TestTrue(TEXT("the faction is registered"), FactionDB->GetFaction(Faction, Data))) return false;
+    auto* Npc = MythicTestIdentity::SpawnCombatant(*Living, MythicTestIdentity::GuardRole(), Faction);
+    const auto Ally = MythicTestIdentity::SpawnNpc(*Living, MythicTestIdentity::CivilianRole(), Faction);
+    if (!TestTrue(TEXT("two NPCs share a faction"), Npc && Ally.IsSet())) return false;
+    const auto& Manager = World->GetSubsystemChecked<UMassEntitySubsystem>()->GetEntityManager();
+    const auto AllyId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Ally).GetEntityId();
+    TestNull(TEXT("the civilian has no GAS host"), Living->FindHusk(Ally));
+    TestEqual(TEXT("the shared resolver reads the live faction"), MythicCurrency::ResolveActorFaction(Npc, FactionDB), Faction);
+    TestEqual(TEXT("action events use the same faction"), Actions->ResolveActorFaction(Npc), Faction);
+    TestEqual(TEXT("a Mass identity yields the same faction"), MythicCurrency::ResolveNpcFaction(*World, AllyId), Faction);
+    TestEqual(TEXT("the faction tag agrees"), MythicCurrency::ResolveActorFactionTag(Npc, FactionDB), Data.FactionTag);
+    TestFalse(TEXT("a guard considers the civilian an ally"),
+        UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(World, Npc->GetEntityId(), AllyId));
 
     return true;
 }

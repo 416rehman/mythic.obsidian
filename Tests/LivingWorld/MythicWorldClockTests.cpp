@@ -23,7 +23,7 @@
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/MythicTags_Inventory.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/NPCs/MythicAIController.h"
@@ -226,25 +226,14 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, FMythicWorldClockFixture 
     InitializeAbilityTestPlayer(Player);
     auto *Avatar = InitializeAbilityTestAvatar<AMythicPlayerController>(Player);
     auto *Source = Player->GetMythicAbilitySystemComponent();
-    const auto Resident = Server.SpawnResident(MythicTestIdentity::GuardRole(), Server.Target);
-    auto *Mass = Server.World->GetSubsystem<UMassEntitySubsystem>();
-    if (!Test.TestTrue(TEXT("player and Mass resident are ready"), Avatar && Source && Mass && Resident.IsSet())) return false;
-    auto &Manager = Mass->GetMutableEntityManager();
-    const auto Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Resident);
-    const auto Cell = Identity.Cell;
-    const FVector Location = Server.Living->GetTerritoryGrid()->CellToWorld(Cell);
-    FActorSpawnParameters Spawn;
-    Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    auto *Npc = Server.World->SpawnActor<AMythicNPCCharacter>(Location, FRotator::ZeroRotator, Spawn);
-    if (!Test.TestNotNull(TEXT("Mass resident has an embodiment"), Npc)) return false;
-    Npc->BindDesignerIdentity(Identity.GetEntityId());
-    Npc->InitializeASC();
-    auto *Brain = Npc->FindComponentByClass<UMythicCognitiveBrainComponent>();
-    auto *Life = UMythicLifeComponent::FindHealthComponent(Npc);
-    auto *Target = Npc->GetAbilitySystemComponent();
-    if (!Test.TestTrue(TEXT("life and cognition are active"), Life && Target && Brain)) return false;
-    Brain->InitializeBrain(Identity.GetFaction(), Cell, Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Resident),
-                           Resident, Identity.GetFaction(), Identity.GetRoleTag());
+    if (!Test.TestTrue(TEXT("the player is ready"), Avatar && Source)) return false;
+    auto *Npc = MythicTestIdentity::SpawnCombatant(*Server.Living, MythicTestIdentity::GuardRole(), Server.Target);
+    if (!Test.TestNotNull(TEXT("the strike reaches the Mass guard"), Npc)) return false;
+    const auto Resident = Npc->GetMassSource();
+    const auto Subject = Npc->GetEntityId();
+    const FVector Location = Npc->GetActorLocation();
+    auto *Life = &Npc->Health();
+    auto *Target = &Npc->Abilities();
     const float Full = 1000.f;
     const auto Health = UMythicAttributeSet_Life::GetHealthAttribute();
     Target->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), Full);
@@ -276,7 +265,7 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, FMythicWorldClockFixture 
         PublishCombat();
         Rows.Reset();
         Server.Fabric->ReadSince(Cursor, Rows);
-        Rows.RemoveAll([&](const auto &Row) { return Row.VictimEntityId != Identity.GetEntityId(); });
+        Rows.RemoveAll([&](const auto &Row) { return Row.VictimEntityId != Subject; });
     };
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 10.f);
     for (int32 Index = 1; Index < Hits; ++Index) {
@@ -295,7 +284,7 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, FMythicWorldClockFixture 
         ++Deliveries;
         IncidentId = Death.IncidentId;
         Test.TestTrue(TEXT("the terminal snapshot names both participants and the same Mass body"),
-            Death.VictimId == Identity.GetEntityId() && Death.Entity == Resident && Death.KillerId == Player->GetPersistentEntityId());
+            Death.VictimId == Subject && Death.Entity == Resident && Death.KillerId == Player->GetPersistentEntityId());
         Test.TestTrue(TEXT("the snapshot uses the final location"), Death.Pose.GetLocation().Equals(Location));
         Test.TestEqual(TEXT("the event uses Clock time"), Death.WorldTime, Now);
         Test.TestTrue(TEXT("the item source reaches the terminal record"), Death.Origin == GAS_HIT_DIRECTWEAPON
@@ -314,11 +303,11 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, FMythicWorldClockFixture 
         && Death.IncidentId == IncidentId && Death.ParentEventId == Fight.EventId && Fight.EventTag == TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK
         && Death.EventTag == TAG_WORLD_EVENT_DEATH_PERMANENT);
     Test.TestTrue(TEXT("both entries name the attacker"), Fight.PerpEntityId == Player->GetPersistentEntityId()
-        && Death.PerpEntityId == Fight.PerpEntityId && Death.PerpEntityId != Identity.GetEntityId());
+        && Death.PerpEntityId == Fight.PerpEntityId && Death.PerpEntityId != Subject);
     Test.TestEqual(TEXT("no strike was lost"), Fight.Strikes, static_cast<uint32>(Hits));
     Test.TestTrue(TEXT("aggregate excludes overkill"), FMath::IsNearlyEqual(Fight.HealthLost, double(Full), .01));
     Test.TestEqual(TEXT("Clock stamps the terminal entry"), Death.WorldTime, Now);
-    Test.TestTrue(TEXT("the resident is terminal"), Server.Living->GetPersistentNPCRegistry()->IsPermaDead(Identity.GetEntityId()));
+    Test.TestTrue(TEXT("the resident is terminal"), Server.Living->GetPersistentNPCRegistry()->IsPermaDead(Subject));
     return true;
 }
 

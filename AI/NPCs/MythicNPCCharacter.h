@@ -183,14 +183,6 @@ protected:
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic NPC | Social")
     void OnNpcReaction(EMythicSocialVerb Verb, EMythicSocialReaction Reaction, const FText &Line, APlayerController *Interactor);
 
-    // Radius (cm) within which a hostile social verb that triggers CallGuards alerts allied NPCs. Designer-tunable.
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic NPC | Social", meta = (ClampMin = "0.0"))
-    float GuardAlertRadius = 1500.0f;
-
-    // Cap on how many allied NPCs a single guard-alert may rouse (bounds the one-shot radius scan).
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic NPC | Social", meta = (ClampMin = "0"))
-    int32 GuardAlertMaxResponders = 8;
-
 protected:
     /** Runtime NPC identity, affiliation, perception, and combat seed copied from the authoritative definition. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)

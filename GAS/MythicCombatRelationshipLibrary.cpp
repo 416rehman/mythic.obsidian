@@ -2,8 +2,9 @@
 
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
-#include "AIController.h"
+#include "GenericTeamAgentInterface.h"
 #include "AI/Mounts/MythicRiddenPawn.h"
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Engine/HitResult.h"
 #include "Engine/World.h"
@@ -342,17 +343,28 @@ MythicCombat::FHitRollKey FMythicHarmScope::ClaimHit(const FGameplayEffectContex
 
 MythicCombat::FHitRollKey FMythicHarmScope::StatusHit(const UMythicGameplayAbility &Ability, AActor *Source, AActor *Target) {
     if (const auto *Scope = Find(Ability)) {
-        if (const auto *Verdict = Scope->Verdicts.Find(Target); Verdict && Verdict->LastHit.IsValid()) {
+        if (const auto *Verdict = Scope->Verdicts.Find(Target); Verdict && Verdict->LastHit.IsValid()
+            && Scope->Instigator.StillBound(Source) && Verdict->Target.StillBound(Target)) {
             return Verdict->LastHit;
         }
     }
     return MythicCombat::ReserveHit(Source, Target);
 }
 
+bool FMythicHarmScope::FParticipant::StillBound(const AActor *Actor) const {
+    if (!HuskActivation) return true;
+    const auto *Husk = Cast<AMythicNpcHusk>(Actor);
+    return Husk && Husk->GetActivation() == HuskActivation && Husk->GetEntityId() == Identity;
+}
+
 bool FMythicHarmScope::FParticipant::Read(const AActor *Actor) {
-    if (!IsValid(Actor) || !Actor->HasAuthority() || !Actor->IsA<APawn>() || Actor->IsA<AMythicRiddenPawn>()) {
-        return false;
+    if (!IsValid(Actor) || !Actor->HasAuthority()) return false;
+    if (const auto *Husk = Cast<AMythicNpcHusk>(Actor)) {
+        Identity = Husk->GetEntityId();
+        HuskActivation = Husk->GetActivation();
+        return HuskActivation && Identity.IsValid();
     }
+    if (!Actor->IsA<APawn>() || Actor->IsA<AMythicRiddenPawn>()) return false;
     Player = ResolvePlayer(Actor);
     if (Player) {
         Identity = Player->GetPersistentEntityId();
@@ -384,17 +396,10 @@ bool FMythicHarmScope::FParticipant::Read(const UWorld *QueryWorld, const FMythi
 
 bool FMythicHarmScope::FParticipant::operator==(const FParticipant &Other) const {
     return Player == Other.Player && Identity == Other.Identity && KeyRevision == Other.KeyRevision
-        && SessionId == Other.SessionId && bPlayerPawn == Other.bPlayerPawn;
+        && SessionId == Other.SessionId && bPlayerPawn == Other.bPlayerPawn && HuskActivation == Other.HuskActivation;
 }
 
-bool FMythicHarmScope::Check(const AActor *Source, const AActor *Target) {
-    // Pre-hit abilities can change possession, party or the person represented by a pooled body.
-    FParticipant CurrentSource, CurrentTarget;
-    if (!World || !CurrentSource.Read(Attacker) || !CurrentTarget.Read(Target)
-        || (Source != Attacker && (!CurrentSource.bPlayerPawn || Source != CurrentSource.Player))
-        || Attacker == Target || Attacker->GetWorld() != World || Target->GetWorld() != World) {
-        return UMythicCombatRelationshipLibrary::CanHarm(Source, Target);
-    }
+void FMythicHarmScope::RefreshFor(const FParticipant &CurrentSource) {
     const uint64 CurrentRoster = Roster ? Roster->GetLatestRosterRevision() : 0;
     const uint64 CurrentBindings = Companions ? Companions->GetBindingRevision() : 0;
     if (!(CurrentSource == Instigator) || RosterRevision != CurrentRoster || BindingRevision != CurrentBindings) {
@@ -405,6 +410,17 @@ bool FMythicHarmScope::Check(const AActor *Source, const AActor *Target) {
         EntityVerdicts.Reset();
         PendingTarget.Reset();
     }
+}
+
+bool FMythicHarmScope::Check(const AActor *Source, const AActor *Target) {
+    // A pre-hit ability can change either participant or their allegiance.
+    FParticipant CurrentSource, CurrentTarget;
+    if (!World || !CurrentSource.Read(Attacker) || !CurrentTarget.Read(Target)
+        || (Source != Attacker && (!CurrentSource.bPlayerPawn || Source != CurrentSource.Player))
+        || Attacker == Target || Attacker->GetWorld() != World || Target->GetWorld() != World) {
+        return UMythicCombatRelationshipLibrary::CanHarm(Source, Target);
+    }
+    RefreshFor(CurrentSource);
     if (const auto *Existing = Verdicts.Find(Target); Existing && Existing->Target == CurrentTarget) {
 #if WITH_DEV_AUTOMATION_TESTS
         ++ReuseCount;
@@ -430,16 +446,7 @@ bool FMythicHarmScope::Check(const UWorld *QueryWorld, const FMythicEntityId &So
         || AttackerId == TargetEntityId) {
         return UMythicCombatRelationshipLibrary::CanHarm(QueryWorld, SourceEntityId, TargetEntityId);
     }
-    const uint64 CurrentRoster = Roster ? Roster->GetLatestRosterRevision() : 0;
-    const uint64 CurrentBindings = Companions ? Companions->GetBindingRevision() : 0;
-    if (!(CurrentSource == Instigator) || RosterRevision != CurrentRoster || BindingRevision != CurrentBindings) {
-        Instigator = CurrentSource;
-        RosterRevision = CurrentRoster;
-        BindingRevision = CurrentBindings;
-        Verdicts.Reset();
-        EntityVerdicts.Reset();
-        PendingTarget.Reset();
-    }
+    RefreshFor(CurrentSource);
     if (const auto *Existing = EntityVerdicts.Find(TargetEntityId); Existing && Existing->Target == CurrentTarget) {
 #if WITH_DEV_AUTOMATION_TESTS
         ++ReuseCount;
@@ -548,14 +555,6 @@ bool UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(const AActor *
         return FMythicCombatRelationshipRules::IsTargetHostile(Relation,
             AMythicGameState::ResolveSessionRuleBool(Source->GetWorld(), SESSION_RULE_PVP));
     }
-    const auto *TargetPawn = Cast<APawn>(Target);
-    if (const auto *AI = TargetPawn ? Cast<AAIController>(TargetPawn->GetController()) : nullptr) {
-        return AI->GetTeamAttitudeTowards(*Source) == ETeamAttitude::Hostile;
-    }
-    const auto *SourcePawn = Cast<APawn>(Source);
-    if (const auto *AI = SourcePawn ? Cast<AAIController>(SourcePawn->GetController()) : nullptr) {
-        return AI->GetTeamAttitudeTowards(*Target) == ETeamAttitude::Hostile;
-    }
     const UWorld *World = Source->GetWorld();
     const FMythicEntityId SourceId = ResolveEntityId(Source);
     const FMythicEntityId TargetId = ResolveEntityId(Target);
@@ -573,20 +572,6 @@ bool UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(const UWorld *
     if (Relation != EMythicCombatRelation::NPC) {
         return FMythicCombatRelationshipRules::IsTargetHostile(Relation,
             AMythicGameState::ResolveSessionRuleBool(World, SESSION_RULE_PVP));
-    }
-    const AActor *SourceActor = MythicCurrency::ResolveActorForEntity(World, SourceEntityId);
-    const AActor *TargetActor = MythicCurrency::ResolveActorForEntity(World, TargetEntityId);
-    if (SourceActor && TargetActor) {
-        if (const auto *TargetPawn = Cast<APawn>(TargetActor)) {
-            if (const auto *AI = Cast<AAIController>(TargetPawn->GetController())) {
-                return AI->GetTeamAttitudeTowards(*SourceActor) == ETeamAttitude::Hostile;
-            }
-        }
-        if (const auto *SourcePawn = Cast<APawn>(SourceActor)) {
-            if (const auto *AI = Cast<AAIController>(SourcePawn->GetController())) {
-                return AI->GetTeamAttitudeTowards(*TargetActor) == ETeamAttitude::Hostile;
-            }
-        }
     }
     return ResolveMassTeamAttitude(*World, SourceEntityId, TargetEntityId) == ETeamAttitude::Hostile;
 }

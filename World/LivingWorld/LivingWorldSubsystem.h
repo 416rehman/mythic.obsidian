@@ -141,6 +141,7 @@ public:
     const FMythicKindRelations &GetKindRelations() const { return Kinds->KindRelations; }
     bool RecordPredation(AMythicNpcHusk& Predator, const FMythicEntityId& Expected, FGameplayTag Prey);
     bool ReadNpcNeeds(FMassEntityHandle Entity, const FMythicEntityId &Expected, float &Hunger, float &Thirst) const;
+    bool CanRespond(const FMassEntityView& View, const FMythicEntityId& Expected, double Now) const;
     bool ReadNpcNeeds(const FMassEntityView &View, const FMythicEntityId &Expected, double Now, float &Hunger, float &Thirst) const;
     void RecordEncounterDamage(UAbilitySystemComponent &Attacker, UAbilitySystemComponent &Defender,
                                float HealthLostFraction, bool bLethal);

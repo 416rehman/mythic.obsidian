@@ -1,4 +1,5 @@
 #include "MythicWeaponActionContract.h"
+#include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "AttackFragment.h"
 #include "WeaponBlockFragment.h"
 #include "WeaponSecondaryAttackFragment.h"

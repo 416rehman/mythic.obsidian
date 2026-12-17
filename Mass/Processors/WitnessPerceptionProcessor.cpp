@@ -2,9 +2,11 @@
 #include "Mass/Processors/WitnessPerceptionProcessor.h"
 #include "Mass/Processors/MythicNpcEcologyProcessor.h"
 #include "Mass/Processors/PopulationSpawnerProcessor.h"
-#include "MassEntitySubsystem.h"
+#include "Mass/MythicCombatContactProxySubsystem.h"
+#include "Mass/MythicNpcAgent.h"
+#include "MassCommonFragments.h"
+#include "MassEntityView.h"
 #include "MassExecutionContext.h"
-#include "MassCommandBuffer.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
@@ -20,24 +22,14 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Engine/World.h"
 #include "Engine/HitResult.h"
-#include "Engine/OverlapResult.h"
 #include "GameFramework/Pawn.h"
-#include "AbilitySystemComponent.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/MythicTags_GAS.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "Player/MythicPlayerState.h"
 
 namespace {
-constexpr int32 MaxViolenceBystanderEvals = 8;
-constexpr int32 MaxDefenseWitnessPassesPerFrame = 2;
-constexpr int32 MaxDefenseWitnessIds = 4;
-
-using FIncidentBystanders = TArray<const AMythicNPCCharacter *, TInlineAllocator<16>>;
-
 bool HasClearWitnessSight(UWorld &World, const FVector &Eye, const FVector &Target, FCollisionQueryParams &Query,
                           const FMythicEntityId &ThreatRemainsId = {}) {
     if (!ThreatRemainsId.IsValid()) {
@@ -55,171 +47,80 @@ bool HasClearWitnessSight(UWorld &World, const FVector &Eye, const FVector &Targ
     return !World.LineTraceTestByChannel(Eye, Target, ECC_Visibility, Query);
 }
 
-bool CanSeeIncident(UWorld &World, const AMythicNPCCharacter *Witness, const FMythicPendingActionEvent &PendingEvent,
-                    float Range) {
-    const AActor *Perpetrator = PendingEvent.Perpetrator.Get();
-    const AActor *Victim = PendingEvent.Victim.Get();
-    if (!IsValid(Witness) || Witness->IsHidden() || Witness == Perpetrator || Witness == Victim
-        || (PendingEvent.SubjectEntityId.IsValid() && Witness->GetNPCDataRef().EntityId == PendingEvent.SubjectEntityId)
-        || (Witness->LifeComponent && Witness->LifeComponent->IsDead())) {
-        return false;
-    }
-    FVector Eye;
-    FRotator View;
-    Witness->GetActorEyesViewPoint(Eye, View);
-    const FVector Incident = PendingEvent.IncidentLocation + FVector(0.f, 0.f, 35.f);
-    const FVector ToIncident = Incident - Eye;
-    if (ToIncident.SizeSquared() > FMath::Square(Range) || (View.Vector() | ToIncident.GetSafeNormal()) < 0.f) {
-        return false;
-    }
-    FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicWitnessCrime), false, Witness);
-    Query.AddIgnoredActor(Perpetrator);
-    Query.AddIgnoredActor(Victim);
-    return HasClearWitnessSight(World, Eye, Incident, Query,
-        PendingEvent.DefenseFaction.IsValid() ? PendingEvent.SubjectEntityId : FMythicEntityId{});
+EMythicMoralSeverity JudgeAct(const FMythicMoralAction& Act, const FMythicFactionMoralProfile& Profile) {
+    return FMythicMoralSignature::EvaluateActionSeverity(Act, Profile.Ideology,
+        Profile.DisapproveThreshold, Profile.CondemnThreshold, Profile.HostileThreshold);
 }
 
-bool CanReportViolence(const AMythicNPCCharacter &NPC) {
-    const UMythicLifeComponent *Life = NPC.LifeComponent;
-    const UAbilitySystemComponent *AbilitySystem = NPC.GetAbilitySystemComponent();
-    return !NPC.IsHidden() && NPC.IsBodyReadyForLocalPresentation()
-        && Life && Life->IsInitialized() && !Life->IsDead() && !Life->IsDowned() && Life->GetHealth() > 0.f
-        && AbilitySystem && AbilitySystem->HasMatchingGameplayTag(TAG_NPC_WITNESS)
-        && !AbilitySystem->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED)
-        && !AbilitySystem->HasMatchingGameplayTag(GAS_DEBUFF_FROZEN);
-}
+int32 CollectReports(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living,
+    const FMythicPendingActionEvent& Pending, float Range, const FMythicMoralAction& Act,
+    FMythicCrimeRecord& Crime, TArray<FMythicCombatQueryHit>& Nearby) {
+    const auto* Participant = Cast<APawn>(Pending.Perpetrator.Get());
+    const auto* State = Participant ? Participant->GetPlayerState<AMythicPlayerState>() : nullptr;
+    if (!State || Participant->IsHidden() || Pending.PerpPlayerKey.IsEmpty()
+        || State->GetCanonicalPlayerKey() != Pending.PerpPlayerKey || Range <= 0.f) return 0;
 
-bool CanIdentifyParticipant(UWorld &World, const AMythicNPCCharacter &NPC, const APawn &Participant,
-                            const AActor *OtherParticipant, float Range, bool bRequireFacing,
-                            const FMythicEntityId &ThreatRemainsId = {}) {
-    FVector Eye;
-    FRotator View;
-    NPC.GetActorEyesViewPoint(Eye, View);
-    const FVector Target = Participant.GetPawnViewLocation();
-    const FVector ToParticipant = Target - Eye;
-    if (ToParticipant.SizeSquared() > FMath::Square(Range)
-        || (bRequireFacing && (View.Vector() | ToParticipant.GetSafeNormal()) < 0.f)) {
-        return false;
-    }
-    FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicIdentifyIncidentParticipant), false, &NPC);
-    Query.AddIgnoredActor(&Participant);
-    Query.AddIgnoredActor(OtherParticipant);
-    return HasClearWitnessSight(World, Eye, Target, Query, ThreatRemainsId);
-}
+    auto& World = *Living.GetWorld();
+    const double Now = UMythicClockSubsystem::Now(World);
+    const bool bDefense = Pending.DefenseFaction.IsValid();
+    const bool bAssault = Pending.CrimeKind == EMythicCrimeKind::Assault;
+    const auto Remains = bDefense || Pending.CrimeKind == EMythicCrimeKind::Murder ? Pending.SubjectEntityId : FMythicEntityId{};
+    const FVector Face = Participant->GetPawnViewLocation();
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicWitnessCrime), false, Participant);
+    Query.AddIgnoredActor(UMythicCombatContactProxySubsystem::FindProxyActor(World));
+    const auto* Victim = Pending.Victim.Get();
+    if (Victim && MythicCurrency::ResolveEntityId(Victim) == Pending.SubjectEntityId) Query.AddIgnoredActor(Victim);
 
-FIncidentBystanders FindNearbyBystanders(
-    UWorld &World, const FMythicPendingActionEvent &Pending, const APawn &Participant, float Range) {
-    const AActor *OtherParticipant = Pending.Victim.Get();
-    FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicFindIncidentWitnesses), false, &Participant);
-    Query.AddIgnoredActor(OtherParticipant);
-    TArray<FOverlapResult> Nearby;
-    World.OverlapMultiByObjectType(Nearby, Pending.IncidentLocation, FQuat::Identity,
-        FCollisionObjectQueryParams(ECC_Pawn), FCollisionShape::MakeSphere(Range), Query);
-    FIncidentBystanders Bystanders;
-    for (const FOverlapResult &Overlap : Nearby) {
-        if (const auto *NPC = Cast<AMythicNPCCharacter>(Overlap.GetActor()); NPC && NPC != OtherParticipant) {
-            Bystanders.AddUnique(NPC);
-        }
-    }
-    Bystanders.Sort([&Pending](const AMythicNPCCharacter &A, const AMythicNPCCharacter &B) {
-        return FVector::DistSquared(A.GetActorLocation(), Pending.IncidentLocation)
-            < FVector::DistSquared(B.GetActorLocation(), Pending.IncidentLocation);
-    });
-    return Bystanders;
-}
+    FMythicCombatQueryFilter Filter;
+    Filter.bIncludeActors = false;
+    Filter.bExcludeDowned = true;
+    Filter.SourceActor = Participant;
+    FMythicCombatQueryResolver::QuerySphere(World, Pending.IncidentLocation, Range, Filter, Nearby);
+    for (const auto& Hit : Nearby) {
+        const bool bVictim = Hit.EntityId == Pending.SubjectEntityId;
+        if (bVictim && (!bAssault || bDefense)) continue;
+        const auto Row = FMassEntityView::TryMakeView(Manager, Hit.MassEntity);
+        if (!Row.IsSet()) continue;
+        const auto* Identity = Row.GetFragmentDataPtr<FMythicIdentityFragment>();
+        const auto* Fight = Row.GetFragmentDataPtr<FMythicNpcFightFragment>();
+        if (!Identity || !Fight || Fight->Awareness <= 0.f || Identity->GetEntityId() != Hit.EntityId
+            || (Identity->VisibilityGroup && Identity->VisibilityGroup != Pending.WorldEvent.VisibilityGroup)
+            || (bDefense && Identity->GetFaction() != Pending.DefenseFaction)) continue;
+        const auto* Job = Living.GetRoleCatalog().FindAssignment(Identity->GetAssignment());
+        const auto* Kind = Job ? nullptr : Living.FindKind(Identity->GetKindTag());
+        if (!Job && !Kind) continue;
+        const auto& Traits = Job ? Job->Traits : Kind->Traits;
+        if (!Traits.HasTag(TAG_NPC_WITNESS) || !Living.CanRespond(Row, Hit.EntityId, Now)) continue;
 
-void CollectDefenseWitnesses(UWorld &World, UMythicFactionDatabase &FactionDB, const FMythicPendingActionEvent &Pending,
-                             float Range, int32 EvalBudget, TArray<FMythicEntityId, TInlineAllocator<4>> &WitnessIds) {
-    const APawn *Defender = Cast<APawn>(Pending.Perpetrator.Get());
-    const AMythicPlayerState *PlayerState = Defender ? Defender->GetPlayerState<AMythicPlayerState>() : nullptr;
-    if (!PlayerState || Defender->IsHidden() || Pending.PerpPlayerKey.IsEmpty()
-        || PlayerState->GetCanonicalPlayerKey() != Pending.PerpPlayerKey || Range <= 0.f) {
-        return;
-    }
-
-    const AActor *Threat = Pending.Victim.Get();
-    for (const AMythicNPCCharacter *Witness : FindNearbyBystanders(World, Pending, *Defender, Range)) {
-        if (EvalBudget <= 0 || WitnessIds.Num() >= MaxDefenseWitnessIds) {
-            break;
-        }
-        const FMythicEntityId &WitnessId = Witness->GetNPCDataRef().EntityId;
-        if (!WitnessId.IsValid() || WitnessId == Pending.SubjectEntityId || WitnessIds.Contains(WitnessId)
-            || !CanReportViolence(*Witness)) {
-            continue;
-        }
-
-        const FMythicFactionId Faction = MythicCurrency::ResolveActorFaction(Witness, &FactionDB);
-        if (Faction != Pending.DefenseFaction) {
-            continue;
-        }
-
-        --EvalBudget;
-        if (CanSeeIncident(World, Witness, Pending, Range)
-            && CanIdentifyParticipant(World, *Witness, *Defender, Threat, Range, true, Pending.SubjectEntityId)) {
-            WitnessIds.Add(WitnessId);
-        }
-    }
-}
-
-void CollectViolenceReports(UWorld &World, UMythicFactionDatabase &FactionDB,
-                            const FMythicPendingActionEvent &Pending, float Range, int32 &Budget,
-                            FMythicCrimeRecord &Crime) {
-    const APawn *Assailant = Cast<APawn>(Pending.Perpetrator.Get());
-    const AMythicPlayerState *PlayerState = Assailant ? Assailant->GetPlayerState<AMythicPlayerState>() : nullptr;
-    if (!PlayerState || Assailant->IsHidden() || PlayerState->GetCanonicalPlayerKey() != Crime.PerpPlayerKey
-        || Range <= 0.f) {
-        return;
-    }
-    const AActor *Victim = Pending.Victim.Get();
-    const bool bAssault = Crime.Kind == EMythicCrimeKind::Assault;
-    if (const auto *InjuredNPC = Cast<AMythicNPCCharacter>(Victim);
-        bAssault && Budget > 0 && InjuredNPC && Crime.SubjectEntityId.IsValid()
-        && InjuredNPC->GetNPCDataRef().EntityId == Crime.SubjectEntityId) {
-        --Budget;
-        if (CanReportViolence(*InjuredNPC) && CanIdentifyParticipant(World, *InjuredNPC, *Assailant, Victim, Range, false)) {
-            Crime.bVictimReported = true;
-            Crime.DirectWitnessCount = 1;
-            Crime.Severity = EMythicMoralSeverity::Condemn;
-        }
-    }
-
-    if (Budget <= 0) {
-        return;
-    }
-    const FIncidentBystanders Bystanders = FindNearbyBystanders(World, Pending, *Assailant, Range);
-
-    const int32 BystanderEvals = FMath::Min3(Bystanders.Num(), Budget, MaxViolenceBystanderEvals);
-    Budget -= BystanderEvals;
-    for (int32 Index = 0; Index < BystanderEvals; ++Index) {
-        const AMythicNPCCharacter &Witness = *Bystanders[Index];
-        if (!CanReportViolence(Witness) || !CanSeeIncident(World, &Witness, Pending, Range)
-            || !CanIdentifyParticipant(World, Witness, *Assailant, Victim, Range, true)) {
-            continue;
-        }
-
-        EMythicMoralSeverity Severity = EMythicMoralSeverity::Condemn;
-        if (!bAssault) {
-            const FMythicFactionId ResolvedWitnessFaction = MythicCurrency::ResolveActorFaction(&Witness, &FactionDB);
-            const FMythicFactionId WitnessFaction = ResolvedWitnessFaction.IsValid()
-                ? ResolvedWitnessFaction : Crime.ViolatedFaction;
-            FMythicFactionMoralProfile Profile;
-            if (!FactionDB.GetFactionMoralProfile(WitnessFaction, Profile)) {
-                continue;
+        const auto& Pose = Row.GetFragmentData<FTransformFragment>().GetTransform();
+        const auto& Body = Row.GetFragmentData<FMythicCombatCapsuleFragment>();
+        const auto Eye = Body.CenterAt(Pose.GetLocation()) + FVector::UpVector * (Body.HalfHeight - Body.Radius);
+        const auto Reach = FMath::Min(Range, Fight->Awareness);
+        const double Cosine = Job ? FMath::Cos(FMath::DegreesToRadians(Job->PeripheralVisionAngleDegrees)) : -1.;
+        const auto Sees = [&](const FVector& Point) {
+            const auto Offset = Point - Eye;
+            if (Offset.SizeSquared() > FMath::Square(Reach)) return false;
+            if (!bVictim && FVector::DotProduct(Pose.GetRotation().GetForwardVector().GetSafeNormal2D(), Offset)
+                < Cosine * Offset.Size2D()) return false;
+            return HasClearWitnessSight(World, Eye, Point, Query, Remains);
+        };
+        if ((!bVictim && !Sees(Pending.IncidentLocation)) || !Sees(Face)) continue;
+        if (!bDefense) {
+            auto Severity = EMythicMoralSeverity::Condemn;
+            if (!bAssault) {
+                FMythicFactionMoralProfile Profile;
+                const auto Faction = Identity->GetFaction().IsValid() ? Identity->GetFaction() : Crime.ViolatedFaction;
+                if (!Living.GetFactionDatabase()->GetFactionMoralProfile(Faction, Profile)) continue;
+                Severity = JudgeAct(Act, Profile);
+                if (Severity < EMythicMoralSeverity::Condemn) continue;
             }
-            Severity = FMythicMoralSignature::EvaluateActionSeverity(Crime.ActionMoralVector, Profile.Ideology,
-                Profile.DisapproveThreshold, Profile.CondemnThreshold, Profile.HostileThreshold);
-            if (Severity < EMythicMoralSeverity::Condemn) {
-                continue;
-            }
+            ++Crime.DirectWitnessCount;
+            Crime.Severity = FMath::Max(Crime.Severity, Severity);
         }
-
-        ++Crime.DirectWitnessCount;
-        Crime.Severity = FMath::Max(Crime.Severity, Severity);
-        const FMythicEntityId &WitnessId = Witness.GetNPCDataRef().EntityId;
-        if (WitnessId.IsValid() && Crime.BystanderWitnessIds.Num() < 4) {
-            Crime.BystanderWitnessIds.AddUnique(WitnessId);
-        }
+        if (bVictim) Crime.bVictimReported = true;
+        else Crime.BystanderWitnessIds.Add(Hit.EntityId);
     }
+    return Nearby.Num();
 }
 }
 
@@ -286,175 +187,122 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
     ActionSub->SetPerceptionMultiplier(EnvPerceptionMul);
 
     const float PerceptionMul = ActionSub->GetPerceptionMultiplier();
-    const int32 BaseHearingRadius = Perception.WitnessHearingRadius;
-    const int32 EffectiveHearingRadius = FMath::Max(1, FMath::RoundToInt32(BaseHearingRadius * PerceptionMul));
+    const float HearingRadius = Perception.WitnessHearingRadius * PerceptionMul;
     int32 WitnessBudget = Perception.MaxWitnessEvalsPerFrame;
     const TArray<FMythicWitnessCategoryMoralOffset> &CategoryOffsets = UMythicRelationsAndLawSettings::Get().WitnessActionCategoryOffsets;
     TArray<FMythicWitnessResult> &WitnessResults = ActionSub->GetPendingWitnessResults();
 
-    TArray<FMythicPendingActionEvent, TInlineAllocator<MaxDefenseWitnessPassesPerFrame>> DefenseEvents;
-    for (FMythicPendingActionEvent &PendingEvent : PendingEvents) {
-        if (!PendingEvent.bFullyProcessed && PendingEvent.DefenseFaction.IsValid()) {
-            DefenseEvents.Add(PendingEvent);
-            PendingEvent.bFullyProcessed = true;
-            if (DefenseEvents.Num() >= MaxDefenseWitnessPassesPerFrame) {
-                break;
+    bool bIndexed = false;
+    const int32 Queued = PendingEvents.Num();
+    for (int32 Index = 0; Index < Queued && WitnessBudget > 0; ++Index) {
+        auto& PendingEvent = PendingEvents[Index];
+        if (PendingEvent.bFullyProcessed || PendingEvent.bAwaitingPawn) continue;
+        // Finish one incident before yielding. Grid iteration order must not decide who can report.
+        --WitnessBudget;
+        const auto& Act = PendingEvent.WorldEvent;
+        auto EvaluatedVector = Act.MoralVector;
+        for (const auto& Shift : CategoryOffsets) {
+            if (Shift.Category == Act.ActionCategory && Shift.Axis < EMythicMoralAxis::COUNT) {
+                EvaluatedVector.AxisValues[static_cast<int32>(Shift.Axis)] += Shift.Offset;
             }
         }
-    }
-    if (auto *PublicThreats = World->GetSubsystem<UMythicPublicThreatSubsystem>()) {
-        for (const FMythicPendingActionEvent &DefenseEvent : DefenseEvents) {
-            TArray<FMythicEntityId, TInlineAllocator<4>> WitnessIds;
-            const float Range = DefenseEvent.WitnessRadius * PerceptionMul * DefenseEvent.StealthPerceptionScale;
-            CollectDefenseWitnesses(*World, *FactionDB, DefenseEvent, Range,
-                FMath::Clamp(Perception.MaxWitnessEvalsPerFrame, 1, MaxViolenceBystanderEvals), WitnessIds);
-            PublicThreats->CompleteDefenseWitnessPass(DefenseEvent, WitnessIds);
-        }
-    }
-    if (!PendingEvents.ContainsByPredicate([](const FMythicPendingActionEvent &Event) {
-            return !Event.bFullyProcessed && !Event.bAwaitingPawn && !Event.DefenseFaction.IsValid();
-        })) {
-        ActionSub->FlushProcessedEvents();
-        return;
-    }
-
-    SpatialIndex.Reset();
-    AllEntitiesQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext &ChunkContext) {
-        const int32 NumEntities = ChunkContext.GetNumEntities();
-        const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
-        for (int32 i = 0; i < NumEntities; ++i) {
-            SpatialIndex.Insert(IdentityView[i].Cell, ChunkContext.GetEntity(i));
-        }
-    });
-
-    for (FMythicPendingActionEvent &PendingEvent : PendingEvents) {
-        if (PendingEvent.bFullyProcessed || PendingEvent.bAwaitingPawn || PendingEvent.DefenseFaction.IsValid()) {
-            continue;
-        }
-        if (WitnessBudget <= 0) {
-            break;
-        }
-
-        const FMythicWorldEvent &Event = PendingEvent.WorldEvent;
-        const FMythicCellCoord &EventCell = Event.Cell;
-
-        const int32 EventHearingRadius = FMath::Max(1, FMath::RoundToInt32(
-            ComputeStealthPerceptionRange(static_cast<float>(EffectiveHearingRadius), PendingEvent.StealthPerceptionScale)));
 
         FMythicCrimeRecord Crime;
         Crime.IncidentId = PendingEvent.IncidentId;
         Crime.SubjectEntityId = PendingEvent.SubjectEntityId;
-        Crime.ActionTag = Event.EventTag;
+        Crime.ActionTag = Act.EventTag;
         Crime.Kind = PendingEvent.CrimeKind;
-        Crime.PerpFaction = Event.PrimaryFaction;
+        Crime.PerpFaction = Act.PrimaryFaction;
         Crime.PerpPlayerKey = PendingEvent.PerpPlayerKey;
         Crime.ViolatedFaction = PendingEvent.Jurisdiction;
         Crime.Severity = EMythicMoralSeverity::Ignore;
-        Crime.ActionMoralVector = Event.MoralVector;
-        Crime.Cell = EventCell;
-        Crime.WorldTime = Event.WorldTime;
+        Crime.ActionMoralVector = Act.MoralVector;
+        Crime.Cell = Act.Cell;
+        Crime.WorldTime = Act.WorldTime;
         const bool bCrimeCandidate = Crime.Kind != EMythicCrimeKind::None && Crime.ViolatedFaction.IsValid()
             && !Crime.PerpPlayerKey.IsEmpty();
-        const float WitnessSightRange = PendingEvent.WitnessRadius * PerceptionMul * PendingEvent.StealthPerceptionScale;
-        const bool bViolenceCrime = Crime.Kind == EMythicCrimeKind::Assault || Crime.Kind == EMythicCrimeKind::Murder;
-        if (bCrimeCandidate && bViolenceCrime) {
-            CollectViolenceReports(*World, *FactionDB, PendingEvent, WitnessSightRange, WitnessBudget, Crime);
+        const bool bDefense = PendingEvent.DefenseFaction.IsValid();
+        if (bCrimeCandidate || bDefense) {
+            const auto Range = ComputeStealthPerceptionRange(PendingEvent.WitnessRadius * PerceptionMul, PendingEvent.StealthPerceptionScale);
+            WitnessBudget -= CollectReports(EntityManager, *LWS, PendingEvent, Range, EvaluatedVector, Crime, Nearby);
         }
-        if (bViolenceCrime && !PendingEvent.bProjectWitnessReactions) {
-            if (Crime.DirectWitnessCount > 0) {
-                ActionSub->ConfirmCrime(MoveTemp(Crime), PendingEvent.Claim);
-            }
+        if (bDefense) {
             PendingEvent.bFullyProcessed = true;
+            if (auto* Threats = World->GetSubsystem<UMythicPublicThreatSubsystem>()) {
+                Threats->CompleteDefenseWitnessPass(PendingEvent, Crime.BystanderWitnessIds);
+            }
             continue;
         }
-
+        PendingEvent.bFullyProcessed = true;
+        if (Crime.DirectWitnessCount > 0) {
+            const auto Claim = PendingEvent.Claim;
+            ActionSub->ConfirmCrime(MoveTemp(Crime), Claim);
+        }
+        // Publishing the report can append to the pending array.
+        const auto& Heard = PendingEvents[Index];
+        if (!Heard.bProjectWitnessReactions) continue;
+        const auto& Event = Heard.WorldEvent;
+        const auto& EventCell = Event.Cell;
+        if (!bIndexed) {
+            SpatialIndex.Reset();
+            AllEntitiesQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Chunk) {
+                const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
+                for (int32 i = 0; i < Chunk.GetNumEntities(); ++i) {
+                    SpatialIndex.Insert(Identities[i].Cell, Chunk.GetEntity(i));
+                }
+            });
+            bIndexed = true;
+        }
+        const auto EventHearingRadius = FMath::RoundToInt32(
+            ComputeStealthPerceptionRange(HearingRadius, Heard.StealthPerceptionScale));
         WitnessCandidates.Reset();
         SpatialIndex.QueryRange(EventCell, EventHearingRadius, WitnessCandidates);
-
         for (const FMassEntityHandle WitnessEntity : WitnessCandidates) {
-                if (WitnessBudget <= 0) {
-                    break;
-                }
-                const FMythicIdentityFragment *IdPtr = EntityManager.GetFragmentDataPtr<FMythicIdentityFragment>(WitnessEntity);
-                FMythicSignificanceFragment *SigPtr = EntityManager.GetFragmentDataPtr<FMythicSignificanceFragment>(WitnessEntity);
-                if (!IdPtr || !SigPtr) {
-                    continue;
-                }
-                const FMythicIdentityFragment &Identity = *IdPtr;
+            const FMythicIdentityFragment *IdPtr = EntityManager.GetFragmentDataPtr<FMythicIdentityFragment>(WitnessEntity);
+            FMythicSignificanceFragment *SigPtr = EntityManager.GetFragmentDataPtr<FMythicSignificanceFragment>(WitnessEntity);
+            if (!IdPtr || !SigPtr) {
+                continue;
+            }
+            const FMythicIdentityFragment &Identity = *IdPtr;
 
-                const int32 CellDist = FMath::Abs(Identity.Cell.X - EventCell.X)
-                    + FMath::Abs(Identity.Cell.Y - EventCell.Y);
+            const int32 CellDist = FMath::Abs(Identity.Cell.X - EventCell.X)
+                + FMath::Abs(Identity.Cell.Y - EventCell.Y);
 
-                if (CellDist > EventHearingRadius) {
-                    continue;
-                }
+            if (CellDist > EventHearingRadius) {
+                continue;
+            }
 
-                if (Identity.VisibilityGroup != 0 && Identity.VisibilityGroup != Event.VisibilityGroup) {
-                    continue;
-                }
+            if (Identity.VisibilityGroup != 0 && Identity.VisibilityGroup != Event.VisibilityGroup) {
+                continue;
+            }
 
-                if (!Identity.GetFaction().IsValid()) {
-                    continue;
-                }
-                FMythicFactionMoralProfile FactionProfile;
-                if (!FactionDB->GetFactionMoralProfile(Identity.GetFaction(), FactionProfile)) {
-                    continue;
-                }
+            if (!Identity.GetFaction().IsValid()) {
+                continue;
+            }
+            FMythicFactionMoralProfile FactionProfile;
+            if (!FactionDB->GetFactionMoralProfile(Identity.GetFaction(), FactionProfile)) {
+                continue;
+            }
 
-                --WitnessBudget;
-                ++PendingEvent.WitnessesProcessed;
+            --WitnessBudget;
+            const auto Severity = JudgeAct(EvaluatedVector, FactionProfile);
+            if (Severity == EMythicMoralSeverity::Ignore) {
+                continue;
+            }
 
-                FMythicMoralAction EvaluatedVector = Event.MoralVector;
+            SigPtr->RecordWitness();
 
-                for (const FMythicWitnessCategoryMoralOffset &Shift : CategoryOffsets) {
-                    if (Shift.Category == Event.ActionCategory && Shift.Axis < EMythicMoralAxis::COUNT) {
-                        EvaluatedVector.AxisValues[static_cast<int32>(Shift.Axis)] += Shift.Offset;
-                    }
-                }
-
-                const EMythicMoralSeverity Severity = FMythicMoralSignature::EvaluateActionSeverity(
-                    EvaluatedVector,
-                    FactionProfile.Ideology,
-                    FactionProfile.DisapproveThreshold,
-                    FactionProfile.CondemnThreshold,
-                    FactionProfile.HostileThreshold
-                    );
-
-                if (Severity == EMythicMoralSeverity::Ignore) {
-                    continue;
-                }
-
-                if (PendingEvent.bProjectWitnessReactions) {
-                    SigPtr->RecordWitness();
-
-                    FMythicWitnessResult Result;
-                    Result.WitnessEntity = WitnessEntity;
-                    Result.Severity = Severity;
-                    Result.ActionMoralVector = Event.MoralVector;
-                    Result.EventCategoryFlags = Event.CategoryFlags;
-                    Result.EventSignificance = Event.Significance;
-                    Result.EventWorldTime = Event.WorldTime;
-                    Result.EventCell = Event.Cell;
-                    Result.PerpFaction = Event.PrimaryFaction;
-                    WitnessResults.Add(Result);
-                }
-
-                if (bCrimeCandidate && !bViolenceCrime && Severity >= EMythicMoralSeverity::Condemn
-                    && CanSeeIncident(*World, LWS->FindEmbodiedActor(WitnessEntity), PendingEvent, WitnessSightRange)) {
-                    Crime.Severity = FMath::Max(Crime.Severity, Severity);
-                    if (Crime.DirectWitnessCount < MAX_uint16) {
-                        ++Crime.DirectWitnessCount;
-                    }
-                }
-
-                UE_LOG(LogMythLivingWorld, Verbose, TEXT("Witness: Entity in cell %s saw event at %s — Severity=%d"),
-                       *Identity.Cell.ToString(), *EventCell.ToString(), static_cast<int32>(Severity));
+            FMythicWitnessResult Result;
+            Result.WitnessEntity = WitnessEntity;
+            Result.Severity = Severity;
+            Result.ActionMoralVector = Event.MoralVector;
+            Result.EventCategoryFlags = Event.CategoryFlags;
+            Result.EventSignificance = Event.Significance;
+            Result.EventWorldTime = Event.WorldTime;
+            Result.EventCell = Event.Cell;
+            Result.PerpFaction = Event.PrimaryFaction;
+            WitnessResults.Add(Result);
         }
-
-        if (Crime.DirectWitnessCount > 0) {
-            ActionSub->ConfirmCrime(MoveTemp(Crime), PendingEvent.Claim);
-        }
-        PendingEvent.bFullyProcessed = true;
     }
 
     ActionSub->FlushProcessedEvents();

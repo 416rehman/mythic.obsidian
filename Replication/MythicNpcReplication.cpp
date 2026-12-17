@@ -115,7 +115,8 @@ FMythicCombatCapsule FMythicNpcView::ContactAt(double Now) const {
 }
 
 bool UMythicNpcReplicationSubsystem::HasVisibleContact(const FVector& Eye, const FVector& Origin,
-                                                       const FVector& Direction, double Length) const {
+    const FVector& Direction, double Length, FMythicEntityPresentationInstance* Closest) const {
+    if (Closest) Closest->Reset();
     UWorld* World = GetWorld();
     const double Now = UMythicClockSubsystem::Now(*World);
     for (const auto& [Entity, View] : Views) {
@@ -126,9 +127,13 @@ bool UMythicNpcReplicationSubsystem::HasVisibleContact(const FVector& Eye, const
         float Distance;
         FVector Point, Normal;
         if (FMythicCombatCapsule::IntersectRay(Origin, Direction, Length, Capsule, 0.f, Distance, Point, Normal)
-            && FMythicEntityPresentationView(World, Frame.Instance).IsVisible()) return true;
+            && FMythicEntityPresentationView(World, Frame.Instance).IsVisible()) {
+            if (!Closest) return true;
+            *Closest = Frame.Instance;
+            Length = Distance;
+        }
     }
-    return false;
+    return Closest && Closest->IsValid();
 }
 
 FMythicNpcBubbleSerializer::FMythicNpcBubbleSerializer() {

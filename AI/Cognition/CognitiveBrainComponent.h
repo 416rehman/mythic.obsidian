@@ -20,6 +20,8 @@ class UMythicCognitiveBrainComponent;
 struct FMythicBrainBatch;
 struct FMythicDecisionUtility;
 enum class EMythicSchedulePhase : uint8;
+class AMythicPlayerController;
+struct FMythicPartyMember;
 
 UCLASS()
 class MYTHIC_API UMythicCognitiveBrainSubsystem : public UMythicAuthorityWorldSubsystem, public IMythicContextActionProvider {
@@ -44,11 +46,13 @@ public:
     virtual void OnWorldBeginPlay(UWorld &World) override;
     virtual void OnWorldEndPlay(UWorld &World) override;
 
-    /** Combat calls this once after terminal player death, before releasing the pawn. */
-    static void ClosePlayerEngagements(AActor &DeadPlayer);
+    void ClosePlayerEngagements(const FMythicEntityId& Player);
+
+    static void Remember(TArray<FMythicBelief> &Beliefs, const FMythicBelief &Belief);
+    static void ShareReaction(AMythicPlayerController &Viewer, const FMythicPartyMember &Speaker, float Impact);
 
     struct FPlayerThreat {
-        const APawn *Pawn = nullptr;
+        FMythicEntityId Id;
         bool bKnownToHostiles = false;
     };
 
@@ -62,7 +66,6 @@ private:
     friend class AMythicAIController;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FMythicCognitiveBatchTest;
-    friend class FMythicPlayerDeathClosesTest;
 #endif
     FMythicEngagementSlots Engagements;
     FDelegateHandle RetiredHandle;

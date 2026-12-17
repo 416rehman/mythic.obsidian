@@ -10,21 +10,9 @@
 
 DECLARE_LOG_CATEGORY_EXTERN(LogMythParty, Log, All);
 
-class AMythicNPCCharacter;
-
-UENUM()
-enum class EMythicCompanionRebuildState : uint8 {
-    Bound UMETA(DisplayName = "Bound"),
-    NotCreated UMETA(DisplayName = "NotCreated"),
-    EntityCreated UMETA(DisplayName = "EntityCreated")
-};
-
-
 USTRUCT()
 struct FMythicPartyMember {
     GENERATED_BODY()
-
-    TWeakObjectPtr<AMythicNPCCharacter> NPCActor;
 
     FMassEntityHandle SourceEntity;
 
@@ -47,7 +35,9 @@ struct FMythicPartyMember {
     FMythicCellCoord PersistedSpawnCell;
     FGameplayTag PersistedRoleTag;
 
-    EMythicCompanionRebuildState RebuildState = EMythicCompanionRebuildState::Bound;
+    FVector Position = FVector::ZeroVector;
+    FVector RallyPoint = FVector::ZeroVector;
+    bool bFollowing = true;
 };
 
 

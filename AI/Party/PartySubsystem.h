@@ -5,17 +5,12 @@
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "AI/Party/MythicPartyTypes.h"
 #include "World/EnvironmentController/EnvironmentTypes.h"
-#include "Containers/Ticker.h"
 #include "PartySubsystem.generated.h"
 
-class AMythicNPCCharacter;
-class UMythicCausalFabric;
+struct FMassEntityManager;
 class UMythicClockSubsystem;
 class UMythicLivingWorldSubsystem;
-class UMythicSocialGraph;
-class UMythicCognitiveBrainComponent;
 class APawn;
-class AActor;
 struct FMythicMoralAction;
 struct FMythicBelief;
 
@@ -27,10 +22,11 @@ class MYTHIC_API UMythicPartySubsystem : public UMythicAuthorityWorldSubsystem {
 
 public:
     virtual void Deinitialize() override;
+    virtual void PostInitialize() override;
     virtual void OnWorldBeginPlay(UWorld &InWorld) override;
 
 
-    bool AddCompanion(const FString &PlayerKey, AMythicNPCCharacter *NPC, FMassEntityHandle SourceEntity);
+    bool AddCompanion(const FString &PlayerKey, const FMythicEntityId &Id);
 
     static bool AnyPartyContainsEntityIdentity(
         const TMap<FString, TArray<FMythicPartyMember>> &AllParties,
@@ -38,25 +34,17 @@ public:
 
     /** Returns true when any live or save-restored party slot durably owns this canonical person. */
     bool ReferencesEntityIdentity(const FMythicEntityId &EntityId) const {
-        return AnyPartyContainsEntityIdentity(PlayerParties, EntityId);
+        return CompanionByEntityId.Contains(EntityId);
     }
 
-    bool RemoveCompanion(const FString &PlayerKey, AMythicNPCCharacter *NPC, bool bVoluntary = false);
+    bool RemoveCompanion(const FString &PlayerKey, const FMythicEntityId &Id);
+    bool RemoveCompanionFromAnyParty(const FMythicEntityId &Id);
 
-    bool RemoveCompanionFromAnyParty(AMythicNPCCharacter *NPC, bool bVoluntary = false);
-
-    /** Borrow the existing leader key until the next roster edit. A reused body must still represent the same person. */
-    const FString *FindLeaderKey(const AMythicNPCCharacter *Companion) const;
+    /** Borrow the existing leader key until the next roster edit. */
     const FString *FindLeaderKey(const FMythicEntityId &CompanionEntityId) const;
     uint64 GetBindingRevision() const { return BindingRevision; }
 
     TConstArrayView<FMythicPartyMember> PartyView(const FString &PlayerKey) const;
-    int32 GetPartyMembers(const FString &PlayerKey, TArray<FMythicPartyMember> &OutMembers) const;
-
-    int32 GetPartySize(const FString &PlayerKey) const;
-
-    bool IsInParty(const AMythicNPCCharacter *NPC) const;
-
     static bool ShouldShareBelief(const FMythicBelief &Belief, int32 MaxHops);
 
     static float ComputeLoyaltyDelta(EMythicMoralSeverity Severity, float MercyAxisValue, float TendWeight);
@@ -73,7 +61,9 @@ public:
     bool IsCompanionEntity(FMassEntityHandle Entity) const;
 
 
-    bool IssueCompanionOrder(const FString &PlayerKey, AMythicNPCCharacter *Companion, EMythicCompanionOrder Order, AActor *OrderTarget);
+    int32 IssueOrders(const FString &PlayerKey,
+        EMythicCompanionOrder Order, const FVector &Location = FVector::ZeroVector, FMythicEntityId Target = {});
+    void UpdateRoutes(FMassEntityManager &Manager);
 
     static float ComputeForcedComplianceGain(float LoyaltyDelta, float TriggerDelta, float BaseMultiplier, float ForcedComplianceScale);
 
@@ -85,14 +75,16 @@ public:
     void ExitRestPhase(const FString &PlayerKey);
 
 
-    static constexpr int32 SaveVersion = 6;
+    static constexpr int32 SaveVersion = 7;
     virtual void Serialize(FArchive &Ar) override;
 
     using FCheckpoint = TMap<FString, TArray<FMythicPartyMember>>;
     void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending, const UMythicPersistentNPCRegistry *IdentityRegistry);
-    void InstallCheckpoint(FCheckpoint &&Pending);
+    bool InstallCheckpoint(FCheckpoint &&Pending);
 
 private:
+    bool IssueCompanionOrder(const FString &PlayerKey, int32 MemberIndex, EMythicCompanionOrder Order,
+        const FVector &Location, const FMythicEntityId &Target);
     void OnDaytimeChanged(EDayTime PrevDayTime, EDayTime NewDayTime);
     TWeakObjectPtr<UMythicClockSubsystem> BoundClock;
 
@@ -101,12 +93,6 @@ private:
     float EvaluateLoyaltyImpact(const FMythicPartyMember &Member, const FMythicMoralAction &MoralAction) const;
 
     void CheckCompanionThresholds(const FString &PlayerKey, int32 MemberIndex);
-
-    bool ResolveOrderBelief(const FString &PlayerKey, const FMythicPartyMember &Member, EMythicCompanionOrder Order,
-                            AActor *OrderTarget, FGameplayTag &OutTag, FMythicCellCoord &OutCell) const;
-
-    bool DoesOrderConflict(const FMythicPartyMember &Member, EMythicCompanionOrder Order, AActor *OrderTarget,
-                           float &OutLoyaltyDelta) const;
 
     void HandleCompanionDeparture(const FString &PlayerKey, int32 MemberIndex);
 
@@ -117,37 +103,16 @@ private:
     void NotifyCompanionLost(const FString &PlayerKey, const FMythicPartyMember &Member, bool bBetrayed);
 
 
-    void RebindCompanionsAfterLoad();
-
-    bool TickCompanionRebuild(float DeltaTime);
-
-    FMassEntityHandle CreateLoadedCompanionEntity(const FMythicPartyMember &Member);
-
-    void RebindLoadedCompanion(const FString &PlayerKey, FMythicPartyMember &Member, AMythicNPCCharacter *Actor);
-
-    FTSTicker::FDelegateHandle CompanionRebuildTickHandle;
-
-    int32 CompanionRebuildAttempts = 0;
-
-
+    bool RestoreMembers();
     FCheckpoint PlayerParties;
 
-    // Reindex after structural edits to PlayerParties. This index owns neither actors nor copies of keys.
-    struct FCompanionBinding {
-        FSetElementId Party;
-        FMythicEntityId Identity;
-    };
-    TMap<TWeakObjectPtr<const AMythicNPCCharacter>, FCompanionBinding> CompanionBindings;
     TMap<FMythicEntityId, FSetElementId> CompanionByEntityId;
     uint64 BindingRevision = 0;
 
     void RebuildCompanionIndices();
-    void BindCompanion(const FString &PlayerKey, FMythicPartyMember &Member, AMythicNPCCharacter *NPC);
     void ResetParties(int32 ExpectedParties = 0);
 
     TSet<FMassEntityHandle> CompanionEntities;
-
-    int32 MaxPartySize = 4;
 
     float LoyaltyDepartureThreshold = 0.15f;
 
@@ -169,10 +134,5 @@ private:
 
 
     UPROPERTY()
-    TObjectPtr<UMythicCausalFabric> CausalFabric;
-
-    UPROPERTY()
     TObjectPtr<UMythicLivingWorldSubsystem> LivingWorld;
-
-    UMythicSocialGraph *SocialGraph = nullptr;
 };

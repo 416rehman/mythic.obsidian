@@ -449,15 +449,17 @@ bool FMythicWorldRecordWitnessParentTest::RunTest(const FString &Parameters) {
     const auto Confirmation = Record->GetRecentEvents(1);
     TestTrue(TEXT("the ruling names the exact pre-wrap parent in the restored world"),
              !Confirmation.IsEmpty() && Confirmation[0].IncidentId == Incident && Confirmation[0].ParentEventId == Root);
-    const int32 Limit = GetDefault<UMythicWorldRecordSettings>()->PendingActionLimit;
-    for (int32 Index = 0; Index <= Limit; ++Index) Actions->SubmitAction(Theft);
-    if (!TestEqual(TEXT("the queue stays at the configured limit"), Pending.Num(), Limit)) return false;
-    const FGuid OldestRetained = Pending[0].IncidentId;
-    if (!TestTrue(TEXT("the bounded batch saves"), Save(Bytes))) return false;
-    FMemoryReader AfterDiscard(Bytes);
-    Living->LoadLivingWorld(AfterDiscard);
-    TestTrue(TEXT("restore cannot resurrect an overflow discard"), !AfterDiscard.IsError()
-             && Pending.Num() == Limit && Pending[0].IncidentId == OldestRetained);
+    const int32 Batch = UMythicWorldRecordSettings::Get().PendingActionReserve + 1;
+    Actions->SubmitAction(Theft);
+    if (!TestEqual(TEXT("one pending theft"), Pending.Num(), 1)) return false;
+    const FGuid First = Pending[0].IncidentId;
+    for (int32 Index = 1; Index < Batch; ++Index) Actions->SubmitAction(Theft);
+    if (!TestEqual(TEXT("every theft gets a witness review past the initial reserve"), Pending.Num(), Batch)) return false;
+    if (!TestTrue(TEXT("the outstanding claims save"), Save(Bytes))) return false;
+    FMemoryReader RestoredClaims(Bytes);
+    Living->LoadLivingWorld(RestoredClaims);
+    TestTrue(TEXT("the oldest claim survives the full batch and reload"), !RestoredClaims.IsError()
+        && Pending.Num() == Batch && Pending[0].IncidentId == First);
     return true;
 }
 

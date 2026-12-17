@@ -8,6 +8,7 @@
 class AActor;
 class UMythicFactionDatabase;
 class UWorld;
+struct FMassEntityView;
 
 /**
  * Single authoritative resolver for actor entity identity and actor/location faction.
@@ -20,7 +21,10 @@ namespace MythicCurrency {
 MYTHIC_API FMythicEntityId ResolveEntityId(const AActor *Actor);
 
 /** The active body, if any. NPCs retain their identity between bodies. */
-MYTHIC_API const AActor *ResolveActorForEntity(const UWorld *World, const FMythicEntityId &EntityId);
+MYTHIC_API AActor *ResolveActorForEntity(const UWorld *World, const FMythicEntityId &EntityId);
+
+/** Returns the current Mass row only while its identity matches. Use it before the next composition change. */
+MYTHIC_API FMassEntityView ResolveNpc(const UWorld& World, const FMythicEntityId& Id);
 
 MYTHIC_API bool IsPursuing(const UWorld& World, const FMythicEntityId& Npc, const FMythicEntityId& Target);
 
@@ -33,7 +37,7 @@ MYTHIC_API uint32 EntityKeyHash(const FMythicEntityId &EntityId);
 /** Resolves Actor to its typed FMythicEntityId and returns its compact EntityKeyHash (0 when unidentifiable). */
 MYTHIC_API uint32 ResolveEntityKeyHash(const AActor *Actor);
 
-/** Resolves the single authoritative FMythicFactionId for Actor (unwraps controllers and checks Mass/Brain/NPC/Vendor/Settlement/Ownership). */
+/** Faction for a player, NPC, settlement or owned object. */
 MYTHIC_API FMythicFactionId ResolveActorFaction(const AActor *Actor, const UMythicFactionDatabase *FactionDB = nullptr);
 
 /** Resolves the faction GameplayTag for Actor, falling back to authored tags when FactionDB is absent. */

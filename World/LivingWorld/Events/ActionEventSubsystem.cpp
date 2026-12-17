@@ -5,6 +5,7 @@
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "Settings/MythicWorldRecordSettings.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
@@ -20,16 +21,13 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "VisualLogger/VisualLogger.h"
 #include "GameFramework/Actor.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "Mass/Fragments/MythicMassFragments.h"
+#include "MassEntityView.h"
 #include "Player/MythicCharacter.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogMythActionEvent, Log, All);
 
 namespace {
-constexpr int32 MaxViolenceDecisions = 128;
-constexpr int32 MaxTrackedConfirmations = 4096;
-
 bool IsViolentCrime(EMythicCrimeKind Kind) {
     return Kind == EMythicCrimeKind::Assault || Kind == EMythicCrimeKind::Murder;
 }
@@ -69,9 +67,9 @@ void UMythicActionEventSubsystem::Initialize(FSubsystemCollectionBase &Collectio
 
     LivingWorldSubsystem = Collection.InitializeDependency<UMythicLivingWorldSubsystem>();
 
-    PendingActionLimit = GetDefault<UMythicWorldRecordSettings>()->PendingActionLimit;
-    checkf(PendingActionLimit > 0 && PendingActionLimit <= MAX_uint16, TEXT("Configure the World Record pending action limit"));
-    PendingWitnessResults.Reserve(PendingActionLimit);
+    const int32 Reserve = UMythicWorldRecordSettings::Get().PendingActionReserve;
+    PendingEvents.Reserve(Reserve);
+    PendingWitnessResults.Reserve(Reserve);
 }
 
 void UMythicActionEventSubsystem::SubmitAction(const FMythicActionEvent &Action) {
@@ -143,17 +141,13 @@ void UMythicActionEventSubsystem::DispatchAction(const FMythicActionEvent &Actio
     PendingEvent.PerpPlayerKey = Action.PerpPlayerKey;
     PendingEvent.StealthPerceptionScale = StealthScale;
     PendingEvent.IncidentId = Action.IncidentId.IsValid() ? Action.IncidentId : FGuid::NewGuid();
-    PendingEvent.SubjectEntityId = Action.SubjectEntityId;
-    if (!PendingEvent.SubjectEntityId.IsValid()) {
-        if (const auto *VictimNPC = Cast<AMythicNPCCharacter>(VictimActor)) {
-            PendingEvent.SubjectEntityId = VictimNPC->GetNPCDataRef().EntityId;
-        }
-    }
+    PendingEvent.SubjectEntityId = Action.SubjectEntityId.IsValid()
+        ? Action.SubjectEntityId : MythicCurrency::ResolveEntityId(VictimActor);
     WorldEvent.VictimEntityId = PendingEvent.SubjectEntityId;
     WorldEvent.IncidentId = PendingEvent.IncidentId;
     PendingEvent.Perpetrator = Action.Perpetrator;
     PendingEvent.Victim = Action.Victim;
-    PendingEvent.IncidentLocation = IncidentActor ? IncidentActor->GetActorLocation() : FVector::ZeroVector;
+    PendingEvent.IncidentLocation = Action.IncidentLocation.Get(IncidentActor ? IncidentActor->GetActorLocation() : FVector::ZeroVector);
     PendingEvent.CrimeKind = ResolveDefaultCrimeKind(Action);
     PendingEvent.ViolenceDisposition = Action.ViolenceDisposition;
     PendingEvent.DefenseFaction = DefenseFaction;
@@ -179,15 +173,16 @@ void UMythicActionEventSubsystem::DispatchAction(const FMythicActionEvent &Actio
         const UMythicFactionLawSubsystem *FactionLaw = World->GetSubsystem<UMythicFactionLawSubsystem>();
         if (PlayerState && FactionLaw && PlayerState->GetCanonicalPlayerKey() == PendingEvent.PerpPlayerKey
             && !PendingEvent.PerpPlayerKey.IsEmpty()) {
-            const auto *VictimBrain = VictimActor ? VictimActor->FindComponentByClass<UMythicCognitiveBrainComponent>() : nullptr;
+            const auto Subject = MythicCurrency::ResolveNpc(*World, PendingEvent.SubjectEntityId);
+            const auto* Identity = Subject.IsSet() ? Subject.GetFragmentDataPtr<FMythicIdentityFragment>() : nullptr;
             FMythicFactionLawContext LawContext;
             LawContext.ActionTag = Action.ActionTag;
             LawContext.SubjectEntityId = PendingEvent.SubjectEntityId;
             LawContext.Cell = EventCell;
             LawContext.TerritorialFaction = TerritorialFaction;
-            LawContext.TargetFaction = Action.VictimFactionOverride.IsValid() || !VictimBrain
-                || !VictimBrain->GetTrueFaction().IsValid() ? VictimFaction : VictimBrain->GetTrueFaction();
-            LawContext.TargetRole = VictimBrain ? VictimBrain->GetRole() : FGameplayTag{};
+            LawContext.TargetFaction = Action.VictimFactionOverride.IsValid() || !Identity
+                || !Identity->GetTrueFaction().IsValid() ? VictimFaction : Identity->GetTrueFaction();
+            LawContext.TargetRole = Identity ? Identity->GetRoleTag() : FGameplayTag{};
             LawContext.DefaultCrimeKind = PendingEvent.CrimeKind;
             LawContext.PerpPlayerKey = PendingEvent.PerpPlayerKey;
             LawDecision = FactionLaw->Evaluate(LawContext);
@@ -249,7 +244,7 @@ void UMythicActionEventSubsystem::DispatchAction(const FMythicActionEvent &Actio
             PendingEvent.Jurisdiction = LawDecision.Territory.Faction;
         }
         AddViolenceDecision(PendingEvent, IsReportable(PendingEvent));
-        EnqueuePendingAction(MoveTemp(PendingEvent));
+        PendingEvents.Add(MoveTemp(PendingEvent));
     } else {
         for (FMythicPendingActionEvent &Report : Reports) {
             Report.WorldEvent = WorldEvent;
@@ -258,7 +253,7 @@ void UMythicActionEventSubsystem::DispatchAction(const FMythicActionEvent &Actio
             if (Report.bProjectWitnessReactions) {
                 AddViolenceDecision(Report, true);
             }
-            EnqueuePendingAction(MoveTemp(Report));
+            PendingEvents.Add(MoveTemp(Report));
         }
     }
 
@@ -302,33 +297,10 @@ void UMythicActionEventSubsystem::RecordViolenceDecision(const FMythicActionEven
     AddViolenceDecision(Decision, false);
 }
 
-void UMythicActionEventSubsystem::EnqueuePendingAction(FMythicPendingActionEvent Event) {
-    if (PendingActionLimit <= 0) return;
-    if (PendingEvents.Num() >= PendingActionLimit) {
-        const FMythicPendingActionEvent &Dropped = PendingEvents[0];
-        if (Dropped.DefenseFaction.IsValid()) {
-            if (auto *Threats = GetWorld()->GetSubsystem<UMythicPublicThreatSubsystem>()) {
-                Threats->DiscardDefenseWitnessPass(Dropped);
-            }
-        }
-        FMythicCrimeRecord DroppedCrime;
-        DroppedCrime.IncidentId = Dropped.IncidentId;
-        DroppedCrime.Kind = Dropped.CrimeKind;
-        DroppedCrime.ActionTag = Dropped.WorldEvent.EventTag;
-        DroppedCrime.ViolatedFaction = Dropped.Jurisdiction;
-        DroppedCrime.WorldTime = Dropped.WorldEvent.WorldTime;
-        ResolveCrimeReport(DroppedCrime, EMythicViolenceReportOutcome::Rejected);
-        if (Dropped.bAwaitingPawn && --WaitingForPawn == 0) ReleaseWaiters();
-        if (UnboundClaims > 0) --UnboundClaims;
-        PendingEvents.RemoveAt(0, 1, EAllowShrinking::No);
-    }
-    PendingEvents.Add(MoveTemp(Event));
-}
-
 void UMythicActionEventSubsystem::AddFactionLawReview(
     const FMythicPendingActionEvent &Event, const FMythicFactionLawDecision &Decision,
     TConstArrayView<FMythicPendingActionEvent> Reports) {
-    if (RecentFactionLawDecisions.Num() >= MaxViolenceDecisions) {
+    if (RecentFactionLawDecisions.Num() >= UMythicRelationsAndLawSettings::Get().DecisionHistory) {
         RecentFactionLawDecisions.RemoveAt(0, 1, EAllowShrinking::No);
     }
 
@@ -369,7 +341,7 @@ void UMythicActionEventSubsystem::AddViolenceDecision(const FMythicPendingAction
     if (Event.ViolenceDisposition == EMythicViolenceDisposition::None) {
         return;
     }
-    if (RecentViolenceDecisions.Num() >= MaxViolenceDecisions) {
+    if (RecentViolenceDecisions.Num() >= UMythicRelationsAndLawSettings::Get().DecisionHistory) {
         RecentViolenceDecisions.RemoveAt(0, 1, EAllowShrinking::No);
     }
 
@@ -450,29 +422,22 @@ void UMythicActionEventSubsystem::ConfirmCrime(FMythicCrimeRecord Crime, const F
         }
         Previous->Kind = Crime.Kind;
     } else {
-        if (ConfirmationOrder.Num() < MaxTrackedConfirmations) {
-            ConfirmationOrder.Add(Key);
-        } else {
-            ConfirmedCrimes.Remove(ConfirmationOrder[NextExpiredConfirmationIndex]);
-            ConfirmationOrder[NextExpiredConfirmationIndex] = Key;
-            NextExpiredConfirmationIndex = (NextExpiredConfirmationIndex + 1) % MaxTrackedConfirmations;
-        }
         ConfirmedCrimes.Add(Key, {Crime.Kind, Crime.SubjectEntityId, Crime.PerpPlayerKey});
     }
 
     const auto IsSameOffense = [&Crime](const FMythicCrimeRecord &Existing) {
         return Existing.IncidentId == Crime.IncidentId && Existing.ViolatedFaction == Crime.ViolatedFaction;
     };
-    FMythicCrimeRecord *Queued = CrimeReports.PendingReports.FindByPredicate(
-        [&](const FMythicCrimeRecord &Existing) { return !Existing.bPropagated && IsSameOffense(Existing); });
+    FMythicCrimeRecord *Queued = Previous ? CrimeReports.PendingReports.FindByPredicate(
+        [&](const FMythicCrimeRecord &Existing) { return !Existing.bPropagated && IsSameOffense(Existing); }) : nullptr;
     if (Queued) {
         *Queued = Crime;
     } else {
-        CrimeReports.Enqueue(Crime);
+        CrimeReports.PendingReports.Add(Crime);
     }
 
     RecentCrimeIncidents.RemoveAll(IsSameOffense);
-    if (RecentCrimeIncidents.Num() >= FMythicCrimeReportQueue::MaxQueuedReports) {
+    if (RecentCrimeIncidents.Num() >= UMythicRelationsAndLawSettings::Get().DecisionHistory) {
         RecentCrimeIncidents.RemoveAt(0, 1, EAllowShrinking::No);
     }
     RecentCrimeIncidents.Add(Crime);
@@ -502,6 +467,21 @@ void UMythicActionEventSubsystem::ConfirmCrime(FMythicCrimeRecord Crime, const F
         Event.MoralVector = Crime.ActionMoralVector;
         Event.CategoryFlags = EMythicEventCategory::Crime;
         LW->SubmitWorldEvent(Event, nullptr, nullptr, &Claim);
+    }
+}
+
+void UMythicActionEventSubsystem::RetireCrimeReports() {
+    CrimeReports.FlushPropagated();
+    if (ConfirmedCrimes.IsEmpty()) return;
+
+    // An assault can still become murder while the fight or its witness reviews are open.
+    TSet<FGuid> Pending;
+    Pending.Reserve(CrimeReports.Num() + PendingEvents.Num());
+    for (const auto& Report : CrimeReports.PendingReports) Pending.Add(Report.IncidentId);
+    for (const auto& Review : PendingEvents) Pending.Add(Review.IncidentId);
+    for (auto It = ConfirmedCrimes.CreateIterator(); It; ++It) {
+        const auto& Id = It.Key().IncidentId;
+        if (!Pending.Contains(Id) && !Incidents.IsActive(Id)) It.RemoveCurrent();
     }
 }
 
@@ -544,8 +524,6 @@ void UMythicActionEventSubsystem::InstallWitnessClaims(TArray<FMythicPendingActi
     RecentViolenceDecisions.Reset();
     RecentFactionLawDecisions.Reset();
     ConfirmedCrimes.Reset();
-    ConfirmationOrder.Reset();
-    NextExpiredConfirmationIndex = 0;
 }
 
 void UMythicActionEventSubsystem::RebindWitnessClaims() {

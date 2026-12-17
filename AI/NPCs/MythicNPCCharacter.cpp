@@ -631,11 +631,6 @@ void AMythicNPCCharacter::OnPrimaryInteract_Implementation(AActor *Interactor) {
         return;
     }
 
-    if (IsRecruitable()) {
-        PC->ServerRecruitNpc(this);
-        return;
-    }
-
     PC->ServerRequestNpcDialogue(this);
 }
 
@@ -874,23 +869,10 @@ void AMythicNPCCharacter::ApplySocialReaction(const FMythicSocialReactionResult 
         }
     }
 
-    if (Result.bAlertGuards && InteractorPawn) {
-        const auto Responders = UMythicCrimeConsequenceSubsystem::FindGuardResponders(*GetWorld(), GetActorLocation(),
-            GuardAlertRadius, GuardAlertMaxResponders, [this, InteractorPawn](const AMythicNPCCharacter& NPC) {
-                const auto* AI = Cast<AMythicAIController>(NPC.GetController());
-                return &NPC != this && AI && AI->GetTeamAttitudeTowards(*InteractorPawn) == ETeamAttitude::Hostile;
-            });
-        for (AMythicNPCCharacter* Responder : Responders) {
-            if (!IsValid(Responder)) continue;
-            AMythicAIController *RespAI = Cast<AMythicAIController>(Responder->GetController());
-            if (!RespAI) {
-                continue;
-            }
-            if (Responder->CognitiveBrain) {
-                Responder->CognitiveBrain->OnSignificantEvent(TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK,
-                                                              Responder->CognitiveBrain->GetHomeCell());
-            }
-            RespAI->ForceEngageTarget(InteractorPawn);
+    if (Result.bAlertGuards && InteractorPawn && CognitiveBrain) {
+        if (const auto* Player = InteractorPawn->GetPlayerState<AMythicPlayerState>()) {
+            UMythicCrimeConsequenceSubsystem::DispatchGuardResponse(*GetWorld(), GetActorLocation(),
+                Player->GetPersistentEntityId(), CognitiveBrain->GetFaction());
         }
     }
 }
@@ -1029,10 +1011,6 @@ void AMythicNPCCharacter::HandleNPCDeath(AActor *DeadActor) {
         CognitiveBrain->StopThinking();
     }
 
-    if (UMythicPartySubsystem *Party = GetWorld()->GetSubsystem<UMythicPartySubsystem>()) {
-        Party->RemoveCompanionFromAnyParty(this, false);
-    }
-
     // A corpse is not the live combatant's nameplate with a skull appended. Retire the live presentation now; any
     // loot, revive, harvest, or inspect affordance must project from its own actionable corpse context.
     if (EntityPresentationComponent) {
@@ -1061,11 +1039,6 @@ void AMythicNPCCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason) {
             }
         }
         Equipment.Release(EndPlayReason == EEndPlayReason::Destroyed || EndPlayReason == EEndPlayReason::RemovedFromWorld);
-        if (UWorld *World = GetWorld()) {
-            if (UMythicPartySubsystem *Party = World->GetSubsystem<UMythicPartySubsystem>()) {
-                Party->RemoveCompanionFromAnyParty(this, false);
-            }
-        }
     }
     Super::EndPlay(EndPlayReason);
 }

@@ -9,9 +9,22 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Engine/World.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "Components/CapsuleComponent.h"
-#include "Components/SphereComponent.h"
+#include "AI/NPCs/MythicNpcHusk.h"
+#include "Mass/MythicNpcAgent.h"
+#include "Mass/Processors/WitnessPerceptionProcessor.h"
+#include "MassCommonFragments.h"
+#include "MassEntitySubsystem.h"
+#include "MassExecutor.h"
+#include "MassProcessingContext.h"
+#include "Player/MythicPlayerController.h"
+#include "Settings/MythicPopulationSettings.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
+#include "Tests/Progression/MythicAbilityTestFixture.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "Misc/ScopeExit.h"
 #include "UObject/StrongObjectPtr.h"
 
@@ -20,90 +33,113 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicGuardDispatchSpatialTest, "Mythic.Living
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicGuardDispatchSpatialTest::RunTest(const FString&) {
+    constexpr int32 Nearby = 12;
     TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
     Game->InitializeStandalone();
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
     UWorld* World = Game->GetWorld();
-    if (!World || !World->GetPhysicsScene()) return false;
-    const FVector Origin(34567., 23456., 3456.);
-    FActorSpawnParameters Params;
-    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    TArray<AMythicNPCCharacter*> NPCs;
-    for (int32 i = 0; i < 12; ++i) {
-        const double Distance = i == 0 ? 9000. : i == 1 ? 1501. : i <= 3 ? 210. : i * 80.;
-        const FVector Position = Origin + FVector(i == 3 ? -Distance : Distance, 0., 0.);
-        auto* NPC = World->SpawnActor<AMythicNPCCharacter>(AMythicNPCCharacter::StaticClass(), Position, FRotator::ZeroRotator, Params);
-        if (!NPC) return false;
-        NPC->SetActorEnableCollision(true);
-        auto* Capsule = NPC->GetCapsuleComponent();
-        Capsule->SetCollisionObjectType(ECC_Pawn);
-        Capsule->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
-        NPC->BindDesignerIdentity(FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid(0, 0, 0, 100 - i)));
-        NPCs.Add(NPC);
-    }
-    auto* SecondShape = NewObject<USphereComponent>(NPCs[3]);
-    NPCs[3]->AddInstanceComponent(SecondShape);
-    SecondShape->SetupAttachment(NPCs[3]->GetRootComponent());
-    SecondShape->InitSphereRadius(60.f);
-    SecondShape->SetCollisionObjectType(ECC_Pawn);
-    SecondShape->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
-    SecondShape->RegisterComponent();
-    int32 Evaluated = 0;
-    auto Near = UMythicCrimeConsequenceSubsystem::FindGuardResponders(*World, Origin, 1500.f, 8, [&](const AMythicNPCCharacter& NPC) {
-        ++Evaluated;
-        return &NPC != NPCs[4];
+    if (!World || !World->SetGameMode(FURL())) return false;
+    World->InitializeActorsForPlay(FURL());
+    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    auto* Events = World->GetSubsystem<UMythicActionEventSubsystem>();
+    if (!Living || !Mass || !Events || !Living->IsSystemActive()) return false;
+    auto* Player = World->SpawnActor<AMythicPlayerState>();
+    if (!Player) return false;
+    InitializeAbilityTestPlayer(Player, false);
+    auto* Avatar = InitializeAbilityTestAvatar<AMythicPlayerController>(Player);
+    if (!Avatar) return false;
+
+    const auto& Roles = Living->GetRoleCatalog();
+    const auto* Grid = Living->GetTerritoryGrid();
+    FMythicNpcSpawnRequest Request;
+    Request.Purpose = EMythicNpcPurpose::Patrol;
+    Request.Role = UMythicPopulationSettings::Get().Patrol.SoldierRoleTag;
+    Request.Cell = FMythicCellCoord(Grid->GetWidth() / 2, Grid->GetHeight() / 2);
+    Request.Location = Grid->CellToWorld(Request.Cell);
+    Living->GetFactionDatabase()->ForEachAliveFaction([&](FMythicFactionId Id, const FMythicFactionData& Faction) {
+        if (!Request.SourceFaction.IsValid() && Faction.bHasCivilianPopulation
+            && Faction.Status == EMythicFactionStatus::Active && Faction.FactionTag != Roles.EnemyFaction) Request.SourceFaction = Id;
     });
-    TestEqual(TEXT("Range uses actor centers and each nearby actor has one eligibility evaluation"), Evaluated, 10);
-    TestEqual(TEXT("A crowded incident admits eight eligible responders"), Near.Num(), 8);
-    if (Near.Num() != 8) return false;
-    TestTrue(TEXT("At equal distance the lower canonical identity wins regardless of spawn order"), Near[0] == NPCs[3] && Near[1] == NPCs[2]);
-    TestTrue(TEXT("The eligibility filter and nearest-first cap exclude the disallowed and farthest actors"),
-        !Near.Contains(NPCs[4]) && !Near.Contains(NPCs.Last()) && Near.Last() == NPCs[10]);
-    NPCs[11]->SetActorLocation(Origin + FVector(20., 0., 0.));
-    auto Moved = UMythicCrimeConsequenceSubsystem::FindGuardResponders(*World, Origin, 1500.f, 1, [](const AMythicNPCCharacter&) { return true; });
-    TestTrue(TEXT("The next dispatch observes an actor's new authoritative position"), Moved.Num() == 1 && Moved[0] == NPCs[11]);
+    MythicNpcSpawner::FSpawnPlan Plan;
+    if (!TestTrue(TEXT("Patrol has an authored guard role"), MythicNpcSpawner::Resolve(*Living, Request, Plan))) return false;
+    TArray<FMythicNpcSpawn> Members;
+    for (int32 Index = 0; Index <= Nearby; ++Index) {
+        if (!MythicNpcSpawner::PrepareSpawn(*Living, Request, Plan, Members.AddDefaulted_GetRef())) return false;
+    }
+    auto& Manager = Mass->GetMutableEntityManager();
+    Manager.FlushCommands();
+    const auto Guards = MythicNpcSpawner::CreateNpcs(Manager, Members);
+    if (!TestEqual(TEXT("Patrol was created"), Guards.Num(), Members.Num())) return false;
+
+    const auto& Body = Living->FindKind(Roles.Kind)->Body;
+    const auto Center = Request.Location + FVector::UpVector * Body.HalfHeight;
+    Avatar->SetActorLocation(Center, false, nullptr, ETeleportType::TeleportPhysics);
+    const float Radius = Body.Radius * Nearby / UE_PI;
+    TArray<MythicNpcSpawner::FAgentSite> Sites;
+    for (int32 Index = 0; Index < Nearby; ++Index) {
+        const auto Heading = FVector::ForwardVector.RotateAngleAxisRad(UE_TWO_PI * Index / Nearby, FVector::UpVector);
+        Sites.Add({Guards[Index], Request.Location + Heading * Radius});
+    }
+    Sites.Add({Guards.Last(), Request.Location + FVector::ForwardVector * (Roles.GuardSearchRadius + Radius)});
+    MythicNpcSpawner::ActivateAgents(Manager, *Living, Sites);
+    const auto Target = Player->GetPersistentEntityId();
+    const auto Roused = UMythicCrimeConsequenceSubsystem::DispatchGuardResponse(*World, Center, Target, Request.SourceFaction);
+    TestEqual(TEXT("Every guard in range answers the same alarm"), Roused, Nearby);
+    for (int32 Index = 0; Index < Guards.Num(); ++Index) {
+        const auto* Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Guards[Index]);
+        if (!TestNotNull(TEXT("Guard has Mass combat state"), Fight)) return false;
+        TestEqual(TEXT("Only the nearby guards receive the order"), Fight->bOrdered && Fight->Focus == Target, Index < Nearby);
+        TestNull(TEXT("An order needs no GAS host"), Living->FindHusk(Guards[Index]));
+    }
+
+    FMythicActionEvent Attack;
+    Attack.IncidentId = FGuid::NewGuid();
+    Attack.Perpetrator = Avatar;
+    Attack.PerpPlayerKey = Player->GetCanonicalPlayerKey();
+    Attack.SubjectEntityId = Members[0].Identity.GetEntityId();
+    Attack.IncidentLocation = Sites[0].Position + FVector::UpVector * Body.HalfHeight;
+    Attack.OverrideCell = Request.Cell;
+    Attack.VictimFactionOverride = Attack.CrimeJurisdictionOverride = Request.SourceFaction;
+    Attack.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
+    Attack.CrimeKind = EMythicCrimeKind::Assault;
+    Attack.ViolenceDisposition = EMythicViolenceDisposition::Unlawful;
+    Events->ObserveViolence(Attack);
+    auto* Witness = NewObject<UMythicWitnessPerceptionProcessor>(World);
+    Witness->CallInitialize(World, Manager.AsShared());
+    UE::Mass::FProcessingContext Context(Manager, 0.f);
+    UE::Mass::Executor::Run(*Witness, Context);
+    const auto* Report = Events->GetRecentCrimeIncidents().FindByPredicate([&](const auto& Crime) {
+        return Crime.IncidentId == Attack.IncidentId;
+    });
+    if (!TestNotNull(TEXT("Mass patrol reports a witnessed assault"), Report)) return false;
+    TestTrue(TEXT("The injured guard identifies the attacker"), Report->bVictimReported);
+    TestEqual(TEXT("Each nearby witness is counted once"), Report->DirectWitnessCount, Nearby);
+    TestEqual(TEXT("Every bystander keeps its own identity"), Report->BystanderWitnessIds.Num(), Nearby - 1);
     return true;
 }
-#endif
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicCrimeNotorietyTest,
-    "Mythic.LivingWorld.CrimeNotoriety",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCrimeStandingTest, "Mythic.LivingWorld.Crime.Standing",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicCrimeNotorietyTest::RunTest(const FString &Parameters) {
-    const float Base = 15.0f;
-    const float DIgnore = UMythicCrimeConsequenceSubsystem::ComputeNotorietyDelta(EMythicMoralSeverity::Ignore, Base);
-    const float DDisapprove = UMythicCrimeConsequenceSubsystem::ComputeNotorietyDelta(EMythicMoralSeverity::Disapprove, Base);
-    const float DCondemn = UMythicCrimeConsequenceSubsystem::ComputeNotorietyDelta(EMythicMoralSeverity::Condemn, Base);
-    const float DHostile = UMythicCrimeConsequenceSubsystem::ComputeNotorietyDelta(EMythicMoralSeverity::Hostile, Base);
+bool FMythicCrimeStandingTest::RunTest(const FString&) {
+    using Crime = UMythicCrimeConsequenceSubsystem;
+    const auto& Rules = UMythicRelationsAndLawSettings::Get();
+    const auto Penalty = [](EMythicMoralSeverity Severity) {
+        return Crime::ComputeCrimePenalty(EMythicCrimeKind::Theft, Severity);
+    };
+    TestEqual(TEXT("An ignored act has no penalty"), Penalty(EMythicMoralSeverity::Ignore), 0.f);
+    TestEqual(TEXT("Disapproval loss"), Penalty(EMythicMoralSeverity::Disapprove), Rules.DisapprovalLoss);
+    TestEqual(TEXT("Condemnation loss"), Penalty(EMythicMoralSeverity::Condemn), Rules.CondemnationLoss);
+    TestEqual(TEXT("Hostile act loss"), Penalty(EMythicMoralSeverity::Hostile), Rules.HostileActLoss);
+    TestTrue(TEXT("More severe crimes cost more standing"), Rules.DisapprovalLoss > 0.f
+        && Rules.DisapprovalLoss < Rules.CondemnationLoss && Rules.CondemnationLoss < Rules.HostileActLoss);
 
-    TestEqual(TEXT("Ignore contributes zero notoriety"), DIgnore, 0.0f);
-    TestNearlyEqual(TEXT("Disapprove = 0.5x base"), DDisapprove, 7.5f);
-    TestNearlyEqual(TEXT("Condemn = 1x base"), DCondemn, 15.0f);
-    TestNearlyEqual(TEXT("Hostile = 2x base"), DHostile, 30.0f);
-
-    TestTrue(TEXT("Ignore <= Disapprove"), DIgnore <= DDisapprove);
-    TestTrue(TEXT("Disapprove < Condemn"), DDisapprove < DCondemn);
-    TestTrue(TEXT("Condemn < Hostile"), DCondemn < DHostile);
-
-    TestNearlyEqual(TEXT("Condemn scales with base"),
-                    UMythicCrimeConsequenceSubsystem::ComputeNotorietyDelta(EMythicMoralSeverity::Condemn, 30.0f), 30.0f);
-    TestEqual(TEXT("Zero base -> zero delta"),
-              UMythicCrimeConsequenceSubsystem::ComputeNotorietyDelta(EMythicMoralSeverity::Hostile, 0.0f), 0.0f);
-
-    const float Threshold = 50.0f;
-    TestFalse(TEXT("Below threshold -> no dispatch"),
-              UMythicCrimeConsequenceSubsystem::ShouldDispatchGuards(49.0f, Threshold,false));
-    TestTrue(TEXT("At threshold -> dispatch"),
-             UMythicCrimeConsequenceSubsystem::ShouldDispatchGuards(50.0f, Threshold,false));
-    TestTrue(TEXT("Above threshold -> dispatch"),
-             UMythicCrimeConsequenceSubsystem::ShouldDispatchGuards(80.0f, Threshold,false));
-
-    TestFalse(TEXT("Already dispatched -> no re-dispatch even above threshold"),
-              UMythicCrimeConsequenceSubsystem::ShouldDispatchGuards(80.0f, Threshold,true));
-    TestFalse(TEXT("Already dispatched AND below threshold -> no dispatch"),
-              UMythicCrimeConsequenceSubsystem::ShouldDispatchGuards(10.0f, Threshold,true));
+    const float Threshold = -50.f;
+    TestFalse(TEXT("Friendly enough to avoid dispatch"), Crime::ShouldDispatchGuards(-49.f, Threshold, false));
+    TestTrue(TEXT("The hostility threshold includes its boundary"), Crime::ShouldDispatchGuards(Threshold, Threshold, false));
+    TestTrue(TEXT("Hostility calls the guard"), Crime::ShouldDispatchGuards(-80.f, Threshold, false));
+    TestFalse(TEXT("A second report waits for the cooldown"), Crime::ShouldDispatchGuards(-80.f, Threshold, true));
 
     return true;
 }
@@ -132,7 +168,7 @@ bool FMythicCrimeIncidentTest::RunTest(const FString &Parameters) {
         || !TestEqual(TEXT("One incident is retained for inspection"), Events->GetRecentCrimeIncidents().Num(), 1)) {
         return false;
     }
-    TestEqual(TEXT("Witness count is retained for one incident"), Events->GetRecentCrimeIncidents()[0].DirectWitnessCount, uint16(3));
+    TestEqual(TEXT("Witness count is retained for one incident"), Events->GetRecentCrimeIncidents()[0].DirectWitnessCount, 3);
 
     Events->GetCrimeReportQueue().PendingReports[0].bPropagated = true;
     Events->GetCrimeReportQueue().FlushPropagated();
@@ -155,12 +191,13 @@ bool FMythicAssaultMurderUpgradeTest::RunTest(const FString &Parameters) {
     UMythicActionEventSubsystem *Events = NewObject<UMythicActionEventSubsystem>(World);
     FMythicCrimeReportQueue &Queue = Events->GetCrimeReportQueue();
 
-    constexpr float Base = 15.0f;
+    const auto& Rules = UMythicRelationsAndLawSettings::Get();
     const float AssaultPenalty = UMythicCrimeConsequenceSubsystem::ComputeCrimePenalty(
-        EMythicCrimeKind::Assault, EMythicMoralSeverity::Hostile, Base);
+        EMythicCrimeKind::Assault, EMythicMoralSeverity::Hostile);
     const float MurderPenalty = UMythicCrimeConsequenceSubsystem::ComputeCrimePenalty(
-        EMythicCrimeKind::Murder, EMythicMoralSeverity::Condemn, Base);
-    TestEqual(TEXT("Assault is half of Murder even when witness sentiment differs"), AssaultPenalty, MurderPenalty * 0.5f);
+        EMythicCrimeKind::Murder, EMythicMoralSeverity::Condemn);
+    TestEqual(TEXT("Assault uses its own grade regardless of sentiment"), AssaultPenalty, Rules.CondemnationLoss);
+    TestEqual(TEXT("Murder uses its own grade regardless of sentiment"), MurderPenalty, Rules.HostileActLoss);
 
     FMythicCrimeRecord Assault;
     Assault.IncidentId = FGuid::NewGuid();
@@ -242,7 +279,6 @@ bool FMythicAssaultMurderUpgradeTest::RunTest(const FString &Parameters) {
     return true;
 }
 
-#if WITH_DEV_AUTOMATION_TESTS
 namespace {
 class FCheckFactionLawSceneEvent : public IAutomationLatentCommand {
 public:

@@ -45,6 +45,7 @@ public:
 
 
     FMythicCrimeReportQueue& GetCrimeReportQueue() { return CrimeReports; }
+    void RetireCrimeReports();
     TConstArrayView<FMythicCrimeRecord> GetRecentCrimeIncidents() const { return RecentCrimeIncidents; }
     void ConfirmCrime(FMythicCrimeRecord Crime, const FMythicWitnessClaim &Claim = {});
     float ConsumeAdditionalCrimePenalty(const FMythicCrimeRecord &Crime, float TotalPenalty);
@@ -84,7 +85,6 @@ private:
 
     friend class UMythicCausalFabric;
     void InstallWitnessClaims(TArray<FMythicPendingActionEvent> &&Restored);
-    int32 PendingActionLimit = 0;
     int32 UnboundClaims = 0;
     int32 WaitingForPawn = 0;
     uint64 WitnessDeadline = 0;
@@ -100,14 +100,11 @@ private:
     TArray<FMythicViolenceDecision> RecentViolenceDecisions;
     TArray<FMythicFactionLawReview> RecentFactionLawDecisions;
     TMap<FCrimeKey, FConfirmedCrime> ConfirmedCrimes;
-    TArray<FCrimeKey> ConfirmationOrder;
-    int32 NextExpiredConfirmationIndex = 0;
 
     void AddViolenceDecision(const FMythicPendingActionEvent &Event, bool bQueuedForWitnessReview);
     void AddFactionLawReview(const FMythicPendingActionEvent &Event, const FMythicFactionLawDecision &Decision,
                             TConstArrayView<FMythicPendingActionEvent> Reports);
     void ResolveCrimeReport(const FMythicCrimeRecord &Crime, EMythicViolenceReportOutcome Outcome);
-    void EnqueuePendingAction(FMythicPendingActionEvent Event);
 
     float PerceptionMultiplier = 1.0f;
 

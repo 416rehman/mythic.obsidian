@@ -150,7 +150,6 @@ UMythicCombatSettings::UMythicCombatSettings() {
     AbilityQueries.MaxResourceGrant = 1000.0f;
     AbilityQueries.MaxActionGroups = 64;
     AbilityQueries.MaxVisitedKeys = 16;
-    AbilityQueries.MaxRetainedActors = 256;
     ArmorWearPerHit = 1;
     WeaponWearPerHit = 1;
     MaxOwnedShieldCount = 32;

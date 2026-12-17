@@ -75,9 +75,9 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Chronicle", meta = (ClampMin = "1"))
     int32 ChronicleLimit;
 
-    /** Unfinished actions per world, from 1 to 65,535. Raise to tolerate longer witness backlogs and larger saves, or lower to discard the oldest review sooner. */
-    UPROPERTY(Config, EditAnywhere, Category = "Witnesses", meta = (ClampMin = "1", ClampMax = "65535"))
-    int32 PendingActionLimit;
+    /** Initial action and witness slots per server world, at least zero. Raise to reduce allocations in busy towns or lower to save startup memory. Both lists grow as needed. */
+    UPROPERTY(Config, EditAnywhere, Category = "Witnesses", meta = (ClampMin = "0"))
+    int32 PendingActionReserve;
 
     using FRuleTable = TMap<FGameplayTag, FMythicResolvedRecordRule>;
     const TSharedPtr<const FRuleTable> &GetRules() const;

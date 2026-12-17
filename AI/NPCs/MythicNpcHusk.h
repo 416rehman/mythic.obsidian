@@ -37,6 +37,7 @@ public:
     float GetBodyScale() const { return BodyScale; }
     float GetCenterHeight() const { return CenterHeight; }
     int32 GetCombatLevel() const { return Data.CombatLevel; }
+    FGameplayTag GetRoleTag() const { return Data.Role; }
     FGameplayTag GetKind() const { return Kind; }
     uint64 GetActivation() const { return Combat.bReady ? Activation : 0; }
     const UMythicNpcKindDefinition *GetProfile() const { return Profile; }

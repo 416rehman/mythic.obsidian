@@ -2,7 +2,6 @@
 
 #include "AI/Mounts/MythicRiddenPawn.h"
 #include "AI/NPCs/MythicNpcHusk.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/MovementComponent.h"
@@ -93,12 +92,6 @@ FMassEntityHandle FMythicLifeRules::ResolveMassEntity(const UWorld *World, const
         return {};
     }
     if (const auto *Husk = Cast<AMythicNpcHusk>(Actor)) return Husk->GetMassSource();
-    if (const UMythicCognitiveBrainComponent *Brain = Actor->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
-        const FMassEntityHandle Source = Brain->GetSourceEntity();
-        if (Source.IsSet()) {
-            return Source;
-        }
-    }
     if (World) {
         if (const UMythicEntityPresentationComponent *Presentation = Actor->FindComponentByClass<UMythicEntityPresentationComponent>()) {
             if (const UMythicPlayerRegistrySubsystem *Players = World->GetSubsystem<UMythicPlayerRegistrySubsystem>()) {

@@ -807,20 +807,19 @@ void SerializeSummaries(FArchive &Ar, MythicWorldRecord::FSummaries &Rows, uint3
 }
 
 void SerializeWitnessClaims(FArchive &Ar, TArray<FMythicPendingActionEvent> &Rows, uint32 Newest) {
-    if (Rows.Num() > MAX_uint16) {
-        Ar.SetError();
-        return;
+    int32 Count = Rows.Num();
+    uint16 ShortCount = static_cast<uint16>(FMath::Min<int32>(Count, MAX_uint16));
+    Ar << ShortCount;
+    if (ShortCount == MAX_uint16) {
+        Ar << Count;
+        if (Count < MAX_uint16) Ar.SetError();
+    } else {
+        Count = ShortCount;
     }
-    uint16 Count = static_cast<uint16>(Rows.Num());
-    Ar << Count;
-    if (Ar.IsLoading()) {
-        if (Ar.IsError() || Count > GetDefault<UMythicWorldRecordSettings>()->PendingActionLimit) {
-            Ar.SetError();
-            return;
-        }
-        Rows.SetNum(Count);
-    }
-    for (auto &Row : Rows) {
+    if (Ar.IsError()) return;
+    if (Ar.IsLoading()) Rows.Reset();
+    for (int32 Index = 0; Index < Count; ++Index) {
+        auto &Row = Ar.IsLoading() ? Rows.AddDefaulted_GetRef() : Rows[Index];
         auto &Event = Row.WorldEvent;
         SerializeWorldRecordEvent(Ar, Event);
         Ar << Row.CrimeKind << Row.ViolenceDisposition << Row.Jurisdiction.Index << Row.IncidentLocation;

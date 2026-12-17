@@ -5,14 +5,15 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "AI/NPCs/MythicAIController.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
-#include "Perception/AIPerceptionComponent.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/MythicCombatRelationshipLibrary.h"
-#include "Misc/MemStack.h"
+#include "Mass/Tags/MythicMassTags.h"
+#include "MassEntityQuery.h"
+#include "MassExecutionContext.h"
 #include "Settings/MythicKnowledgeSettings.h"
 #include "Settings/MythicDecisionSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
+#include "AI/Party/MythicPartyTypes.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Settings/MythicClockSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -233,61 +234,73 @@ void UMythicCognitiveBrainSubsystem::OnWorldEndPlay(UWorld &World) {
     Super::OnWorldEndPlay(World);
 }
 
-void UMythicCognitiveBrainSubsystem::CheckPlayerThreats(UWorld &World, TArrayView<FPlayerThreat> Players) {
+void UMythicCognitiveBrainSubsystem::CheckPlayerThreats(UWorld& World, TArrayView<FPlayerThreat> Players) {
     check(IsInGameThread());
-    if (World.GetNetMode() == NM_Client || Players.IsEmpty()) return;
-
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicDecision_CheckPlayerThreats);
-    int32 Remaining = Players.Num();
-    for (auto &Player : Players) Player.bKnownToHostiles = false;
-    // Controllers can still hold a target after they give up their cognitive slot.
-    for (auto It = World.GetControllerIterator(); It; ++It) {
-        const auto *AI = Cast<AMythicAIController>(It->Get());
-        if (!IsValid(AI) || !IsValid(AI->GetPawn())) continue;
-        const auto *Target = AI->GetCurrentHostileTarget();
-        const auto *Perception = AI->GetAIPerceptionComponent();
-        for (auto &Player : Players) {
-            if (Player.bKnownToHostiles || !Player.Pawn) continue;
-            if (Target != Player.Pawn) {
-                const auto *Info = Perception ? Perception->GetActorInfo(*Player.Pawn) : nullptr;
-                if (!Info || !AMythicAIController::IsSightedOrStruck(*Info)
-                    || AI->GetTeamAttitudeTowards(*Player.Pawn) != ETeamAttitude::Hostile) continue;
-            }
-            Player.bKnownToHostiles = true;
-            if (--Remaining == 0) return;
-        }
+    int32 Remaining = 0;
+    for (auto& Player : Players) {
+        Player.bKnownToHostiles = false;
+        Remaining += Player.Id.IsValid();
     }
+    auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
+    if (!Remaining || !Mass || World.GetNetMode() == NM_Client) return;
+
+    const auto Now = UMythicClockSubsystem::Now(World);
+    auto& Manager = Mass->GetMutableEntityManager();
+    FMassEntityQuery Query(Manager.AsShared());
+    Query.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
+    Query.AddRequirement<FMythicNpcFightFragment>(EMassFragmentAccess::ReadOnly);
+    FMassExecutionContext Context(Manager, 0.f, false);
+    Query.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
+        if (!Remaining) return;
+        for (const auto& Fight : Chunk.GetFragmentView<FMythicNpcFightFragment>()) {
+            const bool bRemembered = Now < Fight.RememberUntil;
+            if (!Fight.Opponent.IsValid() && !bRemembered) continue;
+            for (auto& Player : Players) {
+                if (Player.bKnownToHostiles || !Player.Id.IsValid()) continue;
+                if (Fight.Opponent != Player.Id && !(bRemembered && Fight.Focus == Player.Id)) continue;
+                Player.bKnownToHostiles = true;
+                if (!--Remaining) return;
+            }
+        }
+    });
 }
 
-void UMythicCognitiveBrainSubsystem::ClosePlayerEngagements(AActor &DeadPlayer) {
+void UMythicCognitiveBrainSubsystem::ClosePlayerEngagements(const FMythicEntityId& Player) {
     check(IsInGameThread());
-    auto *Player = Cast<APawn>(&DeadPlayer);
-    UWorld *World = DeadPlayer.GetWorld();
-    if (!World || World->GetNetMode() == NM_Client || !Player || !Player->HasAuthority()
-        || !UMythicCombatRelationshipLibrary::IsPlayerPawn(Player)) {
-        return;
-    }
-    const auto *Life = UMythicLifeComponent::FindHealthComponent(Player);
-    if (!Life || !Life->IsDead()) {
-        return;
-    }
-
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicDecision_ClosePlayerEngagements);
-    // Losing a target can run Blueprint callbacks that change the controller list. Include controllers
-    // with pending orders and no current pursuit, without walking the unembodied population.
-    FMemMark Mark(FMemStack::Get());
-    TArray<TWeakObjectPtr<AMythicAIController>, TMemStackAllocator<>> Controllers;
-    Controllers.Reserve(World->GetNumControllers());
-    for (auto It = World->GetControllerIterator(); It; ++It) {
-        if (auto *AI = Cast<AMythicAIController>(It->Get())) {
-            Controllers.Add(AI);
+    auto* Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+    auto* Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    if (!Mass || !Living || !Player.IsValid()) return;
+
+    auto& Manager = Mass->GetMutableEntityManager();
+    FMassEntityQuery Query(Manager.AsShared());
+    Query.AddRequirement<FMythicNpcFightFragment>(EMassFragmentAccess::ReadWrite);
+    Query.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadWrite);
+    Query.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
+    // A strike can kill a player inside a Mass update. The outer pass owns deferred commands.
+    FMassExecutionContext Context(Manager, 0.f, false);
+    Query.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
+        const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
+        auto Fights = Chunk.GetMutableFragmentView<FMythicNpcFightFragment>();
+        auto Agents = Chunk.GetMutableFragmentView<FMythicNpcAgentFragment>();
+        for (int32 Index = 0; Index < Fights.Num(); ++Index) {
+            auto& Fight = Fights[Index];
+            if (Fight.Focus == Player) {
+                Fight.Focus.Reset();
+                Fight.RememberUntil = 0.;
+                Fight.bOrdered = false;
+            }
+            if (Fight.Opponent != Player) continue;
+            Fight.Opponent.Reset();
+            Fight.Reaction = EMythicEncounterMode::Idle;
+            auto& Agent = Agents[Index];
+            Agent.bEngaged = Agent.bHold = false;
+            Agent.bReplan = true;
+            ReleaseStrike(Identities[Index].GetEntityId());
+            Living->CancelHuskRequest(Chunk.GetEntity(Index));
         }
-    }
-    for (const auto &Controller : Controllers) {
-        if (auto *AI = Controller.Get()) {
-            AI->ReleasePlayerTarget(*Player);
-        }
-    }
+    });
 }
 
 void UMythicCognitiveBrainSubsystem::Register(UMythicCognitiveBrainComponent &Brain) {
@@ -933,6 +946,19 @@ struct FNpcConversation {
 };
 }
 
+void UMythicCognitiveBrainSubsystem::ShareReaction(AMythicPlayerController &Viewer, const FMythicPartyMember &Speaker, float Impact) {
+    auto &World = *Viewer.GetWorld();
+    auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto Row = MythicCurrency::ResolveNpc(World, Speaker.PersistedEntityId);
+    if (!Living || !Living->CanRespond(Row, Speaker.PersistedEntityId, UMythicClockSubsystem::Now(World))) return;
+    const auto *Mind = Row.GetFragmentDataPtr<FMythicPsychodynamicFragment>();
+    FMythicHudNotice Notice;
+    Notice.Kind = EMythicNoticeKind::Dialogue;
+    Notice.Text = SelectNpcLine(*Living, Speaker.PersistedRoleTag, Speaker.OriginalFaction, Speaker.PersistedSpawnCell,
+        Mind ? Mind->Pressure : nullptr, Speaker.SharedBeliefs, Speaker.CachedDisplayName.ToString(), &Viewer, true, Impact);
+    if (!Notice.Text.IsEmpty()) Viewer.ClientRaiseHudNotice(Notice);
+}
+
 void UMythicCognitiveBrainSubsystem::GatherContextActions_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
     TArray<FMythicContextActionOffer> &OutOffers) const {
     FNpcConversation Speaker;
@@ -976,20 +1002,18 @@ void UMythicCognitiveBrainComponent::InjectBelief(const FMythicBelief &Belief) {
     if (Slot == INDEX_NONE) {
         return;
     }
-    const int32 Cap = FMath::Max(1, UMythicKnowledgeSettings::Get().BeliefMemory.MaxBeliefsPerBrain);
-    int32 Weakest = 0;
-    for (int32 Index = 0; Index < Beliefs.Num(); ++Index) {
-        auto &Existing = Beliefs[Index];
-        if (Belief.SourceEventId && Existing.SourceEventId == Belief.SourceEventId) {
-            Existing.Confidence = FMath::Max(Existing.Confidence, Belief.Confidence);
+    UMythicCognitiveBrainSubsystem::Remember(Beliefs, Belief);
+}
+
+void UMythicCognitiveBrainSubsystem::Remember(TArray<FMythicBelief> &Beliefs, const FMythicBelief &Belief) {
+    for (auto &Existing : Beliefs) {
+        if (Existing.SourceEventId != Belief.SourceEventId) continue;
+        if (Belief.SourceEventId || (Existing.EventTag == Belief.EventTag && Existing.Cell == Belief.Cell
+            && Existing.InvolvedFaction == Belief.InvolvedFaction)) {
+            if (Belief.FormationTime > Existing.FormationTime ||
+                (Belief.FormationTime == Existing.FormationTime && Belief.Confidence > Existing.Confidence)) Existing = Belief;
             return;
         }
-        if (Existing.Confidence < Beliefs[Weakest].Confidence) {
-            Weakest = Index;
-        }
-    }
-    if (Beliefs.Num() >= Cap) {
-        Beliefs.RemoveAtSwap(Weakest, 1, EAllowShrinking::No);
     }
     Beliefs.Add(Belief);
 }

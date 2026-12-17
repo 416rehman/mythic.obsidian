@@ -42,6 +42,7 @@ public:
     UFUNCTION(BlueprintPure,Category="Combat Utility") FMythicEntityPresentationInstance GetLockedInstance() const { return LocalLock; }
     UFUNCTION(BlueprintPure,Category="Combat Utility") FMythicEntityPresentationInstance GetVisibleLockedInstance() const;
     UFUNCTION(BlueprintPure,Category="Combat Utility") TArray<FMythicPartyPing> GetActivePings() const;
+    void GatherActivePings(TArray<FMythicPartyPing>& Result) const;
     /** Hostile-only nomination. Current camera aim policy and LOS are required again on every call. */
     bool TryGetLockedAimDirection(float Range,FVector& Direction);
     /** Runs after ordinary local input/ability sampling. No nomination, RPC or pawn movement is performed. */
@@ -75,17 +76,22 @@ private:
     UFUNCTION(Client,Reliable) void ClientReceivePing(FMythicPartyPing Ping);
     UFUNCTION(Client,Reliable) void ClientRemovePing(FGuid Sender,FGuid Id);
     AMythicPlayerController* Controller() const;
-    bool CaptureAim(float Range,FVector& Eye,FVector& Direction,bool& bWorldCursor,FVector& Point) const;
+    bool CaptureAim(float Range, FVector& Eye, FVector& Direction, bool& bWorldCursor, FVector& Point,
+        FMythicEntityPresentationInstance* Contact = nullptr) const;
     bool HasSight(const AMythicPlayerController* Viewer,AActor* Subject,const FVector& Point,bool bRequireLocalView=true) const;
     UMythicEntityPresentationComponent* ResolvePublic(const FMythicEntityPresentationInstance& Instance) const;
     bool ResolveAuthoritySubject(const FMythicEntityPresentationInstance& Instance,AActor*& Actor) const;
     bool IsAuthorityHostile(AActor* Target) const;
     bool HasLiveOwner() const;
-    struct FLockPoint {
+    enum class EUse : uint8 { Lock, Ping };
+    struct FTargetPoint {
         AActor* Actor = nullptr;
         FVector Center = FVector::ZeroVector;
     };
-    bool GetLockPoint(const FMythicEntityPresentationInstance& Instance, bool bAuthority, FLockPoint& Out) const;
+    bool GetTargetPoint(const FMythicEntityPresentationInstance& Instance, bool bAuthority, FTargetPoint& Out,
+        EUse Use = EUse::Lock) const;
+    void DirectCompanions(EMythicPingIntent Intent, const FMythicEntityPresentationInstance& Subject,
+        const FVector& Point, TConstArrayView<AMythicPlayerController*> Controllers);
     bool FitsAim(const FVector& Target, const FVector& Eye, const FVector& Direction, bool bWorldCursor, double& Score) const;
     bool IsRecipientAllowed(AMythicPlayerController* Recipient) const;
     void RevokeAuthorityPing();

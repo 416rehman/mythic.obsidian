@@ -35,7 +35,7 @@ struct FMythicCrimeRecord {
 
     double WorldTime = 0.0;
 
-    uint16 DirectWitnessCount = 0;
+    int32 DirectWitnessCount = 0;
 
     bool bVictimReported = false;
 
@@ -51,15 +51,6 @@ struct FMythicCrimeRecord {
 
 struct FMythicCrimeReportQueue {
     TArray<FMythicCrimeRecord> PendingReports;
-
-    static constexpr int32 MaxQueuedReports = 64;
-
-    void Enqueue(const FMythicCrimeRecord& Record) {
-        if (PendingReports.Num() >= MaxQueuedReports) {
-            PendingReports.RemoveAt(0, 1, EAllowShrinking::No);
-        }
-        PendingReports.Add(Record);
-    }
 
     int32 Num() const { return PendingReports.Num(); }
     bool IsEmpty() const { return PendingReports.Num() == 0; }

@@ -1,9 +1,9 @@
 #include "GAS/Executions/MythicCombatIncident.h"
 
-#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "AbilitySystemComponent.h"
 #include "Engine/World.h"
@@ -14,8 +14,6 @@
 #include "Settings/MythicCombatSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicCurrencyResolver.h"
-#include "World/Entity/MythicEntityPresentationComponent.h"
-#include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -78,18 +76,8 @@ FIncidents::FParticipant FIncidents::Participant(AActor *Actor) {
         if (!Result.Id.IsValid()) Result.Local = FObjectKey(Player);
         return Result;
     }
-    if (const auto *Presentation = Actor->FindComponentByClass<UMythicEntityPresentationComponent>()) {
-        Result.Id = Presentation->GetAuthorityEntityId();
-    }
-    if (!Result.Id.IsValid()) {
-        if (const auto *Life = UMythicLifeComponent::FindHealthComponent(Actor)) {
-            Result.Id = Life->GetBoundEntityId();
-        }
-    }
-    if (!Result.Id.IsValid()) {
-        if (const auto *Npc = Cast<AMythicNPCCharacter>(Actor)) Result.Id = Npc->GetNPCDataRef().EntityId;
-        if (!Result.Id.IsValid()) Result.Local = FObjectKey(Actor);
-    }
+    Result.Id = MythicCurrency::ResolveEntityId(Actor);
+    if (!Result.Id.IsValid()) Result.Local = FObjectKey(Actor);
     return Result;
 }
 
@@ -100,9 +88,9 @@ FIncidents::FKey FIncidents::KeyFor(AActor *Source, AActor &Target, const FMythi
     if (const auto *World = LivingWorld.Get()) {
         if (const auto *Grid = World->GetTerritoryGrid()) Key.Cell = Grid->WorldToCell(Target.GetActorLocation());
     }
-    if (const auto *Brain = Target.FindComponentByClass<UMythicCognitiveBrainComponent>()) {
-        const auto Entity = Brain->GetSourceEntity();
-        const auto *Mass = Entity.IsSet() ? Target.GetWorld()->GetSubsystem<UMassEntitySubsystem>() : nullptr;
+    const auto Entity = FMythicLifeRules::ResolveMassEntity(Target.GetWorld(), &Target);
+    if (Entity.IsSet()) {
+        const auto *Mass = Target.GetWorld()->GetSubsystem<UMassEntitySubsystem>();
         if (Mass && Mass->GetEntityManager().IsEntityValid(Entity)) {
             const auto &Manager = Mass->GetEntityManager();
             if (const auto *Group = Manager.GetFragmentDataPtr<FMythicGroupFragment>(Entity)) Key.Victim.Group = Group->GroupId;
@@ -147,35 +135,8 @@ FHitRollKey FIncidents::Reserve(AActor *Source, AActor &Target, const FMythicEnt
 }
 
 AActor *FIncidents::ResolveSource(const UWorld &World, const FMythicEntityId &Id) {
-    auto IsLiveActor = [&World](const AActor *Actor) {
-        return IsValid(Actor) && Actor->GetWorld() == &World && !Actor->IsActorBeingDestroyed();
-    };
-    const auto *Registry = World.GetSubsystem<UMythicEntityPresentationRegistry>();
-    FMythicEntityPresentationInstance Instance;
-    if (Registry && Registry->FindAuthorityInstance(Id, Instance)) {
-        const auto *Component = Registry->ResolvePresentationComponent(Instance);
-        if (Component && Component->GetAuthorityEntityId() == Id) {
-            AActor *Actor = Component->GetOwner();
-            if (IsLiveActor(Actor)) {
-                if (const auto *NPC = Cast<AMythicNPCCharacter>(Actor)) {
-                    if (!NPC->IsParkedInPool() && NPC->GetNPCDataRef().EntityId == Id) {
-                        return Actor;
-                    }
-                } else {
-                    return Actor;
-                }
-            }
-        }
-    }
-    if (const auto *Actions = World.GetSubsystem<UMythicActionEventSubsystem>()) {
-        if (const auto *Entry = Actions->GetCombatLifeStates().FindEntry(Id)) {
-            AActor *Actor = Entry->BoundActor.Get();
-            if (IsLiveActor(Actor)) {
-                return Actor;
-            }
-        }
-    }
-    return nullptr;
+    auto *Actor = MythicCurrency::ResolveActorForEntity(&World, Id);
+    return IsValid(Actor) && Actor->GetWorld() == &World && !Actor->IsActorBeingDestroyed() ? Actor : nullptr;
 }
 
 AActor *FIncidents::FallSource(AActor &Victim, const FStrikeReceipt &Strike) const {
@@ -203,7 +164,6 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
         if (!Row) return;
     }
 
-    const auto *VictimBrain = Victim.FindComponentByClass<UMythicCognitiveBrainComponent>();
     const auto *Living = LivingWorld.Get();
     const auto *FactionDB = Living ? Living->GetFactionDatabase() : nullptr;
     Row->Subject = Row->Key.Victim.Group ? Participant(&Victim).Id : Row->Key.Victim.Id;
@@ -217,12 +177,12 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
     if (Strike) *Strike = {Id, Now};
     Refresh(Id, *Row, Now);
 
-    auto *Npc = Cast<AMythicNPCCharacter>(&Victim);
+    auto *Npc = Cast<AMythicNpcHusk>(&Victim);
     auto *Threats = World.GetSubsystem<UMythicPublicThreatSubsystem>();
     const auto *Player = CombatPlayer(Source);
     if (!Player) {
-        if (auto *Attacker = Cast<AMythicNPCCharacter>(Source)) {
-            if (Npc && Threats) Threats->RecordHarm(*Attacker, *Npc);
+        if (auto *Attacker = Cast<AMythicNpcHusk>(Source)) {
+            if (Npc && Threats) Threats->RecordHarm(Attacker->GetEntityId(), Npc->GetEntityId());
             if (CombatPlayer(&Victim)) {
                 // Retaliation cannot turn the player who opened a fight into a defender.
                 const auto Reverse = Touch(KeyFor(&Victim, *Attacker), Row->LastContact);
@@ -231,7 +191,7 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
         }
         return;
     }
-    if (!Npc) return;
+    if (!Npc || Npc->Health().IsPracticeTarget()) return;
 
     const auto *Registry = World.GetSubsystem<UMythicPlayerRegistrySubsystem>();
     const auto *Key = Registry ? Registry->FindKeyForObject(Player) : nullptr;
@@ -242,13 +202,13 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
     }
     if (Key->IsEmpty()) return;
     auto &Review = Reviews.FindOrAdd(Id);
-    const FGameplayTag Role = VictimBrain ? VictimBrain->GetRole() : FGameplayTag{};
+    const FGameplayTag Role = Npc->GetRoleTag();
     const auto *Asc = Npc->GetAbilitySystemComponent();
     const bool bExempt = (Asc && Asc->HasMatchingGameplayTag(TAG_NPC_HUNTABLE))
         || IsOutlawTarget(Row->TargetFaction, Role, Living);
     const auto Grade = ClassifyNpcViolence(bExempt, Review.bNpcInitiated);
     if (Review.Disposition == EMythicViolenceDisposition::None || Review.bPublicThreatPrecededAttack) {
-        Review.bPublicThreatPrecededAttack = Threats && Threats->CanDefendAgainstThreat(*Npc, *Key);
+        Review.bPublicThreatPrecededAttack = Threats && Threats->CanDefendAgainstThreat(Row->Subject, *Key);
     }
     Review.Disposition = Review.bPublicThreatPrecededAttack ? EMythicViolenceDisposition::DefenseOfOthers : Grade;
     const auto *Grid = Living ? Living->GetTerritoryGrid() : nullptr;

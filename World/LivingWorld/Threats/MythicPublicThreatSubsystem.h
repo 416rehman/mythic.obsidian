@@ -6,7 +6,6 @@
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "MythicPublicThreatSubsystem.generated.h"
 
-class AMythicNPCCharacter;
 class APawn;
 class UMythicLivingWorldSubsystem;
 struct FMythicPendingActionEvent;
@@ -33,7 +32,6 @@ enum class EMythicPublicDefenseOutcome : uint8 {
 struct FMythicPublicDefenseResolution {
     FGuid IncidentId;
     FMythicEntityId ThreatEntityId;
-    FName ThreatActorName;
     FName DefenderActorName;
     FText SettlementName;
     FMythicFactionId Faction;
@@ -52,19 +50,19 @@ class MYTHIC_API UMythicPublicThreatSubsystem : public UMythicAuthorityWorldSubs
 
 public:
     /** Records harm already accepted by the authority's damage pipeline. */
-    void RecordHarm(AMythicNPCCharacter &Threat, AMythicNPCCharacter &ProtectedVictim);
+    void RecordHarm(const FMythicEntityId& Threat, const FMythicEntityId& Victim);
 
     /** Declares an authored town threat such as an escaped prisoner. Pass the actor responsible if known. */
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Living World|Public Defense")
-    bool DeclarePublicThreat(AMythicNPCCharacter *Threat, AActor *ResponsibleActor);
+    bool DeclarePublicThreat(const FMythicEntityId& Threat, AActor *ResponsibleActor);
 
     /** Ends an authored threat when it surrenders, is captured, or is otherwise resolved. */
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Living World|Public Defense")
-    bool ClearPublicThreat(AMythicNPCCharacter *Threat);
+    bool ClearPublicThreat(const FMythicEntityId& Threat);
 
-    bool CanDefendAgainstThreat(const AMythicNPCCharacter &Threat, const FString &PlayerKey) const;
-    void ResolveKilledThreat(AMythicNPCCharacter &Threat, APawn &Defender, const FString &DefenderKey,
-                             bool bDefenderStartedFight);
+    bool CanDefendAgainstThreat(const FMythicEntityId& Threat, const FString &PlayerKey) const;
+    void ResolveKilledThreat(const FMythicEntityId& Threat, const FVector& Location, APawn& Defender,
+        const FString& DefenderKey, bool bDefenderStartedFight);
     void CompleteDefenseWitnessPass(const FMythicPendingActionEvent &Event, TConstArrayView<FMythicEntityId> WitnessIds);
     void DiscardDefenseWitnessPass(const FMythicPendingActionEvent &Event);
 
@@ -88,17 +86,16 @@ private:
         FMythicPublicDefenseResolution Resolution;
         TWeakObjectPtr<APawn> Defender;
         FString DefenderKey;
-        double ExpiresAt = 0.0;
     };
 
-    bool RegisterThreat(const AMythicNPCCharacter &Threat, const FMythicSettlementData &Settlement,
+    bool RegisterThreat(const FMythicEntityId& EntityId, const FMythicSettlementData &Settlement,
                         FMythicCellCoord Cell, const FVector &Location, EMythicPublicThreatSource Source,
                         FString ResponsiblePlayerKey);
-    const FActiveThreat *FindCurrentThreat(const AMythicNPCCharacter &Threat, UMythicLivingWorldSubsystem &LivingWorld) const;
     bool TakePendingDefense(const FMythicPendingActionEvent &Event, FPendingDefense &Out);
     void PruneExpired(double Now);
     void StoreResolution(FMythicPublicDefenseResolution Resolution);
 
+    double NextExpiry = TNumericLimits<double>::Max();
     TMap<FMythicEntityId, FActiveThreat> ActiveThreats;
     TMap<FGuid, FPendingDefense> PendingDefenses;
     TArray<FMythicPublicDefenseResolution> RecentResolutions;

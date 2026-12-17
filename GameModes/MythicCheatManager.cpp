@@ -1747,23 +1747,22 @@ void UMythicCheatManager::MythLivingWorldParty() {
         PlayerKey = PS->GetCanonicalPlayerKey();
     }
 
-    TArray<FMythicPartyMember> Members;
-    const int32 PartySize = PartySys->GetPartyMembers(PlayerKey, Members);
+    const auto Members = PartySys->PartyView(PlayerKey);
 
     UE_LOG(Myth, Warning, TEXT(""));
-    UE_LOG(Myth, Warning, TEXT("=== PARTY (Player %s, %d members) ==="), *PlayerKey, PartySize);
+    UE_LOG(Myth, Warning, TEXT("=== PARTY (Player %s, %d members) ==="), *PlayerKey, Members.Num());
 
     for (int32 i = 0; i < Members.Num(); ++i) {
         const FMythicPartyMember &M = Members[i];
         UE_LOG(Myth, Warning, TEXT("  [%d] %s | Loyalty: %.2f | Betrayal: %.2f | Beliefs: %d"),
                i,
-               M.NPCActor.IsValid() ? TEXT("Valid") : TEXT("Invalid"),
+               *M.CachedDisplayName.ToString(),
                M.LoyaltyScore,
                M.BetrayalPressure,
                M.SharedBeliefs.Num());
     }
 
-    if (PartySize == 0) {
+    if (Members.IsEmpty()) {
         UE_LOG(Myth, Warning, TEXT("  (no companions)"));
     }
 

@@ -15,6 +15,7 @@
 #include "GAS/Effects/MythicRestoreCondition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicTags_GAS.h"
 #include "AbilitySystemGlobals.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
@@ -235,6 +236,25 @@ bool UMythicLivingWorldSubsystem::ReadNpcNeeds(FMassEntityHandle Entity, const F
     const auto *Mass = World ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
     if (!Mass || !Mass->GetEntityManager().IsEntityValid(Entity)) return false;
     return ReadNpcNeeds(FMassEntityView(Mass->GetEntityManager(), Entity), Expected, UMythicClockSubsystem::Now(*World), Hunger, Thirst);
+}
+
+bool UMythicLivingWorldSubsystem::CanRespond(const FMassEntityView& View, const FMythicEntityId& Expected, double Now) const {
+    const auto* Row = View.IsSet() ? FindBodyCondition(View, Expected) : nullptr;
+    if (!Row || !Row->Values.Life.IsAlive()) return false;
+    if (const auto* Husk = FindHusk(View.GetEntity())) {
+        const auto& Life = Husk->Health();
+        return Husk->GetEntityId() == Expected && Life.IsInitialized() && !Life.IsDowned() && !Life.IsDead()
+            && Life.GetHealth() > 0.f && !Husk->Abilities().HasMatchingGameplayTag(GAS_DEBUFF_STUNNED)
+            && !Husk->Abilities().HasMatchingGameplayTag(GAS_DEBUFF_FROZEN);
+    }
+    if (Row->StatusSpill == INDEX_NONE) return true;
+    if (!BodyStatusSpills.IsValidIndex(Row->StatusSpill)) return false;
+    const auto& Spill = BodyStatusSpills[Row->StatusSpill];
+    const double Elapsed = FMath::Max(0., Now - Row->Values.WrittenAt);
+    return Spill.Entity == View.GetEntity() && !Spill.Groups.ContainsByPredicate([Elapsed](const FMythicStatusSpill& Group) {
+        return !Group.bInhibited && Group.Remaining > Elapsed
+            && (Group.GrantedState.MatchesTag(GAS_DEBUFF_STUNNED) || Group.GrantedState.MatchesTag(GAS_DEBUFF_FROZEN));
+    });
 }
 
 bool UMythicLivingWorldSubsystem::ReadNpcNeeds(const FMassEntityView &View, const FMythicEntityId &Expected, double Now,
@@ -2149,6 +2169,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             using Storage = std::remove_reference_t<decltype(Pending)>;
             if constexpr (std::is_same_v<T, UMythicPersistentNPCRegistry>) {
                 Owner->InstallCheckpoint(*Pending.Get());
+                } else if constexpr (std::is_same_v<T, UMythicPartySubsystem>) {
+                    if (!Owner->InstallCheckpoint(MoveTemp(Pending))) return false;
             } else if constexpr (!std::is_same_v<T, Storage>) {
                 Owner->InstallCheckpoint(MoveTemp(Pending));
             }

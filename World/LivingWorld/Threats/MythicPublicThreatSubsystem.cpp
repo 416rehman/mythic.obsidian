@@ -1,10 +1,11 @@
 #include "World/LivingWorld/Threats/MythicPublicThreatSubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
-#include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/Tags/MythicMassTags.h"
+#include "MassCommonFragments.h"
+#include "MassEntityView.h"
 #include "Engine/World.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "Player/MythicFactionStandingComponent.h"
 #include "Player/MythicPlayerController.h"
@@ -12,23 +13,17 @@
 #include "Player/MythicPlayerState.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "UI/HUD/MythicHudNotice.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 namespace {
-constexpr double ThreatLifetimeSeconds = 45.0;
-constexpr double WitnessLifetimeSeconds = 10.0;
-constexpr int32 MaxActiveThreats = 128;
-constexpr int32 MaxPendingDefenses = 128;
-constexpr int32 MaxRecentResolutions = 64;
-constexpr int32 MaxReportedWitnessIds = 4;
-constexpr int32 MaxOwnerDepth = 8;
-
 UMythicLivingWorldSubsystem *ResolveDefenseLivingWorld(const UWorld *World) {
     UMythicLivingWorldSubsystem *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     return LivingWorld && LivingWorld->IsSystemActive() ? LivingWorld : nullptr;
@@ -55,22 +50,17 @@ bool FindDefenseSettlement(UMythicLivingWorldSubsystem &LivingWorld, const FVect
     return Factions && Factions->GetFaction(OutSettlement.GoverningFaction, Faction);
 }
 
-bool IsCurrentDefenseNPC(const AMythicNPCCharacter &NPC, const UWorld *World) {
-    const UMythicLifeComponent *Life = NPC.LifeComponent;
-    return IsValid(&NPC) && NPC.GetWorld() == World && NPC.HasAuthority() && !NPC.IsHidden()
-        && NPC.IsBodyReadyForLocalPresentation() && NPC.GetNPCDataRef().EntityId.IsValid()
-        && Life && Life->IsInitialized() && !Life->IsDead();
-}
-
-bool IsProtectedResident(const AMythicNPCCharacter &NPC, FMythicFactionId Faction) {
-    const auto *Brain = NPC.FindComponentByClass<UMythicCognitiveBrainComponent>();
-    if (!Brain || Brain->GetFaction() != Faction) return false;
-    const auto* Role = MythicNpcSpawner::GetRoles().Find(Brain->GetRole());
-    return Role && Role->bProtectedResident;
+FMassEntityView DefenseParticipant(const UWorld& World, const FMythicEntityId& Id) {
+    const auto Npc = MythicCurrency::ResolveNpc(World, Id);
+    if (!Npc.IsSet() || Npc.HasTag<FMythicDeadTag>() || !Npc.GetFragmentDataPtr<FTransformFragment>()) return {};
+    const auto* Domestic = Npc.GetFragmentDataPtr<FMythicDomesticFragment>();
+    if (Domestic && Domestic->Owner.IsValid()) return {};
+    const auto* Condition = Npc.GetFragmentDataPtr<FMythicConditionFragment>();
+    return Condition && !Condition->Values.Life.IsDead() ? Npc : FMassEntityView{};
 }
 
 const AMythicPlayerState *GetResponsiblePlayer(AActor *Actor) {
-    for (int32 Depth = 0; IsValid(Actor) && Depth < MaxOwnerDepth; ++Depth, Actor = Actor->GetOwner()) {
+    for (; IsValid(Actor); Actor = Actor->GetOwner()) {
         APawn *Pawn = nullptr;
         AController *Controller = nullptr;
         APlayerState *PlayerState = nullptr;
@@ -102,53 +92,50 @@ const FMythicFactionRecognitionRule *FindDefenseRule(const UMythicLivingWorldSub
 }
 }
 
-void UMythicPublicThreatSubsystem::RecordHarm(AMythicNPCCharacter &Threat, AMythicNPCCharacter &ProtectedVictim) {
-    UWorld *World = GetWorld();
-    UMythicLivingWorldSubsystem *LivingWorld = ResolveDefenseLivingWorld(World);
-    if (!LivingWorld || &Threat == &ProtectedVictim || !IsCurrentDefenseNPC(Threat, World)
-        || !IsCurrentDefenseNPC(ProtectedVictim, World) || Threat.LifeComponent->GetHealth() <= 0.0f
-        || GetResponsiblePlayer(&Threat) || GetResponsiblePlayer(&ProtectedVictim)) {
-        return;
-    }
+void UMythicPublicThreatSubsystem::RecordHarm(const FMythicEntityId& Threat, const FMythicEntityId& Victim) {
+    auto* World = GetWorld();
+    auto* Living = ResolveDefenseLivingWorld(World);
+    if (!Living || Threat == Victim) return;
+    const auto Resident = DefenseParticipant(*World, Victim);
+    if (!Resident.IsSet()) return;
+    const auto& Identity = Resident.GetFragmentData<FMythicIdentityFragment>();
+    const auto* Role = MythicNpcSpawner::GetRoles().Find(Identity.GetRoleTag());
+    if (!Role || !Role->bProtectedResident || !DefenseParticipant(*World, Threat).IsSet()) return;
 
     FMythicSettlementData Settlement;
     FMythicCellCoord Cell;
-    const FVector Location = ProtectedVictim.GetActorLocation();
-    if (FindDefenseSettlement(*LivingWorld, Location, Settlement, Cell)
-        && IsProtectedResident(ProtectedVictim, Settlement.GoverningFaction)) {
+    const auto Location = Resident.GetFragmentData<FTransformFragment>().GetTransform().GetLocation();
+    if (FindDefenseSettlement(*Living, Location, Settlement, Cell) && Identity.GetFaction() == Settlement.GoverningFaction) {
         RegisterThreat(Threat, Settlement, Cell, Location, EMythicPublicThreatSource::HarmToResident, {});
     }
 }
 
-bool UMythicPublicThreatSubsystem::DeclarePublicThreat(AMythicNPCCharacter *Threat, AActor *ResponsibleActor) {
-    UWorld *World = GetWorld();
-    UMythicLivingWorldSubsystem *LivingWorld = ResolveDefenseLivingWorld(World);
-    if (!LivingWorld || !IsValid(Threat) || !IsCurrentDefenseNPC(*Threat, World) || Threat->LifeComponent->GetHealth() <= 0.0f
-        || GetResponsiblePlayer(Threat) || (ResponsibleActor && (!IsValid(ResponsibleActor)
-            || ResponsibleActor->GetWorld() != World || !ResponsibleActor->HasAuthority()))) {
-        return false;
-    }
+bool UMythicPublicThreatSubsystem::DeclarePublicThreat(const FMythicEntityId& Threat, AActor* ResponsibleActor) {
+    auto* World = GetWorld();
+    auto* LivingWorld = ResolveDefenseLivingWorld(World);
+    if (!LivingWorld || (ResponsibleActor && (!IsValid(ResponsibleActor) || ResponsibleActor->GetWorld() != World
+        || !ResponsibleActor->HasAuthority()))) return false;
+    const auto Npc = DefenseParticipant(*World, Threat);
+    if (!Npc.IsSet()) return false;
 
     FMythicSettlementData Settlement;
     FMythicCellCoord Cell;
-    const FVector Location = Threat->GetActorLocation();
+    const auto Location = Npc.GetFragmentData<FTransformFragment>().GetTransform().GetLocation();
     if (!FindDefenseSettlement(*LivingWorld, Location, Settlement, Cell)) {
         return false;
     }
 
     const AMythicPlayerState *ResponsiblePlayer = GetResponsiblePlayer(ResponsibleActor);
-    return RegisterThreat(*Threat, Settlement, Cell, Location, EMythicPublicThreatSource::Scripted,
+    return RegisterThreat(Threat, Settlement, Cell, Location, EMythicPublicThreatSource::Scripted,
                           ResponsiblePlayer ? ResponsiblePlayer->GetCanonicalPlayerKey() : FString());
 }
 
-bool UMythicPublicThreatSubsystem::ClearPublicThreat(AMythicNPCCharacter *Threat) {
-    UWorld *World = GetWorld();
-    if (!World || World->GetNetMode() == NM_Client || !IsValid(Threat) || Threat->GetWorld() != World || !Threat->HasAuthority()) {
-        return false;
-    }
+bool UMythicPublicThreatSubsystem::ClearPublicThreat(const FMythicEntityId& Threat) {
+    auto *World = GetWorld();
+    if (!World || World->GetNetMode() == NM_Client) return false;
 
     FActiveThreat Removed;
-    if (!ActiveThreats.RemoveAndCopyValue(Threat->GetNPCDataRef().EntityId, Removed)) {
+    if (!ActiveThreats.RemoveAndCopyValue(Threat, Removed)) {
         return false;
     }
     Removed.Resolution.Outcome = EMythicPublicDefenseOutcome::Cleared;
@@ -157,32 +144,26 @@ bool UMythicPublicThreatSubsystem::ClearPublicThreat(AMythicNPCCharacter *Threat
     return true;
 }
 
-bool UMythicPublicThreatSubsystem::CanDefendAgainstThreat(const AMythicNPCCharacter &Threat, const FString &PlayerKey) const {
-    UMythicLivingWorldSubsystem *LivingWorld = ResolveDefenseLivingWorld(GetWorld());
-    const FActiveThreat *Active = LivingWorld ? FindCurrentThreat(Threat, *LivingWorld) : nullptr;
-    return Active && !PlayerKey.IsEmpty() && PlayerKey != Active->ResponsiblePlayerKey;
-}
-
-const UMythicPublicThreatSubsystem::FActiveThreat *UMythicPublicThreatSubsystem::FindCurrentThreat(
-    const AMythicNPCCharacter &Threat, UMythicLivingWorldSubsystem &LivingWorld) const {
-    const UWorld *World = GetWorld();
-    const FActiveThreat *Active = ActiveThreats.Find(Threat.GetNPCDataRef().EntityId);
-    if (!World || !Active || Active->HasExpired(UMythicClockSubsystem::Now(*World)) || !IsCurrentDefenseNPC(Threat, World)) {
-        return nullptr;
-    }
-
+bool UMythicPublicThreatSubsystem::CanDefendAgainstThreat(const FMythicEntityId& Threat, const FString& PlayerKey) const {
+    const auto* Active = ActiveThreats.Find(Threat);
+    if (!Active || PlayerKey.IsEmpty() || PlayerKey == Active->ResponsiblePlayerKey) return false;
+    const auto* World = GetWorld();
+    auto* Living = ResolveDefenseLivingWorld(World);
+    if (!Living || Active->HasExpired(UMythicClockSubsystem::Now(*World))) return false;
+    const auto Npc = DefenseParticipant(*World, Threat);
+    if (!Npc.IsSet()) return false;
     FMythicSettlementData Settlement;
     FMythicCellCoord Cell;
-    return FindDefenseSettlement(LivingWorld, Threat.GetActorLocation(), Settlement, Cell)
-        && Settlement.SettlementId == Active->SettlementId && Settlement.GoverningFaction == Active->Resolution.Faction
-        ? Active : nullptr;
+    const auto Location = Npc.GetFragmentData<FTransformFragment>().GetTransform().GetLocation();
+    return FindDefenseSettlement(*Living, Location, Settlement, Cell)
+        && Settlement.SettlementId == Active->SettlementId && Settlement.GoverningFaction == Active->Resolution.Faction;
 }
 
-bool UMythicPublicThreatSubsystem::RegisterThreat(const AMythicNPCCharacter &Threat, const FMythicSettlementData &Settlement,
+bool UMythicPublicThreatSubsystem::RegisterThreat(const FMythicEntityId& EntityId, const FMythicSettlementData &Settlement,
                                                  FMythicCellCoord Cell, const FVector &Location,
                                                  EMythicPublicThreatSource Source, FString ResponsiblePlayerKey) {
     const double Now = UMythicClockSubsystem::Now(*GetWorld());
-    const FMythicEntityId EntityId = Threat.GetNPCDataRef().EntityId;
+    const double ExpiresAt = Now + UMythicRelationsAndLawSettings::Get().PublicThreatSeconds;
     if (FActiveThreat *Existing = ActiveThreats.Find(EntityId); Existing && !Existing->HasExpired(Now)) {
         if (Existing->SettlementId != Settlement.SettlementId || Existing->Resolution.Faction != Settlement.GoverningFaction) {
             return false;
@@ -195,22 +176,18 @@ bool UMythicPublicThreatSubsystem::RegisterThreat(const AMythicNPCCharacter &Thr
             Existing->Resolution.WorldTime = Now;
             StoreResolution(Existing->Resolution);
         }
-        Existing->ExpiresAt = Now + ThreatLifetimeSeconds;
+        Existing->ExpiresAt = ExpiresAt;
         return true;
     }
 
     PruneExpired(Now);
-    if (ActiveThreats.Num() >= MaxActiveThreats) {
-        return false;
-    }
-
     FActiveThreat &Active = ActiveThreats.Add(EntityId);
     Active.SettlementId = Settlement.SettlementId;
     Active.ResponsiblePlayerKey = MoveTemp(ResponsiblePlayerKey);
-    Active.ExpiresAt = Now + ThreatLifetimeSeconds;
+    Active.ExpiresAt = ExpiresAt;
+    if (Source == EMythicPublicThreatSource::HarmToResident) NextExpiry = FMath::Min(NextExpiry, ExpiresAt);
     Active.Resolution.IncidentId = FGuid::NewGuid();
     Active.Resolution.ThreatEntityId = EntityId;
-    Active.Resolution.ThreatActorName = Threat.GetFName();
     Active.Resolution.SettlementName = Settlement.DisplayName;
     Active.Resolution.Faction = Settlement.GoverningFaction;
     Active.Resolution.Location = Location;
@@ -221,28 +198,26 @@ bool UMythicPublicThreatSubsystem::RegisterThreat(const AMythicNPCCharacter &Thr
     return true;
 }
 
-void UMythicPublicThreatSubsystem::ResolveKilledThreat(AMythicNPCCharacter &Threat, APawn &Defender,
-                                                      const FString &DefenderKey, bool bDefenderStartedFight) {
+void UMythicPublicThreatSubsystem::ResolveKilledThreat(const FMythicEntityId& Threat, const FVector& Location,
+    APawn& Defender, const FString& DefenderKey, bool bDefenderStartedFight) {
     UWorld *World = GetWorld();
     UMythicLivingWorldSubsystem *LivingWorld = ResolveDefenseLivingWorld(World);
     const auto *Player = Defender.GetPlayerState<AMythicPlayerState>();
-    if (!LivingWorld || !IsCurrentDefenseNPC(Threat, World) || Threat.LifeComponent->GetHealth() > 0.0f
+    if (!LivingWorld || !Threat.IsValid()
         || !IsValid(&Defender) || Defender.GetWorld() != World || !Defender.HasAuthority() || !Player
         || DefenderKey.IsEmpty() || Player->GetCanonicalPlayerKey() != DefenderKey) {
         return;
     }
 
     const double Now = UMythicClockSubsystem::Now(*World);
-    PruneExpired(Now);
     FActiveThreat Active;
-    if (!ActiveThreats.RemoveAndCopyValue(Threat.GetNPCDataRef().EntityId, Active)) {
+    if (!ActiveThreats.RemoveAndCopyValue(Threat, Active) || Active.HasExpired(Now)) {
         return;
     }
 
     FMythicPublicDefenseResolution &Resolution = Active.Resolution;
-    Resolution.ThreatActorName = Threat.GetFName();
     Resolution.DefenderActorName = Defender.GetFName();
-    Resolution.Location = Threat.GetActorLocation();
+    Resolution.Location = Location;
     Resolution.WorldTime = Now;
     FMythicSettlementData Settlement;
     UMythicActionEventSubsystem *ActionEvents = World->GetSubsystem<UMythicActionEventSubsystem>();
@@ -253,7 +228,7 @@ void UMythicPublicThreatSubsystem::ResolveKilledThreat(AMythicNPCCharacter &Thre
         Resolution.Outcome = EMythicPublicDefenseOutcome::ResponsiblePlayer;
     } else if (bDefenderStartedFight) {
         Resolution.Outcome = EMythicPublicDefenseOutcome::DefenderInitiated;
-    } else if (PendingDefenses.Num() >= MaxPendingDefenses || !ActionEvents) {
+    } else if (!ActionEvents) {
         Resolution.Outcome = EMythicPublicDefenseOutcome::QueueExpired;
     } else {
         Resolution.Outcome = EMythicPublicDefenseOutcome::AwaitingWitness;
@@ -267,11 +242,11 @@ void UMythicPublicThreatSubsystem::ResolveKilledThreat(AMythicNPCCharacter &Thre
     Pending.Resolution = Resolution;
     Pending.Defender = &Defender;
     Pending.DefenderKey = DefenderKey;
-    Pending.ExpiresAt = Now + WitnessLifetimeSeconds;
 
     FMythicActionEvent Action;
     Action.Perpetrator = &Defender;
-    Action.Victim = &Threat;
+    Action.IncidentLocation = Location;
+    Action.VictimFactionOverride = MythicCurrency::ResolveNpcFaction(*World, Threat);
     Action.ActionTag = TAG_LIVINGWORLD_ACTION_PUBLIC_DEFENSE;
     Action.CategoryFlags = EMythicEventCategory::Combat;
     Action.OverrideCell = Resolution.Cell;
@@ -303,16 +278,7 @@ void UMythicPublicThreatSubsystem::CompleteDefenseWitnessPass(const FMythicPendi
 
     FMythicPublicDefenseResolution &Resolution = Pending.Resolution;
     UWorld *World = GetWorld();
-    if (Pending.ExpiresAt < UMythicClockSubsystem::Now(*World)) {
-        Resolution.Outcome = EMythicPublicDefenseOutcome::QueueExpired;
-        StoreResolution(MoveTemp(Resolution));
-        return;
-    }
-
     for (const FMythicEntityId &WitnessId : WitnessIds) {
-        if (Resolution.WitnessIds.Num() >= MaxReportedWitnessIds) {
-            break;
-        }
         if (WitnessId.IsValid() && WitnessId != Resolution.ThreatEntityId) {
             Resolution.WitnessIds.AddUnique(WitnessId);
         }
@@ -375,16 +341,14 @@ void UMythicPublicThreatSubsystem::DiscardDefenseWitnessPass(const FMythicPendin
 }
 
 void UMythicPublicThreatSubsystem::PruneExpired(double Now) {
+    if (Now <= NextExpiry) return;
+    NextExpiry = TNumericLimits<double>::Max();
     for (auto It = ActiveThreats.CreateIterator(); It; ++It) {
-        if (It.Value().HasExpired(Now)) {
+        const auto& Threat = It.Value();
+        if (Threat.HasExpired(Now)) {
             It.RemoveCurrent();
-        }
-    }
-    for (auto It = PendingDefenses.CreateIterator(); It; ++It) {
-        if (It.Value().ExpiresAt < Now) {
-            It.Value().Resolution.Outcome = EMythicPublicDefenseOutcome::QueueExpired;
-            StoreResolution(MoveTemp(It.Value().Resolution));
-            It.RemoveCurrent();
+        } else if (Threat.Resolution.Source == EMythicPublicThreatSource::HarmToResident) {
+            NextExpiry = FMath::Min(NextExpiry, Threat.ExpiresAt);
         }
     }
 }
@@ -398,7 +362,7 @@ void UMythicPublicThreatSubsystem::VisitDefenseMarkers(double Now, bool bInclude
             }
         }
         for (const auto& Pair : PendingDefenses) {
-            if (Pair.Value.ExpiresAt >= Now && !Visit(Pair.Value.Resolution)) {
+            if (!Visit(Pair.Value.Resolution)) {
                 return;
             }
         }
@@ -418,7 +382,7 @@ void UMythicPublicThreatSubsystem::StoreResolution(FMythicPublicDefenseResolutio
     RecentResolutions.RemoveAll([&Resolution](const FMythicPublicDefenseResolution &Previous) {
         return Previous.IncidentId == Resolution.IncidentId;
     });
-    if (RecentResolutions.Num() >= MaxRecentResolutions) {
+    if (RecentResolutions.Num() >= UMythicRelationsAndLawSettings::Get().PublicDefenseHistory && !RecentResolutions.IsEmpty()) {
         RecentResolutions.RemoveAt(0, 1, EAllowShrinking::No);
     }
     UE_LOG(LogMythLivingWorld, Verbose, TEXT("Public defense: Incident=%s Outcome=%d Faction=%d Witnesses=%d Standing=%.2f"),

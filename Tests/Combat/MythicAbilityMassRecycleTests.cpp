@@ -9,32 +9,18 @@
 #include "EngineUtils.h"
 #include "MassEntitySubsystem.h"
 #include "MassEntityManager.h"
-#include "MassEntityView.h"
-#include "Mass/Fragments/MythicMassFragments.h"
-#include "Mass/Tags/MythicMassTags.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "AI/NPCs/MythicNpcHusk.h"
+#include "Mass/MythicNpcAgent.h"
+#include "Replication/MythicNpcReplication.h"
 #include "AI/Party/PartySubsystem.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
-#include "AI/NPCs/MythicNPCAIController.h"
-#include "AIController.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
-#include "Settings/MythicPopulationSettings.h"
-#include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/Territory/TerritoryGrid.h"
-#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
-#include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
-#include "World/LivingWorld/MythicTags_LivingWorld.h"
-#include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "Player/MythicFactionStandingComponent.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "Dom/JsonObject.h"
-#include "Serialization/JsonSerializer.h"
 #include "UObject/ObjectKey.h"
 #include "Misc/ScopeExit.h"
 
@@ -50,30 +36,22 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("the gameplay world establishes authority"),World->SetGameMode(FURL()))) return false;
     World->InitializeActorsForPlay(FURL());
     int32 Replicators = 0;
-    for (TActorIterator<AActor> It(World); It; ++It) {
-        if (It->IsA<AMythicNPCCharacter>() || It->IsA<AMythicLivingWorldReplicator>()) {
-            if (!TestTrue(TEXT("runtime bodies and the replicator use dynamic network identity"),
-                !It->bNetLoadOnClient && !It->IsNetStartupActor() && !It->IsNameStableForNetworking())) return false;
-            Replicators += It->IsA<AMythicLivingWorldReplicator>();
-        }
+    for (TActorIterator<AMythicLivingWorldReplicator> It(World); It; ++It) {
+        if (!TestTrue(TEXT("the replicator has a dynamic network identity"),
+            !It->bNetLoadOnClient && !It->IsNetStartupActor() && !It->IsNameStableForNetworking())) return false;
+        ++Replicators;
     }
     if (!TestEqual(TEXT("one LivingWorld replicator belongs to the authoritative world"),Replicators,1)) return false;
     auto* LWS=Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Mass=World->GetSubsystem<UMassEntitySubsystem>();
     auto* PresentationRegistry=World->GetSubsystem<UMythicEntityPresentationRegistry>();
-    if (!TestTrue(TEXT("real Mass, living world and presentation registries are available"),LWS && Mass && PresentationRegistry && LWS->GetFactionDatabase() && LWS->GetTerritoryGrid() && LWS->GetPersistentNPCRegistry())) return false;
-    const auto& Pop=UMythicPopulationSettings::Get(); auto* Identities=LWS->GetPersistentNPCRegistry();
-    if (!TestTrue(TEXT("production embodiment pooling is enabled"),Pop.EmbodimentPool.bEnableEmbodimentPooling && Pop.EmbodimentPool.EmbodimentPoolMaxPerClass>0)) return false;
-    UClass* ActorClass=LWS->GetRoleBodyClass();
-    if (!TestNotNull(TEXT("configured production NPC class resolves"),ActorClass)) return false;
-    FMythicFactionId Faction; FMythicFactionData FactionData;
-    LWS->GetFactionDatabase()->ForEachAliveFaction([&](FMythicFactionId Id,const FMythicFactionData& Data) {
-        if ((!Faction.IsValid() || (FactionData.bCanNegotiate && !Data.bCanNegotiate) || (FactionData.bCanNegotiate==Data.bCanNegotiate && Id.Index<Faction.Index))) { Faction=Id; FactionData=Data; }
-    });
-    if (!TestTrue(TEXT("authored living faction exists"),Faction.IsValid())) return false;
+    auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    if (!TestTrue(TEXT("authority registries exist"), LWS && Mass && Views && PresentationRegistry && LWS->GetFactionDatabase())) return false;
+    const auto Faction = MythicTestIdentity::CivicFaction(*LWS);
+    if (!TestTrue(TEXT("the world has a civic faction"), Faction.IsValid())) return false;
     auto* Player=World->SpawnActor<AMythicPlayerState>(); InitializeAbilityTestPlayer(Player); auto* Avatar=InitializeAbilityTestAvatar(Player);
     if (!TestNotNull(TEXT("production player avatar initializes"),Avatar)) return false;
-    if (FactionData.bCanNegotiate) Player->GetFactionStanding()->SetStanding(Faction,Player->GetFactionStanding()->GetHostileThreshold());
+    Player->GetFactionStanding()->SetStanding(Faction, Player->GetFactionStanding()->GetHostileThreshold());
     auto* ASC=Player->GetMythicAbilitySystemComponent(); auto* Skills=Player->GetSkillComponent();
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(),100);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(),100);
@@ -86,86 +64,42 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
     auto* WindowA=Cast<UMythicGA_AbilityWindow>(SpecA->GetPrimaryInstance()); auto* WindowB=Cast<UMythicGA_AbilityWindow>(SpecB->GetPrimaryInstance());
     if (!TestTrue(TEXT("both probes are production windows"),WindowA && WindowB)) return false;
     auto& Manager=Mass->GetMutableEntityManager();
-    const UScriptStruct* Composition[]={FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(),FMythicScheduleFragment::StaticStruct(),FMythicSignificanceFragment::StaticStruct(),FMythicPersonalityFragment::StaticStruct(),FMythicPsychodynamicFragment::StaticStruct(),FMythicSocialFragment::StaticStruct(),FMythicNPCTag::StaticStruct(),FMythicHydratedTag::StaticStruct()};
-    const auto Archetype=Manager.CreateArchetype(MakeArrayView(Composition));
-    const FVector Position=Avatar->GetActorLocation()+FVector(400,0,0);
-    const auto CreateEntity=[&](uint32 Seed) {
-        TArray<FMassEntityHandle> Entities;
-        {
-            auto Creation=Manager.BatchCreateEntities(Archetype,1,Entities);
-            auto& Identity=Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entities[0]);
-            auto& Data = MythicTestIdentity::Edit(Identity);
-            Data.NameSeed = Seed;
-            Data.EntityId = Identities->AllocateEntityIdentity(Seed, EMythicEntityIdentityProvenance::Runtime);
-            Identity.Cell = LWS->GetTerritoryGrid()->WorldToCell(Position);
-            MythicTestIdentity::SetRole(Identity, MythicTestIdentity::BanditRole(), Faction);
-            auto& Schedule=Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entities[0]); Schedule.HomeCell=Schedule.WorkCell=Identity.Cell; Schedule.Phase=EMythicSchedulePhase::Idle;
-            Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entities[0]).Tier=EMythicSignificanceTier::Tier1_Reactive;
-            Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Entities[0]) = FMythicNPCGenerator::GeneratePersonality(
-                Seed, FactionData.Ideology, LWS->GetRoleCatalog().Find(Data.RoleTag));
-        }
-        return Entities[0];
+    const auto Spawn = [&] {
+        return MythicTestIdentity::SpawnNpc(*LWS, MythicTestIdentity::GuardRole(), Faction,
+            Avatar->GetActorLocation() + Avatar->GetActorForwardVector() * 400.);
     };
-    FMassEntityHandle EA,EB; TWeakObjectPtr<AMythicNPCCharacter> Recipient; FMassEntityHandle EmbodiedEntity;
+    const auto Retire = [&](FMassEntityHandle Entity) {
+        if (!Manager.IsEntityActive(Entity)) return;
+        MythicTestIdentity::ReleaseEffectHost(*LWS, Entity);
+        MythicNpcSpawner::ReleaseAgents(Manager, MakeArrayView(&Entity, 1));
+        Manager.DestroyEntity(Entity);
+        if (LWS->HasHuskDemand(Entity)) MythicTestIdentity::ReleaseEffectHost(*LWS, Entity);
+    };
+    const auto CheckBinding = [&](FMassEntityHandle Entity, const AMythicNpcHusk* Host) {
+        const auto* View = Views->Find(Entity);
+        FMythicEntityId Id;
+        return View && Host && Host->GetMassSource() == Entity && Host->GetActivation()
+            && Views->Resolve(View->Frame.Instance) == Entity && PresentationRegistry->ResolveAuthorityEntity(View->Frame.Instance, Id)
+            && Host->GetEntityId() == Id && LWS->FindHusk(Entity) == Host;
+    };
+    FMassEntityHandle EA, EB;
     const auto CleanupEntities=[&]() {
         if (WindowA->IsWindowAuthority()) WindowA->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
         if (WindowB->IsWindowAuthority()) WindowB->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
-        if (Recipient.IsValid()) { LWS->ReleaseEmbodiedActor(EmbodiedEntity,Recipient.Get()); Recipient.Reset(); }
-        if (Manager.IsEntityValid(EA)) Manager.DestroyEntity(EA);
-        if (Manager.IsEntityValid(EB)) Manager.DestroyEntity(EB);
+        Retire(EA);
+        Retire(EB);
     };
     bool bCleaned=false; ON_SCOPE_EXIT { if (!bCleaned) CleanupEntities(); };
-    const auto Embody=[&](FMassEntityHandle Entity) {
-        Recipient=LWS->AcquireEmbodiedActor(Entity,ActorClass,Position,FRotator::ZeroRotator); EmbodiedEntity=Entity;
-        if (!Recipient.IsValid()) return false;
-        if (!TestNull(TEXT("the prepared Mass body has no premature controller"), Recipient->GetController())) return false;
-        if (!LWS->ActivateEmbodiedActor(Entity, Recipient.Get())) return false;
-        if (!TestNotNull(TEXT("the committed Mass body has an authority controller"), Recipient->GetController())) return false;
-        if (!TestTrue(TEXT("the production role body starts its authored NPC controller"),
-                Recipient->GetController()->IsA<AMythicNPCAIController>()
-                && Recipient->GetController()->GetClass() == Recipient->AIControllerClass.Get())) return false;
-        return true;
-    };
-    auto Evidence=MakeShared<FJsonObject>(); Evidence->SetNumberField(TEXT("schema_version"),1); Evidence->SetStringField(TEXT("native_test"),TEXT("Mythic.Combat.Abilities.MassRecipientRecycle"));
-    auto WorldProof=MakeShared<FJsonObject>(); WorldProof->SetStringField(TEXT("type"),TEXT("Game")); WorldProof->SetStringField(TEXT("net_mode"),TEXT("Standalone"));
-    for (const auto* Key:{TEXT("authority"),TEXT("owned_transient"),TEXT("not_editor_world")}) WorldProof->SetBoolField(Key,true);
-    Evidence->SetObjectField(TEXT("world"),WorldProof);
-    bool bProof=true;
-    const auto Record=[&](const TSharedPtr<FJsonObject>& Object,const TCHAR* Key,bool Value) { Object->SetBoolField(Key,Value); bProof &= TestTrue(Key,Value); };
-    const auto Describe=[&](FMassEntityHandle Entity,AMythicNPCCharacter* Actor) {
-        auto Object=MakeShared<FJsonObject>(); auto* Brain=Actor->FindComponentByClass<UMythicCognitiveBrainComponent>(); auto* Presentation=Actor->GetEntityPresentationComponent_Implementation();
-        const auto Identity=Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId(); const auto Instance=Presentation->GetPresentationInstance();
-        Object->SetStringField(TEXT("actor_pointer"),FString::Printf(TEXT("%p"),Actor)); Object->SetStringField(TEXT("actor_object_key"),FString::Printf(TEXT("%u"),GetTypeHash(FObjectKey(Actor))));
-        Object->SetStringField(TEXT("canonical_id"),Identity.ToDebugString()); Object->SetStringField(TEXT("presentation_instance"),Instance.ToDebugString());
-        auto Handle=MakeShared<FJsonObject>(); Handle->SetNumberField(TEXT("index"),Entity.Index); Handle->SetNumberField(TEXT("serial"),Entity.SerialNumber); Object->SetObjectField(TEXT("mass_handle"),Handle);
-        TArray<TSharedPtr<FJsonValue>> Fragments,Tags;
-        const auto AddFragment=[&](const TCHAR* Name,bool Present) { bProof &= TestTrue(Name,Present); if (Present) Fragments.Add(MakeShared<FJsonValueString>(Name)); };
-        AddFragment(TEXT("FMythicIdentityFragment"),Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity)!=nullptr);
-        AddFragment(TEXT("FMythicScheduleFragment"),Manager.GetFragmentDataPtr<FMythicScheduleFragment>(Entity)!=nullptr);
-        AddFragment(TEXT("FMythicSignificanceFragment"),Manager.GetFragmentDataPtr<FMythicSignificanceFragment>(Entity)!=nullptr);
-        AddFragment(TEXT("FMythicPersonalityFragment"),Manager.GetFragmentDataPtr<FMythicPersonalityFragment>(Entity)!=nullptr);
-        AddFragment(TEXT("FMythicPsychodynamicFragment"),Manager.GetFragmentDataPtr<FMythicPsychodynamicFragment>(Entity)!=nullptr);
-        AddFragment(TEXT("FMythicSocialFragment"),Manager.GetFragmentDataPtr<FMythicSocialFragment>(Entity)!=nullptr);
-        const FMassEntityView View(Manager,Entity);
-        const auto AddTag=[&](const TCHAR* Name,bool Present) { bProof &= TestTrue(Name,Present); if (Present) Tags.Add(MakeShared<FJsonValueString>(Name)); };
-        AddTag(TEXT("FMythicNPCTag"), View.HasTag<FMythicNPCTag>());
-        AddTag(TEXT("FMythicHydratedTag"), View.HasTag<FMythicHydratedTag>());
-        Object->SetArrayField(TEXT("fragments"),Fragments); Object->SetArrayField(TEXT("tags"),Tags);
-        Record(Object,TEXT("mass_valid"),Manager.IsEntityValid(Entity)); Record(Object,TEXT("identity_registered"),Identities->ContainsEntityIdentity(Identity));
-        Record(Object,TEXT("brain_matches_mass"),Brain && Brain->GetSourceEntity()==Entity); Record(Object,TEXT("lookup_matches_actor"),LWS->FindEmbodiedActor(Entity)==Actor);
-        Record(Object,TEXT("presentation_resolves_actor"),PresentationRegistry->ResolvePresentationComponent(Instance)==Presentation);
-        FMythicEntityId Resolved; Record(Object,TEXT("presentation_identity_matches_mass"),PresentationRegistry->ResolveAuthorityEntity(Instance,Resolved) && Resolved==Identity && Presentation->GetAuthorityEntityId()==Identity);
-        auto* Life=UMythicLifeComponent::FindHealthComponent(Actor); auto* TargetASC=Actor->GetAbilitySystemComponent(); auto* AI=Cast<AAIController>(Actor->GetController());
-        Record(Object,TEXT("combat_ready"),Life && Life->IsInitialized() && TargetASC && TargetASC->GetAvatarActor()==Actor && TargetASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute())>0 && AI && AI->GetTeamAttitudeTowards(*Avatar)==ETeamAttitude::Hostile);
-        return Object;
-    };
-    EA=CreateEntity(137); if (!TestTrue(TEXT("first real Mass entity hydrates through production pooling"),Embody(EA))) return false;
-    auto* OriginalActor=Recipient.Get(); const TWeakObjectPtr<AMythicNPCCharacter> OriginalWeak=OriginalActor; const FObjectKey OriginalKey(OriginalActor);
-    const auto OldInstance=OriginalActor->GetEntityPresentationComponent_Implementation()->GetPresentationInstance();
-    const auto OldIdentity=Manager.GetFragmentDataChecked<FMythicIdentityFragment>(EA).GetEntityId();
-    Evidence->SetObjectField(TEXT("before"),Describe(EA,OriginalActor));
+    // Targeting at cast time holds the host for the rest of the frame.
     if (!TestTrue(TEXT("first action activates through real GAS"),ASC->TryActivateAbility(SpecA->Handle) && WindowA->IsWindowAuthority())) return false;
-    auto Actions=MakeShared<FJsonObject>(); Record(Actions,TEXT("old_recipient_retained_before_release"),WindowA->TryVisitAbilityTarget(TEXT("RecycleProbe"),OriginalActor,1));
+    EA = Spawn();
+    auto* OriginalActor = MythicTestIdentity::BorrowForEffect(*LWS, EA);
+    if (!TestTrue(TEXT("the first host matches the published Mass identity"), CheckBinding(EA, OriginalActor))) return false;
+    const FObjectKey OriginalKey(OriginalActor);
+    const auto OldIdentity = OriginalActor->GetEntityId();
+    const auto OldInstance = Views->Find(EA)->Frame.Instance;
+    const auto OldActivation = OriginalActor->GetActivation();
+    if (!TestTrue(TEXT("retain the first recipient"), WindowA->TryVisitAbilityTarget(TEXT("RecycleProbe"), OriginalActor, 1))) return false;
     const FGuid H1=WindowA->BeginAbilityAction(TEXT("Probe")); if (!TestTrue(TEXT("first unspent action exists"),H1.IsValid())) return false;
     const FGuid ActivationA=WindowA->GetWindowActivationId();
     auto *Parties = World->GetSubsystem<UMythicPartySubsystem>();
@@ -173,59 +107,63 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
     TOptional<FMythicHarmScope> Harm;
     Harm.Emplace(*WindowA, Avatar);
     TestTrue(TEXT("an independent NPC can be hit"), FMythicHarmScope::Admit(*WindowA, Avatar, OriginalActor));
-    TestTrue(TEXT("the real Mass identity joins the party"), Parties->AddCompanion(Player->GetCanonicalPlayerKey(), OriginalActor, EA));
+    TestTrue(TEXT("a second check for this host reuses the decision"),
+        FMythicHarmScope::Admit(*WindowA, Avatar, OriginalActor) && Harm->ResolutionCount == 1 && Harm->ReuseCount == 1);
+    TestTrue(TEXT("the real Mass identity joins the party"), Parties->AddCompanion(Player->GetCanonicalPlayerKey(), OldIdentity));
     TestFalse(TEXT("recruitment invalidates the previous verdict"), FMythicHarmScope::Admit(*WindowA, Avatar, OriginalActor));
-    TestTrue(TEXT("the companion departs through the owner index"), Parties->RemoveCompanionFromAnyParty(OriginalActor));
+    TestTrue(TEXT("the companion departs through the owner index"), Parties->RemoveCompanionFromAnyParty(OldIdentity));
     TestTrue(TEXT("departure restores ordinary harm"), FMythicHarmScope::Admit(*WindowA, Avatar, OriginalActor));
     const int32 BeforeReuse = Harm->ResolutionCount;
-    LWS->ReleaseEmbodiedActor(EA,OriginalActor); Recipient.Reset();
-    auto Release=MakeShared<FJsonObject>(); Record(Release,TEXT("actor_alive"),OriginalWeak.IsValid()); Record(Release,TEXT("lookup_removed"),LWS->FindEmbodiedActor(EA)==nullptr);
-    if (!OriginalWeak.IsValid()) return false;
-    auto* ReleasedBrain=OriginalActor->FindComponentByClass<UMythicCognitiveBrainComponent>();
-    auto* ReleasedPresentation=OriginalActor->GetEntityPresentationComponent_Implementation();
-    if (!TestTrue(TEXT("pooled body retains its brain and presentation components"),ReleasedBrain && ReleasedPresentation)) return false;
-    Record(Release,TEXT("presentation_inactive"),!ReleasedPresentation->GetPresentationInstance().IsValid());
-    Record(Release,TEXT("old_instance_unresolvable"),PresentationRegistry->ResolvePresentationComponent(OldInstance)==nullptr);
-    Record(Release,TEXT("brain_source_unset"),!ReleasedBrain->GetSourceEntity().IsSet());
-    Manager.DestroyEntity(EA); Record(Release,TEXT("old_mass_destroyed"),!Manager.IsEntityValid(EA)); Evidence->SetObjectField(TEXT("release"),Release);
-    EB=CreateEntity(139); if (!TestTrue(TEXT("second real Mass entity hydrates through production pooling"),Embody(EB))) return false;
-    auto* Reused=Recipient.Get();
-    if (!TestTrue(TEXT("pool reuses the exact living UObject and weak identity"),Reused==OriginalActor && OriginalWeak.Get()==Reused && FObjectKey(Reused)==OriginalKey)) return false;
-    TestNull(TEXT("the new person has no previous party binding"), Parties->FindLeaderKey(Reused));
+    if (!TestTrue(TEXT("the host returns to the pool"), MythicTestIdentity::ReleaseEffectHost(*LWS, EA))) return false;
+    TestTrue(TEXT("the parked host has no life or identity binding"),
+        !LWS->FindHusk(EA) && !OriginalActor->GetMassSource().IsSet() && !OriginalActor->GetEntityId().IsValid() && !OriginalActor->GetActivation());
+    TestTrue(TEXT("the visible person outlives the host lease"), Views->Resolve(OldInstance) == EA);
+    Retire(EA);
+    FMythicEntityId Resolved;
+    TestFalse(TEXT("the retired incarnation leaves the authority registry"), PresentationRegistry->ResolveAuthorityEntity(OldInstance, Resolved));
+    TestFalse(TEXT("the retired incarnation leaves the view index"), Views->Resolve(OldInstance).IsSet());
+    EB = Spawn();
+    auto* Reused = MythicTestIdentity::BorrowForEffect(*LWS, EB);
+    if (!TestTrue(TEXT("the second host matches its new Mass identity"), CheckBinding(EB, Reused))) return false;
+    if (!TestTrue(TEXT("the exact same host now serves a different person"), Reused == OriginalActor && FObjectKey(Reused) == OriginalKey
+        && Reused->GetActivation() != OldActivation && Reused->GetEntityId() != OldIdentity && EA != EB)) return false;
+    const auto NewInstance = Views->Find(EB)->Frame.Instance;
+    TestTrue(TEXT("a new recipient gets a fresh incarnation"), NewInstance != OldInstance);
+    TestNull(TEXT("the new person has no previous party binding"), Parties->FindLeaderKey(Reused->GetEntityId()));
     TestTrue(TEXT("the new person receives a fresh verdict"), FMythicHarmScope::Admit(*WindowA, Avatar, Reused));
     TestEqual(TEXT("body reuse costs one required re-resolution"), Harm->ResolutionCount, BeforeReuse + 1);
     Harm.Reset();
-    const auto NewInstance=Reused->GetEntityPresentationComponent_Implementation()->GetPresentationInstance();
-    bProof &= TestTrue(TEXT("reused body has new Mass identity and public incarnation"),
-        EA != EB && OldIdentity != Manager.GetFragmentDataChecked<FMythicIdentityFragment>(EB).GetEntityId()
-        && NewInstance != OldInstance);
-    Evidence->SetObjectField(TEXT("after"),Describe(EB,Reused));
     if (!TestTrue(TEXT("fresh action activates with its own cooldown identity"),ASC->TryActivateAbility(SpecB->Handle) && WindowB->IsWindowAuthority())) return false;
     const FGuid H2=WindowB->BeginAbilityAction(TEXT("Probe")); if (!TestTrue(TEXT("fresh unspent action exists"),H2.IsValid())) return false;
-    Actions->SetStringField(TEXT("old_activation"),ActivationA.ToString()); Actions->SetStringField(TEXT("new_activation"),WindowB->GetWindowActivationId().ToString()); Actions->SetStringField(TEXT("old_handle"),H1.ToString()); Actions->SetStringField(TEXT("new_handle"),H2.ToString());
-    Record(Actions,TEXT("old_activation_live_at_attempt"),WindowA->IsWindowAuthority() && WindowA->GetWindowActivationId()==ActivationA);
-    const auto* OldGroup=WindowA->ActionGroups.Find(H1); Record(Actions,TEXT("old_handle_live_at_attempt"),OldGroup && (*OldGroup)->Activation==ActivationA);
-    Record(Actions,TEXT("old_action_unspent_before_attempt"),OldGroup && (*OldGroup)->AllTargets.IsEmpty() && (*OldGroup)->ClaimedTargets.Num()==1 && (*OldGroup)->ClaimedTargets[0].IsEmpty());
-    Record(Actions,TEXT("new_target_other_gates_valid"),WindowB->IsValidAbilityTarget(Reused,false,true));
+    const auto* OldGroup = WindowA->ActionGroups.Find(H1);
+    if (!TestTrue(TEXT("the original activation and action are still live and unspent"),
+        WindowA->IsWindowAuthority() && WindowA->GetWindowActivationId() == ActivationA && OldGroup
+        && (*OldGroup)->Activation == ActivationA && (*OldGroup)->AllTargets.IsEmpty()
+        && (*OldGroup)->ClaimedTargets.Num() == 1 && (*OldGroup)->ClaimedTargets[0].IsEmpty())) return false;
+    TestTrue(TEXT("a fresh action passes the other target gates"), WindowB->IsValidAbilityTarget(Reused, false, true));
     auto* TargetASC=Reused->GetAbilitySystemComponent();
     // This fixture destroys its world before an async impact cue can finish loading.
     TargetASC->bSuppressGameplayCues = true;
     TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(),0);
     const auto Health=[&]() { return TargetASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute()); };
     const auto Shield=[&]() { return TargetASC->GetNumericAttribute(UMythicAttributeSet_Defense::GetShieldAttribute()); };
-    const float HealthBefore=Health(),ShieldBefore=Shield(); const auto Stale=WindowA->ApplyAbilityAction(Reused,H1);
-    Actions->SetBoolField(TEXT("old_accepted"),Stale.bAccepted); Actions->SetNumberField(TEXT("old_health_lost"),Stale.HealthLost); Actions->SetNumberField(TEXT("old_shield_absorbed"),Stale.ShieldAbsorbed);
-    Actions->SetNumberField(TEXT("health_before_stale"),HealthBefore); Actions->SetNumberField(TEXT("health_after_stale"),Health()); Actions->SetNumberField(TEXT("shield_before_stale"),ShieldBefore); Actions->SetNumberField(TEXT("shield_after_stale"),Shield());
-    bProof &= TestTrue(TEXT("old unspent action rejects recycled incarnation without resource damage"),!Stale.bAccepted && Stale.HealthLost==0 && Stale.ShieldAbsorbed==0 && Health()==HealthBefore && Shield()==ShieldBefore);
-    const float FreshBefore=Health(); const auto Fresh=WindowB->ApplyAbilityAction(Reused,H2);
-    Actions->SetBoolField(TEXT("new_accepted"),Fresh.bAccepted); Actions->SetNumberField(TEXT("new_health_lost"),Fresh.HealthLost); Actions->SetNumberField(TEXT("health_before_fresh"),FreshBefore); Actions->SetNumberField(TEXT("health_after_fresh"),Health());
-    bProof &= TestTrue(TEXT("fresh action damages the same Mass recipient through canonical settlement"),Fresh.bAccepted && Fresh.HealthLost>0 && Health()>0 && FMath::IsNearlyEqual(FreshBefore-Health(),Fresh.HealthLost)); Evidence->SetObjectField(TEXT("actions"),Actions);
+    const float HealthBefore = Health(), ShieldBefore = Shield();
+    const auto Stale = WindowA->ApplyAbilityAction(Reused, H1);
+    TestTrue(TEXT("a stale action cannot damage the second recipient"),
+        !Stale.bAccepted && Stale.HealthLost == 0 && Stale.ShieldAbsorbed == 0 && Health() == HealthBefore && Shield() == ShieldBefore);
+    const auto Fresh = WindowB->ApplyAbilityAction(Reused, H2);
+    TestTrue(TEXT("a fresh activation settles damage on the second NPC"),
+        Fresh.bAccepted && Fresh.HealthLost + Fresh.ShieldAbsorbed > 0 && Health() > 0
+        && FMath::IsNearlyEqual(HealthBefore - Health(), Fresh.HealthLost)
+        && FMath::IsNearlyEqual(ShieldBefore - Shield(), Fresh.ShieldAbsorbed));
     CleanupEntities(); bCleaned=true;
-    auto Cleanup=MakeShared<FJsonObject>(); Record(Cleanup,TEXT("both_mass_invalid"),!Manager.IsEntityValid(EA) && !Manager.IsEntityValid(EB)); Record(Cleanup,TEXT("both_lookups_absent"),!LWS->FindEmbodiedActor(EA) && !LWS->FindEmbodiedActor(EB));
-    Record(Cleanup,TEXT("both_instances_unresolvable"),!PresentationRegistry->ResolvePresentationComponent(OldInstance) && !PresentationRegistry->ResolvePresentationComponent(NewInstance)); Record(Cleanup,TEXT("abilities_ended"),!WindowA->IsActive() && !WindowB->IsActive());
-    DestroyOwnedAbilityTestWorld(Game.Get()); bDestroyed=true;
-    Record(Cleanup,TEXT("world_destroyed"),!GEngine->GetWorldContextFromWorld(World)); Record(Cleanup,TEXT("world_contexts_restored"),GEngine->GetWorldContexts().Num()==OriginalContexts); Evidence->SetObjectField(TEXT("cleanup"),Cleanup);
-    if (bProof) { FString Json; FJsonSerializer::Serialize(Evidence,TJsonWriterFactory<TCHAR,TCondensedJsonPrintPolicy<TCHAR>>::Create(&Json)); AddInfo(TEXT("ABILITY_MASS_RECYCLE_EVIDENCE:")+Json); }
-    return bProof;
+    TestFalse(TEXT("both Mass rows have retired"), Manager.IsEntityValid(EA) || Manager.IsEntityValid(EB));
+    TestFalse(TEXT("no active leases remain"), LWS->FindHusk(EA) || LWS->FindHusk(EB));
+    TestFalse(TEXT("both incarnations have retired"), Views->Resolve(OldInstance).IsSet() || Views->Resolve(NewInstance).IsSet());
+    TestFalse(TEXT("both activations ended"), WindowA->IsActive() || WindowB->IsActive());
+    DestroyOwnedAbilityTestWorld(Game.Get());
+    bDestroyed = true;
+    TestNull(TEXT("the temporary world is gone"), GEngine->GetWorldContextFromWorld(World));
+    return TestEqual(TEXT("world contexts restored"), GEngine->GetWorldContexts().Num(), OriginalContexts);
 }
 #endif

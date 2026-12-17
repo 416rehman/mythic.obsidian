@@ -2,7 +2,112 @@
 #include "Misc/AutomationTest.h"
 #include "AI/Party/PartySubsystem.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Engine/World.h"
+#include "Mass/MythicNpcAgent.h"
+#include "MassEntitySubsystem.h"
+#include "Misc/ScopeExit.h"
+#include "Player/MythicPlayerController.h"
+#include "Player/MythicPlayerRegistrySubsystem.h"
+#include "Serialization/MemoryWriter.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
+#include "Tests/Progression/MythicAbilityTestFixture.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCompanionRoutesTest, "Mythic.Party.Mass.OrdersAndRestore",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicCompanionRoutesTest::RunTest(const FString &) {
+    constexpr int32 Count = 6;
+    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
+    UWorld *World = Game->GetWorld();
+    if (!World || !World->SetGameMode(FURL())) return false;
+    World->InitializeActorsForPlay(FURL());
+    auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Parties = World->GetSubsystem<UMythicPartySubsystem>();
+    auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    auto *Players = World->GetSubsystem<UMythicPlayerRegistrySubsystem>();
+    if (!Living || !Living->IsSystemActive() || !Parties || !Mass || !Players) return false;
+    auto *Player = World->SpawnActor<AMythicPlayerState>();
+    if (!Player) return false;
+    InitializeAbilityTestPlayer(Player, false);
+    auto *Leader = InitializeAbilityTestAvatar<AMythicPlayerController>(Player);
+    if (!Leader) return false;
+    const auto Key = Player->GetCanonicalPlayerKey();
+    Players->RegisterPlayer(Key, Player, CastChecked<AMythicPlayerController>(Leader->GetController()));
+    auto &Manager = Mass->GetMutableEntityManager();
+    const auto Faction = MythicTestIdentity::CivicFaction(*Living);
+    const auto *Grid = Living->GetTerritoryGrid();
+    const auto Origin = Grid->CellToWorld(FMythicCellCoord(Grid->GetWidth() / 2, Grid->GetHeight() / 2));
+    const auto Spacing = Leader->GetSimpleCollisionRadius() * 4.f;
+    Leader->SetActorLocation(Origin);
+    TArray<FMythicEntityId> Ids;
+    TArray<FMassEntityHandle> Original;
+    for (int32 i = 0; i < Count; ++i) {
+        const auto Entity = MythicTestIdentity::SpawnNpc(*Living, MythicTestIdentity::GuardRole(), Faction,
+            Origin + FVector((i + 1) * Spacing, 0., 0.));
+        if (!Entity.IsSet()) return false;
+        const auto Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
+        if (!TestTrue(TEXT("a visible NPC joins without a host"), !Living->FindHusk(Entity) && Parties->AddCompanion(Key, Id))) return false;
+        TestFalse(TEXT("duplicate recruitment refused"), Parties->AddCompanion(Key, Id));
+        Ids.Add(Id);
+        Original.Add(Entity);
+    }
+    const auto Destination = Origin + FVector(0., Count * Spacing, 0.);
+    TestEqual(TEXT("every member can follow"), Parties->IssueOrders(Key, EMythicCompanionOrder::Follow), Count);
+    Parties->UpdateRoutes(Manager);
+    for (const auto Entity : Original) {
+        const auto &Route = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Entity);
+        TestTrue(TEXT("the leader is approached with room for both capsules"),
+            Route.bTravel && Route.bInParty && FVector::DistSquaredXY(Route.Destination, Origin) > FMath::Square(Leader->GetSimpleCollisionRadius()));
+    }
+    TestEqual(TEXT("all wait in place"), Parties->IssueOrders(Key, EMythicCompanionOrder::Hold), Count);
+    Parties->UpdateRoutes(Manager);
+    for (const auto Entity : Original) {
+        TestFalse(TEXT("waiting cancels a pending route"), Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Entity).bTravel);
+    }
+    TestEqual(TEXT("refuse an attack against a companion"),
+        Parties->IssueOrders(Key, EMythicCompanionOrder::AttackTarget, {}, Ids[0]), 0);
+    TestEqual(TEXT("all move to the rally point"), Parties->IssueOrders(Key, EMythicCompanionOrder::MoveTo, Destination), Count);
+    Parties->UpdateRoutes(Manager);
+    TArray<uint8> Bytes;
+    FMemoryWriter Writer(Bytes);
+    Living->SaveLivingWorld(Writer);
+    FName Diagnostic;
+    auto Frame = Living->PrepareLivingWorld(Bytes, Diagnostic);
+    if (!TestTrue(TEXT("load a traveling party through world persistence"),
+        !Writer.IsError() && Frame.IsValid() && Living->InstallLivingWorld(*Frame))) return false;
+
+    const auto Restored = Parties->PartyView(Key);
+    if (!TestEqual(TEXT("one member per person"), Restored.Num(), Count)) return false;
+    for (int32 i = 0; i < Count; ++i) {
+        const auto &Member = Restored[i];
+        const auto Entity = Member.SourceEntity;
+        if (!TestTrue(TEXT("new handle and intact identity"), !Manager.IsEntityValid(Original[i]) && Manager.IsEntityActive(Entity)
+            && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId() == Ids[i]
+            && Parties->IsCompanionEntity(Entity) && Member.PersistedEntityId == Ids[i])) return false;
+        const auto *Owner = Parties->FindLeaderKey(Ids[i]);
+        TestTrue(TEXT("restored membership, intention and memory"), Owner && *Owner == Key && !Member.bFollowing
+            && Member.RallyPoint.Equals(Destination) && !Member.SharedBeliefs.IsEmpty());
+        const MythicNpcSpawner::FAgentSite Site{Entity, Member.Position};
+        MythicNpcSpawner::ActivateAgents(Manager, *Living, MakeArrayView(&Site, 1));
+    }
+    Parties->UpdateRoutes(Manager);
+    for (const auto &Member : Restored) {
+        const auto &Route = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Member.SourceEntity);
+        TestTrue(TEXT("the route resumes on the new handle"), Route.bInParty && Route.bTravel && Route.Destination.Equals(Destination));
+    }
+    const auto Leaving = Restored[0].SourceEntity;
+    TestTrue(TEXT("a companion can depart"), Parties->RemoveCompanion(Key, Ids[0]));
+    TestFalse(TEXT("departure hands control back to the NPC"), Parties->IsCompanionEntity(Leaving)
+        || Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Leaving).bInParty || Parties->FindLeaderKey(Ids[0]));
+    return true;
+}
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicPartyLoyaltyDeltaTest,

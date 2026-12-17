@@ -1,4 +1,5 @@
 #include "Mass/Processors/MythicNpcPathProcessor.h"
+#include "AI/Party/PartySubsystem.h"
 
 #include "AI/Mounts/MythicRiddenPawn.h"
 #include "Landscape.h"
@@ -254,7 +255,7 @@ void UMythicNpcPathProcessor::ApplyPaths(FMassEntityManager& Manager, const FMyt
         Route.PathSource = EMassNavigationPathSource::NavMesh;
         Route.NavPathNextStartIndex = 0;
         NextSegment(Route, Segment, Target.SlackRadius);
-        Agent->bRunning = Agent->bEngaged || Agent->bEscaping || (Agent->bTravel && Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity));
+        Agent->bRunning = Agent->bEngaged || Agent->bEscaping || (Agent->bTravel && (Agent->bInParty || Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity)));
         Agent->BlockedTime = 0.f;
         Agent->ProgressAt = 0.f;
         Agent->RetryAt = Now;
@@ -283,6 +284,8 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
         Gather(Context, *Grid, Viewers, Population.MaxPreparationDistance);
     }
     if (Nav && Viewers.NumPlayers() && NextCandidate < Candidates.Num()) Admit(Manager, Context, *Nav, *Grid, Viewers, *Living);
+    auto *Parties = World.GetSubsystem<UMythicPartySubsystem>();
+    if (Parties) Parties->UpdateRoutes(Manager);
     ApplyPaths(Manager, Settings, Now);
 
     auto* Registry = Living->GetPersistentNPCRegistry();

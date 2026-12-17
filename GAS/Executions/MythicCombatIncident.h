@@ -37,6 +37,7 @@ public:
     AActor *FallSource(AActor &Victim, const FStrikeReceipt &Strike) const;
     static AActor *ResolveSource(const UWorld &World, const FMythicEntityId &Id);
     FIncidentOutcome CloseDeath(AActor *Killer, AActor &Victim, const FMythicEntityId &SourceId);
+    bool IsActive(const FGuid& Incident) const { return Active.Contains(Incident); }
     void Flush();
     static FMythicEntityId Identify(AActor &Actor) { return Participant(&Actor).Id; }
 

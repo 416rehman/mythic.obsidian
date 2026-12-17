@@ -211,7 +211,8 @@ public:
     FMassEntityHandle Resolve(FMythicEntityPresentationInstance Instance) const;
     void GatherNearby(const FVector& Center, double Radius, TArray<FMassEntityHandle>& Out) const;
     /** Local input only. The authority resolves damage against the live fragments. */
-    bool HasVisibleContact(const FVector& Eye, const FVector& Origin, const FVector& Direction, double Length) const;
+    bool HasVisibleContact(const FVector& Eye, const FVector& Origin, const FVector& Direction, double Length,
+        FMythicEntityPresentationInstance* Closest = nullptr) const;
     void BeginFlight(FMassEntityHandle Entity, const FMythicNpcFlightPath& Path, const FTransform& Pose);
     void SetVitality(FMassEntityHandle Entity, float Fraction);
     void ShowCorpse(FMythicEntityPresentationInstance Instance);

@@ -71,7 +71,6 @@ bool UMythicGA_AbilityWindow::CheckTargetIncarnation(AActor* Actor,bool bRetain)
     if (Husk) {
         if (!Husk->GetActivation()) return false;
         if (!bRetain) return true;
-        if (RetainedActors.Num() >= GetDefault<UMythicCombatSettings>()->AbilityQueries.MaxRetainedActors) return false;
         RetainedActors.Add(Actor).Activation = Husk->GetActivation();
         return true;
     }
@@ -79,7 +78,6 @@ bool UMythicGA_AbilityWindow::CheckTargetIncarnation(AActor* Actor,bool bRetain)
     if (!Presentation) return true;
     const auto Instance=Presentation->GetPresentationInstance(); if (!Instance.IsValid()) return false;
     if (!bRetain) return true;
-    if (RetainedActors.Num()>=GetDefault<UMythicCombatSettings>()->AbilityQueries.MaxRetainedActors) return false;
     FRetainedActor Record; Record.Presentation=Presentation; Record.Instance=Instance;
     auto* Mutable=const_cast<UMythicGA_AbilityWindow*>(this);
     Record.Deactivated=Presentation->OnPresentationDeactivated.AddWeakLambda(Mutable,[Mutable,Target=TWeakObjectPtr<AActor>(Actor)](UMythicEntityPresentationComponent&,const FMythicEntityPresentationInstance&) {

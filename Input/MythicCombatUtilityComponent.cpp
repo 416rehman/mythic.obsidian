@@ -10,19 +10,13 @@
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Party/PartySubsystem.h"
-#include "AIController.h"
 #include "AbilitySystemGlobals.h"
 #include "AbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
-#include "GameModes/GameState/MythicGameState.h"
-#include "GameModes/MythicTags_Session.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/OverlapResult.h"
@@ -148,20 +142,8 @@ bool UMythicCombatUtilityComponent::ResolveAuthoritySubject(const FMythicEntityP
     auto* Registry=GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>();
     FMythicEntityId Identity;
     if (!Registry || !Registry->ResolveAuthorityEntity(Instance,Identity) || Identity!=Component->GetAuthorityEntityId()) return false;
-    auto* Candidate=Component->GetOwner();
-    if (Identity.GetDomain()==EMythicEntityDomain::LivingWorld) {
-        auto* NPC=Cast<AMythicNPCCharacter>(Candidate);
-        auto* Brain=NPC ? NPC->FindComponentByClass<UMythicCognitiveBrainComponent>() : nullptr;
-        auto* Mass=GetWorld()->GetSubsystem<UMassEntitySubsystem>();
-        auto* Living=UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
-        if (!NPC || !Brain || !Mass || !Living) return false;
-        const auto Entity=Brain->GetSourceEntity(); auto& Manager=Mass->GetMutableEntityManager();
-        if (!Entity.IsSet() || !Manager.IsEntityValid(Entity) || Living->FindEmbodiedActor(Entity)!=NPC) return false;
-        const auto* Fragment=Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
-        const FMassEntityView View(Manager,Entity);
-        if (!Fragment || Fragment->GetEntityId() != Identity || !View.HasTag<FMythicHydratedTag>()) return false;
-    }
-    Actor=Candidate; return true;
+    Actor = Component->GetOwner();
+    return Identity.GetDomain() != EMythicEntityDomain::LivingWorld;
 }
 bool UMythicCombatUtilityComponent::HasSight(const AMythicPlayerController* Viewer,AActor* Subject,const FVector& Point,bool bRequireLocalView) const {
     APawn* Pawn=Viewer ? Viewer->GetPawn() : nullptr;
@@ -187,17 +169,11 @@ bool UMythicCombatUtilityComponent::IsAuthorityHostile(AActor* Target) const {
     const auto* Vitals=ASC ? ASC->GetSet<UMythicAttributeSet_Life>() : nullptr;
     if (!ASC || ASC->GetAvatarActor()!=Target || !Life || !Life->IsInitialized() || Life->IsDead() || Life->IsDowned()
         || !Vitals || !FMath::IsFinite(Vitals->GetHealth()) || Vitals->GetHealth()<=0) return false;
-    if (const auto* TargetPawn=Cast<APawn>(Target)) {
-        // Anything a player owns answers to the session rules; AI attitude only decides for what nobody owns.
-        const EMythicCombatRelation Relation=UMythicCombatRelationshipLibrary::Resolve(Source,Target);
-        if (Relation!=EMythicCombatRelation::NPC)
-            return FMythicCombatRelationshipRules::IsTargetHostile(Relation,AMythicGameState::ResolveSessionRuleBool(GetWorld(),SESSION_RULE_PVP));
-        const auto* AI=Cast<AAIController>(TargetPawn->GetController());
-        return AI && AI->GetTeamAttitudeTowards(*Source)==ETeamAttitude::Hostile;
-    }
-    return false;
+    return UMythicCombatRelationshipLibrary::CanHarm(Source, Target)
+        && UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Source, Target);
 }
-bool UMythicCombatUtilityComponent::CaptureAim(float Range,FVector& Eye,FVector& Direction,bool& bWorldCursor,FVector& Point) const {
+bool UMythicCombatUtilityComponent::CaptureAim(float Range, FVector& Eye, FVector& Direction, bool& bWorldCursor,
+    FVector& Point, FMythicEntityPresentationInstance* Contact) const {
     Eye=Direction=Point=FVector::ZeroVector; bWorldCursor=false;
     auto* PC=Controller(); auto* Intent=PC ? PC->AbilityIntentComponent.Get() : nullptr;
     if (!PC || !PC->IsLocalController() || PC->IsGameplayAbilityInputBlocked() || !HasLiveOwner() || !Intent) return false;
@@ -210,14 +186,22 @@ bool UMythicCombatUtilityComponent::CaptureAim(float Range,FVector& Eye,FVector&
     const FVector End=Camera+Ray*FMath::Min(20000.0,Range+FVector::Distance(Camera,Eye));
     FCollisionQueryParams Params(SCENE_QUERY_STAT(MythicUtilityAim),false,PC->GetPawn()); FHitResult Hit;
     Point=GetWorld()->LineTraceSingleByChannel(Hit,Camera,End,ECC_Visibility,Params) ? Hit.ImpactPoint : End;
+    if (Contact) {
+        const auto* Npcs = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
+        if (Npcs && Npcs->HasVisibleContact(Eye, Camera, Ray, FVector::Distance(Camera, Point), Contact)) {
+            FTargetPoint HitNpc;
+            if (!GetTargetPoint(*Contact, false, HitNpc, EUse::Ping)) return false;
+            Point = HitNpc.Center;
+        }
+    }
     const FVector Delta=Point-Eye;
     if (Point.ContainsNaN() || Delta.IsNearlyZero() || FVector::DotProduct(Delta,Ray)<=0) return false;
     Direction=Delta.GetSafeNormal();
     bWorldCursor=Intent->GetSelectedCameraMode().AbilityAimPolicy==EMythicAbilityAimPolicy::WorldCursor;
     return true;
 }
-bool UMythicCombatUtilityComponent::GetLockPoint(const FMythicEntityPresentationInstance& Instance,
-                                                  bool bAuthority, FLockPoint& Out) const {
+bool UMythicCombatUtilityComponent::GetTargetPoint(const FMythicEntityPresentationInstance& Instance,
+    bool bAuthority, FTargetPoint& Out, EUse Use) const {
     const auto* PC = Controller();
     auto* World = GetWorld();
     if (!PC || !World || !Instance.IsValid() || !PC->GetPawn() || (bAuthority && !PC->HasAuthority())) return false;
@@ -226,7 +210,7 @@ bool UMythicCombatUtilityComponent::GetLockPoint(const FMythicEntityPresentation
     const auto Entity = Npcs ? Npcs->Resolve(Instance) : FMassEntityHandle{};
     if (!Entity.IsSet()) {
         if (bAuthority) {
-            if (!ResolveAuthoritySubject(Instance, Out.Actor) || !IsAuthorityHostile(Out.Actor)) return false;
+            if (!ResolveAuthoritySubject(Instance, Out.Actor) || (Use == EUse::Lock && !IsAuthorityHostile(Out.Actor))) return false;
         } else {
             const auto* Public = ResolvePublic(Instance);
             if (!Public || Public->GetPublicHealthFraction() <= 0.f || !Public->GetPublicVitalitySnapshot().IsCurrentFor(Instance)) return false;
@@ -254,9 +238,11 @@ bool UMythicCombatUtilityComponent::GetLockPoint(const FMythicEntityPresentation
     if (!Row.IsSet() || Row.HasTag<FMythicDeadTag>()) return false;
     const auto* Identity = Row.GetFragmentDataPtr<FMythicIdentityFragment>();
     if (!Identity || Identity->GetEntityId() != Id) return false;
-    const auto Source = UMythicCombatRelationshipLibrary::ResolveEntityId(PC->GetPawn());
-    if (!UMythicCombatRelationshipLibrary::CanHarm(World, Source, Id)
-        || !UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(World, Source, Id)) return false;
+    if (Use == EUse::Lock) {
+        const auto Source = UMythicCombatRelationshipLibrary::ResolveEntityId(PC->GetPawn());
+        if (!UMythicCombatRelationshipLibrary::CanHarm(World, Source, Id)
+            || !UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(World, Source, Id)) return false;
+    }
     const auto Capsule = FMythicCombatCapsule::ResolveForMassEntity(Manager, Entity, GetDefault<UMythicCombatSettings>()->CombatQuery);
     Out.Center = Capsule.Center;
     return Capsule.IsValid();
@@ -299,8 +285,8 @@ bool UMythicCombatUtilityComponent::ToggleTargetLock() {
         bool bDuplicate;
         Seen.Add(Instance, &bDuplicate);
         if (bDuplicate) return;
-        FLockPoint Aim;
-        if (!GetLockPoint(Instance, false, Aim)) return;
+        FTargetPoint Aim;
+        if (!GetTargetPoint(Instance, false, Aim)) return;
         const double Distance = FVector::DistSquared(Origin, Aim.Center);
         double Score;
         if (Distance > RangeSquared || !FitsAim(Aim.Center, Eye, Direction, WorldCursor, Score)) return;
@@ -371,8 +357,8 @@ void UMythicCombatUtilityComponent::ServerRequestLock_Implementation(uint32 Requ
     for (const auto& Instance : VisibleCandidates) {
         if (Seen.Contains(Instance)) continue;
         Seen.Add(Instance);
-        FLockPoint Target;
-        if (!GetLockPoint(Instance, true, Target)) continue;
+        FTargetPoint Target;
+        if (!GetTargetPoint(Instance, true, Target)) continue;
         // Only the client knows the cursor pixel. Recompute direction scores for view-center targeting.
         double Score = Seen.Num();
         if (!bWorldCursor && !FitsAim(Target.Center, Eye, Direction, false, Score)) continue;
@@ -406,8 +392,8 @@ void UMythicCombatUtilityComponent::ApplyLocalLock(FMythicEntityPresentationInst
 }
 void UMythicCombatUtilityComponent::UpdateLocalLock() {
     auto* PC = Controller();
-    FLockPoint Target;
-    const bool Visible = LocalLock.IsValid() && HasLiveOwner() && GetLockPoint(LocalLock, false, Target)
+    FTargetPoint Target;
+    const bool Visible = LocalLock.IsValid() && HasLiveOwner() && GetTargetPoint(LocalLock, false, Target)
         && HasSight(PC, Target.Actor, Target.Center);
     if (const auto* LP=PC ? PC->GetLocalPlayer() : nullptr) if (auto* Attention=LP->GetSubsystem<UMythicEntityAttentionSubsystem>()) {
         if (Visible) { Attention->SetHardTarget(LocalLock); PublishedAttentionLock=LocalLock; }
@@ -417,18 +403,18 @@ void UMythicCombatUtilityComponent::UpdateLocalLock() {
 }
 FMythicEntityPresentationInstance UMythicCombatUtilityComponent::GetVisibleLockedInstance() const {
     // Projection consumes the bounded 10Hz visibility sample. Gameplay nomination below always retraces.
-    FLockPoint Target;
-    return bLocalLockVisible && HasLiveOwner() && GetLockPoint(LocalLock, false, Target) ? LocalLock : FMythicEntityPresentationInstance();
+    FTargetPoint Target;
+    return bLocalLockVisible && HasLiveOwner() && GetTargetPoint(LocalLock, false, Target) ? LocalLock : FMythicEntityPresentationInstance();
 }
 bool UMythicCombatUtilityComponent::TryGetLockedAimDirection(float Range,FVector& Direction) {
     Direction=FVector::ZeroVector;
     if (!ValidPolicy(*this) || !FMath::IsFinite(Range) || Range <= 0 || !bLocalLockVisible) return false;
-    FLockPoint Target;
+    FTargetPoint Target;
     auto* PC = Controller();
     FVector Eye, Aim, Point;
     bool WorldCursor = false;
     double Score;
-    if (!GetLockPoint(LocalLock, false, Target) || !HasSight(PC, Target.Actor, Target.Center)
+    if (!GetTargetPoint(LocalLock, false, Target) || !HasSight(PC, Target.Actor, Target.Center)
         || !CaptureAim(Range, Eye, Aim, WorldCursor, Point)
         || FVector::DistSquared(PC->GetPawn()->GetActorLocation(), Target.Center) > FMath::Square(Range)
         || !FitsAim(Target.Center, Eye, Aim, WorldCursor, Score)) return false;
@@ -464,8 +450,8 @@ void UMythicCombatUtilityComponent::AdvanceLockYawAssist(float DeltaSeconds) {
     // Marker grace is insufficient. Reuse fresh canonical local nomination gates, with the acquisition range.
     FVector AdmissibleDirection;
     if (!TryGetLockedAimDirection(LockAcquireRange,AdmissibleDirection)) return;
-    FLockPoint Subject;
-    if (!GetLockPoint(LocalLock, false, Subject)) return;
+    FTargetPoint Subject;
+    if (!GetTargetPoint(LocalLock, false, Subject)) return;
     const FVector Target = Subject.Center;
 
     using namespace UE::Cameras;
@@ -499,8 +485,11 @@ void UMythicCombatUtilityComponent::AdvanceLockYawAssist(float DeltaSeconds) {
 bool UMythicCombatUtilityComponent::TryCapturePingIntent(FMythicEntityPresentationInstance& Subject,FVector& Point) {
     Subject.Reset(); Point=FVector::ZeroVector;
     FVector Eye,Direction; bool WorldCursor=false;
-    if (!ValidPolicy(*this) || !CaptureAim(PingRange,Eye,Direction,WorldCursor,Point)) return false;
+    if (!ValidPolicy(*this) || !CaptureAim(PingRange,Eye,Direction,WorldCursor,Point,&Subject)) return false;
     auto* PC=Controller();
+    if (Subject.IsValid()) {
+        return HasSight(PC, nullptr, Point) && FVector::DistSquared(PC->GetPawn()->GetActorLocation(), Point) <= FMath::Square(PingRange);
+    }
     const FVector Delta=Point-Eye;
     if (Delta.SizeSquared()>FMath::Square(PingRange)) Point=Eye+Delta.GetSafeNormal()*PingRange;
     FCollisionQueryParams Params(SCENE_QUERY_STAT(MythicPingSubject),false,PC->GetPawn()); FHitResult Hit;
@@ -528,6 +517,40 @@ bool UMythicCombatUtilityComponent::IsRecipientAllowed(AMythicPlayerController* 
     return SourcePS && TargetPS && Membership && Membership->TryResolveParty(SourcePS->GetCanonicalPlayerKey(),SourceParty)
         && Membership->TryResolveParty(TargetPS->GetCanonicalPlayerKey(),TargetParty) && SourceParty==TargetParty;
 }
+void UMythicCombatUtilityComponent::DirectCompanions(EMythicPingIntent Intent,
+    const FMythicEntityPresentationInstance& Subject, const FVector& Point, TConstArrayView<AMythicPlayerController*> Controllers) {
+    auto* Parties = GetWorld()->GetSubsystem<UMythicPartySubsystem>();
+    if (!Parties) return;
+    FMythicEntityId Id;
+    EMythicCompanionOrder Order;
+    switch (Intent) {
+    case EMythicPingIntent::Danger: {
+        const auto* Registry = GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>();
+        if (!Registry || !Registry->ResolveAuthorityEntity(Subject, Id) || Id.GetDomain() != EMythicEntityDomain::LivingWorld) return;
+        Order = EMythicCompanionOrder::AttackTarget;
+        break;
+    }
+    case EMythicPingIntent::NeedHelp:
+    case EMythicPingIntent::Regroup:
+        Order = EMythicCompanionOrder::Follow;
+        break;
+    case EMythicPingIntent::Wait:
+        Order = EMythicCompanionOrder::Hold;
+        break;
+    case EMythicPingIntent::GoHere:
+    case EMythicPingIntent::DefendHere:
+        Order = EMythicCompanionOrder::MoveTo;
+        break;
+    default:
+        return;
+    }
+    for (auto* Recipient : Controllers) {
+        if (!IsRecipientAllowed(Recipient)) continue;
+        const auto* Player = Recipient->GetPlayerState<AMythicPlayerState>();
+        if (Player) Parties->IssueOrders(Player->GetCanonicalPlayerKey(), Order, Point, Id);
+    }
+}
+
 void UMythicCombatUtilityComponent::ServerSubmitPing_Implementation(EMythicPingIntent Intent,FMythicEntityPresentationInstance Subject,FVector_NetQuantize Point) {
     auto* PC=Controller();
     if (!PC || !PC->HasAuthority() || !HasLiveOwner() || !ValidPolicy(*this) || bStopping || bSubmittingPing || Point.ContainsNaN()
@@ -537,20 +560,20 @@ void UMythicCombatUtilityComponent::ServerSubmitPing_Implementation(EMythicPingI
     if (PingTokens<1) return;
     --PingTokens; // Rejected spatial requests still spend the anti-spam token, never a gameplay resource.
     if (FVector::DistSquared(PC->GetPawn()->GetActorLocation(),Point)>FMath::Square(PingRange)) return;
-    AActor* Actor=nullptr;
+    FTargetPoint Target;
     if (Subject.IsValid()) {
-        if (!ResolveAuthoritySubject(Subject,Actor) || FVector::DistSquared(Actor->GetActorLocation(),Point)>FMath::Square(300.0f)) return;
-        Point=Actor->GetTargetLocation(PC->GetPawn());
+        if (!GetTargetPoint(Subject, true, Target, EUse::Ping)) return;
+        Point = Target.Center;
     }
-    if (!HasSight(PC,Actor,Point,false) || FVector::DistSquared(PC->GetPawn()->GetActorLocation(),Point)>FMath::Square(PingRange)) return;
+    if (!HasSight(PC, Target.Actor, Point, false)
+        || FVector::DistSquared(PC->GetPawn()->GetActorLocation(), Point) > FMath::Square(PingRange)) return;
     TArray<AMythicPlayerController*> Controllers;
     GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>()->GetReadyControllers(Controllers);
     TArray<TWeakObjectPtr<UMythicCombatUtilityComponent>> EligibleRecipients;
     for (auto* RecipientPC:Controllers) if (IsRecipientAllowed(RecipientPC)) {
         if (auto* Component=RecipientPC->FindComponentByClass<UMythicCombatUtilityComponent>()) EligibleRecipients.Add(Component);
     }
-    // A capacity failure preserves the previous accepted ping instead of silently omitting part of a party.
-    if (EligibleRecipients.IsEmpty() || EligibleRecipients.Num()>32) return;
+    if (EligibleRecipients.IsEmpty()) return;
     RevokeAuthorityPing();
     if (bStopping || !HasLiveOwner() || !IsRecipientAllowed(PC)) return;
     AuthorityAvatar=PC->GetPawn();
@@ -559,6 +582,7 @@ void UMythicCombatUtilityComponent::ServerSubmitPing_Implementation(EMythicPingI
     AuthorityPing.SenderToken=SenderToken; AuthorityPing.PingId=FGuid::NewGuid(); AuthorityPing.Subject=Subject;
     AuthorityPing.Location=Point; AuthorityPing.Intent=Intent; AuthorityPing.ExpiryServerTime=Now+PingLifetime;
     for (auto Component:EligibleRecipients) { FRecipient Entry; Entry.Component=Component; Recipients.Add(Entry); }
+    DirectCompanions(Intent, Subject, Point, Controllers);
     RefreshAuthorityPing(true); RefreshTick();
 }
 void UMythicCombatUtilityComponent::RevokeAuthorityPing() {
@@ -573,12 +597,15 @@ void UMythicCombatUtilityComponent::RefreshAuthorityPing(bool bForce) {
     if (Now>=AuthorityPing.ExpiryServerTime || !HasLiveOwner() || !IsRecipientAllowed(Controller())) { RevokeAuthorityPing(); return; }
     if (!bForce && Now<NextPingRefresh) return;
     NextPingRefresh=Now+0.5;
-    AActor* Subject=nullptr;
+    FTargetPoint Target;
     if (AuthorityPing.Subject.IsValid()) {
-        if (ResolveAuthoritySubject(AuthorityPing.Subject,Subject) && HasSight(Controller(),Subject,Subject->GetTargetLocation(Controller()->GetPawn()),false)
-            && FVector::DistSquared(Controller()->GetPawn()->GetActorLocation(),Subject->GetActorLocation())<=FMath::Square(PingRange))
-            AuthorityPing.Location=Subject->GetTargetLocation(Controller()->GetPawn());
-        else { AuthorityPing.Subject.Reset(); Subject=nullptr; }
+        if (GetTargetPoint(AuthorityPing.Subject, true, Target, EUse::Ping)
+            && HasSight(Controller(), Target.Actor, Target.Center, false)
+            && FVector::DistSquared(Controller()->GetPawn()->GetActorLocation(), Target.Center) <= FMath::Square(PingRange)) {
+            AuthorityPing.Location = Target.Center;
+        } else {
+            AuthorityPing.Subject.Reset();
+        }
     }
     const FGuid Current=AuthorityPing.PingId;
     // Never retain an array reference across an owning-client RPC: listen-server UI callbacks can reenter.
@@ -591,7 +618,8 @@ void UMythicCombatUtilityComponent::RefreshAuthorityPing(bool bForce) {
             continue;
         }
         FMythicPartyPing Message=AuthorityPing;
-        if (Subject && (!HasSight(PC,Subject,Message.Location,false) || !Subject->IsNetRelevantFor(PC,PC->GetPawn(),PC->GetPawn()->GetActorLocation()))) Message.Subject.Reset();
+        if (Message.Subject.IsValid() && (!HasSight(PC, Target.Actor, Message.Location, false)
+            || (Target.Actor && !Target.Actor->IsNetRelevantFor(PC, PC->GetPawn(), PC->GetPawn()->GetActorLocation())))) Message.Subject.Reset();
         const auto Last=Recipients[Index].Last;
         if (!bForce && Last.PingId==Message.PingId && Last.Subject==Message.Subject && FVector(Last.Location).Equals(Message.Location,5.0)) continue;
         Recipients[Index].Last=Message;
@@ -605,8 +633,7 @@ void UMythicCombatUtilityComponent::ClientReceivePing_Implementation(FMythicPart
         || Ping.ExpiryServerTime>ServerTime()+9 || static_cast<uint8>(Ping.Intent)>static_cast<uint8>(EMythicPingIntent::Acknowledge)) return;
     PruneLocalPings();
     if (auto* Existing=LocalPings.FindByPredicate([&](const FMythicPartyPing& Value){ return Value.SenderToken==Ping.SenderToken; })) *Existing=Ping;
-    else if (LocalPings.Num()<32) LocalPings.Add(Ping);
-    else return;
+    else LocalPings.Add(Ping);
     RefreshTick(); OnUtilityProjectionChanged.Broadcast();
 }
 void UMythicCombatUtilityComponent::ClientRemovePing_Implementation(FGuid Sender,FGuid Id) {
@@ -615,18 +642,22 @@ void UMythicCombatUtilityComponent::ClientRemovePing_Implementation(FGuid Sender
 }
 TArray<FMythicPartyPing> UMythicCombatUtilityComponent::GetActivePings() const {
     TArray<FMythicPartyPing> Result;
+    GatherActivePings(Result);
+    return Result;
+}
+
+void UMythicCombatUtilityComponent::GatherActivePings(TArray<FMythicPartyPing>& Result) const {
+    Result.Reset(LocalPings.Num());
     const double Now=ServerTime(); const auto* PC=Controller();
     const auto* LP=PC ? PC->GetLocalPlayer() : nullptr;
     const auto* Attention=LP ? LP->GetSubsystem<UMythicEntityAttentionSubsystem>() : nullptr;
     for (auto Ping:LocalPings) if (Ping.ExpiryServerTime>Now) {
-        auto* Subject=ResolvePublic(Ping.Subject);
         FMythicEntityAttentionObservation Observation;
         // Unknown/deferred local visibility exposes only the communicated point. UI reads do not create traces.
-        if (!Subject || !Attention || !Attention->FindObservation(Ping.Subject,Observation)
+        if (!FMythicEntityPresentationView(GetWorld(), Ping.Subject).IsVisible() || !Attention || !Attention->FindObservation(Ping.Subject, Observation)
             || !Observation.bOnScreen || !Observation.bHasLineOfSight) Ping.Subject.Reset();
         Result.Add(MoveTemp(Ping));
     }
-    return Result;
 }
 void UMythicCombatUtilityComponent::PruneLocalPings() {
     const double Now=ServerTime();
@@ -654,8 +685,8 @@ void UMythicCombatUtilityComponent::TickComponent(float DeltaTime,ELevelTick Tic
         if (!HasLiveOwner() || AuthorityAvatar.Get()!=PC->GetPawn() || !ResolvePublic(AuthorityAvatarInstance)) AuthorityEndUtilitySession();
         else {
             if (AuthorityLock.IsValid()) {
-                FLockPoint Target;
-                bool Keep = GetLockPoint(AuthorityLock, true, Target)
+                FTargetPoint Target;
+                bool Keep = GetTargetPoint(AuthorityLock, true, Target)
                     && FVector::DistSquared(PC->GetPawn()->GetActorLocation(), Target.Center) <= FMath::Square(LockMaintainRange);
                 if (Keep && HasSight(PC, Target.Actor, Target.Center, false)) LockLastVisible = ServerTime();
                 else if (Keep) Keep=ServerTime()-LockLastVisible<=LockLineOfSightGrace;

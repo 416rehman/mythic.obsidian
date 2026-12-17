@@ -266,10 +266,6 @@ struct FMythicAbilityQueryBounds {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "1"))
     int32 MaxVisitedKeys = 0;
 
-    /** Maximum actor incarnation records retained per ability window activation, at least one. Raise it for large multi-target abilities or lower it to limit per-window incarnation tracking. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "1"))
-    int32 MaxRetainedActors = 0;
-
     float ClampRadius(float Requested) const { return FMath::Clamp(Requested, Radius.Min, Radius.Max); }
     bool InReach(const FVector &Origin, const FVector &Point) const {
         return FVector::DistSquared(Origin, Point) <= FMath::Square(Reach);

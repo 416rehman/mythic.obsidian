@@ -14,8 +14,8 @@ struct MYTHIC_API FMythicNpcPerceptionConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Perception", meta = (ClampMin = "0", ClampMax = "5"))
     int32 WitnessHearingRadius = 2;
 
-    /** Maximum pending witness evaluations processed per game frame, 1 to 500. Raise to clear large combat or town event spikes faster or lower to cap per-frame witness CPU work. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Perception", meta = (ClampMin = "1", ClampMax = "500"))
+    /** Target NPC evaluations per frame, at least one. Each incident finishes as a unit. Raise to reduce witness delays or lower to spread busy town reports over more frames. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Perception", meta = (ClampMin = "1"))
     int32 MaxWitnessEvalsPerFrame = 64;
 
     /** Sight and hearing range multiplier applied during night hours, from 0.1 to 1.0, stacking with weather modifiers. Lower to make nighttime stealth stronger or set 1.0 to disable. */

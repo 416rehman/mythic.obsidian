@@ -8,8 +8,7 @@
 
 class UMythicActionEventSubsystem;
 class UMythicPlayerRegistrySubsystem;
-class APawn;
-class AMythicNPCCharacter;
+struct FMythicEntityId;
 enum class EMythicCrimeKind : uint8;
 
 UCLASS()
@@ -20,18 +19,13 @@ public:
     virtual void Deinitialize() override;
     virtual void OnWorldBeginPlay(UWorld &InWorld) override;
 
-
-    static float ComputeNotorietyDelta(EMythicMoralSeverity Severity, float BaseDelta);
-    static float ComputeCrimePenalty(EMythicCrimeKind Kind, EMythicMoralSeverity Severity, float BaseDelta);
-
-    static bool ShouldDispatchGuards(float Notoriety, float Threshold, bool bAlreadyDispatched);
-    static TArray<AMythicNPCCharacter*> FindGuardResponders(UWorld& World, const FVector& Origin, float Radius, int32 Limit,
-        TFunctionRef<bool(const AMythicNPCCharacter&)> IsEligible);
+    static float ComputeCrimePenalty(EMythicCrimeKind Kind, EMythicMoralSeverity Severity);
+    static bool ShouldDispatchGuards(float Standing, float HostileThreshold, bool bAlreadyDispatched);
+    static int32 DispatchGuardResponse(UWorld& World, const FVector& Origin, const FMythicEntityId& Perpetrator,
+        FMythicFactionId OffendedFaction);
 
 private:
     void DrainCrimeQueue();
-
-    int32 DispatchGuardResponse(APawn *PerpPawn, FMythicFactionId OffendedFaction);
 
     static FString MakeDispatchKey(const FString &PlayerKey, FMythicFactionId Faction);
     TMap<FString, double> LastGuardDispatchTime;
@@ -40,17 +34,4 @@ private:
     TWeakObjectPtr<UMythicPlayerRegistrySubsystem> CachedPlayerRegistry;
 
     uint64 DrainCadenceHandle = 0;
-
-
-    float DrainIntervalSeconds = 2.0f;
-
-    int32 MaxCrimesPerDrain = 16;
-
-    float NotorietyBaseDelta = 15.0f;
-
-    float GuardDispatchCooldownSeconds = 30.0f;
-
-    float GuardAlertRadius = 1500.0f;
-
-    int32 GuardAlertMaxResponders = 8;
 };

@@ -55,7 +55,7 @@ bool UMythicClockSubsystem::SleepUntil(AMythicPlayerState &Player, int32 WakeHou
 
     auto *ASC = Player.GetMythicAbilitySystemComponent();
     if (ASC->HasMatchingGameplayTag(TAG_Status_Sleeping)) return false;
-    FPlayerThreat Threat{Player.GetPawn()};
+    FPlayerThreat Threat{Player.GetPersistentEntityId()};
     UMythicCognitiveBrainSubsystem::CheckPlayerThreats(*GetWorld(), MakeArrayView(&Threat, 1));
     if (Threat.bKnownToHostiles) return false;
     const FTimespan Now = GetTimespan();
@@ -141,7 +141,7 @@ void UMythicClockSubsystem::EvaluateSleep(bool bSettled) {
         Threats.Reserve(Sleepers.Num());
         for (const auto &Sleeper : Sleepers) {
             const auto *Player = Sleeper.Player.Get();
-            Threats.Add(FPlayerThreat{Player ? Player->GetPawn() : nullptr});
+            Threats.Add(FPlayerThreat{Player ? Player->GetPersistentEntityId() : FMythicEntityId{}});
         }
         UMythicCognitiveBrainSubsystem::CheckPlayerThreats(*GetWorld(), Threats);
     }

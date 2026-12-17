@@ -65,7 +65,7 @@ void UMythicCombatUtilityOverlay::Unbind() {
     }
     BoundUtility.Reset(); BoundAttention.Reset(); BoundRegistry.Reset();
     AttentionHandle.Reset(); RegisteredHandle.Reset(); UnregisteredHandle.Reset();
-    PingCount=0;
+    Pings.Reset();
 }
 
 void UMythicCombatUtilityOverlay::NativeDestruct() {
@@ -82,40 +82,24 @@ int32 UMythicCombatUtilityOverlay::GetActivePingCount() const {
     const auto* Utility=BoundUtility.Get();
     if (!Utility || Utility->GetOwner()!=GetOwningPlayer() || Utility->GetWorld()!=GetWorld()) return 0;
     int32 Count=0; const double Now=ServerTime();
-    for (int32 Index=0;Index<PingCount;++Index) if (Pings[Index].ExpiryServerTime>Now) ++Count;
+    for (const auto& Ping : Pings) if (Ping.ExpiryServerTime > Now) ++Count;
     return Count;
 }
 
 void UMythicCombatUtilityOverlay::RefreshProjection() {
-    PingCount=0;
-    if (const auto* Utility=BoundUtility.Get(); Utility && Utility->GetOwner()==GetOwningPlayer()) {
-        const auto Current=Utility->GetActivePings();
-        for (const auto& Ping:Current) {
-            if (PingCount==MaximumPings) break;
-            if (!Ping.PingId.IsValid() || !Ping.SenderToken.IsValid() || Ping.Location.ContainsNaN()
-                || !FMath::IsFinite(Ping.ExpiryServerTime) || Ping.ExpiryServerTime<=ServerTime()
-                || !Labels.IsValidIndex(static_cast<int32>(Ping.Intent))) continue;
-            Pings[PingCount++]=Ping;
-        }
-    }
-    ForceVolatile(PingCount>0);
-    SetVisibility(PingCount>0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    const auto* Utility = BoundUtility.Get();
+    if (Utility && Utility->GetOwner() == GetOwningPlayer()) Utility->GatherActivePings(Pings);
+    else Pings.Reset();
+    ForceVolatile(!Pings.IsEmpty());
+    SetVisibility(Pings.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
     InvalidateLayoutAndVolatility();
 }
 
 void UMythicCombatUtilityOverlay::HandleAttentionChanged(uint64) {
-    if (PingCount>0) RefreshProjection();
+    if (!Pings.IsEmpty()) RefreshProjection();
 }
 void UMythicCombatUtilityOverlay::HandleRegistryChanged(const FMythicEntityPresentationInstance&,UMythicEntityPresentationComponent*) {
-    if (PingCount>0) RefreshProjection();
-}
-
-bool UMythicCombatUtilityOverlay::CanIdentifySubject(const FMythicEntityPresentationInstance& Instance) const {
-    const auto* Registry=BoundRegistry.Get(); const auto* Attention=BoundAttention.Get();
-    auto* Component=Registry ? Registry->ResolvePresentationComponent(Instance) : nullptr;
-    FMythicEntityAttentionObservation Observation;
-    return Component && Component->RepresentsInstance(Instance) && Attention
-        && Attention->FindObservation(Instance,Observation) && Observation.bOnScreen && Observation.bHasLineOfSight;
+    if (!Pings.IsEmpty()) RefreshProjection();
 }
 
 int32 UMythicCombatUtilityOverlay::NativePaint(const FPaintArgs& Args,const FGeometry& Geometry,const FSlateRect& CullingRect,
@@ -142,8 +126,8 @@ int32 UMythicCombatUtilityOverlay::NativePaint(const FPaintArgs& Args,const FGeo
     const double Now=ServerTime();
     const auto* Utility=BoundUtility.Get();
     const double Lifetime=Utility ? FMath::Max(1.0f,Utility->PingLifetime) : 8.0;
-    for (int32 Index=0;Index<PingCount;++Index) {
-        const auto& Ping=Pings[Index]; const int32 Kind=static_cast<int32>(Ping.Intent);
+    for (const auto& Ping : Pings) {
+        const int32 Kind = static_cast<int32>(Ping.Intent);
         if (Ping.ExpiryServerTime<=Now || !LabelSizes.IsValidIndex(Kind)) continue;
         // Always project the communicated point, never a private actor transform. Current attention permits only the subject mark.
         const FVector4 Clip=Matrix.TransformFVector4(FVector4(FVector(Ping.Location),1));
@@ -171,7 +155,7 @@ int32 UMythicCombatUtilityOverlay::NativePaint(const FPaintArgs& Args,const FGeo
         FSlateDrawElement::MakeText(Elements,Layer+2,Geometry.ToPaintGeometry(LabelSizes[Kind],FSlateLayoutTransform(TopLeft+FVector2D(25,(Size.Y-LabelSizes[Kind].Y)*0.5))),LabelStrings[Kind],Font,ESlateDrawEffect::None,Ink*Tint);
         // A filled public-subject dot vs a hollow communicated-point mark; no names, IDs, health, faction or inventory.
         const FVector2D Dot=TopLeft+FVector2D(13,Size.Y*0.5);
-        const bool Subject=!Edge && CanIdentifySubject(Ping.Subject);
+        const bool Subject = !Edge && Ping.Subject.IsValid();
         if (Subject) FSlateDrawElement::MakeBox(Elements,Layer+2,Geometry.ToPaintGeometry(FVector2D(5,5),FSlateLayoutTransform(Dot-FVector2D(2.5,2.5))),White,ESlateDrawEffect::None,Ink*Tint);
         else {
             for (const FVector2D Sign:{FVector2D(-1,0),FVector2D(1,0),FVector2D(0,-1),FVector2D(0,1)})

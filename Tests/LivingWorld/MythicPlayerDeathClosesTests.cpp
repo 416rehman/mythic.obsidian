@@ -1,14 +1,14 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
-#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
-#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Misc/AutomationTest.h"
 #include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/NPCs/MythicNPCAIController.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "AI/NPCs/MythicNpcHusk.h"
+#include "GAS/MythicAbilitySystemComponent.h"
+#include "Mass/MythicNpcAgent.h"
+#include "World/LivingWorld/Crime/MythicCrimeConsequenceSubsystem.h"
 #include "Engine/HitResult.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
@@ -23,7 +23,6 @@
 #include "Serialization/MemoryWriter.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Settings/MythicPopulationSettings.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "TimerManager.h"
@@ -35,8 +34,6 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
-#include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
-#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPlayerDeathClosesTest, "Mythic.Combat.Incident.PlayerDeathCloses",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -44,19 +41,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPlayerDeathClosesTest, "Mythic.Combat.In
 namespace {
 struct FPlayerDeathScenario final : IAutomationLatentCommand {
     struct FGuard {
-        AMythicNPCCharacter *Body = nullptr;
-        AMythicAIController *AI = nullptr;
-        uint32 NameSeed = 0;
+        AMythicNpcHusk* Body = nullptr;
+        FMassEntityHandle Entity;
+        FMythicEntityId Id;
         float Health = 0.f;
-        EMythicDesireType Routine = EMythicDesireType::FollowSchedule;
+        EMythicSchedulePhase Routine = EMythicSchedulePhase::Work;
 
-        bool Remembers(const AMythicPlayerState &Player, uint32 Record) const {
+        bool Remembers(const AMythicPlayerState& Player, const FMassEntityManager& Manager) const {
             FMythicNpcRelation Relation;
-            return Player.GetAcquaintanceComponent()->GetRelation(NameSeed, Relation)
+            return Player.GetAcquaintanceComponent()->GetRelation(Id, Relation)
                 && Relation.HasFlag(EMythicNpcRelationFlags::Wronged)
-                && Body->CognitiveBrain->GetBeliefs().ContainsByPredicate([Record](const FMythicBelief &Belief) {
-                    return Belief.SourceEventId == Record;
-                });
+                && Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity).RelevantEventCount > 0;
         }
     };
 
@@ -67,9 +62,10 @@ struct FPlayerDeathScenario final : IAutomationLatentCommand {
     AMythicCharacter_Player *Avatar = nullptr;
     UMythicLifeComponent *Life = nullptr;
     FMythicFactionId Faction;
-    float Heat = 0.f;
+    float Standing = 0.f;
     uint32 Record = 0;
     FGuard Guards[2];
+    FMassEntityHandle OtherFight;
     int32 Closures = 0;
     FDelegateHandle Before, After;
 
@@ -88,22 +84,32 @@ struct FPlayerDeathScenario final : IAutomationLatentCommand {
 
     void CheckClosure(const FMythicDeathRecord &Death) {
         ++Closures;
-        Test.TestTrue(TEXT("one terminal record identifies the player and the guard"),
-            Life->IsDead() && Death.VictimId == Player->GetPersistentEntityId() && Death.KillerId.IsValid());
-        Test.TestEqual(TEXT("the player's heat remains"), -Player->GetFactionStanding()->GetStanding(Faction), Heat);
-        for (const auto &Guard : Guards) {
-            Test.TestTrue(TEXT("the controller and its visible body have left combat"),
-                !Guard.AI->GetCurrentHostileTarget() && !Guard.Body->GetEngagedTarget() && Guard.AI->GetFocusActor() != Avatar);
-            const auto &Intention = Guard.Body->CognitiveBrain->GetCurrentIntention();
-            Test.TestTrue(TEXT("the current Mass schedule replaces pursuit immediately"),
-                Intention.bValid && Intention.Desire.Type == Guard.Routine);
-            Test.TestEqual(TEXT("closing the incident leaves the guard's health alone"),
-                Guard.Body->GetAbilitySystemComponent()->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute()), Guard.Health);
-            Test.TestTrue(TEXT("the witness keeps the deed and the personal grudge"), Guard.Remembers(*Player, Record));
-            Test.TestTrue(TEXT("faction hostility persists"), Guard.AI->GetTeamAttitudeTowards(*Avatar) == ETeamAttitude::Hostile);
-            Guard.AI->ForceEngageTarget(Avatar);
-            Test.TestNull(TEXT("a late order cannot reopen pursuit of a corpse"), Guard.AI->GetCurrentHostileTarget());
+        Test.TestTrue(TEXT("the terminal record identifies the player and the attacking guard"),
+            Life->IsDead() && Death.VictimId == Player->GetPersistentEntityId() && Death.KillerId == Guards[0].Id);
+        const auto* Relations = Player->GetFactionStanding();
+        Test.TestEqual(TEXT("the player's standing remains"), Relations->GetStanding(Faction), Standing);
+        Test.TestTrue(TEXT("faction hostility persists"), Standing <= Relations->GetHostileThreshold());
+        auto& World = *Game->GetWorld();
+        auto& Manager = World.GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
+        const auto Deed = World.GetSubsystemChecked<UMythicLivingWorldSubsystem>()->GetCausalFabric()->GetEvent(Record);
+        Test.TestTrue(TEXT("the earlier crime still names the player"), Deed && Deed->PerpEntityId == Death.VictimId);
+        Test.TestEqual(TEXT("a late alarm cannot reopen pursuit of a corpse"),
+            UMythicCrimeConsequenceSubsystem::DispatchGuardResponse(World, Avatar->GetActorLocation(), Death.VictimId, Faction), 0);
+        for (const auto& Guard : Guards) {
+            const auto& Fight = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Guard.Entity);
+            const auto& Agent = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Guard.Entity);
+            Test.TestTrue(TEXT("the player is no longer a target or remembered order"),
+                !Fight.Opponent.IsValid() && !Fight.Focus.IsValid() && !Fight.bOrdered);
+            Test.TestTrue(TEXT("current shift resumes without another combat move"),
+                !Agent.bEngaged && !Agent.bHold && Agent.bReplan
+                && Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Guard.Entity).Phase == Guard.Routine);
+            Test.TestEqual(TEXT("closing the incident leaves the guard's health alone"), Guard.Body->Health().GetHealth(), Guard.Health);
+            Test.TestTrue(TEXT("the witness keeps the report and grudge"), Guard.Remembers(*Player, Manager));
         }
+        const auto& Other = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(OtherFight);
+        Test.TestTrue(TEXT("a separate pursuit continues without the obsolete order"),
+            Other.Opponent == Guards[0].Id && !Other.Focus.IsValid() && !Other.bOrdered
+            && Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(OtherFight).bEngaged);
     }
 
     bool Update() override {
@@ -145,13 +151,9 @@ bool FMythicPlayerDeathClosesTest::RunTest(const FString &Parameters) {
     auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
     if (!TestTrue(TEXT("the authority has a population and Decision"), Living && Living->IsSystemActive() && Batch && Mass)) return false;
     auto *Factions = Living->GetFactionDatabase();
-    Factions->ForEachAliveFaction([&](FMythicFactionId Id, const FMythicFactionData &Row) {
-        if (!S.Faction.IsValid() && Row.bCanNegotiate && Row.bHasCivilianPopulation) S.Faction = Id;
-    });
+    S.Faction = MythicTestIdentity::CivicFaction(*Living);
     FMythicFactionData Data;
-    auto *People = Living->GetPersistentNPCRegistry();
-    UClass *GuardClass = MythicNpcSpawner::GetKinds().LoadRoleBody();
-    if (!TestTrue(TEXT("the shipped population has guards"), People && GuardClass && Factions->GetFaction(S.Faction, Data))) return false;
+    if (!TestTrue(TEXT("the population has a civic faction"), Factions->GetFaction(S.Faction, Data))) return false;
     S.Player = World->SpawnActor<AMythicPlayerState>();
     if (!TestNotNull(TEXT("the player has a character"), S.Player)) return false;
     InitializeAbilityTestPlayer(S.Player, false);
@@ -163,50 +165,27 @@ bool FMythicPlayerDeathClosesTest::RunTest(const FString &Parameters) {
     auto *Target = S.Player->GetMythicAbilitySystemComponent();
     if (!TestTrue(TEXT("the player has life, faction and memory"), Target && S.Life && Standing && Contacts)) return false;
     Standing->ServerAdjustStanding(S.Faction, Standing->GetHostileThreshold() - Standing->GetStanding(S.Faction));
-    S.Heat = -Standing->GetStanding(S.Faction);
-    if (!TestTrue(TEXT("the player is wanted"), S.Heat > 0.f)) return false;
+    S.Standing = Standing->GetStanding(S.Faction);
+    if (!TestTrue(TEXT("the faction is hostile to the player"), S.Standing <= Standing->GetHostileThreshold())) return false;
 
     auto &Manager = Mass->GetMutableEntityManager();
-    const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicPersonalityFragment::StaticStruct(),
-        FMythicConditionFragment::StaticStruct(), FMythicScheduleFragment::StaticStruct()};
-    const auto Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
     const auto Health = UMythicAttributeSet_Life::GetHealthAttribute();
     const auto MaxHealth = UMythicAttributeSet_Life::GetMaxHealthAttribute();
     const float Full = Target->GetNumericAttribute(MaxHealth);
     if (!TestTrue(TEXT("the player has positive max health"), Full > 0.f)) return false;
-    FActorSpawnParameters Spawn;
-    Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    for (auto &Guard : S.Guards) {
-        const auto Entity = Manager.CreateEntity(Archetype);
-        auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        MythicTestIdentity::SetRole(Identity, MythicTestIdentity::GuardRole(), S.Faction);
-        if (!MythicNpcSpawner::CreateGeneratedIdentity(*People,
-            EMythicEntityIdentityProvenance::SettlementPopulation, Identity, true)) return false;
-        auto &Personality = Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Entity);
-        Personality = FMythicNPCGenerator::GeneratePersonality(Identity.GetNameSeed(), Data.Ideology, Living->GetRoleCatalog().Find(Identity.GetRoleTag()));
-        Guard.NameSeed = Identity.GetNameSeed();
-        Guard.Body = World->SpawnActor<AMythicNPCCharacter>(GuardClass, FTransform::Identity, Spawn);
-        if (!TestTrue(TEXT("the guard has a body and brain"), Guard.Body && Guard.Body->CognitiveBrain)) return false;
-        Guard.Body->BindDesignerIdentity(Identity.GetEntityId());
-        Guard.Body->InitializeASC();
-        auto *ASC = Guard.Body->GetAbilitySystemComponent();
+    for (auto& Guard : S.Guards) {
+        Guard.Body = MythicTestIdentity::SpawnCombatant(*Living, MythicTestIdentity::GuardRole(), S.Faction);
+        if (!TestNotNull(TEXT("a guard enters combat"), Guard.Body)) return false;
+        Guard.Entity = Guard.Body->GetMassSource();
+        Guard.Id = Guard.Body->GetEntityId();
+        auto* ASC = Guard.Body->GetAbilitySystemComponent();
         ASC->SetNumericAttributeBase(MaxHealth, Full);
         ASC->SetNumericAttributeBase(Health, Full * GetDefault<UMythicCombatSettings>()->ReviveHealthFraction);
-        auto *Brain = Guard.Body->CognitiveBrain;
-        if (!Brain->IsRegistered()) Brain->RegisterComponent();
-        if (!Brain->HasBegunPlay()) {
-            Brain->RegisterAllComponentTickFunctions(true);
-            Brain->BeginPlay();
-        }
-        Brain->InitializeBrain(S.Faction, Identity.Cell, Personality, Entity, S.Faction, Identity.GetRoleTag());
-        Guard.AI = Cast<AMythicAIController>(Guard.Body->GetController());
-        if (!Guard.AI) {
-            Guard.AI = World->SpawnActor<AMythicNPCAIController>();
-            if (!TestNotNull(TEXT("the guard has a controller"), Guard.AI)) return false;
-            Guard.AI->Possess(Guard.Body);
-        }
-        Contacts->ServerRecordInteraction(Guard.NameSeed, Data.FactionTag, EMythicNpcInteraction::Attacked);
+        Contacts->ServerRecordInteraction(Guard.Id, Data.FactionTag, EMythicNpcInteraction::Attacked);
     }
+    S.OtherFight = MythicTestIdentity::SpawnNpc(*Living, MythicTestIdentity::GuardRole(), S.Faction);
+    if (!TestTrue(TEXT("a third guard has another opponent"), S.OtherFight.IsSet())) return false;
+    S.Avatar->SetActorLocation(S.Guards[0].Body->GetActorLocation(), false, nullptr, ETeleportType::TeleportPhysics);
 
     // Both guards remember an earlier crime by this player, independently of the incident that kills them.
     FMythicWorldEvent Attack;
@@ -222,20 +201,21 @@ bool FMythicPlayerDeathClosesTest::RunTest(const FString &Parameters) {
     const auto Record = Living->GetCausalFabric()->GetEvent(S.Record);
     if (!TestTrue(TEXT("the published deed names this player"),
         !Writer.IsError() && Record.IsSet() && Record->PerpEntityId == S.Player->GetPersistentEntityId())) return false;
-    for (const auto &Guard : S.Guards) Guard.Body->CognitiveBrain->OnSignificantEvent(Attack.EventTag, Attack.Cell);
-    Batch->RunDue(0.f);
-
-    // The shift changes while fighting, after the last decision batch.
-    S.Guards[1].Routine = EMythicDesireType::Rest;
-    for (const auto &Guard : S.Guards) {
-        if (!TestTrue(TEXT("each guard remembers the player's attack"), Guard.Remembers(*S.Player, S.Record))) return false;
-        auto &Schedule = Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Guard.Body->CognitiveBrain->GetSourceEntity());
-        Schedule.Phase = Guard.Routine == EMythicDesireType::Rest ? EMythicSchedulePhase::Rest : EMythicSchedulePhase::Work;
-        Guard.AI->ForceEngageTarget(S.Avatar);
-        if (!TestTrue(TEXT("both guards are pursuing the player"),
-            Guard.AI->GetCurrentHostileTarget() == S.Avatar && Guard.Body->GetEngagedTarget() == S.Avatar)) return false;
+    const auto PlayerId = S.Player->GetPersistentEntityId();
+    const int32 Responders = UMythicCrimeConsequenceSubsystem::DispatchGuardResponse(
+        *World, S.Avatar->GetActorLocation(), PlayerId, S.Faction);
+    if (!TestEqual(TEXT("all three guards receive the order"), Responders, 3)) return false;
+    S.Guards[1].Routine = EMythicSchedulePhase::Rest;
+    for (const auto& Guard : S.Guards) {
+        Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Guard.Entity).RecordWitness();
+        if (!TestTrue(TEXT("the guard remembers the attack"), Guard.Remembers(*S.Player, Manager))) return false;
+        Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Guard.Entity).Phase = Guard.Routine;
+        Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Guard.Entity).Opponent = PlayerId;
+        Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Guard.Entity).Pursue(S.Avatar->GetActorLocation(), 0.f, true);
     }
-    UMythicCognitiveBrainSubsystem::FPlayerThreat Party[] = {{nullptr}, {S.Avatar}};
+    Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(S.OtherFight).Opponent = S.Guards[0].Id;
+    Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(S.OtherFight).Pursue(S.Guards[0].Body->GetActorLocation(), 0.f, false);
+    UMythicCognitiveBrainSubsystem::FPlayerThreat Party[] = {{}, {PlayerId}};
     UMythicCognitiveBrainSubsystem::CheckPlayerThreats(*World, MakeArrayView(Party));
     TestTrue(TEXT("Decision finds the targeted sleeper even after another pawn leaves"),
              !Party[0].bKnownToHostiles && Party[1].bKnownToHostiles);
@@ -254,10 +234,12 @@ bool FMythicPlayerDeathClosesTest::RunTest(const FString &Parameters) {
     if (!TestNotNull(TEXT("the guard has a real damage ability"), Ability)) return false;
 
     S.Before = Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH_PRE).AddLambda(
-        [this, &S, Health](const FGameplayEventData *) {
-            for (auto &Guard : S.Guards) {
-                TestTrue(TEXT("the player is still targeted before terminal death"), Guard.AI->GetCurrentHostileTarget() == S.Avatar);
-                Guard.Health = Guard.Body->GetAbilitySystemComponent()->GetNumericAttribute(Health);
+        [this, &S](const FGameplayEventData*) {
+            const auto& MassManager = S.Game->GetWorld()->GetSubsystemChecked<UMassEntitySubsystem>()->GetEntityManager();
+            for (auto& Guard : S.Guards) {
+                TestTrue(TEXT("the player is still targeted before terminal death"),
+                    MassManager.GetFragmentDataChecked<FMythicNpcFightFragment>(Guard.Entity).Opponent == S.Player->GetPersistentEntityId());
+                Guard.Health = Guard.Body->Health().GetHealth();
             }
         });
     S.After = S.Life->OnDeathResolved.AddRaw(&S, &FPlayerDeathScenario::CheckClosure);

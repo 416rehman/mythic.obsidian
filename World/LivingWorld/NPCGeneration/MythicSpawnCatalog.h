@@ -43,6 +43,7 @@ struct FRoleCatalog {
     TArray<FMythicDialogueTemplate> Dialogue;
     TArray<FMythicNpcAssignment> Assignments;
     TMap<FGameplayTag, TArray<int32>> Candidates;
+    float GuardSearchRadius = 0.f;
     int32 AssignmentKeys = 0;
     int32 ActivityKeys = 0;
     int32 DialogueKeys = 0;

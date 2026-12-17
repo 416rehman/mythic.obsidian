@@ -95,6 +95,7 @@ void CompileAssignments(FRoleCatalog& Catalog, const UMythicNpcKindDefinition& K
         return A.Assignment.GetTagName().LexicalLess(B.Assignment.GetTagName());
     });
     const auto& Body = Kind.Body;
+    Catalog.GuardSearchRadius = Body.Sight;
     auto& Tags = UGameplayTagsManager::Get();
     FGameplayTagContainer Missing;
     for (const auto Key : Tags.RequestGameplayTagChildren(TAG_NPC_ASSIGNMENT)) {
@@ -160,6 +161,7 @@ void CompileAssignments(FRoleCatalog& Catalog, const UMythicNpcKindDefinition& K
                 Catalog.Errors.Add(FString::Printf(TEXT("Missing public identity on %s."), *Row.Assignment.ToString()));
             }
         }
+        if (Role->IsMilitary()) Catalog.GuardSearchRadius = FMath::Max(Catalog.GuardSearchRadius, Row.SightRadius);
         if (!Row.bPracticeTarget) Row.Traits.AppendTags(Kind.Traits);
         Row.Traits.AddTag(Row.Assignment);
         for (auto Key = Row.Assignment; Key.MatchesTag(TAG_NPC_ASSIGNMENT); Key = Key.RequestDirectParent()) {

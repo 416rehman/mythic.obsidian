@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "MassProcessor.h"
 #include "MassEntityQuery.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "World/LivingWorld/MythicCellSpatialIndex.h"
 #include "WitnessPerceptionProcessor.generated.h"
 
@@ -30,4 +31,5 @@ private:
     FMythicCellSpatialIndex SpatialIndex;
 
     TArray<FMassEntityHandle> WitnessCandidates;
+    TArray<FMythicCombatQueryHit> Nearby;
 };

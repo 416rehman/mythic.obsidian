@@ -622,15 +622,6 @@ public:
     UFUNCTION(Client, Reliable, Category = "Social")
     void ClientReceiveSocialReaction(AMythicNPCCharacter *NPC, EMythicSocialVerb Verb, EMythicSocialReaction Reaction, const FText &Line);
 
-    UFUNCTION(Server, Reliable, WithValidation, Category = "Party")
-    void ServerRecruitNpc(AMythicNPCCharacter *NPC);
-
-    UFUNCTION(Client, Reliable, Category = "Party")
-    void ClientReceiveRecruitResult(AMythicNPCCharacter *NPC, bool bSucceeded);
-
-    UFUNCTION(Server, Reliable, WithValidation, Category = "Party")
-    void ServerIssueCompanionOrder(AMythicNPCCharacter *Companion, EMythicCompanionOrder Order, AActor *OrderTarget);
-
     /**
      * Writes one session rule for everyone. Only the session admin's server copy is trusted; a non-admin gets a HUD
      * refusal, and writes past MaxRuleWritesPerSecond are dropped before they reach the GameState.

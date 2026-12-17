@@ -71,10 +71,6 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicCompanionPartyConfig {
     GENERATED_BODY()
 
-    /** Maximum NPC companions recruited simultaneously into a player's party, 1 to 8. Lower for tighter party caps or raise for larger retinues. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Party", meta = (ClampMin = "1", ClampMax = "8"))
-    int32 MaxPartySize = 4;
-
     /** Companion loyalty score [0, 1] below which a companion voluntarily departs the party. Raise for more demanding companions or lower for greater tolerance. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Party", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float LoyaltyDepartureThreshold = 0.15f;
@@ -140,6 +136,38 @@ public:
     /** Moral signature offsets applied by witnesses per action category before scoring faction disapproval or crime severity. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Witness", meta = (TitleProperty = "Category"))
     TArray<FMythicWitnessCategoryMoralOffset> WitnessActionCategoryOffsets;
+
+    /** Game seconds after the last attack on a resident, at least zero. Raise to give players longer to defend that town. Scripted threats last until resolved. */
+    UPROPERTY(Config, EditAnywhere, Category = "Public Defense", meta = (ClampMin = "0"))
+    float PublicThreatSeconds;
+
+    /** Number of recent public defense decisions to display in the debugger, at least one. Higher values retain more history without changing standing or pending claims. */
+    UPROPERTY(Config, EditAnywhere, Category = "Public Defense", meta = (ClampMin = "1"))
+    int32 PublicDefenseHistory;
+
+    /** Reports settled per world clock crime update, at least one. Raise to shorten the wait for standing and guard orders. Lower to spread the work over more updates. */
+    UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (ClampMin = "1"))
+    int32 ReportsPerUpdate;
+
+    /** Standing points lost for a disapproved act, at least zero. Raise for a stronger response to minor offenses. */
+    UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (ClampMin = "0"))
+    float DisapprovalLoss;
+
+    /** Standing points lost for assault or another condemned act, at least zero. Raise to reach a faction's guard threshold sooner. */
+    UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (ClampMin = "0"))
+    float CondemnationLoss;
+
+    /** Standing points lost for murder or another hostile act, at least zero. Raise to increase the cost of escalation. An earlier assault counts toward this total. */
+    UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (ClampMin = "0"))
+    float HostileActLoss;
+
+    /** Recent verdicts per debugger list, at least one. Raise for more history. Older entries leave the display without changing reports or standing. */
+    UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (ClampMin = "1"))
+    int32 DecisionHistory;
+
+    /** Game seconds before another alarm against the same player in the same faction, at least zero. Raise to space out guard orders or set zero to allow each incident to alert them. */
+    UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (ClampMin = "0"))
+    float GuardDispatchCooldownSeconds;
 
     /** Active service orders across all players in one server world, at least one. Raise to enlist more players at once or lower to restrict new orders until earlier ones expire. */
     UPROPERTY(Config, EditAnywhere, Category = "Authorizations", meta = (ClampMin = "1"))

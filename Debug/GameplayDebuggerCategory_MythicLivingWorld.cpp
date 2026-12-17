@@ -1915,9 +1915,9 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 return true;
             }
             const FVector ThreatPosition = Resolution.Location + FVector(0, 0, 120);
-            RememberMarker(ThreatPosition, FString::Printf(TEXT("Public threat | %s"), *Resolution.ThreatActorName.ToString()), DescribePublicDefense(Resolution));
+            RememberMarker(ThreatPosition, FString::Printf(TEXT("Public threat | %s"), *Resolution.ThreatEntityId.ToDebugString()), DescribePublicDefense(Resolution));
             AddWorldLabel(ThreatPosition, bOpen ? FColor::Orange : FColor::Green, bShowEntityLabels
-                    ? FString::Printf(TEXT("Public threat | %s | %s"), *Resolution.ThreatActorName.ToString(),
+                    ? FString::Printf(TEXT("Public threat | %s | %s"), *Resolution.ThreatEntityId.ToDebugString(),
                         PublicDefenseOutcomeName(Resolution.Outcome)) : FString(), true);
             ++Markers;
             ++ShapesDrawn;
@@ -2134,10 +2134,10 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             if (!Leader && PS->GetPlayerController()) {
                 Leader = PS->GetPlayerController()->GetPawn();
             }
-            TArray<FMythicPartyMember> Members;
-            const int32 N = PartySys->GetPartyMembers(Key, Members);
+            const auto Members = PartySys->PartyView(Key);
+            const int32 N = Members.Num();
             const FString PersistId = PS->GetPersistentCharacterId();
-            Detail += FString::Printf(TEXT("{white}Player {yellow}%s{white} | Party: {yellow}%d{white}/4 | id {grey}%s{white}\n"),
+            Detail += FString::Printf(TEXT("{white}Player {yellow}%s{white} | Party: {yellow}%d{white} | id {grey}%s{white}\n"),
                                       *Key, N, PersistId.IsEmpty() ? TEXT("<unsaved>") : *PersistId);
 
             if (const UMythicFactionStandingComponent *Standing = PS->GetFactionStanding()) {
@@ -2210,73 +2210,33 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             }
             for (int32 i = 0; i < Members.Num(); ++i) {
                 const FMythicPartyMember &M = Members[i];
-                AMythicNPCCharacter *NPC = M.NPCActor.Get();
+                const auto *Fight = EM.IsEntityActive(M.SourceEntity) ? EM.GetFragmentDataPtr<FMythicNpcFightFragment>(M.SourceEntity) : nullptr;
                 const TCHAR *LoyalCol = (M.LoyaltyScore >= 0.6f) ? TEXT("{green}") : (M.LoyaltyScore >= 0.15f ? TEXT("{yellow}") : TEXT("{red}"));
                 const TCHAR *BetrayCol = (M.BetrayalPressure >= 5.0f) ? TEXT("{red}") : (M.BetrayalPressure >= 3.0f ? TEXT("{yellow}") : TEXT("{grey}"));
                 Detail += FString::Printf(TEXT("  [%d] %s{white} | Loyalty %s%.2f{white} | Betrayal %s%.2f{white}/5.0 | Beliefs {yellow}%d{white} | OrigFac {grey}%d{white} | %s\n"),
-                                          i, NPC ? *M.CachedDisplayName.ToString() : TEXT("{grey}<rebuilding>"),
+                                          i, *M.CachedDisplayName.ToString(),
                                           LoyalCol, M.LoyaltyScore, BetrayCol, M.BetrayalPressure,
-                                          M.SharedBeliefs.Num(), M.OriginalFaction.Index, *UEnum::GetValueAsString(M.RebuildState));
+                                          M.SharedBeliefs.Num(), M.OriginalFaction.Index, M.bFollowing ? TEXT("follow") : TEXT("hold"));
 
-                if (NPC) {
-                    const FVector Loc = NPC->GetActorLocation() + FVector(0.0f, 0.0f, 110.0f);
+                if (Fight) {
+                    const FVector Loc = M.Position;
                     const bool bShowPartyMarker = bShowRelationships && IsWithinMarkerRange(ObserverLocation, Loc);
                     const FColor C = (M.BetrayalPressure >= 5.0f || M.LoyaltyScore < 0.15f) ? FColor::Red : (M.LoyaltyScore >= 0.6f ? FColor::Green : FColor::Yellow);
                     if (bShowPartyMarker && ShapesDrawn < GMaxShapes) {
                         AddWorldLabel(Loc, C, FString::Printf(TEXT("L%.2f B%.2f"), M.LoyaltyScore, M.BetrayalPressure), true);
-                        PickMarkers.Add({Loc, MythicLivingWorldInspection::FromActor(NPC, EM)});
+                        PickMarkers.Add({Loc, {M.PersistedEntityId, M.SourceEntity, nullptr}});
                         ++ShapesDrawn;
                     }
-                    if (bShowPartyMarker && Leader && ShapesDrawn < GMaxShapes) {
+                    if (M.bFollowing && bShowPartyMarker && Leader && ShapesDrawn < GMaxShapes) {
                         const FVector LeaderPos = Leader->GetActorLocation() + FVector(0.0f, 0.0f, 90.0f);
                         const FVector FollowPath[] = {Loc, LeaderPos};
                         RememberMarker((Loc + LeaderPos) * .5, TEXT("Party follow"),
-                            FString::Printf(TEXT("%s follows %s"), *GetNameSafe(NPC), *GetNameSafe(Leader)), FollowPath);
+                            FString::Printf(TEXT("%s follows %s"), *M.CachedDisplayName.ToString(), *GetNameSafe(Leader)), FollowPath);
                         AddWorldShape((Loc + LeaderPos) * .5, FGameplayDebuggerShape::MakeSegment(Loc, LeaderPos, 2.0f, FColor::Cyan, TEXT("follows")));
                         ++ShapesDrawn;
                     }
-                    if (AMythicAIController *AICon = Cast<AMythicAIController>(NPC->GetController())) {
-                        if (AActor *Tgt = AICon->GetCurrentHostileTarget()) {
-                            TArray<TPair<TWeakObjectPtr<AActor>, float>> Threats;
-                            AICon->CopyThreatTable(Threats);
-                            float TgtThreat = 0.0f;
-                            for (const TPair<TWeakObjectPtr<AActor>, float> &Pair : Threats) {
-                                if (Pair.Key.Get() == Tgt) {
-                                    TgtThreat = Pair.Value;
-                                }
-                            }
-                            Detail += FString::Printf(TEXT("      Target: {red}%s{white} (threat %.1f, %d attackers)\n"), *Tgt->GetName(), TgtThreat, Threats.Num());
-                            if (bShowPartyMarker && ShapesDrawn < GMaxShapes) {
-                                const FVector ThreatPath[] = {Loc, Tgt->GetActorLocation()};
-                                RememberMarker((ThreatPath[0] + ThreatPath[1]) * .5, TEXT("Party target"),
-                                    FString::Printf(TEXT("%s targets %s | threat %.1f"), *GetNameSafe(NPC), *GetNameSafe(Tgt), TgtThreat), ThreatPath);
-                                AddWorldShape((ThreatPath[0] + ThreatPath[1]) * .5, FGameplayDebuggerShape::MakeSegment(ThreatPath[0], ThreatPath[1], 2.0f, FColor::Red, TEXT("aggro")));
-                                ++ShapesDrawn;
-                            }
-                            FMythicAIDebugState Dbg;
-                            AICon->CopyAIDebugState(Dbg);
-                            if (bShowPartyMarker && Dbg.LeashRange > 0.0f && ShapesDrawn < GMaxShapes) {
-                                const float R = Dbg.LeashRange;
-                                TArray<FVector> Ring;
-                                Ring.Reserve(5);
-                                Ring.Add(Dbg.EngageAnchorLocation + FVector(-R, -R, 0.0f));
-                                Ring.Add(Dbg.EngageAnchorLocation + FVector(R, -R, 0.0f));
-                                Ring.Add(Dbg.EngageAnchorLocation + FVector(R, R, 0.0f));
-                                Ring.Add(Dbg.EngageAnchorLocation + FVector(-R, R, 0.0f));
-                                Ring.Add(Dbg.EngageAnchorLocation + FVector(-R, -R, 0.0f));
-                                AddWorldShape(Dbg.EngageAnchorLocation, FGameplayDebuggerShape::MakePolyline(Ring, 2.0f, FColor(255, 140, 0), TEXT("leash")));
-                                RememberMarker(Dbg.EngageAnchorLocation, TEXT("Engagement leash"),
-                                    FString::Printf(TEXT("%s | radius %.0fm"), *GetNameSafe(NPC), R / 100.f), Ring);
-                                ++ShapesDrawn;
-                            }
-                        } else {
-                            FMythicAIDebugState Dbg;
-                            AICon->CopyAIDebugState(Dbg);
-                            const TCHAR *Mode = Dbg.bCompanionFollowActive ? TEXT("{cyan}follow") : (Dbg.bFleeingMove ? TEXT("{red}flee") : TEXT("{grey}idle"));
-                            Detail += FString::Printf(TEXT("      %s{white} patrolLeg %d%s\n"),
-                                                      Mode, Dbg.PatrolLegIndex,
-                                                      Dbg.bCompanionFollowActive && !Dbg.CompanionLeaderKey.IsEmpty() ? *FString::Printf(TEXT(" -> %s"), *Dbg.CompanionLeaderKey) : TEXT(""));
-                        }
+                    if (Fight->Opponent.IsValid()) {
+                        Detail += FString::Printf(TEXT("      Target: {red}%s{white}\n"), *Fight->Opponent.ToDebugString());
                     }
                 }
             }
@@ -2506,9 +2466,9 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         Detail += TEXT("{cyan}World history (crime / witness){white}\n");
         if (UMythicActionEventSubsystem *AE = World->GetSubsystem<UMythicActionEventSubsystem>()) {
             FMythicCrimeReportQueue &Queue = AE->GetCrimeReportQueue();
-            Detail += FString::Printf(TEXT("{white}Pipeline: pending {yellow}%d{white} witnessResults {yellow}%d{white} crimeReports {yellow}%d{white}/%d perc {yellow}x%.2f{white}\n"),
+            Detail += FString::Printf(TEXT("{white}Pipeline: pending {yellow}%d{white} witnessResults {yellow}%d{white} crimeReports {yellow}%d{white} perc {yellow}x%.2f{white}\n"),
                                       AE->GetPendingEvents().Num(), AE->GetPendingWitnessResults().Num(),
-                                      Queue.PendingReports.Num(), FMythicCrimeReportQueue::MaxQueuedReports, AE->GetPerceptionMultiplier());
+                                      Queue.PendingReports.Num(), AE->GetPerceptionMultiplier());
             const int32 Start = FMath::Max(0, Queue.PendingReports.Num() - 16);
             for (int32 i = Queue.PendingReports.Num() - 1; i >= Start; --i) {
                 const FMythicCrimeRecord &Cr = Queue.PendingReports[i];
@@ -2568,7 +2528,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                     const TCHAR *Source = Resolution.Source == EMythicPublicThreatSource::HarmToResident
                         ? TEXT("harm to resident") : TEXT("scripted threat");
                     Detail += FString::Printf(TEXT("  %s | %s | threat %s | defender %s | cell (%d,%d)\n"),
-                        *DescribePublicDefense(Resolution), Source, *Resolution.ThreatActorName.ToString(),
+                        *DescribePublicDefense(Resolution), Source, *Resolution.ThreatEntityId.ToDebugString(),
                         *Resolution.DefenderActorName.ToString(), Resolution.Cell.X, Resolution.Cell.Y);
                     if (!Resolution.WitnessIds.IsEmpty()) {
                         Detail += TEXT("    Witness IDs");
