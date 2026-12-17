@@ -33,7 +33,7 @@
 #include "SkeletalRenderPublic.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
-#include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "WorldPartition/WorldPartitionRuntimeCell.h"
 #include "WorldPartition/WorldPartitionStreamingSource.h"
@@ -151,7 +151,7 @@ bool FMythicNpcVisual::NeedsTracks(TConstArrayView<FMythicMassViewer> Viewers, c
 }
 
 bool FMythicNpcVisual::Matches(const FMythicNpcFrame& Frame) const {
-    return Instance == Frame.Instance && Kind == Frame.KindIndex && Coat == Frame.Coat && Rig == Frame.Rig
+    return Instance == Frame.Instance && Kind == Frame.KindId && Coat == Frame.Coat && Rig == Frame.Rig
         && OutfitIncarnation == Frame.Outfit.Incarnation && Revision == Frame.Outfit.Revision;
 }
 
@@ -340,8 +340,8 @@ void UMythicNpcPresentationSubsystem::FAssetLoad::Request(double Now, int32& Rem
 }
 
 const UMythicNpcPresentationSubsystem::FMeshResource* UMythicNpcPresentationSubsystem::ResolveMesh(
-    uint8 Kind, uint8 Coat, FStreamBudget& Budget) {
-    const uint16 Key = (static_cast<uint16>(Kind) << 8) | Coat;
+    FMythicKindId Kind, uint8 Coat, FStreamBudget& Budget) {
+    const TPair<FMythicKindId, uint8> Key(Kind, Coat);
     if (const auto* Cached = Meshes.Find(Key)) return Cached;
     const auto& Kinds = MythicNpcSpawner::GetKinds();
     const auto* Soft = Kinds.FindProvider(Kind, Coat);
@@ -362,7 +362,7 @@ const UMythicNpcPresentationSubsystem::FMeshResource* UMythicNpcPresentationSubs
     Mesh.Asset = Provider->GetSkinnedAsset();
     Mesh.TransformProvider = Provider;
     if (Coat) {
-        const auto* Profile = Kinds.Presentation.FindRef(Kind);
+        const auto* Profile = Kinds.FindPresentation(Kind);
         const auto* Materials = Profile ? Profile->Variation.FindCoat(Coat) : nullptr;
         if (!Materials) return nullptr;
         Mesh.MaterialOverrides = Materials->Materials;
@@ -447,7 +447,7 @@ const UMythicNpcPresentationSubsystem::FPartResource* UMythicNpcPresentationSubs
 }
 
 bool UMythicNpcPresentationSubsystem::ResolveAppearance(const FMythicNpcFrame& Frame, FMythicNpcVisual& Visual, FStreamBudget& Budget) {
-    Visual.Kind = Frame.KindIndex;
+    Visual.Kind = Frame.KindId;
     Visual.Coat = Frame.Coat;
     Visual.Rig = Frame.Rig;
     Visual.Instance = Frame.Instance;

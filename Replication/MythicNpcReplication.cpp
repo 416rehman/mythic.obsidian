@@ -26,7 +26,7 @@
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
-#include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "AI/NPCs/NPCDefinition.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
@@ -567,7 +567,8 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
     const auto& Animation = Manager.GetFragmentDataChecked<FMythicNpcAnimationFragment>(Entity);
     const auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity);
     auto* Registry = GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>();
-    const auto* Definition = Living.FindKind(Identity.GetKindTag());
+    const FMythicKindId KindId = Living.GetKindRelations().Find(Identity.GetKindTag());
+    const auto* Definition = Living.FindKind(KindId);
     if (!Registry || !Definition) return;
 
     FMythicNpcView View;
@@ -580,7 +581,7 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
     View.MeshOffset = Definition->MeshAtFeet(Animation.Scale);
     View.GroundAlignment = Definition->Body.GroundAlignment;
     Frame.Phase = static_cast<uint8>(Animation.Seed);
-    Frame.KindIndex = Definition->Profile.SpeciesId;
+    Frame.KindId = KindId;
     Frame.Rig = Definition->Rig();
     if (Frame.IsStationary()) {
         View.MeshOffset = FTransform::Identity;

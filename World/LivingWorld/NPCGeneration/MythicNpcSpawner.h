@@ -34,7 +34,7 @@ struct FMythicNpcSpawnRequest {
     TOptional<EMythicSettlementEconomy> SettlementEconomy;
     EMythicNpcPurpose Purpose = EMythicNpcPurpose::Ambient;
     FMythicCellCoord Cell;
-    uint16 PackId = 0;
+    uint64 PackId = 0;
     float LivestockRadius = 0.f;
 };
 

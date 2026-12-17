@@ -34,7 +34,7 @@
 #include "Mass/Processors/PressureProcessor.h"
 #include "Mass/Processors/SignificanceProcessor.h"
 #include "Mass/Processors/ScheduleTransitionProcessor.h"
-#include "Mass/Processors/CreatureEcologyProcessor.h"
+#include "Mass/Processors/MythicNpcEcologyProcessor.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Roles/ArchetypeTypes.h"
@@ -65,7 +65,6 @@
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Itemization/Inventory/MythicEncumbrance.h"
-#include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicCurrency.h"
 #include "Mass/EntityHandle.h"
 
@@ -1131,7 +1130,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicTerritorialAggressionTest::RunTest(const FString &Parameters) {
-    using E = UMythicCreatureEcologyProcessor;
+    using E = UMythicNpcEcologyProcessor;
     TestEqual(TEXT("near den: 0.5 + 0.3 = 0.8"), E::ComputeTerritorialAggression(0.5f, true, 0.3f), 0.8f);
     TestEqual(TEXT("near den clamps to 1.0"), E::ComputeTerritorialAggression(0.9f, true, 0.3f), 1.0f);
     TestEqual(TEXT("away: bare base 0.5"), E::ComputeTerritorialAggression(0.5f, false, 0.3f), 0.5f);

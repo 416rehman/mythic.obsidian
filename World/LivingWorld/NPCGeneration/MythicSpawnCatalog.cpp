@@ -24,12 +24,10 @@
 #endif
 #include "Settings/MythicDirectorSettings.h"
 #include "Objectives/ObjectiveDefinition.h"
-#include "Rewards/LootReward.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
-#include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 
 const FPrimaryAssetType UNPCDefinition::PrimaryAssetType(TEXT("MythicNamedNpc"));
 const FPrimaryAssetType UMythicNpcDialogueDefinition::PrimaryAssetType(TEXT("MythicNpcDialogue"));
@@ -182,6 +180,9 @@ void LoadEncounters(FRoleCatalog& Catalog, EAudit Audit) {
         if (!Missing.RemoveTag(Row.EncounterTag) || Row.DisplayName.IsEmpty() || !bValidRole
             || !(Row.BaseProbability > 0.f && Row.BaseProbability <= 1.f) || Row.MaxConcurrentInstances < 1
             || Row.EntityCount < 1 || !FMath::IsFinite(Row.CooldownSeconds) || Row.CooldownSeconds < 0.f
+            || !FMath::IsFinite(Row.ReputationWeightScale) || Row.ReputationWeightScale < 0.f
+            || (static_cast<double>(Row.EntityCount) + static_cast<int32>(EMythicDangerTier::Extreme))
+                * (1. + Row.ReputationWeightScale) > MAX_int32
             || !FMath::IsFinite(Row.MaxDurationSeconds) || Row.MaxDurationSeconds <= 0.f) {
             Catalog.Errors.Add(FString::Printf(TEXT("Unreachable or invalid encounter %s for role %s."),
                 *Asset->GetPathName(), *Row.Role.ToString()));
@@ -312,7 +313,7 @@ FString FSpawnCatalog::Report() const {
     int32 Reachable = Domestic.Num() + (RoleKind ? 1 : 0);
     for (const auto& Pair : Wild) Reachable += Pair.Value.Num();
     return FString::Printf(TEXT("Spawn catalog: %d/%d reachable kinds, %d presentations, %d Mass providers, %d references, %d/%d kind pairs, %d/%d rules, %d errors."),
-        Reachable, SpeciesRows, Presentation.Num(), Providers, References,
+        Reachable, AuthoredKinds, Definitions.Num() - int32(RoleKind != nullptr), Providers, References,
         KindRelations.ResolvedPairs(), KindRelations.NumPairs(), KindRelations.UsedRules(), RelationRules, Errors.Num());
 }
 
@@ -338,9 +339,9 @@ FSpawnCatalog LoadKinds(EAudit Audit) {
 FSpawnCatalog CompileSpawnCatalog(TConstArrayView<UMythicNpcKindDefinition*> Definitions, EAudit Audit) {
     FSpawnCatalog Catalog;
     const FGameplayTag RoleKind = UMythicIdentitySettings::Get().RoleKind;
-    Catalog.SpeciesRows = Definitions.Num();
-    Catalog.Definitions.Reserve(Definitions.Num());
-    Catalog.ByTag.Reserve(Definitions.Num());
+    Catalog.AuthoredKinds = Definitions.Num();
+    TMap<FGameplayTag, UMythicNpcKindDefinition*> ByTag;
+    ByTag.Reserve(Definitions.Num());
     for (auto* Asset : Definitions) {
         if (!Asset) {
             Catalog.Errors.Add(TEXT("A kind definition is missing."));
@@ -349,13 +350,26 @@ FSpawnCatalog CompileSpawnCatalog(TConstArrayView<UMythicNpcKindDefinition*> Def
         const int32 Before = Catalog.Errors.Num();
         Asset->Validate(RoleKind, Catalog.Errors);
         const auto& Row = Asset->Profile;
-        if (Catalog.ByTag.Contains(Row.SpeciesTag) || Catalog.Species.Contains(Row.SpeciesId)) {
-            Catalog.Errors.Add(FString::Printf(TEXT("Duplicate kind %s or index %d."), *Row.SpeciesTag.ToString(), Row.SpeciesId));
-        }
         if (Catalog.Errors.Num() != Before) continue;
+        if (ByTag.Contains(Row.KindTag)) {
+            Catalog.Errors.Add(FString::Printf(TEXT("Duplicate kind %s."), *Row.KindTag.ToString()));
+            continue;
+        }
+        ByTag.Add(Row.KindTag, Asset);
+    }
+    const auto& Law = UMythicRelationsAndLawSettings::Get();
+    const auto& Rules = Law.KindRules;
+    Catalog.RelationRules = Rules.Num();
+    Catalog.References += Rules.Num() * 2;
+    TArray<FGameplayTag> Tags;
+    ByTag.GenerateKeyArray(Tags);
+    Catalog.KindRelations.Compile(Tags, Rules, Catalog.Errors);
+    Catalog.Definitions.Reserve(ByTag.Num());
+    for (const auto Tag : Catalog.KindRelations.GetTags()) {
+        auto* Asset = ByTag.FindChecked(Tag);
         Catalog.Definitions.Emplace(Asset);
-        Catalog.ByTag.Add(Row.SpeciesTag, Asset);
-        if (Row.SpeciesTag == RoleKind) {
+        const auto& Row = Asset->Profile;
+        if (Row.KindTag == RoleKind) {
             Catalog.RoleKind = Asset;
             ++Catalog.References;
             if (Audit == EAudit::LoadAssets && !Catalog.LoadRoleBody()) {
@@ -363,45 +377,44 @@ FSpawnCatalog CompileSpawnCatalog(TConstArrayView<UMythicNpcKindDefinition*> Def
             }
             continue;
         }
-        Catalog.Species.Add(Row.SpeciesId, &Row);
-        Catalog.SpeciesIds.Add(Row.SpeciesTag, Row.SpeciesId);
-        if (Row.Habitat == EMythicCreatureHabitat::Domestic && Row.DomesticAnimalsPerAnchor > 0) {
+        if (Row.Habitat == EMythicNpcHabitat::Domestic && Row.DomesticAnimalsPerAnchor > 0) {
             Catalog.Domestic.Add(&Row);
-        } else if (Row.Habitat == EMythicCreatureHabitat::Wild && Row.Biome < EMythicBiome::COUNT
+        } else if (Row.Habitat == EMythicNpcHabitat::Wild && Row.Biome < EMythicBiome::COUNT
             && FMath::IsFinite(Row.SpawnWeight) && Row.SpawnWeight > 0.f) {
             Catalog.Wild.FindOrAdd(Row.Biome).Add(&Row);
         } else {
-            Catalog.Errors.Add(FString::Printf(TEXT("No ecology or livestock spawn can select %s."), *Row.SpeciesTag.ToString()));
+            Catalog.Errors.Add(FString::Printf(TEXT("No ecology or livestock spawn can select %s."), *Row.KindTag.ToString()));
         }
         if (!FMath::IsFinite(Row.BaseAggression) || Row.BaseAggression < 0.f || Row.BaseAggression > 1.f
             || (Row.bIsPackAnimal && (!Row.MinPackSize || Row.MaxPackSize < Row.MinPackSize))) {
-            Catalog.Errors.Add(FString::Printf(TEXT("Invalid spawn tuning for %s."), *Row.SpeciesTag.ToString()));
+            Catalog.Errors.Add(FString::Printf(TEXT("Invalid spawn tuning for %s."), *Row.KindTag.ToString()));
         }
-        Catalog.Presentation.Add(Row.SpeciesId, &Asset->Presentation);
         if (!Asset->Presentation.Provider.IsNull()) ++Catalog.Providers;
     }
     if (!Catalog.RoleKind) Catalog.Errors.Add(TEXT("Mythic Identity's role kind has no definition."));
     Catalog.References += Catalog.Providers;
-    for (const auto& [Id, Kind] : Catalog.Species) {
+    for (const auto& Definition : Catalog.Definitions) {
+        if (Definition.Get() == Catalog.RoleKind) continue;
+        const auto* Kind = &Definition->Profile;
         if (!Kind->PublicIdentityDefinition.IsNull()) {
             ++Catalog.References;
             if (Audit == EAudit::LoadAssets) {
                 const auto* Public = Kind->PublicIdentityDefinition.LoadSynchronous();
-                if (!Public || !Kind->SpeciesTag.MatchesTag(Public->PublicArchetypeTag) || !Public->GetPrimaryAssetId().IsValid()
+                if (!Public || !Kind->KindTag.MatchesTag(Public->PublicArchetypeTag) || !Public->GetPrimaryAssetId().IsValid()
                     || UAssetManager::Get().GetPrimaryAssetPath(Public->GetPrimaryAssetId()) != Kind->PublicIdentityDefinition.ToSoftObjectPath()) {
                     Catalog.Errors.Add(FString::Printf(TEXT("%s references an unresolved public identity %s."),
-                        *Kind->SpeciesTag.ToString(), *Kind->PublicIdentityDefinition.ToString()));
+                        *Kind->KindTag.ToString(), *Kind->PublicIdentityDefinition.ToString()));
                 }
             }
         }
         if (Audit != EAudit::LoadAssets) continue;
-        const auto& Look = *Catalog.Presentation.FindChecked(Id);
+        const auto& Look = Definition->Presentation;
         const auto& Reference = Look.Provider;
         const auto* Provider = Reference.LoadSynchronous();
-        const auto& Body = Catalog.ByTag.FindChecked(Kind->SpeciesTag)->Body;
+        const auto& Body = Definition->Body;
         if (!Provider || Provider->GetSkinnedAsset() != Body.Rig.Get()) {
             Catalog.Errors.Add(FString::Printf(TEXT("Mass provider %s does not match the rig for %s."),
-                *Reference.ToString(), *Kind->SpeciesTag.ToString()));
+                *Reference.ToString(), *Kind->KindTag.ToString()));
             continue;
         }
         for (const auto& Coat : Look.Variation.Coats) {
@@ -409,14 +422,14 @@ FSpawnCatalog CompileSpawnCatalog(TConstArrayView<UMythicNpcKindDefinition*> Def
             const auto* Rig = Variant ? Cast<USkeletalMesh>(Variant->GetSkinnedAsset()) : nullptr;
             if (!Rig || !Body.Rig || Rig->GetSkeleton() != Body.Rig->GetSkeleton() || Rig->GetMaterials().Num() != Coat.Materials.Num()
                 || Coat.Materials.Contains(nullptr) || Variant->GetSequences().Num() != Provider->GetSequences().Num()) {
-                Catalog.Errors.Add(FString::Printf(TEXT("Coat needs a compatible rig, motion and material slots for %s."), *Kind->SpeciesTag.ToString()));
+                Catalog.Errors.Add(FString::Printf(TEXT("Coat needs a compatible rig, motion and material slots for %s."), *Kind->KindTag.ToString()));
             }
         }
         const auto& Events = UMythicPopulationSettings::Get().LayersFor(EMythicNpcRig::SingleMesh);
         const auto& Sequences = Provider->GetSequences();
         if (!Sequences.IsValidIndex(Events.Death.SequenceIndex) || Sequences[Events.Death.SequenceIndex].Sequence.Get() != Body.Death.Get()
             || (Body.Strike && (!Sequences.IsValidIndex(Events.Swing.SequenceIndex) || Sequences[Events.Swing.SequenceIndex].Sequence.Get() != Body.Strike.Get()))) {
-            Catalog.Errors.Add(FString::Printf(TEXT("Death or contact clip mismatch for %s."), *Kind->SpeciesTag.ToString()));
+            Catalog.Errors.Add(FString::Printf(TEXT("Death or contact clip mismatch for %s."), *Kind->KindTag.ToString()));
         }
     }
 
@@ -437,7 +450,6 @@ FSpawnCatalog CompileSpawnCatalog(TConstArrayView<UMythicNpcKindDefinition*> Def
                 *Rule.Observer.ToString(), *Rule.Condition.ToString()));
         }
     }
-    const auto& Law = UMythicRelationsAndLawSettings::Get();
     for (uint8 i = 0; i < static_cast<uint8>(EMythicSocialRelation::COUNT); ++i) {
         const auto Relation = static_cast<EMythicSocialRelation>(i);
         const auto* Weight = Law.SocialRegard.Find(Relation);
@@ -445,23 +457,13 @@ FSpawnCatalog CompileSpawnCatalog(TConstArrayView<UMythicNpcKindDefinition*> Def
             Catalog.Errors.Add(FString::Printf(TEXT("Choose Social Regard from -1 to 1 for %s."), *UEnum::GetValueAsString(Relation)));
         }
     }
-    const auto& Rules = Law.KindRules;
-    Catalog.RelationRules = Rules.Num();
-    Catalog.References += Rules.Num() * 2;
-    for (const auto& Hunt : UMythicDirectorSettings::Get().ApexHunts.Species) {
+    for (const auto& Hunt : UMythicDirectorSettings::Get().ApexHunts.Targets) {
         if (!Hunt.Kind.IsValid()) continue;
-        const auto* Id = Catalog.SpeciesIds.Find(Hunt.Kind);
-        const auto* Target = Id ? Catalog.Species.FindRef(*Id) : nullptr;
-        if (!Target || Target->Habitat != EMythicCreatureHabitat::Wild || !Catalog.Presentation.Contains(*Id)) {
+        const auto* Target = Catalog.Find(Hunt.Kind);
+        if (!Target || Target->Profile.Habitat != EMythicNpcHabitat::Wild || Target->Presentation.Provider.IsNull()) {
             Catalog.Errors.Add(FString::Printf(TEXT("Apex kind %s needs a wild population and a body."), *Hunt.Kind.ToString()));
         }
     }
-    Catalog.KindRelations.Compile(Catalog.SpeciesIds, RoleKind, Rules, Catalog.Errors);
-    const auto ById = [](const FMythicCreatureSpeciesRow& A, const FMythicCreatureSpeciesRow& B) {
-        return A.SpeciesId < B.SpeciesId;
-    };
-    Catalog.Domestic.Sort(ById);
-    for (auto& Pair : Catalog.Wild) Pair.Value.Sort(ById);
     return Catalog;
 }
 }

@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Algo/Reverse.h"
 #include "AI/NPCs/NPCDefinition.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Mass/Tags/MythicMassTags.h"
@@ -90,12 +91,12 @@ bool FMythicSpawnCatalogTest::RunTest(const FString&) {
     AddInfo(Catalog.Report());
     for (const auto& Error : Catalog.Errors) AddError(Error);
     if (!Catalog.Errors.IsEmpty() || !Catalog.RoleKind) return false;
-    TestEqual(TEXT("All authored kinds have one definition"), Catalog.ByTag.Num(), Catalog.SpeciesRows);
+    TestEqual(TEXT("All authored kinds have one definition"), Catalog.Definitions.Num(), Catalog.AuthoredKinds);
     TestEqual(TEXT("Every directed kind pair resolves"), Catalog.KindRelations.ResolvedPairs(), FMath::Square(Catalog.KindRelations.NumKinds()));
     TestEqual(TEXT("Every authored rule wins a match"), Catalog.KindRelations.UsedRules(), Catalog.RelationRules);
-    TestEqual(TEXT("One Mass provider per ecology profile"), Catalog.Providers, Catalog.Species.Num());
+    TestEqual(TEXT("One Mass provider per ecology profile"), Catalog.Providers, Catalog.Definitions.Num() - 1);
     if (!TestTrue(TEXT("The shipped kinds include both ecology and presentation"), !Catalog.Wild.IsEmpty()
-        && !Catalog.Domestic.IsEmpty() && !Catalog.Presentation.IsEmpty())) return false;
+        && !Catalog.Domestic.IsEmpty() && Catalog.Providers > 0)) return false;
 
     const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
     const auto Roles = LoadRoles(Factions, EAudit::LoadAssets);
@@ -147,8 +148,17 @@ bool FMythicSpawnCatalogTest::RunTest(const FString&) {
 
     TArray<UMythicNpcKindDefinition*> Assets;
     for (const auto& Kind : Catalog.Definitions) Assets.Add(Kind.Get());
+    Algo::Reverse(Assets);
+    const auto Reversed = CompileSpawnCatalog(Assets, EAudit::References);
+    for (const auto* Asset : Assets) {
+        const auto Id = Catalog.KindRelations.Find(Asset->Profile.KindTag);
+        if (!TestTrue(TEXT("Catalog order cannot change network ids"), Reversed.Find(Id) == Asset)) return false;
+        auto Profile = Asset->Profile;
+        Profile.RefreshSeed();
+        TestEqual(TEXT("A loaded kind draws its salt from the tag"), Asset->Profile.KindSeed, Profile.KindSeed);
+    }
     const int32 Index = Assets.IndexOfByPredicate([](const auto* Kind) {
-        return Kind->Profile.SpeciesId && Kind->Profile.Habitat == EMythicCreatureHabitat::Wild
+        return Kind->Profile.Habitat == EMythicNpcHabitat::Wild
             && !Kind->Presentation.Provider.IsNull() && !Kind->Profile.HarvestYields.IsEmpty();
     });
     if (!TestTrue(TEXT("A wild kind has a Mass view and harvest yields"), Index != INDEX_NONE)) return false;
@@ -289,23 +299,25 @@ bool FMythicSpawnIdentityTest::RunTest(const FString&) {
     TestEqual(TEXT("Invalid requests cannot leave orphan records"), Registry->GetIdentityCount(), BeforeInvalid);
 
     TArray<FMythicNpcSpawn> Natural;
-    TMap<uint8, int32> ByKind;
+    TMap<FMythicKindId, int32> ByKind;
     int32 ExpectedDebug = 0;
-    for (const auto& [Id, Definition] : Living->GetCreatureSpeciesRows()) {
-        const auto& Kind = *Definition;
-        const FName Name = Kind.SpeciesTag.GetTagName();
+    for (const auto& Definition : Living->GetKindDefinitions()) {
+        const auto& Kind = Definition->Profile;
+        if (Kind.Habitat == EMythicNpcHabitat::Scheduled) continue;
+        const auto Id = Living->GetKindRelations().Find(Kind.KindTag);
+        const FName Name = Kind.KindTag.GetTagName();
         FMythicNpcSpawnRequest Request;
         Request.Purpose = EMythicNpcPurpose::Ecology;
         Request.Cell = Cell;
         Request.Location = Location;
-        Request.Kind = Kind.SpeciesTag;
+        Request.Kind = Kind.KindTag;
         Request.Seed = static_cast<int32>(GetTypeHash(Name));
-        if (Kind.Habitat == EMythicCreatureHabitat::Domestic) Request.LivestockRadius = FMythicAuthoredSpawnAnchor{}.LivestockRadius;
+        if (Kind.Habitat == EMythicNpcHabitat::Domestic) Request.LivestockRadius = FMythicAuthoredSpawnAnchor{}.LivestockRadius;
         const int32 Before = Registry->GetIdentityCount();
         FMythicNpcSpawn NpcRow;
         if (!TestTrue(TEXT("Ecology resolves every configured kind"), MythicNpcSpawner::Resolve(*Living, Request, Batch))) return false;
-        TestTrue(TEXT("A habitat plan cannot inherit a previous job"), Batch.Kind == Kind.SpeciesTag
-            && Batch.Habitat.SpeciesId == Id && Batch.Candidates.IsEmpty() && !Batch.Faction.IsValid());
+        TestTrue(TEXT("A habitat plan cannot inherit a previous job"), Batch.Kind == Kind.KindTag
+            && Batch.Habitat.KindId == Id && Batch.Candidates.IsEmpty() && !Batch.Faction.IsValid());
         auto Changed = Request;
         Changed.Role = CampRole->Archetype.RoleTag;
         TestFalse(TEXT("A stale request cannot borrow another plan"), MythicNpcSpawner::PrepareSpawn(*Living, Changed, Batch, NpcRow));
@@ -330,7 +342,7 @@ bool FMythicSpawnIdentityTest::RunTest(const FString&) {
         TestTrue(TEXT("Changing composition preserves order and identity"), Identity.GetEntityId() == Mixed[Index].Identity.GetEntityId());
         TestTrue(TEXT("Every record carries the NPC tag"), Manager.DoesEntityHaveElement<FMythicNPCTag>(Entity));
         TestEqual(TEXT("Only jobs cost a schedule"), Manager.DoesEntityHaveElement<FMythicScheduleFragment>(Entity), Identity.GetRoleTag().IsValid());
-        TestEqual(TEXT("Only habitat members carry a home"), Manager.DoesEntityHaveElement<FMythicHabitatFragment>(Entity), Mixed[Index].Habitat.SpeciesId != 0);
+        TestEqual(TEXT("Only habitat members carry a home"), Manager.DoesEntityHaveElement<FMythicHabitatFragment>(Entity), Mixed[Index].Habitat.KindId.IsValid());
     }
     FMassEntityQuery Query(Manager.AsShared());
     Query.AddTagRequirement<FMythicNPCTag>(EMassFragmentPresence::All);
@@ -345,13 +357,13 @@ bool FMythicSpawnIdentityTest::RunTest(const FString&) {
         for (int32 Index = 0; Index < Identities.Num(); ++Index) {
             const auto& Identity = Identities[Index];
             const auto& Profile = Profiles[Index];
-            const auto* ExpectedIndex = ByKind.Find(Profile.SpeciesId);
+            const auto* ExpectedIndex = ByKind.Find(Profile.KindId);
             if (!ExpectedIndex) continue;
             const auto& Expected = Natural[*ExpectedIndex];
             if (!bDebug && Identity.GetEntityId() != Expected.Identity.GetEntityId()) continue;
             const auto* Record = Registry->FindIdentityRecord(Identity.GetEntityId());
             TestTrue(TEXT("A single registry record owns the same seed and ecology provenance"),
-                Record && Record->Provenance == EMythicEntityIdentityProvenance::CreatureEcology && Record->NameSeed == Expected.Identity.GetNameSeed());
+                Record && Record->Provenance == EMythicEntityIdentityProvenance::NpcEcology && Record->NameSeed == Expected.Identity.GetNameSeed());
             const auto* Kind = Living->FindKind(Identity.GetKindTag());
             TestTrue(TEXT("Natural and debug spawns clamp the same danger level to their kind"),
                 Kind && Record && Record->Origin.Kind == Identity.GetKindTag() && Record->Origin.CombatLevel == Kind->Levels.Resolve(Region));
@@ -367,7 +379,7 @@ bool FMythicSpawnIdentityTest::RunTest(const FString&) {
         }
     });
     TestEqual(TEXT("Every source reaches Mass"), Verified, Natural.Num() + ExpectedDebug);
-    TestEqual(TEXT("Every authored kind participates"), Natural.Num(), Living->GetCreatureSpeciesRows().Num());
+    TestEqual(TEXT("Every authored kind participates"), Natural.Num(), Living->GetKindDefinitions().Num() - 1);
     return true;
 }
 

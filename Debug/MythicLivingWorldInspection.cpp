@@ -154,19 +154,19 @@ void AppendDecisions(FString& Text, const AActor* Actor, FMassEntityHandle Handl
         const auto Profile = FMythicDebugProfile::Read(*Identity, Fragment<FMythicNpcFightFragment>(Mass, Handle),
             Fragment<FMythicScheduleFragment>(Mass, Handle), Fragment<FMythicNpcAgentFragment>(Mass, Handle));
         AddLine(Text, FString::Printf(TEXT("%s | intent %s"), *Profile.Describe(), *Profile.Intent.GetTagLeafName().ToString()));
-        if (const auto* Definition = MythicNpcSpawner::GetKinds().ByTag.FindRef(Profile.Kind)) {
+        if (const auto* Definition = MythicNpcSpawner::GetKinds().Find(Profile.Kind)) {
             AddLine(Text, TEXT("Traits | ") + Definition->Traits.ToStringSimple());
         }
     }
     if (Identity && LW.ReadNpcNeeds(Handle, Identity->GetEntityId(), Hunger, Thirst)) {
         AddLine(Text, FString::Printf(TEXT("Needs | hunger %.2f | thirst %.2f"), Hunger, Thirst));
     }
-    if (const auto* Creature = Fragment<FMythicHabitatFragment>(Mass, Handle)) {
-        AddLine(Text, FString::Printf(TEXT("Ecology | pack %u | den (%d,%d) | territorial radius %u cells"),
-            Creature->PackId, Creature->DenCell.X, Creature->DenCell.Y, Creature->TerritorialRadius));
+    if (const auto* Habitat = Fragment<FMythicHabitatFragment>(Mass, Handle)) {
+        AddLine(Text, FString::Printf(TEXT("Ecology | pack %llu | den (%d,%d) | territorial radius %u cells"),
+            Habitat->PackId, Habitat->DenCell.X, Habitat->DenCell.Y, Habitat->TerritorialRadius));
         AddLine(Text, FString::Printf(TEXT("Aggression base %.2f current %.2f | ecology %.2f | herd threat %.2f | livestock %s"),
-            Creature->BaseAggression, Creature->CurrentAggression, Creature->EcologicalPressure, Creature->HerdThreat,
-            YesNo(Creature->IsDomestic())));
+            Habitat->BaseAggression, Habitat->CurrentAggression, Habitat->EcologicalPressure, Habitat->HerdThreat,
+            YesNo(Habitat->IsDomestic())));
     }
     if (const auto* Schedule = Fragment<FMythicScheduleFragment>(Mass, Handle)) {
         AddLine(Text, FString::Printf(TEXT("%s | home (%d,%d) | work (%d,%d)"), *EnumLabel(Schedule->Phase),
@@ -326,7 +326,7 @@ FMythicDebugProfile FMythicDebugProfile::Read(const FMythicIdentityFragment& Ide
 }
 
 FString FMythicDebugProfile::Describe() const {
-    const auto* Definition = MythicNpcSpawner::GetKinds().ByTag.FindRef(Kind);
+    const auto* Definition = MythicNpcSpawner::GetKinds().Find(Kind);
     FString Result = Definition ? Definition->Profile.DisplayName.ToString() : Kind.ToString();
     if (Role.IsValid()) Result += TEXT(" / ") + Role.GetTagLeafName().ToString();
     return Result;
@@ -445,7 +445,7 @@ bool FMythicWorldMarkerFilter::Matches(const FMythicDebugProfile& Profile, EMyth
         || (Faction.IsValid() && Profile.Faction != Faction)) return false;
     if (!Trait.IsValid() && Query.IsEmpty()) return true;
 
-    const auto* Definition = MythicNpcSpawner::GetKinds().ByTag.FindRef(Profile.Kind);
+    const auto* Definition = MythicNpcSpawner::GetKinds().Find(Profile.Kind);
     if (Trait.IsValid() && (!Definition || !Definition->Traits.HasTag(Trait))) return false;
     if (Query.IsEmpty()) return true;
 

@@ -33,12 +33,12 @@ bool FMythicHabitatHistoryTest::RunTest(const FString &) {
     if (!TestFalse(TEXT("The catalog supplies settlement stock"), Catalog.Domestic.IsEmpty())) return false;
     FMythicHabitatSlot Slot;
     Slot.Cell = {4, 6};
-    Slot.Kind = Catalog.Domestic[0]->SpeciesTag;
+    Slot.Kind = Catalog.Domestic[0]->KindTag;
     Slot.bAtAnchor = true;
     Slot.Anchor = FVector(125., 1000., 50.);
     auto *Registry = NewObject<UMythicPersistentNPCRegistry>();
     const auto Create = [&]() {
-        const auto Id = Registry->AllocateEntityIdentity(137u, EMythicEntityIdentityProvenance::CreatureEcology);
+        const auto Id = Registry->AllocateEntityIdentity(137u, EMythicEntityIdentityProvenance::NpcEcology);
         FMythicNpcOrigin Origin;
         Origin.Kind = Slot.Kind;
         Origin.CombatLevel = 1;

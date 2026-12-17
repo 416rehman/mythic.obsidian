@@ -346,11 +346,7 @@ struct MYTHIC_API FMythicNpcEcologyConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "1"))
     int32 HabitatWorkPerFrame = 20;
 
-    /** Seconds between wilderness ecology processor runs, 0.1 to 5. Raise to cut ecology tick CPU cost or lower for faster herd and pack reactions. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "0.1", ClampMax = "5.0", Units = "s"))
-    float CreatureEcologyIntervalSeconds = 0.5f;
-
-    /** Territory cell radius from 0 to 10 within which pack members share pressure state. Raise for coordinated pack aggression or set 0 to keep pressure individual. */
+    /** Radius in territory cells, 0 to 10. A larger radius spreads alarm farther through a pack. Zero restricts sharing to the same cell. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "0.0", ClampMax = "10.0"))
     float PackPressureShareRadius = 2.0f;
 
@@ -361,10 +357,6 @@ struct MYTHIC_API FMythicNpcEcologyConfig {
     /** Aggression bonus from 0 to 2 applied within territorial den distance. Raise for fierce nest defense or set 0 to ignore den proximity. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "0.0", ClampMax = "2.0"))
     float TerritorialAggressionBoost = 0.3f;
-
-    /** Maximum herd flee contagion propagations processed per ecology run from 1 to 100. Raise to stampede entire herds together or lower to cap tick work. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "1", ClampMax = "100"))
-    int32 MaxHerdContagionPerTick = 10;
 };
 
 /** Faction territory garrison densities, border war multipliers, and patrol role assignments. */
@@ -645,7 +637,7 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Husbandry", meta = (ClampMin = "1", Units = "cm"))
     float PenGroundTolerance = 0.f;
 
-    /** Maximum stock per paddock. Leave room for each species to turn and for newborns to arrive. */
+    /** Maximum stock per paddock. Leave room for each kind to turn and for newborns to arrive. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Husbandry", meta = (ClampMin = "1"))
     int32 PenCapacity = 0;
 

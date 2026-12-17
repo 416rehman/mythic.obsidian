@@ -20,8 +20,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNpcGroundPlaybackTest, "Mythic.LivingWor
 
 bool FMythicNpcGroundPlaybackTest::RunTest(const FString&) {
     const auto& Kinds = MythicNpcSpawner::GetKinds();
-    for (const auto& Pair : Kinds.Presentation) {
-        const auto& Row = *Pair.Value;
+    for (const auto& Definition : Kinds.Definitions) {
+        if (Definition->Rig() != EMythicNpcRig::SingleMesh) continue;
+        const auto& Row = Definition->Presentation;
         const auto* Provider = Row.Provider.LoadSynchronous();
         if (!TestNotNull(TEXT("Each kind has a Mass animation provider"), Provider)) return false;
         FMythicNpcGait Clips;
@@ -182,8 +183,9 @@ bool FMythicNpcLayeredGaitTest::RunTest(const FString&) {
     if (!TestFalse(TEXT("Outfit providers are authored"), Settings.PartProviders.IsEmpty())) return false;
     CheckRig(Settings.PartProviders.CreateConstIterator().Value().LoadSynchronous(), EMythicNpcRig::Modular);
     const auto& Kinds = MythicNpcSpawner::GetKinds();
-    for (const auto& Pair : Kinds.Presentation) {
-        CheckRig(Pair.Value->Provider.LoadSynchronous(), EMythicNpcRig::SingleMesh);
+    for (const auto& Definition : Kinds.Definitions) {
+        if (Definition->Rig() != EMythicNpcRig::SingleMesh) continue;
+        CheckRig(Definition->Presentation.Provider.LoadSynchronous(), Definition->Rig());
     }
     return true;
 }

@@ -2,6 +2,7 @@
 #include "Misc/AutomationTest.h"
 #include "Settings/MythicDirectorSettings.h"
 #include "World/LivingWorld/EmergentQuests/MythicApexHuntRules.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/Hunting/MythicSpoorRules.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -13,14 +14,16 @@ bool FMythicApexHuntTest::RunTest(const FString &Parameters) {
     using Rules = FMythicApexHuntRules;
 
     const auto &Hunts = UMythicDirectorSettings::Get().ApexHunts;
-    TestTrue(TEXT("an unknown species feeds shared hunting pressure"), Rules::PressureChannel(nullptr) == TAG_Pressure_Hunt);
+    TestTrue(TEXT("an unknown kind feeds shared hunting pressure"), Rules::PressureChannel(nullptr) == TAG_Pressure_Hunt);
     TSet<FGameplayTag> Pages;
-    for (const auto &Species : Hunts.Species) {
+    for (const auto &HuntTarget : Hunts.Targets) {
+        const auto *Kind = MythicNpcSpawner::GetKinds().Find(HuntTarget.Kind);
+        if (!TestTrue(TEXT("each hunt has a wild kind"), Kind && Kind->Profile.Habitat == EMythicNpcHabitat::Wild)) return false;
         TestTrue(TEXT("each hunt resolves one distinct bestiary page"),
-            Species.BestiaryKey.IsValid() && !Pages.Contains(Species.BestiaryKey));
-        Pages.Add(Species.BestiaryKey);
+                 Kind->Body.Bestiary.IsValid() && !Pages.Contains(Kind->Body.Bestiary));
+        Pages.Add(Kind->Body.Bestiary);
         TestTrue(TEXT("kill and offer resolve a hunting pressure channel"),
-            Rules::PressureChannel(&Species).MatchesTag(TAG_Pressure_Hunt));
+            Rules::PressureChannel(&HuntTarget).MatchesTag(TAG_Pressure_Hunt));
     }
 
     {
@@ -45,7 +48,7 @@ bool FMythicApexHuntTest::RunTest(const FString &Parameters) {
     }
 
     {
-        TestFalse(TEXT("a live offer for the species blocks a second (idempotence)"),
+        TestFalse(TEXT("a live offer for the same kind blocks a second (idempotence)"),
                   Rules::ShouldOfferApexHunt(true, true, 0.0f, 5.0f, true, -1.0, 0.0f));
         TestFalse(TEXT("inside the cooldown → no re-offer"),
                   Rules::ShouldOfferApexHunt(true, true, 0.0f, 5.0f, false, 100.0, 1800.0f));

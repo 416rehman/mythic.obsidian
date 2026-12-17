@@ -91,7 +91,7 @@ struct FOpponent {
     float Readiness = 1.f;
     FMythicFactionId Faction;
     FMythicEntityId Pursuing;
-    uint16 Pack = 0;
+    uint64 Pack = 0;
     uint32 Group = 0;
     int32 Party = INDEX_NONE;
     bool bYoung = false;
@@ -600,7 +600,7 @@ FMythicNpcArrivalQuery::FMythicNpcArrivalQuery(const AMythicPlayerState& Player,
         const auto Center = Shape.CenterAt(Pose.GetLocation());
         const auto* Kind = Row.GetFragmentDataPtr<FMythicHabitatFragment>();
         const auto* Group = Row.GetFragmentDataPtr<FMythicGroupFragment>();
-        const uint16 Pack = Kind ? Kind->PackId : 0;
+        const uint64 Pack = Kind ? Kind->PackId : 0;
         const int32 Index = Nearby.Add({{Entity, Id}, {}, Survey->Relations.Find(Identity.GetKindTag()), Center,
             Pose.GetRotation().GetForwardVector(), FVector::ZeroVector, Condition.Strength, {}, Shape.Radius,
             Condition.Readiness, Identity.GetFaction(), Fight->Opponent, Pack, Group ? Group->GroupId : 0});
@@ -720,7 +720,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
             int32 Nearest = INDEX_NONE;
             Viewers.NearestSquared(Center, 0., &Nearest);
             const auto Viewer = Viewers.All().IsValidIndex(Nearest) ? Viewers.All()[Nearest].Handle : FMassViewerHandle{};
-            const uint16 Pack = Kinds.IsEmpty() ? 0 : Kinds[i].PackId;
+            const uint64 Pack = Kinds.IsEmpty() ? 0 : Kinds[i].PackId;
             Fight.SightIndex = Targets.Add({{Entity, Ids[i].GetEntityId()}, View->Frame.Cover(),
                 Relations.Find(Ids[i].GetKindTag()), Center, Pose.GetRotation().GetForwardVector(),
                 Velocity[i].Value, Condition.Strength, Viewer, Shapes[i].Radius, Condition.Readiness,
@@ -753,7 +753,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
         }
     });
     Contenders.Reset();
-    const float Facing = GetDefault<UMythicCombatSettings>()->CreatureStrikeMinFacingDot;
+    const float Facing = GetDefault<UMythicCombatSettings>()->NpcStrikeMinFacingDot;
 #if WITH_GAMEPLAY_DEBUGGER
     const bool bWatched = FMythicLivingWorldDecisionHistory::HasWatches(World);
 #endif

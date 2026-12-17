@@ -148,7 +148,7 @@ bool FMythicDebuggerFilterIntersectionTest::RunTest(const FString&) {
     TestEqual(TEXT("clearing restores every subject within the selected 50-meter range"), Accepted(Filter), static_cast<uint8>(0x13));
     TestEqual(TEXT("clearing retains the marker budget"), Filter.GetBudget(), SelectedCount);
 
-    const auto* Definition = Kinds.ByTag.FindRef(Wolf);
+    const auto* Definition = Kinds.Find(Wolf);
     if (!TestNotNull(TEXT("The shipped wolf is available"), Definition)) return false;
     Filter.Trait = Nocturnal;
     TestTrue(TEXT("Trait filter reads the kind definition"), Filter.Matches(Subjects[6].Profile, Subjects[6].Tier, true));

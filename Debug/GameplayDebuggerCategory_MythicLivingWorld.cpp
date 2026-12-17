@@ -2825,7 +2825,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 Detail.Appendf(TEXT(" | hunger %.2f thirst %.2f"), Hunger, Thirst);
             }
             if (const auto* Habitat = EM.GetFragmentDataPtr<FMythicHabitatFragment>(View.Entity)) {
-                Detail.Appendf(TEXT(" | home %s | pack %u | aggression %.2f | pressure %.2f"),
+                Detail.Appendf(TEXT(" | home %s | pack %llu | aggression %.2f | pressure %.2f"),
                     *Habitat->DenCell.ToString(), Habitat->PackId, Habitat->CurrentAggression, Habitat->EncounterPressure());
             }
             if (const auto* Schedule = EM.GetFragmentDataPtr<FMythicScheduleFragment>(View.Entity)) {

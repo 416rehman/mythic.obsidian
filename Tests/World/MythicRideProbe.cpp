@@ -69,9 +69,7 @@ void FaceOpenGround(APlayerController& Driver, const AMythicRiddenPawn& Seat) {
 
 const UMythicContextActionDefinition* RideAction(const FMythicNpcFrame& Frame) {
     if (Frame.IsStationary()) return nullptr;
-    const auto& Kinds = MythicNpcSpawner::GetKinds();
-    const auto* Profile = Kinds.Species.FindRef(Frame.KindIndex);
-    const auto* Kind = Profile ? Kinds.ByTag.FindRef(Profile->SpeciesTag) : nullptr;
+    const auto* Kind = MythicNpcSpawner::GetKinds().Find(Frame.KindId);
     return Kind ? Kind->Riding.Action.Get() : nullptr;
 }
 }

@@ -78,8 +78,8 @@ FMassEntityHandle UMythicHusbandryProcessor::Admit(UMythicDomesticPopulation& Do
     const UMythicNpcKindDefinition& Kind, const FMythicLivestockGenome& Genome) {
     auto* World = Domestic.GetWorld();
     auto* Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
-    if (!Living || World->IsNetMode(NM_Client) || Kind.Profile.Habitat != EMythicCreatureHabitat::Domestic
-        || Domestic.FindPen(Pen.Id) != &Pen || Living->FindKind(Kind.Profile.SpeciesTag) != &Kind) return {};
+    if (!Living || World->IsNetMode(NM_Client) || Kind.Profile.Habitat != EMythicNpcHabitat::Domestic
+        || Domestic.FindPen(Pen.Id) != &Pen || Living->FindKind(Kind.Profile.KindTag) != &Kind) return {};
     const auto Site = Pen.Id;
     const auto& Policy = UMythicPopulationSettings::Get();
     auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
@@ -111,7 +111,7 @@ FMassEntityHandle UMythicHusbandryProcessor::Admit(UMythicDomesticPopulation& Do
     Entry.Production.LastSampleTime = UMythicClockSubsystem::Now(*World);
     FMythicNpcSpawnRequest Request;
     Request.Purpose = EMythicNpcPurpose::Pen;
-    Request.Kind = Kind.Profile.SpeciesTag;
+    Request.Kind = Kind.Profile.KindTag;
     Request.LivestockRadius = Policy.PenRadius;
     for (int32 Attempt = 0; Attempt < Params.RetryBudget; ++Attempt) {
         if (!Herd.IsEmpty()) {

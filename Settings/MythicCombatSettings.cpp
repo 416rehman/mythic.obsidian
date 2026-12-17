@@ -156,8 +156,8 @@ UMythicCombatSettings::UMythicCombatSettings() {
     MaxOwnedShieldCount = 32;
     MaxOwnedShieldDurationSeconds = 120.0f;
     CombatQuery.MeleeObjectTypes = {ECC_Pawn, ECC_WorldDynamic, ECC_Destructible};
-    CreatureStrikeMinFacingDot = 0.2f;
-    CreatureStrikeMinRecoverySeconds = 0.05f;
+    NpcStrikeMinFacingDot = 0.2f;
+    NpcStrikeMinRecoverySeconds = 0.05f;
 }
 
 EMythicActionCategory UMythicCombatSettings::ResolveActionCategory(const FGameplayTag &Origin, const FGameplayTag &Status,

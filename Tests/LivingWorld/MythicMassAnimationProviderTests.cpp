@@ -17,8 +17,7 @@
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "Engine/SkeletalMesh.h"
 #include "Misc/AutomationTest.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
-#include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 
 namespace {
 bool MatchesSwing(FAutomationTestBase& Test, const FAnimSegment& Segment, const UAnimSequence& Fitted, float Start, float End) {
@@ -215,8 +214,8 @@ bool FMythicPackCoverageTest::RunTest(const FString&) {
         for (const auto& Slot : Mesh->GetMaterials()) CheckMaterial(Slot.MaterialInterface);
     };
     TSet<FName> Presented;
-    for (const auto& Pair : MythicNpcSpawner::GetKinds().ByTag) {
-        const auto& Kind = *Pair.Value;
+    for (const auto& Entry : MythicNpcSpawner::GetKinds().Definitions) {
+        const auto& Kind = *Entry.Get();
         if (Kind.Presentation.Provider.IsNull()) continue;
         const auto* Mesh = Kind.Body.Rig.Get();
         const auto* Provider = Kind.Presentation.Provider.LoadSynchronous();
@@ -238,19 +237,18 @@ bool FMythicPackCoverageTest::RunTest(const FString&) {
     return !HasAnyErrors();
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWildlifeMassAnimationTest, "Mythic.LivingWorld.Mass.Animation.WildlifeProviders",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNpcRigAnimationTest, "Mythic.LivingWorld.Mass.Animation.NpcProviders",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
-bool FMythicWildlifeMassAnimationTest::RunTest(const FString& Parameters) {
+bool FMythicNpcRigAnimationTest::RunTest(const FString& Parameters) {
     const auto& Kinds = MythicNpcSpawner::GetKinds();
     const int32 GaitSequences[] = {0, 2, 3};
     TestTrue(TEXT("The shipped catalog includes Mass providers"), Kinds.Providers > 0);
-    for (const auto& [Id, Row] : Kinds.Presentation) {
-        const auto* Kind = Kinds.Species.FindRef(Id);
-        const auto* Definition = Kind ? Kinds.ByTag.FindRef(Kind->SpeciesTag) : nullptr;
-        if (!TestNotNull(TEXT("Every provider has a kind"), Definition)) continue;
+    for (const auto& Definition : Kinds.Definitions) {
+        const auto* Row = &Definition->Presentation;
+        if (Row->Provider.IsNull()) continue;
         const auto& Body = Definition->Body;
-        const FString Name = FString::Printf(TEXT("Kind %d "), Id);
+        const FString Name = Definition->Profile.KindTag.ToString() + TEXT(" ");
         const auto* Provider = Row->Provider.LoadSynchronous();
         if (!TestNotNull(Name + TEXT("configured provider"), Provider)) continue;
         CheckLocomotion(*this, *Provider, 2, GaitSequences, Row->WalkSpeed, Row->RunSpeed);

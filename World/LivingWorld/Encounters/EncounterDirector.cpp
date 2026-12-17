@@ -24,7 +24,7 @@
 #include "MassMovementFragments.h"
 #include "MassEntitySubsystem.h"
 #include "Mass/Fragments/MythicMassFragments.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "Mass/Tags/MythicMassTags.h"
@@ -158,11 +158,12 @@ void UMythicEncounterDirector::EvaluationTick() {
         }
 
         const uint32 Draw = HashCombine(GetTypeHash(SpawnCell), HashCombine(GetTypeHash(WorldTime), GetTypeHash(Template.DrawOrder)));
-        if (!MythicCombat::RollSucceeds(SpawnProbability, FRandomStream(Draw).GetFraction())) {
+        FRandomStream Stream(Draw);
+        if (!MythicCombat::RollSucceeds(SpawnProbability, Stream.GetFraction())) {
             continue;
         }
 
-        if (SpawnEncounter(Template, SpawnCell, SpawnFaction)) {
+        if (SpawnEncounter(Template, SpawnCell, SpawnFaction, Stream.GetFraction())) {
             TemplateCooldowns.FindOrAdd(Template.EncounterTag) = WorldTime;
         }
     }
@@ -322,24 +323,17 @@ FMythicPartyReputation UMythicEncounterDirector::ComputePartyReputation(const FM
 bool UMythicEncounterDirector::SpawnEncounter(
     const FMythicEncounterTemplate &Template,
     const FMythicCellCoord &Cell,
-    FMythicFactionId Faction) {
+    FMythicFactionId Faction,
+    float KindDraw) {
     if (!LivingWorld || !LivingWorld->IsSystemActive() || !FactionDB || !TerritoryGrid) return false;
     auto* Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
     if (!Mass || Mass->GetMutableEntityManager().IsProcessing()) return false;
 
-    const bool bWildlife = Template.Source == EMythicEncounterSource::Ecology;
-    const FMythicCreatureSpeciesRow *Species = nullptr;
-    if (bWildlife) {
-        const EMythicBiome Biome = TerritoryGrid->GetBiomeAtCell(Cell);
-        for (const FMythicCreatureSpeciesRow *Row : LivingWorld->FindWildCreatureSpecies(Biome)) {
-            if (LivingWorld->FindKind(Row->SpeciesTag)
-                && (!Species || Row->SpawnWeight > Species->SpawnWeight)) {
-                Species = Row;
-            }
-        }
-        if (!Species) {
-            return false;
-        }
+    const FMythicNpcProfile *Profile = nullptr;
+    if (Template.Source == EMythicEncounterSource::Ecology) {
+        const auto Biome = TerritoryGrid->GetBiomeAtCell(Cell);
+        Profile = MythicEncounters::DrawWildKind(LivingWorld->FindWildKinds(Biome), KindDraw);
+        if (!Profile) return false;
     }
 
     FMythicActiveEncounter NewEncounter;
@@ -350,17 +344,12 @@ bool UMythicEncounterDirector::SpawnEncounter(
     NewEncounter.ActivationTime = UMythicClockSubsystem::Now(*GetWorld());
     NewEncounter.MaxDurationSeconds = Template.MaxDurationSeconds;
 
-    const EMythicDangerTier CellDanger =
-        TerritoryGrid ? TerritoryGrid->GetCellDangerTier(Cell) : EMythicDangerTier::Safe;
+    const EMythicDangerTier CellDanger = TerritoryGrid->GetCellDangerTier(Cell);
     NewEncounter.EntityCount = MythicEncounters::DangerScaledEntityCount(Template.EntityCount, CellDanger);
 
-    if (Template.RequiredReputationBand.IsValid()) {
-        if (UMythicDirectorSettings::Get().bReputationEncountersEnabled) {
-            const FMythicPartyReputation PartyRep = ComputePartyReputation(Cell);
-            NewEncounter.EntityCount = FMythicReputationEncounterMath::ScalePackSize(
-                NewEncounter.EntityCount, Template.RequiredReputationBand, PartyRep, Template.ReputationWeightScale,
-20);
-        }
+    if (Template.RequiredReputationBand.IsValid() && UMythicDirectorSettings::Get().bReputationEncountersEnabled) {
+        NewEncounter.EntityCount = FMythicReputationEncounterMath::ScalePackSize(
+            NewEncounter.EntityCount, Template.RequiredReputationBand, ComputePartyReputation(Cell), Template.ReputationWeightScale);
     }
 
     FMythicNpcSpawnRequest Request;
@@ -368,8 +357,9 @@ bool UMythicEncounterDirector::SpawnEncounter(
     Request.Role = Template.Role;
     auto& Manager = Mass->GetMutableEntityManager();
     Request.Purpose = EMythicNpcPurpose::Encounter;
-    if (Species) {
-        Request.Kind = Species->SpeciesTag;
+    if (Profile) {
+        Request.Kind = Profile->KindTag;
+        if (Profile->bIsPackAnimal && NewEncounter.EntityCount > 1) Request.PackId = LivingWorld->AllocatePackId();
     } else if (Template.Source == EMythicEncounterSource::Ambush) {
         // The destination is in the target territory. The ambush belongs to its enemy.
         Request.Purpose = EMythicNpcPurpose::Ambush;
@@ -438,11 +428,12 @@ FMythicEncounterResult UMythicEncounterDirector::RequestEncounter(const FMythicE
     if (!Views || !Mass || Mass->GetEntityManager().RequiresDeferredCommands()) return {};
     auto& Manager = Mass->GetMutableEntityManager();
     const auto& Policy = UMythicDirectorSettings::Get();
-    const auto* Kind = LivingWorld->FindCreatureSpecies(Request.Type);
-    const auto* Profile = Kind ? LivingWorld->FindKind(Request.Type) : LivingWorld->GetRoleKind();
+    const auto* TargetKind = LivingWorld->FindKind(Request.Type);
+    const auto* Kind = TargetKind ? &TargetKind->Profile : nullptr;
+    const auto* Profile = TargetKind ? TargetKind : LivingWorld->GetRoleKind();
     const auto& Roles = LivingWorld->GetRoleCatalog();
     const auto Named = Roles.FindCandidates(Request.Type);
-    if (!Profile || (!Kind && Named.IsEmpty()) || (Kind && Kind->Habitat != EMythicCreatureHabitat::Wild)) return {};
+    if (!Profile || (!Kind && Named.IsEmpty()) || (Kind && Kind->Habitat != EMythicNpcHabitat::Wild)) return {};
 
     FMythicActiveEncounter Encounter;
     Encounter.Target = PursuedPlayer(Request.Target);
@@ -459,7 +450,7 @@ FMythicEncounterResult UMythicEncounterDirector::RequestEncounter(const FMythicE
     FMythicNpcSpawnRequest Spawn;
     Spawn.Purpose = EMythicNpcPurpose::Dispatch;
     if (Kind) {
-        Spawn.Kind = Kind->SpeciesTag;
+        Spawn.Kind = Kind->KindTag;
     } else {
         const auto* Definition = Named[Stream.RandHelper(Named.Num())];
         Spawn.Role = Definition->Role;

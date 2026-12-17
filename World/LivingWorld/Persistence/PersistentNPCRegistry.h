@@ -23,7 +23,7 @@ UENUM()
 enum class EMythicEntityIdentityProvenance : uint8 {
     Invalid = 0,
     Encounter,
-    CreatureEcology,
+    NpcEcology,
     Domestic,
     SettlementPopulation,
     DynamicGroup,

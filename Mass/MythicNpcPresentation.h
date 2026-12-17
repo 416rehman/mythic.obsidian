@@ -9,6 +9,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicKindId.h"
 #include "MythicNpcPresentation.generated.h"
 
 class UAnimSequenceTransformProviderData;
@@ -79,7 +80,7 @@ struct FMythicNpcVisual : public FMassFragment {
     FMythicNpcGait Gait;
     FGuid OutfitIncarnation;
     int32 Revision = 0;
-    uint8 Kind = 0;
+    FMythicKindId Kind;
     uint8 Coat = 0;
     EMythicNpcRig Rig = EMythicNpcRig::Modular;
     bool bSubmitted = false;
@@ -151,7 +152,7 @@ private:
         int32 Batches;
     };
 
-    const FMeshResource* ResolveMesh(uint8 Kind, uint8 Coat, FStreamBudget& Budget);
+    const FMeshResource* ResolveMesh(FMythicKindId Kind, uint8 Coat, FStreamBudget& Budget);
     const FPartResource* ResolvePart(const UMythicAppearanceCatalog& Catalog, const FMythicAppearancePart& Definition,
         FStreamBudget& Budget);
     bool ResolveAppearance(const FMythicNpcFrame& Frame, FMythicNpcVisual& Visual, FStreamBudget& Budget);
@@ -167,7 +168,7 @@ private:
     TMap<FName, FStationaryResource> StationaryResources;
     TMap<FMassEntityHandle, FMythicNpcMeshes> PendingWithdrawals;
     TMap<FName, FPartResource> Parts;
-    TMap<uint16, FMeshResource> Meshes;
+    TMap<TPair<FMythicKindId, uint8>, FMeshResource> Meshes;
     TMap<FSoftObjectPath, FAssetLoad> Loads;
     TSet<FMythicEntityPresentationInstance> Keep;
     TArray<FCandidate> Pending;

@@ -38,7 +38,6 @@ public:
     float GetCenterHeight() const { return CenterHeight; }
     int32 GetCombatLevel() const { return Data.CombatLevel; }
     FGameplayTag GetKind() const { return Kind; }
-    uint8 GetKindIndex() const { return KindIndex; }
     uint64 GetActivation() const { return Combat.bReady ? Activation : 0; }
     const UMythicNpcKindDefinition *GetProfile() const { return Profile; }
     const FMythicStrikeTarget &GetStrikeTarget() const { return Target; }
@@ -53,7 +52,7 @@ public:
 private:
     friend class UMythicLivingWorldSubsystem;
     void Prepare(const UMythicNpcKindDefinition &Defaults, bool bUnarmed);
-    bool Bind(FMassEntityHandle Entity, const FMythicIdentityFragment &Identity, uint8 Index, int32 Level,
+    bool Bind(FMassEntityHandle Entity, const FMythicIdentityFragment &Identity, int32 Level,
               const FTransform &Transform, const FMythicCondition &Condition, bool bEquip, bool bPractice);
     void ReleaseStrike();
     void Park();
@@ -86,6 +85,5 @@ private:
     float CenterHeight = 0.f;
     float BodyScale = 1.f;
     uint64 Activation = 0;
-    uint8 KindIndex = 0;
     bool bCivilian = false;
 };

@@ -25,16 +25,16 @@ TRACE_DECLARE_INT_COUNTER(MythicHabitatCells, TEXT("Mythic/Population/HabitatCel
 TRACE_DECLARE_INT_COUNTER(MythicHabitatPending, TEXT("Mythic/Population/HabitatPending"));
 TRACE_DECLARE_INT_COUNTER(MythicHabitatAdmitted, TEXT("Mythic/Population/HabitatAdmitted"));
 
-FMythicHomeDraw FMythicHomeDraw::ForCell(const FMythicCreatureSpeciesRow &Kind, FMythicCellCoord Cell,
+FMythicHomeDraw FMythicHomeDraw::ForCell(const FMythicNpcProfile &Kind, FMythicCellCoord Cell,
                                         uint32 WorldSeed, float Carrion) {
-    if (Kind.Habitat != EMythicCreatureHabitat::Wild || Kind.HomeSpacingCells < 1 || !(Kind.SpawnWeight > 0.f)
+    if (Kind.Habitat != EMythicNpcHabitat::Wild || Kind.HomeSpacingCells < 1 || !(Kind.SpawnWeight > 0.f)
         || Cell.X < 0 || Cell.Y < 0) return {};
 
     // Adjacent tiles can jitter towards each other without crossing the kind's minimum separation.
     const uint32 Gap = Kind.HomeSpacingCells;
     const uint32 Jitter = Gap / 2;
     const uint32 Tile = Gap + Jitter;
-    const uint32 Salt = HashCombine(WorldSeed, Kind.SpeciesId);
+    const uint32 Salt = HashCombine(WorldSeed, Kind.KindSeed);
     // The low bits of FRandomStream repeat, especially for spans that are powers of two.
     const auto Pick = [](FRandomStream &Stream, uint32 Span) {
         return uint32((uint64(Stream.GetUnsignedInt()) * Span) >> 32);
@@ -71,10 +71,10 @@ void UMythicHabitatProcessor::ConfigureQueries(const TSharedRef<FMassEntityManag
     Members.AddRequirement<FMythicHabitatFragment>(EMassFragmentAccess::ReadOnly);
 }
 
-bool UMythicHabitatProcessor::IsLivestockEligible(const FMythicSpawnPoint &Anchor, const FMythicCreatureSpeciesRow &Kind) {
-    return Anchor.Purpose == EMythicSpawnPointPurpose::Livestock && Kind.Habitat == EMythicCreatureHabitat::Domestic
-        && Kind.DomesticAnimalsPerAnchor > 0 && Kind.SpeciesTag.IsValid()
-        && (Anchor.LivestockSpecies.IsEmpty() || Anchor.LivestockSpecies.HasTagExact(Kind.SpeciesTag));
+bool UMythicHabitatProcessor::IsLivestockEligible(const FMythicSpawnPoint &Anchor, const FMythicNpcProfile &Kind) {
+    return Anchor.Purpose == EMythicSpawnPointPurpose::Livestock && Kind.Habitat == EMythicNpcHabitat::Domestic
+        && Kind.DomesticAnimalsPerAnchor > 0 && Kind.KindTag.IsValid()
+        && (Anchor.LivestockKinds.IsEmpty() || Anchor.LivestockKinds.HasTagExact(Kind.KindTag));
 }
 
 void UMythicHabitatProcessor::Gather(UMythicLivingWorldSubsystem &Living, const UMythicPopulationCensusSubsystem &Census,
@@ -89,20 +89,20 @@ void UMythicHabitatProcessor::Gather(UMythicLivingWorldSubsystem &Living, const 
     Pending.Reset();
     NextMember = 0;
 
-    const auto GatherHome = [&](const FMythicCreatureSpeciesRow &Kind, FMythicCellCoord Cell,
+    const auto GatherHome = [&](const FMythicNpcProfile &Kind, FMythicCellCoord Cell,
                                 const FMythicHomeDraw &Draw, const FMythicSpawnPoint *Anchor) {
         const int32 First = Pending.Num();
         FMythicHabitatSlot Slot;
-        Slot.Kind = Kind.SpeciesTag;
+        Slot.Kind = Kind.KindTag;
         Slot.Cell = Cell;
         Slot.bAtAnchor = Anchor != nullptr;
         if (Anchor) Slot.Anchor = Anchor->WorldLocation;
-        uint16 PackId = 0;
+        uint64 PackId = 0;
         for (int32 Index = 0; Index < Draw.Size; ++Index) {
             Slot.Member = static_cast<uint8>(Index);
             const auto *Member = Registry.FindHabitatMember(Slot);
             if (Member) {
-                if (const uint16 *Live = Census.FindLivePack(Member->Id)) {
+                if (const uint64 *Live = Census.FindLivePack(Member->Id)) {
                     PackId = *Live;
                     continue;
                 }
@@ -114,12 +114,12 @@ void UMythicHabitatProcessor::Gather(UMythicLivingWorldSubsystem &Living, const 
             Pending.Add({Slot, Seed, Anchor ? Anchor->LivestockRadius : 0.f});
         }
         if (Kind.bIsPackAnimal && Pending.Num() != First) {
-            if (!PackId) PackId = Living.AllocateCreaturePackId();
+            if (!PackId) PackId = Living.AllocatePackId();
             for (int32 Index = First; Index < Pending.Num(); ++Index) Pending[Index].PackId = PackId;
         }
     };
 
-    const auto Stock = Living.GetDomesticCreatureSpecies();
+    const auto Stock = Living.GetDomesticKinds();
     if (!Stock.IsEmpty()) {
         TArray<FMythicSpawnPoint> Farms;
         Living.CopyLivestockAnchors(Farms);
@@ -128,10 +128,10 @@ void UMythicHabitatProcessor::Gather(UMythicLivingWorldSubsystem &Living, const 
             Anchors.Add(Anchor.WorldLocation, &bSeen);
             if (bSeen) continue;
             const uint32 Seed = HashCombine(WorldSeed, GetTypeHash(Anchor.WorldLocation));
-            const auto *Default = Anchor.LivestockSpecies.IsEmpty() ? Stock[Seed % Stock.Num()] : nullptr;
+            const auto *Default = Anchor.LivestockKinds.IsEmpty() ? Stock[Seed % Stock.Num()] : nullptr;
             for (const auto *Kind : Stock) {
                 if ((Default && Default != Kind) || !IsLivestockEligible(Anchor, *Kind)) continue;
-                GatherHome(*Kind, Anchor.Cell, {HashCombine(Seed, Kind->SpeciesId), Kind->DomesticAnimalsPerAnchor, true}, &Anchor);
+                GatherHome(*Kind, Anchor.Cell, {HashCombine(Seed, Kind->KindSeed), Kind->DomesticAnimalsPerAnchor, true}, &Anchor);
             }
         }
     }
@@ -154,7 +154,7 @@ void UMythicHabitatProcessor::Gather(UMythicLivingWorldSubsystem &Living, const 
                 bool bSeen = false;
                 Visited.Add(Cell, &bSeen);
                 if (bSeen || Living.IsSettlementCell(Cell)) continue;
-                const auto Kinds = Living.FindWildCreatureSpecies(Grid.GetBiomeAtCell(Cell));
+                const auto Kinds = Living.FindWildKinds(Grid.GetBiomeAtCell(Cell));
                 const float Carrion = Hazard ? CarrionByCell.FindRef(Cell) : 0.f;
                 for (const auto *Kind : Kinds) {
                     const auto Draw = FMythicHomeDraw::ForCell(*Kind, Cell, WorldSeed, Carrion);

@@ -78,14 +78,11 @@ struct FMythicReputationEncounterMath {
     }
 
     static int32 ScalePackSize(int32 BaseCount, const FGameplayTag &RequiredBand, const FMythicPartyReputation &Rep,
-                               float ReputationWeightScale, int32 MaxCount = 20,
+                               float ReputationWeightScale,
                                const FMythicReputationBandConfig &Cfg = FMythicReputationBandConfig{}) {
-        const int32 ClampHi = FMath::Max(1, MaxCount);
-        if (!RequiredBand.IsValid() || !BandMatches(RequiredBand, Rep, Cfg)) {
-            return FMath::Clamp(BaseCount, 1, ClampHi);
-        }
-        const float Scale = FMath::Max(0.0f, ReputationWeightScale);
-        const float Scaled = static_cast<float>(BaseCount) * (1.0f + Scale * BandIntensity(RequiredBand, Rep, Cfg));
-        return FMath::Clamp(FMath::RoundToInt(Scaled), 1, ClampHi);
+        if (!RequiredBand.IsValid() || !BandMatches(RequiredBand, Rep, Cfg)) return FMath::Max(1, BaseCount);
+        const double Scale = FMath::Max(0.f, ReputationWeightScale);
+        const double Scaled = BaseCount * (1. + Scale * BandIntensity(RequiredBand, Rep, Cfg));
+        return FMath::Max(1, FMath::RoundToInt32(FMath::Min(Scaled, static_cast<double>(MAX_int32))));
     }
 };

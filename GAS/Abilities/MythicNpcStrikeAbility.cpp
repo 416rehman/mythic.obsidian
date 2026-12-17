@@ -30,7 +30,7 @@ bool InReach(const FTransform &Frame, const FVector &Victim, float Reach) {
     const FVector Offset = Victim - Frame.GetLocation();
     return Offset.SizeSquared() <= FMath::Square(Reach)
         && FVector::DotProduct(Frame.GetRotation().GetForwardVector(), Offset.GetSafeNormal2D())
-            > GetDefault<UMythicCombatSettings>()->CreatureStrikeMinFacingDot;
+            > GetDefault<UMythicCombatSettings>()->NpcStrikeMinFacingDot;
 }
 }
 
@@ -81,7 +81,7 @@ void UMythicNpcStrikeAbility::ActivateAbility(FGameplayAbilitySpecHandle Handle,
             FinishStrike(true);
             return;
         }
-        MinRecoveryEnd = Windup + GetDefault<UMythicCombatSettings>()->CreatureStrikeMinRecoverySeconds;
+        MinRecoveryEnd = Windup + GetDefault<UMythicCombatSettings>()->NpcStrikeMinRecoverySeconds;
         Samples.Add({{}, Windup});
     } else {
         Weapon = Husk ? Husk->GetResidentWeapon() : Npc->GetResidentWeapon();

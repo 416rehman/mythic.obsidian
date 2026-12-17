@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
+#include "World/LivingWorld/NPCGeneration/MythicKindId.h"
 #include "MythicKindRelations.generated.h"
 
 USTRUCT()
@@ -56,22 +57,10 @@ struct MYTHIC_API FMythicKindRule {
     FMythicKindStance Stance;
 };
 
-// These indices belong to a single compiled catalog. Saves and authored references always use the tag.
-struct MYTHIC_API FMythicKindId {
-    bool IsValid() const { return Index != MAX_uint16; }
-    bool operator==(const FMythicKindId&) const = default;
-
-private:
-    friend struct FMythicKindRelations;
-    uint16 Index = MAX_uint16;
-};
-
 struct MYTHIC_API FMythicKindRelations {
-    void Compile(const TMap<FGameplayTag, uint8>& Sources, FGameplayTag RoleKind, TConstArrayView<FMythicKindRule> Rules,
-                 TArray<FString>& Errors);
+    void Compile(TConstArrayView<FGameplayTag> Kinds, TConstArrayView<FMythicKindRule> Rules, TArray<FString>& Errors);
 
     FMythicKindId Find(FGameplayTag Tag) const { return ByTag.FindRef(Tag); }
-    FMythicKindId FromSource(uint8 Key) const { return BySource[Key]; }
     int32 NumKinds() const { return Tags.Num(); }
     int32 NumPairs() const { return Entries.Num(); }
     int32 ResolvedPairs() const { return Matched; }
@@ -88,7 +77,6 @@ struct MYTHIC_API FMythicKindRelations {
 #endif
 
     FMythicStance Resolve(FMythicKindId Observer, FMythicKindId Target, FMythicRegard Regard) const;
-    bool HuntsSource(uint8 Key) const { return Hunts(FromSource(Key)); }
     bool Hunts(FMythicKindId Kind) const { return Hunters.IsValidIndex(Kind.Index) && Hunters[Kind.Index]; }
     FMythicKindStance Get(FMythicKindId Observer, FMythicKindId Target) const {
         return Tags.IsValidIndex(Observer.Index) && Tags.IsValidIndex(Target.Index)
@@ -103,7 +91,6 @@ private:
     TArray<FMythicKindStance> Entries;
     TArray<uint8> Hunters;
     TMap<FGameplayTag, FMythicKindId> ByTag;
-    FMythicKindId BySource[MAX_uint8 + 1];
     int32 Matched = 0;
     int32 Used = 0;
 };

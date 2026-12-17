@@ -81,17 +81,21 @@ FRoleCatalog LoadRoles(const UMythicFactionDatabaseSettings* Factions, EAudit Au
 struct FSpawnCatalog {
     TArray<TStrongObjectPtr<UMythicNpcKindDefinition>> Definitions;
     const UMythicNpcKindDefinition* RoleKind = nullptr;
-    TMap<FGameplayTag, const UMythicNpcKindDefinition*> ByTag;
-    TMap<uint8, const FMythicCreatureSpeciesRow*> Species;
-    TMap<FGameplayTag, uint8> SpeciesIds;
-    TMap<uint8, const FMythicCreaturePresentationRow*> Presentation;
-    TMap<EMythicBiome, TArray<const FMythicCreatureSpeciesRow*>> Wild;
-    TArray<const FMythicCreatureSpeciesRow*> Domestic;
+    TMap<EMythicBiome, TArray<const FMythicNpcProfile*>> Wild;
+    TArray<const FMythicNpcProfile*> Domestic;
     TArray<FString> Errors;
     FMythicKindRelations KindRelations;
     UClass* LoadRoleBody() const;
-    const TSoftObjectPtr<UAnimSequenceTransformProviderData>* FindProvider(uint8 Kind, uint8 Coat = 0) const {
-        const auto* Row = Presentation.FindRef(Kind);
+    const UMythicNpcKindDefinition* Find(FMythicKindId Kind) const {
+        return Definitions.IsValidIndex(Kind.GetIndex()) ? Definitions[Kind.GetIndex()].Get() : nullptr;
+    }
+    const UMythicNpcKindDefinition* Find(FGameplayTag Tag) const { return Find(KindRelations.Find(Tag)); }
+    const FMythicNpcPresentation* FindPresentation(FMythicKindId Kind) const {
+        const auto* Definition = Find(Kind);
+        return Definition ? &Definition->Presentation : nullptr;
+    }
+    const TSoftObjectPtr<UAnimSequenceTransformProviderData>* FindProvider(FMythicKindId Kind, uint8 Coat = 0) const {
+        const auto* Row = FindPresentation(Kind);
         if (!Row) return nullptr;
         const auto* Variant = Row->Variation.FindCoat(Coat);
         if (Variant && !Variant->Shape.IsNull()) return &Variant->Shape;
@@ -99,7 +103,7 @@ struct FSpawnCatalog {
     }
 
     int32 RelationRules = 0;
-    int32 SpeciesRows = 0;
+    int32 AuthoredKinds = 0;
     int32 Providers = 0;
     int32 References = 0;
     FString Report() const;

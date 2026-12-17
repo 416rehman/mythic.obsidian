@@ -3,7 +3,7 @@
 #include "Engine/World.h"
 #include "MassEntitySubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicCombatSettings.h"
@@ -110,14 +110,14 @@ void RetireUnspawned(FMassEntityManager& Manager, TConstArrayView<FMythicNpcSpaw
 EMythicNpcParts FMythicNpcSpawn::Parts() const {
     auto Parts = EMythicNpcParts::None;
     if (Identity.GetRoleTag().IsValid()) Parts |= EMythicNpcParts::Schedule;
-    if (Habitat.SpeciesId) Parts |= EMythicNpcParts::Habitat;
+    if (Habitat.KindId.IsValid()) Parts |= EMythicNpcParts::Habitat;
     return Parts;
 }
 
 void FMythicNpcSpawn::Initialize(FMassEntityManager& Manager, FMassEntityHandle Entity) const {
     Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity) = Identity;
     if (Identity.GetRoleTag().IsValid()) Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity) = Schedule;
-    if (Habitat.SpeciesId) Manager.GetFragmentDataChecked<FMythicHabitatFragment>(Entity) = Habitat;
+    if (Habitat.KindId.IsValid()) Manager.GetFragmentDataChecked<FMythicHabitatFragment>(Entity) = Habitat;
 }
 
 FMythicResidentRecord FMythicNpcSpawn::MakeResident() const {
@@ -196,17 +196,18 @@ bool ResolveHabitat(const UMythicLivingWorldSubsystem& Living, const FMythicNpcS
         || (!bMount && Request.Purpose != EMythicNpcPurpose::Ambient && Request.Purpose != EMythicNpcPurpose::Ecology
             && Request.Purpose != EMythicNpcPurpose::Pen && Request.Purpose != EMythicNpcPurpose::Encounter && Request.Purpose != EMythicNpcPurpose::Dispatch)) return false;
     const auto* Grid = Living.GetTerritoryGrid();
-    const auto* Definition = Living.FindKind(Request.Kind);
-    if (!Definition || !Definition->Profile.SpeciesId || !Grid || !Grid->IsValidCoord(Request.Cell)) return false;
+    const auto Id = Living.GetKindRelations().Find(Request.Kind);
+    const auto* Definition = Living.FindKind(Id);
+    if (!Definition || Definition->Profile.Habitat == EMythicNpcHabitat::Scheduled || !Grid || !Grid->IsValidCoord(Request.Cell)) return false;
     const auto& Kind = Definition->Profile;
 
     if (bMount && (!Definition->Riding.IsRideable() || Definition->Riding.RoamRadius != Request.LivestockRadius)) return false;
-    const bool bDomestic = bMount || Kind.Habitat == EMythicCreatureHabitat::Domestic;
+    const bool bDomestic = bMount || Kind.Habitat == EMythicNpcHabitat::Domestic;
     if (Request.Purpose == EMythicNpcPurpose::Pen && !bDomestic) return false;
     if (!FMath::IsFinite(Request.LivestockRadius) || Request.LivestockRadius < 0.f
         || bDomestic != (Request.LivestockRadius > 0.f)) return false;
 
-    Out.Habitat.SpeciesId = Kind.SpeciesId;
+    Out.Habitat.KindId = Id;
     Out.Habitat.DenCell = Request.Cell;
     if (bDomestic) {
         Out.Habitat.LivestockRadius = Request.LivestockRadius;
@@ -223,7 +224,7 @@ bool MythicNpcSpawner::RestoreHabitat(UMythicLivingWorldSubsystem& Living, const
     const FMythicPersistentEntityIdentityRecord& Record, FMythicNpcSpawn& Out) {
     FSpawnPlan Plan;
     if (Record.IsPermaDead() || Record.Origin.Kind != Request.Kind || !Resolve(Living, Request, Plan)
-        || !Plan.Habitat.SpeciesId) return false;
+        || !Plan.Habitat.KindId.IsValid()) return false;
     Out = {};
     Out.Identity = ProjectNpc(Record, Plan.Cell, Plan.Kind, {}, {});
     Out.Identity.bHasSpawnOverride = Plan.Habitat.IsDomestic();
@@ -243,9 +244,10 @@ bool MythicNpcSpawner::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const F
     double Now, FMythicNpcSpawn& Out) {
     auto* Registry = Living.GetPersistentNPCRegistry();
     const auto& Slot = Admission.Slot;
-    const auto* Kind = Living.FindCreatureSpecies(Slot.Kind);
-    if (!Registry || !Living.IsSystemActive() || !Kind
-        || Slot.bAtAnchor != (Kind->Habitat == EMythicCreatureHabitat::Domestic)) return false;
+    const auto* Definition = Living.FindKind(Slot.Kind);
+    if (!Registry || !Living.IsSystemActive() || !Definition) return false;
+    const auto& Profile = Definition->Profile;
+    if (Slot.bAtAnchor != (Profile.Habitat == EMythicNpcHabitat::Domestic)) return false;
 
     FMythicNpcSpawnRequest Request;
     Request.Purpose = EMythicNpcPurpose::Ecology;
@@ -254,7 +256,7 @@ bool MythicNpcSpawner::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const F
     Request.PackId = Admission.PackId;
     Request.Location = Slot.Anchor;
     Request.LivestockRadius = Admission.RoamRadius;
-    const double Delay = Kind->RecoveryDays * GetDefault<UMythicClockSettings>()->DayLengthSeconds;
+    const double Delay = Profile.RecoveryDays * GetDefault<UMythicClockSettings>()->DayLengthSeconds;
     uint32 Seed = Admission.Seed;
     if (const auto* Member = Registry->FindHabitatMember(Slot)) {
         const auto* Record = Registry->FindIdentityRecord(Member->Id);
@@ -314,8 +316,8 @@ FMythicNpcSpawnResult MythicNpcSpawner::QueueAmbientNpcs(UWorld &World, const FM
     FMythicNpcSpawnRequest Single = Request;
     Single.Count = 1;
     Single.Cell = RequestCell;
-    if (Kind->Profile.bIsPackAnimal && Request.Count > 1) Single.PackId = LivingWorld->AllocateCreaturePackId();
-    if (Kind->Profile.Habitat == EMythicCreatureHabitat::Domestic) Single.LivestockRadius = FMythicAuthoredSpawnAnchor{}.LivestockRadius;
+    if (Kind->Profile.bIsPackAnimal && Request.Count > 1) Single.PackId = LivingWorld->AllocatePackId();
+    if (Kind->Profile.Habitat == EMythicNpcHabitat::Domestic) Single.LivestockRadius = FMythicAuthoredSpawnAnchor{}.LivestockRadius;
     FSpawnPlan Draw;
     if (!Resolve(*LivingWorld, Single, Draw)) return Reject(TEXT("The requested kind, role or faction is unavailable here."));
 
@@ -539,7 +541,7 @@ bool MythicNpcSpawner::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const F
         || Request.NamedType != Batch.NamedType || Request.SourceFaction != Batch.RequestedSourceFaction
         || Request.SettlementEconomy != Batch.SettlementEconomy || Request.Location.ContainsNaN()) return false;
 
-    if (Batch.Candidates.IsEmpty() && !Batch.Habitat.SpeciesId) return false;
+    if (Batch.Candidates.IsEmpty() && !Batch.Habitat.KindId.IsValid()) return false;
     Out.Habitat = Batch.Habitat;
     Out.Habitat.PackId = Request.PackId;
 
@@ -558,7 +560,7 @@ bool MythicNpcSpawner::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const F
         break;
     case EMythicNpcPurpose::Ecology:
     case EMythicNpcPurpose::Ambient:
-        Provenance = Batch.Habitat.SpeciesId ? EMythicEntityIdentityProvenance::CreatureEcology
+        Provenance = Batch.Habitat.KindId.IsValid() ? EMythicEntityIdentityProvenance::NpcEcology
             : EMythicEntityIdentityProvenance::Runtime;
         break;
     case EMythicNpcPurpose::Dispatch:

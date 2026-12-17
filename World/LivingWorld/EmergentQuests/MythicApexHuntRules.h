@@ -10,28 +10,20 @@
 class UItemDefinition;
 
 USTRUCT(BlueprintType)
-struct MYTHIC_API FMythicApexHuntSpecies {
+struct MYTHIC_API FMythicApexHuntTarget {
     GENERATED_BODY()
 
-    /** Codex key used to qualify and complete the hunt. Choose the species page whose knowledge and kill record should count. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex", meta = (Categories = "Codex.Bestiary"))
-    FGameplayTag BestiaryKey;
-
-    /** Wild kind the player can track and kill. Choose a kind with the same Bestiary entry or clear to disable this hunt. */
+    /** Wild kind to pursue. Its name appears in the journal and its bestiary page supplies the knowledge and kill requirements. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex", meta = (Categories = "Npc.Kind"))
     FGameplayTag Kind;
 
-    /** Regional channel shared by kills and hunt availability. Select a species channel for local pressure or clear to share general hunt pressure. */
+    /** Regional channel shared by kills and hunt availability. Select a channel for the kind for local pressure or clear to share general hunt pressure. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex", meta = (Categories = "Pressure.Hunt"))
     FGameplayTag HuntPressureChannel;
 
     /** Optional item awarded for a completed hunt. Set a definition to add a trophy or clear to leave the hunt loot only. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex")
     TSoftObjectPtr<UItemDefinition> TrophyItem;
-
-    /** Name shown in the hunt offer. Set the localised target name for the objective and journal. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex")
-    FText SpeciesName;
 };
 
 USTRUCT(BlueprintType)
@@ -74,19 +66,19 @@ struct MYTHIC_API FMythicApexHuntConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts", meta = (ClampMin = "0.0"))
     float HuntPressurePerKill = 0.f;
 
-    /** One row per bestiary key. Add a row to make that hunt available or remove it to stop offers for that species. */
+    /** One row per wild kind. Add a row to make that hunt available or remove it to stop offers for that kind. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts")
-    TArray<FMythicApexHuntSpecies> Species;
+    TArray<FMythicApexHuntTarget> Targets;
 };
 
 struct FMythicApexHuntRules {
-    static FGameplayTag PressureChannel(const FMythicApexHuntSpecies *Row) {
+    static FGameplayTag PressureChannel(const FMythicApexHuntTarget *Row) {
         return Row && Row->HuntPressureChannel.IsValid() ? Row->HuntPressureChannel : TAG_Pressure_Hunt.GetTag();
     }
 
     static bool ShouldOfferApexHunt(bool bMasterEnabled, bool bKnowledgeFull, float HuntPressure, float PopulationThreshold,
-                                    bool bOfferActiveForSpecies, double SecondsSinceLastOffer, float CooldownSeconds) {
-        if (!bMasterEnabled || !bKnowledgeFull || bOfferActiveForSpecies) {
+                                    bool bOfferActiveForTarget, double SecondsSinceLastOffer, float CooldownSeconds) {
+        if (!bMasterEnabled || !bKnowledgeFull || bOfferActiveForTarget) {
             return false;
         }
         if (PopulationThreshold > 0.0f && HuntPressure >= PopulationThreshold) {

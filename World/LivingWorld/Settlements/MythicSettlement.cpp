@@ -278,7 +278,7 @@ void AMythicSettlement::BindMounts() {
     if (!Population) return;
     for (const auto& Anchor : AuthoredSpawnAnchors) {
         if (Anchor.Purpose != EMythicSpawnPointPurpose::Mount || !Anchor.PlacementId.IsValid() || !Anchor.MountKind) continue;
-        Population->PlaceMount(Anchor.PlacementId, Anchor.MountKind->Profile.SpeciesTag, Anchor.Feet(GetActorTransform()));
+        Population->PlaceMount(Anchor.PlacementId, Anchor.MountKind->Profile.KindTag, Anchor.Feet(GetActorTransform()));
     }
 }
 
@@ -329,7 +329,7 @@ void AMythicSettlement::BuildSpawnAnchors(const UMythicTerritoryGrid& Grid) {
             Point.WorldLocation = WorldLocation;
             Point.Cell = Cell;
             Point.Purpose = Anchor.Purpose;
-            Point.LivestockSpecies = Anchor.LivestockSpecies;
+            Point.LivestockKinds = Anchor.LivestockKinds;
             Point.LivestockRadius = Anchor.LivestockRadius;
         }
     }

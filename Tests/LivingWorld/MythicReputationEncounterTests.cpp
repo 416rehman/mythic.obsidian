@@ -64,14 +64,13 @@ bool FMythicReputationEncounterTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("matched band, scale 0 -> base weight (gate only, no amplification)"),
               Math::ScaleWeight(Base, Renowned, MakeRep(EMythicRenownTier::Exalted, 0.f), 0.f), Base);
 
-    TestEqual(TEXT("empty band -> pack unchanged"),
-              Math::ScalePackSize(3, Empty, MakeRep(EMythicRenownTier::Exalted, 0.f), 5.f, 20), 3);
-    TestTrue(TEXT("renowned exalted -> pack grows"),
-             Math::ScalePackSize(3, Renowned, MakeRep(EMythicRenownTier::Exalted, 0.f), 4.f, 20) > 3);
-    TestEqual(TEXT("pack growth clamped to MaxCount"),
-              Math::ScalePackSize(10, Renowned, MakeRep(EMythicRenownTier::Exalted, 0.f), 50.f, 12), 12);
-    TestEqual(TEXT("mismatch -> pack unchanged (never shrinks)"),
-              Math::ScalePackSize(4, Renowned, MakeRep(EMythicRenownTier::Hostile, 0.f), 5.f, 20), 4);
+    const FMythicPartyReputation AtFloor{0, 0.f, 0.f, 1};
+    const int32 Top = FMythicReputationBandConfig{}.TopTier;
+    const FMythicPartyReputation AtTop{Top, static_cast<float>(Top), 0.f, 1};
+    TestEqual(TEXT("Without a band the group keeps its base size"), Math::ScalePackSize(3, Empty, AtFloor, 5.f), 3);
+    TestEqual(TEXT("A matching party can attract more than twenty challengers"),
+              Math::ScalePackSize(10, Feared, AtFloor, 2.f), 30);
+    TestEqual(TEXT("A different band leaves the group unchanged"), Math::ScalePackSize(4, Feared, AtTop, 5.f), 4);
 
     return true;
 }

@@ -15,7 +15,9 @@ bool FMythicDangerCompassTest::RunTest(const FString& Parameters) {
               MythicEncounters::DangerScaledEntityCount(3, EMythicDangerTier::Safe), 3);
     TestEqual(TEXT("Extreme tier adds 4 members"),
               MythicEncounters::DangerScaledEntityCount(3, EMythicDangerTier::Extreme), 7);
-    TestEqual(TEXT("Danger bump clamps to MaxEntityCount"),
+    TestEqual(TEXT("Danger adds to the full template count"),
+              MythicEncounters::DangerScaledEntityCount(19, EMythicDangerTier::Extreme), 23);
+    TestEqual(TEXT("An authored ambush limit still applies"),
               MythicEncounters::DangerScaledEntityCount(19, EMythicDangerTier::Extreme, 20), 20);
     TestEqual(TEXT("Result is never below 1"),
               MythicEncounters::DangerScaledEntityCount(0, EMythicDangerTier::Safe), 1);

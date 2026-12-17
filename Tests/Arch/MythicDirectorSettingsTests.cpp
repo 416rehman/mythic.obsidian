@@ -64,7 +64,7 @@ bool FMythicDirectorSettingsTest::RunTest(const FString &) {
         && FMythicRegionalPressureRules::RaidPackCount(Director.FarmRaids.FarmRaidThreshold,
             Director.FarmRaids.FarmRaidThreshold, Director.FarmRaids.RaidBaseCount, Director.FarmRaids.RaidMaxCount)
             == Director.FarmRaids.RaidBaseCount));
-    TestTrue(TEXT("enabled hunts have targets"), !Director.bEnableApexHunts || !Director.ApexHunts.Species.IsEmpty());
+    TestTrue(TEXT("enabled hunts have targets"), !Director.bEnableApexHunts || !Director.ApexHunts.Targets.IsEmpty());
     TestTrue(TEXT("camp safety still suppresses ambushes"),
         MythicCampsite::ComputeAmbushChance(0, Director.CampEvents) == 0.f);
 

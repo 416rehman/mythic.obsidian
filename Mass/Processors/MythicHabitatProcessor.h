@@ -3,7 +3,7 @@
 #include "CoreMinimal.h"
 #include "MassEntityQuery.h"
 #include "MassProcessor.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/NPCGeneration/MythicHabitat.h"
 #include "MythicHabitatProcessor.generated.h"
 
@@ -17,7 +17,7 @@ struct MYTHIC_API FMythicHomeDraw {
     int32 Size = 0;
     bool bAvailable = false;
 
-    static FMythicHomeDraw ForCell(const FMythicCreatureSpeciesRow &Kind, FMythicCellCoord Cell, uint32 WorldSeed, float Carrion);
+    static FMythicHomeDraw ForCell(const FMythicNpcProfile &Kind, FMythicCellCoord Cell, uint32 WorldSeed, float Carrion);
 };
 
 UCLASS()
@@ -27,7 +27,7 @@ class MYTHIC_API UMythicHabitatProcessor : public UMassProcessor {
 public:
     UMythicHabitatProcessor();
 
-    static bool IsLivestockEligible(const FMythicSpawnPoint &Anchor, const FMythicCreatureSpeciesRow &Kind);
+    static bool IsLivestockEligible(const FMythicSpawnPoint &Anchor, const FMythicNpcProfile &Kind);
 
 protected:
     virtual void ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) override;

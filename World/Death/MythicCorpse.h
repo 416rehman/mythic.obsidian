@@ -6,7 +6,7 @@
 #include "GameplayTagContainer.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
 #include "World/Entity/MythicEntityId.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "Character/Appearance/MythicAppearanceTypes.h"
 #include "Interaction/IMythicInteractable.h"
 #include "Itemization/InventoryProviderInterface.h"
@@ -51,10 +51,10 @@ struct FMythicCorpseBodyPart {
     TObjectPtr<UAnimSequenceBase> DeathAnimation;
 
     UPROPERTY(SaveGame)
-    uint8 CreatureSpeciesId = 0;
+    FGameplayTag KindTag;
 
     UPROPERTY(SaveGame)
-    uint8 CreatureCoatIndex = 0;
+    uint8 CoatIndex = 0;
 
     UPROPERTY(SaveGame)
     FName RagdollFrame;
@@ -119,7 +119,7 @@ public:
     bool ServerCaptureBody(const AActor &Source, const FVector &DeathVelocity = FVector::ZeroVector,
         const FMythicLethalBodyImpact &Impact = {});
     const FMythicCorpseMotion* GetDeathMotion() const { return BodyParts.IsEmpty() ? nullptr : &BodyParts[0].DeathMotion; }
-    void ServerInitializeHarvest(TConstArrayView<FMythicCreatureHarvestYield> Yields);
+    void ServerInitializeHarvest(TConstArrayView<FMythicNpcHarvestYield> Yields);
     void ServerPublishLoot(bool bAdmitPossessions = true);
     void ServerSendLoot(AMythicPlayerController &Player, bool bOpen, const FText &Status = FText::GetEmpty()) const;
     void ServerRefreshLoot();
@@ -406,7 +406,7 @@ private:
     bool bHarvestReady = false;
 
     UPROPERTY(SaveGame)
-    TArray<FMythicCreatureHarvestYield> HarvestYields;
+    TArray<FMythicNpcHarvestYield> HarvestYields;
 
     int32 PendingHarvestDefinitions = 0;
     bool bHarvestDefinitionFailed = false;

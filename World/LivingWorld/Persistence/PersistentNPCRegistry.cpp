@@ -264,7 +264,7 @@ bool UMythicPersistentNPCRegistry::AssignHabitat(const FMythicHabitatSlot &Slot,
         || Slot.Cell.X < 0 || Slot.Cell.Y < 0 || Slot.Anchor.ContainsNaN()
         || (!Slot.bAtAnchor && !Slot.Anchor.IsZero())) return false;
     auto &Record = IdentityRecords[*Index];
-    if (Record.Provenance != EMythicEntityIdentityProvenance::CreatureEcology || !Record.Origin.IsSet()
+    if (Record.Provenance != EMythicEntityIdentityProvenance::NpcEcology || !Record.Origin.IsSet()
         || Record.Origin.Kind != Slot.Kind || Record.Habitat.IsValidId() || Record.IsPermaDead()) return false;
 
     if (auto *Previous = Habitats.Find(Slot)) {
@@ -604,7 +604,7 @@ bool UMythicPersistentNPCRegistry::SerializeHabitats(FArchive &Ar) {
         if (Ar.IsError() || !IdentityRecords.IsValidIndex(Index) || Slot.Cell.X < 0 || Slot.Cell.Y < 0
             || Slot.Anchor.ContainsNaN() || !FMath::IsFinite(Member.LostAt)) return false;
         auto &Record = IdentityRecords[Index];
-        if (Record.Provenance != EMythicEntityIdentityProvenance::CreatureEcology || !Record.Origin.IsSet()
+        if (Record.Provenance != EMythicEntityIdentityProvenance::NpcEcology || !Record.Origin.IsSet()
             || Record.Habitat.IsValidId() || (Record.IsPermaDead() ? Member.LostAt < 0. : Member.LostAt != -1.)) return false;
         Slot.Kind = Record.Origin.Kind;
         if (Habitats.Contains(Slot)) return false;

@@ -16,6 +16,18 @@
 
 const FPrimaryAssetType UMythicNpcKindDefinition::PrimaryAssetType(TEXT("MythicNpcKind"));
 
+void UMythicNpcKindDefinition::PostLoad() {
+    Super::PostLoad();
+    Profile.RefreshSeed();
+}
+
+#if WITH_EDITOR
+void UMythicNpcKindDefinition::PostEditChangeProperty(FPropertyChangedEvent& Event) {
+    Profile.RefreshSeed();
+    Super::PostEditChangeProperty(Event);
+}
+#endif
+
 float FMythicNpcBody::AwarenessRange() const {
     return FMath::Max(Sight, MythicEncounter::GetTuning().Utility.MinimumAwarenessRange);
 }
@@ -51,26 +63,26 @@ FTransform UMythicNpcKindDefinition::MeshAtFeet(float Scale) const {
 }
 
 FMythicNpcCombatSpec UMythicNpcKindDefinition::MakeCombatSpec(const FMythicNPCData& Data, bool bUnarmed) const {
-    return {Data, Data.EntityId, Profile.SpeciesTag, Body.Category, Body.Tier, Body.Bestiary,
+    return {Data, Data.EntityId, Profile.KindTag, Body.Category, Body.Tier, Body.Bestiary,
         bUnarmed ? TSubclassOf<UMythicGameplayAbility>() : Body.Attack, Body.Effects,
         Body.Affixes.Get(), Body.PartyHealth, Body.PartyDamage};
 }
 
 FPrimaryAssetId UMythicNpcKindDefinition::GetPrimaryAssetId() const {
-    return Profile.SpeciesTag.IsValid()
-        ? FPrimaryAssetId(PrimaryAssetType, Profile.SpeciesTag.GetTagName()) : FPrimaryAssetId();
+    return Profile.KindTag.IsValid()
+        ? FPrimaryAssetId(PrimaryAssetType, Profile.KindTag.GetTagName()) : FPrimaryAssetId();
 }
 
 void UMythicNpcKindDefinition::Validate(FGameplayTag RoleKind, TArray<FString>& Errors) const {
     const auto Reject = [&](const TCHAR* Reason) { Errors.Add(FString::Printf(TEXT("%s: %s"), *GetPathName(), Reason)); };
-    const bool bRoles = Profile.SpeciesTag == RoleKind;
-    if (!Profile.SpeciesTag.MatchesTag(TAG_NPC_KIND) || Profile.SpeciesTag == TAG_NPC_KIND || Profile.DisplayName.IsEmpty()) {
+    const bool bRoles = Profile.KindTag == RoleKind;
+    if (!Profile.KindTag.MatchesTag(TAG_NPC_KIND) || Profile.KindTag == TAG_NPC_KIND || Profile.DisplayName.IsEmpty()) {
         Reject(TEXT("Select a registered kind and a localized name."));
     }
     for (const FGameplayTag Trait : Traits) {
         if (!Trait.MatchesTag(TAG_NPC_TRAIT) || Trait == TAG_NPC_TRAIT) Reject(TEXT("Choose a trait below Npc.Trait."));
     }
-    if ((Profile.SpeciesId == 0) != bRoles) Reject(TEXT("Only the scheduled role kind uses index zero."));
+    if ((Profile.Habitat == EMythicNpcHabitat::Scheduled) != bRoles) Reject(TEXT("Scheduled homes require the role kind set in Mythic Identity."));
     if (!bRoles && (Profile.HomeSpacingCells < 1 || !FMath::IsFinite(Profile.RecoveryDays) || Profile.RecoveryDays <= 0.f)) {
         Reject(TEXT("Set a positive home spacing in cells and a positive replacement time in game days."));
     }
@@ -80,7 +92,7 @@ void UMythicNpcKindDefinition::Validate(FGameplayTag RoleKind, TArray<FString>& 
         || Pen.FeedSecondsPerUnit < 0.f || Pen.MaxFeedBankSeconds < Pen.FeedSecondsPerUnit
         || Pen.MaxStoredUnitsPerAnimal <= 0 || Pen.ProduceIntervalSeconds < 0.f || Pen.FarmingXPPerUnit < 0.f
         || (Pen.FarmingXPPerUnit > 0.f && !Pen.Farming) || (Pen.ProduceIntervalSeconds > 0 && Pen.FeedSecondsPerUnit <= 0)
-        || (Profile.Habitat != EMythicCreatureHabitat::Domestic && (!Pen.StockItem.IsNull() || Pen.FeedSecondsPerUnit > 0.f))) {
+        || (Profile.Habitat != EMythicNpcHabitat::Domestic && (!Pen.StockItem.IsNull() || Pen.FeedSecondsPerUnit > 0.f))) {
         Reject(TEXT("Use a domestic kind with finite production, a full feed serving and a Farming track for XP."));
     }
     if (Pen.ProduceIntervalSeconds > 0.f && (!Pen.Produce || Pen.Produce->StackSizeMax < Pen.MaxStoredUnitsPerAnimal
@@ -101,6 +113,10 @@ void UMythicNpcKindDefinition::Validate(FGameplayTag RoleKind, TArray<FString>& 
     if (!(Presentation.WalkSpeed > FMath::Max(Body.StartSpeed, Body.StopSpeed)
         && Presentation.RunSpeed >= Presentation.WalkSpeed && FMath::IsFinite(Presentation.RunSpeed))) {
         Reject(TEXT("Start and stop thresholds must lie below walking speed. Run speed must be at least walking speed."));
+    }
+    if (!Presentation.Variation.IsValid()) {
+        Reject(TEXT("Age fractions must fit within one. Order size and drive ranges, use positive sizes and nonnegative drive. ")
+               TEXT("Choose finite nonnegative coat weights with a positive total for variation. Each coat needs its own network index."));
     }
     if (Riding.Action && (!Riding.IsRideable() || Presentation.Provider.IsNull() || Riding.Coat > Presentation.Variation.Coats.Num()
         || !Body.Rig || Body.Rig->GetRefSkeleton().FindBoneIndex(Riding.SeatBone) == INDEX_NONE)) {

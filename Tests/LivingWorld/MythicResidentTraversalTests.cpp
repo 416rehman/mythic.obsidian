@@ -116,7 +116,7 @@ bool FMythicResidentTraversalTest::RunTest(const FString&) {
         Inputs.NameSeed = 19;
         Inputs.Faction = Resident.Faction;
         Inputs.RoleTag = Resident.RoleTag;
-        Inputs.KindTag = MythicNpcSpawner::GetKinds().RoleKind->Profile.SpeciesTag;
+        Inputs.KindTag = MythicNpcSpawner::GetKinds().RoleKind->Profile.KindTag;
         Identity.Cell = Resident.WorkCell;
         Identity.bHasSpawnOverride = true;
         auto& Schedule = Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity);
@@ -367,15 +367,16 @@ bool FMythicAmbientKindsTest::RunTest(const FString&) {
     auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
     TArray<FMythicNpcSpawn> Population;
     TArray<MythicNpcSpawner::FAgentSite> Sites;
-    for (const auto& Entry : Living->GetCreatureSpeciesRows()) {
-        const auto& Row = *Entry.Value;
+    for (const auto& Entry : Living->GetKindDefinitions()) {
+        const auto& Row = Entry->Profile;
+        if (Row.Habitat == EMythicNpcHabitat::Scheduled) continue;
         FMythicNpcSpawnRequest Request;
         Request.Purpose = EMythicNpcPurpose::Ecology;
-        Request.Kind = Row.SpeciesTag;
-        Request.Location = FVector(500. * Entry.Key, 0., 0.);
+        Request.Kind = Row.KindTag;
+        Request.Location = FVector(500. * Living->GetKindRelations().Find(Row.KindTag).GetIndex(), 0., 0.);
         Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
-        if (Row.Habitat == EMythicCreatureHabitat::Domestic) Request.LivestockRadius = UMythicPopulationSettings::Get().PenRadius;
-        if (!TestTrue(Row.SpeciesTag.ToString(), MythicNpcSpawner::PrepareSpawn(*Living, Request, Population.AddDefaulted_GetRef()))) return false;
+        if (Row.Habitat == EMythicNpcHabitat::Domestic) Request.LivestockRadius = UMythicPopulationSettings::Get().PenRadius;
+        if (!TestTrue(Row.KindTag.ToString(), MythicNpcSpawner::PrepareSpawn(*Living, Request, Population.AddDefaulted_GetRef()))) return false;
         Sites.Add({{}, Request.Location});
     }
     const auto Entities = MythicNpcSpawner::CreateNpcs(Manager, Population);
@@ -387,7 +388,7 @@ bool FMythicAmbientKindsTest::RunTest(const FString&) {
         const auto* View = Views->Find(Entity);
         const auto& Record = Population[i];
         TestTrue(Record.Identity.GetKindTag().ToString() + TEXT(" publishes its appearance before any fight"),
-            View && View->Frame.Instance.IsValid() && View->Frame.KindIndex == Record.Habitat.SpeciesId
+            View && View->Frame.Instance.IsValid() && View->Frame.KindId == Record.Habitat.KindId
             && !View->Frame.PublicIdentity.IsNone() && !View->Frame.Motion.bHasSlot
             && !Living->FindHusk(Entity) && !Living->FindEmbodiedActor(Entity));
     }
@@ -435,7 +436,7 @@ bool FMythicPenRestoreTest::RunTest(const FString&) {
     const auto Center = Stock->FindPen(Site)->Center();
     FMythicNpcSpawnRequest Request;
     Request.Purpose = EMythicNpcPurpose::Pen;
-    Request.Kind = Kind->Profile.SpeciesTag;
+    Request.Kind = Kind->Profile.KindTag;
     Request.Location = Center;
     Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Center);
     Request.LivestockRadius = Policy.PenRadius;

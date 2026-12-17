@@ -116,8 +116,8 @@ bool UMythicDomesticPopulation::ResolveVisit(AController* Viewer, FMythicEntityP
                 if (Feed.FedUntilTime <= Now || Feed.FeedTier == UYieldQualityFragment::GetTierOfInstance(Item)) Visit.Serving = Item;
             }
             if (!bRoom || Visit.Stock) continue;
-            for (const auto* Profile : WorldOwner->GetDomesticCreatureSpecies()) {
-                const auto* Kind = WorldOwner->FindKind(Profile->SpeciesTag);
+            for (const auto* Profile : WorldOwner->GetDomesticKinds()) {
+                const auto* Kind = WorldOwner->FindKind(Profile->KindTag);
                 if (Kind && Kind->Husbandry.StockItem.Get() == Item->GetItemDefinition()) {
                     Visit.Kind = Kind;
                     Visit.Stock = Item;

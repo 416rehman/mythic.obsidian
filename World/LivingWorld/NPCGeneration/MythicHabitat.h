@@ -33,5 +33,5 @@ struct MYTHIC_API FMythicHabitatAdmission {
     FMythicHabitatSlot Slot;
     uint32 Seed = 0;
     float RoamRadius = 0.f;
-    uint16 PackId = 0;
+    uint64 PackId = 0;
 };

@@ -363,7 +363,7 @@ FEncodeView SampleNpcView(FJsonObject& Out, UWorld& World, const FString& FocusI
             auto Entry = MakeShared<FJsonObject>();
             auto& Row = *Entry;
             Row.SetStringField(TEXT("instance"), Frame.Instance.ToDebugString());
-            Row.SetNumberField(TEXT("kind_index"), Frame.KindIndex);
+            Row.SetNumberField(TEXT("kind_index"), Frame.KindId.GetIndex());
             Row.SetNumberField(TEXT("network_speed"), Frame.Motion.Speed);
             Row.SetNumberField(TEXT("motion_sequence"), Frame.MotionSequence);
             Row.SetNumberField(TEXT("row_event_count"), Frame.Events.Events.Num());

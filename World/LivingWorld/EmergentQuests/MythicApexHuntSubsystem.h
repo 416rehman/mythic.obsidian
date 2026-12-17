@@ -12,6 +12,7 @@
 class UObjectiveDefinition;
 class AMythicPlayerController;
 class APawn;
+class UMythicNpcKindDefinition;
 
 UCLASS()
 class MYTHIC_API UMythicApexHuntSubsystem : public UMythicAuthorityWorldSubsystem {
@@ -25,7 +26,7 @@ public:
 
 private:
     struct FMythicActiveApexOffer {
-        int32 SpeciesIndex = INDEX_NONE;
+        int32 TargetIndex = INDEX_NONE;
         UObjectiveDefinition *Objective = nullptr;
         FMassEntityHandle Apex;
         uint32 EncounterId = 0;
@@ -33,9 +34,10 @@ private:
 
     void HandleCheck();
 
-    bool TryOfferSpecies(int32 SpeciesIndex);
+    bool TryOfferTarget(int32 TargetIndex);
 
-    UObjectiveDefinition *BuildApexObjective(const FMythicApexHuntSpecies &Species, const FVector &HuntSite);
+    UObjectiveDefinition *BuildApexObjective(const FMythicApexHuntTarget &HuntTarget,
+        const UMythicNpcKindDefinition &Kind, const FVector &HuntSite);
 
     void SpawnTrailStart(const FVector &HunterLocation, const FVector &HuntSite);
 
@@ -49,7 +51,7 @@ private:
     bool IsRainingNow() const;
 
     TArray<FMythicActiveApexOffer> ActiveOffers;
-    TMap<int32, double> LastOfferEndTimeBySpecies;
+    TMap<int32, double> LastOfferEndTimeByTarget;
     uint64 CheckCadenceHandle = 0;
 
     UPROPERTY()

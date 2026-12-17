@@ -13,7 +13,7 @@
 
 DECLARE_LOG_CATEGORY_EXTERN(LogMythEncounter, Log, All);
 
-
+struct FMythicNpcProfile;
 UENUM(BlueprintType)
 enum class EMythicEncounterState : uint8 {
     Pending UMETA(DisplayName = "Pending"),
@@ -88,40 +88,27 @@ struct MYTHIC_API FMythicEncounterTemplate {
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "0.0"))
     float CooldownSeconds = 300.0f;
 
-    /** Max concurrent instances of this encounter type across the world */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "1", ClampMax = "10"))
+    /** Simultaneous encounters of this type across the world, at least one. Raise to let more regions host this event at once. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "1"))
     int32 MaxConcurrentInstances = 1;
 
     /** Base probability per evaluation tick [0.0, 1.0]. Gated by prerequisites. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float BaseProbability = 0.1f;
 
-    /** Entity count to spawn for this encounter */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "1", ClampMax = "20"))
+    /** NPCs before danger and reputation apply, at least one. Raise to send larger groups at every danger tier. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "1"))
     int32 EntityCount = 3;
 
     /** Max duration before the encounter auto-completes (game time seconds, 0 = infinite) */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "0.0"))
     float MaxDurationSeconds = 600.0f;
 
-    // ── Reputation-Driven Ambient Encounters (INERT-BY-DEFAULT) ──
-    /**
-     * OPT-IN reputation band this encounter keys off (Reputation.Band.Feared / Reputation.Band.Renowned). When EMPTY
-     * (the default), the template ignores party reputation ENTIRELY and behaves byte-identically to today. When set, the
-     * EncounterDirector gates + scales this template by whether the co-op party's reputation matches the band: a
-     * Feared-band template (bounty-seekers / glory-challengers) fires only for an infamous or hunted party; a
-     * Renowned-band template (rivals / help-seekers) fires only for a celebrated party. A party that doesn't match the
-     * band gates the template OUT that evaluation (it doesn't spawn). See FMythicReputationEncounterMath.
-     */
+    /** Optional party reputation band. Choose one to limit this encounter to matching parties and scale its chance and group size. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (Categories = "Reputation.Band"))
     FGameplayTag RequiredReputationBand;
 
-    /**
-     * How hard the party's reputation amplifies this template's spawn probability + pack size once RequiredReputationBand
-     * matches. 1.0 (the default) means: at full band intensity the effective weight/pack roughly doubles; at the band
-     * floor it is barely raised. 0 = matched-but-no-amplification (pure gate). Only read when RequiredReputationBand is
-     * set, so the default leaves opted-out templates untouched. Clamped to >= 0 in the math (amplify-only).
-     */
+    /** Strength of the matching party's influence, zero or higher. One doubles chance and size at full intensity. Zero only checks eligibility. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "0.0"))
     float ReputationWeightScale = 1.0f;
 
@@ -190,5 +177,6 @@ public:
 };
 
 namespace MythicEncounters {
-MYTHIC_API int32 DangerScaledEntityCount(int32 BaseCount, EMythicDangerTier Tier, int32 MaxEntityCount = 20);
+MYTHIC_API int32 DangerScaledEntityCount(int32 BaseCount, EMythicDangerTier Tier, int32 MaxEntityCount = MAX_int32);
+MYTHIC_API const FMythicNpcProfile* DrawWildKind(TConstArrayView<const FMythicNpcProfile*> Kinds, double Fraction);
 }

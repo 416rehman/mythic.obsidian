@@ -6,7 +6,7 @@
 #include "MassEntityQuery.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Factions/MythicKindRelations.h"
-#include "CreatureEcologyProcessor.generated.h"
+#include "MythicNpcEcologyProcessor.generated.h"
 
 struct FMythicHabitatFragment;
 
@@ -29,14 +29,14 @@ private:
 };
 
 UCLASS()
-class MYTHIC_API UMythicCreatureEcologyProcessor : public UMassProcessor {
+class MYTHIC_API UMythicNpcEcologyProcessor : public UMassProcessor {
     GENERATED_BODY()
 
 public:
-    UMythicCreatureEcologyProcessor();
+    UMythicNpcEcologyProcessor();
 
     static float ComputeTerritorialAggression(float BaseAggression, bool bNearDen, float TerritorialBoost);
-    static bool IsNearDen(const FMythicHabitatFragment &Creature, const FMythicCellCoord &Cell);
+    static bool IsNearDen(const FMythicHabitatFragment &Habitat, const FMythicCellCoord &Cell);
 
 protected:
     virtual void ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) override;
@@ -50,11 +50,11 @@ private:
     };
 
     FMythicNpcCellPressure Pressure;
-    TMap<uint32, int32> GroupHeads;
+    TMap<uint64, int32> GroupHeads;
     TArray<FThreatByCell> Threats;
-    FMassEntityQuery CreatureQuery;
+    FMassEntityQuery HabitatQuery;
 
-    FMassEntityQuery HydratedCreatureQuery;
+    FMassEntityQuery HydratedHabitatQuery;
 
     double LastRunTime = -1.0;
 };

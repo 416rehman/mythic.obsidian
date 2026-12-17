@@ -65,8 +65,10 @@ bool FMythicMountTest::RunTest(const FString&) {
     const auto Keeper = Player->GetPersistentEntityId();
     const auto Stranger = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
     int32 Tested = 0;
-    for (const auto& [Kind, Definition] : MythicNpcSpawner::GetKinds().ByTag) {
+    for (const auto& Entry : MythicNpcSpawner::GetKinds().Definitions) {
+        const auto* Definition = Entry.Get();
         if (!Definition || !Definition->Riding.IsRideable()) continue;
+        const FGameplayTag Kind = Definition->Profile.KindTag;
         const auto* Ledger = Player->GetStatLedgerComponent();
         const int64 Claims = Ledger->GetCounter(TAG_Stat_Mount_Claimed);
         const auto Placement = FGuid::NewGuid();

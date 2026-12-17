@@ -40,7 +40,7 @@
 #include "MassExecutionContext.h"
 #include "Settings/MythicValuesSettings.h"
 #include "World/Survival/SurvivalCore.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "GAS/Effects/MythicRestoreCondition.h"
@@ -268,7 +268,7 @@ struct FMythicPoolTestWorld {
         Entities.Add(Entity);
         auto &Identity = Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         auto& Inputs = MythicTestIdentity::Edit(Identity);
-        Inputs.KindTag = MythicNpcSpawner::GetKinds().RoleKind->Profile.SpeciesTag;
+        Inputs.KindTag = MythicNpcSpawner::GetKinds().RoleKind->Profile.KindTag;
         Inputs.RoleTag = Tag;
         Inputs.NameSeed = GetTypeHash(Tag);
         Inputs.EntityId = Existing.IsValid() ? Existing
@@ -1113,10 +1113,10 @@ bool FMythicPackWoundTest::RunTest(const FString &) {
     FMythicNpcSpawnRequest Request;
     Request.Purpose = EMythicNpcPurpose::Ecology;
     Request.Cell = Living.GetTerritoryGrid()->WorldToCell(FVector::ZeroVector);
-    Request.PackId = Living.AllocateCreaturePackId();
-    for (const auto &[Index, Kind] : Living.GetCreatureSpeciesRows()) {
-        if (Kind->bIsPackAnimal && Kind->Habitat != EMythicCreatureHabitat::Domestic) {
-            Request.Kind = Kind->SpeciesTag;
+    Request.PackId = Living.AllocatePackId();
+    for (const auto& Kind : Living.GetKindDefinitions()) {
+        if (Kind->Profile.bIsPackAnimal && Kind->Profile.Habitat == EMythicNpcHabitat::Wild) {
+            Request.Kind = Kind->Profile.KindTag;
             break;
         }
     }
@@ -1163,17 +1163,12 @@ bool FMythicHunterHandoffTest::RunTest(const FString &) {
     auto *Living = Fixture.Living;
     const auto &Values = UMythicValuesSettings::Get();
     if (!Clock || !Living->GetTerritoryGrid() || !Values.bSurvivalNeedsEnabled || Values.HunterHungerPerSecond <= 0.f) return false;
-    const double Interval = UMythicPopulationSettings::Get().Ecology.CreatureEcologyIntervalSeconds;
+    const double Interval = GetDefault<UMythicClockSettings>()->NpcEcologyInterval();
     Clock->Restore(Clock->GetWorldTime() + Interval, true);
     FMythicNpcSpawnRequest Request;
     Request.Purpose = EMythicNpcPurpose::Ecology;
     Request.Cell = Living->GetTerritoryGrid()->WorldToCell(FVector::ZeroVector);
-    for (const auto &[Id, Kind] : Living->GetCreatureSpeciesRows()) {
-        if (Kind->Habitat != EMythicCreatureHabitat::Domestic && Living->GetKindRelations().HuntsSource(Id)) {
-            Request.Kind = Kind->SpeciesTag;
-            break;
-        }
-    }
+    Request.Kind = MythicTestIdentity::WildHunter();
     FMythicNpcSpawn Hunter;
     if (!TestTrue(TEXT("the shipped catalog can produce a hunting agent"),
                   MythicNpcSpawner::PrepareSpawn(*Living, Request, Hunter))) return false;

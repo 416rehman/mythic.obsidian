@@ -20,7 +20,7 @@
 #include "Player/MythicAbilityIntentComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 
@@ -56,26 +56,24 @@ void PrintNpcSpawnCatalog(const UMythicLivingWorldSubsystem &LivingWorld) {
         int32 Drawn = 0;
         int32 WithAbilitySystem = 0;
     };
-    TMap<uint8, FCounts> Counts;
+    TMap<FMythicKindId, FCounts> Counts;
     const auto* World = LivingWorld.GetWorld();
     const auto* Visuals = World->GetSubsystem<UMythicNpcPresentationSubsystem>();
     if (const auto* Live = World->GetSubsystem<UMythicNpcReplicationSubsystem>()) {
         for (const auto& [Entity, View] : Live->GetViews()) {
             const auto& Frame = View.Frame;
             if (Frame.IsStationary() || Live->HasCorpse(Frame.Instance)) continue;
-            auto& Row = Counts.FindOrAdd(Frame.KindIndex);
+            auto& Row = Counts.FindOrAdd(Frame.KindId);
             ++Row.Active;
             Row.Drawn += Visuals && Visuals->IsDrawn(Frame.Instance);
             Row.WithAbilitySystem += LivingWorld.FindHusk(Entity) != nullptr;
         }
     }
-    for (int32 Id = 1; Id <= MAX_uint8; ++Id) {
-        const auto *Species = LivingWorld.FindCreatureSpecies(static_cast<uint8>(Id));
-        if (Species) {
-            const auto Row = Counts.FindRef(Species->SpeciesId);
-            UE_LOG(Myth, Display, TEXT("  kind=%s (%s) active=%d drawn=%d gas=%d"), *Species->SpeciesTag.ToString(),
-                *Species->DisplayName.ToString(), Row.Active, Row.Drawn, Row.WithAbilitySystem);
-        }
+    for (const auto& Definition : LivingWorld.GetKindDefinitions()) {
+        const auto& Profile = Definition->Profile;
+        const auto Row = Counts.FindRef(LivingWorld.GetKindRelations().Find(Profile.KindTag));
+        UE_LOG(Myth, Display, TEXT("  kind=%s (%s) active=%d drawn=%d gas=%d"), *Profile.KindTag.ToString(),
+            *Profile.DisplayName.ToString(), Row.Active, Row.Drawn, Row.WithAbilitySystem);
     }
 }
 

@@ -58,8 +58,8 @@ class AMythicCorpse;
 class AMythicWorldItem;
 class UMythicInventoryComponent;
 struct FMythicResidentRecord;
-struct FMythicCreatureSpeciesRow;
-struct FMythicCreaturePresentationRow;
+struct FMythicNpcProfile;
+struct FMythicNpcPresentation;
 struct FMythicSpawnPoint;
 enum class EMythicBiome : uint8;
 
@@ -133,13 +133,11 @@ public:
     AMythicNPCCharacter *FindEmbodiedActor(FMassEntityHandle Entity) const;
     const TMap<FMassEntityHandle, TWeakObjectPtr<AMythicNPCCharacter>> &GetEmbodiedActors() const { return EmbodiedActors; }
     const UMythicNpcKindDefinition* GetRoleKind() const { return Kinds->RoleKind; }
-    const TMap<uint8, const FMythicCreatureSpeciesRow *> &GetCreatureSpeciesRows() const { return Kinds->Species; }
+    const auto& GetKindDefinitions() const { return Kinds->Definitions; }
     UClass* GetRoleBodyClass() const { return RoleBodyClass.Get(); }
-    const UMythicNpcKindDefinition* FindKind(FGameplayTag Kind) const { return Kinds->ByTag.FindRef(Kind); }
+    const UMythicNpcKindDefinition* FindKind(FGameplayTag Tag) const { return Kinds->Find(Tag); }
+    const UMythicNpcKindDefinition* FindKind(FMythicKindId Id) const { return Kinds->Find(Id); }
     const MythicNpcSpawner::FRoleCatalog& GetRoleCatalog() const { return MythicNpcSpawner::GetRoles(); }
-    const FMythicCreatureSpeciesRow *FindCreatureSpecies(uint8 SpeciesId) const;
-    const FMythicCreatureSpeciesRow *FindCreatureSpecies(FGameplayTag SpeciesTag) const;
-    const FMythicCreaturePresentationRow *FindCreaturePresentation(uint8 SpeciesId) const;
     const FMythicKindRelations &GetKindRelations() const { return Kinds->KindRelations; }
     bool RecordPredation(AMythicNpcHusk& Predator, const FMythicEntityId& Expected, FGameplayTag Prey);
     bool ReadNpcNeeds(FMassEntityHandle Entity, const FMythicEntityId &Expected, float &Hunger, float &Thirst) const;
@@ -147,9 +145,9 @@ public:
     void RecordEncounterDamage(UAbilitySystemComponent &Attacker, UAbilitySystemComponent &Defender,
                                float HealthLostFraction, bool bLethal);
     float ReadRecentEncounterStrain(const AActor &Actor, const UAbilitySystemComponent *ASC = nullptr) const;
-    TConstArrayView<const FMythicCreatureSpeciesRow *> FindWildCreatureSpecies(EMythicBiome Biome) const;
-    TConstArrayView<const FMythicCreatureSpeciesRow *> GetDomesticCreatureSpecies() const { return Kinds->Domestic; }
-    uint16 AllocateCreaturePackId();
+    TConstArrayView<const FMythicNpcProfile *> FindWildKinds(EMythicBiome Biome) const;
+    TConstArrayView<const FMythicNpcProfile *> GetDomesticKinds() const { return Kinds->Domestic; }
+    uint64 AllocatePackId() { return NextPackId++; }
 
 
     AMythicNPCCharacter *AcquireEmbodiedActor(FMassEntityHandle Entity, UClass *ActorClass, const FVector &Loc, const FRotator &Rot);
@@ -390,7 +388,7 @@ private:
     TObjectPtr<UClass> RoleBodyClass;
 
     const MythicNpcSpawner::FSpawnCatalog* Kinds = nullptr;
-    uint16 NextCreaturePackId = 1;
+    uint64 NextPackId = 1;
 
     UPROPERTY()
     TObjectPtr<UMythicCausalFabric> CausalFabric;

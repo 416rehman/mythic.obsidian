@@ -9,20 +9,15 @@ bool IsKindWeight(float Value) {
 }
 }
 
-void FMythicKindRelations::Compile(const TMap<FGameplayTag, uint8>& Sources, FGameplayTag RoleKind,
-    TConstArrayView<FMythicKindRule> Rules, TArray<FString>& Errors) {
+void FMythicKindRelations::Compile(TConstArrayView<FGameplayTag> Kinds, TConstArrayView<FMythicKindRule> Rules,
+    TArray<FString>& Errors) {
     *this = {};
     const int32 InitialErrors = Errors.Num();
-    if (!RoleKind.MatchesTag(TAG_NPC_KIND) || RoleKind == TAG_NPC_KIND) {
-        Errors.Add(TEXT("Mythic Identity needs a specific kind for players and role spawns."));
+    if (int64(Kinds.Num()) * Kinds.Num() > MAX_int32) {
+        Errors.Add(TEXT("The kind relation table exceeds the addressable array size."));
         return;
     }
-    if (Sources.Num() > static_cast<int32>(UE_ARRAY_COUNT(BySource))) {
-        Errors.Add(TEXT("More NPC kinds than available spawn keys."));
-        return;
-    }
-    Sources.GenerateKeyArray(Tags);
-    Tags.AddUnique(RoleKind);
+    Tags.Append(Kinds);
     Tags.Sort([](FGameplayTag A, FGameplayTag B) { return A.GetTagName().LexicalLess(B.GetTagName()); });
 
     FGameplayTagContainer Available;
@@ -32,16 +27,14 @@ void FMythicKindRelations::Compile(const TMap<FGameplayTag, uint8>& Sources, FGa
             Errors.Add(FString::Printf(TEXT("Invalid kind key %s."), *Tag.ToString()));
             continue;
         }
+        if (Index && Tags[Index - 1] == Tag) {
+            Errors.Add(FString::Printf(TEXT("Duplicate kind %s."), *Tag.ToString()));
+            continue;
+        }
         FMythicKindId Id;
         Id.Index = static_cast<uint16>(Index);
         ByTag.Add(Tag, Id);
         Available.AddTag(Tag);
-        if (const uint8* Source = Sources.Find(Tag)) {
-            if (BySource[*Source].IsValid()) {
-                Errors.Add(FString::Printf(TEXT("Duplicate kind key %d."), *Source));
-            }
-            BySource[*Source] = Id;
-        }
     }
     const auto Registered = UGameplayTagsManager::Get().RequestGameplayTagChildren(TAG_NPC_KIND);
     for (const FGameplayTag Tag : Registered) {

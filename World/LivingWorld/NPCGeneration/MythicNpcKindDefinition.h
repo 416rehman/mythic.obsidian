@@ -5,8 +5,7 @@
 #include "AI/MonsterAffixes/MonsterAffixPool.h"
 #include "Rewards/LootReward.h"
 #include "World/Farming/MythicHusbandryProfile.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
-#include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcLevelBand.h"
 #include "Mass/MythicMassRowEvents.h"
 #include "MythicNpcKindDefinition.generated.h"
@@ -198,7 +197,7 @@ class MYTHIC_API UMythicNpcKindDefinition : public UPrimaryDataAsset {
 public:
     /** The permanent kind tag, public identity, body and habitat. Population draws from these weights and ranges. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Identity", meta = (ShowOnlyInnerProperties))
-    FMythicCreatureSpeciesRow Profile;
+    FMythicNpcProfile Profile;
 
     /** Traits shared by every member. Add tags to include this kind in more decision rules and debugger queries. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Identity", meta = (Categories = "Npc.Trait"))
@@ -229,17 +228,19 @@ public:
 
     /** Movement and visible variation for a single-mesh body. The role kind uses the modular appearance catalog. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Presentation")
-    FMythicCreaturePresentationRow Presentation;
+    FMythicNpcPresentation Presentation;
 
     EMythicNpcRig Rig() const {
         return Presentation.Provider.IsNull() ? EMythicNpcRig::Modular : EMythicNpcRig::SingleMesh;
     }
 
     static const FPrimaryAssetType PrimaryAssetType;
+    virtual void PostLoad() override;
     virtual FPrimaryAssetId GetPrimaryAssetId() const override;
     void Validate(FGameplayTag RoleKind, TArray<FString>& Errors) const;
 
 #if WITH_EDITOR
+    virtual void PostEditChangeProperty(FPropertyChangedEvent& Event) override;
     virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
 #endif
 };

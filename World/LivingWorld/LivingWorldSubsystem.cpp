@@ -33,8 +33,7 @@
 #include "Settings/MythicKnowledgeSettings.h"
 #include "Settings/MythicWorldRecordSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
-#include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/Death/MythicCorpse.h"
@@ -209,26 +208,6 @@ bool UMythicLivingWorldSubsystem::LoadSpawnCatalog() {
     return true;
 }
 
-const FMythicCreatureSpeciesRow *UMythicLivingWorldSubsystem::FindCreatureSpecies(uint8 SpeciesId) const {
-    return Kinds->Species.FindRef(SpeciesId);
-}
-
-const FMythicCreatureSpeciesRow *UMythicLivingWorldSubsystem::FindCreatureSpecies(FGameplayTag SpeciesTag) const {
-    return FindCreatureSpecies(Kinds->SpeciesIds.FindRef(SpeciesTag));
-}
-
-uint16 UMythicLivingWorldSubsystem::AllocateCreaturePackId() {
-    const uint16 PackId = NextCreaturePackId++;
-    if (NextCreaturePackId == 0) {
-        NextCreaturePackId = 1;
-    }
-    return PackId;
-}
-
-const FMythicCreaturePresentationRow *UMythicLivingWorldSubsystem::FindCreaturePresentation(uint8 SpeciesId) const {
-    return Kinds->Presentation.FindRef(SpeciesId);
-}
-
 static FMythicConditionFragment *FindBodyCondition(const FMassEntityView &View, const FMythicEntityId &Expected) {
     const auto *Identity = View.GetFragmentDataPtr<FMythicIdentityFragment>();
     if (!Expected.IsValid() || !Identity || Identity->GetEntityId() != Expected || View.HasTag<FMythicDeadTag>()) return nullptr;
@@ -284,8 +263,8 @@ bool UMythicLivingWorldSubsystem::ReadNpcNeeds(const FMassEntityView &View, cons
         Thirst = Values.Needs.Thirst(Elapsed);
     } else {
         if (Values.Subject.IsValid()) return false;
-        const auto *Creature = View.GetFragmentDataPtr<FMythicHabitatFragment>();
-        const auto Needs = FMythicMetabolism::Initial(Expected, Creature && Kinds->KindRelations.HuntsSource(Creature->SpeciesId));
+        const auto Tag = View.GetFragmentData<FMythicIdentityFragment>().GetKindTag();
+        const auto Needs = FMythicMetabolism::Initial(Expected, Kinds->KindRelations.Hunts(Kinds->KindRelations.Find(Tag)));
         Hunger = Needs.Hunger(Elapsed);
         Thirst = Needs.Thirst(Elapsed);
     }
@@ -341,9 +320,9 @@ float UMythicLivingWorldSubsystem::ReadRecentEncounterStrain(const AActor &Actor
     return Life ? Life->ReadEncounterStrain(UMythicClockSubsystem::Now(*World)) : 0.f;
 }
 
-TConstArrayView<const FMythicCreatureSpeciesRow *> UMythicLivingWorldSubsystem::FindWildCreatureSpecies(EMythicBiome Biome) const {
+TConstArrayView<const FMythicNpcProfile *> UMythicLivingWorldSubsystem::FindWildKinds(EMythicBiome Biome) const {
     const auto *Rows = Kinds->Wild.Find(Biome);
-    return Rows ? TConstArrayView<const FMythicCreatureSpeciesRow *>(*Rows) : TConstArrayView<const FMythicCreatureSpeciesRow *>();
+    return Rows ? TConstArrayView<const FMythicNpcProfile *>(*Rows) : TConstArrayView<const FMythicNpcProfile *>();
 }
 
 void UMythicLivingWorldSubsystem::Deinitialize() {
@@ -540,8 +519,6 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity,
     if (!Row) return nullptr;
     const auto &Identity = View.GetFragmentData<FMythicIdentityFragment>();
     const auto *Origin = MythicNpcSpawner::ResolveOrigin(*this, Identity);
-    const auto *KindRow = View.GetFragmentDataPtr<FMythicHabitatFragment>();
-    const uint8 Index = KindRow ? KindRow->SpeciesId : 0;
     const auto *Profile = FindKind(Identity.GetKindTag());
     if (!Profile || !Origin) return nullptr;
     const auto *Position = View.GetFragmentDataPtr<FTransformFragment>();
@@ -561,7 +538,7 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity,
     Body->CenterHeight = Capsule ? Capsule->CenterHeightOffset : 0.f;
     const auto *Post = View.GetFragmentDataPtr<FMythicPlacementFragment>();
     const auto *Named = Post && Post->NamedType.IsValid() ? GetRoleCatalog().FindNamed(Post->NamedType) : nullptr;
-    const bool bBound = Body->Bind(Entity, Identity, Index, Setup.CombatLevel, Transform, Saved, Setup.bEquipResident,
+    const bool bBound = Body->Bind(Entity, Identity, Setup.CombatLevel, Transform, Saved, Setup.bEquipResident,
         Named && Named->bPracticeTarget);
     if (!bBound || (bDeadline && !Body->Abilities().IsStatusPulseDue()) || !CompleteConditionTransfer(Entity, Request.Expected)) {
         Body->Park();

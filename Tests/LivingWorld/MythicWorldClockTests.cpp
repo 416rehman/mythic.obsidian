@@ -1197,7 +1197,7 @@ bool FMythicClockFarmAndPursuitCadenceTest::RunTest(const FString &) {
         ClockSettings->VendettaPursuitCadenceId, ClockSettings->ApexHuntCadenceId, ClockSettings->RegionalPressureCadenceId,
         ClockSettings->CampEventsCadenceId, ClockSettings->EncounterEvaluationCadenceId, ClockSettings->CrimeDrainCadenceId,
         ClockSettings->EmergentQuestCleanupCadenceId, ClockSettings->DesignerSpawnerCadenceId, ClockSettings->PlayerFeedbackCadenceId,
-        ClockSettings->ScheduleTransitionCadenceId, ClockSettings->CreatureEcologyCadenceId, ClockSettings->PopulationSpawnerCadenceId,
+        ClockSettings->ScheduleTransitionCadenceId, ClockSettings->NpcEcologyCadenceId, ClockSettings->PopulationSpawnerCadenceId,
         ClockSettings->TerritoryPatrolSpawnerCadenceId, ClockSettings->TravelerRouteCadenceId, ClockSettings->HabitatCadenceId,
         ClockSettings->GroupSpawnerCadenceId, ClockSettings->TravelerSpawnerCadenceId, ClockSettings->ReviveChannelCadenceId
     };

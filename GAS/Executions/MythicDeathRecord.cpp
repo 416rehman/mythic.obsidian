@@ -278,8 +278,8 @@ void FMythicDeathRecord::CaptureCorpse(UMythicLifeComponent &Life, AActor &Npc,
             Body->Destroy();
             Body = nullptr;
         } else if (const auto *Husk = Cast<AMythicNpcHusk>(&Npc)) {
-            if (const auto *Kind = MythicNpcSpawner::GetKinds().Species.FindRef(Husk->GetKindIndex())) {
-                Body->ServerInitializeHarvest(Kind->HarvestYields);
+            if (const auto *Kind = MythicNpcSpawner::GetKinds().Find(Husk->GetKind())) {
+                Body->ServerInitializeHarvest(Kind->Profile.HarvestYields);
             }
         }
     }
@@ -451,9 +451,9 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
             const FVector KillLoc = Pose.GetLocation();
             Pressure->NotifyHuntingKillNear(KillLoc);
             const auto &Hunts = UMythicDirectorSettings::Get().ApexHunts;
-            const auto *Species = BestiaryKey.IsValid() ? Hunts.Species.FindByPredicate(
-                [BestiaryKey](const auto &Row) { return Row.BestiaryKey == BestiaryKey; }) : nullptr;
-            Pressure->AddPressure(KillLoc, FMythicApexHuntRules::PressureChannel(Species), Hunts.HuntPressurePerKill);
+            const auto *HuntTarget = Hunts.Targets.FindByPredicate(
+                [&Tags](const auto &Row) { return Tags.HasTagExact(Row.Kind); });
+            Pressure->AddPressure(KillLoc, FMythicApexHuntRules::PressureChannel(HuntTarget), Hunts.HuntPressurePerKill);
         }
     }
 

@@ -65,7 +65,7 @@ void UMythicPopulationCensusSubsystem::SyncEntity(const FMassEntityManager &Enti
         && EntityManager.DoesEntityHaveElement<FMythicEncounterEntityTag>(Entity);
     const bool bHasDebugTag = !RemovedTypes.Contains(FMythicDebugNpcTag::StaticStruct())
         && EntityManager.DoesEntityHaveElement<FMythicDebugNpcTag>(Entity);
-    const FMythicHabitatFragment *Creature = RemovedTypes.Contains(FMythicHabitatFragment::StaticStruct())
+    const FMythicHabitatFragment *Habitat = RemovedTypes.Contains(FMythicHabitatFragment::StaticStruct())
         ? nullptr
         : EntityManager.GetFragmentDataPtr<FMythicHabitatFragment>(Entity);
 
@@ -81,9 +81,9 @@ void UMythicPopulationCensusSubsystem::SyncEntity(const FMassEntityManager &Enti
         }
         if (Next.Post != EPost::None) Next.Faction = Identity->GetFaction();
     }
-    if (!bHasDebugTag && !bHasEncounterTag && bHasNPCTag && Creature && !Creature->bPlayerOwned) {
+    if (!bHasDebugTag && !bHasEncounterTag && bHasNPCTag && Habitat && !Habitat->bPlayerOwned) {
         Next.Member = Identity->GetEntityId();
-        Next.PackId = Creature->PackId;
+        Next.PackId = Habitat->PackId;
     }
 
     FTrackedEntity *Existing = Tracked.Find(Entity);

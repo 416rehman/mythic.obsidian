@@ -84,13 +84,12 @@ void AMythicNpcHusk::Prepare(const UMythicNpcKindDefinition &Defaults, bool bUna
     Combat.PrepareAttack(*ASC, GetAttackClass());
 }
 
-bool AMythicNpcHusk::Bind(FMassEntityHandle Entity, const FMythicIdentityFragment &Identity, uint8 Index, int32 Level,
+bool AMythicNpcHusk::Bind(FMassEntityHandle Entity, const FMythicIdentityFragment &Identity, int32 Level,
                            const FTransform &Transform, const FMythicCondition &Condition, bool bEquip, bool bPractice) {
     if (!Profile || !Condition.Subject.IsValid() || Source.IsSet() || !Entity.IsSet() || !Transform.IsValid()) return false;
     SetActorTransform(Transform);
     Source = Entity;
     Kind = Identity.GetKindTag();
-    KindIndex = Index;
     Data.EntityId = Condition.Subject;
     Data.Role = Identity.GetRoleTag();
     Data.CombatLevel = Level;
@@ -161,5 +160,4 @@ void AMythicNpcHusk::Park() {
     Data.EntityId.Reset();
     Data.Role = {};
     Kind = {};
-    KindIndex = 0;
 }

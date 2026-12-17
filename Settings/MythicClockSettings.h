@@ -189,9 +189,9 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName ScheduleTransitionCadenceId;
 
-    /** Cadence row gating the Mass creature ecology processor in world seconds. Lower for more frequent ecology updates or raise to reduce Mass work. */
+    /** Clock cadence for habitat pressure and group alarm. A shorter interval in seconds lets packs respond sooner and increases Mass work. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
-    FName CreatureEcologyCadenceId;
+    FName NpcEcologyCadenceId;
 
     /** Cadence row gating the Mass population spawner processor in world seconds. Lower for faster NPC backfill or raise to reduce spawn evaluations. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
@@ -246,6 +246,7 @@ public:
     const FMythicCadence *AdmissionCadence() const { return GetCadence(AdmissionCadenceId); }
     const FMythicCadence *HuskCadence() const { return GetCadence(HuskCadenceId); }
     const FMythicCadence *SimulationCadence() const { return GetCadence(SimulationCadenceId); }
+    double NpcEcologyInterval() const { return CadenceInterval(NpcEcologyCadenceId); }
 
     double SimulationInterval() const {
         const auto *Row = SimulationCadence();

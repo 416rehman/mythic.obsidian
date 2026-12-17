@@ -205,7 +205,7 @@ struct FMythicDamageOriginRules {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage")
     bool bAllowDown = true;
 
-    /** Multiplier on health-loss share fed into LivingWorld encounter strain and creature herd threat, zero or higher. Zero skips LivingWorld strain, one feeds the full share, and raising it escalates encounters and herd alarm sooner. */
+    /** Multiplier on health-loss share fed into LivingWorld encounter strain and herd alarm, zero or higher. Zero skips LivingWorld strain, one feeds the full share, and raising it escalates encounters and herd alarm sooner. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage", meta = (ClampMin = "0.0"))
     float EncounterStrainWeight = 0.f;
 
@@ -356,13 +356,13 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Action Category", meta = (TitleProperty = "Tag"))
     TArray<FMythicActionCategoryRule> ActionCategories;
 
-    /** Minimum 2D forward dot product from -1 to 1 required for an NPC creature melee strike to connect. Raising it narrows the frontal hit arc; lowering it widens flanking contact forgiveness. */
+    /** Minimum 2D forward dot product from -1 to 1 required for an NPC melee strike to connect. Raising it narrows the frontal hit arc. Lowering it allows more hits from the side. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "NPC Combat", meta = (ClampMin = "-1.0", ClampMax = "1.0"))
-    float CreatureStrikeMinFacingDot;
+    float NpcStrikeMinFacingDot;
 
-    /** Shortest recovery duration in positive seconds after a creature strike windup finishes. Raising it slows rapid re-strikes; lowering it tightens creature attack cadence. */
+    /** Shortest recovery duration in positive seconds after an NPC strike windup finishes. Raising it slows repeated attacks. Lowering it lets NPCs strike again sooner. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "NPC Combat", meta = (ClampMin = "0.01", Units = "s"))
-    float CreatureStrikeMinRecoverySeconds;
+    float NpcStrikeMinRecoverySeconds;
 
     static EMythicActionCategory ResolveActionCategory(const FGameplayTag &Origin, const FGameplayTag &Status,
                                                        const FGameplayTagContainer &ActionFacets,

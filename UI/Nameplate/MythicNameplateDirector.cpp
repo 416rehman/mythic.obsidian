@@ -50,7 +50,7 @@
 #include "World/Entity/MythicEntityViewerKnowledgeTypes.h"
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
 #include "Itemization/MythicLootSettings.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
@@ -2687,11 +2687,10 @@ void UMythicNameplateDirector::HandleSemanticDatabasesLoaded() {
             if (const auto* Role = Cast<UMythicNpcRoleDefinition>(Asset)) {
                 ArchetypeLabels.Add(Role->Archetype.RoleTag, FText::FromName(Role->Archetype.DisplayName));
             } else if (const auto* Kind = Cast<UMythicNpcKindDefinition>(Asset)) {
-                ArchetypeLabels.Add(Kind->Profile.SpeciesTag, Kind->Profile.DisplayName);
+                ArchetypeLabels.Add(Kind->Profile.KindTag, Kind->Profile.DisplayName);
             }
         }
     }
-    // Only localized labels stay with a local player. Creature placement and behavior stay with the server.
     SemanticDatabaseLoad.Reset();
     RequestProjectionRefresh();
 }

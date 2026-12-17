@@ -1,9 +1,10 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Mass/MythicMassSignals.h"
 #include "Engine/World.h"
 #include "Mass/Processors/MythicNpcRetirementProcessor.h"
-#include "Mass/Processors/CreatureEcologyProcessor.h"
+#include "Mass/Processors/MythicNpcEcologyProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
@@ -17,7 +18,8 @@
 #include "Misc/ScopeExit.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
@@ -34,7 +36,7 @@ bool ProfileDeathFilters(FAutomationTestBase& Test, UWorld& World, UMythicLiving
     for (int32 Index = 0; Index < Population; ++Index) {
         if (!MythicNpcSpawner::PrepareSpawn(Living, Request, Hunters.AddDefaulted_GetRef())) return false;
     }
-    // Keep this batch distinct from the world's other wildlife while measuring the same fragments.
+    // Keep this batch distinct from the world's other habitat NPCs while measuring the same fragments.
     MythicNpcSpawner::CreateNpcs(Manager, Hunters, EMythicNpcParts::Debug);
     FMassEntityQuery All(Manager.AsShared()), Alive(Manager.AsShared());
     for (auto* Query : {&All, &Alive}) {
@@ -129,12 +131,7 @@ bool FMythicMassDeathTest::RunTest(const FString&) {
     FMythicNpcSpawnRequest Request;
     Request.Purpose = EMythicNpcPurpose::Ecology;
     Request.Cell = Living->GetTerritoryGrid()->WorldToCell(FVector::ZeroVector);
-    for (const auto& [Id, Kind] : Living->GetCreatureSpeciesRows()) {
-        if (Kind->Habitat != EMythicCreatureHabitat::Domestic && Living->GetKindRelations().Hunts(Living->GetKindRelations().FromSource(Id))) {
-            Request.Kind = Kind->SpeciesTag;
-            break;
-        }
-    }
+    Request.Kind = MythicTestIdentity::WildHunter();
     int32 Population = 0;
     int32 Passes = 0;
     const bool bPopulation = FParse::Value(FCommandLine::Get(), TEXT("MythicMassDeathPopulation="), Population);
@@ -192,16 +189,16 @@ bool FMythicMassDeathTest::RunTest(const FString&) {
     const auto &Ecology = UMythicPopulationSettings::Get().Ecology;
     const auto Run = [&](UMassProcessor& Processor) {
         Processor.CallInitialize(World, Manager.AsShared());
-        UE::Mass::FProcessingContext Context(Manager.AsShared(), Ecology.CreatureEcologyIntervalSeconds);
+        UE::Mass::FProcessingContext Context(Manager.AsShared(), GetDefault<UMythicClockSettings>()->NpcEcologyInterval());
         UE::Mass::Executor::Run(Processor, Context);
     };
-    Run(*NewObject<UMythicCreatureEcologyProcessor>(World));
+    Run(*NewObject<UMythicNpcEcologyProcessor>(World));
     TestEqual(TEXT("The dead archetype no longer feeds ecology"),
         Manager.GetFragmentDataChecked<FMythicHabitatFragment>(Dead).CurrentAggression, Victim.Habitat.CurrentAggression);
     const auto& Hunter = Manager.GetFragmentDataChecked<FMythicHabitatFragment>(Live);
     TestEqual(TEXT("The live archetype still feeds ecology"), Hunter.CurrentAggression,
-        UMythicCreatureEcologyProcessor::ComputeTerritorialAggression(Hunter.BaseAggression,
-            UMythicCreatureEcologyProcessor::IsNearDen(Hunter, Survivor.Identity.Cell), Ecology.TerritorialAggressionBoost));
+        UMythicNpcEcologyProcessor::ComputeTerritorialAggression(Hunter.BaseAggression,
+            UMythicNpcEcologyProcessor::IsNearDen(Hunter, Survivor.Identity.Cell), Ecology.TerritorialAggressionBoost));
     float Hunger, Thirst;
     TestFalse(TEXT("A dead identity cannot supply a need"), Living->ReadNpcNeeds(Dead, VictimId, Hunger, Thirst));
     TestFalse(TEXT("A stale identity cannot read a live handle"), Living->ReadNpcNeeds(Live, VictimId, Hunger, Thirst));

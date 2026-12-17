@@ -61,7 +61,7 @@
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "Animation/AnimSequenceTransformProviderData.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
-#include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
@@ -608,8 +608,8 @@ bool AMythicCorpse::ServerCaptureBody(const AActor &Source, const FVector &Death
         if (View) FirstPart.Replaces = View->Frame.Instance;
     }
     if (Kind && Kind->Body.Death) {
-        FirstPart.CreatureSpeciesId = Husk->GetKindIndex();
-        FirstPart.CreatureCoatIndex = Coat;
+        FirstPart.KindTag = Kind->Profile.KindTag;
+        FirstPart.CoatIndex = Coat;
         FirstPart.DeathAnimation = Kind->Body.Death;
     } else if (Appearance && Catalog) {
         FirstPart.RagdollFrame = Appearance->Frame;
@@ -665,8 +665,8 @@ void AMythicCorpse::OnRep_BodyParts() {
     for (const auto &Part : BodyParts) {
         if (Part.AppearancePart.IsNone()) {
             if (!IsValid(Part.Mesh)) return;
-            const auto* Row = Part.CreatureCoatIndex ? MythicNpcSpawner::GetKinds().Presentation.FindRef(Part.CreatureSpeciesId) : nullptr;
-            const auto* Coat = Row ? Row->Variation.FindCoat(Part.CreatureCoatIndex) : nullptr;
+            const auto* Kind = Part.CoatIndex ? MythicNpcSpawner::GetKinds().Find(Part.KindTag) : nullptr;
+            const auto* Coat = Kind ? Kind->Presentation.Variation.FindCoat(Part.CoatIndex) : nullptr;
             if (!Coat || Coat->Shape.IsNull()) Assets.Add(Part.Mesh.Get());
             else if (const auto* Provider = Coat->Shape.Get()) Assets.Add(CastChecked<USkeletalMesh>(Provider->GetSkinnedAsset()));
             else Pending.Add(Coat->Shape.ToSoftObjectPath());
@@ -695,9 +695,9 @@ void AMythicCorpse::OnRep_BodyParts() {
         Mesh->SetCanEverAffectNavigation(false);
         Mesh->RegisterComponent();
         Mesh->SetComponentTickEnabled(false);
-        if (Part.CreatureCoatIndex > 0) {
-            if (const auto* Tuning = MythicNpcSpawner::GetKinds().Presentation.FindRef(Part.CreatureSpeciesId)) {
-                Tuning->Variation.ApplyCoat(*Mesh, Part.CreatureCoatIndex);
+        if (Part.CoatIndex) {
+            if (const auto* Kind = MythicNpcSpawner::GetKinds().Find(Part.KindTag)) {
+                Kind->Presentation.Variation.ApplyCoat(*Mesh, Part.CoatIndex);
             }
         }
         if (const FMythicAppearancePart *Definition = Catalog ? Catalog->FindPart(Part.AppearancePart) : nullptr) {
@@ -1373,11 +1373,11 @@ bool AMythicCorpse::GetInteractionData_Implementation(AActor *Interactor, FMythi
     return true;
 }
 
-void AMythicCorpse::ServerInitializeHarvest(TConstArrayView<FMythicCreatureHarvestYield> Yields) {
+void AMythicCorpse::ServerInitializeHarvest(TConstArrayView<FMythicNpcHarvestYield> Yields) {
     if (!HasAuthority() || Yields.IsEmpty() || Yields.Num() > UMythicLootSettings::Get().MaxSkinningRows) {
         return;
     }
-    HarvestYields = TArray<FMythicCreatureHarvestYield>(Yields);
+    HarvestYields = TArray<FMythicNpcHarvestYield>(Yields);
     PrepareHarvestDefinitions();
 }
 
@@ -1393,7 +1393,7 @@ void AMythicCorpse::PrepareHarvestDefinitions() {
         return;
     }
     TSet<UItemDefinition *> Definitions;
-    for (const FMythicCreatureHarvestYield &Yield : HarvestYields) {
+    for (const FMythicNpcHarvestYield &Yield : HarvestYields) {
         if (!UMythicLootSettings::Get().CanSkin(Yield.Item, Yield.Quantity)) {
             UE_LOG(Myth, Warning, TEXT("Invalid skinning yield %s x%d"), *GetNameSafe(Yield.Item), Yield.Quantity);
             return;
@@ -1443,7 +1443,7 @@ bool AMythicCorpse::ServerHarvest(AMythicPlayerController &Player) {
         LootSettings->YieldQuality, LootSettings->PeltQuality, Stream.FRand());
     TArray<UMythicItemInstance *> Staged;
     bool bFailed = false;
-    for (const FMythicCreatureHarvestYield &Yield : HarvestYields) {
+    for (const FMythicNpcHarvestYield &Yield : HarvestYields) {
         int32 Remaining = FMath::Clamp<int32>(FMythicSkinningRules::ComputeYieldCount(Yield.Quantity, HuntingLevel, SourceTier),
             1, LootSettings->MaxSkinningQuantity);
         while (Remaining > 0 && Staged.Num() < ContainerInventory->GetNumSlots()) {

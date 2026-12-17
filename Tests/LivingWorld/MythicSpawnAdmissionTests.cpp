@@ -40,7 +40,7 @@
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Mass/Processors/MythicHabitatProcessor.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
@@ -209,11 +209,11 @@ bool FCheckSharedHomes::Update() {
             const FMythicCellCoord Cell(X, Y);
             if (FVector::DistSquaredXY(Grid.CellToWorld(Cell), First->Location) > FMath::Square(First->PreparationDistance)
                 || Living.IsSettlementCell(Cell)) continue;
-            for (const auto* Kind : Living.FindWildCreatureSpecies(Grid.GetBiomeAtCell(Cell))) {
+            for (const auto* Kind : Living.FindWildKinds(Grid.GetBiomeAtCell(Cell))) {
                 const auto Home = FMythicHomeDraw::ForCell(*Kind, Cell, Grid.GetBiomeWorldSeed(), 0.f);
                 if (!Home.bAvailable) continue;
                 for (int32 Member = 0; Member < Home.Size; ++Member) {
-                    Expected.Add({FVector::ZeroVector, Cell, Kind->SpeciesTag, static_cast<uint8>(Member)});
+                    Expected.Add({FVector::ZeroVector, Cell, Kind->KindTag, static_cast<uint8>(Member)});
                 }
             }
         }
@@ -241,7 +241,7 @@ bool FCheckSharedHomes::Update() {
     Test->TestEqual(TEXT("Two viewers draw one roster"), Registry.GetIdentityCount() - Before, Expected.Num());
     Test->TestEqual(TEXT("One live projection per occupant"), Census.GetTrackedEntityCount() - Tracked, Expected.Num());
     TSet<FMythicEntityId> Ids;
-    uint16 Pack = 0;
+    uint64 Pack = 0;
     for (const auto& Slot : Expected) {
         const auto* Member = Registry.FindHabitatMember(Slot);
         const auto* Live = Member ? Census.FindLivePack(Member->Id) : nullptr;
@@ -448,12 +448,7 @@ bool FCheckPlayerAdmission::Update() {
     const double Now = UMythicClockSubsystem::Now(*World);
     if (Fixture->Agents.IsEmpty()) {
         FMythicNpcSpawnRequest Request;
-        for (const auto& [Id, Kind] : Living->GetCreatureSpeciesRows()) {
-            if (Kind->Habitat != EMythicCreatureHabitat::Domestic && Living->GetKindRelations().Hunts(Living->GetKindRelations().FromSource(Id))) {
-                Request.Kind = Kind->SpeciesTag;
-                break;
-            }
-        }
+    Request.Kind = MythicTestIdentity::WildHunter();
         const auto& Rules = MythicEncounter::GetTuning().Utility;
         TArray<FMythicNpcSpawn> NpcRows;
         TArray<MythicNpcSpawner::FAgentSite> Sites;
@@ -736,34 +731,34 @@ bool FMythicLivestockAnchorRulesTest::RunTest(const FString& Parameters) {
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
     const auto* Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     if (!Living) return false;
-    const auto Domestic = Living->GetDomesticCreatureSpecies();
-    const FMythicCreatureSpeciesRow* Wild = nullptr;
+    const auto Domestic = Living->GetDomesticKinds();
+    const FMythicNpcProfile* Wild = nullptr;
     for (int32 Index = 0; Index < MythicBiomeCount && !Wild; ++Index) {
-        const auto Rows = Living->FindWildCreatureSpecies(static_cast<EMythicBiome>(Index));
+        const auto Rows = Living->FindWildKinds(static_cast<EMythicBiome>(Index));
         if (!Rows.IsEmpty()) Wild = Rows[0];
     }
     if (!TestNotNull(TEXT("A shipped wild kind"), Wild)
         || !TestTrue(TEXT("Two shipped domestic kinds"), Domestic.Num() >= 2)) return false;
-    FMythicCreatureSpeciesRow Species = *Domestic[0];
+    FMythicNpcProfile Profile = *Domestic[0];
     FMythicSpawnPoint Anchor;
     Anchor.Purpose = EMythicSpawnPointPurpose::Livestock;
-    TestFalse(TEXT("A wild species cannot use a livestock anchor"),
+    TestFalse(TEXT("A wild kind cannot use a livestock anchor"),
         UMythicHabitatProcessor::IsLivestockEligible(Anchor, *Wild));
-    TestTrue(TEXT("An unrestricted livestock anchor accepts a domestic species"),
-        UMythicHabitatProcessor::IsLivestockEligible(Anchor, Species));
+    TestTrue(TEXT("An unrestricted livestock anchor accepts a domestic kind"),
+        UMythicHabitatProcessor::IsLivestockEligible(Anchor, Profile));
     Anchor.Purpose = EMythicSpawnPointPurpose::Any;
     TestFalse(TEXT("General settlement anchors cannot populate livestock"),
-        UMythicHabitatProcessor::IsLivestockEligible(Anchor, Species));
+        UMythicHabitatProcessor::IsLivestockEligible(Anchor, Profile));
     Anchor.Purpose = EMythicSpawnPointPurpose::Livestock;
-    Anchor.LivestockSpecies.AddTag(Domestic[1]->SpeciesTag);
-    TestFalse(TEXT("A specific farm does not get an unrelated species"),
-        UMythicHabitatProcessor::IsLivestockEligible(Anchor, Species));
-    Anchor.LivestockSpecies.AddTag(Species.SpeciesTag);
-    TestTrue(TEXT("A specific farm gets its authored species"),
-        UMythicHabitatProcessor::IsLivestockEligible(Anchor, Species));
-    Species.DomesticAnimalsPerAnchor = 0;
-    TestFalse(TEXT("An authored zero herd size opts a species out of population"),
-        UMythicHabitatProcessor::IsLivestockEligible(Anchor, Species));
+    Anchor.LivestockKinds.AddTag(Domestic[1]->KindTag);
+    TestFalse(TEXT("A specific farm does not get an unrelated kind"),
+        UMythicHabitatProcessor::IsLivestockEligible(Anchor, Profile));
+    Anchor.LivestockKinds.AddTag(Profile.KindTag);
+    TestTrue(TEXT("A specific farm gets its authored kind"),
+        UMythicHabitatProcessor::IsLivestockEligible(Anchor, Profile));
+    Profile.DomesticAnimalsPerAnchor = 0;
+    TestFalse(TEXT("An authored zero herd size opts a kind out of population"),
+        UMythicHabitatProcessor::IsLivestockEligible(Anchor, Profile));
     return true;
 }
 #endif

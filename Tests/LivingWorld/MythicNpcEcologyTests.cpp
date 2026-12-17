@@ -5,14 +5,15 @@
 #include "Algo/Reverse.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
-#include "Mass/Processors/CreatureEcologyProcessor.h"
+#include "Mass/Processors/MythicNpcEcologyProcessor.h"
 #include "Mass/Processors/MythicHabitatProcessor.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Settings/MythicPopulationSettings.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
+#include "World/LivingWorld/Encounters/EncounterTemplate.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 
 namespace {
@@ -29,15 +30,16 @@ bool ProfileKindPressure(FAutomationTestBase &Test, const MythicNpcSpawner::FSpa
     // Repeat the same shipped roster at independent sites. Each kind brings its authored pack or anchor count.
     for (int32 Site = 0; Site < Sites; ++Site) {
         for (const auto Key : Matrix.GetTags()) {
-            const uint8 *Source = Catalog.SpeciesIds.Find(Key);
-            if (!Source) continue;
-            const auto *Row = Catalog.Species.FindChecked(*Source);
-            const bool bDomestic = Row->Habitat == EMythicCreatureHabitat::Domestic;
+            const auto Source = Matrix.Find(Key);
+            const auto* Definition = Catalog.Find(Source);
+            if (!Definition || Definition == Catalog.RoleKind) continue;
+            const auto* Row = &Definition->Profile;
+            const bool bDomestic = Row->Habitat == EMythicNpcHabitat::Domestic;
             const int32 Habitat = static_cast<int32>(bDomestic ? EMythicBiome::COUNT : Row->Biome);
-            const int32 Cell = Density == EKindDensity::Isolated ? *Source : Density == EKindDensity::Habitat ? Habitat : 0;
+            const int32 Cell = Density == EKindDensity::Isolated ? Source.GetIndex() : Density == EKindDensity::Habitat ? Habitat : 0;
             const int32 Count = bDomestic ? Row->DomesticAnimalsPerAnchor : Row->bIsPackAnimal ? Row->MaxPackSize : 1;
             for (int32 Member = 0; Member < Count; ++Member) {
-                Members.Add({FMythicCellCoord(Site, Cell), Matrix.FromSource(*Source)});
+                Members.Add({FMythicCellCoord(Site, Cell), Source});
             }
         }
     }
@@ -142,9 +144,9 @@ bool FMythicKindRelationsTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("The player and role kind is registered"), Human.IsValid())) return false;
     TestEqual(TEXT("All directed pairs have a single winner"), Matrix.ResolvedPairs(), FMath::Square(Matrix.NumKinds()));
     TestEqual(TEXT("Every authored row participates"), Matrix.UsedRules(), Rules.Num());
-    for (const auto &[Tag, Source] : Catalog.SpeciesIds) {
-        const auto Mapped = Matrix.FromSource(Source);
-        if (!TestTrue(*Tag.ToString(), Mapped.IsValid() && Mapped == Matrix.Find(Tag))) return false;
+    for (const auto Tag : Matrix.GetTags()) {
+        const auto* Definition = Catalog.Find(Matrix.Find(Tag));
+        if (!TestTrue(*Tag.ToString(), Definition && Definition->Profile.KindTag == Tag)) return false;
     }
 
     const auto Key = [&Matrix](const TCHAR *Name) {
@@ -195,7 +197,7 @@ bool FMythicKindRelationsTest::RunTest(const FString &) {
     TArray<FString> Errors;
     auto Changed = Rules;
     Algo::Reverse(Changed);
-    Check.Compile(Catalog.SpeciesIds, Role, Changed, Errors);
+    Check.Compile(Matrix.GetTags(), Changed, Errors);
     if (!TestTrue(TEXT("Order does not resolve ties"), Errors.IsEmpty())) return false;
     for (const auto A : Matrix.GetTags()) {
         for (const auto B : Matrix.GetTags()) {
@@ -206,17 +208,17 @@ bool FMythicKindRelationsTest::RunTest(const FString &) {
         }
     }
     Changed.Add(Rules[0]);
-    Check.Compile(Catalog.SpeciesIds, Role, Changed, Errors);
+    Check.Compile(Matrix.GetTags(), Changed, Errors);
     TestFalse(TEXT("An ambiguous pair blocks activation"), Errors.IsEmpty());
     Changed = Rules;
     Changed.RemoveAll([](const FMythicKindRule &Row) { return Row.Observer == TAG_NPC_KIND && Row.Target == TAG_NPC_KIND; });
     Errors.Reset();
-    Check.Compile(Catalog.SpeciesIds, Role, Changed, Errors);
+    Check.Compile(Matrix.GetTags(), Changed, Errors);
     TestTrue(TEXT("A hole in the food chain blocks activation"), !Errors.IsEmpty() && Check.ResolvedPairs() < Check.NumPairs());
     Changed = Rules;
     Changed[0].Target = TAG_NPC_ROLE;
     Errors.Reset();
-    Check.Compile(Catalog.SpeciesIds, Role, Changed, Errors);
+    Check.Compile(Matrix.GetTags(), Changed, Errors);
     TestFalse(TEXT("A role is never a kind selector"), Errors.IsEmpty());
     TestTrue(TEXT("Invalid input cannot expose partial indexes"), !Check.Find(Role).IsValid()
         && Check.NumKinds() == 0 && Check.Get(Human, Human).Affinity == 0.f);
@@ -233,9 +235,16 @@ bool FMythicHabitatDrawTest::RunTest(const FString &) {
 
     int32 Tested = 0;
     for (const auto &[Biome, Kinds] : Catalog.Wild) {
+        double Total = 0.;
+        for (const auto *Kind : Kinds) Total += Kind->SpawnWeight;
+        double Start = 0.;
         for (const auto *Kind : Kinds) {
+            const double Midpoint = (Start + .5 * Kind->SpawnWeight) / Total;
+            TestTrue(Kind->KindTag.ToString() + TEXT(" is reachable through its own encounter weight"),
+                MythicEncounters::DrawWildKind(Kinds, Midpoint) == Kind);
+            Start += Kind->SpawnWeight;
             ++Tested;
-            const FString Label = Kind->SpeciesTag.ToString();
+            const FString Label = Kind->KindTag.ToString();
             int32 Members = 0;
             int32 DrawnToFood = 0;
             for (uint32 Seed : {17u, 1337u, 7907u}) {
@@ -295,10 +304,10 @@ bool FMythicEncounterAssessmentTest::RunTest(const FString &) {
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCreatureEncounterChoicesTest, "Mythic.LivingWorld.Encounter.CreatureChoices",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicKindEncounterChoicesTest, "Mythic.LivingWorld.Encounter.KindChoices",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicCreatureEncounterChoicesTest::RunTest(const FString &) {
+bool FMythicKindEncounterChoicesTest::RunTest(const FString &) {
     using Mode = EMythicEncounterMode;
     const FMythicEncounterTuning &Tuning = MythicEncounter::GetTuning();
     FMythicEncounterUtilityInput Rival;

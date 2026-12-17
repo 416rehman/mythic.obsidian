@@ -91,9 +91,9 @@ struct MYTHIC_API FMythicAuthoredSpawnAnchor {
     UPROPERTY(VisibleInstanceOnly, Category = "Settlement", meta = (EditCondition = "Purpose == EMythicSpawnPointPurpose::Mount", EditConditionHides))
     FGuid PlacementId;
 
-    /** Species this livestock anchor may host. Empty picks one local species. */
+    /** Kinds allowed at this livestock anchor. Leave empty to choose a local domestic kind. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement", meta = (Categories = "Npc.Kind", EditCondition = "Purpose == EMythicSpawnPointPurpose::Livestock", EditConditionHides))
-    FGameplayTagContainer LivestockSpecies;
+    FGameplayTagContainer LivestockKinds;
 
     /** Reachable scatter distance from this livestock anchor in centimeters. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement", meta = (ClampMin = "100.0", EditCondition = "Purpose == EMythicSpawnPointPurpose::Livestock", EditConditionHides))
@@ -118,8 +118,8 @@ struct MYTHIC_API FMythicSpawnPoint {
     UPROPERTY(BlueprintReadOnly, Category = "Settlement")
     EMythicSpawnPointPurpose Purpose = EMythicSpawnPointPurpose::Civilian;
 
-    /** Species a Livestock point may host. Empty picks one local species. */
-    FGameplayTagContainer LivestockSpecies;
+    /** Kinds allowed at this livestock point. Leave empty to choose a local domestic kind. */
+    FGameplayTagContainer LivestockKinds;
 
     /** Scatter distance around a Livestock point, in centimeters. */
     float LivestockRadius = 0.0f;

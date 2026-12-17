@@ -28,7 +28,7 @@
 #include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "AI/NPCs/MythicNpcCombat.h"
@@ -152,9 +152,9 @@ FMassEntityHandle MythicNpcSpawner::CreateBodyLink(FMassEntityManager& Manager, 
 
 namespace {
 uint32 BodySeed(const FMassEntityManager& Manager, FMassEntityHandle Entity, const FMythicIdentityFragment& Identity,
-    const FMythicHabitatFragment& Kind) {
+    const FMythicNpcProfile& Kind) {
     const bool bSeeded = Manager.DoesEntityHaveElement<FMythicDebugNpcTag>(Entity);
-    return FMythicCreatureVariationProfile::IdentitySeed(Identity.GetEntityId(), Kind.SpeciesId,
+    return FMythicNpcVariation::IdentitySeed(Identity.GetEntityId(), Kind.KindSeed,
         bSeeded ? TOptional<uint32>(Identity.GetNameSeed()) : TOptional<uint32>());
 }
 
@@ -216,11 +216,11 @@ bool CanIntroduce(const FMassEntityManager& Manager, const UMythicLivingWorldSub
     FMythicPlacementParams Params(Policy);
     Params.bRequireConcealment = !Identity.bHasEnteredWorld;
     Kind->Body.SetDimensions(Params);
-    if (const auto* Individual = Manager.GetFragmentDataPtr<FMythicHabitatFragment>(Entity)) {
+    if (Manager.DoesEntityHaveElement<FMythicHabitatFragment>(Entity)) {
         // Leave room for a full patrol before a new arrival can notice the player.
         if (!Identity.bHasEnteredWorld &&
             FMythicMassViewers::Read(*World).WithinRange(Feet, Kind->Body.AwarenessRange() + RoamRadius(*Grid))) return false;
-        const auto Scale = Kind->Presentation.Variation.Roll(BodySeed(Manager, Entity, Identity, *Individual)).BodyScale;
+        const auto Scale = Kind->Presentation.Variation.Roll(BodySeed(Manager, Entity, Identity, Kind->Profile)).BodyScale;
         Params.CapsuleRadius *= Scale;
         Params.CapsuleHalfHeight *= Scale;
     }
@@ -288,7 +288,7 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         Animation.StartedAt = Now;
         Agent.RoamRadius = RoamRadius(*Grid);
         if (Habitat) {
-            Animation.Seed = BodySeed(Manager, Entity, Identity, *Habitat);
+            Animation.Seed = BodySeed(Manager, Entity, Identity, Kind->Profile);
             const auto& Look = Kind->Presentation;
             const auto Roll = Look.Variation.Roll(Animation.Seed);
             const bool bMount = Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity);
@@ -309,7 +309,7 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         if (const auto* Row = Manager.GetFragmentDataPtr<FMythicConditionFragment>(Entity); Row && Row->Values.IsSet()) {
             Living.RefreshAgentMovement(Entity, *Row, Now);
         }
-    Agent.JumpHeight = Body.JumpHeight * Animation.Scale;
+        Agent.JumpHeight = Body.JumpHeight * Animation.Scale;
         Shape.Radius = Body.Radius * Animation.Scale;
         Shape.CenterHeightOffset = Shape.HalfHeight = Body.HalfHeight * Animation.Scale;
         Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Entity).Radius = Shape.Radius;

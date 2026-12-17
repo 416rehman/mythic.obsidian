@@ -11,7 +11,7 @@
 #include "Settings/MythicDecisionSettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
@@ -49,10 +49,10 @@ struct FCohort {
         auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
         if (!Mass || !Living || !Living->IsSystemActive() || !Living->GetTerritoryGrid()) return false;
         Manager = &Mass->GetMutableEntityManager();
-        TArray<uint8> Kinds;
-        const auto& Rows = Living->GetCreatureSpeciesRows();
-        Rows.GenerateKeyArray(Kinds);
-        Kinds.Sort();
+        TArray<const FMythicNpcProfile*> Kinds;
+        for (const auto& Definition : Living->GetKindDefinitions()) {
+            if (Definition->Profile.Habitat != EMythicNpcHabitat::Scheduled) Kinds.Add(&Definition->Profile);
+        }
         if (Kinds.IsEmpty()) return false;
 
         const int32 Width = FMath::CeilToInt(FMath::Sqrt(static_cast<double>(Count)));
@@ -65,18 +65,18 @@ struct FCohort {
         Population.Reserve(Total);
         Sites.Reserve(Total);
         for (int32 Index = 0; Index < Total; ++Index) {
-            const auto& Kind = *Rows.FindChecked(Kinds[bSameKind ? 0 : Index % Kinds.Num()]);
+            const auto& Kind = *Kinds[bSameKind ? 0 : Index % Kinds.Num()];
             FMythicNpcSpawnRequest Request;
             Request.Purpose = EMythicNpcPurpose::Ecology;
             Request.Seed = Index + 1;
-            Request.Kind = Kind.SpeciesTag;
+            Request.Kind = Kind.KindTag;
             Request.Location = FVector(Index % Width - Offset, Index / Width - Offset, 0.) * Spacing;
             if (Index >= Count) {
                 const int32 Other = Index - Count;
                 Request.Location = FVector(Other % Width, Other / Width, 0.) * Spacing + FVector::ForwardVector * Radius * 2.;
             }
             Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
-            if (Kind.Habitat == EMythicCreatureHabitat::Domestic) Request.LivestockRadius = UMythicPopulationSettings::Get().PenRadius;
+            if (Kind.Habitat == EMythicNpcHabitat::Domestic) Request.LivestockRadius = UMythicPopulationSettings::Get().PenRadius;
             if (!MythicNpcSpawner::PrepareSpawn(*Living, Request, Population.AddDefaulted_GetRef())) return false;
             Sites.Add({{}, Request.Location});
         }

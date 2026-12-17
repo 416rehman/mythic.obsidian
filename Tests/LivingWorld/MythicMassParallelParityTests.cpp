@@ -16,15 +16,17 @@
 #include "Mass/MythicPopulationAdmission.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
-#include "Mass/Processors/CreatureEcologyProcessor.h"
+#include "Mass/Processors/MythicNpcEcologyProcessor.h"
 #include "Mass/Processors/SignificanceProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Misc/ScopeExit.h"
 #include "Replication/MythicMassViewers.h"
+#include "Settings/MythicClockSettings.h"
+#include "Settings/MythicDecisionSettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -51,14 +53,20 @@ bool FMythicMassParallelEcologyPassTest::RunTest(const FString&) {
         return false;
     }
 
-    FGameplayTag SelectedSpecies;
-    for (const auto &Pair : Living->GetCreatureSpeciesRows()) {
-        if (Pair.Value && Pair.Value->Habitat != EMythicCreatureHabitat::Domestic) {
-            SelectedSpecies = Pair.Value->SpeciesTag;
-            break;
-        }
+    const auto &Relations = Living->GetKindRelations();
+    FGameplayTag SelectedKind;
+    float Affinity = 0.f;
+    for (const auto &Kind : Living->GetKindDefinitions()) {
+        const auto &Profile = Kind->Profile;
+        if (Profile.Habitat != EMythicNpcHabitat::Wild || !Profile.bIsPackAnimal) continue;
+        const auto Id = Relations.Find(Profile.KindTag);
+        const auto &Bond = Relations.Get(Id, Id);
+        if (Bond.Affinity <= 0.f || Bond.Threat > 0.f) continue;
+        SelectedKind = Profile.KindTag;
+        Affinity = Bond.Affinity;
+        break;
     }
-    if (!TestTrue(TEXT("Found non-domestic species for ecology pass test"), SelectedSpecies.IsValid())) {
+    if (!TestTrue(TEXT("A wild pack has a friendly bond"), SelectedKind.IsValid())) {
         return false;
     }
 
@@ -66,13 +74,15 @@ bool FMythicMassParallelEcologyPassTest::RunTest(const FString&) {
     const FMythicCellCoord FarDenCell(OriginCell.X + 20, OriginCell.Y + 20);
     FMythicNpcSpawnRequest Request;
     Request.Purpose = EMythicNpcPurpose::Ecology;
-    Request.Kind = SelectedSpecies;
+    Request.Kind = SelectedKind;
     Request.Cell = OriginCell;
+    Request.PackId = Living->AllocatePackId();
 
     TArray<FMythicNpcSpawn> NpcRows;
     constexpr int32 EntityCount = 24;
     NpcRows.Reserve(EntityCount);
     for (int32 Index = 0; Index < EntityCount; ++Index) {
+        if (Index == EntityCount - 1) Request.PackId += (uint64{1} << 32);
         FMythicNpcSpawn Item;
         if (!TestTrue(TEXT("Prepared a habitat NPC"), MythicNpcSpawner::PrepareSpawn(*Living, Request, Item))) {
             return false;
@@ -80,33 +90,43 @@ bool FMythicMassParallelEcologyPassTest::RunTest(const FString&) {
         Item.Habitat.BaseAggression = 0.25f;
         Item.Habitat.CurrentAggression = 0.25f;
         Item.Habitat.DenCell = (Index % 2 == 0) ? OriginCell : FarDenCell;
+        if (Index == 0) Item.Habitat.HerdThreat = 1.f;
         NpcRows.Add(MoveTemp(Item));
     }
 
     FMassEntityManager &Manager = Mass->GetMutableEntityManager();
     const TArray<FMassEntityHandle> Entities = MythicNpcSpawner::CreateNpcs(Manager, NpcRows);
-    if (!TestEqual(TEXT("Created all test fauna entities"), Entities.Num(), EntityCount)) {
+    if (!TestEqual(TEXT("Created all members of both packs"), Entities.Num(), EntityCount)) {
         return false;
     }
+    for (const auto Entity : Entities) Manager.AddTagToEntity(Entity, FMythicHydratedTag::StaticStruct());
 
     const auto &Ecology = UMythicPopulationSettings::Get().Ecology;
-    auto *EcologyProc = NewObject<UMythicCreatureEcologyProcessor>(World);
+    auto *EcologyProc = NewObject<UMythicNpcEcologyProcessor>(World);
     EcologyProc->CallInitialize(World, Manager.AsShared());
     {
-        UE::Mass::FProcessingContext ExecContext(Manager.AsShared(), Ecology.CreatureEcologyIntervalSeconds);
+        UE::Mass::FProcessingContext ExecContext(Manager.AsShared(), GetDefault<UMythicClockSettings>()->NpcEcologyInterval());
         UE::Mass::Executor::Run(*EcologyProc, ExecContext);
     }
 
+    const float Alarm = Manager.GetFragmentDataChecked<FMythicHabitatFragment>(Entities[0]).HerdThreat;
+    const float Shared = Alarm * UMythicDecisionSettings::Get().GroupAlarmShare * Affinity;
+    TestTrue(TEXT("The first pack has a live alarm to share"), Shared > 0.f);
     const float Boost = Ecology.TerritorialAggressionBoost;
     for (int32 Index = 0; Index < EntityCount; ++Index) {
         const FMassEntityHandle Handle = Entities[Index];
         const FMythicIdentityFragment &Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Handle);
         const FMythicHabitatFragment &Data = Manager.GetFragmentDataChecked<FMythicHabitatFragment>(Handle);
-        const bool bNearDen = UMythicCreatureEcologyProcessor::IsNearDen(Data, Id.Cell);
+        const bool bNearDen = UMythicNpcEcologyProcessor::IsNearDen(Data, Id.Cell);
         TestEqual(TEXT("Near-den matches even/odd test split"), bNearDen, (Index % 2) == 0);
-        const float ExpectedAggression = UMythicCreatureEcologyProcessor::ComputeTerritorialAggression(
+        const float ExpectedAggression = UMythicNpcEcologyProcessor::ComputeTerritorialAggression(
             Data.BaseAggression, bNearDen, Boost);
-        TestEqual(TEXT("Parallel Pass 2 computes exact territorial aggression per entity"), Data.CurrentAggression, ExpectedAggression);
+        TestEqual(TEXT("Territorial aggression per NPC"), Data.CurrentAggression, ExpectedAggression);
+        if (Index == EntityCount - 1) {
+            TestEqual(TEXT("The other pack is calm in the same cell"), Data.HerdThreat, 0.f);
+        } else if (Index != 0) {
+            TestEqual(TEXT("Every pack member shares the alarm in the same pass"), Data.HerdThreat, Shared);
+        }
     }
     return true;
 }

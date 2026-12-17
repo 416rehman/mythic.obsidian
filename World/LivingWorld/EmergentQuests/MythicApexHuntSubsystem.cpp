@@ -24,6 +24,7 @@
 #include "World/EnvironmentController/EnvironmentTags.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -42,7 +43,7 @@ void UMythicApexHuntSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     }
     SpoorConfig = UMythicDirectorSettings::Get().Spoor;
     bEnabled = UMythicDirectorSettings::Get().bEnableApexHunts;
-    if (bEnabled && Config.Species.Num() > 0) {
+    if (bEnabled && Config.Targets.Num() > 0) {
         if (auto* Signals = InWorld.GetSubsystem<UMassSignalSubsystem>()) {
             Signals->GetSignalDelegateByName(MythicMass::Died()).AddUObject(this, &ThisClass::HandleApexDeath);
         }
@@ -53,7 +54,7 @@ void UMythicApexHuntSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
                 &InWorld, ClockSettings->ApexHuntCadenceId, TOptional<uint32>{},
                 FSimpleDelegate::CreateUObject(this, &UMythicApexHuntSubsystem::HandleCheck));
         }
-        UE_LOG(Myth, Log, TEXT("ApexHunt: live (%d species row(s), check every %.0fs)"), Config.Species.Num(), Interval);
+        UE_LOG(Myth, Log, TEXT("ApexHunt: live (%d hunt targets, check every %.0fs)"), Config.Targets.Num(), Interval);
     }
 }
 
@@ -99,28 +100,29 @@ void UMythicApexHuntSubsystem::HandleCheck() {
             })) RetireOffer(i);
     }
 
-    for (int32 SpeciesIdx = 0; SpeciesIdx < Config.Species.Num(); ++SpeciesIdx) {
+    for (int32 TargetIdx = 0; TargetIdx < Config.Targets.Num(); ++TargetIdx) {
         bool bActive = false;
         for (const FMythicActiveApexOffer &Offer : ActiveOffers) {
-            if (Offer.SpeciesIndex == SpeciesIdx) {
+            if (Offer.TargetIndex == TargetIdx) {
                 bActive = true;
                 break;
             }
         }
         if (!bActive) {
-            TryOfferSpecies(SpeciesIdx);
+            TryOfferTarget(TargetIdx);
         }
     }
 }
 
-bool UMythicApexHuntSubsystem::TryOfferSpecies(int32 SpeciesIndex) {
+bool UMythicApexHuntSubsystem::TryOfferTarget(int32 TargetIndex) {
     const auto &Config = UMythicDirectorSettings::Get().ApexHunts;
     UWorld *World = GetWorld();
-    if (!World || !Config.Species.IsValidIndex(SpeciesIndex)) {
+    if (!World || !Config.Targets.IsValidIndex(TargetIndex)) {
         return false;
     }
-    const FMythicApexHuntSpecies &Species = Config.Species[SpeciesIndex];
-    if (!Species.BestiaryKey.IsValid() || !Species.Kind.IsValid()) {
+    const FMythicApexHuntTarget &HuntTarget = Config.Targets[TargetIndex];
+    const auto *Kind = MythicNpcSpawner::GetKinds().Find(HuntTarget.Kind);
+    if (!Kind || Kind->Profile.Habitat != EMythicNpcHabitat::Wild || !Kind->Body.Bestiary.IsValid()) {
         if (!bWarnedMissingContent) {
             bWarnedMissingContent = true;
             UE_LOG(Myth, Warning, TEXT("ApexHunt needs a bestiary entry and a wild kind."));
@@ -129,10 +131,9 @@ bool UMythicApexHuntSubsystem::TryOfferSpecies(int32 SpeciesIndex) {
     }
 
     const double CurrentTime = Now();
-    const double *LastEnd = LastOfferEndTimeBySpecies.Find(SpeciesIndex);
+    const double *LastEnd = LastOfferEndTimeByTarget.Find(TargetIndex);
     const double SecondsSinceLast = LastEnd ? (CurrentTime - *LastEnd) : -1.0;
-    const int32 FullThreshold = Config.KillThresholdFullOverride > 0 ? Config.KillThresholdFullOverride : 10;
-    const FGameplayTag PressureChannel = FMythicApexHuntRules::PressureChannel(&Species);
+    const FGameplayTag PressureChannel = FMythicApexHuntRules::PressureChannel(&HuntTarget);
     UMythicRegionalPressureSubsystem *Pressure = World->GetSubsystem<UMythicRegionalPressureSubsystem>();
 
     TArray<AMythicPlayerController *> Recipients;
@@ -148,7 +149,9 @@ bool UMythicApexHuntSubsystem::TryOfferSpecies(int32 SpeciesIndex) {
         if (!Pawn || !Codex) {
             continue;
         }
-        const bool bKnowledgeFull = Codex->HasFullBestiaryTier(Species.BestiaryKey, FullThreshold);
+        const bool bKnowledgeFull = Config.KillThresholdFullOverride > 0
+            ? Codex->HasFullBestiaryTier(Kind->Body.Bestiary, Config.KillThresholdFullOverride)
+            : Codex->HasFullBestiaryTier(Kind->Body.Bestiary);
         const float HuntPressure = Pressure ? Pressure->QueryPressure(Pawn->GetActorLocation(), PressureChannel) : 0.0f;
         const bool bOffer = FMythicApexHuntRules::ShouldOfferApexHunt(bEnabled, bKnowledgeFull, HuntPressure,
                                                                       Config.PopulationPressureThreshold,
@@ -167,10 +170,10 @@ bool UMythicApexHuntSubsystem::TryOfferSpecies(int32 SpeciesIndex) {
 
     auto* Director = World->GetSubsystem<UMythicEncounterDirector>();
     if (!Director) return false;
-    const auto Hunt = Director->RequestEncounter({Species.Kind, AnchorPawn->GetActorLocation(), Config.SpawnMinDistance, Config.SpawnMaxDistance});
+    const auto Hunt = Director->RequestEncounter({HuntTarget.Kind, AnchorPawn->GetActorLocation(), Config.SpawnMinDistance, Config.SpawnMaxDistance});
     if (!Hunt.Lead.IsSet()) return false;
     const auto& HuntSite = Hunt.Location;
-    UObjectiveDefinition *Obj = BuildApexObjective(Species, HuntSite);
+    UObjectiveDefinition *Obj = BuildApexObjective(HuntTarget, *Kind, HuntSite);
     if (!Obj) {
         Director->ForceCompleteEncounter(Hunt.EncounterId);
         return false;
@@ -186,7 +189,7 @@ bool UMythicApexHuntSubsystem::TryOfferSpecies(int32 SpeciesIndex) {
     }
 
     FMythicActiveApexOffer Offer;
-    Offer.SpeciesIndex = SpeciesIndex;
+    Offer.TargetIndex = TargetIndex;
     Offer.Objective = Obj;
     Offer.Apex = Hunt.Lead;
     Offer.EncounterId = Hunt.EncounterId;
@@ -195,30 +198,31 @@ bool UMythicApexHuntSubsystem::TryOfferSpecies(int32 SpeciesIndex) {
 
     SubmitApexChronicle(HuntSite, false);
     UE_LOG(Myth, Log, TEXT("ApexHunt: offered '%s' to %d player(s), apex %s at %s"),
-           *Obj->DisplayText.ToString(), Recipients.Num(), *Species.Kind.ToString(), *HuntSite.ToCompactString());
+           *Obj->DisplayText.ToString(), Recipients.Num(), *HuntTarget.Kind.ToString(), *HuntSite.ToCompactString());
     return true;
 }
 
-UObjectiveDefinition *UMythicApexHuntSubsystem::BuildApexObjective(const FMythicApexHuntSpecies &Species, const FVector &HuntSite) {
+UObjectiveDefinition *UMythicApexHuntSubsystem::BuildApexObjective(const FMythicApexHuntTarget &HuntTarget,
+    const UMythicNpcKindDefinition &Kind, const FVector &HuntSite) {
     UObjectiveDefinition *Obj = NewObject<UObjectiveDefinition>(this, NAME_None, RF_Transient);
     if (!Obj) {
         return nullptr;
     }
     Obj->TriggerEventTag = GAS_EVENT_KILL;
     Obj->RequiredCount = 1;
-    Obj->RequiredPayloadTag = Species.BestiaryKey;
+    Obj->RequiredPayloadTag = Kind.Body.Bestiary;
 
-    const FText SpeciesName = Species.SpeciesName.IsEmpty() ? FText::FromString(TEXT("beast")) : Species.SpeciesName;
-    Obj->DisplayText = FText::Format(NSLOCTEXT("Mythic", "ApexHuntHeadline", "Apex hunt: track and slay the great {0}"), SpeciesName);
-    Obj->CompletedText = FText::Format(NSLOCTEXT("Mythic", "ApexHuntDone", "The great {0} has fallen"), SpeciesName);
+    const FText &KindName = Kind.Profile.DisplayName;
+    Obj->DisplayText = FText::Format(NSLOCTEXT("Mythic", "ApexHuntHeadline", "Apex hunt: track and slay the great {0}"), KindName);
+    Obj->CompletedText = FText::Format(NSLOCTEXT("Mythic", "ApexHuntDone", "The great {0} has fallen"), KindName);
     Obj->QuestName = NSLOCTEXT("Mythic", "ApexHuntGroup", "Apex Hunt");
 
     Obj->bShowOnMap = true;
     Obj->WorldMarkerLocation = HuntSite;
 
     Obj->Rewards.LootReward = NewObject<ULootReward>(Obj);
-    if (!Species.TrophyItem.IsNull()) {
-        if (UItemDefinition *TrophyDef = Species.TrophyItem.LoadSynchronous()) {
+    if (!HuntTarget.TrophyItem.IsNull()) {
+        if (UItemDefinition *TrophyDef = HuntTarget.TrophyItem.LoadSynchronous()) {
             UItemReward *Trophy = NewObject<UItemReward>(Obj);
             Trophy->Item = TrophyDef;
             Trophy->Quantity = 1;
@@ -264,7 +268,7 @@ void UMythicApexHuntSubsystem::RetireOffer(int32 OfferIndex) {
     if (!ActiveOffers.IsValidIndex(OfferIndex)) {
         return;
     }
-    LastOfferEndTimeBySpecies.Add(ActiveOffers[OfferIndex].SpeciesIndex, Now());
+    LastOfferEndTimeByTarget.Add(ActiveOffers[OfferIndex].TargetIndex, Now());
     ActiveObjectiveRoots.Remove(ActiveOffers[OfferIndex].Objective);
     ActiveOffers.RemoveAt(OfferIndex);
 }

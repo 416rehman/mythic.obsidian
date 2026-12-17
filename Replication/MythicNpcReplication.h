@@ -10,6 +10,7 @@
 #include "MassReplicationProcessor.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicKindId.h"
 #include "MythicNpcReplication.generated.h"
 
 struct FMythicCombatCapsule;
@@ -66,7 +67,7 @@ struct FMythicNpcFrame {
     UPROPERTY() FVector3f Scale = FVector3f::OneVector;
     UPROPERTY() uint16 Walk = 0;
     UPROPERTY() uint16 Run = 0;
-    UPROPERTY() uint8 KindIndex = 0;
+    UPROPERTY() FMythicKindId KindId;
     UPROPERTY() uint8 Coat = 0;
     UPROPERTY() uint8 Phase = 0;
 

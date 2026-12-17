@@ -38,7 +38,7 @@ public:
 
     FPatrol PatrolAt(FMythicCellCoord Cell, FMythicFactionId Faction) const;
     /** A solo member has pack zero. Only a missing identity needs a new projection. */
-    const uint16 *FindLivePack(const FMythicEntityId &Id) const { return LivePacks.Find(Id); }
+    const uint64 *FindLivePack(const FMythicEntityId &Id) const { return LivePacks.Find(Id); }
 
     /** Append all tracked live entities whose Chebyshev cell distance from Center is within RadiusCells. */
     void QueryCellRange(FMythicCellCoord Center, int32 RadiusCells, TArray<FMassEntityHandle> &OutEntities) const;
@@ -51,7 +51,7 @@ private:
     struct FTrackedEntity {
         FMythicEntityId Member;
         FMythicCellCoord Cell;
-        uint16 PackId = 0;
+        uint64 PackId = 0;
         bool bInSpatialGrid = false;
         EPost Post = EPost::None;
         FMythicFactionId Faction;
@@ -65,7 +65,7 @@ private:
 
     TMap<FMassEntityHandle, FTrackedEntity> Tracked;
     TMap<FPostKey, FPatrol> Patrols;
-    TMap<FMythicEntityId, uint16> LivePacks;
+    TMap<FMythicEntityId, uint64> LivePacks;
     mutable TArray<FMassEntityHandle> QueryScratch;
 };
 

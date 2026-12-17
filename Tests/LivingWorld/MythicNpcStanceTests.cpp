@@ -34,13 +34,13 @@ bool FMythicNpcStanceTest::RunTest(const FString&) {
     const auto Goat = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Goat.Plains"));
     const auto Bandit = FGameplayTag::RequestGameplayTag(TEXT("NPC.Role.Bandit"));
     for (const auto Kind : {Human, Wolf, Bear, Goat}) {
-        if (!TestTrue(*Kind.ToString(), Catalog.ByTag.Contains(Kind))) return false;
+        if (!TestTrue(*Kind.ToString(), Catalog.Find(Kind) != nullptr)) return false;
     }
     const auto Stance = [&](FGameplayTag Observer, FGameplayTag Target, FMythicRegard Regard = {}) {
         return Relations.Resolve(Relations.Find(Observer), Relations.Find(Target), Regard);
     };
     const auto Bias = [&](FGameplayTag Kind, const FGameplayTagContainer& Conditions, FGameplayTag Role = {}) {
-        return Decisions.EncounterBias(Kind, Role, Catalog.ByTag.FindChecked(Kind)->Traits, Conditions);
+        return Decisions.EncounterBias(Kind, Role, Catalog.Find(Kind)->Traits, Conditions);
     };
     FGameplayTagContainer Day, Night;
     Day.AddTag(Environment_Time_Afternoon);
@@ -124,7 +124,7 @@ bool FMythicNpcStanceTest::RunTest(const FString&) {
     TestTrue(TEXT("Personal memory also motivates defence"), Evaluate(Encounter, Rival, Bias(Human, Day), 1.f, 1.f).Mode == EMode::Defend);
     const auto Intruder = Stance(Bear, Human);
     const auto Adult = Bias(Bear, Day);
-    Encounter.Aggression = Catalog.ByTag.FindChecked(Bear)->Profile.BaseAggression;
+    Encounter.Aggression = Catalog.Find(Bear)->Profile.BaseAggression;
     Encounter.bYoungNearby = true;
     TestTrue(TEXT("An adult protects nearby young away from home"), Evaluate(Encounter, Intruder, Adult, 1.f, 1.f).Mode == EMode::Defend);
     Encounter.bYoungNearby = false;

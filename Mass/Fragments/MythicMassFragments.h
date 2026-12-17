@@ -7,6 +7,7 @@
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/Entity/MythicEntityId.h"
+#include "World/LivingWorld/NPCGeneration/MythicKindId.h"
 #include "MythicMassFragments.generated.h"
 
 
@@ -182,10 +183,9 @@ USTRUCT()
 struct MYTHIC_API FMythicHabitatFragment : public FMassFragment {
     GENERATED_BODY()
 
-    uint8 SpeciesId = 0;
+    uint64 PackId = 0;
+    FMythicKindId KindId;
     bool bPlayerOwned = false;
-
-    uint16 PackId = 0;
 
     float BaseAggression = 0.0f;
 

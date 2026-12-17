@@ -1,9 +1,21 @@
 #pragma once
 
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 
 namespace MythicTestIdentity {
     FMythicIdentityData& Edit(FMythicIdentityFragment& Row);
+
+    inline FGameplayTag WildHunter() {
+        const auto& Catalog = MythicNpcSpawner::GetKinds();
+        for (const auto& Kind : Catalog.Definitions) {
+            const auto& Profile = Kind->Profile;
+            if (Profile.Habitat == EMythicNpcHabitat::Wild && Catalog.KindRelations.Hunts(Catalog.KindRelations.Find(Profile.KindTag))) {
+                return Profile.KindTag;
+            }
+        }
+        return {};
+    }
 
     inline void SetRole(FMythicIdentityFragment& Row, FGameplayTag Role, FMythicFactionId Faction) {
         auto& Data = Edit(Row);

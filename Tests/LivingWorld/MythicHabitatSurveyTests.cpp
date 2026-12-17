@@ -41,7 +41,7 @@ bool FMythicHabitatSurvey::RunTest(const FString&) {
                     ++Homes;
                     Total += Draw.Size;
                     Members[Y * Width + X] += Draw.Size;
-                    Layout = HashCombineFast(Layout, HashCombineFast(GetTypeHash(Cell), Kind->SpeciesId));
+                    Layout = HashCombineFast(Layout, HashCombineFast(GetTypeHash(Cell), Kind->KindSeed));
                 }
             }
         }

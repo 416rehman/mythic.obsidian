@@ -13,6 +13,7 @@
 #include "Mass/Fragments/MythicTravelerFragment.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Mass/Tags/MythicMassTags.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Misc/ScopeExit.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 
@@ -57,7 +58,7 @@ bool FMythicPopulationCensusIncrementalParityTest::RunTest(const FString&) {
         return Entity;
     };
 
-    const auto CreateFauna = [&](FMythicCellCoord Cell, uint8 SpeciesId, uint16 PackId, float LivestockRadius, const FVector &Anchor) {
+    const auto CreateFauna = [&](FMythicCellCoord Cell, FMythicKindId KindId, uint64 PackId, float LivestockRadius, const FVector &Anchor) {
         const UScriptStruct *Types[] = {
             FMythicIdentityFragment::StaticStruct(),
             FMythicConditionFragment::StaticStruct(),
@@ -76,7 +77,7 @@ bool FMythicPopulationCensusIncrementalParityTest::RunTest(const FString&) {
         Identity.Cell = Cell;
         Identity.SpawnOverridePos = Anchor;
         FMythicHabitatFragment &Fauna = Manager.GetFragmentDataChecked<FMythicHabitatFragment>(Entity);
-        Fauna.SpeciesId = SpeciesId;
+        Fauna.KindId = KindId;
         Fauna.PackId = PackId;
         Fauna.LivestockRadius = LivestockRadius;
         return Entity;
@@ -90,10 +91,18 @@ bool FMythicPopulationCensusIncrementalParityTest::RunTest(const FString&) {
     const FMassEntityHandle Npc1 = CreateNpc(NegCell, FMythicTravelerTag::StaticStruct(), false);
     const FMassEntityHandle Npc2 = CreateNpc(NegCell, FMythicSoldierTag::StaticStruct(), false);
     const FMassEntityHandle EncounterNpc = CreateNpc(NegCell, FMythicSoldierTag::StaticStruct(), true);
-    const FMassEntityHandle Wild1 = CreateFauna(NegCell, 1, 10, 0.0f, FVector::ZeroVector);
-    const FMassEntityHandle Wild2 = CreateFauna(NearNegCell, 2, 11, 0.0f, FVector::ZeroVector);
-    const FMassEntityHandle Domestic1 = CreateFauna(NegCell, 21, 77, 500.0f, AnchorA);
-    const FMassEntityHandle Domestic2 = CreateFauna(FarCell, 21, 77, 500.0f, AnchorA);
+    const auto& Kinds = MythicNpcSpawner::GetKinds();
+    TArray<FMythicKindId> Wild;
+    for (const auto& Kind : Kinds.Definitions) {
+        if (Kind->Profile.Habitat == EMythicNpcHabitat::Wild) Wild.Add(Kinds.KindRelations.Find(Kind->Profile.KindTag));
+    }
+    if (!TestTrue(TEXT("The census can mix wild and domestic kinds"), Wild.Num() >= 2 && !Kinds.Domestic.IsEmpty())) return false;
+    const auto Domestic = Kinds.KindRelations.Find(Kinds.Domestic[0]->KindTag);
+    const FMassEntityHandle Wild1 = CreateFauna(NegCell, Wild[0], 10, 0.0f, FVector::ZeroVector);
+    const FMassEntityHandle Wild2 = CreateFauna(NearNegCell, Wild[1], 11, 0.0f, FVector::ZeroVector);
+    constexpr uint64 Herd = uint64{1} << 32;
+    const FMassEntityHandle Domestic1 = CreateFauna(NegCell, Domestic, Herd, 500.0f, AnchorA);
+    const FMassEntityHandle Domestic2 = CreateFauna(FarCell, Domestic, Herd, 500.0f, AnchorA);
 
     for (FMassEntityHandle E : {Npc1, Npc2, EncounterNpc, Wild1, Wild2, Domestic1, Domestic2}) {
         Census->SyncEntity(Manager, E);
@@ -107,12 +116,12 @@ bool FMythicPopulationCensusIncrementalParityTest::RunTest(const FString&) {
     const auto Roamer = MemberId(Wild1);
     const auto First = MemberId(Domestic1);
     const auto Second = MemberId(Domestic2);
-    const auto InPack = [&](const FMythicEntityId &Id, uint16 Expected) {
+    const auto InPack = [&](const FMythicEntityId &Id, uint64 Expected) {
         const auto *Pack = Census->FindLivePack(Id);
         return Pack && *Pack == Expected;
     };
     TestTrue(TEXT("The census tracks a roaming member"), InPack(Roamer, 10));
-    TestTrue(TEXT("Stock from one anchor keeps its group across cells"), InPack(First, 77) && InPack(Second, 77));
+    TestTrue(TEXT("Stock from one anchor keeps its group across cells"), InPack(First, Herd) && InPack(Second, Herd));
     TestNull(TEXT("Encounters cannot fill a home"), Census->FindLivePack(MemberId(EncounterNpc)));
 
     TArray<FMassEntityHandle> Found;
@@ -157,7 +166,7 @@ bool FMythicPopulationCensusIncrementalParityTest::RunTest(const FString&) {
     Census->SyncEntity(Manager, Domestic1);
     TestNull(TEXT("A loss frees only the dead member"), Census->FindLivePack(Roamer));
     TestNull(TEXT("The first member left its herd"), Census->FindLivePack(First));
-    TestTrue(TEXT("The survivor still owns its place"), InPack(Second, 77));
+    TestTrue(TEXT("The survivor still owns its place"), InPack(Second, Herd));
 
     for (FMassEntityHandle E : {Npc1, Npc2, EncounterNpc, Wild1, Wild2, Domestic1, Domestic2}) {
         Manager.DestroyEntity(E);
