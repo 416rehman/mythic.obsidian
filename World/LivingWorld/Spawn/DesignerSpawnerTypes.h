@@ -89,7 +89,6 @@ struct FMythicDesignerLiveNPC {
     FTransform Placement;
     FMassEntityHandle Entity;
     bool bStationary = false;
-    FGameplayTag NamedType;
 };
 
 USTRUCT()

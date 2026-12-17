@@ -1,6 +1,7 @@
 
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "Player/MythicFactionStandingComponent.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcAssignment.h"
 
 namespace {
 float RegardFromStanding(float Value, const UMythicFactionStandingComponent& Policy) {
@@ -264,11 +265,21 @@ float UMythicFactionDatabase::GetRelationStandingBaseline(const EMythicFactionRe
     return 0.0f;
 }
 
-float UMythicFactionDatabase::RegardBetween(FMythicFactionId Observer, FMythicFactionId Target) const {
-    if (!Observer.IsValid() || !Target.IsValid()) return 0.f;
-    if (Observer == Target) return 1.f;
-    const float Standing = GetRelationStandingBaseline(GetRelationship(Observer, Target));
-    return RegardFromStanding(Standing, *GetDefault<UMythicFactionStandingComponent>());
+FMythicRegard UMythicFactionDatabase::RegardBetween(FMythicFactionId Observer, FMythicFactionId Target,
+    const FMythicNpcAssignment* Job) const {
+    const auto& Data = AdoptPublished();
+    if (!Data.Factions.IsValidIndex(Observer.Index) || !Data.Factions.IsValidIndex(Target.Index)) return {};
+    float Standing = GetRelationStandingBaseline(Data.GetRelationship(Observer, Target));
+    FMythicRegard Result;
+    if (Job) {
+        const auto Key = Data.Factions[Target.Index].FactionTag;
+        Standing += Job->AffiliationOverrides.FindRef(Key);
+        if (const auto* Willingness = Job->FlightOrFightOverrides.Find(Key)) {
+            Result.FightBias = *Willingness * 2.f - 1.f;
+        }
+    }
+    Result.Faction = RegardFromStanding(Standing, *GetDefault<UMythicFactionStandingComponent>());
+    return Result;
 }
 
 float UMythicFactionDatabase::FReadScope::RegardFor(FMythicFactionId Id, const UMythicFactionStandingComponent* Reputation) const {

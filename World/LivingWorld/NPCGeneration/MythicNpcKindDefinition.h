@@ -6,6 +6,7 @@
 #include "Rewards/LootReward.h"
 #include "World/Farming/MythicHusbandryProfile.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcAssignment.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcLevelBand.h"
 #include "Mass/MythicMassRowEvents.h"
 #include "MythicNpcKindDefinition.generated.h"
@@ -184,7 +185,6 @@ struct MYTHIC_API FMythicNpcBody {
     UPROPERTY(EditDefaultsOnly, Category = "Death")
     FLootTableOverride Loot;
 
-    float AwarenessRange() const;
     void SetDimensions(FMythicPlacementParams& Params) const;
     float StrikeDuration() const;
     bool IsValid(bool bModular) const;
@@ -202,6 +202,10 @@ public:
     /** Traits shared by every member. Add tags to include this kind in more decision rules and debugger queries. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Identity", meta = (Categories = "Npc.Trait"))
     FGameplayTagContainer Traits;
+
+    /** Jobs available to the Director and level designers. Each entry binds a role, faction and public identity to this kind. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Identity", meta = (TitleProperty = "Name"))
+    TArray<FMythicNpcAssignment> Assignments;
 
     /** Goods, feeding times and Farming rewards for this kind at a player pen. Wild spawns use none of these. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Husbandry", meta = (ShowOnlyInnerProperties))

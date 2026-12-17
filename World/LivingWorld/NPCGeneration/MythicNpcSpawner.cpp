@@ -14,7 +14,6 @@
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Roles/ArchetypeTypes.h"
-#include "AI/NPCs/NPCDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -55,6 +54,7 @@ FMythicIdentityFragment ProjectNpc(const FMythicPersistentEntityIdentityRecord& 
     Data.EntityId = Record.EntityId;
     Data.NameSeed = Record.NameSeed;
     Data.KindTag = Record.Origin.IsSet() ? Record.Origin.Kind : Kind;
+    Data.Assignment = Record.Origin.Assignment;
     Data.RoleTag = Role;
     Data.Faction = Faction;
     Data.TrueFaction = TrueFaction;
@@ -162,7 +162,8 @@ const FMythicNpcOrigin* MythicNpcSpawner::ResolveOrigin(UMythicLivingWorldSubsys
     const auto* Record = Registry ? Registry->FindIdentityRecord(Identity.GetEntityId()) : nullptr;
     if (!Record || Record->IsPermaDead()) return nullptr;
     if (Record->Origin.IsSet()) {
-        // Allegiance and employment can change between two promotions, but the kind cannot.
+        // Allegiance can change. The assignment identifies the original post.
+        if (Identity.GetAssignment() != Record->Origin.Assignment) return nullptr;
         return !Identity.GetKindTag().IsValid() || Identity.GetKindTag() == Record->Origin.Kind ? &Record->Origin : nullptr;
     }
     const auto* Grid = Living.GetTerritoryGrid();
@@ -175,6 +176,7 @@ const FMythicNpcOrigin* MythicNpcSpawner::ResolveOrigin(UMythicLivingWorldSubsys
     FMythicNpcOrigin Origin;
     Origin.Kind = KindTag;
     Origin.Role = Identity.GetRoleTag();
+    Origin.Assignment = Identity.GetAssignment();
     Origin.Faction = Identity.GetFaction();
     Origin.CombatLevel = Kind->Levels.Resolve(Role ? Role->Levels.Resolve(Region) : Region);
     return Registry->SetOrigin(Identity.GetEntityId(), Origin) ? &Record->Origin : nullptr;
@@ -191,7 +193,7 @@ bool CommitOrigin(UMythicLivingWorldSubsystem& Living, FMythicIdentityFragment& 
 bool ResolveHabitat(const UMythicLivingWorldSubsystem& Living, const FMythicNpcSpawnRequest& Request,
     MythicNpcSpawner::FSpawnPlan& Out) {
     const bool bMount = Request.Purpose == EMythicNpcPurpose::Mount;
-    if ((!bMount && Request.AuthoredGuid.IsValid()) || Request.NamedType.IsValid() || Request.Role.IsValid()
+    if ((!bMount && Request.AuthoredGuid.IsValid()) || Request.Assignment.IsValid() || Request.Role.IsValid()
         || Request.Faction.IsValid() || Request.SourceFaction.IsValid() || Request.SettlementEconomy.IsSet()
         || (!bMount && Request.Purpose != EMythicNpcPurpose::Ambient && Request.Purpose != EMythicNpcPurpose::Ecology
             && Request.Purpose != EMythicNpcPurpose::Pen && Request.Purpose != EMythicNpcPurpose::Encounter && Request.Purpose != EMythicNpcPurpose::Dispatch)) return false;
@@ -452,7 +454,7 @@ bool MythicNpcSpawner::Resolve(UMythicLivingWorldSubsystem& Living, const FMythi
     Out.Purpose = Request.Purpose;
     Out.Cell = Request.Cell;
     Out.RequestedRole = Request.Role;
-    Out.NamedType = Request.NamedType;
+    Out.Assignment = Request.Assignment;
     Out.RequestedFaction = Request.Faction;
     Out.RequestedSourceFaction = Request.SourceFaction;
     Out.SettlementEconomy = Request.SettlementEconomy;
@@ -469,13 +471,15 @@ bool MythicNpcSpawner::Resolve(UMythicLivingWorldSubsystem& Living, const FMythi
     const auto* Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
     if (!Living.IsSystemActive() || !Grid || !Factions || !Clock || !Grid->IsValidCoord(Request.Cell)) return false;
     const bool bPlaced = Request.Purpose == EMythicNpcPurpose::Designer;
-    const auto* Named = Request.NamedType.IsValid() ? Roles.FindNamed(Request.NamedType) : nullptr;
-    if (Request.NamedType.IsValid() && (!bPlaced || !Named || Request.Role.IsValid() || Request.Faction.IsValid())) return false;
-    const auto Role = Named ? Named->Role : Request.Role;
-    const auto Faction = Named ? Named->Faction : Request.Faction;
+    const bool bAssigned = bPlaced || Request.Purpose == EMythicNpcPurpose::Dispatch;
+    const auto* Job = Roles.FindAssignment(Request.Assignment);
+    if (Request.Assignment.IsValid() && (!bAssigned || !Job || Request.Role.IsValid() || Request.Faction.IsValid()
+        || (Job->bPracticeTarget && !bPlaced))) return false;
+    const auto Role = Job ? Job->Role : Request.Role;
+    const auto Faction = Job ? Job->Faction : Request.Faction;
     const auto* Explicit = Roles.Find(Role);
     if (Role.IsValid() && !Explicit) return false;
-    Out.bPracticeTarget = Named && Named->bPracticeTarget;
+    Out.bPracticeTarget = Job && Job->bPracticeTarget;
     const bool bFromTown = Request.Purpose == EMythicNpcPurpose::Group || Request.Purpose == EMythicNpcPurpose::Traveler;
     const bool bFromTerritory = Request.Purpose == EMythicNpcPurpose::Patrol || Request.Purpose == EMythicNpcPurpose::Passerby;
     if (bFromTown || bFromTerritory) {
@@ -485,7 +489,6 @@ bool MythicNpcSpawner::Resolve(UMythicLivingWorldSubsystem& Living, const FMythi
         return false;
     }
     const bool bAmbient = Request.Purpose == EMythicNpcPurpose::Ambient;
-    const bool bAssigned = bPlaced || Request.Purpose == EMythicNpcPurpose::Dispatch;
     if ((bAssigned && (!Explicit || (!Faction.IsValid() && !Out.bPracticeTarget))) || (!bPlaced && Request.AuthoredGuid.IsValid())) return false;
     FMythicSettlementData Settlement;
     const bool bInTown = Request.SettlementEconomy.IsSet() || ((bAmbient || bAssigned) && Living.CopySettlementAtCell(Request.Cell, Settlement));
@@ -538,7 +541,7 @@ bool MythicNpcSpawner::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const F
         || Batch.Kind != (Request.Kind.IsValid() ? Request.Kind : Roles.Kind)
         || Request.LivestockRadius != Batch.Habitat.LivestockRadius
         || Request.Role != Batch.RequestedRole || Request.Faction != Batch.RequestedFaction
-        || Request.NamedType != Batch.NamedType || Request.SourceFaction != Batch.RequestedSourceFaction
+        || Request.Assignment != Batch.Assignment || Request.SourceFaction != Batch.RequestedSourceFaction
         || Request.SettlementEconomy != Batch.SettlementEconomy || Request.Location.ContainsNaN()) return false;
 
     if (Batch.Candidates.IsEmpty() && !Batch.Habitat.KindId.IsValid()) return false;
@@ -595,7 +598,8 @@ bool MythicNpcSpawner::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const F
         const auto Id = Registry->GetOrCreateAuthoredIdentity(Request.AuthoredGuid);
         const auto* Record = Registry->FindIdentityRecord(Id);
         if (!Record || Record->IsPermaDead() || Registry->FindResident(Id)
-            || (Batch.Purpose == EMythicNpcPurpose::Mount && Record->Origin.IsSet())) return false;
+            || (Record->Origin.IsSet() && (Batch.Purpose == EMythicNpcPurpose::Mount
+                || Record->Origin.Assignment != Batch.Assignment || Record->Origin.Kind != Batch.Kind))) return false;
         Out.Identity = ProjectNpc(*Record, Batch.Cell, Batch.Kind, Batch.Select(Record->NameSeed), Batch.Faction);
         if (Data.RoleTag.IsValid()) {
             Data.DemographicFlags = FMythicNPCGenerator::GenerateDemographicFlags(Data.NameSeed, Batch.bCivilianPopulation);
@@ -607,6 +611,7 @@ bool MythicNpcSpawner::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const F
             Batch.bCivilianPopulation, SeedForNpc(Request.Seed, 0))) return false;
         Data.RoleTag = Batch.Select(Data.NameSeed);
     }
+    Data.Assignment = Batch.Assignment;
     if (Batch.Habitat.IsDomestic() || Batch.Purpose == EMythicNpcPurpose::Designer
         || Batch.Purpose == EMythicNpcPurpose::Ambient || Batch.Purpose == EMythicNpcPurpose::Dispatch) {
         Out.Identity.SpawnOverridePos = Request.Location;

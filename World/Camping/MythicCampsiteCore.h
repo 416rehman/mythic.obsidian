@@ -140,9 +140,9 @@ struct FMythicCampEventConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events", meta = (ClampMin = "1"))
     int32 AmbushMaxCount = 0;
 
-    /** NPC type requested for an ambush. Choose a populated definition to enable attacks or clear it to leave camps unchallenged. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events")
-    FGameplayTag AmbushNPCType;
+    /** Combat assignment to ambush a camp. A parent tag draws from its eligible jobs. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events", meta = (Categories = "Npc.Trait.Assignment"))
+    FGameplayTag AmbushAssignment;
 
     /** Inner spawn radius in cm, at least 500. Raise to keep pursuers farther away or lower for closer encounters. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events", meta = (ClampMin = "500.0"))
@@ -156,9 +156,9 @@ struct FMythicCampEventConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float MerchantChancePerCheck = 0.f;
 
-    /** NPC type requested for a camp visit. Choose an available merchant to enable visits or clear it to disable them. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events")
-    FGameplayTag MerchantNPCType;
+    /** Merchant assignment to trade at a camp. A parent tag draws from its eligible jobs. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events", meta = (Categories = "Npc.Trait.Assignment"))
+    FGameplayTag MerchantAssignment;
 };
 
 USTRUCT(BlueprintType)

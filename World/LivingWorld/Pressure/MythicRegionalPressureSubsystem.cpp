@@ -316,11 +316,11 @@ void UMythicRegionalPressureSubsystem::EvaluateFarmCell(const FMythicCellCoord &
     if (!FMythicMassViewers::Read(*GetWorld()).NearestPawn(Center, RaidPolicy.PlayerNearRadius)) {
         return;
     }
-    if (!RaidPolicy.RaidNPCType.IsValid()) {
+    if (!RaidPolicy.RaidAssignment.IsValid()) {
         if (!bWarnedMissingRaidContent) {
             bWarnedMissingRaidContent = true;
             UE_LOG(Myth, Warning,
-                   TEXT("Set FarmRaids.RaidNPCType in Mythic Director to enable farm raids."));
+                   TEXT("Set FarmRaids.RaidAssignment in Mythic Director to enable farm raids."));
         }
         return;
     }
@@ -363,7 +363,7 @@ bool UMythicRegionalPressureSubsystem::DispatchFarmRaid(const FPendingFarmRaid &
     const auto &RaidPolicy = UMythicDirectorSettings::Get().FarmRaids;
     UWorld *World = GetWorld();
     auto* Director = World->GetSubsystem<UMythicEncounterDirector>();
-    if (!Director || !RaidPolicy.RaidNPCType.IsValid()) {
+    if (!Director || !RaidPolicy.RaidAssignment.IsValid()) {
         return false;
     }
     APawn *TargetPawn = FMythicMassViewers::Read(*GetWorld()).NearestPawn(Raid.Center, RaidPolicy.PlayerNearRadius);
@@ -373,7 +373,7 @@ bool UMythicRegionalPressureSubsystem::DispatchFarmRaid(const FPendingFarmRaid &
 
     const int32 PackCount = FMythicRegionalPressureRules::RaidPackCount(Raid.PressureAtTelegraph, RaidPolicy.FarmRaidThreshold,
                                                                         RaidPolicy.RaidBaseCount, RaidPolicy.RaidMaxCount);
-    const int32 Spawned = Director->RequestEncounter({RaidPolicy.RaidNPCType, Raid.Center, RaidPolicy.MinSpawnDistance,
+    const int32 Spawned = Director->RequestEncounter({RaidPolicy.RaidAssignment, Raid.Center, RaidPolicy.MinSpawnDistance,
         RaidPolicy.MaxSpawnDistance, TargetPawn, PackCount}).Count;
     if (Spawned == 0) {
         return false;

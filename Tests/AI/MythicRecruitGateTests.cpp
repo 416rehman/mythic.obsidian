@@ -22,13 +22,6 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRecruitGateTest,
                                  "Mythic.AI.RecruitGates",
                                  EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-/**
- * The two gates UNPCDefinition documents, which nothing checked.
- *
- * Recruitment validated only bRecruitable, so an NPC that demanded tags joined anyone, and one whose faction
- * despises you joined anyway. Both gates lived only inside a server RPC, which is exactly why neither was ever
- * exercised - there was nowhere to call them from that was not a live session.
- */
 bool FMythicRecruitGateTest::RunTest(const FString &Parameters) {
     using Rules = FMythicRecruitRules;
 

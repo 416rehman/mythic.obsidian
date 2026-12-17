@@ -42,7 +42,6 @@
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Simulation/SchemeEngine.h"
-#include "AI/NPCs/NPCDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
@@ -536,10 +535,7 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity,
     const auto *Look = View.GetFragmentDataPtr<FMythicNpcAnimationFragment>();
     Body->BodyScale = Look ? Look->Scale : Profile->Body.Scale;
     Body->CenterHeight = Capsule ? Capsule->CenterHeightOffset : 0.f;
-    const auto *Post = View.GetFragmentDataPtr<FMythicPlacementFragment>();
-    const auto *Named = Post && Post->NamedType.IsValid() ? GetRoleCatalog().FindNamed(Post->NamedType) : nullptr;
-    const bool bBound = Body->Bind(Entity, Identity, Setup.CombatLevel, Transform, Saved, Setup.bEquipResident,
-        Named && Named->bPracticeTarget);
+    const bool bBound = Body->Bind(Entity, Identity, Setup.CombatLevel, Transform, Saved, Setup.bEquipResident);
     if (!bBound || (bDeadline && !Body->Abilities().IsStatusPulseDue()) || !CompleteConditionTransfer(Entity, Request.Expected)) {
         Body->Park();
         IdleHusks.Add(Body);
@@ -2026,9 +2022,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             const auto &Roles = Living.GetRoleCatalog();
             if (Post.EntityId != Entry.Key || !Grid || !Grid->IsValidCoord(Grid->WorldToCell(Post.Placement.GetLocation()))
                 || !Roles.Find(Resident->RoleTag) || Row->Origin.Kind != Roles.Kind) return false;
-            const auto *Named = Post.NamedType.IsValid() ? Roles.FindNamed(Post.NamedType) : nullptr;
-            if (Post.NamedType.IsValid() && (!Named || Named->Role != Row->Origin.Role)) return false;
-            const bool bPractice = Named && Named->bPracticeTarget;
+            const auto *Job = Roles.FindAssignment(Row->Origin.Assignment);
+            const bool bPractice = Job && Job->bPracticeTarget;
             if (bPractice == Resident->Faction.IsValid() || (bPractice && !Post.bStationary)) return false;
         }
         // A joining controller may have received its character record before registering a pawn.

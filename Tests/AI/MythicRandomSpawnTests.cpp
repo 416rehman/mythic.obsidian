@@ -4,9 +4,6 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "AI/NPCs/NPCDefinition.h"
-#include "AssetRegistry/AssetRegistryModule.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Settings/MythicDirectorSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -16,72 +13,23 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRandomSpawnDefinitionIndexTest,
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRandomSpawnDefinitionIndexTest::RunTest(const FString &Parameters) {
-    // The emergent spawners (bounties, raids, ambushes, avengers, apex hunts) all roll through the
-    // definition index; an empty index means every one of them silently spawns nothing. Assert against the
-    // registry directly first so the test states its denominator.
-    const FAssetRegistryModule &Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
-    TArray<FAssetData> Assets;
-    Registry.Get().GetAssetsByClass(UNPCDefinition::StaticClass()->GetClassPathName(), Assets, true);
-    AddInfo(FString::Printf(TEXT("%d NPCDefinition assets in the registry"), Assets.Num()));
-    if (!TestTrue(TEXT("At least one NPC definition is authored"), Assets.Num() > 0)) {
-        return false;
+    const auto& Catalog = MythicNpcSpawner::GetRoles();
+    const auto* Kind = MythicNpcSpawner::GetKinds().RoleKind;
+    if (!TestTrue(TEXT("A scheduled kind supplies assignments"), Kind && !Kind->Assignments.IsEmpty())) return false;
+    for (const auto& Row : Kind->Assignments) {
+        const auto* Job = Catalog.FindAssignment(Row.Assignment);
+        if (!TestTrue(TEXT("A request preserves the authored identity"), Job && Job->Assignment == Row.Assignment
+            && Job->Tier == (Row.Tier.IsValid() ? Row.Tier : Kind->Body.Tier)
+            && Job->Bestiary == (Row.Bestiary.IsValid() ? Row.Bestiary : Kind->Body.Bestiary)
+            && Job->SightRadius == (Row.LoseSightRadius > 0.f ? Row.SightRadius : Kind->Body.Sight)
+            && Job->Role == Row.Role && Job->Faction == Row.Faction && Job->Name.EqualTo(Row.Name))) return false;
+        const auto Group = Row.Assignment.RequestDirectParent();
+        const auto Candidates = Catalog.FindCandidates(Group);
+        TestTrue(TEXT("The parent can draw this assignment"), Candidates.ContainsByPredicate([&](int32 Index) {
+            return Catalog.Assignments[Index].Assignment == Row.Assignment;
+        }));
+        TestNull(TEXT("A group cannot impersonate an individual assignment"), Catalog.FindAssignment(Group));
     }
-
-    const auto& Roles = MythicNpcSpawner::GetRoles();
-
-    // Every typed definition must be reachable through the index under its own exact tag.
-    int32 Typed = 0;
-    int32 Reachable = 0;
-    for (const FAssetData &Asset : Assets) {
-        const UNPCDefinition *Def = Cast<UNPCDefinition>(Asset.GetAsset());
-        if (!Def || !Def->NPCType.IsValid()) {
-            continue;
-        }
-        ++Typed;
-        if (Roles.FindCandidates(Def->NPCType).Contains(Def)) {
-            ++Reachable;
-        }
-    }
-    AddInfo(FString::Printf(TEXT("%d typed definitions, %d reachable through the index"), Typed, Reachable));
-    TestEqual(TEXT("Every typed definition is reachable by its type"), Reachable, Typed);
-
-    // The LivingWorld integration contract: a definition the spawners rely on carries its social data into
-    // the spawn - the dummy is the authored probe for this.
-    if (const UNPCDefinition *Dummy = LoadObject<UNPCDefinition>(nullptr, TEXT("/Game/Mythic/AI/NPC_Defs/NPCD_Dummy.NPCD_Dummy"))) {
-        TestTrue(TEXT("The dummy definition is typed"), Dummy->NPCType.IsValid());
-        const FMythicNPCData Data(const_cast<UNPCDefinition *>(Dummy));
-        TestEqual(TEXT("Spawn data carries the definition's type"), Data.NPCType, Dummy->NPCType);
-        TestEqual(TEXT("Spawn data carries the affiliation overrides"),
-                  Data.AffiliationOverrides.Num(), Dummy->AffiliationOverrides.Num());
-        TestEqual(TEXT("Spawn data carries the fight-or-flight overrides"),
-                  Data.FlightOrFightOverrides.Num(), Dummy->FlightOrFightOverrides.Num());
-        TestEqual(TEXT("Spawn data carries the actor class"), Data.NPCClass, Dummy->NPCClass);
-        TestEqual(TEXT("Spawn data carries the faction"), Data.Faction, Dummy->Faction);
-    }
-
-    // Half-authored definitions are the invisible-pawn bug: a typed definition with no actor class spawns
-    // the raw C++ base (no mesh, no attack, no stats), and relation maps keyed outside Faction.* key
-    // against nothing.
-    const FGameplayTag FactionRoot = FGameplayTag::RequestGameplayTag(TEXT("Faction"), false);
-    for (const FAssetData &Asset : Assets) {
-        const UNPCDefinition *Def = Cast<UNPCDefinition>(Asset.GetAsset());
-        if (!Def || !Def->NPCType.IsValid()) {
-            continue;
-        }
-        TestTrue(FString::Printf(TEXT("%s: typed definition has an actor class"), *Def->GetName()),
-                 Def->NPCClass != nullptr);
-        for (const TPair<FGameplayTag, float> &Pair : Def->AffiliationOverrides) {
-            TestTrue(FString::Printf(TEXT("%s: affiliation key %s is a Faction tag"), *Def->GetName(), *Pair.Key.ToString()),
-                     FactionRoot.IsValid() && Pair.Key.MatchesTag(FactionRoot));
-        }
-        for (const TPair<FGameplayTag, float> &Pair : Def->FlightOrFightOverrides) {
-            TestTrue(FString::Printf(TEXT("%s: fight-or-flight key %s is a Faction tag"), *Def->GetName(), *Pair.Key.ToString()),
-                     FactionRoot.IsValid() && Pair.Key.MatchesTag(FactionRoot));
-            TestTrue(FString::Printf(TEXT("%s: fight-or-flight value for %s is a probability"), *Def->GetName(), *Pair.Key.ToString()),
-                     Pair.Value >= 0.0f && Pair.Value <= 1.0f);
-        }
-    }
-
     return true;
 }
 
@@ -90,10 +38,6 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSpawnerConfigChainTest,
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSpawnerConfigChainTest::RunTest(const FString &Parameters) {
-    // Every emergent spawner is two-key: a master flag and a content tag. A flag that is ON with an unset
-    // tag, or a tag naming a type nobody authored, is a system that looks alive and silently spawns
-    // nothing. The chain is asserted here so drift between config and content fails a build, not a
-    // playtest.
     const auto &Director = UMythicDirectorSettings::Get();
 
     const auto& Roles = MythicNpcSpawner::GetRoles();
@@ -104,11 +48,11 @@ bool FMythicSpawnerConfigChainTest::RunTest(const FString &Parameters) {
         FGameplayTag Tag;
     };
     const TArray<FSlot> Slots = {
-        {TEXT("BountyHunters.HunterNPCType"), Director.bEnableBountyHunters, Director.BountyHunters.HunterNPCType},
-        {TEXT("Avengers.AvengerNPCType"), Director.bEnableAvengers, Director.Avengers.AvengerNPCType},
-        {TEXT("CampEvents.AmbushNPCType"), Director.bEnableCampEvents, Director.CampEvents.AmbushNPCType},
-        {TEXT("CampEvents.MerchantNPCType"), Director.bEnableCampEvents, Director.CampEvents.MerchantNPCType},
-        {TEXT("FarmRaids.RaidNPCType"), Director.bEnableFarmRaids, Director.FarmRaids.RaidNPCType},
+        {TEXT("BountyHunters.HunterAssignment"), Director.bEnableBountyHunters, Director.BountyHunters.HunterAssignment},
+        {TEXT("Avengers.AvengerAssignment"), Director.bEnableAvengers, Director.Avengers.AvengerAssignment},
+        {TEXT("CampEvents.AmbushAssignment"), Director.bEnableCampEvents, Director.CampEvents.AmbushAssignment},
+        {TEXT("CampEvents.MerchantAssignment"), Director.bEnableCampEvents, Director.CampEvents.MerchantAssignment},
+        {TEXT("FarmRaids.RaidAssignment"), Director.bEnableFarmRaids, Director.FarmRaids.RaidAssignment},
     };
 
     int32 Live = 0;

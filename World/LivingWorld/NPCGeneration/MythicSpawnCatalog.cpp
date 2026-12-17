@@ -4,7 +4,9 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "System/MythicAssetManager.h"
 
-#include "AI/NPCs/NPCDefinition.h"
+#include "AI/MythicTags_AI.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
+#include "Knowledge/MythicTags_Knowledge.h"
 #include "AI/NPCs/MythicNPCAIController.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/SkeletalMesh.h"
@@ -29,23 +31,23 @@
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 
-const FPrimaryAssetType UNPCDefinition::PrimaryAssetType(TEXT("MythicNamedNpc"));
 const FPrimaryAssetType UMythicNpcDialogueDefinition::PrimaryAssetType(TEXT("MythicNpcDialogue"));
 
 namespace MythicNpcSpawner {
-const UNPCDefinition* FRoleCatalog::FindNamed(FGameplayTag Type) const {
-    for (const auto* Candidate : FindCandidates(Type)) {
-        if (Candidate->NPCType == Type) return Candidate;
-    }
-    return nullptr;
+const FMythicNpcAssignment* FRoleCatalog::FindAssignment(FGameplayTag Key) const {
+    if (!Key.IsValid()) return nullptr;
+    const auto Matching = FindCandidates(Key);
+    if (Matching.Num() != 1) return nullptr;
+    const auto& Row = Assignments[Matching[0]];
+    return Row.Assignment == Key ? &Row : nullptr;
 }
 
 FString FRoleCatalog::Report() const {
     return FString::Printf(TEXT("Role catalog: %d/%d registered roles, %d definitions, %d/%d groups, ")
-        TEXT("%d/%d activities, %d/%d encounters, %d/%d lines, %d/%d named NPCs, %d possessions, %d distinct items, %d errors."),
+        TEXT("%d/%d activities, %d/%d encounters, %d/%d lines, %d/%d assignments, %d possessions, %d distinct items, %d errors."),
         ByTag.Num(), RoleKeys, Definitions, Groups.Num(), GroupDefinitions,
         Activities.Num(), ActivityKeys, Encounters.Num(), EncounterKeys, Dialogue.Num(), DialogueKeys,
-        Named.Num(), NamedKeys, Possessions, ItemAssets.Num(), Errors.Num());
+        Assignments.Num(), AssignmentKeys, Possessions, ItemAssets.Num(), Errors.Num());
 }
 
 namespace {
@@ -83,60 +85,103 @@ void LoadActivities(FRoleCatalog& Catalog, EAudit Audit) {
     SortByDrawOrder(Catalog.Activities, TEXT("activity"), Catalog.Errors);
 }
 
-void CompileNamed(FRoleCatalog& Catalog, EAudit Audit, const TSet<FGameplayTag>& Factions,
-                  TConstArrayView<UNPCDefinition*> Named) {
+void CompileAssignments(FRoleCatalog& Catalog, const UMythicNpcKindDefinition& Kind,
+    EAudit Audit, const TSet<FGameplayTag>& Factions) {
+    Catalog.Assignments = Kind.Assignments;
+    Catalog.Assignments.Sort([](const FMythicNpcAssignment& A, const FMythicNpcAssignment& B) {
+        return A.Assignment.GetTagName().LexicalLess(B.Assignment.GetTagName());
+    });
+    const auto& Body = Kind.Body;
     auto& Tags = UGameplayTagsManager::Get();
-    const auto All = Tags.RequestGameplayTagChildren(TAG_NPC_TYPE);
     FGameplayTagContainer Missing;
-    for (const auto Key : All) {
+    for (const auto Key : Tags.RequestGameplayTagChildren(TAG_NPC_ASSIGNMENT)) {
         if (Tags.RequestGameplayTagChildren(Key).IsEmpty()) Missing.AddTag(Key);
     }
-    Catalog.NamedKeys = Missing.Num();
-    TSet<FGuid> Ids;
-    for (auto* Asset : Named) {
-        const auto* Role = Catalog.Find(Asset->Role);
-        if (!Missing.RemoveTag(Asset->NPCType) || !Role || !Asset->NPCId.IsValid() || Ids.Contains(Asset->NPCId)
-            || (Asset->bPracticeTarget && (Role->CanFight() || Asset->Faction.IsValid()))
-            || !Asset->NPCClass || Asset->NPCClass->HasAnyClassFlags(CLASS_Abstract)
-            || (Asset->Faction.IsValid() && !Factions.Contains(Asset->Faction))
-            || (!Role->Archetype.RequiredFactionTags.IsEmpty() && !Role->Archetype.RequiredFactionTags.HasTagExact(Asset->Faction))
-            || Asset->PublicIdentityDefinition.IsNull()) {
-            Catalog.Errors.Add(FString::Printf(TEXT("%s needs a unique key, role, compatible faction, body and public identity."),
-                *Asset->GetPathName()));
+    Catalog.AssignmentKeys = Missing.Num();
+    for (int32 Index = 0; Index < Catalog.Assignments.Num(); ++Index) {
+        auto& Row = Catalog.Assignments[Index];
+        if (!Row.Tier.IsValid()) Row.Tier = Body.Tier;
+        if (!Row.Bestiary.IsValid()) Row.Bestiary = Body.Bestiary;
+        if (Row.SightRadius == 0.f && Row.LoseSightRadius == 0.f) {
+            Row.SightRadius = Body.Sight;
+            Row.LoseSightRadius = Body.LoseSight;
+        }
+        const auto* Role = Catalog.Find(Row.Role);
+        if (!Missing.RemoveTag(Row.Assignment) || !Role || Row.Name.IsEmpty()
+            || (Row.bPracticeTarget && (Role->CanFight() || Row.Faction.IsValid()))
+            || (!Row.bPracticeTarget && !Factions.Contains(Row.Faction))
+            || (!Role->Archetype.RequiredFactionTags.IsEmpty() && !Role->Archetype.RequiredFactionTags.HasTagExact(Row.Faction))
+            || Row.PublicIdentityDefinition.IsNull()) {
+            Catalog.Errors.Add(FString::Printf(TEXT("%s needs a unique assignment, name, role, compatible faction and public identity."),
+                *Row.Assignment.ToString()));
             continue;
         }
-        if (Asset->bPracticeTarget && (!Asset->ReadAction || !Asset->ReadAction->ActionTag.IsValid() || Asset->PracticeInstructions.IsEmpty())) {
-            Catalog.Errors.Add(FString::Printf(TEXT("%s needs a Read action and practice instructions."), *Asset->GetPathName()));
+        if (GetAITierInt(Row.Tier) < 0 || Row.Bestiary == CODEX_BESTIARY_ROOT || !Row.Bestiary.MatchesTag(CODEX_BESTIARY_ROOT)) {
+            Catalog.Errors.Add(FString::Printf(TEXT("Invalid combat tier or bestiary page on %s."), *Row.Assignment.ToString()));
+        }
+        for (const auto Trait : Row.Traits) {
+            if (!FMythicNpcAssignment::IsAdditionalTrait(Trait)) {
+                Catalog.Errors.Add(FString::Printf(TEXT("%s cannot add trait %s."), *Row.Assignment.ToString(), *Trait.ToString()));
+            }
+        }
+        for (const auto& Roll : Row.Proficiencies) {
+            if (!Roll.Attribute.IsValid() || !Roll.Attribute.GetAttributeSetClass()->IsChildOf(UMythicAttributeSet_Proficiencies::StaticClass())
+                || !FMath::IsFinite(Roll.Value)) {
+                Catalog.Errors.Add(FString::Printf(TEXT("Invalid proficiency on %s."), *Row.Assignment.ToString()));
+            }
+        }
+        if (!(Row.SightRadius >= 0.f && Row.LoseSightRadius >= Row.SightRadius) || !FMath::IsFinite(Row.LoseSightRadius)
+            || !FMath::IsWithinInclusive(Row.PeripheralVisionAngleDegrees, 0.f, 180.f)) {
+            Catalog.Errors.Add(FString::Printf(TEXT("Invalid sight distances or angle on %s."), *Row.Assignment.ToString()));
+        }
+        const auto CheckBias = [&](const TMap<FGameplayTag, float>& Values, bool bFraction) {
+            for (const auto& [Faction, Value] : Values) {
+                if (!Factions.Contains(Faction) || !FMath::IsFinite(Value) || (bFraction && !FMath::IsWithinInclusive(Value, 0.f, 1.f))) {
+                    Catalog.Errors.Add(FString::Printf(TEXT("Invalid preference for %s on %s."),
+                        *Faction.ToString(), *Row.Assignment.ToString()));
+                }
+            }
+        };
+        CheckBias(Row.AffiliationOverrides, false);
+        CheckBias(Row.FlightOrFightOverrides, true);
+        if (Row.bPracticeTarget && (!Row.ReadAction || !Row.ReadAction->ActionTag.IsValid() || Row.PracticeInstructions.IsEmpty())) {
+            Catalog.Errors.Add(FString::Printf(TEXT("%s needs a Read action and practice instructions."), *Row.Assignment.ToString()));
         }
         if (Audit == EAudit::LoadAssets) {
-            const auto* Public = Asset->PublicIdentityDefinition.LoadSynchronous();
-            if (!Public || (Asset->bPracticeTarget && !Public->StationaryMesh)
-                || UAssetManager::Get().GetPrimaryAssetPath(Public->GetPrimaryAssetId()) != Asset->PublicIdentityDefinition.ToSoftObjectPath()) {
-                Catalog.Errors.Add(FString::Printf(TEXT("Missing public identity on %s."), *Asset->GetPathName()));
+            const auto* Public = Row.PublicIdentityDefinition.LoadSynchronous();
+            if (!Public || (Row.bPracticeTarget && !Public->StationaryMesh)
+                || UAssetManager::Get().GetPrimaryAssetPath(Public->GetPrimaryAssetId()) != Row.PublicIdentityDefinition.ToSoftObjectPath()) {
+                Catalog.Errors.Add(FString::Printf(TEXT("Missing public identity on %s."), *Row.Assignment.ToString()));
             }
         }
-        Ids.Add(Asset->NPCId);
-        Catalog.Named.Emplace(Asset);
-        for (auto Key = Asset->NPCType; Key.MatchesTag(TAG_NPC_TYPE); Key = Key.RequestDirectParent()) {
-            Catalog.Candidates.FindOrAdd(Key).Add(Asset);
+        Row.Traits.AppendTags(Kind.Traits);
+        Row.Traits.AddTag(Row.Assignment);
+        for (auto Key = Row.Assignment; Key.MatchesTag(TAG_NPC_ASSIGNMENT); Key = Key.RequestDirectParent()) {
+            Catalog.Candidates.FindOrAdd(Key).Add(Index);
         }
     }
-    for (const auto Key : Missing) Catalog.Errors.Add(FString::Printf(TEXT("No named NPC defines %s."), *Key.ToString()));
+    for (const auto Key : Missing) Catalog.Errors.Add(FString::Printf(TEXT("No assignment defines %s."), *Key.ToString()));
+}
 
+void ValidateDispatches(FRoleCatalog& Catalog, EAudit Audit) {
     const auto& Director = UMythicDirectorSettings::Get();
-    for (const auto Key : {Director.BountyHunters.HunterNPCType, Director.Avengers.AvengerNPCType,
-            Director.CampEvents.AmbushNPCType, Director.FarmRaids.RaidNPCType, Director.CampEvents.MerchantNPCType}) {
+    const auto Check = [&](FGameplayTag Key, bool bMerchant) {
         const auto Candidates = Catalog.FindCandidates(Key);
-        if (Candidates.IsEmpty()) Catalog.Errors.Add(FString::Printf(TEXT("No named NPC satisfies %s."), *Key.ToString()));
-        for (const auto* Npc : Candidates) {
-            const auto* Role = Catalog.Find(Npc->Role);
-            const bool bMerchant = Key == Director.CampEvents.MerchantNPCType;
-            const bool bSuited = Role && (bMerchant ? !Role->IsHostile() && Role->TradeStock.IsValid() : Role->CanFight());
-            if (!Npc->Faction.IsValid() || !bSuited) {
-                Catalog.Errors.Add(FString::Printf(TEXT("%s needs a faction and a role suited to %s."), *Npc->GetPathName(), *Key.ToString()));
+        if (Candidates.IsEmpty()) Catalog.Errors.Add(FString::Printf(TEXT("No assignment satisfies %s."), *Key.ToString()));
+        for (const auto Index : Candidates) {
+            const auto& Row = Catalog.Assignments[Index];
+            const auto* Role = Catalog.Find(Row.Role);
+            if (!Row.Faction.IsValid() || (bMerchant ? Role->IsHostile() || !Role->TradeStock.IsValid() : !Role->CanFight())) {
+                Catalog.Errors.Add(FString::Printf(TEXT("%s needs a faction and a role suited to %s."),
+                    *Row.Assignment.ToString(), *Key.ToString()));
             }
         }
+    };
+    for (const auto Key : {Director.BountyHunters.HunterAssignment, Director.Avengers.AvengerAssignment,
+         Director.CampEvents.AmbushAssignment, Director.FarmRaids.RaidAssignment}) {
+        Check(Key, false);
     }
+    Check(Director.CampEvents.MerchantAssignment, true);
     if (Audit == EAudit::LoadAssets && !Director.EncounterClearObjective.IsNull()) {
         const auto* Objective = Director.EncounterClearObjective.LoadSynchronous();
         if (!Objective || !Objective->TriggerEventTag.IsValid() || Objective->RequiredCount < 1 || !Objective->Rewards.LootReward) {
@@ -199,17 +244,16 @@ const FRoleCatalog& GetRoles() {
     return UMythicAssetManager::Get().GetNpcRoles();
 }
 
-FRoleCatalog LoadRoles(const UMythicFactionDatabaseSettings* Factions, EAudit Audit) {
+FRoleCatalog LoadRoles(const UMythicFactionDatabaseSettings* Factions, const UMythicNpcKindDefinition* RoleKind, EAudit Audit) {
     TArray<FString> Errors;
     const auto Definitions = LoadDefinitions<UMythicNpcRoleDefinition>(Audit == EAudit::LoadAssets, Errors);
-    const auto Named = LoadDefinitions<UNPCDefinition>(Audit == EAudit::LoadAssets, Errors);
-    auto Catalog = CompileRoleCatalog(Factions, Definitions, Named, Audit);
+    auto Catalog = CompileRoleCatalog(Factions, Definitions, RoleKind, Audit);
     Catalog.Errors.Append(MoveTemp(Errors));
     return Catalog;
 }
 
 FRoleCatalog CompileRoleCatalog(const UMythicFactionDatabaseSettings* Factions,
-    TConstArrayView<UMythicNpcRoleDefinition*> Definitions, TConstArrayView<UNPCDefinition*> Named, EAudit Audit) {
+    TConstArrayView<UMythicNpcRoleDefinition*> Definitions, const UMythicNpcKindDefinition* RoleKind, EAudit Audit) {
     FRoleCatalog Catalog;
     Catalog.Kind = UMythicIdentitySettings::Get().RoleKind;
     auto* Manager = UAssetManager::GetIfInitialized();
@@ -228,15 +272,17 @@ FRoleCatalog CompileRoleCatalog(const UMythicFactionDatabaseSettings* Factions,
     Catalog.Definitions = Definitions.Num();
     Catalog.Rows.Reserve(Definitions.Num());
     Catalog.ByTag.Reserve(Definitions.Num());
-    const auto* RoleKind = GetKinds().RoleKind;
-    if (!RoleKind) Catalog.Errors.Add(TEXT("No kind supports scheduled roles."));
+    if (!RoleKind || RoleKind->Profile.KindTag != Catalog.Kind) {
+        Catalog.Errors.Add(TEXT("No matching kind supports scheduled roles."));
+        return Catalog;
+    }
     bool bCivilian = false;
     bool bGuard = false;
     for (const auto* Asset : Definitions) {
         const auto Key = Asset->GetPrimaryAssetId();
         const int32 Before = Catalog.Errors.Num();
         Asset->Validate(Catalog.Errors, Audit == EAudit::LoadAssets);
-        if (RoleKind && (Asset->Levels.Minimum < RoleKind->Levels.Minimum || Asset->Levels.Maximum > RoleKind->Levels.Maximum)) {
+        if (Asset->Levels.Minimum < RoleKind->Levels.Minimum || Asset->Levels.Maximum > RoleKind->Levels.Maximum) {
             Catalog.Errors.Add(FString::Printf(TEXT("%s has combat levels outside its kind's range."), *Key.ToString()));
         }
         const auto& Row = Asset->Archetype;
@@ -298,7 +344,8 @@ FRoleCatalog CompileRoleCatalog(const UMythicFactionDatabaseSettings* Factions,
     LoadActivities(Catalog, Audit);
     LoadEncounters(Catalog, Audit);
     LoadDialogue(Catalog, Audit, FactionTags);
-    CompileNamed(Catalog, Audit, FactionTags, Named);
+    CompileAssignments(Catalog, *RoleKind, Audit, FactionTags);
+    ValidateDispatches(Catalog, Audit);
     const auto Registered = UGameplayTagsManager::Get().RequestGameplayTagChildren(TAG_NPC_ROLE);
     Catalog.RoleKeys = Registered.Num();
     for (FGameplayTag Role : Registered) {
@@ -468,10 +515,6 @@ FSpawnCatalog CompileSpawnCatalog(TConstArrayView<UMythicNpcKindDefinition*> Def
 }
 }
 
-FPrimaryAssetId UNPCDefinition::GetPrimaryAssetId() const {
-    return NPCType.IsValid() ? FPrimaryAssetId(PrimaryAssetType, NPCType.GetTagName()) : FPrimaryAssetId();
-}
-
 FPrimaryAssetId UMythicNpcDialogueDefinition::GetPrimaryAssetId() const {
     return Dialogue.TemplateTag.IsValid()
         ? FPrimaryAssetId(PrimaryAssetType, Dialogue.TemplateTag.GetTagName()) : FPrimaryAssetId();
@@ -485,12 +528,11 @@ EDataValidationResult ValidateSpawnDefinition(const UPrimaryDataAsset& Asset, FD
     EDataValidationResult Base) {
     using namespace MythicNpcSpawner;
     // Saving one definition can orphan another, and the runtime cache may predate this edit.
-    TArray<FString> Errors;
-    if (Asset.IsA<UMythicNpcKindDefinition>()) {
-        Errors = LoadKinds(EAudit::LoadAssets).Errors;
-    } else {
+    auto Kinds = LoadKinds(EAudit::LoadAssets);
+    auto& Errors = Kinds.Errors;
+    if (!Asset.IsA<UMythicNpcKindDefinition>() || Kinds.RoleKind == &Asset) {
         const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
-        Errors = LoadRoles(Factions, EAudit::LoadAssets).Errors;
+        Errors.Append(LoadRoles(Factions, Kinds.RoleKind, EAudit::LoadAssets).Errors);
     }
     const auto* Manager = UAssetManager::GetIfInitialized();
     const auto Key = Asset.GetPrimaryAssetId();
@@ -504,10 +546,6 @@ EDataValidationResult ValidateSpawnDefinition(const UPrimaryDataAsset& Asset, FD
     }
     return EDataValidationResult::Valid;
 }
-}
-
-EDataValidationResult UNPCDefinition::IsDataValid(FDataValidationContext& Context) const {
-    return ValidateSpawnDefinition(*this, Context, Super::IsDataValid(Context));
 }
 
 EDataValidationResult UMythicNpcKindDefinition::IsDataValid(FDataValidationContext& Context) const {

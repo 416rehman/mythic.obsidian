@@ -1,7 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Algo/Reverse.h"
-#include "AI/NPCs/NPCDefinition.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "AssetRegistry/AssetRegistryState.h"
@@ -58,7 +57,6 @@ bool CheckCookedIdentity(FAutomationTestBase& Test, const FString& Filename) {
     Expect(UMythicNpcActivityDefinition::StaticClass(), UMythicNpcActivityDefinition::PrimaryAssetType);
     Expect(UMythicNpcDialogueDefinition::StaticClass(), UMythicNpcDialogueDefinition::PrimaryAssetType);
     Expect(UMythicNpcEncounterDefinition::StaticClass(), UMythicNpcEncounterDefinition::PrimaryAssetType);
-    Expect(UNPCDefinition::StaticClass(), UNPCDefinition::PrimaryAssetType);
     const int32 Expected = Pending.Num();
     int32 Unexpected = 0;
     State.EnumerateAllAssets([&](const FAssetData& Asset) {
@@ -99,7 +97,7 @@ bool FMythicSpawnCatalogTest::RunTest(const FString&) {
         && !Catalog.Domestic.IsEmpty() && Catalog.Providers > 0)) return false;
 
     const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
-    const auto Roles = LoadRoles(Factions, EAudit::LoadAssets);
+    const auto Roles = LoadRoles(Factions, Catalog.RoleKind, EAudit::LoadAssets);
     AddInfo(Roles.Report());
     for (const auto& Error : Roles.Errors) AddError(Error);
     if (!Roles.Errors.IsEmpty() || !Factions) return false;
@@ -108,7 +106,7 @@ bool FMythicSpawnCatalogTest::RunTest(const FString&) {
     TestEqual(TEXT("Every activity has a selector"), Roles.Activities.Num(), Roles.ActivityKeys);
     TestEqual(TEXT("Every encounter has a selector"), Roles.Encounters.Num(), Roles.EncounterKeys);
     TestEqual(TEXT("Every dialogue line has a selector"), Roles.Dialogue.Num(), Roles.DialogueKeys);
-    TestEqual(TEXT("Every named NPC can be requested"), Roles.Named.Num(), Roles.NamedKeys);
+    TestEqual(TEXT("Every registered assignment is available"), Roles.Assignments.Num(), Roles.AssignmentKeys);
     TestTrue(TEXT("Actual possessions resolve through Itemization"), Roles.Possessions >= Roles.ItemAssets.Num()
         && !Roles.ItemAssets.IsEmpty());
     FString CookedRegistry;
@@ -119,27 +117,43 @@ bool FMythicSpawnCatalogTest::RunTest(const FString&) {
         return Faction.FactionTag == Roles.EnemyFaction;
     });
     TestFalse(TEXT("An authored enemy with a missing host fails validation"),
-        LoadRoles(BrokenFactions, EAudit::References).Errors.IsEmpty());
+        LoadRoles(BrokenFactions, Catalog.RoleKind, EAudit::References).Errors.IsEmpty());
 
     // Faults belong on transient copies so a failing check cannot dirty the designer's assets.
     TArray<FString> Errors;
     auto Definitions = LoadDefinitions<UMythicNpcRoleDefinition>(false, Errors);
-    auto Named = LoadDefinitions<UNPCDefinition>(false, Errors);
-    if (!TestTrue(TEXT("The shipped definitions are present"), Errors.IsEmpty() && !Named.IsEmpty() && !Definitions.IsEmpty())) return false;
-    const auto InvalidRoles = [&] { return !CompileRoleCatalog(Factions, Definitions, Named, EAudit::References).Errors.IsEmpty(); };
-    auto* Person = DuplicateObject<UNPCDefinition>(Named[0], GetTransientPackage());
-    Named[0] = Person;
-    const auto AuthoredRole = Person->Role;
-    Person->Role = Roles.EnemyFaction;
-    TestTrue(TEXT("A named NPC with a missing role is rejected"), InvalidRoles());
-    Person->Role = AuthoredRole;
+    if (!TestTrue(TEXT("The shipped definitions are present"), Errors.IsEmpty() && Catalog.RoleKind
+        && !Catalog.RoleKind->Assignments.IsEmpty() && !Definitions.IsEmpty())) return false;
+    auto* Scheduled = DuplicateObject<UMythicNpcKindDefinition>(Catalog.RoleKind, GetTransientPackage());
+    const auto InvalidRoles = [&] { return !CompileRoleCatalog(Factions, Definitions, Scheduled, EAudit::References).Errors.IsEmpty(); };
+    auto& Person = Scheduled->Assignments[0];
+    const auto Authored = Person;
+    Person.Role = Roles.EnemyFaction;
+    TestTrue(TEXT("An assignment with a missing role is rejected"), InvalidRoles());
+    Person = Authored;
+    Person.Tier = Roles.EnemyFaction;
+    TestTrue(TEXT("Combat tier must resolve to rank data"), InvalidRoles());
+    Person = Authored;
+    Person.Traits.AddTag(Person.Assignment);
+    TestTrue(TEXT("Extra traits cannot assign jobs"), InvalidRoles());
+    Person = Authored;
+    Person.Proficiencies.AddDefaulted();
+    TestTrue(TEXT("A missing proficiency fails before an NPC can be hit"), InvalidRoles());
+    Person = Authored;
+    Person.SightRadius = Scheduled->Body.Sight;
+    Person.LoseSightRadius = 0.f;
+    TestTrue(TEXT("Pursuit cannot end inside the detection radius"), InvalidRoles());
+    Person = Authored;
+    Person.FlightOrFightOverrides.Add(Roles.EnemyFaction, 2.f);
+    TestTrue(TEXT("An invalid faction preference is rejected"), InvalidRoles());
+    Person = Authored;
     auto* Archetype = DuplicateObject<UMythicNpcRoleDefinition>(Definitions[0], GetTransientPackage());
     Definitions[0] = Archetype;
     const auto WeightBefore = Archetype->Archetype.BaseWeight;
     Archetype->Archetype.BaseWeight = 0.f;
     TestTrue(TEXT("An unreachable role is rejected"), InvalidRoles());
     Archetype->Archetype.BaseWeight = WeightBefore;
-    TestFalse(TEXT("Both corrections restore the production catalog"), InvalidRoles());
+    TestFalse(TEXT("Correcting the assignment and role restores the production catalog"), InvalidRoles());
     Definitions.Add(Archetype);
     TestTrue(TEXT("Two definitions cannot share a role"), InvalidRoles());
     Definitions.Pop();

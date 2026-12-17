@@ -32,12 +32,14 @@ struct FMythicRegard {
     float Faction = 0.f;
     float Memory = 0.f;
     bool bPack = false;
+    float FightBias = 0.f;
 };
 
 struct FMythicStance {
     FMythicKindStance Weights;
     float Grievance = 0.f;
     EMythicStanceLayer Layer = EMythicStanceLayer::Kind;
+    float FightBias = 0.f;
 };
 
 USTRUCT()

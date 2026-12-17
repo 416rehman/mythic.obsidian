@@ -42,6 +42,10 @@ namespace MythicTestIdentity {
     inline FGameplayTag NobleRole() { return FGameplayTag::RequestGameplayTag(TEXT("NPC.Role.Noble")); }
     inline FGameplayTag SocialiteRole() { return FGameplayTag::RequestGameplayTag(TEXT("NPC.Role.Socialite")); }
     inline FGameplayTag SoldierRole() { return FGameplayTag::RequestGameplayTag(TEXT("NPC.Role.Soldier")); }
-    inline FGameplayTag TrainingTargetType() { return FGameplayTag::RequestGameplayTag(TEXT("NPC.Type.TrainingDummy")); }
-    inline FGameplayTag BanditType() { return FGameplayTag::RequestGameplayTag(TEXT("NPC.Type.Bandit")); }
+    inline FGameplayTag TrainingAssignment() {
+        for (const auto& Job : MythicNpcSpawner::GetRoles().Assignments) {
+            if (Job.bPracticeTarget) return Job.Assignment;
+        }
+        return {};
+    }
 }

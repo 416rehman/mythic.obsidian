@@ -24,7 +24,7 @@ AMythicDesignerSpawner::AMythicDesignerSpawner() {
 void AMythicDesignerSpawner::BeginPlay() {
     Super::BeginPlay();
     if (!HasAuthority()) return;
-    if (DesignerId.IsNone() || (!NamedType.IsValid() && (!ResidentRole.IsValid() || !Faction.IsValid()))) {
+    if (DesignerId.IsNone() || (!Assignment.IsValid() && (!ResidentRole.IsValid() || !Faction.IsValid()))) {
         UE_LOG(LogMythLivingWorld, Warning, TEXT("Designer spawner %s needs a stable key and either an NPC type or a job and faction."), *GetPathName());
         return;
     }
@@ -109,8 +109,8 @@ void AMythicDesignerSpawner::TickEvaluate() {
     Placement.AddToTranslation(-FVector::UpVector * (Params.CapsuleHalfHeight + UMythicIdentitySettings::Get().GroundClearance));
     FMythicNpcSpawnRequest Request;
     Request.Purpose = EMythicNpcPurpose::Designer;
-    Request.NamedType = NamedType;
-    if (!NamedType.IsValid()) {
+    Request.Assignment = Assignment;
+    if (!Assignment.IsValid()) {
         Request.Role = ResidentRole;
         Request.Faction = Faction;
     }

@@ -103,6 +103,7 @@ void FMythicKindRelations::Compile(TConstArrayView<FGameplayTag> Kinds, TConstAr
 
 FMythicStance FMythicKindRelations::Resolve(FMythicKindId Observer, FMythicKindId Target, FMythicRegard Regard) const {
     FMythicStance Result;
+    Result.FightBias = Regard.FightBias;
     auto& Weights = Result.Weights;
     Weights = Get(Observer, Target);
     const float Bond = Regard.bPack ? Weights.Affinity : 0.f;

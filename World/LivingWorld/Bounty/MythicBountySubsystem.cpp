@@ -68,7 +68,7 @@ bool UMythicBountySubsystem::IsAuthority() const {
 
 int32 UMythicBountySubsystem::GetTrackedHunterCount() const {
     const auto* Director = GetWorld()->GetSubsystem<UMythicEncounterDirector>();
-    return Director ? Director->CountPursuers(UMythicDirectorSettings::Get().BountyHunters.HunterNPCType) : 0;
+    return Director ? Director->CountPursuers(UMythicDirectorSettings::Get().BountyHunters.HunterAssignment) : 0;
 }
 
 void UMythicBountySubsystem::HandleBountyCheck() {
@@ -147,11 +147,11 @@ void UMythicBountySubsystem::EvaluatePlayer(AMythicPlayerController *PC, double 
         return;
     }
 
-    if (!Config.HunterNPCType.IsValid()) {
+    if (!Config.HunterAssignment.IsValid()) {
         if (!bWarnedMissingHunterContent) {
             bWarnedMissingHunterContent = true;
             UE_LOG(LogMythLivingWorld, Warning,
-                   TEXT("Bounty: bEnableBountyHunters is ON but BountyHunters.HunterNPCType is unset — no hunts will "
+                   TEXT("Bounty: bEnableBountyHunters is ON but BountyHunters.HunterAssignment is unset — no hunts will "
                         "dispatch. Author a hunter NPC type tag (CONTENT) to activate the system."));
         }
         return;
@@ -167,7 +167,7 @@ void UMythicBountySubsystem::EvaluatePlayer(AMythicPlayerController *PC, double 
     const double TimeSinceLast = Last ? (Now - *Last) : TNumericLimits<double>::Max();
     const auto* Director = World->GetSubsystem<UMythicEncounterDirector>();
     if (!Director) return;
-    const int32 LiveHunters = Director->CountPursuers(Config.HunterNPCType, PC->GetPawn());
+    const int32 LiveHunters = Director->CountPursuers(Config.HunterAssignment, PC->GetPawn());
 
     if (!MythicBounty::ShouldDispatchHunters(Tier, TimeSinceLast, Config.CooldownSeconds, LiveHunters,
                                              Config.MaxSimultaneousHunters, FMath::FRand(), Config.SpawnChancePerCheck)) {
@@ -257,9 +257,9 @@ int32 UMythicBountySubsystem::SpawnHunters(APawn *TargetPawn, int32 Tier) {
     auto* Director = GetWorld()->GetSubsystem<UMythicEncounterDirector>();
     if (!Director || !IsValid(TargetPawn)) return 0;
     const int32 Pack = MythicBounty::HunterCountForTier(Tier, Config.BaseHunters, Config.HuntersPerTier, Config.MaxSimultaneousHunters);
-    const int32 Free = Config.MaxSimultaneousHunters - Director->CountPursuers(Config.HunterNPCType, TargetPawn);
+    const int32 Free = Config.MaxSimultaneousHunters - Director->CountPursuers(Config.HunterAssignment, TargetPawn);
     if (Free <= 0) return 0;
-    return Director->RequestEncounter({Config.HunterNPCType, TargetPawn->GetActorLocation(), Config.MinSpawnDistance,
+    return Director->RequestEncounter({Config.HunterAssignment, TargetPawn->GetActorLocation(), Config.MinSpawnDistance,
         Config.MaxSpawnDistance, TargetPawn, FMath::Min(Pack, Free)}).Count;
 }
 

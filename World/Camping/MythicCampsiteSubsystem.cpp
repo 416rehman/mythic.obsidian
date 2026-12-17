@@ -344,7 +344,7 @@ void UMythicCampsiteSubsystem::EvaluateCampForEvents(const FMythicResolvedCamp &
     const int32 DangerTier = DangerTierAt(Camp.Center);
 
     const bool bNightOk = !Events.bAmbushNightOnly || IsNight();
-    if (bNightOk && Events.AmbushNPCType.IsValid()) {
+    if (bNightOk && Events.AmbushAssignment.IsValid()) {
         const float Chance = MythicCampsite::ComputeAmbushChance(DangerTier, Events);
         if (MythicCampsite::CanFireHostileCampEvent(IsPacingRestPhase(), bPlayerNear, true,
                                                     bEventsEnabled, FMath::FRand(), Chance)) {
@@ -352,19 +352,19 @@ void UMythicCampsiteSubsystem::EvaluateCampForEvents(const FMythicResolvedCamp &
             return;
         }
     }
-    else if (bNightOk && !Events.AmbushNPCType.IsValid() && !bWarnedMissingAmbushContent &&
+    else if (bNightOk && !Events.AmbushAssignment.IsValid() && !bWarnedMissingAmbushContent &&
              MythicCampsite::ComputeAmbushChance(DangerTier, Events) > 0.0f) {
         bWarnedMissingAmbushContent = true;
         UE_LOG(Myth, Warning,
-               TEXT("Set CampEvents.AmbushNPCType in Mythic Director to enable camp ambushes."));
+               TEXT("Set CampEvents.AmbushAssignment in Mythic Director to enable camp ambushes."));
     }
 
     if (bPlayerNear && Events.MerchantChancePerCheck > 0.0f) {
-        if (!Events.MerchantNPCType.IsValid()) {
+        if (!Events.MerchantAssignment.IsValid()) {
             if (!bWarnedMissingMerchantContent) {
                 bWarnedMissingMerchantContent = true;
                 UE_LOG(Myth, Warning,
-                       TEXT("Set CampEvents.MerchantNPCType in Mythic Director to enable merchant visits."));
+                       TEXT("Set CampEvents.MerchantAssignment in Mythic Director to enable merchant visits."));
             }
         }
         else if (MythicCombat::RollSucceeds(Events.MerchantChancePerCheck, FMath::FRand())) {
@@ -451,7 +451,7 @@ int32 UMythicCampsiteSubsystem::DispatchAmbush(const FMythicResolvedCamp &Camp, 
     const auto &Events = GetEventConfig();
     UWorld *World = GetWorld();
     auto* Director = World->GetSubsystem<UMythicEncounterDirector>();
-    if (!Director || !Events.AmbushNPCType.IsValid()) {
+    if (!Director || !Events.AmbushAssignment.IsValid()) {
         return 0;
     }
     APawn *TargetPawn = FMythicMassViewers::Read(*GetWorld()).NearestPawn(Camp.Center, Events.PlayerNearRadius);
@@ -469,7 +469,7 @@ int32 UMythicCampsiteSubsystem::DispatchAmbush(const FMythicResolvedCamp &Camp, 
         FMath::Max(1, Events.AmbushBaseCount), static_cast<EMythicDangerTier>(FMath::Clamp(DangerTier, 0, 4)),
         FMath::Max(1, Events.AmbushMaxCount));
 
-    const int32 Spawned = Director->RequestEncounter({Events.AmbushNPCType, Camp.Center, Events.MinSpawnDistance,
+    const int32 Spawned = Director->RequestEncounter({Events.AmbushAssignment, Camp.Center, Events.MinSpawnDistance,
         Events.MaxSpawnDistance, TargetPawn, PackCount}).Count;
     UE_LOG(Myth, Log, TEXT("Campsite: night ambush — %d/%d attacker(s) on the camp at %s (danger %d)"), Spawned,
            PackCount, *Camp.Center.ToCompactString(), DangerTier);
@@ -480,11 +480,11 @@ bool UMythicCampsiteSubsystem::DispatchMerchant(const FMythicResolvedCamp &Camp)
     const auto &Events = GetEventConfig();
     UWorld *World = GetWorld();
     auto* Director = World->GetSubsystem<UMythicEncounterDirector>();
-    if (!Director || !Events.MerchantNPCType.IsValid()) {
+    if (!Director || !Events.MerchantAssignment.IsValid()) {
         return false;
     }
     const float Distance = UMythicDirectorSettings::Get().MerchantArrivalDistance;
-    return Director->RequestEncounter({Events.MerchantNPCType, Camp.Center, Distance, Distance}).Count > 0;
+    return Director->RequestEncounter({Events.MerchantAssignment, Camp.Center, Distance, Distance}).Count > 0;
 }
 
 void UMythicCampsiteSubsystem::SubmitCampChronicle(const FVector &NearLocation, bool bDispatched) const {

@@ -5,6 +5,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassEntityManager.h"
 #include "Settings/MythicDecisionSettings.h"
+#include "Settings/MythicDirectorSettings.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicKnowledgeSettings.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
@@ -85,7 +86,7 @@ bool FMythicNpcStanceTest::RunTest(const FString&) {
 
     const auto* Settings = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
     if (!TestNotNull(TEXT("Faction data"), Settings)) return false;
-    const auto Roles = LoadRoles(Settings, EAudit::References);
+    const auto Roles = LoadRoles(Settings, Catalog.RoleKind, EAudit::References);
     for (const auto& Error : Roles.Errors) AddError(Error);
     const auto* Role = Roles.Find(Bandit);
     if (!TestTrue(TEXT("The bandit role has a faction"), Role && Role->Archetype.RequiredFactionTags.HasTagExact(Roles.EnemyFaction))) return false;
@@ -96,6 +97,24 @@ bool FMythicNpcStanceTest::RunTest(const FString&) {
     const auto Grudge = Stance(Human, Human, {Regard});
     TestTrue(TEXT("Bandit danger comes from the authored faction"), Grudge.Layer == ELayer::Faction && Grudge.Grievance > 0.f);
     TestTrue(TEXT("Neutral travellers have no inherited grudge"), Stance(Human, Human).Grievance == 0.f);
+
+    const auto& Director = UMythicDirectorSettings::Get();
+    const auto* Raider = Roles.FindAssignment(Director.FarmRaids.RaidAssignment);
+    const auto* Ambusher = Roles.FindAssignment(Director.CampEvents.AmbushAssignment);
+    const auto* Merchant = Roles.FindAssignment(Director.CampEvents.MerchantAssignment);
+    if (!TestTrue(TEXT("Two jobs share a role and faction"), Raider && Ambusher && Merchant && Raider->Role == Ambusher->Role
+        && Raider->Faction == Ambusher->Faction && Raider->Assignment != Ambusher->Assignment)) return false;
+    const auto Employer = Database->FindFactionId(Merchant->Faction);
+    const auto Raid = Database->RegardBetween(Enemy, Employer, Raider);
+    const auto Ambush = Database->RegardBetween(Enemy, Employer, Ambusher);
+    const auto Ally = Database->RegardBetween(Enemy, Enemy, Raider);
+    TestTrue(TEXT("Willingness depends on both job and opponent"), Raid.FightBias > Ambush.FightBias
+        && Raid.Faction < 0.f && Ambush.Faction < 0.f && Ally.FightBias == 0.f);
+    TestTrue(TEXT("Jobs preserve a shared faction bond"), Ally.Faction > 0.f);
+    const auto Colleague = Database->RegardBetween(Employer, Employer, Merchant);
+    TestTrue(TEXT("A merchant can prefer retreat even against a fellow citizen"), Colleague.Faction > 0.f && Colleague.FightBias < 0.f);
+    const auto RaidView = Stance(Human, Human, Raid);
+    const auto AmbushView = Stance(Human, Human, Ambush);
 
     const auto Evaluate = [&](FMythicEncounterUtilityInput Input, const FMythicStance& View, const FMythicEncounterBias& Activity,
                               float Strength, float Opposition) {
@@ -121,6 +140,11 @@ bool FMythicNpcStanceTest::RunTest(const FString&) {
     Encounter.Hunger = 0.f;
     TestFalse(TEXT("A fed pack leaves both travellers and raiders alone"), Evaluate(Encounter, Traveller, Cold, Pack, 1.f).Mode == EMode::Hunt);
     TestTrue(TEXT("The faction can motivate an attack"), Evaluate(Encounter, Grudge, Bias(Human, Day, Bandit), 1.f, 1.f).Mode == EMode::Defend);
+    const auto Activity = Bias(Human, Day, Bandit);
+    const auto Bold = Evaluate(Encounter, RaidView, Activity, Pack, 1.f);
+    const auto Cautious = Evaluate(Encounter, AmbushView, Activity, Pack, 1.f);
+    TestTrue(TEXT("A more willing raider presses the same advantage harder"), Bold.Mode == EMode::Defend
+        && (Cautious.Mode != EMode::Defend || Bold.Utility > Cautious.Utility));
     TestTrue(TEXT("Personal memory also motivates defence"), Evaluate(Encounter, Rival, Bias(Human, Day), 1.f, 1.f).Mode == EMode::Defend);
     const auto Intruder = Stance(Bear, Human);
     const auto Adult = Bias(Bear, Day);

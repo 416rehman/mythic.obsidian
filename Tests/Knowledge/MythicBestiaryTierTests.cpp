@@ -1,5 +1,4 @@
 
-#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
 #include "Knowledge/MythicCodexTypes.h"
 #include "Knowledge/MythicTags_Knowledge.h"
@@ -50,27 +49,12 @@ bool FMythicBestiaryTierTest::RunTest(const FString &Parameters) {
         const FGameplayTag CreatureGeneric = CODEX_BESTIARY_CREATURE_GENERIC;
         const FGameplayTag HumanoidGeneric = CODEX_BESTIARY_HUMANOID_GENERIC;
         const FGameplayTag HumanoidBandit = CODEX_BESTIARY_HUMANOID_BANDIT;
-        const FGameplayTag NpcTypeBandit = MythicTestIdentity::BanditType();
 
         {
             FGameplayTagContainer Owned;
             Owned.AddTag(AI_KIND_CREATURE);
-            Owned.AddTag(NpcTypeBandit);
             Owned.AddTag(HumanoidBandit);
             TestEqual(TEXT("explicit Codex.Bestiary.* stamp wins"), Rules::MakeBestiaryKeyFromOwnedTags(Owned), HumanoidBandit);
-        }
-
-        {
-            FGameplayTagContainer Owned;
-            Owned.AddTag(NpcTypeBandit);
-            TestEqual(TEXT("NPC.Type.Bandit maps to Codex.Bestiary.Humanoid.Bandit"), Rules::MakeBestiaryKeyFromOwnedTags(Owned), HumanoidBandit);
-        }
-
-        {
-            FGameplayTagContainer Owned;
-            Owned.AddTag(AI_KIND_HUMANOID);
-            Owned.AddTag(NpcTypeBandit);
-            TestEqual(TEXT("NPC.Type mapping beats AI.Kind fallback"), Rules::MakeBestiaryKeyFromOwnedTags(Owned), HumanoidBandit);
         }
 
         {

@@ -212,15 +212,6 @@ void AMythicNPCCharacter::InitializeBrainFromNPCData() {
     if (!Record || !FactionDB->GetFaction(FactionId, Faction)) return;
     auto Personality = FMythicNPCGenerator::GeneratePersonality(
         Record->NameSeed, Faction.Ideology, LWS->GetRoleCatalog().Find(NPCData.Role));
-    if (NPCData.FlightOrFightOverrides.Num() > 0) {
-        float Sum = 0.0f;
-        for (const TPair<FGameplayTag, float> &Pair : NPCData.FlightOrFightOverrides) {
-            Sum += Pair.Value;
-        }
-        const float Fight = FMath::Clamp(Sum / NPCData.FlightOrFightOverrides.Num(), 0.0f, 1.0f);
-        Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Fight)] = Fight;
-        Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Flee)] = 1.0f - Fight;
-    }
 
     FMythicCellCoord HomeCell;
     if (const UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid()) {
@@ -231,9 +222,11 @@ void AMythicNPCCharacter::InitializeBrainFromNPCData() {
 }
 
 FMythicNpcCombatSpec AMythicNPCCharacter::MakeCombatSpec(const FMythicNPCData &Data, FGameplayTag Kind, bool bUnarmed) const {
-    return {Data, Data.EntityId.IsValid() ? Data.EntityId : GetCombatEntityId(), Kind, CreatureKind, EnemyTier, CodexBestiaryKey,
+    const auto* Job = Data.FindAssignment();
+    return {Data, Data.EntityId.IsValid() ? Data.EntityId : GetCombatEntityId(), Kind, CreatureKind,
+            Job ? Job->Tier : EnemyTier, Job ? Job->Bestiary : CodexBestiaryKey,
             bUnarmed ? TSubclassOf<UMythicGameplayAbility>() : AttackAbility, DefaultGameplayEffects,
-            MonsterAffixPool.Get(), PerExtraMemberHealth, PerExtraMemberDamage};
+            MonsterAffixPool.Get(), PerExtraMemberHealth, PerExtraMemberDamage, Job};
 }
 
 bool AMythicNPCCharacter::CommitCombatInitializationForEmbodiment() {
@@ -365,7 +358,7 @@ void AMythicNPCCharacter::OnReturnedToPool() {
     ClearAmbientAppearance();
     SetMeshParked(true);
 
-    NPCData.ClearAll();
+    NPCData = {};
     SyncIrisPoolExclusion();
 }
 
@@ -571,14 +564,6 @@ void AMythicNPCCharacter::ApplyNetRate() {
     if (bEngaged) {
         ForceNetUpdate();
     }
-}
-
-const FGuid &AMythicNPCCharacter::GetNPCId() const {
-    return this->NPCData.NPCId;
-}
-
-const FGameplayTag &AMythicNPCCharacter::GetNPCType() const {
-    return this->NPCData.NPCType;
 }
 
 AMythicNPCCharacter::AMythicNPCCharacter(const FObjectInitializer &ObjectInitializer) : Super(ObjectInitializer) {
@@ -1176,9 +1161,9 @@ void AMythicNPCCharacter::BuildDirectPublicIdentity(
     OutIdentity.Reset();
     OutIdentity.PublicKindTag =
         MythicEntityPresentationTags::EntityKindHumanoid;
-    OutIdentity.PublicIdentityDefinitionId =
-        UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(
-            NPCData.PublicIdentityDefinition);
+    if (const auto* Job = NPCData.FindAssignment()) {
+        OutIdentity.PublicIdentityDefinitionId = UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(Job->PublicIdentityDefinition);
+    }
 }
 
 FMythicEmbodimentRole::FMythicEmbodimentRole(UMythicLivingWorldSubsystem &Living, const FMassEntityView &Entity,
@@ -1210,6 +1195,7 @@ void AMythicNPCCharacter::InitializeEmbodiment(const FMassEntityView &Entity, co
     PresentationLifecycle = EPresentationLifecycle::Managed;
     NPCData.EntityId = Identity.GetEntityId();
     NPCData.Role = Identity.GetRoleTag();
+    NPCData.Assignment = Identity.GetAssignment();
     NPCData.CombatLevel = InRole.CombatLevel;
 
     if (CognitiveBrain) {

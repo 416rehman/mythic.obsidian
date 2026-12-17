@@ -20,7 +20,7 @@ class MYTHIC_API UMythicDesignerSpawnerRegistry : public UObject {
 
 public:
     /** Bump with LivingWorldSaveVersion on any change to the serialized layout. */
-    static constexpr int32 SaveVersion = 3;
+    static constexpr int32 SaveVersion = 4;
 
     void Initialize(UMythicLivingWorldSubsystem& Living);
     bool Spawn(FName Source, const FMythicNpcSpawnRequest& Request, const FTransform& Feet, bool bStationary, bool bFinalLife);

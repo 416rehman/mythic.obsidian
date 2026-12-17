@@ -1,7 +1,6 @@
 
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/NPCs/NPCDefinition.h"
 #include "HierarchicalHashGrid2D.h"
 #include "Mass/MythicNpcAgent.h"
 #include "MassCommonFragments.h"
@@ -432,8 +431,8 @@ FMythicEncounterResult UMythicEncounterDirector::RequestEncounter(const FMythicE
     const auto* Kind = TargetKind ? &TargetKind->Profile : nullptr;
     const auto* Profile = TargetKind ? TargetKind : LivingWorld->GetRoleKind();
     const auto& Roles = LivingWorld->GetRoleCatalog();
-    const auto Named = Roles.FindCandidates(Request.Type);
-    if (!Profile || (!Kind && Named.IsEmpty()) || (Kind && Kind->Habitat != EMythicNpcHabitat::Wild)) return {};
+    const auto Candidates = Roles.FindCandidates(Request.Type);
+    if (!Profile || (!Kind && Candidates.IsEmpty()) || (Kind && Kind->Habitat != EMythicNpcHabitat::Wild)) return {};
 
     FMythicActiveEncounter Encounter;
     Encounter.Target = PursuedPlayer(Request.Target);
@@ -452,11 +451,10 @@ FMythicEncounterResult UMythicEncounterDirector::RequestEncounter(const FMythicE
     if (Kind) {
         Spawn.Kind = Kind->KindTag;
     } else {
-        const auto* Definition = Named[Stream.RandHelper(Named.Num())];
-        Spawn.Role = Definition->Role;
-        Spawn.Faction = Definition->Faction;
-        const auto* Role = Roles.Find(Spawn.Role);
-        if (!Role || (Request.Target && !Role->CanFight())) return {};
+        const auto& Selected = Roles.Assignments[Candidates[Stream.RandHelper(Candidates.Num())]];
+        const auto* Role = Roles.Find(Selected.Role);
+        if (!Role || Selected.bPracticeTarget || (Request.Target && !Role->CanFight())) return {};
+        Spawn.Assignment = Selected.Assignment;
     }
 
     FMythicPlacementParams Placement;

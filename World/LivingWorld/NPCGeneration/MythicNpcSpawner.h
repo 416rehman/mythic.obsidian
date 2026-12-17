@@ -28,7 +28,7 @@ struct FMythicNpcSpawnRequest {
     FMythicFactionId SourceFaction;
     FGameplayTag Kind;
     FGuid AuthoredGuid;
-    FGameplayTag NamedType;
+    FGameplayTag Assignment;
     int32 Count = 1;
     TOptional<int32> Seed;
     TOptional<EMythicSettlementEconomy> SettlementEconomy;
@@ -95,7 +95,7 @@ namespace MythicNpcSpawner {
         bool bCivilianPopulation = false;
         const FRoleCatalog* Owner = nullptr;
         FGameplayTag RequestedRole;
-        FGameplayTag NamedType;
+        FGameplayTag Assignment;
         bool bPracticeTarget = false;
         FGameplayTag RequestedFaction;
         FMythicFactionId RequestedSourceFaction;

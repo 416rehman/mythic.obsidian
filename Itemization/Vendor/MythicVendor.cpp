@@ -76,7 +76,7 @@ void AMythicVendor::BindKeeper() {
     auto* Registry = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()->GetDesignerSpawnerRegistry();
     Registry->UnbindPost(Keeper);
     const FTransform Feet(GetActorQuat(), GetActorTransform().TransformPosition(KeeperPost));
-    Keeper = Registry->BindPost(GetSaveableActorId(), KeeperType, Feet,
+    Keeper = Registry->BindPost(GetSaveableActorId(), KeeperAssignment, Feet,
         UMythicDesignerSpawnerRegistry::FPostChanged::CreateUObject(this, &ThisClass::ApplyDuty));
     ApplyDuty(Registry->ReadDuty(Keeper));
 }

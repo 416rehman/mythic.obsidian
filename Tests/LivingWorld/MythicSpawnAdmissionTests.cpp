@@ -132,7 +132,7 @@ bool FCheckMassViewers::Update() {
     const auto* Kind = Living.FindKind(Identity.GetKindTag());
     if (!Test->TestNotNull(TEXT("The body supplies its detection distance"), Kind)) return true;
     const double Patrol = Policy.Agents.RoamCells * Grid->GetCellSize();
-    const double Notice = Kind->Body.AwarenessRange();
+    const double Notice = Kind->Body.Sight;
     const auto Accepts = [&](double Range) {
         const auto Feet = Viewers[0]->GetPawn()->GetActorLocation() + FVector::ForwardVector * Range;
         return MythicNpcSpawner::CanIntroduce(Manager, Living, Entity, Identity, Feet);
@@ -449,6 +449,8 @@ bool FCheckPlayerAdmission::Update() {
     if (Fixture->Agents.IsEmpty()) {
         FMythicNpcSpawnRequest Request;
     Request.Kind = MythicTestIdentity::WildHunter();
+        const auto* Hunter = Living->FindKind(Request.Kind);
+        if (!Test->TestTrue(TEXT("The hunter sees its approach"), Hunter && Hunter->Body.Sight > 0.f)) return true;
         const auto& Rules = MythicEncounter::GetTuning().Utility;
         TArray<FMythicNpcSpawn> NpcRows;
         TArray<MythicNpcSpawner::FAgentSite> Sites;
@@ -456,7 +458,7 @@ bool FCheckPlayerAdmission::Update() {
             const auto Center = Controller->GetPawn()->GetActorLocation();
             for (int32 Index = 0; Index < AttackersPerViewer; ++Index) {
                 const double Angle = UE_DOUBLE_TWO_PI * Index / AttackersPerViewer;
-                Request.Location = Center + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.) * Rules.MinimumAwarenessRange;
+                Request.Location = Center + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.) * Hunter->Body.Sight;
                 Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
                 Request.Seed = NpcRows.Num();
                 if (!Test->TestTrue(TEXT("Shipped hunter"), MythicNpcSpawner::PrepareSpawn(*Living, Request, NpcRows.AddDefaulted_GetRef()))) return true;

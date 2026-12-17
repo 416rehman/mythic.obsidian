@@ -6,6 +6,7 @@
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/NPCs/MythicNPCData.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -151,17 +152,20 @@ bool FMythicNpcCombat::Initialize(UAbilitySystemComponent &ASC, UMythicLifeCompo
         || !ASC.GetSet<UMythicAttributeSet_Defense>() || !ASC.GetSet<UMythicAttributeSet_Offense>()
         || !ASC.GetSet<UMythicAttributeSet_Survival>() || !ASC.GetSet<UMythicAttributeSet_Utility>()) return false;
 
+    const auto* Job = Spec.Job;
+    if (Spec.Data.Assignment.IsValid() && !Job) return false;
     // Derived effects must see the rolled proficiencies on top of the instant baseline.
     if (!ApplyBaseline(ASC, Spec, true)) return false;
-    if (!CastChecked<UMythicAbilitySystemComponent>(&ASC)->SeedNpcProficiencies(Spec.Data.Proficiencies)) return false;
+    if (Job && !CastChecked<UMythicAbilitySystemComponent>(&ASC)->SeedNpcProficiencies(Job->Proficiencies)) return false;
     if (!ApplyBaseline(ASC, Spec, false)) return false;
     if (!PrepareAttack(ASC, Spec.Attack)) return false;
     Refresh(ASC, Life, Spec);
     if (!Scaling.IsValid()) return false;
-    for (const FGameplayTag &Tag : {Spec.BodyTag, Spec.Kind, Spec.Tier, Spec.Data.NPCType, Spec.Bestiary}) {
+    for (const FGameplayTag &Tag : {Spec.BodyTag, Spec.Kind, Spec.Tier, Spec.Bestiary}) {
         if (Tag.IsValid() && !ASC.HasMatchingGameplayTag(Tag)) ASC.AddLooseGameplayTag(Tag);
     }
-    ASC.AddLooseGameplayTags(Spec.Data.Traits);
+    if (Job) ASC.AddLooseGameplayTags(Job->Traits);
+    else if (const auto* Definition = MythicNpcSpawner::GetKinds().Find(Spec.Kind)) ASC.AddLooseGameplayTags(Definition->Traits);
     const auto Selected = Spec.SelectAffixes(*Avatar);
     if (!Selected.IsEmpty()) Grants = FMonsterAffixGranter::GrantMonsterAffixes(&ASC, Selected, Spec.Affixes);
 

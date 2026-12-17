@@ -154,9 +154,9 @@ protected:
     virtual void BeginPlay() override;
     virtual void EndPlay(EEndPlayReason::Type Reason) override;
 
-    /** Named resident assigned to this stall. The role supplies merchandise and working hours. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vendor|Keeper", meta = (Categories = "NPC.Type"))
-    FGameplayTag KeeperType;
+    /** Keeper assignment from the kind catalog. Its role supplies merchandise and working hours. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vendor|Keeper", meta = (Categories = "Npc.Trait.Assignment"))
+    FGameplayTag KeeperAssignment;
 
     /** Keeper's feet in local centimetres. Keep the handle beside the counter, clear of its supports and customer approach. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vendor|Keeper", meta = (MakeEditWidget = "true"))

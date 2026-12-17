@@ -154,9 +154,7 @@ void AppendDecisions(FString& Text, const AActor* Actor, FMassEntityHandle Handl
         const auto Profile = FMythicDebugProfile::Read(*Identity, Fragment<FMythicNpcFightFragment>(Mass, Handle),
             Fragment<FMythicScheduleFragment>(Mass, Handle), Fragment<FMythicNpcAgentFragment>(Mass, Handle));
         AddLine(Text, FString::Printf(TEXT("%s | intent %s"), *Profile.Describe(), *Profile.Intent.GetTagLeafName().ToString()));
-        if (const auto* Definition = MythicNpcSpawner::GetKinds().Find(Profile.Kind)) {
-            AddLine(Text, TEXT("Traits | ") + Definition->Traits.ToStringSimple());
-        }
+        AddLine(Text, TEXT("Traits | ") + Profile.Traits().ToStringSimple());
     }
     if (Identity && LW.ReadNpcNeeds(Handle, Identity->GetEntityId(), Hunger, Thirst)) {
         AddLine(Text, FString::Printf(TEXT("Needs | hunger %.2f | thirst %.2f"), Hunger, Thirst));
@@ -322,13 +320,22 @@ void FMythicDebugTierHistory::Observe(const FMythicEntityId& Id, const FMythicSi
 
 FMythicDebugProfile FMythicDebugProfile::Read(const FMythicIdentityFragment& Identity, const FMythicNpcFightFragment* Fight,
     const FMythicScheduleFragment* Schedule, const FMythicNpcAgentFragment* Agent) {
-    return {Identity.GetKindTag(), Identity.GetRoleTag(), Identity.GetFaction(), CurrentIntent(Fight, Schedule, Agent)};
+    return {Identity.GetKindTag(), Identity.GetRoleTag(), Identity.GetFaction(), CurrentIntent(Fight, Schedule, Agent), Identity.GetAssignment()};
+}
+
+const FGameplayTagContainer& FMythicDebugProfile::Traits() const {
+    if (Assignment.IsValid()) {
+        if (const auto* Job = MythicNpcSpawner::GetRoles().FindAssignment(Assignment)) return Job->Traits;
+    }
+    const auto* Definition = MythicNpcSpawner::GetKinds().Find(Kind);
+    return Definition ? Definition->Traits : FGameplayTagContainer::EmptyContainer;
 }
 
 FString FMythicDebugProfile::Describe() const {
     const auto* Definition = MythicNpcSpawner::GetKinds().Find(Kind);
     FString Result = Definition ? Definition->Profile.DisplayName.ToString() : Kind.ToString();
     if (Role.IsValid()) Result += TEXT(" / ") + Role.GetTagLeafName().ToString();
+    if (Assignment.IsValid()) Result += TEXT(" / ") + Assignment.GetTagLeafName().ToString();
     return Result;
 }
 
@@ -445,12 +452,11 @@ bool FMythicWorldMarkerFilter::Matches(const FMythicDebugProfile& Profile, EMyth
         || (Faction.IsValid() && Profile.Faction != Faction)) return false;
     if (!Trait.IsValid() && Query.IsEmpty()) return true;
 
-    const auto* Definition = MythicNpcSpawner::GetKinds().Find(Profile.Kind);
-    if (Trait.IsValid() && (!Definition || !Definition->Traits.HasTag(Trait))) return false;
+    const auto& Traits = Profile.Traits();
+    if (Trait.IsValid() && !Traits.HasTag(Trait)) return false;
     if (Query.IsEmpty()) return true;
 
-    FGameplayTagContainer Tags;
-    if (Definition) Tags.AppendTags(Definition->Traits);
+    FGameplayTagContainer Tags = Traits;
     Tags.AddTag(Profile.Kind);
     Tags.AddTag(Profile.Role);
     Tags.AddTag(Profile.Intent);
@@ -640,7 +646,7 @@ FString MythicLivingWorldInspection::Describe(const FMythicDebugEntity& Target, 
         }
     }
     if (Name.IsEmpty() && Identity) {
-        const FMythicDebugProfile Profile{Identity->GetKindTag(), Identity->GetRoleTag(), Identity->GetFaction(), {}};
+        const FMythicDebugProfile Profile{Identity->GetKindTag(), Identity->GetRoleTag(), Identity->GetFaction(), {}, Identity->GetAssignment()};
         Name = Profile.Describe();
     }
     if (Name.IsEmpty()) Name = Actor ? Actor->GetName() : Target.Id.ToDebugString();

@@ -1572,8 +1572,8 @@ bool FMythicStatusLinkTest::RunTest(const FString &) {
     auto *Body = Fixture.World->SpawnActor<AMythicNPCCharacter>(Fixture.Tier->GetClass(), FTransform::Identity, Params);
     if (!Body) return false;
     FMythicNPCData Data;
-    Data.NPCType = MythicTestIdentity::GuardRole();
-    Data.EntityId = Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(GetTypeHash(Data.NPCType),
+    Data.Role = MythicTestIdentity::GuardRole();
+    Data.EntityId = Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(GetTypeHash(Data.Role),
         EMythicEntityIdentityProvenance::AuthoredNPC);
     if (!Body->OnSpawnedFromPool(Data)) return false;
     const auto First = Body->GetBodyLink();

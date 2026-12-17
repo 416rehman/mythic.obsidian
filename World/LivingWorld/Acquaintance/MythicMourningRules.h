@@ -38,9 +38,9 @@ struct FMythicAvengerConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Avengers", meta = (ClampMin = "1"))
     int32 MaxSimultaneousAvengers = 0;
 
-    /** NPC type requested for retaliation. Choose an available type to dispatch an avenger or clear it to prevent dispatch. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Avengers")
-    FGameplayTag AvengerNPCType;
+    /** Combat assignment to avenge a death. A parent tag draws from its eligible jobs. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Avengers", meta = (Categories = "Npc.Trait.Assignment"))
+    FGameplayTag AvengerAssignment;
 
     /** Inner spawn radius in cm, at least 500. Raise to keep pursuers farther away or lower for closer encounters. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Avengers", meta = (ClampMin = "500.0"))

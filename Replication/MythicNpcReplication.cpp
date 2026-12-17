@@ -27,7 +27,6 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
-#include "AI/NPCs/NPCDefinition.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -573,11 +572,10 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
 
     FMythicNpcView View;
     auto& Frame = View.Frame;
-    const auto* Post = Manager.GetFragmentDataPtr<FMythicPlacementFragment>(Entity);
-    const auto* Named = Post && Post->NamedType.IsValid() ? Living.GetRoleCatalog().FindNamed(Post->NamedType) : nullptr;
-    const auto& Cover = Named ? Named->PublicIdentityDefinition : Definition->Profile.PublicIdentityDefinition;
+    const auto* Job = Living.GetRoleCatalog().FindAssignment(Identity.GetAssignment());
+    const auto& Cover = Job ? Job->PublicIdentityDefinition : Definition->Profile.PublicIdentityDefinition;
     Frame.PublicIdentity = UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(Cover).PrimaryAssetName;
-    if (Named && Named->bPracticeTarget) Frame.Presentation = EMythicMassPresentation::Target;
+    if (Job && Job->bPracticeTarget) Frame.Presentation = EMythicMassPresentation::Target;
     View.MeshOffset = Definition->MeshAtFeet(Animation.Scale);
     View.GroundAlignment = Definition->Body.GroundAlignment;
     Frame.Phase = static_cast<uint8>(Animation.Seed);

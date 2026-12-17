@@ -783,15 +783,18 @@ bool FMythicPracticeTargetTest::RunTest(const FString&) {
     const FName PracticeKey(TEXT("PracticeTest"));
     auto* Post = World->SpawnActorDeferred<AMythicDesignerSpawner>(AMythicDesignerSpawner::StaticClass(), Spawn);
     Post->DesignerId = PracticeKey;
-    Post->NamedType = MythicTestIdentity::TrainingTargetType();
+    Post->Assignment = MythicTestIdentity::TrainingAssignment();
     Post->AuthoredWorldIdentityGuid = FGuid::NewGuid();
     Post->FinishSpawning(Spawn);
     Post->TickEvaluate();
     if (!TestEqual(TEXT("An exact catalog placement supplies its own role"), Post->GetLiveCount(), 1)) return false;
     const auto Practice = Registry->Find(PracticeKey)->Alive[0];
     const auto* Target = Records->FindResident(Practice.EntityId);
-    TestTrue(TEXT("The training target has no employer or inventory"), Target && !Target->Faction.IsValid()
-        && Target->Possessions.IsEmpty() && Practice.bStationary && Practice.NamedType == Post->NamedType);
+    const auto* Spawned = Records->FindIdentityRecord(Practice.EntityId);
+    TestTrue(TEXT("The training target keeps its assignment without an employer or inventory"),
+        Target && !Target->Faction.IsValid() && Target->Possessions.IsEmpty() && Practice.bStationary
+        && Spawned && Spawned->Origin.Assignment == Post->Assignment
+        && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Practice.Entity).GetAssignment() == Post->Assignment);
     MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Practice.Entity, Practice.Placement.GetLocation()}});
     const auto* Shown = Views->Find(Practice.Entity);
     if (!TestTrue(TEXT("A mounted post needs no outfit or skeletal draw"), Shown && Shown->Frame.IsStationary()
@@ -854,6 +857,29 @@ bool FMythicPracticeTargetTest::RunTest(const FString&) {
             && Registry->Find(PracticeKey)->SpawnsEver == 1
             && FMythicEntityPresentationView(World, Instance).GetPublicHealthFraction() == 1.f)) return false;
     }
+    TArray<uint8> Bytes;
+    FMemoryWriter Writer(Bytes);
+    Living->SaveLivingWorld(Writer);
+    if (!TestFalse(TEXT("The target's identity and health can be saved"), Writer.IsError())) return false;
+    FMemoryReader Reader(Bytes);
+    Living->LoadLivingWorld(Reader);
+    const auto* State = Registry->Find(PracticeKey);
+    if (!TestTrue(TEXT("The target returns once"), !Reader.IsError() && State && State->Alive.Num() == 1
+        && State->SpawnsEver == 1 && State->Alive[0].EntityId == Practice.EntityId)) return false;
+    const auto& Restored = State->Alive[0];
+    const auto* Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Restored.Entity);
+    if (!TestTrue(TEXT("The restored Mass identity keeps the exact post"), Identity && Identity->GetAssignment() == Post->Assignment
+        && Restored.bStationary)) return false;
+    MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Restored.Entity, Restored.Placement.GetLocation()}});
+    auto* Rebound = Living->ClaimHit(Restored.Entity, Practice.EntityId);
+    if (!TestNotNull(TEXT("The restored target accepts another hit"), Rebound)) return false;
+    const auto* ReboundLife = UMythicLifeComponent::FindHealthComponent(Rebound);
+    if (!TestTrue(TEXT("The restored combat lease belongs to the practice post"), ReboundLife && ReboundLife->IsPracticeTarget()
+        && Rebound->Abilities().HasMatchingGameplayTag(Post->Assignment))) return false;
+    UMythicDamageApplication::ApplyWorldBoundary(*Rebound, ReboundLife->GetMaxHealth());
+    Manager.FlushCommands();
+    TestTrue(TEXT("Practice still refills after loading"), !ReboundLife->IsDead()
+        && ReboundLife->GetHealth() == ReboundLife->GetMaxHealth() && !Records->IsPermaDead(Practice.EntityId));
     return true;
 }
 #endif

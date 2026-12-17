@@ -53,7 +53,7 @@ private:
     friend class UMythicLivingWorldSubsystem;
     void Prepare(const UMythicNpcKindDefinition &Defaults, bool bUnarmed);
     bool Bind(FMassEntityHandle Entity, const FMythicIdentityFragment &Identity, int32 Level,
-              const FTransform &Transform, const FMythicCondition &Condition, bool bEquip, bool bPractice);
+              const FTransform &Transform, const FMythicCondition &Condition, bool bEquip);
     void ReleaseStrike();
     void Park();
 

@@ -11,6 +11,7 @@ class UMythicGameplayAbility;
 class UMythicLifeComponent;
 class UMythicAttributeSet_Life;
 struct FMythicNPCData;
+struct FMythicNpcAssignment;
 struct FMythicTierScaling;
 
 struct FMythicNpcCombatSpec {
@@ -25,6 +26,7 @@ struct FMythicNpcCombatSpec {
     const UMonsterAffixPool *Affixes;
     float PartyHealth;
     float PartyDamage;
+    const FMythicNpcAssignment* Job = nullptr;
 
     TArray<FGameplayTag> SelectAffixes(const AActor &Avatar) const;
 };

@@ -43,9 +43,9 @@ struct FMythicBountyConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters", meta = (ClampMin = "0"))
     int32 HuntersPerTier = 0;
 
-    /** NPC type requested for bounty hunters. Choose a populated type to enable pursuit or clear it to disable dispatch. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters")
-    FGameplayTag HunterNPCType;
+    /** Combat assignment to hunt a wanted player. A parent tag draws from its eligible jobs. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters", meta = (Categories = "Npc.Trait.Assignment"))
+    FGameplayTag HunterAssignment;
 
     /** Inner spawn radius in cm, at least 500. Raise to keep pursuers farther away or lower for closer encounters. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters", meta = (ClampMin = "500.0"))

@@ -83,7 +83,7 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_NPC_TIER_AMBIENT, "Npc.Tier.Ambient", "NPC in
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_NPC_TIER_REACTIVE, "Npc.Tier.Reactive", "NPC reacting to local events.")
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_NPC_BODY_AGENT, "Npc.Body.Agent", "Live Mass agent with a transform.")
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_NPC_BODY_RECORD, "Npc.Body.Record", "NPC simulated at an anchor or cell.")
-UE_DEFINE_GAMEPLAY_TAG(TAG_NPC_TYPE, "NPC.Type")
+UE_DEFINE_GAMEPLAY_TAG(TAG_NPC_ASSIGNMENT, "Npc.Trait.Assignment")
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_NPC_INTENT, "Npc.Intent", "Current NPC activity or encounter response.")
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_NPC_ROLE, "NPC.Role", "Parent of Identity role definition keys.")
 

@@ -9,8 +9,10 @@
 #include "World/Entity/MythicEntityId.h"
 
 #include "Engine/DataAsset.h"
+#include "World/LivingWorld/Factions/MythicKindRelations.h"
 #include "FactionDatabase.generated.h"
 
+struct FMythicNpcAssignment;
 class UMythicFactionStandingComponent;
 
 UENUM(BlueprintType)
@@ -483,7 +485,7 @@ public:
 
     EMythicFactionRelation GetRelationship(FMythicFactionId A, FMythicFactionId B) const;
 
-    float RegardBetween(FMythicFactionId Observer, FMythicFactionId Target) const;
+    FMythicRegard RegardBetween(FMythicFactionId Observer, FMythicFactionId Target, const FMythicNpcAssignment* Job) const;
 
     /** The authored standing value a diplomatic relation contributes (see RelationStandingBaselines). */
     float GetRelationStandingBaseline(EMythicFactionRelation Relation) const;

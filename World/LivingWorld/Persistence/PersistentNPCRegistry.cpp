@@ -7,6 +7,7 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 
 namespace {
 // The archive omits struct padding. Reject short sections before reserving rows.
@@ -496,8 +497,14 @@ void SerializeIdentityTable(FArchive &Ar, uint32 &NextNameSeedSerial, uint64 &Ne
         Ar << Record.NameSeed;
         Ar << Record.Origin.CombatLevel;
         if (Record.Origin.IsSet()) {
-            Ar << Record.Origin.Kind << Record.Origin.Role << Record.Origin.Faction.Index;
-            if (!Record.Origin.Kind.IsValid()) Ar.SetError();
+            Ar << Record.Origin.Kind << Record.Origin.Role << Record.Origin.Faction.Index << Record.Origin.Assignment;
+            const auto& Origin = Record.Origin;
+            if (!Origin.Kind.IsValid()) Ar.SetError();
+            if (Origin.Assignment.IsValid()) {
+                const auto& Roles = MythicNpcSpawner::GetRoles();
+                const auto* Job = Roles.FindAssignment(Origin.Assignment);
+                if (!Job || Origin.Kind != Roles.Kind || Origin.Role != Job->Role) Ar.SetError();
+            }
         } else if (Record.Origin.CombatLevel < 0) {
             Ar.SetError();
         }

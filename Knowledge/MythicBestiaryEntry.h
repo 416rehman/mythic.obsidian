@@ -13,8 +13,7 @@ class MYTHIC_API UMythicBestiaryEntry : public UMythicDataAsset {
     GENERATED_BODY()
 
 public:
-    // The archetype's stable codex identity — the key kills/encounters are recorded under (must match what the
-    // creature's ASC stamp / the NPC.Type derivation produces; see FMythicBestiaryRules::MakeBestiaryKeyFromOwnedTags).
+    /** Kills and sightings use the page selected by the NPC’s kind or assignment. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Identity", meta = (Categories = "Codex.Bestiary"))
     FGameplayTag CodexKey;
 

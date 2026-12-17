@@ -89,7 +89,7 @@ const MythicNpcSpawner::FRoleCatalog& UMythicAssetManager::GetNpcRoles() {
     if (!NpcRoles) {
         check(IsInGameThread());
         const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
-        NpcRoles = MakeShared<MythicNpcSpawner::FRoleCatalog>(MythicNpcSpawner::LoadRoles(Factions, MythicNpcSpawner::EAudit::References));
+        NpcRoles = MakeShared<MythicNpcSpawner::FRoleCatalog>(MythicNpcSpawner::LoadRoles(Factions, GetNpcKinds().RoleKind, MythicNpcSpawner::EAudit::References));
     }
     return *NpcRoles;
 }

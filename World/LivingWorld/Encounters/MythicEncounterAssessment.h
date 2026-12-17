@@ -118,10 +118,6 @@ struct MYTHIC_API FMythicEncounterUtilityTuning {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", Units = "s"))
     float AwarenessJitter = 0.0f;
 
-    /** Shortest awareness range an NPC is given, so one authored with a tiny sight radius still notices what reaches it. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", Units = "cm"))
-    float MinimumAwarenessRange = 0.0f;
-
     /** Multiple of the awareness range within which a forced target is still followed. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "1.0"))
     float OrderedAwarenessScale = 0.0f;
@@ -661,6 +657,7 @@ struct FMythicEncounterUtilityInput {
     float Competition = 0.0f;
     float Grievance = 0.f;
     float Proximity = 0.0f;
+    float FightBias = 0.f;
     float Approach = 0.0f;
     float Hunger = 0.0f;
     float Temperament = 1.0f;

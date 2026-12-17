@@ -218,8 +218,7 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Mythic NPC | Stats")
     UMythicAttributeSet_Defense *DefenseAttributes;
 
-    // The Offense Attribute Set for the NPC. The shared damage executions capture Power / DamagePerHit from the
-    // SOURCE's Offense set, so an NPC needs this to deal non-zero damage. Seeded via NPCDefinition.Proficiencies.
+    // Damage captures the attacker's Power and DamagePerHit from this set.
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Mythic NPC | Stats")
     UMythicAttributeSet_Offense *OffenseAttributes;
 
@@ -303,9 +302,7 @@ protected:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mythic NPC | Identity", meta = (Categories = "AI.Kind"))
     FGameplayTag CreatureKind;
 
-    // OPTIONAL explicit bestiary key. Leave EMPTY for the normal case: the kill hook then derives the key from
-    // NPC.Type.X (=> Codex.Bestiary.Humanoid.X) or falls back to the coarse AI.Kind.* generic. Only set this to
-    // override that derivation for a specific species entry.
+    /** Bestiary page for a kill. An explicit assignment page takes precedence. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mythic NPC | Identity", meta = (Categories = "Codex.Bestiary"))
     FGameplayTag CodexBestiaryKey;
 
@@ -368,9 +365,7 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic NPC | Dialogue")
     TObjectPtr<UObjectiveDefinition> QuestOffer;
 
-    // Designer-assigned identity tag for "talk to X" objectives (e.g. Objective.NPC.VillageElder). EMPTY (default) =
-    // this NPC is not a talk-objective target. When set, talking to this NPC fires GAS.Event.TalkedToNPC with this tag,
-    // advancing an objective whose RequiredPayloadTag matches. Distinct from GetNPCType() (a TYPE, not a unique id).
+    /** Talk objective advanced when a player speaks to this individual. Leave empty for ordinary conversation. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic NPC | Dialogue")
     FGameplayTag QuestNpcTag;
 
@@ -492,14 +487,6 @@ public:
     bool RetireResidentInventory() { return !Equipment.Component || (HasAuthority() && Equipment.Release(true)); }
     virtual bool UsesAmbientAppearance() const { return bUseAmbientAppearance; }
     const UAttackFragment *GetResidentWeapon() const { return Equipment.Weapon(); }
-
-    // Get the NPC Id
-    UFUNCTION(BlueprintCallable, Category = "Mythic NPC | Data")
-    const FGuid &GetNPCId() const;
-
-    // Get the NPC Type
-    UFUNCTION(BlueprintCallable, Category = "Mythic NPC | Data")
-    const FGameplayTag &GetNPCType() const;
 
     // SERVER: try to activate the granted attack ability (the GAS Cooldown GE gates rate). Returns true if it
     // activated. Driven by the AIController when in melee range of the current hostile target.

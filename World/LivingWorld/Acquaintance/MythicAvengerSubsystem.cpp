@@ -66,7 +66,7 @@ bool UMythicAvengerSubsystem::IsAuthority() const {
 
 int32 UMythicAvengerSubsystem::GetTrackedAvengerCount() const {
     const auto* Director = GetWorld()->GetSubsystem<UMythicEncounterDirector>();
-    return Director ? Director->CountPursuers(UMythicDirectorSettings::Get().Avengers.AvengerNPCType) : 0;
+    return Director ? Director->CountPursuers(UMythicDirectorSettings::Get().Avengers.AvengerAssignment) : 0;
 }
 
 void UMythicAvengerSubsystem::NotifyNpcKilledByPlayer(const FGuid &Incident, uint32 VictimNameHash, const FText &VictimName,
@@ -91,11 +91,11 @@ void UMythicAvengerSubsystem::NotifyNpcKilledByPlayer(const FGuid &Incident, uin
         Cemetery ? Cemetery->GetConfig() : GetDefault<UMythicWorldSimulationSettings>()->Cemetery;
     const bool bNotable = FMythicCemeteryRules::IsNotableDeath(VictimRole, Significance, CemeteryConfig);
 
-    if (bNotable && !Config.AvengerNPCType.IsValid()) {
+    if (bNotable && !Config.AvengerAssignment.IsValid()) {
         if (!bWarnedMissingContent) {
             bWarnedMissingContent = true;
             UE_LOG(LogMythLivingWorld, Warning,
-                   TEXT("Avenger: bEnableAvengers is ON but Avengers.AvengerNPCType is unset — no vengeance will "
+                   TEXT("Avenger: bEnableAvengers is ON but Avengers.AvengerAssignment is unset — no vengeance will "
                         "dispatch. Author an avenger NPC type tag (CONTENT) to activate the system."));
         }
         return;
@@ -110,7 +110,7 @@ void UMythicAvengerSubsystem::NotifyNpcKilledByPlayer(const FGuid &Incident, uin
     const double TimeSinceLast = Last ? (Now - *Last) : TNumericLimits<double>::Max();
     const auto* Director = World->GetSubsystem<UMythicEncounterDirector>();
     if (!Director) return;
-    const int32 LiveAvengers = Director->CountPursuers(Config.AvengerNPCType, KillerPC->GetPawn());
+    const int32 LiveAvengers = Director->CountPursuers(Config.AvengerAssignment, KillerPC->GetPawn());
 
     if (!MythicMourning::ShouldSpawnAvenger(bNotable, Standing, TimeSinceLast, LiveAvengers, Roll.GetFraction(), Config)) {
         return;
@@ -193,8 +193,8 @@ bool UMythicAvengerSubsystem::SpawnAvenger(APawn *TargetPawn, int32 PlacementSee
     const auto &Config = UMythicDirectorSettings::Get().Avengers;
     auto* Director = GetWorld()->GetSubsystem<UMythicEncounterDirector>();
     if (!Director || !IsValid(TargetPawn) ||
-        Director->CountPursuers(Config.AvengerNPCType, TargetPawn) >= Config.MaxSimultaneousAvengers) return false;
-    return Director->RequestEncounter({Config.AvengerNPCType, TargetPawn->GetActorLocation(), Config.MinSpawnDistance,
+        Director->CountPursuers(Config.AvengerAssignment, TargetPawn) >= Config.MaxSimultaneousAvengers) return false;
+    return Director->RequestEncounter({Config.AvengerAssignment, TargetPawn->GetActorLocation(), Config.MinSpawnDistance,
         Config.MaxSpawnDistance, TargetPawn, 1, PlacementSeed, Config.ScatterRadius}).Count > 0;
 }
 

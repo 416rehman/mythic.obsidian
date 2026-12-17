@@ -1,0 +1,88 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameplayTagContainer.h"
+#include "Itemization/Inventory/Fragments/FragmentTypes.h"
+#include "MythicNpcAssignment.generated.h"
+
+class UMythicContextActionDefinition;
+class UMythicEntityIdentityDefinition;
+
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicNpcAssignment {
+    GENERATED_BODY()
+
+    static bool IsAdditionalTrait(FGameplayTag Trait);
+
+    /** Select one unique leaf. Requests for its parent can draw any eligible assignment below it. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Assignment", meta = (Categories = "Npc.Trait.Assignment"))
+    FGameplayTag Assignment;
+
+    /** Localized title identifying this job in the catalog. Players see the public identity until they learn the NPC's name. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Assignment")
+    FText Name;
+
+    /** Occupation that supplies duties, initial possessions and combat training. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Assignment", meta = (Categories = "Npc.Role"))
+    FGameplayTag Role;
+
+    /** Starting allegiance. Choose a faction allowed by the role or leave empty for a practice target. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Assignment", meta = (Categories = "Faction"))
+    FGameplayTag Faction;
+
+    /** Cover and appearance a stranger sees. Choose a stationary mesh for a practice target. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Assignment")
+    TSoftObjectPtr<UMythicEntityIdentityDefinition> PublicIdentityDefinition;
+
+    /** Combat rank used for health, damage, affixes and rewards. Leave empty to inherit the kind's rank. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Combat", meta = (Categories = "AI.Tier"))
+    FGameplayTag Tier;
+
+    /** Optional bestiary page for this assignment. Leave empty for the kind's page. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Knowledge", meta = (Categories = "Codex.Bestiary"))
+    FGameplayTag Bestiary;
+
+    /** Additional traits read by Decision and combat while the NPC holds this assignment. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Identity", meta = (Categories = "Npc.Trait"))
+    FGameplayTagContainer Traits;
+
+    /** Attributes applied before stat derivation. Raising a value increases this NPC's proficiency on each activation. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Combat")
+    TArray<FRolledAttributeSpec> Proficiencies;
+
+    /** Detection distance in centimetres. Set both radii to zero to inherit the kind's senses. Raise to notice more distant opponents. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Perception", meta = (ClampMin = "0", Units = "cm"))
+    float SightRadius = 0.f;
+
+    /** Distance in centimetres before losing an opponent. Must cover Sight Radius. Raise for longer pursuit. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Perception", meta = (ClampMin = "0", Units = "cm"))
+    float LoseSightRadius = 0.f;
+
+    /** Half of the horizontal sight cone, from 0 to 180 degrees. A wider cone lets the NPC notice movement behind its shoulders. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Perception", meta = (ClampMin = "0", ClampMax = "180", Units = "deg"))
+    float PeripheralVisionAngleDegrees = 90.f;
+
+    /** Signed points added to diplomacy for each faction. Positive values favour trust and negative values favour hostility. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Relations", meta = (Categories = "Faction"))
+    TMap<FGameplayTag, float> AffiliationOverrides;
+
+    /** Willingness to fight each faction from zero to one. Raising it favours fighting over retreat. Leave empty for normal judgement. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Relations", meta = (Categories = "Faction"))
+    TMap<FGameplayTag, float> FlightOrFightOverrides;
+
+    /** Tags a recruiter needs in addition to standing. Leave empty to require standing alone. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Relations")
+    FGameplayTagContainer TagsRequiredToRecruit;
+
+    /** Stationary target with no faction. At zero health the target refills without death, credit or rewards. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Practice")
+    bool bPracticeTarget = false;
+
+    /** Read action offered to viewers in range. The action supplies the input and focus rules. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Practice", meta = (EditCondition = "bPracticeTarget"))
+    TObjectPtr<UMythicContextActionDefinition> ReadAction;
+
+    /** Short localized reminder displayed to the viewer who chooses Read. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Practice", meta = (EditCondition = "bPracticeTarget"))
+    FText PracticeInstructions;
+};

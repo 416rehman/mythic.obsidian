@@ -21,6 +21,8 @@
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
@@ -83,7 +85,10 @@ ETeamAttitude::Type ResolveMassTeamAttitude(const UWorld &World, const FMythicEn
 
     const auto SourceFaction = MythicCurrency::ResolveNpcFaction(World, ObserverId);
     const auto TargetFaction = MythicCurrency::ResolveNpcFaction(World, OtherId);
-    return Attitude(FactionDB->RegardBetween(SourceFaction, TargetFaction));
+    const auto* Registry = LivingWorld->GetPersistentNPCRegistry();
+    const auto* Record = Registry ? Registry->FindIdentityRecord(ObserverId) : nullptr;
+    const auto* Job = Record ? LivingWorld->GetRoleCatalog().FindAssignment(Record->Origin.Assignment) : nullptr;
+    return Attitude(FactionDB->RegardBetween(SourceFaction, TargetFaction, Job).Faction);
 }
 
 const FString *BorrowOwnerKey(const UWorld *World, const FMythicEntityId &EntityId, const AMythicPlayerState *Player, FString &Session) {

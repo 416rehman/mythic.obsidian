@@ -29,6 +29,7 @@ struct FMythicIdentityData {
     FMythicEntityId EntityId;
     FGameplayTag KindTag;
     FGameplayTag RoleTag;
+    FGameplayTag Assignment;
     // Generation input only. Different people can share a seed.
     uint32 NameSeed = 0;
     FMythicFactionId Faction;
@@ -44,6 +45,7 @@ struct MYTHIC_API FMythicIdentityFragment : public FMassFragment {
     const FMythicEntityId& GetEntityId() const { return Data.EntityId; }
     FGameplayTag GetKindTag() const { return Data.KindTag; }
     FGameplayTag GetRoleTag() const { return Data.RoleTag; }
+    FGameplayTag GetAssignment() const { return Data.Assignment; }
     uint32 GetNameSeed() const { return Data.NameSeed; }
     FMythicFactionId GetFaction() const { return Data.Faction; }
     FMythicFactionId GetTrueFaction() const { return Data.TrueFaction; }
@@ -209,7 +211,6 @@ struct MYTHIC_API FMythicPlacementFragment : public FMassFragment {
 
     float Facing = 0.f;
     bool bStationary = false;
-    FGameplayTag NamedType;
 };
 
 USTRUCT()

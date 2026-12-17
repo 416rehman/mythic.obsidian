@@ -219,7 +219,7 @@ bool CanIntroduce(const FMassEntityManager& Manager, const UMythicLivingWorldSub
     if (Manager.DoesEntityHaveElement<FMythicHabitatFragment>(Entity)) {
         // Leave room for a full patrol before a new arrival can notice the player.
         if (!Identity.bHasEnteredWorld &&
-            FMythicMassViewers::Read(*World).WithinRange(Feet, Kind->Body.AwarenessRange() + RoamRadius(*Grid))) return false;
+            FMythicMassViewers::Read(*World).WithinRange(Feet, Kind->Body.Sight + RoamRadius(*Grid))) return false;
         const auto Scale = Kind->Presentation.Variation.Roll(BodySeed(Manager, Entity, Identity, Kind->Profile)).BodyScale;
         Params.CapsuleRadius *= Scale;
         Params.CapsuleHalfHeight *= Scale;
@@ -333,8 +333,9 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         Target.CreateNewAction(EMassMovementAction::Stand, *World);
         Agent.Anchor = Site.Position;
         Site.SetFloor(Agent.Floor);
-        Fight.Awareness = Body.AwarenessRange();
-        Fight.Pursuit = FMath::Max(Fight.Awareness, Body.LoseSight);
+        const auto* Job = Living.GetRoleCatalog().FindAssignment(Identity.GetAssignment());
+        Fight.Awareness = Job ? Job->SightRadius : Body.Sight;
+        Fight.Pursuit = Job ? Job->LoseSightRadius : Body.LoseSight;
         if (Habitat && Habitat->IsDomestic()) {
             if (const auto* Home = Manager.GetFragmentDataPtr<FMythicDomesticFragment>(Entity)) Agent.Anchor = Home->Center;
             Agent.RoamRadius = FMath::Min(Agent.RoamRadius, Habitat->LivestockRadius);
@@ -351,7 +352,7 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         }
         if (const auto* Origin = MythicNpcSpawner::ResolveOrigin(Living, Identity)) {
             const auto Scale = FMythicNpcCombat::ResolveScaling(*World, Identity.GetEntityId(), Origin->CombatLevel,
-                Body.Tier, Body.PartyHealth, Body.PartyDamage, true);
+                Job ? Job->Tier : Body.Tier, Body.PartyHealth, Body.PartyDamage, true);
             auto* Base = Baselines.Find(Kind);
             if (!Base) Base = &Baselines.Add(Kind, FMythicCombatPresentationProjectionRules::EstimateStartingPressure(World, Body.Effects));
             Fight.StartingPressure = static_cast<float>(*Base * Scale.HealthMult * Scale.DamageMult);

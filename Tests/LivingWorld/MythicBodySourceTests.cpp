@@ -36,6 +36,7 @@
 #include "System/MythicAssetManager.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "NavigationSystem.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
@@ -487,7 +488,7 @@ private:
                 const auto* Player = Target->FindComponentByClass<UMythicEntityPresentationComponent>();
                 if (!Player || !Player->GetAuthorityEntityId().IsValid()) return false;
                 WaitingFor = TEXT("a concealed raid site");
-                const auto Arrival = Director->RequestEncounter({Raid.RaidNPCType, Target->GetActorLocation(),
+                const auto Arrival = Director->RequestEncounter({Raid.RaidAssignment, Target->GetActorLocation(),
                     Raid.MinSpawnDistance, Raid.MaxSpawnDistance, Target.Get(), 1, Attempts++});
                 if (!Arrival.Lead.IsSet()) return false;
                 FMythicPlacementParams Placement;
@@ -508,11 +509,12 @@ private:
                 const auto* Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Member);
                 Test.TestTrue(TEXT("The raider has a Mass record, role, faction and encounter origin"),
                     Identity && Identity->Provenance == EMythicEntityIdentityProvenance::Encounter && Record.GetRoleTag().IsValid()
+                    && Record.GetAssignment().MatchesTag(Raid.RaidAssignment) && Record.GetAssignment() == Identity->Origin.Assignment
                     && Record.GetFaction().IsValid() && Manager.DoesEntityHaveElement<FMythicEncounterEntityTag>(Member));
                 Test.TestTrue(TEXT("One ordered attacker, one public body and no pawn"),
                     Fight && Fight->Focus == Player->GetAuthorityEntityId() && Fight->bOrdered && Fight->Reach > 0.f
                     && Views->Find(Member) && !Living->FindEmbodiedActor(Member)
-                    && Director->CountPursuers(Raid.RaidNPCType, Target.Get()) == 1);
+                    && Director->CountPursuers(Raid.RaidAssignment, Target.Get()) == 1);
                 return false;
             }
             return false;
@@ -524,6 +526,11 @@ private:
             if (!Host) return false;
             Test.TestTrue(TEXT("The combat lease belongs to this raider"),
                 Host->GetEntityId() == Id && Host->GetMassSource() == Member && Views->Find(Member) && !Living->FindEmbodiedActor(Member));
+            const auto& Active = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Member);
+            const auto* Job = Living->GetRoleCatalog().FindAssignment(Active.GetAssignment());
+            Test.TestTrue(TEXT("The combat lease carries this assignment, its tier and its bestiary page"),
+                Job && Host->Abilities().HasAllMatchingGameplayTags(Job->Traits)
+                && Host->Abilities().HasMatchingGameplayTag(Job->Tier) && Host->Abilities().HasMatchingGameplayTag(Job->Bestiary));
             if (!Test.TestTrue(TEXT("The target remains present until contact"), Target.IsValid())) return Finish();
             Controller = Cast<APlayerController>(Target->GetController());
             if (!Test.TestTrue(TEXT("The target is a possessed player"), Controller.IsValid())) return Finish();
@@ -531,7 +538,7 @@ private:
             return false;
         }
         WaitingFor = TEXT("retirement after losing the target");
-        if (Director->CountPursuers(Raid.RaidNPCType) || Living->HasHuskDemand(Member) || Views->Find(Member)
+        if (Director->CountPursuers(Raid.RaidAssignment) || Living->HasHuskDemand(Member) || Views->Find(Member)
             || (Manager.IsEntityActive(Member) && Manager.DoesEntityHaveElement<FMythicEncounterEntityTag>(Member))) return false;
         Test.TestFalse(TEXT("The player lost a pursuer without killing it"), Living->GetPersistentNPCRegistry()->IsPermaDead(Id));
         Test.TestFalse(TEXT("No body or reservation remains"), Living->FindEmbodiedActor(Member) || Living->FindHusk(Member));

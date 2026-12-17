@@ -27,9 +27,9 @@ public:
     UPROPERTY(EditInstanceOnly, BlueprintReadOnly, NonPIEDuplicateTransient, Category = "Designer Spawner")
     FGuid AuthoredWorldIdentityGuid;
 
-    /** Exact NPC type from the catalog. When set, its job, faction and public identity replace the defaults below. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Designer Spawner", meta = (Categories = "NPC.Type"))
-    FGameplayTag NamedType;
+    /** Exact assignment from the kind. It supplies the role, faction and identity shown at this post. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Designer Spawner", meta = (Categories = "Npc.Trait.Assignment"))
+    FGameplayTag Assignment;
 
     /** Job from the NPC catalog. It determines the resident's daily work, equipment and combat training. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Designer Spawner", meta = (Categories = "NPC.Role"))

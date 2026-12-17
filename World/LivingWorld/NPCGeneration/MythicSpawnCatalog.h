@@ -12,7 +12,6 @@
 
 #include "World/LivingWorld/Roles/MythicNpcRoleDefinition.h"
 
-class UNPCDefinition;
 class UMythicFactionDatabaseSettings;
 
 namespace MythicNpcSpawner {
@@ -42,9 +41,9 @@ struct FRoleCatalog {
     TArray<FMythicActivityDef> Activities;
     TArray<FMythicEncounterTemplate> Encounters;
     TArray<FMythicDialogueTemplate> Dialogue;
-    TArray<TStrongObjectPtr<UNPCDefinition>> Named;
-    TMap<FGameplayTag, TArray<UNPCDefinition*>> Candidates;
-    int32 NamedKeys = 0;
+    TArray<FMythicNpcAssignment> Assignments;
+    TMap<FGameplayTag, TArray<int32>> Candidates;
+    int32 AssignmentKeys = 0;
     int32 ActivityKeys = 0;
     int32 DialogueKeys = 0;
     int32 EncounterKeys = 0;
@@ -58,9 +57,9 @@ struct FRoleCatalog {
     int32 RoleKeys = 0;
     int32 Possessions = 0;
 
-    const UNPCDefinition* FindNamed(FGameplayTag Type) const;
+    const FMythicNpcAssignment* FindAssignment(FGameplayTag Key) const;
 
-    TConstArrayView<UNPCDefinition*> FindCandidates(FGameplayTag Request) const {
+    TConstArrayView<int32> FindCandidates(FGameplayTag Request) const {
         const auto* Matches = Candidates.Find(Request);
         if (Matches) return *Matches;
         return {};
@@ -75,8 +74,8 @@ struct FRoleCatalog {
 
 const FRoleCatalog& GetRoles();
 FRoleCatalog CompileRoleCatalog(const UMythicFactionDatabaseSettings* Factions,
-    TConstArrayView<UMythicNpcRoleDefinition*> Definitions, TConstArrayView<UNPCDefinition*> Named, EAudit Audit);
-FRoleCatalog LoadRoles(const UMythicFactionDatabaseSettings* Factions, EAudit Audit);
+    TConstArrayView<UMythicNpcRoleDefinition*> Definitions, const UMythicNpcKindDefinition* RoleKind, EAudit Audit);
+FRoleCatalog LoadRoles(const UMythicFactionDatabaseSettings* Factions, const UMythicNpcKindDefinition* RoleKind, EAudit Audit);
 
 struct FSpawnCatalog {
     TArray<TStrongObjectPtr<UMythicNpcKindDefinition>> Definitions;

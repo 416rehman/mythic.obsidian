@@ -60,6 +60,7 @@
 #include "Objectives/MythicObjectiveEvents.h"
 #include "Narrative/Dialogue/MythicDialogueComponent.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcAssignment.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Party/PartySubsystem.h"
 #include "UI/MythicDamageNumberSubsystem.h"
@@ -3096,9 +3097,7 @@ void AMythicPlayerController::ServerRecruitNpc_Implementation(AMythicNPCCharacte
         ClientReceiveNpcDialogue(NPC, NPC->SelectDialogueFor(this));
         return;
     }
-    // The gates UNPCDefinition documents. Checked here rather than on entry: this RPC is the ONLY interaction verb
-    // a recruitable NPC has (MythicNPCCharacter routes every interact through it and returns), so refusing early
-    // left them mute - no dialogue, no quest - instead of merely unrecruited.
+    // Refusing recruitment must leave conversation and quests available.
     {
         FGameplayTagContainer PlayerTags;
         if (const UAbilitySystemComponent *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(this)) {
@@ -3117,9 +3116,10 @@ void AMythicPlayerController::ServerRecruitNpc_Implementation(AMythicNPCCharacte
 
         const float Threshold = UMythicRelationsAndLawSettings::Get().RecruitStandingThreshold;
 
-        if (!FMythicRecruitRules::MeetsTagGate(PlayerTags, NPC->GetNPCDataRef().TagsRequiredToRecruit)) {
+        const auto* Job = NPC->GetNPCDataRef().FindAssignment();
+        if (Job && !FMythicRecruitRules::MeetsTagGate(PlayerTags, Job->TagsRequiredToRecruit)) {
             UE_LOG(Myth, Verbose, TEXT("ServerRecruitNpc: '%s' refused - the player lacks %s."),
-                   *GetNameSafe(NPC), *NPC->GetNPCDataRef().TagsRequiredToRecruit.ToStringSimple());
+                   *GetNameSafe(NPC), *Job->TagsRequiredToRecruit.ToStringSimple());
             ClientReceiveRecruitResult(NPC, false);
             return;
         }

@@ -7,7 +7,8 @@
 #include "GameplayEffect.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "World/Death/MythicCorpse.h"
-#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
+#include "AI/MythicTags_AI.h"
+#include "Knowledge/MythicTags_Knowledge.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "Itemization/Inventory/Fragments/Passive/YieldQualityFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -28,10 +29,6 @@ void UMythicNpcKindDefinition::PostEditChangeProperty(FPropertyChangedEvent& Eve
 }
 #endif
 
-float FMythicNpcBody::AwarenessRange() const {
-    return FMath::Max(Sight, MythicEncounter::GetTuning().Utility.MinimumAwarenessRange);
-}
-
 void FMythicNpcBody::SetDimensions(FMythicPlacementParams& Params) const {
     Params.CapsuleRadius = Radius * Scale;
     Params.CapsuleHalfHeight = HalfHeight * Scale;
@@ -49,7 +46,7 @@ bool FMythicNpcBody::IsValid(bool bModular) const {
         || !FMath::IsFinite(JumpHeight) || JumpHeight < 0.f
         || !(StopSpeed >= 0.f && StartSpeed >= 0.f && (StartSpeed == 0.f || StartSpeed >= StopSpeed))
         || !(LoseSight >= Sight && Sight >= 0.f) || !FMath::IsFinite(LoseSight)
-        || !Category.IsValid() || !Tier.IsValid() || Effects.IsEmpty()
+        || !Category.IsValid() || GetAITierInt(Tier) < 0 || Effects.IsEmpty()
         || Effects.ContainsByPredicate([](const auto& Effect) { return !Effect; })) return false;
     if (bModular) return Attack && !Strike && !Death;
     if (!Death || Death->GetSkeleton() != Rig->GetSkeleton()) return false;
@@ -58,14 +55,19 @@ bool FMythicNpcBody::IsValid(bool bModular) const {
         && Windup > 0.f && Windup <= StrikeDuration();
 }
 
+bool FMythicNpcAssignment::IsAdditionalTrait(FGameplayTag Trait) {
+    return Trait.MatchesTag(TAG_NPC_TRAIT) && Trait != TAG_NPC_TRAIT && !Trait.MatchesTag(TAG_NPC_ASSIGNMENT);
+}
+
 FTransform UMythicNpcKindDefinition::MeshAtFeet(float Scale) const {
     return FTransform(FRotator(0., Presentation.MeshForwardYaw, 0.), Body.Offset * Scale, FVector(Scale));
 }
 
 FMythicNpcCombatSpec UMythicNpcKindDefinition::MakeCombatSpec(const FMythicNPCData& Data, bool bUnarmed) const {
-    return {Data, Data.EntityId, Profile.KindTag, Body.Category, Body.Tier, Body.Bestiary,
+    const auto* Job = Data.FindAssignment();
+    return {Data, Data.EntityId, Profile.KindTag, Body.Category, Job ? Job->Tier : Body.Tier, Job ? Job->Bestiary : Body.Bestiary,
         bUnarmed ? TSubclassOf<UMythicGameplayAbility>() : Body.Attack, Body.Effects,
-        Body.Affixes.Get(), Body.PartyHealth, Body.PartyDamage};
+        Body.Affixes.Get(), Body.PartyHealth, Body.PartyDamage, Job};
 }
 
 FPrimaryAssetId UMythicNpcKindDefinition::GetPrimaryAssetId() const {
@@ -80,9 +82,10 @@ void UMythicNpcKindDefinition::Validate(FGameplayTag RoleKind, TArray<FString>& 
         Reject(TEXT("Select a registered kind and a localized name."));
     }
     for (const FGameplayTag Trait : Traits) {
-        if (!Trait.MatchesTag(TAG_NPC_TRAIT) || Trait == TAG_NPC_TRAIT) Reject(TEXT("Choose a trait below Npc.Trait."));
+        if (!FMythicNpcAssignment::IsAdditionalTrait(Trait)) Reject(TEXT("Select traits below Npc.Trait outside the assignment tree."));
     }
     if ((Profile.Habitat == EMythicNpcHabitat::Scheduled) != bRoles) Reject(TEXT("Scheduled homes require the role kind set in Mythic Identity."));
+    if (!bRoles && !Assignments.IsEmpty()) Reject(TEXT("Only a kind with scheduled roles can supply assignments."));
     if (!bRoles && (Profile.HomeSpacingCells < 1 || !FMath::IsFinite(Profile.RecoveryDays) || Profile.RecoveryDays <= 0.f)) {
         Reject(TEXT("Set a positive home spacing in cells and a positive replacement time in game days."));
     }
@@ -101,7 +104,7 @@ void UMythicNpcKindDefinition::Validate(FGameplayTag RoleKind, TArray<FString>& 
     }
     if (!Levels.IsValid()) Reject(TEXT("Choose a positive combat level range with minimum no higher than maximum."));
     if (bRoles && Profile.EmbodimentClass.IsNull()) Reject(TEXT("The role kind requires a body."));
-    if (!Body.IsValid(bRoles) || (!bRoles && !Body.Bestiary.IsValid())) {
+    if (!Body.IsValid(bRoles) || !Body.Bestiary.MatchesTag(CODEX_BESTIARY_ROOT) || Body.Bestiary == CODEX_BESTIARY_ROOT) {
         Reject(TEXT("Choose a rig, valid body dimensions, combat and reward data, a bestiary entry and matching animations."));
     }
     if (bRoles != Presentation.Provider.IsNull() || (!bRoles && (!Profile.EmbodimentClass.IsNull()

@@ -20,7 +20,6 @@ void BindPlacement(FMassEntityManager& Manager, const FMythicDesignerLiveNPC& Ro
     auto& Post = Manager.GetFragmentDataChecked<FMythicPlacementFragment>(Row.Entity);
     Post.Facing = Row.Placement.Rotator().Yaw;
     Post.bStationary = Row.bStationary;
-    Post.NamedType = Row.NamedType;
 }
 }
 
@@ -49,7 +48,7 @@ bool UMythicDesignerSpawnerRegistry::Spawn(FName Source, const FMythicNpcSpawnRe
         return false;
     }
     auto& State = States.FindOrAdd(Source);
-    const int32 Index = State.Alive.Add({Id, Feet, Members[0], bStationary || Roles.bPracticeTarget, Request.NamedType});
+    const int32 Index = State.Alive.Add({Id, Feet, Members[0], bStationary || Roles.bPracticeTarget});
     Owners.Emplace(Id, TPair<FName, int32>(Source, Index));
     ++State.SpawnsEver;
     State.bFinalLife = bFinalLife;
@@ -65,7 +64,7 @@ FMythicEntityId UMythicDesignerSpawnerRegistry::BindPost(const FMythicEntityId& 
     if (!State) {
         FMythicNpcSpawnRequest Request;
         Request.Purpose = EMythicNpcPurpose::Designer;
-        Request.NamedType = Type;
+        Request.Assignment = Type;
         Request.Location = Feet.GetLocation();
         Request.Cell = WorldOwner->GetTerritoryGrid()->WorldToCell(Request.Location);
         Request.AuthoredGuid = Site.GetAuthorityGuid();
@@ -74,7 +73,9 @@ FMythicEntityId UMythicDesignerSpawnerRegistry::BindPost(const FMythicEntityId& 
     }
     if (!State || State->bPermaDead || State->Alive.Num() != 1) return {};
     const auto& Row = State->Alive[0];
-    if (!Row.bStationary || Row.NamedType != Type || Row.EntityId.GetAuthorityGuid() != Site.GetAuthorityGuid()
+    const auto* Records = WorldOwner->GetPersistentNPCRegistry();
+    const auto* Record = Records ? Records->FindIdentityRecord(Row.EntityId) : nullptr;
+    if (!Row.bStationary || !Record || Record->Origin.Assignment != Type || Row.EntityId.GetAuthorityGuid() != Site.GetAuthorityGuid()
         || Posts.Contains(Row.EntityId)) return {};
     Posts.Add(Row.EntityId, MoveTemp(Changed));
     return Row.EntityId;
@@ -213,7 +214,7 @@ void UMythicDesignerSpawnerRegistry::SerializeCheckpoint(FArchive &Ar, FCheckpoi
         if (Ar.IsLoading()) State.Alive.SetNum(Num);
         for (auto& Row : State.Alive) {
             FGuid Guid = Row.EntityId.GetAuthorityGuid();
-            Ar << Guid << Row.Placement << Row.bStationary << Row.NamedType;
+            Ar << Guid << Row.Placement << Row.bStationary;
             if (!Guid.IsValid() || !Row.Placement.IsValid()) { Ar.SetError(); return; }
             if (Ar.IsLoading()) Row.EntityId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, Guid);
         }

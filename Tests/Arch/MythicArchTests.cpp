@@ -287,8 +287,7 @@ bool RequireLoadedModule(FAutomationTestBase &Test, FReport &Report, const FStri
     return false;
 }
 
-/** Top-level Name, GameplayTag or Guid properties named after their class, such as NPCId on UNPCDefinition: the
- *  asset's own identity, as opposed to a reference to another asset's. */
+/** The asset's own identity can be a name, tag or GUID stored under the class name. */
 TArray<const FProperty *> IdentityProperties(const UClass *Class) {
     TArray<const FProperty *> Out;
     for (TFieldIterator<FProperty> It(Class); It; ++It) {

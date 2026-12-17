@@ -71,9 +71,9 @@ struct MYTHIC_API FMythicFarmRaidConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm", meta = (ClampMin = "0.0"))
     float PerCellCooldownSeconds = 0.f;
 
-    /** NPC type sent to raid a farm. Choose an available type to permit dispatch or clear it to prevent raids. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm")
-    FGameplayTag RaidNPCType;
+    /** Combat assignment to raid a farm. A parent tag draws from its eligible jobs. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm", meta = (Categories = "Npc.Trait.Assignment"))
+    FGameplayTag RaidAssignment;
 
     /** NPCs in a basic farm raid, at least one. Raise for larger groups or lower to reduce pressure on farmers. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm", meta = (ClampMin = "1"))

@@ -41,6 +41,7 @@ struct MYTHIC_API FMythicNpcOrigin {
     FGameplayTag Role;
     FMythicFactionId Faction;
     int32 CombatLevel = 0;
+    FGameplayTag Assignment;
 
     bool IsSet() const { return CombatLevel > 0; }
 };
@@ -135,7 +136,7 @@ class MYTHIC_API UMythicPersistentNPCRegistry : public UObject {
 
 public:
     /** Bump with LivingWorldSaveVersion on any change to the serialized layout. */
-    static constexpr int32 SaveVersion = 9;
+    static constexpr int32 SaveVersion = 10;
 
     /** Allocates and records a fresh canonical LivingWorld identity; invalid provenance fails closed. */
     FMythicEntityId AllocateEntityIdentity(

@@ -74,7 +74,9 @@ struct FMythicDebugProfile {
     FGameplayTag Role;
     FMythicFactionId Faction;
     FGameplayTag Intent;
+    FGameplayTag Assignment;
 
+    const FGameplayTagContainer& Traits() const;
     static FMythicDebugProfile Read(const FMythicIdentityFragment& Identity, const FMythicNpcFightFragment* Fight,
         const FMythicScheduleFragment* Schedule, const FMythicNpcAgentFragment* Agent);
     FString Describe() const;

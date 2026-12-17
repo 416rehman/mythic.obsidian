@@ -53,14 +53,14 @@ bool FMythicDirectorSettingsTest::RunTest(const FString &) {
         && Director.Pacing.LowHealthPct < Director.Pacing.RecoveredHealthPct)) return false;
     if (Director.bEnableBountyHunters) {
         TestTrue(TEXT("bounty hunters have an authored type and threat tiers"),
-            Bounty.HunterNPCType.IsValid() && !Bounty.TierThresholds.IsEmpty());
+            Bounty.HunterAssignment.IsValid() && !Bounty.TierThresholds.IsEmpty());
         for (int32 Index = 0; Index < Bounty.TierThresholds.Num(); ++Index) {
             TestEqual(TEXT("each pursuit threshold opens the right tier"),
                 MythicBounty::ResolveBountyTier(Bounty.TierThresholds[Index], Bounty.TierThresholds), Index);
         }
     }
     TestTrue(TEXT("a farm at the warning threshold gets the authored raid size"), !Director.bEnableFarmRaids
-        || (Director.FarmRaids.RaidNPCType.IsValid() && Director.FarmRaids.FarmRaidThreshold > 0.f
+        || (Director.FarmRaids.RaidAssignment.IsValid() && Director.FarmRaids.FarmRaidThreshold > 0.f
         && FMythicRegionalPressureRules::RaidPackCount(Director.FarmRaids.FarmRaidThreshold,
             Director.FarmRaids.FarmRaidThreshold, Director.FarmRaids.RaidBaseCount, Director.FarmRaids.RaidMaxCount)
             == Director.FarmRaids.RaidBaseCount));

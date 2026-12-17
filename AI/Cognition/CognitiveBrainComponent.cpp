@@ -30,7 +30,6 @@
 #include "AbilitySystemComponent.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
-#include "AI/NPCs/NPCDefinition.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Player/MythicPlayerController.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
@@ -873,7 +872,7 @@ FText SelectNpcLine(UMythicLivingWorldSubsystem &Living, FGameplayTag Role, FMyt
 
 struct FNpcConversation {
     UMythicContextActionDefinition *Action = nullptr;
-    const UNPCDefinition *Post = nullptr;
+    const FMythicNpcAssignment *Post = nullptr;
     UMythicLivingWorldSubsystem *Living = nullptr;
     FMassEntityHandle Entity;
     uint32 Revision = 0;
@@ -892,8 +891,7 @@ struct FNpcConversation {
         const auto *Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity);
         const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
         if (!Agent || Agent->bEngaged || !Identity || Identity->GetEntityId() != Id) return false;
-        const auto *Placement = Manager.GetFragmentDataPtr<FMythicPlacementFragment>(Entity);
-        Post = Placement && Placement->NamedType.IsValid() ? Living->GetRoleCatalog().FindNamed(Placement->NamedType) : nullptr;
+        Post = Living->GetRoleCatalog().FindAssignment(Identity->GetAssignment());
         if (Post && Post->bPracticeTarget) {
             if (Post->PracticeInstructions.IsEmpty()) return false;
             Action = Post->ReadAction;

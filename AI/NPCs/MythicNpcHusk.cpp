@@ -85,18 +85,20 @@ void AMythicNpcHusk::Prepare(const UMythicNpcKindDefinition &Defaults, bool bUna
 }
 
 bool AMythicNpcHusk::Bind(FMassEntityHandle Entity, const FMythicIdentityFragment &Identity, int32 Level,
-                           const FTransform &Transform, const FMythicCondition &Condition, bool bEquip, bool bPractice) {
+                           const FTransform &Transform, const FMythicCondition &Condition, bool bEquip) {
     if (!Profile || !Condition.Subject.IsValid() || Source.IsSet() || !Entity.IsSet() || !Transform.IsValid()) return false;
     SetActorTransform(Transform);
     Source = Entity;
     Kind = Identity.GetKindTag();
     Data.EntityId = Condition.Subject;
     Data.Role = Identity.GetRoleTag();
+    Data.Assignment = Identity.GetAssignment();
     Data.CombatLevel = Level;
     ++Activation;
-    Life->BindEntityIdentity(Data.EntityId, Entity, Condition.Life.bRevivable, bPractice);
+    const auto Spec = Profile->MakeCombatSpec(Data, bCivilian);
+    Life->BindEntityIdentity(Data.EntityId, Entity, Condition.Life.bRevivable, Spec.Job && Spec.Job->bPracticeTarget);
     Life->InitializeWithAbilitySystem(ASC);
-    if (!Life->IsInitialized() || !Combat.Initialize(*ASC, *Life, *Vitals, Profile->MakeCombatSpec(Data, bCivilian))) return false;
+    if (!Life->IsInitialized() || !Combat.Initialize(*ASC, *Life, *Vitals, Spec)) return false;
     if (bEquip) {
         auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
         const auto *Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
@@ -157,7 +159,6 @@ void AMythicNpcHusk::Park() {
     Defense->ClearBuildupDeadlines();
     Combat.Reset(*ASC, GetAttackClass());
     Life->ClearEntityBinding();
-    Data.EntityId.Reset();
-    Data.Role = {};
+    Data = {};
     Kind = {};
 }

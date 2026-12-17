@@ -13,7 +13,7 @@
 namespace {
 MythicNpcSpawner::FRoleCatalog LoadShippedGroups(FAutomationTestBase& Test) {
     const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
-    auto Catalog = MythicNpcSpawner::LoadRoles(Factions, MythicNpcSpawner::EAudit::LoadAssets);
+    auto Catalog = MythicNpcSpawner::LoadRoles(Factions, MythicNpcSpawner::GetKinds().RoleKind, MythicNpcSpawner::EAudit::LoadAssets);
     Test.AddInfo(Catalog.Report());
     for (const auto& Error : Catalog.Errors) Test.AddError(Error);
     return Catalog;
@@ -111,7 +111,7 @@ bool FMythicGroupPickTemplateTest::RunTest(const FString&) {
     const auto Catalog = LoadShippedGroups(*this);
     if (!Catalog.Errors.IsEmpty() || Catalog.Groups.IsEmpty()) return false;
     const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.Get();
-    const auto Runtime = MythicNpcSpawner::LoadRoles(Factions, MythicNpcSpawner::EAudit::References);
+    const auto Runtime = MythicNpcSpawner::LoadRoles(Factions, MythicNpcSpawner::GetKinds().RoleKind, MythicNpcSpawner::EAudit::References);
     if (!TestTrue(TEXT("The runtime and audit load the same number of groups"),
         Runtime.Errors.IsEmpty() && Runtime.Groups.Num() == Catalog.Groups.Num())) return false;
 

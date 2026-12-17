@@ -1861,7 +1861,7 @@ bool FMythicRoleFromContextTest::RunTest(const FString &Parameters) {
 
     {
         const auto *FactionSettings = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
-        const auto Catalog = LoadRoles(FactionSettings, EAudit::References);
+        const auto Catalog = LoadRoles(FactionSettings, GetKinds().RoleKind, EAudit::References);
         if (!TestTrue(TEXT("Shipped role keys resolve"), Catalog.Errors.IsEmpty() && !Catalog.Rows.IsEmpty())) return false;
         FSpawnPlan Draw;
 

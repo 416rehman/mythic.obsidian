@@ -2,6 +2,7 @@
 
 #include "MythicAIController.h"
 #include "MythicNPCCharacter.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcAssignment.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -123,10 +124,11 @@ void AMythicAIController::OnPossess(APawn *InPawn) {
     if (!NPC || !SightConfig || !AIPerception) {
         return;
     }
-    const FMythicNPCData Data = NPC->GetNPCData();
-    float Sight = Data.SightRadius;
-    float LoseSight = Data.LoseSightRadius;
-    float Angle = Data.PeripheralVisionAngleDegrees;
+    const auto* Job = NPC->GetNPCDataRef().FindAssignment();
+    const auto* Defaults = GetClass()->GetDefaultObject<AMythicAIController>()->SightConfig.Get();
+    float Sight = Job ? Job->SightRadius : Defaults->SightRadius;
+    float LoseSight = Job ? Job->LoseSightRadius : Defaults->LoseSightRadius;
+    float Angle = Job ? Job->PeripheralVisionAngleDegrees : Defaults->PeripheralVisionAngleDegrees;
     SanitizePerception(Sight, LoseSight, Angle);
 
     SightConfig->SightRadius = Sight;
@@ -1067,28 +1069,9 @@ ETeamAttitude::Type AMythicAIController::GetTeamAttitudeTowards(const AActor &Ot
     const FMythicFactionId OtherFaction = MythicCurrency::ResolveActorFaction(OtherActor, FactionDB);
 
     if (OtherFaction.IsValid()) {
-        if (OtherFaction == MyFaction) {
-            return ETeamAttitude::Friendly;
-        }
-        // The live diplomacy relation sets the baseline stance; the NPC's authored per-faction delta
-        // biases it (a raider hates the law harder than his faction does), then the shared standing
-        // thresholds band the sum. Data never replaces the sim, it leans on it.
-        float Stance = FactionDB->GetRelationStandingBaseline(FactionDB->GetRelationship(MyFaction, OtherFaction));
-        if (const AMythicNPCCharacter *MyNPC = Cast<AMythicNPCCharacter>(MyPawn)) {
-            const TMap<FGameplayTag, float> &Personal = MyNPC->GetNPCDataRef().AffiliationOverrides;
-            if (Personal.Num() > 0) {
-                FMythicFactionData OtherData;
-                if (FactionDB->GetFaction(OtherFaction, OtherData)) {
-                    if (const float *Delta = Personal.Find(OtherData.FactionTag)) {
-                        Stance = FMath::Clamp(Stance + *Delta, -100.0f, 100.0f);
-                    }
-                }
-            }
-        }
-        const UMythicFactionStandingComponent *StandingDefaults = GetDefault<UMythicFactionStandingComponent>();
-        return UMythicFactionDatabase::BandStanding(Stance,
-                                                    StandingDefaults->GetHostileThreshold(),
-                                                    StandingDefaults->GetFriendlyThreshold());
+        const auto* NPC = Cast<AMythicNPCCharacter>(MyPawn);
+        const auto* Job = NPC ? NPC->GetNPCDataRef().FindAssignment() : nullptr;
+        return UMythicFactionDatabase::BandStanding(FactionDB->RegardBetween(MyFaction, OtherFaction, Job).Faction, -1.f, 1.f);
     }
 
     if (const APawn *OtherPawn = Cast<APawn>(OtherActor)) {

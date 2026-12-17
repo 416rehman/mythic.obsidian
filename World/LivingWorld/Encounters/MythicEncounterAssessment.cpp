@@ -90,6 +90,7 @@ float MythicEncounter::HerdThreatFromWound(float HealthLostFraction, const FMyth
 void FMythicEncounterUtilityInput::ReadStance(const FMythicStance& Stance, const FMythicEncounterBias& Bias,
                                                 const FMythicEncounterUtilityTuning& Rules) {
     Grievance = Stance.Grievance;
+    FightBias = Stance.FightBias;
     Predation = Stance.Weights.Predation * Bias.Appetite;
     Competition = Stance.Weights.Competition;
     Threat = FMath::Max3(Stance.Weights.Threat * Bias.Caution, Grievance * Rules.ThreatenedThreat,
@@ -110,10 +111,10 @@ FMythicEncounterUtilityChoice ChooseMythicEncounterUtility(const FMythicEncounte
     const float Interest = FMath::Max3(Input.Threat, Input.Competition, Stake);
     const float Approach = Input.Approach * Interest;
     const float Resolve = Rules.ResolveWeight * Stake * Input.Readiness * FMath::Max(0.0f, Input.Advantage + Rules.ResolveAdvantageOffset);
-    const float Danger = Input.Risk * (Rules.DangerRiskBase + Rules.DangerRiskPerProximity * Input.Proximity
+    const float Danger = (Input.Risk * (Rules.DangerRiskBase + Rules.DangerRiskPerProximity * Input.Proximity
             + Rules.DangerRiskPerFatigue * (1.0f - Input.Readiness)) + Rules.DangerPerApproach * Approach
         + (Input.bThreatening ? Rules.DangerWhenThreatened : 0.0f) + (Input.bHitUs ? Rules.DangerWhenStruck : 0.0f)
-        + (Input.bHitAlly ? Rules.DangerWhenAllyStruck : 0.0f) + (Input.bReported ? Rules.DangerWhenReported : 0.0f) - Resolve;
+        + (Input.bHitAlly ? Rules.DangerWhenAllyStruck : 0.0f) + (Input.bReported ? Rules.DangerWhenReported : 0.0f) - Resolve) * (1.f - Input.FightBias);
     FMythicEncounterUtilityChoice Choice{Mode::Idle, Rules.MinimumInterest, Stake};
     const auto Consider = [&](Mode CandidateMode, float Utility) {
         const float Score = Utility + (Utility > Rules.MinimumInterest && CandidateMode == Input.PreviousMode ? Rules.TargetCommitment : 0.0f);
@@ -138,7 +139,7 @@ FMythicEncounterUtilityChoice ChooseMythicEncounterUtility(const FMythicEncounte
         return Choice;
     }
 
-    const float Drive = Input.Temperament * Input.Readiness;
+    const float Drive = Input.Temperament * Input.Readiness * (1.f + Input.FightBias);
     if (Input.Predation > 0.0f && Input.Hunger >= Rules.HuntMinimumHunger) {
         const float Opportunity = Input.Predation * FMath::Lerp(Rules.HuntHungerFloor, 1.0f, Input.Hunger)
             * FMath::Lerp(Rules.HuntProximityFloor, 1.0f, Input.Proximity);
