@@ -1,0 +1,184 @@
+#pragma once
+
+#include "Mass/MythicMassPalette.h"
+#include "Mass/MythicMassRowEvents.h"
+#include "MassEntityQuery.h"
+#include "MassProcessor.h"
+#include "MassRepresentationTypes.h"
+#include "MassSkinnedMeshRepresentationTypes.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "UObject/StrongObjectPtr.h"
+#include "World/Entity/MythicEntityPresentationTypes.h"
+#include "MythicNpcPresentation.generated.h"
+
+class UAnimSequenceTransformProviderData;
+class UMaterialInstanceDynamic;
+class UMythicAppearanceCatalog;
+struct FStreamableHandle;
+struct FMythicAppearancePart;
+struct FMythicNpcFrame;
+struct FMythicNpcView;
+
+struct FMythicNpcPresentationStats {
+    int32 Instances = 0;
+    int32 Ready = 0;
+    int32 PartInstances = 0;
+    int32 PaletteInstances = 0;
+    int32 MaterialBatches = 0;
+    int32 ActiveMaterialBatches = 0;
+    int32 ReadyPartTracks = 0;
+    int32 Moving = 0;
+    int32 ActiveRowEvents = 0;
+};
+
+// Mass copies this payload directly into the instance custom data stream.
+struct FMythicMassPaletteData {
+    float Values[MythicMassPalette::NumFloats];
+    explicit FMythicMassPaletteData(TConstArrayView<float> Encoded) {
+        check(Encoded.Num() == MythicMassPalette::NumFloats);
+        FMemory::Memcpy(Values, Encoded.GetData(), sizeof(Values));
+    }
+};
+static_assert(sizeof(FMythicMassPaletteData) == MythicMassPalette::NumFloats * sizeof(float));
+
+struct FMythicNpcGait {
+    float IdleLength = 0.f;
+    float WalkInput = 0.f;
+    float RunInput = 0.f;
+    float WalkLength = 0.f;
+    float RunLength = 0.f;
+    int32 Layer = INDEX_NONE;
+};
+
+USTRUCT()
+struct FMythicMassPresentationMotion : public FMassFragment {
+    GENERATED_BODY()
+    FTransform LastTransform;
+    FMythicMassRowEventPlaybackState RowEventPlayback;
+    uint32 ActiveBaseEventSequence = 0;
+    float Phase = 0.f;
+    float WalkWeight = 0.f;
+    float RunWeight = 0.f;
+};
+template<> struct TMassFragmentTraits<FMythicMassPresentationMotion> {
+    enum { AuthorAcceptsItsNotTriviallyCopyable = true };
+};
+
+using FMythicNpcMeshes = TArray<FSkinnedMeshInstanceVisualizationDescHandle, TInlineAllocator<8>>;
+
+USTRUCT()
+struct FMythicNpcVisual : public FMassFragment {
+    GENERATED_BODY()
+    FMythicEntityPresentationInstance Instance;
+    FMassEntityHandle Agent;
+    FMythicNpcMeshes Meshes;
+    TArray<FMythicMassPaletteData> Palettes;
+    FMythicNpcGait Gait;
+    FGuid OutfitIncarnation;
+    int32 Revision = 0;
+    uint8 Kind = 0;
+    uint8 Coat = 0;
+    EMythicNpcRig Rig = EMythicNpcRig::Modular;
+    bool bSubmitted = false;
+    bool bNativeVisible = false;
+
+    bool Matches(const FMythicNpcFrame& Frame) const;
+};
+template<> struct TMassFragmentTraits<FMythicNpcVisual> {
+    enum { AuthorAcceptsItsNotTriviallyCopyable = true };
+};
+
+UCLASS()
+class UMythicNpcPresentationSubsystem final : public UWorldSubsystem {
+    GENERATED_BODY()
+public:
+    virtual bool DoesSupportWorldType(EWorldType::Type Type) const override;
+    virtual void OnWorldBeginPlay(UWorld& World) override;
+    virtual void OnWorldEndPlay(UWorld& World) override;
+    virtual void Deinitialize() override;
+    FMassEntityHandle FindVisual(const FMythicEntityPresentationInstance& Instance) const { return Visible.FindRef(Instance); }
+    bool IsDrawn(const FMythicEntityPresentationInstance& Instance) const;
+    const FMythicNpcPresentationStats& GetPresentationStats() const { return Stats; }
+    void BeginRide(FMythicEntityPresentationInstance Instance, const AActor& Seat);
+    void Hide(const FMythicEntityPresentationInstance& Instance);
+    void EndRide(FMythicEntityPresentationInstance Instance, const AActor& Seat);
+    bool IsRidden(FMythicEntityPresentationInstance Instance) const { return Riding.Contains(Instance); }
+
+private:
+    friend class UMythicNpcPresentationProcessor;
+    friend class FMythicNpcVisualAdmissionTest;
+
+    struct FCandidate {
+        FMassEntityHandle Agent;
+        const FMythicNpcView* View;
+        double DistanceSquared;
+
+        bool operator<(const FCandidate& Other) const;
+    };
+
+    struct FMeshResource {
+        FSkinnedMeshInstanceVisualizationDescHandle Mesh;
+        FMythicNpcGait Gait;
+    };
+    struct FAssetLoad {
+        TSharedPtr<FStreamableHandle> Handle;
+        double RetryAfter = 0.;
+
+        bool IsPending() const;
+        void Request(double Now, int32& Remaining, TConstArrayView<FSoftObjectPath> Paths);
+    };
+    struct FPartResource : FMeshResource {
+        TWeakObjectPtr<UAnimSequenceTransformProviderData> Provider;
+        TMap<FName, uint16> SlotMasks;
+        TArray<TStrongObjectPtr<UMaterialInstanceDynamic>> Materials;
+        FAssetLoad Load;
+    };
+    struct FStationaryResource {
+        FAssetLoad Load;
+        FStaticMeshInstanceVisualizationDescHandle Mesh;
+    };
+    struct FStationaryInstance {
+        FMassEntityHandle Agent;
+        FStaticMeshInstanceVisualizationDescHandle Mesh;
+    };
+    struct FStreamBudget {
+        int32 Loads;
+        int32 Batches;
+    };
+
+    const FMeshResource* ResolveMesh(uint8 Kind, uint8 Coat, FStreamBudget& Budget);
+    const FPartResource* ResolvePart(const UMythicAppearanceCatalog& Catalog, const FMythicAppearancePart& Definition,
+        FStreamBudget& Budget);
+    bool ResolveAppearance(const FMythicNpcFrame& Frame, FMythicNpcVisual& Visual, FStreamBudget& Budget);
+    bool ShowStationary(const FCandidate& Candidate, FStreamBudget& Budget);
+    void WithdrawStationary();
+    void Withdraw(FMassInstancedSkinnedMeshInfoArrayView& Infos, FMassEntityHandle Entity, FMythicNpcVisual& Visual);
+    void FinishWithdrawals(UWorld* World, ELevelTick TickType, float DeltaSeconds);
+    void Refresh(float DeltaSeconds);
+
+    TMap<FMythicEntityPresentationInstance, FMassEntityHandle> Visible;
+    TMap<FMythicEntityPresentationInstance, TWeakObjectPtr<const AActor>> Riding;
+    TMap<FMythicEntityPresentationInstance, FStationaryInstance> Stationary;
+    TMap<FName, FStationaryResource> StationaryResources;
+    TMap<FMassEntityHandle, FMythicNpcMeshes> PendingWithdrawals;
+    TMap<FName, FPartResource> Parts;
+    TMap<uint16, FMeshResource> Meshes;
+    TMap<FSoftObjectPath, FAssetLoad> Loads;
+    TSet<FMythicEntityPresentationInstance> Keep;
+    TArray<FCandidate> Pending;
+    TArray<float> EncodedPalette;
+    FMythicNpcPresentationStats Stats;
+    double NextRefreshTime = 0.;
+};
+
+UCLASS()
+class UMythicNpcPresentationProcessor : public UMassProcessor {
+    GENERATED_BODY()
+public:
+    UMythicNpcPresentationProcessor();
+protected:
+    virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
+    virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context) override;
+private:
+    FMassEntityQuery Query;
+};

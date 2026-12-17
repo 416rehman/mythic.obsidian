@@ -34,6 +34,7 @@ bool FMythicNpcBody::IsValid(bool bModular) const {
         || !(HalfHeight >= Radius && Radius > 0.f) || !FMath::IsFinite(HalfHeight)
         || !(GroundAlignment >= 0.f && GroundAlignment <= 1.f)
         || !(AccelerationSeconds > 0.f && FMath::IsFinite(AccelerationSeconds))
+        || !FMath::IsFinite(JumpHeight) || JumpHeight < 0.f
         || !(StopSpeed >= 0.f && StartSpeed >= 0.f && (StartSpeed == 0.f || StartSpeed >= StopSpeed))
         || !(LoseSight >= Sight && Sight >= 0.f) || !FMath::IsFinite(LoseSight)
         || !Category.IsValid() || !Tier.IsValid() || Effects.IsEmpty()

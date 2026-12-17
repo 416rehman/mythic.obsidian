@@ -1,5 +1,7 @@
 #include "Player/MythicOcclusionMaterialCameraNode.h"
 
+#include "Components/InstancedSkinnedMeshComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Core/BuiltInCameraVariables.h"
 #include "Core/CameraEvaluationContext.h"
@@ -24,6 +26,8 @@ void UMythicCameraOcclusionSubsystem::Deinitialize() {
 }
 
 void UMythicCameraOcclusionSubsystem::Apply(UPrimitiveComponent& Component, UMaterialInterface& Fade) {
+    // A component material override would fade every instance in the batch.
+    if (Component.IsA<UInstancedStaticMeshComponent>() || Component.IsA<UInstancedSkinnedMeshComponent>()) return;
     const int32 Count = Component.GetNumMaterials();
     if (Count == 0) return;
     auto& Entry = Overrides.FindOrAdd(&Component);

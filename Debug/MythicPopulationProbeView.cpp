@@ -1,8 +1,6 @@
 #include "Debug/MythicPopulationProbeView.h"
-#include "Settings/MythicPopulationSettings.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimSequenceTransformProviderData.h"
 #include "Animation/Skeleton.h"
@@ -11,29 +9,15 @@
 #include "Dom/JsonObject.h"
 #include "Engine/SkinnedAsset.h"
 #include "Engine/World.h"
-#include "EngineUtils.h"
-#include "GameFramework/PlayerController.h"
-#include "GameFramework/GameStateBase.h"
-#include "HAL/FileManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
-#include "MassEntityQuery.h"
-#include "MassExecutionContext.h"
-#include "Mass/MythicMassHumanoids.h"
-#include "Mass/MythicMassHumanoidView.h"
-#include "Mass/MythicMassPalette.h"
+#include "Mass/MythicNpcPresentation.h"
+#include "Replication/MythicNpcReplication.h"
 #include "MassEntitySubsystem.h"
-#include "MassCharacterTrajectoryFragments.h"
-#include "MassCharacterTrajectoryTypes.h"
-#include "MassSpringMovementFragments.h"
 #include "MassRepresentationSubsystem.h"
-#include "Misc/FileHelper.h"
-#include "Misc/Paths.h"
 #include "Player/MythicOcclusionMaterialCameraNode.h"
-#include "Serialization/JsonSerializer.h"
-#include "World/Entity/MythicEntityPresentationComponent.h"
+#include "Settings/MythicPopulationSettings.h"
 
 namespace MythicPopulationProbe {
-constexpr int32 GestureLayer = 2;
 
 void VectorField(FJsonObject& Object, const TCHAR* Key, const FVector& Value);
 void Outfit(FJsonObject& Out, const FMythicAppearancePublicState& State);
@@ -83,7 +67,7 @@ static void SamplePaletteCatalog(FJsonObject& Out, const UMythicAppearanceCatalo
     Out.SetObjectField(TEXT("palette_catalog"), Schema);
 }
 
-void SampleMaterials(FJsonObject& Out, const UMeshComponent& Mesh, const USkinnedAsset& Asset) {
+static TArray<TSharedPtr<FJsonValue>> SampleMaterials(const UMeshComponent& Mesh, const USkinnedAsset& Asset) {
     TArray<TSharedPtr<FJsonValue>> Slots;
     for (int32 I = 0; I < Mesh.GetNumMaterials(); ++I) {
         auto Slot = MakeShared<FJsonObject>();
@@ -117,7 +101,7 @@ void SampleMaterials(FJsonObject& Out, const UMeshComponent& Mesh, const USkinne
         }
         Slots.Add(MakeShared<FJsonValueObject>(Slot));
     }
-    Out.SetArrayField(TEXT("materials"), Slots);
+    return Slots;
 }
 
 static void SequenceFeet(FJsonObject& Row, const UAnimSequence& Sequence, double Position, const FTransform& WorldTransform) {
@@ -176,17 +160,75 @@ static void Layers(FJsonObject& Row, const UAnimSequenceTransformProviderDataIns
     Row.SetArrayField(TEXT("layers"), Layers);
 }
 
-void SampleHumanoidView(FJsonObject& Out, UWorld& World, APlayerController& Viewer, const FString& FocusInstance, bool& bCatalogSampled) {
+template<typename Visitor>
+static void VisitTracks(FMassInstancedSkinnedMeshInfoArrayView& Infos, const FMythicNpcVisual& Visual,
+                        FMassEntityHandle Entity, Visitor&& Visit) {
+    for (const auto Handle : Visual.Meshes) {
+        if (!Infos.IsValidIndex(Handle.ToIndex())) {
+            continue;
+        }
+        const auto* Range = Infos[Handle.ToIndex()].GetLODSignificanceRange(0.f);
+        if (!Range || !Range->InstancedSkinnedMeshSharedDataPtr) {
+            continue;
+        }
+        for (const auto& Key : Range->SkinnedMeshComponentRefs) {
+            const auto* Data = Range->InstancedSkinnedMeshSharedDataPtr->GetDataForKey(Key);
+            const auto* Component = Data ? Data->GetInstancedSkinnedMeshComponent() : nullptr;
+            const auto* Track = Data ? Data->GetEntityToTrackMap().Find(Entity) : nullptr;
+            const auto* Primitive = Data ? Data->GetEntityToPrimitiveIdMap().Find(Entity) : nullptr;
+            const auto* Player = Component ? Cast<UAnimSequenceTransformProviderDataInstance>(Component->GetTransformProvider()) : nullptr;
+            FTransform Transform;
+            if (!Component || !Component->GetSkinnedAsset() || !Player || !Track || !Primitive
+                    || !Component->GetInstanceTransform(*Primitive, Transform, true)) {
+                continue;
+            }
+            Visit(Handle, Component, Track, Primitive, Player, Transform);
+        }
+    }
+}
+
+void SampleJumpTracks(FJsonObject& Out, UWorld& World, const FMythicEntityPresentationInstance& Instance, EMythicNpcRig Rig) {
+    const auto* Presentation = World.GetSubsystem<UMythicNpcPresentationSubsystem>();
+    auto* Representation = World.GetSubsystem<UMassRepresentationSubsystem>();
+    const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
+    if (!Presentation || !Representation || !Mass) return;
+    const auto Entity = Presentation->FindVisual(Instance);
+    const auto& Manager = Mass->GetEntityManager();
+    if (!Manager.IsEntityActive(Entity)) return;
+    const auto* Visual = Manager.GetFragmentDataPtr<FMythicNpcVisual>(Entity);
+    if (!Visual || !Visual->bNativeVisible) return;
+    const auto& Clip = UMythicPopulationSettings::Get().LayersFor(Rig).Landing;
+    TArray<TSharedPtr<FJsonValue>> Tracks;
+    auto Infos = Representation->GetMutableInstancedSkinnedMeshInfos();
+    VisitTracks(Infos, *Visual, Entity, [&](auto, auto* Component, auto* Track, auto* Primitive, auto* Player, const FTransform& Pose) {
+        if (!Component->IsRenderStateCreated() || !Component->IsVisible() || Component->bHiddenInGame) return;
+        auto Part = MakeShared<FJsonObject>();
+        Part->SetNumberField(TEXT("component"), Component->GetUniqueID());
+        Part->SetNumberField(TEXT("track"), *Track);
+        Part->SetNumberField(TEXT("primitive"), Primitive->GetAsIndex());
+        Part->SetNumberField(TEXT("z"), Pose.GetLocation().Z);
+        if (Clip.IsValid() && Clip.LayerIndex > 0 && Clip.LayerIndex < Player->GetNumLayers()
+            && Player->GetSequenceIndex(*Track, Clip.LayerIndex) == Clip.SequenceIndex) {
+            Part->SetNumberField(TEXT("brace"), Player->GetLayerWeight(*Track, Clip.LayerIndex));
+        }
+        Tracks.Add(MakeShared<FJsonValueObject>(Part));
+    });
+    Out.SetNumberField(TEXT("expected"), Visual->Meshes.Num());
+    Out.SetArrayField(TEXT("tracks"), Tracks);
+}
+
+void SampleNpcView(FJsonObject& Out, UWorld& World, const FString& FocusInstance, bool& bCatalogSampled) {
     if (const auto* Occlusion = World.GetSubsystem<UMythicCameraOcclusionSubsystem>()) {
         Out.SetNumberField(TEXT("camera_occluded_components"), Occlusion->GetNumOccludedComponents());
     }
-    auto* Humanoids = World.GetSubsystem<UMythicMassHumanoidSubsystem>();
+    const auto* Presentation = World.GetSubsystem<UMythicNpcPresentationSubsystem>();
+    const auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
     auto* Representation = World.GetSubsystem<UMassRepresentationSubsystem>();
     auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
-    if (!Humanoids || !Representation || !Mass) {
+    if (!Presentation || !Representation || !Mass || !Views) {
         return;
     }
-    const auto Stats = Humanoids->GetPresentationStats();
+    const auto& Stats = Presentation->GetPresentationStats();
     if (!bCatalogSampled && Stats.Instances > 0) {
         if (const auto* Catalog = UMythicAppearanceCatalog::Get()) {
             SamplePaletteCatalog(Out, *Catalog);
@@ -195,168 +237,74 @@ void SampleHumanoidView(FJsonObject& Out, UWorld& World, APlayerController& View
     }
     Out.SetNumberField(TEXT("mass_instances"), Stats.Instances);
     Out.SetNumberField(TEXT("mass_part_instances"), Stats.PartInstances);
-    Out.SetNumberField(TEXT("replaced_bodies"), Stats.ReplacedBodies);
+    Out.SetNumberField(TEXT("mass_ready"), Stats.Ready);
+    Out.SetNumberField(TEXT("mass_tracks_ready"), Stats.ReadyPartTracks);
+    Out.SetNumberField(TEXT("mass_palette_instances"), Stats.PaletteInstances);
+    Out.SetNumberField(TEXT("mass_active_batches"), Stats.ActiveMaterialBatches);
     Out.SetNumberField(TEXT("material_batches"), Stats.MaterialBatches);
-    Out.SetNumberField(TEXT("mass_view_budget"), UMythicPopulationSettings::Get().ModularView().Limit);
-    TMap<FMythicEntityPresentationInstance, TSharedPtr<FJsonObject>> Rows;
-    if (const auto* View = Viewer.FindComponentByClass<UMythicMassHumanoidView>()) {
-        for (const auto& Sample : View->GetVisible()) {
-            auto Row = MakeShared<FJsonObject>();
-            Row->SetBoolField(TEXT("owner_row"), true);
-            Row->SetNumberField(TEXT("network_speed"), Sample.SpeedCmS);
-            Row->SetNumberField(TEXT("motion_epoch"), Sample.MotionEpoch);
-            Row->SetNumberField(TEXT("last_brace_server_time"), Sample.LastBraceServerTime);
-            Row->SetNumberField(TEXT("row_event_count"), Sample.RowEvents.Events.Num());
-            Row->SetNumberField(TEXT("latest_row_event_sequence"), Sample.RowEvents.LatestSequence());
-            Row->SetNumberField(TEXT("latest_row_event_kind"),
-                Sample.RowEvents.Events.IsEmpty() ? 0 : static_cast<int32>(Sample.RowEvents.Events.Last().Kind));
-            Row->SetBoolField(TEXT("embodied"), Sample.bEmbodied);
-            Row->SetBoolField(TEXT("needs_body"), Sample.bNeedsBody);
-            VectorField(*Row, TEXT("owner_location"), Sample.Location);
-            Outfit(*Row, Sample.Outfit);
-            Rows.Add(Sample.Instance, Row);
-        }
-    }
-    for (TActorIterator<AMythicNPCCharacter> It(&World); It; ++It) {
-        const auto* Public = It->GetEntityPresentationComponent_Implementation();
-        if (!Public || !Public->GetPublicIdentitySnapshot().IsActive()) {
-            continue;
-        }
-        if (!Rows.Contains(Public->GetPresentationInstance()) && Humanoids->FindVisual(Public->GetPresentationInstance()).IsSet()) {
-            Rows.Add(Public->GetPresentationInstance(), MakeShared<FJsonObject>());
-        }
-    }
     auto Infos = Representation->GetMutableInstancedSkinnedMeshInfos();
     FMassEntityManager& Manager = Mass->GetMutableEntityManager();
+    auto ComponentMaterials = MakeShared<FJsonObject>();
     TArray<TSharedPtr<FJsonValue>> Results;
-    int32 FeetSampled = 0;
-    for (const auto& Pair : Rows) {
-        auto& Row = *Pair.Value;
-        Row.SetStringField(TEXT("instance"), Pair.Key.ToDebugString());
-        const FMassEntityHandle Entity = Humanoids->FindVisual(Pair.Key);
-        const auto* Visual = Manager.IsEntityValid(Entity) ? Manager.GetFragmentDataPtr<FMythicMassHumanoidVisual>(Entity) : nullptr;
+    Results.Reserve(Views->GetViews().Num());
+    for (const auto& [Agent, View] : Views->GetViews()) {
+        const auto& Frame = View.Frame;
+        if (Frame.IsStationary()) continue;
+        const auto Entity = Presentation->FindVisual(Frame.Instance);
+        const auto* Visual = Manager.IsEntityActive(Entity) ? Manager.GetFragmentDataPtr<FMythicNpcVisual>(Entity) : nullptr;
+        auto Entry = MakeShared<FJsonObject>();
+        auto& Row = *Entry;
+        const auto Instance = Frame.Instance.ToDebugString();
+        Row.SetStringField(TEXT("instance"), Instance);
+        Row.SetNumberField(TEXT("kind_index"), Frame.KindIndex);
+        Row.SetNumberField(TEXT("network_speed"), Frame.Motion.Speed);
+        Row.SetNumberField(TEXT("motion_sequence"), Frame.MotionSequence);
+        Row.SetNumberField(TEXT("row_event_count"), Frame.Events.Events.Num());
+        Row.SetNumberField(TEXT("latest_row_event_sequence"), Frame.Events.LatestSequence());
+        Row.SetNumberField(TEXT("latest_row_event_kind"),
+            Frame.Events.Events.IsEmpty() ? 0 : static_cast<int32>(Frame.Events.Events.Last().Kind));
+        Row.SetBoolField(TEXT("native_visible"), Visual && Visual->bNativeVisible && Visual->Agent == Agent);
+        VectorField(Row, TEXT("owner_location"), Frame.Motion.Location);
+        VectorField(Row, TEXT("sampled_location"), View.Sample(World.GetTimeSeconds()).GetLocation());
+        Outfit(Row, Frame.Outfit);
         TArray<TSharedPtr<FJsonValue>> Parts;
-        if (Visual) {
-            if (const auto* Spring = Manager.GetFragmentDataPtr<FSpringMovementRuntime>(Entity)) {
-                VectorField(Row, TEXT("spring_world"), Spring->CurrentPosition);
-                Row.SetNumberField(TEXT("spring_speed"), Spring->CurrentVelocity.Size());
-            }
-            if (const auto* Trajectory = Manager.GetFragmentDataPtr<FCharacterTrajectoryFragment>(Entity)) {
-                const auto& Samples = Trajectory->Trajectory.Samples;
-                Row.SetNumberField(TEXT("trajectory_samples"), Samples.Num());
-                if (!Samples.IsEmpty()) VectorField(Row, TEXT("trajectory_last_world"), FVector(Samples.Last().Position));
-            }
-            Row.SetBoolField(TEXT("replaced"), Visual->bReplacedParts);
+        if (Visual && Visual->Agent == Agent) {
+            Row.SetNumberField(TEXT("gait_layer"), Visual->Gait.Layer);
             Row.SetNumberField(TEXT("descriptor_count"), Visual->Meshes.Num());
-            bool bSampleFeet = FeetSampled < 4 || Pair.Key.ToDebugString() == FocusInstance;
-            for (const auto Handle : Visual->Meshes) {
-                if (!Infos.IsValidIndex(Handle.ToIndex())) {
-                    continue;
+            bool bSampleFeet = Instance == FocusInstance;
+            VisitTracks(Infos, *Visual, Entity, [&](auto Handle, auto* Component, auto* Track, auto* Primitive, auto* Player,
+                                                    const FTransform& Transform) {
+                auto Part = MakeShared<FJsonObject>();
+                Part->SetStringField(TEXT("asset"), Component->GetSkinnedAsset()->GetPathName());
+                Part->SetNumberField(TEXT("track"), *Track);
+                Part->SetBoolField(TEXT("render_state"), Component->IsRenderStateCreated());
+                Part->SetBoolField(TEXT("visible"), Component->IsVisible() && !Component->bHiddenInGame);
+                VectorField(*Part, TEXT("world"), Transform.GetLocation());
+                const FString ComponentKey = LexToString(Component->GetUniqueID());
+                if (!ComponentMaterials->HasField(ComponentKey)) {
+                    ComponentMaterials->SetArrayField(ComponentKey, SampleMaterials(*Component, *Component->GetSkinnedAsset()));
                 }
-                const auto* Range = Infos[Handle.ToIndex()].GetLODSignificanceRange(0.f);
-                if (!Range || !Range->InstancedSkinnedMeshSharedDataPtr) {
-                    continue;
+                Part->SetNumberField(TEXT("component"), Component->GetUniqueID());
+                Part->SetNumberField(TEXT("descriptor"), Handle.ToIndex());
+                Part->SetNumberField(TEXT("primitive"), Primitive->GetAsIndex());
+                TArray<float> Custom;
+                Custom.SetNumUninitialized(MythicMassPalette::NumFloats);
+                if (Component->GetNumCustomDataFloats() == Custom.Num() && Component->GetCustomData(*Primitive, Custom)) {
+                    TArray<TSharedPtr<FJsonValue>> Floats;
+                    Floats.Reserve(Custom.Num());
+                    for (float Value : Custom) Floats.Add(MakeShared<FJsonValueNumber>(Value));
+                    Part->SetArrayField(TEXT("custom"), Floats);
                 }
-                for (const auto& Key : Range->SkinnedMeshComponentRefs) {
-                    const auto* Data = Range->InstancedSkinnedMeshSharedDataPtr->GetDataForKey(Key);
-                    const auto* Component = Data ? Data->GetInstancedSkinnedMeshComponent() : nullptr;
-                    const auto* Track = Data ? Data->GetEntityToTrackMap().Find(Entity) : nullptr;
-                    const auto* Primitive = Data ? Data->GetEntityToPrimitiveIdMap().Find(Entity) : nullptr;
-                    const auto* Player = Component ? Cast<UAnimSequenceTransformProviderDataInstance>(Component->GetTransformProvider()) : nullptr;
-                    FTransform Transform;
-                    if (!Component || !Component->GetSkinnedAsset() || !Player || !Track || !Primitive
-                            || !Component->GetInstanceTransform(*Primitive, Transform, true)) {
-                        continue;
-                    }
-                    auto Part = MakeShared<FJsonObject>();
-                    Part->SetStringField(TEXT("asset"), Component->GetSkinnedAsset()->GetPathName());
-                    Part->SetNumberField(TEXT("track"), *Track);
-                    Part->SetBoolField(TEXT("render_state"), Component->IsRenderStateCreated());
-                    Part->SetBoolField(TEXT("visible"), Component->IsVisible() && !Component->bHiddenInGame);
-                    VectorField(*Part, TEXT("world"), Transform.GetLocation());
-                    SampleMaterials(*Part, *Component, *Component->GetSkinnedAsset());
-                    Part->SetNumberField(TEXT("component"), Component->GetUniqueID());
-                    Part->SetNumberField(TEXT("descriptor"), Handle.ToIndex());
-                    Part->SetNumberField(TEXT("primitive"), Primitive->GetAsIndex());
-                    TArray<float> Custom;
-                    Custom.SetNumUninitialized(MythicMassPalette::NumFloats);
-                    if (Component->GetNumCustomDataFloats() == Custom.Num() && Component->GetCustomData(*Primitive, Custom)) {
-                        TArray<TSharedPtr<FJsonValue>> Floats;
-                        for (float Value : Custom) Floats.Add(MakeShared<FJsonValueNumber>(Value));
-                        Part->SetArrayField(TEXT("custom"), Floats);
-                    }
-                    Layers(*Part, *Player, *Track, Transform, bSampleFeet);
-                    if (bSampleFeet) {
-                        ++FeetSampled;
-                        bSampleFeet = false;
-                    }
-                    Parts.Add(MakeShared<FJsonValueObject>(Part));
-                }
-            }
+                Layers(*Part, *Player, *Track, Transform, bSampleFeet);
+                bSampleFeet = false;
+                Parts.Add(MakeShared<FJsonValueObject>(Part));
+            });
         }
         Row.SetArrayField(TEXT("parts"), Parts);
-        Results.Add(MakeShared<FJsonValueObject>(Pair.Value));
+        Results.Add(MakeShared<FJsonValueObject>(Entry));
     }
+    Out.SetObjectField(TEXT("component_materials"), ComponentMaterials);
     Out.SetArrayField(TEXT("visuals"), Results);
-}
-
-void SampleNativeGestures(UWorld& World, const FString& File) {
-    const auto* Humanoids = World.GetSubsystem<UMythicMassHumanoidSubsystem>();
-    auto* Representation = World.GetSubsystem<UMassRepresentationSubsystem>();
-    const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
-    const auto* PC = World.GetFirstPlayerController();
-    const auto* View = PC ? PC->FindComponentByClass<UMythicMassHumanoidView>() : nullptr;
-    if (!Humanoids || !Representation || !Mass || !View) return;
-    const double Now = World.GetGameState()->GetServerWorldTimeSeconds();
-    TArray<TSharedPtr<FJsonValue>> Rows;
-    const auto& Manager = Mass->GetEntityManager();
-    auto Infos = Representation->GetMutableInstancedSkinnedMeshInfos();
-    Rows.Reserve(View->GetVisible().Num());
-    for (const auto& Sample : View->GetVisible()) {
-        const auto Entity = Humanoids->FindVisual(Sample.Instance);
-        const auto* Visual = Manager.IsEntityValid(Entity) ? Manager.GetFragmentDataPtr<FMythicMassHumanoidVisual>(Entity) : nullptr;
-        auto Row = MakeShared<FJsonObject>();
-        Row->SetStringField(TEXT("instance"), Sample.Instance.ToDebugString());
-        Row->SetNumberField(TEXT("authoritative_stamp"), Sample.LastBraceServerTime);
-        Row->SetBoolField(TEXT("needs_body"), Sample.bNeedsBody);
-        Row->SetBoolField(TEXT("has_local_body"), Visual && Visual->Body.IsValid());
-        Row->SetBoolField(TEXT("returning"), Visual && Visual->ReturnStart >= 0.);
-        Row->SetBoolField(TEXT("native_visible"), false);
-        Row->SetNumberField(TEXT("track"), -1);
-        Row->SetNumberField(TEXT("sequence"), -1);
-        Row->SetNumberField(TEXT("position"), 0.);
-        Row->SetNumberField(TEXT("weight"), 0.);
-        Rows.Add(MakeShared<FJsonValueObject>(Row));
-        if (!Visual || Visual->Meshes.IsEmpty()) continue;
-        if (!Infos.IsValidIndex(Visual->Meshes[0].ToIndex())) continue;
-        const auto* Range = Infos[Visual->Meshes[0].ToIndex()].GetLODSignificanceRange(0.f);
-        if (!Range || Range->SkinnedMeshComponentRefs.IsEmpty() || !Range->InstancedSkinnedMeshSharedDataPtr) continue;
-        const auto* Data = Range->InstancedSkinnedMeshSharedDataPtr->GetDataForKey(Range->SkinnedMeshComponentRefs[0]);
-        const auto* Component = Data ? Data->GetInstancedSkinnedMeshComponent() : nullptr;
-        const auto* Id = Data ? Data->GetEntityToPrimitiveIdMap().Find(Entity) : nullptr;
-        FTransform Transform;
-        Row->SetBoolField(TEXT("native_visible"), Visual->bTracksReady && Id && Component && Component->GetInstanceTransform(*Id, Transform)
-            && !Transform.GetScale3D().IsNearlyZero());
-        const auto* Track = Data ? Data->GetEntityToTrackMap().Find(Entity) : nullptr;
-        const auto* Player = Component ? Cast<UAnimSequenceTransformProviderDataInstance>(Component->GetTransformProvider()) : nullptr;
-        if (!Track) continue;
-        Row->SetNumberField(TEXT("track"), *Track);
-        if (!Player || Player->GetNumLayers() <= GestureLayer
-            || Player->GetTrackMode(*Track, GestureLayer) != EAnimSequenceTrackMode::Manual) continue;
-        Row->SetNumberField(TEXT("sequence"), Player->GetSequenceIndex(*Track, GestureLayer));
-        Row->SetNumberField(TEXT("position"), Player->GetPosition(*Track, GestureLayer).TargetPosition);
-        Row->SetNumberField(TEXT("weight"), Player->GetLayerWeight(*Track, GestureLayer));
-    }
-    if (Rows.IsEmpty()) return;
-    auto Event = MakeShared<FJsonObject>();
-    Event->SetNumberField(TEXT("server_time"), Now);
-    Event->SetArrayField(TEXT("gestures"), Rows);
-    FString Line;
-    auto Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Line);
-    FJsonSerializer::Serialize(Event, Writer);
-    Line += LINE_TERMINATOR;
-    FFileHelper::SaveStringToFile(Line, *FPaths::ChangeExtension(File, TEXT("gestures.jsonl")),
-        FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM, &IFileManager::Get(), FILEWRITE_Append | FILEWRITE_AllowRead);
 }
 }
 #endif

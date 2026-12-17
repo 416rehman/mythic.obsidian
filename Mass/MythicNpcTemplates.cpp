@@ -6,12 +6,10 @@
 #include "Mass/EntityFragments.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Fragments/MythicTravelerFragment.h"
-#include "Mass/MythicMassHumanoids.h"
-#include "Mass/MythicMassWildlife.h"
+#include "Mass/MythicNpcPresentation.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
-#include "MassCharacterTrajectoryFragments.h"
 #include "MassCommonFragments.h"
 #include "MassEntityConfigAsset.h"
 #include "MassEntityUtils.h"
@@ -22,7 +20,6 @@
 #include "MassReplicationFragments.h"
 #include "MassSimulationLOD.h"
 #include "MassSpawnerSubsystem.h"
-#include "MassSpringMovementFragments.h"
 #include "Replication/MythicMassViewers.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicDecisionSettings.h"
@@ -44,22 +41,15 @@ namespace {
 using EPurpose = EMythicNpcTemplate;
 
 bool SupportsPurpose(const FMassArchetypeCompositionDescriptor& Row, EPurpose Purpose) {
-    const bool bModular = Purpose == EPurpose::ModularVisual;
-    const bool bSingle = Purpose == EPurpose::SingleVisual;
-    if (Row.Contains<FMythicMassHumanoidVisual>() != bModular || Row.Contains<FMythicMassAnimalVisual>() != bSingle) return false;
+    const bool bVisual = Purpose == EPurpose::Visual;
+    if (Row.Contains<FMythicNpcVisual>() != bVisual || Row.Contains<FMythicMassPresentationMotion>() != bVisual) return false;
     if (Purpose == EPurpose::Site) {
         return Row.Contains<FTransformFragment>() && !Row.Contains<FMythicIdentityFragment>()
             && !Row.Contains<FMythicNpcAgentFragment>() && !Row.Contains<FMassVelocityFragment>()
             && !Row.Contains<FMythicConditionFragment>();
     }
-    const bool bRecord = !bModular && !bSingle;
-    if (Row.Contains<FMythicIdentityFragment>() != bRecord || Row.Contains<FMythicConditionFragment>() != bRecord) return false;
-    if (!bRecord) {
-        return bSingle || (Row.Contains<FMythicMassPresentationMotion>() && Row.Contains<FTransformFragment>()
-            && Row.Contains<FMassDesiredMovementFragment>() && Row.Contains<FSpringMovementRuntime>()
-            && Row.Contains<FCharacterTrajectoryFragment>() && Row.Contains<FSpringMovementSettings>()
-            && Row.Contains<FCharacterTrajectoryParameters>());
-    }
+    if (Row.Contains<FMythicIdentityFragment>() == bVisual || Row.Contains<FMythicConditionFragment>() == bVisual) return false;
+    if (bVisual) return !Row.Contains<FMythicNpcAgentFragment>();
 
     const bool bActive = Purpose != EPurpose::BodyLink;
     const bool bEcology = Purpose == EPurpose::Ecology || Purpose == EPurpose::DebugEcology || Purpose == EPurpose::EncounterEcology;
@@ -292,6 +282,7 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         if (const auto* Row = Manager.GetFragmentDataPtr<FMythicConditionFragment>(Entity); Row && Row->Values.IsSet()) {
             Living.RefreshAgentMovement(Entity, *Row, Now);
         }
+    Agent.JumpHeight = Body.JumpHeight * Animation.Scale;
         Shape.Radius = Body.Radius * Animation.Scale;
         Shape.CenterHeightOffset = Shape.HalfHeight = Body.HalfHeight * Animation.Scale;
         Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Entity).Radius = Shape.Radius;

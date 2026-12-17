@@ -42,21 +42,11 @@ bool FMythicPopulationSettingsTest::RunTest(const FString &) {
         }
     }
 
-    const auto Modular = Population.ModularView();
-    TestTrue(TEXT("returning to a close body cannot cause an immediate second swap"),
-        Population.ExitDistance >= 0 && Population.ExitDistance < Population.EnterDistance
-        && Population.EnterDistance < Population.MaxDistance);
-    TestTrue(TEXT("The modular view follows the authored distances"),
-        Modular.NearestSquared(false) == FMath::Square(Population.EnterDistance)
-        && Modular.NearestSquared(true) == FMath::Square(Population.ExitDistance)
-        && Modular.MaxSquared == FMath::Square(Population.MaxDistance) && FMath::IsFinite(Modular.MaxSquared));
-    TestTrue(TEXT("The modular view fits the connection budget"),
-        Population.AcceptsViewRows(Modular.Limit) && Modular.Limit == Population.MaxModularInstancesPerView);
-    TestTrue(TEXT("the server accepts a full acknowledgement and refuses the next row"),
-        Population.AcceptsViewRows(Population.MaxViewRows) && Population.MaxViewRows < MAX_int32
-        && !Population.AcceptsViewRows(Population.MaxViewRows + 1));
-    TestTrue(TEXT("the retention ceiling covers the shipped idle population"),
-        Population.RetainedLimit() > 0 && Population.RetainedLimit() == Population.MaxRetainedPerView);
+    TestTrue(TEXT("All visible NPCs are inside the preparation radius"),
+        Population.MaxDistance > 0.f && Population.MaxDistance <= Population.MaxPreparationDistance);
+    TestTrue(TEXT("Both rigs share one visibility and streaming policy"),
+        Population.Presentation.IsValid() && Population.LayersFor(EMythicNpcRig::Modular).IsValid()
+        && Population.LayersFor(EMythicNpcRig::SingleMesh).IsValid());
     TestTrue(TEXT("NPC movement consumes the authored yaw and idle floor policy"),
         Population.NPCRotation.bRotateInMovementComponent && Population.NPCRotation.RotationRate().Yaw > 0.
         && Population.NPCRotation.RotationRate().Yaw == Population.NPCRotation.YawRateDegreesPerSecond

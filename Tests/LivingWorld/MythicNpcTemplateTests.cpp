@@ -128,8 +128,7 @@ bool FMythicAgentReplicationTest::RunTest(const FString&) {
         return Entry.ClassName == BubbleClass && Entry.bEnableDeltaCompression;
     }));
 #endif
-    TestTrue(TEXT("A viewer can receive the entire close fight"), Params.LODMaxCountPerViewer[EMassLOD::High] >= Settings.EmbodimentPool.HusksPerPlayer
-        && Settings.MaxModularInstancesPerView >= Settings.EmbodimentPool.HusksPerPlayer);
+    TestTrue(TEXT("A viewer can receive the entire close fight"), Params.LODMaxCountPerViewer[EMassLOD::High] >= Settings.EmbodimentPool.HusksPerPlayer);
     for (int32 Level = EMassLOD::High; Level < EMassLOD::Off; ++Level) {
         TestTrue(TEXT("Detail falls with distance"), Params.LODDistance[Level + 1] > Params.LODDistance[Level]
             && Params.UpdateInterval[Level] > 0.f && Params.UpdateInterval[Level + 1] >= Params.UpdateInterval[Level]);
@@ -167,7 +166,7 @@ bool FMythicAgentReplicationTest::RunTest(const FString&) {
     TestFalse(TEXT("A former incarnation cannot move the current row"), View.ApplyMotion(11, 1, Next, 1.5));
     TestTrue(TEXT("A missed packet and sequence wrap are harmless"), View.ApplyMotion(12, 1, Next, 1.5));
     TestTrue(TEXT("Fast strides finish smoothing within one contact radius of travel"),
-        View.Interval <= Settings.ModularPresentation.StridePredictionSeconds * View.Frame.ContactRadius / 88. + UE_SMALL_NUMBER);
+        View.Interval <= Settings.Presentation.MaxInterpolationSeconds * View.Frame.ContactRadius / 88. + UE_SMALL_NUMBER);
     TestFalse(TEXT("Stale motion cannot rewind a current stop"), View.ApplyMotion(12, MAX_uint32, {}, 2.));
     TestFalse(TEXT("A repeated packet cannot restart smoothing"), View.ApplyMotion(12, 1, {}, 2.));
     TestTrue(TEXT("Late data leaves the latest pose intact"), View.Sample(3.).Equals(View.Frame.Pose()) && View.Frame.Motion == Next);

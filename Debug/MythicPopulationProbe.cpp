@@ -5,42 +5,36 @@
 #include "HAL/IConsoleManager.h"
 #include "Mass/MythicPopulationAdmission.h"
 #include "Settings/MythicPopulationSettings.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "AIController.h"
-#include "Animation/AnimInstance.h"
 #include "Async/TaskGraphInterfaces.h"
+#include "Tasks/Pipe.h"
 #include "Net/Core/PushModel/PushModel.h"
 #include "Camera/PlayerCameraManager.h"
-#include "Character/Appearance/MythicAppearanceRenderer.h"
+#include "Character/Appearance/MythicAppearanceTypes.h"
 #include "Components/CapsuleComponent.h"
-#include "Components/SkeletalMeshComponent.h"
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/NetDriver.h"
-#include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameModes/MythicTags_Session.h"
 #include "GameModes/GameState/MythicGameState.h"
-#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "HAL/FileManager.h"
-#include "Interaction/IMythicInteractable.h"
-#include "Interaction/MythicInteractionComponent.h"
-#include "Itemization/Inventory/MythicInventoryComponent.h"
-#include "Itemization/Inventory/MythicItemInstance.h"
+#include "Interaction/ContextActions/MythicEntityActionGrantComponent.h"
+#include "Player/MythicPlayerState.h"
+#include "Replication/MythicNpcReplication.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Debug/MythicDebugPopulation.h"
 #include "Player/MythicCharacter.h"
 #include "Replication/MythicMassViewers.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
-#include "Mass/MythicMassHumanoidView.h"
 #include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
@@ -49,12 +43,10 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "NavigationSystem.h"
-#include "Navigation/PathFollowingComponent.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "UObject/UObjectHash.h"
-#include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "Mass/Processors/TerritoryPatrolSpawnerProcessor.h"
@@ -68,14 +60,12 @@
 #include "WorldPartition/WorldPartitionStreamingSource.h"
 #include "WorldPartition/WorldPartitionSubsystem.h"
 #include "Debug/MythicPopulationProbeView.h"
-#include "Settings/MythicClockSettings.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 
 namespace MythicPopulationProbe {
 using FObject = TSharedRef<FJsonObject>;
 using FArray = TArray<TSharedPtr<FJsonValue>>;
 constexpr float SampleInterval = 2.f;
-constexpr int32 MaxContactBodies = 4;
 constexpr int32 PhaseCount = 5;
 
 void Append(FArray& Array, const FObject& Object) {
@@ -110,80 +100,8 @@ void Outfit(FJsonObject& Out, const FMythicAppearancePublicState& State) {
     Out.SetArrayField(TEXT("colors"), Colors);
 }
 
-void Contacts(FJsonObject& Out, USkeletalMeshComponent& Driver) {
-    FArray Samples;
-    FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicPopulationQAContact), false, Driver.GetOwner());
-    for (const FName Bone : {FName(TEXT("foot_l")), FName(TEXT("foot_r"))}) {
-        if (Driver.GetBoneIndex(Bone) == INDEX_NONE) {
-            continue;
-        }
-        const FVector Foot = Driver.GetSocketLocation(Bone);
-        FObject Sample = MakeShared<FJsonObject>();
-        Sample->SetStringField(TEXT("bone"), Bone.ToString());
-        VectorField(*Sample, TEXT("world"), Foot);
-        VectorField(*Sample, TEXT("component"), Driver.GetSocketTransform(Bone, RTS_Component).GetTranslation());
-        FHitResult Hit;
-        if (Driver.GetWorld()->LineTraceSingleByChannel(Hit, Foot + FVector(0, 0, 40), Foot - FVector(0, 0, 100),
-                ECC_Visibility, Query)) {
-            Sample->SetNumberField(TEXT("ground_clearance_cm"), Foot.Z - Hit.ImpactPoint.Z);
-        }
-        Append(Samples, Sample);
-    }
-    Out.SetArrayField(TEXT("feet"), Samples);
-}
-
-FObject Body(AMythicNPCCharacter& NPC, UMythicEntityPresentationComponent& Presentation,
-             UMythicPersistentNPCRegistry* Registry, bool bContacts) {
-    FObject Out = MakeShared<FJsonObject>();
-    Out->SetStringField(TEXT("instance"), Presentation.GetPresentationInstance().ToDebugString());
-    Out->SetStringField(TEXT("actor"), NPC.GetName());
-    VectorField(*Out, TEXT("world"), NPC.GetActorLocation());
-    if (Registry) {
-        const FMythicEntityId& Id = Presentation.GetAuthorityEntityId();
-        Out->SetStringField(TEXT("authority_id"), Id.ToDebugString());
-        if (const auto* Record = Registry->FindIdentityRecord(Id)) {
-            Out->SetStringField(TEXT("origin"), StaticEnum<EMythicEntityIdentityProvenance>()->GetNameStringByValue(
-                static_cast<int64>(Record->Provenance)));
-        }
-    }
-    const auto* Renderer = NPC.FindComponentByClass<UMythicAppearanceRenderer>();
-    if (Renderer) {
-        Outfit(*Out, Renderer->GetPublicState());
-        Out->SetBoolField(TEXT("fallback"), Renderer->IsUsingFallback());
-    }
-    USkeletalMeshComponent* Driver = NPC.GetMesh();
-    if (Driver) {
-        Out->SetNumberField(TEXT("pose_revision"), Driver->GetBoneTransformRevisionNumber());
-        Out->SetBoolField(TEXT("driver_tick"), Driver->IsComponentTickEnabled());
-        if (const UAnimInstance* Anim = Driver->GetAnimInstance()) {
-            Out->SetStringField(TEXT("anim"), Anim->GetClass()->GetName());
-        }
-        if (bContacts) {
-            Contacts(*Out, *Driver);
-        }
-    }
-    TArray<USkeletalMeshComponent*> BodyParts;
-    NPC.GetBodyMeshes(BodyParts);
-    FArray Parts;
-    for (USkeletalMeshComponent* Part : BodyParts) {
-        if (!IsValid(Part) || !Part->GetSkeletalMeshAsset()) {
-            continue;
-        }
-        FObject Row = MakeShared<FJsonObject>();
-        Row->SetStringField(TEXT("asset"), Part->GetSkeletalMeshAsset()->GetPathName());
-        Row->SetBoolField(TEXT("visible"), Part->IsVisible() && !Part->bHiddenInGame);
-        Row->SetBoolField(TEXT("render_state"), Part->IsRenderStateCreated());
-        Row->SetBoolField(TEXT("leader"), Driver && Part->LeaderPoseComponent.Get() == Driver);
-        SampleMaterials(*Row, *Part, *Part->GetSkeletalMeshAsset());
-        Row->SetNumberField(TEXT("pose_revision"), Part->GetBoneTransformRevisionNumber());
-        Append(Parts, Row);
-    }
-    Out->SetArrayField(TEXT("meshes"), Parts);
-    return Out;
-}
-
-bool MassPopulation(FJsonObject& Out, UWorld& World, UMythicLivingWorldSubsystem& LivingWorld,
-                    UMythicPersistentNPCRegistry& Registry, const FMythicEntityId& Target) {
+bool MassPopulation(FJsonObject& Out, UWorld& World, const UMythicPersistentNPCRegistry& Registry,
+                    const FMythicEntityId& Target) {
     UMassEntitySubsystem* Subsystem = World.GetSubsystem<UMassEntitySubsystem>();
     if (!Subsystem) {
         return false;
@@ -191,11 +109,12 @@ bool MassPopulation(FJsonObject& Out, UWorld& World, UMythicLivingWorldSubsystem
     FMassEntityManager& Manager = Subsystem->GetMutableEntityManager();
     FMassEntityQuery Query(Manager.AsShared());
     Query.AddTagRequirement<FMythicNPCTag>(EMassFragmentPresence::All);
-    Query.AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::None);
+    Query.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     Query.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     Query.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadOnly);
     FMassExecutionContext Context(Manager);
-    TMap<FString, int32> Origins, Roles, Embodied;
+    const auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+    TMap<FString, int32> Origins, Roles, Published;
     int32 Active = 0, DormantResidents = 0, CellMismatches = 0;
     TMap<FString, int32> SignificanceCounts;
     Query.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
@@ -209,16 +128,17 @@ bool MassPopulation(FJsonObject& Out, UWorld& World, UMythicLivingWorldSubsystem
             ++Origins.FindOrAdd(Origin);
             ++Roles.FindOrAdd(Identity.GetRoleTag().ToString());
             ++SignificanceCounts.FindOrAdd(StaticEnum<EMythicSignificanceTier>()->GetNameStringByValue(static_cast<int64>(Significance[I].Tier)));
-            const AMythicNPCCharacter* Actor = LivingWorld.FindEmbodiedActor(Chunk.GetEntity(I));
-            if (Actor && !Actor->IsHidden()) {
+            if (Views && Views->Find(Chunk.GetEntity(I))) {
                 ++Active;
-                ++Embodied.FindOrAdd(Origin);
+                ++Published.FindOrAdd(Origin);
             } else if (const auto* Resident = Registry.FindResident(Identity.GetEntityId())) {
                 ++DormantResidents;
                 CellMismatches += Resident->LastCell != Identity.Cell;
             }
             if (Target.IsValid() && Identity.GetEntityId() == Target) {
                 VectorField(Out, TEXT("target_cell"), FVector(Identity.Cell.X, Identity.Cell.Y, 0));
+                Out.SetNumberField(TEXT("target_scatter_step"), Identity.ScatterStep);
+                Out.SetBoolField(TEXT("target_has_anchor"), Identity.bHasSpawnOverride);
                 Out.SetNumberField(TEXT("target_tier"), static_cast<int32>(Significance[I].Tier));
                 Out.SetStringField(TEXT("target_role"), Identity.GetRoleTag().ToString());
             }
@@ -227,8 +147,8 @@ bool MassPopulation(FJsonObject& Out, UWorld& World, UMythicLivingWorldSubsystem
     Out.SetObjectField(TEXT("mass_by_origin"), Counts(Origins));
     Out.SetObjectField(TEXT("mass_by_role"), Counts(Roles));
     Out.SetObjectField(TEXT("mass_by_tier"), Counts(SignificanceCounts));
-    Out.SetObjectField(TEXT("mass_embodied_by_origin"), Counts(Embodied));
-    Out.SetNumberField(TEXT("mass_embodied"), Active);
+    Out.SetObjectField(TEXT("mass_published_by_origin"), Counts(Published));
+    Out.SetNumberField(TEXT("mass_published"), Active);
     Out.SetNumberField(TEXT("dormant_residents"), DormantResidents);
     Out.SetNumberField(TEXT("dormant_cell_mismatch"), CellMismatches);
     const auto Limits = FMythicAdmissionLimits::Resolve(World.GetNetMode(), FMythicMassViewers::Read(World));
@@ -244,22 +164,6 @@ struct FRoute {
     FString TargetRole;
     double Start = -1;
     int32 Phase = INDEX_NONE;
-    TWeakObjectPtr<AMythicNPCCharacter> Subject;
-    TWeakObjectPtr<AAIController> Mover;
-    double MoveStarted = -1;
-    double StopAt = -1;
-    double MaxTestSpeed = 0;
-    bool bStopped = false;
-    double JumpedAt = -1;
-    double LandedAt = -1;
-    bool bReleasedJump = false;
-    bool bAirborne = false;
-    bool bLanded = false;
-
-    AMythicNPCCharacter* GetTargetBody() const {
-        AMythicNPCCharacter* NPC = Subject.Get();
-        return NPC && NPC->GetEntityPresentationComponent_Implementation()->GetAuthorityEntityId() == Target ? NPC : nullptr;
-    }
 };
 
 void ResetViewer(APlayerController& PC, const FRotator& Aim) {
@@ -300,22 +204,28 @@ bool MoveViewer(APlayerController& PC, const FVector& Anchor, const FVector& Off
     return false;
 }
 
-void ExerciseCameraOcclusion(APlayerController& First, APlayerController& Second) {
-    // Back to back, each partner stands between the other player and their camera.
+bool ExerciseCameraOcclusion(APlayerController& First, APlayerController& Second) {
+    // Both cameras need to look past another player, even when a slope blocks one side.
     const APawn* Pawn = First.GetPawn();
+    APawn* Partner = Second.GetPawn();
     const auto* Capsule = Pawn->FindComponentByClass<UCapsuleComponent>();
-    if (!Capsule) return;
+    if (!Capsule) return false;
     const FVector Origin = Pawn->GetActorLocation();
-    const FVector Spacing = Pawn->GetActorRightVector() * Capsule->GetScaledCapsuleHalfHeight();
-    if (Second.GetPawn()->TeleportTo(Origin + Spacing, Spacing.Rotation())) {
-        const FVector Apart = (Second.GetPawn()->GetActorLocation() - Origin).GetSafeNormal2D();
+    const FVector Right = Pawn->GetActorRightVector();
+    const FVector Forward = Pawn->GetActorForwardVector();
+    for (const FVector& Axis : {Right, -Right, Forward, -Forward}) {
+        if (!Partner->TeleportTo(Origin + Axis * Capsule->GetScaledCapsuleHalfHeight(), Axis.Rotation())) continue;
+        const FVector Apart = (Partner->GetActorLocation() - Origin).GetSafeNormal2D();
         ResetViewer(First, (-Apart).Rotation());
         ResetViewer(Second, Apart.Rotation());
+        return true;
     }
+    return false;
 }
 
 struct FProbe final : IWorldPartitionStreamingSourceProvider {
     FString File;
+    UE::Tasks::FPipe Writes{TEXT("MythicPopulationQA")};
     FString PendingCensus;
     TMap<FMassEntityHandle, FVector> LastPositions;
     int32 AddedAgents = 0;
@@ -324,6 +234,12 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
     uint32 ProbeSeed = 0;
     bool bCatalogSampled = false;
     FString FocusInstance;
+    FMythicEntityPresentationInstance JumpSubject;
+    FArray JumpSamples;
+    double ObserveJumpFrom = -1.;
+    double ObserveJumpUntil = -1.;
+    bool bCheckJump = false;
+    bool bRequestedJump = false;
     double BothJoined = -1;
     double Interval = 24;
     double Warmup = 60;
@@ -338,7 +254,6 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
     bool bExercisePush = false;
     bool bExercisedCamera = false;
     bool bClockOnly = false;
-    int32 InteractionApproachAttempts = 0;
     bool bSawTraveler = false;
     bool bVisitComplete = false;
     bool bObserverMoved = false;
@@ -349,7 +264,6 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
     FTransform ObserverStart;
     FRotator ObserverView;
     double NextCensus = 0;
-    double NextActionSample = 0;
     struct FClockReading {
         double Captured;
         double Seconds;
@@ -358,7 +272,8 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
 
     virtual bool GetStreamingSource(FWorldPartitionStreamingSource& Source) const override {
         if (!Streaming.IsValid()) return false;
-        Source = FWorldPartitionStreamingSource(TEXT("MythicPopulationQARegion"), DestinationFocus, FRotator::ZeroRotator,
+        const FVector Focus = bCheckResidentReturn && Route.Phase == 2 ? Route.Anchor : DestinationFocus;
+        Source = FWorldPartitionStreamingSource(TEXT("MythicPopulationQARegion"), Focus, FRotator::ZeroRotator,
             EStreamingSourceTargetState::Activated, false, EStreamingSourcePriority::Normal, false);
         return true;
     }
@@ -368,7 +283,10 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         Streaming.Reset();
     }
 
-    ~FProbe() { ReleaseDestination(); }
+    ~FProbe() {
+        Writes.WaitUntilEmpty();
+        ReleaseDestination();
+    }
 
     bool VisitTravelerTerritory(UWorld& World, UMythicLivingWorldSubsystem& LivingWorld, APlayerController& PC, FJsonObject& Out) {
         if (!bVisitTravelerTerritory || bVisitComplete) return true;
@@ -457,122 +375,56 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         }
     }
 
-    void FlushCensus() {
-        if (!PendingCensus.IsEmpty() && FFileHelper::SaveStringToFile(PendingCensus, *File,
-                FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM, &IFileManager::Get(), FILEWRITE_Append | FILEWRITE_AllowRead)) {
-            PendingCensus.Reset();
-        }
-    }
-
-    void SelectTarget(UWorld& World, UMythicPersistentNPCRegistry& Registry, const FVector& Origin) {
+    const FMythicNpcFrame* ResolveSubject(UWorld& World, const UMythicPersistentNPCRegistry& Registry, const FVector& Origin) {
+        const auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+        const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
+        if (!Views || !Mass) return nullptr;
+        const auto& Manager = Mass->GetEntityManager();
+        const FMythicNpcFrame* Best = nullptr;
+        FMythicEntityId BestId;
         double BestDistance = DBL_MAX;
-        for (TActorIterator<AMythicNPCCharacter> It(&World); It; ++It) {
-            const auto* Presentation = It->GetEntityPresentationComponent_Implementation();
-            if (!Presentation || !Presentation->GetPublicIdentitySnapshot().IsActive() || It->IsHidden()) {
+        for (const auto& [Entity, View] : Views->GetViews()) {
+            const auto& Frame = View.Frame;
+            if (Frame.IsStationary() || !Frame.Vitality || !Manager.IsEntityActive(Entity) || Views->HasCorpse(Frame.Instance)) continue;
+            const auto* Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
+            if (!Identity) continue;
+            const auto& Id = Identity->GetEntityId();
+            if (Route.Target.IsValid()) {
+                if (Id == Route.Target) return &Frame;
                 continue;
             }
-            const auto& Identity = Presentation->GetAuthorityEntityId();
-            const auto* Resident = Registry.FindResident(Identity);
-            const auto* Renderer = It->FindComponentByClass<UMythicAppearanceRenderer>();
-            const auto* Record = Registry.FindIdentityRecord(Identity);
-            if (!Resident || !Record || Record->Provenance != EMythicEntityIdentityProvenance::SettlementPopulation
-                    || !Renderer || Renderer->GetPublicState().Parts.IsEmpty()) {
-                continue;
-            }
-            const double Dist = FVector::DistSquared2D(It->GetActorLocation(), Origin);
-            if (Dist < BestDistance) {
-                BestDistance = Dist;
-                Route.Target = Identity;
-                Route.Subject = *It;
-                Route.Anchor = It->GetActorLocation();
-                Route.TargetRole = Resident->RoleTag.ToString();
-            }
+            const auto* Resident = Registry.FindResident(Id);
+            const auto* Record = Registry.FindIdentityRecord(Id);
+            if (!Resident || !Record || Record->Provenance != EMythicEntityIdentityProvenance::SettlementPopulation) continue;
+            const double Distance = FVector::DistSquared2D(Frame.Motion.Location, Origin);
+            if (Distance >= BestDistance) continue;
+            Best = &Frame;
+            BestId = Id;
+            BestDistance = Distance;
+            Route.TargetRole = Resident->RoleTag.ToString();
         }
+        if (Best) {
+            Route.Target = BestId;
+            Route.Anchor = FixedAnchor.Get(FVector(Best->Motion.Location));
+        }
+        return Best;
     }
-
-    void ExerciseMovement(UWorld& World) {
-        AMythicNPCCharacter* NPC = Route.GetTargetBody();
-        if (Route.Phase != 1 || !NPC) {
-            return;
-        }
-        const double Now = World.GetTimeSeconds();
-        if (Now - Route.Start < Interval + 5.) {
-            return;
-        }
-        if (Route.bStopped) {
-            if (Route.JumpedAt < 0 && NPC->CanJump()) {
-                Route.JumpedAt = Now;
-                NPC->Jump();
-            } else if (Route.JumpedAt >= 0) {
-                if (!Route.bReleasedJump && Now - Route.JumpedAt >= .15) {
-                    NPC->StopJumping();
-                    Route.bReleasedJump = true;
-                }
-                if (const auto* Movement = NPC->GetCharacterMovement()) {
-                    Route.bAirborne |= Movement->IsFalling();
-                    if (!Route.bLanded && Route.bAirborne && Movement->IsMovingOnGround() && NPC->GetLastLandedTime() >= Route.JumpedAt) {
-                        Route.bLanded = true;
-                        Route.LandedAt = NPC->GetLastLandedTime();
-                    }
-                }
-            }
-            return;
-        }
-        auto* AI = Cast<AAIController>(NPC->GetController());
-        UNavigationSystemV1* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(&World);
-        if (!AI || !Nav) {
-            return;
-        }
-        if (Route.MoveStarted < 0) {
-            for (const FVector& Offset : {FVector(1400, 250, 0), FVector(-300, 1400, 0), FVector(-1400, -250, 0)}) {
-                FNavLocation Goal;
-                if (Nav->ProjectPointToNavigation(NPC->GetActorLocation() + Offset, Goal, FVector(250, 250, 550))
-                        && AI->MoveToLocation(Goal.Location, 40.f, true, true, false, false, nullptr, false)
-                            == EPathFollowingRequestResult::RequestSuccessful) {
-                    Route.MoveStarted = Now;
-                    Route.Mover = AI;
-                    break;
-                }
-            }
-        } else if (Route.Mover.Get() == AI) {
-            const double Speed = NPC->GetVelocity().Size2D();
-            Route.MaxTestSpeed = FMath::Max(Route.MaxTestSpeed, Speed);
-            if (Speed > 20. && Route.StopAt < 0) {
-                Route.StopAt = Now + 2.5;
-            }
-            if ((Route.StopAt >= 0 && Now >= Route.StopAt) || Now - Route.MoveStarted > 9.) {
-                AI->StopMovement();
-                Route.bStopped = true;
-            }
-        }
-    }
-
     void Advance(UWorld& World, UMythicPersistentNPCRegistry& Registry, FJsonObject& Out,
                  TArrayView<APlayerController*> Players) {
-        // The near/far route moves two observers. A listen host with two remote clients still records all three cameras.
         constexpr int32 Observers = 2;
-        if (Players.Num() < Observers) {
-            return;
-        }
-        Players = Players.Left(Observers);
+        if (Players.Num() < Observers || Players[Observers - 1]->IsLocalPlayerController()) return;
         const double Now = World.GetTimeSeconds();
         if (BothJoined < 0) {
             BothJoined = Now;
         }
         if (Now - BothJoined < Warmup) {
             if (!bClockOnly && !bExercisedCamera && Now - BothJoined >= Warmup / 2) {
-                ExerciseCameraOcclusion(*Players[0], *Players[1]);
-                bExercisedCamera = true;
+                bExercisedCamera = ExerciseCameraOcclusion(*Players[0], *Players[1]);
             }
             return;
         }
-        if (!Route.Target.IsValid()) {
-            SelectTarget(World, Registry, FixedAnchor.Get(Players[0]->GetPawn()->GetActorLocation()));
-            if (!Route.Target.IsValid()) {
-                return;
-            }
-            if (FixedAnchor.IsSet()) Route.Anchor = FixedAnchor.GetValue();
-        }
+        const auto* Subject = ResolveSubject(World, Registry, FixedAnchor.Get(Players[0]->GetPawn()->GetActorLocation()));
+        if (!Route.Target.IsValid()) return;
         auto* LivingWorld = World.GetSubsystem<UMythicLivingWorldSubsystem>();
         if (Route.Start < 0.) {
             if (!LivingWorld || !VisitTravelerTerritory(World, *LivingWorld, *Players[1], Out)) return;
@@ -585,7 +437,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
             if (Settlement) {
                 Out.SetStringField(TEXT("target_region"), Settlement->DisplayName.ToString());
             }
-            if (DesiredPhase == 3 && DestinationRegion.IsEmpty()) {
+            if (DesiredPhase == (bCheckResidentReturn ? 1 : 3) && DestinationRegion.IsEmpty()) {
                 PrepareDestination(World, *LivingWorld->GetSettlementRegistry(), *LivingWorld->GetTerritoryGrid());
             }
         }
@@ -596,17 +448,29 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         Out.SetBoolField(TEXT("fixed_anchor"), FixedAnchor.IsSet());
         if (bCheckResidentReturn) Out.SetBoolField(TEXT("check_resident_return"), true);
         if (FixedAnchor.IsSet()) VectorField(Out, TEXT("route_observer_anchor"), FixedAnchor.GetValue());
-        if (const AMythicNPCCharacter* Body = Route.GetTargetBody()) {
-            VectorField(Out, TEXT("target_world"), Body->GetActorLocation());
-        }
         Out.SetStringField(TEXT("target_role"), Route.TargetRole);
-        Out.SetBoolField(TEXT("movement_requested"), Route.MoveStarted >= 0);
-        Out.SetBoolField(TEXT("movement_stopped"), Route.bStopped);
-        Out.SetBoolField(TEXT("jump_airborne"), Route.bAirborne);
-        Out.SetBoolField(TEXT("jump_landed"), Route.bLanded);
-        Out.SetNumberField(TEXT("jump_requested_time"), Route.JumpedAt);
-        Out.SetNumberField(TEXT("jump_landed_time"), Route.LandedAt);
-        Out.SetNumberField(TEXT("movement_peak_cm_s"), Route.MaxTestSpeed);
+        if (Subject) {
+            VectorField(Out, TEXT("target_world"), Subject->Motion.Location);
+            Out.SetNumberField(TEXT("target_speed"), Subject->Motion.Speed);
+            Outfit(Out, Subject->Outfit);
+            const auto Instance = Subject->Instance.ToDebugString();
+            Out.SetStringField(TEXT("target_instance"), Instance);
+            if (bCheckJump && DesiredPhase == 0) ObserveJump(Subject->Instance, Route.Start);
+            if (Instance != FocusInstance) {
+                FocusInstance = Instance;
+                FFileHelper::SaveStringToFile(Instance, *FPaths::Combine(FPaths::GetPath(File), TEXT("public-subject.txt")),
+                    FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+            }
+        }
+        if (const auto* Resident = Registry.FindResident(Route.Target)) {
+            TMap<FString, int32> Possessions;
+            for (const auto& Slot : Resident->Possessions) Possessions.FindOrAdd(Slot.Definition.ToString()) += Slot.Quantity;
+            Out.SetObjectField(TEXT("possessions"), Counts(Possessions));
+            const auto& Snapshot = Resident->InventorySnapshot;
+            Out.SetNumberField(TEXT("inventory_crc"), Snapshot.IsEmpty() ? 0 : FCrc::MemCrc32(Snapshot.GetData(), Snapshot.Num()));
+        }
+        const auto* Capsule = Players[0]->GetPawn()->FindComponentByClass<UCapsuleComponent>();
+        const double ApproachDistance = Subject && Capsule ? Subject->ContactRadius + 2. * Capsule->GetScaledCapsuleRadius() : 0.;
         VectorField(Out, TEXT("target_anchor"), Route.Anchor);
         if (DesiredPhase != Route.Phase && DesiredPhase < PhaseCount) {
             if (bExercisePush) {
@@ -618,7 +482,10 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
                 }
             }
             FArray Results;
-            for (int32 Index = 0; Index < Players.Num(); ++Index) {
+            // An observer left at home, including the listen host, keeps the resident in simulation.
+            const bool bLeaveSettlement = bCheckResidentReturn && DesiredPhase == 2;
+            const int32 MovingViewers = bLeaveSettlement ? Players.Num() : Observers;
+            for (int32 Index = 0; Index < MovingViewers; ++Index) {
                 const bool bNear = Index == 0 ? (DesiredPhase == 0 || DesiredPhase == 3) : DesiredPhase == 1;
                 FVector CurrentEye;
                 FRotator CurrentView;
@@ -627,14 +494,15 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
                 const FVector Facing = FRotator(0, Heading + (Index == 0 ? -12.f : 12.f), 0).Vector();
                 FVector Focus = Route.Anchor;
                 FVector CameraOffset = -Facing * (bNear ? 650. : FarDistance);
-                if (DesiredPhase == 4) {
+                if (bLeaveSettlement) {
+                    const double Spacing = Capsule ? Capsule->GetScaledCapsuleRadius() * 3. : 150.;
+                    CameraOffset = DestinationFocus - Focus + FVector::RightVector * (Index * Spacing);
+                } else if (DesiredPhase == 4) {
                     CameraOffset = -Facing * 650.;
                     if (Index == 1 && !DestinationRegion.IsEmpty()) Focus = DestinationFocus;
-                    if (bCheckResidentReturn && Index == 0) {
-                        if (const auto* Body = Route.GetTargetBody()) {
-                            Focus = Body->GetActorLocation();
-                            CameraOffset = -Facing * 140.;
-                        }
+                    if (bCheckResidentReturn && Index == 0 && Subject && ApproachDistance > 0.) {
+                        Focus = Subject->Motion.Location;
+                        CameraOffset = -Facing * ApproachDistance;
                     }
                 }
                 FObject Result = MakeShared<FJsonObject>();
@@ -645,14 +513,13 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
             }
             Out.SetArrayField(TEXT("route_change"), Results);
         }
-        if (bCheckResidentReturn && DesiredPhase == 4 && InteractionApproachAttempts < 3) {
-            auto* Body = Route.GetTargetBody();
+        if (bCheckResidentReturn && DesiredPhase == 4 && Subject && ApproachDistance > 0. && DesiredPhase == Route.Phase) {
             auto* Viewer = Players[0];
-            if (Body && !UMythicInteractionComponent::IsWithinInteractionRange(*Viewer->GetPawn(), *Body)) {
-                ++InteractionApproachAttempts;
-                const FVector Side = (Viewer->GetPawn()->GetActorLocation() - Body->GetActorLocation()).GetSafeNormal2D();
+            const FVector Offset = Viewer->GetPawn()->GetActorLocation() - Subject->Motion.Location;
+            if (Offset.Size2D() > 2. * ApproachDistance) {
                 FObject Approach = MakeShared<FJsonObject>();
-                Approach->SetBoolField(TEXT("teleported"), MoveViewer(*Viewer, Body->GetActorLocation(), Side * 140., *Approach));
+                Approach->SetBoolField(TEXT("teleported"),
+                    MoveViewer(*Viewer, Subject->Motion.Location, Offset.GetSafeNormal2D() * ApproachDistance, *Approach));
                 Out.SetObjectField(TEXT("interaction_approach"), Approach);
             }
         }
@@ -660,17 +527,24 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         Out.SetNumberField(TEXT("phase"), DesiredPhase);
     }
 
-    void WriteSample(const FObject& Out) {
-        FString Line;
-        const auto Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Line);
-        FJsonSerializer::Serialize(Out, Writer);
-        Line += LINE_TERMINATOR;
-        PendingCensus += Line;
-        FlushCensus();
-        if (!PendingCensus.IsEmpty()) {
-            UE_LOG(LogTemp, Warning, TEXT("Population QA will retry writing %s"), *File);
-            if (PendingCensus.Len() > 4 * 1024 * 1024) PendingCensus = MoveTemp(Line);
-        }
+    void WriteSample(TSharedPtr<FJsonObject> Sample = nullptr) {
+        // Serialize immutable snapshots in order without stalling the animation we measure.
+        Writes.Launch(UE_SOURCE_LOCATION, [this, Sample = MoveTemp(Sample)] {
+            if (Sample) {
+                FString Line;
+                const auto Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Line);
+                FJsonSerializer::Serialize(Sample.ToSharedRef(), Writer);
+                PendingCensus += Line;
+                PendingCensus += LINE_TERMINATOR;
+            }
+            if (PendingCensus.IsEmpty()) return;
+            if (FFileHelper::SaveStringToFile(PendingCensus, *File, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM,
+                    &IFileManager::Get(), FILEWRITE_Append | FILEWRITE_AllowRead)) {
+                PendingCensus.Reset();
+            } else {
+                UE_LOG(LogTemp, Warning, TEXT("Population QA will retry writing %s"), *File);
+            }
+        });
     }
 
     bool PlaceObservers(const FMythicMassViewers& Viewers) {
@@ -761,6 +635,42 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         WriteSample(Out);
     }
 
+    void ObserveJump(const FMythicEntityPresentationInstance& Instance, double Now) {
+        if (ObserveJumpFrom >= 0.) return;
+        JumpSubject = Instance;
+        ObserveJumpFrom = Now;
+        ObserveJumpUntil = Now + Interval;
+    }
+
+    void SampleJump(UWorld& World, double Now, bool bAuthority) {
+        const auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+        if (!Views) return;
+        const auto Entity = Views->Resolve(JumpSubject);
+        auto Row = MakeShared<FJsonObject>();
+        Row->SetNumberField(TEXT("time"), Now);
+        Row->SetStringField(TEXT("instance"), JumpSubject.ToDebugString());
+        if (const auto* View = Views->Find(Entity)) {
+            const auto& Frame = View->Frame;
+            Row->SetNumberField(TEXT("z"), Frame.Motion.Location.Z);
+            for (const auto& Event : Frame.Events.Events) {
+                if (Event.Kind == EMythicMassRowEventKind::Landing) Row->SetNumberField(TEXT("landed"), Event.ServerTime);
+            }
+            if (bAuthority) {
+                auto& Manager = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+                if (auto* Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity)) {
+                    if (!bRequestedJump && Now >= ObserveJumpFrom + Interval * .5) {
+                        bRequestedJump = Agent->RequestJump(false);
+                        Row->SetBoolField(TEXT("requested"), bRequestedJump);
+                    }
+                    Row->SetBoolField(TEXT("airborne"), Agent->IsAirborne());
+                }
+            } else {
+                SampleJumpTracks(*Row, World, JumpSubject, Frame.Rig);
+            }
+        }
+        Append(JumpSamples, Row);
+    }
+
     bool Sample(float) {
         const double WallTime = FPlatformTime::Seconds();
         const bool bCensus = WallTime >= NextCensus;
@@ -772,7 +682,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
             return false;
         }
         if (Route.Phase == PhaseCount) {
-            if (bCensus) FlushCensus();
+            if (bCensus) WriteSample();
             return true;
         }
         UWorld* World = nullptr;
@@ -803,19 +713,15 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
             // the monotonic counter is shared, so the verifier can compare real frames without an RPC.
             ClockReadings.Add({WallTime, SampleClock});
         }
-        if (!bClockOnly && WallTime >= NextActionSample) {
-            const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
-            const double ActionStep =
-                ClockSettings ? ClockSettings->CadenceInterval(ClockSettings->ScheduleTransitionCadenceId) : 0.0;
-            NextActionSample = WallTime + ActionStep;
-            if (bServer) {
-                ExerciseMovement(*World);
-            } else {
-                SampleNativeGestures(*World, File);
-            }
+        if (bCheckJump && ObserveJumpFrom >= 0. && SampleServerTime <= ObserveJumpUntil) {
+            SampleJump(*World, SampleServerTime, bServer);
         }
         if (!bCensus) return true;
         FObject Out = MakeShared<FJsonObject>();
+        if (!JumpSamples.IsEmpty()) {
+            Out->SetArrayField(TEXT("jump_samples"), MoveTemp(JumpSamples));
+            JumpSamples.Reset();
+        }
         if (!bClockOnly) Out->SetNumberField(TEXT("npc_pawns"), FMythicPopulationSample::CountNpcPawns(*World));
         Out->SetNumberField(TEXT("server_time"), SampleServerTime);
         if (const auto* GameState = Cast<AMythicGameState>(World->GetGameState())) {
@@ -892,11 +798,9 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
             return A.PlayerState->GetPlayerId() < B.PlayerState->GetPlayerId();
         });
         if (Registry && LivingWorld) {
-            int32 RemotePlayers = Players.Num();
-            while (RemotePlayers && Players[RemotePlayers - 1]->IsLocalPlayerController()) --RemotePlayers;
-            Advance(*World, *Registry, *Out, MakeArrayView(Players).Left(RemotePlayers));
+            Advance(*World, *Registry, *Out, MakeArrayView(Players));
             if (!bClockOnly) {
-                bSawTraveler |= MassPopulation(*Out, *World, *LivingWorld, *Registry, Route.Target);
+                bSawTraveler |= MassPopulation(*Out, *World, *Registry, Route.Target);
             }
         }
         FArray Cameras;
@@ -904,14 +808,6 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
             FObject Row = MakeShared<FJsonObject>();
             Row->SetNumberField(TEXT("player"), PC->PlayerState->GetPlayerId());
             Row->SetBoolField(TEXT("local"), PC->IsLocalPlayerController());
-            if (bServer && Route.Target.IsValid()) {
-                if (const AMythicNPCCharacter* Subject = Route.GetTargetBody()) {
-                    const auto Public = Subject->GetEntityPresentationComponent_Implementation()->GetPresentationInstance();
-                    const auto* View = PC->FindComponentByClass<UMythicMassHumanoidView>();
-                    Row->SetBoolField(TEXT("target_acknowledged"), View && View->IsConfirmed(Public));
-                    Row->SetBoolField(TEXT("target_relevant"), Subject->IsNetRelevantFor(PC, PC->GetViewTarget(), PC->GetPawn()->GetActorLocation()));
-                }
-            }
             VectorField(*Row, TEXT("pawn"), PC->GetPawn()->GetActorLocation());
             FVector Eye;
             FRotator Direction;
@@ -928,62 +824,28 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         }
         Out->SetArrayField(TEXT("cameras"), Cameras);
         if (!bClockOnly) {
-            FArray Bodies;
-            TArray<AMythicNPCCharacter*> NPCs;
-            int32 Parked = 0;
-            for (TActorIterator<AMythicNPCCharacter> It(World); It; ++It) {
-                const auto* Presentation = It->GetEntityPresentationComponent_Implementation();
-                if (Presentation && Presentation->GetPublicIdentitySnapshot().IsActive()) {
-                    NPCs.Add(*It);
-                } else if (It->IsHidden() && !It->GetActorEnableCollision() && !It->GetController()) {
-                    ++Parked;
-                }
-            }
-            if (!Players.IsEmpty()) {
-                const FVector Eye = Players[0]->GetPawn()->GetActorLocation();
-                NPCs.Sort([Eye](const AMythicNPCCharacter& A, const AMythicNPCCharacter& B) {
-                    return FVector::DistSquared(A.GetActorLocation(), Eye) < FVector::DistSquared(B.GetActorLocation(), Eye);
-                });
-            }
-            for (int32 I = 0; I < NPCs.Num(); ++I) {
-                auto* Presentation = NPCs[I]->GetEntityPresentationComponent_Implementation();
-                const FString PublicInstance = Presentation->GetPresentationInstance().ToDebugString();
-                const bool bTarget = bServer ? Route.Target.IsValid() && Presentation->GetAuthorityEntityId() == Route.Target
-                                             : PublicInstance == FocusInstance;
-                if (bServer && bTarget) Route.Subject = NPCs[I];
-                if (bServer && Route.Target.IsValid() && Presentation->GetAuthorityEntityId() == Route.Target
-                        && PublicInstance != FocusInstance) {
-                    FocusInstance = PublicInstance;
-                    FFileHelper::SaveStringToFile(FocusInstance, *FPaths::Combine(FPaths::GetPath(File), TEXT("public-subject.txt")),
-                        FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
-                }
-                auto Row = Body(*NPCs[I], *Presentation, Registry, !bServer && (I < MaxContactBodies || PublicInstance == FocusInstance));
-                if (bTarget && bCheckResidentReturn && !Players.IsEmpty()) {
-                    auto* Viewer = Players[0];
-                    FMythicInteractionData Interaction;
-                    Row->SetBoolField(TEXT("interaction_provider"), IMythicInteractable::Execute_GetInteractionData(NPCs[I], Viewer, Interaction));
-                    Row->SetBoolField(TEXT("interaction_offered"), Interaction.PrimaryAction.IsAvailable() || Interaction.SecondaryAction.IsAvailable());
-                    Row->SetBoolField(TEXT("interaction_in_range"), UMythicInteractionComponent::IsWithinInteractionRange(*Viewer->GetPawn(), *NPCs[I]));
-                    Row->SetNumberField(TEXT("interaction_distance_cm"), FVector::Dist(Viewer->GetPawn()->GetActorLocation(), NPCs[I]->GetActorLocation()));
-                    if (bServer) {
-                        TMap<FString, int32> Inventory;
-                        for (const auto* InventoryComponent : NPCs[I]->GetInventoryView()) {
-                            for (const auto& Slot : InventoryComponent->GetAllSlots()) {
-                                if (const auto* Item = Slot.SlottedItemInstance.Get()) {
-                                    Inventory.FindOrAdd(GetPathNameSafe(Item->GetItemDefinition())) += Item->GetStacks();
-                                }
-                            }
-                        }
-                        Row->SetObjectField(TEXT("authority_inventory"), Counts(Inventory));
-                    }
-                }
-                Append(Bodies, Row);
-            }
-            Out->SetArrayField(TEXT("bodies"), Bodies);
-            Out->SetNumberField(TEXT("parked"), Parked);
             if (!bServer && Players.Num() == 1) {
                 FFileHelper::LoadFileToString(FocusInstance, *FPaths::Combine(FPaths::GetPath(File), TEXT("public-subject.txt")));
-                SampleHumanoidView(*Out, *World, *Players[0], FocusInstance, bCatalogSampled);
+                SampleNpcView(*Out, *World, FocusInstance, bCatalogSampled);
+                if (const auto* State = Players[0]->GetPlayerState<AMythicPlayerState>()) {
+                    const auto* Grants = State->GetEntityActionGrantComponent();
+                    const auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+                    FArray Offers;
+                    if (Views && Grants && !FocusInstance.IsEmpty()) {
+                        for (const auto& Instance : Views->GetInstances()) {
+                            if (Instance.ToDebugString() != FocusInstance) continue;
+                            if (bCheckJump) ObserveJump(Instance, SampleServerTime);
+                            for (const auto& Grant : Grants->GetActionGrantsForSubject(Instance)) {
+                                if (Grant.State == EMythicContextActionGrantState::Available) {
+                                    Offers.Add(MakeShared<FJsonValueString>(Grant.ActionTag.ToString()));
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    Out->SetStringField(TEXT("target_instance"), FocusInstance);
+                    Out->SetArrayField(TEXT("offers"), Offers);
+                }
             }
             if (bServer) {
                 FArray Spawners;
@@ -1021,61 +883,6 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
     }
 };
 
-static TWeakPtr<FProbe> ResidentReturnProbe;
-
-void RecordResidentPlacement(UWorld& World, const FMassEntityHandle& Entity, const FMythicIdentityFragment& Identity,
-        const FMythicPlacementParams& Params, const FVector& Center, const AMythicNPCCharacter* Body, EMythicSpawnPlacementResult Result) {
-    const auto Probe = ResidentReturnProbe.Pin();
-    if (!Probe || Probe->Route.Target != Identity.GetEntityId()) return;
-    auto* Interest = World.GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
-    if (!Interest) return;
-    FObject Event = MakeShared<FJsonObject>();
-    Event->SetNumberField(TEXT("server_time"), World.GetTimeSeconds());
-    Event->SetStringField(TEXT("instance"), Probe->FocusInstance);
-    Event->SetBoolField(TEXT("prepared"), Body != nullptr);
-    Event->SetNumberField(TEXT("placement"), static_cast<int32>(Result));
-    VectorField(*Event, TEXT("checked_center"), Center);
-    FTransform Resting;
-    if (Interest->GetRestingPlacement(Entity, Identity.GetEntityId(), Identity.Cell, Resting)) {
-        VectorField(*Event, TEXT("resting_capsule"), Resting.GetLocation());
-    }
-    FArray Observers;
-    for (auto It = World.GetPlayerControllerIterator(); It; ++It) {
-        auto* Viewer = It->Get();
-        if (!Viewer || !Viewer->GetPawn() || !Viewer->PlayerState) continue;
-        FObject Evidence = MakeShared<FJsonObject>();
-        Evidence->SetNumberField(TEXT("player"), Viewer->PlayerState->GetPlayerId());
-        const auto* View = Viewer->FindComponentByClass<UMythicMassHumanoidView>();
-        if (View) {
-            const auto* Row = View->GetVisible().FindByPredicate([&](const auto& S) {
-                return S.Instance.ToDebugString() == Probe->FocusInstance;
-            });
-            Evidence->SetBoolField(TEXT("has_row"), Row != nullptr);
-            Evidence->SetBoolField(TEXT("lease"), Row && View->IsConfirmed(Row->Instance));
-            if (Row) VectorField(*Evidence, TEXT("owner_mesh"), Row->Location);
-        }
-        const bool bVerified = Interest->IsRestingRepresentationConfirmed(Entity, Identity.GetEntityId(), Identity.Cell, Center, *Viewer, Body);
-        Evidence->SetBoolField(TEXT("rendered_proof"), bVerified);
-        if (Body) Evidence->SetBoolField(TEXT("prepared_relevant"), Body->IsNetRelevantFor(Viewer, Viewer->GetViewTarget(), Viewer->GetPawn()->GetActorLocation()));
-        Evidence->SetNumberField(TEXT("distance_cm"), FVector::Dist(Center, Viewer->GetPawn()->GetActorLocation()));
-        const auto Observation = MythicPlacement::GetObservation(*Viewer, Center, Params.CapsuleRadius, Params.CapsuleHalfHeight,
-            Body, [bVerified](const APlayerController&) { return bVerified; });
-        const TCHAR* Reason = TEXT("clear");
-        if (Observation == MythicPlacement::EObservation::Clearance) Reason = TEXT("physical_clearance");
-        if (Observation == MythicPlacement::EObservation::Loading) Reason = TEXT("world_loading");
-        if (Observation == MythicPlacement::EObservation::Visible) Reason = TEXT("line_of_sight");
-        Evidence->SetStringField(TEXT("observer_blocker"), Reason);
-        Append(Observers, Evidence);
-    }
-    Event->SetArrayField(TEXT("viewers"), Observers);
-    FString Line;
-    auto Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Line);
-    if (FJsonSerializer::Serialize(Event, Writer)) {
-        FFileHelper::SaveStringToFile(Line + LINE_TERMINATOR, *FPaths::ChangeExtension(Probe->File, TEXT("admission.jsonl")),
-            FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM, &IFileManager::Get(), FILEWRITE_Append | FILEWRITE_AllowRead);
-    }
-}
-
 static FDelayedAutoRegisterHelper RegisterProbe(EDelayedRegisterRunPhase::EndOfEngineInit, [] {
     if (IsRunningCommandlet() || GIsEditor || !FParse::Param(FCommandLine::Get(), TEXT("MythicPopulationQA"))) {
         return;
@@ -1088,10 +895,10 @@ static FDelayedAutoRegisterHelper RegisterProbe(EDelayedRegisterRunPhase::EndOfE
     FParse::Value(FCommandLine::Get(), TEXT("MythicPopulationQAPhase="), Probe->Interval);
     FParse::Value(FCommandLine::Get(), TEXT("MythicPopulationQAWarmup="), Probe->Warmup);
     Probe->bVisitTravelerTerritory = FParse::Param(FCommandLine::Get(), TEXT("MythicPopulationQATraveler"));
+    Probe->bCheckJump = FParse::Param(FCommandLine::Get(), TEXT("MythicPopulationQAJump"));
     Probe->bCheckResidentReturn = FParse::Param(FCommandLine::Get(), TEXT("MythicPopulationQAResidentReturn"));
     Probe->bExercisePush = FParse::Param(FCommandLine::Get(), TEXT("MythicPopulationQAPush"));
     Probe->bClockOnly = FParse::Param(FCommandLine::Get(), TEXT("MythicPopulationQAClockOnly"));
-    if (Probe->bCheckResidentReturn) ResidentReturnProbe = Probe;
     FParse::Value(FCommandLine::Get(), TEXT("MythicPopulationQAFar="), Probe->FarDistance);
     FString AnchorText;
     if (FParse::Value(FCommandLine::Get(), TEXT("MythicPopulationQAAnchor="), AnchorText, false)) {

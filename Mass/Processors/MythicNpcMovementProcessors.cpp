@@ -180,6 +180,7 @@ void UMythicNpcSteeringProcessor::Execute(FMassEntityManager& Manager, FMassExec
                     Route.ProgressAt = Target.EntityDistanceToGoal;
                     Route.BlockedTime = 0.f;
                 } else if (Speed > 0.f && Route.BlockedTime >= BlockedSeconds) {
+                    if (bHigh || bMedium) Route.RequestJump(true);
                     Route.bRefresh = true;
                     Route.BlockedTime = 0.f;
                 }
@@ -243,6 +244,10 @@ void UMythicNpcMovementProcessor::Execute(FMassEntityManager& Manager, FMassExec
         auto Animation = Chunk.GetMutableFragmentView<FMythicNpcAnimationFragment>();
         for (int32 i = 0; i < Chunk.GetNumEntities(); ++i) {
             auto& Velocity = Velocities[i].Value;
+            if (Routes[i].IsAirborne()) {
+                Forces[i].Value = FVector::ZeroVector;
+                continue;
+            }
             const auto& Target = Targets[i];
             auto& Key = Animation[i];
             const bool bWalk = Target.GetCurrentAction() == EMassMovementAction::Move || !Goals[i].DesiredVelocity.IsNearlyZero();

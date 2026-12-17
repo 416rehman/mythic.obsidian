@@ -12,7 +12,7 @@
 #include "GAS/Mounts/MythicTags_Mounts.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameFramework/CharacterMovementComponent.h"
-#include "Mass/MythicMassWildlife.h"
+#include "Mass/MythicNpcPresentation.h"
 #include "Net/UnrealNetwork.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
@@ -118,7 +118,7 @@ void AMythicRiddenPawn::OnRep_Seat(const FMythicOccupiedSeat& Previous) {
     CacheInitialMeshOffset(Body->GetRelativeLocation(), Body->GetRelativeRotation());
     if (GetNetMode() == NM_DedicatedServer) return;
     Kind.Presentation.Variation.ApplyCoat(*Body, Profile.Coat);
-    if (auto* Rows = GetWorld()->GetSubsystem<UMythicMassWildlifeSubsystem>()) Rows->BeginRide(Seat.Instance, *this);
+    if (auto* Rows = GetWorld()->GetSubsystem<UMythicNpcPresentationSubsystem>()) Rows->BeginRide(Seat.Instance, *this);
     Seat.Rider->ActivatePlayerCamera(Cast<APlayerController>(GetController()), InputComponent);
     if (Profile.Locomotion.IsValid() && Profile.RiderMotion.IsValid()) {
         StartAnimation();
@@ -226,7 +226,7 @@ void AMythicRiddenPawn::Leave(bool bForced) {
 void AMythicRiddenPawn::ClearSeat(const FMythicOccupiedSeat& Previous) {
     bLeaving = true;
     if (Motion) Motion->CancelHandle();
-    if (auto* Rows = GetWorld()->GetSubsystem<UMythicMassWildlifeSubsystem>()) Rows->EndRide(Previous.Instance, *this);
+    if (auto* Rows = GetWorld()->GetSubsystem<UMythicNpcPresentationSubsystem>()) Rows->EndRide(Previous.Instance, *this);
     if (auto* Rider = Previous.Rider.Get(); IsValid(Rider)) {
         Rider->GetCapsuleComponent()->IgnoreActorWhenMoving(this, false);
         const auto* Parent = Rider->GetAttachParentActor();

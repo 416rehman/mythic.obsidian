@@ -18,11 +18,8 @@ bool FMythicMassTuningAuthoredSettingsTest::RunTest(const FString&) {
     const UMythicPopulationSettings &Pop = UMythicPopulationSettings::Get();
     TestTrue(TEXT("Population admission and presentation settings are valid"), Pop.HasValidAdmission());
     TestTrue(TEXT("BodyRetentionMarginCells is authored non-negative"), Pop.BodyRetentionMarginCells > 0.0f);
-    TestTrue(TEXT("Modular presentation tuning is valid"), Pop.ModularPresentation.IsValid());
-    TestTrue(TEXT("Modular RefreshIntervalSeconds positive"), Pop.ModularPresentation.RefreshIntervalSeconds > 0.0f);
-    TestTrue(TEXT("Modular TeleportDistanceCm positive"), Pop.ModularPresentation.TeleportDistanceCm > 0.0);
-    TestTrue(TEXT("Species presentation tuning is valid"), Pop.SpeciesPresentation.IsValid());
-    TestTrue(TEXT("Species ProviderRetrySeconds positive"), Pop.SpeciesPresentation.ProviderRetrySeconds > 0.0);
+    TestTrue(TEXT("NPC presentation tuning is valid"), Pop.Presentation.IsValid());
+    TestTrue(TEXT("A failed provider request has a retry interval"), Pop.Presentation.ProviderRetrySeconds > 0.);
 
     const UMythicWorldSimulationSettings *WorldSim = GetDefault<UMythicWorldSimulationSettings>();
     if (!TestNotNull(TEXT("WorldSimulationSettings CDO"), WorldSim)) {

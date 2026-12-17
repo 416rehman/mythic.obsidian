@@ -115,8 +115,8 @@ bool FMythicMountTest::RunTest(const FString&) {
         if (!TestTrue(TEXT("Use the authored seat through the live action provider"), Mount())) return false;
         auto* Seat = PC->GetPawn<AMythicRiddenPawn>();
         if (!TestNotNull(TEXT("Rider drives the predicted pawn"), Seat)) return false;
-        TestTrue(TEXT("The seat blocks movement while either pawn can hold the camera"),
-            Seat->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_Camera) == ECR_Ignore
+        TestTrue(TEXT("The seat blocks movement and lets the camera fade pass through"),
+            Seat->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_Camera) == ECR_Overlap
             && Seat->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_Pawn) == ECR_Block);
         TestTrue(TEXT("The rider remains the player avatar"), ASC->GetAvatarActor() == Rider
             && ASC->HasMatchingGameplayTag(TAG_GAS_State_Mounted) && Rider->GetActorScale3D().Equals(FVector::OneVector));

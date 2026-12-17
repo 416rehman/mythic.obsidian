@@ -3,8 +3,7 @@
 
 #include "Engine/World.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
-#include "Mass/MythicMassHumanoids.h"
-#include "Mass/MythicMassWildlife.h"
+#include "Mass/MythicNpcPresentation.h"
 #include "Replication/MythicNpcReplication.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
@@ -36,12 +35,8 @@ FMythicEntityPresentationView::FMythicEntityPresentationView(UWorld* InWorld, FM
 bool FMythicEntityPresentationView::IsVisible() const {
     if (Component) return ::IsValid(Component->GetOwner()) && !Component->GetOwner()->IsHidden();
     if (!Npc) return false;
-    if (Npc->Frame.IsCreature()) {
-        const auto* Animals = World->GetSubsystem<UMythicMassWildlifeSubsystem>();
-        return Animals && Animals->IsDrawn(Npc->Frame.Instance);
-    }
-    const auto* People = World->GetSubsystem<UMythicMassHumanoidSubsystem>();
-    return People && People->IsDrawn(Npc->Frame.Instance);
+    const auto* Presentation = World->GetSubsystem<UMythicNpcPresentationSubsystem>();
+    return Presentation && Presentation->IsDrawn(Npc->Frame.Instance);
 }
 
 AActor* FMythicEntityPresentationView::GetOwner() const {
@@ -70,8 +65,7 @@ FMythicPublicIdentitySnapshot FMythicEntityPresentationView::GetPublicIdentitySn
         Identity.Instance = Npc->Frame.Instance;
         Identity.bActive = true;
         Identity.PublicIdentityDefinitionId = Npc->Frame.Cover();
-        Identity.PublicKindTag = Npc->Frame.IsStationary() ? EntityKindConstruct :
-            Npc->Frame.IsCreature() ? EntityKindCreature : EntityKindHumanoid;
+        Identity.PublicKindTag = Npc->Frame.IsStationary() ? EntityKindConstruct : EntityKindNpc;
     }
     return Identity;
 }

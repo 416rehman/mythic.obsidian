@@ -27,7 +27,7 @@ enum class EMythicEntityRetirementResult : uint8 {
     Retired,
 };
 
-enum class EMythicBodyRelease : uint8 { Return, RememberPose, DiscardTimeline, Detach };
+enum class EMythicBodyRelease : uint8 { Return, DiscardTimeline, Detach };
 
 enum class EMythicHuskDemand : uint8 { Strike, Hit, Effect, Approach };
 

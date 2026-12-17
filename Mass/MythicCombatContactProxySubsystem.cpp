@@ -6,7 +6,7 @@
 #include "Engine/World.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GameFramework/Actor.h"
-#include "Mass/MythicMassWildlife.h"
+#include "Mass/MythicNpcPresentation.h"
 #include "MassEntitySubsystem.h"
 #include "MassNavigationSubsystem.h"
 #include "Misc/MemStack.h"
@@ -204,7 +204,7 @@ void UMythicCombatContactProxySubsystem::PredictContacts(const FMythicMassViewer
         SyncCandidates({}, Settings);
         return;
     }
-    const auto* Mounts = World->GetSubsystem<UMythicMassWildlifeSubsystem>();
+    const auto* Mounts = World->GetSubsystem<UMythicNpcPresentationSubsystem>();
     const double Now = World->GetTimeSeconds();
     for (const auto& Viewer : Viewers.All()) {
         if (!Viewer.bTracksBody) continue;

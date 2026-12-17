@@ -2432,7 +2432,7 @@ FText UMythicNameplateDirector::ResolveIdentity(
     if (PublicKind == EntityKindPlayer) {
         return GetDefault<UMythicSessionSettings>()->UnnamedPlayerName;
     }
-    if (PublicKind == EntityKindHumanoid) {
+    if (PublicKind == EntityKindNpc || PublicKind == EntityKindHumanoid) {
         return LOCTEXT("UnknownHumanoid", "Stranger");
     }
     if (PublicKind == EntityKindConstruct) {

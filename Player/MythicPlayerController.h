@@ -59,7 +59,6 @@ class AMythicNPCCharacter;
 class UMythicCheatManager;
 class UMythicHUDLayout;
 class UMythicControlsComponent;
-class UMythicMassHumanoidView;
 
 USTRUCT(BlueprintType)
 struct FPlayerStatsSummary {
@@ -159,9 +158,6 @@ UCLASS(Config=Game)
 class AMythicPlayerController : public ACommonPlayerController, public IAbilitySystemInterface, public IInventoryProviderInterface {
     GENERATED_BODY()
 
-    UPROPERTY()
-    TObjectPtr<UMythicMassHumanoidView> MassHumanoidView;
-
 protected:
     /** Authoritative component that owns player and skill proficiency progression. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Proficiency")
@@ -206,7 +202,6 @@ protected:
     FMythicCombatPresentationProjectionPolicy CombatPresentationProjectionPolicy;
 
 public:
-    UMythicMassHumanoidView* GetMassHumanoidView() const { return MassHumanoidView; }
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Ability Aim")
     TObjectPtr<class UMythicAbilityIntentComponent> AbilityIntentComponent;
     bool IsGameplayAbilityInputBlocked() const;

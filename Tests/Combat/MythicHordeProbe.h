@@ -66,16 +66,19 @@ private:
     TSet<FMythicEntityPresentationInstance> PlayedSwings;
     TSet<FMythicEntityPresentationInstance> PlayedHits;
     TWeakObjectPtr<AMythicCorpse> OpenedCorpse;
+    bool bAdvancing = false;
     int32 LootButtons = 0;
     int32 PeakEngaged = 0;
     int32 PeakMoving = 0;
     int32 PeakSlots = 0;
     uint64 Poses = 0;
     int32 PeakInstances = 0;
+    float EventRetentionSeconds = 0.f;
     double LootVisibleUntil = 0.;
 
     bool Place(UWorld& World, UMythicLivingWorldSubsystem& Living, TConstArrayView<APlayerController*> Players,
                TArray<FVector>& Sites);
+    void RenewOrders(double Now);
     bool ResolveCounter();
 };
 #endif

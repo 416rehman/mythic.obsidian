@@ -143,7 +143,8 @@ bool UMythicEntityPresentationComponent::BuildSanitizedPublicIdentity(
     FMythicPublicIdentitySnapshot &OutSanitizedIdentity) {
     using namespace MythicEntityPresentationTags;
     OutSanitizedIdentity.Reset();
-    const bool bAllowedKind = Candidate.PublicKindTag == EntityKindHumanoid
+    const bool bAllowedKind = Candidate.PublicKindTag == EntityKindNpc
+        || Candidate.PublicKindTag == EntityKindHumanoid
         || Candidate.PublicKindTag == EntityKindCreature
         || Candidate.PublicKindTag == EntityKindPlayer
         || Candidate.PublicKindTag == EntityKindConstruct

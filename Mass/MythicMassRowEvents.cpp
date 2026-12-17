@@ -4,10 +4,8 @@
 #include "Animation/AnimSequenceTransformProviderData.h"
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
-#include "Mass/MythicMassHumanoidView.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicPopulationSettings.h"
-#include "World/Entity/MythicEntityPresentationComponent.h"
 
 bool FMythicMassRowEventChannel::Push(const FMythicMassRowEvent &Event, int32 MaxEvents) {
     if (MaxEvents <= 0 || !Event.IsValid() || Event.Sequence <= LatestSequence()) {
@@ -56,6 +54,8 @@ const FMythicMassRowEventClipTuning *FMythicMassRowEventPlaybackState::FindClip(
         return &Tuning.Flinch;
     case EMythicMassRowEventKind::Stagger:
         return &Tuning.Stagger;
+    case EMythicMassRowEventKind::Landing:
+        return &Tuning.Landing;
     case EMythicMassRowEventKind::Swing:
         return &Tuning.Swing;
     case EMythicMassRowEventKind::Death:
@@ -206,30 +206,12 @@ bool MythicMassRowEvents::RecordForEntity(
         || Kind <= EMythicMassRowEventKind::None || Kind >= EMythicMassRowEventKind::Count) {
         return false;
     }
-    if (auto *Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>(); Views && Views->Record(Entity, Kind, Variant, DurationSeconds)) {
-        return true;
-    }
-    auto *Humanoids = World.GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
-    return Humanoids && Humanoids->RecordRowEvent(Entity, Kind, Variant, DurationSeconds);
+    auto *Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+    return Views && Views->Record(Entity, Kind, Variant, DurationSeconds);
 }
 
 bool MythicMassRowEvents::RecordForActor(
     AActor &Actor, EMythicMassRowEventKind Kind, uint8 Variant, float DurationSeconds) {
     UWorld *World = Actor.GetWorld();
-    if (!World || World->GetNetMode() == NM_Client
-        || Kind <= EMythicMassRowEventKind::None || Kind >= EMythicMassRowEventKind::Count) {
-        return false;
-    }
-    if (const auto Entity = FMythicLifeRules::ResolveMassEntity(World, &Actor); Entity.IsSet()) {
-        return RecordForEntity(*World, Entity, Kind, Variant, DurationSeconds);
-    }
-    const auto *Presentation = Actor.FindComponentByClass<UMythicEntityPresentationComponent>();
-    const FMythicEntityPresentationInstance Instance = Presentation
-        ? Presentation->GetPublicIdentitySnapshot().Instance
-        : FMythicEntityPresentationInstance();
-    if (!Instance.IsValid()) {
-        return false;
-    }
-    auto *Humanoids = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
-    return Humanoids && Humanoids->RecordRowEventByInstance(Instance, Kind, Variant, DurationSeconds);
+    return World && RecordForEntity(*World, FMythicLifeRules::ResolveMassEntity(World, &Actor), Kind, Variant, DurationSeconds);
 }

@@ -27,8 +27,7 @@
 
 #include "Mass/EntityHandle.h"
 #include "Mass/Fragments/MythicMassFragments.h"
-#include "Mass/MythicMassWildlife.h"
-#include "Mass/MythicMassHumanoids.h"
+#include "Mass/MythicNpcPresentation.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Mass/Processors/TerritoryPatrolSpawnerProcessor.h"
@@ -3085,12 +3084,12 @@ void FGameplayDebuggerCategory_MythicLivingWorld::DrawData(APlayerController *Ow
     }
     FString LocalInfo;
     if (DataPack.bLocalPopulation && OwnerPC) {
-        const auto* Single = OwnerPC->GetWorld()->GetSubsystem<UMythicMassWildlifeSubsystem>();
-        LocalInfo += FString::Printf(TEXT("\n{white}Local single meshes %d"), Single->GetSubmittedCount());
-        const auto Modular = OwnerPC->GetWorld()->GetSubsystem<UMythicMassHumanoidSubsystem>()->GetPresentationStats();
-        LocalInfo += FString::Printf(TEXT("\n{white}Local modular bodies %d | fitted tracks %d/%d | replaced %d | batches %d active / %d retained | moving %d | bracing %d"),
-            Modular.Instances, Modular.ReadyPartTracks, Modular.PartInstances, Modular.ReplacedBodies, Modular.ActiveMaterialBatches,
-            Modular.MaterialBatches, Modular.Moving, Modular.Bracing);
+        if (const auto* Presentation = OwnerPC->GetWorld()->GetSubsystem<UMythicNpcPresentationSubsystem>()) {
+            const auto& Counts = Presentation->GetPresentationStats();
+            LocalInfo += FString::Printf(TEXT("\n{white}Local NPCs ready %d/%d | tracks %d/%d | batches %d active / %d retained | moving %d | events %d"),
+                Counts.Ready, Counts.Instances, Counts.ReadyPartTracks, Counts.PartInstances, Counts.ActiveMaterialBatches,
+                Counts.MaterialBatches, Counts.Moving, Counts.ActiveRowEvents);
+        }
     }
     if (ObservedCorpse != DataPack.CorpseIncident) {
         ObservedCorpse = DataPack.CorpseIncident;

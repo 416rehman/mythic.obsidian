@@ -3,10 +3,8 @@
 #include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Engine/SkeletalMesh.h"
-#include "GameFramework/PlayerController.h"
-#include "Mass/MythicMassHumanoidPlayback.h"
-#include "Mass/MythicMassHumanoids.h"
-#include "Mass/MythicMassHumanoidView.h"
+#include "Mass/MythicMassPlayback.h"
+#include "Mass/MythicNpcPresentation.h"
 #include "MassEntitySubsystem.h"
 #include "MassRepresentationAnimationProcessor.h"
 #include "MassRepresentationFragments.h"
@@ -16,30 +14,6 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassViewRegistrationTest, "Mythic.Mass.Presentation.ViewRegistration",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicMassViewRegistrationTest::RunTest(const FString&) {
-    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
-    Game->InitializeStandalone();
-    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
-    UWorld* World = Game->GetWorld();
-    auto* People = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
-    auto* PC = World->SpawnActor<APlayerController>();
-    if (!PC || !People) return false;
-    auto* HumanView = NewObject<UMythicMassHumanoidView>(PC);
-    HumanView->RegisterComponent();
-    TestTrue(TEXT("The view registers with its controller"), People->Views.FindRef(PC).Get() == HumanView);
-    HumanView->UnregisterComponent();
-    TestFalse(TEXT("Detaching removes the view"), People->Views.Contains(PC));
-    HumanView->RegisterComponent();
-    TestTrue(TEXT("A registered view rejoins without a duplicate"),
-        People->Views.Num() == 1 && People->Views.FindRef(PC).Get() == HumanView);
-    PC->Destroy();
-    TestTrue(TEXT("Disconnect retires the view"), People->Views.IsEmpty());
-    return true;
-}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassPlaybackTest, "Mythic.Mass.Presentation.ComponentTrackOwnership",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -90,7 +64,7 @@ bool FMythicMassPlaybackTest::RunTest(const FString&) {
     if (!TestEqual(TEXT("Two distinct shipped mesh descriptors"), Parts.Num(), 2)) return false;
 
     auto& Manager = Mass->GetMutableEntityManager();
-    const UScriptStruct* Types[] = {FMythicMassHumanoidVisual::StaticStruct(), FMythicMassPresentationMotion::StaticStruct()};
+    const UScriptStruct* Types[] = {FMythicNpcVisual::StaticStruct(), FMythicMassPresentationMotion::StaticStruct()};
     const auto Archetype = Manager.CreateArchetype(MakeArrayView(Types));
     const auto A = Manager.CreateEntity(Archetype);
     const auto B = Manager.CreateEntity(Archetype);
@@ -122,11 +96,11 @@ bool FMythicMassPlaybackTest::RunTest(const FString&) {
     Visualization->BeginVisualChanges();
     {
         auto Infos = Representation->GetMutableInstancedSkinnedMeshInfos();
-        FMythicMassPlaybackPass Pass(Infos.Num(), MythicMassPalette::NumFloats);
+        FMythicMassPlaybackPass Pass(Infos.Num());
         const FMythicMassPlaybackPass::FKey Key(B);
-        const auto First = Pass.Resolve(Parts[0], Infos[Parts[0]], FMythicMassPlaybackPass::FKey(A));
-        const auto Shared = Pass.Resolve(Parts[0], Infos[Parts[0]], Key);
-        const auto Separate = Pass.Resolve(Parts[1], Infos[Parts[1]], Key);
+        const auto First = Pass.Resolve(Parts[0], Infos[Parts[0]], FMythicMassPlaybackPass::FKey(A), MythicMassPalette::NumFloats);
+        const auto Shared = Pass.Resolve(Parts[0], Infos[Parts[0]], Key, MythicMassPalette::NumFloats);
+        const auto Separate = Pass.Resolve(Parts[1], Infos[Parts[1]], Key, MythicMassPalette::NumFloats);
         TestTrue(TEXT("One mesh shares a provider across individual tracks"),
             First.Player && First.Player == Shared.Player && First.Index != Shared.Index);
         TestTrue(TEXT("The second component owns its own provider and track allocation"),
@@ -140,11 +114,11 @@ bool FMythicMassPlaybackTest::RunTest(const FString&) {
     Visualization->EndVisualChanges();
     {
         auto Infos = Representation->GetMutableInstancedSkinnedMeshInfos();
-        FMythicMassPlaybackPass Pass(Infos.Num(), MythicMassPalette::NumFloats);
+        FMythicMassPlaybackPass Pass(Infos.Num());
         TestNull(TEXT("A removed entity loses its previous binding"),
-            Pass.Resolve(Parts[0], Infos[Parts[0]], FMythicMassPlaybackPass::FKey(A)).Player);
+            Pass.Resolve(Parts[0], Infos[Parts[0]], FMythicMassPlaybackPass::FKey(A), MythicMassPalette::NumFloats).Player);
         TestNotNull(TEXT("The surviving entity still resolves on the same mesh"),
-            Pass.Resolve(Parts[0], Infos[Parts[0]], FMythicMassPlaybackPass::FKey(B)).Player);
+            Pass.Resolve(Parts[0], Infos[Parts[0]], FMythicMassPlaybackPass::FKey(B), MythicMassPalette::NumFloats).Player);
         TestEqual(TEXT("A fresh pass resolves the provider once"), Pass.ResolvedBatches, 1);
     }
     return true;

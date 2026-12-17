@@ -1,20 +1,16 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
 
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimSequenceTransformProviderData.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GameFramework/Character.h"
-#include "GameFramework/PlayerController.h"
 #include "Mass/Fragments/MythicMassFragments.h"
-#include "Mass/MythicMassHumanoids.h"
-#include "Mass/MythicMassHumanoidView.h"
+#include "Mass/MythicNpcAgent.h"
+#include "Replication/MythicNpcReplication.h"
 #include "Mass/MythicMassRowEvents.h"
 #include "Mass/MythicMassSignals.h"
 #include "MassEntitySubsystem.h"
@@ -63,7 +59,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRowEventPlaybackTest,
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRowEventPlaybackTest::RunTest(const FString&) {
-    const FMythicMassRowEventTuning& Tuning = UMythicPopulationSettings::Get().RowEvents;
+    const FMythicMassRowEventTuning& Tuning = UMythicPopulationSettings::Get().LayersFor(EMythicNpcRig::Modular);
     FMythicMassRowEventPlaybackState Playback;
     FMythicMassRowEventChannel Channel;
 
@@ -132,53 +128,55 @@ bool FMythicRowEventDeliveryTest::RunTest(const FString&) {
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
     UWorld* World = Game->GetWorld();
     auto* Mass = UWorld::GetSubsystem<UMassEntitySubsystem>(World);
-    auto* Presentation = UWorld::GetSubsystem<UMythicMassHumanoidSubsystem>(World);
-    auto* Registry = UWorld::GetSubsystem<UMythicEntityPresentationRegistry>(World);
-    if (!TestNotNull(TEXT("Mass"), Mass) || !TestNotNull(TEXT("Presentation"), Presentation)
-        || !TestNotNull(TEXT("Registry"), Registry)) {
-        return false;
-    }
-
+    auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    auto* Registry = World->GetSubsystem<UMythicEntityPresentationRegistry>();
+    if (!Views || !Registry || !Mass) return false;
     auto& Manager = Mass->GetMutableEntityManager();
-    const UScriptStruct* VisualTypes[] = {
-        FMythicMassHumanoidVisual::StaticStruct(),
-        FMythicMassPresentationMotion::StaticStruct()
+    const UScriptStruct* Types[] = {FMythicNpcAgentFragment::StaticStruct()};
+    const auto Layout = Manager.CreateArchetype(MakeArrayView(Types));
+    const auto First = Manager.CreateEntity(Layout);
+    const auto Second = Manager.CreateEntity(Layout);
+    const FMassEntityHandle Both[] = {First, Second};
+    ON_SCOPE_EXIT {
+        Views->Forget(Both);
+        Manager.DestroyEntity(First);
+        Manager.DestroyEntity(Second);
     };
-    const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(VisualTypes)));
-    auto& Visual = Manager.GetFragmentDataChecked<FMythicMassHumanoidVisual>(Entity);
-    auto& Motion = Manager.GetFragmentDataChecked<FMythicMassPresentationMotion>(Entity);
     const auto Id = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
-    Visual.Instance = Registry->AllocateAuthorityInstance(Id);
-    Visual.MotionEpoch = 4;
-    Visual.OutfitIncarnation = FGuid::NewGuid();
-    Presentation->Visible.Add(Visual.Instance, Entity);
-    ON_SCOPE_EXIT { Presentation->Visible.Remove(Visual.Instance); Manager.DestroyEntity(Entity); };
+    FMythicNpcFrame Row;
+    Row.Instance = Registry->AllocateAuthorityInstance(Id);
+    Row.Outfit.Incarnation = FGuid::NewGuid();
+    Row.MotionSequence = 7;
+    Row.Events.Push({1, 5.f, .5f, EMythicMassRowEventKind::Swing, 0}, 4);
+    Views->Receive(First, Row);
+    const auto& Tuning = UMythicPopulationSettings::Get().LayersFor(Row.Rig);
+    FMythicMassRowEventPlaybackState Playback;
+    if (!TestNotNull(TEXT("The bubble indexes its first frame"), Views->Find(First))) return false;
+    Playback.Ingest(Views->Find(First)->Frame.Events, 5., Tuning);
+    TestEqual(TEXT("The first frame starts a swing"), Playback.ConsumedSequence, 1u);
 
-    Presentation->NextRefreshTime = World->GetTimeSeconds() + 10.f;
-    FMythicMassHumanoidArray Array;
-    Array.Presentation = Presentation;
-    auto& Row = Array.Items.AddDefaulted_GetRef();
-    Row.Instance = Visual.Instance;
-    Row.MotionEpoch = Visual.MotionEpoch;
-    Row.Outfit.Incarnation = Visual.OutfitIncarnation;
-    Row.RowEvents.Push({1, 5.0f, 0.5f, EMythicMassRowEventKind::Swing, 0}, 4);
-    Row.PostReplicatedAdd(Array);
-    TestTrue(TEXT("Row event queued on PostReplicatedAdd"), Presentation->PendingRowEvents.Contains(Row.Instance));
-    Presentation->Refresh(0.f);
-    TestTrue(TEXT("PendingRowEvents drained to motion fragment"),
-        Presentation->PendingRowEvents.IsEmpty() && Motion.ReplicatedRowEvents.LatestSequence() == 1u);
+    // A reliable event can trail a newer unreliable pose.
+    Row.MotionSequence = 6;
+    Row.Motion.Speed = 444;
+    Row.Events.Push({2, 5.2f, .4f, EMythicMassRowEventKind::Flinch, 0}, 4);
+    Views->Receive(First, Row);
+    const auto& Received = Views->Find(First)->Frame;
+    TestTrue(TEXT("A delayed pose cannot rewind the movement"), Received.MotionSequence == 7 && !Received.Motion.Speed);
+    Playback.Ingest(Received.Events, 5.2, Tuning);
+    TestEqual(TEXT("The new reaction still reaches playback"), Playback.ConsumedSequence, 2u);
 
-    // A stale MotionEpoch sample must not push events onto the newer epoch's draw.
-    Row.MotionEpoch = Visual.MotionEpoch + 1;
-    Row.RowEvents.Push({2, 5.2f, 0.4f, EMythicMassRowEventKind::Flinch, 0}, 4);
-    Row.PostReplicatedChange(Array);
-    Presentation->Refresh(0.f);
-    TestEqual(TEXT("Mismatched MotionEpoch row event does not contaminate active visual"),
-        Motion.ReplicatedRowEvents.LatestSequence(), 1u);
+    const int32 Played = Playback.Active.Num();
+    Views->Receive(Second, Row);
+    TestTrue(TEXT("A new bubble replaces the same instance exactly once"),
+        !Views->Find(First) && Views->Resolve(Row.Instance) == Second && Views->GetInstances().Num() == 1);
+    if (!Views->Find(Second)) return false;
+    Playback.Ingest(Views->Find(Second)->Frame.Events, 5.2, Tuning);
+    TestEqual(TEXT("Bubble changes cannot replay previous events"), Playback.Active.Num(), Played);
+    auto Copy = *Views->Find(Second);
+    TestFalse(TEXT("A previous generation cannot move the current visual"),
+        Copy.ApplyMotion(Row.Instance.EmbodimentGeneration - 1, 8, Row.Motion, 5.3));
     return true;
 }
-
-class FMythicRowEventProducersTest;
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRowEventProducersTest,
     "Mythic.Mass.RowEvents.ProducersAndDistantDeathLinger",
@@ -194,10 +192,10 @@ bool FMythicRowEventProducersTest::RunTest(const FString&) {
     }
     World->InitializeActorsForPlay(FURL());
 
-    auto* Interest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
+    auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
     auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
-    if (!TestNotNull(TEXT("Interest"), Interest) || !TestNotNull(TEXT("Living"), Living)
+    if (!TestNotNull(TEXT("NPC replication"), Views) || !TestNotNull(TEXT("Living"), Living)
         || !TestNotNull(TEXT("Mass"), Mass)) {
         return false;
     }
@@ -206,82 +204,36 @@ bool FMythicRowEventProducersTest::RunTest(const FString&) {
     auto& Manager = Mass->GetMutableEntityManager();
     const auto Id = Registry->AllocateEntityIdentity(404, EMythicEntityIdentityProvenance::Runtime);
     const FMythicCellCoord Cell(2, 2);
-    const UScriptStruct* Types[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct()};
+    const UScriptStruct* Types[] = {FMythicIdentityFragment::StaticStruct(), FMythicNpcAgentFragment::StaticStruct()};
     const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Types)));
+    ON_SCOPE_EXIT {
+        if (Manager.IsEntityValid(Entity)) Manager.DestroyEntity(Entity);
+    };
     auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
     MythicTestIdentity::Edit(Identity).EntityId = Id;
     Identity.Cell = Cell;
-
-    UClass* BodyClass = MythicPedFactory::GetKinds().LoadRoleBody();
-    if (!TestNotNull(TEXT("Role kind body"), BodyClass)) {
-        return false;
+    FMythicNpcFrame Frame;
+    Frame.Instance = World->GetSubsystem<UMythicEntityPresentationRegistry>()->AllocateAuthorityInstance(Id);
+    Frame.Motion.bHasSlot = true;
+    Frame.Motion.Speed = 200;
+    Views->Receive(Entity, Frame);
+    for (const auto Kind : {EMythicMassRowEventKind::ActivityStart, EMythicMassRowEventKind::Swing, EMythicMassRowEventKind::Flinch}) {
+        TestTrue(TEXT("Transient event is routed to the published agent"), MythicMassRowEvents::RecordForEntity(*World, Entity, Kind));
     }
-    const FVector Center(12000.0, 12000.0, 500.0);
-    auto* Body = Living->AcquireEmbodiedActor(Entity, BodyClass, Center, FRotator::ZeroRotator);
-    if (!TestNotNull(TEXT("Body"), Body)
-        || !TestTrue(TEXT("Activate embodied actor"), Living->ActivateEmbodiedActor(Entity, Body))) {
-        return false;
-    }
-    auto* ActiveEntry = Interest->Active.Find(Entity);
-    if (!TestNotNull(TEXT("Active humanoid interest entry registered"), ActiveEntry)) {
-        return false;
-    }
-    ActiveEntry->bSampled = true;
-    ActiveEntry->bEligible = true;
-    auto& Sample = ActiveEntry->Sample;
-    if (!TestTrue(TEXT("Active entry holds valid presentation instance"), Sample.Instance.IsValid())) {
-        return false;
-    }
-    Sample.Outfit.Incarnation = FGuid::NewGuid();
-    Sample.Outfit.Revision = 1;
-    Sample.Outfit.Frame = TEXT("TestFrame");
-    Sample.Outfit.Parts.AddDefaulted();
-    Sample.MotionEpoch = 9;
-    Sample.Location = Center;
-
-    auto SpawnViewer = [&](const FVector& Pos) {
-        auto* PC = World->SpawnActor<APlayerController>();
-        auto* View = NewObject<UMythicMassHumanoidView>(PC);
-        PC->AddInstanceComponent(View);
-        View->RegisterComponent();
-        PC->Possess(World->SpawnActor<ACharacter>(Pos, FRotator::ZeroRotator));
-        return View;
-    };
-    auto* NearView = SpawnViewer(Center + FVector(500.0, 0.0, 0.0));
-    auto* FarView = SpawnViewer(Center + FVector(6000.0, 0.0, 0.0));
-    const TArray<const FMythicMassHumanoidSample*> Both{&Sample};
-    NearView->SetVisible(Both, {Sample.Instance});
-    TSet<FMythicEntityPresentationInstance> EmptyNeedsBody;
-    FarView->SetVisible(Both, EmptyNeedsBody);
-    const auto FarAck = FMythicMassHumanoidAck::FromSample(FarView->GetVisible()[0]);
-    FarView->ServerSubmitRendered_Implementation({FarAck});
-    TestTrue(TEXT("Distant viewer holds confirmed lease before row events"), FarView->IsConfirmed(Sample.Instance));
-
-    TestTrue(TEXT("ActivityStart row event records via embodied actor"),
-        MythicMassRowEvents::RecordForActor(*Body, EMythicMassRowEventKind::ActivityStart, 2));
-    TestTrue(TEXT("Swing row event records cleanly"),
-        MythicMassRowEvents::RecordForEntity(*World, Entity, EMythicMassRowEventKind::Swing, 1, 0.5f));
-    TestTrue(TEXT("Flinch row event records cleanly"),
-        MythicMassRowEvents::RecordForEntity(*World, Entity, EMythicMassRowEventKind::Flinch));
-    TestEqual(TEXT("Distant viewer receives all three transient row events immediately"),
-        FarView->GetVisible()[0].RowEvents.Events.Num(), 3);
-    TestTrue(TEXT("Transient row events preserve the distant outfit lease"), FarView->IsConfirmed(Sample.Instance));
-
-    TestTrue(TEXT("Authority death transition succeeds"),
+    if (!TestNotNull(TEXT("Published agent"), Views->Find(Entity))) return false;
+    TestEqual(TEXT("All three events replicated on the same frame"), Views->Find(Entity)->Frame.Events.Events.Num(), 3);
+    if (!TestTrue(TEXT("Authority death transition succeeds"),
         Registry->RegisterDeath(Id, {}, {}, Cell, UMythicClockSubsystem::Now(*World))
-        && MythicMass::MarkDead(*World, Entity, Id));
-    TestTrue(TEXT("Near bNeedsBody viewer withdraws immediately on death"), NearView->GetVisible().IsEmpty());
-    TestTrue(TEXT("Distant viewer lingers on death with Death row event"),
-        FarView->GetVisible().Num() == 1
-        && FarView->GetVisible()[0].RowEvents.HasKind(EMythicMassRowEventKind::Death));
-    TestFalse(TEXT("Death revokes the distant lease"), FarView->IsConfirmed(Sample.Instance));
-
-    World->TimeSeconds += UMythicPopulationSettings::Get().RowEvents.DeathLingerSeconds + 0.1f;
-    Interest->Refresh();
-    TestTrue(TEXT("Expired Dying row clears cleanly once DeathLingerSeconds elapses"), FarView->GetVisible().IsEmpty());
-    if (Manager.IsEntityValid(Entity)) {
-        Manager.DestroyEntity(Entity);
-    }
+        && MythicMass::MarkDead(*World, Entity, Id))) return false;
+    TestTrue(TEXT("The final pose lingers without a combat target"), Views->Lingers(Entity) && !Views->Resolve(Frame.Instance).IsSet());
+    TestFalse(TEXT("Death is final for this agent"), Views->Record(Entity, EMythicMassRowEventKind::Swing, 0, 0.f));
+    Views->Update(Manager, *Living);
+    const auto* Dying = Views->Find(Entity);
+    TestTrue(TEXT("Death holds position and clears its slot"),
+        Dying && !Dying->Frame.Motion.Speed && !Dying->Frame.Motion.bHasSlot && Dying->Frame.Events.HasKind(EMythicMassRowEventKind::Death));
+    World->TimeSeconds += UMythicPopulationSettings::Get().LayersFor(Frame.Rig).DeathLingerSeconds + .1f;
+    Views->Update(Manager, *Living);
+    TestNull(TEXT("The expired frame leaves the view"), Views->Find(Entity));
     return true;
 }
 
@@ -291,14 +243,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRowEventAuthoredSettingsTest,
 
 bool FMythicRowEventAuthoredSettingsTest::RunTest(const FString&) {
     const auto& Settings = UMythicPopulationSettings::Get();
-    TestTrue(TEXT("Modular RowEvents settings are valid"), Settings.RowEvents.IsValid());
-    TestTrue(TEXT("SpeciesRowEvents settings are valid"), Settings.SpeciesRowEvents.IsValid());
-    TestTrue(TEXT("Population admission validation including row events passes"), Settings.HasValidAdmission());
-    TestTrue(TEXT("Priority ordering holds: Activity < Swing < Flinch < Stagger < Death"),
-        Settings.RowEvents.Activity.Priority < Settings.RowEvents.Swing.Priority
-        && Settings.RowEvents.Swing.Priority < Settings.RowEvents.Flinch.Priority
-        && Settings.RowEvents.Flinch.Priority < Settings.RowEvents.Stagger.Priority
-        && Settings.RowEvents.Stagger.Priority < Settings.RowEvents.Death.Priority);
+    TestTrue(TEXT("Population admission validates every rig"), Settings.HasValidAdmission());
+    for (const auto& [Rig, Events] : Settings.AnimationLayers) {
+        TestTrue(TEXT("Each animation profile is valid"), Events.IsValid());
+        TestTrue(TEXT("Stronger reactions displace lower priority actions"),
+            Events.Activity.Priority < Events.Swing.Priority && Events.Swing.Priority < Events.Flinch.Priority
+            && Events.Flinch.Priority < Events.Stagger.Priority && Events.Stagger.Priority < Events.Death.Priority);
+    }
     return true;
 }
 

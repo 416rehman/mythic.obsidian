@@ -447,7 +447,7 @@ bool FCheckContactProxiesLatent::Update() {
 
     const UInstancedStaticMeshComponent *ISM = ProxySub->GetProxyComponent();
     if (Test->TestNotNull(TEXT("proxy ISM created"), ISM)) {
-        Test->TestEqual(TEXT("NPC contact leaves the camera arm free"), ISM->GetCollisionResponseToChannel(ECC_Camera), ECR_Ignore);
+        Test->TestEqual(TEXT("NPC contact can be swept without blocking the camera"), ISM->GetCollisionResponseToChannel(ECC_Camera), ECR_Overlap);
         Test->TestEqual(TEXT("NPCs still block physical movement"), ISM->GetCollisionResponseToChannel(ECC_Pawn), ECR_Block);
         Test->TestFalse(TEXT("proxy ISM overlaps remain off"), ISM->GetGenerateOverlapEvents());
         Test->TestEqual(TEXT("ISM instance count matches active slots"), ISM->GetInstanceCount(), 3);

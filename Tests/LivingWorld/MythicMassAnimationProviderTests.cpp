@@ -104,7 +104,7 @@ bool FMythicFittedMassAnimationTest::RunTest(const FString& Parameters) {
     const auto* Catalog = UMythicAppearanceCatalog::Get();
     if (!TestNotNull(TEXT("Configured appearance catalog"), Catalog)) return false;
     const auto& Providers = UMythicPopulationSettings::Get().PartProviders;
-    const auto& Events = UMythicPopulationSettings::Get().RowEvents;
+    const auto& Events = UMythicPopulationSettings::Get().LayersFor(EMythicNpcRig::Modular);
     const auto* Montage = LoadObject<UAnimMontage>(nullptr, TEXT("/Game/Mythic/Anims/AM_AxeAttack.AM_AxeAttack"));
     if (!TestTrue(TEXT("NPC melee sections map to animation variants"), Montage && !Montage->SlotAnimTracks.IsEmpty()
         && Events.Swing.VariantCount == Montage->GetNumSections())) return false;
@@ -255,7 +255,7 @@ bool FMythicWildlifeMassAnimationTest::RunTest(const FString& Parameters) {
         if (!TestNotNull(Name + TEXT("configured provider"), Provider)) continue;
         CheckLocomotion(*this, *Provider, 2, GaitSequences, Row->WalkSpeed, Row->RunSpeed);
         const auto& Sequences = Provider->GetSequences();
-        const auto& Events = UMythicPopulationSettings::Get().SpeciesRowEvents;
+        const auto& Events = UMythicPopulationSettings::Get().LayersFor(EMythicNpcRig::SingleMesh);
         if (!TestTrue(Name + TEXT("movement and combat sequences"), Provider->GetSkinnedAsset() == Body.Rig.Get() && Sequences.IsValidIndex(3)
             && Sequences.IsValidIndex(Events.Flinch.SequenceIndex) && Sequences.IsValidIndex(Events.Death.SequenceIndex))
             || Provider->GetNumLayers() != 3) continue;

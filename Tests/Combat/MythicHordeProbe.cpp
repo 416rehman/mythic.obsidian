@@ -16,7 +16,7 @@
 #include "Input/MythicTags_Input.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
-#include "Mass/MythicMassWildlife.h"
+#include "Mass/MythicNpcPresentation.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassEntitySubsystem.h"
@@ -45,6 +45,7 @@
 #if !UE_SERVER
 #include "Blueprint/WidgetTree.h"
 #include "PrimaryGameLayout.h"
+#include "Tests/MythicTestControls.h"
 #include "UI/Inventory/MythicCorpseLootWidget.h"
 #endif
 
@@ -52,6 +53,7 @@ bool FMythicHordeProbe::Place(UWorld& World, UMythicLivingWorldSubsystem& Living
                              TConstArrayView<APlayerController*> Players, TArray<FVector>& Sites) {
     const auto* Profile = Living.FindKind(Kind);
     if (!Profile) return false;
+    EventRetentionSeconds = UMythicPopulationSettings::Get().LayersFor(Profile->Rig()).EventRetentionSeconds;
     FMythicPlacementParams Shape;
     Profile->Body.SetDimensions(Shape);
     const auto& Rules = UMythicIdentitySettings::Get();
@@ -240,6 +242,20 @@ void FMythicHordeProbe::RefillInjured() {
     Injured.Reset();
 }
 
+void FMythicHordeProbe::RenewOrders(double Now) {
+    if (Now < OrderAt) return;
+    OrderAt = Now + MythicEncounter::GetTuning().Utility.OrderMemorySeconds / 2.;
+    auto& Manager = Game->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+    for (const auto& Group : Groups) {
+        for (const auto Entity : Group.Attackers) {
+            if (!Manager.IsEntityActive(Entity) || Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) continue;
+            if (auto* Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Entity)) {
+                Fight->Remember(Group.Target, Now, true);
+            }
+        }
+    }
+}
+
 bool FMythicHordeProbe::Sample(bool bMeasuring) {
     if (!Game.IsValid()) return false;
     auto& World = *Game.Get();
@@ -250,8 +266,7 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
     const double Now = UMythicClockSubsystem::Now(World);
     const auto* Cadence = GetDefault<UMythicClockSettings>()->HuskCadence();
     if (!Cadence) return false;
-    const bool bOrder = Now >= OrderAt;
-    if (bOrder) OrderAt = Now + MythicEncounter::GetTuning().Utility.OrderMemorySeconds / 2.;
+    RenewOrders(Now);
     bool bReady = true;
     for (auto& Group : Groups) {
         auto* Pawn = Group.Player.Get();
@@ -272,7 +287,6 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
             const auto* Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity);
             if (Living.FindEmbodiedActor(Entity)) ++FullBodies;
             if (!Fight || !Agent) continue;
-            if (bOrder) Fight->Remember(Group.Target, Now, true);
             if (Agent->bEngaged && Fight->Opponent == Group.Target) ++Engaged;
             if (!Manager.GetFragmentDataChecked<FMassVelocityFragment>(Entity).Value.IsNearlyZero()) ++Moving;
             const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
@@ -317,12 +331,15 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
 
 void FMythicHordeProbe::Observe(UWorld& World) {
     const auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
-    const auto* Wildlife = World.GetSubsystem<UMythicMassWildlifeSubsystem>();
+    const auto* Presentation = World.GetSubsystem<UMythicNpcPresentationSubsystem>();
     const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
-    if (!Views || !Wildlife || !Mass) return;
+    if (!Views || !Presentation || !Mass) return;
     const auto& Manager = Mass->GetEntityManager();
     ++SampleIndex;
     Poses = Views->AppliedPoseCount;
+#if !UE_SERVER
+    const FMythicNpcView* Wounded = nullptr;
+#endif
     int32 Engaged = 0, Moving = 0, Drawn = 0, Slots = 0;
     for (const auto& Pair : Views->GetViews()) {
         const auto& Frame = Pair.Value.Frame;
@@ -339,10 +356,16 @@ void FMythicHordeProbe::Observe(UWorld& World) {
         }
         if (Reactions.Contains(Frame.Instance) && Events.HasKind(EMythicMassRowEventKind::Death)) Deaths.Add(Frame.Instance);
 
-        const auto* Visible = Wildlife->Visible.Find(Frame.Instance);
-        if (!Visible || !Manager.IsEntityActive(*Visible)) continue;
-        const auto* Visual = Manager.GetFragmentDataPtr<FMythicMassAnimalVisual>(*Visible);
+        const auto Visible = Presentation->FindVisual(Frame.Instance);
+        if (!Manager.IsEntityActive(Visible)) continue;
+        const auto* Visual = Manager.GetFragmentDataPtr<FMythicNpcVisual>(Visible);
         if (!Visual || !Visual->bNativeVisible || Visual->Agent != Pair.Key) continue;
+#if !UE_SERVER
+        if (bCounter && Frame.Vitality && PlayedHits.Contains(Frame.Instance)
+            && (!Wounded || Frame.Vitality < Wounded->Frame.Vitality)) {
+            Wounded = &Pair.Value;
+        }
+#endif
         if (Frame.Motion.bEngaged) {
             ++Drawn;
             auto& Spans = Draws.FindOrAdd(Frame.Instance);
@@ -352,9 +375,10 @@ void FMythicHordeProbe::Observe(UWorld& World) {
                 Spans.Add({SampleIndex, SampleIndex});
             }
         }
-        if (!Visual->bWasRowEventBaseOverride) continue;
+        const auto& Motion = Manager.GetFragmentDataChecked<FMythicMassPresentationMotion>(Visible);
+        if (!Motion.ActiveBaseEventSequence) continue;
         for (const auto& Event : Events.Events) {
-            if (Event.Sequence != Visual->ActiveBaseEventSequence) continue;
+            if (Event.Sequence != Motion.ActiveBaseEventSequence) continue;
             if (Event.Kind == EMythicMassRowEventKind::Swing) PlayedSwings.Add(Frame.Instance);
             if (PlayedSwings.Contains(Frame.Instance)
                 && (Event.Kind == EMythicMassRowEventKind::Flinch || Event.Kind == EMythicMassRowEventKind::Stagger)) {
@@ -367,10 +391,31 @@ void FMythicHordeProbe::Observe(UWorld& World) {
     PeakSlots = FMath::Max(PeakSlots, Slots);
     PeakInstances = FMath::Max(PeakInstances, Drawn);
 #if !UE_SERVER
-    if (!bCounter || Deaths.IsEmpty() || LootButtons || !World.IsNetMode(NM_Client)) return;
+    if (!bCounter || LootButtons || !World.IsNetMode(NM_Client)) return;
     auto* Player = World.GetFirstPlayerController();
-    APawn* Pawn = Player ? Player->GetPawn() : nullptr;
-    if (!Pawn) return;
+    auto* Pawn = Player ? Cast<AMythicCharacter>(Player->GetPawn()) : nullptr;
+    if (!Pawn || !Player->PlayerCameraManager) return;
+
+    auto Advance = [&](bool bMove) { MythicTestControls::SetForward(*Player, bAdvancing, bMove); };
+    auto Approach = [&](const FVector& Target, double Clearance) {
+        const FVector At = Pawn->GetActorLocation();
+        MythicTestControls::AimAt(*Player, At, Target);
+        const double Gap = FVector::Dist2D(At, Target) - Pawn->GetCapsuleComponent()->GetScaledCapsuleRadius() - Clearance;
+        if (bAdvancing != (Gap > 0.)) {
+            UE_LOG(Myth, Display, TEXT("MythicHordeQA pursuit moving=%d gap=%.1f speed=%.1f ignored=%d"),
+                Gap > 0., Gap, Pawn->GetVelocity().Size2D(), Player->IsMoveInputIgnored());
+        }
+        Advance(Gap > 0.);
+    };
+    if (Deaths.IsEmpty()) {
+        if (Wounded) {
+            const auto Contact = Wounded->ContactAt(World.GetTimeSeconds());
+            Approach(Contact.Center, Contact.Radius);
+        } else {
+            Advance(false);
+        }
+        return;
+    }
     if (OpenedCorpse.IsValid()) {
         auto* Layout = UPrimaryGameLayout::GetPrimaryGameLayout(Player);
         auto* Layer = Layout ? Layout->GetLayerWidget(FGameplayTag::RequestGameplayTag(TEXT("UI.Layer.Menu"))) : nullptr;
@@ -385,13 +430,18 @@ void FMythicHordeProbe::Observe(UWorld& World) {
     for (TActorIterator<AMythicCorpse> It(&World); It; ++It) {
         FMythicInteractionData Interaction;
         const auto Instance = It->GetSourceInstance();
-        if (!Deaths.Contains(Instance) || !PlayedHits.Contains(Instance) || !Views->HasCorpse(Instance) || !It->IsSkinnable()
-            || !IMythicInteractable::Execute_GetInteractionData(*It, Pawn, Interaction)) continue;
+        if (!Deaths.Contains(Instance) || !PlayedHits.Contains(Instance) || !Views->HasCorpse(Instance) || !It->IsSkinnable()) continue;
+        if (!IMythicInteractable::Execute_GetInteractionData(*It, Pawn, Interaction)) {
+            Approach(It->GetActorLocation(), 0.);
+            return;
+        }
+        Advance(false);
         OpenedCorpse = *It;
         UE_LOG(Myth, Display, TEXT("MythicHordeQA search distance=%.2f"), FVector::Distance(Pawn->GetActorLocation(), It->GetActorLocation()));
         IMythicInteractable::Execute_OnPrimaryInteract(*It, Pawn);
-        break;
+        return;
     }
+    Advance(false);
 #endif
 }
 
@@ -444,10 +494,11 @@ bool FMythicHordeProbe::Finish(double Now) {
     auto* ASC = Player->GetAbilitySystemComponent();
     if (!PC || !ASC) return true;
     if (LootVisibleUntil) return Now >= LootVisibleUntil;
+    // The counterattack outlasts the timed sample. Without its order the cohort can switch to bystanders.
+    RenewOrders(UMythicClockSubsystem::Now(*Game.Get()));
     if (!FinishBy) {
         bSustainAttackers = false;
-        const auto& Events = UMythicPopulationSettings::Get().SpeciesRowEvents;
-        FinishBy = Now + GetDefault<UMythicCombatSettings>()->HitsToKillTarget.Max * FMath::Max(AttackCycle, Events.EventRetentionSeconds);
+        FinishBy = Now + GetDefault<UMythicCombatSettings>()->HitsToKillTarget.Max * FMath::Max(AttackCycle, EventRetentionSeconds);
     }
     if (Now >= FinishBy) {
         UE_LOG(Myth, Display, TEXT("MythicHordeQA counter expired targets=%d"), Contacts.Num());
@@ -466,7 +517,7 @@ bool FMythicHordeProbe::Finish(double Now) {
         UE_LOG(Myth, Display, TEXT("MythicHordeQA loot contacts=%d opened=1 harvested=%d items=%d"),
             Hits, It->IsSkinned(), Items);
         // Give the owning client time to receive the inventory and show it in the recording.
-        LootVisibleUntil = Now + UMythicPopulationSettings::Get().SpeciesRowEvents.EventRetentionSeconds;
+        LootVisibleUntil = Now + EventRetentionSeconds;
         return false;
     }
     if (Now >= NextContact) {

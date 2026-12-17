@@ -63,7 +63,6 @@
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicCombatContactProxySubsystem.h"
-#include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Mass/MythicNpcTemplates.h"
 #include "MassSignalSubsystem.h"
@@ -385,11 +384,6 @@ static TSharedPtr<FMythicLivingWorldDecisionHistory> FindBodyWatch(UWorld* World
 
 void UMythicLivingWorldSubsystem::RegisterEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor) {
     EmbodiedActors.Add(Entity, Actor);
-    if (Actor && !Actor->IsHidden()) {
-        if (auto* Interest = UWorld::GetSubsystem<UMythicMassHumanoidInterestSubsystem>(Actor->GetWorld())) {
-            Interest->RegisterBody(Entity, *Actor);
-        }
-    }
     if (Actor) {
         if (const auto* Contacts = UWorld::GetSubsystem<UMythicCombatContactProxySubsystem>(Actor->GetWorld())) {
             Contacts->BindNpcMovement(*Actor);
@@ -405,9 +399,6 @@ void UMythicLivingWorldSubsystem::RegisterEmbodiedActor(FMassEntityHandle Entity
 }
 
 void UMythicLivingWorldSubsystem::UnregisterEmbodiedActor(FMassEntityHandle Entity) {
-    if (auto* Interest = UWorld::GetSubsystem<UMythicMassHumanoidInterestSubsystem>(GetWorld())) {
-        Interest->UnregisterBody(Entity);
-    }
     if (EmbodiedActors.Remove(Entity) > 0) {
 #if WITH_GAMEPLAY_DEBUGGER
         if (auto Watch = FindBodyWatch(GetWorld(), Entity)) Watch->Record(TEXT("Body registry"), TEXT("Unregistered active actor"));
@@ -1269,9 +1260,6 @@ bool UMythicLivingWorldSubsystem::ReleaseEmbodiedActor(
     if (Mode == EMythicBodyRelease::Detach) {
         UnregisterEmbodiedActor(Entity);
         return true;
-    }
-    if (Mode == EMythicBodyRelease::RememberPose) {
-            GetWorld()->GetSubsystem<UMythicMassHumanoidInterestSubsystem>()->Remember(Entity, *Actor);
     }
     UE_VLOG_LOCATION(Actor, LogMythLivingWorld, Log, Actor->GetActorLocation(), 45.f,
                      FColor::Silver, TEXT("Released Mass entity %s"), *Entity.DebugGetDescription());

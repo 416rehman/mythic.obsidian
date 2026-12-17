@@ -16,13 +16,11 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "HAL/FileManager.h"
-#include "Input/MythicControlsComponent.h"
-#include "Input/MythicControlsSettings.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/MythicInteractionComponent.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicCombatContactProxySubsystem.h"
-#include "Mass/MythicMassWildlife.h"
+#include "Mass/MythicNpcPresentation.h"
 #include "Mass/Processors/MythicNpcFightProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommonFragments.h"
@@ -33,6 +31,7 @@
 #include "Player/MythicPlayerState.h"
 #include "Progression/MythicStatLedgerComponent.h"
 #include "Replication/MythicNpcReplication.h"
+#include "Tests/MythicTestControls.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "UI/Nameplate/MythicNameplateDirector.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
@@ -45,13 +44,6 @@
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 
 namespace {
-void SendKey(APlayerController& PC, EMythicControl Control, bool bPressed) {
-    const auto* Controls = PC.FindComponentByClass<UMythicControlsComponent>();
-    if (!Controls) return;
-    const FKey Key = Controls->GetEffectiveKey(Control, false);
-    PC.ConsoleCommand(FString::Printf(TEXT("Input.%skey %s"), bPressed ? TEXT("+") : TEXT("-"), *Key.ToString()));
-}
-
 void FaceOpenGround(APlayerController& Driver, const AMythicRiddenPawn& Seat) {
     const auto& State = *Driver.GetPlayerState<AMythicPlayerState>();
     const auto& Mount = Seat.GetOccupant();
@@ -75,7 +67,7 @@ void FaceOpenGround(APlayerController& Driver, const AMythicRiddenPawn& Seat) {
 }
 
 const UMythicContextActionDefinition* RideAction(const FMythicNpcFrame& Frame) {
-    if (!Frame.IsCreature()) return nullptr;
+    if (Frame.IsStationary()) return nullptr;
     const auto& Kinds = MythicPedFactory::GetKinds();
     const auto* Profile = Kinds.Species.FindRef(Frame.KindIndex);
     const auto* Kind = Profile ? Kinds.ByTag.FindRef(Profile->SpeciesTag) : nullptr;
@@ -204,27 +196,22 @@ void FMythicRideProbe::Approach(APlayerController& PC, UWorld& World, double Dur
     if (!Action) return;
     const auto Target = View->ContactAt(World.GetTimeSeconds()).Center;
     const auto ToTarget = Target - At;
-    auto Aim = ToTarget.Rotation();
-    Aim.Pitch = (Target - PC.PlayerCameraManager->GetCameraLocation()).Rotation().Pitch;
-    PC.ClientSetRotation(Aim, true);
+    MythicTestControls::AimAt(PC, At, Target);
     if (Rides == 0) {
         const bool bFollow = ToTarget.SizeSquared() > FMath::Square(Action->MaximumRangeCentimeters);
-        if (bFollow != bDriving) {
-            SendKey(PC, EMythicControl::MoveForward, bFollow);
-            bDriving = bFollow;
-        }
+        MythicTestControls::SetForward(PC, bDriving, bFollow);
         if (bFollow) return;
     }
     if (Rides == 1 && Recall != ERecall::Called) {
         if (Recall == ERecall::Ready) {
-            SendKey(PC, EMythicControl::MoveBackward, true);
+            MythicTestControls::SendKey(PC, EMythicControl::MoveBackward, true);
             Recall = ERecall::Backing;
         } else if (Recall == ERecall::Backing && ToTarget.Size2D() > Action->MaximumRangeCentimeters * 2.f) {
-            SendKey(PC, EMythicControl::MoveBackward, false);
+            MythicTestControls::SendKey(PC, EMythicControl::MoveBackward, false);
             Recall = ERecall::Stopping;
         } else if (Recall == ERecall::Stopping && Walker->GetVelocity().IsNearlyZero()
             && !View->Frame.Motion.bEngaged && AMythicRiddenPawn::CanRide(*Walker)) {
-            SendKey(PC, EMythicControl::Whistle, true);
+            MythicTestControls::SendKey(PC, EMythicControl::Whistle, true);
             Recall = ERecall::Called;
             Release = EMythicControl::Whistle;
             PhaseStart = Now;
@@ -238,7 +225,7 @@ void FMythicRideProbe::Approach(APlayerController& PC, UWorld& World, double Dur
     if (!Tap || !Tap->bAvailable || Action->ActionTag != Tap->ActionTag) return;
     bRecording = true;
     if (Now >= PhaseStart + Duration) {
-        SendKey(PC, EMythicControl::Interact, true);
+        MythicTestControls::SendKey(PC, EMythicControl::Interact, true);
         Release = EMythicControl::Interact;
         PhaseStart = Now;
     }
@@ -247,7 +234,7 @@ void FMythicRideProbe::Approach(APlayerController& PC, UWorld& World, double Dur
 void FMythicRideProbe::Observe(UWorld& World, double Duration, double Now) {
     auto& PC = *Controller.Get();
     if (Release) {
-        SendKey(PC, *Release, false);
+        MythicTestControls::SendKey(PC, *Release, false);
         Release.Reset();
     }
     TActorIterator<AMythicRiddenPawn> It(&World);
@@ -281,11 +268,11 @@ void FMythicRideProbe::Observe(UWorld& World, double Duration, double Now) {
     const auto* Rider = Seat->GetOccupant().Rider.Get();
     if (!Rider || Rider->GetAttachParentActor() != Seat) return;
     if (!bAnimated) {
-        const auto* Wildlife = World.GetSubsystem<UMythicMassWildlifeSubsystem>();
+        const auto* Presentation = World.GetSubsystem<UMythicNpcPresentationSubsystem>();
         auto* Gait = Seat->GetMesh()->GetSingleNodeInstance();
         auto* Pose = Rider->GetMesh()->GetSingleNodeInstance();
         if (!Gait || !Pose || !Gait->GetCurrentAsset() || !Pose->GetCurrentAsset()
-            || (Wildlife && Wildlife->IsDrawn(Seat->GetOccupant().Instance))) return;
+            || (Presentation && Presentation->IsDrawn(Seat->GetOccupant().Instance))) return;
         if (bDriver && (PC.GetPawn() != Seat || !PC.PlayerCameraManager)) return;
         bAnimated = true;
         PhaseStart = Now;
@@ -295,7 +282,7 @@ void FMythicRideProbe::Observe(UWorld& World, double Duration, double Now) {
             if (Rides == 1) {
                 Origin = Seat->GetActorLocation();
                 bDriving = true;
-                SendKey(PC, EMythicControl::MoveForward, true);
+                MythicTestControls::SendKey(PC, EMythicControl::MoveForward, true);
             }
         }
     }
@@ -331,11 +318,11 @@ void FMythicRideProbe::Observe(UWorld& World, double Duration, double Now) {
     const bool bStopped = Seat->GetVelocity().IsNearlyZero();
     if (bDriving && ((bStopped && Now >= PhaseStart + Duration) || FVector::DistSquaredXY(Seat->GetActorLocation(), Origin)
         >= FMath::Square(Seat->GetOccupant().Kind->Riding.Action->MaximumRangeCentimeters))) {
-        SendKey(PC, EMythicControl::MoveForward, false);
+        MythicTestControls::SendKey(PC, EMythicControl::MoveForward, false);
         bDriving = false;
     }
     if (!bDriving && bStopped && Now >= PhaseStart + Duration) {
-        SendKey(PC, EMythicControl::Interact, true);
+        MythicTestControls::SendKey(PC, EMythicControl::Interact, true);
         Release = EMythicControl::Interact;
         PhaseStart = Now;
     }

@@ -70,8 +70,10 @@ bool UMythicPopulationSettings::HasValidAdmission() const {
     return Cadence && Cadence->IntervalSeconds > 0 && Cadence->HostBudget > 0 && Cadence->ServerBudget > 0
         && FMath::IsFinite(BodyVisibilityCheckInterval) && BodyVisibilityCheckInterval > 0.
         && FMath::IsFinite(BodyRetentionMarginCells) && BodyRetentionMarginCells >= 0.f
-        && ModularPresentation.IsValid() && SpeciesPresentation.IsValid()
-        && RowEvents.IsValid() && SpeciesRowEvents.IsValid()
+        && FMath::IsFinite(MaxDistance) && MaxDistance > 0.f && MaxDistance <= MaxPreparationDistance
+        && Presentation.IsValid()
+        && AnimationLayers.Contains(EMythicNpcRig::Modular) && LayersFor(EMythicNpcRig::Modular).IsValid()
+        && AnimationLayers.Contains(EMythicNpcRig::SingleMesh) && LayersFor(EMythicNpcRig::SingleMesh).IsValid()
         && MindsPerPlayer > 0 && PromotionsPerPlayer > 0 && RescoresPerPlayer > 0;
 }
 

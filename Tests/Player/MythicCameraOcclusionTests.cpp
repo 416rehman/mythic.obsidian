@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Player/MythicOcclusionMaterialCameraNode.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Materials/Material.h"
@@ -22,6 +23,12 @@ bool FMythicCameraOcclusionRestoreTest::RunTest(const FString&) {
     TStrongObjectPtr<UMaterialInstanceDynamic> First(UMaterialInstanceDynamic::Create(Base, World.Get()));
     TStrongObjectPtr<UMaterialInstanceDynamic> Second(UMaterialInstanceDynamic::Create(Base, World.Get()));
     Mesh->SetMaterial(0, Original.Get());
+    TStrongObjectPtr<UInstancedStaticMeshComponent> Instances(NewObject<UInstancedStaticMeshComponent>());
+    Instances->SetStaticMesh(Mesh->GetStaticMesh());
+    auto* SharedMaterial = Instances->GetMaterial(0);
+    Occlusion->Apply(*Instances, *First);
+    TestTrue(TEXT("One hit cannot fade the entire batch"), Instances->GetMaterial(0) == SharedMaterial
+        && Occlusion->GetNumOccludedComponents() == 0);
     Occlusion->Apply(*Mesh, *First);
     Occlusion->Apply(*Mesh, *Second);
     CollectGarbage(RF_NoFlags);

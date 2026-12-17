@@ -421,7 +421,7 @@ bool FMythicHuskLeaseTest::RunTest(const FString &) {
         if (GFrameCounter == Claimed) return false;
         auto &World = *Session->World;
         auto &Entities = *Session->Manager;
-        World.TimeSeconds += UMythicPopulationSettings::Get().RowEvents.EventRetentionSeconds;
+        World.TimeSeconds += UMythicPopulationSettings::Get().LayersFor(EMythicNpcRig::Modular).EventRetentionSeconds;
         Session->Living->ServiceHusks(Entities, UMythicClockSubsystem::Now(World));
         TestNull(TEXT("disengagement releases the idle lease"), Session->Living->FindHusk(Entity));
         TestTrue(TEXT("parked GAS has no avatar identity"), !Husk->GetActivation() && !Husk->GetEntityId().IsValid()
@@ -595,7 +595,7 @@ bool ExerciseHuskStrike(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixture
     Fixture.Living->ServiceHusks(Manager, Clock->GetWorldTime());
     Test.TestNull(TEXT("the dead host is parked after settlement"), Fixture.Living->FindHusk(Entity));
     Test.TestEqual(TEXT("parking the host preserves the transferred item"), CountItems(), 1);
-    World->TimeSeconds += UMythicPopulationSettings::Get().RowEvents.DeathLingerSeconds;
+    World->TimeSeconds += UMythicPopulationSettings::Get().LayersFor(EMythicNpcRig::Modular).DeathLingerSeconds;
     Views->Update(Manager, *Fixture.Living);
     Test.TestNull(TEXT("the corpse outlives the retired animation"), Views->Find(Entity));
     return true;

@@ -2,8 +2,6 @@
 #include "MythicAppearanceCatalog.h"
 #include "MythicAppearanceComponent.h"
 #include "MythicAppearanceMeshComponent.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "Mass/MythicMassHumanoids.h"
 #include "Player/MythicCharacter.h"
 #include "Player/MythicPlayerState.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -355,11 +353,6 @@ void UMythicAppearanceRenderer::TickComponent(float Delta,ELevelTick Type,FActor
     for (auto& Pair:CurrentParts) { Pair.Value->SetHiddenInGame(false,false); Pair.Value->SetVisibility(true,false); }
     if (auto* Character=Cast<AMythicCharacter>(GetOwner())) Character->RefreshModularBodyVisibility();
     bLoading=false; Load.Reset(); SetComponentTickEnabled(false);
-    if (bPreparedAmbientBody && GetNetMode() != NM_DedicatedServer) {
-        if (auto* NPC = Cast<AMythicNPCCharacter>(GetOwner())) {
-            if (auto* Population = GetWorld()->GetSubsystem<UMythicMassHumanoidSubsystem>()) Population->OnBodyAppearanceReady(*NPC, *this);
-        }
-    }
     if (bPreparedAmbientBody) OnPreparedAmbientBodyChanged.Broadcast();
 }
 

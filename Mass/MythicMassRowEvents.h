@@ -8,7 +8,10 @@ struct FAnimSequenceTransformProviderSequence;
 struct FMythicMassRowEventClipTuning;
 struct FMythicMassRowEventTuning;
 
-/** Replicated transient presentation events carried on Mass viewer rows for distant instanced playback. */
+UENUM(BlueprintType)
+enum class EMythicNpcRig : uint8 { Modular, SingleMesh };
+
+/** Transient playback events carried by the NPC replication bubble. */
 UENUM()
 enum class EMythicMassRowEventKind : uint8 {
     None = 0,
@@ -17,6 +20,7 @@ enum class EMythicMassRowEventKind : uint8 {
     Stagger = 3,
     Swing = 4,
     Death = 5,
+    Landing = 6,
     Count UMETA(Hidden)
 };
 

@@ -8,8 +8,7 @@
 #include "GameFramework/PlayerController.h"
 #include "GameplayTagsManager.h"
 #include "Misc/Parse.h"
-#include "Mass/MythicMassWildlife.h"
-#include "Mass/MythicMassHumanoids.h"
+#include "Mass/MythicNpcPresentation.h"
 #include "Mass/MythicNpcAgent.h"
 #include "MassCommonFragments.h"
 #include "MassEntitySubsystem.h"
@@ -58,11 +57,11 @@ void PrintPedSpawnCatalog(const UMythicLivingWorldSubsystem &LivingWorld) {
     };
     TMap<uint8, FCounts> Counts;
     const auto* World = LivingWorld.GetWorld();
-    const auto* Visuals = World->GetSubsystem<UMythicMassWildlifeSubsystem>();
+    const auto* Visuals = World->GetSubsystem<UMythicNpcPresentationSubsystem>();
     if (const auto* Live = World->GetSubsystem<UMythicNpcReplicationSubsystem>()) {
         for (const auto& [Entity, View] : Live->GetViews()) {
             const auto& Frame = View.Frame;
-            if (!Frame.IsCreature() || Live->HasCorpse(Frame.Instance)) continue;
+            if (Frame.IsStationary() || Live->HasCorpse(Frame.Instance)) continue;
             auto& Row = Counts.FindOrAdd(Frame.KindIndex);
             ++Row.Active;
             Row.Drawn += Visuals && Visuals->IsDrawn(Frame.Instance);
@@ -82,8 +81,7 @@ void PrintPedSpawnCatalog(const UMythicLivingWorldSubsystem &LivingWorld) {
 void InspectAgents(UWorld& World, const UMythicLivingWorldSubsystem& Living, const APawn& Viewer) {
     const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
     const auto* Live = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
-    const auto* People = World.GetSubsystem<UMythicMassHumanoidSubsystem>();
-    const auto* Wildlife = World.GetSubsystem<UMythicMassWildlifeSubsystem>();
+    const auto* Presentation = World.GetSubsystem<UMythicNpcPresentationSubsystem>();
     if (!Mass || !Live) return;
     const auto& Manager = Mass->GetEntityManager();
     FMythicCombatQueryFilter Filter;
@@ -94,7 +92,7 @@ void InspectAgents(UWorld& World, const UMythicLivingWorldSubsystem& Living, con
     for (const auto& [Entity, View] : Live->GetViews()) {
         const auto& Frame = View.Frame;
         if (Frame.IsSite() || Live->HasCorpse(Frame.Instance)) continue;
-        const bool bDrawn = Frame.IsCreature() ? Wildlife && Wildlife->IsDrawn(Frame.Instance) : People && People->IsDrawn(Frame.Instance);
+        const bool bDrawn = Presentation && Presentation->IsDrawn(Frame.Instance);
         if (!bDrawn && (World.GetNetMode() != NM_DedicatedServer ||
             FVector::DistSquared(Viewer.GetActorLocation(), Frame.Motion.Location) > FMath::Square(UMythicPopulationSettings::Get().MaxDistance))) continue;
         const auto Row = FMassEntityView::TryMakeView(Manager, Entity);
@@ -107,7 +105,7 @@ void InspectAgents(UWorld& World, const UMythicLivingWorldSubsystem& Living, con
         const FVector Center = Shape.CenterAt(Feet);
         FMythicCombatQueryResolver::QuerySphere(World, Center, Shape.Radius, Filter, Found);
         const bool bContact = Found.ContainsByPredicate([Entity](const auto& Hit) { return Hit.MassEntity == Entity; });
-        const auto Visual = People ? People->FindVisual(Frame.Instance) : FMassEntityHandle{};
+        const auto Visual = Presentation ? Presentation->FindVisual(Frame.Instance) : FMassEntityHandle{};
         const auto* Motion = Visual.IsSet() && Manager.IsEntityActive(Visual) ? Manager.GetFragmentDataPtr<FMythicMassPresentationMotion>(Visual) : nullptr;
         const auto& Agent = Row.GetFragmentData<FMythicNpcAgentFragment>();
         const auto Lift = FVector::UpVector * FMath::Max(Shape.HalfHeight, UMythicPopulationSettings::Get().Agents.FloorTolerance);

@@ -7,7 +7,7 @@
 #include "MassCommandBuffer.h"
 #include "MassEntityQuery.h"
 #include "Mass/Fragments/MythicMassFragments.h"
-#include "Mass/MythicMassWildlife.h"
+#include "Mass/MythicNpcPresentation.h"
 #include "Mass/Processors/SignificanceProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
@@ -62,18 +62,18 @@ namespace LivingWorldIntegrationHelpers {
     }
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassWildlifeTeardownTest, "Mythic.LivingWorld.Integration.WildlifeWorldTeardown",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNpcPresentationTeardownTest, "Mythic.LivingWorld.Integration.PresentationWorldTeardown",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicMassWildlifeTeardownTest::RunTest(const FString&) {
+bool FMythicNpcPresentationTeardownTest::RunTest(const FString&) {
     const auto Init = UWorld::InitializationValues().CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
     for (const EWorldType::Type Type : {EWorldType::Editor, EWorldType::Game}) {
         UWorld* World = UWorld::CreateWorld(Type, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
         if (!TestNotNull(TEXT("Transient world"), World)) {
             return false;
         }
-        TestEqual(TEXT("Only a gameplay world owns wildlife presentation"),
-            World->GetSubsystem<UMythicMassWildlifeSubsystem>() != nullptr, Type == EWorldType::Game);
+        TestEqual(TEXT("Only a gameplay world owns NPC presentation"),
+            World->GetSubsystem<UMythicNpcPresentationSubsystem>() != nullptr, Type == EWorldType::Game);
         World->DestroyWorld(false);
     }
     return true;

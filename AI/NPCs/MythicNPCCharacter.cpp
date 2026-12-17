@@ -28,7 +28,6 @@
 #include "MassEntityView.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
-#include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicMassRowEvents.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
@@ -1159,13 +1158,6 @@ void AMythicNPCCharacter::ConfigureEntityPresentationAnchor() {
 void AMythicNPCCharacter::Landed(const FHitResult& Hit) {
     if (HasAuthority()) LastLandedTime = GetWorld()->GetTimeSeconds();
     Super::Landed(Hit);
-}
-
-bool AMythicNPCCharacter::IsNetRelevantFor(const AActor* RealViewer, const AActor* ViewTarget, const FVector& SrcLocation) const {
-    if (!Super::IsNetRelevantFor(RealViewer, ViewTarget, SrcLocation)) return false;
-    const auto* Viewer = Cast<AMythicPlayerController>(RealViewer);
-    const auto* MassView = Viewer ? Viewer->GetMassHumanoidView() : nullptr;
-    return !MassView || !MassView->ShouldSuppress(*this, ViewTarget, SrcLocation);
 }
 
 void AMythicNPCCharacter::OnReplicationStartedForIris(const FOnReplicationStartedParams& Params) {

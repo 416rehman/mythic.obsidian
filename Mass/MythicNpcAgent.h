@@ -71,6 +71,8 @@ struct MYTHIC_API FMythicNpcFloor {
     }
 };
 
+enum class EMythicNpcJump : uint8 { Grounded, Requested, CheckBarrier, Airborne };
+
 USTRUCT()
 struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
     GENERATED_BODY()
@@ -82,6 +84,8 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
     float RunSpeed = 0.f;
     float StrideScale = 1.f;
     float SpeedMultiplier = 1.f;
+    float JumpHeight = 0.f;
+    EMythicNpcJump Jump = EMythicNpcJump::Grounded;
     bool bEngaged = false;
     bool bEscaping = false;
     bool bHold = false;
@@ -102,6 +106,14 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
     float GaitSpeed() const { return FMath::Max(Speed, RunSpeed); }
     float TopSpeed() const { return GaitSpeed() * SpeedMultiplier; }
     float GaitScale() const { return StrideScale * SpeedMultiplier; }
+
+    bool IsAirborne() const { return Jump == EMythicNpcJump::Airborne; }
+
+    bool RequestJump(bool bCheckBarrier) {
+        if (Jump != EMythicNpcJump::Grounded || JumpHeight <= 0.f || !Floor.bPrecise || TopSpeed() <= 0.f) return false;
+        Jump = bCheckBarrier ? EMythicNpcJump::CheckBarrier : EMythicNpcJump::Requested;
+        return true;
+    }
 
     bool WantsRoute(const FMythicNpcAnimationFragment& Animation) const {
         if (TopSpeed() <= 0.f) return false;

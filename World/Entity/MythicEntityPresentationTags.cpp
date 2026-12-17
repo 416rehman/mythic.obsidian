@@ -1,6 +1,7 @@
 #include "World/Entity/MythicEntityPresentationTags.h"
 
 namespace MythicEntityPresentationTags {
+    UE_DEFINE_GAMEPLAY_TAG_COMMENT(EntityKindNpc, "Entity.Kind.Npc", "A visible NPC without revealing its private kind or role.");
     UE_DEFINE_GAMEPLAY_TAG_COMMENT(EntityKindHumanoid, "Entity.Kind.Humanoid", "A visibly humanoid current embodiment.");
     UE_DEFINE_GAMEPLAY_TAG_COMMENT(EntityKindCreature, "Entity.Kind.Creature", "A visibly non-humanoid creature current embodiment.");
     UE_DEFINE_GAMEPLAY_TAG_COMMENT(EntityKindPlayer, "Entity.Kind.Player", "A player-controlled current embodiment.");

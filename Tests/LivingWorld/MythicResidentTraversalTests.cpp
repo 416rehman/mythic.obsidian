@@ -16,7 +16,6 @@
 #include "GameFramework/Character.h"
 #include "Mass/Processors/TravelerRouteProcessor.h"
 #include "Mass/Fragments/MythicTravelerFragment.h"
-#include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicMassSignals.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "Mass/MythicNpcAgent.h"
@@ -37,7 +36,6 @@
 #include "GameFramework/PlayerController.h"
 #include "Components/SceneComponent.h"
 #include "Components/BoxComponent.h"
-#include "Character/Appearance/MythicAppearanceRenderer.h"
 #include "World/Entity/MythicEntityPresentationView.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
@@ -57,7 +55,6 @@
 #include "Settings/MythicIdentitySettings.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "AbilitySystemComponent.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicTags_GAS.h"
@@ -149,13 +146,22 @@ bool FMythicResidentTraversalTest::RunTest(const FString&) {
         Agent && Agent->bTravel && Agent->Destination == Grid->CellToWorld(Resident.HomeCell) && Cell() == Resident.WorkCell);
     MythicPedFactory::ReleaseAgents(Manager, {Entity});
     Advance(Arrival + 3.);
+    auto& Dormant = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+    bool bAtAnchor;
+    const float Radius = Grid->GetCellSize();
+    const FVector Site = Dormant.NextAdmissionPoint(*Grid, Radius, bAtAnchor);
+    TestTrue(TEXT("Reentry preserves the last grounded position"), bAtAnchor && Site == Dormant.SpawnOverridePos);
     const double Resumed = Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity).TravelArrivalTime;
     TestTrue(TEXT("Movement restarts from the last reached cell"), Resumed > Arrival + 3.);
     Advance(Resumed + .01);
     TestTrue(TEXT("Actual Mass processing moved the same resident home"), Cell() == Resident.HomeCell);
     TestTrue(TEXT("The authority registry agrees immediately"), Registry->FindResident(Id)->LastCell == Cell());
-    const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+    auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
     TestTrue(TEXT("Prior placement was discarded, identity stayed stable"), !Identity.bHasSpawnOverride && Identity.GetEntityId() == Id);
+    const FVector First = Identity.NextAdmissionPoint(*Grid, Radius, bAtAnchor);
+    const FVector Retry = Identity.NextAdmissionPoint(*Grid, Radius, bAtAnchor);
+    TestTrue(TEXT("A rejected site can be retried elsewhere in the scheduled cell"), !bAtAnchor && First != Retry
+        && Grid->WorldToCell(First) == Cell() && Grid->WorldToCell(Retry) == Cell() && Identity.GetNameSeed() == 19);
     TArray<uint8> Bytes;
     FMemoryWriter Writer(Bytes);
     Registry->Serialize(Writer);
@@ -166,204 +172,6 @@ bool FMythicResidentTraversalTest::RunTest(const FString&) {
     TestTrue(TEXT("A save keeps the actual cell and both authored anchors"),
         !Reader.IsError() && Saved && Saved->LastCell == Resident.HomeCell && Saved->HomeCell == Resident.HomeCell && Saved->WorkCell == Resident.WorkCell);
     Manager.DestroyEntity(Entity);
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHumanoidViewLeaseTest, "Mythic.LivingWorld.Replication.HumanoidViewLease",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicHumanoidViewLeaseTest::RunTest(const FString&) {
-    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
-    Game->InitializeStandalone();
-    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
-    UWorld* World = Game->GetWorld();
-    auto* Registry = UWorld::GetSubsystem<UMythicEntityPresentationRegistry>(World);
-    if (!Registry) return false;
-    auto CreateView = [&]() {
-        auto* Owner = World->SpawnActor<APlayerController>();
-        auto* View = NewObject<UMythicMassHumanoidView>(Owner);
-        Owner->AddInstanceComponent(View);
-        View->RegisterComponent();
-        return View;
-    };
-    auto* Viewer = CreateView();
-    auto* Other = CreateView();
-    FMythicMassHumanoidSample Sample;
-    const auto Id = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
-    Sample.Instance = Registry->AllocateAuthorityInstance(Id);
-    Sample.Outfit.Incarnation = FGuid::NewGuid();
-    Sample.Outfit.Revision = 1;
-    Sample.MotionEpoch = 19;
-    Sample.bEmbodied = true;
-    const TArray<const FMythicMassHumanoidSample*> Selected{&Sample};
-    Viewer->SetVisible(Selected, {});
-    TestTrue(TEXT("Publishing a row does not suppress its actor"), !Viewer->IsConfirmed(Sample.Instance));
-    const auto First = FMythicMassHumanoidAck::FromSample(Sample);
-    Other->ServerSubmitRendered_Implementation({First});
-    TestTrue(TEXT("Another connection cannot confirm a row it never received"), !Other->IsConfirmed(Sample.Instance));
-    Viewer->ServerSubmitRendered_Implementation({First});
-    TestTrue(TEXT("The recipient confirmed its complete current look and motion epoch"), Viewer->IsConfirmed(Sample.Instance));
-    World->TimeSeconds += 3.;
-    Viewer->ServerRenewRendered_Implementation();
-    World->TimeSeconds += 3.;
-    TestTrue(TEXT("An ordered heartbeat renews a current rendered set"), Viewer->IsConfirmed(Sample.Instance));
-    Sample.LastBraceServerTime = 3.25f;
-    Viewer->SetVisible(Selected, {});
-    TestTrue(TEXT("A landing reaches the existing owner row without invalidating its outfit and motion lease"),
-        Viewer->GetVisible().Num() == 1 && Viewer->GetVisible()[0].LastBraceServerTime == Sample.LastBraceServerTime
-        && Viewer->IsConfirmed(Sample.Instance));
-    ++Sample.Outfit.Revision;
-    Viewer->SetVisible(Selected, {});
-    Viewer->ServerSubmitRendered_Implementation({First});
-    TestTrue(TEXT("Changing the outfit revokes the prior lease"), !Viewer->IsConfirmed(Sample.Instance));
-    auto Second = FMythicMassHumanoidAck::FromSample(Sample);
-    Second.OutfitIncarnation = FGuid::NewGuid();
-    Viewer->ServerSubmitRendered_Implementation({Second});
-    TestTrue(TEXT("The same revision in a different outfit incarnation is stale"), !Viewer->IsConfirmed(Sample.Instance));
-    Second = FMythicMassHumanoidAck::FromSample(Sample);
-    Viewer->ServerSubmitRendered_Implementation({Second});
-    ++Sample.MotionEpoch;
-    Viewer->SetVisible(Selected, {});
-    Viewer->ServerSubmitRendered_Implementation({Second});
-    TestTrue(TEXT("Teleporting requires proof for the new motion epoch"), !Viewer->IsConfirmed(Sample.Instance));
-    const auto Current = FMythicMassHumanoidAck::FromSample(Sample);
-    Viewer->ServerSubmitRendered_Implementation({Current});
-    Viewer->SetVisible(Selected, {Sample.Instance});
-    TestTrue(TEXT("The acknowledged row stays visible while the near body returns"),
-        Viewer->GetVisible().Num() == 1 && Viewer->GetVisible()[0].bNeedsBody && Viewer->IsConfirmed(Sample.Instance));
-    Viewer->ServerSubmitRendered_Implementation({});
-    TestTrue(TEXT("Client renderer removal revokes its lease immediately"), !Viewer->IsConfirmed(Sample.Instance));
-    Viewer->ServerSubmitRendered_Implementation({Current});
-    World->TimeSeconds += 5.;
-    TestTrue(TEXT("A lost client heartbeat expires"), !Viewer->IsConfirmed(Sample.Instance));
-    Viewer->ServerRenewRendered_Implementation();
-    TestFalse(TEXT("A heartbeat cannot revive an expired set"), Viewer->IsConfirmed(Sample.Instance));
-    Viewer->ServerSubmitRendered_Implementation({Current});
-    TestTrue(TEXT("Fresh proof restores the viewer after expiration"), Viewer->IsConfirmed(Sample.Instance));
-    Sample.bEmbodied = false;
-    Viewer->SetVisible(Selected, {Sample.Instance});
-    Viewer->ServerSubmitRendered_Implementation({Current});
-    TestFalse(TEXT("A moving-body acknowledgement cannot confirm the retained ground pose"), Viewer->IsConfirmed(Sample.Instance));
-    const auto Resting = FMythicMassHumanoidAck::FromSample(Sample);
-    Viewer->ServerSubmitRendered_Implementation({Resting});
-    const auto Replacement = Registry->AllocateAuthorityInstance(Id);
-    Viewer->LinkReplacement(Sample.Instance, Replacement);
-    TestTrue(TEXT("An already confirmed viewer receives its exact pending replacement before the new channel"),
-        Viewer->GetVisible()[0].ReplacementInstance == Replacement && Viewer->PendingMappings.Contains(Replacement));
-    TestFalse(TEXT("A delayed alias cannot admit an unrelated second native visual"), Viewer->HasAcknowledgedReplacement(Sample.Instance, Replacement));
-    const auto Linked = FMythicMassHumanoidAck::FromSample(Viewer->GetVisible()[0]);
-    Viewer->ServerSubmitRendered_Implementation({Linked});
-    TestTrue(TEXT("Confirming the alias releases the replacement channel and keeps the old native draw"),
-        !Viewer->PendingMappings.Contains(Replacement) && Viewer->IsConfirmed(Sample.Instance));
-    TestTrue(TEXT("Only the acknowledged public generation can take over the predecessor's tracks"), Viewer->HasAcknowledgedReplacement(Sample.Instance, Replacement));
-    Viewer->SetVisible({}, {});
-    Viewer->ServerSubmitRendered_Implementation({Current});
-    TestTrue(TEXT("Revoked interest cannot be restored by stale network acknowledgments"),
-        Viewer->GetVisible().IsEmpty() && !Viewer->IsConfirmed(Sample.Instance));
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRetainedHumanoidTest, "Mythic.LivingWorld.Replication.NearRetainedHumanoid",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicRetainedHumanoidTest::RunTest(const FString&) {
-    auto Fixture = MakeShared<FResidentViewWorld>();
-    auto* Game = Fixture->Game.Get();
-    Game->InitializeStandalone();
-    UWorld* World = Game->GetWorld();
-    if (!World || !World->SetGameMode(FURL())) return false;
-    World->InitializeActorsForPlay(FURL());
-    auto* Interest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
-    auto* Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
-    auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
-    auto* Public = World->GetSubsystem<UMythicEntityPresentationRegistry>();
-    if (!Interest || !Mass || !Public || !Living || !Living->IsSystemActive()) return false;
-    auto* Registry = Living->GetPersistentNPCRegistry();
-    auto& Manager = Mass->GetMutableEntityManager();
-    const auto Id = Registry->AllocateEntityIdentity(285, EMythicEntityIdentityProvenance::SettlementPopulation);
-    const FMythicCellCoord Cell(1, 3);
-    const FVector Center(18000, 8000, 740);
-    const UScriptStruct* Types[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct()};
-    const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Types)));
-    auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-    MythicTestIdentity::Edit(Identity).EntityId = Id;
-    Identity.Cell = Cell;
-    auto* Base = World->SpawnActor<AActor>();
-    auto* Floor = NewObject<UBoxComponent>(Base);
-    Base->SetRootComponent(Floor);
-    Floor->SetMobility(EComponentMobility::Static);
-    Floor->RegisterComponent();
-    auto& Entry = Interest->Retained.Add(Entity);
-    Entry.Identity = Id;
-    Entry.Cell = Cell;
-    Entry.BodyTransform = FTransform(Center);
-    Entry.Floor = Floor;
-    Entry.FloorTransform = Floor->GetComponentTransform();
-    auto& Sample = Entry.Sample;
-    Sample.Instance = Public->AllocateAuthorityInstance(Id);
-    Sample.Outfit.Incarnation = FGuid::NewGuid();
-    Sample.Outfit.Revision = 1;
-    Sample.Outfit.Frame = TEXT("TestFrame");
-    Sample.Outfit.Parts.AddDefaulted();
-    Sample.MotionEpoch = 23;
-    Sample.Location = Center - FVector(0,0,90);
-    auto SpawnViewer = [&](float Distance) {
-        auto* PC = World->SpawnActor<APlayerController>();
-        auto* View = NewObject<UMythicMassHumanoidView>(PC);
-        PC->AddInstanceComponent(View);
-        View->RegisterComponent();
-        PC->Possess(World->SpawnActor<ACharacter>(Center + FVector(Distance,0,0), FRotator::ZeroRotator));
-        return PC;
-    };
-    auto* Entering = SpawnViewer(640.f);
-    auto* Returning = SpawnViewer(6000.f);
-    auto* NearView = Entering->FindComponentByClass<UMythicMassHumanoidView>();
-    auto* FarView = Returning->FindComponentByClass<UMythicMassHumanoidView>();
-    const auto Ack = FMythicMassHumanoidAck::FromSample(Sample);
-    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, Interest, Living, Mass, Registry, Entity, Id, Cell,
-        Floor, Entering, Returning, NearView, FarView, Center, Ack, Frame = GFrameCounter, bReturning = false]() mutable {
-        if (GFrameCounter == Frame) return false;
-        Interest->Refresh();
-        if (!bReturning) {
-            if (!TestTrue(TEXT("A new close observer gets a grounded row while awaiting a body"),
-                NearView->GetVisible().Num() == 1 && NearView->GetVisible()[0].bNeedsBody && FarView->GetVisible().Num() == 1)) return true;
-            FarView->ServerSubmitRendered_Implementation({Ack});
-            Returning->GetPawn()->SetActorLocation(Center + FVector(750,0,0));
-            Frame = GFrameCounter;
-            bReturning = true;
-            return false;
-        }
-        auto* TestWorld = Fixture->Game->GetWorld();
-        auto& Entities = Mass->GetMutableEntityManager();
-        auto Proven = [&](APlayerController* Viewer, const FVector& Position, const AMythicNPCCharacter* Body = nullptr) {
-            return Interest->IsRestingRepresentationConfirmed(Entity, Id, Cell, Position, *Viewer, Body);
-        };
-        TestTrue(TEXT("Returning eyes retain their existing close row and current proof"), Proven(Returning, Center) && FarView->GetVisible().Num() == 1 && FarView->GetVisible()[0].bNeedsBody);
-        TestFalse(TEXT("Another viewer's ACK cannot waive a new observer's placement check"), Proven(Entering, Center));
-        NearView->ServerSubmitRendered_Implementation({Ack});
-        TestTrue(TEXT("A complete new close draw can confirm the identical grounded location"), Proven(Entering, Center));
-        TestFalse(TEXT("The same outfit cannot authorize a different capsule placement"), Proven(Entering, Center + FVector(5,0,0)));
-        auto* Prepared = Living->AcquireEmbodiedActor(Entity, MythicPedFactory::GetKinds().LoadRoleBody(), Center, FRotator::ZeroRotator);
-        if (!TestNotNull(TEXT("A prepared body exists"), Prepared)) return true;
-        auto* Appearance = Prepared->FindComponentByClass<UMythicAppearanceRenderer>();
-        if (!TestNotNull(TEXT("The body has its appearance renderer"), Appearance)) return true;
-        TestFalse(TEXT("A prepared body without the retained outfit cannot waive concealment"), Proven(Entering, Center, Prepared));
-        if (!TestTrue(TEXT("The prepared body can return to the pool"), Living->ReleaseEmbodiedActor(Entity, Prepared))) return true;
-        auto& CurrentIdentity = Entities.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        CurrentIdentity.Cell = FMythicCellCoord(2, 3);
-        TestFalse(TEXT("Canonical movement invalidates a draw before the interest timer runs"), Proven(Entering, Center));
-        CurrentIdentity.Cell = Cell;
-        Floor->SetMobility(EComponentMobility::Movable);
-        TestFalse(TEXT("A former static base cannot confirm current ground"), Proven(Entering, Center));
-        Floor->SetMobility(EComponentMobility::Static);
-        if (!TestTrue(TEXT("The authority records and publishes the retained person's death"),
-                Registry->RegisterDeath(Id, {}, {}, Cell, UMythicClockSubsystem::Now(*TestWorld)) && MythicMass::MarkDead(*TestWorld, Entity, Id))) return true;
-        TestFalse(TEXT("A permanent death invalidates a grounded ACK immediately"), Proven(Entering, Center));
-        TestTrue(TEXT("Died withdraws both rows before either view refreshes"), NearView->GetVisible().IsEmpty() && FarView->GetVisible().IsEmpty());
-        Interest->Refresh();
-        Entities.DestroyEntity(Entity);
-        return true;
-    }));
     return true;
 }
 

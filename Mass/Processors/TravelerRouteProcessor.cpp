@@ -18,7 +18,6 @@
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/Party/PartySubsystem.h"
-#include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Engine/World.h"
 
@@ -75,7 +74,6 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
     }
 
     const auto* Party = World->GetSubsystem<UMythicPartySubsystem>();
-    auto* Interest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
     auto* Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>();
     TravelerQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
         auto Agents = ChunkContext.GetMutableFragmentView<FMythicNpcAgentFragment>();
@@ -123,9 +121,6 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
                         Retirement)) {
                     continue;
                 }
-                if (Interest) {
-                    Interest->Forget(Entity);
-                }
                 LWS->UnregisterEmbodiedActor(Entity);
                 Context.Defer().DestroyEntity(Entity);
                 continue;
@@ -145,9 +140,6 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
                 SignificanceView[i].bDirty = true;
                 if (Census) {
                     Census->NotifyEntityMoved(Entity, NextCell);
-                }
-                if (Interest) {
-                    Interest->Forget(Entity);
                 }
             }
         }

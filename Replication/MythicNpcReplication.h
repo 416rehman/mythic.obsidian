@@ -57,6 +57,7 @@ struct FMythicNpcFrame {
     UPROPERTY() uint16 ContactHalfHeight = 0;
     UPROPERTY() uint8 Vitality = MAX_uint8;
     UPROPERTY() EMythicMassPresentation Presentation = EMythicMassPresentation::Animated;
+    UPROPERTY() EMythicNpcRig Rig = EMythicNpcRig::Modular;
     UPROPERTY() FVector3f Scale = FVector3f::OneVector;
     UPROPERTY() uint16 Walk = 0;
     UPROPERTY() uint16 Run = 0;
@@ -68,7 +69,6 @@ struct FMythicNpcFrame {
     FPrimaryAssetId Cover() const;
     bool IsStationary() const { return Presentation != EMythicMassPresentation::Animated; }
     bool IsSite() const { return Presentation == EMythicMassPresentation::Site; }
-    bool IsCreature() const { return !IsStationary() && Outfit.Parts.IsEmpty(); }
 };
 
 USTRUCT()
@@ -185,7 +185,7 @@ public:
     /** Local input only. The authority resolves damage against the live fragments. */
     bool HasVisibleContact(const FVector& Eye, const FVector& Origin, const FVector& Direction, double Length) const;
     void SetVitality(FMassEntityHandle Entity, float Fraction);
-    void ShowCorpse(FMythicEntityPresentationInstance Instance) { Corpses.Add(Instance); }
+    void ShowCorpse(FMythicEntityPresentationInstance Instance);
     void HideCorpse(FMythicEntityPresentationInstance Instance) { Corpses.Remove(Instance); }
     bool HasCorpse(FMythicEntityPresentationInstance Instance) const { return Corpses.Contains(Instance); }
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING

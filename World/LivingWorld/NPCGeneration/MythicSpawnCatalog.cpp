@@ -412,7 +412,7 @@ FSpawnCatalog CompileSpawnCatalog(TConstArrayView<UMythicNpcKindDefinition*> Def
                 Catalog.Errors.Add(FString::Printf(TEXT("Coat needs a compatible rig, motion and material slots for %s."), *Kind->SpeciesTag.ToString()));
             }
         }
-        const auto& Events = UMythicPopulationSettings::Get().SpeciesRowEvents;
+        const auto& Events = UMythicPopulationSettings::Get().LayersFor(EMythicNpcRig::SingleMesh);
         const auto& Sequences = Provider->GetSequences();
         if (!Sequences.IsValidIndex(Events.Death.SequenceIndex) || Sequences[Events.Death.SequenceIndex].Sequence.Get() != Body.Death.Get()
             || (Body.Strike && (!Sequences.IsValidIndex(Events.Swing.SequenceIndex) || Sequences[Events.Swing.SequenceIndex].Sequence.Get() != Body.Strike.Get()))) {

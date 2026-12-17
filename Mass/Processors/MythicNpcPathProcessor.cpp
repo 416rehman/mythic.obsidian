@@ -2,8 +2,8 @@
 
 #include "AI/Mounts/MythicRiddenPawn.h"
 #include "Landscape.h"
-#include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicNpcAgent.h"
+#include "Mass/MythicMassRowEvents.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Mass/Processors/TravelerRouteProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
@@ -96,7 +96,7 @@ void UMythicNpcPathProcessor::ConfigureQueries(const TSharedRef<FMassEntityManag
     Records.AddTagRequirement<FMythicRiddenTag>(EMassFragmentPresence::None);
     Records.AddRequirement<FMythicEncounterRetirementFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
     Records.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadOnly);
-    Records.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
+    Records.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadWrite);
     Records.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
 
     Agents.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadWrite);
@@ -116,13 +116,19 @@ void UMythicNpcPathProcessor::ConfigureQueries(const TSharedRef<FMassEntityManag
     Agents.AddChunkRequirement<FMassSimulationVariableTickChunkFragment>(EMassFragmentAccess::ReadOnly);
 }
 
-void UMythicNpcPathProcessor::Gather(FMassExecutionContext& Context) {
+void UMythicNpcPathProcessor::Gather(FMassExecutionContext& Context, const UMythicTerritoryGrid& Grid,
+                                     const FMythicMassViewers& Viewers, double PreparationDistance) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcAgentCensus);
     Candidates.Reset();
     NextCandidate = 0;
-    // Dormant chunks are disjoint even when several viewers stand in the same settlement.
-    Records.ForEachEntityChunk(Context, [this](FMassExecutionContext& Chunk) {
-        Candidates.Append(Chunk.GetEntities());
+    const double SearchRadius = PreparationDistance + Grid.GetCellSize();
+    Records.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
+        const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
+        for (int32 Index = 0; Index < Identities.Num(); ++Index) {
+            if (Viewers.WithinRange(Grid.CellToWorld(Identities[Index].Cell), SearchRadius)) {
+                Candidates.Add(Chunk.GetEntity(Index));
+            }
+        }
     });
 }
 
@@ -140,13 +146,9 @@ void UMythicNpcPathProcessor::Admit(FMassEntityManager& Manager, FMassExecutionC
         const auto Entity = Candidates[NextCandidate++];
         if (!Manager.IsEntityActive(Entity) || Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Entity)
             || Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity) || !Manager.DoesEntityHaveElement<FMythicSignificanceFragment>(Entity)) continue;
-        const auto& Record = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+        auto& Record = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         bool bAtAnchor;
-        FVector Point = Record.GetSimulatedPosition(Grid, nullptr, &bAtAnchor);
-        if (!bAtAnchor) {
-            const float Radius = FMath::Min(Placement.SpawnScatterRadius, Grid.GetCellSize() * .5f);
-            Point += MythicPlacement::ScatterOffset(Record.GetNameSeed(), Radius);
-        }
+        const FVector Point = Record.NextAdmissionPoint(Grid, Placement.SpawnScatterRadius, bAtAnchor);
         if (!Viewers.WithinRange(Point, Settings.MaxPreparationDistance)) continue;
         if (bAtAnchor && Manager.DoesEntityHaveElement<FMythicPlacementFragment>(Entity)) {
             Sites.Add({Entity, Point});
@@ -278,13 +280,12 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
     const auto* Clock = GetDefault<UMythicClockSettings>();
     const double Now = UMythicClockSubsystem::Now(World);
     if (Nav && Viewers.NumPlayers() && NextCandidate >= Candidates.Num() && UMythicClockSubsystem::TryStepCadence(&World, Clock->AdmissionCadenceId, LastCensus)) {
-        Gather(Context);
+        Gather(Context, *Grid, Viewers, Population.MaxPreparationDistance);
     }
     if (Nav && Viewers.NumPlayers() && NextCandidate < Candidates.Num()) Admit(Manager, Context, *Nav, *Grid, Viewers, *Living);
     ApplyPaths(Manager, Settings, Now);
 
     auto* Registry = Living->GetPersistentNPCRegistry();
-    auto* Interest = World.GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
     const double KeepRadius = Population.MaxPreparationDistance + Population.BodyRetentionMarginCells * Grid->GetCellSize();
     const auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
     TArray<FMassEntityHandle> Release;
@@ -318,6 +319,7 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
         for (int32 i = 0; i < Chunk.GetNumEntities(); ++i) {
             const auto Entity = Chunk.GetEntity(i);
             auto& Agent = Movement[i];
+            if (Agent.IsAirborne() && !bRidden) continue;
             if (Agent.SpeedValidUntil <= Now) Living->RefreshAgentMovement(Entity, Conditions[i], Now);
             auto& Record = Records[i];
             auto& Key = Animation[i];
@@ -347,7 +349,6 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
                 Significance[i].bDirty = true;
                 Census->NotifyEntityMoved(Entity, Cell);
                 if (Registry) Registry->UpdateResidentCell(Record.GetEntityId(), Cell);
-                if (Interest) Interest->Forget(Entity);
             }
 
             if (bRidden) continue;
@@ -393,6 +394,69 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
     }
 }
 
+bool FMythicNpcJumpArc::Launch(const FVector& From, const FVector& To, double Now, double Height, double GravityZ) {
+    const double Rise = To.Z - From.Z;
+    if (!(Height > 0. && GravityZ < 0. && FMath::Abs(Rise) <= Height)) return false;
+    Start = From;
+    End = To;
+    Takeoff = Now;
+    Duration = FMath::Sqrt(-2. * Height / GravityZ) + FMath::Sqrt(-2. * (Height - Rise) / GravityZ);
+    Lift = -0.5 * GravityZ * Duration * Duration;
+    return true;
+}
+
+FVector FMythicNpcJumpArc::Sample(double Now) const {
+    const double Alpha = FMath::Clamp((Now - Takeoff) / Duration, 0., 1.);
+    return FMath::Lerp(Start, End, Alpha) + FVector::UpVector * (Lift * Alpha * (1. - Alpha));
+}
+
+namespace {
+bool PlanJump(FMythicNpcJumpArc& Flight, const ANavigationData& Data, const FMythicNpcAgentFragment& Agent,
+              const FMythicCombatCapsuleFragment& Shape, const FMassMoveTargetFragment& Target,
+              const FVector& Start, double Now, double WalkableZ, double Tolerance) {
+    if (!Agent.Floor.bPrecise || Agent.TopSpeed() <= 0.f) return false;
+    const auto& World = *Data.GetWorld();
+    const double Gravity = World.GetGravityZ();
+    const double Height = Agent.JumpHeight;
+    if (!(Gravity < 0. && Height > 0.)) return false;
+
+    // Keep a foot in contact with a sloping floor without mistaking the supporting plane for an obstacle.
+    const double Lift = Shape.Radius * (1. / FMath::Max(WalkableZ, UE_DOUBLE_SMALL_NUMBER) - 1.);
+    const auto Center = FVector::UpVector * (Shape.HalfHeight + Lift + UE_KINDA_SMALL_NUMBER);
+    const auto Capsule = FCollisionShape::MakeCapsule(Shape.Radius, Shape.HalfHeight);
+    const FCollisionObjectQueryParams Solid(ECC_WorldStatic);
+    const FCollisionQueryParams Params(SCENE_QUERY_STAT(MythicNpcJump), false);
+    auto Blocked = [&](const FVector& A, const FVector& B) {
+        return World.SweepTestByObjectType(A + Center, B + Center, FQuat::Identity, Solid, Capsule, Params);
+    };
+    if (Agent.Jump == EMythicNpcJump::Requested) {
+        return !Blocked(Start, Start + FVector::UpVector * Height)
+            && Flight.Launch(Start, Start, Now, Height, Gravity);
+    }
+
+    // A stalled agent only jumps a solid obstruction along its current corridor. Other agents yield through avoidance.
+    const double Range = 2. * FMath::Sqrt(-2. * Height / Gravity) * Agent.RouteSpeed();
+    const double Advance = FMath::Min<double>(Range, Target.DistanceToGoal);
+    if (Advance <= 2. * Shape.Radius) return false;
+    const FVector Aim = Start + Target.Forward.GetSafeNormal2D() * Advance;
+    FHitResult Hit;
+    if (!FindSupport(Data, Aim, FVector(Shape.Radius, Shape.Radius, Height + Tolerance), Tolerance, WalkableZ, Hit)
+        || FVector::DistSquaredXY(Aim, Hit.ImpactPoint) > FMath::Square(Shape.Radius)
+        || !Blocked(Start, Hit.ImpactPoint)
+        || !Flight.Launch(Start, Hit.ImpactPoint, Now, Height, Gravity)) return false;
+
+    // Bound the chord error by a fraction of the capsule radius. Only a stalled agent pays for these sweeps.
+    const int32 Segments = FMath::Max(2, FMath::CeilToInt(FMath::Sqrt(Flight.Lift / Shape.Radius)));
+    FVector Last = Start;
+    for (int32 Segment = 1; Segment <= Segments; ++Segment) {
+        const auto Point = Flight.Sample(Flight.Takeoff + Flight.Duration * Segment / Segments);
+        if (Blocked(Last, Point)) return false;
+        Last = Point;
+    }
+    return true;
+}
+}
+
 UMythicNpcGroundProcessor::UMythicNpcGroundProcessor() : Moving(*this) {
     ExecutionFlags = static_cast<uint8>(EProcessorExecutionFlags::Server | EProcessorExecutionFlags::Standalone);
     bRequiresGameThreadExecution = true;
@@ -409,17 +473,40 @@ void UMythicNpcGroundProcessor::ConfigureQueries(const TSharedRef<FMassEntityMan
     Moving.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadWrite);
     Moving.AddRequirement<FMassDesiredMovementFragment>(EMassFragmentAccess::ReadWrite);
     Moving.AddRequirement<FAgentRadiusFragment>(EMassFragmentAccess::ReadOnly);
+    Moving.AddRequirement<FMythicCombatCapsuleFragment>(EMassFragmentAccess::ReadOnly);
+    Moving.AddRequirement<FMassMoveTargetFragment>(EMassFragmentAccess::ReadOnly);
     Moving.AddChunkRequirement<FMassSimulationVariableTickChunkFragment>(EMassFragmentAccess::ReadOnly);
 }
 
 void UMythicNpcGroundProcessor::Execute(FMassEntityManager& Manager, FMassExecutionContext& Context) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicMassGround);
     UWorld& World = *Manager.GetWorld();
+    const double Now = UMythicClockSubsystem::Now(World);
+    for (int32 i = Flights.Num() - 1; i >= 0; --i) {
+        const auto& Flight = Flights[i];
+        const auto Entity = Flight.Entity;
+        auto* Agent = Manager.IsEntityActive(Entity) ? Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity) : nullptr;
+        if (Agent && Agent->IsAirborne()) {
+            if (Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity) || Manager.DoesEntityHaveElement<FMythicRiddenTag>(Entity)) {
+                Agent->Jump = EMythicNpcJump::Grounded;
+            } else {
+                auto& Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetMutableTransform();
+                Pose.SetLocation(Flight.Sample(Now));
+                if (Now >= Flight.Takeoff && Now < Flight.Takeoff + Flight.Duration) continue;
+                Agent->Jump = EMythicNpcJump::Grounded;
+                Agent->Floor.Reset(Pose.GetLocation());
+                Agent->bReplan = true;
+                MythicMassRowEvents::RecordForEntity(World, Entity, EMythicMassRowEventKind::Landing);
+            }
+        }
+        Flights.RemoveAtSwap(i, 1, EAllowShrinking::No);
+    }
     const auto* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(&World);
     const auto* Data = Nav ? Nav->GetDefaultNavDataInstance() : nullptr;
     if (!Data) return;
     const auto& Rules = UMythicPopulationSettings::Get().Agents;
     const double Slope = MaxSlope(*Data);
+    const double WalkableZ = FMath::Cos(Slope);
     const double Grade = FMath::Tan(Slope);
     // Queue each nearby identity once. Resolve its latest contact when its turn comes, even if it has stopped.
     auto Queue = [&](FMassEntityHandle Entity, FMythicNpcFloor& Floor) {
@@ -434,13 +521,28 @@ void UMythicNpcGroundProcessor::Execute(FMassEntityManager& Manager, FMassExecut
         auto Velocities = Chunk.GetMutableFragmentView<FMassVelocityFragment>();
         auto Desired = Chunk.GetMutableFragmentView<FMassDesiredMovementFragment>();
         const auto Radii = Chunk.GetFragmentView<FAgentRadiusFragment>();
+        const auto Shapes = Chunk.GetFragmentView<FMythicCombatCapsuleFragment>();
+        const auto Targets = Chunk.GetFragmentView<FMassMoveTargetFragment>();
         const bool bNear = Chunk.DoesArchetypeHaveTag<FMassHighLODTag>() || Chunk.DoesArchetypeHaveTag<FMassMediumLODTag>();
         Probes.Reset();
         Indices.Reset();
         double Range = Rules.FloorStride;
         for (int32 i = 0; i < Agents.Num(); ++i) {
-            auto& Floor = Agents[i].Floor;
+            auto& Agent = Agents[i];
+            if (Agent.IsAirborne()) continue;
             auto& Pose = Poses[i].GetMutableTransform();
+            if (Agent.Jump != EMythicNpcJump::Grounded) {
+                FMythicNpcJumpArc Flight;
+                if (bNear && PlanJump(Flight, *Data, Agent, Shapes[i], Targets[i], Pose.GetLocation(), Now, WalkableZ, Rules.FloorTolerance)) {
+                    Flight.Entity = Chunk.GetEntity(i);
+                    Flights.Add(Flight);
+                    Agent.Jump = EMythicNpcJump::Airborne;
+                    Velocities[i].Value = Desired[i].DesiredVelocity = (Flight.End - Flight.Start) / Flight.Duration;
+                    continue;
+                }
+                Agent.Jump = EMythicNpcJump::Grounded;
+            }
+            auto& Floor = Agent.Floor;
             const bool bMoving = !Velocities[i].Value.IsNearlyZero();
             const bool bStopped = Floor.bMoving && !bMoving;
             Floor.bMoving = bMoving;
@@ -494,7 +596,6 @@ void UMythicNpcGroundProcessor::Execute(FMassEntityManager& Manager, FMassExecut
             Pose.SetLocation(Contact);
         }
     });
-    const double WalkableZ = FMath::Cos(Slope);
     const double AcquireDepth = FMath::Max<double>(Rules.FloorTolerance, Data->GetConfig().AgentHeight);
     for (int32 Remaining = Rules.FloorChecksPerFrame; !Pending.IsEmpty() && Remaining > 0; --Remaining) {
         const auto Entity = Pending.PopFrontValue();
@@ -503,7 +604,7 @@ void UMythicNpcGroundProcessor::Execute(FMassEntityManager& Manager, FMassExecut
         if (!Agent || !Agent->Floor.bPending) continue;
         auto& Floor = Agent->Floor;
         Floor.bPending = false;
-        if (Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) continue;
+        if (Agent->IsAirborne() || Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) continue;
         auto& Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetMutableTransform();
         auto Point = Pose.GetLocation();
         FHitResult Hit;

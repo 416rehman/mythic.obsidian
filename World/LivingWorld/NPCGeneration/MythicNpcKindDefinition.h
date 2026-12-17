@@ -8,6 +8,7 @@
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcLevelBand.h"
+#include "Mass/MythicMassRowEvents.h"
 #include "MythicNpcKindDefinition.generated.h"
 
 class AMythicCorpse;
@@ -99,6 +100,10 @@ struct MYTHIC_API FMythicNpcBody {
     /** Minimum speed in cm/s when starting a stride. Raise it for quicker starts. Zero disables the start threshold. */
     UPROPERTY(EditDefaultsOnly, Category = "Movement", meta = (ClampMin = "0", Units = "cm/s"))
     float StartSpeed = 0.f;
+
+    /** Maximum rise in cm at rig scale for a jump over a low obstruction. Zero keeps this kind on foot. */
+    UPROPERTY(EditDefaultsOnly, Category = "Movement", meta = (ClampMin = "0", Units = "cm"))
+    float JumpHeight = 0.f;
 
     /** Seconds from rest to a full run. Longer times give heavier movement and require more space for avoidance. */
     UPROPERTY(EditDefaultsOnly, Category = "Movement", meta = (ClampMin = "0", Units = "s"))
@@ -225,6 +230,10 @@ public:
     /** Movement and visible variation for a single-mesh body. The role kind uses the modular appearance catalog. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Presentation")
     FMythicCreaturePresentationRow Presentation;
+
+    EMythicNpcRig Rig() const {
+        return Presentation.Provider.IsNull() ? EMythicNpcRig::Modular : EMythicNpcRig::SingleMesh;
+    }
 
     static const FPrimaryAssetType PrimaryAssetType;
     virtual FPrimaryAssetId GetPrimaryAssetId() const override;

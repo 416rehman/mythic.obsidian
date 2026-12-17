@@ -51,12 +51,14 @@ struct MYTHIC_API FMythicIdentityFragment : public FMassFragment {
     bool IsSpy() const { return Data.Faction.Index != Data.TrueFaction.Index && Data.TrueFaction.IsValid(); }
 
     FVector GetSimulatedPosition(const UMythicTerritoryGrid& Grid, const FTransformFragment* Agent = nullptr, bool* bExact = nullptr) const;
+    FVector NextAdmissionPoint(const UMythicTerritoryGrid& Grid, float ScatterRadius, bool& bAtAnchor);
 
     FVector SpawnOverridePos = FVector::ZeroVector;
     FMythicCellCoord Cell;
     uint8 VisibilityGroup = 0;
     uint8 ActionCategory = 0;
     bool bHasSpawnOverride = false;
+    uint8 ScatterStep = 0;
 
 private:
     friend struct MythicPedFactory::FIdentityWriter;
