@@ -81,7 +81,7 @@ struct FMythicCorpseIdentity {
     FGuid DeathIncidentId;
     FMythicEntityId SourceEntityId;
 
-    // Affiliation/faction the deceased belonged to (AI.Affiliation.*), sourced from the dying ASC's owned tags.
+    // Allegiance at death, even if the faction loses the territory later.
     UPROPERTY(BlueprintReadWrite, Category = "Corpse")
     FGameplayTag Faction;
 
@@ -89,9 +89,7 @@ struct FMythicCorpseIdentity {
     UPROPERTY(BlueprintReadWrite, Category = "Corpse")
     FGameplayTag RoleTag;
 
-    // Coarse kind of the deceased (AI.Kind.*), sourced from the dying ASC's owned tag. Drives skinnability:
-    // AI.Kind.Creature ⇒ a skinnable body; absent/AI.Kind.Humanoid ⇒ not skinnable (the default → byte-identical
-    // to the pre-hunting behaviour). Hunting F2.
+    // The exact kind survives death and supplies grave essence.
     UPROPERTY(BlueprintReadWrite, Category = "Corpse")
     FGameplayTag SourceKind;
 
@@ -99,10 +97,7 @@ struct FMythicCorpseIdentity {
     UPROPERTY(BlueprintReadWrite, Category = "Corpse")
     int32 SourceTier = 0;
 
-    // Wave P (P4i): HOW the creature died — crit/burn/bleed/poison off the lethal blow's FMythicGameplayEffectContext,
-    // overkill + hits-taken off the life component's damage bookkeeping. Skinning folds this + decomp stage into the
-    // pelt/meat quality tier (FMythicSkinningRules::ResolveQuality). Defaults = "no information" (an un-stamped death
-    // resolves like an ordinary kill — byte-identical yields until per-tier defs are authored).
+    // Quality depends on the lethal hit and the condition of the body when it is skinned.
     UPROPERTY(BlueprintReadWrite, Category = "Corpse")
     FMythicKillContext KillContext;
 };
@@ -151,7 +146,6 @@ public:
     UFUNCTION(BlueprintPure, Category = "Corpse")
     int32 GetSourceTier() const { return SourceTier; }
 
-    // Affiliation the deceased belonged to (AI.Affiliation.*). Exposed for necromancy flavour / faction handling.
     UFUNCTION(BlueprintPure, Category = "Corpse")
     FGameplayTag GetCorpseFaction() const { return Faction; }
 
@@ -180,26 +174,17 @@ public:
     UFUNCTION(BlueprintPure, Category = "Corpse")
     bool IsAlreadyRaised() const { return bAlreadyRaised; }
 
-    // ── Hunting F2: skinning substrate ──────────────────────────────────────────────────────────────────────────
-    // Coarse kind of the source (AI.Kind.*, e.g. AI.Kind.Creature). Exposed for hunting/skinning + flavour.
     UFUNCTION(BlueprintPure, Category = "Corpse")
     FGameplayTag GetSourceKind() const { return SourceKind; }
 
-    // True if this is a skinnable body (a creature corpse). INTRINSIC — does NOT account for the already-skinned latch;
-    // the skin gate is IsSkinnable() && !IsSkinned(). Stamped once at ServerInitializeFromDeath from SourceKind.
+    /** The kind can supply materials even if this particular body has already been skinned. */
     UFUNCTION(BlueprintPure, Category = "Corpse")
     bool IsSkinnable() const { return bSkinnable; }
 
-    // True once this corpse's skin/meat has been harvested (latch — a body is skinned exactly once; mirrors bAlreadyRaised).
+    /** The first successful batch fixes the hunter's skill and grade for all later batches. */
     UFUNCTION(BlueprintPure, Category = "Corpse")
     bool IsSkinned() const { return bSkinned; }
 
-    // SERVER: consume the skinning yield — latches bSkinned so the body can't be skinned twice. Idempotent, no-op off
-    // authority. Called by UMythicGA_SkinCorpse on channel completion (mirrors ServerMarkRaised).
-    UFUNCTION(BlueprintCallable, Category = "Corpse")
-    void ServerMarkSkinned();
-
-    // Wave P (P4i): the death-stamped kill context (how this creature died) — the skinning quality resolve's input.
     UFUNCTION(BlueprintPure, Category = "Corpse")
     const FMythicKillContext &GetKillContext() const { return KillContext; }
 
@@ -260,7 +245,7 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
     FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Search", "Search")};
 
-    /** Secondary action for an unskinned creature corpse. */
+    /** Available once all of this body’s materials can be granted. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
     FMythicInteractionAction SkinAction{NSLOCTEXT("MythicInteraction", "Skin", "Skin")};
 
@@ -308,22 +293,16 @@ protected:
     UPROPERTY(Replicated, SaveGame, BlueprintReadOnly, Category = "Corpse", meta = (AllowPrivateAccess = "true"))
     bool bAlreadyRaised = false;
 
-    // Hunting F2: coarse kind of the source (AI.Kind.*), the skinnable discriminator (replicated for the client prompt,
-    // SaveGame so a restored creature body stays skinnable).
     UPROPERTY(Replicated, SaveGame, BlueprintReadOnly, Category = "Corpse", meta = (AllowPrivateAccess = "true"))
     FGameplayTag SourceKind;
 
-    // True if this is a creature corpse (SourceKind matches AI.Kind.Creature) → skinnable. Stamped once at init.
     UPROPERTY(Replicated, SaveGame, BlueprintReadOnly, Category = "Corpse", meta = (AllowPrivateAccess = "true"))
     bool bSkinnable = false;
 
-    // Latch: this body's skin/meat has been harvested (skinned exactly once; mirrors bAlreadyRaised).
     UPROPERTY(Replicated, SaveGame, BlueprintReadOnly, Category = "Corpse", meta = (AllowPrivateAccess = "true"))
     bool bSkinned = false;
 
-    // Wave P (P4i): the death-stamped kill context. Replicated (a client codex/inspect UI may read it) + SaveGame so a
-    // restored body still resolves its earned quality. Corpses are SPAWNED fresh per death (never pooled), so no
-    // pooled-reuse reset is needed HERE — the LifeComponent's per-pawn counters are what reset on pool reuse.
+    // A later harvest must use the original lethal hit even after the combat host has changed owners.
     UPROPERTY(Replicated, SaveGame, BlueprintReadOnly, Category = "Corpse", meta = (AllowPrivateAccess = "true"))
     FMythicKillContext KillContext;
 
@@ -408,10 +387,14 @@ private:
     UPROPERTY(SaveGame)
     TArray<FMythicNpcHarvestYield> HarvestYields;
 
+    UPROPERTY(SaveGame)
+    FMythicSkinningProgress HarvestProgress;
+
     int32 PendingHarvestDefinitions = 0;
     bool bHarvestDefinitionFailed = false;
     void PrepareHarvestDefinitions();
     bool ServerHarvest(AMythicPlayerController &Player);
+    bool FillHarvest(FMythicSkinningProgress Progress);
 
     float CollapseElapsed = 0.f;
 

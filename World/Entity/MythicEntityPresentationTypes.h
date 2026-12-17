@@ -123,7 +123,7 @@ struct MYTHIC_API FMythicPublicIdentitySnapshot {
     UPROPERTY(BlueprintReadOnly, Category = "Entity Presentation")
     bool bActive = false;
 
-    /** Coarse externally observable kind such as humanoid, animal, construct, or object; never a hidden classification. */
+    /** Visible identity on this body. The NPC's private kind and role stay on the server. */
     UPROPERTY(BlueprintReadOnly, Category = "Entity Presentation")
     FGameplayTag PublicKindTag;
 

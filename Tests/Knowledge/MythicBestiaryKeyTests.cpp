@@ -21,7 +21,7 @@ bool FMythicBestiaryKeyTest::RunTest(const FString &) {
         Tags.AddTag(Job->Assignment);
         Tags.AddTag(Job->Bestiary);
         TestEqual(TEXT("Each bandit assignment credits its authored page"),
-            FMythicBestiaryRules::MakeBestiaryKeyFromOwnedTags(Tags), CODEX_BESTIARY_HUMANOID_BANDIT.GetTag());
+            FMythicBestiaryRules::MakeBestiaryKeyFromOwnedTags(Tags), FGameplayTag::RequestGameplayTag(TEXT("Codex.Bestiary.Npc.Bandit")));
     }
     return true;
 }

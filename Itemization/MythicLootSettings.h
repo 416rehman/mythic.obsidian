@@ -21,6 +21,7 @@ class UMythicGameplayAbility;
 class UMythicHarvestPromptWidget;
 class UMythicItemizationRuleset;
 class UMythicLootTable;
+struct FMythicNpcHarvestYield;
 
 USTRUCT()
 struct FMythicLoadoutStack {
@@ -133,14 +134,6 @@ public:
     /** How the server grades a hide before skill and decay. More damaging causes or lower thresholds reduce the yield tier. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Hunting")
     FMythicPeltQualityConfig PeltQuality;
-
-    /** Yield rows per carcass, 1 to 255. Raise to allow more materials or lower to bound item creation per skinning. */
-    UPROPERTY(Config, EditAnywhere, Category = "Hunting", meta = (ClampMin = "1"))
-    uint8 MaxSkinningRows = 0;
-
-    /** Units per row including hunting and tier bonuses, 1 to 255. Raise for larger hauls or lower to fit fewer inventory slots. */
-    UPROPERTY(Config, EditAnywhere, Category = "Hunting", meta = (ClampMin = "1"))
-    uint8 MaxSkinningQuantity = 0;
 
     /** Gold used by player wallets, stakes and vendors without an override. Select a stackable currency item.
      * A missing definition prevents the server from issuing or collecting stakes. */
@@ -406,7 +399,7 @@ public:
     void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
     UItemDefinition *GetCurrencyItemDefinition() const;
     bool TryClampHarvestWorkMultiplier(double RawMultiplier, double &OutMultiplier) const;
-    bool CanSkin(const UItemDefinition *Item, int32 Quantity) const;
+    static bool CanSkin(const FMythicNpcHarvestYield &Yield);
     bool ValidateHarvest(TArray<FText> &OutErrors) const;
 
 #if WITH_EDITOR

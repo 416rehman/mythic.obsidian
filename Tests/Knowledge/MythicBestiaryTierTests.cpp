@@ -2,7 +2,7 @@
 #include "Misc/AutomationTest.h"
 #include "Knowledge/MythicCodexTypes.h"
 #include "Knowledge/MythicTags_Knowledge.h"
-#include "GAS/MythicTags_GAS.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicBestiaryTierTest,
@@ -45,34 +45,14 @@ bool FMythicBestiaryTierTest::RunTest(const FString &Parameters) {
         TestTrue(TEXT("Full reveals resistances"), Rules::RevealsResistances(ECodexTier::Full));
     }
 
-    {
-        const FGameplayTag CreatureGeneric = CODEX_BESTIARY_CREATURE_GENERIC;
-        const FGameplayTag HumanoidGeneric = CODEX_BESTIARY_HUMANOID_GENERIC;
-        const FGameplayTag HumanoidBandit = CODEX_BESTIARY_HUMANOID_BANDIT;
-
-        {
-            FGameplayTagContainer Owned;
-            Owned.AddTag(AI_KIND_CREATURE);
-            Owned.AddTag(HumanoidBandit);
-            TestEqual(TEXT("explicit Codex.Bestiary.* stamp wins"), Rules::MakeBestiaryKeyFromOwnedTags(Owned), HumanoidBandit);
-        }
-
-        {
-            FGameplayTagContainer Owned;
-            Owned.AddTag(AI_KIND_CREATURE);
-            TestEqual(TEXT("AI.Kind.Creature falls back to Creature.Generic"), Rules::MakeBestiaryKeyFromOwnedTags(Owned), CreatureGeneric);
-        }
-        {
-            FGameplayTagContainer Owned;
-            Owned.AddTag(AI_KIND_HUMANOID);
-            TestEqual(TEXT("AI.Kind.Humanoid falls back to Humanoid.Generic"), Rules::MakeBestiaryKeyFromOwnedTags(Owned), HumanoidGeneric);
-        }
-
-        {
-            const FGameplayTagContainer Owned;
-            TestFalse(TEXT("no identity tags -> invalid key"), Rules::MakeBestiaryKeyFromOwnedTags(Owned).IsValid());
-        }
-    }
+    FGameplayTagContainer Owned;
+    Owned.AddTag(TAG_NPC_HUNTABLE);
+    TestFalse(TEXT("A hunting trait cannot stand in for a page"), Rules::MakeBestiaryKeyFromOwnedTags(Owned).IsValid());
+    Owned.AddTag(CODEX_BESTIARY_ROOT);
+    TestFalse(TEXT("The root has no page"), Rules::MakeBestiaryKeyFromOwnedTags(Owned).IsValid());
+    const auto Page = FGameplayTag::RequestGameplayTag(TEXT("Codex.Bestiary.Npc.Wolf"));
+    Owned.AddTag(Page);
+    TestEqual(TEXT("The explicit page wins"), Rules::MakeBestiaryKeyFromOwnedTags(Owned), Page);
 
     return true;
 }

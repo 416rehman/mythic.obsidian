@@ -180,6 +180,7 @@ public:
 struct FMythicNpcView {
     FMythicNpcFrame Frame;
     FTransform MeshOffset;
+    FGameplayTag BestiaryPage;
     float GroundAlignment = 0.f;
     FTransform Previous;
     double ReceivedAt = 0.;

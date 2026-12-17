@@ -6,6 +6,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "AI/MythicTags_AI.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicEnemyScalingTest,
@@ -77,7 +78,7 @@ bool FMythicEnemyScalingTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("empty tag damage fallback == 1"), Empty.DamageMult, 1.0f);
         TestEqual(TEXT("empty tag xp fallback == 1"), Empty.XpMult, 1.0f);
 
-        const FMythicTierScaling NonTier = ES::GetTierScaling(AI_AFFILIATION_HUMAN);
+        const FMythicTierScaling NonTier = ES::GetTierScaling(TAG_NPC_KIND);
         TestEqual(TEXT("non-tier tag health fallback == 1"), NonTier.HealthMult, 1.0f);
         TestEqual(TEXT("non-tier tag damage fallback == 1"), NonTier.DamageMult, 1.0f);
         TestEqual(TEXT("non-tier tag xp fallback == 1"), NonTier.XpMult, 1.0f);

@@ -576,6 +576,7 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
     const auto& Cover = Job ? Job->PublicIdentityDefinition : Definition->Profile.PublicIdentityDefinition;
     Frame.PublicIdentity = UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(Cover).PrimaryAssetName;
     if (Job && Job->bPracticeTarget) Frame.Presentation = EMythicMassPresentation::Target;
+    View.BestiaryPage = Job ? Job->Bestiary : Definition->Body.Bestiary;
     View.MeshOffset = Definition->MeshAtFeet(Animation.Scale);
     View.GroundAlignment = Definition->Body.GroundAlignment;
     Frame.Phase = static_cast<uint8>(Animation.Seed);

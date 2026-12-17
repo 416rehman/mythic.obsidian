@@ -49,7 +49,7 @@ FMythicHomeDraw FMythicHomeDraw::ForCell(const FMythicNpcProfile &Kind, FMythicC
 
     const double Odds = Kind.SpawnWeight * (Kind.bIsScavenger ? 1. + FMath::Max(0.f, Carrion) : 1.);
     const bool bAvailable = Draw.GetFraction() < Odds / (1. + Odds);
-    const int32 Size = Kind.bIsPackAnimal ? Draw.RandRange(Kind.MinPackSize, Kind.MaxPackSize) : 1;
+    const int32 Size = Kind.bFormsPacks ? Draw.RandRange(Kind.MinPackSize, Kind.MaxPackSize) : 1;
     return {Seed, Size, bAvailable};
 }
 
@@ -73,7 +73,7 @@ void UMythicHabitatProcessor::ConfigureQueries(const TSharedRef<FMassEntityManag
 
 bool UMythicHabitatProcessor::IsLivestockEligible(const FMythicSpawnPoint &Anchor, const FMythicNpcProfile &Kind) {
     return Anchor.Purpose == EMythicSpawnPointPurpose::Livestock && Kind.Habitat == EMythicNpcHabitat::Domestic
-        && Kind.DomesticAnimalsPerAnchor > 0 && Kind.KindTag.IsValid()
+        && Kind.StockPerAnchor > 0 && Kind.KindTag.IsValid()
         && (Anchor.LivestockKinds.IsEmpty() || Anchor.LivestockKinds.HasTagExact(Kind.KindTag));
 }
 
@@ -113,7 +113,7 @@ void UMythicHabitatProcessor::Gather(UMythicLivingWorldSubsystem &Living, const 
             const uint32 Seed = FMythicNPCGenerator::HashStep(HashCombine(Draw.Seed, Index));
             Pending.Add({Slot, Seed, Anchor ? Anchor->LivestockRadius : 0.f});
         }
-        if (Kind.bIsPackAnimal && Pending.Num() != First) {
+        if (Kind.bFormsPacks && Pending.Num() != First) {
             if (!PackId) PackId = Living.AllocatePackId();
             for (int32 Index = First; Index < Pending.Num(); ++Index) Pending[Index].PackId = PackId;
         }
@@ -131,7 +131,7 @@ void UMythicHabitatProcessor::Gather(UMythicLivingWorldSubsystem &Living, const 
             const auto *Default = Anchor.LivestockKinds.IsEmpty() ? Stock[Seed % Stock.Num()] : nullptr;
             for (const auto *Kind : Stock) {
                 if ((Default && Default != Kind) || !IsLivestockEligible(Anchor, *Kind)) continue;
-                GatherHome(*Kind, Anchor.Cell, {HashCombine(Seed, Kind->KindSeed), Kind->DomesticAnimalsPerAnchor, true}, &Anchor);
+                GatherHome(*Kind, Anchor.Cell, {HashCombine(Seed, Kind->KindSeed), Kind->StockPerAnchor, true}, &Anchor);
             }
         }
     }

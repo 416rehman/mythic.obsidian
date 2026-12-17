@@ -28,9 +28,17 @@ struct FMythicNpcHarvestYield {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, SaveGame, Category = "Hunting")
     TObjectPtr<UItemDefinition> Item;
 
-    /** Base units per carcass from one to Max Skinning Quantity in Mythic Items. Raise to grant more before bonuses. */
+    /** Base units per carcass starting at one. Raise to grant more before bonuses. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, SaveGame, Category = "Hunting", meta = (ClampMin = "1"))
     int32 Quantity = 1;
+
+    /** Hunting levels needed for one extra unit of this material. Zero omits the skill bonus. Raise for slower gains. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, SaveGame, Category = "Hunting", meta = (ClampMin = "0"))
+    int32 LevelsPerUnit = 0;
+
+    /** Extra units per combat tier above Normal. Raise for larger hauls from stronger NPCs or leave at zero for fixed tier yields. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, SaveGame, Category = "Hunting", meta = (ClampMin = "0"))
+    int32 UnitsPerTier = 0;
 };
 
 USTRUCT(BlueprintType)
@@ -62,7 +70,7 @@ struct MYTHIC_API FMythicNpcProfile {
 
     /** Number of NPCs at an eligible livestock anchor. Increase it to grow the herd. Zero disables this source. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kind|Habitat", meta = (ClampMin = "0"))
-    uint8 DomesticAnimalsPerAnchor = 2;
+    uint8 StockPerAnchor = 2;
 
     /** Wild homes can form only in the selected biome. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kind")
@@ -74,7 +82,7 @@ struct MYTHIC_API FMythicNpcProfile {
 
     /** Use the pack size range for each home and link the members so they can share alarm. Leave off for solitary NPCs. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kind")
-    bool bIsPackAnimal = false;
+    bool bFormsPacks = false;
 
     /** Territory radius in cells. Higher values extend the aggression bonus farther from home. Zero covers the home cell. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kind", meta = (ClampMin = "0"))

@@ -1,8 +1,8 @@
 #include "AI/NPCs/MythicNpcCombat.h"
 
 #include "AI/MythicTags_AI.h"
-#include "AI/MonsterAffixes/MonsterAffixPool.h"
-#include "AI/MonsterAffixes/MonsterAffixTypes.h"
+#include "AI/NpcAffixes/MythicNpcAffixPool.h"
+#include "AI/NpcAffixes/MythicNpcAffixTypes.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/NPCs/MythicNPCData.h"
@@ -64,11 +64,11 @@ TArray<FGameplayTag> FMythicNpcCombatSpec::SelectAffixes(const AActor &Avatar) c
     if (const auto *Grid = Living ? Living->GetTerritoryGrid() : nullptr) {
         Danger = static_cast<uint8>(Grid->GetCellDangerTier(Grid->WorldToCell(Avatar.GetActorLocation())));
     }
-    const int32 Budget = FMonsterAffixSelector::ComputeAffixBudget(Rank, Danger);
+    const int32 Budget = FMythicNpcAffixSelector::ComputeAffixBudget(Rank, Danger);
     if (Budget <= 0) return {};
-    const auto &Pool = Affixes && !Affixes->Defs.IsEmpty() ? Affixes->Defs : UMonsterAffixPool::GetDefaultPool();
+    const auto &Pool = UMythicNpcAffixPool::Resolve(Affixes);
     FRandomStream Stream(static_cast<int32>(GetTypeHash(Id)));
-    return FMonsterAffixSelector::Select(Rank, Danger, Budget, Pool, Stream);
+    return FMythicNpcAffixSelector::Select(Rank, Danger, Budget, Pool, Stream);
 }
 
 UClass *FMythicNpcCombat::AttackClass(const UObject *Source) {
@@ -134,7 +134,7 @@ void FMythicNpcCombat::Reset(UAbilitySystemComponent &ASC, TSubclassOf<UMythicGa
     auto *Values = CastChecked<UMythicAbilitySystemComponent>(&ASC);
     Values->ClearAbilityInput();
     ASC.CancelAllAbilities();
-    FMonsterAffixGranter::RemoveMonsterAffixes(&ASC, Grants);
+    FMythicNpcAffixGranter::Remove(&ASC, Grants);
     ASC.RemoveActiveEffects(FGameplayEffectQuery());
     ResetGrants(ASC, Skill);
     ASC.RemoveAllGameplayCues();
@@ -161,13 +161,13 @@ bool FMythicNpcCombat::Initialize(UAbilitySystemComponent &ASC, UMythicLifeCompo
     if (!PrepareAttack(ASC, Spec.Attack)) return false;
     Refresh(ASC, Life, Spec);
     if (!Scaling.IsValid()) return false;
-    for (const FGameplayTag &Tag : {Spec.BodyTag, Spec.Kind, Spec.Tier, Spec.Bestiary}) {
+    for (const FGameplayTag &Tag : {Spec.Kind, Spec.Tier, Spec.Bestiary}) {
         if (Tag.IsValid() && !ASC.HasMatchingGameplayTag(Tag)) ASC.AddLooseGameplayTag(Tag);
     }
     if (Job) ASC.AddLooseGameplayTags(Job->Traits);
     else if (const auto* Definition = MythicNpcSpawner::GetKinds().Find(Spec.Kind)) ASC.AddLooseGameplayTags(Definition->Traits);
     const auto Selected = Spec.SelectAffixes(*Avatar);
-    if (!Selected.IsEmpty()) Grants = FMonsterAffixGranter::GrantMonsterAffixes(&ASC, Selected, Spec.Affixes);
+    if (!Selected.IsEmpty()) Grants = FMythicNpcAffixGranter::Grant(&ASC, Selected, Spec.Affixes);
 
     const float Maximum = Life.GetMaxHealth();
     if (!FMath::IsFinite(Maximum) || Maximum <= 0.f) return false;

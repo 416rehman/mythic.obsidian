@@ -6,6 +6,7 @@
 #include "World/Harvesting/MythicHarvestRewardEscrowTypes.h"
 #include "World/Harvesting/MythicHarvestSaveTypes.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 #if WITH_EDITOR
@@ -49,16 +50,15 @@ bool UMythicLootSettings::TryClampHarvestWorkMultiplier(
     return FMath::IsFinite(OutMultiplier);
 }
 
-bool UMythicLootSettings::CanSkin(const UItemDefinition *Item, int32 Quantity) const {
-    return Item && Item->ItemType.IsValid() && Quantity > 0 && Quantity <= MaxSkinningQuantity
+bool UMythicLootSettings::CanSkin(const FMythicNpcHarvestYield &Yield) {
+    const auto* Item = Yield.Item.Get();
+    return Item && Item->ItemType.IsValid() && Item->StackSizeMax > 0
+        && Yield.Quantity > 0 && Yield.LevelsPerUnit >= 0 && Yield.UnitsPerTier >= 0
         && Algo::CountIf(Item->Fragments, [](const UItemFragment *Fragment) { return Cast<UYieldQualityFragment>(Fragment) != nullptr; }) == 1;
 }
 
 bool UMythicLootSettings::ValidateHarvest(TArray<FText> &OutErrors) const {
     const int32 InitialErrorCount = OutErrors.Num();
-    if (!MaxSkinningRows || !MaxSkinningQuantity) {
-        OutErrors.Add(LOCTEXT("SkinningLimits", "Allow at least one material and one unit per carcass."));
-    }
     if (HarvestCollisionProfile.IsNone()) {
         OutErrors.Add(LOCTEXT("MissingHarvestCollisionProfile", "Choose a collision profile for harvest providers."));
     }

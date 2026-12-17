@@ -1,28 +1,21 @@
-
-#include "AI/MonsterAffixes/MonsterAffixGranter.h"
-#include "AI/MonsterAffixes/MonsterAffixPool.h"
-#include "AI/MonsterAffixes/MonsterAffixTypes.h"
+#include "AI/NpcAffixes/MythicNpcAffixGranter.h"
+#include "AI/NpcAffixes/MythicNpcAffixPool.h"
+#include "AI/NpcAffixes/MythicNpcAffixTypes.h"
 
 #include "AbilitySystemComponent.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
-#include "NativeGameplayTags.h"
+#include "AI/MythicTags_AI.h"
 
 #include "World/LivingWorld/Territory/MythicDanger.h"
 
-UE_DEFINE_GAMEPLAY_TAG_COMMENT(AFFIX_MOLTEN, "Affix.Molten", "Elite affix: periodic Burn aura (fire)");
-UE_DEFINE_GAMEPLAY_TAG_COMMENT(AFFIX_SHIELDED, "Affix.Shielded", "Elite affix: infinite bonus-MaxShield GE");
-UE_DEFINE_GAMEPLAY_TAG_COMMENT(AFFIX_FROZEN, "Affix.Frozen", "Elite affix: periodic Slow aura (chill)");
-UE_DEFINE_GAMEPLAY_TAG_COMMENT(AFFIX_VORTEX, "Affix.Vortex", "Elite affix: periodic pull toward the owner");
-UE_DEFINE_GAMEPLAY_TAG_COMMENT(AFFIX_STATE_SHIELDED, "Affix.State.Shielded",
-                               "Granted by the Shielded GE so pool-return can strip it (mirrors GAS.State.CombatScaling)");
-
-const TArray<FMonsterAffixDef> &UMonsterAffixPool::GetDefaultPool() {
-    static const TArray<FMonsterAffixDef> Pool = [] {
+const TArray<FMythicNpcAffixDef> &UMythicNpcAffixPool::Resolve(const UMythicNpcAffixPool *Asset) {
+    if (Asset && !Asset->Defs.IsEmpty()) return Asset->Defs;
+    static const TArray<FMythicNpcAffixDef> Pool = [] {
         using DT = EMythicDangerTier;
-        TArray<FMonsterAffixDef> P;
+        TArray<FMythicNpcAffixDef> P;
 
         {
-            FMonsterAffixDef D;
+            FMythicNpcAffixDef D;
             D.AffixTag = AFFIX_MOLTEN;
             D.BudgetCost = 2;
             D.MinTierInt = 3;
@@ -31,7 +24,7 @@ const TArray<FMonsterAffixDef> &UMonsterAffixPool::GetDefaultPool() {
             P.Add(D);
         }
         {
-            FMonsterAffixDef D;
+            FMythicNpcAffixDef D;
             D.AffixTag = AFFIX_FROZEN;
             D.BudgetCost = 2;
             D.MinTierInt = 3;
@@ -39,7 +32,7 @@ const TArray<FMonsterAffixDef> &UMonsterAffixPool::GetDefaultPool() {
             P.Add(D);
         }
         {
-            FMonsterAffixDef D;
+            FMythicNpcAffixDef D;
             D.AffixTag = AFFIX_SHIELDED;
             D.BudgetCost = 1;
             D.MinTierInt = 3;
@@ -47,7 +40,7 @@ const TArray<FMonsterAffixDef> &UMonsterAffixPool::GetDefaultPool() {
             P.Add(D);
         }
         {
-            FMonsterAffixDef D;
+            FMythicNpcAffixDef D;
             D.AffixTag = AFFIX_VORTEX;
             D.BudgetCost = 3;
             D.MinTierInt = 4;
@@ -59,21 +52,20 @@ const TArray<FMonsterAffixDef> &UMonsterAffixPool::GetDefaultPool() {
     return Pool;
 }
 
-FMonsterAffixGrantHandles FMonsterAffixGranter::GrantMonsterAffixes(UAbilitySystemComponent *NpcASC,
+FMythicNpcAffixGrantHandles FMythicNpcAffixGranter::Grant(UAbilitySystemComponent *NpcASC,
                                                                    TConstArrayView<FGameplayTag> AffixTags,
-                                                                   const UMonsterAffixPool *PoolAsset) {
-    FMonsterAffixGrantHandles Out;
+                                                                   const UMythicNpcAffixPool *PoolAsset) {
+    FMythicNpcAffixGrantHandles Out;
     if (!NpcASC || !NpcASC->IsOwnerActorAuthoritative() || AffixTags.Num() == 0) {
         return Out;
     }
 
-    const TArray<FMonsterAffixDef> &Defs =
-        (PoolAsset && PoolAsset->Defs.Num() > 0) ? PoolAsset->Defs : UMonsterAffixPool::GetDefaultPool();
+    const auto &Defs = UMythicNpcAffixPool::Resolve(PoolAsset);
 
     AActor *Owner = NpcASC->GetOwnerActor();
     for (const FGameplayTag &Tag : AffixTags) {
-        const FMonsterAffixDef *Def =
-            Defs.FindByPredicate([&Tag](const FMonsterAffixDef &D) { return D.AffixTag.MatchesTagExact(Tag); });
+        const FMythicNpcAffixDef *Def =
+            Defs.FindByPredicate([&Tag](const FMythicNpcAffixDef &D) { return D.AffixTag.MatchesTagExact(Tag); });
         if (!Def) {
             continue;
         }
@@ -102,7 +94,7 @@ FMonsterAffixGrantHandles FMonsterAffixGranter::GrantMonsterAffixes(UAbilitySyst
     return Out;
 }
 
-void FMonsterAffixGranter::RemoveMonsterAffixes(UAbilitySystemComponent *NpcASC, FMonsterAffixGrantHandles &Handles) {
+void FMythicNpcAffixGranter::Remove(UAbilitySystemComponent *NpcASC, FMythicNpcAffixGrantHandles &Handles) {
     if (NpcASC) {
         for (const FActiveGameplayEffectHandle &H : Handles.EffectHandles) {
             if (H.IsValid()) {

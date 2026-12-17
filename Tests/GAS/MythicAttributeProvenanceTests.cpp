@@ -197,7 +197,7 @@ bool FMythicAttributeProvenanceReproducesTest::RunTest(const FString &Parameters
     }
 
     FMythicPublicIdentitySnapshot Identity;
-    Identity.PublicKindTag = MythicEntityPresentationTags::EntityKindHumanoid;
+    Identity.PublicKindTag = MythicEntityPresentationTags::EntityKindNpc;
     const FMythicEntityId EntityId = FMythicEntityId::FromAuthorityGuid(
         EMythicEntityDomain::Runtime, FGuid(0x20500001u, 0x20500002u, 0x20500003u, 0x20500004u));
     if (!TestTrue(TEXT("the authority prepares the dummy's embodiment"),

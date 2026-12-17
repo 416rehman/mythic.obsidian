@@ -18,6 +18,7 @@ public:
     FVector GetPresentationAnchorWorldLocation() const;
     FVector GetInteractionWorldLocation() const;
     FMythicPublicIdentitySnapshot GetPublicIdentitySnapshot() const;
+    FGameplayTag GetBestiaryPage() const;
     FMythicPublicVitalitySnapshot GetPublicVitalitySnapshot() const;
     float GetPublicHealthFraction() const;
     TConstArrayView<FMythicObservableFactItem> GetObservableFactsView() const;

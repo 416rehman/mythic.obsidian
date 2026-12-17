@@ -103,7 +103,7 @@ AMythicNPCCharacter *SpawnActivatedProvider(
 
     FMythicPublicIdentitySnapshot SafeIdentity;
     SafeIdentity.PublicKindTag =
-        MythicEntityPresentationTags::EntityKindHumanoid;
+        MythicEntityPresentationTags::EntityKindNpc;
     if (!Presentation->AuthorityPrepareEmbodiment(MakeEntityId(Salt),
                                                    SafeIdentity)
         || !Presentation->AuthorityActivateEmbodiment()) {

@@ -747,7 +747,7 @@ bool FAbilityDirectHealthSettlementTest::RunTest(const FString&) {
     Victim->AddInstanceComponent(Presentation);
     Presentation->RegisterComponent();
     FMythicPublicIdentitySnapshot Appearance;
-    Appearance.PublicKindTag = MythicEntityPresentationTags::EntityKindHumanoid;
+    Appearance.PublicKindTag = MythicEntityPresentationTags::EntityKindNpc;
     const auto Prepare = [&] {
         return Presentation->AuthorityPrepareEmbodiment(FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid()), Appearance);
     };

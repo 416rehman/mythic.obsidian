@@ -6,6 +6,9 @@
 
 #include "AI/MythicTags_AI.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
+#include "Knowledge/MythicBestiaryEntry.h"
+#include "Knowledge/MythicCodexRegistry.h"
+#include "Settings/MythicKnowledgeSettings.h"
 #include "Knowledge/MythicTags_Knowledge.h"
 #include "AI/NPCs/MythicNPCAIController.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
@@ -101,7 +104,7 @@ void CompileAssignments(FRoleCatalog& Catalog, const UMythicNpcKindDefinition& K
     for (int32 Index = 0; Index < Catalog.Assignments.Num(); ++Index) {
         auto& Row = Catalog.Assignments[Index];
         if (!Row.Tier.IsValid()) Row.Tier = Body.Tier;
-        if (!Row.Bestiary.IsValid()) Row.Bestiary = Body.Bestiary;
+        if (!Row.bPracticeTarget && !Row.Bestiary.IsValid()) Row.Bestiary = Body.Bestiary;
         if (Row.SightRadius == 0.f && Row.LoseSightRadius == 0.f) {
             Row.SightRadius = Body.Sight;
             Row.LoseSightRadius = Body.LoseSight;
@@ -116,11 +119,14 @@ void CompileAssignments(FRoleCatalog& Catalog, const UMythicNpcKindDefinition& K
                 *Row.Assignment.ToString()));
             continue;
         }
-        if (GetAITierInt(Row.Tier) < 0 || Row.Bestiary == CODEX_BESTIARY_ROOT || !Row.Bestiary.MatchesTag(CODEX_BESTIARY_ROOT)) {
+        const bool bValidPage = Row.bPracticeTarget ? !Row.Bestiary.IsValid()
+            : Row.Bestiary != CODEX_BESTIARY_ROOT && Row.Bestiary.MatchesTag(CODEX_BESTIARY_ROOT);
+        if (GetAITierInt(Row.Tier) < 0 || !bValidPage) {
             Catalog.Errors.Add(FString::Printf(TEXT("Invalid combat tier or bestiary page on %s."), *Row.Assignment.ToString()));
         }
         for (const auto Trait : Row.Traits) {
-            if (!FMythicNpcAssignment::IsAdditionalTrait(Trait)) {
+            if (!FMythicNpcAssignment::IsAdditionalTrait(Trait)
+                || (Row.bPracticeTarget && (Trait.MatchesTag(TAG_NPC_WITNESS) || Trait.MatchesTag(TAG_NPC_HUNTABLE)))) {
                 Catalog.Errors.Add(FString::Printf(TEXT("%s cannot add trait %s."), *Row.Assignment.ToString(), *Trait.ToString()));
             }
         }
@@ -154,7 +160,7 @@ void CompileAssignments(FRoleCatalog& Catalog, const UMythicNpcKindDefinition& K
                 Catalog.Errors.Add(FString::Printf(TEXT("Missing public identity on %s."), *Row.Assignment.ToString()));
             }
         }
-        Row.Traits.AppendTags(Kind.Traits);
+        if (!Row.bPracticeTarget) Row.Traits.AppendTags(Kind.Traits);
         Row.Traits.AddTag(Row.Assignment);
         for (auto Key = Row.Assignment; Key.MatchesTag(TAG_NPC_ASSIGNMENT); Key = Key.RequestDirectParent()) {
             Catalog.Candidates.FindOrAdd(Key).Add(Index);
@@ -375,6 +381,31 @@ UClass* FSpawnCatalog::LoadRoleBody() const {
     return Body->GetAttackAbility() && Body->AIControllerClass && Body->AIControllerClass->IsChildOf(AMythicNPCAIController::StaticClass()) ? Type : nullptr;
 }
 
+static void ValidateBestiary(FSpawnCatalog& Catalog) {
+    const auto* Library = GetDefault<UMythicKnowledgeSettings>()->DefaultCodexLibrary.LoadSynchronous();
+    if (!Library) {
+        Catalog.Errors.Add(TEXT("Select a codex library in Mythic Knowledge."));
+        return;
+    }
+
+    TSet<FGameplayTag> Required;
+    for (const auto& Definition : Catalog.Definitions) {
+        Required.Add(Definition->Body.Bestiary);
+        for (const auto& Assignment : Definition->Assignments) {
+            if (Assignment.Bestiary.IsValid()) Required.Add(Assignment.Bestiary);
+        }
+    }
+    Catalog.References += Required.Num();
+    for (const UMythicBestiaryEntry* Page : Library->BestiaryEntries) {
+        if (!Page || !Required.Remove(Page->CodexKey) || Page->DisplayName.IsEmpty()
+            || Page->KillThresholdBasic < 1 || Page->KillThresholdFull < Page->KillThresholdBasic || !Page->MasteryTag().IsValid()) {
+            Catalog.Errors.Add(FString::Printf(TEXT("%s needs a unique, reachable page, display name, ordered thresholds and mastery tag."),
+                *GetNameSafe(Page)));
+        }
+    }
+    for (const auto Key : Required) Catalog.Errors.Add(FString::Printf(TEXT("Missing bestiary page for %s."), *Key.ToString()));
+}
+
 FSpawnCatalog LoadKinds(EAudit Audit) {
     TArray<FString> Errors;
     const auto Assets = LoadDefinitions<UMythicNpcKindDefinition>(Audit == EAudit::LoadAssets, Errors);
@@ -424,7 +455,7 @@ FSpawnCatalog CompileSpawnCatalog(TConstArrayView<UMythicNpcKindDefinition*> Def
             }
             continue;
         }
-        if (Row.Habitat == EMythicNpcHabitat::Domestic && Row.DomesticAnimalsPerAnchor > 0) {
+        if (Row.Habitat == EMythicNpcHabitat::Domestic && Row.StockPerAnchor > 0) {
             Catalog.Domestic.Add(&Row);
         } else if (Row.Habitat == EMythicNpcHabitat::Wild && Row.Biome < EMythicBiome::COUNT
             && FMath::IsFinite(Row.SpawnWeight) && Row.SpawnWeight > 0.f) {
@@ -433,13 +464,14 @@ FSpawnCatalog CompileSpawnCatalog(TConstArrayView<UMythicNpcKindDefinition*> Def
             Catalog.Errors.Add(FString::Printf(TEXT("No ecology or livestock spawn can select %s."), *Row.KindTag.ToString()));
         }
         if (!FMath::IsFinite(Row.BaseAggression) || Row.BaseAggression < 0.f || Row.BaseAggression > 1.f
-            || (Row.bIsPackAnimal && (!Row.MinPackSize || Row.MaxPackSize < Row.MinPackSize))) {
+            || (Row.bFormsPacks && (!Row.MinPackSize || Row.MaxPackSize < Row.MinPackSize))) {
             Catalog.Errors.Add(FString::Printf(TEXT("Invalid spawn tuning for %s."), *Row.KindTag.ToString()));
         }
         if (!Asset->Presentation.Provider.IsNull()) ++Catalog.Providers;
     }
     if (!Catalog.RoleKind) Catalog.Errors.Add(TEXT("Mythic Identity's role kind has no definition."));
     Catalog.References += Catalog.Providers;
+    if (Audit == EAudit::LoadAssets) ValidateBestiary(Catalog);
     for (const auto& Definition : Catalog.Definitions) {
         if (Definition.Get() == Catalog.RoleKind) continue;
         const auto* Kind = &Definition->Profile;

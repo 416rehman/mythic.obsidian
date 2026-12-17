@@ -898,7 +898,7 @@ void UMythicLifeComponent::CaptureLethalKillContext(const FGameplayEffectSpec *D
 
     const AActor *Victim = GetOwner();
     if (!bCanTransferImpact || !Victim || !AbilitySystemComponent || UMythicCombatRelationshipLibrary::IsPlayerPawn(Victim)
-        || AbilitySystemComponent->HasMatchingGameplayTag(AI_KIND_CREATURE) || DamageEffectSpec->GetPeriod() > 0.f
+        || DamageEffectSpec->GetPeriod() > 0.f
         || (MythicCtx && MythicCtx->DamageOrigin == GAS_HIT_PERIODIC)) {
         return;
     }

@@ -27,6 +27,7 @@
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicTags_GAS.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "Player/MythicPlayerState.h"
 
@@ -83,8 +84,7 @@ bool CanReportViolence(const AMythicNPCCharacter &NPC) {
     const UAbilitySystemComponent *AbilitySystem = NPC.GetAbilitySystemComponent();
     return !NPC.IsHidden() && NPC.IsBodyReadyForLocalPresentation()
         && Life && Life->IsInitialized() && !Life->IsDead() && !Life->IsDowned() && Life->GetHealth() > 0.f
-        && AbilitySystem && AbilitySystem->HasMatchingGameplayTag(AI_KIND_HUMANOID)
-        && !AbilitySystem->HasMatchingGameplayTag(AI_KIND_CREATURE)
+        && AbilitySystem && AbilitySystem->HasMatchingGameplayTag(TAG_NPC_WITNESS)
         && !AbilitySystem->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED)
         && !AbilitySystem->HasMatchingGameplayTag(GAS_DEBUFF_FROZEN);
 }

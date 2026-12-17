@@ -13,6 +13,12 @@
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "MassEntityView.h"
+#include "Knowledge/MythicCodexComponent.h"
+#include "Knowledge/MythicTags_Knowledge.h"
+#include "World/Death/MythicCorpse.h"
+#include "Itemization/Inventory/MythicInventoryComponent.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/Inventory/Fragments/Passive/YieldQualityFragment.h"
 #include "GameFramework/Character.h"
 #include "Mass/Processors/TravelerRouteProcessor.h"
 #include "Mass/Fragments/MythicTravelerFragment.h"
@@ -72,6 +78,18 @@ struct FResidentViewWorld {
         if (!World || !World->SetGameMode(FURL())) return nullptr;
         World->InitializeActorsForPlay(FURL());
         return World;
+    }
+
+    AMythicPlayerController* Observer(const FVector& At, const FVector& Facing) const {
+        auto* World = Game->GetWorld();
+        auto* Viewer = World->SpawnActor<AMythicPlayerController>(World->GetAuthGameMode()->PlayerControllerClass);
+        auto* Pawn = World->SpawnActor<ACharacter>(At, (Facing - At).Rotation());
+        if (!Viewer || !Pawn) return nullptr;
+        Viewer->Possess(Pawn);
+        Viewer->SetControlRotation((Facing - Pawn->GetPawnViewLocation()).Rotation());
+        Viewer->SetViewTarget(Pawn);
+        if (Viewer->PlayerCameraManager) Viewer->PlayerCameraManager->UpdateCamera(0.f);
+        return Viewer;
     }
 
     ~FResidentViewWorld() { DestroyOwnedAbilityTestWorld(Game.Get()); }
@@ -291,6 +309,7 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     MythicNpcSpawner::ActivateAgents(Manager, *Living, {{First.Entity, Feet}});
     auto* Host = Living->ClaimHit(First.Entity, Id);
     if (!TestNotNull(TEXT("A real hit leases GAS to the designer's resident"), Host)) return false;
+    TestTrue(TEXT("The resident carries its kind's testimony capability"), Host->Abilities().HasMatchingGameplayTag(TAG_NPC_WITNESS));
     auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
     TestTrue(TEXT("Combat and presentation share the resident without an NPC pawn"),
         Host->GetMassSource() == First.Entity && Host->GetEntityId() == Id && Views->Find(First.Entity)
@@ -391,6 +410,44 @@ bool FMythicAmbientKindsTest::RunTest(const FString&) {
             View && View->Frame.Instance.IsValid() && View->Frame.KindId == Record.Habitat.KindId
             && !View->Frame.PublicIdentity.IsNone() && !View->Frame.Motion.bHasSlot
             && !Living->FindHusk(Entity) && !Living->FindEmbodiedActor(Entity));
+        const auto* Kind = Living->FindKind(Record.Habitat.KindId);
+        TestTrue(TEXT("The published page matches the kind"), View && Kind && View->BestiaryPage == Kind->Body.Bestiary);
+    }
+
+    const auto* First = Views->Find(Entities[0]);
+    if (!First) return false;
+    const auto Instance = First->Frame.Instance;
+    const FMythicEntityPresentationView Subject(World, Instance);
+    const auto Key = Subject.GetBestiaryPage();
+    if (!TestTrue(TEXT("The server can resolve a page without allocating a combat host"), Key.IsValid())) return false;
+    const auto Center = Subject.GetInteractionWorldLocation();
+    const auto Offset = FVector::RightVector * 180.;
+    for (const bool bFacing : {false, true}) {
+        auto* Viewer = Fixture.Observer(Center - Offset, bFacing ? Center : Center - Offset * 2.);
+        auto* Player = Viewer ? Viewer->GetPlayerState<AMythicPlayerState>() : nullptr;
+        auto* Codex = Player ? Player->GetCodexComponent() : nullptr;
+        if (!TestNotNull(TEXT("Private discovery ledger"), Codex)) return false;
+        const TStrongObjectPtr<UMythicCurrencyWalletNoticeListener> Notices(NewObject<UMythicCurrencyWalletNoticeListener>(Fixture.Game.Get()));
+        Notices->Bind(Viewer);
+        FVector ViewLocation;
+        FRotator ViewRotation;
+        Viewer->GetPlayerViewPoint(ViewLocation, ViewRotation);
+        const auto FacingDot = FVector::DotProduct(ViewRotation.Vector(), (Center - ViewLocation).GetSafeNormal());
+        TestTrue(TEXT("The authoritative camera faces the intended direction"), bFacing ? FacingDot > 0. : FacingDot < 0.);
+        Viewer->ServerRequestContextActionOfferRefresh(Instance);
+        TestEqual(FString::Printf(TEXT("Sighted only while looking at the NPC (facing %d, dot %.3f)"), bFacing, FacingDot),
+            Codex->GetBestiaryTier(Key), bFacing ? EMythicCodexTier::Sighted : EMythicCodexTier::Unknown);
+        TestTrue(TEXT("A sighting leases no combat host and adds no kills"),
+            !Living->FindHusk(Entities[0]) && Codex->GetKillCount(Key) == 0);
+        if (Codex->GetBestiaryTier(Key) == EMythicCodexTier::Sighted) Codex->ServerRegisterEncounter(Key);
+        if (!World->IsNetMode(NM_DedicatedServer)) {
+            TestEqual(TEXT("A first sighting reaches only its viewer once"), Notices->NoticeCount, bFacing ? 1 : 0);
+            if (bFacing) TestTrue(TEXT("The HUD identifies the page"), Notices->LastNotice.Kind == EMythicNoticeKind::Progression
+                && Notices->LastNotice.StackKey == Key.GetTagName() && !Notices->LastNotice.Text.IsEmpty());
+        }
+        Viewer->ServerRequestContextActionOfferRefresh({});
+        Viewer->GetPawn()->Destroy();
+        Viewer->Destroy();
     }
     MythicNpcSpawner::ReleaseAgents(Manager, Entities);
     for (const auto Entity : Entities) {
@@ -515,7 +572,7 @@ bool FMythicPenRestoreTest::RunTest(const FString&) {
     auto Elapsed = Feed;
     const auto& Breeding = GetDefault<UMythicWorldSimulationSettings>()->Breeding;
     UMythicHusbandryProcessor::Accrue(Elapsed, Kind->Husbandry, Feed.FedUntilTime + 1., Breeding);
-    TestTrue(TEXT("Sleep earns only fed time and never exceeds storage"), Elapsed.Total() == Kind->Husbandry.MaxStoredUnitsPerAnimal
+    TestTrue(TEXT("Sleep earns only fed time and never exceeds storage"), Elapsed.Total() == Kind->Husbandry.MaxStoredUnitsPerHead
         && !UMythicHusbandryProcessor::Accrue(Elapsed, Kind->Husbandry, Feed.FedUntilTime + 2., Breeding));
     Stock->UpdateSites(Manager, Near);
     TestTrue(TEXT("Both sites become available after the restore"), Stock->Presentation(Site).IsSet() && Stock->Presentation(Empty).IsSet());
@@ -620,6 +677,85 @@ bool FMythicSameKindContactTest::RunTest(const FString&) {
     Living->ServiceHusks(Manager, Due);
     TestNotNull(TEXT("Renewal keeps the original deadline"), Living->FindHusk(Herd[0]));
     return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHarvestBatches, "Mythic.Hunting.HarvestBatches",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicHarvestBatches::RunTest(const FString&) {
+    FResidentViewWorld Fixture;
+    auto* World = Fixture.Start();
+    if (!World) return false;
+    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+    const UMythicNpcKindDefinition* Kind = nullptr;
+    for (const auto& Entry : Living->GetKindDefinitions()) {
+        if (Entry->Profile.Habitat == EMythicNpcHabitat::Wild && !Entry->Profile.HarvestYields.IsEmpty()) {
+            Kind = Entry.Get();
+            break;
+        }
+    }
+    if (!TestNotNull(TEXT("The shipped catalog has quarry"), Kind)) return false;
+    FMythicNpcSpawnRequest Request;
+    Request.Purpose = EMythicNpcPurpose::Ecology;
+    Request.Kind = Kind->Profile.KindTag;
+    Request.Location = FVector(35000., 42000., 15000.);
+    Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
+    FMythicNpcSpawn Row;
+    if (!MythicNpcSpawner::PrepareSpawn(*Living, Request, Row)) return false;
+    const auto Group = MythicNpcSpawner::CreateNpcs(Manager, {Row});
+    if (Group.Num() != 1) return false;
+    MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Group[0], Request.Location}});
+    FMythicCorpseIdentity Identity;
+    Identity.SourceEntityId = Row.Identity.GetEntityId();
+    Identity.SourceKind = Request.Kind;
+    Identity.DeathIncidentId = FGuid::NewGuid();
+    auto* Host = Living->ClaimHit(Group[0], Identity.SourceEntityId);
+    auto* Body = World->SpawnActor<AMythicCorpse>();
+    if (!Host || !Body) return false;
+    Body->ServerInitializeFromDeath(Identity, 1, FTransform(Request.Location));
+    if (!TestTrue(TEXT("The Mass body supplies a harvestable corpse"), Body->ServerCaptureBody(*Host))) return false;
+    auto* Inventory = Body->GetContainerInventory();
+    if (!Inventory->GetNumSlots()) Inventory->InitializeSlots();
+    const int32 Slots = Inventory->CountEmptyPickupSlots(Inventory->GetNumSlots());
+    auto Yield = Kind->Profile.HarvestYields[0];
+    const int32 Stack = Yield.Item->StackSizeMax;
+    if (!TestTrue(TEXT("Real item and container can stack"), Slots > 0 && Stack > 0)) return false;
+    Yield.Quantity = Slots * Stack + 1;
+    Yield.LevelsPerUnit = 0;
+    Body->ServerInitializeHarvest({Yield});
+    auto* Hunter = Fixture.Observer(Request.Location - FVector::ForwardVector * 150., Request.Location);
+    if (!Hunter) return false;
+    FMythicInteractionData Prompt;
+    if (!TestTrue(TEXT("The player gets a Skin action"), IMythicInteractable::Execute_GetInteractionData(Body, Hunter->GetPawn(), Prompt))) return false;
+    if (!Inventory->TryResetSlots()) return false;
+    IMythicInteractable::Execute_OnPrimaryInteract(Body, Hunter->GetPawn());
+    TestTrue(TEXT("A failed first batch leaves the body unclaimed"), !Body->IsSkinned() && !Body->Server_IsOpener(Hunter));
+    Inventory->InitializeSlots();
+    IMythicInteractable::Execute_OnPrimaryInteract(Body, Hunter->GetPawn());
+    if (!TestTrue(TEXT("Skin opens the first batch"), Body->IsSkinned() && Body->HasSearchableLoot() && Body->Server_IsOpener(Hunter))) return false;
+    TOptional<EMythicYieldQuality> Grade;
+    TSet<FGuid> Items;
+    for (const int32 Expected : {Yield.Quantity - 1, 1}) {
+        int32 Units = 0;
+        for (int32 i = 0; i < Inventory->GetNumSlots(); ++i) {
+            auto* Item = Inventory->GetItem(i);
+            if (!Item) continue;
+            const auto Quality = UYieldQualityFragment::GetTierOfInstance(Item);
+            if (!Grade.IsSet()) Grade = Quality;
+            TestTrue(TEXT("The refill has fresh stacks of the original grade"), !Items.Contains(Item->GetItemInstanceGuid())
+                && Grade.GetValue() == Quality && Item->GetItemDefinition() == Yield.Item);
+            Items.Add(Item->GetItemInstanceGuid());
+            Units += Item->GetStacks();
+            Inventory->ServerRemoveItem(Item, Item->GetStacks());
+        }
+        TestEqual(TEXT("The batch pays its precise balance"), Units, Expected);
+        Body->ServerRefreshLoot();
+    }
+    IMythicInteractable::Execute_OnPrimaryInteract(Body, Hunter->GetPawn());
+    TestTrue(TEXT("A second skin cannot duplicate the last stack"), !Body->HasSearchableLoot()
+        && !IMythicInteractable::Execute_GetInteractionData(Body, Hunter->GetPawn(), Prompt));
+    return true;
 }
 
 IMPLEMENT_COMPLEX_AUTOMATION_TEST(FMythicPenPredationTest, "Mythic.LivingWorld.Husbandry.Predation",
@@ -805,14 +941,10 @@ bool FMythicPracticeTargetTest::RunTest(const FString&) {
         Projection.IsValid() && !Projection.GetOwner() && Projection.GetPublicIdentitySnapshot().IsActive()
         && Projection.GetPublicIdentitySnapshot().PublicKindTag == MythicEntityPresentationTags::EntityKindConstruct
         && Projection.GetPresentationAnchorWorldLocation().Z > Practice.Placement.GetLocation().Z);
-    auto* Viewer = World->SpawnActor<AMythicPlayerController>(World->GetAuthGameMode()->PlayerControllerClass);
-    auto* Pawn = World->SpawnActor<ACharacter>(Spawn.GetLocation() - FVector::ForwardVector * Placement.CapsuleHalfHeight * 2.,
-        FRotator::ZeroRotator);
-    if (!Viewer || !Pawn) return false;
-    Viewer->Possess(Pawn);
-    Viewer->SetControlRotation((Projection.GetInteractionWorldLocation() - Pawn->GetPawnViewLocation()).Rotation());
-    Viewer->SetViewTarget(Pawn);
-    if (Viewer->PlayerCameraManager) Viewer->PlayerCameraManager->UpdateCamera(0.f);
+    TestFalse(TEXT("Reading a practice post teaches no living kind"), Projection.GetBestiaryPage().IsValid());
+    auto* Viewer = Fixture.Observer(Spawn.GetLocation() - FVector::ForwardVector * Placement.CapsuleHalfHeight * 2.,
+        Projection.GetInteractionWorldLocation());
+    if (!Viewer) return false;
     auto* Player = Viewer->GetPlayerState<AMythicPlayerState>();
     auto* Grants = Player ? Player->GetEntityActionGrantComponent() : nullptr;
     if (!TestNotNull(TEXT("The viewer owns an action ledger"), Grants)) return false;
@@ -841,6 +973,10 @@ bool FMythicPracticeTargetTest::RunTest(const FString&) {
     Viewer->ServerRequestContextActionOfferRefresh({});
     auto* Body = Living->ClaimHit(Practice.Entity, Practice.EntityId);
     if (!TestNotNull(TEXT("Practice uses the same combat pool"), Body)) return false;
+    TestTrue(TEXT("A practice post has no page, hunting credit or testimony"),
+        !Body->Abilities().HasMatchingGameplayTag(CODEX_BESTIARY_ROOT)
+        && !Body->Abilities().HasMatchingGameplayTag(TAG_NPC_HUNTABLE)
+        && !Body->Abilities().HasMatchingGameplayTag(TAG_NPC_WITNESS));
     auto* Life = UMythicLifeComponent::FindHealthComponent(Body);
     if (!TestTrue(TEXT("Practice is a property of the active lease"), Life && Life->IsPracticeTarget() && Life->GetMaxHealth() > 0.f)) return false;
     UMythicDamageApplication::ApplyWorldBoundary(*Body, Life->GetMaxHealth() * .5f);

@@ -68,15 +68,10 @@ struct FMythicSkinningRules {
         return BaseXp;
     }
 
-    static int32 ComputeYieldCount(int32 BaseCount, int32 ProficiencyLevel, int32 Tier,
-                                   float PerLevel = 0.1f, float PerTier = 1.0f) {
-        const int32 Base = FMath::Max(0, BaseCount);
-        const int32 Lvl = FMath::Max(0, ProficiencyLevel);
-        const int32 TiersAboveNormal = FMath::Max(0, Tier - 1);
-        const float Scaled = static_cast<float>(Base)
-                           + static_cast<float>(Lvl) * FMath::Max(0.0f, PerLevel)
-                           + static_cast<float>(TiersAboveNormal) * FMath::Max(0.0f, PerTier);
-        return FMath::Max(0, FMath::FloorToInt(Scaled));
+    static int64 ComputeYieldCount(int32 BaseCount, int32 ProficiencyLevel, int32 Tier, int32 LevelsPerUnit, int32 UnitsPerTier) {
+        const int64 Bonus = LevelsPerUnit > 0 ? FMath::Max(0, ProficiencyLevel) / LevelsPerUnit : 0;
+        const int64 Ranks = FMath::Max(1, Tier) - 1;
+        return FMath::Max(0, BaseCount) + Bonus + Ranks * FMath::Max(0, UnitsPerTier);
     }
 
     static TArray<int32> RollYield(int32 NumAvailable, int32 Count, FRandomStream &Rng) {
@@ -137,5 +132,30 @@ struct FMythicSkinningRules {
  Base);
         const int32 Penalized = FMythicYieldQuality::TierIndex(Rolled) - DecompPenaltyTiers(DecompStage);
         return FMythicYieldQuality::TierFromIndex(Penalized);
+    }
+};
+
+USTRUCT()
+struct FMythicSkinningProgress {
+    GENERATED_BODY()
+
+    UPROPERTY(SaveGame)
+    int32 Row = 0;
+
+    UPROPERTY(SaveGame)
+    int64 UnitsLeft = 0;
+
+    UPROPERTY(SaveGame)
+    int32 HuntingLevel = 0;
+
+    UPROPERTY(SaveGame)
+    EMythicYieldQuality Quality = EMythicYieldQuality::Common;
+
+    int32 TakeStack(int64 RowTotal, int32 StackSize) {
+        if (!UnitsLeft) UnitsLeft = RowTotal;
+        const int32 Count = static_cast<int32>(FMath::Min<int64>(UnitsLeft, StackSize));
+        UnitsLeft -= Count;
+        if (!UnitsLeft) ++Row;
+        return Count;
     }
 };

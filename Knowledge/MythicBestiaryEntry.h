@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
+#include "Knowledge/MythicCodexTypes.h"
 #include "Itemization/MythicDataAsset.h"
 #include "MythicBestiaryEntry.generated.h"
 
@@ -20,7 +21,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Identity")
     FText DisplayName;
 
-    // Flavor/lore paragraph — revealed at Basic tier.
+    /** Field notes revealed when this page reaches Basic. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Identity", meta = (MultiLine = true))
     FText Lore;
 
@@ -44,11 +45,17 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Intel", meta = (MultiLine = true))
     FText DropHint;
 
-    // Kills needed for the Basic tier (portrait/lore/drop hints). Sanitized to >= 1 by the tier rule.
+    /** Kills required for lore and drop hints, starting at one. Raise for a longer investigation. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Thresholds", meta = (ClampMin = "1"))
     int32 KillThresholdBasic = 1;
 
-    // Kills needed for the Full tier (resistances/weaknesses). Sanitized to >= KillThresholdBasic by the tier rule.
+    /** Kills required for combat details, recipes and hunts. Raise to delay mastery. Must be at least the Basic threshold. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Thresholds", meta = (ClampMin = "1"))
     int32 KillThresholdFull = 10;
+
+    EMythicCodexTier Tier(const FMythicBestiaryRecord &Record) const {
+        return FMythicBestiaryRules::TierForKills(Record.KillCount, Record.bEncountered, KillThresholdBasic, KillThresholdFull);
+    }
+
+    FGameplayTag MasteryTag() const;
 };

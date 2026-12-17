@@ -58,7 +58,7 @@ bool FMythicMassParallelEcologyPassTest::RunTest(const FString&) {
     float Affinity = 0.f;
     for (const auto &Kind : Living->GetKindDefinitions()) {
         const auto &Profile = Kind->Profile;
-        if (Profile.Habitat != EMythicNpcHabitat::Wild || !Profile.bIsPackAnimal) continue;
+        if (Profile.Habitat != EMythicNpcHabitat::Wild || !Profile.bFormsPacks) continue;
         const auto Id = Relations.Find(Profile.KindTag);
         const auto &Bond = Relations.Get(Id, Id);
         if (Bond.Affinity <= 0.f || Bond.Threat > 0.f) continue;

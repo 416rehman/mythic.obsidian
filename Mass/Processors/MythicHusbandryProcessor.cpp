@@ -37,11 +37,11 @@ bool UMythicHusbandryProcessor::Accrue(FMythicHusbandryFragment& Feed, const FMy
     Feed.LastSampleTime = Now;
     const bool bExpired = Feed.FedUntilTime <= Now;
     const int32 Stored = static_cast<int32>(Feed.Total());
-    if (Kind.ProduceIntervalSeconds <= 0.f || Stored >= Kind.MaxStoredUnitsPerAnimal) return bExpired;
+    if (Kind.ProduceIntervalSeconds <= 0.f || Stored >= Kind.MaxStoredUnitsPerHead) return bExpired;
     const float Interval = FMythicLivestockGenomeStatics::EffectiveProduceIntervalSeconds(
         Kind.ProduceIntervalSeconds, Feed.Genome, Breeding);
     const auto Accrual = FMythicApiaryRules::AccrueUnits(Feed.CarryoverSeconds, Window, 1.f, Interval,
-        Stored, Kind.MaxStoredUnitsPerAnimal);
+        Stored, Kind.MaxStoredUnitsPerHead);
     Feed.CarryoverSeconds = Accrual.CarryoverSeconds;
     if (Accrual.StoredUnits == Stored) return bExpired;
     const auto Base = FMythicHusbandryRules::FeedToProduceTier(Feed.FeedTier);

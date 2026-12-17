@@ -58,10 +58,6 @@ struct MYTHIC_API FMythicApexHuntConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts", meta = (ClampMin = "0"))
     int32 TrailNodeCount = 0;
 
-    /** Kills needed for full bestiary knowledge, zero or more. Raise to delay offers or lower for earlier access. Zero uses the bestiary threshold. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts", meta = (ClampMin = "0"))
-    int32 KillThresholdFullOverride = 0;
-
     /** Nonnegative local pressure added per kill, even without offers. Raise to close hunts sooner or lower to permit more hunting. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts", meta = (ClampMin = "0.0"))
     float HuntPressurePerKill = 0.f;

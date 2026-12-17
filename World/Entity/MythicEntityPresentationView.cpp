@@ -58,6 +58,10 @@ FVector FMythicEntityPresentationView::GetInteractionWorldLocation() const {
     return Npc ? Npc->ContactAt(UMythicClockSubsystem::Now(*World)).Center : GetPresentationAnchorWorldLocation();
 }
 
+FGameplayTag FMythicEntityPresentationView::GetBestiaryPage() const {
+    return Npc ? Npc->BestiaryPage : FGameplayTag{};
+}
+
 FMythicPublicIdentitySnapshot FMythicEntityPresentationView::GetPublicIdentitySnapshot() const {
     if (Component) return Component->GetPublicIdentitySnapshot();
     FMythicPublicIdentitySnapshot Identity;

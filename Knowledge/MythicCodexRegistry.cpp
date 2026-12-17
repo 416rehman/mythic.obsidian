@@ -6,8 +6,14 @@
 #include "Knowledge/MythicGlossaryEntry.h"
 #include "Settings/MythicKnowledgeSettings.h"
 
-void UMythicCodexRegistry::BuildIndex() {
-    bIndexed = true;
+FGameplayTag UMythicBestiaryEntry::MasteryTag() const {
+    if (!CodexKey.MatchesTag(CODEX_BESTIARY_ROOT) || CodexKey == CODEX_BESTIARY_ROOT) return {};
+    const FString Suffix = CodexKey.ToString().RightChop(CODEX_BESTIARY_ROOT.GetTag().ToString().Len());
+    return FGameplayTag::RequestGameplayTag(FName(*(KNOWLEDGE_BESTIARY_FULL.GetTag().ToString() + Suffix)), false);
+}
+
+void UMythicCodexRegistry::Initialize(FSubsystemCollectionBase &Collection) {
+    Super::Initialize(Collection);
 
     const UMythicKnowledgeSettings *Settings = GetDefault<UMythicKnowledgeSettings>();
     if (!Settings || Settings->DefaultCodexLibrary.IsNull()) {
@@ -15,10 +21,8 @@ void UMythicCodexRegistry::BuildIndex() {
         return;
     }
 
-    Library = Settings->DefaultCodexLibrary.Get();
-    if (!Library) {
-        Library = Settings->DefaultCodexLibrary.LoadSynchronous();
-    }
+    // Load before play so looking at an NPC never blocks on the codex.
+    Library = Settings->DefaultCodexLibrary.LoadSynchronous();
     if (!Library) {
         UE_LOG(Myth, Warning, TEXT("CodexRegistry: DefaultCodexLibrary failed to load (%s)"),
                *Settings->DefaultCodexLibrary.ToString());
@@ -26,63 +30,40 @@ void UMythicCodexRegistry::BuildIndex() {
     }
 
     for (UMythicBestiaryEntry *Entry : Library->BestiaryEntries) {
-        if (!Entry) {
-            continue;
-        }
-        if (!Entry->CodexKey.IsValid()) {
-            UE_LOG(Myth, Warning, TEXT("CodexRegistry: bestiary entry %s has no CodexKey — skipped"), *GetNameSafe(Entry));
-            continue;
-        }
-        AllBestiary.Add(Entry);
-        BestiaryByKey.Add(Entry->CodexKey, Entry);
+        if (Entry && Entry->CodexKey.IsValid()) BestiaryByKey.Add(Entry->CodexKey, Entry);
     }
     for (UMythicGlossaryEntry *Entry : Library->GlossaryEntries) {
-        if (!Entry) {
-            continue;
-        }
-        if (!Entry->TermKey.IsValid()) {
-            UE_LOG(Myth, Warning, TEXT("CodexRegistry: glossary entry %s has no TermKey — skipped"), *GetNameSafe(Entry));
-            continue;
-        }
-        AllGlossary.Add(Entry);
-        GlossaryByKey.Add(Entry->TermKey, Entry);
+        if (Entry && Entry->TermKey.IsValid()) GlossaryByKey.Add(Entry->TermKey, Entry);
     }
-    if (BestiaryByKey.Num() != AllBestiary.Num() || GlossaryByKey.Num() != AllGlossary.Num()) {
-        UE_LOG(Myth, Warning, TEXT("CodexRegistry: duplicate codex keys in %s (bestiary %d/%d unique, glossary %d/%d)"),
-               *GetNameSafe(Library.Get()), BestiaryByKey.Num(), AllBestiary.Num(), GlossaryByKey.Num(), AllGlossary.Num());
+    if (BestiaryByKey.Num() != Library->BestiaryEntries.Num() || GlossaryByKey.Num() != Library->GlossaryEntries.Num()) {
+        UE_LOG(Myth, Warning, TEXT("CodexRegistry: missing or duplicate entries in %s"), *GetNameSafe(Library.Get()));
     }
-    UE_LOG(Myth, Log, TEXT("CodexRegistry: indexed %d bestiary entries, %d glossary entries from %s"),
-           AllBestiary.Num(), AllGlossary.Num(), *GetNameSafe(Library.Get()));
 }
 
 UMythicBestiaryEntry *UMythicCodexRegistry::FindBestiaryEntry(FGameplayTag CodexKey) const {
-    EnsureIndexed();
-    const TObjectPtr<UMythicBestiaryEntry> *Found = BestiaryByKey.Find(CodexKey);
-    return Found ? Found->Get() : nullptr;
+    return BestiaryByKey.FindRef(CodexKey).Get();
 }
 
 UMythicGlossaryEntry *UMythicCodexRegistry::FindGlossaryEntry(FGameplayTag TermKey) const {
-    EnsureIndexed();
-    const TObjectPtr<UMythicGlossaryEntry> *Found = GlossaryByKey.Find(TermKey);
-    return Found ? Found->Get() : nullptr;
+    return GlossaryByKey.FindRef(TermKey).Get();
 }
 
 TArray<UMythicBestiaryEntry *> UMythicCodexRegistry::GetAllBestiaryEntries() const {
-    EnsureIndexed();
     TArray<UMythicBestiaryEntry *> Out;
-    Out.Reserve(AllBestiary.Num());
-    for (const TObjectPtr<UMythicBestiaryEntry> &Entry : AllBestiary) {
-        Out.Add(Entry.Get());
+    if (!Library) return Out;
+    Out.Reserve(BestiaryByKey.Num());
+    for (UMythicBestiaryEntry *Entry : Library->BestiaryEntries) {
+        if (Entry && FindBestiaryEntry(Entry->CodexKey) == Entry) Out.Add(Entry);
     }
     return Out;
 }
 
 TArray<UMythicGlossaryEntry *> UMythicCodexRegistry::GetAllGlossaryEntries() const {
-    EnsureIndexed();
     TArray<UMythicGlossaryEntry *> Out;
-    Out.Reserve(AllGlossary.Num());
-    for (const TObjectPtr<UMythicGlossaryEntry> &Entry : AllGlossary) {
-        Out.Add(Entry.Get());
+    if (!Library) return Out;
+    Out.Reserve(GlossaryByKey.Num());
+    for (UMythicGlossaryEntry *Entry : Library->GlossaryEntries) {
+        if (Entry && FindGlossaryEntry(Entry->TermKey) == Entry) Out.Add(Entry);
     }
     return Out;
 }

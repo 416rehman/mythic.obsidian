@@ -17,7 +17,7 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "AI/MythicTags_AI.h"
 #include "GAS/MythicTags_GAS.h"
-#include "AI/MonsterAffixes/MonsterAffixPool.h"
+#include "AI/NpcAffixes/MythicNpcAffixPool.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "GameplayEffect.h"
 #include "GameModes/GameState/MythicGameState.h"
@@ -223,10 +223,10 @@ void AMythicNPCCharacter::InitializeBrainFromNPCData() {
 
 FMythicNpcCombatSpec AMythicNPCCharacter::MakeCombatSpec(const FMythicNPCData &Data, FGameplayTag Kind, bool bUnarmed) const {
     const auto* Job = Data.FindAssignment();
-    return {Data, Data.EntityId.IsValid() ? Data.EntityId : GetCombatEntityId(), Kind, CreatureKind,
+    return {Data, Data.EntityId.IsValid() ? Data.EntityId : GetCombatEntityId(), Kind,
             Job ? Job->Tier : EnemyTier, Job ? Job->Bestiary : CodexBestiaryKey,
             bUnarmed ? TSubclassOf<UMythicGameplayAbility>() : AttackAbility, DefaultGameplayEffects,
-            MonsterAffixPool.Get(), PerExtraMemberHealth, PerExtraMemberDamage, Job};
+            AffixPool.Get(), PerExtraMemberHealth, PerExtraMemberDamage, Job};
 }
 
 bool AMythicNPCCharacter::CommitCombatInitializationForEmbodiment() {
@@ -582,8 +582,6 @@ AMythicNPCCharacter::AMythicNPCCharacter(const FObjectInitializer &ObjectInitial
     SurvivalAttributes = CreateDefaultSubobject<UMythicAttributeSet_Survival>(TEXT("SurvivalAttributes"));
 
     EnemyTier = AI_TIER_NORMAL;
-
-    CreatureKind = AI_KIND_HUMANOID;
 
     CognitiveBrain = CreateDefaultSubobject<UMythicCognitiveBrainComponent>("CognitiveBrain");
 
@@ -1160,7 +1158,7 @@ void AMythicNPCCharacter::BuildDirectPublicIdentity(
     FMythicPublicIdentitySnapshot &OutIdentity) const {
     OutIdentity.Reset();
     OutIdentity.PublicKindTag =
-        MythicEntityPresentationTags::EntityKindHumanoid;
+        MythicEntityPresentationTags::EntityKindNpc;
     if (const auto* Job = NPCData.FindAssignment()) {
         OutIdentity.PublicIdentityDefinitionId = UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(Job->PublicIdentityDefinition);
     }
@@ -1335,7 +1333,7 @@ void AMythicNPCCharacter::BuildMassPublicIdentity(
     FMythicPublicIdentitySnapshot &OutIdentity) const {
     OutIdentity.Reset();
     OutIdentity.PublicKindTag =
-        MythicEntityPresentationTags::EntityKindHumanoid;
+        MythicEntityPresentationTags::EntityKindNpc;
     // Mass role/faction are private simulation truth. A future cover fragment may explicitly opt safe values in;
     // absent that authoring, recognition grants are the only path to learned role and faction.
 }

@@ -20,7 +20,7 @@ bool FMythicRandomSpawnDefinitionIndexTest::RunTest(const FString &Parameters) {
         const auto* Job = Catalog.FindAssignment(Row.Assignment);
         if (!TestTrue(TEXT("A request preserves the authored identity"), Job && Job->Assignment == Row.Assignment
             && Job->Tier == (Row.Tier.IsValid() ? Row.Tier : Kind->Body.Tier)
-            && Job->Bestiary == (Row.Bestiary.IsValid() ? Row.Bestiary : Kind->Body.Bestiary)
+            && Job->Bestiary == (Row.bPracticeTarget || Row.Bestiary.IsValid() ? Row.Bestiary : Kind->Body.Bestiary)
             && Job->SightRadius == (Row.LoseSightRadius > 0.f ? Row.SightRadius : Kind->Body.Sight)
             && Job->Role == Row.Role && Job->Faction == Row.Faction && Job->Name.EqualTo(Row.Name))) return false;
         const auto Group = Row.Assignment.RequestDirectParent();

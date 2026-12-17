@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "AttributeSet.h"
-#include "AI/MonsterAffixes/MonsterAffixGranter.h"
+#include "AI/NpcAffixes/MythicNpcAffixGranter.h"
 #include "World/Entity/MythicEntityId.h"
 
 class UAttackFragment;
@@ -18,12 +18,11 @@ struct FMythicNpcCombatSpec {
     const FMythicNPCData &Data;
     FMythicEntityId Id;
     FGameplayTag Kind;
-    FGameplayTag BodyTag;
     FGameplayTag Tier;
     FGameplayTag Bestiary;
     TSubclassOf<UMythicGameplayAbility> Attack;
     TConstArrayView<TSubclassOf<UGameplayEffect>> Effects;
-    const UMonsterAffixPool *Affixes;
+    const UMythicNpcAffixPool *Affixes;
     float PartyHealth;
     float PartyDamage;
     const FMythicNpcAssignment* Job = nullptr;
@@ -52,6 +51,6 @@ private:
     void ResetGrants(UAbilitySystemComponent &ASC, TSubclassOf<UMythicGameplayAbility> Skill);
     TArray<TPair<FGameplayAttribute, float>> Bases;
     FActiveGameplayEffectHandle Scaling;
-    FMonsterAffixGrantHandles Grants;
+    FMythicNpcAffixGrantHandles Grants;
     float BaseXP = 0.f;
 };

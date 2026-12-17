@@ -1,15 +1,14 @@
-
 #include "Misc/AutomationTest.h"
-#include "AI/MonsterAffixes/MonsterAffixTypes.h"
-#include "AI/MonsterAffixes/MonsterAffixPool.h"
+#include "AI/NpcAffixes/MythicNpcAffixTypes.h"
+#include "AI/NpcAffixes/MythicNpcAffixPool.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicMonsterAffixWiringTest,
-    "Mythic.Combat.MonsterAffixWiring",
+    FMythicNpcAffixWiringTest,
+    "Mythic.Combat.NpcAffixWiring",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicMonsterAffixWiringTest::RunTest(const FString &Parameters) {
-    using S = FMonsterAffixSelector;
+bool FMythicNpcAffixWiringTest::RunTest(const FString &Parameters) {
+    using S = FMythicNpcAffixSelector;
 
     TestEqual(TEXT("tier 1 (Normal) budget is 0"), S::ComputeAffixBudget(1, 0), 0);
     TestEqual(TEXT("tier 2 (Superior) budget is 0"), S::ComputeAffixBudget(2, 0), 0);
@@ -23,7 +22,7 @@ bool FMythicMonsterAffixWiringTest::RunTest(const FString &Parameters) {
              S::ComputeAffixBudget(5, 0) > S::ComputeAffixBudget(4, 0)
              && S::ComputeAffixBudget(4, 0) > EliteSafe);
 
-    const TArray<FMonsterAffixDef> &DefaultPool = UMonsterAffixPool::GetDefaultPool();
+    const auto &DefaultPool = UMythicNpcAffixPool::Resolve(nullptr);
     TestTrue(TEXT("code-default affix pool is non-empty"), DefaultPool.Num() > 0);
 
     {
@@ -47,7 +46,7 @@ bool FMythicMonsterAffixWiringTest::RunTest(const FString &Parameters) {
         for (const FGameplayTag &Tag : Picked) {
             TestFalse(TEXT("no affix is selected twice"), Seen.Contains(Tag));
             Seen.Add(Tag);
-            for (const FMonsterAffixDef &Def : DefaultPool) {
+            for (const FMythicNpcAffixDef &Def : DefaultPool) {
                 if (Def.AffixTag == Tag) {
                     SpentCost += Def.BudgetCost;
                     break;

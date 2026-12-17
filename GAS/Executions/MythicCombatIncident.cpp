@@ -244,7 +244,7 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
     auto &Review = Reviews.FindOrAdd(Id);
     const FGameplayTag Role = VictimBrain ? VictimBrain->GetRole() : FGameplayTag{};
     const auto *Asc = Npc->GetAbilitySystemComponent();
-    const bool bExempt = (Asc && Asc->HasMatchingGameplayTag(AI_KIND_CREATURE))
+    const bool bExempt = (Asc && Asc->HasMatchingGameplayTag(TAG_NPC_HUNTABLE))
         || IsOutlawTarget(Row->TargetFaction, Role, Living);
     const auto Grade = ClassifyNpcViolence(bExempt, Review.bNpcInitiated);
     if (Review.Disposition == EMythicViolenceDisposition::None || Review.bPublicThreatPrecededAttack) {

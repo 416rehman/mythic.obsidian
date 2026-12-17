@@ -37,7 +37,7 @@ bool ProfileKindPressure(FAutomationTestBase &Test, const MythicNpcSpawner::FSpa
             const bool bDomestic = Row->Habitat == EMythicNpcHabitat::Domestic;
             const int32 Habitat = static_cast<int32>(bDomestic ? EMythicBiome::COUNT : Row->Biome);
             const int32 Cell = Density == EKindDensity::Isolated ? Source.GetIndex() : Density == EKindDensity::Habitat ? Habitat : 0;
-            const int32 Count = bDomestic ? Row->DomesticAnimalsPerAnchor : Row->bIsPackAnimal ? Row->MaxPackSize : 1;
+            const int32 Count = bDomestic ? Row->StockPerAnchor : Row->bFormsPacks ? Row->MaxPackSize : 1;
             for (int32 Member = 0; Member < Count; ++Member) {
                 Members.Add({FMythicCellCoord(Site, Cell), Source});
             }
@@ -263,7 +263,7 @@ bool FMythicHabitatDrawTest::RunTest(const FString &) {
                         if (!Fed.bAvailable) continue;
                         const auto Repeat = FMythicHomeDraw::ForCell(*Kind, Cell, Seed, 12.f);
                         if (Repeat.Seed != Home.Seed || Repeat.Size != Home.Size || !Repeat.bAvailable
-                            || (Kind->bIsPackAnimal ? Home.Size < Kind->MinPackSize || Home.Size > Kind->MaxPackSize : Home.Size != 1)) {
+                            || (Kind->bFormsPacks ? Home.Size < Kind->MinPackSize || Home.Size > Kind->MaxPackSize : Home.Size != 1)) {
                             AddError(Label + TEXT(" lost its authored size or stable roll"));
                             return false;
                         }

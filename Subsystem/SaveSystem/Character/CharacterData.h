@@ -121,15 +121,10 @@ struct FSerializedCharacterData {
     UPROPERTY(BlueprintReadWrite)
     FGameplayTag ActiveTitle;
 
-    // Per-player codex bestiary progress (archetype key + kill count + encountered flag). Persists the otherwise
-    // session-only UMythicCodexComponent::Bestiary so creature intel tiers survive a reload. Snapshotted from
-    // GetAllBestiaryRecords() on save, restored via RestoreCodex (guarded by bIsRestoring â€” no re-toast) on load.
-    // Empty for pre-Codex saves â†’ no-op on load. Mirrors the StatCounters save+restore precedent.
-    UPROPERTY(BlueprintReadWrite)
+    UPROPERTY(BlueprintReadWrite, SaveGame)
     TArray<FMythicBestiaryRecord> CodexBestiary;
 
-    // Per-player discovered glossary terms (Codex.Term.* tags). Same component/precedent as CodexBestiary.
-    UPROPERTY(BlueprintReadWrite)
+    UPROPERTY(BlueprintReadWrite, SaveGame)
     TArray<FGameplayTag> CodexTerms;
 
     // Per-player scoped RENOWN values (+ the global aggregate). Persists the otherwise session-only

@@ -41,7 +41,6 @@
 #include "Interaction/MythicInteractionComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "GameFramework/PlayerState.h"
-#include "GAS/MythicTags_GAS.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "PhysicsEngine/BodyInstance.h"
 #include "PhysicsEngine/PhysicsAsset.h"
@@ -496,7 +495,7 @@ void AMythicCorpse::ServerInitializeFromDeath(const FMythicCorpseIdentity &Ident
 
     ResolveEffectiveConfig();
 
-    bSkinnable = SourceKind.MatchesTag(AI_KIND_CREATURE);
+    bSkinnable = false;
     bSkinned = false;
 
     bAlreadyRaised = false;
@@ -1319,16 +1318,6 @@ void AMythicCorpse::ServerNotifyLooted() {
     FlushNetDormancy();
 }
 
-void AMythicCorpse::ServerMarkSkinned() {
-    if (!HasAuthority()) {
-        return;
-    }
-    bSkinned = true;
-    bHarvestReady = false;
-    FlushNetDormancy();
-}
-
-
 TConstArrayView<UMythicInventoryComponent *> AMythicCorpse::GetInventoryView() const {
     return {&ContainerInventory, ContainerInventory ? 1 : 0};
 }
@@ -1369,21 +1358,22 @@ bool AMythicCorpse::GetInteractionData_Implementation(AActor *Interactor, FMythi
     if ((!bHasSearchableLoot && !bHarvestReady) || !bBodyVisible || !Controller || !CanReachLoot(*Controller)) {
         return false;
     }
-    OutInteractionData.PrimaryAction = bHasSearchableLoot ? InteractionAction : SkinAction;
+    OutInteractionData.PrimaryAction = (bHasSearchableLoot || bSkinned) ? InteractionAction : SkinAction;
     return true;
 }
 
 void AMythicCorpse::ServerInitializeHarvest(TConstArrayView<FMythicNpcHarvestYield> Yields) {
-    if (!HasAuthority() || Yields.IsEmpty() || Yields.Num() > UMythicLootSettings::Get().MaxSkinningRows) {
+    if (!HasAuthority() || Yields.IsEmpty() || !HarvestYields.IsEmpty()) {
         return;
     }
     HarvestYields = TArray<FMythicNpcHarvestYield>(Yields);
+    bSkinnable = true;
     PrepareHarvestDefinitions();
 }
 
 void AMythicCorpse::PrepareHarvestDefinitions() {
-    if (!HasAuthority() || !bSkinnable || bSkinned || bHarvestReady || PendingHarvestDefinitions > 0
-        || HarvestYields.IsEmpty() || HarvestYields.Num() > UMythicLootSettings::Get().MaxSkinningRows
+    if (!HasAuthority() || !bSkinnable || bHarvestReady || PendingHarvestDefinitions > 0
+        || !HarvestYields.IsValidIndex(HarvestProgress.Row)
         || (Config && !Config->bLootable)) {
         return;
     }
@@ -1394,7 +1384,7 @@ void AMythicCorpse::PrepareHarvestDefinitions() {
     }
     TSet<UItemDefinition *> Definitions;
     for (const FMythicNpcHarvestYield &Yield : HarvestYields) {
-        if (!UMythicLootSettings::Get().CanSkin(Yield.Item, Yield.Quantity)) {
+        if (!UMythicLootSettings::CanSkin(Yield)) {
             UE_LOG(Myth, Warning, TEXT("Invalid skinning yield %s x%d"), *GetNameSafe(Yield.Item), Yield.Quantity);
             return;
         }
@@ -1406,7 +1396,7 @@ void AMythicCorpse::PrepareHarvestDefinitions() {
         Factory->RequestItemDefinitionReadyAsync(Definition, FOnMythicItemDefinitionReady::CreateWeakLambda(this,
             [this](bool bReady) {
                 bHarvestDefinitionFailed |= !bReady;
-                if (--PendingHarvestDefinitions == 0 && !bHarvestDefinitionFailed && !bSkinned) {
+                if (--PendingHarvestDefinitions == 0 && !bHarvestDefinitionFailed) {
                     bHarvestReady = true;
                     FlushNetDormancy();
                     ForceNetUpdate();
@@ -1416,63 +1406,68 @@ void AMythicCorpse::PrepareHarvestDefinitions() {
 }
 
 bool AMythicCorpse::ServerHarvest(AMythicPlayerController &Player) {
-    if (!bHarvestReady || bSkinned) {
-        return false;
+    if (!bHarvestReady) return false;
+    FMythicSkinningProgress Progress = HarvestProgress;
+    if (!bSkinned) {
+        const auto& LootSettings = UMythicLootSettings::Get();
+        if (const UProficiencyComponent *Proficiency = Player.GetProficiencyComponent()) {
+            const FGameplayTag Hunting = FGameplayTag::RequestGameplayTag(TEXT("Proficiency.Hunting"), false);
+            for (const FProficiency &Track : Proficiency->Proficiencies) {
+                if (Track.Definition && Track.Definition->TrackTag == Hunting) {
+                    Proficiency->TryGetLevelForDefinition(Track.Definition, Progress.HuntingLevel);
+                    break;
+                }
+            }
+        }
+
+        FRandomStream Stream(static_cast<int32>(GetTypeHash(DeathIncidentId)));
+        Progress.Quality = FMythicSkinningRules::ResolveQuality(KillContext, GetDecompStage(), Progress.HuntingLevel,
+            LootSettings.YieldQuality, LootSettings.PeltQuality, Stream.FRand());
     }
+    if (!FillHarvest(Progress)) return false;
+    ServerPublishLoot();
+    return true;
+}
+
+bool AMythicCorpse::FillHarvest(FMythicSkinningProgress Progress) {
     UGameInstance *GameInstance = GetGameInstance();
-    UMythicItemFactorySubsystem *Factory = GameInstance ? GameInstance->GetSubsystem<UMythicItemFactorySubsystem>() : nullptr;
-    const UMythicLootSettings *LootSettings = GetDefault<UMythicLootSettings>();
+    auto *Factory = GameInstance ? GameInstance->GetSubsystem<UMythicItemFactorySubsystem>() : nullptr;
     AGameStateBase *ItemOwner = GetWorld() ? GetWorld()->GetGameState() : nullptr;
-    if (!Factory || !LootSettings || !ItemOwner) {
-        return false;
-    }
+    if (!Factory || !ItemOwner || !ContainerInventory) return false;
 
-    int32 HuntingLevel = 0;
-    if (const UProficiencyComponent *Proficiency = Player.GetProficiencyComponent()) {
-        const FGameplayTag Hunting = FGameplayTag::RequestGameplayTag(TEXT("Proficiency.Hunting"), false);
-        for (const FProficiency &Track : Proficiency->Proficiencies) {
-            if (Track.Definition && Track.Definition->TrackTag == Hunting) {
-                Proficiency->TryGetLevelForDefinition(Track.Definition, HuntingLevel);
-                break;
-            }
-        }
-    }
-
-    FRandomStream Stream(static_cast<int32>(GetTypeHash(DeathIncidentId)));
-    const EMythicYieldQuality Quality = FMythicSkinningRules::ResolveQuality(KillContext, GetDecompStage(), HuntingLevel,
-        LootSettings->YieldQuality, LootSettings->PeltQuality, Stream.FRand());
+    // Item creation may call inventory code. Keep a count instead of an iterator across that call.
+    const int32 Free = ContainerInventory->CountEmptyPickupSlots(ContainerInventory->GetNumSlots());
     TArray<UMythicItemInstance *> Staged;
+    Staged.Reserve(Free);
     bool bFailed = false;
-    for (const FMythicNpcHarvestYield &Yield : HarvestYields) {
-        int32 Remaining = FMath::Clamp<int32>(FMythicSkinningRules::ComputeYieldCount(Yield.Quantity, HuntingLevel, SourceTier),
-            1, LootSettings->MaxSkinningQuantity);
-        while (Remaining > 0 && Staged.Num() < ContainerInventory->GetNumSlots()) {
-            FMythicCreateItemRequest Request;
-            Request.ItemDefinition = Yield.Item;
-            Request.Quantity = FMath::Min(Remaining, FMath::Max(1, Yield.Item->StackSizeMax));
-            Request.OwningActor = ItemOwner;
-            Request.YieldQualityOverride = Quality;
-            const FMythicCreateItemResult Result = Factory->CreateItemReady(Request);
-            if (!Result.IsSuccess()) {
-                break;
-            }
-            Remaining -= Result.Item->GetStacks();
-            Staged.Add(Result.Item);
-        }
-        if (Remaining > 0) {
+    while (Staged.Num() < Free && HarvestYields.IsValidIndex(Progress.Row)) {
+        const auto &Yield = HarvestYields[Progress.Row];
+        const int64 Units = FMythicSkinningRules::ComputeYieldCount(Yield.Quantity, Progress.HuntingLevel,
+            SourceTier, Yield.LevelsPerUnit, Yield.UnitsPerTier);
+        FMythicCreateItemRequest Request;
+        Request.ItemDefinition = Yield.Item;
+        Request.Quantity = Progress.TakeStack(Units, Yield.Item->StackSizeMax);
+        Request.OwningActor = ItemOwner;
+        Request.YieldQualityOverride = Progress.Quality;
+        const FMythicCreateItemResult Result = Factory->CreateItemReady(Request);
+        const bool bCreated = Result.IsSuccess();
+        if (bCreated) Staged.Add(Result.Item);
+        if (!bCreated || Result.Item->GetStacks() != Request.Quantity) {
             bFailed = true;
             break;
         }
     }
-    if (bFailed || !ContainerInventory->TryInsertItemsIntoEmptyCarriedSlots(Staged)) {
+
+    if (bFailed || Staged.IsEmpty() || !ContainerInventory->TryInsertItemsIntoEmptyCarriedSlots(Staged)) {
         for (UMythicItemInstance *Item : Staged) {
             Item->Destroy();
         }
         return false;
     }
 
-    ServerMarkSkinned();
-    ServerPublishLoot();
+    HarvestProgress = Progress;
+    bSkinned = true;
+    bHarvestReady = HarvestYields.IsValidIndex(Progress.Row);
     return true;
 }
 
@@ -1495,6 +1490,9 @@ void AMythicCorpse::ServerPublishLoot(bool bAdmitPossessions) {
         && ContainerInventory->GetAllSlots().ContainsByPredicate([](const FMythicInventorySlotEntry &Slot) {
             return Slot.bCanPlayerTake && IsValid(Slot.SlottedItemInstance);
         });
+    if (bLootable && !bHasSearchableLoot && bSkinned && bHarvestReady) {
+        bHasSearchableLoot = FillHarvest(HarvestProgress);
+    }
     FlushNetDormancy();
     ForceNetUpdate();
 }

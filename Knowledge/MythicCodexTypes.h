@@ -3,7 +3,6 @@
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
-#include "GAS/MythicTags_GAS.h"
 #include "Knowledge/MythicTags_Knowledge.h"
 #include "MythicCodexTypes.generated.h"
 
@@ -19,13 +18,13 @@ USTRUCT(BlueprintType)
 struct FMythicBestiaryRecord {
     GENERATED_BODY()
 
-    UPROPERTY(BlueprintReadWrite, Category = "Knowledge|Bestiary")
+    UPROPERTY(BlueprintReadWrite, SaveGame, Category = "Knowledge|Bestiary")
     FGameplayTag Key;
 
-    UPROPERTY(BlueprintReadWrite, Category = "Knowledge|Bestiary")
+    UPROPERTY(BlueprintReadWrite, SaveGame, Category = "Knowledge|Bestiary")
     int32 KillCount = 0;
 
-    UPROPERTY(BlueprintReadWrite, Category = "Knowledge|Bestiary")
+    UPROPERTY(BlueprintReadWrite, SaveGame, Category = "Knowledge|Bestiary")
     bool bEncountered = false;
 };
 
@@ -52,13 +51,6 @@ struct FMythicBestiaryRules {
     static FGameplayTag MakeBestiaryKeyFromOwnedTags(const FGameplayTagContainer &OwnedTags) {
         for (const FGameplayTag &Tag : OwnedTags) {
             if (Tag != CODEX_BESTIARY_ROOT && Tag.MatchesTag(CODEX_BESTIARY_ROOT)) return Tag;
-        }
-
-        if (OwnedTags.HasTag(AI_KIND_CREATURE)) {
-            return CODEX_BESTIARY_CREATURE_GENERIC.GetTag();
-        }
-        if (OwnedTags.HasTag(AI_KIND_HUMANOID)) {
-            return CODEX_BESTIARY_HUMANOID_GENERIC.GetTag();
         }
         return FGameplayTag();
     }

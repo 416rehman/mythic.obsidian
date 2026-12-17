@@ -32,6 +32,8 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GameModes/MythicGameMode.h"
 #include "GameModes/MythicTags_Session.h"
+#include "Knowledge/MythicBestiaryEntry.h"
+#include "Knowledge/MythicCodexRegistry.h"
 #include "Knowledge/MythicCodexComponent.h"
 #include "Knowledge/MythicCodexTypes.h"
 #include "Knowledge/MythicTags_Knowledge.h"
@@ -943,7 +945,7 @@ bool FMythicSessionRulesPvPKillPaysNothingTest::RunTest(const FString &Parameter
     KillerASC->SetNumericAttributeBase(UMythicAttributeSet_Proficiencies::GetCombatProficiencyMaxAttribute(), 1000.0f);
     KillerASC->SetNumericAttributeBase(CombatXP, 0.0f);
 
-    const FGameplayTag BestiaryTag = CODEX_BESTIARY_CREATURE_GENERIC;
+    const FGameplayTag BestiaryTag = FGameplayTag::RequestGameplayTag(TEXT("Codex.Bestiary.Npc.Wolf"));
     FGameplayTagContainer KeySource;
     KeySource.AddTag(BestiaryTag);
     const FGameplayTag BestiaryKey = FMythicBestiaryRules::MakeBestiaryKeyFromOwnedTags(KeySource);
@@ -982,30 +984,54 @@ bool FMythicSessionRulesPvPKillPaysNothingTest::RunTest(const FString &Parameter
     TestEqual(TEXT("a PvP kill registers no bestiary kill"), PlayerVictimKills, 0);
 
     // The control: the same killer, reward and tag on a creature must pay, or the two zeros above prove nothing.
-    ACharacter *Creature = World->SpawnActor<ACharacter>();
-    if (!TestNotNull(TEXT("the control creature spawns"), Creature)) {
+    ACharacter *ControlNpc = World->SpawnActor<ACharacter>();
+    if (!TestNotNull(TEXT("the control NPC spawns"), ControlNpc)) {
         return false;
     }
-    UMythicAbilitySystemComponent *CreatureASC = NewObject<UMythicAbilitySystemComponent>(Creature);
-    CreatureASC->RegisterComponent();
-    CreatureASC->InitAbilityActorInfo(Creature, Creature);
-    CreatureASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(Creature));
-    CreatureASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Creature));
-    CreatureASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 100.0f);
-    CreatureASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 100.0f);
-    UMythicLifeComponent *CreatureLife = NewObject<UMythicLifeComponent>(Creature);
-    CreatureLife->RegisterComponent();
-    CreatureLife->InitializeWithAbilitySystem(CreatureASC);
-    CreatureLife->XPReward = 50.0f;
-    CreatureASC->AddLooseGameplayTag(BestiaryTag);
-    Kill(CreatureASC);
-    TestTrue(TEXT("the control hit is lethal"), CreatureASC->HasMatchingGameplayTag(GAS_STATE_DEAD));
-    TestEqual(TEXT("a creature kill pays the authored combat XP"), KillerASC->GetNumericAttributeBase(CombatXP), 50.0f, KINDA_SMALL_NUMBER);
-    TestEqual(TEXT("a creature kill registers one bestiary kill"), Codex->GetKillCount(BestiaryKey), 1);
+    UMythicAbilitySystemComponent *ControlASC = NewObject<UMythicAbilitySystemComponent>(ControlNpc);
+    ControlASC->RegisterComponent();
+    ControlASC->InitAbilityActorInfo(ControlNpc, ControlNpc);
+    ControlASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(ControlNpc));
+    ControlASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(ControlNpc));
+    ControlASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 100.0f);
+    ControlASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 100.0f);
+    UMythicLifeComponent *ControlLife = NewObject<UMythicLifeComponent>(ControlNpc);
+    ControlLife->RegisterComponent();
+    ControlLife->InitializeWithAbilitySystem(ControlASC);
+    ControlLife->XPReward = 50.0f;
+    ControlASC->AddLooseGameplayTag(BestiaryTag);
+    Kill(ControlASC);
+    TestTrue(TEXT("the control hit is lethal"), ControlASC->HasMatchingGameplayTag(GAS_STATE_DEAD));
+    TestEqual(TEXT("an NPC kill pays the authored combat XP"), KillerASC->GetNumericAttributeBase(CombatXP), 50.0f, KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("an NPC kill registers one bestiary kill"), Codex->GetKillCount(BestiaryKey), 1);
 
-    AddInfo(FString::Printf(TEXT("2 lethal hits: player victim paid %.0f XP and %d kills, creature control paid %.0f XP and %d kills"),
+    AddInfo(FString::Printf(TEXT("2 lethal hits: player victim paid %.0f XP and %d kills, NPC control paid %.0f XP and %d kills"),
                             PlayerVictimXP, PlayerVictimKills, KillerASC->GetNumericAttributeBase(CombatXP),
                             Codex->GetKillCount(BestiaryKey)));
+    const auto *Library = Fixture.Game->GetSubsystem<UMythicCodexRegistry>();
+    const auto Key = FGameplayTag::RequestGameplayTag(TEXT("Codex.Bestiary.Npc.Bandit"));
+    const auto *Page = Library ? Library->FindBestiaryEntry(Key) : nullptr;
+    if (!TestNotNull(TEXT("The public assignment has an authored page"), Page)) return false;
+    Codex->ServerRegisterEncounter(Key);
+    Codex->ServerRegisterEncounter(Key);
+    TestEqual(TEXT("Repeated sightings give no kill credit"), Codex->GetKillCount(Key), 0);
+    TestTrue(TEXT("Seeing the NPC discovers the page"), Codex->GetBestiaryTier(Key) == EMythicCodexTier::Sighted);
+    const auto Seen = Codex->GetAllBestiaryRecords();
+    for (int32 i = 1; i < Page->KillThresholdFull; ++i) {
+        Codex->ServerRegisterBestiaryKill(Key);
+        const auto Expected = i < Page->KillThresholdBasic ? EMythicCodexTier::Sighted : EMythicCodexTier::Basic;
+        TestTrue(TEXT("The authored thresholds apply to each kill"), Codex->GetBestiaryTier(Key) == Expected);
+    }
+    const auto Mastery = Page->MasteryTag();
+    TestFalse(TEXT("A partial page grants no mastery"), KillerASC->HasMatchingGameplayTag(Mastery));
+    Codex->ServerRegisterBestiaryKill(Key);
+    TestTrue(TEXT("Mastery unlocks at the page's full threshold"), Codex->HasFullBestiaryTier(Key)
+        && KillerASC->HasMatchingGameplayTag(Mastery));
+    const auto Full = Codex->GetAllBestiaryRecords();
+    Codex->RestoreCodex(Seen, {});
+    TestFalse(TEXT("Loading an earlier save removes mastery"), KillerASC->HasMatchingGameplayTag(Mastery));
+    Codex->RestoreCodex(Full, {});
+    TestTrue(TEXT("Loading the mastered page restores its GAS tag"), KillerASC->HasMatchingGameplayTag(Mastery));
     return true;
 }
 

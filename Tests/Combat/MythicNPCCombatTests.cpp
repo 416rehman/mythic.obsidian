@@ -1115,7 +1115,7 @@ bool FMythicPackWoundTest::RunTest(const FString &) {
     Request.Cell = Living.GetTerritoryGrid()->WorldToCell(FVector::ZeroVector);
     Request.PackId = Living.AllocatePackId();
     for (const auto& Kind : Living.GetKindDefinitions()) {
-        if (Kind->Profile.bIsPackAnimal && Kind->Profile.Habitat == EMythicNpcHabitat::Wild) {
+        if (Kind->Profile.bFormsPacks && Kind->Profile.Habitat == EMythicNpcHabitat::Wild) {
             Request.Kind = Kind->Profile.KindTag;
             break;
         }

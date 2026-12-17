@@ -497,7 +497,7 @@ bool FMythicCombatPresentationDeactivationRevocationTest::RunTest(
 
     FMythicPublicIdentitySnapshot SafeIdentity;
     SafeIdentity.PublicKindTag =
-        MythicEntityPresentationTags::EntityKindHumanoid;
+        MythicEntityPresentationTags::EntityKindNpc;
     const FMythicEntityId EntityId = MakeEntityId(71);
     TestTrue(TEXT("authority prepares the exact subject embodiment"),
              Presentation->AuthorityPrepareEmbodiment(EntityId, SafeIdentity));

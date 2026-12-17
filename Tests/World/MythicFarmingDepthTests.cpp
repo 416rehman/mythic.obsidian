@@ -238,7 +238,7 @@ bool FMythicFarmingDepthTest::RunTest(const FString &Parameters) {
         In.DryStreakSeconds = 12.0f;
         In.bWithered = true;
         In.FertilizerTagName = TEXT("Item.Fertilizer.Bonemeal");
-        In.GraveEssenceTagName = TEXT("AI.Kind.Creature");
+        In.GraveEssenceTagName = TEXT("Npc.Kind.Wolf");
 
         TArray<uint8> Bytes;
         Rules::EncodePlotSave(In, Bytes);

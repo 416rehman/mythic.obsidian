@@ -20,7 +20,7 @@ struct MYTHIC_API FMythicHusbandryProfile {
 
     /** Units held by one animal. Higher limits let the owner spend longer away before production pauses. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Husbandry", meta = (ClampMin = "1"))
-    int32 MaxStoredUnitsPerAnimal = 1;
+    int32 MaxStoredUnitsPerHead = 1;
 
     /** One unit of stackable produce. Its Yield Quality fragment takes the grade earned at production time. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Husbandry")

@@ -2426,14 +2426,11 @@ FText UMythicNameplateDirector::ResolveIdentity(
         }
     }
 
-    if (PublicKind == EntityKindCreature) {
-        return LOCTEXT("UnknownCreature", "Creature");
-    }
     if (PublicKind == EntityKindPlayer) {
         return GetDefault<UMythicSessionSettings>()->UnnamedPlayerName;
     }
-    if (PublicKind == EntityKindNpc || PublicKind == EntityKindHumanoid) {
-        return LOCTEXT("UnknownHumanoid", "Stranger");
+    if (PublicKind == EntityKindNpc) {
+        return LOCTEXT("UnknownNpc", "Stranger");
     }
     if (PublicKind == EntityKindConstruct) {
         return LOCTEXT("UnknownConstruct", "Construct");

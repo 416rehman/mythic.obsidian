@@ -97,6 +97,7 @@
 #include "Interaction/ContextActions/MythicContextActionProvider.h"
 #include "Interaction/ContextActions/MythicEntityActionGrantComponent.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
+#include "Knowledge/MythicCodexComponent.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationView.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
@@ -1229,6 +1230,7 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
         return;
     }
 
+    const FGameplayTag SightedPage = Current.GetBestiaryPage();
     TArray<FMythicAuthorityContextActionOffer> RevalidatedOffers;
     RevalidatedOffers.Reserve(ProjectedOffers.Num());
     for (const FMythicAuthorityContextActionOffer &BoundOffer :
@@ -1271,6 +1273,17 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
     }
     ScheduleContextActionOfferRefresh(
         Policy.AuthorityRefreshIntervalSeconds);
+
+    // Reuse the discovery trace so a sighting costs no second visibility query.
+    if (SightedPage.IsValid() && AuthorityRequestedContextActionSubject == Subject) {
+        const auto Direction = (RevalidatedSubjectLocation - RevalidatedViewLocation).GetSafeNormal();
+        const float ViewDot = FVector::DotProduct(RevalidatedViewForward, Direction);
+        if (FMythicCombatPresentationProjectionRules::IsSpatiallyEligible(
+                RevalidatedDistanceSquared, ViewDot, true, CombatPresentationProjectionPolicy)) {
+            const auto *PS = GetPlayerState<AMythicPlayerState>();
+            if (auto *Codex = PS ? PS->GetCodexComponent() : nullptr) Codex->ServerRegisterEncounter(SightedPage);
+        }
+    }
 }
 
 UProficiencyComponent *AMythicPlayerController::GetProficiencyComponent() const {

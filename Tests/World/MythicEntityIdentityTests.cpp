@@ -307,7 +307,7 @@ bool FMythicPresentationRegistryComponentLifecycleTest::RunTest(
     TestFalse(TEXT("an invalid public kind cannot enter the registry"),
               Component->AuthorityPrepareEmbodiment(Entity, SafeIdentity));
     SafeIdentity.PublicKindTag =
-        MythicEntityPresentationTags::EntityKindHumanoid;
+        MythicEntityPresentationTags::EntityKindNpc;
     TestTrue(TEXT("authority prepares a private-to-public embodiment"),
              Component->AuthorityPrepareEmbodiment(Entity, SafeIdentity));
 
@@ -368,7 +368,7 @@ bool FMythicPublicIdentitySanitizationTest::RunTest(
     using namespace MythicEntityPresentationTags;
     FMythicPublicIdentitySnapshot Candidate;
     Candidate.bActive = true;
-    Candidate.PublicKindTag = EntityKindHumanoid;
+    Candidate.PublicKindTag = EntityKindNpc;
     Candidate.PublicIdentityDefinitionId = FPrimaryAssetId(
         FPrimaryAssetType(TEXT("PrivateSimulationRecord")),
         FName(TEXT("TrueFactionSpyRecord")));

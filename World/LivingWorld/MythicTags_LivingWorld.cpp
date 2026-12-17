@@ -65,6 +65,8 @@ UE_DEFINE_GAMEPLAY_TAG(TAG_LIVINGWORLD_EMOTION_GRIEF, "LivingWorld.Emotion.Grief
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_NPC_KIND, "Npc.Kind", "Parent of kind keys for all NPCs and players.")
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_NPC_TRAIT, "Npc.Trait", "Traits shared by kinds across the population.")
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_NPC_HUNTABLE, "Npc.Trait.Huntable", "A kill counts toward hunting pressure and the law treats the target as game.")
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_NPC_WITNESS, "Npc.Trait.Witness", "Can identify participants in a crime and report what it saw.")
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_NPC_INTENT_IDLE, "Npc.Intent.Idle", "Idle intention in NPC decisions.")
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_NPC_INTENT_ROAM, "Npc.Intent.Roam", "Roam intention in NPC decisions.")
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_NPC_INTENT_REGROUP, "Npc.Intent.Regroup", "Regroup intention in NPC decisions.")

@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
-#include "AI/MonsterAffixes/MonsterAffixPool.h"
+#include "AI/NpcAffixes/MythicNpcAffixPool.h"
 #include "Rewards/LootReward.h"
 #include "World/Farming/MythicHusbandryProfile.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
@@ -121,10 +121,6 @@ struct MYTHIC_API FMythicNpcBody {
     UPROPERTY(EditDefaultsOnly, Category = "Perception", meta = (ClampMin = "0", Units = "cm"))
     float LoseSight = 0.f;
 
-    /** Damage category read by combat scaling and codex discovery. */
-    UPROPERTY(EditDefaultsOnly, Category = "Combat", meta = (Categories = "AI.Kind"))
-    FGameplayTag Category;
-
     /** Base threat tier before encounter and world scaling. */
     UPROPERTY(EditDefaultsOnly, Category = "Combat", meta = (Categories = "AI.Tier"))
     FGameplayTag Tier;
@@ -139,7 +135,7 @@ struct MYTHIC_API FMythicNpcBody {
 
     /** Optional affix selection pool. Empty uses the shared default. */
     UPROPERTY(EditDefaultsOnly, Category = "Combat")
-    TObjectPtr<UMonsterAffixPool> Affixes;
+    TObjectPtr<UMythicNpcAffixPool> Affixes;
 
     /** Fraction of base health added for each extra party member. Zero disables this scaling. */
     UPROPERTY(EditDefaultsOnly, Category = "Combat", meta = (ClampMin = "0"))

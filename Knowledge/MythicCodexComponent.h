@@ -7,6 +7,8 @@
 #include "MythicCodexTypes.h"
 #include "MythicCodexComponent.generated.h"
 
+class UMythicBestiaryEntry;
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FMythicOnBestiaryUpdated, FGameplayTag, Key);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FMythicOnTermDiscovered, FGameplayTag, Term);
@@ -18,33 +20,24 @@ class MYTHIC_API UMythicCodexComponent : public UActorComponent {
 public:
     UMythicCodexComponent();
 
-
-    // Record a KILL of archetype Key by the owning player: create-or-increment the record; a kill is also an
-    // encounter (sets bEncountered). No-op off authority / invalid key / while restoring. Broadcasts OnBestiaryUpdated.
+    /** A kill is also a sighting. Only the server can grant credit. */
     UFUNCTION(BlueprintCallable, Category = "Knowledge|Bestiary")
     void ServerRegisterBestiaryKill(FGameplayTag Key);
 
-    // Record an ENCOUNTER (seen/fought, not killed) of archetype Key: creates the silhouette record if absent, flags
-    // bEncountered. Idempotent (an already-encountered record is untouched — no broadcast). No-op off authority.
+    /** The first confirmed sighting unlocks the entry without awarding a kill. */
     UFUNCTION(BlueprintCallable, Category = "Knowledge|Bestiary")
     void ServerRegisterEncounter(FGameplayTag Key);
 
-    // Discover glossary term Term: idempotent container add; broadcasts OnTermDiscovered ONLY on a genuine first
-    // discovery (mirrors UMythicNarrativeStateComponent::ServerSetStoryTag). No-op off authority / while restoring.
+    /** Only a newly learned term triggers a notification. */
     UFUNCTION(BlueprintCallable, Category = "Knowledge|Glossary")
     void ServerDiscoverTerm(FGameplayTag Term);
 
-
-    // The owning player's intel tier for Key. Thresholds come from the archetype's UMythicBestiaryEntry when the UI
-    // has one (pass them through); the 1/10 defaults match unauthored entries. Pure rule: FMythicBestiaryRules.
     UFUNCTION(BlueprintPure, Category = "Knowledge|Bestiary")
-    EMythicCodexTier GetBestiaryTier(FGameplayTag Key, int32 KillThresholdBasic = 1, int32 KillThresholdFull = 10) const;
+    EMythicCodexTier GetBestiaryTier(FGameplayTag Key) const;
 
-    // Wave P (P5i): has this player mastered Key to the FULL intel tier? The apex-hunt knowledge gate reads this
-    // directly; content-facing gates read the mirrored Knowledge.Bestiary.Full.<KeySuffix> ASC tag instead.
     UFUNCTION(BlueprintPure, Category = "Knowledge|Bestiary")
-    bool HasFullBestiaryTier(FGameplayTag Key, int32 KillThresholdFull = 10) const {
-        return GetBestiaryTier(Key, 1, KillThresholdFull) == EMythicCodexTier::Full;
+    bool HasFullBestiaryTier(FGameplayTag Key) const {
+        return GetBestiaryTier(Key) == EMythicCodexTier::Full;
     }
 
     UFUNCTION(BlueprintPure, Category = "Knowledge|Bestiary")
@@ -84,11 +77,11 @@ protected:
     void OnRep_DiscoveredTerms();
 
 private:
+    void AdvanceBestiary(FGameplayTag Key, bool bKill);
+    void NotifyDiscovery(const UMythicBestiaryEntry &Page, EMythicCodexTier Tier) const;
     FMythicBestiaryRecord &FindOrAddRecord(const FGameplayTag &Key);
-
-    void MirrorFullTierTag(const FGameplayTag &Key) const;
-
-    bool bIsRestoring = false;
+    const UMythicBestiaryEntry *FindPage(FGameplayTag Key) const;
+    void SetMastery(const UMythicBestiaryEntry &Page, bool bFull) const;
 
     TMap<FGameplayTag, FMythicBestiaryRecord> ClientBestiaryShadow;
     FGameplayTagContainer ClientTermsShadow;

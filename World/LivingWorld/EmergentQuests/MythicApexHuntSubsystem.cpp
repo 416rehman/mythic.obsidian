@@ -149,9 +149,7 @@ bool UMythicApexHuntSubsystem::TryOfferTarget(int32 TargetIndex) {
         if (!Pawn || !Codex) {
             continue;
         }
-        const bool bKnowledgeFull = Config.KillThresholdFullOverride > 0
-            ? Codex->HasFullBestiaryTier(Kind->Body.Bestiary, Config.KillThresholdFullOverride)
-            : Codex->HasFullBestiaryTier(Kind->Body.Bestiary);
+        const bool bKnowledgeFull = Codex->HasFullBestiaryTier(Kind->Body.Bestiary);
         const float HuntPressure = Pressure ? Pressure->QueryPressure(Pawn->GetActorLocation(), PressureChannel) : 0.0f;
         const bool bOffer = FMythicApexHuntRules::ShouldOfferApexHunt(bEnabled, bKnowledgeFull, HuntPressure,
                                                                       Config.PopulationPressureThreshold,

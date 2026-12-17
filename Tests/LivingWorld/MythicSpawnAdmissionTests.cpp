@@ -758,7 +758,7 @@ bool FMythicLivestockAnchorRulesTest::RunTest(const FString& Parameters) {
     Anchor.LivestockKinds.AddTag(Profile.KindTag);
     TestTrue(TEXT("A specific farm gets its authored kind"),
         UMythicHabitatProcessor::IsLivestockEligible(Anchor, Profile));
-    Profile.DomesticAnimalsPerAnchor = 0;
+    Profile.StockPerAnchor = 0;
     TestFalse(TEXT("An authored zero herd size opts a kind out of population"),
         UMythicHabitatProcessor::IsLivestockEligible(Anchor, Profile));
     return true;

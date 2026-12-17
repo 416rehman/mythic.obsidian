@@ -334,14 +334,14 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
     if (bKilledByOther) KillerId = Actions ? Outcome.KillerId : SourceId;
     if (bKilledByOther && !bVictimIsPlayer) CollectCredit(*World, KillerController, Life.SharedKillCreditRange);
 
-    const bool bCreature = ASC->HasMatchingGameplayTag(AI_KIND_CREATURE);
+    const bool bHunted = ASC->HasMatchingGameplayTag(TAG_NPC_HUNTABLE);
     const bool bOutlaw = MythicCombat::IsOutlawTarget(VictimFaction, VictimRole, LivingWorld);
     const FString KillerKey = KillerPS ? KillerPS->GetCanonicalPlayerKey() : FString();
     auto ViolenceDisposition = Outcome.Disposition;
     auto *Threats = World->GetSubsystem<UMythicPublicThreatSubsystem>();
     if (bKilledByOther && !KillerKey.IsEmpty()) {
         if (ViolenceDisposition == EMythicViolenceDisposition::None || ViolenceDisposition == EMythicViolenceDisposition::Unattributed) {
-            ViolenceDisposition = MythicCombat::ClassifyNpcViolence(!bNonPlayerEntity || bCreature || bOutlaw, Outcome.bNpcInitiated);
+            ViolenceDisposition = MythicCombat::ClassifyNpcViolence(!bNonPlayerEntity || bHunted || bOutlaw, Outcome.bNpcInitiated);
         }
         if (Threats && VictimNpc && KillerPawn) {
             const bool bStartedFight = !Outcome.bNpcInitiated && !Outcome.bPublicThreatPrecededAttack;
@@ -360,7 +360,7 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
     KillAction.SubjectEntityId = VictimId;
     KillAction.OverrideCell = Cell;
     const EMythicViolenceDisposition DefaultDisposition = ViolenceDisposition == EMythicViolenceDisposition::DefenseOfOthers
-        ? MythicCombat::ClassifyNpcViolence(bCreature || bOutlaw, Outcome.bNpcInitiated) : ViolenceDisposition;
+        ? MythicCombat::ClassifyNpcViolence(bHunted || bOutlaw, Outcome.bNpcInitiated) : ViolenceDisposition;
     KillAction.CrimeKind = DefaultDisposition == EMythicViolenceDisposition::Unlawful ? EMythicCrimeKind::Murder : EMythicCrimeKind::None;
     KillAction.ViolenceDisposition = ViolenceDisposition;
     KillAction.PerpPlayerKey = KillerKey;
@@ -384,8 +384,6 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
     FGameplayTagContainer Tags;
     ASC->GetOwnedGameplayTags(Tags);
     static const FGameplayTag TierParent = AI_TIER_NORMAL.GetTag().RequestDirectParent();
-    static const FGameplayTag AffiliationParent = AI_AFFILIATION_HUMAN.GetTag().RequestDirectParent();
-    static const FGameplayTag KindParent = AI_KIND_CREATURE.GetTag().RequestDirectParent();
     FGameplayTag EnemyTierTag;
     FMythicCorpseIdentity CorpseIdentity;
     const FMythicEntityId ResolvedVictimId = VictimId.IsValid() ? VictimId : MythicCurrency::ResolveEntityId(Owner);
@@ -402,17 +400,12 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
             CorpseIdentity.SourceTier = GetAITierInt(Tag);
             EnemyTierTag = Tag;
         }
-        if (!CorpseIdentity.Faction.IsValid() && Tag.MatchesTag(AffiliationParent)) {
-            CorpseIdentity.Faction = Tag;
-        }
-        if (!CorpseIdentity.SourceKind.IsValid() && Tag.MatchesTag(KindParent)) {
+        if (!CorpseIdentity.SourceKind.IsValid() && Tag != TAG_NPC_KIND && Tag.MatchesTag(TAG_NPC_KIND)) {
             CorpseIdentity.SourceKind = Tag;
         }
     }
 
-    if (!CorpseIdentity.Faction.IsValid()) {
-        CorpseIdentity.Faction = MythicCurrency::ResolveActorFactionTag(Owner, LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr);
-    }
+    CorpseIdentity.Faction = MythicCurrency::ResolveActorFactionTag(Owner, LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr);
 
     Life.CommitDeathState(Owner);
     if (bVictimIsPlayer) UMythicCognitiveBrainSubsystem::ClosePlayerEngagements(*Owner);
@@ -429,7 +422,7 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
         CaptureCorpse(Life, *Owner, CorpseIdentity, bRecorded ? LivingWorld : nullptr);
     }
     if (VictimNpc || bNonPlayerEntity) NotifyMemory(Owner, CorpseIdentity, KillerPS, KillerController, Killer);
-    AwardCredit(Life, *Owner, EnemyTierTag, CorpseIdentity.SourceTier, !bNonPlayerEntity || bCreature || bOutlaw);
+    AwardCredit(Life, *Owner, EnemyTierTag, CorpseIdentity.SourceTier, !bNonPlayerEntity || bHunted || bOutlaw);
 
     const auto &TerritorialRuling = KillAction.FactionLawDecision.Territory;
     const bool bLawfulPublicDefense = ViolenceDisposition == EMythicViolenceDisposition::DefenseOfOthers
@@ -447,7 +440,7 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
         if (auto *Codex = KillerPS->GetCodexComponent(); Codex && BestiaryKey.IsValid()) {
             Codex->ServerRegisterBestiaryKill(BestiaryKey);
         }
-        if (auto *Pressure = World->GetSubsystem<UMythicRegionalPressureSubsystem>(); bCreature && Pressure) {
+        if (auto *Pressure = World->GetSubsystem<UMythicRegionalPressureSubsystem>(); bHunted && Pressure) {
             const FVector KillLoc = Pose.GetLocation();
             Pressure->NotifyHuntingKillNear(KillLoc);
             const auto &Hunts = UMythicDirectorSettings::Get().ApexHunts;

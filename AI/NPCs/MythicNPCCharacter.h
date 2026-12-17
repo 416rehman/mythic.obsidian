@@ -34,7 +34,7 @@ class UMythicGameplayAbility;
 class UGameplayEffect;
 class UObjectiveDefinition;
 class UItemDefinition;
-class UMonsterAffixPool;
+class UMythicNpcAffixPool;
 class UMythicEntityPresentationComponent;
 class UMythicContextActionDefinition;
 class UMythicAppearanceRenderer;
@@ -295,22 +295,13 @@ protected:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mythic NPC | Combat", meta = (Categories = "AI.Tier"))
     FGameplayTag EnemyTier;
 
-    // ─── Identity publish (activates skinning F2 / bestiary G2 / tier-loot C2 / corpse decay E1 / hunt pressure P) ───
-    // Coarse kind. Creature => its corpse is skinnable and it feeds pelt-quality + hunt pressure; Humanoid => not
-    // skinnable. Default = Humanoid (set in the ctor), matching the documented "absent AI.Kind => not skinnable" rule,
-    // so existing NPC BPs behave exactly as before until a designer flips a beast to Creature.
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mythic NPC | Identity", meta = (Categories = "AI.Kind"))
-    FGameplayTag CreatureKind;
-
     /** Bestiary page for a kill. An explicit assignment page takes precedence. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mythic NPC | Identity", meta = (Categories = "Codex.Bestiary"))
     FGameplayTag CodexBestiaryKey;
 
-    // ─── Monster elite affixes (C5) ───
-    // OPTIONAL authored affix pool. Null => FMonsterAffixSelector falls back to UMonsterAffixPool::GetDefaultPool(),
-    // so Molten/Frozen/Vortex/Shielded elites work with ZERO authored content.
+    /** Leave empty for the default pool. Higher combat ranks draw more affixes. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic NPC | Combat")
-    TObjectPtr<UMonsterAffixPool> MonsterAffixPool;
+    TObjectPtr<UMythicNpcAffixPool> AffixPool;
 
     // Each EXTRA party member beyond the first adds these fractions to this NPC's health/damage multiplier. World
     // tier scaling is not here — it comes from UWorldTierAttributes so one curve drives the whole tier ladder.

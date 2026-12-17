@@ -1,13 +1,11 @@
 #include "World/LivingWorld/Threats/MythicPublicThreatSubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
-#include "AbilitySystemComponent.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
-#include "GAS/MythicTags_GAS.h"
 #include "Player/MythicFactionStandingComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
@@ -65,13 +63,8 @@ bool IsCurrentDefenseNPC(const AMythicNPCCharacter &NPC, const UWorld *World) {
 }
 
 bool IsProtectedResident(const AMythicNPCCharacter &NPC, FMythicFactionId Faction) {
-    const UAbilitySystemComponent *Abilities = NPC.GetAbilitySystemComponent();
     const auto *Brain = NPC.FindComponentByClass<UMythicCognitiveBrainComponent>();
-    if (!Abilities || !Abilities->HasMatchingGameplayTag(AI_KIND_HUMANOID)
-        || Abilities->HasMatchingGameplayTag(AI_KIND_CREATURE) || !Brain || Brain->GetFaction() != Faction) {
-        return false;
-    }
-
+    if (!Brain || Brain->GetFaction() != Faction) return false;
     const auto* Role = MythicNpcSpawner::GetRoles().Find(Brain->GetRole());
     return Role && Role->bProtectedResident;
 }

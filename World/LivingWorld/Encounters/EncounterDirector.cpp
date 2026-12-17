@@ -358,7 +358,7 @@ bool UMythicEncounterDirector::SpawnEncounter(
     Request.Purpose = EMythicNpcPurpose::Encounter;
     if (Profile) {
         Request.Kind = Profile->KindTag;
-        if (Profile->bIsPackAnimal && NewEncounter.EntityCount > 1) Request.PackId = LivingWorld->AllocatePackId();
+        if (Profile->bFormsPacks && NewEncounter.EntityCount > 1) Request.PackId = LivingWorld->AllocatePackId();
     } else if (Template.Source == EMythicEncounterSource::Ambush) {
         // The destination is in the target territory. The ambush belongs to its enemy.
         Request.Purpose = EMythicNpcPurpose::Ambush;

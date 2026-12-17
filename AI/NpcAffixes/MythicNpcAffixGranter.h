@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include "CoreMinimal.h"
@@ -8,9 +7,9 @@
 #include "Containers/ArrayView.h"
 
 class UAbilitySystemComponent;
-class UMonsterAffixPool;
+class UMythicNpcAffixPool;
 
-struct MYTHIC_API FMonsterAffixGrantHandles {
+struct MYTHIC_API FMythicNpcAffixGrantHandles {
     TArray<FGameplayAbilitySpecHandle> AbilityHandles;
     TArray<FActiveGameplayEffectHandle> EffectHandles;
 
@@ -18,10 +17,10 @@ struct MYTHIC_API FMonsterAffixGrantHandles {
     void Reset() { AbilityHandles.Reset(); EffectHandles.Reset(); }
 };
 
-struct MYTHIC_API FMonsterAffixGranter {
-    static FMonsterAffixGrantHandles GrantMonsterAffixes(UAbilitySystemComponent *NpcASC,
+struct MYTHIC_API FMythicNpcAffixGranter {
+    static FMythicNpcAffixGrantHandles Grant(UAbilitySystemComponent *NpcASC,
                                                          TConstArrayView<FGameplayTag> AffixTags,
-                                                         const UMonsterAffixPool *PoolAsset = nullptr);
+                                                         const UMythicNpcAffixPool *PoolAsset = nullptr);
 
-    static void RemoveMonsterAffixes(UAbilitySystemComponent *NpcASC, FMonsterAffixGrantHandles &Handles);
+    static void Remove(UAbilitySystemComponent *NpcASC, FMythicNpcAffixGrantHandles &Handles);
 };

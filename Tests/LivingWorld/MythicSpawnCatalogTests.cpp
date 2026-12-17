@@ -6,7 +6,6 @@
 #include "AssetRegistry/AssetRegistryState.h"
 #include "Engine/World.h"
 #include "Itemization/Inventory/ItemDefinition.h"
-#include "Itemization/MythicLootSettings.h"
 #include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
@@ -186,8 +185,10 @@ bool FMythicSpawnCatalogTest::RunTest(const FString&) {
     Yield.Item->Fragments.Reset();
     TestTrue(TEXT("A skinning material that cannot receive a quality grade is rejected"), Rejected());
     Yield.Item = Material;
-    Yield.Quantity = UMythicLootSettings::Get().MaxSkinningQuantity + 1;
-    TestTrue(TEXT("An oversized skinning yield cannot ship"), Rejected());
+    Yield.Quantity = 0;
+    TestTrue(TEXT("A skinning row must grant something"), Rejected());
+    Yield.Quantity = Material->StackSizeMax + Quantity;
+    TestFalse(TEXT("A yield can fill more than one stack"), Rejected());
     Yield.Quantity = Quantity;
     TestFalse(TEXT("The shipped yields are valid"), Rejected());
     const auto Body = Changed->Body.Rig;

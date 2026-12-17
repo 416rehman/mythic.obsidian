@@ -5,8 +5,6 @@
 /** Public entity-kind tags describe only what the current embodiment visibly is. */
 namespace MythicEntityPresentationTags {
     MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(EntityKindNpc);
-    MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(EntityKindHumanoid);
-    MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(EntityKindCreature);
     MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(EntityKindPlayer);
     MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(EntityKindConstruct);
     MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(EntityKindWorldObject);

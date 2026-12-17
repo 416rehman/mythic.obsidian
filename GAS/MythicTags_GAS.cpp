@@ -136,10 +136,5 @@ UE_DEFINE_GAMEPLAY_TAG(NOTIFY_ABILITY_ACTIVATION_FAILED_ISDEAD, "Notify.Ability.
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_INPUT_BLOCKED, "GAS.Input.Blocked", "When present on ASC, all ability input is blocked and cleared");
 
-UE_DEFINE_GAMEPLAY_TAG_COMMENT(AI_KIND_CREATURE, "AI.Kind.Creature",
-                               "Huntable creature — its corpse is skinnable for hides/meat/trophies (Hunting F2). Owner adds this loose tag to the creature ASC on combat init.");
-UE_DEFINE_GAMEPLAY_TAG_COMMENT(AI_KIND_HUMANOID, "AI.Kind.Humanoid",
-                               "Humanoid — its corpse is NOT skinnable (the default when a dying pawn owns no AI.Kind tag).");
-
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_EVENT_PROFICIENCY_GAINED, "GAS.Event.Proficiency.Gained",
                                "Any proficiency track gained XP. The single non-combat hook: fires for gathering, crafting, farming, fishing, hunting, trading and building alike. InstigatorTags carry the track's TrackTag.");

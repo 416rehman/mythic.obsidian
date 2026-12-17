@@ -318,7 +318,7 @@ FMythicNpcSpawnResult MythicNpcSpawner::QueueAmbientNpcs(UWorld &World, const FM
     FMythicNpcSpawnRequest Single = Request;
     Single.Count = 1;
     Single.Cell = RequestCell;
-    if (Kind->Profile.bIsPackAnimal && Request.Count > 1) Single.PackId = LivingWorld->AllocatePackId();
+    if (Kind->Profile.bFormsPacks && Request.Count > 1) Single.PackId = LivingWorld->AllocatePackId();
     if (Kind->Profile.Habitat == EMythicNpcHabitat::Domestic) Single.LivestockRadius = FMythicAuthoredSpawnAnchor{}.LivestockRadius;
     FSpawnPlan Draw;
     if (!Resolve(*LivingWorld, Single, Draw)) return Reject(TEXT("The requested kind, role or faction is unavailable here."));

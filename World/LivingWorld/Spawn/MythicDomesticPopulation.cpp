@@ -45,7 +45,7 @@ bool ValidProduction(const FMythicHusbandryFragment& Feed, const FMythicHusbandr
         && Feed.FedUntilTime - Now <= Profile.MaxFeedBankSeconds
         && Feed.LastSampleTime >= 0. && Feed.LastSampleTime <= Now
         && Feed.Stored[0] >= 0 && Feed.Stored[1] >= 0 && Feed.Stored[2] >= 0
-        && Feed.Total() <= Profile.MaxStoredUnitsPerAnimal
+        && Feed.Total() <= Profile.MaxStoredUnitsPerHead
         && Feed.CarryoverSeconds >= 0.f && Feed.CarryoverSeconds <= Profile.ProduceIntervalSeconds
         && Feed.FeedTier <= EMythicYieldQuality::Pristine
         && FMath::IsWithinInclusive(Feed.Genome.Yield, Breeding.TraitMin, Breeding.TraitMax)
