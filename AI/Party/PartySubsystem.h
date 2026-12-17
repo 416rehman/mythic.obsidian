@@ -10,6 +10,8 @@
 struct FMassEntityManager;
 class UMythicClockSubsystem;
 class UMythicLivingWorldSubsystem;
+class AMythicPlayerState;
+enum class EMythicPartyOffer : uint8 { None, Standing, NeedsTags, Invite, Dismiss };
 class APawn;
 struct FMythicMoralAction;
 struct FMythicBelief;
@@ -24,6 +26,9 @@ public:
     virtual void Deinitialize() override;
     virtual void PostInitialize() override;
     virtual void OnWorldBeginPlay(UWorld &InWorld) override;
+
+    EMythicPartyOffer GetOffer(const AMythicPlayerState &Leader, const FMythicEntityId &Id) const;
+    bool AnswerOffer(const AMythicPlayerState &Leader, const FMythicEntityId &Id, EMythicPartyOffer Expected);
 
 
     bool AddCompanion(const FString &PlayerKey, const FMythicEntityId &Id);

@@ -141,17 +141,3 @@ bool FMythicEntityKnowledgeRules::MergeLearnedDelta(
     InOutKnowledge = MoveTemp(Merged);
     return bChanged;
 }
-
-int32 FMythicEntityKnowledgeRules::FindDossierIndex(
-    const TConstArrayView<FMythicEntityLearnedDossier> Dossiers,
-    const FMythicEntityId &EntityId) {
-    if (!EntityId.IsValid()) {
-        return INDEX_NONE;
-    }
-    for (int32 Index = 0; Index < Dossiers.Num(); ++Index) {
-        if (Dossiers[Index].EntityId == EntityId) {
-            return Index;
-        }
-    }
-    return INDEX_NONE;
-}

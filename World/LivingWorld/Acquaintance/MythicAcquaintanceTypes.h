@@ -5,6 +5,7 @@
 #include "GameplayTagContainer.h"
 #include "NativeGameplayTags.h"
 #include "World/Entity/MythicEntityId.h"
+#include "Net/Serialization/FastArraySerializer.h"
 #include "MythicAcquaintanceTypes.generated.h"
 
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_NPC_WARMTH_HOSTILE)
@@ -22,7 +23,8 @@ enum class EMythicNpcInteraction : uint8 {
     Saved,
     Attacked,
     Killed,
-    KilledKin
+    KilledKin,
+    Complimented
 };
 
 UENUM(BlueprintType)
@@ -41,21 +43,58 @@ enum class EMythicNpcRelationFlags : uint32 {
     Traded = 1 << 1,
     QuestHelped = 1 << 2,
     Saved = 1 << 3,
+    Complimented = 1 << 5,
     Wronged = 1 << 4,
 };
 ENUM_CLASS_FLAGS(EMythicNpcRelationFlags)
 
+// Contacts append during play. A restore may replace rows, including their Fast Array replication ids.
+struct FMythicContactIndex {
+    TMap<FMythicEntityId, int32> ById;
+
+    template <typename T>
+    const T *Find(const TArray<T> &Rows, const FMythicEntityId &Id) const {
+        const auto *Slot = ById.Find(Id);
+        return Slot ? &Rows[*Slot] : nullptr;
+    }
+
+    template <typename T>
+    T *Edit(TArray<T> &Rows, const FMythicEntityId &Id, bool bCreate = true) {
+        if (!Id.IsValid()) return nullptr;
+        if (const auto *Slot = ById.Find(Id)) return &Rows[*Slot];
+        if (!bCreate) return nullptr;
+        ById.Add(Id, Rows.Num());
+        auto &Row = Rows.AddDefaulted_GetRef();
+        Row.EntityId = Id;
+        return &Row;
+    }
+
+    template <typename T>
+    void IndexAdded(const TArray<T> &Rows) {
+        for (int32 i = ById.Num(); i < Rows.Num(); ++i) ById.Add(Rows[i].EntityId, i);
+    }
+
+    template <typename T>
+    void Restore(FFastArraySerializer &Array, TArray<T> &Rows, const TArray<T> &Saved) {
+        if (&Rows == &Saved) return;
+        Rows.Reset(Saved.Num());
+        ById.Reset();
+        ById.Reserve(Saved.Num());
+        for (const auto &Entry : Saved) {
+            if (auto *Row = Edit(Rows, Entry.EntityId)) *Row = Entry;
+        }
+        Array.MarkArrayDirty();
+        for (auto &Row : Rows) Array.MarkItemDirty(Row);
+    }
+};
+
 USTRUCT(BlueprintType)
-struct FMythicNpcRelation {
+struct FMythicNpcRelation : public FFastArraySerializerItem {
     GENERATED_BODY()
 
     UPROPERTY(SaveGame)
     FMythicEntityId EntityId;
 
-    UPROPERTY(SaveGame)
-    uint32 NpcNameHash = 0;
-
-    // Affiliation of the NPC (AI.Affiliation.*) at last contact — grudges outlive the pawn, so cache the tag.
     UPROPERTY(BlueprintReadOnly, SaveGame, Category = "Acquaintance")
     FGameplayTag Faction;
 
@@ -75,10 +114,6 @@ struct FMythicNpcRelation {
 USTRUCT(BlueprintType)
 struct FMythicAcquaintanceConfig {
     GENERATED_BODY()
-
-    /** Hard cap on remembered NPCs per player (LRU eviction beyond it — a person only holds so many faces). */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acquaintance", meta = (ClampMin = "1"))
-    int32 MaxRelations = 64;
 
     /** Warmth decayed toward neutral (0) per in-world day of no contact. 0 disables decay. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acquaintance", meta = (ClampMin = "0.0"))
@@ -117,6 +152,7 @@ struct FMythicAcquaintanceRules {
 
     static EMythicNpcRelationFlags FlagFor(EMythicNpcInteraction Interaction) {
         switch (Interaction) {
+        case EMythicNpcInteraction::Complimented: return EMythicNpcRelationFlags::Complimented;
         case EMythicNpcInteraction::Met: return EMythicNpcRelationFlags::Met;
         case EMythicNpcInteraction::Traded: return EMythicNpcRelationFlags::Traded;
         case EMythicNpcInteraction::QuestHelped: return EMythicNpcRelationFlags::QuestHelped;
@@ -146,106 +182,22 @@ struct FMythicAcquaintanceRules {
         return 0.0f;
     }
 
-    static uint32 KeyHashForEntity(const FMythicEntityId &EntityId) {
-        if (!EntityId.IsValid()) {
-            return 0u;
-        }
-        const uint32 Hash = GetTypeHash(EntityId);
-        return Hash != 0u ? Hash : 1u;
-    }
+    struct FChange {
+        float Warmth = 0.f;
+        FMythicNpcRelation *Updated = nullptr;
+    };
 
-    static FMythicNpcRelation *FindRelation(TArray<FMythicNpcRelation> &Relations, uint32 NpcNameHash) {
-        return Relations.FindByPredicate([NpcNameHash](const FMythicNpcRelation &R) { return R.NpcNameHash == NpcNameHash; });
-    }
-    static const FMythicNpcRelation *FindRelation(const TArray<FMythicNpcRelation> &Relations, uint32 NpcNameHash) {
-        return Relations.FindByPredicate([NpcNameHash](const FMythicNpcRelation &R) { return R.NpcNameHash == NpcNameHash; });
-    }
-
-    static int32 FindRelationIndex(const TArray<FMythicNpcRelation> &Relations, const FMythicEntityId &EntityId) {
-        if (!EntityId.IsValid()) {
-            return INDEX_NONE;
-        }
-        const int32 ExactIndex = Relations.IndexOfByPredicate([&EntityId](const FMythicNpcRelation &R) {
-            return R.EntityId == EntityId;
-        });
-        if (ExactIndex != INDEX_NONE) {
-            return ExactIndex;
-        }
-        const uint32 KeyHash = KeyHashForEntity(EntityId);
-        return Relations.IndexOfByPredicate([KeyHash](const FMythicNpcRelation &R) {
-            return !R.EntityId.IsValid() && R.NpcNameHash == KeyHash;
-        });
-    }
-
-    static FMythicNpcRelation *FindRelation(TArray<FMythicNpcRelation> &Relations, const FMythicEntityId &EntityId) {
-        const int32 Index = FindRelationIndex(Relations, EntityId);
-        return Index != INDEX_NONE ? &Relations[Index] : nullptr;
-    }
-    static const FMythicNpcRelation *FindRelation(const TArray<FMythicNpcRelation> &Relations, const FMythicEntityId &EntityId) {
-        const int32 Index = FindRelationIndex(Relations, EntityId);
-        return Index != INDEX_NONE ? &Relations[Index] : nullptr;
-    }
-
-    static FMythicNpcRelation &AddRelationSlot(TArray<FMythicNpcRelation> &Relations, const FMythicEntityId &EntityId,
-                                               uint32 NpcNameHash, const FMythicAcquaintanceConfig &Config) {
-        const int32 Cap = FMath::Max(1, Config.MaxRelations);
-        while (Relations.Num() >= Cap) {
-            int32 OldestIdx = 0;
-            for (int32 i = 1; i < Relations.Num(); ++i) {
-                if (Relations[i].LastInteractionTime < Relations[OldestIdx].LastInteractionTime) {
-                    OldestIdx = i;
-                }
-            }
-            Relations.RemoveAt(OldestIdx, 1, EAllowShrinking::No);
-        }
-        FMythicNpcRelation NewRel;
-        NewRel.EntityId = EntityId;
-        NewRel.NpcNameHash = NpcNameHash;
-        return Relations[Relations.Add(NewRel)];
-    }
-
-    static float ApplyToRelationRow(FMythicNpcRelation &Rel, FGameplayTag Faction, EMythicNpcInteraction Interaction,
-                                    double Now, const FMythicAcquaintanceConfig &Config) {
-        Rel.Warmth = DecayedWarmth(Rel.Warmth, Rel.LastInteractionTime, Now, Config.DecayPerDay, Config.SecondsPerWorldDay);
-        Rel.Warmth = FMath::Clamp(Rel.Warmth + WarmthDeltaFor(Interaction, Config), WarmthMin, WarmthMax);
-        Rel.Flags |= static_cast<uint32>(FlagFor(Interaction));
-        Rel.LastInteractionTime = Now;
-        if (Faction.IsValid()) {
-            Rel.Faction = Faction;
-        }
-        return Rel.Warmth;
-    }
-
-    static float ApplyInteraction(TArray<FMythicNpcRelation> &Relations, uint32 NpcNameHash, FGameplayTag Faction,
-                                  EMythicNpcInteraction Interaction, double Now, const FMythicAcquaintanceConfig &Config) {
-        if (NpcNameHash == 0) {
-            return 0.0f;
-        }
-        FMythicNpcRelation *Rel = FindRelation(Relations, NpcNameHash);
-        if (!Rel) {
-            Rel = &AddRelationSlot(Relations, FMythicEntityId(), NpcNameHash, Config);
-        }
-        return ApplyToRelationRow(*Rel, Faction, Interaction, Now, Config);
-    }
-
-    static float ApplyInteraction(TArray<FMythicNpcRelation> &Relations, const FMythicEntityId &EntityId, FGameplayTag Faction,
-                                  EMythicNpcInteraction Interaction, double Now, const FMythicAcquaintanceConfig &Config) {
-        const uint32 KeyHash = KeyHashForEntity(EntityId);
-        if (KeyHash == 0) {
-            return 0.0f;
-        }
-        FMythicNpcRelation *Rel = FindRelation(Relations, EntityId);
-        if (!Rel) {
-            Rel = &AddRelationSlot(Relations, EntityId, KeyHash, Config);
-        } else {
-            if (!Rel->EntityId.IsValid()) {
-                Rel->EntityId = EntityId;
-            }
-            if (Rel->NpcNameHash == 0) {
-                Rel->NpcNameHash = KeyHash;
-            }
-        }
-        return ApplyToRelationRow(*Rel, Faction, Interaction, Now, Config);
+    static FChange ApplyInteraction(FMythicContactIndex &Index, TArray<FMythicNpcRelation> &Rows, const FMythicEntityId &Id,
+                                    FGameplayTag Faction, EMythicNpcInteraction Interaction, double Now, const FMythicAcquaintanceConfig &Config) {
+        auto *Row = Index.Edit(Rows, Id);
+        if (!Row) return {};
+        const float Current = DecayedWarmth(Row->Warmth, Row->LastInteractionTime, Now, Config.DecayPerDay, Config.SecondsPerWorldDay);
+        if (Interaction == EMythicNpcInteraction::Met && Row->HasFlag(EMythicNpcRelationFlags::Met)) return {Current};
+        Row->Warmth = FMath::Clamp(Current + WarmthDeltaFor(Interaction, Config), WarmthMin, WarmthMax);
+        Row->Flags |= static_cast<uint32>(FlagFor(Interaction));
+        Row->LastInteractionTime = Now;
+        if (Faction.IsValid()) Row->Faction = Faction;
+        return {Row->Warmth, Row};
     }
 
     static EMythicWarmthTier WarmthTier(float Warmth) {

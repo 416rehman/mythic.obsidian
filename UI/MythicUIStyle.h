@@ -123,6 +123,10 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Metrics")
     float SectionHeadingGap = 6.0f;
 
+    /** Preferred width of the Talk panel in Slate units. Raise it to wrap fewer words and cover more of the view. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Metrics", meta = (ClampMin = "1.0"))
+    float DialogueWidth;
+
     /** Every generated list scrolls with the same bar. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Metrics")
     float ScrollBarThickness = 6.0f;

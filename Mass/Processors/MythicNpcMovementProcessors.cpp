@@ -251,7 +251,7 @@ void UMythicNpcMovementProcessor::Execute(FMassEntityManager& Manager, FMassExec
             const auto& Target = Targets[i];
             auto& Key = Animation[i];
             const bool bWalk = Target.GetCurrentAction() == EMassMovementAction::Move || !Goals[i].DesiredVelocity.IsNearlyZero();
-            const bool bFaceTarget = Routes[i].bHold;
+            const bool bFaceTarget = Routes[i].bHold || (Routes[i].bConversing && Routes[i].CanPauseForTalk());
             if (!bWalk && !Key.bMoving && !bFaceTarget) continue;
             const float Step = Ticks[i].DeltaTime;
             auto& Transform = Transforms[i].GetMutableTransform();

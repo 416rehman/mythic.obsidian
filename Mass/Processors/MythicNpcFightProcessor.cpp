@@ -233,11 +233,18 @@ struct FMythicNpcNeighbourhood {
             }
         }
         if (const auto* Known = Player.GetAcquaintanceComponent()) {
-            for (const auto& Record : Known->GetRelations()) {
-                const auto* Observer = ById.Find(Record.EntityId);
-                if (!Observer) continue;
+            auto Remember = [&](int32 Observer, const FMythicNpcRelation& Record) {
                 const float Warmth = Known->WarmthAt(Record, Now);
-                if (Warmth != 0.f) Memories.Add({*Observer, Index}, Warmth / FMythicAcquaintanceRules::WarmthMax);
+                if (Warmth != 0.f) Memories.Add({Observer, Index}, Warmth / FMythicAcquaintanceRules::WarmthMax);
+            };
+            if (Known->GetRelationCount() > ById.Num()) {
+                for (const auto& Pair : ById) {
+                    if (const auto* Contact = Known->FindContact(Pair.Key)) Remember(Pair.Value, *Contact);
+                }
+            } else {
+                for (const auto& Record : Known->GetRelations()) {
+                    if (const auto* Observer = ById.Find(Record.EntityId)) Remember(*Observer, Record);
+                }
             }
         }
         const auto* Database = Living.GetFactionDatabase();

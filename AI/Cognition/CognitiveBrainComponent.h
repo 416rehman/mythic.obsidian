@@ -22,6 +22,7 @@ struct FMythicDecisionUtility;
 enum class EMythicSchedulePhase : uint8;
 class AMythicPlayerController;
 struct FMythicPartyMember;
+class AMythicPlayerState;
 
 UCLASS()
 class MYTHIC_API UMythicCognitiveBrainSubsystem : public UMythicAuthorityWorldSubsystem, public IMythicContextActionProvider {
@@ -37,6 +38,8 @@ public:
         FGameplayTag ActionTag, int64 Revision, FGameplayTag &Failure) const override;
     virtual bool ExecuteContextAction_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
         FGameplayTag ActionTag, int64 Revision, FGameplayTag &Failure) override;
+
+    static bool CanConverse(const AMythicPlayerState *Player, const FMythicEntityId &Speaker, float *RefreshSeconds = nullptr);
 
     const FMythicEngagementSlots &GetEngagements() const { return Engagements; }
     EMythicEngagementAction RequestStrike(const FMythicEntityId &Attacker, const FMythicEntityId &Target,
@@ -66,7 +69,20 @@ private:
     friend class AMythicAIController;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FMythicCognitiveBatchTest;
+    friend class FMythicMassConversationTest;
 #endif
+    struct FListener {
+        TWeakObjectPtr<AMythicPlayerState> Player;
+        double NextCheck = 0.;
+    };
+    struct FConversation {
+        FMythicEntityId Speaker;
+        TArray<FListener, TInlineAllocator<1>> Listeners;
+    };
+
+    TMap<FMassEntityHandle, FConversation> Conversations;
+    void UpdateConversations(UWorld &World);
+
     FMythicEngagementSlots Engagements;
     FDelegateHandle RetiredHandle;
     struct FSlot {

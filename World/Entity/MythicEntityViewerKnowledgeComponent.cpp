@@ -127,8 +127,10 @@ bool UMythicEntityViewerKnowledgeComponent::GetKnowledgeForSubject(
 
 bool UMythicEntityViewerKnowledgeComponent::IsSubjectRecognized(
     const FMythicEntityPresentationInstance Subject) const {
-    FMythicEntityKnowledgeView Knowledge;
-    return GetKnowledgeForSubject(Subject, Knowledge);
+    const int32 Index = FindBindingIndex(Subject);
+    if (!RecognitionBindings.Items.IsValidIndex(Index)) return false;
+    const auto &Binding = RecognitionBindings.Items[Index];
+    return Binding.EntityId.IsValid() && !Binding.IsExpired(GetSynchronizedServerTimeSeconds());
 }
 
 int32 UMythicEntityViewerKnowledgeComponent::GetActiveRecognitionCount() const {
@@ -180,15 +182,7 @@ bool UMythicEntityViewerKnowledgeComponent::AuthorityReplaceLearnedDossier(
         FMythicEntityKnowledgeRules::Sanitize(LearnedKnowledge);
     int32 DossierIndex = FindDossierIndex(EntityId);
     if (DossierIndex == INDEX_NONE) {
-        const int32 EffectiveCap =
-            FMath::Clamp(MaxLearnedDossiers, 64,
-                         AbsoluteMaximumLearnedDossiers);
-        if (LearnedDossiers.Num() >= EffectiveCap) {
-            UE_LOG(LogMythicEntityViewerKnowledge, Error,
-                   TEXT("Rejected a new learned dossier at the durable cap of %d; existing player knowledge was preserved."),
-                   EffectiveCap);
-            return false;
-        }
+        DossierSlots.Add(EntityId, LearnedDossiers.Num());
         FMythicEntityLearnedDossier &Added = LearnedDossiers.AddDefaulted_GetRef();
         Added.EntityId = EntityId;
         Added.LearnedKnowledge = SafeKnowledge;
@@ -301,7 +295,6 @@ bool UMythicEntityViewerKnowledgeComponent::AuthorityGrantRecognition(
         Existing.Knowledge.bRecognitionGranted = true;
         Existing.KnowledgeRevision = Dossier.KnowledgeRevision;
         Existing.ExpiryServerTimeSeconds = Expiry;
-        Existing.AuthorityTouchSerial = AllocateBindingTouchSerial();
         RecognitionBindings.MarkItemDirty(Existing);
         PublishRevision();
         ScheduleAuthorityExpiryTimer();
@@ -309,23 +302,6 @@ bool UMythicEntityViewerKnowledgeComponent::AuthorityGrantRecognition(
     }
 
     AuthorityPruneExpiredRecognition(GetSynchronizedServerTimeSeconds());
-    const int32 EffectiveCap =
-        FMath::Clamp(MaxRecognitionBindings, 8,
-                     AbsoluteMaximumRecognitionBindings);
-    if (RecognitionBindings.Items.Num() >= EffectiveCap) {
-        int32 LeastRecentIndex = 0;
-        for (int32 Index = 1; Index < RecognitionBindings.Items.Num(); ++Index) {
-            if (RecognitionBindings.Items[Index].AuthorityTouchSerial
-                < RecognitionBindings.Items[LeastRecentIndex]
-                      .AuthorityTouchSerial) {
-                LeastRecentIndex = Index;
-            }
-        }
-        RecognitionBindings.Items.RemoveAtSwap(LeastRecentIndex, 1,
-                                                EAllowShrinking::No);
-        RecognitionBindings.MarkArrayDirty();
-    }
-
     FMythicReplicatedEntityRecognition &Added =
         RecognitionBindings.Items.AddDefaulted_GetRef();
     Added.Subject = Subject;
@@ -334,7 +310,6 @@ bool UMythicEntityViewerKnowledgeComponent::AuthorityGrantRecognition(
     Added.Knowledge.bRecognitionGranted = true;
     Added.KnowledgeRevision = Dossier.KnowledgeRevision;
     Added.ExpiryServerTimeSeconds = Expiry;
-    Added.AuthorityTouchSerial = AllocateBindingTouchSerial();
     RecognitionBindings.MarkItemDirty(Added);
     PublishRevision();
     ScheduleAuthorityExpiryTimer();
@@ -430,34 +405,18 @@ bool UMythicEntityViewerKnowledgeComponent::AuthorityRestoreLearnedDossiers(
         return false;
     }
 
-    const int32 EffectiveCap =
-        FMath::Clamp(MaxLearnedDossiers, 64,
-                     AbsoluteMaximumLearnedDossiers);
     TArray<FMythicEntityLearnedDossier> Restored;
-    Restored.Reserve(FMath::Min(SavedDossiers.Num(), EffectiveCap));
-    for (const FMythicEntityLearnedDossier &Saved : SavedDossiers) {
-        if (!Saved.EntityId.IsValid()) {
-            continue;
-        }
-        const FMythicEntityKnowledgeView Safe =
-            FMythicEntityKnowledgeRules::Sanitize(Saved.LearnedKnowledge);
-        const int32 DuplicateIndex =
-            FMythicEntityKnowledgeRules::FindDossierIndex(Restored,
-                                                           Saved.EntityId);
-        if (Restored.IsValidIndex(DuplicateIndex)) {
-            Restored[DuplicateIndex].LearnedKnowledge = Safe;
-            Restored[DuplicateIndex].KnowledgeRevision =
-                Saved.KnowledgeRevision == 0 ? 1 : Saved.KnowledgeRevision;
-            continue;
-        }
-        if (Restored.Num() >= EffectiveCap) {
-            break;
-        }
-        FMythicEntityLearnedDossier &Added = Restored.AddDefaulted_GetRef();
-        Added.EntityId = Saved.EntityId;
-        Added.LearnedKnowledge = Safe;
-        Added.KnowledgeRevision =
-            Saved.KnowledgeRevision == 0 ? 1 : Saved.KnowledgeRevision;
+    Restored.Reserve(SavedDossiers.Num());
+    DossierSlots.Reset();
+    DossierSlots.Reserve(SavedDossiers.Num());
+    for (const auto &Saved : SavedDossiers) {
+        if (!Saved.EntityId.IsValid()) continue;
+        const int32 Slot = DossierSlots.FindOrAdd(Saved.EntityId, Restored.Num());
+        if (Slot == Restored.Num()) Restored.AddDefaulted();
+        auto &Row = Restored[Slot];
+        Row.EntityId = Saved.EntityId;
+        Row.LearnedKnowledge = FMythicEntityKnowledgeRules::Sanitize(Saved.LearnedKnowledge);
+        Row.KnowledgeRevision = Saved.KnowledgeRevision == 0 ? 1 : Saved.KnowledgeRevision;
     }
     LearnedDossiers = MoveTemp(Restored);
     for (const FMythicEntityLearnedDossier &Dossier : LearnedDossiers) {
@@ -509,37 +468,26 @@ double UMythicEntityViewerKnowledgeComponent::GetSynchronizedServerTimeSeconds()
 
 int32 UMythicEntityViewerKnowledgeComponent::FindBindingIndex(
     const FMythicEntityPresentationInstance &Subject) const {
-    if (!Subject.IsValid()) {
-        return INDEX_NONE;
+    if (!Subject.IsValid()) return INDEX_NONE;
+    const auto &Bindings = RecognitionBindings.Items;
+    if (RecognitionSlots.Num() != Bindings.Num()) {
+        RecognitionSlots.Reset();
+        for (int32 i = 0; i < Bindings.Num(); ++i) RecognitionSlots.Add(Bindings[i].Subject, i);
     }
-    return RecognitionBindings.Items.IndexOfByPredicate(
-        [&Subject](const FMythicReplicatedEntityRecognition &Binding) {
-            return Binding.Subject == Subject;
-        });
+    const auto *Slot = RecognitionSlots.Find(Subject);
+    return Slot ? *Slot : INDEX_NONE;
 }
 
 int32 UMythicEntityViewerKnowledgeComponent::FindDossierIndex(
     const FMythicEntityId &EntityId) const {
-    return FMythicEntityKnowledgeRules::FindDossierIndex(LearnedDossiers,
-                                                          EntityId);
+    const auto *Slot = DossierSlots.Find(EntityId);
+    return Slot ? *Slot : INDEX_NONE;
 }
 
 uint32 UMythicEntityViewerKnowledgeComponent::AdvanceKnowledgeRevision(
     const uint32 CurrentRevision) const {
     const uint32 Next = CurrentRevision + 1;
     return Next == 0 ? 1 : Next;
-}
-
-uint64 UMythicEntityViewerKnowledgeComponent::AllocateBindingTouchSerial() {
-    if (NextBindingTouchSerial == 0) {
-        uint64 Serial = 1;
-        for (FMythicReplicatedEntityRecognition &Binding :
-             RecognitionBindings.Items) {
-            Binding.AuthorityTouchSerial = Serial++;
-        }
-        NextBindingTouchSerial = Serial;
-    }
-    return NextBindingTouchSerial++;
 }
 
 bool UMythicEntityViewerKnowledgeComponent::ValidateAuthoritySubjectBinding(
@@ -584,6 +532,7 @@ int32 UMythicEntityViewerKnowledgeComponent::RemoveBindingsByPredicate(
     RecognitionBindings.Items.RemoveAllSwap(Predicate, EAllowShrinking::No);
     const int32 Removed = Before - RecognitionBindings.Items.Num();
     if (Removed > 0) {
+        RecognitionSlots.Reset();
         RecognitionBindings.MarkArrayDirty();
     }
     return Removed;
@@ -614,6 +563,8 @@ void UMythicEntityViewerKnowledgeComponent::PublishRevision() {
 }
 
 void UMythicEntityViewerKnowledgeComponent::QueueReplicatedRevision() {
+    // A replication delta can replace a subject without changing the number of bindings.
+    RecognitionSlots.Reset();
     if (bReplicatedRevisionQueued) {
         return;
     }

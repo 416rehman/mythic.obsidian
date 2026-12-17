@@ -221,12 +221,7 @@ void FMythicDeathRecord::NotifyMemory(AActor *Owner, const FMythicCorpseIdentity
 
     if (KillerPS) {
         if (UMythicAcquaintanceComponent *Acquaintance = KillerPS->GetAcquaintanceComponent()) {
-            if (Identity.SourceEntityId.IsValid()) {
                 Acquaintance->ServerRecordInteraction(Identity.SourceEntityId, Record.Faction, EMythicNpcInteraction::Killed);
-            }
-            else {
-                Acquaintance->ServerRecordInteraction(Record.SourceNameHash, Record.Faction, EMythicNpcInteraction::Killed);
-            }
         }
     }
 
@@ -238,14 +233,8 @@ void FMythicDeathRecord::NotifyMemory(AActor *Owner, const FMythicCorpseIdentity
             }
             if (UMythicDossierComponent *DossierComp = MythicPS->GetDossierComponent()) {
                 const bool bIsKiller = (MythicPS == KillerPS);
-                if (Identity.SourceEntityId.IsValid()) {
-                    DossierComp->ServerRecordNpcDeath(Identity.SourceEntityId, KillerNameHash, Record.DisplayName,
-                                                      Record.Faction, Record.RoleTag, bIsKiller);
-                }
-                else {
-                    DossierComp->ServerRecordNpcDeath(Record.SourceNameHash, KillerNameHash, Record.DisplayName,
-                                                      Record.Faction, Record.RoleTag, bIsKiller);
-                }
+                DossierComp->ServerRecordNpcDeath(Identity.SourceEntityId, KillerNameHash, Record.DisplayName,
+                                                   Record.Faction, Record.RoleTag, bIsKiller);
             }
         }
     }

@@ -9,7 +9,6 @@
 #include "Itemization/InventoryProviderInterface.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
-#include "AI/NPCs/MythicSocialVerbs.h"
 #include "AI/Party/MythicPartyTypes.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/Feedback/MythicCombatTextTypes.h"
@@ -54,6 +53,7 @@ class AMythicStorageContainer;
 class AMythicVendor;
 class AMythicPlayerStall;
 enum class EMythicTradeResult : uint8;
+class UObjectiveDefinition;
 class AMythicNPCCharacter;
 
 class UMythicCheatManager;
@@ -606,21 +606,13 @@ public:
                                        const FText &Message, FGameplayTag Reason = FGameplayTag(),
                                        bool bPrecheck = false);
 
-    UFUNCTION(Server, Reliable, WithValidation, Category = "Dialogue")
-    void ServerRequestNpcDialogue(AMythicNPCCharacter *NPC);
-
-    UFUNCTION(Client, Reliable, Category = "Dialogue")
-    void ClientReceiveNpcDialogue(AMythicNPCCharacter *NPC, const FText &Line);
+    bool CanContinueContextAction(const FMythicEntityPresentationInstance &Subject,
+                                  const UMythicContextActionDefinition &Definition, float *RefreshSeconds = nullptr);
+    void RecordConversation(FGameplayTag NpcTag, UObjectiveDefinition *Offer);
 
     /** Opens an already-authorized NPC service surface only on this controller's owning client. */
     UFUNCTION(Client, Reliable, Category = "Trade")
     void ClientOpenNpcTrade(AMythicNPCCharacter *NPC);
-
-    UFUNCTION(Server, Reliable, WithValidation, Category = "Social")
-    void ServerPerformSocialVerb(AMythicNPCCharacter *NPC, EMythicSocialVerb Verb);
-
-    UFUNCTION(Client, Reliable, Category = "Social")
-    void ClientReceiveSocialReaction(AMythicNPCCharacter *NPC, EMythicSocialVerb Verb, EMythicSocialReaction Reaction, const FText &Line);
 
     /**
      * Writes one session rule for everyone. Only the session admin's server copy is trusted; a non-admin gets a HUD
@@ -628,8 +620,6 @@ public:
      */
     UFUNCTION(Server, Reliable, WithValidation, Category = "Session")
     void ServerSetSessionRule(FGameplayTag Rule, float Value);
-
-    void OfferNpcQuestIfAny(AMythicNPCCharacter *NPC);
 
     /**
      * Delivers one bounded, server-resolved harvest outcome to the owning client. Unreliable is deliberate because

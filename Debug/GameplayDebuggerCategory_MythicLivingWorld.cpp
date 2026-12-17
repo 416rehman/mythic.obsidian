@@ -58,13 +58,7 @@
 
 #include "AI/Party/PartySubsystem.h"
 #include "AI/Party/MythicPartyTypes.h"
-#include "AI/NPCs/MythicAIController.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "Character/Appearance/MythicAppearanceRenderer.h"
-#include "AI/NPCs/MythicSocialVerbs.h"
 #include "World/LivingWorld/Activities/ActivityTypes.h"
-#include "World/LivingWorld/Factions/FactionColor.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Cognition/CognitiveTypes.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
@@ -274,21 +268,6 @@ const TCHAR *SeasonToString(ESeason S) {
     }
 }
 
-const TCHAR *PhaseToString(EMythicSchedulePhase P) {
-    switch (P) {
-    case EMythicSchedulePhase::Work:
-        return TEXT("Work");
-    case EMythicSchedulePhase::Rest:
-        return TEXT("Rest");
-    case EMythicSchedulePhase::Social:
-        return TEXT("Social");
-    case EMythicSchedulePhase::Travel:
-        return TEXT("Travel");
-    default:
-        return TEXT("Idle");
-    }
-}
-
 const TCHAR *BiomeToString(EMythicBiome B) {
     switch (B) {
     case EMythicBiome::Plains:
@@ -317,19 +296,6 @@ const TCHAR *VentChannelName(int32 Idx) {
     static const TCHAR *Names[] = {TEXT("Fight"), TEXT("Flee"), TEXT("Enforce"), TEXT("Report"),
                                    TEXT("Exploit"), TEXT("Tend"), TEXT("Rally"), TEXT("Submit")};
     return (Idx >= 0 && Idx < VentChannelCount) ? Names[Idx] : TEXT("?");
-}
-
-const TCHAR *DesireTypeName(EMythicDesireType T) {
-    static const TCHAR *Names[] = {
-        TEXT("Survive"), TEXT("Defend"), TEXT("Avenge"), TEXT("Patrol"), TEXT("Trade"), TEXT("Socialize"),
-        TEXT("JoinPlayer"), TEXT("Flee"), TEXT("Rest"), TEXT("Exploit"), TEXT("Rally"), TEXT("Report"), TEXT("FollowSchedule")};
-    const int32 i = static_cast<int32>(T);
-    return (i >= 0 && i < DesireTypeCount) ? Names[i] : TEXT("?");
-}
-
-bool IsAcuteDesire(EMythicDesireType T) {
-    return T == EMythicDesireType::Survive || T == EMythicDesireType::Flee ||
-           T == EMythicDesireType::Defend || T == EMythicDesireType::Avenge;
 }
 
 FColor MoralSeverityColor(EMythicMoralSeverity S) {
@@ -371,57 +337,6 @@ const TCHAR *MoralSeverityName(EMythicMoralSeverity S) {
     }
 }
 
-const TCHAR *SocialVerbName(EMythicSocialVerb V) {
-    switch (V) {
-    case EMythicSocialVerb::Greet:
-        return TEXT("Greet");
-    case EMythicSocialVerb::Compliment:
-        return TEXT("Compliment");
-    case EMythicSocialVerb::Provoke:
-        return TEXT("Provoke");
-    case EMythicSocialVerb::Bully:
-        return TEXT("Bully");
-    case EMythicSocialVerb::Threaten:
-        return TEXT("Threaten");
-    default:
-        return TEXT("?");
-    }
-}
-
-const TCHAR *SocialReactionName(EMythicSocialReaction R) {
-    switch (R) {
-    case EMythicSocialReaction::Warm:
-        return TEXT("Warm");
-    case EMythicSocialReaction::Neutral:
-        return TEXT("Neutral");
-    case EMythicSocialReaction::Cold:
-        return TEXT("Cold");
-    case EMythicSocialReaction::Intimidated:
-        return TEXT("Intimidated");
-    case EMythicSocialReaction::Angered:
-        return TEXT("Angered");
-    case EMythicSocialReaction::CallGuards:
-        return TEXT("CallGuards");
-    default:
-        return TEXT("?");
-    }
-}
-
-const TCHAR *SocialReactionTint(EMythicSocialReaction R) {
-    switch (R) {
-    case EMythicSocialReaction::Warm:
-        return TEXT("{green}");
-    case EMythicSocialReaction::Cold:
-        return TEXT("{grey}");
-    case EMythicSocialReaction::Intimidated:
-        return TEXT("{yellow}");
-    case EMythicSocialReaction::Angered:
-    case EMythicSocialReaction::CallGuards:
-        return TEXT("{red}");
-    default:
-        return TEXT("{white}");
-    }
-}
 
 FString TagNameLeaf(const FName &TagName) {
     FString Full = TagName.ToString();
@@ -1234,6 +1149,8 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     FRepresentationTotals Totals;
     int32 Phase[5] = {};
     float MaxAmbient = 0.0f;
+    int32 WithOpponent = 0;
+    int32 WithOrder = 0;
     int32 SpyCount = 0;
     int32 VisGroupCount = 0;
     int32 DespairedCount = 0;
@@ -1247,7 +1164,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     const int32 DetailRows = FMath::Max(1, Pop.Inspection.DetailRows);
     const int32 OverlayRows = MarkerFilter.GetBudget();
     const int32 MarkerBudget = bShowEntities ? FMath::Min(OverlayRows, FMath::Max(0, GMaxShapes - ShapesDrawn)) : 0;
-    const bool bReadDetails = !bShowInspector && ActiveDetail == PopulationPane;
+    const bool bReadDetails = !bShowInspector && (ActiveDetail == PopulationPane || ActiveDetail == CognitionPane);
     const bool bReadSocial = bShowRelationships || (!bShowInspector && ActiveDetail == SocialPane);
     TMythicDebugPopulationSample<FMassEntityMarker> PopulationSample(MarkerBudget, MarkerPage);
     TArray<FMassEntityMarker> Nearest;
@@ -1347,6 +1264,11 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 const auto* Schedule = Rows.Schedules.IsEmpty() ? nullptr : &Rows.Schedules[Index];
                 const auto* Habitat = Ecology.IsEmpty() ? nullptr : &Ecology[Index];
                 const auto* Mood = Moods.IsEmpty() ? nullptr : &Moods[Index];
+                if (!Rows.Fights.IsEmpty()) {
+                    const auto &Fight = Rows.Fights[Index];
+                    WithOpponent += Fight.Opponent.IsValid();
+                    WithOrder += Fight.bOrdered;
+                }
                 if (Schedule) ++Phase[FMath::Clamp(static_cast<int32>(Schedule->Phase), 0, 4)];
                 if (Mood) {
                     DespairedCount += Mood->bDespaired;
@@ -2244,19 +2166,8 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 Detail += TEXT("  {grey}(no companions)\n");
             }
         }
-        int32 NearbyEmbodied = 0;
-        int32 NearbyWithTarget = 0;
-        for (TActorIterator<AMythicAIController> It(World); It; ++It) {
-            AMythicAIController *AICon = *It;
-            if (!AICon || !AICon->GetPawn()) {
-                continue;
-            }
-            ++NearbyEmbodied;
-            if (AICon->GetCurrentHostileTarget()) {
-                ++NearbyWithTarget;
-            }
-        }
-        Detail += FString::Printf(TEXT("{white}Embodied AI controllers: {yellow}%d{white} | with a hostile target: {red}%d{white}\n"), NearbyEmbodied, NearbyWithTarget);
+        Detail += FString::Printf(TEXT("{white}Mass NPCs with an opponent {red}%d{white} | with attack orders {yellow}%d{white}\n"),
+                                  WithOpponent, WithOrder);
         break;
     }
     case EventsPane: {
@@ -2382,84 +2293,14 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     }
     case CognitionPane: {
         Detail += TEXT("{cyan}Cognition{white}\n");
-        int32 Shown = 0;
-        for (TActorIterator<AMythicNPCCharacter> It(World); It && Shown < 12; ++It) {
-            AMythicNPCCharacter *NPC = *It;
-            UMythicCognitiveBrainComponent *B = NPC ? NPC->CognitiveBrain : nullptr;
-            if (!B) {
-                continue;
-            }
-            ++Shown;
-            const FMythicIntention &Intent = B->GetCurrentIntention();
-            const FMythicCellCoord Home = B->GetHomeCell();
-            const FMythicCellCoord Work = B->GetCachedWorkCell();
-            Detail += FString::Printf(TEXT("{white}%s F%d%s role %s phase %s home(%d,%d) work(%d,%d)\n"),
-                                      *B->GetDisplayName().ToString(), B->GetFaction().Index,
-                                      B->IsSpyBrain() ? *FString::Printf(TEXT(" {red}[SPY trueF%d]{white}"), B->GetTrueFaction().Index) : TEXT(""),
-                                      *B->GetRole().GetTagName().ToString(), PhaseToString(B->GetCachedSchedulePhase()),
-                                      Home.X, Home.Y, Work.X, Work.Y);
-            if (Intent.bValid) {
-                const TCHAR *DTint = IsAcuteDesire(Intent.Desire.Type) ? TEXT("{red}") : TEXT("{yellow}");
-                Detail += FString::Printf(TEXT("  Intention: %s%s{white} u=%.2f age %.0fs%s\n"),
-                                          DTint, DesireTypeName(Intent.Desire.Type), Intent.Desire.Utility,
-                                          RecordTime - Intent.CommitTime, Intent.bStarted ? TEXT(" {green}started{white}") : TEXT(""));
-            } else {
-                Detail += TEXT("  Intention: {grey}(none committed)\n");
-            }
-            TArray<FMythicBelief> Beliefs = B->GetBeliefsCopy();
-            Beliefs.Sort([](const FMythicBelief &A, const FMythicBelief &C) { return A.Confidence > C.Confidence; });
-            const int32 NB = FMath::Min(Beliefs.Num(), 4);
-            for (int32 b = 0; b < NB; ++b) {
-                const FMythicBelief &Bel = Beliefs[b];
-                Detail += FString::Printf(TEXT("    bel %s @(%d,%d) conf {yellow}%.2f{white} hops %d age %.0fs\n"),
-                                          *Bel.EventTag.ToString(), Bel.Cell.X, Bel.Cell.Y, Bel.Confidence,
-                                          Bel.PropagationHops, RecordTime - Bel.FormationTime);
-            }
-            TArray<FMythicDesire> Desires = B->GetLastDesiresCopy();
-            Desires.Sort([](const FMythicDesire &A, const FMythicDesire &C) { return A.Utility > C.Utility; });
-            const int32 ND = FMath::Min(Desires.Num(), 3);
-            if (ND > 0) {
-                FString DLine = TEXT("    D:");
-                for (int32 d = 0; d < ND; ++d) {
-                    DLine += FString::Printf(TEXT(" %s %.2f"), DesireTypeName(Desires[d].Type), Desires[d].Utility);
-                }
-                Detail += DLine + TEXT("\n");
-            }
-
-            const FGameplayTag ActivityTag = NPC->GetCurrentActivityTag();
-            EMythicSocialVerb LastVerb = EMythicSocialVerb::Greet;
-            EMythicSocialReaction LastReact = EMythicSocialReaction::Neutral;
-            double LastReactTime = 0.0;
-            const bool bHasReaction = NPC->GetLastSocialReaction(LastVerb, LastReact, LastReactTime);
-            {
-                FString ActStr = ActivityTag.IsValid()
-                                     ? FString::Printf(TEXT("{yellow}%s{white}"), *TagNameLeaf(ActivityTag.GetTagName()))
-                                     : TEXT("{grey}(none){white}");
-                FString ReactStr = bHasReaction
-                                       ? FString::Printf(TEXT("%s%s -> %s%s {grey}%.0fs ago{white}"), SocialVerbName(LastVerb),
-                                                         TEXT("{white}"), SocialReactionTint(LastReact), SocialReactionName(LastReact),
-                                                         WorldTime - LastReactTime)
-                                       : TEXT("{grey}(none yet){white}");
-                Detail += FString::Printf(TEXT("    activity %s  lastReact %s\n"), *ActStr, *ReactStr);
-            }
-            {
-                const FMythicFactionId Fac = B->GetFaction();
-                FColor FacCol = MythicFactionColor::DeterministicColorForId(Fac.IsValid() ? Fac.Index : 0);
-                if (FDB && Fac.IsValid()) {
-                    FMythicFactionData FData;
-                    if (FDB->GetFaction(Fac, FData)) {
-                        FacCol = MythicFactionColor::GetFactionColor(FData, Fac.Index);
-                    }
-                }
-                const auto& Look = NPC->GetAmbientAppearanceRenderer()->GetPublicState();
-                Detail += FString::Printf(
-                    TEXT("    frame {yellow}%s{white} parts %d revision %d  faction #%02X%02X%02X\n"),
-                    *Look.Frame.ToString(), Look.Parts.Num(), Look.Revision, FacCol.R, FacCol.G, FacCol.B);
-            }
+        for (const auto &Entry : Nearest) {
+            const auto Entity = Entry.Representation.Entity;
+            const auto &Identity = EM.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+            const FMythicDebugEntity Subject{Identity.GetEntityId(), Entity, nullptr};
+            Detail.Appendf(TEXT("{yellow}NPC %d{white}\n"), Entity.Index);
+            Detail += MythicLivingWorldInspection::ReadTopic(EMythicInspectionTopic::Decisions, Subject, EM, *LW);
         }
-        if (Shown == 0) {
-            Detail += TEXT("{grey}(no embodied NPCs with a cognitive brain)\n");
-        }
+        if (Nearest.IsEmpty()) Detail += TEXT("{grey}No NPCs match the current filters.\n");
         break;
     }
     case HistoryPane: {

@@ -199,6 +199,8 @@ private:
         bool bPureAmbientWhisper = false;
         /** True only for ordinary neutral Whisper/Focus surfaces governed by local passive distance policy. */
         bool bPassiveNeutral = false;
+        /** Focus can mask the safety lane, so retain the underlying warning while a menu owns input. */
+        bool bKeepDuringMenu = false;
         /** True while the retained outgoing projection completes its local whole-surface release transition. */
         bool bReleasing = false;
         /**

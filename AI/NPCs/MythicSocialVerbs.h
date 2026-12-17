@@ -6,6 +6,8 @@
 #include "MythicSocialVerbs.generated.h"
 
 struct FMythicPersonalityFragment;
+struct FMythicEntityId;
+class AMythicPlayerState;
 
 UENUM(BlueprintType)
 enum class EMythicSocialVerb : uint8 {
@@ -31,23 +33,39 @@ enum class EMythicSocialReaction : uint8 {
 };
 
 USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicSocialApproach {
+    GENERATED_BODY()
+
+    /** How the speaker addresses the other person. Each approach can appear once in Talk. */
+    UPROPERTY(EditAnywhere, Category = "Conversation")
+    EMythicSocialVerb Verb = EMythicSocialVerb::Greet;
+
+    /** The line a player can choose when talking to a person. */
+    UPROPERTY(EditAnywhere, Category = "Conversation")
+    FText Label;
+
+    /** Standing points gained or lost with the listener's faction. More negative values increase the cost of provoking someone. */
+    UPROPERTY(EditAnywhere, Category = "Conversation")
+    float StandingChange = 0.f;
+
+    /** Willingness to fight from zero to one before this provocation causes an attack. Raise to make retaliation less likely. */
+    UPROPERTY(EditAnywhere, Category = "Conversation", meta = (ClampMin = "0", ClampMax = "1"))
+    float RetaliationThreshold = 0.f;
+};
+
+USTRUCT(BlueprintType)
 struct FMythicSocialReactionResult {
     GENERATED_BODY()
 
-    // The reaction band (drives the bark + the apply behavior).
     UPROPERTY(BlueprintReadOnly, Category = "Social")
     EMythicSocialReaction Reaction = EMythicSocialReaction::Neutral;
 
-    // Signed change to the player's standing toward this NPC's faction (already includes sign: + for liked verbs,
-    // - for hostile verbs). Zero when the verb produced no reputation movement (e.g. a Cold compliment).
     UPROPERTY(BlueprintReadOnly, Category = "Social")
     float StandingDelta = 0.0f;
 
-    // The NPC should turn hostile on the interacting player (drives ForceEngageTarget).
     UPROPERTY(BlueprintReadOnly, Category = "Social")
     bool bSetHostile = false;
 
-    // Nearby allied NPCs/guards should be alerted (drives the bounded radius scan + OnSignificantEvent).
     UPROPERTY(BlueprintReadOnly, Category = "Social")
     bool bAlertGuards = false;
 };
@@ -57,6 +75,9 @@ class MYTHIC_API UMythicSocialVerbLibrary : public UBlueprintFunctionLibrary {
     GENERATED_BODY()
 
 public:
+    static bool Respond(AMythicPlayerState &Player, const FMythicEntityId &Speaker, EMythicSocialVerb Verb,
+                        FMythicSocialReactionResult &Result);
+
     static FMythicSocialReactionResult ResolveReaction(
         EMythicSocialVerb V,
         const FMythicPersonalityFragment &P,
@@ -64,11 +85,6 @@ public:
         float HostileThreshold,
         float FriendlyThreshold);
 
-    /**
-     * PURE: a placeholder English fallback bark line for a (verb, reaction) pair. HONEST ART BOUNDARY — real,
-     * localized, personality-flavored lines are authored content (the NPC's brain/bark tables); this is the
-     * code-default so the system is functional before any line is written. Never empty.
-     */
     UFUNCTION(BlueprintPure, Category = "Mythic|Social")
     static FText DefaultBarkFor(EMythicSocialVerb V, EMythicSocialReaction Reaction);
 };

@@ -5,6 +5,7 @@
 #include "CommonTextBlock.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
+#include "Components/ScrollBox.h"
 #include "Components/SizeBox.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
@@ -15,10 +16,6 @@
 #include "UI/Widgets/MythicBoundActionButton.h"
 
 #define LOCTEXT_NAMESPACE "MythicDialoguePanel"
-
-namespace {
-constexpr float DialoguePanelWidth = 580.0f;
-}
 
 UMythicDialoguePanel::UMythicDialoguePanel(const FObjectInitializer &Initializer) : Super(Initializer) {
     InputConfig = EMythicWidgetInputMode::Menu;
@@ -32,10 +29,11 @@ void UMythicDialoguePanel::NativeOnInitialized() {
     UOverlay *Root = WidgetTree->ConstructWidget<UOverlay>();
     WidgetTree->RootWidget = Root;
     USizeBox *Width = WidgetTree->ConstructWidget<USizeBox>();
-    Width->SetWidthOverride(DialoguePanelWidth);
+    Width->SetWidthOverride(Style.DialogueWidth);
     UOverlaySlot *Placement = Root->AddChildToOverlay(Width);
-    Placement->SetHorizontalAlignment(HAlign_Center);
+    Placement->SetHorizontalAlignment(HAlign_Right);
     Placement->SetVerticalAlignment(VAlign_Center);
+    Placement->SetPadding(FMargin(Style.SpaceL));
 
     UCommonBorder *Panel = WidgetTree->ConstructWidget<UCommonBorder>();
     if (UClass *BorderStyle = Style.PanelBorderStyle.LoadSynchronous()) {
@@ -45,8 +43,13 @@ void UMythicDialoguePanel::NativeOnInitialized() {
     }
     Panel->SetPadding(FMargin(Style.SpaceL));
     Width->SetContent(Panel);
+    UScrollBox *Scroll = WidgetTree->ConstructWidget<UScrollBox>();
+    Scroll->SetScrollWhenFocusChanges(EScrollWhenFocusChanges::InstantScroll);
+    Scroll->SetNavigationDestination(EDescendantScrollDestination::IntoView);
+    Scroll->SetScrollbarThickness(FVector2D(Style.ScrollBarThickness));
+    Panel->SetContent(Scroll);
     Contents = WidgetTree->ConstructWidget<UVerticalBox>();
-    Panel->SetContent(Contents);
+    Scroll->AddChild(Contents);
 }
 
 void UMythicDialoguePanel::ShowNode(UMythicDialogueComponent *Dialogue, const FMythicDialogueClientNode &Node) {
@@ -63,6 +66,12 @@ void UMythicDialoguePanel::ShowNode(UMythicDialogueComponent *Dialogue, const FM
     Contents->ClearChildren();
     FirstButton.Reset();
 
+    if (!Node.SpeakerName.IsEmpty()) {
+        auto *Name = FMythicUIStyle::MakeText(this, EMythicTextRole::Heading);
+        Name->SetText(Node.SpeakerName);
+        Name->SetAutoWrapText(true);
+        Contents->AddChildToVerticalBox(Name)->SetPadding(FMargin(0.f, 0.f, 0.f, FMythicUIStyle::Get().SectionHeadingGap));
+    }
     UCommonTextBlock *Line = FMythicUIStyle::MakeText(this, EMythicTextRole::Body);
     Line->SetAutoWrapText(true);
     Line->SetText(Node.Line);
@@ -73,11 +82,10 @@ void UMythicDialoguePanel::ShowNode(UMythicDialogueComponent *Dialogue, const FM
         Feedback->SetText(Node.Feedback);
         Contents->AddChildToVerticalBox(Feedback);
     }
-    for (int32 Index = 0; Index < Node.ChoiceTexts.Num() && Node.ChoiceIndices.IsValidIndex(Index); ++Index) {
-        AddButton(Node.ChoiceTexts[Index], [WeakDialogue = OpenDialogue, NodeId = Node.NodeId,
-                  Choice = Node.ChoiceIndices[Index], Revision = Node.Revision]() {
+    for (int32 Index = 0; Index < Node.ChoiceTexts.Num(); ++Index) {
+        AddButton(Node.ChoiceTexts[Index], [WeakDialogue = OpenDialogue, Index, Revision = Node.Revision]() {
             if (UMythicDialogueComponent *Component = WeakDialogue.Get()) {
-                Component->ServerPickChoice(NodeId, Choice, Revision);
+                Component->ServerPickChoice(Index, Revision);
             }
         });
     }
@@ -97,6 +105,7 @@ void UMythicDialoguePanel::AddButton(const FText &Label, TFunction<void()> OnSel
     if (UClass *ButtonStyle = Style.SecondaryActionButtonStyle.LoadSynchronous()) {
         Button->SetStyle(ButtonStyle);
     }
+    FMythicUIStyle::WireFocusRing(Button);
     Button->SetActionBarPromptOnly(false);
     Button->SetLabelOverride(Label);
     Button->OnClicked().AddLambda([Select = MoveTemp(OnSelect)]() { Select(); });
@@ -120,7 +129,7 @@ void UMythicDialoguePanel::NativeOnDeactivated() {
     OpenDialogue.Reset();
     Super::NativeOnDeactivated();
     if (UMythicDialogueComponent *Dialogue = Previous.Get()) {
-        Dialogue->ServerEndDialogue();
+        Dialogue->ServerEndDialogue(Dialogue->GetCurrentNode().Revision);
     }
 }
 

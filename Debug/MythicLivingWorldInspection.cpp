@@ -5,14 +5,12 @@
 
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "AI/NPCs/MythicAIController.h"
-#include "Character/Appearance/MythicAppearanceRenderer.h"
+#include "AI/NPCs/MythicNpcHusk.h"
+#include "Replication/MythicNpcReplication.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "CollisionQueryParams.h"
 #include "Components/ActorComponent.h"
 #include "Components/CapsuleComponent.h"
-#include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
@@ -84,10 +82,7 @@ FMythicEntityId ReadId(const AActor& Actor) {
             return Presentation->GetAuthorityEntityId();
         }
     }
-    if (const auto* NPC = Cast<AMythicNPCCharacter>(&Actor)) {
-        return NPC->GetNPCDataRef().EntityId;
-    }
-    return {};
+    return MythicCurrency::ResolveEntityId(&Actor);
 }
 
 template<typename T>
@@ -178,37 +173,15 @@ void AppendDecisions(FString& Text, const AActor* Actor, FMassEntityHandle Handl
             AddLine(Text, FString::Printf(TEXT("  %s %.2f"), *EnumLabel(static_cast<EMythicPressureChannel>(Channel)), Psy->Pressure[Channel]));
         }
     }
-    if (!Actor) return;
-    if (const auto* Pawn = Cast<APawn>(Actor)) {
-        const AController* Controller = Pawn->GetController();
-        if (const auto* HumanoidAI = Cast<AMythicAIController>(Controller)) {
-            FMythicAIDebugState Debug;
-            HumanoidAI->CopyAIDebugState(Debug);
-            constexpr const TCHAR* Responses[] = {TEXT("idle"), TEXT("commit"), TEXT("watch"), TEXT("retreat")};
-            AddLine(Text, FString::Printf(TEXT("%s | target %s | ordered %s | assessment available %s"),
-                Responses[static_cast<uint8>(Debug.EncounterResponse)], *GetNameSafe(HumanoidAI->GetCurrentHostileTarget()),
-                YesNo(Debug.bEncounterOrdered), YesNo(Debug.bEncounterAssessed)));
-            AddLine(Text, FString::Printf(TEXT("Risk %.2f | advantage %+.2f | readiness %.2f | patrol leg %d | leash %.0f cm"),
-                Debug.EncounterRisk, Debug.EncounterAdvantage, Debug.EncounterReadiness, Debug.PatrolLegIndex, Debug.LeashRange));
-        }
+    if (const auto* Fight = Fragment<FMythicNpcFightFragment>(Mass, Handle)) {
+        AddLine(Text, FString::Printf(TEXT("Opponent %s | ordered %s | focus %s"),
+            *Fight->Opponent.ToDebugString(), YesNo(Fight->bOrdered), *Fight->Focus.ToDebugString()));
     }
-    if (const auto* Brain = Actor->FindComponentByClass<UMythicCognitiveBrainComponent>(); Brain && Brain->GetSourceEntity().IsSet()) {
-        const FMythicIntention& Intention = Brain->GetCurrentIntention();
-        if (Intention.bValid) {
-            AddLine(Text, FString::Printf(TEXT("Intention %s | score %.2f | target cell (%d,%d) | committed %.1fs | started %s"),
-                *EnumLabel(Intention.Desire.Type), Intention.Desire.Utility, Intention.Desire.TargetCell.X, Intention.Desire.TargetCell.Y,
-                Intention.CommitTime, YesNo(Intention.bStarted)));
-        }
-        for (const FMythicDesire& Desire : Brain->GetLastDesires()) {
-            AddLine(Text, FString::Printf(TEXT("Candidate %s | utility %.2f | cell (%d,%d) | source event #%u"),
-                *EnumLabel(Desire.Type), Desire.Utility, Desire.TargetCell.X, Desire.TargetCell.Y, Desire.SourceEventId));
-        }
-        for (const FMythicBelief& Belief : Brain->GetBeliefs()) {
-            AddLine(Text, FString::Printf(TEXT("Belief %s | confidence %.2f | cell (%d,%d) | source event #%u"),
-                *Belief.EventTag.ToString(), Belief.Confidence, Belief.Cell.X, Belief.Cell.Y, Belief.SourceEventId));
-        }
+    if (const auto* Agent = Fragment<FMythicNpcAgentFragment>(Mass, Handle)) {
+        AddLine(Text, FString::Printf(TEXT("Engaged %s | fleeing %s | travelling %s | party %s | destination %s"),
+            YesNo(Agent->bEngaged), YesNo(Agent->bEscaping), YesNo(Agent->bTravel), YesNo(Agent->bInParty), *Agent->Destination.ToCompactString()));
     }
-    AddLine(Text, FString::Printf(TEXT("Recent encounter strain %.2f"), LW.ReadRecentEncounterStrain(*Actor)));
+    if (Actor) AddLine(Text, FString::Printf(TEXT("Recent encounter strain %.2f"), LW.ReadRecentEncounterStrain(*Actor)));
 }
 
 void AppendInventory(FString& Text, const AActor* Actor, const FMythicResidentRecord* Resident) {
@@ -492,7 +465,7 @@ FMythicDebugEntity MythicLivingWorldInspection::FromActor(AActor* Actor, const F
     }
     Result.Actor = Actor;
     Result.Id = ReadId(*Actor);
-    if (const auto* NPC = Cast<AMythicNPCCharacter>(Actor)) Result.Mass = NPC->GetMassSource();
+    if (const auto* Host = Cast<AMythicNpcHusk>(Actor)) Result.Mass = Host->GetMassSource();
     const auto* Identity = Fragment<FMythicIdentityFragment>(Mass, Result.Mass);
     if (!Identity || !Result.Id.IsValid() || Identity->GetEntityId() != Result.Id) {
         Result.Mass.Reset();
@@ -505,7 +478,7 @@ FMythicDebugEntity MythicLivingWorldInspection::Resolve(const FMythicDebugEntity
     FMythicDebugEntity Result = Target;
     const auto* Identity = Fragment<FMythicIdentityFragment>(Mass, Target.Mass);
     if (Identity && Identity->GetEntityId() == Target.Id) {
-        Result.Actor = LW.FindEmbodiedActor(Target.Mass);
+        Result.Actor = LW.FindHusk(Target.Mass);
     } else {
         Result.Mass.Reset();
         if (AActor* Actor = Target.Actor.Get(); Actor && ReadId(*Actor) != Target.Id) {
@@ -762,20 +735,12 @@ FString MythicLivingWorldInspection::ReadTopic(EMythicInspectionTopic Topic, con
         AppendInventory(Text, Actor, Resident);
         break;
     case EMythicInspectionTopic::Body: {
-        if (const auto* NPC = Cast<AMythicNPCCharacter>(Actor)) {
-            TArray<USkeletalMeshComponent*> Parts;
-            NPC->GetBodyMeshes(Parts);
-            for (const auto* Mesh : Parts) {
-                if (Mesh) {
-                    AddLine(Text, FString::Printf(TEXT("Mesh %s | visible %s | bones %d | materials %d"),
-                        *GetNameSafe(Mesh->GetSkeletalMeshAsset()), YesNo(Mesh->IsVisible() && !Mesh->bHiddenInGame),
-                        Mesh->GetNumBones(), Mesh->GetNumMaterials()));
-                }
-            }
-            if (const auto* Appearance = NPC->FindComponentByClass<UMythicAppearanceRenderer>()) {
-                const auto& State = Appearance->GetPublicState();
-                AddLine(Text, FString::Printf(TEXT("Appearance frame %s | %d fitted parts"), *State.Frame.ToString(), State.Parts.Num()));
-            }
+        const auto* Views = LW.GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
+        if (const auto* View = Views ? Views->Find(Target.Mass) : nullptr) {
+            const auto& Frame = View->Frame;
+            AddLine(Text, FString::Printf(TEXT("Mass view %s | contact %d x %d cm | appearance %s | %d parts | revision %u"),
+                *Frame.PublicIdentity.ToString(), Frame.ContactRadius, Frame.ContactHalfHeight,
+                *Frame.Outfit.Frame.ToString(), Frame.Outfit.Parts.Num(), Frame.Outfit.Revision));
         }
         if (const auto* Life = Actor ? UMythicLifeComponent::FindHealthComponent(Actor) : nullptr) {
             AddLine(Text, FString::Printf(TEXT("Health %.1f / %.1f | dead %s"),

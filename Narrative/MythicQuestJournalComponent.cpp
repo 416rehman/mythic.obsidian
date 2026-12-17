@@ -102,10 +102,10 @@ EMythicQuestState UMythicQuestJournalComponent::DeriveQuestState(const TArray<EM
 
 
 void UMythicQuestJournalComponent::ServerStartQuest(UMythicQuestDefinition *Quest) {
-    StartQuestFromDialogue(Quest, nullptr);
+    StartQuestFromDialogue(Quest, {});
 }
 
-bool UMythicQuestJournalComponent::StartQuestFromDialogue(UMythicQuestDefinition *Quest, AMythicNPCCharacter *Issuer) {
+bool UMythicQuestJournalComponent::StartQuestFromDialogue(UMythicQuestDefinition *Quest, const FMythicEntityId &Issuer) {
     const AActor *Owner = GetOwner();
     if (!Owner || !Owner->HasAuthority() || !Quest) {
         return false;
@@ -139,7 +139,7 @@ void UMythicQuestJournalComponent::ServerStartStoryline(UMythicStorylineDefiniti
     RecomputeQuests();
 }
 
-bool UMythicQuestJournalComponent::StartQuestInternal(UMythicQuestDefinition *Quest, AMythicNPCCharacter *Issuer) {
+bool UMythicQuestJournalComponent::StartQuestInternal(UMythicQuestDefinition *Quest, const FMythicEntityId &Issuer) {
     if (!Quest || FindEntry(Quest)) {
         return false;
     }
@@ -150,7 +150,7 @@ bool UMythicQuestJournalComponent::StartQuestInternal(UMythicQuestDefinition *Qu
     if (Quest->FactionAuthorization.IsConfigured()) {
         UWorld *World = GetWorld();
         UMythicFactionLawSubsystem *Law = World ? World->GetSubsystem<UMythicFactionLawSubsystem>() : nullptr;
-        if (!Law || !Issuer || Owned.HasAny(Quest->ExclusiveLockTags)) {
+        if (!Law || !Issuer.IsValid() || Owned.HasAny(Quest->ExclusiveLockTags)) {
             return false;
         }
         const auto Deadline = Law->IssueQuestAuthorization(Issuer, Cast<AMythicPlayerState>(GetOwner()), *Quest);

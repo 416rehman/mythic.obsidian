@@ -1,13 +1,23 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
-#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "Misc/AutomationTest.h"
 #include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "Mass/MythicNpcAgent.h"
+#include "AI/Party/PartySubsystem.h"
+#include "Player/MythicFactionStandingComponent.h"
+#include "Interaction/ContextActions/MythicContextActionDefinition.h"
+#include "Interaction/ContextActions/MythicEntityActionGrantComponent.h"
+#include "MassEntityView.h"
+#include "Narrative/Dialogue/MythicDialogueComponent.h"
+#include "World/Entity/MythicEntityViewerKnowledgeComponent.h"
+#include "Replication/MythicNpcReplication.h"
+#include "World/Entity/MythicCurrencyResolver.h"
+#include "World/Entity/MythicEntityPresentationRegistry.h"
+#include "World/Entity/MythicEntityPresentationView.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "GameFramework/GameModeBase.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassEntitySubsystem.h"
@@ -29,8 +39,6 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
-#include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
-#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
 namespace {
 struct FAssaultLawFixture {
@@ -43,7 +51,7 @@ struct FAssaultLawFixture {
     UMythicPlayerRegistrySubsystem *Registry = nullptr;
     AMythicPlayerState *Player = nullptr;
     UMythicQuestDefinition *Patrol = nullptr;
-    AMythicNPCCharacter *Issuer = nullptr;
+    FMythicEntityId Issuer;
     FMythicFactionId Command;
     FMythicFactionId Opponent;
 
@@ -51,49 +59,12 @@ struct FAssaultLawFixture {
         DestroyOwnedAbilityTestWorld(Game.Get());
     }
 
-    FMassEntityHandle Resident(FMythicFactionId Faction, FGameplayTag Role) const {
-        auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
-        auto *People = Living->GetPersistentNPCRegistry();
-        FMythicFactionData Data;
-        if (!Mass || !People || !Factions->GetFaction(Faction, Data)) {
-            return {};
-        }
-        auto &Manager = Mass->GetMutableEntityManager();
-        const UScriptStruct *Fragments[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(),
-            FMythicPersonalityFragment::StaticStruct()};
-        const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Fragments)));
-        auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        MythicTestIdentity::SetRole(Identity, Role, Faction);
-        if (!MythicNpcSpawner::CreateGeneratedIdentity(*People, EMythicEntityIdentityProvenance::SettlementPopulation,
-                                                         Identity, false)) {
-            Manager.DestroyEntity(Entity);
-            return {};
-        }
-        Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Entity) =
-            FMythicNPCGenerator::GeneratePersonality(Identity.GetNameSeed(), Data.Ideology, Living->GetRoleCatalog().Find(Role));
-        return Entity;
-    }
-
-    AMythicNPCCharacter *Embodiment(FMassEntityHandle Entity) const {
-        if (!Entity.IsSet()) {
-            return nullptr;
-        }
-        FActorSpawnParameters Spawn;
-        Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-        auto *NPC = World->SpawnActor<AMythicNPCCharacter>(Player->GetPawn()->GetActorLocation(), FRotator::ZeroRotator, Spawn);
-        if (!NPC || !NPC->CognitiveBrain) {
-            return nullptr;
-        }
-        const auto &Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
-        const auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        const auto &Personality = Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Entity);
-        NPC->BindDesignerIdentity(Identity.GetEntityId());
-        NPC->InitializeASC();
-        auto *ASC = NPC->GetAbilitySystemComponent();
-        ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),
-                                     ASC->GetNumericAttribute(UMythicAttributeSet_Life::GetMaxHealthAttribute()));
-        NPC->CognitiveBrain->InitializeBrain(Identity.GetFaction(), Identity.Cell, Personality, Entity, Identity.GetTrueFaction(), Identity.GetRoleTag());
-        return NPC;
+    FMythicEntityId Resident(FMythicFactionId Faction, FGameplayTag Role) const {
+        const auto Entity = MythicTestIdentity::SpawnNpc(*Living, Role, Faction, Player->GetPawn()->GetActorLocation());
+        if (!Entity.IsSet()) return {};
+        auto &Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+        World->GetSubsystem<UMythicNpcReplicationSubsystem>()->Publish(Manager, *Living, Entity);
+        return Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
     }
 
     bool Open(FAutomationTestBase &Test) {
@@ -131,11 +102,120 @@ struct FAssaultLawFixture {
         Factions = Living->GetFactionDatabase();
         Command = Factions->FindFactionId(Patrol->FactionAuthorization.IssuerFaction);
         Opponent = Factions->FindFactionId(Patrol->FactionAuthorization.TargetFaction);
-        Issuer = Embodiment(Resident(Command, MythicTestIdentity::GuardRole()));
+        Issuer = Resident(Command, MythicTestIdentity::GuardRole());
         return Test.TestTrue(TEXT("patrol links its authority and opponent to the faction database"),
-                             Issuer && Command.IsValid() && Opponent.IsValid());
+                             Issuer.IsValid() && Command.IsValid() && Opponent.IsValid());
     }
 };
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassConversationTest, "Mythic.LivingWorld.FactionLaw.MassTalk",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicMassConversationTest::RunTest(const FString &) {
+    enum class EPath { Accept, WalkAway, Talk, Danger };
+    for (const auto Path : {EPath::Accept, EPath::WalkAway, EPath::Talk, EPath::Danger}) {
+        FAssaultLawFixture Server;
+        if (!Server.Open(*this)) return false;
+        auto *Player = Server.Player;
+        auto *Pawn = Player->GetPawn();
+        auto *PC = CastChecked<AMythicPlayerController>(Player->GetPlayerController());
+        auto *Dialogue = Player->GetDialogueComponent();
+        const auto *Grants = Player->GetEntityActionGrantComponent();
+        const auto *Registry = Server.World->GetSubsystem<UMythicEntityPresentationRegistry>();
+        FMythicEntityPresentationInstance Subject;
+        if (!TestTrue(TEXT("a guard has a public identity and a dialogue owner"),
+            Dialogue && Grants && Registry && Registry->FindAuthorityInstance(Server.Issuer, Subject))) return false;
+        const auto Row = MythicCurrency::ResolveNpc(*Server.World, Server.Issuer);
+        if (!TestTrue(TEXT("no combat host is needed to speak"), Row.IsSet() && !Server.Living->FindHusk(Row.GetEntity()))) return false;
+        const auto *Kind = Server.Living->FindKind(Row.GetFragmentData<FMythicIdentityFragment>().GetKindTag());
+        const auto *Talk = Kind ? Kind->TalkAction.Get() : nullptr;
+        if (!TestNotNull(TEXT("the guard's kind offers Talk"), Talk)) return false;
+        const FMythicEntityPresentationView Presentation(Server.World, Subject);
+        const auto Center = Presentation.GetInteractionWorldLocation();
+        const auto Offset = FVector::ForwardVector * Talk->MaximumRangeCentimeters;
+        Pawn->SetActorLocation(Center - Offset * 0.5);
+        PC->SetControlRotation(FRotator::ZeroRotator);
+        PC->SetViewTarget(Pawn);
+        PC->ServerRequestContextActionOfferRefresh(Subject);
+        FMythicReplicatedContextActionGrant Grant;
+        if (!TestTrue(TEXT("looking at the guard grants the authored action"), Grants->FindActionGrant(Subject, Talk->ActionTag, Grant))) return false;
+        auto *Knowledge = Player->GetEntityViewerKnowledgeComponent();
+        if (!TestNotNull(TEXT("player owns learned knowledge"), Knowledge)) return false;
+        TestFalse(TEXT("sighting an unfamiliar guard does not reveal a name"), Knowledge->IsSubjectRecognized(Subject));
+        PC->ServerExecuteContextAction(Subject, Grant.ActionTag, Grant.OfferRevision);
+        const auto Node = Dialogue->GetCurrentNode();
+        if (!TestTrue(TEXT("Talk opens the patrol briefing with replies"), Node.bActive && !Node.ChoiceTexts.IsEmpty())) return false;
+        FMythicEntityKnowledgeView Known;
+        TestTrue(TEXT("the nameplate can display the name given in Talk"),
+            !Node.SpeakerName.IsEmpty() && Knowledge->GetKnowledgeForSubject(Subject, Known)
+            && Known.bNameKnown && Known.RecognizedName.EqualTo(Node.SpeakerName));
+        auto *Minds = Server.World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
+        auto &Agent = Row.GetFragmentData<FMythicNpcAgentFragment>();
+        const auto &Animation = Row.GetFragmentData<FMythicNpcAnimationFragment>();
+        Agent.TravelTo(Center + Offset);
+        Minds->UpdateConversations(*Server.World);
+        TestFalse(TEXT("the guard pauses instead of walking out of Talk range"), Agent.WantsRoute(Animation));
+        if (Path == EPath::Danger) {
+            Agent.Pursue(Center - Offset, Talk->MaximumRangeCentimeters, false);
+            TestTrue(TEXT("pursuit overrides the pause immediately"), Agent.WantsRoute(Animation));
+            Minds->UpdateConversations(*Server.World);
+            TestFalse(TEXT("danger interrupts the conversation"), Dialogue->IsDialogueActive());
+            TestFalse(TEXT("no audience remains"), Agent.bConversing);
+            continue;
+        }
+        Dialogue->ServerPickChoice(0, Node.Revision + 1);
+        TestFalse(TEXT("a stale reply grants no authority"), Server.Law->HasQuestAuthorization(Player, *Server.Patrol));
+        if (Path == EPath::Talk) {
+            Dialogue->ServerPickChoice(Node.ChoiceTexts.Num() - 1, Node.Revision);
+            const auto &Policy = UMythicRelationsAndLawSettings::Get();
+            auto *Parties = Server.World->GetSubsystem<UMythicPartySubsystem>();
+            auto *Standing = Player->GetFactionStanding();
+            if (!Parties || !Standing) return false;
+            const auto &Panel = Dialogue->GetCurrentNode();
+            if (!TestTrue(TEXT("the patrol has social and party replies"),
+                Panel.bActive && Panel.ChoiceTexts.Num() > Policy.SocialApproaches.Num())) return false;
+            Dialogue->ServerPickChoice(0, Panel.Revision);
+            TestFalse(TEXT("an unknown traveller cannot recruit the guard"), Parties->ReferencesEntityIdentity(Server.Issuer));
+            const auto *Praise = Policy.SocialApproaches.FindByPredicate([](const auto &Act) {
+                return Act.Verb == EMythicSocialVerb::Compliment;
+            });
+            if (!TestNotNull(TEXT("a compliment is available"), Praise)) return false;
+            const int32 Option = Panel.ChoiceTexts.IndexOfByPredicate([&](const auto &Text) { return Text.EqualTo(Praise->Label); });
+            if (!TestTrue(TEXT("the reply uses the authored line"), Option != INDEX_NONE)) return false;
+            const float Before = Standing->GetStanding(Server.Command);
+            Dialogue->ServerPickChoice(Option, Panel.Revision);
+            const float After = Standing->GetStanding(Server.Command);
+            TestEqual(TEXT("praise reached the standing ledger"), After, Before + Praise->StandingChange);
+            Dialogue->ServerPickChoice(Option, Panel.Revision);
+            TestEqual(TEXT("the same person remembers the compliment"), Standing->GetStanding(Server.Command), After);
+            Standing->ServerAdjustStanding(Server.Command, Policy.RecruitStandingThreshold - After);
+            Dialogue->ServerPickChoice(0, Panel.Revision);
+            TestTrue(TEXT("the guard joins through Talk"), Parties->ReferencesEntityIdentity(Server.Issuer));
+            Dialogue->ServerPickChoice(0, Panel.Revision);
+            TestFalse(TEXT("the guard can leave through Talk"), Parties->ReferencesEntityIdentity(Server.Issuer));
+            Dialogue->ServerPickChoice(Panel.ChoiceTexts.Num() - 1, Panel.Revision);
+            TestEqual(TEXT("the patrol discussion is still available"), Panel.NodeId, Node.NodeId);
+            TestFalse(TEXT("social replies cannot grant an order"), Server.Law->HasQuestAuthorization(Player, *Server.Patrol));
+        } else if (Path == EPath::Accept) {
+            Dialogue->ServerPickChoice(0, Node.Revision);
+            TestTrue(TEXT("the accepted patrol gives the player its lawful actions"),
+                Server.Law->HasQuestAuthorization(Player, *Server.Patrol));
+        } else {
+            Pawn->SetActorLocation(Center - Offset * 2.);
+            Dialogue->ServerPickChoice(0, Node.Revision);
+            TestFalse(TEXT("a distant speaker closes the session"), Dialogue->IsDialogueActive());
+            TestFalse(TEXT("walking away invalidates the order"), Server.Law->HasQuestAuthorization(Player, *Server.Patrol));
+        }
+        if (Dialogue->IsDialogueActive()) Dialogue->ServerEndDialogue(Dialogue->GetCurrentNode().Revision);
+        Minds->UpdateConversations(*Server.World);
+        TestFalse(TEXT("leaving releases the guard"), Agent.bConversing);
+        if (Path != EPath::Talk) {
+            TestTrue(TEXT("the patrol keeps its destination"), Agent.bTravel && Agent.Destination == Center + Offset);
+            TestTrue(TEXT("navigation resumes without a new order"), Agent.WantsRoute(Animation));
+        }
+    }
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAssaultLawContextTest, "Mythic.Combat.Incident.LawOncePerContext",
@@ -152,20 +232,11 @@ bool FMythicAssaultLawContextTest::RunTest(const FString &) {
         TestTrue(TEXT("the authored action and ruling faction exist"),
             Rule.Action.IsValid() && Server.Factions->FindFactionId(Rule.JusticeFaction).IsValid());
     }
-    const int32 Actions = Duty.MissionActions.Num();
-    const int32 Used = Policy.MaxMissionExemptions - Actions;
-    if (!TestTrue(TEXT("the patrol can fill the remaining mission slots"),
-        Actions > 0 && Policy.CanGrantMissionActions(Used, Actions) && !Policy.CanGrantMissionActions(Used + 1, Actions))) {
-        return false;
-    }
-    auto *Named = Server.Embodiment(Server.Resident(Server.Opponent, Duty.TargetRole));
-    const auto Other = Server.Resident(Server.Opponent, Duty.TargetRole);
-    if (!TestTrue(TEXT("both Mass members have a legal target role"), Named && Other.IsSet() && Duty.TargetRole.IsValid())) {
-        return false;
-    }
-    const auto &Manager = Server.World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
-    const auto OtherId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Other).GetEntityId();
-    const auto NamedId = Named->GetNPCDataRef().EntityId;
+    if (!TestFalse(TEXT("the patrol grants mission actions"), Duty.MissionActions.IsEmpty())) return false;
+    const auto NamedId = Server.Resident(Server.Opponent, Duty.TargetRole);
+    const auto OtherId = Server.Resident(Server.Opponent, Duty.TargetRole);
+    if (!TestTrue(TEXT("two Mass opponents hold the target role"),
+        NamedId.IsValid() && OtherId.IsValid() && NamedId != OtherId && Duty.TargetRole.IsValid())) return false;
     FMythicAssaultLawInput Input{NamedId, Server.Opponent, Duty.TargetRole, Server.Command, {},
                                 EMythicViolenceDisposition::Unlawful, EMythicCrimeKind::Assault};
     FMythicAssaultLawState State;
@@ -239,7 +310,7 @@ bool FMythicAssaultLawContextTest::RunTest(const FString &) {
 
     if (!TestTrue(TEXT("a live guard issues a named service order"),
                   Server.Law->IssuePlayerServiceOrder(Server.Issuer, Server.Player, Duty.TargetFaction,
-                                                      Duty.ServiceKind, Duty.DurationSeconds, Named))) {
+                                                      Duty.ServiceKind, Duty.DurationSeconds, NamedId))) {
         return false;
     }
     TestTrue(TEXT("the current group member is outside that order"), Judge() && !Decision.bServiceTargetInScope);
@@ -265,7 +336,7 @@ bool FMythicAssaultLawContextTest::RunTest(const FString &) {
     TestTrue(TEXT("the command's stance changes independently of territorial law"), Judge() && !Judge());
     TestTrue(TEXT("a second mission scope is granted only for the named soldier"),
              Server.Law->GrantMissionExemption(Server.Issuer, Server.Player, Server.Patrol,
-                 TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK, Duty.DurationSeconds, Duty.TargetFaction, Named));
+                 TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK, Duty.DurationSeconds, Duty.TargetFaction, NamedId));
     TestTrue(TEXT("a mission change within the same order is visible"), Judge() && !Judge());
     Input.SubjectEntityId = OtherId;
     TestTrue(TEXT("leaving a named mission scope is visible"), Judge() && !Judge());

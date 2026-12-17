@@ -10,6 +10,7 @@
 class UMythicDialogueGraph;
 struct FMythicDialogueNode;
 class UMythicNarrativeImportSubsystem;
+class AMythicPlayerState;
 class UMythicDialoguePanel;
 
 USTRUCT(BlueprintType)
@@ -23,6 +24,9 @@ struct FMythicDialogueClientNode {
     FGameplayTag Speaker;
 
     UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
+    FText SpeakerName;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
     FText Line;
 
     UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
@@ -31,12 +35,8 @@ struct FMythicDialogueClientNode {
     UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
     int32 Revision = 0;
 
-    // Parallel arrays: the offerable choices' display texts + their REAL indices into the server node's Choices.
     UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
     TArray<FText> ChoiceTexts;
-
-    UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
-    TArray<int32> ChoiceIndices;
 
     UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
     bool bActive = false;
@@ -52,28 +52,14 @@ class MYTHIC_API UMythicDialogueComponent : public UActorComponent {
 public:
     UMythicDialogueComponent();
 
+    bool TryStartDialogue(const FMythicEntityId &Speaker, FGameplayTag Named, FGameplayTag Role,
+                          FGameplayTag Faction, const FText &Name, TFunctionRef<FText()> Greeting);
 
-    // Open a conversation with NPC: server-validates range, resolves the graph (named tag → role+faction → role →
-    // faction via the import subsystem), gates the entry node on the player's owned story tags (ledger ∪ world flags —
-    // renown tier mirrors are already ledger tags), and replicates the filtered node. Silently no-ops (with an end
-    // broadcast if a conversation was live) when nothing is authored/eligible — the BP bark still plays, so an
-    // NPC without a graph just barks as before.
     UFUNCTION(Server, Reliable, WithValidation, BlueprintCallable, Category = "Dialogue")
-    void ServerStartDialogue(AActor *NPC);
+    void ServerPickChoice(int32 ReplyIndex, int32 Revision);
 
-    bool TryStartDialogue(AActor *NPC);
-
-    // Pick choice ChoiceIndex (a REAL index from ChoiceIndices) of node NodeId. The server re-validates EVERYTHING
-    // against its own state (active session, matching node, index in range, Condition vs the CURRENT tag set) — a
-    // stale pick (node already advanced) or forged index (gated/one-shot choice) is dropped. On success applies the
-    // consequence plan, then advances (GotoNodeId whose EntryCondition passes vs the UPDATED tags, choices re-filtered)
-    // or ends.
-    UFUNCTION(Server, Reliable, WithValidation, BlueprintCallable, Category = "Dialogue")
-    void ServerPickChoice(const FString &NodeId, int32 ChoiceIndex, int32 Revision);
-
-    // Walk away: clear the session and broadcast the end. Safe to spam (no-op when idle).
     UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Dialogue")
-    void ServerEndDialogue();
+    void ServerEndDialogue(int32 Revision);
 
 
     UFUNCTION(BlueprintPure, Category = "Dialogue")
@@ -82,6 +68,7 @@ public:
     UFUNCTION(BlueprintPure, Category = "Dialogue")
     bool IsDialogueActive() const { return ClientNode.bActive; }
 
+    bool IsSpeakingTo(const FMythicEntityId &Id) const { return ClientNode.bActive && ActiveNpcId == Id; }
 
     UPROPERTY(BlueprintAssignable, Category = "Dialogue")
     FMythicOnDialogueNodeChanged OnDialogueNodeChanged;
@@ -104,13 +91,26 @@ protected:
 
     FString ActiveNodeId;
 
-    TWeakObjectPtr<AActor> ActiveNpc;
     FMythicEntityId ActiveNpcId;
 
     TSet<FString> ConsumedRewardChoiceKeys;
 
 private:
-    FGameplayTagContainer GatherOwnedTags(const AActor *NpcContext = nullptr) const;
+    enum class EReply : uint8 { Story, Chat, Social, Invite, Dismiss, Return };
+    struct FReply {
+        EReply Kind;
+        int32 Index;
+    };
+
+    TArray<FReply> Replies;
+    void BeginReplies(FText Line, const FMythicDialogueNode *Node = nullptr, const FText &Feedback = FText::GetEmpty());
+
+    void AddReply(EReply Kind, const FText &Label, int32 Index = INDEX_NONE);
+    void SendReplies();
+    void ShowChat(AMythicPlayerState &Player, FText Line);
+    void Answer(AMythicPlayerState &Player, FReply Reply);
+
+    FGameplayTagContainer GatherOwnedTags(const FMythicEntityId &Speaker) const;
 
     void WriteClientNode(const FMythicDialogueNode &Node, const FGameplayTagContainer &Owned,
                          const FText &Feedback = FText::GetEmpty());

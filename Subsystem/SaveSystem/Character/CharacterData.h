@@ -137,21 +137,13 @@ struct FSerializedCharacterData {
     UPROPERTY(BlueprintReadWrite)
     float GlobalRenown = 0.0f;
 
-    // Per-player NPC acquaintance/grudge ledger (per-NPC warmth relations, LRU-bounded). Persists the otherwise
-    // session-only UMythicAcquaintanceComponent so NPCs still remember this player after a reload. Snapshotted from
-    // GetRelations() on save, restored via RestoreRelations (empty = no-op, so pre-Acquaintance saves load cleanly).
     UPROPERTY(BlueprintReadWrite)
     TArray<FMythicNpcRelation> NpcRelations;
 
-    // Per-player NPC dossiers (the player-scoped chronicle codex: times met, deeds, warmth, death + killer).
-    // Persists the otherwise session-only UMythicDossierComponent. Same save+restore precedent as NpcRelations.
+    // The journal keeps the last witnessed state. Recognition leases are rebuilt on sight.
     UPROPERTY(BlueprintReadWrite)
     TArray<FMythicNpcDossier> NpcDossiers;
 
-    /**
-     * Durable per-player learned entity knowledge keyed by private FMythicEntityId. This native-only payload is the
-     * replacement path for name-hash dossiers and never serializes ephemeral presentation handles.
-     */
     UPROPERTY()
     TArray<FMythicEntityLearnedDossier> EntityKnowledgeDossiers;
 

@@ -7,6 +7,7 @@
 #include "World/LivingWorld/Factions/MythicKindRelations.h"
 #include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
+#include "AI/NPCs/MythicSocialVerbs.h"
 #include "MythicRelationsAndLawSettings.generated.h"
 
 USTRUCT(BlueprintType)
@@ -169,14 +170,6 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (ClampMin = "0"))
     float GuardDispatchCooldownSeconds;
 
-    /** Active service orders across all players in one server world, at least one. Raise to enlist more players at once or lower to restrict new orders until earlier ones expire. */
-    UPROPERTY(Config, EditAnywhere, Category = "Authorizations", meta = (ClampMin = "1"))
-    int32 MaxActiveServiceOrders;
-
-    /** Active mission exemptions across all players in one server world, at least one per permitted action and scope. Raise for more simultaneous quests or lower to bound law storage. A quest must fit in full. */
-    UPROPERTY(Config, EditAnywhere, Category = "Authorizations", meta = (ClampMin = "1"))
-    int32 MaxMissionExemptions;
-
     /** Standing credit rules granted when a faction confirms a witnessed public defense or civic recognition event inside its jurisdiction. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Faction Law")
     TArray<FMythicFactionRecognitionRule> FactionRecognitionRules;
@@ -184,6 +177,18 @@ public:
     /** Enable server-side theft and lockpicking crime reporting on owned containers, stalls, and doors via MythicOwnership. Disable to suppress all property crimes globally. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Ownership")
     bool bOwnershipCrimeEnabled = true;
+
+    /** Lines and reactions offered in order when addressing a person. Remove an approach to stop offering it. */
+    UPROPERTY(Config, EditAnywhere, Category = "Conversation")
+    TArray<FMythicSocialApproach> SocialApproaches;
+
+    /** Flee or submit weight from zero to one. Raising it makes fewer people yield to intimidation. */
+    UPROPERTY(Config, EditAnywhere, Category = "Conversation", meta = (ClampMin = "0", ClampMax = "1"))
+    float CowerThreshold;
+
+    /** Enforcement weight from zero to one. Raising it makes fewer people call out to local guards. */
+    UPROPERTY(Config, EditAnywhere, Category = "Conversation", meta = (ClampMin = "0", ClampMax = "1"))
+    float GuardCallThreshold;
 
     /** Minimum faction standing in [-100, 100] required before an NPC of that faction agrees to join a player party on recruit request. Raise to require higher faction trust. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Companions", meta = (ClampMin = "-100.0", ClampMax = "100.0"))
@@ -193,16 +198,9 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Diplomacy")
     FMythicDiplomacyConfig Diplomacy;
 
-    /** Companion party size ceiling, loyalty departure threshold, rest recovery, and betrayal pressure rules enforced by PartySubsystem. */
+    /** Loyalty, rest and betrayal thresholds for each companion. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Companions")
     FMythicCompanionPartyConfig CompanionParty;
-
-    bool CanIssueServiceOrder(int32 Active) const { return Active >= 0 && Active < MaxActiveServiceOrders; }
-
-    bool CanGrantMissionActions(int32 Active, int32 Requested) const {
-        return Active >= 0 && Requested >= 0
-            && (Requested == 0 || (Active <= MaxMissionExemptions && Requested <= MaxMissionExemptions - Active));
-    }
 
     float BondRegard(const UMythicSocialGraph &Graph, const FMythicSocialEdge &Contact, double Now) const {
         return SocialRegard.FindRef(Contact.Relation) * Graph.StrengthAt(Contact, Now);

@@ -1,5 +1,10 @@
 
 #include "AI/Party/PartySubsystem.h"
+#include "AbilitySystemComponent.h"
+#include "AI/NPCs/MythicRecruitRules.h"
+#include "Player/MythicFactionStandingComponent.h"
+#include "Player/MythicPlayerState.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "Settings/MythicKnowledgeSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -109,6 +114,41 @@ bool UMythicPartySubsystem::AnyPartyContainsEntityIdentity(
         }
     }
     return false;
+}
+
+EMythicPartyOffer UMythicPartySubsystem::GetOffer(const AMythicPlayerState &Leader, const FMythicEntityId &Id) const {
+    const auto *World = GetWorld();
+    if (!LivingWorld || Leader.GetWorld() != World || !Leader.HasAuthority()) return EMythicPartyOffer::None;
+    const auto Key = Leader.GetCanonicalPlayerKey();
+    if (Key.IsEmpty() || !Leader.GetPawn() || Leader.GetPawn() != GetLeaderPawn(Key)) return EMythicPartyOffer::None;
+    if (const auto *OwnerKey = FindLeaderKey(Id)) return *OwnerKey == Key ? EMythicPartyOffer::Dismiss : EMythicPartyOffer::None;
+
+    const auto Row = MythicCurrency::ResolveNpc(*World, Id);
+    if (!LivingWorld->CanRespond(Row, Id, UMythicClockSubsystem::Now(*World))) return EMythicPartyOffer::None;
+    const auto *Agent = Row.GetFragmentDataPtr<FMythicNpcAgentFragment>();
+    const auto &Identity = Row.GetFragmentData<FMythicIdentityFragment>();
+    const auto *Post = LivingWorld->GetRoleCatalog().FindAssignment(Identity.GetAssignment());
+    if (!Agent || !Agent->CanPauseForTalk() || Agent->Speed <= 0.f || !Identity.GetRoleTag().IsValid()
+        || (Post && (!Post->bCanJoinParty || Post->bPracticeTarget))) return EMythicPartyOffer::None;
+    const auto *Reputation = Leader.GetFactionStanding();
+    const auto Faction = Identity.GetFaction();
+    if (!Reputation || !Faction.IsValid()) return EMythicPartyOffer::None;
+    if (!FMythicRecruitRules::MeetsStandingGate(Reputation->GetStanding(Faction),
+                                               UMythicRelationsAndLawSettings::Get().RecruitStandingThreshold)) {
+        return EMythicPartyOffer::Standing;
+    }
+    if (Post && !Post->TagsRequiredToRecruit.IsEmpty()) {
+        FGameplayTagContainer Owned;
+        if (const auto *Abilities = Leader.GetAbilitySystemComponent()) Abilities->GetOwnedGameplayTags(Owned);
+        if (!FMythicRecruitRules::MeetsTagGate(Owned, Post->TagsRequiredToRecruit)) return EMythicPartyOffer::NeedsTags;
+    }
+    return EMythicPartyOffer::Invite;
+}
+
+bool UMythicPartySubsystem::AnswerOffer(const AMythicPlayerState &Leader, const FMythicEntityId &Id, EMythicPartyOffer Expected) {
+    if (GetOffer(Leader, Id) != Expected) return false;
+    if (Expected == EMythicPartyOffer::Dismiss) return RemoveCompanion(Leader.GetCanonicalPlayerKey(), Id);
+    return Expected == EMythicPartyOffer::Invite && AddCompanion(Leader.GetCanonicalPlayerKey(), Id);
 }
 
 bool UMythicPartySubsystem::AddCompanion(const FString &PlayerKey, const FMythicEntityId &Id) {

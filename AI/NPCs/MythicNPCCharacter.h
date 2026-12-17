@@ -12,7 +12,6 @@
 #include "Interaction/IMythicInteractable.h"
 #include "Interaction/ContextActions/MythicContextActionProvider.h"
 #include "World/Entity/IMythicPresentableEntity.h"
-#include "AI/NPCs/MythicSocialVerbs.h"
 #include "AI/NPCs/MythicNpcCombat.h"
 #include "Itemization/Inventory/MythicNpcEquipment.h"
 #include "Itemization/InventoryProviderInterface.h"
@@ -32,7 +31,6 @@ class UMythicCognitiveBrainComponent;
 class UMythicLifeComponent;
 class UMythicGameplayAbility;
 class UGameplayEffect;
-class UObjectiveDefinition;
 class UItemDefinition;
 class UMythicNpcAffixPool;
 class UMythicEntityPresentationComponent;
@@ -113,25 +111,14 @@ public:
         FGameplayTag ActionTag, int64 ObservedOfferRevision,
         FGameplayTag &OutFailureReason) override;
 
-    virtual void OnPrimaryInteract_Implementation(AActor *Interactor) override;
     virtual void OnSecondaryInteract_Implementation(AActor *Interactor) override;
     virtual USceneComponent *GetWidgetAttachmentComponent_Implementation() const override;
     virtual bool GetInteractionData_Implementation(AActor *Interactor, FMythicInteractionData &OutInteractionData) const override;
     virtual void OnFocused_Implementation(AActor *Interactor) override;
     virtual void OnUnfocused_Implementation(AActor *Interactor) override;
 
-    FText SelectDialogueFor(APlayerController *Interactor) const;
-
-    void FireBark(const FText &Line, APlayerController *Interactor);
-
     /** Opens this merchant's authored local trade surface after an authoritative contextual-action decision. */
     void OpenTradeForLocalController(APlayerController *Interactor);
-
-    FMythicSocialReactionResult ResolveSocialVerb(EMythicSocialVerb Verb, APlayerController *Interactor) const;
-
-    void ApplySocialReaction(const FMythicSocialReactionResult &Result, EMythicSocialVerb Verb, APlayerController *Interactor);
-
-    void FireReaction(EMythicSocialVerb Verb, EMythicSocialReaction Reaction, const FText &Line, APlayerController *Interactor);
 
     void ServerSetActivity(FGameplayTag ActivityTag);
 
@@ -139,13 +126,6 @@ public:
     // the transient cosmetic multicast, so this getter is meaningful on the server (where the debugger reads it).
     UFUNCTION(BlueprintPure, Category = "Mythic NPC | Activity")
     FGameplayTag GetCurrentActivityTag() const { return CurrentActivityTag; }
-
-    bool GetLastSocialReaction(EMythicSocialVerb &OutVerb, EMythicSocialReaction &OutReaction, double &OutWorldTime) const {
-        OutVerb = LastSocialVerb;
-        OutReaction = LastSocialReaction;
-        OutWorldTime = LastSocialReactionTime;
-        return bHasSocialReaction;
-    }
 
 protected:
     /** Builds only globally observable identity for a Mass embodiment; specializations may replace kind/archetype. */
@@ -168,22 +148,9 @@ protected:
 
     FGameplayTag CurrentActivityTag;
 
-    EMythicSocialVerb LastSocialVerb = EMythicSocialVerb::Greet;
-    EMythicSocialReaction LastSocialReaction = EMythicSocialReaction::Neutral;
-    double LastSocialReactionTime = 0.0;
-    bool bHasSocialReaction = false;
-
 protected:
     virtual FGameplayTag GetKindTag() const;
 
-    // Fired (via FireReaction, from the PC's ClientReceiveSocialReaction — which also runs locally on a listen-host)
-    // with the NPC's reaction to a social verb, so the Blueprint can play the matching face/anim/bark UI. Editor
-    // handoff (mirrors OnNpcBark) — no dedicated reaction widget invented in C++. If unbound, the reaction is still
-    // computed + applied (standing/aggro/guards) but not surfaced.
-    UFUNCTION(BlueprintImplementableEvent, Category = "Mythic NPC | Social")
-    void OnNpcReaction(EMythicSocialVerb Verb, EMythicSocialReaction Reaction, const FText &Line, APlayerController *Interactor);
-
-protected:
     /** Runtime NPC identity, affiliation, perception, and combat seed copied from the authoritative definition. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
     FMythicNPCData NPCData;
@@ -321,43 +288,6 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic NPC | Dialogue")
     FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Talk", "Talk")};
 
-    /** Canonical ordinary conversation action; null keeps legacy interaction but projects no contextual Talk row. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly,
-              Category = "World Presentation|Context Actions")
-    TObjectPtr<UMythicContextActionDefinition> TalkContextActionDefinition;
-
-    /** Canonical viewer-private quest-offer action shown only when this player's objective rules currently allow it. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly,
-              Category = "World Presentation|Context Actions")
-    TObjectPtr<UMythicContextActionDefinition> QuestOfferContextActionDefinition;
-
-    /** Canonical viewer-private quest-progress action shown only when talking or delivery can advance a task. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly,
-              Category = "World Presentation|Context Actions")
-    TObjectPtr<UMythicContextActionDefinition> QuestTurnInContextActionDefinition;
-
-    // Fired on the local interacting client with the chosen dialogue line, so the Blueprint can surface it through
-    // the existing HUD/bark UI layer (editor handoff, mirrors AMythicStorageContainer::OnContainerOpened — no
-    // dedicated bark widget is invented in C++). If unbound, the line is computed but not shown (honest no-op).
-    UFUNCTION(BlueprintImplementableEvent, Category = "Mythic NPC | Dialogue")
-    void OnNpcBark(const FText &Line, APlayerController *Interactor);
-
-    // Designer-assigned quest this NPC offers when talked to. Null = not a quest-giver. Offered (once) on
-    // interact via the same server-side path that picks the dialogue line; the player's ObjectiveTracker dedupes
-    // so repeated conversations don't re-add it.
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic NPC | Dialogue")
-    TObjectPtr<UObjectiveDefinition> QuestOffer;
-
-    /** Talk objective advanced when a player speaks to this individual. Leave empty for ordinary conversation. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic NPC | Dialogue")
-    FGameplayTag QuestNpcTag;
-
-public:
-    UObjectiveDefinition *GetQuestOffer() const { return QuestOffer; }
-
-    const FGameplayTag &GetQuestNpcTag() const { return QuestNpcTag; }
-
-protected:
     // Designer-authored barter offers. Non-empty = this NPC is a merchant (offers trade on secondary-interact).
     // These are EditDefaultsOnly class data, so the client has them directly — opening the trade UI is client-local;
     // only executing an offer round-trips to the server (ServerExecuteBarterOffer).
@@ -390,15 +320,6 @@ public:
     const TArray<FMythicMerchantOffer> &GetMerchantOffers() const { return MerchantOffers; }
 
     bool IsActorInTradeRange(const AActor *Actor) const;
-
-    // True if this NPC may be recruited into a player's party (designer-set, mirrors the IsMerchant flag pattern).
-    // The VALUE — which NPCs/factions/roles/quest-states are recruitable — is authored data, not decided in code.
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mythic NPC | Party")
-    bool bRecruitable = false;
-
-    /** True when authored recruitment rules permit this NPC to enter a player's party. */
-    UFUNCTION(BlueprintPure, Category = "Mythic NPC | Party")
-    bool IsRecruitable() const { return bRecruitable; }
 
     UMythicAppearanceRenderer* GetAmbientAppearanceRenderer() const { return AmbientAppearanceRenderer.Get(); }
 

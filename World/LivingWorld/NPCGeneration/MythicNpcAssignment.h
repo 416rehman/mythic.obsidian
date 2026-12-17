@@ -7,6 +7,7 @@
 
 class UMythicContextActionDefinition;
 class UMythicEntityIdentityDefinition;
+class UObjectiveDefinition;
 
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicNpcAssignment {
@@ -70,9 +71,21 @@ struct MYTHIC_API FMythicNpcAssignment {
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Relations", meta = (Categories = "Faction"))
     TMap<FGameplayTag, float> FlightOrFightOverrides;
 
+    /** Allow this NPC to leave their post and travel with a player. Turn off for a permanent duty. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Relations")
+    bool bCanJoinParty = true;
+
     /** Tags a recruiter needs in addition to standing. Leave empty to require standing alone. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Relations")
     FGameplayTagContainer TagsRequiredToRecruit;
+
+    /** Named speaker for dialogue, talk objectives and deliveries. Leave empty to use the role and faction. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Dialogue")
+    FGameplayTag QuestNpcTag;
+
+    /** Optional objective offered when a player talks to this NPC. The tracker checks prerequisites and previous offers. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Dialogue")
+    TObjectPtr<UObjectiveDefinition> QuestOffer;
 
     /** Stationary target with no faction. At zero health the target refills without death, credit or rewards. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Practice")

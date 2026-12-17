@@ -164,16 +164,9 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Narrative")
     TObjectPtr<UMythicDialogueComponent> DialogueComponent;
 
-    // Per-player ACQUAINTANCE/GRUDGE ledger (replicated COND_OwnerOnly component; server-authoritative per-NPC warmth
-    // relations, LRU-bounded). NPCs remember THIS player: fed by dialogue opens / kills (vendor trades documented),
-    // read by the dialogue warmth pseudo-tags + the dossier. Created in the ctor like every sibling; persisted via
-    // FSerializedCharacterData::NpcRelations.
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Acquaintance")
     TObjectPtr<UMythicAcquaintanceComponent> Acquaintance;
 
-    // Per-player NPC DOSSIER codex (replicated COND_OwnerOnly component; server-authoritative per-notable-NPC records:
-    // times met, deeds, last warmth, death + killer). The player-scoped Chronicle counterpart — created in the ctor
-    // beside Acquaintance (whose relation feed it rides), persisted via FSerializedCharacterData::NpcDossiers.
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Acquaintance")
     TObjectPtr<UMythicDossierComponent> Dossier;
 
@@ -304,18 +297,12 @@ public:
     UFUNCTION(BlueprintPure, Category = "Progression")
     UMythicRenownComponent *GetRenownComponent() const { return Renown; }
 
-    // Per-player dialogue session (server-authoritative; current node replicated to owner). The NPC BP's interact hook
-    // calls GetDialogueComponent()->ServerStartDialogue(NPC); the dialogue WBP binds its OnDialogueNodeChanged/Ended.
     UFUNCTION(BlueprintPure, Category = "Narrative")
     UMythicDialogueComponent *GetDialogueComponent() const { return DialogueComponent; }
 
-    // Per-player acquaintance/grudge ledger (server-authoritative; replicated to owner). Per-NPC warmth relations;
-    // persists via the character save (NpcRelations).
     UFUNCTION(BlueprintPure, Category = "Acquaintance")
     UMythicAcquaintanceComponent *GetAcquaintanceComponent() const { return Acquaintance; }
 
-    // Per-player NPC dossier codex (server-authoritative; replicated to owner). Persists via the character save
-    // (NpcDossiers). A dossier UI binds GetDossiers()/OnDossiersChanged.
     UFUNCTION(BlueprintPure, Category = "Acquaintance")
     UMythicDossierComponent *GetDossierComponent() const { return Dossier; }
 

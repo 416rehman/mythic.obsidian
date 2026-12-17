@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "GameplayTagContainer.h"
+#include "World/Entity/MythicEntityId.h"
 #include "Subsystem/SaveSystem/Character/SavedQuestJournal.h"
 #include "MythicQuestJournalComponent.generated.h"
 
@@ -13,7 +14,6 @@ class UObjectiveDefinition;
 class UObjectiveTracker;
 class UMythicNarrativeStateComponent;
 class APlayerController;
-class AMythicNPCCharacter;
 
 UENUM(BlueprintType)
 enum class EMythicTaskState : uint8 {
@@ -66,7 +66,7 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Quest")
     void ServerStartQuest(UMythicQuestDefinition *Quest);
 
-    bool StartQuestFromDialogue(UMythicQuestDefinition *Quest, AMythicNPCCharacter *Issuer);
+    bool StartQuestFromDialogue(UMythicQuestDefinition *Quest, const FMythicEntityId &Issuer);
     bool CanProgressTask(const UObjectiveDefinition *Task) const;
     void HandleTaskAbandoned(const UObjectiveDefinition *Task);
 
@@ -148,7 +148,7 @@ protected:
 private:
     void EnsureBoundToTracker();
 
-    bool StartQuestInternal(UMythicQuestDefinition *Quest, AMythicNPCCharacter *Issuer = nullptr);
+    bool StartQuestInternal(UMythicQuestDefinition *Quest, const FMythicEntityId &Issuer = {});
     bool TrackAuthorization(UMythicQuestDefinition &Quest, double ExpiresAt);
     void EndAuthorization(const UMythicQuestDefinition &Quest);
     void ExpireQuestAuthorization(UMythicQuestDefinition *Quest);

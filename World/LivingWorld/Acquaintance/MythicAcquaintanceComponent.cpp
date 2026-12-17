@@ -30,36 +30,18 @@ double UMythicAcquaintanceComponent::NowSeconds() const {
     return World ? UMythicClockSubsystem::Now(*World) : 0.0;
 }
 
-float UMythicAcquaintanceComponent::ServerRecordInteraction(uint32 NpcNameHash, FGameplayTag Faction,
-                                                            EMythicNpcInteraction Interaction) {
-    const AActor *Owner = GetOwner();
-    if (!Owner || !Owner->HasAuthority() || NpcNameHash == 0) {
-        return 0.0f;
-    }
-    const float NewWarmth =
-        FMythicAcquaintanceRules::ApplyInteraction(Relations, NpcNameHash, Faction, Interaction, NowSeconds(), Config);
-
-    if (const FMythicNpcRelation *Rel = FMythicAcquaintanceRules::FindRelation(Relations, NpcNameHash)) {
-        OnRelationChangedNative.Broadcast(*Rel, Interaction);
-    }
-    OnAcquaintanceChanged.Broadcast();
-    return NewWarmth;
-}
-
 float UMythicAcquaintanceComponent::ServerRecordInteraction(const FMythicEntityId &EntityId, FGameplayTag Faction,
                                                             EMythicNpcInteraction Interaction) {
-    const AActor *Owner = GetOwner();
-    if (!Owner || !Owner->HasAuthority() || !EntityId.IsValid()) {
-        return 0.0f;
+    if (!GetOwner() || !GetOwner()->HasAuthority()) return 0.f;
+    const auto Change = FMythicAcquaintanceRules::ApplyInteraction(Relations.Index, Relations.Items, EntityId,
+                                                                    Faction, Interaction, NowSeconds(), Config);
+    if (Change.Updated) {
+        Relations.MarkItemDirty(*Change.Updated);
+        const auto Snapshot = *Change.Updated;
+        OnRelationChangedNative.Broadcast(Snapshot, Interaction);
+        OnAcquaintanceChanged.Broadcast();
     }
-    const float NewWarmth =
-        FMythicAcquaintanceRules::ApplyInteraction(Relations, EntityId, Faction, Interaction, NowSeconds(), Config);
-
-    if (const FMythicNpcRelation *Rel = FMythicAcquaintanceRules::FindRelation(Relations, EntityId)) {
-        OnRelationChangedNative.Broadcast(*Rel, Interaction);
-    }
-    OnAcquaintanceChanged.Broadcast();
-    return NewWarmth;
+    return Change.Warmth;
 }
 
 float UMythicAcquaintanceComponent::ServerRecordInteractionForActor(const AActor *Npc, FGameplayTag Faction,
@@ -70,20 +52,8 @@ float UMythicAcquaintanceComponent::ServerRecordInteractionForActor(const AActor
 
 void UMythicAcquaintanceComponent::RestoreRelations(const TArray<FMythicNpcRelation> &InRelations) {
     const AActor *Owner = GetOwner();
-    if (!Owner || !Owner->HasAuthority() || InRelations.Num() == 0) {
-        return;
-    }
-    Relations = InRelations;
-    const int32 Cap = FMath::Max(1, Config.MaxRelations);
-    while (Relations.Num() > Cap) {
-        int32 OldestIdx = 0;
-        for (int32 i = 1; i < Relations.Num(); ++i) {
-            if (Relations[i].LastInteractionTime < Relations[OldestIdx].LastInteractionTime) {
-                OldestIdx = i;
-            }
-        }
-        Relations.RemoveAt(OldestIdx, 1, EAllowShrinking::No);
-    }
+    if (!Owner || !Owner->HasAuthority()) return;
+    Relations.Index.Restore(Relations, Relations.Items, InRelations);
     OnAcquaintanceChanged.Broadcast();
 }
 
@@ -92,42 +62,23 @@ float UMythicAcquaintanceComponent::WarmthAt(const FMythicNpcRelation &Record, d
         Now, Config.DecayPerDay, Config.SecondsPerWorldDay);
 }
 
-bool UMythicAcquaintanceComponent::GetRelation(uint32 NpcNameHash, FMythicNpcRelation &Out) const {
-    const FMythicNpcRelation *Rel = FMythicAcquaintanceRules::FindRelation(Relations, NpcNameHash);
-    if (!Rel) {
-        return false;
-    }
-    Out = *Rel;
-    Out.Warmth = WarmthAt(*Rel, NowSeconds());
-    return true;
+const FMythicNpcRelation *UMythicAcquaintanceComponent::FindContact(const FMythicEntityId &Id) const {
+    return Relations.Index.Find(Relations.Items, Id);
 }
 
 bool UMythicAcquaintanceComponent::GetRelation(const FMythicEntityId &EntityId, FMythicNpcRelation &Out) const {
-    const FMythicNpcRelation *Rel = FMythicAcquaintanceRules::FindRelation(Relations, EntityId);
+    const auto *Rel = FindContact(EntityId);
     if (!Rel) {
         return false;
     }
     Out = *Rel;
     Out.Warmth = WarmthAt(*Rel, NowSeconds());
     return true;
-}
-
-float UMythicAcquaintanceComponent::GetCurrentWarmth(uint32 NpcNameHash) const {
-    FMythicNpcRelation Rel;
-    return GetRelation(NpcNameHash, Rel) ? Rel.Warmth : 0.0f;
 }
 
 float UMythicAcquaintanceComponent::GetCurrentWarmth(const FMythicEntityId &EntityId) const {
     FMythicNpcRelation Rel;
     return GetRelation(EntityId, Rel) ? Rel.Warmth : 0.0f;
-}
-
-EMythicWarmthTier UMythicAcquaintanceComponent::GetWarmthTier(uint32 NpcNameHash) const {
-    FMythicNpcRelation Rel;
-    if (!GetRelation(NpcNameHash, Rel)) {
-        return EMythicWarmthTier::Stranger;
-    }
-    return FMythicAcquaintanceRules::WarmthTier(Rel.Warmth);
 }
 
 EMythicWarmthTier UMythicAcquaintanceComponent::GetWarmthTierForEntity(const FMythicEntityId &EntityId) const {
@@ -144,5 +95,6 @@ EMythicWarmthTier UMythicAcquaintanceComponent::GetWarmthTierForActor(const AAct
 }
 
 void UMythicAcquaintanceComponent::OnRep_Relations() {
+    Relations.Index.IndexAdded(Relations.Items);
     OnAcquaintanceChanged.Broadcast();
 }

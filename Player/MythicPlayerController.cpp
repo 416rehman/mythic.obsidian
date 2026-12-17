@@ -58,7 +58,7 @@
 #include "Proficiency/ProficiencyDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
 #include "Objectives/MythicObjectiveEvents.h"
-#include "Narrative/Dialogue/MythicDialogueComponent.h"
+#include "Objectives/ObjectiveDefinition.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcAssignment.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
@@ -101,6 +101,7 @@
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationView.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
+#include "World/Entity/MythicEntityViewerKnowledgeComponent.h"
 #include "World/EnvironmentController/MythicEnvironmentHazardComponent.h"
 #include "World/LivingWorld/Chronicle/MythicChronicleRelayComponent.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
@@ -109,7 +110,6 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
-#include "AI/NPCs/MythicRecruitRules.h"
 #include "AbilitySystemGlobals.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventTypes.h"
@@ -197,7 +197,7 @@ bool MythicValidateContextActionSpatialRules(AMythicPlayerController *Controller
                                              const FVector SubjectLocation,
                                              const UMythicContextActionDefinition &Definition,
                                              const FMythicContextActionProjectionRuntimePolicy &Policy,
-                                             FGameplayTag &OutFailureReason) {
+                                             FGameplayTag &OutFailureReason, bool bCheckFocus = true) {
     APawn *ViewerPawn = Controller ? Controller->GetPawn() : nullptr;
     UWorld *World = Controller ? Controller->GetWorld() : nullptr;
     if (!Controller || !ViewerPawn || !World || !IsValid(Subject) || !Policy.bValid
@@ -215,8 +215,8 @@ bool MythicValidateContextActionSpatialRules(AMythicPlayerController *Controller
         OutFailureReason = CONTEXT_ACTION_REASON_NOT_FOCUSED;
         return false;
     }
-    if (Definition.FocusPolicy == EMythicContextActionFocusPolicy::FocusedSubject
-        || Definition.FocusPolicy == EMythicContextActionFocusPolicy::FocusedOrLockedSubject) {
+    if (bCheckFocus && (Definition.FocusPolicy == EMythicContextActionFocusPolicy::FocusedSubject
+        || Definition.FocusPolicy == EMythicContextActionFocusPolicy::FocusedOrLockedSubject)) {
         const FVector DirectionToSubject = (SubjectLocation - ViewLocation).GetSafeNormal();
         const float MinimumFocusDot =
             FMath::Cos(FMath::DegreesToRadians(Definition.MaximumFocusAngleDegrees));
@@ -1275,14 +1275,22 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
         Policy.AuthorityRefreshIntervalSeconds);
 
     // Reuse the discovery trace so a sighting costs no second visibility query.
-    if (SightedPage.IsValid() && AuthorityRequestedContextActionSubject == Subject) {
-        const auto Direction = (RevalidatedSubjectLocation - RevalidatedViewLocation).GetSafeNormal();
-        const float ViewDot = FVector::DotProduct(RevalidatedViewForward, Direction);
-        if (FMythicCombatPresentationProjectionRules::IsSpatiallyEligible(
-                RevalidatedDistanceSquared, ViewDot, true, CombatPresentationProjectionPolicy)) {
-            const auto *PS = GetPlayerState<AMythicPlayerState>();
-            if (auto *Codex = PS ? PS->GetCodexComponent() : nullptr) Codex->ServerRegisterEncounter(SightedPage);
-        }
+    if (AuthorityRequestedContextActionSubject != Subject) return;
+    const auto Direction = (RevalidatedSubjectLocation - RevalidatedViewLocation).GetSafeNormal();
+    const float ViewDot = FVector::DotProduct(RevalidatedViewForward, Direction);
+    if (!FMythicCombatPresentationProjectionRules::IsSpatiallyEligible(
+            RevalidatedDistanceSquared, ViewDot, true, CombatPresentationProjectionPolicy)) return;
+    const auto *PS = GetPlayerState<AMythicPlayerState>();
+    if (!PS) return;
+    if (SightedPage.IsValid()) {
+        if (auto *Codex = PS->GetCodexComponent()) Codex->ServerRegisterEncounter(SightedPage);
+    }
+    auto *Knowledge = PS->GetEntityViewerKnowledgeComponent();
+    if (!Knowledge || Knowledge->IsSubjectRecognized(Subject)) return;
+    const auto *Registry = World->GetSubsystem<UMythicEntityPresentationRegistry>();
+    FMythicEntityId Known;
+    if (Registry && Registry->ResolveAuthorityEntity(Subject, Known) && Knowledge->HasLearnedDossierForEntity(Known)) {
+        Knowledge->AuthorityGrantRecognition(Subject, Known);
     }
 }
 
@@ -2638,6 +2646,21 @@ void AMythicPlayerController::EnterContextActionAuthorityBarrier() {
     AuthorityRequestedContextActionSubject.Reset();
 }
 
+bool AMythicPlayerController::CanContinueContextAction(const FMythicEntityPresentationInstance &Subject,
+                                                       const UMythicContextActionDefinition &Definition, float *RefreshSeconds) {
+    if (!HasAuthority() || !Subject.IsValid()) return false;
+    UWorld *World = GetWorld();
+    const FMythicEntityPresentationView Presentation(World, Subject);
+    if (!FMythicContextActionProjectionRules::IsExactResolvedSubject(Subject, Presentation.GetPresentationInstance())) return false;
+    UObject *SubjectOwner = UMythicEntityActionGrantComponent::ResolveSubjectOwner(World, Subject);
+    const auto Policy = FMythicContextActionProjectionRules::BuildRuntimePolicy(ContextActionProjectionPolicy);
+    if (RefreshSeconds) *RefreshSeconds = Policy.AuthorityRefreshIntervalSeconds;
+    FGameplayTag Failure;
+    // The dialogue panel owns focus after the opening action.
+    return MythicValidateContextActionSpatialRules(this, SubjectOwner, Presentation.GetInteractionWorldLocation(),
+                                                   Definition, Policy, Failure, false);
+}
+
 bool AMythicPlayerController::ResolveAndValidateContextActionRequest(
     const FMythicEntityPresentationInstance &Subject,
     const FGameplayTag ActionTag, const uint32 ObservedOfferRevision,
@@ -2992,65 +3015,22 @@ void AMythicPlayerController::PresentContextActionRejection(
     RaiseHudNotice(Notice);
 }
 
-bool AMythicPlayerController::ServerRequestNpcDialogue_Validate(AMythicNPCCharacter *NPC) {
-    return NPC != nullptr;
-}
-
-void AMythicPlayerController::OfferNpcQuestIfAny(AMythicNPCCharacter *NPC) {
-    if (!IsValid(NPC) || NPC->GetWorld() != GetWorld()) {
-        return;
-    }
-    if (UObjectiveDefinition *Offer = NPC->GetQuestOffer()) {
+void AMythicPlayerController::RecordConversation(FGameplayTag NpcTag, UObjectiveDefinition *Offer) {
+    if (!HasAuthority()) return;
+    if (IsValid(Offer) && ObjectiveTracker) {
         FObjectiveProgress Progress;
-        EObjectiveOfferResult Result = EObjectiveOfferResult::Invalid;
-        if (!NPC->IsActorInTradeRange(GetPawn())) {
-            Result = EObjectiveOfferResult::OutOfRange;
-        }
-        else if (ObjectiveTracker) {
-            Result = ObjectiveTracker->ServerTryAddObjective(Offer, Progress);
-        }
-
-        if (Result == EObjectiveOfferResult::Assigned ||
-            Result == EObjectiveOfferResult::AlreadyActive ||
-            Result == EObjectiveOfferResult::AlreadyCompleted ||
-            Result == EObjectiveOfferResult::OutOfRange ||
-            Result == EObjectiveOfferResult::PrerequisitesNotMet) {
-            const EObjectiveNotifyCategory Category = (Result == EObjectiveOfferResult::Assigned
-                                                       || Result == EObjectiveOfferResult::OutOfRange
-                                                       || Result == EObjectiveOfferResult::PrerequisitesNotMet)
-                ? EObjectiveNotifyCategory::Assignment
-                : EObjectiveNotifyCategory::Duplicate;
-            ClientNotifyObjectiveResult(Offer->GetCalloutText(Progress.bCompleted), Category, Result,
-                                        Progress.CurrentCount, Offer->RequiredCount, true, false, 0);
+        const auto Result = ObjectiveTracker->ServerTryAddObjective(Offer, Progress);
+        if (Result == EObjectiveOfferResult::Assigned || Result == EObjectiveOfferResult::AlreadyActive
+            || Result == EObjectiveOfferResult::AlreadyCompleted || Result == EObjectiveOfferResult::PrerequisitesNotMet) {
+            const bool bDuplicate = Result == EObjectiveOfferResult::AlreadyActive || Result == EObjectiveOfferResult::AlreadyCompleted;
+            ClientNotifyObjectiveResult(Offer->GetCalloutText(Progress.bCompleted),
+                bDuplicate ? EObjectiveNotifyCategory::Duplicate : EObjectiveNotifyCategory::Assignment,
+                Result, Progress.CurrentCount, Offer->RequiredCount, true, false, 0);
         }
     }
-}
-
-void AMythicPlayerController::ServerRequestNpcDialogue_Implementation(AMythicNPCCharacter *NPC) {
-    if (!HasAuthority() || !IsValid(NPC) || NPC->GetWorld() != GetWorld() || !GetPawn()
-        || !NPC->IsActorInTradeRange(GetPawn())) {
-        return;
-    }
-
-    OfferNpcQuestIfAny(NPC);
-    NotifyTalkedToNPC(NPC->GetQuestNpcTag());
-    if (ObjectiveTracker && InventoryComponent) {
-        ObjectiveTracker->ServerTurnInDeliveriesTo(NPC->GetQuestNpcTag(), InventoryComponent);
-    }
-
-    if (const AMythicPlayerState *PS = GetPlayerState<AMythicPlayerState>()) {
-        if (UMythicDialogueComponent *Dialogue = PS->GetDialogueComponent(); Dialogue && Dialogue->TryStartDialogue(NPC)) {
-            return;
-        }
-    }
-
-    const FText Line = NPC->SelectDialogueFor(this);
-    ClientReceiveNpcDialogue(NPC, Line);
-}
-
-void AMythicPlayerController::ClientReceiveNpcDialogue_Implementation(AMythicNPCCharacter *NPC, const FText &Line) {
-    if (IsValid(NPC)) {
-        NPC->FireBark(Line, this);
+    if (NpcTag.IsValid()) {
+        NotifyTalkedToNPC(NpcTag);
+        if (ObjectiveTracker && InventoryComponent) ObjectiveTracker->ServerTurnInDeliveriesTo(NpcTag, InventoryComponent);
     }
 }
 
@@ -3061,33 +3041,6 @@ void AMythicPlayerController::ClientOpenNpcTrade_Implementation(
     }
 }
 
-
-bool AMythicPlayerController::ServerPerformSocialVerb_Validate(AMythicNPCCharacter *NPC, EMythicSocialVerb Verb) {
-    return NPC != nullptr;
-}
-
-void AMythicPlayerController::ServerPerformSocialVerb_Implementation(AMythicNPCCharacter *NPC, EMythicSocialVerb Verb) {
-    if (!HasAuthority() || !IsValid(NPC)) {
-        return;
-    }
-    if (!NPC->IsActorInTradeRange(GetPawn())) {
-        return;
-    }
-    if (Verb >= EMythicSocialVerb::COUNT) {
-        return;
-    }
-
-    const FMythicSocialReactionResult Result = NPC->ResolveSocialVerb(Verb, this);
-    NPC->ApplySocialReaction(Result, Verb, this);
-
-    ClientReceiveSocialReaction(NPC, Verb, Result.Reaction, UMythicSocialVerbLibrary::DefaultBarkFor(Verb, Result.Reaction));
-}
-
-void AMythicPlayerController::ClientReceiveSocialReaction_Implementation(AMythicNPCCharacter *NPC, EMythicSocialVerb Verb, EMythicSocialReaction Reaction, const FText &Line) {
-    if (IsValid(NPC)) {
-        NPC->FireReaction(Verb, Reaction, Line, this);
-    }
-}
 
 bool AMythicPlayerController::ServerSetSessionRule_Validate(FGameplayTag Rule, float Value) {
     return Rule.IsValid() && Rule.MatchesTag(SESSION_RULE) && FMath::IsFinite(Value);
@@ -3209,9 +3162,17 @@ void AMythicPlayerController::ClientNotifyProficiencyLevel_Implementation(const 
 }
 
 void AMythicPlayerController::ClientNotifyCompanionDeparted_Implementation(const FText &Name, FVector Location) {
+    FMythicHudNotice Notice;
+    Notice.Kind = EMythicNoticeKind::Status;
+    Notice.Text = FText::Format(NSLOCTEXT("Party", "Departed", "{0} has left your party."), Name);
+    RaiseHudNotice(Notice);
 }
 
 void AMythicPlayerController::ClientNotifyCompanionBetrayed_Implementation(const FText &Name, FVector Location) {
+    FMythicHudNotice Notice;
+    Notice.Kind = EMythicNoticeKind::Warning;
+    Notice.Text = FText::Format(NSLOCTEXT("Party", "Betrayed", "{0} has betrayed you."), Name);
+    RaiseHudNotice(Notice);
 }
 
 void AMythicPlayerController::ClientNotifyObjective_Implementation(const FText &DisplayText, int32 Current, int32 Required, bool bCompleted, int32 StackIndex,

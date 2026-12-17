@@ -91,6 +91,7 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
     bool bEscaping = false;
     bool bHold = false;
     bool bInParty = false;
+    bool bConversing = false;
     double SpeedValidUntil = MAX_dbl;
     double RetryAt = 0.;
     uint32 Request = 0;
@@ -110,6 +111,7 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
     float GaitScale() const { return StrideScale * SpeedMultiplier; }
 
     bool IsAirborne() const { return Jump == EMythicNpcJump::Airborne; }
+    bool CanPauseForTalk() const { return !bEngaged && !bEscaping && !IsAirborne(); }
 
     bool RequestJump(bool bCheckBarrier) {
         if (Jump != EMythicNpcJump::Grounded || JumpHeight <= 0.f || !Floor.bPrecise || TopSpeed() <= 0.f) return false;
@@ -127,7 +129,9 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
 
     bool WantsRoute(const FMythicNpcAnimationFragment& Animation) const {
         if (TopSpeed() <= 0.f) return false;
-        return bEngaged ? !bHold : bEscaping || bTravel || (!bInParty && RoamRadius > 0.f && Animation.Activity != EMythicSchedulePhase::Rest);
+        if (bEngaged) return !bHold;
+        if (bEscaping) return true;
+        return !bConversing && (bTravel || (!bInParty && RoamRadius > 0.f && Animation.Activity != EMythicSchedulePhase::Rest));
     }
 
     float RouteSpeed() const { return bRunning ? TopSpeed() : Speed * SpeedMultiplier; }

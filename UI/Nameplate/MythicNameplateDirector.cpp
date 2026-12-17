@@ -16,6 +16,7 @@
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "Input/CommonUIActionRouterBase.h"
 #include "Interaction/Attention/MythicEntityAttentionSubsystem.h"
 #include "Interaction/Attention/MythicEntityAttentionTypes.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
@@ -925,18 +926,12 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
     Projection.Instance = Observation.Instance;
     Projection.DisclosureTier =
         FMythicNameplateRules::ResolveDesiredDisclosure(Evidence);
-    const bool bMandatoryPrimaryCue =
-        PrimaryCue == EMythicNameplatePrimaryCue::Downed
-        || PrimaryCue == EMythicNameplatePrimaryCue::Dying
-        || PrimaryCue == EMythicNameplatePrimaryCue::AttackingViewer;
+    OutEntry.bKeepDuringMenu = bSafetyException || Observation.bRecentCombatSignal
+        || FMythicNameplateRules::ResolveLane(PrimaryCue, false) == EMythicNameplateLane::Safety;
     const bool bMandatoryMinimalSurface =
         DirectorTierOrdinal(Projection.DisclosureTier)
-            >= DirectorTierOrdinal(
-                EMythicNameplateDisclosureTier::Focus)
-        || Observation.bHardTarget || Observation.bSafetySignal
-        || Observation.bRecentCombatSignal
-        || Observation.bPublicSafetyEvidence || bMandatoryPrimaryCue
-        || bSafetyCriticalStatus;
+            >= DirectorTierOrdinal(EMythicNameplateDisclosureTier::Focus)
+        || Observation.bHardTarget || Observation.bPublicSafetyEvidence || OutEntry.bKeepDuringMenu;
     Projection.DisclosureTier = FMythicNameplateRules::ApplyPresentationMode(
         Projection.DisclosureTier, PresentationMode,
         bMandatoryMinimalSurface);
@@ -1621,7 +1616,9 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
     const FVector PawnForward = Pawn ? Pawn->GetActorForwardVector() : FVector::ZeroVector;
     const FVector CameraForward = CameraRotation.Vector();
     const FBox2D ScreenBounds(FVector2D::ZeroVector, GetMarkerViewportSize(*Controller, *LocalPlayer));
-    const bool bWorldInteract = Pawn && !Pawn->IsA<AMythicRiddenPawn>();
+    const auto *Router = LocalPlayer->GetSubsystem<UCommonUIActionRouterBase>();
+    const bool bMenu = Router && !Router->CanProcessNormalGameInput();
+    const bool bWorldInteract = !bMenu && Pawn && !Pawn->IsA<AMythicRiddenPawn>();
     const auto RankInteraction = [&](const FVector &Anchor, bool bIncumbent) {
         FVector2D Position;
         if (!bWorldInteract || !Controller->ProjectWorldLocationToScreen(Anchor, Position, true)
@@ -1640,7 +1637,7 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
     UMythicInteractionComponent *Interaction = Controller->FindComponentByClass<UMythicInteractionComponent>();
     UMythicHarvestFocusComponent *Harvest = Controller->FindComponentByClass<UMythicHarvestFocusComponent>();
     FVector InteractionAnchor;
-    const AActor *PromptActor = Interaction ? Interaction->GetActorPromptCandidate(InteractionAnchor) : nullptr;
+    const AActor *PromptActor = bWorldInteract && Interaction ? Interaction->GetActorPromptCandidate(InteractionAnchor) : nullptr;
     if (PromptActor) {
         const float Rank = RankInteraction(InteractionAnchor, Interaction->GetDisplayedInteractable() == PromptActor);
         if (Rank > SelectedRank) {
@@ -1648,7 +1645,7 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
             SelectedPrompt = EInteractionPrompt::Actor;
         }
     }
-    const bool bHasHarvestCandidate = Harvest && Harvest->GetHarvestInteractionPromptCandidate(InteractionAnchor);
+    const bool bHasHarvestCandidate = bWorldInteract && Harvest && Harvest->GetHarvestInteractionPromptCandidate(InteractionAnchor);
     if (bHasHarvestCandidate) {
         const float Rank = RankInteraction(InteractionAnchor, Harvest->GetDisplayedHarvestNode().IsValid());
         if (Rank > SelectedRank) {
@@ -1662,6 +1659,7 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
     bool bHasExpandedRail = false;
     bool bFoundStaleEntry = false;
     for (FProjectionEntry &Entry : ActiveEntries) {
+        const bool bShowPlate = !bMenu || Entry.bKeepDuringMenu;
         if (Entry.bFrozenRetiring) {
             Entry.TemporalAlpha =
                 FMythicNameplateRules::ResolveTemporalAlpha(
@@ -1670,7 +1668,7 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
                     PassiveIdentity.AcquireTransitionSeconds,
                     PassiveIdentity.ReleaseTransitionSeconds,
                     RenderPreferences.bReducedMotion);
-            const float PresentationAlpha = Entry.bCollisionSuppressed
+            const float PresentationAlpha = !bShowPlate || Entry.bCollisionSuppressed
                 ? 0.0f
                 : FMath::Clamp(Entry.DistanceAlpha
                         * Entry.TemporalAlpha,
@@ -1785,7 +1783,7 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
         FVector2D ResolvedCenter = DesiredCenter;
         FBox2D ResolvedBounds(DesiredCenter, DesiredCenter);
         const bool bParticipatesInDeclutter =
-            UnoccludedAlpha > UE_KINDA_SMALL_NUMBER;
+            bShowPlate && UnoccludedAlpha > UE_KINDA_SMALL_NUMBER;
         const bool bVisible = bParticipatesInDeclutter
             && FMythicNameplateRules::ResolveDeclutteredPlacement(
                 DesiredCenter, LogicalFootprint,
@@ -1820,7 +1818,7 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
                 ? RankInteraction(Subject.GetInteractionWorldLocation(), ExpandingActionRailInstance == Entry.Projection.Instance)
                 : -1.0f;
             const bool bContextPreferred = ContextRank > SelectedRank;
-            const float RailAlpha = !bInteractionRail || bContextPreferred ? PresentationAlpha : 0.0f;
+            const float RailAlpha = !bMenu && (!bInteractionRail || bContextPreferred) ? PresentationAlpha : 0.0f;
             float RailExpansion = 1.0f;
             if (!Rail.Actions.IsEmpty() && RailAlpha > 0.0f) {
                 if (ExpandingActionRailInstance != Entry.Projection.Instance) {
@@ -1857,10 +1855,14 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
         Interaction->SetWorldInteractionPromptSelection(SelectedPrompt == EInteractionPrompt::Actor, SelectedContextActor);
     }
     if (Harvest) {
-        Harvest->SetHarvestInteractionPromptSuppressed(SelectedPrompt != EInteractionPrompt::Harvest
-            && (bHasHarvestCandidate || SelectedPrompt != EInteractionPrompt::None));
+        Harvest->SetHarvestInteractionPromptSuppressed(!bWorldInteract || (SelectedPrompt != EInteractionPrompt::Harvest
+            && (bHasHarvestCandidate || SelectedPrompt != EInteractionPrompt::None)));
     }
-    UpdateInteractableMarkers(*Layer, *Controller, CameraLocation, NowSeconds);
+    if (bMenu) {
+        Layer->SetInteractableMarkers({});
+    } else {
+        UpdateInteractableMarkers(*Layer, *Controller, CameraLocation, NowSeconds);
+    }
 }
 
 void UMythicNameplateDirector::RestoreWorldInteractionPrompts() const {

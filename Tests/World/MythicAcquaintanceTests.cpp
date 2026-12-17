@@ -13,30 +13,32 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicAcquaintanceApplyTest::RunTest(const FString &Parameters) {
     FMythicAcquaintanceConfig Config;
     TArray<FMythicNpcRelation> Relations;
+    FMythicContactIndex Index;
+    const auto Id = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
 
-    TestEqual(TEXT("zero hash → refused (0 warmth)"),
-              FMythicAcquaintanceRules::ApplyInteraction(Relations, 0, FGameplayTag(), EMythicNpcInteraction::Met, 10.0, Config), 0.0f);
-    TestEqual(TEXT("zero hash → no row"), Relations.Num(), 0);
+    TestEqual(TEXT("missing identity refused (0 warmth)"),
+              FMythicAcquaintanceRules::ApplyInteraction(Index, Relations, {}, FGameplayTag(), EMythicNpcInteraction::Met, 10.0, Config).Warmth, 0.0f);
+    TestEqual(TEXT("missing identity no row"), Relations.Num(), 0);
 
     const float AfterMet =
-        FMythicAcquaintanceRules::ApplyInteraction(Relations, 111, FGameplayTag(), EMythicNpcInteraction::Met, 10.0, Config);
+        FMythicAcquaintanceRules::ApplyInteraction(Index, Relations, Id, FGameplayTag(), EMythicNpcInteraction::Met, 10.0, Config).Warmth;
     TestEqual(TEXT("Met applies MetDelta"), AfterMet, Config.MetDelta);
     TestEqual(TEXT("one row"), Relations.Num(), 1);
     TestTrue(TEXT("Met flag stamped"), Relations[0].HasFlag(EMythicNpcRelationFlags::Met));
     TestFalse(TEXT("Wronged flag not stamped"), Relations[0].HasFlag(EMythicNpcRelationFlags::Wronged));
     TestEqual(TEXT("anchor stamped"), Relations[0].LastInteractionTime, 10.0);
 
-    FMythicAcquaintanceRules::ApplyInteraction(Relations, 111, FGameplayTag(), EMythicNpcInteraction::Saved, 10.0, Config);
+    FMythicAcquaintanceRules::ApplyInteraction(Index, Relations, Id, FGameplayTag(), EMythicNpcInteraction::Saved, 10.0, Config);
     TestEqual(TEXT("Met + Saved accumulate"), Relations[0].Warmth, Config.MetDelta + Config.SavedDelta);
     TestTrue(TEXT("Saved flag stamped"), Relations[0].HasFlag(EMythicNpcRelationFlags::Saved));
 
     for (int32 i = 0; i < 20; ++i) {
-        FMythicAcquaintanceRules::ApplyInteraction(Relations, 111, FGameplayTag(), EMythicNpcInteraction::Saved, 10.0, Config);
+        FMythicAcquaintanceRules::ApplyInteraction(Index, Relations, Id, FGameplayTag(), EMythicNpcInteraction::Saved, 10.0, Config);
     }
     TestEqual(TEXT("warmth clamps at +100"), Relations[0].Warmth, FMythicAcquaintanceRules::WarmthMax);
 
     for (int32 i = 0; i < 20; ++i) {
-        FMythicAcquaintanceRules::ApplyInteraction(Relations, 111, FGameplayTag(), EMythicNpcInteraction::Killed, 10.0, Config);
+        FMythicAcquaintanceRules::ApplyInteraction(Index, Relations, Id, FGameplayTag(), EMythicNpcInteraction::Killed, 10.0, Config);
     }
     TestEqual(TEXT("warmth clamps at -100"), Relations[0].Warmth, FMythicAcquaintanceRules::WarmthMin);
     TestTrue(TEXT("Wronged flag stamped"), Relations[0].HasFlag(EMythicNpcRelationFlags::Wronged));
@@ -48,33 +50,25 @@ bool FMythicAcquaintanceApplyTest::RunTest(const FString &Parameters) {
 }
 
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicAcquaintanceLruTest,
-    "Mythic.World.Acquaintance.LruEviction",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAcquaintanceMemoryTest, "Mythic.World.Acquaintance.RememberMeetings",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicAcquaintanceLruTest::RunTest(const FString &Parameters) {
+bool FMythicAcquaintanceMemoryTest::RunTest(const FString &Parameters) {
+    constexpr uint32 Visitors = 1000;
     FMythicAcquaintanceConfig Config;
-    Config.MaxRelations = 3;
+    FMythicContactIndex Index;
     TArray<FMythicNpcRelation> Relations;
-
-    FMythicAcquaintanceRules::ApplyInteraction(Relations, 1, FGameplayTag(), EMythicNpcInteraction::Met, 1.0, Config);
-    FMythicAcquaintanceRules::ApplyInteraction(Relations, 2, FGameplayTag(), EMythicNpcInteraction::Met, 2.0, Config);
-    FMythicAcquaintanceRules::ApplyInteraction(Relations, 3, FGameplayTag(), EMythicNpcInteraction::Met, 3.0, Config);
-    TestEqual(TEXT("at cap"), Relations.Num(), 3);
-
-    FMythicAcquaintanceRules::ApplyInteraction(Relations, 1, FGameplayTag(), EMythicNpcInteraction::Traded, 4.0, Config);
-
-    FMythicAcquaintanceRules::ApplyInteraction(Relations, 4, FGameplayTag(), EMythicNpcInteraction::Met, 5.0, Config);
-    TestEqual(TEXT("still at cap"), Relations.Num(), 3);
-    TestNull(TEXT("LRU row (hash 2) evicted"), FMythicAcquaintanceRules::FindRelation(Relations, 2));
-    TestNotNull(TEXT("refreshed row (hash 1) kept"), FMythicAcquaintanceRules::FindRelation(Relations, 1));
-    TestNotNull(TEXT("hash 3 kept"), FMythicAcquaintanceRules::FindRelation(Relations, 3));
-    TestNotNull(TEXT("new row (hash 4) added"), FMythicAcquaintanceRules::FindRelation(Relations, 4));
-
-    FMythicAcquaintanceRules::ApplyInteraction(Relations, 3, FGameplayTag(), EMythicNpcInteraction::Traded, 6.0, Config);
-    TestEqual(TEXT("existing update evicts nothing"), Relations.Num(), 3);
-
+    const auto FirstId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
+    for (uint32 Visitor = 1; Visitor <= Visitors; ++Visitor) {
+        const auto Id = Visitor == 1 ? FirstId : FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
+        FMythicAcquaintanceRules::ApplyInteraction(Index, Relations, Id, {}, EMythicNpcInteraction::Met, Visitor, Config);
+    }
+    TestEqual(TEXT("later meetings leave earlier memories intact"), Relations.Num(), static_cast<int32>(Visitors));
+    const auto *First = Index.Find(Relations, FirstId);
+    if (!TestNotNull(TEXT("the first contact remains"), First)) return false;
+    const double Later = First->LastInteractionTime + Config.SecondsPerWorldDay;
+    const float Warmth = FMythicAcquaintanceRules::ApplyInteraction(Index, Relations, FirstId, {}, EMythicNpcInteraction::Met, Later, Config).Warmth;
+    TestEqual(TEXT("opening Talk again cannot gain warmth or stop decay"), Warmth, Config.MetDelta - Config.DecayPerDay);
     return true;
 }
 
@@ -132,11 +126,13 @@ bool FMythicAcquaintanceDecayTest::RunTest(const FString &Parameters) {
         Config.SecondsPerWorldDay = DayLen;
         Config.TradedDelta = 5.0f;
         Config.MetDelta = 10.0f;
+        FMythicContactIndex Index;
+        const auto Id = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
         TArray<FMythicNpcRelation> Relations;
-        FMythicAcquaintanceRules::ApplyInteraction(Relations, 7, FGameplayTag(), EMythicNpcInteraction::Met, 0.0, Config);
+        FMythicAcquaintanceRules::ApplyInteraction(Index, Relations, Id, FGameplayTag(), EMythicNpcInteraction::Met, 0.0, Config);
         TestEqual(TEXT("seeded at +10"), Relations[0].Warmth, 10.0f);
         const float After =
-            FMythicAcquaintanceRules::ApplyInteraction(Relations, 7, FGameplayTag(), EMythicNpcInteraction::Traded, DayLen, Config);
+            FMythicAcquaintanceRules::ApplyInteraction(Index, Relations, Id, FGameplayTag(), EMythicNpcInteraction::Traded, DayLen, Config).Warmth;
         TestEqual(TEXT("decay settles before the delta (8 + 5)"), After, 13.0f);
         TestEqual(TEXT("anchor rebased"), Relations[0].LastInteractionTime, static_cast<double>(DayLen));
     }

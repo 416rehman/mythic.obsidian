@@ -10,15 +10,31 @@ DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicOnNpcRelationChangedNative, const FM
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FMythicOnAcquaintanceChanged);
 
+USTRUCT()
+struct FMythicNpcRelations : public FFastArraySerializer {
+    GENERATED_BODY()
+
+    UPROPERTY(SaveGame)
+    TArray<FMythicNpcRelation> Items;
+
+    FMythicContactIndex Index;
+    void PreReplicatedRemove(const TArrayView<int32> &, int32) { Index.ById.Reset(); }
+
+    bool NetDeltaSerialize(FNetDeltaSerializeInfo &Info) {
+        return FastArrayDeltaSerialize<FMythicNpcRelation, FMythicNpcRelations>(Items, Info, *this);
+    }
+};
+
+template<> struct TStructOpsTypeTraits<FMythicNpcRelations> : TStructOpsTypeTraitsBase2<FMythicNpcRelations> {
+    enum { WithNetDeltaSerializer = true };
+};
+
 UCLASS(ClassGroup = (Mythic), meta = (BlueprintSpawnableComponent))
 class MYTHIC_API UMythicAcquaintanceComponent : public UActorComponent {
     GENERATED_BODY()
 
 public:
     UMythicAcquaintanceComponent();
-
-
-    float ServerRecordInteraction(uint32 NpcNameHash, FGameplayTag Faction, EMythicNpcInteraction Interaction);
 
     float ServerRecordInteraction(const FMythicEntityId &EntityId, FGameplayTag Faction, EMythicNpcInteraction Interaction);
 
@@ -27,19 +43,14 @@ public:
     void RestoreRelations(const TArray<FMythicNpcRelation> &InRelations);
 
 
-    const TArray<FMythicNpcRelation> &GetRelations() const { return Relations; }
-
-    bool GetRelation(uint32 NpcNameHash, FMythicNpcRelation &Out) const;
+    const TArray<FMythicNpcRelation> &GetRelations() const { return Relations.Items; }
 
     bool GetRelation(const FMythicEntityId &EntityId, FMythicNpcRelation &Out) const;
 
+    const FMythicNpcRelation *FindContact(const FMythicEntityId &Id) const;
     float WarmthAt(const FMythicNpcRelation &Record, double Now) const;
 
-    float GetCurrentWarmth(uint32 NpcNameHash) const;
-
     float GetCurrentWarmth(const FMythicEntityId &EntityId) const;
-
-    EMythicWarmthTier GetWarmthTier(uint32 NpcNameHash) const;
 
     EMythicWarmthTier GetWarmthTierForEntity(const FMythicEntityId &EntityId) const;
 
@@ -49,7 +60,7 @@ public:
 
     /** Number of remembered NPCs (test/diagnostic read). */
     UFUNCTION(BlueprintPure, Category = "Acquaintance")
-    int32 GetRelationCount() const { return Relations.Num(); }
+    int32 GetRelationCount() const { return Relations.Items.Num(); }
 
     FMythicOnNpcRelationChangedNative OnRelationChangedNative;
 
@@ -60,12 +71,11 @@ public:
 
 protected:
     UPROPERTY(ReplicatedUsing = OnRep_Relations, SaveGame)
-    TArray<FMythicNpcRelation> Relations;
+    FMythicNpcRelations Relations;
 
     UFUNCTION()
     void OnRep_Relations();
 
-    // Live tuning (code defaults — runs fully unauthored; a designer surface is a noted follow-up).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Acquaintance")
     FMythicAcquaintanceConfig Config;
 

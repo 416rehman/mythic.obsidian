@@ -36,16 +36,13 @@ struct MYTHIC_API FMythicReplicatedEntityRecognition : public FFastArraySerializ
     UPROPERTY()
     double ExpiryServerTimeSeconds = 0.0;
 
-    // Authority-only LRU order. It is not reflected, serialized, saved, or sent to the owning client.
-    uint64 AuthorityTouchSerial = 0;
-
     bool IsExpired(const double ServerTimeSeconds) const {
         return ExpiryServerTimeSeconds <= 0.0
                || ServerTimeSeconds >= ExpiryServerTimeSeconds;
     }
 };
 
-/** Owner-only delta container for bounded recognition bindings. */
+/** Owner-only delta container for expiring recognition bindings. */
 USTRUCT()
 struct MYTHIC_API FMythicReplicatedEntityRecognitionArray : public FFastArraySerializer {
     GENERATED_BODY()
@@ -87,7 +84,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FMythicEntityViewerKnowledgeChanged,
 /**
  * Player-owned recognition and learned-knowledge boundary for contextual entity presentation.
  *
- * Authority keeps durable dossiers keyed by FMythicEntityId. Only a bounded, expiring handle+generation binding and
+ * Authority keeps durable dossiers keyed by FMythicEntityId. Only an expiring handle+generation binding and
  * its learned DTO replicate to the owning connection. Public actors, other players, and Blueprint never receive the
  * canonical identity or raw LivingWorld truth.
  */
@@ -169,7 +166,7 @@ public:
     /** Removes expired authority bindings using synchronized server-world seconds; invalid times are rejected. */
     int32 AuthorityPruneExpiredRecognition(double ServerTimeSeconds);
 
-    /** Restores a bounded, typed-ID dossier snapshot on authority without importing legacy hash or string identities. */
+    /** Restore learned facts by identity. Seeing a person again still needs a current presentation. */
     bool AuthorityRestoreLearnedDossiers(const TArray<FMythicEntityLearnedDossier> &SavedDossiers);
 
     /** Returns the native save snapshot; canonical IDs remain opaque and this function is never Blueprint-exposed. */
@@ -195,14 +192,6 @@ protected:
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
 private:
-    static constexpr int32 AbsoluteMaximumRecognitionBindings = 128;
-    static constexpr int32 AbsoluteMaximumLearnedDossiers = 8192;
-
-    /** Maximum simultaneous owner-only embodiment bindings; overflow evicts the least recently refreshed binding. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Entity Knowledge",
-              meta = (ClampMin = "8", ClampMax = "128"))
-    int32 MaxRecognitionBindings = 64;
-
     /** Default positive recognition lease used when authority callers pass zero seconds. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Entity Knowledge",
               meta = (ClampMin = "1.0", ClampMax = "300.0", Units = "s"))
@@ -213,11 +202,6 @@ private:
               meta = (ClampMin = "1.0", ClampMax = "300.0", Units = "s"))
     float MaximumRecognitionLeaseSeconds = 120.0f;
 
-    /** Maximum persistent learned dossiers retained per character; reaching it rejects new identities without eviction. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Entity Knowledge",
-              meta = (ClampMin = "64", ClampMax = "8192"))
-    int32 MaxLearnedDossiers = 4096;
-
     /** Save-backed authority knowledge; never replicated wholesale and never keyed by name hash, object name, or string. */
     UPROPERTY(SaveGame)
     TArray<FMythicEntityLearnedDossier> LearnedDossiers;
@@ -227,7 +211,8 @@ private:
     FMythicReplicatedEntityRecognitionArray RecognitionBindings;
 
     uint32 LocalRevision = 0;
-    uint64 NextBindingTouchSerial = 1;
+    TMap<FMythicEntityId, int32> DossierSlots;
+    mutable TMap<FMythicEntityPresentationInstance, int32> RecognitionSlots;
     bool bReplicatedRevisionQueued = false;
     FOnMythicEntityViewerKnowledgeRevision NativeRevisionDelegate;
     FTimerHandle ExpiryTimerHandle;
@@ -238,7 +223,6 @@ private:
     int32 FindBindingIndex(const FMythicEntityPresentationInstance &Subject) const;
     int32 FindDossierIndex(const FMythicEntityId &EntityId) const;
     uint32 AdvanceKnowledgeRevision(uint32 CurrentRevision) const;
-    uint64 AllocateBindingTouchSerial();
     bool ValidateAuthoritySubjectBinding(const FMythicEntityPresentationInstance &Subject,
                                          const FMythicEntityId &EntityId) const;
     bool RefreshProjectedBindings(const FMythicEntityId &EntityId,

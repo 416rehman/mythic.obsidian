@@ -3,9 +3,10 @@
 
 #include "AbilitySystemComponent.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "Mass/Fragments/MythicMassFragments.h"
+#include "MassEntityView.h"
 #include "Engine/World.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "Mythic.h"
 #include "Narrative/MythicNarrativeStateComponent.h"
 #include "Narrative/MythicQuestDefinition.h"
@@ -35,14 +36,12 @@ const UMythicFactionDatabase *FindLawFactionDatabase(const UWorld *World) {
     return LivingWorld && LivingWorld->IsSystemActive() ? LivingWorld->GetFactionDatabase() : nullptr;
 }
 
-const UMythicCognitiveBrainComponent *FindLivingNpcBrain(const AMythicNPCCharacter *NPC, const UWorld *World) {
-    if (!IsValid(NPC) || NPC->GetWorld() != World || !NPC->HasAuthority() || NPC->IsHidden()
-        || !NPC->GetNPCDataRef().EntityId.IsValid()
-        || !NPC->LifeComponent || !NPC->LifeComponent->IsInitialized() || NPC->LifeComponent->IsDead()
-        || NPC->LifeComponent->IsDowned() || NPC->LifeComponent->GetHealth() <= 0.0f) {
-        return nullptr;
-    }
-    return NPC->FindComponentByClass<UMythicCognitiveBrainComponent>();
+const FMythicIdentityFragment *FindLivingNpc(const FMythicEntityId &Id, const UWorld *World) {
+    const auto *Living = World ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    if (!Living) return nullptr;
+    const auto Row = MythicCurrency::ResolveNpc(*World, Id);
+    return Living->CanRespond(Row, Id, UMythicClockSubsystem::Now(*World))
+        ? Row.GetFragmentDataPtr<FMythicIdentityFragment>() : nullptr;
 }
 
 FString FindRegisteredPlayerKey(const AMythicPlayerState *Player, const UWorld *World) {
@@ -195,32 +194,26 @@ void ApplyFactionRules(TConstArrayView<FMythicFactionLawRule> Rules, const UMyth
 }
 }
 
-UMythicFactionLawSubsystem::FGrantCounts UMythicFactionLawSubsystem::PruneGrants(double Now) {
-    FGrantCounts Counts;
-    for (auto It = Grants.CreateIterator(); It; ++It) {
-        FPlayerGrants &Player = It.Value();
-        if (Player.Order && (Player.Order->ExpiresAt <= Now || Player.Order->SourceQuest.IsStale())) {
-            Player.Order.Reset();
-        }
-        Player.Missions.RemoveAll([Now](const FMissionExemption &Entry) { return Entry.ExpiresAt <= Now || !Entry.Quest.IsValid(); });
-        if (Player.IsEmpty()) {
-            It.RemoveCurrent();
-        } else {
-            Counts.Orders += Player.Order.IsSet();
-            Counts.Missions += Player.Missions.Num();
-        }
+void UMythicFactionLawSubsystem::PruneGrants(const FString &PlayerKey, double Now) {
+    auto *Active = Grants.Find(PlayerKey);
+    if (!Active) return;
+    if (Active->Order && (Active->Order->ExpiresAt <= Now || Active->Order->SourceQuest.IsStale())) {
+        Active->Order.Reset();
     }
-    return Counts;
+    Active->Missions.RemoveAll([Now](const FMissionExemption &Entry) {
+        return Entry.ExpiresAt <= Now || !Entry.Quest.IsValid();
+    });
+    if (Active->IsEmpty()) Grants.Remove(PlayerKey);
 }
 
-bool UMythicFactionLawSubsystem::IssuePlayerServiceOrder(AMythicNPCCharacter *Issuer, AMythicPlayerState *Player,
+bool UMythicFactionLawSubsystem::IssuePlayerServiceOrder(const FMythicEntityId &Issuer, AMythicPlayerState *Player,
                                                         FGameplayTag OpposingFaction, EMythicFactionServiceKind ServiceKind,
-                                                        float DurationSeconds, AMythicNPCCharacter *DesignatedTarget) {
+                                                        float DurationSeconds, const FMythicEntityId &DesignatedTarget) {
     const UWorld *World = GetWorld();
     const UMythicFactionDatabase *Factions = FindLawFactionDatabase(World);
-    const UMythicCognitiveBrainComponent *IssuerBrain = FindLivingNpcBrain(Issuer, World);
+    const auto *Authority = FindLivingNpc(Issuer, World);
     const FString PlayerKey = FindRegisteredPlayerKey(Player, World);
-    if (!Factions || !IssuerBrain || !HasMilitaryRole(IssuerBrain->GetRole()) || PlayerKey.IsEmpty()
+    if (!Factions || !Authority || !HasMilitaryRole(Authority->GetRoleTag()) || PlayerKey.IsEmpty()
         || (ServiceKind != EMythicFactionServiceKind::Enlisted && ServiceKind != EMythicFactionServiceKind::Attached)
         || !FMath::IsFinite(DurationSeconds) || DurationSeconds <= 0.0f) {
         return false;
@@ -229,27 +222,22 @@ bool UMythicFactionLawSubsystem::IssuePlayerServiceOrder(AMythicNPCCharacter *Is
     FMythicFactionData CommissioningFaction;
     FMythicFactionData Opponent;
     FMythicFactionId OpponentId;
-    const FMythicFactionId IssuerFaction = IssuerBrain->GetFaction();
+    const FMythicFactionId IssuerFaction = Authority->GetFaction();
     if (!Factions->GetFaction(IssuerFaction, CommissioningFaction) || !CommissioningFaction.bAlive
         || !Factions->FindFactionByTag(OpposingFaction, Opponent, &OpponentId) || !Opponent.bAlive || IssuerFaction == OpponentId) {
         return false;
     }
 
-    FMythicEntityId DesignatedId;
-    if (DesignatedTarget) {
-        const UMythicCognitiveBrainComponent *TargetBrain = FindLivingNpcBrain(DesignatedTarget, World);
-        if (!TargetBrain || TargetBrain->GetFaction() != OpponentId) {
-            return false;
-        }
-        DesignatedId = DesignatedTarget->GetNPCDataRef().EntityId;
+    if (DesignatedTarget.IsValid()) {
+        const auto *Target = FindLivingNpc(DesignatedTarget, World);
+        if (!Target || Target->GetFaction() != OpponentId) return false;
     }
 
     const double Now = UMythicClockSubsystem::Now(*World);
-    const FGrantCounts Counts = PruneGrants(Now);
+    PruneGrants(PlayerKey, Now);
     const FPlayerGrants *Existing = Grants.Find(PlayerKey);
     const auto *Previous = Existing ? Existing->Order.GetPtrOrNull() : nullptr;
-    if (Previous ? Previous->Faction != IssuerFaction
-                 : !UMythicRelationsAndLawSettings::Get().CanIssueServiceOrder(Counts.Orders)) {
+    if (Previous && Previous->Faction != IssuerFaction) {
         return false;
     }
 
@@ -257,20 +245,20 @@ bool UMythicFactionLawSubsystem::IssuePlayerServiceOrder(AMythicNPCCharacter *Is
     Order.Id = ++LastGrantId;
     Order.Faction = IssuerFaction;
     Order.OpposingFaction = OpponentId;
-    Order.IssuerId = Issuer->GetNPCDataRef().EntityId;
-    Order.DesignatedTargetId = DesignatedId;
+    Order.IssuerId = Issuer;
+    Order.DesignatedTargetId = DesignatedTarget;
     Order.Kind = ServiceKind;
     Order.ExpiresAt = Now + DurationSeconds;
     return true;
 }
 
-bool UMythicFactionLawSubsystem::RevokePlayerServiceOrder(AMythicNPCCharacter *Issuer, AMythicPlayerState *Player) {
+bool UMythicFactionLawSubsystem::RevokePlayerServiceOrder(const FMythicEntityId &Issuer, AMythicPlayerState *Player) {
     const UWorld *World = GetWorld();
-    const UMythicCognitiveBrainComponent *IssuerBrain = FindLivingNpcBrain(Issuer, World);
+    const auto *Authority = FindLivingNpc(Issuer, World);
     const FString PlayerKey = FindRegisteredPlayerKey(Player, World);
     FPlayerGrants *Active = Grants.Find(PlayerKey);
-    if (!IssuerBrain || !HasMilitaryRole(IssuerBrain->GetRole()) || !Active || !Active->Order
-        || Active->Order->Faction != IssuerBrain->GetFaction()) {
+    if (!Authority || !HasMilitaryRole(Authority->GetRoleTag()) || !Active || !Active->Order
+        || Active->Order->Faction != Authority->GetFaction()) {
         return false;
     }
     Active->Order.Reset();
@@ -280,67 +268,60 @@ bool UMythicFactionLawSubsystem::RevokePlayerServiceOrder(AMythicNPCCharacter *I
     return true;
 }
 
-bool UMythicFactionLawSubsystem::GrantMissionExemption(AMythicNPCCharacter *Issuer, AMythicPlayerState *Player,
+bool UMythicFactionLawSubsystem::GrantMissionExemption(const FMythicEntityId &Issuer, AMythicPlayerState *Player,
     const UMythicQuestDefinition *Quest, FGameplayTag Action, float DurationSeconds, FGameplayTag TargetFaction,
-    AMythicNPCCharacter *DesignatedTarget) {
+    const FMythicEntityId &DesignatedTarget) {
     const UWorld *World = GetWorld();
     const UMythicFactionDatabase *Factions = FindLawFactionDatabase(World);
-    const UMythicCognitiveBrainComponent *IssuerBrain = FindLivingNpcBrain(Issuer, World);
+    const auto *Authority = FindLivingNpc(Issuer, World);
     const FString PlayerKey = FindRegisteredPlayerKey(Player, World);
-    if (!Factions || !IssuerBrain || PlayerKey.IsEmpty() || !Action.IsValid() || !HasActiveQuest(*Player, Quest)
+    if (!Factions || !Authority || PlayerKey.IsEmpty() || !Action.IsValid() || !HasActiveQuest(*Player, Quest)
         || !FMath::IsFinite(DurationSeconds) || DurationSeconds <= 0.0f) {
         return false;
     }
 
-    const FMythicFactionId IssuerFaction = IssuerBrain->GetFaction();
+    const FMythicFactionId IssuerFaction = Authority->GetFaction();
     FMythicFactionData IssuerData;
     if (!Factions->GetFaction(IssuerFaction, IssuerData) || !IssuerData.bAlive) {
         return false;
     }
     const FMythicFactionId TargetFactionId = TargetFaction.IsValid() ? Factions->FindFactionId(TargetFaction) : FMythicFactionId();
     if ((TargetFaction.IsValid() && !TargetFactionId.IsValid())
-        || (!TargetFactionId.IsValid() && !DesignatedTarget && IsViolentAction(Action))) {
+        || (!TargetFactionId.IsValid() && !DesignatedTarget.IsValid() && IsViolentAction(Action))) {
         return false;
     }
 
-    FMythicEntityId DesignatedId;
-    if (DesignatedTarget) {
-        const UMythicCognitiveBrainComponent *TargetBrain = FindLivingNpcBrain(DesignatedTarget, World);
-        if (!TargetBrain || (TargetFactionId.IsValid() && TargetBrain->GetFaction() != TargetFactionId)) {
-            return false;
-        }
-        DesignatedId = DesignatedTarget->GetNPCDataRef().EntityId;
+    if (DesignatedTarget.IsValid()) {
+        const auto *Target = FindLivingNpc(DesignatedTarget, World);
+        if (!Target || (TargetFactionId.IsValid() && Target->GetFaction() != TargetFactionId)) return false;
     }
 
     const double Now = UMythicClockSubsystem::Now(*World);
-    const FGrantCounts Counts = PruneGrants(Now);
+    PruneGrants(PlayerKey, Now);
     FPlayerGrants *Active = Grants.Find(PlayerKey);
     FMissionExemption *Entry = Active ? Active->Missions.FindByPredicate([&](const FMissionExemption &Existing) {
         return Existing.Faction == IssuerFaction && Existing.Quest.Get() == Quest
-            && Existing.Action == Action && Existing.TargetFaction == TargetFactionId && Existing.DesignatedTargetId == DesignatedId;
+            && Existing.Action == Action && Existing.TargetFaction == TargetFactionId && Existing.DesignatedTargetId == DesignatedTarget;
     }) : nullptr;
     if (!Entry) {
-        if (!UMythicRelationsAndLawSettings::Get().CanGrantMissionActions(Counts.Missions, 1)) {
-            return false;
-        }
         Entry = &Grants.FindOrAdd(PlayerKey).Missions.AddDefaulted_GetRef();
         Entry->Id = ++LastGrantId;
         Entry->Quest = Quest;
         Entry->Faction = IssuerFaction;
         Entry->Action = Action;
         Entry->TargetFaction = TargetFactionId;
-        Entry->DesignatedTargetId = DesignatedId;
+        Entry->DesignatedTargetId = DesignatedTarget;
     }
     Entry->ExpiresAt = Now + DurationSeconds;
     return true;
 }
 
-int32 UMythicFactionLawSubsystem::RevokeMissionExemptions(AMythicNPCCharacter *Issuer, AMythicPlayerState *Player,
+int32 UMythicFactionLawSubsystem::RevokeMissionExemptions(const FMythicEntityId &Issuer, AMythicPlayerState *Player,
                                                         const UMythicQuestDefinition *Quest) {
     const UWorld *World = GetWorld();
-    const UMythicCognitiveBrainComponent *IssuerBrain = FindLivingNpcBrain(Issuer, World);
+    const auto *Authority = FindLivingNpc(Issuer, World);
     const FString PlayerKey = FindRegisteredPlayerKey(Player, World);
-    if (!IssuerBrain || !IssuerBrain->GetFaction().IsValid() || PlayerKey.IsEmpty() || !IsValid(Quest)) {
+    if (!Authority || !Authority->GetFaction().IsValid() || PlayerKey.IsEmpty() || !IsValid(Quest)) {
         return 0;
     }
     FPlayerGrants *Active = Grants.Find(PlayerKey);
@@ -348,7 +329,7 @@ int32 UMythicFactionLawSubsystem::RevokeMissionExemptions(AMythicNPCCharacter *I
         return 0;
     }
     const int32 Removed = Active->Missions.RemoveAll([&](const FMissionExemption &Entry) {
-        return Entry.Faction == IssuerBrain->GetFaction() && Entry.Quest.Get() == Quest;
+        return Entry.Faction == Authority->GetFaction() && Entry.Quest.Get() == Quest;
     });
     if (Active->IsEmpty()) {
         Grants.Remove(PlayerKey);
@@ -357,21 +338,22 @@ int32 UMythicFactionLawSubsystem::RevokeMissionExemptions(AMythicNPCCharacter *I
 }
 
 TOptional<double> UMythicFactionLawSubsystem::IssueQuestAuthorization(
-    AMythicNPCCharacter *Issuer, AMythicPlayerState *Player, const UMythicQuestDefinition &Quest) {
+    const FMythicEntityId &Issuer, AMythicPlayerState *Player, const UMythicQuestDefinition &Quest) {
     const UWorld *World = GetWorld();
     const UMythicFactionDatabase *Factions = FindLawFactionDatabase(World);
-    const UMythicCognitiveBrainComponent *IssuerBrain = FindLivingNpcBrain(Issuer, World);
+    const auto *Authority = FindLivingNpc(Issuer, World);
     const FString PlayerKey = FindRegisteredPlayerKey(Player, World);
     const FMythicQuestFactionAuthorization &Scope = Quest.FactionAuthorization;
     const bool bService = Scope.ServiceKind == EMythicFactionServiceKind::Enlisted
         || Scope.ServiceKind == EMythicFactionServiceKind::Attached;
-    if (!Factions || !IssuerBrain || PlayerKey.IsEmpty() || !Player->GetPawn() || !Issuer->IsActorInTradeRange(Player->GetPawn())
+    if (!Factions || !Authority || PlayerKey.IsEmpty()
+        || !UMythicCognitiveBrainSubsystem::CanConverse(Player, Issuer)
         || !Scope.IsConfigured() || !FMath::IsFinite(Scope.DurationSeconds) || Scope.DurationSeconds <= 0.0f
-        || (!bService && Scope.MissionActions.IsEmpty()) || (bService && !HasMilitaryRole(IssuerBrain->GetRole()))) {
+        || (!bService && Scope.MissionActions.IsEmpty()) || (bService && !HasMilitaryRole(Authority->GetRoleTag()))) {
         return {};
     }
 
-    const FMythicFactionId IssuerFaction = IssuerBrain->GetFaction();
+    const FMythicFactionId IssuerFaction = Authority->GetFaction();
     FMythicFactionData IssuerData;
     if (!Factions->GetFaction(IssuerFaction, IssuerData) || !IssuerData.bAlive || IssuerData.FactionTag != Scope.IssuerFaction) {
         return {};
@@ -389,11 +371,9 @@ TOptional<double> UMythicFactionLawSubsystem::IssueQuestAuthorization(
     }
 
     const double Now = UMythicClockSubsystem::Now(*World);
-    const FGrantCounts Counts = PruneGrants(Now);
+    PruneGrants(PlayerKey, Now);
     const FPlayerGrants *Existing = Grants.Find(PlayerKey);
-    const auto &Policy = UMythicRelationsAndLawSettings::Get();
-    if ((bService && ((Existing && Existing->Order) || !Policy.CanIssueServiceOrder(Counts.Orders)))
-        || !Policy.CanGrantMissionActions(Counts.Missions, Scope.MissionActions.Num())) {
+    if (bService && Existing && Existing->Order) {
         return {};
     }
 
@@ -404,7 +384,7 @@ TOptional<double> UMythicFactionLawSubsystem::IssueQuestAuthorization(
         Order.Id = ++LastGrantId;
         Order.Faction = IssuerFaction;
         Order.OpposingFaction = TargetFaction;
-        Order.IssuerId = Issuer->GetNPCDataRef().EntityId;
+        Order.IssuerId = Issuer;
         Order.Kind = Scope.ServiceKind;
         Order.ExpiresAt = ExpiresAt;
         Order.TargetRole = Scope.TargetRole;

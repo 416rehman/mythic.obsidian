@@ -130,8 +130,4 @@ struct MYTHIC_API FMythicEntityKnowledgeRules {
     /** Additively merges a learned delta into an existing safe snapshot and returns whether presentation changed. */
     static bool MergeLearnedDelta(FMythicEntityKnowledgeView &InOutKnowledge,
                                   const FMythicEntityKnowledgeView &LearnedDelta);
-
-    /** Returns the typed-ID record index or INDEX_NONE without string, hash, or row-name identity conversion. */
-    static int32 FindDossierIndex(TConstArrayView<FMythicEntityLearnedDossier> Dossiers,
-                                  const FMythicEntityId &EntityId);
 };

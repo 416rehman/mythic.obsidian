@@ -39,7 +39,6 @@
 #include "Itemization/ItemizationSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "Settings/MythicReplicationSettings.h"
-#include "World/LivingWorld/Crime/MythicCrimeConsequenceSubsystem.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "Character/Appearance/MythicAppearanceRenderer.h"
@@ -53,13 +52,11 @@
 #include "GameFramework/PlayerController.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
 #include "Objectives/ObjectiveTracker.h"
 #include "Navigation/PathFollowingComponent.h"
 #include "AI/NPCs/MythicAIController.h"
-#include "AI/NPCs/MythicSocialVerbs.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
@@ -619,29 +616,6 @@ AMythicNPCCharacter::AMythicNPCCharacter(const FObjectInitializer &ObjectInitial
 }
 
 
-void AMythicNPCCharacter::OnPrimaryInteract_Implementation(AActor *Interactor) {
-    AController *C = Cast<AController>(Interactor);
-    if (!C) {
-        if (const APawn *P = Cast<APawn>(Interactor)) {
-            C = P->GetController();
-        }
-    }
-    AMythicPlayerController *PC = Cast<AMythicPlayerController>(C);
-    if (!PC || !PC->IsLocalController()) {
-        return;
-    }
-
-    PC->ServerRequestNpcDialogue(this);
-}
-
-FText AMythicNPCCharacter::SelectDialogueFor(APlayerController *Interactor) const {
-    return CognitiveBrain ? CognitiveBrain->SelectDialogue(Interactor) : FText::GetEmpty();
-}
-
-void AMythicNPCCharacter::FireBark(const FText &Line, APlayerController *Interactor) {
-    OnNpcBark(Line, Interactor);
-}
-
 void AMythicNPCCharacter::OpenTradeForLocalController(
     APlayerController *Interactor) {
     if (IsMerchant() && Interactor && Interactor->IsLocalController()) {
@@ -656,10 +630,7 @@ AMythicNPCCharacter::ResolveContextActionDefinition(
         return nullptr;
     }
     const UMythicContextActionDefinition *Definitions[] = {
-        QuestTurnInContextActionDefinition,
-        QuestOfferContextActionDefinition,
         ServiceContextActionDefinition,
-        TalkContextActionDefinition,
     };
     for (const UMythicContextActionDefinition *Definition : Definitions) {
         if (IsValid(Definition) && Definition->ActionTag == ActionTag) {
@@ -682,29 +653,7 @@ bool AMythicNPCCharacter::IsContextActionAvailable(
         return false;
     }
 
-    if (Definition == TalkContextActionDefinition) {
-        return CognitiveBrain != nullptr;
-    }
-    if (Definition == ServiceContextActionDefinition) {
-        return IsMerchant();
-    }
-
-    const UObjectiveTracker *Tracker =
-        PlayerController->GetObjectiveTracker();
-    if (!Tracker) {
-        return false;
-    }
-    if (Definition == QuestOfferContextActionDefinition) {
-        FObjectiveProgress Progress;
-        return QuestOffer
-            && Tracker->EvaluateObjectiveOffer(QuestOffer, Progress)
-                   == EObjectiveOfferResult::Assigned;
-    }
-    if (Definition == QuestTurnInContextActionDefinition) {
-        return Tracker->CanAdvanceNpcInteraction(
-            QuestNpcTag, PlayerController->GetInventoryComponent());
-    }
-    return false;
+    return Definition == ServiceContextActionDefinition && IsMerchant();
 }
 
 uint32 AMythicNPCCharacter::BuildContextActionRevision(
@@ -754,10 +703,7 @@ void AMythicNPCCharacter::GatherContextActions_Implementation(
     }
 
     const UMythicContextActionDefinition *Definitions[] = {
-        QuestTurnInContextActionDefinition,
-        QuestOfferContextActionDefinition,
         ServiceContextActionDefinition,
-        TalkContextActionDefinition,
     };
     TArray<FGameplayTag, TInlineAllocator<4>> AddedActions;
     for (const UMythicContextActionDefinition *Definition : Definitions) {
@@ -802,83 +748,9 @@ bool AMythicNPCCharacter::ExecuteContextAction_Implementation(
         return false;
     }
 
-    if (Definition == ServiceContextActionDefinition) {
-        PlayerController->ClientOpenNpcTrade(this);
-    } else {
-        PlayerController->ServerRequestNpcDialogue(this);
-    }
+    PlayerController->ClientOpenNpcTrade(this);
     OutFailureReason = FGameplayTag();
     return true;
-}
-
-
-FMythicSocialReactionResult AMythicNPCCharacter::ResolveSocialVerb(EMythicSocialVerb Verb, APlayerController *Interactor) const {
-    FMythicSocialReactionResult Result;
-
-    if (!HasAuthority() || !CognitiveBrain) {
-        return Result;
-    }
-
-    float Standing = 0.0f;
-    float HostileThreshold = -50.0f;
-    float FriendlyThreshold = 50.0f;
-    const FMythicFactionId MyFaction = CognitiveBrain->GetFaction();
-    if (Interactor) {
-        if (const AMythicPlayerState *PS = Interactor->GetPlayerState<AMythicPlayerState>()) {
-            if (const UMythicFactionStandingComponent *Standings = PS->GetFactionStanding()) {
-                HostileThreshold = Standings->GetHostileThreshold();
-                FriendlyThreshold = Standings->GetFriendlyThreshold();
-                if (MyFaction.IsValid()) {
-                    Standing = Standings->GetStanding(MyFaction);
-                }
-            }
-        }
-    }
-
-    Result = UMythicSocialVerbLibrary::ResolveReaction(Verb, CognitiveBrain->GetPersonality(), Standing,
-                                                       HostileThreshold, FriendlyThreshold);
-    return Result;
-}
-
-void AMythicNPCCharacter::ApplySocialReaction(const FMythicSocialReactionResult &Result, EMythicSocialVerb Verb, APlayerController *Interactor) {
-    if (!HasAuthority()) {
-        return;
-    }
-
-    LastSocialVerb = Verb;
-    LastSocialReaction = Result.Reaction;
-    LastSocialReactionTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-    bHasSocialReaction = true;
-
-    if (Result.StandingDelta != 0.0f && Interactor && CognitiveBrain) {
-        const FMythicFactionId MyFaction = CognitiveBrain->GetFaction();
-        if (MyFaction.IsValid()) {
-            if (AMythicPlayerState *PS = Interactor->GetPlayerState<AMythicPlayerState>()) {
-                if (UMythicFactionStandingComponent *Standings = PS->GetFactionStanding()) {
-                    Standings->ServerAdjustStanding(MyFaction, Result.StandingDelta);
-                }
-            }
-        }
-    }
-
-    APawn *InteractorPawn = Interactor ? Interactor->GetPawn() : nullptr;
-
-    if (Result.bSetHostile && InteractorPawn) {
-        if (AMythicAIController *AI = Cast<AMythicAIController>(GetController())) {
-            AI->ForceEngageTarget(InteractorPawn);
-        }
-    }
-
-    if (Result.bAlertGuards && InteractorPawn && CognitiveBrain) {
-        if (const auto* Player = InteractorPawn->GetPlayerState<AMythicPlayerState>()) {
-            UMythicCrimeConsequenceSubsystem::DispatchGuardResponse(*GetWorld(), GetActorLocation(),
-                Player->GetPersistentEntityId(), CognitiveBrain->GetFaction());
-        }
-    }
-}
-
-void AMythicNPCCharacter::FireReaction(EMythicSocialVerb Verb, EMythicSocialReaction Reaction, const FText &Line, APlayerController *Interactor) {
-    OnNpcReaction(Verb, Reaction, Line, Interactor);
 }
 
 

@@ -1,5 +1,7 @@
 
 #include "Misc/AutomationTest.h"
+#include "Kismet/GameplayStatics.h"
+#include "Subsystem/SaveSystem/MythicSaveGame.h"
 #include "World/LivingWorld/Chronicle/MythicDramatizerRules.h"
 #include "World/LivingWorld/Chronicle/MythicDossierComponent.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -130,44 +132,43 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicDossierRulesTest::RunTest(const FString &Parameters) {
-    TArray<FMythicNpcDossier> Dossiers;
+    FMythicNpcDossiers Dossiers;
+    TestNull(TEXT("missing identity is refused"), Dossiers.Index.Edit(Dossiers.Items, {}));
+    const auto First = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
+    auto *Row = Dossiers.Index.Edit(Dossiers.Items, First);
+    if (!TestNotNull(TEXT("row created"), Row)) return false;
+    Row->DisplayName = FText::FromString(TEXT("Alder Guard"));
+    TestTrue(TEXT("same guard, same dossier"), Row == Dossiers.Index.Edit(Dossiers.Items, First));
 
-    TestNull(TEXT("zero hash → refused"), FMythicDossierRules::Upsert(Dossiers, 0, 1.0, 4));
-    TestEqual(TEXT("zero hash files nothing"), Dossiers.Num(), 0);
+    FMythicNpcRelation Relation;
+    Relation.EntityId = First;
+    Relation.Warmth = 17.0f;
+    FMythicDossierRules::ApplyRelationEvent(*Row, Relation, EMythicNpcInteraction::Met);
+    Relation.Warmth = 22.0f;
+    FMythicDossierRules::ApplyRelationEvent(*Row, Relation, EMythicNpcInteraction::Traded);
+    TestEqual(TEXT("one deed"), Row->DeedsWitnessed, 1);
+    TestEqual(TEXT("warmth snapshot follows the last event"), Row->LastKnownWarmth, 22.0f);
 
-    FMythicNpcDossier *Row = FMythicDossierRules::Upsert(Dossiers, 42, 1.0, 4);
-    TestNotNull(TEXT("row created"), Row);
-    TestEqual(TEXT("one row"), Dossiers.Num(), 1);
-    Row = FMythicDossierRules::Upsert(Dossiers, 42, 2.0, 4);
-    TestEqual(TEXT("upsert reuses the row"), Dossiers.Num(), 1);
-    TestEqual(TEXT("touch time stamped"), Dossiers[0].LastUpdateTime, 2.0);
-
-    {
-        FMythicNpcRelation Relation;
-        Relation.NpcNameHash = 42;
-        Relation.Warmth = 17.0f;
-        FMythicDossierRules::ApplyRelationEvent(*Row, Relation, EMythicNpcInteraction::Met);
-        FMythicDossierRules::ApplyRelationEvent(*Row, Relation, EMythicNpcInteraction::Met);
-        Relation.Warmth = 22.0f;
-        FMythicDossierRules::ApplyRelationEvent(*Row, Relation, EMythicNpcInteraction::Traded);
-        TestEqual(TEXT("two meetings"), Row->TimesMet, 2);
-        TestEqual(TEXT("one deed"), Row->DeedsWitnessed, 1);
-        TestEqual(TEXT("warmth snapshot follows the last event"), Row->LastKnownWarmth, 22.0f);
+    constexpr int32 Visitors = 1000;
+    for (int32 i = 1; i < Visitors; ++i) {
+        Dossiers.Index.Edit(Dossiers.Items, FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid()));
     }
-
-    {
-        FMythicDossierRules::Upsert(Dossiers, 43, 3.0, 3);
-        FMythicDossierRules::Upsert(Dossiers, 44, 4.0, 3);
-        TestEqual(TEXT("at cap"), Dossiers.Num(), 3);
-        FMythicDossierRules::Upsert(Dossiers, 42, 5.0, 3);
-        FMythicDossierRules::Upsert(Dossiers, 45, 6.0, 3);
-        TestEqual(TEXT("still at cap"), Dossiers.Num(), 3);
-        TestNull(TEXT("LRU row (43) evicted"), FMythicDossierRules::Find(Dossiers, 43));
-        TestNotNull(TEXT("refreshed row (42) kept"), FMythicDossierRules::Find(Dossiers, 42));
-        TestNotNull(TEXT("new row (45) added"), FMythicDossierRules::Find(Dossiers, 45));
-
-        TestEqual(TEXT("survivor keeps TimesMet"), FMythicDossierRules::Find(Dossiers, 42)->TimesMet, 2);
-    }
+    auto *Save = NewObject<UMythicSaveGame>();
+    Save->CharacterData.NpcDossiers = Dossiers.Items;
+    TArray<uint8> Bytes;
+    if (!TestTrue(TEXT("the character save serializes"), UGameplayStatics::SaveGameToMemory(Save, Bytes))) return false;
+    const auto *Restored = Cast<UMythicSaveGame>(UGameplayStatics::LoadGameFromMemory(Bytes));
+    if (!TestNotNull(TEXT("the character save loads"), Restored)) return false;
+    FMythicNpcDossiers Loaded;
+    Loaded.Index.Restore(Loaded, Loaded.Items, Restored->CharacterData.NpcDossiers);
+    TestEqual(TEXT("every visitor is remembered"), Loaded.Items.Num(), Visitors);
+    const auto *Known = Loaded.Index.Find(Loaded.Items, First);
+    if (!TestNotNull(TEXT("the first person survives a reload"), Known)) return false;
+    TestEqual(TEXT("the name survives a reload"), Known->DisplayName.ToString(), FString(TEXT("Alder Guard")));
+    TestEqual(TEXT("the history survives a reload"), Known->DeedsWitnessed, 1);
+    TestTrue(TEXT("restored rows have fresh replication ids"), Known->ReplicationID != INDEX_NONE);
+    Loaded.Index.Restore(Loaded, Loaded.Items, {});
+    TestTrue(TEXT("another character starts with no memory"), Loaded.Items.IsEmpty() && !Loaded.Index.Find(Loaded.Items, First));
 
     return true;
 }

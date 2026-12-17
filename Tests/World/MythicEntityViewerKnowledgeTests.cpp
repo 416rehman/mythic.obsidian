@@ -163,23 +163,12 @@ bool FMythicEntityKnowledgeSanitizationTest::RunTest(
     TestEqual(TEXT("the learned coarse relationship is merged"),
               Existing.RelationshipBand,
               EMythicKnownRelationshipBand::Friendly);
-
-    TArray<FMythicEntityLearnedDossier> Dossiers;
-    FMythicEntityLearnedDossier &Living = Dossiers.AddDefaulted_GetRef();
-    Living.EntityId = MythicViewerKnowledgeTests::MakeEntityId(1);
-    FMythicEntityLearnedDossier &Player = Dossiers.AddDefaulted_GetRef();
-    Player.EntityId = MythicViewerKnowledgeTests::MakeEntityId(
-        1, EMythicEntityDomain::PlayerCharacter);
-    TestEqual(TEXT("typed domains cannot alias a dossier key"),
-              FMythicEntityKnowledgeRules::FindDossierIndex(
-                  Dossiers, Player.EntityId),
-              1);
     return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicEntityRecognitionLifecycleTest,
-    "Mythic.World.Entity.ViewerKnowledge.BoundedRecognitionLifecycle",
+    "Mythic.World.Entity.ViewerKnowledge.RecognitionLifecycle",
     EAutomationTestFlags_ApplicationContextMask
         | EAutomationTestFlags::ProductFilter)
 
@@ -203,9 +192,10 @@ bool FMythicEntityRecognitionLifecycleTest::RunTest(
     Owner->AddInstanceComponent(Knowledge);
     Knowledge->RegisterComponent();
 
+    constexpr uint32 Crowd = 150;
     TArray<FMythicEntityPresentationInstance> Instances;
-    Instances.Reserve(65);
-    for (uint32 Index = 1; Index <= 65; ++Index) {
+    Instances.Reserve(Crowd);
+    for (uint32 Index = 1; Index <= Crowd; ++Index) {
         const FMythicEntityId EntityId = MakeEntityId(Index);
         const FMythicEntityPresentationInstance Instance =
             Registry->AllocateAuthorityInstance(EntityId);
@@ -223,32 +213,46 @@ bool FMythicEntityRecognitionLifecycleTest::RunTest(
         Instances.Add(Instance);
     }
 
-    TestEqual(TEXT("the owner projection remains at its fixed cap"),
-              Knowledge->GetActiveRecognitionCount(), 64);
+    TestEqual(TEXT("each introduction remains recognizable"), Knowledge->GetActiveRecognitionCount(), Instances.Num());
     FMythicEntityKnowledgeView View;
-    TestFalse(TEXT("overflow evicts the least recently refreshed embodiment"),
-              Knowledge->GetKnowledgeForSubject(Instances[0], View));
-    TestTrue(TEXT("the newest exact embodiment remains recognized"),
-             Knowledge->GetKnowledgeForSubject(Instances.Last(), View));
-    TestEqual(TEXT("durable learned dossiers survive projection LRU eviction"),
-              Knowledge->GetLearnedDossierCount(), 65);
-    TestTrue(TEXT("the safe projection carries the localized learned name"),
-             View.bNameKnown
-                 && View.RecognizedName.ToString() == TEXT("Person 65"));
+    TestTrue(TEXT("a later encounter cannot displace the first introduction"),
+             Knowledge->GetKnowledgeForSubject(Instances[0], View)
+             && View.bNameKnown && View.RecognizedName.ToString() == TEXT("Person 1"));
+    TestTrue(TEXT("the newest exact presentation carries its own name"),
+             Knowledge->GetKnowledgeForSubject(Instances.Last(), View)
+             && View.bNameKnown && View.RecognizedName.ToString() == FString::Printf(TEXT("Person %u"), Crowd));
 
     FMythicEntityId Resolved;
     TestTrue(TEXT("native owner resolution returns the entitled typed entity"),
              Knowledge->ResolveRecognizedEntity(Instances.Last(), Resolved));
     TestTrue(TEXT("native resolution matches the registry's canonical mapping"),
-             Resolved == MakeEntityId(65));
+             Resolved == MakeEntityId(Crowd));
 
     const int32 Pruned = Knowledge->AuthorityPruneExpiredRecognition(
         static_cast<double>(World->GetTimeSeconds()) + 1000.0);
-    TestEqual(TEXT("lease expiry clears every ephemeral binding"), Pruned, 64);
+    TestEqual(TEXT("lease expiry clears every ephemeral binding"), Pruned, Instances.Num());
     TestEqual(TEXT("no expired recognition remains queryable"),
               Knowledge->GetActiveRecognitionCount(), 0);
-    TestEqual(TEXT("lease expiry never destroys durable learned knowledge"),
-              Knowledge->GetLearnedDossierCount(), 65);
+    TestEqual(TEXT("lease expiry never destroys durable knowledge"), Knowledge->GetLearnedDossierCount(), Instances.Num());
+
+    constexpr uint32 AdditionalPeople = 10000;
+    TArray<FMythicEntityLearnedDossier> Saved = Knowledge->GetLearnedDossiersForSave();
+    for (uint32 Index = 1; Index <= AdditionalPeople; ++Index) {
+        Saved.AddDefaulted_GetRef().EntityId = MakeEntityId(Index, EMythicEntityDomain::PlayerCharacter);
+    }
+    Saved.AddDefaulted();
+    const auto Duplicate = Saved[0];
+    Saved.Add(Duplicate);
+    TestTrue(TEXT("authority accepts an entire character's learned contacts"), Knowledge->AuthorityRestoreLearnedDossiers(Saved));
+    TestEqual(TEXT("duplicates merge, invalid ids drop and equal guid values in separate domains stay distinct"),
+              Knowledge->GetLearnedDossierCount(), static_cast<int32>(Crowd + AdditionalPeople));
+    TestTrue(TEXT("new learning still succeeds after restore"), Knowledge->AuthorityReplaceLearnedDossier(
+        MakeEntityId(AdditionalPeople + 1, EMythicEntityDomain::PlayerCharacter), View));
+    TestFalse(TEXT("restore cannot make a face visible"), Knowledge->IsSubjectRecognized(Instances[0]));
+    TestTrue(TEXT("seeing the first person again restores their name"),
+             Knowledge->AuthorityGrantRecognition(Instances[0], MakeEntityId(1))
+             && Knowledge->GetKnowledgeForSubject(Instances[0], View)
+             && View.RecognizedName.ToString() == TEXT("Person 1"));
     return true;
 }
 

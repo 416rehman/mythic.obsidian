@@ -5,7 +5,6 @@
 #include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
 #include "MythicFactionLawSubsystem.generated.h"
 
-class AMythicNPCCharacter;
 class AMythicPlayerState;
 class UMythicFactionDatabase;
 class UMythicQuestDefinition;
@@ -17,23 +16,23 @@ class MYTHIC_API UMythicFactionLawSubsystem : public UMythicAuthorityWorldSubsys
 public:
     /** Issues a formal enlistment or temporary attachment. A named target narrows the order to that individual. */
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Living World|Faction Law")
-    bool IssuePlayerServiceOrder(AMythicNPCCharacter *Issuer, AMythicPlayerState *Player, FGameplayTag OpposingFaction,
+    bool IssuePlayerServiceOrder(const FMythicEntityId &Issuer, AMythicPlayerState *Player, FGameplayTag OpposingFaction,
                                  EMythicFactionServiceKind ServiceKind, float DurationSeconds,
-                                 AMythicNPCCharacter *DesignatedTarget = nullptr);
+                                 const FMythicEntityId &DesignatedTarget);
 
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Living World|Faction Law")
-    bool RevokePlayerServiceOrder(AMythicNPCCharacter *Issuer, AMythicPlayerState *Player);
+    bool RevokePlayerServiceOrder(const FMythicEntityId &Issuer, AMythicPlayerState *Player);
 
     /** Grants a specific mission action while this exact quest is active in the player's journal. */
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Living World|Faction Law")
-    bool GrantMissionExemption(AMythicNPCCharacter *Issuer, AMythicPlayerState *Player, const UMythicQuestDefinition *Quest,
+    bool GrantMissionExemption(const FMythicEntityId &Issuer, AMythicPlayerState *Player, const UMythicQuestDefinition *Quest,
                                FGameplayTag Action, float DurationSeconds, FGameplayTag TargetFaction,
-                               AMythicNPCCharacter *DesignatedTarget = nullptr);
+                               const FMythicEntityId &DesignatedTarget);
 
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Living World|Faction Law")
-    int32 RevokeMissionExemptions(AMythicNPCCharacter *Issuer, AMythicPlayerState *Player, const UMythicQuestDefinition *Quest);
+    int32 RevokeMissionExemptions(const FMythicEntityId &Issuer, AMythicPlayerState *Player, const UMythicQuestDefinition *Quest);
 
-    TOptional<double> IssueQuestAuthorization(AMythicNPCCharacter *Issuer, AMythicPlayerState *Player,
+    TOptional<double> IssueQuestAuthorization(const FMythicEntityId &Issuer, AMythicPlayerState *Player,
                                               const UMythicQuestDefinition &Quest);
     void EndQuestAuthorization(AMythicPlayerState *Player, const UMythicQuestDefinition &Quest);
     TOptional<double> GetQuestAuthorizationDeadline(const AMythicPlayerState *Player, const UMythicQuestDefinition &Quest) const;
@@ -81,11 +80,6 @@ private:
         bool IsEmpty() const { return !Order && Missions.IsEmpty(); }
     };
 
-    struct FGrantCounts {
-        int32 Orders = 0;
-        int32 Missions = 0;
-    };
-
     struct FScopedMissionFact {
         FMythicFactionId Faction;
         const UMythicQuestDefinition *Quest;
@@ -98,7 +92,7 @@ private:
         TArray<FScopedMissionFact, TInlineAllocator<4>> Missions;
     };
 
-    FGrantCounts PruneGrants(double Now);
+    void PruneGrants(const FString &PlayerKey, double Now);
     FScope ResolveScope(const AMythicPlayerState *Player, const FString *Key, const FMythicFactionLawContext &Context) const;
     static FMythicFactionId ResolveCommand(const UMythicFactionDatabase &Factions, FMythicFactionId Territory,
         const FServiceOrder *&Order, TConstArrayView<FScopedMissionFact> Missions);

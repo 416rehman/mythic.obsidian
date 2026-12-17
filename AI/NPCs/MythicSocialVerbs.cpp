@@ -1,22 +1,25 @@
 
 #include "MythicSocialVerbs.h"
+#include "AI/Party/PartySubsystem.h"
+#include "MassCommonFragments.h"
+#include "MassEntityView.h"
+#include "Mass/MythicNpcAgent.h"
+#include "Player/MythicFactionStandingComponent.h"
+#include "Player/MythicPlayerState.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/Entity/MythicCurrencyResolver.h"
+#include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
+#include "World/LivingWorld/Crime/MythicCrimeConsequenceSubsystem.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+#include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 
 #define LOCTEXT_NAMESPACE "MythicSocial"
 
 namespace {
-    constexpr float ComplimentGain = 5.0f;
-    constexpr float ProvokeDelta = 10.0f;
-    constexpr float BullyDelta = 20.0f;
-    constexpr float ThreatenDelta = 15.0f;
-
-    constexpr float ProvokeAngerThreshold = 0.55f;
-    constexpr float BullyAngerThreshold = 0.45f;
-    constexpr float ThreatenAngerThreshold = 0.50f;
-
-    constexpr float CowerThreshold = 0.55f;
-    constexpr float GuardThreshold = 0.50f;
-
     FORCEINLINE float Vent(const FMythicPersonalityFragment &P, EMythicVentChannel Ch) {
         const int32 Idx = static_cast<int32>(Ch);
         return (Idx >= 0 && Idx < static_cast<int32>(EMythicVentChannel::COUNT)) ? P.VentWeights[Idx] : 0.0f;
@@ -30,30 +33,27 @@ FMythicSocialReactionResult UMythicSocialVerbLibrary::ResolveReaction(
     float HostileThreshold,
     float FriendlyThreshold) {
     FMythicSocialReactionResult Out;
+    const auto &Law = UMythicRelationsAndLawSettings::Get();
+    const auto *Approach = Law.SocialApproaches.FindByPredicate([V](const auto &Row) { return Row.Verb == V; });
+    if (!Approach) return Out;
 
     const float Fight = Vent(P, EMythicVentChannel::Fight);
     const float Flee = Vent(P, EMythicVentChannel::Flee);
     const float Submit = Vent(P, EMythicVentChannel::Submit);
     const float Enforce = Vent(P, EMythicVentChannel::Enforce);
 
-    const bool bCowardly = (FMath::Max(Flee, Submit) >= CowerThreshold) && (Fight < CowerThreshold);
-    const bool bEnforcer = (Enforce >= GuardThreshold) && (Enforce >= Fight);
+    const bool bCowardly = FMath::Max(Flee, Submit) >= Law.CowerThreshold && Fight < Law.CowerThreshold;
+    const bool bEnforcer = Enforce >= Law.GuardCallThreshold && Enforce >= Fight;
 
     switch (V) {
     case EMythicSocialVerb::Greet:
     case EMythicSocialVerb::Compliment: {
         if (Standing <= HostileThreshold) {
             Out.Reaction = EMythicSocialReaction::Cold;
-            Out.StandingDelta = 0.0f;
-        }
-        else if (Standing >= FriendlyThreshold) {
-            Out.Reaction = EMythicSocialReaction::Warm;
-            Out.StandingDelta = (V == EMythicSocialVerb::Compliment) ? ComplimentGain : 0.0f;
-        }
-        else {
-            Out.Reaction = (V == EMythicSocialVerb::Compliment) ? EMythicSocialReaction::Warm
-                                                                : EMythicSocialReaction::Neutral;
-            Out.StandingDelta = (V == EMythicSocialVerb::Compliment) ? ComplimentGain : 0.0f;
+        } else {
+            Out.Reaction = Standing >= FriendlyThreshold || V == EMythicSocialVerb::Compliment
+                ? EMythicSocialReaction::Warm : EMythicSocialReaction::Neutral;
+            Out.StandingDelta = Approach->StandingChange;
         }
         break;
     }
@@ -61,19 +61,8 @@ FMythicSocialReactionResult UMythicSocialVerbLibrary::ResolveReaction(
     case EMythicSocialVerb::Provoke:
     case EMythicSocialVerb::Bully:
     case EMythicSocialVerb::Threaten: {
-        float Magnitude = ProvokeDelta;
-        float AngerThreshold = ProvokeAngerThreshold;
-        if (V == EMythicSocialVerb::Bully) {
-            Magnitude = BullyDelta;
-            AngerThreshold = BullyAngerThreshold;
-        }
-        else if (V == EMythicSocialVerb::Threaten) {
-            Magnitude = ThreatenDelta;
-            AngerThreshold = ThreatenAngerThreshold;
-        }
-        Out.StandingDelta = -Magnitude;
-
-        if (Fight >= AngerThreshold) {
+        Out.StandingDelta = Approach->StandingChange;
+        if (Fight >= Approach->RetaliationThreshold) {
             Out.Reaction = EMythicSocialReaction::Angered;
             Out.bSetHostile = true;
         }
@@ -96,6 +85,51 @@ FMythicSocialReactionResult UMythicSocialVerbLibrary::ResolveReaction(
     }
 
     return Out;
+}
+
+bool UMythicSocialVerbLibrary::Respond(AMythicPlayerState &Player, const FMythicEntityId &Speaker,
+                                        EMythicSocialVerb Verb, FMythicSocialReactionResult &Result) {
+    UWorld *World = Player.GetWorld();
+    if (!World || !Player.HasAuthority() || Verb >= EMythicSocialVerb::COUNT) return false;
+    auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Standing = Player.GetFactionStanding();
+    auto *Known = Player.GetAcquaintanceComponent();
+    const auto Row = MythicCurrency::ResolveNpc(*World, Speaker);
+    const double Now = UMythicClockSubsystem::Now(*World);
+    if (!Living || !Standing || !Known || !Living->CanRespond(Row, Speaker, Now)) return false;
+
+    const auto &Identity = Row.GetFragmentData<FMythicIdentityFragment>();
+    const auto Faction = Identity.GetFaction();
+    FMythicFactionData Data;
+    auto *Database = Living->GetFactionDatabase();
+    if (!Database || !Database->GetFaction(Faction, Data)) return false;
+    const auto *Traits = Row.GetFragmentDataPtr<FMythicPersonalityFragment>();
+    const auto Personality = Traits ? *Traits : FMythicNPCGenerator::GeneratePersonality(Identity.GetNameSeed(),
+        Data.Ideology, Living->GetRoleCatalog().Find(Identity.GetRoleTag()));
+    Result = ResolveReaction(Verb, Personality, Standing->GetStanding(Faction),
+                             Standing->GetHostileThreshold(), Standing->GetFriendlyThreshold());
+
+    const auto Source = Player.GetPersistentEntityId();
+    if (Result.bSetHostile) {
+        auto *Fight = Row.GetFragmentDataPtr<FMythicNpcFightFragment>();
+        if (!Fight || !Source.IsValid()) return false;
+        if (auto *Parties = World->GetSubsystem<UMythicPartySubsystem>()) {
+            Parties->RemoveCompanion(Player.GetCanonicalPlayerKey(), Speaker);
+        }
+        Fight->Remember(Source, Now, true);
+    }
+    if (Result.bAlertGuards) {
+        const auto Origin = Row.GetFragmentData<FTransformFragment>().GetTransform().GetLocation();
+        UMythicCrimeConsequenceSubsystem::DispatchGuardResponse(*World, Origin, Source, Faction);
+    }
+
+    if (Verb == EMythicSocialVerb::Compliment && Result.StandingDelta > 0.f) {
+        const auto *Contact = Known->FindContact(Speaker);
+        if (Contact && Contact->HasFlag(EMythicNpcRelationFlags::Complimented)) Result.StandingDelta = 0.f;
+        else Known->ServerRecordInteraction(Speaker, Data.FactionTag, EMythicNpcInteraction::Complimented);
+    }
+    if (Result.StandingDelta != 0.f) Standing->ServerAdjustStanding(Faction, Result.StandingDelta);
+    return true;
 }
 
 FText UMythicSocialVerbLibrary::DefaultBarkFor(EMythicSocialVerb V, EMythicSocialReaction Reaction) {
