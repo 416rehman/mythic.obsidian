@@ -13,7 +13,9 @@
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "Camera/PlayerCameraManager.h"
 #include "CineCameraComponent.h"
+#include "Core/CameraSystemEvaluator.h"
 #include "GameFramework/GameplayCameraComponent.h"
 #include "EnhancedInputComponent.h"
 #include "Materials/Material.h"
@@ -79,10 +81,28 @@ void AMythicCharacter_Player::ActivatePlayerCamera(APlayerController* PC, UInput
         }
         Camera->Deactivate();
     }
+    // The rig starts from the component's rotation, which follows the seat bone during attachment.
+    if (CameraViewer.Get() == PC && PC->PlayerCameraManager && !Camera->IsUsingAbsoluteRotation()) {
+        RigRotation = Camera->GetRelativeRotation();
+        Camera->SetUsingAbsoluteRotation(true);
+        Camera->SetWorldRotation(PC->PlayerCameraManager->GetCameraRotation());
+    }
+    CameraViewer = PC;
     Camera->ActivateCameraForPlayerController(PC, false);
     // Reactivation reuses the output that Deactivate switched off. CalcCamera only sees active cameras.
     if (auto* Output = Camera->GetOutputCameraComponent()) Output->Activate();
     CameraInput = Input;
+}
+
+void AMythicCharacter_Player::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) {
+    Super::CalcCamera(DeltaTime, OutResult);
+    if (!RigRotation || !PlayerCamera.IsValid()) return;
+    auto* Camera = PlayerCamera.Get();
+    const auto Evaluator = Camera->GetCameraSystemEvaluator();
+    if (!Evaluator || !Evaluator->GetEvaluatedResult().bIsValid) return;
+    Camera->SetUsingAbsoluteRotation(false);
+    Camera->SetRelativeRotation(*RigRotation);
+    RigRotation.Reset();
 }
 
 void AMythicCharacter_Player::NotifyControllerChanged() {

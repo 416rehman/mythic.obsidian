@@ -17,6 +17,7 @@ struct FMythicRideProbe {
     void Begin(UWorld& World, APlayerController& Driver);
     bool Poll(UWorld& World, double Duration, double Now);
     void Observe(UWorld& World, double Duration, double Now);
+    void Sample() const;
     bool RecordingReady() const { return bRecording; }
 
 private:

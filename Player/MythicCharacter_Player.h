@@ -22,6 +22,8 @@ class AMythicCharacter_Player : public AMythicCharacter,
 
     TWeakObjectPtr<UGameplayCameraComponent> PlayerCamera;
     TWeakObjectPtr<UInputComponent> CameraInput;
+    TWeakObjectPtr<APlayerController> CameraViewer;
+    TOptional<FRotator> RigRotation;
 
     UPROPERTY(Replicated)
     class UAbilitySystemComponent *ASC_Ref;
@@ -48,6 +50,7 @@ public:
     void NotifyAbilitySystemActorInfo(UAbilitySystemComponent *InASC);
     virtual void PreInitializeComponents() override;
     void ActivatePlayerCamera(APlayerController* PC, UInputComponent* Input);
+    virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
     virtual void PawnClientRestart() override;
     virtual void NotifyControllerChanged() override;
     virtual void BeginPlay() override;

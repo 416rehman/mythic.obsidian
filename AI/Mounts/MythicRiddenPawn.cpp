@@ -64,7 +64,6 @@ bool AMythicRiddenPawn::Enter(FMassEntityHandle Entity, const FMythicOccupiedSea
     if (!HasAuthority() || !PC || !CanRide(*Rider)) return false;
     Animal = Entity;
     Seat = Occupied;
-    OnRep_Seat({});
     Rider->GetAbilitySystemComponent()->AddLooseGameplayTag(TAG_GAS_State_Mounted, 1, EGameplayTagReplicationState::TagOnly);
     PC->Possess(this);
     if (PC->GetPawn() != this) {
@@ -75,9 +74,7 @@ bool AMythicRiddenPawn::Enter(FMassEntityHandle Entity, const FMythicOccupiedSea
     Rider->SetOwner(PC);
     Rider->GetCharacterMovement()->StopMovementImmediately();
     Rider->GetCharacterMovement()->DisableMovement();
-    const auto& Profile = Seat.Kind->Riding;
-    Rider->AttachToComponent(GetMesh(), FAttachmentTransformRules::SnapToTargetNotIncludingScale, Profile.SeatBone);
-    Rider->GetRootComponent()->SetRelativeLocationAndRotation(Profile.Seat.GetLocation(), Profile.Seat.GetRotation());
+    OnRep_Seat({});
     if (auto* Life = UMythicLifeComponent::FindHealthComponent(Rider)) {
         Life->OnDeathNative.AddUObject(this, &ThisClass::OnRiderFell);
         Life->OnDownedNative.AddUObject(this, &ThisClass::OnRiderFell);
@@ -98,8 +95,18 @@ void AMythicRiddenPawn::ApplySpeed(float TopSpeed) {
 }
 
 void AMythicRiddenPawn::OnRep_Seat(const FMythicOccupiedSeat& Previous) {
-    if (!Seat.Kind || !Seat.Rider) {
-        if (Previous.Rider) ClearSeat(Previous);
+    if (!Seat.Rider || !Seat.Kind) return;
+    if (Seat.bReleased) {
+        if (bLeaving) return;
+        auto* Rider = Seat.Rider.Get();
+        const auto* Parent = Rider->GetAttachParentActor();
+        if (Parent == this) Rider->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+        if (Parent == this || (!Parent && Rider->GetLocalRole() == ROLE_AutonomousProxy)) {
+            // Character Movement only sends the on-foot transform to simulated proxies.
+            Rider->SetActorLocationAndRotation(Seat.Landing, GetActorQuat(), false, nullptr, ETeleportType::TeleportPhysics);
+            Rider->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+        }
+        ClearSeat();
         return;
     }
     ApplySpeed(Seat.Speed);
@@ -116,6 +123,11 @@ void AMythicRiddenPawn::OnRep_Seat(const FMythicOccupiedSeat& Previous) {
     Offset.AddToTranslation(-FVector::UpVector * Height);
     Body->SetRelativeTransform(Offset);
     CacheInitialMeshOffset(Body->GetRelativeLocation(), Body->GetRelativeRotation());
+    // The seat can arrive before the rider's attachment on its own network channel.
+    if (!Seat.Rider->GetAttachParentActor()) {
+        Seat.Rider->AttachToComponent(Body, FAttachmentTransformRules::SnapToTargetNotIncludingScale, Profile.SeatBone);
+        Seat.Rider->GetRootComponent()->SetRelativeLocationAndRotation(Profile.Seat.GetLocation(), Profile.Seat.GetRotation());
+    }
     if (GetNetMode() == NM_DedicatedServer) return;
     Kind.Presentation.Variation.ApplyCoat(*Body, Profile.Coat);
     if (auto* Rows = GetWorld()->GetSubsystem<UMythicNpcPresentationSubsystem>()) Rows->BeginRide(Seat.Instance, *this);
@@ -208,13 +220,15 @@ void AMythicRiddenPawn::Leave(bool bForced) {
         ASC->RemoveLooseGameplayTag(TAG_GAS_State_Mounted, 1, EGameplayTagReplicationState::TagOnly);
     }
     Rider->ForceNetUpdate();
+    ClearSeat();
     if (!PC || !PC->GetNetConnection() || PC->GetPawn() != Rider) {
         Destroy();
         return;
     }
 
-    ClearSeat(Seat);
-    Seat = {};
+    // Keep the camera on the rider while the owning connection catches up with possession.
+    Seat.Landing = Landing;
+    Seat.bReleased = true;
     SetActorHiddenInGame(true);
     GetCharacterMovement()->DisableMovement();
     GetCharacterMovement()->SetComponentTickEnabled(false);
@@ -223,11 +237,11 @@ void AMythicRiddenPawn::Leave(bool bForced) {
     ForceNetUpdate();
 }
 
-void AMythicRiddenPawn::ClearSeat(const FMythicOccupiedSeat& Previous) {
+void AMythicRiddenPawn::ClearSeat() {
     bLeaving = true;
     if (Motion) Motion->CancelHandle();
-    if (auto* Rows = GetWorld()->GetSubsystem<UMythicNpcPresentationSubsystem>()) Rows->EndRide(Previous.Instance, *this);
-    if (auto* Rider = Previous.Rider.Get(); IsValid(Rider)) {
+    if (auto* Rows = GetWorld()->GetSubsystem<UMythicNpcPresentationSubsystem>()) Rows->EndRide(Seat.Instance, *this);
+    if (auto* Rider = Seat.Rider.Get(); IsValid(Rider)) {
         Rider->GetCapsuleComponent()->IgnoreActorWhenMoving(this, false);
         const auto* Parent = Rider->GetAttachParentActor();
         if (Walking && (!Parent || Parent == this)) Rider->GetMesh()->SetAnimInstanceClass(Walking);
@@ -235,6 +249,6 @@ void AMythicRiddenPawn::ClearSeat(const FMythicOccupiedSeat& Previous) {
 }
 
 void AMythicRiddenPawn::EndPlay(const EEndPlayReason::Type Reason) {
-    if (Seat.Rider) ClearSeat(Seat);
+    if (!bLeaving && Seat.Rider) ClearSeat();
     Super::EndPlay(Reason);
 }

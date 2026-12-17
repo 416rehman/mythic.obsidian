@@ -566,6 +566,13 @@ bool FindStepDown(const ACharacter& Carrier, const ACharacter& Passenger, FVecto
     const auto Lift = FVector::UpVector * Settings.GroundClearance;
     FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicStepDown), false, &Carrier);
     Query.AddIgnoredActor(&Passenger);
+    const auto* PC = Carrier.GetController<APlayerController>();
+    const auto* View = PC ? FMythicMassViewers::Read(World).Find(*PC) : nullptr;
+    const auto Forward = View ? View->Orientation.GetForwardVector() : Carrier.GetViewRotation().Vector();
+    const auto Behind = -Forward * (Site.CapsuleHalfHeight + 2.f * Site.CapsuleRadius);
+    const auto Camera = FCollisionShape::MakeCapsule(Site.CapsuleRadius,
+        FMath::Max(Site.CapsuleRadius, Site.CapsuleHalfHeight - Site.CapsuleRadius));
+    double BestClearance = -1.;
     // A player can step into a gap too narrow for the navigation mesh. Test the actual capsule on the way out and down.
     for (int32 Index = 0; Index < Site.RetryBudget; ++Index) {
         const auto Point = Origin + Offset.RotateAngleAxisRad(UE_TWO_PI * Index / Site.RetryBudget, FVector::UpVector);
@@ -573,14 +580,23 @@ bool FindStepDown(const ACharacter& Carrier, const ACharacter& Passenger, FVecto
         if (!World.SweepSingleByChannel(Hit, Point + Step, Point - Step, FQuat::Identity, ECC_Pawn, Shape, Query)
             || !Movement->IsWalkable(Hit) || Cast<APawn>(Hit.GetActor())) continue;
         const auto Center = Hit.Location + Lift;
-        if (CheckSpawn(&World, Site, Center, &Passenger) != EMythicSpawnPlacementResult::Ready) continue;
+        if (FMath::Abs(Center.Z - Origin.Z) > Movement->MaxStepHeight
+            || CheckSpawn(&World, Site, Center, &Passenger) != EMythicSpawnPlacementResult::Ready) continue;
         const double Height = FMath::Max(Origin.Z + Lift.Z, Center.Z);
         if (World.SweepTestByChannel(FVector(Origin.X, Origin.Y, Height), FVector(Point.X, Point.Y, Height),
             FQuat::Identity, ECC_Pawn, Shape, Query)) continue;
-        OutCenter = Center;
-        return true;
+        // A blocked camera should never strand the rider. Keep the best physically safe exit.
+        FHitResult Obstruction;
+        if (!World.SweepSingleByChannel(Obstruction, Center, Center + Behind, FQuat::Identity, ECC_Camera, Camera, Query)) {
+            OutCenter = Center;
+            return true;
+        }
+        if (Obstruction.Distance > BestClearance) {
+            BestClearance = Obstruction.Distance;
+            OutCenter = Center;
+        }
     }
-    return false;
+    return BestClearance >= 0.;
 }
 
 bool FindValidSpawn(UWorld* World, const FMythicPlacementParams& Params, FTransform& OutTransform,

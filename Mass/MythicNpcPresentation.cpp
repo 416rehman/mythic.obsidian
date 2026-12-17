@@ -515,7 +515,7 @@ void UMythicNpcPresentationSubsystem::Refresh(float) {
     Keep.Reset();
     for (const auto& [Agent, View] : Live->GetViews()) {
         const auto& Frame = View.Frame;
-        if (Live->HasCorpse(Frame.Instance) || IsRidden(Frame.Instance)) continue;
+        if (Live->HasCorpse(Frame.Instance)) continue;
         const double Distance = Viewers.LocalEyeDistanceSquared(Frame.Motion.Location);
         if (Distance > MaxSquared) continue;
         if (Frame.IsStationary()) {
@@ -688,7 +688,7 @@ void UMythicNpcPresentationProcessor::Execute(FMassEntityManager& EntityManager,
             const auto Entity = Chunk.GetEntity(Index);
             const auto* Row = Live->Find(Visual.Agent);
             if (!Row || Row->Frame.Instance != Visual.Instance || Live->HasCorpse(Visual.Instance)
-                || Population->IsRidden(Visual.Instance) || Visual.Meshes.IsEmpty()
+                || Visual.Meshes.IsEmpty()
                 || Visual.Meshes.ContainsByPredicate([&](const auto Mesh) {
                     return !Infos.IsValidIndex(Mesh.ToIndex()) || !Infos[Mesh.ToIndex()].IsValid();
                 })) {
@@ -728,7 +728,8 @@ void UMythicNpcPresentationProcessor::Execute(FMassEntityManager& EntityManager,
             }
             if (bReady) Motion.ActiveBaseEventSequence = Events.BaseEventSequence;
             const auto* State = bReady && VisComponent ? VisComponent->FindResolvedAnimState(Entity) : nullptr;
-            const bool bDraw = State && State->AnimSequence.IsValid();
+            // Retain the nearby pose so dismount can show the Mass body in the same frame.
+            const bool bDraw = State && State->AnimSequence.IsValid() && !Population->IsRidden(Visual.Instance);
             const FTransform Transform = Row->Sample(PoseTime);
             FTransform Draw = Transform;
             FTransform Previous = Motion.LastTransform;

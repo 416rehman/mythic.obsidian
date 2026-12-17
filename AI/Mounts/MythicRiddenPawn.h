@@ -18,6 +18,8 @@ struct FMythicOccupiedSeat {
     UPROPERTY() TObjectPtr<const UMythicNpcKindDefinition> Kind;
     UPROPERTY() FMythicEntityPresentationInstance Instance;
     UPROPERTY() float Speed = 0.f;
+    UPROPERTY() FVector_NetQuantize100 Landing = FVector::ZeroVector;
+    UPROPERTY() bool bReleased = false;
 };
 
 // Only Character Movement and its prediction move to the pawn. The animal keeps its Mass identity and combat target.
@@ -53,7 +55,7 @@ private:
     void UpdateGait(float DeltaSeconds, FVector OldLocation, FVector OldVelocity);
 
     void StartAnimation();
-    void ClearSeat(const FMythicOccupiedSeat& Previous);
+    void ClearSeat();
     void OnRiderFell(AActor* Rider);
     void Leave(bool bForced);
 

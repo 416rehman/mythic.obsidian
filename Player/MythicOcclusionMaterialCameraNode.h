@@ -32,6 +32,7 @@ class UMythicCameraOcclusionSubsystem : public UWorldSubsystem {
 public:
     virtual void Deinitialize() override;
     int32 GetNumOccludedComponents() const { return Overrides.Num(); }
+    bool IsFading(const AActor& Actor) const;
     void Apply(UPrimitiveComponent& Component, UMaterialInterface& Fade);
     void Release(TWeakObjectPtr<UPrimitiveComponent> Component, UMaterialInterface& Fade);
 private:

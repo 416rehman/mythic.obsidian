@@ -256,6 +256,8 @@ struct FWorkload : TSharedFromThis<FWorkload> {
         }
     }
 
+    void SampleRide() { Ride->Sample(); }
+
     void Prepare(UWorld &World, double Now) {
         if (IsCombat() && CensusWorld.Get() != &World) {
             CensusWorld = &World;
@@ -507,6 +509,9 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
         || (!Workload->Spawn.IsEmpty() && (!Workload->IsCombat() || Workload->ExpectedPlayers == 0))) {
         UE_LOG(Myth, Error, TEXT("Invalid MythicCombatQA launch options"));
         return;
+    }
+    if (Workload->Ride && !Workload->ExpectedPlayers) {
+        FCoreDelegates::OnEndFrame.AddSP(Workload, &FWorkload::SampleRide);
     }
     if (Workload->ExpectedPlayers > 0 && Workload->Horde) {
         ActiveHorde = Workload->Horde;

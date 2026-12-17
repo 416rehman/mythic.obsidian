@@ -25,6 +25,13 @@ void UMythicCameraOcclusionSubsystem::Deinitialize() {
     Super::Deinitialize();
 }
 
+bool UMythicCameraOcclusionSubsystem::IsFading(const AActor& Actor) const {
+    for (const auto& Entry : Overrides) {
+        if (const auto* Part = Entry.Key.Get(); Part && Part->GetOwner() == &Actor) return true;
+    }
+    return false;
+}
+
 void UMythicCameraOcclusionSubsystem::Apply(UPrimitiveComponent& Component, UMaterialInterface& Fade) {
     // A component material override would fade every instance in the batch.
     if (Component.IsA<UInstancedStaticMeshComponent>() || Component.IsA<UInstancedSkinnedMeshComponent>()) return;
@@ -130,7 +137,11 @@ protected:
         FTransform OffsetSpace;
         if (!Delta.IsZero() && CameraSpace(Node->OcclusionTargetOffsetSpace, OffsetSpace))
             End += OffsetSpace.TransformVectorNoScale(Delta);
-        FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicCameraOcclusion), false, PC ? PC->GetPawn() : nullptr);
+        FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicCameraOcclusion), false, Pawn);
+        // The camera stays on its character when control passes to a mount.
+        if (const auto* Camera = Cast<UActorComponent>(Active->GetOwner()); Camera && Camera->GetOwner() != Pawn) {
+            Query.AddIgnoredActor(Camera->GetOwner());
+        }
         Pending = World->AsyncSweepByChannel(EAsyncTraceType::Multi, Result.CameraPose.GetLocation(), End, FQuat::Identity,
             Node->OcclusionChannel, FCollisionShape::MakeSphere(FMath::Max(0.f, Radius.Get(Result.VariableTable))), Query);
     }
