@@ -60,6 +60,9 @@ bool FMythicDebuggerFilterIntersectionTest::RunTest(const FString&) {
     for (const auto Kind : Kinds.KindRelations.GetTags()) {
         Filter.CycleKind();
         TestEqual(TEXT("The debugger cycles through every shipped kind"), Filter.Kind, Kind);
+        const FMythicDebugProfile Profile{Kind, {}, {}, TAG_NPC_INTENT_IDLE};
+        TestTrue(Kind.ToString() + TEXT(" selects its own record"), Filter.Matches(Profile, ETier::Tier0_Ambient, false));
+        TestTrue(Kind.ToString() + TEXT(" selects its own Mass agent"), Filter.Matches(Profile, ETier::Tier1_Reactive, true));
     }
     Filter.CycleKind();
     TestFalse(TEXT("The kind filter wraps to all"), Filter.Kind.IsValid());

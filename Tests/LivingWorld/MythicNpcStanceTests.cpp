@@ -34,7 +34,11 @@ bool FMythicNpcStanceTest::RunTest(const FString&) {
     const auto Bear = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Bear"));
     const auto Goat = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Goat.Plains"));
     const auto Bandit = FGameplayTag::RequestGameplayTag(TEXT("NPC.Role.Bandit"));
-    for (const auto Kind : {Human, Wolf, Bear, Goat}) {
+    const auto Deer = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Deer"));
+    const auto Rabbit = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Rabbit"));
+    const auto Ghoul = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Ghoul"));
+    const auto Undead = FGameplayTag::RequestGameplayTag(TEXT("Npc.Trait.Undead"));
+    for (const auto Kind : {Human, Wolf, Bear, Goat, Deer, Rabbit, Ghoul}) {
         if (!TestTrue(*Kind.ToString(), Catalog.Find(Kind) != nullptr)) return false;
     }
     const auto Stance = [&](FGameplayTag Observer, FGameplayTag Target, FMythicRegard Regard = {}) {
@@ -116,8 +120,10 @@ bool FMythicNpcStanceTest::RunTest(const FString&) {
     const auto RaidView = Stance(Human, Human, Raid);
     const auto AmbushView = Stance(Human, Human, Ambush);
 
+    float Hunger = .9f;
     const auto Evaluate = [&](FMythicEncounterUtilityInput Input, const FMythicStance& View, const FMythicEncounterBias& Activity,
                               float Strength, float Opposition) {
+        Input.HuntDrive = Activity.HuntDrive(Hunger);
         Input.ReadStance(View, Activity, Tuning.Utility);
         const auto Odds = MythicEncounter::Assess(Input.Threat, 0.f, Strength, Opposition, Tuning);
         Input.Risk = Odds.Risk;
@@ -127,18 +133,32 @@ bool FMythicNpcStanceTest::RunTest(const FString&) {
     FMythicEncounterUtilityInput Encounter;
     Encounter.bCanEngage = Encounter.bSeen = true;
     Encounter.Proximity = .92f;
-    Encounter.Hunger = .9f;
     const float Pack = 1.f + 5.f * Tuning.Utility.NearbySupportWeight;
     const auto Traveller = Stance(Wolf, Human);
     TestTrue(TEXT("Hunger makes prey worth pursuing"), Evaluate(Encounter, Stance(Wolf, Goat), Cold, 1.f, 1.f).Mode == EMode::Hunt);
+    TestTrue(TEXT("A wolf hunts a rabbit"), Evaluate(Encounter, Stance(Wolf, Rabbit), Daylight, 1.f, 1.f).Mode == EMode::Hunt);
+    TestTrue(TEXT("A deer runs from a lone wolf"), Evaluate(Encounter, Stance(Deer, Wolf), Bias(Deer, Day), 1.f, 1.f).Mode == EMode::Flee);
     TestTrue(TEXT("An outmatched prey flees"), Evaluate(Encounter, Stance(Goat, Wolf), Bias(Goat, Day), 1.f, Pack).Mode == EMode::Flee);
     TestTrue(TEXT("A hungry pack pursues one traveller on a winter night"), Evaluate(Encounter, Traveller, Cold, Pack, 1.f).Mode == EMode::Hunt);
     TestFalse(TEXT("The same pack passes a group by day"), Evaluate(Encounter, Traveller, Daylight, Pack, Pack).Mode == EMode::Hunt);
     Encounter.bTargetShowsFire = true;
     TestFalse(TEXT("A visible fire deters pursuit"), Evaluate(Encounter, Traveller, Cold, Pack, 1.f).Mode == EMode::Hunt);
     Encounter.bTargetShowsFire = false;
-    Encounter.Hunger = 0.f;
+    Hunger = 0.f;
     TestFalse(TEXT("A fed pack leaves both travellers and raiders alone"), Evaluate(Encounter, Traveller, Cold, Pack, 1.f).Mode == EMode::Hunt);
+    const auto Restless = Bias(Ghoul, Night);
+    const auto ByDay = Bias(Ghoul, Day);
+    TestTrue(TEXT("Daylight weakens the hunt"), ByDay.Appetite < Restless.Appetite);
+    for (const auto& Kind : Catalog.Definitions) {
+        const auto Target = Kind->Profile.KindTag;
+        const auto Reaction = Evaluate(Encounter, Stance(Ghoul, Target), Restless, 1.f, 1.f);
+        TestEqual(FString::Printf(TEXT("A fed ghoul hunts living prey only, facing %s"), *Target.ToString()),
+            Reaction.Mode == EMode::Hunt, !Kind->Traits.HasTag(Undead));
+    }
+    Encounter.bTargetShowsFire = true;
+    TestTrue(TEXT("An exposed flame can drive a ghoul back"),
+        Evaluate(Encounter, Stance(Ghoul, Human), Restless, 1.f, 1.f).Mode == EMode::Flee);
+    Encounter.bTargetShowsFire = false;
     TestTrue(TEXT("The faction can motivate an attack"), Evaluate(Encounter, Grudge, Bias(Human, Day, Bandit), 1.f, 1.f).Mode == EMode::Defend);
     const auto Activity = Bias(Human, Day, Bandit);
     const auto Bold = Evaluate(Encounter, RaidView, Activity, Pack, 1.f);

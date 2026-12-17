@@ -2962,18 +2962,18 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         break;
     }
 
-    FString Title = FString::Printf(TEXT("LivingWorld | %s | Server | %d overlay shapes"), DetailNames[ActiveDetail], ShapesDrawn);
+    FString Title = FString::Printf(TEXT("LivingWorld | %s | Server | Shapes %d"), DetailNames[ActiveDetail], ShapesDrawn);
     FString Range;
     if (bShowEntities) {
-        Range = FString::Printf(TEXT("{white}Matches %d across %d kinds | T0 %d   T1 %d\n"),
+        Range = FString::Printf(TEXT("{white}Matches %d | Kinds %d | T0 %d   T1 %d\n"),
             PopulationSample.NumMatches(), MatchingKinds.Num(), MatchingTiers[0], MatchingTiers[1]);
         if (!PopulationSample.NumMatches()) {
             Range += TEXT("{grey}No matching entities. [Ctrl+U] Clear filters  [M] Change range\n\n");
         } else if (MarkerPage.Order == EMythicPopulationOrder::Representative) {
-            Range += FString::Printf(TEXT("{grey}Sample %d of %d at %d locations  [Alt+M] Browse all\n\n"),
+            Range += FString::Printf(TEXT("{grey}Sample %d of %d | Locations %d  [Alt+M] Browse all\n\n"),
                 EntityMarkers.Num(), PopulationSample.NumMatches(), EntityGroups.Num());
         } else if (EntityMarkers.Num()) {
-            Range += FString::Printf(TEXT("{grey}Showing %d-%d of %d at %d locations  [Alt+M] Next\n\n"),
+            Range += FString::Printf(TEXT("{grey}Showing %d-%d of %d | Locations %d  [Alt+M] Next\n\n"),
                 MarkerPage.Before + 1, MarkerPage.Before + EntityMarkers.Num(), PopulationSample.NumMatches(), EntityGroups.Num());
         } else {
             Range += TEXT("{grey}Empty page  [Alt+M] Sample  [Ctrl+U] Clear entity filters\n\n");

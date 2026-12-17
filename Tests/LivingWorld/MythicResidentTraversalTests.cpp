@@ -850,6 +850,23 @@ bool FMythicPenPredationTest::RunTest(const FString& Parameters) {
         UE::Mass::FProcessingContext Context(Manager.AsShared(), .25f);
         UE::Mass::Executor::Run(*Processor, Context);
     };
+    if (bWild) {
+        auto& Route = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Wolf);
+        const auto& Habitat = Manager.GetFragmentDataChecked<FMythicHabitatFragment>(Wolf);
+        const float Territory = Living->GetTerritoryGrid()->GetCellSize() * Habitat.TerritorialRadius;
+        const double Range = FMath::Max(Territory, Route.RoamRadius) + HunterFight.Pursuit;
+        const FVector Start = Route.Anchor;
+        Route.Anchor -= FVector::ForwardVector * (Range + HunterFight.Awareness);
+        Decide();
+        TestFalse(TEXT("A hunter beyond its range leaves unprovoked prey alone"), Route.bEngaged || Host->HasStrikeSlot(Id));
+        Route.TravelTo(Center + FVector::ForwardVector * HunterFight.Pursuit);
+        TestTrue(TEXT("A traveller can hunt along the route"), Route.WithinPursuitRange(Start, Territory, HunterFight.Pursuit));
+        TestFalse(TEXT("Travel cannot extend pursuit across the map"),
+            Route.WithinPursuitRange(Start + FVector::RightVector * (Range + HunterFight.Awareness), Territory, HunterFight.Pursuit));
+        Clock->Restore(Clock->GetWorldTime() + HunterFight.NaturalWindup);
+        const auto& Escape = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Prey);
+        Manager.GetFragmentDataChecked<FMassVelocityFragment>(Prey).Value = FVector::ForwardVector * Escape.TopSpeed();
+    }
     Decide();
     if (!TestTrue(TEXT("Hunger selects the living prey without borrowing its GAS host at windup"),
         Host->HasStrikeSlot(Id) && !Living->FindHusk(Prey))) {
@@ -867,6 +884,17 @@ bool FMythicPenPredationTest::RunTest(const FString& Parameters) {
         TestTrue(*FString::Printf(TEXT("The prey flees the approaching predator (reaction %d, route %s, roam %.1f)"),
             int(Reaction.Reaction), *Escape.CombatGoal.ToString(), Escape.RoamRadius),
             Escape.bEscaping && Escape.CombatGoal.X > Center.X);
+        const auto& Pursuit = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Wolf);
+        const FVector Committed = Pursuit.CombatGoal;
+        TestTrue(TEXT("The hunter carries its stride into the windup"), !Pursuit.bHold && Committed.X > Center.X);
+        Manager.GetFragmentDataChecked<FMassVelocityFragment>(Prey).Value = FVector::RightVector * Escape.TopSpeed();
+        Clock->Restore(Clock->GetWorldTime() + HunterFight.NaturalWindup * .5);
+        Decide();
+        TestTrue(TEXT("A sidestep cannot redirect a committed strike"), Host->HasStrikeSlot(Id)
+            && !Pursuit.bHold && Pursuit.CombatGoal == Committed);
+    } else {
+        TestTrue(TEXT("The hunter plants its feet at stationary prey"),
+            Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Wolf).bHold);
     }
     // The last hit can release the victim's host before the next frame.
     auto Damage = MakeShared<float>(0.f);

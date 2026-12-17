@@ -35,7 +35,7 @@ void AMythicSecretVolume::BeginPlay() {
     }
 
     if (GetNetMode() != NM_Client && SecretSphere) {
-        SecretSphere->OnComponentBeginOverlap.AddDynamic(this, &AMythicSecretVolume::OnSecretSphereBeginOverlap);
+        SecretSphere->OnComponentBeginOverlap.AddUniqueDynamic(this, &AMythicSecretVolume::OnSecretSphereBeginOverlap);
     }
 }
 

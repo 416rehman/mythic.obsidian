@@ -157,10 +157,6 @@ struct MYTHIC_API FMythicEncounterUtilityTuning {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", Units = "cm"))
     float RegroupDistance = 0.0f;
 
-    /** How far from home and from where a fight began an NPC will pursue an unprovoked fight. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", Units = "cm"))
-    float PursuitLeash = 0.0f;
-
     /** Closing speed, in cm/s, that reads as a full charge. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "1.0"))
     float FullApproachSpeed = 0.0f;
@@ -369,17 +365,13 @@ struct MYTHIC_API FMythicEncounterUtilityTuning {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0"))
     float WatchRiskWeight = 0.0f;
 
-    /**
-     * Hunger, from 0 to 1, below which an NPC whose kind hunts another kind ignores it, set by the kind relation
-     * table's Predation. Raising it means only hungrier hunters go after quarry, so wolves leave goats alone more often.
-     * lowering it makes hunters stalk whenever quarry is near. Read by the encounter AI's hunt choice.
-     */
+    /** Minimum drive to hunt eligible prey, zero to one. Raise to delay a hunt. Decision combines hunger with the observer's drive when fed. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float HuntMinimumHunger = 0.0f;
+    float MinimumHuntDrive = 0.0f;
 
-    /** Share of the hunting opportunity kept at the minimum hunger. */
+    /** Share of hunting opportunity at zero drive, from zero to one. Raise to favour pursuit when the drive is weak. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float HuntHungerFloor = 0.0f;
+    float HuntOpportunityFloor = 0.0f;
 
     /** Share of the hunting opportunity kept at the edge of awareness. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))
@@ -659,7 +651,7 @@ struct FMythicEncounterUtilityInput {
     float Proximity = 0.0f;
     float FightBias = 0.f;
     float Approach = 0.0f;
-    float Hunger = 0.0f;
+    float HuntDrive = 0.0f;
     float Temperament = 1.0f;
     float Readiness = 1.0f;
     float Aggression = 0.0f;

@@ -113,14 +113,14 @@ void InspectAgents(UWorld& World, const UMythicLivingWorldSubsystem& Living, con
             FCollisionQueryParams(SCENE_QUERY_STAT(MythicInspectFloor), true));
         UE_LOG(Myth, Display, TEXT("Agent id=%s kind=%s role=%s position=%.1f,%.1f,%.1f distance=%.1f radius=%.1f ")
             TEXT("clearance=%.1f floor=%d normal=%.3f offset=%.1f grid=%d hit=%d speed=%d gait=%.1f ")
-            TEXT("moving=%d queue=%d escape=%d hold=%d mood=%d opponent=%s strike=%.3f hp=%d gas=%d"),
+            TEXT("moving=%d queue=%d escape=%d hold=%d mood=%d opponent=%s turn=%.3f hp=%d gas=%d"),
             *Identity.GetEntityId().ToDebugString(), *Identity.GetKindTag().ToString(), *Identity.GetRoleTag().ToString(),
             Feet.X, Feet.Y, Feet.Z, FVector::Distance(Center, Viewer.GetActorLocation()), Shape.Radius,
             bFloor ? Feet.Z - Floor.ImpactPoint.Z : 0., bFloor, Agent.Floor.Normal.Z,
             Motion ? FVector::Distance(Motion->LastTransform.GetLocation(), Frame.Motion.Location) : 0.,
             Row.HasTag<FMassInNavigationObstacleGridTag>(), bContact, Frame.Motion.Speed, Agent.TopSpeed(),
             Row.GetFragmentData<FMythicNpcAnimationFragment>().bMoving, Agent.bQueued || Agent.Request != 0,
-            Agent.bEscaping, Agent.bHold, static_cast<int32>(Fight->Reaction), *Fight->Opponent.ToDebugString(), Fight->LastStrike,
+            Agent.bEscaping, Agent.bHold, static_cast<int32>(Fight->Reaction), *Fight->Opponent.ToDebugString(), Fight->LastStrikeTurn,
             Frame.Vitality, Living.FindHusk(Entity) != nullptr);
     }
 }

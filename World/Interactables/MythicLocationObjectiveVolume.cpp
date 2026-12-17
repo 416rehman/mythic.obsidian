@@ -22,7 +22,7 @@ AMythicLocationObjectiveVolume::AMythicLocationObjectiveVolume() {
 void AMythicLocationObjectiveVolume::BeginPlay() {
     Super::BeginPlay();
     if (GetNetMode() != NM_Client && Trigger) {
-        Trigger->OnComponentBeginOverlap.AddDynamic(this, &AMythicLocationObjectiveVolume::OnVolumeBeginOverlap);
+        Trigger->OnComponentBeginOverlap.AddUniqueDynamic(this, &AMythicLocationObjectiveVolume::OnVolumeBeginOverlap);
     }
 }
 

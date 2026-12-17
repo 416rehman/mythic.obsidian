@@ -59,7 +59,7 @@ bool FMythicHordeProbe::Place(UWorld& World, UMythicLivingWorldSubsystem& Living
     const auto& Rules = UMythicIdentitySettings::Get();
     const double Spacing = Shape.CapsuleRadius * 2. + Rules.GroundClearance;
     const double Height = Shape.CapsuleHalfHeight + Rules.GroundClearance;
-    const float Leash = MythicEncounter::GetTuning().Utility.PursuitLeash;
+    const float Range = Profile->Body.LoseSight;
     const auto Project = [&](const FMythicPlacementParams& Capsule, const FVector& Probe, FVector& Point) {
         auto Params = MythicPlacement::MakeFixedAnchorParams(Capsule, Probe);
         Params.bRequireConcealment = Params.bRespectSpawnProtection = false;
@@ -71,7 +71,7 @@ bool FMythicHordeProbe::Place(UWorld& World, UMythicLivingWorldSubsystem& Living
     };
     FRandomStream Random(Seed);
     TArray<FVector> Centers;
-    const double Separation = Leash * 2.;
+    const double Separation = Range * 2.;
     for (auto* Controller : Players) {
         auto* Player = CastChecked<AMythicCharacter>(Controller->GetPawn());
         const auto& State = *Controller->GetPlayerState<AMythicPlayerState>();
@@ -96,9 +96,9 @@ bool FMythicHordeProbe::Place(UWorld& World, UMythicLivingWorldSubsystem& Living
                 FVector Probe;
                 if (bSeparateCenter) {
                     const double Angle = UE_DOUBLE_TWO_PI * (Centers.Num() + Random.GetFraction()) / Players.Num();
-                    Probe = Centers[0] + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.) * (Separation + Leash * Random.GetFraction());
+                    Probe = Centers[0] + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.) * (Separation + Range * Random.GetFraction());
                 } else {
-                    Probe = Origin + MythicPlacement::ScatterOffset(Random.GetUnsignedInt(), Leash);
+                    Probe = Origin + MythicPlacement::ScatterOffset(Random.GetUnsignedInt(), Range);
                 }
                 if (!Project(PlayerShape, Probe, Center) || Sites.ContainsByPredicate([&](const FVector& Other) {
                     return FVector::DistSquaredXY(Other, Center) < FMath::Square(Inner);
@@ -108,7 +108,7 @@ bool FMythicHordeProbe::Place(UWorld& World, UMythicLivingWorldSubsystem& Living
             if (bSeparate && Centers.ContainsByPredicate([&](const FVector& Other) {
                 return FVector::DistSquaredXY(Other, Center) < FMath::Square(Separation);
             })) continue;
-            for (double Radius = Inner; Sites.Num() < Goal && Radius < Leash; Radius += Spacing) {
+            for (double Radius = Inner; Sites.Num() < Goal && Radius < Range; Radius += Spacing) {
                 const int32 Count = FMath::FloorToInt(UE_DOUBLE_PI / FMath::Asin(Spacing / (2. * Radius)));
                 const double Phase = Random.GetFraction() * UE_DOUBLE_TWO_PI;
                 for (int32 i = 0; i < Count && Sites.Num() < Goal; ++i) {

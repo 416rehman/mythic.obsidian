@@ -140,8 +140,8 @@ FMythicEncounterUtilityChoice ChooseMythicEncounterUtility(const FMythicEncounte
     }
 
     const float Drive = Input.Temperament * Input.Readiness * (1.f + Input.FightBias);
-    if (Input.Predation > 0.0f && Input.Hunger >= Rules.HuntMinimumHunger) {
-        const float Opportunity = Input.Predation * FMath::Lerp(Rules.HuntHungerFloor, 1.0f, Input.Hunger)
+    if (Input.Predation > 0.0f && Input.HuntDrive >= Rules.MinimumHuntDrive) {
+        const float Opportunity = Input.Predation * FMath::Lerp(Rules.HuntOpportunityFloor, 1.0f, Input.HuntDrive)
             * FMath::Lerp(Rules.HuntProximityFloor, 1.0f, Input.Proximity);
         Consider(Mode::Hunt, Opportunity * Drive + Rules.HuntAdvantageWeight * Input.Advantage - Rules.HuntRiskWeight * Input.Risk);
     }

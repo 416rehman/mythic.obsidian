@@ -73,7 +73,7 @@ void ConfigureMovement(FMassEntityQuery& Agents) {
 }
 }
 
-// Mass runs full avoidance only at high LOD. At medium LOD divide the correction by body size.
+// Only high detail gets stock Mass avoidance. Elsewhere, the smaller body yields more of the gap.
 FVector MythicNpcSpawner::SeparationOffset(const FVector& Delta, float CombinedRadius, float OtherRadius, bool bFirst) {
     const double Depth = CombinedRadius - Delta.Size2D();
     if (Depth <= 0.) return FVector::ZeroVector;
@@ -198,8 +198,8 @@ void UMythicNpcSteeringProcessor::Execute(FMassEntityManager& Manager, FMassExec
                     Goal = Offset.GetSafeNormal2D() * FMath::Min<double>(Routes[i].RouteSpeed(), Distance / Response);
                 }
             }
-            const bool bSeparate = bMedium && Routes[i].RoamRadius > 0.f;
-            if (bSeparate || ((bHigh || bMedium) && Target.GetCurrentAction() == EMassMovementAction::Move && !Goal.IsNearlyZero())) {
+            const bool bSeparate = !bHigh && Routes[i].RoamRadius > 0.f;
+            if (bSeparate || (Target.GetCurrentAction() == EMassMovementAction::Move && !Goal.IsNearlyZero())) {
                 AdjustForNeighbours(Manager, Grid, Nearby, Chunk.GetEntity(i), Transforms[i].GetTransform().GetLocation(),
                     Radii[i].Radius, Routes[i].RouteSpeed(), Response, Steering.LookAheadTime, bSeparate, Goal);
             }

@@ -31,11 +31,11 @@ struct MYTHIC_API FMythicNpcFightFragment : public FMassFragment {
     FMythicEntityId Opponent;
     FMythicEntityId Focus;
     EMythicEncounterMode Reaction = EMythicEncounterMode::Idle;
-    bool bNaturalStrike = false;
+    float NaturalWindup = 0.f;
     double RetreatUntil = 0.;
     int32 SightIndex = INDEX_NONE;
     double RememberUntil = 0.;
-    double LastStrike = 0.;
+    double LastStrikeTurn = 0.;
     double ApproachUntil = 0.;
     float Awareness = 0.f;
     float Pursuit = 0.f;
@@ -114,6 +114,14 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
         if (Jump != EMythicNpcJump::Grounded || JumpHeight <= 0.f || !Floor.bPrecise || TopSpeed() <= 0.f) return false;
         Jump = bCheckBarrier ? EMythicNpcJump::CheckBarrier : EMythicNpcJump::Requested;
         return true;
+    }
+
+    bool WithinPursuitRange(const FVector& Center, float TerritoryRadius, float LoseSightRadius) const {
+        const FVector2D Here(Center);
+        const FVector2D Origin = bTravel
+            ? FMath::ClosestPointOnSegment2D(Here, FVector2D(Anchor), FVector2D(Destination))
+            : FVector2D(Anchor);
+        return FVector2D::DistSquared(Here, Origin) <= FMath::Square(FMath::Max(TerritoryRadius, RoamRadius) + LoseSightRadius);
     }
 
     bool WantsRoute(const FMythicNpcAnimationFragment& Animation) const {

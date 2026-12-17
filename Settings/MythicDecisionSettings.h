@@ -358,6 +358,10 @@ struct FMythicEncounterInfluence {
     UPROPERTY(EditAnywhere, Category = "Decision", meta = (ClampMin = "0"))
     float Appetite = 1.f;
 
+    /** Hunting drive at full nourishment, from zero to one. Raise to keep hunting after a meal. Hunger fills the rest. */
+    UPROPERTY(EditAnywhere, Category = "Decision", meta = (ClampMin = "0", ClampMax = "1"))
+    float HuntWhenFed = 0.f;
+
     /** Nonnegative threat multiplier. Raise to avoid more encounters. One preserves the original threat score. */
     UPROPERTY(EditAnywhere, Category = "Decision", meta = (ClampMin = "0"))
     float Caution = 1.f;
@@ -377,10 +381,13 @@ struct FMythicEncounterInfluence {
 
 struct FMythicEncounterBias {
     float Appetite = 1.f;
+    float HuntWhenFed = 0.f;
     float Caution = 1.f;
     float FireRisk = 0.f;
     float Care = 0.f;
     float Standing = 0.f;
+
+    float HuntDrive(float Hunger) const { return FMath::Lerp(HuntWhenFed, 1.f, Hunger); }
 };
 
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Decision"))
@@ -438,7 +445,7 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Decision")
     FGameplayTagContainer FireSignals;
 
-    /** Encounter influences by kind, role or trait. Appetite and caution multiply. Fire risk, care and standing use the highest match. */
+    /** Encounter influences by kind, role or trait. Appetite and caution multiply. Other values use the highest match. */
     UPROPERTY(Config, EditAnywhere, Category = "Decision", meta = (TitleProperty = "{Observer} in {Condition}"))
     TArray<FMythicEncounterInfluence> EncounterInfluences;
 
@@ -529,6 +536,7 @@ public:
             if (Rule.Condition.IsValid() && !Conditions.HasTag(Rule.Condition)) continue;
             if (!Kind.MatchesTag(Rule.Observer) && !Role.MatchesTag(Rule.Observer) && !Traits.HasTag(Rule.Observer)) continue;
             Result.Appetite *= Rule.Appetite;
+            Result.HuntWhenFed = FMath::Max(Result.HuntWhenFed, Rule.HuntWhenFed);
             Result.Caution *= Rule.Caution;
             Result.FireRisk = FMath::Max(Result.FireRisk, Rule.FireRisk);
             Result.Care = FMath::Max(Result.Care, Rule.Care);

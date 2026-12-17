@@ -649,8 +649,9 @@ bool FMythicNaturalContactTest::RunTest(const FString &) {
     const auto *Strike = Grant ? Cast<UMythicNpcStrikeAbility>(Grant->GetPrimaryInstance()) : nullptr;
     const auto &Fight = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Entity);
     const float Reach = Fight.Reach;
-    if (!TestTrue(TEXT("Mass and GAS select the same attack"), Strike && Fight.bNaturalStrike && Reach > 0.f)) return false;
     const auto &Body = Husk->GetProfile()->Body;
+    if (!TestTrue(TEXT("Mass and GAS select the same attack"), Strike && Fight.NaturalWindup == Body.Windup
+        && Fight.NaturalWindup > 0.f && Reach > 0.f)) return false;
     const FVector Start = Husk->GetActorLocation() + FVector::UpVector * Husk->GetCenterHeight();
     const double Recovery = FMath::Max(Body.StrikeDuration(),
         Body.Windup + GetDefault<UMythicCombatSettings>()->NpcStrikeMinRecoverySeconds);

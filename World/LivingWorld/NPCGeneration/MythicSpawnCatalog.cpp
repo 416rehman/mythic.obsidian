@@ -523,6 +523,7 @@ FSpawnCatalog CompileSpawnCatalog(TConstArrayView<UMythicNpcKindDefinition*> Def
             || Rule.Condition.MatchesTag(Environment_Season) || Rule.Condition.MatchesTag(Environment_Weather);
         if (bDuplicate || !bSubject || !bCondition || !FMath::IsFinite(Rule.Appetite) || Rule.Appetite < 0.f
             || !FMath::IsFinite(Rule.Caution) || Rule.Caution < 0.f || !FMath::IsWithinInclusive(Rule.Care, 0.f, 1.f)
+            || !FMath::IsWithinInclusive(Rule.HuntWhenFed, 0.f, 1.f)
             || !FMath::IsWithinInclusive(Rule.Standing, 0.f, 1.f) || !FMath::IsWithinInclusive(Rule.FireRisk, 0.f, 1.f)
             || (Rule.FireRisk > 0.f && Decisions.FireSignals.IsEmpty())) {
             Catalog.Errors.Add(FString::Printf(TEXT("Check Decision encounter influence %s in %s, including duplicates and fire signals."),

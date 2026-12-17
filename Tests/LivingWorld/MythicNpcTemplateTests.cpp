@@ -17,9 +17,11 @@
 #include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
+#include "MassExecutor.h"
 #include "MassMovementFragments.h"
 #include "MassNavigationSubsystem.h"
 #include "MassNavigationFragments.h"
+#include "MassProcessingContext.h"
 #if UE_WITH_IRIS
 #include "Iris/ReplicationSystem/ObjectReplicationBridgeConfig.h"
 #endif
@@ -415,6 +417,19 @@ bool FMythicDeferredPatrolTest::RunTest(const FString&) {
         if (Chunk.GetChunkFragmentPtr<FMassSimulationVariableTickChunkFragment>()) WithTick += Chunk.GetNumEntities();
     });
     TestEqual(TEXT("Variable tick has storage on every promoted chunk"), WithTick, Count);
+    constexpr float Step = 1.f / 6.f;
+    for (const auto Entity : Patrol) Manager.GetFragmentDataChecked<FMassSimulationVariableTickFragment>(Entity).DeltaTime = Step;
+    UMassProcessor* Movement[] = {NewObject<UMythicNpcSteeringProcessor>(World), NewObject<UMythicNpcMovementProcessor>(World)};
+    for (auto* Processor : Movement) {
+        Processor->CallInitialize(World, Manager.AsShared());
+        UE::Mass::FProcessingContext Context(Manager.AsShared(), Step);
+        UE::Mass::Executor::Run(*Processor, Context);
+    }
+    const auto Displacement = [&](FMassEntityHandle Entity) {
+        return Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation() - Request.Location;
+    };
+    TestTrue(TEXT("Even on the slowest moving tier, patrol members admitted together separate on their first step"),
+        FVector::DotProduct(Displacement(Patrol[0]), Displacement(Patrol[1])) < 0.);
     Manager.SwapTagsForEntity(Patrol[0], FMassLowLODTag::StaticStruct(), FMassHighLODTag::StaticStruct());
     const FVector LastStep = Request.Location + FVector::ForwardVector;
     Manager.GetFragmentDataChecked<FTransformFragment>(Patrol[0]).GetMutableTransform().SetLocation(LastStep);

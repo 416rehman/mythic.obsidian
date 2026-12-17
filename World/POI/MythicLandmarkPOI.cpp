@@ -49,7 +49,7 @@ void AMythicLandmarkPOI::BeginPlay() {
     }
 
     if (GetNetMode() != NM_Client && DiscoverySphere) {
-        DiscoverySphere->OnComponentBeginOverlap.AddDynamic(this, &AMythicLandmarkPOI::OnDiscoverySphereBeginOverlap);
+        DiscoverySphere->OnComponentBeginOverlap.AddUniqueDynamic(this, &AMythicLandmarkPOI::OnDiscoverySphereBeginOverlap);
     }
 }
 

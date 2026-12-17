@@ -341,11 +341,11 @@ bool FMythicKindEncounterChoicesTest::RunTest(const FString &) {
     Prey.bSeen = true;
     Prey.Predation = .85f;
     Prey.Proximity = .58f;
-    Prey.Hunger = .83f;
+    Prey.HuntDrive = .83f;
     TestTrue(TEXT("Hunger can drive pursuit of suitable prey"), ChooseMythicEncounterUtility(Prey, Tuning).Mode == Mode::Hunt);
-    Prey.Hunger = .10f;
+    Prey.HuntDrive = .10f;
     TestTrue(TEXT("A fed NPC can leave the same prey alone"), ChooseMythicEncounterUtility(Prey, Tuning).Mode == Mode::Idle);
-    Prey.Hunger = .83f;
+    Prey.HuntDrive = .83f;
     Prey.bSeen = false;
     Prey.bReported = true;
     TestTrue(TEXT("A report alone cannot start a strike or hunt"), ChooseMythicEncounterUtility(Prey, Tuning).Mode != Mode::Hunt);

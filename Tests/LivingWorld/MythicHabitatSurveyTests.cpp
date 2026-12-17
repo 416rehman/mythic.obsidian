@@ -10,6 +10,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHabitatSurvey, "Mythic.LivingWorld.Popul
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicHabitatSurvey::RunTest(const FString&) {
+    struct FOccupancy {
+        int32 Homes = 0;
+        int32 Members = 0;
+        FVector Nearest = FVector::ZeroVector;
+    };
+
     const auto& Catalog = MythicNpcSpawner::GetKinds();
     const auto* Source = UMythicWorldSimulationSettings::Get().TerritorySettings.LoadSynchronous();
     if (!TestTrue(TEXT("The shipped territory and kind catalogue are available"), Source && Catalog.Errors.IsEmpty()
@@ -28,6 +34,12 @@ bool FMythicHabitatSurvey::RunTest(const FString&) {
         Members.SetNumZeroed(Width * Height);
         int32 Homes = 0;
         int32 Total = 0;
+        TMap<const FMythicNpcProfile*, FOccupancy> Occupancy;
+        if (Seed == Source->BiomeWorldSeed) {
+            for (const auto& Biome : Catalog.Wild) {
+                for (const auto* Kind : Biome.Value) Occupancy.Add(Kind);
+            }
+        }
         uint32 Layout = 0;
         const double Start = FPlatformTime::Seconds();
         for (int32 Y = 0; Y < Height; ++Y) {
@@ -41,6 +53,12 @@ bool FMythicHabitatSurvey::RunTest(const FString&) {
                     ++Homes;
                     Total += Draw.Size;
                     Members[Y * Width + X] += Draw.Size;
+                    if (auto* Sample = Occupancy.Find(Kind)) {
+                        const FVector Center = Grid->CellToWorld(Cell);
+                        if (!Sample->Homes || Center.SizeSquared2D() < Sample->Nearest.SizeSquared2D()) Sample->Nearest = Center;
+                        ++Sample->Homes;
+                        Sample->Members += Draw.Size;
+                    }
                     Layout = HashCombineFast(Layout, HashCombineFast(GetTypeHash(Cell), Kind->KindSeed));
                 }
             }
@@ -48,6 +66,13 @@ bool FMythicHabitatSurvey::RunTest(const FString&) {
         const double Millis = (FPlatformTime::Seconds() - Start) * 1000.;
         if (!TestTrue(TEXT("The world has viable homes"), Homes > 0 && Total >= Homes)) return false;
         Layouts.Add(Layout);
+        for (const auto& Entry : Occupancy) {
+            const auto& Sample = Entry.Value;
+            const FString Kind = Entry.Key->KindTag.ToString();
+            TestTrue(Kind + TEXT(" has a viable home on the shipped terrain grid"), Sample.Members > 0);
+            AddInfo(FString::Printf(TEXT("%s homes=%d members=%d nearest XY=(%.0f,%.0f) cm"),
+                *Kind, Sample.Homes, Sample.Members, Sample.Nearest.X, Sample.Nearest.Y));
+        }
 
         // The survey measures potential occupants before settlements and deaths remove any.
         for (const float Range : {Policy.MinPreparationDistance, Policy.MaxPreparationDistance}) {
