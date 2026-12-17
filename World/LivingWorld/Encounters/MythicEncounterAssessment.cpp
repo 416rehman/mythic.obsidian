@@ -52,11 +52,6 @@ FMythicEncounterCondition MythicEncounter::ReadCondition(const AActor &Actor, co
     return MakeCondition(Vitals, CapabilityExponent, Tuning);
 }
 
-float MythicEncounter::UnseenThreatStrength(const FMythicEncounterCondition &Own, const FMythicEncounterTuning &Tuning) {
-    // A combatant that cannot fight still reads any unseen threat as stronger than itself.
-    return FMath::Max(Own.Capability, UE_KINDA_SMALL_NUMBER) * Tuning.Assessment.UnseenThreatStrengthRatio;
-}
-
 FMythicEncounterAssessment MythicEncounter::Assess(float Threat, float Pressure, float FriendlyStrength, float OpposingStrength,
                                                    const FMythicEncounterTuning &Tuning) {
     const FMythicEncounterAssessmentTuning &Rules = Tuning.Assessment;

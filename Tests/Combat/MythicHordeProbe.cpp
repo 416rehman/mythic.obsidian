@@ -1,7 +1,7 @@
 #include "Tests/Combat/MythicHordeProbe.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "AbilitySystemComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -32,6 +32,7 @@
 #include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicPopulationSettings.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Death/MythicCorpse.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
@@ -250,7 +251,7 @@ void FMythicHordeProbe::RenewOrders(double Now) {
         for (const auto Entity : Group.Attackers) {
             if (!Manager.IsEntityActive(Entity) || Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) continue;
             if (auto* Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Entity)) {
-                Fight->Remember(Group.Target, Now, true);
+                Fight->Order(Group.Target, Now);
             }
         }
     }
@@ -262,16 +263,17 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
     auto& Living = *World.GetSubsystem<UMythicLivingWorldSubsystem>();
     auto& Manager = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
     const auto& Slots = World.GetSubsystem<UMythicCognitiveBrainSubsystem>()->GetEngagements();
-    const auto& Pool = UMythicPopulationSettings::Get().EmbodimentPool;
+    const auto& Pool = UMythicPopulationSettings::Get().HuskPool;
     const double Now = UMythicClockSubsystem::Now(World);
     const auto* Cadence = GetDefault<UMythicClockSettings>()->HuskCadence();
     if (!Cadence) return false;
     RenewOrders(Now);
+    const int32 FullBodies = MythicTestIdentity::CountNpcPawns(World);
     bool bReady = true;
     for (auto& Group : Groups) {
         auto* Pawn = Group.Player.Get();
         const bool bAlive = Group.KeepAlive();
-        int32 Engaged = 0, Moving = 0, Leases = 0, FullBodies = 0, Held = 0, Striking = 0;
+        int32 Engaged = 0, Moving = 0, Leases = 0, Held = 0, Striking = 0;
         int32 Close = 0, Waiting = 0, Missing = 0, Dead = 0;
         int32 Demand = 0, Served = 0, Overdue = 0;
         for (const auto Entity : Group.Attackers) {
@@ -285,7 +287,6 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
             }
             auto* Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Entity);
             const auto* Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity);
-            if (Living.FindEmbodiedActor(Entity)) ++FullBodies;
             if (!Fight || !Agent) continue;
             if (Agent->bEngaged && Fight->Opponent == Group.Target) ++Engaged;
             if (!Manager.GetFragmentDataChecked<FMassVelocityFragment>(Entity).Value.IsNearlyZero()) ++Moving;

@@ -267,7 +267,7 @@ bool FMythicEntityLifeKeyedTest::ExerciseLife(FLifeWorld &Scene) {
         const auto VisitorId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
         if (!Visitor || !Visitor->AuthoritySetPersistentEntityId(VisitorId)) return false;
         const auto DirectGuard = [&] {
-            Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Victim.Entity).Remember(VisitorId, Clock->GetWorldTime(), true);
+            Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Victim.Entity).Order(VisitorId, Clock->GetWorldTime());
         };
         const auto ClearOfThreats = [&] {
             const auto& Join = UMythicIdentitySettings::Get().PlayerPlacement.Join;

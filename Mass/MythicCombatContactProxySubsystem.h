@@ -8,13 +8,10 @@
 #include "MythicCombatContactProxySubsystem.generated.h"
 
 class AActor;
-class APawn;
 class FMythicMassViewers;
 class UMassEntitySubsystem;
 class UMassNavigationSubsystem;
 class UMythicActionEventSubsystem;
-class UMythicEntityPresentationRegistry;
-class UMythicPlayerRegistrySubsystem;
 class UWorld;
 struct FHitResult;
 struct FMythicContactProxySettings;
@@ -22,9 +19,7 @@ struct FMythicContactProxySettings;
 struct MYTHIC_API FMythicCombatWorldServices {
     UMassEntitySubsystem *Mass = nullptr;
     const UMassNavigationSubsystem *Navigation = nullptr;
-    const UMythicPlayerRegistrySubsystem *Players = nullptr;
     const UMythicActionEventSubsystem *Events = nullptr;
-    const UMythicEntityPresentationRegistry *Presentation = nullptr;
     const AActor *ProxyActor = nullptr;
 };
 
@@ -65,7 +60,6 @@ public:
     bool GetProxyTransform(FMassEntityHandle Entity, FTransform &OutTransform) const;
     bool ResolveEntityFromHit(const FHitResult &Hit, FMassEntityHandle &OutMassEntity, FMythicEntityId &OutEntityId) const;
 
-    void BindNpcMovement(APawn& Body) const;
     void PredictContacts(const FMythicMassViewers& Viewers, const FMythicContactProxySettings& Settings, float Range);
     void SyncCandidates(TConstArrayView<FMythicContactProxyCandidate> Candidates, const FMythicContactProxySettings &Settings);
     void ResolveWorldSubsystems(FMythicCombatWorldServices &OutServices);
@@ -98,17 +92,9 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UMassNavigationSubsystem> CachedNavigationSubsystem;
 
-    /** Cached player registry subsystem for resolving player entity bindings in this world. */
-    UPROPERTY(Transient)
-    TObjectPtr<UMythicPlayerRegistrySubsystem> CachedPlayerRegistry;
-
     /** Cached action event subsystem owning combat life state tables for this world. */
     UPROPERTY(Transient)
     TObjectPtr<UMythicActionEventSubsystem> CachedActionEventSubsystem;
-
-    /** Cached entity presentation registry for resolving embodied presentation components. */
-    UPROPERTY(Transient)
-    TObjectPtr<UMythicEntityPresentationRegistry> CachedPresentationRegistry;
 
     TArray<FMassEntityHandle> Nearby;
     TMap<FMassEntityHandle, FProxySlot> ActiveSlots;

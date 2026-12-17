@@ -227,12 +227,12 @@ bool FMythicRowEventProducersTest::RunTest(const FString&) {
         && MythicMass::MarkDead(*World, Entity, Id))) return false;
     TestTrue(TEXT("The final pose lingers without a combat target"), Views->Lingers(Entity) && !Views->Resolve(Frame.Instance).IsSet());
     TestFalse(TEXT("Death is final for this agent"), Views->Record(Entity, EMythicMassRowEventKind::Swing, 0, 0.f));
-    Views->Update(Manager, *Living);
+    Views->Update(Manager);
     const auto* Dying = Views->Find(Entity);
     TestTrue(TEXT("Death holds position and clears its slot"),
         Dying && !Dying->Frame.Motion.Speed && !Dying->Frame.Motion.bHasSlot && Dying->Frame.Events.HasKind(EMythicMassRowEventKind::Death));
     World->TimeSeconds += UMythicPopulationSettings::Get().LayersFor(Frame.Rig).DeathLingerSeconds + .1f;
-    Views->Update(Manager, *Living);
+    Views->Update(Manager);
     TestNull(TEXT("The expired frame leaves the view"), Views->Find(Entity));
     return true;
 }

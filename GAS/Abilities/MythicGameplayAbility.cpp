@@ -3,7 +3,6 @@
 #include "MythicGameplayAbility.h"
 #include "MythicGA_AbilityWindow.h"
 #include "AI/NPCs/MythicNpcHusk.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "MythicGA_Rune.h"
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "GAS/Abilities/MythicAbilityRollSource.h"
@@ -556,9 +555,6 @@ bool UMythicGameplayAbility::CanActivateAbility(const FGameplayAbilitySpecHandle
         return false;
     }
 
-    if (const auto *Npc = Cast<AMythicNPCCharacter>(ActorInfo->AvatarActor.Get()); Npc && !Npc->AllowsAbility(Handle)) {
-        return false;
-    }
     if (const auto *Husk = Cast<AMythicNpcHusk>(ActorInfo->AvatarActor.Get()); Husk && !Husk->AllowsAbility(Handle)) return false;
     if (!Super::CanActivateAbility(Handle, ActorInfo, SourceTags, TargetTags, OptionalRelevantTags)) {
         return false;

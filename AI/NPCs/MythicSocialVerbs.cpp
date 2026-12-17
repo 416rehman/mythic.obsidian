@@ -116,7 +116,7 @@ bool UMythicSocialVerbLibrary::Respond(AMythicPlayerState &Player, const FMythic
         if (auto *Parties = World->GetSubsystem<UMythicPartySubsystem>()) {
             Parties->RemoveCompanion(Player.GetCanonicalPlayerKey(), Speaker);
         }
-        Fight->Remember(Source, Now, true);
+        Fight->Order(Source, Now);
     }
     if (Result.bAlertGuards) {
         const auto Origin = Row.GetFragmentData<FTransformFragment>().GetTransform().GetLocation();

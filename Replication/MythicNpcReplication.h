@@ -7,6 +7,7 @@
 #include "MassClientBubbleHandler.h"
 #include "MassClientBubbleInfoBase.h"
 #include "MassClientBubbleSerializerBase.h"
+#include "MassObserverProcessor.h"
 #include "MassReplicationProcessor.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
@@ -146,6 +147,9 @@ public:
     explicit AMythicNpcBubble(const FObjectInitializer& Initializer);
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out) const override;
     FMythicNpcBubbleHandler& Handler() { return Rows.Handler; }
+#if UE_REPLICATION_COMPILE_SERVER_CODE
+    void RemoveAgent(FMassReplicatedAgentHandle Handle);
+#endif
 
     bool CanStreamPoses() const { return bPosesReady; }
     uint32 MotionSequence() const { return Sequence; }
@@ -175,6 +179,21 @@ class MYTHIC_API UMythicNpcReplicator final : public UMassReplicatorBase {
 public:
     virtual void AddRequirements(FMassEntityQuery& Query) override;
     virtual void ProcessClientReplication(FMassExecutionContext& Context, FMassReplicationContext& Replication) override;
+};
+
+UCLASS()
+class UMythicNpcReplicationRemovalObserver final : public UMassObserverProcessor {
+    GENERATED_BODY()
+
+public:
+    UMythicNpcReplicationRemovalObserver();
+
+private:
+    virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) override;
+    virtual void Execute(FMassEntityManager& Manager, FMassExecutionContext& Context) override;
+
+    FMassEntityQuery Agents;
+    TArray<FMassEntityHandle> Removed;
 };
 
 struct FMythicNpcView {
@@ -226,7 +245,7 @@ public:
     bool PublishSite(FMassEntityHandle Entity, FMythicEntityPresentationInstance Instance, const FTransform& Gate,
         const FPrimaryAssetId& Identity, uint16 AnchorHeight);
     void Publish(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity);
-    void Update(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living);
+    void Update(FMassEntityManager& Manager);
     bool Record(FMassEntityHandle Entity, EMythicMassRowEventKind Kind, uint8 Variant, float Duration);
     bool Lingers(FMassEntityHandle Entity) const;
     void Forget(TConstArrayView<FMassEntityHandle> Entities);

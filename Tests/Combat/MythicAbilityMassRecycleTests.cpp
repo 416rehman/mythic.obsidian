@@ -2,6 +2,8 @@
 #include "Misc/AutomationTest.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Tests/Combat/MythicAbilityWindowTestFixture.h"
+#include "GAS/Abilities/MythicAbilityIntentTargetData.h"
+#include "GameplayPrediction.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -26,11 +28,19 @@
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityMassRecipientRecycleTest,"Mythic.Combat.Abilities.MassRecipientRecycle",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
 bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
-    const int32 OriginalContexts=GEngine->GetWorldContexts().Num();
-    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine)); Game->InitializeStandalone();
-    UWorld* World=Game->GetWorld(); bool bDestroyed=false;
+    const int32 OriginalContexts = GEngine->GetWorldContexts().Num();
+    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    Game->InitializeStandalone();
+    UWorld* World = Game->GetWorld();
+    bool bDestroyed = false;
     ON_SCOPE_EXIT { if (!bDestroyed) DestroyOwnedAbilityTestWorld(Game.Get()); };
-    if (!TestTrue(TEXT("fixture owns a separate authoritative game world"),World && World->WorldType==EWorldType::Game && World->GetNetMode()==NM_Standalone && World->GetGameInstance()==Game.Get())) return false;
+
+    // A dedicated process reports server mode even for a world without a net driver.
+    const ENetMode ExpectedMode = IsRunningDedicatedServer() ? NM_DedicatedServer : NM_Standalone;
+    if (!TestTrue(TEXT("fixture owns a separate authoritative game world"),
+            World && World->WorldType == EWorldType::Game && World->GetGameInstance() == Game.Get()
+            && !World->GetNetDriver() && World->GetNetMode() == ExpectedMode
+            && GEngine->GetWorldContexts().Num() == OriginalContexts + 1)) return false;
     const TActorIterator<AMythicLivingWorldReplicator> EarlyReplicator(World);
     if (!TestFalse(TEXT("the temporary world has no LivingWorld replicator"), static_cast<bool>(EarlyReplicator))) return false;
     if (!TestTrue(TEXT("the gameplay world establishes authority"),World->SetGameMode(FURL()))) return false;
@@ -90,8 +100,19 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
         Retire(EB);
     };
     bool bCleaned=false; ON_SCOPE_EXIT { if (!bCleaned) CleanupEntities(); };
-    // Targeting at cast time holds the host for the rest of the frame.
-    if (!TestTrue(TEXT("first action activates through real GAS"),ASC->TryActivateAbility(SpecA->Handle) && WindowA->IsWindowAuthority())) return false;
+    const auto Activate = [ASC, Avatar](const FGameplayAbilitySpec& Spec, const UMythicGA_AbilityWindow& Window) {
+        if (!IsRunningDedicatedServer()) return ASC->TryActivateAbility(Spec.Handle) && Window.IsWindowAuthority();
+
+        // Without a local camera the authority waits for aim under the same activation key.
+        const auto Key = FPredictionKey::CreateNewServerInitiatedKey(ASC);
+        if (!ASC->InternalTryActivateAbility(Spec.Handle, Key) || Window.IsWindowAuthority()) return false;
+        auto* Intent = new FMythicAbilityIntentTargetData();
+        Intent->AimDirection = Avatar->GetActorForwardVector();
+        const FGameplayAbilityTargetDataHandle Data(Intent);
+        ASC->CallServerSetReplicatedTargetData(Spec.Handle, Key, Data, FGameplayTag(), Key);
+        return Window.IsWindowAuthority();
+    };
+    if (!TestTrue(TEXT("first action activates through real GAS"), Activate(*SpecA, *WindowA))) return false;
     EA = Spawn();
     auto* OriginalActor = MythicTestIdentity::BorrowForEffect(*LWS, EA);
     if (!TestTrue(TEXT("the first host matches the published Mass identity"), CheckBinding(EA, OriginalActor))) return false;
@@ -133,7 +154,7 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
     TestTrue(TEXT("the new person receives a fresh verdict"), FMythicHarmScope::Admit(*WindowA, Avatar, Reused));
     TestEqual(TEXT("body reuse costs one required re-resolution"), Harm->ResolutionCount, BeforeReuse + 1);
     Harm.Reset();
-    if (!TestTrue(TEXT("fresh action activates with its own cooldown identity"),ASC->TryActivateAbility(SpecB->Handle) && WindowB->IsWindowAuthority())) return false;
+    if (!TestTrue(TEXT("fresh action activates with its own cooldown identity"), Activate(*SpecB, *WindowB))) return false;
     const FGuid H2=WindowB->BeginAbilityAction(TEXT("Probe")); if (!TestTrue(TEXT("fresh unspent action exists"),H2.IsValid())) return false;
     const auto* OldGroup = WindowA->ActionGroups.Find(H1);
     if (!TestTrue(TEXT("the original activation and action are still live and unspent"),

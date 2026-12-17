@@ -286,16 +286,16 @@ struct MYTHIC_API FMythicNpcBehaviorConfig {
     int32 MobFormationThreshold = 3;
 };
 
-/** Think cadence, intention hysteresis, and belief query limits for embodied cognitive NPC brains. */
+/** Decision timing and the utility margin for changing course on scheduled NPCs. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicNpcCognitionConfig {
     GENERATED_BODY()
 
-    /** Minimum seconds between randomized cognitive brain think ticks, 0.1 to 5. Raise to reduce AI think cost or lower for faster tactical reactions. */
+    /** Shortest decision interval in world seconds, 0.1 to 5. Raise to reduce work or lower for faster reactions. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cognitive", meta = (ClampMin = "0.1", ClampMax = "5.0", Units = "s"))
     float CognitiveThinkIntervalMin = 0.5f;
 
-    /** Maximum seconds between randomized cognitive brain think ticks, 0.5 to 10. Keep at or above minimum interval to spread brain work across frames. */
+    /** Longest decision interval in world seconds, 0.5 to 10. Widen the range above the minimum to spread decisions across frames. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cognitive", meta = (ClampMin = "0.5", ClampMax = "10.0", Units = "s"))
     float CognitiveThinkIntervalMax = 2.0f;
 

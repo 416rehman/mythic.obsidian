@@ -85,7 +85,6 @@ struct FSpawnCatalog {
     TArray<const FMythicNpcProfile*> Domestic;
     TArray<FString> Errors;
     FMythicKindRelations KindRelations;
-    UClass* LoadRoleBody() const;
     const UMythicNpcKindDefinition* Find(FMythicKindId Kind) const {
         return Definitions.IsValidIndex(Kind.GetIndex()) ? Definitions[Kind.GetIndex()].Get() : nullptr;
     }

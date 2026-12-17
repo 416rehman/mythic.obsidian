@@ -103,12 +103,11 @@ void UMythicNpcKindDefinition::Validate(FGameplayTag RoleKind, TArray<FString>& 
         Reject(TEXT("Choose graded produce with room in one stack for a full harvest."));
     }
     if (!Levels.IsValid()) Reject(TEXT("Choose a positive combat level range with minimum no higher than maximum."));
-    if (bRoles && Profile.EmbodimentClass.IsNull()) Reject(TEXT("The role kind requires a body."));
     if (!Body.IsValid(bRoles) || !Body.Bestiary.MatchesTag(CODEX_BESTIARY_ROOT) || Body.Bestiary == CODEX_BESTIARY_ROOT) {
         Reject(TEXT("Choose a rig, valid body dimensions, combat and reward data, a bestiary entry and matching animations."));
     }
-    if (bRoles != Presentation.Provider.IsNull() || (!bRoles && (!Profile.EmbodimentClass.IsNull()
-        || Profile.PublicIdentityDefinition.IsNull() || !(Presentation.WalkSpeed > 0.f)
+    if (bRoles != Presentation.Provider.IsNull() || (!bRoles && (Profile.PublicIdentityDefinition.IsNull()
+        || !(Presentation.WalkSpeed > 0.f)
         || !(Presentation.RunSpeed > Presentation.WalkSpeed) || !FMath::IsFinite(Presentation.RunSpeed)
         || !FMath::IsFinite(Presentation.MeshForwardYaw)))) {
         Reject(TEXT("A single-mesh kind needs a public identity, a Mass provider and a faster running gait."));

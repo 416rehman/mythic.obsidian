@@ -10,8 +10,6 @@
 #include "Knowledge/MythicCodexRegistry.h"
 #include "Settings/MythicKnowledgeSettings.h"
 #include "Knowledge/MythicTags_Knowledge.h"
-#include "AI/NPCs/MythicNPCAIController.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/SkeletalMesh.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimSequenceTransformProviderData.h"
@@ -376,13 +374,6 @@ const FSpawnCatalog& GetKinds() {
     return UMythicAssetManager::Get().GetNpcKinds();
 }
 
-UClass* FSpawnCatalog::LoadRoleBody() const {
-    UClass* Type = RoleKind ? RoleKind->Profile.EmbodimentClass.LoadSynchronous() : nullptr;
-    if (!Type || !Type->IsChildOf<AMythicNPCCharacter>() || Type->HasAnyClassFlags(CLASS_Abstract)) return nullptr;
-    const auto* Body = Type->GetDefaultObject<AMythicNPCCharacter>();
-    return Body->GetAttackAbility() && Body->AIControllerClass && Body->AIControllerClass->IsChildOf(AMythicNPCAIController::StaticClass()) ? Type : nullptr;
-}
-
 static void ValidateBestiary(FSpawnCatalog& Catalog) {
     const auto* Library = GetDefault<UMythicKnowledgeSettings>()->DefaultCodexLibrary.LoadSynchronous();
     if (!Library) {
@@ -451,10 +442,6 @@ FSpawnCatalog CompileSpawnCatalog(TConstArrayView<UMythicNpcKindDefinition*> Def
         const auto& Row = Asset->Profile;
         if (Row.KindTag == RoleKind) {
             Catalog.RoleKind = Asset;
-            ++Catalog.References;
-            if (Audit == EAudit::LoadAssets && !Catalog.LoadRoleBody()) {
-                Catalog.Errors.Add(FString::Printf(TEXT("Role body %s cannot fight."), *Row.EmbodimentClass.ToString()));
-            }
             continue;
         }
         if (Row.Habitat == EMythicNpcHabitat::Domestic && Row.StockPerAnchor > 0) {

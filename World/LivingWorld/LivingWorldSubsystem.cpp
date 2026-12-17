@@ -6,7 +6,6 @@
 #include "World/LivingWorld/Simulation/MythicWeatherSimulation.h"
 #include "Mass/MythicNpcAgent.h"
 #include "AI/NPCs/MythicNpcHusk.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -53,6 +52,7 @@
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerState.h"
+#include "Itemization/ItemizationSubsystem.h"
 #include "Itemization/MythicLootSettings.h"
 #include "Itemization/Inventory/InventoryProfile.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -61,13 +61,11 @@
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "Mass/Fragments/MythicMassFragments.h"
-#include "Mass/MythicCombatContactProxySubsystem.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Mass/MythicNpcTemplates.h"
 #include "MassSignalSubsystem.h"
 #include "MassSpawnerSubsystem.h"
 #include "Mass/Tags/MythicMassTags.h"
-#include "Debug/MythicLivingWorldDecisionHistory.h"
 #include "Mass/Processors/TravelerSpawnerProcessor.h"
 #include "MassEntitySubsystem.h"
 #include "MassEntityQuery.h"
@@ -83,7 +81,6 @@
 #include "UObject/StrongObjectPtr.h"
 #include <type_traits>
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
-#include "VisualLogger/VisualLogger.h"
 #include "EngineUtils.h"
 #include "Misc/ScopeExit.h"
 #include "GameFramework/PlayerController.h"
@@ -179,9 +176,7 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
     ResetHusks();
     IdleHusks.Reset();
     SimulationWorld.Reset();
-    EmbodiedActors.Reset();
     BodyStatusSpills.Reset();
-    EmbodimentPool.Reset();
     Replicator = nullptr;
 }
 
@@ -200,11 +195,6 @@ bool UMythicLivingWorldSubsystem::LoadSpawnCatalog() {
         for (const auto& Error : Compiled.Errors) UE_LOG(LogMythLivingWorld, Error, TEXT("%s"), *Error);
         return false;
     }
-    RoleBodyClass = Catalog.LoadRoleBody();
-    if (!RoleBodyClass) {
-        UE_LOG(LogMythLivingWorld, Error, TEXT("Role kind needs a combat-ready body."));
-        return false;
-    }
     return true;
 }
 
@@ -219,15 +209,6 @@ static FMythicConditionFragment *FindBodyCondition(UWorld &World, FMassEntityHan
     const auto *Mass = World.GetSubsystem<UMassEntitySubsystem>();
     if (!Mass || !Mass->GetEntityManager().IsEntityValid(Entity)) return nullptr;
     return FindBodyCondition(FMassEntityView(Mass->GetEntityManager(), Entity), Expected);
-}
-
-static UMythicAbilitySystemComponent *LivingBodyASC(const AMythicNPCCharacter &Actor, const FMythicEntityId &Expected) {
-    const auto *Presentation = Actor.GetEntityPresentationComponent_Implementation();
-    if (!Expected.IsValid() || !Actor.HasAuthority() || Actor.IsParkedInPool() || Actor.GetNPCDataRef().EntityId != Expected
-        || !Presentation || Presentation->GetAuthorityEntityId() != Expected) return nullptr;
-    auto *ASC = Cast<UMythicAbilitySystemComponent>(Actor.GetAbilitySystemComponent());
-    const auto *Life = ASC && ASC->GetAvatarActor() == &Actor ? ASC->GetSet<UMythicAttributeSet_Life>() : nullptr;
-    return Life && Life->GetHealth() > 0.f ? ASC : nullptr;
 }
 
 bool UMythicLivingWorldSubsystem::ReadNpcNeeds(FMassEntityHandle Entity, const FMythicEntityId &Expected,
@@ -264,11 +245,9 @@ bool UMythicLivingWorldSubsystem::ReadNpcNeeds(const FMassEntityView &View, cons
     if (!World || World->GetNetMode() == NM_Client || !View.IsSet()) return false;
     const auto *Row = FindBodyCondition(View, Expected);
     if (!Row) return false;
-    const auto *Actor = FindEmbodiedActor(View.GetEntity());
-    const auto *Husk = FindHusk(View.GetEntity());
-    if (Actor || Husk) {
-        const auto *ASC = Actor ? LivingBodyASC(*Actor, Expected) : Husk->GetEntityId() == Expected ? &Husk->Abilities() : nullptr;
-        const auto *Survival = ASC ? ASC->GetSet<UMythicAttributeSet_Survival>() : nullptr;
+    if (const auto *Husk = FindHusk(View.GetEntity())) {
+        if (Husk->GetEntityId() != Expected) return false;
+        const auto *Survival = Husk->Abilities().GetSet<UMythicAttributeSet_Survival>();
         if (!Survival) return false;
         Hunger = Survival->GetHunger();
         Thirst = Survival->GetThirst();
@@ -348,7 +327,6 @@ void UMythicLivingWorldSubsystem::Deinitialize() {
     UE_LOG(LogMythLivingWorld, Log, TEXT("Living World Subsystem deinitializing..."));
 
     ReleaseWorld();
-    RoleBodyClass = nullptr;
 
     CausalFabric = nullptr;
     FactionDB = nullptr;
@@ -370,57 +348,12 @@ bool UMythicLivingWorldSubsystem::IsSystemActive() const {
         && SimThread->IsRunning();
 }
 
-#if WITH_GAMEPLAY_DEBUGGER
-static TSharedPtr<FMythicLivingWorldDecisionHistory> FindBodyWatch(UWorld* World, FMassEntityHandle Entity) {
-    if (!World || !FMythicLivingWorldDecisionHistory::HasWatches(*World)) return nullptr;
-    const auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
-    if (!Mass || !Mass->GetEntityManager().IsEntityValid(Entity)) return nullptr;
-    const auto* Identity = Mass->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
-    return Identity ? FMythicLivingWorldDecisionHistory::Find(*World, Identity->GetEntityId()) : nullptr;
-}
-#endif
-
-void UMythicLivingWorldSubsystem::RegisterEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor) {
-    EmbodiedActors.Add(Entity, Actor);
-    if (Actor) {
-        if (const auto* Contacts = UWorld::GetSubsystem<UMythicCombatContactProxySubsystem>(Actor->GetWorld())) {
-            Contacts->BindNpcMovement(*Actor);
-        }
-        UE_VLOG_LOCATION(Actor, LogMythLivingWorld, Log, Actor->GetActorLocation(), 45.f,
-                         FColor::Green, TEXT("Embodied Mass entity %s"), *Entity.DebugGetDescription());
-    }
-#if WITH_GAMEPLAY_DEBUGGER
-    if (auto Watch = FindBodyWatch(GetWorld(), Entity)) {
-        Watch->Record(TEXT("Body registry"), FString::Printf(TEXT("Registered actor %s"), *GetNameSafe(Actor)));
-    }
-#endif
-}
-
-void UMythicLivingWorldSubsystem::UnregisterEmbodiedActor(FMassEntityHandle Entity) {
-    if (EmbodiedActors.Remove(Entity) > 0) {
-#if WITH_GAMEPLAY_DEBUGGER
-        if (auto Watch = FindBodyWatch(GetWorld(), Entity)) Watch->Record(TEXT("Body registry"), TEXT("Unregistered active actor"));
-#endif
-    }
-}
-
-AMythicNPCCharacter *UMythicLivingWorldSubsystem::FindEmbodiedActor(FMassEntityHandle Entity) const {
-    if (const TWeakObjectPtr<AMythicNPCCharacter> *Found = EmbodiedActors.Find(Entity)) {
-        return Found->Get();
-    }
-    return nullptr;
-}
-
-
 AMythicNpcHusk *UMythicLivingWorldSubsystem::FindHusk(FMassEntityHandle Entity) const {
     const auto *Active = ActiveHusks.Find(Entity);
     return Active ? Active->Body.Get() : nullptr;
 }
 
 void UMythicLivingWorldSubsystem::RefreshCombatScaling() {
-    for (const auto &Row : EmbodiedActors) {
-        if (auto *Body = Row.Value.Get()) Body->RefreshCombatScaling();
-    }
     for (const auto &Row : ActiveHusks) {
         if (auto *Body = Row.Value.Body.Get()) Body->RefreshCombatScaling();
     }
@@ -435,7 +368,7 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::SpawnHusk(const UMythicNpcKindDefin
 }
 
 void UMythicLivingWorldSubsystem::WarmHusks() {
-    const auto& Pool = UMythicPopulationSettings::Get().EmbodimentPool;
+    const auto& Pool = UMythicPopulationSettings::Get().HuskPool;
     if (!Pool.WarmHusksPerAttack) return;
     const int32 Limit = Pool.HuskLimit(GetWorld()->GetNetMode());
     ActiveHusks.Reserve(Limit);
@@ -488,7 +421,7 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::TakeHusk(const UMythicNpcKindDefini
             return Body;
         }
     }
-    const int32 Limit = UMythicPopulationSettings::Get().EmbodimentPool.HuskLimit(GetWorld()->GetNetMode());
+    const int32 Limit = UMythicPopulationSettings::Get().HuskPool.HuskLimit(GetWorld()->GetNetMode());
     if (NumHusks() < Limit) return SpawnHusk(Profile, bUnarmed);
     if (IdleHusks.IsEmpty()) return nullptr;
     auto *Body = IdleHusks.Pop(EAllowShrinking::No).Get();
@@ -501,7 +434,7 @@ void UMythicLivingWorldSubsystem::UnchargeHusk(FMassViewerHandle Viewer) {
 }
 
 bool UMythicLivingWorldSubsystem::MakeHuskRoom(const FHuskRequest &Request, bool bTransfer) {
-    const auto &Caps = UMythicPopulationSettings::Get().EmbodimentPool;
+    const auto &Caps = UMythicPopulationSettings::Get().HuskPool;
     const bool bLocal = Request.Viewer.IsValid() && ViewerHusks.FindRef(Request.Viewer) >= Caps.HusksPerPlayer;
     if (!bLocal && (bTransfer || ActiveHusks.Num() < Caps.HuskLimit(GetWorld()->GetNetMode()))) return true;
     FMassEntityHandle Farthest;
@@ -522,7 +455,7 @@ bool UMythicLivingWorldSubsystem::MakeHuskRoom(const FHuskRequest &Request, bool
 AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity, const FHuskRequest &Request, bool bDeadline) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicPopulation_AdmitHusk);
     UWorld *World = SimulationWorld.Get();
-    if (!World || bChangingHusks || bReplacingCheckpoint || FindEmbodiedActor(Entity) || FindHusk(Entity)) return nullptr;
+    if (!World || bChangingHusks || bReplacingCheckpoint || FindHusk(Entity)) return nullptr;
     auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
     const auto *Cadence = GetDefault<UMythicClockSettings>()->HuskCadence();
     if (!Mass || !Mass->GetEntityManager().IsEntityValid(Entity) || !Cadence || World->GetNetMode() == NM_Client) return nullptr;
@@ -543,19 +476,32 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity,
     const auto *Position = View.GetFragmentDataPtr<FTransformFragment>();
     if (!Position && !bDeadline) return nullptr;
     const FTransform Transform = Position ? Position->GetTransform() : FTransform(Identity.GetSimulatedPosition(*TerritoryGrid));
-    const FMythicEmbodimentRole Setup(*this, View, Identity, Origin->CombatLevel);
-    if (Setup.bWaitingForItems) return nullptr;
+    const auto *Record = PersistentNPCRegistry ? PersistentNPCRegistry->FindIdentityRecord(Request.Expected) : nullptr;
+    const bool bDebug = Record && Record->Provenance == EMythicEntityIdentityProvenance::Runtime
+        && View.HasTag<FMythicDebugNpcTag>();
+    const bool bUsesRole = bDebug || (Record && Identity.GetRoleTag().IsValid()
+        && (Record->IsPlaced() ? View.GetFragmentDataPtr<FMythicPlacementFragment>() != nullptr
+            : Record->Provenance != EMythicEntityIdentityProvenance::Runtime));
+    const auto *Resident = bUsesRole ? PersistentNPCRegistry->FindNpcInventory(Request.Expected) : nullptr;
+    const auto Role = Resident ? Resident->RoleTag : Identity.GetRoleTag();
+    const auto *Definition = bUsesRole ? GetRoleCatalog().Find(Role) : nullptr;
+    const bool bEquip = Definition && Definition->CanFight();
+    const bool bUnarmed = bUsesRole && Role.IsValid() && !bEquip;
+    if (bEquip && (bDebug || (Resident && !Resident->bPossessionsClaimed))) {
+        const auto *Items = UGameInstance::GetSubsystem<UItemizationSubsystem>(World->GetGameInstance());
+        if (!Items || !Items->AreItemCreationClosuresPrewarmed()) return nullptr;
+    }
     AttachBodyCondition(Entity, Request.Expected, *Row);
     FMythicCondition Saved;
     if (!ReadBodyCondition(Entity, Request.Expected, Saved) || !MakeHuskRoom(Request)) return nullptr;
-    auto *Body = TakeHusk(*Profile, Setup.bUnarmedCivilian);
+    auto *Body = TakeHusk(*Profile, bUnarmed);
     if (!Body) return nullptr;
-    if (Setup.bDebugHumanoid) ResolveTemporaryPedInventory(Request.Expected, Identity.GetRoleTag());
+    if (bDebug) ResolveTemporaryPedInventory(Request.Expected, Identity.GetRoleTag());
     const auto *Capsule = View.GetFragmentDataPtr<FMythicCombatCapsuleFragment>();
     const auto *Look = View.GetFragmentDataPtr<FMythicNpcAnimationFragment>();
     Body->BodyScale = Look ? Look->Scale : Profile->Body.Scale;
     Body->CenterHeight = Capsule ? Capsule->CenterHeightOffset : 0.f;
-    const bool bBound = Body->Bind(Entity, Identity, Setup.CombatLevel, Transform, Saved, Setup.bEquipResident);
+    const bool bBound = Body->Bind(Entity, Identity, Origin->CombatLevel, Transform, Saved, bEquip);
     if (!bBound || (bDeadline && !Body->Abilities().IsStatusPulseDue()) || !CompleteConditionTransfer(Entity, Request.Expected)) {
         Body->Park();
         IdleHusks.Add(Body);
@@ -566,6 +512,7 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity,
     if (Request.Viewer.IsValid()) ++ViewerHusks.FindOrAdd(Request.Viewer);
     ActiveHusks.Add(Entity, {Body, Until, Request.DistanceSquared, Request.Viewer,
         Request.Priority == EMythicHuskDemand::Hit || Request.Priority == EMythicHuskDemand::Strike ? GFrameCounter : 0});
+    if (const auto *Mind = View.GetFragmentDataPtr<FMythicSocialFragment>()) Body->SetEmotions(Mind->Emotions);
     if (!bDeadline) {
         if (auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>()) Views->Publish(Mass->GetMutableEntityManager(), *this, Entity);
     }
@@ -583,7 +530,9 @@ bool UMythicLivingWorldSubsystem::ReleaseHusk(FMassEntityHandle Entity, bool bDi
         return true;
     }
     TGuardValue<bool> Changing(bChangingHusks, true);
-    if (!bDiscard && !Body->Health().IsDead()) {
+    // Mass can publish a terminal identity before this lease observes its death.
+    if (!bDiscard && !Body->Health().IsDead()
+        && !(PersistentNPCRegistry && PersistentNPCRegistry->IsPermaDead(Body->GetEntityId()))) {
         if (!Body->CanRelease()) return false;
         FMythicCondition Saved;
         Saved.Subject = Body->GetEntityId();
@@ -624,8 +573,7 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::ClaimHit(FMassEntityHandle Entity, 
 
 bool UMythicLivingWorldSubsystem::RequestHusk(FMassEntityHandle Entity, const FMythicEntityId &Expected,
                                                EMythicHuskDemand Priority, FMassViewerHandle Viewer, double DistanceSquared, double Until) {
-    if (bChangingHusks || !Expected.IsValid() || !Entity.IsSet() || !SimulationWorld.IsValid()
-        || FindEmbodiedActor(Entity)) return false;
+    if (bChangingHusks || !Expected.IsValid() || !Entity.IsSet() || !SimulationWorld.IsValid()) return false;
     if (auto *Lease = ActiveHusks.Find(Entity)) {
         auto *Body = Lease->Body.Get();
         if (!Body || Body->GetEntityId() != Expected || Body->Health().IsDead()) return false;
@@ -653,6 +601,7 @@ void UMythicLivingWorldSubsystem::ServiceHusks(FMassEntityManager &Manager, doub
     const auto Interval = GetDefault<UMythicCombatSettings>()->MovementSampleIntervalSeconds;
     const bool bSample = Interval > 0.f && (LastHuskMotion < 0. || Now < LastHuskMotion || Now - LastHuskMotion >= Interval);
     if (bSample) LastHuskMotion = Now;
+    auto *Views = UWorld::GetSubsystem<UMythicNpcReplicationSubsystem>(Manager.GetWorld());
     MotionHusks.Reset();
     RetiringHusks.Reset();
     for (const auto &Entry : ActiveHusks) {
@@ -661,6 +610,10 @@ void UMythicLivingWorldSubsystem::ServiceHusks(FMassEntityManager &Manager, doub
         if (!Body || !Manager.IsEntityValid(Entry.Key) || Body->Health().IsDead()) {
             RetiringHusks.Add(Entry.Key);
             continue;
+        }
+        // GAS projects recovery from the Clock between attribute changes.
+        if (Views && Body->Vitals->GetVitalRate().PerSecond != 0.f) {
+            Views->SetVitality(Entry.Key, Body->Health().GetHealthNormalized());
         }
         const auto *Position = Manager.GetFragmentDataPtr<FTransformFragment>(Entry.Key);
         if (Position && !Body->GetActorTransform().Equals(Position->GetTransform())) {
@@ -705,95 +658,6 @@ void UMythicLivingWorldSubsystem::ServiceHusks(FMassEntityManager &Manager, doub
         const FHuskRequest Request = *Next;
         if (!AdmitHusk(Entity, Request)) PendingHusks.Remove(Entity);
     }
-}
-
-static AMythicNPCCharacter *SpawnMassBody(UWorld &World, UClass *ActorClass, const FVector &Loc, const FRotator &Rot) {
-    FActorSpawnParameters SpawnInfo;
-    SpawnInfo.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    SpawnInfo.CustomPreSpawnInitialization = [](AActor *Actor) {
-        CastChecked<AMythicNPCCharacter>(Actor)->ConfigureMassEmbodimentSpawn();
-    };
-    return World.SpawnActor<AMythicNPCCharacter>(ActorClass, Loc, Rot, SpawnInfo);
-}
-
-bool UMythicLivingWorldSubsystem::HasAgentBody(FMassEntityHandle Entity) const {
-    if (HasHuskDemand(Entity)) return true;
-    // The same body stays on screen when a fight ends and its GAS host returns to the pool.
-    const auto *Views = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
-    return Views && Views->Find(Entity);
-}
-
-AMythicNPCCharacter *UMythicLivingWorldSubsystem::AcquireEmbodiedActor(
-    FMassEntityHandle Entity, UClass *ActorClass, const FVector &Loc, const FRotator &Rot) {
-    if (HasAgentBody(Entity)) return nullptr;
-    UWorld *World = GetWorld();
-    if (!World || World->GetNetMode() == NM_Client || !ActorClass || !ActorClass->IsChildOf(AMythicNPCCharacter::StaticClass())) {
-        return nullptr;
-    }
-    const auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
-    if (!Mass || !Mass->GetEntityManager().IsEntityValid(Entity)) return nullptr;
-    const FMassEntityView View(Mass->GetEntityManager(), Entity);
-    const auto *Identity = View.GetFragmentDataPtr<FMythicIdentityFragment>();
-    if (!Identity || !Identity->GetEntityId().IsValid() || View.HasTag<FMythicDeadTag>()
-        || !View.GetFragmentDataPtr<FMythicConditionFragment>()) return nullptr;
-    const auto* Origin = MythicNpcSpawner::ResolveOrigin(*this, *Identity);
-    if (!Origin) return nullptr;
-    FMythicEmbodimentRole Role(*this, View, *Identity, Origin->CombatLevel);
-    if (Role.bWaitingForItems) return nullptr;
-
-    AMythicNPCCharacter *Body = nullptr;
-    const auto &PoolConfig = UMythicPopulationSettings::Get().EmbodimentPool;
-    if (PoolConfig.bEnableEmbodimentPooling && PoolConfig.EmbodimentPoolMaxPerClass > 0) {
-        if (FEmbodimentPool *Pool = EmbodimentPool.Find(ActorClass)) {
-            const auto *Defaults = ActorClass->GetDefaultObject<AMythicNPCCharacter>();
-            const FObjectKey Attack(Role.bUnarmedCivilian ? nullptr : Defaults->GetAttackAbility().Get());
-            if (auto *Bucket = Pool->ByAttack.Find(Attack)) {
-                while (!Bucket->IsEmpty() && !Body) {
-                    --Pool->Count;
-                    Body = Bucket->Pop(EAllowShrinking::No).Get();
-                }
-            }
-        }
-    }
-
-    if (Body) {
-        const bool bReplicate = ActorClass->GetDefaultObject<AMythicNPCCharacter>()->GetIsReplicated();
-        if (Body->GetIsReplicated() != bReplicate) Body->SetReplicates(bReplicate);
-        Body->SetActorLocationAndRotation(Loc, Rot, false, nullptr, ETeleportType::TeleportPhysics);
-    } else {
-        Body = SpawnMassBody(*World, ActorClass, Loc, Rot);
-    }
-    if (IsValid(Body)) {
-        Body->PrepareForEmbodiment();
-        Body->InitializeEmbodiment(FMassEntityView(Mass->GetEntityManager(), Entity), Role);
-    }
-    return IsValid(Body) ? Body : nullptr;
-}
-
-void UMythicLivingWorldSubsystem::FEmbodimentPool::DropStale() {
-    for (auto &Entry : ByAttack) {
-        Count -= Entry.Value.RemoveAllSwap([](const auto &Body) { return !Body.IsValid(); }, EAllowShrinking::No);
-    }
-}
-
-void UMythicLivingWorldSubsystem::ParkEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter &Actor) {
-    const FObjectKey Attack(Actor.GetAttackAbility().Get());
-    // A cancellation callback can release another body and move the buckets.
-    Actor.SleepToPool();
-    if (Entity.IsSet()) UnregisterEmbodiedActor(Entity);
-    if (!IsValid(&Actor)) return;
-
-    const auto &PoolConfig = UMythicPopulationSettings::Get().EmbodimentPool;
-    if (PoolConfig.bEnableEmbodimentPooling && PoolConfig.EmbodimentPoolMaxPerClass > 0) {
-        FEmbodimentPool &Pool = EmbodimentPool.FindOrAdd(Actor.GetClass());
-        if (Pool.Count >= PoolConfig.EmbodimentPoolMaxPerClass) Pool.DropStale();
-        if (Pool.Count < PoolConfig.EmbodimentPoolMaxPerClass) {
-            Pool.ByAttack.FindOrAdd(Attack).Add(&Actor);
-            ++Pool.Count;
-            return;
-        }
-    }
-    Actor.Destroy();
 }
 
 bool UMythicLivingWorldSubsystem::IsRestorableSubject(const FMythicEntityId &Id) const {
@@ -860,10 +724,6 @@ void UMythicLivingWorldSubsystem::SettleCheckpointConditions() {
             Collect(Player->GetMythicAbilitySystemComponent());
         }
     }
-    for (const auto &Entry : EmbodiedActors) {
-        const auto *Actor = Entry.Value.Get();
-        if (Actor && !Actor->IsParkedInPool()) Collect(Cast<UMythicAbilitySystemComponent>(Actor->GetAbilitySystemComponent()));
-    }
     for (const auto &Entry : ActiveHusks) {
         if (auto *Body = Entry.Value.Body.Get()) Collect(&Body->Abilities());
     }
@@ -927,9 +787,7 @@ bool UMythicLivingWorldSubsystem::GatherConditions(FMythicConditionCheckpoint &O
                 return;
             }
             auto &Saved = Out.Add(Id);
-            if (auto *Actor = FindEmbodiedActor(Entity)) {
-                bComplete = Capture(Id, Saved, LivingBodyASC(*Actor, Id));
-            } else if (auto *Body = FindHusk(Entity)) {
+            if (auto *Body = FindHusk(Entity)) {
                 bComplete = Capture(Id, Saved, Body->GetEntityId() == Id ? &Body->Abilities() : nullptr);
             } else {
                 const auto &Row = Conditions[Index];
@@ -1098,7 +956,7 @@ void UMythicLivingWorldSubsystem::ResolveConditionDeadline(FMythicEntityId Id, u
     };
     ConditionDeadlines.Remove(Id);
     if (!Body) {
-        if (FindEmbodiedActor(Entity) || FindHusk(Entity) || !FindBodyCondition(*World, Entity, Id)) return;
+        if (FindHusk(Entity) || !FindBodyCondition(*World, Entity, Id)) return;
         Body = AdmitHusk(Entity, {Id}, true);
         if (!Body) {
             bKeepLink = true;
@@ -1178,27 +1036,9 @@ bool UMythicLivingWorldSubsystem::ReadBodyCondition(FMassEntityHandle Entity, co
     return true;
 }
 
-bool UMythicLivingWorldSubsystem::ActivateEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor) {
-    if (HasAgentBody(Entity)) return false;
-    UWorld *World = GetWorld();
-    if (!World || !IsValid(Actor) || !Actor->HasAuthority() || Actor->GetWorld() != World
-        || Actor->GetMassSource() != Entity || FindEmbodiedActor(Entity)) return false;
-    const FMythicEntityId Expected = Actor->GetNPCDataRef().EntityId;
-    auto *Before = FindBodyCondition(*World, Entity, Expected);
-    if (!Before) return false;
-    AttachBodyCondition(Entity, Expected, *Before);
-    // GAS callbacks can move this entity to a different chunk. Hold a copy until presentation commits.
-    FMythicCondition Saved;
-    if (!ReadBodyCondition(Entity, Expected, Saved)) return false;
-    if (!Actor->ActivatePreparedEmbodiment(&Saved) || !IsValid(Actor) || Actor->GetNPCDataRef().EntityId != Expected
-        || Actor->GetMassSource() != Entity || !CompleteConditionTransfer(Entity, Expected)) return false;
-    RegisterEmbodiedActor(Entity, Actor);
-    return true;
-}
-
 bool UMythicLivingWorldSubsystem::CompleteConditionTransfer(FMassEntityHandle Entity, const FMythicEntityId &Expected) {
     auto *World = GetWorld();
-    if (FindEmbodiedActor(Entity) || FindHusk(Entity)) return false;
+    if (FindHusk(Entity)) return false;
     auto *Committed = FindBodyCondition(*World, Entity, Expected);
     if (!Committed) return false;
     if (Committed->StatusSpill != INDEX_NONE) {
@@ -1210,53 +1050,6 @@ bool UMythicLivingWorldSubsystem::CompleteConditionTransfer(FMassEntityHandle En
     Committed->Values = {};
     Committed->Values.Subject = Expected;
     Committed->Values.Life = Life;
-    return true;
-}
-
-bool UMythicLivingWorldSubsystem::ReleaseEmbodiedActor(
-    FMassEntityHandle Entity, AMythicNPCCharacter *Actor, EMythicBodyRelease Mode) {
-    if (!IsValid(Actor)) {
-        if (FindEmbodiedActor(Entity)) return false;
-        UnregisterEmbodiedActor(Entity);
-        return true;
-    }
-    if (!Actor->HasAuthority() || Actor->GetWorld() != GetWorld()) return false;
-    if (Actor->IsParkedInPool()) return true;
-    auto *Active = FindEmbodiedActor(Entity);
-    if (Active && Active != Actor) return false;
-    auto *CurrentASC = Cast<UMythicAbilitySystemComponent>(Actor->GetAbilitySystemComponent());
-    if (CurrentASC && CurrentASC->IsConditionTransitionActive()) return false;
-    if (CurrentASC && Mode == EMythicBodyRelease::Detach) {
-        CurrentASC->SettleDueCondition();
-        if (!IsValid(Actor) || FindEmbodiedActor(Entity) != Actor) return false;
-    }
-    const auto *Presentation = Actor->GetEntityPresentationComponent_Implementation();
-    if (!Active && Presentation && Presentation->GetPublicIdentitySnapshot().IsActive()) return false;
-    const FMythicEntityId Expected = Actor->GetNPCDataRef().EntityId;
-    FMythicCondition Saved;
-    if (Mode != EMythicBodyRelease::DiscardTimeline && Active) {
-        const auto *Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
-        if (!Mass || !Mass->GetEntityManager().IsEntityValid(Entity)) return false;
-        if (!Mass->GetEntityManager().DoesEntityHaveElement<FMythicDeadTag>(Entity)) {
-            auto *ASC = LivingBodyASC(*Actor, Expected);
-            Saved.Subject = Expected;
-            if (!ASC || !FindBodyCondition(*GetWorld(), Entity, Expected) || !Saved.Capture(*ASC)) return false;
-        }
-    }
-    if (!Actor->RetireResidentInventory()) return false;
-    if (!IsValid(Actor) || Actor->GetNPCDataRef().EntityId != Expected) return false;
-    if (Saved.IsSet()) {
-        auto *Row = FindBodyCondition(*GetWorld(), Entity, Expected);
-        if (!Row || Row->StatusSpill != INDEX_NONE || FindEmbodiedActor(Entity) != Actor || !LivingBodyASC(*Actor, Expected)) return false;
-        StoreBodyCondition(Entity, *Row, MoveTemp(Saved));
-    }
-    if (Mode == EMythicBodyRelease::Detach) {
-        UnregisterEmbodiedActor(Entity);
-        return true;
-    }
-    UE_VLOG_LOCATION(Actor, LogMythLivingWorld, Log, Actor->GetActorLocation(), 45.f,
-                     FColor::Silver, TEXT("Released Mass entity %s"), *Entity.DebugGetDescription());
-    ParkEmbodiedActor(Entity, *Actor);
     return true;
 }
 
@@ -1810,29 +1603,6 @@ void UMythicLivingWorldSubsystem::BeginEntityIdentityRestoreBarrier() {
         It->BeginLivingWorldRestore();
     }
 
-    TArray<TPair<FMassEntityHandle, TWeakObjectPtr<AMythicNPCCharacter>>>
-        EmbodiedSnapshot;
-    EmbodiedSnapshot.Reserve(EmbodiedActors.Num());
-    for (const TPair<FMassEntityHandle,
-                     TWeakObjectPtr<AMythicNPCCharacter>> &Pair :
-         EmbodiedActors) {
-        EmbodiedSnapshot.Add(Pair);
-    }
-    for (const TPair<FMassEntityHandle,
-                     TWeakObjectPtr<AMythicNPCCharacter>> &Pair :
-         EmbodiedSnapshot) {
-        if (auto *Linked = Pair.Value.Get(); Linked && Linked->GetBodyLink() == Pair.Key) {
-            Linked->ReleaseLinkedBody(true);
-            Linked->Destroy();
-            continue;
-        }
-        // A restore discards the old timeline. A body whose inventory cannot retire must never enter the pool.
-        if (!ReleaseEmbodiedActor(Pair.Key, Pair.Value.Get(), EMythicBodyRelease::DiscardTimeline) && Pair.Value.IsValid()) {
-            Pair.Value->Destroy();
-        }
-    }
-    EmbodiedActors.Reset();
-
     if (UMythicEntityPresentationRegistry *PresentationRegistry =
             World->GetSubsystem<UMythicEntityPresentationRegistry>()) {
         TArray<UMythicEntityPresentationComponent *> Presentations;
@@ -2218,12 +1988,6 @@ TSharedPtr<FMythicLivingWorldCapture> UMythicLivingWorldSubsystem::CaptureLiving
         const auto *Body = Entry.Value.Body.Get();
         if (!Body || !Body->Equipment.Archive()) {
             Failure = TEXT("NPC equipment could not be captured");
-            return nullptr;
-        }
-    }
-    for (TActorIterator<AMythicNPCCharacter> It(World); It; ++It) {
-        if (!It->ArchiveResidentInventory()) {
-            Failure = FString::Printf(TEXT("Resident inventory on %s"), *GetNameSafe(*It));
             return nullptr;
         }
     }

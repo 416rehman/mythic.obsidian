@@ -5,7 +5,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "Algo/Reverse.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "Player/MythicCharacter_Player.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
@@ -89,12 +89,13 @@ FMythicContextActionOffer MakeOffer(UObject &Outer, const FGameplayTag Tag,
     return Offer;
 }
 
-AMythicNPCCharacter *SpawnActivatedProvider(
+AMythicCharacter_Player *SpawnActivatedProvider(
     UWorld &World, const uint32 Salt,
     FMythicEntityPresentationInstance &OutSubject) {
     OutSubject.Reset();
-    AMythicNPCCharacter *Provider =
-        World.SpawnActor<AMythicNPCCharacter>();
+    FActorSpawnParameters Spawn;
+    Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    auto* Provider = World.SpawnActor<AMythicCharacter_Player>(FVector::ZeroVector, FRotator::ZeroRotator, Spawn);
     UMythicEntityPresentationComponent *Presentation = Provider
         ? Provider->GetEntityPresentationComponent_Implementation() : nullptr;
     if (!Provider || !Presentation) {
@@ -103,7 +104,7 @@ AMythicNPCCharacter *SpawnActivatedProvider(
 
     FMythicPublicIdentitySnapshot SafeIdentity;
     SafeIdentity.PublicKindTag =
-        MythicEntityPresentationTags::EntityKindNpc;
+        MythicEntityPresentationTags::EntityKindPlayer;
     if (!Presentation->AuthorityPrepareEmbodiment(MakeEntityId(Salt),
                                                    SafeIdentity)
         || !Presentation->AuthorityActivateEmbodiment()) {
@@ -345,7 +346,7 @@ bool FMythicContextActionOwnerIsolationRevocationTest::RunTest(
     UMythicEntityActionGrantComponent *GrantsB =
         CreateGrantComponent(*OwnerB, TEXT("OwnerBGrants"));
     FMythicEntityPresentationInstance Subject;
-    AMythicNPCCharacter *Provider =
+    AMythicCharacter_Player *Provider =
         SpawnActivatedProvider(*World, 2, Subject);
     if (!GrantsA || !GrantsB || !Provider || !Subject.IsValid()) {
         AddError(TEXT("the owner-isolation provider fixture could not initialize"));
@@ -389,7 +390,7 @@ bool FMythicContextActionIssuerNonceConsumptionTest::RunTest(
     UMythicEntityActionGrantComponent *Grants = Owner
         ? CreateGrantComponent(*Owner, TEXT("NonceBoundGrants")) : nullptr;
     FMythicEntityPresentationInstance Subject;
-    AMythicNPCCharacter *Provider = World
+    AMythicCharacter_Player *Provider = World
         ? SpawnActivatedProvider(*World, 11, Subject) : nullptr;
     if (!World || !Owner || !Grants || !Provider || !Subject.IsValid()) {
         AddError(TEXT("the nonce-bound issuer fixture could not initialize"));
@@ -522,7 +523,7 @@ bool FMythicContextActionDuplicateIssuerTest::RunTest(
     UMythicEntityActionGrantComponent *Grants = Owner
         ? CreateGrantComponent(*Owner, TEXT("DuplicateIssuerGrants")) : nullptr;
     FMythicEntityPresentationInstance Subject;
-    AMythicNPCCharacter *Provider = World
+    AMythicCharacter_Player *Provider = World
         ? SpawnActivatedProvider(*World, 21, Subject) : nullptr;
     if (!World || !Owner || !Grants || !Provider || !Subject.IsValid()) {
         AddError(TEXT("the duplicate-issuer fixture could not initialize"));
@@ -606,9 +607,9 @@ bool FMythicContextActionRegistryBarrierRevocationTest::RunTest(
         ? CreateGrantComponent(*Owner, TEXT("RegistryBarrierGrants")) : nullptr;
     FMythicEntityPresentationInstance SubjectA;
     FMythicEntityPresentationInstance SubjectB;
-    AMythicNPCCharacter *ProviderA = World
+    AMythicCharacter_Player *ProviderA = World
         ? SpawnActivatedProvider(*World, 31, SubjectA) : nullptr;
-    AMythicNPCCharacter *ProviderB = World
+    AMythicCharacter_Player *ProviderB = World
         ? SpawnActivatedProvider(*World, 32, SubjectB) : nullptr;
     if (!World || !Registry || !Owner || !Grants || !ProviderA || !ProviderB
         || !SubjectA.IsValid() || !SubjectB.IsValid()) {

@@ -6,7 +6,6 @@
 #include "Components/PrimitiveComponent.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
-#include "GameFramework/Pawn.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
@@ -22,12 +21,9 @@
 #include "MassExecutionContext.h"
 #include "MassNavigationFragments.h"
 #include "MassNavigationSubsystem.h"
-#include "Player/MythicPlayerRegistrySubsystem.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Resources/MythicResourceISM.h"
 #include "Settings/MythicCombatSettings.h"
-#include "World/Entity/MythicEntityPresentationComponent.h"
-#include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 
 FMythicCombatSight::FMythicCombatSight(const UWorld& InWorld)
@@ -71,9 +67,7 @@ namespace {
 struct FQueryServices {
     const FMassEntityManager *EntityManager = nullptr;
     const FNavigationObstacleHashGrid2D *ObstacleGrid = nullptr;
-    const UMythicPlayerRegistrySubsystem *Players = nullptr;
-    const UMythicActionEventSubsystem *Events = nullptr;
-    const UMythicEntityPresentationRegistry *Presentation = nullptr;
+    const MythicCombat::FLifeStore *Lives = nullptr;
     const AActor *ProxyActor = nullptr;
     const FMythicCombatQueryContext *SnapshotContext = nullptr;
     TArray<FOverlapResult> *ScratchOverlaps = nullptr;
@@ -84,32 +78,22 @@ struct FQueryServices {
     bool bHasDynamicBroadphase = false;
     FMythicCombatQuerySettings Settings;
     float GridExtraPadCm = 0.0f;
-    bool bHasPlayers = false;
-    bool bHasLifeStates = false;
-    bool bHasPresentation = false;
-    bool bMayHaveEmbodiedActors = false;
 
-    void RefreshFlags() {
-        bHasPlayers = Players && Players->GetRegisteredEntityCount() > 0;
-        bHasLifeStates = Events && !Events->GetCombatLifeStates().IsEmpty();
-        bHasPresentation = Presentation && Presentation->GetRegisteredPresentationCount() > 0;
-        bMayHaveEmbodiedActors = bHasPlayers || bHasLifeStates || bHasPresentation;
+    void BindLives(const UMythicActionEventSubsystem *Events) {
+        if (Events && !Events->GetCombatLifeStates().IsEmpty()) Lives = &Events->GetCombatLifeStates();
     }
 };
 
 struct FResolvedMassCandidate {
     FMythicCombatCapsule Capsule;
     FMythicEntityId EntityId;
-    bool bHasDeadTag = false;
     bool bHasCondition = false;
     bool bConditionDead = false;
     bool bConditionDowned = false;
 };
 
 struct FFilteredMassMatch {
-    EMythicCombatQueryHitKind Kind = EMythicCombatQueryHitKind::MassEntity;
     FMythicEntityId EntityId;
-    AActor *EmbodiedActor = nullptr;
     FVector ImpactPoint = FVector::ZeroVector;
     FVector ImpactNormal = FVector::UpVector;
     float Distance = 0.0f;
@@ -126,9 +110,7 @@ FQueryServices GatherServices(const UWorld &World) {
         if (Cached.Navigation) {
             Out.ObstacleGrid = &Cached.Navigation->GetObstacleGrid();
         }
-        Out.Players = Cached.Players;
-        Out.Events = Cached.Events;
-        Out.Presentation = Cached.Presentation;
+        Out.BindLives(Cached.Events);
         Out.ProxyActor = Cached.ProxyActor;
     }
     else {
@@ -138,16 +120,13 @@ FQueryServices GatherServices(const UWorld &World) {
         if (const UMassNavigationSubsystem *Navigation = World.GetSubsystem<UMassNavigationSubsystem>()) {
             Out.ObstacleGrid = &Navigation->GetObstacleGrid();
         }
-        Out.Players = World.GetSubsystem<UMythicPlayerRegistrySubsystem>();
-        Out.Events = World.GetSubsystem<UMythicActionEventSubsystem>();
-        Out.Presentation = World.GetSubsystem<UMythicEntityPresentationRegistry>();
+        Out.BindLives(World.GetSubsystem<UMythicActionEventSubsystem>());
         Out.ProxyActor = UMythicCombatContactProxySubsystem::FindProxyActor(World);
     }
     if (const UMythicCombatSettings *CombatSettings = GetDefault<UMythicCombatSettings>()) {
         Out.Settings = CombatSettings->CombatQuery;
     }
     Out.GridExtraPadCm = Out.Settings.DefaultCapsuleRadiusCm;
-    Out.RefreshFlags();
     return Out;
 }
 
@@ -156,9 +135,7 @@ FQueryServices ServicesFromContext(const FMythicCombatQueryContext &Context) {
     Out.EntityManager = Context.GetEntityManager();
     const UMassNavigationSubsystem *Navigation = Context.GetNavigationSubsystem();
     Out.ObstacleGrid = Navigation ? &Navigation->GetObstacleGrid() : nullptr;
-    Out.Players = Context.GetPlayerRegistry();
-    Out.Events = Context.GetActionEventSubsystem();
-    Out.Presentation = Context.GetPresentationRegistry();
+    Out.BindLives(Context.GetActionEventSubsystem());
     Out.ProxyActor = Context.GetProxyActor();
     Out.SnapshotContext = &Context;
     if (FMythicCombatQueryContext::FMassQueryRunner *Runner = Context.GetQueryRunner()) {
@@ -175,7 +152,6 @@ FQueryServices ServicesFromContext(const FMythicCombatQueryContext &Context) {
         Out.Settings = CombatSettings->CombatQuery;
         Out.GridExtraPadCm = Out.Settings.DefaultCapsuleRadiusCm;
     }
-    Out.RefreshFlags();
     return Out;
 }
 
@@ -205,34 +181,6 @@ FMythicEntityId ResolveFilterSourceEntityId(const FMythicCombatQueryFilter &Filt
         return Filter.SourceEntityId;
     }
     return Filter.SourceActor ? UMythicCombatRelationshipLibrary::ResolveEntityId(Filter.SourceActor) : FMythicEntityId();
-}
-
-void ResolveActorAndLifeEntry(const FQueryServices &Services, const FMythicEntityId &EntityId, AActor *&OutActor,
-                              const MythicCombat::FLifeStore::FEntry *&OutLifeEntry) {
-    OutActor = nullptr;
-    OutLifeEntry = nullptr;
-    if (!Services.bMayHaveEmbodiedActors || !EntityId.IsValid()) {
-        return;
-    }
-    if (Services.bHasPlayers && EntityId.GetDomain() == EMythicEntityDomain::PlayerCharacter) {
-        if (APawn *Pawn = Services.Players->GetPawnForEntity(EntityId)) {
-            OutActor = Pawn;
-        }
-    }
-    if (Services.bHasLifeStates) {
-        OutLifeEntry = Services.Events->GetCombatLifeStates().FindEntry(EntityId);
-        if (!OutActor && OutLifeEntry && OutLifeEntry->BoundActor.IsValid()) {
-            OutActor = OutLifeEntry->BoundActor.Get();
-        }
-    }
-    if (!OutActor && Services.bHasPresentation) {
-        FMythicEntityPresentationInstance Instance;
-        if (Services.Presentation->FindAuthorityInstance(EntityId, Instance)) {
-            if (const UMythicEntityPresentationComponent *Comp = Services.Presentation->ResolvePresentationComponent(Instance)) {
-                OutActor = Comp->GetOwner();
-            }
-        }
-    }
 }
 
 template <typename SinkT>
@@ -290,26 +238,16 @@ void QueryObstacleGridAlongSegment(const FNavigationObstacleHashGrid2D &Grid, co
     }
 }
 
-bool IsMassLifeBlocked(const FMythicCombatQueryFilter &Filter, const AActor *TargetActor,
-                       const MythicCombat::FLifeStore::FEntry *LifeEntry, const FResolvedMassCandidate &Resolved) {
-    if (!Filter.bExcludeDead && !Filter.bExcludeDowned) {
-        return false;
-    }
-    if (TargetActor) {
-        if (const UMythicLifeComponent *Life = UMythicLifeComponent::FindHealthComponent(TargetActor)) {
-            return (Filter.bExcludeDead && Life->IsDead()) || (Filter.bExcludeDowned && Life->IsDowned());
+bool IsMassLifeBlocked(const FQueryServices &Services, const FMythicCombatQueryFilter &Filter,
+                       const FResolvedMassCandidate &Resolved) {
+    if (!Filter.bExcludeDead && !Filter.bExcludeDowned) return false;
+    if (Services.Lives && Resolved.EntityId.IsValid()) {
+        if (const auto *State = Services.Lives->FindState(Resolved.EntityId)) {
+            return (Filter.bExcludeDead && State->IsDead()) || (Filter.bExcludeDowned && State->IsDowned());
         }
     }
-    if (LifeEntry) {
-        return (Filter.bExcludeDead && LifeEntry->State.IsDead()) || (Filter.bExcludeDowned && LifeEntry->State.IsDowned());
-    }
-    if (Filter.bExcludeDead && Resolved.bHasDeadTag) {
-        return true;
-    }
-    if (Resolved.bHasCondition) {
-        return (Filter.bExcludeDead && Resolved.bConditionDead) || (Filter.bExcludeDowned && Resolved.bConditionDowned);
-    }
-    return false;
+    return Resolved.bHasCondition && ((Filter.bExcludeDead && Resolved.bConditionDead)
+        || (Filter.bExcludeDowned && Resolved.bConditionDowned));
 }
 
 bool IsPhysicsLifeBlocked(const FQueryServices &Services, const FMythicCombatQueryFilter &Filter, const AActor *TargetActor,
@@ -322,8 +260,8 @@ bool IsPhysicsLifeBlocked(const FQueryServices &Services, const FMythicCombatQue
             return (Filter.bExcludeDead && Life->IsDead()) || (Filter.bExcludeDowned && Life->IsDowned());
         }
     }
-    if (Services.bHasLifeStates && TargetEntityId.IsValid()) {
-        if (const FMythicEntityLifeState *LifeState = Services.Events->GetCombatLifeStates().FindState(TargetEntityId)) {
+    if (Services.Lives && TargetEntityId.IsValid()) {
+        if (const FMythicEntityLifeState *LifeState = Services.Lives->FindState(TargetEntityId)) {
             return (Filter.bExcludeDead && LifeState->IsDead()) || (Filter.bExcludeDowned && LifeState->IsDowned());
         }
     }
@@ -523,10 +461,10 @@ void FinalizeOutHits(const FVector &SortOrigin, int32 MaxResults, TArray<FMythic
 }
 
 void AssignMassMatchToHit(const FMassEntityHandle Entity, const FFilteredMassMatch &Match, FMythicCombatQueryHit &Dst) {
-    Dst.Kind = Match.Kind;
+    Dst.Kind = EMythicCombatQueryHitKind::MassEntity;
     Dst.EntityId = Match.EntityId;
     Dst.MassEntity = Entity;
-    Dst.Actor = Match.EmbodiedActor;
+    Dst.Actor.Reset();
     Dst.Component.Reset();
     Dst.Item = INDEX_NONE;
     Dst.FaceIndex = INDEX_NONE;
@@ -664,8 +602,8 @@ void ResolvePhysicsActorIdentity(const FQueryServices &Services, AActor *HitActo
         return;
     }
     Out.EntityId = UMythicCombatRelationshipLibrary::ResolveEntityId(HitActor);
-    if (Services.bHasLifeStates && Out.EntityId.IsValid()) {
-        if (const auto *Entry = Services.Events->GetCombatLifeStates().FindEntry(Out.EntityId);
+    if (Services.Lives && Out.EntityId.IsValid()) {
+        if (const auto *Entry = Services.Lives->FindEntry(Out.EntityId);
             Entry && Entry->MassEntity.IsSet()) {
             Out.MassEntity = Entry->MassEntity;
             return;
@@ -733,7 +671,7 @@ bool EvaluateMassGridItem(const UWorld &World, const FQueryServices &Services, c
         if (Filter.bExcludeDead && Snap->HasDeadTag()) {
             return false;
         }
-        if (Filter.bExcludeDead && !Services.bMayHaveEmbodiedActors && Snap->IsConditionDead()) {
+        if (Filter.bExcludeDead && !Services.Lives && Snap->IsConditionDead()) {
             return false;
         }
         if (Filter.bExcludeSource && SourceId.IsValid() && Snap->EntityId.IsValid() && SourceId == Snap->EntityId) {
@@ -744,7 +682,6 @@ bool EvaluateMassGridItem(const UWorld &World, const FQueryServices &Services, c
         }
         Resolved.Capsule = Snap->Capsule;
         Resolved.EntityId = Snap->EntityId;
-        Resolved.bHasDeadTag = Snap->HasDeadTag();
         Resolved.bHasCondition = Snap->HasConditionFragment();
         Resolved.bConditionDead = Snap->IsConditionDead();
         Resolved.bConditionDowned = Snap->IsConditionDowned();
@@ -768,8 +705,7 @@ bool EvaluateMassGridItem(const UWorld &World, const FQueryServices &Services, c
             || !TestGeometry(Resolved.Capsule, OutMatch.ImpactPoint, OutMatch.ImpactNormal, OutMatch.Distance)) {
             return false;
         }
-        Resolved.bHasDeadTag = Filter.bExcludeDead && View.HasTag<FMythicDeadTag>();
-        if (Resolved.bHasDeadTag) {
+        if (Filter.bExcludeDead && View.HasTag<FMythicDeadTag>()) {
             return false;
         }
         const FMythicIdentityFragment *Identity = View.GetFragmentDataPtr<FMythicIdentityFragment>();
@@ -784,32 +720,14 @@ bool EvaluateMassGridItem(const UWorld &World, const FQueryServices &Services, c
         }
     }
 
-    AActor *EmbodiedActor = nullptr;
-    const MythicCombat::FLifeStore::FEntry *LifeEntry = nullptr;
-    if (Services.bMayHaveEmbodiedActors && Resolved.EntityId.IsValid()) {
-        ResolveActorAndLifeEntry(Services, Resolved.EntityId, EmbodiedActor, LifeEntry);
-        if (Filter.bExcludeSource && Filter.SourceActor && EmbodiedActor == Filter.SourceActor) {
-            return false;
-        }
-    }
-
-    if (Filter.bUseCone) {
-        const FVector ConeLocation = EmbodiedActor ? EmbodiedActor->GetActorLocation() : Resolved.Capsule.Center;
-        if (!PassesConeFilter(Filter, QueryOrigin, ConeLocation)) {
-            return false;
-        }
-    }
-
-    if (IsMassLifeBlocked(Filter, EmbodiedActor, LifeEntry, Resolved)) {
+    if (!PassesConeFilter(Filter, QueryOrigin, Resolved.Capsule.Center) || IsMassLifeBlocked(Services, Filter, Resolved)) {
         return false;
     }
 
-    OutMatch.Kind = EmbodiedActor ? EMythicCombatQueryHitKind::Actor : EMythicCombatQueryHitKind::MassEntity;
+    // A leased host can change between the query and the hit. Only ClaimTarget may resolve it.
     OutMatch.EntityId = Resolved.EntityId;
-    OutMatch.EmbodiedActor = EmbodiedActor;
-
-    return PassesHarmAndLOSFields(World, Services, Filter, SourceId, QueryOrigin, OutMatch.Kind,
-                                  OutMatch.EntityId, EmbodiedActor, OutMatch.ImpactPoint, bCheckLOS);
+    return PassesHarmAndLOSFields(World, Services, Filter, SourceId, QueryOrigin, EMythicCombatQueryHitKind::MassEntity,
+                                   Resolved.EntityId, nullptr, OutMatch.ImpactPoint, bCheckLOS);
 }
 
 void QuerySphereToOutputs(const FQueryServices &Services, const UWorld &World, const FVector &Center, const float Radius,
@@ -1292,17 +1210,13 @@ void FMythicCombatQueryContext::Capture(const UWorld &InWorld) {
         Proxy->ResolveWorldSubsystems(Cached);
         Mass = Cached.Mass;
         Navigation = Cached.Navigation;
-        Players = Cached.Players;
         Events = Cached.Events;
-        Presentation = Cached.Presentation;
         ProxyActor = Cached.ProxyActor;
     }
     else {
         Mass = InWorld.GetSubsystem<UMassEntitySubsystem>();
         Navigation = InWorld.GetSubsystem<UMassNavigationSubsystem>();
-        Players = InWorld.GetSubsystem<UMythicPlayerRegistrySubsystem>();
         Events = InWorld.GetSubsystem<UMythicActionEventSubsystem>();
-        Presentation = InWorld.GetSubsystem<UMythicEntityPresentationRegistry>();
         ProxyActor = UMythicCombatContactProxySubsystem::FindProxyActor(InWorld);
     }
 

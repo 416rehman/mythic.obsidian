@@ -1,6 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Processors/SignificanceProcessor.h"
@@ -281,7 +281,7 @@ bool FMythicEmptyTownTest::RunTest(const FString&) {
     TestFalse(TEXT("Starting the simulation parks no pawns"), bool(TActorIterator<APawn>(World)));
     TestEqual(TEXT("No authority leases before demand"), Living.NumActiveHusks(), 0);
     TestEqual(TEXT("Only GAS hosts warm on the server"), Living.NumHusks() > 0,
-        UMythicPopulationSettings::Get().EmbodimentPool.WarmHusksPerAttack > 0);
+        UMythicPopulationSettings::Get().HuskPool.WarmHusksPerAttack > 0);
     return true;
 }
 
@@ -409,10 +409,10 @@ bool FMythicArrivalSightTest::RunTest(const FString&) {
     };
     TestTrue(TEXT("A neutral guard allows the arrival"), IsSafe({}));
     const double Now = UMythicClockSubsystem::Now(*World);
-    Fight.Remember(Ally->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId(), Now, true);
+    Fight.Order(Ally->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId(), Now);
     TestTrue(TEXT("An order aimed elsewhere is not a threat to a solo visitor"), IsSafe({}));
     TestFalse(TEXT("The same order against a party member blocks the join"), IsSafe({Ally}));
-    Fight.Remember(Player->GetPersistentEntityId(), Now, true);
+    Fight.Order(Player->GetPersistentEntityId(), Now);
     TestFalse(TEXT("An order against the returning player blocks the rise"), IsSafe({}));
     auto* Wall = World->SpawnActor<AActor>();
     auto* Barrier = NewObject<UBoxComponent>(Wall);
@@ -485,7 +485,7 @@ bool FCheckPlayerAdmission::Update() {
             auto Frame = Pose.GetTransform();
             Frame.SetLocation(Center + Direction * Distance - FVector::UpVector * Shape.CenterHeightOffset);
             Pose.SetTransform(Frame);
-            Fight->Remember(Id, Now, true);
+            Fight->Order(Id, Now);
         }
         auto* Processor = NewObject<UMythicNpcFightProcessor>(World);
         Processor->CallInitialize(World, Manager.AsShared());
@@ -496,6 +496,7 @@ bool FCheckPlayerAdmission::Update() {
         Living->ServiceHusks(Manager, Now);
     }
 
+    if (!Test->TestEqual(TEXT("Fights spawn no NPC pawns"), MythicTestIdentity::CountNpcPawns(*World), 0)) return true;
     int32 Support = 0, Waiting = 0;
     TArray<int32> Active;
     Active.SetNumZeroed(Players);
@@ -507,8 +508,8 @@ bool FCheckPlayerAdmission::Update() {
         const auto& Target = Controller->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId();
         const bool bHolder = Slots.Holds(Id, Target);
         const auto* Body = Living->FindHusk(Entity);
-        if (Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Entity).Opponent != Target || Living->FindEmbodiedActor(Entity)) {
-            Test->AddError(TEXT("A fighter lost its player or acquired a pawn"));
+        if (Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Entity).Opponent != Target) {
+            Test->AddError(TEXT("A fighter lost its player"));
             return true;
         }
         if (!Body) {
@@ -520,7 +521,7 @@ bool FCheckPlayerAdmission::Update() {
         if (!bHolder) ++Support;
     }
     if (!Test->TestEqual(TEXT("Supporters move without borrowing an ability system"), Support, 0)) return true;
-    const auto& Pool = Policy.EmbodimentPool;
+    const auto& Pool = Policy.HuskPool;
     const int32 Limit = Pool.HuskLimit(World->GetNetMode());
     const int32 MaxShare = FMath::Min(Pool.HusksPerPlayer, FMath::DivideAndRoundUp(Limit, Players));
     for (const int32 Count : Active) {
@@ -543,7 +544,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHuskShareTest, "Mythic.Population.Admiss
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicHuskShareTest::RunTest(const FString&) {
-    const auto& Pool = UMythicPopulationSettings::Get().EmbodimentPool;
+    const auto& Pool = UMythicPopulationSettings::Get().HuskPool;
     const int32 Max = Pool.HusksPerPlayer;
     for (const auto Mode : {NM_Standalone, NM_ListenServer, NM_DedicatedServer, NM_Client}) {
         for (int32 Small = 0; Small <= Max; ++Small) {

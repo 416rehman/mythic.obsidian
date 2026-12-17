@@ -1759,7 +1759,7 @@ void UMythicCheatManager::MythLivingWorldParty() {
                *M.CachedDisplayName.ToString(),
                M.LoyaltyScore,
                M.BetrayalPressure,
-               M.SharedBeliefs.Num());
+               M.Memory.Beliefs.Num());
     }
 
     if (Members.IsEmpty()) {

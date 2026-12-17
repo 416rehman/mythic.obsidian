@@ -31,6 +31,9 @@ struct FMythicTerminalKill {
     TWeakObjectPtr<AActor> Victim;
     TWeakObjectPtr<UMythicEntityPresentationComponent> Presentation;
     FMythicEntityPresentationInstance Instance;
+    uint64 Activation = 0;
+    FGameplayTag NpcFaction;
+    FGameplayTag NpcRole;
     FVector Location = FVector::ZeroVector;
     bool bHostile = false;
 

@@ -284,7 +284,7 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     const auto* Record = Records->FindIdentityRecord(Id);
     const auto Cell = Living->GetTerritoryGrid()->WorldToCell(Spawn.GetLocation());
     FMythicPlacementParams Placement;
-    MythicPlacement::SetCapsuleDimensions(Living->GetRoleBodyClass(), Placement);
+    Living->GetRoleKind()->Body.SetDimensions(Placement);
     const FVector Lift = FVector::UpVector * (Placement.CapsuleHalfHeight + UMythicIdentitySettings::Get().GroundClearance);
     const FVector Feet = Spawn.GetLocation() - Lift;
     TestTrue(TEXT("The designer's resident has a real schedule, a faction and a role"),
@@ -313,7 +313,7 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
     TestTrue(TEXT("Combat and presentation share the resident without an NPC pawn"),
         Host->GetMassSource() == First.Entity && Host->GetEntityId() == Id && Views->Find(First.Entity)
-        && !Living->FindEmbodiedActor(First.Entity));
+        && MythicTestIdentity::CountNpcPawns(*World) == 0);
     if (!Views->Find(First.Entity)) return false;
     const auto PreviousInstance = Views->Find(First.Entity)->Frame.Instance;
     TestTrue(TEXT("A public presentation resolves the active Mass entity"), Views->Resolve(PreviousInstance) == First.Entity);
@@ -402,6 +402,7 @@ bool FMythicAmbientKindsTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("Every ecology profile produced a record"), !Entities.IsEmpty() && Entities.Num() == Sites.Num())) return false;
     for (int32 i = 0; i < Sites.Num(); ++i) Sites[i].Entity = Entities[i];
     MythicNpcSpawner::ActivateAgents(Manager, *Living, Sites);
+    TestEqual(TEXT("The population has no NPC pawns"), MythicTestIdentity::CountNpcPawns(*World), 0);
     for (int32 i = 0; i < Entities.Num(); ++i) {
         const auto Entity = Entities[i];
         const auto* View = Views->Find(Entity);
@@ -409,7 +410,7 @@ bool FMythicAmbientKindsTest::RunTest(const FString&) {
         TestTrue(Record.Identity.GetKindTag().ToString() + TEXT(" publishes its appearance before any fight"),
             View && View->Frame.Instance.IsValid() && View->Frame.KindId == Record.Habitat.KindId
             && !View->Frame.PublicIdentity.IsNone() && !View->Frame.Motion.bHasSlot
-            && !Living->FindHusk(Entity) && !Living->FindEmbodiedActor(Entity));
+            && !Living->FindHusk(Entity));
         const auto* Kind = Living->FindKind(Record.Habitat.KindId);
         TestTrue(TEXT("The published page matches the kind"), View && Kind && View->BestiaryPage == Kind->Body.Bestiary);
     }
@@ -526,7 +527,7 @@ bool FMythicPenRestoreTest::RunTest(const FString&) {
     MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Sheep, Center}});
     const auto& Agent = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Sheep);
     TestTrue(TEXT("The sheep shares normal navigation and presentation without a pawn"),
-        Agent.Anchor.Equals(Center) && Agent.RoamRadius <= Policy.PenRadius && Views->Find(Sheep) && !Living->FindEmbodiedActor(Sheep));
+        Agent.Anchor.Equals(Center) && Agent.RoamRadius <= Policy.PenRadius && Views->Find(Sheep) && MythicTestIdentity::CountNpcPawns(*World) == 0);
     const FVector Moved = Center + FVector::RightVector * Policy.PenRadius * .5;
     Manager.GetFragmentDataChecked<FTransformFragment>(Sheep).GetMutableTransform().SetLocation(Moved);
     Stock->UpdateSites(Manager, {});
@@ -628,7 +629,7 @@ bool FMythicSameKindContactTest::RunTest(const FString&) {
         if (!TestTrue(TEXT("The identity is in the combat grid"), Contact && Contact->EntityId == Expected)) return false;
         auto* Body = Cast<AMythicNpcHusk>(Contact->ClaimTarget(*World));
         return TestTrue(TEXT("Contact still resolves after the background deadline"), Body && Body->GetEntityId() == Expected
-            && Contact->ToHitResult().GetActor() == Body && !Living->FindEmbodiedActor(Entity));
+            && Contact->ToHitResult().GetActor() == Body && MythicTestIdentity::CountNpcPawns(*World) == 0);
     };
     if (!CheckContact(Herd[0], First) || !CheckContact(Herd[1], Second)) return false;
     TestTrue(TEXT("A stale identity cannot reuse a lease"), !Living->ClaimHit(Herd[1], First));
@@ -919,7 +920,7 @@ bool FMythicPenPredationTest::RunTest(const FString& Parameters) {
                 Victim->Health().GetMaxHealth(), *Damage));
         }
         TestTrue(TEXT("The wolf delivered damage to the admitted prey"), *Damage > 0.f);
-        TestTrue(TEXT("Predation needs no NPC pawn"), !Living->FindEmbodiedActor(Wolf) && !Living->FindEmbodiedActor(Prey));
+    TestEqual(TEXT("Predation needs no NPC pawn"), MythicTestIdentity::CountNpcPawns(*World), 0);
         if (!bWild) {
             TestTrue(TEXT("Predation retires the identity and frees its space"), Stock->Members(Site).IsEmpty()
                 && !Stock->Find(Id).IsSet() && Living->GetPersistentNPCRegistry()->IsPermaDead(Id));
@@ -942,7 +943,7 @@ bool FMythicPracticeTargetTest::RunTest(const FString&) {
     auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
     auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
     FMythicPlacementParams Placement;
-    MythicPlacement::SetCapsuleDimensions(Living->GetRoleBodyClass(), Placement);
+    Living->GetRoleKind()->Body.SetDimensions(Placement);
     const FTransform Spawn(FVector(35000., 42000., 15000.));
     const FName PracticeKey(TEXT("PracticeTest"));
     auto* Post = World->SpawnActorDeferred<AMythicDesignerSpawner>(AMythicDesignerSpawner::StaticClass(), Spawn);

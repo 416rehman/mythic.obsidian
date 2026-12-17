@@ -109,7 +109,8 @@ void UMythicBeliefPropagationProcessor::Execute(FMassEntityManager &EntityManage
                 Pass.Consume(Index);
             }
             if (Delivery.NextContact >= Contacts.Num()) {
-                Delivery = {};
+                Delivery.NextContact = 0;
+                Delivery.ReportsInFlight = 0;
             }
         }
     });

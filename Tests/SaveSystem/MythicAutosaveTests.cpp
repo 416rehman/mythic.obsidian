@@ -1,5 +1,5 @@
 #include "Misc/AutomationTest.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Player/MythicSessionPartySubsystem.h"

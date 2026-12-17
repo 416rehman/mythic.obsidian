@@ -3,7 +3,6 @@
 #include "AI/MythicTags_AI.h"
 #include "AI/NpcAffixes/MythicNpcAffixPool.h"
 #include "AI/NpcAffixes/MythicNpcAffixTypes.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/NPCs/MythicNPCData.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
@@ -72,15 +71,13 @@ TArray<FGameplayTag> FMythicNpcCombatSpec::SelectAffixes(const AActor &Avatar) c
 }
 
 UClass *FMythicNpcCombat::AttackClass(const UObject *Source) {
-    if (const auto *Husk = Cast<AMythicNpcHusk>(Source)) return Husk->GetAttackClass();
-    const auto *Npc = Cast<AMythicNPCCharacter>(Source);
-    return Npc ? Npc->GetAttackAbility().Get() : nullptr;
+    const auto *Husk = Cast<AMythicNpcHusk>(Source);
+    return Husk ? Husk->GetAttackClass() : nullptr;
 }
 
 const UAttackFragment *FMythicNpcCombat::AttackWeapon(const UObject *Source, const UClass *Ability) {
-    if (!Ability || AttackClass(Source) != Ability) return nullptr;
-    if (const auto *Husk = Cast<AMythicNpcHusk>(Source)) return Husk->GetResidentWeapon();
-    return CastChecked<AMythicNPCCharacter>(Source)->GetResidentWeapon();
+    const auto *Husk = Cast<AMythicNpcHusk>(Source);
+    return Husk && Ability && Husk->GetAttackClass() == Ability ? Husk->GetResidentWeapon() : nullptr;
 }
 
 void FMythicNpcCombat::Prime(UAbilitySystemComponent &ASC, float Reward) {

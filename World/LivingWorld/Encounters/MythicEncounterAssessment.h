@@ -25,10 +25,6 @@ struct MYTHIC_API FMythicEncounterAssessmentTuning {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float StrainReadinessLoss = 0.0f;
 
-    /** Strength assumed for a threat that cannot be perceived, as a multiple of the assessor's own healthy strength. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0"))
-    float UnseenThreatStrengthRatio = 0.0f;
-
     /** How much a strength advantage lowers risk. At 1, a fight that cannot be lost carries no risk. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float RiskAdvantageWeight = 0.0f;
@@ -510,97 +506,14 @@ struct MYTHIC_API FMythicEncounterUtilityTuning {
     float InitialRoamDelayMax = 0.0f;
 };
 
-/** How an armed NPC reads the fight it is in and when it presses, holds or breaks off. */
-USTRUCT(BlueprintType)
-struct MYTHIC_API FMythicArmedResponseTuning {
-    GENERATED_BODY()
-
-    /**
-     * How far raw fighting power separates two combatants in an armed NPC's eyes, read like the encounter AI's. Kept
-     * low because ordinary NPCs are built far weaker than players and must still fight them: numbers and condition
-     * decide most armed fights, and only a vast gap in power makes a healthy NPC give way.
-     */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float CapabilityExponent = 0.0f;
-
-    /**
-     * Seconds between an armed NPC's reassessments of a fight it is in (whether to keep fighting, hold back or
-     * retreat), 0.05 or more. Raising it makes armed NPCs commit longer to a choice and costs less CPU; lowering it
-     * makes them react faster to a turning fight. Read by the armed response of the NPC AI controller.
-     */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.05", Units = "s"))
-    float AssessmentInterval = 0.0f;
-
-    /** Range within which allies and enemies count toward the fight. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "1.0", Units = "cm"))
-    float SupportRange = 0.0f;
-
-    /** Risk at which an outmatched NPC holds off and watches. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float WatchRisk = 0.0f;
-
-    /** Risk below which a watching or retreating NPC presses the fight again. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float ResumeRisk = 0.0f;
-
-    /** Risk at which an outmatched NPC breaks off and retreats. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float RetreatRisk = 0.0f;
-
-    /** Risk below which a retreating NPC stops running. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float StopRetreatRisk = 0.0f;
-
-    /** Advantage below which an NPC counts as outmatched. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "-1.0", ClampMax = "1.0"))
-    float OutmatchedAdvantage = 0.0f;
-
-    /** Readiness at or below which an NPC counts as outmatched whatever the odds. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float ExhaustedReadiness = 0.0f;
-
-    /** Threat read from a target whose blow this NPC still remembers. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float StruckThreat = 0.0f;
-
-    /** Threat read from a target at the edge of the support range. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float ThreatAtRange = 0.0f;
-
-    /**
-     * Threat, from 0 to 1, an armed NPC reads from a target standing at melee contact; it blends toward ThreatAtRange
-     * as the target moves away. Raising it makes armed NPCs treat anyone in their face as dangerous; lowering it makes
-     * them calm until struck. Read by the armed response's threat.
-     */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float ThreatAtContact = 0.0f;
-
-    /** Share of its strength an ally at the edge of the support range lends. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0"))
-    float AllySupportAtRange = 0.0f;
-
-    /** Share of its strength an ally at contact lends. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0"))
-    float AllySupportAtContact = 0.0f;
-
-    /** Share of its strength another enemy at the edge of the support range adds against this NPC. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0"))
-    float HostileSupportAtRange = 0.0f;
-
-    /** Share of its strength another enemy at contact adds against this NPC. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0"))
-    float HostileSupportAtContact = 0.0f;
-};
-
 /** Every number behind how AI reads a fight and picks its response. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicEncounterTuning {
     GENERATED_BODY()
 
     /**
-     * How every NPC turns what it sees into advantage and risk, each from 0 to 1: the weights of strength, readiness,
-     * support and being surrounded. Raising a weight makes that factor count for more in every fight. Read by every
-     * fight assessment, so it reaches the encounter AI and the armed response alike.
+     * How strength, readiness and support affect advantage and risk on a scale from zero to one.
+     * Higher weights give each factor more influence on Mass combat decisions.
      */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter")
     FMythicEncounterAssessmentTuning Assessment;
@@ -615,18 +528,10 @@ struct MYTHIC_API FMythicEncounterTuning {
     /**
      * How an NPC picks what to do in an encounter (hunt, contest, defend, watch, avoid or flee) by scoring each choice
      * and taking the highest, plus how often it looks around and how far it moves. The weights and thresholds inside
-     * set how bold, wary or hungry NPCs behave. Read by the encounter AI controller.
+     * set how bold, wary or hungry NPCs behave. Read by the Mass fight processor.
      */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter")
     FMythicEncounterUtilityTuning Utility;
-
-    /**
-     * How an armed NPC, such as a guard, soldier or bandit, reads the fight it is in and when it presses, holds or
-     * breaks off. Its thresholds set how readily armed NPCs retreat and come back. Read by the armed response in the
-     * NPC AI controller.
-     */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter")
-    FMythicArmedResponseTuning ArmedResponse;
 };
 
 UENUM(BlueprintType)
@@ -712,7 +617,6 @@ namespace MythicEncounter {
                                                        const FMythicEncounterTuning &Tuning);
     MYTHIC_API FMythicEncounterCondition ReadCondition(const AActor &Actor, const UMythicLivingWorldSubsystem *LivingWorld,
                                                        float CapabilityExponent, const FMythicEncounterTuning &Tuning);
-    MYTHIC_API float UnseenThreatStrength(const FMythicEncounterCondition &Own, const FMythicEncounterTuning &Tuning);
     MYTHIC_API FMythicEncounterAssessment Assess(float Threat, float Pressure, float FriendlyStrength, float OpposingStrength,
                                                  const FMythicEncounterTuning &Tuning);
 

@@ -22,7 +22,7 @@ struct FMythicPartyMember {
 
     float BetrayalPressure = 0.0f;
 
-    TArray<FMythicBelief> SharedBeliefs;
+    FMythicNpcMemory Memory;
 
     double JoinTime = 0.0;
 

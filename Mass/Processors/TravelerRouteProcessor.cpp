@@ -16,7 +16,6 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Engine/World.h"
@@ -121,7 +120,6 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
                         Retirement)) {
                     continue;
                 }
-                LWS->UnregisterEmbodiedActor(Entity);
                 Context.Defer().DestroyEntity(Entity);
                 continue;
             }

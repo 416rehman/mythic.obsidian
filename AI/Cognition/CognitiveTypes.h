@@ -3,7 +3,6 @@
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
-#include "Mass/EntityHandle.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "CognitiveTypes.generated.h"
 
@@ -65,40 +64,27 @@ struct FMythicBelief {
     uint32 SourceEventId = 0;
 };
 
-
-USTRUCT()
-struct FMythicDesire {
-    GENERATED_BODY()
-
-    EMythicDesireType Type = EMythicDesireType::FollowSchedule;
-
-    float Utility = 0.0f;
-
-    FMassEntityHandle TargetEntity;
-
-    FMythicCellCoord TargetCell;
-
-    uint32 SourceEventId = 0;
+// A companion takes the same memories into the party save and brings them back on leaving.
+struct FMythicNpcMemory {
+    TArray<FMythicBelief> Beliefs;
+    uint64 RecordEpoch = 0;
+    uint32 LastObservedRecord = 0;
 };
 
+namespace MythicBrain {
+    enum EEmotion : uint8 {
+        Despair = 1 << 0,
+        Fear = 1 << 1,
+        Grief = 1 << 2,
+        Joy = 1 << 3
+    };
+}
 
-USTRUCT()
 struct FMythicIntention {
-    GENERATED_BODY()
+    double Expires = 0.;
+    FMythicCellCoord TargetCell;
+    float Utility = 0.f;
+    EMythicDesireType Type = EMythicDesireType::COUNT;
 
-    FMythicDesire Desire;
-
-    double CommitTime = 0.0;
-
-    float TimeoutSeconds = 0.0f;
-
-    bool bStarted = false;
-
-    bool bValid = false;
-
-    void Reset() {
-        bValid = false;
-        bStarted = false;
-        Desire = FMythicDesire();
-    }
+    bool IsActive(double Now) const { return Type != EMythicDesireType::COUNT && Now < Expires; }
 };

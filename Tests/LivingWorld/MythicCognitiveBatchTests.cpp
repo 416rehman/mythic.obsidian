@@ -1,6 +1,4 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
-#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
-#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Misc/AutomationTest.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Engine/World.h"
@@ -8,10 +6,14 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AbilitySystemComponent.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "GameFramework/WorldSettings.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
+#include "AI/NPCs/MythicNpcHusk.h"
+#include "Mass/Tags/MythicMassTags.h"
+#include "MassCommandBuffer.h"
+#include "MassCommands.h"
 #include "MassEntitySubsystem.h"
+#include "MassSimulationSubsystem.h"
+#include "GameFramework/WorldSettings.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/ScopeExit.h"
@@ -24,10 +26,8 @@
 #include "Settings/MythicWorldRecordSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
-#include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCognitiveBatchTest, "Mythic.LivingWorld.Cognition.MassBatch",
@@ -52,68 +52,30 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
     const auto &Decision = UMythicDecisionSettings::Get();
     const auto &Rules = Decision.Utility;
     const auto &Memory = UMythicKnowledgeSettings::Get().BeliefMemory;
-    FMythicFactionId Faction;
-    FMythicFactionData Data;
-    auto *Factions = Living->GetFactionDatabase();
-    Factions->ForEachAliveFaction([&](FMythicFactionId Id, const FMythicFactionData &Row) {
-        if (!Faction.IsValid() && Row.bHasCivilianPopulation) {
-            Faction = Id;
-        }
-    });
-    auto *People = Living->GetPersistentNPCRegistry();
-    UClass *BodyClass = MythicNpcSpawner::GetKinds().LoadRoleBody();
-    if (!TestTrue(TEXT("the shipped decision weights and human population are available"),
-        Rules.MinParallelDecisions > 0 && Rules.IntentionSeconds > 0 && UMythicPopulationSettings::Get().MindsPerPlayer > 0
-        && People && BodyClass && Factions->GetFaction(Faction, Data))) {
-        return false;
-    }
-    FActorSpawnParameters Spawn;
-    Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    auto *Body = World->SpawnActor<AMythicNPCCharacter>(BodyClass, FTransform::Identity, Spawn);
-    if (!TestTrue(TEXT("an embodied NPC has GAS"), Body && Body->GetAbilitySystemComponent())) {
-        return false;
-    }
-    if (!Body->HasActorBegunPlay()) {
-        Body->DispatchBeginPlay();
-    }
-    auto *ASC = Body->GetAbilitySystemComponent();
-    auto &Manager = Mass->GetMutableEntityManager();
-    const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicPersonalityFragment::StaticStruct(),
-        FMythicConditionFragment::StaticStruct(), FMythicPsychodynamicFragment::StaticStruct(), FMythicScheduleFragment::StaticStruct()};
-    const auto Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
-    TArray<UMythicCognitiveBrainComponent *> Brains;
+    const auto Faction = MythicTestIdentity::CivicFaction(*Living);
+    auto* People = Living->GetPersistentNPCRegistry();
+    auto& Manager = Mass->GetMutableEntityManager();
     const int32 Budget = UMythicPopulationSettings::Get().MindsPerPlayer;
+    if (!TestTrue(TEXT("The authority has a population and decision budget"),
+        People && Faction.IsValid() && Budget > 0 && Rules.MinParallelDecisions > 0 && Rules.IntentionSeconds > 0)) return false;
+    TArray<FMassEntityHandle> Guards;
     for (int32 Index = 0; Index <= Budget; ++Index) {
-        const auto Entity = Manager.CreateEntity(Archetype);
-        auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        MythicTestIdentity::SetRole(Identity, MythicTestIdentity::GuardRole(), Faction);
-        if (!MythicNpcSpawner::CreateGeneratedIdentity(*People,
-            EMythicEntityIdentityProvenance::SettlementPopulation, Identity, true)) {
-            return false;
-        }
-        auto &Personality = Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Entity);
-        Personality = FMythicNPCGenerator::GeneratePersonality(Identity.GetNameSeed(), Data.Ideology, Living->GetRoleCatalog().Find(Identity.GetRoleTag()));
-        auto &Psyche = Manager.GetFragmentDataChecked<FMythicPsychodynamicFragment>(Entity);
+        const auto Entity = MythicTestIdentity::SpawnThinkingGuard(*Living, Faction);
+        if (!TestTrue(TEXT("A scheduled guard joins the population"), Entity.IsSet())) return false;
+        auto& Psyche = Manager.GetFragmentDataChecked<FMythicPsychodynamicFragment>(Entity);
         Psyche.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] = Decision.Behavior.DespairThreshold + Rules.FearThreshold;
         Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity).Phase = EMythicSchedulePhase::Work;
-        auto *Brain = Index == 0 ? Body->FindComponentByClass<UMythicCognitiveBrainComponent>()
-                                 : NewObject<UMythicCognitiveBrainComponent>(World->GetWorldSettings());
-        if (!TestNotNull(TEXT("the NPC has a decision component"), Brain)) {
-            return false;
-        }
-        if (!Brain->IsRegistered()) {
-            Brain->RegisterComponent();
-        }
-        if (!Brain->HasBegunPlay()) {
-            Brain->RegisterAllComponentTickFunctions(true);
-            Brain->BeginPlay();
-        }
-        Brain->InitializeBrain(Faction, Identity.Cell, Personality, Entity, Faction, Identity.GetRoleTag());
-        Brain->StartThinking();
-        Brains.Add(Brain);
+        Guards.Add(Entity);
     }
-    TestEqual(TEXT("repeat activation leaves one registration per brain"), Batch->Slots.Num(), Brains.Num());
+    const auto Mind = [&](FMassEntityHandle Entity) -> FMythicSocialFragment& {
+        return Manager.GetFragmentDataChecked<FMythicSocialFragment>(Entity);
+    };
+    const auto Recall = [&](FMassEntityHandle Entity) {
+        return People->FindMemory(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId());
+    };
+    const auto First = Guards[0];
     FMythicWorldEvent Attack;
+    Attack.Cell = Manager.GetFragmentDataChecked<FMythicScheduleFragment>(First).HomeCell;
     Attack.EventTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
     Attack.CategoryFlags = EMythicEventCategory::Combat | EMythicEventCategory::Crime;
     Attack.PrimaryFaction = Faction;
@@ -129,40 +91,42 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
     const uint32 Record = Living->GetCausalFabric()->GetTotalEventCount();
     Clock->SetPaused(true);
     const auto Alert = [&] {
-        for (auto *Brain : Brains) {
-            Brain->OnSignificantEvent(Attack.EventTag, Attack.Cell);
-        }
+        for (const auto Entity : Guards) Mind(Entity).NextDecision = Clock->GetWorldTime();
+    };
+    const auto CountDue = [&] {
+        int32 Due = 0;
+        for (const auto Entity : Guards) Due += Mind(Entity).NextDecision <= Clock->GetWorldTime();
+        return Due;
     };
     Alert();
     Batch->RunDue(0.f);
-    TestTrue(TEXT("a paused authority keeps the alarm pending"), Brains[0]->GetLastDesires().IsEmpty());
+    TestEqual(TEXT("A paused authority keeps every alarm pending"), CountDue(), Guards.Num());
     Clock->SetPaused(false);
     Batch->RunDue(0.f);
-    TestTrue(TEXT("a full batch leaves its last alarm pending"), Brains.Last()->GetLastDesires().IsEmpty());
+    TestEqual(TEXT("A full batch leaves the extra alarm pending"), CountDue(), 1);
     Batch->RunDue(0.f);
-    UMythicCognitiveBrainComponent *Witness = nullptr;
-    for (auto *Brain : Brains) {
-        if (!TestTrue(TEXT("the two passes score all Mass identities and publish work schedules"),
-                Brain->GetLastDesires().Num() == DesireTypeCount && Brain->GetCurrentIntention().bValid
-                && Brain->GetCachedSchedulePhase() == EMythicSchedulePhase::Work && Brain->LastObservedRecord == Record)) {
-            return false;
-        }
-        if (Brain->GetBeliefs().ContainsByPredicate([Record](const FMythicBelief &Belief) { return Belief.SourceEventId == Record; })) {
-            Witness = Brain;
-        }
+    TestEqual(TEXT("The second pass serves the remaining guard"), CountDue(), 0);
+    for (const auto Entity : Guards) {
+        const auto* Diary = Recall(Entity);
+        if (!TestTrue(TEXT("Every Mass guard chose an intention and read the committed attack"),
+            Mind(Entity).Intention.IsActive(Clock->GetWorldTime()) && Diary && Diary->LastObservedRecord == Record)) return false;
     }
-    if (!TestNotNull(TEXT("the local attack reached a generated guard"), Witness)) {
-        return false;
-    }
+    TestEqual(TEXT("Decisions require no GAS hosts"), Living->NumActiveHusks(), 0);
+    TestEqual(TEXT("Decisions require no NPC pawns"), MythicTestIdentity::CountNpcPawns(*World), 0);
     const auto Confidence = [&] {
-        for (const auto &Belief : Witness->GetBeliefs()) {
-            if (Belief.SourceEventId == Record) {
-                return Belief.Confidence;
-            }
-        }
-        return 0.f;
+        const auto* Diary = Recall(First);
+        if (!Diary) return 0.f;
+        const auto* Evidence = Diary->Beliefs.FindByPredicate([Record](const auto& Belief) {
+            return Belief.SourceEventId == Record;
+        });
+        return Evidence ? Evidence->Confidence : 0.f;
     };
     const float Initial = Confidence();
+    if (!TestTrue(TEXT("The first guard remembers the attack"), Initial > 0.f)) return false;
+    auto* Host = MythicTestIdentity::BorrowForEffect(*Living, First);
+    if (!TestNotNull(TEXT("A live effect can attach to a thinking guard"), Host)) return false;
+    auto* ASC = Host->GetAbilitySystemComponent();
+    TestEqual(TEXT("The new host reflects existing fear"), ASC->GetTagCount(TAG_LIVINGWORLD_EMOTION_FEAR), 1);
     const double Start = Clock->GetWorldTime();
     for (int32 Step = 1; Step <= 2; ++Step) {
         const double Elapsed = Step * Decision.Cognition.CognitiveThinkIntervalMin;
@@ -170,27 +134,27 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
         Alert();
         Batch->RunDue(0.f);
         Batch->RunDue(0.f);
-        TestTrue(TEXT("repeated alarms cannot refresh old evidence"), FMath::IsNearlyEqual(Confidence(),
-            UMythicCognitiveBrainComponent::DecayBeliefConfidence(Initial, Memory.BeliefConfidenceDecayRate, Elapsed)));
+        const float Expected = UMythicCognitiveBrainSubsystem::DecayBeliefConfidence(Initial, Memory.BeliefConfidenceDecayRate, Elapsed);
+        TestEqual(TEXT("repeated alarms cannot refresh old evidence"), Confidence(), Expected, UE_KINDA_SMALL_NUMBER);
     }
     TestEqual(TEXT("repeated threat does not stack fear tags"), ASC->GetTagCount(TAG_LIVINGWORLD_EMOTION_FEAR), 1);
     ASC->AddLooseGameplayTag(TAG_LIVINGWORLD_EMOTION_FEAR);
-    auto *First = Brains[0];
-    auto &Pressure = Manager.GetFragmentDataChecked<FMythicPsychodynamicFragment>(First->GetSourceEntity());
+    auto& Pressure = Manager.GetFragmentDataChecked<FMythicPsychodynamicFragment>(First);
     Pressure.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] = 0.f;
-    First->OnSignificantEvent(Attack.EventTag, Attack.Cell);
+    Mind(First).NextDecision = Clock->GetWorldTime();
     Batch->RunDue(0.f);
     TestEqual(TEXT("calming down preserves independently granted fear"), ASC->GetTagCount(TAG_LIVINGWORLD_EMOTION_FEAR), 1);
     ASC->RemoveLooseGameplayTag(TAG_LIVINGWORLD_EMOTION_FEAR);
     TestEqual(TEXT("the decision has withdrawn its fear contribution"), ASC->GetTagCount(TAG_LIVINGWORLD_EMOTION_FEAR), 0);
-    First->OnSignificantEvent(Attack.EventTag, Attack.Cell);
-    First->ResetForReuse();
-    Brains.RemoveAtSwap(0);
-    Alert();
-    Batch->RunDue(0.f);
-    TestTrue(TEXT("pool return cancels pending work and clears the old mind"),
-        First->GetLastDesires().IsEmpty() && First->GetBeliefs().IsEmpty() && !First->GetCurrentIntention().bValid);
-    TestEqual(TEXT("the swapped slot stays registered"), Batch->Slots.Num(), Budget);
+    if (!TestTrue(TEXT("Returning the host keeps the guard's memory and intention"),
+        MythicTestIdentity::ReleaseEffectHost(*Living, First) && Confidence() > 0.f
+        && Mind(First).Intention.IsActive(Clock->GetWorldTime()))) return false;
+    Manager.Defer().PushCommand<FMassCommandRemoveElements<FMythicHydratedTag, FMythicPsychodynamicFragment,
+        FMythicPersonalityFragment, FMythicSocialFragment>>(First);
+    Manager.FlushCommands();
+    Guards.RemoveAtSwap(0);
+    TestTrue(TEXT("A demoted guard keeps its evidence without a scheduled decision"),
+        !Manager.DoesEntityHaveElement<FMythicSocialFragment>(First) && Confidence() > 0.f);
 
     const int32 Limit = Memory.MaxFabricQueriesPerThink;
     for (int32 Index = 0; Index <= Limit; ++Index) {
@@ -207,23 +171,27 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
     Alert();
     Batch->RunDue(0.f);
     const uint32 Through = Record + Limit;
-    TestTrue(TEXT("the cell cursor stops at the per-think cap"), !Brains.ContainsByPredicate([&](const auto *Brain) {
-        return Brain->LastObservedRecord != Through;
-    }));
+    const auto AllThrough = [&](uint32 Expected) {
+        for (const auto Guard : Guards) {
+            const auto* Diary = Recall(Guard);
+            if (!Diary || Diary->LastObservedRecord != Expected) return false;
+        }
+        return true;
+    };
+    TestTrue(TEXT("The cell cursor stops at the work budget"), AllThrough(Through));
     Alert();
     Batch->RunDue(0.f);
-    TestTrue(TEXT("the next alarm resumes from the last examined row"), !Brains.ContainsByPredicate([&](const auto *Brain) {
-        return Brain->LastObservedRecord != Through + 1;
-    }));
-    TestTrue(TEXT("a guard remembers the evidence that exceeded the budget"), Brains.ContainsByPredicate([&](const auto *Brain) {
-        return Brain->GetBeliefs().ContainsByPredicate([&](const auto &Belief) { return Belief.SourceEventId == Through + 1; });
+    TestTrue(TEXT("The next alarm resumes from the last examined row"), AllThrough(Through + 1));
+    TestTrue(TEXT("A guard remembers evidence beyond the first pass"), Guards.ContainsByPredicate([&](auto Guard) {
+        const auto* Diary = Recall(Guard);
+        return Diary && Diary->Beliefs.ContainsByPredicate([&](const auto& Belief) { return Belief.SourceEventId == Through + 1; });
     }));
 
     Clock->Restore(Start);
     Batch->RunDue(0.f);
     TestTrue(TEXT("rewind discards memories from the future and leaves their evidence unread"),
-        !Brains.ContainsByPredicate([&](const auto *Brain) {
-            return Brain->LastObservedRecord != Record || Brain->GetBeliefs().ContainsByPredicate([&](const auto &Belief) {
+        AllThrough(Record) && !Guards.ContainsByPredicate([&](auto Guard) {
+            return Recall(Guard)->Beliefs.ContainsByPredicate([&](const auto& Belief) {
                 return Belief.FormationTime > Start || Belief.LastDecayTime > Start || Belief.SourceEventId > Record;
             });
         }));
@@ -249,7 +217,7 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
     }
     const auto &Values = UMythicValuesSettings::Get();
     if (Values.NourishmentDecayPerSecond <= 0.f || !Values.bSurvivalNeedsEnabled || Rules.TradeScale <= 0.f) return false;
-    const auto Entity = Brains[0]->GetSourceEntity();
+    const auto Entity = Guards[0];
     const auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
     const auto &Birth = Manager.GetFragmentDataChecked<FMythicConditionFragment>(Entity).Values;
     Clock->Restore(Birth.WrittenAt + Values.NourishmentCapacity / Values.NourishmentDecayPerSecond + Decision.Cognition.CognitiveThinkIntervalMin);
@@ -265,26 +233,71 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
     const auto *Policy = Policies->Find(Famine.EventTag);
     if (!TestNotNull(TEXT("World Record defines the famine policy"), Policy)) return false;
     Famine.PrimaryFaction = Faction;
-    Famine.Cell = Identity.Cell;
+    Famine.Cell = Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity).HomeCell;
     if (!Living->SubmitWorldEvent(Famine)) return false;
     TArray<uint8> Snapshot;
     FMemoryWriter Save(Snapshot);
     Living->SaveLivingWorld(Save);
     if (Save.IsError()) return false;
     const auto Evidence = Living->GetCausalFabric()->GetTotalEventCount();
-    for (int32 Pass = 0; Pass < 2 && Brains[0]->LastObservedRecord != Evidence; ++Pass) {
-        for (auto *Brain : Brains) Brain->OnSignificantEvent(Famine.EventTag, Famine.Cell);
+    for (int32 Pass = 0; Pass < 2 && !AllThrough(Evidence); ++Pass) {
+        Alert();
         Batch->RunDue(0.f);
     }
-    const auto &Desires = Brains[0]->GetLastDesires();
-    if (!TestEqual(TEXT("the same Mass decision batch runs"), Desires.Num(), DesireTypeCount)) return false;
-    TestEqual(TEXT("an empty food reserve reaches the safe-trade utility"),
-        Desires[static_cast<int32>(EMythicDesireType::Trade)].Utility, Rules.TradeScale, UE_KINDA_SMALL_NUMBER);
-    TestTrue(TEXT("only a committed famine becomes evidence"), Brains[0]->GetBeliefs().ContainsByPredicate(
+    TestEqual(TEXT("An empty food reserve reaches the safe-trade utility"),
+        Batch->LastScore(Entity, EMythicDesireType::Trade), Rules.TradeScale, UE_KINDA_SMALL_NUMBER);
+    const auto* Diary = Recall(Entity);
+    TestTrue(TEXT("Only a committed famine becomes evidence"), Diary && Diary->Beliefs.ContainsByPredicate(
         [&](const auto &Belief) {
             return Belief.EventTag == TAG_LIVINGWORLD_EVENT_FACTION_FAMINE && Belief.SourceEventId == Evidence
                 && FMath::IsNearlyEqual(Belief.Confidence, FMath::Clamp(Policy->Significance, Rules.MinConfidence, 1.f));
         }));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicUnifiedDecisionSchedulerTest, "Mythic.LivingWorld.Cognition.UnifiedScheduler",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicUnifiedDecisionSchedulerTest::RunTest(const FString&) {
+    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
+
+    UWorld *World = Game->GetWorld();
+    if (!World || !World->SetGameMode(FURL())) {
+        return false;
+    }
+    World->InitializeActorsForPlay(FURL());
+    World->BeginPlay();
+    if (AWorldSettings *Settings = World->GetWorldSettings()) {
+        Settings->NotifyBeginPlay();
+    }
+
+    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Simulation = World->GetSubsystem<UMassSimulationSubsystem>();
+    auto* Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    if (!TestTrue(TEXT("The server runs Mass in an active world"), World->HasBegunPlay() && !World->IsPaused()
+        && Living && Clock && Mass && Simulation && Simulation->IsSimulationStarted() && !Simulation->IsSimulationPaused())) return false;
+    const auto Faction = MythicTestIdentity::CivicFaction(*Living);
+    const auto Ready = MythicTestIdentity::SpawnThinkingGuard(*Living, Faction);
+    const auto Later = MythicTestIdentity::SpawnThinkingGuard(*Living, Faction);
+    if (!Ready.IsSet() || !Later.IsSet()) return false;
+    auto& Manager = Mass->GetMutableEntityManager();
+    const double Now = Clock->GetWorldTime();
+    const auto* Settings = GetDefault<UMythicClockSettings>();
+    const double Future = Now + UMythicDecisionSettings::Get().Cognition.CognitiveThinkIntervalMax;
+    Manager.GetFragmentDataChecked<FMythicSocialFragment>(Ready).NextDecision = Now;
+    Manager.GetFragmentDataChecked<FMythicSocialFragment>(Later).NextDecision = Future;
+    ++GFrameCounter;
+    World->Tick(LEVELTICK_All, Settings->SimulationInterval());
+    const auto* Active = Manager.GetFragmentDataPtr<FMythicSocialFragment>(Ready);
+    const auto* Pending = Manager.GetFragmentDataPtr<FMythicSocialFragment>(Later);
+    TestTrue(TEXT("PrePhysics scores and reschedules the due mind"),
+        Active && Active->ThinkInterval > 0.f && Active->NextDecision > Now && Active->Intention.IsActive(Now));
+    TestTrue(TEXT("The later mind keeps its deadline"), Pending && Pending->NextDecision == Future
+        && !Pending->Intention.IsActive(Now));
+    TestEqual(TEXT("No NPC pawns are scheduled"), MythicTestIdentity::CountNpcPawns(*World), 0);
     return true;
 }
 

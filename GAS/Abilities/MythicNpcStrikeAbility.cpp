@@ -1,11 +1,9 @@
 #include "GAS/Abilities/MythicNpcStrikeAbility.h"
 
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "Animation/AnimMontage.h"
 #include "Components/PrimitiveComponent.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
@@ -15,14 +13,11 @@
 #include "Settings/MythicCombatSettings.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/Entity/MythicEntityPresentationComponent.h"
 
 namespace {
-FTransform StrikeFrame(const AActor &Source) {
+FTransform StrikeFrame(const AMythicNpcHusk &Source) {
     FTransform Frame = Source.GetActorTransform();
-    if (const auto *Husk = Cast<AMythicNpcHusk>(&Source)) {
-        Frame.AddToTranslation(FVector::UpVector * Husk->GetCenterHeight());
-    }
+    Frame.AddToTranslation(FVector::UpVector * Source.GetCenterHeight());
     return Frame;
 }
 
@@ -42,28 +37,21 @@ UMythicNpcStrikeAbility::UMythicNpcStrikeAbility() {
 
 bool UMythicNpcStrikeAbility::ResolveVictim(FMythicCombatCapsule& Capsule) const {
     if (!IsActive() || !Target.Resolve(*GetWorld(), Capsule)) return false;
-    const auto* Source = GetAvatarActorFromActorInfo();
-    if (const auto* Husk = Cast<AMythicNpcHusk>(Source)) {
-        return Lease && Lease == Husk->GetActivation() && Husk->HasStrikeSlot(Target.Id);
-    }
-    const auto* Npc = Cast<AMythicNPCCharacter>(Source);
-    return Npc && Npc->LifeComponent && !Npc->LifeComponent->IsDead()
-        && Npc->HasStrikeSlot(Target.GetActor());
+    const auto *Husk = Cast<AMythicNpcHusk>(GetAvatarActorFromActorInfo());
+    return Husk && Lease && Lease == Husk->GetActivation() && Husk->HasStrikeSlot(Target.Id);
 }
 
 void UMythicNpcStrikeAbility::ActivateAbility(FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
                                              FGameplayAbilityActivationInfo ActivationInfo,
                                              const FGameplayEventData *TriggerEventData) {
-    AActor *Source = ActorInfo ? ActorInfo->AvatarActor.Get() : nullptr;
-    const auto *Husk = Cast<AMythicNpcHusk>(Source);
-    const auto *Npc = Cast<AMythicNPCCharacter>(Source);
-    const auto *Profile = Husk ? Husk->GetProfile() : nullptr;
-    if ((!Profile && !Npc) || !Source->HasAuthority() || GetCurrentSourceObject() != Source) {
+    auto *Source = ActorInfo ? Cast<AMythicNpcHusk>(ActorInfo->AvatarActor.Get()) : nullptr;
+    const auto *Profile = Source ? Source->GetProfile() : nullptr;
+    if (!Profile || !Source->HasAuthority() || GetCurrentSourceObject() != Source) {
         FinishStrike(true);
         return;
     }
-    Lease = Husk ? Husk->GetActivation() : 0;
-    Target = Husk ? Husk->GetStrikeTarget() : Npc->GetStrikeTarget();
+    Lease = Source->GetActivation();
+    Target = Source->GetStrikeTarget();
     FMythicCombatCapsule Victim;
     if (!ResolveVictim(Victim)) {
         FinishStrike(true);
@@ -74,8 +62,8 @@ void UMythicNpcStrikeAbility::ActivateAbility(FGameplayAbilitySpecHandle Handle,
     float Duration = 0.f;
     float MinRecoveryEnd = 0.f;
     uint8 Variant = 0;
-    if (Profile && Profile->Body.Strike) {
-        Reach = Profile->Body.Reach * Husk->GetBodyScale();
+    if (Profile->Body.Strike) {
+        Reach = Profile->Body.Reach * Source->GetBodyScale();
         Duration = Profile->Body.StrikeDuration();
         const float Windup = Profile->Body.Windup;
         FMythicCombatQueryHit Contact;
@@ -86,7 +74,7 @@ void UMythicNpcStrikeAbility::ActivateAbility(FGameplayAbilitySpecHandle Handle,
         MinRecoveryEnd = Windup + GetDefault<UMythicCombatSettings>()->NpcStrikeMinRecoverySeconds;
         Samples.Add({{}, Windup});
     } else {
-        Weapon = Husk ? Husk->GetResidentWeapon() : Npc->GetResidentWeapon();
+        Weapon = Source->GetResidentWeapon();
         const auto *Attack = Weapon.Get();
         const auto *Section = Attack ? Attack->GetRuntimeSection(SelectAttackMontageSection(Attack)) : nullptr;
         if (!Section || Section->AuthorizedHitSamples.IsEmpty()) {
@@ -111,7 +99,7 @@ bool UMythicNpcStrikeAbility::Contact(const FAttackHitSample &Sample, const FAtt
     FMythicCombatCapsule Bounds;
     if (!ResolveVictim(Bounds)) return true;
     auto* Victim = Target.GetActor();
-    auto *Source = GetAvatarActorFromActorInfo();
+    auto *Source = CastChecked<AMythicNpcHusk>(GetAvatarActorFromActorInfo());
     const FTransform Frame = StrikeFrame(*Source);
     const FVector Start = Frame.GetLocation();
 

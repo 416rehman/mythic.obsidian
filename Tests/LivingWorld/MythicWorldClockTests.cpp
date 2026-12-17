@@ -25,8 +25,7 @@
 #include "Itemization/MythicTags_Inventory.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/NPCs/MythicAIController.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "Mass/Processors/ScheduleTransitionProcessor.h"
 #include "Mass/Processors/WitnessPerceptionProcessor.h"
 #include "MassExecutor.h"
@@ -387,12 +386,9 @@ bool FMythicOneDayBand::RunTest(const FString &) {
         const auto Phase = Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Resident).Phase;
         const float Staggered = UMythicScheduleTransitionProcessor::ComputeStaggeredHour(
             Hour, Guard.GetNameSeed(), ScheduleConfig.ScheduleStaggerHours);
-        const auto Activity = AMythicAIController::MakeActivityContext(*Server.Clock, Guard.GetRoleTag(),
-                                                                       Grid->GetBiomeAtCell(Guard.Cell), Phase);
         const bool bDay = Expected != EDayTime::Night;
         TestEqual(TEXT("Clock resolves the requested day band"), Server.Clock->GetDayPhase(), Expected);
-        TestEqual(TEXT("the controller uses the shared band for activity selection"), Activity.bIsDay, bDay);
-        TestEqual(TEXT("the guard keeps the authored personal schedule offset"), Activity.Phase,
+        TestEqual(TEXT("the guard keeps the authored personal schedule offset"), Phase,
                   UMythicScheduleTransitionProcessor::GetPhaseForHour(Staggered, ScheduleConfig));
         TestTrue(TEXT("witness perception applies the night penalty only at night"), FMath::IsNearlyEqual(
             Actions->GetPerceptionMultiplier(), Weather * (bDay ? 1.f : Perception.NightPerceptionMultiplier)));
@@ -468,17 +464,16 @@ bool FMythicClockSimEventReachesBeliefTest::RunTest(const FString &Parameters) {
     if (!Server.Open(*this)) {
         return false;
     }
-    Server.StopAutomaticTicks();
+    Server.Worker().FinishDispatchedWork();
     Server.Clock->Restore(Server.Time->DayLengthSeconds);
     Server.PublishFrame();
     auto *Engine = Server.Living->GetSchemeEngine();
-    const auto Resident = Server.SpawnResident(MythicTestIdentity::GuardRole(), Server.Target);
+    const auto Resident = MythicTestIdentity::SpawnThinkingGuard(*Server.Living, Server.Target);
     if (!TestTrue(TEXT("the world has a scheme engine and a Mass guard"), Engine && Resident.IsSet())) {
         return false;
     }
-    const auto &Manager = Server.World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
+    auto &Manager = Server.World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
     const auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Resident);
-    const auto &Personality = Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Resident);
     FMythicScheme Raid;
     Raid.OriginFaction = Server.Origin;
     Raid.TargetFaction = Server.Target;
@@ -496,26 +491,15 @@ bool FMythicClockSimEventReachesBeliefTest::RunTest(const FString &Parameters) {
                       && Completion->WorldTime == Server.Clock->GetWorldTime())) {
         return false;
     }
-    auto *Brain = NewObject<UMythicCognitiveBrainComponent>(Server.World->GetWorldSettings());
-    Brain->RegisterComponent();
-    if (!Brain->HasBegunPlay()) {
-        Brain->RegisterAllComponentTickFunctions(true);
-        Brain->BeginPlay();
-    }
-    Brain->InitializeBrain(Identity.GetFaction(), Identity.Cell, Personality, Resident, Identity.GetTrueFaction(), Identity.GetRoleTag());
-    FMythicCellRecordRead Read;
-    Read.Cell = Identity.Cell;
-    const double Now = Server.Clock->GetWorldTime();
-    Server.Fabric->ReadCellsSince(MakeArrayView(&Read, 1), Now - Server.Time->BeliefWindowSeconds,
-        Now, UMythicKnowledgeSettings::Get().BeliefMemory.MaxFabricQueriesPerThink);
-    float Hunger, Thirst;
-    if (!Server.Living->ReadNpcNeeds(Resident, Identity.GetEntityId(), Hunger, Thirst)) return false;
-    Brain->UpdateBeliefs(Now, Read, Hunger);
+    auto* Brain = Server.World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    if (!Brain) return false;
+    Manager.GetFragmentDataChecked<FMythicSocialFragment>(Resident).NextDecision = Server.Clock->GetWorldTime();
+    Brain->RunDue(0.f);
+    const auto* Memory = Server.Living->GetPersistentNPCRegistry()->FindMemory(Identity.GetEntityId());
     TestTrue(TEXT("the guard remembers the scheme by its record id"),
-             Brain->GetBeliefs().ContainsByPredicate([SchemeId](const FMythicBelief &Belief) {
+             Memory && Memory->Beliefs.ContainsByPredicate([SchemeId](const FMythicBelief &Belief) {
                  return Belief.SourceEventId == SchemeId && Belief.EventTag == TAG_LIVINGWORLD_EVENT_SCHEME_COMPLETED;
              }));
-    Brain->DestroyComponent();
     return true;
 }
 

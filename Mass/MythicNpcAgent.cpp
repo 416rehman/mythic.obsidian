@@ -12,12 +12,27 @@
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "Steering/MassSteeringFragments.h"
 
-void FMythicNpcFightFragment::Remember(const FMythicEntityId& Target, double Now, bool bOrder) {
-    if (!Target.IsValid() || (!bOrder && bOrdered && Now < RememberUntil)) return;
-    const auto& Tuning = MythicEncounter::GetTuning();
+void FMythicNpcFightFragment::Order(const FMythicEntityId& Target, double Now) {
+    if (!Target.IsValid()) return;
     Focus = Target;
-    bOrdered = bOrder;
-    RememberUntil = Now + (bOrder ? Tuning.Utility.OrderMemorySeconds : Tuning.Assessment.StruckMemorySeconds);
+    bOrdered = true;
+    ThreatDecay = 0.f;
+    RememberUntil = Now + MythicEncounter::GetTuning().Utility.OrderMemorySeconds;
+}
+
+void FMythicNpcFightFragment::RememberHit(const FMythicEntityId& Target, double Now, float Strength, float Duration) {
+    if (!Target.IsValid() || Strength <= 0.f || Duration <= 0.f) return;
+    // A weaker hit cannot steal attention from a fresh wound. The same attacker's hits reinforce it.
+    if (Focus.IsValid() && Now < RememberUntil) {
+        if (bOrdered) return;
+        const float Remaining = ThreatAt(Now);
+        if (Focus == Target) Strength += Remaining;
+        else if (Strength <= Remaining) return;
+    }
+    bOrdered = false;
+    Focus = Target;
+    ThreatDecay = Strength / Duration;
+    RememberUntil = Now + Duration;
 }
 
 void UMythicNpcAgentTrait::BuildTemplate(FMassEntityTemplateBuildContext& BuildContext, const UWorld& World) const {

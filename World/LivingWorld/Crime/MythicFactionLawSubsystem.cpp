@@ -2,7 +2,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 
 #include "AbilitySystemComponent.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassEntityView.h"
 #include "Engine/World.h"

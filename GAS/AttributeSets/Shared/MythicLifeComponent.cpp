@@ -30,7 +30,6 @@
 #include "MythicAttributeSet_Life.h"
 #include "Settings/MythicValuesSettings.h"
 #include "AbilitySystemGlobals.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerState.h"
 #include "GAS/Executions/MythicCombatIncident.h"
@@ -548,9 +547,6 @@ void UMythicLifeComponent::ServerReviveFromDowned() {
             FMythicActionEvent MercyAction;
             MercyAction.Perpetrator = Reviver;
             MercyAction.Victim = GetOwner();
-            if (const UMythicCognitiveBrainComponent *ReviverBrain = Reviver->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
-                MercyAction.PerpFactionOverride = ReviverBrain->GetFaction();
-            }
             MercyAction.ActionTag = TAG_LIVINGWORLD_ACTION_MERCY_TEND;
             MercyAction.CategoryFlags = EMythicEventCategory::Social;
             ActionSub->SubmitAction(MercyAction);

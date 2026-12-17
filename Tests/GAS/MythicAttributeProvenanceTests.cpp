@@ -1,4 +1,3 @@
-#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -11,7 +10,7 @@
 #include "GameplayEffectComponents/TargetTagRequirementsGameplayEffectComponent.h"
 #include "Misc/ScopeExit.h"
 
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -22,8 +21,7 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
-#include "World/Entity/MythicEntityPresentationComponent.h"
-#include "World/Entity/MythicEntityPresentationTags.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 
 #include <limits>
 
@@ -169,44 +167,16 @@ bool FMythicAttributeProvenanceReproducesTest::RunTest(const FString &Parameters
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(GameInstance); };
 
     UWorld *World = GameInstance->GetWorld();
-    UClass *PawnClass = MythicNpcSpawner::GetKinds().LoadRoleBody();
     UClass *BuffClass = LoadClass<UGameplayEffect>(nullptr, ProvenanceCritBuffPath);
     if (!TestNotNull(TEXT("standalone world exists"), World)
-        || !TestNotNull(TEXT("the shipped NPC body class loads"), PawnClass)
         || !TestNotNull(TEXT("the shipped crit buff loads"), BuffClass)) {
         return false;
     }
 
-    FActorSpawnParameters Spawn;
-    Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    AMythicNPCCharacter *NPC = World->SpawnActor<AMythicNPCCharacter>(PawnClass, FTransform::Identity, Spawn);
-    UMythicAbilitySystemComponent *AbilitySystem =
-        NPC ? Cast<UMythicAbilitySystemComponent>(NPC->GetAbilitySystemComponent()) : nullptr;
-    // This world skips map start, so GAS finds the pawn's attribute sets only once its component initializes.
-    if (AbilitySystem && !AbilitySystem->HasBeenInitialized()) {
-        AbilitySystem->InitializeComponent();
-    }
-    if (NPC && !NPC->HasActorBegunPlay()) {
-        NPC->DispatchBeginPlay();
-    }
-    UMythicEntityPresentationComponent *Presentation =
-        NPC ? NPC->GetEntityPresentationComponent_Implementation() : nullptr;
-    if (!TestNotNull(TEXT("the dummy spawns with a Mythic ability system"), AbilitySystem)
-        || !TestNotNull(TEXT("the dummy carries its presentation component"), Presentation)) {
-        return false;
-    }
-
-    FMythicPublicIdentitySnapshot Identity;
-    Identity.PublicKindTag = MythicEntityPresentationTags::EntityKindNpc;
-    const FMythicEntityId EntityId = FMythicEntityId::FromAuthorityGuid(
-        EMythicEntityDomain::Runtime, FGuid(0x20500001u, 0x20500002u, 0x20500003u, 0x20500004u));
-    if (!TestTrue(TEXT("the authority prepares the dummy's embodiment"),
-                  Presentation->AuthorityPrepareEmbodiment(EntityId, Identity))
-        || !TestTrue(TEXT("the dummy commits its authored defaults, derivation and scaling"),
-                     NPC->ActivatePreparedEmbodiment())) {
-        return false;
-    }
-    ExpectProvenanceReproduces(*this, *AbilitySystem, TEXT("committed dummy"));
+    auto* NPC = MythicTestIdentity::StartWorldWithGuard(*World);
+    if (!TestNotNull(TEXT("The guard has a live ability system"), NPC)) return false;
+    auto* AbilitySystem = &NPC->Abilities();
+    ExpectProvenanceReproduces(*this, *AbilitySystem, TEXT("guard"));
 
     // Two applications of the non-stacking buff are two effects, so each must read as its own timed term.
     FActiveGameplayEffectHandle Buffs[2];
@@ -231,7 +201,7 @@ bool FMythicAttributeProvenanceReproducesTest::RunTest(const FString &Parameters
             }
         }
     }
-    ExpectProvenanceReproduces(*this, *AbilitySystem, TEXT("buffed dummy"));
+    ExpectProvenanceReproduces(*this, *AbilitySystem, TEXT("buffed guard"));
     return true;
 }
 

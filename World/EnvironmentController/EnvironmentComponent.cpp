@@ -85,7 +85,7 @@ void UEnvironmentComponent::BeginPlay() {
 }
 
 void UEnvironmentComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
-    if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
+    if (auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld())) {
         Clock->OnCalendarChanged.RemoveAll(this);
     }
     if (auto *LivingWorld = Simulation.Get()) {

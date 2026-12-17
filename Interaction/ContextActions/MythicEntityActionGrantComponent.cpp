@@ -7,7 +7,7 @@
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
 #include "Net/UnrealNetwork.h"
 #include "TimerManager.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "Replication/MythicNpcReplication.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"

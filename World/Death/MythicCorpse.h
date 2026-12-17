@@ -22,7 +22,7 @@ class USphereComponent;
 class UInventoryProfile;
 class UMythicCorpseConfig;
 class AMythicPlayerController;
-class AMythicNPCCharacter;
+class AMythicNpcHusk;
 class USkeletalMesh;
 class USkeletalMeshComponent;
 class UMaterialInterface;
@@ -58,9 +58,6 @@ struct FMythicCorpseBodyPart {
 
     UPROPERTY(SaveGame)
     FName RagdollFrame;
-
-    UPROPERTY()
-    TWeakObjectPtr<AMythicNPCCharacter> PoseSource;
 
     UPROPERTY(Transient)
     FMythicEntityPresentationInstance Replaces;
@@ -111,7 +108,7 @@ public:
 
     void ServerInitializeFromDeath(const FMythicCorpseIdentity &Identity, int32 Tier, const FTransform &DeathTransform,
                                    UMythicInventoryComponent *ContentsToAbsorb = nullptr);
-    bool ServerCaptureBody(const AActor &Source, const FVector &DeathVelocity = FVector::ZeroVector,
+    bool ServerCaptureBody(const AMythicNpcHusk &Source, const FVector &DeathVelocity = FVector::ZeroVector,
         const FMythicLethalBodyImpact &Impact = {});
     const FMythicCorpseMotion* GetDeathMotion() const { return BodyParts.IsEmpty() ? nullptr : &BodyParts[0].DeathMotion; }
     void ServerInitializeHarvest(TConstArrayView<FMythicNpcHarvestYield> Yields);
@@ -317,8 +314,6 @@ private:
     TSharedPtr<struct FStreamableHandle> BodyLoad;
     void PlayAuthoredDeath();
     void SettleAuthoredDeath();
-    void StartAuthoredPoseBlend(float Age, float Remaining);
-    void FinishAuthoredPoseBlend();
     bool StartLocalRagdoll(const UMythicAppearanceCatalog &Catalog, float Age);
     void SettleLocalRagdoll();
     bool StartGroundedCollapse();
@@ -347,13 +342,6 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UPoseableMeshComponent> SettledPose;
 
-    UPROPERTY(Transient)
-    TObjectPtr<UPoseableMeshComponent> AuthoredPoseBlend;
-
-    TArray<FTransform> EntryBonePose;
-    FTransform EntryMeshTransform;
-    float EntryBlendElapsed = 0.f;
-    float EntryBlendDuration = 0.f;
     FName LocalMotionState = TEXT("Pending");
     FName LocalMotionReason;
     FTransform FallbackPoseTransform;

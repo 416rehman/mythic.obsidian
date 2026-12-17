@@ -2,7 +2,6 @@
 
 #include "AbilitySystemComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -505,10 +504,6 @@ void UMythicEntityPresentationComponent::RegisterCurrentInstance() {
     if (!PublicIdentity.IsActive() || bRegisteredCurrentInstance) {
         return;
     }
-    if (const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(GetOwner());
-        NPC && !NPC->IsBodyReadyForLocalPresentation()) {
-        return;
-    }
     if (UWorld *World = GetWorld()) {
         if (UMythicEntityPresentationRegistry *Registry =
                 World->GetSubsystem<UMythicEntityPresentationRegistry>()) {
@@ -520,22 +515,6 @@ void UMythicEntityPresentationComponent::RegisterCurrentInstance() {
             }
         }
     }
-}
-
-void UMythicEntityPresentationComponent::RefreshLocalBodyRegistration() {
-    if (!PublicIdentity.IsActive()) {
-        return;
-    }
-    const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(GetOwner());
-    if (NPC && !NPC->IsBodyReadyForLocalPresentation()) {
-        if (bRegisteredCurrentInstance) {
-            OnPresentationDeactivated.Broadcast(*this, PublicIdentity.Instance);
-            UnregisterInstance(PublicIdentity.Instance);
-        }
-    } else {
-        RegisterCurrentInstance();
-    }
-    PublishLocalRevision();
 }
 
 void UMythicEntityPresentationComponent::UnregisterInstance(

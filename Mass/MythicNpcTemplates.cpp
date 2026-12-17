@@ -1,6 +1,6 @@
 #include "Mass/MythicNpcTemplates.h"
 
-#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "Mass/EntityFragments.h"

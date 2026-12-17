@@ -2,7 +2,7 @@
 #include "Mass/Processors/SignificanceProcessor.h"
 #include "ProfilingDebugging/CountersTrace.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "Replication/MythicMassViewers.h"
 #include "Mass/Processors/PressureProcessor.h"
 #include "Debug/MythicLivingWorldDecisionHistory.h"

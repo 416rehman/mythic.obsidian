@@ -47,10 +47,6 @@ bool FMythicPopulationSettingsTest::RunTest(const FString &) {
     TestTrue(TEXT("Both rigs share one visibility and streaming policy"),
         Population.Presentation.IsValid() && Population.LayersFor(EMythicNpcRig::Modular).IsValid()
         && Population.LayersFor(EMythicNpcRig::SingleMesh).IsValid());
-    TestTrue(TEXT("NPC movement consumes the authored yaw and idle floor policy"),
-        Population.NPCRotation.bRotateInMovementComponent && Population.NPCRotation.RotationRate().Yaw > 0.
-        && Population.NPCRotation.RotationRate().Yaw == Population.NPCRotation.YawRateDegreesPerSecond
-        && !Population.NPCFloor.bAlwaysCheckFloor);
 
     if (!TestTrue(TEXT("each shipped presentation map is populated"), !Population.PartProviders.IsEmpty()
         && !Population.PaletteMaterials.IsEmpty())) return false;

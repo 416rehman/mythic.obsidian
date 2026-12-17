@@ -59,9 +59,7 @@
 #include "Objectives/ObjectiveTracker.h"
 #include "Objectives/MythicObjectiveEvents.h"
 #include "Objectives/ObjectiveDefinition.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcAssignment.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Party/PartySubsystem.h"
 #include "UI/MythicDamageNumberSubsystem.h"
 #include "UI/MythicHUDLayout.h"
@@ -2968,14 +2966,6 @@ void AMythicPlayerController::RecordConversation(FGameplayTag NpcTag, UObjective
     }
 }
 
-void AMythicPlayerController::ClientOpenNpcTrade_Implementation(
-    AMythicNPCCharacter *NPC) {
-    if (IsValid(NPC)) {
-        NPC->OpenTradeForLocalController(this);
-    }
-}
-
-
 bool AMythicPlayerController::ServerSetSessionRule_Validate(FGameplayTag Rule, float Value) {
     return Rule.IsValid() && Rule.MatchesTag(SESSION_RULE) && FMath::IsFinite(Value);
 }
@@ -3612,39 +3602,6 @@ void AMythicPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason) 
         ClearAuthorityCombatPresentationFocus();
     }
     Super::EndPlay(EndPlayReason);
-}
-
-bool AMythicPlayerController::ServerExecuteBarterOffer_Validate(AMythicNPCCharacter *NPC, int32 OfferIndex) {
-    return NPC != nullptr && OfferIndex >= 0;
-}
-
-void AMythicPlayerController::ServerExecuteBarterOffer_Implementation(AMythicNPCCharacter *NPC, int32 OfferIndex) {
-    if (!HasAuthority() || !IsValid(NPC) || !NPC->IsMerchant() || !NPC->IsActorInTradeRange(GetPawn())) {
-        return;
-    }
-    const TArray<FMythicMerchantOffer> &Offers = NPC->GetMerchantOffers();
-    if (!Offers.IsValidIndex(OfferIndex)) {
-        return;
-    }
-    const FMythicMerchantOffer &Offer = Offers[OfferIndex];
-    UItemDefinition *CostDef = Offer.CostItem.LoadSynchronous();
-    UItemDefinition *RewardDef = Offer.RewardItem.LoadSynchronous();
-    if (!CostDef || !RewardDef || Offer.CostQty < 1 || Offer.RewardQty < 1) {
-        return;
-    }
-
-    UMythicInventoryComponent *PlayerInv = GetInventoryComponent();
-    if (!PlayerInv) {
-        return;
-    }
-    if (PlayerInv->GetItemCount(CostDef) < Offer.CostQty) {
-        return;
-    }
-    PlayerInv->ServerRemoveItemByDefinition(CostDef, Offer.CostQty);
-
-    if (UMythicLootManagerSubsystem *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld())) {
-        Loot->CreateAndGive(RewardDef, Offer.RewardQty, this, this, 0);
-    }
 }
 
 bool AMythicPlayerController::ServerRerollItemAffixes_Validate(UMythicItemInstance *Item) {

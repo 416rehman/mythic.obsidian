@@ -213,11 +213,11 @@ struct FMythicDamageOriginRules {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage", meta = (ClampMin = "0.0"))
     float ViolenceWeight = 0.f;
 
-    /** Multiplier on delivered damage fed into AI threat tables, zero or higher. Zero adds no threat, one applies full ThreatPerDamage, and raising it draws NPC aggro faster from that source. */
+    /** Weight per point of health lost. Higher values draw a struck NPC's attention away from other attackers more readily. Zero adds no threat. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage", meta = (ClampMin = "0.0"))
     float ThreatWeight = 0.f;
 
-    /** Multiplier on paid health lost reported to AI damage perception, zero or higher. Zero skips UAISense_Damage stimuli, one reports full health lost, and raising it extends damage-sense awareness. */
+    /** Multiplier on the encounter memory time in seconds. Raising it lets an NPC remember hits from this origin longer. Zero prevents retaliation. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage", meta = (ClampMin = "0.0"))
     float DamageSenseWeight = 0.f;
 };

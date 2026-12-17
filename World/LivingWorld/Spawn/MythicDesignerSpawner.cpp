@@ -11,6 +11,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
@@ -97,7 +98,7 @@ void AMythicDesignerSpawner::TickEvaluate() {
     FMythicPlacementParams Params;
     Params.IdentitySeed = HashCombineFast(GetTypeHash(DesignerId), GetTypeHash(Lives));
     Params.CellCenterXY = GetActorLocation();
-    MythicPlacement::SetCapsuleDimensions(Living->GetRoleBodyClass(), Params);
+    Living->GetRoleKind()->Body.SetDimensions(Params);
     FTransform Placement = GetActorTransform();
     if (bUseExactPlacedTransform) {
         Params.bRequireOutdoorSpace = false;

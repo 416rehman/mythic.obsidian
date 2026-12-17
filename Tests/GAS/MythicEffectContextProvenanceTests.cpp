@@ -3,7 +3,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -11,7 +11,6 @@
 #include "GAS/Abilities/MythicGA_Rune.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
 #include "GAS/Abilities/MythicGA_Triggered.h"
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -19,7 +18,7 @@
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "Misc/ScopeExit.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
-#include "UObject/UnrealType.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 
 #if UE_WITH_IRIS
 #include "Iris/Serialization/IrisObjectReferencePackageMap.h"
@@ -172,16 +171,11 @@ bool FMythicProvenanceAbilityOriginTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("the same ability granted from anything else is not a talent's"),
              OtherContext->DamageOrigin == FGameplayTag{});
 
-    FActorSpawnParameters Spawn;
-    Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    AMythicNPCCharacter *NPC = World->SpawnActor<AMythicNPCCharacter>(FVector::ZeroVector, FRotator::ZeroRotator, Spawn);
-    const FClassProperty *AttackProperty = FindFProperty<FClassProperty>(AMythicNPCCharacter::StaticClass(), TEXT("AttackAbility"));
-    if (!TestNotNull(TEXT("an NPC spawns"), NPC) || !TestNotNull(TEXT("an NPC authors its attack ability"), AttackProperty)) {
-        return false;
-    }
-    AttackProperty->SetObjectPropertyValue_InContainer(NPC, UMythicWeaponAttackAbility::StaticClass());
-    TestTrue(TEXT("an NPC's own attack is a weapon hit"),
-             MythicEffectOrigin::Classify(GetDefault<UMythicWeaponAttackAbility>(), NPC) == GAS_HIT_DIRECTWEAPON);
+    auto* NPC = MythicTestIdentity::StartWorldWithGuard(*World);
+    if (!TestTrue(TEXT("The guard has an authored attack"), NPC && NPC->GetAttackClass())) return false;
+    const auto* Attack = NPC->GetAttackClass()->GetDefaultObject<UGameplayAbility>();
+    TestTrue(TEXT("The guard's own attack is a weapon hit"),
+             MythicEffectOrigin::Classify(Attack, NPC) == GAS_HIT_DIRECTWEAPON);
     TestTrue(TEXT("another ability sourced from the NPC is not"),
              MythicEffectOrigin::Classify(GetDefault<UMythicGA_Triggered>(), NPC) == FGameplayTag{});
     return true;

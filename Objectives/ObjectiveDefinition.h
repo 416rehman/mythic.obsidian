@@ -104,19 +104,11 @@ public:
         return RequiredHarvestableDefinition != nullptr;
     }
 
-    // --- Turn-in / deliver objectives ("bring N <item> to NPC X") ---
-    // When set together with DeliverToNpcTag, this is a DELIVERY objective: it is NOT advanced by GAS events (the tracker
-    // skips it in HandleGameplayEvent, regardless of TriggerEventTag). Instead, talking to the NPC whose QuestNpcTag
-    // matches DeliverToNpcTag consumes up to the remaining count of this exact item from the player's inventory and
-    // advances by the amount consumed. A concrete item (not a type tag) lets the turn-in reuse the inventory's
-    // GetItemCount + ServerRemoveItemByDefinition (no by-type slot walk), and makes the consumed amount unambiguous.
-    /** Exact item definition consumed by this delivery objective; null means it is not a delivery objective. */
+    /** With a recipient tag, speaking to that NPC hands over this exact item up to the remaining count. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Objective|Delivery")
     TObjectPtr<UItemDefinition> DeliverItem = nullptr;
 
-    // The receiving NPC's identity tag, matched (hierarchical) against AMythicNPCCharacter::QuestNpcTag. Set together
-    // with DeliverItem to make this a delivery objective. Empty = not a delivery objective.
-    /** Identity tag of the NPC that accepts this delivery objective. */
+    /** Identity tag of the assignment that accepts this delivery. More specific tags also match. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Objective|Delivery")
     FGameplayTag DeliverToNpcTag;
 

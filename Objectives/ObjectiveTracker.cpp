@@ -5,9 +5,7 @@
 #include "GAS/MythicTags_GAS.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemInterface.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "World/Entity/MythicCurrencyResolver.h"
+#include "GAS/MythicGameplayEffectContext.h"
 #include "GameFramework/PlayerController.h"
 #include "Player/MythicPlayerController.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
@@ -300,15 +298,12 @@ void UObjectiveTracker::HandleGameplayEvent(const FGameplayEventData *Payload) {
             continue;
         }
         if (Prog.Definition->RequiredTargetFaction.IsValid() || Prog.Definition->RequiredTargetRole.IsValid()) {
-            const AMythicNPCCharacter *TargetNpc = Cast<AMythicNPCCharacter>(Payload->Target.Get());
-            const UMythicCognitiveBrainComponent *Brain = TargetNpc
-                ? TargetNpc->FindComponentByClass<UMythicCognitiveBrainComponent>() : nullptr;
-            const AActor *Instigator = Payload->Instigator.Get();
-            const bool bPersonalKill = Instigator && (Instigator == PC->GetPawn() || Instigator == PC || Instigator == Player);
-            if (!bPersonalKill || !Brain || !TargetNpc->GetNPCDataRef().EntityId.IsValid()
-                || (Prog.Definition->RequiredTargetFaction.IsValid()
-                    && Prog.Definition->RequiredTargetFaction != MythicCurrency::ResolveActorFactionTag(TargetNpc))
-                || (Prog.Definition->RequiredTargetRole.IsValid() && Prog.Definition->RequiredTargetRole != Brain->GetRole())) {
+            const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle);
+            const auto *Kill = Context ? Context->GetTerminalKill(*Payload) : nullptr;
+            if (!Kill || !Kill->Activation || !Kill->IsSameVictim(Payload->Target.Get())
+                || !BoundASC || !Kill->Source.IsValid() || Kill->Source.Get() != BoundASC->GetAvatarActor()
+                || (Prog.Definition->RequiredTargetFaction.IsValid() && Prog.Definition->RequiredTargetFaction != Kill->NpcFaction)
+                || (Prog.Definition->RequiredTargetRole.IsValid() && Prog.Definition->RequiredTargetRole != Kill->NpcRole)) {
                 continue;
             }
         }

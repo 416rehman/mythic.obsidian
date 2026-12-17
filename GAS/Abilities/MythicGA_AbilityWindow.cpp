@@ -370,7 +370,8 @@ bool UMythicGA_AbilityWindow::TryVisitAbilityTarget(FName Key,AActor* Target,int
     if (!bTerminalVisit && !CheckTargetIncarnation(Target)) return false;
     const FRetainedActor* Retained = RetainedActors.Find(Target);
     const FVisitedTarget Visit{Target, bTerminalVisit ? CurrentTerminalKill->Instance
-        : Retained ? Retained->Instance : FMythicEntityPresentationInstance()};
+        : Retained ? Retained->Instance : FMythicEntityPresentationInstance(),
+        bTerminalVisit ? CurrentTerminalKill->Activation : Retained ? Retained->Activation : 0};
     auto& Set=Visited.FindOrAdd(Key);
     if (Set.Contains(Visit) || Set.Num()>=FMath::Clamp(Maximum,1,FMath::Max(1,Bounds.MaxTargets))) return false;
     Set.Add(Visit); return true;
@@ -584,7 +585,7 @@ void UMythicGA_AbilityWindow::HandleActorEvent(const FGameplayEventData* Event,T
         const FRetainedActor* Retained = RetainedActors.Find(Signal.Target.Get());
         if (!Kill || !Kill->bHostile || Signal.Source != WindowAvatar.Get() || Kill->Source.Get() != Signal.Source
             || !Kill->IsSameVictim(Signal.Target) || (Kill->Presentation.IsValid() && !Kill->Instance.IsValid())
-            || (Retained && Retained->Instance != Kill->Instance)) return;
+            || (Retained && (Retained->Instance != Kill->Instance || Retained->Activation != Kill->Activation))) return;
     } else if ((Signal.Source && !CheckTargetIncarnation(Signal.Source)) || (Signal.Target && !CheckTargetIncarnation(Signal.Target))) return;
     if (Event->EventTag==GAS_EVENT_DMG_RECEIVED || Event->EventTag==GAS_EVENT_DEATH) Signal.Target=Actor.Get();
     if (Context) { Signal.Origin=Context->DamageOrigin; Signal.ActivationId=Context->SourceActivationId; Signal.Generation=Context->ReactionGeneration; Signal.bCritical=Context->IsCriticalHit(); }

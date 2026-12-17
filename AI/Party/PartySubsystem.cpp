@@ -16,7 +16,7 @@
 #include "Player/MythicPlayerController.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
@@ -173,6 +173,7 @@ bool UMythicPartySubsystem::AddCompanion(const FString &PlayerKey, const FMythic
     Member.PersistedSpawnCell = Schedule ? Schedule->HomeCell : Identity.Cell;
     Member.CachedDisplayName = FText::FromString(FMythicNPCGenerator::ResolveName(
         LivingWorld->GetPersistentNPCRegistry(), Id, Identity.GetNameSeed(), Identity.GetFaction()));
+    LivingWorld->GetPersistentNPCRegistry()->TakeMemory(Id, Member.Memory);
     CompanionByEntityId.Add(Id, PlayerParties.FindId(PlayerKey));
     CompanionEntities.Add(Member.SourceEntity);
     ++BindingRevision;
@@ -223,6 +224,14 @@ const FString *UMythicPartySubsystem::FindLeaderKey(const FMythicEntityId &Compa
         ? &PlayerParties.Get(*PartyId).Key : nullptr;
 }
 
+FMythicNpcMemory *UMythicPartySubsystem::FindMemory(const FMythicEntityId &Id) {
+    const auto *PartyId = CompanionByEntityId.Find(Id);
+    if (!PartyId || !PlayerParties.IsValidId(*PartyId)) return nullptr;
+    auto &Members = PlayerParties.Get(*PartyId).Value;
+    auto *Member = Members.FindByPredicate([&](const auto &Entry) { return Entry.PersistedEntityId == Id; });
+    return Member ? &Member->Memory : nullptr;
+}
+
 TConstArrayView<FMythicPartyMember> UMythicPartySubsystem::PartyView(const FString &PlayerKey) const {
     const auto* Members = PlayerParties.Find(PlayerKey);
     return Members ? MakeArrayView(*Members) : TConstArrayView<FMythicPartyMember>();
@@ -260,10 +269,15 @@ void UMythicPartySubsystem::RemoveMemberAt(TArray<FMythicPartyMember> &Party, in
     if (!Party.IsValidIndex(Index)) {
         return;
     }
-    const FMythicPartyMember &Member = Party[Index];
+    auto &Member = Party[Index];
     CompanionEntities.Remove(Member.SourceEntity);
     if (Member.PersistedEntityId.IsValid()) {
         CompanionByEntityId.Remove(Member.PersistedEntityId);
+        auto *People = LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
+        const auto *Record = People ? People->FindIdentityRecord(Member.PersistedEntityId) : nullptr;
+        if (Record && !Record->IsPermaDead() && (Member.Memory.RecordEpoch || !Member.Memory.Beliefs.IsEmpty())) {
+            People->EditMemory(Member.PersistedEntityId) = MoveTemp(Member.Memory);
+        }
     }
     if (auto *Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>()) {
         auto Row = FMassEntityView::TryMakeView(Mass->GetMutableEntityManager(), Member.SourceEntity);
@@ -362,14 +376,14 @@ void UMythicPartySubsystem::PropagateBeliefs(const FString &PlayerKey) {
     // Take one copy of each rumor so a single rest cannot advance it by several hops.
     TArray<FMythicBelief> News;
     for (const auto &Source : *Party) {
-        for (const auto &Belief : Source.SharedBeliefs) {
+        for (const auto &Belief : Source.Memory.Beliefs) {
             if (ShouldShareBelief(Belief, MaxBeliefPropagationHops)) UMythicCognitiveBrainSubsystem::Remember(News, Belief);
         }
     }
     for (auto &Belief : News) {
         Belief.Confidence *= 1.f - BeliefPropagationDecay;
         ++Belief.PropagationHops;
-        for (auto &Target : *Party) UMythicCognitiveBrainSubsystem::Remember(Target.SharedBeliefs, Belief);
+        for (auto &Target : *Party) UMythicCognitiveBrainSubsystem::Remember(Target.Memory.Beliefs, Belief);
     }
 }
 
@@ -545,7 +559,7 @@ bool UMythicPartySubsystem::IssueCompanionOrder(const FString &PlayerKey, int32 
         Point = Pose->GetTransform().GetLocation();
         OrderTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
         OrderLoyaltyDelta = EvaluateLoyaltyImpact(Member, FMythicMoralSignature::MakeKillActionMoralVector());
-        Fight->Remember(Target, Now, true);
+        Fight->Order(Target, Now);
         break;
     }
     case EMythicCompanionOrder::Follow:
@@ -591,7 +605,7 @@ bool UMythicPartySubsystem::IssueCompanionOrder(const FString &PlayerKey, int32 
     OrderBelief.InvolvedFaction = Member.OriginalFaction;
     OrderBelief.Confidence = 1.0f;
     OrderBelief.FormationTime = Now;
-    UMythicCognitiveBrainSubsystem::Remember(Member.SharedBeliefs, OrderBelief);
+    UMythicCognitiveBrainSubsystem::Remember(Member.Memory.Beliefs, OrderBelief);
     if (bConflict) {
         CheckCompanionThresholds(PlayerKey, MemberIndex);
     }
@@ -710,7 +724,7 @@ void UMythicPartySubsystem::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pendi
                 RestoredEntityIds.Add(Id);
             }
 
-            auto &Beliefs = Member.SharedBeliefs;
+            auto &Beliefs = Member.Memory.Beliefs;
             const int32 BeliefCount = SerializeCount(Beliefs.Num());
             for (int32 b = 0; b < BeliefCount && !Ar.IsError(); ++b) {
                 SerializeBelief(Ar, bLoad ? Beliefs.AddDefaulted_GetRef() : Beliefs[b]);

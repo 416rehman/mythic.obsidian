@@ -1,6 +1,6 @@
 #include "AI/NPCs/MythicNpcHusk.h"
 
-#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/Death/MythicCorpse.h"
 #include "Components/SceneComponent.h"
@@ -23,6 +23,7 @@
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
 AMythicNpcHusk::AMythicNpcHusk() {
@@ -62,12 +63,18 @@ void AMythicNpcHusk::Prepare(const UMythicNpcKindDefinition &Defaults, bool bUna
             if (!Event || !Source.IsSet() || Life->IsDead() || Life->IsPracticeTarget()) return;
             const auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
             if (!Hit || !Hit->ResolvedDamage.bAccepted || Hit->ResolvedDamage.bDodged) return;
-            const auto *Rules = GetDefault<UMythicCombatSettings>()->DamageOrigins.Find(Hit->ResolvedDamage.Origin);
-            if (Rules && Rules->DamageSenseWeight <= 0.f) return;
-            auto *Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+            const auto& Damage = Hit->ResolvedDamage;
+            const auto* Rules = GetDefault<UMythicCombatSettings>()->DamageOrigins.Find(Damage.Origin);
+            if (!Rules || Rules->DamageSenseWeight <= 0.f || Rules->ThreatWeight <= 0.f) return;
+            auto* Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
             if (!Mass || !Mass->GetEntityManager().IsEntityActive(Source)) return;
-            auto *Fight = Mass->GetMutableEntityManager().GetFragmentDataPtr<FMythicNpcFightFragment>(Source);
-            if (Fight) Fight->Remember(MythicCurrency::ResolveEntityId(Event->Instigator.Get()), UMythicClockSubsystem::Now(*GetWorld()), false);
+            auto* Fight = Mass->GetMutableEntityManager().GetFragmentDataPtr<FMythicNpcFightFragment>(Source);
+            if (!Fight) return;
+            const auto Attacker = Damage.bPeriodic && Hit->StatusSource.IsValid()
+                ? Hit->StatusSource : MythicCurrency::ResolveEntityId(Event->Instigator.Get());
+            if (Attacker == Data.EntityId) return;
+            Fight->RememberHit(Attacker, UMythicClockSubsystem::Now(*GetWorld()), Damage.HealthLost * Rules->ThreatWeight,
+                MythicEncounter::GetTuning().Assessment.StruckMemorySeconds * Rules->DamageSenseWeight);
         });
         ASC->OnAbilityEnded.AddWeakLambda(this, [this](const FAbilityEndedData &Event) {
             if (Event.AbilitySpecHandle == Combat.Attack) ReleaseStrike();
@@ -151,7 +158,24 @@ bool AMythicNpcHusk::CanRelease() const {
     return !ASC->GetActivatableAbilities().ContainsByPredicate([](const FGameplayAbilitySpec &Ability) { return Ability.IsActive(); });
 }
 
+void AMythicNpcHusk::SetEmotions(uint8 Desired) {
+    const uint8 Changed = Desired ^ ActiveEmotions;
+    if (!Changed) return;
+    // Tag callbacks can return this host before all changes are published.
+    const auto Apply = [this, Desired, Changed, Expected = Activation](uint8 Bit, FGameplayTag Tag) {
+        if (!(Changed & Bit) || Activation != Expected) return;
+        ActiveEmotions ^= Bit;
+        if (Desired & Bit) ASC->AddLooseGameplayTag(Tag);
+        else ASC->RemoveLooseGameplayTag(Tag);
+    };
+    Apply(MythicBrain::Despair, TAG_LIVINGWORLD_EMOTION_DESPAIR);
+    Apply(MythicBrain::Fear, TAG_LIVINGWORLD_EMOTION_FEAR);
+    Apply(MythicBrain::Grief, TAG_LIVINGWORLD_EMOTION_GRIEF);
+    Apply(MythicBrain::Joy, TAG_LIVINGWORLD_EMOTION_JOY);
+}
+
 void AMythicNpcHusk::Park() {
+    SetEmotions(0);
     ReleaseStrike();
     Source.Reset();
     Equipment.Release(false);

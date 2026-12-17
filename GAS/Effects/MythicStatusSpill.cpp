@@ -2,7 +2,6 @@
 #include "GAS/MythicTags_GAS.h"
 
 #include "AbilitySystemGlobals.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/World.h"
 #include "GameFramework/GameStateBase.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
@@ -11,7 +10,6 @@
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
-#include "World/Entity/MythicEntityPresentationComponent.h"
 
 namespace {
 bool IsCapturedStatus(const FActiveGameplayEffect &Effect) {
@@ -28,15 +26,8 @@ void UMythicStatusRegistry::RefreshSource(const FGameplayEffectSpec &Spec, const
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
     if (!Context || !Context->StatusSource.IsValid()) return;
     auto *Current = Context->GetOriginalInstigator();
-    if (IsValid(Current) && Current->GetWorld() == &World && !Current->IsActorBeingDestroyed()) {
-        if (const auto *NPC = Cast<AMythicNPCCharacter>(Current)) {
-            const auto *Presentation = NPC->GetEntityPresentationComponent_Implementation();
-            if (Presentation && !NPC->IsParkedInPool() && NPC->GetNPCDataRef().EntityId == Context->StatusSource
-                && Presentation->GetAuthorityEntityId() == Context->StatusSource) return;
-        } else if (MythicCombat::FIncidents::Identify(*Current) == Context->StatusSource) {
-            return;
-        }
-    }
+    if (IsValid(Current) && Current->GetWorld() == &World && !Current->IsActorBeingDestroyed()
+        && MythicCombat::FIncidents::Identify(*Current) == Context->StatusSource) return;
     // A missing ASC cannot match another GAS source group. Keep the typed source for its next incarnation.
     auto *Resolved = MythicCombat::FIncidents::ResolveSource(World, Context->StatusSource);
     Context->AddInstigator(Resolved, Resolved);

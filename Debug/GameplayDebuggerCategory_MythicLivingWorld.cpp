@@ -2138,7 +2138,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 Detail += FString::Printf(TEXT("  [%d] %s{white} | Loyalty %s%.2f{white} | Betrayal %s%.2f{white}/5.0 | Beliefs {yellow}%d{white} | OrigFac {grey}%d{white} | %s\n"),
                                           i, *M.CachedDisplayName.ToString(),
                                           LoyalCol, M.LoyaltyScore, BetrayCol, M.BetrayalPressure,
-                                          M.SharedBeliefs.Num(), M.OriginalFaction.Index, M.bFollowing ? TEXT("follow") : TEXT("hold"));
+                                          M.Memory.Beliefs.Num(), M.OriginalFaction.Index, M.bFollowing ? TEXT("follow") : TEXT("hold"));
 
                 if (Fight) {
                     const FVector Loc = M.Position;

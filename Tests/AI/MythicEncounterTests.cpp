@@ -1,12 +1,13 @@
 #include "Misc/AutomationTest.h"
 
-#include "AI/NPCs/MythicAIController.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
-#include "Perception/AIPerceptionComponent.h"
-#include "Perception/AISense_Damage.h"
-#include "Perception/AISense_Sight.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Settings/MythicDirectorSettings.h"
+#include "Tests/Combat/MythicAbilityCombatFixture.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -207,53 +208,31 @@ bool FMythicWoundedWeakNPCFleesTest::RunTest(const FString &Parameters) {
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStruckFromBehindTest,
-                                 "Mythic.AI.Encounter.StruckFromBehindDefends",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRetaliationNeedsTargetTest,
+                                 "Mythic.AI.Encounter.RetaliationNeedsTarget",
                                  EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-/** Sight cannot place an attacker behind the NPC; the remembered blow can, and only a placed attacker can be fought. */
-bool FMythicStruckFromBehindTest::RunTest(const FString &Parameters) {
+bool FMythicRetaliationNeedsTargetTest::RunTest(const FString &Parameters) {
     const FMythicEncounterTuning &Tuning = MythicEncounter::GetTuning();
     const auto [Own, Attacker] = MythicEncounterTestsLocal::StruckByFreshPlayer(MythicEncounterTestsLocal::BearSnapshot(), Tuning);
 
-    UAISense_Sight *SightSense = GetMutableDefault<UAISense_Sight>();
-    UAISense_Damage *DamageSense = GetMutableDefault<UAISense_Damage>();
-    SightSense->UpdateSenseID();
-    const FAISenseID Damage = DamageSense->UpdateSenseID();
-
-    FActorPerceptionInfo Info;
-    if (!TestTrue(TEXT("perception info has a slot for the damage sense"), Info.LastSensedStimuli.IsValidIndex(Damage))) {
-        return false;
-    }
-    TestFalse(TEXT("an attacker neither seen nor felt is not placed"), AMythicAIController::IsSightedOrStruck(Info));
-
     for (const float Temperament : MythicEncounterTestsLocal::TemperamentRange) {
         const FMythicEncounterUtilityInput Unplaced = MythicEncounterTestsLocal::StruckInput(
-            Own, MythicEncounter::UnseenThreatStrength(Own, Tuning), 0.9f, Temperament, AMythicAIController::IsSightedOrStruck(Info),
+            Own, Attacker.Strength, 0.9f, Temperament, false,
             Tuning);
         const EMythicEncounterMode UnplacedMode = ChooseMythicEncounterUtility(Unplaced, Tuning).Mode;
         TestTrue(FString::Printf(TEXT("temperament %.2f: an unplaced attacker cannot be defended against (chose %s)"),
                                  Temperament, *UEnum::GetValueAsString(UnplacedMode)),
                  UnplacedMode != EMythicEncounterMode::Defend);
     }
-
-    const FVector AttackerLocation(-300.0f, 0.0f, 0.0f);
-    Info.LastSensedStimuli[Damage] = FAIStimulus(*DamageSense, MythicEncounterTestsLocal::FreshPlayerSnapshot().ExpectedDamagePerHit,
-                                                 AttackerLocation, FVector::ZeroVector);
-    if (!TestTrue(TEXT("a fresh damage stimulus places the attacker"), AMythicAIController::IsSightedOrStruck(Info))) {
-        return false;
-    }
     for (const float Temperament : MythicEncounterTestsLocal::TemperamentRange) {
         const FMythicEncounterUtilityInput Placed = MythicEncounterTestsLocal::StruckInput(
-            Own, Attacker.Strength, 0.9f, Temperament, AMythicAIController::IsSightedOrStruck(Info), Tuning);
+            Own, Attacker.Strength, 0.9f, Temperament, true, Tuning);
         const EMythicEncounterMode PlacedMode = ChooseMythicEncounterUtility(Placed, Tuning).Mode;
         TestEqual(FString::Printf(TEXT("temperament %.2f: a bear placed by the blow defends (chose %s)"),
                                   Temperament, *UEnum::GetValueAsString(PlacedMode)),
                   static_cast<int32>(PlacedMode), static_cast<int32>(EMythicEncounterMode::Defend));
     }
-
-    Info.LastSensedStimuli[Damage].MarkExpired();
-    TestFalse(TEXT("a forgotten blow no longer places the attacker"), AMythicAIController::IsSightedOrStruck(Info));
     return true;
 }
 
@@ -261,10 +240,25 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArmedNPCFightsUnlessBeatenTest,
                                  "Mythic.AI.Encounter.ArmedNPCFightsUnlessBeaten",
                                  EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-/** Ordinary NPCs are built far weaker than players and must still fight them; only a beaten, outnumbered one breaks off. */
 bool FMythicArmedNPCFightsUnlessBeatenTest::RunTest(const FString &Parameters) {
+    FAbilityCombatFixture Fixture;
+    if (!Fixture.World || !Fixture.World->SetGameMode(FURL())) return false;
+    Fixture.World->InitializeActorsForPlay(FURL());
+    const auto* Living = Fixture.World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    if (!Living || !Living->IsSystemActive()) return false;
+    const auto& Director = UMythicDirectorSettings::Get();
+    const auto& Roles = Living->GetRoleCatalog();
+    const auto* Raider = Roles.FindAssignment(Director.FarmRaids.RaidAssignment);
+    const auto* Merchant = Roles.FindAssignment(Director.CampEvents.MerchantAssignment);
+    const auto* Role = Raider ? Roles.Find(Raider->Role) : nullptr;
+    if (!TestTrue(TEXT("the raider is armed and opposes the merchant's faction"),
+        Role && Role->CanFight() && Merchant && Raider->Faction != Merchant->Faction)) return false;
+    const auto* Factions = Living->GetFactionDatabase();
+    const auto Regard = Factions->RegardBetween(Factions->FindFactionId(Raider->Faction),
+        Factions->FindFactionId(Merchant->Faction), Raider);
+
     const FMythicEncounterTuning &Tuning = MythicEncounter::GetTuning();
-    const FMythicArmedResponseTuning &Rules = Tuning.ArmedResponse;
+    const auto &Rules = Tuning.Utility;
     const FMythicCombatPressureSnapshot Player = MythicEncounterTestsLocal::FreshPlayerSnapshot();
     const FMythicCombatPressureSnapshot NPC = MythicEncounterTestsLocal::NormalNPCSnapshot();
     const float HealthShare = Player.ExpectedDamagePerHit / NPC.MaximumHealth;
@@ -277,28 +271,18 @@ bool FMythicArmedNPCFightsUnlessBeatenTest::RunTest(const FString &Parameters) {
     const FMythicEncounterCondition Beaten = Condition(NPC, 0.2f, MythicEncounter::VictimStrain(0.4f, Tuning));
     TestTrue(TEXT("the player reads as the stronger fighter"), Attacker.Strength > Fresh.Strength);
 
-    // Read the way the controller reads a fight with an attacker whose blow it still remembers.
-    const auto AssessStruck = [&Rules, &Tuning](const FMythicEncounterCondition &Own, float OpposingStrength) {
-        return MythicEncounter::Assess(Rules.StruckThreat, FMath::Max(1.0f - Own.Readiness, Own.Strain), Own.Strength,
-                                       OpposingStrength, Tuning);
+    const auto Response = [&Tuning, &Regard](const FMythicEncounterCondition &Own, float Strength, EMythicEncounterMode Previous) {
+        auto Input = MythicEncounterTestsLocal::StruckInput(Own, Strength, 1.f, 1.f, true, Tuning);
+        Input.PreviousMode = Previous;
+        Input.FightBias = Regard.FightBias;
+        return ChooseMythicEncounterUtility(Input, Tuning).Mode;
     };
-    const FMythicEncounterAssessment Lone = AssessStruck(Fresh, Attacker.Strength);
-    const FMythicEncounterAssessment Outnumbered =
-        AssessStruck(Beaten, Attacker.Strength + SecondPlayer.Strength * Rules.HostileSupportAtContact);
-
-    const EMythicArmedResponse PreviousResponses[] = {
-        EMythicArmedResponse::None, EMythicArmedResponse::Commit,
-        EMythicArmedResponse::Watch, EMythicArmedResponse::Retreat};
-    for (const EMythicArmedResponse Previous : PreviousResponses) {
-        const int32 PreviousIndex = static_cast<int32>(Previous);
-        TestEqual(FString::Printf(TEXT("previous response %d: a healthy lone NPC struck by a fresh player fights (advantage %.2f, "
-                                       "risk %.2f)"), PreviousIndex, Lone.Advantage, Lone.Risk),
-                  static_cast<int32>(ChooseMythicArmedResponse(Lone, Fresh.Readiness, Previous, Tuning)),
-                  static_cast<int32>(EMythicArmedResponse::Commit));
-        TestEqual(FString::Printf(TEXT("previous response %d: a badly hurt, outnumbered NPC breaks off (advantage %.2f, risk %.2f)"),
-                                  PreviousIndex, Outnumbered.Advantage, Outnumbered.Risk),
-                  static_cast<int32>(ChooseMythicArmedResponse(Outnumbered, Beaten.Readiness, Previous, Tuning)),
-                  static_cast<int32>(EMythicArmedResponse::Retreat));
+    for (const auto Previous : {EMythicEncounterMode::Idle, EMythicEncounterMode::Defend, EMythicEncounterMode::Watch}) {
+        TestEqual(TEXT("The lone fighter defends against the attacker"),
+            Response(Fresh, Attacker.Strength, Previous), EMythicEncounterMode::Defend);
+        TestEqual(TEXT("An injured fighter facing reinforcements retreats"),
+            Response(Beaten, Attacker.Strength + SecondPlayer.Strength * Rules.EngagedSupportWeight, Previous),
+            EMythicEncounterMode::Flee);
     }
     return true;
 }

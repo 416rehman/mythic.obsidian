@@ -12,9 +12,7 @@ class AActor;
 class UMassEntitySubsystem;
 class UMassNavigationSubsystem;
 class UMythicActionEventSubsystem;
-class UMythicEntityPresentationRegistry;
 class UMythicGameplayAbility;
-class UMythicPlayerRegistrySubsystem;
 class UPrimitiveComponent;
 class UWorld;
 struct FAgentRadiusFragment;
@@ -153,9 +151,7 @@ struct MYTHIC_API FMythicCombatQueryContext {
     const UWorld *GetWorld() const { return World; }
     const FMassEntityManager *GetEntityManager() const { return EntityManager; }
     const UMassNavigationSubsystem *GetNavigationSubsystem() const { return Navigation; }
-    const UMythicPlayerRegistrySubsystem *GetPlayerRegistry() const { return Players; }
     const UMythicActionEventSubsystem *GetActionEventSubsystem() const { return Events; }
-    const UMythicEntityPresentationRegistry *GetPresentationRegistry() const { return Presentation; }
     const AActor *GetProxyActor() const { return ProxyActor; }
     FMassQueryRunner *GetQueryRunner() const { return QueryRunner.Get(); }
 
@@ -174,9 +170,7 @@ private:
     UMassEntitySubsystem *Mass = nullptr;
     const FMassEntityManager *EntityManager = nullptr;
     const UMassNavigationSubsystem *Navigation = nullptr;
-    const UMythicPlayerRegistrySubsystem *Players = nullptr;
     const UMythicActionEventSubsystem *Events = nullptr;
-    const UMythicEntityPresentationRegistry *Presentation = nullptr;
     const AActor *ProxyActor = nullptr;
     uint32 SnapshotStamp = 0;
     TArray<FMythicCombatAgentSnapshot> Agents;

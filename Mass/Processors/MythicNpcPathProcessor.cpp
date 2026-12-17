@@ -103,6 +103,7 @@ void UMythicNpcPathProcessor::ConfigureQueries(const TSharedRef<FMassEntityManag
     Agents.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMythicScheduleFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    Agents.AddRequirement<FMythicSocialFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     Agents.AddRequirement<FMythicSaddleFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     Agents.AddRequirement<FMythicDomesticFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
     Agents.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadOnly);
@@ -318,6 +319,7 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
         auto Routes = Chunk.GetMutableFragmentView<FMassNavMeshCachedPathFragment>();
         auto Segments = Chunk.GetMutableFragmentView<FMassNavMeshShortPathFragment>();
         const auto Schedules = Chunk.GetFragmentView<FMythicScheduleFragment>();
+        const auto Minds = Chunk.GetFragmentView<FMythicSocialFragment>();
         const auto Radii = Chunk.GetFragmentView<FAgentRadiusFragment>();
         for (int32 i = 0; i < Chunk.GetNumEntities(); ++i) {
             const auto Entity = Chunk.GetEntity(i);
@@ -342,9 +344,23 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
                 Release.Add(Entity);
                 continue;
             }
-            if (!Schedules.IsEmpty() && Key.Activity != Schedules[i].Phase) {
-                Key.Activity = Schedules[i].Phase;
-                Key.StartedAt = Now;
+            if (!Schedules.IsEmpty()) {
+                const auto &Schedule = Schedules[i];
+                auto Activity = Schedule.Phase;
+                if (!Minds.IsEmpty() && !Agent.bInParty && !Agent.bTravel && !Agent.bEngaged && !Agent.bEscaping
+                    && Schedule.Phase != EMythicSchedulePhase::Travel) {
+                    const auto &Intention = Minds[i].Intention;
+                    if (Intention.IsActive(Now)) {
+                        if (Intention.Type == EMythicDesireType::Rest) Activity = EMythicSchedulePhase::Rest;
+                        else if (Intention.Type == EMythicDesireType::Socialize) Activity = EMythicSchedulePhase::Social;
+                        else if (Intention.Type == EMythicDesireType::Patrol) Activity = EMythicSchedulePhase::Work;
+                    }
+                }
+                if (Key.Activity != Activity) {
+                    Key.Activity = Activity;
+                    Key.StartedAt = Now;
+                    Agent.bReplan = true;
+                }
             }
             const auto Cell = Grid->WorldToCell(Point);
             if (Cell != Record.Cell) {

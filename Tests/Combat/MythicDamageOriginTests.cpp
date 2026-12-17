@@ -2,8 +2,7 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
-#include "AI/NPCs/MythicAIController.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/MythicTags_AI.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -19,8 +18,7 @@
 #include "GAS/MythicTags_GAS.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
-#include "Mass/Fragments/MythicMassFragments.h"
-#include "Mass/Tags/MythicMassTags.h"
+#include "Mass/MythicNpcAgent.h"
 #include "Misc/ScopeExit.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
@@ -28,10 +26,13 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
-#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
+#include <cmath>
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicDamageOriginTest, "Mythic.Combat.Origins.RowsHonoured",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -77,59 +78,28 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicDamageOriginConsumersTest, "Mythic.Comba
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicDamageOriginConsumersTest::RunTest(const FString &) {
-    UClass *PawnClass = LoadClass<AActor>(nullptr, TEXT("/Game/Mythic/AI/NPCs/Tiers/Pawn_Humanoid_Boss.Pawn_Humanoid_Boss_C"));
-    if (!TestNotNull(TEXT("NPC class loaded"), PawnClass)) return false;
-
     TStrongObjectPtr<UGameInstance> Game{NewObject<UGameInstance>(GEngine)};
     Game->InitializeStandalone();
     UWorld *World = Game->GetWorld();
-    TArray<FMassEntityHandle> Entities;
-    UMythicLivingWorldSubsystem *Living = nullptr;
-    FMassEntityManager *Manager = nullptr;
-    ON_SCOPE_EXIT {
-        if (Living && Manager) {
-            for (const FMassEntityHandle Entity : Entities) {
-                if (auto *Body = Living->FindEmbodiedActor(Entity)) Living->ReleaseEmbodiedActor(Entity, Body);
-                if (Manager->IsEntityValid(Entity)) Manager->DestroyEntity(Entity);
-            }
-        }
-        if (World) DestroyOwnedAbilityTestWorld(Game.Get());
-    };
+    ON_SCOPE_EXIT { if (World) DestroyOwnedAbilityTestWorld(Game.Get()); };
     if (!World || !World->SetGameMode(FURL())) return false;
     World->InitializeActorsForPlay(FURL());
-    Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
-    auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
-    if (!TestTrue(TEXT("LivingWorld active for consumer test"),
-            Mass && Living && Living->IsSystemActive() && Living->GetPersistentNPCRegistry())) return false;
-    Manager = &Mass->GetMutableEntityManager();
-
-    const auto SpawnNpc = [&](FGameplayTag RoleTag, uint32 Seed) -> AMythicNPCCharacter * {
-        const UScriptStruct *Composition[] = {
-            FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(), FMythicNPCTag::StaticStruct()
-        };
-        TArray<FMassEntityHandle> Created;
-        Manager->BatchCreateEntities(Manager->CreateArchetype(MakeArrayView(Composition)), 1, Created);
-        const FMassEntityHandle Entity = Created[0];
-        Entities.Add(Entity);
-        auto &Identity = Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        auto& Inputs = MythicTestIdentity::Edit(Identity);
-        Inputs.RoleTag = RoleTag;
-        Inputs.NameSeed = Seed;
-        Inputs.EntityId = Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(Seed, EMythicEntityIdentityProvenance::Runtime);
-        AMythicNPCCharacter *Npc = Living->AcquireEmbodiedActor(Entity, PawnClass, FVector::ZeroVector, FRotator::ZeroRotator);
-        return (Npc && Living->ActivateEmbodiedActor(Entity, Npc)) ? Npc : nullptr;
+    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    if (!Mass || !Living || !Living->IsSystemActive()) return false;
+    const auto Faction = MythicTestIdentity::CivicFaction(*Living);
+    const auto Enemy = Living->GetFactionDatabase()->FindFactionId(Living->GetRoleCatalog().EnemyFaction);
+    const auto Attacker = [&] { return MythicTestIdentity::SpawnCombatant(*Living, MythicTestIdentity::BanditRole(), Enemy); };
+    auto* Victim = MythicTestIdentity::SpawnCombatant(*Living, MythicTestIdentity::GuardRole(), Faction);
+    auto* PeriodicAttacker = Attacker();
+    auto* DirectAttacker = Attacker();
+    auto* EnvAttacker = Attacker();
+    if (!TestTrue(TEXT("The population admitted four combatants"),
+        Victim && PeriodicAttacker && DirectAttacker && EnvAttacker)) return false;
+    auto* VictimASC = Victim->GetAbilitySystemComponent();
+    const auto Fight = [&]() -> const FMythicNpcFightFragment& {
+        return Mass->GetEntityManager().GetFragmentDataChecked<FMythicNpcFightFragment>(Victim->GetMassSource());
     };
-
-    AMythicNPCCharacter *Victim = SpawnNpc(MythicTestIdentity::GuardRole(), 11u);
-    AMythicNPCCharacter *PeriodicAttacker = SpawnNpc(MythicTestIdentity::BanditRole(), 22u);
-    AMythicNPCCharacter *DirectAttacker = SpawnNpc(MythicTestIdentity::BanditRole(), 33u);
-    AMythicNPCCharacter *EnvAttacker = SpawnNpc(MythicTestIdentity::BanditRole(), 44u);
-    if (!TestTrue(TEXT("embodied combatants spawned"),
-            Victim && PeriodicAttacker && DirectAttacker && EnvAttacker)) return false;
-
-    auto *VictimASC = Victim->GetAbilitySystemComponent();
-    auto *VictimAI = Cast<AMythicAIController>(Victim->GetController());
-    if (!TestTrue(TEXT("victim has ASC and AI controller"), VictimASC && VictimAI)) return false;
 
     UGameplayEffect *FixedHit = NewObject<UGameplayEffect>();
     FixedHit->DurationPolicy = EGameplayEffectDurationType::Instant;
@@ -145,7 +115,7 @@ bool FMythicDamageOriginConsumersTest::RunTest(const FString &) {
     VictimASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 0.f);
 
     const float HitDamage = 10.f;
-    const auto ApplyTypedHit = [&](AMythicNPCCharacter *Source, FGameplayTag Origin) {
+    const auto ApplyTypedHit = [&](AMythicNpcHusk *Source, FGameplayTag Origin) {
         auto *SourceASC = Source->GetAbilitySystemComponent();
         auto Context = SourceASC->MakeEffectContext();
         FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin = Origin;
@@ -174,6 +144,21 @@ bool FMythicDamageOriginConsumersTest::RunTest(const FString &) {
     const float PeriodicStrain = VictimASC->GetNumericAttribute(UMythicAttributeSet_Life::GetEncounterStrainAttribute());
     TestTrue(TEXT("periodic poison tick dealt health damage"), PeriodicHealthLost > 0.f);
     TestTrue(TEXT("periodic hit feeds LivingWorld encounter strain according to EncounterStrainWeight"), PeriodicStrain > 0.f);
+    const auto CheckThreat = [&](const FMythicDamageOriginRules& Rule, float Lost) {
+        const float Duration = MythicEncounter::GetTuning().Assessment.StruckMemorySeconds * Rule.DamageSenseWeight;
+        if (!TestTrue(TEXT("A remembered hit has a positive duration"), Duration > 0.f)) return;
+        const double Now = Clock->GetWorldTime();
+        const float Strength = Lost * Rule.ThreatWeight;
+        TestEqual(TEXT("The damage sense sets the memory deadline"), Fight().RememberUntil, Now + Duration);
+        TestEqual(TEXT("Threat decays at the authored rate"), Fight().ThreatDecay, Strength / Duration, 0.f);
+        // Reconstructing strength from a float decay rate can round by one representable step.
+        const float Step = std::nextafter(Strength, TNumericLimits<float>::Max()) - Strength;
+        TestEqual(TEXT("Threat matches the weighted health loss"), Fight().ThreatAt(Now), Strength, Step);
+    };
+    CheckThreat(*PeriodicRule, PeriodicHealthLost);
+    const auto PoisonFocus = Fight().Focus;
+    const float PeriodicThreat = Fight().ThreatAt(Clock->GetWorldTime());
+    TestTrue(TEXT("Poison remembers its source"), PoisonFocus == PeriodicAttacker->GetEntityId());
 
     VictimASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetEncounterStrainAttribute(), 0.f);
     const float HealthBeforeEnv = VictimASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
@@ -182,29 +167,18 @@ bool FMythicDamageOriginConsumersTest::RunTest(const FString &) {
     const float EnvStrain = VictimASC->GetNumericAttribute(UMythicAttributeSet_Life::GetEncounterStrainAttribute());
     TestTrue(TEXT("environment hit dealt health damage"), EnvHealthLost > 0.f);
     TestEqual(TEXT("environment hit with zero EncounterStrainWeight adds no encounter strain"), EnvStrain, 0.f);
+    TestTrue(TEXT("Environmental damage does not divert attention"), Fight().Focus == PoisonFocus
+        && Fight().ThreatAt(Clock->GetWorldTime()) == PeriodicThreat);
 
     const float HealthBeforeDirect = VictimASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
     ApplyTypedHit(DirectAttacker, GAS_HIT_DIRECTWEAPON);
     const float DirectHealthLost = HealthBeforeDirect - VictimASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
     TestTrue(TEXT("direct hit dealt health damage"), DirectHealthLost > 0.f);
 
-    TArray<TPair<TWeakObjectPtr<AActor>, float>> Threats;
-    VictimAI->CopyThreatTable(Threats);
-    const auto FindThreat = [&](const AActor *Actor) -> float {
-        for (const auto &Pair : Threats) {
-            if (Pair.Key.Get() == Actor) return Pair.Value;
-        }
-        return 0.f;
-    };
-    const float DirectThreat = FindThreat(DirectAttacker);
-    const float PeriodicThreat = FindThreat(PeriodicAttacker);
-    const float EnvThreat = FindThreat(EnvAttacker);
-    TestTrue(TEXT("direct hit adds threat"), DirectThreat > 0.f);
-    TestTrue(TEXT("periodic hit scales AI threat by ThreatWeight relative to direct hit"),
-        PeriodicThreat > 0.f && PeriodicHealthLost > 0.f && DirectHealthLost > 0.f
-        && FMath::IsNearlyEqual(PeriodicThreat / PeriodicHealthLost,
-            (DirectThreat / DirectHealthLost) * (PeriodicRule->ThreatWeight / DirectRule->ThreatWeight), 0.05f));
-    TestEqual(TEXT("environment hit with zero ThreatWeight adds no AI threat"), EnvThreat, 0.f);
+    CheckThreat(*DirectRule, DirectHealthLost);
+    TestTrue(TEXT("The stronger blow wins the victim's attention"),
+        DirectHealthLost * DirectRule->ThreatWeight > PeriodicThreat && Fight().Focus == DirectAttacker->GetEntityId());
+    TestEqual(TEXT("An expired wound holds no threat"), Fight().ThreatAt(Fight().RememberUntil), 0.f);
     return true;
 }
 

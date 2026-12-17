@@ -4,11 +4,18 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Effects/MythicWeaponDamageEffects.h"
+#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTags_GAS.h"
+#include "Settings/MythicCombatSettings.h"
 #include "Mass/MythicNpcAgent.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicFactionStandingComponent.h"
@@ -71,7 +78,7 @@ struct FAssaultLawFixture {
         return Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
     }
 
-    bool Open(FAutomationTestBase &Test) {
+    bool Open(FAutomationTestBase &Test, bool bBeginPlay = false) {
         Game->InitializeStandalone();
         World = Game->GetWorld();
         if (!Test.TestTrue(TEXT("standalone authority starts"), World && World->SetGameMode(FURL()))) {
@@ -82,23 +89,22 @@ struct FAssaultLawFixture {
         Clock = World->GetSubsystem<UMythicClockSubsystem>();
         Law = World->GetSubsystem<UMythicFactionLawSubsystem>();
         Registry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>();
-        Player = World->SpawnActor<AMythicPlayerState>();
+        auto *Controller = World->SpawnActor<AMythicPlayerController>(World->GetAuthGameMode()->PlayerControllerClass);
+        Player = Controller ? Controller->GetPlayerState<AMythicPlayerState>() : nullptr;
         auto *Import = Game->GetSubsystem<UMythicNarrativeImportSubsystem>();
         Patrol = Import ? Import->GetQuestById(TEXT("azrian.blackrose.patrol")) : nullptr;
         if (!Test.TestTrue(TEXT("live world, authority, player and shipped patrol are available"),
                            Living && Living->IsSystemActive() && Law && Clock && Registry && Player && Patrol)) {
             return false;
         }
-        auto *Controller = World->SpawnActor<AMythicPlayerController>(World->GetAuthGameMode()->PlayerControllerClass);
         auto *Avatar = World->SpawnActor<AMythicCharacter_Player>();
         if (!Test.TestTrue(TEXT("player controller, journal and avatar are ready"),
-                           Controller && Controller->GetObjectiveTracker() && Player->GetQuestJournal() && Avatar)) {
+                           Controller->GetObjectiveTracker() && Player->GetQuestJournal() && Avatar)) {
             return false;
         }
-        Controller->PlayerState = Player;
-        Player->SetOwner(Controller);
         InitializeAbilityTestPlayer(Player, false);
         Controller->Possess(Avatar);
+        if (bBeginPlay) World->BeginPlay();
         if (!Test.TestTrue(TEXT("possession registers the player"),
                            Player->GetPawn() == Avatar && Registry->GetPlayerStateForKey(Player->GetCanonicalPlayerKey()) == Player)) {
             return false;
@@ -139,7 +145,7 @@ bool FMythicMassFocusTest::RunTest(const FString &) {
     TestFalse(TEXT("mere focus cannot reveal the guard's strength"), Read(Pawn).AssessmentInputs.bAssessmentPermitted);
     auto &Manager = Server.World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
     Row.GetFragmentData<FMythicNpcAgentFragment>().bEngaged = true;
-    Views->Update(Manager, *Server.Living);
+    Views->Update(Manager);
     const auto Committed = Read(Pawn);
     TestFalse(TEXT("no viewer means no assessment"), Read(nullptr).AssessmentInputs.bAssessmentPermitted);
     if (!TestTrue(TEXT("public engagement reveals the authored tier, level and starting pressure"),
@@ -166,7 +172,7 @@ bool FMythicMassFocusTest::RunTest(const FString &) {
     TestEqual(TEXT("pressure now comes from the live effect state"),
         Live.AssessmentInputs.SubjectEffectivePressure, Husk->Abilities().GetCachedEffectivePressure(Husk, Husk));
     Row.GetFragmentData<FMythicNpcAgentFragment>().bEngaged = false;
-    Views->Update(Manager, *Server.Living);
+    Views->Update(Manager);
     TestFalse(TEXT("a retained host cannot reveal private intent"), Read(Pawn).AssessmentInputs.bAssessmentPermitted);
     PC->ServerRequestContextActionOfferRefresh({});
     TestNull(TEXT("leaving focus revokes the read"), Combat->FindCurrentCombatPresentation(Subject));
@@ -429,6 +435,47 @@ bool FMythicAssaultLawContextTest::RunTest(const FString &) {
     TestFalse(TEXT("an expired grant cannot authorize murder"), Server.Law->Evaluate(Kill).Command.Faction.IsValid());
     Server.Registry->UnregisterPlayer(Kill.PerpPlayerKey);
     TestTrue(TEXT("loss of registration invalidates the previous authority once"), Judge() && !Judge());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassPatrolKillTest, "Mythic.LivingWorld.FactionLaw.PatrolKill",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicMassPatrolKillTest::RunTest(const FString &) {
+    FAssaultLawFixture Server;
+    if (!Server.Open(*this, true)) return false;
+    auto *Journal = Server.Player->GetQuestJournal();
+    auto *Source = Server.Player->GetAbilitySystemComponent();
+    if (!TestTrue(TEXT("the player's abilities belong to the possessed avatar"),
+        Source && Source->GetAvatarActor() == Server.Player->GetPawn())
+        || !TestTrue(TEXT("the issuer can offer the patrol"), Journal->StartQuestFromDialogue(Server.Patrol, Server.Issuer))) return false;
+
+    const float LastHit = GetDefault<UMythicCombatSettings>()->MinChipDamage;
+    Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), LastHit);
+
+    const auto Defeat = [&](FGameplayTag Role) {
+        const auto Id = Server.Resident(Server.Opponent, Role);
+        const auto Row = MythicCurrency::ResolveNpc(*Server.World, Id);
+        auto *Victim = Row.IsSet() ? Server.Living->ClaimHit(Row.GetEntity(), Id) : nullptr;
+        if (!TestTrue(TEXT("target holds the requested assignment"), Victim && Victim->GetRoleTag() == Role)) return false;
+        auto Context = Source->MakeEffectContext();
+        FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
+        const auto Hit = Source->MakeOutgoingSpec(MythicWeaponDamage::GetApplicationEffectClass(), 1.f, Context);
+        if (!Hit.IsValid()) return false;
+        Victim->Abilities().SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), LastHit);
+        Source->ApplyGameplayEffectSpecToTarget(*Hit.Data, &Victim->Abilities());
+        return TestEqual(TEXT("a lethal strike consumes the last health"), Victim->Abilities().GetNumericAttribute(
+            UMythicAttributeSet_Life::GetHealthAttribute()), 0.f)
+            && TestTrue(TEXT("the Mass target dies"), Victim->Health().IsDead());
+    };
+
+    if (!Defeat(MythicTestIdentity::GuardRole())) return false;
+    TestEqual(TEXT("an opponent with a different role gives no credit"),
+        Journal->GetQuestState(Server.Patrol), EMythicQuestState::Active);
+    if (!Defeat(Server.Patrol->FactionAuthorization.TargetRole)) return false;
+    TestEqual(TEXT("the assigned opponent completes the patrol"),
+        Journal->GetQuestState(Server.Patrol), EMythicQuestState::Completed);
+    TestFalse(TEXT("completion revokes temporary authority"), Server.Law->HasQuestAuthorization(Server.Player, *Server.Patrol));
     return true;
 }
 

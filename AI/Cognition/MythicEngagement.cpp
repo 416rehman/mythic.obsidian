@@ -1,6 +1,6 @@
 #include "AI/Cognition/MythicEngagement.h"
 
-#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "Engine/World.h"
 #include "MassSimulationSubsystem.h"
 #include "ProfilingDebugging/CountersTrace.h"

@@ -49,6 +49,7 @@ public:
     bool AllowsAbility(FGameplayAbilitySpecHandle Handle) const;
     bool TryStrike(const FMythicStrikeTarget &Victim);
     void RefreshCombatScaling();
+    void SetEmotions(uint8 Desired);
 
 private:
     friend class UMythicLivingWorldSubsystem;
@@ -85,6 +86,7 @@ private:
     FGameplayTag Kind;
     float CenterHeight = 0.f;
     float BodyScale = 1.f;
+    uint8 ActiveEmotions = 0;
     uint64 Activation = 0;
     bool bCivilian = false;
 };

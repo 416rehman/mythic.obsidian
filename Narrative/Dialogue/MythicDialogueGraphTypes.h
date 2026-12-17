@@ -84,15 +84,15 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Dialogue")
     FString GraphId;
 
-    // Named-NPC identity key (matches AMythicNPCCharacter::QuestNpcTag). Valid = this graph binds to that NPC only.
+    /** Optional identity tag from the speaker's assignment. This takes priority over role and faction. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Dialogue")
     FGameplayTag NpcTag;
 
-    // Role resolution key (cognitive brain GetRole). Empty = not role-keyed.
+    /** If set, the speaker must hold this role. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Dialogue")
     FGameplayTag Role;
 
-    // Faction resolution key (faction database FactionTag). Empty = not faction-keyed.
+    /** If set, the speaker must belong to this faction. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Dialogue")
     FGameplayTag Faction;
 

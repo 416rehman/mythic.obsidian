@@ -414,7 +414,7 @@ bool FMythicMassEffectStackTest::RunTest(const FString&) {
     using namespace MythicEffectStudy;
     FCohort Group;
     if (!TestNotNull(TEXT("Test world"), Group.Fixture.World)) return false;
-    const int32 Slots = UMythicPopulationSettings::Get().EmbodimentPool.HuskLimit(Group.Fixture.World->GetNetMode());
+    const int32 Slots = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Group.Fixture.World->GetNetMode());
     int32 Count = Slots + 1;
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRecipients="), Count);
     int32 Available = Slots;

@@ -47,6 +47,7 @@ public:
 
     /** Borrow the existing leader key until the next roster edit. */
     const FString *FindLeaderKey(const FMythicEntityId &CompanionEntityId) const;
+    FMythicNpcMemory *FindMemory(const FMythicEntityId &Id);
     uint64 GetBindingRevision() const { return BindingRevision; }
 
     TConstArrayView<FMythicPartyMember> PartyView(const FString &PlayerKey) const;

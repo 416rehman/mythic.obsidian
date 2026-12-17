@@ -5,7 +5,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AI/MythicTags_AI.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "AI/NPCs/MythicNpcHusk.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Engine/Engine.h"
@@ -331,30 +333,6 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    TArray<const UClass *> CombatantClasses;
-    TSet<FTopLevelAssetPath> CombatantClassPaths;
-    Registry.GetDerivedClassNames({AMythicNPCCharacter::StaticClass()->GetClassPathName()}, {}, CombatantClassPaths);
-    TArray<FTopLevelAssetPath> SortedClassPaths = CombatantClassPaths.Array();
-    SortedClassPaths.Sort([](const FTopLevelAssetPath &Left, const FTopLevelAssetPath &Right) {
-        return Left.ToString() < Right.ToString();
-    });
-    for (const FTopLevelAssetPath &ClassPath : SortedClassPaths) {
-        const UClass *EnemyClass = LoadClass<AMythicNPCCharacter>(nullptr, *ClassPath.ToString());
-        if (!EnemyClass || EnemyClass->IsNative()
-            || EnemyClass->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists)
-            || EnemyClass->GetName().StartsWith(TEXT("SKEL_")) || EnemyClass->GetName().StartsWith(TEXT("REINST_"))) {
-            continue;
-        }
-        const AMythicNPCCharacter *Enemy = EnemyClass->GetDefaultObject<AMythicNPCCharacter>();
-        // An attack ability is what makes a body combat-trained and level-scaled; the band is for the normal tier.
-        if (Enemy->GetAttackAbility().Get() && GetAITierInt(Enemy->GetEnemyTier()) == GetAITierInt(AI_TIER_NORMAL)) {
-            CombatantClasses.Add(EnemyClass);
-        }
-    }
-    if (!TestFalse(TEXT("the project ships normal-tier combatants to measure"), CombatantClasses.IsEmpty())) {
-        return false;
-    }
-
     UGameInstance *GameInstance = NewObject<UGameInstance>(GEngine);
     GameInstance->InitializeStandalone();
     ON_SCOPE_EXIT {
@@ -398,15 +376,21 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
     const int32 TopLevel = TopDangerLevel + FMath::Max(0, FMath::RoundToInt(WorldItemLevelBase) - 1);
 
     TArray<FCombatant> Combatants;
-    for (const UClass *EnemyClass : CombatantClasses) {
-        const AMythicNPCCharacter *Enemy = EnemyClass->GetDefaultObject<AMythicNPCCharacter>();
+    const auto& Kinds = MythicNpcSpawner::GetKinds();
+    const auto& Roles = MythicNpcSpawner::GetRoles();
+    for (const auto& Kind : Kinds.Definitions) {
+        const auto& Body = Kind->Body;
+        if (!Body.Attack) continue;
+        const bool bNormal = Kind.Get() == Kinds.RoleKind
+            ? Roles.Assignments.ContainsByPredicate([&](const auto& Job) {
+                return !Job.bPracticeTarget && Kind->ResolveTier(&Job) == AI_TIER_NORMAL;
+            }) : Body.Tier == AI_TIER_NORMAL;
+        if (!bNormal) continue;
         FCombatant &Combatant = Combatants.AddDefaulted_GetRef();
-        Combatant.Name = EnemyClass->GetName();
-        Combatant.Name.RemoveFromEnd(TEXT("_C"));
-        Combatant.Tier = Enemy->GetEnemyTier();
-        Combatant.AbilitySystem = MakeAbilitySystemLike(*World, *EnemyClass);
-        // AMythicNPCCharacter commits its instant baselines before its lasting layers.
-        TArray<TSubclassOf<UGameplayEffect>> EnemyEffects = Enemy->GetDefaultGameplayEffects();
+        Combatant.Name = Kind->Profile.KindTag.ToString();
+        Combatant.Tier = AI_TIER_NORMAL;
+        Combatant.AbilitySystem = MakeAbilitySystemLike(*World, *AMythicNpcHusk::StaticClass());
+        TArray<TSubclassOf<UGameplayEffect>> EnemyEffects = Body.Effects;
         EnemyEffects.StableSort([](const TSubclassOf<UGameplayEffect> &Left, const TSubclassOf<UGameplayEffect> &Right) {
             return IsInstant(Left) && !IsInstant(Right);
         });
@@ -415,6 +399,7 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
             return false;
         }
     }
+    if (!TestFalse(TEXT("The project ships normal-tier combatants to measure"), Combatants.IsEmpty())) return false;
     FString CombatantNames;
     for (const FCombatant &Combatant : Combatants) {
         CombatantNames += (CombatantNames.IsEmpty() ? TEXT("") : TEXT(", ")) + Combatant.Name;

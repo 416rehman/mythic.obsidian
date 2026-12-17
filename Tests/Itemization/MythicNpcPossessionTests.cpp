@@ -5,11 +5,12 @@
 #include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "EngineUtils.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GameFramework/PlayerState.h"
 #include "Itemization/Affixes/MythicItemizationHash.h"
+#include "Mass/MythicNpcAgent.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "Mythic.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -38,7 +39,6 @@
 #include "Settings/MythicCombatSettings.h"
 #include "Subsystem/SaveSystem/World/SavedWorldActor.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
-#include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -124,12 +124,11 @@ AMythicWorldItem *FindDrop(UWorld &World, int32 &Count, FGuid ItemId = {}) {
 struct FGuard {
     FMythicNpcSpawn NpcRow;
     FMassEntityHandle Entity;
-    AMythicNPCCharacter *Actor = nullptr;
+    AMythicNpcHusk *Actor = nullptr;
 
     UMythicInventoryComponent *Admit(UMythicLivingWorldSubsystem &Living, const FVector &Location) {
         auto *Mass = Living.GetWorld()->GetSubsystem<UMassEntitySubsystem>();
-        auto *Class = MythicNpcSpawner::GetKinds().LoadRoleBody();
-        if (!Mass || !Class) return nullptr;
+        if (!Mass) return nullptr;
         FMythicNpcSpawnRequest Request;
         Request.Location = Location;
         Request.Cell = Living.GetTerritoryGrid()->WorldToCell(Location);
@@ -143,7 +142,9 @@ struct FGuard {
             Manager, MakeArrayView(&NpcRow, 1), EMythicNpcParts::Debug);
         if (Created.Num() != 1 || !Manager.IsEntityValid(Created[0])) return nullptr;
         Entity = Created[0];
-        Actor = Living.AcquireEmbodiedActor(Entity, Class, Location, FRotator::ZeroRotator);
+        const MythicNpcSpawner::FAgentSite Site{Entity, Location};
+        MythicNpcSpawner::ActivateAgents(Manager, Living, MakeArrayView(&Site, 1));
+        Actor = MythicTestIdentity::BorrowForEffect(Living, Entity);
         if (!Actor) return nullptr;
         return Actor->GetEquipmentInventory();
     }
@@ -276,7 +277,7 @@ bool RunAuthority(UWorld &World, APlayerController &Observer) {
         || !Registry->HasPendingPossessions(Id, Incident) || Source->GetNumSlots()) return false;
     Body->ServerPublishLoot();
     if (!Registry->HasPendingPossessions(Id, Incident) || !Body->Destroy()
-        || !Living->ReleaseEmbodiedActor(Guard.Entity, Guard.Actor)) return false;
+        || !MythicTestIdentity::ReleaseEffectHost(*Living, Guard.Entity)) return false;
     UE_LOG(Myth, Display, TEXT("MythicPossessionQA escrow captured=%d"), bCaptured);
 
     Living->RetryNpcPossessions();
@@ -355,14 +356,14 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
     Registry->DiscardTemporaryNpcInventory(Victim);
     Test.TestFalse(TEXT("a different inventory cannot claim this death"),
         Living->SettleNpcPossessions(Victim, Incident, Location, Destination, nullptr));
-    Test.TestFalse(TEXT("pooling cannot destroy unrecorded live items"), First.Actor->ArchiveResidentInventory());
+    Test.TestFalse(TEXT("pooling cannot destroy unrecorded live items"), First.Actor->GetEquipment().Archive());
     if (!Test.TestTrue(TEXT("missing body retains the exact items"),
         Living->SettleNpcPossessions(Victim, Incident, Location, Source, nullptr) && !Source->GetNumSlots()
         && Registry->HasPendingPossessions(Victim, Incident))) return;
     Test.TestFalse(TEXT("repeating the same death cannot admit a second delivery"),
         Living->SettleNpcPossessions(Victim, Incident, Location, Source, nullptr));
     if (!Test.TestTrue(TEXT("the body returns to the normal pool"),
-        Living->ReleaseEmbodiedActor(First.Entity, First.Actor))) return;
+        MythicTestIdentity::ReleaseEffectHost(*Living, First.Entity))) return;
     Test.TestFalse(TEXT("a second death cannot overwrite escrow"),
         Living->SettleNpcPossessions(Victim, FGuid::NewGuid(), Location, nullptr, nullptr));
     if (!Test.TestTrue(TEXT("reloading discarded the temporary profile and retained only the pending receipt"),
@@ -415,17 +416,14 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
         && !Source->GetAllSlots().ContainsByPredicate([&](const auto &Slot) {
             return Slot.SlottedItemInstance && Slot.SlottedItemInstance->GetItemInstanceGuid() == Guid;
         }))) return;
-    const auto &Pool = UMythicPopulationSettings::Get().EmbodimentPool;
-    if (Pool.bEnableEmbodimentPooling && Pool.EmbodimentPoolMaxPerClass > 0) {
-        Test.TestTrue(TEXT("the same GAS husk is reused"), Second.Actor == First.Actor);
-    }
+    Test.TestTrue(TEXT("the same GAS husk is reused"), Second.Actor == First.Actor);
     const auto Other = Second.NpcRow.Identity.GetEntityId();
     Source->InitializeSlots();
     UMythicItemInstance *Transferred[] = {Recovered};
     if (!Test.TestTrue(TEXT("the next resident now owns the same physical gift"),
         Source->TryInsertItemsIntoEmptyCarriedSlots(Transferred, true))) return;
     if (!Test.TestTrue(TEXT("an archived resident can die after the live profile has retired"),
-        Living->ReleaseEmbodiedActor(Second.Entity, Second.Actor) && Second.Die(*Living, OtherIncident)
+        MythicTestIdentity::ReleaseEffectHost(*Living, Second.Entity) && Second.Die(*Living, OtherIncident)
         && Living->SettleNpcPossessions(Other, OtherIncident, Location, nullptr, nullptr)
         && Checkpoint(*Registry))) return;
     Living->RetryNpcPossessions();

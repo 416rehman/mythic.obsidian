@@ -30,24 +30,29 @@ struct MYTHIC_API FMythicNpcFightFragment : public FMassFragment {
 
     FMythicEntityId Opponent;
     FMythicEntityId Focus;
-    EMythicEncounterMode Reaction = EMythicEncounterMode::Idle;
-    float NaturalWindup = 0.f;
     double RetreatUntil = 0.;
-    int32 SightIndex = INDEX_NONE;
     double RememberUntil = 0.;
     double LastStrikeTurn = 0.;
     double ApproachUntil = 0.;
+    float NaturalWindup = 0.f;
+    float ThreatDecay = 0.f;
+    int32 SightIndex = INDEX_NONE;
     float Awareness = 0.f;
     float Pursuit = 0.f;
     float Reach = 0.f;
     float Temperament = 1.f;
     float StartingPressure = 0.f;
+    EMythicEncounterMode Reaction = EMythicEncounterMode::Idle;
     bool bAssessed = false;
     bool bYoung = false;
     bool bOrdered = false;
     bool bRanged = false;
 
-    void Remember(const FMythicEntityId& Target, double Now, bool bOrder);
+    void Order(const FMythicEntityId& Target, double Now);
+    void RememberHit(const FMythicEntityId& Target, double Now, float Strength, float Duration);
+    float ThreatAt(double Now) const {
+        return Focus.IsValid() && RememberUntil > Now ? static_cast<float>(RememberUntil - Now) * ThreatDecay : 0.f;
+    }
 };
 
 struct MYTHIC_API FMythicNpcFloor {

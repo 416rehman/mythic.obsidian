@@ -23,10 +23,10 @@
 #include "World/LivingWorld/MythicCellSpatialIndex.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "AI/Party/PartySubsystem.h"
-#include "AI/NPCs/MythicAIController.h"
+#include "Mass/MythicNpcAgent.h"
 #include "Interaction/MythicInteractionComponent.h"
 #include "AI/Cognition/CognitiveTypes.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "Settings/MythicDecisionSettings.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Objectives/ObjectiveDefinition.h"
@@ -727,24 +727,24 @@ bool FLivingWorldBeliefDecayTest::RunTest(const FString &Parameters) {
     const float Rate = 0.005f;
 
     {
-        const float OneStep = UMythicCognitiveBrainComponent::DecayBeliefConfidence(1.0f, Rate, 300.0);
-        const float StepA = UMythicCognitiveBrainComponent::DecayBeliefConfidence(1.0f, Rate, 120.0);
-        const float TwoStep = UMythicCognitiveBrainComponent::DecayBeliefConfidence(StepA, Rate, 180.0);
+        const float OneStep = UMythicCognitiveBrainSubsystem::DecayBeliefConfidence(1.0f, Rate, 300.0);
+        const float StepA = UMythicCognitiveBrainSubsystem::DecayBeliefConfidence(1.0f, Rate, 120.0);
+        const float TwoStep = UMythicCognitiveBrainSubsystem::DecayBeliefConfidence(StepA, Rate, 180.0);
         TestTrue(TEXT("decay telescopes: 120s + 180s == 300s"), FMath::IsNearlyEqual(OneStep, TwoStep, 1e-4f));
     }
 
     {
-        const float Result = UMythicCognitiveBrainComponent::DecayBeliefConfidence(0.8f, Rate, -100.0);
+        const float Result = UMythicCognitiveBrainSubsystem::DecayBeliefConfidence(0.8f, Rate, -100.0);
         TestEqual(TEXT("negative delta is a no-op (no amplification)"), Result, 0.8f);
     }
 
     {
-        const float Result = UMythicCognitiveBrainComponent::DecayBeliefConfidence(0.8f, 0.0f, 9999.0);
+        const float Result = UMythicCognitiveBrainSubsystem::DecayBeliefConfidence(0.8f, 0.0f, 9999.0);
         TestEqual(TEXT("zero rate preserves confidence"), Result, 0.8f);
     }
 
     {
-        const float Result = UMythicCognitiveBrainComponent::DecayBeliefConfidence(1.0f, Rate, 100.0);
+        const float Result = UMythicCognitiveBrainSubsystem::DecayBeliefConfidence(1.0f, Rate, 100.0);
         TestTrue(TEXT("positive decay reduces confidence below the original"), Result < 1.0f && Result > 0.0f);
     }
 
@@ -814,15 +814,15 @@ bool FLivingWorldIntentionHysteresisTest::RunTest(const FString &Parameters) {
     const float Hys = 0.2f;
 
     TestFalse(TEXT("tiny improvement within margin → keep current"),
-              UMythicCognitiveBrainComponent::ShouldOverrideIntention(0.55f, 0.50f, Hys));
+              UMythicCognitiveBrainSubsystem::ShouldOverrideIntention(0.55f, 0.50f, Hys));
     TestTrue(TEXT("improvement at exactly the margin → override"),
-             UMythicCognitiveBrainComponent::ShouldOverrideIntention(0.70f, 0.50f, Hys));
+             UMythicCognitiveBrainSubsystem::ShouldOverrideIntention(0.70f, 0.50f, Hys));
     TestTrue(TEXT("large improvement → override"),
-             UMythicCognitiveBrainComponent::ShouldOverrideIntention(0.95f, 0.50f, Hys));
+             UMythicCognitiveBrainSubsystem::ShouldOverrideIntention(0.95f, 0.50f, Hys));
     TestFalse(TEXT("lower utility → keep current"),
-              UMythicCognitiveBrainComponent::ShouldOverrideIntention(0.40f, 0.50f, Hys));
+              UMythicCognitiveBrainSubsystem::ShouldOverrideIntention(0.40f, 0.50f, Hys));
     TestTrue(TEXT("zero hysteresis: equal utility overrides"),
-             UMythicCognitiveBrainComponent::ShouldOverrideIntention(0.50f, 0.50f, 0.0f));
+             UMythicCognitiveBrainSubsystem::ShouldOverrideIntention(0.50f, 0.50f, 0.0f));
 
     return true;
 }
@@ -1198,26 +1198,6 @@ bool FMythicInteractionFocusTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("cone 0: in-range-behind excluded, out-of-range-in-cone picked"),
                   I::SelectFocusedInteractable(Cands, 0.0f), 1);
     }
-
-    return true;
-}
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicPatrolRingTest,
-    "Mythic.AI.PatrolRing",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicPatrolRingTest::RunTest(const FString &Parameters) {
-    const FMythicCellCoord A(10, 10);
-    auto Leg = [&](int32 i) { return AMythicAIController::GetPatrolCell(A, i); };
-
-    TestEqual(TEXT("leg 0 = East (X+1)"), Leg(0).X, 11);  TestEqual(TEXT("leg 0 Y"), Leg(0).Y, 10);
-    TestEqual(TEXT("leg 1 = North (Y+1)"), Leg(1).Y, 11); TestEqual(TEXT("leg 1 X"), Leg(1).X, 10);
-    TestEqual(TEXT("leg 2 = West (X-1)"), Leg(2).X, 9);   TestEqual(TEXT("leg 2 Y"), Leg(2).Y, 10);
-    TestEqual(TEXT("leg 3 = South (Y-1)"), Leg(3).Y, 9);  TestEqual(TEXT("leg 3 X"), Leg(3).X, 10);
-    TestEqual(TEXT("leg 4 wraps to East X"), Leg(4).X, 11); TestEqual(TEXT("leg 4 wraps to East Y"), Leg(4).Y, 10);
-    TestEqual(TEXT("leg -1 → South X"), Leg(-1).X, 10); TestEqual(TEXT("leg -1 → South Y"), Leg(-1).Y, 9);
 
     return true;
 }
@@ -1630,20 +1610,25 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicThreatTargetingTest::RunTest(const FString &Parameters) {
-    using A = AMythicAIController;
-
-    { TArray<float> T = {1.0f, 5.0f, 3.0f}; TestEqual(TEXT("picks the max threat"), A::SelectHighestThreatIndex(T), 1); }
-    { TArray<float> T = {0.0f, 0.0f}; TestEqual(TEXT("all-zero threat → NONE (fall back to closest)"), A::SelectHighestThreatIndex(T), (int32)INDEX_NONE); }
-    TestEqual(TEXT("empty → NONE"), A::SelectHighestThreatIndex(TArray<float>()), (int32)INDEX_NONE);
-    { TArray<float> T = {4.0f, 4.0f, 2.0f}; TestEqual(TEXT("tie → first max"), A::SelectHighestThreatIndex(T), 0); }
-    { TArray<float> T = {-1.0f, 0.5f}; TestEqual(TEXT("negative ignored, positive wins"), A::SelectHighestThreatIndex(T), 1); }
-
-    TestEqual(TEXT("damage × multiplier"), A::ComputeThreatDelta(10.0f, 1.5f, 0.0f), 15.0f);
-    TestEqual(TEXT("+ flat bonus (taunt)"), A::ComputeThreatDelta(10.0f, 1.0f, 100.0f), 110.0f);
-    TestEqual(TEXT("bonus-only (zero damage)"), A::ComputeThreatDelta(0.0f, 2.0f, 50.0f), 50.0f);
-    TestEqual(TEXT("negative damage → no contribution"), A::ComputeThreatDelta(-10.0f, 2.0f, 5.0f), 5.0f);
-    TestEqual(TEXT("negative multiplier → no contribution"), A::ComputeThreatDelta(10.0f, -2.0f, 5.0f), 5.0f);
-
+    const auto A = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
+    const auto B = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
+    const float Memory = MythicEncounter::GetTuning().Assessment.StruckMemorySeconds;
+    if (!TestTrue(TEXT("A blow has an authored memory"), Memory > 0.f)) return false;
+    FMythicNpcFightFragment Fight;
+    Fight.RememberHit(A, 0., 10.f, Memory);
+    Fight.RememberHit(B, 0., 10.f, Memory);
+    TestTrue(TEXT("An equally strong hit keeps the first target"), Fight.Focus == A);
+    const double Half = Memory * .5;
+    TestEqual(TEXT("The wound fades over its memory"), Fight.ThreatAt(Half), 5.f, UE_KINDA_SMALL_NUMBER);
+    Fight.RememberHit(B, Half, 6.f, Memory);
+    Fight.RememberHit(B, Half, 3.f, Memory);
+    TestTrue(TEXT("Fresh blows overtake a fading wound and add up for the same attacker"),
+        Fight.Focus == B && FMath::IsNearlyEqual(Fight.ThreatAt(Half), 9.f));
+    Fight.Order(A, Half);
+    Fight.RememberHit(B, Half, 20.f, Memory);
+    TestTrue(TEXT("An active order takes precedence over a wound"), Fight.Focus == A && Fight.bOrdered);
+    Fight.RememberHit(B, Fight.RememberUntil, 1.f, Memory);
+    TestTrue(TEXT("The next blow can take focus when the order ends"), Fight.Focus == B && !Fight.bOrdered);
     return true;
 }
 
@@ -2336,91 +2321,6 @@ bool FMythicEquipRequirementTest::RunTest(const FString &Parameters) {
         TestTrue(TEXT("owner has required tag → equippable"), Meets(Req, HasReq));
         TestFalse(TEXT("owner lacks required tag → blocked"), Meets(Req, NoTags));
     }
-
-    return true;
-}
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicAISightSanitizeTest,
-    "Mythic.AI.SanitizePerception",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicAISightSanitizeTest::RunTest(const FString &Parameters) {
-    {
-        float S = 1500.0f, L = 2000.0f, A = 90.0f;
-        AMythicAIController::SanitizePerception(S, L, A);
-        TestEqual(TEXT("sane sight kept"), S, 1500.0f);
-        TestEqual(TEXT("sane lose-sight kept"), L, 2000.0f);
-        TestEqual(TEXT("sane angle kept"), A, 90.0f);
-    }
-    {
-        float S = 1500.0f, L = 1000.0f, A = 90.0f;
-        AMythicAIController::SanitizePerception(S, L, A);
-        TestEqual(TEXT("lose-sight clamped up to sight"), L, 1500.0f);
-    }
-    {
-        float S = 1000.0f, L = 1000.0f, A = 270.0f;
-        AMythicAIController::SanitizePerception(S, L, A);
-        TestEqual(TEXT("over-wide angle clamped to 180"), A, 180.0f);
-    }
-    {
-        float S = 1000.0f, L = 1000.0f, A = -30.0f;
-        AMythicAIController::SanitizePerception(S, L, A);
-        TestEqual(TEXT("negative angle clamped to 0"), A, 0.0f);
-    }
-    {
-        float S = -100.0f, L = -50.0f, A = 90.0f;
-        AMythicAIController::SanitizePerception(S, L, A);
-        TestEqual(TEXT("negative sight clamped to 0"), S, 0.0f);
-        TestTrue(TEXT("lose-sight ≥ sight after sanitise"), L >= S);
-    }
-
-    return true;
-}
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicAIClosestHostileTest,
-    "Mythic.AI.ClosestHostile",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicAIClosestHostileTest::RunTest(const FString &Parameters) {
-    using A = AMythicAIController;
-
-    TestEqual(TEXT("empty → none"), A::SelectClosestHostileIndex({}), (int32)INDEX_NONE);
-
-    {
-        const float D[] = {400.0f};
-        TestEqual(TEXT("single → 0"), A::SelectClosestHostileIndex(D), 0);
-    }
-    {
-        const float D[] = {900.0f, 100.0f, 625.0f};
-        TestEqual(TEXT("nearest wins"), A::SelectClosestHostileIndex(D), 1);
-    }
-    {
-        const float D[] = {250.0f, 250.0f, 800.0f};
-        TestEqual(TEXT("tie → first"), A::SelectClosestHostileIndex(D), 0);
-    }
-
-    return true;
-}
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicAILeashTest,
-    "Mythic.AI.PursuitLeash",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicAILeashTest::RunTest(const FString &Parameters) {
-    using A = AMythicAIController;
-
-    TestFalse(TEXT("range 0 → no leash even far away"), A::ShouldReleaseLeash( 9.9e8f, 0.0f));
-    TestFalse(TEXT("range negative → no leash"), A::ShouldReleaseLeash(9.9e8f, -1.0f));
-
-    TestFalse(TEXT("within leash → stay"), A::ShouldReleaseLeash( 10000.0f, 40000.0f));
-    TestFalse(TEXT("exactly at leash → stay"), A::ShouldReleaseLeash(40000.0f, 40000.0f));
-    TestTrue(TEXT("beyond leash → release"), A::ShouldReleaseLeash(50000.0f, 40000.0f));
 
     return true;
 }

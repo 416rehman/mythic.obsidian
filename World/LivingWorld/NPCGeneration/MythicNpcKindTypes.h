@@ -7,7 +7,6 @@
 
 class UMythicEntityIdentityDefinition;
 class UItemDefinition;
-class AMythicNPCCharacter;
 struct FMythicEntityId;
 class UAnimSequenceTransformProviderData;
 class UMaterialInterface;
@@ -59,10 +58,6 @@ struct MYTHIC_API FMythicNpcProfile {
     /** Cover shown to strangers. Scheduled roles can provide their own public identity. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kind|Presentation")
     TSoftObjectPtr<UMythicEntityIdentityDefinition> PublicIdentityDefinition;
-
-    /** Character class used to validate the combat setup of a scheduled kind. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kind|Presentation")
-    TSoftClassPtr<AMythicNPCCharacter> EmbodimentClass;
 
     /** Wild kinds occupy biome homes. Domestic kinds use livestock anchors. Scheduled kinds follow roles. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kind|Habitat")

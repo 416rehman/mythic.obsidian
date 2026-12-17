@@ -28,7 +28,7 @@ struct FMythicAdmissionRank {
 class FMythicPopulationAdmission {
 public:
     static void ShareHusks(ENetMode Mode, TArrayView<int32> Demand) {
-        const auto &Pool = UMythicPopulationSettings::Get().EmbodimentPool;
+        const auto &Pool = UMythicPopulationSettings::Get().HuskPool;
         int32 Remaining = Pool.HuskLimit(Mode);
         int32 Players = Demand.Num();
         for (auto &Count : Demand) Count = FMath::Min(Count, Pool.HusksPerPlayer);

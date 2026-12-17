@@ -147,7 +147,7 @@ bool FMythicMountTest::RunTest(const FString&) {
         TestTrue(TEXT("Resume movement from the exact stop"), !Manager.DoesEntityHaveElement<FMassCustomMovementTag>(Animal)
             && Views->Resolve(Subject) == Animal && Manager.GetFragmentDataChecked<FTransformFragment>(Animal).GetTransform().Equals(Feet)
             && Manager.GetFragmentDataChecked<FMythicDomesticFragment>(Animal).Center.Equals(Feet.GetLocation()));
-        Views->Update(Manager, *Living);
+        Views->Update(Manager);
         TestFalse(TEXT("The original site no longer yields the animal"), Discover(FVector::ZeroVector));
         TestEqual(TEXT("A moved animal appears at its new location"), Discover(Feet.GetLocation()), bViewer);
         TestFalse(TEXT("The last offer expired"), Mount());

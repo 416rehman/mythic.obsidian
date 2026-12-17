@@ -2,14 +2,13 @@
 #include "MythicCorpse.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Character/Appearance/MythicAppearanceRenderer.h"
 #endif
 
 #include "MythicCorpseConfig.h"
 #include "MythicCorpseHazardSubsystem.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "AnimationRuntime.h"
-#include "Components/CapsuleComponent.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Replication/MythicNpcReplication.h"
@@ -17,7 +16,6 @@
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimSequenceBase.h"
 #include "Character/Appearance/MythicAppearanceCatalog.h"
-#include "Character/Appearance/MythicAppearanceRenderer.h"
 #include "Components/SceneComponent.h"
 #include "Components/PoseableMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -29,7 +27,6 @@
 #include "Engine/LocalPlayer.h"
 #include "Engine/SkeletalMesh.h"
 #include "GameFramework/Controller.h"
-#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
@@ -95,7 +92,6 @@ constexpr float MaxBodyLaunchSpeed = 550.f;
 constexpr float ReferenceMassKg = 85.f;
 constexpr float RagdollBrakingDistance = 35.f;
 constexpr int32 MaxLocalRagdolls = 3;
-constexpr float DeathEntryBlendDuration = .14f;
 constexpr float OccupiedDecayRetry = 2.f;
 constexpr float ObservedDecayGrace = 4.f;
 constexpr float ObservedDecayRetry = .75f;
@@ -152,35 +148,6 @@ bool IsRagdollUpright(const USkinnedMeshComponent& Pose) {
     return Axis.Z > 30.f && Axis.Z > Axis.Size2D();
 }
 
-bool CanSeedRagdollFrom(const USkeletalMeshComponent& Pose, const USkeletalMesh& Rig, const UPhysicsAsset& PhysicsAsset) {
-    const USkeletalMesh* SourceMesh = Pose.GetSkeletalMeshAsset();
-    if (!SourceMesh || !Pose.IsRegistered() || Pose.GetComponentSpaceTransforms().IsEmpty()) {
-        return false;
-    }
-    const FReferenceSkeleton& Source = SourceMesh->GetRefSkeleton();
-    const FReferenceSkeleton& Target = Rig.GetRefSkeleton();
-    for (const USkeletalBodySetup* Body : PhysicsAsset.SkeletalBodySetups) {
-        if (!Body) {
-            return false;
-        }
-        int32 SourceBone = Source.FindBoneIndex(Body->BoneName);
-        int32 TargetBone = Target.FindBoneIndex(Body->BoneName);
-        if (SourceBone == INDEX_NONE || TargetBone == INDEX_NONE) {
-            return false;
-        }
-        for (; SourceBone != INDEX_NONE && TargetBone != INDEX_NONE;
-            SourceBone = Source.GetParentIndex(SourceBone), TargetBone = Target.GetParentIndex(TargetBone)) {
-            if (Source.GetBoneName(SourceBone) != Target.GetBoneName(TargetBone)) {
-                return false;
-            }
-        }
-        if (SourceBone != TargetBone) {
-            return false;
-        }
-    }
-    return true;
-}
-
 struct FRagdollLaunch {
     int32 SimulatedBodies = 0;
     double MaxSeedGap = 0.0;
@@ -233,6 +200,35 @@ FRagdollLaunch LaunchRagdoll(USkeletalMeshComponent& Rig, const UPhysicsAsset& A
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+static bool FitsRagdollRig(const USkeletalMeshComponent& Pose, const USkeletalMesh& Rig, const UPhysicsAsset& PhysicsAsset) {
+    const USkeletalMesh* SourceMesh = Pose.GetSkeletalMeshAsset();
+    if (!SourceMesh || !Pose.IsRegistered() || Pose.GetComponentSpaceTransforms().IsEmpty()) {
+        return false;
+    }
+    const FReferenceSkeleton& Source = SourceMesh->GetRefSkeleton();
+    const FReferenceSkeleton& Target = Rig.GetRefSkeleton();
+    for (const USkeletalBodySetup* Body : PhysicsAsset.SkeletalBodySetups) {
+        if (!Body) {
+            return false;
+        }
+        int32 SourceBone = Source.FindBoneIndex(Body->BoneName);
+        int32 TargetBone = Target.FindBoneIndex(Body->BoneName);
+        if (SourceBone == INDEX_NONE || TargetBone == INDEX_NONE) {
+            return false;
+        }
+        for (; SourceBone != INDEX_NONE && TargetBone != INDEX_NONE;
+            SourceBone = Source.GetParentIndex(SourceBone), TargetBone = Target.GetParentIndex(TargetBone)) {
+            if (Source.GetBoneName(SourceBone) != Target.GetBoneName(TargetBone)) {
+                return false;
+            }
+        }
+        if (SourceBone != TargetBone) {
+            return false;
+        }
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicFittedPoseDriverTest, "Mythic.Appearance.FittedPoseDriver",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
@@ -266,7 +262,7 @@ bool FMythicFittedPoseDriverTest::RunTest(const FString&) {
         TestTrue(TEXT("Selected driver is the actual equipped fitted head"), Head && Pose == Head);
         auto* Rig = (bFemale ? FemaleRagdollRig : MaleRagdollRig).LoadSynchronous();
         const auto* Physics = Rig ? Rig->GetPhysicsAsset() : nullptr;
-        TestTrue(TEXT("The corpse can seed its matching rig from this live fitted component"), Pose && Rig && Physics && CanSeedRagdollFrom(*Pose, *Rig, *Physics));
+        TestTrue(TEXT("Fitted head and corpse rig share the physics bone chains"), Pose && Rig && Physics && FitsRagdollRig(*Pose, *Rig, *Physics));
         if (Head) Head->DestroyComponent();
     }
     World->DestroyWorld(false);
@@ -529,96 +525,53 @@ FTransform BindSocket(const USkeletalMesh &Rig, FName SocketName) {
 }
 }
 
-bool AMythicCorpse::ServerCaptureBody(const AActor &Source, const FVector &DeathVelocity,
-    const FMythicLethalBodyImpact &Impact) {
-    const auto *Husk = Cast<AMythicNpcHusk>(&Source);
-    const auto* Kind = Husk ? Husk->GetProfile() : nullptr;
-    const auto* Profile = Cast<AMythicNPCCharacter>(&Source);
-    auto* Driver = Profile ? Profile->GetMesh() : nullptr;
-    if (!HasAuthority() || !GetWorld() || (!Kind && !Driver)) return false;
+bool AMythicCorpse::ServerCaptureBody(const AMythicNpcHusk &Source, const FVector &DeathVelocity,
+                                      const FMythicLethalBodyImpact &Impact) {
+    const auto *Kind = Source.GetProfile();
+    if (!HasAuthority() || !GetWorld() || !Kind || !Kind->Body.Rig || Source.GetEntityId() != SourceEntityId) return false;
+    const auto *Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+    const auto Entity = Source.GetMassSource();
+    if (!Mass || !Mass->GetEntityManager().IsEntityActive(Entity)) return false;
+    const auto &Manager = Mass->GetEntityManager();
+    const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
+    if (!Identity || Identity->GetEntityId() != SourceEntityId) return false;
 
-    auto* Rig = Kind ? Kind->Body.Rig.Get() : Driver->GetSkeletalMeshAsset();
-    const auto* Renderer = Source.FindComponentByClass<UMythicAppearanceRenderer>();
-    const auto* Catalog = Kind && Kind->Body.Death ? nullptr : UMythicAppearanceCatalog::Get();
-    FMythicAppearancePublicState Outfit;
-    const auto* Appearance = Renderer ? &Renderer->GetPublicState() : nullptr;
-    FTransform MeshOffset = Kind ? Kind->MeshAtFeet(Husk->GetBodyScale()) : Driver->GetRelativeTransform();
-    uint8 Coat = 0;
-    if (Husk) {
-        const auto *Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
-        const auto Entity = Husk->GetMassSource();
-        if (!Rig || !Mass || !Mass->GetEntityManager().IsEntityValid(Entity)) return false;
-        const auto &Manager = Mass->GetEntityManager();
-        const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
-        if (!Identity || Identity->GetEntityId() != Husk->GetEntityId()) return false;
-        if (const auto *Key = Manager.GetFragmentDataPtr<FMythicNpcAnimationFragment>(Entity)) Coat = Key->Coat;
-        if (Catalog && Husk->GetEquipment().ResolveOutfit(*Identity, Husk->GetAttackClass() != nullptr, Outfit)) {
-            Appearance = &Outfit;
-        }
-    }
-
+    auto *Rig = Kind->Body.Rig.Get();
+    const FTransform MeshOffset = Kind->MeshAtFeet(Source.GetBodyScale());
     TArray<FMythicCorpseBodyPart> Captured;
-    if (Catalog && Appearance && !Appearance->Parts.IsEmpty()) {
-        const bool bReadsSockets = Appearance->Parts.ContainsByPredicate([Catalog](const FMythicAppearancePartState &Part) {
-            const FMythicAppearancePart *Definition = Catalog->FindPart(Part.Part);
-            return Definition && !Definition->Socket.IsNone();
-        });
-        if (!Husk && bReadsSockets && Driver->VisibilityBasedAnimTickOption != EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones) {
-            Driver->TickAnimation(0.f, false);
-            Driver->RefreshBoneTransforms();
-        }
-        for (const FMythicAppearancePartState &Part : Appearance->Parts) {
-            const FMythicAppearancePart *Definition = Catalog->FindPart(Part.Part);
-            if (!Definition || Definition->Mesh.IsNull()) return false;
-            FMythicCorpseBodyPart &Row = Captured.AddDefaulted_GetRef();
-            Row.AppearancePart = Part.Part;
-            Row.Colors = Part.Colors;
-            if (Husk) {
-                // A Mass body has no server bone pose. The fitted rig supplies the socket bind transform.
-                Row.RelativeTransform = Definition->Socket.IsNone() ? MeshOffset : BindSocket(*Rig, Definition->Socket) * MeshOffset;
-            } else {
-                const auto MeshWorld = Definition->Socket.IsNone() ? Driver->GetComponentTransform() : Driver->GetSocketTransform(Definition->Socket);
-                Row.RelativeTransform = MeshWorld.GetRelativeTransform(GetActorTransform());
-            }
-        }
-    } else if (Husk) {
+    if (Kind->Body.Death) {
         auto &Row = Captured.AddDefaulted_GetRef();
         Row.Mesh = Rig;
         Row.RelativeTransform = MeshOffset;
+        Row.KindTag = Kind->Profile.KindTag;
+        Row.DeathAnimation = Kind->Body.Death;
+        if (const auto *Key = Manager.GetFragmentDataPtr<FMythicNpcAnimationFragment>(Entity)) Row.CoatIndex = Key->Coat;
     } else {
-        TArray<USkeletalMeshComponent *> Meshes;
-        Profile->GetBodyMeshes(Meshes);
-        for (const USkeletalMeshComponent *Mesh : Meshes) {
-            if (Mesh && Mesh->GetSkeletalMeshAsset()) {
-                FMythicCorpseBodyPart &Row = Captured.AddDefaulted_GetRef();
-                Row.Mesh = Mesh->GetSkeletalMeshAsset();
-                Row.RelativeTransform = Mesh->GetComponentTransform().GetRelativeTransform(GetActorTransform());
-            }
+        const auto *Catalog = UMythicAppearanceCatalog::Get();
+        FMythicAppearancePublicState Outfit;
+        if (!Catalog || !Source.GetEquipment().ResolveOutfit(*Identity, Source.GetAttackClass() != nullptr, Outfit)
+            || Outfit.Parts.IsEmpty() || Outfit.Parts.Num() > MythicAppearanceLimits::Parts) return false;
+        Captured.Reserve(Outfit.Parts.Num());
+        for (const auto &Part : Outfit.Parts) {
+            const auto *Definition = Catalog->FindPart(Part.Part);
+            if (!Definition || Definition->Mesh.IsNull()) return false;
+            auto &Row = Captured.AddDefaulted_GetRef();
+            Row.AppearancePart = Part.Part;
+            Row.Colors = Part.Colors;
+            // The server has the fitted rig's bind transforms without evaluating an animation pose.
+            Row.RelativeTransform = Definition->Socket.IsNone() ? MeshOffset : BindSocket(*Rig, Definition->Socket) * MeshOffset;
         }
-    }
-    if (Captured.IsEmpty() || Captured.Num() > MythicAppearanceLimits::Parts) {
-        return false;
+        auto &Root = Captured[0];
+        Root.RagdollFrame = Outfit.Frame;
+        const auto *Motion = Config ? Config.Get() : GetDefault<UMythicCorpseConfig>();
+        const uint32 Seed = HashCombineFast(GetTypeHash(DeathIncidentId), GetTypeHash(SourceEntityId)) | 1u;
+        Root.DeathMotion = FMythicCorpseMotion::Resolve(Impact, DeathVelocity, Source.GetActorForwardVector(),
+            ReferenceMassKg * FMath::Cube(Source.GetBodyScale()), Seed, Motion->DeathMotion);
     }
 
-    FMythicCorpseBodyPart &FirstPart = Captured[0];
-    if (Husk) {
-        const auto *Views = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
-        const auto *View = Views ? Views->Find(Husk->GetMassSource()) : nullptr;
-        if (View) FirstPart.Replaces = View->Frame.Instance;
-    }
-    if (Kind && Kind->Body.Death) {
-        FirstPart.KindTag = Kind->Profile.KindTag;
-        FirstPart.CoatIndex = Coat;
-        FirstPart.DeathAnimation = Kind->Body.Death;
-    } else if (Appearance && Catalog) {
-        FirstPart.RagdollFrame = Appearance->Frame;
-        if (!Husk) FirstPart.PoseSource = const_cast<AMythicNPCCharacter *>(Profile);
-        const UCharacterMovementComponent *Movement = Profile ? Profile->GetCharacterMovement() : nullptr;
-        const UMythicCorpseConfig *MotionConfig = Config ? Config.Get() : GetDefault<UMythicCorpseConfig>();
-        const uint32 Seed = HashCombineFast(GetTypeHash(DeathIncidentId), GetTypeHash(SourceEntityId)) | 1u;
-        FirstPart.DeathMotion = FMythicCorpseMotion::Resolve(Impact, DeathVelocity, Source.GetActorForwardVector(),
-            Movement ? Movement->Mass : ReferenceMassKg, Seed, MotionConfig->DeathMotion);
-    }
+    auto &FirstPart = Captured[0];
+    const auto *Views = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    if (const auto *View = Views ? Views->Find(Entity) : nullptr) FirstPart.Replaces = View->Frame.Instance;
 
     FHitResult Floor;
     FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicCorpseGround), false, &Source);
@@ -626,18 +579,10 @@ bool AMythicCorpse::ServerCaptureBody(const AActor &Source, const FVector &Death
     const FVector Origin = GetActorLocation();
     if (GetWorld()->LineTraceSingleByObjectType(Floor, Origin + FVector::UpVector * 40.f,
             Origin - FVector::UpVector * 500.f, FCollisionObjectQueryParams(ECC_WorldStatic), Query)) {
-        FBox Bounds(ForceInit);
         const FVector Direction = GetActorTransform().InverseTransformVectorNoScale(FirstPart.DeathMotion.FallDirection);
         const float Bank = FirstPart.DeathMotion.ResolvePresentation().GroundBankDegrees;
-        // A dedicated server has the driver rig but never needs to stream an outfit to settle its loot.
         const FTransform Tilt = FirstPart.DeathAnimation ? FTransform::Identity : BodyTilt(1.f, Direction, Bank);
-        if (!FirstPart.AppearancePart.IsNone() && Rig) {
-            Bounds = Rig->GetBounds().GetBox().TransformBy(MeshOffset * Tilt);
-        } else {
-            for (const auto &Part : Captured) {
-                if (Part.Mesh) Bounds += Part.Mesh->GetBounds().GetBox().TransformBy(Part.RelativeTransform * Tilt);
-            }
-        }
+        const FBox Bounds = Rig->GetBounds().GetBox().TransformBy(MeshOffset * Tilt);
         const float HeightAdjustment = Bounds.IsValid ? Floor.ImpactPoint.Z + 4.f - (Origin.Z + Bounds.Min.Z) : 0.f;
         FirstPart.UprightHeightOffset = -HeightAdjustment;
         AddActorWorldOffset(FVector::UpVector * HeightAdjustment);
@@ -760,7 +705,6 @@ void AMythicCorpse::PlayAuthoredDeath() {
     Mesh->TickAnimation(0.f, false);
     Mesh->RefreshBoneTransforms();
     Mesh->SetComponentTickEnabled(true);
-    StartAuthoredPoseBlend(Age, Duration - Age);
     GetWorldTimerManager().SetTimer(BodyMotionTimer, this, &ThisClass::SettleAuthoredDeath, Duration - Age, false);
 }
 
@@ -771,60 +715,7 @@ void AMythicCorpse::SettleAuthoredDeath() {
     Mesh->TickAnimation(0.f, false);
     Mesh->RefreshBoneTransforms();
     Mesh->SetComponentTickEnabled(false);
-    FinishAuthoredPoseBlend();
     SetLocalMotion(FName(TEXT("AuthoredSettled")));
-}
-
-void AMythicCorpse::StartAuthoredPoseBlend(float Age, float Remaining) {
-    const AMythicNPCCharacter *Source = BodyParts[0].PoseSource.Get();
-    USkeletalMeshComponent *LiveMesh = Source ? Source->GetMesh() : nullptr;
-    USkeletalMeshComponent *AnimatedMesh = BodyMeshes[0];
-    if (!LiveMesh || LiveMesh->GetSkeletalMeshAsset() != AnimatedMesh->GetSkeletalMeshAsset() || Age > RagdollMaxStartAge
-        || !IsCloseToLocalView(*GetWorld(), GetActorLocation()) || !CanStartLocalTransition()) {
-        return;
-    }
-
-    EntryBonePose = LiveMesh->GetBoneSpaceTransforms();
-    if (EntryBonePose.IsEmpty() || EntryBonePose.Num() != AnimatedMesh->GetBoneSpaceTransformsView().Num()) {
-        EntryBonePose.Reset();
-        return;
-    }
-
-    EntryMeshTransform = LiveMesh->GetComponentTransform();
-    EntryBlendElapsed = 0.f;
-    EntryBlendDuration = FMath::Min(Remaining, DeathEntryBlendDuration);
-    AuthoredPoseBlend = NewObject<UPoseableMeshComponent>(this);
-    AuthoredPoseBlend->SetupAttachment(SceneRoot);
-    AuthoredPoseBlend->SetSkinnedAsset(AnimatedMesh->GetSkeletalMeshAsset());
-    AuthoredPoseBlend->SetWorldTransform(EntryMeshTransform);
-    AuthoredPoseBlend->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-    AuthoredPoseBlend->SetCanEverAffectNavigation(false);
-    AuthoredPoseBlend->RegisterComponent();
-    for (int32 Index = 0; Index < AnimatedMesh->GetNumMaterials(); ++Index) {
-        AuthoredPoseBlend->SetMaterial(Index, AnimatedMesh->GetMaterial(Index));
-    }
-    AuthoredPoseBlend->BoneSpaceTransforms = EntryBonePose;
-    AuthoredPoseBlend->MarkRefreshTransformDirty();
-    AuthoredPoseBlend->RefreshBoneTransforms();
-    AuthoredPoseBlend->SetComponentTickEnabled(false);
-    AnimatedMesh->SetHiddenInGame(true);
-    AnimatedMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
-    AddTickPrerequisiteComponent(AnimatedMesh);
-    ActiveLocalTransitions.Add(this);
-    SetActorTickEnabled(true);
-}
-
-void AMythicCorpse::FinishAuthoredPoseBlend() {
-    if (!AuthoredPoseBlend) {
-        return;
-    }
-    BodyMeshes[0]->SetHiddenInGame(false);
-    RemoveTickPrerequisiteComponent(BodyMeshes[0]);
-    AuthoredPoseBlend->DestroyComponent();
-    AuthoredPoseBlend = nullptr;
-    EntryBonePose.Empty();
-    ActiveLocalTransitions.RemoveSingleSwap(this, EAllowShrinking::No);
-    SetActorTickEnabled(false);
 }
 
 bool AMythicCorpse::StartLocalRagdoll(const UMythicAppearanceCatalog &Catalog, float Age) {
@@ -848,36 +739,25 @@ bool AMythicCorpse::StartLocalRagdoll(const UMythicAppearanceCatalog &Catalog, f
     const bool bMale = FirstPart.RagdollFrame == FName(TEXT("Male"));
     USkeletalMesh *DriverAsset = bFemale ? FemaleRagdollRig.Get() : bMale ? MaleRagdollRig.Get() : nullptr;
     const UPhysicsAsset *PhysicsAsset = DriverAsset ? DriverAsset->GetPhysicsAsset() : nullptr;
-    const AMythicNPCCharacter *Source = FirstPart.PoseSource.Get();
-    const UMythicAppearanceRenderer *Renderer = Source ? Source->FindComponentByClass<UMythicAppearanceRenderer>() : nullptr;
-    USkeletalMeshComponent *LivePose = Renderer ? Renderer->GetWorldPoseDriver() : nullptr;
     const bool bHasBudget = CanStartLocalTransition();
     const bool bHasRig = DriverAsset && PhysicsAsset && !PhysicsAsset->SkeletalBodySetups.IsEmpty();
     if (!bHasBudget || !bHasRig) {
-        if (LivePose) {
-            CaptureSettledPose(*LivePose);
-            FallbackPoseTransform = SettledPose->GetRelativeTransform();
-        }
         SetLocalMotion(FName(TEXT("Falling")), bHasBudget ? FName(TEXT("RigUnavailable")) : FName(TEXT("LocalBudget")));
         return false;
     }
-    UClass* CopyPoseAnimation = Catalog.CopyPoseAnimation.Get();
-    const bool bCopyLivePose = LivePose && CopyPoseAnimation && CanSeedRagdollFrom(*LivePose, *DriverAsset, *PhysicsAsset);
     UAnimSequence *IdleAnimation = bFemale ? FemaleRagdollIdle.Get() : MaleRagdollIdle.Get();
-    if (!bCopyLivePose && (!IdleAnimation || !DriverAsset->GetSkeleton() || IdleAnimation->GetSkeleton() != DriverAsset->GetSkeleton())) {
+    if (!IdleAnimation || !DriverAsset->GetSkeleton() || IdleAnimation->GetSkeleton() != DriverAsset->GetSkeleton()) {
         SetLocalMotion(FName(TEXT("Falling")), FName(TEXT("PoseUnavailable")));
         return false;
     }
 
     RagdollLeader = NewObject<USkeletalMeshComponent>(this);
     RagdollLeader->SetSkeletalMeshAsset(DriverAsset);
-    RagdollLeader->SetupAttachment(bCopyLivePose ? static_cast<USceneComponent *>(LivePose) : SceneRoot);
-    if (!bCopyLivePose) {
-        const FMythicCorpseBodyPart* Head = Frame ? BodyParts.FindByPredicate([Frame](const auto& Part) {
-            return Part.AppearancePart == Frame->HeadId;
-        }) : nullptr;
-        RagdollLeader->SetRelativeTransform(Head ? Head->RelativeTransform : FirstPart.RelativeTransform);
-    }
+    RagdollLeader->SetupAttachment(SceneRoot);
+    const auto *Head = Frame ? BodyParts.FindByPredicate([Frame](const auto &Part) {
+        return Part.AppearancePart == Frame->HeadId;
+    }) : nullptr;
+    RagdollLeader->SetRelativeTransform(Head ? Head->RelativeTransform : FirstPart.RelativeTransform);
     RagdollLeader->SetHiddenInGame(true, false);
     RagdollLeader->SetCanEverAffectNavigation(false);
     RagdollLeader->SetGenerateOverlapEvents(false);
@@ -890,13 +770,9 @@ bool AMythicCorpse::StartLocalRagdoll(const UMythicAppearanceCatalog &Catalog, f
     RagdollLeader->SetForcedLOD(1);
     RagdollLeader->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
     RagdollLeader->RegisterComponent();
-    if (bCopyLivePose) {
-        RagdollLeader->SetAnimInstanceClass(CopyPoseAnimation);
-    } else {
-        RagdollLeader->AddWorldOffset(FVector::UpVector * FirstPart.UprightHeightOffset);
-        RagdollLeader->PlayAnimation(IdleAnimation, false);
-        RagdollLeader->SetPosition(FMath::Min(.12f, IdleAnimation->GetPlayLength()), false);
-    }
+    RagdollLeader->AddWorldOffset(FVector::UpVector * FirstPart.UprightHeightOffset);
+    RagdollLeader->PlayAnimation(IdleAnimation, false);
+    RagdollLeader->SetPosition(FMath::Min(.12f, IdleAnimation->GetPlayLength()), false);
     RagdollLeader->TickAnimation(0.f, false);
     RagdollLeader->RefreshBoneTransforms();
     RagdollLeader->bPauseAnims = true;
@@ -933,14 +809,12 @@ bool AMythicCorpse::StartLocalRagdoll(const UMythicAppearanceCatalog &Catalog, f
     AttachBodyToPose(*RagdollLeader);
     ActiveLocalTransitions.Add(this);
     SetActorTickEnabled(true);
-    SetLocalMotion(FName(TEXT("Ragdoll")), bCopyLivePose ? FName(TEXT("LivePose")) : FName(TEXT("AuthoredIdleSeed")));
+    SetLocalMotion(FName(TEXT("Ragdoll")), FName(TEXT("AuthoredIdleSeed")));
     if (CorpseMotionDebug.GetValueOnGameThread() != 0) {
-        const TCHAR* PoseSource = bCopyLivePose ? TEXT("MatchedLivePose") : !Source ? TEXT("SourceNotMapped")
-            : !LivePose ? TEXT("SourcePoseNotReady") : !CopyPoseAnimation ? TEXT("CopyPoseClassNotReady") : TEXT("PhysicsBonesMismatch");
-        UE_LOG(LogMythCorpseMotion, Log, TEXT("Corpse impact %s source=%d seed=%u carried=%s impulse=%s fall=%s weaponScale=%.2f contact=(%d,%d) launch=%s spin=%s bodies=%d seedGap=%.1f pose=%s"),
+        UE_LOG(LogMythCorpseMotion, Log, TEXT("Corpse impact %s source=%d seed=%u carried=%s impulse=%s fall=%s weaponScale=%.2f contact=(%d,%d) launch=%s spin=%s bodies=%d seedGap=%.1f"),
             *GetPathName(), static_cast<int32>(Death.Source), Death.Seed, *Death.CarriedVelocity.ToCompactString(),
             *Death.ImpactVelocity.ToCompactString(), *Death.FallDirection.ToCompactString(), Death.GetWeaponImpactScale(), Death.ContactSide, Death.ContactHeight,
-            *Presentation.LaunchVelocity.ToCompactString(), *Presentation.AngularVelocity.ToCompactString(), Launch.SimulatedBodies, Launch.MaxSeedGap, PoseSource);
+            *Presentation.LaunchVelocity.ToCompactString(), *Presentation.AngularVelocity.ToCompactString(), Launch.SimulatedBodies, Launch.MaxSeedGap);
     }
     return true;
 }
@@ -1196,24 +1070,6 @@ void AMythicCorpse::Tick(float DeltaSeconds) {
             }
             SetLocalMotion(FName(TEXT("RagdollSettled")), LocalMotionReason);
         }
-        return;
-    }
-    if (AuthoredPoseBlend) {
-        EntryBlendElapsed += DeltaSeconds;
-        const TArrayView<const FTransform> TargetPose = BodyMeshes[0]->GetBoneSpaceTransformsView();
-        if (EntryBlendElapsed >= EntryBlendDuration || TargetPose.Num() != EntryBonePose.Num()) {
-            FinishAuthoredPoseBlend();
-            return;
-        }
-        const float Alpha = FMath::SmoothStep(0.f, EntryBlendDuration, EntryBlendElapsed);
-        FTransform BlendedTransform;
-        BlendedTransform.Blend(EntryMeshTransform, BodyMeshes[0]->GetComponentTransform(), Alpha);
-        AuthoredPoseBlend->SetWorldTransform(BlendedTransform);
-        for (int32 Index = 0; Index < EntryBonePose.Num(); ++Index) {
-            AuthoredPoseBlend->BoneSpaceTransforms[Index].Blend(EntryBonePose[Index], TargetPose[Index], Alpha);
-        }
-        AuthoredPoseBlend->MarkRefreshTransformDirty();
-        AuthoredPoseBlend->RefreshBoneTransforms();
         return;
     }
     CollapseElapsed += DeltaSeconds;

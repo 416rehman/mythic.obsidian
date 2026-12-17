@@ -54,7 +54,6 @@ class AMythicVendor;
 class AMythicPlayerStall;
 enum class EMythicTradeResult : uint8;
 class UObjectiveDefinition;
-class AMythicNPCCharacter;
 
 class UMythicCheatManager;
 class UMythicHUDLayout;
@@ -610,10 +609,6 @@ public:
                                   const UMythicContextActionDefinition &Definition, float *RefreshSeconds = nullptr);
     void RecordConversation(FGameplayTag NpcTag, UObjectiveDefinition *Offer);
 
-    /** Opens an already-authorized NPC service surface only on this controller's owning client. */
-    UFUNCTION(Client, Reliable, Category = "Trade")
-    void ClientOpenNpcTrade(AMythicNPCCharacter *NPC);
-
     /**
      * Writes one session rule for everyone. Only the session admin's server copy is trusted; a non-admin gets a HUD
      * refusal, and writes past MaxRuleWritesPerSecond are dropped before they reach the GameState.
@@ -733,9 +728,6 @@ public:
 
     UFUNCTION(Client, Reliable, Category = "Environment")
     void ClientNotifyEnvironmentHazard(const FText &HazardName, bool bOnset);
-
-    UFUNCTION(Server, Reliable, WithValidation, Category = "Trade")
-    void ServerExecuteBarterOffer(AMythicNPCCharacter *NPC, int32 OfferIndex);
 
     /** Requests a server-validated, paid reroll of every unlocked affix on one owned item. */
     UFUNCTION(BlueprintCallable, Server, Reliable, WithValidation, Category = "Forge")

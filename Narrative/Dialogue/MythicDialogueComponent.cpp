@@ -4,7 +4,7 @@
 #include "MythicDialogueCore.h"
 #include "MythicDialogueGraphTypes.h"
 #include "Mythic.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "AI/NPCs/MythicSocialVerbs.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerController.h"

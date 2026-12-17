@@ -13,6 +13,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Mass/Fragments/MythicMassFragments.h"
@@ -198,19 +199,20 @@ bool FMythicCombatResolverParityTest::RunTest(const FString &Parameters) {
         : FMythicFactionId();
 
     FMassEntityManager &Manager = Mass->GetMutableEntityManager();
-    FMythicEntityId TargetFrontId, TargetWallId, TargetLateralId, TargetDeadId, EmbodiedId;
+    FMythicEntityId TargetFrontId, TargetWallId, TargetLateralId, TargetDeadId, SharedId;
     const FMassEntityHandle MassFront = CreateResolverAgent(Manager, People, MassOrigin + FVector(120.0, 0.0, 0.0), Radius, HalfHeight, HostileFaction, false, TargetFrontId);
     const FMassEntityHandle MassBehindWall = CreateResolverAgent(Manager, People, MassOrigin + FVector(380.0, 0.0, 0.0), Radius, HalfHeight, HostileFaction, false, TargetWallId);
     const FMassEntityHandle MassLateral = CreateResolverAgent(Manager, People, MassOrigin + FVector(0.0, 300.0, 0.0), Radius, HalfHeight, HostileFaction, false, TargetLateralId);
     CreateResolverAgent(Manager, People, MassOrigin + FVector(90.0, 0.0, 0.0), Radius, HalfHeight, HostileFaction, true, TargetDeadId);
-    const FMassEntityHandle MassEmbodied = CreateResolverAgent(Manager, People, MassOrigin + FVector(-140.0, 0.0, 0.0), Radius, HalfHeight, HostileFaction, false, EmbodiedId);
+    const FMassEntityHandle SharedMass = CreateResolverAgent(Manager, People, MassOrigin + FVector(-140.0, 0.0, 0.0), Radius, HalfHeight, HostileFaction, false, SharedId);
 
-    AActor *EmbodiedActor = SpawnPawnCapsuleActor(*World, MassOrigin + FVector(-140.0, 0.0, HalfHeight), Radius, HalfHeight);
-    if (!TestNotNull(TEXT("embodied reference actor"), EmbodiedActor)) {
+    AActor *PhysicsTarget = SpawnPawnCapsuleActor(*World, MassOrigin + FVector(-140.0, 0.0, HalfHeight), Radius, HalfHeight);
+    if (!TestNotNull(TEXT("reference capsule with a Mass identity"), PhysicsTarget)) {
         return false;
     }
-    FMythicEntityLifeState EmbodiedLife;
-    Actions->GetCombatLifeStates().Upsert(EmbodiedId, EmbodiedLife, MassEmbodied, nullptr, nullptr, EmbodiedActor);
+    auto *Life = NewObject<UMythicLifeComponent>(PhysicsTarget);
+    Life->RegisterComponent();
+    Life->BindEntityIdentity(SharedId, SharedMass);
 
     SpawnWallActor(*World, MassOrigin + FVector(250.0, 0.0, HalfHeight), FVector(10.0, 200.0, 150.0));
     SpawnWallActor(*World, RefOrigin + FVector(250.0, 0.0, HalfHeight), FVector(10.0, 200.0, 150.0));
@@ -319,17 +321,24 @@ bool FMythicCombatResolverParityTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("cone AoE excludes lateral M3 on both paths"), MassAoE.Num(), RefAoE.Num());
     TestEqual(TEXT("cone AoE count"), MassAoE.Num(), 1);
 
-    // Unified dedup: embodied Mass + Actor entity M5 must appear only once
+    const FVector SharedCenter = PhysicsTarget->GetActorLocation();
+    TArray<FMythicCombatQueryHit> GridHits;
+    FMythicCombatQueryResolver::QuerySphere(*World, SharedCenter, Radius, MassOnlyFilter, GridHits);
+    if (TestEqual(TEXT("One grid contact with a bound life record"), GridHits.Num(), 1)) {
+        TestFalse(TEXT("The grid never hands out a life record's actor"), GridHits[0].Actor.IsValid());
+        TestEqual(TEXT("The grid keeps the Mass identity"), GridHits[0].EntityId, SharedId);
+    }
+
     FMythicCombatQueryFilter UnifiedFilter;
     UnifiedFilter.bIncludeMassEntities = true;
     UnifiedFilter.bIncludeActors = true;
     UnifiedFilter.bExcludeDead = true;
     TArray<FMythicCombatQueryHit> DedupHits;
-    FMythicCombatQueryResolver::QuerySphere(*World, MassOrigin + FVector(-140.0, 0.0, HalfHeight), 60.0f, UnifiedFilter, DedupHits);
-    TestEqual(TEXT("embodied Mass+Physics target deduplicates to 1 hit"), DedupHits.Num(), 1);
+    FMythicCombatQueryResolver::QuerySphere(*World, SharedCenter, Radius, UnifiedFilter, DedupHits);
+    TestEqual(TEXT("Mass and Chaos target deduplicates to 1 hit"), DedupHits.Num(), 1);
     if (DedupHits.Num() == 1) {
-        TestEqual(TEXT("dedup preserves entity id"), DedupHits[0].EntityId, EmbodiedId);
-        TestEqual(TEXT("dedup preserves actor"), DedupHits[0].Actor.Get(), EmbodiedActor);
+        TestEqual(TEXT("dedup preserves entity id"), DedupHits[0].EntityId, SharedId);
+        TestEqual(TEXT("dedup preserves actor"), DedupHits[0].Actor.Get(), PhysicsTarget);
     }
 
     // Context snapshot parity across melee, sweep, aimed ray, and AoE sphere
@@ -364,11 +373,11 @@ bool FMythicCombatResolverParityTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("context cone AoE count matches"), CtxAoE.Num(), MassAoE.Num());
 
     TArray<FMythicCombatQueryHit> CtxDedupHits;
-    FMythicCombatQueryResolver::QuerySphere(SnapshotCtx, MassOrigin + FVector(-140.0, 0.0, HalfHeight), 60.0f, UnifiedFilter, CtxDedupHits);
-    TestEqual(TEXT("context embodied Mass+Physics target deduplicates to 1 hit"), CtxDedupHits.Num(), 1);
+    FMythicCombatQueryResolver::QuerySphere(SnapshotCtx, SharedCenter, Radius, UnifiedFilter, CtxDedupHits);
+    TestEqual(TEXT("context Mass and Chaos target deduplicates to 1 hit"), CtxDedupHits.Num(), 1);
     if (CtxDedupHits.Num() == 1) {
-        TestEqual(TEXT("context dedup preserves entity id"), CtxDedupHits[0].EntityId, EmbodiedId);
-        TestEqual(TEXT("context dedup preserves actor"), CtxDedupHits[0].Actor.Get(), EmbodiedActor);
+        TestEqual(TEXT("context dedup preserves entity id"), CtxDedupHits[0].EntityId, SharedId);
+        TestEqual(TEXT("context dedup preserves actor"), CtxDedupHits[0].Actor.Get(), PhysicsTarget);
     }
 
     TArray<FMythicCombatQueryHit> CtxRefAoE;
@@ -380,7 +389,7 @@ bool FMythicCombatResolverParityTest::RunTest(const FString &Parameters) {
     TestFalse(TEXT("entity self-harm check via Resolve/CanHarm"), TargetFrontId == PlayerId);
     if (HostileFaction.IsValid()) {
         Actions->GetCombatLifeStates().Upsert(TargetFrontId, {}, MassFront);
-        TestTrue(TEXT("unembodied Mass entity with hostile faction resolves hostile for player"),
+        TestTrue(TEXT("Mass entity with hostile faction resolves hostile for player"),
                  UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(World, PlayerId, TargetFrontId));
     }
 
@@ -480,12 +489,6 @@ bool FCheckContactProxiesLatent::Update() {
         Test->TestEqual(TEXT("resolved EntityId matches Stationary"), ResolvedId, StationaryId);
     }
 
-    ACharacter* Npc = World->SpawnActor<ACharacter>(ACharacter::StaticClass(), ViewerPos + FVector(FarDist, FarDist, 0.), FRotator::ZeroRotator);
-    if (!Test->TestNotNull(TEXT("Mobile NPC body"), Npc)) return true;
-    ProxySub->BindNpcMovement(*Npc);
-    ProxySub->BindNpcMovement(*Fixture->ViewerPawn);
-    Test->TestTrue(TEXT("NPC sweeps use Mass separation for other agents"),
-        Npc->GetCapsuleComponent()->GetMoveIgnoreActors().Contains(ProxySub->GetProxyActor()));
     Test->TestFalse(TEXT("Player movement still collides with agent contacts"),
         Fixture->ViewerPawn->GetCapsuleComponent()->GetMoveIgnoreActors().Contains(ProxySub->GetProxyActor()));
 

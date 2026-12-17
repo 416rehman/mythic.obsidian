@@ -228,8 +228,11 @@ private:
     struct FVisitedTarget {
         TWeakObjectPtr<AActor> Actor;
         FMythicEntityPresentationInstance Instance;
-        bool operator==(const FVisitedTarget& Other) const { return Actor == Other.Actor && Instance == Other.Instance; }
-        friend uint32 GetTypeHash(const FVisitedTarget& Target) { return HashCombineFast(GetTypeHash(Target.Actor), GetTypeHash(Target.Instance)); }
+        uint64 Activation = 0;
+        bool operator==(const FVisitedTarget& Other) const = default;
+        friend uint32 GetTypeHash(const FVisitedTarget& Target) {
+            return HashCombineFast(HashCombineFast(GetTypeHash(Target.Actor), GetTypeHash(Target.Instance)), GetTypeHash(Target.Activation));
+        }
     };
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FAbilityDirectHealthSettlementTest;

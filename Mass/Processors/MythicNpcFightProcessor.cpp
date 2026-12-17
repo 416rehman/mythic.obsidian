@@ -1,6 +1,6 @@
 #include "Mass/Processors/MythicNpcFightProcessor.h"
 
-#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Async/ParallelFor.h"
@@ -727,7 +727,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
     if (!Living || !Brain || !Living->IsSystemActive()) return;
     auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
     // Publish this decision before the bubble samples the rank, including newly engaged agents.
-    ON_SCOPE_EXIT { if (Views) Views->Update(Manager, *Living); };
+    ON_SCOPE_EXIT { if (Views) Views->Update(Manager); };
     const double Now = UMythicClockSubsystem::Now(World);
     if (!UMythicClockSubsystem::TryStepCadence(&World, GetDefault<UMythicClockSettings>()->HuskCadenceId, LastDecision)) {
         Living->ServiceHusks(Manager, Now);

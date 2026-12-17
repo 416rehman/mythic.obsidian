@@ -21,7 +21,6 @@
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Territory/MythicBiome.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "GameFramework/Pawn.h"
@@ -246,7 +245,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
                 continue;
             }
             const FMassEntityHandle Entity = Chunk.GetEntity(Index);
-            if (LWS->FindEmbodiedActor(Entity) || (PartySubsystem && PartySubsystem->IsCompanionEntity(Entity))) {
+            if (PartySubsystem && PartySubsystem->IsCompanionEntity(Entity)) {
                 continue;
             }
             if (!UMythicLivingWorldSubsystem::AuthorizesLogicalEntityDestruction(LWS->TryRetireEntityIdentity(Id))) {

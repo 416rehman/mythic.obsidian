@@ -1,6 +1,7 @@
 #include "Misc/AutomationTest.h"
 
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Executions/MythicMMC_StatContribution.h"
@@ -9,10 +10,6 @@
 #include "Settings/MythicCombatSettings.h"
 
 namespace {
-// Prefixed because UE unity builds merge translation units, so an anonymous namespace is no protection
-// against a name another test file already uses.
-const TCHAR *DerivationBossPawn = TEXT("/Game/Mythic/AI/NPCs/Tiers/Pawn_Humanoid_Boss.Pawn_Humanoid_Boss_C");
-
 /**
  * True when this effect derives Target from something else rather than setting it to a fixed number.
  *
@@ -42,18 +39,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicStrengthDerivesStatsTest::RunTest(const FString &Parameters) {
-    // THE REGRESSION THIS EXISTS FOR: the Strength mappings were authored, resolved correctly in isolation,
-    // and nothing applied them. Two of the four mappings were live data feeding nothing - which reads as a
-    // finished system right up until someone checks whether MaxHealth ever moves.
-    const UClass *Loaded = LoadClass<AActor>(nullptr, DerivationBossPawn);
-    const AMythicNPCCharacter *Pawn = Loaded ? Cast<AMythicNPCCharacter>(Loaded->GetDefaultObject()) : nullptr;
-    if (!TestNotNull(TEXT("a tier pawn loads"), Pawn)) {
-        return false;
-    }
+    const auto* Kind = MythicNpcSpawner::GetKinds().RoleKind;
+    if (!TestNotNull(TEXT("The shared role kind loads"), Kind)) return false;
 
     bool bDerivesHealth = false;
     bool bDerivesArmor = false;
-    for (const TSubclassOf<UGameplayEffect> &EffectClass : Pawn->GetDefaultGameplayEffects()) {
+    for (const TSubclassOf<UGameplayEffect> &EffectClass : Kind->Body.Effects) {
         const UGameplayEffect *Effect = EffectClass ? EffectClass->GetDefaultObject<UGameplayEffect>() : nullptr;
         bDerivesHealth |= DerivationHasComputedModifier(Effect, UMythicAttributeSet_Life::GetMaxHealthAttribute());
         bDerivesArmor |= DerivationHasComputedModifier(Effect, UMythicAttributeSet_Defense::GetArmorAttribute());

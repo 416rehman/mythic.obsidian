@@ -146,7 +146,7 @@ bool FMythicAgentReplicationTest::RunTest(const FString&) {
         return Entry.ClassName == BubbleClass && Entry.bEnableDeltaCompression;
     }));
 #endif
-    TestTrue(TEXT("A viewer can receive the entire close fight"), Params.LODMaxCountPerViewer[EMassLOD::High] >= Settings.EmbodimentPool.HusksPerPlayer);
+    TestTrue(TEXT("A viewer can receive the entire close fight"), Params.LODMaxCountPerViewer[EMassLOD::High] >= Settings.HuskPool.HusksPerPlayer);
     for (int32 Level = EMassLOD::High; Level < EMassLOD::Off; ++Level) {
         TestTrue(TEXT("Detail falls with distance"), Params.LODDistance[Level + 1] > Params.LODDistance[Level]
             && Params.UpdateInterval[Level] > 0.f && Params.UpdateInterval[Level + 1] >= Params.UpdateInterval[Level]);
@@ -444,7 +444,20 @@ bool FMythicDeferredPatrolTest::RunTest(const FString&) {
             && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId() == Members[Index].Identity.GetEntityId());
     }
     TestEqual(TEXT("Demotion leaves the patrol registered"), Census->PatrolAt(Request.Cell, PatrolFaction).Soldiers, Before + Count);
+    const auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    if (!TestNotNull(TEXT("Public presentation is ready"), Views)) return false;
+    for (const auto Entity : Patrol) TestNull(TEXT("Demotion withdraws the agent"), Views->Find(Entity));
+
+    // A batch can leave the server with no later replication chunk to clean up its last client rows.
+    if (!World->IsNetMode(NM_Standalone)) {
+        MythicNpcSpawner::ActivateAgents(Manager, *Living, Sites);
+        for (const auto Entity : Patrol) {
+            TestTrue(TEXT("The reactivated patrol is published for replication"),
+                Views->Find(Entity) && Manager.DoesEntityHaveElement<FMassReplicatedAgentFragment>(Entity));
+        }
+    }
     Manager.BatchDestroyEntities(Patrol);
+    for (const auto Entity : Patrol) TestNull(TEXT("Destruction withdraws each row immediately"), Views->Find(Entity));
     TestEqual(TEXT("Retirement restores the cell count"), Census->PatrolAt(Request.Cell, PatrolFaction).Soldiers, Before);
     TestEqual(TEXT("Retirement removes all patrol handles"), Census->GetTrackedEntityCount(), Tracked);
     return true;

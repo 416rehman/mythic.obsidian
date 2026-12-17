@@ -2,7 +2,6 @@
 
 #include "Misc/AutomationTest.h"
 
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -113,7 +112,6 @@ bool FMythicIrisConfigInvariantTest::RunTest(const FString&) {
         return false;
     };
     TestTrue(TEXT("PollConfig set for MythicCharacter_Player"), HasPoll(TEXT("/Script/Mythic.MythicCharacter_Player"), 30.0f));
-    TestTrue(TEXT("PollConfig set for MythicNPCCharacter"), HasPoll(TEXT("/Script/Mythic.MythicNPCCharacter"), 15.0f));
     TestTrue(TEXT("PollConfig set for MythicPlayerState"), HasPoll(TEXT("/Script/Mythic.MythicPlayerState"), 15.0f));
     TestTrue(TEXT("PollConfig set for MythicHarvestReplicationCell"), HasPoll(TEXT("/Script/Mythic.MythicHarvestReplicationCell"), 2.0f));
 
@@ -159,7 +157,6 @@ bool FMythicIrisRegisteredSubObjectListsTest::RunTest(const FString&) {
     CheckActorCdo(AMythicPlayerController::StaticClass(), TEXT("AMythicPlayerController uses registered subobject list"));
     CheckActorCdo(AMythicCharacter::StaticClass(), TEXT("AMythicCharacter uses registered subobject list"));
     CheckActorCdo(AMythicCharacter_Player::StaticClass(), TEXT("AMythicCharacter_Player uses registered subobject list"));
-    CheckActorCdo(AMythicNPCCharacter::StaticClass(), TEXT("AMythicNPCCharacter uses registered subobject list"));
     CheckActorCdo(AMythicRiddenPawn::StaticClass(), TEXT("AMythicRiddenPawn uses registered subobject list"));
     CheckActorCdo(AMythicWorldItem::StaticClass(), TEXT("AMythicWorldItem uses registered subobject list"));
     CheckActorCdo(AMythicStorageContainer::StaticClass(), TEXT("AMythicStorageContainer uses registered subobject list"));

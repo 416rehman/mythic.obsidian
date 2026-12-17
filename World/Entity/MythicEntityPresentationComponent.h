@@ -176,8 +176,6 @@ public:
     /** Emits after safe identity, fact, status, or anchor state changes; payload is a monotonic local revision. */
     FMythicEntityPresentationRevision OnPresentationRevision;
 
-    void RefreshLocalBodyRegistration();
-
 private:
     friend struct FMythicEntityPresentationComponentTestAccess;
 

@@ -144,8 +144,7 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
             }
             const auto* Resident = Registry->FindResident(Identity.GetEntityId());
             const auto Entity = ChunkContext.GetEntity(i);
-            if (!Resident || LWS->FindEmbodiedActor(Entity)
-                || (Party && Party->IsCompanionEntity(Entity))) {
+            if (!Resident || (Party && Party->IsCompanionEntity(Entity))) {
                 Schedule.TravelArrivalTime = 0.;
                 continue;
             }

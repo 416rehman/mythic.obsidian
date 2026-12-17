@@ -31,10 +31,6 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicBeliefMemoryConfig {
     GENERATED_BODY()
 
-    /** Maximum beliefs retained per NPC cognitive brain, 4 to 32; weakest entries evict on overflow. Raise for deeper social memory or lower to bound per-agent memory and evaluation work. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Beliefs", meta = (ClampMin = "4", ClampMax = "32"))
-    int32 MaxBeliefsPerBrain = 16;
-
     /** Maximum causal fabric events queried per NPC think pass, 1 to 20. Raise to notice more recent incidents at once or lower to cap brain query cost. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Beliefs", meta = (ClampMin = "1", ClampMax = "20"))
     int32 MaxFabricQueriesPerThink = 8;
@@ -67,7 +63,7 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Perception")
     FMythicNpcPerceptionConfig Perception;
 
-    /** Per-NPC belief capacity, causal fabric query budget, and exponential confidence decay and pruning thresholds used by cognitive brains. */
+    /** Read budget per decision and confidence decay for NPCs. Larger reads reduce delays. Slower decay keeps evidence in circulation longer. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Beliefs")
     FMythicBeliefMemoryConfig BeliefMemory;
 

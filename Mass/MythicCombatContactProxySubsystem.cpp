@@ -1,6 +1,5 @@
 #include "Mass/MythicCombatContactProxySubsystem.h"
 
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -10,14 +9,11 @@
 #include "MassEntitySubsystem.h"
 #include "MassNavigationSubsystem.h"
 #include "Misc/MemStack.h"
-#include "Player/MythicPlayerRegistrySubsystem.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Replication/MythicMassViewers.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicCombatSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/Entity/MythicEntityPresentationRegistry.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 
 bool FMythicContactProxyCandidate::NeedsContact(const FMythicContactProxySettings& Settings, bool bActive) const {
@@ -48,9 +44,7 @@ void UMythicCombatContactProxySubsystem::Deinitialize() {
     ActiveSlots.Reset();
     CachedMassSubsystem = nullptr;
     CachedNavigationSubsystem = nullptr;
-    CachedPlayerRegistry = nullptr;
     CachedActionEventSubsystem = nullptr;
-    CachedPresentationRegistry = nullptr;
     CachedMeshExtent = FVector::ZeroVector;
     CachedMeshPath.Reset();
     // World teardown already owns its actors and may have removed the world context.
@@ -85,20 +79,12 @@ void UMythicCombatContactProxySubsystem::ResolveWorldSubsystems(FMythicCombatWor
     if (!IsValid(CachedNavigationSubsystem)) {
         CachedNavigationSubsystem = World->GetSubsystem<UMassNavigationSubsystem>();
     }
-    if (!IsValid(CachedPlayerRegistry)) {
-        CachedPlayerRegistry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>();
-    }
     if (!IsValid(CachedActionEventSubsystem)) {
         CachedActionEventSubsystem = World->GetSubsystem<UMythicActionEventSubsystem>();
     }
-    if (!IsValid(CachedPresentationRegistry)) {
-        CachedPresentationRegistry = World->GetSubsystem<UMythicEntityPresentationRegistry>();
-    }
     OutServices.Mass = CachedMassSubsystem.Get();
     OutServices.Navigation = CachedNavigationSubsystem.Get();
-    OutServices.Players = CachedPlayerRegistry.Get();
     OutServices.Events = CachedActionEventSubsystem.Get();
-    OutServices.Presentation = CachedPresentationRegistry.Get();
     OutServices.ProxyActor = ProxyActor.Get();
 }
 
@@ -126,11 +112,6 @@ bool UMythicCombatContactProxySubsystem::ResolveEntityFromHit(const FHitResult &
         }
     }
     return false;
-}
-
-void UMythicCombatContactProxySubsystem::BindNpcMovement(APawn& Body) const {
-    // These instances block the player. Other NPCs already see their neighbours in the Mass obstacle grid.
-    if (ProxyActor && !Body.IsPlayerControlled()) Body.MoveIgnoreActorAdd(ProxyActor);
 }
 
 bool UMythicCombatContactProxySubsystem::PrepareProxyActor(const FMythicContactProxySettings &Settings) {
@@ -185,11 +166,6 @@ bool UMythicCombatContactProxySubsystem::PrepareProxyActor(const FMythicContactP
         ProxyISM->SetVisibility(false);
         ProxyISM->SetCollisionProfileName(UCollisionProfile::Pawn_ProfileName);
         ProxyISM->RegisterComponent();
-        if (const auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-            for (const auto& Pair : Living->GetEmbodiedActors()) {
-                if (auto* Body = Pair.Value.Get()) BindNpcMovement(*Body);
-            }
-        }
     }
 
     return IsValid(ProxyISM);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AI/Cognition/CognitiveTypes.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/LivingWorld/NPCGeneration/MythicHabitat.h"
@@ -155,6 +156,11 @@ public:
     void UpdateResidentCell(const FMythicEntityId &EntityId, const FMythicCellCoord &Cell);
     bool HasPendingPossessions(const FMythicEntityId &Id, const FGuid &Incident) const;
 
+    FMythicNpcMemory *FindMemory(const FMythicEntityId &Id) { return Memories.Find(Id); }
+    FMythicNpcMemory &EditMemory(const FMythicEntityId &Id) { return Memories.FindOrAdd(Id); }
+    void TakeMemory(const FMythicEntityId &Id, FMythicNpcMemory &Out) { Memories.RemoveAndCopyValue(Id, Out); }
+    void ResetMemories() { Memories.Reset(); }
+
     bool KeepsHistory(const FMythicPersistentEntityIdentityRecord &Identity) const;
 
     /** Returns the immutable authority record for EntityId, or null for invalid/unregistered IDs. */
@@ -241,6 +247,8 @@ private:
 
     int32 PermanentDeathCount = 0;
     TArray<FMythicPersistentDeathRecord> PersistentDeaths;
+    // Dormant NPCs with no evidence pay no memory cost.
+    TMap<FMythicEntityId, FMythicNpcMemory> Memories;
     TMap<FMythicEntityId, FMythicResidentRecord> Residents;
     TMap<FMythicEntityId, FMythicResidentRecord> TemporaryNpcInventories;
 

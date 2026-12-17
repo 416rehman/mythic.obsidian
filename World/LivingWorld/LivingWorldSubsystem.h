@@ -6,7 +6,6 @@
 #include "MassLODSubsystem.h"
 #include "Mass/EntityHandle.h"
 #include "GAS/Effects/MythicConditionCheckpoint.h"
-#include "UObject/ObjectKey.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/Factions/MythicKindRelations.h"
@@ -27,8 +26,6 @@ enum class EMythicEntityRetirementResult : uint8 {
     Retired,
 };
 
-enum class EMythicBodyRelease : uint8 { Return, DiscardTimeline, Detach };
-
 enum class EMythicHuskDemand : uint8 { Strike, Hit, Effect, Approach };
 
 class AMythicNpcHusk;
@@ -37,7 +34,6 @@ class AMythicPlayerState;
 struct FMassEntityView;
 struct FMythicLivingWorldCapture;
 struct FMythicConditionFragment;
-class AMythicNPCCharacter;
 class UAbilitySystemComponent;
 class UInventoryProfile;
 class UDataTable;
@@ -128,13 +124,8 @@ public:
     DECLARE_MULTICAST_DELEGATE(FMythicOnWorldSimCommitted);
     FMythicOnWorldSimCommitted OnWorldSimCommitted;
 
-    void RegisterEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor);
-    void UnregisterEmbodiedActor(FMassEntityHandle Entity);
-    AMythicNPCCharacter *FindEmbodiedActor(FMassEntityHandle Entity) const;
-    const TMap<FMassEntityHandle, TWeakObjectPtr<AMythicNPCCharacter>> &GetEmbodiedActors() const { return EmbodiedActors; }
     const UMythicNpcKindDefinition* GetRoleKind() const { return Kinds->RoleKind; }
     const auto& GetKindDefinitions() const { return Kinds->Definitions; }
-    UClass* GetRoleBodyClass() const { return RoleBodyClass.Get(); }
     const UMythicNpcKindDefinition* FindKind(FGameplayTag Tag) const { return Kinds->Find(Tag); }
     const UMythicNpcKindDefinition* FindKind(FMythicKindId Id) const { return Kinds->Find(Id); }
     const MythicNpcSpawner::FRoleCatalog& GetRoleCatalog() const { return MythicNpcSpawner::GetRoles(); }
@@ -150,17 +141,11 @@ public:
     TConstArrayView<const FMythicNpcProfile *> GetDomesticKinds() const { return Kinds->Domestic; }
     uint64 AllocatePackId() { return NextPackId++; }
 
-
-    AMythicNPCCharacter *AcquireEmbodiedActor(FMassEntityHandle Entity, UClass *ActorClass, const FVector &Loc, const FRotator &Rot);
-
     int32 GetBodyStatusSpillCount() const { return BodyStatusSpills.Num(); }
     int32 GetConditionDeadlineCount() const { return ConditionDeadlines.Num(); }
     void RefreshAgentMovement(FMassEntityHandle Entity, const FMythicConditionFragment &Row, double Now);
     FMythicEncounterVitals ReadBodyVitals(FMassEntityHandle Entity, const FMythicConditionFragment &Row, double Now) const;
     bool ReadBodyCondition(FMassEntityHandle Entity, const FMythicEntityId &Expected, FMythicCondition &Out) const;
-    bool ActivateEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor);
-    bool ReleaseEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor,
-                              EMythicBodyRelease Mode = EMythicBodyRelease::Return);
 
     AMythicNpcHusk *FindHusk(FMassEntityHandle Entity) const;
     AMythicNpcHusk *ClaimHit(FMassEntityHandle Entity, const FMythicEntityId &Expected);
@@ -172,7 +157,6 @@ public:
         if (auto *Lease = ActiveHusks.Find(Entity)) Lease->Until = -1.;
     }
     void ServiceHusks(FMassEntityManager &Manager, double Now);
-    bool HasAgentBody(FMassEntityHandle Entity) const;
     bool HasHuskDemand(FMassEntityHandle Entity) const { return ActiveHusks.Contains(Entity) || PendingHusks.Contains(Entity); }
     int32 NumActiveHusks() const { return ActiveHusks.Num(); }
     int32 NumHusks() const { return ActiveHusks.Num() + IdleHusks.Num(); }
@@ -310,7 +294,6 @@ private:
 
     TArray<FMythicWorldSimThread::FSanitation> SampleSettlementSanitation() const;
 
-    TMap<FMassEntityHandle, TWeakObjectPtr<AMythicNPCCharacter>> EmbodiedActors;
     struct FBodyStatusSpill {
         FMassEntityHandle Entity;
         TArray<FMythicStatusSpill> Groups;
@@ -376,17 +359,6 @@ private:
     FMythicConditionCheckpoint DetachedConditions;
     UPROPERTY(Transient)
     TObjectPtr<UInventoryProfile> NpcInventory;
-
-    struct FEmbodimentPool {
-        TMap<FObjectKey, TArray<TWeakObjectPtr<AMythicNPCCharacter>>> ByAttack;
-        int32 Count = 0;
-        void DropStale();
-    };
-    TMap<TObjectPtr<UClass>, FEmbodimentPool> EmbodimentPool;
-    void ParkEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter &Actor);
-
-    UPROPERTY(Transient)
-    TObjectPtr<UClass> RoleBodyClass;
 
     const MythicNpcSpawner::FSpawnCatalog* Kinds = nullptr;
     uint64 NextPackId = 1;

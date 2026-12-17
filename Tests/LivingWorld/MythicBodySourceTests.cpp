@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_SERVER
 #include "Misc/AutomationTest.h"
 
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "PrimaryGameLayout.h"
 #include "Widgets/CommonActivatableWidgetContainer.h"
 #include "UI/Widgets/MythicVendorMenuWidget.h"
@@ -337,7 +338,7 @@ private:
             Act(Policy.FeedAction.Get()) && Act(Policy.FeedAction.Get()) && Act(Policy.BreedAction.Get())
             && Stock->Members(Site.Id).Num() == 3 && !Act(Policy.BreedAction.Get()) && Act(Policy.FeedAction.Get()))) return true;
         for (const auto Member : Stock->Members(Site.Id)) {
-            Test.TestFalse(TEXT("Grazing uses no pawn"), Living.FindEmbodiedActor(Member) != nullptr);
+            Test.TestEqual(TEXT("Grazing uses no pawn"), MythicTestIdentity::CountNpcPawns(World), 0);
             auto& Production = Manager.GetFragmentDataChecked<FMythicHusbandryFragment>(Member);
             UMythicHusbandryProcessor::Accrue(Production, Kind->Husbandry, Production.FedUntilTime,
                 GetDefault<UMythicWorldSimulationSettings>()->Breeding);
@@ -380,7 +381,7 @@ private:
             Merchant = Stall.GetKeeperEntityId();
             const auto Entity = Registry->FindEntity(Merchant);
             if (!Test.TestTrue(TEXT("A resident staffs the stall without a pawn"), Manager.IsEntityActive(Entity)
-                && Living.GetPersistentNPCRegistry()->FindResident(Merchant) && !Living.FindEmbodiedActor(Entity))) return true;
+                && Living.GetPersistentNPCRegistry()->FindResident(Merchant) && MythicTestIdentity::CountNpcPawns(World) == 0)) return true;
             const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
             const auto* Role = Living.GetRoleCatalog().Find(Identity.GetRoleTag());
             Test.TestTrue(TEXT("The resident supplies merchandise"), Role && Role->TradeStock.IsValid());
@@ -492,7 +493,7 @@ private:
                     Raid.MinSpawnDistance, Raid.MaxSpawnDistance, Target.Get(), 1, Attempts++});
                 if (!Arrival.Lead.IsSet()) return false;
                 FMythicPlacementParams Placement;
-                MythicPlacement::SetCapsuleDimensions(Living->GetRoleBodyClass(), Placement);
+                Living->GetRoleKind()->Body.SetDimensions(Placement);
                 Placement.CellCenterXY = Arrival.Location;
                 Placement.ScatterRadius = 0.f;
                 Placement.ReachableGoal = Target->GetActorLocation();
@@ -513,7 +514,7 @@ private:
                     && Record.GetFaction().IsValid() && Manager.DoesEntityHaveElement<FMythicEncounterEntityTag>(Member));
                 Test.TestTrue(TEXT("One ordered attacker, one public body and no pawn"),
                     Fight && Fight->Focus == Player->GetAuthorityEntityId() && Fight->bOrdered && Fight->Reach > 0.f
-                    && Views->Find(Member) && !Living->FindEmbodiedActor(Member)
+                    && Views->Find(Member) && MythicTestIdentity::CountNpcPawns(World) == 0
                     && Director->CountPursuers(Raid.RaidAssignment, Target.Get()) == 1);
                 return false;
             }
@@ -525,7 +526,7 @@ private:
             auto* Host = Living->FindHusk(Member);
             if (!Host) return false;
             Test.TestTrue(TEXT("The combat lease belongs to this raider"),
-                Host->GetEntityId() == Id && Host->GetMassSource() == Member && Views->Find(Member) && !Living->FindEmbodiedActor(Member));
+                Host->GetEntityId() == Id && Host->GetMassSource() == Member && Views->Find(Member) && MythicTestIdentity::CountNpcPawns(World) == 0);
             const auto& Active = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Member);
             const auto* Job = Living->GetRoleCatalog().FindAssignment(Active.GetAssignment());
             Test.TestTrue(TEXT("The combat lease carries this assignment, its tier and its bestiary page"),
@@ -541,7 +542,7 @@ private:
         if (Director->CountPursuers(Raid.RaidAssignment) || Living->HasHuskDemand(Member) || Views->Find(Member)
             || (Manager.IsEntityActive(Member) && Manager.DoesEntityHaveElement<FMythicEncounterEntityTag>(Member))) return false;
         Test.TestFalse(TEXT("The player lost a pursuer without killing it"), Living->GetPersistentNPCRegistry()->IsPermaDead(Id));
-        Test.TestFalse(TEXT("No body or reservation remains"), Living->FindEmbodiedActor(Member) || Living->FindHusk(Member));
+        Test.TestNull(TEXT("No server host remains"), Living->FindHusk(Member));
         return Finish();
     }
 };

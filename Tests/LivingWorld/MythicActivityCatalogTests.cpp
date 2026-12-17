@@ -9,7 +9,6 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Territory/MythicBiome.h"
 #include "Mass/Fragments/MythicMassFragments.h"
-#include "AI/NPCs/MythicAIController.h"
 
 namespace {
     FMythicActivityContext MakeBaseContext() {

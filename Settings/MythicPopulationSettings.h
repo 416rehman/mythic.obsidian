@@ -10,7 +10,6 @@
 #include "World/LivingWorld/Territory/MythicBiome.h"
 #include "MythicPopulationSettings.generated.h"
 
-class AMythicNPCCharacter;
 class UAnimSequenceTransformProviderData;
 class UDataTable;
 class UMaterialInterface;
@@ -18,37 +17,6 @@ class UMassEntityConfigAsset;
 class UMythicContextActionDefinition;
 class UMythicEntityIdentityDefinition;
 class USkeletalMesh;
-
-USTRUCT(BlueprintType)
-struct MYTHIC_API FMythicAgentRotationConfig {
-    GENERATED_BODY()
-
-    /** Enabled turns NPCs during movement without a second transform write. Disable to compare controller-driven facing. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Rotation")
-    bool bRotateInMovementComponent = false;
-
-    /** NPC turn speed in degrees per second, from zero to the yaw limit. Raise for quicker turns or lower for wider turns. Zero prevents turning. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Rotation", meta = (ClampMin = "0"))
-    float YawRateDegreesPerSecond = 0.f;
-
-    /** Upper bound on NPC yaw in degrees per second, zero or more. Raise to permit faster turns or lower to limit abrupt changes in facing. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Rotation", meta = (ClampMin = "0"))
-    float MaxYawRateDegreesPerSecond = 0.f;
-
-    FRotator RotationRate() const {
-        const float Speed = FMath::Clamp(YawRateDegreesPerSecond, 0.f, FMath::Max(0.f, MaxYawRateDegreesPerSecond));
-        return FRotator(0.f, Speed, 0.f);
-    }
-};
-
-USTRUCT(BlueprintType)
-struct MYTHIC_API FMythicAgentFloorConfig {
-    GENERATED_BODY()
-
-    /** Enabled sweeps every frame under stationary NPCs. Disable to reuse the floor until movement, a teleport or a changed base requires another sweep. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Floor")
-    bool bAlwaysCheckFloor = false;
-};
 
 struct FMythicPopulationPreparation {
     float Minimum;
@@ -284,33 +252,25 @@ struct MYTHIC_API FMythicNpcSignificanceConfig {
     bool bHydrateNearbyNpcs = true;
 };
 
-/** Pooling controls for reusing parked embodied NPC actors without repeated SpawnActor and Destroy churn. */
+/** Server GAS hosts are reusable across NPCs with the same attack. */
 USTRUCT(BlueprintType)
-struct MYTHIC_API FMythicEmbodimentPoolConfig {
+struct MYTHIC_API FMythicHuskPoolConfig {
     GENERATED_BODY()
 
-    /** Reuse parked NPC actors from a per-class free list when released back to Mass. Disable only for debugging cold spawn initialization paths. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool")
-    bool bEnableEmbodimentPooling = true;
-
-    /** Maximum pooled actors retained per concrete NPC actor class from 0 to 200. Raise to absorb large crowd swings or set 0 to destroy released actors immediately. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool", meta = (ClampMin = "0", ClampMax = "200"))
-    int32 EmbodimentPoolMaxPerClass = 32;
-
     /** Idle GAS hosts per distinct attack at world start. Higher counts trade memory for faster first use. Zero waits for demand. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool", meta = (ClampMin = "0"))
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "GAS Hosts", meta = (ClampMin = "0"))
     int32 WarmHusksPerAttack = 0;
 
     /** Maximum active GAS husks per player, at least one. Raise for larger fights or lower to reserve time for other players. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool", meta = (ClampMin = "1"))
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "GAS Hosts", meta = (ClampMin = "1"))
     int32 HusksPerPlayer = 0;
 
     /** Total GAS husks on solo and listen hosts, including idle bodies. Raise to support more parties or lower to save memory. Must cover a single player. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool", meta = (ClampMin = "1"))
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "GAS Hosts", meta = (ClampMin = "1"))
     int32 HostHuskLimit = 0;
 
     /** Total GAS husks on a dedicated server, including idle bodies. Raise to support larger groups or lower to save memory. Must cover a single player. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool", meta = (ClampMin = "1"))
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "GAS Hosts", meta = (ClampMin = "1"))
     int32 ServerHuskLimit = 0;
 
     int32 HuskLimit(ENetMode Mode) const {
@@ -609,14 +569,6 @@ public:
 
     bool HasValidAdmission() const;
 
-    /** NPC facing during movement. Enable movement-driven turning to save transform writes and raise or lower the yaw rate to adjust response speed. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Movement")
-    FMythicAgentRotationConfig NPCRotation;
-
-    /** NPC floor queries. Enable continuous checks for immediate stationary updates or disable to save idle sweeps. Player movement is independent. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Movement")
-    FMythicAgentFloorConfig NPCFloor;
-
     /** Shared client visibility, streaming and gait settings for all NPCs. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Presentation")
     FMythicNpcPresentationTuning Presentation;
@@ -669,9 +621,9 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Significance")
     FMythicNpcSignificanceConfig Significance;
 
-    /** Pooling toggles and bounded per-class free-list sizes for reusing parked embodied NPC actors without spawn churn. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool")
-    FMythicEmbodimentPoolConfig EmbodimentPool;
+    /** Warm hosts reduce first-hit latency. Increasing the limits keeps more GAS components in memory on the server. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "GAS Hosts")
+    FMythicHuskPoolConfig HuskPool;
 
     /** Settlement catchment and work per pass. Settlement density and faction population determine demand. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Population Spawner")

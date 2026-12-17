@@ -92,7 +92,7 @@ bool FMythicCompanionRoutesTest::RunTest(const FString &) {
             && Parties->IsCompanionEntity(Entity) && Member.PersistedEntityId == Ids[i])) return false;
         const auto *Owner = Parties->FindLeaderKey(Ids[i]);
         TestTrue(TEXT("restored membership, intention and memory"), Owner && *Owner == Key && !Member.bFollowing
-            && Member.RallyPoint.Equals(Destination) && !Member.SharedBeliefs.IsEmpty());
+            && Member.RallyPoint.Equals(Destination) && !Member.Memory.Beliefs.IsEmpty());
         const MythicNpcSpawner::FAgentSite Site{Entity, Member.Position};
         MythicNpcSpawner::ActivateAgents(Manager, *Living, MakeArrayView(&Site, 1));
     }

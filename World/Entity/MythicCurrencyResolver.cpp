@@ -245,9 +245,9 @@ FGameplayTag ResolveActorFactionTag(const AActor *Actor, const UMythicFactionDat
     const UMythicFactionDatabase *ResolvedDB = ResolveFactionDB(Actor->GetWorld(), FactionDB);
     const FMythicFactionId FactionId = ResolveActorFaction(Actor, ResolvedDB);
     if (FactionId.IsValid() && ResolvedDB) {
-        FMythicFactionData Data;
-        if (ResolvedDB->GetFaction(FactionId, Data) && Data.FactionTag.IsValid()) {
-            return Data.FactionTag;
+        const UMythicFactionDatabase::FReadScope Factions(*ResolvedDB);
+        if (const auto *Data = Factions.Find(FactionId); Data && Data->FactionTag.IsValid()) {
+            return Data->FactionTag;
         }
     }
     return FindAuthoredFactionTag(Actor);

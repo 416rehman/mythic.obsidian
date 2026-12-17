@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "Mass/EntityHandle.h"
 #include "MassEntityTypes.h"
+#include "AI/Cognition/CognitiveTypes.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/Entity/MythicEntityId.h"
@@ -223,6 +224,11 @@ struct MYTHIC_API FMythicEncounterRetirementFragment : public FMassFragment {
 USTRUCT()
 struct MYTHIC_API FMythicSocialFragment : public FMassFragment {
     GENERATED_BODY()
+
+    double NextDecision = -1.;
+    FMythicIntention Intention;
+    float ThinkInterval = 0.f;
+    uint8 Emotions = 0;
 
     // A budget can split one witness's contacts over several simulation steps.
     int32 NextContact = 0;

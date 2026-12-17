@@ -1,6 +1,6 @@
 
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "HierarchicalHashGrid2D.h"
 #include "Mass/MythicNpcAgent.h"
 #include "MassCommonFragments.h"
@@ -505,7 +505,7 @@ FMythicEncounterResult UMythicEncounterDirector::RequestEncounter(const FMythicE
     for (const auto& Site : Sites) {
         auto* Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Site.Entity);
         if (Fight) {
-            Fight->Remember(Encounter.Target, Encounter.ActivationTime, true);
+            Fight->Order(Encounter.Target, Encounter.ActivationTime);
             if (Request.Target) Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Site.Entity).TravelTo(Request.Center);
             auto& Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Site.Entity).GetMutableTransform();
             Pose.SetRotation((Request.Center - Site.Position).GetSafeNormal2D().ToOrientationQuat());
@@ -561,7 +561,7 @@ void UMythicEncounterDirector::UpdateActiveEncounters() {
             if (bContact) Agent.bTravel = false;
             // Reaching the last reported position can take longer than combat memory.
             if (bContact || (Agent.bTravel && !Manager.GetFragmentDataChecked<FMassVelocityFragment>(Entity).Value.IsNearlyZero())) {
-                Fight->Remember(Encounter.Target, Now, true);
+                Fight->Order(Encounter.Target, Now);
             }
             bTracking |= Now < Fight->RememberUntil;
         }

@@ -1,7 +1,7 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/ScopeExit.h"
@@ -44,8 +44,8 @@ bool FMythicInventoryProviderTest::RunTest(const FString &) {
     auto *Player = World->SpawnActor<AMythicPlayerController>();
     auto *State = World->SpawnActor<AMythicPlayerState>();
     auto *Wallet = World->SpawnActor<AMythicCurrencyWalletTestController>();
-    auto *NPC = World->SpawnActor<AMythicNPCCharacter>();
-    if (!TestTrue(TEXT("authority providers spawn"), Player && State && Wallet && NPC)) return false;
+    const auto *NPC = GetDefault<AMythicNpcHusk>();
+    if (!TestTrue(TEXT("authority providers spawn"), Player && State && Wallet)) return false;
     TestTrue(TEXT("unbound NPC has no live possessions"), NPC->GetInventoryView().IsEmpty());
     TestTrue(TEXT("unowned state has no inventories"), State->GetInventoryView().IsEmpty());
 

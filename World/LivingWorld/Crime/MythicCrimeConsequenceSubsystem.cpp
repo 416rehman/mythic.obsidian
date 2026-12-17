@@ -173,7 +173,7 @@ int32 UMythicCrimeConsequenceSubsystem::DispatchGuardResponse(UWorld& World, con
         if (!Role || !Role->IsMilitary()) continue;
         auto* Fight = Npc.GetFragmentDataPtr<FMythicNpcFightFragment>();
         if (!Fight || Hit.Distance > Fight->Awareness || !Living->CanRespond(Npc, Hit.EntityId, Now)) continue;
-        Fight->Remember(Perpetrator, Now, true);
+        Fight->Order(Perpetrator, Now);
         ++Roused;
     }
     return Roused;
