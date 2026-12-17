@@ -8,6 +8,7 @@
 #include "Mass/Processors/MythicHusbandryProcessor.h"
 #include "Mass/Processors/ScheduleTransitionProcessor.h"
 #include "MassLODFragments.h"
+#include "MassMovementFragments.h"
 #include "MassNavigationProcessors.h"
 #include "MassNavigationFragments.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"

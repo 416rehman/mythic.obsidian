@@ -1,0 +1,254 @@
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+
+#include "Components/CapsuleComponent.h"
+#include "GAS/Effects/MythicCrowdControl.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
+#include "Misc/ScopeExit.h"
+#include "Settings/MythicCombatSettings.h"
+#include "Tests/GAS/MythicGrantStudy.h"
+#include "World/Clock/MythicClockSubsystem.h"
+
+namespace MythicGrantStudy {
+struct FAttempt {
+    FKey Key;
+    double Time;
+    uint32 Parent;
+    float SourceHealth;
+    float TargetHealth;
+    float Resistance;
+    bool bPeriodic;
+    bool bImmune;
+    bool bTags;
+    EDelivery Result = EDelivery::Invalid;
+    FMythicStatusAmounts Values;
+};
+
+struct FSeries {
+    FTalent Talent;
+    const UMythicStatusEffectDefinition *Status;
+    FGameplayTagContainer Tags;
+    TArray<FAttempt> Attempts;
+};
+
+struct FCatalogue {
+    static constexpr int32 Samples = 128;
+
+    FCohort Group;
+    TArray<FSeries> Series;
+    FGrantStore Store;
+    FEventBatch Batch;
+    UMythicClockSubsystem *Clock = nullptr;
+
+    static float Health(float Min, float Max, bool bOpen) {
+        if (!bOpen && Max < 1.f) return 1.f;
+        return !bOpen && Min > 0.f ? Min * .5f : (Min + Max) * .5f;
+    }
+
+    bool Start(FAutomationTestBase &Test) {
+        auto *World = Group.Fixture.World;
+        if (!World) return false;
+        const int32 Pin = UMythicPopulationSettings::Get().HuskPool.HuskLimit(World->GetNetMode());
+        const auto Talents = FTalent::Load();
+        Series.Reserve(Talents.Num());
+        Batch.Reserve(Samples);
+        float Clearance = 0.f;
+        for (const auto &Talent : Talents) {
+            for (const auto &Rule : Talent.Ability->Triggers) Clearance = FMath::Max(Clearance, Rule.Radius);
+        }
+        if (!Test.TestTrue(TEXT("Pinned Mass cohort"), Group.Create(2, Pin, true, Clearance)) || !Group.CheckRecipients(Test)) return false;
+        World->SetShouldTick(false);
+        Clock = World->GetSubsystem<UMythicClockSubsystem>();
+        auto *Registry = Group.Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+        if (!Registry || !Clock) return false;
+        Clock->SetPaused(true);
+        const auto &Owner = Group.Subjects[0];
+        const auto &Other = Group.Subjects[1];
+        if (!Test.TestTrue(TEXT("Harm permitted"), UMythicCombatRelationshipLibrary::CanHarm(World, Owner.Id, Other.Id))) return false;
+        const auto &Settings = *GetDefault<UMythicCombatSettings>();
+        const auto CC = FMythicCrowdControlRules::ConfigForTier(Settings.CcEscalationByTier, INDEX_NONE);
+        const auto Stats = Capture(nullptr);
+        const auto Actors = World->GetActorCount();
+        double Time = World->GetTimeSeconds();
+        for (const auto &Talent : Talents) {
+            const auto &Rules = Talent.Ability->Triggers;
+            if (!Test.TestEqual(*Talent.Definition->GetName(), Rules.Num(), 1)) return false;
+            const auto &Rule = Rules[0];
+            const auto *Status = Registry->FindStatus(Rule.StatusToApply);
+            const auto &Gate = Rule.Condition;
+            if (!Status || Rule.EffectToApply || Gate.RequiredFacing != EMythicTriggerFacing::Any
+                || Gate.RequiredWorldTag.IsValid() || Gate.RequiredEventTag.IsValid() || !Gate.SourceQuery.IsEmpty()) {
+                Test.AddError(FString::Printf(TEXT("Uncovered grant shape on %s"), *Talent.Definition->GetName()));
+                return false;
+            }
+            if (Rule.Radius > 0.f) {
+                const auto Origin = Rule.Target == EMythicTriggerTarget::Self ? Owner.Entity : Other.Entity;
+                const auto Body = FMythicCombatCapsule::ResolveForMassEntity(*Group.Manager, Origin, Settings.CombatQuery);
+                FMythicCombatQueryFilter Filter;
+                Filter.bIncludeActors = false;
+                Filter.SourceEntityId = Owner.Id;
+                TArray<FMythicCombatQueryHit> Hits;
+                FMythicCombatQueryResolver::QuerySphere(*World, Body.Center, Rule.Radius, Filter, Hits);
+                if (!Test.TestEqual(*Talent.Definition->GetName(), Hits.Num(), 1) || Hits[0].MassEntity != Other.Entity
+                    || Hits[0].EntityId != Other.Id) return false;
+            } else if (Rule.Target != EMythicTriggerTarget::Other) return false;
+            auto &Row = Series.Add_GetRef(FSeries{Talent, Status, {}, {}});
+            for (auto Tag : Gate.TargetQuery.GetGameplayTagArray()) Row.Tags.AddTag(Tag);
+            const auto *GE = Status->EffectToApply.GetDefaultObject();
+            if (!GE) return false;
+            const auto Handle = Store.Give(Owner.Id);
+            const uint32 Seed = GetTypeHash(Talent.Ability->GetClass()->GetPathName());
+            const FGuid Incident(1, 2, 3, Seed);
+            const FMythicStatusRoll Roll(*Status, Origin(Stats, {Incident, 0}, Seed), Rule.Duration, GE->GetStackLimitCount());
+            Batch.Reset();
+            Row.Attempts.Reserve(Samples);
+            int32 Applied = 0;
+            for (uint32 Index = 0; Index < Samples; ++Index) {
+                // Pairs share a timestamp. The next pair starts outside both authored windows.
+                if (Index % 2 == 0) Time += FMath::Max(Rule.InternalCooldown, CC.RollingWindowSeconds) + 1.;
+                const bool bOpen = Index >= Samples / 8;
+                const bool bResist = Status->ResistanceAttribute.IsValid() && bOpen && Index < Samples / 4;
+                const bool bImmune = Status->bHardCrowdControl && Index >= Samples / 4 && Index < Samples * 3 / 8;
+                auto &Attempt = Row.Attempts.Add_GetRef(FAttempt{{Incident, Index}, Time, Index,
+                    Health(Gate.SourceHealthMin, Gate.SourceHealthMax, bOpen),
+                    Health(Gate.TargetHealthMin, Gate.TargetHealthMax, bOpen), bResist ? 1.f : 0.f,
+                    Index % 2 != 0, bImmune, bOpen});
+                const auto &Tags = bOpen ? Row.Tags : FGameplayTagContainer::EmptyContainer;
+                const bool bEligible = UMythicGA_Triggered::PassesCondition(Gate, {}, {}, {}, Tags, Attempt.SourceHealth, Attempt.TargetHealth);
+                const uint32 Base = HashCombine(HashCombine(Seed, Attempt.Parent), 0);
+                const auto Branch = [&](uint64 Count) {
+                    return Attempt.bPeriodic ? HashCombine(Base, static_cast<uint32>(Count)) : Base;
+                };
+                const auto Rolls = MythicCombat::FHitRolls(Attempt.Key);
+                Attempt.Result = Store.Dispatch(Handle, Owner.Id, Batch, Index, Trigger(Rule), Time, bEligible,
+                    [&](uint64 Count) { return Rolls.Branch(Branch(Count)).Roll(MythicCombat::ERollLane::Trigger); },
+                    [&](uint64 Count) {
+                        const auto Clause = Branch(Count);
+                        const auto Resist = Rolls.Branch(Clause).Branch(0).Roll(MythicCombat::ERollLane::ResistTrigger);
+                        if (!MythicCombat::RollSucceeds(UMythicGA_Triggered::SurviveChanceFromResistance(Attempt.Resistance), Resist)
+                            || Attempt.bImmune) return false;
+                        Attempt.Values = Roll.Resolve(Attempt.Key, HashCombine(Clause, 0), 0, 0.f, -1.f);
+                        ++Applied;
+                        return true;
+                    });
+            }
+            if (!Store.Revoke(Handle) || !Test.TestTrue(*Talent.Definition->GetName(), Applied > 0)) return false;
+        }
+        return !Series.IsEmpty() && World->GetActorCount() == Actors && Group.Living->NumActiveHusks() == Pin
+            && Group.Matches(0) && Group.Matches(1);
+    }
+
+    UMythicAbilitySystemComponent *MakeReference(int32 Index) {
+        auto *ASC = Reference(Group, Index);
+        auto *Actor = ASC->GetOwnerActor();
+        const auto Body = FMythicCombatCapsule::ResolveForMassEntity(*Group.Manager, Group.Subjects[Index].Entity,
+            GetDefault<UMythicCombatSettings>()->CombatQuery);
+        auto *Shape = NewObject<UCapsuleComponent>(Actor);
+        Actor->SetRootComponent(Shape);
+        Actor->AddInstanceComponent(Shape);
+        Shape->InitCapsuleSize(Body.Radius, Body.HalfHeight);
+        Shape->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+        Shape->SetCollisionResponseToAllChannels(ECR_Ignore);
+        Shape->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
+        Shape->SetWorldLocation(Body.Center);
+        Shape->RegisterComponent();
+        return ASC;
+    }
+
+    bool Compare(FAutomationTestBase &Test) {
+        auto *Sender = MakeReference(0);
+        auto *Other = MakeReference(1);
+        const auto SetHealth = [](UMythicAbilitySystemComponent &ASC, float Fraction) {
+            ASC.SetNumericAttributeBase(FLife::GetHealthAttribute(), ASC.GetNumericAttribute(FLife::GetMaxHealthAttribute()) * Fraction);
+        };
+        TArray<FMythicStatusSpill> Groups;
+        TMap<EDelivery, int32> Results;
+        int32 Total = 0;
+        int32 Applications = 0;
+        const auto Listener = Other->GenericGameplayEventCallbacks.FindOrAdd(TAG_Event_ApplyStatus).AddLambda(
+            [&](const FGameplayEventData *) { ++Applications; });
+        ON_SCOPE_EXIT { Other->GenericGameplayEventCallbacks.FindOrAdd(TAG_Event_ApplyStatus).Remove(Listener); };
+
+        for (const auto &Row : Series) {
+            const auto &Talent = Row.Talent;
+            const auto &Rule = Talent.Ability->Triggers[0];
+            const auto Given = Sender->GiveAbility(FGameplayAbilitySpec(Talent.Definition->AbilityDef.Ability, 1, INDEX_NONE, Talent.Definition));
+            const auto *Spec = Sender->FindAbilitySpecFromHandle(Given);
+            if (!Test.TestTrue(*Talent.Definition->GetName(), Spec && Spec->IsActive())) return false;
+            const auto &Resist = Row.Status->ResistanceAttribute;
+            auto *GateTarget = Rule.Target == EMythicTriggerTarget::Self ? Sender : Other;
+            int32 Landed = 0;
+            for (const auto &Attempt : Row.Attempts) {
+                Group.Fixture.World->TimeSeconds = Attempt.Time;
+                Clock->Restore(Attempt.Time, true);
+                SetHealth(*Sender, Attempt.SourceHealth);
+                SetHealth(*Other, Attempt.TargetHealth);
+                if (Resist.IsValid()) Other->SetNumericAttributeBase(Resist, Attempt.Resistance);
+                if (Attempt.bTags) GateTarget->AddLooseGameplayTags(Row.Tags);
+                if (Attempt.bImmune) Other->AddLooseGameplayTag(GAS_IMMUNE_HARDCC);
+
+                FGameplayEventData Event;
+                Event.EventTag = Rule.TriggerEvent;
+                Event.Instigator = Sender->GetOwnerActor();
+                Event.Target = Other->GetOwnerActor();
+                Event.ContextHandle = Sender->MakeEffectContext();
+                auto *Parent = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle);
+                if (!Parent) return false;
+                Parent->SourceActivationId = Attempt.Key.IncidentId;
+                Parent->SourceRolls = Attempt.Key;
+                Parent->RollBranch = Attempt.Parent;
+                if (Attempt.bPeriodic) Parent->DamageOrigin = GAS_HIT_PERIODIC;
+                const int32 Before = Applications;
+                Sender->HandleGameplayEvent(Event.EventTag, &Event);
+                if (Attempt.bImmune) Other->RemoveLooseGameplayTag(GAS_IMMUNE_HARDCC);
+                if (Attempt.bTags) GateTarget->RemoveLooseGameplayTags(Row.Tags);
+                if (!Test.TestTrue(TEXT("Capture live groups"), UMythicStatusRegistry::CaptureGroups(*Other, Clock->GetWorldTime(), Groups))) return false;
+                const bool bApplied = Attempt.Result == EDelivery::Applied;
+                ++Total;
+                ++Results.FindOrAdd(Attempt.Result);
+                if (Groups.Num() != int32(bApplied) || Applications - Before != Groups.Num()) {
+                    Test.AddError(FString::Printf(TEXT("GrantCatalogue talent=%s sample=%u outcome=%d groups=%d events=%d chance=%g resist=%g"),
+                        *Talent.Definition->GetName(), Attempt.Key.HitIndex, int32(Attempt.Result), Groups.Num(),
+                        Applications - Before, Rule.Chance, UMythicGA_Triggered::GetStatusResistance(Other->GetOwnerActor(), Rule.StatusToApply)));
+                    return false;
+                }
+                if (!bApplied) continue;
+                ++Landed;
+                const auto &Live = Groups[0];
+                const auto &Values = Attempt.Values;
+                if (Live.Source != Group.Subjects[0].Id || Live.Status != Rule.StatusToApply || Live.Activation != Attempt.Key.IncidentId
+                    || Live.Rolls != Attempt.Key || Live.Branch != Values.Branch || Live.Stacks != 1 || Live.Generation != 1
+                    || Live.bInhibited || !FMath::IsNearlyEqual(Live.Damage, Values.Damage) || Live.Control != Values.Control
+                    || !FMath::IsNearlyEqual(float(Live.Remaining), Values.Duration, KINDA_SMALL_NUMBER)) {
+                    Test.AddError(FString::Printf(TEXT("GrantCatalogue talent=%s sample=%u source=%d rolls=%d generation=%d branch=%u/%u damage=%g/%g control=%g/%g duration=%g/%g"),
+                        *Talent.Definition->GetName(), Attempt.Key.HitIndex, Live.Source == Group.Subjects[0].Id,
+                        Live.Rolls == Attempt.Key, Live.Generation, Live.Branch, Values.Branch, Live.Damage, Values.Damage,
+                        Live.Control.Get(-1.f), Values.Control.Get(-1.f), Live.Remaining, Values.Duration));
+                    return false;
+                }
+                if (!UMythicStatusRegistry::ClearCapturedGroups(*Other)) return false;
+            }
+            Sender->ClearAbility(Given);
+            if (Sender->FindAbilitySpecFromHandle(Given)) return false;
+            Test.AddInfo(FString::Printf(TEXT("GrantCatalogue talent=%s attempts=%d applied=%d"),
+                *Talent.Definition->GetName(), Row.Attempts.Num(), Landed));
+        }
+        Test.AddInfo(FString::Printf(TEXT("GrantCatalogue grants=%d attempts=%d applied=%d gated=%d counting=%d cooldown=%d chance=%d rejected=%d"),
+            Series.Num(), Total, Applications, Results.FindRef(EDelivery::Ineligible), Results.FindRef(EDelivery::Counting),
+            Results.FindRef(EDelivery::CoolingDown), Results.FindRef(EDelivery::Missed), Results.FindRef(EDelivery::Rejected)));
+        return Test.TestEqual(TEXT("Live effect callbacks"), Applications, Results.FindRef(EDelivery::Applied));
+    }
+};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicGrantCatalogue, "Mythic.GAS.MassExperiment.GrantCatalogue",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicGrantCatalogue::RunTest(const FString &) {
+    MythicGrantStudy::FCatalogue Study;
+    return TestTrue(TEXT("Actorless triggered grants"), Study.Start(*this))
+        && TestTrue(TEXT("Same applications and rolls in GAS"), Study.Compare(*this));
+}
+
+#endif

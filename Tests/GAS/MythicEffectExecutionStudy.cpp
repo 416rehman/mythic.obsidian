@@ -12,10 +12,11 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GameplayEffect.h"
 #include "GameplayEffectAggregator.h"
+#include "MassAbilities/Timeline.h"
 #include "GameplayEffectComponent.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
-#include "Tests/GAS/MythicEffectStudy.h"
+#include "Tests/GAS/MythicGrantStudy.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "TimerManager.h"
 
@@ -199,19 +200,16 @@ struct FDelivery {
     MythicCombat::FHitRollKey Cause;
     int32 Grant;
     FMythicEntityId Recipient;
-
-    bool operator==(const FDelivery&) const = default;
-    friend uint32 GetTypeHash(const FDelivery& Delivery) {
-        return HashCombineFast(HashCombineFast(GetTypeHash(Delivery.Cause.IncidentId), Delivery.Cause.HitIndex),
-            HashCombineFast(GetTypeHash(Delivery.Recipient), Delivery.Grant));
-    }
 };
 
 bool ReplayRing(FAutomationTestBase& Test, TConstArrayView<FMythicTriggerSpec> Grants, FGuid Incident) {
     FCohort Group;
     if (!Group.Create(Grants.Num(), 0) || !Group.CheckRecipients(Test)) return false;
     TArray<FDelivery> Pending;
-    TSet<FDelivery> Applied;
+    MythicGrantStudy::FGrantStore Store;
+    UE::MassAbilities::FEventBatch Applied;
+    TArray<UE::MassAbilities::FGrantHandle> Handles;
+    for (const auto& Subject : Group.Subjects) Handles.Add(Store.Give(Subject.Id));
     Pending.Add({{Incident, 0}, 0, Group.Subjects[0].Id});
     Pending.Add({{Incident, 1}, 0, Group.Subjects[0].Id});
     const int32 Causes = Pending.Num();
@@ -220,25 +218,27 @@ bool ReplayRing(FAutomationTestBase& Test, TConstArrayView<FMythicTriggerSpec> G
         const FDelivery Step = Pending[Cursor];
         const int32 Index = Step.Grant;
         if (!Group.Matches(Index) || Group.Subjects[Index].Id != Step.Recipient) return false;
-        bool bReplay = false;
-        Applied.Add(Step, &bReplay);
-        if (bReplay) {
-            ++Replays;
-            continue;
-        }
         const auto& Grant = Grants[Index];
-        const auto& Definition = *Grant.EffectToApply.GetDefaultObject();
-        FGameplayEffectSpec Spec(&Definition, {}, 1.f);
-        Spec.SetSetByCallerMagnitude(Grant.MagnitudeParameter, Grant.Magnitude);
-        Spec.SetSetByCallerMagnitude(Grant.DurationParameter, Grant.Duration);
-        Spec.CalculateModifierMagnitudes();
-        auto& Receipt = Group.Ledger[Index];
-        Receipt.Stacks = FMath::Min(Receipt.Stacks + 1, Definition.GetStackLimitCount());
-        Spec.SetStackCount(Receipt.Stacks);
-        Receipt.Current = FAggregator::StaticExecModOnBaseValue(Group.Subjects[Index].Base, Definition.Modifiers[0].ModifierOp,
-            Spec.GetModifierMagnitude(0));
-        const int32 Next = (Index + 1) % Grants.Num();
-        Pending.Add({Step.Cause, Next, Group.Subjects[Next].Id});
+        const auto Result = Store.Dispatch(Handles[Index], Step.Recipient, Applied, Step.Cause.HitIndex,
+            MythicGrantStudy::Trigger(Grant), 0., true,
+            [&](uint64) { return MythicCombat::FHitRolls(Step.Cause).Roll(MythicCombat::ERollLane::Trigger); },
+            [&](uint64) {
+                const auto& Definition = *Grant.EffectToApply.GetDefaultObject();
+                FGameplayEffectSpec Spec(&Definition, {}, 1.f);
+                Spec.SetSetByCallerMagnitude(Grant.MagnitudeParameter, Grant.Magnitude);
+                Spec.SetSetByCallerMagnitude(Grant.DurationParameter, Grant.Duration);
+                Spec.CalculateModifierMagnitudes();
+                auto& Receipt = Group.Ledger[Index];
+                Receipt.Stacks = FMath::Min(Receipt.Stacks + 1, Definition.GetStackLimitCount());
+                Spec.SetStackCount(Receipt.Stacks);
+                Receipt.Current = FAggregator::StaticExecModOnBaseValue(Group.Subjects[Index].Base, Definition.Modifiers[0].ModifierOp,
+                    Spec.GetModifierMagnitude(0));
+                const int32 Next = (Index + 1) % Grants.Num();
+                Pending.Add({Step.Cause, Next, Group.Subjects[Next].Id});
+                return true;
+            });
+        if (Result == UE::MassAbilities::EDelivery::Replay) ++Replays;
+        else if (Result != UE::MassAbilities::EDelivery::Applied) return false;
     }
     for (int32 Index = 0; Index < Grants.Num(); ++Index) {
         const auto& Receipt = Group.Ledger[Index];
@@ -257,33 +257,25 @@ struct FPeriodicRow {
     int32 Stacks = 0;
     float Amount = 0.f;
     float Health = 1.f;
-    double Next = 0.;
-    double End = 0.;
+    UE::MassAbilities::FEffectHandle Timer;
     int32 Pulses = 0;
-    bool bImmediate = false;
 
-    void Grant(const UGameplayEffect& Effect, const FMythicEntityId& Id, FGuid Action,
-               float Magnitude, double Now, double Duration, double Interval) {
+    bool Grant(UE::MassAbilities::FTimeline& Timeline, const UGameplayEffect& Effect, const FMythicEntityId& Id,
+               FGuid Action, float Magnitude, double Now, double Duration, double Interval) {
+        const auto Start = FTimespan::FromSeconds(Now);
+        const UE::MassAbilities::FTiming Timing{FTimespan::FromSeconds(Duration), FTimespan::FromSeconds(Interval),
+                                                Effect.bExecutePeriodicEffectOnApplication};
+        if (Stacks) {
+            if (!Timeline.Refresh(Timer, Start, Timing, true)) return false;
+        } else {
+            Timer = Timeline.Schedule(0, Start, Timing);
+            if (!Timer.IsValid()) return false;
+        }
         Source = Id;
         Activation = Action;
         Stacks = FMath::Min(Stacks + 1, Effect.GetStackLimitCount());
         Amount = Magnitude;
-        Next = Now + Interval;
-        End = Now + Duration;
-        bImmediate = Effect.bExecutePeriodicEffectOnApplication;
-    }
-
-    void Advance(double Now, double Interval) {
-        if (!Stacks) return;
-        int32 Due = bImmediate ? 1 : 0;
-        bImmediate = false;
-        while (Next <= FMath::Min(Now, End)) {
-            ++Due;
-            Next += Interval;
-        }
-        Pulses += Due;
-        Health += Amount * Stacks * Due;
-        if (Now >= End) Stacks = 0;
+        return true;
     }
 };
 
@@ -304,6 +296,7 @@ class FPeriodicStudy final : public IAutomationLatentCommand {
     FAutomationTestBase& Test;
     FCohort Group;
     FPeriodicRow Candidate;
+    UE::MassAbilities::FTimeline Timeline;
     const UGameplayEffect* Effect = nullptr;
     UMythicAbilitySystemComponent* Reference = nullptr;
     TArray<UMythicAbilitySystemComponent*> Sources;
@@ -354,11 +347,19 @@ class FPeriodicStudy final : public IAutomationLatentCommand {
             const float Delta = Time - Steps[Frame - 1].Time * Interval;
             Group.Fixture.World->Tick(LEVELTICK_TimeOnly, Delta);
             Group.Fixture.World->GetTimerManager().Tick(Delta);
-            Candidate.Advance(Time, Interval);
+            UE::MassAbilities::FDue Due;
+            while (Timeline.PopDue(FTimespan::FromSeconds(Time), Due)) {
+                if (Due.Effect != Candidate.Timer) return false;
+                if (Due.bExpired) Candidate.Stacks = 0;
+                else {
+                    ++Candidate.Pulses;
+                    Candidate.Health += Candidate.Amount * Candidate.Stacks;
+                }
+            }
         }
         if (!Matches()) return false;
         if (Item.Source < 0) {
-            if (!Reference->RemoveActiveGameplayEffect(Handle)) return false;
+            if (!Reference->RemoveActiveGameplayEffect(Handle) || !Timeline.Cancel(Candidate.Timer)) return false;
             Candidate.Stacks = 0;
         } else if (Item.Source > 0) {
             auto* Source = Sources[Item.Source - 1];
@@ -368,7 +369,8 @@ class FPeriodicStudy final : public IAutomationLatentCommand {
             if (!Data || !Group.Matches(Item.Source)) return false;
             Data->StatusSource = Group.Subjects[Item.Source].Id;
             Data->SourceActivationId = FGuid::NewGuid();
-            Candidate.Grant(*Effect, Data->StatusSource, Data->SourceActivationId, Item.Amount, Time, Duration, Interval);
+            if (!Candidate.Grant(Timeline, *Effect, Data->StatusSource, Data->SourceActivationId,
+                                 Item.Amount, Time, Duration, Interval)) return false;
             const FModifierTrial Trial{*Effect, Effect->Modifiers[0], Item.Amount, Duration};
             Handle = Source->ApplyGameplayEffectSpecToTarget(Trial.MakeSpec(Context), Reference);
             if (!Handle.IsValid()) return false;

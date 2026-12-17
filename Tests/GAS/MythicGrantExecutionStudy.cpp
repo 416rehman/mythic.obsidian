@@ -1,0 +1,580 @@
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+
+#include "GAS/Executions/MythicDamageApplication.h"
+#include "GAS/Executions/MythicDeathRecord.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
+#include "Misc/ScopeExit.h"
+#include "Settings/MythicCombatSettings.h"
+#include "Tests/GAS/MythicGrantStudy.h"
+#include "World/Clock/MythicClockSubsystem.h"
+
+namespace MythicGrantStudy {
+struct FGrant {
+    FMythicEntityId Owner;
+    FMythicTriggerSpec Rule;
+    uint32 Branch = 0;
+    FGrantStore Store;
+    FGrantHandle Handle;
+
+    template<typename ApplyType>
+    EDelivery Deliver(FEventBatch &Batch, const FMythicEntityId &Source, int32 Victim, double Time, ApplyType &&Apply) {
+        // Each subject has one life in this batch. Sibling deaths can share an incident.
+        return Store.Dispatch(Handle, Source, Batch, Victim, Trigger(Rule), Time, true,
+            [](uint64) { checkNoEntry(); return 0.f; }, Forward<ApplyType>(Apply));
+    }
+};
+
+struct FApplication {
+    int32 Victim;
+    int32 Recipient;
+    int32 Rank;
+    double Time;
+};
+
+struct FDeath {
+    int32 Subject;
+    double Time;
+};
+
+struct FHistory {
+    TArray<FApplication> Applications;
+    TArray<FDeath> Deaths;
+    TArray<FMythicStatusSpill> Groups;
+    int32 Waves = 0;
+    int32 Peak = 0;
+    double WorstMs = 0.;
+    double QueryMs = 0.;
+    double ComposeMs = 0.;
+    int32 Queries = 0;
+
+    void Record(TConstArrayView<int32> Victims, double Time) {
+        ++Waves;
+        Peak = FMath::Max(Peak, Victims.Num());
+        for (const int32 Index : Victims) Deaths.Add({Index, Time});
+    }
+
+    void Append(int32 Victim, TConstArrayView<int32> Targets, double Time) {
+        for (int32 Rank = 0; Rank < Targets.Num(); ++Rank) Applications.Add({Victim, Targets[Rank], Rank, Time});
+    }
+};
+
+struct FSearch {
+    struct FCandidate {
+        float Distance;
+        int32 Index;
+    };
+
+    TMap<FIntVector, TArray<int32>> Cells;
+    TArray<FCandidate> Nearest;
+    TArray<int32> CheckedAt;
+    int32 Queries = 0;
+};
+
+struct FTrial {
+    static constexpr int32 Source = 0;
+    static constexpr int32 FirstVictim = 1;
+    FCohort Group;
+    UMythicClockSubsystem *Clock = nullptr;
+    const UMythicStatusEffectDefinition *Status = nullptr;
+    UTalentDefinition *Talent = nullptr;
+    FGrant Grant;
+    TMap<FMythicEntityId, int32> Indices;
+    TArray<FMythicCombatCapsule> Bodies;
+    FMythicCombatQueryContext Query;
+    TArray<FMythicCombatQueryHit> Hits;
+    int32 Held = 0;
+    const FKey Incident{FGuid(1, 2, 3, 4), 0};
+
+    bool LoadTalent() {
+        auto *Registry = Group.Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+        if (!Registry) return false;
+        for (auto [Def, Ability] : FTalent::Load()) {
+            if (Ability->Triggers.Num() != 1) continue;
+            const auto &Rule = Ability->Triggers[0];
+            if (Rule.TriggerEvent != GAS_EVENT_KILL || Rule.Target != EMythicTriggerTarget::Other
+                || Rule.Radius <= 0.f || Rule.Chance != 1.f || Rule.InternalCooldown > 0.f
+                || Rule.EveryNthEvent > 1 || Rule.EffectToApply || !Rule.StatusToApply.IsValid()
+                || Rule.Condition.RequiredFacing != EMythicTriggerFacing::Any
+                || !UMythicGA_Triggered::PassesCondition(Rule.Condition, {}, {}, {}, {}, 1.f, 0.f)) continue;
+            const auto *Kind = Registry->FindStatus(Rule.StatusToApply);
+            const auto *GE = Kind ? Kind->EffectToApply.GetDefaultObject() : nullptr;
+            if (!GE || GE->Period.GetValueAtLevel(1.f) <= 0.f || Kind->DamagePerTick.Min <= 0.f
+                || GE->GetStackingType() != EGameplayEffectStackingType::AggregateBySource || GE->bFactorInStackCount) continue;
+            Talent = Def;
+            Status = Kind;
+            Grant.Rule = Rule;
+            Grant.Branch = GetTypeHash(Ability->GetClass()->GetPathName());
+            return true;
+        }
+        return false;
+    }
+
+    bool Start(FAutomationTestBase &Test) {
+        auto *World = Group.Fixture.World;
+        if (!World || !LoadTalent()) return false;
+        const int32 Slots = UMythicPopulationSettings::Get().HuskPool.HuskLimit(World->GetNetMode());
+        int32 Count = Grant.Rule.MaxTargets + 1;
+        int32 Available = 0;
+        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRecipients="), Count);
+        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyAvailable="), Available);
+        if (Available < 0 || Available > Slots || Count <= 0 || Count > MAX_int32 - Slots - 2) return false;
+        Held = Slots - Available;
+        float Clearance = Grant.Rule.Radius;
+        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRadius="), Clearance);
+        if (!FMath::IsFinite(Clearance) || Clearance <= 0.f) return false;
+        if (!Group.Create(Count + 2, Held, true, FMath::Max(Grant.Rule.Radius, Clearance)) || !Group.CheckRecipients(Test)) return false;
+        World->SetShouldTick(false);
+        Clock = World->GetSubsystem<UMythicClockSubsystem>();
+        if (!Clock) return false;
+        Clock->SetPaused(true);
+        Grant.Owner = Group.Subjects[Source].Id;
+        const auto &Settings = GetDefault<UMythicCombatSettings>()->CombatQuery;
+        for (const auto &Subject : Group.Subjects) {
+            const int32 Index = Bodies.Add(FMythicCombatCapsule::ResolveForMassEntity(*Group.Manager, Subject.Entity, Settings));
+            if (!Bodies.Last().IsValid() || !Group.Matches(Index)) return false;
+            Indices.Add(Subject.Id, Index);
+        }
+        return Group.Living->NumActiveHusks() == Held && Indices.Num() == Group.Subjects.Num();
+    }
+
+    void Select(int32 Victim, TArray<int32> &Recipients) {
+        Recipients.Reset();
+        FMythicCombatQueryFilter Filter;
+        Filter.bIncludeActors = false;
+        Filter.SourceEntityId = Grant.Owner;
+        FMythicCombatQueryResolver::QuerySphere(Query, Bodies[Victim].Center, Grant.Rule.Radius, Filter, Hits);
+        for (const auto &Hit : Hits) {
+            const auto *Index = Indices.Find(Hit.EntityId);
+            if (!Index || Hit.MassEntity != Group.Subjects[*Index].Entity || !Group.Matches(*Index)
+                || !UMythicCombatRelationshipLibrary::CanHarm(Group.Fixture.World, Grant.Owner, Hit.EntityId)) continue;
+            Recipients.Add(*Index);
+            if (Recipients.Num() == Grant.Rule.MaxTargets) break;
+        }
+    }
+
+    void SelectNearby(int32 Victim, int32 Wave, FSearch &Search, TArray<int32> &Recipients) {
+        const auto &Origin = Bodies[Victim].Center;
+        const float Radius = Grant.Rule.Radius;
+        const FIntVector Cell(FMath::FloorToInt32(Origin.X / Radius), FMath::FloorToInt32(Origin.Y / Radius),
+                              FMath::FloorToInt32(Origin.Z / Radius));
+        const TArray<int32> *Nearby = Search.Cells.Find(Cell);
+        if (!Nearby) {
+            auto &Region = Search.Cells.Add(Cell);
+            Nearby = &Region;
+            // One sphere encloses every possible search in the cell, including its corners.
+            const FVector Half(Radius * .5);
+            const FVector Center = FVector(Cell) * Radius + Half;
+            FMythicCombatQueryFilter Filter;
+            Filter.bIncludeActors = false;
+            Filter.SourceEntityId = Grant.Owner;
+            FMythicCombatQueryResolver::QuerySphere(Query, Center, FMath::CeilToFloat(Radius + Half.Size()), Filter, Hits);
+            ++Search.Queries;
+            for (const auto &Hit : Hits) {
+                const auto *Index = Indices.Find(Hit.EntityId);
+                if (!Index || Hit.MassEntity != Group.Subjects[*Index].Entity) continue;
+                int32 &Stamp = Search.CheckedAt[*Index];
+                if (FMath::Abs(Stamp) != Wave) {
+                    const bool bAllowed = Group.Matches(*Index)
+                        && UMythicCombatRelationshipLibrary::CanHarm(Group.Fixture.World, Grant.Owner, Hit.EntityId);
+                    Stamp = bAllowed ? Wave : -Wave;
+                }
+                if (Stamp == Wave) Region.Add(*Index);
+            }
+        }
+        auto &Nearest = Search.Nearest;
+        Nearest.Reset();
+        for (const int32 Index : *Nearby) {
+            FVector Point, Normal;
+            float Distance;
+            if (FMythicCombatCapsule::IntersectSphere(Origin, Radius, Bodies[Index], Point, Normal, Distance)) {
+                Nearest.Add({Distance, Index});
+            }
+        }
+        const auto Before = [&](const FSearch::FCandidate &A, const FSearch::FCandidate &B) {
+            if (A.Distance != B.Distance) return A.Distance < B.Distance;
+            return Group.Subjects[A.Index].Id.GetAuthorityGuid() < Group.Subjects[B.Index].Id.GetAuthorityGuid();
+        };
+        Nearest.Heapify(Before);
+        Recipients.Reset();
+        while (!Nearest.IsEmpty()) {
+            FSearch::FCandidate Item;
+            Nearest.HeapPop(Item, Before, EAllowShrinking::No);
+            Recipients.Add(Item.Index);
+            if (Recipients.Num() == Grant.Rule.MaxTargets) break;
+        }
+    }
+
+    TArray<int32> Expected(int32 Victim, const TBitArray<> &Dead) const {
+        struct FCandidate {
+            double Distance;
+            int32 Index;
+        };
+        TArray<FCandidate> Candidates;
+        const FVector Origin = Bodies[Victim].Center;
+        for (int32 Index = 0; Index < Bodies.Num(); ++Index) {
+            if (Index == Source || Dead[Index]) continue;
+            const auto &Body = Bodies[Index];
+            const double Height = FMath::Max(0., FMath::Abs(Origin.Z - Body.Center.Z) - (Body.HalfHeight - Body.Radius));
+            const double Distance = FMath::Sqrt(FVector::DistSquared2D(Origin, Body.Center) + Height * Height) - Body.Radius;
+            if (Distance > Grant.Rule.Radius || !UMythicCombatRelationshipLibrary::CanHarm(
+                    Group.Fixture.World, Grant.Owner, Group.Subjects[Index].Id)) continue;
+            Candidates.Add({FMath::Max(0., Distance), Index});
+        }
+        Candidates.Sort([&](const FCandidate &A, const FCandidate &B) {
+            if (A.Distance != B.Distance) return A.Distance < B.Distance;
+            return Group.Subjects[A.Index].Id.GetAuthorityGuid() < Group.Subjects[B.Index].Id.GetAuthorityGuid();
+        });
+        TArray<int32> Result;
+        for (const auto &Candidate : Candidates) {
+            if (Grant.Rule.MaxTargets > 0 && Result.Num() >= Grant.Rule.MaxTargets) break;
+            Result.Add(Candidate.Index);
+        }
+        return Result;
+    }
+
+    bool Apply(UMythicAbilitySystemComponent &Sender, UMythicAbilitySystemComponent &Target,
+               const FKey &Key, uint32 RollBranch) const {
+        auto Input = Sender.MakeEffectContext();
+        auto *Parent = FMythicGameplayEffectContext::ExtractEffectContext(Input);
+        if (!Parent) return false;
+        Parent->SourceRolls = Key;
+        Parent->SourceActivationId = Key.IncidentId;
+        Parent->RollBranch = RollBranch;
+        auto *Actor = Sender.GetOwnerActor();
+        return UMythicStatusRegistry::ApplyStatusEffect(&Target, Status, Actor, Actor, Grant.Rule.Duration, Input);
+    }
+
+    bool Kill(FAutomationTestBase &Test, bool bDetach) {
+        Grant.Handle = Grant.Store.Give(Grant.Owner);
+        auto *Sender = Reference(Group, Source);
+        auto *Root = Reference(Group, FirstVictim);
+        auto *Actor = Root->GetOwnerActor();
+        auto *Anchor = NewObject<USceneComponent>(Actor);
+        Actor->SetRootComponent(Anchor);
+        Actor->AddInstanceComponent(Anchor);
+        Anchor->RegisterComponent();
+        Actor->SetActorLocation(Bodies[FirstVictim].Center);
+        const auto Stats = Capture(Sender);
+        const auto Handle = Sender->GiveAbility(FGameplayAbilitySpec(Talent->AbilityDef.Ability, 1, INDEX_NONE, Talent));
+        const auto *Ability = Sender->FindAbilitySpecFromHandle(Handle);
+        if (!Test.TestTrue(TEXT("Shipped grant activated"), Ability && Ability->IsActive())) return false;
+        const auto Victim = Group.Subjects[FirstVictim];
+        auto *Life = Actor->FindComponentByClass<UMythicLifeComponent>();
+        int32 Deaths = 0;
+        int32 Events = 0;
+        FMythicEntityId Owner;
+        FMythicEntityId Other;
+        double When = 0.;
+        const auto Died = Life->OnDeathResolved.AddLambda([&](const FMythicDeathRecord &Death) {
+            ++Deaths;
+            Owner = Death.KillerId;
+            Other = Death.VictimId;
+            When = Death.WorldTime;
+        });
+        const auto Killed = Sender->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL).AddLambda(
+            [&](const FGameplayEventData *Event) {
+                if (Event && Event->Target.Get() == Actor) ++Events;
+            });
+        ON_SCOPE_EXIT {
+            Life->OnDeathResolved.Remove(Died);
+            if (IsValid(Sender)) Sender->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL).Remove(Killed);
+        };
+        const double Deadline = Clock->GetWorldTime() + Interval();
+        Root->SetNumericAttributeBase(FLife::GetHealthAttribute(), StartingHealth());
+        Root->SetNumericAttributeBase(FDefense::GetShieldAttribute(), 0.f);
+        if (!Apply(*Sender, *Root, Incident, 0)) return false;
+        if (bDetach && !Sender->GetOwnerActor()->Destroy()) return false;
+        Clock->Restore(Deadline, false);
+        if (!Root->ExecuteDueStatusPulses() || !Test.TestEqual(TEXT("Single terminal fact"), Deaths, 1)
+            || !Test.TestEqual(TEXT("GAS kill event"), Events, bDetach ? 0 : 1)
+            || !Test.TestEqual(TEXT("Terminal time"), When, Deadline, UE_DOUBLE_KINDA_SMALL_NUMBER)
+            || Owner != Grant.Owner || Other != Victim.Id) return false;
+        Query.Capture(*Group.Fixture.World);
+
+        TBitArray<> Dead(false, Bodies.Num());
+        Dead[FirstVictim] = true;
+        Query.MarkEntityDead(Victim.Entity);
+        const auto Wanted = Expected(FirstVictim, Dead);
+        if (!Test.TestFalse(TEXT("Nearby eligible subjects"), Wanted.IsEmpty())) return false;
+        FEventBatch Batch;
+        TArray<int32> Selected;
+        const auto Deliver = [&](FMythicEntityId Id) {
+            return Grant.Deliver(Batch, Id, FirstVictim, When, [&](uint64) {
+                Select(FirstVictim, Selected);
+                return !Selected.IsEmpty();
+            });
+        };
+        if (Deliver(Other) != EDelivery::Revoked || Deliver(Owner) != EDelivery::Applied
+            || Deliver(Owner) != EDelivery::Replay) return false;
+        if (!Grant.Store.Revoke(Grant.Handle)) return false;
+        const auto Replacement = Grant.Store.Give(Owner);
+        if (Deliver(Owner) != EDelivery::Revoked || !Grant.Store.Revoke(Replacement)) return false;
+        if (!Test.TestTrue(TEXT("One choice per eligible identity in distance order"), Wanted == Selected)) return false;
+
+        int32 Applied = 0;
+        for (int32 Index : Selected) {
+            const auto &Subject = Group.Subjects[Index];
+            if (!Test.TestNull(TEXT("No recipient lease"), Group.Living->FindHusk(Subject.Entity))) return false;
+            FMythicStatusSpill Row;
+            Row.Source = Owner;
+            FGameplayEffectSpec Spec;
+            if (!Compose(Row, Spec, *Status, Grant.Rule.Duration, 0., Incident, Stats, HashCombine(Grant.Branch, Applied))) return false;
+            FMythicConditionValues State;
+            State.Subject = Subject.Id;
+            State.MaxHealth = State.Health.Value = Row.Damage * 2.f;
+            const FMythicStatusProjection Result(State, MakeArrayView(&Row, 1), {}, Row.FirstPulse);
+            if (Result.LethalGroup != INDEX_NONE || !FMath::IsNearlyEqual(Result.Health, Row.Damage)) return false;
+            ++Applied;
+        }
+        Test.AddInfo(FString::Printf(TEXT("GrantStudy talent=%s held=%d detached=%d deaths=%d asc_events=%d eligible=%d projected=%d"),
+            *Talent->GetName(), Held, bDetach, Deaths, Events, Wanted.Num(), Applied));
+        return Test.TestEqual(TEXT("Projection without borrowing"), Group.Living->NumActiveHusks(), Held);
+    }
+
+    float StartingHealth() const { return Status->DamagePerTick.Min * .5f; }
+
+    double Interval() const { return Status->EffectToApply.GetDefaultObject()->Period.GetValueAtLevel(1.f); }
+
+    void Plan(FHistory &Oracle) const {
+        TBitArray<> Dead(false, Bodies.Num());
+        TArray<int32> Victims = {FirstVictim};
+        double Time = Interval();
+        while (!Victims.IsEmpty()) {
+            Oracle.Record(Victims, Time);
+            for (int32 Index : Victims) Dead[Index] = true;
+            TBitArray<> Wounded(false, Bodies.Num());
+            for (int32 Index : Victims) {
+                const auto Targets = Expected(Index, Dead);
+                Oracle.Append(Index, Targets, Time);
+                for (int32 Target : Targets) Wounded[Target] = true;
+            }
+            Victims.Reset();
+            for (TConstSetBitIterator<> It(Wounded); It; ++It) Victims.Add(It.GetIndex());
+            Time += Interval();
+        }
+    }
+
+    FKey Cause(const FApplication &Hit) const {
+        return {Incident.IncidentId, static_cast<uint32>(Hit.Victim)};
+    }
+
+    uint32 Branch(const FApplication &Hit) const {
+        return HashCombine(HashCombine(Grant.Branch, Hit.Victim), Hit.Rank);
+    }
+
+    bool Project(FHistory &Trace, const TSharedRef<FMythicAbilityActionSource> &Stats, bool bBatch) {
+        Grant.Handle = Grant.Store.Give(Grant.Owner);
+        ON_SCOPE_EXIT { Grant.Store.Revoke(Grant.Handle); };
+        const FPeriodicStatus Effect(*Status);
+        const FMythicStatusRoll Roll(*Status, Origin(Stats, Incident, Grant.Branch), Grant.Rule.Duration, Effect.Limit);
+        const float Health = StartingHealth();
+        Trace.Groups.SetNum(Bodies.Num());
+        auto &Initial = Trace.Groups[FirstVictim];
+        Initial.Source = Grant.Owner;
+        if (!Effect.Record(Initial, Incident, 0., Roll.Resolve(Incident, 0, 0, 0.f, -1.f))) return false;
+        TArray<int32> Victims = {FirstVictim};
+        TArray<int32> Targets;
+        TArray<int32> Next;
+        FSearch Search;
+        if (bBatch) Search.CheckedAt.SetNumZeroed(Bodies.Num());
+        FEventBatch Batch;
+        Batch.Reserve(Bodies.Num());
+        Query.Capture(*Group.Fixture.World);
+        while (!Victims.IsEmpty()) {
+            const double Started = FPlatformTime::Seconds();
+            double Time = 0.;
+            for (int32 Index : Victims) {
+                const auto &Row = Trace.Groups[Index];
+                FMythicConditionValues State;
+                State.Subject = Group.Subjects[Index].Id;
+                State.MaxHealth = State.Health.Value = Health;
+                const FMythicStatusProjection Pulse(State, MakeArrayView(&Row, 1), {}, Row.Remaining);
+                if (Pulse.LethalGroup != 0 || Pulse.Elapsed <= 0. || (Time && Time != Pulse.Elapsed)) return false;
+                Time = Pulse.Elapsed;
+            }
+            Trace.Record(Victims, Time);
+            // The whole wave dies before any of its grants search for survivors.
+            for (int32 Index : Victims) Query.MarkEntityDead(Group.Subjects[Index].Entity);
+            Next.Reset();
+            Search.Cells.Reset();
+            for (int32 Index : Victims) {
+                if (!Group.Matches(Index)) return false;
+                bool bValid = true;
+            const auto Result = Grant.Deliver(Batch, Trace.Groups[Index].Source, Index, Time, [&](uint64) {
+                    if (Trace.Deaths.Num() == Bodies.Num() - 1) return false;
+                    const double BeginQuery = FPlatformTime::Seconds();
+                    if (bBatch && Victims.Num() > 1) SelectNearby(Index, Trace.Waves, Search, Targets);
+                    else {
+                        ++Search.Queries;
+                        Select(Index, Targets);
+                    }
+                    const double BeginApply = FPlatformTime::Seconds();
+                    Trace.QueryMs += (BeginApply - BeginQuery) * 1000.;
+                    const int32 Begin = Trace.Applications.Num();
+                    Trace.Append(Index, Targets, Time);
+                    for (int32 Slot = Begin; Slot < Trace.Applications.Num(); ++Slot) {
+                        const auto &Hit = Trace.Applications[Slot];
+                        const int32 Recipient = Hit.Recipient;
+                        auto &Row = Trace.Groups[Recipient];
+                        if (!Row.Stacks) Next.Add(Recipient);
+                        Row.Source = Grant.Owner;
+                        const FKey Key = Cause(Hit);
+                        const auto Values = Roll.Resolve(Key, Branch(Hit), Row.Stacks, Row.Damage, Row.Control.Get(-1.f));
+                        if (!Effect.Record(Row, Key, Time, Values)) {
+                            bValid = false;
+                            return false;
+                        }
+                    }
+                    Trace.ComposeMs += (FPlatformTime::Seconds() - BeginApply) * 1000.;
+                    return !Targets.IsEmpty();
+                });
+                if (!bValid || (Result != EDelivery::Applied && Result != EDelivery::Rejected)) return false;
+            }
+            Next.Sort();
+            Swap(Victims, Next);
+            Trace.WorstMs = FMath::Max(Trace.WorstMs, (FPlatformTime::Seconds() - Started) * 1000.);
+        }
+        Trace.Queries = Search.Queries;
+        return Batch.Num() == Trace.Deaths.Num();
+    }
+
+    bool Execute(FAutomationTestBase &Test, const FHistory &Oracle, const FHistory &Trace) {
+        for (int32 Index = 0; Index < Bodies.Num(); ++Index) {
+            auto *ASC = Reference(Group, Index);
+            Group.Components.Add(ASC);
+            if (Index == Source) continue;
+            ASC->SetNumericAttributeBase(FLife::GetHealthAttribute(), StartingHealth());
+            ASC->SetNumericAttributeBase(FDefense::GetShieldAttribute(), 0.f);
+        }
+        auto *Sender = Group.Components[Source];
+        if (!Apply(*Sender, *Group.Components[FirstVictim], Incident, 0)) return false;
+        const double Start = Clock->GetWorldTime();
+        int32 Terminal = 0;
+        int32 Events = 0;
+        int32 Pulses = 0;
+        bool bMatched = true;
+        const auto Killed = Sender->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL).AddLambda(
+            [&](const FGameplayEventData *) { ++Events; });
+        ON_SCOPE_EXIT { Sender->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL).Remove(Killed); };
+        int32 Applied = 0;
+        for (int32 Index = 0; Index < Oracle.Deaths.Num(); ++Index) {
+            const auto &Death = Oracle.Deaths[Index];
+            if (!Index || Death.Time != Oracle.Deaths[Index - 1].Time) Clock->Restore(Start + Death.Time, false);
+            auto *Target = Group.Components[Death.Subject];
+            const auto &Row = Trace.Groups[Death.Subject];
+            const auto &Id = Group.Subjects[Death.Subject].Id;
+            auto *Life = Target->GetOwnerActor()->FindComponentByClass<UMythicLifeComponent>();
+            const auto Listener = Life->OnDeathResolved.AddLambda([&](const FMythicDeathRecord &Record) {
+                ++Terminal;
+                bMatched &= Record.KillerId == Row.Source && Record.VictimId == Id && Record.Status == Row.Status
+                    && FMath::IsNearlyEqual(Record.WorldTime, Start + Row.FirstPulse, UE_DOUBLE_KINDA_SMALL_NUMBER);
+            });
+            const auto Periodic = Target->OnPeriodicGameplayEffectExecuteDelegateOnSelf.AddLambda(
+                [&](UAbilitySystemComponent *, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
+                    ++Pulses;
+                    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
+                    bMatched &= Context && Context->StatusSource == Row.Source && Context->SourceActivationId == Row.Activation
+                        && Context->SourceRolls == Row.Rolls && Context->RollBranch == Row.Branch && Context->ResolvedDamage.bAccepted
+                        && Spec.GetStackCount() == Row.Stacks && FMath::IsNearlyEqual(
+                            Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f), Row.Damage);
+                });
+            const bool bExecuted = Target->ExecuteDueStatusPulses();
+            Life->OnDeathResolved.Remove(Listener);
+            Target->OnPeriodicGameplayEffectExecuteDelegateOnSelf.Remove(Periodic);
+            if (!bExecuted || !bMatched || Terminal != Pulses || Terminal != Events) {
+                Test.AddError(FString::Printf(TEXT("GrantStudy at=%g subject=%d executed=%d match=%d deaths=%d pulses=%d events=%d"),
+                    Death.Time, Death.Subject, bExecuted, bMatched, Terminal, Pulses, Events));
+                return false;
+            }
+            if (Oracle.Deaths.IsValidIndex(Index + 1) && Oracle.Deaths[Index + 1].Time == Death.Time) continue;
+            while (Oracle.Applications.IsValidIndex(Applied) && Oracle.Applications[Applied].Time == Death.Time) {
+                const auto &Hit = Oracle.Applications[Applied++];
+                if (!Apply(*Sender, *Group.Components[Hit.Recipient], Cause(Hit), Branch(Hit))) return false;
+            }
+        }
+        return Test.TestEqual(TEXT("Every planned status application"), Applied, Oracle.Applications.Num())
+            && Test.TestEqual(TEXT("One real lethal GAS pulse per death"), Terminal, Oracle.Deaths.Num());
+    }
+
+    bool Matches(FAutomationTestBase &Test, const FHistory &Oracle, const FHistory &Trace) const {
+        if (!Test.TestEqual(TEXT("All distinct deaths"), Trace.Deaths.Num(), Oracle.Deaths.Num())
+            || !Test.TestEqual(TEXT("All applications, including refreshes"), Trace.Applications.Num(), Oracle.Applications.Num())) return false;
+        for (int32 Index = 0; Index < Oracle.Applications.Num(); ++Index) {
+            const auto &A = Oracle.Applications[Index];
+            const auto &B = Trace.Applications[Index];
+            if (A.Victim != B.Victim || A.Recipient != B.Recipient || A.Rank != B.Rank || A.Time != B.Time) {
+                Test.AddError(FString::Printf(TEXT("Application %d expected %d to %d at %g, got %d to %d at %g"),
+                    Index, A.Victim, A.Recipient, A.Time, B.Victim, B.Recipient, B.Time));
+                return false;
+            }
+        }
+        for (int32 Index = 0; Index < Oracle.Deaths.Num(); ++Index) {
+            const auto &A = Oracle.Deaths[Index];
+            const auto &B = Trace.Deaths[Index];
+            if (A.Subject != B.Subject || A.Time != B.Time) return false;
+        }
+        return true;
+    }
+
+    bool Chain(FAutomationTestBase &Test) {
+        const auto Stats = Capture(nullptr);
+        int32 Repeats = 1;
+        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRepeats="), Repeats);
+        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyDuration="), Grant.Rule.Duration);
+        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyTargets="), Grant.Rule.MaxTargets);
+        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRadius="), Grant.Rule.Radius);
+        if (Repeats < 1 || !FMath::IsFinite(Grant.Rule.Duration) || !FMath::IsFinite(Grant.Rule.Radius)
+            || Grant.Rule.Radius <= 0.f || Grant.Rule.MaxTargets < 0) return false;
+        FHistory Oracle;
+        Plan(Oracle);
+        if (Oracle.Applications.IsEmpty()) return false;
+        const int32 Actors = Group.Fixture.World->GetActorCount();
+        FHistory Trace;
+        for (int32 Pass = 0; Pass < Repeats; ++Pass) {
+            for (int32 Run = 0; Run < 2; ++Run) {
+                const bool bBatch = (Pass + Run) % 2 != 0;
+                Trace = {};
+                const double Begin = FPlatformTime::Seconds();
+                if (!Project(Trace, Stats, bBatch)) return false;
+                const double Seconds = FPlatformTime::Seconds() - Begin;
+                if (!Matches(Test, Oracle, Trace)) return false;
+                Test.AddInfo(FString::Printf(TEXT("GrantStudy method=%s pass=%d projection_ms=%.4f worst_wave_ms=%.4f queries=%d search_ms=%.4f status_ms=%.4f"),
+                    bBatch ? TEXT("shared") : TEXT("single"), Pass, Seconds * 1000., Trace.WorstMs, Trace.Queries, Trace.QueryMs, Trace.ComposeMs));
+            }
+        }
+        if (!Test.TestEqual(TEXT("No actors added"), Group.Fixture.World->GetActorCount(), Actors)) return false;
+        if (Group.Living->NumActiveHusks() != Held) return false;
+        for (const auto &Subject : Group.Subjects) if (Group.Living->FindHusk(Subject.Entity)) return false;
+        if (!Execute(Test, Oracle, Trace)) return false;
+        Test.AddInfo(FString::Printf(TEXT("GrantStudy talent=%s held=%d candidates=%d limit=%d radius=%g waves=%d peak=%d applications=%d secondary=%d"),
+            *Talent->GetName(), Held, Bodies.Num() - 2, Grant.Rule.MaxTargets, Grant.Rule.Radius, Trace.Waves,
+            Trace.Peak, Trace.Applications.Num(), Trace.Deaths.Num() - 1));
+        return true;
+    }
+};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassGrantCredit, "Mythic.GAS.MassExperiment.RetainedGrant",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicMassGrantCredit::RunTest(const FString &) {
+    for (bool bDetach : {false, true}) {
+        MythicGrantStudy::FTrial Trial;
+        if (!TestTrue(TEXT("Mass grant workload"), Trial.Start(*this))
+            || !TestTrue(TEXT("Death reaches its original grant"), Trial.Kill(*this, bDetach))) return false;
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassGrantChain, "Mythic.GAS.MassExperiment.SecondaryKills",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicMassGrantChain::RunTest(const FString &) {
+    MythicGrantStudy::FTrial Trial;
+    return TestTrue(TEXT("Real talent and Mass recipients"), Trial.Start(*this))
+        && TestTrue(TEXT("Propagation matches independent targets and live GAS"), Trial.Chain(*this));
+}
+
+#endif

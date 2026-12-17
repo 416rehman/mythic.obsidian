@@ -3,25 +3,13 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
 #include "Algo/Count.h"
-#include "GAS/Abilities/MythicAbilityActionTypes.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/Effects/MythicStatusEffectDefinition.h"
-#include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/Executions/MythicDamageApplication.h"
-#include "GAS/MythicGameplayEffectContext.h"
-#include "GAS/MythicTags_GAS.h"
-#include "GameplayEffect.h"
 #include "Misc/ScopeExit.h"
-#include "Tests/GAS/MythicEffectStudy.h"
+#include "Tests/GAS/MythicStatusStudy.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
 namespace MythicStatusStudy {
-using namespace MythicEffectStudy;
-using FLife = UMythicAttributeSet_Life;
-using FDefense = UMythicAttributeSet_Defense;
-using FOffense = UMythicAttributeSet_Offense;
-
 struct FPulse {
     double At;
     int32 Slot;
@@ -43,18 +31,6 @@ struct FStatusReplay {
     int32 Reactions = 0;
     int32 Consumed = 0;
     int32 Suppressed = 0;
-
-    UMythicAbilitySystemComponent *Reference(int32 Subject) {
-        auto *ASC = Group.Fixture.Combatant();
-        auto *Actor = ASC->GetOwnerActor();
-        auto *Life = NewObject<UMythicLifeComponent>(Actor);
-        Actor->AddInstanceComponent(Life);
-        Life->RegisterComponent();
-        Life->BindEntityIdentity(Group.Subjects[Subject].Id);
-        Life->InitializeWithAbilitySystem(ASC);
-        ASC->bSuppressGameplayCues = true;
-        return ASC;
-    }
 
     bool Start(bool bBorrow = false) {
         if (!Group.Create(3, 0, bBorrow)) return false;
@@ -80,9 +56,9 @@ struct FStatusReplay {
             if (!Husk) return false;
             Sources.Add(&Husk->Abilities());
         } else {
-            Sources = {Reference(0), Reference(1)};
+            Sources = {Reference(Group, 0), Reference(Group, 1)};
         }
-        Target = Reference(2);
+        Target = Reference(Group, 2);
         Expected.Subject = Group.Subjects[2].Id;
         Expected.WrittenAt = Clock->GetWorldTime();
         Expected.MaxHealth = Expected.Health.Value = 10000.f;
@@ -147,51 +123,19 @@ struct FStatusReplay {
     }
 
     bool Record(const FMythicEntityId &Id, const UMythicStatusEffectDefinition &Status, float Duration, double Elapsed,
-                const MythicCombat::FHitRollKey &Key, const TSharedPtr<FMythicAbilityActionSource> &Data) {
-        const auto *Effect = Status.EffectToApply.GetDefaultObject();
-        auto Snapshot = MakeShared<FMythicAbilityActionSnapshot>();
-        Snapshot->Source = Data;
-        auto *Cause = new FMythicGameplayEffectContext();
-        FGameplayEffectContextHandle Parent(Cause);
-        Cause->ActionSnapshot = Snapshot;
-        Cause->SourceRolls = Key;
-        Cause->SourceActivationId = Key.IncidentId;
-        auto *Child = new FMythicGameplayEffectContext();
-        FGameplayEffectContextHandle Context(Child);
-        Child->SetStatusDefinition(&Status);
-        Context.AddSourceObject(&Status);
-        Child->SourceRolls = Key;
-        Child->SourceActivationId = Key.IncidentId;
-        Child->DamageOrigin = GAS_HIT_PERIODIC;
-        Child->StatusSource = Id;
-        FGameplayEffectSpec Next(Effect, Context, 1.f);
+                const MythicCombat::FHitRollKey &Key, const TSharedRef<FMythicAbilityActionSource> &Data) {
         int32 Index = Expected.Statuses.IndexOfByPredicate([&](const FMythicStatusSpill &Row) {
             return Row.Source == Id && Row.Status == Status.StatusType;
         });
-        const auto *Previous = Specs.IsValidIndex(Index) ? &Specs[Index] : nullptr;
-        if (!UMythicStatusRegistry::ComposeMagnitudes(Next, Previous, Parent, Duration, nullptr)) return false;
-        if (!Previous) {
+        if (Index == INDEX_NONE) {
             Index = Expected.Statuses.AddDefaulted();
             Specs.AddDefaulted();
         }
         auto &Row = Expected.Statuses[Index];
         Row.Source = Id;
-        Row.Status = Status.StatusType;
-        Row.GrantedState = Status.GrantedStateTag;
-        Row.Activation = Key.IncidentId;
-        Row.Rolls = Key;
-        Row.Branch = Child->RollBranch;
         Row.PulseOrder = Index;
         Row.Incoming = Incoming;
-        Row.Period = Next.GetPeriod();
-        if (!Row.Stacks) Row.FirstPulse = Elapsed + Row.Period;
-        ++Row.Stacks;
-        if (Effect->GetStackLimitCount() > 0) Row.Stacks = FMath::Min(Row.Stacks, Effect->GetStackLimitCount());
-        Next.SetStackCount(Row.Stacks);
-        Row.Damage = Next.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
-        Row.Remaining = Elapsed + Next.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DURATION, false, 0.f);
-        Specs[Index] = MoveTemp(Next);
-        return Row.Damage > 0.f && Row.Remaining > Row.FirstPulse;
+        return Compose(Row, Specs[Index], Status, Duration, Elapsed, Key, Data, 0);
     }
 
     bool Grant(FAutomationTestBase &Test, int32 SourceIndex, const UMythicStatusEffectDefinition &Status, float Duration, double Elapsed) {
@@ -201,11 +145,7 @@ struct FStatusReplay {
         const MythicCombat::FHitRollKey Key{Action, static_cast<uint32>(SourceIndex)};
         const float Power = (SourceIndex + 1) * 12.f;
         Sender->SetNumericAttributeBase(FOffense::GetPowerAttribute(), Power);
-        auto Data = MakeShared<FMythicAbilityActionSource>();
-        Data->Stats.Add(FOffense::GetPowerAttribute(), Power);
-        for (const auto &Attribute : UMythicStatusRegistry::ScalingAttributes()) {
-            Data->Stats.Add(Attribute, Sender->GetNumericAttribute(Attribute));
-        }
+        const auto Data = Capture(Sender);
         FGameplayTagContainer State;
         for (const auto &Spec : Specs) Spec.GetAllGrantedTags(State);
         const auto *Reaction = Status.SelectReaction(State);

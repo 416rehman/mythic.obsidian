@@ -41,7 +41,7 @@ struct FCohort {
     FMassEntityManager* Manager = nullptr;
     float Radius = 0.f;
 
-    bool Create(int32 Count, int32 Held, bool bSameKind = false) {
+    bool Create(int32 Count, int32 Held, bool bSameKind = false, float Clearance = 0.f) {
         auto* World = Fixture.World;
         if (!World || !World->SetGameMode(FURL())) return false;
         World->InitializeActorsForPlay(FURL());
@@ -73,7 +73,7 @@ struct FCohort {
             Request.Location = FVector(Index % Width - Offset, Index / Width - Offset, 0.) * Spacing;
             if (Index >= Count) {
                 const int32 Other = Index - Count;
-                Request.Location = FVector(Other % Width, Other / Width, 0.) * Spacing + FVector::ForwardVector * Radius * 2.;
+                Request.Location = FVector(Other % Width, Other / Width, 0.) * Spacing + FVector::ForwardVector * (Radius * 2. + Clearance);
             }
             Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
             if (Kind.Habitat == EMythicNpcHabitat::Domestic) Request.LivestockRadius = UMythicPopulationSettings::Get().PenRadius;

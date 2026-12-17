@@ -15,6 +15,7 @@
 #include "GameFramework/GameStateBase.h"
 #include "GameplayEffect.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "GAS/Effects/MythicStatusRoll.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
@@ -313,17 +314,25 @@ void TeachStatusIfNew(const UAbilitySystemComponent *TargetASC, const UMythicSta
 }
 }
 
-float UMythicStatusRegistry::RollScaledMagnitude(const FRollDefinition &Range, int32 Level, float SourceMultiplier, float Roll01) {
-    // An unauthored range means the effect keeps whatever it authors itself.
-    if (Range.Min <= 0.0f && Range.Max <= 0.0f) {
-        return 0.0f;
+namespace {
+UE::MassAbilities::FRange MagnitudeRange(const FRollDefinition &Range, int32 Level, float Base, float Multiplier) {
+    const float Scale = FMath::Max(0.f, Multiplier);
+    if (Range.Min > 0.f || Range.Max > 0.f) {
+        const float A = Range.GetScaledMin(Level);
+        const float B = Range.GetScaledMax(Level);
+        return {FMath::Min(A, B), FMath::Max(A, B), Scale};
     }
-    const float ScaledMin = Range.GetScaledMin(Level);
-    const float ScaledMax = Range.GetScaledMax(Level);
-    const float Low = FMath::Min(ScaledMin, ScaledMax);
-    const float High = FMath::Max(ScaledMin, ScaledMax);
-    const float Rolled = FMath::Lerp(Low, High, FMath::Clamp(Roll01, 0.0f, 1.0f));
-    return FMath::Max(0.0f, Rolled * FMath::Max(0.0f, SourceMultiplier));
+    const float Value = FMath::Max(0.f, Base);
+    return {Value, Value, Scale};
+}
+
+float SampleMagnitude(const UE::MassAbilities::FRange &Range, float Unit) {
+    return FMath::Max(0.f, Range.Sample(Unit));
+}
+}
+
+float UMythicStatusRegistry::RollScaledMagnitude(const FRollDefinition &Range, int32 Level, float SourceMultiplier, float Roll01) {
+    return SampleMagnitude(MagnitudeRange(Range, Level, 0.f, SourceMultiplier), Roll01);
 }
 
 namespace {
@@ -446,31 +455,17 @@ float UMythicStatusRegistry::GetControlBonusMultiplier(const UAbilitySystemCompo
 }
 
 float UMythicStatusRegistry::RollMagnitudeOrBase(const FRollDefinition &Range, float BaseWhenUnauthored, float Scale, float Roll01) {
-    const bool bAuthored = Range.Min > 0.0f || Range.Max > 0.0f;
-    if (!bAuthored) {
-        return FMath::Max(0.0f, BaseWhenUnauthored) * FMath::Max(0.0f, Scale);
-    }
-    return RollScaledMagnitude(Range, 0, Scale, Roll01);
+    return SampleMagnitude(MagnitudeRange(Range, 0, BaseWhenUnauthored, Scale), Roll01);
 }
 
 float UMythicStatusRegistry::ResolveStackedDamageMagnitude(const float ExistingAggregate, const float NewStackRoll,
                                                             const int32 ExistingStackCount, const int32 StackLimit) {
-    const float SafeExisting = FMath::IsFinite(ExistingAggregate) ? FMath::Max(0.0f, ExistingAggregate) : 0.0f;
-    const float SafeRoll = FMath::IsFinite(NewStackRoll) ? FMath::Max(0.0f, NewStackRoll) : 0.0f;
-    const bool bAtStackLimit = StackLimit > 0 && ExistingStackCount >= StackLimit;
-    if (bAtStackLimit) {
-        return SafeExisting;
-    }
-
-    const double Combined = static_cast<double>(SafeExisting) + static_cast<double>(SafeRoll);
-    return FMath::IsFinite(Combined) && Combined <= static_cast<double>(TNumericLimits<float>::Max())
-               ? static_cast<float>(Combined)
-               : SafeExisting;
+    return UE::MassAbilities::AddPositiveStack(ExistingAggregate, NewStackRoll, ExistingStackCount, StackLimit);
 }
 
-float UMythicStatusRegistry::ResolveStackedControlMagnitude(
-    const float ExistingAggregate, const float NewStackRoll, const int32 ExistingStackCount,
-    const int32 StackLimit, const EMythicStatusControlOperation Operation) {
+namespace {
+float StackControl(float ExistingAggregate, float NewStackRoll, int32 ExistingStackCount, int32 StackLimit,
+                   EMythicStatusControlOperation Operation, float MaxReduction) {
     const bool bHasExisting = FMath::IsFinite(ExistingAggregate) && ExistingAggregate >= 0.0f;
     const float SafeExisting = bHasExisting ? ExistingAggregate : 0.0f;
     const float SafeRoll = FMath::IsFinite(NewStackRoll) ? FMath::Max(0.0f, NewStackRoll) : 0.0f;
@@ -489,8 +484,16 @@ float UMythicStatusRegistry::ResolveStackedControlMagnitude(
     const double ExistingFactor = bHasExisting
                                       ? 1.0 - static_cast<double>(FMath::Clamp(SafeExisting, 0.0f, 1.0f))
                                       : 1.0;
-    const double NewFactor = 1.0 - static_cast<double>(FMath::Min(SafeRoll, GetDefault<UMythicCombatSettings>()->MaxControlReduction));
+    const double NewFactor = 1.0 - static_cast<double>(FMath::Min(SafeRoll, MaxReduction));
     return static_cast<float>(FMath::Clamp(1.0 - ExistingFactor * NewFactor, 0.0, 1.0));
+}
+}
+
+float UMythicStatusRegistry::ResolveStackedControlMagnitude(
+    const float ExistingAggregate, const float NewStackRoll, const int32 ExistingStackCount,
+    const int32 StackLimit, const EMythicStatusControlOperation Operation) {
+    return StackControl(ExistingAggregate, NewStackRoll, ExistingStackCount, StackLimit, Operation,
+                        GetDefault<UMythicCombatSettings>()->MaxControlReduction);
 }
 
 UAbilitySystemComponent *UMythicStatusRegistry::ResolveStatusEffectSourceASC(AActor *Instigator,
@@ -551,6 +554,52 @@ bool UMythicStatusRegistry::PrepareStatusPeriod(FGameplayEffectSpec &Spec, UAbil
     return true;
 }
 
+FMythicStatusRoll::FMythicStatusRoll(const UMythicStatusEffectDefinition &Definition, const FGameplayEffectContextHandle &SourceContext,
+                                      float DurationOverride, int32 StackLimit, int32 Stacks, const AActor *Instigator, const UAbilitySystemComponent *Source)
+    : Limit(StackLimit), Operation(Definition.ControlOperation) {
+    // The FName index can differ between peers.
+    const FNameBuilder StatusName(Definition.StatusType.GetTagName());
+    StatusHash = GetTypeHash(StatusName.ToView());
+    const FStatusApplierStats Applier(Instigator, SourceContext, Source);
+    const auto &Settings = *Applier.Settings;
+    MaxReduction = Settings.MaxControlReduction;
+    const bool bFull = Limit > 0 && Stacks >= Limit;
+    if (!bFull && !Definition.bWorldExposure) {
+        const float Scale = Settings.StatusDamageScale * Applier.PowerMultiplier() * Applier.Bonus(Definition.BonusDamageAttribute);
+        Damage = MagnitudeRange(Definition.DamagePerTick, 0, Settings.StatusBaseDamagePerTick, Scale);
+    }
+    if (Definition.bWorldExposure) {
+        FixedDuration = DurationOverride;
+    } else {
+        const float Scale = Settings.StatusDurationScale * Applier.Multiplier(Definition.DurationMultiplierAttribute);
+        if (FMath::IsFinite(DurationOverride) && DurationOverride > 0.f) {
+            FixedDuration = FMath::Clamp(DurationOverride * Scale, Settings.MinStatusDurationSeconds, Settings.MaxStatusDurationSeconds);
+        } else {
+            Duration = MagnitudeRange(Definition.DurationSeconds, 0, Settings.StatusBaseDurationSeconds, Scale);
+        }
+    }
+    if (Definition.ControlMagnitude.Min > 0.f || Definition.ControlMagnitude.Max > 0.f) {
+        Control = bFull ? UE::MassAbilities::FRange{}
+                        : MagnitudeRange(Definition.ControlMagnitude, 0, 0.f, Applier.Bonus(Definition.ControlMagnitudeAttribute));
+    }
+}
+
+FMythicStatusAmounts FMythicStatusRoll::Resolve(const MythicCombat::FHitRollKey &Key, uint32 ParentBranch, int32 Stacks,
+                                                float PreviousDamage, float PreviousControl) const {
+    FMythicStatusAmounts Result;
+    Result.Branch = HashCombine(ParentBranch, StatusHash);
+    const auto Rolls = MythicCombat::FHitRolls(Key).Branch(Result.Branch);
+    const bool bFull = Limit > 0 && Stacks >= Limit;
+    const float Added = bFull ? 0.f : SampleMagnitude(Damage, Rolls.Roll(MythicCombat::ERollLane::TickDamage));
+    Result.Damage = UMythicStatusRegistry::ResolveStackedDamageMagnitude(PreviousDamage, Added, Stacks, Limit);
+    Result.Duration = FixedDuration ? *FixedDuration : SampleMagnitude(Duration, Rolls.Roll(MythicCombat::ERollLane::Duration));
+    if (Control) {
+        const float Magnitude = bFull ? 0.f : SampleMagnitude(*Control, Rolls.Roll(MythicCombat::ERollLane::Control));
+        Result.Control = StackControl(PreviousControl, Magnitude, Stacks, Limit, Operation, MaxReduction);
+    }
+    return Result;
+}
+
 bool UMythicStatusRegistry::ComposeMagnitudes(FGameplayEffectSpec &Spec, const FGameplayEffectSpec *Previous,
                                                const FGameplayEffectContextHandle &SourceContext, float DurationOverride,
                                                const AActor *Instigator) {
@@ -558,52 +607,17 @@ bool UMythicStatusRegistry::ComposeMagnitudes(FGameplayEffectSpec &Spec, const F
     const auto *Definition = Mythic ? Mythic->GetStatusDefinition() : nullptr;
     if (!Definition || !Mythic->SourceRolls.IsValid() || !Spec.Def || Definition->EffectToApply.GetDefaultObject() != Spec.Def
         || (Previous && Previous->Def != Spec.Def)) return false;
-    const bool bExposure = Definition->bWorldExposure;
-    // The FName index can differ between peers.
-    const FNameBuilder StatusName(Definition->StatusType.GetTagName());
     const auto *Parent = FMythicGameplayEffectContext::ExtractEffectContext(SourceContext);
-    Mythic->RollBranch = HashCombine(Parent ? Parent->RollBranch : 0u, GetTypeHash(StatusName.ToView()));
-    const auto Rolls = MythicCombat::FHitRolls(Mythic->SourceRolls).Branch(Mythic->RollBranch);
-    const int32 ExistingStackCount = Previous ? Previous->GetStackCount() : 0;
-    const int32 StackLimit = Spec.Def->GetStackLimitCount();
-    const bool bAtStackLimit = StackLimit > 0 && ExistingStackCount >= StackLimit;
-    const FStatusApplierStats Applier(Instigator, SourceContext, Spec.GetContext().GetOriginalInstigatorAbilitySystemComponent());
-    const UMythicCombatSettings *CombatSettings = Applier.Settings;
-    const float BaseDamage = CombatSettings->StatusBaseDamagePerTick;
-    const float BaseDuration = CombatSettings->StatusBaseDurationSeconds;
-    const float DamageScale = bExposure || bAtStackLimit ? 0.0f : CombatSettings->StatusDamageScale
-        * Applier.PowerMultiplier() * Applier.Bonus(Definition->BonusDamageAttribute);
-    const float NewDamageRoll = bAtStackLimit
-                                    ? 0.0f
-                                    : RollMagnitudeOrBase(Definition->DamagePerTick, BaseDamage, DamageScale, Rolls.Roll(MythicCombat::ERollLane::TickDamage));
-    const float ExistingDamage = Previous ? Previous->GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f) : 0.f;
-    const float Damage = ResolveStackedDamageMagnitude(
-        ExistingDamage, NewDamageRoll, ExistingStackCount, StackLimit);
-    if (Damage > 0.0f) {
-        Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, Damage);
-    }
-    const float DurationScale = CombatSettings->StatusDurationScale * Applier.Multiplier(Definition->DurationMultiplierAttribute);
-    const float Duration = bExposure ? DurationOverride : FMath::IsFinite(DurationOverride) && DurationOverride > 0.f
-        ? FMath::Clamp(DurationOverride * DurationScale, CombatSettings->MinStatusDurationSeconds, CombatSettings->MaxStatusDurationSeconds)
-        : RollMagnitudeOrBase(Definition->DurationSeconds, BaseDuration, DurationScale, Rolls.Roll(MythicCombat::ERollLane::Duration));
-    if (Duration > 0.0f) {
-        Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DURATION, Duration);
-    }
-
-    const bool bControlAuthored = Definition->ControlMagnitude.Min > 0.0f || Definition->ControlMagnitude.Max > 0.0f;
-    if (bControlAuthored) {
-        const float ControlScale = bAtStackLimit ? 0.0f : Applier.Bonus(Definition->ControlMagnitudeAttribute);
-        const float NewControlRoll = bAtStackLimit
-                                         ? 0.0f
-                                         : RollMagnitudeOrBase(
-                                             Definition->ControlMagnitude, 0.0f, ControlScale, Rolls.Roll(MythicCombat::ERollLane::Control));
-        const float ExistingControl = Previous
-            ? Previous->GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, false, -1.f) : -1.f;
-        const float ControlMag = ResolveStackedControlMagnitude(
-            ExistingControl, NewControlRoll, ExistingStackCount, StackLimit, Definition->ControlOperation);
-        Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, ControlMag);
-    }
-
+    const int32 Stacks = Previous ? Previous->GetStackCount() : 0;
+    const FMythicStatusRoll Roll(*Definition, SourceContext, DurationOverride, Spec.Def->GetStackLimitCount(), Stacks,
+                                 Instigator, Spec.GetContext().GetOriginalInstigatorAbilitySystemComponent());
+    const auto Values = Roll.Resolve(Mythic->SourceRolls, Parent ? Parent->RollBranch : 0u, Stacks,
+        Previous ? Previous->GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f) : 0.f,
+        Previous && Roll.Control ? Previous->GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, false, -1.f) : -1.f);
+    Mythic->RollBranch = Values.Branch;
+    if (Values.Damage > 0.f) Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, Values.Damage);
+    if (Values.Duration > 0.f) Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DURATION, Values.Duration);
+    if (Values.Control) Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, *Values.Control);
     return true;
 }
 
