@@ -56,7 +56,7 @@ bool FMythicDebuggerFilterIntersectionTest::RunTest(const FString&) {
     };
     TArray<FCase> Cases;
     FMythicWorldMarkerFilter Filter;
-    const auto& Kinds = MythicPedFactory::GetKinds();
+    const auto& Kinds = MythicNpcSpawner::GetKinds();
     for (const auto Kind : Kinds.KindRelations.GetTags()) {
         Filter.CycleKind();
         TestEqual(TEXT("The debugger cycles through every shipped kind"), Filter.Kind, Kind);

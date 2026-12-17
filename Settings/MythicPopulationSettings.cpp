@@ -10,6 +10,14 @@
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #endif
 
+int32 FMythicTerritoryPatrolConfig::Garrison(float Strength, float Influence, EMythicBiome Biome, bool bContested) const {
+    const float* Scale = GarrisonByBiome.Find(Biome);
+    const double Readiness = FMath::Clamp(Strength, 0.f, 1.f) * FMath::Clamp(Influence, 0.f, 1.f);
+    const double Border = bContested ? FMath::Max(1.f, ContestedBorderSoldierMultiplier) : 1.;
+    const double Demand = SoldiersPerControlledCell * Readiness * (Scale ? *Scale : 1.f) * Border;
+    return FMath::CeilToInt32(FMath::Clamp(Demand, 0., double(MAX_int32)));
+}
+
 void UMythicPopulationSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const {
     auto AddIfSet = [&OutPaths](const FSoftObjectPath &Path) {
         if (Path.IsValid()) OutPaths.Add(Path);
@@ -27,7 +35,7 @@ void UMythicPopulationSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &Ou
 
 EDataValidationResult UMythicPopulationSettings::IsDataValid(FDataValidationContext &Context) const {
     EDataValidationResult Result = Super::IsDataValid(Context);
-    const auto Catalog = MythicPedFactory::LoadKinds(MythicPedFactory::EAudit::LoadAssets);
+    const auto Catalog = MythicNpcSpawner::LoadKinds(MythicNpcSpawner::EAudit::LoadAssets);
     Context.AddMessage(EMessageSeverity::Info, FText::FromString(Catalog.Report()));
     for (const auto &Error : Catalog.Errors) Context.AddError(FText::FromString(Error));
     if (!Catalog.Errors.IsEmpty()) Result = EDataValidationResult::Invalid;
@@ -74,7 +82,7 @@ bool UMythicPopulationSettings::HasValidAdmission() const {
         && Presentation.IsValid()
         && AnimationLayers.Contains(EMythicNpcRig::Modular) && LayersFor(EMythicNpcRig::Modular).IsValid()
         && AnimationLayers.Contains(EMythicNpcRig::SingleMesh) && LayersFor(EMythicNpcRig::SingleMesh).IsValid()
-        && MindsPerPlayer > 0 && PromotionsPerPlayer > 0 && RescoresPerPlayer > 0;
+        && MindsPerPlayer > 0 && PromotionsPerPlayer > 0 && DemotionsPerPlayer > 0;
 }
 
 FMythicAdmissionLimits FMythicAdmissionLimits::Resolve(ENetMode Mode, const FMythicMassViewers& Viewers) {
@@ -89,7 +97,7 @@ FMythicAdmissionLimits FMythicAdmissionLimits::Resolve(ENetMode Mode, const FMyt
     };
     Limits.Minds = Scale(Policy.MindsPerPlayer);
     Limits.Promotions = Scale(Policy.PromotionsPerPlayer);
-    Limits.Rescores = Scale(Policy.RescoresPerPlayer);
+    Limits.Demotions = Scale(Policy.DemotionsPerPlayer);
     Limits.Microseconds = Cadence->BudgetFor(Mode);
     Limits.IntervalSeconds = Cadence->IntervalSeconds;
     return Limits;

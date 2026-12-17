@@ -22,7 +22,7 @@ struct MYTHIC_API FMythicConditionFragment : public FMassFragment {
 };
 static_assert(std::is_trivially_copyable_v<FMythicConditionFragment>);
 
-namespace MythicPedFactory { struct FIdentityWriter; }
+namespace MythicNpcSpawner { struct FIdentityWriter; }
 
 struct FMythicIdentityData {
     FMythicEntityId EntityId;
@@ -57,11 +57,12 @@ struct MYTHIC_API FMythicIdentityFragment : public FMassFragment {
     FMythicCellCoord Cell;
     uint8 VisibilityGroup = 0;
     uint8 ActionCategory = 0;
-    bool bHasSpawnOverride = false;
+    bool bHasSpawnOverride : 1 = false;
+    bool bHasEnteredWorld : 1 = false;
     uint8 ScatterStep = 0;
 
 private:
-    friend struct MythicPedFactory::FIdentityWriter;
+    friend struct MythicNpcSpawner::FIdentityWriter;
     FMythicIdentityData Data;
 };
 static_assert(std::is_trivially_copyable_v<FMythicIdentityFragment>);
@@ -178,7 +179,7 @@ static constexpr int32 VentChannelCount = static_cast<int32>(EMythicVentChannel:
 
 
 USTRUCT()
-struct MYTHIC_API FMythicCreatureFragment : public FMassFragment {
+struct MYTHIC_API FMythicHabitatFragment : public FMassFragment {
     GENERATED_BODY()
 
     uint8 SpeciesId = 0;

@@ -136,7 +136,7 @@ public:
     const TMap<uint8, const FMythicCreatureSpeciesRow *> &GetCreatureSpeciesRows() const { return Kinds->Species; }
     UClass* GetRoleBodyClass() const { return RoleBodyClass.Get(); }
     const UMythicNpcKindDefinition* FindKind(FGameplayTag Kind) const { return Kinds->ByTag.FindRef(Kind); }
-    const MythicPedFactory::FRoleCatalog& GetRoleCatalog() const { return MythicPedFactory::GetRoles(); }
+    const MythicNpcSpawner::FRoleCatalog& GetRoleCatalog() const { return MythicNpcSpawner::GetRoles(); }
     const FMythicCreatureSpeciesRow *FindCreatureSpecies(uint8 SpeciesId) const;
     const FMythicCreatureSpeciesRow *FindCreatureSpecies(FGameplayTag SpeciesTag) const;
     const FMythicCreaturePresentationRow *FindCreaturePresentation(uint8 SpeciesId) const;
@@ -389,7 +389,7 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UClass> RoleBodyClass;
 
-    const MythicPedFactory::FSpawnCatalog* Kinds = nullptr;
+    const MythicNpcSpawner::FSpawnCatalog* Kinds = nullptr;
     uint16 NextCreaturePackId = 1;
 
     UPROPERTY()

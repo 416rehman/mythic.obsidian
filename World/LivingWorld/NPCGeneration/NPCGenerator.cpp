@@ -79,7 +79,7 @@ uint8 FMythicNPCGenerator::GenerateVisualArchetype(uint32 NameHash) {
 FMythicPersonalityFragment FMythicNPCGenerator::GeneratePersonality(
     uint32 NameHash,
     const FMythicIdeologyProfile& Ideology,
-    const MythicPedFactory::FRole* Role) {
+    const MythicNpcSpawner::FRole* Role) {
     FMythicPersonalityFragment Personality;
     uint32 H = HashStep(NameHash ^ 0x12345678);
 

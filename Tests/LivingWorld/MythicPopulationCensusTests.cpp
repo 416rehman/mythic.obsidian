@@ -10,6 +10,7 @@
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/Fragments/MythicTravelerFragment.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Misc/ScopeExit.h"
@@ -34,12 +35,12 @@ bool FMythicPopulationCensusIncrementalParityTest::RunTest(const FString&) {
 
     FMassEntityManager &Manager = Mass->GetMutableEntityManager();
 
-    const auto CreateNpc = [&](FMythicCellCoord Cell, bool bEncounterOnly) {
+    const auto CreateNpc = [&](FMythicCellCoord Cell, const UScriptStruct* Post, bool bEncounterOnly) {
         TArray<const UScriptStruct *> Types = {
             FMythicIdentityFragment::StaticStruct(),
             FMythicConditionFragment::StaticStruct(),
             FMythicSignificanceFragment::StaticStruct(),
-            FMythicNPCTag::StaticStruct()
+            FMythicNPCTag::StaticStruct(), Post
         };
         if (bEncounterOnly) {
             Types.Add(FMythicEncounterEntityTag::StaticStruct());
@@ -61,8 +62,8 @@ bool FMythicPopulationCensusIncrementalParityTest::RunTest(const FString&) {
             FMythicIdentityFragment::StaticStruct(),
             FMythicConditionFragment::StaticStruct(),
             FMythicSignificanceFragment::StaticStruct(),
-            FMythicCreatureFragment::StaticStruct(),
-            FMythicCreatureTag::StaticStruct()
+            FMythicHabitatFragment::StaticStruct(),
+            FMythicNPCTag::StaticStruct()
         };
         FMassArchetypeCompositionDescriptor Desc;
         for (const UScriptStruct *T : Types) {
@@ -74,7 +75,7 @@ bool FMythicPopulationCensusIncrementalParityTest::RunTest(const FString&) {
         MythicTestIdentity::Edit(Identity).EntityId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
         Identity.Cell = Cell;
         Identity.SpawnOverridePos = Anchor;
-        FMythicCreatureFragment &Fauna = Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Entity);
+        FMythicHabitatFragment &Fauna = Manager.GetFragmentDataChecked<FMythicHabitatFragment>(Entity);
         Fauna.SpeciesId = SpeciesId;
         Fauna.PackId = PackId;
         Fauna.LivestockRadius = LivestockRadius;
@@ -86,9 +87,9 @@ bool FMythicPopulationCensusIncrementalParityTest::RunTest(const FString&) {
     const FMythicCellCoord FarCell(12, -9);
     const FVector AnchorA(1200.0, -3400.0, 0.0);
 
-    const FMassEntityHandle Npc1 = CreateNpc(NegCell, false);
-    const FMassEntityHandle Npc2 = CreateNpc(NegCell, false);
-    const FMassEntityHandle EncounterNpc = CreateNpc(NegCell, true);
+    const FMassEntityHandle Npc1 = CreateNpc(NegCell, FMythicTravelerTag::StaticStruct(), false);
+    const FMassEntityHandle Npc2 = CreateNpc(NegCell, FMythicSoldierTag::StaticStruct(), false);
+    const FMassEntityHandle EncounterNpc = CreateNpc(NegCell, FMythicSoldierTag::StaticStruct(), true);
     const FMassEntityHandle Wild1 = CreateFauna(NegCell, 1, 10, 0.0f, FVector::ZeroVector);
     const FMassEntityHandle Wild2 = CreateFauna(NearNegCell, 2, 11, 0.0f, FVector::ZeroVector);
     const FMassEntityHandle Domestic1 = CreateFauna(NegCell, 21, 77, 500.0f, AnchorA);
@@ -98,7 +99,8 @@ bool FMythicPopulationCensusIncrementalParityTest::RunTest(const FString&) {
         Census->SyncEntity(Manager, E);
     }
 
-    TestEqual(TEXT("Encounter-tagged NPC is excluded from patrol/group cell count"), Census->GetNpcCountAtCell(NegCell), 2);
+    TestEqual(TEXT("Only the garrison occupies a soldier post"), Census->PatrolAt(NegCell, {}).Soldiers, 1);
+    TestEqual(TEXT("A passerby is counted separately"), Census->PatrolAt(NegCell, {}).Passersby, 1);
     const auto MemberId = [&](FMassEntityHandle Entity) {
         return Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
     };
@@ -120,17 +122,26 @@ bool FMythicPopulationCensusIncrementalParityTest::RunTest(const FString&) {
     TestTrue(TEXT("Spatial range query finds adjacent wild entity"), Found.Contains(Wild2));
     TestFalse(TEXT("Spatial range query excludes distant entity"), Found.Contains(Domestic2));
 
-    // Move Npc2 out of NegCell into FarCell and verify incremental cell and spatial grid update.
     Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Npc2).Cell = FarCell;
     Census->NotifyEntityMoved(Npc2, FarCell);
-    TestEqual(TEXT("Old cell count decremented after move"), Census->GetNpcCountAtCell(NegCell), 1);
-    TestEqual(TEXT("Destination cell count incremented after move"), Census->GetNpcCountAtCell(FarCell), 1);
+    TestEqual(TEXT("The soldier left the source cell"), Census->PatrolAt(NegCell, {}).Soldiers, 0);
+    TestEqual(TEXT("The passerby stayed behind"), Census->PatrolAt(NegCell, {}).Passersby, 1);
+    TestEqual(TEXT("The destination counts the soldier"), Census->PatrolAt(FarCell, {}).Soldiers, 1);
     Found.Reset();
     Census->QueryCellRange(NegCell, 1, Found);
     TestFalse(TEXT("Moved entity left source spatial bucket"), Found.Contains(Npc2));
     Found.Reset();
     Census->QueryCellRange(FarCell, 0, Found);
     TestTrue(TEXT("Moved entity entered destination spatial bucket"), Found.Contains(Npc2));
+
+    Manager.AddFragmentToEntity(Npc1, FMythicTravelerFragment::StaticStruct());
+    TestEqual(TEXT("A route does not claim a local post"), Census->PatrolAt(NegCell, {}).Passersby, 0);
+    Manager.RemoveFragmentFromEntity(Npc1, FMythicTravelerFragment::StaticStruct());
+    TestEqual(TEXT("A local traveler can resume its post"), Census->PatrolAt(NegCell, {}).Passersby, 1);
+    Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Npc1).Cell = FarCell;
+    Census->NotifyEntityMoved(Npc1, FarCell);
+    TestEqual(TEXT("Leaving town releases its local post"), Census->PatrolAt(NegCell, {}).Passersby, 0);
+    TestEqual(TEXT("Another post can share the soldier's cell"), Census->PatrolAt(FarCell, {}).Passersby, 1);
 
     Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Wild1).Cell = FarCell;
     Census->NotifyEntityMoved(Wild1, FarCell);
@@ -154,7 +165,8 @@ bool FMythicPopulationCensusIncrementalParityTest::RunTest(const FString&) {
     }
     TestEqual(TEXT("Tracked entities return to zero after cleanup"), Census->GetTrackedEntityCount(), 0);
     TestNull(TEXT("Removing a projection clears its live group"), Census->FindLivePack(Second));
-    TestEqual(TEXT("Far cell NPC count clears on destroy"), Census->GetNpcCountAtCell(FarCell), 0);
+    TestEqual(TEXT("Retirement releases the post"), Census->PatrolAt(FarCell, {}).Soldiers, 0);
+    TestEqual(TEXT("Retirement releases the passerby"), Census->PatrolAt(FarCell, {}).Passersby, 0);
     return true;
 }
 

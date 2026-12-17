@@ -22,7 +22,7 @@
 
 namespace {
 bool HasMilitaryRole(FGameplayTag Role) {
-    const auto* Definition = MythicPedFactory::GetRoles().Find(Role);
+    const auto* Definition = MythicNpcSpawner::GetRoles().Find(Role);
     return Definition && Definition->IsMilitary();
 }
 

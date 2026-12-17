@@ -32,7 +32,7 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
@@ -44,14 +44,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNpcPassingTest, "Mythic.LivingWorld.Mass
 bool FMythicNpcPassingTest::RunTest(const FString&) {
     const FVector Walk(160., 0., 0.);
     const FVector Ahead(130., 0., 25.);
-    using MythicPedFactory::SeparationOffset;
+    using MythicNpcSpawner::SeparationOffset;
     const FVector Along(20., 0., 7.);
     TestTrue(TEXT("A small body yields more space and the pair resolves the full overlap"),
         (SeparationOffset(-Along, 75.f, 25.f, false) - SeparationOffset(Along, 75.f, 50.f, true)).Equals(FVector(55., 0., 0.)));
     TestTrue(TEXT("Coincident centers choose opposite directions"),
         FVector::Dist(SeparationOffset({}, 60.f, 30.f, true), SeparationOffset({}, 60.f, 30.f, false)) == 60.);
     TestTrue(TEXT("Clear bodies need no correction"), SeparationOffset(Ahead, 75.f, 25.f, true).IsZero());
-    using MythicPedFactory::PassingOffset;
+    using MythicNpcSpawner::PassingOffset;
     const float Outbound = PassingOffset(Walk, Ahead, -Walk, 80.f, .5f);
     const float Inbound = PassingOffset(-Walk, -Ahead, Walk, 80.f, .5f);
     TestTrue(TEXT("Oncoming walkers each take their own right"), Outbound > 0 && Inbound > 0);
@@ -83,7 +83,7 @@ bool FMythicNpcStrideTest::RunTest(const FString&) {
     FMythicNpcAgentFragment Agent;
     Agent.RunSpeed = 640.f;
     const auto Step = [&](FVector Previous, double Force) {
-        return MythicPedFactory::IntegrateStride(Gait, Agent, Previous, FVector::ForwardVector * Force, .5f, MAX_flt);
+        return MythicNpcSpawner::IntegrateStride(Gait, Agent, Previous, FVector::ForwardVector * Force, .5f, MAX_flt);
     };
     TestEqual(TEXT("Optional minimums default to off"), Step(FVector::ZeroVector, 2.).Size(), 1.);
     Gait.MinSpeedAccelerating = 14.f;
@@ -106,6 +106,22 @@ bool FMythicNpcStrideTest::RunTest(const FString&) {
         for (int32 i = 0; i < 80; ++i) Velocity = Step(Velocity, 0.);
         TestTrue(TEXT("Repeated strides retain the modified gait along the surface in both directions"),
             FMath::IsNearlyEqual(Velocity.Size(), 800., .001) && FMath::IsNearlyEqual(Velocity.Z, 480. * Direction, .001));
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassViewRangeTest, "Mythic.Arch.Population.MassViewRange",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicMassViewRangeTest::RunTest(const FString&) {
+    const auto& Settings = UMythicPopulationSettings::Get();
+    const auto Site = Settings.NpcTemplates.FindRef(EMythicNpcTemplate::Site);
+    for (const auto& Source : {Settings.Agents.Template, Site}) {
+        const auto* Asset = Source.LoadSynchronous();
+        const auto* Trait = Asset ? Cast<UMassReplicationTrait>(Asset->FindTrait(UMassReplicationTrait::StaticClass())) : nullptr;
+        if (!TestNotNull(TEXT("The template supplies Mass replication"), Trait)) return false;
+        TestEqual(*FString::Printf(TEXT("Crowd density cannot shorten %s visibility"), *Asset->GetName()),
+            Trait->Params.LODMaxCountPerViewer[EMassLOD::Low], MAX_int32);
     }
     return !HasAnyErrors();
 }
@@ -170,6 +186,69 @@ bool FMythicAgentReplicationTest::RunTest(const FString&) {
     TestFalse(TEXT("Stale motion cannot rewind a current stop"), View.ApplyMotion(12, MAX_uint32, {}, 2.));
     TestFalse(TEXT("A repeated packet cannot restart smoothing"), View.ApplyMotion(12, 1, {}, 2.));
     TestTrue(TEXT("Late data leaves the latest pose intact"), View.Sample(3.).Equals(View.Frame.Pose()) && View.Frame.Motion == Next);
+
+    auto Snapshot = View.Frame;
+    FMythicNpcPoseUpdate Urgent;
+    Urgent.Generation = Snapshot.Instance.EmbodimentGeneration;
+    Urgent.Motion = Next;
+    Urgent.Motion.Location.Y += Snapshot.ContactRadius;
+    const auto& Layers = Settings.LayersFor(Snapshot.Rig);
+    FMythicMassRowEvent Landing{1, 3.f, Layers.Landing.LengthSeconds, EMythicMassRowEventKind::Landing, 0};
+    if (!TestTrue(TEXT("A landing has an authored recovery"), Urgent.Events.Push(Landing, Layers.MaxEventsPerRow))) return false;
+    const auto Burst = Snapshot.MotionSequence + 1;
+    TestTrue(TEXT("A fast pose carries its reaction"), View.ApplyPose(Burst, Urgent, Landing.ServerTime)
+        && View.Frame.Events == Urgent.Events && View.Frame.Motion == Urgent.Motion);
+    --Snapshot.Vitality;
+    TestFalse(TEXT("A delayed state delta cannot move the body backwards"), View.ApplySnapshot(Snapshot, 3.1));
+    TestTrue(TEXT("Health arrives without canceling a newer reaction"), View.Frame.Vitality == Snapshot.Vitality
+        && View.Frame.Events == Urgent.Events && View.Frame.Motion == Urgent.Motion);
+    Snapshot.MotionSequence = Burst;
+    Snapshot.Motion = Urgent.Motion;
+    Snapshot.Events = Urgent.Events;
+    View.ApplySnapshot(Snapshot, 3.2);
+    TestEqual(TEXT("Both deliveries play one landing"), View.Frame.Events.Events.Num(), 1);
+    ++Snapshot.MotionSequence;
+    Snapshot.Events.Reset();
+    View.ApplySnapshot(Snapshot, 3.3);
+    TestTrue(TEXT("A newer snapshot retires the event even if the burst repeats"),
+        !View.ApplyPose(Burst, Urgent, 3.4) && View.Frame.Events.Events.IsEmpty());
+    ++Urgent.Generation;
+    TestFalse(TEXT("A future body cannot lend this one its reaction"), View.ApplyPose(Burst + 2, Urgent, 3.5));
+    ++Landing.Sequence;
+    Landing.ServerTime = 3.6f;
+    TestTrue(TEXT("A missing burst recovers through the row"), View.Frame.Events.Events.IsEmpty()
+        && Snapshot.Events.Push(Landing, Layers.MaxEventsPerRow));
+    ++Snapshot.MotionSequence;
+    View.ApplySnapshot(Snapshot, 3.6);
+    TestEqual(TEXT("The authoritative reaction arrived"), View.Frame.Events.LatestSequence(), Landing.Sequence);
+
+    FMythicNpcPoseQueue Queue;
+    TArray<FMythicNpcPoseUpdate> Packet;
+    const FMassNetworkID Walker(1), Jumper(2);
+    auto Stride = Snapshot;
+    Stride.Events.Reset();
+    const double Due = Landing.ServerTime + Params.UpdateInterval[EMassLOD::High];
+    Queue.Update(Walker, Stride, Due, false);
+    Queue.Update(Jumper, Snapshot, Landing.ServerTime, true);
+    Stride.Motion.Location.X += Snapshot.ContactRadius;
+    Queue.Update(Walker, Stride, Due + 1., false);
+    const int32 Bytes = 2 * sizeof(FMythicNpcPoseUpdate) - sizeof(FMythicNpcFlightPath) + sizeof(FMythicMassRowEvent);
+    Queue.TakePacket(Bytes, Packet);
+    TestTrue(TEXT("The landing goes in the first packet"), Packet.Num() == 1 && Packet[0].NetId == Jumper
+        && Packet[0].Events == Snapshot.Events);
+    Queue.Update(Jumper, Snapshot, Due + .5, true);
+    Queue.TakePacket(Bytes, Packet);
+    TestTrue(TEXT("An updated stride keeps its turn and sends the latest position"), Packet.Num() == 1
+        && Packet[0].NetId == Walker && Packet[0].Motion == Stride.Motion);
+    Queue.Remove(Jumper);
+    Queue.TakePacket(Bytes, Packet);
+    TestTrue(TEXT("A departed NPC leaves no pending pose"), Packet.IsEmpty());
+    Queue.Update(Walker, Snapshot, Due, true);
+    ++Stride.Instance.EmbodimentGeneration;
+    Queue.Update(Walker, Stride, Due, false);
+    Queue.TakePacket(Bytes, Packet);
+    TestTrue(TEXT("Replacing a body discards its reactions"), Packet.Num() == 1 && Packet[0].Events.Events.IsEmpty()
+        && Packet[0].Generation == Stride.Instance.EmbodimentGeneration);
     return true;
 }
 
@@ -192,7 +271,7 @@ bool FMythicDeferredPatrolTest::RunTest(const FString&) {
     const auto* Factions = Living->GetFactionDatabase();
     const auto* Registry = Living->GetPersistentNPCRegistry();
     if (!TestTrue(TEXT("Authority identity and territory"), Grid && Factions && Registry)) return false;
-    FMythicPedSpawnRequest Request;
+    FMythicNpcSpawnRequest Request;
     // An observer that runs before the initializer would count both members in the default cell.
     Request.Cell = FMythicCellCoord(Grid->GetWidth() / 2, Grid->GetHeight() / 2);
     Request.Location = Grid->CellToWorld(Request.Cell);
@@ -209,7 +288,7 @@ bool FMythicDeferredPatrolTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("Two living factions and a non-default cell"), Request.SourceFaction.IsValid() && Other.IsValid()
         && Request.Cell != FMythicCellCoord{})) return false;
 
-    using ESpawn = EMythicPedPurpose;
+    using ESpawn = EMythicNpcPurpose;
     using EPhase = EMythicSchedulePhase;
     using EOrigin = EMythicEntityIdentityProvenance;
     const auto& Settings = UMythicPopulationSettings::Get();
@@ -224,65 +303,67 @@ bool FMythicDeferredPatrolTest::RunTest(const FString&) {
         {ESpawn::Group, Settings.Traveler.PatrolRoleTag, EPhase::Social, EOrigin::DynamicGroup},
         {ESpawn::Traveler, Settings.Traveler.CaravanRoleTag, EPhase::Work, EOrigin::RouteTraveler}
     };
-    FMythicHumanoidPedData Members[2];
+    FMythicNpcSpawn Members[2];
     for (const auto& Case : Cases) {
         Request.Purpose = Case.Purpose;
         Request.Role = Case.Role;
         const bool bFromTown = Case.Purpose == ESpawn::Group || Case.Purpose == ESpawn::Traveler;
         Request.SettlementEconomy.Reset();
         if (bFromTown) Request.SettlementEconomy = EMythicSettlementEconomy::Generic;
-        MythicPedFactory::FRoleBatch Roles;
-        FMythicHumanoidPedData Member;
+        MythicNpcSpawner::FSpawnPlan Roles;
+        FMythicNpcSpawn Member;
         const int32 Records = Registry->GetIdentityCount();
         auto Invalid = Request;
         Invalid.SourceFaction = {};
-        TestFalse(TEXT("A purpose needs a living source faction"), MythicPedFactory::Resolve(*Living, Invalid, Roles));
+        TestFalse(TEXT("A purpose needs a living source faction"), MythicNpcSpawner::Resolve(*Living, Invalid, Roles));
         Invalid = Request;
         Invalid.Role = FGameplayTag{};
-        TestFalse(TEXT("A purpose needs an explicit role"), MythicPedFactory::Resolve(*Living, Invalid, Roles));
+        TestFalse(TEXT("A purpose needs an explicit role"), MythicNpcSpawner::Resolve(*Living, Invalid, Roles));
         Invalid.Role = Catalog.EnemyFaction;
-        TestFalse(TEXT("A faction tag cannot stand in for a role"), MythicPedFactory::Resolve(*Living, Invalid, Roles));
+        TestFalse(TEXT("A faction tag cannot stand in for a role"), MythicNpcSpawner::Resolve(*Living, Invalid, Roles));
         Invalid = Request;
         if (bFromTown) Invalid.SettlementEconomy.Reset();
         else Invalid.SettlementEconomy = EMythicSettlementEconomy::Generic;
-        TestFalse(TEXT("Reject the wrong settlement context"), MythicPedFactory::Resolve(*Living, Invalid, Roles));
-        if (!TestTrue(*FString::Printf(TEXT("Resolve %s"), *Case.Role.ToString()), MythicPedFactory::Resolve(*Living, Request, Roles))) return false;
+        TestFalse(TEXT("Reject the wrong settlement context"), MythicNpcSpawner::Resolve(*Living, Invalid, Roles));
+        if (!TestTrue(*FString::Printf(TEXT("Resolve %s"), *Case.Role.ToString()), MythicNpcSpawner::Resolve(*Living, Request, Roles))) return false;
         Invalid = Request;
         Invalid.SourceFaction = Other;
-        TestFalse(TEXT("A different faction cannot reuse the batch"), MythicPedFactory::PrepareSpawn(*Living, Invalid, Roles, Member));
+        TestFalse(TEXT("A different faction cannot reuse the batch"), MythicNpcSpawner::PrepareSpawn(*Living, Invalid, Roles, Member));
         Invalid.SourceFaction = {};
-        TestFalse(TEXT("Dropping the source cannot reuse the batch"), MythicPedFactory::PrepareSpawn(*Living, Invalid, Roles, Member));
+        TestFalse(TEXT("Dropping the source cannot reuse the batch"), MythicNpcSpawner::PrepareSpawn(*Living, Invalid, Roles, Member));
         TestEqual(TEXT("Rejected requests leave no identities"), Registry->GetIdentityCount(), Records);
-        if (!TestTrue(TEXT("Issue the resolved identity"), MythicPedFactory::PrepareSpawn(*Living, Request, Roles, Member))) return false;
+        if (!TestTrue(TEXT("Issue the resolved identity"), MythicNpcSpawner::PrepareSpawn(*Living, Request, Roles, Member))) return false;
         const auto* Record = Registry->FindIdentityRecord(Member.Identity.GetEntityId());
         TestTrue(TEXT("Source role and faction survive"), Member.Identity.GetRoleTag() == Case.Role && Member.Identity.GetFaction() == Request.SourceFaction);
         TestTrue(TEXT("Purpose selects the starting phase and registry origin"), Member.Schedule.Phase == Case.Phase
             && Record && Record->Provenance == Case.Origin);
         if (Case.Purpose == ESpawn::Patrol) {
             Members[0] = Member;
-            if (!TestTrue(TEXT("Issue a second patrol identity"), MythicPedFactory::PrepareSpawn(*Living, Request, Roles, Members[1]))) return false;
+            if (!TestTrue(TEXT("Issue a second patrol identity"), MythicNpcSpawner::PrepareSpawn(*Living, Request, Roles, Members[1]))) return false;
         }
     }
 
     auto& Manager = Mass->GetMutableEntityManager();
     Manager.FlushCommands();
-    const auto Empty = MythicPedFactory::CreateEntities(Manager, EMythicNpcTemplate::Patrol, 0,
-        [this](TConstArrayView<FMassEntityHandle>) { AddError(TEXT("An empty batch ran its initializer")); });
+    const auto Empty = MythicNpcSpawner::CreateEntities(Manager, EMythicNpcTemplate::Npc, 0,
+        [this](TConstArrayView<FMassEntityHandle>) { AddError(TEXT("An empty batch ran its initializer")); }, EMythicNpcParts::Schedule | EMythicNpcParts::Patrol);
     TestTrue(TEXT("Empty request creates no handles"), Empty.IsEmpty());
 
     constexpr int32 Count = UE_ARRAY_COUNT(Members);
-    const int32 Before = Census->GetNpcCountAtCell(Request.Cell);
+    const auto PatrolFaction = Members[0].Identity.GetFaction();
+    const int32 Before = Census->PatrolAt(Request.Cell, PatrolFaction).Soldiers;
+    const int32 OtherBefore = Census->PatrolAt(Request.Cell, Other).Soldiers;
     const int32 Tracked = Census->GetTrackedEntityCount();
     TArray<FMassEntityHandle> Patrol;
     Manager.Defer().PushCommand<FMassDeferredCreateCommand>([&](FMassEntityManager& Entities) {
-        Patrol = MythicPedFactory::CreateEntities(Entities, EMythicNpcTemplate::Patrol, Count,
+        Patrol = MythicNpcSpawner::CreateEntities(Entities, EMythicNpcTemplate::Npc, Count,
             [&](TConstArrayView<FMassEntityHandle> Handles) {
                 if (!TestEqual(TEXT("Initialize the whole patrol together"), Handles.Num(), Count)) return;
                 for (int32 Index = 0; Index < Count; ++Index) {
                     Members[Index].Initialize(Entities, Handles[Index]);
                 }
                 TestEqual(TEXT("The batch stays private during initialization"), Census->GetTrackedEntityCount(), Tracked);
-            });
+            }, EMythicNpcParts::Schedule | EMythicNpcParts::Patrol);
     });
     Manager.FlushCommands();
     if (!TestEqual(TEXT("Every member spawned"), Patrol.Num(), Count)
@@ -292,14 +373,15 @@ bool FMythicDeferredPatrolTest::RunTest(const FString&) {
         const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Patrol[Index]);
         TestTrue(TEXT("Returned handles preserve input order"), Identity.GetEntityId() == Members[Index].Identity.GetEntityId());
     }
-    TestEqual(TEXT("Census counts the initialized cell"), Census->GetNpcCountAtCell(Request.Cell), Before + Count);
-    TArray<MythicPedFactory::FAgentSite> Sites;
+    TestEqual(TEXT("The patrol fills its own posts"), Census->PatrolAt(Request.Cell, PatrolFaction).Soldiers, Before + Count);
+    TestEqual(TEXT("Unrelated troops do not staff another faction"), Census->PatrolAt(Request.Cell, Other).Soldiers, OtherBefore);
+    TArray<MythicNpcSpawner::FAgentSite> Sites;
     for (auto Entity : Patrol) Sites.Add({Entity, Request.Location});
     const auto Archetype = Manager.GetArchetypeForEntity(Patrol[0]);
     const auto* AgentAsset = UMythicPopulationSettings::Get().Agents.Template.Get();
     if (!TestTrue(TEXT("Agent composition is loaded with the spawn catalog"), AgentAsset
-        && MythicPedFactory::SupportsAgents(AgentAsset->GetOrCreateEntityTemplate(*World)))) return false;
-    MythicPedFactory::ActivateAgents(Manager, *Living, Sites);
+        && MythicNpcSpawner::SupportsAgents(AgentAsset->GetOrCreateEntityTemplate(*World)))) return false;
+    MythicNpcSpawner::ActivateAgents(Manager, *Living, Sites);
     const auto& Obstacles = World->GetSubsystemChecked<UMassNavigationSubsystem>()->GetObstacleGrid();
     const auto CountIndexed = [&]() {
         TArray<FMassNavigationObstacleItem> Found;
@@ -336,7 +418,7 @@ bool FMythicDeferredPatrolTest::RunTest(const FString&) {
     Manager.SwapTagsForEntity(Patrol[0], FMassLowLODTag::StaticStruct(), FMassHighLODTag::StaticStruct());
     const FVector LastStep = Request.Location + FVector::ForwardVector;
     Manager.GetFragmentDataChecked<FTransformFragment>(Patrol[0]).GetMutableTransform().SetLocation(LastStep);
-    MythicPedFactory::ReleaseAgents(Manager, Patrol);
+    MythicNpcSpawner::ReleaseAgents(Manager, Patrol);
     TestEqual(TEXT("Releasing the patrol removes every obstacle"), CountIndexed(), 0);
     const auto& Released = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Patrol[0]);
     TestTrue(TEXT("A returning NPC resumes at the last step"), Released.bHasSpawnOverride && Released.SpawnOverridePos == LastStep);
@@ -346,9 +428,9 @@ bool FMythicDeferredPatrolTest::RunTest(const FString&) {
             Manager.GetArchetypeForEntity(Entity) == Archetype
             && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId() == Members[Index].Identity.GetEntityId());
     }
-    TestEqual(TEXT("Demotion leaves the patrol registered"), Census->GetNpcCountAtCell(Request.Cell), Before + Count);
+    TestEqual(TEXT("Demotion leaves the patrol registered"), Census->PatrolAt(Request.Cell, PatrolFaction).Soldiers, Before + Count);
     Manager.BatchDestroyEntities(Patrol);
-    TestEqual(TEXT("Retirement restores the cell count"), Census->GetNpcCountAtCell(Request.Cell), Before);
+    TestEqual(TEXT("Retirement restores the cell count"), Census->PatrolAt(Request.Cell, PatrolFaction).Soldiers, Before);
     TestEqual(TEXT("Retirement removes all patrol handles"), Census->GetTrackedEntityCount(), Tracked);
     return true;
 }

@@ -169,7 +169,7 @@ bool FMythicAttributeProvenanceReproducesTest::RunTest(const FString &Parameters
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(GameInstance); };
 
     UWorld *World = GameInstance->GetWorld();
-    UClass *PawnClass = MythicPedFactory::GetKinds().LoadRoleBody();
+    UClass *PawnClass = MythicNpcSpawner::GetKinds().LoadRoleBody();
     UClass *BuffClass = LoadClass<UGameplayEffect>(nullptr, ProvenanceCritBuffPath);
     if (!TestNotNull(TEXT("standalone world exists"), World)
         || !TestNotNull(TEXT("the shipped NPC body class loads"), PawnClass)

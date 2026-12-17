@@ -2,6 +2,8 @@
 
 #include "AI/Navigation/NavigationTypes.h"
 #include "Containers/RingBuffer.h"
+#include "Mass/MythicNpcAgent.h"
+#include "Mass/MythicNpcFlightPath.h"
 #include "MassEntityQuery.h"
 #include "MassProcessor.h"
 #include "MythicNpcPathProcessor.generated.h"
@@ -10,7 +12,6 @@ class UMythicTerritoryGrid;
 class UMythicLivingWorldSubsystem;
 class UNavigationSystemV1;
 class FMythicMassViewers;
-struct FMythicNpcAgentFragment;
 struct FMythicNpcAgentSettings;
 
 UCLASS()
@@ -50,17 +51,11 @@ private:
     int32 InFlight = 0;
 };
 
-/** Stored only for NPCs in flight. The server samples world time so changes in simulation LOD preserve the arc. */
 struct MYTHIC_API FMythicNpcJumpArc {
-    FMassEntityHandle Entity;
-    FVector Start;
-    FVector End;
-    double Takeoff = 0.;
-    double Duration = 0.;
-    double Lift = 0.;
+    FMythicNpcFlightPath Path;
+    MythicNpcSpawner::FAgentSite Landing;
 
-    bool Launch(const FVector& From, const FVector& To, double Now, double Height, double GravityZ);
-    FVector Sample(double Now) const;
+    bool Launch(const FVector& From, const MythicNpcSpawner::FAgentSite& To, double Now, double Height, double GravityZ);
 };
 
 UCLASS()

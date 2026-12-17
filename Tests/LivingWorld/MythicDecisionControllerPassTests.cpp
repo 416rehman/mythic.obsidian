@@ -38,7 +38,7 @@ bool FMythicUnifiedDecisionSchedulerTest::RunTest(const FString&) {
 
     auto *BrainSub = World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
     auto *Simulation = World->GetSubsystem<UMassSimulationSubsystem>();
-    UClass *BodyClass = MythicPedFactory::GetKinds().LoadRoleBody();
+    UClass *BodyClass = MythicNpcSpawner::GetKinds().LoadRoleBody();
     if (!TestNotNull(TEXT("CognitiveBrainSubsystem"), BrainSub) || !TestNotNull(TEXT("Role kind body"), BodyClass)) {
         return false;
     }
@@ -127,7 +127,7 @@ bool FMythicScanNearbyMerchantTest::RunTest(const FString&) {
     }
     World->InitializeActorsForPlay(FURL());
 
-    UClass *BodyClass = MythicPedFactory::GetKinds().LoadRoleBody();
+    UClass *BodyClass = MythicNpcSpawner::GetKinds().LoadRoleBody();
     if (!TestNotNull(TEXT("Role kind body"), BodyClass)) {
         return false;
     }

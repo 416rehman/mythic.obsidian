@@ -31,7 +31,12 @@ public:
     /** Incrementally move a tracked entity after updating its Identity.Cell. */
     void NotifyEntityMoved(FMassEntityHandle Entity, FMythicCellCoord NewCell);
 
-    int32 GetNpcCountAtCell(FMythicCellCoord Cell) const;
+    struct FPatrol {
+        int32 Soldiers = 0;
+        int32 Passersby = 0;
+    };
+
+    FPatrol PatrolAt(FMythicCellCoord Cell, FMythicFactionId Faction) const;
     /** A solo member has pack zero. Only a missing identity needs a new projection. */
     const uint16 *FindLivePack(const FMythicEntityId &Id) const { return LivePacks.Find(Id); }
 
@@ -41,12 +46,15 @@ public:
     int32 GetTrackedEntityCount() const { return Tracked.Num(); }
 
 private:
+    enum class EPost : uint8 { None, Soldier, Passerby };
+    using FPostKey = TPair<FMythicCellCoord, FMythicFactionId>;
     struct FTrackedEntity {
         FMythicEntityId Member;
         FMythicCellCoord Cell;
         uint16 PackId = 0;
         bool bInSpatialGrid = false;
-        bool bCountedNpc = false;
+        EPost Post = EPost::None;
+        FMythicFactionId Faction;
     };
 
     void ApplyTransition(FMassEntityHandle Entity, const FTrackedEntity &Previous, const FTrackedEntity &Next);
@@ -56,7 +64,7 @@ private:
     FSpatialGrid SpatialGrid{1.0f};
 
     TMap<FMassEntityHandle, FTrackedEntity> Tracked;
-    TMap<FMythicCellCoord, int32> PatrolAndGroupNpcCellCounts;
+    TMap<FPostKey, FPatrol> Patrols;
     TMap<FMythicEntityId, uint16> LivePacks;
     mutable TArray<FMassEntityHandle> QueryScratch;
 };

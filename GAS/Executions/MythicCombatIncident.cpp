@@ -34,7 +34,7 @@ const AMythicPlayerState *CombatPlayer(const AActor *Actor) {
 }
 
 bool IsOutlawTarget(const FMythicFactionId &FactionId, FGameplayTag Role, const UMythicLivingWorldSubsystem *LivingWorld) {
-    if (const auto* Definition = MythicPedFactory::GetRoles().Find(Role); Definition && Definition->IsHostile()) {
+    if (const auto* Definition = MythicNpcSpawner::GetRoles().Find(Role); Definition && Definition->IsHostile()) {
         return true;
     }
     const UMythicFactionDatabase *FactionDb = LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr;

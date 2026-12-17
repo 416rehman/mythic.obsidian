@@ -7,6 +7,7 @@
 #include "Mass/MythicNpcTemplates.h"
 #include "GameplayTagContainer.h"
 #include "UObject/SoftObjectPtr.h"
+#include "World/LivingWorld/Territory/MythicBiome.h"
 #include "MythicPopulationSettings.generated.h"
 
 class AMythicNPCCharacter;
@@ -318,7 +319,7 @@ struct MYTHIC_API FMythicEmbodimentPoolConfig {
     }
 };
 
-/** Ambient settlement Mass entity population radius and per-tick spawn or despawn caps. */
+/** Settlement catchment and admission work per pass. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicPopulationSpawnerConfig {
     GENERATED_BODY()
@@ -326,14 +327,6 @@ struct MYTHIC_API FMythicPopulationSpawnerConfig {
     /** Cell radius from 1 to 20 used by ambient significance scoring around observers. Settlement residents also respect their dedicated roster and preparation ranges. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population Spawner", meta = (ClampMin = "1.0", ClampMax = "20.0"))
     float PopulationSpawnRadius = 3.0f;
-
-    /** Hard ceiling on Mass entities permitted per territory cell from 1 to 200. Lower to cap dense towns or raise to accommodate crowded hubs. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population Spawner", meta = (ClampMin = "1", ClampMax = "200"))
-    int32 MaxEntitiesPerCell = 20;
-
-    /** Maximum lightweight residents tracked inside a single settlement roster from 1 to 512. Raise for metropolis hubs or lower to bound settlement memory. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population Spawner", meta = (ClampMin = "1", ClampMax = "512"))
-    int32 MaxSettlementResidents = 96;
 
     /** Maximum new Mass entities created per spawner pass from 1 to 200. Lower to smooth frame spikes during fast player traversal or raise to populate cells sooner. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population Spawner", meta = (ClampMin = "1", ClampMax = "200"))
@@ -383,9 +376,13 @@ struct MYTHIC_API FMythicTerritoryPatrolConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Territory Population", meta = (ClampMin = "1.0", ClampMax = "20.0"))
     float TerritoryPatrolSpawnRadius = 3.0f;
 
-    /** Maximum soldiers per controlled territory cell at peak strength from 0 to 50. Raise for heavy military occupation or lower for lighter border patrols. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Territory Population", meta = (ClampMin = "0", ClampMax = "50"))
-    int32 MaxSoldiersPerControlledCell = 4;
+    /** Soldiers at full influence and military strength, zero or more per controlled cell. Higher values increase patrol density before terrain and border pressure. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Territory Population", meta = (ClampMin = "0"))
+    int32 SoldiersPerControlledCell = 4;
+
+    /** Local garrison scale by biome. Zero prevents patrols, one keeps normal numbers and higher values call for more soldiers. Omitted biomes use one. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Territory Population", meta = (ClampMin = "0"))
+    TMap<EMythicBiome, float> GarrisonByBiome;
 
     /** Per-cell probability from 0 to 1 to also spawn a roaming traveler in faction territory. Raise for busier roads or set 0 to reserve patrols strictly for soldiers. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Territory Population", meta = (ClampMin = "0.0", ClampMax = "1.0"))
@@ -407,12 +404,14 @@ struct MYTHIC_API FMythicTerritoryPatrolConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Territory Population", meta = (ClampMin = "1", ClampMax = "200"))
     int32 MaxPatrolSpawnsPerTick = 30;
 
-    /** Garrison multiplier from 1 to 5 for cells bordering a hostile faction territory. Raise to mass defenders along active front lines within per-cell caps. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Territory Population", meta = (ClampMin = "1.0", ClampMax = "5.0"))
+    /** Hostile border multiplier from one upward. Larger values call for more soldiers where the frontier is contested. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Territory Population", meta = (ClampMin = "1.0"))
     float ContestedBorderSoldierMultiplier = 2.0f;
+
+    int32 Garrison(float Strength, float Influence, EMythicBiome Biome, bool bContested) const;
 };
 
-/** Inter-settlement caravan and road patrol limits, dead-reckon travel speeds, and role tags. */
+/** Route selection, off-screen travel speeds and traveler roles. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicTravelerConfig {
     GENERATED_BODY()
@@ -420,10 +419,6 @@ struct MYTHIC_API FMythicTravelerConfig {
     /** Maximum new inter-settlement travelers seeded per tick from 1 to 20. Lower to stagger departures or raise to populate trade routes sooner. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Travelers", meta = (ClampMin = "1", ClampMax = "20"))
     int32 MaxTravelersPerTick = 2;
-
-    /** World cap on simultaneous active inter-settlement travelers from 0 to 100. Raise for lively highways or set 0 to pause caravan and patrol departures. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Travelers", meta = (ClampMin = "0", ClampMax = "100"))
-    int32 MaxActiveTravelers = 12;
 
     /** Maximum distance in cells from 1 to 64 between a player and settlement before seeding travelers. Raise for distant route pre-population or lower for local hubs. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Travelers", meta = (ClampMin = "1.0", ClampMax = "64.0"))
@@ -450,7 +445,7 @@ struct MYTHIC_API FMythicTravelerConfig {
     FGameplayTag PatrolRoleTag;
 };
 
-/** Clustered social group spawning radius, chance, and global cap parameters. */
+/** Settlement group draws and the work allocated to them each pass. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicGroupSpawnerConfig {
     GENERATED_BODY()
@@ -467,11 +462,7 @@ struct MYTHIC_API FMythicGroupSpawnerConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group Spawning", meta = (ClampMin = "0", ClampMax = "50"))
     int32 MaxGroupSpawnsPerTick = 2;
 
-    /** Global ceiling on simultaneous active social groups from 0 to 200. Raise to keep larger retinue networks active or lower to reserve crowd slots. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group Spawning", meta = (ClampMin = "0", ClampMax = "200"))
-    int32 MaxActiveGroups = 16;
-
-    /** Maximum group member Mass entities spawned per tick across all new groups from 0 to 200. Caps burst entity allocation when large retinues initialize. */
+    /** New group members to process per pass. Zero pauses creation. A larger budget admits more groups. A group larger than the budget arrives together on a fresh pass. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group Spawning", meta = (ClampMin = "0", ClampMax = "200"))
     int32 MaxGroupMemberSpawnsPerTick = 12;
 };
@@ -576,7 +567,7 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Agents")
     FMythicNpcAgentSettings Agents;
 
-    /** One Mass config per NPC spawn or visual purpose. Each entry selects the fragments and tags used by Population. Missing or incompatible entries prevent that template from spawning. */
+    /** Base Mass records for NPCs, contact, presentation and sites. Population adds the parts each NPC needs. Missing or incompatible records stop the affected spawns. */
     UPROPERTY(Config, EditAnywhere, Category = "Population Spawner")
     TMap<EMythicNpcTemplate, TSoftObjectPtr<UMassEntityConfigAsset>> NpcTemplates;
 
@@ -612,13 +603,13 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
     int32 MindsPerPlayer;
 
-    /** NPCs per player to promote each frame or demote each census, at least one. Raise for faster transitions or lower to reduce Mass work. */
+    /** NPCs per player to promote each frame, at least one. Raise to start detailed simulation sooner or lower to reduce Mass work. */
     UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
     int32 PromotionsPerPlayer;
 
-    /** Significance scores per player per census, at least one. Raise for more responsive distant activation or lower to reduce scoring work. */
+    /** Distant NPCs per player to recheck for return to ambient simulation each frame, at least one. Raise to release detail faster or lower to reduce Mass work. */
     UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
-    int32 RescoresPerPlayer;
+    int32 DemotionsPerPlayer;
 
     /** Extra territory cells around viewers for active Mass movement, zero or more. Raise to keep routes active farther away or lower to return to cell travel sooner. */
     UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "0"))
@@ -690,7 +681,7 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool")
     FMythicEmbodimentPoolConfig EmbodimentPool;
 
-    /** Settlement Mass entity spawn radius, per-cell limits, resident caps, and tick spawn budgets. */
+    /** Settlement catchment and work per pass. Settlement density and faction population determine demand. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Population Spawner")
     FMythicPopulationSpawnerConfig Spawner;
 
@@ -702,11 +693,11 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Territory Population")
     FMythicTerritoryPatrolConfig Patrol;
 
-    /** Inter-settlement caravan and patrol spawn limits, off-screen travel speeds, and role tag configuration. */
+    /** Eligible trade and patrol routes. Longer routes let an origin reach more destinations. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Travelers")
     FMythicTravelerConfig Traveler;
 
-    /** Clustered social group spawning radius, chance per cell, and simultaneous group or member allocation caps. */
+    /** Draws near settlements. More work per pass admits complete groups sooner. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Group Spawning")
     FMythicGroupSpawnerConfig GroupSpawner;
 

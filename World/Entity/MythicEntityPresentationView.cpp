@@ -4,6 +4,7 @@
 #include "Engine/World.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "Mass/MythicNpcPresentation.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Replication/MythicNpcReplication.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
@@ -50,11 +51,11 @@ FMythicEntityPresentationInstance FMythicEntityPresentationView::GetPresentation
 
 FVector FMythicEntityPresentationView::GetPresentationAnchorWorldLocation() const {
     if (Component) return Component->GetPresentationAnchorWorldLocation();
-    return Npc ? Npc->Sample(World->GetTimeSeconds()).GetLocation() + FVector::UpVector * Npc->Frame.AnchorHeight : FVector::ZeroVector;
+    return Npc ? Npc->Sample(UMythicClockSubsystem::Now(*World)).GetLocation() + FVector::UpVector * Npc->Frame.AnchorHeight : FVector::ZeroVector;
 }
 
 FVector FMythicEntityPresentationView::GetInteractionWorldLocation() const {
-    return Npc ? Npc->ContactAt(World->GetTimeSeconds()).Center : GetPresentationAnchorWorldLocation();
+    return Npc ? Npc->ContactAt(UMythicClockSubsystem::Now(*World)).Center : GetPresentationAnchorWorldLocation();
 }
 
 FMythicPublicIdentitySnapshot FMythicEntityPresentationView::GetPublicIdentitySnapshot() const {

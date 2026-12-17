@@ -34,7 +34,7 @@
 const FPrimaryAssetType UNPCDefinition::PrimaryAssetType(TEXT("MythicNamedNpc"));
 const FPrimaryAssetType UMythicNpcDialogueDefinition::PrimaryAssetType(TEXT("MythicNpcDialogue"));
 
-namespace MythicPedFactory {
+namespace MythicNpcSpawner {
 const UNPCDefinition* FRoleCatalog::FindNamed(FGameplayTag Type) const {
     for (const auto* Candidate : FindCandidates(Type)) {
         if (Candidate->NPCType == Type) return Candidate;
@@ -481,7 +481,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogMythicSpawnValidation, Log, All);
 
 EDataValidationResult ValidateSpawnDefinition(const UPrimaryDataAsset& Asset, FDataValidationContext& Context,
     EDataValidationResult Base) {
-    using namespace MythicPedFactory;
+    using namespace MythicNpcSpawner;
     // Saving one definition can orphan another, and the runtime cache may predate this edit.
     TArray<FString> Errors;
     if (Asset.IsA<UMythicNpcKindDefinition>()) {

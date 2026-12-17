@@ -13,7 +13,7 @@
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "Misc/AutomationTest.h"
@@ -59,17 +59,17 @@ struct FCohort {
         const double Offset = (Width - 1) * .5;
         const float Spacing = UMythicDecisionSettings::Get().SupportSpacing;
         Radius = Spacing * Width;
-        TArray<FMythicCreaturePedData> Population;
-        TArray<MythicPedFactory::FAgentSite> Sites;
+        TArray<FMythicNpcSpawn> Population;
+        TArray<MythicNpcSpawner::FAgentSite> Sites;
         const int32 Total = Count + Held;
         Population.Reserve(Total);
         Sites.Reserve(Total);
         for (int32 Index = 0; Index < Total; ++Index) {
             const auto& Kind = *Rows.FindChecked(Kinds[bSameKind ? 0 : Index % Kinds.Num()]);
-            FMythicPedSpawnRequest Request;
-            Request.Purpose = EMythicPedPurpose::Ecology;
+            FMythicNpcSpawnRequest Request;
+            Request.Purpose = EMythicNpcPurpose::Ecology;
             Request.Seed = Index + 1;
-            Request.Species = Kind.SpeciesTag;
+            Request.Kind = Kind.SpeciesTag;
             Request.Location = FVector(Index % Width - Offset, Index / Width - Offset, 0.) * Spacing;
             if (Index >= Count) {
                 const int32 Other = Index - Count;
@@ -77,13 +77,13 @@ struct FCohort {
             }
             Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
             if (Kind.Habitat == EMythicCreatureHabitat::Domestic) Request.LivestockRadius = UMythicPopulationSettings::Get().PenRadius;
-            if (!MythicPedFactory::PrepareSpawn(*Living, Request, Population.AddDefaulted_GetRef())) return false;
+            if (!MythicNpcSpawner::PrepareSpawn(*Living, Request, Population.AddDefaulted_GetRef())) return false;
             Sites.Add({{}, Request.Location});
         }
-        const auto Agents = MythicPedFactory::CreateCreatureEntities(*Manager, Population, EMythicPedProjection::Debug);
+        const auto Agents = MythicNpcSpawner::CreateNpcs(*Manager, Population, EMythicNpcParts::Debug);
         if (Agents.Num() != Total) return false;
         for (int32 Index = 0; Index < Total; ++Index) Sites[Index].Entity = Agents[Index];
-        MythicPedFactory::ActivateAgents(*Manager, *Living, Sites);
+        MythicNpcSpawner::ActivateAgents(*Manager, *Living, Sites);
         Subjects.Reserve(Count);
         for (int32 Index = 0; Index < Count; ++Index) {
             Subjects.Add({Agents[Index], Population[Index].Identity.GetEntityId(), float(Index + 1)});

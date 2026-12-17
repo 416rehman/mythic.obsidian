@@ -18,7 +18,7 @@
 namespace {
 enum class EKindDensity { Isolated, Habitat, Crowded };
 
-bool ProfileKindPressure(FAutomationTestBase &Test, const MythicPedFactory::FSpawnCatalog &Catalog,
+bool ProfileKindPressure(FAutomationTestBase &Test, const MythicNpcSpawner::FSpawnCatalog &Catalog,
                          EKindDensity Density, int32 Sites, int32 Passes) {
     const auto &Matrix = Catalog.KindRelations;
     struct FMember {
@@ -121,7 +121,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicKindRelationsTest, "Mythic.LivingWorld.R
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicKindRelationsTest::RunTest(const FString &) {
-    using namespace MythicPedFactory;
+    using namespace MythicNpcSpawner;
     const auto Catalog = LoadKinds(EAudit::References);
     AddInfo(Catalog.Report());
     for (const auto &Error : Catalog.Errors) AddError(Error);
@@ -227,7 +227,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHabitatDrawTest, "Mythic.LivingWorld.Pop
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicHabitatDrawTest::RunTest(const FString &) {
-    const auto Catalog = MythicPedFactory::LoadKinds(MythicPedFactory::EAudit::References);
+    const auto Catalog = MythicNpcSpawner::LoadKinds(MythicNpcSpawner::EAudit::References);
     for (const auto &Error : Catalog.Errors) AddError(Error);
     if (!Catalog.Errors.IsEmpty()) return false;
 

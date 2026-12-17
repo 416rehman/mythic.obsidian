@@ -2,6 +2,7 @@
 
 #include "Character/Appearance/MythicAppearanceTypes.h"
 #include "HierarchicalHashGrid2D.h"
+#include "Mass/MythicNpcFlightPath.h"
 #include "Mass/MythicMassRowEvents.h"
 #include "MassClientBubbleHandler.h"
 #include "MassClientBubbleInfoBase.h"
@@ -12,7 +13,9 @@
 #include "MythicNpcReplication.generated.h"
 
 struct FMythicCombatCapsule;
+struct FMythicMassViewer;
 class UMythicLivingWorldSubsystem;
+struct FMythicNpcView;
 
 USTRUCT()
 struct FMythicNpcMotion {
@@ -25,11 +28,12 @@ struct FMythicNpcMotion {
     UPROPERTY() uint16 Speed = 0;
     UPROPERTY() bool bEngaged = false;
     UPROPERTY() bool bHasSlot = false;
+    UPROPERTY() TOptional<FMythicNpcFlightPath> Flight;
 
     bool operator==(const FMythicNpcMotion& Other) const = default;
 };
 
-// A pose is replaceable. The Fast Array owns membership, stops, health, appearance and events.
+// A burst can reach the viewer before a large membership update. The Fast Array still carries every durable change.
 USTRUCT()
 struct FMythicNpcPoseUpdate {
     GENERATED_BODY()
@@ -37,6 +41,7 @@ struct FMythicNpcPoseUpdate {
     UPROPERTY() FMassNetworkID NetId;
     UPROPERTY() uint32 Generation = 0;
     UPROPERTY() FMythicNpcMotion Motion;
+    UPROPERTY() FMythicMassRowEventChannel Events;
 };
 
 UENUM()
@@ -66,6 +71,8 @@ struct FMythicNpcFrame {
     UPROPERTY() uint8 Phase = 0;
 
     FTransform Pose() const;
+    bool Intersects(const FMythicMassViewer& Viewer, float Lead) const;
+    bool CanDeferStride(const FMythicNpcFrame& Published, const FMythicMassViewer& Viewer, float Lead) const;
     FPrimaryAssetId Cover() const;
     bool IsStationary() const { return Presentation != EMythicMassPresentation::Animated; }
     bool IsSite() const { return Presentation == EMythicMassPresentation::Site; }
@@ -115,6 +122,21 @@ template<> struct TStructOpsTypeTraits<FMythicNpcBubbleSerializer> : TStructOpsT
     enum { WithNetDeltaSerializer = true, WithCopy = false };
 };
 
+class FMythicNpcPoseQueue {
+public:
+    void Update(FMassNetworkID Id, const FMythicNpcFrame& Frame, double Deadline, bool bNewEvents);
+    void Remove(FMassNetworkID Id) { Pending.Remove(Id); }
+    void TakePacket(int32 Bytes, TArray<FMythicNpcPoseUpdate>& Out);
+
+private:
+    struct FEntry {
+        FMythicNpcPoseUpdate Pose;
+        double Deadline = 0.;
+    };
+    TMap<FMassNetworkID, FEntry> Pending;
+    TArray<FEntry*> Order;
+};
+
 UCLASS(Transient, NotPlaceable)
 class MYTHIC_API AMythicNpcBubble final : public AMassClientBubbleInfoBase {
     GENERATED_BODY()
@@ -126,20 +148,22 @@ public:
 
     bool CanStreamPoses() const { return bPosesReady; }
     uint32 MotionSequence() const { return Sequence; }
-    void QueuePose(const FMythicNpcNetItem& Item, const FMythicNpcFrame& Frame);
+    FMythicNpcPoseQueue Poses;
 
 private:
     virtual void BeginPlay() override;
+    virtual void EndPlay(EEndPlayReason::Type Reason) override;
     virtual void OnRep_Owner() override;
-    virtual void Tick(float DeltaSeconds) override;
+    void SendPoses(float DeltaSeconds);
     UFUNCTION(Server, Reliable)
     void ServerConfirmBubble();
     UFUNCTION(Client, Unreliable)
     void ClientPoses(uint32 Stamp, const TArray<FMythicNpcPoseUpdate>& Updates);
 
+    FDelegateHandle Dispatch;
     bool bPosesReady = false;
     uint32 Sequence = 1;
-    TArray<FMythicNpcPoseUpdate> Pending;
+    TArray<FMythicNpcPoseUpdate> Batch;
     UPROPERTY(Replicated, Transient) FMythicNpcBubbleSerializer Rows;
 };
 
@@ -163,6 +187,8 @@ struct FMythicNpcView {
     int32 Slot = INDEX_NONE;
     uint32 VitalityRevision = 1;
 
+    bool ApplyPose(uint32 Stamp, const FMythicNpcPoseUpdate& Update, double Now);
+    bool ApplySnapshot(const FMythicNpcFrame& Update, double Now);
     bool ApplyMotion(uint32 Generation, uint32 Stamp, const FMythicNpcMotion& Motion, double Now);
     FMythicCombatCapsule ContactAt(double Now) const;
     FTransform Sample(double Now) const;
@@ -184,6 +210,7 @@ public:
     void GatherNearby(const FVector& Center, double Radius, TArray<FMassEntityHandle>& Out) const;
     /** Local input only. The authority resolves damage against the live fragments. */
     bool HasVisibleContact(const FVector& Eye, const FVector& Origin, const FVector& Direction, double Length) const;
+    void BeginFlight(FMassEntityHandle Entity, const FMythicNpcFlightPath& Path, const FTransform& Pose);
     void SetVitality(FMassEntityHandle Entity, float Fraction);
     void ShowCorpse(FMythicEntityPresentationInstance Instance);
     void HideCorpse(FMythicEntityPresentationInstance Instance) { Corpses.Remove(Instance); }

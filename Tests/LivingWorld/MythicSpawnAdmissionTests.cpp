@@ -13,7 +13,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "MassEntitySubsystem.h"
 #include "Mass/Fragments/MythicMassFragments.h"
@@ -84,7 +84,7 @@ bool FCheckMassViewers::Update() {
     const auto& Policy = UMythicPopulationSettings::Get();
     const auto Shared = FMythicAdmissionLimits::Resolve(NM_DedicatedServer, Projection);
     Test->TestEqual(TEXT("Every viewer gets promotion work"), Shared.Promotions, Policy.PromotionsPerPlayer * Projection.NumPlayers());
-    Test->TestEqual(TEXT("Every viewer gets rescore work"), Shared.Rescores, Policy.RescoresPerPlayer * Projection.NumPlayers());
+    Test->TestEqual(TEXT("Every viewer gets demotion work"), Shared.Demotions, Policy.DemotionsPerPlayer * Projection.NumPlayers());
     Test->TestTrue(TEXT("Overlapping views retain independent decision budgets"), Shared.Minds > Policy.MindsPerPlayer);
     const auto& Config = UMythicReplicationSettings::Get();
     Test->TestTrue(TEXT("the active projection has an authored cone"),
@@ -119,13 +119,13 @@ bool FCheckMassViewers::Update() {
     auto& Living = *World->GetSubsystemChecked<UMythicLivingWorldSubsystem>();
     auto& Manager = World->GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
     const auto* Grid = Living.GetTerritoryGrid();
-    FMythicPedSpawnRequest Request;
-    Request.Purpose = EMythicPedPurpose::Ecology;
-    Request.Species = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Wolf"));
+    FMythicNpcSpawnRequest Request;
+    Request.Purpose = EMythicNpcPurpose::Ecology;
+    Request.Kind = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Wolf"));
     Request.Cell = Grid->WorldToCell(Site);
-    FMythicCreaturePedData Hunter;
-    if (!Test->TestTrue(TEXT("An ambient hunter has an identity"), MythicPedFactory::PrepareSpawn(Living, Request, Hunter))) return true;
-    const auto Hunters = MythicPedFactory::CreateCreatureEntities(Manager, {Hunter});
+    FMythicNpcSpawn Hunter;
+    if (!Test->TestTrue(TEXT("An ambient hunter has an identity"), MythicNpcSpawner::PrepareSpawn(Living, Request, Hunter))) return true;
+    const auto Hunters = MythicNpcSpawner::CreateNpcs(Manager, {Hunter});
     if (!Test->TestEqual(TEXT("One waiting hunter"), Hunters.Num(), 1)) return true;
     const auto Entity = Hunters[0];
     const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
@@ -135,13 +135,19 @@ bool FCheckMassViewers::Update() {
     const double Notice = Kind->Body.AwarenessRange();
     const auto Accepts = [&](double Range) {
         const auto Feet = Viewers[0]->GetPawn()->GetActorLocation() + FVector::ForwardVector * Range;
-        return MythicPedFactory::CanIntroduce(Manager, Living, Entity, Identity, Feet);
+        return MythicNpcSpawner::CanIntroduce(Manager, Living, Entity, Identity, Feet);
     };
     Test->TestFalse(TEXT("A hunter cannot appear within its detection range behind a player"), Accepts(-Notice));
     Test->TestFalse(TEXT("One ordinary patrol cannot bring the new hunter into immediate sight"), Accepts(-Notice - Patrol));
     Test->TestFalse(TEXT("A far site in a player's view is still unavailable"), Accepts(Notice + Patrol + Grid->GetCellSize()));
     Test->TestTrue(TEXT("The same identity can enter from an unseen approach"), Accepts(-Notice - Patrol - Grid->GetCellSize()));
     Test->TestFalse(TEXT("Checking a waiting record leaves it inactive"), Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Entity));
+
+    MythicNpcSpawner::ActivateAgents(Manager, Living, {{Entity, Site}});
+    MythicNpcSpawner::ReleaseAgents(Manager, {Entity});
+    const auto& Returning = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+    Test->TestTrue(TEXT("A returning hunter can resume on open ground in sight of both viewers"),
+        MythicNpcSpawner::CanIntroduce(Manager, Living, Entity, Returning, Site));
 
     Test->TestTrue(TEXT("all consumers borrow the same frame of stock viewers"), Captures > 0
         && FMythicMassViewers::Read(*World).CaptureCount() == Captures);
@@ -289,32 +295,39 @@ bool FMythicHydrationProgressTest::RunTest(const FString&) {
     auto& Living = *World->GetSubsystemChecked<UMythicLivingWorldSubsystem>();
     auto& Manager = World->GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
     const auto& Policy = UMythicPopulationSettings::Get();
-    FMythicPedSpawnRequest Request;
+    FMythicNpcSpawnRequest Request;
     Request.Role = MythicTestIdentity::GuardRole();
     Request.Cell = Living.GetTerritoryGrid()->WorldToCell(Request.Location);
-    MythicPedFactory::FRoleBatch Roles;
-    if (!TestTrue(TEXT("Resolve the guard role"), MythicPedFactory::Resolve(Living, Request, Roles))) return false;
-    TArray<FMythicHumanoidPedData> Residents;
-    Residents.SetNum(Policy.MindsPerPlayer + Policy.PromotionsPerPlayer);
+    MythicNpcSpawner::FSpawnPlan Roles;
+    if (!TestTrue(TEXT("Resolve the guard role"), MythicNpcSpawner::Resolve(Living, Request, Roles))) return false;
+    TArray<FMythicNpcSpawn> Residents;
+    Residents.SetNum(FMath::Max(Policy.MindsPerPlayer, Policy.DemotionsPerPlayer) + Policy.PromotionsPerPlayer);
     for (auto& Resident : Residents) {
-        if (!TestTrue(TEXT("Prepare a resident identity"), MythicPedFactory::PrepareSpawn(Living, Request, Roles, Resident))) return false;
+        if (!TestTrue(TEXT("Prepare a resident identity"), MythicNpcSpawner::PrepareSpawn(Living, Request, Roles, Resident))) return false;
     }
-    const auto Entities = MythicPedFactory::CreateHumanoidEntities(Manager, Residents);
+    const auto Entities = MythicNpcSpawner::CreateNpcs(Manager, Residents);
     if (!TestEqual(TEXT("Resident batch created"), Entities.Num(), Residents.Num())) return false;
     for (const auto Entity : Entities) {
         auto& State = Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity);
         State.Score = Policy.Significance.PromotionThreshold + Policy.Significance.SignificanceHysteresisMargin;
         State.bDirty = false;
     }
-    auto* Processor = NewObject<UMythicSignificanceProcessor>(World);
-    Processor->CallInitialize(World, Manager.AsShared());
-    int32 Active = 0;
-    for (int32 Pass = 0; Pass < Entities.Num() && Active < Entities.Num(); ++Pass) {
+    const auto NewProcessor = [&] {
+        auto* Processor = NewObject<UMythicSignificanceProcessor>(World);
+        Processor->CallInitialize(World, Manager.AsShared());
+        return Processor;
+    };
+    const auto Step = [&](UMythicSignificanceProcessor& Processor) {
         {
             UE::Mass::FProcessingContext Context(Manager.AsShared(), World->GetDeltaSeconds());
-            UE::Mass::Executor::Run(*Processor, Context);
+            UE::Mass::Executor::Run(Processor, Context);
         }
         Manager.FlushCommands();
+    };
+    auto* Promote = NewProcessor();
+    int32 Active = 0;
+    for (int32 Pass = 0; Pass < Entities.Num() && Active < Entities.Num(); ++Pass) {
+        Step(*Promote);
         int32 Count = 0;
         for (const auto Entity : Entities) {
             if (Manager.DoesEntityHaveElement<FMythicHydratedTag>(Entity)
@@ -326,7 +339,35 @@ bool FMythicHydrationProgressTest::RunTest(const FString&) {
         if (Count == Active) break;
         Active = Count;
     }
-    TestEqual(TEXT("A per-frame decision budget leaves no resident waiting forever"), Active, Residents.Num());
+    if (!TestEqual(TEXT("A per-frame decision budget leaves no resident waiting forever"), Active, Residents.Num())) return false;
+
+    // Holding the clock still proves a second census isn't needed to finish the queue.
+    auto* Release = NewProcessor();
+    FMassEntityHandle Witness;
+    for (int32 Pass = 0; Pass < Entities.Num(); ++Pass) {
+        Step(*Release);
+        int32 Count = 0;
+        for (const auto Entity : Entities) {
+            if (!Manager.DoesEntityHaveElement<FMythicHydratedTag>(Entity)) continue;
+            if (!Witness.IsSet()) {
+                Witness = Entity;
+                auto& State = Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Witness);
+                State.AddRelevantEvents(FMath::CeilToInt(Policy.Significance.EventCountFullScore));
+            }
+            ++Count;
+        }
+        if (!TestTrue(TEXT("Each frame respects the release budget"), Active - Count <= Policy.DemotionsPerPlayer)) return false;
+        Active = Count;
+        if (Active == 1) break;
+    }
+    Step(*Release);
+    TestEqual(TEXT("All distant residents except the new witness returned to ambient simulation"), Active, 1);
+    for (const auto Entity : Entities) {
+        const bool bWitness = Entity == Witness;
+        TestEqual(TEXT("A queued decision rechecks new events"), Manager.DoesEntityHaveElement<FMythicHydratedTag>(Entity), bWitness);
+        TestEqual(TEXT("Social state follows the new tier"), Manager.DoesEntityHaveElement<FMythicSocialFragment>(Entity), bWitness);
+        TestTrue(TEXT("The resident keeps its schedule"), Manager.DoesEntityHaveElement<FMythicScheduleFragment>(Entity));
+    }
     TestFalse(TEXT("No pawn was needed"), bool(TActorIterator<APawn>(World)));
     TestEqual(TEXT("No ability host was needed"), Living.NumActiveHusks(), 0);
     return true;
@@ -344,18 +385,18 @@ bool FMythicArrivalSightTest::RunTest(const FString&) {
     auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
     auto* Player = Fixture.Viewers[0]->GetPlayerState<AMythicPlayerState>();
     auto* Ally = Fixture.Viewers[1]->GetPawn().Get();
-    FMythicPedSpawnRequest Request;
+    FMythicNpcSpawnRequest Request;
     Request.Role = MythicTestIdentity::GuardRole();
     Request.Location = FVector::ForwardVector * Policy.Join.Maximum;
     Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
-    MythicPedFactory::FRoleBatch Roles;
-    FMythicHumanoidPedData Guard;
-    if (!MythicPedFactory::Resolve(*Living, Request, Roles)
-        || !MythicPedFactory::PrepareSpawn(*Living, Request, Roles, Guard)) return false;
-    const auto Rows = MythicPedFactory::CreateHumanoidEntities(Manager, MakeArrayView(&Guard, 1));
+    MythicNpcSpawner::FSpawnPlan Roles;
+    FMythicNpcSpawn Guard;
+    if (!MythicNpcSpawner::Resolve(*Living, Request, Roles)
+        || !MythicNpcSpawner::PrepareSpawn(*Living, Request, Roles, Guard)) return false;
+    const auto Rows = MythicNpcSpawner::CreateNpcs(Manager, MakeArrayView(&Guard, 1));
     if (!TestEqual(TEXT("One active guard"), Rows.Num(), 1)) return false;
     const auto Entity = Rows[0];
-    MythicPedFactory::ActivateAgents(Manager, *Living, {{Entity, Request.Location}});
+    MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Entity, Request.Location}});
     const auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity);
     auto& Fight = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Entity);
     if (!TestTrue(TEXT("The guard can engage without a lease"), Fight.Reach > 0.f && !Living->FindHusk(Entity))) return false;
@@ -406,32 +447,32 @@ bool FCheckPlayerAdmission::Update() {
     const auto& Slots = Brain->GetEngagements();
     const double Now = UMythicClockSubsystem::Now(*World);
     if (Fixture->Agents.IsEmpty()) {
-        FMythicPedSpawnRequest Request;
+        FMythicNpcSpawnRequest Request;
         for (const auto& [Id, Kind] : Living->GetCreatureSpeciesRows()) {
             if (Kind->Habitat != EMythicCreatureHabitat::Domestic && Living->GetKindRelations().Hunts(Living->GetKindRelations().FromSource(Id))) {
-                Request.Species = Kind->SpeciesTag;
+                Request.Kind = Kind->SpeciesTag;
                 break;
             }
         }
         const auto& Rules = MythicEncounter::GetTuning().Utility;
-        TArray<FMythicCreaturePedData> Peds;
-        TArray<MythicPedFactory::FAgentSite> Sites;
+        TArray<FMythicNpcSpawn> NpcRows;
+        TArray<MythicNpcSpawner::FAgentSite> Sites;
         for (const auto* Controller : Fixture->Viewers) {
             const auto Center = Controller->GetPawn()->GetActorLocation();
             for (int32 Index = 0; Index < AttackersPerViewer; ++Index) {
                 const double Angle = UE_DOUBLE_TWO_PI * Index / AttackersPerViewer;
                 Request.Location = Center + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.) * Rules.MinimumAwarenessRange;
                 Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
-                Request.Seed = Peds.Num();
-                if (!Test->TestTrue(TEXT("Shipped hunter"), MythicPedFactory::PrepareSpawn(*Living, Request, Peds.AddDefaulted_GetRef()))) return true;
+                Request.Seed = NpcRows.Num();
+                if (!Test->TestTrue(TEXT("Shipped hunter"), MythicNpcSpawner::PrepareSpawn(*Living, Request, NpcRows.AddDefaulted_GetRef()))) return true;
                 Sites.Add({{}, Request.Location});
             }
         }
         auto& Entities = Fixture->Agents;
-        Entities = MythicPedFactory::CreateCreatureEntities(Manager, Peds, EMythicPedProjection::Debug);
+        Entities = MythicNpcSpawner::CreateNpcs(Manager, NpcRows, EMythicNpcParts::Debug);
         if (!Test->TestEqual(TEXT("All hunters have real population records"), Entities.Num(), Sites.Num())) return true;
         for (int32 i = 0; i < Entities.Num(); ++i) Sites[i].Entity = Entities[i];
-        MythicPedFactory::ActivateAgents(Manager, *Living, Sites);
+        MythicNpcSpawner::ActivateAgents(Manager, *Living, Sites);
         for (int32 i = 0; i < Entities.Num(); ++i) {
             const auto* Controller = Fixture->Viewers[i / AttackersPerViewer];
             const auto& Id = Controller->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId();

@@ -12,6 +12,8 @@
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommonFragments.h"
 #include "MassEntityConfigAsset.h"
+#include "MassEntityTemplate.h"
+#include "MassEntityTemplateRegistry.h"
 #include "MassEntityUtils.h"
 #include "MassLODFragments.h"
 #include "MassMovementFragments.h"
@@ -32,13 +34,14 @@
 #include "AI/NPCs/MythicNpcCombat.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/Effects/MythicEnemyScaling.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 namespace {
 using EPurpose = EMythicNpcTemplate;
+using EParts = EMythicNpcParts;
 
 bool SupportsPurpose(const FMassArchetypeCompositionDescriptor& Row, EPurpose Purpose) {
     const bool bVisual = Purpose == EPurpose::Visual;
@@ -50,24 +53,37 @@ bool SupportsPurpose(const FMassArchetypeCompositionDescriptor& Row, EPurpose Pu
     }
     if (Row.Contains<FMythicIdentityFragment>() == bVisual || Row.Contains<FMythicConditionFragment>() == bVisual) return false;
     if (bVisual) return !Row.Contains<FMythicNpcAgentFragment>();
+    const bool bNpc = Purpose == EPurpose::Npc;
+    return Row.Contains<FMythicSignificanceFragment>() == bNpc && Row.Contains<FMythicNPCTag>() == bNpc
+        && !Row.Contains<FMythicNpcAgentFragment>() && !Row.Contains<FMythicScheduleFragment>()
+        && !Row.Contains<FMythicHabitatFragment>() && !Row.Contains<FMythicDebugNpcTag>()
+        && !Row.Contains<FMythicEncounterEntityTag>() && !Row.Contains<FMythicGroupMemberTag>()
+        && !Row.Contains<FMythicGroupFragment>() && !Row.Contains<FMythicSoldierTag>()
+        && !Row.Contains<FMythicTravelerTag>() && !Row.Contains<FMythicTravelerFragment>();
+}
 
-    const bool bActive = Purpose != EPurpose::BodyLink;
-    const bool bEcology = Purpose == EPurpose::Ecology || Purpose == EPurpose::DebugEcology || Purpose == EPurpose::EncounterEcology;
-    const bool bScheduled = bActive && !bEcology;
-    return Row.Contains<FMythicSignificanceFragment>() == bActive
-        && Row.Contains<FMythicNPCTag>() == bScheduled && Row.Contains<FMythicScheduleFragment>() == bScheduled
-        && Row.Contains<FMythicCreatureTag>() == bEcology && Row.Contains<FMythicCreatureFragment>() == bEcology
-        && Row.Contains<FMythicDebugPedTag>() == (Purpose == EPurpose::DebugScheduled || Purpose == EPurpose::DebugEcology)
-        && Row.Contains<FMythicEncounterEntityTag>() == (Purpose == EPurpose::EncounterScheduled || Purpose == EPurpose::EncounterEcology)
-        && Row.Contains<FMythicGroupMemberTag>() == (Purpose == EPurpose::Group)
-        && Row.Contains<FMythicGroupFragment>() == (Purpose == EPurpose::Group)
-        && Row.Contains<FMythicSoldierTag>() == (Purpose == EPurpose::Patrol)
-        && Row.Contains<FMythicTravelerTag>() == (Purpose == EPurpose::Passerby || Purpose == EPurpose::Traveler)
-        && Row.Contains<FMythicTravelerFragment>() == (Purpose == EPurpose::Traveler);
+const FMassEntityTemplate& RecordTemplate(UMassSpawnerSubsystem& Spawner, const FMassEntityTemplate& Base, EParts Parts) {
+    const auto Id = FMassEntityTemplateIDFactory::MakeFlavor(Base.GetTemplateID(), static_cast<int32>(Parts));
+    auto& Registry = Spawner.GetMutableTemplateRegistryInstance();
+    if (const auto* Cached = Registry.FindTemplateFromTemplateID(Id)) return Cached->Get();
+
+    FMassEntityTemplateData Record(Base);
+    if (EnumHasAnyFlags(Parts, EParts::Schedule)) Record.AddFragment<FMythicScheduleFragment>();
+    if (EnumHasAnyFlags(Parts, EParts::Habitat)) Record.AddFragment<FMythicHabitatFragment>();
+    if (EnumHasAnyFlags(Parts, EParts::Debug)) Record.AddTag<FMythicDebugNpcTag>();
+    if (EnumHasAnyFlags(Parts, EParts::Encounter)) Record.AddTag<FMythicEncounterEntityTag>();
+    if (EnumHasAnyFlags(Parts, EParts::Group)) {
+        Record.AddTag<FMythicGroupMemberTag>();
+        Record.AddFragment<FMythicGroupFragment>();
+    }
+    if (EnumHasAnyFlags(Parts, EParts::Patrol)) Record.AddTag<FMythicSoldierTag>();
+    if (EnumHasAnyFlags(Parts, EParts::Passerby | EParts::Traveler)) Record.AddTag<FMythicTravelerTag>();
+    if (EnumHasAnyFlags(Parts, EParts::Traveler)) Record.AddFragment<FMythicTravelerFragment>();
+    return Registry.FindOrAddTemplate(Id, MoveTemp(Record)).Get();
 }
 }
 
-bool MythicPedFactory::PrepareTemplates(UWorld& World) {
+bool MythicNpcSpawner::PrepareTemplates(UWorld& World) {
     if (!World.GetSubsystem<UMassSpawnerSubsystem>()) return false;
     const auto& Settings = UMythicPopulationSettings::Get();
     const auto* Template = Settings.Agents.Template.LoadSynchronous();
@@ -100,17 +116,25 @@ bool MythicPedFactory::PrepareTemplates(UWorld& World) {
     return true;
 }
 
-TArray<FMassEntityHandle> MythicPedFactory::CreateEntities(FMassEntityManager& Manager, EMythicNpcTemplate Template, int32 Count,
-    TFunctionRef<void(TConstArrayView<FMassEntityHandle>)> Initialize) {
+TArray<FMassEntityHandle> MythicNpcSpawner::CreateEntities(FMassEntityManager& Manager, EMythicNpcTemplate Template, int32 Count,
+    TFunctionRef<void(TConstArrayView<FMassEntityHandle>)> Initialize, EMythicNpcParts Parts) {
     if (Count <= 0 || Manager.RequiresDeferredCommands()) return {};
+    if (Template == EPurpose::Npc) {
+        if (!EnumHasAnyFlags(Parts, EParts::Schedule | EParts::Habitat)) return {};
+        const auto Scheduled = EParts::Group | EParts::Patrol | EParts::Passerby | EParts::Traveler;
+        if (EnumHasAnyFlags(Parts, Scheduled) && !EnumHasAnyFlags(Parts, EParts::Schedule)) return {};
+    } else if (Parts != EParts::None) {
+        return {};
+    }
     UWorld* World = Manager.GetWorld();
     auto* Spawner = UWorld::GetSubsystem<UMassSpawnerSubsystem>(World);
     if (!Spawner || &Spawner->GetEntityManagerChecked() != &Manager) return {};
     const auto* Path = UMythicPopulationSettings::Get().NpcTemplates.Find(Template);
     const auto* Config = Path ? Path->Get() : nullptr;
     if (!Config) return {};
-    const auto& Definition = Config->GetOrCreateEntityTemplate(*World);
-    if (!SupportsPurpose(Definition.GetCompositionDescriptor(), Template)) return {};
+    const auto& Base = Config->GetOrCreateEntityTemplate(*World);
+    if (!SupportsPurpose(Base.GetCompositionDescriptor(), Template)) return {};
+    const auto& Definition = Template == EPurpose::Npc ? RecordTemplate(*Spawner, Base, Parts) : Base;
 
     TArray<FMassEntityHandle> Entities;
     const auto Creation = Spawner->SpawnEntities(Definition, Count, Entities);
@@ -119,7 +143,7 @@ TArray<FMassEntityHandle> MythicPedFactory::CreateEntities(FMassEntityManager& M
     return Entities;
 }
 
-FMassEntityHandle MythicPedFactory::CreateBodyLink(FMassEntityManager& Manager, const FMythicIdentityFragment& Identity) {
+FMassEntityHandle MythicNpcSpawner::CreateBodyLink(FMassEntityManager& Manager, const FMythicIdentityFragment& Identity) {
     const auto Entities = CreateEntities(Manager, EPurpose::BodyLink, 1, [&](TConstArrayView<FMassEntityHandle> Batch) {
         Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Batch[0]) = Identity;
     });
@@ -128,8 +152,8 @@ FMassEntityHandle MythicPedFactory::CreateBodyLink(FMassEntityManager& Manager, 
 
 namespace {
 uint32 BodySeed(const FMassEntityManager& Manager, FMassEntityHandle Entity, const FMythicIdentityFragment& Identity,
-    const FMythicCreatureFragment& Kind) {
-    const bool bSeeded = Manager.DoesEntityHaveElement<FMythicDebugPedTag>(Entity);
+    const FMythicHabitatFragment& Kind) {
+    const bool bSeeded = Manager.DoesEntityHaveElement<FMythicDebugNpcTag>(Entity);
     return FMythicCreatureVariationProfile::IdentitySeed(Identity.GetEntityId(), Kind.SpeciesId,
         bSeeded ? TOptional<uint32>(Identity.GetNameSeed()) : TOptional<uint32>());
 }
@@ -181,7 +205,7 @@ void SetAgentComposition(FMassEntityManager& Manager, TConstArrayView<FMassEntit
 }
 }
 
-namespace MythicPedFactory {
+namespace MythicNpcSpawner {
 bool CanIntroduce(const FMassEntityManager& Manager, const UMythicLivingWorldSubsystem& Living,
     FMassEntityHandle Entity, const FMythicIdentityFragment& Identity, const FVector& Feet) {
     auto* World = Living.GetWorld();
@@ -190,10 +214,12 @@ bool CanIntroduce(const FMassEntityManager& Manager, const UMythicLivingWorldSub
     if (!World || !Kind || !Grid) return false;
     const auto& Policy = UMythicIdentitySettings::Get();
     FMythicPlacementParams Params(Policy);
+    Params.bRequireConcealment = !Identity.bHasEnteredWorld;
     Kind->Body.SetDimensions(Params);
-    if (const auto* Individual = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity)) {
+    if (const auto* Individual = Manager.GetFragmentDataPtr<FMythicHabitatFragment>(Entity)) {
         // Leave room for a full patrol before a new arrival can notice the player.
-        if (FMythicMassViewers::Read(*World).WithinRange(Feet, Kind->Body.AwarenessRange() + RoamRadius(*Grid))) return false;
+        if (!Identity.bHasEnteredWorld &&
+            FMythicMassViewers::Read(*World).WithinRange(Feet, Kind->Body.AwarenessRange() + RoamRadius(*Grid))) return false;
         const auto Scale = Kind->Presentation.Variation.Roll(BodySeed(Manager, Entity, Identity, *Individual)).BodyScale;
         Params.CapsuleRadius *= Scale;
         Params.CapsuleHalfHeight *= Scale;
@@ -247,12 +273,13 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         const auto Entity = Entities[Next++];
         Manager.SetEntityFragmentValues(Entity, Definition.GetInitialFragmentValues());
         Manager.GetFragmentDataChecked<FMassSimulationLODFragment>(Entity).LOD = EMassLOD::Low;
-        const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+        auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+        Identity.bHasEnteredWorld = true;
         auto& Agent = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Entity);
         auto& Animation = Manager.GetFragmentDataChecked<FMythicNpcAnimationFragment>(Entity);
         auto& Target = Manager.GetFragmentDataChecked<FMassMoveTargetFragment>(Entity);
         auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity);
-        const auto* Creature = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
+        const auto* Habitat = Manager.GetFragmentDataPtr<FMythicHabitatFragment>(Entity);
         auto& Fight = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Entity);
         const auto& Body = Kind->Body;
         Animation.Scale = Body.Scale;
@@ -260,8 +287,8 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         Animation.Seed = Identity.GetNameSeed();
         Animation.StartedAt = Now;
         Agent.RoamRadius = RoamRadius(*Grid);
-        if (Creature) {
-            Animation.Seed = BodySeed(Manager, Entity, Identity, *Creature);
+        if (Habitat) {
+            Animation.Seed = BodySeed(Manager, Entity, Identity, *Habitat);
             const auto& Look = Kind->Presentation;
             const auto Roll = Look.Variation.Roll(Animation.Seed);
             const bool bMount = Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity);
@@ -305,17 +332,12 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         Target.SlackRadius = Shape.Radius;
         Target.CreateNewAction(EMassMovementAction::Stand, *World);
         Agent.Anchor = Site.Position;
-        Agent.Floor.Reset(Site.Position);
-        if (!Site.FloorNormal.IsZero()) {
-            Agent.Floor.Normal = Site.FloorNormal;
-            Agent.Floor.Terrain = Site.Terrain;
-            Agent.Floor.bSampled = Agent.Floor.bPrecise = true;
-        }
+        Site.SetFloor(Agent.Floor);
         Fight.Awareness = Body.AwarenessRange();
         Fight.Pursuit = FMath::Max(Fight.Awareness, Body.LoseSight);
-        if (Creature && Creature->IsDomestic()) {
+        if (Habitat && Habitat->IsDomestic()) {
             if (const auto* Home = Manager.GetFragmentDataPtr<FMythicDomesticFragment>(Entity)) Agent.Anchor = Home->Center;
-            Agent.RoamRadius = FMath::Min(Agent.RoamRadius, Creature->LivestockRadius);
+            Agent.RoamRadius = FMath::Min(Agent.RoamRadius, Habitat->LivestockRadius);
             continue;
         }
         const auto* Attack = Body.Attack.GetDefaultObject();
@@ -327,7 +349,7 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
             if (!Role || !Role->CanFight()) continue;
             Fight.Reach = Decisions.MeleeAttackRange;
         }
-        if (const auto* Origin = MythicPedFactory::ResolveOrigin(Living, Identity)) {
+        if (const auto* Origin = MythicNpcSpawner::ResolveOrigin(Living, Identity)) {
             const auto Scale = FMythicNpcCombat::ResolveScaling(*World, Identity.GetEntityId(), Origin->CombatLevel,
                 Body.Tier, Body.PartyHealth, Body.PartyDamage, true);
             auto* Base = Baselines.Find(Kind);
@@ -352,7 +374,7 @@ void ReleaseAgents(FMassEntityManager& Manager, TConstArrayView<FMassEntityHandl
         if (!Manager.IsEntityActive(Entity) || !Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Entity)) continue;
         Active.Add(Entity);
         if (Brain) Brain->ReleaseStrike(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId());
-        const auto* Kind = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
+        const auto* Kind = Manager.GetFragmentDataPtr<FMythicHabitatFragment>(Entity);
         if (Kind && Kind->IsDomestic() && !Kind->bPlayerOwned) continue;
         auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         const auto& Transform = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform();

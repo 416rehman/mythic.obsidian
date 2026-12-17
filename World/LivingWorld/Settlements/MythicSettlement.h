@@ -141,9 +141,8 @@ struct MYTHIC_API FMythicSettlementData {
     UPROPERTY(BlueprintReadOnly, Category = "Settlement")
     TArray<FMythicCellCoord> RasterizedCells;
 
-    /** Max MASS entities per cell within this settlement (designer-set ceiling; actual driven by faction sim) */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population", meta = (ClampMin = "1", ClampMax = "100"))
-    int32 MaxPopulationDensity = 20;
+    UPROPERTY(BlueprintReadOnly, Category = "Population")
+    float ResidentsPerHectare = 0.f;
 
     /** Gameplay tag for quest/script references (e.g., "Settlement.Avalon") */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement")
@@ -192,6 +191,13 @@ struct MYTHIC_API FMythicSettlementData {
     int32 GetCellCount() const { return RasterizedCells.Num(); }
 
     int32 GetSpawnPointCount() const { return SpawnPoints.Num(); }
+
+    void RankHomes();
+    int32 ResidentDemand(double CellSizeCm, int32 FactionPopulation, int64 FactionCapacity) const;
+    int32 HomesInCell(int32 CellIndex, int32 Demand) const;
+
+private:
+    TArray<int32> HomeRanks;
 };
 
 
@@ -200,17 +206,9 @@ class MYTHIC_API UMythicSettlementSettings : public UDataAsset {
     GENERATED_BODY()
 
 public:
-    /** Default max population density for settlements that don't override it */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "1", ClampMax = "100"))
-    int32 DefaultMaxPopulationDensity = 20;
-
     /** Capital transfer weight, from 1 to 5 times the World Record rule. Raising it gives a conquest more prominence in the Chronicle. At 1 it has ordinary town weight. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "1.0", ClampMax = "5.0"))
     float CapitalSignificanceMultiplier = 2.0f;
-
-    /** Minimum number of cells a settlement must rasterize to be valid (prevents degenerate splines) */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "1", ClampMax = "100"))
-    int32 MinSettlementCells = 1;
 };
 
 
@@ -234,9 +232,9 @@ public:
     UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Settlement", meta = (Categories = "Faction"))
     FGameplayTag InitialFactionTag;
 
-    /** Max MASS entities per cell. Actual count = MaxDensity × (FactionPop / FactionCapacity). */
-    UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Population", meta = (ClampMin = "1", ClampMax = "100"))
-    int32 MaxPopulationDensity = 20;
+    /** Residents per hectare at full faction strength, zero or more. Raising this fills more homes in the settlement. Lowering it slows new arrivals without evicting existing residents. Zero leaves only explicit placements and visits. */
+    UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Population", meta = (ClampMin = "0"))
+    float ResidentsPerHectare = 100.f;
 
     /** Gameplay tag for referencing this settlement from quests/scripts */
     UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Settlement")

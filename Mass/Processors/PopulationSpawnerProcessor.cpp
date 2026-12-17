@@ -6,6 +6,7 @@
 #include "MassCommandBuffer.h"
 #include "MassCommands.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/Fragments/MythicTravelerFragment.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -18,7 +19,7 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Territory/MythicBiome.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -74,9 +75,9 @@ void UMythicPopulationSpawnerProcessor::ConfigureQueries(const TSharedRef<FMassE
     ExistingNPCQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     ExistingNPCQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     ExistingNPCQuery.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadOnly);
-    ExistingNPCQuery.AddTagRequirement<FMythicNPCTag>(EMassFragmentPresence::All);
+    ExistingNPCQuery.AddRequirement<FMythicScheduleFragment>(EMassFragmentAccess::ReadOnly);
     ExistingNPCQuery.AddTagRequirement<FMythicEncounterEntityTag>(EMassFragmentPresence::None);
-    ExistingNPCQuery.AddTagRequirement<FMythicTravelerTag>(EMassFragmentPresence::None);
+    ExistingNPCQuery.AddRequirement<FMythicTravelerFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
 }
 
 void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FMassExecutionContext &Context) {
@@ -118,7 +119,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
     }
 
     const auto& Roles = LWS->GetRoleCatalog();
-    MythicPedFactory::FRoleBatch Draw;
+    MythicNpcSpawner::FSpawnPlan Draw;
     ActiveIdentities.Reset();
     ExistingNPCQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext &Chunk) {
         for (const FMythicIdentityFragment &Identity : Chunk.GetFragmentView<FMythicIdentityFragment>()) {
@@ -143,7 +144,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
     const int32 PopulationPerCell = UMythicWorldSimulationSettings::Get().Demographics.PopulationPerCell;
     int32 RosterBudget = FMath::Max(1, Pop.Spawner.MaxSpawnsPerTick);
     int32 ProjectionBudget = RosterBudget;
-    TArray<FMythicHumanoidPedData> Projections;
+    TArray<FMythicNpcSpawn> Projections;
     Projections.Reserve(ProjectionBudget);
 
     const int32 SettlementCount = SettlementIds.Num();
@@ -157,33 +158,30 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
         }
         const auto &Faction = *Governor;
         const int32 Cells = Settlement.RasterizedCells.Num();
-        const int32 Capacity = (Settlement.bIsHostileCamp ? CampCells : Faction.ControlledCellCount) * PopulationPerCell;
-        const int32 TargetDensity = ComputeTargetDensity(
-            Settlement.MaxPopulationDensity, Pop.Spawner.MaxEntitiesPerCell, Faction.Population, Capacity);
-        const int32 TargetPopulation = FMath::Min(TargetDensity * Cells, Pop.Spawner.MaxSettlementResidents);
+        const int64 Capacity = int64(Settlement.bIsHostileCamp ? CampCells : Faction.ControlledCellCount) * PopulationPerCell;
+        const int32 Demand = Settlement.ResidentDemand(Grid->GetCellSize(), Faction.Population, Capacity);
         for (int32 CellIndex = 0; CellIndex < Cells && (RosterBudget > 0 || ProjectionBudget > 0); ++CellIndex) {
             const FMythicCellCoord Cell = Settlement.RasterizedCells[CellIndex];
             if (!Grid->IsValidCoord(Cell)) {
                 continue;
             }
 
-            // Spread the capped roster across the settlement instead of filling the first cells to capacity.
-            const int32 Target = ((CellIndex + 1) * TargetPopulation / Cells) - (CellIndex * TargetPopulation / Cells);
+            const int32 Target = Settlement.HomesInCell(CellIndex, Demand);
             const int32 Missing = Target - PersistentRegistry->FindResidentsAtHome(Cell).Num();
             const int32 ToCreate = FMath::Clamp(Missing, 0, RosterBudget);
-            FMythicPedSpawnRequest Request;
-            Request.Purpose = Settlement.bIsHostileCamp ? EMythicPedPurpose::HostileCamp : EMythicPedPurpose::Resident;
+            FMythicNpcSpawnRequest Request;
+            Request.Purpose = Settlement.bIsHostileCamp ? EMythicNpcPurpose::HostileCamp : EMythicNpcPurpose::Resident;
             Request.Faction = Faction.FactionTag;
             Request.Cell = Cell;
             Request.SettlementEconomy = Settlement.Economy;
-            const bool bCanFill = ToCreate && MythicPedFactory::Resolve(*LWS, Request, Draw);
+            const bool bCanFill = ToCreate && MythicNpcSpawner::Resolve(*LWS, Request, Draw);
             for (int32 Index = 0; bCanFill && Index < ToCreate; ++Index) {
                 --RosterBudget;
-                FMythicHumanoidPedData Ped;
-                if (!MythicPedFactory::PrepareSpawn(*LWS, Request, Draw, Ped)) continue;
-                const auto& Identity = Ped.Identity;
+                FMythicNpcSpawn NpcRow;
+                if (!MythicNpcSpawner::PrepareSpawn(*LWS, Request, Draw, NpcRow)) continue;
+                const auto& Identity = NpcRow.Identity;
                 const uint32 Seed = Identity.GetNameSeed();
-                auto Resident = Ped.MakeResident();
+                auto Resident = NpcRow.MakeResident();
                 const FMythicCellCoord NearbyWork(
                     Cell.X + static_cast<int32>((Seed >> 4) % 3) - 1,
                     Cell.Y + static_cast<int32>((Seed >> 8) % 3) - 1);
@@ -207,9 +205,9 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
                     continue;
                 }
 
-                FMythicHumanoidPedData &Spawn = Projections.AddDefaulted_GetRef();
+                FMythicNpcSpawn &Spawn = Projections.AddDefaulted_GetRef();
                 const FMythicCellCoord CurrentCell = Grid->IsValidCoord(Resident->LastCell) ? Resident->LastCell : Cell;
-                Spawn.Identity = MythicPedFactory::ProjectResident(*Record, *Resident, CurrentCell, Roles.Kind);
+                Spawn.Identity = MythicNpcSpawner::ProjectResident(*Record, *Resident, CurrentCell, Roles.Kind);
                 Spawn.Schedule.HomeCell = Resident->HomeCell;
                 Spawn.Schedule.WorkCell = Resident->WorkCell;
                 if (const FMythicSpawnPoint *Point = PickPointForCell(
@@ -227,7 +225,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
     if (!Projections.IsEmpty()) {
         Context.Defer().PushCommand<FMassDeferredCreateCommand>(
             [Projections = MoveTemp(Projections)](FMassEntityManager &Manager) {
-                MythicPedFactory::CreateHumanoidEntities(Manager, Projections);
+                MythicNpcSpawner::CreateNpcs(Manager, Projections);
             });
     }
 
@@ -262,19 +260,4 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
             --RemovalBudget;
         }
     });
-}
-
-int32 UMythicPopulationSpawnerProcessor::ComputeTargetDensity(
-    int32 SettlementMaxDensity,
-    int32 SystemMaxPerCell,
-    int32 FactionPopulation,
-    int32 FactionCapacity) {
-    const int32 EffectiveMax = FMath::Min(SettlementMaxDensity, SystemMaxPerCell);
-
-    if (FactionCapacity <= 0) {
-        return 0;
-    }
-
-    const float FillRatio = FMath::Clamp(static_cast<float>(FactionPopulation) / static_cast<float>(FactionCapacity), 0.0f, 1.0f);
-    return FMath::CeilToInt(EffectiveMax * FillRatio);
 }

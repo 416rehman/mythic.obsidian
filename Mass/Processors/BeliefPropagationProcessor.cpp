@@ -1,7 +1,6 @@
 
 #include "Mass/Processors/BeliefPropagationProcessor.h"
 #include "Mass/Processors/PressureProcessor.h"
-#include "Mass/Processors/SignificanceProcessor.h"
 #include "MassEntityManager.h"
 #include "MassExecutionContext.h"
 #include "Mass/Fragments/MythicMassFragments.h"
@@ -68,7 +67,7 @@ void UMythicBeliefPropagationProcessor::Execute(FMassEntityManager &EntityManage
 
     ReportsByTarget.Reset();
     ReportsByTarget.Reserve(Knowledge->MaxBeliefPropagationsPerTick);
-    FMythicSignificanceRescorePass Pass(NextSource, Knowledge->MaxBeliefPropagationsPerTick);
+    FMythicBeliefSourcePass Pass(NextSource, Knowledge->MaxBeliefPropagationsPerTick);
     HydratedSocialQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
         const int32 Count = Chunk.GetNumEntities();
         const int32 Start = Pass.BeginChunk(Count);

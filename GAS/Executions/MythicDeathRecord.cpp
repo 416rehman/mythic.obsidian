@@ -8,7 +8,7 @@
 #include "Mass/Tags/MythicMassTags.h"
 #include "Mass/MythicMassSignals.h"
 #include "AI/NPCs/MythicNpcHusk.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 
@@ -137,7 +137,7 @@ void FMythicDeathRecord::FindVictim(UMythicLifeComponent &Life, AActor &Owner, c
         auto *Mass = Owner.GetWorld()->GetSubsystem<UMassEntitySubsystem>();
         if (Mass && Mass->GetEntityManager().IsEntityValid(Entity)) {
             const FMassEntityView View(Mass->GetEntityManager(), Entity);
-            bAffectsFaction = !View.HasTag<FMythicDebugPedTag>();
+            bAffectsFaction = !View.HasTag<FMythicDebugNpcTag>();
             if (const auto *Id = View.GetFragmentDataPtr<FMythicIdentityFragment>()) {
                 VictimId = Id->GetEntityId();
                 if (Id->GetFaction().IsValid()) VictimFaction = Id->GetFaction();
@@ -278,7 +278,7 @@ void FMythicDeathRecord::CaptureCorpse(UMythicLifeComponent &Life, AActor &Npc,
             Body->Destroy();
             Body = nullptr;
         } else if (const auto *Husk = Cast<AMythicNpcHusk>(&Npc)) {
-            if (const auto *Kind = MythicPedFactory::GetKinds().Species.FindRef(Husk->GetKindIndex())) {
+            if (const auto *Kind = MythicNpcSpawner::GetKinds().Species.FindRef(Husk->GetKindIndex())) {
                 Body->ServerInitializeHarvest(Kind->HarvestYields);
             }
         }

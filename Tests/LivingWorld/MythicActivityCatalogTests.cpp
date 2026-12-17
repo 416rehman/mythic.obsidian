@@ -32,7 +32,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicActivityCatalogWellFormedTest::RunTest(const FString &Parameters) {
     const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
-    const auto Catalog = MythicPedFactory::LoadRoles(Factions, MythicPedFactory::EAudit::References);
+    const auto Catalog = MythicNpcSpawner::LoadRoles(Factions, MythicNpcSpawner::EAudit::References);
     const auto& Activities = Catalog.Activities;
 
     TestTrue(TEXT("The shipped catalog has activities"), Activities.Num() > 0);
@@ -183,7 +183,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicActivityPickTest::RunTest(const FString &Parameters) {
     const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
-    const auto Catalog = MythicPedFactory::LoadRoles(Factions, MythicPedFactory::EAudit::References);
+    const auto Catalog = MythicNpcSpawner::LoadRoles(Factions, MythicNpcSpawner::EAudit::References);
     const auto& Activities = Catalog.Activities;
 
     {

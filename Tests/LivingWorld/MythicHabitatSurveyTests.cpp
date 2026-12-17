@@ -10,7 +10,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHabitatSurvey, "Mythic.LivingWorld.Popul
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicHabitatSurvey::RunTest(const FString&) {
-    const auto& Catalog = MythicPedFactory::GetKinds();
+    const auto& Catalog = MythicNpcSpawner::GetKinds();
     const auto* Source = UMythicWorldSimulationSettings::Get().TerritorySettings.LoadSynchronous();
     if (!TestTrue(TEXT("The shipped territory and kind catalogue are available"), Source && Catalog.Errors.IsEmpty()
         && !Catalog.Wild.IsEmpty())) return false;

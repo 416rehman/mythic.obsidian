@@ -13,6 +13,7 @@
 #include "MassExecutionContext.h"
 #include "MassExecutor.h"
 #include "MassProcessingContext.h"
+#include "Mass/MythicPopulationAdmission.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Mass/Processors/CreatureEcologyProcessor.h"
@@ -25,7 +26,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -63,27 +64,27 @@ bool FMythicMassParallelEcologyPassTest::RunTest(const FString&) {
 
     const FMythicCellCoord OriginCell = Living->GetTerritoryGrid()->WorldToCell(FVector::ZeroVector);
     const FMythicCellCoord FarDenCell(OriginCell.X + 20, OriginCell.Y + 20);
-    FMythicPedSpawnRequest Request;
-    Request.Purpose = EMythicPedPurpose::Ecology;
-    Request.Species = SelectedSpecies;
+    FMythicNpcSpawnRequest Request;
+    Request.Purpose = EMythicNpcPurpose::Ecology;
+    Request.Kind = SelectedSpecies;
     Request.Cell = OriginCell;
 
-    TArray<FMythicCreaturePedData> Peds;
+    TArray<FMythicNpcSpawn> NpcRows;
     constexpr int32 EntityCount = 24;
-    Peds.Reserve(EntityCount);
+    NpcRows.Reserve(EntityCount);
     for (int32 Index = 0; Index < EntityCount; ++Index) {
-        FMythicCreaturePedData Item;
-        if (!TestTrue(TEXT("Prepared fauna ped"), MythicPedFactory::PrepareSpawn(*Living, Request, Item))) {
+        FMythicNpcSpawn Item;
+        if (!TestTrue(TEXT("Prepared a habitat NPC"), MythicNpcSpawner::PrepareSpawn(*Living, Request, Item))) {
             return false;
         }
-        Item.Creature.BaseAggression = 0.25f;
-        Item.Creature.CurrentAggression = 0.25f;
-        Item.Creature.DenCell = (Index % 2 == 0) ? OriginCell : FarDenCell;
-        Peds.Add(MoveTemp(Item));
+        Item.Habitat.BaseAggression = 0.25f;
+        Item.Habitat.CurrentAggression = 0.25f;
+        Item.Habitat.DenCell = (Index % 2 == 0) ? OriginCell : FarDenCell;
+        NpcRows.Add(MoveTemp(Item));
     }
 
     FMassEntityManager &Manager = Mass->GetMutableEntityManager();
-    const TArray<FMassEntityHandle> Entities = MythicPedFactory::CreateCreatureEntities(Manager, Peds, EMythicPedProjection::Population);
+    const TArray<FMassEntityHandle> Entities = MythicNpcSpawner::CreateNpcs(Manager, NpcRows);
     if (!TestEqual(TEXT("Created all test fauna entities"), Entities.Num(), EntityCount)) {
         return false;
     }
@@ -100,7 +101,7 @@ bool FMythicMassParallelEcologyPassTest::RunTest(const FString&) {
     for (int32 Index = 0; Index < EntityCount; ++Index) {
         const FMassEntityHandle Handle = Entities[Index];
         const FMythicIdentityFragment &Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Handle);
-        const FMythicCreatureFragment &Data = Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Handle);
+        const FMythicHabitatFragment &Data = Manager.GetFragmentDataChecked<FMythicHabitatFragment>(Handle);
         const bool bNearDen = UMythicCreatureEcologyProcessor::IsNearDen(Data, Id.Cell);
         TestEqual(TEXT("Near-den matches even/odd test split"), bNearDen, (Index % 2) == 0);
         const float ExpectedAggression = UMythicCreatureEcologyProcessor::ComputeTerritorialAggression(
@@ -150,42 +151,42 @@ bool FMythicMassParallelSignificanceTest::RunTest(const FString&) {
 
     const FMythicCellCoord OriginCell = Living->GetTerritoryGrid()->WorldToCell(FVector::ZeroVector);
     const FMythicCellCoord FarCell(OriginCell.X + 45, OriginCell.Y + 45);
-    FMythicPedSpawnRequest Request;
-    Request.Purpose = EMythicPedPurpose::Ambient;
+    FMythicNpcSpawnRequest Request;
+    Request.Purpose = EMythicNpcPurpose::Ambient;
     Request.Cell = OriginCell;
 
-    MythicPedFactory::FRoleBatch Batch;
-    if (!TestTrue(TEXT("Resolved role batch for NPCs"), MythicPedFactory::Resolve(*Living, Request, Batch))) {
+    MythicNpcSpawner::FSpawnPlan Batch;
+    if (!TestTrue(TEXT("Resolved role batch for NPCs"), MythicNpcSpawner::Resolve(*Living, Request, Batch))) {
         return false;
     }
 
-    TArray<FMythicHumanoidPedData> NearPeds;
-    TArray<FMythicHumanoidPedData> FarPeds;
-    constexpr int32 GroupCount = 6;
-    NearPeds.Reserve(GroupCount);
-    FarPeds.Reserve(GroupCount);
+    TArray<FMythicNpcSpawn> NearNpcs;
+    TArray<FMythicNpcSpawn> FarNpcs;
+    const auto Limits = FMythicAdmissionLimits::Resolve(World->GetNetMode(), Viewers);
+    const int32 GroupCount = FMath::Max(Limits.Promotions, Limits.Demotions) + 1;
+    NearNpcs.Reserve(GroupCount);
+    FarNpcs.Reserve(GroupCount);
     for (int32 Index = 0; Index < GroupCount; ++Index) {
-        FMythicHumanoidPedData NearItem;
-        FMythicHumanoidPedData FarItem;
-        if (!TestTrue(TEXT("Prepared near NPC"), MythicPedFactory::PrepareSpawn(*Living, Request, Batch, NearItem))
-            || !TestTrue(TEXT("Prepared far NPC"), MythicPedFactory::PrepareSpawn(*Living, Request, Batch, FarItem))) {
+        FMythicNpcSpawn NearItem;
+        FMythicNpcSpawn FarItem;
+        if (!TestTrue(TEXT("Prepared near NPC"), MythicNpcSpawner::PrepareSpawn(*Living, Request, Batch, NearItem))
+            || !TestTrue(TEXT("Prepared far NPC"), MythicNpcSpawner::PrepareSpawn(*Living, Request, Batch, FarItem))) {
             return false;
         }
         NearItem.Identity.Cell = OriginCell;
         FarItem.Identity.Cell = FarCell;
-        NearPeds.Add(MoveTemp(NearItem));
-        FarPeds.Add(MoveTemp(FarItem));
+        NearNpcs.Add(MoveTemp(NearItem));
+        FarNpcs.Add(MoveTemp(FarItem));
     }
 
     FMassEntityManager &Manager = Mass->GetMutableEntityManager();
-    const TArray<FMassEntityHandle> NearEntities = MythicPedFactory::CreateHumanoidEntities(Manager, NearPeds, EMythicPedProjection::Population);
-    const TArray<FMassEntityHandle> FarEntities = MythicPedFactory::CreateHumanoidEntities(Manager, FarPeds, EMythicPedProjection::Population);
+    const TArray<FMassEntityHandle> NearEntities = MythicNpcSpawner::CreateNpcs(Manager, NearNpcs);
+    TArray<FMassEntityHandle> FarEntities = MythicNpcSpawner::CreateNpcs(Manager, FarNpcs);
     if (!TestEqual(TEXT("Near entities created"), NearEntities.Num(), GroupCount)
         || !TestEqual(TEXT("Far entities created"), FarEntities.Num(), GroupCount)) {
         return false;
     }
 
-    // Configure near entities at Tier0 ready for hydration and far entities already hydrated ready for demotion.
     for (FMassEntityHandle E : NearEntities) {
         FMythicSignificanceFragment &Sig = Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(E);
         Sig.Tier = EMythicSignificanceTier::Tier0_Ambient;
@@ -193,31 +194,38 @@ bool FMythicMassParallelSignificanceTest::RunTest(const FString&) {
         Sig.bDirty = false;
     }
 
-    TArray<FMythicEntityId> SortedFarIds;
-    SortedFarIds.Reserve(GroupCount);
     for (FMassEntityHandle E : FarEntities) {
         FMythicSignificanceFragment &Sig = Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(E);
         Sig.Tier = EMythicSignificanceTier::Tier1_Reactive;
         Sig.Score = 0.0f;
         Sig.bDirty = false;
-        SortedFarIds.Add(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(E).GetEntityId());
 
         Manager.AddFragmentToEntity(E, FMythicPsychodynamicFragment::StaticStruct());
         Manager.AddFragmentToEntity(E, FMythicPersonalityFragment::StaticStruct());
         Manager.AddFragmentToEntity(E, FMythicSocialFragment::StaticStruct());
         Manager.AddTagToEntity(E, FMythicHydratedTag::StaticStruct());
     }
-    SortedFarIds.Sort([](const FMythicEntityId &A, const FMythicEntityId &B) {
-        return A.GetAuthorityGuid() < B.GetAuthorityGuid();
+    FarEntities.Sort([&Manager](FMassEntityHandle A, FMassEntityHandle B) {
+        return Manager.GetFragmentDataChecked<FMythicIdentityFragment>(A).GetEntityId().GetAuthorityGuid()
+            < Manager.GetFragmentDataChecked<FMythicIdentityFragment>(B).GetEntityId().GetAuthorityGuid();
     });
 
     auto *SigProc = NewObject<UMythicSignificanceProcessor>(World);
     SigProc->CallInitialize(World, Manager.AsShared());
+    const double StartedAt = FPlatformTime::Seconds();
     {
         UE::Mass::FProcessingContext ExecContext(Manager.AsShared(), 0.25f);
         UE::Mass::Executor::Run(*SigProc, ExecContext);
     }
+    const double Elapsed = FPlatformTime::Seconds() - StartedAt;
     Manager.FlushCommands();
+
+    const auto CheckBudget = [&](const TCHAR* Work, int32 Count, int32 Budget) {
+        TestTrue(Work, Count > 0 && Count <= Budget);
+        if (Elapsed < FTimespan::FromMicroseconds(Limits.Microseconds).GetTotalSeconds()) {
+            TestEqual(Work, Count, Budget);
+        }
+    };
 
     int32 PromotedCount = 0;
     for (FMassEntityHandle E : NearEntities) {
@@ -234,28 +242,25 @@ bool FMythicMassParallelSignificanceTest::RunTest(const FString&) {
             TestFalse(TEXT("Unpromoted near entity stays dehydrated"), bHydrated);
         }
     }
-    const int32 ExpectedBudget = UMythicPopulationSettings::Get().PromotionsPerPlayer;
-    TestEqual(TEXT("Promotion pass hydrated exact per-player promotion budget"), PromotedCount, ExpectedBudget);
+    CheckBudget(TEXT("Promotions use the admission budget unless the frame runs out of time"), PromotedCount, Limits.Promotions);
 
     int32 DemotedCount = 0;
-    for (FMassEntityHandle E : FarEntities) {
+    for (int32 Index = 0; Index < FarEntities.Num(); ++Index) {
+        const auto E = FarEntities[Index];
         const FMythicSignificanceFragment &Sig = Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(E);
-        const FMythicEntityId &EntityId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(E).GetEntityId();
-        const int32 OrderIndex = SortedFarIds.Find(EntityId);
-        const bool bExpectedDemoted = OrderIndex != INDEX_NONE && OrderIndex < ExpectedBudget;
         if (Sig.Tier == EMythicSignificanceTier::Tier0_Ambient) {
+            TestEqual(TEXT("Releases follow entity authority order"), Index, DemotedCount);
             ++DemotedCount;
-            TestTrue(TEXT("Demotion selection follows deterministic EntityId authority order"), bExpectedDemoted);
             TestTrue(TEXT("Demoted entity stripped all hydrated fragments and tag in one command"),
                 !Manager.DoesEntityHaveElement<FMythicHydratedTag>(E)
                 && Manager.GetFragmentDataPtr<FMythicPsychodynamicFragment>(E) == nullptr
                 && Manager.GetFragmentDataPtr<FMythicPersonalityFragment>(E) == nullptr
                 && Manager.GetFragmentDataPtr<FMythicSocialFragment>(E) == nullptr);
         } else {
-            TestFalse(TEXT("Remaining far entity above budget stayed Tier1"), bExpectedDemoted);
+            TestTrue(TEXT("NPCs still waiting for release keep their mind"), Manager.DoesEntityHaveElement<FMythicHydratedTag>(E));
         }
     }
-    TestEqual(TEXT("Demotion pass demoted exact deterministic budget"), DemotedCount, ExpectedBudget);
+    CheckBudget(TEXT("Releases use their own budget unless the frame runs out of time"), DemotedCount, Limits.Demotions);
     return true;
 }
 

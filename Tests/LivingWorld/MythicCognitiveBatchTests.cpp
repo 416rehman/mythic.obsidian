@@ -1,5 +1,5 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Misc/AutomationTest.h"
 #include "Settings/MythicPopulationSettings.h"
@@ -61,7 +61,7 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
         }
     });
     auto *People = Living->GetPersistentNPCRegistry();
-    UClass *BodyClass = MythicPedFactory::GetKinds().LoadRoleBody();
+    UClass *BodyClass = MythicNpcSpawner::GetKinds().LoadRoleBody();
     if (!TestTrue(TEXT("the shipped decision weights and human population are available"),
         Rules.MinParallelDecisions > 0 && Rules.IntentionSeconds > 0 && UMythicPopulationSettings::Get().MindsPerPlayer > 0
         && People && BodyClass && Factions->GetFaction(Faction, Data))) {
@@ -87,7 +87,7 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
         const auto Entity = Manager.CreateEntity(Archetype);
         auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         MythicTestIdentity::SetRole(Identity, MythicTestIdentity::GuardRole(), Faction);
-        if (!MythicPedFactory::CreateGeneratedIdentity(*People,
+        if (!MythicNpcSpawner::CreateGeneratedIdentity(*People,
             EMythicEntityIdentityProvenance::SettlementPopulation, Identity, true)) {
             return false;
         }

@@ -1,5 +1,5 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "Misc/AutomationTest.h"
 #include "Engine/World.h"
 
@@ -64,7 +64,7 @@ struct FAssaultLawFixture {
         const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Fragments)));
         auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         MythicTestIdentity::SetRole(Identity, Role, Faction);
-        if (!MythicPedFactory::CreateGeneratedIdentity(*People, EMythicEntityIdentityProvenance::SettlementPopulation,
+        if (!MythicNpcSpawner::CreateGeneratedIdentity(*People, EMythicEntityIdentityProvenance::SettlementPopulation,
                                                          Identity, false)) {
             Manager.DestroyEntity(Entity);
             return {};

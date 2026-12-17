@@ -1,6 +1,6 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Simulation/MythicWeatherSimulation.h"
@@ -91,7 +91,7 @@
 #include "GameFramework/GameStateBase.h"
 
 namespace {
-bool RollNpcPossessions(const MythicPedFactory::FRoleCatalog& Roles, uint32 Seed, FMythicResidentRecord& Resident) {
+bool RollNpcPossessions(const MythicNpcSpawner::FRoleCatalog& Roles, uint32 Seed, FMythicResidentRecord& Resident) {
     const auto* Role = Roles.Find(Resident.RoleTag);
     if (!Role) return false;
     FRandomStream Random(HashCombine(Seed, 0xB34A2705u));
@@ -133,7 +133,7 @@ bool UMythicLivingWorldSubsystem::PrepareWorld() {
         return false;
     }
     // A listen host still looks standalone during subsystem initialization. Mass would cache a template without replication.
-    if (!MythicPedFactory::PrepareTemplates(*World)) return false;
+    if (!MythicNpcSpawner::PrepareTemplates(*World)) return false;
     SimulationWorld = World;
     FirstSimulationTick = Clock->GetWorldTime() + GetDefault<UMythicClockSettings>()->SimulationInterval();
     CausalFabric->BindWorld(World);
@@ -187,7 +187,7 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
 }
 
 bool UMythicLivingWorldSubsystem::LoadSpawnCatalog() {
-    const auto& Catalog = MythicPedFactory::GetKinds();
+    const auto& Catalog = MythicNpcSpawner::GetKinds();
     Kinds = &Catalog;
     UE_LOG(LogMythLivingWorld, Log, TEXT("%s"), *Catalog.Report());
     if (!Catalog.Errors.IsEmpty()) {
@@ -284,7 +284,7 @@ bool UMythicLivingWorldSubsystem::ReadNpcNeeds(const FMassEntityView &View, cons
         Thirst = Values.Needs.Thirst(Elapsed);
     } else {
         if (Values.Subject.IsValid()) return false;
-        const auto *Creature = View.GetFragmentDataPtr<FMythicCreatureFragment>();
+        const auto *Creature = View.GetFragmentDataPtr<FMythicHabitatFragment>();
         const auto Needs = FMythicMetabolism::Initial(Expected, Creature && Kinds->KindRelations.HuntsSource(Creature->SpeciesId));
         Hunger = Needs.Hunger(Elapsed);
         Thirst = Needs.Thirst(Elapsed);
@@ -327,7 +327,7 @@ void UMythicLivingWorldSubsystem::RecordEncounterDamage(UAbilitySystemComponent 
     if (!Manager.IsEntityActive(Entity)) return;
     const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
     if (!Identity || Identity->GetEntityId() != VictimId) return;
-    auto *Member = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
+    auto *Member = Manager.GetFragmentDataPtr<FMythicHabitatFragment>(Entity);
     if (Member && Member->PackId) {
         Member->HerdThreat = FMath::Min(1.f, Member->HerdThreat + MythicEncounter::HerdThreatFromWound(DamageShare, Tuning));
     }
@@ -539,8 +539,8 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity,
     auto *Row = FindBodyCondition(View, Request.Expected);
     if (!Row) return nullptr;
     const auto &Identity = View.GetFragmentData<FMythicIdentityFragment>();
-    const auto *Origin = MythicPedFactory::ResolveOrigin(*this, Identity);
-    const auto *KindRow = View.GetFragmentDataPtr<FMythicCreatureFragment>();
+    const auto *Origin = MythicNpcSpawner::ResolveOrigin(*this, Identity);
+    const auto *KindRow = View.GetFragmentDataPtr<FMythicHabitatFragment>();
     const uint8 Index = KindRow ? KindRow->SpeciesId : 0;
     const auto *Profile = FindKind(Identity.GetKindTag());
     if (!Profile || !Origin) return nullptr;
@@ -743,7 +743,7 @@ AMythicNPCCharacter *UMythicLivingWorldSubsystem::AcquireEmbodiedActor(
     const auto *Identity = View.GetFragmentDataPtr<FMythicIdentityFragment>();
     if (!Identity || !Identity->GetEntityId().IsValid() || View.HasTag<FMythicDeadTag>()
         || !View.GetFragmentDataPtr<FMythicConditionFragment>()) return nullptr;
-    const auto* Origin = MythicPedFactory::ResolveOrigin(*this, *Identity);
+    const auto* Origin = MythicNpcSpawner::ResolveOrigin(*this, *Identity);
     if (!Origin) return nullptr;
     FMythicEmbodimentRole Role(*this, View, *Identity, Origin->CombatLevel);
     if (Role.bWaitingForItems) return nullptr;
@@ -1091,8 +1091,8 @@ void UMythicLivingWorldSubsystem::ResolveConditionDeadline(FMythicEntityId Id, u
             ConditionDeadlines.Remove(Id);
             return;
         }
-        const auto Identity = MythicPedFactory::ProjectResident(*Record, *Resident, Resident->LastCell, GetRoleCatalog().Kind);
-        Entity = MythicPedFactory::CreateBodyLink(Manager, Identity);
+        const auto Identity = MythicNpcSpawner::ProjectResident(*Record, *Resident, Resident->LastCell, GetRoleCatalog().Kind);
+        Entity = MythicNpcSpawner::CreateBodyLink(Manager, Identity);
         if (!Entity.IsSet()) {
             Retry();
             return;

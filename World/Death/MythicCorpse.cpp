@@ -665,7 +665,7 @@ void AMythicCorpse::OnRep_BodyParts() {
     for (const auto &Part : BodyParts) {
         if (Part.AppearancePart.IsNone()) {
             if (!IsValid(Part.Mesh)) return;
-            const auto* Row = Part.CreatureCoatIndex ? MythicPedFactory::GetKinds().Presentation.FindRef(Part.CreatureSpeciesId) : nullptr;
+            const auto* Row = Part.CreatureCoatIndex ? MythicNpcSpawner::GetKinds().Presentation.FindRef(Part.CreatureSpeciesId) : nullptr;
             const auto* Coat = Row ? Row->Variation.FindCoat(Part.CreatureCoatIndex) : nullptr;
             if (!Coat || Coat->Shape.IsNull()) Assets.Add(Part.Mesh.Get());
             else if (const auto* Provider = Coat->Shape.Get()) Assets.Add(CastChecked<USkeletalMesh>(Provider->GetSkinnedAsset()));
@@ -696,7 +696,7 @@ void AMythicCorpse::OnRep_BodyParts() {
         Mesh->RegisterComponent();
         Mesh->SetComponentTickEnabled(false);
         if (Part.CreatureCoatIndex > 0) {
-            if (const auto* Tuning = MythicPedFactory::GetKinds().Presentation.FindRef(Part.CreatureSpeciesId)) {
+            if (const auto* Tuning = MythicNpcSpawner::GetKinds().Presentation.FindRef(Part.CreatureSpeciesId)) {
                 Tuning->Variation.ApplyCoat(*Mesh, Part.CreatureCoatIndex);
             }
         }

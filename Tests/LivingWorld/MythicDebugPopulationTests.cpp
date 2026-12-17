@@ -9,7 +9,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicDebugPopulationTest, "Mythic.LivingWorld
 
 bool FMythicDebugPopulationTest::RunTest(const FString&) {
     constexpr int32 Tiers = static_cast<int32>(EMythicSignificanceTier::COUNT);
-    const auto Kinds = MythicPedFactory::GetKinds().KindRelations.GetTags();
+    const auto Kinds = MythicNpcSpawner::GetKinds().KindRelations.GetTags();
     constexpr int32 SampleKinds = 4;
     if (!TestTrue(TEXT("Shipped kinds can fill the sample"), Kinds.Num() >= SampleKinds)) return false;
     constexpr int32 Combinations = Tiers * SampleKinds;

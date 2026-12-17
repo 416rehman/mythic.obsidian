@@ -72,7 +72,7 @@ bool IsProtectedResident(const AMythicNPCCharacter &NPC, FMythicFactionId Factio
         return false;
     }
 
-    const auto* Role = MythicPedFactory::GetRoles().Find(Brain->GetRole());
+    const auto* Role = MythicNpcSpawner::GetRoles().Find(Brain->GetRole());
     return Role && Role->bProtectedResident;
 }
 

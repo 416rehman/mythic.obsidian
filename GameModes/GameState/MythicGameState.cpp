@@ -2,6 +2,7 @@
 #include "Mythic.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "GameModes/Attributes/WorldAttributes.h"
+#include "Misc/App.h"
 #include "Net/UnrealNetwork.h"
 #include "Net/Core/PushModel/PushModel.h"
 #include "Engine/NetConnection.h"
@@ -60,11 +61,24 @@ void AMythicGameState::OnRep_ClockAnchor() {
     GetWorld()->GetSubsystem<UMythicClockSubsystem>()->ReceiveAnchor(ClockAnchor);
 }
 
+namespace {
+double NetworkTimestamp(const UWorld& World) {
+    const auto* Settings = World.GetWorldSettings();
+    if (World.IsPaused() || !Settings || !FMath::IsNearlyEqual(Settings->GetEffectiveTimeDilation(), 1.f)) {
+        return World.GetTimeSeconds();
+    }
+    // Unreal advances the world at frame start. Include the host's work up to the point of transmission.
+    const double Elapsed = FPlatformTime::Seconds() - FApp::GetCurrentTime();
+    return World.GetTimeSeconds() + FMath::Clamp(Elapsed, 0., double(Settings->MaxUndilatedFrameTime));
+}
+}
+
 double AMythicGameState::GetServerWorldTimeSeconds() const {
-    const UWorld *World = GetWorld();
+    const UWorld* World = GetWorld();
+    if (World && bUseAuthorityFrameTime && !World->bInTick) return NetworkTimestamp(*World);
     if (World && !HasAuthority() && bHasPreciseServerTimeDelta && !World->IsPaused()) {
-        const AWorldSettings *WorldSettings = World->GetWorldSettings();
-        if (!WorldSettings || FMath::IsNearlyEqual(WorldSettings->GetEffectiveTimeDilation(), 1.0f)) {
+        const auto* Settings = World->GetWorldSettings();
+        if (!Settings || FMath::IsNearlyEqual(Settings->GetEffectiveTimeDilation(), 1.f)) {
             return FPlatformTime::Seconds() + PreciseServerTimeDelta;
         }
     }
@@ -132,9 +146,10 @@ void AMythicGameState::RecordServerTimeSample(double ReplicatedSeconds, double L
         MinLag = FMath::Min(MinLag, Sample.OneWayLag);
     }
     SortedRaw.Sort();
-    // Frame pacing can shift the median between packet bursts. Follow that shift smoothly while the samples overlap.
     const int32 Count = SortedRaw.Num();
-    const double Target = SortedRaw[Count / 2] + MinLag;
+    double Target = SortedRaw[Count / 2] + MinLag;
+    // A packet cannot arrive before it was sent. Require several separate frames to establish that lower bound.
+    if (Count >= SnapConfirm) Target = FMath::Max(Target, SortedRaw[Count - SnapConfirm]);
     const double Gain = 2.0 / (Count + 1);
     PreciseServerTimeDelta = FMath::Clamp(FMath::Lerp(PreciseServerTimeDelta, Target, Gain),
                                           SortedRaw[0] + MinLag, SortedRaw.Last() + MinLag);
@@ -221,10 +236,19 @@ void AMythicGameState::RemovePlayerState(APlayerState *PlayerState) {
     }
 }
 
+void AMythicGameState::PreReplication(IRepChangedPropertyTracker& Tracker) {
+    Super::PreReplication(Tracker);
+    if (HasAuthority()) {
+        ReplicatedWorldTimeSecondsDouble = bUseAuthorityFrameTime ? NetworkTimestamp(*GetWorld()) : Super::GetServerWorldTimeSeconds();
+    }
+}
+
 void AMythicGameState::Tick(float DeltaSeconds) {
     Super::Tick(DeltaSeconds);
     if (HasAuthority()) {
-        UpdateServerTimeSeconds();
+        bUseAuthorityFrameTime = DeltaSeconds > 0.f && GetWorld()->GetNetDriver() && !GetWorld()->IsPlayingReplay()
+            && !FApp::UseFixedTimeStep() && !FApp::IsBenchmarking() && GEngine
+            && !GEngine->bUseFixedFrameRate && !GEngine->GetCustomTimeStep();
     } else if (bServerTimePending) {
         ApplyReceivedServerTime();
     }

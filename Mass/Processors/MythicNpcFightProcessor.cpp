@@ -303,7 +303,7 @@ FMythicEncounterCondition ReadReadiness(const UMythicLivingWorldSubsystem& Livin
 }
 
 void ReadIntent(FObserver& Scan, const FOpponent& Self, const FMythicNpcFightFragment& Fight,
-    const FMythicNpcAgentFragment& Route, const FMythicCreatureFragment* Kind, const UMythicLivingWorldSubsystem& Living,
+    const FMythicNpcAgentFragment& Route, const FMythicHabitatFragment* Kind, const UMythicLivingWorldSubsystem& Living,
     double Now) {
     if (Now < Fight.RememberUntil) {
         Scan.Focus = Fight.Focus;
@@ -510,7 +510,7 @@ FDecision VisibleResponse(const FMythicCombatSight& Sight, int32 Index, FMythicN
     return {};
 }
 
-void Retreat(FMythicNpcAgentFragment& Agent, FMythicNpcFightFragment& Fight, const FMythicCreatureFragment* Kind,
+void Retreat(FMythicNpcAgentFragment& Agent, FMythicNpcFightFragment& Fight, const FMythicHabitatFragment* Kind,
     const FOpponent& Self, const FOpponent& Threat, EReaction Reaction, double Now) {
     const auto& Rules = MythicEncounter::GetTuning().Utility;
     const double Distance = Reaction == EReaction::Flee ? Rules.FleePathLength : Rules.AvoidPathLength;
@@ -598,7 +598,7 @@ FMythicNpcArrivalQuery::FMythicNpcArrivalQuery(const AMythicPlayerState& Player,
         if (Condition.Readiness <= 0.f) continue;
         const auto& Shape = Row.GetFragmentData<FMythicCombatCapsuleFragment>();
         const auto Center = Shape.CenterAt(Pose.GetLocation());
-        const auto* Kind = Row.GetFragmentDataPtr<FMythicCreatureFragment>();
+        const auto* Kind = Row.GetFragmentDataPtr<FMythicHabitatFragment>();
         const auto* Group = Row.GetFragmentDataPtr<FMythicGroupFragment>();
         const uint16 Pack = Kind ? Kind->PackId : 0;
         const int32 Index = Nearby.Add({{Entity, Id}, {}, Survey->Relations.Find(Identity.GetKindTag()), Center,
@@ -663,7 +663,7 @@ void UMythicNpcFightProcessor::ConfigureQueries(const TSharedRef<FMassEntityMana
     Agents.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadOnly);
     Agents.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     Agents.AddRequirement<FMythicGroupFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
-    Agents.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    Agents.AddRequirement<FMythicHabitatFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     Agents.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadOnly);
     Agents.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
     Agents.AddRequirement<FMythicCombatCapsuleFragment>(EMassFragmentAccess::ReadOnly);
@@ -705,7 +705,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
         const auto Velocity = Chunk.GetFragmentView<FMassVelocityFragment>();
         const auto Shapes = Chunk.GetFragmentView<FMythicCombatCapsuleFragment>();
         const auto Groups = Chunk.GetFragmentView<FMythicGroupFragment>();
-        const auto Kinds = Chunk.GetFragmentView<FMythicCreatureFragment>();
+        const auto Kinds = Chunk.GetFragmentView<FMythicHabitatFragment>();
         auto Fights = Chunk.GetMutableFragmentView<FMythicNpcFightFragment>();
         for (int32 i = 0; i < Chunk.GetNumEntities(); ++i) {
             auto& Fight = Fights[i];
@@ -764,7 +764,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
     Agents.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
         if (Chunk.DoesArchetypeHaveTag<FMythicRiddenTag>()) return;
         const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
-        const auto Kinds = Chunk.GetFragmentView<FMythicCreatureFragment>();
+        const auto Kinds = Chunk.GetFragmentView<FMythicHabitatFragment>();
         const auto Transforms = Chunk.GetFragmentView<FTransformFragment>();
         const auto Shapes = Chunk.GetFragmentView<FMythicCombatCapsuleFragment>();
         auto Fights = Chunk.GetMutableFragmentView<FMythicNpcFightFragment>();
@@ -867,7 +867,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 const float Speed = Agent.TopSpeed();
                 Fight.ApproachUntil = Now + Navigation.RetrySeconds + (Speed > 0.f ? Offset.Size2D() / Speed : 0.);
             }
-            const float Stop = Row.GetFragmentDataPtr<FMythicCreatureFragment>()
+            const float Stop = Row.GetFragmentDataPtr<FMythicHabitatFragment>()
                 ? Fight.Reach * Rules.StrikeApproachFraction : Decisions.PursueAcceptanceRadius;
             Agent.Pursue(Target.Position + Outward * FMath::Max(0.f, Stop - Shape.Radius), Shape.Radius, bInReach || Candidate.bStriking);
             if (Agent.bHold) Move.Forward = -Outward;

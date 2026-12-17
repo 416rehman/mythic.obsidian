@@ -141,7 +141,7 @@ void UMythicDomesticPopulation::ShowSites(FMassEntityManager& Manager, TConstArr
     auto* Registry = GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>();
     if (!Views || !Registry || !Cover.IsValid()) return;
     TArray<FMassEntityHandle> Failed;
-    MythicPedFactory::CreateEntities(Manager, EMythicNpcTemplate::Site, NewSites.Num(), [&](TConstArrayView<FMassEntityHandle> Batch) {
+    MythicNpcSpawner::CreateEntities(Manager, EMythicNpcTemplate::Site, NewSites.Num(), [&](TConstArrayView<FMassEntityHandle> Batch) {
         for (int32 i = 0; i < Batch.Num(); ++i) {
             auto& Record = Pens.FindChecked(NewSites[i]);
             Record.View = Batch[i];
@@ -237,10 +237,10 @@ FMythicEntityId UMythicDomesticPopulation::PlaceMount(FGuid Placement, FGameplay
         if (Record) return !Record->IsPermaDead() && Record->Origin.Kind == Kind && Owns(Id) ? Id : FMythicEntityId{};
     }
 
-    FMythicPedSpawnRequest Request;
-    Request.Purpose = EMythicPedPurpose::Mount;
+    FMythicNpcSpawnRequest Request;
+    Request.Purpose = EMythicNpcPurpose::Mount;
     Request.AuthoredGuid = Placement;
-    Request.Species = Kind;
+    Request.Kind = Kind;
     Request.Location = Feet.GetLocation();
     Request.Cell = WorldOwner->GetTerritoryGrid()->WorldToCell(Request.Location);
     Request.LivestockRadius = Definition->Riding.RoamRadius;
@@ -276,31 +276,31 @@ bool UMythicDomesticPopulation::SelectMount(const FMythicEntityId& Keeper, const
     return true;
 }
 
-FMassEntityHandle UMythicDomesticPopulation::Add(const FMythicPedSpawnRequest& Request, FEntry Entry) {
+FMassEntityHandle UMythicDomesticPopulation::Add(const FMythicNpcSpawnRequest& Request, FEntry Entry) {
     if (!WorldOwner || !Entry.Pose.IsValid() || !Entry.Pose.GetLocation().Equals(Request.Location)) return {};
     auto* Mass = WorldOwner->GetWorld()->GetSubsystem<UMassEntitySubsystem>();
     if (!Mass || Mass->GetEntityManager().RequiresDeferredCommands()) return {};
     auto& Manager = Mass->GetMutableEntityManager();
     if (Entry.Saddle) {
-        if (Request.Purpose != EMythicPedPurpose::Mount || Entry.Home.Site.IsValid() || !Entry.Home.Center.Equals(Request.Location)
+        if (Request.Purpose != EMythicNpcPurpose::Mount || Entry.Home.Site.IsValid() || !Entry.Home.Center.Equals(Request.Location)
             || (!CanKeepMount(Entry.Home.Owner) && !Request.AuthoredGuid.IsValid())) return {};
     } else {
         const auto* Pen = FindPen(Entry.Home.Site);
         const auto& Policy = UMythicPopulationSettings::Get();
-        if (Request.Purpose != EMythicPedPurpose::Pen || !ValidHome(Entry.Home) || !Pen
+        if (Request.Purpose != EMythicNpcPurpose::Pen || !ValidHome(Entry.Home) || !Pen
             || Pen->Owner != Entry.Home.Owner || !Pen->Center().Equals(Entry.Home.Center)
             || Members(Pen->Id).Num() >= Policy.PenCapacity || Request.LivestockRadius != Policy.PenRadius
             || FVector::DistSquaredXY(Request.Location, Entry.Home.Center) > FMath::Square(Policy.PenRadius)) return {};
     }
 
-    FMythicCreaturePedData Ped;
-    if (!MythicPedFactory::PrepareSpawn(*WorldOwner, Request, Ped)) return {};
-    const auto Batch = MythicPedFactory::CreateCreatureEntities(Manager, MakeArrayView(&Ped, 1));
+    FMythicNpcSpawn NpcRow;
+    if (!MythicNpcSpawner::PrepareSpawn(*WorldOwner, Request, NpcRow)) return {};
+    const auto Batch = MythicNpcSpawner::CreateNpcs(Manager, MakeArrayView(&NpcRow, 1));
     if (Batch.IsEmpty()) {
-        WorldOwner->TryRetireEntityIdentity(Ped.Identity.GetEntityId());
+        WorldOwner->TryRetireEntityIdentity(NpcRow.Identity.GetEntityId());
         return {};
     }
-    Entry.Id = Ped.Identity.GetEntityId();
+    Entry.Id = NpcRow.Identity.GetEntityId();
     Bind(Manager, Batch[0], Entry);
     return Batch[0];
 }
@@ -428,15 +428,15 @@ bool UMythicDomesticPopulation::Prepare(FCheckpoint& Pending, const UMythicPersi
         Sites.Add(Site.Id, &Site);
     }
     TSet<FMythicEntityId> Selected;
-    Pending.Peds.Reserve(Pending.Rows.Num());
+    Pending.NpcRows.Reserve(Pending.Rows.Num());
     for (auto& Row : Pending.Rows) {
         const auto* Record = Identity.FindIdentityRecord(Row.Id);
         if (!Record || Record->IsPermaDead() || !Record->Origin.IsSet() || Pending.Subjects.Contains(Row.Id)
             || !Row.Pose.IsValid() || !Row.Pose.GetScale3D().Equals(FVector::OneVector)) return false;
         const auto* Kind = WorldOwner->FindKind(Record->Origin.Kind);
         if (!Kind) return false;
-        FMythicPedSpawnRequest Request;
-        Request.Species = Record->Origin.Kind;
+        FMythicNpcSpawnRequest Request;
+        Request.Kind = Record->Origin.Kind;
         Request.Location = Row.Pose.GetLocation();
         Request.Cell = Grid->WorldToCell(Request.Location);
         const bool bDomestic = Record->Provenance == EMythicEntityIdentityProvenance::Domestic;
@@ -449,7 +449,7 @@ bool UMythicDomesticPopulation::Prepare(FCheckpoint& Pending, const UMythicPersi
                 Selected.Add(Row.Home.Owner);
             }
             Row.Home.Center = Request.Location;
-            Request.Purpose = EMythicPedPurpose::Mount;
+            Request.Purpose = EMythicNpcPurpose::Mount;
             Request.LivestockRadius = Kind->Riding.RoamRadius;
         } else {
             const auto* Site = Sites.FindRef(Row.Home.Site);
@@ -457,15 +457,12 @@ bool UMythicDomesticPopulation::Prepare(FCheckpoint& Pending, const UMythicPersi
                 || !ValidProduction(Row.Production, Kind->Husbandry, WorldTime)) return false;
             Row.Home.Owner = Site->Owner;
             Row.Home.Center = Site->Center();
-            Request.Purpose = EMythicPedPurpose::Pen;
+            Request.Purpose = EMythicNpcPurpose::Pen;
             Request.LivestockRadius = Policy.PenRadius;
         }
-        auto& Ped = Pending.Peds.AddDefaulted_GetRef();
-        if (!MythicPedFactory::Resolve(*WorldOwner, Request, Ped)) return false;
-        Ped.Identity = MythicPedFactory::ProjectNpc(*Record, Request.Cell, Request.Species, {}, {});
-        Ped.Identity.bHasSpawnOverride = true;
-        Ped.Identity.SpawnOverridePos = Request.Location;
-        Ped.Creature.DenCell = Grid->WorldToCell(Row.Home.Center);
+        auto& NpcRow = Pending.NpcRows.AddDefaulted_GetRef();
+        if (!MythicNpcSpawner::RestoreHabitat(*WorldOwner, Request, *Record, NpcRow)) return false;
+        NpcRow.Habitat.DenCell = Grid->WorldToCell(Row.Home.Center);
         Pending.Subjects.Add(Row.Id);
     }
     return true;
@@ -481,7 +478,7 @@ void UMythicDomesticPopulation::InstallCheckpoint(FCheckpoint&& Pending) {
 bool UMythicDomesticPopulation::Restore() {
     if (!Restoring.Rows.IsEmpty()) {
         auto& Manager = WorldOwner->GetWorld()->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
-        const auto Batch = MythicPedFactory::CreateCreatureEntities(Manager, Restoring.Peds);
+        const auto Batch = MythicNpcSpawner::CreateNpcs(Manager, Restoring.NpcRows);
         if (Batch.Num() != Restoring.Rows.Num()) return false;
         for (int32 i = 0; i < Batch.Num(); ++i) Bind(Manager, Batch[i], Restoring.Rows[i]);
     }

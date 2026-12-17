@@ -30,7 +30,7 @@
 #include "World/Entity/MythicEntityPresentationView.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMountTest, "Mythic.World.Mounts",
@@ -52,7 +52,7 @@ bool FMythicMountTest::RunTest(const FString&) {
     auto* Rider = InitializeAbilityTestAvatar<AMythicPlayerController>(Player, World->GetAuthGameMode()->DefaultPawnClass.Get());
     auto* PC = Rider ? Rider->GetController<AMythicPlayerController>() : nullptr;
     if (!TestTrue(TEXT("The player can approach an animal"), PC && Domestic && Views)) return false;
-    const auto* Human = MythicPedFactory::GetKinds().RoleKind;
+    const auto* Human = MythicNpcSpawner::GetKinds().RoleKind;
     const auto* Capsule = Rider->GetCapsuleComponent();
     TestTrue(TEXT("The player can make physical contact at the authored human width"),
         Human && FMath::IsNearlyEqual(Capsule->GetUnscaledCapsuleRadius(), Human->Body.Radius)
@@ -65,7 +65,7 @@ bool FMythicMountTest::RunTest(const FString&) {
     const auto Keeper = Player->GetPersistentEntityId();
     const auto Stranger = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
     int32 Tested = 0;
-    for (const auto& [Kind, Definition] : MythicPedFactory::GetKinds().ByTag) {
+    for (const auto& [Kind, Definition] : MythicNpcSpawner::GetKinds().ByTag) {
         if (!Definition || !Definition->Riding.IsRideable()) continue;
         const auto* Ledger = Player->GetStatLedgerComponent();
         const int64 Claims = Ledger->GetCounter(TAG_Stat_Mount_Claimed);
@@ -74,7 +74,7 @@ bool FMythicMountTest::RunTest(const FString&) {
         if (!TestTrue(TEXT("A trained animal has a persistent identity"), Id.IsValid())) return false;
         TestTrue(TEXT("Reloading an anchor reuses the animal"), Id == Domestic->PlaceMount(Placement, Kind, FTransform::Identity));
         const auto Animal = Domestic->Find(Id);
-        MythicPedFactory::ActivateAgents(Manager, *Living, {{Animal, FVector::ZeroVector}});
+        MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Animal, FVector::ZeroVector}});
         const auto* View = Views->Find(Animal);
         if (!TestNotNull(TEXT("Full Mass contact published"), View)) return false;
         const auto Subject = View->Frame.Instance;

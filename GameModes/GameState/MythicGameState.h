@@ -187,6 +187,7 @@ public:
 
     virtual void PostInitializeComponents() override;
     virtual void BeginPlay() override;
+    virtual void PreReplication(IRepChangedPropertyTracker& Tracker) override;
     virtual void Tick(float DeltaSeconds) override;
     virtual double GetServerWorldTimeSeconds() const override;
 
@@ -268,6 +269,7 @@ private:
     double PendingSnapDelta = 0.0;
     double PreciseServerTimeDelta = 0.0;
     double LastServerTimeSampleRealTime = 0.0;
+    bool bUseAuthorityFrameTime = false;
     bool bServerTimePending = false;
     bool bHasPreciseServerTimeDelta = false;
 

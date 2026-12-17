@@ -15,6 +15,7 @@
 #include "Dom/JsonObject.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Engine/NetConnection.h"
 #include "Engine/NetDriver.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -34,7 +35,7 @@
 #include "Player/MythicCharacter.h"
 #include "Replication/MythicMassViewers.h"
 #include "Settings/MythicIdentitySettings.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
@@ -153,7 +154,7 @@ bool MassPopulation(FJsonObject& Out, UWorld& World, const UMythicPersistentNPCR
     Out.SetNumberField(TEXT("dormant_cell_mismatch"), CellMismatches);
     const auto Limits = FMythicAdmissionLimits::Resolve(World.GetNetMode(), FMythicMassViewers::Read(World));
     Out.SetNumberField(TEXT("promotion_budget"), Limits.Promotions);
-    Out.SetNumberField(TEXT("rescore_budget"), Limits.Rescores);
+    Out.SetNumberField(TEXT("demotion_budget"), Limits.Demotions);
     Out.SetNumberField(TEXT("cognitive_budget"), Limits.Minds);
     return Origins.FindRef(TEXT("TerritoryTraveler")) > 0;
 }
@@ -356,10 +357,8 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
     }
 
     void PrepareDestination(UWorld& World, const UMythicSettlementRegistry& Settlements, const UMythicTerritoryGrid& Grid) {
-        TArray<int32> Ids;
-        Settlements.GetAllSettlementIds(Ids);
         double Longest = -1;
-        for (const int32 Id : Ids) {
+        for (const int32 Id : Settlements.GetActiveIds()) {
             const auto* Data = Settlements.GetSettlementData(Id);
             if (!Data) continue;
             const FVector Center = Grid.CellToWorld(Data->CenterCell);
@@ -432,13 +431,24 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         }
         const int32 DesiredPhase = FMath::Min(FMath::FloorToInt((Now - Route.Start) / Interval), PhaseCount);
         if (LivingWorld && LivingWorld->GetSettlementRegistry() && LivingWorld->GetTerritoryGrid()) {
+            const auto& Settlements = *LivingWorld->GetSettlementRegistry();
+            const UMythicSettlementRegistry::FReadScope Read(Settlements);
+            FArray Densities;
+            for (const int32 Id : Settlements.GetActiveIds()) {
+                if (const auto* Town = Settlements.GetSettlementData(Id)) {
+                    Densities.Add(MakeShared<FJsonValueNumber>(Town->ResidentsPerHectare));
+                }
+            }
+            if (Densities.Num() == Settlements.GetSettlementCount()) {
+                Out.SetArrayField(TEXT("settlement_densities"), MoveTemp(Densities));
+            }
             const auto Cell = LivingWorld->GetTerritoryGrid()->WorldToCell(Route.Anchor);
-            const auto* Settlement = LivingWorld->GetSettlementRegistry()->GetSettlementAtCell(Cell);
+            const auto* Settlement = Settlements.GetSettlementAtCell(Cell);
             if (Settlement) {
                 Out.SetStringField(TEXT("target_region"), Settlement->DisplayName.ToString());
             }
             if (DesiredPhase == (bCheckResidentReturn ? 1 : 3) && DestinationRegion.IsEmpty()) {
-                PrepareDestination(World, *LivingWorld->GetSettlementRegistry(), *LivingWorld->GetTerritoryGrid());
+                PrepareDestination(World, Settlements, *LivingWorld->GetTerritoryGrid());
             }
         }
         if (!DestinationRegion.IsEmpty()) Out.SetStringField(TEXT("destination_region"), DestinationRegion);
@@ -527,10 +537,11 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         Out.SetNumberField(TEXT("phase"), DesiredPhase);
     }
 
-    void WriteSample(TSharedPtr<FJsonObject> Sample = nullptr) {
+    void WriteSample(TSharedPtr<FJsonObject> Sample = nullptr, FEncodeView Encode = {}) {
         // Serialize immutable snapshots in order without stalling the animation we measure.
-        Writes.Launch(UE_SOURCE_LOCATION, [this, Sample = MoveTemp(Sample)] {
+        Writes.Launch(UE_SOURCE_LOCATION, [this, Sample = MoveTemp(Sample), Encode = MoveTemp(Encode)]() mutable {
             if (Sample) {
+                if (Encode) Encode(*Sample);
                 FString Line;
                 const auto Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Line);
                 FJsonSerializer::Serialize(Sample.ToSharedRef(), Writer);
@@ -589,7 +600,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         const auto Counts = FMythicPopulationSample::Read(Manager, &LastPositions);
         const int32 Needed = RequestedAgents - Counts.Obstacles;
         if (Needed > 0) {
-            TArray<FMythicHumanoidPedData> Batch;
+            TArray<FMythicNpcSpawn> Batch;
             const int32 Count = FMath::Min(Policy.Spawner.MaxSpawnsPerTick, Needed);
             Batch.Reserve(Count);
             for (int32 i = 0; i < Count; ++i) {
@@ -599,16 +610,16 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
                 const FVector Point = Viewer.Location + MythicPlacement::ScatterOffset(ProbeSeed, Policy.MaxDistance);
                 FNavLocation Floor;
                 if (!Nav->ProjectPointToNavigation(Point, Floor, Placement.NavProjectionExtent)) continue;
-                FMythicPedSpawnRequest Request;
+                FMythicNpcSpawnRequest Request;
                 Request.Cell = Grid->WorldToCell(Floor.Location);
                 Request.Location = Floor.Location;
                 Request.Seed = ProbeSeed;
-                MythicPedFactory::FRoleBatch Options;
-                FMythicHumanoidPedData Ped;
-                if (MythicPedFactory::Resolve(*Living, Request, Options)
-                    && MythicPedFactory::PrepareSpawn(*Living, Request, Options, Ped)) Batch.Add(MoveTemp(Ped));
+                MythicNpcSpawner::FSpawnPlan Options;
+                FMythicNpcSpawn NpcRow;
+                if (MythicNpcSpawner::Resolve(*Living, Request, Options)
+                    && MythicNpcSpawner::PrepareSpawn(*Living, Request, Options, NpcRow)) Batch.Add(MoveTemp(NpcRow));
             }
-            AddedAgents += MythicPedFactory::CreateHumanoidEntities(Manager, Batch).Num();
+            AddedAgents += MythicNpcSpawner::CreateNpcs(Manager, Batch).Num();
         }
         FObject Out = MakeShared<FJsonObject>();
         Out->SetNumberField(TEXT("time"), Now);
@@ -649,9 +660,31 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         auto Row = MakeShared<FJsonObject>();
         Row->SetNumberField(TEXT("time"), Now);
         Row->SetStringField(TEXT("instance"), JumpSubject.ToDebugString());
+        if (const auto* Driver = World.GetNetDriver(); bAuthority && Driver) {
+            FArray Connections;
+            for (const UNetConnection* Connection : Driver->ClientConnections) {
+                auto Sample = MakeShared<FJsonObject>();
+                Sample->SetNumberField(TEXT("bytes"), Connection->OutTotalBytes);
+                Sample->SetNumberField(TEXT("bytes_per_second"), Connection->CurrentNetSpeed);
+                Sample->SetNumberField(TEXT("queued_bits"), Connection->QueuedBits);
+                Sample->SetNumberField(TEXT("lost"), Connection->OutTotalPacketsLost);
+                Append(Connections, Sample);
+            }
+            Row->SetArrayField(TEXT("connections"), MoveTemp(Connections));
+        }
         if (const auto* View = Views->Find(Entity)) {
             const auto& Frame = View->Frame;
             Row->SetNumberField(TEXT("z"), Frame.Motion.Location.Z);
+            const double PoseTime = UMythicClockSubsystem::Now(World);
+            Row->SetNumberField(TEXT("pose_time"), PoseTime);
+            Row->SetNumberField(TEXT("sample_z"), View->Sample(PoseTime).GetLocation().Z);
+            if (const auto& Flight = Frame.Motion.Flight) {
+                Row->SetNumberField(TEXT("path_takeoff"), Flight->Takeoff);
+                Row->SetNumberField(TEXT("path_duration"), Flight->Duration);
+                Row->SetNumberField(TEXT("path_start_z"), Flight->Start.Z);
+                Row->SetNumberField(TEXT("path_end_z"), Flight->End.Z);
+                Row->SetNumberField(TEXT("path_lift"), Flight->Lift);
+            }
             for (const auto& Event : Frame.Events.Events) {
                 if (Event.Kind == EMythicMassRowEventKind::Landing) Row->SetNumberField(TEXT("landed"), Event.ServerTime);
             }
@@ -665,6 +698,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
                     Row->SetBoolField(TEXT("airborne"), Agent->IsAirborne());
                 }
             } else {
+                Row->SetNumberField(TEXT("motion_sequence"), Frame.MotionSequence);
                 SampleJumpTracks(*Row, World, JumpSubject, Frame.Rig);
             }
         }
@@ -718,6 +752,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         }
         if (!bCensus) return true;
         FObject Out = MakeShared<FJsonObject>();
+        FEncodeView Encode;
         if (!JumpSamples.IsEmpty()) {
             Out->SetArrayField(TEXT("jump_samples"), MoveTemp(JumpSamples));
             JumpSamples.Reset();
@@ -826,7 +861,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         if (!bClockOnly) {
             if (!bServer && Players.Num() == 1) {
                 FFileHelper::LoadFileToString(FocusInstance, *FPaths::Combine(FPaths::GetPath(File), TEXT("public-subject.txt")));
-                SampleNpcView(*Out, *World, FocusInstance, bCatalogSampled);
+                Encode = SampleNpcView(*Out, *World, FocusInstance, bCatalogSampled);
                 if (const auto* State = Players[0]->GetPlayerState<AMythicPlayerState>()) {
                     const auto* Grants = State->GetEntityActionGrantComponent();
                     const auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
@@ -878,12 +913,13 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         if (!bServer) {
             Out->SetArrayField(TEXT("authority_subsystem_leaks"), AuthorityLeaks);
         }
-        WriteSample(Out);
+        WriteSample(Out, MoveTemp(Encode));
         return true;
     }
 };
 
-static FDelayedAutoRegisterHelper RegisterProbe(EDelayedRegisterRunPhase::EndOfEngineInit, [] {
+// A packaged server opens its first map before EndOfEngineInit. Bind before the settlements register in BeginPlay.
+static FDelayedAutoRegisterHelper RegisterProbe(EDelayedRegisterRunPhase::ObjectSystemReady, [] {
     if (IsRunningCommandlet() || GIsEditor || !FParse::Param(FCommandLine::Get(), TEXT("MythicPopulationQA"))) {
         return;
     }
@@ -900,6 +936,18 @@ static FDelayedAutoRegisterHelper RegisterProbe(EDelayedRegisterRunPhase::EndOfE
     Probe->bExercisePush = FParse::Param(FCommandLine::Get(), TEXT("MythicPopulationQAPush"));
     Probe->bClockOnly = FParse::Param(FCommandLine::Get(), TEXT("MythicPopulationQAClockOnly"));
     FParse::Value(FCommandLine::Get(), TEXT("MythicPopulationQAFar="), Probe->FarDistance);
+    float Density;
+    if (FParse::Value(FCommandLine::Get(), TEXT("MythicPopulationQAResidentsPerHectare="), Density)) {
+        if (!FMath::IsFinite(Density) || Density < 0.f) {
+            UE_LOG(LogTemp, Error, TEXT("Population QA needs a finite, nonnegative number of residents per hectare"));
+            return;
+        }
+        // Exercise the map's normal registration and admission path without editing its saved settlements.
+        FWorldDelegates::OnWorldInitializedActors.AddLambda([Density](const FActorsInitializedParams& Params) {
+            if (!Params.World->IsGameWorld() || Params.World->GetNetMode() == NM_Client) return;
+            for (TActorIterator<AMythicSettlement> Town(Params.World); Town; ++Town) Town->ResidentsPerHectare = Density;
+        });
+    }
     FString AnchorText;
     if (FParse::Value(FCommandLine::Get(), TEXT("MythicPopulationQAAnchor="), AnchorText, false)) {
         TArray<FString> Coordinates;

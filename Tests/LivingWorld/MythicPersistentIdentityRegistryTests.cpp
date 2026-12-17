@@ -29,7 +29,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicHabitatHistoryTest::RunTest(const FString &) {
-    const auto Catalog = MythicPedFactory::LoadKinds(MythicPedFactory::EAudit::References);
+    const auto Catalog = MythicNpcSpawner::LoadKinds(MythicNpcSpawner::EAudit::References);
     if (!TestFalse(TEXT("The catalog supplies settlement stock"), Catalog.Domestic.IsEmpty())) return false;
     FMythicHabitatSlot Slot;
     Slot.Cell = {4, 6};

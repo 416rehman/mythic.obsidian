@@ -7,7 +7,7 @@
 #include "MassSignalSubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
@@ -30,20 +30,20 @@ void UMythicDesignerSpawnerRegistry::Initialize(UMythicLivingWorldSubsystem& Liv
     Signals->GetSignalDelegateByName(MythicMass::Died()).AddUObject(this, &ThisClass::OnDeath);
 }
 
-bool UMythicDesignerSpawnerRegistry::Spawn(FName Source, const FMythicPedSpawnRequest& Request,
+bool UMythicDesignerSpawnerRegistry::Spawn(FName Source, const FMythicNpcSpawnRequest& Request,
     const FTransform& Feet, bool bStationary, bool bFinalLife) {
-    if (!WorldOwner || Source.IsNone() || !Feet.IsValid() || Request.Purpose != EMythicPedPurpose::Designer) return false;
+    if (!WorldOwner || Source.IsNone() || !Feet.IsValid() || Request.Purpose != EMythicNpcPurpose::Designer) return false;
     auto* Mass = WorldOwner->GetWorld()->GetSubsystem<UMassEntitySubsystem>();
     if (!Mass || Mass->GetEntityManager().RequiresDeferredCommands()) return false;
     auto& Manager = Mass->GetMutableEntityManager();
-    MythicPedFactory::FRoleBatch Roles;
-    FMythicHumanoidPedData Ped;
-    if (!MythicPedFactory::Resolve(*WorldOwner, Request, Roles)
-        || !MythicPedFactory::PrepareSpawn(*WorldOwner, Request, Roles, Ped)) return false;
+    MythicNpcSpawner::FSpawnPlan Roles;
+    FMythicNpcSpawn NpcRow;
+    if (!MythicNpcSpawner::Resolve(*WorldOwner, Request, Roles)
+        || !MythicNpcSpawner::PrepareSpawn(*WorldOwner, Request, Roles, NpcRow)) return false;
 
-    const auto Id = Ped.Identity.GetEntityId();
-    const auto Members = MythicPedFactory::CreateHumanoidEntities(Manager, MakeArrayView(&Ped, 1));
-    if (Members.IsEmpty() || !WorldOwner->RegisterResident(Id, Ped.MakeResident())) {
+    const auto Id = NpcRow.Identity.GetEntityId();
+    const auto Members = MythicNpcSpawner::CreateNpcs(Manager, MakeArrayView(&NpcRow, 1));
+    if (Members.IsEmpty() || !WorldOwner->RegisterResident(Id, NpcRow.MakeResident())) {
         if (!Members.IsEmpty()) Manager.DestroyEntity(Members[0]);
         WorldOwner->TryRetireEntityIdentity(Id);
         return false;
@@ -63,8 +63,8 @@ FMythicEntityId UMythicDesignerSpawnerRegistry::BindPost(const FMythicEntityId& 
     const FName Source(*Site.GetAuthorityGuid().ToString(EGuidFormats::Digits));
     const auto* State = Find(Source);
     if (!State) {
-        FMythicPedSpawnRequest Request;
-        Request.Purpose = EMythicPedPurpose::Designer;
+        FMythicNpcSpawnRequest Request;
+        Request.Purpose = EMythicNpcPurpose::Designer;
         Request.NamedType = Type;
         Request.Location = Feet.GetLocation();
         Request.Cell = WorldOwner->GetTerritoryGrid()->WorldToCell(Request.Location);
@@ -107,9 +107,9 @@ bool UMythicDesignerSpawnerRegistry::Restore() {
     const auto* Grid = WorldOwner->GetTerritoryGrid();
     if (!Records || !Grid || !Mass || Mass->GetEntityManager().RequiresDeferredCommands()) return false;
     auto& Manager = Mass->GetMutableEntityManager();
-    TArray<FMythicHumanoidPedData> Peds;
+    TArray<FMythicNpcSpawn> NpcRows;
     TArray<FMythicDesignerLiveNPC*> Rows;
-    Peds.Reserve(Owners.Num());
+    NpcRows.Reserve(Owners.Num());
     Rows.Reserve(Owners.Num());
     for (auto& Pair : States) {
         for (auto& Row : Pair.Value.Alive) {
@@ -118,16 +118,16 @@ bool UMythicDesignerSpawnerRegistry::Restore() {
             if (!Identity || !Identity->IsPlaced() || Identity->IsPermaDead() || !Resident) return false;
             const auto Cell = Grid->WorldToCell(Row.Placement.GetLocation());
             if (!Grid->IsValidCoord(Cell)) return false;
-            auto& Ped = Peds.AddDefaulted_GetRef();
-            Ped.Identity = MythicPedFactory::ProjectResident(*Identity, *Resident, Cell, Identity->Origin.Kind);
-            Ped.Identity.SpawnOverridePos = Row.Placement.GetLocation();
-            Ped.Identity.bHasSpawnOverride = true;
-            Ped.Schedule.HomeCell = Resident->HomeCell;
-            Ped.Schedule.WorkCell = Resident->WorkCell;
+            auto& NpcRow = NpcRows.AddDefaulted_GetRef();
+            NpcRow.Identity = MythicNpcSpawner::ProjectResident(*Identity, *Resident, Cell, Identity->Origin.Kind);
+            NpcRow.Identity.SpawnOverridePos = Row.Placement.GetLocation();
+            NpcRow.Identity.bHasSpawnOverride = true;
+            NpcRow.Schedule.HomeCell = Resident->HomeCell;
+            NpcRow.Schedule.WorkCell = Resident->WorkCell;
             Rows.Add(&Row);
         }
     }
-    const auto Members = MythicPedFactory::CreateHumanoidEntities(Manager, Peds);
+    const auto Members = MythicNpcSpawner::CreateNpcs(Manager, NpcRows);
     if (Members.Num() != Rows.Num()) return false;
     for (int32 i = 0; i < Members.Num(); ++i) {
         Rows[i]->Entity = Members[i];

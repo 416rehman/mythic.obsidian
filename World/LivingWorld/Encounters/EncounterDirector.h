@@ -44,8 +44,6 @@ public:
 
     int32 GetActiveEncounterCount() const { return ActiveEncounters.Num(); }
 
-    int32 GetMaxActiveEncounters() const { return MaxActiveEncounters; }
-
     FMythicEncounterResult RequestEncounter(const FMythicEncounterRequest& Request);
     int32 CountPursuers(FGameplayTag Type, const APawn* Target = nullptr) const;
     bool HasEncounterInCell(const FMythicCellCoord &Cell) const;
@@ -84,8 +82,6 @@ private:
 
 
     TArray<FMythicActiveEncounter> ActiveEncounters;
-
-    int32 MaxActiveEncounters = 10;
 
     float EvaluationInterval = 5.0f;
 

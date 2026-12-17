@@ -8,7 +8,7 @@
 #include "World/LivingWorld/Factions/MythicKindRelations.h"
 #include "CreatureEcologyProcessor.generated.h"
 
-struct FMythicCreatureFragment;
+struct FMythicHabitatFragment;
 
 struct FMythicNpcCellPressure {
     struct FEntry {
@@ -36,7 +36,7 @@ public:
     UMythicCreatureEcologyProcessor();
 
     static float ComputeTerritorialAggression(float BaseAggression, bool bNearDen, float TerritorialBoost);
-    static bool IsNearDen(const FMythicCreatureFragment &Creature, const FMythicCellCoord &Cell);
+    static bool IsNearDen(const FMythicHabitatFragment &Creature, const FMythicCellCoord &Cell);
 
 protected:
     virtual void ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) override;

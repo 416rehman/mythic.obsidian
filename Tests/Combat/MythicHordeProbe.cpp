@@ -38,7 +38,7 @@
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
@@ -164,33 +164,33 @@ bool FMythicHordeProbe::Spawn(UWorld& World, TConstArrayView<APlayerController*>
         UE_LOG(Myth, Error, TEXT("MythicHordeQA starting equipment did not grant a primary attack"));
         return false;
     }
-    TArray<FMythicCreaturePedData> Peds;
-    Peds.Reserve(Sites.Num());
+    TArray<FMythicNpcSpawn> NpcRows;
+    NpcRows.Reserve(Sites.Num());
     FRandomStream Random(Seed);
     for (const auto& Site : Sites) {
-        FMythicPedSpawnRequest Request;
+        FMythicNpcSpawnRequest Request;
         Request.Location = Site;
         Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Site);
         Request.Seed = Random.GetUnsignedInt() & MAX_int32;
-        Request.Species = Kind;
-        if (!MythicPedFactory::PrepareSpawn(*Living, Request, Peds.AddDefaulted_GetRef())) {
-            UE_LOG(Myth, Error, TEXT("MythicHordeQA could not prepare site %d at %s"), Peds.Num(), *Site.ToString());
+        Request.Kind = Kind;
+        if (!MythicNpcSpawner::PrepareSpawn(*Living, Request, NpcRows.AddDefaulted_GetRef())) {
+            UE_LOG(Myth, Error, TEXT("MythicHordeQA could not prepare site %d at %s"), NpcRows.Num(), *Site.ToString());
             return false;
         }
     }
     auto& Manager = Mass->GetMutableEntityManager();
-    const auto Entities = MythicPedFactory::CreateCreatureEntities(Manager, Peds, EMythicPedProjection::Debug);
+    const auto Entities = MythicNpcSpawner::CreateNpcs(Manager, NpcRows, EMythicNpcParts::Debug);
     if (Entities.Num() != Sites.Num()) {
         UE_LOG(Myth, Error, TEXT("MythicHordeQA created %d agents for %d sites"), Entities.Num(), Sites.Num());
         return false;
     }
-    TArray<MythicPedFactory::FAgentSite> Batch;
+    TArray<MythicNpcSpawner::FAgentSite> Batch;
     Batch.Reserve(Entities.Num());
     for (int32 i = 0; i < Entities.Num(); ++i) {
         Groups[i / PerPlayer].Attackers.Add(Entities[i]);
         Batch.Add({Entities[i], Sites[i]});
     }
-    MythicPedFactory::ActivateAgents(Manager, *Living, Batch);
+    MythicNpcSpawner::ActivateAgents(Manager, *Living, Batch);
     const auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
     if (!Views) return false;
     for (const auto& Group : Groups) {
@@ -409,7 +409,7 @@ void FMythicHordeProbe::Observe(UWorld& World) {
     };
     if (Deaths.IsEmpty()) {
         if (Wounded) {
-            const auto Contact = Wounded->ContactAt(World.GetTimeSeconds());
+            const auto Contact = Wounded->ContactAt(UMythicClockSubsystem::Now(World));
             Approach(Contact.Center, Contact.Radius);
         } else {
             Advance(false);

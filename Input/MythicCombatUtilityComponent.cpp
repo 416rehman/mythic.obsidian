@@ -5,6 +5,7 @@
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicSessionPartySubsystem.h"
 #include "Interaction/Attention/MythicEntityAttentionSubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityPresentationView.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
@@ -239,7 +240,7 @@ bool UMythicCombatUtilityComponent::GetLockPoint(const FMythicEntityPresentation
     if (!View || !View->Frame.Vitality || !View->Frame.ContactRadius) return false;
     if (!bAuthority) {
         if (!FMythicEntityPresentationView(World, Instance).IsVisible()) return false;
-        Out.Center = View->ContactAt(World->GetTimeSeconds()).Center;
+        Out.Center = View->ContactAt(UMythicClockSubsystem::Now(*World)).Center;
         return !Out.Center.ContainsNaN();
     }
 

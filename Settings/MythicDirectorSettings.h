@@ -91,10 +91,6 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Hunting")
     FMythicSpoorConfig Spoor;
 
-    /** Maximum concurrent world encounters overseen by EncounterDirector at once, 1 to 20. Raise for denser world crises or lower to cap concurrent scripted beats. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Encounters", meta = (ClampMin = "1", ClampMax = "20"))
-    int32 MaxActiveEncounters = 10;
-
     /** Pursuit or visit lifetime in world seconds, above zero. Longer keeps a party in play and occupies one encounter slot longer. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Encounters", meta = (ClampMin = "1"))
     float DispatchLifetime;

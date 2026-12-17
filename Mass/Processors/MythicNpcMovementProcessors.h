@@ -7,7 +7,7 @@
 struct FMassMovementParameters;
 struct FMythicNpcAgentFragment;
 
-namespace MythicPedFactory {
+namespace MythicNpcSpawner {
     FVector SeparationOffset(const FVector& Delta, float CombinedRadius, float OtherRadius, bool bFirst);
     float PassingOffset(const FVector& Goal, const FVector& Delta, const FVector& OtherVelocity,
         float CombinedRadius, float Horizon);

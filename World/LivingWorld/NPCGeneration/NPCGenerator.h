@@ -6,7 +6,7 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 
-namespace MythicPedFactory { struct FRole; }
+namespace MythicNpcSpawner { struct FRole; }
 class UMythicPersistentNPCRegistry;
 
 class MYTHIC_API FMythicNPCGenerator {
@@ -27,5 +27,5 @@ public:
     static FMythicPersonalityFragment GeneratePersonality(
         uint32 NameHash,
         const FMythicIdeologyProfile& Ideology,
-        const MythicPedFactory::FRole* Role);
+        const MythicNpcSpawner::FRole* Role);
 };

@@ -178,7 +178,7 @@ void UMythicCheatManager::MythHelp() {
     UE_LOG(Myth, Warning, TEXT("  MythSetSeason <Season>             - Spring, Summer, Autumn or Winter"));
     UE_LOG(Myth, Warning, TEXT(""));
     UE_LOG(Myth, Warning, TEXT("--- LIVING WORLD ---"));
-    UE_LOG(Myth, Warning, TEXT("  MythSpawnPed help                  - Generate and place LivingWorld NPCs or creatures"));
+    UE_LOG(Myth, Warning, TEXT("  MythSpawnNpc help                  - Place NPCs by kind or role"));
     UE_LOG(Myth, Warning, TEXT("  MythSpawnStructure <ItemId>        - Place a structure at your aim"));
     UE_LOG(Myth, Warning, TEXT("  MythLivingWorldStatus              - System status (thread, fabric, factions, territory)"));
     UE_LOG(Myth, Warning, TEXT("  MythLivingWorldFactions            - List all registered factions"));
@@ -190,7 +190,7 @@ void UMythicCheatManager::MythHelp() {
     UE_LOG(Myth, Warning, TEXT("--- SESSION (host only) ---"));
     UE_LOG(Myth, Warning, TEXT("  MythSessionRule <Tag> <Value>      - Set a rule for everyone (PvP 1, FriendlyFire 0, ...)"));
     UE_LOG(Myth, Warning, TEXT("  MythSessionRules                   - Every rule: live value, authored default, revision"));
-    UE_LOG(Myth, Warning, TEXT("  MythOneShot [on|off]               - Toggle lethal outgoing hits on NPCs and creatures"));
+    UE_LOG(Myth, Warning, TEXT("  MythOneShot [on|off]               - Toggle lethal outgoing hits on NPCs"));
     UE_LOG(Myth, Warning, TEXT(""));
 }
 
@@ -1264,10 +1264,10 @@ void UMythicCheatManager::MythLivingWorldSettlements() {
                Id,
                *Data.DisplayName.ToString(),
                Data.bIsCapital ? TEXT(" (CAPITAL)") : TEXT(""));
-        UE_LOG(Myth, Warning, TEXT("       Faction: %s (ID=%d) | MaxDensity: %d/cell | Cells: %d"),
+        UE_LOG(Myth, Warning, TEXT("       Faction: %s (ID=%d) | Residents per hectare: %.2f | Cells: %d"),
                *FactionName,
                Data.GoverningFaction.Index,
-               Data.MaxPopulationDensity,
+               Data.ResidentsPerHectare,
                Data.RasterizedCells.Num());
     }
 
@@ -1597,7 +1597,7 @@ void UMythicCheatManager::MythLivingWorldForcePromote() {
             const FMassEntityHandle Entity = ChunkContext.GetEntity(i);
             auto &Commands = ChunkContext.Defer();
             Commands.AddTag<FMythicHydratedTag>(Entity);
-            if (!ChunkContext.DoesArchetypeHaveTag<FMythicCreatureTag>()) {
+            if (ChunkContext.DoesArchetypeHaveElement<FMythicScheduleFragment>()) {
                 Commands.AddFragment<FMythicPsychodynamicFragment>(Entity);
                 Commands.AddFragment<FMythicPersonalityFragment>(Entity);
                 Commands.AddFragment<FMythicSocialFragment>(Entity);

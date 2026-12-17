@@ -2,6 +2,7 @@
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/NPCs/NPCDefinition.h"
+#include "HierarchicalHashGrid2D.h"
 #include "Mass/MythicNpcAgent.h"
 #include "MassCommonFragments.h"
 #include "Replication/MythicNpcReplication.h"
@@ -18,7 +19,7 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "MassMovementFragments.h"
 #include "MassEntitySubsystem.h"
@@ -71,7 +72,6 @@ void UMythicEncounterDirector::OnWorldBeginPlay(UWorld &InWorld) {
     }
 
     const auto &DirectorSettings = UMythicDirectorSettings::Get();
-    MaxActiveEncounters = DirectorSettings.MaxActiveEncounters;
     const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
     EvaluationInterval = static_cast<float>(ClockSettings ? ClockSettings->CadenceInterval(ClockSettings->EncounterEvaluationCadenceId) : 0.0);
 
@@ -81,12 +81,10 @@ void UMythicEncounterDirector::OnWorldBeginPlay(UWorld &InWorld) {
             FSimpleDelegate::CreateUObject(this, &UMythicEncounterDirector::EvaluationTick));
     }
 
-    ActiveEncounters.Reserve(MaxActiveEncounters);
-
     ClearObjective = DirectorSettings.EncounterClearObjective.LoadSynchronous();
     UE_LOG(LogMythEncounter, Log,
-           TEXT("EncounterDirector initialized: EvalInterval=%.1fs, MaxActive=%d, Templates=%d"),
-           EvaluationInterval, MaxActiveEncounters, LivingWorld->GetRoleCatalog().Encounters.Num());
+           TEXT("EncounterDirector initialized: EvalInterval=%.1fs, Templates=%d"),
+           EvaluationInterval, LivingWorld->GetRoleCatalog().Encounters.Num());
 }
 
 void UMythicEncounterDirector::Deinitialize() {
@@ -139,15 +137,7 @@ void UMythicEncounterDirector::EvaluationTick() {
 
     MaybeOfferClearObjectives();
 
-    if (ActiveEncounters.Num() >= MaxActiveEncounters) {
-        return;
-    }
-
     for (const auto& Template : LivingWorld->GetRoleCatalog().Encounters) {
-        if (ActiveEncounters.Num() >= MaxActiveEncounters) {
-            break;
-        }
-
         if (IsOnCooldown(Template.EncounterTag, WorldTime, Template.CooldownSeconds)) {
             continue;
         }
@@ -373,42 +363,32 @@ bool UMythicEncounterDirector::SpawnEncounter(
         }
     }
 
-    FMythicPedSpawnRequest Request;
+    FMythicNpcSpawnRequest Request;
     Request.Cell = Cell;
     Request.Role = Template.Role;
     auto& Manager = Mass->GetMutableEntityManager();
+    Request.Purpose = EMythicNpcPurpose::Encounter;
     if (Species) {
-        Request.Purpose = EMythicPedPurpose::Encounter;
-        Request.Species = Species->SpeciesTag;
-        TArray<FMythicCreaturePedData> Peds;
-        Peds.Reserve(NewEncounter.EntityCount);
-        for (int32 Index = 0; Index < NewEncounter.EntityCount; ++Index) {
-            FMythicCreaturePedData Ped;
-            if (MythicPedFactory::PrepareSpawn(*LivingWorld, Request, Ped)) Peds.Add(MoveTemp(Ped));
-        }
-        NewEncounter.SpawnedEntities = MythicPedFactory::CreateCreatureEntities(Manager, Peds, EMythicPedProjection::Encounter);
+        Request.Kind = Species->SpeciesTag;
+    } else if (Template.Source == EMythicEncounterSource::Ambush) {
+        // The destination is in the target territory. The ambush belongs to its enemy.
+        Request.Purpose = EMythicNpcPurpose::Ambush;
     } else {
-        // The encounter location belongs to the target territory. The ambush originates with the authored enemy host.
-        if (Template.Source == EMythicEncounterSource::Ambush) {
-            Request.Purpose = EMythicPedPurpose::Ambush;
-        } else {
-            Request.Purpose = EMythicPedPurpose::Encounter;
-            const UMythicFactionDatabase::FReadScope Published(*FactionDB);
-            const auto* Source = Published.Find(Faction);
-            if (!Source) return false;
-            Request.Faction = Source->FactionTag;
-        }
-        MythicPedFactory::FRoleBatch Draw;
-        if (!MythicPedFactory::Resolve(*LivingWorld, Request, Draw)) return false;
-        NewEncounter.OriginFaction = Draw.Faction;
-        TArray<FMythicHumanoidPedData> Peds;
-        Peds.Reserve(NewEncounter.EntityCount);
-        for (int32 Index = 0; Index < NewEncounter.EntityCount; ++Index) {
-            FMythicHumanoidPedData Ped;
-            if (MythicPedFactory::PrepareSpawn(*LivingWorld, Request, Draw, Ped)) Peds.Add(MoveTemp(Ped));
-        }
-        NewEncounter.SpawnedEntities = MythicPedFactory::CreateHumanoidEntities(Manager, Peds, EMythicPedProjection::Encounter);
+        const UMythicFactionDatabase::FReadScope Published(*FactionDB);
+        const auto* Source = Published.Find(Faction);
+        if (!Source) return false;
+        Request.Faction = Source->FactionTag;
     }
+    MythicNpcSpawner::FSpawnPlan Draw;
+    if (!MythicNpcSpawner::Resolve(*LivingWorld, Request, Draw)) return false;
+    if (Draw.Faction.IsValid()) NewEncounter.OriginFaction = Draw.Faction;
+    TArray<FMythicNpcSpawn> Members;
+    Members.Reserve(NewEncounter.EntityCount);
+    for (int32 Index = 0; Index < NewEncounter.EntityCount; ++Index) {
+        FMythicNpcSpawn Member;
+        if (MythicNpcSpawner::PrepareSpawn(*LivingWorld, Request, Draw, Member)) Members.Add(MoveTemp(Member));
+    }
+    NewEncounter.SpawnedEntities = MythicNpcSpawner::CreateNpcs(Manager, Members, EMythicNpcParts::Encounter);
 
     if (NewEncounter.SpawnedEntities.IsEmpty()) return false;
     NewEncounter.EncounterId = NextEncounterId++;
@@ -450,8 +430,8 @@ int32 UMythicEncounterDirector::CountPursuers(FGameplayTag Type, const APawn* Ta
 FMythicEncounterResult UMythicEncounterDirector::RequestEncounter(const FMythicEncounterRequest& Request) {
     UWorld* World = GetWorld();
     if (!World || World->bIsTearingDown || World->IsNetMode(NM_Client) || !LivingWorld || !LivingWorld->IsSystemActive()
-        || !TerritoryGrid || ActiveEncounters.Num() >= MaxActiveEncounters || !Request.Type.IsValid()
-        || Request.Count <= 0 || Request.Count > MythicPedFactory::MaxPedsPerRequest || Request.Center.ContainsNaN()
+        || !TerritoryGrid || !Request.Type.IsValid()
+        || Request.Count <= 0 || Request.Center.ContainsNaN()
         || !(Request.MinDistance >= 0.f && Request.MinDistance <= Request.MaxDistance) || !FMath::IsFinite(Request.MaxDistance)) return {};
     auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
     auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
@@ -476,10 +456,10 @@ FMythicEncounterResult UMythicEncounterDirector::RequestEncounter(const FMythicE
 
     const auto Seed = HashCombine(GetTypeHash(Encounter.Cell), HashCombine(NextEncounterId, GetTypeHash(Encounter.Target)));
     FRandomStream Stream(Request.Seed.Get(static_cast<int32>(Seed)));
-    FMythicPedSpawnRequest Spawn;
-    Spawn.Purpose = EMythicPedPurpose::Dispatch;
+    FMythicNpcSpawnRequest Spawn;
+    Spawn.Purpose = EMythicNpcPurpose::Dispatch;
     if (Kind) {
-        Spawn.Species = Kind->SpeciesTag;
+        Spawn.Kind = Kind->SpeciesTag;
     } else {
         const auto* Definition = Named[Stream.RandHelper(Named.Num())];
         Spawn.Role = Definition->Role;
@@ -494,10 +474,14 @@ FMythicEncounterResult UMythicEncounterDirector::RequestEncounter(const FMythicE
     if (Request.Scatter && (!FMath::IsFinite(*Request.Scatter) || *Request.Scatter < 0.f)) return {};
     if (Request.Scatter) Placement.ScatterRadius = *Request.Scatter;
     const double Lift = Placement.CapsuleHalfHeight + UMythicIdentitySettings::Get().GroundClearance;
-    TArray<FMythicHumanoidPedData, TInlineAllocator<MythicPedFactory::MaxPedsPerRequest>> People;
-    TArray<FMythicCreaturePedData, TInlineAllocator<MythicPedFactory::MaxPedsPerRequest>> Others;
-    TArray<FVector, TInlineAllocator<MythicPedFactory::MaxPedsPerRequest>> Positions;
-    MythicPedFactory::FRoleBatch Draw;
+    TArray<FMythicNpcSpawn> Members;
+    TArray<FVector> Positions;
+    const float Diameter = 2.f * Placement.CapsuleRadius;
+    if (!(Diameter > 0.f) || !FMath::IsFinite(Diameter)) return {};
+    THierarchicalHashGrid2D<1, 4, int32> Occupied(Diameter);
+    TArray<int32> Nearby;
+    const FVector Extent(Diameter);
+    MythicNpcSpawner::FSpawnPlan Draw;
     for (int32 Index = 0; Index < Request.Count; ++Index) {
         const float Angle = Stream.FRandRange(0.f, UE_TWO_PI);
         const float Radius = Stream.FRandRange(Request.MinDistance, Request.MaxDistance);
@@ -506,33 +490,29 @@ FMythicEncounterResult UMythicEncounterDirector::RequestEncounter(const FMythicE
         FTransform Site;
         if (!MythicPlacement::FindValidSpawn(World, Placement, Site)) continue;
         Spawn.Location = Site.GetLocation() - FVector::UpVector * Lift;
-        if (Positions.ContainsByPredicate([&](const FVector& Other) {
-                return FVector::DistSquaredXY(Other, Spawn.Location) < FMath::Square(2.f * Placement.CapsuleRadius);
+        Nearby.Reset();
+        Occupied.QuerySmall(FBox(Spawn.Location - Extent, Spawn.Location + Extent), Nearby);
+        if (Nearby.ContainsByPredicate([&](int32 Other) {
+                return FVector::DistSquaredXY(Positions[Other], Spawn.Location) < FMath::Square(Diameter);
             })) continue;
         Spawn.Cell = TerritoryGrid->WorldToCell(Spawn.Location);
         Spawn.Seed = static_cast<int32>(Placement.IdentitySeed);
-        if (Kind) {
-            FMythicCreaturePedData Ped;
-            if (!MythicPedFactory::PrepareSpawn(*LivingWorld, Spawn, Ped)) continue;
-            Others.Add(MoveTemp(Ped));
-        } else {
-            if ((!Draw.Owner || Draw.Cell != Spawn.Cell) && !MythicPedFactory::Resolve(*LivingWorld, Spawn, Draw)) continue;
-            FMythicHumanoidPedData Ped;
-            if (!MythicPedFactory::PrepareSpawn(*LivingWorld, Spawn, Draw, Ped)) continue;
-            People.Add(MoveTemp(Ped));
-        }
-        Positions.Add(Spawn.Location);
+        if ((!Draw.Owner || Draw.Cell != Spawn.Cell) && !MythicNpcSpawner::Resolve(*LivingWorld, Spawn, Draw)) continue;
+        FMythicNpcSpawn Member;
+        if (!MythicNpcSpawner::PrepareSpawn(*LivingWorld, Spawn, Draw, Member)) continue;
+        Members.Add(MoveTemp(Member));
+        Occupied.Add(Positions.Add(Spawn.Location), FBox(Spawn.Location, Spawn.Location));
     }
     if (Positions.IsEmpty()) return {};
     Encounter.OriginFaction = Draw.Faction;
-    Encounter.SpawnedEntities = Kind ? MythicPedFactory::CreateCreatureEntities(Manager, Others, EMythicPedProjection::Encounter)
-        : MythicPedFactory::CreateHumanoidEntities(Manager, People, EMythicPedProjection::Encounter);
+    Encounter.SpawnedEntities = MythicNpcSpawner::CreateNpcs(Manager, Members, EMythicNpcParts::Encounter);
     Encounter.EntityCount = Encounter.SpawnedEntities.Num();
     if (!Encounter.EntityCount) return {};
 
-    TArray<MythicPedFactory::FAgentSite, TInlineAllocator<MythicPedFactory::MaxPedsPerRequest>> Sites;
+    TArray<MythicNpcSpawner::FAgentSite> Sites;
+    Sites.Reserve(Encounter.EntityCount);
     for (int32 i = 0; i < Encounter.EntityCount; ++i) Sites.Add({Encounter.SpawnedEntities[i], Positions[i]});
-    MythicPedFactory::ActivateAgents(Manager, *LivingWorld, Sites);
+    MythicNpcSpawner::ActivateAgents(Manager, *LivingWorld, Sites);
     for (const auto& Site : Sites) {
         auto* Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Site.Entity);
         if (Fight) {
@@ -542,7 +522,7 @@ FMythicEncounterResult UMythicEncounterDirector::RequestEncounter(const FMythicE
             Pose.SetRotation((Request.Center - Site.Position).GetSafeNormal2D().ToOrientationQuat());
         }
         if (!Fight || !Views->Find(Site.Entity)) {
-            MythicPedFactory::ReleaseAgents(Manager, Encounter.SpawnedEntities);
+            MythicNpcSpawner::ReleaseAgents(Manager, Encounter.SpawnedEntities);
             for (auto Entity : Encounter.SpawnedEntities) {
                 LivingWorld->TryRetireEntityIdentity(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId());
                 Manager.DestroyEntity(Entity);
@@ -653,7 +633,7 @@ bool UMythicEncounterDirector::RetireMembers(FMythicActiveEncounter& Encounter) 
                     Fight->RememberUntil = 0.;
                 }
             } else {
-                MythicPedFactory::ReleaseAgents(Manager, MakeArrayView(&Entity, 1));
+                MythicNpcSpawner::ReleaseAgents(Manager, MakeArrayView(&Entity, 1));
                 if (auto* Graph = LivingWorld->GetSocialGraph()) {
                     TArray<FMassEntityHandle> Neighbors;
                     Graph->RemoveAllEdges(Entity, Neighbors);

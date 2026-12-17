@@ -1,5 +1,5 @@
 #include "Misc/AutomationTest.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -78,7 +78,7 @@ bool FMythicIdentityGenerationTest::RunTest(const FString &) {
             MythicTestIdentity::Edit(Person).Faction.Index = static_cast<uint8>(Index);
             const uint32 Seed = static_cast<uint32>(Start);
             if (!TestTrue(TEXT("server generation gives each NPC a distinct id"),
-                MythicPedFactory::CreateGeneratedIdentity(*Registry, EMythicEntityIdentityProvenance::SettlementPopulation,
+                MythicNpcSpawner::CreateGeneratedIdentity(*Registry, EMythicEntityIdentityProvenance::SettlementPopulation,
                     Person, true, Seed) && Registry->GetIdentityCount() == Generated.Num())) return false;
             const FString Name = FMythicNPCGenerator::ReconstructNameFromHash(Person.GetNameSeed(), Person.GetFaction().Index).ToString();
             const uint32 Ending = FMythicNPCGenerator::HashStep(Seed) % Culture.Ends.Num();

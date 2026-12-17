@@ -41,12 +41,12 @@ void AdjustForNeighbours(const FMassEntityManager& Manager, const FNavigationObs
         const float Width = Other->Radius + Radius;
         if (FMath::Abs(Delta.Z) > Width + Speed * Horizon || Delta.SizeSquared2D() > FMath::Square(Speed * Horizon + Width)) continue;
         if (bSeparate && FMath::Abs(Delta.Z) < Width && Delta.SizeSquared2D() < FMath::Square(Width)) {
-            const auto Offset = MythicPedFactory::SeparationOffset(Delta, Width, Other->Radius, Self.Index < Item.Entity.Index);
+            const auto Offset = MythicNpcSpawner::SeparationOffset(Delta, Width, Other->Radius, Self.Index < Item.Entity.Index);
             if (Offset.SizeSquared() > Separation.SizeSquared()) Separation = Offset;
         }
         if (Horizon == 0.f) continue;
         const auto* Motion = Manager.GetFragmentDataPtr<FMassVelocityFragment>(Item.Entity);
-        const float Shift = MythicPedFactory::PassingOffset(Goal, Delta, Motion ? Motion->Value : FVector::ZeroVector, Width, Horizon);
+        const float Shift = MythicNpcSpawner::PassingOffset(Goal, Delta, Motion ? Motion->Value : FVector::ZeroVector, Width, Horizon);
         if (FMath::Abs(Shift) > FMath::Abs(Passing)) Passing = Shift;
     }
     if (Passing != 0.f) {
@@ -74,7 +74,7 @@ void ConfigureMovement(FMassEntityQuery& Agents) {
 }
 
 // Mass runs full avoidance only at high LOD. At medium LOD divide the correction by body size.
-FVector MythicPedFactory::SeparationOffset(const FVector& Delta, float CombinedRadius, float OtherRadius, bool bFirst) {
+FVector MythicNpcSpawner::SeparationOffset(const FVector& Delta, float CombinedRadius, float OtherRadius, bool bFirst) {
     const double Depth = CombinedRadius - Delta.Size2D();
     if (Depth <= 0.) return FVector::ZeroVector;
     const FVector Toward = Delta.GetSafeNormal2D(UE_SMALL_NUMBER, bFirst ? FVector::RightVector : -FVector::RightVector);
@@ -82,7 +82,7 @@ FVector MythicPedFactory::SeparationOffset(const FVector& Delta, float CombinedR
 }
 
 // Bias the desired route before Mass applies separation and edge forces. Opposing agents each prefer their own right.
-float MythicPedFactory::PassingOffset(const FVector& Goal, const FVector& Delta, const FVector& OtherVelocity,
+float MythicNpcSpawner::PassingOffset(const FVector& Goal, const FVector& Delta, const FVector& OtherVelocity,
     float CombinedRadius, float Horizon) {
     const FVector Relative(Goal.X - OtherVelocity.X, Goal.Y - OtherVelocity.Y, 0.);
     const double Closing = FVector::DotProduct(Delta, Relative);
@@ -95,7 +95,7 @@ float MythicPedFactory::PassingOffset(const FVector& Goal, const FVector& Delta,
     return Side > UE_KINDA_SMALL_NUMBER ? -Clearance : Clearance;
 }
 
-FVector MythicPedFactory::IntegrateStride(const FMassMovementParameters& Gait, const FMythicNpcAgentFragment& Agent,
+FVector MythicNpcSpawner::IntegrateStride(const FMassMovementParameters& Gait, const FMythicNpcAgentFragment& Agent,
     const FVector& Previous, const FVector& Force, float Step, float Override) {
     const float Limit = FMath::Min(Agent.TopSpeed(), Override);
     if (Limit <= 0.f) return FVector::ZeroVector;
@@ -256,7 +256,7 @@ void UMythicNpcMovementProcessor::Execute(FMassEntityManager& Manager, FMassExec
             const float Step = Ticks[i].DeltaTime;
             auto& Transform = Transforms[i].GetMutableTransform();
             auto& Motion = Desired[i];
-            Velocity = bWalk ? MythicPedFactory::IntegrateStride(Movement, Routes[i], Velocity, Forces[i].Value, Step,
+            Velocity = bWalk ? MythicNpcSpawner::IntegrateStride(Movement, Routes[i], Velocity, Forces[i].Value, Step,
                 Motion.DesiredMaxSpeedOverride) : FVector::ZeroVector;
             Motion.DesiredVelocity = Velocity;
             Forces[i].Value = FVector::ZeroVector;

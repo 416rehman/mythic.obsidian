@@ -1,7 +1,8 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "Engine/World.h"
+#include "Misc/App.h"
 #include "Misc/AutomationTest.h"
 #include "Tests/Itemization/MythicTestItemCatalog.h"
 
@@ -183,7 +184,7 @@ struct FMythicWorldClockFixture {
         const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
         auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         MythicTestIdentity::SetRole(Identity, Role, Faction);
-        if (!MythicPedFactory::CreateGeneratedIdentity(*Registry,
+        if (!MythicNpcSpawner::CreateGeneratedIdentity(*Registry,
                 EMythicEntityIdentityProvenance::SettlementPopulation, Identity, true)) {
             Manager.DestroyEntity(Entity);
             return {};
@@ -1083,6 +1084,30 @@ bool FMythicClockServerTimeFilterTest::RunTest(const FString &) {
     if (!State) State = MythicSessionFixture::Install(Server.World);
     if (!TestNotNull(TEXT("GameState installed for server-time filter test"), State)) return false;
 
+    {
+        auto* WorldSettings = Server.World->GetWorldSettings();
+        TGuardValue<bool> NetworkFrame(State->bUseAuthorityFrameTime, true);
+        const double Start = FApp::GetCurrentTime();
+        const double Limit = WorldSettings->MaxUndilatedFrameTime;
+        const double Before = FMath::Clamp(FPlatformTime::Seconds() - Start, 0., Limit);
+        const double Elapsed = State->GetServerWorldTimeSeconds() - Server.World->GetTimeSeconds();
+        const double After = FMath::Clamp(FPlatformTime::Seconds() - Start, 0., Limit);
+        TestTrue(TEXT("The network reading includes time spent since frame start"), Elapsed >= Before && Elapsed <= After);
+        const float Dilation = WorldSettings->TimeDilation;
+        WorldSettings->SetTimeDilation(Dilation * .5f);
+        TestEqual(TEXT("Dilated simulation stays on world time"), State->GetServerWorldTimeSeconds(), Server.World->GetTimeSeconds());
+        WorldSettings->SetTimeDilation(Dilation);
+        bool bSimulationRead = false;
+        const auto Handle = FWorldDelegates::OnWorldPreActorTick.AddLambda([&](UWorld* World, ELevelTick, float) {
+            if (World != Server.World) return;
+            bSimulationRead = true;
+            TestEqual(TEXT("Effects in one tick share the simulation timestamp"), State->GetServerWorldTimeSeconds(), World->GetTimeSeconds());
+        });
+        Server.World->Tick(LEVELTICK_All, 0.f);
+        FWorldDelegates::OnWorldPreActorTick.Remove(Handle);
+        TestTrue(TEXT("Read the clock during simulation"), bSimulationRead);
+    }
+
     const auto *Settings = Server.Time;
     const double Snap = Settings->ServerTimeSnapThresholdSeconds;
     const int32 Window = FMath::Max(1, Settings->ServerTimeFilterWindowSize);
@@ -1141,6 +1166,15 @@ bool FMythicClockServerTimeFilterTest::RunTest(const FString &) {
         State->RecordServerTimeSample(400.0 + i - Shift, 390.0 + i, 0.0);
     }
     TestNearlyEqual(TEXT("a consistent change settles within the window"), State->PreciseServerTimeDelta, 10. - Shift);
+
+    for (int32 i = 0; i < SnapConfirm; ++i) {
+        State->RecordServerTimeSample(500.0 + i, 490.0 + i, 0.0);
+        if (i + 1 < SnapConfirm) {
+            TestNearlyEqual(TEXT("An isolated early reading cannot push the clock ahead"), State->PreciseServerTimeDelta, 10. - Shift);
+        }
+    }
+    TestTrue(TEXT("Confirmed receipt times lift a delayed median without snapping"),
+             State->PreciseServerTimeDelta > 10. - Shift && State->PreciseServerTimeDelta < 10.);
 
     for (int32 i = 0; i < Window; ++i) {
         State->RecordServerTimeSample(100.0 + i, 90.0 + i, MaxLag * 4.0);

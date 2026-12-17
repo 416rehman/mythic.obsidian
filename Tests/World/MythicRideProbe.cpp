@@ -34,11 +34,12 @@
 #include "Tests/MythicTestControls.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "UI/Nameplate/MythicNameplateDirector.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
@@ -68,7 +69,7 @@ void FaceOpenGround(APlayerController& Driver, const AMythicRiddenPawn& Seat) {
 
 const UMythicContextActionDefinition* RideAction(const FMythicNpcFrame& Frame) {
     if (Frame.IsStationary()) return nullptr;
-    const auto& Kinds = MythicPedFactory::GetKinds();
+    const auto& Kinds = MythicNpcSpawner::GetKinds();
     const auto* Profile = Kinds.Species.FindRef(Frame.KindIndex);
     const auto* Kind = Profile ? Kinds.ByTag.FindRef(Profile->SpeciesTag) : nullptr;
     return Kind ? Kind->Riding.Action.Get() : nullptr;
@@ -194,7 +195,7 @@ void FMythicRideProbe::Approach(APlayerController& PC, UWorld& World, double Dur
     if (!View || !View->Frame.Vitality) return;
     const auto* Action = RideAction(View->Frame);
     if (!Action) return;
-    const auto Target = View->ContactAt(World.GetTimeSeconds()).Center;
+    const auto Target = View->ContactAt(UMythicClockSubsystem::Now(World)).Center;
     const auto ToTarget = Target - At;
     MythicTestControls::AimAt(PC, At, Target);
     if (Rides == 0) {

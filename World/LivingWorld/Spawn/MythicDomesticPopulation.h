@@ -1,6 +1,6 @@
 #pragma once
 
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "Interaction/ContextActions/MythicContextActionProvider.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/Farming/MythicLivestockGenome.h"
@@ -74,11 +74,11 @@ public:
         TArray<FMythicPen> Sites;
         TArray<FEntry> Rows;
         TSet<FMythicEntityId> Subjects;
-        TArray<FMythicCreaturePedData> Peds;
+        TArray<FMythicNpcSpawn> NpcRows;
     };
 
     void Initialize(UMythicLivingWorldSubsystem& Living);
-    FMassEntityHandle Add(const FMythicPedSpawnRequest& Request, FEntry Entry);
+    FMassEntityHandle Add(const FMythicNpcSpawnRequest& Request, FEntry Entry);
     FMythicEntityId PlaceMount(FGuid Placement, FGameplayTag Kind, const FTransform& Feet,
         const FMythicEntityId& Keeper = {});
     FMythicEntityId SelectedMount(const FMythicEntityId& Keeper) const;

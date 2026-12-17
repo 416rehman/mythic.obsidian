@@ -116,7 +116,7 @@ bool FMythicResidentTraversalTest::RunTest(const FString&) {
         Inputs.NameSeed = 19;
         Inputs.Faction = Resident.Faction;
         Inputs.RoleTag = Resident.RoleTag;
-        Inputs.KindTag = MythicPedFactory::GetKinds().RoleKind->Profile.SpeciesTag;
+        Inputs.KindTag = MythicNpcSpawner::GetKinds().RoleKind->Profile.SpeciesTag;
         Identity.Cell = Resident.WorkCell;
         Identity.bHasSpawnOverride = true;
         auto& Schedule = Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity);
@@ -139,12 +139,12 @@ bool FMythicResidentTraversalTest::RunTest(const FString&) {
     Advance(Arrival - .01);
     TestTrue(TEXT("The resident cannot arrive before their travel time"), Cell() == Resident.WorkCell);
     const auto* Grid = Living->GetTerritoryGrid();
-    MythicPedFactory::ActivateAgents(Manager, *Living, {{Entity, Grid->CellToWorld(Cell())}});
+    MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Entity, Grid->CellToWorld(Cell())}});
     Advance(Arrival + 2.);
     const auto* Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity);
     TestTrue(TEXT("A nearby agent walks home without skipping a cell"),
         Agent && Agent->bTravel && Agent->Destination == Grid->CellToWorld(Resident.HomeCell) && Cell() == Resident.WorkCell);
-    MythicPedFactory::ReleaseAgents(Manager, {Entity});
+    MythicNpcSpawner::ReleaseAgents(Manager, {Entity});
     Advance(Arrival + 3.);
     auto& Dormant = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
     bool bAtAnchor;
@@ -157,7 +157,8 @@ bool FMythicResidentTraversalTest::RunTest(const FString&) {
     TestTrue(TEXT("Actual Mass processing moved the same resident home"), Cell() == Resident.HomeCell);
     TestTrue(TEXT("The authority registry agrees immediately"), Registry->FindResident(Id)->LastCell == Cell());
     auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-    TestTrue(TEXT("Prior placement was discarded, identity stayed stable"), !Identity.bHasSpawnOverride && Identity.GetEntityId() == Id);
+    TestTrue(TEXT("Crossing a cell discards the old floor without making a new arrival"),
+        Identity.bHasEnteredWorld && !Identity.bHasSpawnOverride && Identity.GetEntityId() == Id);
     const FVector First = Identity.NextAdmissionPoint(*Grid, Radius, bAtAnchor);
     const FVector Retry = Identity.NextAdmissionPoint(*Grid, Radius, bAtAnchor);
     TestTrue(TEXT("A rejected site can be retried elsewhere in the scheduled cell"), !bAtAnchor && First != Retry
@@ -287,7 +288,7 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
         TestEqual(TEXT("The save follows the current cell"), Saved.Placement.GetLocation(), Grid.CellToWorld(Identity.Cell));
         Identity.Cell = Original;
     }
-    MythicPedFactory::ActivateAgents(Manager, *Living, {{First.Entity, Feet}});
+    MythicNpcSpawner::ActivateAgents(Manager, *Living, {{First.Entity, Feet}});
     auto* Host = Living->ClaimHit(First.Entity, Id);
     if (!TestNotNull(TEXT("A real hit leases GAS to the designer's resident"), Host)) return false;
     auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
@@ -333,7 +334,7 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
         Registry->Find(Key)->SpawnsEver == 1 && Second.EntityId == Id && Manager.IsEntityValid(Second.Entity)
         && Second.Placement.GetLocation().Equals(Moved, 1.) && Records->FindResident(Id))) return false;
 
-    MythicPedFactory::ActivateAgents(Manager, *Living, {{Second.Entity, Second.Placement.GetLocation()}});
+    MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Second.Entity, Second.Placement.GetLocation()}});
     auto* Rebound = Living->ClaimHit(Second.Entity, Id);
     if (!TestNotNull(TEXT("The restored resident accepts a hit"), Rebound)) return false;
     FMythicCondition Restored;
@@ -364,33 +365,33 @@ bool FMythicAmbientKindsTest::RunTest(const FString&) {
     auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     const auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
     auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
-    TArray<FMythicCreaturePedData> Population;
-    TArray<MythicPedFactory::FAgentSite> Sites;
+    TArray<FMythicNpcSpawn> Population;
+    TArray<MythicNpcSpawner::FAgentSite> Sites;
     for (const auto& Entry : Living->GetCreatureSpeciesRows()) {
         const auto& Row = *Entry.Value;
-        FMythicPedSpawnRequest Request;
-        Request.Purpose = EMythicPedPurpose::Ecology;
-        Request.Species = Row.SpeciesTag;
+        FMythicNpcSpawnRequest Request;
+        Request.Purpose = EMythicNpcPurpose::Ecology;
+        Request.Kind = Row.SpeciesTag;
         Request.Location = FVector(500. * Entry.Key, 0., 0.);
         Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
         if (Row.Habitat == EMythicCreatureHabitat::Domestic) Request.LivestockRadius = UMythicPopulationSettings::Get().PenRadius;
-        if (!TestTrue(Row.SpeciesTag.ToString(), MythicPedFactory::PrepareSpawn(*Living, Request, Population.AddDefaulted_GetRef()))) return false;
+        if (!TestTrue(Row.SpeciesTag.ToString(), MythicNpcSpawner::PrepareSpawn(*Living, Request, Population.AddDefaulted_GetRef()))) return false;
         Sites.Add({{}, Request.Location});
     }
-    const auto Entities = MythicPedFactory::CreateCreatureEntities(Manager, Population);
+    const auto Entities = MythicNpcSpawner::CreateNpcs(Manager, Population);
     if (!TestTrue(TEXT("Every ecology profile produced a record"), !Entities.IsEmpty() && Entities.Num() == Sites.Num())) return false;
     for (int32 i = 0; i < Sites.Num(); ++i) Sites[i].Entity = Entities[i];
-    MythicPedFactory::ActivateAgents(Manager, *Living, Sites);
+    MythicNpcSpawner::ActivateAgents(Manager, *Living, Sites);
     for (int32 i = 0; i < Entities.Num(); ++i) {
         const auto Entity = Entities[i];
         const auto* View = Views->Find(Entity);
         const auto& Record = Population[i];
         TestTrue(Record.Identity.GetKindTag().ToString() + TEXT(" publishes its appearance before any fight"),
-            View && View->Frame.Instance.IsValid() && View->Frame.KindIndex == Record.Creature.SpeciesId
+            View && View->Frame.Instance.IsValid() && View->Frame.KindIndex == Record.Habitat.SpeciesId
             && !View->Frame.PublicIdentity.IsNone() && !View->Frame.Motion.bHasSlot
             && !Living->FindHusk(Entity) && !Living->FindEmbodiedActor(Entity));
     }
-    MythicPedFactory::ReleaseAgents(Manager, Entities);
+    MythicNpcSpawner::ReleaseAgents(Manager, Entities);
     for (const auto Entity : Entities) {
         TestTrue(TEXT("Leaving the active area withdraws the frame and keeps the record"), !Views->Find(Entity) && Manager.IsEntityActive(Entity));
     }
@@ -432,9 +433,9 @@ bool FMythicPenRestoreTest::RunTest(const FString&) {
         && !GateView.GetPublicVitalitySnapshot().bValid && !GateView.GetOwner()
         && UMythicEntityActionGrantComponent::ResolveSubjectOwner(World, Initial) == Stock);
     const auto Center = Stock->FindPen(Site)->Center();
-    FMythicPedSpawnRequest Request;
-    Request.Purpose = EMythicPedPurpose::Pen;
-    Request.Species = Kind->Profile.SpeciesTag;
+    FMythicNpcSpawnRequest Request;
+    Request.Purpose = EMythicNpcPurpose::Pen;
+    Request.Kind = Kind->Profile.SpeciesTag;
     Request.Location = Center;
     Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Center);
     Request.LivestockRadius = Policy.PenRadius;
@@ -460,11 +461,11 @@ bool FMythicPenRestoreTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("One stock addition creates one permanent NPC"), Sheep.IsSet() && Stock->Members(Site).Num() == 1
         && Identities->GetIdentityCount() == Before + 1)) return false;
     const auto Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Sheep).GetEntityId();
-    const auto& Animal = Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Sheep);
+    const auto& Animal = Manager.GetFragmentDataChecked<FMythicHabitatFragment>(Sheep);
     TestTrue(TEXT("An owned sheep has a distinct pasture and provenance"),
         Animal.bPlayerOwned && Animal.LivestockRadius == Policy.PenRadius
         && Identities->FindIdentityRecord(Id)->Provenance == EMythicEntityIdentityProvenance::Domestic);
-    MythicPedFactory::ActivateAgents(Manager, *Living, {{Sheep, Center}});
+    MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Sheep, Center}});
     const auto& Agent = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Sheep);
     TestTrue(TEXT("The sheep shares normal navigation and presentation without a pawn"),
         Agent.Anchor.Equals(Center) && Agent.RoamRadius <= Policy.PenRadius && Views->Find(Sheep) && !Living->FindEmbodiedActor(Sheep));
@@ -529,18 +530,18 @@ bool FMythicSameKindContactTest::RunTest(const FString&) {
     if (!World) return false;
     auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
-    FMythicPedSpawnRequest Request;
-    Request.Purpose = EMythicPedPurpose::Ecology;
-    Request.Species = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Goat.Mountain"));
+    FMythicNpcSpawnRequest Request;
+    Request.Purpose = EMythicNpcPurpose::Ecology;
+    Request.Kind = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Goat.Mountain"));
     Request.Location = FVector(-4976., -52289., -16400.);
     Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
-    FMythicCreaturePedData Pair[2];
+    FMythicNpcSpawn Pair[2];
     for (auto& Member : Pair) {
-        if (!MythicPedFactory::PrepareSpawn(*Living, Request, Member)) return false;
+        if (!MythicNpcSpawner::PrepareSpawn(*Living, Request, Member)) return false;
     }
-    const auto Herd = MythicPedFactory::CreateCreatureEntities(Manager, Pair);
+    const auto Herd = MythicNpcSpawner::CreateNpcs(Manager, Pair);
     if (Herd.Num() != 2) return false;
-    MythicPedFactory::ActivateAgents(Manager, *Living, {{Herd[0], Request.Location}, {Herd[1], Request.Location + FVector(150., 50., 40.)}});
+    MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Herd[0], Request.Location}, {Herd[1], Request.Location + FVector(150., 50., 40.)}});
     for (auto Entity : Herd) Manager.SwapTagsForEntity(Entity, FMassLowLODTag::StaticStruct(), FMassHighLODTag::StaticStruct());
     TStrongObjectPtr<UMassNavigationObstacleGridProcessor> Grid(NewObject<UMassNavigationObstacleGridProcessor>(World));
     Grid->CallInitialize(World, Manager.AsShared());
@@ -636,19 +637,19 @@ bool FMythicPenPredationTest::RunTest(const FString& Parameters) {
     auto* Stock = Living->GetDomesticPopulation();
     auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
     const bool bWild = Parameters == TEXT("Wild");
-    FMythicPedSpawnRequest Request;
+    FMythicNpcSpawnRequest Request;
     Request.Seed = 817;
     FVector Center(35000., 42000., 15000.);
     FMythicEntityId Site;
     FMassEntityHandle Prey;
     if (bWild) {
-        Request.Purpose = EMythicPedPurpose::Ecology;
-        Request.Species = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Goat.Plains"));
+        Request.Purpose = EMythicNpcPurpose::Ecology;
+        Request.Kind = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Goat.Plains"));
         Request.Location = Center;
         Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Center);
-        FMythicCreaturePedData Goat;
-        if (!MythicPedFactory::PrepareSpawn(*Living, Request, Goat)) return false;
-        const auto Herd = MythicPedFactory::CreateCreatureEntities(Manager, {Goat}, EMythicPedProjection::Debug);
+        FMythicNpcSpawn Goat;
+        if (!MythicNpcSpawner::PrepareSpawn(*Living, Request, Goat)) return false;
+        const auto Herd = MythicNpcSpawner::CreateNpcs(Manager, {Goat}, EMythicNpcParts::Debug);
         if (Herd.Num() != 1) return false;
         Prey = Herd[0];
     } else {
@@ -657,8 +658,8 @@ bool FMythicPenPredationTest::RunTest(const FString& Parameters) {
         Site = Stock->Deploy(Keeper, Gate);
         if (!Site.IsValid()) return false;
         Center = Stock->FindPen(Site)->Center();
-        Request.Purpose = EMythicPedPurpose::Pen;
-        Request.Species = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Sheep"));
+        Request.Purpose = EMythicNpcPurpose::Pen;
+        Request.Kind = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Sheep"));
         Request.Location = Center;
         Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Center);
         Request.LivestockRadius = UMythicPopulationSettings::Get().PenRadius;
@@ -671,17 +672,17 @@ bool FMythicPenPredationTest::RunTest(const FString& Parameters) {
         Prey = Stock->Add(Request, Admission);
     }
     if (!Prey.IsSet()) return false;
-    Request.Purpose = EMythicPedPurpose::Ecology;
+    Request.Purpose = EMythicNpcPurpose::Ecology;
     Request.Seed = 118;
-    Request.Species = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Wolf"));
+    Request.Kind = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Wolf"));
     Request.LivestockRadius = 0.f;
-    FMythicCreaturePedData Ped;
-    if (!MythicPedFactory::PrepareSpawn(*Living, Request, Ped)) return false;
+    FMythicNpcSpawn NpcRow;
+    if (!MythicNpcSpawner::PrepareSpawn(*Living, Request, NpcRow)) return false;
     // The seeded projection keeps body size and temperament stable across test worlds.
-    const auto Pack = MythicPedFactory::CreateCreatureEntities(Manager, {Ped}, EMythicPedProjection::Debug);
+    const auto Pack = MythicNpcSpawner::CreateNpcs(Manager, {NpcRow}, EMythicNpcParts::Debug);
     if (Pack.Num() != 1) return false;
     const auto Wolf = Pack[0];
-    MythicPedFactory::ActivateAgents(Manager, *Living, {{Prey, Center}, {Wolf, Center - FVector::ForwardVector * 85.}});
+    MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Prey, Center}, {Wolf, Center - FVector::ForwardVector * 85.}});
     const auto Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Prey).GetEntityId();
     const auto Hunter = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Wolf).GetEntityId();
     float Hunger = 0.f;
@@ -790,7 +791,7 @@ bool FMythicPracticeTargetTest::RunTest(const FString&) {
     const auto* Target = Records->FindResident(Practice.EntityId);
     TestTrue(TEXT("The training target has no employer or inventory"), Target && !Target->Faction.IsValid()
         && Target->Possessions.IsEmpty() && Practice.bStationary && Practice.NamedType == Post->NamedType);
-    MythicPedFactory::ActivateAgents(Manager, *Living, {{Practice.Entity, Practice.Placement.GetLocation()}});
+    MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Practice.Entity, Practice.Placement.GetLocation()}});
     const auto* Shown = Views->Find(Practice.Entity);
     if (!TestTrue(TEXT("A mounted post needs no outfit or skeletal draw"), Shown && Shown->Frame.IsStationary()
         && Shown->Frame.Outfit.Parts.IsEmpty() && Shown->Frame.Cover().IsValid())) return false;

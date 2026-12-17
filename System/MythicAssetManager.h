@@ -4,7 +4,7 @@
 #include "Engine/StreamableManager.h"
 #include "MythicAssetManager.generated.h"
 
-namespace MythicPedFactory { struct FSpawnCatalog; struct FRoleCatalog; }
+namespace MythicNpcSpawner { struct FSpawnCatalog; struct FRoleCatalog; }
 class UCraftableFragment;
 class UItemDefinition;
 class UConversionRecipe;
@@ -17,8 +17,8 @@ public:
     UMythicAssetManager() {}
     virtual void StartInitialLoading() override;
 
-    const MythicPedFactory::FSpawnCatalog& GetNpcKinds();
-    const MythicPedFactory::FRoleCatalog& GetNpcRoles();
+    const MythicNpcSpawner::FSpawnCatalog& GetNpcKinds();
+    const MythicNpcSpawner::FRoleCatalog& GetNpcRoles();
     static UMythicAssetManager &Get();
 
 
@@ -48,8 +48,8 @@ public:
     static const FPrimaryAssetType ProficiencyDefinitionType;
 
 private:
-    TSharedPtr<const MythicPedFactory::FSpawnCatalog> NpcKinds;
-    TSharedPtr<const MythicPedFactory::FRoleCatalog> NpcRoles;
+    TSharedPtr<const MythicNpcSpawner::FSpawnCatalog> NpcKinds;
+    TSharedPtr<const MythicNpcSpawner::FRoleCatalog> NpcRoles;
     TMap<FSoftObjectPath, TSharedPtr<FStreamableHandle>> ActiveHandles;
 
     void StoreHandle(const FSoftObjectPath &AssetPath, TSharedPtr<FStreamableHandle> Handle);

@@ -1,5 +1,5 @@
 #include "MythicPlayerRegistrySubsystem.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Player/MythicCharacter.h"
 #include "MythicPlayerState.h"
@@ -151,7 +151,7 @@ void UMythicPlayerRegistrySubsystem::RegisterPlayerEntity(const FMythicEntityPre
 
     UCharacterMovementComponent *Movement = Player->GetCharacterMovement();
     auto Builder = Mass->GetMutableEntityManager().MakeEntityBuilder();
-    Builder.Add_GetRef<FMythicIdentityFragment>() = MythicPedFactory::LinkPlayer(Id, Component->GetAuthorityKind());
+    Builder.Add_GetRef<FMythicIdentityFragment>() = MythicNpcSpawner::LinkPlayer(Id, Component->GetAuthorityKind());
     Builder.Add_GetRef<FCharacterMovementComponentWrapperFragment>().Component = Movement;
     const UCapsuleComponent *Capsule = Player->GetCapsuleComponent();
     const float CapsuleRadius = Capsule ? Capsule->GetScaledCapsuleRadius() : 0.0f;

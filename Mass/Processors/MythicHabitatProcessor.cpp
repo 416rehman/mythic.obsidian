@@ -15,7 +15,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Death/MythicCorpseHazardSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
@@ -65,10 +65,10 @@ UMythicHabitatProcessor::UMythicHabitatProcessor() : Members(*this) {
 void UMythicHabitatProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &) {
     Members.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     Members.AddTagRequirement<FMythicEncounterEntityTag>(EMassFragmentPresence::None);
-    Members.AddTagRequirement<FMythicDebugPedTag>(EMassFragmentPresence::None);
+    Members.AddTagRequirement<FMythicDebugNpcTag>(EMassFragmentPresence::None);
     Members.AddRequirement<FMythicPlacementFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
     Members.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
-    Members.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly);
+    Members.AddRequirement<FMythicHabitatFragment>(EMassFragmentAccess::ReadOnly);
 }
 
 bool UMythicHabitatProcessor::IsLivestockEligible(const FMythicSpawnPoint &Anchor, const FMythicCreatureSpeciesRow &Kind) {
@@ -174,7 +174,7 @@ void UMythicHabitatProcessor::Retire(UMythicLivingWorldSubsystem &Living, const 
     Members.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
         if (Budget <= 0) return;
         const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
-        const auto Rows = Chunk.GetFragmentView<FMythicCreatureFragment>();
+        const auto Rows = Chunk.GetFragmentView<FMythicHabitatFragment>();
         for (int32 Index = 0; Index < Chunk.GetNumEntities() && Budget > 0; ++Index) {
             const auto &Row = Rows[Index];
             const auto &Identity = Identities[Index];
@@ -219,17 +219,17 @@ void UMythicHabitatProcessor::Execute(FMassEntityManager &, FMassExecutionContex
         Now = Clock->GetWorldTime();
     }
 
-    TArray<FMythicCreaturePedData> Batch;
+    TArray<FMythicNpcSpawn> Batch;
     const int32 End = NextMember + FMath::Min(Budget, Pending.Num() - NextMember);
     Batch.Reserve(End - NextMember);
     for (; NextMember < End; ++NextMember) {
-        FMythicCreaturePedData Ped;
-        if (MythicPedFactory::PrepareSpawn(*Living, Pending[NextMember], Now, Ped)) Batch.Add(MoveTemp(Ped));
+        FMythicNpcSpawn NpcRow;
+        if (MythicNpcSpawner::PrepareSpawn(*Living, Pending[NextMember], Now, NpcRow)) Batch.Add(MoveTemp(NpcRow));
     }
     TRACE_COUNTER_SET(MythicHabitatPending, Pending.Num() - NextMember);
     TRACE_COUNTER_SET(MythicHabitatAdmitted, Batch.Num());
     if (Batch.IsEmpty()) return;
     Context.Defer().PushCommand<FMassDeferredCreateCommand>([Batch = MoveTemp(Batch)](FMassEntityManager &Manager) {
-        MythicPedFactory::CreateCreatureEntities(Manager, Batch);
+        MythicNpcSpawner::CreateNpcs(Manager, Batch);
     });
 }

@@ -11,6 +11,7 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/ConstructorHelpers.h"
+#include <ratio>
 
 #if WITH_EDITOR
 #include "Engine/SkeletalMesh.h"
@@ -195,11 +196,35 @@ void AMythicSettlement::RebuildSpawnCellPreview() {
     }
 }
 
+void FMythicSettlementData::RankHomes() {
+    // A stable order keeps growth from moving a fractional share to a different home each time.
+    FRandomStream Stream(GetTypeHash(CenterCell));
+    HomeRanks.SetNumUninitialized(RasterizedCells.Num());
+    for (int32 Index = 0; Index < HomeRanks.Num(); ++Index) {
+        HomeRanks[Index] = Index;
+        HomeRanks.Swap(Index, Stream.RandHelper(Index + 1));
+    }
+}
+
+int32 FMythicSettlementData::ResidentDemand(double CellSizeCm, int32 FactionPopulation, int64 FactionCapacity) const {
+    if (FactionCapacity <= 0 || FactionPopulation <= 0 || ResidentsPerHectare <= 0.f || CellSizeCm <= 0.) return 0;
+    if (!FMath::IsFinite(ResidentsPerHectare) || !FMath::IsFinite(CellSizeCm)) return 0;
+    const double SideInHectometers = CellSizeCm / std::ratio_divide<std::hecto, std::centi>::num;
+    const double Hectares = RasterizedCells.Num() * FMath::Square(SideInHectometers);
+    const double Occupancy = FMath::Min(1., double(FactionPopulation) / FactionCapacity);
+    return FMath::RoundToInt32(FMath::Min(double(FactionPopulation), Hectares * ResidentsPerHectare * Occupancy));
+}
+
+int32 FMythicSettlementData::HomesInCell(int32 CellIndex, int32 Demand) const {
+    const int32 Cells = HomeRanks.Num();
+    return Demand / Cells + (HomeRanks[CellIndex] < Demand % Cells);
+}
+
 void AMythicSettlement::BeginPlay() {
     Super::BeginPlay();
 
     SettlementData.DisplayName = SettlementName;
-    SettlementData.MaxPopulationDensity = MaxPopulationDensity;
+    SettlementData.ResidentsPerHectare = ResidentsPerHectare;
     SettlementData.SettlementTag = SettlementTag;
     SettlementData.Shops = AuthoredShops;
     SettlementData.bIsCapital = bIsCapital;
@@ -272,6 +297,7 @@ void AMythicSettlement::RasterizeSplineToCells(const UMythicTerritoryGrid *Terri
                          TerritoryGrid->GetWidth(), TerritoryGrid->GetHeight(), SettlementData.RasterizedCells);
 
     SettlementData.CenterCell = ComputeCenterCell(SettlementData.RasterizedCells);
+    SettlementData.RankHomes();
 
     UE_LOG(LogMythSettlement, Log, TEXT("Settlement '%s' rasterized to %d cells (center %d,%d)."),
            *SettlementName.ToString(), SettlementData.RasterizedCells.Num(),

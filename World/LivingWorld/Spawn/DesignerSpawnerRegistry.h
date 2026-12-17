@@ -6,7 +6,7 @@
 #include "DesignerSpawnerRegistry.generated.h"
 
 class UMythicLivingWorldSubsystem;
-struct FMythicPedSpawnRequest;
+struct FMythicNpcSpawnRequest;
 
 struct FMythicPostDuty {
     FMythicFactionId Faction;
@@ -23,7 +23,7 @@ public:
     static constexpr int32 SaveVersion = 3;
 
     void Initialize(UMythicLivingWorldSubsystem& Living);
-    bool Spawn(FName Source, const FMythicPedSpawnRequest& Request, const FTransform& Feet, bool bStationary, bool bFinalLife);
+    bool Spawn(FName Source, const FMythicNpcSpawnRequest& Request, const FTransform& Feet, bool bStationary, bool bFinalLife);
     using FPostChanged = TDelegate<void(const FMythicPostDuty&)>;
     FMythicEntityId BindPost(const FMythicEntityId& Site, FGameplayTag Type, const FTransform& Feet, FPostChanged Changed);
     void UnbindPost(const FMythicEntityId& Id) { Posts.Remove(Id); }

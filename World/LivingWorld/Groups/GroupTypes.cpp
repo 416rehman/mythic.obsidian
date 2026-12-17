@@ -13,7 +13,7 @@ FPrimaryAssetId UMythicNpcGroupDefinition::GetPrimaryAssetId() const {
     return Group.GroupTag.IsValid() ? FPrimaryAssetId(PrimaryAssetType, Group.GroupTag.GetTagName()) : FPrimaryAssetId();
 }
 
-void FMythicGroupTemplate::Validate(const MythicPedFactory::FRoleCatalog& Catalog, TArray<FString>& Errors) const {
+void FMythicGroupTemplate::Validate(const MythicNpcSpawner::FRoleCatalog& Catalog, TArray<FString>& Errors) const {
     auto Reject = [&](const FString& Reason) {
         Errors.Add(FString::Printf(TEXT("%s: %s"), *GroupTag.ToString(), *Reason));
     };
@@ -55,12 +55,11 @@ void FMythicGroupTemplate::Validate(const MythicPedFactory::FRoleCatalog& Catalo
         Maximum += Member.MaxCount;
     }
     if (Leaders != 1) Reject(TEXT("Mark exactly one member slot as the leader."));
-    if (Minimum < 2 || Maximum > MaxGroupMembers) {
-        Reject(FString::Printf(TEXT("A group must have between two and %d members."), MaxGroupMembers));
-    }
+    if (Minimum < 2) Reject(TEXT("A group needs at least two members."));
+    if (Maximum > MAX_int32) Reject(TEXT("The combined member counts exceed the Mass batch index range."));
 }
 
-void MythicPedFactory::LoadGroups(FRoleCatalog& Catalog, EAudit Audit) {
+void MythicNpcSpawner::LoadGroups(FRoleCatalog& Catalog, EAudit Audit) {
     const auto Groups = LoadDefinitions<UMythicNpcGroupDefinition>(Audit == EAudit::LoadAssets, Catalog.Errors);
     Catalog.GroupDefinitions = Groups.Num();
     Catalog.Groups.Reset(Groups.Num());

@@ -19,9 +19,10 @@
 #include "Replication/MythicNpcReplication.h"
 #include "Player/MythicAbilityIntentComponent.h"
 #include "Player/MythicPlayerController.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 
 namespace {
 constexpr double DefaultSpawnDistance = 600.0;
@@ -29,19 +30,19 @@ constexpr double MaxAimSpawnDistance = 7000.0;
 constexpr double MinAimSpawnDistance = 250.0;
 constexpr double MinAimSurfaceNormalZ = 0.5;
 
-void PrintPedSpawnHelp() {
-    UE_LOG(Myth, Display, TEXT("MythSpawnPed [role=Guard] [faction=AzrianRepublic] [count=1] [seed=42]"));
-    UE_LOG(Myth, Display, TEXT("MythSpawnPed species=Wolf count=3 (count supports 1 to 16)"));
+void PrintNpcSpawnHelp() {
+    UE_LOG(Myth, Display, TEXT("MythSpawnNpc [role=Guard] [faction=AzrianRepublic] [count=1] [seed=42]"));
+    UE_LOG(Myth, Display, TEXT("MythSpawnNpc kind=Wolf count=3"));
     UE_LOG(Myth, Display, TEXT("Spawns at your aim or 6 metres ahead. Override with distance=12 direction=ahead|behind|left|right, or at=X,Y,Z (world cm)."));
-    UE_LOG(Myth, Display, TEXT("MythSpawnPed list shows registered roles, living factions and available species."));
+    UE_LOG(Myth, Display, TEXT("MythSpawnNpc list shows registered roles, living factions and available kinds."));
 #if WITH_EDITOR
-    UE_LOG(Myth, Display, TEXT("MythSpawnPed compare reports moving server/client position differences in single-process PIE."));
+    UE_LOG(Myth, Display, TEXT("MythSpawnNpc compare reports moving server/client position differences in single-process PIE."));
 #endif
-    UE_LOG(Myth, Display, TEXT("MythSpawnPed inspect checks drawn agents against the ground and combat queries."));
+    UE_LOG(Myth, Display, TEXT("MythSpawnNpc inspect checks drawn agents against the ground and combat queries."));
     UE_LOG(Myth, Display, TEXT("Cheat spawns can appear in view. LivingWorld still checks navigation and clearance."));
 }
 
-void PrintPedSpawnCatalog(const UMythicLivingWorldSubsystem &LivingWorld) {
+void PrintNpcSpawnCatalog(const UMythicLivingWorldSubsystem &LivingWorld) {
     for (const auto& Role : LivingWorld.GetRoleCatalog().Rows) {
         UE_LOG(Myth, Display, TEXT("  role=%s (%s)"), *Role.Archetype.RoleTag.ToString(), *Role.Archetype.DisplayName.ToString());
     }
@@ -72,7 +73,7 @@ void PrintPedSpawnCatalog(const UMythicLivingWorldSubsystem &LivingWorld) {
         const auto *Species = LivingWorld.FindCreatureSpecies(static_cast<uint8>(Id));
         if (Species) {
             const auto Row = Counts.FindRef(Species->SpeciesId);
-            UE_LOG(Myth, Display, TEXT("  species=%s (%s) active=%d drawn=%d gas=%d"), *Species->SpeciesTag.ToString(),
+            UE_LOG(Myth, Display, TEXT("  kind=%s (%s) active=%d drawn=%d gas=%d"), *Species->SpeciesTag.ToString(),
                 *Species->DisplayName.ToString(), Row.Active, Row.Drawn, Row.WithAbilitySystem);
         }
     }
@@ -126,9 +127,9 @@ void InspectAgents(UWorld& World, const UMythicLivingWorldSubsystem& Living, con
     }
 }
 
-bool ReadPedOptions(const FString &Text, TMap<FString, FString> &Values, FString &Error) {
+bool ReadNpcOptions(const FString &Text, TMap<FString, FString> &Values, FString &Error) {
     constexpr const TCHAR *Keys[] = {
-        TEXT("role"), TEXT("faction"), TEXT("species"), TEXT("count"), TEXT("seed"),
+        TEXT("role"), TEXT("faction"), TEXT("kind"), TEXT("count"), TEXT("seed"),
         TEXT("distance"), TEXT("direction"), TEXT("at")
     };
     const TCHAR *Cursor = *Text;
@@ -162,7 +163,7 @@ bool ReadSpawnTag(const TMap<FString, FString> &Options, const TCHAR *Key, const
     const FString TagText = Value->StartsWith(Prefix, ESearchCase::IgnoreCase) ? *Value : Prefix + *Value;
     Tag = UGameplayTagsManager::Get().RequestGameplayTag(FName(*TagText), false);
     if (!Tag.IsValid()) {
-        Error = FString::Printf(TEXT("Unknown %s '%s'. Use MythSpawnPed list."), Key, **Value);
+        Error = FString::Printf(TEXT("Unknown %s '%s'. Use MythSpawnNpc list."), Key, **Value);
         return false;
     }
     return true;
@@ -182,7 +183,7 @@ bool FindAimedSpawnLocation(const AMythicPlayerController &Controller, const APa
     }
     FHitResult Hit;
     const double TraceLength = MaxAimSpawnDistance + FVector::Distance(Origin, PawnLocation);
-    const FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicPedCheatAim), true, &Pawn);
+    const FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicNpcCheatAim), true, &Pawn);
     if (!Pawn.GetWorld()->LineTraceSingleByChannel(Hit, Origin, Origin + Ray * TraceLength, ECC_Visibility, Query)
         || Hit.ImpactNormal.Z < MinAimSurfaceNormalZ) {
         return false;
@@ -250,7 +251,7 @@ bool ReadSpawnLocation(const TMap<FString, FString> &Options, const AMythicPlaye
     }
     const FVector GroundTraceHeight(0.0, 0.0, 600.0);
     FHitResult Ground;
-    const FCollisionQueryParams GroundQuery(SCENE_QUERY_STAT(MythicPedCheatGround), true, &Pawn);
+    const FCollisionQueryParams GroundQuery(SCENE_QUERY_STAT(MythicNpcCheatGround), true, &Pawn);
     if (Pawn.GetWorld()->LineTraceSingleByObjectType(Ground, Location + GroundTraceHeight, Location - GroundTraceHeight,
             FCollisionObjectQueryParams(ECC_WorldStatic), GroundQuery)) {
         Location.Z = Ground.ImpactPoint.Z;
@@ -261,23 +262,23 @@ bool ReadSpawnLocation(const TMap<FString, FString> &Options, const AMythicPlaye
 
 bool UMythicCheatManager::ProcessConsoleExec(const TCHAR *Cmd, FOutputDevice &Ar, UObject *Executor) {
     const TCHAR *Args = Cmd;
-    if (FParse::Command(&Args, TEXT("MythSpawnPed"))) {
-        MythSpawnPed(Args);
+    if (FParse::Command(&Args, TEXT("MythSpawnNpc"))) {
+        MythSpawnNpc(Args);
         return true;
     }
     return Super::ProcessConsoleExec(Cmd, Ar, Executor);
 }
 
-void UMythicCheatManager::MythSpawnPed(const FString &Options) {
+void UMythicCheatManager::MythSpawnNpc(const FString &Options) {
     const FString Text = Options.TrimStartAndEnd();
     if (Text.Equals(TEXT("help"), ESearchCase::IgnoreCase) || Text == TEXT("?")) {
-        PrintPedSpawnHelp();
+        PrintNpcSpawnHelp();
         return;
     }
     const auto *Controller = Cast<AMythicPlayerController>(GetOuterAPlayerController());
     const APawn *Pawn = Controller ? Controller->GetPawn() : nullptr;
     if (!Controller || !Controller->HasAuthority() || !IsValid(Pawn)) {
-        UE_LOG(Myth, Warning, TEXT("MythSpawnPed needs a possessed player on the host or in standalone."));
+        UE_LOG(Myth, Warning, TEXT("MythSpawnNpc needs a possessed player on the host or in standalone."));
         return;
     }
     UWorld *World = Pawn->GetWorld();
@@ -287,7 +288,7 @@ void UMythicCheatManager::MythSpawnPed(const FString &Options) {
         return;
     }
     if (Text.Equals(TEXT("list"), ESearchCase::IgnoreCase)) {
-        PrintPedSpawnCatalog(*LivingWorld);
+        PrintNpcSpawnCatalog(*LivingWorld);
         return;
     }
 
@@ -306,7 +307,7 @@ void UMythicCheatManager::MythSpawnPed(const FString &Options) {
                 const FVector& Target = Auth->Frame.Motion.Location;
                 const double Distance = FVector::Dist(Pawn->GetActorLocation(), Target);
                 const double Gap = FVector::Dist(Target, View.Frame.Motion.Location);
-                const double VisualGap = FVector::Dist(Target, View.Sample(Client->GetTimeSeconds()).GetLocation());
+                const double VisualGap = FVector::Dist(Target, View.Sample(UMythicClockSubsystem::Now(*Client)).GetLocation());
                 Metrics.Appendf(TEXT("%d,%.0f,%d,%.1f,%.1f "), View.Frame.Instance.EmbodimentGeneration,
                     Distance, Auth->Frame.Motion.Speed, Gap, VisualGap);
             }
@@ -320,36 +321,36 @@ void UMythicCheatManager::MythSpawnPed(const FString &Options) {
         return;
     }
 
-    FMythicPedSpawnRequest Request;
+    FMythicNpcSpawnRequest Request;
     TMap<FString, FString> Values;
     FString Error;
-    if (!ReadPedOptions(Text, Values, Error)
+    if (!ReadNpcOptions(Text, Values, Error)
         || !ReadSpawnTag(Values, TEXT("role"), TEXT("NPC.Role."), Request.Role, Error)
         || !ReadSpawnTag(Values, TEXT("faction"), TEXT("Faction."), Request.Faction, Error)
-        || !ReadSpawnTag(Values, TEXT("species"), TEXT("Npc.Kind."), Request.Species, Error)
+        || !ReadSpawnTag(Values, TEXT("kind"), TEXT("Npc.Kind."), Request.Kind, Error)
         || !ReadSpawnLocation(Values, *Controller, *Pawn, Request.Location, Error)) {
-        UE_LOG(Myth, Warning, TEXT("MythSpawnPed: %s"), *Error);
+        UE_LOG(Myth, Warning, TEXT("MythSpawnNpc: %s"), *Error);
         return;
     }
     if (const FString *Count = Values.Find(TEXT("count")); Count && !LexTryParseString(Request.Count, **Count)) {
-        UE_LOG(Myth, Warning, TEXT("MythSpawnPed count must be an integer."));
+        UE_LOG(Myth, Warning, TEXT("MythSpawnNpc count must be an integer."));
         return;
     }
     if (const FString *Seed = Values.Find(TEXT("seed"))) {
         int32 Value = 0;
         if (!LexTryParseString(Value, **Seed)) {
-            UE_LOG(Myth, Warning, TEXT("MythSpawnPed seed must be an integer."));
+            UE_LOG(Myth, Warning, TEXT("MythSpawnNpc seed must be an integer."));
             return;
         }
         Request.Seed = Value;
     }
 
-    const FMythicPedSpawnResult Result = MythicPedFactory::QueueAmbientPeds(*World, Request);
+    const FMythicNpcSpawnResult Result = MythicNpcSpawner::QueueAmbientNpcs(*World, Request);
     if (Result.Queued > 0) {
-        UE_LOG(Myth, Display, TEXT("MythSpawnPed queued %d/%d at %s for LivingWorld admission."),
+        UE_LOG(Myth, Display, TEXT("MythSpawnNpc queued %d/%d at %s for LivingWorld admission."),
             Result.Queued, Result.Requested, *Request.Location.ToCompactString());
     }
     if (!Result.Error.IsEmpty()) {
-        UE_LOG(Myth, Warning, TEXT("MythSpawnPed: %s"), *Result.Error);
+        UE_LOG(Myth, Warning, TEXT("MythSpawnNpc: %s"), *Result.Error);
     }
 }

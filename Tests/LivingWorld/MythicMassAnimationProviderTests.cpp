@@ -215,7 +215,7 @@ bool FMythicPackCoverageTest::RunTest(const FString&) {
         for (const auto& Slot : Mesh->GetMaterials()) CheckMaterial(Slot.MaterialInterface);
     };
     TSet<FName> Presented;
-    for (const auto& Pair : MythicPedFactory::GetKinds().ByTag) {
+    for (const auto& Pair : MythicNpcSpawner::GetKinds().ByTag) {
         const auto& Kind = *Pair.Value;
         if (Kind.Presentation.Provider.IsNull()) continue;
         const auto* Mesh = Kind.Body.Rig.Get();
@@ -242,7 +242,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWildlifeMassAnimationTest, "Mythic.Livin
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
 bool FMythicWildlifeMassAnimationTest::RunTest(const FString& Parameters) {
-    const auto& Kinds = MythicPedFactory::GetKinds();
+    const auto& Kinds = MythicNpcSpawner::GetKinds();
     const int32 GaitSequences[] = {0, 2, 3};
     TestTrue(TEXT("The shipped catalog includes Mass providers"), Kinds.Providers > 0);
     for (const auto& [Id, Row] : Kinds.Presentation) {

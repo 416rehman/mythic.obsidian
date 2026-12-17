@@ -44,7 +44,7 @@
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
@@ -113,20 +113,20 @@ struct FLifeWorld {
 
 bool BuildHuskAgent(UMythicLivingWorldSubsystem &Living, FMassEntityManager &Manager, const FVector &Location,
                     bool bRevivable, FHuskAgent &Out) {
-    FMythicPedSpawnRequest Request;
+    FMythicNpcSpawnRequest Request;
     Request.Location = Location;
     Request.Cell = Living.GetTerritoryGrid()->WorldToCell(Location);
     Request.Role = MythicTestIdentity::GuardRole();
-    MythicPedFactory::FRoleBatch Roles;
-    FMythicHumanoidPedData Ped;
-    if (!MythicPedFactory::Resolve(Living, Request, Roles) || !MythicPedFactory::PrepareSpawn(Living, Request, Roles, Ped)) return false;
-    const auto Created = MythicPedFactory::CreateHumanoidEntities(Manager, MakeArrayView(&Ped, 1));
+    MythicNpcSpawner::FSpawnPlan Roles;
+    FMythicNpcSpawn NpcRow;
+    if (!MythicNpcSpawner::Resolve(Living, Request, Roles) || !MythicNpcSpawner::PrepareSpawn(Living, Request, Roles, NpcRow)) return false;
+    const auto Created = MythicNpcSpawner::CreateNpcs(Manager, MakeArrayView(&NpcRow, 1));
     if (Created.IsEmpty()) return false;
     Out.Entity = Created[0];
-    Out.EntityId = Ped.Identity.GetEntityId();
+    Out.EntityId = NpcRow.Identity.GetEntityId();
     Manager.GetFragmentDataChecked<FMythicConditionFragment>(Out.Entity).Values.Life.bRevivable = bRevivable;
-    const MythicPedFactory::FAgentSite Site{Out.Entity, Location};
-    MythicPedFactory::ActivateAgents(Manager, Living, MakeArrayView(&Site, 1));
+    const MythicNpcSpawner::FAgentSite Site{Out.Entity, Location};
+    MythicNpcSpawner::ActivateAgents(Manager, Living, MakeArrayView(&Site, 1));
     auto *Body = Living.ClaimHit(Out.Entity, Out.EntityId);
     if (!Body) return false;
     Out.Actor = Body;

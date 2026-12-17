@@ -20,27 +20,27 @@
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 namespace {
 bool ProfileDeathFilters(FAutomationTestBase& Test, UWorld& World, UMythicLivingWorldSubsystem& Living,
-    FMassEntityManager& Manager, const FMythicPedSpawnRequest& Request, int32 Population, int32 Passes) {
+    FMassEntityManager& Manager, const FMythicNpcSpawnRequest& Request, int32 Population, int32 Passes) {
     if (!Test.TestTrue(TEXT("A paired sample needs both a population and a pass count"), Population >= 2 && Passes > 0)) return false;
 
-    TArray<FMythicCreaturePedData> Hunters;
+    TArray<FMythicNpcSpawn> Hunters;
     Hunters.Reserve(Population);
     for (int32 Index = 0; Index < Population; ++Index) {
-        if (!MythicPedFactory::PrepareSpawn(Living, Request, Hunters.AddDefaulted_GetRef())) return false;
+        if (!MythicNpcSpawner::PrepareSpawn(Living, Request, Hunters.AddDefaulted_GetRef())) return false;
     }
     // Keep this batch distinct from the world's other wildlife while measuring the same fragments.
-    MythicPedFactory::CreateCreatureEntities(Manager, Hunters, EMythicPedProjection::Debug);
+    MythicNpcSpawner::CreateNpcs(Manager, Hunters, EMythicNpcParts::Debug);
     FMassEntityQuery All(Manager.AsShared()), Alive(Manager.AsShared());
     for (auto* Query : {&All, &Alive}) {
         Query->AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
-        Query->AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::All);
-        Query->AddTagRequirement<FMythicDebugPedTag>(EMassFragmentPresence::All);
+        Query->AddRequirement<FMythicHabitatFragment>(EMassFragmentAccess::ReadOnly);
+        Query->AddTagRequirement<FMythicDebugNpcTag>(EMassFragmentPresence::All);
     }
     Alive.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     FMassExecutionContext Context(Manager);
@@ -126,12 +126,12 @@ bool FMythicMassDeathTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("The authority has a live population and signal bus"), Living && Living->IsSystemActive() && Mass && Signals)) return false;
     auto* Registry = Living->GetPersistentNPCRegistry();
     auto& Manager = Mass->GetMutableEntityManager();
-    FMythicPedSpawnRequest Request;
-    Request.Purpose = EMythicPedPurpose::Ecology;
+    FMythicNpcSpawnRequest Request;
+    Request.Purpose = EMythicNpcPurpose::Ecology;
     Request.Cell = Living->GetTerritoryGrid()->WorldToCell(FVector::ZeroVector);
     for (const auto& [Id, Kind] : Living->GetCreatureSpeciesRows()) {
         if (Kind->Habitat != EMythicCreatureHabitat::Domestic && Living->GetKindRelations().Hunts(Living->GetKindRelations().FromSource(Id))) {
-            Request.Species = Kind->SpeciesTag;
+            Request.Kind = Kind->SpeciesTag;
             break;
         }
     }
@@ -141,15 +141,15 @@ bool FMythicMassDeathTest::RunTest(const FString&) {
     const bool bPasses = FParse::Value(FCommandLine::Get(), TEXT("MythicMassDeathPasses="), Passes);
     if ((bPopulation || bPasses) && !ProfileDeathFilters(*this, *World, *Living, Manager, Request, Population, Passes)) return false;
 
-    FMythicCreaturePedData Victim, Survivor;
+    FMythicNpcSpawn Victim, Survivor;
     if (!TestTrue(TEXT("Two hunters from the shipped catalog share a cell"),
-            MythicPedFactory::PrepareSpawn(*Living, Request, Victim) && MythicPedFactory::PrepareSpawn(*Living, Request, Survivor))) return false;
-    const FMythicCreaturePedData Hunters[] = {Victim, Survivor};
-    MythicPedFactory::CreateCreatureEntities(Manager, MakeArrayView(Hunters));
+            MythicNpcSpawner::PrepareSpawn(*Living, Request, Victim) && MythicNpcSpawner::PrepareSpawn(*Living, Request, Survivor))) return false;
+    const FMythicNpcSpawn Hunters[] = {Victim, Survivor};
+    MythicNpcSpawner::CreateNpcs(Manager, MakeArrayView(Hunters));
 
     FMassEntityHandle Dead, Live;
     FMassEntityQuery Query(Manager.AsShared());
-    Query.AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::All);
+    Query.AddRequirement<FMythicHabitatFragment>(EMassFragmentAccess::ReadOnly);
     Query.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     {
         FMassExecutionContext Context(Manager);
@@ -197,8 +197,8 @@ bool FMythicMassDeathTest::RunTest(const FString&) {
     };
     Run(*NewObject<UMythicCreatureEcologyProcessor>(World));
     TestEqual(TEXT("The dead archetype no longer feeds ecology"),
-        Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Dead).CurrentAggression, Victim.Creature.CurrentAggression);
-    const auto& Hunter = Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Live);
+        Manager.GetFragmentDataChecked<FMythicHabitatFragment>(Dead).CurrentAggression, Victim.Habitat.CurrentAggression);
+    const auto& Hunter = Manager.GetFragmentDataChecked<FMythicHabitatFragment>(Live);
     TestEqual(TEXT("The live archetype still feeds ecology"), Hunter.CurrentAggression,
         UMythicCreatureEcologyProcessor::ComputeTerritorialAggression(Hunter.BaseAggression,
             UMythicCreatureEcologyProcessor::IsNearDen(Hunter, Survivor.Identity.Cell), Ecology.TerritorialAggressionBoost));

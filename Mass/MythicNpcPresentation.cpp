@@ -31,6 +31,7 @@
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "SkeletalRenderPublic.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
@@ -42,6 +43,7 @@
 TRACE_DECLARE_INT_COUNTER(MythicMassPartRequests, TEXT("Mythic/NpcPresentation/PlaybackRequests"));
 TRACE_DECLARE_INT_COUNTER(MythicMassPartResolves, TEXT("Mythic/NpcPresentation/ResolvedDescriptors"));
 TRACE_DECLARE_INT_COUNTER(MythicMassBodyCount, TEXT("Mythic/NpcPresentation/SubmittedInstances"));
+TRACE_DECLARE_INT_COUNTER(MythicMassOutsideView, TEXT("Mythic/NpcPresentation/OutsideView"));
 TRACE_DECLARE_INT_COUNTER(MythicMassParts, TEXT("Mythic/NpcPresentation/SubmittedParts"));
 TRACE_DECLARE_INT_COUNTER(MythicMassReadyInstances, TEXT("Mythic/NpcPresentation/ReadyInstances"));
 TRACE_DECLARE_INT_COUNTER(MythicMassBatches, TEXT("Mythic/NpcPresentation/MaterialBatches"));
@@ -58,7 +60,7 @@ struct FPendingVisual {
 };
 
 TArray<FMassEntityHandle> CreateVisuals(FMassEntityManager& Manager, TArrayView<FPendingVisual> Pending) {
-    return MythicPedFactory::CreateEntities(Manager, EMythicNpcTemplate::Visual, Pending.Num(),
+    return MythicNpcSpawner::CreateEntities(Manager, EMythicNpcTemplate::Visual, Pending.Num(),
         [&](TConstArrayView<FMassEntityHandle> Entities) {
             for (int32 Index = 0; Index < Entities.Num(); ++Index) {
                 const auto Entity = Entities[Index];
@@ -137,6 +139,15 @@ bool MythicNpcPlayback::ConfigureGait(const UAnimSequenceTransformProviderData& 
     }
     return Gait.Layer != INDEX_NONE && Gait.IdleLength > 0.f && Gait.RunInput > Gait.WalkInput
         && Gait.WalkLength > 0.f && Gait.RunLength > 0.f;
+}
+
+bool FMythicNpcVisual::NeedsTracks(TConstArrayView<FMythicMassViewer> Viewers, const FMythicNpcFrame& Frame,
+    const UMythicPopulationSettings& Settings) const {
+    const float Lead = Settings.PreparationLookaheadSeconds + (bSubmitted ? Settings.Presentation.RefreshIntervalSeconds : 0.f);
+    for (const auto& Viewer : Viewers) {
+        if (Viewer.bLocal && Frame.Intersects(Viewer, Lead)) return true;
+    }
+    return false;
 }
 
 bool FMythicNpcVisual::Matches(const FMythicNpcFrame& Frame) const {
@@ -332,7 +343,7 @@ const UMythicNpcPresentationSubsystem::FMeshResource* UMythicNpcPresentationSubs
     uint8 Kind, uint8 Coat, FStreamBudget& Budget) {
     const uint16 Key = (static_cast<uint16>(Kind) << 8) | Coat;
     if (const auto* Cached = Meshes.Find(Key)) return Cached;
-    const auto& Kinds = MythicPedFactory::GetKinds();
+    const auto& Kinds = MythicNpcSpawner::GetKinds();
     const auto* Soft = Kinds.FindProvider(Kind, Coat);
     if (!Soft) return nullptr;
     if (!Soft->IsValid()) {
@@ -525,6 +536,7 @@ void UMythicNpcPresentationSubsystem::Refresh(float) {
     FMemMark Mark(FMemStack::Get());
     TArray<FPendingVisual, TMemStackAllocator<>> Ready;
     Pending.Sort();
+    const double PoseTime = UMythicClockSubsystem::Now(World);
     for (const auto& Candidate : Pending) {
         const auto& Frame = Candidate.View->Frame;
         if (!IsLoadedAt(World, Frame)) continue;
@@ -535,7 +547,7 @@ void UMythicNpcPresentationSubsystem::Refresh(float) {
         FPendingVisual Next;
         if (!ResolveAppearance(Frame, Next.Visual, Budget)) continue;
         Next.Visual.Agent = Candidate.Agent;
-        Next.Motion.LastTransform = Candidate.View->Sample(Now);
+        Next.Motion.LastTransform = Candidate.View->Sample(PoseTime);
         Next.Motion.Phase = Frame.Phase / (float(MAX_uint8) + 1.f);
         Ready.Add(MoveTemp(Next));
     }
@@ -661,10 +673,11 @@ void UMythicNpcPresentationProcessor::Execute(FMassEntityManager& EntityManager,
     FMythicMassPlaybackPass Pass(Infos.Num());
     FMythicNpcPresentationStats Stats;
     Stats.MaterialBatches = Population->Stats.MaterialBatches;
-    const double Now = GetWorld()->GetTimeSeconds();
+    const double PoseTime = UMythicClockSubsystem::Now(*GetWorld());
     const auto* GameState = GetWorld()->GetGameState();
-    const double ServerTime = GameState ? GameState->GetServerWorldTimeSeconds() : Now;
+    const double ServerTime = GameState ? GameState->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds();
     const auto& Settings = UMythicPopulationSettings::Get();
+    const auto Viewers = FMythicMassViewers::Read(*GetWorld()).All();
     Query.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
         auto Visuals = Chunk.GetMutableFragmentView<FMythicNpcVisual>();
         auto Motions = Chunk.GetMutableFragmentView<FMythicMassPresentationMotion>();
@@ -683,6 +696,16 @@ void UMythicNpcPresentationProcessor::Execute(FMassEntityManager& EntityManager,
                 continue;
             }
 
+            const auto& Tuning = Settings.LayersFor(Visual.Rig);
+            Motion.RowEventPlayback.Advance(Delta, Tuning);
+            Motion.RowEventPlayback.Ingest(Row->Frame.Events, ServerTime, Tuning);
+            if (!Visual.NeedsTracks(Viewers, Row->Frame, Settings)) {
+                // Mass drops an omitted primitive but only an explicit removal returns its animation track.
+                Population->Withdraw(Infos, Entity, Visual);
+                ++Stats.OutsideView;
+                continue;
+            }
+
             const FMythicMassPlaybackPass::FKey Key(Entity);
             const int32 Floats = Visual.Palettes.IsEmpty() ? 0 : MythicMassPalette::NumFloats;
             const auto ResolveTrack = [&](int32 Part) {
@@ -691,9 +714,6 @@ void UMythicNpcPresentationProcessor::Execute(FMassEntityManager& EntityManager,
                 return Pass.Resolve(Descriptor, Infos[Descriptor], Key, Floats);
             };
             const auto First = ResolveTrack(0);
-            const auto& Tuning = Settings.LayersFor(Visual.Rig);
-            Motion.RowEventPlayback.Advance(Delta, Tuning);
-            Motion.RowEventPlayback.Ingest(Row->Frame.Events, ServerTime, Tuning);
             const auto Events = First.Player
                 ? Motion.RowEventPlayback.Evaluate(First.Player->GetNumLayers(), First.Player->GetSequences(), Tuning)
                 : FMythicMassRowEventEval{};
@@ -709,7 +729,7 @@ void UMythicNpcPresentationProcessor::Execute(FMassEntityManager& EntityManager,
             if (bReady) Motion.ActiveBaseEventSequence = Events.BaseEventSequence;
             const auto* State = bReady && VisComponent ? VisComponent->FindResolvedAnimState(Entity) : nullptr;
             const bool bDraw = State && State->AnimSequence.IsValid();
-            const FTransform Transform = Row->Sample(Now);
+            const FTransform Transform = Row->Sample(PoseTime);
             FTransform Draw = Transform;
             FTransform Previous = Motion.LastTransform;
             MythicNpcPlayback::SetDrawVisibility(bDraw, Visual.bNativeVisible, Draw, Previous);
@@ -738,6 +758,7 @@ void UMythicNpcPresentationProcessor::Execute(FMassEntityManager& EntityManager,
     TRACE_COUNTER_SET(MythicMassPartResolves, Pass.ResolvedBatches);
     TRACE_COUNTER_SET(MythicMassBodyCount, Stats.Instances);
     TRACE_COUNTER_SET(MythicMassParts, Stats.PartInstances);
+    TRACE_COUNTER_SET(MythicMassOutsideView, Stats.OutsideView);
     TRACE_COUNTER_SET(MythicMassReadyInstances, Stats.Ready);
     TRACE_COUNTER_SET(MythicMassBatches, Stats.MaterialBatches);
     TRACE_COUNTER_SET(MythicMassActiveBatches, Stats.ActiveMaterialBatches);

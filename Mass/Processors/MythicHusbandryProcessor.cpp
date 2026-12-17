@@ -109,9 +109,9 @@ FMassEntityHandle UMythicHusbandryProcessor::Admit(UMythicDomesticPopulation& Do
     Entry.Home.Center = Center;
     Entry.Production.Genome = Genome;
     Entry.Production.LastSampleTime = UMythicClockSubsystem::Now(*World);
-    FMythicPedSpawnRequest Request;
-    Request.Purpose = EMythicPedPurpose::Pen;
-    Request.Species = Kind.Profile.SpeciesTag;
+    FMythicNpcSpawnRequest Request;
+    Request.Purpose = EMythicNpcPurpose::Pen;
+    Request.Kind = Kind.Profile.SpeciesTag;
     Request.LivestockRadius = Policy.PenRadius;
     for (int32 Attempt = 0; Attempt < Params.RetryBudget; ++Attempt) {
         if (!Herd.IsEmpty()) {

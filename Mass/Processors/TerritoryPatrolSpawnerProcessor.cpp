@@ -19,7 +19,7 @@
 #include "World/LivingWorld/Territory/MythicBiome.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 
@@ -74,7 +74,7 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
     }
 
     const UMythicPopulationCensusSubsystem *Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>();
-
+    if (!Census) return;
     const auto &Pop = UMythicPopulationSettings::Get();
     const auto &Patrol = Pop.Patrol;
     const float SpawnRadius = Patrol.TerritoryPatrolSpawnRadius;
@@ -83,9 +83,9 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
     int32 SpawnBudget = Patrol.MaxPatrolSpawnsPerTick;
     if (SpawnBudget <= 0) return;
 
-    MythicPedFactory::FRoleBatch Draw;
-    TArray<FMythicHumanoidPedData> SoldierSpawnData;
-    TArray<FMythicHumanoidPedData> TravelerSpawnData;
+    MythicNpcSpawner::FSpawnPlan Draw;
+    TArray<FMythicNpcSpawn> SoldierSpawnData;
+    TArray<FMythicNpcSpawn> TravelerSpawnData;
     SoldierSpawnData.Reserve(SpawnBudget);
 
     TSet<FMythicCellCoord> ConsideredCells;
@@ -125,44 +125,33 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
                 }
 
                 const EMythicBiome Biome = Grid->GetBiomeAtCell(CandidateCell);
-                const float BiomeMod = BiomeGarrisonModifier(Biome);
+                const int32 SoldierTarget = Patrol.Garrison(FactionData.MilitaryStrength, TC.Influence,
+                    Biome, Grid->IsContestedBorder(CandidateCell));
 
-                const int32 BaseSoldierTarget = ComputeTerritoryPatrolDensity(
-                    FactionData.MilitaryStrength, TC.Influence,
-                    Patrol.MaxSoldiersPerControlledCell, Pop.Spawner.MaxEntitiesPerCell);
-
-                int32 SoldierTarget = FMath::CeilToInt(static_cast<float>(BaseSoldierTarget) * BiomeMod);
-                SoldierTarget = FMath::Clamp(SoldierTarget, 0, FMath::Min(Patrol.MaxSoldiersPerControlledCell, Pop.Spawner.MaxEntitiesPerCell));
-
-                SoldierTarget = ApplyContestedBorderBoost(
-                    SoldierTarget, Grid->IsContestedBorder(CandidateCell), Patrol.ContestedBorderSoldierMultiplier,
-                    Patrol.MaxSoldiersPerControlledCell, Pop.Spawner.MaxEntitiesPerCell);
-
-                int32 CellCount = Census ? Census->GetNpcCountAtCell(CandidateCell) : 0;
-                const auto Prepare = [&](EMythicPedPurpose Purpose, FGameplayTag Role, int32 Count,
-                                         TArray<FMythicHumanoidPedData> &Rows) {
+                const auto Posted = Census->PatrolAt(CandidateCell, TC.DominantFaction);
+                const auto Prepare = [&](EMythicNpcPurpose Purpose, FGameplayTag Role, int32 Count,
+                                         TArray<FMythicNpcSpawn> &Rows) {
                     if (Count <= 0) return;
-                    FMythicPedSpawnRequest Request;
+                    FMythicNpcSpawnRequest Request;
                     Request.Purpose = Purpose;
                     Request.SourceFaction = TC.DominantFaction;
                     Request.Cell = CandidateCell;
                     Request.Role = Role;
-                    if (!MythicPedFactory::Resolve(*LWS, Request, Draw)) return;
+                    if (!MythicNpcSpawner::Resolve(*LWS, Request, Draw)) return;
 
                     for (int32 Index = 0; Index < Count; ++Index) {
-                        FMythicHumanoidPedData Ped;
-                        if (!MythicPedFactory::PrepareSpawn(*LWS, Request, Draw, Ped)) break;
-                        Rows.Add(MoveTemp(Ped));
-                        ++CellCount;
+                        FMythicNpcSpawn NpcRow;
+                        if (!MythicNpcSpawner::PrepareSpawn(*LWS, Request, Draw, NpcRow)) break;
+                        Rows.Add(MoveTemp(NpcRow));
                         --SpawnBudget;
                     }
                 };
 
-                Prepare(EMythicPedPurpose::Patrol, Patrol.SoldierRoleTag,
-                        FMath::Min(SoldierTarget - CellCount, SpawnBudget), SoldierSpawnData);
-                if (SpawnBudget > 0 && CellCount < Pop.Spawner.MaxEntitiesPerCell
+                Prepare(EMythicNpcPurpose::Patrol, Patrol.SoldierRoleTag,
+                        FMath::Min(SoldierTarget - Posted.Soldiers, SpawnBudget), SoldierSpawnData);
+                if (SpawnBudget > 0 && Posted.Passersby == 0
                     && IsTravelerCell(TC.DominantFaction.Index, CandidateCell, Patrol.TravelerSpawnChancePerCell)) {
-                    Prepare(EMythicPedPurpose::Passerby, Patrol.TravelerRoleTag, 1, TravelerSpawnData);
+                    Prepare(EMythicNpcPurpose::Passerby, Patrol.TravelerRoleTag, 1, TravelerSpawnData);
                 }
             }
         }
@@ -172,75 +161,14 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
         return;
     }
     Context.Defer().PushCommand<FMassDeferredCreateCommand>(
-        [Soldiers = MoveTemp(SoldierSpawnData), Passersby = MoveTemp(TravelerSpawnData), LWS](FMassEntityManager &Manager) {
-            const auto Spawn = [&Manager, LWS](EMythicNpcTemplate Template, TConstArrayView<FMythicHumanoidPedData> Rows) {
-                const auto Spawned = MythicPedFactory::CreateEntities(Manager, Template, Rows.Num(),
-                    [&](TConstArrayView<FMassEntityHandle> Entities) {
-                        for (int32 Index = 0; Index < Entities.Num(); ++Index) {
-                            Rows[Index].Initialize(Manager, Entities[Index]);
-                        }
-                    });
-                if (Spawned.IsEmpty()) {
-                    for (const auto &Ped : Rows) LWS->TryRetireEntityIdentity(Ped.Identity.GetEntityId());
-                }
-            };
+        [Soldiers = MoveTemp(SoldierSpawnData), Passersby = MoveTemp(TravelerSpawnData)](FMassEntityManager &Manager) {
             if (!Soldiers.IsEmpty()) {
                 TRACE_CPUPROFILER_EVENT_SCOPE(MythicTerritoryPatrolSpawner_DeferredSoldiers);
-                Spawn(EMythicNpcTemplate::Patrol, Soldiers);
+                MythicNpcSpawner::CreateNpcs(Manager, Soldiers, EMythicNpcParts::Patrol);
             }
             if (!Passersby.IsEmpty()) {
                 TRACE_CPUPROFILER_EVENT_SCOPE(MythicTerritoryPatrolSpawner_DeferredTravelers);
-                Spawn(EMythicNpcTemplate::Passerby, Passersby);
+                MythicNpcSpawner::CreateNpcs(Manager, Passersby, EMythicNpcParts::Passerby);
             }
         });
-}
-
-int32 UMythicTerritoryPatrolSpawnerProcessor::ComputeTerritoryPatrolDensity(
-    float MilitaryStrength, float Influence, int32 MaxSoldiersPerControlledCell, int32 MaxEntitiesPerCell) {
-    if (MaxSoldiersPerControlledCell <= 0) {
-        return 0;
-    }
-
-    const float StrengthFactor = FMath::Clamp(MilitaryStrength, 0.0f, 1.0f);
-    const float InfluenceFactor = FMath::Clamp(Influence, 0.0f, 1.0f);
-    const float Scaled = static_cast<float>(MaxSoldiersPerControlledCell) * StrengthFactor * InfluenceFactor;
-
-    int32 Target = FMath::CeilToInt(Scaled);
-
-    Target = FMath::Min(Target, MaxSoldiersPerControlledCell);
-    Target = FMath::Min(Target, MaxEntitiesPerCell);
-    return FMath::Max(Target, 0);
-}
-
-float UMythicTerritoryPatrolSpawnerProcessor::BiomeGarrisonModifier(EMythicBiome Biome) {
-    switch (Biome) {
-    case EMythicBiome::Plains:
-        return 1.0f;
-    case EMythicBiome::Mountain:
-        return 1.0f;
-    case EMythicBiome::Forest:
-        return 0.75f;
-    case EMythicBiome::Wetland:
-        return 0.75f;
-    case EMythicBiome::Wasteland:
-        return 0.5f;
-    case EMythicBiome::Desert:
-        return 0.5f;
-    default:
-        return 1.0f;
-    }
-}
-
-int32 UMythicTerritoryPatrolSpawnerProcessor::ApplyContestedBorderBoost(
-    int32 BaseSoldierTarget, bool bContested, float ContestedMultiplier,
-    int32 MaxSoldiersPerControlledCell, int32 MaxEntitiesPerCell) {
-    if (!bContested) {
-        return BaseSoldierTarget;
-    }
-
-    const float Mult = FMath::Max(ContestedMultiplier, 1.0f);
-    const int32 Boosted = FMath::CeilToInt(static_cast<float>(BaseSoldierTarget) * Mult);
-
-    const int32 Ceiling = FMath::Min(MaxSoldiersPerControlledCell, MaxEntitiesPerCell);
-    return FMath::Max(0, FMath::Min(Boosted, Ceiling));
 }

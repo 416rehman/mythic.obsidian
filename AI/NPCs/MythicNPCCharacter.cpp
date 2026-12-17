@@ -31,7 +31,7 @@
 #include "Mass/MythicMassRowEvents.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "Mass/MythicNpcTemplates.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/NPCs/MythicNPCAIController.h"
@@ -463,7 +463,7 @@ bool AMythicNPCCharacter::ActivatePreparedEmbodiment() {
     const auto *Record = Registry ? Registry->FindIdentityRecord(NPCData.EntityId) : nullptr;
     const auto *Grid = Living->GetTerritoryGrid();
     if (!Record || Record->IsPermaDead() || !Grid) return false;
-    const auto Identity = MythicPedFactory::ProjectNpc(*Record, Grid->WorldToCell(GetActorLocation()),
+    const auto Identity = MythicNpcSpawner::ProjectNpc(*Record, Grid->WorldToCell(GetActorLocation()),
         GetKindTag(), NPCData.Role, CognitiveBrain ? CognitiveBrain->GetFaction() : FMythicFactionId{});
     return ActivateLinkedBody(Identity);
 }
@@ -476,10 +476,10 @@ bool AMythicNPCCharacter::ActivateLinkedBody(const FMythicIdentityFragment &Iden
     if (!Mass || !Living || Living->GetWorld() != World) return false;
     auto &Manager = Mass->GetMutableEntityManager();
     if (Manager.RequiresDeferredCommands()) return false;
-    const auto* Origin = MythicPedFactory::ResolveOrigin(*Living, Identity);
+    const auto* Origin = MythicNpcSpawner::ResolveOrigin(*Living, Identity);
     if (!Origin) return false;
     const int32 CombatLevel = Origin->CombatLevel;
-    BodyLink = MythicPedFactory::CreateBodyLink(Manager, Identity);
+    BodyLink = MythicNpcSpawner::CreateBodyLink(Manager, Identity);
     if (!BodyLink.IsSet()) return false;
     const FMassEntityView Entity(Manager, BodyLink);
     InitializeEmbodiment(Entity, FMythicEmbodimentRole(*Living, Entity, Identity, CombatLevel));
@@ -1187,7 +1187,7 @@ FMythicEmbodimentRole::FMythicEmbodimentRole(UMythicLivingWorldSubsystem &Living
     const auto *Registry = Living.GetPersistentNPCRegistry();
     const auto *Record = Registry ? Registry->FindIdentityRecord(Identity.GetEntityId()) : nullptr;
     const auto Provenance = Record ? Record->Provenance : EMythicEntityIdentityProvenance::Invalid;
-    bDebugHumanoid = Provenance == EMythicEntityIdentityProvenance::Runtime && Entity.HasTag<FMythicDebugPedTag>();
+    bDebugHumanoid = Provenance == EMythicEntityIdentityProvenance::Runtime && Entity.HasTag<FMythicDebugNpcTag>();
     const bool bUsesRoleOutfit = Record && (Record->IsPlaced()
         ? Entity.GetFragmentDataPtr<FMythicPlacementFragment>() != nullptr
         : Provenance != EMythicEntityIdentityProvenance::Runtime);

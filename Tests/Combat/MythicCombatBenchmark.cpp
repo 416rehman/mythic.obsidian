@@ -57,7 +57,7 @@ static TWeakPtr<FMythicHordeProbe> ActiveHorde;
 static bool IsTestAgent(const AActor& Actor, FMassEntityHandle Entity) {
     const auto *Mass = Actor.GetWorld()->GetSubsystem<UMassEntitySubsystem>();
     return Mass && Mass->GetEntityManager().IsEntityValid(Entity)
-        && FMassEntityView(Mass->GetEntityManager(), Entity).HasTag<FMythicDebugPedTag>();
+        && FMassEntityView(Mass->GetEntityManager(), Entity).HasTag<FMythicDebugNpcTag>();
 }
 
 void RecordLife(const UAbilitySystemComponent *ASC, const TCHAR *Event, const AActor *Source,
@@ -403,7 +403,7 @@ struct FWorkload : TSharedFromThis<FWorkload> {
                 FinishAt = Now;
                 return;
             }
-            Cheats->MythSpawnPed(Spawn);
+            Cheats->MythSpawnNpc(Spawn);
         }
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_QABegin);
         FinishAt = FPlatformTime::Seconds() + Duration;

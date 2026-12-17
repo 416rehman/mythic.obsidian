@@ -87,7 +87,7 @@ public:
     void MythSpawnItem(const FString &ItemName, int32 Count = 1, int32 ItemLevel = 1);
 
     UFUNCTION(Exec)
-    void MythSpawnPed(const FString &Options = TEXT(""));
+    void MythSpawnNpc(const FString &Options = TEXT(""));
 
     UFUNCTION(Exec)
     void MythSpawnStructure(const FString &ItemId = TEXT(""));

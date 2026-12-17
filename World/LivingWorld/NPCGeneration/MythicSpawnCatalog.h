@@ -15,7 +15,7 @@
 class UNPCDefinition;
 class UMythicFactionDatabaseSettings;
 
-namespace MythicPedFactory {
+namespace MythicNpcSpawner {
 // Only validation loads optional visual assets. A server must not stream the client mesh
 // providers to index the same gameplay rows.
 enum class EAudit : uint8 { References, LoadAssets };

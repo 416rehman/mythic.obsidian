@@ -76,20 +76,20 @@ void UMythicAssetManager::StartInitialLoading() {
     }
 }
 
-const MythicPedFactory::FSpawnCatalog& UMythicAssetManager::GetNpcKinds() {
+const MythicNpcSpawner::FSpawnCatalog& UMythicAssetManager::GetNpcKinds() {
     // Client worlds have no authority simulation. Both sides need identical compact indices and animation providers.
     if (!NpcKinds) {
         check(IsInGameThread());
-        NpcKinds = MakeShared<MythicPedFactory::FSpawnCatalog>(MythicPedFactory::LoadKinds(MythicPedFactory::EAudit::References));
+        NpcKinds = MakeShared<MythicNpcSpawner::FSpawnCatalog>(MythicNpcSpawner::LoadKinds(MythicNpcSpawner::EAudit::References));
     }
     return *NpcKinds;
 }
 
-const MythicPedFactory::FRoleCatalog& UMythicAssetManager::GetNpcRoles() {
+const MythicNpcSpawner::FRoleCatalog& UMythicAssetManager::GetNpcRoles() {
     if (!NpcRoles) {
         check(IsInGameThread());
         const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
-        NpcRoles = MakeShared<MythicPedFactory::FRoleCatalog>(MythicPedFactory::LoadRoles(Factions, MythicPedFactory::EAudit::References));
+        NpcRoles = MakeShared<MythicNpcSpawner::FRoleCatalog>(MythicNpcSpawner::LoadRoles(Factions, MythicNpcSpawner::EAudit::References));
     }
     return *NpcRoles;
 }

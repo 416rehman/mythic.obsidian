@@ -154,12 +154,22 @@ class MYTHIC_API UMythicNpcAgentTrait final : public UMassEntityTraitBase {
     virtual void BuildTemplate(FMassEntityTemplateBuildContext& BuildContext, const UWorld& World) const override;
 };
 
-namespace MythicPedFactory {
+namespace MythicNpcSpawner {
     struct FAgentSite {
         FMassEntityHandle Entity;
         FVector Position;
         FVector3f FloorNormal = FVector3f::ZeroVector;
         TWeakObjectPtr<ALandscapeProxy> Terrain;
+
+    void SetFloor(FMythicNpcFloor& Floor) const {
+        const bool bQueued = Floor.bPending;
+        Floor.Reset(Position);
+        Floor.bPending = bQueued;
+        if (FloorNormal.IsZero()) return;
+        Floor.Normal = FloorNormal;
+        Floor.Terrain = Terrain;
+        Floor.bSampled = Floor.bPrecise = true;
+    }
     };
 
     bool SupportsAgents(const FMassEntityTemplate& Definition);

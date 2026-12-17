@@ -8,7 +8,7 @@
 #include "MassEntityQuery.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicNpcPresentation.h"
-#include "Mass/Processors/SignificanceProcessor.h"
+#include "Mass/Processors/BeliefPropagationProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -338,14 +338,14 @@ bool FLivingWorldIntegrationSignificanceRescoreTest::RunTest(const FString &Para
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRescoreFairnessTest, "Mythic.LivingWorld.Integration.RescoreFairness",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicBeliefSourceFairnessTest, "Mythic.LivingWorld.Integration.BeliefSourceFairness",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicRescoreFairnessTest::RunTest(const FString& Parameters) {
+bool FMythicBeliefSourceFairnessTest::RunTest(const FString& Parameters) {
     int32 Resume = 0;
     TArray<int32> Visited;
     for (int32 Tick = 0; Tick < 3; ++Tick) {
-        FMythicSignificanceRescorePass Pass(Resume, 3);
+        FMythicBeliefSourcePass Pass(Resume, 3);
         int32 Base = 0;
         for (const int32 Count : {4, 2, 3}) {
             for (int32 Index = Pass.BeginChunk(Count); Index < Count && Pass.Remaining > 0; ++Index) {
@@ -363,12 +363,12 @@ bool FMythicRescoreFairnessTest::RunTest(const FString& Parameters) {
     TestEqual(TEXT("The scan resumes at the beginning after reaching the last chunk"), Resume, 0);
     for (const int32 Count : {3, 6}) {
         for (int32 Tick = 0; Tick < 6; ++Tick) {
-            FMythicSignificanceRescorePass Pass(Resume, 3);
+            FMythicBeliefSourcePass Pass(Resume, 3);
             for (int32 Index = Pass.BeginChunk(Count); Index < Count && Pass.Remaining > 0; ++Index) {
                 Pass.Consume(Index);
             }
             Pass.Finish();
-            TestEqual(TEXT("An exact multiple of the budget never loses a rescore tick"), Pass.Remaining, 0);
+            TestEqual(TEXT("An exact multiple of the budget never loses a propagation tick"), Pass.Remaining, 0);
         }
     }
     return true;

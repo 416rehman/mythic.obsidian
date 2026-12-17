@@ -1315,30 +1315,30 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             View.Entity.Index, View.Entity.SerialNumber, View.Cell.X, View.Cell.Y, *Description,
             *DescribeRepresentation(View));
     };
-    int32 DebugPedCount = 0;
-    int32 DebugPedRows = 0;
-    FString DebugPedDetail;
-    const auto RecordDebugPed = [&](const FMassRepresentation &View, const TCHAR *Kind) {
-        ++DebugPedCount;
-        if (bShowEntities && DebugPedRows < DetailRows) {
-            DebugPedDetail += FString::Printf(TEXT("{cyan}  %s{white} at %s | %s\n"), Kind,
+    int32 DebugNpcCount = 0;
+    int32 DebugNpcRows = 0;
+    FString DebugNpcDetail;
+    const auto RecordDebugNpc = [&](const FMassRepresentation &View, const TCHAR *Kind) {
+        ++DebugNpcCount;
+        if (bShowEntities && DebugNpcRows < DetailRows) {
+            DebugNpcDetail += FString::Printf(TEXT("{cyan}  %s{white} at %s | %s\n"), Kind,
                 *View.Location.ToCompactString(), *DescribeRepresentation(View));
-            ++DebugPedRows;
+            ++DebugNpcRows;
         }
     };
     {
         FMassEntityQuery Q(EMPtr);
         FMythicInspectionRows::Configure(Q);
-        Q.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+        Q.AddRequirement<FMythicHabitatFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
         Q.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
         FMassExecutionContext Ctx(EM);
         Q.ForEachEntityChunk(Ctx, [&](FMassExecutionContext &C) {
-            const bool bDebugPeds = C.DoesArchetypeHaveTag<FMythicDebugPedTag>();
+            const bool bDebugNpcs = C.DoesArchetypeHaveTag<FMythicDebugNpcTag>();
             const bool bHydrated = C.DoesArchetypeHaveTag<FMythicHydratedTag>();
             const auto Positions = C.GetFragmentView<FTransformFragment>();
             const FMythicInspectionRows Rows(C);
             const auto Significance = C.GetFragmentView<FMythicSignificanceFragment>();
-            const auto Ecology = C.GetFragmentView<FMythicCreatureFragment>();
+            const auto Ecology = C.GetFragmentView<FMythicHabitatFragment>();
             const auto Moods = C.GetFragmentView<FMythicPsychodynamicFragment>();
             for (int32 Index = 0; Index < C.GetNumEntities(); ++Index) {
                 const auto& Identity = Rows.Identities[Index];
@@ -1358,7 +1358,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 if (Identity.GetRoleTag().IsValid()) ++RoleCounts.FindOrAdd(Identity.GetRoleTag().GetTagName());
 
                 if (!bShowEntities && !bShowHomes && !bShowPressure && !bReadDetails && !bReadSocial
-                    && !IsInspectedEntity(Identity) && !bDebugPeds) continue;
+                    && !IsInspectedEntity(Identity) && !bDebugNpcs) continue;
                 const auto Profile = Rows.Profile(Index);
                 if (IsInspectedEntity(Identity)) {
                     AppendInspectedRepresentation(View, FString::Printf(TEXT("%s | faction %d | %s"),
@@ -1370,7 +1370,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                     if (Schedule) SelectHome(Profile.Kind, Schedule->HomeCell, 1);
                 }
                 if (!MarkerFilter.MatchesDistance(View.DistanceSquared)) continue;
-                if (bDebugPeds) RecordDebugPed(View, *Profile.Describe());
+                if (bDebugNpcs) RecordDebugNpc(View, *Profile.Describe());
                 const FMassEntityMarker Candidate{View, Profile};
                 if (bReadDetails) KeepNearest(Nearest, Candidate, DetailRows);
                 if (bReadSocial && bHydrated && Mood) KeepNearest(Social, Candidate, DetailRows);
@@ -1440,8 +1440,8 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         AddWorldLabel(Pair.Key, Color, MoveTemp(Label), true);
         ++ShapesDrawn;
     }
-    if (DebugPedCount > 0) {
-        Header += FString::Printf(TEXT("{white}Factory peds {cyan}%d{white}\n%s"), DebugPedCount, *DebugPedDetail);
+    if (DebugNpcCount > 0) {
+        Header += FString::Printf(TEXT("{white}Debug NPCs {cyan}%d{white}\n%s"), DebugNpcCount, *DebugNpcDetail);
     }
 
     int32 SoldierCount = 0;
@@ -1496,7 +1496,6 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         });
     }
     const int32 ActiveGroupCount = ActiveGroupIds.Num();
-    const int32 MaxActiveGroups = Pop.GroupSpawner.MaxActiveGroups;
 
     int32 EncOwnedTagCount = 0;
     {
@@ -1520,7 +1519,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 }
                 Label.Appendf(TEXT(" | %s %.2f"), PressureChannelName(Dominant), Mood->Pressure[Dominant]);
             }
-            if (const auto* Habitat = EM.GetFragmentDataPtr<FMythicCreatureFragment>(View.Entity)) {
+            if (const auto* Habitat = EM.GetFragmentDataPtr<FMythicHabitatFragment>(View.Entity)) {
                 Label.Appendf(TEXT(" | ecology %.2f | herd %.2f"), Habitat->EcologicalPressure, Habitat->HerdThreat);
             }
         }
@@ -1547,13 +1546,8 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     if (const UMythicCausalFabric *Fabric = LW->GetCausalFabric()) {
         TotalEvents = Fabric->GetTotalEventCount();
     }
-    int32 EncounterCount = 0;
-    int32 EncounterCap = 0;
-    UMythicEncounterDirector *Director = World->GetSubsystem<UMythicEncounterDirector>();
-    if (Director) {
-        EncounterCount = Director->GetActiveEncounterCount();
-        EncounterCap = Director->GetMaxActiveEncounters();
-    }
+    const auto *Director = World->GetSubsystem<UMythicEncounterDirector>();
+    const int32 EncounterCount = Director ? Director->GetActiveEncounterCount() : 0;
     int32 DeathCount = 0;
     Header += TEXT("\n{cyan}Population\n");
     if (const UMythicPersistentNPCRegistry *Deaths = LW->GetPersistentNPCRegistry()) {
@@ -1575,11 +1569,11 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         TEXT("{white}Proximity weight %.2f | highest ambient score %.2f\n")
         TEXT("\n{cyan}World activity\n")
         TEXT("{white}Social ent {yellow}%d{white} edges {yellow}%d{white}  Schemes {yellow}%d{white}  Settlements {yellow}%d{white}  Events ever {yellow}%u{white}\n")
-        TEXT("{white}Encounters {yellow}%d{white}/{grey}%d{white}  Permadeaths {yellow}%d{white}\n"),
+        TEXT("{white}Encounters {yellow}%d{white}  Permadeaths {yellow}%d{white}\n"),
         Phase[0], Phase[1], Phase[2], Phase[3], Phase[4],
         PromoteT0, HystM, SigPolicy.bHydrateNearbyNpcs ? TEXT("on") : TEXT("off"),
         ProxW, MaxAmbient, SocialEntities, SocialEdges, Schemes.Num(), SettlementCount, TotalEvents,
-        EncounterCount, EncounterCap, DeathCount);
+        EncounterCount, DeathCount);
 
     Header += FString::Printf(
         TEXT("{white}Encounter members {yellow}%d{white}\n")
@@ -1618,9 +1612,8 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             }
             GroupByActStr += TEXT(" ]{white}");
         }
-        const TCHAR *GroupCapTint = (MaxActiveGroups > 0 && ActiveGroupCount >= MaxActiveGroups) ? TEXT("{red}") : TEXT("{yellow}");
-        Header += FString::Printf(TEXT("{white}Groups: active %s%d{white}/{grey}%d{white} members {yellow}%d{white} leaders {yellow}%d{white}%s\n"),
-                                  GroupCapTint, ActiveGroupCount, MaxActiveGroups, GroupMemberCount, GroupLeaderCount, *GroupByActStr);
+        Header += FString::Printf(TEXT("{white}Groups: active {yellow}%d{white} members {yellow}%d{white} leaders {yellow}%d{white}%s\n"),
+                                  ActiveGroupCount, GroupMemberCount, GroupLeaderCount, *GroupByActStr);
     }
     Header.Appendf(TEXT("{white}Kinds %d | roles %d\n"), KindCounts.Num(), RoleCounts.Num());
 
@@ -2108,12 +2101,12 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                         FactionName = FD.DisplayName.ToString();
                     }
                 }
-                Detail += FString::Printf(TEXT("  {white}[ID=%d] %s %s faction %s%s{white} (#%d) cells {yellow}%d{white} maxDens {yellow}%d{white} pop {yellow}%d{white}\n"),
+                Detail += FString::Printf(TEXT("  {white}[ID=%d] %s %s faction %s%s{white} (#%d) cells {yellow}%d{white} homes/ha {yellow}%.2f{white} pop {yellow}%d{white}\n"),
                                           Id, *Data.DisplayName.ToString(),
                                           Data.bIsCapital ? TEXT("{yellow}(CAPITAL){white}") : TEXT(""),
                                           Data.GoverningFaction.IsValid() ? TEXT("{green}") : TEXT("{red}"),
                                           *FactionName, Data.GoverningFaction.Index,
-                                          Data.RasterizedCells.Num(), Data.MaxPopulationDensity, Data.CurrentEntityCount);
+                                          Data.RasterizedCells.Num(), Data.ResidentsPerHectare, Data.CurrentEntityCount);
             }
         } else {
             Detail += TEXT("{red}Settlement registry not available.\n");
@@ -2330,7 +2323,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             Detail += TEXT("{red}Causal fabric not available.\n");
         }
 
-        Detail += FString::Printf(TEXT("\n{cyan}Encounters ({yellow}%d{white}/{grey}%d{white}){white}\n"), EncounterCount, EncounterCap);
+        Detail += FString::Printf(TEXT("\n{cyan}Encounters ({yellow}%d{white}){white}\n"), EncounterCount);
         if (Director) {
             static const TCHAR *EncStateName[] = {TEXT("Pending"), TEXT("Spawning"), TEXT("Active"), TEXT("Completing"), TEXT("Completed")};
             const TArray<FMythicActiveEncounter> &Encs = Director->GetActiveEncounters();
@@ -2831,7 +2824,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             if (LW->ReadNpcNeeds(View.Entity, Identity.GetEntityId(), Hunger, Thirst)) {
                 Detail.Appendf(TEXT(" | hunger %.2f thirst %.2f"), Hunger, Thirst);
             }
-            if (const auto* Habitat = EM.GetFragmentDataPtr<FMythicCreatureFragment>(View.Entity)) {
+            if (const auto* Habitat = EM.GetFragmentDataPtr<FMythicHabitatFragment>(View.Entity)) {
                 Detail.Appendf(TEXT(" | home %s | pack %u | aggression %.2f | pressure %.2f"),
                     *Habitat->DenCell.ToString(), Habitat->PackId, Habitat->CurrentAggression, Habitat->EncounterPressure());
             }
@@ -2878,17 +2871,9 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                         continue;
                     }
                     const EMythicBiome Biome = Grid->GetBiomeAtCell(Coord);
-                    const float BiomeMod = UMythicTerritoryPatrolSpawnerProcessor::BiomeGarrisonModifier(Biome);
-                    const int32 MaxSoldiers = Pop.Patrol.MaxSoldiersPerControlledCell;
-                    const int32 MaxPerCell = Pop.Spawner.MaxEntitiesPerCell;
-                    const int32 BaseTarget = UMythicTerritoryPatrolSpawnerProcessor::ComputeTerritoryPatrolDensity(
-                        FacData.MilitaryStrength, TC.Influence, MaxSoldiers, MaxPerCell);
-                    int32 SoldierTarget = FMath::CeilToInt(static_cast<float>(BaseTarget) * BiomeMod);
-                    SoldierTarget = FMath::Clamp(SoldierTarget, 0, FMath::Min(MaxSoldiers, MaxPerCell));
                     const bool bContested = Grid->IsContestedBorder(Coord);
-                    const int32 BoostedTarget = UMythicTerritoryPatrolSpawnerProcessor::ApplyContestedBorderBoost(
-                        SoldierTarget, bContested, Pop.Patrol.ContestedBorderSoldierMultiplier,
-                        MaxSoldiers, MaxPerCell);
+                    const int32 SoldierTarget = Pop.Patrol.Garrison(FacData.MilitaryStrength, TC.Influence, Biome, false);
+                    const int32 BoostedTarget = Pop.Patrol.Garrison(FacData.MilitaryStrength, TC.Influence, Biome, bContested);
                     if (bContested) {
                         ++ContestedCells;
                     }
@@ -2946,9 +2931,8 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         }
 
         {
-            const TCHAR *CapTint = (MaxActiveGroups > 0 && ActiveGroupCount >= MaxActiveGroups) ? TEXT("{red}") : TEXT("{yellow}");
-            Detail += FString::Printf(TEXT("\n{cyan}Groups (active %s%d{white}/{grey}%d{white}, members {yellow}%d{white}, leaders {yellow}%d{white}){white}\n"),
-                                      CapTint, ActiveGroupCount, MaxActiveGroups, GroupMemberCount, GroupLeaderCount);
+            Detail += FString::Printf(TEXT("\n{cyan}Groups (active {yellow}%d{white}, members {yellow}%d{white}, leaders {yellow}%d{white}){white}\n"),
+                                      ActiveGroupCount, GroupMemberCount, GroupLeaderCount);
             if (GroupMembersByActivity.Num() > 0) {
                 for (const TPair<FName, int32> &Pair : GroupMembersByActivity) {
                     Detail += FString::Printf(TEXT("  {yellow}%s{white} members {yellow}%d{white}\n"), *TagNameLeaf(Pair.Key), Pair.Value);

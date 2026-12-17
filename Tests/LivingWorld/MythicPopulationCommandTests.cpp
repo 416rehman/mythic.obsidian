@@ -1,5 +1,5 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
@@ -66,7 +66,7 @@ struct FMythicDeathFixture {
         const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
         auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         MythicTestIdentity::SetRole(Identity, Role, Faction);
-        MythicPedFactory::CreateGeneratedIdentity(*Registry, EMythicEntityIdentityProvenance::SettlementPopulation, Identity, true);
+        MythicNpcSpawner::CreateGeneratedIdentity(*Registry, EMythicEntityIdentityProvenance::SettlementPopulation, Identity, true);
         return Identity.GetEntityId();
     }
 

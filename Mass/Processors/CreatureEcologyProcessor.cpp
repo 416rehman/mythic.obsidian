@@ -14,7 +14,7 @@
 #include "Engine/World.h"
 
 namespace {
-uint32 MakeHerdKey(const FMythicCreatureFragment &Creature) {
+uint32 MakeHerdKey(const FMythicHabitatFragment &Creature) {
     return (static_cast<uint32>(Creature.SpeciesId) << 16) | Creature.PackId;
 }
 }
@@ -68,13 +68,11 @@ UMythicCreatureEcologyProcessor::UMythicCreatureEcologyProcessor() {
 void UMythicCreatureEcologyProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
     CreatureQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     CreatureQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
-    CreatureQuery.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadWrite);
-    CreatureQuery.AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::All);
+    CreatureQuery.AddRequirement<FMythicHabitatFragment>(EMassFragmentAccess::ReadWrite);
 
     HydratedCreatureQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     HydratedCreatureQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
-    HydratedCreatureQuery.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadWrite);
-    HydratedCreatureQuery.AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::All);
+    HydratedCreatureQuery.AddRequirement<FMythicHabitatFragment>(EMassFragmentAccess::ReadWrite);
     HydratedCreatureQuery.AddTagRequirement<FMythicHydratedTag>(EMassFragmentPresence::All);
 }
 
@@ -82,7 +80,7 @@ float UMythicCreatureEcologyProcessor::ComputeTerritorialAggression(float BaseAg
     return bNearDen ? FMath::Min(1.0f, BaseAggression + TerritorialBoost) : BaseAggression;
 }
 
-bool UMythicCreatureEcologyProcessor::IsNearDen(const FMythicCreatureFragment &Creature, const FMythicCellCoord &Cell) {
+bool UMythicCreatureEcologyProcessor::IsNearDen(const FMythicHabitatFragment &Creature, const FMythicCellCoord &Cell) {
     return FMath::Abs(Cell.X - Creature.DenCell.X) + FMath::Abs(Cell.Y - Creature.DenCell.Y) <= Creature.TerritorialRadius;
 }
 
@@ -117,7 +115,7 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
     Pressure.Reset();
     CreatureQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
         const auto Identities = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
-        const auto Profiles = ChunkContext.GetFragmentView<FMythicCreatureFragment>();
+        const auto Profiles = ChunkContext.GetFragmentView<FMythicHabitatFragment>();
         for (int32 Index = 0; Index < ChunkContext.GetNumEntities(); ++Index) {
             Pressure.Add(Identities[Index].Cell, Relations.FromSource(Profiles[Index].SpeciesId), Relations);
         }
@@ -128,10 +126,10 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
         CreatureQuery.ParallelForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
             const int32 NumEntities = ChunkContext.GetNumEntities();
             const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
-            auto CreatureView = ChunkContext.GetMutableFragmentView<FMythicCreatureFragment>();
+            auto CreatureView = ChunkContext.GetMutableFragmentView<FMythicHabitatFragment>();
 
             for (int32 i = 0; i < NumEntities; ++i) {
-                FMythicCreatureFragment &Creature = CreatureView[i];
+                FMythicHabitatFragment &Creature = CreatureView[i];
                 const FMythicCellCoord &Cell = IdentityView[i].Cell;
                 Creature.CurrentAggression = Creature.IsDomestic() ? 0.0f
                     : ComputeTerritorialAggression(Creature.BaseAggression, IsNearDen(Creature, Cell), TerritorialBoost);
@@ -159,11 +157,11 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
 
     HydratedCreatureQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
         const int32 NumEntities = ChunkContext.GetNumEntities();
-        const auto CreatureView = ChunkContext.GetFragmentView<FMythicCreatureFragment>();
+        const auto CreatureView = ChunkContext.GetFragmentView<FMythicHabitatFragment>();
         const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
 
         for (int32 i = 0; i < NumEntities; ++i) {
-            const FMythicCreatureFragment &Creature = CreatureView[i];
+            const FMythicHabitatFragment &Creature = CreatureView[i];
             const float Threat = Creature.EncounterPressure();
             if (Creature.PackId == 0 || Threat <= 0.0f) {
                 continue;
@@ -186,11 +184,11 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
     }
     HydratedCreatureQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
         const int32 NumEntities = ChunkContext.GetNumEntities();
-        auto CreatureView = ChunkContext.GetMutableFragmentView<FMythicCreatureFragment>();
+        auto CreatureView = ChunkContext.GetMutableFragmentView<FMythicHabitatFragment>();
         const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
 
         for (int32 i = 0; i < NumEntities && ContagionBudget > 0; ++i) {
-            FMythicCreatureFragment &Creature = CreatureView[i];
+            FMythicHabitatFragment &Creature = CreatureView[i];
             if (Creature.PackId == 0) {
                 continue;
             }

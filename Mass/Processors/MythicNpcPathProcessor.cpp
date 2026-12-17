@@ -140,7 +140,7 @@ void UMythicNpcPathProcessor::Admit(FMassEntityManager& Manager, FMassExecutionC
     const auto* Data = Nav.GetDefaultNavDataInstance();
     if (!Data) return;
     const double WalkableZ = FMath::Cos(MaxSlope(*Data));
-    TArray<MythicPedFactory::FAgentSite> Sites;
+    TArray<MythicNpcSpawner::FAgentSite> Sites;
     int32 Remaining = Settings.Agents.ProjectionsPerFrame;
     while (Remaining-- > 0 && NextCandidate < Candidates.Num()) {
         const auto Entity = Candidates[NextCandidate++];
@@ -156,14 +156,14 @@ void UMythicNpcPathProcessor::Admit(FMassEntityManager& Manager, FMassExecutionC
         }
         FHitResult Floor;
         if (FindSupport(*Data, Point, Placement.NavProjectionExtent, Settings.Agents.FloorTolerance, WalkableZ, Floor)) {
-            if (!bAtAnchor && !MythicPedFactory::CanIntroduce(Manager, Population, Entity, Record, Floor.ImpactPoint)) continue;
+            if (!bAtAnchor && !MythicNpcSpawner::CanIntroduce(Manager, Population, Entity, Record, Floor.ImpactPoint)) continue;
             Sites.Add({Entity, Floor.ImpactPoint, FVector3f(Floor.ImpactNormal), SupportingLandscape(Floor)});
         }
     }
     if (!Sites.IsEmpty()) {
         Context.Defer().PushCommand<FMassDeferredChangeCompositionCommand>([Sites = MoveTemp(Sites)](FMassEntityManager& Entities) {
             auto* Living = Entities.GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
-            if (Living && Living->IsSystemActive()) MythicPedFactory::ActivateAgents(Entities, *Living, Sites);
+            if (Living && Living->IsSystemActive()) MythicNpcSpawner::ActivateAgents(Entities, *Living, Sites);
         });
     }
 }
@@ -389,29 +389,26 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
     else Waiting.Reset();
     if (!Release.IsEmpty()) {
         Context.Defer().PushCommand<FMassDeferredSetCommand>([Release = MoveTemp(Release)](FMassEntityManager& Entities) {
-            MythicPedFactory::ReleaseAgents(Entities, Release);
+            MythicNpcSpawner::ReleaseAgents(Entities, Release);
         });
     }
 }
 
-bool FMythicNpcJumpArc::Launch(const FVector& From, const FVector& To, double Now, double Height, double GravityZ) {
-    const double Rise = To.Z - From.Z;
-    if (!(Height > 0. && GravityZ < 0. && FMath::Abs(Rise) <= Height)) return false;
-    Start = From;
-    End = To;
-    Takeoff = Now;
-    Duration = FMath::Sqrt(-2. * Height / GravityZ) + FMath::Sqrt(-2. * (Height - Rise) / GravityZ);
-    Lift = -0.5 * GravityZ * Duration * Duration;
+bool FMythicNpcJumpArc::Launch(const FVector& From, const MythicNpcSpawner::FAgentSite& To,
+    double Now, double Height, double GravityZ) {
+    const double Rise = To.Position.Z - From.Z;
+    if (!(To.FloorNormal.Z > 0.f && Height > 0. && GravityZ < 0. && FMath::Abs(Rise) <= Height)) return false;
+    Landing = To;
+    Path.Start = From;
+    Path.End = To.Position;
+    Path.Takeoff = Now;
+    Path.Duration = FMath::Sqrt(-2. * Height / GravityZ) + FMath::Sqrt(-2. * (Height - Rise) / GravityZ);
+    Path.Lift = -0.5 * GravityZ * Path.Duration * Path.Duration;
     return true;
 }
 
-FVector FMythicNpcJumpArc::Sample(double Now) const {
-    const double Alpha = FMath::Clamp((Now - Takeoff) / Duration, 0., 1.);
-    return FMath::Lerp(Start, End, Alpha) + FVector::UpVector * (Lift * Alpha * (1. - Alpha));
-}
-
 namespace {
-bool PlanJump(FMythicNpcJumpArc& Flight, const ANavigationData& Data, const FMythicNpcAgentFragment& Agent,
+bool PlanJump(FMythicNpcJumpArc& Flight, FMassEntityHandle Entity, const ANavigationData& Data, const FMythicNpcAgentFragment& Agent,
               const FMythicCombatCapsuleFragment& Shape, const FMassMoveTargetFragment& Target,
               const FVector& Start, double Now, double WalkableZ, double Tolerance) {
     if (!Agent.Floor.bPrecise || Agent.TopSpeed() <= 0.f) return false;
@@ -430,8 +427,10 @@ bool PlanJump(FMythicNpcJumpArc& Flight, const ANavigationData& Data, const FMyt
         return World.SweepTestByObjectType(A + Center, B + Center, FQuat::Identity, Solid, Capsule, Params);
     };
     if (Agent.Jump == EMythicNpcJump::Requested) {
-        return !Blocked(Start, Start + FVector::UpVector * Height)
-            && Flight.Launch(Start, Start, Now, Height, Gravity);
+        FVector Feet = Start;
+        Feet.Z = SurfaceHeight(Agent.Floor, Start, Agent.Floor.HeightAt(Start), Tolerance);
+        return !Blocked(Feet, Feet + FVector::UpVector * Height)
+            && Flight.Launch(Feet, {Entity, Feet, Agent.Floor.Normal, Agent.Floor.Terrain}, Now, Height, Gravity);
     }
 
     // A stalled agent only jumps a solid obstruction along its current corridor. Other agents yield through avoidance.
@@ -443,13 +442,14 @@ bool PlanJump(FMythicNpcJumpArc& Flight, const ANavigationData& Data, const FMyt
     if (!FindSupport(Data, Aim, FVector(Shape.Radius, Shape.Radius, Height + Tolerance), Tolerance, WalkableZ, Hit)
         || FVector::DistSquaredXY(Aim, Hit.ImpactPoint) > FMath::Square(Shape.Radius)
         || !Blocked(Start, Hit.ImpactPoint)
-        || !Flight.Launch(Start, Hit.ImpactPoint, Now, Height, Gravity)) return false;
+        || !Flight.Launch(Start, {Entity, Hit.ImpactPoint, FVector3f(Hit.ImpactNormal), SupportingLandscape(Hit)},
+            Now, Height, Gravity)) return false;
 
     // Bound the chord error by a fraction of the capsule radius. Only a stalled agent pays for these sweeps.
-    const int32 Segments = FMath::Max(2, FMath::CeilToInt(FMath::Sqrt(Flight.Lift / Shape.Radius)));
+    const int32 Segments = FMath::Max(2, FMath::CeilToInt(FMath::Sqrt(Flight.Path.Lift / Shape.Radius)));
     FVector Last = Start;
     for (int32 Segment = 1; Segment <= Segments; ++Segment) {
-        const auto Point = Flight.Sample(Flight.Takeoff + Flight.Duration * Segment / Segments);
+        const auto Point = Flight.Path.Sample(Flight.Path.Takeoff + Flight.Path.Duration * Segment / Segments);
         if (Blocked(Last, Point)) return false;
         Last = Point;
     }
@@ -484,17 +484,18 @@ void UMythicNpcGroundProcessor::Execute(FMassEntityManager& Manager, FMassExecut
     const double Now = UMythicClockSubsystem::Now(World);
     for (int32 i = Flights.Num() - 1; i >= 0; --i) {
         const auto& Flight = Flights[i];
-        const auto Entity = Flight.Entity;
+        const auto Entity = Flight.Landing.Entity;
         auto* Agent = Manager.IsEntityActive(Entity) ? Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity) : nullptr;
         if (Agent && Agent->IsAirborne()) {
             if (Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity) || Manager.DoesEntityHaveElement<FMythicRiddenTag>(Entity)) {
                 Agent->Jump = EMythicNpcJump::Grounded;
             } else {
                 auto& Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetMutableTransform();
-                Pose.SetLocation(Flight.Sample(Now));
-                if (Now >= Flight.Takeoff && Now < Flight.Takeoff + Flight.Duration) continue;
+                Pose.SetLocation(Flight.Path.Sample(Now));
+                if (Now >= Flight.Path.Takeoff && Now < Flight.Path.Takeoff + Flight.Path.Duration) continue;
                 Agent->Jump = EMythicNpcJump::Grounded;
-                Agent->Floor.Reset(Pose.GetLocation());
+                // The navigation surface can sit above the physical landing on a slope.
+                Flight.Landing.SetFloor(Agent->Floor);
                 Agent->bReplan = true;
                 MythicMassRowEvents::RecordForEntity(World, Entity, EMythicMassRowEventKind::Landing);
             }
@@ -533,11 +534,14 @@ void UMythicNpcGroundProcessor::Execute(FMassEntityManager& Manager, FMassExecut
             auto& Pose = Poses[i].GetMutableTransform();
             if (Agent.Jump != EMythicNpcJump::Grounded) {
                 FMythicNpcJumpArc Flight;
-                if (bNear && PlanJump(Flight, *Data, Agent, Shapes[i], Targets[i], Pose.GetLocation(), Now, WalkableZ, Rules.FloorTolerance)) {
-                    Flight.Entity = Chunk.GetEntity(i);
+                if (bNear && PlanJump(Flight, Chunk.GetEntity(i), *Data, Agent, Shapes[i], Targets[i],
+                    Pose.GetLocation(), Now, WalkableZ, Rules.FloorTolerance)) {
                     Flights.Add(Flight);
+                    if (auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>()) {
+                        Views->BeginFlight(Flight.Landing.Entity, Flight.Path, Pose);
+                    }
                     Agent.Jump = EMythicNpcJump::Airborne;
-                    Velocities[i].Value = Desired[i].DesiredVelocity = (Flight.End - Flight.Start) / Flight.Duration;
+                    Velocities[i].Value = Desired[i].DesiredVelocity = (Flight.Landing.Position - Flight.Path.Start) / Flight.Path.Duration;
                     continue;
                 }
                 Agent.Jump = EMythicNpcJump::Grounded;

@@ -69,7 +69,7 @@ struct MYTHIC_API FMythicCreatureSpeciesRow : public FTableRowBase {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature")
     EMythicBiome Biome = EMythicBiome::Plains;
 
-    /** Base aggression [0,1] copied into FMythicCreatureFragment.BaseAggression (herbivores low, predators high). */
+    /** Base aggression [0,1] copied into FMythicHabitatFragment.BaseAggression (herbivores low, predators high). */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float BaseAggression = 0.0f;
 
@@ -77,7 +77,7 @@ struct MYTHIC_API FMythicCreatureSpeciesRow : public FTableRowBase {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature")
     bool bIsPackAnimal = false;
 
-    /** Cells within which this creature gets its territorial aggression boost (copied to FMythicCreatureFragment). */
+    /** Cells within which this creature gets its territorial aggression boost (copied to FMythicHabitatFragment). */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature", meta = (ClampMin = "0"))
     uint8 DefaultTerritorialRadius = 2;
 

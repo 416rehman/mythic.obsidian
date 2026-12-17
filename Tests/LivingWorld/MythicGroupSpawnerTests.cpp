@@ -3,6 +3,7 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Mass/Processors/GroupSpawnerProcessor.h"
 #include "Misc/AutomationTest.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Groups/GroupTypes.h"
@@ -10,9 +11,9 @@
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 
 namespace {
-MythicPedFactory::FRoleCatalog LoadShippedGroups(FAutomationTestBase& Test) {
+MythicNpcSpawner::FRoleCatalog LoadShippedGroups(FAutomationTestBase& Test) {
     const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
-    auto Catalog = MythicPedFactory::LoadRoles(Factions, MythicPedFactory::EAudit::LoadAssets);
+    auto Catalog = MythicNpcSpawner::LoadRoles(Factions, MythicNpcSpawner::EAudit::LoadAssets);
     Test.AddInfo(Catalog.Report());
     for (const auto& Error : Catalog.Errors) Test.AddError(Error);
     return Catalog;
@@ -52,8 +53,9 @@ bool FMythicGroupCatalogTest::RunTest(const FString&) {
     Broken.Members[0].bIsLeader = false;
     TestTrue(TEXT("A leader is required"), Rejected(Broken));
     Broken = Source;
-    Broken.Members[0].MaxCount = MaxGroupMembers + 1;
-    TestTrue(TEXT("The largest possible group must fit"), Rejected(Broken));
+    const int32 Budget = UMythicPopulationSettings::Get().GroupSpawner.MaxGroupMemberSpawnsPerTick;
+    Broken.Members[0].MaxCount = FMath::Max(Broken.Members[0].MaxCount, Budget + 1);
+    TestFalse(TEXT("Authored groups may exceed one pass of work"), Rejected(Broken));
     Broken = Source;
     Broken.Members[0].MaxCount = Broken.Members[0].MinCount - 1;
     TestTrue(TEXT("Inverted counts fail validation"), Rejected(Broken));
@@ -109,7 +111,7 @@ bool FMythicGroupPickTemplateTest::RunTest(const FString&) {
     const auto Catalog = LoadShippedGroups(*this);
     if (!Catalog.Errors.IsEmpty() || Catalog.Groups.IsEmpty()) return false;
     const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.Get();
-    const auto Runtime = MythicPedFactory::LoadRoles(Factions, MythicPedFactory::EAudit::References);
+    const auto Runtime = MythicNpcSpawner::LoadRoles(Factions, MythicNpcSpawner::EAudit::References);
     if (!TestTrue(TEXT("The runtime and audit load the same number of groups"),
         Runtime.Errors.IsEmpty() && Runtime.Groups.Num() == Catalog.Groups.Num())) return false;
 

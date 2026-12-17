@@ -35,9 +35,7 @@
 #include "Mass/Processors/SignificanceProcessor.h"
 #include "Mass/Processors/ScheduleTransitionProcessor.h"
 #include "Mass/Processors/CreatureEcologyProcessor.h"
-#include "Mass/Processors/PopulationSpawnerProcessor.h"
-#include "Mass/Processors/TerritoryPatrolSpawnerProcessor.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Roles/ArchetypeTypes.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
@@ -1093,15 +1091,35 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicPopulationDensityTest::RunTest(const FString &Parameters) {
-    using P = UMythicPopulationSpawnerProcessor;
-    TestEqual(TEXT("full faction → min(10,5)=5 density"), P::ComputeTargetDensity(10, 5, 1000, 1000), 5);
-    TestEqual(TEXT("half faction → ceil(2.5)=3"), P::ComputeTargetDensity(10, 5, 500, 1000), 3);
-    TestEqual(TEXT("settlement cap dominates (3)"), P::ComputeTargetDensity(3, 5, 1000, 1000), 3);
-    TestEqual(TEXT("system cap dominates (5)"), P::ComputeTargetDensity(100, 5, 1000, 1000), 5);
-    TestEqual(TEXT("zero capacity → 0"), P::ComputeTargetDensity(5, 5, 100, 0), 0);
-    TestEqual(TEXT("zero population → 0"), P::ComputeTargetDensity(5, 5, 0, 1000), 0);
-    TestEqual(TEXT("tiny pop → ceil ≥ 1"), P::ComputeTargetDensity(5, 5, 1, 1000), 1);
-    TestEqual(TEXT("over-capacity clamps to full density"), P::ComputeTargetDensity(5, 5, 5000, 1000), 5);
+    FMythicSettlementData Town;
+    Town.ResidentsPerHectare = 65.f;
+    Town.RasterizedCells.SetNum(100);
+    Town.RankHomes();
+    TestEqual(TEXT("One hectare at full strength"), Town.ResidentDemand(1000., 1000, 1000), 65);
+    TestEqual(TEXT("Round once across the whole town"), Town.ResidentDemand(1000., 500, 1000), 33);
+    TestEqual(TEXT("No territory"), Town.ResidentDemand(1000., 1000, 0), 0);
+    TestEqual(TEXT("No population"), Town.ResidentDemand(1000., 0, 1000), 0);
+    TestEqual(TEXT("A town cannot outgrow its faction"), Town.ResidentDemand(1000., 5, 5), 5);
+    TestEqual(TEXT("Surplus population uses full density"), Town.ResidentDemand(1000., 5000, 1000), 65);
+
+    Town.RasterizedCells.SetNum(25);
+    Town.RankHomes();
+    TestEqual(TEXT("The same area at half resolution"), Town.ResidentDemand(2000., 1000, 1000), 65);
+    Town.ResidentsPerHectare = 0.f;
+    TestEqual(TEXT("A settlement can rely on placements alone"), Town.ResidentDemand(2000., 1000, 1000), 0);
+
+    const auto Original = Town;
+    Town.RankHomes();
+    for (int32 Demand = 0; Demand <= 65; ++Demand) {
+        int32 Residents = 0;
+        for (int32 Index = 0; Index < Town.GetCellCount(); ++Index) {
+            const int32 Homes = Town.HomesInCell(Index, Demand);
+            Residents += Homes;
+            TestEqual(TEXT("A reload preserves the home order"), Homes, Original.HomesInCell(Index, Demand));
+            TestTrue(TEXT("Growth keeps existing homes"), Homes <= Town.HomesInCell(Index, Demand + 1));
+        }
+        TestEqual(TEXT("Every requested home is assigned once"), Residents, Demand);
+    }
 
     return true;
 }
@@ -1814,7 +1832,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRoleFromContextTest::RunTest(const FString &Parameters) {
-    using namespace MythicPedFactory;
+    using namespace MythicNpcSpawner;
 
     {
         FMythicResourceStock Prod; Prod.Food = 5.0f;
@@ -1846,7 +1864,7 @@ bool FMythicRoleFromContextTest::RunTest(const FString &Parameters) {
         const auto *FactionSettings = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
         const auto Catalog = LoadRoles(FactionSettings, EAudit::References);
         if (!TestTrue(TEXT("Shipped role keys resolve"), Catalog.Errors.IsEmpty() && !Catalog.Rows.IsEmpty())) return false;
-        FRoleBatch Draw;
+        FSpawnPlan Draw;
 
         auto MakeCtx = [](EMythicSettlementEconomy Eco, float Wealth, float Military) {
             FMythicArchetypeContext Ctx;
@@ -1901,7 +1919,7 @@ bool FMythicRoleFromContextTest::RunTest(const FString &Parameters) {
         {
             FMythicArchetypeContext Poor = MakeCtx(EMythicSettlementEconomy::Generic, 0.0f, 0.0f);
             FMythicArchetypeContext Rich = MakeCtx(EMythicSettlementEconomy::Generic, 1.0f, 0.0f);
-            FRoleBatch RichDraw;
+            FSpawnPlan RichDraw;
             if (!Draw.Build(Catalog, Poor, EMythicSpawnPointPurpose::Any)
                 || !RichDraw.Build(Catalog, Rich, EMythicSpawnPointPurpose::Any)) return false;
             int32 PoorBeggars = 0; int32 RichBeggars = 0; const int32 Samples = 2000;
@@ -4128,28 +4146,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicContestedBorderBoostTest::RunTest(const FString &Parameters) {
-    using P = UMythicTerritoryPatrolSpawnerProcessor;
-
-    TestEqual(TEXT("uncontested passthrough"), P::ApplyContestedBorderBoost(3, false, 2.0f, 10, 20), 3);
-    TestEqual(TEXT("uncontested passthrough (high mult ignored)"),
-              P::ApplyContestedBorderBoost(3, false, 5.0f, 10, 20), 3);
-
-    TestEqual(TEXT("contested 3 ×2 = 6"), P::ApplyContestedBorderBoost(3, true, 2.0f, 10, 20), 6);
-    TestEqual(TEXT("contested 2 ×2.5 = ceil(5) = 5"), P::ApplyContestedBorderBoost(2, true, 2.5f, 10, 20), 5);
-    TestEqual(TEXT("contested 3 ×1.5 = ceil(4.5) = 5"), P::ApplyContestedBorderBoost(3, true, 1.5f, 10, 20), 5);
-
-    TestEqual(TEXT("contested 0 stays 0"), P::ApplyContestedBorderBoost(0, true, 4.0f, 10, 20), 0);
-
-    TestEqual(TEXT("contested boost clamped to MaxSoldiers ceiling"),
-              P::ApplyContestedBorderBoost(4, true, 3.0f, 5, 20), 5);
-    TestEqual(TEXT("contested boost clamped to MaxEntities ceiling"),
-              P::ApplyContestedBorderBoost(4, true, 3.0f, 20, 6), 6);
-
-    TestEqual(TEXT("contested multiplier floored at 1.0"), P::ApplyContestedBorderBoost(4, true, 0.25f, 10, 20), 4);
-
-    TestEqual(TEXT("deterministic re-eval"),
-              P::ApplyContestedBorderBoost(3, true, 2.0f, 10, 20),
-              P::ApplyContestedBorderBoost(3, true, 2.0f, 10, 20));
-
+    const auto& Patrol = UMythicPopulationSettings::Get().Patrol;
+    const auto Biome = EMythicBiome::Plains;
+    TestEqual(TEXT("No patrol without military strength"), Patrol.Garrison(0, 1, Biome, true), 0);
+    TestEqual(TEXT("No patrol without control"), Patrol.Garrison(1, 0, Biome, true), 0);
+    const int32 Full = Patrol.Garrison(1, 1, Biome, false);
+    TestEqual(TEXT("The plains use the authored garrison"), Full, Patrol.SoldiersPerControlledCell);
+    TestEqual(TEXT("Border pressure scales the full garrison"), Patrol.Garrison(1, 1, Biome, true),
+        FMath::CeilToInt32(Full * Patrol.ContestedBorderSoldierMultiplier));
+    for (const auto& [Terrain, Multiplier] : Patrol.GarrisonByBiome) {
+        TestEqual(TEXT("Scale fractional influence and terrain before rounding"),
+            Patrol.Garrison(.5f, .5f, Terrain, false), FMath::CeilToInt32(Full * Multiplier * .25f));
+    }
     return true;
 }

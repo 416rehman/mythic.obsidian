@@ -25,7 +25,7 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcCatalog.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
@@ -85,7 +85,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSpawnCatalogTest, "Mythic.Content.Identi
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSpawnCatalogTest::RunTest(const FString&) {
-    using namespace MythicPedFactory;
+    using namespace MythicNpcSpawner;
     const auto Catalog = LoadKinds(EAudit::LoadAssets);
     AddInfo(Catalog.Report());
     for (const auto& Error : Catalog.Errors) AddError(Error);
@@ -206,18 +206,18 @@ bool FMythicSpawnIdentityTest::RunTest(const FString&) {
     const FMythicCellCoord Cell = Grid->WorldToCell(FVector::ZeroVector);
     const FVector Location = Grid->CellToWorld(Cell);
     const auto& Catalog = Living->GetRoleCatalog();
-    FMythicPedSpawnRequest RoleRequest;
-    RoleRequest.Purpose = EMythicPedPurpose::HostileCamp;
+    FMythicNpcSpawnRequest RoleRequest;
+    RoleRequest.Purpose = EMythicNpcPurpose::HostileCamp;
     RoleRequest.Cell = Cell;
     RoleRequest.Location = Location;
     RoleRequest.Seed = static_cast<int32>(GetTypeHash(Catalog.EnemyFaction));
     RoleRequest.SettlementEconomy = EMythicSettlementEconomy::Generic;
-    MythicPedFactory::FRoleBatch Batch;
-    FMythicHumanoidPedData Camp;
+    MythicNpcSpawner::FSpawnPlan Batch;
+    FMythicNpcSpawn Camp;
     const int32 BeforeRequest = Registry->GetIdentityCount();
-    if (!TestTrue(TEXT("A camp resolves the authored host"), MythicPedFactory::Resolve(*Living, RoleRequest, Batch))) return false;
+    if (!TestTrue(TEXT("A camp resolves the authored host"), MythicNpcSpawner::Resolve(*Living, RoleRequest, Batch))) return false;
     TestEqual(TEXT("Preparing a draw issues no record"), Registry->GetIdentityCount(), BeforeRequest);
-    if (!TestTrue(TEXT("Authority issues the camp identity"), MythicPedFactory::PrepareSpawn(*Living, RoleRequest, Batch, Camp))) return false;
+    if (!TestTrue(TEXT("Authority issues the camp identity"), MythicNpcSpawner::PrepareSpawn(*Living, RoleRequest, Batch, Camp))) return false;
     const auto* CampRole = Catalog.Find(Camp.Identity.GetRoleTag());
     TestTrue(TEXT("Camp identity has an enemy role with a living host"),
         CampRole && CampRole->Anchor == EMythicSpawnPointPurpose::Enemy && Camp.Identity.GetFaction().IsValid());
@@ -231,7 +231,7 @@ bool FMythicSpawnIdentityTest::RunTest(const FString&) {
     auto Moved = Camp.Identity;
     Moved.Cell = FMythicCellCoord(Grid->GetWidth() - 1, Grid->GetHeight() - 1);
     MythicTestIdentity::Edit(Moved).Faction = {};
-    const auto* Kept = MythicPedFactory::ResolveOrigin(*Living, Moved);
+    const auto* Kept = MythicNpcSpawner::ResolveOrigin(*Living, Moved);
     TestTrue(TEXT("Travel and a new allegiance cannot reroll combat level or naming culture"),
         Kept && Kept->CombatLevel == Origin.CombatLevel && Kept->Faction == Origin.Faction);
     TestEqual(TEXT("A defector keeps their original name"),
@@ -251,7 +251,7 @@ bool FMythicSpawnIdentityTest::RunTest(const FString&) {
     if (!Events) return false;
     auto& Manager = Mass->GetMutableEntityManager();
     const auto CampId = Camp.Identity.GetEntityId();
-    const auto Members = MythicPedFactory::CreateHumanoidEntities(Manager, MakeArrayView(&Camp, 1));
+    const auto Members = MythicNpcSpawner::CreateNpcs(Manager, MakeArrayView(&Camp, 1));
     if (!TestEqual(TEXT("The camp has one real Mass member"), Members.Num(), 1)) return false;
     auto& Lives = Events->GetCombatLifeStates();
     Lives.Upsert(CampId, {}, Members[0]);
@@ -260,12 +260,13 @@ bool FMythicSpawnIdentityTest::RunTest(const FString&) {
     TestFalse(TEXT("A live defector no longer serves the founding faction"),
         MythicCurrency::ResolveNpcFaction(*World, CampId).IsValid());
     RoleRequest.SettlementEconomy.Reset();
-    for (auto Purpose : {EMythicPedPurpose::Ambush, EMythicPedPurpose::Ambient}) {
+    TArray<FMythicNpcSpawn> Scheduled;
+    for (auto Purpose : {EMythicNpcPurpose::Ambush, EMythicNpcPurpose::Ambient}) {
         RoleRequest.Purpose = Purpose;
-        if (Purpose == EMythicPedPurpose::Ambient) RoleRequest.Role = Camp.Identity.GetRoleTag();
-        FMythicHumanoidPedData Other;
-        if (!MythicPedFactory::Resolve(*Living, RoleRequest, Batch)
-            || !MythicPedFactory::PrepareSpawn(*Living, RoleRequest, Batch, Other)) return false;
+        if (Purpose == EMythicNpcPurpose::Ambient) RoleRequest.Role = Camp.Identity.GetRoleTag();
+        FMythicNpcSpawn Other;
+        if (!MythicNpcSpawner::Resolve(*Living, RoleRequest, Batch)
+            || !MythicNpcSpawner::PrepareSpawn(*Living, RoleRequest, Batch, Other)) return false;
         const auto* Record = Registry->FindIdentityRecord(Other.Identity.GetEntityId());
         const auto OtherId = Other.Identity.GetEntityId();
         Lives.Upsert(OtherId, {}, Members[0]);
@@ -278,51 +279,69 @@ bool FMythicSpawnIdentityTest::RunTest(const FString&) {
             && Camp.Identity.GetFaction() == Other.Identity.GetFaction() && Camp.Identity.GetNameSeed() == Other.Identity.GetNameSeed()
             && Camp.Identity.GetVisualArchetype() == Other.Identity.GetVisualArchetype()
             && Camp.Identity.GetDemographicFlags() == Other.Identity.GetDemographicFlags());
+        Scheduled.Add(MoveTemp(Other));
     }
     const int32 BeforeInvalid = Registry->GetIdentityCount();
     RoleRequest.Role = Catalog.EnemyFaction;
-    TestFalse(TEXT("An unrelated registered tag cannot become a role"), MythicPedFactory::Resolve(*Living, RoleRequest, Batch));
+    TestFalse(TEXT("An unrelated registered tag cannot become a role"), MythicNpcSpawner::Resolve(*Living, RoleRequest, Batch));
     TestFalse(TEXT("A rejected request cannot reuse the previous batch"),
-        MythicPedFactory::PrepareSpawn(*Living, RoleRequest, Batch, Camp));
+        MythicNpcSpawner::PrepareSpawn(*Living, RoleRequest, Batch, Camp));
     TestEqual(TEXT("Invalid requests cannot leave orphan records"), Registry->GetIdentityCount(), BeforeInvalid);
 
-    TArray<FMythicCreaturePedData> Natural;
+    TArray<FMythicNpcSpawn> Natural;
     TMap<uint8, int32> ByKind;
     int32 ExpectedDebug = 0;
     for (const auto& [Id, Definition] : Living->GetCreatureSpeciesRows()) {
         const auto& Kind = *Definition;
         const FName Name = Kind.SpeciesTag.GetTagName();
-        FMythicPedSpawnRequest Request;
-        Request.Purpose = EMythicPedPurpose::Ecology;
+        FMythicNpcSpawnRequest Request;
+        Request.Purpose = EMythicNpcPurpose::Ecology;
         Request.Cell = Cell;
         Request.Location = Location;
-        Request.Species = Kind.SpeciesTag;
+        Request.Kind = Kind.SpeciesTag;
         Request.Seed = static_cast<int32>(GetTypeHash(Name));
         if (Kind.Habitat == EMythicCreatureHabitat::Domestic) Request.LivestockRadius = FMythicAuthoredSpawnAnchor{}.LivestockRadius;
         const int32 Before = Registry->GetIdentityCount();
-        FMythicCreaturePedData Ped;
-        if (!TestTrue(TEXT("Ecology resolves every configured kind"), MythicPedFactory::Resolve(*Living, Request, Ped))) return false;
-        TestTrue(TEXT("The resolver stores the selected kind in the Mass identity"), Ped.Identity.GetKindTag() == Kind.SpeciesTag);
-        TestEqual(TEXT("Resolution cannot issue identities"), Registry->GetIdentityCount(), Before);
-        if (!TestTrue(TEXT("Authority commits the requested identity"), MythicPedFactory::PrepareSpawn(*Living, Request, Ped))) return false;
-        ByKind.Add(Id, Natural.Add(Ped));
-        Request.Purpose = EMythicPedPurpose::Ambient;
-        const auto Result = MythicPedFactory::QueueAmbientPeds(*World, Request);
+        FMythicNpcSpawn NpcRow;
+        if (!TestTrue(TEXT("Ecology resolves every configured kind"), MythicNpcSpawner::Resolve(*Living, Request, Batch))) return false;
+        TestTrue(TEXT("A habitat plan cannot inherit a previous job"), Batch.Kind == Kind.SpeciesTag
+            && Batch.Habitat.SpeciesId == Id && Batch.Candidates.IsEmpty() && !Batch.Faction.IsValid());
+        auto Changed = Request;
+        Changed.Role = CampRole->Archetype.RoleTag;
+        TestFalse(TEXT("A stale request cannot borrow another plan"), MythicNpcSpawner::PrepareSpawn(*Living, Changed, Batch, NpcRow));
+        TestEqual(TEXT("Resolution and rejection issue no identities"), Registry->GetIdentityCount(), Before);
+        if (!TestTrue(TEXT("Authority commits the requested identity"), MythicNpcSpawner::PrepareSpawn(*Living, Request, Batch, NpcRow))) return false;
+        ByKind.Add(Id, Natural.Add(NpcRow));
+        Request.Purpose = EMythicNpcPurpose::Ambient;
+        const auto Result = MythicNpcSpawner::QueueAmbientNpcs(*World, Request);
         TestEqual(*Name.ToString(), Result.Queued, 1);
         ++ExpectedDebug;
         TestEqual(TEXT("Both ecology and ambient requests allocate exactly one identity"), Registry->GetIdentityCount(), Before + 2);
     }
-    MythicPedFactory::CreateCreatureEntities(Manager, Natural);
+    TArray<FMythicNpcSpawn> Mixed = Natural;
+    if (!TestTrue(TEXT("The catalog has both schedules and habitats"), !Mixed.IsEmpty() && !Scheduled.IsEmpty())) return false;
+    Mixed.Insert(Scheduled.Pop(), 0);
+    Mixed.Append(Scheduled);
+    const auto MixedEntities = MythicNpcSpawner::CreateNpcs(Manager, Mixed);
+    if (!TestEqual(TEXT("The entire mixed draw reaches Mass"), MixedEntities.Num(), Mixed.Num())) return false;
+    for (int32 Index = 0; Index < MixedEntities.Num(); ++Index) {
+        const auto Entity = MixedEntities[Index];
+        const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+        TestTrue(TEXT("Changing composition preserves order and identity"), Identity.GetEntityId() == Mixed[Index].Identity.GetEntityId());
+        TestTrue(TEXT("Every record carries the NPC tag"), Manager.DoesEntityHaveElement<FMythicNPCTag>(Entity));
+        TestEqual(TEXT("Only jobs cost a schedule"), Manager.DoesEntityHaveElement<FMythicScheduleFragment>(Entity), Identity.GetRoleTag().IsValid());
+        TestEqual(TEXT("Only habitat members carry a home"), Manager.DoesEntityHaveElement<FMythicHabitatFragment>(Entity), Mixed[Index].Habitat.SpeciesId != 0);
+    }
     FMassEntityQuery Query(Manager.AsShared());
-    Query.AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::All);
+    Query.AddTagRequirement<FMythicNPCTag>(EMassFragmentPresence::All);
     Query.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
-    Query.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly);
+    Query.AddRequirement<FMythicHabitatFragment>(EMassFragmentAccess::ReadOnly);
     FMassExecutionContext Context(Manager);
     int32 Verified = 0;
     Query.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
         const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
-        const auto Profiles = Chunk.GetFragmentView<FMythicCreatureFragment>();
-        const bool bDebug = Chunk.DoesArchetypeHaveTag<FMythicDebugPedTag>();
+        const auto Profiles = Chunk.GetFragmentView<FMythicHabitatFragment>();
+        const bool bDebug = Chunk.DoesArchetypeHaveTag<FMythicDebugNpcTag>();
         for (int32 Index = 0; Index < Identities.Num(); ++Index) {
             const auto& Identity = Identities[Index];
             const auto& Profile = Profiles[Index];
@@ -339,9 +358,9 @@ bool FMythicSpawnIdentityTest::RunTest(const FString&) {
             TestTrue(TEXT("Both paths agree on cell, profile, variation and habitat"),
                 Identity.Cell == Cell && Identity.GetVisualArchetype() == Expected.Identity.GetVisualArchetype()
                 && Identity.GetKindTag() == Expected.Identity.GetKindTag()
-                && Profile.DenCell == Cell && Profile.BaseAggression == Expected.Creature.BaseAggression
-                && Profile.TerritorialRadius == Expected.Creature.TerritorialRadius
-                && Profile.LivestockRadius == Expected.Creature.LivestockRadius);
+                && Profile.DenCell == Cell && Profile.BaseAggression == Expected.Habitat.BaseAggression
+                && Profile.TerritorialRadius == Expected.Habitat.TerritorialRadius
+                && Profile.LivestockRadius == Expected.Habitat.LivestockRadius);
             if (bDebug) TestTrue(TEXT("A debug projection has its own identity at the requested anchor"),
                 Identity.GetEntityId() != Expected.Identity.GetEntityId() && Identity.bHasSpawnOverride && Identity.SpawnOverridePos.Equals(Location));
             ++Verified;

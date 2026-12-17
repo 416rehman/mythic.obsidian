@@ -15,6 +15,7 @@
 #include "Replication/MythicMassViewers.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicCombatSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
@@ -205,7 +206,7 @@ void UMythicCombatContactProxySubsystem::PredictContacts(const FMythicMassViewer
         return;
     }
     const auto* Mounts = World->GetSubsystem<UMythicNpcPresentationSubsystem>();
-    const double Now = World->GetTimeSeconds();
+    const double Now = UMythicClockSubsystem::Now(*World);
     for (const auto& Viewer : Viewers.All()) {
         if (!Viewer.bTracksBody) continue;
         Views->GatherNearby(Viewer.Location, Range, Nearby);

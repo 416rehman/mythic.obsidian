@@ -41,7 +41,7 @@
 #include "Settings/MythicValuesSettings.h"
 #include "World/Survival/SurvivalCore.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "GAS/Effects/MythicRestoreCondition.h"
 #include "GAS/Effects/MythicConditionCheckpoint.h"
@@ -268,7 +268,7 @@ struct FMythicPoolTestWorld {
         Entities.Add(Entity);
         auto &Identity = Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         auto& Inputs = MythicTestIdentity::Edit(Identity);
-        Inputs.KindTag = MythicPedFactory::GetKinds().RoleKind->Profile.SpeciesTag;
+        Inputs.KindTag = MythicNpcSpawner::GetKinds().RoleKind->Profile.SpeciesTag;
         Inputs.RoleTag = Tag;
         Inputs.NameSeed = GetTypeHash(Tag);
         Inputs.EntityId = Existing.IsValid() ? Existing
@@ -327,8 +327,8 @@ bool FMythicMovementHandoffTest::RunTest(const FString &) {
     if (!Clock || !Registry) return false;
     const auto Entity = Fixture.Create(MythicTestIdentity::GuardRole());
     Manager.AddFragmentToEntity(Entity, FMythicSignificanceFragment::StaticStruct());
-    const MythicPedFactory::FAgentSite Site{Entity, FVector::ZeroVector};
-    MythicPedFactory::ActivateAgents(Manager, Living, MakeArrayView(&Site, 1));
+    const MythicNpcSpawner::FAgentSite Site{Entity, FVector::ZeroVector};
+    MythicNpcSpawner::ActivateAgents(Manager, Living, MakeArrayView(&Site, 1));
     auto *Husk = Fixture.Host(Entity, EMythicHuskDemand::Effect);
     if (!TestNotNull(TEXT("A moving guard accepts effects"), Husk)) return false;
     const auto Speed = [&] { return Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Entity).TopSpeed(); };
@@ -352,9 +352,9 @@ bool FMythicMovementHandoffTest::RunTest(const FString &) {
     const double Resume = Saved.WrittenAt + Stop->Remaining;
     const double Recover = Saved.WrittenAt + Walk->Remaining;
     TestEqual(TEXT("The first boundary is the end of stun"), Boundary(), Resume);
-    MythicPedFactory::ReleaseAgents(Manager, MakeArrayView(&Entity, 1));
+    MythicNpcSpawner::ReleaseAgents(Manager, MakeArrayView(&Entity, 1));
     Clock->Restore(Resume);
-    MythicPedFactory::ActivateAgents(Manager, Living, MakeArrayView(&Site, 1));
+    MythicNpcSpawner::ActivateAgents(Manager, Living, MakeArrayView(&Site, 1));
     TestEqual(TEXT("Re-entering during slow matches GAS"), Speed(), SlowSpeed);
     TestEqual(TEXT("The remaining slow owns the next speed change"), Boundary(), Recover);
     Clock->Restore(Recover);
@@ -385,8 +385,8 @@ bool FMythicHuskLeaseTest::RunTest(const FString &) {
     const auto Other = Fixture.Create(MythicTestIdentity::BanditRole());
     const auto Id = Fixture.Read(Entity).Subject;
     Manager.AddFragmentToEntity(Entity, FMythicSignificanceFragment::StaticStruct());
-    const MythicPedFactory::FAgentSite Site{Entity, FVector::ZeroVector};
-    MythicPedFactory::ActivateAgents(Manager, Living, MakeArrayView(&Site, 1));
+    const MythicNpcSpawner::FAgentSite Site{Entity, FVector::ZeroVector};
+    MythicNpcSpawner::ActivateAgents(Manager, Living, MakeArrayView(&Site, 1));
     if (!TestTrue(TEXT("a real agent owns its transform"), Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Entity))) return false;
     FMythicCombatQueryHit Hit;
     Hit.Kind = EMythicCombatQueryHitKind::MassEntity;
@@ -433,7 +433,7 @@ bool FMythicHuskLeaseTest::RunTest(const FString &) {
         TestNotNull(TEXT("a later hit can reclaim GAS"), Hit.ClaimTarget(World));
         const auto *Rejoined = Views->Find(Entity);
         TestTrue(TEXT("a later hit still names the original body"), Rejoined && Rejoined->Frame.Instance == Instance);
-        MythicPedFactory::ReleaseAgents(Entities, MakeArrayView(&Entity, 1));
+        MythicNpcSpawner::ReleaseAgents(Entities, MakeArrayView(&Entity, 1));
         TestNull(TEXT("leaving the activation area retires the frame"), Views->Find(Entity));
         Entities.DestroyEntity(Entity);
         TestNull(TEXT("retiring the agent unbinds its lease"), Session->Living->FindHusk(Entity));
@@ -455,10 +455,10 @@ bool ExerciseHuskStrike(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixture
     const auto Entity = Fixture.Create(MythicTestIdentity::BanditRole());
     const auto Id = Fixture.Read(Entity).Subject;
     auto &Manager = *Fixture.Manager;
-    Manager.AddTagToEntity(Entity, FMythicDebugPedTag::StaticStruct());
+    Manager.AddTagToEntity(Entity, FMythicDebugNpcTag::StaticStruct());
     Manager.AddFragmentToEntity(Entity, FMythicSignificanceFragment::StaticStruct());
-    const MythicPedFactory::FAgentSite Site{Entity, FVector::ZeroVector};
-    MythicPedFactory::ActivateAgents(Manager, *Fixture.Living, MakeArrayView(&Site, 1));
+    const MythicNpcSpawner::FAgentSite Site{Entity, FVector::ZeroVector};
+    MythicNpcSpawner::ActivateAgents(Manager, *Fixture.Living, MakeArrayView(&Site, 1));
     auto *Husk = Fixture.Living->ClaimHit(Entity, Id);
     const auto *Weapon = Husk ? Husk->GetResidentWeapon() : nullptr;
     if (!Test.TestTrue(TEXT("the shipped bandit equips a real weapon"), Weapon && Weapon->GetOwningItemInstance())) return false;
@@ -623,7 +623,7 @@ bool FMythicNPCCommittedVitalityTest::RunTest(const FString &Parameters) {
     FMythicPoolTestWorld Fixture;
     if (!Fixture.Open(*this)) return false;
     auto *Living = Fixture.Living;
-    auto *PawnClass = MythicPedFactory::GetKinds().LoadRoleBody();
+    auto *PawnClass = MythicNpcSpawner::GetKinds().LoadRoleBody();
     if (!TestNotNull(TEXT("Population resolves the authored body"), PawnClass)) return false;
 
     const auto Entity = Fixture.Create(MythicTestIdentity::GuardRole());
@@ -1110,20 +1110,20 @@ bool FMythicPackWoundTest::RunTest(const FString &) {
     auto &Living = *Fixture.Living;
     auto &Manager = *Fixture.Manager;
     if (!Living.GetTerritoryGrid()) return false;
-    FMythicPedSpawnRequest Request;
-    Request.Purpose = EMythicPedPurpose::Ecology;
+    FMythicNpcSpawnRequest Request;
+    Request.Purpose = EMythicNpcPurpose::Ecology;
     Request.Cell = Living.GetTerritoryGrid()->WorldToCell(FVector::ZeroVector);
     Request.PackId = Living.AllocateCreaturePackId();
     for (const auto &[Index, Kind] : Living.GetCreatureSpeciesRows()) {
         if (Kind->bIsPackAnimal && Kind->Habitat != EMythicCreatureHabitat::Domestic) {
-            Request.Species = Kind->SpeciesTag;
+            Request.Kind = Kind->SpeciesTag;
             break;
         }
     }
-    FMythicCreaturePedData Member;
+    FMythicNpcSpawn Member;
     if (!TestTrue(TEXT("A wild pack member comes from the shipped catalog"),
-            Request.Species.IsValid() && MythicPedFactory::PrepareSpawn(Living, Request, Member))) return false;
-    const auto Pack = MythicPedFactory::CreateCreatureEntities(Manager, MakeArrayView(&Member, 1));
+            Request.Kind.IsValid() && MythicNpcSpawner::PrepareSpawn(Living, Request, Member))) return false;
+    const auto Pack = MythicNpcSpawner::CreateNpcs(Manager, MakeArrayView(&Member, 1));
     if (Pack.Num() != 1) return false;
     const auto Entity = Pack[0];
     Fixture.Entities.Add(Entity);
@@ -1133,7 +1133,7 @@ bool FMythicPackWoundTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("Both Mass entities have a live GAS host"), Source && Target)) return false;
 
     const float Before = Target->Health().GetHealth();
-    const float Pressure = Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Entity).EncounterPressure();
+    const float Pressure = Manager.GetFragmentDataChecked<FMythicHabitatFragment>(Entity).EncounterPressure();
     auto &Attacker = Source->Abilities();
     auto Context = Attacker.MakeEffectContext();
     FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
@@ -1143,7 +1143,7 @@ bool FMythicPackWoundTest::RunTest(const FString &) {
     TestTrue(TEXT("The attack wounds its target"), Target->Health().GetHealth() < Before);
     TestTrue(TEXT("Both participants accumulate strain"),
         Living.ReadRecentEncounterStrain(*Target) > 0.f && Living.ReadRecentEncounterStrain(*Source) > 0.f);
-    const auto &Injured = Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Entity);
+    const auto &Injured = Manager.GetFragmentDataChecked<FMythicHabitatFragment>(Entity);
     TestTrue(TEXT("The wounded member raises the alarm in Mass"), Injured.PackId == Request.PackId && Injured.EncounterPressure() > Pressure);
     const auto &Tuning = MythicEncounter::GetTuning();
     TestTrue(TEXT("The wound raises the risk of a second encounter"),
@@ -1165,21 +1165,21 @@ bool FMythicHunterHandoffTest::RunTest(const FString &) {
     if (!Clock || !Living->GetTerritoryGrid() || !Values.bSurvivalNeedsEnabled || Values.HunterHungerPerSecond <= 0.f) return false;
     const double Interval = UMythicPopulationSettings::Get().Ecology.CreatureEcologyIntervalSeconds;
     Clock->Restore(Clock->GetWorldTime() + Interval, true);
-    FMythicPedSpawnRequest Request;
-    Request.Purpose = EMythicPedPurpose::Ecology;
+    FMythicNpcSpawnRequest Request;
+    Request.Purpose = EMythicNpcPurpose::Ecology;
     Request.Cell = Living->GetTerritoryGrid()->WorldToCell(FVector::ZeroVector);
     for (const auto &[Id, Kind] : Living->GetCreatureSpeciesRows()) {
         if (Kind->Habitat != EMythicCreatureHabitat::Domestic && Living->GetKindRelations().HuntsSource(Id)) {
-            Request.Species = Kind->SpeciesTag;
+            Request.Kind = Kind->SpeciesTag;
             break;
         }
     }
-    FMythicCreaturePedData Hunter;
+    FMythicNpcSpawn Hunter;
     if (!TestTrue(TEXT("the shipped catalog can produce a hunting agent"),
-                  MythicPedFactory::PrepareSpawn(*Living, Request, Hunter))) return false;
+                  MythicNpcSpawner::PrepareSpawn(*Living, Request, Hunter))) return false;
     const auto Id = Hunter.Identity.GetEntityId();
     auto& Manager = *Fixture.Manager;
-    const auto Batch = MythicPedFactory::CreateCreatureEntities(Manager, MakeArrayView(&Hunter, 1));
+    const auto Batch = MythicNpcSpawner::CreateNpcs(Manager, MakeArrayView(&Hunter, 1));
     if (!TestEqual(TEXT("One identity creates one record"), Batch.Num(), 1)) return false;
     const auto Entity = Batch[0];
     Fixture.Entities.Add(Entity);
@@ -1188,14 +1188,14 @@ bool FMythicHunterHandoffTest::RunTest(const FString &) {
     if (!Living->ReadNpcNeeds(Entity, Id, Hunger, Thirst)) return false;
     TestEqual(TEXT("Clock before birth costs no food"), Hunger, Initial.Hunger(0.), UE_KINDA_SMALL_NUMBER);
     Clock->Restore(Clock->GetWorldTime() + Interval, true);
-    const MythicPedFactory::FAgentSite Site{Entity, FVector::ZeroVector};
-    MythicPedFactory::ActivateAgents(Manager, *Living, MakeArrayView(&Site, 1));
+    const MythicNpcSpawner::FAgentSite Site{Entity, FVector::ZeroVector};
+    MythicNpcSpawner::ActivateAgents(Manager, *Living, MakeArrayView(&Site, 1));
     auto* Body = Living->ClaimHit(Entity, Id);
     if (!Body || !Living->ReadNpcNeeds(Entity, Id, Hunger, Thirst)) return false;
-    TestTrue(TEXT("Ecology and combat share the Mass identity"), Body->GetMassSource() == Entity && Body->GetKind() == Request.Species);
+    TestTrue(TEXT("Ecology and combat share the Mass identity"), Body->GetMassSource() == Entity && Body->GetKind() == Request.Kind);
     TestEqual(TEXT("Appetite accrues before the first borrow"), Hunger, Initial.Hunger(Interval), UE_KINDA_SMALL_NUMBER);
     const auto& Relations = Living->GetKindRelations();
-    const auto HunterKind = Relations.Find(Request.Species);
+    const auto HunterKind = Relations.Find(Request.Kind);
     const auto* Prey = Relations.GetTags().FindByPredicate([&](FGameplayTag Tag) {
         return Relations.Get(HunterKind, Relations.Find(Tag)).Predation > 0.f;
     });
@@ -1203,7 +1203,7 @@ bool FMythicHunterHandoffTest::RunTest(const FString &) {
     const auto Other = Fixture.Create(MythicTestIdentity::GuardRole());
     const auto WrongId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Other).GetEntityId();
     TestFalse(TEXT("A different killer gets no meal"), Living->RecordPredation(*Body, WrongId, *Prey));
-    TestFalse(TEXT("A rival of the same kind is not prey"), Living->RecordPredation(*Body, Id, Request.Species));
+    TestFalse(TEXT("A rival of the same kind is not prey"), Living->RecordPredation(*Body, Id, Request.Kind));
     Clock->Restore(Clock->GetWorldTime() + Interval, true);
     if (!Living->ReadNpcNeeds(Entity, Id, Hunger, Thirst)) return false;
     TestEqual(TEXT("Only Clock advances the active body"), Hunger, Initial.Hunger(Interval + Interval), UE_KINDA_SMALL_NUMBER);
@@ -1217,7 +1217,7 @@ bool FMythicHunterHandoffTest::RunTest(const FString &) {
         auto& World = *Session->Living;
         World.ServiceHusks(*Session->Manager, Time->GetWorldTime());
         TestNull(TEXT("A fed hunter needs no idle GAS host"), World.FindHusk(Entity));
-        MythicPedFactory::ReleaseAgents(*Session->Manager, MakeArrayView(&Entity, 1));
+        MythicNpcSpawner::ReleaseAgents(*Session->Manager, MakeArrayView(&Entity, 1));
         Time->Restore(Time->GetWorldTime() + Interval, true);
         float Food, Water;
         if (TestTrue(TEXT("The travelling record retains its needs"), World.ReadNpcNeeds(Entity, Id, Food, Water))) {

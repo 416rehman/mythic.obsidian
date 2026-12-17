@@ -9,38 +9,6 @@
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "SignificanceProcessor.generated.h"
 
-struct FMythicSignificanceRescorePass {
-    explicit FMythicSignificanceRescorePass(int32& Next, int32 Budget)
-        : Remaining(Budget), ResumeAt(Next), NextIndex(Next) {
-        NextIndex = 0;
-    }
-
-    int32 BeginChunk(int32 Count) {
-        ChunkStart = ChunkEnd;
-        ChunkEnd += Count;
-        return FMath::Clamp(ResumeAt - ChunkStart, 0, Count);
-    }
-
-    void Consume(int32 Index) {
-        if (--Remaining == 0) {
-            NextIndex = ChunkStart + Index + 1;
-        }
-    }
-
-    void Finish() {
-        if (NextIndex >= ChunkEnd) {
-            NextIndex = 0;
-        }
-    }
-
-    int32 Remaining;
-private:
-    int32 ResumeAt;
-    int32& NextIndex;
-    int32 ChunkStart = 0;
-    int32 ChunkEnd = 0;
-};
-
 UCLASS()
 class MYTHIC_API UMythicSignificanceProcessor : public UMassProcessor {
     GENERATED_BODY()
@@ -62,14 +30,13 @@ protected:
 
 private:
     FMassEntityQuery AllSignificanceQuery;
-    int32 NextRescoreIndex = 0;
 
     struct FPromotion {
         FMassEntityHandle Entity;
         FMythicEntityId Identity;
         FMythicAdmissionRank Rank;
         bool bSpatial;
-        bool bSpecies;
+        bool bScheduled;
         bool bDebug;
 
         bool operator<(const FPromotion& Other) const {
@@ -81,8 +48,10 @@ private:
     struct FDemotionCandidate {
         FMassEntityHandle Entity;
         FMythicEntityId Identity;
-        float Score;
-        bool bSpecies;
+
+        bool operator<(const FDemotionCandidate& Other) const {
+            return Identity.GetAuthorityGuid() < Other.Identity.GetAuthorityGuid();
+        }
     };
 
     TArray<FDemotionCandidate> DemotionCandidates;

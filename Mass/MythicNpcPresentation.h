@@ -14,6 +14,8 @@
 class UAnimSequenceTransformProviderData;
 class UMaterialInstanceDynamic;
 class UMythicAppearanceCatalog;
+class UMythicPopulationSettings;
+struct FMythicMassViewer;
 struct FStreamableHandle;
 struct FMythicAppearancePart;
 struct FMythicNpcFrame;
@@ -22,6 +24,7 @@ struct FMythicNpcView;
 struct FMythicNpcPresentationStats {
     int32 Instances = 0;
     int32 Ready = 0;
+    int32 OutsideView = 0;
     int32 PartInstances = 0;
     int32 PaletteInstances = 0;
     int32 MaterialBatches = 0;
@@ -82,6 +85,8 @@ struct FMythicNpcVisual : public FMassFragment {
     bool bSubmitted = false;
     bool bNativeVisible = false;
 
+    bool NeedsTracks(TConstArrayView<FMythicMassViewer> Viewers, const FMythicNpcFrame& Frame,
+        const UMythicPopulationSettings& Settings) const;
     bool Matches(const FMythicNpcFrame& Frame) const;
 };
 template<> struct TMassFragmentTraits<FMythicNpcVisual> {

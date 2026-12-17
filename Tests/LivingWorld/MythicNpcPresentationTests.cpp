@@ -3,12 +3,14 @@
 #include "Animation/AnimSequenceTransformProviderData.h"
 #include "Engine/AssetManager.h"
 #include "Engine/StreamableManager.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "Mass/MythicMassPlayback.h"
 #include "Mass/MythicNpcPresentation.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Processors/MythicNpcPathProcessor.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/AutomationTest.h"
+#include "Replication/MythicMassViewers.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
@@ -17,7 +19,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNpcGroundPlaybackTest, "Mythic.LivingWor
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicNpcGroundPlaybackTest::RunTest(const FString&) {
-    const auto& Kinds = MythicPedFactory::GetKinds();
+    const auto& Kinds = MythicNpcSpawner::GetKinds();
     for (const auto& Pair : Kinds.Presentation) {
         const auto& Row = *Pair.Value;
         const auto* Provider = Row.Provider.LoadSynchronous();
@@ -68,6 +70,56 @@ bool FMythicNpcVisualAdmissionTest::RunTest(const FString&) {
     Native = FTransform::Identity;
     MythicNpcPlayback::SetDrawVisibility(true, false, Native, Previous);
     TestTrue(TEXT("The first ready draw starts at the current transform"), Native.Equals(Previous) && !Native.GetScale3D().IsZero());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNpcTrackDemandTest, "Mythic.Mass.Presentation.LocalTrackDemand",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicNpcTrackDemandTest::RunTest(const FString&) {
+    const auto& Settings = UMythicPopulationSettings::Get();
+    FMythicMassViewer Eyes[2];
+    auto& Local = Eyes[0];
+    Local.bLocal = Local.bPerspective = true;
+    Local.Horizontal = Local.Vertical = FVector2D(1., 1.).GetSafeNormal();
+    FMythicNpcVisual Visual;
+    FMythicNpcFrame Frame;
+    const auto WantsTracks = [&] { return Visual.NeedsTracks(Eyes, Frame, Settings); };
+    Frame.Motion.Location = FVector::ForwardVector * Settings.MaxDistance;
+    TestTrue(TEXT("A local camera sees the distant body"), WantsTracks());
+    Local.Orientation = FQuat(FVector::UpVector, UE_DOUBLE_PI);
+    TestFalse(TEXT("Another connection cannot keep tracks on a listen host"), WantsTracks());
+    const float Lead = Settings.PreparationLookaheadSeconds + Settings.Presentation.RefreshIntervalSeconds;
+    const auto Published = Frame;
+    TestFalse(TEXT("A stop reaches a viewer looking away"), Frame.CanDeferStride(Published, Local, Lead));
+    Frame.Motion.Speed = 1;
+    TestTrue(TEXT("The same camera can skip a distant stride"), Frame.CanDeferStride(Published, Local, Lead));
+    Frame.Motion.Location *= -1;
+    TestFalse(TEXT("The current position entered view"), Frame.CanDeferStride(Published, Local, Lead));
+    TestFalse(TEXT("A viewer without a projection keeps motion updates"), Frame.CanDeferStride(Published, Eyes[1], Lead));
+    Local.Orientation = FQuat::Identity;
+    TestFalse(TEXT("A turn can expose the last published position"), Frame.CanDeferStride(Published, Local, Lead));
+    Local.Orientation = FQuat(FVector::UpVector, UE_DOUBLE_PI);
+    Frame = Published;
+    Eyes[1].bLocal = true;
+    TestTrue(TEXT("A second local camera can see the body"), WantsTracks());
+    Eyes[1].bLocal = false;
+    Frame.ContactRadius = 40;
+    Frame.ContactHalfHeight = 90;
+    Frame.AnchorHeight = Frame.ContactHalfHeight;
+    Frame.Motion.Location = FVector::ForwardVector * Frame.ContactHalfHeight;
+    TestTrue(TEXT("The body behind a close camera stays ready"), WantsTracks());
+    Frame.Run = 300;
+    Frame.Motion.Location = FVector::ForwardVector * (Frame.ContactRadius + Frame.ContactHalfHeight +
+        Frame.Run * (Settings.PreparationLookaheadSeconds + Settings.Presentation.RefreshIntervalSeconds * .5f));
+    TestFalse(TEXT("A distant unsubmitted outfit waits"), WantsTracks());
+    Visual.bSubmitted = true;
+    TestTrue(TEXT("An existing outfit survives a turn at the edge"), WantsTracks());
+    Visual.bSubmitted = false;
+    Frame.Motion.Speed = Frame.Run * 2;
+    if (Settings.PreparationLookaheadSeconds > Settings.Presentation.RefreshIntervalSeconds) {
+        TestTrue(TEXT("An individual moving faster starts warming sooner"), WantsTracks());
+    }
     return true;
 }
 
@@ -129,7 +181,7 @@ bool FMythicNpcLayeredGaitTest::RunTest(const FString&) {
     };
     if (!TestFalse(TEXT("Outfit providers are authored"), Settings.PartProviders.IsEmpty())) return false;
     CheckRig(Settings.PartProviders.CreateConstIterator().Value().LoadSynchronous(), EMythicNpcRig::Modular);
-    const auto& Kinds = MythicPedFactory::GetKinds();
+    const auto& Kinds = MythicNpcSpawner::GetKinds();
     for (const auto& Pair : Kinds.Presentation) {
         CheckRig(Pair.Value->Provider.LoadSynchronous(), EMythicNpcRig::SingleMesh);
     }
@@ -152,15 +204,57 @@ bool FMythicNpcJumpTest::RunTest(const FString&) {
 
     FMythicNpcJumpArc Arc;
     const FVector Start(300., 100., -13000.);
-    TestFalse(TEXT("No ballistic motion without gravity"), Arc.Launch(Start, Start, 10., 80., 0.));
-    TestFalse(TEXT("An unreachable ledge requires replanning"), Arc.Launch(Start, Start + FVector(100., 0., 81.), 10., 80., -1000.));
-    if (!TestTrue(TEXT("Valid level jump"), Arc.Launch(Start, Start, 10., 80., -1000.))) return false;
-    TestTrue(TEXT("Launch and landing share the original anchor"), Arc.Sample(10.) == Start && Arc.Sample(11.) == Start);
-    TestNearlyEqual(TEXT("Apex follows the kind profile"), Arc.Sample(10.4).Z, Start.Z + 80., 1.e-5);
-    const FVector End = Start + FVector(200., 0., -45.);
-    if (!TestTrue(TEXT("Lower destination"), Arc.Launch(Start, End, 10., 80., -1000.))) return false;
-    TestNearlyEqual(TEXT("Asymmetric flight time"), Arc.Duration, .9, 1.e-5);
-    TestTrue(TEXT("Late simulation update lands exactly on the destination"), Arc.Sample(12.).Equals(End));
+    MythicNpcSpawner::FAgentSite Site{{}, Start, FVector3f::UpVector};
+    TestFalse(TEXT("No ballistic motion without gravity"), Arc.Launch(Start, Site, 10., 80., 0.));
+    auto Ledge = Site;
+    Ledge.Position += FVector(100., 0., 81.);
+    TestFalse(TEXT("An unreachable ledge requires replanning"), Arc.Launch(Start, Ledge, 10., 80., -1000.));
+    if (!TestTrue(TEXT("Valid level jump"), Arc.Launch(Start, Site, 10., 80., -1000.))) return false;
+    TestTrue(TEXT("Launch and landing share the original anchor"), Arc.Path.Sample(10.) == Start && Arc.Path.Sample(11.) == Start);
+    TestNearlyEqual(TEXT("Apex follows the kind profile"), Arc.Path.Sample(10.4).Z, Start.Z + 80., 1.e-5);
+    Site.Position = Start + FVector(200., 0., -45.);
+    Site.FloorNormal = FVector3f(-.6f, 0.f, .8f);
+    if (!TestTrue(TEXT("Lower destination"), Arc.Launch(Start, Site, 10., 80., -1000.))) return false;
+    TestNearlyEqual(TEXT("Asymmetric flight time"), Arc.Path.Duration, .9, 1.e-5);
+    TestTrue(TEXT("Late simulation update lands exactly on the destination"), Arc.Path.Sample(12.).Equals(Site.Position));
+    FMythicNpcView Remote;
+    Remote.Frame.Instance.EmbodimentGeneration = 1;
+    Remote.Frame.ContactHalfHeight = Remote.Frame.AnchorHeight = 90;
+    Remote.Frame.Motion.Location = Start;
+    FMythicNpcPoseUpdate Packet;
+    Packet.Generation = Remote.Frame.Instance.EmbodimentGeneration;
+    Packet.Motion.Location = Arc.Path.Sample(10.1);
+    Packet.Motion.Flight = Arc.Path;
+    if (!TestTrue(TEXT("The first airborne packet can arrive late"), Remote.ApplyPose(2, Packet, 10.3))) return false;
+    const auto Peak = Arc.Path.Sample(10.4);
+    TestTrue(TEXT("Body and contact reach the apex without a second packet"),
+        Remote.Sample(10.4).GetLocation().Equals(Peak) && Remote.ContactAt(10.4).Center.Equals(Peak));
+    TestTrue(TEXT("Missing the landing packet cannot carry the body past support"),
+        Remote.Sample(12.).GetLocation().Equals(Site.Position));
+    FMythicNpcView Joined;
+    Joined.ApplySnapshot(Remote.Frame, 10.35);
+    TestTrue(TEXT("Joining mid-flight recovers the path from membership"),
+        Joined.Sample(10.4).GetLocation().Equals(Peak));
+    auto Old = Remote.Frame;
+    Old.Motion.Flight.Reset();
+    Old.MotionSequence = 1;
+    Old.Motion.Location = Start;
+    Remote.ApplySnapshot(Old, 12.);
+    TestTrue(TEXT("A delayed membership row preserves the newer path"), Remote.Frame.Motion.Flight.IsSet());
+    Packet.Motion.Flight.Reset();
+    Packet.Motion.Location = Site.Position;
+    TestTrue(TEXT("Ground motion retires the path"), Remote.ApplyPose(3, Packet, 12.) && !Remote.Frame.Motion.Flight);
+
+    Agent.Floor.bPending = true;
+    Agent.Floor.NavigationZ = Start.Z;
+    Arc.Landing.SetFloor(Agent.Floor);
+    TestTrue(TEXT("Landing restores physical contact while a queued check is still waiting"),
+        Agent.Floor.bSampled && Agent.Floor.bPrecise && Agent.Floor.bPending
+        && Agent.Floor.Contact == Site.Position && Agent.Floor.NavigationZ == Site.Position.Z);
+    TestNearlyEqual(TEXT("First stride uses the destination slope"),
+        Agent.Floor.HeightAt(Site.Position + FVector(4., 0., 0.)), Site.Position.Z + 3., 1.e-5);
+    Site.FloorNormal = FVector3f::ZeroVector;
+    TestFalse(TEXT("An unverified placement cannot serve as a landing"), Arc.Launch(Start, Site, 10., 80., -1000.));
 
     const auto& Settings = UMythicPopulationSettings::Get();
     const auto& Landing = Settings.LayersFor(EMythicNpcRig::Modular).Landing;

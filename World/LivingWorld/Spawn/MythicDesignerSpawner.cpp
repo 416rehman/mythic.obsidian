@@ -11,7 +11,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -107,8 +107,8 @@ void AMythicDesignerSpawner::TickEvaluate() {
         return;
     }
     Placement.AddToTranslation(-FVector::UpVector * (Params.CapsuleHalfHeight + UMythicIdentitySettings::Get().GroundClearance));
-    FMythicPedSpawnRequest Request;
-    Request.Purpose = EMythicPedPurpose::Designer;
+    FMythicNpcSpawnRequest Request;
+    Request.Purpose = EMythicNpcPurpose::Designer;
     Request.NamedType = NamedType;
     if (!NamedType.IsValid()) {
         Request.Role = ResidentRole;

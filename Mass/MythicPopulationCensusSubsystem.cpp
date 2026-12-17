@@ -2,6 +2,7 @@
 
 #include "Engine/World.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/Fragments/MythicTravelerFragment.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
@@ -18,14 +19,6 @@ FBox MakeCellQueryBounds(FMythicCellCoord Center, int32 RadiusCells) {
     const double MaxY = static_cast<double>(Center.Y + RadiusCells) + 0.5;
     return FBox(FVector(MinX, MinY, -1.0), FVector(MaxX, MaxY, 1.0));
 }
-
-void DecrementNpcCell(TMap<FMythicCellCoord, int32> &Counts, FMythicCellCoord Cell) {
-    if (int32 *Found = Counts.Find(Cell)) {
-        if (--(*Found) <= 0) {
-            Counts.Remove(Cell);
-        }
-    }
-}
 }
 
 void UMythicPopulationCensusSubsystem::OnWorldEndPlay(UWorld &InWorld) {
@@ -41,7 +34,7 @@ void UMythicPopulationCensusSubsystem::Deinitialize() {
 void UMythicPopulationCensusSubsystem::ResetAll() {
     SpatialGrid.Reset();
     Tracked.Reset();
-    PatrolAndGroupNpcCellCounts.Reset();
+    Patrols.Reset();
     LivePacks.Reset();
     QueryScratch.Reset();
 }
@@ -70,19 +63,25 @@ void UMythicPopulationCensusSubsystem::SyncEntity(const FMassEntityManager &Enti
         && EntityManager.DoesEntityHaveElement<FMythicNPCTag>(Entity);
     const bool bHasEncounterTag = !RemovedTypes.Contains(FMythicEncounterEntityTag::StaticStruct())
         && EntityManager.DoesEntityHaveElement<FMythicEncounterEntityTag>(Entity);
-    const bool bHasDebugTag = !RemovedTypes.Contains(FMythicDebugPedTag::StaticStruct())
-        && EntityManager.DoesEntityHaveElement<FMythicDebugPedTag>(Entity);
-    const bool bHasCreatureTag = !RemovedTypes.Contains(FMythicCreatureTag::StaticStruct())
-        && EntityManager.DoesEntityHaveElement<FMythicCreatureTag>(Entity);
-    const FMythicCreatureFragment *Creature = RemovedTypes.Contains(FMythicCreatureFragment::StaticStruct())
+    const bool bHasDebugTag = !RemovedTypes.Contains(FMythicDebugNpcTag::StaticStruct())
+        && EntityManager.DoesEntityHaveElement<FMythicDebugNpcTag>(Entity);
+    const FMythicHabitatFragment *Creature = RemovedTypes.Contains(FMythicHabitatFragment::StaticStruct())
         ? nullptr
-        : EntityManager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
+        : EntityManager.GetFragmentDataPtr<FMythicHabitatFragment>(Entity);
 
     FTrackedEntity Next;
     Next.Cell = Identity->Cell;
     Next.bInSpatialGrid = true;
-    Next.bCountedNpc = bHasSignificance && bHasNPCTag && !bHasEncounterTag;
-    if (!bHasDebugTag && !bHasEncounterTag && bHasCreatureTag && Creature && !Creature->bPlayerOwned) {
+    if (bHasSignificance && bHasNPCTag && !bHasDebugTag && !bHasEncounterTag) {
+        if (!RemovedTypes.Contains(FMythicSoldierTag::StaticStruct()) && EntityManager.DoesEntityHaveElement<FMythicSoldierTag>(Entity)) {
+            Next.Post = EPost::Soldier;
+        } else if (!RemovedTypes.Contains(FMythicTravelerTag::StaticStruct()) && EntityManager.DoesEntityHaveElement<FMythicTravelerTag>(Entity)
+            && (RemovedTypes.Contains(FMythicTravelerFragment::StaticStruct()) || !EntityManager.DoesEntityHaveElement<FMythicTravelerFragment>(Entity))) {
+            Next.Post = EPost::Passerby;
+        }
+        if (Next.Post != EPost::None) Next.Faction = Identity->GetFaction();
+    }
+    if (!bHasDebugTag && !bHasEncounterTag && bHasNPCTag && Creature && !Creature->bPlayerOwned) {
         Next.Member = Identity->GetEntityId();
         Next.PackId = Creature->PackId;
     }
@@ -91,7 +90,7 @@ void UMythicPopulationCensusSubsystem::SyncEntity(const FMassEntityManager &Enti
     const FTrackedEntity Previous = Existing ? *Existing : FTrackedEntity{};
     if (Existing && Previous.bInSpatialGrid == Next.bInSpatialGrid
         && Previous.Cell == Next.Cell
-        && Previous.bCountedNpc == Next.bCountedNpc
+        && Previous.Post == Next.Post && Previous.Faction == Next.Faction
         && Previous.Member == Next.Member && Previous.PackId == Next.PackId) {
         return;
     }
@@ -119,12 +118,18 @@ void UMythicPopulationCensusSubsystem::ApplyTransition(FMassEntityHandle Entity,
         }
     }
 
-    if (Previous.bCountedNpc != Next.bCountedNpc || (Previous.bCountedNpc && Previous.Cell != Next.Cell)) {
-        if (Previous.bCountedNpc) {
-            DecrementNpcCell(PatrolAndGroupNpcCellCounts, Previous.Cell);
+    if (Previous.Post != Next.Post || Previous.Cell != Next.Cell || Previous.Faction != Next.Faction) {
+        if (Previous.Post != EPost::None) {
+            const FPostKey Key(Previous.Cell, Previous.Faction);
+            auto& Patrol = Patrols.FindChecked(Key);
+            if (Previous.Post == EPost::Soldier) --Patrol.Soldiers;
+            else --Patrol.Passersby;
+            if (!Patrol.Soldiers && !Patrol.Passersby) Patrols.Remove(Key);
         }
-        if (Next.bCountedNpc) {
-            ++PatrolAndGroupNpcCellCounts.FindOrAdd(Next.Cell);
+        if (Next.Post != EPost::None) {
+            auto& Patrol = Patrols.FindOrAdd(FPostKey(Next.Cell, Next.Faction));
+            if (Next.Post == EPost::Soldier) ++Patrol.Soldiers;
+            else ++Patrol.Passersby;
         }
     }
 
@@ -155,8 +160,9 @@ void UMythicPopulationCensusSubsystem::NotifyEntityMoved(FMassEntityHandle Entit
     *Existing = Next;
 }
 
-int32 UMythicPopulationCensusSubsystem::GetNpcCountAtCell(FMythicCellCoord Cell) const {
-    return PatrolAndGroupNpcCellCounts.FindRef(Cell);
+UMythicPopulationCensusSubsystem::FPatrol UMythicPopulationCensusSubsystem::PatrolAt(
+    FMythicCellCoord Cell, FMythicFactionId Faction) const {
+    return Patrols.FindRef(FPostKey(Cell, Faction));
 }
 
 void UMythicPopulationCensusSubsystem::QueryCellRange(FMythicCellCoord Center, int32 RadiusCells,
@@ -189,11 +195,13 @@ UMythicPopulationCensusObserver::UMythicPopulationCensusObserver() : ObservedQue
         FMythicIdentityFragment::StaticStruct(),
         FMythicConditionFragment::StaticStruct(),
         FMythicSignificanceFragment::StaticStruct(),
-        FMythicCreatureFragment::StaticStruct(),
+        FMythicHabitatFragment::StaticStruct(),
         FMythicDeadTag::StaticStruct(),
         FMythicNPCTag::StaticStruct(),
-        FMythicCreatureTag::StaticStruct(),
-        FMythicDebugPedTag::StaticStruct(),
+        FMythicSoldierTag::StaticStruct(),
+        FMythicTravelerTag::StaticStruct(),
+        FMythicTravelerFragment::StaticStruct(),
+        FMythicDebugNpcTag::StaticStruct(),
         FMythicEncounterEntityTag::StaticStruct()
     };
     ObservedOperations = EMassObservedOperationFlags::Add | EMassObservedOperationFlags::Remove;

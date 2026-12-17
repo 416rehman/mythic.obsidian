@@ -28,7 +28,7 @@ void UMythicNpcAgentTrait::BuildTemplate(FMassEntityTemplateBuildContext& BuildC
     BuildContext.AddFragment<FMythicNpcAgentFragment>();
 }
 
-namespace MythicPedFactory {
+namespace MythicNpcSpawner {
 bool SupportsAgents(const FMassEntityTemplate& Definition) {
     const auto& Row = Definition.GetCompositionDescriptor();
     const auto LOD = Definition.GetSharedFragmentValues().GetConstSharedFragmentStruct(FMassSimulationLODParameters::StaticStruct());

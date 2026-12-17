@@ -3,7 +3,7 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Engine/AssetManager.h"
 
-namespace MythicPedFactory {
+namespace MythicNpcSpawner {
 // The Asset Manager keeps one path per key, so only a class scan can find shadowed definitions.
 template<class T>
 TArray<T*> LoadDefinitions(bool bAudit, TArray<FString>& Errors) {

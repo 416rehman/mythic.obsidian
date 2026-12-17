@@ -19,7 +19,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNpcStanceTest, "Mythic.LivingWorld.Relat
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicNpcStanceTest::RunTest(const FString&) {
-    using namespace MythicPedFactory;
+    using namespace MythicNpcSpawner;
     using EMode = EMythicEncounterMode;
     using ELayer = EMythicStanceLayer;
     const auto Catalog = LoadKinds(EAudit::References);

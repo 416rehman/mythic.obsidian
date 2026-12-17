@@ -7,9 +7,7 @@
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "GroupTypes.generated.h"
 
-static constexpr int32 MaxGroupMembers = 6;
-
-namespace MythicPedFactory {
+namespace MythicNpcSpawner {
     struct FRoleCatalog;
     enum class EAudit : uint8;
     void LoadGroups(FRoleCatalog& Catalog, EAudit Audit);
@@ -23,11 +21,11 @@ struct MYTHIC_API FMythicGroupMemberSpec {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group", meta = (Categories = "NPC.Role"))
     FGameplayTag RoleTag;
 
-    /** Minimum members of this role (inclusive). */
+    /** Minimum NPCs in this role, at least one. Raising it guarantees more members in every group draw. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group", meta = (ClampMin = "1"))
     int32 MinCount = 1;
 
-    /** Maximum members of this role (inclusive). The rolled count is clamped to the template's remaining headroom. */
+    /** Maximum NPCs in this role, at least the minimum. Raising it allows larger groups and more social ties. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group", meta = (ClampMin = "1"))
     int32 MaxCount = 1;
 
@@ -86,7 +84,7 @@ struct MYTHIC_API FMythicGroupTemplate {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group", meta = (ClampMin = "0"))
     int32 DrawOrder = 0;
 
-    void Validate(const MythicPedFactory::FRoleCatalog& Catalog, TArray<FString>& Errors) const;
+    void Validate(const MythicNpcSpawner::FRoleCatalog& Catalog, TArray<FString>& Errors) const;
 };
 
 UCLASS(BlueprintType, Const)

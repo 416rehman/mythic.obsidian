@@ -2,7 +2,6 @@
 #include "Mass/Processors/GroupSpawnerProcessor.h"
 #include "Replication/MythicMassViewers.h"
 #include "Mass/MythicNpcTemplates.h"
-#include "Mass/MythicPopulationCensusSubsystem.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
 #include "MassCommandBuffer.h"
@@ -10,7 +9,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Mass/Processors/PopulationSpawnerProcessor.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Settings/MythicClockSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -48,7 +47,7 @@ UMythicGroupSpawnerProcessor::UMythicGroupSpawnerProcessor() {
 
 void UMythicGroupSpawnerProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
     ExistingGroupQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
-    ExistingGroupQuery.AddRequirement<FMythicGroupFragment>(EMassFragmentAccess::ReadOnly);
+    ExistingGroupQuery.AddRequirement<FMythicScheduleFragment>(EMassFragmentAccess::ReadOnly);
     ExistingGroupQuery.AddTagRequirement<FMythicGroupMemberTag>(EMassFragmentPresence::All);
 }
 
@@ -70,8 +69,7 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
         return;
     }
 
-    const auto &Pop = UMythicPopulationSettings::Get();
-    const auto &Spawner = Pop.GroupSpawner;
+    const auto &Spawner = UMythicPopulationSettings::Get().GroupSpawner;
     if (Spawner.MaxGroupSpawnsPerTick <= 0 || Spawner.MaxGroupMemberSpawnsPerTick <= 0) {
         return;
     }
@@ -100,33 +98,27 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
         return;
     }
 
-    const UMythicPopulationCensusSubsystem *Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>();
-
-    TSet<uint32> ActiveGroupIds;
-    ExistingGroupQuery.ForEachEntityChunk(Context, [&ActiveGroupIds](FMassExecutionContext &ChunkContext) {
-        const int32 NumEntities = ChunkContext.GetNumEntities();
-        const auto GroupView = ChunkContext.GetFragmentView<FMythicGroupFragment>();
-        for (int32 i = 0; i < NumEntities; ++i) {
-            if (GroupView[i].GroupId != 0) {
-                ActiveGroupIds.Add(GroupView[i].GroupId);
-            }
+    // Each settlement cell draws a group from its seed. Even a surviving escort owns that draw.
+    TSet<FMythicCellCoord> ConsideredCells;
+    ExistingGroupQuery.ForEachEntityChunk(Context, [&ConsideredCells](FMassExecutionContext &Chunk) {
+        for (const auto &Schedule : Chunk.GetFragmentView<FMythicScheduleFragment>()) {
+            ConsideredCells.Add(Schedule.HomeCell);
         }
     });
-    int32 ActiveGroupCount = ActiveGroupIds.Num();
 
     const float SpawnRadiusSq = FMath::Square(Spawner.GroupSpawnRadius);
     const int32 SpawnRadiusCells = FMath::CeilToInt(Spawner.GroupSpawnRadius);
 
     int32 GroupBudget = Spawner.MaxGroupSpawnsPerTick;
     int32 MemberBudget = Spawner.MaxGroupMemberSpawnsPerTick;
-    const int32 PerCellCap = FMath::Max(0, Pop.Spawner.MaxEntitiesPerCell);
 
     struct FMythicGroupMemberSpawnData {
-        FMythicHumanoidPedData Ped;
+        FMythicNpcSpawn NpcRow;
         FMythicGroupFragment Group;
     };
 
-    MythicPedFactory::FRoleBatch Draws[MaxGroupMembers];
+    TArray<MythicNpcSpawner::FSpawnPlan> Draws;
+    TArray<int32> Members;
     TArray<FMythicGroupMemberSpawnData> SpawnData;
     struct FMythicGroupSpan {
         int32 Start;
@@ -136,16 +128,11 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
     };
     TArray<FMythicGroupSpan> GroupSpans;
 
-    TSet<FMythicCellCoord> ConsideredCells;
     for (const FMythicCellCoord &PlayerCell : PlayerCells) {
         for (int32 DY = -SpawnRadiusCells; DY <= SpawnRadiusCells && GroupBudget > 0 && MemberBudget > 0; ++DY) {
             for (int32 DX = -SpawnRadiusCells; DX <= SpawnRadiusCells && GroupBudget > 0 && MemberBudget > 0; ++DX) {
                 if ((DX * DX + DY * DY) > SpawnRadiusSq) {
                     continue;
-                }
-                if (ActiveGroupCount >= Spawner.MaxActiveGroups) {
-                    DY = SpawnRadiusCells + 1;
-                    break;
                 }
 
                 const FMythicCellCoord CandidateCell(PlayerCell.X + DX, PlayerCell.Y + DY);
@@ -177,7 +164,7 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
                 }
 
                 const EMythicSettlementEconomy EffEconomy =
-                    MythicPedFactory::ResolveEconomy(Settlement.Economy, FactionData.BaseProduction);
+                    MythicNpcSpawner::ResolveEconomy(Settlement.Economy, FactionData.BaseProduction);
 
                 const uint32 PickSeed = FMythicNPCGenerator::GenerateNameHash(
                     Settlement.GoverningFaction.Index, CandidateCell, static_cast<int32>(GroupPickSalt));
@@ -187,43 +174,34 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
                 }
                 const FMythicGroupTemplate &Template = TemplatesArr[TemplateIndex];
 
-                const int32 CurrentCount = Census ? Census->GetNpcCountAtCell(CandidateCell) : 0;
-                const int32 CellHeadroom = FMath::Max(0, PerCellCap - CurrentCount);
-                const int32 Slots = FMath::Min(MaxGroupMembers, FMath::Min(CellHeadroom, MemberBudget));
-                int32 SpareSlots = Slots;
-                for (const auto &Spec : Template.Members) SpareSlots -= Spec.MinCount;
-                if (SpareSlots < 0) continue;
-
                 // Resolve every distinct role before issuing an identity, so a rejected leader cannot leave an escort.
-                FMythicPedSpawnRequest Request;
-                Request.Purpose = EMythicPedPurpose::Group;
+                FMythicNpcSpawnRequest Request;
+                Request.Purpose = EMythicNpcPurpose::Group;
                 Request.SourceFaction = Settlement.GoverningFaction;
                 Request.Cell = CandidateCell;
                 Request.SettlementEconomy = Settlement.Economy;
-                TArray<int32, TInlineAllocator<MaxGroupMembers>> Members;
-                int32 NumDraws = 0;
+                Draws.Reset();
+                Members.Reset();
                 for (const auto &Spec : Template.Members) {
                     int32 DrawIndex = 0;
-                    while (DrawIndex < NumDraws && Draws[DrawIndex].RequestedRole != Spec.RoleTag) {
+                    while (DrawIndex < Draws.Num() && Draws[DrawIndex].RequestedRole != Spec.RoleTag) {
                         ++DrawIndex;
                     }
-                    if (DrawIndex == NumDraws) {
+                    if (DrawIndex == Draws.Num()) {
                         Request.Role = Spec.RoleTag;
-                        if (!MythicPedFactory::Resolve(*LWS, Request, Draws[DrawIndex])) {
+                        if (!MythicNpcSpawner::Resolve(*LWS, Request, Draws.AddDefaulted_GetRef())) {
                             Members.Reset();
                             break;
                         }
-                        ++NumDraws;
                     }
                     const uint32 CountSeed = FMythicNPCGenerator::GenerateNameHash(
                         Settlement.GoverningFaction.Index, CandidateCell, TemplateIndex * 31 + Members.Num());
-                    const int32 Count = FMath::Min(RollMemberCount(Spec, CountSeed), Spec.MinCount + SpareSlots);
-                    SpareSlots -= Count - Spec.MinCount;
+                    const int32 Count = RollMemberCount(Spec, CountSeed);
                     for (int32 Index = 0; Index < Count; ++Index) {
                         Members.Add(DrawIndex);
                     }
                 }
-                if (Members.Num() < 2) continue;
+                if (Members.Num() < 2 || (!SpawnData.IsEmpty() && Members.Num() > MemberBudget)) continue;
 
                 const int32 LeaderSerial = PersistentRegistry->AllocateNameSeedSerial();
                 const uint32 GroupId = HashCombine(GetTypeHash(CandidateCell),
@@ -236,7 +214,7 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
                     Request.Seed = static_cast<int32>(FMythicNPCGenerator::GenerateNameHash(
                         Settlement.GoverningFaction.Index, CandidateCell, Serial));
                     FMythicGroupMemberSpawnData Data;
-                    if (!MythicPedFactory::PrepareSpawn(*LWS, Request, Draw, Data.Ped)) break;
+                    if (!MythicNpcSpawner::PrepareSpawn(*LWS, Request, Draw, Data.NpcRow)) break;
                     Data.Group.ActivityTag = Template.GroupTag;
                     Data.Group.GroupId = GroupId;
                     Data.Group.bIsLeader = Index == 0;
@@ -246,7 +224,7 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
                 const int32 SpawnedThisGroup = SpawnData.Num() - SpanStart;
                 if (SpawnedThisGroup != Members.Num()) {
                     for (int32 Index = SpanStart; Index < SpawnData.Num(); ++Index) {
-                        LWS->TryRetireEntityIdentity(SpawnData[Index].Ped.Identity.GetEntityId());
+                        LWS->TryRetireEntityIdentity(SpawnData[Index].NpcRow.Identity.GetEntityId());
                     }
                     SpawnData.SetNum(SpanStart, EAllowShrinking::No);
                     continue;
@@ -256,7 +234,6 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
 
                 MemberBudget -= SpawnedThisGroup;
                 --GroupBudget;
-                ++ActiveGroupCount;
             }
         }
     }
@@ -270,17 +247,17 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
         [SpawnData = MoveTemp(SpawnData), GroupSpans = MoveTemp(GroupSpans), LWS, WorldTime](FMassEntityManager &Manager) {
             TRACE_CPUPROFILER_EVENT_SCOPE(MythicGroupSpawner_DeferredCreate);
 
-            const auto Spawned = MythicPedFactory::CreateEntities(Manager, EMythicNpcTemplate::Group, SpawnData.Num(),
+            const auto Spawned = MythicNpcSpawner::CreateEntities(Manager, EMythicNpcTemplate::Npc, SpawnData.Num(),
                 [&](TConstArrayView<FMassEntityHandle> Entities) {
                     for (int32 Index = 0; Index < Entities.Num(); ++Index) {
                         const auto &Data = SpawnData[Index];
                         const auto Entity = Entities[Index];
-                        Data.Ped.Initialize(Manager, Entity);
+                        Data.NpcRow.Initialize(Manager, Entity);
                         Manager.GetFragmentDataChecked<FMythicGroupFragment>(Entity) = Data.Group;
                     }
-                });
+                }, EMythicNpcParts::Schedule | EMythicNpcParts::Group);
             if (Spawned.IsEmpty()) {
-                for (const auto &Data : SpawnData) LWS->TryRetireEntityIdentity(Data.Ped.Identity.GetEntityId());
+                for (const auto &Data : SpawnData) LWS->TryRetireEntityIdentity(Data.NpcRow.Identity.GetEntityId());
                 return;
             }
             UMythicSocialGraph *SocialGraph = LWS->GetSocialGraph();
@@ -288,16 +265,12 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
             for (const FMythicGroupSpan &Span : GroupSpans) {
                 const int32 End = Span.Start + Span.Count;
                 const bool bSubordinate = Span.Relation == EMythicSocialRelation::Subordinate;
+                const int32 TargetEnd = bSubordinate ? Span.Start + 1 : End;
                 for (int32 From = Span.Start; From < End; ++From) {
-                    if (bSubordinate && SpawnData[From].Group.bIsLeader) {
-                        continue;
-                    }
-                    for (int32 To = Span.Start; To < End; ++To) {
-                        if (From == To || (bSubordinate && !SpawnData[To].Group.bIsLeader)) {
-                            continue;
-                        }
+                    for (int32 To = Span.Start; To < TargetEnd; ++To) {
+                        if (From == To) continue;
                         SocialGraph->AddOrStrengthenEdge(Spawned[From], Spawned[To], Span.Relation,
-                            Span.EdgeStrength, WorldTime, SpawnData[To].Ped.Identity.GetFaction());
+                            Span.EdgeStrength, WorldTime, SpawnData[To].NpcRow.Identity.GetFaction());
                     }
                 }
             }

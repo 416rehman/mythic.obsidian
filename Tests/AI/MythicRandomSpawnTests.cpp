@@ -27,7 +27,7 @@ bool FMythicRandomSpawnDefinitionIndexTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    const auto& Roles = MythicPedFactory::GetRoles();
+    const auto& Roles = MythicNpcSpawner::GetRoles();
 
     // Every typed definition must be reachable through the index under its own exact tag.
     int32 Typed = 0;
@@ -96,7 +96,7 @@ bool FMythicSpawnerConfigChainTest::RunTest(const FString &Parameters) {
     // playtest.
     const auto &Director = UMythicDirectorSettings::Get();
 
-    const auto& Roles = MythicPedFactory::GetRoles();
+    const auto& Roles = MythicNpcSpawner::GetRoles();
 
     struct FSlot {
         const TCHAR *Name;

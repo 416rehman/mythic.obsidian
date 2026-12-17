@@ -8,7 +8,7 @@ class FMythicMassViewers;
 struct FMythicAdmissionLimits {
     int32 Minds = 0;
     int32 Promotions = 0;
-    int32 Rescores = 0;
+    int32 Demotions = 0;
     int32 Microseconds = 0;
     double IntervalSeconds = 0;
 

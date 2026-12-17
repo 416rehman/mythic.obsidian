@@ -21,17 +21,12 @@ struct MYTHIC_API FMythicDeadTag : public FMassTag {
 };
 
 USTRUCT()
-struct MYTHIC_API FMythicCreatureTag : public FMassTag {
-    GENERATED_BODY()
-};
-
-USTRUCT()
 struct MYTHIC_API FMythicEncounterEntityTag : public FMassTag {
     GENERATED_BODY()
 };
 
 USTRUCT()
-struct MYTHIC_API FMythicDebugPedTag : public FMassTag {
+struct MYTHIC_API FMythicDebugNpcTag : public FMassTag {
     GENERATED_BODY()
 };
 

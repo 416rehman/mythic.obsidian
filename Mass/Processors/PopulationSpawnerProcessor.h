@@ -15,8 +15,6 @@ class MYTHIC_API UMythicPopulationSpawnerProcessor : public UMassProcessor {
 public:
     UMythicPopulationSpawnerProcessor();
 
-    static int32 ComputeTargetDensity(int32 SettlementMaxDensity, int32 SystemMaxPerCell, int32 FactionPopulation, int32 FactionCapacity);
-
 protected:
     virtual void ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) override;
     virtual void Execute(FMassEntityManager &EntityManager, FMassExecutionContext &Context) override;

@@ -11,6 +11,7 @@
 #include "Engine/World.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Mass/MythicNpcPresentation.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Replication/MythicNpcReplication.h"
 #include "MassEntitySubsystem.h"
 #include "MassRepresentationSubsystem.h"
@@ -126,43 +127,104 @@ static void SequenceFeet(FJsonObject& Row, const UAnimSequence& Sequence, double
     }
 }
 
-static void Layers(FJsonObject& Row, const UAnimSequenceTransformProviderDataInstance& Player, int32 Track,
-        const FTransform& WorldTransform, bool bSampleFeet) {
-    TArray<TSharedPtr<FJsonValue>> Layers;
-    for (int32 Index = 0; Index < Player.GetNumLayers(); ++Index) {
-        auto Layer = MakeShared<FJsonObject>();
-        const int32 SequenceIndex = Player.GetSequenceIndex(Track, Index);
-        const auto Position = Player.GetPosition(Track, Index);
-        const int32 BlendSpace = Player.GetBlendSpaceIndex(Track, Index);
-        Layer->SetNumberField(TEXT("layer"), Index);
-        Layer->SetNumberField(TEXT("mode"), static_cast<int32>(Player.GetTrackMode(Track, Index)));
-        Layer->SetNumberField(TEXT("sequence_index"), SequenceIndex);
-        Layer->SetNumberField(TEXT("blend_space"), BlendSpace);
-        Layer->SetNumberField(TEXT("position"), Position.TargetPosition);
-        Layer->SetNumberField(TEXT("weight"), Player.GetLayerWeight(Track, Index));
-        if (BlendSpace != INDEX_NONE) {
-            const FVector2f Input = Player.GetBlendSpacePosition(Track, Index);
-            Layer->SetNumberField(TEXT("blend_x"), Input.X);
-            Layer->SetNumberField(TEXT("blend_y"), Input.Y);
-        }
-        if (Player.GetSequences().IsValidIndex(SequenceIndex)) {
-            if (const UAnimSequence* Sequence = Player.GetSequences()[SequenceIndex].Sequence) {
-                Layer->SetStringField(TEXT("sequence_asset"), Sequence->GetPathName());
-                if (Index == 0 && bSampleFeet) {
-                    auto Feet = MakeShared<FJsonObject>();
-                    SequenceFeet(*Feet, *Sequence, Position.TargetPosition, WorldTransform);
-                    Layer->SetObjectField(TEXT("base_clip_feet_world"), Feet);
-                }
+// Copy engine values during the frame. The report writer can then expand every track without blocking the next pose.
+struct FLayerSample {
+    int32 Mode;
+    int32 SequenceIndex;
+    int32 BlendSpace;
+    float Weight;
+    double Position;
+    FVector2f Input = FVector2f::ZeroVector;
+    FString Sequence;
+    TSharedPtr<FJsonObject> Feet;
+};
+
+struct FTrackSample {
+    FString Asset;
+    FVector Location;
+    uint32 Component;
+    int32 Descriptor;
+    int32 Primitive;
+    int32 Track;
+    bool bRendered;
+    bool bVisible;
+    bool bHasCustom;
+    float Custom[MythicMassPalette::NumFloats];
+    TArray<FLayerSample> Layers;
+
+    void CaptureLayers(const UAnimSequenceTransformProviderDataInstance& Player, const FTransform& Transform, bool bSampleFeet) {
+        Layers.Reserve(Player.GetNumLayers());
+        for (int32 Index = 0; Index < Player.GetNumLayers(); ++Index) {
+            auto& Layer = Layers.AddDefaulted_GetRef();
+            Layer.Mode = static_cast<int32>(Player.GetTrackMode(Track, Index));
+            Layer.SequenceIndex = Player.GetSequenceIndex(Track, Index);
+            Layer.BlendSpace = Player.GetBlendSpaceIndex(Track, Index);
+            Layer.Weight = Player.GetLayerWeight(Track, Index);
+            Layer.Position = Player.GetPosition(Track, Index).TargetPosition;
+            if (Layer.BlendSpace != INDEX_NONE) Layer.Input = Player.GetBlendSpacePosition(Track, Index);
+            if (!Player.GetSequences().IsValidIndex(Layer.SequenceIndex)) continue;
+            const UAnimSequence* Clip = Player.GetSequences()[Layer.SequenceIndex].Sequence;
+            if (!Clip) continue;
+            Layer.Sequence = Clip->GetPathName();
+            if (Index == 0 && bSampleFeet) {
+                Layer.Feet = MakeShared<FJsonObject>();
+                SequenceFeet(*Layer.Feet, *Clip, Layer.Position, Transform);
             }
         }
-        Layers.Add(MakeShared<FJsonValueObject>(Layer));
     }
-    Row.SetArrayField(TEXT("layers"), Layers);
-}
+
+    TSharedPtr<FJsonValue> Encode() const {
+        auto Part = MakeShared<FJsonObject>();
+        Part->SetStringField(TEXT("asset"), Asset);
+        Part->SetNumberField(TEXT("track"), Track);
+        Part->SetBoolField(TEXT("render_state"), bRendered);
+        Part->SetBoolField(TEXT("visible"), bVisible);
+        VectorField(*Part, TEXT("world"), Location);
+        Part->SetNumberField(TEXT("component"), Component);
+        Part->SetNumberField(TEXT("descriptor"), Descriptor);
+        Part->SetNumberField(TEXT("primitive"), Primitive);
+        if (bHasCustom) {
+            TArray<TSharedPtr<FJsonValue>> Floats;
+            Floats.Reserve(UE_ARRAY_COUNT(Custom));
+            for (float Value : Custom) Floats.Add(MakeShared<FJsonValueNumber>(Value));
+            Part->SetArrayField(TEXT("custom"), MoveTemp(Floats));
+        }
+        TArray<TSharedPtr<FJsonValue>> Values;
+        Values.Reserve(Layers.Num());
+        for (const FLayerSample& Sample : Layers) {
+            auto Layer = MakeShared<FJsonObject>();
+            Layer->SetNumberField(TEXT("layer"), Values.Num());
+            Layer->SetNumberField(TEXT("mode"), Sample.Mode);
+            Layer->SetNumberField(TEXT("sequence_index"), Sample.SequenceIndex);
+            Layer->SetNumberField(TEXT("blend_space"), Sample.BlendSpace);
+            Layer->SetNumberField(TEXT("position"), Sample.Position);
+            Layer->SetNumberField(TEXT("weight"), Sample.Weight);
+            if (Sample.BlendSpace != INDEX_NONE) {
+                Layer->SetNumberField(TEXT("blend_x"), Sample.Input.X);
+                Layer->SetNumberField(TEXT("blend_y"), Sample.Input.Y);
+            }
+            if (!Sample.Sequence.IsEmpty()) Layer->SetStringField(TEXT("sequence_asset"), Sample.Sequence);
+            if (Sample.Feet) Layer->SetObjectField(TEXT("base_clip_feet_world"), Sample.Feet);
+            Values.Add(MakeShared<FJsonValueObject>(Layer));
+        }
+        Part->SetArrayField(TEXT("layers"), MoveTemp(Values));
+        return MakeShared<FJsonValueObject>(Part);
+    }
+};
+
+struct FVisualSample {
+    FMythicNpcFrame Frame;
+    FVector Location;
+    bool bVisible = false;
+    int32 Gait = INDEX_NONE;
+    int32 Descriptors = INDEX_NONE;
+    TArray<FTrackSample> Tracks;
+};
 
 template<typename Visitor>
-static void VisitTracks(FMassInstancedSkinnedMeshInfoArrayView& Infos, const FMythicNpcVisual& Visual,
+static int32 VisitTracks(FMassInstancedSkinnedMeshInfoArrayView& Infos, const FMythicNpcVisual& Visual,
                         FMassEntityHandle Entity, Visitor&& Visit) {
+    int32 Retained = 0;
     for (const auto Handle : Visual.Meshes) {
         if (!Infos.IsValidIndex(Handle.ToIndex())) {
             continue;
@@ -176,6 +238,10 @@ static void VisitTracks(FMassInstancedSkinnedMeshInfoArrayView& Infos, const FMy
             const auto* Component = Data ? Data->GetInstancedSkinnedMeshComponent() : nullptr;
             const auto* Track = Data ? Data->GetEntityToTrackMap().Find(Entity) : nullptr;
             const auto* Primitive = Data ? Data->GetEntityToPrimitiveIdMap().Find(Entity) : nullptr;
+            if (!Visual.bSubmitted) {
+                Retained += Track || Primitive;
+                continue;
+            }
             const auto* Player = Component ? Cast<UAnimSequenceTransformProviderDataInstance>(Component->GetTransformProvider()) : nullptr;
             FTransform Transform;
             if (!Component || !Component->GetSkinnedAsset() || !Player || !Track || !Primitive
@@ -185,6 +251,7 @@ static void VisitTracks(FMassInstancedSkinnedMeshInfoArrayView& Infos, const FMy
             Visit(Handle, Component, Track, Primitive, Player, Transform);
         }
     }
+    return Retained;
 }
 
 void SampleJumpTracks(FJsonObject& Out, UWorld& World, const FMythicEntityPresentationInstance& Instance, EMythicNpcRig Rig) {
@@ -217,7 +284,7 @@ void SampleJumpTracks(FJsonObject& Out, UWorld& World, const FMythicEntityPresen
     Out.SetArrayField(TEXT("tracks"), Tracks);
 }
 
-void SampleNpcView(FJsonObject& Out, UWorld& World, const FString& FocusInstance, bool& bCatalogSampled) {
+FEncodeView SampleNpcView(FJsonObject& Out, UWorld& World, const FString& FocusInstance, bool& bCatalogSampled) {
     if (const auto* Occlusion = World.GetSubsystem<UMythicCameraOcclusionSubsystem>()) {
         Out.SetNumberField(TEXT("camera_occluded_components"), Occlusion->GetNumOccludedComponents());
     }
@@ -226,7 +293,7 @@ void SampleNpcView(FJsonObject& Out, UWorld& World, const FString& FocusInstance
     auto* Representation = World.GetSubsystem<UMassRepresentationSubsystem>();
     auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
     if (!Presentation || !Representation || !Mass || !Views) {
-        return;
+        return {};
     }
     const auto& Stats = Presentation->GetPresentationStats();
     if (!bCatalogSampled && Stats.Instances > 0) {
@@ -236,6 +303,7 @@ void SampleNpcView(FJsonObject& Out, UWorld& World, const FString& FocusInstance
         }
     }
     Out.SetNumberField(TEXT("mass_instances"), Stats.Instances);
+    Out.SetNumberField(TEXT("mass_outside_view"), Stats.OutsideView);
     Out.SetNumberField(TEXT("mass_part_instances"), Stats.PartInstances);
     Out.SetNumberField(TEXT("mass_ready"), Stats.Ready);
     Out.SetNumberField(TEXT("mass_tracks_ready"), Stats.ReadyPartTracks);
@@ -245,66 +313,79 @@ void SampleNpcView(FJsonObject& Out, UWorld& World, const FString& FocusInstance
     auto Infos = Representation->GetMutableInstancedSkinnedMeshInfos();
     FMassEntityManager& Manager = Mass->GetMutableEntityManager();
     auto ComponentMaterials = MakeShared<FJsonObject>();
-    TArray<TSharedPtr<FJsonValue>> Results;
-    Results.Reserve(Views->GetViews().Num());
+    int32 HiddenTracks = 0;
+    const double PoseTime = UMythicClockSubsystem::Now(World);
+    TArray<FVisualSample> Samples;
+    Samples.Reserve(Views->GetViews().Num());
     for (const auto& [Agent, View] : Views->GetViews()) {
         const auto& Frame = View.Frame;
         if (Frame.IsStationary()) continue;
         const auto Entity = Presentation->FindVisual(Frame.Instance);
         const auto* Visual = Manager.IsEntityActive(Entity) ? Manager.GetFragmentDataPtr<FMythicNpcVisual>(Entity) : nullptr;
-        auto Entry = MakeShared<FJsonObject>();
-        auto& Row = *Entry;
-        const auto Instance = Frame.Instance.ToDebugString();
-        Row.SetStringField(TEXT("instance"), Instance);
-        Row.SetNumberField(TEXT("kind_index"), Frame.KindIndex);
-        Row.SetNumberField(TEXT("network_speed"), Frame.Motion.Speed);
-        Row.SetNumberField(TEXT("motion_sequence"), Frame.MotionSequence);
-        Row.SetNumberField(TEXT("row_event_count"), Frame.Events.Events.Num());
-        Row.SetNumberField(TEXT("latest_row_event_sequence"), Frame.Events.LatestSequence());
-        Row.SetNumberField(TEXT("latest_row_event_kind"),
-            Frame.Events.Events.IsEmpty() ? 0 : static_cast<int32>(Frame.Events.Events.Last().Kind));
-        Row.SetBoolField(TEXT("native_visible"), Visual && Visual->bNativeVisible && Visual->Agent == Agent);
-        VectorField(Row, TEXT("owner_location"), Frame.Motion.Location);
-        VectorField(Row, TEXT("sampled_location"), View.Sample(World.GetTimeSeconds()).GetLocation());
-        Outfit(Row, Frame.Outfit);
-        TArray<TSharedPtr<FJsonValue>> Parts;
+        auto& Sample = Samples.AddDefaulted_GetRef();
+        Sample.Frame = Frame;
+        Sample.Location = View.Sample(PoseTime).GetLocation();
         if (Visual && Visual->Agent == Agent) {
-            Row.SetNumberField(TEXT("gait_layer"), Visual->Gait.Layer);
-            Row.SetNumberField(TEXT("descriptor_count"), Visual->Meshes.Num());
-            bool bSampleFeet = Instance == FocusInstance;
-            VisitTracks(Infos, *Visual, Entity, [&](auto Handle, auto* Component, auto* Track, auto* Primitive, auto* Player,
+            Sample.bVisible = Visual->bNativeVisible;
+            Sample.Gait = Visual->Gait.Layer;
+            Sample.Descriptors = Visual->Meshes.Num();
+            if (Visual->bSubmitted) Sample.Tracks.Reserve(Sample.Descriptors);
+            bool bSampleFeet = Frame.Instance.ToDebugString() == FocusInstance;
+            HiddenTracks += VisitTracks(Infos, *Visual, Entity, [&](auto Handle, auto* Component, auto* Track, auto* Primitive, auto* Player,
                                                     const FTransform& Transform) {
-                auto Part = MakeShared<FJsonObject>();
-                Part->SetStringField(TEXT("asset"), Component->GetSkinnedAsset()->GetPathName());
-                Part->SetNumberField(TEXT("track"), *Track);
-                Part->SetBoolField(TEXT("render_state"), Component->IsRenderStateCreated());
-                Part->SetBoolField(TEXT("visible"), Component->IsVisible() && !Component->bHiddenInGame);
-                VectorField(*Part, TEXT("world"), Transform.GetLocation());
-                const FString ComponentKey = LexToString(Component->GetUniqueID());
+                auto& Part = Sample.Tracks.AddDefaulted_GetRef();
+                Part.Asset = Component->GetSkinnedAsset()->GetPathName();
+                Part.Track = *Track;
+                Part.bRendered = Component->IsRenderStateCreated();
+                Part.bVisible = Component->IsVisible() && !Component->bHiddenInGame;
+                Part.Location = Transform.GetLocation();
+                Part.Component = Component->GetUniqueID();
+                const FString ComponentKey = LexToString(Part.Component);
                 if (!ComponentMaterials->HasField(ComponentKey)) {
                     ComponentMaterials->SetArrayField(ComponentKey, SampleMaterials(*Component, *Component->GetSkinnedAsset()));
                 }
-                Part->SetNumberField(TEXT("component"), Component->GetUniqueID());
-                Part->SetNumberField(TEXT("descriptor"), Handle.ToIndex());
-                Part->SetNumberField(TEXT("primitive"), Primitive->GetAsIndex());
-                TArray<float> Custom;
-                Custom.SetNumUninitialized(MythicMassPalette::NumFloats);
-                if (Component->GetNumCustomDataFloats() == Custom.Num() && Component->GetCustomData(*Primitive, Custom)) {
-                    TArray<TSharedPtr<FJsonValue>> Floats;
-                    Floats.Reserve(Custom.Num());
-                    for (float Value : Custom) Floats.Add(MakeShared<FJsonValueNumber>(Value));
-                    Part->SetArrayField(TEXT("custom"), Floats);
-                }
-                Layers(*Part, *Player, *Track, Transform, bSampleFeet);
+                Part.Descriptor = Handle.ToIndex();
+                Part.Primitive = Primitive->GetAsIndex();
+                Part.bHasCustom = Component->GetNumCustomDataFloats() == MythicMassPalette::NumFloats
+                    && Component->GetCustomData(*Primitive, MakeArrayView(Part.Custom));
+                Part.CaptureLayers(*Player, Transform, bSampleFeet);
                 bSampleFeet = false;
-                Parts.Add(MakeShared<FJsonValueObject>(Part));
             });
         }
-        Row.SetArrayField(TEXT("parts"), Parts);
-        Results.Add(MakeShared<FJsonValueObject>(Entry));
     }
+    Out.SetNumberField(TEXT("mass_hidden_tracks"), HiddenTracks);
     Out.SetObjectField(TEXT("component_materials"), ComponentMaterials);
-    Out.SetArrayField(TEXT("visuals"), Results);
+    return [Samples = MoveTemp(Samples)](FJsonObject& Report) {
+        TArray<TSharedPtr<FJsonValue>> Results;
+        Results.Reserve(Samples.Num());
+        for (const FVisualSample& Sample : Samples) {
+            const auto& Frame = Sample.Frame;
+            auto Entry = MakeShared<FJsonObject>();
+            auto& Row = *Entry;
+            Row.SetStringField(TEXT("instance"), Frame.Instance.ToDebugString());
+            Row.SetNumberField(TEXT("kind_index"), Frame.KindIndex);
+            Row.SetNumberField(TEXT("network_speed"), Frame.Motion.Speed);
+            Row.SetNumberField(TEXT("motion_sequence"), Frame.MotionSequence);
+            Row.SetNumberField(TEXT("row_event_count"), Frame.Events.Events.Num());
+            Row.SetNumberField(TEXT("latest_row_event_sequence"), Frame.Events.LatestSequence());
+            Row.SetNumberField(TEXT("latest_row_event_kind"),
+                Frame.Events.Events.IsEmpty() ? 0 : static_cast<int32>(Frame.Events.Events.Last().Kind));
+            Row.SetBoolField(TEXT("native_visible"), Sample.bVisible);
+            VectorField(Row, TEXT("owner_location"), Frame.Motion.Location);
+            VectorField(Row, TEXT("sampled_location"), Sample.Location);
+            Outfit(Row, Frame.Outfit);
+            if (Sample.Descriptors != INDEX_NONE) {
+                Row.SetNumberField(TEXT("gait_layer"), Sample.Gait);
+                Row.SetNumberField(TEXT("descriptor_count"), Sample.Descriptors);
+            }
+            TArray<TSharedPtr<FJsonValue>> Parts;
+            Parts.Reserve(Sample.Tracks.Num());
+            for (const auto& Part : Sample.Tracks) Parts.Add(Part.Encode());
+            Row.SetArrayField(TEXT("parts"), MoveTemp(Parts));
+            Results.Add(MakeShared<FJsonValueObject>(Entry));
+        }
+        Report.SetArrayField(TEXT("visuals"), MoveTemp(Results));
+    };
 }
 }
 #endif

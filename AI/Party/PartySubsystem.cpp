@@ -1,6 +1,6 @@
 
 #include "AI/Party/PartySubsystem.h"
-#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "Settings/MythicKnowledgeSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Debug/MythicLivingWorldDecisionHistory.h"
@@ -1096,10 +1096,10 @@ FMassEntityHandle UMythicPartySubsystem::CreateLoadedCompanionEntity(const FMyth
     FMassEntityManager &EntityManager = MassSubsystem->GetMutableEntityManager();
 
     // Hydration moves the row. Keep a value for personality generation after the command buffer flush.
-    const auto Identity = MythicPedFactory::ProjectNpc(*Record, Member.PersistedSpawnCell, LWS->GetRoleCatalog().Kind,
+    const auto Identity = MythicNpcSpawner::ProjectNpc(*Record, Member.PersistedSpawnCell, LWS->GetRoleCatalog().Kind,
         Member.PersistedRoleTag, Member.OriginalFaction, Member.PersistedTrueFaction);
 
-    const auto Spawned = MythicPedFactory::CreateEntities(EntityManager, EMythicNpcTemplate::Scheduled, 1,
+    const auto Spawned = MythicNpcSpawner::CreateEntities(EntityManager, EMythicNpcTemplate::Npc, 1,
         [&](TConstArrayView<FMassEntityHandle> Entities) {
             EntityManager.GetFragmentDataChecked<FMythicIdentityFragment>(Entities[0]) = Identity;
             auto &Schedule = EntityManager.GetFragmentDataChecked<FMythicScheduleFragment>(Entities[0]);
@@ -1110,7 +1110,7 @@ FMassEntityHandle UMythicPartySubsystem::CreateLoadedCompanionEntity(const FMyth
             Sig.Tier = EMythicSignificanceTier::Tier1_Reactive;
             Sig.Score = 1.0f;
             Sig.bDirty = false;
-        });
+        }, EMythicNpcParts::Schedule);
     if (Spawned.IsEmpty()) return {};
     const FMassEntityHandle Entity = Spawned[0];
 

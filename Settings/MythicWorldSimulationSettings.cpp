@@ -26,7 +26,7 @@ void UMythicWorldSimulationSettings::GetStartupAssetPaths(TArray<FSoftObjectPath
 #if WITH_EDITOR
 EDataValidationResult UMythicWorldSimulationSettings::IsDataValid(FDataValidationContext &Context) const {
     EDataValidationResult Result = Super::IsDataValid(Context);
-    const auto Roles = MythicPedFactory::LoadRoles(FactionSettings.LoadSynchronous(), MythicPedFactory::EAudit::LoadAssets);
+    const auto Roles = MythicNpcSpawner::LoadRoles(FactionSettings.LoadSynchronous(), MythicNpcSpawner::EAudit::LoadAssets);
     Context.AddMessage(EMessageSeverity::Info, FText::FromString(Roles.Report()));
     for (const FString &Error : Roles.Errors) {
         Context.AddError(FText::FromString(Error));
