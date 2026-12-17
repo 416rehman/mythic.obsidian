@@ -4,7 +4,6 @@
 #include "AbilitySystemInterface.h"
 #include "AI/MythicTags_AI.h"
 #include "AI/NPCs/MythicNpcHusk.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -19,7 +18,18 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
+#include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicNpcAgent.h"
+#include "Mass/Tags/MythicMassTags.h"
+#include "MassEntitySubsystem.h"
+#include "MassEntityView.h"
+#include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicCombatSettings.h"
+#include "World/Entity/MythicEntityPresentationView.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
 namespace {
 float ReadCombatAttribute(const UAbilitySystemComponent *AbilitySystem,
@@ -33,9 +43,6 @@ float ReadCombatAttribute(const UAbilitySystemComponent *AbilitySystem,
 bool IsCombatCapable(const AActor *Actor,
                      const UAbilitySystemComponent *AbilitySystem) {
     if (const auto *Husk = Cast<AMythicNpcHusk>(Actor)) return Husk->GetAttackClass() != nullptr;
-    if (const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(Actor)) {
-        return NPC->GetAttackAbility() != nullptr;
-    }
     if (const APawn *Pawn = Cast<APawn>(Actor);
         Pawn && Pawn->IsPlayerControlled()) {
         return true;
@@ -63,13 +70,7 @@ FMythicCombatPresentationProjectionRules::ResolveAbilitySystem(AActor *Actor) {
 }
 
 EMythicPresentedCombatRank
-FMythicCombatPresentationProjectionRules::ResolveAuthorityNpcPresentedCombatRank(
-    const AMythicNPCCharacter *NPC) {
-    if (!IsValid(NPC) || !NPC->HasAuthority()) {
-        return EMythicPresentedCombatRank::Unknown;
-    }
-
-    const FGameplayTag EnemyTier = NPC->GetEnemyTier();
+FMythicCombatPresentationProjectionRules::PresentedRank(FGameplayTag EnemyTier) {
     if (EnemyTier.MatchesTagExact(AI_TIER_NORMAL)) {
         return EMythicPresentedCombatRank::Standard;
     }
@@ -86,22 +87,6 @@ FMythicCombatPresentationProjectionRules::ResolveAuthorityNpcPresentedCombatRank
         return EMythicPresentedCombatRank::Boss;
     }
     return EMythicPresentedCombatRank::Unknown;
-}
-
-bool FMythicCombatPresentationProjectionRules::HasPublicCombatCommitment(
-    const AActor *SubjectActor,
-    const UAbilitySystemComponent *SubjectAbilitySystem,
-    const APawn *ViewerPawn) {
-    if (!IsValid(SubjectActor) || !IsValid(ViewerPawn)
-        || SubjectActor == ViewerPawn) {
-        return false;
-    }
-    if (SubjectAbilitySystem
-        && SubjectAbilitySystem->HasMatchingGameplayTag(GAS_STATE_INCOMBAT)) {
-        return true;
-    }
-    const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(SubjectActor);
-    return NPC && NPC->HasAuthority() && NPC->GetEngagedTarget() == ViewerPawn;
 }
 
 FMythicCombatPressureSnapshot
@@ -201,26 +186,77 @@ FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshotUncached
     FGameplayTagContainer Tags;
     float Cadence = 0.f;
     const bool bWeapon = MythicCombat::ResolveActiveWeaponTypeTags(AbilitySystem, Tags, &Cadence);
-    const bool bNaturalAttack = Cast<AMythicNPCCharacter>(Actor) || Cast<AMythicNpcHusk>(Actor);
+    const bool bNaturalAttack = Cast<AMythicNpcHusk>(Actor) != nullptr;
     return ProjectPressure(WorldContext, IsCombatCapable(Actor, AbilitySystem), bWeapon || bNaturalAttack, Tags, Cadence,
         [AbilitySystem](const FGameplayAttribute& Attribute, float Fallback = 0.f) {
             return ReadCombatAttribute(AbilitySystem, Attribute, Fallback);
         });
 }
 
-int32 FMythicCombatPresentationProjectionRules::ResolveAuthorityCombatLevel(
-    const AActor *Actor, const UAbilitySystemComponent *AbilitySystem) {
-    if (const auto *Husk = Cast<AMythicNpcHusk>(Actor)) return FMath::Max(1, Husk->GetCombatLevel());
-    if (const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(Actor)) {
-        return FMath::Max(1, NPC->GetNPCDataRef().CombatLevel);
+namespace {
+bool ReadCommittedNpc(UWorld &World, FMythicEntityCombatPresentationAuthorityRequest &Request) {
+    const auto *Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+    if (!Views) return false;
+    const auto Entity = Views->Resolve(Request.Subject);
+    if (!Entity.IsSet()) return false;
+
+    auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto *Mass = World.GetSubsystem<UMassEntitySubsystem>();
+    if (!Living || !Mass || !Mass->GetEntityManager().IsEntityActive(Entity)) return false;
+    const FMassEntityView Row(Mass->GetEntityManager(), Entity);
+    const auto *Fight = Row.GetFragmentDataPtr<FMythicNpcFightFragment>();
+    const auto *Condition = Row.GetFragmentDataPtr<FMythicConditionFragment>();
+    if (!Fight || Fight->Reach <= 0.f || !Condition || Row.HasTag<FMythicDeadTag>()
+        || !Condition->Values.Life.IsAlive()) return false;
+
+    const auto &Identity = Row.GetFragmentData<FMythicIdentityFragment>();
+    const auto *Kind = Living->FindKind(Identity.GetKindTag());
+    const auto *Origin = MythicNpcSpawner::ResolveOrigin(*Living, Identity);
+    if (!Origin || !Kind) return false;
+    const auto &Id = Identity.GetEntityId();
+    double Pressure = Fight->StartingPressure;
+    if (const auto *Husk = Living->FindHusk(Entity)) {
+        if (Husk->GetEntityId() != Id || !Husk->GetAttackClass()) return false;
+        Pressure = Husk->Abilities().GetCachedEffectivePressure(Husk, Husk);
+    } else if (Condition->Values.IsSet()) {
+        if (Condition->Values.Subject != Id) return false;
+        Pressure = Condition->Values.EffectivePressure;
     }
-    if (!IsValid(AbilitySystem)) {
-        return 0;
+
+    const auto *Job = Living->GetRoleCatalog().FindAssignment(Identity.GetAssignment());
+    Request.PresentedCombatRank = FMythicCombatPresentationProjectionRules::PresentedRank(Kind->ResolveTier(Job));
+    Request.SubjectCombatLevel = Origin->CombatLevel;
+    Request.AssessmentInputs.SubjectEffectivePressure = Pressure;
+    return true;
+}
+}
+
+FMythicEntityCombatPresentationAuthorityRequest FMythicCombatPresentationProjectionRules::BuildAuthorityRequest(
+    const FMythicEntityPresentationView &Subject, const APawn *Viewer,
+    const UAbilitySystemComponent *ViewerAbilities, const FMythicCombatPresentationProjectionPolicy &Policy) {
+    FMythicEntityCombatPresentationAuthorityRequest Request;
+    if (!IsValid(Viewer) || !Viewer->HasAuthority() || !Viewer->GetWorld() || !Subject.IsValid()) return Request;
+    Request.Subject = Subject.GetPresentationInstance();
+    auto &Inputs = Request.AssessmentInputs;
+    if (auto *Actor = Subject.GetOwner()) {
+        if (Actor == Viewer || Actor->GetWorld() != Viewer->GetWorld() || !Actor->HasAuthority()) return Request;
+        const auto *Abilities = ResolveAbilitySystem(Actor);
+        if (!Abilities || !Abilities->HasMatchingGameplayTag(GAS_STATE_INCOMBAT)) return Request;
+        const auto Snapshot = BuildAuthorityPressureSnapshot(Actor, Actor, Abilities);
+        if (!Snapshot.bCombatCapable) return Request;
+        Inputs.SubjectEffectivePressure = ComputeEffectivePressure(Snapshot);
+        bool bHasLevel = false;
+        const int32 Level = UMythicAttributeSet_Proficiencies::GetLevel(Abilities, bHasLevel);
+        if (bHasLevel) Request.SubjectCombatLevel = Level;
+    } else if (!Subject.IsNpcFighting() || !ReadCommittedNpc(*Viewer->GetWorld(), Request)) {
+        return Request;
     }
-    bool bFoundLevel = false;
-    const int32 Level = UMythicAttributeSet_Proficiencies::GetLevel(
-        AbilitySystem, bFoundLevel);
-    return bFoundLevel ? FMath::Max(1, Level) : 0;
+    Inputs.bAssessmentPermitted = true;
+    Inputs.bCombatCapable = true;
+    Inputs.ViewerEffectivePressure = ComputeEffectivePressure(BuildAuthorityPressureSnapshot(Viewer, Viewer, ViewerAbilities));
+    Request.bRankPresentationPermitted = Request.PresentedCombatRank != EMythicPresentedCombatRank::Unknown;
+    Request.bExactCombatLevelPermitted = Policy.bPermitExactCombatLevelForFocus && Request.SubjectCombatLevel > 0;
+    return Request;
 }
 
 bool FMythicCombatPresentationProjectionPolicy::IsValid() const {
@@ -290,13 +326,19 @@ double FMythicCombatPresentationProjectionRules::ComputeEffectivePressure(
     return Pressure;
 }
 
-bool FMythicCombatPresentationProjectionRules::IsSpatiallyEligible(
-    const float DistanceSquared, const float ViewDot, const bool bHasLineOfSight,
+bool FMythicCombatPresentationProjectionRules::IsWithinFocus(
+    const float DistanceSquared, const float ViewDot,
     const FMythicCombatPresentationProjectionPolicy &Policy) {
-    return Policy.IsValid() && bHasLineOfSight
+    return Policy.IsValid()
         && FMath::IsFinite(DistanceSquared) && DistanceSquared >= 0.0f
         && DistanceSquared <= FMath::Square(Policy.MaximumFocusRangeCentimeters)
         && FMath::IsFinite(ViewDot) && ViewDot >= Policy.MinimumFocusViewDot;
+}
+
+bool FMythicCombatPresentationProjectionRules::IsSpatiallyEligible(
+    const float DistanceSquared, const float ViewDot, TFunctionRef<bool()> HasLineOfSight,
+    const FMythicCombatPresentationProjectionPolicy &Policy) {
+    return IsWithinFocus(DistanceSquared, ViewDot, Policy) && HasLineOfSight();
 }
 
 double FMythicCombatPresentationProjectionRules::GetRequestThrottleDelaySeconds(

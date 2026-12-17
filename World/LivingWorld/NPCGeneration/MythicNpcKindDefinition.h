@@ -224,6 +224,7 @@ public:
     FMythicNpcBody Body;
 
     FTransform MeshAtFeet(float Scale) const;
+    FGameplayTag ResolveTier(const FMythicNpcAssignment* Job) const { return Job ? Job->Tier : Body.Tier; }
     FMythicNpcCombatSpec MakeCombatSpec(const FMythicNPCData& Data, bool bUnarmed) const;
 
     /** Movement and visible variation for a single-mesh body. The role kind uses the modular appearance catalog. */

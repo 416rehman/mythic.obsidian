@@ -23,7 +23,7 @@ FMythicEntityPresentationView::FMythicEntityPresentationView(UWorld* InWorld, FM
     const auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
     if (!Views) return;
     Npc = Views->Find(Views->Resolve(Instance));
-    if (Npc && Npc->Frame.Motion.bEngaged) {
+    if (IsNpcFighting()) {
         auto& Fact = Behavior.Emplace();
         Fact.Subject = Instance.Handle;
         Fact.EmbodimentGeneration = Instance.EmbodimentGeneration;
@@ -38,6 +38,10 @@ bool FMythicEntityPresentationView::IsVisible() const {
     if (!Npc) return false;
     const auto* Presentation = World->GetSubsystem<UMythicNpcPresentationSubsystem>();
     return Presentation && Presentation->IsDrawn(Npc->Frame.Instance);
+}
+
+bool FMythicEntityPresentationView::IsNpcFighting() const {
+    return Npc && Npc->Frame.Motion.bEngaged;
 }
 
 AActor* FMythicEntityPresentationView::GetOwner() const {

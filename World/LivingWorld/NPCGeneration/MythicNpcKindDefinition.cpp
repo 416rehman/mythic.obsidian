@@ -65,7 +65,7 @@ FTransform UMythicNpcKindDefinition::MeshAtFeet(float Scale) const {
 
 FMythicNpcCombatSpec UMythicNpcKindDefinition::MakeCombatSpec(const FMythicNPCData& Data, bool bUnarmed) const {
     const auto* Job = Data.FindAssignment();
-    return {Data, Data.EntityId, Profile.KindTag, Job ? Job->Tier : Body.Tier, Job ? Job->Bestiary : Body.Bestiary,
+    return {Data, Data.EntityId, Profile.KindTag, ResolveTier(Job), Job ? Job->Bestiary : Body.Bestiary,
         bUnarmed ? TSubclassOf<UMythicGameplayAbility>() : Body.Attack, Body.Effects,
         Body.Affixes.Get(), Body.PartyHealth, Body.PartyDamage, Job};
 }

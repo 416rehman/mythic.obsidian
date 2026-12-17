@@ -4,10 +4,12 @@
 #include "GameplayEffect.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
-#include "Player/MythicCharacter.h"
+#include "Player/MythicCharacter_Player.h"
+#include "Progression/MythicStatLedgerComponent.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Engine/World.h"
 #include "MythicFallDamageTestTypes.generated.h"
@@ -31,23 +33,36 @@ inline bool InitializeLandingWorld(UWorld *World) {
     return true;
 }
 
-/** Records the amount presented to the Blueprint landing hook. */
-UCLASS(NotBlueprintable, Hidden)
-class AMythicFallDamageTestCharacter : public AMythicCharacter {
+/** A standalone player records the same landing hook in the rune and fall tests. */
+UCLASS(NotBlueprintable, Hidden, Transient)
+class AMythicDamageTestPlayer final : public AMythicCharacter_Player {
     GENERATED_BODY()
 
 public:
-    AMythicFallDamageTestCharacter() {
+    AMythicDamageTestPlayer() {
         AbilitySystem = CreateDefaultSubobject<UMythicAbilitySystemComponent>(TEXT("AbilitySystem"));
         LifeAttributes = CreateDefaultSubobject<UMythicAttributeSet_Life>(TEXT("LifeAttributes"));
         DefenseAttributes = CreateDefaultSubobject<UMythicAttributeSet_Defense>(TEXT("DefenseAttributes"));
-        Life = CreateDefaultSubobject<UMythicLifeComponent>(TEXT("Life"));
-        // PostInitializeComponents fills these in a live world; the standalone test world never runs it.
-        CachedASC = AbilitySystem;
-        CachedLife = Life;
+        UtilityAttributes = CreateDefaultSubobject<UMythicAttributeSet_Utility>(TEXT("UtilityAttributes"));
+        Ledger = CreateDefaultSubobject<UMythicStatLedgerComponent>(TEXT("Ledger"));
     }
 
-    virtual UAbilitySystemComponent *GetAbilitySystemComponent() const override { return AbilitySystem; }
+    static AMythicDamageTestPlayer *Spawn(UWorld *World, float MaxHealth) {
+        FActorSpawnParameters Params;
+        Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+        auto *Pawn = World->SpawnActor<AMythicDamageTestPlayer>(StaticClass(), FTransform::Identity, Params);
+        if (!Pawn) return nullptr;
+        // The standalone world can skip PostInitializeComponents.
+        Pawn->CachedLife = Pawn->FindComponentByClass<UMythicLifeComponent>();
+        auto *ASC = Pawn->AbilitySystem.Get();
+        if (!ASC->HasBeenInitialized()) ASC->InitializeComponent();
+        ASC->InitAbilityActorInfo(Pawn, Pawn);
+        ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), MaxHealth);
+        ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), MaxHealth);
+        Pawn->LifeAttributes->RefreshOutOfHealthLatch();
+        Pawn->NotifyAbilitySystemActorInfo(ASC);
+        return Pawn;
+    }
 
     int32 ComputedHookCalls = 0;
     float LastHookDamage = 0.0f;
@@ -62,7 +77,10 @@ public:
     TObjectPtr<UMythicAttributeSet_Defense> DefenseAttributes;
 
     UPROPERTY()
-    TObjectPtr<UMythicLifeComponent> Life;
+    TObjectPtr<UMythicAttributeSet_Utility> UtilityAttributes;
+
+    UPROPERTY()
+    TObjectPtr<UMythicStatLedgerComponent> Ledger;
 
 protected:
     virtual float OnFallDamageComputed_Implementation(float ImpactSpeed, float Damage) override {

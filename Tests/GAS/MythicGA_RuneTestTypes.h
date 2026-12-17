@@ -9,12 +9,7 @@
 #include "GAS/Abilities/MythicGA_Skill.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
-#include "Player/MythicCharacter.h"
-#include "Progression/MythicStatLedgerComponent.h"
 #include "MythicGA_RuneTestTypes.generated.h"
 
 namespace MythicRuneTestEffects {
@@ -223,46 +218,4 @@ public:
 
     UFUNCTION()
     void Fire() { Fires++; }
-};
-
-/**
- * A character that owns its ability system, so a landing and a lethal blow run against one actor with no player
- * state or controller behind it. Fall damage is switched on with the authored defaults. Test-only.
- */
-UCLASS(NotBlueprintable, Hidden)
-class AMythicRuneTestCharacter : public AMythicCharacter {
-    GENERATED_BODY()
-
-public:
-    AMythicRuneTestCharacter() {
-        AbilitySystem = CreateDefaultSubobject<UMythicAbilitySystemComponent>(TEXT("AbilitySystem"));
-        LifeAttributes = CreateDefaultSubobject<UMythicAttributeSet_Life>(TEXT("LifeAttributes"));
-        DefenseAttributes = CreateDefaultSubobject<UMythicAttributeSet_Defense>(TEXT("DefenseAttributes"));
-        UtilityAttributes = CreateDefaultSubobject<UMythicAttributeSet_Utility>(TEXT("UtilityAttributes"));
-        Life = CreateDefaultSubobject<UMythicLifeComponent>(TEXT("Life"));
-        Ledger = CreateDefaultSubobject<UMythicStatLedgerComponent>(TEXT("Ledger"));
-        // PostInitializeComponents fills these in a live world; the standalone test world never runs it.
-        CachedASC = AbilitySystem;
-        CachedLife = Life;
-    }
-
-    virtual UAbilitySystemComponent *GetAbilitySystemComponent() const override { return AbilitySystem; }
-
-    UPROPERTY()
-    TObjectPtr<UMythicAbilitySystemComponent> AbilitySystem;
-
-    UPROPERTY()
-    TObjectPtr<UMythicAttributeSet_Life> LifeAttributes;
-
-    UPROPERTY()
-    TObjectPtr<UMythicAttributeSet_Defense> DefenseAttributes;
-
-    UPROPERTY()
-    TObjectPtr<UMythicAttributeSet_Utility> UtilityAttributes;
-
-    UPROPERTY()
-    TObjectPtr<UMythicLifeComponent> Life;
-
-    UPROPERTY()
-    TObjectPtr<UMythicStatLedgerComponent> Ledger;
 };

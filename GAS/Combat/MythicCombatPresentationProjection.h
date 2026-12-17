@@ -3,14 +3,16 @@
 #include "CoreMinimal.h"
 #include "Engine/EngineTypes.h"
 #include "GAS/Combat/MythicCombatThreatAssessment.h"
+#include "GameplayTagContainer.h"
 
 #include "MythicCombatPresentationProjection.generated.h"
 
 class AActor;
-class AMythicNPCCharacter;
 class APawn;
 class UAbilitySystemComponent;
 class UGameplayEffect;
+class FMythicEntityPresentationView;
+struct FMythicEntityCombatPresentationAuthorityRequest;
 enum class EMythicPresentedCombatRank : uint8;
 
 /**
@@ -89,21 +91,13 @@ struct MYTHIC_API FMythicCombatPresentationProjectionRules {
     /** Resolves an actor's authority GAS component without accepting any client-authored combat values. */
     static UAbilitySystemComponent *ResolveAbilitySystem(AActor *Actor);
 
-    /**
-     * Resolves an authority NPC's canonical AI tier into a player-facing rank. Unknown, invalid, and non-authority
-     * NPCs fail closed; WorldBoss is intentionally never inferred from the ordinary AI tier ladder.
-     */
-    static EMythicPresentedCombatRank ResolveAuthorityNpcPresentedCombatRank(
-        const AMythicNPCCharacter *NPC);
+    /** Ordinary tiers never imply a world boss. */
+    static EMythicPresentedCombatRank PresentedRank(FGameplayTag Tier);
 
-    /**
-     * Returns whether the subject has made a publicly observable combat commitment: its combat state is active, or
-     * an authority NPC is explicitly engaged with this viewer pawn. This does not inspect private AI intent.
-     */
-    static bool HasPublicCombatCommitment(
-        const AActor *SubjectActor,
-        const UAbilitySystemComponent *SubjectAbilitySystem,
-        const APawn *ViewerPawn);
+    /** Only a public commitment can reveal the combat read. Looking at an NPC must never request a GAS host. */
+    static FMythicEntityCombatPresentationAuthorityRequest BuildAuthorityRequest(
+        const FMythicEntityPresentationView &Subject, const APawn *Viewer,
+        const UAbilitySystemComponent *ViewerAbilities, const FMythicCombatPresentationProjectionPolicy &Policy);
 
     /**
      * Samples the combat-owned baseline rating from live authority GAS and the exact actor's attack source. Weapon
@@ -122,15 +116,14 @@ struct MYTHIC_API FMythicCombatPresentationProjectionRules {
         const UObject *WorldContext, const AActor *Actor,
         const UAbilitySystemComponent *AbilitySystem);
 
-    /** Samples the authority combat level for an exact actor; disclosure remains a separate caller permission. */
-    static int32 ResolveAuthorityCombatLevel(
-        const AActor *Actor, const UAbilitySystemComponent *AbilitySystem);
-
     /** Computes sustained-offense times effective-survivability pressure, or zero for an incomplete sample. */
     static double ComputeEffectivePressure(const FMythicCombatPressureSnapshot &Snapshot);
 
+    /** Reuse the range and aim checks after discovery has already proved sight. */
+    static bool IsWithinFocus(float DistanceSquared, float ViewDot, const FMythicCombatPresentationProjectionPolicy &Policy);
+
     /** Applies the bounded server range, aim, and visibility gates to an already exact-resolved subject. */
-    static bool IsSpatiallyEligible(float DistanceSquared, float ViewDot, bool bHasLineOfSight,
+    static bool IsSpatiallyEligible(float DistanceSquared, float ViewDot, TFunctionRef<bool()> HasLineOfSight,
                                     const FMythicCombatPresentationProjectionPolicy &Policy);
 
     /** Returns the remaining request throttle delay, zero when work may execute, or the largest double for malformed input. */

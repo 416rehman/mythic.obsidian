@@ -1769,17 +1769,15 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
                                  VisualStyle->ActionRailMaximumSize.X)
                     : Geometry.MaximumSize.X),
             PlateHeight + ActionRailHeight);
-        // Plate content grows above the world anchor while the optional
-        // action rail grows below it. Resolve their compound bounds as one
-        // semantic surface so neither can collide with a lower-priority read.
         const float LogicalCenterOffsetY =
             (ActionRailHeight - PlateHeight) * 0.5f;
         const float EffectiveScreenPixelsPerLogicalPixel =
             ScreenPixelsPerLogicalPixel
             * FMath::Clamp(Entry.PresentationScale, 0.75f, 1.0f);
-        const FVector2D DesiredCenter = ScreenPosition + FVector2D(
-            0.0f, LogicalCenterOffsetY
-                * EffectiveScreenPixelsPerLogicalPixel);
+        // At close range the silhouette can extend past the capsule as the head moves.
+        const float Clearance = FMath::Max(Declutter.CollisionPaddingPixels, Declutter.VerticalStepPixels);
+        const FVector2D DesiredCenter = ScreenPosition - FVector2D(
+            0.0, (0.5 * LogicalFootprint.Y + Clearance) * EffectiveScreenPixelsPerLogicalPixel);
         FVector2D ResolvedCenter = DesiredCenter;
         FBox2D ResolvedBounds(DesiredCenter, DesiredCenter);
         const bool bParticipatesInDeclutter =

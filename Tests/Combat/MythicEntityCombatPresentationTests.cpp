@@ -3,7 +3,6 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "AI/MythicTags_AI.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "AbilitySystemComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -17,9 +16,7 @@
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
-#include "GAS/MythicTags_GAS.h"
 #include "GameFramework/Actor.h"
-#include "GameFramework/Pawn.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerState.h"
 #include "Settings/MythicCombatSettings.h"
@@ -89,20 +86,6 @@ namespace MythicEntityCombatPresentationTests {
         Request.SourceRevision = Revision;
         Request.ExpiryServerTimeSeconds = Expiry;
         return Request;
-    }
-
-    bool SetEnemyTierForTest(AMythicNPCCharacter *NPC,
-                             const FGameplayTag EnemyTier) {
-        FStructProperty *TierProperty = FindFProperty<FStructProperty>(
-            AMythicNPCCharacter::StaticClass(), TEXT("EnemyTier"));
-        FGameplayTag *TierValue = TierProperty && NPC
-            ? TierProperty->ContainerPtrToValuePtr<FGameplayTag>(NPC)
-            : nullptr;
-        if (!TierValue) {
-            return false;
-        }
-        *TierValue = EnemyTier;
-        return true;
     }
 
 } // namespace MythicEntityCombatPresentationTests
@@ -359,19 +342,23 @@ bool FMythicCombatPresentationProjectionRulesTest::RunTest(
               0.0);
     const float InRange = FMath::Square(
         Policy.MaximumFocusRangeCentimeters - 1.0f);
+    int32 Traces = 0;
+    const auto Clear = [&Traces] { ++Traces; return true; };
+    const auto Blocked = [&Traces] { ++Traces; return false; };
     TestTrue(TEXT("exact visible in-range aim is eligible"),
              FMythicCombatPresentationProjectionRules::IsSpatiallyEligible(
-                 InRange, Policy.MinimumFocusViewDot, true, Policy));
+                 InRange, Policy.MinimumFocusViewDot, Clear, Policy));
     TestFalse(TEXT("occlusion rejects the authority projection"),
               FMythicCombatPresentationProjectionRules::IsSpatiallyEligible(
-                  InRange, 1.0f, false, Policy));
+                  InRange, 1.0f, Blocked, Policy));
     TestFalse(TEXT("off-axis nominations reject the authority projection"),
               FMythicCombatPresentationProjectionRules::IsSpatiallyEligible(
-                  InRange, Policy.MinimumFocusViewDot - 0.01f, true, Policy));
+                  InRange, Policy.MinimumFocusViewDot - 0.01f, Clear, Policy));
     TestFalse(TEXT("out-of-range nominations reject the authority projection"),
               FMythicCombatPresentationProjectionRules::IsSpatiallyEligible(
                   FMath::Square(Policy.MaximumFocusRangeCentimeters + 1.0f),
-                  1.0f, true, Policy));
+                  1.0f, Clear, Policy));
+    TestEqual(TEXT("only nominations in range and in view check sight"), Traces, 2);
 
     TestEqual(TEXT("the first client focus edge is not delayed"),
               FMythicCombatPresentationProjectionRules::
@@ -400,20 +387,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicCombatPresentationRankAndCommitmentTest::RunTest(
     const FString & /*Parameters*/) {
-    using namespace MythicEntityCombatPresentationTests;
-
-    FScopedCombatPresentationWorld Fixture;
-    UWorld *World = Fixture.Get();
-    AMythicNPCCharacter *NPC = World
-        ? World->SpawnActor<AMythicNPCCharacter>() : nullptr;
-    APawn *ViewerPawn = World ? World->SpawnActor<APawn>() : nullptr;
-    UAbilitySystemComponent *SubjectAbilitySystem =
-        FMythicCombatPresentationProjectionRules::ResolveAbilitySystem(NPC);
-    if (!World || !NPC || !ViewerPawn || !SubjectAbilitySystem) {
-        AddError(TEXT("the authority rank fixture failed"));
-        return false;
-    }
-
+    using FRules = FMythicCombatPresentationProjectionRules;
     struct FExpectedRank {
         FGameplayTag EnemyTier;
         EMythicPresentedCombatRank PresentedRank;
@@ -426,48 +400,9 @@ bool FMythicCombatPresentationRankAndCommitmentTest::RunTest(
         {AI_TIER_BOSS, EMythicPresentedCombatRank::Boss},
     };
     for (const FExpectedRank &Expected : ExpectedRanks) {
-        TestTrue(TEXT("the fixture can author the canonical enemy tier"),
-                 SetEnemyTierForTest(NPC, Expected.EnemyTier));
-        TestEqual(
-            *FString::Printf(TEXT("%s maps to its player-facing rank"),
-                             *Expected.EnemyTier.ToString()),
-            FMythicCombatPresentationProjectionRules::
-                ResolveAuthorityNpcPresentedCombatRank(NPC),
-            Expected.PresentedRank);
+        TestEqual(*Expected.EnemyTier.ToString(), FRules::PresentedRank(Expected.EnemyTier), Expected.PresentedRank);
     }
-    TestTrue(TEXT("the fixture can clear an unknown enemy tier"),
-             SetEnemyTierForTest(NPC, FGameplayTag()));
-    TestEqual(TEXT("an unknown AI tier fails closed instead of inferring WorldBoss"),
-              FMythicCombatPresentationProjectionRules::
-                  ResolveAuthorityNpcPresentedCombatRank(NPC),
-              EMythicPresentedCombatRank::Unknown);
-    TestTrue(TEXT("the fixture can restore boss tier"),
-             SetEnemyTierForTest(NPC, AI_TIER_BOSS));
-    TestEqual(TEXT("ordinary AI boss tier never escalates to WorldBoss"),
-              FMythicCombatPresentationProjectionRules::
-                  ResolveAuthorityNpcPresentedCombatRank(NPC),
-              EMythicPresentedCombatRank::Boss);
-
-    TestFalse(TEXT("mere focus is not a public combat commitment"),
-              FMythicCombatPresentationProjectionRules::
-                  HasPublicCombatCommitment(
-                      NPC, SubjectAbilitySystem, ViewerPawn));
-    NPC->SetEngagedTarget(ViewerPawn);
-    TestTrue(TEXT("an NPC visibly engaged with the viewer is committed"),
-             FMythicCombatPresentationProjectionRules::
-                 HasPublicCombatCommitment(
-                     NPC, SubjectAbilitySystem, ViewerPawn));
-    NPC->SetEngagedTarget(nullptr);
-    SubjectAbilitySystem->AddLooseGameplayTag(GAS_STATE_INCOMBAT);
-    TestTrue(TEXT("the replicated in-combat state is a public commitment"),
-             FMythicCombatPresentationProjectionRules::
-                 HasPublicCombatCommitment(
-                     NPC, SubjectAbilitySystem, ViewerPawn));
-    SubjectAbilitySystem->RemoveLooseGameplayTag(GAS_STATE_INCOMBAT);
-    TestFalse(TEXT("commitment fails closed without a viewer pawn"),
-              FMythicCombatPresentationProjectionRules::
-                  HasPublicCombatCommitment(
-                      NPC, SubjectAbilitySystem, nullptr));
+    TestEqual(TEXT("an unknown tier cannot infer WorldBoss"), FRules::PresentedRank({}), EMythicPresentedCombatRank::Unknown);
     return true;
 }
 

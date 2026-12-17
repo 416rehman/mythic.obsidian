@@ -38,37 +38,19 @@ bool BuildFallDamageWorld(FAutomationTestBase &Test, FMythicFallDamageWorldFixtu
 
 constexpr float FallDamagePawnMaxHealth = 1000.0f;
 
-AMythicFallDamageTestCharacter *SpawnFallDamagePawn(UWorld *World) {
-    FActorSpawnParameters Params;
-    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    AMythicFallDamageTestCharacter *Pawn = World->SpawnActor<AMythicFallDamageTestCharacter>(
-        AMythicFallDamageTestCharacter::StaticClass(), FTransform::Identity, Params);
-    if (!Pawn) {
-        return nullptr;
-    }
-    UMythicAbilitySystemComponent *ASC = Pawn->AbilitySystem;
-    // Production worlds call InitializeComponent before BeginPlay; that is the step that registers the pawn's
-    // default-subobject attribute sets with its ability system.
-    if (!ASC->HasBeenInitialized()) {
-        ASC->InitializeComponent();
-    }
-    ASC->InitAbilityActorInfo(Pawn, Pawn);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), FallDamagePawnMaxHealth);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), FallDamagePawnMaxHealth);
-    Pawn->LifeAttributes->RefreshOutOfHealthLatch();
-    Pawn->Life->InitializeWithAbilitySystem(ASC);
-    return Pawn;
+AMythicDamageTestPlayer *SpawnFallDamagePawn(UWorld *World) {
+    return AMythicDamageTestPlayer::Spawn(World, FallDamagePawnMaxHealth);
 }
 
-float FallDamageHealthOf(const AMythicFallDamageTestCharacter *Pawn) {
+float FallDamageHealthOf(const AMythicDamageTestPlayer *Pawn) {
     return Pawn->AbilitySystem->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
 }
 
-float FallDamageTakenOf(const AMythicFallDamageTestCharacter *Pawn) {
+float FallDamageTakenOf(const AMythicDamageTestPlayer *Pawn) {
     return Pawn->AbilitySystem->GetNumericAttribute(UMythicAttributeSet_Defense::GetFallDamageTakenAttribute());
 }
 
-void SetFallDamageTaken(AMythicFallDamageTestCharacter *Pawn, const float Multiplier) {
+void SetFallDamageTaken(AMythicDamageTestPlayer *Pawn, const float Multiplier) {
     Pawn->AbilitySystem->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetFallDamageTakenAttribute(), Multiplier);
 }
 
@@ -77,7 +59,7 @@ float DamagingLandingSpeed() {
     return FMath::Lerp(Points[0].Speed, Points[1].Speed, 0.5f);
 }
 
-void LandFallDamagePawn(AMythicFallDamageTestCharacter *Pawn, const float ImpactSpeed) {
+void LandFallDamagePawn(AMythicDamageTestPlayer *Pawn, const float ImpactSpeed) {
     Pawn->GetCharacterMovement()->Velocity = FVector(0.0, 0.0, -ImpactSpeed);
     Pawn->Landed(FHitResult());
 }
@@ -90,7 +72,7 @@ struct FMythicFallDamageResolvedRecord {
     bool bPrevented = false;
 };
 
-FDelegateHandle BindFallDamageResolved(AMythicFallDamageTestCharacter *Pawn, FMythicFallDamageResolvedRecord &Record) {
+FDelegateHandle BindFallDamageResolved(AMythicDamageTestPlayer *Pawn, FMythicFallDamageResolvedRecord &Record) {
     return Pawn->OnFallDamageResolved.AddLambda([&Record](const float ImpactSpeed, const float Damage, const bool bPrevented) {
         Record.Count++;
         Record.ImpactSpeed = ImpactSpeed;
@@ -109,7 +91,7 @@ struct FMythicFallDamageReceivedRecord {
     TWeakObjectPtr<const UObject> Effect;
 };
 
-FDelegateHandle BindFallDamageReceived(AMythicFallDamageTestCharacter *Pawn, FMythicFallDamageReceivedRecord &Record) {
+FDelegateHandle BindFallDamageReceived(AMythicDamageTestPlayer *Pawn, FMythicFallDamageReceivedRecord &Record) {
     return Pawn->AbilitySystem->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda(
         [&Record](const FGameplayEventData *Payload) {
             Record.Count++;
@@ -143,8 +125,8 @@ bool FMythicFallDamageTakenZeroPreventsTest::RunTest(const FString &Parameters) 
         return false;
     }
 
-    AMythicFallDamageTestCharacter *Feathered = SpawnFallDamagePawn(Fixture.World);
-    AMythicFallDamageTestCharacter *Control = SpawnFallDamagePawn(Fixture.World);
+    AMythicDamageTestPlayer *Feathered = SpawnFallDamagePawn(Fixture.World);
+    AMythicDamageTestPlayer *Control = SpawnFallDamagePawn(Fixture.World);
     if (!TestNotNull(TEXT("the feathered pawn spawned"), Feathered) || !TestNotNull(TEXT("the control pawn spawned"), Control)) {
         return false;
     }
@@ -211,8 +193,8 @@ bool FMythicFallDamageTakenHalvesDamageTest::RunTest(const FString &Parameters) 
         return false;
     }
 
-    AMythicFallDamageTestCharacter *Halved = SpawnFallDamagePawn(Fixture.World);
-    AMythicFallDamageTestCharacter *Control = SpawnFallDamagePawn(Fixture.World);
+    AMythicDamageTestPlayer *Halved = SpawnFallDamagePawn(Fixture.World);
+    AMythicDamageTestPlayer *Control = SpawnFallDamagePawn(Fixture.World);
     if (!TestNotNull(TEXT("the halved pawn spawned"), Halved) || !TestNotNull(TEXT("the control pawn spawned"), Control)) {
         return false;
     }
@@ -274,7 +256,7 @@ bool FMythicFallDamageImmuneTagReportsComputedTest::RunTest(const FString &Param
         return false;
     }
 
-    AMythicFallDamageTestCharacter *Pawn = SpawnFallDamagePawn(Fixture.World);
+    AMythicDamageTestPlayer *Pawn = SpawnFallDamagePawn(Fixture.World);
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
         return false;
     }
@@ -336,7 +318,7 @@ bool FMythicFallDamagePlainLandingDamageMetaTest::RunTest(const FString &Paramet
         return false;
     }
 
-    AMythicFallDamageTestCharacter *Pawn = SpawnFallDamagePawn(Fixture.World);
+    AMythicDamageTestPlayer *Pawn = SpawnFallDamagePawn(Fixture.World);
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
         return false;
     }

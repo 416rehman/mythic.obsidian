@@ -5,6 +5,10 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/NPCs/MythicNpcHusk.h"
+#include "GAS/Combat/MythicCombatPresentationProjection.h"
+#include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
+#include "GAS/MythicAbilitySystemComponent.h"
 #include "Mass/MythicNpcAgent.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicFactionStandingComponent.h"
@@ -107,6 +111,66 @@ struct FAssaultLawFixture {
                              Issuer.IsValid() && Command.IsValid() && Opponent.IsValid());
     }
 };
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassFocusTest, "Mythic.Combat.EntityPresentation.MassFocus",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicMassFocusTest::RunTest(const FString &) {
+    FAssaultLawFixture Server;
+    if (!Server.Open(*this)) return false;
+    auto *PC = CastChecked<AMythicPlayerController>(Server.Player->GetPlayerController());
+    auto *Pawn = Server.Player->GetPawn();
+    auto *Combat = Server.Player->GetEntityCombatPresentationComponent();
+    auto *Views = Server.World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    const auto *Registry = Server.World->GetSubsystem<UMythicEntityPresentationRegistry>();
+    FMythicEntityPresentationInstance Subject;
+    if (!TestTrue(TEXT("a published guard can be inspected"), Combat && Views && Registry
+        && Registry->FindAuthorityInstance(Server.Issuer, Subject))) return false;
+    const auto Row = MythicCurrency::ResolveNpc(*Server.World, Server.Issuer);
+    if (!TestTrue(TEXT("the guard is active without a host"), Row.IsSet() && !Server.Living->FindHusk(Row.GetEntity()))) return false;
+
+    using FRules = FMythicCombatPresentationProjectionRules;
+    FMythicCombatPresentationProjectionPolicy Policy;
+    const auto Read = [&](APawn *Viewer) {
+        return FRules::BuildAuthorityRequest(FMythicEntityPresentationView(Server.World, Subject),
+            Viewer, PC->GetAbilitySystemComponent(), Policy);
+    };
+    TestFalse(TEXT("mere focus cannot reveal the guard's strength"), Read(Pawn).AssessmentInputs.bAssessmentPermitted);
+    auto &Manager = Server.World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+    Row.GetFragmentData<FMythicNpcAgentFragment>().bEngaged = true;
+    Views->Update(Manager, *Server.Living);
+    const auto Committed = Read(Pawn);
+    TestFalse(TEXT("no viewer means no assessment"), Read(nullptr).AssessmentInputs.bAssessmentPermitted);
+    if (!TestTrue(TEXT("public engagement reveals the authored tier, level and starting pressure"),
+        Committed.AssessmentInputs.bCombatCapable && Committed.bRankPresentationPermitted
+        && Committed.bExactCombatLevelPermitted && Committed.AssessmentInputs.SubjectEffectivePressure > 0.)) return false;
+    Policy.bPermitExactCombatLevelForFocus = false;
+    TestFalse(TEXT("a separate level permission is required"), Read(Pawn).bExactCombatLevelPermitted);
+
+    const auto Anchor = FMythicEntityPresentationView(Server.World, Subject).GetInteractionWorldLocation();
+    Pawn->SetActorLocation(Anchor - FVector::ForwardVector * Policy.MaximumFocusRangeCentimeters * 0.5);
+    PC->SetControlRotation(FRotator::ZeroRotator);
+    PC->SetViewTarget(Pawn);
+    PC->ServerRequestContextActionOfferRefresh(Subject);
+    const auto *Visible = Combat->FindCurrentCombatPresentation(Subject);
+    TestTrue(TEXT("focusing the guard delivers the same rank and level to the viewer"),
+        Visible && Visible->bCombatCapable && Visible->PresentedCombatRank == Committed.PresentedCombatRank
+        && Visible->bHasExactCombatLevel && Visible->ExactCombatLevel == Committed.SubjectCombatLevel);
+    TestNull(TEXT("inspection never reserves a host"), Server.Living->FindHusk(Row.GetEntity()));
+
+    auto *Husk = Server.Living->ClaimHit(Row.GetEntity(), Server.Issuer);
+    if (!TestNotNull(TEXT("a later hit acquires its own lease"), Husk)) return false;
+    const auto Live = Read(Pawn);
+    TestEqual(TEXT("tier is stable across a lease"), Live.PresentedCombatRank, Committed.PresentedCombatRank);
+    TestEqual(TEXT("pressure now comes from the live effect state"),
+        Live.AssessmentInputs.SubjectEffectivePressure, Husk->Abilities().GetCachedEffectivePressure(Husk, Husk));
+    Row.GetFragmentData<FMythicNpcAgentFragment>().bEngaged = false;
+    Views->Update(Manager, *Server.Living);
+    TestFalse(TEXT("a retained host cannot reveal private intent"), Read(Pawn).AssessmentInputs.bAssessmentPermitted);
+    PC->ServerRequestContextActionOfferRefresh({});
+    TestNull(TEXT("leaving focus revokes the read"), Combat->FindCurrentCombatPresentation(Subject));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassConversationTest, "Mythic.LivingWorld.FactionLaw.MassTalk",

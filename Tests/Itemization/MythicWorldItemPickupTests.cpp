@@ -3,6 +3,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
+#include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
 #include "GameFramework/Character.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
 #include "Interaction/MythicInteractionComponent.h"
@@ -12,6 +13,7 @@
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/Entity/MythicEntityPresentationView.h"
 #include "Itemization/Loot/MythicWorldItem.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerController.h"
@@ -65,8 +67,6 @@ bool FMythicWorldItemPickupAuthorityRangeTest::RunTest(const FString &) {
     const UAbilitySystemComponent *DropAbilitySystem =
         FMythicCombatPresentationProjectionRules::ResolveAbilitySystem(Drop);
     TestNull(TEXT("a world drop has no ability system"), DropAbilitySystem);
-    TestEqual(TEXT("focusing a world drop has no combat level"),
-        FMythicCombatPresentationProjectionRules::ResolveAuthorityCombatLevel(Drop, DropAbilitySystem), 0);
 
     Controller->Possess(Pawn);
     if (!TestTrue(TEXT("controller possesses the pawn on authority"),
@@ -87,6 +87,12 @@ bool FMythicWorldItemPickupAuthorityRangeTest::RunTest(const FString &) {
     Item->InitializeFixtureForTests(Definition, 1, 1);
     Drop->SetItemInstance(Item);
     const auto DropSubject = Drop->FindComponentByClass<UMythicEntityPresentationComponent>()->GetPresentationInstance();
+    const FMythicEntityPresentationView DropView(World, DropSubject);
+    if (!TestTrue(TEXT("the public item resolves to the drop"), DropView.GetOwner() == Drop)) return false;
+    const auto Read = FMythicCombatPresentationProjectionRules::BuildAuthorityRequest(
+        DropView, Pawn, Controller->GetAbilitySystemComponent(), {});
+    TestEqual(TEXT("focusing a world drop has no combat level"), Read.SubjectCombatLevel, 0);
+    TestFalse(TEXT("a public item has no combat assessment"), Read.AssessmentInputs.bAssessmentPermitted);
 
     const UMythicInteractionComponent *Interaction =
         Controller->FindComponentByClass<UMythicInteractionComponent>();

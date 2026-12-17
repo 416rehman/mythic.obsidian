@@ -357,20 +357,19 @@ bool MythicPrepareProjectedContextActionOffer(
 }
 
 bool MythicValidateFocusedCombatPresentation(
-    AMythicPlayerController *Controller, AActor *Subject,
-    const FVector SubjectAnchor,
+    AMythicPlayerController &Controller, const FMythicEntityPresentationView &Subject,
     const FMythicCombatPresentationProjectionPolicy &Policy) {
-    APawn *ViewerPawn = Controller ? Controller->GetPawn() : nullptr;
-    UWorld *World = Controller ? Controller->GetWorld() : nullptr;
-    if (!Controller || !ViewerPawn || !World || !IsValid(Subject)
-        || Subject == ViewerPawn || Subject->GetWorld() != World
-        || SubjectAnchor.ContainsNaN() || !Policy.IsValid()) {
-        return false;
-    }
+    APawn *ViewerPawn = Controller.GetPawn();
+    UWorld *World = Controller.GetWorld();
+    AActor *Owner = Subject.GetOwner();
+    if (!ViewerPawn || !World || !Subject.IsValid() || Owner == ViewerPawn
+        || (Owner && (!IsValid(Owner) || Owner->GetWorld() != World || Owner->IsHidden()))) return false;
+    const FVector SubjectAnchor = Subject.GetInteractionWorldLocation();
+    if (SubjectAnchor.ContainsNaN()) return false;
 
     FVector ViewLocation;
     FRotator ViewRotation;
-    Controller->GetPlayerViewPoint(ViewLocation, ViewRotation);
+    Controller.GetPlayerViewPoint(ViewLocation, ViewRotation);
     if (ViewLocation.ContainsNaN() || ViewRotation.ContainsNaN()) {
         return false;
     }
@@ -381,28 +380,20 @@ bool MythicValidateFocusedCombatPresentation(
     const float DistanceSquared = FVector::DistSquared(
         ViewerPawn->GetActorLocation(), SubjectAnchor);
 
-    FCollisionQueryParams QueryParams(
-        SCENE_QUERY_STAT(MythicFocusedCombatPresentationLineOfSight),
-        Policy.bTraceComplex, ViewerPawn);
-    QueryParams.AddIgnoredActor(ViewerPawn);
-    QueryParams.AddIgnoredActor(Controller);
-    QueryParams.AddIgnoredActor(Subject);
-    const bool bAnchorVisible = !World->LineTraceTestByChannel(
-        ViewLocation, SubjectAnchor, Policy.LineOfSightTraceChannel,
-        QueryParams);
-    FVector SubjectBoundsOrigin = SubjectAnchor;
-    FVector SubjectBoundsExtent = FVector::ZeroVector;
-    Subject->GetActorBounds(false, SubjectBoundsOrigin, SubjectBoundsExtent);
-    const FVector SubjectTorso = SubjectBoundsOrigin
-        + FVector(0.0, 0.0, SubjectBoundsExtent.Z * 0.20);
-    const bool bTorsoSampleValid = !SubjectTorso.ContainsNaN();
-    const bool bTorsoVisible = bTorsoSampleValid
-        && !World->LineTraceTestByChannel(
-            ViewLocation, SubjectTorso,
-            Policy.LineOfSightTraceChannel, QueryParams);
-    const bool bHasLineOfSight = bAnchorVisible || bTorsoVisible;
-    return FMythicCombatPresentationProjectionRules::IsSpatiallyEligible(
-        DistanceSquared, ViewDot, bHasLineOfSight, Policy);
+    const auto HasLineOfSight = [&] {
+        FCollisionQueryParams Params(SCENE_QUERY_STAT(MythicFocusedCombatPresentationLineOfSight), Policy.bTraceComplex, ViewerPawn);
+        Params.AddIgnoredActor(&Controller);
+        if (Owner) Params.AddIgnoredActor(Owner);
+        const auto CanSee = [&](const FVector &Point) {
+            return !Point.ContainsNaN() && !World->LineTraceTestByChannel(ViewLocation, Point, Policy.LineOfSightTraceChannel, Params);
+        };
+        if (CanSee(SubjectAnchor)) return true;
+        if (!Owner) return CanSee(Subject.GetPresentationAnchorWorldLocation());
+        FVector Center, Extent;
+        Owner->GetActorBounds(false, Center, Extent);
+        return CanSee(Center);
+    };
+    return FMythicCombatPresentationProjectionRules::IsSpatiallyEligible(DistanceSquared, ViewDot, HasLineOfSight, Policy);
 }
 
 /** Outlives every world, as the reason has to: it is heard in the world being left and shown in the next one. */
@@ -875,76 +866,22 @@ void AMythicPlayerController::AuthorityRefreshFocusedCombatPresentation() {
         return;
     }
 
-    UMythicEntityPresentationRegistry *Registry =
-        World->GetSubsystem<UMythicEntityPresentationRegistry>();
-    UMythicEntityPresentationComponent *Presentation =
-        Registry ? Registry->ResolvePresentationComponent(Subject) : nullptr;
-    AActor *SubjectActor = Presentation ? Presentation->GetOwner() : nullptr;
-    if (!Presentation || !IsValid(SubjectActor)
-        || Presentation->GetPresentationInstance() != Subject) {
-        CombatPresentation->AuthorityRevokeCombatPresentation(Subject);
-        AuthorityRequestedCombatPresentationSubject.Reset();
-        World->GetTimerManager().ClearTimer(
-            CombatPresentationRefreshTimerHandle);
+    const FMythicEntityPresentationView Presentation(World, Subject);
+    if (Presentation.GetPresentationInstance() != Subject) {
+        ClearAuthorityCombatPresentationFocus();
         return;
     }
 
-    if (!MythicValidateFocusedCombatPresentation(
-            this, SubjectActor,
-            Presentation->GetPresentationAnchorWorldLocation(),
-            CombatPresentationProjectionPolicy)) {
+    if ((!Presentation.GetOwner() && !Presentation.IsNpcFighting())
+        || !MythicValidateFocusedCombatPresentation(*this, Presentation, CombatPresentationProjectionPolicy)) {
         CombatPresentation->AuthorityRevokeCombatPresentation(Subject);
         ScheduleCombatPresentationRefresh(
             CombatPresentationProjectionPolicy.AuthorityRefreshIntervalSeconds);
         return;
     }
 
-    UAbilitySystemComponent *ViewerAbilitySystem = GetAbilitySystemComponent();
-    UAbilitySystemComponent *SubjectAbilitySystem =
-        FMythicCombatPresentationProjectionRules::ResolveAbilitySystem(
-            SubjectActor);
-    const APawn *ViewerPawn = GetPawn();
-    const bool bPublicCombatCommitment =
-        FMythicCombatPresentationProjectionRules::HasPublicCombatCommitment(
-            SubjectActor, SubjectAbilitySystem, ViewerPawn);
-    FMythicCombatPressureSnapshot ViewerSnapshot;
-    FMythicCombatPressureSnapshot SubjectSnapshot;
-    if (bPublicCombatCommitment) {
-        ViewerSnapshot = FMythicCombatPresentationProjectionRules::
-            BuildAuthorityPressureSnapshot(
-                this, GetPawn(), ViewerAbilitySystem);
-        SubjectSnapshot = FMythicCombatPresentationProjectionRules::
-            BuildAuthorityPressureSnapshot(
-                SubjectActor, SubjectActor, SubjectAbilitySystem);
-    }
-    const EMythicPresentedCombatRank CanonicalPresentedRank =
-        FMythicCombatPresentationProjectionRules::
-            ResolveAuthorityNpcPresentedCombatRank(
-                Cast<AMythicNPCCharacter>(SubjectActor));
-
-    FMythicEntityCombatPresentationAuthorityRequest Request;
-    Request.Subject = Subject;
-    Request.AssessmentInputs.bAssessmentPermitted =
-        bPublicCombatCommitment;
-    Request.AssessmentInputs.bCombatCapable =
-        SubjectSnapshot.bCombatCapable;
-    Request.AssessmentInputs.ViewerEffectivePressure =
-        FMythicCombatPresentationProjectionRules::ComputeEffectivePressure(
-            ViewerSnapshot);
-    Request.AssessmentInputs.SubjectEffectivePressure =
-        FMythicCombatPresentationProjectionRules::ComputeEffectivePressure(
-            SubjectSnapshot);
-    Request.PresentedCombatRank = CanonicalPresentedRank;
-    Request.bRankPresentationPermitted = bPublicCombatCommitment
-        && CanonicalPresentedRank != EMythicPresentedCombatRank::Unknown;
-    Request.SubjectCombatLevel =
-        FMythicCombatPresentationProjectionRules::
-            ResolveAuthorityCombatLevel(
-                SubjectActor, SubjectAbilitySystem);
-    Request.bExactCombatLevelPermitted = bPublicCombatCommitment
-        && SubjectSnapshot.bCombatCapable
-        && Request.SubjectCombatLevel > 0
-        && CombatPresentationProjectionPolicy.bPermitExactCombatLevelForFocus;
+    auto Request = FMythicCombatPresentationProjectionRules::BuildAuthorityRequest(
+        Presentation, GetPawn(), GetAbilitySystemComponent(), CombatPresentationProjectionPolicy);
     CombatPresentationSourceRevision =
         FMythicCombatPresentationProjectionRules::AdvanceNonzeroRevision(
             CombatPresentationSourceRevision);
@@ -953,10 +890,7 @@ void AMythicPlayerController::AuthorityRefreshFocusedCombatPresentation() {
         + static_cast<double>(CombatPresentationProjectionPolicy.PresentationLeaseDurationSeconds);
 
     if (!CombatPresentation->AuthoritySetCombatPresentation(Request)) {
-        CombatPresentation->AuthorityRevokeCombatPresentation(Subject);
-        AuthorityRequestedCombatPresentationSubject.Reset();
-        World->GetTimerManager().ClearTimer(
-            CombatPresentationRefreshTimerHandle);
+        ClearAuthorityCombatPresentationFocus();
         return;
     }
     ScheduleCombatPresentationRefresh(
@@ -1278,8 +1212,8 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
     if (AuthorityRequestedContextActionSubject != Subject) return;
     const auto Direction = (RevalidatedSubjectLocation - RevalidatedViewLocation).GetSafeNormal();
     const float ViewDot = FVector::DotProduct(RevalidatedViewForward, Direction);
-    if (!FMythicCombatPresentationProjectionRules::IsSpatiallyEligible(
-            RevalidatedDistanceSquared, ViewDot, true, CombatPresentationProjectionPolicy)) return;
+    if (!FMythicCombatPresentationProjectionRules::IsWithinFocus(
+            RevalidatedDistanceSquared, ViewDot, CombatPresentationProjectionPolicy)) return;
     const auto *PS = GetPlayerState<AMythicPlayerState>();
     if (!PS) return;
     if (SightedPage.IsValid()) {

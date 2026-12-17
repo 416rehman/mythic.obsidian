@@ -12,6 +12,7 @@ public:
 
     bool IsValid() const { return Component || Npc; }
     bool IsVisible() const;
+    bool IsNpcFighting() const;
     AActor* GetOwner() const;
     UMythicEntityPresentationComponent* GetComponent() const { return Component; }
     FMythicEntityPresentationInstance GetPresentationInstance() const;

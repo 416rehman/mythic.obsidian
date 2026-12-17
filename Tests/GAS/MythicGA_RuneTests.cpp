@@ -70,28 +70,6 @@ float RuneAbilityTestMaxShield(const UAbilitySystemComponent *ASC) {
 
 // The rune base binds the avatar's landing and reaches the life component through the character's own cache, so a
 // pawn is the honest fixture rather than a bare actor with an ability system bolted on.
-AMythicRuneTestCharacter *SpawnRuneAbilityTestPawn(UWorld *World, float MaxHealth) {
-    FActorSpawnParameters Params;
-    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    AMythicRuneTestCharacter *Pawn = World->SpawnActor<AMythicRuneTestCharacter>(AMythicRuneTestCharacter::StaticClass(),
-                                                                                  FTransform::Identity, Params);
-    if (!Pawn) {
-        return nullptr;
-    }
-    UMythicAbilitySystemComponent *ASC = Pawn->AbilitySystem;
-    // Production worlds call InitializeComponent before BeginPlay; that is the step that registers the pawn's
-    // default-subobject attribute sets with its ability system.
-    if (!ASC->HasBeenInitialized()) {
-        ASC->InitializeComponent();
-    }
-    ASC->InitAbilityActorInfo(Pawn, Pawn);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), MaxHealth);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), MaxHealth);
-    Pawn->LifeAttributes->RefreshOutOfHealthLatch();
-    Pawn->Life->InitializeWithAbilitySystem(ASC);
-    return Pawn;
-}
-
 // Grants the rune the way UMythicRuneComponent does: definition as the spec's source object, OnSpawn activation.
 // A prepared definition carries its own parameters; without one a bare definition is made for the class.
 UMythicGA_Rune *GrantRuneAbilityTestRune(UAbilitySystemComponent *ASC, TSubclassOf<UMythicGA_Rune> AbilityClass, FGameplayAbilitySpecHandle &OutHandle,
@@ -147,14 +125,14 @@ void AdvanceRuneAbilityTestWorld(UWorld *World, float Seconds) {
     }
 }
 
-void LandRuneAbilityTestPawn(AMythicRuneTestCharacter *Pawn, float ImpactSpeed) {
+void LandRuneAbilityTestPawn(AMythicDamageTestPlayer *Pawn, float ImpactSpeed) {
     Pawn->GetCharacterMovement()->Velocity = FVector(0.0, 0.0, -ImpactSpeed);
     Pawn->Landed(FHitResult());
 }
 
 // The loot roll names a crediting controller, and the rune answers whether that credit is its own. A pawn with no
 // controller could never tell the two apart, so the fixture puts a real one behind it before the rune is granted.
-AMythicPlayerController *SpawnRuneAbilityTestController(UWorld *World, AMythicRuneTestCharacter *Pawn) {
+AMythicPlayerController *SpawnRuneAbilityTestController(UWorld *World, AMythicDamageTestPlayer *Pawn) {
     AMythicPlayerController *PC = World->SpawnActor<AMythicPlayerController>();
     if (PC && Pawn) {
         Pawn->Controller = PC;
@@ -190,8 +168,8 @@ bool FMythicRunePreventDeathTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    AMythicRuneTestCharacter *Saved = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
-    AMythicRuneTestCharacter *Control = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
+    AMythicDamageTestPlayer *Saved = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
+    AMythicDamageTestPlayer *Control = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the rune-wearing pawn spawned"), Saved) || !TestNotNull(TEXT("the control pawn spawned"), Control)) {
         return false;
     }
@@ -252,7 +230,7 @@ bool FMythicRuneCooldownTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    AMythicRuneTestCharacter *Pawn = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
+    AMythicDamageTestPlayer *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
         return false;
     }
@@ -310,7 +288,7 @@ bool FMythicRuneCooldownReductionTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    AMythicRuneTestCharacter *Pawn = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
+    AMythicDamageTestPlayer *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
         return false;
     }
@@ -363,8 +341,8 @@ bool FMythicRuneFallDamageImmunityTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    AMythicRuneTestCharacter *Immune = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
-    AMythicRuneTestCharacter *Control = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
+    AMythicDamageTestPlayer *Immune = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
+    AMythicDamageTestPlayer *Control = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the immune pawn spawned"), Immune) || !TestNotNull(TEXT("the control pawn spawned"), Control)) {
         return false;
     }
@@ -510,12 +488,12 @@ bool FMythicRuneGuardTest::RunTest(const FString &Parameters) {
     TGuardValue<TSoftClassPtr<UGameplayEffect>> ShieldEffect(Settings->RuneGuardShieldEffect,
                                                              TSoftClassPtr<UGameplayEffect>(UMythicRuneTestGuardShieldEffect::StaticClass()));
 
-    AMythicRuneTestCharacter *Guarded = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
-    AMythicRuneTestCharacter *Reversed = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
+    AMythicDamageTestPlayer *Guarded = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
+    AMythicDamageTestPlayer *Reversed = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the guarded pawn spawned"), Guarded) || !TestNotNull(TEXT("the reversed-order pawn spawned"), Reversed)) {
         return false;
     }
-    for (AMythicRuneTestCharacter *Pawn : {Guarded, Reversed}) {
+    for (AMythicDamageTestPlayer *Pawn : {Guarded, Reversed}) {
         Pawn->AbilitySystem->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 100.0f);
         Pawn->AbilitySystem->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 50.0f);
     }
@@ -609,7 +587,7 @@ bool FMythicRuneSelfDamageAndHealTest::RunTest(const FString &Parameters) {
     if (!TestNotNull(TEXT("startup retained the shipped self effect"), Settings->HealthPaymentEffect())
         || !TestNotNull(TEXT("startup retained the shipped healing effect"), Settings->RuneHealEffect.Get())) return false;
 
-    AMythicRuneTestCharacter *Pawn = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
+    AMythicDamageTestPlayer *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
         return false;
     }
@@ -675,7 +653,7 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("one shipped instant recipient execution, with no raw modifiers"),
         Effect && Effect->DurationPolicy == EGameplayEffectDurationType::Instant && Effect->Modifiers.IsEmpty()
         && Effect->Executions.Num() == 1 && Effect->Executions[0].CalculationClass == UMythicFixedDamage::StaticClass())) return false;
-    auto *Pawn = SpawnRuneAbilityTestPawn(Fixture.World, 100.f);
+    auto *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.f);
     if (!Pawn) return false;
     auto *ASC = Pawn->AbilitySystem.Get();
     FGameplayAbilityActorInfo Info;
@@ -687,11 +665,11 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), Maximum);
     ASC->AddLooseGameplayTag(GAS_BUFF_INVINCIBLE);
     if (!TestTrue(TEXT("the current balance covers the price"), Payment->CheckCost(nullptr, {}, &Info, nullptr))) return false;
-    const int32 Strikes = Pawn->Life->GetStrikeCount();
+    const int32 Strikes = Pawn->GetCachedLife()->GetStrikeCount();
     Payment->ApplyCost(nullptr, {}, &Info, {});
     TestEqual(TEXT("an invincible caster still pays once"), RuneAbilityTestHealthOf(ASC), Maximum - Cost);
     TestEqual(TEXT("shield cannot pay a health cost"), RuneAbilityTestShield(ASC), Maximum);
-    TestEqual(TEXT("a payment does not count as a strike"), Pawn->Life->GetStrikeCount(), Strikes);
+    TestEqual(TEXT("a payment does not count as a strike"), Pawn->GetCachedLife()->GetStrikeCount(), Strikes);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), Cost);
     TestFalse(TEXT("the last health cannot be spent"), Payment->CheckCost(nullptr, {}, &Info, nullptr));
     Payment->ApplyCost(nullptr, {}, &Info, {});
@@ -716,7 +694,7 @@ bool FMythicRuneKillRoutingTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    AMythicRuneTestCharacter *Pawn = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
+    AMythicDamageTestPlayer *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
         return false;
     }
@@ -778,7 +756,7 @@ bool FMythicRuneReadRolledTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    AMythicRuneTestCharacter *Pawn = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
+    AMythicDamageTestPlayer *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
         return false;
     }
@@ -826,7 +804,7 @@ bool FMythicRuneDeferToNextTickTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    AMythicRuneTestCharacter *Pawn = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
+    AMythicDamageTestPlayer *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
         return false;
     }
@@ -875,7 +853,7 @@ bool FMythicRuneDashSeamsTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    AMythicRuneTestCharacter *Pawn = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
+    AMythicDamageTestPlayer *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
         return false;
     }
@@ -942,12 +920,12 @@ bool FMythicRuneAvatarSeamsTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    AMythicRuneTestCharacter *Pawn = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
+    AMythicDamageTestPlayer *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
         return false;
     }
     UMythicAbilitySystemComponent *ASC = Pawn->AbilitySystem;
-    UMythicLifeComponent *Life = Pawn->Life;
+    UMythicLifeComponent *Life = Pawn->GetCachedLife();
     FGameplayAbilitySpecHandle Handle;
     UMythicRuneTestSeamAbility *Rune = Cast<UMythicRuneTestSeamAbility>(GrantRuneAbilityTestRune(ASC, UMythicRuneTestSeamAbility::StaticClass(), Handle));
     if (!TestNotNull(TEXT("the rune was granted and instanced"), Rune)) {
@@ -1045,7 +1023,7 @@ bool FMythicRunePreLootRollTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    AMythicRuneTestCharacter *Wearer = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
+    AMythicDamageTestPlayer *Wearer = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the rune-wearing pawn spawned"), Wearer)) {
         return false;
     }
@@ -1112,7 +1090,7 @@ bool FMythicRunePreLootRollUnbindTest::RunTest(const FString &Parameters) {
     }
 
     UMythicLootManagerSubsystem *LootManager = Fixture.GameInstance->GetWorld()->GetSubsystem<UMythicLootManagerSubsystem>();
-    AMythicRuneTestCharacter *Wearer = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
+    AMythicDamageTestPlayer *Wearer = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the loot manager exists"), LootManager) || !TestNotNull(TEXT("the pawn spawned"), Wearer)) {
         return false;
     }
