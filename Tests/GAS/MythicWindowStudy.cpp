@@ -453,12 +453,20 @@ struct FTrial {
         if (!Test.TestTrue(TEXT("Removing the skill preserves its cooldown under the character identity"),
             Handles.IsEmpty() && Reloaded.Remaining(NewLife, Ref.CooldownTag) == Ref.CooldownTime
             && Reloaded.Remaining(Caster, Ref.CooldownTag).IsZero())) return false;
+        FMassAbilityActionSpec Conditional;
+        Conditional.Target = FGameplayTagQuery::MakeQuery_MatchTag(Ref.CooldownTag);
+        const auto Probe = Reloaded.Give(Caster, Reloaded.Define(Conditional, Error));
+        const FActionRequest Against{Caster, NewLife, Probe, 1};
+        if (!Test.TestTrue(TEXT("Only the restored target carries the cooldown"),
+            Reloaded.Forecast(Against, Rows, {}) == EActionResult::Accepted
+            && Reloaded.Forecast({Caster, Caster, Probe, 1}, Rows, {}) == EActionResult::Target)) return false;
         const auto End = Now + Ref.CooldownTime;
         if (!Runtime.Poll(End, Event) || Event.Stage != EActionStage::CooldownEnded || Event.Time != End) return false;
         return Test.TestTrue(TEXT("Both clocks end the cooldown together"),
             Reloaded.Poll(Ref.CooldownTime, Event) && Event.Stage == EActionStage::CooldownEnded
             && Event.Source == NewLife && Event.Tag == Ref.CooldownTag && Event.Time == Ref.CooldownTime
-            && !Runtime.NumTimers() && !Reloaded.NumTimers());
+            && !Runtime.NumTimers() && !Reloaded.NumTimers()
+            && Reloaded.Forecast(Against, Rows, {}) == EActionResult::Target);
     }
 
     bool CheckSets(FAutomationTestBase &Test, FParticipant Resident) const {
