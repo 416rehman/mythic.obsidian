@@ -400,6 +400,14 @@ bool FMythicCombatResolverParityTest::RunTest(const FString &Parameters) {
     FMythicCombatQueryResolver::QuerySphere(SnapshotCtx, RefOrigin + AimHeightOffset, 450.0f, ForwardSphereRef, CtxRefAoE);
     TestEqual(TEXT("context outside Mass envelope falls back to real Chaos"), CtxRefAoE.Num(), RefAoE.Num());
 
+    SnapshotCtx.Capture(*World, FMythicCombatQueryContext::EActorQueries::Direct);
+    Visited = 0;
+    TestTrue(TEXT("Mass contacts keep their identities without cached physics bounds"), Gather(ForwardSphereMass));
+    TestEqual(TEXT("No lost Mass contacts"), Visited, CtxAoE.Num());
+    FMythicCombatQueryResolver::QuerySphere(SnapshotCtx, SharedCenter, Radius, UnifiedFilter, CtxDedupHits);
+    TestTrue(TEXT("A mixed query still resolves the shared actor directly"),
+        CtxDedupHits.Num() == 1 && CtxDedupHits[0].EntityId == SharedId && CtxDedupHits[0].Actor.Get() == PhysicsTarget);
+
     // Entity-keyed relationship checks (without casting NPC actor classes)
     const FMythicEntityId PlayerId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
     TestFalse(TEXT("entity self-harm check via Resolve/CanHarm"), TargetFrontId == PlayerId);

@@ -1207,7 +1207,7 @@ FMythicCombatQueryContext::~FMythicCombatQueryContext() = default;
 FMythicCombatQueryContext::FMythicCombatQueryContext(FMythicCombatQueryContext &&) noexcept = default;
 FMythicCombatQueryContext &FMythicCombatQueryContext::operator=(FMythicCombatQueryContext &&) noexcept = default;
 
-void FMythicCombatQueryContext::Capture(const UWorld &InWorld) {
+void FMythicCombatQueryContext::Capture(const UWorld &InWorld, EActorQueries ActorQueries) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_QueryContextCapture);
     World = &InWorld;
     if (!QueryRunner) {
@@ -1268,9 +1268,10 @@ void FMythicCombatQueryContext::Capture(const UWorld &InWorld) {
     const FMythicCombatQuerySettings &QuerySettings = QueryRunner->Settings;
     const float HalfCellSize0 = Navigation ? (Navigation->GetObstacleGrid().GetCellSize(0) * 0.5f) : 0.0f;
     float MaxExtraPad = 0.0f;
+    const bool bCacheBounds = ActorQueries == EActorQueries::CacheBounds && Navigation != nullptr;
     FBox AgentEnvelope(EForceInit::ForceInit);
     QueryRunner->Query.ForEachEntityChunk(*QueryRunner->CachedExecContext,
-                                          [this, ActiveStamp, &QuerySettings, HalfCellSize0, &MaxExtraPad, &AgentEnvelope](FMassExecutionContext &ChunkCtx) {
+                                          [this, ActiveStamp, &QuerySettings, HalfCellSize0, &MaxExtraPad, bCacheBounds, &AgentEnvelope](FMassExecutionContext &ChunkCtx) {
         const TConstArrayView<FTransformFragment> Transforms = ChunkCtx.GetFragmentView<FTransformFragment>();
         const TConstArrayView<FMythicCombatCapsuleFragment> Capsules = ChunkCtx.GetFragmentView<FMythicCombatCapsuleFragment>();
         const TConstArrayView<FAgentRadiusFragment> Radii = ChunkCtx.GetFragmentView<FAgentRadiusFragment>();
@@ -1298,9 +1299,11 @@ void FMythicCombatQueryContext::Capture(const UWorld &InWorld) {
                 Dst.Stamp = 0;
                 continue;
             }
-            const FVector CapsuleExtent(Dst.Capsule.Radius, Dst.Capsule.Radius, Dst.Capsule.HalfHeight);
-            AgentEnvelope += Dst.Capsule.Center + CapsuleExtent;
-            AgentEnvelope += Dst.Capsule.Center - CapsuleExtent;
+            if (bCacheBounds) {
+                const FVector CapsuleExtent(Dst.Capsule.Radius, Dst.Capsule.Radius, Dst.Capsule.HalfHeight);
+                AgentEnvelope += Dst.Capsule.Center + CapsuleExtent;
+                AgentEnvelope += Dst.Capsule.Center - CapsuleExtent;
+            }
             MaxExtraPad = FMath::Max(MaxExtraPad, FMath::Max(0.0f, Dst.Capsule.Radius - HalfCellSize0));
             Dst.EntityId = bHasIdentities ? Identities[LocalIndex].GetEntityId() : FMythicEntityId();
             Dst.Stamp = ActiveStamp;
@@ -1322,7 +1325,8 @@ void FMythicCombatQueryContext::Capture(const UWorld &InWorld) {
     });
     QueryRunner->MaxExtraCapsulePad = MaxExtraPad;
 
-    if (AgentEnvelope.IsValid && Navigation) {
+    if (AgentEnvelope.IsValid) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_CacheActorBounds);
         const float BroadphasePad = Navigation->GetObstacleGrid().GetCellSize(FNavigationObstacleHashGrid2D::NumLevels - 1);
         const FBox BroadphaseBox = AgentEnvelope.ExpandBy(FVector(BroadphasePad));
 

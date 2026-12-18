@@ -8,7 +8,11 @@
 #include "Misc/ScopeExit.h"
 #include "MassAbilityEffectRuntime.h"
 #include "Settings/MythicCombatSettings.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "Tests/GAS/MythicChainStudy.h"
 #include "Tests/GAS/MythicGrantStudy.h"
+#include "GAS/AttributeSets/Shared/MythicLifeState.h"
+#include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
 namespace MythicGrantStudy {
@@ -101,6 +105,8 @@ struct FTimedChain {
     int32 SourceIndex = INDEX_NONE;
     int32 Seed = INDEX_NONE;
     int32 Pulses = 0;
+    TBitArray<> Unavailable;
+    int32 Skipped = 0;
 
     bool Begin(const FPeriodicStatus &Status, const FHistory &Trace, float InitialHealth, const FMassSubjects &Group,
             int32 Source, int32 First, FText &Error) {
@@ -171,6 +177,7 @@ struct FTimedChain {
     bool Advance(const FMassSubjects &Group, const FHistory &Trace, TArray<int32> &Victims, double &Time) {
         using namespace UE::MassAbilities;
         const FTimespan Due = Effects.GetTime() + Period;
+        const int32 Before = Skipped;
         Victims.Reset();
         FEffectDelivery Delivery;
         while (Effects.Poll(Due, Delivery)) {
@@ -178,7 +185,16 @@ struct FTimedChain {
             const auto &Spec = Event.Effect.Spec;
             if (Event.Time != Due || Spec.Source != Owner || Spec.Context > uint64(Trace.Applications.Num())) return false;
             const int32 Index = Spec.Context ? Trace.Applications[int32(Spec.Context - 1)].Recipient : Seed;
-            if (Last[Index] != Spec.Context || Spec.Target != Participant(Group, Index) || !Group.Matches(Index)) return false;
+            if (Last[Index] != Spec.Context || Spec.Target != Participant(Group, Index)) return false;
+            if (Unavailable.Num() && Unavailable[Index]) {
+                if (!Effects.Discard(Delivery)) return false;
+                if (Event.Change == EEffectChange::Executed) {
+                    if (!Effects.Remove(Event.Effect.Handle)) return false;
+                    ++Skipped;
+                } else if (Event.Change != EEffectChange::Removed) return false;
+                continue;
+            }
+            if (!Group.Matches(Index)) return false;
             const auto &Row = Trace.Groups[Index];
             if (Event.Change == EEffectChange::Removed) {
                 if (Health[Index].Current > 0.f || !Resolve(Delivery, Index)
@@ -193,7 +209,7 @@ struct FTimedChain {
         }
         Victims.Sort();
         Time = Due.GetTotalSeconds();
-        return Effects.Num() == 0 && !Victims.IsEmpty();
+        return Effects.Num() == 0 && (!Victims.IsEmpty() || Skipped > Before);
     }
 };
 
@@ -237,6 +253,12 @@ struct FChain {
             return true;
         }
         return false;
+    }
+
+    bool ReadTargeting() {
+        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyTargets="), Grant.Rule.MaxTargets);
+        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRadius="), Grant.Rule.Radius);
+        return FMath::IsFinite(Grant.Rule.Radius) && Grant.Rule.Radius > 0.f && Grant.Rule.MaxTargets >= 0;
     }
 
     bool BindSubjects() {
@@ -415,7 +437,6 @@ struct FChain {
         if (!Grant.Reaction.Give(Group, Source, Incident.IncidentId, Bodies.Num())) return false;
         Run.Causes.SetNum(Bodies.Num());
         if (Run.bBatch) Run.Search.CheckedAt.SetNumZeroed(Bodies.Num());
-        Query.Capture(*World);
         Trace.Groups.SetNum(Bodies.Num());
         auto &Initial = Trace.Groups[FirstVictim];
         Initial.Source = Grant.Owner;
@@ -443,7 +464,7 @@ struct FChain {
         // The whole wave dies before any of its grants search for survivors.
         for (int32 Index : Run.Victims) Query.MarkEntityDead(Group.Subjects[Index].Entity);
         Run.Next.Reset();
-        if (!Group.Matches(Source)) return false;
+        if (!Run.Timed && !Group.Matches(Source)) return false;
         for (int32 Index : Run.Victims) {
             if (!Group.Matches(Index)) return false;
             bool bValid = true;
@@ -496,6 +517,128 @@ struct FChain {
         return true;
     }
 };
+
+struct FIslandChain::FState {
+    FMassSubjects Roster;
+    FChain Trial;
+    FHistory History;
+    FTimedChain Timed;
+    TOptional<FChain::FSequence> Run;
+    TStrongObjectPtr<UTalentDefinition> Talent;
+    TBitArray<> Out;
+    FChainWave Batch;
+    FTimespan Start = FTimespan::Zero();
+
+    FState(UWorld &World, FMassSubjects &&InRoster)
+        : Roster(MoveTemp(InRoster)), Trial(Roster, &World) {}
+
+    bool Prepare(FText &Error) {
+        if (Roster.Subjects.Num() <= FChain::FirstVictim || !Trial.LoadTalent()) return false;
+        Talent.Reset(Trial.Talent);
+        auto &Grant = Trial.Grant;
+        if (!Trial.ReadTargeting() || !Trial.BindSubjects() || !Grant.Reaction.Bind(Grant.Rule, Error)) return false;
+        Out.Init(false, Roster.Subjects.Num());
+        Timed.Unavailable.Init(false, Roster.Subjects.Num());
+        return true;
+    }
+
+    void Sample() {
+        auto &Query = Trial.Query;
+        Query.Capture(*Trial.World, FMythicCombatQueryContext::EActorQueries::Direct);
+        Run->Search.Cells.Reset();
+        const auto *Events = Query.GetActionEventSubsystem();
+        const auto *Lives = Events ? &Events->GetCombatLifeStates() : nullptr;
+        for (int32 I = 0; I < Roster.Subjects.Num(); ++I) {
+            const auto &Subject = Roster.Subjects[I];
+            const auto *Current = Query.FindSnapshot(Subject.Entity);
+            if (!Current || Current->EntityId != Subject.Id) {
+                Timed.Unavailable[I] = true;
+            } else {
+                Trial.Bodies[I] = Current->Capsule;
+                const auto *Life = Lives ? Lives->FindState(Subject.Id) : nullptr;
+                if (Current->HasDeadTag() || (Life ? Life->IsDead() : Current->IsConditionDead())) {
+                    Timed.Unavailable[I] = true;
+                }
+            }
+            if (Timed.Unavailable[I]) Out[I] = true;
+            if (Out[I]) Query.MarkEntityDead(Subject.Entity);
+        }
+    }
+
+    bool Verify(int32 Offset) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MassAbility_ChainVerify);
+        for (const int32 Victim : Run->Victims) Out[Victim] = true;
+        int32 Next = Offset;
+        for (const int32 Victim : Run->Victims) {
+            const auto Wanted = Trial.Expected(Victim, Out);
+            for (int32 Rank = 0; Rank < Wanted.Num(); ++Rank) {
+                if (!History.Applications.IsValidIndex(Next)) return false;
+                const auto &Hit = History.Applications[Next++];
+                if (Hit.Victim != Victim || Hit.Rank != Rank || Hit.Recipient != Wanted[Rank]
+                    || Hit.Time != Timed.Effects.GetTime().GetTotalSeconds()) return false;
+            }
+        }
+        return Next == History.Applications.Num();
+    }
+
+    bool Step() {
+        const auto Begin = FPlatformTime::Seconds();
+        const int32 First = History.Applications.Num();
+        const int32 Before = Timed.Skipped;
+        {
+            TRACE_CPUPROFILER_EVENT_SCOPE(MassAbility_ChainResolve);
+            Sample();
+            if (!Trial.Step(*Run, History)) return false;
+        }
+        const auto Resolved = FPlatformTime::Seconds();
+        if (!Verify(First)) return false;
+        Batch.ResolveMs = (Resolved - Begin) * 1000.;
+        Batch.VerifyMs = (FPlatformTime::Seconds() - Resolved) * 1000.;
+        Batch.Applications = History.Applications.Num() - First;
+        Batch.Pending = Timed.Effects.Num();
+        Batch.Cancelled = Timed.Skipped - Before;
+        Batch.Wave = History.Waves;
+        Batch.Time = (Start + Timed.Effects.GetTime()).GetTicks();
+        Batch.Pulses.Reset(Run->Victims.Num());
+        for (const int32 Victim : Run->Victims) {
+            const auto Context = Timed.Last[Victim];
+            const auto &Row = History.Groups[Victim];
+            if (Row.Source != Trial.Grant.Owner || (Context && History.Applications[int32(Context - 1)].Recipient != Victim)) return false;
+            const int32 Parent = Context ? History.Applications[int32(Context - 1)].Victim : FChain::Source;
+            Batch.Pulses.Add({Victim, Parent, Row.Stacks});
+        }
+        return true;
+    }
+};
+
+FIslandChain::FIslandChain() = default;
+FIslandChain::~FIslandChain() = default;
+
+bool FIslandChain::Prepare(UWorld &World, FMassSubjects &&Targets, FText &Error) {
+    State = MakeUnique<FState>(World, MoveTemp(Targets));
+    return State->Prepare(Error);
+}
+
+bool FIslandChain::Start(FTimespan At, FText &Error) {
+    if (!State || State->Run) return false;
+    State->Start = At;
+    auto &Run = State->Run.Emplace(State->Trial, Capture(nullptr), &State->Timed, true);
+    return State->Trial.Begin(Run, State->History, Error);
+}
+
+bool FIslandChain::Advance(FTimespan Through, TFunctionRef<void(const FChainWave &)> Publish) {
+    if (!State || !State->Run) return true;
+    while (State->Run->Pending()
+        && State->Timed.Effects.GetTime() + State->Timed.Period <= Through - State->Start) {
+        if (!State->Step()) return false;
+        Publish(State->Batch);
+    }
+    return true;
+}
+
+bool FIslandChain::Done() const {
+    return State && State->Run && !State->Run->Pending();
+}
 
 struct FTrial : FChain {
     FCohort &Native;
@@ -581,7 +724,7 @@ struct FTrial : FChain {
             || !Test.TestEqual(TEXT("GAS kill event"), Events, bDetach ? 0 : 1)
             || !Test.TestEqual(TEXT("Terminal time"), When, Deadline, UE_DOUBLE_KINDA_SMALL_NUMBER)
             || Owner != Grant.Owner || Other != Victim.Id) return false;
-        Query.Capture(*World);
+        Query.Capture(*World, FMythicCombatQueryContext::EActorQueries::Direct);
 
         TBitArray<> Dead(false, Bodies.Num());
         Dead[FirstVictim] = true;
@@ -625,6 +768,7 @@ struct FTrial : FChain {
 
     bool Project(FAutomationTestBase &Test, FHistory &Trace, const TSharedRef<FMythicAbilityActionSource> &Stats,
                  bool bBatch, FTimedChain *Timed, bool bStepFrames = false) {
+        Query.Capture(*World, FMythicCombatQueryContext::EActorQueries::Direct);
         FSequence Run(*this, Stats, Timed, bBatch);
         FText Error;
         if (!Begin(Run, Trace, Error)) {
@@ -734,11 +878,7 @@ struct FTrial : FChain {
         int32 Repeats = 1;
         FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRepeats="), Repeats);
         FParse::Value(FCommandLine::Get(), TEXT("MythicStudyDuration="), Grant.Rule.Duration);
-        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyTargets="), Grant.Rule.MaxTargets);
-        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRadius="), Grant.Rule.Radius);
-        if (Repeats < 1 || !FMath::IsFinite(Grant.Rule.Duration) || !FMath::IsFinite(Grant.Rule.Radius)
-            || Grant.Rule.Radius <= 0.f || Grant.Rule.MaxTargets < 0) return false;
-        if (!Grant.Bind(Test)) return false;
+        if (Repeats < 1 || !FMath::IsFinite(Grant.Rule.Duration) || !ReadTargeting() || !Grant.Bind(Test)) return false;
         FHistory Oracle;
         Plan(Oracle);
         if (Oracle.Applications.IsEmpty()) return false;

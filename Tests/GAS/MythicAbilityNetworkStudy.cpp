@@ -16,16 +16,20 @@
 #include "MassAbilityLink.h"
 #include "MassEntityView.h"
 #include "MassSignalSubsystem.h"
+#include "MassReplicationSubsystem.h"
 #include "Misc/CommandLine.h"
+#include "Misc/Crc.h"
 #include "Misc/DelayedAutoRegister.h"
 #include "Misc/Parse.h"
 #include "Net/Iris/ReplicationSystem/EngineReplicationBridge.h"
 #include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
 #include "Player/MythicPlayerState.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "Replication/MythicMassViewers.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Tests/GAS/MythicAbilityNetworkTestTypes.h"
+#include "Tests/GAS/MythicChainStudy.h"
 #include "Tests/GAS/MythicModifierTrial.h"
 #include "Tests/GAS/MythicResidentMemory.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -39,7 +43,7 @@ namespace MythicAbilityStudy {
 using namespace UE::MassAbilities;
 using namespace UE::MassAbilities::Sync;
 
-constexpr uint32 Schema = 4;
+constexpr uint32 Schema = 5;
 constexpr FSubject Caster{1, 1};
 constexpr FSubject Viewer{2, 1};
 constexpr uint32 FirstRecipient = Viewer.Number + 1;
@@ -48,10 +52,14 @@ constexpr FAddress Budget{Caster, 2};
 constexpr FAddress AppliedAt{Caster, 3};
 constexpr FAddress CellIndex{Caster, 4};
 constexpr FAddress CastStacks{Caster, 5};
+constexpr FAddress ChainDone{Caster, 6};
 constexpr uint32 Power = 3;
 constexpr uint32 EndedBeforeJoin = 5;
 constexpr uint32 Unavailable = 6;
 constexpr uint32 Layers = 7;
+constexpr uint32 ChainParent = 8;
+constexpr uint32 ChainStacks = 9;
+constexpr uint32 ChainTime = 10;
 constexpr uint32 CastAction = 1;
 constexpr uint32 Check = 2;
 constexpr uint32 Finish = 3;
@@ -59,6 +67,7 @@ constexpr uint32 Prepared = 4;
 constexpr uint32 Applied = 1;
 constexpr uint32 Faded = 2;
 constexpr uint32 Died = 3;
+constexpr uint32 KillingBlow = 4;
 constexpr int64 Ready = 1;
 constexpr int64 Active = 2;
 constexpr int64 Expired = 3;
@@ -96,6 +105,7 @@ struct FScenario {
     bool bStream = false;
     bool bSourceDeath = false;
     bool bTargetDeath = false;
+    bool bChain = false;
     bool bSplit = false;
     bool bReconnect = false;
     EHosts Hosts = EHosts::Mass;
@@ -122,6 +132,8 @@ struct FScenario {
         if (FParse::Param(Args, TEXT("MythicStudyResident"))) Hosts = EHosts::Resident;
         if (FParse::Param(Args, TEXT("MythicStudyPrivate"))) Hosts = EHosts::Private;
         if (FParse::Param(Args, TEXT("MythicStudyFull"))) Hosts = EHosts::Full;
+        bChain = FParse::Param(Args, TEXT("MythicStudyChain"));
+        if (bChain && (Hosts != EHosts::Mass || Region(false).Num() < 3)) return false;
         Buff.Reset(LoadClass<UGameplayEffect>(nullptr, MythicEffectStudy::PowerStack));
         if (!Buff.IsValid() || !MythicEffectStudy::HasSharedModifier(Effect())) return false;
         Limit = Effect().GetStackLimitCount();
@@ -222,12 +234,52 @@ struct FTraffic {
     }
 };
 
+struct FChainEvents {
+    uint32 Order = 0;
+    int32 Count = 0;
+    int64 Last = 0;
+
+    void Add(int32 Victim, int32 Parent, int64 At) {
+        const int64 RowData[]{Victim, Parent, At};
+        Order = FCrc::MemCrc32(RowData, sizeof(RowData), Order);
+        ++Count;
+        Last = At;
+    }
+};
+
+struct FChainResult {
+    int32 Parent = INDEX_NONE;
+    int32 Stacks = 0;
+    int64 Time = 0;
+
+    void Publish(FServer &Server, FSubject Victim) const {
+        Server.Publish({Victim, ChainParent}, Parent, EAudience::Public);
+        Server.Publish({Victim, ChainStacks}, Stacks, EAudience::Public);
+        Server.Publish({Victim, ChainTime}, Time, EAudience::Public);
+    }
+};
+
+void ReportChain(const UMassAbilityLink &Link, bool bSent, TConstArrayView<FChainResult> Rows, const FChainEvents &Events) {
+    uint32 Digest = 0;
+    int32 Kills = 0;
+    for (int32 I = 0; I < Rows.Num(); ++I) {
+        const auto &Hit = Rows[I];
+        if (Hit.Parent == INDEX_NONE) continue;
+        const int64 Fields[]{I, Hit.Parent, Hit.Time, Hit.Stacks};
+        Digest = FCrc::MemCrc32(Fields, sizeof(Fields), Digest);
+        ++Kills;
+    }
+    UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy chain_sent=%d session=%s kills=%d digest=%u cues=%d order=%u"),
+        bSent, *Link.GetSession().ToString(), Kills, Digest, Events.Count, Events.Order);
+}
+
 struct FPeer {
     TWeakObjectPtr<APlayerController> Player;
     TWeakObjectPtr<UMassAbilityLink> Link;
     FMythicEntityId Identity;
     FTraffic Traffic;
     FRegion Region;
+    FChainEvents ChainEvents;
     bool bCaster = false;
     bool bChecked = false;
     bool bPrepared = false;
@@ -591,11 +643,17 @@ struct FRun {
     int32 ActiveStacks = 0;
     int32 SentStacks = INDEX_NONE;
     int64 Stage = 0;
+    int64 BubbleSamples = 0;
+    int64 Visited = 0;
+    int64 Retained = 0;
     int64 LastCast = 0;
     TSharedPtr<FMassAbilityAuthority> Authority;
     FCasts Casts;
     MythicEffectStudy::FSustainedTrial Effects;
     FNativeHosts Native;
+    MythicGrantStudy::FIslandChain Chain;
+    TArray<FChainResult> ChainResults;
+    bool bChainFinished = false;
     TOptional<FResidentMemory> BeforeCast;
     TWeakObjectPtr<UWorld> World;
     double NextSearch = 0.;
@@ -685,7 +743,16 @@ struct FRun {
             const auto *Stats = World->GetGameInstance()->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
             FText Error;
             bReady = Stats && Effects.Initialize(Error, *Stats, Setup.Trial(), Setup.Count, Setup.Count, [](int32) { return 0.f; });
-            if (!bReady) UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy cannot bind the effect to the stat registry. %s"), *Error.ToString());
+            if (bReady && Setup.bChain) {
+                MythicEffectStudy::FMassSubjects Roster;
+                Roster.Manager = &World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+                const int32 Count = Setup.Region(false).Num();
+                Roster.Subjects.Reserve(Count);
+                for (int32 I = 0; I < Count; ++I) Roster.Subjects.Add({Recipients[I].Entity, Recipients[I].Id});
+                ChainResults.SetNum(Count);
+                bReady = Chain.Prepare(*World.Get(), MoveTemp(Roster), Error);
+            }
+            if (!bReady) UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy cannot bind Mass effects. %s"), *Error.ToString());
         } else {
             bReady = Native.Prepare(*Living, Driver, Setup, Recipients);
         }
@@ -742,6 +809,14 @@ struct FRun {
         UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy visible_start=%d visible_count=%d session=%s at=%.6f"),
             Peer.Region.First, Peer.Region.Num(), *Peer.Link->GetSession().ToString(), FPlatformTime::Seconds());
         Publish(Peer);
+        if (Setup.bChain) {
+            if (!Peer.Region.First) {
+                for (int32 I = 0; I < ChainResults.Num(); ++I) {
+                    if (ChainResults[I].Parent != INDEX_NONE) ChainResults[I].Publish(Server, Row(I));
+                }
+            }
+            if (bChainFinished) Server.Publish(ChainDone, 1, EAudience::Public);
+        }
         if (Stage == Active) {
             for (int32 I = Peer.Region.First; I < Peer.Region.End; ++I) {
                 if (!Recipients[I].Stacks && !Recipients[I].bUnavailable) Server.Publish({Row(I), EndedBeforeJoin}, 1, EAudience::Public);
@@ -879,6 +954,12 @@ struct FRun {
             return true;
         }
         if (Input.Action == Check && Stage == Expired && !Peer.bChecked) {
+            if (Setup.bChain) {
+                if (!bChainFinished) return false;
+                TConstArrayView<FChainResult> Rows;
+                if (!Peer.Region.First) Rows = ChainResults;
+                ReportChain(*Peer.Link, true, Rows, Peer.ChainEvents);
+            }
             Peer.bChecked = true;
             Server.SetAccess(Row(Peer.Region.First), EAccess::Hidden);
             Server.SetAccess(Row(Peer.Region.First, 2), EAccess::Visible);
@@ -907,6 +988,13 @@ struct FRun {
             if (Denied != 1) return false;
             while (Npc.Casts + Player.Casts <= Setup.Limit) {
                 if (!Activate(Npc, Setup.Price(EVariant::Standard), Received)) return false;
+            }
+            if (Setup.bChain) {
+                FText Error;
+                if (!Chain.Start(FTimespan(Received), Error)) {
+                    UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy chain failed to start. %s"), *Error.ToString());
+                    return false;
+                }
             }
             if (Setup.Hosts != EHosts::Mass && !Native.Observe(Recipients)) {
                 UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy failed to observe native stack changes"));
@@ -1068,9 +1156,47 @@ struct FRun {
         return Changed + ReadChanges();
     }
 
+    void AdvanceChain(int64 Through) {
+        const auto PublishWave = [&](const MythicGrantStudy::FChainWave &Batch) {
+            TRACE_CPUPROFILER_EVENT_SCOPE(MassAbility_ChainPublish);
+            const double Begin = FPlatformTime::Seconds();
+            for (const auto &Pulse : Batch.Pulses) {
+                auto &Result = ChainResults[Pulse.Subject];
+                if (Result.Parent != INDEX_NONE) {
+                    UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy duplicate kill at row=%d"), Pulse.Subject);
+                    continue;
+                }
+                Result = {Pulse.Parent, Pulse.Stacks, Batch.Time};
+                for (const auto &Peer : Peers) {
+                    if (!Peer->Current() || !Peer->Region.Contains(Pulse.Subject)) continue;
+                    auto &Server = Peer->Stream();
+                    Result.Publish(Server, Row(Pulse.Subject));
+                    Server.Emit({Row(Pulse.Subject), KillingBlow, uint32(Pulse.Parent), Batch.Time}, EAudience::Public);
+                    Peer->ChainEvents.Add(Pulse.Subject, Pulse.Parent, Batch.Time);
+                }
+            }
+            UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy chain_wave=%d kills=%d applications=%d pending=%d cancelled=%d scheduled=%lld lag_ms=%.3f resolve_ms=%.4f verify_ms=%.4f publish_ms=%.4f"),
+                Batch.Wave, Batch.Pulses.Num(), Batch.Applications, Batch.Pending, Batch.Cancelled, Batch.Time,
+                FTimespan(Through - Batch.Time).GetTotalMilliseconds(), Batch.ResolveMs, Batch.VerifyMs,
+                (FPlatformTime::Seconds() - Begin) * 1000.);
+        };
+        if (!Chain.Advance(FTimespan(Through), PublishWave)) {
+            UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy live chain disagreed with the expected recipients or attribution"));
+            return;
+        }
+        if (!Chain.Done()) return;
+        bChainFinished = true;
+        for (const auto &Peer : Peers) {
+            if (Peer->Current() && Peer->Region.Num()) Peer->Stream().Publish(ChainDone, 1, EAudience::Public);
+        }
+        CSV_EVENT_GLOBAL(TEXT("MassAbilityChainDone"));
+        UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy chain_complete=%lld"), Through);
+    }
+
     void Advance(int64 Through) {
         if (!Stage) return;
         AdvanceEffects(Through);
+        if (Setup.bChain && !bChainFinished && (Stage == Active || Stage == Expired)) AdvanceChain(Through);
         // Resolve due changes before admitting a new viewer so the snapshot cannot replay an earlier cue.
         for (const auto &Peer : Peers) {
             if (Peer->Region.Num() || !Peer->Current() || !Peer->Link->IsConnected()) continue;
@@ -1132,6 +1258,8 @@ struct FRun {
                     Native.Observed, FTimespan(Native.MaxDrift).GetTotalMilliseconds());
                 Native.CheckRetention(Recipients, *Registry);
             }
+            UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy bubble_samples=%lld handled=%lld tracked=%lld"),
+                BubbleSamples, Visited, Retained);
             CSV_EVENT_GLOBAL(TEXT("MassAbilityExpired"));
             UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy expired=%d deaths=%d excluded=%d cancelled_stacks=%d delivery_lag_ms=%.3f"),
                 Ended - Deaths - Excluded, Deaths, Excluded, RemovedStacks, (Time - FTimespan(Setup.Deadline(LastCast, 0))).GetTotalMilliseconds());
@@ -1162,6 +1290,19 @@ struct FRun {
 
     void Poll() {
         Peers.RemoveAllSwap([](const auto &Peer) { return !Peer->Current(); });
+#if UE_REPLICATION_COMPILE_SERVER_CODE
+        if (Stage == Active && Setup.bBubble) {
+            if (const auto *Subsystem = World->GetSubsystem<UMassReplicationSubsystem>()) {
+                for (const auto Client : Subsystem->GetClientReplicationHandles()) {
+                    if (!Subsystem->IsValidClientHandle(Client)) continue;
+                    const auto &Info = Subsystem->GetClientReplicationInfoChecked(Client);
+                    ++BubbleSamples;
+                    Visited += Info.HandledEntities.Num();
+                    Retained += Info.AgentsData.Num();
+                }
+            }
+        }
+#endif
         if (Stage == Expired) {
             for (auto &Peer : Peers) {
                 if (Peer->FinalRevision && !Peer->bReported && Peer->Stream().GetAcknowledgedRevision() >= Peer->FinalRevision) {
@@ -1293,10 +1434,67 @@ struct FObserver {
     bool bCheck = false;
     bool bRecover = false;
     bool bFinished = false;
+    TArray<FChainResult> Observed;
+    FChainEvents Live;
+    bool bChainVerified = false;
+
+    bool RecordKill(int32 Victim, int64 Parent, int64 Time) {
+        if (!Region.Contains(Victim) || !Observed.IsValidIndex(Victim) || Parent < Region.First || Parent >= Region.End
+            || Parent == Victim || Time <= 0 || Observed[Victim].Parent != INDEX_NONE) return false;
+        const auto &Data = Link->Replica().Confirmed();
+        const auto Subject = Row(Victim);
+        const int64 Stacks = Data.Read({Subject, ChainStacks}).Get(0);
+        if (Stacks <= 0 || Stacks > MAX_int32 || Data.Read({Subject, ChainTime}) != Time
+            || Data.Read({Subject, ChainParent}) != Parent) return false;
+        Observed[Victim] = {int32(Parent), int32(Stacks), Time};
+        return true;
+    }
+
+    bool InspectChain(bool bSnapshot) {
+        const auto &Data = Link->Replica().Confirmed();
+        const auto CompleteFlag = Data.Read(ChainDone);
+        if (bChainVerified) return CompleteFlag == 1;
+        if (!bSnapshot && !CompleteFlag) return true;
+        if (CompleteFlag && CompleteFlag != 1) return false;
+        for (int32 I = Region.First; I < Region.End; ++I) {
+            const auto Parent = Data.Read({Row(I), ChainParent});
+            const auto At = Data.Read({Row(I), ChainTime});
+            const auto Stacks = Data.Read({Row(I), ChainStacks});
+            if (bSnapshot && Parent && Observed.IsValidIndex(I) && Observed[I].Parent == INDEX_NONE
+                && !RecordKill(I, *Parent, At.Get(0))) return false;
+            if (Region.First || Observed[I].Parent == INDEX_NONE) {
+                if (Parent || At || Stacks) return false;
+                continue;
+            }
+            const auto &Hit = Observed[I];
+            if (Parent != Hit.Parent || At != Hit.Time || Stacks != Hit.Stacks) return false;
+            if (Hit.Parent) {
+                // A snapshot can list a victim before the parent that caused its death.
+                const auto Earlier = Data.Read({Row(Hit.Parent), ChainTime});
+                if (!Earlier || *Earlier >= Hit.Time) return false;
+            }
+        }
+        if (CompleteFlag) {
+            bChainVerified = true;
+            ReportChain(*Link, false, Observed, Live);
+        }
+        return true;
+    }
 
     void Play(TConstArrayView<FMassPresentedCue> Items, const FScenario &Setup) {
         for (const auto &Cue : Items) {
             const FSubject Subject{uint32(Cue.Subject), uint32(Cue.Generation)};
+            if (Cue.Code == KillingBlow) {
+                const int32 Victim = int32(Subject.Number - FirstRecipient);
+                if (!Setup.bChain || bChainVerified || Cue.Mode != EMassCueMode::Play || Cue.Tag != GAS_EVENT_DEATH
+                    || Cue.Phase != EMassCuePhase::Executed || Subject != Row(Victim) || Cue.Payload < Live.Last
+                    || !RecordKill(Victim, Cue.Instance, Cue.Payload)) {
+                    UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy invalid chain delivery at row=%d"), Victim);
+                    continue;
+                }
+                Live.Add(Victim, int32(Cue.Instance), Cue.Payload);
+                continue;
+            }
             if (Cue.Code == Layers) {
                 const int32 Index = int32(Subject.Number - FirstRecipient);
                 if (!Presented.IsValidIndex(Index) || Subject != Row(Index) || Cue.Tag != GAS_EVENT_SKILL_BEGIN
@@ -1367,9 +1565,8 @@ struct FObserver {
         }
     }
 
-    bool FinishSample() {
-        if (bStarted) {
-            if (ActiveStacks == SeenStacks) return true;
+    bool FinishSample(bool bWait = false) {
+        if (bStarted && ActiveStacks != SeenStacks) {
             SeenStacks = ActiveStacks;
             const double Seen = FPlatformTime::Seconds();
             UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy seen_layers=%d at=%.6f parts=%llu elapsed_ms=%.3f"), SeenStacks,
@@ -1379,6 +1576,7 @@ struct FObserver {
                 return true;
             }
         }
+        if (ActiveStacks || bWait) return true;
         if (bCheck) return false;
         bCheck = true;
         const auto Self = Link->Replica().Confirmed().Access(Caster) == EAccess::Controlled ? Caster : Viewer;
@@ -1444,6 +1642,7 @@ struct FObserver {
         }
         if (Stage == Ready) return true;
         if (Stage == Active || Stage == Expired) {
+            if (Setup.bChain && !InspectChain(Frame.bSnapshot)) return false;
             const int64 Scheduled = Data.Read(CastStacks).Get(-1);
             if (Scheduled < 0 || Scheduled > Setup.Limit || (Stage == Active) != (Scheduled > 0)) return false;
             if (Stage == Active && !bStarted) {
@@ -1487,7 +1686,7 @@ struct FObserver {
                 const uint32 PowerExpected = FPlatformMath::AsUInt(Setup.Amount(I) * LayersExpected);
                 if (Data.Read({Row(I), Power}) != PowerExpected || Data.Read({Row(I), Layers}) != LayersExpected) return false;
             }
-            if (Stage == Expired) {
+            if (Stage == Expired && SeenStacks != 0) {
                 if (bStarted) {
                     if (!bActive || Expirations != Region.Num() || MassCues != (bJoinedActive ? 0 : Setup.Limit - 1)) return false;
                     UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy observed_deaths=%d cancelled_stacks=%d"), Deaths, RemovedStacks);
@@ -1495,9 +1694,12 @@ struct FObserver {
                         if (!bCorrected || Predicted != 3 || Confirmed != 2 || Cancelled != 1 || PlayerCues
                             || Link->Received().Denials != 1 || State.Read(Budget) != Setup.Limit - 3) return false;
                     } else if (PlayerCues != (bJoinedActive ? 0 : 2) || Predicted || Confirmed || Cancelled || Link->Received().Denials) return false;
-                } else if (!Frame.bSnapshot || Link->Received().Cues || bCaster) return false;
+                } else {
+                    if (!Frame.bSnapshot || Link->Received().Cues || bCaster) return false;
+                    SeenStacks = 0;
+                }
             }
-            if (Setup.Hosts != EHosts::Full) return FinishSample();
+            if (Setup.Hosts != EHosts::Full) return FinishSample(Setup.bChain && !bChainVerified);
             if (References.Pending != INDEX_NONE && References.Pending != ActiveStacks) {
                 UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy missed replicated layer=%d row=%d observed=%d"),
                     References.Pending, References.Next, References.Observed);
@@ -1535,6 +1737,7 @@ struct FObserver {
         const FMassCueBinding Bindings[]{{EMassCueSource::Activate, Applied, GAS_EVENT_SKILL_BEGIN},
                                           {EMassCueSource::Execute, Faded, GAS_EVENT_SKILL_END},
                                           {EMassCueSource::Execute, Died, GAS_EVENT_DEATH},
+                                          {EMassCueSource::Execute, KillingBlow, GAS_EVENT_DEATH},
                                           {EMassCueSource::WhileNonzero, Layers, GAS_EVENT_SKILL_BEGIN}};
         FText Error;
         if (!Channel.BindCues(Bindings, Error)) {
@@ -1542,6 +1745,7 @@ struct FObserver {
             return;
         }
         Presented.SetNumZeroed(Setup.Count);
+        if (Setup.bChain) Observed.SetNum(Setup.Region(false).Num());
         Channel.OnCues.AddLambda([this, &Setup](TConstArrayView<FMassPresentedCue> Items) { Play(Items, Setup); });
         Channel.OnFrame.AddLambda([this, &Setup](const FUpdate &Frame) {
             if (!Inspect(Frame, Setup)) {

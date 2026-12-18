@@ -136,6 +136,7 @@ struct MYTHIC_API FMythicWeaponHitSample {
  */
 struct MYTHIC_API FMythicCombatQueryContext {
     struct FMassQueryRunner;
+    enum class EActorQueries : uint8 { CacheBounds, Direct };
 
     FMythicCombatQueryContext();
     ~FMythicCombatQueryContext();
@@ -144,7 +145,7 @@ struct MYTHIC_API FMythicCombatQueryContext {
     FMythicCombatQueryContext(const FMythicCombatQueryContext &) = delete;
     FMythicCombatQueryContext &operator=(const FMythicCombatQueryContext &) = delete;
 
-    void Capture(const UWorld &InWorld);
+    void Capture(const UWorld &InWorld, EActorQueries ActorQueries = EActorQueries::CacheBounds);
     void MarkEntityDead(FMassEntityHandle Entity);
 
     bool IsValid() const { return World != nullptr; }
