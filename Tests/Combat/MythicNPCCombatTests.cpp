@@ -30,7 +30,9 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "MassAbilityRuntime.h"
 #include "MassCommonFragments.h"
+#include "Tests/GAS/MythicEffectStudy.h"
 #include "Mass/MythicNpcAgent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "MassEntityQuery.h"
@@ -535,6 +537,117 @@ bool FMythicHuskStrikeTest::RunTest(const FString &) {
     return true;
 }
 
+namespace {
+using namespace UE::MassAbilities;
+
+struct FNaturalStrikeStudy {
+    FMythicPoolTestWorld &Fixture;
+    const FMythicStrikeTarget Attacker;
+    const float Reach;
+    const float Windup;
+    const float Recovery;
+    const FVector Retreats[3] = {FVector::ForwardVector, FVector::UpVector, FVector::ZeroVector};
+
+    FMassAbilityProgram Program;
+    FActionRuntime Actions{Program};
+    FActionRequest Request{};
+    FModifierValue Values[1];
+
+    bool Prepare(FText &Error) {
+        const FMassAbilityParameter Parameters[]{{GAS_SETBYCALLER_RANGE, Reach}};
+        FMassAbilityWorkspace Work;
+        if (!Program.Compile(Parameters, {}, Error) || !Program.Initialize({Values, {}}, {}, Work)) return false;
+        FMassAbilityActionSpec Attack;
+        Attack.Duration.Fixed = Recovery;
+        auto &Sample = Attack.Tasks.AddDefaulted_GetRef();
+        Sample.Delay.Fixed = Windup;
+        Sample.Event = GAS_HIT_NATURALATTACK;
+        Sample.Magnitude.Value = GAS_SETBYCALLER_RANGE;
+        const int32 Definition = Actions.Define(Attack, Error);
+        if (Definition == INDEX_NONE) return false;
+        Request.Source = MythicEffectStudy::Participant(Attacker.Entity);
+        Request.Grant = Actions.Give(Request.Source, Definition);
+        return true;
+    }
+
+    FVector Move(const FMythicStrikeTarget &Target, const FMythicCombatCapsule &Capsule, const FVector &Retreat) const {
+        const FVector Near(Capsule.Radius + Reach * .5, 0., Capsule.HalfHeight);
+        const FVector Center = Near + Retreat * (Capsule.HalfHeight + Reach);
+        if (Target.Entity.IsSet()) {
+            Fixture.Manager->GetFragmentDataChecked<FTransformFragment>(Target.Entity).GetMutableTransform().SetLocation(
+                Center - FVector::UpVector * Capsule.HalfHeight);
+        } else {
+            Fixture.Pawn->SetActorLocation(Center);
+        }
+        return Center;
+    }
+
+    void StepAside() const {
+        Fixture.Pawn->SetActorLocation(Fixture.Pawn->GetActorLocation() + FVector::ForwardVector * Reach);
+    }
+
+    bool Touches(const FMythicStrikeTarget &Target, float Distance, bool bImpact) const {
+        FMythicCombatCapsule Origin, Bounds;
+        auto &World = *Fixture.World;
+        if (!Attacker.Resolve(World, Origin) || !Target.Resolve(World, Bounds)) return false;
+        auto Frame = Fixture.Manager->GetFragmentDataChecked<FTransformFragment>(Attacker.Entity).GetTransform();
+        Frame.SetLocation(Origin.Center);
+        FMythicCombatQueryHit Contact;
+        return FMythicStrikeTarget::NaturalContact(Frame, Bounds, Distance, Contact)
+            && (!bImpact || FMythicCombatQueryResolver::HasLineOfSight(World, Origin.Center, Contact.ImpactPoint,
+                                                                      nullptr, Target.GetActor()));
+    }
+
+    bool Sample(const FMythicStrikeTarget &Target, const FMythicCombatCapsule &Capsule, const FVector &Retreat, int32 &Hits) {
+        Move(Target, Capsule, FVector::ZeroVector);
+        const auto Begin = Actions.GetTime();
+        const auto Impact = Begin + FTimespan::FromSeconds(Windup);
+        const auto End = Begin + FTimespan::FromSeconds(Recovery);
+        FActionHandle Cast;
+        ++Request.Input;
+        if (!Touches(Target, Reach, false) || Actions.Request(Request, {Values, {}}, {}, Cast) != EActionResult::Accepted) return false;
+        FActionEvent Event;
+        while (Actions.Poll(Impact - FTimespan(1), Event)) {
+            if (Event.Stage == EActionStage::Signal) return false;
+        }
+        Move(Target, Capsule, Retreat);
+        if (!Actions.Poll(End, Event) || Event.Stage != EActionStage::Signal || Event.Handle != Cast
+            || Event.Source != Request.Source || Event.Target != Request.Target || Event.Tag != GAS_HIT_NATURALATTACK
+            || Event.Time != Impact || Event.Magnitude != Reach) return false;
+        Hits = int32(Touches(Target, Event.Magnitude, true));
+        return Hits == int32(Retreat.IsZero()) && Actions.Poll(End, Event) && Event.Stage == EActionStage::Completed
+            && Event.Time == End && Event.Handle == Cast && !Actions.Poll(End, Event) && !Actions.NumActive();
+    }
+
+    bool Project(const FMythicStrikeTarget &Target, TArray<int32> &Hits) {
+        FMythicCombatCapsule Capsule;
+        if (!Target.Resolve(*Fixture.World, Capsule)) return false;
+        Request.Target = Target.Entity.IsSet() ? MythicEffectStudy::Participant(Target.Entity)
+            : FParticipant{1, Target.Presentation.Instance.EmbodimentGeneration};
+        for (const auto &Retreat : Retreats) {
+            if (!Sample(Target, Capsule, Retreat, Hits.AddDefaulted_GetRef())) return false;
+        }
+        auto Stale = Target;
+        if (Stale.Entity.IsSet()) ++Stale.Entity.SerialNumber;
+        else ++Stale.Presentation.Instance.EmbodimentGeneration;
+        if (Touches(Stale, Reach, true)) return false;
+
+        ++Request.Input;
+        FActionHandle Cancelled;
+        if (Actions.Request(Request, {Values, {}}, {}, Cancelled) != EActionResult::Accepted
+            || !Actions.Finish(Request.Source, Cancelled, true)) return false;
+        const auto Through = Actions.GetTime() + FTimespan::FromSeconds(Recovery);
+        FActionEvent Event;
+        int32 Cancellations = 0;
+        while (Actions.Poll(Through, Event)) {
+            if (Event.Stage == EActionStage::Cancelled && Event.Handle == Cancelled) ++Cancellations;
+            if (Event.Stage == EActionStage::Signal || Event.Stage == EActionStage::Completed) return false;
+        }
+        return Cancellations == 1 && Actions.NumActive() == 0;
+    }
+};
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNaturalContactTest, "Mythic.Combat.NpcStrike.NaturalContact",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
@@ -564,36 +677,44 @@ bool FMythicNaturalContactTest::RunTest(const FString &) {
     const MythicNpcSpawner::FAgentSite Sites[] = {{Entity, FVector::ZeroVector}, {Guard, FVector::ZeroVector}};
     MythicNpcSpawner::ActivateAgents(Manager, Living, MakeArrayView(Sites));
     const auto Id = Hunter.Identity.GetEntityId();
+    const auto &Fight = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Entity);
+    const auto *Kind = Living.FindKind(Request.Kind);
+    if (!TestTrue(TEXT("the Mass row uses its authored strike"), Kind && Kind->Body.Strike && Fight.NaturalWindup > 0.f
+        && Fight.NaturalWindup == Kind->Body.Windup && Fight.Reach > 0.f)) return false;
+    const auto &Body = Kind->Body;
+    const float Reach = Fight.Reach;
+    const float Recovery = FMath::Max(Body.StrikeDuration(),
+        Body.Windup + GetDefault<UMythicCombatSettings>()->NpcStrikeMinRecoverySeconds);
+    const FMythicStrikeTarget Attacker(Entity, Id);
+    const FMythicEntityInstanceHandle Instance(Player->GetPresentationInstance(), Player);
+    if (!Instance.IsValid()) return false;
+    const FMythicStrikeTarget PlayerTarget(Instance);
+    const FMythicStrikeTarget GuardTarget(Guard, Fixture.Read(Guard).Subject);
+    FNaturalStrikeStudy Study{Fixture, Attacker, Reach, Fight.NaturalWindup, Recovery};
+    FText Error;
+    if (!Study.Prepare(Error)) {
+        AddError(Error.ToString());
+        return false;
+    }
+    TArray<int32> PlayerHits, GuardHits;
+    if (!TestTrue(TEXT("Actorless strike samples the live player"), Study.Project(PlayerTarget, PlayerHits))) return false;
+    Study.StepAside();
+    if (!TestTrue(TEXT("The same action samples the live Mass target"), Study.Project(GuardTarget, GuardHits))
+        || !TestEqual(TEXT("Windup and contact never claimed a husk"), Living.NumActiveHusks(), 0)) return false;
+
     auto *Husk = Living.ClaimHit(Entity, Id);
     if (!TestTrue(TEXT("a small agent has a natural attack"), Husk && Husk->GetProfile() && Husk->GetProfile()->Body.Strike)) return false;
     const auto *Grant = Husk->Abilities().FindAbilitySpecFromClass(UMythicNpcStrikeAbility::StaticClass());
     const auto *Strike = Grant ? Cast<UMythicNpcStrikeAbility>(Grant->GetPrimaryInstance()) : nullptr;
-    const auto &Fight = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Entity);
-    const float Reach = Fight.Reach;
-    const auto &Body = Husk->GetProfile()->Body;
-    if (!TestTrue(TEXT("Mass and GAS select the same attack"), Strike && Fight.NaturalWindup == Body.Windup
-        && Fight.NaturalWindup > 0.f && Reach > 0.f)) return false;
+    if (!TestTrue(TEXT("Mass and GAS select the same attack"), Strike && Husk->GetProfile() == Kind)) return false;
     const FVector Start = Husk->GetActorLocation() + FVector::UpVector * Husk->GetCenterHeight();
-    const double Recovery = FMath::Max(Body.StrikeDuration(),
-        Body.Windup + GetDefault<UMythicCombatSettings>()->NpcStrikeMinRecoverySeconds);
     const auto Advance = [&](double Time) {
         Clock->Restore(Time);
         FWorldDelegates::OnWorldPreActorTick.Broadcast(World, LEVELTICK_All, 0.f);
     };
-    const auto Exercise = [&](const FMythicStrikeTarget &Target, UAbilitySystemComponent &Receiver) {
+    const auto Exercise = [&](const FMythicStrikeTarget &Target, UAbilitySystemComponent &Receiver, TConstArrayView<int32> Expected) {
         FMythicCombatCapsule Capsule;
         if (!TestTrue(TEXT("the target has live body dimensions"), Target.Resolve(*World, Capsule))) return false;
-        const FVector Near(Capsule.Radius + Reach * .5, 0., Capsule.HalfHeight);
-        const auto Move = [&](const FVector &Center) {
-            if (Target.Entity.IsSet()) {
-                Manager.GetFragmentDataChecked<FTransformFragment>(Target.Entity).GetMutableTransform().SetLocation(
-                    Center - FVector::UpVector * Capsule.HalfHeight);
-            } else {
-                Fixture.Pawn->SetActorLocation(Center);
-            }
-        };
-        if (!TestTrue(TEXT("the legs are closer than the unreachable torso"),
-            FVector::DistSquared(Start, Near) > FMath::Square(Reach))) return false;
         int32 Applied = 0;
         const auto Listener = Receiver.OnGameplayEffectAppliedDelegateToSelf.AddLambda(
             [&](UAbilitySystemComponent *Source, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
@@ -604,29 +725,30 @@ bool FMythicNaturalContactTest::RunTest(const FString &) {
                 ++Applied;
             });
         ON_SCOPE_EXIT { Receiver.OnGameplayEffectAppliedDelegateToSelf.Remove(Listener); };
-        for (const FVector &Retreat : {FVector::ForwardVector, FVector::UpVector, FVector::ZeroVector}) {
-            Move(Near);
+        int32 Index = 0;
+        for (const auto &Retreat : Study.Retreats) {
+            const auto Near = Study.Move(Target, Capsule, FVector::ZeroVector);
+            if (!TestTrue(TEXT("the legs are closer than the unreachable torso"),
+                FVector::DistSquared(Start, Near) > FMath::Square(Reach))) return false;
             if (!TestTrue(TEXT("a reachable body permits windup"),
                 Brain->RequestStrike(Id, Target.Id, EMythicStrikeRole::Melee, {}) == EMythicEngagementAction::Strike
                 && Husk->TryStrike(Target) && Strike->IsActive())) return false;
             const double At = Clock->GetWorldTime();
             Advance(At + Body.Windup * .5);
             TestEqual(TEXT("no damage during anticipation"), Applied, 0);
-            Move(Near + Retreat * (Capsule.HalfHeight + Reach));
+            Study.Move(Target, Capsule, Retreat);
             Advance(At + Recovery);
-            TestEqual(TEXT("only a body still in reach at impact is hit"), Applied, Retreat.IsZero() ? 1 : 0);
+            TestEqual(TEXT("Live GAS applies damage exactly on projected contacts"), Applied, Expected[Index++]);
+            Applied = 0;
             TestFalse(TEXT("recovery releases the slot"), Strike->IsActive() || Brain->GetEngagements().Holds(Id));
         }
         return true;
     };
     auto *PlayerASC = Fixture.Player->GetMythicAbilitySystemComponent();
-    const FMythicEntityInstanceHandle Instance(Player->GetPresentationInstance(), Player);
-    if (!TestTrue(TEXT("the possessed player can be targeted"), Instance.IsValid() && PlayerASC)
-        || !Exercise(FMythicStrikeTarget(Instance), *PlayerASC)) return false;
-    Fixture.Pawn->SetActorLocation(Fixture.Pawn->GetActorLocation() + FVector::ForwardVector * Reach);
-    const FMythicStrikeTarget Target(Guard, Fixture.Read(Guard).Subject);
-    auto *Receiver = Living.ClaimHit(Guard, Target.Id);
-    return TestNotNull(TEXT("the Mass target can receive effects"), Receiver) && Exercise(Target, Receiver->Abilities());
+    if (!PlayerASC || !Exercise(PlayerTarget, *PlayerASC, PlayerHits)) return false;
+    Study.StepAside();
+    auto *Receiver = Living.ClaimHit(Guard, GuardTarget.Id);
+    return TestNotNull(TEXT("the Mass target can receive effects"), Receiver) && Exercise(GuardTarget, Receiver->Abilities(), GuardHits);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(

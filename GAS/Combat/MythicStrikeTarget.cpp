@@ -36,6 +36,14 @@ bool FMythicStrikeTarget::Resolve(const UWorld& World, FMythicCombatCapsule& Out
     return Out.IsValid();
 }
 
+bool FMythicStrikeTarget::NaturalContact(const FTransform& Frame, const FMythicCombatCapsule& Target, float Reach, FMythicCombatQueryHit& Hit) {
+    const FVector Start = Frame.GetLocation();
+    const FVector Direction = (Target.Center - Start).GetSafeNormal2D();
+    return FVector::DotProduct(Frame.GetRotation().GetForwardVector(), Direction)
+            > GetDefault<UMythicCombatSettings>()->NpcStrikeMinFacingDot
+        && FMythicCombatCapsule::IntersectSphere(Start, Reach, Target, Hit.ImpactPoint, Hit.ImpactNormal, Hit.Distance);
+}
+
 bool FMythicStrikeTarget::Matches(const AActor* Victim) const {
     if (!Entity.IsSet()) return Victim && GetActor() == Victim;
     const auto* Body = Cast<AMythicNpcHusk>(Victim);

@@ -162,9 +162,12 @@ struct FCohort : FMassSubjects {
     }
 };
 
-inline UE::MassAbilities::FParticipant Participant(const FMassSubjects& Group, int32 Index) {
-    const auto Entity = Group.Subjects[Index].Entity;
+inline UE::MassAbilities::FParticipant Participant(FMassEntityHandle Entity) {
     return {uint32(Entity.Index) + 2, uint32(Entity.SerialNumber)};
+}
+
+inline UE::MassAbilities::FParticipant Participant(const FMassSubjects& Group, int32 Index) {
+    return Participant(Group.Subjects[Index].Entity);
 }
 }
 

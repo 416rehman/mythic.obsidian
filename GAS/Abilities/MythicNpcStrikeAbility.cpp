@@ -20,14 +20,6 @@ FTransform StrikeFrame(const AMythicNpcHusk &Source) {
     Frame.AddToTranslation(FVector::UpVector * Source.GetCenterHeight());
     return Frame;
 }
-
-bool NaturalContact(const FTransform &Frame, const FMythicCombatCapsule &Target, float Reach, FMythicCombatQueryHit &Hit) {
-    const FVector Start = Frame.GetLocation();
-    const FVector Direction = (Target.Center - Start).GetSafeNormal2D();
-    return FVector::DotProduct(Frame.GetRotation().GetForwardVector(), Direction)
-            > GetDefault<UMythicCombatSettings>()->NpcStrikeMinFacingDot
-        && FMythicCombatCapsule::IntersectSphere(Start, Reach, Target, Hit.ImpactPoint, Hit.ImpactNormal, Hit.Distance);
-}
 }
 
 UMythicNpcStrikeAbility::UMythicNpcStrikeAbility() {
@@ -67,7 +59,7 @@ void UMythicNpcStrikeAbility::ActivateAbility(FGameplayAbilitySpecHandle Handle,
         Duration = Profile->Body.StrikeDuration();
         const float Windup = Profile->Body.Windup;
         FMythicCombatQueryHit Contact;
-        if (Reach <= 0.f || Windup <= 0.f || Duration < Windup || !NaturalContact(StrikeFrame(*Source), Victim, Reach, Contact)) {
+        if (Reach <= 0.f || Windup <= 0.f || Duration < Windup || !FMythicStrikeTarget::NaturalContact(StrikeFrame(*Source), Victim, Reach, Contact)) {
             FinishStrike(true);
             return;
         }
@@ -107,7 +99,7 @@ bool UMythicNpcStrikeAbility::Contact(const FAttackHitSample &Sample, const FAtt
     FMythicHarmScope Harm(*this, Source);
     if (Reach > 0.f) {
         FMythicCombatQueryHit Contact;
-        if (!NaturalContact(Frame, Bounds, Reach, Contact)
+        if (!FMythicStrikeTarget::NaturalContact(Frame, Bounds, Reach, Contact)
             || !FMythicCombatQueryResolver::HasLineOfSight(*Source->GetWorld(), Start, Contact.ImpactPoint, Source, Victim)) {
             return false;
         }

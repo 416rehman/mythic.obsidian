@@ -4,6 +4,7 @@
 #include "World/Entity/MythicEntityPresentationTypes.h"
 
 struct FMythicCombatCapsule;
+struct FMythicCombatQueryHit;
 
 // Keep a public player generation or a Mass serial through windup. A target needs GAS only at contact.
 struct MYTHIC_API FMythicStrikeTarget {
@@ -19,4 +20,5 @@ struct MYTHIC_API FMythicStrikeTarget {
     AActor* GetActor() const;
     bool Resolve(const UWorld& World, FMythicCombatCapsule& Out) const;
     bool Matches(const AActor* Victim) const;
+    static bool NaturalContact(const FTransform& Frame, const FMythicCombatCapsule& Target, float Reach, FMythicCombatQueryHit& Hit);
 };
