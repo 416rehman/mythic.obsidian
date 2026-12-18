@@ -14,7 +14,8 @@
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "MassAbilityActionCheckpoint.h"
 #include "MassAbilityCheckpoint.h"
-#include "MassAbilityStep.h"
+#include "MassAbilityLoadout.h"
+#include "MassAbilitySet.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Settings/MythicCombatSettings.h"
@@ -460,6 +461,48 @@ struct FTrial {
             && !Runtime.NumTimers() && !Reloaded.NumTimers());
     }
 
+    bool CheckSets(FAutomationTestBase &Test, FParticipant Resident) const {
+        auto *Profile = NewObject<UMassAbilityProfile>();
+        Profile->Parameters.Add({Stamina});
+        TArray<FAbilitySetSource> Sources;
+        Sources.Reserve(References.Num());
+        for (const auto &Ref : References) {
+            auto *Set = NewObject<UMassAbilitySet>();
+            Set->Actions.Add(Ref.Skill->GetFName(), Ref.Offered.Get());
+            Sources.Add({FGuid::NewDeterministicGuid(Ref.Skill->GetPathName()), Set});
+        }
+        FText Error;
+        auto Loadout = FAbilityLoadout::Compile(*Profile, Sources, Error);
+        if (!Loadout) {
+            Test.AddError(Error.ToString());
+            return false;
+        }
+        FMassAbilityWorkspace Work;
+        for (FParticipant Owner : {Caster, Resident}) {
+            FModifierValue Balance;
+            FMassAbilityRows Rows{MakeArrayView(&Balance, 1), {}};
+            if (!Loadout->Initialize(Rows, {}, Work)) return false;
+            for (int32 I = 0; I < References.Num(); ++I) {
+                const int32 Index = Owner == Caster ? I : References.Num() - I - 1;
+                const auto &Ref = References[Index];
+                const auto Key = Ref.Skill->GetFName();
+                const auto Grant = Loadout->Give(Owner, Sources[Index].Id, Rows, Work);
+                const auto Action = Loadout->Action(Grant, Key);
+                FActionHandle Cast;
+                if (!Action.IsValid() || !Loadout->Program.SetBase(Rows, Stamina, Ref.Before, Work)
+                    || Loadout->Actions.Request({Owner, {}, Action, 1}, Rows, Ref.Context, Cast) != EActionResult::Accepted
+                    || Balance.Current != Ref.Before - Ref.Paid || !Loadout->Revoke(Grant, Owner, Rows, Work)
+                    || Loadout->Action(Grant, Key).IsValid()
+                    || Loadout->Actions.Remaining(Owner, Ref.CooldownTag) != Ref.CooldownTime) return false;
+                FActionEvent Event;
+                while (Loadout->Actions.Poll(FTimespan::Zero(), Event)) {
+                    if (Event.Source != Owner || Event.Handle != Cast) return false;
+                }
+            }
+        }
+        return true;
+    }
+
     bool CheckSavedCooldown(FAutomationTestBase &Test) const {
         auto *Skills = Player->GetSkillComponent();
         auto *Skill = Skills->GetCatalog()->GetDefinitions().Last().Get();
@@ -879,6 +922,8 @@ public:
                 Comparison->bWithdraw = true;
                 return !Test.TestTrue(TEXT("Remove grants during all paid casts"), Comparison->Begin(Test, Trial));
             }
+            if (!Test.TestTrue(TEXT("Player and Mass choose from the same sets in opposite order"),
+                    Trial.CheckSets(Test, Comparison->Subjects[0]))) return true;
             const int32 Offers = FMath::Min(Trial.References.Num(), Comparison->Casters.Num());
             for (int32 I = 0; I < Offers; ++I) {
                 if (!Test.TestTrue(TEXT("Resume a paid skill after a change of Mass generation and remove its grant"),
