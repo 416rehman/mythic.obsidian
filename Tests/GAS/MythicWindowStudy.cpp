@@ -13,6 +13,7 @@
 #include "GameplayEffectComponents/AbilitiesGameplayEffectComponent.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "MassAbilityActionCheckpoint.h"
+#include "MassAbilityCheckpoint.h"
 #include "MassAbilityStep.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -628,6 +629,66 @@ struct FComparison {
         return true;
     }
 
+    static bool CheckGrantedCast(const FTrial &Trial, const FNativeCast &Row, const FMassEffectSpec &Buff,
+                                 FActionRuntime &Actions, FEffectRuntime &Effects, FGrantHandle Grant, FModifierValue &Balance) {
+        const auto &Ref = *Row.Rule;
+        FActionHandle Cast;
+        if (Actions.Request({Row.Source, {}, Grant, 1}, {MakeArrayView(&Balance, 1), {}}, Ref.Context, Cast) != EActionResult::Accepted
+            || Balance.Current != Ref.Before - Ref.Paid) return false;
+        FAbilityStep Before;
+        while (Before.Next(FTimespan::Zero(), Actions, Effects) == EAbilityStep::Action) {}
+        const auto Owner = Trial.Group.Subjects[Row.Source.Number - FirstResident].Id.GetAuthorityGuid();
+        const auto Skill = FGuid::NewDeterministicGuid(Ref.Skill->GetPathName());
+        const auto GrantId = FGuid::NewDeterministicGuid(Owner.ToString() + Ref.Skill->GetPathName());
+        const auto Bind = [&](FEffectReferences &Groups, FActionReferences &Skills,
+                              const FEffectRuntime &Runtime, FParticipant Who) {
+            return Groups.Subject(Who, Owner) && Skills.Subject(Who, Owner) && Groups.Context(1, GrantId)
+                && Groups.Define(0, Skill, Ref.Level) && Skills.Define(Runtime.GrantedDefinition(0, 0), Skill, Ref.Level);
+        };
+        FText Error;
+        FEffectReferences OldGroups, NewGroups;
+        FActionReferences OldSkills, NewSkills;
+        FMassEffectCheckpoint Groups;
+        FMassActionCheckpoint Skills;
+        if (!Bind(OldGroups, OldSkills, Effects, Row.Source) || !OldSkills.Grant(Grant, GrantId)
+            || !Effects.WriteCheckpoint(OldGroups, Groups, Error, &OldSkills)
+            || !Actions.WriteCheckpoint(OldSkills, Skills, Error) || Skills.Casts.Num() != 1) return false;
+
+        const FParticipant Resident{Row.Source.Number, Row.Source.Generation + 1};
+        FActionRuntime Resumed{Trial.Program};
+        FEffectRuntime Restored{Trial.Program};
+        FAbilityStep After;
+        FModifierValue Loaded[]{{Balance.Base, Balance.Base}};
+        FGameplayTag Signal;
+        TArray<FActionHandle> Handles;
+        if (!Restored.Compile(MakeArrayView(&Buff, 1), Error, &Resumed) || !Bind(NewGroups, NewSkills, Restored, Resident)
+            || !Restored.ReadCheckpoint(NewGroups, Groups, Error)
+            || After.Next(FTimespan::Zero(), Resumed, Restored) != EAbilityStep::Effect
+            || !Restored.Resolve(After.Effect, {Loaded, {}}, Ref.Context, [](int32, float &) { return true; }, Signal)
+            || After.Next(FTimespan::Zero(), Resumed, Restored) != EAbilityStep::RestoreActions
+            || !Restored.RestoreActions(NewSkills, Skills, Handles, Error) || Handles.Num() != 1
+            || Handles[0].Input != Cast.Input || Loaded[0].Current != Balance.Current
+            || Resumed.Remaining(Resident, Ref.CooldownTag) != Ref.CooldownTime) return false;
+
+        const auto End = FMath::Max(Ref.Windup + Ref.Duration, Ref.CooldownTime);
+        int32 Finishes = 0;
+        int32 Cooldowns = 0;
+        for (;;) {
+            const auto Next = Before.Next(End, Actions, Effects);
+            if (After.Next(End, Resumed, Restored) != Next) return false;
+            if (Next == EAbilityStep::Done) break;
+            const auto &A = Before.Action;
+            const auto &B = After.Action;
+            if (Next != EAbilityStep::Action || A.Source != Row.Source || B.Source != Resident
+                || A.Stage != B.Stage || A.Time != B.Time || A.Tag != B.Tag || A.Magnitude != B.Magnitude
+                || A.Result != B.Result || A.Handle.Input != B.Handle.Input) return false;
+            if (B.Stage == EActionStage::CooldownEnded) ++Cooldowns;
+            else if (B.Handle != Handles[0] || B.Stage == EActionStage::Committed) return false;
+            if (B.Stage == EActionStage::Completed) ++Finishes;
+        }
+        return Finishes == 1 && Cooldowns == 1 && !Resumed.NumTimers() && !Resumed.NumActive();
+    }
+
     static bool CheckEffectGrant(const FTrial &Trial, FNativeCast &Row) {
         const auto &Ref = *Row.Rule;
         auto *ASC = Row.ASC;
@@ -655,7 +716,7 @@ struct FComparison {
         FAbilityStep Step;
         const auto Deliver = [&] {
             FGameplayTag Signal;
-            return Step.Next(FTimespan::Zero(), Actions, Effects) == EAbilityStep::Effect
+            return Step.Next(Actions.GetTime(), Actions, Effects) == EAbilityStep::Effect
                 && Effects.Resolve(Step.Effect, {Values, {}}, Ref.Context, [](int32, float &) { return true; }, Signal);
         };
         if (!Deliver()) return false;
@@ -683,7 +744,8 @@ struct FComparison {
         NativeHandle = ASC->SetActiveGameplayEffectInhibit(MoveTemp(NativeHandle), false, false);
         if (!Effects.Pause(Group, false) || !Deliver() || !Available()) return false;
         const auto Resumed = Effects.GrantedAction(Group, 0);
-        return Resumed != Original && ASC->RemoveActiveGameplayEffect(NativeHandle)
+        return Resumed != Original && CheckGrantedCast(Trial, Row, Buff, Actions, Effects, Resumed, Values[0])
+            && ASC->RemoveActiveGameplayEffect(NativeHandle)
             && Effects.Remove(Group) && Deliver() && Withdrawn(Resumed);
     }
 
@@ -819,7 +881,7 @@ public:
             }
             const int32 Offers = FMath::Min(Trial.References.Num(), Comparison->Casters.Num());
             for (int32 I = 0; I < Offers; ++I) {
-                if (!Test.TestTrue(TEXT("Pause, resume and remove each effect grant"),
+                if (!Test.TestTrue(TEXT("Resume a paid skill after a change of Mass generation and remove its grant"),
                         FComparison::CheckEffectGrant(Trial, Comparison->Casters[I]))) return true;
             }
             Test.AddInfo(FString::Printf(TEXT("WindowStudy withdrawal=%d effect_grants=%d"), Trial.Group.Subjects.Num(), Offers));
