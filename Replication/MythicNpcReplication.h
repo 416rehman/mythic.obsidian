@@ -81,9 +81,26 @@ struct FMythicNpcFrame {
 };
 
 USTRUCT()
+struct FMythicNpcSnapshot {
+    GENERATED_BODY()
+
+    void Publish(const FMythicNpcFrame& Frame, uint32 Sequence, bool bEvents = true, bool bOutfit = true);
+    const FMythicNpcFrame& Read() const { return Value; }
+    uint64 Publication() const { return Serial; }
+#if UE_WITH_IRIS && WITH_DEV_AUTOMATION_TESTS
+    static FString QuantizationStats();
+#endif
+
+private:
+    UPROPERTY() FMythicNpcFrame Value;
+    // Local to the sender. Pose packet sequence numbers can repeat across connections and slot reuse.
+    uint64 Serial = 0;
+};
+
+USTRUCT()
 struct FMythicNpcNetAgent : public FReplicatedAgentBase {
     GENERATED_BODY()
-    UPROPERTY() FMythicNpcFrame Frame;
+    UPROPERTY() FMythicNpcSnapshot Snapshot;
 };
 
 USTRUCT()

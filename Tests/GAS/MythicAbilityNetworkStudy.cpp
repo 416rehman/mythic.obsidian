@@ -87,6 +87,7 @@ struct FScenario {
     int32 Count = 0;
     int32 Viewers = 0;
     float Duration = 0;
+    FTimespan Interval;
     float Magnitude = 0;
     uint32 Seed = 0;
     bool bBubble = false;
@@ -129,7 +130,9 @@ struct FScenario {
         if (bSourceDeath && !bLoseStack) return false;
         return (bLoseStack || Expiry == EGameplayEffectStackingExpirationPolicy::ClearEntireStack)
             && Effect().StackDurationRefreshPolicy == EGameplayEffectStackingDurationPolicy::RefreshOnSuccessfulApplication
-            && Effect().bFactorInStackCount && Limit >= 3 && Count > 1 && Viewers > 0 && Duration > 0.f && Magnitude > 0.f;
+            && Effect().bFactorInStackCount && Limit >= 3 && Count > 1 && Viewers > 0 && Magnitude > 0.f
+            && FMassAbilityAmount::ReadTime(Duration, Interval) && Interval > FTimespan::Zero()
+            && Interval.GetTicks() < MAX_int64 / Limit;
     }
 
     FRegion Region(bool bDistant) const {
@@ -153,7 +156,7 @@ struct FScenario {
 
     int64 Deadline(int64 Start, int32 Remaining) const {
         const int64 Intervals = bLoseStack ? Limit - Remaining : 1;
-        return Start + Intervals * FTimespan::FromSeconds(Duration).GetTicks();
+        return Start + Intervals * Interval.GetTicks();
     }
 
     int32 Price(EVariant Variant) const {
@@ -202,6 +205,12 @@ struct FTraffic {
     }
 
     void Report(bool bAuthority, bool bCaster, const UMassAbilityLink &Link) const {
+#if UE_WITH_IRIS
+        if (bAuthority) {
+            const auto Quantization = FMythicNpcSnapshot::QuantizationStats();
+            if (!Quantization.IsEmpty()) UE_LOG(LogAbilityStudy, Display, TEXT("NpcQuantization %s"), *Quantization);
+        }
+#endif
         const auto &Stats = bAuthority ? Link.Sent() : Link.Received();
         UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy %s_pass driver=%d updates=%llu snapshots=%llu parts=%llu payload=%llu cues=%llu denied=%llu in_bytes=%u out_bytes=%u elapsed_ms=%.3f raw_bytes=%llu codec_us=%.3f relayed=%llu streamed=%llu unrouted=%llu backlog=%d session=%s"),
             bAuthority ? TEXT("authority") : TEXT("receiver"), bCaster, Stats.Updates, Stats.Snapshots, Stats.Parts,

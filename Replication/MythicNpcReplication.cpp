@@ -35,6 +35,7 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include <atomic>
 
 namespace {
 
@@ -136,6 +137,19 @@ bool UMythicNpcReplicationSubsystem::HasVisibleContact(const FVector& Eye, const
     return Closest && Closest->IsValid();
 }
 
+void FMythicNpcSnapshot::Publish(const FMythicNpcFrame& Frame, uint32 Sequence, bool bEvents, bool bOutfit) {
+    static std::atomic<uint64> Next{1};
+    if (!Serial || Value.Instance != Frame.Instance) Value = Frame;
+    else {
+        Value.Vitality = Frame.Vitality;
+        Value.Motion = Frame.Motion;
+        if (bEvents) Value.Events = Frame.Events;
+        if (bOutfit) Value.Outfit = Frame.Outfit;
+    }
+    Value.MotionSequence = Sequence;
+    Serial = Next.fetch_add(1, std::memory_order_relaxed);
+}
+
 FMythicNpcBubbleSerializer::FMythicNpcBubbleSerializer() {
     SetDeltaSerializationEnabled(true);
     Handler.Initialize(Items, *this);
@@ -233,6 +247,15 @@ void AMythicNpcBubble::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 }
 
 #if UE_REPLICATION_COMPILE_CLIENT_CODE
+namespace {
+auto ReceiveFrames(UWorld& World) {
+    return [Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>()](
+            const FMassEntityView& Entity, const FMythicNpcNetAgent& Agent, int32 = INDEX_NONE) {
+        if (Views) Views->Receive(Entity.GetEntity(), Agent.Snapshot.Read());
+    };
+}
+}
+
 void FMythicNpcBubbleHandler::PostReplicatedAdd(TArrayView<int32> Indices, int32 FinalSize) {
     // Iris can restore the same row after a partial removal. Mass expects a newer ID on reentry.
     if (!AgentsRemoveDataMap.IsEmpty()) {
@@ -248,19 +271,12 @@ void FMythicNpcBubbleHandler::PostReplicatedAdd(TArrayView<int32> Indices, int32
             }
         }
     }
-    auto* Views = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
-    const auto Receive = [Views](const FMassEntityView& Entity, const FMythicNpcNetAgent& Agent) {
-        if (Views) Views->Receive(Entity.GetEntity(), Agent.Frame);
-    };
-    PostReplicatedAddHelper(Indices, [](FMassEntityQuery&) {}, [](FMassExecutionContext&) {},
-        [Receive](const FMassEntityView& Entity, const FMythicNpcNetAgent& Agent, int32) { Receive(Entity, Agent); }, Receive);
+    const auto Receive = ReceiveFrames(*GetWorld());
+    PostReplicatedAddHelper(Indices, [](FMassEntityQuery&) {}, [](FMassExecutionContext&) {}, Receive, Receive);
 }
 
 void FMythicNpcBubbleHandler::PostReplicatedChange(TArrayView<int32> Indices, int32 FinalSize) {
-    auto* Views = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
-    PostReplicatedChangeHelper(Indices, [Views](const FMassEntityView& Entity, const FMythicNpcNetAgent& Agent) {
-        if (Views) Views->Receive(Entity.GetEntity(), Agent.Frame);
-    });
+    PostReplicatedChangeHelper(Indices, ReceiveFrames(*GetWorld()));
 }
 #endif
 
@@ -342,8 +358,7 @@ void UMythicNpcReplicator::ProcessClientReplication(FMassExecutionContext& Conte
             FMythicNpcNetAgent Agent;
             Agent.SetNetID(NetIds[It].NetID);
             Agent.SetTemplateID(Templates[It].ID);
-            Agent.Frame = Frame;
-            Agent.Frame.MotionSequence = Bubble.MotionSequence();
+            Agent.Snapshot.Publish(Frame, Bubble.MotionSequence());
             Data.Handle = Handler.AddAgent(Entity, Agent);
             Data.LastUpdateTime = Time;
             bDirty = true;
@@ -352,7 +367,7 @@ void UMythicNpcReplicator::ProcessClientReplication(FMassExecutionContext& Conte
 
         auto& Last = Data.LastUpdateTime;
         auto& Item = Handler.GetAgentItem(Data.Handle);
-        auto& Prior = Item.Agent.Frame;
+        const auto& Prior = Item.Agent.Snapshot.Read();
         const bool bNewInstance = Prior.Instance != Frame.Instance;
         if (!bNewInstance && Frame.IsSite()) continue;
         const bool bEvents = Frame.Events.LatestSequence() != Prior.Events.LatestSequence()
@@ -384,16 +399,8 @@ void UMythicNpcReplicator::ProcessClientReplication(FMassExecutionContext& Conte
             continue;
         }
         // Commit the last position on stop or range exit even if the agent returned to its starting point.
-        if (bNewInstance) {
-            Prior = Frame;
-        } else {
-            if (!bState && !Item.bSentMotion && Prior.Motion == Frame.Motion) continue;
-            Prior.Vitality = Frame.Vitality;
-            if (bOutfit) Prior.Outfit = Frame.Outfit;
-            Prior.Motion = Frame.Motion;
-            if (bEvents) Prior.Events = Frame.Events;
-        }
-        Prior.MotionSequence = Bubble.MotionSequence();
+        if (!bState && !Item.bSentMotion && Prior.Motion == Frame.Motion) continue;
+        Item.Agent.Snapshot.Publish(Frame, Bubble.MotionSequence(), bEvents, bOutfit);
         Item.bSentMotion = bStreaming;
         Handler.MarkItemDirty(Item);
         bDirty = true;

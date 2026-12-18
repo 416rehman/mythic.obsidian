@@ -36,6 +36,7 @@
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Replication/MythicIrisReplication.h"
+#include "Replication/MythicNpcReplication.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/Package.h"
 #include "World/Death/MythicCorpse.h"
@@ -252,6 +253,61 @@ bool FMythicIrisNineNetSerializeAuditTest::RunTest(const FString&) {
     CheckStruct(FMythicMoralSignature::StaticStruct(), TEXT("FMythicMoralSignature WithNetSerializer"));
     CheckStruct(FConsumableEffectEntry::StaticStruct(), TEXT("FConsumableEffectEntry WithNetSerializer"));
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicIrisNpcSnapshot, "Mythic.Replication.Iris.NpcSnapshot",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicIrisNpcSnapshot::RunTest(const FString&) {
+#if UE_WITH_IRIS
+    using namespace UE::Net;
+    const auto* Type = FMythicNpcSnapshot::StaticStruct();
+    const auto* Info = FPropertyNetSerializerInfoRegistry::FindStructSerializerInfo(Type->GetFName());
+    if (!TestNotNull(TEXT("NPC snapshot serializer"), Info)) return false;
+    const auto Descriptor = FReplicationStateDescriptorBuilder::CreateDescriptorForStruct(Type);
+    if (!Descriptor || Descriptor->MemberCount != 1 || Descriptor->MemberSerializerDescriptors[0].Serializer
+        != Info->GetNetSerializer(nullptr)) return false;
+    FReplicationStateDescriptorBuilder::FParameters Config;
+    Config.SkipCheckForCustomNetSerializerForStruct = true;
+    const auto Raw = FReplicationStateDescriptorBuilder::CreateDescriptorForStruct(Type, Config);
+    TestTrue(TEXT("The public snapshot keeps the complete layout and its local stamp"),
+        Raw && Descriptor->InternalSize >= Raw->InternalSize + sizeof(uint64)
+        && Descriptor->InternalAlignment >= Raw->InternalAlignment
+        && Descriptor->HasObjectReference() == Raw->HasObjectReference()
+        && EnumHasAnyFlags(Descriptor->Traits, EReplicationStateTraits::HasDynamicState));
+#endif
+
+    FMythicNpcFrame Frame;
+    Frame.Outfit.Parts.AddDefaulted_GetRef().Part = TEXT("Hood");
+    Frame.Events.Events.AddDefaulted_GetRef().Sequence = 1;
+    FMythicNpcSnapshot Published;
+    TestTrue(TEXT("Unpublished slots cannot reuse another agent's state"), !Published.Publication());
+    Published.Publish(Frame, 1);
+    const auto First = Published;
+    Frame.Motion.Speed = 100;
+    Frame.Vitality = 28;
+    Published.Publish(Frame, 1, false, false);
+    TestTrue(TEXT("Same pose sequence can publish a change without disturbing the previous row"),
+        First.Publication() && First.Publication() != Published.Publication() && First.Read().Vitality != Published.Read().Vitality
+        && First.Read().Motion.Speed != Published.Read().Motion.Speed && Published.Read().Events == First.Read().Events
+        && Published.Read().Outfit.SameLook(First.Read().Outfit));
+    Frame.Events.Reset();
+    Frame.Outfit.Parts.Reset();
+    ++Frame.Outfit.Revision;
+    const auto Second = Published.Publication();
+    Published.Publish(Frame, 2);
+    TestTrue(TEXT("A new event or outfit gets a new publication"), Second != Published.Publication()
+        && Published.Read().Outfit.Parts.IsEmpty() && Published.Read().Events.Events.IsEmpty()
+        && First.Read().Outfit.Parts.Num() == 1 && First.Read().Events.Events.Num() == 1);
+    auto Recycled = First;
+    ++Frame.Instance.EmbodimentGeneration;
+    Recycled.Publish(Frame, 1, false, false);
+    TestTrue(TEXT("A new generation replaces retained state even with the same pose sequence"),
+        Recycled.Publication() != First.Publication() && Recycled.Read().Instance == Frame.Instance
+        && Recycled.Read().Outfit.Parts.IsEmpty() && Recycled.Read().Events.Events.IsEmpty());
+    FMythicNpcSnapshot Next;
+    Next.Publish(Frame, 2);
+    return TestTrue(TEXT("Two agents or connections never share a local stamp"), Next.Publication() != Published.Publication());
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicIrisEffectContextNetSerializerTest,
