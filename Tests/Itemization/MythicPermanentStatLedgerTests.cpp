@@ -9,6 +9,7 @@
 #include "GameFramework/Actor.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GameplayEffectAggregator.h"
 #include "Itemization/Affixes/MythicPermanentStatLedger.h"
 #include "Misc/ScopeExit.h"
 
@@ -36,6 +37,47 @@ FMythicPermanentStatContribution MakeAttributedContribution(
     Result.Layer = Layer;
     return Result;
 }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicModifierParity,
+    "Mythic.GAS.MassExperiment.ModifierChannels",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicModifierParity::RunTest(const FString &) {
+    const FGameplayTagRequirements Unconditional;
+    FRandomStream Random(173);
+    TArray<FMythicPermanentStatContribution> Rows;
+    int32 Overrides = 0;
+    int32 Compared = 0;
+    for (int32 Count = 0; Count <= 64; ++Count) {
+        for (int32 Pass = 0; Pass < 32; ++Pass) {
+            const float Base = Random.FRandRange(-50.f, 500.f);
+            FAggregator Native(Base);
+            Rows.Reset();
+            bool bOverride = false;
+            for (int32 Index = 1; Index <= Count; ++Index) {
+                auto Op = static_cast<EGameplayModOp::Type>(Random.RandRange(0, EGameplayModOp::Max - 1));
+                if (Op == EGameplayModOp::Override && Pass % 2 == 0) Op = EGameplayModOp::AddBase;
+                bOverride |= Op == EGameplayModOp::Override;
+                const float Value = Op == EGameplayModOp::DivideAdditive
+                    ? Random.FRandRange(1.f, 3.f) : Random.FRandRange(-1.f, 2.f);
+                Native.AddAggregatorMod(Value, Op, EGameplayModEvaluationChannel::Channel0, &Unconditional, &Unconditional, false);
+                Rows.Add(MakeContribution(FGuid(Index, Pass, Count, 0), Op, Value));
+            }
+            const float Expected = Native.Evaluate(FAggregatorEvaluateParameters{});
+            for (int32 I = Rows.Num() - 1; I > 0; --I) Rows.Swap(I, Random.RandRange(0, I));
+            float Value = 0.f;
+            if (!FMythicPermanentStatLedger::Compose(Base, Rows, Value) || Value != Expected) {
+                AddError(FString::Printf(TEXT("Modifiers n=%d pass=%d expected=%.9g result=%.9g"), Count, Pass, Expected, Value));
+                return false;
+            }
+            Overrides += bOverride;
+            ++Compared;
+        }
+    }
+    AddInfo(FString::Printf(TEXT("ModifierStudy native=%d overrides=%d"), Compared, Overrides));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(

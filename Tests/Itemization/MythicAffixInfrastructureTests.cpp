@@ -26,12 +26,6 @@
 #include "Stats/MythicStatDefinition.h"
 
 struct FMythicAffixApplicationTestAccessor {
-    static bool ComputeWinners(const TMap<FGuid, FMythicAppliedAffixState> &Candidates,
-                               TSet<FGuid> &OutActive) {
-        return UMythicAffixApplicationComponent::ComputeStackingWinners(
-            Candidates, OutActive);
-    }
-
     static bool SnapshotsEquivalent(const FRolledAffix &A, const FRolledAffix &B) {
         return UMythicAffixApplicationComponent::SnapshotsEquivalent(A, B);
     }
@@ -150,7 +144,7 @@ bool FMythicAffixStackingWinnerTest::RunTest(const FString &Parameters) {
 
     TSet<FGuid> Active;
     TestTrue(TEXT("HighestPerItem candidates produce a valid winner set"),
-             FMythicAffixApplicationTestAccessor::ComputeWinners(Candidates, Active));
+             UMythicAffixApplicationComponent::SelectActionRolls(Candidates, {}, {}, {}, Active));
     TestFalse(TEXT("weaker candidate on one item is suppressed"), Active.Contains(WeakRoll));
     TestTrue(TEXT("stronger candidate wins within its source item"), Active.Contains(StrongRoll));
     TestTrue(TEXT("another source item has an independent winner"),
@@ -160,7 +154,7 @@ bool FMythicAffixStackingWinnerTest::RunTest(const FString &Parameters) {
         Pair.Value.StackingRule = EMythicAffixStackingRule::HighestOverall;
     }
     TestTrue(TEXT("HighestOverall candidates produce a valid winner set"),
-             FMythicAffixApplicationTestAccessor::ComputeWinners(Candidates, Active));
+             UMythicAffixApplicationComponent::SelectActionRolls(Candidates, {}, {}, {}, Active));
     TestEqual(TEXT("HighestOverall activates exactly one candidate"), Active.Num(), 1);
     TestTrue(TEXT("HighestOverall chooses the greatest beneficial contribution"),
              Active.Contains(StrongRoll));
@@ -175,7 +169,7 @@ bool FMythicAffixStackingWinnerTest::RunTest(const FString &Parameters) {
         LowestRoll, ItemB, EMythicAffixStackingRule::HighestOverall, 0.75f,
         EMythicStatComparisonDirection::LowerIsBetter));
     TestTrue(TEXT("lower-is-better candidates use stat comparison semantics"),
-             FMythicAffixApplicationTestAccessor::ComputeWinners(Candidates, Active));
+             UMythicAffixApplicationComponent::SelectActionRolls(Candidates, {}, {}, {}, Active));
     TestTrue(TEXT("the greatest beneficial reduction wins"), Active.Contains(LowestRoll));
 
     Candidates.Reset();
@@ -190,7 +184,7 @@ bool FMythicAffixStackingWinnerTest::RunTest(const FString &Parameters) {
     Candidates.Add(DivideHigherWeak, DivideHalf);
     Candidates.Add(DivideHigherStrong, DivideDouble);
     TestTrue(TEXT("DivideAdditive higher-is-better candidates normalize through the inverse"),
-             FMythicAffixApplicationTestAccessor::ComputeWinners(Candidates, Active));
+             UMythicAffixApplicationComponent::SelectActionRolls(Candidates, {}, {}, {}, Active));
     TestTrue(TEXT("dividing by one half beats dividing by two for a higher-is-better stat"),
              Active.Contains(DivideHigherStrong));
 
@@ -208,7 +202,7 @@ bool FMythicAffixStackingWinnerTest::RunTest(const FString &Parameters) {
     Candidates.Add(DivideLowerWeak, DivideByOneQuarter);
     Candidates.Add(DivideLowerStrong, DivideByTwo);
     TestTrue(TEXT("DivideAdditive lower-is-better candidates normalize through the inverse"),
-             FMythicAffixApplicationTestAccessor::ComputeWinners(Candidates, Active));
+             UMythicAffixApplicationComponent::SelectActionRolls(Candidates, {}, {}, {}, Active));
     TestTrue(TEXT("dividing by two beats dividing by one point two five for a lower-is-better stat"),
              Active.Contains(DivideLowerStrong));
 
@@ -224,7 +218,7 @@ bool FMythicAffixStackingWinnerTest::RunTest(const FString &Parameters) {
     Candidates.Add(ConflictRunnerUp, RunnerUp);
     Candidates.Add(ConflictWinner, Winner);
     TestTrue(TEXT("cross-item conflict groups produce a deterministic winner set"),
-             FMythicAffixApplicationTestAccessor::ComputeWinners(Candidates, Active));
+             UMythicAffixApplicationComponent::SelectActionRolls(Candidates, {}, {}, {}, Active));
     TestEqual(TEXT("a conflict group activates exactly one candidate"), Active.Num(), 1);
     TestTrue(TEXT("conflicts use stable source identity rather than magnitude"),
              Active.Contains(ConflictWinner));

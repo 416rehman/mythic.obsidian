@@ -87,7 +87,6 @@ private:
         float BaselineBase = 0.0f;
         float NonEquipmentBase = 0.0f;
         float LastComposedBase = 0.0f;
-        TArray<FMythicPermanentStatContribution> Contributions;
     };
 
     TWeakObjectPtr<UAbilitySystemComponent> BoundAbilitySystem;

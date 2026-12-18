@@ -20,22 +20,12 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/InventoryProviderInterface.h"
+#include "MassAbilitySelection.h"
 #include "Mythic/Mythic.h"
 #include "Net/UnrealNetwork.h"
 #include "Stats/MythicStatDefinition.h"
 
 #include <limits>
-
-namespace {
-void SortGuids(TArray<FGuid> &Guids) {
-    Guids.Sort([](const FGuid &A, const FGuid &B) {
-        if (A.A != B.A) return A.A < B.A;
-        if (A.B != B.B) return A.B < B.B;
-        if (A.C != B.C) return A.C < B.C;
-        return A.D < B.D;
-    });
-}
-}
 
 UMythicAffixApplicationComponent::UMythicAffixApplicationComponent() {
     PrimaryComponentTick.bCanEverTick = false;
@@ -248,7 +238,7 @@ void UMythicAffixApplicationComponent::GetActiveSourcesForStat(const FGameplayTa
     OutRollGuids.Reset();
     RollGuidsByStat.MultiFind(StatTag, OutRollGuids);
     OutRollGuids.RemoveAll([this](const FGuid &RollGuid) { return !ActiveRollGuids.Contains(RollGuid); });
-    SortGuids(OutRollGuids);
+    OutRollGuids.Sort();
 }
 
 void UMythicAffixApplicationComponent::ReconcileFromAuthoritativeSnapshots() {
@@ -769,7 +759,7 @@ void UMythicAffixApplicationComponent::GetQuarantinedSourceItems(TArray<FGuid> &
     Combined.Append(FatalQuarantinedSourceItemGuids);
     OutSourceItemGuids = Combined.Array();
     OutSourceItemGuids.RemoveAll([](const FGuid &Guid) { return !Guid.IsValid(); });
-    SortGuids(OutSourceItemGuids);
+    OutSourceItemGuids.Sort();
 }
 
 bool UMythicAffixApplicationComponent::ValidateCandidate(FMythicAppliedAffixState &Candidate) const {
@@ -903,7 +893,7 @@ bool UMythicAffixApplicationComponent::BuildDesiredPermanentContributions(
     FString *OutFailureReason) const {
     OutContributions.Reset();
     TArray<FGuid> OrderedRolls = ActiveRolls.Array();
-    SortGuids(OrderedRolls);
+    OrderedRolls.Sort();
     for (const FGuid RollGuid : OrderedRolls) {
         const FMythicAppliedAffixState *Candidate = Candidates.Find(RollGuid);
         if (!Candidate) {
@@ -918,7 +908,7 @@ bool UMythicAffixApplicationComponent::BuildDesiredPermanentContributions(
     }
     TArray<FGuid> OrderedPermanentSources;
     PermanentSources.GetKeys(OrderedPermanentSources);
-    SortGuids(OrderedPermanentSources);
+    OrderedPermanentSources.Sort();
     for (const FGuid SourceGuid : OrderedPermanentSources) {
         const FMythicPermanentStatContribution *Contribution = PermanentSources.Find(SourceGuid);
         if (!Contribution || Contribution->SourceGuid != SourceGuid
@@ -942,97 +932,58 @@ bool UMythicAffixApplicationComponent::ComputeDesiredActiveRolls(
             return false;
         }
     }
-    TMap<FGuid,FMythicAppliedAffixState> PermanentCandidates;
-    for (const auto& Pair:Candidates) if (Pair.Value.Application.Scope==EMythicAffixApplicationScope::Permanent) PermanentCandidates.Add(Pair.Key,Pair.Value);
-    return ComputeStackingWinners(PermanentCandidates, OutActiveRolls);
+    return ComputeStackingWinners(Candidates, OutActiveRolls, [](const auto &Candidate) {
+        return Candidate.Application.Scope == EMythicAffixApplicationScope::Permanent;
+    });
+}
+
+bool UMythicAffixApplicationComponent::SelectActionRolls(
+        const TMap<FGuid, FMythicAppliedAffixState> &Candidates, const FGameplayTagContainer &ActionFacets,
+        const FGameplayTagContainer &AbilityFacets, const FGameplayTagContainer &SourceState, TSet<FGuid> &Winners) {
+    return ComputeStackingWinners(Candidates, Winners, [&](const auto &Candidate) {
+        return Candidate.Application.Matches(ActionFacets, AbilityFacets, SourceState, Candidate.SourceItemTags);
+    });
 }
 
 bool UMythicAffixApplicationComponent::ComputeStackingWinners(
-    const TMap<FGuid, FMythicAppliedAffixState> &Candidates,
-    TSet<FGuid> &OutActiveRolls) {
+        const TMap<FGuid, FMythicAppliedAffixState> &Candidates, TSet<FGuid> &OutActiveRolls,
+        TFunctionRef<bool(const FMythicAppliedAffixState &)> Eligible) {
+    using namespace UE::MassAbilities;
     OutActiveRolls.Reset();
-    TSet<FGuid> StackingActiveRolls;
-    for (const TPair<FGuid, FMythicAppliedAffixState> &Pair : Candidates) {
-        const FMythicAppliedAffixState &Candidate = Pair.Value;
-
-        if (Candidate.StackingRule == EMythicAffixStackingRule::StackAll) {
-            StackingActiveRolls.Add(Candidate.RollGuid);
-            continue;
-        }
-
-        const FMythicAppliedAffixState *Winner = &Candidate;
-        for (const TPair<FGuid, FMythicAppliedAffixState> &OtherPair : Candidates) {
-            const FMythicAppliedAffixState &Other = OtherPair.Value;
-            if (Other.StackingGroup != Candidate.StackingGroup) {
-                continue;
-            }
-            if (Other.StackingRule != Candidate.StackingRule) {
-                return false; // One stacking group cannot have contradictory control semantics.
-            }
-
-            if (Candidate.StackingRule == EMythicAffixStackingRule::HighestPerItem ||
-                Candidate.StackingRule == EMythicAffixStackingRule::HighestOverall) {
-                if (Candidate.TargetStatTag != Other.TargetStatTag
-                    || Candidate.ComparisonDirection != Other.ComparisonDirection
-                    || Candidate.NeutralValue != Other.NeutralValue
-                    || Candidate.ComparisonDirection == EMythicStatComparisonDirection::Neutral) {
-                    return false;
-                }
-            }
-
-            const bool bSameItem = Other.SourceItemGuid == Candidate.SourceItemGuid;
-            if ((Candidate.StackingRule == EMythicAffixStackingRule::UniquePerItem ||
-                 Candidate.StackingRule == EMythicAffixStackingRule::HighestPerItem) && !bSameItem) {
-                continue;
-            }
-
-            if (Candidate.StackingRule == EMythicAffixStackingRule::UniquePerItem) {
-                if (GuidLexicalLess(Other.RollGuid, Winner->RollGuid)) {
-                    Winner = &Other;
-                }
-            }
-            else if (IsBetterHighestCandidate(Other, *Winner)) {
-                Winner = &Other;
-            }
-        }
-        StackingActiveRolls.Add(Winner->RollGuid);
-    }
-
-    // Conflict groups are mutual exclusion across the complete equipped set, not just within one generated item.
-    // Different conflict members may target incomparable stats, so inventing a magnitude score here would make
-    // balance depend on presentation semantics. A stable physical-item/roll ordering provides a deterministic,
-    // save-stable winner and naturally promotes the next candidate when the incumbent leaves the authoritative set.
-    TArray<const FMythicAppliedAffixState *> ConflictOrder;
-    ConflictOrder.Reserve(StackingActiveRolls.Num());
-    for (const FGuid RollGuid : StackingActiveRolls) {
-        ConflictOrder.Add(&Candidates.FindChecked(RollGuid));
-    }
-    ConflictOrder.Sort([](const FMythicAppliedAffixState &Left,
-                          const FMythicAppliedAffixState &Right) {
-        if (Left.SourceItemGuid != Right.SourceItemGuid) {
-            return UMythicAffixApplicationComponent::GuidLexicalLess(
-                Left.SourceItemGuid, Right.SourceItemGuid);
-        }
-        return UMythicAffixApplicationComponent::GuidLexicalLess(Left.RollGuid, Right.RollGuid);
-    });
-
-    TSet<FGameplayTag> ClaimedConflictGroups;
-    for (const FMythicAppliedAffixState *Candidate : ConflictOrder) {
-        bool bConflicts = false;
-        for (const FGameplayTag &ConflictGroup : Candidate->ConflictGroups) {
-            if (ClaimedConflictGroups.Contains(ConflictGroup)) {
-                bConflicts = true;
+    TArray<FRuleChoice, TInlineAllocator<8>> Choices;
+    Choices.Reserve(Candidates.Num());
+    for (const auto &Pair : Candidates) {
+        const auto &Candidate = Pair.Value;
+        if (!Eligible(Candidate)) continue;
+        if (Pair.Key != Candidate.RollGuid) return false;
+        auto &Choice = Choices.AddDefaulted_GetRef();
+        Choice.Id = Candidate.RollGuid;
+        Choice.Source = Candidate.SourceItemGuid;
+        Choice.Group = Candidate.StackingGroup;
+        Choice.Conflicts = Candidate.ConflictGroups.GetGameplayTagArray();
+        switch (Candidate.StackingRule) {
+            case EMythicAffixStackingRule::StackAll: break;
+            case EMythicAffixStackingRule::UniquePerItem:
+                Choice.Policy = ERuleSelection::FirstPerSource;
                 break;
-            }
-        }
-        if (bConflicts) {
-            continue;
-        }
-        OutActiveRolls.Add(Candidate->RollGuid);
-        for (const FGameplayTag &ConflictGroup : Candidate->ConflictGroups) {
-            ClaimedConflictGroups.Add(ConflictGroup);
+            case EMythicAffixStackingRule::HighestPerItem:
+            case EMythicAffixStackingRule::HighestOverall:
+                if (Candidate.ComparisonDirection == EMythicStatComparisonDirection::Neutral) return false;
+                Choice.Policy = Candidate.StackingRule == EMythicAffixStackingRule::HighestPerItem
+                    ? ERuleSelection::BestPerSource : ERuleSelection::BestOverall;
+                Choice.Measure = Candidate.TargetStatTag;
+                Choice.Neutral = Candidate.NeutralValue;
+                Choice.bLowerWins = Candidate.ComparisonDirection == EMythicStatComparisonDirection::LowerIsBetter;
+                Choice.Score = GetNormalizedContributionDelta(Candidate);
+                break;
+            default: return false;
         }
     }
+
+    FRuleSelection Selection;
+    if (!Selection.Resolve(Choices)) return false;
+    OutActiveRolls.Reserve(Selection.Winners().Num());
+    for (int32 Index : Selection.Winners()) OutActiveRolls.Add(Choices[Index].Id);
     return true;
 }
 
@@ -1345,13 +1296,6 @@ bool UMythicAffixApplicationComponent::SnapshotsEquivalent(const FRolledAffix &A
         && A.bIsLocked == B.bIsLocked;
 }
 
-bool UMythicAffixApplicationComponent::GuidLexicalLess(const FGuid &A, const FGuid &B) {
-    if (A.A != B.A) return A.A < B.A;
-    if (A.B != B.B) return A.B < B.B;
-    if (A.C != B.C) return A.C < B.C;
-    return A.D < B.D;
-}
-
 double UMythicAffixApplicationComponent::GetNormalizedContributionDelta(
     const FMythicAppliedAffixState &Candidate) {
     const double Magnitude = static_cast<double>(Candidate.Magnitude);
@@ -1370,35 +1314,6 @@ double UMythicAffixApplicationComponent::GetNormalizedContributionDelta(
         return std::numeric_limits<double>::quiet_NaN();
     }
 }
-
-bool UMythicAffixApplicationComponent::IsBetterHighestCandidate(
-    const FMythicAppliedAffixState &Candidate,
-    const FMythicAppliedAffixState &Incumbent) {
-    if (Candidate.ComparisonDirection == EMythicStatComparisonDirection::Neutral ||
-        Incumbent.ComparisonDirection == EMythicStatComparisonDirection::Neutral) {
-        return false;
-    }
-
-    const double CandidateDelta = GetNormalizedContributionDelta(Candidate);
-    const double IncumbentDelta = GetNormalizedContributionDelta(Incumbent);
-    if (!FMath::IsFinite(CandidateDelta) || !FMath::IsFinite(IncumbentDelta)) {
-        return false;
-    }
-    const double CandidateBenefit =
-        Candidate.ComparisonDirection == EMythicStatComparisonDirection::HigherIsBetter
-            ? CandidateDelta : -CandidateDelta;
-    const double IncumbentBenefit =
-        Incumbent.ComparisonDirection == EMythicStatComparisonDirection::HigherIsBetter
-            ? IncumbentDelta : -IncumbentDelta;
-    if (CandidateBenefit != IncumbentBenefit) {
-        return CandidateBenefit > IncumbentBenefit;
-    }
-    if (Candidate.SourceItemGuid != Incumbent.SourceItemGuid) {
-        return GuidLexicalLess(Candidate.SourceItemGuid, Incumbent.SourceItemGuid);
-    }
-    return GuidLexicalLess(Candidate.RollGuid, Incumbent.RollGuid);
-}
-
 
 bool UMythicAffixApplicationComponent::CaptureActionAffixState(FMythicActionAffixSnapshot& Out) const {
     Out={};
@@ -1420,15 +1335,15 @@ bool UMythicAffixApplicationComponent::CaptureActionAffixState(FMythicActionAffi
     return true;
 }
 
-bool UMythicAffixApplicationComponent::ResolveActionEquipmentBases(const FMythicActionAffixSnapshot& Snapshot,
-    const FGameplayTagContainer& ActionFacets,const FGameplayTagContainer& AbilityFacets,const FGameplayTagContainer& SourceState,
-    TMap<FGameplayAttribute,float>& OutBases) {
-    OutBases.Reset(); TMap<FGuid,FMythicAppliedAffixState> Eligible;
-    for (const auto& Pair:Snapshot.Candidates) if (Pair.Value.Application.Matches(ActionFacets,AbilityFacets,SourceState,Pair.Value.SourceItemTags)) Eligible.Add(Pair.Key,Pair.Value);
-    TSet<FGuid> Winners; if (!ComputeStackingWinners(Eligible,Winners)) return false;
-    TMap<FGameplayAttribute,TArray<FMythicPermanentStatContribution>> Contributions;
-    for (const auto& Winner:Winners) {
-        const auto& Candidate=Eligible.FindChecked(Winner);
+bool UMythicAffixApplicationComponent::ResolveActionEquipmentBases(const FMythicActionAffixSnapshot &Snapshot,
+        const FGameplayTagContainer &ActionFacets, const FGameplayTagContainer &AbilityFacets,
+        const FGameplayTagContainer &SourceState, TMap<FGameplayAttribute, float> &OutBases) {
+    OutBases.Reset();
+    TSet<FGuid> Winners;
+    if (!SelectActionRolls(Snapshot.Candidates, ActionFacets, AbilityFacets, SourceState, Winners)) return false;
+    TMap<FGameplayAttribute, TArray<FMythicPermanentStatContribution>> Contributions;
+    for (const auto &Winner : Winners) {
+        const auto &Candidate = Snapshot.Candidates.FindChecked(Winner);
         if (!Candidate.TargetAttribute.IsValid() || !Snapshot.NonEquipmentBases.Contains(Candidate.TargetAttribute)) return false;
         FMythicPermanentStatContribution Contribution; Contribution.SourceGuid=Candidate.RollGuid; Contribution.Attribute=Candidate.TargetAttribute;
         Contribution.ModifierOp=Candidate.ModifierOp; Contribution.Magnitude=Candidate.Magnitude;

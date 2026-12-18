@@ -72,7 +72,7 @@ public class Mythic : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new[]
 		{
 			"CinematicCamera",
-			"MassAbilities", "MassActors", "MassMovement", "MassNavigation",
+			"MassAbilities", "MassAbilityRules", "MassActors", "MassMovement", "MassNavigation",
 			"MassNavMeshNavigation", "MassNetwork", "NavCorridor", "ZoneGraph"
 		});
 

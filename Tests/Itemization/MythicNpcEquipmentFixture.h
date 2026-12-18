@@ -1,0 +1,43 @@
+#pragma once
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Tests/Itemization/MythicTestItemCatalog.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
+
+class AMythicNpcHusk;
+class UMythicInventoryComponent;
+class UMythicItemInstance;
+
+namespace MythicNpcPossessionTests {
+
+UMythicItemInstance *CreateGift(UGameInstance &Game, AActor &Owner, uint64 Seed = 0);
+
+struct FGuard {
+    FMythicNpcSpawn NpcRow;
+    FMassEntityHandle Entity;
+    AMythicNpcHusk *Actor = nullptr;
+
+    UMythicInventoryComponent *Admit(UMythicLivingWorldSubsystem &Living, const FVector &Location);
+    bool Die(UMythicLivingWorldSubsystem &Living, FGuid Incident) const;
+};
+
+class FWaitForCatalog final : public IAutomationLatentCommand {
+    using FExercise = void (*)(FAutomationTestBase &, UGameInstance &);
+    FAutomationTestBase &Test;
+    TStrongObjectPtr<UGameInstance> Game;
+    FMythicTestItemCatalog Catalog;
+    FExercise Exercise;
+public:
+    FWaitForCatalog(FAutomationTestBase &InTest, FExercise InExercise)
+        : Test(InTest), Game(NewObject<UGameInstance>(GEngine)), Exercise(InExercise) {
+        Game->InitializeStandalone();
+    }
+    virtual bool Update() override {
+        if (!Catalog.RunWhenReady(Test, *Game, [&] { Exercise(Test, *Game); })) return false;
+        DestroyOwnedAbilityTestWorld(Game.Get());
+        return true;
+    }
+};
+}
+#endif

@@ -1,14 +1,16 @@
 #include "Itemization/Affixes/MythicPermanentStatLedger.h"
 
 #include "AbilitySystemComponent.h"
+#include "Algo/IsSorted.h"
+#include "MassAbilities/Modifiers.h"
 
 namespace {
-bool GuidLexicalLess(const FGuid &Left, const FGuid &Right) {
-    if (Left.A != Right.A) return Left.A < Right.A;
-    if (Left.B != Right.B) return Left.B < Right.B;
-    if (Left.C != Right.C) return Left.C < Right.C;
-    return Left.D < Right.D;
-}
+static_assert(int32(UE::MassAbilities::EModifierOp::AddBase) == EGameplayModOp::AddBase);
+static_assert(int32(UE::MassAbilities::EModifierOp::MultiplyAdditive) == EGameplayModOp::MultiplyAdditive);
+static_assert(int32(UE::MassAbilities::EModifierOp::DivideAdditive) == EGameplayModOp::DivideAdditive);
+static_assert(int32(UE::MassAbilities::EModifierOp::Override) == EGameplayModOp::Override);
+static_assert(int32(UE::MassAbilities::EModifierOp::MultiplyCompound) == EGameplayModOp::MultiplyCompound);
+static_assert(int32(UE::MassAbilities::EModifierOp::AddFinal) == EGameplayModOp::AddFinal);
 
 bool ContributionLess(const FMythicPermanentStatContribution &Left,
                       const FMythicPermanentStatContribution &Right) {
@@ -16,9 +18,18 @@ bool ContributionLess(const FMythicPermanentStatContribution &Left,
         return Left.Layer < Right.Layer;
     }
     if (Left.SourceGuid != Right.SourceGuid) {
-        return GuidLexicalLess(Left.SourceGuid, Right.SourceGuid);
+        return Left.SourceGuid < Right.SourceGuid;
     }
     return Left.ModifierOp.GetValue() < Right.ModifierOp.GetValue();
+}
+
+bool ComposeOrdered(float Base, TConstArrayView<FMythicPermanentStatContribution> Ordered, float &Out) {
+    using namespace UE::MassAbilities;
+    FModifierChannel Channel;
+    for (const auto &Row : Ordered) {
+        if (!Channel.Add(static_cast<EModifierOp>(Row.ModifierOp.GetValue()), Row.Magnitude)) return false;
+    }
+    return Channel.Evaluate(Base, Out);
 }
 
 FString AttributeSortKey(const FGameplayAttribute &Attribute) {
@@ -44,75 +55,10 @@ bool FMythicPermanentStatLedger::Compose(
     const float ExternalBase,
     const TConstArrayView<FMythicPermanentStatContribution> Contributions,
     float &OutComposedBase) {
-    if (!FMath::IsFinite(ExternalBase)) {
-        return false;
-    }
-
-    TArray<FMythicPermanentStatContribution> Ordered;
-    Ordered.Append(Contributions.GetData(), Contributions.Num());
+    if (Algo::IsSorted(Contributions, ContributionLess)) return ComposeOrdered(ExternalBase, Contributions, OutComposedBase);
+    TArray<FMythicPermanentStatContribution> Ordered(Contributions);
     Ordered.Sort(ContributionLess);
-
-    // GAS chooses the first qualifying Override in its deterministic modifier order. Our permanent layer has no tag
-    // qualification, so stable source identity order supplies the equivalent deterministic winner.
-    for (const FMythicPermanentStatContribution &Contribution : Ordered) {
-        if (!FMath::IsFinite(Contribution.Magnitude)) {
-            return false;
-        }
-        if (Contribution.ModifierOp == EGameplayModOp::Override) {
-            OutComposedBase = Contribution.Magnitude;
-            return FMath::IsFinite(OutComposedBase);
-        }
-    }
-
-    float AddBase = 0.0f;
-    float MultiplyAdditive = 1.0f;
-    float DivideAdditive = 1.0f;
-    float MultiplyCompound = 1.0f;
-    float AddFinal = 0.0f;
-
-    for (const FMythicPermanentStatContribution &Contribution : Ordered) {
-        const float Magnitude = Contribution.Magnitude;
-        if (!FMath::IsFinite(Magnitude)) {
-            return false;
-        }
-        switch (Contribution.ModifierOp.GetValue()) {
-        case EGameplayModOp::AddBase:
-            AddBase += Magnitude;
-            break;
-        case EGameplayModOp::MultiplyAdditive:
-            // GameplayEffectUtilities::GetModifierBiasByModifierOp supplies a bias of one: N multipliers aggregate
-            // as 1 + Sum(Magnitude - 1), not as a product.
-            MultiplyAdditive += Magnitude - 1.0f;
-            break;
-        case EGameplayModOp::DivideAdditive:
-            DivideAdditive += Magnitude - 1.0f;
-            break;
-        case EGameplayModOp::MultiplyCompound:
-            MultiplyCompound *= Magnitude;
-            break;
-        case EGameplayModOp::AddFinal:
-            AddFinal += Magnitude;
-            break;
-        case EGameplayModOp::Override:
-            checkNoEntry(); // handled by the deterministic winner pass above
-            break;
-        default:
-            return false;
-        }
-        if (!FMath::IsFinite(AddBase) || !FMath::IsFinite(MultiplyAdditive)
-            || !FMath::IsFinite(DivideAdditive) || !FMath::IsFinite(MultiplyCompound)
-            || !FMath::IsFinite(AddFinal)) {
-            return false;
-        }
-    }
-
-    // Match FAggregatorModChannel::EvaluateWithBase: a near-zero divisor is replaced with one.
-    if (FMath::IsNearlyZero(DivideAdditive)) {
-        DivideAdditive = 1.0f;
-    }
-    OutComposedBase = ((ExternalBase + AddBase) * MultiplyAdditive / DivideAdditive
-                       * MultiplyCompound) + AddFinal;
-    return FMath::IsFinite(OutComposedBase);
+    return ComposeOrdered(ExternalBase, Ordered, OutComposedBase);
 }
 
 bool FMythicPermanentStatLedger::ReconcileTransactional(
@@ -205,16 +151,13 @@ bool FMythicPermanentStatLedger::ReconcileTransactional(
         if (Desired && !Desired->IsEmpty()) {
             FAttributeState &Staged = StagedAttributes.Add(Attribute);
             Staged.BaselineBase = BaselineBase;
-            Staged.Contributions = *Desired;
-            TArray<FMythicPermanentStatContribution> ProgressionContributions;
-            TArray<FMythicPermanentStatContribution> EquipmentContributions;
-            for (const FMythicPermanentStatContribution &Contribution : Staged.Contributions) {
-                (Contribution.Layer == EMythicPermanentStatContributionLayer::Progression
-                     ? ProgressionContributions : EquipmentContributions).Add(Contribution);
+            const TConstArrayView<FMythicPermanentStatContribution> Ordered(*Desired);
+            int32 FirstEquipment = 0;
+            while (FirstEquipment < Ordered.Num() && Ordered[FirstEquipment].Layer == EMythicPermanentStatContributionLayer::Progression) {
+                ++FirstEquipment;
             }
-            if (!Compose(BaselineBase, ProgressionContributions, Staged.NonEquipmentBase)
-                || !Compose(Staged.NonEquipmentBase, EquipmentContributions,
-                            Staged.LastComposedBase)) {
+            if (!ComposeOrdered(BaselineBase, Ordered.Left(FirstEquipment), Staged.NonEquipmentBase)
+                || !ComposeOrdered(Staged.NonEquipmentBase, Ordered.RightChop(FirstEquipment), Staged.LastComposedBase)) {
                 OutResult.Error = FString::Printf(TEXT("Permanent contribution composition failed for attribute %s."),
                                                   *Attribute.GetName());
                 return false;

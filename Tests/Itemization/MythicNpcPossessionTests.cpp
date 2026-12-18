@@ -1,7 +1,7 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Misc/AutomationTest.h"
-#include "Tests/Itemization/MythicTestItemCatalog.h"
+#include "Tests/Itemization/MythicNpcEquipmentFixture.h"
 #include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -23,6 +23,7 @@
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/MythicGemFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/SocketsFragment.h"
+#include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
@@ -38,8 +39,6 @@
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Subsystem/SaveSystem/World/SavedWorldActor.h"
-#include "Tests/Progression/MythicAbilityWorldFixture.h"
-#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -54,14 +53,18 @@ T *Fragment(UMythicItemInstance &Item) {
     return nullptr;
 }
 
-UMythicItemInstance *CreateGift(UGameInstance &Game, AActor &Owner) {
+UMythicItemInstance *CreateGift(UGameInstance &Game, AActor &Owner, uint64 Seed) {
     auto *Factory = Game.GetSubsystem<UMythicItemFactorySubsystem>();
     auto *Catalog = Game.GetSubsystem<UItemizationSubsystem>();
     FMythicCreateItemRequest Request;
     Request.OwningActor = &Owner;
+    Request.ServerSeed = Seed;
     for (auto *Definition : Catalog->GetItemDefinitions()) {
         if (!Definition->ItemType.MatchesTag(ITEMIZATION_TYPE_EQUIPMENT_GEAR)
             || !UItemDefinition::GetFragment<UDurabilityFragment>(Definition)) continue;
+        if (const auto *Talents = UItemDefinition::GetFragment<UTalentFragment>(Definition)) {
+            if (!Talents->TalentBuildData.TalentPool.LoadSynchronous()) return nullptr;
+        }
         Request.ItemDefinition = Definition;
         const auto Made = Factory->CreateItemReady(Request);
         if (!Made.IsSuccess()) return nullptr;
@@ -121,41 +124,35 @@ AMythicWorldItem *FindDrop(UWorld &World, int32 &Count, FGuid ItemId = {}) {
     return Drop;
 }
 
-struct FGuard {
-    FMythicNpcSpawn NpcRow;
-    FMassEntityHandle Entity;
-    AMythicNpcHusk *Actor = nullptr;
+UMythicInventoryComponent *FGuard::Admit(UMythicLivingWorldSubsystem &Living, const FVector &Location) {
+    auto *Mass = Living.GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+    if (!Mass) return nullptr;
+    FMythicNpcSpawnRequest Request;
+    Request.Location = Location;
+    Request.Cell = Living.GetTerritoryGrid()->WorldToCell(Location);
+    Request.Role = MythicTestIdentity::GuardRole();
+    MythicNpcSpawner::FSpawnPlan Batch;
+    if (!MythicNpcSpawner::Resolve(Living, Request, Batch)
+        || !MythicNpcSpawner::PrepareSpawn(Living, Request, Batch, NpcRow)) return nullptr;
 
-    UMythicInventoryComponent *Admit(UMythicLivingWorldSubsystem &Living, const FVector &Location) {
-        auto *Mass = Living.GetWorld()->GetSubsystem<UMassEntitySubsystem>();
-        if (!Mass) return nullptr;
-        FMythicNpcSpawnRequest Request;
-        Request.Location = Location;
-        Request.Cell = Living.GetTerritoryGrid()->WorldToCell(Location);
-        Request.Role = MythicTestIdentity::GuardRole();
-        MythicNpcSpawner::FSpawnPlan Batch;
-        if (!MythicNpcSpawner::Resolve(Living, Request, Batch)
-            || !MythicNpcSpawner::PrepareSpawn(Living, Request, Batch, NpcRow)) return nullptr;
+    auto &Manager = Mass->GetMutableEntityManager();
+    const auto Created = MythicNpcSpawner::CreateNpcs(
+        Manager, MakeArrayView(&NpcRow, 1), EMythicNpcParts::Debug);
+    if (Created.Num() != 1 || !Manager.IsEntityValid(Created[0])) return nullptr;
+    Entity = Created[0];
+    const MythicNpcSpawner::FAgentSite Site{Entity, Location};
+    MythicNpcSpawner::ActivateAgents(Manager, Living, MakeArrayView(&Site, 1));
+    Actor = MythicTestIdentity::BorrowForEffect(Living, Entity);
+    if (!Actor) return nullptr;
+    return Actor->GetEquipmentInventory();
+}
 
-        auto &Manager = Mass->GetMutableEntityManager();
-        const auto Created = MythicNpcSpawner::CreateNpcs(
-            Manager, MakeArrayView(&NpcRow, 1), EMythicNpcParts::Debug);
-        if (Created.Num() != 1 || !Manager.IsEntityValid(Created[0])) return nullptr;
-        Entity = Created[0];
-        const MythicNpcSpawner::FAgentSite Site{Entity, Location};
-        MythicNpcSpawner::ActivateAgents(Manager, Living, MakeArrayView(&Site, 1));
-        Actor = MythicTestIdentity::BorrowForEffect(Living, Entity);
-        if (!Actor) return nullptr;
-        return Actor->GetEquipmentInventory();
-    }
-
-    bool Die(UMythicLivingWorldSubsystem &Living, FGuid Incident) const {
-        const auto &Identity = NpcRow.Identity;
-        FMythicDeathRecord Death(Identity.GetEntityId(), Identity.GetFaction(), Identity.GetRoleTag(), Identity.Cell, false);
-        Death.IncidentId = Incident;
-        return Death.Publish(Living) && MythicMass::MarkDead(*Living.GetWorld(), Entity, Identity.GetEntityId());
-    }
-};
+bool FGuard::Die(UMythicLivingWorldSubsystem &Living, FGuid Incident) const {
+    const auto &Identity = NpcRow.Identity;
+    FMythicDeathRecord Death(Identity.GetEntityId(), Identity.GetFaction(), Identity.GetRoleTag(), Identity.Cell, false);
+    Death.IncidentId = Incident;
+    return Death.Publish(Living) && MythicMass::MarkDead(*Living.GetWorld(), Entity, Identity.GetEntityId());
+}
 
 #if !UE_BUILD_SHIPPING
 bool Ready(UWorld &World) {
@@ -434,26 +431,12 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
         && !Registry->HasPendingPossessions(Other, OtherIncident));
 }
 
-class FWaitForCatalog final : public IAutomationLatentCommand {
-    FAutomationTestBase &Test;
-    TStrongObjectPtr<UGameInstance> Game;
-    FMythicTestItemCatalog Catalog;
-public:
-    explicit FWaitForCatalog(FAutomationTestBase &InTest) : Test(InTest), Game(NewObject<UGameInstance>(GEngine)) {
-        Game->InitializeStandalone();
-    }
-    virtual bool Update() override {
-        if (!Catalog.RunWhenReady(Test, *Game, [&] { Exercise(Test, *Game); })) return false;
-        DestroyOwnedAbilityTestWorld(Game.Get());
-        return true;
-    }
-};
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNpcPossessionTest, "Mythic.Itemization.Inventory.NpcPossessions",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 bool FMythicNpcPossessionTest::RunTest(const FString &) {
-    ADD_LATENT_AUTOMATION_COMMAND(MythicNpcPossessionTests::FWaitForCatalog(*this));
+    ADD_LATENT_AUTOMATION_COMMAND(MythicNpcPossessionTests::FWaitForCatalog(*this, MythicNpcPossessionTests::Exercise));
     return true;
 }
 #endif

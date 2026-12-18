@@ -108,6 +108,9 @@ class MYTHIC_API UMythicAffixApplicationComponent : public UActorComponent {
 public:
     UMythicAffixApplicationComponent();
     bool CaptureActionAffixState(FMythicActionAffixSnapshot& Out) const;
+    static bool SelectActionRolls(const TMap<FGuid, FMythicAppliedAffixState> &Candidates,
+        const FGameplayTagContainer &ActionFacets, const FGameplayTagContainer &AbilityFacets,
+        const FGameplayTagContainer &SourceState, TSet<FGuid> &Winners);
     static bool ResolveActionEquipmentBases(const FMythicActionAffixSnapshot& Snapshot,const FGameplayTagContainer& ActionFacets,
         const FGameplayTagContainer& AbilityFacets,const FGameplayTagContainer& SourceState,TMap<FGameplayAttribute,float>& OutBases);
 
@@ -253,7 +256,7 @@ private:
     bool ComputeDesiredActiveRolls(TMap<FGuid, FMythicAppliedAffixState> &Candidates,
                                    TSet<FGuid> &OutActiveRolls) const;
     static bool ComputeStackingWinners(const TMap<FGuid, FMythicAppliedAffixState> &Candidates,
-                                       TSet<FGuid> &OutActiveRolls);
+                                       TSet<FGuid> &OutActiveRolls, TFunctionRef<bool(const FMythicAppliedAffixState &)> Eligible);
     bool TransitionLedgerTransactional(TMap<FGuid, FMythicAppliedAffixState> &&DesiredLedger,
                                        bool bForceFullRecompose = false);
     void QuarantineLedgerAfterRestoreFailure(TMap<FGuid, FMythicAppliedAffixState> &&FailedLedger);
@@ -266,10 +269,7 @@ private:
     void OnRep_PermanentStatLayer();
 
     static bool SnapshotsEquivalent(const FRolledAffix &A, const FRolledAffix &B);
-    static bool GuidLexicalLess(const FGuid &A, const FGuid &B);
     static double GetNormalizedContributionDelta(const FMythicAppliedAffixState &Candidate);
-    static bool IsBetterHighestCandidate(const FMythicAppliedAffixState &Candidate,
-                                         const FMythicAppliedAffixState &Incumbent);
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicAbilitySystemComponent> AbilitySystemComponent;
