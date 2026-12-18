@@ -594,6 +594,11 @@ bool CheckTagTasks(const FTrial &Trial, const FNativeCast &Row) {
     auto *Spec = Row.ASC->FindAbilitySpecFromHandle(Row.Spec);
     if (!Other || !Spec || !Spec->IsActive()) return false;
     const auto Tag = Other->CooldownTag;
+    const auto Parent = Tag.RequestDirectParent();
+    if (!Parent.IsValid()) return false;
+    const int32 Existing = Row.ASC->GetGameplayTagCount(Parent);
+    FGameplayTagContainer Granted(Tag);
+    Granted.AddTag(Parent);
     auto *Ability = Spec->GetPrimaryInstance();
     auto *Gained = NewObject<UMythicRuneTestDeferredTarget>();
     auto *Lost = NewObject<UMythicRuneTestDeferredTarget>();
@@ -606,9 +611,29 @@ bool CheckTagTasks(const FTrial &Trial, const FNativeCast &Row) {
     Remove->ReadyForActivation();
 
     const auto Owner = Row.Source;
-    FReactionRuntime Runtime(Trial.Program);
-    FReactionBatch Batch;
+    auto *Profile = NewObject<UMassAbilityProfile>();
+    Profile->Parameters.Add({Trial.Stamina, Row.Rule->Before});
+    auto *Set = NewObject<UMassAbilitySet>();
+    Set->GrantedTags = Granted;
+    auto *Buff = NewObject<UMassAbilityEffect>();
+    Buff->Effect.Lifetime = EMassEffectLifetime::Infinite;
+    Buff->Effect.GrantedTags = Granted;
+    Buff->Effect.ApplicationTag = Tag;
+    Set->Applications.Add(Buff);
+    const FAbilitySetSource Slot{FGuid::NewDeterministicGuid(Tag.ToString()), Set};
     FText Error;
+    auto Kit = FAbilityLoadout::Compile(*Profile, MakeArrayView(&Slot, 1), Error);
+    FMassAbilityWorkspace Work;
+    FModifierValue Values[1];
+    const FMassAbilityRows Rows{Values, {}};
+    if (!Kit || !Kit->Initialize(Rows, Row.Rule->Context, Work)) return false;
+    auto &Effects = Kit->Effects;
+    auto &Runtime = Kit->Reactions;
+    FMassAbilityActionSpec Check;
+    Check.CooldownTag = Tag;
+    const auto Command = Kit->Actions.Give(Owner, Kit->Actions.Define(Check, Error));
+    if (!Command.IsValid()) return false;
+    FReactionBatch Batch;
     FMassReactionSpec Watch;
     Watch.Listen = Tag;
     Watch.Trigger = EMassReactionTrigger::TagAdded;
@@ -617,18 +642,12 @@ bool CheckTagTasks(const FTrial &Trial, const FNativeCast &Row) {
     Watch.Trigger = EMassReactionTrigger::TagRemoved;
     Watch.Response = GAS_EVENT_SKILL_END;
     const auto Loss = Runtime.Give(Owner, FGuid(2, 0, 0, 0), Runtime.Define(Watch, Error));
-    FEffectRuntime Effects(Trial.Program);
-    FMassEffectSpec Buff;
-    Buff.Lifetime = EMassEffectLifetime::Infinite;
-    Buff.GrantedTags.AddTag(Tag);
-    if (!Effects.Compile(MakeArrayView(&Buff, 1), Error)) return false;
 
     uint64 Sequence = 0;
-    FModifierValue Values[]{{Row.Rule->Before, Row.Rule->Before}};
     int32 Gains = 0, Losses = 0, Singles = 0;
     const auto Observe = [&] {
         FMassAbilityContext Context = Row.Rule->Context;
-        Effects.AppendTags(Owner, Context.Source);
+        Kit->AppendTags(Owner, Context.Source);
         const auto Fact = FReactionEvent::Observe(Owner, ++Sequence, Effects.GetTime());
         Runtime.Dispatch(Batch, Fact, Context, Values, {}, [](const FReactionGrant &, uint64) { return 0.f; },
             [&](const FReactionResponse &Response) {
@@ -637,22 +656,25 @@ bool CheckTagTasks(const FTrial &Trial, const FNativeCast &Row) {
                 else ++Singles;
                 return true;
             });
-        return Gained->Fires == Gains && Lost->Fires == Losses && Once->Fires == Singles
-            && Effects.CountTag(Owner, Tag) == Row.ASC->GetGameplayTagCount(Tag);
+        const auto Expected = Row.ASC->HasMatchingGameplayTag(Tag) ? EActionResult::Cooldown : EActionResult::Accepted;
+        return Kit->Actions.Forecast({Owner, {}, Command, Sequence}, Rows, {}) == Expected
+            && Gained->Fires == Gains && Lost->Fires == Losses && Once->Fires == Singles
+            && Effects.CountTag(Owner, Tag) + Kit->CountEquipmentTag(Owner, Tag) == Row.ASC->GetGameplayTagCount(Tag)
+            && Existing + Effects.CountTag(Owner, Parent) + Kit->CountEquipmentTag(Owner, Parent) == Row.ASC->GetGameplayTagCount(Parent);
     };
     const auto Change = [&](bool bAdd, FEffectHandle &Handle) {
         if (bAdd) {
-            Row.ASC->AddLooseGameplayTag(Tag);
-            if (Effects.Apply({0, Owner, Owner, Sequence}, Values) != EEffectResult::Applied) return false;
+            Row.ASC->AddLooseGameplayTags(Granted);
+            if (Effects.Apply({Effects.ApplicationDefinition(Tag), Owner, Owner, Sequence}, Values) != EEffectResult::Applied) return false;
         } else {
-            Row.ASC->RemoveLooseGameplayTag(Tag);
+            Row.ASC->RemoveLooseGameplayTags(Granted);
             if (!Effects.Remove(Handle)) return false;
         }
         FEffectDelivery Delivery;
         FGameplayTag Signal;
         if (!Effects.Poll(Effects.GetTime(), Delivery)) return false;
         Handle = Delivery.Get().Effect.Handle;
-        return Effects.Resolve(Delivery, {Values, {}}, Row.Rule->Context, [](int32, float &) { return true; }, Signal)
+        return Effects.Resolve(Delivery, Rows, Row.Rule->Context, [](int32, float &) { return true; }, Signal)
             && Observe();
     };
 
@@ -665,8 +687,12 @@ bool CheckTagTasks(const FTrial &Trial, const FNativeCast &Row) {
     Watch.Response = GAS_EVENT_SKILL_BEGIN;
     Watch.bOnlyOnce = true;
     const auto Single = Runtime.Give(Owner, FGuid(3, 0, 0, 0), Runtime.Define(Watch, Error));
-    if (!Observe() || !Change(true, Second) || !Change(false, First) || !Change(false, Second)
-        || !Change(true, First) || !Change(false, First)) return false;
+    if (!Observe() || !Change(true, Second) || !Change(false, First) || !Change(false, Second)) return false;
+    Row.ASC->AddLooseGameplayTags(Granted);
+    const auto Gear = Kit->Give(Owner, Slot.Id, Rows, Work, Row.Rule->Context);
+    if (!Gear.IsValid() || !Observe() || !Change(true, First)) return false;
+    Row.ASC->RemoveLooseGameplayTags(Granted);
+    if (!Kit->Revoke(Gear, Owner, Rows, Work, Row.Rule->Context) || !Observe() || !Change(false, First)) return false;
     Add->EndTask();
     Remove->EndTask();
     return Gains == 2 && Losses == 3 && Singles == 1 && Runtime.Revoke(Gain) && Runtime.Revoke(Loss) && Runtime.Revoke(Single)
