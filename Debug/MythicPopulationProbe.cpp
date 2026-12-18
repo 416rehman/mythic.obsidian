@@ -246,6 +246,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
     double Warmup = 60;
     double FarDistance = 8000;
     TOptional<FVector> FixedAnchor;
+    TOptional<FVector> SecondAnchor;
     FRoute Route;
     FVector DestinationFocus = FVector::ZeroVector;
     FString DestinationRegion;
@@ -573,8 +574,9 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         for (int32 Index = 0; Index < Players.Num(); ++Index) {
             const double Angle = UE_TWO_PI * Index / Players.Num();
             const FVector Offset = FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.) * (Players.Num() * Diameter);
+            const FVector& Center = SecondAnchor && (Index & 1) ? SecondAnchor.GetValue() : FixedAnchor.GetValue();
             FJsonObject Evidence;
-            if (!MoveViewer(*Players[Index], FixedAnchor.GetValue(), Offset, Evidence)) return false;
+            if (!MoveViewer(*Players[Index], Center, Offset, Evidence)) return false;
         }
         return true;
     }
@@ -630,9 +632,13 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         Out->SetNumberField(TEXT("agents"), Counts.Agents);
         if (FixedAnchor.IsSet()) {
             VectorField(*Out, TEXT("anchor"), FixedAnchor.GetValue());
+            if (SecondAnchor) VectorField(*Out, TEXT("second_anchor"), SecondAnchor.GetValue());
             double Furthest = 0.;
             for (const auto& Viewer : Viewers.All()) {
-                if (Viewer.bTracksBody) Furthest = FMath::Max(Furthest, FVector::Dist2D(Viewer.Location, FixedAnchor.GetValue()));
+                if (!Viewer.bTracksBody) continue;
+                double Nearest = FVector::Dist2D(Viewer.Location, FixedAnchor.GetValue());
+                if (SecondAnchor) Nearest = FMath::Min(Nearest, FVector::Dist2D(Viewer.Location, SecondAnchor.GetValue()));
+                Furthest = FMath::Max(Furthest, Nearest);
             }
             Out->SetNumberField(TEXT("max_viewer_distance_m"), Furthest / 100.);
         }
@@ -948,18 +954,22 @@ static FDelayedAutoRegisterHelper RegisterProbe(EDelayedRegisterRunPhase::Object
             for (TActorIterator<AMythicSettlement> Town(Params.World); Town; ++Town) Town->ResidentsPerHectare = Density;
         });
     }
-    FString AnchorText;
-    if (FParse::Value(FCommandLine::Get(), TEXT("MythicPopulationQAAnchor="), AnchorText, false)) {
+    const auto ParseAnchor = [](const TCHAR* Key, TOptional<FVector>& Result) {
+        FString AnchorText;
+        if (!FParse::Value(FCommandLine::Get(), Key, AnchorText, false)) return true;
         TArray<FString> Coordinates;
         AnchorText.ParseIntoArray(Coordinates, TEXT(","), false);
         FVector Anchor;
         if (Coordinates.Num() != 3 || !LexTryParseString(Anchor.X, *Coordinates[0]) || !LexTryParseString(Anchor.Y, *Coordinates[1])
                 || !LexTryParseString(Anchor.Z, *Coordinates[2]) || Anchor.ContainsNaN()) {
-            UE_LOG(LogTemp, Error, TEXT("Population QA anchor requires three finite world coordinates: X,Y,Z"));
-            return;
+            UE_LOG(LogTemp, Error, TEXT("Population QA expects three finite world coordinates for %s"), Key);
+            return false;
         }
-        Probe->FixedAnchor = Anchor;
-    }
+        Result = Anchor;
+        return true;
+    };
+    if (!ParseAnchor(TEXT("MythicPopulationQAAnchor="), Probe->FixedAnchor)
+        || !ParseAnchor(TEXT("MythicPopulationQASecondAnchor="), Probe->SecondAnchor)) return;
     Probe->Interval = FMath::Clamp(Probe->Interval, 10., 120.);
     Probe->Warmup = FMath::Clamp(Probe->Warmup, 15., 300.);
     Probe->FarDistance = FMath::Clamp(Probe->FarDistance, 2000., 30000.);
