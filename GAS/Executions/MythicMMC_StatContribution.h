@@ -24,6 +24,7 @@ public:
 
     /** Converts a resolved bonus fraction into GAS's complete multiplicative factor, with a neutral invalid fallback. */
     static float MakeMultiplicativeFactor(float Contribution);
+    const FGameplayAttribute &GetTargetAttribute() const { return TargetAttribute; }
 
     virtual float CalculateBaseMagnitude_Implementation(const FGameplayEffectSpec &Spec) const override;
 

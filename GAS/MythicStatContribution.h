@@ -66,16 +66,13 @@ struct FMythicStatContributionRules {
         return Row.SourceStat.IsValid() && Row.TargetAttribute.IsValid() && Row.PerPoint > 0.0f;
     }
 
-    // What one row contributes at a given value of its source stat, as a fraction.
+    static float ResolveBonus(float StatValue, float PerPoint, float SoftCap, float Ceiling) {
+        const float Raw = FMath::Max(0.f, StatValue) * PerPoint;
+        return Ceiling > 0.f ? MythicCombat::Diminish(Raw, SoftCap, Ceiling) : Raw;
+    }
+
     static float ResolveRow(const FMythicStatContribution &Row, float StatValue) {
-        if (!IsRowLive(Row)) {
-            return 0.0f;
-        }
-        const float Raw = FMath::Max(0.0f, StatValue) * Row.PerPoint;
-        if (Row.CeilingBonus <= 0.0f) {
-            return Raw;
-        }
-        return MythicCombat::Diminish(Raw, Row.SoftCapBonus, Row.CeilingBonus);
+        return IsRowLive(Row) ? ResolveBonus(StatValue, Row.PerPoint, Row.SoftCapBonus, Row.CeilingBonus) : 0.f;
     }
 
     /**

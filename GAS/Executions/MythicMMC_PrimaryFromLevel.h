@@ -5,20 +5,14 @@
 #include "GameplayModMagnitudeCalculation.h"
 #include "MythicMMC_PrimaryFromLevel.generated.h"
 
-/**
- * The level-growth half of a primary stat: the authored player-growth curve sampled at the character's
- * live Level, minus its level-1 value, so it composes additively with the seeded base and with gear.
- *
- * Level is captured non-snapshot from the target: levelling up moves the primary the same frame, and
- * everything derived from it (weapon damage, skill damage, health, armor) follows through the existing
- * contribution effect without another mechanism.
- */
+/** Live combat XP belongs to the recipient, even when someone else grants the effect. */
 UCLASS(Abstract)
 class MYTHIC_API UMythicMMC_PrimaryFromLevel : public UGameplayModMagnitudeCalculation {
     GENERATED_BODY()
 
 public:
     UMythicMMC_PrimaryFromLevel();
+    float GrowthAtLevel(int32 Level) const;
 
     virtual float CalculateBaseMagnitude_Implementation(const FGameplayEffectSpec &Spec) const override;
 
@@ -27,7 +21,6 @@ protected:
     virtual const struct FCurveTableRowHandle *GetGrowthCurve() const PURE_VIRTUAL(UMythicMMC_PrimaryFromLevel::GetGrowthCurve, return nullptr;);
 
     FGameplayEffectAttributeCaptureDefinition XpDef;
-    FGameplayEffectAttributeCaptureDefinition XpMaxDef;
 };
 
 UCLASS()
