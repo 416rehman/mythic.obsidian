@@ -6,6 +6,7 @@
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicNpcAgent.h"
+#include "MassAbilities/Participant.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
 #include "Settings/MythicDecisionSettings.h"
@@ -144,6 +145,11 @@ struct FCohort {
             && Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Subject.Entity).GetEntityId() == Subject.Id;
     }
 };
+
+inline UE::MassAbilities::FParticipant Participant(const FCohort& Group, int32 Index) {
+    const auto Entity = Group.Subjects[Index].Entity;
+    return {uint32(Entity.Index) + 2, uint32(Entity.SerialNumber)};
+}
 }
 
 #endif

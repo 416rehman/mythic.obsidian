@@ -37,8 +37,6 @@ struct FCatalogue {
 
     FCohort Group;
     TArray<FSeries> Series;
-    FGrantStore Store;
-    FEventBatch Batch;
     UMythicClockSubsystem *Clock = nullptr;
 
     static float Health(float Min, float Max, bool bOpen) {
@@ -52,7 +50,6 @@ struct FCatalogue {
         const int32 Pin = UMythicPopulationSettings::Get().HuskPool.HuskLimit(World->GetNetMode());
         const auto Talents = FTalent::Load();
         Series.Reserve(Talents.Num());
-        Batch.Reserve(Samples);
         float Clearance = 0.f;
         for (const auto &Talent : Talents) {
             for (const auto &Rule : Talent.Ability->Triggers) Clearance = FMath::Max(Clearance, Rule.Radius);
@@ -77,8 +74,7 @@ struct FCatalogue {
             const auto &Rule = Rules[0];
             const auto *Status = Registry->FindStatus(Rule.StatusToApply);
             const auto &Gate = Rule.Condition;
-            if (!Status || Rule.EffectToApply || Gate.RequiredFacing != EMythicTriggerFacing::Any
-                || Gate.RequiredWorldTag.IsValid() || Gate.RequiredEventTag.IsValid() || !Gate.SourceQuery.IsEmpty()) {
+            if (!Status || Gate.RequiredWorldTag.IsValid() || Gate.RequiredEventTag.IsValid() || !Gate.SourceQuery.IsEmpty()) {
                 Test.AddError(FString::Printf(TEXT("Uncovered grant shape on %s"), *Talent.Definition->GetName()));
                 return false;
             }
@@ -97,11 +93,21 @@ struct FCatalogue {
             for (auto Tag : Gate.TargetQuery.GetGameplayTagArray()) Row.Tags.AddTag(Tag);
             const auto *GE = Status->EffectToApply.GetDefaultObject();
             if (!GE) return false;
-            const auto Handle = Store.Give(Owner.Id);
+            FStatusReaction Reaction;
+            FText Error;
+            if (!Reaction.Bind(Rule, Error)) {
+                Test.AddError(FString::Printf(TEXT("%s %s"), *Talent.Definition->GetName(), *Error.ToString()));
+                return false;
+            }
             const uint32 Seed = GetTypeHash(Talent.Ability->GetClass()->GetPathName());
             const FGuid Incident(1, 2, 3, Seed);
             const FMythicStatusRoll Roll(*Status, Origin(Stats, {Incident, 0}, Seed), Rule.Duration, GE->GetStackLimitCount());
-            Batch.Reset();
+            if (!Reaction.Give(Group, 0, Incident, Samples)) return false;
+            FMassAbilityContext Open;
+            const bool bSelf = Rule.Target == EMythicTriggerTarget::Self;
+            (bSelf ? Open.Source : Open.Target) = Row.Tags;
+            const FMassAbilityContext Closed;
+            const auto Partner = Participant(Group, 1);
             Row.Attempts.Reserve(Samples);
             int32 Applied = 0;
             for (uint32 Index = 0; Index < Samples; ++Index) {
@@ -114,17 +120,21 @@ struct FCatalogue {
                     Health(Gate.SourceHealthMin, Gate.SourceHealthMax, bOpen),
                     Health(Gate.TargetHealthMin, Gate.TargetHealthMax, bOpen), bResist ? 1.f : 0.f,
                     Index % 2 != 0, bImmune, bOpen});
-                const auto &Tags = bOpen ? Row.Tags : FGameplayTagContainer::EmptyContainer;
-                const bool bEligible = UMythicGA_Triggered::PassesCondition(Gate, {}, {}, {}, Tags, Attempt.SourceHealth, Attempt.TargetHealth);
+                const UE::MassAbilities::FReactionEvent Event{Reaction.Grant.Owner, Partner, Rule.TriggerEvent, Index,
+                    FTimespan::FromSeconds(Time)};
                 const uint32 Base = HashCombine(HashCombine(Seed, Attempt.Parent), 0);
                 const auto Branch = [&](uint64 Count) {
                     return Attempt.bPeriodic ? HashCombine(Base, static_cast<uint32>(Count)) : Base;
                 };
                 const auto Rolls = MythicCombat::FHitRolls(Attempt.Key);
-                Attempt.Result = Store.Dispatch(Handle, Owner.Id, Batch, Index, Trigger(Rule), Time, bEligible,
+                bool bMatches = true;
+                Attempt.Result = Reaction.Deliver(Event, bOpen ? Open : Closed, Attempt.SourceHealth, Attempt.TargetHealth,
                     [&](uint64 Count) { return Rolls.Branch(Branch(Count)).Roll(MythicCombat::ERollLane::Trigger); },
-                    [&](uint64 Count) {
-                        const auto Clause = Branch(Count);
+                    [&](const UE::MassAbilities::FReactionResponse &Response) {
+                        bMatches = Response.Grant.Handle == Reaction.Grant.Handle && Response.Tag == Rule.StatusToApply
+                            && Response.Target == (bSelf ? Reaction.Grant.Owner : Partner) && Response.Duration == Rule.Duration
+                            && Response.Radius == Rule.Radius && Response.MaxTargets == Rule.MaxTargets && Response.Magnitude == Rule.Magnitude;
+                        const auto Clause = Branch(Response.Count);
                         const auto Resist = Rolls.Branch(Clause).Branch(0).Roll(MythicCombat::ERollLane::ResistTrigger);
                         if (!MythicCombat::RollSucceeds(UMythicGA_Triggered::SurviveChanceFromResistance(Attempt.Resistance), Resist)
                             || Attempt.bImmune) return false;
@@ -132,8 +142,9 @@ struct FCatalogue {
                         ++Applied;
                         return true;
                     });
+                if (!bMatches) return false;
             }
-            if (!Store.Revoke(Handle) || !Test.TestTrue(*Talent.Definition->GetName(), Applied > 0)) return false;
+            if (!Reaction.Runtime.Revoke(Reaction.Grant) || !Test.TestTrue(*Talent.Definition->GetName(), Applied > 0)) return false;
         }
         return !Series.IsEmpty() && World->GetActorCount() == Actors && Group.Living->NumActiveHusks() == Pin
             && Group.Matches(0) && Group.Matches(1);

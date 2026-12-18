@@ -16,9 +16,9 @@
 #include "GameplayEffectAggregator.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "MassAbilityEffectRuntime.h"
+#include "MassAbilityReactionRuntime.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
-#include "Tests/GAS/MythicGrantStudy.h"
 #include "Tests/GAS/MythicModifierTrial.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
@@ -133,55 +133,86 @@ struct FBuffAudit {
 struct FDelivery {
     MythicCombat::FHitRollKey Cause;
     int32 Grant;
-    FMythicEntityId Recipient;
+    UE::MassAbilities::FParticipant Recipient;
+    FGameplayTag Tag;
+    UE::MassAbilities::FReactionCause Parent;
 };
 
-bool ReplayRing(FAutomationTestBase& Test, TConstArrayView<FMythicTriggerSpec> Grants, FGuid Incident) {
-    FCohort Group;
+bool ReplayRing(FAutomationTestBase& Test, FCohort& Group, const UMythicItemizationDataRegistrySubsystem& Stats,
+    TConstArrayView<FMythicTriggerSpec> Grants, FGuid Incident) {
+    using namespace UE::MassAbilities;
     if (!Group.Create(Grants.Num(), 0) || !Group.CheckRecipients(Test)) return false;
+    const auto& First = Grants[0];
+    const auto& Buff = *First.EffectToApply.GetDefaultObject();
+    const FModifierTrial Trial{Buff, Buff.Modifiers[0], First.Magnitude, First.Duration, true};
+    FSustainedTrial Effects;
+    FText Error;
+    if (!Effects.Initialize(Error, Stats, Trial, Grants.Num(), Grants.Num(),
+        [&](int32 Index) { return Group.Subjects[Index].Base; })) {
+        Test.AddError(Error.ToString());
+        return false;
+    }
+    FReactionRuntime Runtime{Effects.Program};
+    Runtime.Reserve(Grants.Num(), 1);
+    FMassReactionSpec Rule;
+    Rule.Listen = First.TriggerEvent;
+    Rule.Response = First.TriggerEvent;
+    Rule.Magnitude.Value = First.MagnitudeParameter;
+    Rule.Duration.Value = First.DurationParameter;
+    Rule.EveryNth = First.EveryNthEvent;
+    Rule.Chance.Fixed = First.Chance;
+    Rule.Cooldown.Fixed = First.InternalCooldown;
+    const int32 Definition = Runtime.Define(Rule, Error);
+    if (Definition == INDEX_NONE) {
+        Test.AddError(Error.ToString());
+        return false;
+    }
+    for (int32 Index = 0; Index < Grants.Num(); ++Index) {
+        auto Row = Effects.View(Effects.Rows[Index]);
+        if (!Effects.Program.SetBase(Row, Rule.Magnitude.Value, Grants[Index].Magnitude, Effects.Work)
+            || !Runtime.Give(Participant(Group, Index), Incident, Definition).Handle.IsValid()) return false;
+    }
+
     TArray<FDelivery> Pending;
-    MythicGrantStudy::FGrantStore Store;
-    UE::MassAbilities::FEventBatch Applied;
-    TArray<UE::MassAbilities::FGrantHandle> Handles;
-    for (const auto& Subject : Group.Subjects) Handles.Add(Store.Give(Subject.Id));
-    Pending.Add({{Incident, 0}, 0, Group.Subjects[0].Id});
-    Pending.Add({{Incident, 1}, 0, Group.Subjects[0].Id});
+    Pending.Add({{Incident, 0}, 0, Participant(Group, 0), First.TriggerEvent});
+    Pending.Add({{Incident, 1}, 0, Participant(Group, 0), First.TriggerEvent});
     const int32 Causes = Pending.Num();
+    FReactionBatch Batch;
+    Batch.Reserve(Grants.Num() * Causes, Grants.Num() * Causes);
+    const auto Bytes = Batch.GetAllocatedSize() + Runtime.GetWorkingSize();
     int32 Replays = 0;
+    int32 Applied = 0;
     for (int32 Cursor = 0; Cursor < Pending.Num(); ++Cursor) {
         const FDelivery Step = Pending[Cursor];
         const int32 Index = Step.Grant;
-        if (!Group.Matches(Index) || Group.Subjects[Index].Id != Step.Recipient) return false;
-        const auto& Grant = Grants[Index];
-        const auto Result = Store.Dispatch(Handles[Index], Step.Recipient, Applied, Step.Cause.HitIndex,
-            MythicGrantStudy::Trigger(Grant), 0., true,
-            [&](uint64) { return MythicCombat::FHitRolls(Step.Cause).Roll(MythicCombat::ERollLane::Trigger); },
-            [&](uint64) {
-                const auto& Definition = *Grant.EffectToApply.GetDefaultObject();
-                FGameplayEffectSpec Spec(&Definition, {}, 1.f);
-                Spec.SetSetByCallerMagnitude(Grant.MagnitudeParameter, Grant.Magnitude);
-                Spec.SetSetByCallerMagnitude(Grant.DurationParameter, Grant.Duration);
-                Spec.CalculateModifierMagnitudes();
-                auto& Receipt = Group.Ledger[Index];
-                Receipt.Stacks = FMath::Min(Receipt.Stacks + 1, Definition.GetStackLimitCount());
-                Spec.SetStackCount(Receipt.Stacks);
-                Receipt.Current = FAggregator::StaticExecModOnBaseValue(Group.Subjects[Index].Base, Definition.Modifiers[0].ModifierOp,
-                    Spec.GetModifierMagnitude(0));
+        if (!Group.Matches(Index) || Participant(Group, Index) != Step.Recipient) return false;
+        auto& Row = Effects.Rows[Index];
+        const FReactionEvent Input{Step.Recipient, {}, Step.Tag, Step.Cause.HitIndex, FTimespan::Zero(), 0.f, Step.Parent};
+        const auto Result = Runtime.Dispatch(Batch, Input, {}, Effects.View(Row).Values, {},
+            [&](const FReactionGrant&, uint64) { return MythicCombat::FHitRolls(Step.Cause).Roll(MythicCombat::ERollLane::Trigger); },
+            [&](const FReactionResponse& Response) {
+                if (Response.Target != Step.Recipient || Response.Magnitude != Grants[Index].Magnitude
+                    || Response.Duration != Grants[Index].Duration
+                    || !Effects.Grant(Row, Response.Effect(0, Response.Target, uint64(Applied) + 1))) return false;
+                Group.Ledger[Index] = Row.Receipt();
+                ++Applied;
                 const int32 Next = (Index + 1) % Grants.Num();
-                Pending.Add({Step.Cause, Next, Group.Subjects[Next].Id});
+                Pending.Add({Step.Cause, Next, Participant(Group, Next), Response.Tag, Response.Cause});
                 return true;
             });
-        if (Result == UE::MassAbilities::EDelivery::Replay) ++Replays;
-        else if (Result != UE::MassAbilities::EDelivery::Applied) return false;
+        if (Result == EDelivery::Replay) ++Replays;
+        else if (Result != EDelivery::Applied) return false;
     }
     for (int32 Index = 0; Index < Grants.Num(); ++Index) {
         const auto& Receipt = Group.Ledger[Index];
         if (!Test.TestTrue(TEXT("Independent facts reach each identity once"), Receipt.Stacks == Causes
-                && Receipt.Current == Group.Subjects[Index].Base + Causes * Grants[Index].Magnitude)) return false;
+            && Receipt.Current == Group.Subjects[Index].Base + Causes * Grants[Index].Magnitude)) return false;
     }
-    Test.AddInfo(FString::Printf(TEXT("EffectStudy method=ring grants=%d facts=%d applied=%d suppressed_replays=%d hosts=%d"),
-        Grants.Num(), Causes, Applied.Num(), Replays, Group.Living->NumActiveHusks()));
+    Test.AddInfo(FString::Printf(TEXT("EffectStudy method=ring grants=%d facts=%d applied=%d suppressed_replays=%d hosts=%d reaction_bytes=%llu"),
+        Grants.Num(), Causes, Applied, Replays, Group.Living->NumActiveHusks(), uint64(Bytes)));
     return Test.TestEqual(TEXT("One replay per fact on return"), Replays, Causes)
+        && Test.TestEqual(TEXT("Each admission produced an effect"), Applied, Batch.NumEvents())
+        && Test.TestEqual(TEXT("Preallocated reaction storage"), Batch.GetAllocatedSize() + Runtime.GetWorkingSize(), Bytes)
         && Test.TestEqual(TEXT("No host used to evaluate the ring"), Group.Living->NumActiveHusks(), 0);
 }
 
@@ -765,8 +796,8 @@ bool FMythicMassWorkerIdentity::RunTest(const FString&) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassLineageStudy, "Mythic.GAS.MassExperiment.Propagation",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicMassLineageStudy::RunTest(const FString&) {
-    using namespace MythicEffectStudy;
+namespace MythicEffectStudy {
+bool CompareLineage(FAutomationTestBase& Test, FCohort& Group, const UMythicItemizationDataRegistrySubsystem& Stats) {
     FAbilityCombatFixture Fixture;
     auto* Buff = LoadClass<UGameplayEffect>(nullptr, PowerStack);
     auto* Class = LoadClass<UMythicGA_Triggered>(nullptr,
@@ -829,16 +860,22 @@ bool FMythicMassLineageStudy::RunTest(const FString&) {
         ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Hook);
         if (Applications == 0) break;
         const auto* Child = FMythicGameplayEffectContext::ExtractEffectContext(Next);
-        if (!TestTrue(TEXT("One application at each visited grant preserves lineage"), Applications == 1 && Child
+        if (!Test.TestTrue(TEXT("One application at each visited grant preserves lineage"), Applications == 1 && Child
                 && Child->SourceActivationId == Activation && Child->ReactionGeneration == Index + 1
                 && ASC->GetNumericAttribute(Attribute) == Before + float(Index + 1))) return false;
         ++Delivered;
         Parent = Next;
     }
-    AddInfo(FString::Printf(TEXT("EffectStudy control=distinct_listeners requested=%d delivered=%d blocked=%d"),
+    Test.AddInfo(FString::Printf(TEXT("EffectStudy control=distinct_listeners requested=%d delivered=%d blocked=%d"),
         Length, Delivered, Length - Delivered));
-    return TestTrue(TEXT("An independent first grant can apply the effect"), Delivered > 0)
-        && ReplayRing(*this, Grants, Activation);
+    return Test.TestTrue(TEXT("An independent first grant can apply the effect"), Delivered > 0)
+        && ReplayRing(Test, Group, Stats, Grants, Activation);
+}
+}
+
+bool FMythicMassLineageStudy::RunTest(const FString&) {
+    ADD_LATENT_AUTOMATION_COMMAND(MythicEffectStudy::FStatStudy(*this, &MythicEffectStudy::CompareLineage));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassBuffCatalogueStudy, "Mythic.GAS.MassExperiment.BuffCatalogue",

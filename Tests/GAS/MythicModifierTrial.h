@@ -65,16 +65,12 @@ inline UE::MassAbilities::FEffectPolicy LifetimeOf(const UGameplayEffect& Def) {
     return Policy;
 }
 
-inline UE::MassAbilities::FParticipant Participant(const FCohort& Group, int32 Index) {
-    const auto Entity = Group.Subjects[Index].Entity;
-    return {uint32(Entity.Index) + 2, uint32(Entity.SerialNumber)};
-}
-
 struct FModifierTrial {
     const UGameplayEffect& Effect;
     const FGameplayModifierInfo& Modifier;
     float Magnitude;
     float Duration;
+    bool bEventMagnitude = false;
 
     FGameplayEffectSpec MakeSpec(const FGameplayEffectContextHandle& Context) const {
         FGameplayEffectSpec Spec(&Effect, Context, 1.f);
@@ -226,8 +222,13 @@ struct FSustainedTrial {
             Error = FText::FromString(TEXT("Both caller values need tags."));
             return false;
         }
-        if (Buff.Period.Fixed > 0.f) Buff.Outputs.Add({Stat->StatTag, EMassAbilityOperation::AddBase, 1.f, {}, Caller});
-        else Buff.Modifiers.Add({Stat->StatTag, EMassAbilityOperation::AddBase, 1.f, Caller});
+        const FGameplayTag Capture = Trial.bEventMagnitude ? FGameplayTag{} : Caller;
+        if (Buff.Period.Fixed > 0.f) {
+            Buff.Outputs.Add({Stat->StatTag, EMassAbilityOperation::AddBase, 1.f, {}, Capture, Trial.bEventMagnitude});
+        } else {
+            auto& Change = Buff.Modifiers.Add_GetRef({Stat->StatTag, EMassAbilityOperation::AddBase, 1.f, Capture});
+            Change.bScaleByEvent = Trial.bEventMagnitude;
+        }
         FMassAbilityParameter Parameters[Slots]{{Stat->StatTag}, {Caller, Trial.Magnitude}, {Buff.Duration.Value, Trial.Duration}};
         if (!BindLimits(Registry, Trial.Modifier.Attribute, Parameters, Error)) return false;
         const auto Layout = MakeArrayView(Parameters, Maximum.IsValid() ? int32(Slots) : int32(Capacity));

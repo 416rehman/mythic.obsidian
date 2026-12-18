@@ -11,18 +11,36 @@
 #include "World/Clock/MythicClockSubsystem.h"
 
 namespace MythicGrantStudy {
+using UE::MassAbilities::FReactionCause;
+using UE::MassAbilities::FReactionResponse;
+
 struct FGrant {
     FMythicEntityId Owner;
     FMythicTriggerSpec Rule;
     uint32 Branch = 0;
-    FGrantStore Store;
-    FGrantHandle Handle;
+    FStatusReaction Reaction;
+
+    bool Bind(FAutomationTestBase &Test) {
+        FText Error;
+        if (Reaction.Bind(Rule, Error)) return true;
+        Test.AddError(Error.ToString());
+        return false;
+    }
 
     template<typename ApplyType>
-    EDelivery Deliver(FEventBatch &Batch, const FMythicEntityId &Source, int32 Victim, double Time, ApplyType &&Apply) {
+    EDelivery Deliver(const FCohort &Group, const FMythicEntityId &Source, int32 Victim, double Time,
+            FReactionCause Cause, ApplyType &&Apply) {
+        if (Source != Owner) return EDelivery::Revoked;
         // Each subject has one life in this batch. Sibling deaths can share an incident.
-        return Store.Dispatch(Handle, Source, Batch, Victim, Trigger(Rule), Time, true,
-            [](uint64) { checkNoEntry(); return 0.f; }, Forward<ApplyType>(Apply));
+        const UE::MassAbilities::FReactionEvent Event{Reaction.Grant.Owner, Participant(Group, Victim),
+            Rule.TriggerEvent, uint64(Victim), FTimespan::FromSeconds(Time), 0.f, Cause};
+        bool bValid = true;
+        const auto Result = Reaction.Deliver(Event, {}, 1.f, 0.f, [](uint64) { checkNoEntry(); return 0.f; },
+            [&](const FReactionResponse &Response) {
+                bValid = Response.Target == Event.Other && Response.Tag == Rule.StatusToApply && Response.Duration == Rule.Duration;
+                return bValid && Apply(Response);
+            });
+        return bValid ? Result : EDelivery::Invalid;
     }
 };
 
@@ -62,7 +80,7 @@ struct FHistory {
 
 struct FSearch {
     struct FCandidate {
-        float Distance;
+        double Distance;
         int32 Index;
     };
 
@@ -139,24 +157,30 @@ struct FTrial {
         return Group.Living->NumActiveHusks() == Held && Indices.Num() == Group.Subjects.Num();
     }
 
-    void Select(int32 Victim, TArray<int32> &Recipients) {
+    // A rounded impact distance can turn two different capsule surfaces into an identity tie.
+    double SurfaceDistance(const FVector &Origin, int32 Index) const {
+        const auto &Body = Bodies[Index];
+        return FMath::Max(0., FVector::Dist(Origin, Body.ClosestAxisPoint(Origin)) - Body.Radius);
+    }
+
+    void Select(int32 Victim, const FReactionResponse &Response, TArray<int32> &Recipients) {
         Recipients.Reset();
         FMythicCombatQueryFilter Filter;
         Filter.bIncludeActors = false;
         Filter.SourceEntityId = Grant.Owner;
-        FMythicCombatQueryResolver::QuerySphere(Query, Bodies[Victim].Center, Grant.Rule.Radius, Filter, Hits);
+        FMythicCombatQueryResolver::QuerySphere(Query, Bodies[Victim].Center, Response.Radius, Filter, Hits);
         for (const auto &Hit : Hits) {
             const auto *Index = Indices.Find(Hit.EntityId);
             if (!Index || Hit.MassEntity != Group.Subjects[*Index].Entity || !Group.Matches(*Index)
                 || !UMythicCombatRelationshipLibrary::CanHarm(Group.Fixture.World, Grant.Owner, Hit.EntityId)) continue;
             Recipients.Add(*Index);
-            if (Recipients.Num() == Grant.Rule.MaxTargets) break;
+            if (Recipients.Num() == Response.MaxTargets) break;
         }
     }
 
-    void SelectNearby(int32 Victim, int32 Wave, FSearch &Search, TArray<int32> &Recipients) {
+    void SelectNearby(int32 Victim, const FReactionResponse &Response, int32 Wave, FSearch &Search, TArray<int32> &Recipients) {
         const auto &Origin = Bodies[Victim].Center;
-        const float Radius = Grant.Rule.Radius;
+        const float Radius = Response.Radius;
         const FIntVector Cell(FMath::FloorToInt32(Origin.X / Radius), FMath::FloorToInt32(Origin.Y / Radius),
                               FMath::FloorToInt32(Origin.Z / Radius));
         const TArray<int32> *Nearby = Search.Cells.Find(Cell);
@@ -186,11 +210,8 @@ struct FTrial {
         auto &Nearest = Search.Nearest;
         Nearest.Reset();
         for (const int32 Index : *Nearby) {
-            FVector Point, Normal;
-            float Distance;
-            if (FMythicCombatCapsule::IntersectSphere(Origin, Radius, Bodies[Index], Point, Normal, Distance)) {
-                Nearest.Add({Distance, Index});
-            }
+            const double Distance = SurfaceDistance(Origin, Index);
+            if (Distance <= Radius) Nearest.Add({Distance, Index});
         }
         const auto Before = [&](const FSearch::FCandidate &A, const FSearch::FCandidate &B) {
             if (A.Distance != B.Distance) return A.Distance < B.Distance;
@@ -202,7 +223,7 @@ struct FTrial {
             FSearch::FCandidate Item;
             Nearest.HeapPop(Item, Before, EAllowShrinking::No);
             Recipients.Add(Item.Index);
-            if (Recipients.Num() == Grant.Rule.MaxTargets) break;
+            if (Recipients.Num() == Response.MaxTargets) break;
         }
     }
 
@@ -247,7 +268,7 @@ struct FTrial {
     }
 
     bool Kill(FAutomationTestBase &Test, bool bDetach) {
-        Grant.Handle = Grant.Store.Give(Grant.Owner);
+        if (!Grant.Bind(Test) || !Grant.Reaction.Give(Group, Source, Incident.IncidentId, 1)) return false;
         auto *Sender = Reference(Group, Source);
         auto *Root = Reference(Group, FirstVictim);
         auto *Actor = Root->GetOwnerActor();
@@ -298,19 +319,20 @@ struct FTrial {
         Query.MarkEntityDead(Victim.Entity);
         const auto Wanted = Expected(FirstVictim, Dead);
         if (!Test.TestFalse(TEXT("Nearby eligible subjects"), Wanted.IsEmpty())) return false;
-        FEventBatch Batch;
         TArray<int32> Selected;
         const auto Deliver = [&](FMythicEntityId Id) {
-            return Grant.Deliver(Batch, Id, FirstVictim, When, [&](uint64) {
-                Select(FirstVictim, Selected);
+            return Grant.Deliver(Group, Id, FirstVictim, When, {}, [&](const FReactionResponse &Response) {
+                Select(FirstVictim, Response, Selected);
                 return !Selected.IsEmpty();
             });
         };
         if (Deliver(Other) != EDelivery::Revoked || Deliver(Owner) != EDelivery::Applied
             || Deliver(Owner) != EDelivery::Replay) return false;
-        if (!Grant.Store.Revoke(Grant.Handle)) return false;
-        const auto Replacement = Grant.Store.Give(Owner);
-        if (Deliver(Owner) != EDelivery::Revoked || !Grant.Store.Revoke(Replacement)) return false;
+        auto &Runtime = Grant.Reaction.Runtime;
+        const auto Original = Grant.Reaction.Grant;
+        if (!Runtime.Revoke(Original)) return false;
+        const auto Replacement = Runtime.Give(Original.Owner, Original.Id, Grant.Reaction.Definition);
+        if (Runtime.Revoke(Original) || Deliver(Owner) != EDelivery::Replay || !Runtime.Revoke(Replacement)) return false;
         if (!Test.TestTrue(TEXT("One choice per eligible identity in distance order"), Wanted == Selected)) return false;
 
         int32 Applied = 0;
@@ -365,8 +387,10 @@ struct FTrial {
     }
 
     bool Project(FHistory &Trace, const TSharedRef<FMythicAbilityActionSource> &Stats, bool bBatch) {
-        Grant.Handle = Grant.Store.Give(Grant.Owner);
-        ON_SCOPE_EXIT { Grant.Store.Revoke(Grant.Handle); };
+        if (!Grant.Reaction.Give(Group, Source, Incident.IncidentId, Bodies.Num())) return false;
+        ON_SCOPE_EXIT { Grant.Reaction.Runtime.Revoke(Grant.Reaction.Grant); };
+        TArray<FReactionCause> Causes;
+        Causes.SetNum(Bodies.Num());
         const FPeriodicStatus Effect(*Status);
         const FMythicStatusRoll Roll(*Status, Origin(Stats, Incident, Grant.Branch), Grant.Rule.Duration, Effect.Limit);
         const float Health = StartingHealth();
@@ -379,8 +403,6 @@ struct FTrial {
         TArray<int32> Next;
         FSearch Search;
         if (bBatch) Search.CheckedAt.SetNumZeroed(Bodies.Num());
-        FEventBatch Batch;
-        Batch.Reserve(Bodies.Num());
         Query.Capture(*Group.Fixture.World);
         while (!Victims.IsEmpty()) {
             const double Started = FPlatformTime::Seconds();
@@ -399,16 +421,17 @@ struct FTrial {
             for (int32 Index : Victims) Query.MarkEntityDead(Group.Subjects[Index].Entity);
             Next.Reset();
             Search.Cells.Reset();
+            if (!Group.Matches(Source)) return false;
             for (int32 Index : Victims) {
                 if (!Group.Matches(Index)) return false;
                 bool bValid = true;
-            const auto Result = Grant.Deliver(Batch, Trace.Groups[Index].Source, Index, Time, [&](uint64) {
+                const auto Apply = [&](const FReactionResponse &Response) {
                     if (Trace.Deaths.Num() == Bodies.Num() - 1) return false;
                     const double BeginQuery = FPlatformTime::Seconds();
-                    if (bBatch && Victims.Num() > 1) SelectNearby(Index, Trace.Waves, Search, Targets);
+                    if (bBatch && Victims.Num() > 1) SelectNearby(Index, Response, Trace.Waves, Search, Targets);
                     else {
                         ++Search.Queries;
-                        Select(Index, Targets);
+                        Select(Index, Response, Targets);
                     }
                     const double BeginApply = FPlatformTime::Seconds();
                     Trace.QueryMs += (BeginApply - BeginQuery) * 1000.;
@@ -420,6 +443,7 @@ struct FTrial {
                         auto &Row = Trace.Groups[Recipient];
                         if (!Row.Stacks) Next.Add(Recipient);
                         Row.Source = Grant.Owner;
+                        Causes[Recipient] = Response.Cause;
                         const FKey Key = Cause(Hit);
                         const auto Values = Roll.Resolve(Key, Branch(Hit), Row.Stacks, Row.Damage, Row.Control.Get(-1.f));
                         if (!Effect.Record(Row, Key, Time, Values)) {
@@ -429,7 +453,8 @@ struct FTrial {
                     }
                     Trace.ComposeMs += (FPlatformTime::Seconds() - BeginApply) * 1000.;
                     return !Targets.IsEmpty();
-                });
+                };
+                const auto Result = Grant.Deliver(Group, Trace.Groups[Index].Source, Index, Time, Causes[Index], Apply);
                 if (!bValid || (Result != EDelivery::Applied && Result != EDelivery::Rejected)) return false;
             }
             Next.Sort();
@@ -437,7 +462,7 @@ struct FTrial {
             Trace.WorstMs = FMath::Max(Trace.WorstMs, (FPlatformTime::Seconds() - Started) * 1000.);
         }
         Trace.Queries = Search.Queries;
-        return Batch.Num() == Trace.Deaths.Num();
+        return Grant.Reaction.Batch.NumEvents() == Trace.Deaths.Num();
     }
 
     bool Execute(FAutomationTestBase &Test, const FHistory &Oracle, const FHistory &Trace) {
@@ -505,8 +530,13 @@ struct FTrial {
             const auto &A = Oracle.Applications[Index];
             const auto &B = Trace.Applications[Index];
             if (A.Victim != B.Victim || A.Recipient != B.Recipient || A.Rank != B.Rank || A.Time != B.Time) {
-                Test.AddError(FString::Printf(TEXT("Application %d expected %d to %d at %g, got %d to %d at %g"),
-                    Index, A.Victim, A.Recipient, A.Time, B.Victim, B.Recipient, B.Time));
+                const auto Describe = [&](int32 Victim, int32 Recipient) {
+                    const double Distance = SurfaceDistance(Bodies[Victim].Center, Recipient);
+                    return FString::Printf(TEXT("%d to %d (%s) distance=%.17g rounded=%.9g radius=%.9g"),
+                        Victim, Recipient, *Group.Subjects[Recipient].Id.GetAuthorityGuid().ToString(), Distance, float(Distance), Bodies[Recipient].Radius);
+                };
+                Test.AddError(FString::Printf(TEXT("Application %d expected %s rank %d at %g, got %s rank %d at %g"),
+                    Index, *Describe(A.Victim, A.Recipient), A.Rank, A.Time, *Describe(B.Victim, B.Recipient), B.Rank, B.Time));
                 return false;
             }
         }
@@ -527,6 +557,7 @@ struct FTrial {
         FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRadius="), Grant.Rule.Radius);
         if (Repeats < 1 || !FMath::IsFinite(Grant.Rule.Duration) || !FMath::IsFinite(Grant.Rule.Radius)
             || Grant.Rule.Radius <= 0.f || Grant.Rule.MaxTargets < 0) return false;
+        if (!Grant.Bind(Test)) return false;
         FHistory Oracle;
         Plan(Oracle);
         if (Oracle.Applications.IsEmpty()) return false;
