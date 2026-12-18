@@ -2,6 +2,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
+#include "Abilities/Tasks/AbilityTask_WaitGameplayTag.h"
 #include "GAS/Abilities/MythicAbilityCost_Stamina.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
@@ -25,6 +26,7 @@
 #include "Tests/Combat/MythicSessionRulesTestGameState.h"
 #include "Tests/GAS/MythicCastTimingProbe.h"
 #include "Tests/GAS/MythicEffectStudy.h"
+#include "Tests/GAS/MythicGA_RuneTestTypes.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "TimerManager.h"
 #include "UObject/StrongObjectPtr.h"
@@ -551,6 +553,92 @@ struct FTrial {
 
 };
 
+bool CheckTagTasks(const FTrial &Trial, const FNativeCast &Row) {
+    const auto *Other = Trial.References.FindByPredicate([&](const FReference &Ref) {
+        return !Row.ASC->HasMatchingGameplayTag(Ref.CooldownTag);
+    });
+    auto *Spec = Row.ASC->FindAbilitySpecFromHandle(Row.Spec);
+    if (!Other || !Spec || !Spec->IsActive()) return false;
+    const auto Tag = Other->CooldownTag;
+    auto *Ability = Spec->GetPrimaryInstance();
+    auto *Gained = NewObject<UMythicRuneTestDeferredTarget>();
+    auto *Lost = NewObject<UMythicRuneTestDeferredTarget>();
+    auto *Once = NewObject<UMythicRuneTestDeferredTarget>();
+    auto *Add = UAbilityTask_WaitGameplayTagAdded::WaitGameplayTagAdd(Ability, Tag);
+    auto *Remove = UAbilityTask_WaitGameplayTagRemoved::WaitGameplayTagRemove(Ability, Tag);
+    Add->Added.AddDynamic(Gained, &UMythicRuneTestDeferredTarget::Fire);
+    Remove->Removed.AddDynamic(Lost, &UMythicRuneTestDeferredTarget::Fire);
+    Add->ReadyForActivation();
+    Remove->ReadyForActivation();
+
+    const auto Owner = Row.Source;
+    FReactionRuntime Runtime(Trial.Program);
+    FReactionBatch Batch;
+    FText Error;
+    FMassReactionSpec Watch;
+    Watch.Listen = Tag;
+    Watch.Trigger = EMassReactionTrigger::TagAdded;
+    Watch.Response = GAS_EVENT_SKILL_BEGIN;
+    const auto Gain = Runtime.Give(Owner, FGuid(1, 0, 0, 0), Runtime.Define(Watch, Error));
+    Watch.Trigger = EMassReactionTrigger::TagRemoved;
+    Watch.Response = GAS_EVENT_SKILL_END;
+    const auto Loss = Runtime.Give(Owner, FGuid(2, 0, 0, 0), Runtime.Define(Watch, Error));
+    FEffectRuntime Effects(Trial.Program);
+    FMassEffectSpec Buff;
+    Buff.Lifetime = EMassEffectLifetime::Infinite;
+    Buff.GrantedTags.AddTag(Tag);
+    if (!Effects.Compile(MakeArrayView(&Buff, 1), Error)) return false;
+
+    uint64 Sequence = 0;
+    FModifierValue Values[]{{Row.Rule->Before, Row.Rule->Before}};
+    int32 Gains = 0, Losses = 0, Singles = 0;
+    const auto Observe = [&] {
+        FMassAbilityContext Context = Row.Rule->Context;
+        Effects.AppendTags(Owner, Context.Source);
+        const auto Fact = FReactionEvent::Observe(Owner, ++Sequence, Effects.GetTime());
+        Runtime.Dispatch(Batch, Fact, Context, Values, {}, [](const FReactionGrant &, uint64) { return 0.f; },
+            [&](const FReactionResponse &Response) {
+                if (Response.Grant.Id == Gain.Id) ++Gains;
+                else if (Response.Grant.Id == Loss.Id) ++Losses;
+                else ++Singles;
+                return true;
+            });
+        return Gained->Fires == Gains && Lost->Fires == Losses && Once->Fires == Singles
+            && Effects.CountTag(Owner, Tag) == Row.ASC->GetGameplayTagCount(Tag);
+    };
+    const auto Change = [&](bool bAdd, FEffectHandle &Handle) {
+        if (bAdd) {
+            Row.ASC->AddLooseGameplayTag(Tag);
+            if (Effects.Apply({0, Owner, Owner, Sequence}, Values) != EEffectResult::Applied) return false;
+        } else {
+            Row.ASC->RemoveLooseGameplayTag(Tag);
+            if (!Effects.Remove(Handle)) return false;
+        }
+        FEffectDelivery Delivery;
+        FGameplayTag Signal;
+        if (!Effects.Poll(Effects.GetTime(), Delivery)) return false;
+        Handle = Delivery.Get().Effect.Handle;
+        return Effects.Resolve(Delivery, {Values, {}}, Row.Rule->Context, [](int32, float &) { return true; }, Signal)
+            && Observe();
+    };
+
+    FEffectHandle First, Second;
+    if (!Observe() || !Change(true, First)) return false;
+    auto *Immediate = UAbilityTask_WaitGameplayTagAdded::WaitGameplayTagAdd(Ability, Tag, nullptr, true);
+    Immediate->Added.AddDynamic(Once, &UMythicRuneTestDeferredTarget::Fire);
+    Immediate->ReadyForActivation();
+    Watch.Trigger = EMassReactionTrigger::TagAdded;
+    Watch.Response = GAS_EVENT_SKILL_BEGIN;
+    Watch.bOnlyOnce = true;
+    const auto Single = Runtime.Give(Owner, FGuid(3, 0, 0, 0), Runtime.Define(Watch, Error));
+    if (!Observe() || !Change(true, Second) || !Change(false, First) || !Change(false, Second)
+        || !Change(true, First) || !Change(false, First)) return false;
+    Add->EndTask();
+    Remove->EndTask();
+    return Gains == 2 && Losses == 3 && Singles == 1 && Runtime.Revoke(Gain) && Runtime.Revoke(Loss) && Runtime.Revoke(Single)
+        && Change(true, First) && Change(false, First);
+}
+
 struct FComparison {
     TArray<FNativeCast> Casters;
     TArray<FParticipant> Subjects;
@@ -895,6 +983,8 @@ struct FComparison {
         GasCommit = FPlatformTime::Seconds() - Before;
         GasWorstFrame = GasCommit;
         GasDrain = 0.;
+        if (Pass == 0 && !Test.TestTrue(TEXT("Match native tag tasks across overlapping grants, withdrawal and cancellation"),
+                CheckTagTasks(Trial, Casters[0]))) return false;
         for (const auto &Row : Casters) {
             const auto *Cooldown = Row.ASC->GetActiveGameplayEffect(Row.Debt);
             FTimespan Duration;
