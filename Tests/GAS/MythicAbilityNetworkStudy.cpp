@@ -12,7 +12,8 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicMassSignals.h"
 #include "Mass/Tags/MythicMassTags.h"
-#include "MassAbilityStep.h"
+#include "MassAbilityLoadout.h"
+#include "MassAbilitySet.h"
 #include "MassAbilityLink.h"
 #include "MassEntityView.h"
 #include "MassSignalSubsystem.h"
@@ -294,43 +295,110 @@ struct FPeer {
     FServer &Stream() const { return *Link->Publisher(); }
 };
 
+struct FBindings {
+    FGrantHandle Skill;
+    FGrantHandle Gear;
+    FGrantHandle Command;
+    FModifierValue Values[2];
+    FModifierInput Roll;
+
+    FMassAbilityRows Rows() { return {Values, MakeArrayView(&Roll, 1)}; }
+};
+
 struct FCasts {
-    FMassAbilityProgram Program;
-    FActionRuntime Actions{Program};
-    int32 Definition = INDEX_NONE;
+    TUniquePtr<FAbilityLoadout> Loadout;
+    FMassAbilityWorkspace Work;
+    FReactionBatch Batch;
+    FGuid Skill, Gear;
+    FName Command;
+    int32 DeniedCosts = 0;
+    int32 PaidSignals = 0;
+    int32 Revocations = 0;
 
-    bool Initialize() {
-        const FMassAbilityParameter Parameters[]{{GAS_SETBYCALLER_GENERIC}, {GAS_SETBYCALLER_COST}};
+    bool Initialize(const FScenario &Setup) {
+        auto *Profile = NewObject<UMassAbilityProfile>();
+        Profile->Parameters = {{GAS_SETBYCALLER_GENERIC, float(Setup.Limit)}, {GAS_SETBYCALLER_COST, float(Setup.Price(EVariant::Standard))}};
+        Command = Setup.Effect().GetClass()->GetFName();
+        Skill = FGuid::NewDeterministicGuid(Setup.Effect().GetClass()->GetPathName());
+        Gear = FGuid::NewDeterministicGuid(GAS_SETBYCALLER_COST.GetTag().ToString());
+
+        auto *Action = NewObject<UMassAbilityAction>();
+        Action->Action.Costs.Add({GAS_SETBYCALLER_GENERIC, {GAS_SETBYCALLER_COST}});
+        Action->Action.Tasks.Add({{}, {}, GAS_EVENT_SKILL_BEGIN, EMassAbilityResponse::Complete, {GAS_SETBYCALLER_COST}});
+        auto *Grant = NewObject<UMassAbilitySet>();
+        Grant->Actions.Add(Command, Action);
+
+        auto *Equipment = NewObject<UMassAbilitySet>();
+        Equipment->Modifiers = NewObject<UMassAbilityRuleSet>();
+        auto &Rule = Equipment->Modifiers->Modifiers.AddDefaulted_GetRef();
+        Rule.Parameter = GAS_SETBYCALLER_COST;
+        Rule.Operation = EMassAbilityOperation::Override;
+        Rule.Magnitude = Setup.Price(EVariant::Standard);
+        auto *Listener = NewObject<UMassAbilityReaction>();
+        Listener->Reaction.Listen = GAS_EVENT_SKILL_BEGIN;
+        Listener->Reaction.Response = GAS_EVENT_SKILL_END;
+        Listener->Reaction.Magnitude.Fixed = 1.f;
+        Listener->Reaction.bScaleEvent = true;
+        Equipment->Reactions.Add(GAS_EVENT_SKILL_END.GetTag().GetTagName(), Listener);
+
+        const FAbilitySetSource Sources[]{{Skill, Grant}, {Gear, Equipment}};
         FText Error;
-        if (!Program.Compile(Parameters, {}, Error)) return false;
-        FMassAbilityActionSpec Spec;
-        Spec.Costs.Add({Parameters[0].Key, {Parameters[1].Key}});
-        Definition = Actions.Define(Spec, Error);
-        return Definition != INDEX_NONE;
+        Loadout = FAbilityLoadout::Compile(*Profile, Sources, Error);
+        if (!Loadout) UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy sets %s"), *Error.ToString());
+        return Loadout.IsValid();
     }
 
-    FGrantHandle Grant(FSubject Subject) {
-        return Actions.Give(Subject, Definition);
+    bool Equip(FSubject Subject, FBindings &State, bool bWithGear) {
+        const auto Rows = State.Rows();
+        if (!Loadout->Initialize(Rows, {}, Work)) return false;
+        State.Skill = Loadout->Give(Subject, Skill, Rows, Work);
+        State.Command = Loadout->Action(State.Skill, Command);
+        if (bWithGear) State.Gear = Loadout->Give(Subject, Gear, Rows, Work);
+        return State.Command.IsValid() && (!bWithGear || State.Gear.IsValid());
     }
 
-    bool Pay(const FActionRequest &Request, int32 &Points, int32 Cost, bool bForecast) {
-        const float Amount = float(Points);
-        FModifierValue Values[]{{Amount, Amount}, {float(Cost), float(Cost)}};
-        const FMassAbilityRows Rows{Values, {}};
+    bool Withdraw(FSubject Subject, FBindings &State) {
+        for (auto Handle : {State.Gear, State.Skill}) {
+            if (!Loadout->Revoke(Handle, Subject, State.Rows(), Work)) return false;
+            ++Revocations;
+        }
+        return !Loadout->Actions.IsBound(State.Command);
+    }
+
+    bool Pay(const FActionRequest &Request, FBindings &State, int32 &Points, int32 Cost, bool bForecast) {
+        // Resolve a per-use roll on scratch rows. Denials and prediction replay leave the equipped copy unchanged.
+        FBindings Pending = State;
+        const auto Rows = Pending.Rows();
+        if (!Loadout->Program.SetBase(Rows, GAS_SETBYCALLER_GENERIC, float(Points), Work)
+            || !Loadout->Program.SetMagnitude(Rows, Gear, 0, float(Cost), Work)) return false;
+
+        auto &Actions = Loadout->Actions;
         if (bForecast) {
-            if (Actions.Forecast(Request, Rows, {}) != EActionResult::Accepted) return false;
+            const auto Result = Actions.Forecast(Request, Rows, {});
+            if (Result == EActionResult::Cost) ++DeniedCosts;
+            if (Result != EActionResult::Accepted) return false;
         } else {
             FActionHandle Cast;
             if (Actions.Request(Request, Rows, {}, Cast) != EActionResult::Accepted) return false;
             FActionEvent Event;
             bool bCompleted = false;
+            const int32 Before = PaidSignals;
             while (Actions.Poll(Actions.GetTime(), Event)) {
                 if (Event.Handle != Cast || Event.Source != Request.Source || Event.Target != Request.Target) return false;
                 bCompleted = Event.Stage == EActionStage::Completed;
+                if (Event.Stage != EActionStage::Signal) continue;
+                const FReactionEvent Fact{Event.Source, Event.Target, Event.Tag, Request.Input, Event.Time, Event.Magnitude};
+                const auto Response = [&](const FReactionResponse &Result) {
+                    ++PaidSignals;
+                    return Result.Target == Request.Source && Result.Tag == GAS_EVENT_SKILL_END && Result.Magnitude == Cost;
+                };
+                if (!Batch.Reset() || Loadout->Reactions.Dispatch(Batch, Fact, {}, Rows.Values, {},
+                    [](auto, auto) { return 0.f; }, Response) != EDelivery::Applied) return false;
             }
-            if (!bCompleted) return false;
+            if (!bCompleted || PaidSignals != Before + 1) return false;
+            State = Pending;
         }
-        Points = int32(Values[0].Current);
+        Points = int32(Pending.Values[0].Current);
         return true;
     }
 };
@@ -340,7 +408,7 @@ struct FCastSource {
     FSubject Subject;
     int32 Points = 0;
     int32 Casts = 0;
-    FGrantHandle Grant;
+    FBindings Sets;
     uint64 Attempts = 0;
 };
 
@@ -731,10 +799,8 @@ struct FRun {
         LastEvent = Fabric->GetTotalEventCount();
         UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy npc_targets=%d player_obstacles=%d"), Recipients.Num(), Players);
         Npc = {Recipients[0].Id, Row(0), Setup.Limit};
-        if (!Casts.Initialize()) return false;
-        Player.Grant = Casts.Grant(Player.Subject);
-        Npc.Grant = Casts.Grant(Npc.Subject);
-        if (!Player.Grant.IsValid() || !Npc.Grant.IsValid()) return false;
+        if (!Casts.Initialize(Setup) || !Casts.Equip(Player.Subject, Player.Sets, true)
+            || !Casts.Equip(Npc.Subject, Npc.Sets, true)) return false;
         const int32 Initial = Living->NumActiveHusks();
         const auto Memory = FResidentMemory::Read();
         const double Begin = FPlatformTime::Seconds();
@@ -912,10 +978,10 @@ struct FRun {
 
     bool Activate(FCastSource &Source, int32 Cost, int64 Received) {
         if ((Setup.Hosts == EHosts::Mass && Effects.Runtime.GetTime().GetTicks() != Received)
-            || Casts.Actions.GetTime().GetTicks() != Received) return false;
-        const FActionRequest Input{Source.Subject, Caster, Source.Grant, ++Source.Attempts};
+            || Casts.Loadout->Actions.GetTime().GetTicks() != Received) return false;
+        const FActionRequest Input{Source.Subject, Caster, Source.Sets.Command, ++Source.Attempts};
         int32 Forecast = Source.Points;
-        if (!Casts.Pay(Input, Forecast, Cost, true)) return false;
+        if (!Casts.Pay(Input, Source.Sets, Forecast, Cost, true) || Forecast != Source.Points - Cost) return false;
         if (!CheckRecipients(Source)) return false;
         TOptional<FGameplayEffectSpec> Spec;
         if (Setup.Hosts != EHosts::Mass) {
@@ -923,7 +989,7 @@ struct FRun {
             float Duration;
             if (!Spec->AttemptCalculateDurationFromDef(Duration) || Duration != Setup.Duration) return false;
         }
-        if (!Casts.Pay(Input, Source.Points, Cost, false) || Forecast != Source.Points) return false;
+        if (!Casts.Pay(Input, Source.Sets, Source.Points, Cost, false) || Forecast != Source.Points) return false;
         ++Source.Casts;
         const bool bApplied = Spec ? Native.Apply(Setup, Recipients, Source, *Spec) : ApplyRows(Source);
         if (!bApplied) {
@@ -985,10 +1051,14 @@ struct FRun {
             return false;
         }
         if (Player.Casts == 2) {
-            if (Denied != 1) return false;
+            if (Denied != 1 || Denied != Casts.DeniedCosts) return false;
             while (Npc.Casts + Player.Casts <= Setup.Limit) {
                 if (!Activate(Npc, Setup.Price(EVariant::Standard), Received)) return false;
             }
+            if (!Casts.Withdraw(Player.Subject, Player.Sets) || !Casts.Withdraw(Npc.Subject, Npc.Sets)) return false;
+            if (Casts.PaidSignals != Player.Casts + Npc.Casts) return false;
+            UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy paid_signals=%d sets_removed=%d unpaid=%d stacks_in_flight=%d"),
+                Casts.PaidSignals, Casts.Revocations, Casts.DeniedCosts, Setup.Limit);
             if (Setup.bChain) {
                 FText Error;
                 if (!Chain.Start(FTimespan(Received), Error)) {
@@ -1065,7 +1135,7 @@ struct FRun {
         FAbilityStep Step;
         int32 Changed = 0;
         for (;;) {
-            const auto Next = Step.Next(Time, Casts.Actions, Effects.Runtime);
+            const auto Next = Step.Next(Time, Casts.Loadout->Actions, Effects.Runtime);
             if (Next == EAbilityStep::Done) return Changed;
             if (Next != EAbilityStep::Effect) {
                 UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy unexpected pending step %d"), int32(Next));
@@ -1219,7 +1289,7 @@ struct FRun {
     void AdvanceEffects(int64 Through) {
         const FTimespan Time(Through);
         FActionEvent Late;
-        if (Setup.Hosts != EHosts::Mass && Casts.Actions.Poll(Time, Late)) {
+        if (Setup.Hosts != EHosts::Mass && Casts.Loadout->Actions.Poll(Time, Late)) {
             UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy unexpected delayed action"));
             return;
         }
@@ -1408,7 +1478,7 @@ struct FObserver {
     FRegion Region;
     bool bPreparing = false;
     FCasts Forecasts;
-    FGrantHandle Grant;
+    FBindings PreviewSets;
     TWeakObjectPtr<UMassAbilityLink> Link;
     FTraffic Traffic;
     TArray<int32> Remaining;
@@ -1754,19 +1824,19 @@ struct FObserver {
                     Predicted, Confirmed, Cancelled, PlayerCues, MassCues, Expirations);
             }
         });
-        if (!Forecasts.Initialize()) {
+        if (!Forecasts.Initialize(Setup) || !Forecasts.Equip(Caster, PreviewSets, false)) {
             UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy forecast setup failed"));
             return;
         }
-        Grant = Forecasts.Grant(Caster);
-        const auto Predict = [this](const FIntent &Input, FPreview &Preview) {
+        const auto Predict = [this, &Setup](const FIntent &Input, FPreview &Preview) {
             const auto Available = Preview.Read(Budget);
             if (Input.Action != CastAction || Input.Instigator != Caster || Input.Target != Caster || !Available) return false;
             int32 Points = int32(*Available);
-            // Predict the base price to exercise server correction and rejection.
-            if (!Forecasts.Pay({Caster, Caster, Grant, 1}, Points, 1, true)) return false;
+            // Without the server's equipment grant, the same command uses its base price.
+            const int32 Cost = Setup.Price(EVariant(Input.Variant));
+            if (!Cost || !Forecasts.Pay({Caster, Caster, PreviewSets.Command, 1}, PreviewSets, Points, Cost, true)) return false;
             Preview.Set(Budget, Points);
-            Preview.Emit({Caster, Applied, 0, 1});
+            Preview.Emit({Caster, Applied, 0, *Available - Points});
             return true;
         };
         if (!Channel.StartReceiver(Schema, Predict)) UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy receiver failed to start"));
