@@ -12,7 +12,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicMassSignals.h"
 #include "Mass/Tags/MythicMassTags.h"
-#include "MassAbilityRuntime.h"
+#include "MassAbilityStep.h"
 #include "MassAbilityLink.h"
 #include "MassEntityView.h"
 #include "MassSignalSubsystem.h"
@@ -974,9 +974,16 @@ struct FRun {
     }
 
     int32 PollChanges(FTimespan Time) {
-        FEffectDelivery Due;
+        FAbilityStep Step;
         int32 Changed = 0;
-        while (Effects.Runtime.Poll(Time, Due)) {
+        for (;;) {
+            const auto Next = Step.Next(Time, Casts.Actions, Effects.Runtime);
+            if (Next == EAbilityStep::Done) return Changed;
+            if (Next != EAbilityStep::Effect) {
+                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy unexpected pending step %d"), int32(Next));
+                return 0;
+            }
+            const auto &Due = Step.Effect;
             const auto &Delivery = Due.Get();
             const auto &Spec = Delivery.Effect.Spec;
             const int32 Index = int32(Spec.Target.Number - FirstRecipient);
@@ -1004,7 +1011,6 @@ struct FRun {
             Record.Bonus = Value.Receipt().Current;
             ReportChange(Index, Left, Deadline);
         }
-        return Changed;
     }
 
     bool EndLifetime(const FRecord &Source) {
@@ -1087,7 +1093,7 @@ struct FRun {
     void AdvanceEffects(int64 Through) {
         const FTimespan Time(Through);
         FActionEvent Late;
-        if (Casts.Actions.Poll(Time, Late)) {
+        if (Setup.Hosts != EHosts::Mass && Casts.Actions.Poll(Time, Late)) {
             UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy unexpected delayed action"));
             return;
         }
