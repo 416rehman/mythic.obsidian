@@ -2,7 +2,7 @@
 
 #include "Engine/NetConnection.h"
 #include "EngineUtils.h"
-#include "MassAbilities/Timeline.h"
+#include "MassAbilityRuntime.h"
 #include "MassAbilityLink.h"
 #include "Misc/CommandLine.h"
 #include "Misc/DelayedAutoRegister.h"
@@ -14,6 +14,7 @@
 DEFINE_LOG_CATEGORY_STATIC(LogAbilityStudy, Log, All);
 
 namespace MythicAbilityStudy {
+using namespace UE::MassAbilities;
 using namespace UE::MassAbilities::Sync;
 
 // Each connection sees the instigator and numbered recipients. Observers have their own private input slot.
@@ -23,6 +24,7 @@ constexpr FSubject Viewer{2, 1};
 constexpr uint32 FirstRecipient = Viewer.Number + 1;
 constexpr FAddress Phase{Caster, 1};
 constexpr FAddress Budget{Caster, 2};
+constexpr FAddress AppliedAt{Caster, 3};
 constexpr uint32 Power = 3;
 constexpr uint32 Layers = 4;
 constexpr uint32 CastAction = 1;
@@ -36,6 +38,8 @@ constexpr int64 Expired = 3;
 constexpr int64 Replaced = 4;
 constexpr int64 Complete = 5;
 
+enum class EVariant : uint32 { Standard, Heavy, Exhaust };
+
 FSubject Row(int32 Index, uint32 Generation = 1) {
     return {FirstRecipient + uint32(Index), Generation};
 }
@@ -47,6 +51,7 @@ struct FScenario {
     float Magnitude = 0;
     uint32 Seed = 0;
     bool bBubble = false;
+    bool bLoseStack = false;
     TStrongObjectPtr<UClass> Buff;
     int32 Limit = 0;
 
@@ -61,7 +66,27 @@ struct FScenario {
         Buff.Reset(LoadClass<UGameplayEffect>(nullptr, MythicEffectStudy::PowerStack));
         if (!Buff.IsValid() || !MythicEffectStudy::HasSharedModifier(Effect())) return false;
         Limit = Effect().GetStackLimitCount();
-        return Limit >= 3 && Count > 1 && Viewers > 0 && Duration > 0.f && Magnitude > 0.f;
+        const auto Expiry = Effect().GetStackExpirationPolicy();
+        bLoseStack = Expiry == EGameplayEffectStackingExpirationPolicy::RemoveSingleStackAndRefreshDuration;
+        return (bLoseStack || Expiry == EGameplayEffectStackingExpirationPolicy::ClearEntireStack)
+            && Effect().StackDurationRefreshPolicy == EGameplayEffectStackingDurationPolicy::RefreshOnSuccessfulApplication
+            && Effect().bFactorInStackCount && Limit >= 3 && Count > 1 && Viewers > 0 && Duration > 0.f && Magnitude > 0.f;
+    }
+
+    int32 NextCount(int32 Stacks) const { return bLoseStack ? Stacks - 1 : 0; }
+
+    int64 Deadline(int64 Start, int32 Remaining) const {
+        const int64 Intervals = bLoseStack ? Limit - Remaining : 1;
+        return Start + Intervals * FTimespan::FromSeconds(Duration).GetTicks();
+    }
+
+    int32 Price(EVariant Variant) const {
+        switch (Variant) {
+        case EVariant::Standard: return 1;
+        case EVariant::Heavy: return 2;
+        case EVariant::Exhaust: return Limit;
+        default: return 0;
+        }
     }
 
     float Amount(int32 Index) const {
@@ -114,19 +139,62 @@ struct FPeer {
     FServer &Stream() const { return *Link->Publisher(); }
 };
 
+struct FCasts {
+    FMassAbilityProgram Program;
+    FActionRuntime Actions{Program};
+    int32 Definition = INDEX_NONE;
+
+    bool Initialize() {
+        const FMassAbilityParameter Parameters[]{{GAS_SETBYCALLER_GENERIC}, {GAS_SETBYCALLER_COST}};
+        FText Error;
+        if (!Program.Compile(Parameters, {}, Error)) return false;
+        FMassAbilityActionSpec Spec;
+        Spec.Costs.Add({Parameters[0].Key, {Parameters[1].Key}});
+        Definition = Actions.Define(Spec, Error);
+        return Definition != INDEX_NONE;
+    }
+
+    FGrantHandle Grant(FSubject Subject) {
+        return Actions.Give(Subject, Definition);
+    }
+
+    bool Pay(const FActionRequest &Request, int32 &Points, int32 Cost, bool bForecast) {
+        const float Amount = float(Points);
+        FModifierValue Values[]{{Amount, Amount}, {float(Cost), float(Cost)}};
+        const FMassAbilityRows Rows{Values, {}};
+        if (bForecast) {
+            if (Actions.Forecast(Request, Rows, {}) != EActionResult::Accepted) return false;
+        } else {
+            FActionHandle Cast;
+            if (Actions.Request(Request, Rows, {}, Cast) != EActionResult::Accepted) return false;
+            FActionEvent Event;
+            bool bCompleted = false;
+            while (Actions.Poll(Actions.GetTime(), Event)) {
+                if (Event.Handle != Cast || Event.Source != Request.Source || Event.Target != Request.Target) return false;
+                bCompleted = Event.Stage == EActionStage::Completed;
+            }
+            if (!bCompleted) return false;
+        }
+        Points = int32(Values[0].Current);
+        return true;
+    }
+};
+
 struct FCastSource {
     FMythicEntityId Id;
     FSubject Subject;
-    int32 Points;
+    int32 Points = 0;
     int32 Casts = 0;
+    FGrantHandle Grant;
+    uint64 Attempts = 0;
 };
 
 struct FRecord {
     FMassEntityHandle Entity;
     FMythicEntityId Id;
-    UE::MassAbilities::FEffectHandle Deadline;
     FMythicEntityId Credit;
     int32 Stacks = 0;
+    float Unit = 0;
     float Bonus = 0;
 };
 
@@ -139,7 +207,10 @@ struct FRun {
     int32 Ended = 0;
     int64 Stage = 0;
     int64 LastCast = 0;
-    UE::MassAbilities::FTimeline Clock;
+    TSharedPtr<FMassAbilityAuthority> Authority;
+    FCasts Casts;
+    FActiveEffects Effects;
+    int32 Buff = INDEX_NONE;
     TWeakObjectPtr<UWorld> World;
     double NextSearch = 0.;
 
@@ -168,7 +239,12 @@ struct FRun {
         }
         if (Recipients.Num() != Setup.Count) return false;
         Npc = {Recipients[0].Id, Row(0), Setup.Limit};
-        Clock.Reserve(Setup.Count);
+        if (!Casts.Initialize()) return false;
+        Player.Grant = Casts.Grant(Player.Subject);
+        Npc.Grant = Casts.Grant(Npc.Subject);
+        Buff = Effects.Define(MythicEffectStudy::LifetimeOf(Setup.Effect()));
+        if (Buff == INDEX_NONE || !Player.Grant.IsValid() || !Npc.Grant.IsValid()) return false;
+        Effects.Reserve(Setup.Count);
         UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy selected=%d without_host=%d nearby=%d viewers=%d bubble=%d"),
             Recipients.Num(), WithoutHost, Hits.Num(), Peers.Num(), Setup.bBubble);
         return true;
@@ -183,12 +259,16 @@ struct FRun {
             Server.Publish({Subject, Power}, FPlatformMath::AsUInt(Record.Bonus), EAudience::Public);
             Server.Publish({Subject, Layers}, Record.Stacks, EAudience::Public);
         }
+        if (Stage == Active) Server.Publish(AppliedAt, LastCast, EAudience::Public);
         Server.Publish(Budget, Player.Points, EAudience::Owner);
         Server.Publish(Phase, Stage, EAudience::Public);
     }
 
     bool Activate(FCastSource &Source, int32 Cost, int64 Received) {
-        if (Cost <= 0 || Cost > Source.Points) return false;
+        if (Effects.GetTime().GetTicks() != Received || Casts.Actions.GetTime().GetTicks() != Received) return false;
+        const FActionRequest Input{Source.Subject, Caster, Source.Grant, ++Source.Attempts};
+        int32 Forecast = Source.Points;
+        if (!Casts.Pay(Input, Forecast, Cost, true)) return false;
         const auto &Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
         for (const auto &Record : Recipients) {
             if (!Manager.IsEntityActive(Record.Entity)
@@ -203,26 +283,26 @@ struct FRun {
         if (!Setup.Seed) Spec.CalculateModifierMagnitudes();
         float Duration;
         if (!Spec.AttemptCalculateDurationFromDef(Duration) || Duration != Setup.Duration) return false;
-        const UE::MassAbilities::FTiming Timing{FTimespan::FromSeconds(Duration), FTimespan::Zero()};
-        Source.Points -= Cost;
+        if (!Casts.Pay(Input, Source.Points, Cost, false) || Forecast != Source.Points) return false;
         ++Source.Casts;
-        const FTimespan Start(Received);
+        FEffectSpec Application{Buff, Source.Subject, {}, Input.Input, FTimespan::FromSeconds(Duration)};
         for (int32 I = 0; I < Recipients.Num(); ++I) {
             auto &Record = Recipients[I];
+            Application.Target = Row(I);
+            FEffectEvent Event;
+            if (Effects.Apply(Application, Event) != EApplyResult::Accepted) {
+                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy rejected eligible target %d after payment"), I);
+                return false;
+            }
             Record.Credit = Source.Id;
-            Record.Stacks = FMath::Min(Record.Stacks + 1, Setup.Limit);
+            Record.Stacks = Event.Effect.Spec.Stacks;
             if (Setup.Seed) {
                 Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Setup.Amount(I));
                 Spec.CalculateModifierMagnitudes();
             }
+            Record.Unit = Spec.Modifiers[0].GetEvaluatedMagnitude();
             Spec.SetStackCount(Record.Stacks);
             Record.Bonus = Spec.GetModifierMagnitude(0);
-            if (Record.Deadline.IsValid()) {
-                if (!Clock.Refresh(Record.Deadline, Start, Timing, true)) return false;
-            } else {
-                Record.Deadline = Clock.Schedule(I, Start, Timing);
-                if (!Record.Deadline.IsValid()) return false;
-            }
         }
         LastCast = Received;
         const FCue Cue{Source.Subject, Applied, 0, Cost};
@@ -250,16 +330,18 @@ struct FRun {
             Peer.FinalRevision = Server.GetRevision() + 1;
             return Server.Publish(Phase, Complete, EAudience::Public);
         }
-        if (!Peer.bCaster || Input.Action != CastAction || Stage != Ready || Input.Variant > uint32(Setup.Limit)) return false;
+        if (!Peer.bCaster || Input.Action != CastAction || Stage != Ready) return false;
+        const int32 Cost = Setup.Price(EVariant(Input.Variant));
+        if (!Cost) return false;
         const double Start = FPlatformTime::Seconds();
-        if (!Activate(Player, Input.Variant, Received)) {
+        if (!Activate(Player, Cost, Received)) {
             ++Denied;
             return false;
         }
         if (Player.Casts == 2) {
             if (Denied != 1) return false;
             while (Npc.Casts + Player.Casts <= Setup.Limit) {
-                if (!Activate(Npc, 1, Received)) return false;
+                if (!Activate(Npc, Setup.Price(EVariant::Standard), Received)) return false;
             }
             Stage = Active;
         }
@@ -272,28 +354,50 @@ struct FRun {
         return true;
     }
 
-    void Advance() {
-        const FTimespan Time(Now());
-        UE::MassAbilities::FDue Due;
-        while (Clock.PopDue(Time, Due)) {
-            auto &Record = Recipients[Due.Payload];
-            if (Stage != Active || !Due.bExpired || Record.Credit != Npc.Id || Record.Stacks != Setup.Limit
-                || Due.Time.GetTicks() != LastCast + FTimespan::FromSeconds(Setup.Duration).GetTicks()) {
-                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy wrong deadline, stack count or credit"));
+    void Advance(int64 Through) {
+        if (!Stage) return;
+        const FTimespan Time(Through);
+        FActionEvent Late;
+        if (Casts.Actions.Poll(Time, Late)) {
+            UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy unexpected delayed action"));
+            return;
+        }
+        FEffectEvent Due;
+        int32 Changed = 0;
+        while (Effects.Poll(Time, Due)) {
+            const auto &Spec = Due.Effect.Spec;
+            const int32 Index = int32(Spec.Target.Number - FirstRecipient);
+            if (Stage != Active || !Recipients.IsValidIndex(Index) || Spec.Target != Row(Index)
+                || Spec.Source != Npc.Subject || Spec.Context != Npc.Attempts) {
+                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy wrong expiry identity or credit at %d"), Index);
                 return;
             }
-            ++Ended;
-            Record.Bonus = 0;
-            Record.Stacks = 0;
+            auto &Record = Recipients[Index];
+            const int32 Left = Setup.NextCount(Record.Stacks);
+            const int64 Deadline = Setup.Deadline(LastCast, Left);
+            const auto Expected = Left ? EEffectChange::Reduced : EEffectChange::Expired;
+            if (Record.Credit != Npc.Id || Due.PreviousStacks != Record.Stacks || Due.Change != Expected
+                || Spec.Stacks != (Left ? Left : Record.Stacks) || Due.Time.GetTicks() != Deadline) {
+                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy expiry row=%d stacks=%d expected=%d time=%lld expected=%lld"),
+                    Index, Spec.Stacks, Left, Due.Time.GetTicks(), Deadline);
+                return;
+            }
+            ++Changed;
+            Record.Stacks = Left;
+            Record.Bonus = Left ? GameplayEffectUtilities::ComputeStackedModifierMagnitude(Record.Unit, Left,
+                Setup.Effect().Modifiers[0].ModifierOp) : 0.f;
+            if (!Left) ++Ended;
             for (const auto &Peer : Peers) {
-                Peer->Stream().Emit({Row(Due.Payload), Faded, 0, Due.Time.GetTicks()}, EAudience::Public);
+                if (Peer->Current()) Peer->Stream().Emit({Spec.Target, Faded, uint32(Left), Due.Time.GetTicks()}, EAudience::Public);
             }
         }
-        if (Ended == Setup.Count) {
-            Stage = Expired;
-            for (auto &Peer : Peers) Publish(*Peer);
+        if (!Changed) return;
+        if (Ended == Setup.Count && !Effects.Num()) Stage = Expired;
+        for (auto &Peer : Peers) if (Peer->Current()) Publish(*Peer);
+        UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy decay=%d remaining=%d"), Changed, Recipients[0].Stacks);
+        if (Stage == Expired) {
             UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy expired=%d delivery_lag_ms=%.3f"), Ended,
-                (Time - FTimespan(LastCast)).GetTotalMilliseconds() - Setup.Duration * 1000.);
+                (Time - FTimespan(Setup.Deadline(LastCast, 0))).GetTotalMilliseconds());
         }
     }
 
@@ -307,7 +411,9 @@ struct FRun {
         auto *Link = NewObject<UMassAbilityLink>(&Endpoint);
         Peer->Link = Link;
         Link->RegisterComponent();
-        if (!Link->StartAuthority(Schema, [this] { return Now(); },
+        if (!Authority) Authority = MakeShared<FMassAbilityAuthority>([this] { return Now(); },
+            [this](int64 Through) { Advance(Through); });
+        if (!Link->StartSharedAuthority(Schema, Authority.ToSharedRef(),
             [this, Peer](const FIntent &Input, int64 Received) { return Execute(*Peer, Input, Received); })) {
             UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy authority failed to start"));
             return;
@@ -325,7 +431,6 @@ struct FRun {
 
     void Poll() {
         Peers.RemoveAllSwap([](const auto &Peer) { return !Peer->Current(); });
-        if (Stage == Active) Advance();
         if (Stage == Expired) {
             for (auto &Peer : Peers) {
                 if (Peer->FinalRevision && !Peer->bReported && Peer->Stream().GetAcknowledgedRevision() >= Peer->FinalRevision) {
@@ -354,18 +459,13 @@ struct FRun {
     }
 };
 
-bool Predict(const FIntent &Input, FPreview &Preview) {
-    const auto Points = Preview.Read(Budget);
-    if (Input.Action != CastAction || !Points || *Points < 1) return false;
-    Preview.Set(Budget, *Points - 1);
-    Preview.Emit({Caster, Applied, 0, 1});
-    return true;
-}
-
 struct FObserver {
+    FCasts Forecasts;
+    FGrantHandle Grant;
     TWeakObjectPtr<UMassAbilityLink> Link;
     FTraffic Traffic;
-    TBitArray<> Expirations;
+    TArray<int32> Remaining;
+    int32 Expirations = 0;
     int32 Confirmed = 0;
     int32 Cancelled = 0;
     int32 Predicted = 0;
@@ -378,7 +478,7 @@ struct FObserver {
     bool bRecover = false;
     bool bFinished = false;
 
-    void Play(TConstArrayView<FPlayback> Items) {
+    void Play(TConstArrayView<FPlayback> Items, const FScenario &Setup) {
         for (const auto &Item : Items) {
             const auto &Cue = Item.Notice.Cue;
             if (Item.Mode == EPlayback::Confirm) {
@@ -392,9 +492,15 @@ struct FObserver {
                 else UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy wrong cue source"));
             } else if (Item.Mode == EPlayback::Play && Cue.Event == Faded) {
                 const int32 Index = int32(Cue.Subject.Number - FirstRecipient);
-                if (!Expirations.IsValidIndex(Index) || Expirations[Index] || Cue.Subject != Row(Index)) {
-                    UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy duplicate or invalid expiry"));
-                } else Expirations[Index] = true;
+                const int64 Start = Link->Replica().Confirmed().Read(AppliedAt).Get(0);
+                if (!Start || !Remaining.IsValidIndex(Index) || Cue.Subject != Row(Index) || !Remaining[Index]
+                    || Cue.Instance != uint32(Setup.NextCount(Remaining[Index]))
+                    || Cue.Payload != Setup.Deadline(Start, int32(Cue.Instance))) {
+                    UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy invalid decay target=%d left=%u time=%lld"), Index, Cue.Instance, Cue.Payload);
+                    continue;
+                }
+                Remaining[Index] = int32(Cue.Instance);
+                if (!Cue.Instance) ++Expirations;
             }
         }
     }
@@ -410,18 +516,20 @@ struct FObserver {
         if (Data.Num() != Setup.Count + (bCaster ? 1 : 2)) return false;
         if (Stage == Ready && !bStarted) {
             bStarted = true;
+            Remaining.Init(Setup.Limit, Setup.Count);
             Traffic.Begin(*Link);
             if (!bCaster) return true;
             if (State.Read(Budget) != Setup.Limit) return false;
-            for (uint32 Cost : {2u, uint32(Setup.Limit), 1u}) {
-                if (!Link->Submit({Self, Caster, CastAction, Cost})) return false;
+            for (const auto Variant : {EVariant::Heavy, EVariant::Exhaust, EVariant::Standard}) {
+                if (!Link->Submit({Self, Caster, CastAction, uint32(Variant)})) return false;
             }
             return State.NumPending() == 3 && State.Read(Budget) == Setup.Limit - 3;
         }
         if (Stage == Ready) return true;
         if (Stage == Active || Stage == Expired) {
-            const int32 LayersExpected = Stage == Active ? Setup.Limit : 0;
             for (int32 I = 0; I < Setup.Count; ++I) {
+                const int32 LayersExpected = bStarted ? Remaining[I] : 0;
+                if ((Stage == Active) != (LayersExpected > 0)) return false;
                 const uint32 PowerExpected = FPlatformMath::AsUInt(Setup.Amount(I) * LayersExpected);
                 if (Data.Read({Row(I), Power}) != PowerExpected || Data.Read({Row(I), Layers}) != LayersExpected) return false;
             }
@@ -430,7 +538,7 @@ struct FObserver {
                 return true;
             }
             if (bStarted) {
-                if (!bActive || Expirations.CountSetBits() != Setup.Count || MassCues != Setup.Limit - 1) return false;
+                if (!bActive || Expirations != Setup.Count || MassCues != Setup.Limit - 1) return false;
                 if (bCaster) {
                     if (!bCorrected || Predicted != 3 || Confirmed != 2 || Cancelled != 1 || PlayerCues
                         || Link->Received().Denials != 1 || State.Read(Budget) != Setup.Limit - 3) return false;
@@ -458,15 +566,29 @@ struct FObserver {
     void Start(UMassAbilityLink &Channel, const FScenario &Setup) {
         Link = &Channel;
         Traffic.Begin(Channel);
-        Expirations.Init(false, Setup.Count);
-        Channel.OnPlayback.AddRaw(this, &FObserver::Play);
+        Channel.OnPlayback.AddLambda([this, &Setup](TConstArrayView<FPlayback> Items) { Play(Items, Setup); });
         Channel.OnFrame.AddLambda([this, &Setup](const FUpdate &Frame) {
             if (!Inspect(Frame, Setup)) {
                 UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy mismatch rev=%llu phase=%lld rows=%d predicted=%d confirmed=%d cancelled=%d player=%d npc=%d expired=%d"),
                     Frame.Revision, Link->Replica().Read(Phase).Get(0), Link->Replica().Confirmed().Num(),
-                    Predicted, Confirmed, Cancelled, PlayerCues, MassCues, Expirations.CountSetBits());
+                    Predicted, Confirmed, Cancelled, PlayerCues, MassCues, Expirations);
             }
         });
+        if (!Forecasts.Initialize()) {
+            UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy forecast setup failed"));
+            return;
+        }
+        Grant = Forecasts.Grant(Caster);
+        const auto Predict = [this](const FIntent &Input, FPreview &Preview) {
+            const auto Available = Preview.Read(Budget);
+            if (Input.Action != CastAction || Input.Instigator != Caster || Input.Target != Caster || !Available) return false;
+            int32 Points = int32(*Available);
+            // Predict the base price to exercise server correction and rejection.
+            if (!Forecasts.Pay({Caster, Caster, Grant, 1}, Points, 1, true)) return false;
+            Preview.Set(Budget, Points);
+            Preview.Emit({Caster, Applied, 0, 1});
+            return true;
+        };
         if (!Channel.StartReceiver(Schema, Predict)) UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy receiver failed to start"));
     }
 };

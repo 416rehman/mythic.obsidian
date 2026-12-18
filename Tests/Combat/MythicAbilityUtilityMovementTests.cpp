@@ -3,10 +3,7 @@
 #include "Tests/Combat/MythicUtilityWindowTestProbe.h"
 #include "Tests/Combat/MythicAbilityWindowTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
-#include "Components/BoxComponent.h"
-#include "Components/CapsuleComponent.h"
-#include "GameFramework/CharacterMovementComponent.h"
-#include "GameFramework/WorldSettings.h"
+#include "Tests/Combat/MythicAbilityTravelFixture.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "Misc/ScopeExit.h"
@@ -81,20 +78,10 @@ public:
             const FGuid Action=Window->BeginAbilityAction(TEXT("Escape"));
             if (!Test->TestTrue(TEXT("real travel starts through owned preparation"),Window->StartPreparedUtilityEscape(Action,Window->EscapePreparation))) return true;
             if (Scenario==1) {
-                Obstacle=World->SpawnActor<AActor>(); auto* Box=NewObject<UBoxComponent>(Obstacle.Get());
-                Obstacle->SetRootComponent(Box); Obstacle->AddInstanceComponent(Box);
-                Box->SetBoxExtent(FVector(10,300,100)); Box->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-                Box->SetCollisionObjectType(ECC_WorldStatic); Box->SetCollisionResponseToAllChannels(ECR_Block);
-                Box->RegisterComponent(); Obstacle->SetActorLocation(FVector(-170,0,100));
+                Obstacle=MythicAbilityTravel::Box(World,FVector(-170,0,100),FVector(10,300,100));
             }
         }
-        constexpr float StepSeconds=1.0f/60.0f;
-        // Without a client sending moves the server would never advance the root motion source.
-        if (!Avatar->IsLocallyControlled() && !Move->ForcePositionUpdate(StepSeconds)) {
-            Test->AddError(TEXT("Remote utility movement could not advance"));
-            return true;
-        }
-        World->Tick(LEVELTICK_All,StepSeconds);
+        if (!Test->TestTrue(TEXT("Utility movement advances"),MythicAbilityTravel::Advance(*Avatar))) return true;
         if (++Frames<36) return false;
         Test->AddInfo(FString::Printf(TEXT("Utility travel scenario%d: location%s, receipts%d, begin%d/end%d, world%.3f, rootmotion%d"),
             Scenario,*Avatar->GetActorLocation().ToString(),Receipts.Num(),Begins,Ends,World->GetTimeSeconds(),Move->GetRootMotionSource(TEXT("UtilityEscape")).IsValid()));
@@ -138,27 +125,12 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     ON_SCOPE_EXIT { if (!bLatentOwnsWorld) DestroyOwnedAbilityTestWorld(Game); };
     auto* World=Game->GetWorld();
     World->SetShouldTick(false);
-    const auto Box=[&](FVector Location,FVector Extent) {
-        auto* Actor=World->SpawnActor<AActor>(); auto* Component=NewObject<UBoxComponent>(Actor);
-        Actor->SetRootComponent(Component); Actor->AddInstanceComponent(Component);
-        Component->SetBoxExtent(Extent); Component->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-        Component->SetCollisionObjectType(ECC_WorldStatic); Component->SetCollisionResponseToAllChannels(ECR_Block);
-        Component->RegisterComponent(); Actor->SetActorLocation(Location); return Actor;
-    };
-    Box(FVector(0,0,-50),FVector(1500,1500,50));
     auto* Player=World->SpawnActor<AMythicPlayerState>(); InitializeAbilityTestPlayer(Player);
     auto* Avatar=InitializeAbilityTestAvatar(Player);
     if (!TestNotNull(TEXT("real movable character exists"),Avatar)) return false;
-    if (!Avatar->IsLocallyControlled()) {
-        Avatar->SetAutonomousProxy(true);
-        if (!TestTrue(TEXT("server owns a remote player"),Avatar->HasAuthority() && Avatar->GetRemoteRole()==ROLE_AutonomousProxy)) return false;
-    }
-    World->GetWorldSettings()->NotifyBeginPlay();
-    if (!TestTrue(TEXT("isolated travel world actually begins its actor lifecycle"),World->HasBegunPlay() && Avatar->HasActorBegunPlay())) return false;
+    if (!TestTrue(TEXT("Travel world begins with a possessed character"),MythicAbilityTravel::Begin(*Avatar,1500))) return false;
     auto* Capsule=Avatar->GetCapsuleComponent(); auto* Move=Avatar->GetCharacterMovement();
-    Capsule->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics); Capsule->SetCollisionResponseToAllChannels(ECR_Block);
-    const FVector Start(0,0,Capsule->GetScaledCapsuleHalfHeight()+2);
-    Avatar->SetActorLocation(Start); Avatar->SetActorRotation(FRotator::ZeroRotator); Move->SetMovementMode(MOVE_Walking);
+    const FVector Start=Avatar->GetActorLocation();
     auto* ASC=Player->GetMythicAbilitySystemComponent(); auto* Skills=Player->GetSkillComponent();
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(),200);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(),200);
@@ -191,7 +163,7 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     TestEqual(TEXT("repeated cancellation cannot publish again"),Receipts.Num(),1);
     Avatar->ConsumeMovementInputVector(); Avatar->SetActorLocation(Start); Move->SetMovementMode(MOVE_Walking);
-    auto* Wall=Box(FVector(-70,0,100),FVector(10,300,100));
+    auto* Wall=MythicAbilityTravel::Box(World,FVector(-70,0,100),FVector(10,300,100));
     const float Before=ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute());
     const int32 Uses=Skills->GetSkillUses(Definition);
     TryActivateTestWindow(*ASC, Spec->Handle);

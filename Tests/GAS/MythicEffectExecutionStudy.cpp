@@ -12,7 +12,6 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GameplayEffect.h"
 #include "GameplayEffectAggregator.h"
-#include "MassAbilities/Timeline.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Tests/GAS/MythicGrantStudy.h"
@@ -36,10 +35,18 @@ struct FBuffAudit {
         const auto Native = Trial.MakeSpec(Reference.MakeEffectContext());
         FGameplayEffectSpec Shared = Trial.MakeSpec({});
         Shared.CalculateModifierMagnitudes();
+        using namespace UE::MassAbilities;
+        FActiveEffects Active;
+        const FEffectSpec Application{Active.Define(LifetimeOf(Effect)), {1, 1}, {1, 1}, 0, FTimespan::FromSeconds(Trial.Duration)};
+        TArray<FEffectHandle> Projected;
+        FEffectEvent Event;
         TArray<FActiveGameplayEffectHandle> Handles;
         const auto Matches = [&](int32 Count) {
-            Shared.SetStackCount(bCombine && Count ? Count : 1);
-            const float Magnitude = Shared.GetModifierMagnitude(0) * (bCombine && Count ? 1 : Count);
+            int32 Total = 0;
+            Active.Visit(Application.Target, [&](const FActiveEffect& Row) { Total += Row.Spec.Stacks; });
+            if (!Test.TestEqual(TEXT("Projected copies"), Total, Count)) return false;
+            Shared.SetStackCount(bCombine && Total ? Total : 1);
+            const float Magnitude = Shared.GetModifierMagnitude(0) * (bCombine && Total ? 1 : Total);
             const float Raw = FAggregator::StaticExecModOnBaseValue(Default, Modifier.ModifierOp, Magnitude);
             const float Current = Template->ClampCurrentValue(Attribute, Raw, nullptr);
             const float Actual = Reference.GetNumericAttribute(Attribute);
@@ -56,14 +63,22 @@ struct FBuffAudit {
         for (int32 Round = 1; Round <= Rounds; ++Round) {
             const auto Handle = Reference.ApplyGameplayEffectSpecToSelf(Native);
             if (!Test.TestTrue(TEXT("A duration grant produced a valid handle"), Handle.IsValid())) return false;
-            if (!bCombine || Handles.IsEmpty()) Handles.Add(Handle);
-            else if (!Test.TestTrue(TEXT("The aggregate retained its handle"), Handles[0] == Handle)) return false;
+            if (Active.Apply(Application, Event) != EApplyResult::Accepted) return false;
+            if (!bCombine || Handles.IsEmpty()) {
+                Handles.Add(Handle);
+                Projected.Add(Event.Effect.Handle);
+            } else if (!Test.TestTrue(TEXT("Both aggregates retained their handles"),
+                Handles[0] == Handle && Projected[0] == Event.Effect.Handle)) return false;
             if (!Matches(bCombine ? FMath::Min(Round, Effect.GetStackLimitCount()) : Round)) return false;
         }
         const int32 Copies = bCombine ? Effect.GetStackLimitCount() : Rounds;
         for (int32 Left = Copies - 1; Left >= 0; --Left) {
             Reference.RemoveActiveGameplayEffect(Handles.Last(), 1);
-            if (!bCombine || Left == 0) Handles.Pop(EAllowShrinking::No);
+            if (!Active.Remove(Projected.Last(), Event, 1)) return false;
+            if (!bCombine || Left == 0) {
+                Handles.Pop(EAllowShrinking::No);
+                Projected.Pop(EAllowShrinking::No);
+            }
             if (!Matches(Left)) return false;
         }
         return true;
@@ -126,52 +141,230 @@ bool ReplayRing(FAutomationTestBase& Test, TConstArrayView<FMythicTriggerSpec> G
         && Test.TestEqual(TEXT("No host used to evaluate the ring"), Group.Living->NumActiveHusks(), 0);
 }
 
+struct FTrackedTrial {
+    UE::MassAbilities::FActiveEffects Active;
+    TArray<UE::MassAbilities::FEffectHandle> Handles;
+    UE::MassAbilities::FEffectSpec Request;
+
+    SIZE_T GetWorkingSize() const {
+        return Active.GetWorkingSize() + Handles.GetAllocatedSize();
+    }
+
+    bool Initialize(const FModifierTrial& Trial, int32 Count) {
+        Active.Reserve(Count);
+        Handles.SetNum(Count);
+        Request.Definition = Active.Define(LifetimeOf(Trial.Effect));
+        Request.Source = {1, 1};
+        Request.Duration = FTimespan::FromSeconds(Trial.Duration);
+        return Request.Definition != INDEX_NONE;
+    }
+
+    void Apply(FCohort& Group, const FModifierTrial& Trial) {
+        using namespace UE::MassAbilities;
+        auto Shared = Trial.MakeSpec({});
+        Shared.CalculateModifierMagnitudes();
+        ++Request.Context;
+        for (int32 Index = 0; Index < Handles.Num(); ++Index) {
+            if (!Group.Matches(Index)) continue;
+            Request.Target = Participant(Group, Index);
+            FEffectEvent Event;
+            if (Active.Apply(Request, Event) != EApplyResult::Accepted) {
+                Group.Ledger[Index] = {};
+                continue;
+            }
+            Handles[Index] = Event.Effect.Handle;
+            const int32 Stacks = Event.Effect.Spec.Stacks;
+            Shared.SetStackCount(Stacks);
+            const float Base = Group.Subjects[Index].Base;
+            const float Current = FAggregator::StaticExecModOnBaseValue(Base, Trial.Modifier.ModifierOp, Shared.GetModifierMagnitude(0));
+            Group.Ledger[Index] = {Current, Stacks};
+        }
+    }
+
+    void Remove(FCohort& Group) {
+        for (int32 Index = 0; Index < Handles.Num(); ++Index) {
+            UE::MassAbilities::FEffectEvent Event;
+            if (Group.Matches(Index) && Active.Remove(Handles[Index], Event)
+                && Event.Effect.Spec.Target == Participant(Group, Index) && Event.Effect.Spec.Context == Request.Context)
+                Group.Ledger[Index] = {Group.Subjects[Index].Base, 0};
+        }
+    }
+};
+
 struct FPeriodicRow {
-    FMythicEntityId Source;
+    UE::MassAbilities::FActiveEffects Active;
+    UE::MassAbilities::FActiveEffect Current;
+    int32 Definition = INDEX_NONE;
     FGuid Activation;
-    int32 Stacks = 0;
     float Amount = 0.f;
     float Health = 1.f;
-    UE::MassAbilities::FEffectHandle Timer;
     int32 Pulses = 0;
 
-    bool Grant(UE::MassAbilities::FTimeline& Timeline, const UGameplayEffect& Effect, const FMythicEntityId& Id,
-               FGuid Action, float Magnitude, double Now, double Duration, double Interval) {
-        const auto Start = FTimespan::FromSeconds(Now);
-        const UE::MassAbilities::FTiming Timing{FTimespan::FromSeconds(Duration), FTimespan::FromSeconds(Interval),
-                                                Effect.bExecutePeriodicEffectOnApplication};
-        if (Stacks) {
-            if (!Timeline.Refresh(Timer, Start, Timing, true)) return false;
-        } else {
-            Timer = Timeline.Schedule(0, Start, Timing);
-            if (!Timer.IsValid()) return false;
+    bool Advance(FTimespan Through) {
+        using namespace UE::MassAbilities;
+        FEffectEvent Event;
+        while (Active.Poll(Through, Event)) {
+            if (Event.Effect.Handle != Current.Handle || Event.Effect.Spec.Source != Current.Spec.Source
+                || Event.Effect.Spec.Context != Current.Spec.Context || Event.Effect.Spec.Stacks != Current.Spec.Stacks) return false;
+            if (Event.Change == EEffectChange::Expired) Current = {};
+            else if (Event.Change == EEffectChange::Executed && !Event.Effect.bInhibited) {
+                ++Pulses;
+                Health += Amount * Event.Effect.Spec.Stacks;
+            } else return false;
         }
-        Source = Id;
-        Activation = Action;
-        Stacks = FMath::Min(Stacks + 1, Effect.GetStackLimitCount());
-        Amount = Magnitude;
+        return true;
+    }
+
+    bool Reload() {
+        using namespace UE::MassAbilities;
+        TArray<FSavedEffect> Saved;
+        FEffectEvent Removed;
+        const auto Before = Current;
+        if (!Active.Save(Saved) || Saved.Num() != 1 || !Active.Remove(Before.Handle, Removed) || !Active.Restore(Saved)) return false;
+        Active.Visit(Before.Spec.Target, [&](const FActiveEffect& Effect) { Current = Effect; });
+        return Before.Handle != Current.Handle && Before.Spec.Source == Current.Spec.Source
+            && Before.Spec.Context == Current.Spec.Context && Before.bInhibited == Current.bInhibited;
+    }
+};
+
+// A test world must not consume the timer manager's tick before the comparison steps it.
+void UseStudyClock(UWorld& World, float MaxStep) {
+    World.SetShouldTick(false);
+    World.GetWorldSettings()->MaxUndilatedFrameTime = MaxStep;
+    World.GetTimerManager().Tick(0.f);
+}
+
+void StepClock(UWorld& World, float Seconds) {
+    World.Tick(LEVELTICK_TimeOnly, Seconds);
+    World.GetTimerManager().Tick(Seconds);
+}
+
+class FStackExpiryStudy final : public IAutomationLatentCommand {
+    static constexpr float Interval = 1.f;
+    static constexpr float Amount = 2.5f;
+
+    FAutomationTestBase& Test;
+    FCohort Group;
+    UE::MassAbilities::FActiveEffects Effects;
+    TArray<FGameplayEffectSpec> Captures;
+    const float Initial;
+    FActiveGameplayEffectHandle Handle;
+    UMythicAbilitySystemComponent* Reference = nullptr;
+    int32 Limit = 0;
+    int32 Step = 0;
+    float Base = 0.f;
+
+    bool Start() {
+        using namespace UE::MassAbilities;
+        auto* Class = LoadClass<UGameplayEffect>(nullptr, PowerStack);
+        if (!Class || !Group.Create(3, 0)) return false;
+        const auto& Def = *Class->GetDefaultObject<UGameplayEffect>();
+        Limit = Def.GetStackLimitCount();
+        if (!HasSharedModifier(Def) || Limit <= 0 || !Def.bFactorInStackCount
+            || Def.GetStackExpirationPolicy() != EGameplayEffectStackingExpirationPolicy::RemoveSingleStackAndRefreshDuration) return false;
+
+        UseStudyClock(*Group.Fixture.World, 2.f * Interval);
+        Reference = Group.Fixture.Combatant();
+        Base = Reference->GetNumericAttribute(Def.Modifiers[0].Attribute);
+        auto* First = Group.Fixture.Combatant();
+        auto* Last = Group.Fixture.Combatant();
+        const int32 Definition = Effects.Define(LifetimeOf(Def));
+        for (int32 I = 0; I <= Limit; ++I) {
+            const bool bOverflow = I == Limit;
+            auto* Source = bOverflow ? Last : First;
+            const int32 Index = bOverflow ? 2 : 1;
+            auto Context = Source->MakeEffectContext();
+            auto* Data = FMythicGameplayEffectContext::ExtractEffectContext(Context);
+            if (!Data) return false;
+            Data->StatusSource = Group.Subjects[Index].Id;
+            const FModifierTrial Trial{Def, Def.Modifiers[0], bOverflow ? Amount : Initial, Interval};
+            Captures.Add(Trial.MakeSpec({}));
+            Captures.Last().CalculateModifierMagnitudes();
+            Handle = Source->ApplyGameplayEffectSpecToTarget(Trial.MakeSpec(Context), Reference);
+            FEffectEvent Event;
+            const FEffectSpec Spec{Definition, Participant(Group, Index), Participant(Group, 0), uint64(I), FTimespan::FromSeconds(Interval)};
+            if (!Handle.IsValid() || Effects.Apply(Spec, Event) != EApplyResult::Accepted) return false;
+        }
+        return true;
+    }
+
+    bool Matches() {
+        using namespace UE::MassAbilities;
+        if (Step) {
+            // Cross the timer boundary by one frame. The logical deadline stays exact.
+            StepClock(*Group.Fixture.World, Interval + 1.f / 60.f);
+            FEffectEvent Event;
+            const auto At = FTimespan::FromSeconds(Interval * Step);
+            const auto Expected = Step == Limit ? EEffectChange::Expired : EEffectChange::Reduced;
+            if (!Effects.Poll(At, Event) || Event.Change != Expected || Event.Time != At
+                || Event.Effect.Spec.Source != Participant(Group, 2) || Event.Effect.Spec.Context != uint64(Limit)
+                || Event.PreviousStacks != Limit - Step + 1 || Effects.Poll(At, Event)) return false;
+        }
+
+        const auto* Live = Reference->GetActiveGameplayEffect(Handle);
+        int32 Stacks = 0;
+        float Projection = Base;
+        Effects.Visit(Participant(Group, 0), [&](const FActiveEffect& Value) {
+            if (Value.Spec.Context >= uint64(Captures.Num())) return;
+            auto& Spec = Captures[int32(Value.Spec.Context)];
+            Spec.SetStackCount(Value.Spec.Stacks);
+            Stacks += Value.Spec.Stacks;
+            Projection += Spec.GetModifierMagnitude(0);
+        });
+        const auto* Credit = Live ? FMythicGameplayEffectContext::ExtractEffectContext(Live->Spec.GetContext()) : nullptr;
+        const float Power = Reference->GetNumericAttribute(UMythicAttributeSet_Offense::GetPowerAttribute());
+        const int32 Actual = Reference->GetCurrentStackCount(Handle);
+        const bool bCredit = Stacks ? Credit && Credit->StatusSource == Group.Subjects[2].Id : !Live;
+        const bool bCurrent = Group.Matches(0) && Group.Matches(2);
+        const float Expected = Base + Stacks * Amount;
+        // GAS changes the spec at overflow but refreshes its aggregator only when the count changes.
+        const float Cached = Step ? Expected : Base + Stacks * Initial;
+        const float Applied = Live ? Base + Live->Spec.GetModifierMagnitude(0) : Base;
+        if (bCurrent && bCredit && Stacks == Limit - Step && Actual == Stacks && Projection == Expected
+            && Applied == Expected && Power == Cached) {
+            if (Step <= 1) Test.AddInfo(FString::Printf(TEXT("EffectStudy method=overflow initial=%g step=%d attribute=%g spec=%g projected=%g"),
+                Initial, Step, Power, Applied, Projection));
+            return true;
+        }
+        Test.AddError(FString::Printf(TEXT("Power %g/%g projected %g/%g spec %g stacks %d/%d step %d current %d credit %d"),
+            Power, Cached, Projection, Expected, Applied, Actual, Stacks, Step, bCurrent, bCredit));
+        return false;
+    }
+
+public:
+    FStackExpiryStudy(FAutomationTestBase& InTest, bool bStronger) : Test(InTest), Initial(bStronger ? Amount / 2 : Amount) {}
+
+    bool Update() override {
+        if (!Step && !Test.TestTrue(TEXT("Power effect accepted a new source at overflow"), Start())) return true;
+        if (!Test.TestTrue(FString::Printf(TEXT("Power, count, deadline and source at interval %d"), Step), Matches())) return true;
+        if (Step++ < Limit) return false;
+        Test.TestEqual(TEXT("No Mass host acquired"), Group.Living->NumActiveHusks(), 0);
+        Test.AddInfo(FString::Printf(TEXT("EffectStudy method=decay stages=%d applications=%d"), Step, Limit + 1));
         return true;
     }
 };
 
 class FPeriodicStudy final : public IAutomationLatentCommand {
+    enum class EStep { None, Pause, Load, Resume, Remove };
     struct FStep {
         float Time;
         int32 Source = 0;
         float Amount = 0.f;
+        EStep Action = EStep::None;
     };
 
-    // Times are multiples of the period. The long step crosses two pulses before expiry.
+    // Times are multiples of the shipped period. One late frame crosses two pulses.
     static constexpr FStep Steps[] = {
         {0.f, 1, 1.f}, {.17f}, {1.07f}, {1.51f, 2, 2.f}, {1.78f}, {2.62f},
-        {2.91f, 1, .5f}, {3.17f}, {3.35f, 2, 1.5f}, {3.7f}, {6.10f}, {6.48f},
-        {6.7f, 1, 2.f}, {6.83f}, {7.81f, -1}, {9.56f}, {10.1f}
+        {2.91f, 1, .5f}, {3.17f}, {3.35f, 2, 1.5f}, {3.7f, 0, 0, EStep::Load}, {6.10f}, {6.48f},
+        {6.7f, 1, 2.f}, {6.83f}, {7.81f, 0, 0, EStep::Remove}, {9.56f},
+        {10.1f, 2, 1.f}, {10.35f, 0, 0, EStep::Pause}, {11.37f, 0, 0, EStep::Load},
+        {11.62f, 0, 0, EStep::Resume}, {11.9f}, {12.73f}, {13.29f}
     };
 
     FAutomationTestBase& Test;
     FCohort Group;
     FPeriodicRow Candidate;
-    UE::MassAbilities::FTimeline Timeline;
     const UGameplayEffect* Effect = nullptr;
     UMythicAbilitySystemComponent* Reference = nullptr;
     TArray<UMythicAbilitySystemComponent*> Sources;
@@ -195,6 +388,8 @@ class FPeriodicStudy final : public IAutomationLatentCommand {
             || Effect->GetStackExpirationPolicy() != EGameplayEffectStackingExpirationPolicy::ClearEntireStack
             || Effect->StackPeriodResetPolicy != EGameplayEffectStackingPeriodPolicy::ResetOnSuccessfulApplication
             || Effect->StackDurationRefreshPolicy != EGameplayEffectStackingDurationPolicy::RefreshOnSuccessfulApplication) return false;
+        Candidate.Definition = Candidate.Active.Define(LifetimeOf(*Effect));
+        if (Candidate.Definition == INDEX_NONE) return false;
         Reference = Group.Fixture.Combatant();
         // A numeric reference has no presentation target for the particle cue.
         Reference->bSuppressGameplayCues = true;
@@ -204,38 +399,37 @@ class FPeriodicStudy final : public IAutomationLatentCommand {
             [this](UAbilitySystemComponent* Source, const FGameplayEffectSpec& Spec, FActiveGameplayEffectHandle Applied) {
                 const auto* Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
                 const int32 Index = Sources.IndexOfByKey(Source);
-                bAttributed &= Index != INDEX_NONE && Applied == Handle && Context && Context->StatusSource == Candidate.Source
-                    && Context->SourceActivationId == Candidate.Activation && Group.Subjects[Index + 1].Id == Candidate.Source
-                    && Spec.GetStackCount() == Candidate.Stacks;
+                const auto& Current = Candidate.Current.Spec;
+                bAttributed &= Index != INDEX_NONE && Applied == Handle && Context && Group.Matches(Index + 1)
+                    && Context->StatusSource == Group.Subjects[Index + 1].Id && Context->SourceActivationId == Candidate.Activation
+                    && Participant(Group, Index + 1) == Current.Source && Spec.GetStackCount() == Current.Stacks;
                 ++Count;
             });
-        // The packaged game loop would consume the timer manager's tick before the test step.
-        Group.Fixture.World->SetShouldTick(false);
-        Group.Fixture.World->GetWorldSettings()->MaxUndilatedFrameTime = 4.f * Interval;
-        Group.Fixture.World->GetTimerManager().Tick(0.f);
+        UseStudyClock(*Group.Fixture.World, 4.f * Interval);
         return true;
     }
 
     bool Step(const FStep& Item) {
+        using namespace UE::MassAbilities;
         const double Time = Item.Time * Interval;
         if (Frame > 0) {
             const float Delta = Time - Steps[Frame - 1].Time * Interval;
-            Group.Fixture.World->Tick(LEVELTICK_TimeOnly, Delta);
-            Group.Fixture.World->GetTimerManager().Tick(Delta);
-            UE::MassAbilities::FDue Due;
-            while (Timeline.PopDue(FTimespan::FromSeconds(Time), Due)) {
-                if (Due.Effect != Candidate.Timer) return false;
-                if (Due.bExpired) Candidate.Stacks = 0;
-                else {
-                    ++Candidate.Pulses;
-                    Candidate.Health += Candidate.Amount * Candidate.Stacks;
-                }
-            }
+            StepClock(*Group.Fixture.World, Delta);
+            if (!Candidate.Advance(FTimespan::FromSeconds(Time))) return false;
         }
         if (!Matches()) return false;
-        if (Item.Source < 0) {
-            if (!Reference->RemoveActiveGameplayEffect(Handle) || !Timeline.Cancel(Candidate.Timer)) return false;
-            Candidate.Stacks = 0;
+        FEffectEvent Event;
+        auto& Current = Candidate.Current;
+        if (Item.Action == EStep::Remove) {
+            if (!Reference->RemoveActiveGameplayEffect(Handle) || !Candidate.Active.Remove(Current.Handle, Event)) return false;
+            Current = {};
+        } else if (Item.Action == EStep::Load) {
+            if (!Candidate.Reload()) return false;
+        } else if (Item.Action == EStep::Pause || Item.Action == EStep::Resume) {
+            const bool bPause = Item.Action == EStep::Pause;
+            Handle = Reference->SetActiveGameplayEffectInhibit(MoveTemp(Handle), bPause, false);
+            if (!Handle.IsValid() || !Candidate.Active.Inhibit(Current.Handle, bPause, Event)) return false;
+            Current = Event.Effect;
         } else if (Item.Source > 0) {
             auto* Source = Sources[Item.Source - 1];
             const float Duration = 3.f * Interval;
@@ -244,25 +438,31 @@ class FPeriodicStudy final : public IAutomationLatentCommand {
             if (!Data || !Group.Matches(Item.Source)) return false;
             Data->StatusSource = Group.Subjects[Item.Source].Id;
             Data->SourceActivationId = FGuid::NewGuid();
-            if (!Candidate.Grant(Timeline, *Effect, Data->StatusSource, Data->SourceActivationId,
-                                 Item.Amount, Time, Duration, Interval)) return false;
+            const FEffectSpec Spec{Candidate.Definition, Participant(Group, Item.Source), Participant(Group, 0), uint64(Frame) + 1,
+                FTimespan::FromSeconds(Duration), FTimespan::FromSeconds(Interval)};
+            if (Candidate.Active.Apply(Spec, Event) != EApplyResult::Accepted) return false;
+            Current = Event.Effect;
+            Candidate.Amount = Item.Amount;
+            Candidate.Activation = Data->SourceActivationId;
             const FModifierTrial Trial{*Effect, Effect->Modifiers[0], Item.Amount, Duration};
             Handle = Source->ApplyGameplayEffectSpecToTarget(Trial.MakeSpec(Context), Reference);
             if (!Handle.IsValid()) return false;
-        }
-        return !Item.Source || Matches();
+        } else return true;
+        return Matches();
     }
 
     bool Matches() {
         const float Health = Reference->GetNumericAttribute(Effect->Modifiers[0].Attribute);
         const int32 Stacks = Handle.IsValid() ? Reference->GetCurrentStackCount(Handle) : 0;
         const auto& Tags = Effect->GetGrantedTags();
-        const bool bTagsMatch = Candidate.Stacks ? Reference->HasAllMatchingGameplayTags(Tags)
+        const int32 Projected = Candidate.Current.Handle.IsValid() ? Candidate.Current.Spec.Stacks : 0;
+        const bool bGranted = Projected && !Candidate.Current.bInhibited;
+        const bool bTagsMatch = bGranted ? Reference->HasAllMatchingGameplayTags(Tags)
             : !Reference->HasAnyMatchingGameplayTags(Tags);
-        if (Group.Matches(0) && bAttributed && bTagsMatch && Stacks == Candidate.Stacks && Count == Candidate.Pulses
+        if (Group.Matches(0) && bAttributed && bTagsMatch && Stacks == Projected && Count == Candidate.Pulses
             && FMath::IsNearlyEqual(Health, Candidate.Health)) return true;
         Test.AddError(FString::Printf(TEXT("Step %d, health=%g/%g pulses=%d/%d stacks=%d/%d tags=%d source=%d"),
-            Frame, Health, Candidate.Health, Count, Candidate.Pulses, Stacks, Candidate.Stacks, bTagsMatch, bAttributed));
+            Frame, Health, Candidate.Health, Count, Candidate.Pulses, Stacks, Projected, bTagsMatch, bAttributed));
         return false;
     }
 
@@ -317,12 +517,23 @@ bool FMythicMassEffectStackTest::RunTest(const FString&) {
     const int64 Delta = int64(FPlatformMemory::GetStats().UsedPhysical) - int64(Before);
     AddInfo(FString::Printf(TEXT("EffectStudy actors=%d provision_ms=%.5f process_delta_bytes=%lld rows_bytes=%llu"),
         Count, SetupMs, Delta, Group.Ledger.GetAllocatedSize()));
-    enum class EMethod { GAS, Batch, Aggregator, Count };
+    FTrackedTrial Tracked;
+    if (!Tracked.Initialize(Trial, Count)) return false;
+    const auto Storage = Tracked.GetWorkingSize();
+    AddInfo(FString::Printf(TEXT("EffectStudy active_bytes=%llu"), uint64(Storage)));
+    enum class EMethod { GAS, Batch, Aggregator, Tracked, Count };
     constexpr int32 Methods = static_cast<int32>(EMethod::Count);
     const auto Run = [&](EMethod Method) {
         if (Method == EMethod::GAS) {
             return Replay(*this, Group, Trial, TEXT("GAS"), [&] { Trial.ApplyFullGas(Group, *Source); },
                           [&] { Trial.RemoveFullGas(Group); });
+        }
+        if (Method == EMethod::Tracked) {
+            return Replay(*this, Group, Trial, TEXT("Tracked"), [&] { Tracked.Apply(Group, Trial); },
+                          [&] { Tracked.Remove(Group); })
+                && TestEqual(TEXT("All effects released"), Tracked.Active.Num(), 0)
+                && TestEqual(TEXT("No growth beyond reserved storage"),
+                    Tracked.GetWorkingSize(), Storage);
         }
         const bool bShared = Method == EMethod::Batch;
         return Replay(*this, Group, Trial, bShared ? TEXT("Batch") : TEXT("Aggregator"),
@@ -503,6 +714,15 @@ bool FMythicMassBoundedBuffStudy::RunTest(const FString&) {
     return TestTrue(TEXT("Default bounds would change a result"), Differing > 0);
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassStackExpiry, "Mythic.GAS.MassExperiment.StackExpiry",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicMassStackExpiry::RunTest(const FString&) {
+    ADD_LATENT_AUTOMATION_COMMAND(MythicEffectStudy::FStackExpiryStudy(*this, false));
+    ADD_LATENT_AUTOMATION_COMMAND(MythicEffectStudy::FStackExpiryStudy(*this, true));
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassPeriodicStudy, "Mythic.GAS.MassExperiment.Periodic",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)

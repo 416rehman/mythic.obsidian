@@ -6,6 +6,7 @@
 #include "GameplayEffect.h"
 #include "GameplayEffectAggregator.h"
 #include "GameplayEffectComponent.h"
+#include "MassAbilities/ActiveEffects.h"
 #include "Tests/GAS/MythicEffectStudy.h"
 
 namespace MythicEffectStudy {
@@ -24,6 +25,47 @@ inline bool HasSharedModifier(const UGameplayEffect& Effect) {
         && Mod.ModifierMagnitude.GetSetByCallerFloat().DataTag == GAS_SETBYCALLER_GENERIC
         && (Stacking == EGameplayEffectStackingType::None || (Stacking == EGameplayEffectStackingType::AggregateByTarget
             && Effect.GetStackLimitCount() > 0 && !Effect.bDenyOverflowApplication));
+}
+
+inline UE::MassAbilities::FEffectPolicy LifetimeOf(const UGameplayEffect& Def) {
+    using namespace UE::MassAbilities;
+    FEffectPolicy Policy;
+    switch (Def.DurationPolicy) {
+    case EGameplayEffectDurationType::Instant: return Policy;
+    case EGameplayEffectDurationType::Infinite: Policy.Lifetime = ELifetime::Infinite; break;
+    case EGameplayEffectDurationType::HasDuration: Policy.Lifetime = ELifetime::Timed; break;
+    }
+    if (Def.Period.GetValueAtLevel(1.f) > 0.f) {
+        Policy.bExecuteOnApply = Def.bExecutePeriodicEffectOnApplication;
+        switch (Def.PeriodicInhibitionPolicy) {
+        case EGameplayEffectPeriodInhibitionRemovedPolicy::NeverReset: break;
+        case EGameplayEffectPeriodInhibitionRemovedPolicy::ResetPeriod: Policy.Resume = EResume::Restart; break;
+        case EGameplayEffectPeriodInhibitionRemovedPolicy::ExecuteAndResetPeriod: Policy.Resume = EResume::Execute; break;
+        }
+    }
+    if (Def.GetStackingType() == EGameplayEffectStackingType::None) return Policy;
+    Policy.Group = Def.GetStackingType() == EGameplayEffectStackingType::AggregateBySource ? EGroupBy::Source : EGroupBy::Target;
+    Policy.Limit = Def.GetStackLimitCount();
+    if (Def.bDenyOverflowApplication) Policy.Overflow = Def.bClearStackOnOverflow ? EOverflow::Clear : EOverflow::Deny;
+    Policy.bResetPeriod = Def.StackPeriodResetPolicy == EGameplayEffectStackingPeriodPolicy::ResetOnSuccessfulApplication;
+    if (Policy.Lifetime == ELifetime::Timed) {
+        switch (Def.StackDurationRefreshPolicy) {
+        case EGameplayEffectStackingDurationPolicy::RefreshOnSuccessfulApplication: break;
+        case EGameplayEffectStackingDurationPolicy::NeverRefresh: Policy.Reapply = EReapply::Keep; break;
+        case EGameplayEffectStackingDurationPolicy::ExtendDuration: Policy.Reapply = EReapply::Extend; break;
+        }
+        switch (Def.GetStackExpirationPolicy()) {
+        case EGameplayEffectStackingExpirationPolicy::ClearEntireStack: break;
+        case EGameplayEffectStackingExpirationPolicy::RemoveSingleStackAndRefreshDuration: Policy.Expiry = EExpiry::LoseStack; break;
+        case EGameplayEffectStackingExpirationPolicy::RefreshDuration: Policy.Expiry = EExpiry::Renew; break;
+        }
+    }
+    return Policy;
+}
+
+inline UE::MassAbilities::FParticipant Participant(const FCohort& Group, int32 Index) {
+    const auto Entity = Group.Subjects[Index].Entity;
+    return {uint32(Entity.Index) + 2, uint32(Entity.SerialNumber)};
 }
 
 struct FModifierTrial {

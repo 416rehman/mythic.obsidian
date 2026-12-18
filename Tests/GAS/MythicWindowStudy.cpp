@@ -8,18 +8,19 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GameModes/MythicTags_Session.h"
 #include "GameFramework/GameModeBase.h"
-#include "GameFramework/WorldSettings.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "MassAbilityRuntime.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Stats/MythicStatDefinition.h"
+#include "Tests/Combat/MythicAbilityTravelFixture.h"
 #include "Tests/Combat/MythicAbilityWindowTestFixture.h"
+#include "Tests/Combat/MythicSessionRulesTestGameState.h"
 #include "Tests/GAS/MythicEffectStudy.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
-#include "TimerManager.h"
 #include "UObject/StrongObjectPtr.h"
 
 namespace MythicWindowStudy {
@@ -39,6 +40,33 @@ struct FReference {
     FTimespan CooldownTime;
     FGameplayTag CooldownTag;
     FMassAbilityContext Context;
+    float Transit = 0;
+    float Distance = 0;
+    FName Movement;
+
+    bool Schedule(const UMythicSkillDefinition &Skill, FMassAbilityActionSpec &Action) {
+        const auto Param = [](const TArray<FMythicAbilityParameter> &Params, FName Name) {
+            return Params.FindByPredicate([Name](const auto &Entry) { return Entry.Name == Name; });
+        };
+        const auto *Recovery = Param(Skill.Parameters, TEXT("Recovery"));
+        for (const auto &Profile : Skill.Actions) {
+            if (Profile.Work != EMythicAbilityActionWork::Utility) continue;
+            const auto *Time = Param(Profile.Parameters, TEXT("Transit"));
+            if (!Time) continue;
+            if (Recovery) return false;
+            const auto *Length = Param(Profile.Parameters, TEXT("Distance"));
+            Recovery = Param(Profile.Parameters, TEXT("Recovery"));
+            if (!Length || !Recovery) return false;
+            Transit = Time->Value;
+            Distance = Length->Value;
+            Movement = Profile.ActionId;
+        }
+        bRecovery = Recovery != nullptr;
+        const float Seconds = Recovery ? Transit + Recovery->Value : Action.Duration.Fixed;
+        Duration = FTimespan::FromSeconds(Seconds);
+        if (Recovery) Action.Tasks.Add({{}, {{}, Seconds}, GAS_EVENT_SKILL_END, EMassAbilityResponse::Complete});
+        return true;
+    }
 };
 
 struct FProgress {
@@ -78,6 +106,13 @@ struct FProgress {
 struct FLifecycle {
     TArray<FGuid> Began;
     TArray<FGuid> Finished;
+    TArray<FMythicAbilityMovementReceipt> Travel;
+    double ArrivedAt = 0;
+
+    void Receive(const FMythicAbilityMovementReceipt &Receipt, UWorld *World) {
+        Travel.Add(Receipt);
+        ArrivedAt = World->GetTimeSeconds();
+    }
 
     void Observe(const FGameplayEventData *Event) {
         const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
@@ -97,27 +132,40 @@ FGameplayTagQuery Requirements(const FGameplayTagContainer &Required, const FGam
 
 struct FTrial {
     MythicEffectStudy::FCohort Group;
+    // Step real character movement without advancing the pinned Mass population.
+    FAbilityCombatFixture Live;
+    TWeakObjectPtr<AMythicCharacter_Player> Avatar;
+    TWeakObjectPtr<AMythicCharacter_Player> Target;
     FMassAbilityProgram Program;
     FActionRuntime Runtime{Program};
     TWeakObjectPtr<AMythicPlayerState> Player;
     TWeakObjectPtr<UMythicGA_AbilityWindow> Running;
     TSharedRef<FLifecycle> Lifecycle = MakeShared<FLifecycle>();
-    bool bStarted = false;
+    double BeganAt = 0;
+    uint64 LastFrame = MAX_uint64;
     FGameplayTag Stamina;
     TArray<FReference> References;
 
     bool Load(FAutomationTestBase &Test, int32 Count, int32 Held) {
         if (!Group.Create(Count, Held) || !Group.CheckRecipients(Test)) return false;
-        Player = Group.Fixture.World->SpawnActor<AMythicPlayerState>();
+        if (!Test.TestNotNull(TEXT("Install the session rules"), MythicSessionFixture::Install(Live.World))) return false;
+        Player = Live.World->SpawnActor<AMythicPlayerState>();
         if (!Test.TestNotNull(TEXT("Player"), Player.Get())) return false;
         InitializeAbilityTestPlayer(Player.Get(), false);
         auto *Mode = Group.Fixture.World->GetAuthGameMode();
-        if (!Mode || !Test.TestNotNull(TEXT("Possessed avatar"),
-                InitializeAbilityTestAvatar(Player.Get(), Mode->DefaultPawnClass.Get()))) return false;
-
+        if (!Mode) return false;
+        Avatar = InitializeAbilityTestAvatar(Player.Get(), Mode->DefaultPawnClass.Get());
         const auto *Settings = GetDefault<UMythicCombatSettings>();
+        auto *Opponent = Live.World->SpawnActor<AMythicPlayerState>();
+        if (!Opponent) return false;
+        InitializeAbilityTestPlayer(Opponent, false);
+        Target = InitializeAbilityTestAvatar(Opponent, Mode->DefaultPawnClass.Get());
+        if (!Test.TestNotNull(TEXT("Opponent"), Target.Get())) return false;
+        Target->SetActorLocation(FVector(0, -Settings->AbilityQueries.Radius.Max, Target->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()));
+        if (!Test.TestNotNull(TEXT("Possessed avatar"), Avatar.Get()) ||
+            !Test.TestTrue(TEXT("Start player world"), MythicAbilityTravel::Begin(*Avatar, Settings->AbilityQueries.Radius.Max))) return false;
         auto *Mapping = Settings->DefaultAbilityTagRelationshipMapping.LoadSynchronous();
-        auto *Registry = Group.Fixture.Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
+        auto *Registry = Live.Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
         if (!Registry || !Mapping) return false;
         auto *ASC = Player->GetMythicAbilitySystemComponent();
         ASC->SetTagRelationshipMapping(Mapping);
@@ -133,7 +181,6 @@ struct FTrial {
 
         for (const auto &Tag : {GAS_EVENT_SKILL_BEGIN.GetTag(), GAS_EVENT_SKILL_END.GetTag()})
             ASC->GenericGameplayEventCallbacks.FindOrAdd(Tag).AddSP(Lifecycle, &FLifecycle::Observe);
-        Group.Fixture.World->SetShouldTick(false);
         return !Player->GetSkillComponent()->GetCatalog()->GetDefinitions().IsEmpty();
     }
 
@@ -146,32 +193,42 @@ struct FTrial {
         auto *ASC = Player->GetMythicAbilitySystemComponent();
         auto *Spec = FindAbilityTestSpec(ASC, Skill);
         auto *Window = Spec ? Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance()) : nullptr;
-        Group.Fixture.World->GetTimerManager().Tick(0.f);
         return Test.TestNotNull(*Skill->GetName(), Window) && Reference(Test, *ASC, *Skills, *Skill, *Spec, *Window);
     }
 
     bool Advance(FAutomationTestBase &Test) {
         auto *Window = Running.Get();
         if (!Window || !Window->IsWindowAuthority() || !Lifecycle->Finished.IsEmpty()) return false;
-        auto *World = Group.Fixture.World;
+        if (LastFrame == GFrameCounter) return true;
+        LastFrame = GFrameCounter;
+        if (!Avatar.IsValid() || !MythicAbilityTravel::Advance(*Avatar)) return false;
         const auto &Ref = References.Last();
-        const float Interval = bStarted ? Ref.Duration.GetTotalSeconds() : Ref.Windup.GetTotalSeconds();
-        // The timer manager dispatches on the first frame beyond a deadline.
-        const float Delta = Interval + KINDA_SMALL_NUMBER;
-        World->GetWorldSettings()->MaxUndilatedFrameTime = Delta;
-        World->Tick(LEVELTICK_TimeOnly, Delta);
-        World->GetTimerManager().Tick(Delta);
-        if (!bStarted) {
-            bStarted = true;
-            return Test.TestTrue(TEXT("Windup starts the Blueprint sequence"), Window->IsWindowAuthority()
-                && Window->GetWindowElapsed() == 0.f && Lifecycle->Finished.IsEmpty());
-        }
+        const double Elapsed = Live.World->GetTimeSeconds() - BeganAt;
+        const double Expected = Ref.Windup.GetTotalSeconds() + Ref.Duration.GetTotalSeconds();
+        // Windup, movement and recovery each resolve on the first frame after a deadline.
+        constexpr double Frame = MythicAbilityTravel::Step;
+        const double Slack = Frame * (1 + !Ref.Windup.IsZero() + !Ref.Movement.IsNone()) + KINDA_SMALL_NUMBER;
+        if (Window->IsWindowAuthority()) return Elapsed <= Expected + Slack;
         Running.Reset();
-        Test.AddInfo(FString::Printf(TEXT("WindowStudy lifecycle=%s begins=%d ends=%d windup=%.4f recovery=%.4f"),
+        Test.AddInfo(FString::Printf(TEXT("WindowStudy lifecycle=%s begins=%d ends=%d windup=%.4f duration=%.4f elapsed=%.4f"),
             *Window->GetName(), Lifecycle->Began.Num(), Lifecycle->Finished.Num(), Ref.Windup.GetTotalSeconds(),
-            Ref.Duration.GetTotalSeconds()));
-        return Test.TestTrue(TEXT("Blueprint recovery ends exactly the original cast"),
-            !Window->IsWindowAuthority() && Lifecycle->Finished == Lifecycle->Began);
+            Ref.Duration.GetTotalSeconds(), Elapsed));
+        if (!Test.TestTrue(TEXT("Blueprint recovery ends exactly the original cast"),
+            Lifecycle->Finished == Lifecycle->Began && Elapsed + KINDA_SMALL_NUMBER >= Expected && Elapsed <= Expected + Slack)) return false;
+        if (Ref.Movement.IsNone()) return Lifecycle->Travel.IsEmpty();
+        if (!Test.TestEqual(TEXT("One travel receipt for this cast"), Lifecycle->Travel.Num(), 1)) return false;
+        const auto &Receipt = Lifecycle->Travel[0];
+        const double TravelTime = Lifecycle->ArrivedAt - BeganAt - Ref.Windup.GetTotalSeconds();
+        const double Distance = FVector::Dist2D(Receipt.Start, Receipt.ActualEnd);
+        const double Recovery = Elapsed - TravelTime - Ref.Windup.GetTotalSeconds();
+        Test.AddInfo(FString::Printf(TEXT("WindowStudy movement=%s outcome=%d distance=%.3f transit=%.4f recovery=%.4f"),
+            *Receipt.ActionId.ToString(), int32(Receipt.Outcome), Distance, TravelTime, Recovery));
+        return Test.TestTrue(TEXT("The equipped action moves the capsule and recovers on schedule"),
+            Receipt.ActionId == Ref.Movement && Receipt.ActivationId == Lifecycle->Began[0]
+            && Receipt.Outcome == EMythicAbilityMovementOutcome::Reached
+            && FMath::Abs(Distance - Ref.Distance) <= 2 && Receipt.ActualEnd.Equals(Avatar->GetActorLocation(), 2)
+            && FMath::Abs(TravelTime - Ref.Transit) <= Frame + KINDA_SMALL_NUMBER
+            && FMath::Abs(Recovery - (Ref.Duration.GetTotalSeconds() - Ref.Transit)) <= Frame + KINDA_SMALL_NUMBER);
     }
 
     bool Reference(FAutomationTestBase &Test, UMythicAbilitySystemComponent &ASC, UMythicSkillComponent &Skills,
@@ -202,9 +259,7 @@ struct FTrial {
         Action.Cooldown.Fixed = Window.ResolveCooldownSeconds(Skill.CooldownSeconds, &ASC);
         Action.Duration.Fixed = Window.Duration;
         Action.Windup.Fixed = Window.WindupSeconds;
-        const auto *Recovery = Skill.Parameters.FindByPredicate([](const auto &Entry) { return Entry.Name == TEXT("Recovery"); });
-        Ref.bRecovery = Recovery != nullptr;
-        if (Recovery) Action.Tasks.Add({{}, {{}, Recovery->Value}, GAS_EVENT_SKILL_END, EMassAbilityResponse::Complete});
+        if (!Test.TestTrue(TEXT("Resolve authored task timing"), Ref.Schedule(Skill, Action))) return false;
         FText Error;
         Ref.Definition = Runtime.Define(Action, Error);
         if (Ref.Definition == INDEX_NONE) {
@@ -234,29 +289,37 @@ struct FTrial {
         if (!Test.TestTrue(TEXT("GAS ready"), Window.DoesAbilitySatisfyTagRequirements(ASC)
                 && Window.CheckCost(Handle, Info) && Window.CheckCooldown(Handle, Info, nullptr))) return false;
 
-        const bool bSelf = Window.InitialIntent == EMythicAbilityIntent::Self
-            && !Window.GetClass()->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UMythicGA_AbilityWindow, ValidateAbilityIntent));
-        if (bSelf) {
-            Lifecycle->Began.Reset();
-            Lifecycle->Finished.Reset();
-            if (!Test.TestTrue(TEXT("Activate equipped self cast"), TryActivateTestWindow(ASC, Handle) && Window.IsWindowAuthority()
-                    && Lifecycle->Began.Num() == 1 && Lifecycle->Began[0].IsValid()
-                    && Lifecycle->Began[0] == Window.GetWindowActivationId())) return false;
-            Running = &Window;
-            bStarted = Window.WindupSeconds == 0.f;
-        } else {
-            // Aim and movement need geometry outside this isolated world.
-            if (!Test.TestTrue(TEXT("Commit equipped skill"), Window.CommitAbility(Handle, Info, {}))) return false;
+        const bool bHostile = Window.InitialIntent == EMythicAbilityIntent::Hostile;
+        if (bHostile) {
+            if (!MythicSessionFixture::SetRule(Live.World, SESSION_RULE_PVP, 1)) return false;
+            Avatar->GetController()->SetControlRotation(FRotator::ZeroRotator);
+            const auto Aim = Avatar->GetBaseAimRotation().Vector();
+            Target->SetActorLocation(Avatar->GetActorLocation() + Aim.GetSafeNormal2D() * (Window.IntentRange / 4));
+            auto *Shape = Target->GetCapsuleComponent();
+            Shape->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+            Shape->SetCollisionObjectType(ECC_Pawn);
+            Shape->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
         }
+        Lifecycle->Began.Reset();
+        Lifecycle->Finished.Reset();
+        Lifecycle->Travel.Reset();
+        Window.OnUtilityMovementResolved.AddSP(Lifecycle, &FLifecycle::Receive, Live.World);
+        BeganAt = Live.World->GetTimeSeconds();
+        LastFrame = GFrameCounter;
+        if (!Test.TestTrue(TEXT("Activate equipped skill"), TryActivateTestWindow(ASC, Handle) && Window.IsWindowAuthority()
+                && Lifecycle->Began.Num() == 1 && Lifecycle->Began[0].IsValid()
+                && Lifecycle->Began[0] == Window.GetWindowActivationId())) return false;
+        Running = &Window;
+        if (bHostile && !Test.TestTrue(TEXT("Hostile admission resolves the intended player"),
+            Window.GetWindowTarget() == Target.Get())) return false;
         Ref.Paid = Ref.Before - Utility->GetCurrentStamina();
         float Remaining, Duration;
         Skills.GetCooldownDisplay(&Skill, Remaining, Duration);
         Ref.CooldownTag = Skill.CooldownTag;
         Ref.CooldownTime = FTimespan::FromSeconds(Duration);
         Ref.Windup = FTimespan::FromSeconds(Window.WindupSeconds);
-        Ref.Duration = FTimespan::FromSeconds(Recovery ? Recovery->Value : Window.Duration);
-        Test.AddInfo(FString::Printf(TEXT("WindowStudy skill=%s activated=%d blocked=%d cost=%.4f start=%.4f cooldown=%.4f"),
-            *Skill.GetName(), bSelf, Blocked.Num(), Ref.Paid, Ref.Before, Duration));
+        Test.AddInfo(FString::Printf(TEXT("WindowStudy skill=%s blocked=%d cost=%.4f start=%.4f cooldown=%.4f"),
+            *Skill.GetName(), Blocked.Num(), Ref.Paid, Ref.Before, Duration));
         if (!Test.TestTrue(TEXT("Projection pays the same cost"), Runtime.Request(Input, Rows, Ref.Context, Cast)
                 == EActionResult::Accepted && Balance.Current == Utility->GetCurrentStamina())) return false;
         ++Input.Input;
@@ -276,7 +339,7 @@ struct FTrial {
         const float Seconds = FTimespan::FromHours(2).GetTotalSeconds();
         if (!Test.TestTrue(TEXT("Long duration accepted"), Skills->StartCooldown(Skill, Seconds))) return false;
         const auto Saved = Skills->CaptureAbilityCooldowns();
-        auto *Restored = Group.Fixture.World->SpawnActor<AMythicPlayerState>();
+        auto *Restored = Live.World->SpawnActor<AMythicPlayerState>();
         if (!Restored) return false;
         InitializeAbilityTestPlayer(Restored, false);
         auto *Loaded = Restored->GetSkillComponent();
@@ -367,11 +430,15 @@ class FRun final : public IAutomationLatentCommand {
     FAutomationTestBase &Test;
     FTrial Trial;
     int32 Repeats = 2;
-    TStrongObjectPtr<UGameInstance> Game{Trial.Group.Fixture.Game};
+    TStrongObjectPtr<UGameInstance> Game{Trial.Live.Game};
+    TStrongObjectPtr<UGameInstance> Population{Trial.Group.Fixture.Game};
     const double Deadline = FPlatformTime::Seconds() + 20.;
 
 public:
-    explicit FRun(FAutomationTestBase &InTest) : Test(InTest) {}
+    explicit FRun(FAutomationTestBase &InTest) : Test(InTest) {
+        Trial.Live.World->SetShouldTick(false);
+        Trial.Group.Fixture.World->SetShouldTick(false);
+    }
 
     virtual bool Update() override {
         const auto *Registry = Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
