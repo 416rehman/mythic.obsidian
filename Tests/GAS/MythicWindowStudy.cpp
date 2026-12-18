@@ -523,7 +523,13 @@ struct FComparison {
         }
         Deadlines.Sort();
         const double MassStart = FPlatformTime::Seconds();
-        Trial.Runtime.Reserve(Count, Count, Count * 4);
+        int64 WakeCount = 0;
+        for (int32 I = 0; I < Trial.References.Num(); ++I) {
+            const int32 Copies = Count / Trial.References.Num() + int32(I < Count % Trial.References.Num());
+            WakeCount += int64(Copies) * Trial.Runtime.MaxTimersPerRequest(Trial.References[I].Definition);
+        }
+        if (WakeCount > MAX_int32) return false;
+        Trial.Runtime.Reserve(Count, Count, int32(WakeCount));
         Balances.SetNum(Count);
         Casts.SetNum(Count);
         Grants.Reserve(Count);
@@ -572,8 +578,8 @@ struct FComparison {
             const auto *Ability = ASC->FindAbilitySpecFromHandle(Row.Spec)->GetPrimaryInstance();
             if (Ability->CheckCost(Row.Spec, ASC->AbilityActorInfo.Get(), nullptr) != (Row.Rule->Paid == 0.f)) return false;
         }
-        Test.AddInfo(FString::Printf(TEXT("WindowStudy setup=%d held=%d mass_ms=%.5f gas_ms=%.5f gas_bytes=%lld deadlines=%d"),
-            Count, Held, MassSetup * 1000., GasSetup * 1000., Delta, Deadlines.Num()));
+        Test.AddInfo(FString::Printf(TEXT("WindowStudy setup=%d held=%d mass_ms=%.5f gas_ms=%.5f gas_bytes=%lld deadlines=%d reserved_timers=%lld"),
+            Count, Held, MassSetup * 1000., GasSetup * 1000., Delta, Deadlines.Num(), WakeCount));
         MythicEffectStudy::UseStudyClock(*Native.World, float(Deadlines.Last().GetTotalSeconds()) + KINDA_SMALL_NUMBER);
         return true;
     }
