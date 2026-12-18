@@ -15,6 +15,7 @@
 #include "GameplayEffect.h"
 #include "GameplayEffectAggregator.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
+#include "MassAbilityCheckpoint.h"
 #include "MassAbilityEffectRuntime.h"
 #include "MassAbilityReactionRuntime.h"
 #include "Misc/CommandLine.h"
@@ -300,16 +301,37 @@ struct FPeriodicRow {
         return true;
     }
 
-    bool Reload() {
+    bool Reload(const FCohort& Group, const UGameplayEffect& Definition) {
         using namespace UE::MassAbilities;
-        TArray<FSavedEffect> Saved;
         const auto Before = Current;
+        const auto Rule = FGuid::NewDeterministicGuid(Definition.GetPathName());
+        FEffectReferences From;
+        TMap<FMythicEntityId, FGuid> Addresses;
+        if (!From.Define(0, Rule, 1) || !From.Context(Before.Spec.Context, Activation)) return false;
+        for (int32 I = 0; I < Group.Subjects.Num(); ++I) {
+            const auto Address = FGuid::NewGuid();
+            if (!Group.Matches(I) || !From.Subject(Participant(Group, I), Address)) return false;
+            Addresses.Add(Group.Subjects[I].Id, Address);
+        }
+
         auto& Runtime = Values.Runtime;
-        if (!Runtime.Save(Saved) || Saved.Num() != 1 || Saved[0].Captured.Num() != 1
-            || !Runtime.Remove(Before.Handle) || !Resolve(EEffectChange::Removed)
-            || !Runtime.Restore(Saved) || !Resolve(EEffectChange::Restored)) return false;
+        FMassEffectCheckpoint Saved;
+        FText Error;
+        if (!Runtime.WriteCheckpoint(From, Saved, Error) || Saved.Groups.Num() != 1
+            || Saved.Groups[0].Captures.Num() != 1 || Saved.Groups[0].Context != Activation
+            || !Runtime.Remove(Before.Handle) || !Resolve(EEffectChange::Removed)) return false;
+
+        FEffectReferences To;
+        const auto NewContext = Before.Spec.Context + 1;
+        if (!To.Define(0, Rule, 1) || !To.Context(NewContext, Activation)) return false;
+        for (int32 I = Group.Subjects.Num() - 1; I >= 0; --I) {
+            const auto* Address = Addresses.Find(Group.Subjects[I].Id);
+            if (!Address || !Group.Matches(I) || !To.Subject(Participant(Group, I), *Address)) return false;
+        }
+        if (!Runtime.ReadCheckpoint(To, Saved, Error) || !Resolve(EEffectChange::Restored)) return false;
         return Before.Handle != Current.Handle && Before.Spec.Source == Current.Spec.Source
-            && Before.Spec.Context == Current.Spec.Context && Before.Inhibition.bPaused == Current.Inhibition.bPaused;
+            && Before.Spec.Target == Current.Spec.Target && Current.Spec.Context == NewContext
+            && Before.Inhibition.bPaused == Current.Inhibition.bPaused;
     }
 };
 
@@ -519,7 +541,7 @@ class FPeriodicStudy final : public IAutomationLatentCommand {
             if (!Reference->RemoveActiveGameplayEffect(Handle) || !Values.Runtime.Remove(Current.Handle)
                 || !Candidate.Resolve(EEffectChange::Removed)) return false;
         } else if (Item.Action == EStep::Load) {
-            if (!Candidate.Reload()) return false;
+            if (!Candidate.Reload(Group, *Effect)) return false;
         } else if (Item.Action == EStep::Pause || Item.Action == EStep::Resume) {
             const bool bPause = Item.Action == EStep::Pause;
             Handle = Reference->SetActiveGameplayEffectInhibit(MoveTemp(Handle), bPause, false);

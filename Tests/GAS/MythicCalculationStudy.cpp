@@ -158,7 +158,7 @@ struct FTrial {
                 ? float(UProficiencyDefinition::CalcLevelAtXP(ASC->GetNumericAttribute(Layout.Xp), Layout.Combat))
                 : ASC->GetNumericAttribute(Key);
             if (!FMath::IsNearlyEqual(Expected, Row[Slot].Current)) {
-                Test.AddError(FString::Printf(TEXT("Subject %d, %s with base %.6f at XP %.6f expected %.6f got %.6f"),
+                Test.AddError(FString::Printf(TEXT("Subject %d, %s with base %.9g at XP %.9g expected %.9g got %.9g"),
                     Index, Slot == Layout.LevelSlot ? TEXT("Level") : *Key.GetName(), Row[Slot].Base,
                     Row[Layout.XpSlot].Current, Expected, Row[Slot].Current));
                 return false;
