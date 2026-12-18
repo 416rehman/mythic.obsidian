@@ -44,15 +44,24 @@ struct FReceipt {
     int32 Stacks = 0;
 };
 
-struct FCohort {
-    FAbilityCombatFixture Fixture;
+struct FMassSubjects {
     TArray<FSubject> Subjects;
+    FMassEntityManager* Manager = nullptr;
+
+    bool Matches(int32 Index) const {
+        const auto& Subject = Subjects[Index];
+        return Manager->IsEntityActive(Subject.Entity)
+            && Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Subject.Entity).GetEntityId() == Subject.Id;
+    }
+};
+
+struct FCohort : FMassSubjects {
+    FAbilityCombatFixture Fixture;
     TArray<UMythicAbilitySystemComponent*> Components;
     TArray<FActiveGameplayEffectHandle> Handles;
     TArray<FReceipt> Ledger;
 
     UMythicLivingWorldSubsystem* Living = nullptr;
-    FMassEntityManager* Manager = nullptr;
     float Radius = 0.f;
 
     bool Create(int32 Count, int32 Held, bool bSameKind = false, float Clearance = 0.f) {
@@ -151,15 +160,9 @@ struct FCohort {
             Components.Add(ASC);
         }
     }
-
-    bool Matches(int32 Index) const {
-        const auto& Subject = Subjects[Index];
-        return Manager->IsEntityActive(Subject.Entity)
-            && Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Subject.Entity).GetEntityId() == Subject.Id;
-    }
 };
 
-inline UE::MassAbilities::FParticipant Participant(const FCohort& Group, int32 Index) {
+inline UE::MassAbilities::FParticipant Participant(const FMassSubjects& Group, int32 Index) {
     const auto Entity = Group.Subjects[Index].Entity;
     return {uint32(Entity.Index) + 2, uint32(Entity.SerialNumber)};
 }
