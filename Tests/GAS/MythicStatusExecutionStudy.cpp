@@ -6,6 +6,8 @@
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "Misc/ScopeExit.h"
+#include "Settings/MythicCombatSettings.h"
+#include "Tests/GAS/MythicPaymentStudy.h"
 #include "Tests/GAS/MythicStatusStudy.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
@@ -259,6 +261,12 @@ struct FStatusReplay {
             End = FMath::Max(End, Row.Remaining);
         }
         Scheduled.Sort([](const FPulse &A, const FPulse &B) { return A.At == B.At ? A.Slot < B.Slot : A.At < B.At; });
+        const auto &Settings = *GetDefault<UMythicCombatSettings>();
+        const auto *Origin = Settings.DamageOrigins.Find(GAS_HIT_PERIODIC);
+        MythicPaymentStudy::FPayments Payments;
+        MythicPaymentStudy::FBalance Balance;
+        if (!Origin || !Payments.Compile() || !Payments.Initialize(Balance, Expected.Health.Value, Expected.Shield.Value)) return false;
+        int32 Executed = 0;
         bool bOrdered = true;
         const auto Hook = Target->OnPeriodicGameplayEffectExecuteDelegateOnSelf.AddLambda(
             [&](UAbilitySystemComponent *, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
@@ -281,7 +289,17 @@ struct FStatusReplay {
             const float Life = Target->GetNumericAttribute(FLife::GetHealthAttribute());
             const float Shield = Target->GetNumericAttribute(FDefense::GetShieldAttribute());
             const int32 Due = Algo::CountIf(Scheduled, [&](const auto &Item) { return Item.At <= Delta; });
+            while (Executed < Due) {
+                const auto &Pulse = Scheduled[Executed++];
+                const auto &GroupState = Expected.Statuses[Pulse.Slot];
+                double Limit = GroupState.Remaining;
+                const auto Payment = FMythicTargetDamageRules{*Origin}.ProjectPulse(
+                    Expected.Statuses, GroupState, Settings, Balance.GetShield(), Pulse.At, Limit);
+                if (!Payments.Pay(Balance, Payment)) return false;
+            }
             const float Tolerance = UE_SMALL_NUMBER + FLT_EPSILON * Expected.MaxHealth * FMath::Max(1, Due);
+            if (!Test.TestEqual(TEXT("Executed health"), Balance.GetHealth(), Life, Tolerance)
+                || !Test.TestEqual(TEXT("Executed shield"), Balance.GetShield(), Shield, UE_KINDA_SMALL_NUMBER)) return false;
             return Test.TestTrue(FString::Printf(TEXT("t=%g pulses %d/%d health %g/%g shield %g/%g order=%d"),
                 Delta, Delivered, Due, Life, Projected.Health, Shield, Projected.Shield, bOrdered),
                 bOrdered && Delivered == Due && FMath::IsNearlyEqual(Life, Projected.Health, Tolerance)

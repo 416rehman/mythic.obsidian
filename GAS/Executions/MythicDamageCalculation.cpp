@@ -20,26 +20,45 @@ const FGameplayEffectAttributeCaptureDefinition &CriticalCapture() {
     return Capture;
 }
 
-template <typename ReadChance>
-void ResolveRolls(FMythicGameplayEffectContext &Context, TConstArrayView<FMythicStatusProc> Procs, ReadChance &&Read) {
-    const auto &Key = Context.SourceRolls.IsValid() ? Context.SourceRolls : Context.HitRolls;
-    if (!Key.IsValid()) return;
+template <typename Decide>
+bool ResolveRolls(const MythicCombat::FHitRollKey &Key, TConstArrayView<FMythicStatusProc> Procs, float SoftCap, Decide &&Apply) {
+    if (!Key.IsValid()) return false;
     const MythicCombat::FHitRolls Rolls(Key);
-    const float SoftCap = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
     using MythicCombat::ERollLane;
-    const auto Resolve = [&](FGameplayTag Type, const FGameplayEffectAttributeCaptureDefinition &Capture,
-                             const MythicCombat::FHitRolls &Stream, ERollLane Lane) {
-        if (Context.IntentOverrides.HasTagExact(Type)) return;
-        const float Chance = Read(Capture);
-        const bool bProc = Chance > 0.f && MythicCombat::RollSucceeds(
-            MythicCombat::DiminishProbability(Chance, SoftCap), Stream.Roll(Lane));
-        if (bProc || Context.HasIntent(Type)) Context.SetCalculatedIntent(Type, bProc);
+    const auto Resolve = [&](int32 Slot, const MythicCombat::FHitRolls &Stream, ERollLane Lane) {
+        Apply(Slot, [&](float Chance) {
+            return Chance > 0.f && MythicCombat::RollSucceeds(
+                MythicCombat::DiminishProbability(Chance, SoftCap), Stream.Roll(Lane));
+        });
     };
-    Resolve(GAS_HIT_CRITICAL, CriticalCapture(), Rolls, ERollLane::CriticalHit);
-    for (const auto &Proc : Procs) {
-        Resolve(Proc.Type, Proc.Chance, Rolls.Branch(Proc.RollId), ERollLane::StatusProc);
+    Resolve(0, Rolls, ERollLane::CriticalHit);
+    for (int32 I = 0; I < Procs.Num(); ++I) {
+        Resolve(I + 1, Rolls.Branch(Procs[I].RollId), ERollLane::StatusProc);
     }
+    return true;
 }
+
+template <typename ReadAttribute>
+void ResolveCapturedAttributes(FMythicGameplayEffectContext &Context, TConstArrayView<FMythicStatusProc> Procs,
+                               ReadAttribute &&Read) {
+    const auto &Key = Context.SourceRolls.IsValid() ? Context.SourceRolls : Context.HitRolls;
+    const float SoftCap = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
+    ResolveRolls(Key, Procs, SoftCap, [&](int32 Slot, auto Roll) {
+        const FGameplayTag Type = Slot ? Procs[Slot - 1].Type : GAS_HIT_CRITICAL.GetTag();
+        if (Context.IntentOverrides.HasTagExact(Type)) return;
+        const bool bProc = Roll(Read(Slot ? Procs[Slot - 1].Chance : CriticalCapture()));
+        if (bProc || Context.HasIntent(Type)) Context.SetCalculatedIntent(Type, bProc);
+    });
+}
+}
+
+bool UMythicDamageCalculation::ResolveCapturedIntents(const MythicCombat::FHitRollKey &Key,
+        TConstArrayView<FMythicStatusProc> Procs, TConstArrayView<float> Chances, float SoftCap, TArrayView<FMythicHitIntent> Results) {
+    if (Chances.Num() != Procs.Num() + 1 || Results.Num() != Chances.Num()) return false;
+    return ResolveRolls(Key, Procs, SoftCap, [&](int32 Slot, auto Roll) {
+        auto &Intent = Results[Slot];
+        if (!Intent.bOverridden) Intent.bEnabled = Roll(Chances[Slot]);
+    });
 }
 
 UMythicDamageCalculation::UMythicDamageCalculation() {
@@ -107,7 +126,7 @@ bool UMythicDamageCalculation::ResolveLiveSource(UAbilitySystemComponent &Source
     Evaluation.TargetTags = &OwnedTags;
 
     const auto Procs = UMythicStatusRegistry::OnHitFor(&Source);
-    ResolveRolls(Context, Procs, [&](const FGameplayEffectAttributeCaptureDefinition &Capture) {
+    ResolveCapturedAttributes(Context, Procs, [&](const FGameplayEffectAttributeCaptureDefinition &Capture) {
         if (!Capture.AttributeToCapture.IsValid() || !Source.HasAttributeSetForAttribute(Capture.AttributeToCapture)) {
             return 0.0f;
         }
@@ -150,7 +169,7 @@ void UMythicDamageCalculation::ResolveIntents(const FGameplayEffectCustomExecuti
     FAggregatorEvaluateParameters Evaluation;
     Evaluation.SourceTags = Spec->CapturedSourceTags.GetAggregatedTags();
     Evaluation.TargetTags = TargetTags;
-    ResolveRolls(*MythicContext, Procs, [&](const auto &Capture) {
+    ResolveCapturedAttributes(*MythicContext, Procs, [&](const auto &Capture) {
         float Chance = 0.f;
         ExecutionParams.AttemptCalculateCapturedAttributeMagnitude(Capture, Evaluation, Chance);
         return Chance;
@@ -165,7 +184,7 @@ void UMythicDamageCalculation::ResolveActionIntents(FMythicGameplayEffectContext
     const auto &Source = *Snapshot.Source;
     FGameplayTagContainer Scratch;
     const auto &Tags = Source.GetEvaluationTags(Snapshot.Facets, Scratch);
-    ResolveRolls(Context, Procs, [&](const auto &Capture) {
+    ResolveCapturedAttributes(Context, Procs, [&](const auto &Capture) {
         float Chance = 0.f;
         Source.EvaluateStat(Capture.AttributeToCapture, Tags, TargetTags, Chance);
         return Chance;

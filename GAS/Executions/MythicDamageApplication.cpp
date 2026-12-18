@@ -66,14 +66,12 @@ float FMythicTargetDamageRules::Scale(float Base, float Incoming, float Control)
     return Base * Incoming * Control;
 }
 
-float FMythicTargetDamageRules::Mitigate(float Amount, float ArmorMitigation, float Chip) const {
-    if (!FMath::IsFinite(Amount) || Amount <= 0.f) return 0.f;
+FMythicDamagePayment FMythicTargetDamageRules::Settle(float Amount, float ArmorMitigation, float Chip, float Shield) const {
+    if (!FMath::IsFinite(Amount) || Amount <= 0.f) return {};
     const float AfterArmor = Origin.bArmor ? Amount * (1.f - FMath::Clamp(ArmorMitigation, 0.f, 1.f)) : Amount;
-    return Origin.bChip ? UMythicDamageApplication::ApplyChipFloor(AfterArmor, Chip) : AfterArmor;
-}
-
-float FMythicTargetDamageRules::Absorb(float Amount, float Shield) const {
-    return Origin.bShield && FMath::IsFinite(Shield) ? FMath::Min(Amount, FMath::Max(0.f, Shield)) : 0.f;
+    const float Total = Origin.bChip ? UMythicDamageApplication::ApplyChipFloor(AfterArmor, Chip) : AfterArmor;
+    const float Absorbed = Origin.bShield && FMath::IsFinite(Shield) ? FMath::Clamp(Shield, 0.f, Total) : 0.f;
+    return {Total, Absorbed};
 }
 
 float UMythicDamageApplication::ComputeBuildupPerProc(float BasePerProc, float SourceMultiplier) {
@@ -408,13 +406,12 @@ bool UMythicDamageApplication::ExecuteTargetDamage(const FGameplayEffectCustomEx
     const auto Defense = EvaluateRecipientDefense(Spec, *Target, *Origin, true);
     const float Control = Origin->bTargetModifiers ? TargetControl(*Target, &Tags, Settings) : 1.f;
     const float Attempted = Recipient.Scale(Aggregate, Defense.Incoming, Control);
-    const float Damage = Recipient.Mitigate(Attempted, Defense.ArmorMitigation, Settings.MinChipDamage);
-    if (Damage <= 0.f) return false;
-    const float Paid = Recipient.Absorb(Damage, Defense.Shield);
+    const auto Payment = Recipient.Settle(Attempted, Defense.ArmorMitigation, Settings.MinChipDamage, Defense.Shield);
+    if (Payment.Total <= 0.f) return false;
     Context->ResolvedDamage.bAccepted = true;
     Context->ResolvedDamage.Attempted = Attempted;
     Output.MarkStackCountHandledManually();
-    EmitPaidDamage(*Target, *Context, Paid, Damage - Paid, Output, *Origin, Settings.Poise);
+    EmitPaidDamage(*Target, *Context, Payment.Shield, Payment.Health(), Output, *Origin, Settings.Poise);
     return true;
 }
 
@@ -825,17 +822,16 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     if (Origin->bArmor) CaptureMagnitude(Statics.Armor, EvaluateParameters, Armor);
     const float MitigationFraction = Origin->bArmor ? TargetArmorMitigation(*TargetASC, Armor) : 0.f;
     const float Share = MythicContext->ActionSnapshot ? MythicContext->ActionShare : 1.f;
-    FinalDamage = Recipient.Mitigate(FinalDamage, MitigationFraction, Settings->MinChipDamage * Share);
-
     float Shield = 0.f;
     if (Origin->bShield) {
         CaptureMagnitude(Statics.Shield, EvaluateParameters, Shield);
         Shield = TargetShield(*TargetASC, Shield);
     }
-    float ToShield = Recipient.Absorb(FinalDamage, Shield);
-    float ToHealth = FinalDamage - ToShield;
+    const auto Payment = Recipient.Settle(FinalDamage, MitigationFraction, Settings->MinChipDamage * Share, Shield);
+    float ToShield = Payment.Shield;
+    float ToHealth = Payment.Health();
 #if UE_WITH_CHEAT_MANAGER
-    if (FinalDamage > 0.0f && SourceASC->IsOwnerActorAuthoritative()) {
+    if (Payment.Total > 0.f && SourceASC->IsOwnerActorAuthoritative()) {
         const auto *Attacker = Cast<APawn>(SourceASC->GetAvatarActor());
         const auto *Player = Attacker ? Cast<APlayerController>(Attacker->GetController()) : nullptr;
         const auto *Cheats = Player && Player->GetPawn() == Attacker ? Cast<UMythicCheatManager>(Player->CheatManager) : nullptr;

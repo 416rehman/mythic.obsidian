@@ -180,6 +180,14 @@ void UMythicAttributeSet::PreAttributeChange(
     NewValue = ClampCurrentValue(Attribute, NewValue, nullptr);
 }
 
+float UMythicAttributeSet::ClampBaseValue(const FMythicBoundedAttributePair &Pair, float Value, float EffectiveMaximum) {
+    const float Floor = SanitizeFloor(Pair.CurrentFloor);
+    if (!FMath::IsFinite(Value)) return Floor;
+    if (Pair.BaseOverflowPolicy == EMythicAttributeBaseOverflowPolicy::Preserve) return FMath::Max(Value, Floor);
+    const float Maximum = FMath::Max(SanitizeMaximum(Pair, EffectiveMaximum), Floor);
+    return FMath::Clamp(Value, Floor, Maximum);
+}
+
 void UMythicAttributeSet::PreAttributeBaseChange(
     const FGameplayAttribute &Attribute, float &NewValue) const {
     Super::PreAttributeBaseChange(Attribute, NewValue);
@@ -191,19 +199,9 @@ void UMythicAttributeSet::PreAttributeBaseChange(
     }
     if (const FMythicBoundedAttributePair *Pair =
             FindBoundedPairByCurrent(Attribute)) {
-        const float CurrentFloor = SanitizeFloor(Pair->CurrentFloor);
-        if (!FMath::IsFinite(NewValue)) {
-            NewValue = CurrentFloor;
-        }
-        else if (Pair->BaseOverflowPolicy
-                 == EMythicAttributeBaseOverflowPolicy::Discard) {
-            const float Maximum =
-                FMath::Max(ReadEffectiveMaximum(*Pair), CurrentFloor);
-            NewValue = FMath::Clamp(NewValue, CurrentFloor, Maximum);
-        }
-        else {
-            NewValue = FMath::Max(NewValue, CurrentFloor);
-        }
+        const float Maximum = Pair->BaseOverflowPolicy == EMythicAttributeBaseOverflowPolicy::Discard
+            ? Pair->MaximumAttribute.GetNumericValue(this) : 0.f;
+        NewValue = ClampBaseValue(*Pair, NewValue, Maximum);
     }
 }
 
@@ -251,33 +249,15 @@ void UMythicAttributeSet::ReconcileBoundedAttribute(
     }
 
     if (AbilitySystem) {
-        float BaseValue = AbilitySystem->GetNumericAttributeBase(
-            Pair.CurrentAttribute);
-        if (!FMath::IsFinite(BaseValue)) {
-            BaseValue = CurrentFloor;
-        }
-        else if (Pair.BaseOverflowPolicy
-                 == EMythicAttributeBaseOverflowPolicy::Discard) {
-            BaseValue = FMath::Clamp(BaseValue, CurrentFloor, Maximum);
-        }
-        else {
-            BaseValue = FMath::Max(BaseValue, CurrentFloor);
-        }
-
-        // Setting the authoritative base re-evaluates all active modifiers;
-        // PreAttributeChange then clamps the effective value exactly once.
-        AbilitySystem->SetNumericAttributeBase(
-            Pair.CurrentAttribute, BaseValue);
+        // Reapply the base so GAS evaluates active modifiers against the new maximum.
+        const float Base = AbilitySystem->GetNumericAttributeBase(Pair.CurrentAttribute);
+        AbilitySystem->SetNumericAttributeBase(Pair.CurrentAttribute, ClampBaseValue(Pair, Base, Maximum));
     }
     else if (FGameplayAttributeData *Data =
                  ResolveAttributeData(Pair.CurrentAttribute, *this)) {
         if (Pair.BaseOverflowPolicy
             == EMythicAttributeBaseOverflowPolicy::Discard) {
-            const float BaseValue = FMath::IsFinite(Data->GetBaseValue())
-                ? FMath::Clamp(Data->GetBaseValue(), CurrentFloor,
-                               Maximum)
-                : CurrentFloor;
-            Data->SetBaseValue(BaseValue);
+            Data->SetBaseValue(ClampBaseValue(Pair, Data->GetBaseValue(), Maximum));
         }
         const float LocalValue = FMath::IsFinite(Current)
             ? FMath::Clamp(Current, CurrentFloor, Maximum)

@@ -16,6 +16,7 @@
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Tests/GAS/MythicFallDamageTestTypes.h"
+#include "Tests/GAS/MythicPaymentStudy.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -664,13 +665,30 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), Maximum);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), Maximum);
     ASC->AddLooseGameplayTag(GAS_BUFF_INVINCIBLE);
+
+    MythicPaymentStudy::FBalance Balance;
+    MythicPaymentStudy::FPayments Payments;
+    const auto *Origin = Settings->DamageOrigins.Find(GAS_HIT_SELF);
+    if (!Origin || !Payments.Compile() || !Payments.Initialize(Balance, Maximum, Maximum)) return false;
+    const auto Spend = [&] {
+        const FMythicTargetDamageRules Rules{*Origin};
+        return UMythicAbilityCost_Health::CanSpend(Balance.GetHealth(), Cost) && !Rules.Blocks(true)
+            && Payments.Pay(Balance, Rules.Settle(Cost, 0.f, Settings->MinChipDamage, Balance.GetShield()));
+    };
+
     if (!TestTrue(TEXT("the current balance covers the price"), Payment->CheckCost(nullptr, {}, &Info, nullptr))) return false;
     const int32 Strikes = Pawn->GetCachedLife()->GetStrikeCount();
     Payment->ApplyCost(nullptr, {}, &Info, {});
+    if (!TestTrue(TEXT("Pay from the same actorless balance"), Spend())) return false;
+    TestEqual(TEXT("Health price agrees with GAS"), Balance.GetHealth(), RuneAbilityTestHealthOf(ASC));
+    TestEqual(TEXT("Shield agrees with GAS"), Balance.GetShield(), RuneAbilityTestShield(ASC));
     TestEqual(TEXT("an invincible caster still pays once"), RuneAbilityTestHealthOf(ASC), Maximum - Cost);
     TestEqual(TEXT("shield cannot pay a health cost"), RuneAbilityTestShield(ASC), Maximum);
     TestEqual(TEXT("a payment does not count as a strike"), Pawn->GetCachedLife()->GetStrikeCount(), Strikes);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), Cost);
+    if (!Payments.Initialize(Balance, Cost, Maximum)) return false;
+    TestFalse(TEXT("Reject an unaffordable commitment"), Spend());
+    TestEqual(TEXT("Rejection leaves the balance intact"), Balance.GetHealth(), Cost);
     TestFalse(TEXT("the last health cannot be spent"), Payment->CheckCost(nullptr, {}, &Info, nullptr));
     Payment->ApplyCost(nullptr, {}, &Info, {});
     TestEqual(TEXT("a stale activation cannot kill its caster"), RuneAbilityTestHealthOf(ASC), Cost);

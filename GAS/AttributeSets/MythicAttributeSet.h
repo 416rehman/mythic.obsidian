@@ -89,6 +89,9 @@ public:
      */
     virtual float ClampCurrentValue(const FGameplayAttribute &Attribute, float Evaluated, FName *OutReason) const;
 
+    const FMythicBoundedAttributePair *FindBoundedPairByCurrent(const FGameplayAttribute &Attribute) const;
+    static float ClampBaseValue(const FMythicBoundedAttributePair &Pair, float Value, float EffectiveMaximum);
+
     /** True when the base is runtime state the game writes (a gauge, a buildup, progress), not a stat. */
     bool IsStateAttribute(const FGameplayAttribute &Attribute) const;
 
@@ -114,9 +117,6 @@ protected:
 
     /** Returns Clamped. Writes Reason to OutReason, if given, when Clamped differs from Value. */
     static float ApplyClampRule(float Value, float Clamped, const TCHAR *Reason, FName *OutReason);
-
-    const FMythicBoundedAttributePair *FindBoundedPairByCurrent(
-        const FGameplayAttribute &Attribute) const;
 
     const FMythicBoundedAttributePair *FindBoundedPairByMaximum(
         const FGameplayAttribute &Attribute) const;

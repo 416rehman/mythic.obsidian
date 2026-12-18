@@ -19,12 +19,16 @@ float UMythicAbilityCost_Health::ResolveFraction(const UMythicGameplayAbility *A
     return FMath::Min(Fraction, Limit);
 }
 
+bool UMythicAbilityCost_Health::CanSpend(float Health, float Cost) {
+    return FMath::IsFinite(Health) && FMath::IsFinite(Cost) && Cost >= 0.f && Health > Cost;
+}
+
 bool UMythicAbilityCost_Health::CheckCost(const UMythicGameplayAbility *Ability, FGameplayAbilitySpecHandle,
                                          const FGameplayAbilityActorInfo *Info, FGameplayTagContainer *Tags) const {
     const auto *ASC = Info ? Info->AbilitySystemComponent.Get() : nullptr;
     const auto *Life = ASC ? ASC->GetSet<UMythicAttributeSet_Life>() : nullptr;
     const float Cost = Life ? Life->GetMaxHealth() * ResolveFraction(Ability) : 0.f;
-    const bool bCanPay = Life && FMath::IsFinite(Cost) && Cost >= 0.f && Life->GetHealth() > Cost
+    const bool bCanPay = Life && CanSpend(Life->GetHealth(), Cost)
         && (Cost == 0.f || GetDefault<UMythicCombatSettings>()->HealthPaymentEffect());
     if (!bCanPay && Tags) Tags->AddTag(NOTIFY_ABILITY_ACTIVATION_FAILED_COST);
     return bCanPay;
@@ -48,7 +52,7 @@ void UMythicAbilityCost_Health::ApplyCost(const UMythicGameplayAbility *Ability,
     const auto *Life = ASC ? ASC->GetSet<UMythicAttributeSet_Life>() : nullptr;
     if (!Life) return;
     const float Cost = Life->GetMaxHealth() * ResolveFraction(Ability);
-    if (!FMath::IsFinite(Cost) || Cost <= 0.f || Life->GetHealth() <= Cost) return;
+    if (Cost == 0.f || !CanSpend(Life->GetHealth(), Cost)) return;
     UClass *Effect = GetDefault<UMythicCombatSettings>()->HealthPaymentEffect();
     if (!Effect) return;
     auto Handle = ASC->MakeEffectContext();

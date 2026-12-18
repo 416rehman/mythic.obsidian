@@ -8,14 +8,21 @@
 
 struct FMythicDamageOriginRules;
 
-/** Inputs to recipient mitigation have already been evaluated by GAS. */
+/** Total includes damage absorbed by the shield, which still counts for stagger and threat. */
+struct FMythicDamagePayment {
+    float Total = 0.f;
+    float Shield = 0.f;
+    float Health() const { return Total - Shield; }
+};
+
 struct MYTHIC_API FMythicTargetDamageRules {
     const FMythicDamageOriginRules &Origin;
 
     bool Blocks(bool bInvincible) const;
     float Scale(float Base, float Incoming, float Control) const;
-    float Mitigate(float Amount, float ArmorMitigation, float Chip) const;
-    float Absorb(float Amount, float Shield) const;
+    FMythicDamagePayment Settle(float Amount, float ArmorMitigation, float Chip, float Shield) const;
+    FMythicDamagePayment ProjectPulse(TConstArrayView<FMythicStatusSpill> Statuses, const FMythicStatusSpill &Group,
+        const class UMythicCombatSettings &Settings, float Shield, double Start, double &Limit) const;
 };
 
 /** Offscreen pulses stop before the first lethal hit so the authority can settle it through GAS. */

@@ -2,10 +2,9 @@
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicCombatSettings.h"
 
-namespace {
-float ProjectedDamage(TConstArrayView<FMythicStatusSpill> Statuses, const FMythicStatusSpill &Group, const UMythicCombatSettings &Settings,
-                      const FMythicTargetDamageRules &Recipient, double Start, double &Limit) {
-    if (Group.bInhibited) return 0.f;
+FMythicDamagePayment FMythicTargetDamageRules::ProjectPulse(TConstArrayView<FMythicStatusSpill> Statuses,
+        const FMythicStatusSpill &Group, const UMythicCombatSettings &Settings, float Shield, double Start, double &Limit) const {
+    if (Group.bInhibited) return {};
     bool bFortified = false;
     bool bInvincible = false;
     FMythicControlMagnitudes Fear{true, Settings.MaxControlReduction, Settings.MinControlMultiplier};
@@ -19,12 +18,11 @@ float ProjectedDamage(TConstArrayView<FMythicStatusSpill> Statuses, const FMythi
         else continue;
         Limit = FMath::Min(Limit, Active.Remaining);
     }
-    if (Recipient.Blocks(bInvincible)) return 0.f;
+    if (Blocks(bInvincible)) return {};
     float Factor = Fear.Resolve(Settings.TerrifiedDamageBonus);
     if (bFortified) Factor *= FMath::Max(0.f, 1.f - Settings.FortifyDamageReduction);
-    const float Amount = Recipient.Scale(Group.Damage, Group.Incoming, Factor);
-    return Recipient.Mitigate(Amount, Group.ArmorMitigation, Settings.MinChipDamage);
-}
+    const float Amount = Scale(Group.Damage, Group.Incoming, Factor);
+    return Settle(Amount, Group.ArmorMitigation, Settings.MinChipDamage, Shield);
 }
 
 FMythicStatusProjection::FMythicStatusProjection(const FMythicCondition &Saved, double Until)
@@ -81,9 +79,12 @@ FMythicStatusProjection::FMythicStatusProjection(const FMythicConditionValues &S
         const double Start = Next[First];
         Limit = FMath::Min(Limit, Group.Remaining);
         Recover(Start);
-        const float Paid = Origin ? ProjectedDamage(Statuses, Group, Settings, {*Origin}, Start, Limit) : 0.f;
+        const auto Payment = Origin
+            ? FMythicTargetDamageRules{*Origin}.ProjectPulse(Statuses, Group, Settings, Shield, Start, Limit)
+            : FMythicDamagePayment{};
+        const float Paid = Payment.Total;
+        const float Absorbed = Payment.Shield;
         double Last = FMath::Max(0., FMath::CeilToDouble((Limit - Start) / Group.Period) - 1.);
-        const float Absorbed = Origin ? FMythicTargetDamageRules{*Origin}.Absorb(Paid, Shield) : 0.f;
         const double ShieldGain = Saved.Shield.PerSecond * Group.Period;
         if (Origin && Origin->bShield && Paid > 0.f && Last > 0.) {
             // Split only when the shield will stop paying in full or the first partial payment differs
@@ -98,7 +99,7 @@ FMythicStatusProjection::FMythicStatusProjection(const FMythicConditionValues &S
             if (Offset > 0. && Absorbed < Paid && Origin && Origin->bShield) return Absorbed;
             return static_cast<float>(FMath::Clamp(Shield + Offset * (ShieldGain - Absorbed), 0., static_cast<double>(Saved.MaxShield)));
         };
-        const double Damage = Paid - Absorbed;
+        const double Damage = Payment.Health();
         const double Loss = Damage - Regen * Group.Period;
         const double Before = Health;
         const double Fatal = Before <= Damage ? 0. : Loss > 0. ? FMath::CeilToDouble((Before - Damage) / Loss) : Last + 1.;

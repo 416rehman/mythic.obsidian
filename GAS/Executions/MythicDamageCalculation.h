@@ -2,8 +2,14 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GAS/Executions/MythicCombatRoll.h"
 #include "GameplayEffectExecutionCalculation.h"
 #include "MythicDamageCalculation.generated.h"
+
+struct FMythicHitIntent {
+    bool bEnabled = false;
+    bool bOverridden = false;
+};
 
 UCLASS()
 class MYTHIC_API UMythicDamageCalculation : public UGameplayEffectExecutionCalculation {
@@ -17,6 +23,9 @@ public:
                                   const FGameplayTagContainer &SpecSourceTags, const UGameplayEffect *Calculation);
     static void ResolveActionIntents(struct FMythicGameplayEffectContext &Context, const FGameplayTagContainer *TargetTags,
                                      TConstArrayView<struct FMythicStatusProc> Procs);
+    /** Critical chance comes first, followed by the status registry's on-hit order, including overridden rolls. */
+    static bool ResolveCapturedIntents(const MythicCombat::FHitRollKey &Key, TConstArrayView<struct FMythicStatusProc> Procs,
+                                       TConstArrayView<float> Chances, float SoftCap, TArrayView<FMythicHitIntent> Results);
     void CaptureActionAttributes(const UAbilitySystemComponent* ASC,struct FMythicAbilityActionSource& Out) const;
     bool IsSourceAttribute(const FGameplayAttribute& Attribute) const;
 

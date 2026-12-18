@@ -62,31 +62,40 @@ UMythicGE_VitalBoundary::UMythicGE_VitalBoundary() {
     Executions.AddDefaulted_GetRef().CalculationClass = UMythicVitalBoundary::StaticClass();
 }
 
+TConstArrayView<FGameplayAttribute> UMythicVitalBoundary::WritableAttributes(bool bRestore) {
+    const auto Collect = [](bool bIncludeHistory) {
+        TArray<FGameplayAttribute> Attributes;
+        Attributes.Add(UMythicAttributeSet_Life::GetHealthAttribute());
+        Attributes.Add(UMythicAttributeSet_Defense::GetShieldAttribute());
+        Attributes.Add(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute());
+        if (bIncludeHistory) {
+            Attributes.Add(UMythicAttributeSet_Life::GetEncounterStrainAttribute());
+            Attributes.Append(UMythicAttributeSet_Defense::GetBuildupAttributes());
+            Attributes.Add(UMythicAttributeSet_Survival::GetNourishmentDecayRateAttribute());
+            Attributes.Add(UMythicAttributeSet_Survival::GetHydrationDecayRateAttribute());
+        }
+        Attributes.Add(UMythicAttributeSet_Survival::GetWarmthPerSecondAttribute());
+        Attributes.Add(UMythicAttributeSet_Survival::GetWetnessPerSecondAttribute());
+        Attributes.Add(UMythicAttributeSet_Survival::GetWarmthGoalAttribute());
+        Attributes.Add(UMythicAttributeSet_Survival::GetWarmthAttribute());
+        Attributes.Add(UMythicAttributeSet_Survival::GetWetnessAttribute());
+        Attributes.Add(UMythicAttributeSet_Survival::GetNourishmentAttribute());
+        Attributes.Add(UMythicAttributeSet_Survival::GetHydrationAttribute());
+        return Attributes;
+    };
+    static const auto Boundary = Collect(false);
+    static const auto Restore = Collect(true);
+    return bRestore ? Restore : Boundary;
+}
+
 void UMythicVitalBoundary::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
                                                  FGameplayEffectCustomExecutionOutput &Output) const {
-    const auto &Values = Params.GetOwningSpec().SetByCallerNameMagnitudes;
-    const auto Emit = [&](const FGameplayAttribute &Attribute) {
-        if (const float *Value = Values.Find(Attribute.GetUProperty()->GetFName())) {
+    const auto &Spec = Params.GetOwningSpec();
+    for (const auto &Attribute : WritableAttributes(Spec.Def && Spec.Def->IsA<UMythicGE_RestoreCondition>())) {
+        if (const float *Value = Spec.SetByCallerNameMagnitudes.Find(Attribute.GetUProperty()->GetFName())) {
             Output.AddOutputModifier(FGameplayModifierEvaluatedData(Attribute, EGameplayModOp::Override, *Value));
         }
-    };
-    Emit(UMythicAttributeSet_Life::GetHealthAttribute());
-    Emit(UMythicAttributeSet_Defense::GetShieldAttribute());
-    Emit(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute());
-    const auto *Definition = Params.GetOwningSpec().Def.Get();
-    if (Definition && Definition->IsA<UMythicGE_RestoreCondition>()) {
-        Emit(UMythicAttributeSet_Life::GetEncounterStrainAttribute());
-        for (const auto &Gauge : UMythicAttributeSet_Defense::GetBuildupAttributes()) Emit(Gauge);
-        Emit(UMythicAttributeSet_Survival::GetNourishmentDecayRateAttribute());
-        Emit(UMythicAttributeSet_Survival::GetHydrationDecayRateAttribute());
     }
-    Emit(UMythicAttributeSet_Survival::GetWarmthPerSecondAttribute());
-    Emit(UMythicAttributeSet_Survival::GetWetnessPerSecondAttribute());
-    Emit(UMythicAttributeSet_Survival::GetWarmthGoalAttribute());
-    Emit(UMythicAttributeSet_Survival::GetWarmthAttribute());
-    Emit(UMythicAttributeSet_Survival::GetWetnessAttribute());
-    Emit(UMythicAttributeSet_Survival::GetNourishmentAttribute());
-    Emit(UMythicAttributeSet_Survival::GetHydrationAttribute());
 }
 
 FMythicMovementProjection FMythicConditionValues::ProjectMovement(TConstArrayView<FMythicStatusSpill> Groups, double Now) const {

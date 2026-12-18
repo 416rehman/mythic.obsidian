@@ -16,6 +16,8 @@ public:
     /** Optional ability parameter that replaces the fraction. A larger fraction makes the ability more expensive. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cost")
     FGameplayTag FractionParameter;
+
+    static bool CanSpend(float Health, float Cost);
     virtual bool CheckCost(const UMythicGameplayAbility* Ability,FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,FGameplayTagContainer* OptionalRelevantTags) const override;
     virtual double SecondsUntilCostChanges(const UMythicGameplayAbility *Ability, FGameplayAbilitySpecHandle Handle,
                                            const FGameplayAbilityActorInfo *ActorInfo) const override;

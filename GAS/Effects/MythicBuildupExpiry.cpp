@@ -19,7 +19,7 @@ void UMythicBuildupExpiry::Execute_Implementation(const FGameplayEffectCustomExe
     const auto Attributes = Defense->GetBuildupAttributes();
     for (int32 Index = 0; Index < Attributes.Num(); ++Index) {
         const double End = Defense->BuildupEndsAt[Index];
-        if (End > 0. && End <= Now) {
+        if (IsDue(End, Now)) {
             Output.AddOutputModifier(FGameplayModifierEvaluatedData(Attributes[Index], EGameplayModOp::Override, 0.f));
         }
     }

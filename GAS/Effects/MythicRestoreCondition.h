@@ -34,6 +34,10 @@ UCLASS()
 class MYTHIC_API UMythicVitalBoundary final : public UGameplayEffectExecutionCalculation {
     GENERATED_BODY()
 
+public:
+    static TConstArrayView<FGameplayAttribute> WritableAttributes(bool bRestore);
+
+private:
     virtual void Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
                                         FGameplayEffectCustomExecutionOutput &Output) const override;
 };

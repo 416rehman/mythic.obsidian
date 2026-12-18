@@ -15,6 +15,7 @@ UCLASS(NotBlueprintable)
 class MYTHIC_API UMythicBuildupExpiry final : public UGameplayEffectExecutionCalculation {
     GENERATED_BODY()
 public:
+    static bool IsDue(double End, double Now) { return End > 0. && End <= Now; }
     virtual void Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Parameters,
                                         FGameplayEffectCustomExecutionOutput &Output) const override;
 };

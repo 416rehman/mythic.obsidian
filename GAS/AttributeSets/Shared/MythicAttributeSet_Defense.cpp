@@ -503,7 +503,7 @@ void UMythicAttributeSet_Defense::CommitExpiredBuildups() {
     double Next = TNumericLimits<double>::Max();
     for (double End : BuildupEndsAt) {
         if (End > Now) Next = FMath::Min(Next, End);
-        else if (End > 0.) bDue = true;
+        else if (UMythicBuildupExpiry::IsDue(End, Now)) bDue = true;
     }
     if (Next < TNumericLimits<double>::Max()) ArmBuildupDeadline(Next);
     if (bDue) {
