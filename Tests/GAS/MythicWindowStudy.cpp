@@ -11,6 +11,7 @@
 #include "GameModes/MythicTags_Session.h"
 #include "GameFramework/GameModeBase.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
+#include "MassAbilityActionCheckpoint.h"
 #include "MassAbilityRuntime.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -431,9 +432,28 @@ struct FTrial {
                 && Runtime.Request(Input, Rows, Ref.Context, Cast) == EActionResult::Cooldown)) return false;
         if (!Runtime.Revoke(Grant)) return false;
         FActionEvent Event;
-        const auto End = Runtime.GetTime() + Ref.CooldownTime;
-        while (Runtime.Poll(End, Event)) {}
-        return Test.TestEqual(TEXT("Revocation leaves no queued tasks after cooldown"), Runtime.NumTimers(), 0);
+        const auto Now = Runtime.GetTime();
+        while (Runtime.Poll(Now, Event)) {}
+        const auto Owner = Player->GetPersistentEntityId().GetAuthorityGuid();
+        FActionReferences From, To;
+        FMassActionCheckpoint Saved;
+        FActionRuntime Reloaded{Program};
+        const FParticipant NewLife{Caster.Number, Caster.Generation + 1};
+        TArray<FActionHandle> Handles;
+        if (!From.Subject(Caster, Owner) || !To.Subject(NewLife, Owner)
+            || !Runtime.WriteCheckpoint(From, Saved, Error) || !Reloaded.ReadCheckpoint(To, Saved, Handles, Error)) {
+            Test.AddError(Error.ToString());
+            return false;
+        }
+        if (!Test.TestTrue(TEXT("Removing the skill preserves its cooldown under the character identity"),
+            Handles.IsEmpty() && Reloaded.Remaining(NewLife, Ref.CooldownTag) == Ref.CooldownTime
+            && Reloaded.Remaining(Caster, Ref.CooldownTag).IsZero())) return false;
+        const auto End = Now + Ref.CooldownTime;
+        if (!Runtime.Poll(End, Event) || Event.Stage != EActionStage::CooldownEnded || Event.Time != End) return false;
+        return Test.TestTrue(TEXT("Both clocks end the cooldown together"),
+            Reloaded.Poll(Ref.CooldownTime, Event) && Event.Stage == EActionStage::CooldownEnded
+            && Event.Source == NewLife && Event.Tag == Ref.CooldownTag && Event.Time == Ref.CooldownTime
+            && !Runtime.NumTimers() && !Reloaded.NumTimers());
     }
 
     bool CheckSavedCooldown(FAutomationTestBase &Test) const {
