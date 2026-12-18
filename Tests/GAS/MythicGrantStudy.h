@@ -63,7 +63,7 @@ struct FStatusReaction {
     }
 
     bool Give(const FCohort &Group, int32 Source, FGuid Id, int32 Events) {
-        if (!Group.Matches(Source) || !Batch.Reset()) return false;
+        if (!Group.Matches(Source) || !Runtime.Restart(Batch)) return false;
         Batch.Reserve(Events, Events);
         Grant = Runtime.Give(Participant(Group, Source), Id, Definition);
         return Grant.Handle.IsValid();

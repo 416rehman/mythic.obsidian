@@ -5,6 +5,7 @@
 #include "Components/CapsuleComponent.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
+#include "MassAbilityReactionCheckpoint.h"
 #include "Misc/ScopeExit.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Tests/GAS/MythicGrantStudy.h"
@@ -93,16 +94,19 @@ struct FCatalogue {
             for (auto Tag : Gate.TargetQuery.GetGameplayTagArray()) Row.Tags.AddTag(Tag);
             const auto *GE = Status->EffectToApply.GetDefaultObject();
             if (!GE) return false;
-            FStatusReaction Reaction;
-            FText Error;
-            if (!Reaction.Bind(Rule, Error)) {
-                Test.AddError(FString::Printf(TEXT("%s %s"), *Talent.Definition->GetName(), *Error.ToString()));
-                return false;
-            }
             const uint32 Seed = GetTypeHash(Talent.Ability->GetClass()->GetPathName());
             const FGuid Incident(1, 2, 3, Seed);
             const FMythicStatusRoll Roll(*Status, Origin(Stats, {Incident, 0}, Seed), Rule.Duration, GE->GetStackLimitCount());
-            if (!Reaction.Give(Group, 0, Incident, Samples)) return false;
+            TOptional<FStatusReaction> Active;
+            FText Error;
+            const auto Equip = [&] {
+                auto &Binding = Active.Emplace();
+                return Binding.Bind(Rule, Error) && Binding.Give(Group, 0, Incident, Samples);
+            };
+            if (!Equip()) {
+                Test.AddError(FString::Printf(TEXT("%s %s"), *Talent.Definition->GetName(), *Error.ToString()));
+                return false;
+            }
             FMassAbilityContext Open;
             const bool bSelf = Rule.Target == EMythicTriggerTarget::Self;
             (bSelf ? Open.Source : Open.Target) = Row.Tags;
@@ -120,8 +124,24 @@ struct FCatalogue {
                     Health(Gate.SourceHealthMin, Gate.SourceHealthMax, bOpen),
                     Health(Gate.TargetHealthMin, Gate.TargetHealthMax, bOpen), bResist ? 1.f : 0.f,
                     Index % 2 != 0, bImmune, bOpen});
-                const UE::MassAbilities::FReactionEvent Event{Reaction.Grant.Owner, Partner, Rule.TriggerEvent, Index,
-                    FTimespan::FromSeconds(Time)};
+                FTimespan At;
+                if (!FMassAbilityAmount::ReadTime(Time, At)) return false;
+                if (Index == Samples / 2 + 1) {
+                    // Transfer between simultaneous hits so a lost cooldown or counter changes the next outcome.
+                    UE::MassAbilities::FAbilityReferences Refs;
+                    FMassReactionCheckpoint Saved;
+                    const auto Old = Active->Grant;
+                    if (!Refs.Subject(Old.Owner, Owner.Id.GetAuthorityGuid())
+                        || !Refs.Define(Active->Definition, FGuid::NewDeterministicGuid(Talent.Definition->GetPathName()), 1)
+                        || !Active->Batch.Reset() || !Active->Runtime.WriteCheckpoint(Refs, Active->Batch, At, Saved, Error)
+                        || !Equip() || Active->Grant.Handle == Old.Handle || Active->Grant.Owner != Old.Owner
+                        || !Active->Runtime.ReadCheckpoint(Refs, At, Saved, Error)) {
+                        Test.AddError(FString::Printf(TEXT("Restore %s %s"), *Talent.Definition->GetName(), *Error.ToString()));
+                        return false;
+                    }
+                }
+                auto &Reaction = Active.GetValue();
+                const UE::MassAbilities::FReactionEvent Event{Reaction.Grant.Owner, Partner, Rule.TriggerEvent, Index, At};
                 const uint32 Base = HashCombine(HashCombine(Seed, Attempt.Parent), 0);
                 const auto Branch = [&](uint64 Count) {
                     return Attempt.bPeriodic ? HashCombine(Base, static_cast<uint32>(Count)) : Base;
@@ -145,7 +165,7 @@ struct FCatalogue {
                     });
                 if (!bMatches) return false;
             }
-            if (!Reaction.Runtime.Revoke(Reaction.Grant) || !Test.TestTrue(*Talent.Definition->GetName(), Applied > 0)) return false;
+            if (!Active->Runtime.Revoke(Active->Grant) || !Test.TestTrue(*Talent.Definition->GetName(), Applied > 0)) return false;
         }
         return !Series.IsEmpty() && World->GetActorCount() == Actors && Group.Living->NumActiveHusks() == Pin
             && Group.Matches(0) && Group.Matches(1);
