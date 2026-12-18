@@ -469,6 +469,9 @@ struct FTrial {
         for (const auto &Ref : References) {
             auto *Set = NewObject<UMassAbilitySet>();
             Set->Actions.Add(Ref.Skill->GetFName(), Ref.Offered.Get());
+#if WITH_EDITOR
+            Profile->PreviewSets.Add({Set});
+#endif
             Sources.Add({FGuid::NewDeterministicGuid(Ref.Skill->GetPathName()), Set});
         }
         FText Error;
@@ -477,6 +480,24 @@ struct FTrial {
             Test.AddError(Error.ToString());
             return false;
         }
+#if WITH_EDITOR
+        const auto Options = Profile->GetPreviewCommands();
+        if (Options.Num() != References.Num() + 1) return false;
+        for (int32 I = 0; I < References.Num(); ++I) {
+            const auto &Ref = References[I];
+            Profile->Parameters[0].Base = Ref.Before;
+            Profile->PreviewContext = Ref.Context;
+            Profile->PreviewCommand = FName(*Options[I + 1]);
+            Profile->PreviewCombination();
+            const auto &Sample = Profile->PreviewResult;
+            const float *Remaining = Sample.Results.Find(Stamina);
+            if (!Sample.bValid || !Remaining || *Remaining != Ref.Before - Ref.Paid) {
+                Test.AddError(FString::Printf(TEXT("Command %s expected stamina %g. %s"), *Options[I + 1],
+                    Ref.Before - Ref.Paid, *Sample.Error.ToString()));
+                return false;
+            }
+        }
+#endif
         FMassAbilityWorkspace Work;
         for (FParticipant Owner : {Caster, Resident}) {
             FModifierValue Balance;
