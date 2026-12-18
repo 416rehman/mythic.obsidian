@@ -56,6 +56,20 @@ struct MYTHIC_API FMythicBoundedAttributePair {
         EMythicAttributeBaseOverflowPolicy::Discard;
 };
 
+/** Limits independent of other attributes. A null reason leaves the attribute unbounded. */
+struct FMythicAttributeLimits {
+    const TCHAR *Reason = nullptr;
+    float Minimum = 0.f;
+    float Maximum = MAX_flt;
+    bool bClampBase = false;
+    TOptional<float> NonFiniteFallback;
+
+    float Clamp(float Value) const {
+        if (NonFiniteFallback.IsSet() && !FMath::IsFinite(Value)) return NonFiniteFallback.GetValue();
+        return Maximum == MAX_flt ? FMath::Max(Minimum, Value) : FMath::Clamp(Value, Minimum, Maximum);
+    }
+};
+
 DECLARE_MULTICAST_DELEGATE_SixParams(FMythicAttributeEvent, AActor*, AActor*, const FGameplayEffectSpec*,
                                      float, float, float);
 
@@ -87,8 +101,10 @@ public:
      * such as "probability" or "max MaxHealth", and is NAME_None when the value is unchanged. PreAttributeChange
      * passes none, so a clamp on that hot path builds no name.
      */
-    virtual float ClampCurrentValue(const FGameplayAttribute &Attribute, float Evaluated, FName *OutReason) const;
+    float ClampCurrentValue(const FGameplayAttribute &Attribute, float Evaluated, FName *OutReason) const;
 
+    virtual FMythicAttributeLimits GetFixedLimits(const FGameplayAttribute &Attribute) const { return {}; }
+    const FMythicBoundedAttributePair *FindBoundedPairByMaximum(const FGameplayAttribute &Attribute) const;
     const FMythicBoundedAttributePair *FindBoundedPairByCurrent(const FGameplayAttribute &Attribute) const;
     static float ClampBaseValue(const FMythicBoundedAttributePair &Pair, float Value, float EffectiveMaximum);
 
@@ -117,9 +133,6 @@ protected:
 
     /** Returns Clamped. Writes Reason to OutReason, if given, when Clamped differs from Value. */
     static float ApplyClampRule(float Value, float Clamped, const TCHAR *Reason, FName *OutReason);
-
-    const FMythicBoundedAttributePair *FindBoundedPairByMaximum(
-        const FGameplayAttribute &Attribute) const;
 
 private:
     friend class FMythicArchAttributeMetadataTest;

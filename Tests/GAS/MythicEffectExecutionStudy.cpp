@@ -4,6 +4,8 @@
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "Async/ParallelFor.h"
+#include "Async/TaskGraphInterfaces.h"
 #include "GameFramework/WorldSettings.h"
 #include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
@@ -18,6 +20,7 @@
 #include "Misc/Parse.h"
 #include "Tests/GAS/MythicGrantStudy.h"
 #include "Tests/GAS/MythicModifierTrial.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "TimerManager.h"
 #include "UObject/StrongObjectPtr.h"
@@ -87,13 +90,14 @@ struct FBuffAudit {
         TArray<FActiveGameplayEffectHandle> Handles;
         const auto Matches = [&](int32 Count) {
             if (!Test.TestEqual(TEXT("Resolved copies"), Subject.Stacks, Count)) return false;
-            const float Raw = Subject.Receipt().Current;
-            const float Current = Template->ClampCurrentValue(Attribute, Raw, nullptr);
+            const float Raw = Default + Amount * Count;
+            const float Current = Subject.Receipt().Current;
             const float Actual = Reference.GetNumericAttribute(Attribute);
             const int32 Stacks = bCombine && !Handles.IsEmpty() ? Reference.GetCurrentStackCount(Handles.Last()) : Handles.Num();
             ++Stages;
             if (!FMath::IsNearlyEqual(Raw, Actual)) ++NeedsClamp;
-            if (Stacks == Count && FMath::IsNearlyEqual(Current, Actual) && Reference.GetNumericAttributeBase(Attribute) == Default) return true;
+            if (Stacks == Count && FMath::IsNearlyEqual(Current, Actual) && Reference.GetNumericAttributeBase(Attribute) == Default
+                && Subject.Values[FSustainedTrial::Recipient].Base == Default) return true;
             Test.AddError(FString::Printf(TEXT("%s magnitude=%g expected=%g at %d copies, got %g at %d"),
                 *Effect.GetName(), Amount, Current, Count, Actual, Stacks));
             return false;
@@ -529,8 +533,125 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassEffectStackTest, "Mythic.GAS.MassExp
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 namespace MythicEffectStudy {
+struct FRecipientTrial {
+    TArray<TUniquePtr<FSustainedTrial>> Parts;
+    TArray<UE::MassAbilities::FParticipant> Targets;
+    uint64 Context = 0;
+    SIZE_T Reserved = 0;
+    double ValidationMs = 0.;
+
+    int32 Start(int32 Part, int32 Count) const { return int32(int64(Part) * Count / Parts.Num()); }
+
+    SIZE_T GetWorkingSize() const {
+        SIZE_T Total = Targets.GetAllocatedSize() + Parts.GetAllocatedSize();
+        for (const auto& Part : Parts) Total += sizeof(FSustainedTrial) + Part->GetWorkingSize();
+        return Total;
+    }
+
+    bool Initialize(FAutomationTestBase& Test, const UMythicItemizationDataRegistrySubsystem& Registry,
+                    const FModifierTrial& Trial, const FCohort& Group, int32 Partitions, bool bValidateAhead) {
+        const double Begin = FPlatformTime::Seconds();
+        const int32 Count = Group.Subjects.Num();
+        if (bValidateAhead) Targets.SetNum(Count);
+        Parts.SetNum(FMath::Min(Partitions, Count));
+        for (int32 I = 0; I < Parts.Num(); ++I) {
+            const int32 First = Start(I, Count);
+            const int32 Size = Start(I + 1, Count) - First;
+            auto& Part = Parts[I];
+            Part = MakeUnique<FSustainedTrial>();
+            FText Error;
+            if (!Part->Initialize(Error, Registry, Trial, Size, Size, [&](int32 J) { return Group.Subjects[First + J].Base; })) {
+                Test.AddError(Error.ToString());
+                return false;
+            }
+        }
+        Reserved = GetWorkingSize();
+        Test.AddInfo(FString::Printf(TEXT("EffectStudy partitions=%d prepared=%d working_bytes=%llu setup_ms=%.5f held=%d"),
+            Parts.Num(), bValidateAhead, uint64(Reserved), (FPlatformTime::Seconds() - Begin) * 1000., Group.Living->NumActiveHusks()));
+        return true;
+    }
+
+    bool Released() const {
+        for (const auto& Part : Parts) if (Part->Runtime.Num()) return false;
+        return GetWorkingSize() == Reserved;
+    }
+
+    void Run(FCohort& Group, bool bRemove) {
+        using namespace UE::MassAbilities;
+        // The test world is paused. No other processor writes identities during the synchronous read.
+        const auto Processing = Group.Manager->NewProcessingScope();
+        const int32 Count = Group.Subjects.Num();
+        const auto Validate = [&](int32 Id) { return Group.Matches(Id) ? Participant(Group, Id) : FParticipant{}; };
+        if (!Targets.IsEmpty()) {
+            const double Begin = FPlatformTime::Seconds();
+            for (int32 Id = 0; Id < Count; ++Id) Targets[Id] = Validate(Id);
+            ValidationMs += (FPlatformTime::Seconds() - Begin) * 1000.;
+        }
+        const auto Process = [&](int32 Index) {
+            const int32 First = Start(Index, Count);
+            auto& Part = *Parts[Index];
+            for (int32 I = 0; I < Part.Rows.Num(); ++I) {
+                auto& Row = Part.Rows[I];
+                const int32 Id = First + I;
+                const auto Target = Targets.IsEmpty() ? Validate(Id) : Targets[Id];
+                const bool bComplete = Target.IsValid() && (bRemove
+                    ? Part.Runtime.Remove(Row.Handle) && Part.Resolve(Row, Target)
+                    : Part.Grant(Row, {0, {1, 1}, Target, Context + Id + 1}));
+                Group.Ledger[Id] = bComplete ? Row.Receipt() : FReceipt{};
+            }
+        };
+        if (Parts.Num() == 1) Process(0);
+        else ParallelFor(TEXT("MythicStackedRecipients"), Parts.Num(), 1, Process);
+        if (!bRemove) Context += Count;
+    }
+};
+
+TOptional<FModifierTrial> LoadStackTrial(FAutomationTestBase& Test) {
+    auto* Class = LoadClass<UGameplayEffect>(nullptr, PowerStack);
+    if (!Test.TestNotNull(TEXT("The shipped stacking buff loads"), Class)) return {};
+    const UGameplayEffect& Def = *Class->GetDefaultObject<UGameplayEffect>();
+    if (!Test.TestTrue(TEXT("Shared caller magnitude with target stacking"), HasSharedModifier(Def)
+        && Def.GetStackingType() == EGameplayEffectStackingType::AggregateByTarget
+        && Def.Modifiers[0].Attribute == UMythicAttributeSet_Offense::GetPowerAttribute())) return {};
+    return FModifierTrial{Def, Def.Modifiers[0], 2.5f, 60.f};
+}
+
+bool CheckWorkerIdentities(FAutomationTestBase& Test, FCohort& Group, const UMythicItemizationDataRegistrySubsystem& Registry) {
+    const auto Trial = LoadStackTrial(Test);
+    if (!Trial || !Group.Create(2, 0)) return false;
+    auto& Pending = Group.Subjects[0];
+    const auto Before = Pending;
+    const auto Original = Participant(Group, 0);
+    MythicNpcSpawner::ReleaseAgents(*Group.Manager, MakeArrayView(&Pending.Entity, 1));
+    Group.Manager->DestroyEntity(Pending.Entity);
+    const auto NewEntity = MythicTestIdentity::SpawnNpc(*Group.Living, MythicTestIdentity::GuardRole(),
+        MythicTestIdentity::CivicFaction(*Group.Living));
+    if (!Group.Manager->IsEntityActive(NewEntity)) return false;
+    const auto NewId = Group.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(NewEntity).GetEntityId();
+    if (NewId == Before.Id || NewEntity == Before.Entity) return false;
+
+    for (bool bAhead : {true, false}) {
+        FRecipientTrial Subjects;
+        if (!Subjects.Initialize(Test, Registry, *Trial, Group, Group.Subjects.Num(), bAhead)) return false;
+        const auto Try = [&](int32 Expected) {
+            Subjects.Run(Group, false);
+            const bool bMatched = Group.Ledger[0].Stacks == Expected && Group.Ledger[1].Stacks == 1;
+            Subjects.Run(Group, true);
+            return bMatched && Subjects.Released();
+        };
+        Pending = Before;
+        if (!Test.TestTrue(TEXT("Discard the retired Mass handle"), Try(0))) return false;
+        Pending.Entity = NewEntity;
+        if (!Test.TestTrue(TEXT("The replacement cannot receive a command addressed to the old identity"), Try(0))) return false;
+        Pending.Id = NewId;
+        if (!Test.TestTrue(TEXT("A fresh command reaches both valid recipients"), Participant(Group, 0) != Original && Try(1))) return false;
+    }
+    Test.AddInfo(FString::Printf(TEXT("EffectStudy recycled_index=%d"), NewEntity.Index == Before.Entity.Index));
+    return true;
+}
+
 bool CompareStacks(FAutomationTestBase& Test, FCohort& Group, const UMythicItemizationDataRegistrySubsystem& Registry) {
-    enum class EMethod { GAS, Batch, Aggregator, Tracked, Sustained, Count };
+    enum class EMethod { GAS, Batch, Aggregator, Tracked, Sustained, Workers, Combined, Count };
     constexpr int32 Methods = static_cast<int32>(EMethod::Count);
     if (!Test.TestNotNull(TEXT("Test world"), Group.Fixture.World)) return false;
     const int32 Slots = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Group.Fixture.World->GetNetMode());
@@ -541,13 +662,9 @@ bool CompareStacks(FAutomationTestBase& Test, FCohort& Group, const UMythicItemi
     int32 Repeats = 1;
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRepeats="), Repeats);
     if (Available < 0 || Available > Slots || Repeats <= 0 || Count <= 0 || Count > MAX_int32 - Slots) return false;
-    auto* Class = LoadClass<UGameplayEffect>(nullptr, PowerStack);
-    if (!Test.TestNotNull(TEXT("The shipped stacking buff loads"), Class)) return false;
-    const UGameplayEffect& Def = *Class->GetDefaultObject<UGameplayEffect>();
-    if (!Test.TestTrue(TEXT("Shared caller magnitude with target stacking"), HasSharedModifier(Def)
-        && Def.GetStackingType() == EGameplayEffectStackingType::AggregateByTarget
-        && Def.Modifiers[0].Attribute == UMythicAttributeSet_Offense::GetPowerAttribute())) return false;
-    const FModifierTrial Trial{Def, Def.Modifiers[0], 2.5f, 60.f};
+    const auto Loaded = LoadStackTrial(Test);
+    if (!Loaded) return false;
+    const auto& Trial = Loaded.GetValue();
     if (!Test.TestTrue(TEXT("Spawn Mass recipients and unrelated holders"), Group.Create(Count, Slots - Available))
         || !Test.TestEqual(TEXT("Requested occupancy"), Group.Living->NumActiveHusks(), Slots - Available)
         || !Group.CheckRecipients(Test) || !Group.Pin(Test, Slots)) return false;
@@ -563,16 +680,22 @@ bool CompareStacks(FAutomationTestBase& Test, FCohort& Group, const UMythicItemi
     if (!Tracked.Initialize(Trial, Count)) return false;
     const auto Storage = Tracked.GetWorkingSize();
     Test.AddInfo(FString::Printf(TEXT("EffectStudy active_bytes=%llu"), uint64(Storage)));
-    FSustainedTrial Sustained;
-    const double Prepared = FPlatformTime::Seconds();
-    FText Error;
-    if (!Sustained.Initialize(Error, Registry, Trial, Count, Count, [&](int32 I) { return Group.Subjects[I].Base; })) {
-        Test.AddError(Error.ToString());
-        return false;
-    }
-    const auto Reserved = Sustained.GetWorkingSize();
-    Test.AddInfo(FString::Printf(TEXT("EffectStudy sustained_bytes=%llu setup_ms=%.5f held=%d"),
-        uint64(Reserved), (FPlatformTime::Seconds() - Prepared) * 1000., Group.Living->NumActiveHusks()));
+    int32 Partitions = FTaskGraphInterface::Get().GetNumWorkerThreads() + 1;
+    FParse::Value(FCommandLine::Get(), TEXT("MythicStudyPartitions="), Partitions);
+    FRecipientTrial Serial;
+    FRecipientTrial Workers;
+    FRecipientTrial Combined;
+    if (Partitions < 1 || !Serial.Initialize(Test, Registry, Trial, Group, 1, true)
+        || !Workers.Initialize(Test, Registry, Trial, Group, Partitions, true)
+        || !Combined.Initialize(Test, Registry, Trial, Group, Partitions, false)) return false;
+    const auto RunCompiled = [&](FRecipientTrial& Subjects, const TCHAR* Name) {
+        Subjects.ValidationMs = 0.;
+        if (!Replay(Test, Group, Trial, Name, [&] { Subjects.Run(Group, false); }, [&] { Subjects.Run(Group, true); })) return false;
+        if (!Subjects.Targets.IsEmpty()) {
+            Test.AddInfo(FString::Printf(TEXT("EffectStudy method=%s validation_ms=%.5f"), Name, Subjects.ValidationMs));
+        }
+        return Test.TestTrue(TEXT("Every partition released its grants without growing the workspace"), Subjects.Released());
+    };
     const auto Run = [&](EMethod Method) {
         if (Method == EMethod::GAS) {
             return Replay(Test, Group, Trial, TEXT("GAS"), [&] { Trial.ApplyFullGas(Group, *Source); },
@@ -585,11 +708,9 @@ bool CompareStacks(FAutomationTestBase& Test, FCohort& Group, const UMythicItemi
                 && Test.TestEqual(TEXT("No growth beyond reserved storage"),
                     Tracked.GetWorkingSize(), Storage);
         }
-        if (Method == EMethod::Sustained) {
-            return Replay(Test, Group, Trial, TEXT("Sustained"), [&] { Sustained.Apply(Group); }, [&] { Sustained.Remove(Group); })
-                && Test.TestEqual(TEXT("All sustained modifiers released"), Sustained.Runtime.Num(), 0)
-                && Test.TestEqual(TEXT("No growth after binding source values"), Sustained.GetWorkingSize(), Reserved);
-        }
+        if (Method == EMethod::Sustained) return RunCompiled(Serial, TEXT("Sustained"));
+        if (Method == EMethod::Workers) return RunCompiled(Workers, TEXT("Workers"));
+        if (Method == EMethod::Combined) return RunCompiled(Combined, TEXT("Combined"));
         const bool bShared = Method == EMethod::Batch;
         return Replay(Test, Group, Trial, bShared ? TEXT("Batch") : TEXT("Aggregator"),
                       [&] { Trial.ApplyMass(Group, bShared); }, [&] { Trial.RemoveMass(Group); });
@@ -605,6 +726,14 @@ bool CompareStacks(FAutomationTestBase& Test, FCohort& Group, const UMythicItemi
 
 bool FMythicMassEffectStackTest::RunTest(const FString&) {
     ADD_LATENT_AUTOMATION_COMMAND(MythicEffectStudy::FStatStudy(*this, &MythicEffectStudy::CompareStacks));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassWorkerIdentity, "Mythic.GAS.MassExperiment.WorkerIdentity",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicMassWorkerIdentity::RunTest(const FString&) {
+    ADD_LATENT_AUTOMATION_COMMAND(MythicEffectStudy::FStatStudy(*this, &MythicEffectStudy::CheckWorkerIdentities));
     return true;
 }
 
@@ -730,10 +859,9 @@ bool FMythicMassBuffCatalogueStudy::RunTest(const FString&) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassBoundedBuffStudy, "Mythic.GAS.MassExperiment.ChangingMaximum",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicMassBoundedBuffStudy::RunTest(const FString&) {
-    using namespace MythicEffectStudy;
+namespace MythicEffectStudy {
+bool CompareMaximum(FAutomationTestBase& Test, FCohort& Group, const UMythicItemizationDataRegistrySubsystem& Stats) {
     using FUtility = UMythicAttributeSet_Utility;
-    FAbilityCombatFixture Fixture;
     auto* Class = LoadClass<UGameplayEffect>(nullptr,
         TEXT("/Game/Mythic/GAS/Effects/Buffs/GE_Buff_CooldownReduction.GE_Buff_CooldownReduction_C"));
     if (!Class) return false;
@@ -745,39 +873,52 @@ bool FMythicMassBoundedBuffStudy::RunTest(const FString&) {
     const auto* Defaults = GetDefault<FUtility>();
     const float Limit = Defaults->GetMaxCooldownReduction();
     const FModifierTrial Trial{Effect, Effect.Modifiers[0], Limit / 2.f, 60.f};
-    auto Shared = Trial.MakeSpec({});
-    Shared.CalculateModifierMagnitudes();
-    auto* Scratch = NewObject<FUtility>();
+    const UE::MassAbilities::FParticipant Target{2, 1};
     int32 Checks = 0;
     int32 Differing = 0;
     for (const float Base : {Limit / 4.f, Limit * 1.25f}) {
-        auto* Reference = Fixture.Combatant();
+        FSustainedTrial Candidate;
+        FText Error;
+        if (!Candidate.Initialize(Error, Stats, Trial, 1, 1, [Base](int32) { return Base; })) {
+            Test.AddError(Error.ToString());
+            return false;
+        }
+        auto& Subject = Candidate.Rows[0];
+        if (!Candidate.Grant(Subject, {0, {1, 1}, Target, 1})) return false;
+        auto* Reference = Group.Fixture.Combatant();
         Reference->AddAttributeSetSubobject(NewObject<FUtility>(Reference->GetOwnerActor()));
         Reference->SetNumericAttributeBase(Attribute, Base);
         const auto Handle = Reference->ApplyGameplayEffectSpecToSelf(Trial.MakeSpec(Reference->MakeEffectContext()));
         if (!Handle.IsValid()) return false;
         const auto Compare = [&](float Cap, bool bActive) {
             Reference->SetNumericAttributeBase(Maximum, Cap);
-            Scratch->InitMaxCooldownReduction(Cap);
-            const float Raw = bActive ? Trial.Evaluate(Base, Shared.GetModifierMagnitude(0)) : Base;
+            if (!Candidate.Program.SetBase(Candidate.View(Subject), Candidate.Maximum, Cap, Candidate.Work)) return false;
+            const float Raw = bActive ? Base + Trial.Magnitude : Base;
             const float Expected = FMath::Min(Raw, Cap);
             const float Actual = Reference->GetNumericAttribute(Attribute);
-            const float Candidate = Scratch->ClampCurrentValue(Attribute, Raw, nullptr);
-            if (!FMath::IsNearlyEqual(Defaults->ClampCurrentValue(Attribute, Raw, nullptr), Expected)) ++Differing;
+            const float Current = Subject.Receipt().Current;
+            if (!FMath::IsNearlyEqual(FMath::Min(Raw, Limit), Expected)) ++Differing;
             ++Checks;
-            return TestTrue(FString::Printf(TEXT("base=%g maximum=%g active=%d GAS=%g candidate=%g expected=%g"),
-                Base, Cap, bActive, Actual, Candidate, Expected),
-                Reference->GetNumericAttributeBase(Attribute) == Base && FMath::IsNearlyEqual(Actual, Expected)
-                && FMath::IsNearlyEqual(Candidate, Expected));
+            return Test.TestTrue(FString::Printf(TEXT("base=%g maximum=%g active=%d GAS=%g candidate=%g expected=%g"),
+                Base, Cap, bActive, Actual, Current, Expected),
+                Reference->GetNumericAttributeBase(Attribute) == Base && Subject.Values[FSustainedTrial::Recipient].Base == Base
+                && FMath::IsNearlyEqual(Actual, Expected) && FMath::IsNearlyEqual(Current, Expected));
         };
         for (const float Cap : {Limit, Limit / 8.f, Limit * 1.5f, Limit / 2.f}) {
             if (!Compare(Cap, true)) return false;
         }
-        if (!Reference->RemoveActiveGameplayEffect(Handle) || !Compare(Limit / 2.f, false)
+        if (!Reference->RemoveActiveGameplayEffect(Handle) || !Candidate.Runtime.Remove(Subject.Handle)
+            || !Candidate.Resolve(Subject, Target) || !Compare(Limit / 2.f, false)
             || !Compare(Limit * 1.5f, false) || !Compare(Limit, false)) return false;
     }
-    AddInfo(FString::Printf(TEXT("EffectStudy method=limits stages=%d differing_with_defaults=%d"), Checks, Differing));
-    return TestTrue(TEXT("Default bounds would change a result"), Differing > 0);
+    Test.AddInfo(FString::Printf(TEXT("EffectStudy method=limits stages=%d differing_with_defaults=%d"), Checks, Differing));
+    return Test.TestTrue(TEXT("Default bounds would change a result"), Differing > 0);
+}
+}
+
+bool FMythicMassBoundedBuffStudy::RunTest(const FString&) {
+    ADD_LATENT_AUTOMATION_COMMAND(MythicEffectStudy::FStatStudy(*this, &MythicEffectStudy::CompareMaximum));
+    return true;
 }
 
 

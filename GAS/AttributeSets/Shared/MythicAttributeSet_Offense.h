@@ -235,9 +235,7 @@ public:
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Offense, SkillTargetCountBonus);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Offense, SkillDurationBonus);
 
-    virtual float ClampCurrentValue(const FGameplayAttribute &Attribute, float Evaluated, FName *OutReason) const override;
-
-    virtual void PreAttributeBaseChange(const FGameplayAttribute &Attribute, float &NewValue) const override;
+    virtual FMythicAttributeLimits GetFixedLimits(const FGameplayAttribute &Attribute) const override;
 
     static bool IsProbabilityAttribute(const FGameplayAttribute &Attribute);
 

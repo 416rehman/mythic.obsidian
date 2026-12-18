@@ -138,14 +138,13 @@ struct FModifierTrial {
 };
 
 struct FSustainedTrial {
-    enum EValue { Recipient, Amount, Lifetime, Slots };
+    enum EValue { Recipient, Amount, Lifetime, Capacity, Slots };
     struct FRow {
         UE::MassAbilities::FModifierValue Values[Slots];
         UE::MassAbilities::FModifierInput Input;
         UE::MassAbilities::FEffectHandle Handle;
         int32 Stacks = 0;
 
-        FMassAbilityRows View() { return {Values, MakeArrayView(&Input, 1)}; }
         FReceipt Receipt() const { return {Values[Recipient].Current, Stacks}; }
     };
 
@@ -154,11 +153,44 @@ struct FSustainedTrial {
     TArray<FRow> Rows;
     FRow Source;
     FGameplayTag Caller;
+    FGameplayTag Maximum;
     FMassAbilityWorkspace Work;
-    uint64 Context = 0;
 
     SIZE_T GetWorkingSize() const {
         return Runtime.GetWorkingSize() + Rows.GetAllocatedSize() + Work.GetAllocatedSize();
+    }
+
+    FMassAbilityRows View(FRow& Row) const {
+        return {MakeArrayView(Row.Values, Program.NumValues()), MakeArrayView(&Row.Input, 1)};
+    }
+
+    static FMassAbilityLimit Fixed(float Value, bool bDiscard) {
+        return {EMassAbilityLimitMode::Fixed, Value, {}, bDiscard};
+    }
+
+    bool BindLimits(const UMythicItemizationDataRegistrySubsystem& Registry, const FGameplayAttribute& Attribute,
+                    FMassAbilityParameter (&Values)[Slots], FText& Error) {
+        const auto* Set = Attribute.GetAttributeSetClass()->GetDefaultObject<UMythicAttributeSet>();
+        auto& Stat = Values[Recipient];
+        if (const auto* Pair = Set->FindBoundedPairByCurrent(Attribute)) {
+            const auto* Cap = Registry.FindStat(Pair->MaximumAttribute);
+            if (!Cap) {
+                Error = FText::FromString(FString::Printf(TEXT("No maximum stat for %s"), *Attribute.GetName()));
+                return false;
+            }
+            Maximum = Cap->StatTag;
+            Values[Capacity] = {Maximum, Pair->MaximumAttribute.GetNumericValue(Set)};
+            Values[Capacity].Minimum = Fixed(Pair->MaximumFloor, true);
+            Stat.Minimum = Fixed(Pair->CurrentFloor, true);
+            Stat.Maximum = {EMassAbilityLimitMode::Value, 0.f, Maximum,
+                Pair->BaseOverflowPolicy == EMythicAttributeBaseOverflowPolicy::Discard};
+        } else if (const auto* Upper = Set->FindBoundedPairByMaximum(Attribute)) {
+            Stat.Minimum = Fixed(Upper->MaximumFloor, true);
+        } else if (const auto Limits = Set->GetFixedLimits(Attribute); Limits.Reason) {
+            Stat.Minimum = Fixed(Limits.Minimum, Limits.bClampBase);
+            if (Limits.Maximum < MAX_flt) Stat.Maximum = Fixed(Limits.Maximum, Limits.bClampBase);
+        }
+        return true;
     }
 
     bool Initialize(FText& Error, const UMythicItemizationDataRegistrySubsystem& Registry,
@@ -180,56 +212,45 @@ struct FSustainedTrial {
         Buff.Duration.Value = Trial.Effect.DurationMagnitude.GetSetByCallerFloat().DataTag;
         Caller = Trial.Modifier.ModifierMagnitude.GetSetByCallerFloat().DataTag;
         Buff.Modifiers.Add({Stat->StatTag, EMassAbilityOperation::AddBase, 1.f, Caller});
-        const FMassAbilityParameter Parameters[Slots]{{Stat->StatTag}, {Caller, Trial.Magnitude}, {Buff.Duration.Value, Trial.Duration}};
+        FMassAbilityParameter Parameters[Slots]{{Stat->StatTag}, {Caller, Trial.Magnitude}, {Buff.Duration.Value, Trial.Duration}};
+        if (!BindLimits(Registry, Trial.Modifier.Attribute, Parameters, Error)) return false;
+        const auto Layout = MakeArrayView(Parameters, Maximum.IsValid() ? int32(Slots) : int32(Capacity));
         const auto Specs = MakeArrayView(&Buff, 1);
-        if (!Program.CompileViews(Parameters, {}, Error, Specs) || !Runtime.Compile(Specs, Error)) return false;
+        if (!Program.CompileViews(Layout, {}, Error, Specs) || !Runtime.Compile(Specs, Error)) return false;
         Runtime.Reserve(Grants, 1);
         Runtime.ReserveCaptures(0, Grants);
         Work.Reserve(Program.NumValues(), Program.NumInputs());
-        if (!Program.Initialize(Source.View(), {}, Work)) return false;
+        if (!Program.Initialize(View(Source), {}, Work)) return false;
         Rows.Init(Source, Count);
         for (int32 I = 0; I < Rows.Num(); ++I) {
-            if (!Program.SetBase(Rows[I].View(), Stat->StatTag, Base(I), Work)) return false;
+            if (!Program.SetBase(View(Rows[I]), Stat->StatTag, Base(I), Work)) return false;
         }
         return true;
     }
 
     bool SetMagnitude(float Value) {
-        return Program.SetBase(Source.View(), Caller, Value, Work);
+        return Program.SetBase(View(Source), Caller, Value, Work);
     }
 
     bool Resolve(FRow& Row, const UE::MassAbilities::FEffectEvent& Event) {
         using namespace UE::MassAbilities;
         FGameplayTag Signal;
-        if (!Runtime.Resolve(Event, Row.View(), {}, [](int32, float&) { return true; }, Signal)) return false;
+        if (!Runtime.Resolve(Event, View(Row), {}, [](int32, float&) { return true; }, Signal)) return false;
         Row.Handle = Event.Effect.Handle;
         Row.Stacks -= Event.PreviousStacks;
         if (Event.Change != EEffectChange::Removed && Event.Change != EEffectChange::Expired) Row.Stacks += Event.Effect.Spec.Stacks;
         return true;
     }
 
-    bool Resolve(FRow& Row, UE::MassAbilities::FParticipant Target) {
+    bool Resolve(FRow& Row, UE::MassAbilities::FParticipant Target, const UE::MassAbilities::FEffectRequest* Request = nullptr) {
         UE::MassAbilities::FEffectEvent Event;
-        return Runtime.Poll(Runtime.GetTime(), Event) && Event.Effect.Spec.Target == Target && Resolve(Row, Event);
+        if (!Runtime.Poll(Runtime.GetTime(), Event) || Event.Effect.Spec.Target != Target) return false;
+        if (Request && (Event.Effect.Spec.Source != Request->Source || Event.Effect.Spec.Context != Request->Context)) return false;
+        return Resolve(Row, Event);
     }
 
     bool Grant(FRow& Row, const UE::MassAbilities::FEffectRequest& Request) {
-        return Runtime.Apply(Request, Source.Values) == UE::MassAbilities::EEffectResult::Applied && Resolve(Row, Request.Target);
-    }
-
-    void Apply(FCohort& Group) {
-        for (int32 I = 0; I < Rows.Num(); ++I) {
-            auto& Row = Rows[I];
-            Group.Ledger[I] = Group.Matches(I) && Grant(Row, {0, {1, 1}, Participant(Group, I), ++Context}) ? Row.Receipt() : FReceipt{};
-        }
-    }
-
-    void Remove(FCohort& Group) {
-        for (int32 I = 0; I < Rows.Num(); ++I) {
-            auto& Row = Rows[I];
-            Group.Ledger[I] = Group.Matches(I) && Runtime.Remove(Row.Handle) && Resolve(Row, Participant(Group, I))
-                ? Row.Receipt() : FReceipt{};
-        }
+        return Runtime.Apply(Request, View(Source).Values) == UE::MassAbilities::EEffectResult::Applied && Resolve(Row, Request.Target, &Request);
     }
 };
 

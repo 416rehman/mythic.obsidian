@@ -69,9 +69,7 @@ protected:
 public:
     UMythicAttributeSet_Utility();
 
-    virtual float ClampCurrentValue(const FGameplayAttribute &Attribute, float Evaluated, FName *OutReason) const override;
-
-    virtual void PreAttributeBaseChange(const FGameplayAttribute &Attribute, float &NewValue) const override;
+    virtual FMythicAttributeLimits GetFixedLimits(const FGameplayAttribute &Attribute) const override;
 
     static bool IsReductionFractionAttribute(const FGameplayAttribute &Attribute);
 

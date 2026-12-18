@@ -7,20 +7,6 @@
 #include "Net/UnrealNetwork.h"
 #include "Itemization/MythicLootSettings.h"
 
-namespace {
-
-void ClampHarvestWorkAttribute(float &InOutValue) {
-    double ClampedValue = 0.0;
-    const UMythicLootSettings *Settings =
-        GetDefault<UMythicLootSettings>();
-    InOutValue = Settings
-        && Settings->TryClampHarvestWorkMultiplier(
-            static_cast<double>(InOutValue), ClampedValue)
-        ? static_cast<float>(ClampedValue)
-        : 1.0f;
-}
-
-} // namespace
 
 UMythicAttributeSet_Utility::UMythicAttributeSet_Utility() {
     InitMaxStamina(100.0f);
@@ -51,30 +37,15 @@ bool UMythicAttributeSet_Utility::IsReductionFractionAttribute(const FGameplayAt
     return Attribute == GetStaminaCostReductionAttribute() || Attribute == GetCooldownReductionAttribute();
 }
 
-float UMythicAttributeSet_Utility::ClampCurrentValue(const FGameplayAttribute &Attribute, const float Evaluated,
-                                                     FName *OutReason) const {
-    const float Value = Super::ClampCurrentValue(Attribute, Evaluated, OutReason);
-
-    if (Attribute == GetStaminaCostReductionAttribute()) {
-        return ApplyClampRule(Value, FMath::Clamp(Value, 0.0f, 1.0f), TEXT("fraction"), OutReason);
-    }
-    if (Attribute == GetMovementSpeedMultiplierAttribute()) {
-        return ApplyClampRule(Value, FMath::Max(0.f, Value), TEXT("nonnegative speed"), OutReason);
-    }
+FMythicAttributeLimits UMythicAttributeSet_Utility::GetFixedLimits(const FGameplayAttribute &Attribute) const {
+    if (Attribute == GetStaminaCostReductionAttribute()) return {TEXT("fraction"), 0.f, 1.f};
+    if (Attribute == GetMovementSpeedMultiplierAttribute()) return {TEXT("nonnegative speed")};
     if (Attribute == GetHarvestWorkMultiplierAttribute()) {
-        float Clamped = Value;
-        ClampHarvestWorkAttribute(Clamped);
-        return ApplyClampRule(Value, Clamped, TEXT("harvest range"), OutReason);
+        const auto *Settings = GetDefault<UMythicLootSettings>();
+        if (!Settings || !Settings->HasValidHarvestWorkRange()) return {TEXT("harvest range"), 1.f, 1.f, true, 1.f};
+        return {TEXT("harvest range"), Settings->MinimumWorkMultiplier, Settings->MaximumWorkMultiplier, true, 1.f};
     }
-    return Value;
-}
-
-void UMythicAttributeSet_Utility::PreAttributeBaseChange(const FGameplayAttribute &Attribute, float &NewValue) const {
-    Super::PreAttributeBaseChange(Attribute, NewValue);
-
-    if (Attribute == GetHarvestWorkMultiplierAttribute()) {
-        ClampHarvestWorkAttribute(NewValue);
-    }
+    return {};
 }
 
 bool UMythicAttributeSet_Utility::PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) {

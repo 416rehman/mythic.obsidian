@@ -36,18 +36,17 @@ UItemDefinition *UMythicLootSettings::GetCurrencyItemDefinition() const {
     return CurrencyItemDefinition.Get();
 }
 
+bool UMythicLootSettings::HasValidHarvestWorkRange() const {
+    return FMath::IsFinite(MinimumWorkMultiplier) && MinimumWorkMultiplier > 0.f
+        && FMath::IsFinite(MaximumWorkMultiplier) && MaximumWorkMultiplier >= MinimumWorkMultiplier;
+}
+
 bool UMythicLootSettings::TryClampHarvestWorkMultiplier(
     const double RawMultiplier, double &OutMultiplier) const {
     OutMultiplier = 0.0;
-    const double Minimum = static_cast<double>(MinimumWorkMultiplier);
-    const double Maximum = static_cast<double>(MaximumWorkMultiplier);
-    if (!FMath::IsFinite(RawMultiplier) || !FMath::IsFinite(Minimum)
-        || !FMath::IsFinite(Maximum) || Minimum <= 0.0 || Maximum <= 0.0
-        || Maximum < Minimum) {
-        return false;
-    }
-    OutMultiplier = FMath::Clamp(RawMultiplier, Minimum, Maximum);
-    return FMath::IsFinite(OutMultiplier);
+    if (!FMath::IsFinite(RawMultiplier) || !HasValidHarvestWorkRange()) return false;
+    OutMultiplier = FMath::Clamp(RawMultiplier, double(MinimumWorkMultiplier), double(MaximumWorkMultiplier));
+    return true;
 }
 
 bool UMythicLootSettings::CanSkin(const FMythicNpcHarvestYield &Yield) {

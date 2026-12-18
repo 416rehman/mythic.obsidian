@@ -27,30 +27,13 @@ bool UMythicAttributeSet_Offense::IsProbabilityAttribute(const FGameplayAttribut
         || UMythicStatusRegistry::ProcAttributes(EGameplayEffectAttributeCaptureSource::Source).Contains(Attribute);
 }
 
-float UMythicAttributeSet_Offense::ClampCurrentValue(const FGameplayAttribute &Attribute, const float Evaluated,
-                                                     FName *OutReason) const {
-    const float Value = Super::ClampCurrentValue(Attribute, Evaluated, OutReason);
-
-    if (IsProbabilityAttribute(Attribute)) {
-        return ApplyClampRule(Value, FMath::Clamp(Value, 0.0f, 1.0f), TEXT("probability"), OutReason);
-    }
-    // A negative multiplier would drain buildup on hit, which reads as curing the status by attacking.
+FMythicAttributeLimits UMythicAttributeSet_Offense::GetFixedLimits(const FGameplayAttribute &Attribute) const {
+    // The permanent stat ledger verifies the base it wrote, even when a probability exceeds one.
+    if (IsProbabilityAttribute(Attribute)) return {TEXT("probability"), 0.f, 1.f};
     if (Attribute == GetStatusBuildupMultiplierAttribute() || IsStatusScalingAttribute(Attribute)) {
-        return ApplyClampRule(Value, FMath::Max(0.0f, Value), TEXT("non-negative"), OutReason);
+        return {TEXT("non-negative"), 0.f, MAX_flt, true};
     }
-    return Value;
-}
-
-void UMythicAttributeSet_Offense::PreAttributeBaseChange(const FGameplayAttribute &Attribute, float &NewValue) const {
-    Super::PreAttributeBaseChange(Attribute, NewValue);
-
-    // Probability BASES are deliberately left alone. The permanent stat ledger writes a base, reads it back, and
-    // treats any clamp as corruption, so capping crit here unequips the character instead of capping crit. The
-    // damage execution already bends every chance through DiminishProbability, which never reaches certainty.
-    // A negative multiplier would drain buildup on hit, which reads as curing the status by attacking.
-    if (Attribute == GetStatusBuildupMultiplierAttribute() || IsStatusScalingAttribute(Attribute)) {
-        NewValue = FMath::Max(0.0f, NewValue);
-    }
+    return {};
 }
 
 void UMythicAttributeSet_Offense::OnRep_Power(const FGameplayAttributeData &OldPower) {

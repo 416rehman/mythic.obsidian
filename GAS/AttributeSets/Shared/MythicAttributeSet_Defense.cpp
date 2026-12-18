@@ -78,22 +78,17 @@ void UMythicAttributeSet_Defense::PreAttributeChange(const FGameplayAttribute &A
     }
 }
 
-float UMythicAttributeSet_Defense::ClampCurrentValue(const FGameplayAttribute &Attribute, const float Evaluated,
-                                                     FName *OutReason) const {
-    const float Value = Super::ClampCurrentValue(Attribute, Evaluated, OutReason);
-
-    if (Attribute == GetDodgeChanceAttribute()) {
-        return ApplyClampRule(Value, FMath::Clamp(Value, 0.0f, 1.0f), TEXT("probability"), OutReason);
-    }
+FMythicAttributeLimits UMythicAttributeSet_Defense::GetFixedLimits(const FGameplayAttribute &Attribute) const {
+    if (Attribute == GetDodgeChanceAttribute()) return {TEXT("probability"), 0.f, 1.f};
     if (Attribute == GetDecreasedDamageFromEnemiesUnderStatusEffectsAttribute()
         || UMythicStatusRegistry::ProcAttributes(EGameplayEffectAttributeCaptureSource::Target).Contains(Attribute)) {
-        return ApplyClampRule(Value, FMath::Clamp(Value, 0.0f, 1.0f), TEXT("fraction"), OutReason);
+        return {TEXT("fraction"), 0.f, 1.f};
     }
     if (GetBuildupAttributes().Contains(Attribute) || Attribute == GetArmorAttribute() || Attribute == GetPoiseAttribute()
         || Attribute == GetIncomingDamageMultiplierAttribute() || Attribute == GetFallDamageTakenAttribute()) {
-        return ApplyClampRule(Value, FMath::Max(0.0f, Value), TEXT("non-negative"), OutReason);
+        return {TEXT("non-negative")};
     }
-    return Value;
+    return {};
 }
 
 void UMythicAttributeSet_Defense::PostAttributeChange(const FGameplayAttribute& Attribute,float OldValue,float NewValue) {

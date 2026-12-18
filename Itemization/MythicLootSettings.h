@@ -398,6 +398,7 @@ public:
     virtual FName GetCategoryName() const override { return FName(TEXT("Game")); }
     void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
     UItemDefinition *GetCurrencyItemDefinition() const;
+    bool HasValidHarvestWorkRange() const;
     bool TryClampHarvestWorkMultiplier(double RawMultiplier, double &OutMultiplier) const;
     static bool CanSkin(const FMythicNpcHarvestYield &Yield);
     bool ValidateHarvest(TArray<FText> &OutErrors) const;

@@ -261,7 +261,7 @@ public:
 
     virtual void PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) override;
 
-    virtual float ClampCurrentValue(const FGameplayAttribute &Attribute, float Evaluated, FName *OutReason) const override;
+    virtual FMythicAttributeLimits GetFixedLimits(const FGameplayAttribute &Attribute) const override;
 
     virtual bool PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) override;
     virtual void PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) override;

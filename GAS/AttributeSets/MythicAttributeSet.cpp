@@ -170,7 +170,8 @@ float UMythicAttributeSet::ClampCurrentValue(
                                                    : TEXT("floor"),
                               OutReason);
     }
-    return Evaluated;
+    const auto Limits = GetFixedLimits(Attribute);
+    return Limits.Reason ? ApplyClampRule(Evaluated, Limits.Clamp(Evaluated), Limits.Reason, OutReason) : Evaluated;
 }
 
 void UMythicAttributeSet::PreAttributeChange(
@@ -202,7 +203,10 @@ void UMythicAttributeSet::PreAttributeBaseChange(
         const float Maximum = Pair->BaseOverflowPolicy == EMythicAttributeBaseOverflowPolicy::Discard
             ? Pair->MaximumAttribute.GetNumericValue(this) : 0.f;
         NewValue = ClampBaseValue(*Pair, NewValue, Maximum);
+        return;
     }
+    const auto Limits = GetFixedLimits(Attribute);
+    if (Limits.bClampBase) NewValue = Limits.Clamp(NewValue);
 }
 
 void UMythicAttributeSet::ReconcileBoundedAttribute(
