@@ -10,9 +10,10 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GameModes/MythicTags_Session.h"
 #include "GameFramework/GameModeBase.h"
+#include "GameplayEffectComponents/AbilitiesGameplayEffectComponent.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "MassAbilityActionCheckpoint.h"
-#include "MassAbilityRuntime.h"
+#include "MassAbilityStep.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Settings/MythicCombatSettings.h"
@@ -36,6 +37,7 @@ constexpr uint32 FirstResident = Caster.Number + 1;
 struct FReference {
     TWeakObjectPtr<UMythicSkillDefinition> Skill;
     TStrongObjectPtr<UMythicGA_AbilityWindow> Template;
+    TStrongObjectPtr<UMassAbilityAction> Offered;
     FGameplayTagContainer RequiredTags;
     FGameplayTagContainer BlockedTags;
     FGameplayTagContainer CooldownTags;
@@ -355,7 +357,8 @@ struct FTrial {
         ASC.SetNumericAttributeBase(FUtility::GetCurrentStaminaAttribute(), Utility->GetMaxStamina());
         ASC.GetOwnedGameplayTags(Ref.Context.Source);
         Ref.Before = Utility->GetCurrentStamina();
-        FMassAbilityActionSpec Action;
+        Ref.Offered.Reset(NewObject<UMassAbilityAction>());
+        auto &Action = Ref.Offered->Action;
         Action.Source = Requirements(Required, Blocked);
         Action.Tags = Window.GetAssetTags();
         Action.Costs.Add({Stamina, {{}, Payment}});
@@ -619,6 +622,65 @@ struct FComparison {
         return true;
     }
 
+    static bool CheckEffectGrant(const FTrial &Trial, FNativeCast &Row) {
+        const auto &Ref = *Row.Rule;
+        auto *ASC = Row.ASC;
+        ASC->SetNumericAttributeBase(FUtility::GetCurrentStaminaAttribute(), Ref.Before);
+        auto *NativeBuff = NewObject<UGameplayEffect>();
+        NativeBuff->DurationPolicy = EGameplayEffectDurationType::Infinite;
+        FGameplayAbilitySpecConfig Config;
+        Config.Ability = UMythicCastTimingProbe::StaticClass();
+        Config.LevelScalableFloat = FScalableFloat(float(Ref.Level));
+        NativeBuff->AddComponent<UAbilitiesGameplayEffectComponent>().AddGrantedAbilityConfig(Config);
+        auto Context = ASC->MakeEffectContext();
+        Context.AddSourceObject(Ref.Skill.Get());
+        auto NativeHandle = ASC->ApplyGameplayEffectToSelf(NativeBuff, Ref.Level, Context);
+
+        FActionRuntime Actions{Trial.Program};
+        FEffectRuntime Effects{Trial.Program};
+        FMassEffectSpec Buff;
+        Buff.Lifetime = EMassEffectLifetime::Infinite;
+        Buff.GrantedActions.Add(Ref.Offered.Get());
+        FText Error;
+        FModifierValue Values[]{{Ref.Before, Ref.Before}};
+        if (!NativeHandle.IsValid() || !Effects.Compile(MakeArrayView(&Buff, 1), Error, &Actions)
+            || Effects.Apply({0, Row.Source, Row.Source, 1}, Values) != EEffectResult::Applied) return false;
+
+        FAbilityStep Step;
+        const auto Deliver = [&] {
+            FGameplayTag Signal;
+            return Step.Next(FTimespan::Zero(), Actions, Effects) == EAbilityStep::Effect
+                && Effects.Resolve(Step.Effect, {Values, {}}, Ref.Context, [](int32, float &) { return true; }, Signal);
+        };
+        if (!Deliver()) return false;
+        const auto Group = Step.Effect.Get().Effect.Handle;
+        const auto Available = [&] {
+            const auto Grant = Effects.GrantedAction(Group, 0);
+            const auto *Spec = ASC->FindAbilitySpecFromClass(Config.Ability);
+            if (!Spec || Spec->GameplayEffectHandle != NativeHandle || Spec->Level != Ref.Level
+                || Spec->SourceObject.Get() != Ref.Skill.Get()) return false;
+            auto *Ability = CastChecked<UMythicCastTimingProbe>(Spec->GetPrimaryInstance());
+            Ability->Configure(Row);
+            FModifierValue Preview[]{Values[0]};
+            return Ability->CanActivateAbility(Spec->Handle, ASC->AbilityActorInfo.Get(), nullptr, nullptr, nullptr)
+                && Actions.Forecast({Row.Source, {}, Grant, 1}, {Preview, {}}, Ref.Context) == EActionResult::Accepted
+                && Preview[0].Current == Ref.Before - Ref.Paid;
+        };
+        const auto Withdrawn = [&](FGrantHandle Grant) {
+            return !ASC->FindAbilitySpecFromClass(Config.Ability) && !Effects.GrantedAction(Group, 0).IsValid()
+                && !Actions.IsBound(Grant);
+        };
+        if (!Available()) return false;
+        const auto Original = Effects.GrantedAction(Group, 0);
+        NativeHandle = ASC->SetActiveGameplayEffectInhibit(MoveTemp(NativeHandle), true, false);
+        if (!Effects.Pause(Group, true) || !Deliver() || !Withdrawn(Original)) return false;
+        NativeHandle = ASC->SetActiveGameplayEffectInhibit(MoveTemp(NativeHandle), false, false);
+        if (!Effects.Pause(Group, false) || !Deliver() || !Available()) return false;
+        const auto Resumed = Effects.GrantedAction(Group, 0);
+        return Resumed != Original && ASC->RemoveActiveGameplayEffect(NativeHandle)
+            && Effects.Remove(Group) && Deliver() && Withdrawn(Resumed);
+    }
+
     int32 SubjectIndex(int32 N) const {
         return Pass % 2 ? Casters.Num() - 1 - N : N;
     }
@@ -749,7 +811,12 @@ public:
                 Comparison->bWithdraw = true;
                 return !Test.TestTrue(TEXT("Remove grants during all paid casts"), Comparison->Begin(Test, Trial));
             }
-            Test.AddInfo(FString::Printf(TEXT("WindowStudy withdrawal=%d"), Trial.Group.Subjects.Num()));
+            const int32 Offers = FMath::Min(Trial.References.Num(), Comparison->Casters.Num());
+            for (int32 I = 0; I < Offers; ++I) {
+                if (!Test.TestTrue(TEXT("Pause, resume and remove each effect grant"),
+                        FComparison::CheckEffectGrant(Trial, Comparison->Casters[I]))) return true;
+            }
+            Test.AddInfo(FString::Printf(TEXT("WindowStudy withdrawal=%d effect_grants=%d"), Trial.Group.Subjects.Num(), Offers));
             Test.AddInfo(FString::Printf(TEXT("WindowStudy definitions=%d casts_per_method=%lld events_per_method=%lld mass_bytes=%llu"),
                 Trial.References.Num(), int64(Trial.Group.Subjects.Num()) * Repeats, Comparison->Checked / 2, uint64(Comparison->Bytes)));
             return true;
