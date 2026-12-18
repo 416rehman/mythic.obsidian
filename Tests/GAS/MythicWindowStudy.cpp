@@ -493,6 +493,7 @@ struct FComparison {
     int64 Checked = 0;
     SIZE_T Bytes = 0;
     int32 Pass = 0;
+    bool bWithdraw = false;
     int32 Held = 0;
     int32 Next = INDEX_NONE;
     uint64 LastFrame = MAX_uint64;
@@ -590,6 +591,7 @@ struct FComparison {
                 return false;
             }
         }
+        const bool bExpectGrant = !bWithdraw;
         FTimespan WorstDrift = FTimespan::Zero();
         for (int32 I = 0; I < Casters.Num(); ++I) {
             const auto &Row = Casters[I];
@@ -603,11 +605,13 @@ struct FComparison {
             }
             if (bNative) {
                 const auto *Spec = Row.ASC->FindAbilitySpecFromHandle(Row.Spec);
-                if (!Spec || Spec->IsActive() || Row.ASC->HasMatchingGameplayTag(Ref.CooldownTag)) return false;
-            }
+                if (Row.ASC->HasMatchingGameplayTag(Ref.CooldownTag) || (Spec && Spec->IsActive())) return false;
+                if (bool(Spec) != bExpectGrant) return false;
+            } else if (Trial.Runtime.IsBound(Grants[I]) != bExpectGrant) return false;
             WorstDrift = FMath::Max(WorstDrift, Item.Drift);
         }
         if (Trial.Group.Living->NumActiveHusks() != Held) return false;
+        if (bWithdraw) return true;
         Checked += Events.Num();
         Test.AddInfo(FString::Printf(TEXT("WindowStudy method=%s pass=%d casts=%d events=%d held=%d commit_ms=%.5f drain_ms=%.5f total_ms=%.5f worst_frame_ms=%.5f drift_ms=%.5f"),
             bNative ? TEXT("GAS") : TEXT("Mass"), Pass, Casters.Num(), Events.Num(), Held, Commit * 1000., Drain * 1000.,
@@ -633,6 +637,13 @@ struct FComparison {
             const FActionRequest Input{Subjects[I], {}, Grants[I], uint64(Pass) + 1};
             const FMassAbilityRows Rows{MakeArrayView(&Balances[I], 1), {}};
             if (Runtime.Request(Input, Rows, Casters[I].Rule->Context, Casts[I]) != EActionResult::Accepted) return false;
+            if (bWithdraw) {
+                FActionHandle Extra;
+                auto Retry = Input;
+                ++Retry.Input;
+                if (!Runtime.Revoke(Grants[I], EMassGrantRemoval::FinishPaid) || !Runtime.IsBound(Grants[I])
+                    || Runtime.Request(Retry, Rows, Casters[I].Rule->Context, Extra) != EActionResult::Revoked) return false;
+            }
             Drain(Start);
         }
         double Last = FPlatformTime::Seconds();
@@ -673,6 +684,11 @@ struct FComparison {
         for (int32 N = 0; N < Casters.Num(); ++N) {
             auto &Row = Casters[SubjectIndex(N)];
             if (!Row.ASC->TryActivateAbility(Row.Spec, false)) return false;
+            if (bWithdraw) {
+                Row.ASC->SetRemoveAbilityOnEnd(Row.Spec);
+                const auto *Spec = Row.ASC->FindAbilitySpecFromHandle(Row.Spec);
+                if (!Spec || !Spec->IsActive() || !Spec->RemoveAfterActivation || Row.ASC->TryActivateAbility(Row.Spec, false)) return false;
+            }
         }
         GasCommit = FPlatformTime::Seconds() - Before;
         GasWorstFrame = GasCommit;
@@ -729,6 +745,11 @@ public:
             if (Comparison->Pass == Pass) return false;
             if (Comparison->Pass < Repeats)
                 return !Test.TestTrue(TEXT("Activate every subject again"), Comparison->Begin(Test, Trial));
+            if (!Comparison->bWithdraw) {
+                Comparison->bWithdraw = true;
+                return !Test.TestTrue(TEXT("Remove grants during all paid casts"), Comparison->Begin(Test, Trial));
+            }
+            Test.AddInfo(FString::Printf(TEXT("WindowStudy withdrawal=%d"), Trial.Group.Subjects.Num()));
             Test.AddInfo(FString::Printf(TEXT("WindowStudy definitions=%d casts_per_method=%lld events_per_method=%lld mass_bytes=%llu"),
                 Trial.References.Num(), int64(Trial.Group.Subjects.Num()) * Repeats, Comparison->Checked / 2, uint64(Comparison->Bytes)));
             return true;
