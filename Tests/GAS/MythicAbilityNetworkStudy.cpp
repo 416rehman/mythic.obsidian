@@ -51,6 +51,7 @@ struct FScenario {
     float Magnitude = 0;
     uint32 Seed = 0;
     bool bBubble = false;
+    bool bRelay = false;
     bool bLoseStack = false;
     TStrongObjectPtr<UClass> Buff;
     int32 Limit = 0;
@@ -63,6 +64,7 @@ struct FScenario {
         FParse::Value(Args, TEXT("MythicStudyDuration="), Duration);
         FParse::Value(Args, TEXT("MythicStudySeed="), Seed);
         bBubble = FParse::Param(Args, TEXT("MythicStudyBubble"));
+        bRelay = FParse::Param(Args, TEXT("MythicStudyRelay"));
         Buff.Reset(LoadClass<UGameplayEffect>(nullptr, MythicEffectStudy::PowerStack));
         if (!Buff.IsValid() || !MythicEffectStudy::HasSharedModifier(Effect())) return false;
         Limit = Effect().GetStackLimitCount();
@@ -113,11 +115,12 @@ struct FTraffic {
 
     void Report(bool bAuthority, bool bCaster, const UMassAbilityLink &Link) const {
         const auto &Stats = bAuthority ? Link.Sent() : Link.Received();
-        UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy %s_pass driver=%d updates=%llu snapshots=%llu parts=%llu payload=%llu cues=%llu denied=%llu in_bytes=%u out_bytes=%u elapsed_ms=%.3f raw_bytes=%llu codec_us=%.3f session=%s"),
+        UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy %s_pass driver=%d updates=%llu snapshots=%llu parts=%llu payload=%llu cues=%llu denied=%llu in_bytes=%u out_bytes=%u elapsed_ms=%.3f raw_bytes=%llu codec_us=%.3f relayed=%llu unrouted=%llu backlog=%d session=%s"),
             bAuthority ? TEXT("authority") : TEXT("receiver"), bCaster, Stats.Updates, Stats.Snapshots, Stats.Parts,
             Stats.PayloadBytes, Stats.Cues, Stats.Denials, Connection.IsValid() ? uint32(Connection->InTotalBytes) - In : 0,
             Connection.IsValid() ? uint32(Connection->OutTotalBytes) - Out : 0, (FPlatformTime::Seconds() - Start) * 1000.,
-            Stats.RawBytes, FPlatformTime::ToSeconds64(Stats.EncodeCycles + Stats.DecodeCycles) * 1000000., *Link.GetSession().ToString());
+            Stats.RawBytes, FPlatformTime::ToSeconds64(Stats.EncodeCycles + Stats.DecodeCycles) * 1000000.,
+            Stats.RelayParts, Link.UnroutedParts(), Link.Received().PeakBacklog, *Link.GetSession().ToString());
     }
 };
 
@@ -250,6 +253,13 @@ struct FRun {
         return true;
     }
 
+    void PublishAll() const {
+        if (Stage == Active || Stage == Expired) {
+            UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy sent_layers=%d at=%.6f"), Recipients[0].Stacks, FPlatformTime::Seconds());
+        }
+        for (const auto &Peer : Peers) if (Peer->Current()) Publish(*Peer);
+    }
+
     void Publish(FPeer &Peer) const {
         auto &Server = Peer.Stream();
         for (int32 I = 0; I < Recipients.Num(); ++I) {
@@ -346,9 +356,7 @@ struct FRun {
             Stage = Active;
         }
         const double Changed = FPlatformTime::Seconds();
-        for (const auto &Recipient : Peers) {
-            if (Recipient->Current()) Publish(*Recipient);
-        }
+        PublishAll();
         UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy player_casts=%d npc_casts=%d denied=%d recipients=%d apply_ms=%.4f publish_ms=%.4f"),
             Player.Casts, Npc.Casts, Denied, Recipients.Num(), (Changed - Start) * 1000., (FPlatformTime::Seconds() - Changed) * 1000.);
         return true;
@@ -393,7 +401,7 @@ struct FRun {
         }
         if (!Changed) return;
         if (Ended == Setup.Count && !Effects.Num()) Stage = Expired;
-        for (auto &Peer : Peers) if (Peer->Current()) Publish(*Peer);
+        PublishAll();
         UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy decay=%d remaining=%d"), Changed, Recipients[0].Stacks);
         if (Stage == Expired) {
             UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy expired=%d delivery_lag_ms=%.3f"), Ended,
@@ -401,19 +409,17 @@ struct FRun {
         }
     }
 
-    void Join(APlayerController &Controller, AActor &Endpoint, const FMythicEntityId &Id) {
+    void Join(APlayerController &Controller, UMassAbilityLink &Link, const FMythicEntityId &Id) {
         auto Peer = MakeShared<FPeer>();
         Peers.Add(Peer);
         Peer->Player = &Controller;
         Peer->Identity = Id;
         Peer->bCaster = !Player.Id.IsValid() && (!Controller.IsLocalController() || Setup.Viewers == 1);
         if (Peer->bCaster) Player = {Id, Caster, Setup.Limit};
-        auto *Link = NewObject<UMassAbilityLink>(&Endpoint);
-        Peer->Link = Link;
-        Link->RegisterComponent();
+        Peer->Link = &Link;
         if (!Authority) Authority = MakeShared<FMassAbilityAuthority>([this] { return Now(); },
             [this](int64 Through) { Advance(Through); });
-        if (!Link->StartSharedAuthority(Schema, Authority.ToSharedRef(),
+        if (!Link.StartSharedAuthority(Schema, Authority.ToSharedRef(),
             [this, Peer](const FIntent &Input, int64 Received) { return Execute(*Peer, Input, Received); })) {
             UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy authority failed to start"));
             return;
@@ -422,11 +428,11 @@ struct FRun {
         Server.SetAccess(Caster, Peer->bCaster ? EAccess::Controlled : EAccess::Visible);
         if (!Peer->bCaster) Server.SetAccess(Viewer, EAccess::Controlled);
         if (Stage) {
-            Peer->Traffic.Begin(*Link);
+            Peer->Traffic.Begin(Link);
             Publish(*Peer);
         }
         UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy %s driver=%d actor=%s"),
-            Stage ? TEXT("rejoin") : TEXT("joined"), Peer->bCaster, *Endpoint.GetName());
+            Stage ? TEXT("rejoin") : TEXT("joined"), Peer->bCaster, *Link.GetOwner()->GetName());
     }
 
     void Poll() {
@@ -533,6 +539,11 @@ struct FObserver {
                 const uint32 PowerExpected = FPlatformMath::AsUInt(Setup.Amount(I) * LayersExpected);
                 if (Data.Read({Row(I), Power}) != PowerExpected || Data.Read({Row(I), Layers}) != LayersExpected) return false;
             }
+            if (bStarted) {
+                const double Seen = FPlatformTime::Seconds();
+                UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy seen_layers=%d at=%.6f elapsed_ms=%.3f"), Remaining[0],
+                    Seen, (Seen - Traffic.Start) * 1000.);
+            }
             if (Stage == Active) {
                 bActive = true;
                 return true;
@@ -596,6 +607,13 @@ struct FObserver {
 struct FSession {
     FRun Trial;
     FObserver Observer;
+    TWeakObjectPtr<UMassAbilityRelay> Relay;
+
+    bool Route(UMassAbilityLink &Link) const {
+        if (!Trial.Setup.bRelay || Link.RouteThrough(*Relay)) return true;
+        UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy could not attach game state relay"));
+        return false;
+    }
 
     void Visit(APlayerController &Controller, AActor &Endpoint) {
         if (!Endpoint.HasActorBegunPlay()) return;
@@ -603,11 +621,12 @@ struct FSession {
         if (!Link && Controller.HasAuthority()) {
             const auto *State = Controller.GetPlayerState<AMythicPlayerState>();
             if (!Controller.GetPawn() || !State || !State->GetPersistentEntityId().IsValid()) return;
-            Trial.Join(Controller, Endpoint, State->GetPersistentEntityId());
-            Link = Trial.Peers.Last()->Link.Get();
+            Link = NewObject<UMassAbilityLink>(&Endpoint);
+            Link->RegisterComponent();
+            if (Route(*Link)) Trial.Join(Controller, *Link, State->GetPersistentEntityId());
         }
         if (Link && Controller.IsLocalController() && !Observer.Link.IsValid() && Endpoint.HasLocalNetOwner()) {
-            Observer.Start(*Link, Trial.Setup);
+            if (Route(*Link)) Observer.Start(*Link, Trial.Setup);
         }
     }
 
@@ -615,6 +634,10 @@ struct FSession {
         if (!World || World->WorldType != EWorldType::Game || !World->HasBegunPlay()
             || World->IsNetMode(NM_Standalone) || !World->GetMapName().Contains(TEXT("IslandMap_WP"))) return;
         if (World->IsNetMode(NM_Client) && Observer.Link.IsValid()) return;
+        if (Trial.Setup.bRelay && !Relay.IsValid()) {
+            Relay = UMassAbilityRelay::FindOrCreate(*World);
+            if (!Relay.IsValid()) return;
+        }
         Trial.World = World;
         if (!World->IsNetMode(NM_Client)) {
             Trial.Poll();
