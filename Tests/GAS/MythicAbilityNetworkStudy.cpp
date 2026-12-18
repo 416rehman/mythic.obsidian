@@ -7,6 +7,7 @@
 #include "Iris/ReplicationSystem/Filtering/NetObjectFilter.h"
 #include "Iris/ReplicationSystem/NetObjectGroupHandle.h"
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
+#include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Mass/MythicMassSignals.h"
 #include "MassAbilityRuntime.h"
 #include "MassAbilityLink.h"
@@ -16,6 +17,7 @@
 #include "Net/Iris/ReplicationSystem/EngineReplicationBridge.h"
 #include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
 #include "Player/MythicPlayerState.h"
+#include "ProfilingDebugging/CsvProfiler.h"
 #include "Replication/MythicMassViewers.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Tests/GAS/MythicAbilityNetworkTestTypes.h"
@@ -160,6 +162,11 @@ struct FScenario {
     }
 
     const UGameplayEffect &Effect() const { return *Buff->GetDefaultObject<UGameplayEffect>(); }
+
+    MythicEffectStudy::FModifierTrial Trial() const {
+        const auto &BuffEffect = Effect();
+        return {BuffEffect, BuffEffect.Modifiers[0], Magnitude, Duration};
+    }
 };
 
 struct FTraffic {
@@ -271,9 +278,7 @@ struct FRecord {
     FMassEntityHandle Entity;
     FMythicEntityId Id;
     FMythicEntityId Credit;
-    FEffectHandle Effect;
     int32 Stacks = 0;
-    float Unit = 0;
     float Bonus = 0;
 };
 
@@ -564,10 +569,9 @@ struct FRun {
     int64 LastCast = 0;
     TSharedPtr<FMassAbilityAuthority> Authority;
     FCasts Casts;
-    FActiveEffects Effects;
+    MythicEffectStudy::FSustainedTrial Effects;
     FNativeHosts Native;
     TOptional<FResidentMemory> BeforeCast;
-    int32 Buff = INDEX_NONE;
     TWeakObjectPtr<UWorld> World;
     double NextSearch = 0.;
 
@@ -653,9 +657,10 @@ struct FRun {
         const double Begin = FPlatformTime::Seconds();
         bool bReady;
         if (Setup.Hosts == EHosts::Mass) {
-            Buff = Effects.Define(MythicEffectStudy::LifetimeOf(Setup.Effect()));
-            bReady = Buff != INDEX_NONE;
-            Effects.Reserve(Setup.Count);
+            const auto *Stats = World->GetGameInstance()->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
+            FText Error;
+            bReady = Stats && Effects.Initialize(Error, *Stats, Setup.Trial(), Setup.Count, Setup.Count, [](int32) { return 0.f; });
+            if (!bReady) UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy cannot bind the effect to the stat registry. %s"), *Error.ToString());
         } else {
             bReady = Native.Prepare(*Living, Driver, Setup, Recipients);
         }
@@ -671,6 +676,7 @@ struct FRun {
             }
             return false;
         }
+        CSV_EVENT_GLOBAL(TEXT("MassAbilitySelected"));
         UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy selected=%d without_host=%d nearby=%d viewers=%d bubble=%d"),
             Recipients.Num(), WithoutHost, Nearby, Peers.Num(), Setup.bBubble);
         return true;
@@ -721,33 +727,25 @@ struct FRun {
         Server.Publish(Phase, Stage, EAudience::Public);
     }
 
-    bool ApplyRows(FGameplayEffectSpec &Spec, const FCastSource &Source) {
-        if (!Setup.Seed) Spec.CalculateModifierMagnitudes();
-        FEffectSpec Application{Buff, Source.Subject, {}, Source.Attempts, FTimespan::FromSeconds(Setup.Duration)};
+    bool ApplyRows(const FCastSource &Source) {
         for (int32 I = 0; I < Recipients.Num(); ++I) {
             auto &Record = Recipients[I];
-            Application.Target = Row(I);
-            FEffectEvent Event;
-            if (Effects.Apply(Application, Event) != EApplyResult::Accepted) {
+            auto &Value = Effects.Rows[I];
+            if ((Setup.Seed && !Effects.SetMagnitude(Setup.Amount(I)))
+                || !Effects.Grant(Value, {0, Source.Subject, Row(I), Source.Attempts})
+                || Value.Stacks != FMath::Min(Record.Stacks + 1, Setup.Limit)) {
                 UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy rejected eligible target %d after payment"), I);
                 return false;
             }
             Record.Credit = Source.Id;
-            Record.Stacks = Event.Effect.Spec.Stacks;
-            Record.Effect = Event.Effect.Handle;
-            if (Setup.Seed) {
-                Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Setup.Amount(I));
-                Spec.CalculateModifierMagnitudes();
-            }
-            Record.Unit = Spec.Modifiers[0].GetEvaluatedMagnitude();
-            Spec.SetStackCount(Record.Stacks);
-            Record.Bonus = Spec.GetModifierMagnitude(0);
+            Record.Stacks = Value.Stacks;
+            Record.Bonus = Value.Receipt().Current;
         }
         return true;
     }
 
     bool Activate(FCastSource &Source, int32 Cost, int64 Received) {
-        if ((Setup.Hosts == EHosts::Mass && Effects.GetTime().GetTicks() != Received)
+        if ((Setup.Hosts == EHosts::Mass && Effects.Runtime.GetTime().GetTicks() != Received)
             || Casts.Actions.GetTime().GetTicks() != Received) return false;
         const FActionRequest Input{Source.Subject, Caster, Source.Grant, ++Source.Attempts};
         int32 Forecast = Source.Points;
@@ -760,14 +758,15 @@ struct FRun {
                 return false;
             }
         }
-        const auto &Effect = Setup.Effect();
-        const MythicEffectStudy::FModifierTrial Trial{Effect, Effect.Modifiers[0], Setup.Magnitude, Setup.Duration};
-        auto Spec = Trial.MakeSpec({});
-        float Duration;
-        if (!Spec.AttemptCalculateDurationFromDef(Duration) || Duration != Setup.Duration) return false;
+        TOptional<FGameplayEffectSpec> Spec;
+        if (Setup.Hosts != EHosts::Mass) {
+            Spec.Emplace(Setup.Trial().MakeSpec({}));
+            float Duration;
+            if (!Spec->AttemptCalculateDurationFromDef(Duration) || Duration != Setup.Duration) return false;
+        }
         if (!Casts.Pay(Input, Source.Points, Cost, false) || Forecast != Source.Points) return false;
         ++Source.Casts;
-        const bool bApplied = Setup.Hosts == EHosts::Mass ? ApplyRows(Spec, Source) : Native.Apply(Setup, Recipients, Source, Spec);
+        const bool bApplied = Spec ? Native.Apply(Setup, Recipients, Source, *Spec) : ApplyRows(Source);
         if (!bApplied) {
             UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy incomplete application after payment"));
             return false;
@@ -888,7 +887,7 @@ struct FRun {
     int32 PollChanges(FTimespan Time) {
         FEffectEvent Due;
         int32 Changed = 0;
-        while (Effects.Poll(Time, Due)) {
+        while (Effects.Runtime.Poll(Time, Due)) {
             const auto &Spec = Due.Effect.Spec;
             const int32 Index = int32(Spec.Target.Number - FirstRecipient);
             if (Stage != Active || !Recipients.IsValidIndex(Index) || Spec.Target != Row(Index)
@@ -906,9 +905,13 @@ struct FRun {
                     Index, Spec.Stacks, Left, Due.Time.GetTicks(), Deadline);
                 return 0;
             }
+            auto &Value = Effects.Rows[Index];
+            if (!Effects.Resolve(Value, Due) || Value.Stacks != Left) {
+                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy unresolved stack change at row=%d"), Index);
+                return 0;
+            }
             ++Changed;
-            Record.Bonus = Left ? GameplayEffectUtilities::ComputeStackedModifierMagnitude(Record.Unit, Left,
-                Setup.Effect().Modifiers[0].ModifierOp) : 0.f;
+            Record.Bonus = Value.Receipt().Current;
             ReportChange(Index, Left, Deadline);
         }
         return Changed;
@@ -949,9 +952,12 @@ struct FRun {
             }
             if (Setup.Hosts == EHosts::Mass) {
                 FEffectEvent Removal;
-                if (!Effects.Remove(Record.Effect, Removal) || Removal.Change != EEffectChange::Removed
-                    || Removal.PreviousStacks != Record.Stacks || Removal.Effect.Spec.Target != Row(*Index)
-                    || Removal.Effect.Spec.Source != Npc.Subject || Removal.Effect.Spec.Context != Npc.Attempts) {
+                auto &Value = Effects.Rows[*Index];
+                if (!Effects.Runtime.Remove(Value.Handle) || !Effects.Runtime.Poll(Effects.Runtime.GetTime(), Removal)
+                    || Removal.Change != EEffectChange::Removed || Removal.PreviousStacks != Record.Stacks
+                    || Removal.Effect.Spec.Target != Row(*Index) || Removal.Effect.Spec.Source != Npc.Subject
+                    || Removal.Effect.Spec.Context != Npc.Attempts || !Effects.Resolve(Value, Removal)
+                    || Value.Stacks || Value.Receipt().Current != 0.f) {
                     UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy wrong effect on death at row=%d"), *Index);
                     continue;
                 }
@@ -1000,7 +1006,7 @@ struct FRun {
         int32 Changed = Setup.Hosts == EHosts::Mass ? PollChanges(Time) : ReadChanges();
         if (Stage == Active) Changed += ReadDeaths(Through);
         if (!Changed) return;
-        if (Ended == Setup.Count && !Effects.Num()) {
+        if (Ended == Setup.Count && !Effects.Runtime.Num()) {
             ActiveStacks = 0;
             Stage = Expired;
         }
@@ -1023,6 +1029,7 @@ struct FRun {
                     Native.Observed, FTimespan(Native.MaxDrift).GetTotalMilliseconds());
                 Native.CheckRetention(Recipients, *Registry);
             }
+            CSV_EVENT_GLOBAL(TEXT("MassAbilityExpired"));
             UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy expired=%d deaths=%d cancelled_stacks=%d delivery_lag_ms=%.3f"),
                 Ended - Deaths, Deaths, RemovedStacks, (Time - FTimespan(Setup.Deadline(LastCast, 0))).GetTotalMilliseconds());
         }

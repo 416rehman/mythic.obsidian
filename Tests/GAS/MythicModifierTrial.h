@@ -6,7 +6,9 @@
 #include "GameplayEffect.h"
 #include "GameplayEffectAggregator.h"
 #include "GameplayEffectComponent.h"
-#include "MassAbilities/ActiveEffects.h"
+#include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
+#include "MassAbilityEffectRuntime.h"
+#include "Stats/MythicStatDefinition.h"
 #include "Tests/GAS/MythicEffectStudy.h"
 
 namespace MythicEffectStudy {
@@ -131,6 +133,102 @@ struct FModifierTrial {
     static void RemoveMass(FCohort& Group) {
         for (int32 Index = 0; Index < Group.Subjects.Num(); ++Index) {
             if (Group.Matches(Index)) Group.Ledger[Index] = {Group.Subjects[Index].Base, 0};
+        }
+    }
+};
+
+struct FSustainedTrial {
+    enum EValue { Recipient, Amount, Lifetime, Slots };
+    struct FRow {
+        UE::MassAbilities::FModifierValue Values[Slots];
+        UE::MassAbilities::FModifierInput Input;
+        UE::MassAbilities::FEffectHandle Handle;
+        int32 Stacks = 0;
+
+        FMassAbilityRows View() { return {Values, MakeArrayView(&Input, 1)}; }
+        FReceipt Receipt() const { return {Values[Recipient].Current, Stacks}; }
+    };
+
+    FMassAbilityProgram Program;
+    UE::MassAbilities::FEffectRuntime Runtime{Program};
+    TArray<FRow> Rows;
+    FRow Source;
+    FGameplayTag Caller;
+    FMassAbilityWorkspace Work;
+    uint64 Context = 0;
+
+    SIZE_T GetWorkingSize() const {
+        return Runtime.GetWorkingSize() + Rows.GetAllocatedSize() + Work.GetAllocatedSize();
+    }
+
+    bool Initialize(FText& Error, const UMythicItemizationDataRegistrySubsystem& Registry,
+                    const FModifierTrial& Trial, int32 Count, int32 Grants, TFunctionRef<float(int32)> Base) {
+        const auto* Stat = Registry.FindStat(Trial.Modifier.Attribute);
+        if (!Stat) {
+            Error = FText::FromString(FString::Printf(TEXT("Missing stat for %s"), *Trial.Modifier.Attribute.GetName()));
+            return false;
+        }
+        const auto Policy = LifetimeOf(Trial.Effect);
+        FMassEffectSpec Buff;
+        Buff.Lifetime = EMassEffectLifetime(Policy.Lifetime);
+        Buff.Group = EMassEffectGrouping(Policy.Group);
+        Buff.Limit = Policy.Limit;
+        Buff.Overflow = EMassEffectOverflow(Policy.Overflow);
+        Buff.Reapply = EMassEffectReapply(Policy.Reapply);
+        Buff.Expiry = EMassEffectExpiry(Policy.Expiry);
+        Buff.bResetPeriod = Policy.bResetPeriod;
+        Buff.Duration.Value = Trial.Effect.DurationMagnitude.GetSetByCallerFloat().DataTag;
+        Caller = Trial.Modifier.ModifierMagnitude.GetSetByCallerFloat().DataTag;
+        Buff.Modifiers.Add({Stat->StatTag, EMassAbilityOperation::AddBase, 1.f, Caller});
+        const FMassAbilityParameter Parameters[Slots]{{Stat->StatTag}, {Caller, Trial.Magnitude}, {Buff.Duration.Value, Trial.Duration}};
+        const auto Specs = MakeArrayView(&Buff, 1);
+        if (!Program.CompileViews(Parameters, {}, Error, Specs) || !Runtime.Compile(Specs, Error)) return false;
+        Runtime.Reserve(Grants, 1);
+        Runtime.ReserveCaptures(0, Grants);
+        Work.Reserve(Program.NumValues(), Program.NumInputs());
+        if (!Program.Initialize(Source.View(), {}, Work)) return false;
+        Rows.Init(Source, Count);
+        for (int32 I = 0; I < Rows.Num(); ++I) {
+            if (!Program.SetBase(Rows[I].View(), Stat->StatTag, Base(I), Work)) return false;
+        }
+        return true;
+    }
+
+    bool SetMagnitude(float Value) {
+        return Program.SetBase(Source.View(), Caller, Value, Work);
+    }
+
+    bool Resolve(FRow& Row, const UE::MassAbilities::FEffectEvent& Event) {
+        using namespace UE::MassAbilities;
+        FGameplayTag Signal;
+        if (!Runtime.Resolve(Event, Row.View(), {}, [](int32, float&) { return true; }, Signal)) return false;
+        Row.Handle = Event.Effect.Handle;
+        Row.Stacks -= Event.PreviousStacks;
+        if (Event.Change != EEffectChange::Removed && Event.Change != EEffectChange::Expired) Row.Stacks += Event.Effect.Spec.Stacks;
+        return true;
+    }
+
+    bool Resolve(FRow& Row, UE::MassAbilities::FParticipant Target) {
+        UE::MassAbilities::FEffectEvent Event;
+        return Runtime.Poll(Runtime.GetTime(), Event) && Event.Effect.Spec.Target == Target && Resolve(Row, Event);
+    }
+
+    bool Grant(FRow& Row, const UE::MassAbilities::FEffectRequest& Request) {
+        return Runtime.Apply(Request, Source.Values) == UE::MassAbilities::EEffectResult::Applied && Resolve(Row, Request.Target);
+    }
+
+    void Apply(FCohort& Group) {
+        for (int32 I = 0; I < Rows.Num(); ++I) {
+            auto& Row = Rows[I];
+            Group.Ledger[I] = Group.Matches(I) && Grant(Row, {0, {1, 1}, Participant(Group, I), ++Context}) ? Row.Receipt() : FReceipt{};
+        }
+    }
+
+    void Remove(FCohort& Group) {
+        for (int32 I = 0; I < Rows.Num(); ++I) {
+            auto& Row = Rows[I];
+            Group.Ledger[I] = Group.Matches(I) && Runtime.Remove(Row.Handle) && Resolve(Row, Participant(Group, I))
+                ? Row.Receipt() : FReceipt{};
         }
     }
 };
