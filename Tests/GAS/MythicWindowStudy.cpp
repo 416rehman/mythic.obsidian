@@ -478,7 +478,10 @@ struct FTrial {
         Sources.Reserve(References.Num());
         for (const auto &Ref : References) {
             auto *Set = NewObject<UMassAbilitySet>();
-            Set->Actions.Add(Ref.Skill->GetFName(), Ref.Offered.Get());
+            auto *Offered = NewObject<UMassAbilityAction>();
+            Offered->Action = Ref.Offered->Action;
+            Offered->Action.OnGrantRemoved = EMassGrantRemoval::FinishPaid;
+            Set->Actions.Add(Ref.Skill->GetFName(), Offered);
 #if WITH_EDITOR
             Profile->PreviewSets.Add({Set});
 #endif
@@ -509,7 +512,23 @@ struct FTrial {
         }
 #endif
         FMassAbilityWorkspace Work;
+        auto Resumed = FAbilityLoadout::Compile(*Profile, Sources, Error);
+        if (!Resumed) return false;
+        FActionReferences From, To;
+        FTimespan Last = FTimespan::Zero();
+        for (int32 I = 0; I < References.Num(); ++I) {
+            const auto &Ref = References[I];
+            const FGuid Slot = Sources[I].Id;
+            const FName Name = Ref.Skill->GetFName();
+            if (!From.Define(Loadout->ActionDefinition(Slot, Name), Slot, Ref.Level)
+                || !To.Define(Resumed->ActionDefinition(Slot, Name), Slot, Ref.Level)) return false;
+            Last = FMath::Max(Last, FMath::Max(Ref.CooldownTime, Ref.Windup + Ref.Duration));
+        }
+        const auto NextLife = [](FParticipant Owner) { return FParticipant{Owner.Number, Owner.Generation + 1}; };
         for (FParticipant Owner : {Caster, Resident}) {
+            const auto Id = Owner == Caster ? Player->GetPersistentEntityId().GetAuthorityGuid()
+                : Group.Subjects[0].Id.GetAuthorityGuid();
+            if (!From.Subject(Owner, Id) || !To.Subject(NextLife(Owner), Id)) return false;
             FModifierValue Balance;
             FMassAbilityRows Rows{MakeArrayView(&Balance, 1), {}};
             if (!Loadout->Initialize(Rows, {}, Work)) return false;
@@ -525,13 +544,28 @@ struct FTrial {
                     || Balance.Current != Ref.Before - Ref.Paid || !Loadout->Revoke(Grant, Owner, Rows, Work)
                     || Loadout->Action(Grant, Key).IsValid()
                     || Loadout->Actions.Remaining(Owner, Ref.CooldownTag) != Ref.CooldownTime) return false;
+                if (Loadout->Actions.IsBound(Action) && !From.Grant(Action, FGuid::Combine(Id, Sources[Index].Id))) return false;
                 FActionEvent Event;
                 while (Loadout->Actions.Poll(FTimespan::Zero(), Event)) {
                     if (Event.Source != Owner || Event.Handle != Cast) return false;
                 }
             }
         }
-        return true;
+        FMassActionCheckpoint Saved;
+        TArray<FActionHandle> Handles;
+        if (!Loadout->Actions.WriteCheckpoint(From, Saved, Error) || Saved.Casts.IsEmpty()
+            || !Resumed->Actions.ReadCheckpoint(To, Saved, Handles, Error) || Saved.Casts.Num() != Handles.Num()) {
+            Test.AddError(Error.IsEmpty() ? TEXT("No paid set actions survived withdrawal") : Error.ToString());
+            return false;
+        }
+        FActionEvent Expected, Actual;
+        while (Loadout->Actions.Poll(Last, Expected)) {
+            if (!Resumed->Actions.Poll(Last, Actual) || Actual.Source != NextLife(Expected.Source)
+                || Actual.Stage != Expected.Stage || Actual.Time != Expected.Time || Actual.Tag != Expected.Tag
+                || Actual.Result != Expected.Result || Actual.Magnitude != Expected.Magnitude) return false;
+        }
+        Test.AddInfo(FString::Printf(TEXT("WindowStudy restored_paid=%d"), Handles.Num()));
+        return !Resumed->Actions.Poll(Last, Actual) && !Resumed->Actions.NumTimers() && !Resumed->Actions.NumActive();
     }
 
     bool CheckSavedCooldown(FAutomationTestBase &Test) const {
