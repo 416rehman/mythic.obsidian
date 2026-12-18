@@ -190,7 +190,8 @@ struct FSustainedTrial {
     }
 
     bool Initialize(FText& Error, const UMythicItemizationDataRegistrySubsystem& Registry,
-                    const FModifierTrial& Trial, int32 Count, int32 Grants, TFunctionRef<float(int32)> Base) {
+                    const FModifierTrial& Trial, int32 Count, int32 Grants, TFunctionRef<float(int32)> Base,
+                    FGameplayTag ApplicationTag = {}) {
         const auto* Stat = Registry.FindStat(Trial.Modifier.Attribute);
         if (!Stat) {
             Error = FText::FromString(FString::Printf(TEXT("Missing stat for %s"), *Trial.Modifier.Attribute.GetName()));
@@ -198,6 +199,7 @@ struct FSustainedTrial {
         }
         const auto Policy = LifetimeOf(Trial.Effect);
         FMassEffectSpec Buff;
+        Buff.ApplicationTag = ApplicationTag;
         Buff.Lifetime = EMassEffectLifetime(Policy.Lifetime);
         Buff.Group = EMassEffectGrouping(Policy.Group);
         Buff.Limit = Policy.Limit;

@@ -147,7 +147,7 @@ bool ReplayRing(FAutomationTestBase& Test, FCohort& Group, const UMythicItemizat
     FSustainedTrial Effects;
     FText Error;
     if (!Effects.Initialize(Error, Stats, Trial, Grants.Num(), Grants.Num(),
-        [&](int32 Index) { return Group.Subjects[Index].Base; })) {
+        [&](int32 Index) { return Group.Subjects[Index].Base; }, First.TriggerEvent)) {
         Test.AddError(Error.ToString());
         return false;
     }
@@ -192,7 +192,7 @@ bool ReplayRing(FAutomationTestBase& Test, FCohort& Group, const UMythicItemizat
             [&](const FReactionResponse& Response) {
                 if (Response.Target != Step.Recipient || Response.Magnitude != Grants[Index].Magnitude
                     || Response.Duration != Grants[Index].Duration
-                    || !Effects.Grant(Row, Response.Effect(0, Response.Target, uint64(Applied) + 1))) return false;
+                    || !Effects.Grant(Row, Effects.Runtime.RequestFor(Response, Response.Target, uint64(Applied) + 1))) return false;
                 Group.Ledger[Index] = Row.Receipt();
                 ++Applied;
                 const int32 Next = (Index + 1) % Grants.Num();
