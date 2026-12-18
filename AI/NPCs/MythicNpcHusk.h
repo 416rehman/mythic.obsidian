@@ -50,6 +50,12 @@ public:
     bool TryStrike(const FMythicStrikeTarget &Victim);
     void RefreshCombatScaling();
     void SetEmotions(uint8 Desired);
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    void KeepForStudy(bool bKeep) { StudyActivation = bKeep ? GetActivation() : 0; }
+    bool IsParkingForStudy(uint64 Lease) const {
+        return Lease && Lease == Activation && !Source.IsSet() && !Combat.bReady && Data.EntityId.IsValid();
+    }
+#endif
 
 private:
     friend class UMythicLivingWorldSubsystem;
@@ -88,5 +94,8 @@ private:
     float BodyScale = 1.f;
     uint8 ActiveEmotions = 0;
     uint64 Activation = 0;
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    uint64 StudyActivation = 0;
+#endif
     bool bCivilian = false;
 };

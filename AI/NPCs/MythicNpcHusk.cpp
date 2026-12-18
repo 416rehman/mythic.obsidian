@@ -152,6 +152,9 @@ UClass *AMythicNpcHusk::GetAttackClass() const {
 }
 
 bool AMythicNpcHusk::CanRelease() const {
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    if (StudyActivation && StudyActivation == Activation) return false;
+#endif
     if (!Combat.bReady || ASC->IsConditionTransitionActive() || Life->IsDowned()) return false;
     const auto *Brain = GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>();
     if (Brain && Brain->GetEngagements().Holds(Data.EntityId)) return false;
