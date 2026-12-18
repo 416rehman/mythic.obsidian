@@ -4,6 +4,7 @@
 
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GameFramework/WorldSettings.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicNpcAgent.h"
 #include "MassAbilities/Participant.h"
@@ -12,6 +13,7 @@
 #include "Settings/MythicDecisionSettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
+#include "TimerManager.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
@@ -20,6 +22,17 @@
 #include "Misc/AutomationTest.h"
 
 namespace MythicEffectStudy {
+inline void UseStudyClock(UWorld& World, float MaxStep) {
+    World.SetShouldTick(false);
+    World.GetWorldSettings()->MaxUndilatedFrameTime = MaxStep;
+    World.GetTimerManager().Tick(0.f);
+}
+
+inline void StepClock(UWorld& World, float Seconds) {
+    World.Tick(LEVELTICK_TimeOnly, Seconds);
+    World.GetTimerManager().Tick(Seconds);
+}
+
 struct FSubject {
     FMassEntityHandle Entity;
     FMythicEntityId Id;

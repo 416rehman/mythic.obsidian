@@ -6,7 +6,6 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Async/ParallelFor.h"
 #include "Async/TaskGraphInterfaces.h"
-#include "GameFramework/WorldSettings.h"
 #include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/Executions/MythicCombatRoll.h"
@@ -23,7 +22,6 @@
 #include "Tests/GAS/MythicModifierTrial.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
-#include "TimerManager.h"
 #include "UObject/StrongObjectPtr.h"
 
 namespace MythicEffectStudy {
@@ -336,17 +334,6 @@ struct FPeriodicRow {
 };
 
 // A test world must not consume the timer manager's tick before the comparison steps it.
-void UseStudyClock(UWorld& World, float MaxStep) {
-    World.SetShouldTick(false);
-    World.GetWorldSettings()->MaxUndilatedFrameTime = MaxStep;
-    World.GetTimerManager().Tick(0.f);
-}
-
-void StepClock(UWorld& World, float Seconds) {
-    World.Tick(LEVELTICK_TimeOnly, Seconds);
-    World.GetTimerManager().Tick(Seconds);
-}
-
 class FStackExpiryStudy final : public IAutomationLatentCommand {
     static constexpr float Interval = 1.f;
     static constexpr float Amount = 2.5f;

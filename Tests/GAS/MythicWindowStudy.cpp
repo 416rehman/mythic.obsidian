@@ -19,8 +19,10 @@
 #include "Tests/Combat/MythicAbilityTravelFixture.h"
 #include "Tests/Combat/MythicAbilityWindowTestFixture.h"
 #include "Tests/Combat/MythicSessionRulesTestGameState.h"
+#include "Tests/GAS/MythicCastTimingProbe.h"
 #include "Tests/GAS/MythicEffectStudy.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
+#include "TimerManager.h"
 #include "UObject/StrongObjectPtr.h"
 
 namespace MythicWindowStudy {
@@ -31,6 +33,13 @@ constexpr FParticipant Caster{1, 1};
 constexpr uint32 FirstResident = Caster.Number + 1;
 
 struct FReference {
+    TWeakObjectPtr<UMythicSkillDefinition> Skill;
+    TStrongObjectPtr<UMythicGA_AbilityWindow> Template;
+    FGameplayTagContainer RequiredTags;
+    FGameplayTagContainer BlockedTags;
+    FGameplayTagContainer CooldownTags;
+    float CostReduction = 0.f;
+    int32 Level = 0;
     bool bRecovery = false;
     int32 Definition = INDEX_NONE;
     float Before = 0.f;
@@ -44,12 +53,12 @@ struct FReference {
     float Distance = 0;
     FName Movement;
 
-    bool Schedule(const UMythicSkillDefinition &Skill, FMassAbilityActionSpec &Action) {
+    bool Schedule(const UMythicSkillDefinition &DefinitionAsset, FMassAbilityActionSpec &Action) {
         const auto Param = [](const TArray<FMythicAbilityParameter> &Params, FName Name) {
             return Params.FindByPredicate([Name](const auto &Entry) { return Entry.Name == Name; });
         };
-        const auto *Recovery = Param(Skill.Parameters, TEXT("Recovery"));
-        for (const auto &Profile : Skill.Actions) {
+        const auto *Recovery = Param(DefinitionAsset.Parameters, TEXT("Recovery"));
+        for (const auto &Profile : DefinitionAsset.Actions) {
             if (Profile.Work != EMythicAbilityActionWork::Utility) continue;
             const auto *Time = Param(Profile.Parameters, TEXT("Transit"));
             if (!Time) continue;
@@ -63,19 +72,106 @@ struct FReference {
         }
         bRecovery = Recovery != nullptr;
         const float Seconds = Recovery ? Transit + Recovery->Value : Action.Duration.Fixed;
-        Duration = FTimespan::FromSeconds(Seconds);
+        if (!FMassAbilityAmount::ReadTime(Seconds, Duration)) return false;
         if (Recovery) Action.Tasks.Add({{}, {{}, Seconds}, GAS_EVENT_SKILL_END, EMassAbilityResponse::Complete});
         return true;
     }
 };
 
+struct FNativeCast {
+    UMythicAbilitySystemComponent *ASC = nullptr;
+    FGameplayAbilitySpecHandle Spec;
+    FActiveGameplayEffectHandle Debt;
+    const FReference *Rule = nullptr;
+    TArray<FActionEvent> *Events = nullptr;
+    FActionHandle Activation;
+    FParticipant Source;
+    double Started = 0.;
+
+    void Cooled(const FGameplayEffectRemovalInfo &Removal) const {
+        if (!Removal.bPrematureRemoval) Report(EActionStage::CooldownEnded, Rule->CooldownTag);
+    }
+
+    void Report(EActionStage Stage, FGameplayTag Tag = {}) const {
+        const auto Elapsed = FTimespan::FromSeconds(ASC->GetWorld()->GetTimeSeconds() - Started);
+        Events->Add({Activation, Source, {}, Elapsed, Stage, Tag});
+    }
+};
+
+}
+
+void UMythicCastTimingProbe::Configure(MythicWindowStudy::FNativeCast &Record) {
+    CastRecord = &Record;
+    const auto &Rule = *Record.Rule;
+    ActivationRequiredTags = Rule.RequiredTags;
+    ActivationBlockedTags = Rule.BlockedTags;
+    AdditionalCosts = Rule.Template->AdditionalCosts;
+}
+
+const FGameplayTagContainer *UMythicCastTimingProbe::GetCooldownTags() const {
+    return CastRecord ? &CastRecord->Rule->CooldownTags : nullptr;
+}
+
+void UMythicCastTimingProbe::ApplyCooldown(FGameplayAbilitySpecHandle, const FGameplayAbilityActorInfo *,
+        FGameplayAbilityActivationInfo) const {
+    auto &Row = *CastRecord;
+    auto *ASC = Row.ASC;
+    const auto &Rule = *Row.Rule;
+    auto Effect = ASC->MakeOutgoingSpec(Rule.Skill->CooldownEffect, 1, ASC->MakeEffectContext());
+    if (!Effect.IsValid()) return;
+    Effect.Data->SetDuration(float(Rule.CooldownTime.GetTotalSeconds()), true);
+    Effect.Data->DynamicGrantedTags.AddTag(Rule.CooldownTag);
+    Row.Debt = ASC->ApplyGameplayEffectSpecToSelf(*Effect.Data.Get());
+    if (auto *Removed = ASC->OnGameplayEffectRemoved_InfoDelegate(Row.Debt))
+        Removed->AddRaw(&Row, &MythicWindowStudy::FNativeCast::Cooled);
+}
+
+void UMythicCastTimingProbe::ActivateAbility(FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *Info,
+        FGameplayAbilityActivationInfo Activation, const FGameplayEventData *) {
+    if (!CastRecord || !CommitAbility(Handle, Info, Activation) || !CastRecord->Debt.IsValid()) {
+        EndAbility(Handle, Info, Activation, false, true);
+        return;
+    }
+    CastRecord->Report(UE::MassAbilities::EActionStage::Committed);
+    const auto &Rule = *CastRecord->Rule;
+    auto &Timers = GetWorld()->GetTimerManager();
+    if (Rule.Windup.IsZero()) Ready();
+    else {
+        FTimerHandle Windup;
+        Timers.SetTimer(Windup, this, &ThisClass::Ready, float(Rule.Windup.GetTotalSeconds()), false);
+    }
+    FTimerHandle End;
+    Timers.SetTimer(End, this, &ThisClass::Complete, float((Rule.Windup + Rule.Duration).GetTotalSeconds()), false);
+}
+
+void UMythicCastTimingProbe::Ready() {
+    CastRecord->Report(UE::MassAbilities::EActionStage::Ready);
+}
+
+void UMythicCastTimingProbe::Complete() {
+    using UE::MassAbilities::EActionStage;
+    if (CastRecord->Rule->bRecovery) CastRecord->Report(EActionStage::Signal, GAS_EVENT_SKILL_END);
+    auto *Record = CastRecord;
+    EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, false, false);
+    Record->Report(EActionStage::Completed);
+}
+
+namespace MythicWindowStudy {
+
 struct FProgress {
     EActionStage Stage = EActionStage::Pending;
     bool bCooldownEnded = false;
+    FTimespan Drift = FTimespan::Zero();
 
-    bool Observe(const FReference &Ref, const FActionHandle &Cast, const FActionEvent &Event, FTimespan Elapsed) {
+    bool Observe(const FReference &Ref, const FActionHandle &Cast, const FActionEvent &Event, FTimespan Elapsed,
+            FTimespan Tolerance = FTimespan::Zero()) {
+        const auto OnTime = [&](FTimespan Expected) {
+            const FTimespan Distance = (Elapsed - Expected).GetDuration();
+            Drift = FMath::Max(Drift, Distance);
+            return Distance <= Tolerance;
+        };
         if (Event.Stage == EActionStage::CooldownEnded) {
-            if (bCooldownEnded || Event.Tag != Ref.CooldownTag || Elapsed != Ref.CooldownTime) return false;
+            if (bCooldownEnded || Event.Tag != Ref.CooldownTag || !OnTime(Ref.CooldownTime)) return false;
             bCooldownEnded = true;
             return true;
         }
@@ -85,15 +181,15 @@ struct FProgress {
             if (Stage != EActionStage::Pending || !Elapsed.IsZero()) return false;
             break;
         case EActionStage::Ready:
-            if (Stage != EActionStage::Committed || Elapsed != Ref.Windup) return false;
+            if (Stage != EActionStage::Committed || !OnTime(Ref.Windup)) return false;
             break;
         case EActionStage::Signal:
             if (!Ref.bRecovery || Stage != EActionStage::Ready || Event.Tag != GAS_EVENT_SKILL_END
-                    || Elapsed != Ref.Windup + Ref.Duration) return false;
+                    || !OnTime(Ref.Windup + Ref.Duration)) return false;
             break;
         case EActionStage::Completed:
             if (Stage != (Ref.bRecovery ? EActionStage::Signal : EActionStage::Ready)
-                    || Elapsed != Ref.Windup + Ref.Duration) return false;
+                    || !OnTime(Ref.Windup + Ref.Duration)) return false;
             break;
         default:
             return false;
@@ -248,8 +344,15 @@ struct FTrial {
         FGameplayTagContainer Required, Blocked;
         Window.ResolveActivationTags(ASC.AbilityTagRelationshipMapping, Required, Blocked);
         FReference &Ref = References.AddDefaulted_GetRef();
-        ASC.GetOwnedGameplayTags(Ref.Context.Source);
+        Ref.Skill = &Skill;
+        Ref.Template.Reset(CastChecked<UMythicGA_AbilityWindow>(Spec.Ability));
+        Ref.Level = Spec.Level;
+        Ref.CostReduction = Utility->GetStaminaCostReduction();
+        Ref.RequiredTags = Required;
+        Ref.BlockedTags = Blocked;
+        Ref.CooldownTags.AddTag(Skill.CooldownTag);
         ASC.SetNumericAttributeBase(FUtility::GetCurrentStaminaAttribute(), Utility->GetMaxStamina());
+        ASC.GetOwnedGameplayTags(Ref.Context.Source);
         Ref.Before = Utility->GetCurrentStamina();
         FMassAbilityActionSpec Action;
         Action.Source = Requirements(Required, Blocked);
@@ -316,8 +419,8 @@ struct FTrial {
         float Remaining, Duration;
         Skills.GetCooldownDisplay(&Skill, Remaining, Duration);
         Ref.CooldownTag = Skill.CooldownTag;
-        Ref.CooldownTime = FTimespan::FromSeconds(Duration);
-        Ref.Windup = FTimespan::FromSeconds(Window.WindupSeconds);
+        if (!FMassAbilityAmount::ReadTime(Duration, Ref.CooldownTime)
+            || !FMassAbilityAmount::ReadTime(Window.WindupSeconds, Ref.Windup)) return false;
         Test.AddInfo(FString::Printf(TEXT("WindowStudy skill=%s blocked=%d cost=%.4f start=%.4f cooldown=%.4f"),
             *Skill.GetName(), Blocked.Num(), Ref.Paid, Ref.Before, Duration));
         if (!Test.TestTrue(TEXT("Projection pays the same cost"), Runtime.Request(Input, Rows, Ref.Context, Cast)
@@ -350,78 +453,236 @@ struct FTrial {
             Remaining == Seconds && Duration == Seconds && Restored->GetMythicAbilitySystemComponent()->HasMatchingGameplayTag(Skill->CooldownTag));
     }
 
-    bool Run(FAutomationTestBase &Test, int32 Repeats) {
-        const int32 Count = Group.Subjects.Num();
-        const int32 Held = Group.Living->NumActiveHusks();
-        Runtime.Reserve(Count, Count, Count * 4);
-        TArray<FParticipant> Participants;
-        TArray<FModifierValue> Balances;
-        TArray<FGrantHandle> Grants;
-        TArray<FActionHandle> Casts;
+};
+
+struct FComparison {
+    TArray<FNativeCast> Casters;
+    TArray<FParticipant> Subjects;
+    TArray<FModifierValue> Balances;
+    TArray<FGrantHandle> Grants;
+    TArray<FActionHandle> Casts;
+    TArray<FActionEvent> Events;
+    TArray<FProgress> Progress;
+    TArray<FTimespan> Deadlines;
+    FAbilityCombatFixture Native;
+    TStrongObjectPtr<UGameInstance> NativeGame{Native.Game};
+    double GasCommit = 0.;
+    double GasDrain = 0.;
+    double GasWorstFrame = 0.;
+    double StartTime = 0.;
+    int64 Checked = 0;
+    SIZE_T Bytes = 0;
+    int32 Pass = 0;
+    int32 Held = 0;
+    int32 Next = INDEX_NONE;
+    uint64 LastFrame = MAX_uint64;
+
+    ~FComparison() {
+        // A cooldown can outlive the granting ability or an interrupted test.
+        for (auto &Row : Casters) {
+            if (!IsValid(Row.ASC) || !Row.Debt.IsValid()) continue;
+            if (auto *Removed = Row.ASC->OnGameplayEffectRemoved_InfoDelegate(Row.Debt)) Removed->RemoveAll(&Row);
+        }
+    }
+
+    bool Prepare(FAutomationTestBase &Test, FTrial &Trial) {
+        const int32 Count = Trial.Group.Subjects.Num();
+        Held = Trial.Group.Living->NumActiveHusks();
+        if (!Native.World->AreActorsInitialized()) Native.World->InitializeActorsForPlay(FURL());
+        Events.Reserve(Count * 5);
+        Progress.Reserve(Count);
+        for (const FReference &Ref : Trial.References) {
+            if (Ref.Duration.IsZero() || !Ref.Skill.IsValid() || !Ref.Template) return false;
+            if (!Ref.Windup.IsZero()) Deadlines.AddUnique(Ref.Windup);
+            Deadlines.AddUnique(Ref.Windup + Ref.Duration);
+            Deadlines.AddUnique(Ref.CooldownTime);
+        }
+        Deadlines.Sort();
+        const double MassStart = FPlatformTime::Seconds();
+        Trial.Runtime.Reserve(Count, Count, Count * 4);
         Balances.SetNum(Count);
         Casts.SetNum(Count);
-        TArray<FActionEvent> Events;
-        TArray<FProgress> Progress;
-        Events.Reserve(Count * 5);
         Grants.Reserve(Count);
-        Participants.Reserve(Count);
-        FTimespan Through = FTimespan::Zero();
+        Subjects.Reserve(Count);
         for (int32 I = 0; I < Count; ++I) {
-            const FReference &Ref = References[I % References.Num()];
-            Through = FMath::Max(Through, FMath::Max(Ref.CooldownTime, Ref.Windup + Ref.Duration));
-            const FParticipant Id{FirstResident + uint32(I), uint32(Group.Subjects[I].Entity.SerialNumber)};
-            Participants.Add(Id);
-            Grants.Add(Runtime.Give(Id, Ref.Definition));
+            const auto &Ref = Trial.References[I % Trial.References.Num()];
+            const FParticipant Id{FirstResident + uint32(I), uint32(Trial.Group.Subjects[I].Entity.SerialNumber)};
+            Subjects.Add(Id);
+            Grants.Add(Trial.Runtime.Give(Id, Ref.Definition));
+            if (!Grants.Last().IsValid()) return false;
         }
-        SIZE_T Bytes = 0;
-        int64 Total = 0;
-        for (int32 Pass = 0; Pass < Repeats; ++Pass) {
-            for (int32 I = 0; I < Count; ++I) {
-                if (!Group.Matches(I)) return false;
-                const float Initial = References[I % References.Num()].Before;
-                Balances[I] = {Initial, Initial};
-            }
-            const auto Start = Runtime.GetTime();
-            Events.Reset();
-            const auto Drain = [&](FTimespan At) {
-                FActionEvent Event;
-                while (Runtime.Poll(At, Event)) Events.Add(Event);
-            };
-            const double Before = FPlatformTime::Seconds();
-            for (int32 N = 0; N < Count; ++N) {
-                const int32 I = Pass % 2 ? Count - 1 - N : N;
-                const auto &Ref = References[I % References.Num()];
-                const FActionRequest Input{Participants[I], {}, Grants[I], uint64(Pass) + 1};
-                const FMassAbilityRows Rows{MakeArrayView(&Balances[I], 1), {}};
-                if (Runtime.Request(Input, Rows, Ref.Context, Casts[I]) != EActionResult::Accepted) return false;
-                Drain(Start);
-            }
-            const double Paid = FPlatformTime::Seconds();
-            Drain(Start + Through);
-            const double Finished = FPlatformTime::Seconds();
+        const double MassSetup = FPlatformTime::Seconds() - MassStart;
+        const auto Memory = FPlatformMemory::GetStats().UsedPhysical;
+        const double GasStart = FPlatformTime::Seconds();
+        Casters.SetNum(Count);
+        for (int32 I = 0; I < Count; ++I) {
+            const auto &Ref = Trial.References[I % Trial.References.Num()];
+            auto &Row = Casters[I];
+            Row.Source = Subjects[I];
+            Row.Events = &Events;
+            Row.Rule = &Ref;
+            auto *ASC = Native.Combatant(false);
+            Row.ASC = ASC;
+            auto *Actor = ASC->GetOwner();
+            ASC->AddAttributeSetSubobject(NewObject<FUtility>(Actor));
+            auto *Life = NewObject<UMythicLifeComponent>(Actor);
+            Actor->AddInstanceComponent(Life);
+            Life->RegisterComponent();
+            Life->InitializeWithAbilitySystem(ASC);
+            ASC->SetNumericAttributeBase(FUtility::GetMaxStaminaAttribute(), Ref.Before);
+            ASC->SetNumericAttributeBase(FUtility::GetStaminaCostReductionAttribute(), Ref.CostReduction);
+            for (const auto Tag : Ref.Context.Source)
+                if (!ASC->GetOwnedGameplayTags().HasTagExact(Tag)) ASC->AddLooseGameplayTag(Tag);
+            Row.Spec = ASC->GiveAbility(FGameplayAbilitySpec(UMythicCastTimingProbe::StaticClass(), Ref.Level,
+                INDEX_NONE, Ref.Skill.Get()));
+            auto *Spec = ASC->FindAbilitySpecFromHandle(Row.Spec);
+            auto *Ability = Spec ? Cast<UMythicCastTimingProbe>(Spec->GetPrimaryInstance()) : nullptr;
+            if (!Ability) return false;
+            Ability->Configure(Row);
+        }
+        const double GasSetup = FPlatformTime::Seconds() - GasStart;
+        const int64 Delta = int64(FPlatformMemory::GetStats().UsedPhysical) - int64(Memory);
+        for (const auto &Row : Casters) {
+            auto *ASC = Row.ASC;
+            ASC->SetNumericAttributeBase(FUtility::GetCurrentStaminaAttribute(), 0.f);
+            const auto *Ability = ASC->FindAbilitySpecFromHandle(Row.Spec)->GetPrimaryInstance();
+            if (Ability->CheckCost(Row.Spec, ASC->AbilityActorInfo.Get(), nullptr) != (Row.Rule->Paid == 0.f)) return false;
+        }
+        Test.AddInfo(FString::Printf(TEXT("WindowStudy setup=%d held=%d mass_ms=%.5f gas_ms=%.5f gas_bytes=%lld deadlines=%d"),
+            Count, Held, MassSetup * 1000., GasSetup * 1000., Delta, Deadlines.Num()));
+        MythicEffectStudy::UseStudyClock(*Native.World, float(Deadlines.Last().GetTotalSeconds()) + KINDA_SMALL_NUMBER);
+        return true;
+    }
 
-            Progress.SetNum(Count);
-            for (const FActionEvent &Event : Events) {
-                const int32 I = int32(Event.Source.Number - FirstResident);
-                if (!Participants.IsValidIndex(I) || Event.Source != Participants[I]) return false;
-                const auto &Ref = References[I % References.Num()];
-                if (!Progress[I].Observe(Ref, Casts[I], Event, Event.Time - Start)) return false;
+    bool Check(FAutomationTestBase &Test, FTrial &Trial, FTimespan Start, bool bNative, double Commit, double Drain,
+            double WorstFrame) {
+        const auto Tolerance = bNative ? FTimespan::FromSeconds(MythicAbilityTravel::Step) : FTimespan::Zero();
+        Progress.Reset();
+        Progress.SetNum(Casters.Num());
+        for (const auto &Event : Events) {
+            const int32 I = int32(Event.Source.Number - FirstResident);
+            if (!Subjects.IsValidIndex(I) || Event.Source != Subjects[I]) return false;
+            const auto &Row = Casters[I];
+            const auto &Handle = bNative ? Row.Activation : Casts[I];
+            if (!Progress[I].Observe(*Row.Rule, Handle, Event, Event.Time - Start, Tolerance)) {
+                Test.AddError(FString::Printf(TEXT("WindowStudy native=%d row=%d stage=%d at=%.6f drift=%.6f"),
+                    bNative, I, int32(Event.Stage), (Event.Time - Start).GetTotalSeconds(), Progress[I].Drift.GetTotalSeconds()));
+                return false;
             }
-            for (int32 I = 0; I < Count; ++I) {
-                const auto &Ref = References[I % References.Num()];
-                if (!Progress[I].bCooldownEnded || Progress[I].Stage != EActionStage::Completed
-                        || Balances[I].Current != Ref.Before - Ref.Paid) return false;
-            }
-            Progress.Reset();
-            if (Pass && Runtime.GetWorkingSize() != Bytes) return false;
-            Bytes = Runtime.GetWorkingSize();
-            if (Runtime.NumTimers() || Runtime.NumActive() || Group.Living->NumActiveHusks() != Held) return false;
-            Total += Events.Num();
-            Test.AddInfo(FString::Printf(TEXT("WindowStudy pass=%d casts=%d events=%d held=%d bytes=%llu commit_ms=%.5f drain_ms=%.5f total_ms=%.5f"),
-                Pass, Count, Events.Num(), Held, uint64(Bytes), (Paid - Before) * 1000., (Finished - Paid) * 1000., (Finished - Before) * 1000.));
         }
-        Test.AddInfo(FString::Printf(TEXT("WindowStudy definitions=%d casts=%lld events=%lld"),
-            References.Num(), int64(Count) * Repeats, Total));
+        FTimespan WorstDrift = FTimespan::Zero();
+        for (int32 I = 0; I < Casters.Num(); ++I) {
+            const auto &Row = Casters[I];
+            const auto &Ref = *Row.Rule;
+            const float Balance = bNative ? Row.ASC->GetNumericAttribute(FUtility::GetCurrentStaminaAttribute()) : Balances[I].Current;
+            const auto &Item = Progress[I];
+            if (!Item.bCooldownEnded || Item.Stage != EActionStage::Completed || Balance != Ref.Before - Ref.Paid) {
+                Test.AddError(FString::Printf(TEXT("WindowStudy native=%d row=%d ended=%d final=%d paid=%g expected=%g"),
+                    bNative, I, Item.bCooldownEnded, int32(Item.Stage), Ref.Before - Balance, Ref.Paid));
+                return false;
+            }
+            if (bNative) {
+                const auto *Spec = Row.ASC->FindAbilitySpecFromHandle(Row.Spec);
+                if (!Spec || Spec->IsActive() || Row.ASC->HasMatchingGameplayTag(Ref.CooldownTag)) return false;
+            }
+            WorstDrift = FMath::Max(WorstDrift, Item.Drift);
+        }
+        if (Trial.Group.Living->NumActiveHusks() != Held) return false;
+        Checked += Events.Num();
+        Test.AddInfo(FString::Printf(TEXT("WindowStudy method=%s pass=%d casts=%d events=%d held=%d commit_ms=%.5f drain_ms=%.5f total_ms=%.5f worst_frame_ms=%.5f drift_ms=%.5f"),
+            bNative ? TEXT("GAS") : TEXT("Mass"), Pass, Casters.Num(), Events.Num(), Held, Commit * 1000., Drain * 1000.,
+            (Commit + Drain) * 1000., WorstFrame * 1000., WorstDrift.GetTotalMilliseconds()));
+        return true;
+    }
+
+    int32 SubjectIndex(int32 N) const {
+        return Pass % 2 ? Casters.Num() - 1 - N : N;
+    }
+
+    bool RunMass(FAutomationTestBase &Test, FTrial &Trial) {
+        auto &Runtime = Trial.Runtime;
+        const auto Start = Runtime.GetTime();
+        Events.Reset();
+        const auto Drain = [&](FTimespan At) {
+            FActionEvent Event;
+            while (Runtime.Poll(At, Event)) Events.Add(Event);
+        };
+        const double Before = FPlatformTime::Seconds();
+        for (int32 N = 0; N < Casters.Num(); ++N) {
+            const int32 I = SubjectIndex(N);
+            const FActionRequest Input{Subjects[I], {}, Grants[I], uint64(Pass) + 1};
+            const FMassAbilityRows Rows{MakeArrayView(&Balances[I], 1), {}};
+            if (Runtime.Request(Input, Rows, Casters[I].Rule->Context, Casts[I]) != EActionResult::Accepted) return false;
+            Drain(Start);
+        }
+        double Last = FPlatformTime::Seconds();
+        const double Commit = Last - Before;
+        double Worst = Commit;
+        for (const auto &At : Deadlines) {
+            Drain(Start + At);
+            const double After = FPlatformTime::Seconds();
+            Worst = FMath::Max(Worst, After - Last);
+            Last = After;
+        }
+        if (Pass && Runtime.GetWorkingSize() != Bytes) return false;
+        Bytes = Runtime.GetWorkingSize();
+        return !Runtime.NumTimers() && !Runtime.NumActive()
+            && Check(Test, Trial, Start, false, Commit, Last - Before - Commit, Worst);
+    }
+
+    bool Begin(FAutomationTestBase &Test, FTrial &Trial) {
+        StartTime = Native.World->GetTimeSeconds();
+        for (int32 I = 0; I < Casters.Num(); ++I) {
+            if (!Trial.Group.Matches(I)) return false;
+            auto &Row = Casters[I];
+            Row.Started = StartTime;
+            Row.Activation = {Grants[I], uint64(Pass) + 1, I};
+            Row.Debt = {};
+            const float Full = Row.Rule->Before;
+            Row.ASC->SetNumericAttributeBase(FUtility::GetCurrentStaminaAttribute(), Full);
+            if (Row.ASC->GetOwnedGameplayTags() != Row.Rule->Context.Source) {
+                Test.AddError(FString::Printf(TEXT("WindowStudy source tags differ on row %d. GAS %s. Expected %s."), I,
+                    *Row.ASC->GetOwnedGameplayTags().ToStringSimple(), *Row.Rule->Context.Source.ToStringSimple()));
+                return false;
+            }
+            Balances[I] = {Full, Full};
+        }
+        if (!(Pass % 2) && !RunMass(Test, Trial)) return false;
+        Events.Reset();
+        const double Before = FPlatformTime::Seconds();
+        for (int32 N = 0; N < Casters.Num(); ++N) {
+            auto &Row = Casters[SubjectIndex(N)];
+            if (!Row.ASC->TryActivateAbility(Row.Spec, false)) return false;
+        }
+        GasCommit = FPlatformTime::Seconds() - Before;
+        GasWorstFrame = GasCommit;
+        GasDrain = 0.;
+        for (const auto &Row : Casters) {
+            const auto *Cooldown = Row.ASC->GetActiveGameplayEffect(Row.Debt);
+            FTimespan Duration;
+            if (!Cooldown || !FMassAbilityAmount::ReadTime(Cooldown->Spec.GetDuration(), Duration) || Duration != Row.Rule->CooldownTime
+                || !Row.ASC->HasMatchingGameplayTag(Row.Rule->CooldownTag)) return false;
+        }
+        LastFrame = GFrameCounter;
+        Next = 0;
+        return true;
+    }
+
+    bool Advance(FAutomationTestBase &Test, FTrial &Trial) {
+        if (GFrameCounter == LastFrame) return true;
+        LastFrame = GFrameCounter;
+        // UE timers fire after the deadline. Step just beyond it and record the actual game time of every callback.
+        const double Target = StartTime + Deadlines[Next].GetTotalSeconds() + KINDA_SMALL_NUMBER;
+        const float Delta = float(FMath::Max(0., Target - Native.World->GetTimeSeconds()));
+        const double Before = FPlatformTime::Seconds();
+        MythicEffectStudy::StepClock(*Native.World, Delta);
+        const double Elapsed = FPlatformTime::Seconds() - Before;
+        GasDrain += Elapsed;
+        GasWorstFrame = FMath::Max(GasWorstFrame, Elapsed);
+        if (++Next < Deadlines.Num()) return true;
+        if (!Check(Test, Trial, FTimespan::Zero(), true, GasCommit, GasDrain, GasWorstFrame)) return false;
+        if (Pass % 2 && !RunMass(Test, Trial)) return false;
+        ++Pass;
         return true;
     }
 };
@@ -429,6 +690,7 @@ struct FTrial {
 class FRun final : public IAutomationLatentCommand {
     FAutomationTestBase &Test;
     FTrial Trial;
+    TUniquePtr<FComparison> Comparison;
     int32 Repeats = 2;
     TStrongObjectPtr<UGameInstance> Game{Trial.Live.Game};
     TStrongObjectPtr<UGameInstance> Population{Trial.Group.Fixture.Game};
@@ -441,6 +703,16 @@ public:
     }
 
     virtual bool Update() override {
+        if (Comparison) {
+            const int32 Pass = Comparison->Pass;
+            if (!Test.TestTrue(TEXT("Advance native timers and compare both ledgers"), Comparison->Advance(Test, Trial))) return true;
+            if (Comparison->Pass == Pass) return false;
+            if (Comparison->Pass < Repeats)
+                return !Test.TestTrue(TEXT("Activate every subject again"), Comparison->Begin(Test, Trial));
+            Test.AddInfo(FString::Printf(TEXT("WindowStudy definitions=%d casts_per_method=%lld events_per_method=%lld mass_bytes=%llu"),
+                Trial.References.Num(), int64(Trial.Group.Subjects.Num()) * Repeats, Comparison->Checked / 2, uint64(Comparison->Bytes)));
+            return true;
+        }
         const auto *Registry = Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
         const auto *Catalog = Game->GetSubsystem<UMythicAbilityCatalog>();
         if (!Registry->IsCoreSemanticReady() || !Catalog->IsReady()) {
@@ -452,9 +724,10 @@ public:
             if (!Trial.Running.IsExplicitlyNull()) return !Test.TestTrue(TEXT("Advance the live GAS sequence"), Trial.Advance(Test));
             if (Trial.References.Num() < Catalog->GetDefinitions().Num())
                 return !Test.TestTrue(TEXT("Compare equipped GAS skill"), Trial.Next(Test));
-            Test.TestTrue(TEXT("Capture and restore equipped cooldown"), Trial.CheckSavedCooldown(Test));
-            Test.TestTrue(TEXT("Resolve every activation and deadline"), Trial.Run(Test, Repeats));
-            return true;
+            if (!Test.TestTrue(TEXT("Capture and restore equipped cooldown"), Trial.CheckSavedCooldown(Test))) return true;
+            Comparison = MakeUnique<FComparison>();
+            return !Test.TestTrue(TEXT("Activate identical grants with every native component available"),
+                Comparison->Prepare(Test, Trial) && Comparison->Begin(Test, Trial));
         }
         const int32 Slots = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Trial.Group.Fixture.World->GetNetMode());
         int32 Count = Slots + 1, Available = 0;
