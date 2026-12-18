@@ -10,9 +10,47 @@
 #include "MassAbilityEffectRuntime.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Tests/GAS/MythicEffectStudy.h"
+#include "UObject/StrongObjectPtr.h"
 
 namespace MythicEffectStudy {
 inline constexpr auto PowerStack = TEXT("/Game/Mythic/GAS/Effects/Buffs/GE_Buff_Power_Stacking.GE_Buff_Power_Stacking_C");
+
+struct FStatCohort : FCohort {
+    TStrongObjectPtr<UGameInstance> Game{Fixture.Game};
+    const double Deadline = FPlatformTime::Seconds() + 20.;
+
+    FStatCohort() {
+        if (Fixture.World) Fixture.World->SetShouldTick(false);
+    }
+
+    const UMythicItemizationDataRegistrySubsystem* Stats() const {
+        const auto* Registry = Game.IsValid() ? Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>() : nullptr;
+        return Registry && Registry->IsCoreSemanticReady() ? Registry : nullptr;
+    }
+
+    bool TimedOut(FAutomationTestBase& Test) const {
+        if (Game.IsValid() && FPlatformTime::Seconds() < Deadline) return false;
+        Test.AddError(TEXT("The stat registry did not load in time for the effect study."));
+        return true;
+    }
+};
+
+class FStatStudy final : public IAutomationLatentCommand {
+    using FExercise = bool (*)(FAutomationTestBase&, FCohort&, const UMythicItemizationDataRegistrySubsystem&);
+    FAutomationTestBase& Test;
+    FExercise Exercise;
+    FStatCohort Group;
+
+public:
+    FStatStudy(FAutomationTestBase& InTest, FExercise InExercise) : Test(InTest), Exercise(InExercise) {}
+
+    virtual bool Update() override {
+        const auto* Registry = Group.Stats();
+        if (!Registry) return Group.TimedOut(Test);
+        Test.TestTrue(TEXT("Compare shipped effect modifiers"), Exercise(Test, Group, *Registry));
+        return true;
+    }
+};
 
 inline bool HasSharedModifier(const UGameplayEffect& Effect) {
     if (Effect.Modifiers.Num() != 1 || !Effect.Executions.IsEmpty() || Effect.FindComponent<UGameplayEffectComponent>()

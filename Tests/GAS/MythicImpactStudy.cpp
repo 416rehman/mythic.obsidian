@@ -5,6 +5,7 @@
 #include "GameModes/GameState/MythicGameState.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Tests/GAS/MythicModifierTrial.h"
 #include "Tests/GAS/MythicPaymentStudy.h"
 #include "Tests/GAS/MythicStatusStudy.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -23,9 +24,55 @@ struct FImpact {
     bool bFixed = false;
 };
 
+struct FImpactExecution {
+    enum EEffect { ShieldFirst, Bypass, EffectCount };
+    FMassAbilityProgram Program;
+    FEffectRuntime Effects{Program};
+
+    bool Compile(const UMythicItemizationDataRegistrySubsystem &Registry, FText &Error) {
+        const FGameplayAttribute Attributes[]{FDefense::GetShieldAttribute(), FLife::GetHealthAttribute()};
+        static_assert(UE_ARRAY_COUNT(Attributes) == FBalance::Count);
+        FMassAbilityParameter Profile[FBalance::Count];
+        for (int32 I = 0; I < FBalance::Count; ++I) {
+            const auto &Attribute = Attributes[I];
+            const auto *Stat = Registry.FindStat(Attribute);
+            const auto *Set = Attribute.GetAttributeSetClass()->GetDefaultObject<UMythicAttributeSet>();
+            const auto *Pair = Set->FindBoundedPairByCurrent(Attribute);
+            if (!Stat || !Pair) {
+                Error = FText::FromString(FString::Printf(TEXT("Missing stat or bounds for %s."), *Attribute.GetName()));
+                return false;
+            }
+            Profile[I].Key = Stat->StatTag;
+            Profile[I].Minimum = {EMassAbilityLimitMode::Fixed, Pair->CurrentFloor, {}, true};
+        }
+
+        const auto Debit = [](FGameplayTag Key) {
+            return FMassEffectOutput{Key, EMassAbilityOperation::AddBase, -1.f, {}, {}, true};
+        };
+        FMassEffectSpec Specs[EffectCount];
+        Specs[ShieldFirst].Calculation = UMassAbilityConsumeInOrder::StaticClass();
+        Specs[ShieldFirst].Outputs = {Debit(Profile[FBalance::Shield].Key), {Profile[FBalance::Health].Key}};
+        Specs[Bypass].Outputs = {Debit(Profile[FBalance::Health].Key)};
+        return Program.Compile(Profile, {}, Error, Specs) && Effects.Compile(Specs, Error);
+    }
+
+    bool Pay(FBalance &Balance, FParticipant Source, FParticipant Target, uint64 Incident, bool bShield, float Total) {
+        if (Total <= 0.f) return true;
+        const FEffectRequest Request{bShield ? ShieldFirst : Bypass, Source, Target, Incident, 1, Total};
+        if (Effects.Apply(Request, Balance.Values) != EEffectResult::Applied) return false;
+        FEffectDelivery Due;
+        FGameplayTag Signal;
+        if (!Effects.Poll(FTimespan::Zero(), Due) || Due.Get().Change != EEffectChange::Executed) return false;
+        const auto &Spec = Due.Get().Effect.Spec;
+        return Spec.Context == Incident && Spec.Source == Source && Spec.Target == Target
+            && Effects.Resolve(Due, {Balance.Values, {}}, {}, [](int32, float &) { return true; }, Signal)
+            && !Effects.Poll(FTimespan::Zero(), Due);
+    }
+};
+
 struct FImpactTrial {
-    FCohort Group;
-    FPayments Payments;
+    FCohort &Group;
+    FImpactExecution Payments;
     UMythicAbilitySystemComponent *Source = nullptr;
     const UMythicCombatSettings &Settings = *GetDefault<UMythicCombatSettings>();
     const UGameplayEffect *Fixed = nullptr;
@@ -38,10 +85,15 @@ struct FImpactTrial {
     int32 Wounded = 0;
     int32 Nullified = 0;
 
-    bool Initialize(FAutomationTestBase &Test) {
+    bool Initialize(FAutomationTestBase &Test, const UMythicItemizationDataRegistrySubsystem &Registry) {
         if (Settings.Poise.ForcePerPoint <= 0.f) return false;
         const float Amount = Settings.BasePoise / Settings.Poise.ForcePerPoint;
-        if (!FMath::IsFinite(Amount) || Amount <= 0.f || !Payments.Compile()) return false;
+        if (!FMath::IsFinite(Amount) || Amount <= 0.f) return false;
+        FText Error;
+        if (!Payments.Compile(Registry, Error)) {
+            Test.AddError(FString::Printf(TEXT("Cannot compile impact payments. %s"), *Error.ToString()));
+            return false;
+        }
         const auto Attack = GAS_HIT_NATURALATTACK.GetTag();
         Cases.Add({Attack, Amount, 0.f});
         Cases.Add({Attack, Amount, Amount * 2.f});
@@ -86,7 +138,8 @@ struct FImpactTrial {
 
         FBalance Balance;
         const float Health = ASC->GetNumericAttribute(FLife::GetHealthAttribute());
-        if (!Payments.Initialize(Balance, Health, Case.Shield)) return false;
+        Balance.Values[FBalance::Health] = {Health, Health};
+        Balance.Values[FBalance::Shield] = {Case.Shield, Case.Shield};
         const auto *Effect = Case.bFixed ? Fixed : MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject();
         auto Handle = Source->MakeEffectContext();
         auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
@@ -117,7 +170,8 @@ struct FImpactTrial {
             MythicCombat::FHitRolls(Key).Roll(MythicCombat::ERollLane::Dodge));
         const auto Payment = bBlocked || bDodge ? FMythicDamagePayment{} :
             Rules.Settle(Attempted, State->GetArmorMitigation(Case.Armor), Settings.MinChipDamage, Balance.GetShield());
-        if (!Payments.Pay(Balance, Payment)) return false;
+        if (!Payments.Pay(Balance, Participant(Group, Cases.Num()), Participant(Group, Index), uint64(Index) + 1,
+                Origin->bShield, Payment.Total)) return false;
         const auto &Result = Hit->ResolvedDamage;
         if (bBlocked) ++Refused;
         else if (bDodge) ++Dodged;
@@ -135,20 +189,25 @@ struct FImpactTrial {
             && Test.TestEqual(Label + TEXT(" health"), ASC->GetNumericAttribute(FLife::GetHealthAttribute()), Balance.GetHealth());
     }
 };
+
+bool CompareImpacts(FAutomationTestBase &Test, FCohort &Group, const UMythicItemizationDataRegistrySubsystem &Registry) {
+    FImpactTrial Trial{Group};
+    if (!Test.TestTrue(TEXT("Load impact rules"), Trial.Initialize(Test, Registry))) return false;
+    for (int32 I = 0; I < Trial.Cases.Num(); ++I) {
+        if (!Test.TestTrue(FString::Printf(TEXT("Compare impact %d"), I), Trial.Apply(Test, I))) return false;
+    }
+    Test.AddInfo(FString::Printf(TEXT("ImpactStudy cases=%d dodged=%d refused=%d shielded=%d split=%d wounded=%d nullified=%d"),
+        Trial.Cases.Num(), Trial.Dodged, Trial.Refused, Trial.Shielded, Trial.Split, Trial.Wounded, Trial.Nullified));
+    return Test.TestTrue(TEXT("Observed each outcome"), Trial.Dodged && Trial.Refused && Trial.Shielded && Trial.Split && Trial.Wounded && Trial.Nullified);
+}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPaymentStudy, "Mythic.GAS.MassExperiment.Impact",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicPaymentStudy::RunTest(const FString &) {
-    MythicPaymentStudy::FImpactTrial Trial;
-    if (!TestTrue(TEXT("Load impact rules"), Trial.Initialize(*this))) return false;
-    for (int32 I = 0; I < Trial.Cases.Num(); ++I) {
-        if (!TestTrue(FString::Printf(TEXT("Compare impact %d"), I), Trial.Apply(*this, I))) return false;
-    }
-    AddInfo(FString::Printf(TEXT("ImpactStudy cases=%d dodged=%d refused=%d shielded=%d split=%d wounded=%d nullified=%d"),
-        Trial.Cases.Num(), Trial.Dodged, Trial.Refused, Trial.Shielded, Trial.Split, Trial.Wounded, Trial.Nullified));
-    return TestTrue(TEXT("Observed each outcome"), Trial.Dodged && Trial.Refused && Trial.Shielded && Trial.Split && Trial.Wounded && Trial.Nullified);
+    ADD_LATENT_AUTOMATION_COMMAND(MythicEffectStudy::FStatStudy(*this, &MythicPaymentStudy::CompareImpacts));
+    return true;
 }
 
 #endif
