@@ -64,7 +64,7 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     auto* Window=Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance());
     if (!TestNotNull(TEXT("production window exists"),Window)) return false;
     Window->InitialIntent=EMythicAbilityIntent::Hostile; Window->IntentRange=1200;
-    ASC->TryActivateAbility(Spec->Handle);
+    TryActivateTestWindow(*ASC, Spec->Handle);
     TestTrue(TEXT("far on-ray target commits"),Window->IsWindowAuthority());
     TestTrue(TEXT("far pointed-at enemy wins over nearer enemy in the old broad cone"),Window->GetWindowTarget()==Far);
     FMythicAbilityQuery Query;
@@ -107,7 +107,7 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     const float Stamina=ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute());
     const int32 Uses=Skills->GetSkillUses(Definition);
-    ASC->TryActivateAbility(Spec->Handle);
+    TryActivateTestWindow(*ASC, Spec->Handle);
     TestFalse(TEXT("wall blocks both exact ray and assisted target"),Window->IsWindowAuthority());
     TestEqual(TEXT("wall rejection pays no stamina"),ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()),Stamina);
     TestEqual(TEXT("wall rejection grants no practice"),Skills->GetSkillUses(Definition),Uses);
@@ -115,11 +115,11 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
 
     // Just outside the collision capsule but within the small authored assist cone.
     Far->SetActorLocation(Eye+FVector(800,70,0));
-    ASC->TryActivateAbility(Spec->Handle);
+    TryActivateTestWindow(*ASC, Spec->Handle);
     TestTrue(TEXT("small angular assistance admits a visible target"),Window->IsWindowAuthority() && Window->GetWindowTarget()==Far);
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     Far->SetActorLocation(Eye+FVector(800,300,0));
-    ASC->TryActivateAbility(Spec->Handle);
+    TryActivateTestWindow(*ASC, Spec->Handle);
     TestFalse(TEXT("broad off-reticle cone no longer silently acquires a target"),Window->IsWindowAuthority());
     return true;
 }

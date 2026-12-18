@@ -13,8 +13,8 @@ bool UMythicSkillDefinition::ValidateDefinition(TArray<FText>& Errors) const {
     if (!HasPayload()) Fail(TEXT("Ability requires a runtime class."));
     if (ReusePolicy!=EMythicAbilityReusePolicy::TimedCooldown && ReusePolicy!=EMythicAbilityReusePolicy::NoTimedCooldown)
         Fail(TEXT("Ability requires a supported reuse policy."));
-    if (HasTimedCooldown() && (!CooldownTag.IsValid() || !CooldownEffect || !FMath::IsFinite(CooldownSeconds) || CooldownSeconds <= 0 || CooldownSeconds > 3600))
-        Fail(TEXT("Ability requires a unique cooldown tag, duration effect and bounded duration."));
+    if (HasTimedCooldown() && (!CooldownTag.IsValid() || !CooldownEffect || !FMath::IsFinite(CooldownSeconds) || CooldownSeconds <= 0))
+        Fail(TEXT("Ability requires a unique cooldown tag, duration effect and positive finite duration."));
     if (!HasTimedCooldown() && (CooldownTag.IsValid() || CooldownEffect || CooldownSeconds != 0))
         Fail(TEXT("No-timed-cooldown abilities must author zero seconds and no cooldown tag or effect."));
     if (CooldownEffect && CooldownEffect.GetDefaultObject()->DurationPolicy!=EGameplayEffectDurationType::HasDuration)

@@ -122,7 +122,8 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Skill")
     TSubclassOf<UGameplayEffect> CooldownEffect;
 
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Skill", meta = (ClampMin = "0", ClampMax = "3600"))
+    /** Base reuse time in seconds. Longer times delay the next cast. Use a positive value for timed skills or zero for no timer. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Skill", meta = (ClampMin = "0", Units = "s"))
     float CooldownSeconds = 1;
 
     UFUNCTION(BlueprintPure, Category = "Skill|Reuse")

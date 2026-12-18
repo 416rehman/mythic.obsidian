@@ -24,9 +24,7 @@ bool UMythicAbilityCost_Stamina::CheckCost(const UMythicGameplayAbility *Ability
         return false;
     }
 
-    const int32 AbilityLevel = Ability->GetAbilityLevel(Handle, ActorInfo);
-    const float RawCost = Cost.GetValueAtLevel(AbilityLevel);
-    const bool bCanApplyCost = Life->CanSpendStamina(RawCost);
+    const bool bCanApplyCost = Life->CanSpendStamina(AtLevel(Ability->GetAbilityLevel(Handle, ActorInfo)));
 
     if (!bCanApplyCost && OptionalRelevantTags && FailureTag.IsValid()) {
         OptionalRelevantTags->AddTag(FailureTag);
@@ -39,7 +37,7 @@ double UMythicAbilityCost_Stamina::SecondsUntilCostChanges(const UMythicGameplay
                                                            const FGameplayAbilityActorInfo *ActorInfo) const {
     if (!Ability || !ActorInfo) return 0.;
     const auto *Life = UMythicLifeComponent::FindHealthComponent(ActorInfo->AvatarActor.Get());
-    return Life ? Life->SecondsUntilStaminaCostChanges(Cost.GetValueAtLevel(Ability->GetAbilityLevel(Handle, ActorInfo))) : 0.;
+    return Life ? Life->SecondsUntilStaminaCostChanges(AtLevel(Ability->GetAbilityLevel(Handle, ActorInfo))) : 0.;
 }
 
 void UMythicAbilityCost_Stamina::ApplyCost(const UMythicGameplayAbility *Ability, const FGameplayAbilitySpecHandle Handle,
@@ -48,10 +46,7 @@ void UMythicAbilityCost_Stamina::ApplyCost(const UMythicGameplayAbility *Ability
         return;
     }
 
-    const int32 AbilityLevel = Ability->GetAbilityLevel(Handle, ActorInfo);
-    const float RawCost = Cost.GetValueAtLevel(AbilityLevel);
-
     if (UMythicLifeComponent *Life = UMythicLifeComponent::FindHealthComponent(ActorInfo->AvatarActor.Get())) {
-        Life->TrySpendStamina(RawCost);
+        Life->TrySpendStamina(AtLevel(Ability->GetAbilityLevel(Handle, ActorInfo)));
     }
 }

@@ -15,7 +15,6 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
@@ -186,14 +185,15 @@ bool UMythicGA_AbilityWindow::CheckCooldown(FGameplayAbilitySpecHandle Handle,co
     return Skills && Definition && Skills->IsReady() && Skills->IsSkillUnlocked(Definition)
         && (!Definition->HasTimedCooldown() || (Skills->GetCooldownRemaining(Definition)<=0 && Super::CheckCooldown(Handle,Info,Tags)));
 }
+float UMythicGA_AbilityWindow::ResolveCooldownSeconds(float BaseSeconds,const UAbilitySystemComponent* ASC) const {
+    const float Delta=GetAbilityNumber(AbilityParameter(TEXT("Ability.Parameter.CooldownDelta")),0);
+    const float Adjusted=BaseSeconds+Delta;
+    return FMath::Max(0.f,FMath::IsFinite(Adjusted) ? Adjusted : BaseSeconds)*(1.f-EffectiveCooldownReduction(ASC));
+}
 void UMythicGA_AbilityWindow::ApplyCooldown(FGameplayAbilitySpecHandle,const FGameplayAbilityActorInfo* Info,FGameplayAbilityActivationInfo) const {
     if (!Info || !Info->IsNetAuthority()) return;
     auto* Definition=GetSkillDefinition(); auto* Skills=GetSkillComponent(); if (!Definition || !Skills || !Definition->HasTimedCooldown()) return;
-    const auto* Utility=Info->AbilitySystemComponent->GetSet<UMythicAttributeSet_Utility>();
-    const float Maximum=FMath::Clamp(GetDefault<UMythicCombatSettings>()->MaxCooldownReduction,0.0f,1.0f);
-    const float Reduction=Utility ? FMath::Clamp(Utility->GetCooldownReduction(),0.0f,Maximum) : 0;
-    const float Delta=GetAbilityNumber(AbilityParameter(TEXT("Ability.Parameter.CooldownDelta")),0);
-    Skills->StartCooldown(Definition,FMath::Clamp((Definition->CooldownSeconds+Delta)*(1-Reduction),0.1f,3600.0f));
+    Skills->StartCooldown(Definition,ResolveCooldownSeconds(Definition->CooldownSeconds,Info->AbilitySystemComponent.Get()));
 }
 void UMythicGA_AbilityWindow::ActivateAbility(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* Info,FGameplayAbilityActivationInfo Activation,const FGameplayEventData* Event) {
     UMythicGameplayAbility::ActivateAbility(Handle,Info,Activation,Event);

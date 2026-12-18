@@ -8,7 +8,6 @@
 #include "GameFramework/PlayerController.h"
 #include "GameplayEffect.h"
 #include "TimerManager.h"
-#include "UObject/UnrealType.h"
 
 #include "GAS/Abilities/MythicAbilityCost_Stamina.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
@@ -680,15 +679,7 @@ float UMythicGA_Rune::ScaleRuneCooldown(float Seconds, float CooldownReduction, 
 }
 
 float UMythicGA_Rune::ReadCooldownReduction() const {
-    const UAbilitySystemComponent *ASC = GetAbilitySystemComponentFromActorInfo();
-    if (!ASC || !ASC->HasAttributeSetForAttribute(UMythicAttributeSet_Utility::GetCooldownReductionAttribute())) {
-        return 0.0f;
-    }
-    // The attribute's own ceiling and the authored ceiling both bind; the tighter one wins.
-    const float MaxReduction = FMath::Min(ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetMaxCooldownReductionAttribute()),
-                                          GetDefault<UMythicCombatSettings>()->MaxCooldownReduction);
-    return FMath::Clamp(ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCooldownReductionAttribute()), 0.0f,
-                        FMath::Max(0.0f, MaxReduction));
+    return EffectiveCooldownReduction(GetAbilitySystemComponentFromActorInfo());
 }
 
 bool UMythicGA_Rune::StartRuneCooldown(float Seconds) {
@@ -741,28 +732,14 @@ float UMythicGA_Rune::GetSkillStaminaCost(UMythicGA_Skill *Skill) const {
     if (!Skill) {
         return 0.0f;
     }
-    // The cost keeps its number to itself; reflection is the one door it leaves open.
-    static const FStructProperty *CostProperty = FindFProperty<FStructProperty>(UMythicAbilityCost_Stamina::StaticClass(), TEXT("Cost"));
-    float Raw = 0.0f;
-    for (const UMythicAbilityCost *Cost : Skill->AdditionalCosts) {
-        const UMythicAbilityCost_Stamina *Stamina = Cast<UMythicAbilityCost_Stamina>(Cost);
-        if (!Stamina || !CostProperty) {
-            continue;
-        }
-        if (const FScalableFloat *Value = CostProperty->ContainerPtrToValuePtr<FScalableFloat>(Stamina)) {
-            Raw += Value->GetValueAtLevel(Skill->GetAbilityLevel());
-        }
+    float Raw = 0.f;
+    for (const auto &Cost : Skill->AdditionalCosts) {
+        if (const auto *Stamina = Cast<UMythicAbilityCost_Stamina>(Cost)) Raw += Stamina->AtLevel(Skill->GetAbilityLevel());
     }
-    if (Raw <= 0.0f) {
-        return 0.0f;
-    }
-    float Reduction = 0.0f;
-    const UAbilitySystemComponent *ASC = GetAbilitySystemComponentFromActorInfo();
-    if (ASC && ASC->HasAttributeSetForAttribute(UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute())) {
-        Reduction = FMath::Min(ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute()),
-                               GetDefault<UMythicCombatSettings>()->MaxStaminaCostReduction);
-    }
-    return UMythicLifeComponent::EffectiveStaminaCost(Raw, Reduction);
+    if (Raw <= 0.f) return 0.f;
+    const auto *ASC = GetAbilitySystemComponentFromActorInfo();
+    const auto *Utility = ASC ? ASC->GetSet<UMythicAttributeSet_Utility>() : nullptr;
+    return UMythicLifeComponent::EffectiveStaminaCost(Raw, Utility ? Utility->GetStaminaCostReduction() : 0.f);
 }
 
 void UMythicGA_Rune::DeferToNextTick(FMythicRuneDeferredDelegate Callback) {

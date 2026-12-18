@@ -133,7 +133,7 @@ bool FAbilityLifecycleTest::RunTest(const FString&) {
         FGameplayTagContainer FailureTags;
         TestTrue(TEXT("lifecycle fixture passes the production cost gate"),Runtime->CheckCost(Spec->Handle,ASC->AbilityActorInfo.Get(),&FailureTags));
         TestTrue(TEXT("lifecycle fixture passes the production cooldown gate"),Runtime->CheckCooldown(Spec->Handle,ASC->AbilityActorInfo.Get(),&FailureTags));
-        TestTrue(TEXT("authority can activate the equipped ability"),ASC->TryActivateAbility(Spec->Handle));
+        TestTrue(TEXT("authority can activate the equipped ability"),TryActivateTestWindow(*ASC, Spec->Handle));
         auto* Window=Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance());
         if (!TestNotNull(TEXT("the authored ability uses the window runtime"),Window)) break;
         TestTrue(TEXT("the authored ability committed"),Window->IsWindowAuthority());

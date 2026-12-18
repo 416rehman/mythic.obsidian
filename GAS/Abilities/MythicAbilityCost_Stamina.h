@@ -18,6 +18,8 @@ class UMythicAbilityCost_Stamina : public UMythicAbilityCost {
 public:
     UMythicAbilityCost_Stamina();
 
+    float AtLevel(int32 Level) const { return Cost.GetValueAtLevel(Level); }
+
     virtual bool CheckCost(const UMythicGameplayAbility *Ability, const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
                            FGameplayTagContainer *OptionalRelevantTags) const override;
     virtual double SecondsUntilCostChanges(const UMythicGameplayAbility *Ability, FGameplayAbilitySpecHandle Handle,

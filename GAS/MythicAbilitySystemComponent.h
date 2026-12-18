@@ -70,9 +70,6 @@ public:
     UPROPERTY()
     TObjectPtr<UMythicAbilityTagRelationshipMapping> AbilityTagRelationshipMapping;
 
-    void GetAdditionalActivationTagRequirements(const FGameplayTagContainer &AbilityTags, FGameplayTagContainer &OutActivationRequired,
-                                                FGameplayTagContainer &OutActivationBlocked) const;
-
     virtual void BeginPlay() override;
     /** Registers default-subobject attribute sets whose every property is owner-only with COND_OwnerOnly. */
     virtual void ReadyForReplication() override;

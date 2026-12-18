@@ -35,6 +35,7 @@ public:
     virtual bool CanActivateAbility(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,const FGameplayTagContainer* SourceTags=nullptr,const FGameplayTagContainer* TargetTags=nullptr,FGameplayTagContainer* OptionalRelevantTags=nullptr) const override;
     virtual bool CheckCooldown(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,FGameplayTagContainer* OptionalRelevantTags) const override;
     virtual void ApplyCooldown(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,FGameplayAbilityActivationInfo ActivationInfo) const override;
+    float ResolveCooldownSeconds(float BaseSeconds,const UAbilitySystemComponent* ASC) const;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") float Duration = 30;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") float WindupSeconds = 0;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") float IntentRange = 1200;

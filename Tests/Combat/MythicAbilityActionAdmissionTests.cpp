@@ -33,7 +33,7 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
         // Inject each transaction failure precondition; activation and payment remain the actual GAS path.
         TGuardValue<bool> Reconcile(Affixes->bReconciliationInProgress,!bQuarantined);
         TGuardValue<bool> Quarantine(Affixes->bApplicationQuarantined,bQuarantined);
-        ASC->TryActivateAbility(Spec->Handle);
+        TryActivateTestWindow(*ASC, Spec->Handle);
         TestFalse(TEXT("unsafe source capture ends the attempted cast"),Window->IsWindowAuthority() || Spec->IsActive());
         TestEqual(TEXT("failed capture spends no stamina"),ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()),100.0f);
         TestEqual(TEXT("failed capture starts no cooldown"),Skills->GetCooldownRemaining(Definition),0.0f);
@@ -42,14 +42,14 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
     }
     {
         TGuardValue<bool> CancelInValidation(CastChecked<UMythicAbilityWindowTestProbe>(Window)->bCancelDuringValidation,true);
-        ASC->TryActivateAbility(Spec->Handle);
+        TryActivateTestWindow(*ASC, Spec->Handle);
         TestFalse(TEXT("validation callback can cancel before payment"),Window->IsWindowAuthority() || Spec->IsActive());
         TestEqual(TEXT("cancelled validation pays no stamina"),ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()),100.0f);
         TestEqual(TEXT("cancelled validation starts no cooldown"),Skills->GetCooldownRemaining(Definition),0.0f);
         TestEqual(TEXT("cancelled validation awards no use"),Skills->GetSkillUses(Definition),0);
         TestEqual(TEXT("cancelled validation emits no begin"),Begins,0);
     }
-    TestTrue(TEXT("same real cast activates after the source state becomes safe"),ASC->TryActivateAbility(Spec->Handle));
+    TestTrue(TEXT("same real cast activates after the source state becomes safe"),TryActivateTestWindow(*ASC, Spec->Handle));
     TestTrue(TEXT("healthy control commits through production window"),Window->IsWindowAuthority());
     TestEqual(TEXT("healthy control pays the authored native stamina cost exactly once"),ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()),90.0f);
     TestTrue(TEXT("healthy control starts cooldown"),Skills->GetCooldownRemaining(Definition)>0);

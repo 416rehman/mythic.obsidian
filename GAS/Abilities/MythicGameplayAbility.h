@@ -11,6 +11,7 @@
 #include "MythicGameplayAbility.generated.h"
 
 class UMythicAbilitySystemComponent;
+class UMythicAbilityTagRelationshipMapping;
 class AMythicPlayerController;
 class UAttackFragment;
 class FMythicHarmScope;
@@ -152,10 +153,13 @@ public:
 
 
 protected:
+    static float EffectiveCooldownReduction(const UAbilitySystemComponent *ASC);
     FGameplayTagContainer BuildAbilityContextTags() const;
     void InvalidateCachedContextTags() const { bCachedContextTagsValid = false; }
 
 public:
+    void ResolveActivationTags(const UMythicAbilityTagRelationshipMapping *Mapping,
+                               FGameplayTagContainer &Required, FGameplayTagContainer &Blocked) const;
     virtual bool DoesAbilitySatisfyTagRequirements(const UAbilitySystemComponent &AbilitySystemComponent, const FGameplayTagContainer *SourceTags = nullptr,
                                                    const FGameplayTagContainer *TargetTags = nullptr,
                                                    OUT FGameplayTagContainer *OptionalRelevantTags = nullptr) const override;

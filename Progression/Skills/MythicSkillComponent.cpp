@@ -565,7 +565,7 @@ void UMythicSkillComponent::GetCooldownDisplay(const UMythicSkillDefinition* Ski
 }
 
 bool UMythicSkillComponent::StartCooldown(UMythicSkillDefinition* Skill,float Seconds) {
-    if (!GetOwner() || !GetOwner()->HasAuthority() || !IsCatalogued(Skill) || !Skill->HasTimedCooldown() || !FMath::IsFinite(Seconds) || Seconds <= 0 || Seconds > 3600) return false;
+    if (!Skill || !GetOwner() || !GetOwner()->HasAuthority() || !IsCatalogued(Skill) || !Skill->HasTimedCooldown() || !FMath::IsFinite(Seconds) || Seconds <= 0) return false;
     auto* ASC=ResolveASC(); if (!ASC || !Skill->CooldownEffect || !Skill->CooldownTag.IsValid()) return false;
     const FSoftObjectPath Path(Skill);
     const float Duration = FMath::Max(Seconds,GetCooldownRemaining(Skill));
@@ -587,7 +587,7 @@ TArray<FMythicAbilityCooldownSave> UMythicSkillComponent::CaptureAbilityCooldown
         if (const auto* Catalog=GetCatalog(); Catalog && Catalog->IsReady())
             if (const auto* Definition=Catalog->Find(Pair.Key); Definition && !Definition->HasTimedCooldown()) continue;
         const float Remaining=static_cast<float>(Pair.Value-Now);
-        if (FMath::IsFinite(Remaining) && Remaining>0) { auto& Row=Saved.AddDefaulted_GetRef(); Row.Skill=Pair.Key; Row.RemainingSeconds=FMath::Min(Remaining,3600.0f); }
+        if (FMath::IsFinite(Remaining) && Remaining>0) { auto& Row=Saved.AddDefaulted_GetRef(); Row.Skill=Pair.Key; Row.RemainingSeconds=Remaining; }
     }
     if (const auto* Catalog=GetCatalog()) for (const auto& Skill:Catalog->GetDefinitions()) {
         const float Remaining=GetCooldownRemaining(Skill);
@@ -604,14 +604,14 @@ void UMythicSkillComponent::RestoreAbilityCooldowns(const TArray<FMythicAbilityC
     auto* Catalog=GetCatalog();
     if (Catalog && !Catalog->IsReady()) {
         const double Now=FPlatformTime::Seconds();
-        for (const auto& Row:Saved) if (!Row.Skill.IsNull() && FMath::IsFinite(Row.RemainingSeconds) && Row.RemainingSeconds>0 && Row.RemainingSeconds<=3600)
+        for (const auto& Row:Saved) if (!Row.Skill.IsNull() && FMath::IsFinite(Row.RemainingSeconds) && Row.RemainingSeconds>0)
             CooldownExpiries.FindOrAdd(Row.Skill)=FMath::Max(CooldownExpiries.FindRef(Row.Skill),Now+Row.RemainingSeconds);
         bStateReady=false;
         bPendingCooldownMaterialization=true; DeferCatalogueRestore();
         return;
     }
-    for (const auto& Row:Saved) if (auto* Skill=Catalog ? Catalog->Find(Row.Skill) : nullptr)
-        if (FMath::IsFinite(Row.RemainingSeconds) && Row.RemainingSeconds>0 && Row.RemainingSeconds<=3600) StartCooldown(Skill,Row.RemainingSeconds);
+    if (!Catalog) return;
+    for (const auto& Row:Saved) StartCooldown(Catalog->Find(Row.Skill),Row.RemainingSeconds);
 }
 FText UMythicSkillComponent::DescribeResult(EMythicAbilityResult Result) {
     switch(Result) {

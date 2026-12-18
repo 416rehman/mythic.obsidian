@@ -53,14 +53,6 @@ UMythicAbilitySystemComponent::UMythicAbilitySystemComponent(const FObjectInitia
     bReplicateUsingRegisteredSubObjectList = true;
 }
 
-void UMythicAbilitySystemComponent::GetAdditionalActivationTagRequirements(const FGameplayTagContainer &AbilityTags,
-                                                                           FGameplayTagContainer &OutActivationRequired,
-                                                                           FGameplayTagContainer &OutActivationBlocked) const {
-    if (AbilityTagRelationshipMapping) {
-        AbilityTagRelationshipMapping->GetRequiredAndBlockedActivationTags(AbilityTags, &OutActivationRequired, &OutActivationBlocked);
-    }
-}
-
 void UMythicAbilitySystemComponent::BeginPlay() {
     Super::BeginPlay();
 

@@ -1,5 +1,7 @@
 #pragma once
 #if WITH_DEV_AUTOMATION_TESTS
+#include "GAS/Abilities/MythicAbilityIntentTargetData.h"
+#include "GameplayPrediction.h"
 #include "Tests/Combat/MythicAbilityWindowTestProbe.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 
@@ -25,5 +27,23 @@ inline UMythicSkillDefinition* MakeAbilityWindowTestDefinition(UObject* Outer,FG
 inline FGameplayAbilitySpec* FindAbilityTestSpec(UMythicAbilitySystemComponent* ASC,const UMythicSkillDefinition* Definition) {
     for (auto& Spec:ASC->GetActivatableAbilities()) if (Spec.SourceObject.Get()==Definition) return &Spec;
     return nullptr;
+}
+
+inline bool TryActivateTestWindow(UMythicAbilitySystemComponent& ASC, FGameplayAbilitySpecHandle Handle) {
+    if (ASC.AbilityActorInfo->IsLocallyControlled()) return ASC.TryActivateAbility(Handle);
+
+    // A dedicated test world has no client to send the aim and movement under the activation key.
+    const auto* Pawn = Cast<APawn>(ASC.GetAvatarActor());
+    const auto* Spec = ASC.FindAbilitySpecFromHandle(Handle);
+    const auto* Window = Spec ? Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance()) : nullptr;
+    if (!Pawn || !Window) return false;
+    const auto Key = FPredictionKey::CreateNewServerInitiatedKey(&ASC);
+    if (!ASC.InternalTryActivateAbility(Handle, Key) || Window->IsWindowAuthority()) return false;
+    auto* Intent = new FMythicAbilityIntentTargetData();
+    Intent->AimDirection = Pawn->GetBaseAimRotation().Vector().GetSafeNormal();
+    Intent->MovementDirection = Pawn->GetPendingMovementInputVector().GetSafeNormal2D();
+    const FGameplayAbilityTargetDataHandle Data(Intent);
+    ASC.CallServerSetReplicatedTargetData(Handle, Key, Data, FGameplayTag(), Key);
+    return true;
 }
 #endif

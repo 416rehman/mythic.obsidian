@@ -24,7 +24,7 @@ public:
         DestroyOwnedAbilityTestWorld(Game.Get());
     }
     virtual bool Update() override {
-        if (FPlatformTime::Seconds()>Deadline) { Test->AddError(TEXT("utility travel fixture exceeded its15-second frame deadline")); return true; }
+        if (FPlatformTime::Seconds()>Deadline) { Test->AddError(TEXT("utility travel fixture exceeded its 15-second frame deadline")); return true; }
         if (LastEngineFrame==GFrameCounter) return false;
         LastEngineFrame=GFrameCounter;
         auto* World=Game->GetWorld(); auto* Move=Avatar->GetCharacterMovement();
@@ -42,7 +42,7 @@ public:
             Move->StopMovementImmediately(); Move->SetMovementMode(MOVE_Walking);
             FGameplayTagContainer FailureTags,OwnerTags;
             const bool bCanActivate=Window->CanActivateAbility(Handle,ASC->AbilityActorInfo.Get(),nullptr,nullptr,&FailureTags);
-            const bool bActivated=ASC->TryActivateAbility(Handle);
+            const bool bActivated=TryActivateTestWindow(*ASC, Handle);
             if (!bActivated || !Window->IsWindowAuthority()) {
                 ASC->GetOwnedGameplayTags(OwnerTags);
                 const auto* Player=Cast<AMythicPlayerState>(ASC->GetOwnerActor());
@@ -88,9 +88,13 @@ public:
                 Box->RegisterComponent(); Obstacle->SetActorLocation(FVector(-170,0,100));
             }
         }
-        // A standalone fixture world is not editor PIE. Tick it once per actual engine frame
-        // so TickTaskManager and TimerManager both advance through their normal frame guards.
-        World->Tick(LEVELTICK_All,1.0f/60.0f);
+        constexpr float StepSeconds=1.0f/60.0f;
+        // Without a client sending moves the server would never advance the root motion source.
+        if (!Avatar->IsLocallyControlled() && !Move->ForcePositionUpdate(StepSeconds)) {
+            Test->AddError(TEXT("Remote utility movement could not advance"));
+            return true;
+        }
+        World->Tick(LEVELTICK_All,StepSeconds);
         if (++Frames<36) return false;
         Test->AddInfo(FString::Printf(TEXT("Utility travel scenario%d: location%s, receipts%d, begin%d/end%d, world%.3f, rootmotion%d"),
             Scenario,*Avatar->GetActorLocation().ToString(),Receipts.Num(),Begins,Ends,World->GetTimeSeconds(),Move->GetRootMotionSource(TEXT("UtilityEscape")).IsValid()));
@@ -133,6 +137,7 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     bool bLatentOwnsWorld=false;
     ON_SCOPE_EXIT { if (!bLatentOwnsWorld) DestroyOwnedAbilityTestWorld(Game); };
     auto* World=Game->GetWorld();
+    World->SetShouldTick(false);
     const auto Box=[&](FVector Location,FVector Extent) {
         auto* Actor=World->SpawnActor<AActor>(); auto* Component=NewObject<UBoxComponent>(Actor);
         Actor->SetRootComponent(Component); Actor->AddInstanceComponent(Component);
@@ -144,6 +149,10 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     auto* Player=World->SpawnActor<AMythicPlayerState>(); InitializeAbilityTestPlayer(Player);
     auto* Avatar=InitializeAbilityTestAvatar(Player);
     if (!TestNotNull(TEXT("real movable character exists"),Avatar)) return false;
+    if (!Avatar->IsLocallyControlled()) {
+        Avatar->SetAutonomousProxy(true);
+        if (!TestTrue(TEXT("server owns a remote player"),Avatar->HasAuthority() && Avatar->GetRemoteRole()==ROLE_AutonomousProxy)) return false;
+    }
     World->GetWorldSettings()->NotifyBeginPlay();
     if (!TestTrue(TEXT("isolated travel world actually begins its actor lifecycle"),World->HasBegunPlay() && Avatar->HasActorBegunPlay())) return false;
     auto* Capsule=Avatar->GetCapsuleComponent(); auto* Move=Avatar->GetCharacterMovement();
@@ -169,7 +178,7 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     Window->OnUtilityMovementResolved.AddLambda([&](const auto& Receipt){ Receipts.Add(Receipt); });
     ON_SCOPE_EXIT { Window->OnUtilityMovementResolved.Clear(); };
     Avatar->AddMovementInput(FVector::RightVector,1);
-    TestTrue(TEXT("current lateral command admits a grounded escape"),ASC->TryActivateAbility(Spec->Handle) && Window->IsWindowAuthority());
+    TestTrue(TEXT("current lateral command admits a grounded escape"),TryActivateTestWindow(*ASC, Spec->Handle) && Window->IsWindowAuthority());
     TestTrue(TEXT("escape follows movement independently of camera aim"),Window->GetMovementIntentDirection(true).Equals(FVector::RightVector,0.001));
     const FGuid Action=Window->BeginAbilityAction(TEXT("Escape")),Preparation=Window->EscapePreparation;
     TestTrue(TEXT("precommit capsule path has an authority token"),Preparation.IsValid());
@@ -185,7 +194,7 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     auto* Wall=Box(FVector(-70,0,100),FVector(10,300,100));
     const float Before=ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute());
     const int32 Uses=Skills->GetSkillUses(Definition);
-    ASC->TryActivateAbility(Spec->Handle);
+    TryActivateTestWindow(*ASC, Spec->Handle);
     TestFalse(TEXT("first release is neutral backward intent and nearby wall rejects before payment"),Window->IsWindowAuthority());
     TestEqual(TEXT("blocked admission spends no stamina"),ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()),Before);
     TestEqual(TEXT("blocked admission earns no use"),Skills->GetSkillUses(Definition),Uses);
@@ -198,15 +207,15 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
         DiagnosticPath.IsEmpty() && StopReason==TEXT("CorridorBlocked") && StoppingHit.GetActor()==Wall);
     auto* WallShape=CastChecked<UPrimitiveComponent>(Wall->GetRootComponent());
     Capsule->IgnoreComponentWhenMoving(WallShape,true);
-    TestTrue(TEXT("admission honors the same component ignore as actual character movement"),ASC->TryActivateAbility(Spec->Handle) && Window->IsWindowAuthority());
+    TestTrue(TEXT("admission honors the same component ignore as actual character movement"),TryActivateTestWindow(*ASC, Spec->Handle) && Window->IsWindowAuthority());
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     Capsule->IgnoreComponentWhenMoving(WallShape,false);
     const float AfterIgnored=ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute());
-    ASC->TryActivateAbility(Spec->Handle);
+    TryActivateTestWindow(*ASC, Spec->Handle);
     TestFalse(TEXT("removing the movement ignore restores wall rejection"),Window->IsWindowAuthority());
     TestEqual(TEXT("restored wall rejection cannot pay again"),ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()),AfterIgnored);
     Wall->Destroy();
-    TestTrue(TEXT("neutral escape admits after obstruction removal"),ASC->TryActivateAbility(Spec->Handle) && Window->IsWindowAuthority());
+    TestTrue(TEXT("neutral escape admits after obstruction removal"),TryActivateTestWindow(*ASC, Spec->Handle) && Window->IsWindowAuthority());
     TestTrue(TEXT("released prior lateral input does not replay"),Window->GetMovementIntentDirection(true).Equals(-FVector::ForwardVector,0.001));
     const FGuid DriftAction=Window->BeginAbilityAction(TEXT("Escape"));
     Avatar->SetActorLocation(Start+FVector(10,0,0));
@@ -220,9 +229,9 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     const auto Reentry=ASC->OnAbilityMovementStarted.AddLambda([&](auto* Ability,const FVector&) {
         if (Ability!=Window) return;
         bMovementCallback=true; Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
-        bNestedActivation=ASC->TryActivateAbility(Spec->Handle);
+        bNestedActivation=TryActivateTestWindow(*ASC, Spec->Handle);
     });
-    TestTrue(TEXT("callback cancellation fixture admits through GAS"),ASC->TryActivateAbility(Spec->Handle) && Window->IsWindowAuthority());
+    TestTrue(TEXT("callback cancellation fixture admits through GAS"),TryActivateTestWindow(*ASC, Spec->Handle) && Window->IsWindowAuthority());
     const FGuid ReentryAction=Window->BeginAbilityAction(TEXT("Escape"));
     TestFalse(TEXT("movement-start cancellation cannot continue arming the task"),Window->StartPreparedUtilityEscape(ReentryAction,Window->EscapePreparation));
     ASC->OnAbilityMovementStarted.Remove(Reentry);

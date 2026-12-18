@@ -17,6 +17,7 @@
 #include "MythicDamageContainer.h"
 #include "GAS/MythicAbilitySourceInterface.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicAbilityTagRelationshipMapping.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/Executions/MythicCombatIncident.h"
@@ -751,28 +752,16 @@ void UMythicGameplayAbility::ApplyCost(const FGameplayAbilitySpecHandle Handle, 
     }
 }
 
-namespace {
-    float ComputeCooldownMultiplier(const FGameplayAbilityActorInfo *ActorInfo) {
-        if (!ActorInfo) {
-            return 1.0f;
-        }
-        const UAbilitySystemComponent *ASC = ActorInfo->AbilitySystemComponent.Get();
-        if (!ASC) {
-            return 1.0f;
-        }
-        const UMythicAttributeSet_Utility *Util = ASC->GetSet<UMythicAttributeSet_Utility>();
-        if (!Util) {
-            return 1.0f;
-        }
-        const float MaxCDR = FMath::Clamp(GetDefault<UMythicCombatSettings>()->MaxCooldownReduction, 0.0f, 1.0f);
-        const float CDR = FMath::Clamp(Util->GetCooldownReduction(), 0.0f, MaxCDR);
-        return 1.0f - CDR;
-    }
+float UMythicGameplayAbility::EffectiveCooldownReduction(const UAbilitySystemComponent *ASC) {
+    const auto *Utility = ASC ? ASC->GetSet<UMythicAttributeSet_Utility>() : nullptr;
+    if (!Utility) return 0.f;
+    const float Ceiling = FMath::Min(Utility->GetMaxCooldownReduction(), GetDefault<UMythicCombatSettings>()->MaxCooldownReduction);
+    return FMath::Clamp(Utility->GetCooldownReduction(), 0.f, FMath::Clamp(Ceiling, 0.f, 1.f));
 }
 
 void UMythicGameplayAbility::ApplyCooldown(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
                                            const FGameplayAbilityActivationInfo ActivationInfo) const {
-    const float Mult = ComputeCooldownMultiplier(ActorInfo);
+    const float Mult = 1.f - EffectiveCooldownReduction(ActorInfo ? ActorInfo->AbilitySystemComponent.Get() : nullptr);
 
     if (Mult >= 1.0f) {
         Super::ApplyCooldown(Handle, ActorInfo, ActivationInfo);
@@ -849,6 +838,13 @@ void UMythicGameplayAbility::ApplyAbilityTagsToGameplayEffectSpec(FGameplayEffec
     }
 }
 
+void UMythicGameplayAbility::ResolveActivationTags(const UMythicAbilityTagRelationshipMapping *Mapping,
+                                                    FGameplayTagContainer &Required, FGameplayTagContainer &Blocked) const {
+    Required = ActivationRequiredTags;
+    Blocked = ActivationBlockedTags;
+    if (Mapping) Mapping->GetRequiredAndBlockedActivationTags(GetAssetTags(), &Required, &Blocked);
+}
+
 bool UMythicGameplayAbility::DoesAbilitySatisfyTagRequirements(const UAbilitySystemComponent &AbilitySystemComponent, const FGameplayTagContainer *SourceTags,
                                                                const FGameplayTagContainer *TargetTags, FGameplayTagContainer *OptionalRelevantTags) const {
     bool bBlocked = false;
@@ -862,16 +858,10 @@ bool UMythicGameplayAbility::DoesAbilitySatisfyTagRequirements(const UAbilitySys
         bBlocked = true;
     }
 
-    const auto MythicASC = Cast<UMythicAbilitySystemComponent>(&AbilitySystemComponent);
+    const auto *MythicASC = Cast<UMythicAbilitySystemComponent>(&AbilitySystemComponent);
     static FGameplayTagContainer AllRequiredTags;
     static FGameplayTagContainer AllBlockedTags;
-
-    AllRequiredTags = ActivationRequiredTags;
-    AllBlockedTags = ActivationBlockedTags;
-
-    if (MythicASC) {
-        MythicASC->GetAdditionalActivationTagRequirements(GetAssetTags(), AllRequiredTags, AllBlockedTags);
-    }
+    ResolveActivationTags(MythicASC ? MythicASC->AbilityTagRelationshipMapping.Get() : nullptr, AllRequiredTags, AllBlockedTags);
 
     if (AllBlockedTags.Num() || AllRequiredTags.Num()) {
         static FGameplayTagContainer AbilitySystemComponentTags;

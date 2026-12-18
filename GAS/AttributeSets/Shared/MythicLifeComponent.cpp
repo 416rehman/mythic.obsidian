@@ -1061,16 +1061,6 @@ bool UMythicLifeComponent::ShouldRecoverFromExhaustion(float CurrentStamina, flo
     return FMythicLifeRules::ShouldRecoverFromExhaustion(CurrentStamina, MaxStamina, RecoverFraction);
 }
 
-namespace {
-/**
- * The stamina-cost reduction a build actually gets, after the authored ceiling. At a ceiling of 1.0 a stacked
- * build acts for free and stamina stops being a resource, so both the check and the spend read it from here.
- */
-float GrantedStaminaCostReduction(float RawReduction) {
-    return FMath::Min(RawReduction, GetDefault<UMythicCombatSettings>()->MaxStaminaCostReduction);
-}
-}
-
 bool UMythicLifeComponent::CanSpendStamina(float Cost) const {
     if (!FMath::IsFinite(Cost) || Cost<0.0f) return false;
     if (Cost <= 0.0f) {
@@ -1080,18 +1070,19 @@ bool UMythicLifeComponent::CanSpendStamina(float Cost) const {
     if (!Util) {
         return false;
     }
-    return Util->GetCurrentStamina() >= EffectiveStaminaCost(Cost, GrantedStaminaCostReduction(Util->GetStaminaCostReduction()));
+    return Util->GetCurrentStamina() >= EffectiveStaminaCost(Cost, Util->GetStaminaCostReduction());
 }
 
 double UMythicLifeComponent::SecondsUntilStaminaCostChanges(float Cost) const {
     const auto *Utility = AbilitySystemComponent ? AbilitySystemComponent->GetSet<UMythicAttributeSet_Utility>() : nullptr;
     if (!Utility) return 0.;
-    const float Required = EffectiveStaminaCost(Cost, GrantedStaminaCostReduction(Utility->GetStaminaCostReduction()));
+    const float Required = EffectiveStaminaCost(Cost, Utility->GetStaminaCostReduction());
     return Utility->GetVitalRate().SecondsUntilAffordabilityChanges(Utility->GetCurrentStamina(), Utility->GetMaxStamina(), Required);
 }
 
 float UMythicLifeComponent::EffectiveStaminaCost(float RawCost, float StaminaCostReduction) {
-    return FMythicLifeRules::EffectiveStaminaCost(RawCost, StaminaCostReduction);
+    const float Ceiling = GetDefault<UMythicCombatSettings>()->MaxStaminaCostReduction;
+    return FMythicLifeRules::EffectiveStaminaCost(RawCost, FMath::Min(StaminaCostReduction, Ceiling));
 }
 
 bool UMythicLifeComponent::TrySpendStamina(float Cost) {
@@ -1103,7 +1094,7 @@ bool UMythicLifeComponent::TrySpendStamina(float Cost) {
     if (!Util) {
         return false;
     }
-    const float Effective = EffectiveStaminaCost(Cost, GrantedStaminaCostReduction(Util->GetStaminaCostReduction()));
+    const float Effective = EffectiveStaminaCost(Cost, Util->GetStaminaCostReduction());
     const float Cur = Util->GetCurrentStamina();
     if (!FMath::IsFinite(Cur) || !FMath::IsFinite(Effective) || Effective==MAX_flt || Cur < Effective) {
         return false;

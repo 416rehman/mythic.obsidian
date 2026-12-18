@@ -26,10 +26,10 @@ bool FAbilityNoTimedCooldownTest::RunTest(const FString&) {
     auto* Window=Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance());
     if (!TestNotNull(TEXT("production window exists"),Window)) return false;
     for (int32 I=0; I<2; ++I) {
-        TestTrue(TEXT("next input can commit immediately after the prior activation ends"),ASC->TryActivateAbility(Spec->Handle) && Window->IsWindowAuthority());
+        TestTrue(TEXT("next input can commit immediately after the prior activation ends"),TryActivateTestWindow(*ASC, Spec->Handle) && Window->IsWindowAuthority());
         TestEqual(TEXT("each activation still pays its ordinary stamina cost"),ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()),100.0f-10.0f*(I+1));
         TestEqual(TEXT("accepted uses remain independent of cooldown policy"),Skills->GetSkillUses(Definition),I+1);
-        TestFalse(TEXT("no timed debt does not permit retriggering an active instance"),ASC->TryActivateAbility(Spec->Handle));
+        TestFalse(TEXT("no timed debt does not permit retriggering an active instance"),TryActivateTestWindow(*ASC, Spec->Handle));
         TestEqual(TEXT("active-instance rejection spends no additional stamina"),ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()),100.0f-10.0f*(I+1));
         TestEqual(TEXT("active-instance rejection awards no practice"),Skills->GetSkillUses(Definition),I+1);
         TestEqual(TEXT("no hidden minimum cooldown is synthesized"),Skills->GetCooldownRemaining(Definition),0.0f);
@@ -37,7 +37,7 @@ bool FAbilityNoTimedCooldownTest::RunTest(const FString&) {
         Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     }
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(),0);
-    TestFalse(TEXT("ordinary resource cost still rejects activation"),ASC->TryActivateAbility(Spec->Handle));
+    TestFalse(TEXT("ordinary resource cost still rejects activation"),TryActivateTestWindow(*ASC, Spec->Handle));
     TestEqual(TEXT("insufficient resources award no practice"),Skills->GetSkillUses(Definition),2);
     TestFalse(TEXT("insufficient resources open no window"),Window->IsWindowAuthority());
     TestFalse(TEXT("restoration cannot manufacture timed debt for this policy"),Skills->StartCooldown(Definition,12));
