@@ -4,6 +4,7 @@
 #include "EngineUtils.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTags_GAS.h"
 #include "Iris/ReplicationSystem/Filtering/NetObjectFilter.h"
 #include "Iris/ReplicationSystem/NetObjectGroupHandle.h"
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
@@ -38,7 +39,7 @@ namespace MythicAbilityStudy {
 using namespace UE::MassAbilities;
 using namespace UE::MassAbilities::Sync;
 
-constexpr uint32 Schema = 3;
+constexpr uint32 Schema = 4;
 constexpr FSubject Caster{1, 1};
 constexpr FSubject Viewer{2, 1};
 constexpr uint32 FirstRecipient = Viewer.Number + 1;
@@ -48,9 +49,9 @@ constexpr FAddress AppliedAt{Caster, 3};
 constexpr FAddress CellIndex{Caster, 4};
 constexpr FAddress CastStacks{Caster, 5};
 constexpr uint32 Power = 3;
-constexpr uint32 Layers = 4;
 constexpr uint32 EndedBeforeJoin = 5;
 constexpr uint32 Unavailable = 6;
+constexpr uint32 Layers = 7;
 constexpr uint32 CastAction = 1;
 constexpr uint32 Check = 2;
 constexpr uint32 Finish = 3;
@@ -1264,6 +1265,9 @@ struct FObserver {
     TWeakObjectPtr<UMassAbilityLink> Link;
     FTraffic Traffic;
     TArray<int32> Remaining;
+    TArray<int32> Presented;
+    int32 LoopStarts = 0;
+    int32 LoopEnds = 0;
     int32 Expirations = 0;
     int32 ActiveStacks = 0;
     int32 SeenStacks = INDEX_NONE;
@@ -1284,33 +1288,56 @@ struct FObserver {
     bool bRecover = false;
     bool bFinished = false;
 
-    void Play(TConstArrayView<FPlayback> Items, const FScenario &Setup) {
-        for (const auto &Item : Items) {
-            const auto &Cue = Item.Notice.Cue;
-            if (Item.Mode == EPlayback::Predict && !Predicted) {
+    void Play(TConstArrayView<FMassPresentedCue> Items, const FScenario &Setup) {
+        for (const auto &Cue : Items) {
+            const FSubject Subject{uint32(Cue.Subject), uint32(Cue.Generation)};
+            if (Cue.Code == Layers) {
+                const int32 Index = int32(Subject.Number - FirstRecipient);
+                if (!Presented.IsValidIndex(Index) || Subject != Row(Index) || Cue.Tag != GAS_EVENT_SKILL_BEGIN
+                    || Cue.Payload <= 0 || Cue.Payload > Setup.Limit
+                    || (Cue.Phase == EMassCuePhase::WhileActive) != !Presented[Index]) {
+                    UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy invalid sustained cue at row=%d"), Index);
+                    continue;
+                }
+                if (Cue.Phase == EMassCuePhase::Removed) {
+                    if (Cue.Payload != Presented[Index]) UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy wrong final cue value"));
+                    Presented[Index] = 0;
+                    ++LoopEnds;
+                } else {
+                    Presented[Index] = int32(Cue.Payload);
+                    if (Cue.Phase == EMassCuePhase::WhileActive) ++LoopStarts;
+                }
+                continue;
+            }
+            const auto Expected = Cue.Code == Applied ? EMassCuePhase::OnActive : EMassCuePhase::Executed;
+            if (Cue.Phase != Expected) {
+                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy wrong cue phase"));
+                continue;
+            }
+            if (Cue.Mode == EMassCueMode::Predict && !Predicted) {
                 UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy first_preview_ms=%.4f"), (FPlatformTime::Seconds() - Traffic.Start) * 1000.);
             }
             if (!Confirmed && !PlayerCues && !MassCues
-                && (Item.Mode == EPlayback::Confirm || (Item.Mode == EPlayback::Play && Cue.Event == Applied))) {
+                && (Cue.Mode == EMassCueMode::Confirm || (Cue.Mode == EMassCueMode::Play && Cue.Code == Applied))) {
                 UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy first_committed_cue_at=%.6f"), FPlatformTime::Seconds());
             }
-            if (Item.Mode == EPlayback::Confirm) {
+            if (Cue.Mode == EMassCueMode::Confirm) {
                 ++Confirmed;
                 bCorrected |= Confirmed == 1 && Cue.Payload == 2;
-            } else if (Item.Mode == EPlayback::Cancel) ++Cancelled;
-            else if (Item.Mode == EPlayback::Predict) ++Predicted;
-            else if (Item.Mode == EPlayback::Play && Cue.Event == Applied) {
-                if (Cue.Subject == Caster) ++PlayerCues;
-                else if (Cue.Subject == Region.Credit()) ++MassCues;
+            } else if (Cue.Mode == EMassCueMode::Cancel) ++Cancelled;
+            else if (Cue.Mode == EMassCueMode::Predict) ++Predicted;
+            else if (Cue.Mode == EMassCueMode::Play && Cue.Code == Applied) {
+                if (Subject == Caster) ++PlayerCues;
+                else if (Subject == Region.Credit()) ++MassCues;
                 else UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy wrong cue source"));
-            } else if (Item.Mode == EPlayback::Play && (Cue.Event == Faded || Cue.Event == Died)) {
-                const int32 Index = int32(Cue.Subject.Number - FirstRecipient);
+            } else if (Cue.Mode == EMassCueMode::Play && (Cue.Code == Faded || Cue.Code == Died)) {
+                const int32 Index = int32(Subject.Number - FirstRecipient);
                 const int64 Start = Link->Replica().Confirmed().Read(AppliedAt).Get(0);
-                if (!Start || !Region.Contains(Index) || !Remaining.IsValidIndex(Index) || Cue.Subject != Row(Index) || !Remaining[Index]) {
+                if (!Start || !Region.Contains(Index) || !Remaining.IsValidIndex(Index) || Subject != Row(Index) || !Remaining[Index]) {
                     UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy invalid recipient for effect removal"));
                     continue;
                 }
-                if (Cue.Event == Died) {
+                if (Cue.Code == Died) {
                     if (Cue.Payload < Start || Cue.Instance != uint32(Remaining[Index])) {
                         UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy invalid cancellation at row=%d"), Index);
                         continue;
@@ -1322,7 +1349,7 @@ struct FObserver {
                     const int32 Left = int32(Cue.Instance);
                     if (Left != Setup.NextCount(Remaining[Index]) || (ActiveStacks == Left && Index <= LastDecay)
                         || Cue.Payload != Setup.Deadline(Start, Left)) {
-                        UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy invalid decay target=%d left=%u time=%lld"), Index, Cue.Instance, Cue.Payload);
+                        UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy invalid decay target=%d left=%lld time=%lld"), Index, Cue.Instance, Cue.Payload);
                         continue;
                     }
                     LastDecay = Index;
@@ -1450,6 +1477,7 @@ struct FObserver {
                     if (Data.Read({Row(I), Power}) || Data.Read({Row(I), Layers})) return false;
                     continue;
                 }
+                if (Presented[I] != LayersExpected) return false;
                 const uint32 PowerExpected = FPlatformMath::AsUInt(Setup.Amount(I) * LayersExpected);
                 if (Data.Read({Row(I), Power}) != PowerExpected || Data.Read({Row(I), Layers}) != LayersExpected) return false;
             }
@@ -1488,6 +1516,8 @@ struct FObserver {
                 if (!Region.Contains(It->Index)) return false;
             }
         }
+        if (LoopStarts != LoopEnds || Presented.ContainsByPredicate([](int32 Value) { return Value != 0; })) return false;
+        UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy started_loops=%d stopped_loops=%d"), LoopStarts, LoopEnds);
         bFinished = true;
         Traffic.Report(false, bCaster, *Link);
         return true;
@@ -1496,7 +1526,17 @@ struct FObserver {
     void Start(UMassAbilityLink &Channel, const FScenario &Setup) {
         Link = &Channel;
         Traffic.Begin(Channel);
-        Channel.OnPlayback.AddLambda([this, &Setup](TConstArrayView<FPlayback> Items) { Play(Items, Setup); });
+        const FMassCueBinding Bindings[]{{EMassCueSource::Activate, Applied, GAS_EVENT_SKILL_BEGIN},
+                                          {EMassCueSource::Execute, Faded, GAS_EVENT_SKILL_END},
+                                          {EMassCueSource::Execute, Died, GAS_EVENT_DEATH},
+                                          {EMassCueSource::WhileNonzero, Layers, GAS_EVENT_SKILL_BEGIN}};
+        FText Error;
+        if (!Channel.BindCues(Bindings, Error)) {
+            UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy %s"), *Error.ToString());
+            return;
+        }
+        Presented.SetNumZeroed(Setup.Count);
+        Channel.OnCues.AddLambda([this, &Setup](TConstArrayView<FMassPresentedCue> Items) { Play(Items, Setup); });
         Channel.OnFrame.AddLambda([this, &Setup](const FUpdate &Frame) {
             if (!Inspect(Frame, Setup)) {
                 UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy mismatch rev=%llu phase=%lld rows=%d predicted=%d confirmed=%d cancelled=%d player=%d npc=%d expired=%d"),
