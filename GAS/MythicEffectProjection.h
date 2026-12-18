@@ -1,0 +1,36 @@
+#pragma once
+
+#if WITH_EDITOR || WITH_DEV_AUTOMATION_TESTS
+
+#include "MassAbilityEffectRuntime.h"
+
+class FMythicStatRegistry;
+class UGameplayEffect;
+
+struct MYTHIC_API FMythicEffectProjection {
+    enum EValue { Recipient, Amount, Lifetime, Capacity, Slots };
+
+    FMassEffectSpec Buff;
+    FMassAbilityParameter Values[Slots];
+
+    TConstArrayView<FMassAbilityParameter> Layout() const {
+        return MakeArrayView(Values, Values[Capacity].Key.IsValid() ? int32(Slots) : int32(Capacity));
+    }
+
+    static UE::MassAbilities::FEffectPolicy LifetimeOf(const UGameplayEffect& Effect);
+    static FText Unsupported(const UGameplayEffect& Effect);
+    bool Translate(const UGameplayEffect& Effect, const FMythicStatRegistry& Registry,
+        float Magnitude, float Duration, FText& Error);
+
+#if WITH_DEV_AUTOMATION_TESTS
+    // The numeric comparison can suppress a presentation cue. Editor conversion must account for every binding.
+    bool CompareValues(const UGameplayEffect& Effect, const FMythicStatRegistry& Registry, float Magnitude, float Duration,
+        FText& Error, FGameplayTag ApplicationTag, bool bFromEvent);
+#endif
+
+private:
+    bool Bind(const UGameplayEffect& Effect, const FMythicStatRegistry& Registry, float Magnitude, float Duration,
+        FText& Error, FGameplayTag ApplicationTag, bool bFromEvent);
+};
+
+#endif

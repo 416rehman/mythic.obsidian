@@ -189,7 +189,7 @@ struct FTrackedTrial {
     bool Initialize(const FModifierTrial& Trial, int32 Count) {
         Active.Reserve(Count);
         Handles.SetNum(Count);
-        Request.Definition = Active.Define(LifetimeOf(Trial.Effect));
+        Request.Definition = Active.Define(FMythicEffectProjection::LifetimeOf(Trial.Effect));
         Request.Source = {1, 1};
         Request.Duration = FTimespan::FromSeconds(Trial.Duration);
         return Request.Definition != INDEX_NONE;
@@ -860,27 +860,54 @@ bool CompareBuffs(FAutomationTestBase& Test, FCohort& Group, const UMythicItemiz
     TSet<FTopLevelAssetPath> Effects;
     Registry.GetDerivedClassNames({UGameplayEffect::StaticClass()->GetClassPathName()}, {}, Effects);
     auto Ordered = Effects.Array();
-    Ordered.Sort([](const auto& A, const auto& B) { return A.ToString() < B.ToString(); });
+    Ordered.Sort(FTopLevelAssetPathLexicalLess{});
     FBuffAudit Audit{Stats};
-    int32 Classes = 0;
+    int32 Converted = 0;
+    int32 Review = 0;
     for (const auto& Path : Ordered) {
-        if (!Path.ToString().StartsWith(TEXT("/Game/Mythic/GAS/Effects/Buffs/"))) continue;
-        auto* Class = LoadClass<UGameplayEffect>(nullptr, *Path.ToString());
+        const FString Name = Path.ToString();
+        if (!Name.StartsWith(TEXT("/Game/Mythic/")) && !Name.StartsWith(TEXT("/Script/Mythic."))) continue;
+        auto* Class = LoadClass<UGameplayEffect>(nullptr, *Name);
         if (!Class) return false;
+        if (Class->GetAuthoritativeClass() != Class || Class->GetClassPathName() != Path) continue;
         const auto& Effect = *Class->GetDefaultObject<UGameplayEffect>();
-        if (Effect.DurationPolicy != EGameplayEffectDurationType::HasDuration) continue;
-        if (!HasSharedModifier(Effect)) {
-            Test.AddInfo(FString::Printf(TEXT("Separate lifecycle comparison required for %s"), *Path.ToString()));
+        FMythicEffectProjection Projected;
+        FText Error;
+        if (!Projected.Translate(Effect, Stats.GetStatRegistry(), 2.5f, 60.f, Error)) {
+            if (Error.IsEmpty() || !Projected.Buff.Modifiers.IsEmpty()) return false;
+            Test.AddInfo(FString::Printf(TEXT("EffectReview %s %s"), *Name, *Error.ToString()));
+            ++Review;
             continue;
         }
+        if (!Converted) {
+            auto* Changed = NewObject<UGameplayEffect>(GetTransientPackage(), Class);
+            const auto Key = Projected.Values[FMythicEffectProjection::Recipient].Key;
+            const auto Reject = [&]() {
+                return !Projected.Translate(*Changed, Stats.GetStatRegistry(), 2.5f, 60.f, Error) && !Error.IsEmpty()
+                    && Projected.Values[FMythicEffectProjection::Recipient].Key == Key
+                    && Projected.Buff.Modifiers.Num() == 1 && Projected.Buff.Modifiers[0].Parameter == Key;
+            };
+            Changed->MaxDurationMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(1.f));
+            if (!Test.TestTrue(TEXT("A duration cap needs review"), Reject())) return false;
+            Changed->MaxDurationMagnitude = Effect.MaxDurationMagnitude;
+            Changed->Modifiers[0].TargetTags.RequireTags.AddTag(GAS_SETBYCALLER_DURATION);
+            if (!Test.TestTrue(TEXT("A conditional modifier cannot become unconditional"), Reject())) return false;
+            Changed->Modifiers[0].TargetTags = {};
+            Changed->OverflowEffects.Add(Class);
+            if (!Test.TestTrue(TEXT("A chained overflow must keep its effect"), Reject())) return false;
+            Changed->OverflowEffects.Reset();
+            Changed->GameplayCues.AddDefaulted();
+            if (!Test.TestTrue(TEXT("A cue needs a presentation binding"), Reject())) return false;
+        }
+        Test.AddInfo(FString::Printf(TEXT("EffectConverted %s"), *Name));
         for (const float Amount : {-0.25f, 0.125f, 2.5f}) {
             if (!Audit.Exercise(Test, *Reference, Effect, Amount)) return false;
         }
-        ++Classes;
+        ++Converted;
     }
-    Test.AddInfo(FString::Printf(TEXT("EffectStudy method=buffs classes=%d stages=%d differing_before_attribute_rules=%d"),
-        Classes, Audit.Stages, Audit.NeedsClamp));
-    return Test.TestTrue(TEXT("The catalogue includes attributes with their own rules"), Classes > 0 && Audit.NeedsClamp > 0);
+    Test.AddInfo(FString::Printf(TEXT("EffectStudy method=buffs classes=%d stages=%d differing_before_attribute_rules=%d review=%d"),
+        Converted, Audit.Stages, Audit.NeedsClamp, Review));
+    return Test.TestTrue(TEXT("Compare converted and unsupported effects"), Converted > 0 && Review > 0 && Audit.NeedsClamp > 0);
 }
 }
 

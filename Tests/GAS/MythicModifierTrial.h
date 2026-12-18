@@ -2,10 +2,10 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
+#include "GAS/MythicEffectProjection.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameplayEffect.h"
 #include "GameplayEffectAggregator.h"
-#include "GameplayEffectComponent.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "MassAbilityEffectRuntime.h"
 #include "Stats/MythicStatDefinition.h"
@@ -53,54 +53,7 @@ public:
 };
 
 inline bool HasSharedModifier(const UGameplayEffect& Effect) {
-    if (Effect.Modifiers.Num() != 1 || !Effect.Executions.IsEmpty() || Effect.FindComponent<UGameplayEffectComponent>()
-        || Effect.DurationPolicy != EGameplayEffectDurationType::HasDuration || Effect.Period.GetValueAtLevel(1.f) != 0.f
-        || Effect.DurationMagnitude.GetMagnitudeCalculationType() != EGameplayEffectMagnitudeCalculation::SetByCaller
-        || Effect.DurationMagnitude.GetSetByCallerFloat().DataTag != GAS_SETBYCALLER_DURATION) return false;
-    const auto& Mod = Effect.Modifiers[0];
-    const auto Stacking = Effect.GetStackingType();
-    return Mod.Attribute.IsValid() && Mod.Attribute.GetAttributeSetClass()->IsChildOf(UMythicAttributeSet::StaticClass())
-        && Mod.ModifierOp == EGameplayModOp::AddBase && Mod.SourceTags.IsEmpty() && Mod.TargetTags.IsEmpty()
-        && Mod.ModifierMagnitude.GetMagnitudeCalculationType() == EGameplayEffectMagnitudeCalculation::SetByCaller
-        && Mod.ModifierMagnitude.GetSetByCallerFloat().DataTag == GAS_SETBYCALLER_GENERIC
-        && (Stacking == EGameplayEffectStackingType::None || (Stacking == EGameplayEffectStackingType::AggregateByTarget
-            && Effect.GetStackLimitCount() > 0 && !Effect.bDenyOverflowApplication));
-}
-
-inline UE::MassAbilities::FEffectPolicy LifetimeOf(const UGameplayEffect& Def) {
-    using namespace UE::MassAbilities;
-    FEffectPolicy Policy;
-    switch (Def.DurationPolicy) {
-    case EGameplayEffectDurationType::Instant: return Policy;
-    case EGameplayEffectDurationType::Infinite: Policy.Lifetime = ELifetime::Infinite; break;
-    case EGameplayEffectDurationType::HasDuration: Policy.Lifetime = ELifetime::Timed; break;
-    }
-    if (Def.Period.GetValueAtLevel(1.f) > 0.f) {
-        Policy.bExecuteOnApply = Def.bExecutePeriodicEffectOnApplication;
-        switch (Def.PeriodicInhibitionPolicy) {
-        case EGameplayEffectPeriodInhibitionRemovedPolicy::NeverReset: break;
-        case EGameplayEffectPeriodInhibitionRemovedPolicy::ResetPeriod: Policy.Resume = EResume::Restart; break;
-        case EGameplayEffectPeriodInhibitionRemovedPolicy::ExecuteAndResetPeriod: Policy.Resume = EResume::Execute; break;
-        }
-    }
-    if (Def.GetStackingType() == EGameplayEffectStackingType::None) return Policy;
-    Policy.Group = Def.GetStackingType() == EGameplayEffectStackingType::AggregateBySource ? EGroupBy::Source : EGroupBy::Target;
-    Policy.Limit = Def.GetStackLimitCount();
-    if (Def.bDenyOverflowApplication) Policy.Overflow = Def.bClearStackOnOverflow ? EOverflow::Clear : EOverflow::Deny;
-    Policy.bResetPeriod = Def.StackPeriodResetPolicy == EGameplayEffectStackingPeriodPolicy::ResetOnSuccessfulApplication;
-    if (Policy.Lifetime == ELifetime::Timed) {
-        switch (Def.StackDurationRefreshPolicy) {
-        case EGameplayEffectStackingDurationPolicy::RefreshOnSuccessfulApplication: break;
-        case EGameplayEffectStackingDurationPolicy::NeverRefresh: Policy.Reapply = EReapply::Keep; break;
-        case EGameplayEffectStackingDurationPolicy::ExtendDuration: Policy.Reapply = EReapply::Extend; break;
-        }
-        switch (Def.GetStackExpirationPolicy()) {
-        case EGameplayEffectStackingExpirationPolicy::ClearEntireStack: break;
-        case EGameplayEffectStackingExpirationPolicy::RemoveSingleStackAndRefreshDuration: Policy.Expiry = EExpiry::LoseStack; break;
-        case EGameplayEffectStackingExpirationPolicy::RefreshDuration: Policy.Expiry = EExpiry::Renew; break;
-        }
-    }
-    return Policy;
+    return FMythicEffectProjection::Unsupported(Effect).IsEmpty();
 }
 
 struct FModifierTrial {
@@ -172,9 +125,9 @@ struct FModifierTrial {
 };
 
 struct FSustainedTrial {
-    enum EValue { Recipient, Amount, Lifetime, Capacity, Slots };
+    static constexpr int32 Recipient = FMythicEffectProjection::Recipient;
     struct FRow {
-        UE::MassAbilities::FModifierValue Values[Slots];
+        UE::MassAbilities::FModifierValue Values[FMythicEffectProjection::Slots];
         UE::MassAbilities::FModifierInput Input;
         UE::MassAbilities::FEffectHandle Handle;
         int32 Stacks = 0;
@@ -198,81 +151,16 @@ struct FSustainedTrial {
         return {MakeArrayView(Row.Values, Program.NumValues()), MakeArrayView(&Row.Input, Program.NumInputs())};
     }
 
-    static FMassAbilityLimit Fixed(float Value, bool bDiscard) {
-        return {EMassAbilityLimitMode::Fixed, Value, {}, bDiscard};
-    }
-
-    bool BindLimits(const UMythicItemizationDataRegistrySubsystem& Registry, const FGameplayAttribute& Attribute,
-                    FMassAbilityParameter (&Values)[Slots], FText& Error) {
-        const auto* Set = Attribute.GetAttributeSetClass()->GetDefaultObject<UMythicAttributeSet>();
-        auto& Stat = Values[Recipient];
-        if (const auto* Pair = Set->FindBoundedPairByCurrent(Attribute)) {
-            const auto* Cap = Registry.FindStat(Pair->MaximumAttribute);
-            if (!Cap) {
-                Error = FText::FromString(FString::Printf(TEXT("No maximum stat for %s"), *Attribute.GetName()));
-                return false;
-            }
-            Maximum = Cap->StatTag;
-            Values[Capacity] = {Maximum, Pair->MaximumAttribute.GetNumericValue(Set)};
-            Values[Capacity].Minimum = Fixed(Pair->MaximumFloor, true);
-            Stat.Minimum = Fixed(Pair->CurrentFloor, true);
-            Stat.Maximum = {EMassAbilityLimitMode::Value, 0.f, Maximum,
-                Pair->BaseOverflowPolicy == EMythicAttributeBaseOverflowPolicy::Discard};
-        } else if (const auto* Upper = Set->FindBoundedPairByMaximum(Attribute)) {
-            Stat.Minimum = Fixed(Upper->MaximumFloor, true);
-        } else if (const auto Limits = Set->GetFixedLimits(Attribute); Limits.Reason) {
-            Stat.Minimum = Fixed(Limits.Minimum, Limits.bClampBase);
-            if (Limits.Maximum < MAX_flt) Stat.Maximum = Fixed(Limits.Maximum, Limits.bClampBase);
-        }
-        return true;
-    }
-
     bool Initialize(FText& Error, const UMythicItemizationDataRegistrySubsystem& Registry,
                     const FModifierTrial& Trial, int32 Count, int32 Grants, TFunctionRef<float(int32)> Base,
                     FGameplayTag ApplicationTag = {}) {
-        const auto* Stat = Registry.FindStat(Trial.Modifier.Attribute);
-        if (!Stat) {
-            Error = FText::FromString(FString::Printf(TEXT("Missing stat for %s"), *Trial.Modifier.Attribute.GetName()));
-            return false;
-        }
-        const auto Policy = LifetimeOf(Trial.Effect);
-        FMassEffectSpec Buff;
-        Buff.ApplicationTag = ApplicationTag;
-        Buff.Lifetime = EMassEffectLifetime(Policy.Lifetime);
-        Buff.Group = EMassEffectGrouping(Policy.Group);
-        Buff.Limit = Policy.Limit;
-        Buff.Overflow = EMassEffectOverflow(Policy.Overflow);
-        Buff.Reapply = EMassEffectReapply(Policy.Reapply);
-        Buff.Expiry = EMassEffectExpiry(Policy.Expiry);
-        Buff.bResetPeriod = Policy.bResetPeriod;
-        Buff.bScaleWithStacks = Trial.Effect.bFactorInStackCount;
-        Buff.bExecuteOnApply = Policy.bExecuteOnApply;
-        Buff.Resume = EMassEffectResume(Policy.Resume);
-        Buff.Period.Fixed = Trial.Effect.Period.GetValueAtLevel(1.f);
-        Buff.GrantedTags = Trial.Effect.GetGrantedTags();
-        if (Trial.Modifier.ModifierOp != EGameplayModOp::AddBase
-            || Trial.Effect.DurationMagnitude.GetMagnitudeCalculationType() != EGameplayEffectMagnitudeCalculation::SetByCaller
-            || Trial.Modifier.ModifierMagnitude.GetMagnitudeCalculationType() != EGameplayEffectMagnitudeCalculation::SetByCaller) {
-            Error = FText::FromString(TEXT("The effect needs one additive change with a caller amount and duration."));
-            return false;
-        }
-        Buff.Duration.Value = Trial.Effect.DurationMagnitude.GetSetByCallerFloat().DataTag;
-        Caller = Trial.Modifier.ModifierMagnitude.GetSetByCallerFloat().DataTag;
-        if (!Caller.IsValid() || !Buff.Duration.Value.IsValid()) {
-            Error = FText::FromString(TEXT("Both caller values need tags."));
-            return false;
-        }
-        const FGameplayTag Capture = Trial.bEventMagnitude ? FGameplayTag{} : Caller;
-        if (Buff.Period.Fixed > 0.f) {
-            Buff.Outputs.Add({Stat->StatTag, EMassAbilityOperation::AddBase, 1.f, {}, Capture, Trial.bEventMagnitude});
-        } else {
-            auto& Change = Buff.Modifiers.Add_GetRef({Stat->StatTag, EMassAbilityOperation::AddBase, 1.f, Capture});
-            Change.bScaleByEvent = Trial.bEventMagnitude;
-        }
-        FMassAbilityParameter Parameters[Slots]{{Stat->StatTag}, {Caller, Trial.Magnitude}, {Buff.Duration.Value, Trial.Duration}};
-        if (!BindLimits(Registry, Trial.Modifier.Attribute, Parameters, Error)) return false;
-        const auto Layout = MakeArrayView(Parameters, Maximum.IsValid() ? int32(Slots) : int32(Capacity));
-        const auto Specs = MakeArrayView(&Buff, 1);
+        FMythicEffectProjection Projection;
+        if (!Projection.CompareValues(Trial.Effect, Registry.GetStatRegistry(), Trial.Magnitude, Trial.Duration,
+                                      Error, ApplicationTag, Trial.bEventMagnitude)) return false;
+        Caller = Projection.Values[FMythicEffectProjection::Amount].Key;
+        Maximum = Projection.Values[FMythicEffectProjection::Capacity].Key;
+        const auto Layout = Projection.Layout();
+        const auto Specs = MakeArrayView(&Projection.Buff, 1);
         if (!Program.CompileViews(Layout, {}, Error, Specs) || Program.NumInputs() > 1 || !Runtime.Compile(Specs, Error)) return false;
         Runtime.Reserve(Grants, 1);
         Runtime.ReserveCaptures(0, Grants);
@@ -280,7 +168,7 @@ struct FSustainedTrial {
         if (!Program.Initialize(View(Source), {}, Work)) return false;
         Rows.Init(Source, Count);
         for (int32 I = 0; I < Rows.Num(); ++I) {
-            if (!Program.SetBase(View(Rows[I]), Stat->StatTag, Base(I), Work)) return false;
+            if (!Program.SetBase(View(Rows[I]), Layout[Recipient].Key, Base(I), Work)) return false;
         }
         return true;
     }
