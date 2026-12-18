@@ -61,16 +61,23 @@ struct FDeath {
     double Time;
 };
 
+struct FSearchStats {
+    int32 Queries = 0;
+    int64 Examined = 0;
+    int32 Narrow = 0;
+    int32 Retried = 0;
+};
+
 struct FHistory {
     TArray<FApplication> Applications;
     TArray<FDeath> Deaths;
     TArray<FMythicStatusSpill> Groups;
     int32 Waves = 0;
     int32 Peak = 0;
+    FSearchStats Search;
     double WorstMs = 0.;
     double QueryMs = 0.;
     double ComposeMs = 0.;
-    int32 Queries = 0;
 
     void Record(TConstArrayView<int32> Victims, double Time) {
         ++Waves;
@@ -87,11 +94,62 @@ struct FSearch {
     struct FRegion {
         TArray<int32> Matches;
         int32 Wave = 0;
+        TArray<int32> Offsets;
+        TArray<int32> Packed;
+        FVector2D Min;
+        double Step = 0.;
+        double Reach = 0.;
+        int32 Side = 0;
+
+        int32 Cell(double Position, double Start) const {
+            return FMath::FloorToInt32(FMath::Clamp((Position - Start) / Step, 0., double(Side - 1)));
+        }
+
+        void Partition(TConstArrayView<FMythicCombatCapsule> Bodies, int32 Wanted) {
+            Side = FMath::FloorToInt32(FMath::Sqrt(double(Matches.Num()) / Wanted));
+            if (Side <= 3) {
+                Side = 1;
+                return;
+            }
+            FBox2D Bounds(ForceInit);
+            double Largest = 0.;
+            for (const int32 Index : Matches) {
+                Bounds += FVector2D(Bodies[Index].Center);
+                Largest = FMath::Max(Largest, double(Bodies[Index].Radius));
+            }
+            Min = Bounds.Min;
+            Reach = Bounds.GetSize().GetMax() / Side;
+            // The adjacent cells must cover the whole inner sphere, including the widest capsule.
+            Step = Reach + Largest * 2.;
+            Offsets.Reset();
+            Offsets.SetNumZeroed(Side * Side + 1);
+            const auto Bucket = [&](int32 Index) {
+                const auto &P = Bodies[Index].Center;
+                return Cell(P.X, Min.X) + Side * Cell(P.Y, Min.Y);
+            };
+            for (int32 Index : Matches) ++Offsets[Bucket(Index)];
+            for (int32 I = 1; I < Offsets.Num(); ++I) Offsets[I] += Offsets[I - 1];
+            Packed.SetNumUninitialized(Matches.Num(), EAllowShrinking::No);
+            for (int32 Index : Matches) Packed[--Offsets[Bucket(Index)]] = Index;
+        }
+
+        void Gather(const FVector &Center, TArray<int32> &Out) const {
+            Out.Reset();
+            const int32 X = Cell(Center.X, Min.X);
+            const int32 Y = Cell(Center.Y, Min.Y);
+            const int32 Left = FMath::Max(0, X - 1);
+            const int32 Right = FMath::Min(Side, X + 2);
+            for (int32 Row = FMath::Max(0, Y - 1); Row <= FMath::Min(Side - 1, Y + 1); ++Row) {
+                const int32 First = Offsets[Row * Side + Left];
+                Out.Append(Packed.GetData() + First, Offsets[Row * Side + Right] - First);
+            }
+        }
     };
     TMap<FIntVector, FRegion> Cells;
     float Radius = 0.f;
     TArray<int32> CheckedAt;
-    int32 Queries = 0;
+    TArray<int32> Near;
+    FSearchStats Stats;
 };
 
 struct FTimedChain {
@@ -224,7 +282,7 @@ struct FChain {
     TMap<FMythicEntityId, int32> Indices;
     TArray<FMythicCombatCapsule> Bodies;
     FMythicCombatQueryContext Query;
-    TArray<int32> Unshared;
+    FSearch::FRegion Unshared;
     TArray<UE::MassAbilities::FTargetIdentity> Identities;
     UE::MassAbilities::FTargetSelection Selection;
     const FKey Incident{FGuid(1, 2, 3, 4), 0};
@@ -283,38 +341,58 @@ struct FChain {
     }
 
     bool Select(int32 Victim, const FReactionResponse &Response, TArray<int32> &Recipients, FSearch *Search = nullptr, int32 Wave = 0) {
-        Recipients.Reset();
-        const float Radius = Response.Targets.Radius;
-        if (Response.Target != Participant(Group, Victim) || !Selection.Begin(Response.Targets, Response.Target, Identities)) return false;
+        const auto &Targets = Response.Targets;
+        if (Response.Target != Participant(Group, Victim)) return false;
         const auto &Origin = Bodies[Victim].Center;
-        const auto *Matches = Nearby(Origin, Radius, Search, Wave);
-        if (!Matches) return false;
-        const FGameplayTagContainer Tags;
-        for (const int32 Index : *Matches) {
-            const double Distance = SurfaceDistance(Origin, Index);
-            if (Distance > Radius) continue;
-            if (Selection.Offer(Index, Distance, Tags, {}) != UE::MassAbilities::ETargetResult::Candidate) return false;
-        }
-        Selection.Visit([&](const UE::MassAbilities::FTargetChoice &Choice) {
-            const int32 Index = Choice.Index;
-            const auto &Id = Group.Subjects[Index].Id;
-            if (Participant(Group, Index) != Choice.Subject || Id.GetAuthorityGuid() != Choice.Identity) return false;
-            const auto Allowed = [&] {
-                return Group.Matches(Index) && UMythicCombatRelationshipLibrary::CanHarm(World, Grant.Owner, Id);
-            };
-            if (Search) {
-                // A wave fixes membership and hostility before any of its effects are applied.
-                int32 &Stamp = Search->CheckedAt[Index];
-                if (FMath::Abs(Stamp) != Wave) Stamp = Allowed() ? Wave : -Wave;
-                if (Stamp != Wave) return false;
-            } else if (!Allowed()) return false;
-            Recipients.Add(Index);
+        auto *Region = Nearby(Origin, Targets.Radius, Search, Wave);
+        if (!Region) return false;
+        const auto Rank = [&](TConstArrayView<int32> Matches, double Radius) {
+            if (!Selection.Begin(Targets, Response.Target, Identities)) return false;
+            Recipients.Reset();
+            const FGameplayTagContainer Tags;
+            for (const int32 Index : Matches) {
+                const double Distance = SurfaceDistance(Origin, Index);
+                if (Distance > Radius) continue;
+                if (Selection.Offer(Index, Distance, Tags, {}) != UE::MassAbilities::ETargetResult::Candidate) return false;
+            }
+            Selection.Visit([&](const UE::MassAbilities::FTargetChoice &Choice) {
+                const int32 Index = Choice.Index;
+                const auto &Id = Group.Subjects[Index].Id;
+                if (Participant(Group, Index) != Choice.Subject || Id.GetAuthorityGuid() != Choice.Identity) return false;
+                const auto Allowed = [&] {
+                    return Group.Matches(Index) && UMythicCombatRelationshipLibrary::CanHarm(World, Grant.Owner, Id);
+                };
+                if (Search) {
+                    // A wave fixes membership and hostility before any of its effects are applied.
+                    int32 &Stamp = Search->CheckedAt[Index];
+                    if (FMath::Abs(Stamp) != Wave) Stamp = Allowed() ? Wave : -Wave;
+                    if (Stamp != Wave) return false;
+                } else if (!Allowed()) return false;
+                Recipients.Add(Index);
+                return true;
+            });
             return true;
-        });
-        return true;
+        };
+        if (Search && Targets.Radius > 0.f && !Targets.Criteria && Targets.MaxTargets > 0) {
+            if (!Region->Side) Region->Partition(Bodies, Targets.MaxTargets);
+            if (Region->Side > 1) {
+                Region->Gather(Origin, Search->Near);
+                const double Reach = FMath::Min(double(Targets.Radius), Region->Reach);
+                Search->Stats.Examined += Search->Near.Num();
+                if (!Rank(Search->Near, Reach)) return false;
+                if (Recipients.Num() == Targets.MaxTargets || Reach == Targets.Radius) {
+                    ++Search->Stats.Narrow;
+                    return true;
+                }
+                // A rejected or distant candidate can leave room for someone outside the inner sphere.
+                ++Search->Stats.Retried;
+            }
+        }
+        if (Search) Search->Stats.Examined += Region->Matches.Num();
+        return Rank(Region->Matches, Targets.Radius);
     }
 
-    const TArray<int32> *Nearby(FVector Center, float Radius, FSearch *Search, int32 Wave) {
+    FSearch::FRegion *Nearby(FVector Center, float Radius, FSearch *Search, int32 Wave) {
         auto *Region = &Unshared;
         if (Search && Radius > 0.f) {
             const FIntVector Cell(FMath::FloorToInt32(Center.X / Radius), FMath::FloorToInt32(Center.Y / Radius),
@@ -326,31 +404,31 @@ struct FChain {
             // The snapshot fixes positions. Only deaths can remove a contact between waves.
             if (auto *Cached = Search->Cells.Find(Cell)) {
                 if (Cached->Wave != Wave) {
-                    Cached->Matches.RemoveAllSwap([&](int32 Index) {
+                    if (Cached->Matches.RemoveAllSwap([&](int32 Index) {
                         const auto *Current = Query.FindSnapshot(Group.Subjects[Index].Entity);
                         return Current && Current->HasDeadTag();
-                    }, EAllowShrinking::No);
+                    }, EAllowShrinking::No)) Cached->Side = 0;
                     Cached->Wave = Wave;
                 }
-                return &Cached->Matches;
+                return Cached;
             }
             auto &Fresh = Search->Cells.Add(Cell);
             Fresh.Wave = Wave;
-            Region = &Fresh.Matches;
+            Region = &Fresh;
             // One sphere encloses every possible search in the cell, including its corners.
             const FVector Half(Radius * .5);
             Center = FVector(Cell) * Radius + Half;
             Radius = FMath::CeilToFloat(Radius + Half.Size());
         }
-        if (Search) ++Search->Queries;
-        Region->Reset();
+        if (Search) ++Search->Stats.Queries;
+        Region->Matches.Reset();
         FMythicCombatQueryFilter Filter;
         Filter.bIncludeActors = false;
         Filter.SourceEntityId = Grant.Owner;
         const bool bValid = FMythicCombatQueryResolver::VisitMassSphere(Query, Center, Radius, Filter,
             [&](FMassEntityHandle Entity, const FMythicEntityId &Id) {
                 const auto *Index = Indices.Find(Id);
-                if (Index && Entity == Group.Subjects[*Index].Entity) Region->Add(*Index);
+                if (Index && Entity == Group.Subjects[*Index].Entity) Region->Matches.Add(*Index);
             });
         return bValid ? Region : nullptr;
     }
@@ -472,7 +550,7 @@ struct FChain {
                 if (Trace.Deaths.Num() == Bodies.Num() - 1) return false;
                 const double BeginQuery = FPlatformTime::Seconds();
                 const bool bShared = Run.bBatch && Run.Victims.Num() > 1;
-                if (!bShared) ++Run.Search.Queries;
+                if (!bShared) ++Run.Search.Stats.Queries;
                 bValid = Select(Index, Response, Run.Targets, bShared ? &Run.Search : nullptr, Trace.Waves);
                 if (!bValid) return false;
                 const double BeginApply = FPlatformTime::Seconds();
@@ -506,7 +584,7 @@ struct FChain {
             Swap(Run.Victims, Run.Next);
         }
         Trace.WorstMs = FMath::Max(Trace.WorstMs, (FPlatformTime::Seconds() - Started) * 1000.);
-        Trace.Queries = Run.Search.Queries;
+        Trace.Search = Run.Search.Stats;
         return Grant.Reaction.Batch.NumEvents() == Trace.Deaths.Num();
     }
 
@@ -900,9 +978,9 @@ struct FTrial : FChain {
                 if (!Matches(Test, Oracle, Trace)) return false;
                 if (Timed && !Test.TestEqual(TEXT("Every death came from one scheduled execution"), Timed->Pulses, Trace.Deaths.Num())) return false;
                 const TCHAR *Name = Timed ? TEXT("scheduled") : Method == EMethod::Shared ? TEXT("shared") : TEXT("single");
-                Test.AddInfo(FString::Printf(TEXT("GrantStudy method=%s pass=%d projection_ms=%.4f worst_wave_ms=%.4f queries=%d search_ms=%.4f status_ms=%.4f runtime_bytes=%llu"),
-                    Name, Pass, Seconds * 1000., Trace.WorstMs, Trace.Queries, Trace.QueryMs, Trace.ComposeMs,
-                    uint64(Timed ? Timed->Effects.GetWorkingSize() : 0)));
+                Test.AddInfo(FString::Printf(TEXT("GrantStudy method=%s pass=%d projection_ms=%.4f worst_wave_ms=%.4f queries=%d search_ms=%.4f status_ms=%.4f runtime_bytes=%llu shared_candidates=%lld narrow=%d retry=%d"),
+                    Name, Pass, Seconds * 1000., Trace.WorstMs, Trace.Search.Queries, Trace.QueryMs, Trace.ComposeMs,
+                    uint64(Timed ? Timed->Effects.GetWorkingSize() : 0), Trace.Search.Examined, Trace.Search.Narrow, Trace.Search.Retried));
             }
         }
         FTimedChain Replay;
