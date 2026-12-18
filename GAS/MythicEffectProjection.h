@@ -17,6 +17,8 @@ struct MYTHIC_API FMythicEffectProjection {
         return MakeArrayView(Values, Values[Capacity].Key.IsValid() ? int32(Slots) : int32(Capacity));
     }
 
+    FMassAbilityPreview Preview(float Seconds) const;
+
     static UE::MassAbilities::FEffectPolicy LifetimeOf(const UGameplayEffect& Effect);
     static FText Unsupported(const UGameplayEffect& Effect);
     bool Translate(const UGameplayEffect& Effect, const FMythicStatRegistry& Registry,

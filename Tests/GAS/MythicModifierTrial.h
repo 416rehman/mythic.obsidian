@@ -10,11 +10,10 @@
 #include "MassAbilityEffectRuntime.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Tests/GAS/MythicEffectStudy.h"
+#include "Tests/GAS/MythicEffectTestAssets.h"
 #include "UObject/StrongObjectPtr.h"
 
 namespace MythicEffectStudy {
-inline constexpr auto PowerStack = TEXT("/Game/Mythic/GAS/Effects/Buffs/GE_Buff_Power_Stacking.GE_Buff_Power_Stacking_C");
-
 struct FStatCohort : FCohort {
     TStrongObjectPtr<UGameInstance> Game{Fixture.Game};
     const double Deadline = FPlatformTime::Seconds() + 20.;

@@ -89,6 +89,18 @@ FText FMythicEffectProjection::Unsupported(const UGameplayEffect& Effect) {
     return {};
 }
 
+FMassAbilityPreview FMythicEffectProjection::Preview(float Seconds) const {
+    auto* Effect = NewObject<UMassAbilityEffect>();
+    Effect->Effect = Buff;
+    auto* Profile = NewObject<UMassAbilityProfile>();
+    const auto Inputs = Layout();
+    Profile->Parameters.Append(Inputs.GetData(), Inputs.Num());
+    FMassAbilityPreviewEffect Step;
+    Step.Effect = Effect;
+    Step.WaitSeconds = Seconds;
+    return Profile->PreviewSequence({}, {}, {Step}, nullptr, {}, 0.f);
+}
+
 bool FMythicEffectProjection::Translate(const UGameplayEffect& Effect, const FMythicStatRegistry& Registry,
                                        float Magnitude, float Duration, FText& Error) {
     Error = Unsupported(Effect);

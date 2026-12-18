@@ -45,6 +45,21 @@ struct FBuffAudit {
             Test.AddError(Error.ToString());
             return false;
         }
+        FMythicEffectProjection Imported;
+        if (!Imported.Translate(Effect, Registry.GetStatRegistry(), Amount, Trial.Duration, Error)) {
+            Test.AddError(Error.ToString());
+            return false;
+        }
+        const auto Key = Imported.Values[FMythicEffectProjection::Recipient].Key;
+        const auto During = Imported.Preview(0.f);
+        const auto Expired = Imported.Preview(Trial.Duration);
+        const auto* Preview = During.Results.Find(Key);
+        const auto* Restored = Expired.Results.Find(Key);
+        if (!During.bValid || !Expired.bValid || !Preview || !Restored || !FMath::IsNearlyEqual(*Restored, Default)) {
+            Test.AddError(FString::Printf(TEXT("Check the active and expired preview for %s. %s %s"),
+                *Effect.GetName(), *During.Error.ToString(), *Expired.Error.ToString()));
+            return false;
+        }
         auto& Subject = Candidate.Rows[0];
         const FParticipant Target{2, 1};
         TArray<FEffectHandle> Projected;
@@ -74,6 +89,8 @@ struct FBuffAudit {
                 Projected.Add(Subject.Handle);
             } else if (!Test.TestTrue(TEXT("Both aggregates retained their handles"),
                 Handles[0] == Handle && Projected[0] == Subject.Handle)) return false;
+            if (Round == 1 && !Test.TestTrue(TEXT("Editor preview agrees with the first live application"),
+                    FMath::IsNearlyEqual(*Preview, Reference.GetNumericAttribute(Attribute)))) return false;
             if (!Matches(bCombine ? FMath::Min(Round, Effect.GetStackLimitCount()) : Round)) return false;
         }
         const int32 Copies = bCombine ? Effect.GetStackLimitCount() : Rounds;
@@ -438,8 +455,7 @@ class FPeriodicStudy final : public IAutomationLatentCommand {
 
     bool Start(const UMythicItemizationDataRegistrySubsystem& Registry) {
         if (!Group.Create(3, 0)) return false;
-        auto* Class = LoadClass<UGameplayEffect>(nullptr,
-            TEXT("/Game/Mythic/GAS/Effects/GE_PeriodicHeal.GE_PeriodicHeal_C"));
+        auto* Class = LoadClass<UGameplayEffect>(nullptr, PeriodicHeal);
         if (!Class) return false;
         Effect = Class->GetDefaultObject<UGameplayEffect>();
         Interval = Effect->Period.GetValueAtLevel(1.f);
