@@ -8,9 +8,13 @@
 #include "Iris/ReplicationSystem/NetObjectGroupHandle.h"
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
+#include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicMassSignals.h"
+#include "Mass/Tags/MythicMassTags.h"
 #include "MassAbilityRuntime.h"
 #include "MassAbilityLink.h"
+#include "MassEntityView.h"
+#include "MassSignalSubsystem.h"
 #include "Misc/CommandLine.h"
 #include "Misc/DelayedAutoRegister.h"
 #include "Misc/Parse.h"
@@ -34,7 +38,7 @@ namespace MythicAbilityStudy {
 using namespace UE::MassAbilities;
 using namespace UE::MassAbilities::Sync;
 
-constexpr uint32 Schema = 2;
+constexpr uint32 Schema = 3;
 constexpr FSubject Caster{1, 1};
 constexpr FSubject Viewer{2, 1};
 constexpr uint32 FirstRecipient = Viewer.Number + 1;
@@ -46,6 +50,7 @@ constexpr FAddress CastStacks{Caster, 5};
 constexpr uint32 Power = 3;
 constexpr uint32 Layers = 4;
 constexpr uint32 EndedBeforeJoin = 5;
+constexpr uint32 Unavailable = 6;
 constexpr uint32 CastAction = 1;
 constexpr uint32 Check = 2;
 constexpr uint32 Finish = 3;
@@ -88,6 +93,7 @@ struct FScenario {
     bool bRelay = false;
     bool bStream = false;
     bool bSourceDeath = false;
+    bool bTargetDeath = false;
     bool bSplit = false;
     bool bReconnect = false;
     EHosts Hosts = EHosts::Mass;
@@ -107,6 +113,7 @@ struct FScenario {
         bStream = FParse::Param(Args, TEXT("MythicStudyStream"));
         if (bRelay && bStream) return false;
         bSourceDeath = FParse::Param(Args, TEXT("MythicStudySourceDeath"));
+        bTargetDeath = FParse::Param(Args, TEXT("MythicStudyTargetDeath"));
         bSplit = FParse::Param(Args, TEXT("MythicStudySplit"));
         bReconnect = FParse::Param(Args, TEXT("MythicStudyReturn"));
         if (FParse::Param(Args, TEXT("MythicStudyPool"))) Hosts = EHosts::Pool;
@@ -118,7 +125,8 @@ struct FScenario {
         Limit = Effect().GetStackLimitCount();
         const auto Expiry = Effect().GetStackExpirationPolicy();
         bLoseStack = Expiry == EGameplayEffectStackingExpirationPolicy::RemoveSingleStackAndRefreshDuration;
-        if (bSourceDeath && (!bLoseStack || !FParse::Param(Args, TEXT("MythicPopulationQA")))) return false;
+        if ((bSourceDeath || bTargetDeath) && !FParse::Param(Args, TEXT("MythicPopulationQA"))) return false;
+        if (bSourceDeath && !bLoseStack) return false;
         return (bLoseStack || Expiry == EGameplayEffectStackingExpirationPolicy::ClearEntireStack)
             && Effect().StackDurationRefreshPolicy == EGameplayEffectStackingDurationPolicy::RefreshOnSuccessfulApplication
             && Effect().bFactorInStackCount && Limit >= 3 && Count > 1 && Viewers > 0 && Duration > 0.f && Magnitude > 0.f;
@@ -280,6 +288,9 @@ struct FRecord {
     FMythicEntityId Credit;
     int32 Stacks = 0;
     float Bonus = 0;
+    uint64 Context = 0;
+    bool bUnavailable = false;
+    bool bDeathQueued = false;
 };
 
 struct FNativeTarget {
@@ -443,6 +454,7 @@ struct FNativeHosts {
         for (int32 I = 0; I < Records.Num(); ++I) {
             auto &Slot = Targets[I];
             auto &Record = Records[I];
+            if (Record.bUnavailable) continue;
             auto *ASC = Slot.Resolve(Record);
             if (!ASC) return false;
             if (Setup.Seed) Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Setup.Amount(I));
@@ -487,6 +499,7 @@ struct FNativeHosts {
 
     bool Observe(TConstArrayView<FRecord> Records) {
         for (int32 I = 0; I < Targets.Num(); ++I) {
+            if (Records[I].bUnavailable) continue;
             const auto &Slot = Targets[I];
             auto *ASC = Slot.Resolve(Records[I]);
             auto *Events = ASC ? ASC->GetActiveEffectEventSet(Slot.Effect) : nullptr;
@@ -525,7 +538,7 @@ struct FNativeHosts {
         int32 Living = 0;
         for (int32 I = 0; I < Records.Num(); ++I) {
             const auto &Record = Records[I];
-            if (Registry.IsPermaDead(Record.Id)) continue;
+            if (Record.bUnavailable || Registry.IsPermaDead(Record.Id)) continue;
             if (!Targets[I].Resolve(Record)) {
                 UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy lost resident host at row=%d"), I);
                 return;
@@ -556,10 +569,12 @@ struct FRun {
     TWeakObjectPtr<UMythicCausalFabric> Fabric;
     TWeakObjectPtr<UMythicPersistentNPCRegistry> Registry;
     TArray<FMythicWorldEvent> Events;
+    TArray<int32> DeathRows;
     uint32 LastEvent = 0;
     FCastSource Player, Npc;
     int32 Denied = 0;
     int32 Ended = 0;
+    int32 Excluded = 0;
     int32 Deaths = 0;
     bool bSourceRemoved = false;
     int32 RemovedStacks = 0;
@@ -676,6 +691,19 @@ struct FRun {
             }
             return false;
         }
+        auto *Signals = World->GetSubsystem<UMassSignalSubsystem>();
+        if (!Signals) return false;
+        DeathRows.Reserve(Setup.Count);
+        Signals->GetSignalDelegateByName(MythicMass::Died()).AddWeakLambda(World.Get(),
+            [this](FName, TConstArrayView<FMassEntityHandle> Entities) {
+                if (Stage != Active) return;
+                const auto &Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
+                for (const auto Entity : Entities) {
+                    const auto View = FMassEntityView::TryMakeView(Manager, Entity);
+                    if (!View.IsSet()) continue;
+                    if (const auto *Id = View.GetFragmentDataPtr<FMythicIdentityFragment>()) QueueDeath(Id->GetEntityId());
+                }
+            });
         CSV_EVENT_GLOBAL(TEXT("MassAbilitySelected"));
         UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy selected=%d without_host=%d nearby=%d viewers=%d bubble=%d"),
             Recipients.Num(), WithoutHost, Nearby, Peers.Num(), Setup.bBubble);
@@ -706,7 +734,7 @@ struct FRun {
         Publish(Peer);
         if (Stage == Active) {
             for (int32 I = Peer.Region.First; I < Peer.Region.End; ++I) {
-                if (!Recipients[I].Stacks) Server.Publish({Row(I), EndedBeforeJoin}, 1, EAudience::Public);
+                if (!Recipients[I].Stacks && !Recipients[I].bUnavailable) Server.Publish({Row(I), EndedBeforeJoin}, 1, EAudience::Public);
             }
         }
     }
@@ -717,6 +745,7 @@ struct FRun {
             const auto Subject = Row(I);
             const auto &Record = Recipients[I];
             Server.SetAccess(Subject, EAccess::Visible);
+            if (Record.bUnavailable) Server.Publish({Subject, Unavailable}, 1, EAudience::Public);
             if (Setup.Hosts == EHosts::Full) continue;
             Server.Publish({Subject, Power}, FPlatformMath::AsUInt(Record.Bonus), EAudience::Public);
             Server.Publish({Subject, Layers}, Record.Stacks, EAudience::Public);
@@ -730,6 +759,7 @@ struct FRun {
     bool ApplyRows(const FCastSource &Source) {
         for (int32 I = 0; I < Recipients.Num(); ++I) {
             auto &Record = Recipients[I];
+            if (Record.bUnavailable) continue;
             auto &Value = Effects.Rows[I];
             if ((Setup.Seed && !Effects.SetMagnitude(Setup.Amount(I)))
                 || !Effects.Grant(Value, {0, Source.Subject, Row(I), Source.Attempts})
@@ -738,10 +768,61 @@ struct FRun {
                 return false;
             }
             Record.Credit = Source.Id;
+            Record.Context = Source.Attempts;
             Record.Stacks = Value.Stacks;
             Record.Bonus = Value.Receipt().Current;
         }
         return true;
+    }
+
+    bool CancelEffect(int32 Index, const FRecord &Record) {
+        if (Setup.Hosts != EHosts::Mass) {
+            const auto &Slot = Native.Targets[Index];
+            auto *ASC = Slot.Resolve(Record);
+            return ASC && ASC->RemoveActiveGameplayEffect(Slot.Effect);
+        }
+        FEffectDelivery Removal;
+        auto &Value = Effects.Rows[Index];
+        if (!Effects.Runtime.Remove(Value.Handle) || !Effects.Runtime.Poll(Effects.Runtime.GetTime(), Removal)) return false;
+        const auto &Removed = Removal.Get();
+        if (Record.Credit != Player.Id && Record.Credit != Npc.Id) return false;
+        const FSubject Credit = Record.Credit == Npc.Id ? Npc.Subject : Player.Subject;
+        return Removed.Change == EEffectChange::Removed && Removed.PreviousStacks == Record.Stacks
+            && Removed.Effect.Spec.Target == Row(Index) && Removed.Effect.Spec.Source == Credit
+            && Removed.Effect.Spec.Context == Record.Context && Effects.Resolve(Value, Removal)
+            && !Value.Stacks && Value.Receipt().Current == 0.f;
+    }
+
+    bool CheckRecipients(const FCastSource &Source) {
+        const auto &Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
+        for (int32 I = 0; I < Recipients.Num(); ++I) {
+            auto &Record = Recipients[I];
+            if (Record.bUnavailable) continue;
+            const auto View = FMassEntityView::TryMakeView(Manager, Record.Entity);
+            const bool bPresent = View.IsSet();
+            const auto *Identity = bPresent ? View.GetFragmentDataPtr<FMythicIdentityFragment>() : nullptr;
+            const bool bSame = Identity && Identity->GetEntityId() == Record.Id;
+            const auto *Condition = bSame ? View.GetFragmentDataPtr<FMythicConditionFragment>() : nullptr;
+            const bool bDead = (Condition && Condition->Values.Life.IsDead()) || Registry->IsPermaDead(Record.Id)
+                || (bSame && View.HasTag<FMythicDeadTag>());
+            if (bSame && !bDead) continue;
+            if (Record.Stacks && !CancelEffect(I, Record)) {
+                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy failed to cancel a partial cast at row=%d"), I);
+                return false;
+            }
+            UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy excluded_row=%d present=%d same_identity=%d dead=%d paid_layers=%d"),
+                I, bPresent, bSame, bDead, Record.Stacks);
+            Record.bUnavailable = true;
+            Record.Stacks = 0;
+            Record.Bonus = 0.f;
+            ++Excluded;
+            ++Ended;
+        }
+        if (Source.Subject == Npc.Subject && Recipients[ById.FindChecked(Npc.Id)].bUnavailable) {
+            UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy original NPC caster disappeared before activation"));
+            return false;
+        }
+        return Excluded < Recipients.Num();
     }
 
     bool Activate(FCastSource &Source, int32 Cost, int64 Received) {
@@ -750,14 +831,7 @@ struct FRun {
         const FActionRequest Input{Source.Subject, Caster, Source.Grant, ++Source.Attempts};
         int32 Forecast = Source.Points;
         if (!Casts.Pay(Input, Forecast, Cost, true)) return false;
-        const auto &Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
-        for (const auto &Record : Recipients) {
-            if (!Manager.IsEntityActive(Record.Entity)
-                || Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Record.Entity).GetEntityId() != Record.Id) {
-                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy recipient changed during cast"));
-                return false;
-            }
-        }
+        if (!CheckRecipients(Source)) return false;
         TOptional<FGameplayEffectSpec> Spec;
         if (Setup.Hosts != EHosts::Mass) {
             Spec.Emplace(Setup.Trial().MakeSpec({}));
@@ -809,6 +883,11 @@ struct FRun {
         const int32 Cost = Setup.Price(EVariant(Input.Variant));
         if (!Cost) return false;
         if (!Player.Casts && FParse::Param(FCommandLine::Get(), TEXT("LLM"))) BeforeCast = FResidentMemory::Read();
+        if (Setup.bTargetDeath && !Player.Attempts && !Registry->IsPermaDead(Recipients.Last().Id)
+            && !EndLifetime(Recipients.Last())) {
+            UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy could not record a death before payment"));
+            return false;
+        }
         const double Start = FPlatformTime::Seconds();
         if (!Activate(Player, Cost, Received)) {
             ++Denied;
@@ -885,10 +964,11 @@ struct FRun {
     }
 
     int32 PollChanges(FTimespan Time) {
-        FEffectEvent Due;
+        FEffectDelivery Due;
         int32 Changed = 0;
         while (Effects.Runtime.Poll(Time, Due)) {
-            const auto &Spec = Due.Effect.Spec;
+            const auto &Delivery = Due.Get();
+            const auto &Spec = Delivery.Effect.Spec;
             const int32 Index = int32(Spec.Target.Number - FirstRecipient);
             if (Stage != Active || !Recipients.IsValidIndex(Index) || Spec.Target != Row(Index)
                 || Spec.Source != Npc.Subject || Spec.Context != Npc.Attempts) {
@@ -899,10 +979,10 @@ struct FRun {
             const int32 Left = Setup.NextCount(Record.Stacks);
             const int64 Deadline = Setup.Deadline(LastCast, Left);
             const auto Expected = Left ? EEffectChange::Reduced : EEffectChange::Expired;
-            if (Record.Credit != Npc.Id || Due.PreviousStacks != Record.Stacks || Due.Change != Expected
-                || Spec.Stacks != (Left ? Left : Record.Stacks) || Due.Time.GetTicks() != Deadline) {
+            if (Record.Credit != Npc.Id || Delivery.PreviousStacks != Record.Stacks || Delivery.Change != Expected
+                || Spec.Stacks != (Left ? Left : Record.Stacks) || Delivery.Time.GetTicks() != Deadline) {
                 UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy expiry row=%d stacks=%d expected=%d time=%lld expected=%lld"),
-                    Index, Spec.Stacks, Left, Due.Time.GetTicks(), Deadline);
+                    Index, Spec.Stacks, Left, Delivery.Time.GetTicks(), Deadline);
                 return 0;
             }
             auto &Value = Effects.Rows[Index];
@@ -917,21 +997,30 @@ struct FRun {
         return Changed;
     }
 
-    bool EndSourceLifetime() {
+    bool EndLifetime(const FRecord &Source) {
         auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
         const auto &Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
-        const auto &Source = Recipients[ById.FindChecked(Npc.Id)];
         if (!Manager.IsEntityActive(Source.Entity)) return false;
         const auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Source.Entity);
-        if (Identity.GetEntityId() != Npc.Id) return false;
-        FMythicDeathRecord Death(Npc.Id, Identity.GetFaction(), Identity.GetRoleTag(), Identity.Cell, false);
+        if (Identity.GetEntityId() != Source.Id) return false;
+        FMythicDeathRecord Death(Source.Id, Identity.GetFaction(), Identity.GetRoleTag(), Identity.Cell, false);
         Death.IncidentId = FGuid::NewGuid();
-        if (!Death.Publish(*Living) || !MythicMass::MarkDead(*World, Source.Entity, Npc.Id)) return false;
+        if (!Death.Publish(*Living) || !MythicMass::MarkDead(*World, Source.Entity, Source.Id)) return false;
         if (Setup.Hosts == EHosts::Resident || Setup.Hosts == EHosts::Pool) {
             if (auto *Body = Living->FindHusk(Source.Entity)) Body->KeepForStudy(false);
             Living->CancelHuskRequest(Source.Entity);
         }
         return true;
+    }
+
+    // Mass signals arrive before the World Record commits. Both can describe the same death.
+    void QueueDeath(const FMythicEntityId &Id) {
+        const int32 *Index = ById.Find(Id);
+        if (!Index) return;
+        auto &Record = Recipients[*Index];
+        if (!Record.Stacks || Record.bDeathQueued) return;
+        Record.bDeathQueued = true;
+        DeathRows.Add(*Index);
     }
 
     int32 ReadDeaths(int64 Through) {
@@ -941,36 +1030,25 @@ struct FRun {
         }
         int32 Changed = 0;
         for (const auto &Event : Events) {
-            if (Event.EventTag != TAG_WORLD_EVENT_DEATH_PERMANENT) continue;
-            const int32 *Index = ById.Find(Event.VictimEntityId);
-            if (!Index) continue;
-            const auto &Record = Recipients[*Index];
+            if (Event.EventTag == TAG_WORLD_EVENT_DEATH_PERMANENT) QueueDeath(Event.VictimEntityId);
+        }
+        for (int32 Index : DeathRows) {
+            const auto &Record = Recipients[Index];
             if (!Record.Stacks) continue;
             if (!Registry->IsPermaDead(Record.Id)) {
-                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy unconfirmed death at row=%d"), *Index);
+                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy unconfirmed death at row=%d"), Index);
+                continue;
+            }
+            if (!CancelEffect(Index, Record)) {
+                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy failed to remove the effect on death at row=%d"), Index);
                 continue;
             }
             if (Setup.Hosts == EHosts::Mass) {
-                FEffectEvent Removal;
-                auto &Value = Effects.Rows[*Index];
-                if (!Effects.Runtime.Remove(Value.Handle) || !Effects.Runtime.Poll(Effects.Runtime.GetTime(), Removal)
-                    || Removal.Change != EEffectChange::Removed || Removal.PreviousStacks != Record.Stacks
-                    || Removal.Effect.Spec.Target != Row(*Index) || Removal.Effect.Spec.Source != Npc.Subject
-                    || Removal.Effect.Spec.Context != Npc.Attempts || !Effects.Resolve(Value, Removal)
-                    || Value.Stacks || Value.Receipt().Current != 0.f) {
-                    UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy wrong effect on death at row=%d"), *Index);
-                    continue;
-                }
-                ReportChange(*Index, 0, Through, true);
+                ReportChange(Index, 0, Through, true);
                 ++Changed;
-            } else {
-                const auto &Slot = Native.Targets[*Index];
-                auto *ASC = Slot.Resolve(Record);
-                if (!ASC || !ASC->RemoveActiveGameplayEffect(Slot.Effect)) {
-                    UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy missing death removal at row=%d"), *Index);
-                }
             }
         }
+        DeathRows.Reset();
         return Changed + ReadChanges();
     }
 
@@ -1006,14 +1084,23 @@ struct FRun {
         int32 Changed = Setup.Hosts == EHosts::Mass ? PollChanges(Time) : ReadChanges();
         if (Stage == Active) Changed += ReadDeaths(Through);
         if (!Changed) return;
+        if (Setup.bSourceDeath && SentStacks == Setup.Limit && ActiveStacks != SentStacks && !bSourceRemoved) {
+            const int32 Index = ById.FindChecked(Npc.Id);
+            UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy source_end=%d remaining=%d"), Index, Recipients[Index].Stacks);
+            if (!EndLifetime(Recipients[Index])) {
+                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy could not record source death"));
+                return;
+            }
+            Changed += ReadChanges();
+            Changed += ReadDeaths(Through);
+            if (!bSourceRemoved) {
+                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy source removal missed its death frame"));
+                return;
+            }
+        }
         if (Ended == Setup.Count && !Effects.Runtime.Num()) {
             ActiveStacks = 0;
             Stage = Expired;
-        }
-        if (Setup.bSourceDeath && SentStacks == Setup.Limit && ActiveStacks != SentStacks && !bSourceRemoved
-            && !EndSourceLifetime()) {
-            UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy could not record source death"));
-            return;
         }
         if (ActiveStacks != SentStacks) {
             UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy decay=%d remaining=%d dispatch_lag_ms=%.4f"),
@@ -1030,8 +1117,8 @@ struct FRun {
                 Native.CheckRetention(Recipients, *Registry);
             }
             CSV_EVENT_GLOBAL(TEXT("MassAbilityExpired"));
-            UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy expired=%d deaths=%d cancelled_stacks=%d delivery_lag_ms=%.3f"),
-                Ended - Deaths, Deaths, RemovedStacks, (Time - FTimespan(Setup.Deadline(LastCast, 0))).GetTotalMilliseconds());
+            UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy expired=%d deaths=%d excluded=%d cancelled_stacks=%d delivery_lag_ms=%.3f"),
+                Ended - Deaths - Excluded, Deaths, Excluded, RemovedStacks, (Time - FTimespan(Setup.Deadline(LastCast, 0))).GetTotalMilliseconds());
         }
     }
 
@@ -1183,6 +1270,7 @@ struct FObserver {
     bool bStarted = false;
     bool bActive = false;
     bool bJoinedActive = false;
+    bool bCheckedEligibility = false;
     bool bCheck = false;
     bool bRecover = false;
     bool bFinished = false;
@@ -1329,6 +1417,19 @@ struct FObserver {
                     }
                 }
                 UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy resumed_layers=%d previous_deaths=%d"), ActiveStacks, Expirations);
+            }
+            if (!bCheckedEligibility) {
+                for (int32 I = Region.First; I < Region.End; ++I) {
+                    const auto Exclusion = Data.Read({Row(I), Unavailable});
+                    if (!Exclusion) continue;
+                    if (*Exclusion != 1 || (bStarted && !Remaining[I])) return false;
+                    if (bStarted) {
+                        Remaining[I] = 0;
+                        ++Expirations;
+                    }
+                    UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy observed_excluded=%d"), I);
+                }
+                bCheckedEligibility = true;
             }
             // A cell can lose its last recipient while the cast continues elsewhere.
             if (Expirations == Region.Num()) ActiveStacks = int32(Scheduled);

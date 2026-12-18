@@ -161,7 +161,7 @@ struct FSustainedTrial {
     }
 
     FMassAbilityRows View(FRow& Row) const {
-        return {MakeArrayView(Row.Values, Program.NumValues()), MakeArrayView(&Row.Input, 1)};
+        return {MakeArrayView(Row.Values, Program.NumValues()), MakeArrayView(&Row.Input, Program.NumInputs())};
     }
 
     static FMassAbilityLimit Fixed(float Value, bool bDiscard) {
@@ -209,14 +209,30 @@ struct FSustainedTrial {
         Buff.Reapply = EMassEffectReapply(Policy.Reapply);
         Buff.Expiry = EMassEffectExpiry(Policy.Expiry);
         Buff.bResetPeriod = Policy.bResetPeriod;
+        Buff.bScaleWithStacks = Trial.Effect.bFactorInStackCount;
+        Buff.bExecuteOnApply = Policy.bExecuteOnApply;
+        Buff.Resume = EMassEffectResume(Policy.Resume);
+        Buff.Period.Fixed = Trial.Effect.Period.GetValueAtLevel(1.f);
+        Buff.GrantedTags = Trial.Effect.GetGrantedTags();
+        if (Trial.Modifier.ModifierOp != EGameplayModOp::AddBase
+            || Trial.Effect.DurationMagnitude.GetMagnitudeCalculationType() != EGameplayEffectMagnitudeCalculation::SetByCaller
+            || Trial.Modifier.ModifierMagnitude.GetMagnitudeCalculationType() != EGameplayEffectMagnitudeCalculation::SetByCaller) {
+            Error = FText::FromString(TEXT("The effect needs one additive change with a caller amount and duration."));
+            return false;
+        }
         Buff.Duration.Value = Trial.Effect.DurationMagnitude.GetSetByCallerFloat().DataTag;
         Caller = Trial.Modifier.ModifierMagnitude.GetSetByCallerFloat().DataTag;
-        Buff.Modifiers.Add({Stat->StatTag, EMassAbilityOperation::AddBase, 1.f, Caller});
+        if (!Caller.IsValid() || !Buff.Duration.Value.IsValid()) {
+            Error = FText::FromString(TEXT("Both caller values need tags."));
+            return false;
+        }
+        if (Buff.Period.Fixed > 0.f) Buff.Outputs.Add({Stat->StatTag, EMassAbilityOperation::AddBase, 1.f, {}, Caller});
+        else Buff.Modifiers.Add({Stat->StatTag, EMassAbilityOperation::AddBase, 1.f, Caller});
         FMassAbilityParameter Parameters[Slots]{{Stat->StatTag}, {Caller, Trial.Magnitude}, {Buff.Duration.Value, Trial.Duration}};
         if (!BindLimits(Registry, Trial.Modifier.Attribute, Parameters, Error)) return false;
         const auto Layout = MakeArrayView(Parameters, Maximum.IsValid() ? int32(Slots) : int32(Capacity));
         const auto Specs = MakeArrayView(&Buff, 1);
-        if (!Program.CompileViews(Layout, {}, Error, Specs) || !Runtime.Compile(Specs, Error)) return false;
+        if (!Program.CompileViews(Layout, {}, Error, Specs) || Program.NumInputs() > 1 || !Runtime.Compile(Specs, Error)) return false;
         Runtime.Reserve(Grants, 1);
         Runtime.ReserveCaptures(0, Grants);
         Work.Reserve(Program.NumValues(), Program.NumInputs());
@@ -232,20 +248,21 @@ struct FSustainedTrial {
         return Program.SetBase(View(Source), Caller, Value, Work);
     }
 
-    bool Resolve(FRow& Row, const UE::MassAbilities::FEffectEvent& Event) {
+    bool Resolve(FRow& Row, const UE::MassAbilities::FEffectDelivery& Event) {
         using namespace UE::MassAbilities;
         FGameplayTag Signal;
         if (!Runtime.Resolve(Event, View(Row), {}, [](int32, float&) { return true; }, Signal)) return false;
-        Row.Handle = Event.Effect.Handle;
-        Row.Stacks -= Event.PreviousStacks;
-        if (Event.Change != EEffectChange::Removed && Event.Change != EEffectChange::Expired) Row.Stacks += Event.Effect.Spec.Stacks;
+        const auto& Update = Event.Get();
+        Row.Handle = Update.Effect.Handle;
+        Row.Stacks -= Update.PreviousStacks;
+        if (Update.Change != EEffectChange::Removed && Update.Change != EEffectChange::Expired) Row.Stacks += Update.Effect.Spec.Stacks;
         return true;
     }
 
     bool Resolve(FRow& Row, UE::MassAbilities::FParticipant Target, const UE::MassAbilities::FEffectRequest* Request = nullptr) {
-        UE::MassAbilities::FEffectEvent Event;
-        if (!Runtime.Poll(Runtime.GetTime(), Event) || Event.Effect.Spec.Target != Target) return false;
-        if (Request && (Event.Effect.Spec.Source != Request->Source || Event.Effect.Spec.Context != Request->Context)) return false;
+        UE::MassAbilities::FEffectDelivery Event;
+        if (!Runtime.Poll(Runtime.GetTime(), Event) || Event.Get().Effect.Spec.Target != Target) return false;
+        if (Request && (Event.Get().Effect.Spec.Source != Request->Source || Event.Get().Effect.Spec.Context != Request->Context)) return false;
         return Resolve(Row, Event);
     }
 
