@@ -199,6 +199,13 @@ public:
                                const AActor *IgnoreSource = nullptr, const AActor *TargetActor = nullptr,
                                bool bApplyHeightOffset = false);
 
+    /** Visit unordered Mass matches for a caller that owns ranking. Disable actors and leave MaxResults at zero.
+     * Keep the grid unchanged during the visit. Returns false for an unsupported filter or unavailable query.
+     */
+    static bool VisitMassSphere(const FMythicCombatQueryContext &Context, const FVector &Center, float Radius,
+                                const FMythicCombatQueryFilter &Filter,
+                                TFunctionRef<void(FMassEntityHandle, const FMythicEntityId &)> Visit);
+
     static void QuerySphere(const UWorld &World, const FVector &Center, float Radius,
                             const FMythicCombatQueryFilter &Filter, TArray<FMythicCombatQueryHit> &OutHits);
 

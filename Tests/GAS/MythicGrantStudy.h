@@ -45,8 +45,8 @@ struct FStatusReaction {
         Spec.Cooldown.Fixed = Rule.InternalCooldown;
         Spec.Magnitude = Parameter(Rule.MagnitudeParameter, Rule.Magnitude);
         Spec.Duration = Parameter(Rule.DurationParameter, Rule.Duration);
-        Spec.Radius = Parameter(Rule.RadiusParameter, Rule.Radius);
-        Spec.MaxTargets = Rule.MaxTargets;
+        Spec.Targeting.Radius = Parameter(Rule.RadiusParameter, Rule.Radius);
+        Spec.Targeting.MaxTargets = Rule.MaxTargets;
         const auto &Gate = Rule.Condition;
         Spec.Owner = Gate.SourceQuery;
         Spec.TargetTags = Gate.TargetQuery;

@@ -133,7 +133,8 @@ struct FCatalogue {
                     [&](const UE::MassAbilities::FReactionResponse &Response) {
                         bMatches = Response.Grant.Handle == Reaction.Grant.Handle && Response.Tag == Rule.StatusToApply
                             && Response.Target == (bSelf ? Reaction.Grant.Owner : Partner) && Response.Duration == Rule.Duration
-                            && Response.Radius == Rule.Radius && Response.MaxTargets == Rule.MaxTargets && Response.Magnitude == Rule.Magnitude;
+                            && Response.Targets.Radius == Rule.Radius && Response.Targets.MaxTargets == Rule.MaxTargets
+                            && Response.Magnitude == Rule.Magnitude;
                         const auto Clause = Branch(Response.Count);
                         const auto Resist = Rolls.Branch(Clause).Branch(0).Roll(MythicCombat::ERollLane::ResistTrigger);
                         if (!MythicCombat::RollSucceeds(UMythicGA_Triggered::SurviveChanceFromResistance(Attempt.Resistance), Resist)

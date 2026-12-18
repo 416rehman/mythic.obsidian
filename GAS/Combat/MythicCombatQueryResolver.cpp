@@ -730,42 +730,50 @@ bool EvaluateMassGridItem(const UWorld &World, const FQueryServices &Services, c
                                    Resolved.EntityId, nullptr, OutMatch.ImpactPoint, bCheckLOS);
 }
 
+template <typename Visitor>
+void VisitSphereMatches(const FQueryServices &Services, const UWorld &World, const FVector &Center, const float Radius,
+                        const FMythicCombatQueryFilter &Filter, const FMythicEntityId &ResolvedSourceId, Visitor Visit) {
+    const float SafeRadius = FMath::Max(Radius, Services.Settings.MinQueryExtentCm);
+    const FBox Bounds = FBox::BuildAABB(Center, FVector(SafeRadius + Services.GridExtraPadCm));
+    auto TestSphere = [&Center, Radius](const FMythicCombatCapsule &Capsule, FVector &OutPoint,
+                                        FVector &OutNormal, float &OutDist) {
+        return IntersectSphereUnchecked(Center, Radius, Capsule, OutPoint, OutNormal, OutDist);
+    };
+    struct FSphereSink {
+        const UWorld &World;
+        const FQueryServices &Services;
+        const FMythicCombatQueryFilter &Filter;
+        const FMythicEntityId &SourceId;
+        const FVector &Center;
+        decltype(TestSphere) &Geometry;
+        Visitor &Emit;
+
+        void Add(const FMassNavigationObstacleItem &Item) {
+            if (!Item.Entity.IsSet()) {
+                return;
+            }
+            FFilteredMassMatch Match;
+            if (EvaluateMassGridItem(World, Services, Item.Entity, Filter, SourceId, Center, Geometry, Match)) {
+                Emit(Item.Entity, Match);
+            }
+        }
+    } Sink{World, Services, Filter, ResolvedSourceId, Center, TestSphere, Visit};
+
+    Services.ObstacleGrid->QuerySmall(Bounds, Sink);
+}
+
 void QuerySphereToOutputs(const FQueryServices &Services, const UWorld &World, const FVector &Center, const float Radius,
                           const FMythicCombatQueryFilter &Filter, const FMythicEntityId &ResolvedSourceId,
                           TArray<FMythicCombatQueryHit> &OutCombatHits, TArray<FMythicCombatQueryHit> *OutResourceHits) {
-    const float SafeRadius = FMath::Max(Radius, Services.Settings.MinQueryExtentCm);
-
     if (Filter.bIncludeMassEntities && Services.EntityManager && Services.ObstacleGrid) {
-        const FBox Bounds = FBox::BuildAABB(Center, FVector(SafeRadius + Services.GridExtraPadCm));
-        auto TestSphere = [&Center, Radius](const FMythicCombatCapsule &Capsule, FVector &OutPoint,
-                                            FVector &OutNormal, float &OutDist) {
-            return IntersectSphereUnchecked(Center, Radius, Capsule, OutPoint, OutNormal, OutDist);
-        };
-        struct FSphereSink {
-            const UWorld &World;
-            const FQueryServices &Services;
-            const FMythicCombatQueryFilter &Filter;
-            const FMythicEntityId &SourceId;
-            const FVector &Center;
-            decltype(TestSphere) &Geometry;
-            TArray<FMythicCombatQueryHit> &OutCombatHits;
-
-            void Add(const FMassNavigationObstacleItem &Item) {
-                if (!Item.Entity.IsSet()) {
-                    return;
-                }
-                FFilteredMassMatch Match;
-                if (EvaluateMassGridItem(World, Services, Item.Entity, Filter, SourceId, Center, Geometry, Match)) {
-                    FMythicCombatQueryHit &Hit = OutCombatHits.AddDefaulted_GetRef();
-                    AssignMassMatchToHit(Item.Entity, Match, Hit);
-                }
-            }
-        } Sink{World, Services, Filter, ResolvedSourceId, Center, TestSphere, OutCombatHits};
-
-        Services.ObstacleGrid->QuerySmall(Bounds, Sink);
+        VisitSphereMatches(Services, World, Center, Radius, Filter, ResolvedSourceId,
+            [&](FMassEntityHandle Entity, const FFilteredMassMatch &Match) {
+                AssignMassMatchToHit(Entity, Match, OutCombatHits.AddDefaulted_GetRef());
+            });
     }
 
     if (Filter.bIncludeActors) {
+        const float SafeRadius = FMath::Max(Radius, Services.Settings.MinQueryExtentCm);
         const FBox PhysicsQueryBounds = FBox::BuildAABB(Center, FVector(SafeRadius));
         if (!ShouldRunPhysicsActorQuery(Services, Filter.ObjectQueryParams, PhysicsQueryBounds)) {
             return;
@@ -1517,6 +1525,18 @@ bool FMythicCombatQueryResolver::HasLineOfSight(const FMythicCombatQueryContext 
         ? Context.QueryRunner->Settings.LineOfSightHeightOffsetCm
         : (GetDefault<UMythicCombatSettings>() ? GetDefault<UMythicCombatSettings>()->CombatQuery.LineOfSightHeightOffsetCm : 0.0f);
     return HasLineOfSightInternal(*Context.World, Context.ProxyActor, OffsetCm, From, To, IgnoreSource, TargetActor, bApplyHeightOffset);
+}
+
+bool FMythicCombatQueryResolver::VisitMassSphere(const FMythicCombatQueryContext &Context, const FVector &Center, float Radius,
+        const FMythicCombatQueryFilter &Filter, TFunctionRef<void(FMassEntityHandle, const FMythicEntityId &)> Visit) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_VisitMassSphere);
+    if (!Context.World || Center.ContainsNaN() || !FMath::IsFinite(Radius) || Radius < 0.f
+        || !Filter.bIncludeMassEntities || Filter.bIncludeActors || Filter.MaxResults != 0) return false;
+    const FQueryServices Services = ServicesFromContext(Context);
+    if (!Services.EntityManager || !Services.ObstacleGrid) return false;
+    VisitSphereMatches(Services, *Context.World, Center, Radius, Filter, ResolveFilterSourceEntityId(Filter),
+        [&](FMassEntityHandle Entity, const FFilteredMassMatch &Match) { Visit(Entity, Match.EntityId); });
+    return true;
 }
 
 void FMythicCombatQueryResolver::QuerySphere(const UWorld &World, const FVector &Center, const float Radius,

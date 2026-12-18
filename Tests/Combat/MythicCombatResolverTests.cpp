@@ -371,6 +371,22 @@ bool FMythicCombatResolverParityTest::RunTest(const FString &Parameters) {
 
     FMythicCombatQueryResolver::QuerySphere(SnapshotCtx, MassOrigin + AimHeightOffset, 450.0f, ForwardSphereMass, CtxAoE);
     TestEqual(TEXT("context cone AoE count matches"), CtxAoE.Num(), MassAoE.Num());
+    int32 Visited = 0;
+    const auto Gather = [&](FMythicCombatQueryFilter Filter) {
+        return FMythicCombatQueryResolver::VisitMassSphere(SnapshotCtx, MassOrigin + AimHeightOffset, 450.f, Filter,
+            [&](FMassEntityHandle Entity, const FMythicEntityId &Id) {
+                ++Visited;
+                TestTrue(TEXT("The visitor keeps the visible generation and identity"),
+                    CtxAoE.Num() == 1 && Entity == CtxAoE[0].MassEntity && Id == CtxAoE[0].EntityId);
+            });
+    };
+    auto Limited = ForwardSphereMass;
+    Limited.MaxResults = 1;
+    TestFalse(TEXT("The visitor rejects a competing target limit"), Gather(Limited));
+    TestFalse(TEXT("Actor contacts require the unified query"), Gather(UnifiedFilter));
+    TestEqual(TEXT("Unsupported filters produce no partial set"), Visited, 0);
+    TestTrue(TEXT("Visit the same cone with line of sight"), Gather(ForwardSphereMass));
+    TestEqual(TEXT("Every matching subject reaches the selector"), Visited, CtxAoE.Num());
 
     TArray<FMythicCombatQueryHit> CtxDedupHits;
     FMythicCombatQueryResolver::QuerySphere(SnapshotCtx, SharedCenter, Radius, UnifiedFilter, CtxDedupHits);
