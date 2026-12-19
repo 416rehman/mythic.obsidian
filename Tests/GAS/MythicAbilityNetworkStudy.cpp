@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
+#include "Async/ParallelFor.h"
 #include "Engine/NetConnection.h"
 #include "EngineUtils.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
@@ -115,6 +116,8 @@ struct FScenario {
     bool bTargetDeath = false;
     bool bChain = false;
     bool bContacts = false;
+    bool bVerifyContacts = false;
+    int32 ContactParts = 1;
     bool bImpacts = false;
     bool bFollowUps = false;
     int32 Stamina = 0;
@@ -153,6 +156,10 @@ struct FScenario {
         if (FParse::Param(Args, TEXT("MythicStudyPrivate"))) Hosts = EHosts::Private;
         if (FParse::Param(Args, TEXT("MythicStudyFull"))) Hosts = EHosts::Full;
         bContacts = FParse::Param(Args, TEXT("MythicStudyContacts"));
+        bVerifyContacts = FParse::Param(Args, TEXT("MythicVerifyContacts"));
+        FParse::Value(Args, TEXT("MythicStudyContactParts="), ContactParts);
+        if (ContactParts < 1 || (bVerifyContacts && ContactParts == 1)
+            || (ContactParts > 1 && (!bContacts || Hosts != EHosts::Mass || ContactParts > Count))) return false;
         FParse::Value(Args, TEXT("MythicStudyPlayerShare="), PlayerShare);
         FParse::Value(Args, TEXT("MythicStudyNpcShare="), NpcShare);
         if (!FMath::IsFinite(PlayerShare) || !FMath::IsFinite(NpcShare) || Share(true) <= 0.f || Share(false) <= 0.f) return false;
@@ -696,14 +703,64 @@ struct FContactStudy {
         int32 Npc = 0;
     };
 
+    struct FContact {
+        int32 Index = INDEX_NONE;
+        int32 TagEnd = 0;
+        int32 MeasureEnd = 0;
+        float Damage = 0.f;
+        bool bRear = false;
+        bool bCritical = false;
+        bool bBonus = false;
+    };
+
+    struct FRange {
+        FMythicImpactRules Rules;
+        FConversionResult Converted;
+        TArray<FContact> Hits;
+        TArray<FGameplayTag> Tags;
+        TArray<TPair<FGameplayTag, float>> Measures;
+        bool bReady = false;
+
+        void Begin(int32 Count) {
+            bReady = false;
+            Hits.Reset(Count);
+            Tags.Reset();
+            Measures.Reset();
+        }
+
+        void StoreEvent(FContact &Hit) {
+            Tags.Append(Rules.Settled.Action.GetGameplayTagArray());
+            Hit.TagEnd = Tags.Num();
+            for (const auto &Pair : Rules.Measurements) Measures.Add(Pair);
+            Hit.MeasureEnd = Measures.Num();
+        }
+
+        void ReadEvent(int32 Offset, FMythicImpactRules &Out) const {
+            const auto &Hit = Hits[Offset];
+            Out.Settled.Action.Reset();
+            Out.Measurements.Reset();
+            for (int32 I = Offset ? Hits[Offset - 1].TagEnd : 0; I < Hit.TagEnd; ++I) {
+                Out.Settled.Action.AddTagFast(Tags[I]);
+            }
+            for (int32 I = Offset ? Hits[Offset - 1].MeasureEnd : 0; I < Hit.MeasureEnd; ++I) {
+                Out.Measurements.Add(Measures[I].Key, Measures[I].Value);
+            }
+        }
+
+        SIZE_T BufferBytes() const {
+            return Hits.GetAllocatedSize() + Tags.GetAllocatedSize() + Measures.GetAllocatedSize();
+        }
+    };
+
+    TArray<FRange> Ranges;
     TArray<FRow> Rows;
     TUniquePtr<FImpactBatch> Impacts;
     TUniquePtr<FFollowUps> FollowUps;
     TWeakObjectPtr<APlayerController> Driver;
-    FMythicImpactRules Rules;
+    FMythicImpactRules QueuedRules;
+    FRange Reference;
     FEventCapture Launch;
     TMap<FGameplayTag, float> Units;
-    FConversionResult Converted;
     int32 Nearby = 0;
     int32 Distant = 0;
     bool bProtected = false;
@@ -752,14 +809,14 @@ struct FContactStudy {
         double Injury = 0.;
         Nearby = Distant = 0;
         if (FollowUps && !FollowUps->Begin()) return false;
-        for (int32 I = 0; I < Rows.Num(); ++I) {
-            if (Records[I].bUnavailable || Row(I) == Source.Subject) continue;
-            ++Tested;
-            auto &Hit = Rows[I];
+        const auto Eligible = [&](int32 I) { return !Records[I].bUnavailable && Row(I) != Source.Subject; };
+        const auto Resolve = [&](int32 I, FRange &Range, FContact &Contact) {
+            const auto &Hit = Rows[I];
+            auto &Rules = Range.Rules;
+            auto &Converted = Range.Converted;
             const FVector Travel = Hit.Body.GetLocation() - From;
             const bool bBehind = !Travel.GetSafeNormal().IsZero()
                 && FVector::DotProduct(Travel, Hit.Body.TransformVectorNoScale(FVector::ForwardVector)) > 0.;
-            if (bBehind) ++Rear;
             const auto Pair = FGuid::Combine(Source.Id.GetAuthorityGuid(), Records[I].Id.GetAuthorityGuid());
             const MythicCombat::FHitRollKey Key{Pair, uint32(Source.Attempts)};
             FMythicHitIntent Intent;
@@ -775,18 +832,80 @@ struct FContactStudy {
             if (Rules.Settled.Action.HasTagExact(GAS_HIT_TALENT) != bBonus
                 || Result.FindRef(GAS_SETBYCALLER_GENERIC) != 1.f || ExtraUnits != (bBonus ? Setup.Share(bPlayer) : 0.f)
                 || Source.Sets.Values[Casts.ShareSlot].Current != 0.f) return false;
+            Contact.Index = I;
+            Contact.bRear = bBehind;
+            Contact.bCritical = Intent.bEnabled;
+            Contact.bBonus = bBonus;
             if (Impacts) {
                 const float Amount = Setup.BaseDamage * (Intent.bEnabled ? Impacts->Critical : 1.f);
-                const float Damage = Amount * (Result.FindRef(GAS_SETBYCALLER_GENERIC) + ExtraUnits);
+                Contact.Damage = Amount * (Result.FindRef(GAS_SETBYCALLER_GENERIC) + ExtraUnits);
+            }
+            return true;
+        };
+        const auto Deliver = [&](const FContact &Contact, const FMythicImpactRules &Rules) {
+            const int32 I = Contact.Index;
+            ++Tested;
+            if (Contact.bRear) ++Rear;
+            if (Impacts) {
+                const float Damage = Contact.Damage;
                 if (!Impacts->Apply(I, Source, Damage, Absorbed, Injury)) return false;
                 if (FollowUps && !FollowUps->OnHit(Setup, *Casts.Loadout, Source, I, Local.Contains(I),
                         Rules, Damage, *Impacts, Absorbed, Injury)) return false;
             }
-            if (bBonus) {
-                ++(bPlayer ? Hit.Player : Hit.Npc);
+            if (Contact.bBonus) {
+                ++(bPlayer ? Rows[I].Player : Rows[I].Npc);
                 ++(Local.Contains(I) ? Nearby : Distant);
             }
+            return true;
+        };
+
+        int32 Checked = 0;
+        SIZE_T Bytes = 0;
+        if (Ranges.Num() == 1) {
+            for (int32 I = 0; I < Rows.Num(); ++I) {
+                if (!Eligible(I)) continue;
+                FContact Hit;
+                if (!Resolve(I, Ranges[0], Hit) || !Deliver(Hit, Ranges[0].Rules)) return false;
+            }
+        } else {
+            // Only these independent rolls share one snapshot. Triggered skills spend from the same balance in target order.
+            {
+                TRACE_CPUPROFILER_EVENT_SCOPE(MassAbility_ResolveContacts);
+                ParallelFor(TEXT("MythicContactRanges"), Ranges.Num(), 1, [&](int32 Part) {
+                    auto &Range = Ranges[Part];
+                    const int32 Start = int32(int64(Part) * Rows.Num() / Ranges.Num());
+                    const int32 End = int32(int64(Part + 1) * Rows.Num() / Ranges.Num());
+                    Range.Begin(End - Start);
+                    for (int32 I = Start; I < End; ++I) {
+                        if (!Eligible(I)) continue;
+                        auto &Hit = Range.Hits.AddDefaulted_GetRef();
+                        if (!Resolve(I, Range, Hit)) return;
+                        if (FollowUps) Range.StoreEvent(Hit);
+                    }
+                    Range.bReady = true;
+                });
+            }
+            for (const auto &Range : Ranges) if (!Range.bReady) return false;
+            TRACE_CPUPROFILER_EVENT_SCOPE(MassAbility_DeliverContacts);
+            for (const auto &Range : Ranges) {
+                Bytes += Range.BufferBytes();
+                for (int32 Offset = 0; Offset < Range.Hits.Num(); ++Offset) {
+                    const auto &Hit = Range.Hits[Offset];
+                    if (FollowUps) Range.ReadEvent(Offset, QueuedRules);
+                    if (Setup.bVerifyContacts) {
+                        FContact Test;
+                        if (!Resolve(Hit.Index, Reference, Test) || Hit.Damage != Test.Damage || Hit.bBonus != Test.bBonus
+                            || Hit.bCritical != Test.bCritical || Hit.bRear != Test.bRear) return false;
+                        if (FollowUps && (QueuedRules.Settled.Action != Reference.Rules.Settled.Action
+                            || !QueuedRules.Measurements.OrderIndependentCompareEqual(Reference.Rules.Measurements))) return false;
+                        ++Checked;
+                    }
+                    if (!Deliver(Hit, QueuedRules)) return false;
+                }
+            }
         }
+        UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy contact_parts=%d checked_hits=%d buffer_bytes=%llu"),
+            Ranges.Num(), Checked, uint64(Bytes));
         UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy contacts=%d player=%d protected=%d talent=%d rear=%d nearby=%d distant=%d"),
             Tested, bPlayer, bProtected, bTalent, Rear, Nearby, Distant);
         if (Impacts) {
@@ -1199,6 +1318,7 @@ struct FRun {
             || !Casts.Equip(Npc.Subject, Npc.Sets, &Setup)) return false;
         if (Setup.bContacts) {
             Contacts.Rows.SetNum(Recipients.Num());
+            Contacts.Ranges.SetNum(Setup.ContactParts);
             Contacts.Units.Add(GAS_SETBYCALLER_GENERIC, 1.f);
         }
         const int32 Initial = Living->NumActiveHusks();
