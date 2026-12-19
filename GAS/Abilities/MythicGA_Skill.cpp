@@ -379,7 +379,7 @@ void UMythicGA_Skill::GatherTargets(const FMythicSkillShape &Scaled, const FVect
     OutHits.Reserve(Selected.Num());
     for (const int32 Index : Selected) {
         auto &Hit = *Candidates[Index];
-        if (Hit.ClaimTarget(*World)) OutHits.Add(Hit.ToHitResult());
+        if (Hit.ClaimTarget(*World)) OutHits.Add(Hit.ToHitResult(Origin));
     }
 }
 

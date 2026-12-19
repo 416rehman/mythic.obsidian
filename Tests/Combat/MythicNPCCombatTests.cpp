@@ -323,7 +323,7 @@ bool FMythicHuskLeaseTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("a confirmed Mass hit claims one live GAS host"), Husk && Living.FindHusk(Entity) == Husk)) return false;
     TestEqual(TEXT("a matching warmed grant avoids a spawn"), Living.NumHusks(), Warm);
     TestTrue(TEXT("the hit resolves to the same ASC throughout the lease"),
-        Hit.ClaimTarget(*Fixture.World) == Husk && Hit.ToHitResult().GetActor() == Husk && Husk->GetActivation()
+        Hit.ClaimTarget(*Fixture.World) == Husk && Hit.ToHitResult(Husk->GetActorLocation()).GetActor() == Husk && Husk->GetActivation()
         && Husk->Health().GetEntityId() == Id && Husk->Health().GetHealth() > 0.f);
     TestEqual(TEXT("A claimed target has no NPC pawn"), MythicTestIdentity::CountNpcPawns(*Fixture.World), 0);
     const auto &ASC = Husk->Abilities();

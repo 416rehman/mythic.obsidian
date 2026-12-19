@@ -108,9 +108,7 @@ bool UMythicNpcStrikeAbility::Contact(const FAttackHitSample &Sample, const FAtt
         Contact.Actor = Victim;
         if (Victim) Contact.Component = Cast<UPrimitiveComponent>(Victim->GetRootComponent());
         if (!Contact.ClaimTarget(*Source->GetWorld())) return false;
-        Hit = Contact.ToHitResult();
-        Hit.TraceStart = Start;
-        Hit.TraceEnd = Contact.ImpactPoint;
+        Hit = Contact.ToHitResult(Start);
     } else {
         const auto *Notify = Sample.Notify.Get();
         if (!Notify || !Weapon.IsValid() || Weapon.Get() != FMythicNpcCombat::AttackWeapon(Source, GetClass())) return true;
@@ -128,7 +126,7 @@ bool UMythicNpcStrikeAbility::Contact(const FAttackHitSample &Sample, const FAtt
                 : Candidate.Actor.Get() == Victim;
         });
         if (!Found || !Found->ClaimTarget(*Source->GetWorld())) return false;
-        Hit = Found->ToHitResult();
+        Hit = Found->ToHitResult(Start);
     }
     TGuardValue<bool> Dispatch(bResolving, true);
     ApplyDamageContainerNative(MythicWeaponDamage::MakeDamageContainer(), {Hit}, {}, INDEX_NONE, Reach <= 0.f);

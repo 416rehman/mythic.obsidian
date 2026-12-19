@@ -95,6 +95,7 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
             return;
         }
         auto Sample = Sweep(Attacker->GetActorTransform(), Previous);
+        const FVector Origin = Sample.AttackerTransform.GetLocation();
         // Apply the section limit after filtering out non-combat actors.
         Sample.MaxTargets = 0;
 
@@ -123,7 +124,7 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
                 if (OutHits.Num() >= Remaining) break;
                 if (!bResources && Contacts.Contains(Hit.EntityId)) continue;
                 // Both sample centers can be beyond a wall. Trace from the attacker's body before leasing a target.
-                if (!FMythicCombatQueryResolver::HasLineOfSight(*World, Sample.AttackerTransform.GetLocation(),
+                if (!FMythicCombatQueryResolver::HasLineOfSight(*World, Origin,
                     Hit.ImpactPoint, Attacker, Hit.Actor.Get(), false)) {
                     UE_LOG(LogMythicContact, Verbose, TEXT("occluded=%s"), *Hit.EntityId.ToDebugString());
                     continue;
@@ -133,7 +134,7 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
                     UE_LOG(LogMythicContact, Verbose, TEXT("claim=%s actor=%s"), *Hit.EntityId.ToDebugString(), *GetNameSafe(Claimed));
                     if (!Claimed) continue;
                 }
-                auto Result = Hit.ToHitResult();
+                auto Result = Hit.ToHitResult(Origin);
                 if (!UMythicWeaponAttackAbility::IsHitAllowed(Result, SourceDomain, Attacker)) continue;
                 const auto Key = FMythicSwingTarget::FromHit(Result);
                 if (!Key.IsValid() || Contacts.Contains(Key)) continue;

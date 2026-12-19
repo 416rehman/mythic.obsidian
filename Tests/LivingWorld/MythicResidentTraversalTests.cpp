@@ -630,7 +630,7 @@ bool FMythicSameKindContactTest::RunTest(const FString&) {
         if (!TestTrue(TEXT("The identity is in the combat grid"), Contact && Contact->EntityId == Expected)) return false;
         auto* Body = Cast<AMythicNpcHusk>(Contact->ClaimTarget(*World));
         return TestTrue(TEXT("Contact still resolves after the background deadline"), Body && Body->GetEntityId() == Expected
-            && Contact->ToHitResult().GetActor() == Body && MythicTestIdentity::CountNpcPawns(*World) == 0);
+            && Contact->ToHitResult(Center).GetActor() == Body && MythicTestIdentity::CountNpcPawns(*World) == 0);
     };
     if (!CheckContact(Herd[0], First) || !CheckContact(Herd[1], Second)) return false;
     TestTrue(TEXT("A stale identity cannot reuse a lease"), !Living->ClaimHit(Herd[1], First));

@@ -98,7 +98,7 @@ struct MYTHIC_API FMythicCombatQueryHit {
 
     /** Acquire GAS only after the ability selects a target. Spatial queries stay read-only. */
     AActor *ClaimTarget(UWorld &World);
-    FHitResult ToHitResult() const;
+    FHitResult ToHitResult(const FVector &Origin) const;
 };
 
 struct MYTHIC_API FMythicCombatQueryFilter {

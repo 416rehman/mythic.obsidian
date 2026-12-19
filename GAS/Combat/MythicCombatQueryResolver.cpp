@@ -9,6 +9,7 @@
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
+#include "GAS/Combat/MythicImpactGeometry.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicCombatContactProxySubsystem.h"
@@ -1481,14 +1482,14 @@ AActor *FMythicCombatQueryHit::ClaimTarget(UWorld &World) {
     return Body;
 }
 
-FHitResult FMythicCombatQueryHit::ToHitResult() const {
+FHitResult FMythicCombatQueryHit::ToHitResult(const FVector &Origin) const {
     FHitResult Hit;
     Hit.bBlockingHit = bBlockingHit;
     Hit.Location = ImpactPoint;
     Hit.ImpactPoint = ImpactPoint;
     Hit.Normal = ImpactNormal;
     Hit.ImpactNormal = ImpactNormal;
-    Hit.Distance = Distance;
+    MythicCombat::SetImpactPath(Hit, Origin);
     Hit.Item = Item;
     Hit.FaceIndex = FaceIndex;
     Hit.BoneName = BoneName;

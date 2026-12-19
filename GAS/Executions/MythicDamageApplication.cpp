@@ -1,6 +1,7 @@
 
 
 #include "MythicDamageApplication.h"
+#include "GAS/Combat/MythicImpactTrial.h"
 #include "MythicDamageCalculation.h"
 #include "GAS/MythicStatContribution.h"
 #include "AbilitySystemComponent.h"
@@ -533,6 +534,9 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         MarkDamageExecutionAborted(OutExecutionOutput);
         return;
     }
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    FMythicImpactTrial::Apply(*SourceASC, *TargetASC, *MythicContext);
+#endif
     const FMythicTargetDamageRules Recipient{*Origin};
     const auto &Statics = MythicDamageApplicationStatics();
     float OutgoingDamageMultiplier = 1.0f;

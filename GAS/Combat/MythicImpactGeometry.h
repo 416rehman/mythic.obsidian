@@ -4,6 +4,14 @@
 
 namespace MythicCombat {
 
+// A contact without an origin would make facing and knockback depend on the map origin.
+inline void SetImpactPath(FHitResult &Hit, const FVector &Origin) {
+    Hit.TraceStart = Origin;
+    Hit.TraceEnd = Hit.ImpactPoint;
+    Hit.Distance = float(FVector::Dist(Origin, Hit.ImpactPoint));
+    Hit.Time = 1.f;
+}
+
 // Trace direction survives a projectile's source moving away before it lands.
 inline FVector Travel(const FHitResult *Trace) {
     return Trace ? FVector(Trace->ImpactPoint - Trace->TraceStart) : FVector::ZeroVector;

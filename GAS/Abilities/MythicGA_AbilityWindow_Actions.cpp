@@ -7,6 +7,7 @@
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/Combat/MythicImpactGeometry.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Executions/MythicCombatRoll.h"
@@ -179,6 +180,7 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyAbilityAction(AActor* T
     CurrentGeneration=Context->ReactionGeneration;
     ON_SCOPE_EXIT { if (Serial==ActivationId) CurrentGeneration=PreviousGeneration; };
     FHitResult Hit(Target,nullptr,Target->GetActorLocation(),FVector::UpVector);
+    MythicCombat::SetImpactPath(Hit, Origin);
     Context->AddHitResult(Hit,true);
     FGameplayEventData Pre;
     Pre.EventTag=GAS_EVENT_DMG_PRE; Pre.Instigator=WindowAvatar.Get(); Pre.Target=Target; Pre.ContextHandle=Occurrence;

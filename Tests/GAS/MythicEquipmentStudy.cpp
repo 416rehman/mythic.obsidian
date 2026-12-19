@@ -5,23 +5,35 @@
 #include "Algo/Reverse.h"
 #include "GameplayEffectAggregator.h"
 #include "GameFramework/GameModeBase.h"
+#include "GameModes/MythicCheatManager.h"
 #include "GAS/Abilities/MythicGA_Triggered.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GAS/Effects/MythicWeaponDamageEffects.h"
+#include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/MythicEffectProjection.h"
 #include "GAS/MythicTags_GAS.h"
+#include "HAL/IConsoleManager.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Itemization/Inventory/Fragments/Passive/AffixesFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/SocketsFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
+#include "Itemization/Inventory/MythicItemFactorySubsystem.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "MassAbilityLoadout.h"
 #include "MassAbilityReactionCheckpoint.h"
 #include "MassAbilitySet.h"
+#include "MassCommonFragments.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Misc/ScopeExit.h"
+#include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
+#include "Settings/MythicCombatSettings.h"
 #include "Tests/GAS/MythicAbilityStudyTimings.h"
 #include "Tests/GAS/MythicEffectStudy.h"
+#include "Tests/GAS/MythicPaymentStudy.h"
 #include "Tests/Itemization/MythicNpcEquipmentFixture.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
@@ -466,28 +478,36 @@ struct FTalentTransfer {
     }
 };
 
-void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
-    auto *World = Game.GetWorld();
-    if (!Test.TestTrue(TEXT("Authority game mode"), World && World->SetGameMode(FURL()))) return;
+AMythicPlayerState *CreateWearer(FAutomationTestBase &Test, UWorld *World) {
+    if (!Test.TestTrue(TEXT("Authority game mode"), World && World->SetGameMode(FURL()))) return nullptr;
     if (!World->AreActorsInitialized()) World->InitializeActorsForPlay(FURL());
     auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto *Controller = World->SpawnActor<AMythicPlayerController>(World->GetAuthGameMode()->PlayerControllerClass);
-    if (!Test.TestTrue(TEXT("Authority and resident systems"), Controller && Living && Living->IsSystemActive())) return;
+    if (!Test.TestTrue(TEXT("Authority and resident systems"), Controller && Living && Living->IsSystemActive())) return nullptr;
     auto *Player = Controller->GetPlayerState<AMythicPlayerState>();
     if (!Player) {
         Player = World->SpawnActor<AMythicPlayerState>();
-        if (!Test.TestNotNull(TEXT("Player state"), Player)) return;
+        if (!Test.TestNotNull(TEXT("Player state"), Player)) return nullptr;
         Controller->PlayerState = Player;
         Player->SetOwner(Controller);
     }
     InitializeAbilityTestPlayer(Player, false);
     auto *PlayerAffixes = Player->GetAffixApplicationComponent();
     auto *Inventory = Player->GetEquipmentInventory();
-    if (!Test.TestTrue(TEXT("Player equipment"), PlayerAffixes && Inventory && Inventory->InventoryProfile)) return;
+    if (!Test.TestTrue(TEXT("Player equipment"), PlayerAffixes && Inventory && Inventory->InventoryProfile)) return nullptr;
     if (!PlayerAffixes->UActorComponent::IsRegistered()) PlayerAffixes->RegisterComponent();
     Inventory->InitializeSlots();
+    return Player;
+}
 
-    auto *Gear = CreateGift(Game, *Controller, RollSeed);
+void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
+    auto *World = Game.GetWorld();
+    auto *Player = CreateWearer(Test, World);
+    if (!Player) return;
+    auto *Inventory = Player->GetEquipmentInventory();
+    auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *PlayerAffixes = Player->GetAffixApplicationComponent();
+    auto *Gear = CreateGift(Game, *Player->GetOwner(), RollSeed);
     FGuard Guard;
     auto *Other = Guard.Admit(*Living, FVector::ZeroVector);
     if (!Test.TestNotNull(TEXT("Resident equipment"), Other)) return;
@@ -515,6 +535,18 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
     const auto *Talents = Gear->GetFragment<UTalentFragment>();
     if (!Test.TestNotNull(TEXT("Rolled talent source"), Talents)) return;
     auto &PlayerASC = *Player->GetMythicAbilitySystemComponent();
+    bool bCheckedBase = false;
+    for (const auto &Entry : Initial) {
+        const auto &Attribute = Entry.Key;
+        float BeforeGear, WithGear;
+        if (!PlayerAffixes->GetPermanentStatLayerValues(Attribute, BeforeGear, WithGear)) continue;
+        auto *Commands = NewObject<UMythicCheatManager>(Player->GetPlayerController());
+        Test.AddExpectedMessagePlain(Attribute.GetName() + TEXT(" is controlled by equipment or progression"), ELogVerbosity::Warning);
+        Commands->MythSetAttribute(Attribute.GetName(), WithGear == 0.f ? 1.f : 0.f);
+        bCheckedBase = Test.TestEqual(TEXT("A console edit preserves the equipped stat"), PlayerASC.GetNumericAttributeBase(Attribute), WithGear);
+        break;
+    }
+    if (!Test.TestTrue(TEXT("The transfer exercises a permanent bonus"), bCheckedBase)) return;
     const int32 Active = Listeners(PlayerASC, Talents);
     if (!Test.TestTrue(TEXT("The worn item grants passive listeners"), Active > 0)) return;
     const FParticipant Human{1, uint32(Player->GetUniqueID())};
@@ -583,6 +615,140 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
     Test.AddInfo(FString::Printf(TEXT("EquipmentStudy seed=%llu player=%d resident=%d values=%d/%d listeners=%d independent=%d pinned=%d replies=%d named=%d"),
         RollSeed, First.Candidates.Num(), Second.Candidates.Num(), Initial.Num(), AfterTransfer.Num(), Active, OtherListeners, bPinned, Trial.Replies, Trial.Magnitudes.Num()));
 }
+
+void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
+    using Defense = UMythicAttributeSet_Defense;
+    using Life = UMythicAttributeSet_Life;
+    using Offense = UMythicAttributeSet_Offense;
+    auto *World = Game.GetWorld();
+    auto *Player = CreateWearer(Test, World);
+    if (!Player) return;
+    auto *Inventory = Player->GetEquipmentInventory();
+    auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Mode = IConsoleManager::Get().FindConsoleVariable(TEXT("Mythic.Abilities.Equipment"));
+    const auto &Items = UMythicCombatSettings::Get().ImpactEquipment;
+    if (!Test.TestTrue(TEXT("Configured equipment rules"), Mode && !Items.IsEmpty())) return;
+    const int32 Previous = Mode->GetInt();
+    ON_SCOPE_EXIT { Mode->SetWithCurrentPriority(Previous); };
+    auto *Avatar = World->SpawnActor<AMythicCharacter_Player>(FVector(12000., -18000., 500.), FRotator::ZeroRotator);
+    if (!Test.TestNotNull(TEXT("Player avatar"), Avatar)) return;
+    Player->GetPlayerController()->Possess(Avatar);
+    if (!Test.TestTrue(TEXT("Player owns this avatar"), Player->GetMythicAbilitySystemComponent()->GetAvatarActor() == Avatar)) return;
+
+    FGuard Guard;
+    auto *Other = Guard.Admit(*Living, Avatar->GetActorLocation() + Avatar->GetActorForwardVector() * 100.);
+    if (!Test.TestNotNull(TEXT("Resident inventory"), Other)) return;
+    FMythicCreateItemRequest Request;
+    Request.OwningActor = Player->GetOwner();
+    Request.ServerSeed = RollSeed;
+    Request.ItemDefinition = Items[0].Item.LoadSynchronous();
+    const auto Made = Game.GetSubsystem<UMythicItemFactorySubsystem>()->CreateItemReady(Request);
+    if (!Test.TestTrue(TEXT("Create the configured item"), Made.IsSuccess())) return;
+    auto *Gear = Made.Item.Get();
+    auto &Human = *Player->GetMythicAbilitySystemComponent();
+    auto &Resident = Guard.Actor->Abilities();
+    const auto &Manager = World->GetSubsystemChecked<UMassEntitySubsystem>()->GetEntityManager();
+    const auto Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Guard.Entity).GetTransform();
+    const int32 First = FindSlot(*Inventory, *Gear, EMythicInventorySlotDomain::Equipment);
+    const int32 Second = FindSlot(*Other, *Gear, EMythicInventorySlotDomain::Equipment);
+    if (!Test.TestTrue(TEXT("Both can wield the item"), First != INDEX_NONE && Second != INDEX_NONE)) return;
+    if (auto *Old = Other->GetItem(Second)) {
+        if (!Test.TestTrue(TEXT("Put the previous weapon away"), Stow(*Other, *Old))) return;
+    }
+    for (auto *ASC : {&Human, &Resident}) {
+        ASC->SetNumericAttributeBase(Defense::GetShieldAttribute(), 0.f);
+        ASC->SetNumericAttributeBase(Life::GetHealthAttribute(), ASC->GetNumericAttribute(Life::GetMaxHealthAttribute()));
+    }
+    const auto *Effect = MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject();
+    if (!Test.TestNotNull(TEXT("Weapon damage"), Effect)) return;
+    const auto Incident = Gear->GetItemInstanceGuid();
+    uint32 Strikes = 0;
+    MythicCombat::FHitRollKey Roll{Incident};
+    const auto Attack = [&](const TCHAR *Label, UMythicAbilitySystemComponent &Source, UMythicAbilitySystemComponent &Target,
+            const FTransform &Victim, FGameplayTag Origin, const FVector &LocalTravel, bool bCritical, bool bVeto = false) {
+        auto Handle = Source.MakeEffectContext();
+        auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
+        if (!Test.TestNotNull(Label, Hit)) return 0.f;
+        FMythicCombatQueryHit Contact;
+        Contact.ImpactPoint = Victim.GetLocation();
+        const FVector Start = Contact.ImpactPoint - Victim.TransformVectorNoScale(LocalTravel) * 100.;
+        const auto Trace = Contact.ToHitResult(Start);
+        Test.TestTrue(FString(Label) + TEXT(" preserves the path away from the world origin"),
+            Trace.TraceStart.Equals(Start) && Trace.TraceEnd.Equals(Trace.ImpactPoint)
+            && FMath::IsNearlyEqual(Trace.Distance, float(FVector::Distance(Start, Trace.ImpactPoint))));
+        Handle.AddHitResult(Trace);
+        Hit->DamageOrigin = Origin;
+        // Choose a connecting hit without changing the gear or its tracked defenses.
+        const float Dodge = MythicCombat::ClampProbability(Target.GetNumericAttribute(Defense::GetDodgeChanceAttribute()),
+            UMythicCombatSettings::Get().MaxDodgeChance);
+        if (!Test.TestTrue(TEXT("Target can be hit"), Dodge < 1.f)) return 0.f;
+        do {
+            ++Roll.HitIndex;
+        } while (MythicCombat::RollSucceeds(Dodge, MythicCombat::FHitRolls(Roll).Roll(MythicCombat::ERollLane::Dodge)));
+        Hit->HitRolls = Hit->SourceRolls = Roll;
+        ++Strikes;
+        if (bVeto) Hit->SetCriticalHit(false);
+        auto Snapshot = MakeShared<FMythicAbilityActionSnapshot>();
+        auto Stats = MakeShared<FMythicAbilityActionSource>();
+        Stats->Stats.Add(Offense::GetCriticalHitChanceAttribute(), 0.f);
+        Stats->Stats.Add(Offense::GetCriticalHitDamageAttribute(), MythicPaymentStudy::FImpactExecution::CriticalScale);
+        Stats->Stats.Add(Offense::GetOutgoingDamageMultiplierAttribute(), 1.f);
+        Snapshot->Source = Stats;
+        Snapshot->RolledDamage = 2.f;
+        Hit->ActionSnapshot = Snapshot;
+        const float Before = Target.GetNumericAttribute(Life::GetHealthAttribute());
+        FGameplayEffectSpec Spec(Effect, Handle, 1.f);
+        const bool bApplied = Source.ApplyGameplayEffectSpecToTarget(Spec, &Target).WasSuccessfullyApplied();
+        const float Lost = Before - Target.GetNumericAttribute(Life::GetHealthAttribute());
+        Test.TestTrue(FString(Label) + TEXT(" takes health"), bApplied && Hit->ResolvedDamage.bAccepted && Lost > 0.f);
+        Test.TestEqual(FString(Label) + TEXT(" matches the receipt"), Hit->ResolvedDamage.HealthLost, Lost, UE_KINDA_SMALL_NUMBER);
+        Test.TestEqual(Label, Hit->IsCriticalHit(), bCritical);
+        return Lost;
+    };
+    const FVector Rear = FVector::ForwardVector;
+    const auto Weapon = GAS_HIT_DIRECTWEAPON.GetTag();
+    const auto Natural = GAS_HIT_NATURALATTACK.GetTag();
+    Mode->SetWithCurrentPriority(0);
+    if (!Test.TestTrue(TEXT("Equip the player through inventory"), Inventory->TryTransferToSlot(Gear, First))) return;
+    const float Plain = Attack(TEXT("Disabled"), Human, Resident, Pose, Weapon, Rear, false);
+    Mode->SetWithCurrentPriority(2);
+    const float Extra = Attack(TEXT("Player from behind"), Human, Resident, Pose, Weapon, Rear, true);
+    Test.TestTrue(TEXT("Critical increases the actual loss"), Extra > Plain);
+    Attack(TEXT("Player head on"), Human, Resident, Pose, Weapon, -Rear, false);
+    Attack(TEXT("Player at the side"), Human, Resident, Pose, Weapon, FVector::RightVector, false);
+    Attack(TEXT("Explicit veto"), Human, Resident, Pose, Weapon, Rear, false, true);
+    Attack(TEXT("Other attack"), Human, Resident, Pose, Natural, Rear, true);
+    Attack(TEXT("Skill"), Human, Resident, Pose, GAS_HIT_SKILL, Rear, true);
+    Attack(TEXT("Secondary effect"), Human, Resident, Pose, GAS_HIT_TALENT, Rear, false);
+    UMythicItemInstance *Transfer[] = {Gear};
+    if (!Test.TestTrue(TEXT("Transfer to the resident's pack"), Other->TryInsertItemsIntoEmptyCarriedSlots(Transfer, true))) return;
+    Attack(TEXT("Previous wearer"), Human, Resident, Pose, Weapon, Rear, false);
+    const auto PlayerPose = Avatar->GetActorTransform();
+    const float Carried = Attack(TEXT("Carried"), Resident, Human, PlayerPose, Natural, Rear, false);
+    if (!Test.TestTrue(TEXT("Resident equips the same item"), Other->TryTransferToSlot(Gear, Second))) return;
+    const float Worn = Attack(TEXT("Resident from behind"), Resident, Human, PlayerPose, Natural, Rear, true);
+    Test.TestTrue(TEXT("Resident delivers more damage"), Worn > Carried);
+    Attack(TEXT("Resident head on"), Resident, Human, PlayerPose, Natural, -Rear, false);
+    Attack(TEXT("Resident weapon"), Resident, Human, PlayerPose, Weapon, Rear, true);
+    if (!Test.TestTrue(TEXT("Stow the resident's weapon"), Stow(*Other, *Gear))) return;
+    Attack(TEXT("Put away"), Resident, Human, PlayerPose, Natural, Rear, false);
+    if (!Test.TestTrue(TEXT("Equip before releasing the resident's inventory"),
+        Other->TryTransferToSlot(Gear, Second) && !Resident.WornOutcomes.Grants.IsEmpty())) return;
+    if (!Test.TestTrue(TEXT("Release removes every grant before another identity can borrow the same component"),
+        Other->TryResetSlots() && Resident.WornOutcomes.Grants.IsEmpty()
+        && MythicTestIdentity::ReleaseEffectHost(*Living, Guard.Entity) && !Living->FindHusk(Guard.Entity))) return;
+
+    FGuard Next;
+    auto *Pack = Next.Admit(*Living, Pose.GetLocation() + Avatar->GetActorForwardVector() * 100.);
+    if (!Test.TestTrue(TEXT("Reuse the component for a different resident"),
+        Pack && Next.Actor == Guard.Actor && Next.Entity != Guard.Entity)) return;
+    if (auto *Old = Pack->GetItem(Second)) {
+        if (!Test.TestTrue(TEXT("Stow the new resident's own weapon"), Stow(*Pack, *Old))) return;
+    }
+    Attack(TEXT("Next resident"), Next.Actor->Abilities(), Human, PlayerPose, Natural, Rear, false);
+    Test.AddInfo(FString::Printf(TEXT("EquippedImpacts item=%s strikes=%u player=%.3f/%.3f resident=%.3f/%.3f"),
+        *GetNameSafe(Request.ItemDefinition.Get()), Strikes, Plain, Extra, Carried, Worn));
+}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicEquipmentStudy, "Mythic.GAS.MassExperiment.EquipmentTransfer",
@@ -590,6 +756,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicEquipmentStudy, "Mythic.GAS.MassExperime
 
 bool FMythicEquipmentStudy::RunTest(const FString &) {
     ADD_LATENT_AUTOMATION_COMMAND(MythicNpcPossessionTests::FWaitForCatalog(*this, MythicEquipmentStudy::ExerciseTransfer));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicEquippedImpacts, "Mythic.GAS.MassExperiment.EquippedImpacts",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicEquippedImpacts::RunTest(const FString &) {
+    ADD_LATENT_AUTOMATION_COMMAND(MythicNpcPossessionTests::FWaitForCatalog(*this, MythicEquipmentStudy::ExerciseImpacts));
     return true;
 }
 

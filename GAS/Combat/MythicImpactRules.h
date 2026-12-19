@@ -38,7 +38,8 @@ public:
     [[nodiscard]] bool Evaluate(const UE::MassAbilities::FAbilityLoadout &Loadout, UE::MassAbilities::FParticipant Source,
             UE::MassAbilities::FParticipant Target, const FMassAbilityContext &Event, const FVector &Origin,
             const FTransform &Recipient, const FHitResult *Trace = nullptr, const UE::MassAbilities::FEventCapture *Launch = nullptr,
-            const FGameplayTagContainer *Rolled = nullptr, const FVector *OwnerAtContact = nullptr) {
+            const FGameplayTagContainer *Rolled = nullptr, const FVector *OwnerAtContact = nullptr,
+            const FGameplayTagContainer *Fixed = nullptr) {
         Measurements.Reset();
         if (OwnerAtContact) {
             const auto Facing = MythicCombat::OtherFacingOwner(Recipient.GetRotation().GetForwardVector(),
@@ -54,7 +55,7 @@ public:
             }
             Measurements.Add(GAS_MEASURE_IMPACT_DISTANCE, float(Travel.Size()));
         }
-        return Loadout.Decide(Source, Target, Event, Measurements, Decisions, nullptr, Launch, Rolled);
+        return Loadout.Decide(Source, Target, Event, Measurements, Decisions, nullptr, Launch, Rolled, Fixed);
     }
 
     FMythicHitIntent Intent(FGameplayTag Type, FMythicHitIntent Rolled = {}) const {

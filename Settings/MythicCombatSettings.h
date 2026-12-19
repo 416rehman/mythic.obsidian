@@ -15,9 +15,11 @@
 #include "GAS/Combat/MythicCombatThreatAssessment.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "GAS/Effects/MythicEnemyScaling.h"
+#include "MassAbilityOutcome.h"
 #include "MythicCombatSettings.generated.h"
 
 class UGameplayEffect;
+class UItemDefinition;
 class UMythicAbilityTagRelationshipMapping;
 class UMythicStatusEffectLibrary;
 class UStaticMesh;
@@ -298,6 +300,19 @@ struct FMythicActionCategoryRule {
     EMythicActionCategory Category = EMythicActionCategory::Melee;
 };
 
+USTRUCT()
+struct FMythicImpactEquipment {
+    GENERATED_BODY()
+
+    /** Choose one item definition. Players and NPCs gain its rules while at least one intact copy is equipped. */
+    UPROPERTY(EditAnywhere, Category = "Equipment")
+    TSoftObjectPtr<UItemDefinition> Item;
+
+    /** Add decisions for hits by the wearer or against the wearer. Use contact time. Removing a rule restores the normal roll. */
+    UPROPERTY(EditAnywhere, Category = "Equipment", meta = (TitleProperty = "{Outcome}  {Decision}"))
+    TArray<FMassAbilityOutcome> Outcomes;
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Combat"))
 class MYTHIC_API UMythicCombatSettings : public UDeveloperSettings {
     GENERATED_BODY()
@@ -347,6 +362,10 @@ public:
      * Removing it rejects that source in the damage execution. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Damage", meta = (Categories = "GAS.Hit"))
     TMap<FGameplayTag, FMythicDamageOriginRules> DamageOrigins;
+
+    /** Server rules for Mythic.Abilities.Equipment. Add one row per item in this play test. Changes take effect in the next session. */
+    UPROPERTY(Config, EditAnywhere, Category = "Abilities|Play Test", meta = (TitleProperty = "Item"))
+    TArray<FMythicImpactEquipment> ImpactEquipment;
 
     /** Ordered tag rules that classify settled hits and kills into EMythicActionCategory for LivingWorld incidents and witnesses. First matching row wins; unmatched combat defaults to Melee. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Action Category", meta = (TitleProperty = "Tag"))

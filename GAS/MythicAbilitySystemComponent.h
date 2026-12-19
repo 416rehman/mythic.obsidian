@@ -5,6 +5,7 @@
 #include "AttributeSets/MythicAttributeSet.h"
 #include "Abilities/MythicAbilityWindowTypes.h"
 #include "Combat/MythicCombatPresentationProjection.h"
+#include "Combat/MythicWornOutcomes.h"
 #include "Cues/MythicAbilityPoseRemnant.h"
 #include "MythicAbilitySystemComponent.generated.h"
 
@@ -29,6 +30,10 @@ class MYTHIC_API UMythicAbilitySystemComponent : public UAbilitySystemComponent 
 
 public:
     UMythicAbilitySystemComponent(const FObjectInitializer &ObjectInitializer = FObjectInitializer::Get());
+
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    FMythicWornOutcomes WornOutcomes;
+#endif
 
     virtual void AbilitySpecInputPressed(FGameplayAbilitySpec& Spec) override;
     virtual void AbilitySpecInputReleased(FGameplayAbilitySpec& Spec) override;

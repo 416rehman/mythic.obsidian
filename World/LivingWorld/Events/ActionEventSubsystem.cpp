@@ -1,5 +1,8 @@
 
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
+#include "GAS/Combat/MythicImpactTrial.h"
+#include "Settings/MythicCombatSettings.h"
+#include "Mythic.h"
 #include "Settings/MythicClockSettings.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
@@ -70,6 +73,11 @@ void UMythicActionEventSubsystem::Initialize(FSubsystemCollectionBase &Collectio
     const int32 Reserve = UMythicWorldRecordSettings::Get().PendingActionReserve;
     PendingEvents.Reserve(Reserve);
     PendingWitnessResults.Reserve(Reserve);
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    FText Error;
+    ImpactTrial = FMythicImpactTrial::Compile(UMythicCombatSettings::Get(), Error);
+    if (!Error.IsEmpty()) UE_LOG(Myth, Error, TEXT("Invalid impact equipment: %s"), *Error.ToString());
+#endif
 }
 
 void UMythicActionEventSubsystem::SubmitAction(const FMythicActionEvent &Action) {
@@ -598,6 +606,9 @@ void UMythicActionEventSubsystem::ReleaseWaiters() {
 }
 
 void UMythicActionEventSubsystem::Deinitialize() {
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    ImpactTrial.Reset();
+#endif
     LifeStates.Flush();
     ReleaseWaiters();
     PendingEvents.Reset();

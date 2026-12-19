@@ -213,9 +213,9 @@ private:
     void UnbindRegistryReadiness();
     void HandleRegistryReadinessChanged(EMythicItemizationReadiness NewReadiness);
     void HandleRegistrySemanticDataChanged(uint64 SemanticRevision);
+    struct FEquippedSources;
     EAuthoritativeCollectionResult BuildAuthoritativeCandidateSet(
-        TArray<FMythicAffixApplicationCandidate> &OutCandidates,
-        TSet<FGuid> &OutInvalidSourceItems,
+        FEquippedSources &Sources,
         TConstArrayView<FMythicAffixEquipmentSlotOverride> SlotOverrides = {},
         UMythicItemInstance *SnapshotOverrideSource = nullptr,
         TConstArrayView<FRolledAffix> ProposedBaseSnapshots = {});
@@ -231,11 +231,7 @@ private:
         TConstArrayView<FMythicAffixEquipmentSlotOverride> SlotOverrides,
         UMythicItemInstance *SnapshotOverrideSource,
         TConstArrayView<FRolledAffix> ProposedBaseSnapshots);
-    bool CommitCollectedCandidatesTransactional(
-        EAuthoritativeCollectionResult Result,
-        TConstArrayView<FMythicAffixApplicationCandidate> Candidates,
-        const TSet<FGuid> &InvalidSourceItems,
-        bool bRepairOrphans);
+    bool CommitCollectedCandidatesTransactional(EAuthoritativeCollectionResult Result, const FEquippedSources &Sources);
     static bool CollectionPermitsTransition(EAuthoritativeCollectionResult Result) {
         return Result != EAuthoritativeCollectionResult::Deferred;
     }
@@ -261,6 +257,8 @@ private:
                                        bool bForceFullRecompose = false);
     void QuarantineLedgerAfterRestoreFailure(TMap<FGuid, FMythicAppliedAffixState> &&FailedLedger);
     void QuarantineApplicationAfterSemanticReconciliationFailure(uint64 SemanticRevision);
+    void DetachImpactRules();
+    void QuarantineApplication();
     void ClearApplicationQuarantine();
     void RebuildIndexes();
     void PublishPermanentStatLayer();

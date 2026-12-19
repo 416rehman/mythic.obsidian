@@ -1,5 +1,6 @@
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "GAS/Abilities/MythicAbilityActionTypes.h"
+#include "GAS/Combat/MythicImpactTrial.h"
 
 #include "AbilitySystemInterface.h"
 #include "AbilitySystemComponent.h"
@@ -45,9 +46,18 @@ void UMythicAffixApplicationComponent::BeginPlay() {
     RequestAuthoritativeReconciliation();
 }
 
+struct UMythicAffixApplicationComponent::FEquippedSources {
+    TArray<FMythicAffixApplicationCandidate> Candidates;
+    TSet<FGuid> Invalid;
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    TMap<FGuid, FGuid> ImpactSlots;
+#endif
+};
+
 void UMythicAffixApplicationComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     UnbindRegistryReadiness();
     if (HasServerAuthority() && AbilitySystemComponent) {
+        DetachImpactRules();
         FMythicPermanentStatReconcileResult ClearResult;
         if (!PermanentStatLedger.ClearTransactional(*AbilitySystemComponent, ClearResult)) {
             UE_LOG(Myth, Error,
@@ -82,13 +92,14 @@ bool UMythicAffixApplicationComponent::ResolveAbilitySystem() {
         UMythicAbilitySystemComponent *Previous = AbilitySystemComponent;
         FMythicPermanentStatReconcileResult ClearResult;
         if (!PermanentStatLedger.ClearTransactional(*Previous, ClearResult)) {
-            bApplicationQuarantined = true;
+            QuarantineApplication();
             UE_LOG(Myth, Error,
                    TEXT("Could not detach permanent affix stats from the previous ASC on %s: %s"),
                    *GetNameSafe(GetOwner()), *ClearResult.Error);
             return false;
         }
 
+        DetachImpactRules();
         PermanentStatLedger.Abandon();
         PublishPermanentStatLayer();
     }
@@ -264,13 +275,9 @@ void UMythicAffixApplicationComponent::ReconcileFromAuthoritativeSnapshots() {
     bAuthoritativeEnumerationInProgress = true;
     bReconciliationRequested = false;
 
-    TArray<FMythicAffixApplicationCandidate> Candidates;
-    TSet<FGuid> InvalidSources;
-    const EAuthoritativeCollectionResult CollectionResult =
-        BuildAuthoritativeCandidateSet(Candidates, InvalidSources);
-
-    const bool bTransitioned = CommitCollectedCandidatesTransactional(
-        CollectionResult, Candidates, InvalidSources, true);
+    FEquippedSources Sources;
+    const EAuthoritativeCollectionResult CollectionResult = BuildAuthoritativeCandidateSet(Sources);
+    const bool bTransitioned = CommitCollectedCandidatesTransactional(CollectionResult, Sources);
 
     if (bTransitioned) {
         if (CollectionResult == EAuthoritativeCollectionResult::InvalidSourcesExcluded) {
@@ -326,33 +333,27 @@ bool UMythicAffixApplicationComponent::ReconcileCollectedSetTransactional(
     }
 
     TGuardValue<bool> EnumerationGuard(bAuthoritativeEnumerationInProgress, true);
-    TArray<FMythicAffixApplicationCandidate> Candidates;
-    TSet<FGuid> InvalidSources;
+    FEquippedSources Sources;
     const EAuthoritativeCollectionResult Result = BuildAuthoritativeCandidateSet(
-        Candidates, InvalidSources, SlotOverrides, SnapshotOverrideSource,
-        ProposedBaseSnapshots);
+        Sources, SlotOverrides, SnapshotOverrideSource, ProposedBaseSnapshots);
 
     // A staged mutation is stricter than background repair: never publish a newly equipped/crafted corrupt source,
     // and never alter the prior ledger while any item in the full equipment closure is deferred.
-    if (Result != EAuthoritativeCollectionResult::Ready || !InvalidSources.IsEmpty()) {
+    if (Result != EAuthoritativeCollectionResult::Ready || !Sources.Invalid.IsEmpty()) {
         return false;
     }
-    return CommitCollectedCandidatesTransactional(Result, Candidates, InvalidSources, false);
+    return CommitCollectedCandidatesTransactional(Result, Sources);
 }
 
 bool UMythicAffixApplicationComponent::CommitCollectedCandidatesTransactional(
-    const EAuthoritativeCollectionResult Result,
-    const TConstArrayView<FMythicAffixApplicationCandidate> Candidates,
-    const TSet<FGuid> &InvalidSourceItems,
-    const bool bRepairOrphans) {
-    if (!CollectionPermitsTransition(Result)) {
-        return false;
+    EAuthoritativeCollectionResult Result, const FEquippedSources &Sources) {
+    if (!CollectionPermitsTransition(Result) || !ReplaceAuthoritativeSetTransactional(Sources.Candidates)) return false;
+    AuthoritativeDataQuarantinedSourceItemGuids = Sources.Invalid;
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    if (auto *Trial = FMythicImpactTrial::Find(GetWorld())) {
+        Trial->Equip(AbilitySystemComponent->WornOutcomes, Sources.ImpactSlots, Sources.Invalid);
     }
-    (void)bRepairOrphans;
-    if (!ReplaceAuthoritativeSetTransactional(Candidates)) {
-        return false;
-    }
-    AuthoritativeDataQuarantinedSourceItemGuids = InvalidSourceItems;
+#endif
     return true;
 }
 
@@ -376,13 +377,14 @@ void UMythicAffixApplicationComponent::NotifyAbilitySystemActorInfoChanged(
         UMythicAbilitySystemComponent *Previous = AbilitySystemComponent;
         FMythicPermanentStatReconcileResult ClearResult;
         if (!PermanentStatLedger.ClearTransactional(*Previous, ClearResult)) {
-            bApplicationQuarantined = true;
+            QuarantineApplication();
             UE_LOG(Myth, Error,
                    TEXT("ASC recreation could not restore external stat bases on %s: %s"),
                    *GetNameSafe(GetOwner()), *ClearResult.Error);
             return;
         }
 
+        DetachImpactRules();
         PermanentStatLedger.Abandon();
         PublishPermanentStatLayer();
         AbilitySystemComponent = InAbilitySystemComponent;
@@ -396,13 +398,15 @@ void UMythicAffixApplicationComponent::NotifyAbilitySystemActorInfoChanged(
 
 UMythicAffixApplicationComponent::EAuthoritativeCollectionResult
 UMythicAffixApplicationComponent::BuildAuthoritativeCandidateSet(
-    TArray<FMythicAffixApplicationCandidate> &OutCandidates,
-    TSet<FGuid> &OutInvalidSourceItems,
+    FEquippedSources &Sources,
     const TConstArrayView<FMythicAffixEquipmentSlotOverride> SlotOverrides,
     UMythicItemInstance *SnapshotOverrideSource,
     const TConstArrayView<FRolledAffix> ProposedBaseSnapshots) {
-    OutCandidates.Reset();
-    OutInvalidSourceItems.Reset();
+    auto &OutCandidates = Sources.Candidates;
+    auto &OutInvalidSourceItems = Sources.Invalid;
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    const auto *Trial = FMythicImpactTrial::Find(GetWorld());
+#endif
 
     UGameInstance *GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
     UMythicItemizationDataRegistrySubsystem *Registry =
@@ -519,6 +523,11 @@ UMythicAffixApplicationComponent::BuildAuthoritativeCandidateSet(
                 OutCandidates.SetNum(CandidateStart, EAllowShrinking::No);
                 bDeferred = true;
             }
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+            else if (Trial && Item->GetItemDefinition()) {
+                if (const auto *Rule = Trial->Slot(*Item->GetItemDefinition())) Sources.ImpactSlots.Add(ItemGuid, *Rule);
+            }
+#endif
         }
     }
 
@@ -1147,7 +1156,7 @@ bool UMythicAffixApplicationComponent::ReplacePermanentStatSourceSetTransactiona
     if (!PermanentStatLedger.ReconcileTransactional(
             *AbilitySystemComponent, DesiredContributions, Result)) {
         if (!Result.bRollbackSucceeded) {
-            bApplicationQuarantined = true;
+            QuarantineApplication();
         }
         UE_LOG(Myth, Error, TEXT("Permanent stat source transaction failed on %s: %s"),
                *GetNameSafe(GetOwner()), *Result.Error);
@@ -1210,7 +1219,7 @@ void UMythicAffixApplicationComponent::QuarantineLedgerAfterRestoreFailure(
     }
 
     Ledger = MoveTemp(FailedLedger);
-    bApplicationQuarantined = true;
+    QuarantineApplication();
     RebuildIndexes();
     UE_LOG(Myth, Error,
            TEXT("Affix application ledger on %s quarantined %d source item(s) after permanent-base rollback failure"),
@@ -1240,7 +1249,7 @@ void UMythicAffixApplicationComponent::QuarantineApplicationAfterSemanticReconci
         PermanentStatLedger.Abandon();
     }
 
-    bApplicationQuarantined = true;
+    QuarantineApplication();
     RebuildIndexes();
     PublishPermanentStatLayer();
     UE_LOG(Myth, Error,
@@ -1249,6 +1258,19 @@ void UMythicAffixApplicationComponent::QuarantineApplicationAfterSemanticReconci
            SemanticRevision, bPermanentLayerCleared ? TEXT("yes") : TEXT("no"),
            ClearResult.Error.IsEmpty() ? TEXT("") : TEXT("; "),
            *ClearResult.Error);
+}
+
+void UMythicAffixApplicationComponent::DetachImpactRules() {
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    if (auto *Trial = FMythicImpactTrial::Find(GetWorld()); Trial && IsValid(AbilitySystemComponent)) {
+        Trial->Clear(AbilitySystemComponent->WornOutcomes);
+    }
+#endif
+}
+
+void UMythicAffixApplicationComponent::QuarantineApplication() {
+    bApplicationQuarantined = true;
+    DetachImpactRules();
 }
 
 void UMythicAffixApplicationComponent::ClearApplicationQuarantine() {

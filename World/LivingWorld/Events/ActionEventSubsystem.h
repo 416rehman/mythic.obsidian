@@ -10,6 +10,7 @@
 #include "ActionEventSubsystem.generated.h"
 
 class APawn;
+class FMythicImpactTrial;
 class UMythicLivingWorldSubsystem;
 class UMythicTerritoryGrid;
 
@@ -20,6 +21,10 @@ class MYTHIC_API UMythicActionEventSubsystem : public UMythicAuthorityWorldSubsy
 public:
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
     virtual void Deinitialize() override;
+
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    FMythicImpactTrial *GetImpactTrial() const { return ImpactTrial.Get(); }
+#endif
 
     MythicCombat::FIncidents &GetCombatIncidents() { return Incidents; }
     MythicCombat::FLifeStore &GetCombatLifeStates() { return LifeStates; }
@@ -56,6 +61,9 @@ public:
     void SetPerceptionMultiplier(float NewMultiplier) { PerceptionMultiplier = FMath::Clamp(NewMultiplier, 0.01f, 2.0f); }
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    TSharedPtr<FMythicImpactTrial> ImpactTrial;
+#endif
     MythicCombat::FIncidents Incidents;
     MythicCombat::FLifeStore LifeStates;
     enum class EDelivery : uint8 { Record, WitnessesOnly };

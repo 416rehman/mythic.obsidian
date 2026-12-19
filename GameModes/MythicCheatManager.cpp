@@ -8,6 +8,7 @@
 #include "Mythic/World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "Settings/MythicClockSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "Mythic/Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Mythic/Itemization/Inventory/MythicInventoryComponent.h"
 #include "Mythic/Itemization/Inventory/MythicItemInstance.h"
 #include "Mythic/Itemization/Inventory/ItemDefinition.h"
@@ -147,7 +148,7 @@ void UMythicCheatManager::MythHelp() {
     UE_LOG(Myth, Warning, TEXT(""));
     UE_LOG(Myth, Warning, TEXT("--- ATTRIBUTES ---"));
     UE_LOG(Myth, Warning, TEXT("  MythListAttributes                 - List all attributes and values"));
-    UE_LOG(Myth, Warning, TEXT("  MythSetAttribute <Name> <Value>    - Set attribute value"));
+    UE_LOG(Myth, Warning, TEXT("  MythSetAttribute <Name> <Value>    - Set a base value unless gear or progression controls it"));
     UE_LOG(Myth, Warning, TEXT("  MythSetHealth <Fraction>           - Health to a fraction of max (0-1; above 1 reads as percent)"));
     UE_LOG(Myth, Warning, TEXT("  MythStatus <Name> [0|1]            - Toggle a status tag (Burning, Frozen, ...)"));
     UE_LOG(Myth, Warning, TEXT("  MythClearStatus                    - Clear every status tag"));
@@ -760,6 +761,30 @@ UMythicAbilitySystemComponent *Cheat_PlayerASC(APlayerController *PC) {
     return PS ? Cast<UMythicAbilitySystemComponent>(PS->GetAbilitySystemComponent()) : nullptr;
 }
 
+bool Cheat_ChangeStat(UAbilitySystemComponent &ASC, const FGameplayAttribute &Attribute, float Value,
+        EGameplayModOp::Type Operation = EGameplayModOp::Override) {
+    const auto *Player = Cast<AMythicPlayerState>(ASC.GetOwner());
+    if (!Player || !Player->HasAuthority() || !FMath::IsFinite(Value)) {
+        UE_LOG(Myth, Warning, TEXT(">>> Set a finite value on the server or in standalone play."));
+        return false;
+    }
+    const auto *Affixes = Player->GetAffixApplicationComponent();
+    float BeforeGear, WithGear;
+    if (Affixes && Affixes->GetPermanentStatLayerValues(Attribute, BeforeGear, WithGear)) {
+        UE_LOG(Myth, Warning, TEXT(">>> %s is controlled by equipment or progression. Change the source instead. Base %g, equipped %g."),
+            *Attribute.GetName(), BeforeGear, WithGear);
+        return false;
+    }
+    // Status thresholds and reactions run only after an effect executes.
+    auto *Effect = NewObject<UGameplayEffect>();
+    Effect->DurationPolicy = EGameplayEffectDurationType::Instant;
+    auto &Modifier = Effect->Modifiers.AddDefaulted_GetRef();
+    Modifier.Attribute = Attribute;
+    Modifier.ModifierOp = Operation;
+    Modifier.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(Value));
+    return ASC.ApplyGameplayEffectToSelf(Effect, 1.f, ASC.MakeEffectContext()).WasSuccessfullyApplied();
+}
+
 UMythicStatusRegistry *Cheat_StatusRegistry(const APlayerController *PC) {
     const UWorld *World = PC ? PC->GetWorld() : nullptr;
     UGameInstance *GameInstance = World ? World->GetGameInstance() : nullptr;
@@ -792,20 +817,6 @@ UMythicStatusEffectDefinition *Cheat_FindStatus(const APlayerController *PC, con
     return nullptr;
 }
 
-// Buildup has to arrive as a real effect. SetNumericAttributeBase skips PostGameplayEffectExecute, which is
-// where the threshold, reactions, cues and CC escalation live, so a status could never trigger from it.
-void Cheat_AddBuildup(UMythicAbilitySystemComponent *ASC, const FGameplayAttribute &Attribute, float Amount) {
-    UGameplayEffect *Effect = NewObject<UGameplayEffect>(GetTransientPackage(), FName(TEXT("Cheat_StatusBuildup")));
-    Effect->DurationPolicy = EGameplayEffectDurationType::Instant;
-
-    FGameplayModifierInfo Mod;
-    Mod.Attribute = Attribute;
-    Mod.ModifierOp = EGameplayModOp::Additive;
-    Mod.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(Amount));
-    Effect->Modifiers.Add(Mod);
-
-    ASC->ApplyGameplayEffectToSelf(Effect, 1.0f, ASC->MakeEffectContext());
-}
 }
 
 void UMythicCheatManager::MythStatus(const FString &StatusName, int32 bOn) {
@@ -860,10 +871,10 @@ void UMythicCheatManager::MythClearStatus() {
             ASC->SetLooseGameplayTagCount(Definition->GrantedStateTag, 0);
         }
         if (Definition->BuildupAttribute.IsValid()) {
-            ASC->SetNumericAttributeBase(Definition->BuildupAttribute, 0.0f);
+            Cheat_ChangeStat(*ASC, Definition->BuildupAttribute, 0.0f);
         }
     }
-    UE_LOG(Myth, Warning, TEXT(">>> Statuses and buildup cleared"));
+    UE_LOG(Myth, Warning, TEXT(">>> Cleared statuses and any buildup outside permanent bonuses."));
 }
 
 void UMythicCheatManager::MythBuildup(const FString &StatusName, float Amount) {
@@ -882,7 +893,7 @@ void UMythicCheatManager::MythBuildup(const FString &StatusName, float Amount) {
         return;
     }
 
-    Cheat_AddBuildup(ASC, Definition->BuildupAttribute, Amount);
+    if (!Cheat_ChangeStat(*ASC, Definition->BuildupAttribute, Amount, EGameplayModOp::AddBase)) return;
 
     const auto *Defense = ASC->GetSet<UMythicAttributeSet_Defense>();
     if (!Defense) return;
@@ -908,7 +919,7 @@ void UMythicCheatManager::MythProcChance(const FString &StatusName, float Chance
         UE_LOG(Myth, Error, TEXT(">>> No attribute named %s"), *PropertyName);
         return;
     }
-    ASC->SetNumericAttributeBase(FGameplayAttribute(Property), Chance);
+    if (!Cheat_ChangeStat(*ASC, FGameplayAttribute(Property), Chance)) return;
     UE_LOG(Myth, Warning, TEXT(">>> %s = %.2f - hit something to roll it"), *PropertyName, Chance);
 }
 
@@ -939,18 +950,7 @@ void UMythicCheatManager::MythStatusList() {
 }
 
 void UMythicCheatManager::MythSetAttribute(const FString &AttributeName, float Value) {
-    APlayerController *PC = GetOuterAPlayerController();
-    if (!PC) {
-        return;
-    }
-
-    AMythicPlayerState *PS = Cast<AMythicPlayerState>(PC->PlayerState);
-    if (!PS) {
-        UE_LOG(Myth, Error, TEXT(">>> No MythicPlayerState"));
-        return;
-    }
-
-    UMythicAbilitySystemComponent *ASC = Cast<UMythicAbilitySystemComponent>(PS->GetAbilitySystemComponent());
+    auto *ASC = Cheat_PlayerASC(GetOuterAPlayerController());
     if (!ASC) {
         UE_LOG(Myth, Error, TEXT(">>> No ASC"));
         return;
@@ -971,8 +971,7 @@ void UMythicCheatManager::MythSetAttribute(const FString &AttributeName, float V
                 if (bMatch) {
                     if (FStructProperty *StructProp = CastField<FStructProperty>(Property)) {
                         if (StructProp->Struct == FGameplayAttributeData::StaticStruct()) {
-                            FGameplayAttribute Attribute(Property);
-                            ASC->SetNumericAttributeBase(Attribute, Value);
+                            if (!Cheat_ChangeStat(*ASC, FGameplayAttribute(Property), Value)) return;
                             UE_LOG(Myth, Warning, TEXT(">>> Set %s to %.2f"), *Property->GetName(), Value);
                             return;
                         }
@@ -1060,7 +1059,7 @@ void UMythicCheatManager::MythGiveProficiency(const FString &ProficiencyName, fl
             float Current = ASC->GetGameplayAttributeValue(ProgressAttribute, bFound);
             if (bFound) {
                 float NewVal = Current + Amount;
-                ASC->SetNumericAttributeBase(ProgressAttribute, NewVal);
+                if (!Cheat_ChangeStat(*ASC, ProgressAttribute, NewVal)) return;
                 UE_LOG(Myth, Warning, TEXT(">>> %s: %.0f -> %.0f (+%.0f)"), *Name, Current, NewVal, Amount);
                 return;
             }
