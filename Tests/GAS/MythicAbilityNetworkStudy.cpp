@@ -120,6 +120,8 @@ struct FScenario {
     int32 Stamina = 0;
     int32 FollowCost = 0;
     float FollowPower = 0.f;
+    float PlayerShare = 100.f;
+    float NpcShare = 100.f;
     bool bFollowPercent = false;
     float BaseDamage = 0.f;
     float StartingHealth = 0.f;
@@ -151,6 +153,9 @@ struct FScenario {
         if (FParse::Param(Args, TEXT("MythicStudyPrivate"))) Hosts = EHosts::Private;
         if (FParse::Param(Args, TEXT("MythicStudyFull"))) Hosts = EHosts::Full;
         bContacts = FParse::Param(Args, TEXT("MythicStudyContacts"));
+        FParse::Value(Args, TEXT("MythicStudyPlayerShare="), PlayerShare);
+        FParse::Value(Args, TEXT("MythicStudyNpcShare="), NpcShare);
+        if (!FMath::IsFinite(PlayerShare) || !FMath::IsFinite(NpcShare) || Share(true) <= 0.f || Share(false) <= 0.f) return false;
         bImpacts = FParse::Param(Args, TEXT("MythicStudyImpacts"));
         if (bImpacts && (!bContacts || Hosts != EHosts::Mass
             || !FParse::Value(Args, TEXT("MythicStudyDamage="), BaseDamage) || !FMath::IsFinite(BaseDamage) || BaseDamage <= 0.f
@@ -179,6 +184,8 @@ struct FScenario {
             && FMassAbilityAmount::ReadTime(Duration, Interval) && Interval > FTimespan::Zero()
             && Interval.GetTicks() < MAX_int64 / Limit;
     }
+
+    float Share(bool bPlayer) const { return (bPlayer ? PlayerShare : NpcShare) / 100.f; }
 
     FRegion Region(bool bDistant) const {
         if (!bSplit) return {0, Count};
@@ -331,13 +338,14 @@ struct FBindings {
     FGrantHandle Gear;
     FGrantHandle Talent;
     FGrantHandle Command;
-    TArray<FModifierValue, TInlineAllocator<3>> Values;
-    FModifierInput Roll;
+    TArray<FModifierValue, TInlineAllocator<4>> Values;
+    TArray<FModifierInput, TInlineAllocator<2>> Inputs;
 
-    FMassAbilityRows Rows() { return {Values, MakeArrayView(&Roll, 1)}; }
+    FMassAbilityRows Rows() { return {Values, Inputs}; }
 
     bool Initialize(FAbilityLoadout &Loadout, FMassAbilityWorkspace &Work) {
         Values.SetNum(Loadout.Program.NumValues());
+        Inputs.SetNum(Loadout.Program.NumInputs());
         return Loadout.Initialize(Rows(), {}, Work);
     }
 };
@@ -353,6 +361,8 @@ struct FCasts {
     int32 Revocations = 0;
 
     int32 StaminaSlot = INDEX_NONE;
+    int32 ShareSlot = INDEX_NONE;
+    FName ShareName;
 
     bool Initialize(const FScenario &Setup, const UMythicItemizationDataRegistrySubsystem *Stats) {
         auto *Profile = NewObject<UMassAbilityProfile>();
@@ -392,7 +402,15 @@ struct FCasts {
             auto &OnCritical = Bonus->Outcomes.AddDefaulted_GetRef();
             OnCritical.Outcome = GAS_HIT_TALENT;
             OnCritical.RequiresResults = FGameplayTagQuery::MakeQuery_MatchTag(GAS_HIT_CRITICAL);
+            ShareSlot = Profile->Parameters.Add({GAS_SETBYCALLER_DAMAGE, 0.f});
+            ShareName = GAS_SETBYCALLER_DAMAGE.GetTag().GetTagName();
+            Bonus->Modifiers = NewObject<UMassAbilityRuleSet>();
+            auto &Share = Bonus->Modifiers->Modifiers.AddDefaulted_GetRef();
+            Share.Parameter = GAS_SETBYCALLER_DAMAGE;
+            Share.RollName = ShareName;
+            Share.Action = OnCritical.RequiresResults;
             auto &Gain = Bonus->Conversions.AddDefaulted_GetRef();
+            Gain.Fraction.Value = Share.Parameter;
             Gain.Action = FGameplayTagQuery::MakeQuery_MatchTag(GAS_HIT_TALENT);
             Gain.From = GAS_SETBYCALLER_GENERIC;
             Gain.To = GAS_SETBYCALLER_DAMAGE;
@@ -411,6 +429,8 @@ struct FCasts {
                 auto &Response = Trigger->Reaction;
                 Response.Listen = GAS_EVENT_DMG_DELIVERED;
                 Response.Action = Gain.Action;
+                Response.Ranges.Add({EMassReactionSubject::Owner, Share.Parameter,
+                    FMath::Min(Setup.Share(true), Setup.Share(false)), FMath::Max(Setup.Share(true), Setup.Share(false))});
                 Response.Target = EMassReactionSubject::Other;
                 Response.Response = SkillSpec.Command;
                 Response.bStartAction = true;
@@ -433,16 +453,17 @@ struct FCasts {
         return Loadout.IsValid();
     }
 
-    bool Equip(FSubject Subject, FBindings &State, bool bWithGear) {
+    bool Equip(FSubject Subject, FBindings &State, const FScenario *Worn = nullptr) {
         if (!State.Initialize(*Loadout, Work)) return false;
         const auto Rows = State.Rows();
         State.Skill = Loadout->Give(Subject, Skill, Rows, Work);
         State.Command = Loadout->Action(State.Skill, Command);
-        if (bWithGear) {
+        if (Worn) {
             State.Gear = Loadout->Give(Subject, Gear, Rows, Work);
             if (!State.Gear.IsValid()) return false;
             if (Talent.IsValid()) {
-                State.Talent = Loadout->Give(Subject, Talent, Rows, Work);
+                const TMap<FName, float> Rolls{{ShareName, Worn->Share(Subject == Caster)}};
+                State.Talent = Loadout->Give(Subject, Talent, Rows, Work, {}, nullptr, &Rolls);
                 if (!State.Talent.IsValid()) return false;
             }
         }
@@ -492,7 +513,7 @@ struct FCasts {
                     ++PaidSignals;
                     return Result.Target == Request.Source && Result.Tag == GAS_EVENT_SKILL_END && Result.Magnitude == Cost;
                 };
-                if (!Batch.Reset() || Loadout->Reactions.Dispatch(Batch, Fact, {}, Rows.Values, {},
+                if (!Batch.Reset() || Loadout->Reactions.Dispatch(Batch, Fact, {}, Rows, {},
                     [](auto, auto) { return 0.f; }, Response) != EDelivery::Applied) return false;
             }
             if (!bCompleted || PaidSignals != Before + 1) return false;
@@ -626,14 +647,14 @@ struct FFollowUps {
         auto &Actions = Kit.Actions;
         const auto Admit = [&](const FReactionResponse &Response, FMassAbilityContext &Current) {
             if (Response.Grant.Owner != Source.Subject || Response.Target != Target) return uint64(0);
-            Current.CopyFrom(Rules.Settled);
+            Current.World = Rules.Settled.World;
             return ++Source.FollowRequests;
         };
         const FReactionCommands Commands{Actions, Rows, Admit};
         const auto Send = [&](float Amount, FReactionCause Parent) {
             const FReactionEvent Event{Source.Subject, Target, GAS_EVENT_DMG_DELIVERED, ++Sequence,
                 Actions.GetTime(), Amount, Parent};
-            return Kit.Reactions.Dispatch(Batch, Event, Rules.Settled, Rows.Values, {},
+            return Kit.Reactions.Dispatch(Batch, Event, Rules.Settled, Rows, {},
                 [](auto, auto) { return 0.f; }, [](auto) { return false; }, &Results, &Commands, &Rules.Measurements);
         };
         const auto Delivered = Send(Damage, {});
@@ -747,12 +768,13 @@ struct FContactStudy {
                 || Intent.bEnabled != (bBehind && !bProtected) || Intent.bOverridden != (bBehind || bProtected)) return false;
 
             if (!Casts.Loadout->Convert({Source.Subject, Row(I), Rules.Settled, Rules.Measurements, Units,
-                    Source.Sets.Values, {}, &Launch}, Converted)) return false;
+                    Source.Sets.Rows(), {}, &Launch}, Converted)) return false;
             const auto &Result = Converted.Amounts();
             const float ExtraUnits = Result.FindRef(GAS_SETBYCALLER_DAMAGE);
             const bool bBonus = Intent.bEnabled && bTalent;
             if (Rules.Settled.Action.HasTagExact(GAS_HIT_TALENT) != bBonus
-                || Result.FindRef(GAS_SETBYCALLER_GENERIC) != 1.f || ExtraUnits != float(bBonus)) return false;
+                || Result.FindRef(GAS_SETBYCALLER_GENERIC) != 1.f || ExtraUnits != (bBonus ? Setup.Share(bPlayer) : 0.f)
+                || Source.Sets.Values[Casts.ShareSlot].Current != 0.f) return false;
             if (Impacts) {
                 const float Amount = Setup.BaseDamage * (Intent.bEnabled ? Impacts->Critical : 1.f);
                 const float Damage = Amount * (Result.FindRef(GAS_SETBYCALLER_GENERIC) + ExtraUnits);
@@ -760,8 +782,10 @@ struct FContactStudy {
                 if (FollowUps && !FollowUps->OnHit(Setup, *Casts.Loadout, Source, I, Local.Contains(I),
                         Rules, Damage, *Impacts, Absorbed, Injury)) return false;
             }
-            (bPlayer ? Hit.Player : Hit.Npc) += int32(ExtraUnits);
-            (Local.Contains(I) ? Nearby : Distant) += int32(ExtraUnits);
+            if (bBonus) {
+                ++(bPlayer ? Hit.Player : Hit.Npc);
+                ++(Local.Contains(I) ? Nearby : Distant);
+            }
         }
         UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy contacts=%d player=%d protected=%d talent=%d rear=%d nearby=%d distant=%d"),
             Tested, bPlayer, bProtected, bTalent, Rear, Nearby, Distant);
@@ -1171,8 +1195,8 @@ struct FRun {
         UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy npc_targets=%d player_obstacles=%d"), Recipients.Num(), Players);
         Npc = {Recipients[0].Id, Row(0), Setup.Limit};
         const auto *Stats = World->GetGameInstance()->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
-        if (!Casts.Initialize(Setup, Stats) || !Casts.Equip(Player.Subject, Player.Sets, true)
-            || !Casts.Equip(Npc.Subject, Npc.Sets, true)) return false;
+        if (!Casts.Initialize(Setup, Stats) || !Casts.Equip(Player.Subject, Player.Sets, &Setup)
+            || !Casts.Equip(Npc.Subject, Npc.Sets, &Setup)) return false;
         if (Setup.bContacts) {
             Contacts.Rows.SetNum(Recipients.Num());
             Contacts.Units.Add(GAS_SETBYCALLER_GENERIC, 1.f);
@@ -2324,7 +2348,7 @@ struct FObserver {
             }
         });
         const auto *Stats = Channel.GetWorld()->GetGameInstance()->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
-        if (!Forecasts.Initialize(Setup, Stats) || !Forecasts.Equip(Caster, PreviewSets, false)) {
+        if (!Forecasts.Initialize(Setup, Stats) || !Forecasts.Equip(Caster, PreviewSets)) {
             UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy forecast setup failed"));
             return;
         }
