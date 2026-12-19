@@ -1,7 +1,7 @@
 
 #include "Misc/AutomationTest.h"
 
-#include "AssetRegistry/AssetRegistryModule.h"
+#include "System/MythicAssetManager.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "GameplayTagsManager.h"
 
@@ -14,9 +14,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicProcContentTest::RunTest(const FString &Parameters) {
-    FAssetRegistryModule &Module = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-    IAssetRegistry &Registry = Module.Get();
-    Registry.SearchAllAssets(true);
+    auto &Registry = UMythicAssetManager::DefinitionRegistry();
 
     TArray<FAssetData> TalentAssets;
     Registry.GetAssetsByClass(UTalentDefinition::StaticClass()->GetClassPathName(), TalentAssets);

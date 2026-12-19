@@ -2,16 +2,91 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
+#include "AssetRegistry/IAssetRegistry.h"
 #include "Components/CapsuleComponent.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
+#include "GAS/MythicTags_GAS.h"
+#include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "MassAbilityReactionCheckpoint.h"
+#include "MassAbilitySet.h"
 #include "Misc/ScopeExit.h"
 #include "Settings/MythicCombatSettings.h"
+#include "System/MythicAssetManager.h"
 #include "Tests/GAS/MythicGrantStudy.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
 namespace MythicGrantStudy {
+bool FTalent::VisitUntil(TFunctionRef<bool(const FTalent &)> Accept) {
+    TArray<FAssetData> Definitions;
+    UMythicAssetManager::DefinitionRegistry().GetAssetsByClass(UTalentDefinition::StaticClass()->GetClassPathName(), Definitions);
+    Definitions.Sort([](const auto &A, const auto &B) { return A.PackageName.LexicalLess(B.PackageName); });
+    for (const auto &Asset : Definitions) {
+        auto *Def = Cast<UTalentDefinition>(Asset.GetAsset());
+        const auto *Ability = Def ? Cast<UMythicGA_Triggered>(Def->AbilityDef.Ability.GetDefaultObject()) : nullptr;
+        if (Ability && Accept({Def, Ability})) return true;
+    }
+    return false;
+}
+
+TArray<FTalent> FTalent::Load() {
+    TArray<FTalent> Result;
+    VisitUntil([&](const FTalent &Entry) {
+        Result.Add(Entry);
+        return false;
+    });
+    return Result;
+}
+
+#if WITH_EDITOR
+bool FTalent::CheckHitCombination(UMassAbilityProfile &Profile, UMassAbilityReaction &Listener, int32 &Combined) const {
+    const auto &Rule = Ability->Triggers[0];
+    if (Rule.TriggerEvent != GAS_EVENT_DMG_DELIVERED) return true;
+
+    auto &Hits = Profile.PreviewScene.IncomingEvents;
+    const auto Sample = Hits[0];
+    Hits.Init(Sample, FMath::Max(1, int32(Rule.EveryNthEvent)));
+    Profile.PreviewScene.Candidates.AddDefaulted();
+    Profile.PreviewCombination();
+    const auto &Preview = Profile.PreviewResult;
+    if (!Preview.bValid) return false;
+    const int32 Expected = Preview.AcceptedResponses;
+
+    FGameplayTagContainer Required = Sample.Tags;
+    Required.AddTag(GAS_HIT_CRITICAL);
+    Listener.Reaction.Action = FGameplayTagQuery::MakeQuery_MatchAllTags(Required);
+    for (auto &Hit : Hits) Hit.Tags.RemoveTag(GAS_HIT_CRITICAL);
+    auto *Item = NewObject<UMassAbilitySet>();
+    auto &Attack = Item->Outcomes.AddDefaulted_GetRef();
+    Attack.Outcome = GAS_HIT_CRITICAL;
+    Attack.Tests.Add({GAS_MEASURE_IMPACT_FACING, EMassMeasureComparison::Below, {}, 0.f});
+    auto *Ward = NewObject<UMassAbilitySet>();
+    auto &Defense = Ward->Outcomes.AddDefaulted_GetRef();
+    Defense.Owner = EMassOutcomeSide::Target;
+    Defense.Outcome = GAS_HIT_CRITICAL;
+    Defense.Decision = EMassOutcomeDecision::Prevent;
+
+    auto &Items = Profile.PreviewSets;
+    Items.SetNum(2);
+    Items[0].Set = Item;
+    Items[1].Set = Ward;
+    Items[1].bOnTarget = true;
+    Profile.PreviewMeasurements.Add(GAS_MEASURE_IMPACT_FACING, -1.f);
+    const auto Check = [&](bool bEquipped, bool bProtected, bool bRolled, int32 Count) {
+        Items[0].bEquipped = bEquipped;
+        Items[1].bEquipped = bProtected;
+        Profile.PreviewRolls.Reset();
+        if (bRolled) Profile.PreviewRolls.AddTag(GAS_HIT_CRITICAL);
+        Profile.PreviewCombination();
+        return Preview.bValid && Preview.AcceptedResponses == Count;
+    };
+    if (!Check(true, false, false, Expected) || !Check(true, true, true, 0)
+        || !Check(false, false, false, 0) || !Check(false, false, true, Expected)) return false;
+    Combined += Expected;
+    return true;
+}
+#endif
+
 struct FAttempt {
     FKey Key;
     double Time;
@@ -188,6 +263,89 @@ struct FCatalogue {
         return ASC;
     }
 
+    bool CompareCopies(FAutomationTestBase &Test, UMythicAbilitySystemComponent &Sender, const FSeries &Row, int32 &Checked) {
+        using namespace UE::MassAbilities;
+        const auto &Talent = Row.Talent;
+        const auto &Source = Talent.Definition->AbilityDef;
+        const auto &Rule = Talent.Ability->Triggers[0];
+        const auto Owner = Participant(Group, 0), Other = Participant(Group, 1);
+        FMythicReactionProjection Projected;
+        FStatusReaction Active;
+        FText Error;
+        if (!Projected.Translate(Rule, Error) || !Active.Bind(Projected, Error)) {
+            Test.AddError(Error.ToString());
+            return false;
+        }
+        struct FCopy {
+            FGameplayAbilitySpecHandle Handle;
+            FReactionGrant Grant;
+            int32 Responses = 0;
+        };
+        FCopy Low, High;
+        ON_SCOPE_EXIT {
+            for (auto *Copy : {&Low, &High}) if (Copy->Handle.IsValid()) Sender.ClearAbility(Copy->Handle);
+        };
+        for (auto *Copy : {&High, &Low}) {
+            const bool bHigh = Copy == &High;
+            auto *Item = NewObject<UTalentFragment>(Sender.GetOwnerActor());
+            auto &Spec = Item->TalentRuntimeReplicatedData.RolledTalents.AddDefaulted_GetRef();
+            Spec.TalentDef = Talent.Definition;
+            for (const auto &[Tag, Range] : Source.ParameterRolls) {
+                Spec.RolledAttributes.Emplace(Tag, bHigh ? Range.Max : Range.Min);
+            }
+            FMassAbilityGrantRolls Inputs;
+            if (!Projected.ReadRolls(Source, Spec, Inputs, Error)) {
+                Test.AddError(FString::Printf(TEXT("%s · %s"), *Talent.Definition->GetName(), *Error.ToString()));
+                return false;
+            }
+            Spec.AbilitySpec = FGameplayAbilitySpec(Source.Ability, 1, INDEX_NONE, Item);
+            Copy->Handle = Sender.GiveAbility(Spec.AbilitySpec);
+            Copy->Grant = Active.Runtime.Give(Owner, FGuid(bHigh ? 2 : 1, 0, 0, 0), Active.Definition, &Inputs);
+            if (!Copy->Handle.IsValid() || !Copy->Grant.Handle.IsValid()) return false;
+        }
+        const auto &Gate = Rule.Condition;
+        const bool bSelf = Rule.Target == EMythicTriggerTarget::Self;
+        FMassAbilityContext Context;
+        (bSelf ? Context.Source : Context.Target) = Row.Tags;
+        const int32 Interval = FMath::Max(Rule.EveryNthEvent, 1);
+        uint64 Sequence = 0;
+        bool bMatches = true;
+        const auto Send = [&] {
+            FTimespan At;
+            ++Sequence;
+            if (!FMassAbilityAmount::ReadTime(double(Sequence) * (Rule.InternalCooldown + 1.), At)) return false;
+            const FReactionEvent Event{Owner, Other, Rule.TriggerEvent, Sequence, At};
+            const auto Result = Active.Deliver(Event, Context, Health(Gate.SourceHealthMin, Gate.SourceHealthMax, true),
+                Health(Gate.TargetHealthMin, Gate.TargetHealthMax, true), [](uint64) { return 0.f; },
+                [&](const FReactionResponse &Reply) {
+                    auto &Copy = Reply.Grant.Handle == High.Grant.Handle ? High : Low;
+                    const auto *Spec = Sender.FindAbilitySpecFromHandle(Copy.Handle);
+                    const auto *Native = Spec ? Cast<UMythicGA_Triggered>(Spec->GetPrimaryInstance()) : nullptr;
+                    ++Copy.Responses;
+                    bMatches &= Native && Spec->IsActive() && Copy.Grant.Handle == Reply.Grant.Handle
+                        && Reply.Grant.Owner == Owner && Reply.Target == (bSelf ? Owner : Other)
+                        && Reply.Tag == Rule.StatusToApply && Reply.Count == Sequence
+                        && Reply.Magnitude == Native->ResolveRolledValue(Rule.MagnitudeParameter, Rule.Magnitude)
+                        && Reply.Duration == Native->ResolveRolledValue(Rule.DurationParameter, Rule.Duration)
+                        && Reply.Targets.Radius == Native->ResolveRolledValue(Rule.RadiusParameter, Rule.Radius)
+                        && Reply.Targets.MaxTargets == Rule.MaxTargets;
+                    ++Checked;
+                    return true;
+                });
+            if (Sequence % Interval == 0) return bMatches && Result == EDelivery::Applied;
+            return Result == EDelivery::Ineligible && Active.Results.Num() == 2
+                && Active.Results[0].Delivery == EDelivery::Counting && Active.Results[1].Delivery == EDelivery::Counting;
+        };
+        for (int32 I = 0; I < Interval; ++I) if (!Send()) return false;
+        if (Low.Responses != 1 || High.Responses != 1) return false;
+        for (int32 I = 1; I < Interval; ++I) if (!Send()) return false;
+        if (!Active.Runtime.Revoke(Low.Grant)) return false;
+        Sender.ClearAbility(Low.Handle);
+        Low.Handle = {};
+        return Send() && High.Responses == 2 && Low.Responses == 1 && Active.Runtime.Revoke(High.Grant)
+            && Group.Matches(0) && Group.Matches(1);
+    }
+
     bool Compare(FAutomationTestBase &Test) {
         auto *Sender = MakeReference(0);
         auto *Other = MakeReference(1);
@@ -198,6 +356,7 @@ struct FCatalogue {
         TMap<EDelivery, int32> Results;
         int32 Total = 0;
         int32 Applications = 0;
+        int32 Rolled = 0, Checked = 0;
         const auto Listener = Other->GenericGameplayEventCallbacks.FindOrAdd(TAG_Event_ApplyStatus).AddLambda(
             [&](const FGameplayEventData *) { ++Applications; });
         ON_SCOPE_EXIT { Other->GenericGameplayEventCallbacks.FindOrAdd(TAG_Event_ApplyStatus).Remove(Listener); };
@@ -205,6 +364,10 @@ struct FCatalogue {
         for (const auto &Row : Series) {
             const auto &Talent = Row.Talent;
             const auto &Rule = Talent.Ability->Triggers[0];
+            if (!Talent.Definition->AbilityDef.ParameterRolls.IsEmpty()) {
+                if (!Test.TestTrue(*Talent.Definition->GetName(), CompareCopies(Test, *Sender, Row, Checked))) return false;
+                ++Rolled;
+            }
             const auto Given = Sender->GiveAbility(FGameplayAbilitySpec(Talent.Definition->AbilityDef.Ability, 1, INDEX_NONE, Talent.Definition));
             const auto *Spec = Sender->FindAbilitySpecFromHandle(Given);
             if (!Test.TestTrue(*Talent.Definition->GetName(), Spec && Spec->IsActive())) return false;
@@ -269,7 +432,10 @@ struct FCatalogue {
         Test.AddInfo(FString::Printf(TEXT("GrantCatalogue grants=%d attempts=%d applied=%d gated=%d counting=%d cooldown=%d chance=%d rejected=%d"),
             Series.Num(), Total, Applications, Results.FindRef(EDelivery::Ineligible), Results.FindRef(EDelivery::Counting),
             Results.FindRef(EDelivery::CoolingDown), Results.FindRef(EDelivery::Missed), Results.FindRef(EDelivery::Rejected)));
-        return Test.TestEqual(TEXT("Live effect callbacks"), Applications, Results.FindRef(EDelivery::Applied));
+        Test.AddInfo(FString::Printf(TEXT("TalentCopies rolled=%d responses=%d"), Rolled, Checked));
+        return Test.TestTrue(TEXT("Each rolled talent answered twice together and once after removing a copy"),
+            Rolled > 0 && Checked == 3 * Rolled)
+            && Test.TestEqual(TEXT("Live effect callbacks"), Applications, Results.FindRef(EDelivery::Applied));
     }
 };
 }

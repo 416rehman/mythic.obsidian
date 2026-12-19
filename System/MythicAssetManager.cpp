@@ -1,6 +1,7 @@
 #include "MythicAssetManager.h"
 
 #include "AbilitySystemGlobals.h"
+#include "AssetRegistry/IAssetRegistry.h"
 #include "Mythic.h"
 #include "Engine/Engine.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -92,6 +93,15 @@ const MythicNpcSpawner::FRoleCatalog& UMythicAssetManager::GetNpcRoles() {
         NpcRoles = MakeShared<MythicNpcSpawner::FRoleCatalog>(MythicNpcSpawner::LoadRoles(Factions, GetNpcKinds().RoleKind, MythicNpcSpawner::EAudit::References));
     }
     return *NpcRoles;
+}
+
+IAssetRegistry &UMythicAssetManager::DefinitionRegistry() {
+    auto &Registry = Get().GetAssetRegistry();
+#if WITH_EDITOR
+    // Finish the editor's existing discovery. A fresh disk scan stalls active encounters in cooked builds.
+    if (Registry.IsLoadingAssets()) Registry.WaitForCompletion();
+#endif
+    return Registry;
 }
 
 UMythicAssetManager &UMythicAssetManager::Get() {

@@ -3,9 +3,22 @@
 #if WITH_EDITOR || WITH_DEV_AUTOMATION_TESTS
 
 #include "MassAbilityEffectRuntime.h"
+#include "MassAbilityReaction.h"
 
 class FMythicStatRegistry;
 class UGameplayEffect;
+struct FAbilityDefinition;
+struct FAbilityRollSpec;
+struct FMythicTriggerSpec;
+
+struct MYTHIC_API FMythicReactionProjection {
+    TArray<FMassAbilityParameter> Parameters;
+    FMassReactionSpec Reaction;
+
+    bool Translate(const FMythicTriggerSpec& Rule, FText& Error);
+    bool ReadRolls(const FAbilityDefinition& Grant, const FAbilityRollSpec& Copy,
+        FMassAbilityGrantRolls& Out, FText& Error) const;
+};
 
 struct MYTHIC_API FMythicPassiveProjection {
     TArray<FMassAbilityParameter> Parameters;

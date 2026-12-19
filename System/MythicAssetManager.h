@@ -21,6 +21,9 @@ public:
     const MythicNpcSpawner::FRoleCatalog& GetNpcRoles();
     static UMythicAssetManager &Get();
 
+    /** Use the cooked index or finish discovering editor content before listing ability definitions. */
+    static IAssetRegistry &DefinitionRegistry();
+
 
     template <typename T, typename CallbackType>
     static void LoadAsync(UObject *Caller, const TSoftObjectPtr<T> &AssetPtr, CallbackType &&OnLoaded);

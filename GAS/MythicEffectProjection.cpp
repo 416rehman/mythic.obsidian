@@ -2,17 +2,93 @@
 
 #if WITH_EDITOR || WITH_DEV_AUTOMATION_TESTS
 
+#include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameplayEffect.h"
 #include "GameplayEffectComponent.h"
 #include "GameplayEffectComponents/TargetTagRequirementsGameplayEffectComponent.h"
 #include "GameplayEffectComponents/TargetTagsGameplayEffectComponent.h"
+#include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Stats/MythicStatRegistry.h"
 #include "UObject/UnrealType.h"
 
 #define LOCTEXT_NAMESPACE "MythicEffectProjection"
+
+bool FMythicReactionProjection::ReadRolls(const FAbilityDefinition& Grant, const FAbilityRollSpec& Copy,
+        FMassAbilityGrantRolls& Out, FText& Error) const {
+    if (Copy.RolledAttributes.Num() != Grant.ParameterRolls.Num()) {
+        Error = LOCTEXT("MissingRoll", "Each item needs one value for every rolled parameter.");
+        return false;
+    }
+    FMassAbilityGrantRolls Next;
+    for (const auto& [Key, Def] : Grant.ParameterRolls) {
+        const auto* Roll = Copy.RolledAttributes.FindByPredicate([Key](const auto& Field) { return Field.Tag == Key; });
+        const bool bChance = Key == Reaction.Chance.Value;
+        if (!Key.IsValid() || !Roll || !(Def.Min >= 0.f && Def.Min <= Roll->Value && Roll->Value <= Def.Max)
+            || !FMath::IsFinite(Def.Max) || (bChance && Def.Max > 1.f)
+            || (!bChance && Key != Reaction.Magnitude.Value && Key != Reaction.Duration.Value && Key != Reaction.Targeting.Radius.Value)) {
+            Error = FText::Format(LOCTEXT("RolledInput", "Check the value, range and binding of {0} on this item."),
+                FText::FromName(Key.GetTagName()));
+            return false;
+        }
+        Next.Values.Add(Key, Roll->Value);
+    }
+    Out = MoveTemp(Next);
+    return true;
+}
+
+bool FMythicReactionProjection::Translate(const FMythicTriggerSpec& Rule, FText& Error) {
+    const auto& Gate = Rule.Condition;
+    if (Rule.EffectToApply || !Rule.StatusToApply.IsValid() || Gate.RequiredFacing != EMythicTriggerFacing::Any
+        || (Rule.Target != EMythicTriggerTarget::Self && Rule.Target != EMythicTriggerTarget::Other)) {
+        Error = LOCTEXT("StatusOnly", "Choose a status response with no additional Gameplay Effect or facing requirement.");
+        return false;
+    }
+    if (Gate.SourceHealthMin < 0.f || Gate.SourceHealthMax > 1.f || Gate.TargetHealthMin < 0.f || Gate.TargetHealthMax > 1.f
+        || !(Rule.Chance >= 0.f && Rule.Chance <= 1.f)) {
+        Error = LOCTEXT("Fractions", "Chance and health fractions must be between zero and one.");
+        return false;
+    }
+
+    FMythicReactionProjection Next;
+    auto& Health = Next.Parameters.Add_GetRef({GAS_MEASURE_HEALTH_FRACTION, 1.f});
+    Health.Minimum.Mode = Health.Maximum.Mode = EMassAbilityLimitMode::Fixed;
+    Health.Maximum.Fixed = 1.f;
+    const auto Value = [&](FMassAbilityAmount& Amount, FGameplayTag Tag, float Default) {
+        if (!FMath::IsFinite(Default) || Default < 0.f || Tag == GAS_MEASURE_HEALTH_FRACTION) return false;
+        Amount = {Tag, Default};
+        if (!Tag.IsValid()) return true;
+        const auto* Existing = Next.Parameters.FindByPredicate([Tag](const auto& Row) { return Row.Key == Tag; });
+        if (Existing) return Existing->Base == Default;
+        Next.Parameters.Add({Tag, Default});
+        return true;
+    };
+    auto& Spec = Next.Reaction;
+    if (!Value(Spec.Chance, Rule.ChanceParameter, Rule.Chance)
+        || !Value(Spec.Magnitude, Rule.MagnitudeParameter, Rule.Magnitude)
+        || !Value(Spec.Duration, Rule.DurationParameter, Rule.Duration)
+        || !Value(Spec.Targeting.Radius, Rule.RadiusParameter, Rule.Radius)) {
+        Error = LOCTEXT("Defaults", "Use finite nonnegative amounts and one default per parameter. Keep health fraction separate.");
+        return false;
+    }
+    Spec.Listen = Rule.TriggerEvent;
+    Spec.Response = Rule.StatusToApply;
+    Spec.Target = Rule.Target == EMythicTriggerTarget::Self ? EMassReactionSubject::Owner : EMassReactionSubject::Other;
+    Spec.EveryNth = Rule.EveryNthEvent;
+    Spec.Cooldown.Fixed = Rule.InternalCooldown;
+    Spec.Targeting.MaxTargets = Rule.MaxTargets;
+    Spec.Owner = Gate.SourceQuery;
+    Spec.TargetTags = Gate.TargetQuery;
+    if (Gate.RequiredWorldTag.IsValid()) Spec.World = FGameplayTagQuery::MakeQuery_MatchTag(Gate.RequiredWorldTag);
+    if (Gate.RequiredEventTag.IsValid()) Spec.Action = FGameplayTagQuery::MakeQuery_MatchTag(Gate.RequiredEventTag);
+    Spec.Ranges = {{EMassReactionSubject::Owner, GAS_MEASURE_HEALTH_FRACTION, Gate.SourceHealthMin, Gate.SourceHealthMax},
+        {Spec.Target, GAS_MEASURE_HEALTH_FRACTION, Gate.TargetHealthMin, Gate.TargetHealthMax}};
+    if (!Spec.Validate(Error)) return false;
+    *this = MoveTemp(Next);
+    return true;
+}
 
 UE::MassAbilities::FEffectPolicy FMythicEffectProjection::LifetimeOf(const UGameplayEffect& Def) {
     using namespace UE::MassAbilities;

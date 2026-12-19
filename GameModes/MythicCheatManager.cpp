@@ -41,7 +41,6 @@
 #include "Mythic/Progression/Runes/MythicRuneComponent.h"
 #include "Mythic/Progression/Runes/MythicRuneDefinition.h"
 #include "Mythic/Itemization/Inventory/Fragments/FragmentTypes.h"
-#include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Mythic/GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "Mythic/GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -605,21 +604,16 @@ void UMythicCheatManager::MythGiveRandomItems(const FString &CountText) {
 }
 
 namespace {
-TArray<UMythicSkillDefinition *> Cheat_AllSkills() {
-    FAssetRegistryModule &Module = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-    IAssetRegistry &Registry = Module.Get();
-    Registry.SearchAllAssets(true);
-
+template<typename T>
+TArray<T *> Cheat_Definitions() {
     TArray<FAssetData> Assets;
-    Registry.GetAssetsByClass(UMythicSkillDefinition::StaticClass()->GetClassPathName(), Assets);
-
-    TArray<UMythicSkillDefinition *> Out;
+    UMythicAssetManager::DefinitionRegistry().GetAssetsByClass(T::StaticClass()->GetClassPathName(), Assets);
+    TArray<T *> Out;
+    Out.Reserve(Assets.Num());
     for (const FAssetData &Asset : Assets) {
-        if (UMythicSkillDefinition *Skill = Cast<UMythicSkillDefinition>(Asset.GetAsset())) {
-            Out.Add(Skill);
-        }
+        if (T *Definition = Cast<T>(Asset.GetAsset())) Out.Add(Definition);
     }
-    Out.Sort([](const UMythicSkillDefinition &A, const UMythicSkillDefinition &B) { return A.GetName() < B.GetName(); });
+    Out.Sort([](const T &A, const T &B) { return A.GetName() < B.GetName(); });
     return Out;
 }
 
@@ -638,7 +632,7 @@ UMythicSkillComponent *Cheat_AuthoritativeSkills(APlayerController *PC) {
 }
 
 UMythicSkillDefinition *Cheat_FindSkill(const FString &SkillName) {
-    for (UMythicSkillDefinition *Skill : Cheat_AllSkills()) {
+    for (UMythicSkillDefinition *Skill : Cheat_Definitions<UMythicSkillDefinition>()) {
         if (Skill->GetName().Contains(SkillName) || Skill->Name.ToString().Contains(SkillName)) {
             return Skill;
         }
@@ -650,7 +644,7 @@ UMythicSkillDefinition *Cheat_FindSkill(const FString &SkillName) {
 
 void UMythicCheatManager::MythListSkills() {
     UMythicSkillComponent *Skills = Cheat_AuthoritativeSkills(GetOuterAPlayerController());
-    const TArray<UMythicSkillDefinition *> All = Cheat_AllSkills();
+    const TArray<UMythicSkillDefinition *> All = Cheat_Definitions<UMythicSkillDefinition>();
     UE_LOG(Myth, Warning, TEXT(">>> %d skills, %d modifiers carried at once"), All.Num(),
            Skills ? Skills->GetModifierCapacity() : 0);
     for (UMythicSkillDefinition *Skill : All) {
@@ -2039,28 +2033,8 @@ void UMythicCheatManager::MythDumpActions() {
     }
 }
 
-namespace {
-TArray<UTalentDefinition *> Cheat_AllTalents() {
-    FAssetRegistryModule &Module = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-    IAssetRegistry &Registry = Module.Get();
-    Registry.SearchAllAssets(true);
-
-    TArray<FAssetData> Assets;
-    Registry.GetAssetsByClass(UTalentDefinition::StaticClass()->GetClassPathName(), Assets);
-
-    TArray<UTalentDefinition *> Out;
-    for (const FAssetData &Asset : Assets) {
-        if (UTalentDefinition *Talent = Cast<UTalentDefinition>(Asset.GetAsset())) {
-            Out.Add(Talent);
-        }
-    }
-    Out.Sort([](const UTalentDefinition &A, const UTalentDefinition &B) { return A.GetName() < B.GetName(); });
-    return Out;
-}
-}
-
 void UMythicCheatManager::MythListTalents() {
-    const TArray<UTalentDefinition *> Talents = Cheat_AllTalents();
+    const TArray<UTalentDefinition *> Talents = Cheat_Definitions<UTalentDefinition>();
     UE_LOG(Myth, Log, TEXT(">>> %d talents"), Talents.Num());
     for (const UTalentDefinition *Talent : Talents) {
         UE_LOG(Myth, Log, TEXT("  %-28s %-16s %s"), *Talent->GetName(), *Talent->Name.ToString(),
@@ -2075,7 +2049,7 @@ void UMythicCheatManager::MythGiveTalent(const FString &TalentName) {
         return;
     }
 
-    const TArray<UTalentDefinition *> Talents = Cheat_AllTalents();
+    const TArray<UTalentDefinition *> Talents = Cheat_Definitions<UTalentDefinition>();
     UTalentDefinition *Match = nullptr;
     for (UTalentDefinition *Talent : Talents) {
         if (Talent->GetName().Contains(TalentName) || Talent->Name.ToString().Contains(TalentName)) {
@@ -2116,26 +2090,8 @@ AMythicPlayerState *Cheat_AuthorityPlayerState(APlayerController *PC, const TCHA
     return PS;
 }
 
-TArray<UMythicRuneDefinition *> Cheat_AllRunes() {
-    FAssetRegistryModule &Module = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-    IAssetRegistry &Registry = Module.Get();
-    Registry.SearchAllAssets(true);
-
-    TArray<FAssetData> Assets;
-    Registry.GetAssetsByClass(UMythicRuneDefinition::StaticClass()->GetClassPathName(), Assets);
-
-    TArray<UMythicRuneDefinition *> Out;
-    for (const FAssetData &Asset : Assets) {
-        if (UMythicRuneDefinition *Rune = Cast<UMythicRuneDefinition>(Asset.GetAsset())) {
-            Out.Add(Rune);
-        }
-    }
-    Out.Sort([](const UMythicRuneDefinition &A, const UMythicRuneDefinition &B) { return A.GetName() < B.GetName(); });
-    return Out;
-}
-
 UMythicRuneDefinition *Cheat_FindRune(const FString &Name) {
-    for (UMythicRuneDefinition *Rune : Cheat_AllRunes()) {
+    for (UMythicRuneDefinition *Rune : Cheat_Definitions<UMythicRuneDefinition>()) {
         if (Rune->GetName().Contains(Name) || Rune->Name.ToString().Contains(Name)) {
             return Rune;
         }
@@ -2224,7 +2180,7 @@ void UMythicCheatManager::MythListRunes() {
     }
 
     const FGameplayTagContainer WorldTags = Cheat_WorldTags(PC);
-    const TArray<UMythicRuneDefinition *> All = Cheat_AllRunes();
+    const TArray<UMythicRuneDefinition *> All = Cheat_Definitions<UMythicRuneDefinition>();
     UE_LOG(Myth, Warning, TEXT(">>> %d runes, %d of %d sockets open, world: %s"), All.Num(), Runes->GetUnlockedSlots(),
            Runes->MaxSlots, *WorldTags.ToStringSimple());
     for (const UMythicRuneDefinition *Rune : All) {
@@ -2488,7 +2444,7 @@ void UMythicCheatManager::MythUnlockAllRunes() {
         return;
     }
 
-    const TArray<UMythicRuneDefinition *> All = Cheat_AllRunes();
+    const TArray<UMythicRuneDefinition *> All = Cheat_Definitions<UMythicRuneDefinition>();
     FGameplayTagContainer Granted;
     int32 Unlocked = 0;
     int32 Failed = 0;

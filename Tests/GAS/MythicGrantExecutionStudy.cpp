@@ -293,25 +293,25 @@ struct FChain {
     bool LoadTalent() {
         auto *Registry = World->GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
         if (!Registry) return false;
-        for (auto [Def, Ability] : FTalent::Load()) {
-            if (Ability->Triggers.Num() != 1) continue;
+        return FTalent::VisitUntil([&](const FTalent &Entry) {
+            const auto &[Def, Ability] = Entry;
+            if (Ability->Triggers.Num() != 1) return false;
             const auto &Rule = Ability->Triggers[0];
             if (Rule.TriggerEvent != GAS_EVENT_KILL || Rule.Target != EMythicTriggerTarget::Other
                 || Rule.Radius <= 0.f || Rule.Chance != 1.f || Rule.InternalCooldown > 0.f
                 || Rule.EveryNthEvent > 1 || Rule.EffectToApply || !Rule.StatusToApply.IsValid()
                 || Rule.Condition.RequiredFacing != EMythicTriggerFacing::Any
-                || !UMythicGA_Triggered::PassesCondition(Rule.Condition, {}, {}, {}, {}, 1.f, 0.f)) continue;
+                || !UMythicGA_Triggered::PassesCondition(Rule.Condition, {}, {}, {}, {}, 1.f, 0.f)) return false;
             const auto *Kind = Registry->FindStatus(Rule.StatusToApply);
             const auto *GE = Kind ? Kind->EffectToApply.GetDefaultObject() : nullptr;
             if (!GE || GE->Period.GetValueAtLevel(1.f) <= 0.f || Kind->DamagePerTick.Min <= 0.f
-                || GE->GetStackingType() != EGameplayEffectStackingType::AggregateBySource || GE->bFactorInStackCount) continue;
+                || GE->GetStackingType() != EGameplayEffectStackingType::AggregateBySource || GE->bFactorInStackCount) return false;
             Talent = Def;
             Status = Kind;
             Grant.Rule = Rule;
             Grant.Branch = GetTypeHash(Ability->GetClass()->GetPathName());
             return true;
-        }
-        return false;
+        });
     }
 
     bool ReadTargeting() {

@@ -1,7 +1,7 @@
 
 #include "Misc/AutomationTest.h"
 
-#include "AssetRegistry/AssetRegistryModule.h"
+#include "System/MythicAssetManager.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Components/RichTextBlockImageDecorator.h"
 #include "Engine/Blueprint.h"
@@ -92,9 +92,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneContentTest::RunTest(const FString &Parameters) {
-    FAssetRegistryModule &Module = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-    IAssetRegistry &Registry = Module.Get();
-    Registry.SearchAllAssets(true);
+    auto &Registry = UMythicAssetManager::DefinitionRegistry();
 
     TArray<FAssetData> RuneAssets;
     Registry.GetAssetsByClass(UMythicRuneDefinition::StaticClass()->GetClassPathName(), RuneAssets);
@@ -108,17 +106,21 @@ bool FMythicRuneContentTest::RunTest(const FString &Parameters) {
     // these, and each of these must be granted by exactly one definition.
     TArray<FAssetData> AbilityAssets;
     Registry.GetAssetsByPath(FName(RuneContent_AbilityRoot), AbilityAssets, false);
-    TSet<UClass *> RuneAbilityClasses;
+    // A cook can index both the stripped Blueprint and its generated class. Validate each class once.
+    TSet<FString> ClassPaths;
     for (const FAssetData &Asset : AbilityAssets) {
-        const UClass *AssetClass = Asset.GetClass();
-        if (!AssetClass || !AssetClass->IsChildOf(UBlueprint::StaticClass())) {
-            continue;
+        const UClass *Type = Asset.GetClass();
+        if (Type && Type->IsChildOf(UBlueprint::StaticClass())) {
+            ClassPaths.Add(Asset.GetSoftObjectPath().ToString() + TEXT("_C"));
+        } else if (Type && Type->IsChildOf(UClass::StaticClass())) {
+            ClassPaths.Add(Asset.GetSoftObjectPath().ToString());
         }
-        const UBlueprint *Blueprint = Cast<UBlueprint>(Asset.GetAsset());
-        UClass *Generated = Blueprint ? Blueprint->GeneratedClass.Get() : nullptr;
-        if (TestTrue(*FString::Printf(TEXT("%s is a UMythicGA_Rune Blueprint"), *Asset.AssetName.ToString()),
-                     Generated && Generated->IsChildOf(UMythicGA_Rune::StaticClass()))) {
-            RuneAbilityClasses.Add(Generated);
+    }
+    TSet<UClass *> RuneAbilityClasses;
+    for (const FString &Path : ClassPaths) {
+        UClass *Ability = LoadClass<UMythicGA_Rune>(nullptr, *Path);
+        if (TestNotNull(*FString::Printf(TEXT("%s is a UMythicGA_Rune Blueprint"), *Path), Ability)) {
+            RuneAbilityClasses.Add(Ability);
         }
     }
 
