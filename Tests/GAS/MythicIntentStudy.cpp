@@ -13,6 +13,8 @@
 #include "MassCommonFragments.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "ProfilingDebugging/MiscTrace.h"
+#include "ProfilingDebugging/TagTrace.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Tests/GAS/MythicAbilityStudyTimings.h"
 #include "Tests/GAS/MythicEffectStudy.h"
@@ -295,6 +297,14 @@ struct FSweep : FTrial {
     }
 
     bool Sweep(int32 From, ESweep Path, bool bReverse) {
+#if UE_MEMORY_TAGS_TRACE_ENABLED
+        static const FName MemoryTags[]{
+            TEXT("MythicSweepRules"), TEXT("MythicSweepGAS"), TEXT("MythicSweepMass"), TEXT("MythicSweepShared"), TEXT("MythicSweepWorkers")
+        };
+        static_assert(UE_ARRAY_COUNT(MemoryTags) == NumPaths);
+        static const FName Schedule(TEXT("MythicSweepSchedule"));
+        UE_MEMSCOPE(Path == Parallel ? Schedule : MemoryTags[Path]);
+#endif
         const auto Source = Participant(Group, From);
         if (!Group.Matches(From)) return false;
         const auto Origin = Frame(From).GetLocation();
@@ -305,6 +315,8 @@ struct FSweep : FTrial {
 
         // All contacts see one instant. Damage and callbacks wait until every decision is ready.
         const auto Process = [&](int32 Part) {
+            // Task threads need the same attribution as the thread that launched them.
+            UE_MEMSCOPE(MemoryTags[Path]);
             auto &RangeWork = Ranges[Part];
             auto &Contact = RangeWork.Contact;
             RangeWork.bComplete = false;
@@ -313,7 +325,7 @@ struct FSweep : FTrial {
                 const int32 Position = bReverse ? Count - Row - 1 : Row;
                 const int32 I = Position < From ? Position : Position + 1;
                 if (!Group.Matches(I)) return;
-                Contact.Evaluate(*Kit, Source, Participant(Group, I), Event, Origin, Frame(I));
+                if (!Contact.Evaluate(*Kit, Source, Participant(Group, I), Event, Origin, Frame(I))) return;
                 if (Path == Native) {
                     auto &Context = LiveContexts[I];
                     Context.SourceRolls = Keys[I];
@@ -398,6 +410,9 @@ struct FSweep : FTrial {
         const auto Path = Effect->GetPathName();
         SIZE_T Bytes = 0;
         for (int32 Pass = 0; Pass < Repeats; ++Pass) {
+            if (Pass == 1) {
+                TRACE_BOOKMARK(TEXT("MythicSweepStart"));
+            }
             const int32 From = int32((int64(Pass) + Count / 2) % Keys.Num());
             const auto Source = Participant(Group, From);
             const bool bEquipped = Pass % 3 != 1;
@@ -416,6 +431,9 @@ struct FSweep : FTrial {
             const auto Current = Kit->GetBindingSize() + Kit->Effects.GetWorkingSize();
             if (Pass && Bytes != Current) return false;
             Bytes = Current;
+        }
+        if (Repeats > 1) {
+            TRACE_BOOKMARK(TEXT("MythicSweepEnd"));
         }
         Times[GearOnly].Report(Test, TEXT("SweepRules"), Count);
         Times[Native].Report(Test, TEXT("SweepLiveGAS"), Count);

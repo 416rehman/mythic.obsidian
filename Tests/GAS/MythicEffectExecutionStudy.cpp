@@ -1070,7 +1070,7 @@ class FTrial final : public IAutomationLatentCommand {
         const auto Strike = [&](FVector From, uint64 Hit) {
             FMassAbilityContext Context;
             Context.Action.AddTag(GAS_HIT_DIRECTWEAPON);
-            Contact.Evaluate(*Gear, Origin, Target, Context, Frame.GetLocation() + From, Frame);
+            if (!Contact.Evaluate(*Gear, Origin, Target, Context, Frame.GetLocation() + From, Frame)) return EDelivery::Invalid;
             Contact.Decisions.Apply(Context.Action);
             return Gear->Reactions.Dispatch(Batch, {Origin, Target, GAS_HIT_DIRECTWEAPON, Hit, FTimespan::Zero()},
                 Context, {}, {}, [](auto, auto) { return 0.f; }, [&](const FReactionResponse& Response) {
@@ -1091,7 +1091,7 @@ class FTrial final : public IAutomationLatentCommand {
             || !Gear->Revoke(Equipped, Origin, {}, Work)) return false;
         FOutcomeSelection Decisions;
         const auto Attempt = [&](bool bImmune) {
-            Gear->Decide(Origin, Target, {}, {}, Decisions);
+            if (!Gear->Decide(Origin, Target, {}, {}, Decisions)) return false;
             const auto* Choice = Decisions.Find(Status);
             return Choice && Choice->Guaranteed() && Choice->Grant.Effect == Status && Choice->Grant.Source == Origin
                 && Choice->Grant.Context == 2 && Apply(Index, Effect, Projection, 1, Pairs, bImmune);
@@ -1111,8 +1111,7 @@ class FTrial final : public IAutomationLatentCommand {
         };
         if (!WhileProtected() || !Attempt(false) || !WhileProtected()
             || !AdvanceBonus(FTimespan::FromSeconds(Bonus->Effect.Duration.Fixed))) return false;
-        Gear->Decide(Origin, Target, {}, {}, Decisions);
-        if (Decisions.Num() || Gear->Effects.Num()) return false;
+        if (!Gear->Decide(Origin, Target, {}, {}, Decisions) || Decisions.Num() || Gear->Effects.Num()) return false;
         Gear.Reset();
         return true;
     }

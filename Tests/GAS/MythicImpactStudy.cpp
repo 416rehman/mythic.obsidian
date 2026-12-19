@@ -179,7 +179,8 @@ struct FImpactTrial {
             const FVector Direction = Frame.GetRotation().GetForwardVector() * (Case.bBehind ? -Group.Radius : Group.Radius);
             FMassAbilityContext Context;
             Context.Action.AddTag(Case.Origin);
-            Contact.Evaluate(*Kit, Participant(Group, Cases.Num()), Participant(Group, Index), Context, Frame.GetLocation() + Direction, Frame);
+            if (!Contact.Evaluate(*Kit, Participant(Group, Cases.Num()), Participant(Group, Index), Context,
+                    Frame.GetLocation() + Direction, Frame)) return false;
             for (const auto &[Tag, Choice] : Contact.Decisions.All()) Hit->SetIntent(Tag, Choice.Guaranteed());
             Snapshot->Source = Data;
             Snapshot->RolledDamage = Case.Amount;
