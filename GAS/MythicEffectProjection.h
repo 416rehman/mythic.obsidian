@@ -7,6 +7,14 @@
 class FMythicStatRegistry;
 class UGameplayEffect;
 
+struct MYTHIC_API FMythicPassiveProjection {
+    TArray<FMassAbilityParameter> Parameters;
+    TArray<FMassAbilityModifier> Modifiers;
+
+    bool Translate(const UGameplayEffect& Effect, const FMythicStatRegistry& Registry,
+        float Level, int32 Priority, FText& Error);
+};
+
 struct MYTHIC_API FMythicEffectProjection {
     enum EValue { Recipient, Amount, Lifetime, Capacity, Slots };
 

@@ -47,7 +47,8 @@ UE::MassAbilities::FEffectPolicy FMythicEffectProjection::LifetimeOf(const UGame
     return Policy;
 }
 
-FText FMythicEffectProjection::Unsupported(const UGameplayEffect& Effect) {
+namespace MythicEffectTranslation {
+FText UnsupportedBehavior(const UGameplayEffect& Effect) {
     if (!Effect.GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint)
         || Effect.GetClass()->GetSuperClass() != UGameplayEffect::StaticClass()) {
         return LOCTEXT("Parent", "Review the parent effect for inherited gameplay before converting.");
@@ -59,6 +60,101 @@ FText FMythicEffectProjection::Unsupported(const UGameplayEffect& Effect) {
     if (!Effect.GetAssetTags().IsEmpty() || !Effect.GetBlockedAbilityTags().IsEmpty()) {
         return LOCTEXT("Blocked", "Review asset tags and blocked abilities.");
     }
+    return {};
+}
+
+FText UnsupportedModifier(const FGameplayModifierInfo& Mod) {
+    if (!Mod.Attribute.IsValid() || !Mod.Attribute.GetAttributeSetClass()->IsChildOf(UMythicAttributeSet::StaticClass())) {
+        return LOCTEXT("Attribute", "Choose an attribute owned by a Mythic attribute set.");
+    }
+    if (Mod.EvaluationChannelSettings.GetEvaluationChannel() != EGameplayModEvaluationChannel::Channel0) {
+        return LOCTEXT("Channel", "Review the modifier evaluation order before converting.");
+    }
+    if (!Mod.SourceTags.IsEmpty() || !Mod.TargetTags.IsEmpty()) return LOCTEXT("Tags", "Review modifier tag requirements.");
+    return {};
+}
+
+bool ReadStat(const FGameplayAttribute& Attribute, const FMythicStatRegistry& Registry,
+              FMassAbilityParameter& Stat, FMassAbilityParameter& Capacity, FText& Error) {
+    const auto* Definition = Attribute.IsValid() ? Registry.FindStat(Attribute) : nullptr;
+    if (!Definition || !Attribute.GetAttributeSetClass()->IsChildOf(UMythicAttributeSet::StaticClass())) {
+        Error = LOCTEXT("Stat", "Choose a registered Mythic stat.");
+        return false;
+    }
+    const auto Fixed = [](float Value, bool bDiscard) {
+        return FMassAbilityLimit{EMassAbilityLimitMode::Fixed, Value, {}, bDiscard};
+    };
+    const auto* Set = Attribute.GetAttributeSetClass()->GetDefaultObject<UMythicAttributeSet>();
+    Stat = {Definition->StatTag, Attribute.GetNumericValue(Set)};
+    if (const auto* Pair = Set->FindBoundedPairByCurrent(Attribute)) {
+        const auto* Cap = Registry.FindStat(Pair->MaximumAttribute);
+        if (!Cap) {
+            Error = FText::Format(LOCTEXT("MissingLimit", "Register the maximum stat for {0}."), FText::FromString(Attribute.GetName()));
+            return false;
+        }
+        const auto Maximum = Cap->StatTag;
+        Capacity = {Maximum, Pair->MaximumAttribute.GetNumericValue(Set)};
+        Capacity.Minimum = Fixed(Pair->MaximumFloor, true);
+        Stat.Minimum = Fixed(Pair->CurrentFloor, true);
+        Stat.Maximum = {EMassAbilityLimitMode::Value, 0.f, Maximum,
+            Pair->BaseOverflowPolicy == EMythicAttributeBaseOverflowPolicy::Discard};
+    } else if (const auto* Upper = Set->FindBoundedPairByMaximum(Attribute)) {
+        Stat.Minimum = Fixed(Upper->MaximumFloor, true);
+    } else if (const auto Limits = Set->GetFixedLimits(Attribute); Limits.Reason) {
+        Stat.Minimum = Fixed(Limits.Minimum, Limits.bClampBase);
+        if (Limits.Maximum < MAX_flt) Stat.Maximum = Fixed(Limits.Maximum, Limits.bClampBase);
+    }
+    return true;
+}
+}
+
+bool FMythicPassiveProjection::Translate(const UGameplayEffect& Effect, const FMythicStatRegistry& Registry,
+                                        float Level, int32 Priority, FText& Error) {
+    Error = MythicEffectTranslation::UnsupportedBehavior(Effect);
+    if (!Error.IsEmpty()) return false;
+    if (Effect.DurationPolicy != EGameplayEffectDurationType::Infinite || Effect.Period != FScalableFloat{}
+        || Effect.GetStackingType() != EGameplayEffectStackingType::None || !Effect.GetGrantedTags().IsEmpty()
+        || Effect.Modifiers.IsEmpty() || !FMath::IsFinite(Level) || Level <= 0.f) {
+        Error = LOCTEXT("Passive", "Choose a permanent modifier without periodic work, granted tags or shared stacks. Set a positive level.");
+        return false;
+    }
+
+    FMythicPassiveProjection Next;
+    const auto Include = [&](const FMassAbilityParameter& Stat) {
+        if (Stat.Key.IsValid() && !Next.Parameters.ContainsByPredicate([&](const auto& Row) { return Row.Key == Stat.Key; })) {
+            Next.Parameters.Add(Stat);
+        }
+    };
+    for (const auto& Modifier : Effect.Modifiers) {
+        Error = MythicEffectTranslation::UnsupportedModifier(Modifier);
+        if (!Error.IsEmpty()) return false;
+        auto& Rule = Next.Modifiers.AddDefaulted_GetRef();
+        switch (Modifier.ModifierOp) {
+        case EGameplayModOp::AddBase: Rule.Operation = EMassAbilityOperation::AddBase; break;
+        case EGameplayModOp::Override: Rule.Operation = EMassAbilityOperation::Override; break;
+        case EGameplayModOp::MultiplyCompound: Rule.Operation = EMassAbilityOperation::MultiplyCompound; break;
+        default:
+            Error = LOCTEXT("Operation", "Use an addition, compound multiplier or replacement for a passive bonus.");
+            return false;
+        }
+        if (!Modifier.ModifierMagnitude.GetStaticMagnitudeIfPossible(Level, Rule.Magnitude) || !FMath::IsFinite(Rule.Magnitude)) {
+            Error = LOCTEXT("PassiveMagnitude", "Use a finite value determined at the selected level.");
+            return false;
+        }
+        FMassAbilityParameter Stat, Capacity;
+        if (!MythicEffectTranslation::ReadStat(Modifier.Attribute, Registry, Stat, Capacity, Error)) return false;
+        Include(Stat);
+        Include(Capacity);
+        Rule.Parameter = Stat.Key;
+        Rule.Priority = Priority;
+    }
+    *this = MoveTemp(Next);
+    return true;
+}
+
+FText FMythicEffectProjection::Unsupported(const UGameplayEffect& Effect) {
+    auto Error = MythicEffectTranslation::UnsupportedBehavior(Effect);
+    if (!Error.IsEmpty()) return Error;
     if (Effect.DurationPolicy != EGameplayEffectDurationType::HasDuration || Effect.Period != FScalableFloat{}
         || Effect.DurationMagnitude.GetMagnitudeCalculationType() != EGameplayEffectMagnitudeCalculation::SetByCaller
         || Effect.DurationMagnitude.GetSetByCallerFloat().DataTag != GAS_SETBYCALLER_DURATION) {
@@ -74,13 +170,8 @@ FText FMythicEffectProjection::Unsupported(const UGameplayEffect& Effect) {
     }
     if (Effect.Modifiers.Num() != 1) return LOCTEXT("Modifier", "Choose a single additive modifier.");
     const auto& Mod = Effect.Modifiers[0];
-    if (!Mod.Attribute.IsValid() || !Mod.Attribute.GetAttributeSetClass()->IsChildOf(UMythicAttributeSet::StaticClass())) {
-        return LOCTEXT("Attribute", "Choose an attribute owned by a Mythic attribute set.");
-    }
-    if (Mod.EvaluationChannelSettings.GetEvaluationChannel() != EGameplayModEvaluationChannel::Channel0) {
-        return LOCTEXT("Channel", "Review the modifier evaluation order before converting.");
-    }
-    if (!Mod.SourceTags.IsEmpty() || !Mod.TargetTags.IsEmpty()) return LOCTEXT("Tags", "Review modifier tag requirements.");
+    Error = MythicEffectTranslation::UnsupportedModifier(Mod);
+    if (!Error.IsEmpty()) return Error;
     if (Mod.ModifierOp != EGameplayModOp::AddBase
         || Mod.ModifierMagnitude.GetMagnitudeCalculationType() != EGameplayEffectMagnitudeCalculation::SetByCaller
         || Mod.ModifierMagnitude.GetSetByCallerFloat().DataTag != GAS_SETBYCALLER_GENERIC) {
@@ -132,11 +223,6 @@ bool FMythicEffectProjection::Bind(const UGameplayEffect& Effect, const FMythicS
         return false;
     }
     const auto& Attribute = Effect.Modifiers[0].Attribute;
-    const auto* Definition = Attribute.IsValid() ? Registry.FindStat(Attribute) : nullptr;
-    if (!Definition || !Attribute.GetAttributeSetClass()->IsChildOf(UMythicAttributeSet::StaticClass())) {
-        Error = LOCTEXT("Stat", "Choose a registered Mythic stat.");
-        return false;
-    }
     const auto Caller = Effect.Modifiers[0].ModifierMagnitude.GetSetByCallerFloat().DataTag;
     const auto Time = Effect.DurationMagnitude.GetSetByCallerFloat().DataTag;
     FTimespan Seconds;
@@ -146,6 +232,7 @@ bool FMythicEffectProjection::Bind(const UGameplayEffect& Effect, const FMythicS
         return false;
     }
     *this = {};
+    if (!MythicEffectTranslation::ReadStat(Attribute, Registry, Values[Recipient], Values[Capacity], Error)) return false;
     const auto Policy = LifetimeOf(Effect);
     Buff.ApplicationTag = ApplicationTag;
     Buff.Lifetime = EMassEffectLifetime(Policy.Lifetime);
@@ -163,37 +250,13 @@ bool FMythicEffectProjection::Bind(const UGameplayEffect& Effect, const FMythicS
     Buff.Duration.Value = Time;
     const FGameplayTag Capture = bFromEvent ? FGameplayTag{} : Caller;
     if (Buff.Period.Fixed > 0.f) {
-        Buff.Outputs.Add({Definition->StatTag, EMassAbilityOperation::AddBase, 1.f, {}, Capture, bFromEvent});
+        Buff.Outputs.Add({Values[Recipient].Key, EMassAbilityOperation::AddBase, 1.f, {}, Capture, bFromEvent});
     } else {
-        auto& Change = Buff.Modifiers.Add_GetRef({Definition->StatTag, EMassAbilityOperation::AddBase, 1.f, Capture});
+        auto& Change = Buff.Modifiers.Add_GetRef({Values[Recipient].Key, EMassAbilityOperation::AddBase, 1.f, Capture});
         Change.bScaleByEvent = bFromEvent;
     }
     Values[Amount] = {Caller, Magnitude};
     Values[Lifetime] = {Time, Duration};
-    const auto Fixed = [](float Value, bool bDiscard) {
-        return FMassAbilityLimit{EMassAbilityLimitMode::Fixed, Value, {}, bDiscard};
-    };
-    const auto* Set = Attribute.GetAttributeSetClass()->GetDefaultObject<UMythicAttributeSet>();
-    auto& Stat = Values[Recipient];
-    Stat = {Definition->StatTag, Attribute.GetNumericValue(Set)};
-    if (const auto* Pair = Set->FindBoundedPairByCurrent(Attribute)) {
-        const auto* Cap = Registry.FindStat(Pair->MaximumAttribute);
-        if (!Cap) {
-            Error = FText::Format(LOCTEXT("MissingLimit", "Register the maximum stat for {0}."), FText::FromString(Attribute.GetName()));
-            return false;
-        }
-        const auto Maximum = Cap->StatTag;
-        Values[Capacity] = {Maximum, Pair->MaximumAttribute.GetNumericValue(Set)};
-        Values[Capacity].Minimum = Fixed(Pair->MaximumFloor, true);
-        Stat.Minimum = Fixed(Pair->CurrentFloor, true);
-        Stat.Maximum = {EMassAbilityLimitMode::Value, 0.f, Maximum,
-            Pair->BaseOverflowPolicy == EMythicAttributeBaseOverflowPolicy::Discard};
-    } else if (const auto* Upper = Set->FindBoundedPairByMaximum(Attribute)) {
-        Stat.Minimum = Fixed(Upper->MaximumFloor, true);
-    } else if (const auto Limits = Set->GetFixedLimits(Attribute); Limits.Reason) {
-        Stat.Minimum = Fixed(Limits.Minimum, Limits.bClampBase);
-        if (Limits.Maximum < MAX_flt) Stat.Maximum = Fixed(Limits.Maximum, Limits.bClampBase);
-    }
     return true;
 }
 
