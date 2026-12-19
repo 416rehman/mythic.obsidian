@@ -127,9 +127,6 @@ bool UMythicDamageCalculation::ResolveLiveSource(UAbilitySystemComponent &Source
 
     const auto Procs = UMythicStatusRegistry::OnHitFor(&Source);
     ResolveCapturedAttributes(Context, Procs, [&](const FGameplayEffectAttributeCaptureDefinition &Capture) {
-        if (!Capture.AttributeToCapture.IsValid() || !Source.HasAttributeSetForAttribute(Capture.AttributeToCapture)) {
-            return 0.0f;
-        }
         FGameplayEffectAttributeCaptureSpec CaptureSpec(Capture);
         Source.CaptureAttributeForGameplayEffect(CaptureSpec);
         float Chance = 0.0f;

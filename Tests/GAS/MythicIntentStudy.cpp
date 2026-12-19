@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
 #include "Async/ParallelFor.h"
+#include "GAS/Abilities/MythicAbilityActionTypes.h"
 #include "GAS/Combat/MythicImpactRules.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
@@ -44,6 +45,7 @@ struct FTrial {
     TArray<FGasAction> DirectSpecs;
     TArray<FMythicGameplayEffectContext> LiveContexts;
     const UGameplayEffect *Effect = nullptr;
+    TArray<FGameplayAttribute> Attributes;
     TArray<FGameplayTag> Types;
     TArray<FModifierValue> Values;
     TArray<FMythicHitIntent> Results;
@@ -70,7 +72,6 @@ struct FTrial {
         if (!Registry) return false;
         Procs = Registry->GetOnHit();
         if (Procs.IsEmpty() || Count > MAX_int32 / (Procs.Num() + 1)) return false;
-        TArray<FGameplayAttribute> Attributes;
         Attributes.Add(UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute());
         Types.Add(GAS_HIT_CRITICAL);
         for (const auto &Proc : Procs) {
@@ -171,6 +172,22 @@ struct FTrial {
         return true;
     }
 
+    bool CheckMissingStats(FAutomationTestBase &Test) {
+        auto *Source = Group.Fixture.Combatant();
+        Source->RemoveAllSpawnedAttributes();
+        FMythicGameplayEffectContext Context;
+        Context.SourceRolls = Keys[0];
+        for (const auto Type : Types) Context.SetCalculatedIntent(Type, true);
+        if (!UMythicDamageCalculation::ResolveLiveSource(*Source, Context, {}, Effect)
+            || !Test.TestTrue(TEXT("No attribute sets means no rolled successes"), Context.HitIntents.IsEmpty())) return false;
+        Context.SetIntent(Types[0], true);
+        Context.SetIntent(Types[1], false);
+        return UMythicDamageCalculation::ResolveLiveSource(*Source, Context, {}, Effect)
+            && Test.TestEqual(TEXT("A guarantee still applies"), Context.HitIntents.Num(), 1)
+            && Test.TestTrue(TEXT("Only the guaranteed result remains"), Context.HasIntent(Types[0]))
+            && Test.TestTrue(TEXT("Prevention is still explicit"), Context.IntentOverrides.HasTagExact(Types[1]));
+    }
+
     bool Run(FAutomationTestBase &Test, int32 Repeats) {
         const int32 Count = Group.Subjects.Num();
         for (int32 Pass = 0; Pass < Repeats; ++Pass) {
@@ -212,7 +229,7 @@ struct FTrial {
 };
 
 struct FSweep : FTrial {
-    enum ESweep { GearOnly, Native, Compiled, Shared, Parallel, NumPaths };
+    enum ESweep { GearOnly, Native, Compiled, Shared, Parallel, ActionGAS, NumPaths };
 
     struct FRange {
         FMythicImpactRules Contact;
@@ -229,6 +246,7 @@ struct FSweep : FTrial {
     TArray<FRange> Ranges;
     TArray<FMythicHitIntent> SharedResults;
     TArray<FMythicHitIntent> ParallelResults;
+    TArray<FMythicHitIntent> ActionResults;
     int64 Rear = 0;
     int64 Blocked = 0;
     int64 Protected = 0;
@@ -296,10 +314,31 @@ struct FSweep : FTrial {
         return Group.Manager->GetFragmentDataChecked<FTransformFragment>(Group.Subjects[Index].Entity).GetTransform();
     }
 
+    bool ReadAction(int32 From) {
+        const auto &ASC = *Group.Components[From];
+        if (!UMythicDamageCalculation::CanResolveSourceDirectly(ASC, Effect)) return false;
+        FMythicAbilityActionSource Snapshot;
+        GetDefault<UMythicDamageCalculation>()->CaptureActionAttributes(&ASC, Snapshot);
+        // ResolveLiveSource evaluates this self-applied calculation against the source's own tags on both sides.
+        const auto &Tags = ASC.GetOwnedGameplayTags();
+        for (int32 Slot = 0; Slot < Attributes.Num(); ++Slot) {
+            if (!Snapshot.EvaluateStat(Attributes[Slot], Tags, &Tags, Arguments[Slot])) return false;
+        }
+        return true;
+    }
+
+    TArray<FMythicHitIntent> &OutputFor(ESweep Path) {
+        if (Path == Shared) return SharedResults;
+        if (Path == Parallel) return ParallelResults;
+        if (Path == ActionGAS) return ActionResults;
+        return Results;
+    }
+
     bool Sweep(int32 From, ESweep Path, bool bReverse) {
 #if UE_MEMORY_TAGS_TRACE_ENABLED
         static const FName MemoryTags[]{
-            TEXT("MythicSweepRules"), TEXT("MythicSweepGAS"), TEXT("MythicSweepMass"), TEXT("MythicSweepShared"), TEXT("MythicSweepWorkers")
+            TEXT("MythicSweepRules"), TEXT("MythicSweepGAS"), TEXT("MythicSweepMass"), TEXT("MythicSweepShared"),
+            TEXT("MythicSweepWorkers"), TEXT("MythicSweepActionGAS")
         };
         static_assert(UE_ARRAY_COUNT(MemoryTags) == NumPaths);
         static const FName Schedule(TEXT("MythicSweepSchedule"));
@@ -311,7 +350,8 @@ struct FSweep : FTrial {
         const int32 Count = Keys.Num() - 1;
         const int32 Parts = Path == Parallel ? Ranges.Num() : 1;
         if ((Path == Shared || Path == Parallel) && !ReadSource(From)) return false;
-        auto &Output = Path == Parallel ? ParallelResults : (Path == Shared ? SharedResults : Results);
+        if (Path == ActionGAS && !ReadAction(From)) return false;
+        auto &Output = OutputFor(Path);
 
         // All contacts see one instant. Damage and callbacks wait until every decision is ready.
         const auto Process = [&](int32 Part) {
@@ -380,13 +420,15 @@ struct FSweep : FTrial {
                 const auto &Intent = Results[Index];
                 const auto &Cached = SharedResults[Index];
                 const auto &Split = ParallelResults[Index];
+                const auto &Action = ActionResults[Index];
                 if (Intent.bOverridden != bOverride || Intent.bEnabled != bExpected
                     || Cached.bOverridden != bOverride || Cached.bEnabled != bExpected
                     || Split.bOverridden != bOverride || Split.bEnabled != bExpected
+                    || Action.bOverridden != bOverride || Action.bEnabled != bExpected
                     || Context.IntentOverrides.HasTagExact(Types[J]) != bOverride || Context.HasIntent(Types[J]) != bExpected) {
-                    Test.AddError(FString::Printf(TEXT("Sweep %d to %d, %s expected %d with override %d, GAS %d Mass %d shared %d parallel %d"),
+                    Test.AddError(FString::Printf(TEXT("Sweep %d to %d, %s expected %d with override %d, GAS %d Mass %d shared %d parallel %d action %d"),
                         From, I, *Types[J].ToString(), bExpected, bOverride, Context.HasIntent(Types[J]), Intent.bEnabled,
-                        Cached.bEnabled, Split.bEnabled));
+                        Cached.bEnabled, Split.bEnabled, Action.bEnabled));
                     return false;
                 }
                 ++Checks;
@@ -406,6 +448,7 @@ struct FSweep : FTrial {
         for (auto &Part : Ranges) Part.Contact.Decisions.Reserve(Types.Num());
         SharedResults.SetNum(Results.Num());
         ParallelResults.SetNum(Results.Num());
+        ActionResults.SetNum(Results.Num());
         FTimings Times[NumPaths];
         const auto Path = Effect->GetPathName();
         SIZE_T Bytes = 0;
@@ -425,6 +468,11 @@ struct FSweep : FTrial {
                 const auto Index = ESweep((Pass % NumPaths + Offset) % NumPaths);
                 const bool bReverse = (Pass % 2 == 0) == (Index == Compiled || Index == Parallel);
                 if (!Times[Index].Sample([&] { return Sweep(From, Index, bReverse); })) return false;
+                if (Index == ActionGAS) {
+                    for (int32 Slot = 0; Slot < Arguments.Num(); ++Slot) {
+                        if (Arguments[Slot] != Values[From * Types.Num() + Slot].Current) return false;
+                    }
+                }
             }
             if (!Check(Test, From, bEquipped) || !Kit->Revoke(Rune, Source, {}, Work)
                 || (bEquipped && !Kit->Revoke(Blade, Source, {}, Work))) return false;
@@ -437,6 +485,7 @@ struct FSweep : FTrial {
         }
         Times[GearOnly].Report(Test, TEXT("SweepRules"), Count);
         Times[Native].Report(Test, TEXT("SweepLiveGAS"), Count);
+        Times[ActionGAS].Report(Test, TEXT("SweepActionGAS"), Count);
         Times[Compiled].Report(Test, TEXT("SweepMass"), Count);
         Times[Shared].Report(Test, TEXT("SweepShared"), Count);
         Times[Parallel].Report(Test, TEXT("SweepParallel"), Count);
@@ -460,7 +509,8 @@ bool FMythicIntentStudy::RunTest(const FString &) {
     MythicIntentStudy::FTrial Trial;
     int32 Repeats = 2;
     return TestTrue(TEXT("Load the authored source calculation"), Trial.Load(*this, Repeats))
-        && TestTrue(TEXT("Resolve the same intents from Mass attributes"), Trial.Run(*this, Repeats));
+        && TestTrue(TEXT("Resolve the same intents from Mass attributes"), Trial.Run(*this, Repeats))
+        && Trial.CheckMissingStats(*this);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicOutcomeSweep, "Mythic.GAS.MassExperiment.OutcomeSweep",

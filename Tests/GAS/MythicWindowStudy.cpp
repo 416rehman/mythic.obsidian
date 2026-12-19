@@ -620,6 +620,11 @@ bool CheckTagTasks(const FTrial &Trial, const FNativeCast &Row) {
     Buff->Effect.GrantedTags = Granted;
     Buff->Effect.ApplicationTag = Tag;
     Set->Applications.Add(Buff);
+    auto *Loan = NewObject<UMassAbilityEffect>();
+    Loan->Effect.Lifetime = EMassEffectLifetime::Infinite;
+    Loan->Effect.ApplicationTag = GAS_EVENT_SKILL_END;
+    Loan->Effect.GrantedApplications.Add(Buff);
+    Set->Applications.Add(Loan);
     const FAbilitySetSource Slot{FGuid::NewDeterministicGuid(Tag.ToString()), Set};
     FText Error;
     auto Kit = FAbilityLoadout::Compile(*Profile, MakeArrayView(&Slot, 1), Error);
@@ -662,6 +667,14 @@ bool CheckTagTasks(const FTrial &Trial, const FNativeCast &Row) {
             && Effects.CountTag(Owner, Tag) + Kit->CountEquipmentTag(Owner, Tag) == Row.ASC->GetGameplayTagCount(Tag)
             && Existing + Effects.CountTag(Owner, Parent) + Kit->CountEquipmentTag(Owner, Parent) == Row.ASC->GetGameplayTagCount(Parent);
     };
+    const auto Resolve = [&](FEffectHandle &Handle) {
+        FEffectDelivery Delivery;
+        FGameplayTag Signal;
+        if (!Effects.Poll(Effects.GetTime(), Delivery)) return false;
+        Handle = Delivery.Get().Effect.Handle;
+        return Effects.Resolve(Delivery, Rows, Row.Rule->Context, [](int32, float &) { return true; }, Signal)
+            && Observe();
+    };
     const auto Change = [&](bool bAdd, FEffectHandle &Handle) {
         if (bAdd) {
             Row.ASC->AddLooseGameplayTags(Granted);
@@ -670,12 +683,7 @@ bool CheckTagTasks(const FTrial &Trial, const FNativeCast &Row) {
             Row.ASC->RemoveLooseGameplayTags(Granted);
             if (!Effects.Remove(Handle)) return false;
         }
-        FEffectDelivery Delivery;
-        FGameplayTag Signal;
-        if (!Effects.Poll(Effects.GetTime(), Delivery)) return false;
-        Handle = Delivery.Get().Effect.Handle;
-        return Effects.Resolve(Delivery, Rows, Row.Rule->Context, [](int32, float &) { return true; }, Signal)
-            && Observe();
+        return Resolve(Handle);
     };
 
     FMassReactionSpec Report;
@@ -705,10 +713,16 @@ bool CheckTagTasks(const FTrial &Trial, const FNativeCast &Row) {
     if (!Observe() || !Change(true, Second) || !Change(false, First) || !Change(false, Second)) return false;
     Row.ASC->AddLooseGameplayTags(Granted);
     const auto Gear = Kit->Give(Owner, Slot.Id, Rows, Work, Row.Rule->Context);
-    if (!Gear.IsValid() || !Observe() || !CheckBinding(true) || !Change(true, First)) return false;
+    FEffectHandle Borrowed;
+    if (!Gear.IsValid() || !Observe() || !CheckBinding(true) || !Change(true, First)
+        || Effects.Apply({Effects.ApplicationDefinition(Loan->Effect.ApplicationTag), Owner, Owner, Sequence}, Values)
+            != EEffectResult::Applied || !Resolve(Borrowed)) return false;
     Row.ASC->RemoveLooseGameplayTags(Granted);
-    if (!Kit->Revoke(Gear, Owner, Rows, Work, Row.Rule->Context) || !Observe()
-        || !CheckBinding(false) || !Runtime.Revoke(Reply) || !Change(false, First)) return false;
+    if (!Kit->Revoke(Gear, Owner, Rows, Work, Row.Rule->Context) || !Observe() || !CheckBinding(true)
+        || !Effects.Pause(Borrowed, true) || !Resolve(Borrowed) || !CheckBinding(false)
+        || !Effects.Pause(Borrowed, false) || !Resolve(Borrowed) || !CheckBinding(true)
+        || !Effects.Remove(Borrowed) || !Resolve(Borrowed) || !CheckBinding(false)
+        || !Runtime.Revoke(Reply) || !Change(false, First)) return false;
     Add->EndTask();
     Remove->EndTask();
     return Gains == 2 && Losses == 3 && Singles == 1 && Runtime.Revoke(Gain) && Runtime.Revoke(Loss) && Runtime.Revoke(Single)
