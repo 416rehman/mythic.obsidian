@@ -678,8 +678,23 @@ bool CheckTagTasks(const FTrial &Trial, const FNativeCast &Row) {
             && Observe();
     };
 
+    FMassReactionSpec Report;
+    Report.Listen = GAS_EVENT_SKILL_BEGIN;
+    Report.Response = Tag;
+    const auto Reply = Runtime.Give(Owner, FGuid(4, 0, 0, 0), Runtime.Define(Report, Error));
+    const auto CheckBinding = [&](bool bEquipped) {
+        const FReactionEvent Event{Owner, {}, Report.Listen, ++Sequence, Effects.GetTime()};
+        int32 Signals = 0;
+        const auto Accepted = Runtime.Dispatch(Batch, Event, {}, Values, {}, [](auto, auto) { return 0.f; },
+            [&](const FReactionResponse &Response) {
+                ++Signals;
+                const auto Request = Effects.RequestFor(Response, Owner, Event.Sequence);
+                return (Request.Definition != INDEX_NONE) == bEquipped;
+            });
+        return Accepted == EDelivery::Applied && Signals == 1;
+    };
     FEffectHandle First, Second;
-    if (!Observe() || !Change(true, First)) return false;
+    if (!Observe() || !Change(true, First) || !CheckBinding(false)) return false;
     auto *Immediate = UAbilityTask_WaitGameplayTagAdded::WaitGameplayTagAdd(Ability, Tag, nullptr, true);
     Immediate->Added.AddDynamic(Once, &UMythicRuneTestDeferredTarget::Fire);
     Immediate->ReadyForActivation();
@@ -690,9 +705,10 @@ bool CheckTagTasks(const FTrial &Trial, const FNativeCast &Row) {
     if (!Observe() || !Change(true, Second) || !Change(false, First) || !Change(false, Second)) return false;
     Row.ASC->AddLooseGameplayTags(Granted);
     const auto Gear = Kit->Give(Owner, Slot.Id, Rows, Work, Row.Rule->Context);
-    if (!Gear.IsValid() || !Observe() || !Change(true, First)) return false;
+    if (!Gear.IsValid() || !Observe() || !CheckBinding(true) || !Change(true, First)) return false;
     Row.ASC->RemoveLooseGameplayTags(Granted);
-    if (!Kit->Revoke(Gear, Owner, Rows, Work, Row.Rule->Context) || !Observe() || !Change(false, First)) return false;
+    if (!Kit->Revoke(Gear, Owner, Rows, Work, Row.Rule->Context) || !Observe()
+        || !CheckBinding(false) || !Runtime.Revoke(Reply) || !Change(false, First)) return false;
     Add->EndTask();
     Remove->EndTask();
     return Gains == 2 && Losses == 3 && Singles == 1 && Runtime.Revoke(Gain) && Runtime.Revoke(Loss) && Runtime.Revoke(Single)
