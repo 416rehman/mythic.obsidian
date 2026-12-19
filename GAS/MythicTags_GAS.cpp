@@ -68,6 +68,10 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_PERIODIC, "GAS.Hit.Periodic", "Tick from 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_ENVIRONMENT, "GAS.Hit.Environment", "Damage from a world source.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_ENVIRONMENT_KILLZ, "GAS.Hit.Environment.KillZ", "A body crossed the world's lower boundary.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_SELF, "GAS.Hit.Self", "Damage the actor spends on its own action.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_MEASURE_IMPACT_FACING, "GAS.Measure.ImpactFacing",
+                               "Direction of arrival relative to the recipient. -1 directly behind, 0 across, 1 head on. Missing without a direction.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_MEASURE_IMPACT_DISTANCE, "GAS.Measure.ImpactDistance",
+                               "Distance in centimetres from trace start to contact, or between subjects when there is no trace.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_CRITICAL, "GAS.Hit.Critical",
                                "Rides on a damage event when the hit was critical, so a talent can gate on one");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_RUNE, "GAS.Hit.Rune", "Parent of the hit tags a rune stamps on an outgoing hit");

@@ -14,6 +14,7 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
+#include "GAS/Combat/MythicImpactGeometry.h"
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "AI/MythicTags_AI.h"
@@ -203,17 +204,14 @@ float ResolveBlow(const FMythicPoiseRules &Rules, UAbilitySystemComponent &Targe
         }
     }
 
-    // Use the traced impact when present so a projectile still arrives from the side it struck.
     const AActor *Body = Target.GetAvatarActor();
-    const FHitResult *Hit = Context.GetHitResult();
-    FVector Direction = Hit ? (Hit->ImpactPoint - Hit->TraceStart).GetSafeNormal() : FVector::ZeroVector;
+    FVector Direction = MythicCombat::Travel(Context.GetHitResult()).GetSafeNormal();
     if (Direction.IsZero() && Body && Context.GetInstigator()) {
         Direction = (Body->GetActorLocation() - Context.GetInstigator()->GetActorLocation()).GetSafeNormal();
     }
     Context.ResolvedDamage.Direction = Direction;
     if (Body && !Direction.IsZero()) {
-        const float Facing = static_cast<float>(FVector::DotProduct(-Direction, Body->GetActorForwardVector()));
-        Force *= Rules.DirectionScale(FMath::Clamp(Facing, -1.f, 1.f));
+        Force *= Rules.DirectionScale(MythicCombat::IncomingFacing(Direction, Body->GetActorForwardVector()));
     }
     return FMath::IsFinite(Force) ? FMath::Max(Force, 0.f) : 0.f;
 }

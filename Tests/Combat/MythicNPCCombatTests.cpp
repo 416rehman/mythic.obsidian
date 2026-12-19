@@ -30,7 +30,9 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/Combat/MythicImpactRules.h"
 #include "MassAbilityRuntime.h"
+#include "MassAbilitySet.h"
 #include "MassCommonFragments.h"
 #include "Tests/GAS/MythicEffectStudy.h"
 #include "Mass/MythicNpcAgent.h"
@@ -749,6 +751,121 @@ bool FMythicNaturalContactTest::RunTest(const FString &) {
     Study.StepAside();
     auto *Receiver = Living.ClaimHit(Guard, GuardTarget.Id);
     return TestNotNull(TEXT("the Mass target can receive effects"), Receiver) && Exercise(GuardTarget, Receiver->Abilities(), GuardHits);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicOutcomeGearTest, "Mythic.GAS.MassExperiment.OutcomeGear",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicOutcomeGearTest::RunTest(const FString &) {
+    using namespace UE::MassAbilities;
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this) || !Fixture.SpawnPlayer()) return false;
+    const auto Guard = Fixture.Create(MythicTestIdentity::GuardRole());
+    Fixture.Activate(Guard);
+    auto *Presentation = Fixture.Pawn->FindComponentByClass<UMythicEntityPresentationComponent>();
+    const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    if (!Registry || !Presentation || Registry->GetOnHit().IsEmpty()) return false;
+    const FParticipant Player{1, Presentation->GetPresentationInstance().EmbodimentGeneration};
+    const FParticipant Agent = MythicEffectStudy::Participant(Guard);
+    const auto Procs = Registry->GetOnHit();
+
+    FGameplayTagContainer Strikes;
+    Strikes.AddTag(GAS_HIT_DIRECTWEAPON);
+    Strikes.AddTag(GAS_HIT_NATURALATTACK);
+    Strikes.AddTag(GAS_HIT_SKILL);
+    auto *Gear = NewObject<UMassAbilitySet>();
+    auto &FromAngle = Gear->Outcomes.AddDefaulted_GetRef();
+    FromAngle.Outcome = GAS_HIT_CRITICAL;
+    FromAngle.Action = FGameplayTagQuery::MakeQuery_MatchAnyTags(Strikes);
+    FromAngle.Tests.Add({GAS_MEASURE_IMPACT_FACING, EMassMeasureComparison::Below});
+    auto *Ward = NewObject<UMassAbilitySet>();
+    auto &Protect = Ward->Outcomes.AddDefaulted_GetRef();
+    Protect.Owner = EMassOutcomeSide::Target;
+    Protect.Outcome = GAS_HIT_CRITICAL;
+    Protect.Decision = EMassOutcomeDecision::Prevent;
+    auto *Rune = NewObject<UMassAbilitySet>();
+    auto &AtRange = Rune->Outcomes.AddDefaulted_GetRef();
+    AtRange.Outcome = Procs[0].Type;
+    AtRange.Action = FromAngle.Action;
+    const float Range = UMythicDecisionSettings::Get().SupportSpacing;
+    AtRange.Tests.Add({GAS_MEASURE_IMPACT_DISTANCE, EMassMeasureComparison::AtLeast, {}, Range});
+    const FAbilitySetSource Slots[]{{FGuid(1, 0, 0, 0), Gear}, {FGuid(2, 0, 0, 0), Ward}, {FGuid(3, 0, 0, 0), Rune}};
+    FText Error;
+    auto Kit = FAbilityLoadout::Compile(*NewObject<UMassAbilityProfile>(), Slots, Error);
+    if (!Kit) {
+        AddError(Error.ToString());
+        return false;
+    }
+
+    TArray<FGameplayTag> Types{GAS_HIT_CRITICAL};
+    for (const auto &Proc : Procs) Types.Add(Proc.Type);
+    TArray<FMythicHitIntent> Results;
+    Results.SetNum(Types.Num());
+    TArray<float> Chances;
+    Chances.Init(0.f, Types.Num());
+    MythicCombat::FHitRollKey Key{Fixture.Player->GetPersistentEntityId().GetAuthorityGuid(), 0};
+    const auto SoftCap = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
+    const float Chance = MythicCombat::DiminishProbability(1.f, SoftCap);
+    if (!Key.IsValid() || !(Chance > 0.f)) return false;
+    while (MythicCombat::FHitRolls(Key).Roll(MythicCombat::ERollLane::CriticalHit) > Chance) ++Key.HitIndex;
+    FMassAbilityWorkspace Work;
+    FMythicImpactRules Rules;
+    FMassAbilityContext Event;
+    const FVector Behind = -FVector::ForwardVector * Range;
+    const FVector Front = -Behind;
+    FHitResult Trace;
+    int32 Samples = 0;
+    for (const auto Source : {Player, Agent}) {
+        const FParticipant Target = Source == Player ? Agent : Player;
+        const auto &Frame = Fixture.Manager->GetFragmentDataChecked<FTransformFragment>(Guard).GetTransform();
+        const auto Contact = [&](FVector From, bool bCritical, bool bStatus, const FHitResult *Hit = nullptr) {
+            const auto Body = Target == Player ? Fixture.Pawn->GetActorTransform() : Frame;
+            Rules.Evaluate(*Kit, Source, Target, Event, Body.GetLocation() + Body.TransformVectorNoScale(From), Body, Hit);
+            for (int32 I = 0; I < Types.Num(); ++I) Results[I] = Rules.Intent(Types[I]);
+            if (!UMythicDamageCalculation::ResolveCapturedIntents(Key, Procs, Chances, SoftCap, Results)) return false;
+            ++Samples;
+            for (int32 I = 0; I < Results.Num(); ++I) {
+                if (Results[I].bEnabled != ((I == 0 && bCritical) || (I == 1 && bStatus))) return false;
+            }
+            return true;
+        };
+        const auto Item = Kit->Give(Source, Slots[0].Id, {}, Work);
+        const auto Extra = Kit->Give(Source, Slots[2].Id, {}, Work);
+        if (!Item.IsValid() || !Extra.IsValid()) return false;
+        for (auto Tag : Strikes) {
+            Event.Action.Reset();
+            Event.Action.AddTag(Tag);
+            if (!TestTrue(TEXT("One input, independently evaluated contacts"),
+                Contact(Behind * 2., true, true) && Contact(Front * 2., false, true)
+                && Contact(Behind * .5, true, false) && Contact(FVector::ZeroVector, false, false))) return false;
+        }
+        const auto Body = Target == Player ? Fixture.Pawn->GetActorTransform() : Frame;
+        Trace.TraceStart = Body.GetLocation() + Body.TransformVectorNoScale(Behind * 2.);
+        Trace.ImpactPoint = Body.GetLocation();
+        if (!TestTrue(TEXT("The trace takes precedence over the current source location"), Contact(Front, true, true, &Trace))) return false;
+        Chances[0] = 1.f;
+        if (!TestTrue(TEXT("The ordinary roll can still succeed from the front"),
+            Contact(Front * 2., true, true) && !Results[0].bOverridden)) return false;
+        const auto Defense = Kit->Give(Target, Slots[1].Id, {}, Work);
+        if (!TestTrue(TEXT("Protection beats the guarantee and the successful roll until removed"),
+            Defense.IsValid() && Contact(Behind * 2., false, true) && Results[0].bOverridden
+            && Contact(Front * 2., false, true) && Kit->Revoke(Defense, Target, {}, Work)
+            && Contact(Behind * 2., true, true))) return false;
+        Chances[0] = 0.f;
+        Event.Action.Reset();
+        Event.Action.AddTag(GAS_HIT_PERIODIC);
+        if (!Contact(Behind * 2., false, false) || Rules.Decisions.Num()) return false;
+        Event.Action.Reset();
+        Event.Action.AddTag(GAS_HIT_NATURALATTACK);
+        if (!Kit->Revoke(Item, Source, {}, Work) || !Contact(Behind * 2., false, true) || Results[0].bOverridden
+            || !Kit->Revoke(Extra, Source, {}, Work) || !Contact(Behind * 2., false, false)) return false;
+        Chances[0] = 1.f;
+        if (!TestTrue(TEXT("Removing the item restores the original roll from behind"),
+            Contact(Behind * 2., true, false) && !Results[0].bOverridden && !Rules.Decisions.Num())) return false;
+        Chances[0] = 0.f;
+    }
+    AddInfo(FString::Printf(TEXT("OutcomeGear contacts=%d results=%d"), Samples, Types.Num()));
+    return TestEqual(TEXT("Choosing outcomes never borrowed an Actor for the guard"), Fixture.Living->NumActiveHusks(), 0);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(

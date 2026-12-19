@@ -3,7 +3,11 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
 #include "GameModes/GameState/MythicGameState.h"
+#include "GAS/Combat/MythicImpactRules.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
+#include "GAS/MythicStatDiminishing.h"
+#include "MassAbilitySet.h"
+#include "MassCommonFragments.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Tests/GAS/MythicModifierTrial.h"
 #include "Tests/GAS/MythicPaymentStudy.h"
@@ -22,6 +26,7 @@ struct FImpact {
     float Dodge = 0.f;
     bool bInvincible = false;
     bool bFixed = false;
+    bool bBehind = false;
 };
 
 struct FImpactExecution {
@@ -73,6 +78,9 @@ struct FImpactExecution {
 struct FImpactTrial {
     FCohort &Group;
     FImpactExecution Payments;
+    TUniquePtr<FAbilityLoadout> Kit;
+    FMythicImpactRules Contact;
+    static constexpr float CriticalScale = 2.f;
     UMythicAbilitySystemComponent *Source = nullptr;
     const UMythicCombatSettings &Settings = *GetDefault<UMythicCombatSettings>();
     const UGameplayEffect *Fixed = nullptr;
@@ -109,6 +117,9 @@ struct FImpactTrial {
             }
         }
         Cases.Add({Attack, Amount, 0.f, 1.f, 0.f, Settings.MaxDodgeChance});
+        Cases.Add({Attack, Amount, .5f * Amount, 1.f, 0.f, 0.f, false, false, true});
+        Cases.Add({Attack, Amount, 0.f, 1.f, 0.f, 0.f, true, false, true});
+        Cases.Add({Attack, Amount, 0.f, 1.f, 0.f, Settings.MaxDodgeChance, false, false, true});
         if (auto *Class = Settings.FallDamageEffect.LoadSynchronous()) Fixed = Class->GetDefaultObject<UGameplayEffect>();
         if (!Test.TestTrue(TEXT("Authored fixed execution"), Fixed && Fixed->Executions.ContainsByPredicate([](const auto &Rule) {
             return Rule.CalculationClass.Get() == UMythicFixedDamage::StaticClass();
@@ -120,7 +131,15 @@ struct FImpactTrial {
         Clock->SetPaused(true);
         State = Group.Fixture.World->GetGameState<AMythicGameState>();
         Source = Reference(Group, Cases.Num());
-        return State && Source && Group.CheckRecipients(Test);
+        auto *Item = NewObject<UMassAbilitySet>();
+        auto &Rule = Item->Outcomes.AddDefaulted_GetRef();
+        Rule.Outcome = GAS_HIT_CRITICAL;
+        Rule.Tests.Add({GAS_MEASURE_IMPACT_FACING, EMassMeasureComparison::Below});
+        const FAbilitySetSource Equipment{FGuid(1, 0, 0, 0), Item};
+        Kit = FAbilityLoadout::Compile(*NewObject<UMassAbilityProfile>(), MakeArrayView(&Equipment, 1), Error);
+        FMassAbilityWorkspace Work;
+        return State && Source && Group.CheckRecipients(Test) && Kit
+            && Kit->Give(Participant(Group, Cases.Num()), Equipment.Id, {}, Work).IsValid();
     }
 
     bool Apply(FAutomationTestBase &Test, int32 Index) {
@@ -155,6 +174,13 @@ struct FImpactTrial {
             auto Data = MakeShared<FMythicAbilityActionSource>();
             const auto Outgoing = FOffense::GetOutgoingDamageMultiplierAttribute();
             Data->Stats.Add(Outgoing, Source->GetNumericAttribute(Outgoing));
+            Data->Stats.Add(FOffense::GetCriticalHitDamageAttribute(), CriticalScale);
+            const auto &Frame = Group.Manager->GetFragmentDataChecked<FTransformFragment>(Group.Subjects[Index].Entity).GetTransform();
+            const FVector Direction = Frame.GetRotation().GetForwardVector() * (Case.bBehind ? -Group.Radius : Group.Radius);
+            FMassAbilityContext Context;
+            Context.Action.AddTag(Case.Origin);
+            Contact.Evaluate(*Kit, Participant(Group, Cases.Num()), Participant(Group, Index), Context, Frame.GetLocation() + Direction, Frame);
+            for (const auto &[Tag, Choice] : Contact.Decisions.All()) Hit->SetIntent(Tag, Choice.Guaranteed());
             Snapshot->Source = Data;
             Snapshot->RolledDamage = Case.Amount;
             Hit->ActionSnapshot = Snapshot;
@@ -163,7 +189,10 @@ struct FImpactTrial {
         if (Case.bFixed) Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Case.Amount);
         if (!Source->ApplyGameplayEffectSpecToTarget(Spec, ASC).WasSuccessfullyApplied()) return false;
 
-        const float Attempted = Rules.Scale(Case.Amount, Case.Incoming, 1.f);
+        if (!Test.TestEqual(TEXT("The damage execution keeps the item's decision"), Hit->IsCriticalHit(), Case.bBehind)) return false;
+        const float Factor = Case.bBehind ? FMythicStatDiminishingRules::ApplyToBonus(
+            Settings.StatDiminishing, FOffense::GetCriticalHitDamageAttribute(), CriticalScale) : 1.f;
+        const float Attempted = Rules.Scale(Case.Amount * Factor, Case.Incoming, 1.f);
         const bool bBlocked = Rules.Blocks(Case.bInvincible);
         const bool bDodge = !Case.bFixed && !bBlocked && MythicCombat::RollSucceeds(
             MythicCombat::ClampProbability(Case.Dodge, Settings.MaxDodgeChance),
