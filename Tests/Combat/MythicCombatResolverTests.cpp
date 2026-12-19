@@ -417,7 +417,35 @@ bool FMythicCombatResolverParityTest::RunTest(const FString &Parameters) {
                  UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(World, PlayerId, TargetFrontId));
     }
 
-    return true;
+    const FVector TieOrigin = AimHeightOffset - RefOrigin;
+    FMythicEntityId LeftId, RightId;
+    auto AddSide = [&](float Side, FMythicEntityId &Id) {
+        return CreateResolverAgent(Manager, nullptr, FVector(1.5f * Radius, Side, 0) - RefOrigin,
+            Radius, HalfHeight, {}, false, Id);
+    };
+    const auto Left = AddSide(-Radius * .5f, LeftId);
+    const auto Right = AddSide(Radius * .5f, RightId);
+    RunMassProcessor(*World, Manager, NewObject<UMassNavigationObstacleGridProcessor>(World));
+    Manager.FlushCommands();
+    const auto Expected = LeftId.GetAuthorityGuid() < RightId.GetAuthorityGuid() ? LeftId : RightId;
+    FMythicWeaponHitSample Swing;
+    Swing.AttackerTransform = FTransform(TieOrigin);
+    Swing.Radius = Radius;
+    Swing.MaxTargets = 1;
+    auto CheckTie = [&] {
+        SnapshotCtx.Capture(*World, FMythicCombatQueryContext::EActorQueries::Direct);
+        FMythicCombatQueryResolver::QuerySphere(SnapshotCtx, TieOrigin, Radius, MassOnlyFilter, CtxAoE);
+        if (CtxAoE.Num() != 2 || CtxAoE[0].EntityId != Expected || CtxAoE[0].Distance != CtxAoE[1].Distance) return false;
+        FMythicCombatQueryResolver::QueryWeaponHitSample(SnapshotCtx, Swing, MassOnlyFilter, CtxCombat, CtxResources);
+        FMythicCombatQueryHit Ray;
+        return CtxCombat.Num() == 1 && CtxCombat[0].EntityId == Expected
+            && FMythicCombatQueryResolver::QueryRay(SnapshotCtx, TieOrigin, TieOrigin + FVector(3.f * Radius, 0, 0), MassOnlyFilter, Ray)
+            && Ray.EntityId == Expected;
+    };
+    if (!TestTrue(TEXT("A swing, area and ray agree on equal reach"), CheckTie())) return false;
+    Swap(MythicTestIdentity::Edit(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Left)).EntityId,
+         MythicTestIdentity::Edit(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Right)).EntityId);
+    return TestTrue(TEXT("The same NPC wins after swapping Mass slots"), CheckTie());
 }
 
 DEFINE_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(FCheckContactProxiesLatent, TSharedPtr<FProxyTestFixture>, Fixture, FAutomationTestBase*, Test);

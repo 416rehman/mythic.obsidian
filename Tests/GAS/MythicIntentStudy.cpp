@@ -12,6 +12,7 @@
 #include "MassAbilities/Captures.h"
 #include "MassAbilitySet.h"
 #include "MassCommonFragments.h"
+#include "MassEntityView.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "ProfilingDebugging/MiscTrace.h"
@@ -24,6 +25,14 @@
 namespace MythicIntentStudy {
 using namespace UE::MassAbilities;
 using namespace MythicCombat;
+
+const FTransformFragment *FindPose(const MythicEffectStudy::FMassSubjects &Group, const MythicEffectStudy::FSubject &Subject) {
+    const auto View = FMassEntityView::TryMakeView(*Group.Manager, Subject.Entity);
+    if (!View.IsValid()) return nullptr;
+    const auto *Identity = View.GetFragmentDataPtr<FMythicIdentityFragment>();
+    if (!Identity || Identity->GetEntityId() != Subject.Id) return nullptr;
+    return View.GetFragmentDataPtr<FTransformFragment>();
+}
 
 struct FGasAction {
     FGameplayEffectSpecHandle Spec;
@@ -346,8 +355,9 @@ struct FSweep : FTrial {
         UE_MEMSCOPE(Path == Parallel ? Schedule : MemoryTags[Path]);
 #endif
         const auto Source = Participant(Group, From);
-        if (!Group.Matches(From)) return false;
-        const auto Origin = Frame(From).GetLocation();
+        const auto *Attacker = FindPose(Group, Group.Subjects[From]);
+        if (!Attacker) return false;
+        const auto Origin = Attacker->GetTransform().GetLocation();
         const int32 Count = Keys.Num() - 1;
         const int32 Parts = Path == Parallel ? Ranges.Num() : 1;
         if ((Path == Shared || Path == Parallel) && !ReadSource(From)) return false;
@@ -365,8 +375,8 @@ struct FSweep : FTrial {
             for (int32 Row = int32(int64(Part) * Count / Parts); Row < End; ++Row) {
                 const int32 Position = bReverse ? Count - Row - 1 : Row;
                 const int32 I = Position < From ? Position : Position + 1;
-                if (!Group.Matches(I)) return;
-                if (!Contact.Evaluate(*Kit, Source, Participant(Group, I), Event, Origin, Frame(I))) return;
+                const auto *Defender = FindPose(Group, Group.Subjects[I]);
+                if (!Defender || !Contact.Evaluate(*Kit, Source, Participant(Group, I), Event, Origin, Defender->GetTransform())) return;
                 if (Path == Native) {
                     auto &Context = LiveContexts[I];
                     Context.SourceRolls = Keys[I];
@@ -519,6 +529,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicEventBatch, "Mythic.GAS.MassExperiment.E
 
 bool FMythicEventBatch::RunTest(const FString &) {
     using namespace MythicEffectStudy;
+    using MythicIntentStudy::FindPose;
     using UE::MassAbilities::Tests::FEventSample;
     int32 Count = 64;
     FParse::Value(FCommandLine::Get(), TEXT("AbilityEventCount="), Count);
@@ -535,9 +546,18 @@ bool FMythicEventBatch::RunTest(const FString &) {
         Pose.SetRotation((I % 2 ? -Delta : Delta).ToOrientationQuat());
         Inputs.Add({Participant(Group, I), I % 2 ? 1.f : -1.f});
     }
+    if (!TestNotNull(TEXT("The target supplies its own pose"), FindPose(Group, Group.Subjects[0]))) return false;
+    auto Stale = Group.Subjects[0];
+    Stale.Id = Group.Subjects[Count].Id;
+    if (!TestNull(TEXT("A valid handle cannot lend its pose to another identity"), FindPose(Group, Stale))) return false;
+    Stale = Group.Subjects[0];
+    Stale.Entity.SerialNumber ^= 1;
+    if (!TestNull(TEXT("A stale generation cannot supply facing"), FindPose(Group, Stale))) return false;
+
     const auto Read = [&](int32 I, FEventSample &Out) {
-        if (!Group.Matches(I)) return false;
-        const auto &Frame = Group.Manager->GetFragmentDataChecked<FTransformFragment>(Group.Subjects[I].Entity).GetTransform();
+        const auto *Pose = FindPose(Group, Group.Subjects[I]);
+        if (!Pose) return false;
+        const auto &Frame = Pose->GetTransform();
         const auto Travel = (Frame.GetLocation() - Origin).GetSafeNormal();
         Out = {Participant(Group, I), MythicCombat::IncomingFacing(Travel, Frame.GetRotation().GetForwardVector())};
         return !Travel.IsZero();

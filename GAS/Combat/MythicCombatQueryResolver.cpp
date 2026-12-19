@@ -436,27 +436,25 @@ void MergeHit(TArray<FMythicCombatQueryHit> &Hits, FMythicCombatQueryHit &&Candi
     Hits.Add(MoveTemp(Candidate));
 }
 
-bool IsBetterHit(const FMythicCombatQueryHit &A, const FMythicCombatQueryHit &B, const FVector &SortOrigin) {
-    if (!FMath::IsNearlyEqual(A.Distance, B.Distance)) {
-        return A.Distance < B.Distance;
-    }
-    const double DistSqA = FVector::DistSquared(A.ImpactPoint, SortOrigin);
-    const double DistSqB = FVector::DistSquared(B.ImpactPoint, SortOrigin);
-    if (!FMath::IsNearlyEqual(DistSqA, DistSqB)) {
-        return DistSqA < DistSqB;
-    }
+bool IsNearerImpact(const FMythicCombatQueryHit &A, const FMythicCombatQueryHit &B, const FVector &Origin) {
+    const double Left = FVector::DistSquared(A.ImpactPoint, Origin);
+    const double Right = FVector::DistSquared(B.ImpactPoint, Origin);
+    if (Left != Right) return Left < Right;
     if (A.EntityId.GetAuthorityGuid() != B.EntityId.GetAuthorityGuid()) {
         return A.EntityId.GetAuthorityGuid() < B.EntityId.GetAuthorityGuid();
     }
+    if (A.EntityId.GetDomain() != B.EntityId.GetDomain()) return A.EntityId.GetDomain() < B.EntityId.GetDomain();
     return A.MassEntity.AsNumber() < B.MassEntity.AsNumber();
 }
 
+bool IsBetterHit(const FMythicCombatQueryHit &A, const FMythicCombatQueryHit &B, const FVector &Origin) {
+    return A.Distance == B.Distance ? IsNearerImpact(A, B, Origin) : A.Distance < B.Distance;
+}
+
+template <auto Earlier = IsBetterHit>
 void FinalizeOutHits(const FVector &SortOrigin, int32 MaxResults, TArray<FMythicCombatQueryHit> &OutHits) {
-    if (OutHits.Num() > 1) {
-        OutHits.Sort([&SortOrigin](const FMythicCombatQueryHit &A, const FMythicCombatQueryHit &B) {
-            return IsBetterHit(A, B, SortOrigin);
-        });
-    }
+    if (OutHits.Num() < 2) return;
+    OutHits.Sort([&SortOrigin](const auto &A, const auto &B) { return Earlier(A, B, SortOrigin); });
     if (MaxResults > 0 && OutHits.Num() > MaxResults) {
         OutHits.SetNum(MaxResults, EAllowShrinking::No);
     }
@@ -1471,12 +1469,7 @@ FMythicCombatCapsule FMythicCombatCapsule::ResolveForMassEntity(const FMassEntit
 }
 
 void FMythicWeaponHitSample::OrderAndCapHits(TArray<FMythicCombatQueryHit>& Hits, const FVector& Origin, int32 Limit) {
-    Hits.Sort([&Origin](const auto& A, const auto& B) {
-        const double Left = FVector::DistSquared(A.ImpactPoint, Origin);
-        const double Right = FVector::DistSquared(B.ImpactPoint, Origin);
-        return Left == Right ? A.MassEntity.AsNumber() < B.MassEntity.AsNumber() : Left < Right;
-    });
-    if (Limit > 0 && Hits.Num() > Limit) Hits.SetNum(Limit, EAllowShrinking::No);
+    FinalizeOutHits<IsNearerImpact>(Origin, Limit, Hits);
 }
 
 AActor *FMythicCombatQueryHit::ClaimTarget(UWorld &World) {

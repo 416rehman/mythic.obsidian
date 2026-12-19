@@ -3,6 +3,8 @@
 
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 
+#include <cmath>
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicMeleeSweepTest,
     "Mythic.Combat.MeleeSweep",
@@ -30,7 +32,6 @@ bool FMythicMeleeSweepTest::RunTest(const FString &Parameters) {
         TArray<FMythicCombatQueryHit> Hits = {MakeHit(300.0f), MakeHit(50.0f), MakeHit(150.0f)};
         FMythicWeaponHitSample::OrderAndCapHits(Hits, Origin, 2);
         TestEqual(TEXT("a cap trims the swing"), Hits.Num(), 2);
-        // The point of ordering before capping: a capped swing keeps what the blade reached first.
         TestEqual(TEXT("a capped swing keeps the nearest"), Hits[0].ImpactPoint.X, 50.0);
         TestEqual(TEXT("and the second nearest, not whatever the query returned first"), Hits[1].ImpactPoint.X, 150.0);
     }
@@ -51,5 +52,21 @@ bool FMythicMeleeSweepTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("nearest is relative to the sweep origin"), Hits[0].ImpactPoint.X, 950.0);
     }
 
+    {
+        auto Left = MakeHit(-50.0f);
+        auto Right = MakeHit(50.0f);
+        const FGuid First(1, 0, 0, 0);
+        Left.EntityId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, First);
+        Right.EntityId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, First);
+        Left.Distance = 100.0f;
+        auto Winner = [&](const auto &A, const auto &B) {
+            TArray<FMythicCombatQueryHit> Hits{A, B};
+            FMythicWeaponHitSample::OrderAndCapHits(Hits, Origin, 1);
+            return Hits.Num() == 1 ? Hits[0].EntityId : FMythicEntityId();
+        };
+        TestTrue(TEXT("Equal GUIDs in different domains are distinct"), Winner(Right, Left) == Left.EntityId);
+        Right.ImpactPoint.X = std::nextafter(Right.ImpactPoint.X, 0.0);
+        TestTrue(TEXT("A closer contact wins even at a tiny separation"), Winner(Left, Right) == Right.EntityId);
+    }
     return true;
 }

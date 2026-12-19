@@ -6,6 +6,7 @@
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Misc/ScopeExit.h"
+#include "Async/ParallelFor.h"
 #include "MassAbilityEffectRuntime.h"
 #include "Settings/MythicCombatSettings.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -66,6 +67,9 @@ struct FSearchStats {
     int64 Examined = 0;
     int32 Narrow = 0;
     int32 Retried = 0;
+    int32 Prepared = 0;
+    int32 Used = 0;
+    SIZE_T Scratch = 0;
 };
 
 struct FHistory {
@@ -145,6 +149,11 @@ struct FSearch {
             }
         }
     };
+    static FIntVector CellFor(const FVector &Center, float Radius) {
+        return {FMath::FloorToInt32(Center.X / Radius), FMath::FloorToInt32(Center.Y / Radius),
+            FMath::FloorToInt32(Center.Z / Radius)};
+    }
+
     TMap<FIntVector, FRegion> Cells;
     float Radius = 0.f;
     TArray<int32> CheckedAt;
@@ -341,35 +350,57 @@ struct FChain {
         return FMath::Max(0., FVector::Dist(Origin, Body.ClosestAxisPoint(Origin)) - Body.Radius);
     }
 
-    bool Select(int32 Victim, const FReactionResponse &Response, TArray<int32> &Recipients, FSearch *Search = nullptr, int32 Wave = 0) {
+    bool Collect(UE::MassAbilities::FTargetSelection &Selector, const UE::MassAbilities::FTargetRequest &Targets,
+            int32 Victim, TConstArrayView<int32> Matches, double Radius) const {
+        if (!Selector.Begin(Targets, Identities[Victim].Subject, Identities)) return false;
+        const FVector &Origin = Bodies[Victim].Center;
+        const FGameplayTagContainer Tags;
+        for (int32 Index : Matches) {
+            const double Distance = SurfaceDistance(Origin, Index);
+            if (Distance > Radius) continue;
+            if (Selector.Offer(Index, Distance, Tags, {}) != UE::MassAbilities::ETargetResult::Candidate) return false;
+        }
+        return true;
+    }
+
+    bool Eligible(int32 Index, FSearch *Search, int32 Wave) const {
+        const auto &Id = Group.Subjects[Index].Id;
+        if (Participant(Group, Index) != Identities[Index].Subject || Id.GetAuthorityGuid() != Identities[Index].Id) return false;
+        const auto Allowed = [&] {
+            return Group.Matches(Index) && UMythicCombatRelationshipLibrary::CanHarm(World, Grant.Owner, Id);
+        };
+        if (!Search) return Allowed();
+        // A wave fixes membership and hostility before any of its effects are applied.
+        int32 &Stamp = Search->CheckedAt[Index];
+        if (FMath::Abs(Stamp) != Wave) Stamp = Allowed() ? Wave : -Wave;
+        return Stamp == Wave;
+    }
+
+    bool Select(int32 Victim, const FReactionResponse &Response, TArray<int32> &Recipients,
+            FSearch *Search = nullptr, int32 Wave = 0, TConstArrayView<int32> Prepared = {}) {
         const auto &Targets = Response.Targets;
-        if (Response.Target != Participant(Group, Victim)) return false;
+        if (Response.Target != Participant(Group, Victim) || Response.Target != Identities[Victim].Subject) return false;
+        if (Search && !Prepared.IsEmpty() && !Targets.Criteria && Targets.Radius == Grant.Rule.Radius
+                && Targets.MaxTargets == Prepared.Num()) {
+            Recipients.Reset();
+            for (int32 Index : Prepared) {
+                if (!Eligible(Index, Search, Wave)) break;
+                Recipients.Add(Index);
+            }
+            if (Recipients.Num() == Prepared.Num()) {
+                ++Search->Stats.Used;
+                return true;
+            }
+        }
         const auto &Origin = Bodies[Victim].Center;
         auto *Region = Nearby(Origin, Targets.Radius, Search, Wave);
         if (!Region) return false;
         const auto Rank = [&](TConstArrayView<int32> Matches, double Radius) {
-            if (!Selection.Begin(Targets, Response.Target, Identities)) return false;
+            if (!Collect(Selection, Targets, Victim, Matches, Radius)) return false;
             Recipients.Reset();
-            const FGameplayTagContainer Tags;
-            for (const int32 Index : Matches) {
-                const double Distance = SurfaceDistance(Origin, Index);
-                if (Distance > Radius) continue;
-                if (Selection.Offer(Index, Distance, Tags, {}) != UE::MassAbilities::ETargetResult::Candidate) return false;
-            }
             Selection.Visit([&](const UE::MassAbilities::FTargetChoice &Choice) {
-                const int32 Index = Choice.Index;
-                const auto &Id = Group.Subjects[Index].Id;
-                if (Participant(Group, Index) != Choice.Subject || Id.GetAuthorityGuid() != Choice.Identity) return false;
-                const auto Allowed = [&] {
-                    return Group.Matches(Index) && UMythicCombatRelationshipLibrary::CanHarm(World, Grant.Owner, Id);
-                };
-                if (Search) {
-                    // A wave fixes membership and hostility before any of its effects are applied.
-                    int32 &Stamp = Search->CheckedAt[Index];
-                    if (FMath::Abs(Stamp) != Wave) Stamp = Allowed() ? Wave : -Wave;
-                    if (Stamp != Wave) return false;
-                } else if (!Allowed()) return false;
-                Recipients.Add(Index);
+                if (!Eligible(Choice.Index, Search, Wave)) return false;
+                Recipients.Add(Choice.Index);
                 return true;
             });
             return true;
@@ -396,8 +427,7 @@ struct FChain {
     FSearch::FRegion *Nearby(FVector Center, float Radius, FSearch *Search, int32 Wave) {
         auto *Region = &Unshared;
         if (Search && Radius > 0.f) {
-            const FIntVector Cell(FMath::FloorToInt32(Center.X / Radius), FMath::FloorToInt32(Center.Y / Radius),
-                                  FMath::FloorToInt32(Center.Z / Radius));
+            const auto Cell = FSearch::CellFor(Center, Radius);
             if (Radius != Search->Radius) {
                 Search->Cells.Reset();
                 Search->Radius = Radius;
@@ -525,7 +555,86 @@ struct FChain {
         return !Run.Timed || Run.Timed->Begin(Run.Effect, Trace, StartingHealth(), Group, Source, FirstVictim, Error);
     }
 
-    bool Step(FSequence &Run, FHistory &Trace) {
+    struct FPreparation {
+        struct FWorker {
+            UE::MassAbilities::FTargetSelection Selector;
+            TArray<int32> Near;
+            int64 Examined = 0;
+            int32 Ranked = 0;
+        };
+        TArray<FWorker> Workers;
+        TArray<int32> Choices;
+        int32 Wanted = 0;
+
+        TConstArrayView<int32> For(int32 Slot) const {
+            if (!Wanted || Choices[Slot * Wanted] == INDEX_NONE) return {};
+            return MakeArrayView(Choices.GetData() + Slot * Wanted, Wanted);
+        }
+
+        // Hostility and grant order can change the winners, so the game thread confirms every choice.
+        bool Prepare(FChain &Chain, FSequence &Run, int32 Wave) {
+            Wanted = 0;
+            const auto &Rule = Chain.Grant.Rule;
+            const int32 Jobs = Run.Victims.Num();
+            const int32 Parts = FMath::Min(Workers.Num(), Jobs);
+            const int64 Entries = int64(Jobs) * Rule.MaxTargets;
+            // Avoid a quadratic buffer for wide attacks. The ordinary search handles every target.
+            if (Parts < 2 || !Run.bBatch || Rule.MaxTargets <= 0 || Rule.Radius <= 0.f
+                || Entries > MAX_int32 || SIZE_T(Entries) * sizeof(int32) > Chain.Bodies.Num() * sizeof(FMythicCombatCapsule)) return true;
+            auto &Search = Run.Search;
+            bool bPartitioned = false;
+            for (int32 Victim : Run.Victims) {
+                auto *Region = Chain.Nearby(Chain.Bodies[Victim].Center, Rule.Radius, &Search, Wave);
+                if (!Region) return false;
+                if (!Region->Side) Region->Partition(Chain.Bodies, Rule.MaxTargets);
+                bPartitioned |= Region->Side > 1;
+            }
+            if (!bPartitioned) return true;
+            Wanted = Rule.MaxTargets;
+            Choices.SetNumUninitialized(int32(Entries), EAllowShrinking::No);
+            const auto &Cells = Search.Cells;
+            const UE::MassAbilities::FTargetRequest Targets{nullptr, Rule.Radius, Wanted};
+            ParallelFor(Parts, [&](int32 Part) {
+                auto &Worker = Workers[Part];
+                Worker.Examined = 0;
+                Worker.Ranked = 0;
+                const int32 First = int32(int64(Jobs) * Part / Parts);
+                const int32 Last = int32(int64(Jobs) * (Part + 1) / Parts);
+                for (int32 Slot = First; Slot < Last; ++Slot) {
+                    auto *Out = Choices.GetData() + Slot * Wanted;
+                    Out[0] = INDEX_NONE;
+                    const int32 Victim = Run.Victims[Slot];
+                    const auto &Origin = Chain.Bodies[Victim].Center;
+                    const auto &Region = Cells.FindChecked(FSearch::CellFor(Origin, Targets.Radius));
+                    if (Region.Side <= 1) continue;
+                    Region.Gather(Origin, Worker.Near);
+                    Worker.Examined += Worker.Near.Num();
+                    const double Radius = FMath::Min(double(Targets.Radius), Region.Reach);
+                    if (!Chain.Collect(Worker.Selector, Targets, Victim, Worker.Near, Radius)) continue;
+                    int32 Count = 0;
+                    Worker.Selector.Visit([&](const UE::MassAbilities::FTargetChoice &Choice) {
+                        Out[Count++] = Choice.Index;
+                        return true;
+                    });
+                    ++Worker.Ranked;
+                    if (Count != Wanted) Out[0] = INDEX_NONE;
+                }
+            });
+            for (int32 Part = 0; Part < Parts; ++Part) {
+                Search.Stats.Examined += Workers[Part].Examined;
+                Search.Stats.Prepared += Workers[Part].Ranked;
+            }
+            return true;
+        }
+
+        SIZE_T GetAllocatedSize() const {
+            SIZE_T Bytes = Workers.GetAllocatedSize() + Choices.GetAllocatedSize();
+            for (const auto &Worker : Workers) Bytes += Worker.Near.GetAllocatedSize() + Worker.Selector.GetWorkingSize();
+            return Bytes;
+        }
+    };
+
+    bool Step(FSequence &Run, FHistory &Trace, FPreparation *Preparation = nullptr) {
         const double Started = FPlatformTime::Seconds();
         double Time = 0.;
         if (Run.Timed) {
@@ -549,7 +658,13 @@ struct FChain {
         }
         Run.Next.Reset();
         if (!Run.Timed && !Group.Matches(Source)) return false;
-        for (int32 Index : Run.Victims) {
+        if (Preparation && Trace.Deaths.Num() < Bodies.Num() - 1) {
+            const double Start = FPlatformTime::Seconds();
+            if (!Preparation->Prepare(*this, Run, Trace.Waves)) return false;
+            Trace.QueryMs += (FPlatformTime::Seconds() - Start) * 1000.;
+        }
+        for (int32 VictimSlot = 0; VictimSlot < Run.Victims.Num(); ++VictimSlot) {
+            const int32 Index = Run.Victims[VictimSlot];
             if (!Group.Matches(Index)) return false;
             bool bValid = true;
             const auto Apply = [&](const FReactionResponse &Response) {
@@ -557,7 +672,8 @@ struct FChain {
                 const double BeginQuery = FPlatformTime::Seconds();
                 const bool bShared = Run.bBatch && Run.Victims.Num() > 1;
                 if (!bShared) ++Run.Search.Stats.Queries;
-                bValid = Select(Index, Response, Run.Targets, bShared ? &Run.Search : nullptr, Trace.Waves);
+                const auto Prepared = Preparation ? Preparation->For(VictimSlot) : TConstArrayView<int32>{};
+                bValid = Select(Index, Response, Run.Targets, bShared ? &Run.Search : nullptr, Trace.Waves, Prepared);
                 if (!bValid) return false;
                 const double BeginApply = FPlatformTime::Seconds();
                 Trace.QueryMs += (BeginApply - BeginQuery) * 1000.;
@@ -594,9 +710,9 @@ struct FChain {
         return Grant.Reaction.Batch.NumEvents() == Trace.Deaths.Num();
     }
 
-    bool Advance(FSequence &Run, FHistory &Trace, FTimespan Through) {
+    bool Advance(FSequence &Run, FHistory &Trace, FTimespan Through, FPreparation *Preparation = nullptr) {
         while (Run.Pending() && (!Run.Timed || Run.Timed->Effects.GetTime() + Run.Timed->Period <= Through)) {
-            if (!Step(Run, Trace)) return false;
+            if (!Step(Run, Trace, Preparation)) return false;
         }
         return true;
     }
@@ -851,7 +967,7 @@ struct FTrial : FChain {
     }
 
     bool Project(FAutomationTestBase &Test, FHistory &Trace, const TSharedRef<FMythicAbilityActionSource> &Stats,
-                 bool bBatch, FTimedChain *Timed, bool bStepFrames = false) {
+                 bool bBatch, FTimedChain *Timed, bool bStepFrames = false, int32 Partitions = 1) {
         Query.Capture(*World, FMythicCombatQueryContext::EActorQueries::Direct);
         FSequence Run(*this, Stats, Timed, bBatch);
         FText Error;
@@ -860,7 +976,14 @@ struct FTrial : FChain {
             return false;
         }
         ON_SCOPE_EXIT { Grant.Reaction.Runtime.Revoke(Grant.Reaction.Grant); };
-        if (!bStepFrames) return Advance(Run, Trace, FTimespan::MaxValue());
+        if (!bStepFrames) {
+            if (Partitions == 1) return Advance(Run, Trace, FTimespan::MaxValue());
+            FPreparation Plan;
+            Plan.Workers.SetNum(FMath::Min(Partitions, Bodies.Num()));
+            const bool bResolved = Advance(Run, Trace, FTimespan::MaxValue(), &Plan);
+            Trace.Search.Scratch = Plan.GetAllocatedSize();
+            return bResolved;
+        }
         if (!Timed || !Advance(Run, Trace, Timed->Period - FTimespan(1)) || !Trace.Deaths.IsEmpty()) return false;
         const auto Due = Timed->Period;
         if (!Advance(Run, Trace, Due) || Trace.Deaths.Num() != 1 || !Advance(Run, Trace, Due)
@@ -989,25 +1112,32 @@ struct FTrial : FChain {
         if (Oracle.Applications.IsEmpty()) return false;
         const int32 Actors = World->GetActorCount();
         FHistory Trace;
-        enum class EMethod { Separate, Shared, Scheduled };
-        constexpr EMethod Methods[]{EMethod::Separate, EMethod::Shared, EMethod::Scheduled};
-        constexpr int32 Count = UE_ARRAY_COUNT(Methods);
+        int32 Partitions = 1;
+        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyPartitions="), Partitions);
+        if (Partitions < 1) return false;
+        enum class EMethod { Separate, Shared, Scheduled, Parallel };
+        constexpr EMethod Methods[]{EMethod::Separate, EMethod::Shared, EMethod::Scheduled, EMethod::Parallel};
+        const int32 Count = UE_ARRAY_COUNT(Methods) - (Partitions == 1);
         for (int32 Pass = 0; Pass < Repeats; ++Pass) {
             for (int32 Run = 0; Run < Count; ++Run) {
                 const auto Method = Methods[(Pass + Run) % Count];
                 Trace = {};
                 TOptional<FTimedChain> Timed;
-                if (Method == EMethod::Scheduled) Timed.Emplace();
+                const bool bParallel = Method == EMethod::Parallel;
+                if (bParallel || Method == EMethod::Scheduled) Timed.Emplace();
                 const double Begin = FPlatformTime::Seconds();
                 if (!Test.TestTrue(TEXT("Resolve every status in the chain"),
-                    Project(Test, Trace, Stats, Method != EMethod::Separate, Timed ? &Timed.GetValue() : nullptr))) return false;
+                    Project(Test, Trace, Stats, Method != EMethod::Separate,
+                            Timed ? &Timed.GetValue() : nullptr, false, bParallel ? Partitions : 1))) return false;
                 const double Seconds = FPlatformTime::Seconds() - Begin;
                 if (!Matches(Test, Oracle, Trace)) return false;
                 if (Timed && !Test.TestEqual(TEXT("Every death came from one scheduled execution"), Timed->Pulses, Trace.Deaths.Num())) return false;
-                const TCHAR *Name = Timed ? TEXT("scheduled") : Method == EMethod::Shared ? TEXT("shared") : TEXT("single");
-                Test.AddInfo(FString::Printf(TEXT("GrantStudy method=%s pass=%d projection_ms=%.4f worst_wave_ms=%.4f queries=%d search_ms=%.4f status_ms=%.4f runtime_bytes=%llu shared_candidates=%lld narrow=%d retry=%d"),
+                const TCHAR *Name = bParallel ? TEXT("parallel") : Timed ? TEXT("scheduled")
+                    : Method == EMethod::Shared ? TEXT("shared") : TEXT("single");
+                Test.AddInfo(FString::Printf(TEXT("GrantStudy method=%s pass=%d projection_ms=%.4f worst_wave_ms=%.4f queries=%d search_ms=%.4f status_ms=%.4f runtime_bytes=%llu shared_candidates=%lld narrow=%d retry=%d ranked=%d used=%d extra_bytes=%llu"),
                     Name, Pass, Seconds * 1000., Trace.WorstMs, Trace.Search.Queries, Trace.QueryMs, Trace.ComposeMs,
-                    uint64(Timed ? Timed->Effects.GetWorkingSize() : 0), Trace.Search.Examined, Trace.Search.Narrow, Trace.Search.Retried));
+                    uint64(Timed ? Timed->Effects.GetWorkingSize() : 0), Trace.Search.Examined, Trace.Search.Narrow, Trace.Search.Retried,
+                    Trace.Search.Prepared, Trace.Search.Used, uint64(Trace.Search.Scratch)));
             }
         }
         FTimedChain Replay;

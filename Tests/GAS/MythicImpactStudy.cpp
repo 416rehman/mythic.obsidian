@@ -36,54 +36,52 @@ struct FImpact {
     FCombination Gear{};
 };
 
-struct FImpactExecution {
-    enum EEffect { ShieldFirst, Bypass, EffectCount };
-    FMassAbilityProgram Program;
-    FEffectRuntime Effects{Program};
-
-    bool Compile(const UMythicItemizationDataRegistrySubsystem &Registry, FText &Error) {
-        const FGameplayAttribute Attributes[]{FDefense::GetShieldAttribute(), FLife::GetHealthAttribute()};
-        static_assert(UE_ARRAY_COUNT(Attributes) == FBalance::Count);
-        FMassAbilityParameter Profile[FBalance::Count];
-        for (int32 I = 0; I < FBalance::Count; ++I) {
-            const auto &Attribute = Attributes[I];
-            const auto *Stat = Registry.FindStat(Attribute);
-            const auto *Set = Attribute.GetAttributeSetClass()->GetDefaultObject<UMythicAttributeSet>();
-            const auto *Pair = Set->FindBoundedPairByCurrent(Attribute);
-            if (!Stat || !Pair) {
-                Error = FText::FromString(FString::Printf(TEXT("Missing stat or bounds for %s."), *Attribute.GetName()));
-                return false;
-            }
-            Profile[I].Key = Stat->StatTag;
-            Profile[I].Minimum = {EMassAbilityLimitMode::Fixed, Pair->CurrentFloor, {}, true};
+bool FImpactExecution::Compile(const UMythicItemizationDataRegistrySubsystem &Registry, FText &Error) {
+    const FGameplayAttribute Attributes[]{FDefense::GetShieldAttribute(), FLife::GetHealthAttribute()};
+    static_assert(UE_ARRAY_COUNT(Attributes) == FBalance::Count);
+    FMassAbilityParameter Profile[FBalance::Count];
+    for (int32 I = 0; I < FBalance::Count; ++I) {
+        const auto &Attribute = Attributes[I];
+        const auto *Stat = Registry.FindStat(Attribute);
+        const auto *Set = Attribute.GetAttributeSetClass()->GetDefaultObject<UMythicAttributeSet>();
+        const auto *Pair = Set->FindBoundedPairByCurrent(Attribute);
+        if (!Stat || !Pair) {
+            Error = FText::FromString(FString::Printf(TEXT("Missing stat or bounds for %s."), *Attribute.GetName()));
+            return false;
         }
-
-        const auto Debit = [](FGameplayTag Key) {
-            return FMassEffectOutput{Key, EMassAbilityOperation::AddBase, -1.f, {}, {}, true};
-        };
-        FMassEffectSpec Specs[EffectCount];
-        Specs[ShieldFirst].Calculation = UMassAbilityConsumeInOrder::StaticClass();
-        Specs[ShieldFirst].Outputs = {Debit(Profile[FBalance::Shield].Key), {Profile[FBalance::Health].Key}};
-        Specs[Bypass].Outputs = {Debit(Profile[FBalance::Health].Key)};
-        return Program.Compile(Profile, {}, Error, Specs) && Effects.Compile(Specs, Error);
+        Profile[I].Key = Stat->StatTag;
+        Profile[I].Minimum = {EMassAbilityLimitMode::Fixed, Pair->CurrentFloor, {}, true};
     }
 
-    bool Pay(FBalance &Balance, FParticipant Source, FParticipant Target, uint64 Incident, bool bShield, float Total) {
-        if (Total <= 0.f) return true;
-        const FEffectRequest Request{bShield ? ShieldFirst : Bypass, Source, Target, Incident, 1, Total};
-        if (Effects.Apply(Request, Balance.Values) != EEffectResult::Applied) return false;
-        FEffectDelivery Due;
-        FGameplayTag Signal;
-        if (!Effects.Poll(FTimespan::Zero(), Due) || Due.Get().Change != EEffectChange::Executed) return false;
-        const auto &Spec = Due.Get().Effect.Spec;
-        return Spec.Context == Incident && Spec.Source == Source && Spec.Target == Target
-            && Effects.Resolve(Due, {Balance.Values, {}}, {}, [](int32, float &) { return true; }, Signal)
-            && !Effects.Poll(FTimespan::Zero(), Due);
-    }
-};
+    const auto Debit = [](FGameplayTag Key) {
+        return FMassEffectOutput{Key, EMassAbilityOperation::AddBase, -1.f, {}, {}, true};
+    };
+    FMassEffectSpec Specs[EffectCount];
+    Specs[ShieldFirst].Calculation = UMassAbilityConsumeInOrder::StaticClass();
+    Specs[ShieldFirst].Outputs = {Debit(Profile[FBalance::Shield].Key), {Profile[FBalance::Health].Key}};
+    Specs[Bypass].Outputs = {Debit(Profile[FBalance::Health].Key)};
+    return Program.Compile(Profile, {}, Error, Specs) && Effects.Compile(Specs, Error);
+}
+
+bool FImpactExecution::Pay(FBalance &Balance, FParticipant Source, FParticipant Target, uint64 Incident, bool bShield, float Total) {
+    if (Total <= 0.f) return true;
+    const FEffectRequest Request{bShield ? ShieldFirst : Bypass, Source, Target, Incident, 1, Total};
+    if (Effects.Apply(Request, Balance.Values) != EEffectResult::Applied) return false;
+    FEffectDelivery Due;
+    FGameplayTag Signal;
+    if (!Effects.Poll(FTimespan::Zero(), Due) || Due.Get().Change != EEffectChange::Executed) return false;
+    const auto &Spec = Due.Get().Effect.Spec;
+    return Spec.Context == Incident && Spec.Source == Source && Spec.Target == Target
+        && Effects.Resolve(Due, {Balance.Values, {}}, {}, [](int32, float &) { return true; }, Signal)
+        && !Effects.Poll(FTimespan::Zero(), Due);
+}
+
+float FImpactExecution::Multiplier(const UMythicCombatSettings &Settings) {
+    return FMythicStatDiminishingRules::ApplyToBonus(
+        Settings.StatDiminishing, FOffense::GetCriticalHitDamageAttribute(), CriticalScale);
+}
 
 struct FImpactTrial {
-    static constexpr float CriticalScale = 2.f;
     static constexpr float BonusFraction = .25f;
     inline static const FGuid Protection{2, 0, 0, 0};
     inline static const FGuid Trigger{3, 0, 0, 0};
@@ -206,8 +204,7 @@ struct FImpactTrial {
         if (Case.Gear.bBonus != Talent.IsValid() || Case.Gear.bProtected != Ward.IsValid()) return false;
         if (!Contact.Resolve(*Kit, {Attacker, Recipient, Event, Frame.GetLocation() + Offset, Frame},
                 {Key, {}, MakeArrayView(&Chance, 1), Settings.ProbabilitySoftCap}, MakeArrayView(&Critical, 1))) return false;
-        const float Amount = Critical.bEnabled ? FMath::Max(0.f, Case.Amount * FMythicStatDiminishingRules::ApplyToBonus(
-            Settings.StatDiminishing, FOffense::GetCriticalHitDamageAttribute(), CriticalScale)) : Case.Amount;
+        const float Amount = Critical.bEnabled ? FMath::Max(0.f, Case.Amount * FImpactExecution::Multiplier(Settings)) : Case.Amount;
         Amounts.Add(GAS_SETBYCALLER_DAMAGE, Amount);
         if (!Kit->Convert({Attacker, Recipient, Contact.Settled, Contact.Measurements, Amounts, {}, {}}, Converted)) return false;
         Damage = Converted.Amounts().FindRef(GAS_SETBYCALLER_DAMAGE) + Converted.Amounts().FindRef(GAS_SETBYCALLER_GENERIC);
@@ -263,7 +260,7 @@ struct FImpactTrial {
             auto Data = MakeShared<FMythicAbilityActionSource>();
             const auto Outgoing = FOffense::GetOutgoingDamageMultiplierAttribute();
             Data->Stats.Add(Outgoing, Source->GetNumericAttribute(Outgoing));
-            Data->Stats.Add(FOffense::GetCriticalHitDamageAttribute(), CriticalScale);
+            Data->Stats.Add(FOffense::GetCriticalHitDamageAttribute(), FImpactExecution::CriticalScale);
             Data->Stats.Add(FOffense::GetCriticalHitChanceAttribute(), Chance);
             if (Case.bBehind || Case.Gear.bProtected) Hit->SetCriticalHit(bExpected);
             if (bExtra) Hit->SetBonusDamageMultiplier(1.f + BonusFraction);

@@ -4,6 +4,10 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "MassAbilities/Execution.h"
+#include "MassAbilityEffectRuntime.h"
+
+class UMythicCombatSettings;
+class UMythicItemizationDataRegistrySubsystem;
 
 namespace MythicPaymentStudy {
 using namespace UE::MassAbilities;
@@ -14,6 +18,17 @@ struct FBalance {
 
     float GetShield() const { return Values[Shield].Current; }
     float GetHealth() const { return Values[Health].Current; }
+};
+
+struct FImpactExecution {
+    static constexpr float CriticalScale = 2.f;
+    static float Multiplier(const UMythicCombatSettings &Settings);
+    enum EEffect { ShieldFirst, Bypass, EffectCount };
+    FMassAbilityProgram Program;
+    FEffectRuntime Effects{Program};
+
+    bool Compile(const UMythicItemizationDataRegistrySubsystem &Registry, FText &Error);
+    bool Pay(FBalance &Balance, FParticipant Source, FParticipant Target, uint64 Incident, bool bShield, float Total);
 };
 
 struct FPayments {

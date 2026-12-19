@@ -35,6 +35,7 @@
 #include "Tests/GAS/MythicAbilityNetworkTestTypes.h"
 #include "Tests/GAS/MythicChainStudy.h"
 #include "Tests/GAS/MythicModifierTrial.h"
+#include "Tests/GAS/MythicPaymentStudy.h"
 #include "Tests/GAS/MythicResidentMemory.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
@@ -47,7 +48,7 @@ namespace MythicAbilityStudy {
 using namespace UE::MassAbilities;
 using namespace UE::MassAbilities::Sync;
 
-constexpr uint32 Schema = 6;
+constexpr uint32 Schema = 7;
 constexpr FSubject Caster{1, 1};
 constexpr FSubject Viewer{2, 1};
 constexpr uint32 FirstRecipient = Viewer.Number + 1;
@@ -66,6 +67,8 @@ constexpr uint32 ChainStacks = 9;
 constexpr uint32 ChainTime = 10;
 constexpr uint32 PlayerBonus = 11;
 constexpr uint32 NpcBonus = 12;
+constexpr uint32 ImpactShield = 13;
+constexpr uint32 ImpactHealth = 14;
 constexpr uint32 CastAction = 1;
 constexpr uint32 Check = 2;
 constexpr uint32 Finish = 3;
@@ -114,6 +117,10 @@ struct FScenario {
     bool bTargetDeath = false;
     bool bChain = false;
     bool bContacts = false;
+    bool bImpacts = false;
+    float BaseDamage = 0.f;
+    float StartingHealth = 0.f;
+    float StartingShield = 0.f;
     bool bSplit = false;
     bool bReconnect = false;
     EHosts Hosts = EHosts::Mass;
@@ -141,6 +148,11 @@ struct FScenario {
         if (FParse::Param(Args, TEXT("MythicStudyPrivate"))) Hosts = EHosts::Private;
         if (FParse::Param(Args, TEXT("MythicStudyFull"))) Hosts = EHosts::Full;
         bContacts = FParse::Param(Args, TEXT("MythicStudyContacts"));
+        bImpacts = FParse::Param(Args, TEXT("MythicStudyImpacts"));
+        if (bImpacts && (!bContacts || Hosts != EHosts::Mass
+            || !FParse::Value(Args, TEXT("MythicStudyDamage="), BaseDamage) || !FMath::IsFinite(BaseDamage) || BaseDamage <= 0.f
+            || !FParse::Value(Args, TEXT("MythicStudyHealth="), StartingHealth) || !FMath::IsFinite(StartingHealth) || StartingHealth <= 0.f
+            || !FParse::Value(Args, TEXT("MythicStudyShield="), StartingShield) || !FMath::IsFinite(StartingShield) || StartingShield < 0.f)) return false;
         bChain = FParse::Param(Args, TEXT("MythicStudyChain"));
         if (bChain && (Hosts != EHosts::Mass || Region(false).Num() < 3)) return false;
         Buff.Reset(LoadClass<UGameplayEffect>(nullptr, MythicEffectStudy::PowerStack));
@@ -492,6 +504,68 @@ struct FBonusTotal {
     }
 };
 
+struct FImpactTotal {
+    uint32 Digest = 0;
+    double Health = 0.;
+    double Shield = 0.;
+    int32 Rows = 0;
+
+    void Add(int32 Index, float Life, float Guard) {
+        const uint32 Fields[]{uint32(Index), FPlatformMath::AsUInt(Life), FPlatformMath::AsUInt(Guard)};
+        Digest = FCrc::MemCrc32(Fields, sizeof(Fields), Digest);
+        Health += Life;
+        Shield += Guard;
+        ++Rows;
+    }
+
+    void Report(const UMassAbilityLink &Link, bool bSent) const {
+        UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy impact_sent=%d session=%s rows=%d health=%.6f shield=%.6f digest=%u"),
+            bSent, *Link.GetSession().ToString(), Rows, Health, Shield, Digest);
+    }
+};
+
+// The network trial owns isolated balances. Live combat and the death ledger remain authoritative for the actual NPC.
+struct FImpactBatch {
+    using FBalance = MythicPaymentStudy::FBalance;
+    MythicPaymentStudy::FImpactExecution Execution;
+    TArray<FBalance> Balances;
+    const FMythicDamageOriginRules *Origin = nullptr;
+    float Critical = 0.f;
+    float Minimum = 0.f;
+
+    bool Initialize(const FScenario &Setup, const UMythicItemizationDataRegistrySubsystem &Stats, FText &Error) {
+        const auto &Settings = *GetDefault<UMythicCombatSettings>();
+        Origin = Settings.DamageOrigins.Find(GAS_HIT_SKILL);
+        Critical = Execution.Multiplier(Settings);
+        Minimum = Settings.MinChipDamage;
+        if (!Origin || !FMath::IsFinite(Critical) || Critical <= 0.f || !Execution.Compile(Stats, Error)) return false;
+        if (Origin->bChip && FMath::Min(1.f, Critical) * Setup.BaseDamage < Minimum) {
+            Error = FText::FromString(TEXT("Choose base damage above the chip floor for the independent comparison."));
+            return false;
+        }
+        FBalance Start;
+        Start.Values[FBalance::Shield] = {Setup.StartingShield, Setup.StartingShield};
+        Start.Values[FBalance::Health] = {Setup.StartingHealth, Setup.StartingHealth};
+        Balances.Init(Start, Setup.Count);
+        return true;
+    }
+
+    bool Apply(int32 Index, const FCastSource &Source, float Damage, double &Absorbed, double &Injury) {
+        auto &Balance = Balances[Index];
+        const float Life = Balance.GetHealth();
+        const float Guard = Balance.GetShield();
+        const FMythicTargetDamageRules Rules{*Origin};
+        const auto Payment = Rules.Settle(Rules.Scale(Damage, 1.f, 1.f), 0.f, Minimum, Guard);
+        if (!FMath::IsFinite(Damage) || Payment.Total <= 0.f || Life <= 0.f
+                || !Execution.Pay(Balance, Source.Subject, Row(Index), Source.Attempts, Origin->bShield, Payment.Total)
+                || !FMath::IsNearlyEqual(Balance.GetShield(), Guard - Payment.Shield, UE_KINDA_SMALL_NUMBER)
+                || !FMath::IsNearlyEqual(Balance.GetHealth(), FMath::Max(0.f, Life - Payment.Health()), UE_KINDA_SMALL_NUMBER)) return false;
+        Absorbed += double(Guard) - Balance.GetShield();
+        Injury += double(Life) - Balance.GetHealth();
+        return true;
+    }
+};
+
 struct FContactStudy {
     struct FRow {
         FTransform Body;
@@ -501,6 +575,7 @@ struct FContactStudy {
     };
 
     TArray<FRow> Rows;
+    TUniquePtr<FImpactBatch> Impacts;
     TWeakObjectPtr<APlayerController> Driver;
     FMythicImpactRules Rules;
     FEventCapture Launch;
@@ -541,6 +616,8 @@ struct FContactStudy {
         Context.Action.AddTag(GAS_HIT_SKILL);
         int32 Tested = 0;
         int32 Rear = 0;
+        double Absorbed = 0.;
+        double Injury = 0.;
         Nearby = Distant = 0;
         for (int32 I = 0; I < Rows.Num(); ++I) {
             if (Records[I].bUnavailable || Row(I) == Source.Subject) continue;
@@ -564,11 +641,20 @@ struct FContactStudy {
             const bool bBonus = Intent.bEnabled && bTalent;
             if (Rules.Settled.Action.HasTagExact(GAS_HIT_TALENT) != bBonus
                 || Result.FindRef(GAS_SETBYCALLER_GENERIC) != 1.f || ExtraUnits != float(bBonus)) return false;
+            if (Impacts) {
+                const float Amount = Setup.BaseDamage * (Intent.bEnabled ? Impacts->Critical : 1.f);
+                const float Damage = Amount * (Result.FindRef(GAS_SETBYCALLER_GENERIC) + ExtraUnits);
+                if (!Impacts->Apply(I, Source, Damage, Absorbed, Injury)) return false;
+            }
             (bPlayer ? Hit.Player : Hit.Npc) += int32(ExtraUnits);
             (Local.Contains(I) ? Nearby : Distant) += int32(ExtraUnits);
         }
         UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy contacts=%d player=%d protected=%d talent=%d rear=%d nearby=%d distant=%d"),
             Tested, bPlayer, bProtected, bTalent, Rear, Nearby, Distant);
+        if (Impacts) {
+            UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy impacts=%d absorbed=%.9f injury=%.9f multiplier=%.9f"),
+                Tested, Absorbed, Injury, Impacts->Critical);
+        }
         return true;
     }
 
@@ -576,6 +662,14 @@ struct FContactStudy {
         FBonusTotal Total;
         for (int32 I = Peer.Region.First; I < Peer.Region.End; ++I) Total.Add(I, Rows[I].Player, Rows[I].Npc);
         Total.Report(*Peer.Link, true);
+        if (Impacts) {
+            FImpactTotal Lives;
+            for (int32 I = Peer.Region.First; I < Peer.Region.End; ++I) {
+                const auto &Balance = Impacts->Balances[I];
+                Lives.Add(I, Balance.GetHealth(), Balance.GetShield());
+            }
+            Lives.Report(*Peer.Link, true);
+        }
     }
 };
 
@@ -970,6 +1064,10 @@ struct FRun {
             const auto *Stats = World->GetGameInstance()->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
             FText Error;
             bReady = Stats && Effects.Initialize(Error, *Stats, Setup.Trial(), Setup.Count, Setup.Count, [](int32) { return 0.f; });
+            if (bReady && Setup.bImpacts) {
+                Contacts.Impacts = MakeUnique<FImpactBatch>();
+                bReady = Contacts.Impacts->Initialize(Setup, *Stats, Error);
+            }
             if (bReady && Setup.bChain) {
                 MythicEffectStudy::FMassSubjects Roster;
                 Roster.Manager = &World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
@@ -1061,6 +1159,11 @@ struct FRun {
             if (Setup.bContacts && Stage >= Active && Stage <= Expired) {
                 Server.Publish({Subject, PlayerBonus}, Contacts.Rows[I].Player, EAudience::Public);
                 Server.Publish({Subject, NpcBonus}, Contacts.Rows[I].Npc, EAudience::Public);
+                if (Contacts.Impacts) {
+                    const auto &Balance = Contacts.Impacts->Balances[I];
+                    Server.Publish({Subject, ImpactHealth}, FPlatformMath::AsUInt(Balance.GetHealth()), EAudience::Public);
+                    Server.Publish({Subject, ImpactShield}, FPlatformMath::AsUInt(Balance.GetShield()), EAudience::Public);
+                }
             }
             if (Setup.Hosts == EHosts::Full) continue;
             Server.Publish({Subject, Power}, FPlatformMath::AsUInt(Record.Bonus), EAudience::Public);
@@ -1916,7 +2019,8 @@ struct FObserver {
         if (Setup.bSplit) {
             if (Region.First && (Data.Access(Region.Credit()) != EAccess::Visible
                 || Data.Read({Region.Credit(), Power}) || Data.Read({Region.Credit(), Layers})
-                || Data.Read({Region.Credit(), PlayerBonus}) || Data.Read({Region.Credit(), NpcBonus}))) return false;
+                || Data.Read({Region.Credit(), PlayerBonus}) || Data.Read({Region.Credit(), NpcBonus})
+                || Data.Read({Region.Credit(), ImpactHealth}) || Data.Read({Region.Credit(), ImpactShield}))) return false;
             const FRegion Hidden = Setup.Region(!Cell);
             for (int32 I = Hidden.First; I < Hidden.End; ++I) {
                 if (Data.Access(Row(I)) != EAccess::Hidden) return false;
@@ -1943,14 +2047,26 @@ struct FObserver {
             if (Setup.bChain && !InspectChain(Frame.bSnapshot)) return false;
             if (Setup.bContacts && Stage == Expired && !bContactsVerified) {
                 FBonusTotal Total;
+                FImpactTotal Lives;
                 for (int32 I = Region.First; I < Region.End; ++I) {
                     const auto PlayerAmount = Data.Read({Row(I), PlayerBonus});
                     const auto NpcAmount = Data.Read({Row(I), NpcBonus});
                     if (!PlayerAmount || !NpcAmount || *PlayerAmount < 0 || *NpcAmount < 0) return false;
                     Total.Add(I, *PlayerAmount, *NpcAmount);
+                    if (Setup.bImpacts) {
+                        const auto Life = Data.Read({Row(I), ImpactHealth});
+                        const auto Guard = Data.Read({Row(I), ImpactShield});
+                        if (!Life || !Guard || *Life < 0 || *Life > MAX_uint32 || *Guard < 0 || *Guard > MAX_uint32) return false;
+                        const float Health = FPlatformMath::AsFloat(uint32(*Life));
+                        const float Shield = FPlatformMath::AsFloat(uint32(*Guard));
+                        if (!FMath::IsFinite(Health) || Health < 0.f || Health > Setup.StartingHealth
+                            || !FMath::IsFinite(Shield) || Shield < 0.f || Shield > Setup.StartingShield) return false;
+                        Lives.Add(I, Health, Shield);
+                    }
                 }
                 if (PreviewedBonuses != Predicted || ConfirmedBonuses != Confirmed || CancelledBonuses != Cancelled) return false;
                 Total.Report(*Link, false);
+                if (Setup.bImpacts) Lives.Report(*Link, false);
                 bContactsVerified = true;
             }
             const int64 Scheduled = Data.Read(CastStacks).Get(-1);
@@ -2021,7 +2137,8 @@ struct FObserver {
         }
         const auto Replacement = Row(Region.First, 2);
         if (Data.Access(Row(Region.First)) != EAccess::Hidden || Data.Read({Replacement, Power})
-            || Data.Read({Replacement, Layers}) != 0 || Data.Read({Replacement, PlayerBonus}) || Data.Read({Replacement, NpcBonus})) return false;
+            || Data.Read({Replacement, Layers}) != 0 || Data.Read({Replacement, PlayerBonus}) || Data.Read({Replacement, NpcBonus})
+            || Data.Read({Replacement, ImpactHealth}) || Data.Read({Replacement, ImpactShield})) return false;
         if (Stage == Replaced) {
             if (!bRecover) {
                 bRecover = true;
