@@ -5,6 +5,7 @@
 #include "AI/NpcAffixes/MythicNpcAffixGranter.h"
 #include "AI/NpcAffixes/MythicNpcAffixPool.h"
 #include "Algo/Reverse.h"
+#include "Async/ParallelFor.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "MassAbilityLoadout.h"
 #include "MassAbilitySet.h"
@@ -34,6 +35,51 @@ struct FSource {
     FGuid Key;
 };
 
+struct FPartition {
+    TUniquePtr<FAbilityLoadout> Layout;
+    FMassAbilityWorkspace Work;
+    int64 Evaluated = 0;
+    bool bComplete = false;
+};
+
+struct FProjection {
+    TArray<FPartition> Parts;
+    TArray<FModifierValue> Values;
+    TArray<FModifierInput> Inputs;
+    TArray<FGrantHandle> Handles;
+    int64 Evaluated = 0;
+    SIZE_T Reserved = 0;
+
+    int32 Start(int32 Part, int32 Count) const { return int32(int64(Part) * Count / Parts.Num()); }
+
+    FMassAbilityRows Rows(int32 Index) {
+        const auto& Program = Parts[0].Layout->Program;
+        return {MakeArrayView(Values).Slice(Index * Program.NumValues(), Program.NumValues()),
+                MakeArrayView(Inputs).Slice(Index * Program.NumInputs(), Program.NumInputs())};
+    }
+
+    SIZE_T WorkingSize() const {
+        SIZE_T Bytes = Values.GetAllocatedSize() + Inputs.GetAllocatedSize() + Handles.GetAllocatedSize()
+            + Parts.GetAllocatedSize() + Parts.Num() * sizeof(FAbilityLoadout);
+        for (const auto& Part : Parts) Bytes += Part.Layout->GetBindingSize() + Part.Work.GetAllocatedSize();
+        return Bytes;
+    }
+
+    void Prepare(int32 Count, const FOwner& Initial) {
+        Handles.SetNum(Count * 2);
+        Values.Reserve(Count * Initial.Values.Num());
+        Inputs.Reserve(Count * Initial.Inputs.Num());
+        for (int32 I = 0; I < Count; ++I) {
+            Values.Append(Initial.Values);
+            Inputs.Append(Initial.Inputs);
+        }
+        for (int32 I = 0; I < Parts.Num(); ++I) {
+            Parts[I].Layout->Reserve(2 * (Start(I + 1, Count) - Start(I, Count)), 0);
+            Parts[I].Work.Reserve(Initial.Values.Num(), Initial.Inputs.Num());
+        }
+    }
+};
+
 struct FTrial {
     FAutomationTestBase& Test;
     const UMythicNpcAffixPool& Pool;
@@ -47,7 +93,7 @@ struct FTrial {
     int32 Comparisons = 0;
     int32 PeakUpdates = 0;
 
-    bool Compile(const FMythicStatRegistry& Registry, FParticipant Npc) {
+    bool Compile(const FMythicStatRegistry& Registry, FParticipant Npc, TArray<FPartition>& Workers) {
         auto* Profile = NewObject<UMassAbilityProfile>();
         TArray<FAbilitySetSource> Slots;
         FText Error;
@@ -101,6 +147,16 @@ struct FTrial {
             Test.AddError(Error.ToString());
             return false;
         }
+        const double Begin = FPlatformTime::Seconds();
+        for (auto& Worker : Workers) {
+            Worker.Layout = FAbilityLoadout::Compile(*Profile, Slots, Error);
+            if (!Worker.Layout) {
+                Test.AddError(Error.ToString());
+                return false;
+            }
+        }
+        Test.AddInfo(FString::Printf(TEXT("AffixStudy partitions=%d compile_ms=%.6f"),
+            Workers.Num(), (FPlatformTime::Seconds() - Begin) * 1000.));
         const auto& Program = Layout->Program;
         TMap<FGameplayTag, float> Bases;
         for (int32 I = 0; I < Attributes.Num(); ++I) {
@@ -216,36 +272,19 @@ struct FBatch {
     FAbilityCombatFixture Native;
     TArray<FStep> Steps;
     TArray<FMythicNpcAffixGrantHandles> Grants;
-    TArray<FModifierValue> Values;
-    TArray<FModifierInput> Inputs;
-    TArray<FGrantHandle> Handles;
+    FProjection Serial, Workers;
     int64 Comparisons = 0;
-    int64 Recalculated = 0;
-    SIZE_T Reserved = 0;
-
-    FMassAbilityRows Rows(int32 Index) {
-        const auto& Program = Trial.Layout->Program;
-        return {MakeArrayView(Values).Slice(Index * Program.NumValues(), Program.NumValues()),
-                MakeArrayView(Inputs).Slice(Index * Program.NumInputs(), Program.NumInputs())};
-    }
-
-    SIZE_T WorkingSize() const {
-        return Values.GetAllocatedSize() + Inputs.GetAllocatedSize() + Handles.GetAllocatedSize()
-            + Trial.Layout->GetBindingSize() + Trial.Work.GetAllocatedSize();
-    }
 
     bool Prepare() {
         const int32 Count = Group.Subjects.Num();
         const auto& Program = Trial.Layout->Program;
         if (Count > MAX_int32 / FMath::Max3(2, Program.NumInputs(), Program.NumValues())) return false;
-        Trial.Layout->Reserve(Count * 2, 0);
-        Trial.Work.Reserve(Program.NumValues(), Program.NumInputs());
+        Serial.Parts.AddDefaulted_GetRef().Layout = MoveTemp(Trial.Layout);
+        Serial.Prepare(Count, Trial.Player);
+        Workers.Prepare(Count, Trial.Player);
         Steps.SetNum(Count);
-        Handles.SetNum(Count * 2);
         Grants.SetNum(Count * 2);
         Group.Components.Reserve(Count);
-        Values.Reserve(Count * Program.NumValues());
-        Inputs.Reserve(Count * Program.NumInputs());
         for (int32 I = 0; I < Count; ++I) {
             auto* ASC = Native.Combatant();
             Group.Components.Add(ASC);
@@ -256,8 +295,6 @@ struct FBatch {
                 }
                 ASC->SetNumericAttributeBase(Attribute, Trial.Player.Values[Stat].Base);
             }
-            Values.Append(Trial.Player.Values);
-            Inputs.Append(Trial.Player.Inputs);
             if (Group.Living->FindHusk(Group.Subjects[I].Entity)) return false;
         }
         return Compare(-1);
@@ -280,28 +317,46 @@ struct FBatch {
         return true;
     }
 
-    bool StepMass(int32 Phase) {
-        for (int32 I = 0; I < Steps.Num(); ++I) {
-            if (!Group.Matches(I)) return false;
-            const auto& Step = Steps[I];
-            const int32 Changed = Step.Changed(Phase);
-            const auto Owner = Participant(Group, I);
-            if (Phase < 2) {
-                auto& Handle = Handles[2 * I + Changed];
-                Handle = Trial.Layout->Give(Owner, Trial.Sources[Step.Slot[Changed]].Key, Rows(I), Trial.Work);
-                if (!Handle.IsValid()) return false;
-            } else if (!Trial.Layout->Revoke(Handles[2 * I + Changed], Owner, Rows(I), Trial.Work)) {
-                return false;
+    bool StepMass(int32 Phase, FProjection& Method) {
+        // The world is paused. Each worker owns its grants and a disjoint range of rows.
+        const auto Processing = Group.Manager->NewProcessingScope();
+        const auto Process = [&](int32 Index) {
+            auto& Part = Method.Parts[Index];
+            const int32 End = Method.Start(Index + 1, Steps.Num());
+            Part.bComplete = false;
+            Part.Evaluated = 0;
+            for (int32 I = Method.Start(Index, Steps.Num()); I < End; ++I) {
+                if (!Group.Matches(I)) return;
+                const auto& Step = Steps[I];
+                const int32 Changed = Step.Changed(Phase);
+                const auto Owner = Participant(Group, I);
+                auto& Handle = Method.Handles[2 * I + Changed];
+                if (Phase < 2) {
+                    Handle = Part.Layout->Give(Owner, Trial.Sources[Step.Slot[Changed]].Key, Method.Rows(I), Part.Work);
+                    if (!Handle.IsValid()) return;
+                } else if (!Part.Layout->Revoke(Handle, Owner, Method.Rows(I), Part.Work)) {
+                    return;
+                }
+                Part.Evaluated += Part.Work.NumEvaluated();
             }
-            Recalculated += Trial.Work.NumEvaluated();
+            Part.bComplete = true;
+        };
+        if (Method.Parts.Num() == 1) Process(0);
+        else ParallelFor(TEXT("MythicAffixRecipients"), Method.Parts.Num(), 1, Process);
+        for (const auto& Part : Method.Parts) {
+            if (!Part.bComplete) return false;
+            Method.Evaluated += Part.Evaluated;
         }
         return true;
     }
 
     bool Compare(int32 Phase) {
+        if (Serial.Evaluated != Workers.Evaluated) return false;
         for (int32 I = 0; I < Steps.Num(); ++I) {
-            if (!Trial.Check(*Group.Components[I], Rows(I).Values, I, TEXT("Batch"), Phase, Steps.Num())) return false;
-            Comparisons += Trial.Attributes.Num();
+            const auto& ASC = *Group.Components[I];
+            if (!Trial.Check(ASC, Serial.Rows(I).Values, I, TEXT("Serial"), Phase, Steps.Num())
+                || !Trial.Check(ASC, Workers.Rows(I).Values, I, TEXT("Workers"), Phase, Steps.Num())) return false;
+            Comparisons += 2 * Trial.Attributes.Num();
         }
         return true;
     }
@@ -313,23 +368,30 @@ struct FBatch {
             Steps[I] = {{Pair.X, Pair.Y}, int32((Draw / Trial.Pairs.Num()) % 2)};
         }
         // Compare each intermediate result before it can be hidden by the next grant or removal.
-        double Gas[4]{}, Mass[4]{};
-        const bool bRowsFirst = Pass % 2 != 0;
-        Recalculated = 0;
+        double Gas[4]{}, Mass[4]{}, Split[4]{};
+        Serial.Evaluated = Workers.Evaluated = 0;
         for (int32 Phase = 0; Phase < int32(UE_ARRAY_COUNT(Mass)); ++Phase) {
-            for (bool bMass : {bRowsFirst, !bRowsFirst}) {
+            for (int32 Lane = 0; Lane < 3; ++Lane) {
+                const int32 Mode = (Pass % 3 + Lane) % 3;
                 const double Start = FPlatformTime::Seconds();
-                if (!(bMass ? StepMass(Phase) : StepNative(Phase))) return false;
-                (bMass ? Mass : Gas)[Phase] = (FPlatformTime::Seconds() - Start) * 1000.;
+                const bool bOk = Mode == 0 ? StepMass(Phase, Serial)
+                    : Mode == 1 ? StepMass(Phase, Workers) : StepNative(Phase);
+                if (!bOk) return false;
+                (Mode == 0 ? Mass : Mode == 1 ? Split : Gas)[Phase] = (FPlatformTime::Seconds() - Start) * 1000.;
             }
             if (!Compare(Phase)) return false;
         }
-        if (Pass && WorkingSize() != Reserved) return false;
-        Reserved = WorkingSize();
+        for (auto* Method : {&Serial, &Workers}) {
+            const SIZE_T Size = Method->WorkingSize();
+            if (Pass && Size != Method->Reserved) return false;
+            Method->Reserved = Size;
+        }
         Trial.Test.AddInfo(FString::Printf(TEXT("AffixBatch pass=%d subjects=%d gas_a=%.6f gas_b=%.6f gas_first=%.6f gas_last=%.6f ")
-            TEXT("mass_a=%.6f mass_b=%.6f mass_first=%.6f mass_last=%.6f checks=%lld evaluated=%lld row_bytes=%llu"),
+            TEXT("mass_a=%.6f mass_b=%.6f mass_first=%.6f mass_last=%.6f split_a=%.6f split_b=%.6f split_first=%.6f split_last=%.6f ")
+            TEXT("checks=%lld evaluated=%lld parts=%d row_bytes=%llu split_bytes=%llu"),
             Pass, Steps.Num(), Gas[0], Gas[1], Gas[2], Gas[3], Mass[0], Mass[1], Mass[2], Mass[3],
-            Comparisons, Recalculated, uint64(Reserved)));
+            Split[0], Split[1], Split[2], Split[3], Comparisons, Serial.Evaluated, Workers.Parts.Num(),
+            uint64(Serial.Reserved), uint64(Workers.Reserved)));
         return true;
     }
 };
@@ -339,19 +401,21 @@ bool Compare(FAutomationTestBase& Test, FCohort& Group, const UMythicItemization
     const auto* Pool = LoadObject<UMythicNpcAffixPool>(nullptr, AffixPool);
     if (!World || !Pool) return false;
     const int32 Slots = UMythicPopulationSettings::Get().HuskPool.HuskLimit(World->GetNetMode());
-    int32 Count = Slots + 1, Passes = 3;
+    int32 Count = Slots + 1, Passes = 3, Partitions = 4;
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRecipients="), Count);
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRepeats="), Passes);
-    if (Count < 1 || Count > MAX_int32 - Slots || Passes < 1 || !Group.Create(Count, Slots)) return false;
+    FParse::Value(FCommandLine::Get(), TEXT("MythicStudyPartitions="), Partitions);
+    if (Count < 1 || Count > MAX_int32 - Slots || Passes < 1 || Partitions < 1 || !Group.Create(Count, Slots)) return false;
     auto* Player = World->SpawnActor<AMythicPlayerState>();
     if (!Player) return false;
     InitializeAbilityTestPlayer(Player, false);
     auto* Reference = Player->GetMythicAbilitySystemComponent();
     FTrial Trial{Test, *Pool, *Reference};
     const int32 Actors = World->GetActorCount();
-    if (!Trial.Compile(Stats.GetStatRegistry(), Participant(Group, 0)) || !Trial.Run()) return false;
     FBatch Batch{Trial, Group};
-    if (!Batch.Prepare()) return false;
+    Batch.Workers.Parts.SetNum(FMath::Min(Partitions, Count));
+    if (!Trial.Compile(Stats.GetStatRegistry(), Participant(Group, 0), Batch.Workers.Parts)
+        || !Trial.Run() || !Batch.Prepare()) return false;
     for (int32 Pass = 0; Pass < Passes; ++Pass) {
         if (!Batch.Measure(Pass)) return false;
     }
