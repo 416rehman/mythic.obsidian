@@ -696,7 +696,7 @@ bool FMythicNpcArrivalQuery::IsConcealed(const FVector& Center, double& Proximit
     return bConcealed;
 }
 
-UMythicNpcFightProcessor::UMythicNpcFightProcessor() : Agents(*this), Neighbours(MakeShared<FMythicNpcNeighbourhood>()) {
+UMythicNpcFightProcessor::UMythicNpcFightProcessor() : Agents(*this), Motion(*this), Neighbours(MakeShared<FMythicNpcNeighbourhood>()) {
     ExecutionFlags = static_cast<uint8>(EProcessorExecutionFlags::Server | EProcessorExecutionFlags::Standalone);
     bRequiresGameThreadExecution = true;
     QueryBasedPruning = EMassQueryBasedPruning::Never;
@@ -705,6 +705,7 @@ UMythicNpcFightProcessor::UMythicNpcFightProcessor() : Agents(*this), Neighbours
 }
 
 void UMythicNpcFightProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) {
+    UMythicNpcReplicationSubsystem::ConfigureMotion(Motion);
     Agents.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     Agents.AddRequirement<FMythicEncounterRetirementFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
     Agents.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadOnly);
@@ -727,7 +728,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
     if (!Living || !Brain || !Living->IsSystemActive()) return;
     auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
     // Publish this decision before the bubble samples the rank, including newly engaged agents.
-    ON_SCOPE_EXIT { if (Views) Views->Update(Manager); };
+    ON_SCOPE_EXIT { if (Views) Views->Update(Motion, Context); };
     const double Now = UMythicClockSubsystem::Now(World);
     if (!UMythicClockSubsystem::TryStepCadence(&World, GetDefault<UMythicClockSettings>()->HuskCadenceId, LastDecision)) {
         Living->ServiceHusks(Manager, Now);

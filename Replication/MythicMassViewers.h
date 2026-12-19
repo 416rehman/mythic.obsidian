@@ -36,6 +36,8 @@ class MYTHIC_API FMythicMassViewers {
 public:
     /** Borrow until the end of this world frame. Clients receive only their own stock viewers. */
     static const FMythicMassViewers &Read(const UWorld &World);
+    /** Mass detail selection needs the original views, including cameras with no pawn. */
+    static void CollectForReplication(const UMassLODSubsystem &LOD, TConstArrayView<FMassViewerHandle> Handles, TArray<FViewerInfo> &Out);
     TConstArrayView<FMythicMassViewer> All() const { return Rows; }
     const FMythicMassViewer *Find(const APlayerController &Controller) const;
     TConstArrayView<FMythicCellCoord> Cells(const UMythicTerritoryGrid &Grid, bool bDistinct = false) const;

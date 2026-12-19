@@ -44,6 +44,7 @@ private:
     virtual void Execute(FMassEntityManager& Manager, FMassExecutionContext& Context) override;
 
     FMassEntityQuery Agents;
+    FMassEntityQuery Motion;
     TSharedPtr<struct FMythicNpcNeighbourhood> Neighbours;
     TArray<FContender> Contenders;
     double LastDecision = -1.;

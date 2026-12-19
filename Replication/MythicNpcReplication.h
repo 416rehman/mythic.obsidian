@@ -18,6 +18,7 @@ struct FMythicCombatCapsule;
 struct FMythicMassViewer;
 class UMythicLivingWorldSubsystem;
 struct FMythicNpcView;
+class UMythicNpcReplicationSubsystem;
 
 USTRUCT()
 struct FMythicNpcMotion {
@@ -165,10 +166,27 @@ public:
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out) const override;
     FMythicNpcBubbleHandler& Handler() { return Rows.Handler; }
 #if UE_REPLICATION_COMPILE_SERVER_CODE
+    struct FSendFrame {
+        const UMythicNpcReplicationSubsystem* Views = nullptr;
+        const FMythicMassViewer* Eye = nullptr;
+        FVector Origin = FVector::ZeroVector;
+        uint64 Frame = MAX_uint64;
+        double Time = 0.;
+        double RangeSq = 0.;
+        float Lead = 0.f;
+        bool bHasViewer = false;
+        bool bUpdateRequested = false;
+    };
+
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    TArray<FMassEntityHandle> ReferenceHandled;
+#endif
+
+    const FSendFrame& PrepareSend(UWorld& World);
+    void RequestSend();
     void RemoveAgent(FMassReplicatedAgentHandle Handle);
 #endif
 
-    bool CanStreamPoses() const { return bPosesReady; }
     uint32 MotionSequence() const { return Sequence; }
     FMythicNpcPoseQueue Poses;
 
@@ -182,6 +200,9 @@ private:
     UFUNCTION(Client, Unreliable)
     void ClientPoses(uint32 Stamp, const TArray<FMythicNpcPoseUpdate>& Updates);
 
+#if UE_REPLICATION_COMPILE_SERVER_CODE
+    FSendFrame SendFrame;
+#endif
     FDelegateHandle Dispatch;
     bool bPosesReady = false;
     uint32 Sequence = 1;
@@ -196,6 +217,38 @@ class MYTHIC_API UMythicNpcReplicator final : public UMassReplicatorBase {
 public:
     virtual void AddRequirements(FMassEntityQuery& Query) override;
     virtual void ProcessClientReplication(FMassExecutionContext& Context, FMassReplicationContext& Replication) override;
+};
+
+UCLASS()
+class UMythicNpcGatherProcessor final : public UMassReplicationProcessor {
+    GENERATED_BODY()
+
+public:
+    UMythicNpcGatherProcessor();
+
+private:
+    virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) override;
+    virtual void Execute(FMassEntityManager& Manager, FMassExecutionContext& Context) override;
+
+    FMassEntityQuery Rows;
+#if UE_REPLICATION_COMPILE_SERVER_CODE
+    TArray<FViewerInfo> Viewers;
+    TArray<FMassEntityHandle> Candidates;
+    TArray<FMassEntityHandle> Previous;
+    TArray<FMassArchetypeEntityCollection> Sets;
+    TArray<FSetElementId> Slots;
+    TArray<TPair<FMassEntityHandle, FMassReplicatedAgentData>> NewAgents;
+    TArray<FMassEntityHandle> Withdrawn;
+
+    bool Gather(FMassEntityManager& Manager, FMassClientReplicationInfo& Client);
+    void Select(FMassExecutionContext& Context, FMassClientReplicationInfo& Client);
+    void Send(FMassExecutionContext& Context, FMassClientReplicationInfo& Client, FMassReplicationContext& Replication);
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    TArray<TPair<FMassEntityHandle, EMassLOD::Type>> Reference;
+    bool ReadReference(FMassExecutionContext& Context, const FMassClientReplicationInfo& Client, FMassClientHandle Handle);
+    bool Matches(FMassExecutionContext& Context, const FMassClientReplicationInfo& Client);
+#endif
+#endif
 };
 
 UCLASS()
@@ -241,6 +294,18 @@ public:
     virtual void Initialize(FSubsystemCollectionBase& Collection) override;
     virtual void Deinitialize() override;
 
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    struct FGatherStats {
+        int64 Batches = 0;
+        int64 Reused = 0;
+        int64 Verified = 0;
+        int64 Different = 0;
+        int64 Recipients = 0;
+        int64 Offscreen = 0;
+    };
+    FGatherStats GatherStats;
+#endif
+
     const auto& GetViews() const { return Views; }
     const FMythicNpcView* Find(FMassEntityHandle Entity) const { return Views.Find(Entity); }
     TConstArrayView<FMythicEntityPresentationInstance> GetInstances() const { return Instances; }
@@ -262,7 +327,11 @@ public:
     bool PublishSite(FMassEntityHandle Entity, FMythicEntityPresentationInstance Instance, const FTransform& Gate,
         const FPrimaryAssetId& Identity, uint16 AnchorHeight);
     void Publish(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity);
+    static void ConfigureMotion(FMassEntityQuery& Query);
+    void Update(FMassEntityQuery& Query, FMassExecutionContext& Context);
+#if WITH_DEV_AUTOMATION_TESTS
     void Update(FMassEntityManager& Manager);
+#endif
     bool Record(FMassEntityHandle Entity, EMythicMassRowEventKind Kind, uint8 Variant, float Duration);
     bool Lingers(FMassEntityHandle Entity) const;
     void Forget(TConstArrayView<FMassEntityHandle> Entities);
@@ -274,6 +343,9 @@ private:
     void Withdraw(FMassEntityHandle Entity);
     TMap<FMythicEntityPresentationInstance, FMassEntityHandle> ByInstance;
     TArray<FMythicEntityPresentationInstance> Instances;
+    // Placement sites use the same public table without a motion fragment.
+    TBitArray<> MotionSlots;
+    TBitArray<> Missing;
     TMap<FMassEntityHandle, FMythicNpcView> Views;
     // Actor and bubble channels can arrive in either order.
     TSet<FMythicEntityPresentationInstance> Corpses;

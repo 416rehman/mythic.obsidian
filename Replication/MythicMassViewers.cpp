@@ -108,6 +108,16 @@ void FMythicMassViewers::Capture(const UWorld &World, const UMythicPlayerRegistr
     }
 }
 
+void FMythicMassViewers::CollectForReplication(const UMassLODSubsystem &LOD, TConstArrayView<FMassViewerHandle> Handles,
+        TArray<FViewerInfo> &Out) {
+    const auto &Viewers = LOD.GetViewers();
+    Out.Reset(Handles.Num());
+    for (const auto Handle : Handles) {
+        const int32 Index = LOD.GetValidViewerIdx(Handle);
+        if (ensure(Index != INDEX_NONE)) Out.Add(Viewers[Index]);
+    }
+}
+
 const FMythicMassViewer *FMythicMassViewers::Find(const APlayerController &Controller) const {
     return Rows.FindByPredicate([&](const FMythicMassViewer &Row) { return Row.Controller.Get() == &Controller; });
 }

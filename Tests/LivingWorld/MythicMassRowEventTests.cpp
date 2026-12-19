@@ -13,7 +13,9 @@
 #include "Replication/MythicNpcReplication.h"
 #include "Mass/MythicMassRowEvents.h"
 #include "Mass/MythicMassSignals.h"
+#include "MassCommonFragments.h"
 #include "MassEntitySubsystem.h"
+#include "MassMovementFragments.h"
 #include "Misc/ScopeExit.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
@@ -176,6 +178,67 @@ bool FMythicRowEventDeliveryTest::RunTest(const FString&) {
     TestFalse(TEXT("A previous generation cannot move the current visual"),
         Copy.ApplyMotion(Row.Instance.EmbodimentGeneration - 1, 8, Row.Motion, 5.3));
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPublicMotionTest,
+    "Mythic.Mass.RowEvents.PublicMotion",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicPublicMotionTest::RunTest(const FString&) {
+    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
+    auto* World = Game->GetWorld();
+    auto* Mass = UWorld::GetSubsystem<UMassEntitySubsystem>(World);
+    auto* Views = UWorld::GetSubsystem<UMythicNpcReplicationSubsystem>(World);
+    auto* Registry = UWorld::GetSubsystem<UMythicEntityPresentationRegistry>(World);
+    if (!Views || !Registry || !Mass) return false;
+    auto& Manager = Mass->GetMutableEntityManager();
+    const UScriptStruct* Types[] = {FMythicNpcAgentFragment::StaticStruct(), FMythicIdentityFragment::StaticStruct(),
+        FTransformFragment::StaticStruct(), FMassVelocityFragment::StaticStruct()};
+    const auto Layout = Manager.CreateArchetype(MakeArrayView(Types));
+    const auto Spawn = [&](EMythicMassPresentation Mode) {
+        const auto Entity = Manager.CreateEntity(Layout);
+        const auto Id = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
+        MythicTestIdentity::Edit(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity)).EntityId = Id;
+        Manager.GetFragmentDataChecked<FMassVelocityFragment>(Entity).Value = FVector(30, 40, 0);
+        auto& Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetMutableTransform();
+        Pose.SetLocation(FVector(500, 200, 20));
+        FMythicNpcFrame Frame;
+        Frame.Presentation = Mode;
+        Frame.Motion.Location = FVector(50, 0, 0);
+        Frame.Instance = Registry->AllocateAuthorityInstance(Id);
+        Views->Receive(Entity, Frame);
+        return Entity;
+    };
+    const auto Removed = Spawn(EMythicMassPresentation::Animated);
+    const auto Second = Spawn(EMythicMassPresentation::Target);
+    const auto Site = Spawn(EMythicMassPresentation::Site);
+    const auto Mover = Spawn(EMythicMassPresentation::Animated);
+    const FMassEntityHandle Entities[]{Removed, Second, Site, Mover};
+    ON_SCOPE_EXIT {
+        Views->Forget(Entities);
+        for (const auto Entity : Entities) if (Manager.IsEntityValid(Entity)) Manager.DestroyEntity(Entity);
+    };
+    Views->Update(Manager);
+    const auto Motion = [&](FMassEntityHandle Entity, FVector Expected, uint16 Speed) {
+        const auto* View = Views->Find(Entity);
+        return View && View->Frame.Motion.Location.Equals(Expected) && View->Frame.Motion.Speed == Speed;
+    };
+    if (!TestTrue(TEXT("The batch updates public poses without moving the site"),
+            Motion(Removed, {500, 200, 20}, 50) && Motion(Second, {500, 200, 20}, 50)
+            && Motion(Site, {50, 0, 0}, 0) && Motion(Mover, {500, 200, 20}, 50))) return false;
+    Manager.DestroyEntity(Removed);
+    Views->Update(Manager);
+    Manager.DestroyEntity(Second);
+    Views->Update(Manager);
+    Manager.GetFragmentDataChecked<FTransformFragment>(Mover).GetMutableTransform().SetLocation(FVector(800, 100, 10));
+    Views->Update(Manager);
+    TArray<FMassEntityHandle> Nearby;
+    Views->GatherNearby({800, 100, 10}, 10, Nearby);
+    return TestTrue(TEXT("Two slot swaps keep the site anchored and the moving entity searchable"),
+        !Views->Find(Removed) && !Views->Find(Second) && Motion(Site, {50, 0, 0}, 0)
+        && Motion(Mover, {800, 100, 10}, 50) && (World->IsNetMode(NM_DedicatedServer) || Nearby.Contains(Mover)));
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRowEventProducersTest,
