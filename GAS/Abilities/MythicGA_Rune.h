@@ -15,6 +15,7 @@ class APlayerController;
 class UGameplayEffect;
 class UMythicGA_Skill;
 class UMythicLifeComponent;
+enum class EMythicMovementGrace : uint8;
 class UMythicLootManagerSubsystem;
 class UMythicRuneDefinition;
 class UMythicStatLedgerComponent;
@@ -304,7 +305,7 @@ private:
     void HandleMovingTagChanged(const FGameplayTag Tag, int32 NewCount);
     void HandleCooldownEnded();
     void HandleFallDamageResolved(float ImpactSpeed, float Damage, bool bPrevented);
-    void HandleStillBegan();
+    void HandleMovementGrace(EMythicMovementGrace Phase);
     void HandleFallDepthSampled(float Metres);
     void HandleAbilityActivated(UGameplayAbility *Ability);
     void HandleAbilityEnded(const FAbilityEndedData &Data);
@@ -352,7 +353,7 @@ private:
     FDelegateHandle AbilityActivatedHandle;
     FDelegateHandle AbilityEndedHandle;
     FDelegateHandle FallResolvedHandle;
-    FDelegateHandle StillBeganHandle;
+    FDelegateHandle MovementGraceHandle;
     FDelegateHandle FallDepthHandle;
     FDelegateHandle PreLootRollHandle;
 

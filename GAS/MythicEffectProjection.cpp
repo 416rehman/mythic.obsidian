@@ -16,6 +16,22 @@
 
 #define LOCTEXT_NAMESPACE "MythicEffectProjection"
 
+const FMythicTriggerSpec* FMythicReactionProjection::SingleRule(const FAbilityDefinition& Grant, FText& Error) {
+    const auto* Ability = Cast<UMythicGA_Triggered>(Grant.Ability.GetDefaultObject());
+    if (!Ability || Ability->Triggers.Num() != 1) {
+        Error = LOCTEXT("SingleStatus", "Choose a triggered talent with one status rule. Review other abilities and multiple rules separately.");
+        return nullptr;
+    }
+    return &Ability->Triggers[0];
+}
+
+void FMythicReactionProjection::ExampleFacing(const FMythicTriggerSpec& Rule, TMap<FGameplayTag, float>& Measurements) {
+    if (const auto Arc = Rule.Condition.RequiredFacing; Arc != EMythicTriggerFacing::Any) {
+        const float Facing = Arc == EMythicTriggerFacing::Front ? 1.f : Arc == EMythicTriggerFacing::Behind ? -1.f : 0.f;
+        Measurements.Add(GAS_MEASURE_OTHER_FACING_OWNER, Facing);
+    }
+}
+
 bool FMythicReactionProjection::ReadRolls(const FAbilityDefinition& Grant, const FAbilityRollSpec& Copy,
         FMassAbilityGrantRolls& Out, FText& Error) const {
     if (Copy.RolledAttributes.Num() != Grant.ParameterRolls.Num()) {
@@ -41,9 +57,9 @@ bool FMythicReactionProjection::ReadRolls(const FAbilityDefinition& Grant, const
 
 bool FMythicReactionProjection::Translate(const FMythicTriggerSpec& Rule, FText& Error) {
     const auto& Gate = Rule.Condition;
-    if (Rule.EffectToApply || !Rule.StatusToApply.IsValid() || Gate.RequiredFacing != EMythicTriggerFacing::Any
+    if (Rule.EffectToApply || !Rule.StatusToApply.IsValid() || Gate.RequiredFacing > EMythicTriggerFacing::Flank
         || (Rule.Target != EMythicTriggerTarget::Self && Rule.Target != EMythicTriggerTarget::Other)) {
-        Error = LOCTEXT("StatusOnly", "Choose a status response with no additional Gameplay Effect or facing requirement.");
+        Error = LOCTEXT("StatusOnly", "Choose a single status response, a valid facing option and no additional Gameplay Effect.");
         return false;
     }
     if (Gate.SourceHealthMin < 0.f || Gate.SourceHealthMax > 1.f || Gate.TargetHealthMin < 0.f || Gate.TargetHealthMax > 1.f
@@ -72,6 +88,23 @@ bool FMythicReactionProjection::Translate(const FMythicTriggerSpec& Rule, FText&
         || !Value(Spec.Targeting.Radius, Rule.RadiusParameter, Rule.Radius)) {
         Error = LOCTEXT("Defaults", "Use finite nonnegative amounts and one default per parameter. Keep health fraction separate.");
         return false;
+    }
+    if (Gate.RequiredFacing != EMythicTriggerFacing::Any) {
+        if (!FMath::IsFinite(Gate.FacingThreshold)) {
+            Error = LOCTEXT("Facing", "Choose a finite facing threshold from zero to one.");
+            return false;
+        }
+        const float Limit = FMath::Clamp(Gate.FacingThreshold, 0.f, 1.f);
+        using ETest = EMassMeasureComparison;
+        if (Gate.RequiredFacing == EMythicTriggerFacing::Front) {
+            Spec.Tests.Add({GAS_MEASURE_OTHER_FACING_OWNER, ETest::AtLeast, {}, Limit});
+        } else if (Gate.RequiredFacing == EMythicTriggerFacing::Behind) {
+            // At zero the front check already owns the perpendicular direction.
+            Spec.Tests.Add({GAS_MEASURE_OTHER_FACING_OWNER, Limit > 0.f ? ETest::AtMost : ETest::Below, {}, -Limit});
+        } else {
+            Spec.Tests.Add({GAS_MEASURE_OTHER_FACING_OWNER, ETest::Above, {}, -Limit});
+            Spec.Tests.Add({GAS_MEASURE_OTHER_FACING_OWNER, ETest::Below, {}, Limit});
+        }
     }
     Spec.Listen = Rule.TriggerEvent;
     Spec.Response = Rule.StatusToApply;

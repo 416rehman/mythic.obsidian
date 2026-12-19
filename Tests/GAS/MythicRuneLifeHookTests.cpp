@@ -356,7 +356,11 @@ bool FMythicRuneStillBeganEdgeTest::RunTest(const FString &Parameters) {
     }
 
     int32 StillBegan = 0;
-    Life->OnStillBegan.AddLambda([&StillBegan]() { ++StillBegan; });
+    int32 Resumed = 0;
+    Life->OnMovementGrace.AddLambda([&](EMythicMovementGrace Phase) {
+        if (Phase == EMythicMovementGrace::Began) ++StillBegan;
+        else ++Resumed;
+    });
 
     constexpr float StepCm = 60.0f;
     const FVector TravelVelocity(Threshold + StepCm / 0.2f, 0.0f, 0.0f);
@@ -382,7 +386,7 @@ bool FMythicRuneStillBeganEdgeTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("travel raises no still edge"), StillBegan, 0);
 
     Stand(1);
-    TestEqual(TEXT("the first still sample after travel raises OnStillBegan"), StillBegan, 1);
+    TestEqual(TEXT("the first still sample after travel opens the grace period"), StillBegan, 1);
     TestTrue(TEXT("the edge fires while GAS.State.Moving still holds through the grace"), ASC->HasMatchingGameplayTag(GAS_STATE_MOVING));
     TestTrue(TEXT("the edge fires before the grace has elapsed"), Life->GetSecondsStill() < Grace);
 
@@ -397,7 +401,10 @@ bool FMythicRuneStillBeganEdgeTest::RunTest(const FString &Parameters) {
     Travel(2);
     Stand(1);
     TestEqual(TEXT("the second stop raises its own edge"), StillBegan, 2);
-    Travel(1);
+    TestEqual(TEXT("Starting a new journey does not interrupt an earlier stop"), Resumed, 0);
+    Travel(2);
+    TestEqual(TEXT("Resuming during grace ends the short stop once"), Resumed, 1);
+    TestTrue(TEXT("The same journey continues"), ASC->HasMatchingGameplayTag(GAS_STATE_MOVING));
     Stand(1);
     TestEqual(TEXT("a halt inside the grace after travel resumed is a new stop"), StillBegan, 3);
     Stand(GraceSamples);

@@ -15,6 +15,8 @@ struct MYTHIC_API FMythicReactionProjection {
     TArray<FMassAbilityParameter> Parameters;
     FMassReactionSpec Reaction;
 
+    static const FMythicTriggerSpec* SingleRule(const FAbilityDefinition& Grant, FText& Error);
+    static void ExampleFacing(const FMythicTriggerSpec& Rule, TMap<FGameplayTag, float>& Measurements);
     bool Translate(const FMythicTriggerSpec& Rule, FText& Error);
     bool ReadRolls(const FAbilityDefinition& Grant, const FAbilityRollSpec& Copy,
         FMassAbilityGrantRolls& Out, FText& Error) const;

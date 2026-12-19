@@ -40,7 +40,8 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FMythicHealthChanged, float, New, 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FMythicOnDeath, AActor*, DeadActor);
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicResolvedDeathEvent, const FMythicDeathRecord &);
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicNativeLifeEvent, AActor *);
-DECLARE_MULTICAST_DELEGATE(FOnMythicStillBegan);
+enum class EMythicMovementGrace : uint8 { Began, Interrupted };
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnMythicMovementGrace, EMythicMovementGrace);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnMythicFallDepthSampled, float /*Metres*/);
 
 UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
@@ -253,8 +254,8 @@ public:
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Movement")
     void AddDistanceSinceStill(float Centimetres);
 
-    // SERVER: the first sample under the moving threshold after travel, before the still grace resolves. Once per stop.
-    FOnMythicStillBegan OnStillBegan;
+    // The moving tag stays set during a short stop. Listeners still need to start and cancel their own timers.
+    FOnMythicMovementGrace OnMovementGrace;
 
     // SERVER: every sample while the owner is falling, carrying GetFallDepthMetres.
     FOnMythicFallDepthSampled OnFallDepthSampled;

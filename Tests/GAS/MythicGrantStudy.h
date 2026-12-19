@@ -48,11 +48,12 @@ struct FStatusReaction {
 
     template<typename RollType, typename AcceptType>
     EDelivery Deliver(const UE::MassAbilities::FReactionEvent &Event, const FMassAbilityContext &Tags,
-            float SourceFraction, float OtherFraction, RollType &&Roll, AcceptType &&Accept) {
+            float SourceFraction, float OtherFraction, RollType &&Roll, AcceptType &&Accept,
+            const TMap<FGameplayTag, float> *Measurements = nullptr) {
         if (!Program.SetBase({Owner, {}}, GAS_MEASURE_HEALTH_FRACTION, SourceFraction, Work)
             || !Program.SetBase({Other, {}}, GAS_MEASURE_HEALTH_FRACTION, OtherFraction, Work)) return EDelivery::Invalid;
         const auto Delivery = Runtime.Dispatch(Batch, Event, Tags, Owner, Other,
-            [&](const auto &, uint64 Count) { return Roll(Count); }, Forward<AcceptType>(Accept), &Results);
+            [&](const auto &, uint64 Count) { return Roll(Count); }, Forward<AcceptType>(Accept), &Results, nullptr, Measurements);
         return Results.Num() == 1 ? Results[0].Delivery : Delivery;
     }
 };

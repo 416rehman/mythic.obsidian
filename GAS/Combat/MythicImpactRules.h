@@ -16,6 +16,7 @@ struct FMythicImpactSample {
     const FTransform &Recipient;
     const FHitResult *Trace = nullptr;
     const UE::MassAbilities::FEventCapture *Launch = nullptr;
+    const FVector *OwnerAtContact = nullptr;
 };
 
 struct FMythicImpactRolls {
@@ -37,8 +38,13 @@ public:
     [[nodiscard]] bool Evaluate(const UE::MassAbilities::FAbilityLoadout &Loadout, UE::MassAbilities::FParticipant Source,
             UE::MassAbilities::FParticipant Target, const FMassAbilityContext &Event, const FVector &Origin,
             const FTransform &Recipient, const FHitResult *Trace = nullptr, const UE::MassAbilities::FEventCapture *Launch = nullptr,
-            const FGameplayTagContainer *Rolled = nullptr) {
+            const FGameplayTagContainer *Rolled = nullptr, const FVector *OwnerAtContact = nullptr) {
         Measurements.Reset();
+        if (OwnerAtContact) {
+            const auto Facing = MythicCombat::OtherFacingOwner(Recipient.GetRotation().GetForwardVector(),
+                *OwnerAtContact - Recipient.GetLocation());
+            if (Facing.IsSet()) Measurements.Add(GAS_MEASURE_OTHER_FACING_OWNER, Facing.GetValue());
+        }
         FVector Travel = MythicCombat::Travel(Trace);
         if (Travel.IsNearlyZero()) Travel = Recipient.GetLocation() - Origin;
         if (!Travel.ContainsNaN()) {
@@ -63,9 +69,10 @@ public:
         const auto Type = [&](int32 Index) { return Index ? Rolls.Procs[Index - 1].Type : GAS_HIT_CRITICAL.GetTag(); };
         Natural.Reset();
         for (int32 I = 0; I < Results.Num(); ++I) if (Results[I].bEnabled) Natural.AddTag(Type(I));
-        if (!Evaluate(Loadout, Hit.Source, Hit.Target, Hit.Event, Hit.Origin, Hit.Recipient, Hit.Trace, Hit.Launch, &Natural)) return false;
+        if (!Evaluate(Loadout, Hit.Source, Hit.Target, Hit.Event, Hit.Origin, Hit.Recipient, Hit.Trace, Hit.Launch,
+                &Natural, Hit.OwnerAtContact)) return false;
 
-        Settled = Hit.Event;
+        Settled.CopyFrom(Hit.Event);
         Settled.Action.AppendTags(Natural);
         Decisions.Apply(Settled.Action);
         for (int32 I = 0; I < Results.Num(); ++I) Results[I] = Intent(Type(I), Results[I]);

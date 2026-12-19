@@ -1240,12 +1240,15 @@ void UMythicLifeComponent::SampleMovement(const FVector &Location, const FVector
     }
     if (bTravelling) {
         const float Step = static_cast<float>(Delta.Size());
+        const bool bResumed = bStillBeganRaised;
         SecondsStill = 0.0f;
         bStillBeganRaised = false;
         DistanceSinceStill += Step;
         if (!bMovingTagActive) {
             bMovingTagActive = true;
             SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_MOVING, true);
+        } else if (bResumed) {
+            OnMovementGrace.Broadcast(EMythicMovementGrace::Interrupted);
         }
         RaiseMovedEvent(Step);
         return;
@@ -1254,7 +1257,7 @@ void UMythicLifeComponent::SampleMovement(const FVector &Location, const FVector
     SecondsStill += FMath::Max(0.0f, Settings->MovementSampleIntervalSeconds);
     if (bMovingTagActive && !bStillBeganRaised) {
         bStillBeganRaised = true;
-        OnStillBegan.Broadcast();
+        OnMovementGrace.Broadcast(EMythicMovementGrace::Began);
     }
     if (bMovingTagActive && SecondsStill + KINDA_SMALL_NUMBER >= Settings->StillGraceSeconds) {
         bMovingTagActive = false;

@@ -1,5 +1,6 @@
 
 #include "MythicGA_Triggered.h"
+#include "GAS/Combat/MythicImpactGeometry.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicGameplayEffectContext.h"
 
@@ -135,14 +136,9 @@ void UMythicGA_Triggered::GatherClauseTargets(const FMythicTriggerSpec &Spec, AA
 }
 
 EMythicTriggerFacing UMythicGA_Triggered::ResolveFacing(const FVector &OtherForward, const FVector &OtherToOwner, float Threshold) {
-    FVector Forward = OtherForward;
-    FVector ToOwner = OtherToOwner;
-    // Two actors on the same spot, or an actor with no orientation, have no arc to speak of.
-    if (!Forward.Normalize() || !ToOwner.Normalize()) {
-        return EMythicTriggerFacing::Any;
-    }
-
-    const float Dot = static_cast<float>(FVector::DotProduct(Forward, ToOwner));
+    const auto Facing = MythicCombat::OtherFacingOwner(OtherForward, OtherToOwner);
+    if (!Facing.IsSet()) return EMythicTriggerFacing::Any;
+    const float Dot = Facing.GetValue();
     const float Bound = FMath::Clamp(Threshold, 0.0f, 1.0f);
     if (Dot >= Bound) {
         return EMythicTriggerFacing::Front;

@@ -471,15 +471,77 @@ struct FTrial {
             && Reloaded.Forecast(Against, Rows, {}) == EActionResult::Target);
     }
 
+    bool CheckTriggered(FAutomationTestBase &Test, FAbilityLoadout &Kit, TConstArrayView<FAbilitySetSource> Sources,
+            FParticipant Resident, FGuid Catalyst) const {
+        FReactionBatch Batch;
+        FMassAbilityWorkspace Work;
+        TArray<FReactionResult> Results;
+        int32 Completed = 0;
+        for (const auto Owner : {Caster, Resident}) {
+            const auto Other = Owner == Caster ? Resident : Caster;
+            FModifierValue Balance;
+            FMassAbilityRows Rows{MakeArrayView(&Balance, 1), {}};
+            if (!Kit.Initialize(Rows, {}, Work)) return false;
+            const auto Rule = Kit.Give(Owner, Catalyst, Rows, Work);
+            if (!Rule.IsValid()) return false;
+            uint64 Input = 0, Sequence = 0;
+            for (int32 I = 0; I < References.Num(); ++I) {
+                const auto &Ref = References[I];
+                const auto Set = Kit.Give(Owner, Sources[I].Id, Rows, Work);
+                const auto Skill = Kit.Action(Set, Ref.Skill->GetFName());
+                if (!Skill.IsValid() || !Kit.Program.SetBase(Rows, Stamina, Ref.Before, Work)) return false;
+                const auto Admit = [&](const FReactionResponse &Reply, FMassAbilityContext &Current) {
+                    Current.CopyFrom(Ref.Context);
+                    return Reply.Grant.Owner == Owner && Reply.Target == Other ? ++Input : uint64(0);
+                };
+                const FReactionCommands Commands{Kit.Actions, Rows, Admit};
+                const auto Start = Kit.Actions.GetTime();
+                const auto Send = [&](bool bCritical) {
+                    auto Tags = Ref.Context;
+                    if (bCritical) Tags.Action.AddTag(GAS_HIT_CRITICAL);
+                    return Kit.Reactions.Dispatch(Batch, {Owner, Other, GAS_EVENT_DMG_DELIVERED, ++Sequence, Start},
+                        Tags, Rows.Values, {}, [](auto, auto) { return 0.f; }, [](const auto &) { return false; }, &Results, &Commands);
+                };
+                if (!Test.TestTrue(*Ref.Skill->GetName(),
+                    Send(false) == EDelivery::Ineligible && Balance.Current == Ref.Before
+                    && Send(true) == EDelivery::Applied && !Batch.Reset()
+                    && Kit.Actions.Remaining(Owner, Ref.CooldownTag) == Ref.CooldownTime
+                    && Send(true) == EDelivery::Ineligible && Results.Num() == 1 && Results[0].Request.IsSet()
+                    && Results[0].Request.GetValue() == EActionResult::Cooldown && Balance.Current == Ref.Before - Ref.Paid
+                    && Kit.Revoke(Set, Owner, Rows, Work) && !Kit.Command(Owner, GAS_EVENT_SKILL_BEGIN).IsValid()
+                    && Send(true) == EDelivery::Ineligible && Results.Num() == 1
+                    && Results[0].Reason == EReactionReason::Command)) return false;
+                const auto Last = Start + FMath::Max(Ref.CooldownTime, Ref.Windup + Ref.Duration);
+                FActionEvent Event;
+                int32 Finished = 0;
+                while (Kit.Actions.Poll(Last, Event)) {
+                    Batch.Follow(Event);
+                    if (Event.Stage == EActionStage::CooldownEnded) continue;
+                    if (Event.Handle.Grant != Skill || Event.Target != Other || Event.Source != Owner) return false;
+                    if (Event.Stage == EActionStage::Completed) {
+                        if (Event.Time != Start + Ref.Windup + Ref.Duration) return false;
+                        ++Finished;
+                    }
+                }
+                if (Finished != 1 || !Batch.Reset()) return false;
+                ++Completed;
+            }
+            if (!Kit.Revoke(Rule, Owner, Rows, Work)) return false;
+        }
+        Test.AddInfo(FString::Printf(TEXT("WindowStudy automatic=%d skills=%d"), Completed, References.Num()));
+        return Completed == References.Num() * 2;
+    }
+
     bool CheckSets(FAutomationTestBase &Test, FParticipant Resident) const {
         auto *Profile = NewObject<UMassAbilityProfile>();
         Profile->Parameters.Add({Stamina});
         TArray<FAbilitySetSource> Sources;
-        Sources.Reserve(References.Num());
+        Sources.Reserve(References.Num() + 1);
         for (const auto &Ref : References) {
             auto *Set = NewObject<UMassAbilitySet>();
             auto *Offered = NewObject<UMassAbilityAction>();
             Offered->Action = Ref.Offered->Action;
+            Offered->Action.Command = GAS_EVENT_SKILL_BEGIN;
             Offered->Action.OnGrantRemoved = EMassGrantRemoval::FinishPaid;
             Set->Actions.Add(Ref.Skill->GetFName(), Offered);
 #if WITH_EDITOR
@@ -487,6 +549,16 @@ struct FTrial {
 #endif
             Sources.Add({FGuid::NewDeterministicGuid(Ref.Skill->GetPathName()), Set});
         }
+        auto *Item = NewObject<UMassAbilitySet>();
+        auto *Relay = NewObject<UMassAbilityReaction>();
+        Relay->Reaction.Listen = GAS_EVENT_DMG_DELIVERED;
+        Relay->Reaction.Action = FGameplayTagQuery::MakeQuery_MatchTag(GAS_HIT_CRITICAL);
+        Relay->Reaction.Target = EMassReactionSubject::Other;
+        Relay->Reaction.Response = GAS_EVENT_SKILL_BEGIN;
+        Relay->Reaction.bStartAction = true;
+        const auto Catalyst = FGuid::NewDeterministicGuid(Relay->Reaction.Listen.ToString());
+        Item->Reactions.Add(Relay->Reaction.Listen.GetTagName(), Relay);
+        Sources.Add({Catalyst, Item});
         FText Error;
         auto Loadout = FAbilityLoadout::Compile(*Profile, Sources, Error);
         if (!Loadout) {
@@ -565,7 +637,8 @@ struct FTrial {
                 || Actual.Result != Expected.Result || Actual.Magnitude != Expected.Magnitude) return false;
         }
         Test.AddInfo(FString::Printf(TEXT("WindowStudy restored_paid=%d"), Handles.Num()));
-        return !Resumed->Actions.Poll(Last, Actual) && !Resumed->Actions.NumTimers() && !Resumed->Actions.NumActive();
+        return !Resumed->Actions.Poll(Last, Actual) && !Resumed->Actions.NumTimers() && !Resumed->Actions.NumActive()
+            && CheckTriggered(Test, *Loadout, Sources, Resident, Catalyst);
     }
 
     bool CheckSavedCooldown(FAutomationTestBase &Test) const {

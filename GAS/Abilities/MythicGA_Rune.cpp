@@ -220,9 +220,12 @@ void UMythicGA_Rune::HandleFallDamageResolved(float ImpactSpeed, float Damage, b
     }
 }
 
-void UMythicGA_Rune::HandleStillBegan() {
-    if (IsRuneAuthority()) {
+void UMythicGA_Rune::HandleMovementGrace(EMythicMovementGrace Phase) {
+    if (!IsRuneAuthority()) return;
+    if (Phase == EMythicMovementGrace::Began) {
         NotifyRuneStillBegan();
+    } else {
+        OnRuneStartedMoving();
     }
 }
 
@@ -293,7 +296,7 @@ void UMythicGA_Rune::BindAvatar(AActor *Avatar) {
         Character->OnMythicMovementModeChange.AddUniqueDynamic(this, &UMythicGA_Rune::HandleMovementModeChanged);
     }
     if (Life) {
-        StillBeganHandle = Life->OnStillBegan.AddUObject(this, &UMythicGA_Rune::HandleStillBegan);
+        MovementGraceHandle = Life->OnMovementGrace.AddUObject(this, &UMythicGA_Rune::HandleMovementGrace);
         FallDepthHandle = Life->OnFallDepthSampled.AddUObject(this, &UMythicGA_Rune::HandleFallDepthSampled);
     }
     BoundCharacter = Character;
@@ -306,11 +309,11 @@ void UMythicGA_Rune::UnbindAvatar() {
         Character->OnMythicMovementModeChange.RemoveDynamic(this, &UMythicGA_Rune::HandleMovementModeChanged);
     }
     if (UMythicLifeComponent *Life = BoundLife.Get()) {
-        Life->OnStillBegan.Remove(StillBeganHandle);
+        Life->OnMovementGrace.Remove(MovementGraceHandle);
         Life->OnFallDepthSampled.Remove(FallDepthHandle);
     }
     FallResolvedHandle.Reset();
-    StillBeganHandle.Reset();
+    MovementGraceHandle.Reset();
     FallDepthHandle.Reset();
     BoundCharacter.Reset();
     BoundLife.Reset();

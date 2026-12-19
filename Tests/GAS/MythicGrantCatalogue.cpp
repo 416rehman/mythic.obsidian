@@ -4,12 +4,14 @@
 
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Components/CapsuleComponent.h"
+#include "GAS/Combat/MythicImpactRules.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "MassAbilityReactionCheckpoint.h"
 #include "MassAbilitySet.h"
+#include "MassCommonFragments.h"
 #include "Misc/ScopeExit.h"
 #include "Settings/MythicCombatSettings.h"
 #include "System/MythicAssetManager.h"
@@ -106,6 +108,25 @@ struct FSeries {
     const UMythicStatusEffectDefinition *Status;
     FGameplayTagContainer Tags;
     TArray<FAttempt> Attempts;
+    TMap<FGameplayTag, float> Measurements;
+    FQuat Orientation = FQuat::Identity;
+
+    bool Aim(const FVector &ToOwner, EMythicTriggerFacing Arc) {
+        if (Arc == EMythicTriggerFacing::Any) return true;
+        FVector Forward = ToOwner.GetSafeNormal();
+        if (Forward.IsZero()) return false;
+        if (Arc == EMythicTriggerFacing::Behind) Forward *= -1.;
+        if (Arc == EMythicTriggerFacing::Flank) {
+            FVector Side, Up;
+            Forward.FindBestAxisVectors(Side, Up);
+            Forward = Side;
+        }
+        Orientation = Forward.ToOrientationQuat();
+        const auto Dot = MythicCombat::OtherFacingOwner(Orientation.GetForwardVector(), ToOwner);
+        if (!Dot.IsSet()) return false;
+        Measurements.Add(GAS_MEASURE_OTHER_FACING_OWNER, Dot.GetValue());
+        return true;
+    }
 };
 
 struct FCatalogue {
@@ -142,6 +163,10 @@ struct FCatalogue {
         const auto &Settings = *GetDefault<UMythicCombatSettings>();
         const auto CC = FMythicCrowdControlRules::ConfigForTier(Settings.CcEscalationByTier, INDEX_NONE);
         const auto Stats = Capture(nullptr);
+        const auto Center = [&](FMassEntityHandle Subject) {
+            return FMythicCombatCapsule::ResolveForMassEntity(*Group.Manager, Subject, Settings.CombatQuery).Center;
+        };
+        const FVector ToOwner = Center(Owner.Entity) - Center(Other.Entity);
         const auto Actors = World->GetActorCount();
         double Time = World->GetTimeSeconds();
         for (const auto &Talent : Talents) {
@@ -165,7 +190,8 @@ struct FCatalogue {
                 if (!Test.TestEqual(*Talent.Definition->GetName(), Hits.Num(), 1) || Hits[0].MassEntity != Other.Entity
                     || Hits[0].EntityId != Other.Id) return false;
             } else if (Rule.Target != EMythicTriggerTarget::Other) return false;
-            auto &Row = Series.Add_GetRef(FSeries{Talent, Status, {}, {}});
+            auto &Row = Series.Add_GetRef(FSeries{Talent, Status, {}, {}, {}});
+            if (!Row.Aim(ToOwner, Gate.RequiredFacing)) return false;
             for (auto Tag : Gate.TargetQuery.GetGameplayTagArray()) Row.Tags.AddTag(Tag);
             const auto *GE = Status->EffectToApply.GetDefaultObject();
             if (!GE) return false;
@@ -237,13 +263,75 @@ struct FCatalogue {
                         Attempt.Values = Roll.Resolve(Attempt.Key, HashCombine(Clause, 0), 0, 0.f, -1.f);
                         ++Applied;
                         return true;
-                    });
+                    }, &Row.Measurements);
                 if (!bMatches) return false;
             }
             if (!Active->Runtime.Revoke(Active->Grant) || !Test.TestTrue(*Talent.Definition->GetName(), Applied > 0)) return false;
         }
-        return !Series.IsEmpty() && World->GetActorCount() == Actors && Group.Living->NumActiveHusks() == Pin
+        return !Series.IsEmpty() && CompareFacing(Test, Series[0].Talent)
+            && World->GetActorCount() == Actors && Group.Living->NumActiveHusks() == Pin
             && Group.Matches(0) && Group.Matches(1);
+    }
+
+    bool CompareFacing(FAutomationTestBase &Test, const FTalent &Talent) const {
+        using namespace UE::MassAbilities;
+        using EArc = EMythicTriggerFacing;
+        using ETarget = EMythicTriggerTarget;
+        FText Error;
+        auto *Item = NewObject<UMassAbilitySet>();
+        auto &Bonus = Item->Outcomes.AddDefaulted_GetRef();
+        Bonus.Outcome = GAS_HIT_CRITICAL;
+        Bonus.Tests.Add({GAS_MEASURE_IMPACT_FACING, EMassMeasureComparison::Below});
+        const FAbilitySetSource Slot{FGuid::NewDeterministicGuid(Talent.Definition->GetPathName()), Item};
+        auto Kit = FAbilityLoadout::Compile(*NewObject<UMassAbilityProfile>(), MakeArrayView(&Slot, 1), Error);
+        FMassAbilityWorkspace Work;
+        if (!Kit || !Kit->Give(Participant(Group, 0), Slot.Id, {}, Work).IsValid()) return false;
+
+        FMythicTriggerSpec Rule;
+        Rule.TriggerEvent = Talent.Ability->Triggers[0].TriggerEvent;
+        Rule.StatusToApply = Talent.Ability->Triggers[0].StatusToApply;
+        const auto &Body = Group.Manager->GetFragmentDataChecked<FTransformFragment>(Group.Subjects[1].Entity).GetTransform();
+        const auto Other = Participant(Group, 1);
+        const FVector Forward = Body.GetRotation().GetForwardVector();
+        const FVector Origin = Body.GetLocation() - Forward * Group.Radius;
+        FHitResult Path;
+        Path.TraceStart = Origin;
+        Path.ImpactPoint = Body.GetLocation();
+        const FVector Options[]{Forward, -Forward, Body.GetRotation().GetRightVector(), FVector::ZeroVector};
+        FMythicImpactRules Hit;
+        int32 Events = 0, Passed = 0;
+        for (const auto Recipient : {ETarget::Self, ETarget::Other}) {
+            Rule.Target = Recipient;
+            for (const auto Arc : {EArc::Any, EArc::Front, EArc::Flank, EArc::Behind}) {
+                Rule.Condition.RequiredFacing = Arc;
+                for (const float Limit : {0.f, FMythicTriggerCondition{}.FacingThreshold, 1.f}) {
+                    Rule.Condition.FacingThreshold = Limit;
+                    FStatusReaction Active;
+                    if (!Active.Bind(Rule, Error) || !Active.Give(Group, 0, Slot.Id, UE_ARRAY_COUNT(Options) + 1)) return false;
+                    const auto Owner = Active.Grant.Owner;
+                    const auto Check = [&](const FVector *Position) {
+                        if (!Hit.Evaluate(*Kit, Owner, Other, {}, Origin, Body, &Path, nullptr, nullptr, Position)
+                            || !Hit.Intent(GAS_HIT_CRITICAL).bEnabled) return false;
+                        const auto Actual = Position ? UMythicGA_Triggered::ResolveFacing(Forward, *Position - Body.GetLocation(), Limit)
+                            : EArc::Any;
+                        const bool bExpected = UMythicGA_Triggered::PassesFacing(Arc, Actual);
+                        const FReactionEvent Event{Owner, Other, Rule.TriggerEvent, uint64(++Events), FTimespan::Zero()};
+                        const auto Result = Active.Deliver(Event, {}, 1.f, 1.f, [](uint64) { return 0.f; },
+                            [&](const FReactionResponse &Reply) { return Reply.Target == (Recipient == ETarget::Self ? Owner : Other); },
+                            &Hit.Measurements);
+                        if (Result == EDelivery::Applied) ++Passed;
+                        return Result == (bExpected ? EDelivery::Applied : EDelivery::Ineligible);
+                    };
+                    for (const auto &Offset : Options) {
+                        const auto Here = Body.GetLocation() + Offset * Group.Radius;
+                        if (!Check(&Here)) return false;
+                    }
+                    if (!Check(nullptr)) return false;
+                }
+            }
+        }
+        Test.AddInfo(FString::Printf(TEXT("TalentPosition checks=%d responded=%d"), Events, Passed));
+        return Passed > 0 && Passed < Events;
     }
 
     UMythicAbilitySystemComponent *MakeReference(int32 Index) {
@@ -331,7 +419,7 @@ struct FCatalogue {
                         && Reply.Targets.MaxTargets == Rule.MaxTargets;
                     ++Checked;
                     return true;
-                });
+                }, &Row.Measurements);
             if (Sequence % Interval == 0) return bMatches && Result == EDelivery::Applied;
             return Result == EDelivery::Ineligible && Active.Results.Num() == 2
                 && Active.Results[0].Delivery == EDelivery::Counting && Active.Results[1].Delivery == EDelivery::Counting;
@@ -368,6 +456,7 @@ struct FCatalogue {
                 if (!Test.TestTrue(*Talent.Definition->GetName(), CompareCopies(Test, *Sender, Row, Checked))) return false;
                 ++Rolled;
             }
+            if (!Row.Measurements.IsEmpty()) Other->GetOwnerActor()->SetActorRotation(Row.Orientation);
             const auto Given = Sender->GiveAbility(FGameplayAbilitySpec(Talent.Definition->AbilityDef.Ability, 1, INDEX_NONE, Talent.Definition));
             const auto *Spec = Sender->FindAbilitySpecFromHandle(Given);
             if (!Test.TestTrue(*Talent.Definition->GetName(), Spec && Spec->IsActive())) return false;

@@ -1,22 +1,27 @@
 #include "Misc/AutomationTest.h"
 
-#if WITH_DEV_AUTOMATION_TESTS
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "Algo/Reverse.h"
 #include "GameplayEffectAggregator.h"
 #include "GameFramework/GameModeBase.h"
 #include "GAS/Abilities/MythicGA_Triggered.h"
+#include "GAS/MythicEffectProjection.h"
+#include "GAS/MythicTags_GAS.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Itemization/Inventory/Fragments/Passive/AffixesFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/SocketsFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
-#include "MassAbilityProfile.h"
+#include "MassAbilityLoadout.h"
+#include "MassAbilityReactionCheckpoint.h"
+#include "MassAbilitySet.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Player/MythicPlayerController.h"
 #include "Tests/GAS/MythicAbilityStudyTimings.h"
+#include "Tests/GAS/MythicEffectStudy.h"
 #include "Tests/Itemization/MythicNpcEquipmentFixture.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
@@ -164,6 +169,161 @@ int32 Listeners(UAbilitySystemComponent &ASC, const UTalentFragment *Source = nu
     return Count;
 }
 
+struct FExpectedTalent {
+    FGuid Listener;
+    FGameplayTag Event;
+    FGameplayTag Status;
+    FMassAbilityContext Context;
+    TMap<FGameplayTag, float> Measurements;
+    float OwnerHealth;
+    float OtherHealth;
+    bool bSelf;
+    int32 Interval;
+    float Magnitude;
+    float Duration;
+    float Radius;
+    int32 MaxTargets;
+
+    void Read(FGuid Id, const FMythicTriggerSpec &Rule, const UMythicGA_Triggered &Native) {
+        Listener = Id;
+        Event = Rule.TriggerEvent;
+        Status = Rule.StatusToApply;
+        bSelf = Rule.Target == EMythicTriggerTarget::Self;
+        Interval = FMath::Max<int32>(1, Rule.EveryNthEvent);
+        Magnitude = Native.ResolveRolledValue(Rule.MagnitudeParameter, Rule.Magnitude);
+        Duration = Native.ResolveRolledValue(Rule.DurationParameter, Rule.Duration);
+        Radius = Native.ResolveRolledValue(Rule.RadiusParameter, Rule.Radius);
+        MaxTargets = Rule.MaxTargets;
+
+        const auto &Gate = Rule.Condition;
+        OwnerHealth = (Gate.SourceHealthMin + Gate.SourceHealthMax) * .5f;
+        OtherHealth = (Gate.TargetHealthMin + Gate.TargetHealthMax) * .5f;
+        for (auto Tag : Gate.SourceQuery.GetGameplayTagArray()) Context.Source.AddTag(Tag);
+        for (auto Tag : Gate.TargetQuery.GetGameplayTagArray()) (bSelf ? Context.Source : Context.Target).AddTag(Tag);
+        if (Gate.RequiredWorldTag.IsValid()) Context.World.AddTag(Gate.RequiredWorldTag);
+        if (Gate.RequiredEventTag.IsValid()) Context.Action.AddTag(Gate.RequiredEventTag);
+        FMythicReactionProjection::ExampleFacing(Rule, Measurements);
+    }
+};
+
+struct FTalentTransfer {
+    FGuid Item;
+    TUniquePtr<FAbilityLoadout> Kit;
+    TMap<FName, FMassAbilityGrantRolls> Rolls;
+    TArray<FExpectedTalent> Expected;
+    FMassAbilityWorkspace Work;
+    TArray<FModifierValue> Source;
+    TArray<FModifierValue> Target;
+    FGrantHandle Equipped;
+    FReactionBatch Batch;
+    FAbilityReferences References;
+    FMassReactionCheckpoint Saved;
+    FTimespan Delay = FTimespan::Zero();
+    FTimespan Now = FTimespan::Zero();
+    uint64 Sequence = 0;
+    int32 Replies = 0;
+
+    bool Capture(const UMythicItemInstance &Gear, const UTalentFragment &Talents, UAbilitySystemComponent &ASC, FText &Error) {
+        Item = Gear.GetItemInstanceGuid();
+        auto *Profile = NewObject<UMassAbilityProfile>();
+        auto *Set = NewObject<UMassAbilitySet>();
+        const FAbilitySetSource Slot{Item, Set};
+        if (!Item.IsValid() || !Gear.CanApplyWornEffects()) return false;
+        for (const auto &Copy : Talents.TalentRuntimeReplicatedData.RolledTalents) {
+            const auto *Spec = ASC.FindAbilitySpecFromHandle(Copy.AbilitySpec.Handle);
+            const auto *Native = Spec ? Cast<UMythicGA_Triggered>(Spec->GetPrimaryInstance()) : nullptr;
+            const auto *Def = Copy.TalentDef.Get();
+            if (!Def || !Native || !Spec->IsActive() || Spec->SourceObject.Get() != &Talents) return false;
+            const auto &Grant = Def->AbilityDef;
+            const auto *Rule = FMythicReactionProjection::SingleRule(Grant, Error);
+            FMythicReactionProjection Projected;
+            const FName Key(*Def->GetPathName(), Expected.Num() + 1);
+            if (!Rule || !Projected.Translate(*Rule, Error) || !Projected.ReadRolls(Grant, Copy, Rolls.Add(Key), Error)) return false;
+            for (const auto &Parameter : Projected.Parameters) {
+                const auto *Prior = Profile->Parameters.FindByPredicate([&](const auto &P) { return P.Key == Parameter.Key; });
+                if (!Prior) Profile->Parameters.Add(Parameter);
+                else if (Prior->Base != Parameter.Base) return false;
+            }
+            auto *Listener = NewObject<UMassAbilityReaction>(Set);
+            Listener->Reaction = MoveTemp(Projected.Reaction);
+            Set->Reactions.Add(Key, Listener);
+            Expected.AddDefaulted_GetRef().Read(Slot.ListenerId(Key), *Rule, *Native);
+            FTimespan Cooldown;
+            if (!FMassAbilityAmount::ReadTime(Rule->InternalCooldown, Cooldown)) return false;
+            Delay = FMath::Max(Delay, Cooldown);
+        }
+        Kit = FAbilityLoadout::Compile(*Profile, MakeArrayView(&Slot, 1), Error);
+        if (!Kit || Expected.IsEmpty()) return false;
+        Source.SetNum(Kit->Program.NumValues());
+        if (!Kit->Initialize({Source, {}}, {}, Work)) return false;
+        Target = Source;
+        return true;
+    }
+
+    bool Send(FParticipant Owner, FParticipant Other, bool bListening) {
+        for (const auto &Case : Expected) {
+            if (!Kit->Program.SetBase({Source, {}}, GAS_MEASURE_HEALTH_FRACTION, Case.OwnerHealth, Work)
+                || !Kit->Program.SetBase({Target, {}}, GAS_MEASURE_HEALTH_FRACTION, Case.OtherHealth, Work)) return false;
+            int32 Received = 0;
+            bool bMatches = true;
+            for (int32 I = 0; I < Case.Interval; ++I) {
+                Now += Delay;
+                const FReactionEvent Event{Owner, Other, Case.Event, ++Sequence, Now};
+                const auto Result = Kit->Reactions.Dispatch(Batch, Event, Case.Context, Source, Target,
+                    [](const auto &, uint64) { return 0.f; },
+                    [&](const FReactionResponse &Reply) {
+                        if (Reply.Grant.Id != Case.Listener) return true;
+                        ++Received;
+                        bMatches &= Reply.Grant.Owner == Owner && Reply.Target == (Case.bSelf ? Owner : Other)
+                            && Reply.Tag == Case.Status && Reply.Magnitude == Case.Magnitude && Reply.Duration == Case.Duration
+                            && Reply.Targets.Radius == Case.Radius && Reply.Targets.MaxTargets == Case.MaxTargets;
+                        return true;
+                    }, nullptr, nullptr, &Case.Measurements);
+                if (Result != EDelivery::Applied && Result != EDelivery::Ineligible) return false;
+                if (!bListening && Result != EDelivery::Ineligible) return false;
+            }
+            if (!bMatches || Received != int32(bListening)) return false;
+            Replies += Received;
+        }
+        return true;
+    }
+
+    bool Wear(FParticipant Owner, FParticipant Other) {
+        Equipped = Kit->Give(Owner, Item, {Source, {}}, Work, {}, &Rolls);
+        return Equipped.IsValid() && Send(Owner, Other, true);
+    }
+
+    bool Save(FParticipant Owner, FGuid Identity, FText &Error) {
+        if (!References.Subject(Owner, Identity)) return false;
+        for (const auto &[Key, Inputs] : Rolls) {
+            const int32 Definition = Kit->ReactionDefinition(Item, Key);
+            if (!References.Define(Definition, FGuid::NewDeterministicGuid(Key.ToString()), 1)) return false;
+        }
+        if (!Batch.Reset() || !Kit->Reactions.WriteCheckpoint(References, Batch, Now, Saved, Error)) return false;
+        return Saved.Listeners.Num() == Expected.Num() && !Saved.Listeners.ContainsByPredicate(
+            [&](const auto &Entry) { return Entry.Owner != Identity || Entry.Count == 0; });
+    }
+
+    bool Replay(FParticipant Owner, FParticipant Other, FText &Error) {
+        if (!Kit->Reactions.Restart(Batch)) return false;
+        Equipped = Kit->Give(Owner, Item, {Source, {}}, Work, {}, &Rolls);
+        FMassReactionCheckpoint Loaded;
+        if (!Equipped.IsValid() || !Kit->Reactions.ReadCheckpoint(References, Now, Saved, Error)
+            || !Kit->Reactions.WriteCheckpoint(References, Batch, Now, Loaded, Error)
+            || Loaded.Listeners.Num() != Saved.Listeners.Num()) return false;
+        for (int32 I = 0; I < Saved.Listeners.Num(); ++I) {
+            const auto &From = Saved.Listeners[I];
+            const auto &To = Loaded.Listeners[I];
+            if (From.Grant != To.Grant || From.Count != To.Count || From.Remaining != To.Remaining) return false;
+        }
+        return Send(Owner, Other, true) && Stow(Owner, Other);
+    }
+
+    bool Stow(FParticipant Owner, FParticipant Other) {
+        return Kit->Revoke(Equipped, Owner, {Source, {}}, Work) && Send(Owner, Other, false);
+    }
+};
+
 void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
     auto *World = Game.GetWorld();
     if (!Test.TestTrue(TEXT("Authority game mode"), World && World->SetGameMode(FURL()))) return;
@@ -215,12 +375,29 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
     auto &PlayerASC = *Player->GetMythicAbilitySystemComponent();
     const int32 Active = Listeners(PlayerASC, Talents);
     if (!Test.TestTrue(TEXT("The worn item grants passive listeners"), Active > 0)) return;
+    const FParticipant Human{1, uint32(Player->GetUniqueID())};
+    const auto Npc = MythicEffectStudy::Participant(Guard.Entity);
+    FTalentTransfer Trial;
+    FText Error;
+    if (!Trial.Capture(*Gear, *Talents, PlayerASC, Error)) {
+        Test.AddError(FString::Printf(TEXT("Cannot read the worn talents. %s"), *Error.ToString()));
+        return;
+    }
+    if (!Test.TestTrue(TEXT("The item's replies agree with the player's rolled values"),
+        Trial.Expected.Num() == Active && Trial.Wear(Human, Npc))) return;
     UMythicItemInstance *Transfer[] = {Gear};
     if (!Test.TestTrue(TEXT("Transfer the physical item to the resident's pack"),
         Other->TryInsertItemsIntoEmptyCarriedSlots(Transfer, true) && Gear->GetInventoryComponent() == Other)) return;
+    if (!Test.TestTrue(TEXT("The carried item responds for neither owner"),
+        !Gear->CanApplyWornEffects() && Trial.Stow(Human, Npc) && Trial.Send(Npc, Human, false))) return;
     auto &ResidentASC = Guard.Actor->Abilities();
     const int32 OtherListeners = Listeners(ResidentASC);
     if (!Test.TestTrue(TEXT("Resident equips the transferred gear"), Other->TryTransferToSlot(Gear, To))) return;
+    const auto &Manager = World->GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
+    const auto Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Guard.Entity).GetEntityId().GetAuthorityGuid();
+    if (!Test.TestTrue(TEXT("Only the new wearer receives the same talent rolls"),
+        Gear->CanApplyWornEffects() && Gear->GetItemInstanceGuid() == Trial.Item
+        && Trial.Wear(Npc, Human) && Trial.Save(Npc, Identity, Error) && Trial.Send(Human, Npc, false))) return;
     Test.TestEqual(TEXT("The player loses the item's listeners"), Listeners(PlayerASC, Talents), 0);
     if (!Test.TestEqual(TEXT("The resident gains the same listeners"), Listeners(ResidentASC, Talents), Active)) return;
     if (!Test.TestTrue(TEXT("Resident captures both original rolls"),
@@ -234,6 +411,8 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
     if (!Test.TestTrue(TEXT("Stock listeners retain the host until the gear is stowed"), bPinned)) return;
     Test.TestEqual(TEXT("A retirement attempt preserves all listeners"), Listeners(ResidentASC), Active + OtherListeners);
     if (!Test.TestTrue(TEXT("Stow the transferred gear"), Stow(*Other, *Gear))) return;
+    if (!Test.TestTrue(TEXT("Stowing the item removes its compiled replies"),
+        !Gear->CanApplyWornEffects() && Trial.Stow(Npc, Human))) return;
     Test.TestEqual(TEXT("The resident loses the item's listeners"), Listeners(ResidentASC, Talents), 0);
     Test.TestEqual(TEXT("Unrelated talents keep listening"), Listeners(ResidentASC), OtherListeners);
     for (int32 I = 0; I < Other->GetNumSlots(); ++I) {
@@ -245,10 +424,16 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
     }
     if (!Test.TestTrue(TEXT("Release the resident host after the passive grants end"),
         MythicTestIdentity::ReleaseEffectHost(*Living, Guard.Entity))) return;
+    const int32 Held = Living->NumActiveHusks();
+    if (!Test.TestTrue(TEXT("Replay the saved worn configuration after the real item was stowed and the component returned"),
+        Manager.IsEntityActive(Guard.Entity) && !Living->FindHusk(Guard.Entity)
+        && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Guard.Entity).GetEntityId().GetAuthorityGuid() == Identity
+        && Trial.Replay(Npc, Human, Error) && Trial.Replies == 3 * Active
+        && !Living->FindHusk(Guard.Entity) && Living->NumActiveHusks() == Held)) return;
     Test.TestTrue(TEXT("No host is needed to finish the second action"),
         Compare(Second, Replay) && Replay.OrderIndependentCompareEqual(AfterTransfer));
-    Test.AddInfo(FString::Printf(TEXT("EquipmentStudy seed=%llu player=%d resident=%d values=%d/%d listeners=%d independent=%d pinned=%d"),
-        RollSeed, First.Candidates.Num(), Second.Candidates.Num(), Initial.Num(), AfterTransfer.Num(), Active, OtherListeners, bPinned));
+    Test.AddInfo(FString::Printf(TEXT("EquipmentStudy seed=%llu player=%d resident=%d values=%d/%d listeners=%d independent=%d pinned=%d replies=%d"),
+        RollSeed, First.Candidates.Num(), Second.Candidates.Num(), Initial.Num(), AfterTransfer.Num(), Active, OtherListeners, bPinned, Trial.Replies));
 }
 }
 

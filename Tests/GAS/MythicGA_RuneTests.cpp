@@ -44,6 +44,7 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "MassAbilityLoadout.h"
 #include "MassAbilitySet.h"
+#include "MassAbilityStep.h"
 #include "GAS/Combat/MythicImpactRules.h"
 #include "GAS/Mounts/MythicTags_Mounts.h"
 #include "NativeGameplayTags.h"
@@ -770,6 +771,9 @@ bool FMythicRuneKillRoutingTest::RunTest(const FString &Parameters) {
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 UE_DEFINE_GAMEPLAY_TAG_STATIC(RuneTest_KillCredit, "Rune.Automation.KillCredit");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(RuneTest_Work, "Rune.Automation.Work");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(RuneTest_Equipped, "Rune.Automation.Equipped");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(RuneTest_Ready, "Rune.Automation.Ready");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(RuneTest_Stamina, "Rune.Automation.Stamina");
 
 static AMythicDamageTestPlayer *SpawnRuneAttackTestPlayer(UWorld *World) {
     auto *Pawn = AMythicDamageTestPlayer::Spawn(World, 100.f);
@@ -783,6 +787,195 @@ static UMythicRuneDefinition *FindRuneAbilityTestDefinition(FName Name) {
         UMythicRuneDefinition::StaticClass()->GetClassPathName(), Assets);
     const auto *Entry = Assets.FindByPredicate([Name](const FAssetData &Asset) { return Asset.AssetName == Name; });
     return Entry ? Cast<UMythicRuneDefinition>(Entry->GetAsset()) : nullptr;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRuneStillTest, "Mythic.GAS.MassExperiment.RuneStill",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicRuneStillTest::RunTest(const FString &) {
+    using namespace UE::MassAbilities;
+    MythicEffectStudy::FCohort Group;
+    auto *World = Group.Fixture.World;
+    if (!World) return false;
+    const int32 Held = UMythicPopulationSettings::Get().HuskPool.HuskLimit(World->GetNetMode());
+    if (!Group.Create(1, Held)) return false;
+    auto *Pawn = SpawnRuneAttackTestPlayer(World);
+    auto *Definition = FindRuneAbilityTestDefinition(TEXT("Rune_RootedStance"));
+    if (!Pawn || !Pawn->GetCachedLife() || !Definition || !Definition->Ability) return false;
+    auto *ASC = Pawn->AbilitySystem.Get();
+    auto *Life = Pawn->GetCachedLife();
+    const auto *Settings = GetDefault<UMythicCombatSettings>();
+    const float Interval = Settings->MovementSampleIntervalSeconds;
+    const auto Radius = UMythicAttributeSet_Offense::GetSkillRadiusBonusAttribute();
+    const auto Discount = UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute();
+    const float BaseRadius = ASC->GetNumericAttribute(Radius);
+    const float BaseDiscount = ASC->GetNumericAttribute(Discount);
+    const auto Range = FGameplayTag::RequestGameplayTag(TEXT("Rune.Param.RootedStance.Radius"));
+    const auto Cut = FGameplayTag::RequestGameplayTag(TEXT("Rune.Param.RootedStance.CostCut"));
+    const float Bonus = Definition->GetParameterMidpoint(Range, 0.f);
+    const float Saving = Definition->GetParameterMidpoint(Cut, 0.f);
+    const float Delay = Definition->GetParameterMidpoint(
+        FGameplayTag::RequestGameplayTag(TEXT("Rune.Param.RootedStance.PlantSeconds")), 0.f) - Interval;
+    if (!TestTrue(TEXT("A short stop can end before the grace period or the rune deadline"),
+            Interval > 0.f && Interval < Settings->StillGraceSeconds && Delay > Interval && Bonus > 0.f && Saving > 0.f)) return false;
+
+    auto *Profile = NewObject<UMassAbilityProfile>();
+    constexpr float Cost = 20.f;
+    const auto Stamina = UMythicAttributeSet_Utility::GetCurrentStaminaAttribute();
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(), Cost);
+    Profile->Parameters = {{Range, BaseRadius}, {Cut, BaseDiscount}, {RuneTest_Stamina, Cost}};
+    auto *Rune = NewObject<UMassAbilitySet>();
+    Rune->GrantedTags.AddTag(RuneTest_Equipped);
+    auto *Wait = NewObject<UMassAbilityAction>();
+    Wait->Action.Source = FGameplayTagQuery::MakeQuery_MatchNoTags(FGameplayTagContainer(TAG_GAS_State_Mounted));
+    Wait->Action.Duration.Fixed = Delay;
+    Wait->Action.Tasks = {{{}, {{}, Delay}, RuneTest_Ready},
+        {GAS_STATE_MOVING, {}, GAS_STATE_MOVING, EMassAbilityResponse::Cancel},
+        {TAG_GAS_State_Mounted, {}, TAG_GAS_State_Mounted, EMassAbilityResponse::Cancel}};
+    Rune->Actions.Add(TEXT("Wait"), Wait);
+    auto *Reward = NewObject<UMassAbilityEffect>();
+    Reward->Effect.ApplicationTag = RuneTest_Ready;
+    Reward->Effect.GrantedTags.AddTag(GAS_IMMUNE_HARDCC);
+    Reward->Effect.Lifetime = EMassEffectLifetime::Infinite;
+    Reward->Effect.Modifiers = {{Range, EMassAbilityOperation::AddBase, Bonus}, {Cut, EMassAbilityOperation::AddBase, Saving}};
+    FGameplayTagQueryExpression Lost;
+    Lost.AnyExprMatch()
+        .AddExpr(FGameplayTagQueryExpression().NoTagsMatch().AddTag(RuneTest_Equipped))
+        .AddExpr(FGameplayTagQueryExpression().AnyTagsMatch().AddTag(GAS_STATE_MOVING).AddTag(TAG_GAS_State_Mounted));
+    Reward->Effect.RemoveWhen = FGameplayTagQuery::BuildQuery(Lost);
+    Rune->Applications.Add(Reward);
+    auto *Running = NewObject<UMassAbilitySet>();
+    Running->GrantedTags.AddTag(GAS_STATE_MOVING);
+    auto *Riding = NewObject<UMassAbilitySet>();
+    Riding->GrantedTags.AddTag(TAG_GAS_State_Mounted);
+    const FAbilitySetSource Slots[]{{FGuid(1, 0, 0, 0), Rune}, {FGuid(2, 0, 0, 0), Running}, {FGuid(3, 0, 0, 0), Riding}};
+    FText Error;
+    auto Kit = FAbilityLoadout::Compile(*Profile, Slots, Error);
+    if (!Kit) {
+        AddError(Error.ToString());
+        return false;
+    }
+    FMassAbilityWorkspace Work;
+    TArray<FModifierInput> Inputs;
+    Inputs.SetNum(Kit->Program.NumInputs());
+    FModifierValue Values[3];
+    FMassAbilityRows Rows{Values, Inputs};
+    const int32 Energy = Kit->Program.FindValue(RuneTest_Stamina);
+    const auto &Reach = Values[Kit->Program.FindValue(Range)];
+    const auto &Reduction = Values[Kit->Program.FindValue(Cut)];
+    const auto Travel = FVector::ForwardVector * (Settings->MovingSpeedThresholdCmPerSec + 1.f);
+    const FParticipant Player{1, uint32(Pawn->GetUniqueID())};
+    auto &Actions = Kit->Actions;
+    auto &Effects = Kit->Effects;
+    const auto TickTimers = [&](float Seconds) {
+        ++GFrameCounter;
+        World->GetTimerManager().Tick(Seconds);
+    };
+    int32 Applications = 0;
+    for (const auto Owner : {Player, MythicEffectStudy::Participant(Group, 0)}) {
+        if (!Kit->Initialize(Rows, {}, Work)) return false;
+        FGameplayAbilitySpecHandle Reference;
+        if (!GrantRuneAbilityTestRune(ASC, Definition->Ability.Get(), Reference, Definition)) return false;
+        const auto Give = [&](int32 I) { return Kit->Give(Owner, Slots[I].Id, Rows, Work); };
+        const auto Take = [&](FGrantHandle Handle) { return Kit->Revoke(Handle, Owner, Rows, Work); };
+        auto Source = Give(0);
+        if (!Source.IsValid()) return false;
+        FActionHandle Cast;
+        uint64 Input = 0;
+        const auto Stop = [&](EActionResult Expected = EActionResult::Accepted) {
+            Life->SampleMovement({}, {}, false);
+            return Actions.Request({Owner, Owner, Kit->Action(Source, TEXT("Wait")), ++Input}, Rows, {}, Cast) == Expected;
+        };
+        const auto Check = [&](float Advance, bool bActive) {
+            TickTimers(Advance);
+            const FTimespan Until = Actions.GetTime() + FTimespan::FromSeconds(Advance);
+            FAbilityStep Step;
+            FGameplayTag Signal;
+            for (;;) {
+                const auto Next = Step.Next(Until, Actions, Effects);
+                if (Next == EAbilityStep::Done) break;
+                if (Next == EAbilityStep::Effect) {
+                    if (!Effects.Resolve(Step.Effect, Rows, {}, [](int32, float &) { return true; }, Signal)) return false;
+                    continue;
+                }
+                if (Next != EAbilityStep::Action || Step.Action.Source != Owner) return false;
+                if (Step.Action.Stage != EActionStage::Signal || Step.Action.bSignalOnly) continue;
+                const auto Request = Effects.RequestFor(Step.Action, Owner, Input);
+                if (Effects.Apply(Request, Values) != EEffectResult::Applied) return false;
+                ++Applications;
+            }
+            const float NativeRadius = ASC->GetNumericAttribute(Radius);
+            const float NativeDiscount = ASC->GetNumericAttribute(Discount);
+            ASC->SetNumericAttributeBase(Stamina, Cost);
+            const FExecutedModifier Payment{Energy, EModifierOp::AddBase, -UMythicLifeComponent::EffectiveStaminaCost(Cost, Reduction.Current)};
+            if (!Life->TrySpendStamina(Cost) || !Kit->Program.SetBase(Rows, RuneTest_Stamina, Cost, Work)
+                || !Kit->Program.Execute(Rows, MakeArrayView(&Payment, 1), 1, [](int32, float &Next) { return Next >= 0.f; }, Work)) return false;
+            return TestTrue(TEXT("The equipped rune increases reach only after an uninterrupted stop"),
+                       FMath::IsNearlyEqual(NativeRadius, BaseRadius + (bActive ? Bonus : 0.f)))
+                && TestTrue(TEXT("Stun and freeze protection starts and ends with the reach bonus"),
+                       ASC->GetTagCount(GAS_IMMUNE_HARDCC) == int32(bActive)
+                       && Effects.CountTag(Owner, GAS_IMMUNE_HARDCC) == int32(bActive))
+                && TestTrue(TEXT("The stamina saving follows the same deadline"),
+                       FMath::IsNearlyEqual(NativeDiscount, BaseDiscount + (bActive ? Saving : 0.f)))
+                && TestTrue(TEXT("The same wait, cancellation and removal rules govern both owners"),
+                       FMath::IsNearlyEqual(Reach.Current, NativeRadius) && FMath::IsNearlyEqual(Reduction.Current, NativeDiscount)
+                       && FMath::IsNearlyEqual(Values[Energy].Current, ASC->GetNumericAttribute(Stamina)));
+        };
+        const auto Move = [&] { Life->SampleMovement({}, Travel, false); };
+        const auto Hold = [&] {
+            if (!Stop()) return false;
+            for (float Elapsed = Interval; Elapsed < Delay; Elapsed += Interval) Life->SampleMovement({}, {}, false);
+            return Check(Delay - .01f, false) && Check(.02f, true);
+        };
+
+        TickTimers(0.f);
+        Move();
+        if (!Stop() || !Check(Interval, false)) return false;
+        Move();
+        if (!TestTrue(TEXT("The brief stop leaves the travelling tag in place"), ASC->HasMatchingGameplayTag(GAS_STATE_MOVING))
+            || !Actions.Signal(Owner, Cast, 1, GAS_STATE_MOVING) || !Check(Delay, false)) return false;
+
+        if (!Stop() || !Check(Interval, false)) return false;
+        ASC->AddLooseGameplayTag(TAG_GAS_State_Mounted);
+        if (!Actions.Signal(Owner, Cast, 1, TAG_GAS_State_Mounted) || !Check(Delay, false)) return false;
+        ASC->RemoveLooseGameplayTag(TAG_GAS_State_Mounted);
+
+        Move();
+        if (!Hold()) return false;
+        Move();
+        const auto Moving = Give(1);
+        if (!Moving.IsValid() || !Check(0.f, false) || !Take(Moving) || !Hold()) return false;
+        ASC->AddLooseGameplayTag(TAG_GAS_State_Mounted);
+        const auto Mounted = Give(2);
+        if (!Mounted.IsValid() || !Check(0.f, false)) return false;
+        const auto StopWhileRiding = [&] {
+            Move();
+            return Stop(EActionResult::Source) && !Actions.NumTimers() && Check(Delay + Interval, false);
+        };
+        if (!TestTrue(TEXT("Stopping while mounted cannot start the bonus"), StopWhileRiding())) return false;
+        ASC->ClearAbility(Reference);
+        if (!Take(Source) || !GrantRuneAbilityTestRune(ASC, Definition->Ability.Get(), Reference, Definition)) return false;
+        Source = Give(0);
+        if (!Source.IsValid() || !TestTrue(TEXT("Equipping during a ride keeps the same requirement"), StopWhileRiding())
+            || !Take(Mounted)) return false;
+        ASC->RemoveLooseGameplayTag(TAG_GAS_State_Mounted);
+
+        Move();
+        if (!Stop() || !Check(Interval, false)) return false;
+        ASC->ClearAbility(Reference);
+        if (!Take(Source) || !Check(Delay, false)) return false;
+
+        if (!GrantRuneAbilityTestRune(ASC, Definition->Ability.Get(), Reference, Definition)) return false;
+        Source = Give(0);
+        Move();
+        if (!Source.IsValid() || !Hold()) return false;
+        ASC->ClearAbility(Reference);
+        if (!Take(Source) || !Check(0.f, false) || Actions.NumActive() || Actions.NumTimers()) return false;
+    }
+    AddInfo(FString::Printf(TEXT("RuneStill delay=%g range=%g saving=%g applications=%d occupied=%d"),
+        Delay, Bonus, Saving, Applications, Held));
+    return TestTrue(TEXT("Three completed waits per owner with no component available"),
+        Applications == 6 && Group.Living->NumActiveHusks() == Held && Group.Matches(0));
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRuneMotionTest, "Mythic.GAS.MassExperiment.RuneMotion",
@@ -1267,7 +1460,7 @@ bool FMythicRuneAvatarSeamsTest::RunTest(const FString &Parameters) {
 
     TestTrue(TEXT("the rune listens to the movement mode"), Pawn->OnMythicMovementModeChange.IsBound());
     TestTrue(TEXT("the rune listens to the resolved landing"), Pawn->OnFallDamageResolved.IsBound());
-    TestTrue(TEXT("the rune listens to the still edge"), Life->OnStillBegan.IsBound());
+    TestTrue(TEXT("the rune listens for short stops"), Life->OnMovementGrace.IsBound());
     TestTrue(TEXT("the rune listens to the fall depth"), Life->OnFallDepthSampled.IsBound());
 
     UCharacterMovementComponent *Move = Pawn->GetCharacterMovement();
@@ -1281,7 +1474,7 @@ bool FMythicRuneAvatarSeamsTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("a second fall is a second beginning"), Rune->FallBeganCount, 2);
     Move->SetMovementMode(MOVE_Walking);
 
-    Life->OnStillBegan.Broadcast();
+    Life->OnMovementGrace.Broadcast(EMythicMovementGrace::Began);
     TestEqual(TEXT("the life component's still edge reaches the rune"), Rune->StillBeganCount, 1);
     Life->OnFallDepthSampled.Broadcast(3.5f);
     Life->OnFallDepthSampled.Broadcast(7.25f);
@@ -1307,7 +1500,7 @@ bool FMythicRuneAvatarSeamsTest::RunTest(const FString &Parameters) {
     ASC->ClearAbility(Handle);
     TestFalse(TEXT("unequipping stops listening to the movement mode"), Pawn->OnMythicMovementModeChange.IsBound());
     TestFalse(TEXT("and to the resolved landing"), Pawn->OnFallDamageResolved.IsBound());
-    TestFalse(TEXT("and to the still edge"), Life->OnStillBegan.IsBound());
+    TestFalse(TEXT("and for short stops"), Life->OnMovementGrace.IsBound());
     TestFalse(TEXT("and to the fall depth"), Life->OnFallDepthSampled.IsBound());
     Move->SetMovementMode(MOVE_Falling);
     TestEqual(TEXT("an unequipped rune hears no fall"), Rune->FallBeganCount, 2);
