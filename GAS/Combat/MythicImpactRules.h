@@ -3,17 +3,41 @@
 #if WITH_EDITOR || WITH_DEV_AUTOMATION_TESTS
 
 #include "GAS/Combat/MythicImpactGeometry.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "GAS/MythicTags_GAS.h"
 #include "MassAbilityLoadout.h"
 
+struct FMythicImpactSample {
+    UE::MassAbilities::FParticipant Source;
+    UE::MassAbilities::FParticipant Target;
+    const FMassAbilityContext &Event;
+    const FVector &Origin;
+    const FTransform &Recipient;
+    const FHitResult *Trace = nullptr;
+    const UE::MassAbilities::FEventCapture *Launch = nullptr;
+};
+
+struct FMythicImpactRolls {
+    MythicCombat::FHitRollKey Key;
+    TConstArrayView<FMythicStatusProc> Procs;
+    TConstArrayView<float> Chances;
+    float SoftCap;
+};
+
 struct FMythicImpactRules {
+private:
+    FGameplayTagContainer Natural;
+
+public:
+    FMassAbilityContext Settled;
     TMap<FGameplayTag, float> Measurements;
     UE::MassAbilities::FOutcomeSelection Decisions;
 
     [[nodiscard]] bool Evaluate(const UE::MassAbilities::FAbilityLoadout &Loadout, UE::MassAbilities::FParticipant Source,
             UE::MassAbilities::FParticipant Target, const FMassAbilityContext &Event, const FVector &Origin,
-            const FTransform &Recipient, const FHitResult *Trace = nullptr, const UE::MassAbilities::FEventCapture *Launch = nullptr) {
+            const FTransform &Recipient, const FHitResult *Trace = nullptr, const UE::MassAbilities::FEventCapture *Launch = nullptr,
+            const FGameplayTagContainer *Rolled = nullptr) {
         Measurements.Reset();
         FVector Travel = MythicCombat::Travel(Trace);
         if (Travel.IsNearlyZero()) Travel = Recipient.GetLocation() - Origin;
@@ -24,12 +48,28 @@ struct FMythicImpactRules {
             }
             Measurements.Add(GAS_MEASURE_IMPACT_DISTANCE, float(Travel.Size()));
         }
-        return Loadout.Decide(Source, Target, Event, Measurements, Decisions, nullptr, Launch);
+        return Loadout.Decide(Source, Target, Event, Measurements, Decisions, nullptr, Launch, Rolled);
     }
 
-    FMythicHitIntent Intent(FGameplayTag Type) const {
+    FMythicHitIntent Intent(FGameplayTag Type, FMythicHitIntent Rolled = {}) const {
         const auto *Choice = Decisions.Find(Type);
-        return Choice ? FMythicHitIntent{Choice->Guaranteed(), true} : FMythicHitIntent{};
+        return Choice ? FMythicHitIntent{Choice->Guaranteed(), true} : Rolled;
+    }
+
+    bool Resolve(const UE::MassAbilities::FAbilityLoadout &Loadout, const FMythicImpactSample &Hit,
+            const FMythicImpactRolls &Rolls, TArrayView<FMythicHitIntent> Results) {
+        for (auto &Result : Results) Result = {};
+        if (!UMythicDamageCalculation::ResolveCapturedIntents(Rolls.Key, Rolls.Procs, Rolls.Chances, Rolls.SoftCap, Results)) return false;
+        const auto Type = [&](int32 Index) { return Index ? Rolls.Procs[Index - 1].Type : GAS_HIT_CRITICAL.GetTag(); };
+        Natural.Reset();
+        for (int32 I = 0; I < Results.Num(); ++I) if (Results[I].bEnabled) Natural.AddTag(Type(I));
+        if (!Evaluate(Loadout, Hit.Source, Hit.Target, Hit.Event, Hit.Origin, Hit.Recipient, Hit.Trace, Hit.Launch, &Natural)) return false;
+
+        Settled = Hit.Event;
+        Settled.Action.AppendTags(Natural);
+        Decisions.Apply(Settled.Action);
+        for (int32 I = 0; I < Results.Num(); ++I) Results[I] = Intent(Type(I), Results[I]);
+        return true;
     }
 };
 

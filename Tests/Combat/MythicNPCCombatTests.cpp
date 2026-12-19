@@ -800,7 +800,12 @@ bool FMythicOutcomeGearTest::RunTest(const FString &) {
     };
     Divide(*Gear, FromAngle, GAS_DEBUFF_BURNING);
     Divide(*Rune, AtRange, GAS_DEBUFF_BLEEDING);
-    const FAbilitySetSource Slots[]{{FGuid(1, 0, 0, 0), Gear}, {FGuid(2, 0, 0, 0), Ward}, {FGuid(3, 0, 0, 0), Rune}};
+    auto *Trigger = NewObject<UMassAbilitySet>();
+    auto &OnCritical = Trigger->Outcomes.AddDefaulted_GetRef();
+    OnCritical.Outcome = Procs[0].Type;
+    OnCritical.RequiresResults = FGameplayTagQuery::MakeQuery_MatchTag(GAS_HIT_CRITICAL);
+    const FAbilitySetSource Slots[]{{FGuid(1, 0, 0, 0), Gear}, {FGuid(2, 0, 0, 0), Ward},
+        {FGuid(3, 0, 0, 0), Rune}, {FGuid(4, 0, 0, 0), Trigger}};
     FText Error;
     auto Kit = FAbilityLoadout::Compile(*NewObject<UMassAbilityProfile>(), Slots, Error);
     if (!Kit) {
@@ -808,12 +813,10 @@ bool FMythicOutcomeGearTest::RunTest(const FString &) {
         return false;
     }
 
-    TArray<FGameplayTag> Types{GAS_HIT_CRITICAL};
-    for (const auto &Proc : Procs) Types.Add(Proc.Type);
     TArray<FMythicHitIntent> Results;
-    Results.SetNum(Types.Num());
+    Results.SetNum(Procs.Num() + 1);
     TArray<float> Chances;
-    Chances.Init(0.f, Types.Num());
+    Chances.Init(0.f, Results.Num());
     MythicCombat::FHitRollKey Key{Fixture.Player->GetPersistentEntityId().GetAuthorityGuid(), 0};
     const auto SoftCap = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
     const float Chance = MythicCombat::DiminishProbability(1.f, SoftCap);
@@ -838,16 +841,12 @@ bool FMythicOutcomeGearTest::RunTest(const FString &) {
                                  const FEventCapture *Launch = nullptr) {
             const auto Body = Target == Player ? Fixture.Pawn->GetActorTransform() : Frame;
             const auto Origin = Body.GetLocation() + Body.TransformVectorNoScale(From);
-            if (!Rules.Evaluate(*Kit, Source, Target, Event, Origin, Body, Hit, Launch)) return false;
-            for (int32 I = 0; I < Types.Num(); ++I) Results[I] = Rules.Intent(Types[I]);
-            if (!UMythicDamageCalculation::ResolveCapturedIntents(Key, Procs, Chances, SoftCap, Results)) return false;
+            if (!Rules.Resolve(*Kit, {Source, Target, Event, Origin, Body, Hit, Launch}, {Key, Procs, Chances, SoftCap}, Results)) return false;
             ++Samples;
-            auto Settled = Event;
             for (int32 I = 0; I < Results.Num(); ++I) {
                 if (Results[I].bEnabled != ((I == 0 && bCritical) || (I == 1 && bStatus))) return false;
-                if (Results[I].bEnabled) Settled.Action.AddTag(Types[I]);
             }
-            if (!Kit->Convert({Source, Target, Settled, Rules.Measurements, Damage, {}, {}, Launch}, Split)) return false;
+            if (!Kit->Convert({Source, Target, Rules.Settled, Rules.Measurements, Damage, {}, {}, Launch}, Split)) return false;
             const bool bBurn = bCritical && (Launch ? Launch == &Armed : bWearingGear);
             const int32 Claims = Split.Contributions().Num();
             if (Claims != int32(bBurn) + int32(bStatus)) return false;
@@ -888,7 +887,17 @@ bool FMythicOutcomeGearTest::RunTest(const FString &) {
             && Contact(Front, false, true, &Trace, &Armed)
             && Contact(Front * 2., false, true) && Kit->Revoke(Defense, Target, {}, Work)
             && Contact(Behind * 2., true, true))) return false;
+        const auto Follow = Kit->Give(Source, Slots[3].Id, {}, Work);
+        const auto Protection = Kit->Give(Target, Slots[1].Id, {}, Work);
+        if (!TestTrue(TEXT("The same protection that cancels a successful roll suppresses its follow-up"),
+            Follow.IsValid() && Protection.IsValid() && Contact(Behind * .5, false, false)
+            && Kit->Revoke(Protection, Target, {}, Work)
+            && Contact(Front * .5, true, true) && !Results[0].bOverridden && Results[1].bOverridden)) return false;
         Chances[0] = 0.f;
+        if (!TestTrue(TEXT("A separate item can react to the launch rule even at close range"),
+            Contact(Behind * .5, true, true, nullptr, &Armed)
+            && Contact(Front * .5, false, false)
+            && Kit->Revoke(Follow, Source, {}, Work) && Contact(Behind * .5, true, false))) return false;
         Event.Action.Reset();
         Event.Action.AddTag(GAS_HIT_PERIODIC);
         if (!Contact(Behind * 2., false, false) || Rules.Decisions.Num()) return false;
@@ -904,7 +913,7 @@ bool FMythicOutcomeGearTest::RunTest(const FString &) {
             Contact(Behind * 2., true, false) && !Results[0].bOverridden && !Rules.Decisions.Num())) return false;
         Chances[0] = 0.f;
     }
-    AddInfo(FString::Printf(TEXT("OutcomeGear contacts=%d results=%d contested=%d"), Samples, Types.Num(), Contested));
+    AddInfo(FString::Printf(TEXT("OutcomeGear contacts=%d results=%d contested=%d"), Samples, Results.Num(), Contested));
     return TestEqual(TEXT("Choosing outcomes never borrowed an Actor for the guard"), Fixture.Living->NumActiveHusks(), 0);
 }
 

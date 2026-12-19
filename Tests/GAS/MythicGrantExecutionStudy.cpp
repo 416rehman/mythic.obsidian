@@ -119,8 +119,8 @@ struct FSearch {
             }
             Min = Bounds.Min;
             Reach = Bounds.GetSize().GetMax() / Side;
-            // The adjacent cells must cover the whole inner sphere, including the widest capsule.
-            Step = Reach + Largest * 2.;
+            // Measure from the event point to the recipient's surface. Only its radius extends the search.
+            Step = Reach + Largest + UE_DOUBLE_KINDA_SMALL_NUMBER;
             Offsets.Reset();
             Offsets.SetNumZeroed(Side * Side + 1);
             const auto Bucket = [&](int32 Index) {
@@ -148,6 +148,7 @@ struct FSearch {
     TMap<FIntVector, FRegion> Cells;
     float Radius = 0.f;
     TArray<int32> CheckedAt;
+    TBitArray<> Killed;
     TArray<int32> Near;
     FSearchStats Stats;
 };
@@ -405,8 +406,7 @@ struct FChain {
             if (auto *Cached = Search->Cells.Find(Cell)) {
                 if (Cached->Wave != Wave) {
                     if (Cached->Matches.RemoveAllSwap([&](int32 Index) {
-                        const auto *Current = Query.FindSnapshot(Group.Subjects[Index].Entity);
-                        return Current && Current->HasDeadTag();
+                        return Search->Killed[Index];
                     }, EAllowShrinking::No)) Cached->Side = 0;
                     Cached->Wave = Wave;
                 }
@@ -514,7 +514,10 @@ struct FChain {
     bool Begin(FSequence &Run, FHistory &Trace, FText &Error) {
         if (!Grant.Reaction.Give(Group, Source, Incident.IncidentId, Bodies.Num())) return false;
         Run.Causes.SetNum(Bodies.Num());
-        if (Run.bBatch) Run.Search.CheckedAt.SetNumZeroed(Bodies.Num());
+        if (Run.bBatch) {
+            Run.Search.CheckedAt.SetNumZeroed(Bodies.Num());
+            Run.Search.Killed.Init(false, Bodies.Num());
+        }
         Trace.Groups.SetNum(Bodies.Num());
         auto &Initial = Trace.Groups[FirstVictim];
         Initial.Source = Grant.Owner;
@@ -540,7 +543,10 @@ struct FChain {
         }
         Trace.Record(Run.Victims, Time);
         // The whole wave dies before any of its grants search for survivors.
-        for (int32 Index : Run.Victims) Query.MarkEntityDead(Group.Subjects[Index].Entity);
+        for (int32 Index : Run.Victims) {
+            Query.MarkEntityDead(Group.Subjects[Index].Entity);
+            if (Run.bBatch) Run.Search.Killed[Index] = true;
+        }
         Run.Next.Reset();
         if (!Run.Timed && !Group.Matches(Source)) return false;
         for (int32 Index : Run.Victims) {
@@ -951,12 +957,33 @@ struct FTrial : FChain {
         return true;
     }
 
+    bool CheckEdges() const {
+        if (Grant.Rule.MaxTargets <= 0) return true;
+        FSearch::FRegion Region;
+        for (int32 I = 0; I < Bodies.Num(); ++I) Region.Matches.Add(I);
+        Region.Partition(Bodies, Grant.Rule.MaxTargets);
+        if (Region.Side == 1) return true;
+        TArray<int32> Nearby;
+        for (const int32 Index : Region.Matches) {
+            const auto &Body = Bodies[Index];
+            const double Span = Region.Reach + Body.Radius;
+            for (const auto &Axis : {FVector::ForwardVector, FVector::RightVector}) {
+                for (double Delta : {Span, -Span}) {
+                    Region.Gather(Body.Center + Axis * Delta, Nearby);
+                    if (!Nearby.Contains(Index)) return false;
+                }
+            }
+        }
+        return true;
+    }
+
     bool Chain(FAutomationTestBase &Test) {
         const auto Stats = Capture(nullptr);
         int32 Repeats = 1;
         FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRepeats="), Repeats);
         FParse::Value(FCommandLine::Get(), TEXT("MythicStudyDuration="), Grant.Rule.Duration);
         if (Repeats < 1 || !FMath::IsFinite(Grant.Rule.Duration) || !ReadTargeting() || !Grant.Bind(Test)) return false;
+        if (!Test.TestTrue(TEXT("Every capsule touching the inner sphere stays in the search"), CheckEdges())) return false;
         FHistory Oracle;
         Plan(Oracle);
         if (Oracle.Applications.IsEmpty()) return false;

@@ -2,7 +2,9 @@
 
 #include "Engine/NetConnection.h"
 #include "EngineUtils.h"
+#include "GAS/Combat/MythicImpactRules.h"
 #include "GAS/Executions/MythicDeathRecord.h"
+#include "Settings/MythicCombatSettings.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Iris/ReplicationSystem/Filtering/NetObjectFilter.h"
@@ -15,6 +17,7 @@
 #include "MassAbilityLoadout.h"
 #include "MassAbilitySet.h"
 #include "MassAbilityLink.h"
+#include "MassCommonFragments.h"
 #include "MassEntityView.h"
 #include "MassSignalSubsystem.h"
 #include "MassReplicationSubsystem.h"
@@ -44,7 +47,7 @@ namespace MythicAbilityStudy {
 using namespace UE::MassAbilities;
 using namespace UE::MassAbilities::Sync;
 
-constexpr uint32 Schema = 5;
+constexpr uint32 Schema = 6;
 constexpr FSubject Caster{1, 1};
 constexpr FSubject Viewer{2, 1};
 constexpr uint32 FirstRecipient = Viewer.Number + 1;
@@ -61,6 +64,8 @@ constexpr uint32 Layers = 7;
 constexpr uint32 ChainParent = 8;
 constexpr uint32 ChainStacks = 9;
 constexpr uint32 ChainTime = 10;
+constexpr uint32 PlayerBonus = 11;
+constexpr uint32 NpcBonus = 12;
 constexpr uint32 CastAction = 1;
 constexpr uint32 Check = 2;
 constexpr uint32 Finish = 3;
@@ -69,6 +74,7 @@ constexpr uint32 Applied = 1;
 constexpr uint32 Faded = 2;
 constexpr uint32 Died = 3;
 constexpr uint32 KillingBlow = 4;
+constexpr uint32 Extra = 5;
 constexpr int64 Ready = 1;
 constexpr int64 Active = 2;
 constexpr int64 Expired = 3;
@@ -107,6 +113,7 @@ struct FScenario {
     bool bSourceDeath = false;
     bool bTargetDeath = false;
     bool bChain = false;
+    bool bContacts = false;
     bool bSplit = false;
     bool bReconnect = false;
     EHosts Hosts = EHosts::Mass;
@@ -133,6 +140,7 @@ struct FScenario {
         if (FParse::Param(Args, TEXT("MythicStudyResident"))) Hosts = EHosts::Resident;
         if (FParse::Param(Args, TEXT("MythicStudyPrivate"))) Hosts = EHosts::Private;
         if (FParse::Param(Args, TEXT("MythicStudyFull"))) Hosts = EHosts::Full;
+        bContacts = FParse::Param(Args, TEXT("MythicStudyContacts"));
         bChain = FParse::Param(Args, TEXT("MythicStudyChain"));
         if (bChain && (Hosts != EHosts::Mass || Region(false).Num() < 3)) return false;
         Buff.Reset(LoadClass<UGameplayEffect>(nullptr, MythicEffectStudy::PowerStack));
@@ -298,6 +306,7 @@ struct FPeer {
 struct FBindings {
     FGrantHandle Skill;
     FGrantHandle Gear;
+    FGrantHandle Talent;
     FGrantHandle Command;
     FModifierValue Values[2];
     FModifierInput Roll;
@@ -309,7 +318,7 @@ struct FCasts {
     TUniquePtr<FAbilityLoadout> Loadout;
     FMassAbilityWorkspace Work;
     FReactionBatch Batch;
-    FGuid Skill, Gear;
+    FGuid Skill, Gear, Ward, Talent;
     FName Command;
     int32 DeniedCosts = 0;
     int32 PaidSignals = 0;
@@ -341,7 +350,34 @@ struct FCasts {
         Listener->Reaction.bScaleEvent = true;
         Equipment->Reactions.Add(GAS_EVENT_SKILL_END.GetTag().GetTagName(), Listener);
 
-        const FAbilitySetSource Sources[]{{Skill, Grant}, {Gear, Equipment}};
+        TArray<FAbilitySetSource> Sources{{Skill, Grant}, {Gear, Equipment}};
+        if (Setup.bContacts) {
+            auto &Behind = Equipment->Outcomes.AddDefaulted_GetRef();
+            Behind.Owner = EMassOutcomeSide::Launch;
+            Behind.Action = FGameplayTagQuery::MakeQuery_MatchTag(GAS_HIT_SKILL);
+            Behind.Tests.Add({GAS_MEASURE_IMPACT_FACING, EMassMeasureComparison::Below});
+            Behind.Outcome = GAS_HIT_CRITICAL;
+
+            auto *Bonus = NewObject<UMassAbilitySet>();
+            auto &OnCritical = Bonus->Outcomes.AddDefaulted_GetRef();
+            OnCritical.Outcome = GAS_HIT_TALENT;
+            OnCritical.RequiresResults = FGameplayTagQuery::MakeQuery_MatchTag(GAS_HIT_CRITICAL);
+            auto &Gain = Bonus->Conversions.AddDefaulted_GetRef();
+            Gain.Action = FGameplayTagQuery::MakeQuery_MatchTag(GAS_HIT_TALENT);
+            Gain.From = GAS_SETBYCALLER_GENERIC;
+            Gain.To = GAS_SETBYCALLER_DAMAGE;
+            Gain.Mode = EMassConversion::GainExtra;
+            Talent = FGuid::NewDeterministicGuid(GAS_HIT_TALENT.GetTag().ToString());
+            Sources.Add({Talent, Bonus});
+
+            auto *Protection = NewObject<UMassAbilitySet>();
+            auto &Prevent = Protection->Outcomes.AddDefaulted_GetRef();
+            Prevent.Owner = EMassOutcomeSide::Target;
+            Prevent.Outcome = GAS_HIT_CRITICAL;
+            Prevent.Decision = EMassOutcomeDecision::Prevent;
+            Ward = FGuid::NewDeterministicGuid(GAS_HIT_CRITICAL.GetTag().ToString());
+            Sources.Add({Ward, Protection});
+        }
         FText Error;
         Loadout = FAbilityLoadout::Compile(*Profile, Sources, Error);
         if (!Loadout) UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy sets %s"), *Error.ToString());
@@ -353,11 +389,26 @@ struct FCasts {
         if (!Loadout->Initialize(Rows, {}, Work)) return false;
         State.Skill = Loadout->Give(Subject, Skill, Rows, Work);
         State.Command = Loadout->Action(State.Skill, Command);
-        if (bWithGear) State.Gear = Loadout->Give(Subject, Gear, Rows, Work);
-        return State.Command.IsValid() && (!bWithGear || State.Gear.IsValid());
+        if (bWithGear) {
+            State.Gear = Loadout->Give(Subject, Gear, Rows, Work);
+            if (!State.Gear.IsValid()) return false;
+            if (Talent.IsValid()) {
+                State.Talent = Loadout->Give(Subject, Talent, Rows, Work);
+                if (!State.Talent.IsValid()) return false;
+            }
+        }
+        return State.Command.IsValid();
+    }
+
+    bool RemoveTalent(FSubject Subject, FBindings &State) {
+        if (!Loadout->Revoke(State.Talent, Subject, State.Rows(), Work)) return false;
+        State.Talent = {};
+        ++Revocations;
+        return true;
     }
 
     bool Withdraw(FSubject Subject, FBindings &State) {
+        if (State.Talent.IsValid() && !RemoveTalent(Subject, State)) return false;
         for (auto Handle : {State.Gear, State.Skill}) {
             if (!Loadout->Revoke(Handle, Subject, State.Rows(), Work)) return false;
             ++Revocations;
@@ -421,6 +472,111 @@ struct FRecord {
     uint64 Context = 0;
     bool bUnavailable = false;
     bool bDeathQueued = false;
+};
+
+struct FBonusTotal {
+    int64 Player = 0;
+    int64 Npc = 0;
+    uint32 Digest = 0;
+
+    void Add(int32 Index, int64 PlayerAmount, int64 NpcAmount) {
+        Player += PlayerAmount;
+        Npc += NpcAmount;
+        const int64 Fields[]{Index, PlayerAmount, NpcAmount};
+        Digest = FCrc::MemCrc32(Fields, sizeof(Fields), Digest);
+    }
+
+    void Report(const UMassAbilityLink &Link, bool bSent) const {
+        UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy contact_sent=%d session=%s player=%lld npc=%lld digest=%u"),
+            bSent, *Link.GetSession().ToString(), Player, Npc, Digest);
+    }
+};
+
+struct FContactStudy {
+    struct FRow {
+        FTransform Body;
+        FGrantHandle Ward;
+        int32 Player = 0;
+        int32 Npc = 0;
+    };
+
+    TArray<FRow> Rows;
+    TWeakObjectPtr<APlayerController> Driver;
+    FMythicImpactRules Rules;
+    FEventCapture Launch;
+    TMap<FGameplayTag, float> Units;
+    FConversionResult Converted;
+    int32 Nearby = 0;
+    int32 Distant = 0;
+    bool bProtected = false;
+
+    bool Protect(FCasts &Casts, FCastSource &Npc, TConstArrayView<FRecord> Records, bool bEquip) {
+        if (bProtected == bEquip) return false;
+        FBindings Defender;
+        if (!Casts.Loadout->Initialize(Defender.Rows(), {}, Casts.Work)) return false;
+        for (int32 I = 0; I < Rows.Num(); ++I) {
+            const auto Subject = Row(I);
+            auto &Handle = Rows[I].Ward;
+            if (bEquip ? Records[I].bUnavailable : !Handle.IsValid()) continue;
+            // The ward has no modifiers. Only the NPC caster already has a personal cost and payment history.
+            auto Values = Subject == Npc.Subject ? Npc.Sets.Rows() : Defender.Rows();
+            if (bEquip) {
+                Handle = Casts.Loadout->Give(Subject, Casts.Ward, Values, Casts.Work);
+                if (!Handle.IsValid()) return false;
+            } else if (!Casts.Loadout->Revoke(Handle, Subject, Values, Casts.Work)) return false;
+        }
+        bProtected = bEquip;
+        return true;
+    }
+
+    bool Strike(const FScenario &Setup, const FCasts &Casts, const FCastSource &Source, const FVector &From,
+                TConstArrayView<FRecord> Records) {
+        if (!Casts.Loadout->Capture(Source.Subject, {}, Source.Sets.Values, Launch)) return false;
+        const bool bPlayer = Source.Subject == Caster;
+        const bool bTalent = Source.Sets.Talent.IsValid();
+        const auto Local = Setup.Region(false);
+        const float SoftCap = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
+        const float Chance = 0.f;
+        FMassAbilityContext Context;
+        Context.Action.AddTag(GAS_HIT_SKILL);
+        int32 Tested = 0;
+        int32 Rear = 0;
+        Nearby = Distant = 0;
+        for (int32 I = 0; I < Rows.Num(); ++I) {
+            if (Records[I].bUnavailable || Row(I) == Source.Subject) continue;
+            ++Tested;
+            auto &Hit = Rows[I];
+            const FVector Travel = Hit.Body.GetLocation() - From;
+            const bool bBehind = !Travel.GetSafeNormal().IsZero()
+                && FVector::DotProduct(Travel, Hit.Body.TransformVectorNoScale(FVector::ForwardVector)) > 0.;
+            if (bBehind) ++Rear;
+            const auto Pair = FGuid::Combine(Source.Id.GetAuthorityGuid(), Records[I].Id.GetAuthorityGuid());
+            const MythicCombat::FHitRollKey Key{Pair, uint32(Source.Attempts)};
+            FMythicHitIntent Intent;
+            if (!Rules.Resolve(*Casts.Loadout, {Source.Subject, Row(I), Context, From, Hit.Body, nullptr, &Launch},
+                    {Key, {}, MakeArrayView(&Chance, 1), SoftCap}, MakeArrayView(&Intent, 1))
+                || Intent.bEnabled != (bBehind && !bProtected) || Intent.bOverridden != (bBehind || bProtected)) return false;
+
+            if (!Casts.Loadout->Convert({Source.Subject, Row(I), Rules.Settled, Rules.Measurements, Units,
+                    Source.Sets.Values, {}, &Launch}, Converted)) return false;
+            const auto &Result = Converted.Amounts();
+            const float ExtraUnits = Result.FindRef(GAS_SETBYCALLER_DAMAGE);
+            const bool bBonus = Intent.bEnabled && bTalent;
+            if (Rules.Settled.Action.HasTagExact(GAS_HIT_TALENT) != bBonus
+                || Result.FindRef(GAS_SETBYCALLER_GENERIC) != 1.f || ExtraUnits != float(bBonus)) return false;
+            (bPlayer ? Hit.Player : Hit.Npc) += int32(ExtraUnits);
+            (Local.Contains(I) ? Nearby : Distant) += int32(ExtraUnits);
+        }
+        UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy contacts=%d player=%d protected=%d talent=%d rear=%d nearby=%d distant=%d"),
+            Tested, bPlayer, bProtected, bTalent, Rear, Nearby, Distant);
+        return true;
+    }
+
+    void Report(const FPeer &Peer) const {
+        FBonusTotal Total;
+        for (int32 I = Peer.Region.First; I < Peer.Region.End; ++I) Total.Add(I, Rows[I].Player, Rows[I].Npc);
+        Total.Report(*Peer.Link, true);
+    }
 };
 
 struct FNativeTarget {
@@ -717,6 +873,7 @@ struct FRun {
     int64 LastCast = 0;
     TSharedPtr<FMassAbilityAuthority> Authority;
     FCasts Casts;
+    FContactStudy Contacts;
     MythicEffectStudy::FSustainedTrial Effects;
     FNativeHosts Native;
     MythicGrantStudy::FIslandChain Chain;
@@ -801,6 +958,10 @@ struct FRun {
         Npc = {Recipients[0].Id, Row(0), Setup.Limit};
         if (!Casts.Initialize(Setup) || !Casts.Equip(Player.Subject, Player.Sets, true)
             || !Casts.Equip(Npc.Subject, Npc.Sets, true)) return false;
+        if (Setup.bContacts) {
+            Contacts.Rows.SetNum(Recipients.Num());
+            Contacts.Units.Add(GAS_SETBYCALLER_GENERIC, 1.f);
+        }
         const int32 Initial = Living->NumActiveHusks();
         const auto Memory = FResidentMemory::Read();
         const double Begin = FPlatformTime::Seconds();
@@ -897,6 +1058,10 @@ struct FRun {
             const auto &Record = Recipients[I];
             Server.SetAccess(Subject, EAccess::Visible);
             if (Record.bUnavailable) Server.Publish({Subject, Unavailable}, 1, EAudience::Public);
+            if (Setup.bContacts && Stage >= Active && Stage <= Expired) {
+                Server.Publish({Subject, PlayerBonus}, Contacts.Rows[I].Player, EAudience::Public);
+                Server.Publish({Subject, NpcBonus}, Contacts.Rows[I].Npc, EAudience::Public);
+            }
             if (Setup.Hosts == EHosts::Full) continue;
             Server.Publish({Subject, Power}, FPlatformMath::AsUInt(Record.Bonus), EAudience::Public);
             Server.Publish({Subject, Layers}, Record.Stacks, EAudience::Public);
@@ -956,7 +1121,14 @@ struct FRun {
             const auto *Condition = bSame ? View.GetFragmentDataPtr<FMythicConditionFragment>() : nullptr;
             const bool bDead = (Condition && Condition->Values.Life.IsDead()) || Registry->IsPermaDead(Record.Id)
                 || (bSame && View.HasTag<FMythicDeadTag>());
-            if (bSame && !bDead) continue;
+            if (bSame && !bDead) {
+                if (Setup.bContacts) {
+                    const auto *Motion = View.GetFragmentDataPtr<FTransformFragment>();
+                    if (!Motion || !Motion->GetTransform().IsValid()) return false;
+                    Contacts.Rows[I].Body = Motion->GetTransform();
+                }
+                continue;
+            }
             if (Record.Stacks && !CancelEffect(I, Record)) {
                 UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy failed to cancel a partial cast at row=%d"), I);
                 return false;
@@ -983,6 +1155,16 @@ struct FRun {
         int32 Forecast = Source.Points;
         if (!Casts.Pay(Input, Source.Sets, Forecast, Cost, true) || Forecast != Source.Points - Cost) return false;
         if (!CheckRecipients(Source)) return false;
+        FVector Origin = FVector::ZeroVector;
+        if (Setup.bContacts) {
+            if (Source.Subject == Caster) {
+                const APawn *Pawn = Contacts.Driver.IsValid() ? Contacts.Driver->GetPawn() : nullptr;
+                if (!Pawn) return false;
+                Origin = Pawn->GetActorLocation();
+            } else {
+                Origin = Contacts.Rows[ById.FindChecked(Source.Id)].Body.GetLocation();
+            }
+        }
         TOptional<FGameplayEffectSpec> Spec;
         if (Setup.Hosts != EHosts::Mass) {
             Spec.Emplace(Setup.Trial().MakeSpec({}));
@@ -991,6 +1173,7 @@ struct FRun {
         }
         if (!Casts.Pay(Input, Source.Sets, Source.Points, Cost, false) || Forecast != Source.Points) return false;
         ++Source.Casts;
+        if (Setup.bContacts && !Contacts.Strike(Setup, Casts, Source, Origin, Recipients)) return false;
         const bool bApplied = Spec ? Native.Apply(Setup, Recipients, Source, *Spec) : ApplyRows(Source);
         if (!bApplied) {
             UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy incomplete application after payment"));
@@ -1000,9 +1183,13 @@ struct FRun {
         for (const auto &Peer : Peers) {
             if (!Peer->Current()) continue;
             auto &Server = Peer->Stream();
-            const FCue Cue{Source.Subject == Caster ? Caster : Peer->Region.Credit(), Applied, 0, Cost};
-            if (Peer->bCaster && Source.Subject == Caster) Server.EmitForInput(Cue, EAudience::Public);
-            else Server.Emit(Cue, EAudience::Public);
+            const auto Emit = [&](uint32 Code, int64 Payload) {
+                const FCue Cue{Source.Subject == Caster ? Caster : Peer->Region.Credit(), Code, 0, Payload};
+                if (Peer->bCaster && Source.Subject == Caster) Server.EmitForInput(Cue, EAudience::Public);
+                else Server.Emit(Cue, EAudience::Public);
+            };
+            Emit(Applied, Cost);
+            if (Setup.bContacts) Emit(Extra, Peer->Region.First ? Contacts.Distant : Contacts.Nearby);
         }
         return true;
     }
@@ -1020,6 +1207,7 @@ struct FRun {
             return true;
         }
         if (Input.Action == Check && Stage == Expired && !Peer.bChecked) {
+            if (Setup.bContacts) Contacts.Report(Peer);
             if (Setup.bChain) {
                 if (!bChainFinished) return false;
                 TConstArrayView<FChainResult> Rows;
@@ -1050,9 +1238,12 @@ struct FRun {
             ++Denied;
             return false;
         }
+        // Only a paid cast changes the ward, so predicted and rejected inputs cannot toggle it.
+        if (Setup.bContacts && !Contacts.Protect(Casts, Npc, Recipients, Player.Casts == 1)) return false;
         if (Player.Casts == 2) {
             if (Denied != 1 || Denied != Casts.DeniedCosts) return false;
             while (Npc.Casts + Player.Casts <= Setup.Limit) {
+                if (Setup.bContacts && Npc.Casts + Player.Casts == Setup.Limit && !Casts.RemoveTalent(Npc.Subject, Npc.Sets)) return false;
                 if (!Activate(Npc, Setup.Price(EVariant::Standard), Received)) return false;
             }
             if (!Casts.Withdraw(Player.Subject, Player.Sets) || !Casts.Withdraw(Npc.Subject, Npc.Sets)) return false;
@@ -1342,7 +1533,10 @@ struct FRun {
         Peer->Player = &Controller;
         Peer->Identity = Id;
         Peer->bCaster = !Player.Id.IsValid() && (!Controller.IsLocalController() || Setup.Viewers == 1);
-        if (Peer->bCaster) Player = {Id, Caster, Setup.Limit};
+        if (Peer->bCaster) {
+            Player = {Id, Caster, Setup.Limit};
+            Contacts.Driver = &Controller;
+        }
         Peer->Link = &Link;
         if (!Authority) Authority = MakeShared<FMassAbilityAuthority>([this] { return Now(); },
             [this](int64 Through) { Advance(Through); });
@@ -1507,6 +1701,33 @@ struct FObserver {
     TArray<FChainResult> Observed;
     FChainEvents Live;
     bool bChainVerified = false;
+    bool bContactsVerified = false;
+    int32 PreviewedBonuses = 0;
+    int32 ConfirmedBonuses = 0;
+    int32 CancelledBonuses = 0;
+
+    bool BonusCue(const FMassPresentedCue &Cue, FSubject Subject) {
+        if (Cue.Phase != EMassCuePhase::Executed || Cue.Tag != GAS_HIT_TALENT || Cue.Payload < 0
+            || (Subject != Caster && Subject != Region.Credit())) return false;
+        if (Cue.Mode != EMassCueMode::Play && (Subject != Caster || !Cue.Input)) return false;
+        switch (Cue.Mode) {
+        case EMassCueMode::Predict:
+            ++PreviewedBonuses;
+            return !Cue.Payload;
+        case EMassCueMode::Cancel:
+            ++CancelledBonuses;
+            return !Cue.Payload;
+        case EMassCueMode::Confirm:
+            ++ConfirmedBonuses;
+            break;
+        case EMassCueMode::Play:
+            break;
+        default:
+            return false;
+        }
+        UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy contact_cue=%lld player=%d"), Cue.Payload, Subject == Caster);
+        return true;
+    }
 
     bool RecordKill(int32 Victim, int64 Parent, int64 Time) {
         if (!Region.Contains(Victim) || !Observed.IsValidIndex(Victim) || Parent < Region.First || Parent >= Region.End
@@ -1554,6 +1775,12 @@ struct FObserver {
     void Play(TConstArrayView<FMassPresentedCue> Items, const FScenario &Setup) {
         for (const auto &Cue : Items) {
             const FSubject Subject{uint32(Cue.Subject), uint32(Cue.Generation)};
+            if (Cue.Code == Extra) {
+                if (!Setup.bContacts || !BonusCue(Cue, Subject)) {
+                    UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy invalid contact feedback"));
+                }
+                continue;
+            }
             if (Cue.Code == KillingBlow) {
                 const int32 Victim = int32(Subject.Number - FirstRecipient);
                 if (!Setup.bChain || bChainVerified || Cue.Mode != EMassCueMode::Play || Cue.Tag != GAS_EVENT_DEATH
@@ -1688,7 +1915,8 @@ struct FObserver {
         if (Region.Index() != Cell || Data.Num() != Region.Num() + (bCaster ? 1 : 2) + Region.Index()) return false;
         if (Setup.bSplit) {
             if (Region.First && (Data.Access(Region.Credit()) != EAccess::Visible
-                || Data.Read({Region.Credit(), Power}) || Data.Read({Region.Credit(), Layers}))) return false;
+                || Data.Read({Region.Credit(), Power}) || Data.Read({Region.Credit(), Layers})
+                || Data.Read({Region.Credit(), PlayerBonus}) || Data.Read({Region.Credit(), NpcBonus}))) return false;
             const FRegion Hidden = Setup.Region(!Cell);
             for (int32 I = Hidden.First; I < Hidden.End; ++I) {
                 if (Data.Access(Row(I)) != EAccess::Hidden) return false;
@@ -1713,6 +1941,18 @@ struct FObserver {
         if (Stage == Ready) return true;
         if (Stage == Active || Stage == Expired) {
             if (Setup.bChain && !InspectChain(Frame.bSnapshot)) return false;
+            if (Setup.bContacts && Stage == Expired && !bContactsVerified) {
+                FBonusTotal Total;
+                for (int32 I = Region.First; I < Region.End; ++I) {
+                    const auto PlayerAmount = Data.Read({Row(I), PlayerBonus});
+                    const auto NpcAmount = Data.Read({Row(I), NpcBonus});
+                    if (!PlayerAmount || !NpcAmount || *PlayerAmount < 0 || *NpcAmount < 0) return false;
+                    Total.Add(I, *PlayerAmount, *NpcAmount);
+                }
+                if (PreviewedBonuses != Predicted || ConfirmedBonuses != Confirmed || CancelledBonuses != Cancelled) return false;
+                Total.Report(*Link, false);
+                bContactsVerified = true;
+            }
             const int64 Scheduled = Data.Read(CastStacks).Get(-1);
             if (Scheduled < 0 || Scheduled > Setup.Limit || (Stage == Active) != (Scheduled > 0)) return false;
             if (Stage == Active && !bStarted) {
@@ -1779,8 +2019,9 @@ struct FObserver {
             References.Pending = ActiveStacks;
             return true;
         }
-        if (Data.Access(Row(Region.First)) != EAccess::Hidden || Data.Read({Row(Region.First, 2), Power})
-            || Data.Read({Row(Region.First, 2), Layers}) != 0) return false;
+        const auto Replacement = Row(Region.First, 2);
+        if (Data.Access(Row(Region.First)) != EAccess::Hidden || Data.Read({Replacement, Power})
+            || Data.Read({Replacement, Layers}) != 0 || Data.Read({Replacement, PlayerBonus}) || Data.Read({Replacement, NpcBonus})) return false;
         if (Stage == Replaced) {
             if (!bRecover) {
                 bRecover = true;
@@ -1794,6 +2035,7 @@ struct FObserver {
                 if (!Region.Contains(It->Index)) return false;
             }
         }
+        if (bContactsVerified != Setup.bContacts) return false;
         if (LoopStarts != LoopEnds || Presented.ContainsByPredicate([](int32 Value) { return Value != 0; })) return false;
         UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy started_loops=%d stopped_loops=%d"), LoopStarts, LoopEnds);
         bFinished = true;
@@ -1808,6 +2050,7 @@ struct FObserver {
                                           {EMassCueSource::Execute, Faded, GAS_EVENT_SKILL_END},
                                           {EMassCueSource::Execute, Died, GAS_EVENT_DEATH},
                                           {EMassCueSource::Execute, KillingBlow, GAS_EVENT_DEATH},
+                                          {EMassCueSource::Execute, Extra, GAS_HIT_TALENT},
                                           {EMassCueSource::WhileNonzero, Layers, GAS_EVENT_SKILL_BEGIN}};
         FText Error;
         if (!Channel.BindCues(Bindings, Error)) {
@@ -1837,6 +2080,7 @@ struct FObserver {
             if (!Cost || !Forecasts.Pay({Caster, Caster, PreviewSets.Command, 1}, PreviewSets, Points, Cost, true)) return false;
             Preview.Set(Budget, Points);
             Preview.Emit({Caster, Applied, 0, *Available - Points});
+            if (Setup.bContacts) Preview.Emit({Caster, Extra});
             return true;
         };
         if (!Channel.StartReceiver(Schema, Predict)) UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy receiver failed to start"));
