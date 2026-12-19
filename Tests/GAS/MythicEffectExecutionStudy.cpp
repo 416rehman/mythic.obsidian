@@ -8,11 +8,16 @@
 #include "Async/TaskGraphInterfaces.h"
 #include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/Combat/MythicImpactRules.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameplayEffect.h"
 #include "GameplayEffectAggregator.h"
+#include "GameplayEffectComponents/TargetTagRequirementsGameplayEffectComponent.h"
+#include "MassAbilityLoadout.h"
+#include "MassAbilitySet.h"
+#include "MassCommonFragments.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "MassAbilityCheckpoint.h"
 #include "MassAbilityEffectRuntime.h"
@@ -869,23 +874,33 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassBuffCatalogueStudy, "Mythic.GAS.Mass
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 namespace MythicEffectStudy {
-bool CompareBuffs(FAutomationTestBase& Test, FCohort& Group, const UMythicItemizationDataRegistrySubsystem& Stats) {
-    auto* Reference = Group.Fixture.Combatant();
-    Reference->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Utility>(Reference->GetOwnerActor()));
+bool ReadEffectCatalogue(TArray<UClass*>& Out) {
     IAssetRegistry& Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
     TSet<FTopLevelAssetPath> Effects;
     Registry.GetDerivedClassNames({UGameplayEffect::StaticClass()->GetClassPathName()}, {}, Effects);
     auto Ordered = Effects.Array();
     Ordered.Sort(FTopLevelAssetPathLexicalLess{});
-    FBuffAudit Audit{Stats};
-    int32 Converted = 0;
-    int32 Review = 0;
     for (const auto& Path : Ordered) {
         const FString Name = Path.ToString();
         if (!Name.StartsWith(TEXT("/Game/Mythic/")) && !Name.StartsWith(TEXT("/Script/Mythic."))) continue;
         auto* Class = LoadClass<UGameplayEffect>(nullptr, *Name);
         if (!Class) return false;
         if (Class->GetAuthoritativeClass() != Class || Class->GetClassPathName() != Path) continue;
+        Out.Add(Class);
+    }
+    return !Out.IsEmpty();
+}
+
+bool CompareBuffs(FAutomationTestBase& Test, FCohort& Group, const UMythicItemizationDataRegistrySubsystem& Stats) {
+    auto* Reference = Group.Fixture.Combatant();
+    Reference->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Utility>(Reference->GetOwnerActor()));
+    FBuffAudit Audit{Stats};
+    int32 Converted = 0;
+    int32 Review = 0;
+    TArray<UClass*> Classes;
+    if (!ReadEffectCatalogue(Classes)) return false;
+    for (auto* Class : Classes) {
+        const FString Name = Class->GetPathName();
         const auto& Effect = *Class->GetDefaultObject<UGameplayEffect>();
         FMythicEffectProjection Projected;
         FText Error;
@@ -929,6 +944,288 @@ bool CompareBuffs(FAutomationTestBase& Test, FCohort& Group, const UMythicItemiz
 
 bool FMythicMassBuffCatalogueStudy::RunTest(const FString&) {
     ADD_LATENT_AUTOMATION_COMMAND(MythicEffectStudy::FStatStudy(*this, &MythicEffectStudy::CompareBuffs));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassTagCatalogueStudy, "Mythic.GAS.MassExperiment.TagCatalogue",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+namespace MythicEffectStudy::TagComparison {
+using namespace UE::MassAbilities;
+
+class FTrial final : public IAutomationLatentCommand {
+    struct FPair {
+        FActiveGameplayEffectHandle Reference;
+        FEffectHandle Candidate;
+        FTimespan Deadline;
+    };
+
+    FAutomationTestBase& Test;
+    FStatCohort Group;
+    FMassAbilityProgram Program;
+    TUniquePtr<FAbilityLoadout> Gear;
+    FEffectRuntime Runtime{Program, [this](FParticipant Owner, FGameplayTagContainer& Tags) {
+        if (Gear) Gear->AppendTags(Owner, Tags);
+    }};
+    TArray<FModifierValue> Values;
+    TArray<FTimespan> Deadlines;
+    TMap<FGameplayTag, int32> Before;
+    TArray<FPair> Pending;
+    int32 Step = 0;
+    int32 Observations = 0;
+    int32 Protected = 0;
+    uint64 Sequence = 0;
+
+    bool Matches() {
+        if (!Group.Matches(0)) return false;
+        ++Observations;
+        for (const auto& [Tag, Initial] : Before) {
+            const int32 Native = Group.Components[0]->GetGameplayTagCount(Tag) - Initial;
+            const int32 Count = Runtime.CountTag(Participant(Group, 0), Tag);
+            if (Count != Native) {
+                Test.AddError(FString::Printf(TEXT("%s contribution count %d, GAS %d at step %d"),
+                    *Tag.ToString(), Count, Native, Step));
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool Settle(const FEffectDelivery& Event) {
+        FGameplayTag Signal;
+        return Runtime.Resolve(Event, {Values, {}}, {}, [](int32, float&) { return true; }, Signal) && !Signal.IsValid();
+    }
+
+    bool Apply(int32 Index, const UGameplayEffect& Effect, const FMythicTagProjection& Projection,
+               int32 Source, TArray<FPair>& Pairs, bool bProtected = false) {
+        auto* ASC = Group.Components[Source];
+        auto* Target = Group.Components[0];
+        auto Context = ASC->MakeEffectContext();
+        auto* Info = FMythicGameplayEffectContext::ExtractEffectContext(Context);
+        if (!Info || !Group.Matches(Source)) return false;
+        Info->StatusSource = Group.Subjects[Source].Id;
+        FGameplayEffectSpec Native(&Effect, Context, 1.f);
+        const auto& Input = Projection.Duration;
+        if (Input.Key.IsValid()) Native.SetSetByCallerMagnitude(Input.Key, Input.Base);
+        const auto Handle = ASC->ApplyGameplayEffectSpecToTarget(Native, Target);
+        const auto* Live = Target->GetActiveGameplayEffect(Handle);
+
+        const FEffectRequest Request{Index, Participant(Group, Source), Participant(Group, 0), ++Sequence};
+        FEffectDelivery Event;
+        const auto Result = Runtime.Apply(Request, Values);
+        if (bProtected) {
+            return !Handle.WasSuccessfullyApplied() && !Live && Result == EEffectResult::Target
+                && !Runtime.Poll(FTimespan::Zero(), Event);
+        }
+        FTimespan Seconds;
+        if (!Live || !FMassAbilityAmount::ReadTime(Live->Spec.GetDuration(), Seconds)
+            || Result != EEffectResult::Applied || !Runtime.Poll(FTimespan::Zero(), Event)) return false;
+        const auto& Current = Event.Get().Effect;
+        const auto* Prior = Pairs.FindByPredicate([&](const auto& Pair) { return Pair.Reference == Handle; });
+        if (Prior) {
+            if (Prior->Candidate != Current.Handle) return false;
+        } else {
+            if (Pairs.ContainsByPredicate([&](const auto& Pair) { return Pair.Candidate == Current.Handle; })) return false;
+            Pairs.Add({Handle, Current.Handle, Seconds});
+        }
+        return Current.Spec.Target == Request.Target && Current.Spec.Duration == Seconds
+            && Current.Spec.Stacks == Live->Spec.GetStackCount() && Settle(Event) && Matches();
+    }
+
+    bool FirstContact(int32 Index, const UGameplayEffect& Effect, const FMythicTagProjection& Projection, TArray<FPair>& Pairs) {
+        const auto* Gate = Effect.FindComponent<UTargetTagRequirementsGameplayEffectComponent>();
+        if (!Gate || Gate->ApplicationTagRequirements.IgnoreTags.IsEmpty()) return Apply(Index, Effect, Projection, 1, Pairs);
+
+        const auto Origin = Participant(Group, 1);
+        const auto Target = Participant(Group, 0);
+        auto* Source = NewObject<UMassAbilitySet>();
+        auto* Ward = NewObject<UMassAbilitySet>();
+        Ward->GrantedTags = Gate->ApplicationTagRequirements.IgnoreTags;
+        const auto Status = Effect.GetGrantedTags().First();
+        auto& Rear = Source->Outcomes.AddDefaulted_GetRef();
+        Rear.Outcome = GAS_HIT_CRITICAL;
+        Rear.Tests.Add({GAS_MEASURE_IMPACT_FACING, EMassMeasureComparison::Below});
+        auto* Bonus = NewObject<UMassAbilityEffect>();
+        Bonus->Effect.ApplicationTag = Status;
+        Bonus->Effect.Lifetime = EMassEffectLifetime::Timed;
+        Bonus->Effect.Duration.Fixed = Projection.Duration.Key.IsValid() ? Projection.Duration.Base : Projection.Buff.Duration.Fixed;
+        Bonus->Effect.Outcomes.AddDefaulted_GetRef().Outcome = Status;
+        Source->Applications.Add(Bonus);
+        auto* Talent = NewObject<UMassAbilityReaction>();
+        Talent->Reaction.Listen = GAS_HIT_DIRECTWEAPON;
+        Talent->Reaction.Action = FGameplayTagQuery::MakeQuery_MatchTag(GAS_HIT_CRITICAL);
+        Talent->Reaction.Response = Status;
+        Source->Reactions.Add(Effect.GetFName(), Talent);
+        const FAbilitySetSource Slots[]{{FGuid(1, 0, 0, 0), Source}, {FGuid(2, 0, 0, 0), Ward}};
+        FText Error;
+        Gear = FAbilityLoadout::Compile(*NewObject<UMassAbilityProfile>(), Slots, Error);
+        FMassAbilityWorkspace Work;
+        if (!Gear) return false;
+        const auto Equipped = Gear->Give(Origin, Slots[0].Id, {}, Work);
+        if (!Equipped.IsValid()) return false;
+        const auto& Frame = Group.Manager->GetFragmentDataChecked<FTransformFragment>(Group.Subjects[0].Entity).GetTransform();
+        const auto Forward = Frame.GetRotation().GetForwardVector() * Group.Radius;
+        FMythicImpactRules Contact;
+        FReactionBatch Batch;
+        const auto Strike = [&](FVector From, uint64 Hit) {
+            FMassAbilityContext Context;
+            Context.Action.AddTag(GAS_HIT_DIRECTWEAPON);
+            Contact.Evaluate(*Gear, Origin, Target, Context, Frame.GetLocation() + From, Frame);
+            Contact.Decisions.Apply(Context.Action);
+            return Gear->Reactions.Dispatch(Batch, {Origin, Target, GAS_HIT_DIRECTWEAPON, Hit, FTimespan::Zero()},
+                Context, {}, {}, [](auto, auto) { return 0.f; }, [&](const FReactionResponse& Response) {
+                    auto& Effects = Gear->Effects;
+                    return Effects.Apply(Effects.RequestFor(Response, Response.Target, Hit), {}) == EEffectResult::Applied;
+                });
+        };
+        const auto AdvanceBonus = [&](FTimespan Through) {
+            FAbilityStep Tick;
+            auto& Effects = Gear->Effects;
+            FGameplayTag Signal;
+            return Tick.Next(Through, Gear->Actions, Effects) == EAbilityStep::Effect
+                && Effects.Resolve(Tick.Effect, {}, {}, [](int32, float&) { return true; }, Signal)
+                && Tick.Next(Through, Gear->Actions, Effects) == EAbilityStep::Done;
+        };
+        if (Strike(Forward, 1) != EDelivery::Ineligible || Strike(-Forward, 2) != EDelivery::Applied
+            || Strike(-Forward, 2) != EDelivery::Replay || !AdvanceBonus(FTimespan::Zero())
+            || !Gear->Revoke(Equipped, Origin, {}, Work)) return false;
+        FOutcomeSelection Decisions;
+        const auto Attempt = [&](bool bImmune) {
+            Gear->Decide(Origin, Target, {}, {}, Decisions);
+            const auto* Choice = Decisions.Find(Status);
+            return Choice && Choice->Guaranteed() && Choice->Grant.Effect == Status && Choice->Grant.Source == Origin
+                && Choice->Grant.Context == 2 && Apply(Index, Effect, Projection, 1, Pairs, bImmune);
+        };
+        const auto WhileProtected = [&] {
+            const auto Handle = Gear->Give(Target, Slots[1].Id, {}, Work);
+            if (!Handle.IsValid()) return false;
+            auto* Recipient = Group.Components[0];
+            Recipient->AddLooseGameplayTags(Ward->GrantedTags);
+            Runtime.Refresh(Target);
+            const bool bBlocked = Attempt(true);
+            Recipient->RemoveLooseGameplayTags(Ward->GrantedTags);
+            if (!bBlocked || !Gear->Revoke(Handle, Target, {}, Work)) return false;
+            Runtime.Refresh(Target);
+            ++Protected;
+            return Matches();
+        };
+        if (!WhileProtected() || !Attempt(false) || !WhileProtected()
+            || !AdvanceBonus(FTimespan::FromSeconds(Bonus->Effect.Duration.Fixed))) return false;
+        Gear->Decide(Origin, Target, {}, {}, Decisions);
+        if (Decisions.Num() || Gear->Effects.Num()) return false;
+        Gear.Reset();
+        return true;
+    }
+
+    bool Exercise(int32 Index, const UGameplayEffect& Effect, const FMythicTagProjection& Projection) {
+        TArray<FPair> Pairs;
+        if (!FirstContact(Index, Effect, Projection, Pairs)) return false;
+        for (int32 Source : {1, 2}) {
+            if (!Apply(Index, Effect, Projection, Source, Pairs)) return false;
+        }
+        for (const auto& Pair : Pairs) {
+            FEffectDelivery Event;
+            if (!Group.Components[0]->RemoveActiveGameplayEffect(Pair.Reference)
+                || !Runtime.Remove(Pair.Candidate) || !Runtime.Poll(FTimespan::Zero(), Event)
+                || Event.Get().Effect.Handle != Pair.Candidate || !Settle(Event) || !Matches()) return false;
+        }
+        Pairs.Reset();
+        if (!Apply(Index, Effect, Projection, 1, Pairs)) return false;
+        Pending.Add(Pairs[0]);
+        return true;
+    }
+
+    bool Start() {
+        TArray<UClass*> Classes;
+        if (!ReadEffectCatalogue(Classes) || !Group.Create(3, 0)) return false;
+        for (int32 I = 0; I < Group.Subjects.Num(); ++I) Group.Components.Add(Group.Fixture.Combatant());
+        TArray<const UGameplayEffect*> Effects;
+        TArray<FMythicTagProjection> Imports;
+        TArray<FMassEffectSpec> Specs;
+        TArray<FMassAbilityParameter> Layout;
+        FText Error;
+        for (const auto* Class : Classes) {
+            const auto* Effect = Class->GetDefaultObject<UGameplayEffect>();
+            FMythicTagProjection Projection;
+            if (!Projection.Translate(*Effect, 1.f, 4.f, Error)) {
+                if (Error.IsEmpty() || !Projection.Buff.GrantedTags.IsEmpty()) return false;
+                continue;
+            }
+            for (const auto& Param : Projection.Layout()) {
+                if (!Layout.ContainsByPredicate([&](const auto& Other) { return Param.Key == Other.Key; })) Layout.Add(Param);
+            }
+            for (auto Tag : Projection.Buff.GrantedTags.GetGameplayTagParents()) {
+                Before.Add(Tag, Group.Components[0]->GetGameplayTagCount(Tag));
+            }
+            FTimespan Duration;
+            const float Seconds = Projection.Duration.Key.IsValid() ? Projection.Duration.Base : Projection.Buff.Duration.Fixed;
+            if (!FMassAbilityAmount::ReadTime(Seconds, Duration)) return false;
+            Deadlines.AddUnique(Duration);
+            Test.AddInfo(FString::Printf(TEXT("TagConverted %s seconds=%g"), *Class->GetPathName(), Seconds));
+            Effects.Add(Effect);
+            Specs.Add(Projection.Buff);
+            Imports.Add(MoveTemp(Projection));
+        }
+        if (Effects.IsEmpty() || Layout.IsEmpty() || Effects.Num() >= Classes.Num()) return false;
+        Deadlines.Sort();
+        UseStudyClock(*Group.Fixture.World, float(Deadlines.Last().GetTotalSeconds()) + 1.f);
+        if (!Program.Compile(Layout, {}, Error, Specs) || !Runtime.Compile(Specs, Error)) {
+            Test.AddError(Error.ToString());
+            return false;
+        }
+        Values.SetNum(Layout.Num());
+        FMassAbilityWorkspace Work;
+        if (!Program.Initialize({Values, {}}, {}, Work)) return false;
+        for (int32 Index = 0; Index < Effects.Num(); ++Index) {
+            if (!Test.TestTrue(*Effects[Index]->GetName(), Exercise(Index, *Effects[Index], Imports[Index]))) return false;
+        }
+        Test.AddInfo(FString::Printf(TEXT("TagStudy classes=%d converted=%d tags=%d calls=%llu deadlines=%d protected=%d"),
+            Classes.Num(), Effects.Num(), Before.Num(), Sequence, Deadlines.Num(), Protected));
+        return Protected > 0 && Pending.Num() == Runtime.Num();
+    }
+
+    bool Advance() {
+        const auto At = Deadlines[Step];
+        FEffectDelivery Event;
+        if (Runtime.Poll(At - FTimespan(1), Event)) return false;
+        const double Delta = (At - (Step ? Deadlines[Step - 1] : FTimespan::Zero())).GetTotalSeconds();
+        // GAS timers expire on the first frame past the deadline.
+        StepClock(*Group.Fixture.World, float(Delta) + (Step ? 0.f : 1.f / 60.f));
+        int32 Expired = 0;
+        while (Runtime.Poll(At, Event)) {
+            const auto& Change = Event.Get();
+            if (Change.Change != EEffectChange::Expired || Change.Time != At) return false;
+            const int32 Slot = Pending.IndexOfByPredicate([&](const auto& Pair) {
+                return Pair.Candidate == Change.Effect.Handle;
+            });
+            if (Slot == INDEX_NONE || Pending[Slot].Deadline != At
+                || Group.Components[0]->GetActiveGameplayEffect(Pending[Slot].Reference)
+                || !Settle(Event)) return false;
+            Pending.RemoveAtSwap(Slot);
+            ++Expired;
+        }
+        return Expired && Runtime.Num() == Pending.Num() && Matches();
+    }
+
+public:
+    explicit FTrial(FAutomationTestBase& InTest) : Test(InTest) {}
+
+    bool Update() override {
+        if (Deadlines.IsEmpty()) {
+            if (!Group.Stats()) return Group.TimedOut(Test);
+            return !Test.TestTrue(TEXT("Match tag grants, stacking and independent removal"), Start());
+        }
+        if (!Test.TestTrue(FString::Printf(TEXT("Tag contributions through deadline %d"), Step), Advance())) return true;
+        if (++Step != Deadlines.Num()) return false;
+        Test.AddInfo(FString::Printf(TEXT("TagStudy comparisons=%d expired_all=%d"), Observations, Pending.IsEmpty()));
+        Test.TestTrue(TEXT("All tags returned to their initial counts"), Pending.IsEmpty());
+        return true;
+    }
+};
+}
+
+bool FMythicMassTagCatalogueStudy::RunTest(const FString&) {
+    ADD_LATENT_AUTOMATION_COMMAND(MythicEffectStudy::TagComparison::FTrial(*this));
     return true;
 }
 

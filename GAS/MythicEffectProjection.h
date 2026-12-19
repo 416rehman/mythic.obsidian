@@ -15,6 +15,18 @@ struct MYTHIC_API FMythicPassiveProjection {
         float Level, int32 Priority, FText& Error);
 };
 
+struct MYTHIC_API FMythicTagProjection {
+    FMassEffectSpec Buff;
+    FMassAbilityParameter Duration;
+
+    TConstArrayView<FMassAbilityParameter> Layout() const {
+        return MakeArrayView(&Duration, Duration.Key.IsValid() ? 1 : 0);
+    }
+
+    FMassAbilityPreview Preview(float Seconds) const;
+    bool Translate(const UGameplayEffect& Effect, float Level, float CallerSeconds, FText& Error);
+};
+
 struct MYTHIC_API FMythicEffectProjection {
     enum EValue { Recipient, Amount, Lifetime, Capacity, Slots };
 

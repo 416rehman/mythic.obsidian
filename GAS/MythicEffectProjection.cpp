@@ -6,8 +6,11 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GameplayEffect.h"
 #include "GameplayEffectComponent.h"
+#include "GameplayEffectComponents/TargetTagRequirementsGameplayEffectComponent.h"
+#include "GameplayEffectComponents/TargetTagsGameplayEffectComponent.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Stats/MythicStatRegistry.h"
+#include "UObject/UnrealType.h"
 
 #define LOCTEXT_NAMESPACE "MythicEffectProjection"
 
@@ -48,14 +51,73 @@ UE::MassAbilities::FEffectPolicy FMythicEffectProjection::LifetimeOf(const UGame
 }
 
 namespace MythicEffectTranslation {
-FText UnsupportedBehavior(const UGameplayEffect& Effect) {
+void BindLifetime(const UGameplayEffect& Effect, FMassEffectSpec& Buff) {
+    const auto Policy = FMythicEffectProjection::LifetimeOf(Effect);
+    Buff.Lifetime = EMassEffectLifetime(Policy.Lifetime);
+    Buff.Group = EMassEffectGrouping(Policy.Group);
+    Buff.Limit = Policy.Limit;
+    Buff.Overflow = EMassEffectOverflow(Policy.Overflow);
+    Buff.Reapply = EMassEffectReapply(Policy.Reapply);
+    Buff.Expiry = EMassEffectExpiry(Policy.Expiry);
+    Buff.bResetPeriod = Policy.bResetPeriod;
+    Buff.bScaleWithStacks = Effect.bFactorInStackCount;
+    Buff.bExecuteOnApply = Policy.bExecuteOnApply;
+    Buff.Resume = EMassEffectResume(Policy.Resume);
+    Buff.Period.Fixed = Effect.Period.GetValueAtLevel(1.f);
+    Buff.GrantedTags = Effect.GetGrantedTags();
+}
+
+FGameplayTagQuery TargetQuery(const FGameplayTagRequirements& Rules) {
+    const auto Filter = Rules.ConvertTagFieldsToTagQuery();
+    if (Filter.IsEmpty()) return Rules.TagQuery;
+    if (Rules.TagQuery.IsEmpty()) return Filter;
+    FGameplayTagQueryExpression Simple, Advanced, Both;
+    Filter.GetQueryExpr(Simple);
+    Rules.TagQuery.GetQueryExpr(Advanced);
+    Both.AllExprMatch().AddExpr(Simple).AddExpr(Advanced);
+    return FGameplayTagQuery::BuildQuery(Both);
+}
+
+bool ReadTagGrant(const UGameplayEffect& Effect, FMassEffectSpec& Buff) {
+    // FindComponent returns just the first match. Any further component can change what happens.
+    for (TFieldIterator<FArrayProperty> Field(UGameplayEffect::StaticClass()); Field; ++Field) {
+        const auto* Item = CastField<FObjectPropertyBase>(Field->Inner);
+        if (!Item || Item->PropertyClass != UGameplayEffectComponent::StaticClass()) continue;
+        FScriptArrayHelper Components(*Field, Field->ContainerPtrToValuePtr<void>(&Effect));
+        bool bGrant = false;
+        const UTargetTagRequirementsGameplayEffectComponent* Requirements = nullptr;
+        for (int32 I = 0; I < Components.Num(); ++I) {
+            const auto* Component = Item->GetObjectPropertyValue(Components.GetRawPtr(I));
+            if (!Component) return false;
+            if (!bGrant && Component->GetClass() == UTargetTagsGameplayEffectComponent::StaticClass()) {
+                bGrant = true;
+            } else if (!Requirements && Component->GetClass() == UTargetTagRequirementsGameplayEffectComponent::StaticClass()) {
+                Requirements = CastChecked<UTargetTagRequirementsGameplayEffectComponent>(Component);
+            } else {
+                return false;
+            }
+        }
+        if (!bGrant || Effect.GetGrantedTags().IsEmpty()) return false;
+        if (Requirements) {
+            Buff.Target = TargetQuery(Requirements->ApplicationTagRequirements);
+            Buff.Ongoing = TargetQuery(Requirements->OngoingTagRequirements);
+            Buff.RemoveWhen = TargetQuery(Requirements->RemovalTagRequirements);
+        }
+        return true;
+    }
+    return false;
+}
+
+FText UnsupportedBehavior(const UGameplayEffect& Effect, FMassEffectSpec* Grant = nullptr) {
     if (!Effect.GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint)
         || Effect.GetClass()->GetSuperClass() != UGameplayEffect::StaticClass()) {
         return LOCTEXT("Parent", "Review the parent effect for inherited gameplay before converting.");
     }
     if (!Effect.Executions.IsEmpty()) return LOCTEXT("Execution", "Port the execution calculations and their captures first.");
     if (!Effect.GameplayCues.IsEmpty()) return LOCTEXT("Cue", "Review cue tags and magnitudes with the presentation bindings.");
-    if (Effect.FindComponent<UGameplayEffectComponent>()) return LOCTEXT("Component", "Review the effect components and their rules.");
+    if (Grant ? !ReadTagGrant(Effect, *Grant) : Effect.FindComponent<UGameplayEffectComponent>() != nullptr) {
+        return LOCTEXT("Component", "Review the effect components and their rules.");
+    }
     if (!Effect.OverflowEffects.IsEmpty()) return LOCTEXT("Chained", "Review triggered effects on overflow.");
     if (!Effect.GetAssetTags().IsEmpty() || !Effect.GetBlockedAbilityTags().IsEmpty()) {
         return LOCTEXT("Blocked", "Review asset tags and blocked abilities.");
@@ -106,6 +168,45 @@ bool ReadStat(const FGameplayAttribute& Attribute, const FMythicStatRegistry& Re
     }
     return true;
 }
+}
+
+bool FMythicTagProjection::Translate(const UGameplayEffect& Effect, float Level, float CallerSeconds, FText& Error) {
+    FMythicTagProjection Next;
+    Error = MythicEffectTranslation::UnsupportedBehavior(Effect, &Next.Buff);
+    if (!Error.IsEmpty()) return false;
+    if (Effect.DurationPolicy != EGameplayEffectDurationType::HasDuration || Effect.Period != FScalableFloat{}
+        || !Effect.Modifiers.IsEmpty() || !(Effect.MaxDurationMagnitude == FGameplayEffectModifierMagnitude{})
+        || (Effect.DurationMagnitude.GetMagnitudeCalculationType() != EGameplayEffectMagnitudeCalculation::SetByCaller
+            && (!FMath::IsFinite(Level) || Level <= 0.f))) {
+        Error = LOCTEXT("TagOnly", "Choose a timed tag grant without a period, modifiers or extended duration cap. Set a positive level for a fixed duration.");
+        return false;
+    }
+
+    MythicEffectTranslation::BindLifetime(Effect, Next.Buff);
+    const auto& Magnitude = Effect.DurationMagnitude;
+    float Seconds = CallerSeconds;
+    if (Magnitude.GetMagnitudeCalculationType() == EGameplayEffectMagnitudeCalculation::SetByCaller) {
+        const auto Input = Magnitude.GetSetByCallerFloat().DataTag;
+        if (!Input.IsValid()) {
+            Error = LOCTEXT("DurationKey", "Choose a tag for the caller’s duration input.");
+            return false;
+        }
+        Next.Duration = {Input, Seconds};
+        Next.Buff.Duration.Value = Input;
+    } else if (Magnitude.GetStaticMagnitudeIfPossible(Level, Seconds)) {
+        Next.Buff.Duration.Fixed = Seconds;
+    } else {
+        Error = LOCTEXT("DynamicDuration", "Review the capture or calculation that determines this duration.");
+        return false;
+    }
+    FTimespan Time;
+    if (!FMassAbilityAmount::ReadTime(Seconds, Time) || Time.IsZero()) {
+        Error = LOCTEXT("TagTime", "Provide a positive duration in seconds.");
+        return false;
+    }
+    if (!Next.Buff.Validate(Error)) return false;
+    *this = MoveTemp(Next);
+    return true;
 }
 
 bool FMythicPassiveProjection::Translate(const UGameplayEffect& Effect, const FMythicStatRegistry& Registry,
@@ -180,16 +281,23 @@ FText FMythicEffectProjection::Unsupported(const UGameplayEffect& Effect) {
     return {};
 }
 
-FMassAbilityPreview FMythicEffectProjection::Preview(float Seconds) const {
+static FMassAbilityPreview PreviewTimedEffect(const FMassEffectSpec& Buff, TConstArrayView<FMassAbilityParameter> Inputs, float Seconds) {
     auto* Effect = NewObject<UMassAbilityEffect>();
     Effect->Effect = Buff;
     auto* Profile = NewObject<UMassAbilityProfile>();
-    const auto Inputs = Layout();
-    Profile->Parameters.Append(Inputs.GetData(), Inputs.Num());
+    Profile->Parameters.Append(Inputs);
     FMassAbilityPreviewEffect Step;
     Step.Effect = Effect;
     Step.WaitSeconds = Seconds;
     return Profile->PreviewSequence({}, {}, {Step}, nullptr, {}, 0.f);
+}
+
+FMassAbilityPreview FMythicTagProjection::Preview(float Seconds) const {
+    return PreviewTimedEffect(Buff, Layout(), Seconds);
+}
+
+FMassAbilityPreview FMythicEffectProjection::Preview(float Seconds) const {
+    return PreviewTimedEffect(Buff, Layout(), Seconds);
 }
 
 bool FMythicEffectProjection::Translate(const UGameplayEffect& Effect, const FMythicStatRegistry& Registry,
@@ -233,20 +341,8 @@ bool FMythicEffectProjection::Bind(const UGameplayEffect& Effect, const FMythicS
     }
     *this = {};
     if (!MythicEffectTranslation::ReadStat(Attribute, Registry, Values[Recipient], Values[Capacity], Error)) return false;
-    const auto Policy = LifetimeOf(Effect);
+    MythicEffectTranslation::BindLifetime(Effect, Buff);
     Buff.ApplicationTag = ApplicationTag;
-    Buff.Lifetime = EMassEffectLifetime(Policy.Lifetime);
-    Buff.Group = EMassEffectGrouping(Policy.Group);
-    Buff.Limit = Policy.Limit;
-    Buff.Overflow = EMassEffectOverflow(Policy.Overflow);
-    Buff.Reapply = EMassEffectReapply(Policy.Reapply);
-    Buff.Expiry = EMassEffectExpiry(Policy.Expiry);
-    Buff.bResetPeriod = Policy.bResetPeriod;
-    Buff.bScaleWithStacks = Effect.bFactorInStackCount;
-    Buff.bExecuteOnApply = Policy.bExecuteOnApply;
-    Buff.Resume = EMassEffectResume(Policy.Resume);
-    Buff.Period.Fixed = Effect.Period.GetValueAtLevel(1.f);
-    Buff.GrantedTags = Effect.GetGrantedTags();
     Buff.Duration.Value = Time;
     const FGameplayTag Capture = bFromEvent ? FGameplayTag{} : Caller;
     if (Buff.Period.Fixed > 0.f) {
