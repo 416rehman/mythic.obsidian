@@ -724,10 +724,8 @@ bool CheckTagTasks(const FTrial &Trial, const FNativeCast &Row) {
     uint64 Sequence = 0;
     int32 Gains = 0, Losses = 0, Singles = 0;
     const auto Observe = [&] {
-        FMassAbilityContext Context = Row.Rule->Context;
-        Kit->AppendTags(Owner, Context.Source);
         const auto Fact = FReactionEvent::Observe(Owner, ++Sequence, Effects.GetTime());
-        Runtime.Dispatch(Batch, Fact, Context, Values, {}, [](const FReactionGrant &, uint64) { return 0.f; },
+        Runtime.Dispatch(Batch, Fact, Row.Rule->Context, Values, {}, [](const FReactionGrant &, uint64) { return 0.f; },
             [&](const FReactionResponse &Response) {
                 if (Response.Grant.Id == Gain.Id) ++Gains;
                 else if (Response.Grant.Id == Loss.Id) ++Losses;

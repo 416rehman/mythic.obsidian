@@ -562,6 +562,7 @@ bool FMythicEventBatch::RunTest(const FString &) {
         Out = {Participant(Group, I), MythicCombat::IncomingFacing(Travel, Frame.GetRotation().GetForwardVector())};
         return !Travel.IsZero();
     };
+    const auto Processing = Group.Manager->NewProcessingScope();
     return TestTrue(TEXT("Prepared values and live Mass lookups agree"),
             UE::MassAbilities::Tests::MeasureEvents(*this, Participant(Group, Count), Inputs, Read))
         && TestEqual(TEXT("No new component needed"), Group.Living->NumActiveHusks(), Held);

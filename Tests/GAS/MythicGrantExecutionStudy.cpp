@@ -163,8 +163,23 @@ struct FSearch {
 };
 
 struct FTimedChain {
+    using FRuntime = UE::MassAbilities::FEffectRuntime;
+
+    struct FJob {
+        int32 Slot;
+        int32 Response;
+    };
+
+    struct FPartition {
+        explicit FPartition(const FMassAbilityProgram &Layout) : Effects(Layout) {}
+        FRuntime Effects;
+        TArray<FJob> Jobs;
+        bool bSucceeded = true;
+    };
+
     FMassAbilityProgram Program;
-    UE::MassAbilities::FEffectRuntime Effects{Program};
+    TArray<TUniquePtr<FPartition>> Partitions;
+    TArray<FReactionResponse> Responses;
     TArray<UE::MassAbilities::FModifierValue> Health;
     TArray<uint64> Last;
     UE::MassAbilities::FParticipant Owner;
@@ -176,8 +191,44 @@ struct FTimedChain {
     TBitArray<> Unavailable;
     int32 Skipped = 0;
 
+    FPartition &For(int32 Target) { return *Partitions[Target % Partitions.Num()]; }
+
+    int32 Num() const {
+        int32 Total = 0;
+        for (const auto &Part : Partitions) Total += Part->Effects.Num();
+        return Total;
+    }
+
+    FTimespan GetTime() const { return Partitions[0]->Effects.GetTime(); }
+
+    SIZE_T WorkingSize() const {
+        SIZE_T Bytes = Partitions.GetAllocatedSize() + Responses.GetAllocatedSize();
+        for (const auto &Part : Partitions) {
+            Bytes += sizeof(FPartition) + Part->Jobs.GetAllocatedSize() + Part->Effects.GetWorkingSize();
+        }
+        return Bytes;
+    }
+
+    template<typename ApplyType>
+    bool Flush(ApplyType &&Apply) {
+        if (Responses.IsEmpty()) return true;
+        ParallelFor(Partitions.Num(), [&](int32 Index) {
+            auto &Part = *Partitions[Index];
+            for (const auto Job : Part.Jobs) {
+                if (!Apply(Job.Slot, Responses[Job.Response], &Part.Effects)) {
+                    Part.bSucceeded = false;
+                    return;
+                }
+            }
+            Part.Jobs.Reset();
+        });
+        Responses.Reset();
+        for (const auto &Part : Partitions) if (!Part->bSucceeded) return false;
+        return true;
+    }
+
     bool Begin(const FPeriodicStatus &Status, const FHistory &Trace, float InitialHealth, const FMassSubjects &Group,
-            int32 Source, int32 First, FText &Error) {
+            int32 Source, int32 First, FText &Error, int32 Requested) {
         SourceIndex = Source;
         Seed = First;
         Owner = Participant(Group, Source);
@@ -198,8 +249,7 @@ struct FTimedChain {
         Spec.Outputs = {{Balance.Key, EMassAbilityOperation::AddBase, -1.f, {}, {}, true}};
         const auto Specs = MakeArrayView(&Spec, 1);
         if (!FMassAbilityAmount::ReadTime(Status.Period, Period) || Period.IsZero()
-            || !Program.Compile(MakeArrayView(&Balance, 1), {}, Error, Specs)
-            || !Effects.Compile(Specs, Error)) return false;
+            || !Program.Compile(MakeArrayView(&Balance, 1), {}, Error, Specs)) return false;
 
         UE::MassAbilities::FModifierValue Base{};
         FMassAbilityWorkspace Work;
@@ -207,12 +257,20 @@ struct FTimedChain {
         const int32 Count = Group.Subjects.Num();
         Health.Init(Base, Count);
         Last.SetNumZeroed(Count);
-        Effects.Reserve(Count, 1);
-        Effects.ReserveCaptures(0, Count);
-        return Apply({0, Owner, Participant(Group, First), 0}, First, Initial, float(Initial.Remaining));
+        const int32 Parts = FMath::Min(Count, Requested);
+        Partitions.Reserve(Parts);
+        for (int32 I = 0; I < Parts; ++I) {
+            auto &Effects = Partitions.Add_GetRef(MakeUnique<FPartition>(Program))->Effects;
+            if (!Effects.Compile(Specs, Error)) return false;
+            const int32 Size = 1 + (Count - 1 - I) / Parts;
+            Effects.Reserve(Size, 1);
+            Effects.ReserveCaptures(0, Size);
+        }
+        return Apply(For(First).Effects, {0, Owner, Participant(Group, First), 0}, First, Initial, float(Initial.Remaining));
     }
 
-    bool Apply(UE::MassAbilities::FEffectRequest Request, int32 Index, const FMythicStatusSpill &Row, float Duration) {
+    bool Apply(FRuntime &Effects, UE::MassAbilities::FEffectRequest Request, int32 Index,
+            const FMythicStatusSpill &Row, float Duration) {
         using namespace UE::MassAbilities;
         if (Request.Definition != 0 || Request.Source != Owner || Health[Index].Current <= 0.f) return false;
         // The status roll already includes stacking. Each reapplication replaces the pulse's captured amount.
@@ -226,12 +284,12 @@ struct FTimedChain {
         const auto Expected = Event.PreviousStacks ? EEffectChange::Reapplied : EEffectChange::Applied;
         if (Event.Change != Expected || Spec.Source != Owner || Spec.Target != Request.Target || Spec.Stacks != Row.Stacks
             || Spec.Context != Request.Context || Event.PreviousContext != Last[Index] || Spec.Period != Period
-            || !Resolve(Delivery, Index)) return false;
+            || !Resolve(Effects, Delivery, Index)) return false;
         Last[Index] = Request.Context;
         return !Tag.IsValid() || Effects.CountTag(Request.Target, Tag) == 1;
     }
 
-    bool Resolve(const UE::MassAbilities::FEffectDelivery &Delivery, int32 Index, float Damage = 0.f) {
+    bool Resolve(FRuntime &Effects, const UE::MassAbilities::FEffectDelivery &Delivery, int32 Index, float Damage = 0.f) {
         FGameplayTag Signal;
         const float Before = Health[Index].Base;
         bool bChanged = false;
@@ -242,11 +300,8 @@ struct FTimedChain {
         return bChanged == (Damage > 0.f) && !Signal.IsValid();
     }
 
-    bool Advance(const FMassSubjects &Group, const FHistory &Trace, TArray<int32> &Victims, double &Time) {
+    bool Drain(FRuntime &Effects, const FMassSubjects &Group, const FHistory &Trace, TArray<int32> &Victims, FTimespan Due) {
         using namespace UE::MassAbilities;
-        const FTimespan Due = Effects.GetTime() + Period;
-        const int32 Before = Skipped;
-        Victims.Reset();
         FEffectDelivery Delivery;
         while (Effects.Poll(Due, Delivery)) {
             const auto &Event = Delivery.Get();
@@ -265,19 +320,29 @@ struct FTimedChain {
             if (!Group.Matches(Index)) return false;
             const auto &Row = Trace.Groups[Index];
             if (Event.Change == EEffectChange::Removed) {
-                if (Health[Index].Current > 0.f || !Resolve(Delivery, Index)
+                if (Health[Index].Current > 0.f || !Resolve(Effects, Delivery, Index)
                     || (Tag.IsValid() && Effects.CountTag(Spec.Target, Tag))) return false;
                 continue;
             }
             if (Event.Change != EEffectChange::Executed || Row.Stacks != Spec.Stacks || Health[Index].Current <= 0.f
-                || !Resolve(Delivery, Index, Row.Damage) || Health[Index].Current > 0.f
+                || !Resolve(Effects, Delivery, Index, Row.Damage) || Health[Index].Current > 0.f
                 || !Effects.Remove(Event.Effect.Handle)) return false;
             ++Pulses;
             Victims.Add(Index);
         }
+        return Effects.Num() == 0 && Effects.GetTime() == Due;
+    }
+
+    bool Advance(const FMassSubjects &Group, const FHistory &Trace, TArray<int32> &Victims, double &Time) {
+        const FTimespan Due = GetTime() + Period;
+        const int32 Before = Skipped;
+        Victims.Reset();
+        for (const auto &Part : Partitions) {
+            if (!Drain(Part->Effects, Group, Trace, Victims, Due)) return false;
+        }
         Victims.Sort();
         Time = Due.GetTotalSeconds();
-        return Effects.Num() == 0 && (!Victims.IsEmpty() || Skipped > Before);
+        return !Victims.IsEmpty() || Skipped > Before;
     }
 };
 
@@ -538,10 +603,10 @@ struct FChain {
               Roll(*Chain.Status, Origin(Stats, Chain.Incident, Chain.Grant.Branch), Chain.Grant.Rule.Duration, Effect.Limit),
               Timed(Runtime), bBatch(bShared) {}
 
-        bool Pending() const { return Timed ? Timed->Effects.Num() > 0 : !Victims.IsEmpty(); }
+        bool Pending() const { return Timed ? Timed->Num() > 0 : !Victims.IsEmpty(); }
     };
 
-    bool Begin(FSequence &Run, FHistory &Trace, FText &Error) {
+    bool Begin(FSequence &Run, FHistory &Trace, FText &Error, int32 EffectParts = 1) {
         if (!Grant.Reaction.Give(Group, Source, Incident.IncidentId, Bodies.Num())) return false;
         Run.Causes.SetNum(Bodies.Num());
         if (Run.bBatch) {
@@ -552,7 +617,7 @@ struct FChain {
         auto &Initial = Trace.Groups[FirstVictim];
         Initial.Source = Grant.Owner;
         if (!Run.Effect.Record(Initial, Incident, 0., Run.Roll.Resolve(Incident, 0, 0, 0.f, -1.f))) return false;
-        return !Run.Timed || Run.Timed->Begin(Run.Effect, Trace, StartingHealth(), Group, Source, FirstVictim, Error);
+        return !Run.Timed || Run.Timed->Begin(Run.Effect, Trace, StartingHealth(), Group, Source, FirstVictim, Error, EffectParts);
     }
 
     struct FPreparation {
@@ -663,6 +728,23 @@ struct FChain {
             if (!Preparation->Prepare(*this, Run, Trace.Waves)) return false;
             Trace.QueryMs += (FPlatformTime::Seconds() - Start) * 1000.;
         }
+        // No pulse, external callback or tag-dependent grant can observe this trial's newly scheduled damage until the next wave.
+        const bool bGroupEffects = Run.Timed && Run.Timed->Partitions.Num() > 1 && Run.Victims.Num() > 1;
+        const auto ApplyHit = [&](int32 Slot, const FReactionResponse &Response, FTimedChain::FRuntime *Runtime) {
+            const auto &Hit = Trace.Applications[Slot];
+            const int32 Recipient = Hit.Recipient;
+            auto &Row = Trace.Groups[Recipient];
+            if (!Runtime && !Row.Stacks) Run.Next.Add(Recipient);
+            Row.Source = Grant.Owner;
+            Run.Causes[Recipient] = Response.Cause;
+            const FKey Key = Cause(Hit);
+            const auto Values = Run.Roll.Resolve(Key, Branch(Hit), Row.Stacks, Row.Damage, Row.Control.Get(-1.f));
+            if (!Run.Effect.Record(Row, Key, Time, Values)) return false;
+            if (!Runtime) return true;
+            auto &Effects = *Runtime;
+            const auto Request = Effects.RequestFor(Response, Identities[Recipient].Subject, uint64(Slot) + 1);
+            return Run.Timed->Apply(Effects, Request, Recipient, Row, Values.Duration);
+        };
         for (int32 VictimSlot = 0; VictimSlot < Run.Victims.Num(); ++VictimSlot) {
             const int32 Index = Run.Victims[VictimSlot];
             if (!Group.Matches(Index)) return false;
@@ -679,20 +761,19 @@ struct FChain {
                 Trace.QueryMs += (BeginApply - BeginQuery) * 1000.;
                 const int32 Offset = Trace.Applications.Num();
                 Trace.Append(Index, Run.Targets, Time);
-                for (int32 Slot = Offset; Slot < Trace.Applications.Num(); ++Slot) {
-                    const auto &Hit = Trace.Applications[Slot];
-                    const int32 Recipient = Hit.Recipient;
-                    auto &Row = Trace.Groups[Recipient];
-                    if (!Run.Timed && !Row.Stacks) Run.Next.Add(Recipient);
-                    Row.Source = Grant.Owner;
-                    Run.Causes[Recipient] = Response.Cause;
-                    const FKey Key = Cause(Hit);
-                    const auto Values = Run.Roll.Resolve(Key, Branch(Hit), Row.Stacks, Row.Damage, Row.Control.Get(-1.f));
-                    if (!Run.Effect.Record(Row, Key, Time, Values) || (Run.Timed && !Run.Timed->Apply(
-                            Run.Timed->Effects.RequestFor(Response, Participant(Group, Recipient), uint64(Slot) + 1),
-                            Recipient, Row, Values.Duration))) {
-                        bValid = false;
-                        return false;
+                if (bGroupEffects && !Run.Targets.IsEmpty()) {
+                    auto &Timed = *Run.Timed;
+                    const int32 Trigger = Timed.Responses.Add(Response);
+                    for (int32 Slot = Offset; Slot < Trace.Applications.Num(); ++Slot) {
+                        Timed.For(Trace.Applications[Slot].Recipient).Jobs.Add({Slot, Trigger});
+                    }
+                } else {
+                    for (int32 Slot = Offset; Slot < Trace.Applications.Num(); ++Slot) {
+                        auto *Effects = Run.Timed ? &Run.Timed->For(Trace.Applications[Slot].Recipient).Effects : nullptr;
+                        if (!ApplyHit(Slot, Response, Effects)) {
+                            bValid = false;
+                            return false;
+                        }
                     }
                 }
                 Trace.ComposeMs += (FPlatformTime::Seconds() - BeginApply) * 1000.;
@@ -700,6 +781,11 @@ struct FChain {
             };
             const auto Result = Grant.Deliver(Group, Trace.Groups[Index].Source, Index, Time, Run.Causes[Index], Apply);
             if (!bValid || (Result != EDelivery::Applied && Result != EDelivery::Rejected)) return false;
+        }
+        if (bGroupEffects) {
+            const double BeginApply = FPlatformTime::Seconds();
+            if (!Run.Timed->Flush(ApplyHit)) return false;
+            Trace.ComposeMs += (FPlatformTime::Seconds() - BeginApply) * 1000.;
         }
         if (!Run.Timed) {
             Run.Next.Sort();
@@ -711,7 +797,7 @@ struct FChain {
     }
 
     bool Advance(FSequence &Run, FHistory &Trace, FTimespan Through, FPreparation *Preparation = nullptr) {
-        while (Run.Pending() && (!Run.Timed || Run.Timed->Effects.GetTime() + Run.Timed->Period <= Through)) {
+        while (Run.Pending() && (!Run.Timed || Run.Timed->GetTime() + Run.Timed->Period <= Through)) {
             if (!Step(Run, Trace, Preparation)) return false;
         }
         return true;
@@ -775,7 +861,7 @@ struct FIslandChain::FState {
                 if (!History.Applications.IsValidIndex(Next)) return false;
                 const auto &Hit = History.Applications[Next++];
                 if (Hit.Victim != Victim || Hit.Rank != Rank || Hit.Recipient != Wanted[Rank]
-                    || Hit.Time != Timed.Effects.GetTime().GetTotalSeconds()) return false;
+                    || Hit.Time != Timed.GetTime().GetTotalSeconds()) return false;
             }
         }
         return Next == History.Applications.Num();
@@ -795,10 +881,10 @@ struct FIslandChain::FState {
         Batch.ResolveMs = (Resolved - Begin) * 1000.;
         Batch.VerifyMs = (FPlatformTime::Seconds() - Resolved) * 1000.;
         Batch.Applications = History.Applications.Num() - First;
-        Batch.Pending = Timed.Effects.Num();
+        Batch.Pending = Timed.Num();
         Batch.Cancelled = Timed.Skipped - Before;
         Batch.Wave = History.Waves;
-        Batch.Time = (Start + Timed.Effects.GetTime()).GetTicks();
+        Batch.Time = (Start + Timed.GetTime()).GetTicks();
         Batch.Pulses.Reset(Run->Victims.Num());
         for (const int32 Victim : Run->Victims) {
             const auto Context = Timed.Last[Victim];
@@ -829,7 +915,7 @@ bool FIslandChain::Start(FTimespan At, FText &Error) {
 bool FIslandChain::Advance(FTimespan Through, TFunctionRef<void(const FChainWave &)> Publish) {
     if (!State || !State->Run) return true;
     while (State->Run->Pending()
-        && State->Timed.Effects.GetTime() + State->Timed.Period <= Through - State->Start) {
+        && State->Timed.GetTime() + State->Timed.Period <= Through - State->Start) {
         if (!State->Step()) return false;
         Publish(State->Batch);
     }
@@ -967,11 +1053,11 @@ struct FTrial : FChain {
     }
 
     bool Project(FAutomationTestBase &Test, FHistory &Trace, const TSharedRef<FMythicAbilityActionSource> &Stats,
-                 bool bBatch, FTimedChain *Timed, bool bStepFrames = false, int32 Partitions = 1) {
+                 bool bBatch, FTimedChain *Timed, bool bStepFrames = false, int32 Partitions = 1, int32 EffectParts = 1) {
         Query.Capture(*World, FMythicCombatQueryContext::EActorQueries::Direct);
         FSequence Run(*this, Stats, Timed, bBatch);
         FText Error;
-        if (!Begin(Run, Trace, Error)) {
+        if (!Begin(Run, Trace, Error, EffectParts)) {
             if (!Error.IsEmpty()) Test.AddError(Error.ToString());
             return false;
         }
@@ -989,10 +1075,10 @@ struct FTrial : FChain {
         if (!Advance(Run, Trace, Due) || Trace.Deaths.Num() != 1 || !Advance(Run, Trace, Due)
             || Trace.Deaths.Num() != 1) return false;
         while (Run.Pending()) {
-            const auto Now = Timed->Effects.GetTime();
+            const auto Now = Timed->GetTime();
             const auto Late = Now + Due + Due + Due;
-            if (!Advance(Run, Trace, Late) || Timed->Effects.GetTime() <= Now
-                || (Run.Pending() && Timed->Effects.GetTime() != Late)) return false;
+            if (!Advance(Run, Trace, Late) || Timed->GetTime() <= Now
+                || (Run.Pending() && Timed->GetTime() != Late)) return false;
         }
         return true;
     }
@@ -1076,6 +1162,14 @@ struct FTrial : FChain {
             const auto &A = Oracle.Deaths[Index];
             const auto &B = Trace.Deaths[Index];
             if (A.Subject != B.Subject || A.Time != B.Time) return false;
+            if (Oracle.Groups.IsEmpty()) continue;
+            const auto &Expected = Oracle.Groups[A.Subject];
+            const auto &Actual = Trace.Groups[B.Subject];
+            if (Expected.Source != Actual.Source || Expected.Activation != Actual.Activation || Expected.Rolls != Actual.Rolls
+                || Expected.Branch != Actual.Branch || Expected.Stacks != Actual.Stacks || Expected.Damage != Actual.Damage
+                || Expected.Control != Actual.Control || Expected.Remaining != Actual.Remaining
+                || Expected.FirstPulse != Actual.FirstPulse || Expected.Period != Actual.Period
+                || Expected.Status != Actual.Status || Expected.GrantedState != Actual.GrantedState) return false;
         }
         return true;
     }
@@ -1114,44 +1208,47 @@ struct FTrial : FChain {
         FHistory Trace;
         int32 Partitions = 1;
         FParse::Value(FCommandLine::Get(), TEXT("MythicStudyPartitions="), Partitions);
-        if (Partitions < 1) return false;
-        enum class EMethod { Separate, Shared, Scheduled, Parallel };
-        constexpr EMethod Methods[]{EMethod::Separate, EMethod::Shared, EMethod::Scheduled, EMethod::Parallel};
-        const int32 Count = UE_ARRAY_COUNT(Methods) - (Partitions == 1);
+        int32 EffectParts = 1;
+        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyEffectPartitions="), EffectParts);
+        if (Partitions < 1 || EffectParts < 1) return false;
+        const auto Replay = [&](int32 Parts) {
+            FTimedChain Runtime;
+            FHistory Stepped;
+            if (!Test.TestTrue(TEXT("Drain every elapsed deadline once across late and repeated frames"),
+                    Project(Test, Stepped, Stats, true, &Runtime, true, 1, Parts))
+                || !Matches(Test, Oracle, Stepped)
+                || !Test.TestEqual(TEXT("One pulse per death after hitches"), Runtime.Pulses, Stepped.Deaths.Num())) return false;
+            if (Oracle.Groups.IsEmpty()) Oracle.Groups = MoveTemp(Stepped.Groups);
+            return true;
+        };
+        if (!Replay(1) || (EffectParts > 1 && !Replay(EffectParts))) return false;
+        enum class EMethod { Separate, Shared, Scheduled, Parallel, Grouped };
+        TArray<EMethod, TInlineAllocator<5>> Methods{EMethod::Separate, EMethod::Shared, EMethod::Scheduled};
+        if (Partitions > 1) Methods.Add(EMethod::Parallel);
+        if (EffectParts > 1) Methods.Add(EMethod::Grouped);
+        const int32 Count = Methods.Num();
         for (int32 Pass = 0; Pass < Repeats; ++Pass) {
             for (int32 Run = 0; Run < Count; ++Run) {
                 const auto Method = Methods[(Pass + Run) % Count];
                 Trace = {};
                 TOptional<FTimedChain> Timed;
-                const bool bParallel = Method == EMethod::Parallel;
+                const bool bGrouped = Method == EMethod::Grouped;
+                const bool bParallel = bGrouped || Method == EMethod::Parallel;
                 if (bParallel || Method == EMethod::Scheduled) Timed.Emplace();
                 const double Begin = FPlatformTime::Seconds();
                 if (!Test.TestTrue(TEXT("Resolve every status in the chain"),
                     Project(Test, Trace, Stats, Method != EMethod::Separate,
-                            Timed ? &Timed.GetValue() : nullptr, false, bParallel ? Partitions : 1))) return false;
+                            Timed ? &Timed.GetValue() : nullptr, false, bParallel ? Partitions : 1, bGrouped ? EffectParts : 1))) return false;
                 const double Seconds = FPlatformTime::Seconds() - Begin;
                 if (!Matches(Test, Oracle, Trace)) return false;
                 if (Timed && !Test.TestEqual(TEXT("Every death came from one scheduled execution"), Timed->Pulses, Trace.Deaths.Num())) return false;
-                const TCHAR *Name = bParallel ? TEXT("parallel") : Timed ? TEXT("scheduled")
+                const TCHAR *Name = bGrouped ? TEXT("grouped") : bParallel ? TEXT("parallel") : Timed ? TEXT("scheduled")
                     : Method == EMethod::Shared ? TEXT("shared") : TEXT("single");
                 Test.AddInfo(FString::Printf(TEXT("GrantStudy method=%s pass=%d projection_ms=%.4f worst_wave_ms=%.4f queries=%d search_ms=%.4f status_ms=%.4f runtime_bytes=%llu shared_candidates=%lld narrow=%d retry=%d ranked=%d used=%d extra_bytes=%llu"),
                     Name, Pass, Seconds * 1000., Trace.WorstMs, Trace.Search.Queries, Trace.QueryMs, Trace.ComposeMs,
-                    uint64(Timed ? Timed->Effects.GetWorkingSize() : 0), Trace.Search.Examined, Trace.Search.Narrow, Trace.Search.Retried,
+                    uint64(Timed ? Timed->WorkingSize() : 0), Trace.Search.Examined, Trace.Search.Narrow, Trace.Search.Retried,
                     Trace.Search.Prepared, Trace.Search.Used, uint64(Trace.Search.Scratch)));
             }
-        }
-        FTimedChain Replay;
-        FHistory Stepped;
-        if (!Test.TestTrue(TEXT("Drain every elapsed deadline once across late and repeated frames"),
-                Project(Test, Stepped, Stats, true, &Replay, true))
-            || !Matches(Test, Oracle, Stepped)
-            || !Test.TestEqual(TEXT("One pulse per death after hitches"), Replay.Pulses, Trace.Deaths.Num())) return false;
-        for (const FDeath &Death : Trace.Deaths) {
-            const auto &Expected = Trace.Groups[Death.Subject];
-            const auto &Actual = Stepped.Groups[Death.Subject];
-            if (Expected.Source != Actual.Source || Expected.Activation != Actual.Activation || Expected.Rolls != Actual.Rolls
-                || Expected.Branch != Actual.Branch || Expected.Stacks != Actual.Stacks || Expected.Damage != Actual.Damage
-                || Expected.Control != Actual.Control || Expected.Remaining != Actual.Remaining) return false;
         }
         if (!Test.TestEqual(TEXT("No actors added"), World->GetActorCount(), Actors)) return false;
         if (Native.Living->NumActiveHusks() != Held) return false;

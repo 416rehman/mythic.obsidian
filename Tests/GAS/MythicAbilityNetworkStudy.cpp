@@ -119,7 +119,8 @@ struct FScenario {
     bool bFollowUps = false;
     int32 Stamina = 0;
     int32 FollowCost = 0;
-    float FollowDamage = 0.f;
+    float FollowPower = 0.f;
+    bool bFollowPercent = false;
     float BaseDamage = 0.f;
     float StartingHealth = 0.f;
     float StartingShield = 0.f;
@@ -156,10 +157,13 @@ struct FScenario {
             || !FParse::Value(Args, TEXT("MythicStudyHealth="), StartingHealth) || !FMath::IsFinite(StartingHealth) || StartingHealth <= 0.f
             || !FParse::Value(Args, TEXT("MythicStudyShield="), StartingShield) || !FMath::IsFinite(StartingShield) || StartingShield < 0.f)) return false;
         bFollowUps = FParse::Param(Args, TEXT("MythicStudyFollowUps"));
+        bFollowPercent = FParse::Param(Args, TEXT("MythicStudyFollowPercent"));
+        if (bFollowPercent && !bFollowUps) return false;
         if (bFollowUps && (!bImpacts
             || !FParse::Value(Args, TEXT("MythicStudyStamina="), Stamina) || Stamina < 0 || double(float(Stamina)) != Stamina
             || !FParse::Value(Args, TEXT("MythicStudyFollowCost="), FollowCost) || FollowCost <= 0 || double(float(FollowCost)) != FollowCost
-            || !FParse::Value(Args, TEXT("MythicStudyFollowDamage="), FollowDamage) || !FMath::IsFinite(FollowDamage) || FollowDamage <= 0.f)) return false;
+            || !FParse::Value(Args, TEXT("MythicStudyFollowDamage="), FollowPower) || !FMath::IsFinite(FollowPower) || FollowPower <= 0.f)) return false;
+        if (bFollowPercent) FollowPower /= 100.f;
         bChain = FParse::Param(Args, TEXT("MythicStudyChain"));
         if (bChain && (Hosts != EHosts::Mass || Region(false).Num() < 3)) return false;
         Buff.Reset(LoadClass<UGameplayEffect>(nullptr, MythicEffectStudy::PowerStack));
@@ -401,7 +405,7 @@ struct FCasts {
                 auto &SkillSpec = SkillAsset->Action;
                 SkillSpec.Command = GAS_HIT_TALENT;
                 SkillSpec.Costs.Add({Stat->StatTag, {{}, float(Setup.FollowCost)}});
-                SkillSpec.Tasks.Add({{}, {}, GAS_EVENT_DMG_PRE, EMassAbilityResponse::Complete, {{}, Setup.FollowDamage}});
+                SkillSpec.Tasks.Add({{}, {}, GAS_EVENT_DMG_PRE, EMassAbilityResponse::Complete, {{}, Setup.FollowPower}, Setup.bFollowPercent});
                 Grant->Actions.Add(SkillSpec.Command.GetTagName(), SkillAsset);
                 auto *Trigger = NewObject<UMassAbilityReaction>();
                 auto &Response = Trigger->Reaction;
@@ -574,8 +578,7 @@ struct FImpactBatch {
         Critical = Execution.Multiplier(Settings);
         Minimum = Settings.MinChipDamage;
         if (!Origin || !FMath::IsFinite(Critical) || Critical <= 0.f || !Execution.Compile(Stats, Error)) return false;
-        if (Origin->bChip && (FMath::Min(1.f, Critical) * Setup.BaseDamage < Minimum
-                || (Setup.bFollowUps && Setup.FollowDamage < Minimum))) {
+        if (Origin->bChip && FMath::Min(1.f, Critical) * Setup.BaseDamage < Minimum) {
             Error = FText::FromString(TEXT("Choose base damage above the chip floor for the independent comparison."));
             return false;
         }
@@ -651,7 +654,8 @@ struct FFollowUps {
             if (Event.Source != Source.Subject || Event.Target != Target || Event.Handle.Input != Source.FollowRequests) return false;
             bComplete = Event.Stage == EActionStage::Completed;
             if (Event.Stage != EActionStage::Signal) continue;
-            if (Event.Tag != GAS_EVENT_DMG_PRE || Event.Magnitude != Setup.FollowDamage
+            const float Expected = Setup.bFollowPercent ? Damage * Setup.FollowPower : Setup.FollowPower;
+            if (Event.Tag != GAS_EVENT_DMG_PRE || Event.Magnitude != Expected || (Impacts.Origin->bChip && Expected < Impacts.Minimum)
                 || !Impacts.Apply(Index, Source, Event.Magnitude, Absorbed, Injury)) return false;
             ++Signals;
             ++(bLocal ? Nearby : Distant);
@@ -684,6 +688,7 @@ struct FContactStudy {
     bool bProtected = false;
 
     bool Protect(FCasts &Casts, FCastSource &Npc, TConstArrayView<FRecord> Records, bool bEquip) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MassAbility_Ward);
         if (bProtected == bEquip) return false;
         FBindings Defender;
         if (!Defender.Initialize(*Casts.Loadout, Casts.Work)) return false;
@@ -711,6 +716,7 @@ struct FContactStudy {
 
     bool Strike(const FScenario &Setup, FCasts &Casts, FCastSource &Source, const FVector &From,
                 TConstArrayView<FRecord> Records) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MassAbility_Strike);
         if (!Casts.Loadout->Capture(Source.Subject, {}, Source.Sets.Values, Launch)) return false;
         const bool bPlayer = Source.Subject == Caster;
         const bool bTalent = Source.Sets.Talent.IsValid();
@@ -1232,6 +1238,7 @@ struct FRun {
     }
 
     void PublishAll() {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MassAbility_Publish);
         if ((Stage == Active || Stage == Expired) && SentStacks != ActiveStacks) {
             SentStacks = ActiveStacks;
             UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy sent_layers=%d at=%.6f"), ActiveStacks, FPlatformTime::Seconds());
@@ -1296,6 +1303,7 @@ struct FRun {
     }
 
     bool ApplyRows(const FCastSource &Source) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MassAbility_ApplyRows);
         for (int32 I = 0; I < Recipients.Num(); ++I) {
             auto &Record = Recipients[I];
             if (Record.bUnavailable) continue;
@@ -1333,6 +1341,7 @@ struct FRun {
     }
 
     bool CheckRecipients(const FCastSource &Source) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MassAbility_Eligibility);
         const auto &Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
         for (int32 I = 0; I < Recipients.Num(); ++I) {
             auto &Record = Recipients[I];
@@ -1372,6 +1381,7 @@ struct FRun {
     }
 
     bool Activate(FCastSource &Source, int32 Cost, int64 Received) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MassAbility_Cast);
         if ((Setup.Hosts == EHosts::Mass && Effects.Runtime.GetTime().GetTicks() != Received)
             || Casts.Loadout->Actions.GetTime().GetTicks() != Received) return false;
         const FActionRequest Input{Source.Subject, Caster, Source.Sets.Command, ++Source.Attempts};
@@ -1474,6 +1484,7 @@ struct FRun {
             UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy paid_signals=%d sets_removed=%d unpaid=%d stacks_in_flight=%d"),
                 Casts.PaidSignals, Casts.Revocations, Casts.DeniedCosts, Setup.Limit);
             if (Setup.bChain) {
+                TRACE_CPUPROFILER_EVENT_SCOPE(MassAbility_ChainStart);
                 FText Error;
                 if (!Chain.Start(FTimespan(Received), Error)) {
                     UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy chain failed to start. %s"), *Error.ToString());
