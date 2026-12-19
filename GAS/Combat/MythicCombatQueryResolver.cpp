@@ -64,7 +64,14 @@ struct FMythicCombatQueryContext::FMassQueryRunner {
 };
 
 namespace {
+const FMythicCombatQuerySettings &ConfiguredQuerySettings() {
+    if (const auto *Settings = GetDefault<UMythicCombatSettings>()) return Settings->CombatQuery;
+    static const FMythicCombatQuerySettings Empty;
+    return Empty;
+}
+
 struct FQueryServices {
+    const FMythicCombatQuerySettings &Settings;
     const FMassEntityManager *EntityManager = nullptr;
     const FNavigationObstacleHashGrid2D *ObstacleGrid = nullptr;
     const MythicCombat::FLifeStore *Lives = nullptr;
@@ -76,7 +83,6 @@ struct FQueryServices {
     FBox DynamicBroadphaseBounds = FBox(EForceInit::ForceInit);
     uint32 DynamicBroadphaseMask = 0u;
     bool bHasDynamicBroadphase = false;
-    FMythicCombatQuerySettings Settings;
     float GridExtraPadCm = 0.0f;
 
     void BindLives(const UMythicActionEventSubsystem *Events) {
@@ -100,7 +106,7 @@ struct FFilteredMassMatch {
 };
 
 FQueryServices GatherServices(const UWorld &World) {
-    FQueryServices Out;
+    FQueryServices Out{ConfiguredQuerySettings()};
     if (UMythicCombatContactProxySubsystem *Proxy = World.GetSubsystem<UMythicCombatContactProxySubsystem>()) {
         FMythicCombatWorldServices Cached;
         Proxy->ResolveWorldSubsystems(Cached);
@@ -123,23 +129,20 @@ FQueryServices GatherServices(const UWorld &World) {
         Out.BindLives(World.GetSubsystem<UMythicActionEventSubsystem>());
         Out.ProxyActor = UMythicCombatContactProxySubsystem::FindProxyActor(World);
     }
-    if (const UMythicCombatSettings *CombatSettings = GetDefault<UMythicCombatSettings>()) {
-        Out.Settings = CombatSettings->CombatQuery;
-    }
     Out.GridExtraPadCm = Out.Settings.DefaultCapsuleRadiusCm;
     return Out;
 }
 
 FQueryServices ServicesFromContext(const FMythicCombatQueryContext &Context) {
-    FQueryServices Out;
+    const auto *Runner = Context.GetQueryRunner();
+    FQueryServices Out{Runner ? Runner->Settings : ConfiguredQuerySettings()};
     Out.EntityManager = Context.GetEntityManager();
     const UMassNavigationSubsystem *Navigation = Context.GetNavigationSubsystem();
     Out.ObstacleGrid = Navigation ? &Navigation->GetObstacleGrid() : nullptr;
     Out.BindLives(Context.GetActionEventSubsystem());
     Out.ProxyActor = Context.GetProxyActor();
     Out.SnapshotContext = &Context;
-    if (FMythicCombatQueryContext::FMassQueryRunner *Runner = Context.GetQueryRunner()) {
-        Out.Settings = Runner->Settings;
+    if (Runner) {
         Out.GridExtraPadCm = Runner->MaxExtraCapsulePad;
         Out.DynamicBounds = Runner->DynamicBounds;
         Out.DynamicBroadphaseBounds = Runner->DynamicBroadphaseBounds;
@@ -148,8 +151,7 @@ FQueryServices ServicesFromContext(const FMythicCombatQueryContext &Context) {
         Out.ScratchOverlaps = &Runner->ScratchOverlaps;
         Out.ScratchPhysicsHits = &Runner->ScratchPhysicsHits;
     }
-    else if (const UMythicCombatSettings *CombatSettings = GetDefault<UMythicCombatSettings>()) {
-        Out.Settings = CombatSettings->CombatQuery;
+    else {
         Out.GridExtraPadCm = Out.Settings.DefaultCapsuleRadiusCm;
     }
     return Out;
@@ -456,7 +458,7 @@ void FinalizeOutHits(const FVector &SortOrigin, int32 MaxResults, TArray<FMythic
         });
     }
     if (MaxResults > 0 && OutHits.Num() > MaxResults) {
-        OutHits.SetNum(MaxResults);
+        OutHits.SetNum(MaxResults, EAllowShrinking::No);
     }
 }
 
@@ -1229,12 +1231,7 @@ void FMythicCombatQueryContext::Capture(const UWorld &InWorld, EActorQueries Act
     }
 
     EntityManager = Mass ? &Mass->GetEntityManager() : nullptr;
-    if (const UMythicCombatSettings *CombatSettings = GetDefault<UMythicCombatSettings>()) {
-        QueryRunner->Settings = CombatSettings->CombatQuery;
-    }
-    else {
-        QueryRunner->Settings = {};
-    }
+    QueryRunner->Settings = ConfiguredQuerySettings();
     QueryRunner->MaxExtraCapsulePad = 0.0f;
     QueryRunner->DynamicBounds.Reset();
     QueryRunner->DynamicBroadphaseBounds.Init();

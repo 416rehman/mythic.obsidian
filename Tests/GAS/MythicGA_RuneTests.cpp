@@ -39,6 +39,16 @@
 #include "Settings/MythicCombatSettings.h"
 #include "Tests/Combat/MythicTestEffects.h"
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+#include "System/MythicAssetManager.h"
+#include "AssetRegistry/IAssetRegistry.h"
+#include "MassAbilityLoadout.h"
+#include "MassAbilitySet.h"
+#include "GAS/Combat/MythicImpactRules.h"
+#include "GAS/Mounts/MythicTags_Mounts.h"
+#include "NativeGameplayTags.h"
+#include "Tests/GAS/MythicEffectStudy.h"
+#endif
 
 namespace {
 
@@ -78,7 +88,7 @@ UMythicGA_Rune *GrantRuneAbilityTestRune(UAbilitySystemComponent *ASC, TSubclass
     if (!Definition) {
         Definition = NewObject<UMythicRuneDefinition>(ASC);
     }
-    Definition->Ability = AbilityClass;
+    if (Definition->Ability.Get() != AbilityClass.Get()) Definition->Ability = AbilityClass;
     OutHandle = ASC->GiveAbility(FGameplayAbilitySpec(AbilityClass, 1, INDEX_NONE, Definition));
     FGameplayAbilitySpec *Spec = ASC->FindAbilitySpecFromHandle(OutHandle);
     if (!Spec) {
@@ -756,6 +766,311 @@ bool FMythicRuneKillRoutingTest::RunTest(const FString &Parameters) {
     AddInfo(FString::Printf(TEXT("events sent: 6, kills routed: %d"), Rune->KillCount));
     return true;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+UE_DEFINE_GAMEPLAY_TAG_STATIC(RuneTest_KillCredit, "Rune.Automation.KillCredit");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(RuneTest_Work, "Rune.Automation.Work");
+
+static AMythicDamageTestPlayer *SpawnRuneAttackTestPlayer(UWorld *World) {
+    auto *Pawn = AMythicDamageTestPlayer::Spawn(World, 100.f);
+    if (Pawn) Pawn->AbilitySystem->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Pawn));
+    return Pawn;
+}
+
+static UMythicRuneDefinition *FindRuneAbilityTestDefinition(FName Name) {
+    TArray<FAssetData> Assets;
+    UMythicAssetManager::DefinitionRegistry().GetAssetsByClass(
+        UMythicRuneDefinition::StaticClass()->GetClassPathName(), Assets);
+    const auto *Entry = Assets.FindByPredicate([Name](const FAssetData &Asset) { return Asset.AssetName == Name; });
+    return Entry ? Cast<UMythicRuneDefinition>(Entry->GetAsset()) : nullptr;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRuneMotionTest, "Mythic.GAS.MassExperiment.RuneMotion",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicRuneMotionTest::RunTest(const FString &) {
+    using namespace UE::MassAbilities;
+    using namespace MythicCombat;
+    MythicEffectStudy::FCohort Group;
+    if (!Group.Fixture.World) return false;
+    const int32 Held = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Group.Fixture.World->GetNetMode());
+    if (!TestTrue(TEXT("All NPC components are occupied"), Group.Create(2, Held))) return false;
+    auto *Pawn = SpawnRuneAttackTestPlayer(Group.Fixture.World);
+    auto *Definition = FindRuneAbilityTestDefinition(TEXT("Rune_WolfsStride"));
+    if (!TestTrue(TEXT("The character and the movement rune are available"),
+            Pawn && Definition && Definition->Ability && Definition->Parameters.Num() == 1)) return false;
+    auto *ASC = Pawn->AbilitySystem.Get();
+    const auto Attribute = UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute();
+    const float Base = ASC->GetNumericAttribute(Attribute);
+    const float Gain = Definition->GetParameterMidpoint(Definition->Parameters.CreateConstIterator().Key(), 0.f);
+    if (!TestTrue(TEXT("The unrolled rune has a positive critical chance bonus"), Gain > 0.f)) return false;
+
+    auto *Profile = NewObject<UMassAbilityProfile>();
+    Profile->Parameters = {{GAS_HIT_CRITICAL, Base}};
+    auto *Stride = NewObject<UMassAbilitySet>();
+    Stride->Modifiers = NewObject<UMassAbilityRuleSet>();
+    auto &Bonus = Stride->Modifiers->Modifiers.AddDefaulted_GetRef();
+    Bonus.Parameter = GAS_HIT_CRITICAL;
+    Bonus.Magnitude = Gain;
+    FGameplayTagQueryExpression Condition;
+    Condition.AllExprMatch()
+        .AddExpr(FGameplayTagQueryExpression().AllTagsMatch().AddTag(GAS_STATE_MOVING))
+        .AddExpr(FGameplayTagQueryExpression().NoTagsMatch().AddTag(TAG_GAS_State_Mounted));
+    Bonus.Source = FGameplayTagQuery::BuildQuery(Condition);
+
+    auto *Flank = NewObject<UMassAbilitySet>();
+    auto &Rear = Flank->Outcomes.AddDefaulted_GetRef();
+    Rear.Outcome = GAS_HIT_CRITICAL;
+    Rear.Tests.Add({GAS_MEASURE_IMPACT_FACING, EMassMeasureComparison::Below});
+    auto *Talent = NewObject<UMassAbilitySet>();
+    auto &Follow = Talent->Outcomes.AddDefaulted_GetRef();
+    Follow.Outcome = GAS_HIT_TALENT;
+    Follow.RequiresResults = FGameplayTagQuery::MakeQuery_MatchTag(GAS_HIT_CRITICAL);
+    auto *Move = NewObject<UMassAbilitySet>();
+    Move->GrantedTags.AddTag(GAS_STATE_MOVING);
+    auto *Ride = NewObject<UMassAbilitySet>();
+    Ride->GrantedTags.AddTag(TAG_GAS_State_Mounted);
+    const FAbilitySetSource Slots[]{{FGuid(1, 0, 0, 0), Stride}, {FGuid(2, 0, 0, 0), Flank},
+        {FGuid(3, 0, 0, 0), Talent}, {FGuid(4, 0, 0, 0), Move}, {FGuid(5, 0, 0, 0), Ride}};
+    FText Error;
+    auto Kit = FAbilityLoadout::Compile(*Profile, Slots, Error);
+    if (!Kit) {
+        AddError(Error.ToString());
+        return false;
+    }
+
+    const FParticipant Player{1, uint32(Pawn->GetUniqueID())};
+    const auto Agent = MythicEffectStudy::Participant(Group, 0);
+    const auto Target = MythicEffectStudy::Participant(Group, 1);
+    const float SoftCap = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
+    FMassAbilityWorkspace Work;
+    FMythicImpactRules Rules;
+    const FGuid Seed = FGuid::NewDeterministicGuid(Definition->GetPathName());
+    const float BaseChance = DiminishProbability(Base, SoftCap);
+    int32 Checks = 0;
+    for (const auto Owner : {Player, Agent}) {
+        FModifierValue Chance;
+        FModifierInput Roll;
+        FMassAbilityRows Rows{MakeArrayView(&Chance, 1), MakeArrayView(&Roll, 1)};
+        if (!Kit->Initialize(Rows, {}, Work)) return false;
+        const auto Give = [&](int32 I) { return Kit->Give(Owner, Slots[I].Id, Rows, Work); };
+        const auto Take = [&](FGrantHandle Handle) { return Kit->Revoke(Handle, Owner, Rows, Work); };
+        const auto Check = [&](bool bActive, bool bFlank, bool bTalent) {
+            const float Native = ASC->GetNumericAttribute(Attribute);
+            if (!TestEqual(TEXT("The native rune follows movement and mounting"), Native, Base + (bActive ? Gain : 0.f))
+                || !TestTrue(TEXT("The same conditions change the Mass value"), FMath::IsNearlyEqual(Chance.Current, Native))) return false;
+            const float NativeChance = DiminishProbability(Native, SoftCap);
+            int32 FromStride = 0;
+            for (uint32 Index = 0; Index < 256; ++Index) {
+                const FHitRollKey Key{Seed, Index};
+                const float Sample = FHitRolls(Key).Roll(ERollLane::CriticalHit);
+                const bool bNatural = Native > 0.f && RollSucceeds(NativeChance, Sample);
+                FromStride += int32(bNatural && !(Base > 0.f && RollSucceeds(BaseChance, Sample)));
+                for (const bool bRear : {false, true}) {
+                    FMythicHitIntent Intent;
+                    const FVector Origin = bRear ? -FVector::ForwardVector : FVector::ForwardVector;
+                    if (!Rules.Resolve(*Kit, {Owner, Target, {}, Origin, FTransform::Identity},
+                            {Key, {}, MakeArrayView(&Chance.Current, 1), SoftCap}, MakeArrayView(&Intent, 1))) return false;
+                    const bool bCrit = bNatural || (bRear && bFlank);
+                    if (Intent.bEnabled != bCrit || Intent.bOverridden != (bRear && bFlank)
+                        || Rules.Settled.Action.HasTagExact(GAS_HIT_TALENT) != (bCrit && bTalent)) {
+                        AddError(FString::Printf(TEXT("RuneMotion roll %u rear=%d expected critical=%d talent=%d"),
+                            Index, bRear, bCrit, bCrit && bTalent));
+                        return false;
+                    }
+                    ++Checks;
+                }
+            }
+            return TestEqual(TEXT("Only the active rune adds naturally rolled critical hits"), FromStride > 0, bActive);
+        };
+
+        FGameplayAbilitySpecHandle Reference;
+        if (!GrantRuneAbilityTestRune(ASC, Definition->Ability.Get(), Reference, Definition)) return false;
+        const auto Skill = Give(0);
+        const auto Gear = Give(1);
+        const auto Trigger = Give(2);
+        if (!Skill.IsValid() || !Gear.IsValid() || !Trigger.IsValid() || !Check(false, true, true)) return false;
+
+        ASC->AddLooseGameplayTag(GAS_STATE_MOVING);
+        const auto Running = Give(3);
+        if (!Running.IsValid() || !Check(true, true, true) || !Take(Gear) || !Check(true, false, true)) return false;
+        ASC->AddLooseGameplayTag(TAG_GAS_State_Mounted);
+        const auto Mounted = Give(4);
+        if (!Mounted.IsValid() || !Check(false, false, true)) return false;
+        ASC->RemoveLooseGameplayTag(GAS_STATE_MOVING);
+        ASC->RemoveLooseGameplayTag(TAG_GAS_State_Mounted);
+        if (!Take(Running) || !Take(Mounted) || !Check(false, false, true)) return false;
+
+        ASC->AddLooseGameplayTag(GAS_STATE_MOVING);
+        const auto Again = Give(3);
+        if (!Again.IsValid() || !Take(Trigger) || !Check(true, false, false)) return false;
+        ASC->ClearAbility(Reference);
+        if (!Take(Skill) || !Check(false, false, false)) return false;
+        ASC->RemoveLooseGameplayTag(GAS_STATE_MOVING);
+        if (!Take(Again)) return false;
+    }
+    AddInfo(FString::Printf(TEXT("RuneMotion checks=%d base=%g gain=%g occupied=%d"), Checks, Base, Gain, Held));
+    return TestTrue(TEXT("Both NPC identities remain independent of the pool"),
+        Group.Living->NumActiveHusks() == Held && Group.Matches(0) && Group.Matches(1));
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRuneOutcomeTest, "Mythic.GAS.MassExperiment.RuneOutcomes",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicRuneOutcomeTest::RunTest(const FString &) {
+    using namespace UE::MassAbilities;
+    MythicEffectStudy::FCohort Group;
+    if (!Group.Fixture.World) return false;
+    const int32 Held = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Group.Fixture.World->GetNetMode());
+    if (!TestTrue(TEXT("Reserve every combat component for other characters"), Group.Create(2, Held))) return false;
+
+    auto *Pawn = SpawnRuneAttackTestPlayer(Group.Fixture.World);
+    if (!TestNotNull(TEXT("Reference character"), Pawn)) return false;
+    auto *ASC = Pawn->AbilitySystem.Get();
+    FGameplayAbilitySpecHandle Observer;
+    auto *Rune = Cast<UMythicRuneTestSeamAbility>(GrantRuneAbilityTestRune(ASC, UMythicRuneTestSeamAbility::StaticClass(), Observer));
+    if (!TestNotNull(TEXT("The reference rune is listening"), Rune)) return false;
+    auto *Definition = FindRuneAbilityTestDefinition(TEXT("Rune_IronbarkPact"));
+    if (!TestTrue(TEXT("The shipped Ironbark Pact has a rune ability"),
+            Definition && Definition->Ability && Definition->Ability->IsChildOf(UMythicGA_Rune::StaticClass()))) return false;
+
+    auto *Combat = NewObject<UMassAbilitySet>();
+    auto &Enemy = Combat->Outcomes.AddDefaulted_GetRef();
+    Enemy.Outcome = RuneTest_KillCredit;
+    Enemy.Action = FGameplayTagQuery::MakeQuery_MatchTag(GAS_EVENT_KILL);
+
+    auto *Pact = NewObject<UMassAbilitySet>();
+    FGameplayTagContainer Strike;
+    Strike.AddTag(GAS_EVENT_HARVEST_STRUCK);
+    Strike.AddTag(HARVEST_FELLED);
+    auto &Finish = Pact->Outcomes.AddDefaulted_GetRef();
+    Finish.Outcome = RuneTest_KillCredit;
+    Finish.Action = FGameplayTagQuery::MakeQuery_MatchAllTags(Strike);
+    auto &WorkBonus = Pact->Outcomes.AddDefaulted_GetRef();
+    WorkBonus.Outcome = RuneTest_Work;
+    WorkBonus.Action = FGameplayTagQuery::MakeQuery_MatchTag(GAS_EVENT_HARVEST_STRUCK);
+    WorkBonus.Source = FGameplayTagQuery::MakeQuery_MatchNoTags(FGameplayTagContainer(GAS_STATE_HEALTH_LOW));
+
+    auto *Listeners = NewObject<UMassAbilitySet>();
+    const auto Watch = [&](FName Key, FGameplayTag Event, FGameplayTag Response) -> FMassReactionSpec & {
+        auto *Asset = NewObject<UMassAbilityReaction>();
+        Asset->Reaction.Listen = Event;
+        Asset->Reaction.Response = Response;
+        Listeners->Reactions.Add(Key, Asset);
+        return Asset->Reaction;
+    };
+    auto &Follow = Watch(TEXT("Rune"), GAS_EVENT_KILL.GetTag().RequestDirectParent(), RuneTest_KillCredit);
+    Follow.bIncludeChildren = true;
+    Follow.Action = FGameplayTagQuery::MakeQuery_MatchTag(RuneTest_KillCredit);
+    Watch(TEXT("Bounty"), GAS_EVENT_KILL, GAS_EVENT_KILL);
+    Watch(TEXT("Work"), GAS_EVENT_HARVEST_STRUCK, GAS_EVENT_HARVEST_STRUCK);
+
+    auto *Wounded = NewObject<UMassAbilitySet>();
+    Wounded->GrantedTags.AddTag(GAS_STATE_HEALTH_LOW);
+    const FAbilitySetSource Slots[]{{FGuid(1, 0, 0, 0), Combat}, {FGuid(2, 0, 0, 0), Listeners},
+        {FGuid(3, 0, 0, 0), Pact}, {FGuid(4, 0, 0, 0), Pact}, {FGuid(5, 0, 0, 0), Wounded}};
+    FText Error;
+    auto Kit = FAbilityLoadout::Compile(*NewObject<UMassAbilityProfile>(), Slots, Error);
+    if (!Kit) {
+        AddError(Error.ToString());
+        return false;
+    }
+
+    const FParticipant Player{1, uint32(Pawn->GetUniqueID())};
+    const FParticipant Agent = MythicEffectStudy::Participant(Group, 0);
+    const FParticipant Target = MythicEffectStudy::Participant(Group, 1);
+    FMassAbilityWorkspace Work;
+    FReactionBatch Batch;
+    FOutcomeSelection Choice;
+    uint64 Sequence = 0;
+    int32 Credits = 0, Bounties = 0, Strikes = 0;
+    for (const auto Owner : {Player, Agent}) {
+        const auto Equip = [&](int32 Slot) { return Kit->Give(Owner, Slots[Slot].Id, {}, Work); };
+        if (!TestTrue(TEXT("Equip the general rules and the three listeners"),
+                Equip(0).IsValid() && Equip(1).IsValid())) return false;
+        const auto Check = [&](FGameplayTag Type, bool bFelled, bool bKill, bool bWork) {
+            FGameplayEventData Payload;
+            Payload.EventTag = Type;
+            if (bFelled) Payload.InstigatorTags.AddTag(HARVEST_FELLED);
+            const int32 Before = Rune->KillCount;
+            ASC->HandleGameplayEvent(Type, &Payload);
+            if (!TestEqual(TEXT("Native rune credit"), Rune->KillCount - Before, int32(bKill))) return false;
+
+            FMassAbilityContext Context;
+            Context.Action = Payload.InstigatorTags;
+            Context.Action.AddTag(Type);
+            if (!TestTrue(TEXT("Both characters resolve the same event rules"), Kit->Decide(Owner, Target, Context, {}, Choice))) return false;
+            Choice.Apply(Context.Action);
+            if (!TestEqual(TEXT("Work bonus follows its own conditions"), Context.Action.HasTagExact(RuneTest_Work), bWork)) return false;
+
+            const FReactionEvent Fact{Owner, Target, Type, ++Sequence, {}};
+            int32 Count = 0;
+            FGameplayTagContainer Received;
+            const auto Dispatch = [&] {
+                return Kit->Reactions.Dispatch(Batch, Fact, Context, {}, {}, [](auto, auto) { return 0.f; },
+                    [&](const FReactionResponse &Response) {
+                        ++Count;
+                        Received.AddTag(Response.Tag);
+                        Credits += Response.Tag == RuneTest_KillCredit;
+                        Bounties += Response.Tag == GAS_EVENT_KILL;
+                        Strikes += Response.Tag == GAS_EVENT_HARVEST_STRUCK;
+                        return Response.Grant.Owner == Owner && Response.Target == Owner;
+                    });
+            };
+            const bool bHarvest = Type == GAS_EVENT_HARVEST_STRUCK;
+            const bool bEnemy = Type == GAS_EVENT_KILL;
+            const int32 Expected = int32(bKill) + int32(bEnemy) + int32(bHarvest);
+            return TestTrue(TEXT("Only subscribers to this event or its final result respond"),
+                    Dispatch() == (Expected ? EDelivery::Applied : EDelivery::Ineligible) && Count == Expected
+                    && Received.HasTagExact(RuneTest_KillCredit) == bKill && Received.HasTagExact(GAS_EVENT_KILL) == bEnemy
+                    && Received.HasTagExact(GAS_EVENT_HARVEST_STRUCK) == bHarvest)
+                && TestTrue(TEXT("Replaying this event pays nothing"), Dispatch() == EDelivery::Replay && Count == Expected);
+        };
+
+        if (!Check(GAS_EVENT_HARVEST_STRUCK, true, false, false) || !Check(GAS_EVENT_KILL, false, true, false)) return false;
+        const auto CurrentWork = [&] { return ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetHarvestWorkMultiplierAttribute()); };
+        const float BaseWork = CurrentWork();
+        FGameplayAbilitySpecHandle Reference;
+        if (!TestTrue(TEXT("Equipping the real rune enables the native rule and work bonus"),
+                GrantRuneAbilityTestRune(ASC, Definition->Ability.Get(), Reference, Definition)
+                && ASC->HasMatchingGameplayTag(RUNE_RULE_FELLEDISKILL) && CurrentWork() > BaseWork)) return false;
+        const float EquippedWork = CurrentWork();
+        const auto First = Equip(2);
+        if (!TestTrue(TEXT("Equip one source"), First.IsValid())
+            || !Check(GAS_EVENT_HARVEST_STRUCK, false, false, true)
+            || !Check(GAS_EVENT_HARVEST_STRUCK, true, true, true)
+            || !Check(GAS_EVENT_ITEM_ACQUIRED, true, false, false)) return false;
+
+        const auto Second = Equip(3);
+        if (!TestTrue(TEXT("Grant the same rule from another slot"), Second.IsValid())
+            || !Check(GAS_EVENT_HARVEST_STRUCK, true, true, true)
+            || !TestTrue(TEXT("Remove one copy in each order"), Kit->Revoke(Owner == Player ? First : Second, Owner, {}, Work))
+            || !Check(GAS_EVENT_KILL, false, true, false)) return false;
+        ASC->AddLooseGameplayTag(GAS_STATE_HEALTH_LOW);
+        const auto Low = Equip(4);
+        if (!TestTrue(TEXT("Low health does not unequip the rule"), Low.IsValid() && ASC->HasMatchingGameplayTag(RUNE_RULE_FELLEDISKILL))
+            || !Check(GAS_EVENT_HARVEST_STRUCK, true, true, false)) return false;
+        const float LowWork = CurrentWork();
+        ASC->RemoveLooseGameplayTag(GAS_STATE_HEALTH_LOW);
+        if (!TestTrue(TEXT("Health recovers"), Kit->Revoke(Low, Owner, {}, Work))
+            || !Check(GAS_EVENT_HARVEST_STRUCK, true, true, true)) return false;
+        if (!TestEqual(TEXT("Low health suspends the native work bonus"), LowWork, BaseWork)
+            || !TestEqual(TEXT("The original bonus returns after recovery"), CurrentWork(), EquippedWork)) return false;
+        AddInfo(FString::Printf(TEXT("RuneOutcomes native base=%g low=%g recovered=%g"), BaseWork, LowWork, CurrentWork()));
+
+        ASC->ClearAbility(Reference);
+        if (!TestTrue(TEXT("Removing the last source clears the rule and the work bonus"),
+                Kit->Revoke(Owner == Player ? Second : First, Owner, {}, Work)
+                && !ASC->HasMatchingGameplayTag(RUNE_RULE_FELLEDISKILL) && FMath::IsNearlyEqual(CurrentWork(), BaseWork))
+            || !Check(GAS_EVENT_HARVEST_STRUCK, true, false, false)
+            || !Check(GAS_EVENT_KILL, false, true, false)) return false;
+    }
+    AddInfo(FString::Printf(TEXT("RuneOutcomes events=%llu credits=%d bounties=%d strikes=%d occupied=%d"),
+        Sequence, Credits, Bounties, Strikes, Held));
+    return TestTrue(TEXT("No combat component was borrowed and native rune counts agree"),
+        Credits == Rune->KillCount && Group.Living->NumActiveHusks() == Held && Group.Matches(0) && Group.Matches(1));
+}
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicRuneReadRolledTest,

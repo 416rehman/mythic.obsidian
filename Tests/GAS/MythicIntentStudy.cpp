@@ -19,6 +19,7 @@
 #include "Settings/MythicCombatSettings.h"
 #include "Tests/GAS/MythicAbilityStudyTimings.h"
 #include "Tests/GAS/MythicEffectStudy.h"
+#include "Tests/MassAbilityEventStudy.h"
 
 namespace MythicIntentStudy {
 using namespace UE::MassAbilities;
@@ -511,6 +512,39 @@ bool FMythicIntentStudy::RunTest(const FString &) {
     return TestTrue(TEXT("Load the authored source calculation"), Trial.Load(*this, Repeats))
         && TestTrue(TEXT("Resolve the same intents from Mass attributes"), Trial.Run(*this, Repeats))
         && Trial.CheckMissingStats(*this);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicEventBatch, "Mythic.GAS.MassExperiment.EventBatch",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicEventBatch::RunTest(const FString &) {
+    using namespace MythicEffectStudy;
+    using UE::MassAbilities::Tests::FEventSample;
+    int32 Count = 64;
+    FParse::Value(FCommandLine::Get(), TEXT("AbilityEventCount="), Count);
+    FCohort Group;
+    const int32 Held = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Group.Fixture.World->GetNetMode());
+    if (Count < 1 || Count >= MAX_int32 - Held || !Group.Create(Count + 1, Held) || !Group.CheckRecipients(*this)) return false;
+    const auto &From = Group.Manager->GetFragmentDataChecked<FTransformFragment>(Group.Subjects[Count].Entity).GetTransform();
+    const FVector Origin = From.GetLocation();
+    TArray<FEventSample> Inputs;
+    Inputs.Reserve(Count);
+    for (int32 I = 0; I < Count; ++I) {
+        auto &Pose = Group.Manager->GetFragmentDataChecked<FTransformFragment>(Group.Subjects[I].Entity).GetMutableTransform();
+        const FVector Delta = Pose.GetLocation() - Origin;
+        Pose.SetRotation((I % 2 ? -Delta : Delta).ToOrientationQuat());
+        Inputs.Add({Participant(Group, I), I % 2 ? 1.f : -1.f});
+    }
+    const auto Read = [&](int32 I, FEventSample &Out) {
+        if (!Group.Matches(I)) return false;
+        const auto &Frame = Group.Manager->GetFragmentDataChecked<FTransformFragment>(Group.Subjects[I].Entity).GetTransform();
+        const auto Travel = (Frame.GetLocation() - Origin).GetSafeNormal();
+        Out = {Participant(Group, I), MythicCombat::IncomingFacing(Travel, Frame.GetRotation().GetForwardVector())};
+        return !Travel.IsZero();
+    };
+    return TestTrue(TEXT("Prepared values and live Mass lookups agree"),
+            UE::MassAbilities::Tests::MeasureEvents(*this, Participant(Group, Count), Inputs, Read))
+        && TestEqual(TEXT("No new component needed"), Group.Living->NumActiveHusks(), Held);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicOutcomeSweep, "Mythic.GAS.MassExperiment.OutcomeSweep",

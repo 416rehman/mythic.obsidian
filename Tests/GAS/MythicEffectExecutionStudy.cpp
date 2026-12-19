@@ -30,11 +30,20 @@
 
 namespace MythicEffectStudy {
 struct FBuffAudit {
+    struct FSample {
+        float Amount;
+        float AtLimit = 0.f;
+    };
+
     const UMythicItemizationDataRegistrySubsystem& Registry;
     int32 Stages = 0;
     int32 NeedsClamp = 0;
+    int32 Refreshed = 0;
+    int32 Deferred = 0;
 
-    bool Exercise(FAutomationTestBase& Test, UMythicAbilitySystemComponent& Reference, const UGameplayEffect& Effect, float Amount) {
+    bool Exercise(FAutomationTestBase& Test, UMythicAbilitySystemComponent& Reference, const UGameplayEffect& Effect,
+                  FSample& Initial, const FSample* Refresh = nullptr) {
+        float Amount = Initial.Amount;
         const auto& Modifier = Effect.Modifiers[0];
         const auto& Attribute = Modifier.Attribute;
         const auto* Template = Attribute.GetAttributeSetClass()->GetDefaultObject<UMythicAttributeSet>();
@@ -42,7 +51,7 @@ struct FBuffAudit {
         const bool bCombine = Effect.GetStackingType() == EGameplayEffectStackingType::AggregateByTarget;
         const int32 Rounds = bCombine ? Effect.GetStackLimitCount() + 1 : 2;
         const FModifierTrial Trial{Effect, Modifier, Amount, 60.f};
-        const auto Native = Trial.MakeSpec(Reference.MakeEffectContext());
+        auto Native = Trial.MakeSpec(Reference.MakeEffectContext());
         using namespace UE::MassAbilities;
         FSustainedTrial Candidate;
         FText Error;
@@ -71,7 +80,7 @@ struct FBuffAudit {
         TArray<FActiveGameplayEffectHandle> Handles;
         const auto Matches = [&](int32 Count) {
             if (!Test.TestEqual(TEXT("Resolved copies"), Subject.Stacks, Count)) return false;
-            const float Raw = Default + Amount * Count;
+            const float Raw = Default + Amount * (!bCombine || Effect.bFactorInStackCount ? Count : FMath::Min(Count, 1));
             const float Current = Subject.Receipt().Current;
             const float Actual = Reference.GetNumericAttribute(Attribute);
             const int32 Stacks = bCombine && !Handles.IsEmpty() ? Reference.GetCurrentStackCount(Handles.Last()) : Handles.Num();
@@ -85,7 +94,14 @@ struct FBuffAudit {
         };
 
         if (!Matches(0)) return false;
+        const int32 Copies = bCombine ? Effect.GetStackLimitCount() : Rounds;
         for (int32 Round = 1; Round <= Rounds; ++Round) {
+            const bool bReplace = Refresh && Round > Copies;
+            if (bReplace) {
+                Amount = Refresh->Amount;
+                Native.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Amount);
+                if (!Candidate.SetMagnitude(Amount)) return false;
+            }
             const auto Handle = Reference.ApplyGameplayEffectSpecToSelf(Native);
             if (!Test.TestTrue(TEXT("A duration grant produced a valid handle"), Handle.IsValid())) return false;
             if (!Candidate.Grant(Subject, {0, {1, 1}, Target, uint64(Round)})) return false;
@@ -96,9 +112,25 @@ struct FBuffAudit {
                 Handles[0] == Handle && Projected[0] == Subject.Handle)) return false;
             if (Round == 1 && !Test.TestTrue(TEXT("Editor preview agrees with the first live application"),
                     FMath::IsNearlyEqual(*Preview, Reference.GetNumericAttribute(Attribute)))) return false;
-            if (!Matches(bCombine ? FMath::Min(Round, Effect.GetStackLimitCount()) : Round)) return false;
+            if (bReplace) {
+                const auto* Live = Reference.GetActiveGameplayEffect(Handle);
+                const float Value = Reference.GetNumericAttribute(Attribute);
+                const float Applied = Subject.Receipt().Current;
+                const float Expected = Amount * (Effect.bFactorInStackCount ? Copies : 1);
+                if (!Test.TestTrue(TEXT("The accepted refresh changes the spec at the same count"),
+                        Live && Reference.GetCurrentStackCount(Handle) == Copies && Subject.Stacks == Copies
+                        && FMath::IsNearlyEqual(Live->Spec.GetModifierMagnitude(0), Expected))
+                    || !Test.TestEqual(TEXT("Mass uses the new per-stack amount immediately"), Applied, Refresh->AtLimit)
+                    || !Test.TestEqual(TEXT("GAS retains the previous attribute until a stack changes"), Value, Initial.AtLimit)) return false;
+                ++Refreshed;
+                if (!FMath::IsNearlyEqual(Applied, Value)) ++Deferred;
+                Test.AddInfo(FString::Printf(TEXT("StackRefresh %s stacks=%d from=%g to=%g GAS=%g Mass=%g"),
+                    *Effect.GetName(), Copies, Initial.Amount, Amount, Value, Applied));
+            } else {
+                if (!Matches(FMath::Min(Round, Copies))) return false;
+                if (Round == Copies) Initial.AtLimit = Subject.Receipt().Current;
+            }
         }
-        const int32 Copies = bCombine ? Effect.GetStackLimitCount() : Rounds;
         for (int32 Left = Copies - 1; Left >= 0; --Left) {
             Reference.RemoveActiveGameplayEffect(Handles.Last(), 1);
             if (!Candidate.Runtime.Remove(Projected.Last(), 1) || !Candidate.Resolve(Subject, Target)) return false;
@@ -897,6 +929,7 @@ bool CompareBuffs(FAutomationTestBase& Test, FCohort& Group, const UMythicItemiz
     FBuffAudit Audit{Stats};
     int32 Converted = 0;
     int32 Review = 0;
+    int32 ReviewStacks = 0;
     TArray<UClass*> Classes;
     if (!ReadEffectCatalogue(Classes)) return false;
     for (auto* Class : Classes) {
@@ -906,6 +939,12 @@ bool CompareBuffs(FAutomationTestBase& Test, FCohort& Group, const UMythicItemiz
         FText Error;
         if (!Projected.Translate(Effect, Stats.GetStatRegistry(), 2.5f, 60.f, Error)) {
             if (Error.IsEmpty() || !Projected.Buff.Modifiers.IsEmpty()) return false;
+            if (Effect.DurationPolicy != EGameplayEffectDurationType::Instant && !Effect.Modifiers.IsEmpty()
+                && Effect.GetStackingType() != EGameplayEffectStackingType::None && Effect.GetStackLimitCount() > 0
+                && !Effect.bDenyOverflowApplication) {
+                ++ReviewStacks;
+                Test.AddInfo(FString::Printf(TEXT("StackRefreshReview %s"), *Name));
+            }
             Test.AddInfo(FString::Printf(TEXT("EffectReview %s %s"), *Name, *Error.ToString()));
             ++Review;
             continue;
@@ -931,14 +970,21 @@ bool CompareBuffs(FAutomationTestBase& Test, FCohort& Group, const UMythicItemiz
             if (!Test.TestTrue(TEXT("A cue needs a presentation binding"), Reject())) return false;
         }
         Test.AddInfo(FString::Printf(TEXT("EffectConverted %s"), *Name));
-        for (const float Amount : {-0.25f, 0.125f, 2.5f}) {
-            if (!Audit.Exercise(Test, *Reference, Effect, Amount)) return false;
+        FBuffAudit::FSample Negative{-0.25f}, Weak{0.125f}, Strong{2.5f};
+        for (auto* Sample : {&Negative, &Weak, &Strong}) {
+            if (!Audit.Exercise(Test, *Reference, Effect, *Sample)) return false;
         }
+        if (Effect.GetStackingType() == EGameplayEffectStackingType::AggregateByTarget
+            && (!Audit.Exercise(Test, *Reference, Effect, Weak, &Strong)
+                || !Audit.Exercise(Test, *Reference, Effect, Strong, &Weak))) return false;
         ++Converted;
     }
     Test.AddInfo(FString::Printf(TEXT("EffectStudy method=buffs classes=%d stages=%d differing_before_attribute_rules=%d review=%d"),
         Converted, Audit.Stages, Audit.NeedsClamp, Review));
-    return Test.TestTrue(TEXT("Compare converted and unsupported effects"), Converted > 0 && Review > 0 && Audit.NeedsClamp > 0);
+    Test.AddInfo(FString::Printf(TEXT("StackRefreshStudy accepted=%d deferred=%d review=%d"),
+        Audit.Refreshed, Audit.Deferred, ReviewStacks));
+    return Test.TestTrue(TEXT("Compare converted effects, changed stacks and unsupported effects"),
+        Converted > 0 && Review > 0 && Audit.NeedsClamp > 0 && Audit.Refreshed > 0 && Audit.Deferred > 0);
 }
 }
 
