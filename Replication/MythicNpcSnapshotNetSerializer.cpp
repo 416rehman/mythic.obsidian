@@ -23,9 +23,24 @@ struct FSnapshotTrial {
     std::atomic<uint64> Matches{0};
     std::atomic<uint64> Different{0};
     std::atomic<uint64> Unstamped{0};
+
+    void Configure(const TCHAR* Option) {
+        FString Setting;
+        if (!FParse::Value(FCommandLine::Get(), Option, Setting)) return;
+        if (Setting == TEXT("reference")) Mode = EMode::Reference;
+        else if (Setting == TEXT("verify")) Mode = EMode::Verify;
+        else if (Setting == TEXT("reuse")) Mode = EMode::Measure;
+    }
+
+    FString Stats() const {
+        if (Mode == EMode::Normal) return {};
+        return FString::Printf(TEXT("calls=%llu matches=%llu different=%llu unstamped=%llu"),
+            Calls.load(), Matches.load(), Different.load(), Unstamped.load());
+    }
 };
 
 FSnapshotTrial Trial;
+FSnapshotTrial Comparison;
 #endif
 
 class FSnapshotSerializer final : private FNetSerializerRegistryDelegates {
@@ -39,6 +54,23 @@ class FSnapshotSerializer final : private FNetSerializerRegistryDelegates {
     }
 
 #if WITH_DEV_AUTOMATION_TESTS
+    static bool CompareSnapshots(FNetSerializationContext& Context, const FNetIsEqualArgs& Args) {
+        const auto& Native = UE_NET_GET_SERIALIZER(FStructNetSerializer);
+        if (!Args.bStateIsQuantized || Context.HasError()) return Native.IsEqual(Context, Args);
+
+        Comparison.Calls.fetch_add(1, std::memory_order_relaxed);
+        const uint64 Current = Stamp(Args.Source0);
+        const uint64 Baseline = Stamp(Args.Source1);
+        if (!Current || !Baseline) Comparison.Unstamped.fetch_add(1, std::memory_order_relaxed);
+        if (!Current || Current != Baseline) return Native.IsEqual(Context, Args);
+
+        Comparison.Matches.fetch_add(1, std::memory_order_relaxed);
+        if (Comparison.Mode == FSnapshotTrial::EMode::Measure) return true;
+        const bool bEqual = Native.IsEqual(Context, Args);
+        if (!bEqual || Context.HasError()) Comparison.Different.fetch_add(1, std::memory_order_relaxed);
+        return bEqual;
+    }
+
     static bool MatchesFreshState(FNetSerializationContext& Context, const FNetQuantizeArgs& Args) {
         const auto& Native = UE_NET_GET_SERIALIZER(FStructNetSerializer);
         const auto* Descriptor = static_cast<const FStructNetSerializerConfig*>(Args.NetSerializerConfig)->StateDescriptor.GetReference();
@@ -87,17 +119,16 @@ class FSnapshotSerializer final : private FNetSerializerRegistryDelegates {
 
     void OnPreFreezeNetSerializerRegistry() override {
 #if WITH_DEV_AUTOMATION_TESTS
-        FString Mode;
-        if (FParse::Value(FCommandLine::Get(), TEXT("MythicNpcQuantization="), Mode)) {
-            if (Mode == TEXT("reference")) Trial.Mode = FSnapshotTrial::EMode::Reference;
-            else if (Mode == TEXT("verify")) Trial.Mode = FSnapshotTrial::EMode::Verify;
-            else if (Mode == TEXT("reuse")) Trial.Mode = FSnapshotTrial::EMode::Measure;
-        }
+        Trial.Configure(TEXT("MythicNpcQuantization="));
+        Comparison.Configure(TEXT("MythicNpcComparison="));
 #endif
         Serializer = UE_NET_GET_SERIALIZER(FStructNetSerializer);
         Serializer.Name = TEXT("MythicNpcSnapshot");
         Serializer.DefaultConfig = &Config;
         Serializer.Quantize = &Quantize;
+#if WITH_DEV_AUTOMATION_TESTS
+        if (Comparison.Mode != FSnapshotTrial::EMode::Normal) Serializer.IsEqual = &CompareSnapshots;
+#endif
         // Deserialization and recycling can replace the state without publishing a local row.
         Serializer.Deserialize = [](FNetSerializationContext& Context, const FNetDeserializeArgs& Args) {
             Stamp(Args.Target) = 0;
@@ -114,6 +145,10 @@ class FSnapshotSerializer final : private FNetSerializerRegistryDelegates {
         Serializer.CloneDynamicState = [](FNetSerializationContext& Context, const FNetCloneDynamicStateArgs& Args) {
             Stamp(Args.Target) = 0;
             UE_NET_GET_SERIALIZER(FStructNetSerializer).CloneDynamicState(Context, Args);
+#if WITH_DEV_AUTOMATION_TESTS
+            if (Comparison.Mode != FSnapshotTrial::EMode::Normal && !Context.HasError())
+                Stamp(Args.Target) = Stamp(Args.Source);
+#endif
         };
         FPropertyNetSerializerInfoRegistry::Register(&Info);
     }
@@ -148,10 +183,11 @@ FSnapshotSerializer SnapshotSerializer;
 
 #if WITH_DEV_AUTOMATION_TESTS
 FString FMythicNpcSnapshot::QuantizationStats() {
-    const auto& Trial = UE::Net::Trial;
-    if (Trial.Mode == UE::Net::FSnapshotTrial::EMode::Normal) return {};
-    return FString::Printf(TEXT("calls=%llu matches=%llu different=%llu unstamped=%llu"),
-        Trial.Calls.load(), Trial.Matches.load(), Trial.Different.load(), Trial.Unstamped.load());
+    return UE::Net::Trial.Stats();
+}
+
+FString FMythicNpcSnapshot::ComparisonStats() {
+    return UE::Net::Comparison.Stats();
 }
 #endif
 #endif

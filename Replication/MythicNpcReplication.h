@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Character/Appearance/MythicAppearanceTypes.h"
+#include "Containers/HashTable.h"
 #include "HierarchicalHashGrid2D.h"
 #include "Mass/MythicNpcFlightPath.h"
 #include "Mass/MythicMassRowEvents.h"
@@ -90,6 +91,7 @@ struct FMythicNpcSnapshot {
     uint64 Publication() const { return Serial; }
 #if UE_WITH_IRIS && WITH_DEV_AUTOMATION_TESTS
     static FString QuantizationStats();
+    static FString ComparisonStats();
 #endif
 
 private:
@@ -219,6 +221,28 @@ public:
     virtual void ProcessClientReplication(FMassExecutionContext& Context, FMassReplicationContext& Replication) override;
 };
 
+#if UE_REPLICATION_COMPILE_SERVER_CODE
+struct FMythicNpcSelection {
+    TArray<FMassEntityHandle> Previous;
+    TArray<FMassArchetypeEntityCollection> Sets;
+    FMassClientHandle Owner;
+
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    static SIZE_T IndexBytes(const FHashTable& Seen) {
+        // Unreal includes the table itself and counts default buckets before the first allocation.
+        if (!Seen.GetIndexSize()) return 0;
+        return (SIZE_T(Seen.GetHashSize()) + Seen.GetIndexSize()) * sizeof(uint32);
+    }
+#endif
+
+    bool Matches(const TArray<FMassEntityHandle>& Candidates) const;
+    bool CanRetain(FMassClientHandle Client, const TArray<FMassEntityHandle>& Candidates) const;
+    void Rebuild(FMassEntityManager& Manager, TArray<FMassEntityHandle>& Candidates,
+        FMassClientHandle Client, FHashTable* Seen = nullptr);
+    void Reset();
+};
+#endif
+
 UCLASS()
 class UMythicNpcGatherProcessor final : public UMassReplicationProcessor {
     GENERATED_BODY()
@@ -233,17 +257,21 @@ private:
     FMassEntityQuery Rows;
 #if UE_REPLICATION_COMPILE_SERVER_CODE
     TArray<FViewerInfo> Viewers;
+    enum class ESelection : uint8 { Fresh, Shared, Retained };
+
     TArray<FMassEntityHandle> Candidates;
-    TArray<FMassEntityHandle> Previous;
-    TArray<FMassArchetypeEntityCollection> Sets;
+    TArray<FMythicNpcSelection> Selections;
+    int32 Current = INDEX_NONE;
     TArray<FSetElementId> Slots;
     TArray<TPair<FMassEntityHandle, FMassReplicatedAgentData>> NewAgents;
     TArray<FMassEntityHandle> Withdrawn;
 
-    bool Gather(FMassEntityManager& Manager, FMassClientReplicationInfo& Client);
+    ESelection Gather(FMassEntityManager& Manager, const FMassClientReplicationInfo& Client, int32 Slot,
+        FMassClientHandle Owner, FHashTable* Seen);
     void Select(FMassExecutionContext& Context, FMassClientReplicationInfo& Client);
     void Send(FMassExecutionContext& Context, FMassClientReplicationInfo& Client, FMassReplicationContext& Replication);
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    FHashTable FirstVisits;
     TArray<TPair<FMassEntityHandle, EMassLOD::Type>> Reference;
     bool ReadReference(FMassExecutionContext& Context, const FMassClientReplicationInfo& Client, FMassClientHandle Handle);
     bool Matches(FMassExecutionContext& Context, const FMassClientReplicationInfo& Client);
@@ -302,6 +330,12 @@ public:
         int64 Different = 0;
         int64 Recipients = 0;
         int64 Offscreen = 0;
+        int64 Retained = 0;
+        int64 SelectionBytes = 0;
+        int64 WorkBytes = 0;
+        int64 Raw = 0;
+        int64 Duplicates = 0;
+        int64 IndexBytes = 0;
     };
     FGatherStats GatherStats;
 #endif

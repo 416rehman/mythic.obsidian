@@ -38,7 +38,61 @@ bool NeedsDefaultReplication(FMassEntityManager& Manager) {
 }
 }
 
-bool UMythicNpcGatherProcessor::Gather(FMassEntityManager& Manager, FMassClientReplicationInfo& Client) {
+bool FMythicNpcSelection::Matches(const TArray<FMassEntityHandle>& Candidates) const {
+    // Removing a different NPC can move these same identities to new positions in their chunk.
+    return !Sets.IsEmpty() && Previous == Candidates
+        && !Sets.ContainsByPredicate([](const auto& Set) { return !Set.IsUpToDate(); });
+}
+
+bool FMythicNpcSelection::CanRetain(FMassClientHandle Client, const TArray<FMassEntityHandle>& Candidates) const {
+    return Client.IsValid() && Owner == Client && Matches(Candidates);
+}
+
+void FMythicNpcSelection::Reset() {
+    Owner = {};
+    Previous.Reset();
+    Sets.Reset();
+}
+
+namespace {
+// The grid and the previous list often name the same NPC. Keep each first appearance so archetype order cannot change.
+void KeepFirstVisit(TConstArrayView<FMassEntityHandle> Raw, TArray<FMassEntityHandle>& Out, FHashTable& Seen) {
+    Out.Reset(Raw.Num());
+    if (Raw.IsEmpty()) return;
+    if (uint32(Raw.Num()) > Seen.GetIndexSize()) {
+        const uint32 Capacity = FMath::RoundUpToPowerOfTwo(uint32(Raw.Num()));
+        Seen.Clear(Capacity, Capacity);
+    } else {
+        Seen.Clear();
+    }
+    for (const auto Entity : Raw) {
+        const auto Hash = GetTypeHash(Entity);
+        uint32 I = Seen.First(Hash);
+        while (Seen.IsValid(I) && Out[I] != Entity) I = Seen.Next(I);
+        if (!Seen.IsValid(I)) Seen.Add(Hash, Out.Add(Entity));
+    }
+}
+}
+
+void FMythicNpcSelection::Rebuild(FMassEntityManager& Manager, TArray<FMassEntityHandle>& Candidates,
+        FMassClientHandle Client, FHashTable* Seen) {
+    Sets.Reset();
+    Swap(Previous, Candidates);
+    if (Seen) {
+        KeepFirstVisit(Previous, Candidates, *Seen);
+        UE::Mass::Utils::CreateEntityCollections(Manager, Candidates, FMassArchetypeEntityCollection::NoDuplicates, Sets);
+    } else {
+        UE::Mass::Utils::CreateEntityCollections(Manager, Previous, FMassArchetypeEntityCollection::FoldDuplicates, Sets);
+    }
+    Owner = Client;
+    // A reserved entity could enter its first chunk without changing any of the recorded chunks.
+    if (Owner.IsValid() && Previous.ContainsByPredicate([&](auto Entity) { return !Manager.IsEntityActive(Entity); })) {
+        Owner = {};
+    }
+}
+
+UMythicNpcGatherProcessor::ESelection UMythicNpcGatherProcessor::Gather(FMassEntityManager& Manager,
+        const FMassClientReplicationInfo& Client, int32 Slot, FMassClientHandle Owner, FHashTable* Seen) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcGather);
     float Range = 0.f;
     Manager.ForEachSharedFragment<FMassReplicationSharedFragment>([&](FMassReplicationSharedFragment& Shared) {
@@ -53,21 +107,22 @@ bool UMythicNpcGatherProcessor::Gather(FMassEntityManager& Manager, FMassClientR
         ReplicationSubsystem->GetGrid().Query(FBox(Viewer.Location - Extent, Viewer.Location + Extent), Candidates);
     }
     Candidates.Append(Client.HandledEntities);
-    // The same handles in a different order can produce different chunk visits.
-    const bool bReuse = !Previous.IsEmpty() && Previous == Candidates
-        && !Sets.ContainsByPredicate([](const auto& Set) { return !Set.IsUpToDate(); });
-    if (!bReuse) {
-        Sets.Reset();
-        UE::Mass::Utils::CreateEntityCollections(Manager, Candidates, FMassArchetypeEntityCollection::FoldDuplicates, Sets);
-        Swap(Previous, Candidates);
+    if (Current != INDEX_NONE && Selections[Current].Matches(Candidates)) {
+        if (Current != Slot) Selections[Slot].Reset();
+        return ESelection::Shared;
     }
-    return bReuse;
+    Current = Slot;
+    auto& Selection = Selections[Slot];
+    if (Selection.CanRetain(Owner, Candidates)) return ESelection::Retained;
+    Selection.Rebuild(Manager, Candidates, Owner, Seen);
+    return ESelection::Fresh;
 }
 
 void UMythicNpcGatherProcessor::Select(FMassExecutionContext& Context, FMassClientReplicationInfo& Client) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcSelect);
-    Slots.Reset(Previous.Num());
-    Rows.ForEachEntityChunkInCollections(Sets, Context, [&](FMassExecutionContext& Chunk) {
+    const auto& Selection = Selections[Current];
+    Slots.Reset(Selection.Previous.Num());
+    Rows.ForEachEntityChunkInCollections(Selection.Sets, Context, [&](FMassExecutionContext& Chunk) {
         auto Agents = Chunk.GetMutableFragmentView<FMassReplicatedAgentFragment>();
         auto Levels = Chunk.GetMutableFragmentView<FMassReplicationLODFragment>();
         for (auto It = Chunk.CreateEntityIterator(); It; ++It) {
@@ -93,7 +148,7 @@ void UMythicNpcGatherProcessor::Send(FMassExecutionContext& Context, FMassClient
     // Keep out-of-range agents only through their last update. The grid will find them again if they return.
     Client.HandledEntities.Reset(Client.AgentsData.Num());
     int32 Row = 0;
-    Rows.ForEachEntityChunkInCollections(Sets, Context, [&](FMassExecutionContext& Chunk) {
+    Rows.ForEachEntityChunkInCollections(Selections[Current].Sets, Context, [&](FMassExecutionContext& Chunk) {
         auto& Shared = Chunk.GetMutableSharedFragment<FMassReplicationSharedFragment>();
         if (Shared.bHasAdjustedDistancesFromCount) {
             const auto Info = Chunk.GetFragmentView<FMassReplicationViewerInfoFragment>();
@@ -131,6 +186,8 @@ void UMythicNpcGatherProcessor::Send(FMassExecutionContext& Context, FMassClient
 bool UMythicNpcGatherProcessor::ReadReference(FMassExecutionContext& Context, const FMassClientReplicationInfo& Client,
         FMassClientHandle Handle) {
     auto& Manager = Context.GetEntityManagerChecked();
+    const auto& Previous = Selections[Current].Previous;
+    const auto& Sets = Selections[Current].Sets;
     TArray<FMassArchetypeEntityCollection> Fresh;
     UE::Mass::Utils::CreateEntityCollections(Manager, Previous, FMassArchetypeEntityCollection::FoldDuplicates, Fresh);
     if (Fresh.Num() != Sets.Num()) return false;
@@ -206,7 +263,7 @@ bool UMythicNpcGatherProcessor::Matches(FMassExecutionContext& Context, const FM
     int32 Row = 0;
     int32 Saved = 0;
     bool bMatch = true;
-    Rows.ForEachEntityChunkInCollections(Sets, Context, [&](FMassExecutionContext& Chunk) {
+    Rows.ForEachEntityChunkInCollections(Selections[Current].Sets, Context, [&](FMassExecutionContext& Chunk) {
         const auto Agents = Chunk.GetFragmentView<FMassReplicatedAgentFragment>();
         const auto Levels = Chunk.GetFragmentView<FMassReplicationLODFragment>();
         for (auto It = Chunk.CreateEntityIterator(); It; ++It) {
@@ -234,23 +291,36 @@ void UMythicNpcGatherProcessor::Execute(FMassEntityManager& Manager, FMassExecut
 #if UE_REPLICATION_COMPILE_SERVER_CODE
     if (GetDefault<UMassReplicationProcessor>()->ShouldAutoAddToGlobalList()) return;
     if (NeedsDefaultReplication(Manager)) {
+        Selections.Reset();
         Super::Execute(Manager, Context);
         return;
     }
     PrepareExecution(Manager);
     const auto& LOD = Context.GetSubsystemChecked<UMassLODSubsystem>();
     FMassReplicationContext Replication(*Manager.GetWorld(), LOD, *ReplicationSubsystem);
+    const auto& Clients = ReplicationSubsystem->GetClientReplicationHandles();
+    Current = INDEX_NONE;
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
     static const bool bVerify = FParse::Param(FCommandLine::Get(), TEXT("MythicVerifyGather"));
+    static const bool bRemember = bVerify || FParse::Param(FCommandLine::Get(), TEXT("MythicRememberGather"));
+    static const bool bDistinct = bVerify || FParse::Param(FCommandLine::Get(), TEXT("MythicDistinctGather"));
+    auto* Seen = bDistinct ? &FirstVisits : nullptr;
     auto* Views = Replication.World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+    Selections.SetNum(bRemember ? Clients.Num() : 1, EAllowShrinking::No);
+    int32 Used = 0;
+#else
+    Selections.SetNum(1, EAllowShrinking::No);
 #endif
-    for (const auto Handle : ReplicationSubsystem->GetClientReplicationHandles()) {
+    for (const auto Handle : Clients) {
         auto* Client = ReplicationSubsystem->GetMutableClientReplicationInfo(Handle);
         if (!Client) continue;
         FMythicMassViewers::CollectForReplication(LOD, Client->Handles, Viewers);
-        [[maybe_unused]] const bool bReused = Gather(Manager, *Client);
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+        const auto Selection = Gather(Manager, *Client, bRemember ? Used++ : 0,
+            bRemember ? Handle : FMassClientHandle{}, Seen);
         const bool bHaveReference = bVerify && ReadReference(Context, *Client, Handle);
+#else
+        Gather(Manager, *Client, 0, {}, nullptr);
 #endif
         Select(Context, *Client);
         Manager.ForEachSharedFragment<FMassReplicationSharedFragment>([&](FMassReplicationSharedFragment& Shared) {
@@ -262,8 +332,15 @@ void UMythicNpcGatherProcessor::Execute(FMassEntityManager& Manager, FMassExecut
         if (Views) {
             auto& Stats = Views->GatherStats;
             ++Stats.Batches;
-            Stats.Reused += bReused;
+            Stats.Reused += Selection != ESelection::Fresh;
+            Stats.Retained += Selection == ESelection::Retained;
             Stats.Recipients += Slots.Num();
+            if (Seen && Selection == ESelection::Fresh) {
+                const int32 Raw = Selections[Current].Previous.Num();
+                Stats.Raw += Raw;
+                Stats.Duplicates += Raw - Candidates.Num();
+                Stats.IndexBytes = FMath::Max(Stats.IndexBytes, int64(FMythicNpcSelection::IndexBytes(*Seen)));
+            }
             if (bVerify) {
                 ++Stats.Verified;
                 if (!bHaveReference || !Matches(Context, *Client)) ++Stats.Different;
@@ -271,9 +348,21 @@ void UMythicNpcGatherProcessor::Execute(FMassEntityManager& Manager, FMassExecut
         }
 #endif
     }
-    // A following frame may have retired an identity or moved its chunk.
-    Previous.Reset();
-    Sets.Reset();
     Viewers.Reset();
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    if (bRemember) Selections.SetNum(Used, EAllowShrinking::No);
+    if (Views) {
+        int64 Bytes = Selections.GetAllocatedSize();
+        for (const auto& Selection : Selections) {
+            Bytes += Selection.Previous.GetAllocatedSize() + Selection.Sets.GetAllocatedSize();
+        }
+        auto& Stats = Views->GatherStats;
+        if (bRemember) Stats.SelectionBytes = FMath::Max(Stats.SelectionBytes, Bytes);
+        Bytes += Candidates.GetAllocatedSize();
+        Stats.WorkBytes = FMath::Max(Stats.WorkBytes, Bytes);
+    }
+    if (bRemember) return;
+#endif
+    Selections[0].Reset();
 #endif
 }

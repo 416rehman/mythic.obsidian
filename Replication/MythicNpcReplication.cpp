@@ -459,8 +459,9 @@ void UMythicNpcReplicationSubsystem::Initialize(FSubsystemCollectionBase& Collec
 void UMythicNpcReplicationSubsystem::Deinitialize() {
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
     if (GatherStats.Batches) {
-        UE_LOG(LogNet, Display, TEXT("NpcGather batches=%lld reuse=%lld verified=%lld different=%lld visits=%lld offscreen=%lld"),
-            GatherStats.Batches, GatherStats.Reused, GatherStats.Verified, GatherStats.Different, GatherStats.Recipients, GatherStats.Offscreen);
+        UE_LOG(LogNet, Display, TEXT("NpcGather batches=%lld reuse=%lld verified=%lld different=%lld visits=%lld offscreen=%lld retained=%lld selection_bytes=%lld work_bytes=%lld raw=%lld duplicates=%lld index_bytes=%lld"),
+            GatherStats.Batches, GatherStats.Reused, GatherStats.Verified, GatherStats.Different, GatherStats.Recipients, GatherStats.Offscreen,
+            GatherStats.Retained, GatherStats.SelectionBytes, GatherStats.WorkBytes, GatherStats.Raw, GatherStats.Duplicates, GatherStats.IndexBytes);
     }
 #endif
 #if UE_REPLICATION_COMPILE_CLIENT_CODE

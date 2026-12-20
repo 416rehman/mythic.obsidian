@@ -163,6 +163,7 @@ struct FScenario {
     float StartingShield = 0.f;
     bool bSplit = false;
     bool bReconnect = false;
+    int32 ArrivalWindowMs = 0;
     EHosts Hosts = EHosts::Mass;
     EPayments Payments = EPayments::Mass;
     bool bLoseStack = false;
@@ -184,6 +185,8 @@ struct FScenario {
         bTargetDeath = FParse::Param(Args, TEXT("MythicStudyTargetDeath"));
         bSplit = FParse::Param(Args, TEXT("MythicStudySplit"));
         bReconnect = FParse::Param(Args, TEXT("MythicStudyReturn"));
+        FParse::Value(Args, TEXT("MythicStudyArrivalWindowMs="), ArrivalWindowMs);
+        if (ArrivalWindowMs < 0 || ArrivalWindowMs >= Duration * 1000.) return false;
         if (FParse::Param(Args, TEXT("MythicStudyPool"))) Hosts = EHosts::Pool;
         if (FParse::Param(Args, TEXT("MythicStudyResident"))) Hosts = EHosts::Resident;
         if (FParse::Param(Args, TEXT("MythicStudyPrivate"))) Hosts = EHosts::Private;
@@ -317,6 +320,8 @@ struct FTraffic {
         if (bAuthority) {
             const auto Quantization = FMythicNpcSnapshot::QuantizationStats();
             if (!Quantization.IsEmpty()) UE_LOG(LogAbilityStudy, Display, TEXT("NpcQuantization %s"), *Quantization);
+            const auto Comparison = FMythicNpcSnapshot::ComparisonStats();
+            if (!Comparison.IsEmpty()) UE_LOG(LogAbilityStudy, Display, TEXT("NpcComparison %s"), *Comparison);
         }
 #endif
         const auto &Stats = bAuthority ? Link.Sent() : Link.Received();
@@ -2012,6 +2017,21 @@ struct FRun {
                 UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy unexpected returning identity"));
                 return;
             }
+            if (Setup.ArrivalWindowMs && Stage == Active) {
+                auto &Server = Peer->Stream();
+                // Acknowledge the empty view first. Only the effect data should race the next change.
+                const uint64 Revision = Server.GetRevision();
+                if (!Revision || Server.GetAcknowledgedRevision() != Revision) continue;
+                const int64 Due = Setup.Deadline(LastCast, Setup.NextCount(ActiveStacks));
+                const double LeadMs = FTimespan(Due - Through).GetTotalMilliseconds();
+                if (LeadMs <= 0. || LeadMs > Setup.ArrivalWindowMs) continue;
+                if (!Server.Recover(Revision)) {
+                    UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy could not request the arrival snapshot"));
+                    return;
+                }
+                UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy arrival_lead_ms=%.4f session=%s layers=%d"),
+                    LeadMs, *Peer->Link->GetSession().ToString(), ActiveStacks);
+            }
             if (!Locate(*Peer)) {
                 UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy arrival outside the two test cells"));
                 return;
@@ -2597,7 +2617,8 @@ struct FObserver {
             }
             return Frame.bSnapshot && Frame.Cues.IsEmpty() && Link->Submit({Self, Caster, Finish});
         }
-        if (Stage != Complete || bFinished || State.NumPending() || Link->Received().Snapshots != 2) return false;
+        const int32 ExpectedSnapshots = bJoinedActive && Setup.ArrivalWindowMs ? 3 : 2;
+        if (Stage != Complete || bFinished || State.NumPending() || Link->Received().Snapshots != ExpectedSnapshots) return false;
         if (Setup.bSplit && Setup.Hosts == EHosts::Full && World->IsNetMode(NM_Client)) {
             for (TActorIterator<AMythicAbilityNetworkReference> It(World); It; ++It) {
                 if (!Region.Contains(It->Index)) return false;
