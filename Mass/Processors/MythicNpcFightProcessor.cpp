@@ -881,7 +881,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 const auto* Body = Living->FindHusk(Entity);
                 const bool bActive = Combat.IsStriking(Entity, Attacker, Target.Handle);
                 if (!bActive) Combat.Cancel(Entity);
-                const bool bMass = bActive || (Fight.NaturalWindup > 0.f && Combat.CanStrike(Manager, Entity, Target.Handle));
+                const bool bMass = bActive || Combat.CanStrike(Manager, Entity, Target.Handle);
                 const bool bStriking = bActive || (Body && Body->HasStrikeSlot(Target.Handle.Id));
                 bool bReserved = bStriking || Brain->GetEngagements().Holds(Attacker);
                 if (bReserved && !bStriking && (Fight.Opponent != Target.Handle.Id || Now >= Fight.ApproachUntil)) {

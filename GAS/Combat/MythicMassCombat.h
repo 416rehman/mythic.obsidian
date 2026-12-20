@@ -10,6 +10,7 @@ struct FMassEntityManager;
 struct FGameplayAttribute;
 struct FMythicStatusSpill;
 struct FMythicConditionValues;
+class UAttackFragment;
 class UMythicCognitiveBrainSubsystem;
 class UMythicLivingWorldSubsystem;
 
@@ -61,7 +62,10 @@ struct FStrike {
     FMythicStrikeTarget Attacker;
     FMythicStrikeTarget Victim;
     FActionHandle Handle;
-    float Reach;
+    float Reach = 0.f;
+    FGuid Weapon;
+    FName Section;
+    int32 NextSample = 0;
 };
 
 struct FKind {
@@ -72,7 +76,10 @@ struct FKind {
 class FCombat {
     UMythicLivingWorldSubsystem &Living;
     FImpactExecution Impacts;
-    FActionRuntime Actions{Impacts.Program};
+    FMassAbilityProgram ActionProgram;
+    FActionRuntime Actions{ActionProgram};
+    FGameplayTag PlayRate;
+    TMap<TWeakObjectPtr<const UAttackFragment>, TArray<int32>> WeaponActions;
     FTimeline Pulses;
     TArray<TPimplPtr<FProfile>> Profiles;
     TMap<FGameplayTag, FKind> Kinds;
@@ -85,6 +92,7 @@ class FCombat {
     bool bAdvancingPulses = false;
 
     bool Prepare();
+    int32 BindWeapon(const UAttackFragment &Weapon, int32 Variant, const FGameplayTagContainer &Facets);
     bool CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, bool bAttack) const;
     bool Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, double Now, FCombatant &Row, FPulse *Pulse = nullptr);
     void AdvancePulses(FMassEntityManager &Manager, double Now);

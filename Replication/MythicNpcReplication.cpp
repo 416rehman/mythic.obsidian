@@ -526,6 +526,16 @@ void UMythicNpcReplicationSubsystem::ShowCorpse(FMythicEntityPresentationInstanc
     if (auto* Presentation = GetWorld()->GetSubsystem<UMythicNpcPresentationSubsystem>()) Presentation->Hide(Instance);
 }
 
+void UMythicNpcReplicationSubsystem::SetOutfit(FMassEntityHandle Entity, FMythicAppearancePublicState &&Outfit) {
+    auto *View = Views.Find(Entity);
+    if (!View || View->Frame.IsStationary() || View->Frame.Rig != EMythicNpcRig::Modular) return;
+    auto &Current = View->Frame.Outfit;
+    if (Current.SameLook(Outfit)) return;
+    Outfit.Incarnation = Current.Incarnation;
+    Outfit.Revision = Current.Revision + 1;
+    Current = MoveTemp(Outfit);
+}
+
 void UMythicNpcReplicationSubsystem::SetVitality(FMassEntityHandle Entity, float Fraction) {
     auto* View = Views.Find(Entity);
     if (!View || !FMath::IsFinite(Fraction)) return;
@@ -640,15 +650,9 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
     if (!Row.IsSet()) return;
     const auto* Body = Living.FindHusk(Entity);
     if (auto* Active = Views.Find(Entity)) {
-        // A visible NPC may acquire its first inventory lease after it reaches a player.
         if (!Active->Frame.IsStationary() && Active->Frame.Rig == EMythicNpcRig::Modular && Body && Body->GetEquipmentInventory()) {
-            auto& Current = Active->Frame.Outfit;
             FMythicAppearancePublicState Equipped;
-            if (ResolveOutfit(Body, Row, Equipped) && !Current.SameLook(Equipped)) {
-                Equipped.Incarnation = Current.Incarnation;
-                Equipped.Revision = Current.Revision + 1;
-                Current = MoveTemp(Equipped);
-            }
+            if (ResolveOutfit(Body, Row, Equipped)) SetOutfit(Entity, MoveTemp(Equipped));
         }
         return;
     }

@@ -350,6 +350,7 @@ public:
         FMythicEntityPresentationInstance* Closest = nullptr) const;
     void BeginFlight(FMassEntityHandle Entity, const FMythicNpcFlightPath& Path, const FTransform& Pose);
     void SetVitality(FMassEntityHandle Entity, float Fraction);
+    void SetOutfit(FMassEntityHandle Entity, FMythicAppearancePublicState &&Outfit);
     void ShowCorpse(FMythicEntityPresentationInstance Instance);
     void HideCorpse(FMythicEntityPresentationInstance Instance) { Corpses.Remove(Instance); }
     bool HasCorpse(FMythicEntityPresentationInstance Instance) const { return Corpses.Contains(Instance); }

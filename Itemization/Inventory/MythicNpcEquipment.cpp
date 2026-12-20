@@ -102,19 +102,23 @@ bool FMythicNpcEquipment::Prepare(AActor &Owner, FMythicEntityId Id, const FMyth
 
 bool FMythicNpcEquipment::ResolveOutfit(const FMythicIdentityFragment &Identity, bool bUniformed,
                                         FMythicAppearancePublicState &State) const {
-    const UMythicAppearanceCatalog *Catalog = UMythicAppearanceCatalog::Get();
+    return BuildOutfit(Identity, bUniformed && !Component,
+        Component ? MakeConstArrayView(Component->GetAllSlots()) : TConstArrayView<FMythicInventorySlotEntry>(), State);
+}
+
+bool FMythicNpcEquipment::BuildOutfit(const FMythicIdentityFragment &Identity, bool bUniformed,
+        TConstArrayView<FMythicInventorySlotEntry> Slots, FMythicAppearancePublicState &State) {
+    const auto *Catalog = UMythicAppearanceCatalog::Get();
+    if (!Catalog) return false;
     TArray<FMythicAppearanceEquippedItem> Worn;
-    if (Catalog && Component) {
-        for (const FMythicInventorySlotEntry &Slot : Component->GetAllSlots()) {
-            if (const UMythicItemInstance *Item = Slot.SlottedItemInstance;
-                Item && Slot.IsGearSlot() && Catalog->FindGear(Item->GetItemDefinition())) {
-                Worn.Add({Item->GetItemDefinition(), Slot.SlotDefinition->SlotType,
-                    Item->GetAppearanceData(), Item->GetItemInstanceGuid()});
-            }
+    for (const auto &Slot : Slots) {
+        if (const UMythicItemInstance *Item = Slot.SlottedItemInstance;
+            Item && Slot.IsGearSlot() && Catalog->FindGear(Item->GetItemDefinition())) {
+            Worn.Add({Item->GetItemDefinition(), Slot.SlotDefinition->SlotType, Item->GetAppearanceData(), Item->GetItemInstanceGuid()});
         }
     }
     const bool bFemale = (Identity.GetDemographicFlags() & (1u << 4)) != 0;
-    if (!Catalog || !Catalog->ResolveAmbientOutfit(Identity.GetNameSeed(), bFemale, bUniformed && !Component, State, Worn)) return false;
+    if (!Catalog->ResolveAmbientOutfit(Identity.GetNameSeed(), bFemale, bUniformed, State, Worn)) return false;
     State.Incarnation = FGuid::NewGuid();
     State.Revision = 1;
     State.AmbientAnimationPhase = static_cast<uint8>(Identity.GetNameSeed() ^ (Identity.GetNameSeed() >> 16));

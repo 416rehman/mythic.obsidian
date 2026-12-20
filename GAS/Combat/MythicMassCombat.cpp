@@ -4,11 +4,14 @@
 #include "AI/MythicTags_AI.h"
 #include "AI/NPCs/MythicNPCData.h"
 #include "AI/NPCs/MythicNpcHusk.h"
+#include "Animation/AnimMontage.h"
 #include "AI/NPCs/MythicNpcCombat.h"
 #include "AI/NpcAffixes/MythicNpcAffixPool.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
+#include "GAS/Abilities/MythicNpcStrikeAbility.h"
 #include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -419,6 +422,19 @@ struct FProfile {
         return Out.MaxHealth > 0.f && Out.Shield.Value >= 0.f && Values[Armor].Current >= 0.f && Values[Incoming].Current >= 0.f;
     }
 
+    bool ApplyAction(FCombatant &Row, const FGameplayTagContainer &Facets) {
+        if (!Row.Gear || !Row.Gear->bHasActions) return true;
+        TMap<FGameplayAttribute, float> Bases;
+        if (!UMythicAffixApplicationComponent::ResolveActionEquipmentBases(Row.Gear->Stats, Row.Gear->WeaponTags,
+                Facets, Row.Tags, Bases) || !Begin(Row, Row.Attributes)) return false;
+        for (const auto &Pair : Bases) {
+            const auto *Slot = Slots.Find(Pair.Key);
+            if (!Slot) return false;
+            Row.Attributes[*Slot] = {Pair.Value, Pair.Value};
+        }
+        return Plan.Evaluate(Row.Attributes, Inputs, Work);
+    }
+
     bool Forecast(FCombatant &Row) {
         const auto &Initial = Row.State;
         auto &Recovery = Row.State.Recovery;
@@ -475,6 +491,15 @@ bool FCombat::Prepare() {
         bRejected = true;
         return false;
     }
+    const auto *Speed = Registry->FindStat(FOffense::GetAttackSpeedAttribute());
+    if (!Speed) return false;
+    PlayRate = Speed->StatTag;
+    const FMassAbilityParameter Timing[]{{PlayRate, 1.f}};
+    if (!ActionProgram.Compile(Timing, {}, Error)) {
+        UE_LOG(Myth, Error, TEXT("Cannot compile attack timing. %s"), *Error.ToString());
+        bRejected = true;
+        return false;
+    }
     for (const auto &Kind : Living.GetKindDefinitions()) {
         const auto &Body = Kind->Body;
         const auto &Tag = Kind->Profile.KindTag;
@@ -514,6 +539,33 @@ bool FCombat::Prepare() {
     return true;
 }
 
+int32 FCombat::BindWeapon(const UAttackFragment &Weapon, int32 Variant, const FGameplayTagContainer &Facets) {
+    const auto *Montage = Weapon.AttackConfig.AttackMontage.Get();
+    if (!Montage || Variant < 0 || Variant >= Montage->GetNumSections()) return INDEX_NONE;
+    auto &Variants = WeaponActions.FindOrAdd(&Weapon);
+    if (Variants.IsEmpty()) Variants.Init(INDEX_NONE, Montage->GetNumSections());
+    if (!Variants.IsValidIndex(Variant)) return INDEX_NONE;
+    auto &Index = Variants[Variant];
+    if (Index != INDEX_NONE) return Index;
+    const auto *Section = Weapon.GetRuntimeSection(Montage->GetSectionName(Variant));
+    if (!Section || Section->AuthorizedHitSamples.IsEmpty()) return INDEX_NONE;
+    FMassAbilityActionSpec Spec;
+    Spec.Tags = Facets;
+    Spec.PlayRate.Value = PlayRate;
+    Spec.Duration.Fixed = Section->DurationSeconds;
+    for (const auto &Sample : Section->AuthorizedHitSamples) {
+        const auto *Notify = Sample.Notify.Get();
+        if (!Notify) return INDEX_NONE;
+        auto &Task = Spec.Tasks.AddDefaulted_GetRef();
+        Task.Delay.Fixed = Sample.OffsetSeconds;
+        Task.Event = Notify->SendToEventWithTag;
+    }
+    FText Error;
+    Index = Actions.Define(Spec, Error);
+    if (Index == INDEX_NONE) UE_LOG(Myth, Error, TEXT("Cannot compile %s. %s"), *Montage->GetName(), *Error.ToString());
+    return Index;
+}
+
 namespace {
 bool SupportsGroups(TConstArrayView<FMythicStatusSpill> Groups) {
     for (const auto &Group : Groups) {
@@ -539,7 +591,7 @@ bool FCombat::CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Sub
         if (Spill.Entity != Subject.Entity || !SupportsGroups(Spill.Groups)) return false;
     }
     const auto *Kind = Kinds.Find(Identity->GetKindTag());
-    if (!Kind || (bAttack && (Kind->Strike == INDEX_NONE || !View.GetFragmentDataPtr<FMythicNpcFightFragment>()
+    if (!Kind || (bAttack && (!View.GetFragmentDataPtr<FMythicNpcFightFragment>()
         || !View.GetFragmentDataPtr<FMythicCombatCapsuleFragment>()))) return false;
     const auto *Origin = MythicNpcSpawner::ResolveOrigin(Living, *Identity);
     const auto *Definition = Living.FindKind(Identity->GetKindTag());
@@ -549,15 +601,18 @@ bool FCombat::CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Sub
     UMythicLivingWorldSubsystem::FCombatRole Role;
     if (!Living.ResolveCombatRole(View, Role)) return false;
     const auto Spec = Definition->MakeCombatSpec(Data, Role.bUnarmed);
-    if (bAttack && !Spec.Attack) return false;
+    if (bAttack && (!Spec.Attack || !Spec.Attack->IsChildOf(UMythicNpcStrikeAbility::StaticClass())
+        || (Definition->Body.Strike && Kind->Strike == INDEX_NONE))) return false;
     if (Data.Assignment.IsValid() && !Spec.Job) return false;
     const auto &Profile = *Profiles[Kind->Profile];
     if (!Profile.Accepts(Spec, Pose->GetTransform().GetLocation())) return false;
-    if (!Role.bEquip) return true;
+    const bool bNeedsWeapon = bAttack && !Definition->Body.Strike;
+    if (!Role.bEquip) return !bNeedsWeapon;
     TSharedPtr<FMythicResidentGear> Gear;
     auto *Registry = Living.GetPersistentNPCRegistry();
-    return Registry && FMythicResidentGear::Acquire(*Living.GetWorld(), *Registry, Subject.Id, Gear)
-        && (!Gear || Profile.Fit(*Gear, Identity->GetKindTag(), Data.Assignment));
+    if (!Registry || !FMythicResidentGear::Acquire(*Living.GetWorld(), *Registry, Subject.Entity, *Identity, Gear)) return false;
+    if (bNeedsWeapon && (!Gear || !Gear->Weapon.IsValid())) return false;
+    return !Gear || Profile.Fit(*Gear, Identity->GetKindTag(), Data.Assignment);
 }
 
 namespace {
@@ -705,22 +760,48 @@ bool FCombat::Start(FMassEntityManager &Manager, FMassEntityHandle Entity, const
     FMythicCombatCapsule Bounds;
     FMythicCombatQueryHit Hit;
     const auto *Brain = World.GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    const auto Now = UMythicClockSubsystem::Now(World);
     if (!Brain || !Brain->GetEngagements().Holds(Identity.GetEntityId(), Victim.Id)
-        || !Living.CanRespond(View, Identity.GetEntityId(), UMythicClockSubsystem::Now(World))
-        || !Victim.Resolve(World, Bounds) || !FMythicStrikeTarget::NaturalContact(FrameAtContact(View), Bounds, Fight.Reach, Hit)) return false;
+        || !Living.CanRespond(View, Identity.GetEntityId(), Now) || !Victim.Resolve(World, Bounds)) return false;
 
     const auto Tag = Identity.GetKindTag();
-    const auto Grant = Actions.Give(Source, Kinds.FindChecked(Tag).Strike);
+    const auto &Body = Living.FindKind(Tag)->Body;
+    int32 Action = Kinds.FindChecked(Tag).Strike;
+    FStrike Strike{{Entity, Identity.GetEntityId()}, Victim, {}, Fight.Reach};
+    int32 Variant = 0;
+    float Rate = 1.f;
+    float Duration = Body.StrikeDuration();
+    if (Body.Strike) {
+        if (!FMythicStrikeTarget::NaturalContact(FrameAtContact(View), Bounds, Fight.Reach, Hit)) return false;
+    } else {
+        ON_SCOPE_EXIT { Attacking->Gear.Reset(); };
+        if (!Read(Manager, Strike.Attacker, Now, *Attacking) || !Attacking->Gear) return false;
+        const auto &Gear = *Attacking->Gear;
+        const auto *Weapon = Gear.Weapon.Get();
+        const auto *Montage = Weapon ? Weapon->AttackConfig.AttackMontage.Get() : nullptr;
+        if (!Montage || Montage->GetNumSections() <= 0) return false;
+        FRandomStream Choice(HashCombine(GetTypeHash(Gear.WeaponId), GetTypeHash(Sequence + 1)));
+        Variant = Choice.RandHelper(Montage->GetNumSections());
+        Strike.Weapon = Gear.WeaponId;
+        Strike.Section = Montage->GetSectionName(Variant);
+        const auto &Facets = Body.Attack.GetDefaultObject()->GetAssetTags();
+        Action = BindWeapon(*Weapon, Variant, Facets);
+        if (Action == INDEX_NONE || !Attacking->Profile->ApplyAction(*Attacking, Facets)) return false;
+        const auto *Settings = GetDefault<UMythicCombatSettings>();
+        Rate = UMythicGameplayAbility::ComputeAttackSpeedPlayRate(Attacking->Read(FOffense::GetAttackSpeedAttribute()),
+            Settings->MinAttackSpeedPlayRate, Settings->MaxAttackSpeedPlayRate);
+        Duration = Montage->GetSectionLength(Variant) / Rate;
+    }
+    const auto Grant = Actions.Give(Source, Action);
     if (!Grant.IsValid()) return false;
-    FActionHandle Handle;
-    FBalance Balances{};
+    FModifierValue Timing[]{{Rate, Rate}};
     const FActionRequest Request{Source, Participant(Victim.Entity), Grant, ++Sequence};
-    if (Actions.Request(Request, {Balances.Values, {}}, {}, Handle) != EActionResult::Accepted) {
+    if (Actions.Request(Request, {Timing, {}}, {}, Strike.Handle) != EActionResult::Accepted) {
         Actions.Revoke(Grant);
         return false;
     }
-    Strikes.Add(Source, FStrike{{Entity, Identity.GetEntityId()}, Victim, Handle, Fight.Reach});
-    MythicMassRowEvents::RecordForEntity(World, Entity, EMythicMassRowEventKind::Swing, 0, Living.FindKind(Tag)->Body.StrikeDuration());
+    Strikes.Add(Source, Strike);
+    MythicMassRowEvents::RecordForEntity(World, Entity, EMythicMassRowEventKind::Swing, static_cast<uint8>(Variant), Duration);
     return true;
 }
 
@@ -735,11 +816,17 @@ void FCombat::Advance(FMassEntityManager &Manager, UMythicCognitiveBrainSubsyste
     const auto Through = FTimespan::FromSeconds(Now);
     FActionEvent Event;
     while (Actions.Poll(Through, Event)) {
-        const auto *Active = Strikes.Find(Event.Source);
+        auto *Active = Strikes.Find(Event.Source);
         if (!Active || Active->Handle != Event.Handle || Participant(Active->Victim.Entity) != Event.Target) continue;
         const auto Strike = *Active;
         const bool bOwnsTurn = Brain.GetEngagements().Holds(Strike.Attacker.Id, Strike.Victim.Id);
-        if (Event.Stage == EActionStage::Ready && bOwnsTurn) Contact(Manager, Strike, Now);
+        if (bOwnsTurn && Active->NextSample != INDEX_NONE) {
+            const auto AtContact = Strike.Weapon.IsValid() ? EActionStage::Signal : EActionStage::Ready;
+            if (Event.Stage == AtContact) {
+                ++Active->NextSample;
+                Contact(Manager, Strike, Now);
+            }
+        }
         if (Event.Stage == EActionStage::Cancelled || Event.Stage == EActionStage::Completed || !bOwnsTurn) {
             Cancel(Strike.Attacker.Entity);
             if (bOwnsTurn) Brain.ReleaseStrike(Strike.Attacker.Id);
@@ -756,15 +843,42 @@ void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double
     const auto Frame = FrameAtContact(Attacker);
     FMythicCombatCapsule Bounds;
     FMythicCombatQueryHit Touch;
-    if (!Strike.Victim.Resolve(World, Bounds) || !FMythicStrikeTarget::NaturalContact(Frame, Bounds, Strike.Reach, Touch)
-        || !FMythicCombatQueryResolver::HasLineOfSight(World, Frame.GetLocation(), Touch.ImpactPoint, nullptr, nullptr)) return;
+    if (!Strike.Victim.Resolve(World, Bounds)) return;
+    FGameplayTagContainer WeaponTags;
+    bool bSecondary = false;
+    if (!Strike.Weapon.IsValid()) {
+        if (!FMythicStrikeTarget::NaturalContact(Frame, Bounds, Strike.Reach, Touch)
+            || !FMythicCombatQueryResolver::HasLineOfSight(World, Frame.GetLocation(), Touch.ImpactPoint, nullptr, nullptr)) return;
+    } else {
+        const auto *Resident = Living.GetPersistentNPCRegistry()->FindNpcInventory(Strike.Attacker.Id);
+        const auto Gear = Resident ? Resident->Gear : nullptr;
+        if (!Gear || Gear->WeaponId != Strike.Weapon) return;
+        const auto *Weapon = Gear->Weapon.Get();
+        const auto *Section = Weapon ? Weapon->GetRuntimeSection(Strike.Section) : nullptr;
+        if (!Section || !Section->AuthorizedHitSamples.IsValidIndex(Strike.NextSample)) return;
+        const auto &Samples = Section->AuthorizedHitSamples;
+        const auto *Notify = Samples[Strike.NextSample].Notify.Get();
+        const auto *Previous = Strike.NextSample > 0 ? Samples[Strike.NextSample - 1].Notify.Get() : nullptr;
+        if (!Notify || !FMythicCombatQueryResolver::HasLineOfSight(World, Frame.GetLocation(), Bounds.Center, nullptr, Strike.Victim.GetActor())) return;
+        FMythicCombatQueryFilter Filter;
+        Filter.SourceEntityId = Strike.Attacker.Id;
+        if (!Strike.Victim.WeaponContact(World, Notify->Sweep(Frame, Previous), Filter, Touch)) return;
+        auto *Active = Strikes.Find(Participant(Strike.Attacker.Entity));
+        if (!Active || Active->Handle != Strike.Handle) return;
+        Active->NextSample = INDEX_NONE;
+        WeaponTags = Gear->WeaponTags;
+        bSecondary = Weapon->IsSecondaryAttack();
+        Gear->Wear(true, GetDefault<UMythicCombatSettings>()->WeaponWearPerHit);
+    }
     ON_SCOPE_EXIT { Attacking->Gear.Reset(); Defending->Gear.Reset(); };
     if (!Read(Manager, Strike.Attacker, Now, *Attacking) || !Read(Manager, Strike.Victim, Now, *Defending)) return;
-    const auto &Body = *Attacking;
+    auto &Body = *Attacking;
     const auto ReadStat = [&](const FGameplayAttribute &Key, const FGameplayTagContainer &) { return Body.Read(Key); };
     const auto &Facets = Body.Kind->Body.Attack.GetDefaultObject()->GetAssetTags();
-    const FGameplayTagContainer Weapon;
-    FAttack Attack{Body.Key.Id, Body.Transform.GetLocation(), Body.Tags, Weapon, Facets, GAS_HIT_NATURALATTACK, ReadStat};
+    if (Strike.Weapon.IsValid() && !Body.Profile->ApplyAction(Body, Facets)) return;
+    const auto Origin = Strike.Weapon.IsValid() ? GAS_HIT_DIRECTWEAPON.GetTag() : GAS_HIT_NATURALATTACK.GetTag();
+    FAttack Attack{Body.Key.Id, Body.Transform.GetLocation(), Body.Tags, WeaponTags, Facets, Origin, ReadStat};
+    Attack.bSecondary = bSecondary;
     Attack.Control = Body.Control(GAS_DEBUFF_WEAKENED, false, GetDefault<UMythicCombatSettings>()->WeakenedDamagePenalty);
     auto Target = MoveTemp(Defending);
     Resolve(Manager, &Attack, Attacking.Get(), *Target, Touch.ToHitResult(Frame.GetLocation()), {}, nullptr);

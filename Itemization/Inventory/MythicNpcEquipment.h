@@ -23,6 +23,8 @@ struct FMythicNpcEquipment {
         TArray<FMythicInventoryRestoreSlot> &Staged);
     bool Prepare(AActor &Owner, FMythicEntityId Id, const FMythicResidentRecord &Resident);
     const UAttackFragment *Weapon() const;
+    static bool BuildOutfit(const FMythicIdentityFragment &Identity, bool bUniformed,
+        TConstArrayView<FMythicInventorySlotEntry> Slots, FMythicAppearancePublicState &State);
     bool ResolveOutfit(const FMythicIdentityFragment &Identity, bool bUniformed, FMythicAppearancePublicState &State) const;
     bool Archive() const;
     bool Release(bool bArchive);

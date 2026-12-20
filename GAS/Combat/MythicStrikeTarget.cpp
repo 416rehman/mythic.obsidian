@@ -1,6 +1,7 @@
 #include "GAS/Combat/MythicStrikeTarget.h"
 
 #include "AI/NPCs/MythicNpcHusk.h"
+#include "GameFramework/Character.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "Mass/Fragments/MythicMassFragments.h"
@@ -34,6 +35,22 @@ bool FMythicStrikeTarget::Resolve(const UWorld& World, FMythicCombatCapsule& Out
     if (!Record || Record->GetEntityId() != Id) return false;
     Out = FMythicCombatCapsule::ResolveForMassEntity(Manager, Entity, GetDefault<UMythicCombatSettings>()->CombatQuery);
     return Out.IsValid();
+}
+
+bool FMythicStrikeTarget::WeaponContact(const UWorld &World, const FMythicWeaponHitSample &Shape,
+        FMythicCombatQueryFilter Filter, FMythicCombatQueryHit &Out) const {
+    const auto *Actor = GetActor();
+    if (!Entity.IsSet() && !Actor) return false;
+    Filter.bFilterByHarm = true;
+    Filter.bIncludeMassEntities = Entity.IsSet() || !Actor->IsA<ACharacter>();
+    TArray<FMythicCombatQueryHit> Hits, Resources;
+    FMythicCombatQueryResolver::QueryWeaponHitSample(World, Shape, Filter, Hits, Resources);
+    const auto *Found = Hits.FindByPredicate([&](const auto &Candidate) {
+        return Entity.IsSet() ? Candidate.MassEntity == Entity && Candidate.EntityId == Id : Candidate.Actor.Get() == Actor;
+    });
+    if (!Found) return false;
+    Out = *Found;
+    return true;
 }
 
 bool FMythicStrikeTarget::NaturalContact(const FTransform& Frame, const FMythicCombatCapsule& Target, float Reach, FMythicCombatQueryHit& Hit) {

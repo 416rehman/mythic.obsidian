@@ -687,6 +687,61 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixt
     if (!Test.TestTrue(TEXT("The same items survive a reload without borrowing an actor"), !Living.FindHusk(Entity)
         && (!Condition.IsEmpty() || Original == Resident->InventorySnapshot))) return false;
 
+    const auto *Blade = Resident->Gear->Weapon.Get();
+    auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    auto *Brain = Fixture.World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    auto *Views = Fixture.World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    const auto *View = Views ? Views->Find(Entity) : nullptr;
+    TArray<FName> Variants;
+    if (!Test.TestTrue(TEXT("The returning resident has an equipped weapon and an outfit"),
+        Blade && Blade->GetRuntimeAttackSectionNames(Variants) && !Variants.IsEmpty() && View
+        && !View->Frame.Outfit.Parts.IsEmpty() && Clock && Brain)) return false;
+    const auto Rival = Fixture.Create(MythicTestIdentity::GuardRole());
+    Manager.AddTagToEntity(Rival, FMythicDebugNpcTag::StaticStruct());
+    Fixture.Activate(Rival);
+    const FMythicStrikeTarget Other{Rival, Fixture.Read(Rival).Subject};
+    FMythicCombatCapsule Sender, Recipient;
+    if (!Bandit.Resolve(*Fixture.World, Sender) || !Other.Resolve(*Fixture.World, Recipient)) return false;
+    FVector Offset = FVector::ZeroVector;
+    for (const auto SectionName : Variants) {
+        const auto *Section = Blade->GetRuntimeSection(SectionName);
+        if (!Section || Section->AuthorizedHitSamples.IsEmpty()) return false;
+        const auto *Notify = Section->AuthorizedHitSamples[0].Notify.Get();
+        if (!Notify) return false;
+        Offset += Notify->HitboxLocationOffset;
+    }
+    auto &Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Rival).GetMutableTransform();
+    Pose.AddToTranslation(Sender.Center + Offset / Variants.Num() - Recipient.Center);
+    auto &Combat = Living.MassCombat();
+    // The preceding axe hit can stagger the same resident. Respect its recovery before asking for a swing.
+    const auto HitState = Fixture.Read(Entity);
+    double At = Clock->GetWorldTime();
+    for (const auto &Status : HitState.Statuses) {
+        if (Status.GrantedState.MatchesTag(GAS_DEBUFF_STUNNED) || Status.GrantedState.MatchesTag(GAS_DEBUFF_FROZEN)) {
+            At = FMath::Max(At, HitState.WrittenAt + Status.Remaining);
+        }
+    }
+    Clock->Restore(At);
+    Combat.Advance(Manager, *Brain, At);
+    if (!Test.TestTrue(TEXT("A resident may use its actual weapon"), Combat.CanStrike(Manager, Entity, Other))
+        || !Test.TestTrue(TEXT("The bandit takes its melee turn"), Brain->RequestStrike(Bandit.Id, Other.Id,
+            EMythicStrikeRole::Melee, {}) == EMythicEngagementAction::Strike)
+        || !Test.TestTrue(TEXT("The equipped Mass attack starts"), Combat.Start(Manager, Entity, Other))) return false;
+    if (!Test.TestEqual(TEXT("No contact before the first sample"), Fixture.Read(Rival).StrikesTaken, 0)) return false;
+    const auto *SwingView = Views->Find(Entity);
+    const auto *Event = SwingView ? SwingView->Frame.Events.Events.FindByPredicate([](const auto &Entry) {
+        return Entry.Kind == EMythicMassRowEventKind::Swing;
+    }) : nullptr;
+    if (!Test.TestTrue(TEXT("The equipped swing duration is published for replication"), Event && Event->DurationSeconds > 0.f)) return false;
+    Clock->Restore(At + Event->DurationSeconds + .001);
+    Combat.Advance(Manager, *Brain, Clock->GetWorldTime());
+    const auto Result = Fixture.Read(Rival);
+    Test.AddInfo(FString::Printf(TEXT("Mass weapon %s against resident %.2f/%.2f, contacts %d"),
+        *GetNameSafe(Blade->AttackConfig.AttackMontage.Get()), Result.Health.Value, Result.MaxHealth, Result.StrikesTaken));
+    if (!Test.TestTrue(TEXT("One swing hits once and releases the turn"), Result.StrikesTaken == 1
+        && Result.Health.Value < Result.MaxHealth && !Brain->GetEngagements().Holds(Bandit.Id)
+        && !Living.FindHusk(Entity) && !Living.FindHusk(Rival))) return false;
+
     auto *Statuses = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
     const auto *Poison = Statuses ? Statuses->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
     if (!Poison) return false;

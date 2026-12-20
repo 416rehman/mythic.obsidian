@@ -1,6 +1,11 @@
 #include "Itemization/Inventory/MythicResidentGear.h"
 
 #include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "Mass/Fragments/MythicMassFragments.h"
+#include "Replication/MythicNpcReplication.h"
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/MythicTags_Inventory.h"
 #include "GAS/Combat/MythicCombatOutcomes.h"
 #include "GAS/Abilities/MythicGA_Triggered.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
@@ -32,6 +37,17 @@ bool FMythicResidentGear::ReadItem(UMythicItemInstance &Item, const FMythicInven
             if (!Attack || Slot.SlotDefinition->SlotType == EInventorySlotType::MainHand) {
                 const int32 Current = Part->GetCurrentDurability();
                 Durability.Add({Id, SavedIndex, Current, Current, Attack != nullptr});
+            }
+        }
+    }
+    if (Slot.SlotDefinition->SlotType == EInventorySlotType::MainHand) {
+        if (const auto *Attack = Item.GetFragment<UAttackFragment>()) {
+            const auto *Template = UItemDefinition::GetFragment<UAttackFragment>(Item.GetItemDefinition());
+            if (Template && Template->AttackConfig.AttackMontage == Attack->AttackConfig.AttackMontage
+                && Template->IsSecondaryAttack() == Attack->IsSecondaryAttack() && Template->ResolveRuntimeAttackContract()) {
+                Weapon = Template;
+                WeaponId = Id;
+                Item.AppendTypeTags(WeaponTags, ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
             }
         }
     }
@@ -81,8 +97,9 @@ bool FMythicResidentGear::ReadItem(UMythicItemInstance &Item, const FMythicInven
     return FMythicAppliedAffixState::Collect(Item, Definitions, Add, bDeferred) && !bDuplicate && !bDeferred;
 }
 
-bool FMythicResidentGear::Acquire(UWorld &World, UMythicPersistentNPCRegistry &Registry, const FMythicEntityId &Id,
-        TSharedPtr<FMythicResidentGear> &Out) {
+bool FMythicResidentGear::Acquire(UWorld &World, UMythicPersistentNPCRegistry &Registry, FMassEntityHandle Entity,
+        const FMythicIdentityFragment &Identity, TSharedPtr<FMythicResidentGear> &Out) {
+    const auto Id = Identity.GetEntityId();
     Out.Reset();
     auto *Record = Registry.FindMutableNpcInventory(Id);
     if (!Record || Record->bPossessionsClaimed || (Record->Possessions.IsEmpty() && Record->InventorySnapshot.IsEmpty())) return true;
@@ -136,6 +153,10 @@ bool FMythicResidentGear::Acquire(UWorld &World, UMythicPersistentNPCRegistry &R
     if (Gear->bSupported && !Gear->ImpactSlots.IsEmpty()) {
         if (auto Rules = Gear->Outcomes.Pin()) Rules->Equip(Gear->Binding, Id, Gear->ImpactSlots, {});
     }
+    if (auto *Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>()) {
+        FMythicAppearancePublicState Outfit;
+        if (FMythicNpcEquipment::BuildOutfit(Identity, false, Layout, Outfit)) Views->SetOutfit(Entity, MoveTemp(Outfit));
+    }
     Record->Gear = Gear;
     Out = MoveTemp(Gear);
     return Out->bSupported;
@@ -149,6 +170,11 @@ bool FMythicResidentGear::Wear(bool bWeapon, int32 Amount) {
         Part.Remaining = FMath::Max(0, Part.Remaining - Amount);
         if (Part.Remaining > 0) continue;
         bBroken = true;
+        if (Part.Item == WeaponId) {
+            Weapon.Reset();
+            WeaponId.Invalidate();
+            WeaponTags.Reset();
+        }
         ImpactSlots.Remove(Part.Item);
         for (auto &Talent : Talents) {
             if (Talent.Item == Part.Item) Talent.bBroken = true;

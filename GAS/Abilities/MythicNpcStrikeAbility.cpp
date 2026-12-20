@@ -95,10 +95,9 @@ bool UMythicNpcStrikeAbility::Contact(const FAttackHitSample &Sample, const FAtt
     const FTransform Frame = StrikeFrame(*Source);
     const FVector Start = Frame.GetLocation();
 
-    FHitResult Hit;
+    FMythicCombatQueryHit Contact;
     FMythicHarmScope Harm(*this, Source);
     if (Reach > 0.f) {
-        FMythicCombatQueryHit Contact;
         if (!FMythicStrikeTarget::NaturalContact(Frame, Bounds, Reach, Contact)
             || !FMythicCombatQueryResolver::HasLineOfSight(*Source->GetWorld(), Start, Contact.ImpactPoint, Source, Victim)) {
             return false;
@@ -107,8 +106,6 @@ bool UMythicNpcStrikeAbility::Contact(const FAttackHitSample &Sample, const FAtt
         Contact.MassEntity = Target.Entity;
         Contact.Actor = Victim;
         if (Victim) Contact.Component = Cast<UPrimitiveComponent>(Victim->GetRootComponent());
-        if (!Contact.ClaimTarget(*Source->GetWorld())) return false;
-        Hit = Contact.ToHitResult(Start);
     } else {
         const auto *Notify = Sample.Notify.Get();
         if (!Notify || !Weapon.IsValid() || Weapon.Get() != FMythicNpcCombat::AttackWeapon(Source, GetClass())) return true;
@@ -117,17 +114,10 @@ bool UMythicNpcStrikeAbility::Contact(const FAttackHitSample &Sample, const FAtt
         FMythicCombatQueryFilter Filter;
         Filter.SourceActor = Source;
         Filter.HarmScopeAbility = this;
-        Filter.bFilterByHarm = true;
-        Filter.bIncludeMassEntities = Target.Entity.IsSet() || !Victim->IsA<ACharacter>();
-        TArray<FMythicCombatQueryHit> Hits, Resources;
-        FMythicCombatQueryResolver::QueryWeaponHitSample(*Source->GetWorld(), Shape, Filter, Hits, Resources);
-        auto* Found = Hits.FindByPredicate([&](const auto& Candidate) {
-            return Target.Entity.IsSet() ? Candidate.MassEntity == Target.Entity && Candidate.EntityId == Target.Id
-                : Candidate.Actor.Get() == Victim;
-        });
-        if (!Found || !Found->ClaimTarget(*Source->GetWorld())) return false;
-        Hit = Found->ToHitResult(Start);
+        if (!Target.WeaponContact(*Source->GetWorld(), Shape, Filter, Contact)) return false;
     }
+    if (!Contact.ClaimTarget(*Source->GetWorld())) return false;
+    const auto Hit = Contact.ToHitResult(Start);
     TGuardValue<bool> Dispatch(bResolving, true);
     ApplyDamageContainerNative(MythicWeaponDamage::MakeDamageContainer(), {Hit}, {}, INDEX_NONE, Reach <= 0.f);
     return true;

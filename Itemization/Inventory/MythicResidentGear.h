@@ -6,6 +6,7 @@
 
 class UAttackFragment;
 class UMythicPersistentNPCRegistry;
+struct FMythicIdentityFragment;
 struct FMythicInventorySlotEntry;
 struct FMythicResidentRecord;
 class FMythicCombatOutcomes;
@@ -35,6 +36,9 @@ struct FMythicResidentGear {
         bool bBroken = false;
     };
 
+    TWeakObjectPtr<const UAttackFragment> Weapon;
+    FGuid WeaponId;
+    FGameplayTagContainer WeaponTags;
     FMythicActionAffixSnapshot Stats;
     TArray<FTalent> Talents;
     FGameplayTag Kind;
@@ -50,8 +54,8 @@ struct FMythicResidentGear {
     bool bHasActions = false;
 
     ~FMythicResidentGear();
-    static bool Acquire(UWorld &World, UMythicPersistentNPCRegistry &Registry, const FMythicEntityId &Id,
-        TSharedPtr<FMythicResidentGear> &Out);
+    static bool Acquire(UWorld &World, UMythicPersistentNPCRegistry &Registry, FMassEntityHandle Entity,
+        const FMythicIdentityFragment &Identity, TSharedPtr<FMythicResidentGear> &Out);
     bool Flush(UObject &Outer, const FMythicEntityId &Id, TArray<uint8> &Snapshot);
     bool Wear(bool bWeapon, int32 Amount);
 

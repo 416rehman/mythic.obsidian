@@ -6,6 +6,8 @@
 
 struct FMythicCombatCapsule;
 struct FMythicCombatQueryHit;
+struct FMythicCombatQueryFilter;
+struct FMythicWeaponHitSample;
 
 // A player generation or a Mass serial protects the target through windup.
 struct MYTHIC_API FMythicStrikeTarget {
@@ -21,6 +23,8 @@ struct MYTHIC_API FMythicStrikeTarget {
     AActor* GetActor() const;
     bool Resolve(const UWorld& World, FMythicCombatCapsule& Out) const;
     bool Matches(const AActor* Victim) const;
+    bool WeaponContact(const UWorld &World, const FMythicWeaponHitSample &Shape, FMythicCombatQueryFilter Filter,
+        FMythicCombatQueryHit &Out) const;
     static bool NaturalContact(const FTransform& Frame, const FMythicCombatCapsule& Target, float Reach, FMythicCombatQueryHit& Hit);
 };
 
