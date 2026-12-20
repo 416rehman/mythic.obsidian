@@ -432,7 +432,7 @@ struct FTalentTransfer {
                             && Reply.Tag == Case.Status && Reply.Magnitude == Case.Magnitude && Reply.Duration == Case.Duration
                             && Reply.Targets.Radius == Case.Radius && Reply.Targets.MaxTargets == Case.MaxTargets;
                         return true;
-                    }, nullptr, nullptr, &Case.Measurements);
+                    }, nullptr, nullptr, {&Case.Measurements});
                 if (Result != EDelivery::Applied && Result != EDelivery::Ineligible) return false;
                 if (!bListening && Result != EDelivery::Ineligible) return false;
             }

@@ -5,7 +5,9 @@
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
+#include "Mass/Tags/MythicMassTags.h"
 #include "Misc/ScopeExit.h"
+#include "Serialization/MemoryWriter.h"
 #include "Async/ParallelFor.h"
 #include "MassAbilityEffectRuntime.h"
 #include "Settings/MythicCombatSettings.h"
@@ -15,6 +17,9 @@
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/CausalFabric/CausalFabric.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
 namespace MythicGrantStudy {
 using UE::MassAbilities::FReactionCause;
@@ -592,6 +597,7 @@ struct FChain {
         const FMythicStatusRoll Roll;
         FTimedChain *Timed;
         FSearch Search;
+        TFunction<bool(TConstArrayView<int32>, double)> Publish;
         TArray<FReactionCause> Causes;
         TArray<int32> Victims{FirstVictim};
         TArray<int32> Targets;
@@ -715,6 +721,7 @@ struct FChain {
                 Time = Pulse.Elapsed;
             }
         }
+        if (Run.Publish && !Run.Publish(Run.Victims, Time)) return false;
         Trace.Record(Run.Victims, Time);
         // The whole wave dies before any of its grants search for survivors.
         for (int32 Index : Run.Victims) {
@@ -1194,6 +1201,101 @@ struct FTrial : FChain {
         return true;
     }
 
+    bool CheckRecord(FAutomationTestBase &Test, const FHistory &Expected, double Start, int32 Before) const {
+        const auto *Registry = Native.Living->GetPersistentNPCRegistry();
+        const auto *Record = Native.Living->GetCausalFabric();
+        if (!Registry || !Record || !Test.TestEqual(TEXT("Each death has one permanent entry"),
+                Registry->GetDeathCount(), Before + Expected.Deaths.Num())) return false;
+        TBitArray<> Dead(false, Bodies.Num());
+        for (const auto &Death : Expected.Deaths) Dead[Death.Subject] = true;
+        for (int32 Index = 0; Index < Bodies.Num(); ++Index) {
+            if (Registry->IsPermaDead(Group.Subjects[Index].Id) != bool(Dead[Index])) {
+                Test.AddError(FString::Printf(TEXT("Life state differs at recipient %d"), Index));
+                return false;
+            }
+        }
+
+        TArray<FMythicWorldEvent> Events;
+        Record->QueryEventsByTag(TAG_WORLD_EVENT_DEATH_PERMANENT, Start, MAX_dbl, Record->GetCapacity(), Events);
+        if (!Test.TestEqual(TEXT("Recent deaths stay in the world record"), Events.Num(),
+                FMath::Min(Record->GetCapacity(), Expected.Deaths.Num()))) return false;
+        for (int32 Index = 0; Index < Events.Num(); ++Index) {
+            const auto &Event = Events[Index];
+            const auto &Death = Expected.Deaths.Last(Index);
+            if (Event.VictimEntityId != Group.Subjects[Death.Subject].Id || Event.PerpEntityId != Grant.Owner
+                || Event.IncidentId != Incident.IncidentId || Event.WorldTime != Start + Death.Time) {
+                Test.AddError(FString::Printf(TEXT("Wrong victim, owner, incident or time at death %d"), Index));
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool Persist(FAutomationTestBase &Test) {
+        if (!ReadTargeting() || !Grant.Bind(Test)) return false;
+        FHistory Expected, Actual;
+        Plan(Expected);
+        if (Expected.Applications.IsEmpty()) return false;
+        auto &Living = *Native.Living;
+        const int32 Before = Living.GetPersistentNPCRegistry()->GetDeathCount();
+        const int32 Actors = World->GetActorCount();
+        const double Start = Clock->GetWorldTime();
+        double Publication = 0.;
+        FTimedChain Timed;
+        FSequence Run(*this, Capture(nullptr), &Timed, true);
+        Run.Publish = [&](TConstArrayView<int32> Victims, double Time) {
+            Clock->Restore(Start + Time, true);
+            const double BeginPublish = FPlatformTime::Seconds();
+            for (int32 Index : Victims) {
+                const auto &Cause = Actual.Groups[Index];
+                const auto &Subject = Group.Subjects[Index];
+                if (Cause.Source != Grant.Owner || !Subject.PublishDeath(Living, *Group.Manager, Cause.Activation, Cause.Source)
+                    || !Group.Manager->DoesEntityHaveElement<FMythicDeadTag>(Subject.Entity)) return false;
+            }
+            Publication += FPlatformTime::Seconds() - BeginPublish;
+            return true;
+        };
+        Query.Capture(*World, FMythicCombatQueryContext::EActorQueries::Direct);
+        FText Error;
+        if (!Begin(Run, Actual, Error)) {
+            if (!Error.IsEmpty()) Test.AddError(Error.ToString());
+            return false;
+        }
+        ON_SCOPE_EXIT { Grant.Reaction.Runtime.Revoke(Grant.Reaction.Grant); };
+        if (!Test.TestTrue(TEXT("Publish before selecting the next recipients"), Advance(Run, Actual, FTimespan::MaxValue()))
+            || !Matches(Test, Expected, Actual)
+            || !Test.TestEqual(TEXT("One execution per death"), Timed.Pulses, Expected.Deaths.Num())
+            || !Test.TestEqual(TEXT("The chain spawned no actors"), World->GetActorCount(), Actors)
+            || !Test.TestEqual(TEXT("The chain borrowed no components"), Living.NumActiveHusks(), Held)) return false;
+        for (const auto &Subject : Group.Subjects) if (Living.FindHusk(Subject.Entity)) return false;
+        const auto &First = Group.Subjects[FirstVictim];
+        if (!Test.TestFalse(TEXT("A second report cannot trigger the death again"),
+                First.PublishDeath(Living, *Group.Manager, Incident.IncidentId, Grant.Owner))) return false;
+
+        const double StartedSave = FPlatformTime::Seconds();
+        TArray<uint8> Bytes;
+        FMemoryWriter Writer(Bytes, true);
+        Living.SaveLivingWorld(Writer);
+        const double Saved = FPlatformTime::Seconds();
+        if (!Test.TestFalse(TEXT("Capture the real living world"), Writer.IsError()) || !CheckRecord(Test, Expected, Start, Before)) return false;
+        const double StartedLoad = FPlatformTime::Seconds();
+        FName Diagnostic;
+        const auto Frame = Living.PrepareLivingWorld(Bytes, Diagnostic);
+        if (!Frame) {
+            Test.AddError(FString::Printf(TEXT("Checkpoint rejected: %s"), *Diagnostic.ToString()));
+            return false;
+        }
+        if (!Test.TestTrue(TEXT("Restore identities from the saved world"), Living.InstallLivingWorld(*Frame))) return false;
+        const double Loaded = FPlatformTime::Seconds();
+        if (!CheckRecord(Test, Expected, Start, Before)) return false;
+        FMythicDeathRecord Replay(First.Id, {}, {}, {});
+        if (!Test.TestFalse(TEXT("A previous life cannot die again after restore"), Replay.Publish(Living))) return false;
+        Test.AddInfo(FString::Printf(TEXT("WorldChain held=%d deaths=%d waves=%d applications=%d publish_ms=%.4f worst_wave_ms=%.4f save_ms=%.4f load_ms=%.4f bytes=%d"),
+            Held, Actual.Deaths.Num(), Actual.Waves, Actual.Applications.Num(), Publication * 1000., Actual.WorstMs,
+            (Saved - StartedSave) * 1000., (Loaded - StartedLoad) * 1000., Bytes.Num()));
+        return true;
+    }
+
     bool Chain(FAutomationTestBase &Test) {
         const auto Stats = Capture(nullptr);
         int32 Repeats = 1;
@@ -1273,6 +1375,16 @@ bool FMythicMassGrantCredit::RunTest(const FString &) {
             || !TestTrue(TEXT("Death reaches its original grant"), Trial.Kill(*this, bDetach))) return false;
     }
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassWorldChain, "Mythic.GAS.MassExperiment.WorldChain",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicMassWorldChain::RunTest(const FString &) {
+    MythicGrantStudy::FCohort Group;
+    MythicGrantStudy::FTrial Trial(Group);
+    return TestTrue(TEXT("Use the authored talent and Mass population"), Trial.Start(*this))
+        && TestTrue(TEXT("Deaths and kill credit survive a world save"), Trial.Persist(*this));
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassGrantChain, "Mythic.GAS.MassExperiment.SecondaryKills",

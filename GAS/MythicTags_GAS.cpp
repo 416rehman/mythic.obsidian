@@ -70,6 +70,10 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_ENVIRONMENT_KILLZ, "GAS.Hit.Environment.K
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_SELF, "GAS.Hit.Self", "Damage the actor spends on its own action.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_MEASURE_HEALTH_FRACTION, "GAS.Measure.HealthFraction",
                                "Current health divided by maximum health, from zero to one, at the start of an event.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_MEASURE_HEALTH_LOST, "GAS.Measure.HealthLost",
+                               "Health removed by this hit in points, after shielding. Damage past zero does not count.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_MEASURE_SHIELD_ABSORBED, "GAS.Measure.ShieldAbsorbed",
+                               "Points of damage the shield absorbed on this hit. Zero means no absorption.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_MEASURE_OTHER_FACING_OWNER, "GAS.Measure.OtherFacingOwner",
                                "Where the listener stands relative to the other participant. -1 directly behind, 0 alongside, 1 directly in front. Missing without a direction.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_MEASURE_IMPACT_FACING, "GAS.Measure.ImpactFacing",

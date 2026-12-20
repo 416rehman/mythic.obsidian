@@ -34,6 +34,7 @@ struct FImpact {
     bool bFixed = false;
     bool bBehind = false;
     FCombination Gear{};
+    bool bOverkill = false;
 };
 
 bool FImpactExecution::Compile(const UMythicItemizationDataRegistrySubsystem &Registry, FText &Error) {
@@ -81,13 +82,43 @@ float FImpactExecution::Multiplier(const UMythicCombatSettings &Settings) {
         Settings.StatDiminishing, FOffense::GetCriticalHitDamageAttribute(), CriticalScale);
 }
 
+struct FDamageNotice {
+    int32 Count = 0;
+    float Total = 0.f;
+    float Lost = 0.f;
+    float Absorbed = 0.f;
+
+    FDelegateHandle Listen(UAbilitySystemComponent &ASC, FGameplayTag Tag) {
+        return ASC.GenericGameplayEventCallbacks.FindOrAdd(Tag).AddLambda([this, Tag](const FGameplayEventData *Data) {
+            ++Count;
+            if (!Data || Data->EventTag != Tag) return;
+            if (const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Data->ContextHandle)) {
+                Total = Data->EventMagnitude;
+                Lost = Context->ResolvedDamage.HealthLost;
+                Absorbed = Context->ResolvedDamage.ShieldAbsorbed;
+            }
+        });
+    }
+
+    bool Matches(float Expected, float Health, float Shield) const {
+        return Count == int32(Expected > 0.f)
+            && FMath::IsNearlyEqual(Total, Expected, UE_KINDA_SMALL_NUMBER)
+            && FMath::IsNearlyEqual(Lost, Health, UE_KINDA_SMALL_NUMBER)
+            && FMath::IsNearlyEqual(Absorbed, Shield, UE_KINDA_SMALL_NUMBER);
+    }
+};
+
 struct FImpactTrial {
     static constexpr float BonusFraction = .25f;
     inline static const FGuid Protection{2, 0, 0, 0};
     inline static const FGuid Trigger{3, 0, 0, 0};
     inline static const FGuid Supplement{4, 0, 0, 0};
 
+    inline static const FGuid OnDealt{5, 0, 0, 0};
+    inline static const FGuid OnReceived{6, 0, 0, 0};
+
     FCohort &Group;
+    FReactionBatch Batch;
     FImpactExecution Payments;
     TUniquePtr<FAbilityLoadout> Kit;
     FMythicImpactRules Contact;
@@ -107,6 +138,63 @@ struct FImpactTrial {
     int32 Nullified = 0;
     int32 Extra = 0;
     int32 Prevented = 0;
+    int32 Notices = 0;
+    int32 OnLoss = 0;
+    int32 OnShield = 0;
+    int32 Overkills = 0;
+
+    static UMassAbilitySet *React(FGameplayTag Event, FGameplayTag Measure) {
+        auto *Set = NewObject<UMassAbilitySet>();
+        auto *Listener = NewObject<UMassAbilityReaction>(Set);
+        auto &Rule = Listener->Reaction;
+        Rule.Listen = Event;
+        Rule.Tests.Add({Measure, EMassMeasureComparison::Above});
+        Rule.Response = Measure;
+        Rule.bScaleEvent = true;
+        Rule.AmountSource = EMassReactionAmountSource::Measurement;
+        Rule.AmountKey = Measure;
+        Rule.Magnitude.Fixed = BonusFraction;
+        Set->Reactions.Add(Measure.GetTagName(), Listener);
+        return Set;
+    }
+
+    bool CompareEvents(int32 Index, const FDamageNotice &Delivered, const FDamageNotice &Received, float Total,
+            float HealthBefore, const FBalance &Balance) {
+        const float Lost = HealthBefore - Balance.GetHealth();
+        const float Absorbed = Cases[Index].Shield - Balance.GetShield();
+        if (!Delivered.Matches(Total, Lost, Absorbed) || !Received.Matches(Total, Lost, Absorbed)) return false;
+        if (Total <= 0.f) return true;
+        Contact.RecordPayment(HealthBefore, Balance.GetHealth(), Absorbed);
+        const auto Attacker = Participant(Group, Cases.Num());
+        const auto Defender = Participant(Group, Index);
+        const auto Grant = Kit->Give(Defender, OnReceived, {}, Work);
+        if (!Grant.IsValid() || !Batch.Reset()) return false;
+        auto TargetContext = Contact.Settled;
+        Swap(TargetContext.Source, TargetContext.Target);
+        const auto Compare = [&](FParticipant Owner, FParticipant Other, FGameplayTag Event, FGameplayTag Key, float Expected) {
+            const FReactionEvent Fact{Owner, Other, Event, uint64(Index) + 1, FTimespan::Zero(), Total};
+            int32 Responses = 0;
+            const auto &Context = Owner == Attacker ? Contact.Settled : TargetContext;
+            const auto Result = Kit->Reactions.Dispatch(Batch, Fact, Context, {}, {}, [](auto, auto) { return 0.f; },
+                [&](const FReactionResponse &Response) {
+                    ++Responses;
+                    return Response.Grant.Owner == Owner && Response.Target == Owner && Response.Tag == Key
+                        && FMath::IsNearlyEqual(Response.Magnitude, Expected * BonusFraction, UE_KINDA_SMALL_NUMBER);
+                }, nullptr, nullptr, {&Contact.Measurements});
+            return Responses == int32(Expected > 0.f) && Result == (Expected > 0.f ? EDelivery::Applied : EDelivery::Ineligible);
+        };
+        if (!Compare(Attacker, Defender, GAS_EVENT_DMG_DELIVERED, GAS_MEASURE_HEALTH_LOST, Delivered.Lost)
+            || !Compare(Defender, Attacker, GAS_EVENT_DMG_RECEIVED, GAS_MEASURE_SHIELD_ABSORBED, Received.Absorbed)
+            || !Kit->Revoke(Grant, Defender, {}, Work)) return false;
+        ++Notices;
+        if (Delivered.Lost > 0.f) ++OnLoss;
+        if (Received.Absorbed > 0.f) ++OnShield;
+        if (Cases[Index].bOverkill) {
+            if (Balance.GetHealth() != 0.f || Total <= Lost + Absorbed) return false;
+            ++Overkills;
+        }
+        return true;
+    }
 
     bool Initialize(FAutomationTestBase &Test, const UMythicItemizationDataRegistrySubsystem &Registry) {
         if (Settings.Poise.ForcePerPoint <= 0.f) return false;
@@ -146,6 +234,7 @@ struct FImpactTrial {
                 }
             }
         }
+        Cases.Add_GetRef({Attack, Amount, Amount / 4.f}).bOverkill = true;
         if (auto *Class = Settings.FallDamageEffect.LoadSynchronous()) Fixed = Class->GetDefaultObject<UGameplayEffect>();
         if (!Test.TestTrue(TEXT("Authored fixed execution"), Fixed && Fixed->Executions.ContainsByPredicate([](const auto &Rule) {
             return Rule.CalculationClass.Get() == UMythicFixedDamage::StaticClass();
@@ -180,7 +269,9 @@ struct FImpactTrial {
         Gain.Mode = EMassConversion::GainExtra;
         Gain.Fraction.Fixed = BonusFraction;
 
-        const FAbilitySetSource Equipment[]{{FGuid(1, 0, 0, 0), Item}, {Protection, Ward}, {Trigger, Talent}, {Supplement, Rune}};
+        const FAbilitySetSource Equipment[]{{FGuid(1, 0, 0, 0), Item}, {Protection, Ward}, {Trigger, Talent}, {Supplement, Rune},
+            {OnDealt, React(GAS_EVENT_DMG_DELIVERED, GAS_MEASURE_HEALTH_LOST)},
+            {OnReceived, React(GAS_EVENT_DMG_RECEIVED, GAS_MEASURE_SHIELD_ABSORBED)}};
         Kit = FAbilityLoadout::Compile(*NewObject<UMassAbilityProfile>(), Equipment, Error);
         if (!Kit) {
             Test.AddError(Error.ToString());
@@ -188,7 +279,7 @@ struct FImpactTrial {
         }
         const auto Attacker = Participant(Group, Cases.Num());
         return State && Source && Group.CheckRecipients(Test) && Kit->Give(Attacker, Equipment[0].Id, {}, Work).IsValid()
-            && Kit->Give(Attacker, Supplement, {}, Work).IsValid();
+            && Kit->Give(Attacker, Supplement, {}, Work).IsValid() && Kit->Give(Attacker, OnDealt, {}, Work).IsValid();
     }
 
     bool ResolveContact(int32 Index, const MythicCombat::FHitRollKey &Key, float Chance, FMythicHitIntent &Critical, float &Damage) {
@@ -225,6 +316,7 @@ struct FImpactTrial {
         ASC->SetNumericAttributeBase(FDefense::GetDodgeChanceAttribute(), Case.Dodge);
         if (Case.bInvincible) ASC->AddLooseGameplayTag(GAS_BUFF_INVINCIBLE);
 
+        if (Case.bOverkill) ASC->SetNumericAttributeBase(FLife::GetHealthAttribute(), Case.Amount / 4.f);
         FBalance Balance;
         const float Health = ASC->GetNumericAttribute(FLife::GetHealthAttribute());
         Balance.Values[FBalance::Health] = {Health, Health};
@@ -270,10 +362,20 @@ struct FImpactTrial {
             Snapshot->Source = Data;
             Snapshot->RolledDamage = Case.Amount;
             Hit->ActionSnapshot = Snapshot;
+        } else {
+            Contact.Measurements.Reset();
+            Contact.Settled.Reset();
+            Contact.Settled.Action.AddTag(Case.Origin);
         }
         FGameplayEffectSpec Spec(Effect, Handle, 1.f);
         if (Case.bFixed) Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Case.Amount);
-        if (!Source->ApplyGameplayEffectSpecToTarget(Spec, ASC).WasSuccessfullyApplied()) return false;
+        FDamageNotice Delivered, Received;
+        const auto Sent = Delivered.Listen(*Source, GAS_EVENT_DMG_DELIVERED);
+        const auto Taken = Received.Listen(*ASC, GAS_EVENT_DMG_RECEIVED);
+        const bool bApplied = Source->ApplyGameplayEffectSpecToTarget(Spec, ASC).WasSuccessfullyApplied();
+        Source->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_DELIVERED).Remove(Sent);
+        ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_RECEIVED).Remove(Taken);
+        if (!bApplied) return false;
 
         if (!Test.TestEqual(TEXT("GAS applies the reference result"), Hit->IsCriticalHit(), bExpected)
             || !Test.TestEqual(TEXT("The actorless decision agrees with GAS"), Critical.bEnabled, Hit->IsCriticalHit())) return false;
@@ -295,7 +397,9 @@ struct FImpactTrial {
         else ++Nullified;
         const bool bAccepted = !bBlocked && (!Case.bFixed || Payment.Total > 0.f);
         const FString Label = FString::Printf(TEXT("Impact %d %s"), Index, *Case.Origin.ToString());
-        return Test.TestEqual(Label + TEXT(" accepted"), Result.bAccepted, bAccepted)
+        return Test.TestTrue(Label + TEXT(" both damage events and measured responses agree"),
+                CompareEvents(Index, Delivered, Received, Payment.Total, Health, Balance))
+            && Test.TestEqual(Label + TEXT(" accepted"), Result.bAccepted, bAccepted)
             && Test.TestEqual(Label + TEXT(" dodge"), Result.bDodged, bDodge)
             && Test.TestEqual(Label + TEXT(" absorbed"), Result.ShieldAbsorbed, Payment.Shield, UE_KINDA_SMALL_NUMBER)
             && Test.TestEqual(Label + TEXT(" loss"), Result.HealthLost, Health - Balance.GetHealth(), UE_KINDA_SMALL_NUMBER)
@@ -312,6 +416,11 @@ bool CompareImpacts(FAutomationTestBase &Test, FCohort &Group, const UMythicItem
     }
     Test.AddInfo(FString::Printf(TEXT("ImpactStudy cases=%d dodged=%d refused=%d shielded=%d split=%d wounded=%d nullified=%d extra=%d prevented=%d"),
         Trial.Cases.Num(), Trial.Dodged, Trial.Refused, Trial.Shielded, Trial.Split, Trial.Wounded, Trial.Nullified, Trial.Extra, Trial.Prevented));
+    Test.AddInfo(FString::Printf(TEXT("ImpactEvents pairs=%d lost=%d absorbed=%d overkills=%d"),
+        Trial.Notices, Trial.OnLoss, Trial.OnShield, Trial.Overkills));
+    if (!Test.TestTrue(TEXT("Each side responds only to the amount it requested"),
+        Trial.Notices == Trial.Wounded + Trial.Shielded + Trial.Split && Trial.OnLoss == Trial.Wounded + Trial.Split
+        && Trial.OnShield == Trial.Shielded + Trial.Split && Trial.Overkills == 1)) return false;
     return Test.TestTrue(TEXT("Observed each outcome"), Trial.Dodged && Trial.Refused && Trial.Shielded && Trial.Split && Trial.Wounded && Trial.Nullified && Trial.Extra && Trial.Prevented);
 }
 }

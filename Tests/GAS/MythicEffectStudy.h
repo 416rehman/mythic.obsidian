@@ -4,8 +4,10 @@
 
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GAS/Executions/MythicDeathRecord.h"
 #include "GameFramework/WorldSettings.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicMassSignals.h"
 #include "Mass/MythicNpcAgent.h"
 #include "MassAbilities/Participant.h"
 #include "MassEntityManager.h"
@@ -37,6 +39,17 @@ struct FSubject {
     FMassEntityHandle Entity;
     FMythicEntityId Id;
     float Base = 0.f;
+
+    bool PublishDeath(UMythicLivingWorldSubsystem &Living, const FMassEntityManager &Manager,
+            const FGuid &Incident, const FMythicEntityId &Killer = {}) const {
+        if (!Manager.IsEntityActive(Entity)) return false;
+        const auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+        if (Identity.GetEntityId() != Id) return false;
+        FMythicDeathRecord Death(Id, Identity.GetFaction(), Identity.GetRoleTag(), Identity.Cell, false);
+        Death.IncidentId = Incident;
+        Death.KillerId = Killer;
+        return Death.Publish(Living) && MythicMass::MarkDead(*Living.GetWorld(), Entity, Id);
+    }
 };
 
 struct FReceipt {

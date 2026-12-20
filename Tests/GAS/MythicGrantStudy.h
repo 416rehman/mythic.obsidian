@@ -53,7 +53,7 @@ struct FStatusReaction {
         if (!Program.SetBase({Owner, {}}, GAS_MEASURE_HEALTH_FRACTION, SourceFraction, Work)
             || !Program.SetBase({Other, {}}, GAS_MEASURE_HEALTH_FRACTION, OtherFraction, Work)) return EDelivery::Invalid;
         const auto Delivery = Runtime.Dispatch(Batch, Event, Tags, Owner, Other,
-            [&](const auto &, uint64 Count) { return Roll(Count); }, Forward<AcceptType>(Accept), &Results, nullptr, Measurements);
+            [&](const auto &, uint64 Count) { return Roll(Count); }, Forward<AcceptType>(Accept), &Results, nullptr, {Measurements});
         return Results.Num() == 1 ? Results[0].Delivery : Delivery;
     }
 };

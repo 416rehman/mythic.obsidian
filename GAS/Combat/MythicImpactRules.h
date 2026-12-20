@@ -2,6 +2,7 @@
 
 #if WITH_EDITOR || WITH_DEV_AUTOMATION_TESTS
 
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Combat/MythicImpactGeometry.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
@@ -56,6 +57,12 @@ public:
             Measurements.Add(GAS_MEASURE_IMPACT_DISTANCE, float(Travel.Size()));
         }
         return Loadout.Decide(Source, Target, Event, Measurements, Decisions, nullptr, Launch, Rolled, Fixed);
+    }
+
+    void RecordPayment(float HealthBefore, float HealthAfter, float ShieldAbsorbed) {
+        using FLife = UMythicAttributeSet_Life;
+        Measurements.Add(GAS_MEASURE_HEALTH_LOST, FLife::ResolveAppliedHealthDamage(HealthBefore, HealthAfter));
+        Measurements.Add(GAS_MEASURE_SHIELD_ABSORBED, FLife::ResolveAppliedShieldDamage(ShieldAbsorbed));
     }
 
     FMythicHitIntent Intent(FGameplayTag Type, FMythicHitIntent Rolled = {}) const {
