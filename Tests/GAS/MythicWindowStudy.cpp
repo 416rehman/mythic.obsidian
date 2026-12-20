@@ -2,6 +2,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
+#include "Abilities/Tasks/AbilityTask_WaitGameplayEvent.h"
 #include "Abilities/Tasks/AbilityTask_WaitGameplayTag.h"
 #include "GAS/Abilities/MythicAbilityCost_Stamina.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
@@ -660,6 +661,65 @@ struct FTrial {
 
 };
 
+bool CheckEventTasks(const FTrial &Trial, const FNativeCast &Row) {
+    auto *Spec = Row.ASC->FindAbilitySpecFromHandle(Row.Spec);
+    if (!Spec || !Spec->IsActive()) return false;
+    const FGameplayTag Hit = GAS_EVENT_HITBOX;
+    const auto Family = Hit.RequestDirectParent();
+    const auto &Rule = *Row.Rule;
+    const auto Check = [&](FGameplayTag Listen, bool bIncludeChildren, bool bOnlyOnce) {
+        FActionRuntime Actions{Trial.Program};
+        FMassAbilityActionSpec Action;
+        Action.Duration.Fixed = float(Rule.CooldownTime.GetTotalSeconds());
+        auto &Task = Action.Tasks.AddDefaulted_GetRef();
+        Task.Listen = Listen;
+        Task.Event = GAS_EVENT_SKILL_END;
+        Task.bIncludeChildren = bIncludeChildren;
+        Task.bOnlyOnce = bOnlyOnce;
+        FText Error;
+        const auto Grant = Actions.Give(Row.Source, Actions.Define(Action, Error));
+        FModifierValue Balance{Rule.Before, Rule.Before};
+        FMassAbilityRows Rows{MakeArrayView(&Balance, 1), {}};
+        FActionHandle Cast;
+        if (Actions.Request({Row.Source, {}, Grant, 1}, Rows, Rule.Context, Cast) != EActionResult::Accepted) return false;
+        const auto Now = FTimespan::Zero();
+        FActionEvent Event;
+        while (Actions.Poll(Now, Event)) {}
+
+        auto *Receiver = NewObject<UMythicRuneTestDeferredTarget>();
+        auto *Wait = UAbilityTask_WaitGameplayEvent::WaitGameplayEvent(Spec->GetPrimaryInstance(),
+            Listen, nullptr, bOnlyOnce, !bIncludeChildren);
+        Wait->EventReceived.AddDynamic(Receiver, &UMythicRuneTestDeferredTarget::Receive);
+        Wait->ReadyForActivation();
+        uint64 Sequence = 0;
+        const auto Send = [&](FGameplayTag Input, float Amount) {
+            const int32 Before = Receiver->Fires;
+            FGameplayEventData Payload;
+            Payload.EventMagnitude = Amount;
+            Row.ASC->HandleGameplayEvent(Input, &Payload);
+            const bool bMatched = Actions.Signal(Row.Source, Cast, ++Sequence, Input, Amount);
+            if (Receiver->Fires != Before + int32(bMatched)) return false;
+            if (bMatched && (!Actions.Poll(Now, Event) || Event.Stage != EActionStage::Signal
+                || Event.Handle != Cast || Event.Source != Row.Source || Event.Tag != Task.Event
+                || Event.InputTag != Receiver->Tag || Event.InputTag != Input
+                || Event.Magnitude != Receiver->Amount || Event.Magnitude != Amount)) return false;
+            return !Actions.Poll(Now, Event);
+        };
+        if (!Send(Rule.CooldownTag, Rule.Before) || !Send(Hit, -Rule.Before)
+            || !Send(GAS_EVENT_SKILL_BEGIN, 0.f) || !Send(Family, Rule.Before)
+            || !Send(Hit, 0.f) || !Send(Family, -Rule.Before) || !Receiver->Fires) return false;
+        if (!bOnlyOnce) Wait->EndTask();
+        if (!Actions.Finish(Row.Source, Cast, true) || !Actions.Poll(Now, Event)
+            || Event.Stage != EActionStage::Cancelled) return false;
+        const int32 Total = Receiver->Fires;
+        return Send(Listen, Rule.Before) && Receiver->Fires == Total && !Actions.NumTimers();
+    };
+    for (const bool bOnce : {false, true}) {
+        if (!Check(Family, false, bOnce) || !Check(Family, true, bOnce) || !Check(Hit, false, bOnce)) return false;
+    }
+    return true;
+}
+
 bool CheckTagTasks(const FTrial &Trial, const FNativeCast &Row) {
     const auto *Other = Trial.References.FindByPredicate([&](const FReference &Ref) {
         return !Row.ASC->HasMatchingGameplayTag(Ref.CooldownTag);
@@ -1144,6 +1204,8 @@ struct FComparison {
         GasCommit = FPlatformTime::Seconds() - Before;
         GasWorstFrame = GasCommit;
         GasDrain = 0.;
+        if (Pass == 0 && !Test.TestTrue(TEXT("Match native event tasks for exact tags, child tags and single use"),
+                CheckEventTasks(Trial, Casters[0]))) return false;
         if (Pass == 0 && !Test.TestTrue(TEXT("Match native tag tasks across overlapping grants, withdrawal and cancellation"),
                 CheckTagTasks(Trial, Casters[0]))) return false;
         for (const auto &Row : Casters) {

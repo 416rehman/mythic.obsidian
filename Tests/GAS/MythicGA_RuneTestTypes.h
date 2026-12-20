@@ -215,7 +215,16 @@ class UMythicRuneTestDeferredTarget : public UObject {
 
 public:
     int32 Fires = 0;
+    FGameplayTag Tag;
+    float Amount = 0.f;
 
     UFUNCTION()
     void Fire() { Fires++; }
+
+    UFUNCTION()
+    void Receive(FGameplayEventData Event) {
+        ++Fires;
+        Tag = Event.EventTag;
+        Amount = Event.EventMagnitude;
+    }
 };
