@@ -2,14 +2,19 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
+#include "GAS/Effects/MythicConditionCheckpoint.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Misc/ScopeExit.h"
+#include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Async/ParallelFor.h"
+#include "MassAbilityCheckpoint.h"
 #include "MassAbilityEffectRuntime.h"
+#include "MassAbilitySequenceCheckpoint.h"
 #include "Settings/MythicCombatSettings.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Tests/GAS/MythicChainStudy.h"
@@ -232,19 +237,18 @@ struct FTimedChain {
         return true;
     }
 
-    bool Begin(const FPeriodicStatus &Status, const FHistory &Trace, float InitialHealth, const FMassSubjects &Group,
+    bool Prepare(const FPeriodicStatus &Status, float Duration, float InitialHealth, const FMassSubjects &Group,
             int32 Source, int32 First, FText &Error, int32 Requested) {
         SourceIndex = Source;
         Seed = First;
         Owner = Participant(Group, Source);
         Tag = Status.State;
-        const auto &Initial = Trace.Groups[First];
         FMassAbilityParameter Balance{GAS_STATE_HEALTH, InitialHealth};
         Balance.Minimum = {EMassAbilityLimitMode::Fixed, 0.f, {}, true};
         FMassEffectSpec Spec;
         Spec.ApplicationTag = Status.Type;
         Spec.Lifetime = EMassEffectLifetime::Timed;
-        Spec.Duration.Fixed = float(Initial.Remaining);
+        Spec.Duration.Fixed = Duration;
         Spec.Period.Fixed = Status.Period;
         Spec.Group = EMassEffectGrouping::Source;
         Spec.Limit = Status.Limit;
@@ -271,7 +275,7 @@ struct FTimedChain {
             Effects.Reserve(Size, 1);
             Effects.ReserveCaptures(0, Size);
         }
-        return Apply(For(First).Effects, {0, Owner, Participant(Group, First), 0}, First, Initial, float(Initial.Remaining));
+        return true;
     }
 
     bool Apply(FRuntime &Effects, UE::MassAbilities::FEffectRequest Request, int32 Index,
@@ -311,9 +315,9 @@ struct FTimedChain {
         while (Effects.Poll(Due, Delivery)) {
             const auto &Event = Delivery.Get();
             const auto &Spec = Event.Effect.Spec;
-            if (Event.Time != Due || Spec.Source != Owner || Spec.Context > uint64(Trace.Applications.Num())) return false;
-            const int32 Index = Spec.Context ? Trace.Applications[int32(Spec.Context - 1)].Recipient : Seed;
-            if (Last[Index] != Spec.Context || Spec.Target != Participant(Group, Index)) return false;
+            if (Event.Time != Due || Spec.Source != Owner) return false;
+            const int32 Index = Spec.Context ? int32(uint32(Spec.Context)) : Seed;
+            if (!Last.IsValidIndex(Index) || Last[Index] != Spec.Context || Spec.Target != Participant(Group, Index)) return false;
             if (Unavailable.Num() && Unavailable[Index]) {
                 if (!Effects.Discard(Delivery)) return false;
                 if (Event.Change == EEffectChange::Executed) {
@@ -595,6 +599,7 @@ struct FChain {
     struct FSequence {
         const FPeriodicStatus Effect;
         const FMythicStatusRoll Roll;
+        const FMythicStatusAmounts FirstRoll;
         FTimedChain *Timed;
         FSearch Search;
         TFunction<bool(TConstArrayView<int32>, double)> Publish;
@@ -607,23 +612,29 @@ struct FChain {
         FSequence(FChain &Chain, const TSharedRef<FMythicAbilityActionSource> &Stats, FTimedChain *Runtime, bool bShared)
             : Effect(*Chain.Status),
               Roll(*Chain.Status, Origin(Stats, Chain.Incident, Chain.Grant.Branch), Chain.Grant.Rule.Duration, Effect.Limit),
-              Timed(Runtime), bBatch(bShared) {}
+              FirstRoll(Roll.Resolve(Chain.Incident, 0, 0, 0.f, -1.f)), Timed(Runtime), bBatch(bShared) {}
 
         bool Pending() const { return Timed ? Timed->Num() > 0 : !Victims.IsEmpty(); }
     };
 
-    bool Begin(FSequence &Run, FHistory &Trace, FText &Error, int32 EffectParts = 1) {
+    bool Prepare(FSequence &Run, FText &Error, int32 EffectParts) {
         if (!Grant.Reaction.Give(Group, Source, Incident.IncidentId, Bodies.Num())) return false;
         Run.Causes.SetNum(Bodies.Num());
         if (Run.bBatch) {
             Run.Search.CheckedAt.SetNumZeroed(Bodies.Num());
             Run.Search.Killed.Init(false, Bodies.Num());
         }
+        return !Run.Timed || Run.Timed->Prepare(Run.Effect, Run.FirstRoll.Duration, StartingHealth(), Group, Source, FirstVictim, Error, EffectParts);
+    }
+
+    bool Begin(FSequence &Run, FHistory &Trace, FText &Error, int32 EffectParts = 1) {
         Trace.Groups.SetNum(Bodies.Num());
         auto &Initial = Trace.Groups[FirstVictim];
         Initial.Source = Grant.Owner;
-        if (!Run.Effect.Record(Initial, Incident, 0., Run.Roll.Resolve(Incident, 0, 0, 0.f, -1.f))) return false;
-        return !Run.Timed || Run.Timed->Begin(Run.Effect, Trace, StartingHealth(), Group, Source, FirstVictim, Error, EffectParts);
+        if (!Run.Effect.Record(Initial, Incident, 0., Run.FirstRoll)) return false;
+        if (!Prepare(Run, Error, EffectParts)) return false;
+        return !Run.Timed || Run.Timed->Apply(Run.Timed->For(FirstVictim).Effects,
+            {0, Run.Timed->Owner, Participant(Group, FirstVictim), 0}, FirstVictim, Initial, float(Initial.Remaining));
     }
 
     struct FPreparation {
@@ -749,7 +760,9 @@ struct FChain {
             if (!Run.Effect.Record(Row, Key, Time, Values)) return false;
             if (!Runtime) return true;
             auto &Effects = *Runtime;
-            const auto Request = Effects.RequestFor(Response, Identities[Recipient].Subject, uint64(Slot) + 1);
+            // A saved pulse needs its recipient even after the previous applications leave the log.
+            const uint64 Context = ((uint64(Slot) + 1) << 32) | uint32(Recipient);
+            const auto Request = Effects.RequestFor(Response, Identities[Recipient].Subject, Context);
             return Run.Timed->Apply(Effects, Request, Recipient, Row, Values.Duration);
         };
         for (int32 VictimSlot = 0; VictimSlot < Run.Victims.Num(); ++VictimSlot) {
@@ -896,8 +909,10 @@ struct FIslandChain::FState {
         for (const int32 Victim : Run->Victims) {
             const auto Context = Timed.Last[Victim];
             const auto &Row = History.Groups[Victim];
-            if (Row.Source != Trial.Grant.Owner || (Context && History.Applications[int32(Context - 1)].Recipient != Victim)) return false;
-            const int32 Parent = Context ? History.Applications[int32(Context - 1)].Victim : FChain::Source;
+            const int32 Slot = int32(Context >> 32) - 1;
+            if (Row.Source != Trial.Grant.Owner || (Context && (!History.Applications.IsValidIndex(Slot)
+                || History.Applications[Slot].Recipient != Victim))) return false;
+            const int32 Parent = Context ? History.Applications[Slot].Victim : FChain::Source;
             Batch.Pulses.Add({Victim, Parent, Row.Stacks});
         }
         return true;
@@ -934,13 +949,30 @@ bool FIslandChain::Done() const {
 }
 
 struct FTrial : FChain {
+    struct FMidFight {
+        FTimespan Elapsed = FTimespan::Zero();
+        FMythicConditionCheckpoint Conditions;
+        FMassReactionHistory History;
+        FMassEffectCheckpoint Effects;
+
+        bool Serialize(FArchive &Archive) {
+            FObjectAndNameAsStringProxyArchive Save(Archive, false);
+            Save.ArIsSaveGame = true;
+            Save << Elapsed;
+            Conditions.Serialize(Save);
+            FMassReactionHistory::StaticStruct()->SerializeItem(Save, &History, nullptr);
+            FMassEffectCheckpoint::StaticStruct()->SerializeItem(Save, &Effects, nullptr);
+            return !Save.IsError();
+        }
+    };
+
     FCohort &Native;
     UMythicClockSubsystem *Clock = nullptr;
     int32 Held = 0;
 
     explicit FTrial(FCohort &InGroup) : FChain(InGroup, InGroup.Fixture.World), Native(InGroup) {}
 
-    bool Start(FAutomationTestBase &Test) {
+    bool Start(FAutomationTestBase &Test, TArray<FCohort::FPlacement> *SaveSites = nullptr) {
         if (!World || !LoadTalent()) return false;
         const int32 Slots = UMythicPopulationSettings::Get().HuskPool.HuskLimit(World->GetNetMode());
         int32 Count = Grant.Rule.MaxTargets + 1;
@@ -952,7 +984,7 @@ struct FTrial : FChain {
         float Clearance = Grant.Rule.Radius;
         FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRadius="), Clearance);
         if (!FMath::IsFinite(Clearance) || Clearance <= 0.f) return false;
-        if (!Native.Create(Count + 2, Held, true, FMath::Max(Grant.Rule.Radius, Clearance)) || !Native.CheckRecipients(Test)) return false;
+        if (!Native.Create(Count + 2, Held, true, FMath::Max(Grant.Rule.Radius, Clearance), SaveSites) || !Native.CheckRecipients(Test)) return false;
         World->SetShouldTick(false);
         Clock = World->GetSubsystem<UMythicClockSubsystem>();
         if (!Clock) return false;
@@ -1231,7 +1263,156 @@ struct FTrial : FChain {
         return true;
     }
 
-    bool Persist(FAutomationTestBase &Test) {
+    bool RestoreSubjects(FAutomationTestBase &Test, TConstArrayView<FCohort::FPlacement> Saved) {
+        const auto Failed = [&](int32 Index, const TCHAR *Reason) {
+            Test.AddError(FString::Printf(TEXT("Restoring NPC %d: %s"), Index, Reason));
+            return false;
+        };
+        const auto *Registry = Native.Living->GetPersistentNPCRegistry();
+        const auto &Settings = GetDefault<UMythicCombatSettings>()->CombatQuery;
+        TArray<FMythicNpcSpawn> Population;
+        TArray<MythicNpcSpawner::FAgentSite> Sites;
+        Population.Reserve(Saved.Num());
+        Sites.Reserve(Saved.Num());
+        // Reverse admission to catch references that survive only by keeping the same Mass slot.
+        for (int32 I = Saved.Num() - 1; I >= 0; --I) {
+            const auto &Entry = Saved[I];
+            const auto *Member = Registry->FindHabitatMember(Entry.Home.Slot);
+            const auto *Record = Registry->FindIdentityRecord(Entry.Id);
+            if (!Member || Member->Id != Entry.Id || !Record) return Failed(I, TEXT("Home lost its occupant"));
+            if (Record->IsPermaDead()) {
+                if (I >= Bodies.Num() || Group.Manager->IsEntityValid(Group.Subjects[I].Entity)) {
+                    return Failed(I, TEXT("A death kept its old handle or claimed a spectator"));
+                }
+                Group.Subjects[I].Entity = {};
+                // Mass participants start at two. Keep the old life only for attributing its descendants.
+                Identities[I].Subject = {1, uint32(I + 1)};
+                continue;
+            }
+            auto &Spawn = Population.AddDefaulted_GetRef();
+            if (!MythicNpcSpawner::PrepareSpawn(*Native.Living, Entry.Home, Clock->GetWorldTime(), Spawn)
+                || Spawn.Identity.GetEntityId() != Entry.Id) return Failed(I, TEXT("The habitat returned a different identity"));
+            Sites.Add({{}, Entry.Home.Slot.Anchor});
+        }
+        if (!Native.Activate(Population, Sites)) return false;
+        for (int32 Slot = 0; Slot < Sites.Num(); ++Slot) {
+            const auto Entity = Sites[Slot].Entity;
+            const auto Id = Population[Slot].Identity.GetEntityId();
+            const int32 *Index = Indices.Find(Id);
+            if (!Index) {
+                if (!Native.Living->ClaimHit(Entity, Id)) return Failed(Slot, TEXT("Cannot pin the spectator's component"));
+                continue;
+            }
+            auto &Subject = Group.Subjects[*Index];
+            if (Group.Manager->IsEntityValid(Subject.Entity) || Subject.Id != Id) return Failed(*Index, TEXT("Stale handle or identity"));
+            Subject.Entity = Entity;
+            if (!Group.Matches(*Index)) return Failed(*Index, TEXT("Wrong identity on the new handle"));
+            auto &Body = Bodies[*Index];
+            const auto Loaded = FMythicCombatCapsule::ResolveForMassEntity(*Group.Manager, Entity, Settings);
+            if (!Loaded.IsValid() || !Body.Center.Equals(Loaded.Center) || Body.Radius != Loaded.Radius
+                || Body.HalfHeight != Loaded.HalfHeight) return Failed(*Index, TEXT("Changed combat shape or location"));
+            Body = Loaded;
+            Identities[*Index].Subject = Participant(Group, *Index);
+        }
+        return Native.Living->NumActiveHusks() == Held && Group.Matches(Source);
+    }
+
+    bool Transfer(FArchive &Archive, FSequence &Run, FHistory &Trace, FText &Error) {
+        using namespace UE::MassAbilities;
+        auto &Timed = *Run.Timed;
+        auto &Runtime = Timed.For(FirstVictim).Effects;
+        auto &Reaction = Grant.Reaction;
+        const auto *Registry = World->GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
+        const bool bLoading = Archive.IsLoading();
+        FMidFight State;
+        if (bLoading) {
+            if (!State.Serialize(Archive) || !Archive.AtEnd()) return false;
+            FEffectDelivery Unscheduled;
+            if (Runtime.Poll(State.Elapsed, Unscheduled) || Runtime.GetTime() != State.Elapsed) return false;
+        } else {
+            State.Elapsed = Timed.GetTime();
+        }
+
+        FAbilityReferences Rules;
+        FEffectReferences Effects;
+        if (!Rules.Define(Reaction.Definition, FGuid::NewDeterministicGuid(Talent->GetPathName()), 1)
+            || !Effects.Define(0, FGuid::NewDeterministicGuid(Status->GetPathName()), 1)) return false;
+
+        const double Elapsed = State.Elapsed.GetTotalSeconds();
+        const double Epoch = Clock->GetWorldTime();
+        TArray<FDeferredReaction> Pending;
+        TArray<int32> Targets;
+        FMassAbilityWorkspace Work;
+        for (int32 I = 0; I < Bodies.Num(); ++I) {
+            const int32 Index = bLoading ? Bodies.Num() - I - 1 : I;
+            const auto &Identity = Identities[Index];
+            if (!Rules.Subject(Identity.Subject, Identity.Id)) return false;
+            const auto &Subject = Group.Subjects[Index];
+            if (bLoading) Run.Search.Killed[Index] = Native.Living->GetPersistentNPCRegistry()->IsPermaDead(Subject.Id);
+            if (Run.Search.Killed[Index]) continue;
+            if (!Group.Matches(Index) || !Effects.Subject(Identity.Subject, Identity.Id)) return false;
+            auto &Row = Trace.Groups[Index];
+            auto &Health = Timed.Health[Index];
+            if (bLoading) {
+                FMythicCondition Data;
+                if (!State.Conditions.Take(Subject.Id, Data) || !FMythicConditionCheckpoint::Valid(Data, Registry, Epoch)
+                    || Data.Subject != Subject.Id || Data.WrittenAt != Epoch || Data.Statuses.Num() > 1
+                    || !Timed.Program.SetBase({MakeArrayView(&Health, 1), {}}, GAS_STATE_HEALTH, Data.Health.Value, Work)) return false;
+                if (Data.Statuses.IsEmpty()) continue;
+                Timed.Last[Index] = uint64(Index);
+                Row = MoveTemp(Data.Statuses[0]);
+                Row.FirstPulse += Elapsed;
+                Row.Remaining += Elapsed;
+            } else {
+                auto &Data = State.Conditions.Add(Subject.Id);
+                Data.WrittenAt = Epoch;
+                Data.MaxHealth = StartingHealth();
+                Data.Health.Value = Health.Current;
+                if (!Row.Stacks) continue;
+                auto &Saved = Data.Statuses.Add_GetRef(MoveTemp(Row));
+                Saved.FirstPulse -= Elapsed;
+                Saved.Remaining -= Elapsed;
+                Row = {};
+            }
+            if (!Timed.Last[Index] || !Effects.Context(Timed.Last[Index], Identity.Id)) return false;
+            Pending.Add({Identity.Id, Run.Causes[Index]});
+            if (bLoading) Targets.Add(Index);
+        }
+
+        if (Pending.IsEmpty()) return false;
+        if (!bLoading) {
+            return Reaction.Runtime.WriteHistory(Rules, Reaction.Batch, State.Elapsed, Pending, State.History, Error)
+                && Runtime.WriteCheckpoint(Effects, State.Effects, Error)
+                && State.Effects.Groups.Num() == Pending.Num() && State.Serialize(Archive);
+        }
+
+        if (!State.Conditions.Rows.IsEmpty() || !Reaction.Runtime.ReadHistory(Rules, Reaction.Batch, State.Elapsed, Pending, State.History, Error)
+            || !Runtime.ReadCheckpoint(Effects, State.Effects, Error)) return false;
+        TBitArray<> Expected(false, Bodies.Num());
+        for (int32 I = 0; I < Targets.Num(); ++I) {
+            Run.Causes[Targets[I]] = Pending[I].Cause;
+            Expected[Targets[I]] = true;
+        }
+        FEffectDelivery Delivery;
+        while (Runtime.Poll(State.Elapsed, Delivery)) {
+            const auto &Event = Delivery.Get();
+            const auto &Spec = Event.Effect.Spec;
+            if (Event.Change != EEffectChange::Restored || !Spec.Context || Spec.Context >= uint64(Bodies.Num())) return false;
+            const int32 Index = int32(Spec.Context);
+            if (!Expected[Index] || Spec.Target != Identities[Index].Subject || Spec.Source != Timed.Owner
+                || Spec.Stacks != Trace.Groups[Index].Stacks || Timed.Last[Index] != Spec.Context
+                || !Timed.Resolve(Runtime, Delivery, Index)) return false;
+            Expected[Index] = false;
+        }
+        const FReactionEvent Duplicate{Reaction.Grant.Owner, Identities[FirstVictim].Subject, Grant.Rule.TriggerEvent,
+            uint64(FirstVictim), State.Elapsed};
+        const auto Result = Reaction.Deliver(Duplicate, {}, 1.f, 0.f, [](uint64) { return 0.f; },
+            [](const FReactionResponse &) { return false; });
+        return Result == EDelivery::Replay && Expected.CountSetBits() == 0 && Runtime.Num() == Pending.Num()
+            && Reaction.Batch.NumEvents() == Trace.Deaths.Num();
+    }
+
+    bool Persist(FAutomationTestBase &Test, TConstArrayView<FCohort::FPlacement> Placements = {}) {
         if (!ReadTargeting() || !Grant.Bind(Test)) return false;
         FHistory Expected, Actual;
         Plan(Expected);
@@ -1241,9 +1422,30 @@ struct FTrial : FChain {
         const int32 Actors = World->GetActorCount();
         const double Start = Clock->GetWorldTime();
         double Publication = 0.;
-        FTimedChain Timed;
-        FSequence Run(*this, Capture(nullptr), &Timed, true);
-        Run.Publish = [&](TConstArrayView<int32> Victims, double Time) {
+        const auto &First = Group.Subjects[FirstVictim];
+        const auto RoundTrip = [&](const FHistory &Snapshot, int32 &Size, double &SaveMs, double &LoadMs) {
+            const double StartedSave = FPlatformTime::Seconds();
+            TArray<uint8> Bytes;
+            FMemoryWriter Writer(Bytes, true);
+            Living.SaveLivingWorld(Writer);
+            SaveMs = (FPlatformTime::Seconds() - StartedSave) * 1000.;
+            Size = Bytes.Num();
+            if (!Test.TestFalse(TEXT("Capture the real living world"), Writer.IsError())
+                || !CheckRecord(Test, Snapshot, Start, Before)) return false;
+            const double StartedLoad = FPlatformTime::Seconds();
+            FName Diagnostic;
+            const auto Frame = Living.PrepareLivingWorld(Bytes, Diagnostic);
+            if (!Frame) {
+                Test.AddError(FString::Printf(TEXT("Checkpoint rejected: %s"), *Diagnostic.ToString()));
+                return false;
+            }
+            if (!Test.TestTrue(TEXT("Restore identities from the saved world"), Living.InstallLivingWorld(*Frame))) return false;
+            LoadMs = (FPlatformTime::Seconds() - StartedLoad) * 1000.;
+            if (!CheckRecord(Test, Snapshot, Start, Before)) return false;
+            FMythicDeathRecord Replay(First.Id, {}, {}, {});
+            return Test.TestFalse(TEXT("A previous life cannot die again after restore"), Replay.Publish(Living));
+        };
+        const auto Publish = [&](TConstArrayView<int32> Victims, double Time) {
             Clock->Restore(Start + Time, true);
             const double BeginPublish = FPlatformTime::Seconds();
             for (int32 Index : Victims) {
@@ -1255,44 +1457,74 @@ struct FTrial : FChain {
             Publication += FPlatformTime::Seconds() - BeginPublish;
             return true;
         };
-        Query.Capture(*World, FMythicCombatQueryContext::EActorQueries::Direct);
-        FText Error;
-        if (!Begin(Run, Actual, Error)) {
-            if (!Error.IsEmpty()) Test.AddError(Error.ToString());
-            return false;
-        }
-        ON_SCOPE_EXIT { Grant.Reaction.Runtime.Revoke(Grant.Reaction.Grant); };
-        if (!Test.TestTrue(TEXT("Publish before selecting the next recipients"), Advance(Run, Actual, FTimespan::MaxValue()))
-            || !Matches(Test, Expected, Actual)
-            || !Test.TestEqual(TEXT("One execution per death"), Timed.Pulses, Expected.Deaths.Num())
-            || !Test.TestEqual(TEXT("The chain spawned no actors"), World->GetActorCount(), Actors)
-            || !Test.TestEqual(TEXT("The chain borrowed no components"), Living.NumActiveHusks(), Held)) return false;
-        for (const auto &Subject : Group.Subjects) if (Living.FindHusk(Subject.Entity)) return false;
-        const auto &First = Group.Subjects[FirstVictim];
-        if (!Test.TestFalse(TEXT("A second report cannot trigger the death again"),
-                First.PublishDeath(Living, *Group.Manager, Incident.IncidentId, Grant.Owner))) return false;
 
-        const double StartedSave = FPlatformTime::Seconds();
-        TArray<uint8> Bytes;
-        FMemoryWriter Writer(Bytes, true);
-        Living.SaveLivingWorld(Writer);
-        const double Saved = FPlatformTime::Seconds();
-        if (!Test.TestFalse(TEXT("Capture the real living world"), Writer.IsError()) || !CheckRecord(Test, Expected, Start, Before)) return false;
-        const double StartedLoad = FPlatformTime::Seconds();
-        FName Diagnostic;
-        const auto Frame = Living.PrepareLivingWorld(Bytes, Diagnostic);
-        if (!Frame) {
-            Test.AddError(FString::Printf(TEXT("Checkpoint rejected: %s"), *Diagnostic.ToString()));
-            return false;
+        int32 Pulses = 0;
+        TArray<uint8> Fight;
+        int32 Size = 0;
+        double SaveMs = 0.;
+        double LoadMs = 0.;
+        double StartedLoad = 0.;
+        const int32 Passes = Placements.IsEmpty() ? 1 : 2;
+        for (int32 Pass = 0; Pass < Passes; ++Pass) {
+            const bool bSaveMidway = Pass + 1 < Passes;
+            FTimedChain Timed;
+            FSequence Run(*this, Capture(nullptr), &Timed, true);
+            Run.Publish = Publish;
+            Query.Capture(*World, FMythicCombatQueryContext::EActorQueries::Direct);
+            FText Error;
+            ON_SCOPE_EXIT { Grant.Reaction.Runtime.Revoke(Grant.Reaction.Grant); };
+            if (Pass == 0) {
+                if (!Begin(Run, Actual, Error)) {
+                    if (!Error.IsEmpty()) Test.AddError(Error.ToString());
+                    return false;
+                }
+            } else {
+                FMemoryReader Reader(Fight, true);
+                if (!Prepare(Run, Error, 1) || !Transfer(Reader, Run, Actual, Error)) {
+                    Test.AddError(FString::Printf(TEXT("Cannot resume delayed effects. %s"), *Error.ToString()));
+                    return false;
+                }
+                const double ResumeMs = (FPlatformTime::Seconds() - StartedLoad) * 1000.;
+                Test.AddInfo(FString::Printf(TEXT("WorldResume deaths=%d pending=%d bytes=%d resume_ms=%.4f"),
+                    Actual.Deaths.Num(), Timed.Num(), Fight.Num(), ResumeMs));
+            }
+
+            if (bSaveMidway) {
+                const int32 AtWave = Expected.Waves / 2;
+                while (Actual.Waves < AtWave) {
+                    if (!Run.Pending() || !Step(Run, Actual)) return false;
+                }
+                if (!Run.Pending() || Actual.Deaths.IsEmpty()) return false;
+                const double StartedSave = FPlatformTime::Seconds();
+                FMemoryWriter Writer(Fight, true);
+                if (!Transfer(Writer, Run, Actual, Error)) {
+                    Test.AddError(FString::Printf(TEXT("Cannot save delayed effects. %s"), *Error.ToString()));
+                    return false;
+                }
+                Test.AddInfo(FString::Printf(TEXT("WorldResume save_ms=%.4f"), (FPlatformTime::Seconds() - StartedSave) * 1000.));
+            } else if (!Test.TestTrue(TEXT("Publish before selecting the next recipients"),
+                    Advance(Run, Actual, FTimespan::MaxValue()))) return false;
+            Pulses += Timed.Pulses;
+            if (!Test.TestEqual(TEXT("The chain spawned no actors"), World->GetActorCount(), Actors)
+                || !Test.TestEqual(TEXT("The chain borrowed no components"), Living.NumActiveHusks(), Held)) return false;
+            for (const auto &Subject : Group.Subjects) {
+                if (Subject.Entity.IsSet() && Living.FindHusk(Subject.Entity)) return false;
+            }
+            if (Pass == 0 && !Test.TestFalse(TEXT("A second report cannot trigger the death again"),
+                    First.PublishDeath(Living, *Group.Manager, Incident.IncidentId, Grant.Owner))) return false;
+            if (bSaveMidway) {
+                if (!RoundTrip(Actual, Size, SaveMs, LoadMs)) return false;
+                StartedLoad = FPlatformTime::Seconds();
+                if (!Test.TestTrue(TEXT("Readmit only living identities in reverse order"), RestoreSubjects(Test, Placements))) return false;
+            }
         }
-        if (!Test.TestTrue(TEXT("Restore identities from the saved world"), Living.InstallLivingWorld(*Frame))) return false;
-        const double Loaded = FPlatformTime::Seconds();
-        if (!CheckRecord(Test, Expected, Start, Before)) return false;
-        FMythicDeathRecord Replay(First.Id, {}, {}, {});
-        if (!Test.TestFalse(TEXT("A previous life cannot die again after restore"), Replay.Publish(Living))) return false;
+
+        if (!Matches(Test, Expected, Actual)
+            || !Test.TestEqual(TEXT("One execution per death"), Pulses, Expected.Deaths.Num())
+            || !RoundTrip(Expected, Size, SaveMs, LoadMs)) return false;
         Test.AddInfo(FString::Printf(TEXT("WorldChain held=%d deaths=%d waves=%d applications=%d publish_ms=%.4f worst_wave_ms=%.4f save_ms=%.4f load_ms=%.4f bytes=%d"),
             Held, Actual.Deaths.Num(), Actual.Waves, Actual.Applications.Num(), Publication * 1000., Actual.WorstMs,
-            (Saved - StartedSave) * 1000., (Loaded - StartedLoad) * 1000., Bytes.Num()));
+            SaveMs, LoadMs, Size));
         return true;
     }
 
@@ -1385,6 +1617,17 @@ bool FMythicMassWorldChain::RunTest(const FString &) {
     MythicGrantStudy::FTrial Trial(Group);
     return TestTrue(TEXT("Use the authored talent and Mass population"), Trial.Start(*this))
         && TestTrue(TEXT("Deaths and kill credit survive a world save"), Trial.Persist(*this));
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassWorldResume, "Mythic.GAS.MassExperiment.WorldResume",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicMassWorldResume::RunTest(const FString &) {
+    MythicGrantStudy::FCohort Group;
+    MythicGrantStudy::FTrial Trial(Group);
+    TArray<MythicGrantStudy::FCohort::FPlacement> Placements;
+    return TestTrue(TEXT("Save the original habitat placements"), Trial.Start(*this, &Placements))
+        && TestTrue(TEXT("Restore the next pulses and their causes on new Mass handles"), Trial.Persist(*this, Placements));
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassGrantChain, "Mythic.GAS.MassExperiment.SecondaryKills",

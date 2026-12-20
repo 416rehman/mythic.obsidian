@@ -16,6 +16,8 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
 #include "TimerManager.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/NPCGeneration/MythicHabitat.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
@@ -69,6 +71,11 @@ struct FMassSubjects {
 };
 
 struct FCohort : FMassSubjects {
+    struct FPlacement {
+        FMythicHabitatAdmission Home;
+        FMythicEntityId Id;
+    };
+
     FAbilityCombatFixture Fixture;
     TArray<UMythicAbilitySystemComponent*> Components;
     TArray<FActiveGameplayEffectHandle> Handles;
@@ -77,7 +84,15 @@ struct FCohort : FMassSubjects {
     UMythicLivingWorldSubsystem* Living = nullptr;
     float Radius = 0.f;
 
-    bool Create(int32 Count, int32 Held, bool bSameKind = false, float Clearance = 0.f) {
+    bool Activate(TConstArrayView<FMythicNpcSpawn> Population, TArray<MythicNpcSpawner::FAgentSite>& Sites) {
+        const auto Agents = MythicNpcSpawner::CreateNpcs(*Manager, Population, EMythicNpcParts::Debug);
+        if (Agents.Num() != Sites.Num()) return false;
+        for (int32 Index = 0; Index < Agents.Num(); ++Index) Sites[Index].Entity = Agents[Index];
+        MythicNpcSpawner::ActivateAgents(*Manager, *Living, Sites);
+        return true;
+    }
+
+    bool Create(int32 Count, int32 Held, bool bSameKind = false, float Clearance = 0.f, TArray<FPlacement>* SaveSites = nullptr) {
         auto* World = Fixture.World;
         if (!World || !World->SetGameMode(FURL())) return false;
         World->InitializeActorsForPlay(FURL());
@@ -85,9 +100,15 @@ struct FCohort : FMassSubjects {
         auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
         if (!Mass || !Living || !Living->IsSystemActive() || !Living->GetTerritoryGrid()) return false;
         Manager = &Mass->GetMutableEntityManager();
+        const auto* Clock = SaveSites ? Fixture.World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+        if (SaveSites && !Clock) return false;
         TArray<const FMythicNpcProfile*> Kinds;
         for (const auto& Definition : Living->GetKindDefinitions()) {
-            if (Definition->Profile.Habitat != EMythicNpcHabitat::Scheduled) Kinds.Add(&Definition->Profile);
+            const auto Habitat = Definition->Profile.Habitat;
+            // A temporary visitor has no home to restore. Each saved placement needs its own anchor.
+            if (SaveSites ? Habitat == EMythicNpcHabitat::Domestic : Habitat != EMythicNpcHabitat::Scheduled) {
+                Kinds.Add(&Definition->Profile);
+            }
         }
         if (Kinds.IsEmpty()) return false;
 
@@ -100,6 +121,7 @@ struct FCohort : FMassSubjects {
         const int32 Total = Count + Held;
         Population.Reserve(Total);
         Sites.Reserve(Total);
+        if (SaveSites) SaveSites->Reset(Total);
         for (int32 Index = 0; Index < Total; ++Index) {
             const auto& Kind = *Kinds[bSameKind ? 0 : Index % Kinds.Num()];
             FMythicNpcSpawnRequest Request;
@@ -113,19 +135,24 @@ struct FCohort : FMassSubjects {
             }
             Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
             if (Kind.Habitat == EMythicNpcHabitat::Domestic) Request.LivestockRadius = UMythicPopulationSettings::Get().PenRadius;
-            if (!MythicNpcSpawner::PrepareSpawn(*Living, Request, Population.AddDefaulted_GetRef())) return false;
+            auto& Spawn = Population.AddDefaulted_GetRef();
+            if (SaveSites) {
+                auto& Entry = SaveSites->AddDefaulted_GetRef();
+                Entry.Home.Slot = {Request.Location, Request.Cell, Request.Kind, 0, true};
+                Entry.Home.Seed = Request.Seed.GetValue();
+                Entry.Home.RoamRadius = Request.LivestockRadius;
+                if (!MythicNpcSpawner::PrepareSpawn(*Living, Entry.Home, Clock->GetWorldTime(), Spawn)) return false;
+                Entry.Id = Spawn.Identity.GetEntityId();
+            } else if (!MythicNpcSpawner::PrepareSpawn(*Living, Request, Spawn)) return false;
             Sites.Add({{}, Request.Location});
         }
-        const auto Agents = MythicNpcSpawner::CreateNpcs(*Manager, Population, EMythicNpcParts::Debug);
-        if (Agents.Num() != Total) return false;
-        for (int32 Index = 0; Index < Total; ++Index) Sites[Index].Entity = Agents[Index];
-        MythicNpcSpawner::ActivateAgents(*Manager, *Living, Sites);
+        if (!Activate(Population, Sites)) return false;
         Subjects.Reserve(Count);
         for (int32 Index = 0; Index < Count; ++Index) {
-            Subjects.Add({Agents[Index], Population[Index].Identity.GetEntityId(), float(Index + 1)});
+            Subjects.Add({Sites[Index].Entity, Population[Index].Identity.GetEntityId(), float(Index + 1)});
         }
         for (int32 Index = Count; Index < Total; ++Index) {
-            if (!Living->ClaimHit(Agents[Index], Population[Index].Identity.GetEntityId())) return false;
+            if (!Living->ClaimHit(Sites[Index].Entity, Population[Index].Identity.GetEntityId())) return false;
         }
         Ledger.SetNum(Count);
         return true;
