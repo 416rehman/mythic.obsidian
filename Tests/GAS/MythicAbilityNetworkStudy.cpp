@@ -4,6 +4,7 @@
 #include "Engine/NetConnection.h"
 #include "EngineUtils.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicImpactRules.h"
 #include "Settings/MythicCombatSettings.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -47,6 +48,34 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogAbilityStudy, Log, All);
 
+bool MythicEffectStudy::FCohort::HoldOthers(int32 First) const {
+    const double Now = UMythicClockSubsystem::Now(*Fixture.World);
+    const auto Others = TConstArrayView<FSubject>(Subjects).Slice(First, Subjects.Num() - First);
+    // These effects occupy server slots without borrowing from the player choosing a target.
+    for (const auto &Other : Others) {
+        if (!Living->RequestHusk(Other.Entity, Other.Id, EMythicHuskDemand::Effect, {}, 0., Now)) return false;
+    }
+    Living->ServiceHusks(*Manager, Now);
+    for (const auto &Other : Others) {
+        auto *Body = Living->FindHusk(Other.Entity);
+        if (!Body || Body->GetEntityId() != Other.Id) return false;
+        Body->KeepForStudy(true);
+    }
+    return Living->NumActiveHusks() == Others.Num();
+}
+
+bool MythicEffectStudy::FCohort::ReleaseOthers(int32 First) const {
+    const auto Others = TConstArrayView<FSubject>(Subjects).Slice(First, Subjects.Num() - First);
+    for (const auto &Other : Others) {
+        auto *Body = Living->FindHusk(Other.Entity);
+        if (!Body || Body->GetEntityId() != Other.Id) return false;
+        Body->KeepForStudy(false);
+        Living->CancelHuskRequest(Other.Entity);
+    }
+    Living->ServiceHusks(*Manager, UMythicClockSubsystem::Now(*Fixture.World));
+    return !Others.ContainsByPredicate([this](const FSubject &Other) { return Living->HasHuskDemand(Other.Entity); });
+}
+
 namespace MythicAbilityStudy {
 using namespace UE::MassAbilities;
 using namespace UE::MassAbilities::Sync;
@@ -86,6 +115,7 @@ constexpr int64 Priming = 6;
 
 enum class EVariant : uint32 { Standard, Heavy, Exhaust };
 enum class EHosts { Mass, Pool, Resident, Private, Full };
+enum class EPayments { Mass, Gas, Verify };
 
 FSubject Row(int32 Index, uint32 Generation = 1) {
     return {FirstRecipient + uint32(Index), Generation};
@@ -134,6 +164,7 @@ struct FScenario {
     bool bSplit = false;
     bool bReconnect = false;
     EHosts Hosts = EHosts::Mass;
+    EPayments Payments = EPayments::Mass;
     bool bLoseStack = false;
     TStrongObjectPtr<UClass> Buff;
     int32 Limit = 0;
@@ -166,6 +197,14 @@ struct FScenario {
         FParse::Value(Args, TEXT("MythicStudyNpcShare="), NpcShare);
         if (!FMath::IsFinite(PlayerShare) || !FMath::IsFinite(NpcShare) || Share(true) <= 0.f || Share(false) <= 0.f) return false;
         bImpacts = FParse::Param(Args, TEXT("MythicStudyImpacts"));
+        FString Method;
+        if (FParse::Value(Args, TEXT("MythicStudyPayments="), Method)) {
+            if (!bImpacts) return false;
+            if (Method == TEXT("gas")) Payments = EPayments::Gas;
+            else if (Method == TEXT("verify")) Payments = EPayments::Verify;
+            else if (Method != TEXT("mass")) return false;
+        }
+        if (Payments != EPayments::Mass && Count == MAX_int32) return false;
         if (bImpacts && (!bContacts || Hosts != EHosts::Mass
             || !FParse::Value(Args, TEXT("MythicStudyDamage="), BaseDamage) || !FMath::IsFinite(BaseDamage) || BaseDamage <= 0.f
             || !FParse::Value(Args, TEXT("MythicStudyHealth="), StartingHealth) || !FMath::IsFinite(StartingHealth) || StartingHealth <= 0.f
@@ -608,23 +647,93 @@ struct FImpactTotal {
     }
 };
 
+struct FNativePayments {
+    using FLife = UMythicAttributeSet_Life;
+    using FDefense = UMythicAttributeSet_Defense;
+
+    TStrongObjectPtr<UClass> Fixed;
+    TArray<TWeakObjectPtr<UMythicAbilitySystemComponent>> Accounts;
+
+    bool Initialize(UWorld &World, const FScenario &Setup, const UMythicCombatSettings &Settings) {
+        Fixed.Reset(Settings.FallDamageEffect.LoadSynchronous());
+        if (!Fixed.IsValid() || !Fixed->GetDefaultObject<UGameplayEffect>()->Executions.ContainsByPredicate([](const auto &Rule) {
+            return Rule.CalculationClass.Get() == UMythicFixedDamage::StaticClass();
+        })) return false;
+        FActorSpawnParameters Params;
+        // Once GAS is ready for replication, adding attributes registers them even if replication is later disabled.
+        Params.CustomPreSpawnInitialization = [](AActor *Spawned) {
+            CastChecked<AMythicAbilityNetworkReference>(Spawned)->ASC->SetIsReplicated(false);
+        };
+        Accounts.Reserve(Setup.Count + 1);
+        for (int32 I = 0; I <= Setup.Count; ++I) {
+            auto *Owner = World.SpawnActor<AMythicAbilityNetworkReference>(Params);
+            if (!Owner || Owner->GetIsReplicated()) return false;
+            Owner->Index = I;
+            auto *ASC = Owner->ASC.Get();
+            if (ASC->GetIsReplicated() || ASC->IsReadyForReplication()) return false;
+            ASC->bSuppressGameplayCues = true;
+            ASC->AddAttributeSetSubobject(NewObject<FLife>(Owner));
+            ASC->AddAttributeSetSubobject(NewObject<FDefense>(Owner));
+            // Binding the real identity here would overwrite that NPC's combat state in the live registry.
+            auto *Life = NewObject<UMythicLifeComponent>(Owner);
+            Life->SetIsReplicated(false);
+            Owner->AddInstanceComponent(Life);
+            Life->RegisterComponent();
+            Life->InitializeWithAbilitySystem(ASC);
+            if (!Life->IsInitialized()) return false;
+            ASC->SetNumericAttributeBase(FLife::GetMaxHealthAttribute(), Setup.StartingHealth);
+            ASC->SetNumericAttributeBase(FLife::GetHealthAttribute(), Setup.StartingHealth);
+            ASC->SetNumericAttributeBase(FDefense::GetMaxShieldAttribute(), Setup.StartingShield);
+            ASC->SetNumericAttributeBase(FDefense::GetShieldAttribute(), Setup.StartingShield);
+            ASC->SetNumericAttributeBase(FDefense::GetArmorAttribute(), 0.f);
+            ASC->SetNumericAttributeBase(FDefense::GetIncomingDamageMultiplierAttribute(), 1.f);
+            if (ASC->GetIsReplicated() || ASC->GetNumericAttribute(FLife::GetHealthAttribute()) != Setup.StartingHealth
+                || ASC->GetNumericAttribute(FDefense::GetShieldAttribute()) != Setup.StartingShield) return false;
+            Accounts.Add(ASC);
+        }
+        return true;
+    }
+
+    bool Pay(MythicPaymentStudy::FBalance &Balance, const FCastSource &Source, int32 Index, float Amount) const {
+        auto *Sender = Source.Subject == Caster ? Accounts.Last().Get() : Accounts[0].Get();
+        auto *Target = Accounts[Index].Get();
+        if (!Sender || !Target || Sender == Target || (Source.Subject != Caster && Source.Subject != Row(0))) return false;
+        auto Context = Sender->MakeEffectContext();
+        auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Context);
+        if (!Hit) return false;
+        Hit->DamageOrigin = GAS_HIT_SKILL;
+        FGameplayEffectSpec Spec(Fixed->GetDefaultObject<UGameplayEffect>(), Context, 1.f);
+        Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Amount);
+        if (!Sender->ApplyGameplayEffectSpecToTarget(Spec, Target).WasSuccessfullyApplied() || !Hit->ResolvedDamage.bAccepted) return false;
+        const float Life = Target->GetNumericAttribute(FLife::GetHealthAttribute());
+        const float Guard = Target->GetNumericAttribute(FDefense::GetShieldAttribute());
+        if (!FMath::IsNearlyEqual(Hit->ResolvedDamage.HealthLost, Balance.GetHealth() - Life, UE_KINDA_SMALL_NUMBER)
+            || !FMath::IsNearlyEqual(Hit->ResolvedDamage.ShieldAbsorbed, Balance.GetShield() - Guard, UE_KINDA_SMALL_NUMBER)) return false;
+        Balance.Values[MythicPaymentStudy::FBalance::Shield] = {Guard, Guard};
+        Balance.Values[MythicPaymentStudy::FBalance::Health] = {Life, Life};
+        return true;
+    }
+};
+
 // The network trial owns isolated balances. Live combat and the death ledger remain authoritative for the actual NPC.
 struct FImpactBatch {
     using FBalance = MythicPaymentStudy::FBalance;
     MythicPaymentStudy::FImpactExecution Execution;
+    TUniquePtr<FNativePayments> Gas;
     TArray<FBalance> Balances;
+    TArray<FBalance> Compared;
     FString Directions;
     uint64 Incident = 0;
     const FMythicDamageOriginRules *Origin = nullptr;
     float Critical = 0.f;
     float Minimum = 0.f;
 
-    bool Initialize(const FScenario &Setup, const UMythicItemizationDataRegistrySubsystem &Stats, FText &Error) {
+    bool Initialize(UWorld &World, const FScenario &Setup, const UMythicItemizationDataRegistrySubsystem &Stats, FText &Error) {
         const auto &Settings = *GetDefault<UMythicCombatSettings>();
         Origin = Settings.DamageOrigins.Find(GAS_HIT_SKILL);
         Critical = Execution.Multiplier(Settings);
         Minimum = Settings.MinChipDamage;
-        if (!Origin || !FMath::IsFinite(Critical) || Critical <= 0.f || !Execution.Compile(Stats, Error)) return false;
+        if (!Origin || !FMath::IsFinite(Critical) || Critical <= 0.f) return false;
         if (Origin->bChip && FMath::Min(1.f, Critical) * Setup.BaseDamage < Minimum) {
             Error = FText::FromString(TEXT("Choose base damage above the chip floor for the independent comparison."));
             return false;
@@ -634,19 +743,39 @@ struct FImpactBatch {
         Start.Values[FBalance::Health] = {Setup.StartingHealth, Setup.StartingHealth};
         Balances.Init(Start, Setup.Count);
         Directions = FString::ChrN(Setup.Count, TEXT('-'));
-        return true;
+        if (Setup.Payments != EPayments::Gas && !Execution.Compile(Stats, Error)) return false;
+        if (Setup.Payments == EPayments::Mass) return true;
+        if (Setup.Payments == EPayments::Verify) Compared = Balances;
+        Gas = MakeUnique<FNativePayments>();
+        return Gas->Initialize(World, Setup, Settings);
     }
 
     bool Apply(int32 Index, const FCastSource &Source, float Damage, FMythicImpactRules &Contact,
             double &Absorbed, double &Injury) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MassAbility_Payment);
         auto &Balance = Balances[Index];
         const float Life = Balance.GetHealth();
         const float Guard = Balance.GetShield();
         const FMythicTargetDamageRules Rules{*Origin};
         const auto Payment = Rules.Settle(Rules.Scale(Damage, 1.f, 1.f), 0.f, Minimum, Guard);
-        if (!FMath::IsFinite(Damage) || Payment.Total <= 0.f || Life <= 0.f
-                || !Execution.Pay(Balance, Source.Subject, Row(Index), ++Incident, Origin->bShield, Payment.Total)
-                || !FMath::IsNearlyEqual(Balance.GetShield(), Guard - Payment.Shield, UE_KINDA_SMALL_NUMBER)
+        if (!FMath::IsFinite(Damage) || Payment.Total <= 0.f || Life <= 0.f) return false;
+        ++Incident;
+        const bool bCompare = !Compared.IsEmpty();
+        auto &Result = bCompare ? Compared[Index] : Balance;
+        const auto PayGas = [&] {
+            TRACE_CPUPROFILER_EVENT_SCOPE_CONDITIONAL(MassAbility_CheckGas, bCompare);
+            return Gas->Pay(Balance, Source, Index, Damage);
+        };
+        const auto PayMass = [&] {
+            TRACE_CPUPROFILER_EVENT_SCOPE_CONDITIONAL(MassAbility_CheckMass, bCompare);
+            return Execution.Pay(Result, Source.Subject, Row(Index), Incident, Origin->bShield, Payment.Total);
+        };
+        if (bCompare) {
+            // Alternate first use of the same hit data to share any cache advantage.
+            const bool bPaid = Incident % 2 ? PayGas() && PayMass() : PayMass() && PayGas();
+            if (!bPaid || Result.GetHealth() != Balance.GetHealth() || Result.GetShield() != Balance.GetShield()) return false;
+        } else if (!(Gas ? PayGas() : PayMass())) return false;
+        if (!FMath::IsNearlyEqual(Balance.GetShield(), Guard - Payment.Shield, UE_KINDA_SMALL_NUMBER)
                 || !FMath::IsNearlyEqual(Balance.GetHealth(), FMath::Max(0.f, Life - Payment.Health()), UE_KINDA_SMALL_NUMBER)) return false;
         Contact.RecordPayment(Life, Balance.GetHealth(), Payment.Shield);
         Absorbed += double(Guard) - Balance.GetShield();
@@ -844,6 +973,7 @@ struct FContactStudy {
         double Absorbed = 0.;
         double Injury = 0.;
         Nearby = Distant = 0;
+        const uint64 PaidBefore = Impacts ? Impacts->Incident : 0;
         if (FollowUps && !FollowUps->Begin()) return false;
         const auto Eligible = [&](int32 I) { return !Records[I].bUnavailable && Row(I) != Source.Subject; };
         const auto Resolve = [&](int32 I, FRange &Range, FContact &Contact) {
@@ -947,6 +1077,9 @@ struct FContactStudy {
         UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy contacts=%d player=%d protected=%d talent=%d rear=%d nearby=%d distant=%d"),
             Tested, bPlayer, bProtected, bTalent, Rear, Nearby, Distant);
         if (Impacts) {
+            const auto Paid = Impacts->Incident - PaidBefore;
+            UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy impact_payments=%llu gas_accounts=%d checked_payments=%llu"),
+                Paid, Impacts->Gas ? Impacts->Gas->Accounts.Num() : 0, Impacts->Compared.IsEmpty() ? 0ull : Paid);
             UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy directions=%s"), *Impacts->Directions);
             UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy impacts=%d absorbed=%.9f injury=%.9f multiplier=%.9f"),
                 Tested, Absorbed, Injury, Impacts->Critical);
@@ -1368,7 +1501,7 @@ struct FRun {
             bReady = Stats && Effects.Initialize(Error, *Stats, Setup.Trial(), Setup.Count, Setup.Count, [](int32) { return 0.f; });
             if (bReady && Setup.bImpacts) {
                 Contacts.Impacts = MakeUnique<FImpactBatch>();
-                bReady = Contacts.Impacts->Initialize(Setup, *Stats, Error);
+                bReady = Contacts.Impacts->Initialize(*World.Get(), Setup, *Stats, Error);
                 if (bReady && Setup.bFollowUps) {
                     Contacts.FollowUps = MakeUnique<FFollowUps>();
                     Contacts.FollowUps->Batch.Reserve(Recipients.Num(), Recipients.Num(), 1);

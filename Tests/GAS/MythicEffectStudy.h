@@ -92,7 +92,10 @@ struct FCohort : FMassSubjects {
         return true;
     }
 
-    bool Create(int32 Count, int32 Held, bool bSameKind = false, float Clearance = 0.f, TArray<FPlacement>* SaveSites = nullptr) {
+    bool HoldOthers(int32 First) const;
+    bool ReleaseOthers(int32 First) const;
+
+    bool Start() {
         auto* World = Fixture.World;
         if (!World || !World->SetGameMode(FURL())) return false;
         World->InitializeActorsForPlay(FURL());
@@ -100,6 +103,11 @@ struct FCohort : FMassSubjects {
         auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
         if (!Mass || !Living || !Living->IsSystemActive() || !Living->GetTerritoryGrid()) return false;
         Manager = &Mass->GetMutableEntityManager();
+        return true;
+    }
+
+    bool Create(int32 Count, int32 Held, bool bSameKind = false, float Clearance = 0.f, TArray<FPlacement>* SaveSites = nullptr) {
+        if (!Start()) return false;
         const auto* Clock = SaveSites ? Fixture.World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
         if (SaveSites && !Clock) return false;
         TArray<const FMythicNpcProfile*> Kinds;

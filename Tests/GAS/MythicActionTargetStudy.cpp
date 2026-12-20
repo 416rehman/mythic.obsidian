@@ -1,0 +1,317 @@
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+
+#include "AI/Party/PartySubsystem.h"
+#include "GAS/Abilities/MythicAbilityCost_Stamina.h"
+#include "GAS/Abilities/MythicGA_AbilityWindow.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
+#include "GameFramework/GameModeBase.h"
+#include "MassAbilityTargeting.h"
+#include "MassCommonFragments.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "Misc/ScopeExit.h"
+#include "Player/MythicFactionStandingComponent.h"
+#include "Progression/Skills/MythicAbilityCatalog.h"
+#include "Replication/MythicMassViewers.h"
+#include "Settings/MythicCombatSettings.h"
+#include "Tests/Combat/MythicAbilityTravelFixture.h"
+#include "Tests/Combat/MythicAbilityWindowTestFixture.h"
+#include "Tests/GAS/MythicAbilityStudyTimings.h"
+#include "Tests/GAS/MythicModifierTrial.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
+
+namespace MythicActionTargets {
+using namespace UE::MassAbilities;
+using namespace MythicEffectStudy;
+using FUtility = UMythicAttributeSet_Utility;
+
+struct FSeeker {
+    FParticipant Subject;
+    FMythicEntityId Id;
+};
+
+UMythicGA_AbilityWindow *Activate(FAutomationTestBase &Test, AMythicPlayerState &Player) {
+    auto *ASC = Player.GetMythicAbilitySystemComponent();
+    auto *Skills = Player.GetSkillComponent();
+    ASC->SetTagRelationshipMapping(GetDefault<UMythicCombatSettings>()->DefaultAbilityTagRelationshipMapping.LoadSynchronous());
+    // Open the window before placing opponents so the Blueprint cannot borrow a body during aim.
+    for (const auto &Skill : Skills->GetCatalog()->GetDefinitions()) {
+        const auto *Class = Skill->RuntimeAbility.LoadSynchronous();
+        const auto *Default = Class ? Cast<UMythicGA_AbilityWindow>(Class->GetDefaultObject()) : nullptr;
+        if (!Default || Default->InitialIntent != EMythicAbilityIntent::Self || Default->AdditionalCosts.Num() != 1) continue;
+        const auto *Cost = Cast<UMythicAbilityCost_Stamina>(Default->AdditionalCosts[0]);
+        if (!Cost) continue;
+        Skills->LearnSkill(Skill);
+        Skills->ServerEquipSkill(0, Skill);
+        auto *Spec = FindAbilityTestSpec(ASC, Skill);
+        auto *Window = Spec ? Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance()) : nullptr;
+        if (!Test.TestNotNull(*Skill->GetName(), Window)) return nullptr;
+        const float Full = Cost->AtLevel(Spec->Level) * 2;
+        ASC->SetNumericAttributeBase(FUtility::GetMaxStaminaAttribute(), Full);
+        ASC->SetNumericAttributeBase(FUtility::GetCurrentStaminaAttribute(), Full);
+        if (!Test.TestTrue(*Skill->GetName(), TryActivateTestWindow(*ASC, Spec->Handle))) return nullptr;
+        return Window->IsWindowAuthority() ? Window : nullptr;
+    }
+    return nullptr;
+}
+
+struct FSearch {
+    FCohort &Group;
+    FVector Center;
+    float Radius;
+    FSeeker Opponent;
+    FMythicCombatQueryContext Context;
+    TMap<FMassEntityHandle, int32> Rows;
+    TArray<FTargetIdentity> Identities;
+    FTargetSelection Selection;
+    TArray<int32> Accepted;
+
+    bool Place(FMythicFactionId Faction, int32 Count, int32 Held) {
+        const int32 Width = FMath::CeilToInt(FMath::Sqrt(double(Count)));
+        const int32 Total = Count + Held + 1;
+        TArray<FMythicNpcSpawn> Population;
+        TArray<MythicNpcSpawner::FAgentSite> Sites;
+        Population.Reserve(Total);
+        Sites.Reserve(Total);
+        for (int32 I = 0; I < Total; ++I) {
+            FMythicNpcSpawnRequest Request;
+            Request.Seed = I + 1;
+            if (I == Count) {
+                Request.Role = MythicTestIdentity::BanditRole();
+                Request.Purpose = EMythicNpcPurpose::Ambush;
+                Request.Faction = Group.Living->GetRoleCatalog().EnemyFaction;
+            } else {
+                Request.Role = MythicTestIdentity::GuardRole();
+                Request.Purpose = EMythicNpcPurpose::Patrol;
+                Request.SourceFaction = Faction;
+            }
+            // Distinct, increasing distances give an expected order independent of grid iteration.
+            const double Angle = UE_DOUBLE_TWO_PI * (I % Width) / Width;
+            const double Distance = Radius * (I < Count ? FMath::Sqrt((I + 1.) / (Count + 1.)) : 2. + double(I - Count) / Total);
+            Request.Location = Center + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.) * Distance;
+            Request.Cell = Group.Living->GetTerritoryGrid()->WorldToCell(Request.Location);
+            if (!MythicNpcSpawner::PrepareSpawn(*Group.Living, Request, Population.AddDefaulted_GetRef())) return false;
+            Sites.Add({{}, Request.Location});
+        }
+        if (!Group.Activate(Population, Sites)) return false;
+        Group.Subjects.Reserve(Count + Held);
+        Rows.Reserve(Count);
+        Identities.Reserve(Count);
+        for (int32 I = 0; I < Total; ++I) {
+            const auto Entity = Sites[I].Entity;
+            const auto Id = Population[I].Identity.GetEntityId();
+            if (I == Count) {
+                Opponent = {Participant(Entity), Id};
+                continue;
+            }
+            Group.Subjects.Add({Entity, Id});
+            if (I < Count) {
+                Rows.Add(Entity, I);
+                Identities.Add({Participant(Entity), Id.GetAuthorityGuid()});
+            }
+        }
+        Selection.Reserve(Count, Count);
+        Accepted.Reserve(Count);
+        return true;
+    }
+
+    bool Select(const FSeeker &Owner, int32 Limit) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicActionTargets_Select);
+        if (!Selection.Begin({nullptr, Radius, Limit}, Owner.Subject, Identities)) return false;
+        FMythicCombatQueryFilter Filter;
+        Filter.SourceEntityId = Owner.Id;
+        Filter.bIncludeActors = false;
+        Filter.bExcludeDowned = true;
+        int32 Found = 0;
+        if (!FMythicCombatQueryResolver::VisitMassSphere(Context, Center, Radius, Filter,
+                [&](FMassEntityHandle Entity, const FMythicEntityId &Id) {
+                    const auto *Index = Rows.Find(Entity);
+                    if (!Index || Group.Subjects[*Index].Id != Id) return;
+                    const auto &Pose = Group.Manager->GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform();
+                    if (Selection.Offer(*Index, FVector::Distance(Center, Pose.GetLocation()), {}, {}) == ETargetResult::Candidate)
+                        ++Found;
+                }) || Found != Identities.Num()) return false;
+        Accepted.Reset();
+        const int32 Selected = Selection.Visit([&](const FTargetChoice &Choice) {
+            const int32 I = Choice.Index;
+            const auto &Id = Group.Subjects[I].Id;
+            if (!Group.Matches(I) || Participant(Group, I) != Choice.Subject || Id.GetAuthorityGuid() != Choice.Identity
+                || !UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Group.Fixture.World, Owner.Id, Id)) return false;
+            Accepted.Add(I);
+            return true;
+        });
+        return Selected == Accepted.Num();
+    }
+
+    bool Expect(FAutomationTestBase &Test, const FSeeker &Owner, int32 Limit, int32 First, int32 Repeats) {
+        const int32 Count = Identities.Num();
+        const int32 Expected = FMath::Min(Count - First, Limit ? Limit : Count);
+        const int32 Held = Group.Living->NumActiveHusks();
+        MythicAbilityStudy::FTimings Timing;
+        Timing.Milliseconds.Reserve(Repeats);
+        for (int32 Iteration = 0; Iteration < Repeats; ++Iteration) {
+            if (!Timing.Sample([&] { return Select(Owner, Limit); })
+                || !Test.TestEqual(TEXT("Eligible identities"), Accepted.Num(), Expected)
+                || !Test.TestEqual(TEXT("Search acquires no bodies"), Group.Living->NumActiveHusks(), Held)) return false;
+            for (int32 I = 0; I < Expected; ++I) {
+                if (Accepted[I] != I + First) {
+                    Test.AddError(FString::Printf(TEXT("Expected target %d at place %d, got %d"), I + First, I, Accepted[I]));
+                    return false;
+                }
+            }
+        }
+        const auto Label = FString::Printf(TEXT("ActionTargets source=%s limit=%d excluded=%d selected=%d held=%d scratch=%llu"),
+            Owner.Id == Opponent.Id ? TEXT("npc") : TEXT("player"), Limit, First, Expected, Held, uint64(Selection.GetWorkingSize()));
+        Timing.Report(Test, *Label, Count);
+        return true;
+    }
+
+    bool Control(FAutomationTestBase &Test, UMythicGA_AbilityWindow &Window, int32 Available, int32 Limit, int32 Repeats) const {
+        const int32 Count = Identities.Num();
+        const int32 Before = Group.Living->NumActiveHusks();
+        const int32 PerPlayer = UMythicPopulationSettings::Get().HuskPool.HusksPerPlayer;
+        const int32 Requested = FMath::Min(Count, Limit ? Limit : Count);
+        const int32 Allowed = FMath::Min(Requested, GetDefault<UMythicCombatSettings>()->AbilityQueries.MaxTargets);
+        FMythicAbilityQuery Query;
+        Query.Radius = Radius;
+        Query.MaxTargets = Requested;
+        Query.bRequireLOS = false;
+        TArray<AActor *> Targets;
+        MythicAbilityStudy::FTimings Timing;
+        Timing.Milliseconds.Reserve(Repeats);
+        TSet<int32> Seen;
+        int32 Different = 0;
+        for (int32 Iteration = 0; Iteration < Repeats; ++Iteration) {
+            Timing.Sample([&] {
+                Targets = Window.QueryAbilityTargets(Query, Center, FVector::ZeroVector);
+                return true;
+            });
+            Seen.Reset();
+            Different = 0;
+            for (int32 I = 0; I < Targets.Num(); ++I) {
+                const auto *Body = Cast<AMythicNpcHusk>(Targets[I]);
+                const auto *Index = Body ? Rows.Find(Body->GetMassSource()) : nullptr;
+                if (!Index || Body->GetEntityId() != Group.Subjects[*Index].Id || Seen.Contains(*Index)) return false;
+                Seen.Add(*Index);
+                Different += *Index != I;
+            }
+            if (!Test.TestEqual(TEXT("Current search reaches its available places"), Targets.Num(), FMath::Min(Allowed, Available))) return false;
+            if (Count <= Available && !Test.TestEqual(TEXT("Native order with enough bodies"), Different, 0)) return false;
+        }
+        const int32 NewBodies = Group.Living->NumActiveHusks() - Before;
+        const auto Label = FString::Printf(TEXT("ActionTargets source=gas available=%d per_player=%d limit=%d requested=%d allowed=%d selected=%d changed_order=%d claimed=%d"),
+            Available, PerPlayer, Limit, Requested, Allowed, Targets.Num(), Different, NewBodies);
+        Timing.Report(Test, *Label, Count);
+        return true;
+    }
+};
+
+bool Compare(FAutomationTestBase &Test, FCohort &Group) {
+    auto *World = Group.Fixture.World;
+    if (!World) return false;
+    const auto &Bounds = GetDefault<UMythicCombatSettings>()->AbilityQueries;
+    auto &Config = GetMutableDefault<UMythicPopulationSettings>()->HuskPool;
+    const int32 Normal = Config.HuskLimit(World->GetNetMode());
+    int32 Count = Bounds.MaxTargets + 1, Available = Normal, Repeats = 1;
+    FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRecipients="), Count);
+    FParse::Value(FCommandLine::Get(), TEXT("MythicStudyAvailable="), Available);
+    FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRepeats="), Repeats);
+    const bool bPlayerBusy = FParse::Param(FCommandLine::Get(), TEXT("MythicStudyPlayerBusy"));
+    if (bPlayerBusy && (Available != 0 || Config.HusksPerPlayer >= Normal || Config.HusksPerPlayer <= 0)) return false;
+    const int32 Slots = FMath::Max(Normal, Available);
+    if (Count <= 0 || Count > MAX_int32 - Slots - 1 || Available < 0 || Repeats <= 0) return false;
+    TOptional<TGuardValue<FMythicHuskPoolConfig>> Expanded;
+    if (Available > Normal) {
+        if (Available != Count) return false;
+        auto Capacity = Config;
+        Capacity.HostHuskLimit = Capacity.ServerHuskLimit = Capacity.HusksPerPlayer = Count;
+        Expanded.Emplace(Config, Capacity);
+    }
+    if (!Group.Start()) return false;
+    auto *Mode = World->GetAuthGameMode();
+    const auto Faction = MythicTestIdentity::CivicFaction(*Group.Living);
+    auto *Parties = World->GetSubsystem<UMythicPartySubsystem>();
+    auto *Player = World->SpawnActor<AMythicPlayerState>();
+    if (!Player || !Mode || !Parties || !Faction.IsValid()) return false;
+    InitializeAbilityTestPlayer(Player, false);
+    auto *Avatar = InitializeAbilityTestAvatar(Player, Mode->DefaultPawnClass.Get());
+    if (!Avatar || !MythicAbilityTravel::Begin(*Avatar, Bounds.Radius.Max)) return false;
+    Player->GetFactionStanding()->SetStanding(Faction, Player->GetFactionStanding()->GetHostileThreshold());
+    auto &Diplomacy = *Group.Living->GetFactionDatabase();
+    const auto Enemy = Diplomacy.FindFactionId(Group.Living->GetRoleCatalog().EnemyFaction);
+    if (!Enemy.IsValid() || Enemy == Faction) return false;
+    Diplomacy.SetRelationship(Enemy, Faction, EMythicFactionRelation::Hostile);
+    Diplomacy.CommitWrites();
+    auto *Window = Activate(Test, *Player);
+    if (!Test.TestNotNull(TEXT("Open a learned skill"), Window)) return false;
+    ON_SCOPE_EXIT { Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled); };
+
+    FSearch Search{Group, Avatar->GetActorLocation(), Bounds.Radius.Max};
+    const int32 Held = bPlayerBusy ? Config.HusksPerPlayer : Slots - Available;
+    if (!Test.TestTrue(TEXT("Place guards in range and other NPCs outside"), Search.Place(Faction, Count, Held))) return false;
+    if (bPlayerBusy) {
+        if (!Test.TestEqual(TEXT("One viewer for hit claims"), FMythicMassViewers::Read(*World).All().Num(), 1)) return false;
+        for (int32 I = Count; I < Group.Subjects.Num(); ++I) {
+            const auto &Other = Group.Subjects[I];
+            if (!Group.Living->ClaimHit(Other.Entity, Other.Id)) return false;
+        }
+        if (!Test.TestEqual(TEXT("Only the player's share is busy"), Group.Living->NumActiveHusks(), Held)) return false;
+    } else if (!Test.TestTrue(TEXT("Reserve unrelated slots without charging the player"), Group.HoldOthers(Count))) return false;
+    if (!Test.TestTrue(TEXT("NPC sees the patrol as hostile"),
+            UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(World, Search.Opponent.Id, Group.Subjects[0].Id))) return false;
+    MythicAbilityStudy::FTimings Capture;
+    for (int32 I = 0; I < Repeats; ++I) {
+        if (!Capture.Sample([&] {
+            Search.Context.Capture(*World, FMythicCombatQueryContext::EActorQueries::Direct);
+            return Search.Context.IsValid();
+        })) return false;
+    }
+    Capture.Report(Test, TEXT("ActionTargets source=capture"), Count);
+    const FSeeker Owner{{1, 1}, Player->GetPersistentEntityId()};
+    const int32 Limits[] = {1, FMythicAbilityQuery().MaxTargets, 0};
+    for (const int32 Limit : Limits) {
+        if (!Search.Expect(Test, Owner, Limit, 0, Repeats) || !Search.Expect(Test, Search.Opponent, Limit, 0, Repeats)) return false;
+    }
+    const auto &Nearest = Group.Subjects[0].Id;
+    if (!Parties->AddCompanion(Player->GetCanonicalPlayerKey(), Nearest)
+        || !Search.Expect(Test, Owner, 1, 1, 1)
+        || !Parties->RemoveCompanionFromAnyParty(Nearest)
+        || !Search.Expect(Test, Owner, 1, 0, 1)) return false;
+    for (const int32 Limit : Limits) {
+        if (!Test.TestTrue(TEXT("Compare current skill recipients"), Search.Control(Test, *Window, Available, Limit, Repeats))) return false;
+    }
+    return bPlayerBusy || Group.ReleaseOthers(Count);
+}
+
+class FCompareActions final : public IAutomationLatentCommand {
+    FAutomationTestBase &Test;
+    FStatCohort Group;
+
+public:
+    explicit FCompareActions(FAutomationTestBase &InTest) : Test(InTest) {}
+
+    virtual bool Update() override {
+        const auto *Catalog = Group.Game.IsValid() ? Group.Game->GetSubsystem<UMythicAbilityCatalog>() : nullptr;
+        if (!Catalog || !Catalog->IsReady() || !Group.Stats()) {
+            if (Catalog && FPlatformTime::Seconds() < Group.Deadline) return false;
+            Test.AddError(TEXT("The ability catalogue and stat registry must load before choosing a skill."));
+            return true;
+        }
+        Test.TestTrue(TEXT("Compare targets of a learned skill"), Compare(Test, Group));
+        return true;
+    }
+};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicActionTargetStudy, "Mythic.GAS.MassExperiment.ActionTargets",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FMythicActionTargetStudy::RunTest(const FString &) {
+    ADD_LATENT_AUTOMATION_COMMAND(MythicActionTargets::FCompareActions(*this));
+    return true;
+}
+
+#endif
