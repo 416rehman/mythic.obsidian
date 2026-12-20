@@ -142,7 +142,12 @@ void FMythicDeathRecord::FindVictim(UMythicLifeComponent &Life, AActor &Owner, c
 void FMythicDeathRecord::CollectCredit(UWorld &World, AController *Controller, float Range) {
     auto *Player = Cast<AMythicPlayerController>(Controller);
     if (!Player) return;
-    Credited.Add(Player);
+    // Publishing a death can remove the victim from combat and party lookups.
+    const auto Credit = [&](AMythicPlayerController *Recipient) {
+        const auto Source = UMythicCombatRelationshipLibrary::ResolveEntityId(Recipient);
+        Credited.Add(FCredit{Recipient, UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(&World, Source, VictimId)});
+    };
+    Credit(Player);
     const auto *State = World.GetGameState();
     if (Range <= 0.f || !State) return;
     const float RangeSq = FMath::Square(Range);
@@ -151,7 +156,7 @@ void FMythicDeathRecord::CollectCredit(UWorld &World, AController *Controller, f
         auto *Other = Cast<AMythicPlayerController>(Member->GetOwningController());
         if (!Other || Other == Player) continue;
         const float Distance = static_cast<float>(FVector::DistSquared(Member->GetPawn()->GetActorLocation(), Pose.GetLocation()));
-        if (UMythicLifeComponent::IsEligibleForSharedKillCredit(false, Distance, RangeSq)) Credited.Add(Other);
+        if (UMythicLifeComponent::IsEligibleForSharedKillCredit(false, Distance, RangeSq)) Credit(Other);
     }
 }
 
@@ -173,7 +178,7 @@ void FMythicDeathRecord::AwardCredit(UWorld &World, const FVictim &Victim, FGame
     if (Credited.IsEmpty()) return;
     if (Victim.Experience > 0.f) {
         for (const auto &Recipient : Credited) {
-            if (auto *Player = Recipient.Get()) {
+            if (auto *Player = Recipient.Player.Get()) {
                 if (auto *Proficiency = const_cast<UProficiencyComponent *>(Player->GetProficiencyComponent())) {
                     Proficiency->GrantCombatXP(Victim.Experience);
                 }
@@ -188,7 +193,7 @@ void FMythicDeathRecord::AwardCredit(UWorld &World, const FVictim &Victim, FGame
     const float Base = Attributes ? FMath::Max(1.f, Attributes->GetItemLevelBase()) : 1.f;
     const int32 DropLevel = FMath::Max(FMythicEnemyScaling::ComputeDropItemLevel(Base, Tier), Victim.Level);
     for (const auto &Recipient : Credited) {
-        auto *Player = Recipient.Get();
+        auto *Player = Recipient.Player.Get();
         if (!Player) continue;
         auto *Reward = NewObject<ULootReward>(Player);
         Reward->OverridenLootSource = Victim.Loot;
@@ -196,7 +201,8 @@ void FMythicDeathRecord::AwardCredit(UWorld &World, const FVictim &Victim, FGame
         FLootRewardContext Context;
         Context.PlayerController = Player;
         Context.PutInInventory = nullptr;
-        Context.Credit = FMythicLootCreditContext::FromEnemyDeath(Victim.Owner, Player, Rank);
+        Context.Credit = FMythicLootCreditContext::FromEnemyDeath(VictimId, Victim.Owner, Pose.GetLocation(),
+            Player, Rank, Recipient.bHostile);
         Context.SpawnLocation = Pose.GetLocation();
         Context.EnemyTierInt = Rank;
         Context.ItemLevel = DropLevel;

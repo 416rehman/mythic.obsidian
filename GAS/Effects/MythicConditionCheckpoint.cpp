@@ -5,6 +5,12 @@
 #include "GAS/Effects/MythicStatusRegistry.h"
 
 namespace {
+enum EConditionFlags : uint8 {
+    Revivable = 1 << 0,
+    HasControlHistory = 1 << 1,
+    HasControlImmunity = 1 << 2
+};
+
 bool SerializeConditionId(FArchive &Ar, FMythicEntityId &Id) {
     bool bValid = false;
     return Id.NetSerialize(Ar, nullptr, bValid) && bValid && !Ar.IsError();
@@ -53,20 +59,35 @@ bool SerializeCondition(FArchive &Ar, FMythicCondition &Row) {
 
     uint8 PhaseRaw = static_cast<uint8>(Row.Life.Phase);
     uint8 bHasDownedBy = Row.Life.DownedBy.IsValid() ? 1u : 0u;
-    uint8 bRevivable = Row.Life.bRevivable ? 1u : 0u;
-    Ar << PhaseRaw << bHasDownedBy << bRevivable << Row.Life.BleedOutAt << Row.Life.InCombatUntil;
+    uint8 Flags = Row.Life.bRevivable ? Revivable : 0;
+    if (!Row.Recovery.Controls.IsEmpty()) Flags |= HasControlHistory;
+    if (Row.Recovery.ImmuneUntil > 0.) Flags |= HasControlImmunity;
+    Ar << PhaseRaw << bHasDownedBy << Flags << Row.Life.BleedOutAt << Row.Life.InCombatUntil;
     if (Ar.IsLoading()) {
-        if (Ar.IsError() || PhaseRaw > static_cast<uint8>(EMythicLifePhase::Dead)) {
+        if (Ar.IsError() || PhaseRaw > static_cast<uint8>(EMythicLifePhase::Dead) || bHasDownedBy > 1
+            || (Flags & ~(Revivable | HasControlHistory | HasControlImmunity)) != 0) {
             return false;
         }
         Row.Life.Phase = static_cast<EMythicLifePhase>(PhaseRaw);
-        Row.Life.bRevivable = bRevivable != 0u;
+        Row.Life.bRevivable = (Flags & Revivable) != 0;
         Row.Life.DownedBy.Reset();
     }
     if (bHasDownedBy && !SerializeConditionId(Ar, Row.Life.DownedBy)) {
         return false;
     }
 
+    if (Flags & HasControlImmunity) Ar << Row.Recovery.ImmuneUntil;
+    if (Flags & HasControlHistory) {
+        auto &Controls = Row.Recovery.Controls;
+        int32 Count = Controls.Num();
+        Ar << Count;
+        if (!ConditionCountFits(Ar, Count, sizeof(int32) + sizeof(double)) || Count == 0) return false;
+        for (int32 Index = 0; Index < Count; ++Index) {
+            auto &Control = Ar.IsLoading() ? Controls.AddDefaulted_GetRef() : Controls[Index];
+            Ar << Control.Status << Control.Track.TriggersInWindow << Control.Track.WindowStartTime;
+            if (Ar.IsError()) return false;
+        }
+    }
     int32 Changes = Row.Recovery.Changes.Num();
     Ar << Changes;
     if (!ConditionCountFits(Ar, Changes, sizeof(double) + 2 * sizeof(float))) return false;
@@ -147,7 +168,18 @@ bool FMythicConditionCheckpoint::Valid(const FMythicCondition &Row, const UMythi
         || !FMath::IsFinite(Row.Needs.MaxNourishment) || Row.Needs.MaxNourishment < Row.Needs.Nourishment.Value
         || !FMath::IsFinite(Row.Needs.MaxHydration) || Row.Needs.MaxHydration < Row.Needs.Hydration.Value
         || !FMath::IsFinite(Row.Needs.Warmth) || !FMath::IsFinite(Row.Needs.Wetness) || !FMath::IsFinite(Row.Strain)
-        || (!Row.IsSet() && (!Row.Statuses.IsEmpty() || !Row.Recovery.Changes.IsEmpty()))) return false;
+        || (!Row.IsSet() && (!Row.Statuses.IsEmpty() || !Row.Recovery.IsEmpty()))) return false;
+    const auto &History = Row.Recovery;
+    if (!FMath::IsFinite(History.ImmuneUntil) || (History.ImmuneUntil != 0. && History.ImmuneUntil <= Row.WrittenAt)) return false;
+    TSet<FGameplayTag> Seen;
+    for (const auto &Control : History.Controls) {
+        const auto *Definition = Statuses ? Statuses->FindStatus(Control.Status) : nullptr;
+        if (!Definition || !Definition->bHardCrowdControl || Control.Track.TriggersInWindow <= 0
+            || !FMath::IsWithinInclusive(Control.Track.WindowStartTime, 0., Row.WrittenAt)) return false;
+        bool bDuplicate;
+        Seen.Add(Control.Status, &bDuplicate);
+        if (bDuplicate) return false;
+    }
     for (const float Value : Row.Buildups) if (!FMath::IsFinite(Value) || Value < 0.f) return false;
     if (static_cast<uint8>(Row.Life.Phase) > static_cast<uint8>(EMythicLifePhase::Dead)
         || !FMath::IsFinite(Row.Life.BleedOutAt) || Row.Life.BleedOutAt < 0.0

@@ -577,22 +577,44 @@ void UMythicGA_AbilityWindow::HandleActorEvent(const FGameplayEventData* Event,T
     const auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
     Signal.bHasReactionLineage=Context!=nullptr;
     auto* SourceASC=Event->ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
-    Signal.Source=SourceASC ? SourceASC->GetAvatarActor() : const_cast<AActor*>(Event->Instigator.Get());
-    Signal.Target=const_cast<AActor*>(Event->Target.Get()); Signal.Magnitude=Event->EventMagnitude;
+    Signal.Source = SourceASC ? SourceASC->GetAvatarActor() : const_cast<AActor *>(Event->Instigator.Get());
+    Signal.Target = const_cast<AActor *>(Event->Target.Get());
+    Signal.Magnitude = Event->EventMagnitude;
     const bool bKill = Event->EventTag == GAS_EVENT_KILL;
-    const FMythicTerminalKill* Kill = bKill && Context ? Context->GetTerminalKill(*Event) : nullptr;
+    const FMythicTerminalKill *Kill = bKill && Context ? Context->GetTerminalKill(*Event) : nullptr;
+    if (Signal.Target) Signal.TargetId = UMythicCombatRelationshipLibrary::ResolveEntityId(Signal.Target);
+    else if (Context) Signal.TargetId = Context->MassTarget;
     if (bKill) {
-        const FRetainedActor* Retained = RetainedActors.Find(Signal.Target.Get());
-        if (!Kill || !Kill->bHostile || Signal.Source != WindowAvatar.Get() || Kill->Source.Get() != Signal.Source
-            || !Kill->IsSameVictim(Signal.Target) || (Kill->Presentation.IsValid() && !Kill->Instance.IsValid())
-            || (Retained && (Retained->Instance != Kill->Instance || Retained->Activation != Kill->Activation))) return;
+        if (!Kill || !Kill->bHostile || Signal.Source != WindowAvatar.Get() || Kill->Source.Get() != Signal.Source) return;
+        if (Signal.Target) {
+            const FRetainedActor *Retained = RetainedActors.Find(Signal.Target.Get());
+            if (!Kill->IsSameVictim(Signal.Target) || (Kill->Presentation.IsValid() && !Kill->Instance.IsValid())
+                || (Retained && (Retained->Instance != Kill->Instance || Retained->Activation != Kill->Activation))) return;
+        } else if (!Signal.TargetId.IsValid() || Kill->VictimId != Signal.TargetId || !Kill->Victim.IsExplicitlyNull()) {
+            return;
+        }
     } else if ((Signal.Source && !CheckTargetIncarnation(Signal.Source)) || (Signal.Target && !CheckTargetIncarnation(Signal.Target))) return;
-    if (Event->EventTag==GAS_EVENT_DMG_RECEIVED || Event->EventTag==GAS_EVENT_DEATH) Signal.Target=Actor.Get();
-    if (Context) { Signal.Origin=Context->DamageOrigin; Signal.ActivationId=Context->SourceActivationId; Signal.Generation=Context->ReactionGeneration; Signal.bCritical=Context->IsCriticalHit(); }
-    Signal.bDirectWeapon=Signal.Origin==GAS_HIT_DIRECTWEAPON && Signal.Generation==0 && Signal.Source==Actor.Get()
-        && (Kill || UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Signal.Source, Signal.Target));
-    Signal.Location=Kill ? Kill->Location : (Signal.Target ? Signal.Target->GetActorLocation() : Actor->GetActorLocation());
-    TGuardValue<FGameplayEffectContextHandle> Scoped(CurrentOutgoingContext,Event->EventTag==GAS_EVENT_DMG_PRE ? Event->ContextHandle : FGameplayEffectContextHandle());
+    if (Event->EventTag == GAS_EVENT_DMG_RECEIVED || Event->EventTag == GAS_EVENT_DEATH) {
+        Signal.Target = Actor.Get();
+        Signal.TargetId = UMythicCombatRelationshipLibrary::ResolveEntityId(Signal.Target);
+    }
+    if (Context) {
+        Signal.Origin = Context->DamageOrigin;
+        Signal.ActivationId = Context->SourceActivationId;
+        Signal.Generation = Context->ReactionGeneration;
+        Signal.bCritical = Context->IsCriticalHit();
+    }
+    if (Signal.Origin == GAS_HIT_DIRECTWEAPON && Signal.Generation == 0 && Signal.Source == Actor.Get()) {
+        Signal.bDirectWeapon = Kill || (Signal.Target
+            ? UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Signal.Source, Signal.Target)
+            : UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(GetWorld(),
+                UMythicCombatRelationshipLibrary::ResolveEntityId(Signal.Source), Signal.TargetId));
+    }
+    const auto *Hit = Context ? Context->GetHitResult() : nullptr;
+    Signal.Location = Kill ? Kill->Location : Signal.Target ? Signal.Target->GetActorLocation()
+        : Hit ? FVector(Hit->ImpactPoint) : Actor->GetActorLocation();
+    TGuardValue<FGameplayEffectContextHandle> Scoped(CurrentOutgoingContext,
+        Event->EventTag == GAS_EVENT_DMG_PRE ? Event->ContextHandle : FGameplayEffectContextHandle());
     DispatchSignal(Name,Signal,Kill);
 }
 void UMythicGA_AbilityWindow::HandleShieldAbsorption(FGuid Handle,float Amount,const FGameplayEffectContextHandle& Context) {
@@ -611,17 +633,29 @@ bool UMythicGA_AbilityWindow::ModifyAbilityOutgoingHit(float Multiplier) {
     if (!IsWindowAuthority() || !Context || Context->DamageOrigin!=GAS_HIT_DIRECTWEAPON || Context->ReactionGeneration>0 || !FMath::IsFinite(Multiplier)) return false;
     Context->SetBonusDamageMultiplier(Context->GetBonusDamageMultiplier()*FMath::Clamp(Multiplier,0.0f,2.0f)); return true;
 }
-void UMythicGA_AbilityWindow::HandleLootCredit(const FMythicLootCreditContext& Credit,FLootTierBonus& Bonus) {
-    const auto* PS=AbilityPlayer(WindowAvatar.Get());
-    if (!IsWindowAuthority() || !PS || Credit.CreditedTo.Get()!=PS->GetPlayerController() || !Credit.IsGenuineEnemyDeath() || !CheckTargetIncarnation(Credit.Victim.Get()) || !UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(WindowAvatar.Get(), Credit.Victim.Get())) return;
-    TGuardValue<const FMythicLootCreditContext*> ScopedCredit(CurrentLootCredit,&Credit);
-    TGuardValue<FLootTierBonus*> ScopedBonus(CurrentLootBonus,&Bonus);
-    FMythicAbilitySignal Signal; Signal.bReaction=true; Signal.bHasReactionLineage=false; Signal.Receipt=Credit.Receipt; Signal.Target=Credit.Victim.Get(); Signal.Actor=Credit.Victim.Get(); Signal.Source=WindowAvatar.Get();
-    DispatchSignal(TEXT("Loot.Credit"),Signal);
+void UMythicGA_AbilityWindow::HandleLootCredit(const FMythicLootCreditContext &Credit, FLootTierBonus &Bonus) {
+    const auto *PS = AbilityPlayer(WindowAvatar.Get());
+    if (!IsWindowAuthority() || !PS || !Credit.CreditedTo.IsValid() || Credit.CreditedTo.Get() != PS->GetPlayerController()
+        || !Credit.IsGenuineEnemyDeath() || !Credit.WasHostile() || !Credit.VictimId.IsValid()) return;
+    TGuardValue<const FMythicLootCreditContext *> ScopedCredit(CurrentLootCredit, &Credit);
+    TGuardValue<FLootTierBonus *> ScopedBonus(CurrentLootBonus, &Bonus);
+    FMythicAbilitySignal Signal;
+    Signal.bReaction = true;
+    Signal.bHasReactionLineage = false;
+    Signal.Receipt = Credit.Receipt;
+    Signal.TargetId = Credit.VictimId;
+    Signal.Location = Credit.Location;
+    Signal.Source = WindowAvatar.Get();
+    if (auto *Body = Credit.Victim.Get(); Body && UMythicCombatRelationshipLibrary::ResolveEntityId(Body) == Credit.VictimId
+        && CheckTargetIncarnation(Body)) {
+        Signal.Target = Body;
+        Signal.Actor = Body;
+    }
+    DispatchSignal(TEXT("Loot.Credit"), Signal);
 }
 bool UMythicGA_AbilityWindow::TryModifyAbilityLootCredit(FGuid Receipt,float Scale,FName Budget) {
     if (!IsWindowAuthority() || !CurrentLootCredit || !CurrentLootBonus || Receipt!=CurrentLootCredit->Receipt || LootReceipts.Contains(Receipt)
-        || LootReceipts.Num()>=3 || !FMath::IsFinite(Scale) || Scale<1 || !TrySpendAbilityBudget(Budget,1)) return false;
+        || !FMath::IsFinite(Scale) || Scale<1 || !TrySpendAbilityBudget(Budget,1)) return false;
     LootReceipts.Add(Receipt); CurrentLootBonus->AbilityDropScale=FMath::Clamp(CurrentLootBonus->AbilityDropScale*Scale,1.0f,1.25f); return true;
 }
 FActiveGameplayEffectHandle UMythicGA_AbilityWindow::ApplyTrackedAbilityEffect(AActor* Target,TSubclassOf<UGameplayEffect> Effect,float EffectDuration,FName RemovedSignal) {

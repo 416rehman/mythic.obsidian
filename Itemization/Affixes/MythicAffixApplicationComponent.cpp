@@ -1,6 +1,7 @@
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "GAS/Abilities/MythicAbilityActionTypes.h"
-#include "GAS/Combat/MythicImpactTrial.h"
+#include "GAS/Combat/MythicCombatOutcomes.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 
 #include "AbilitySystemInterface.h"
 #include "AbilitySystemComponent.h"
@@ -49,9 +50,7 @@ void UMythicAffixApplicationComponent::BeginPlay() {
 struct UMythicAffixApplicationComponent::FEquippedSources {
     TArray<FMythicAffixApplicationCandidate> Candidates;
     TSet<FGuid> Invalid;
-#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
     TMap<FGuid, FGuid> ImpactSlots;
-#endif
 };
 
 void UMythicAffixApplicationComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
@@ -349,11 +348,10 @@ bool UMythicAffixApplicationComponent::CommitCollectedCandidatesTransactional(
     EAuthoritativeCollectionResult Result, const FEquippedSources &Sources) {
     if (!CollectionPermitsTransition(Result) || !ReplaceAuthoritativeSetTransactional(Sources.Candidates)) return false;
     AuthoritativeDataQuarantinedSourceItemGuids = Sources.Invalid;
-#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-    if (auto *Trial = FMythicImpactTrial::Find(GetWorld())) {
-        Trial->Equip(AbilitySystemComponent->WornOutcomes, Sources.ImpactSlots, Sources.Invalid);
+    if (auto *Rules = FMythicCombatOutcomes::Find(GetWorld())) {
+        const auto Id = UMythicCombatRelationshipLibrary::ResolveEntityId(GetOwner());
+        Rules->Equip(WornOutcomes, Id, Sources.ImpactSlots, Sources.Invalid);
     }
-#endif
     return true;
 }
 
@@ -404,9 +402,7 @@ UMythicAffixApplicationComponent::BuildAuthoritativeCandidateSet(
     const TConstArrayView<FRolledAffix> ProposedBaseSnapshots) {
     auto &OutCandidates = Sources.Candidates;
     auto &OutInvalidSourceItems = Sources.Invalid;
-#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-    const auto *Trial = FMythicImpactTrial::Find(GetWorld());
-#endif
+    const auto *Rules = FMythicCombatOutcomes::Find(GetWorld());
 
     UGameInstance *GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
     UMythicItemizationDataRegistrySubsystem *Registry =
@@ -523,11 +519,9 @@ UMythicAffixApplicationComponent::BuildAuthoritativeCandidateSet(
                 OutCandidates.SetNum(CandidateStart, EAllowShrinking::No);
                 bDeferred = true;
             }
-#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-            else if (Trial && Item->GetItemDefinition()) {
-                if (const auto *Rule = Trial->Slot(*Item->GetItemDefinition())) Sources.ImpactSlots.Add(ItemGuid, *Rule);
+            else if (Rules && Item->GetItemDefinition()) {
+                if (const auto *Rule = Rules->Slot(*Item->GetItemDefinition())) Sources.ImpactSlots.Add(ItemGuid, *Rule);
             }
-#endif
         }
     }
 
@@ -1261,11 +1255,7 @@ void UMythicAffixApplicationComponent::QuarantineApplicationAfterSemanticReconci
 }
 
 void UMythicAffixApplicationComponent::DetachImpactRules() {
-#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-    if (auto *Trial = FMythicImpactTrial::Find(GetWorld()); Trial && IsValid(AbilitySystemComponent)) {
-        Trial->Clear(AbilitySystemComponent->WornOutcomes);
-    }
-#endif
+    if (auto *Rules = FMythicCombatOutcomes::Find(GetWorld())) Rules->Clear(WornOutcomes);
 }
 
 void UMythicAffixApplicationComponent::QuarantineApplication() {

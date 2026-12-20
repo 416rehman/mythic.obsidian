@@ -258,7 +258,7 @@ struct FCatalogue {
                             && Response.Magnitude == Rule.Magnitude;
                         const auto Clause = Branch(Response.Count);
                         const auto Resist = Rolls.Branch(Clause).Branch(0).Roll(MythicCombat::ERollLane::ResistTrigger);
-                        if (!MythicCombat::RollSucceeds(UMythicGA_Triggered::SurviveChanceFromResistance(Attempt.Resistance), Resist)
+                        if (!MythicCombat::RollSucceeds(MythicCombat::SurviveChanceFromResistance(Attempt.Resistance), Resist)
                             || Attempt.bImmune) return false;
                         Attempt.Values = Roll.Resolve(Attempt.Key, HashCombine(Clause, 0), 0, 0.f, -1.f);
                         ++Applied;

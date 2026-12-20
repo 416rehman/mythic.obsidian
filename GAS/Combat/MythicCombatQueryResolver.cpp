@@ -1,5 +1,6 @@
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 
+#include "AbilitySystemGlobals.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "Components/CapsuleComponent.h"
@@ -364,6 +365,9 @@ bool PassesPhysicsCandidateFilter(const UWorld &World, const FQueryServices &Ser
             return false;
         }
     }
+    if (Filter.bRequireAbilityTarget && Candidate.Kind != EMythicCombatQueryHitKind::MassEntity
+        && (Candidate.Kind == EMythicCombatQueryHitKind::Resource || !Candidate.Actor.IsValid()
+            || !UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Candidate.Actor.Get()))) return false;
     if (!PassesConeFilter(Filter, QueryOrigin, ConeTargetLocation)) {
         return false;
     }

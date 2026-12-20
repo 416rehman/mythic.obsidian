@@ -1,7 +1,7 @@
 
 
 #include "MythicDamageApplication.h"
-#include "GAS/Combat/MythicImpactTrial.h"
+#include "GAS/Combat/MythicCombatOutcomes.h"
 #include "MythicDamageCalculation.h"
 #include "GAS/MythicStatContribution.h"
 #include "AbilitySystemComponent.h"
@@ -28,6 +28,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/Executions/MythicCombatRoll.h"
+#include "Engine/GameInstance.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Curves/RealCurve.h"
 #include "Engine/World.h"
@@ -556,6 +557,45 @@ FMythicWeatherCombatRules::FResult ApplyWeather(const UWorld *World, const UMyth
 }
 }
 
+bool UMythicDamageApplication::ValidateWeapon(const FGameplayEffectSpec &Spec, bool &bSecondary) {
+    bSecondary = false;
+    const auto *Attack = Cast<UAttackFragment>(Spec.GetEffectContext().GetSourceObject());
+    const auto &Tags = Spec.GetDynamicAssetTags();
+    if (!Attack) return !Tags.HasTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
+    bSecondary = Attack->IsSecondaryAttack();
+    switch (UMythicWeaponAttackAbility::ResolveAttackSourceDomain(Attack)) {
+    case EMythicAttackSourceDomain::Weapon: {
+        // A pre-hit effect can change the item after the attack's weapon tags were captured.
+        const auto *Item = Attack->GetOwningItemInstance();
+        return IsValid(Item) && Item->MatchesTypeTags(ITEMIZATION_TYPE_EQUIPMENT_WEAPON, Tags);
+    }
+    case EMythicAttackSourceDomain::HarvestTool: return !Tags.HasTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
+    default: return false;
+    }
+}
+
+namespace {
+template <typename ReadResistance, typename Apply>
+bool ApplyBuildup(TConstArrayView<FMythicStatusProc> Procs, FGameplayTagContainer &Intents,
+        const UMythicCombatSettings &Settings, FGameplayTag Weather, const MythicCombat::FHitRolls &Rolls,
+        float PerProc, ReadResistance &&Resistance, Apply &&Add) {
+    bool bResisted = false;
+    for (const auto &Proc : Procs) {
+        const bool bSource = Intents.HasTagExact(Proc.Type);
+        const bool bWeather = Weather == Proc.Type;
+        if (!bSource && !bWeather) continue;
+        const float Chance = 1.f - MythicCombat::ClampProbability(Resistance(Proc.Resistance), Settings.MaxStatusResistance);
+        if (!MythicCombat::RollSucceeds(Chance, Rolls.Branch(Proc.RollId).Roll(MythicCombat::ERollLane::ResistStatus))) {
+            if (bSource) Intents.RemoveTag(Proc.Type);
+            bResisted = true;
+            continue;
+        }
+        Add(Proc, bSource && bWeather ? PerProc + PerProc : PerProc);
+    }
+    return bResisted;
+}
+}
+
 bool UMythicDamageApplication::ResolveMassStrike(const UWorld &World, const FMythicWeaponStrike &Strike,
         FMythicStrikeResult &Result) {
     Result = {};
@@ -573,29 +613,53 @@ bool UMythicDamageApplication::ResolveMassStrike(const UWorld &World, const FMyt
     FMythicWeaponDamageProjection Weapon;
     if (!MythicCombat::ResolveWeaponDamageProjection(Read(Stats.DamagePerHit), Strike.Weapon, From.Read, Weapon)) return false;
     const MythicCombat::FHitRolls Rolls(Strike.Rolls);
-    FMythicHitIntent Critical;
-    const float Chance = From.Read(UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute());
-    if (!UMythicDamageCalculation::ResolveCapturedIntents(Strike.Rolls, {}, MakeArrayView(&Chance, 1),
-            Settings.ProbabilitySoftCap, MakeArrayView(&Critical, 1))) return false;
-    Result.bCritical = Strike.Critical.Get(Critical.bEnabled);
-    float Control = From.Tags.HasTag(GAS_BUFF_RAGE) ? 1.f + Settings.RageDamageBonus : 1.f;
-    if (To.Tags.HasTag(GAS_BUFF_FORTIFY)) Control *= FMath::Max(0.f, 1.f - Settings.FortifyDamageReduction);
+    const auto *Registry = World.GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
+    const auto Procs = Registry->GetOnHit();
+    if (Strike.Intents) {
+        Result.Intents = *Strike.Intents;
+    } else {
+        constexpr int32 Capacity = static_cast<int32>(FMythicCondition::EBuildup::Count) + 1;
+        TArray<float, TInlineAllocator<Capacity>> Chances;
+        TArray<FMythicHitIntent, TInlineAllocator<Capacity>> Intents;
+        Chances.Reserve(1 + Procs.Num());
+        Chances.Add(From.Read(UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute()));
+        for (const auto &Proc : Procs) Chances.Add(Read(Proc.Chance));
+        Intents.SetNum(Chances.Num());
+        if (!UMythicDamageCalculation::ResolveCapturedIntents(Strike.Rolls, Procs, Chances,
+                Settings.ProbabilitySoftCap, Intents)) return false;
+        if (Intents[0].bEnabled) Result.Intents.AddTag(GAS_HIT_CRITICAL);
+        for (int32 I = 0; I < Procs.Num(); ++I) if (Intents[I + 1].bEnabled) Result.Intents.AddTag(Procs[I].Type);
+    }
+    if (auto *Outcomes = FMythicCombatOutcomes::Find(&World)) {
+        Outcomes->Decide(World, {Strike.SourceId, From.Tags}, {Strike.TargetId, To.Tags}, Strike.Start, Strike.Recipient,
+            &Strike.Trace, Strike.Facets, Strike.Origin, Result.Intents, Strike.Overrides);
+    }
+    Result.bCritical = Result.Intents.HasTagExact(GAS_HIT_CRITICAL);
+    float Control = Strike.Control;
+    if (From.Tags.HasTag(GAS_BUFF_RAGE)) Control *= 1.f + Settings.RageDamageBonus;
+    if (Origin->bTargetModifiers && To.Tags.HasTag(GAS_BUFF_FORTIFY)) Control *= FMath::Max(0.f, 1.f - Settings.FortifyDamageReduction);
     const auto &Layout = *GetDefault<UMythicDamageApplication>();
     const float Roll = Rolls.Damage(Weapon.EffectiveMinimumDamage, Weapon.EffectiveMaximumDamage);
     float Amount = ComposeStrike(Roll, Settings, Recipient, &From.Tags, &From.Tags, &To.Tags,
         Read(Stats.OutgoingDamageMultiplier), Read(Stats.IncomingDamageMultiplier), Control, Result.bCritical, Strike.Bonus,
         Layout.IncreasedComposeCaptures, Layout.MoreComposeCaptures, Read);
-    Result.WeatherStatus = ApplyWeather(&World, &Settings, &From.Tags, nullptr, Amount).StatusBonus;
+    const auto Weather = ApplyWeather(&World, &Settings, &From.Tags, nullptr, Amount).StatusBonus;
     if (!FMath::IsFinite(Amount)) return false;
+    Result.Attempted = Amount;
     const float Dodge = MythicCombat::ClampProbability(Read(Stats.DodgeChance), Settings.MaxDodgeChance);
     Result.bDodged = MythicCombat::RollSucceeds(Dodge, Rolls.Roll(MythicCombat::ERollLane::Dodge));
     if (Result.bDodged) return true;
     const auto *State = World.GetGameState<AMythicGameState>();
     const float Mitigation = Origin->bArmor && State ? State->GetArmorMitigation(FMath::Max(0.f, Read(Stats.Armor))) : 0.f;
     Result.Payment = Recipient.Settle(Amount, Mitigation, Settings.MinChipDamage, Strike.Shield);
+    if (Weather.IsValid() || Result.Intents.Num() > (Result.bCritical ? 1 : 0)) {
+        const float AmountPerProc = ComputeBuildupPerProc(Settings.StatusBuildupPerProc, Read(Stats.StatusBuildupMultiplier));
+        ApplyBuildup(Procs, Result.Intents, Settings, Weather, Rolls, AmountPerProc, Read,
+            [&](const FMythicStatusProc &Proc, float Gain) { Result.Buildups.Add({Proc.Type, Gain}); });
+    }
     if (Origin->bCanStagger && !To.Tags.HasTag(GAS_BUFF_POISE_GRACE)) {
         Result.Force = StrikeForce(Settings.Poise, Result.Payment.Total, Weapon.WeaponClassTag, Strike.bSecondary,
-            Strike.Facets, MythicCombat::Travel(&Strike.Trace).GetSafeNormal(), Strike.Forward);
+            Strike.Facets, MythicCombat::Travel(&Strike.Trace).GetSafeNormal(), Strike.Recipient.GetRotation().GetForwardVector());
     }
     return true;
 }
@@ -674,9 +738,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         MarkDamageExecutionAborted(OutExecutionOutput);
         return;
     }
-#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-    FMythicImpactTrial::Apply(*SourceASC, *TargetASC, *MythicContext);
-#endif
+    FMythicCombatOutcomes::Apply(*SourceASC, *TargetASC, *MythicContext);
     const FMythicTargetDamageRules Recipient{*Origin};
     const auto &Statics = MythicDamageApplicationStatics();
     float OutgoingDamageMultiplier = 1.0f;
@@ -714,34 +776,8 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         FinalDamage*=MythicContext->ActionShare;
     } else {
     FMythicWeaponDamageProjection WeaponDamage;
-    const UAttackFragment *ExactAttackSource = Cast<UAttackFragment>(
-        Spec->GetEffectContext().GetSourceObject());
     const auto &DynamicTags = Spec->GetDynamicAssetTags();
-    bool bAttackSourceInvalid = false;
-    if (ExactAttackSource) {
-        switch (UMythicWeaponAttackAbility::ResolveAttackSourceDomain(
-            ExactAttackSource)) {
-        case EMythicAttackSourceDomain::Weapon: {
-            // A pre-hit effect may have transformed the item since GAS sealed the spec.
-            const auto *Item = ExactAttackSource->GetOwningItemInstance();
-            bAttackSourceInvalid = !IsValid(Item) || !Item->MatchesTypeTags(ITEMIZATION_TYPE_EQUIPMENT_WEAPON, DynamicTags);
-            break;
-        }
-        case EMythicAttackSourceDomain::HarvestTool:
-            bAttackSourceInvalid = DynamicTags.HasTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
-            break;
-        case EMythicAttackSourceDomain::Invalid:
-        default:
-            bAttackSourceInvalid = true;
-            break;
-        }
-    }
-    else {
-        // Skill/status/environment sources legitimately have no AttackFragment. A weapon-tagged spec without its
-        // exact fragment provenance is corrupt; never reconstruct identity from the owner's aggregated tags.
-        bAttackSourceInvalid = DynamicTags.HasTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
-    }
-    if (bAttackSourceInvalid) {
+    if (!ValidateWeapon(*Spec, bSecondary)) {
         MarkDamageExecutionAborted(OutExecutionOutput);
         UE_LOG(Myth, Error,
                TEXT("DamageApplication:: attack source fragment and sealed dynamic weapon-class tags disagree"));
@@ -772,7 +808,6 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         return;
     }
     ForceWeapon = WeaponDamage.WeaponClassTag;
-    bSecondary = ExactAttackSource && ExactAttackSource->IsSecondaryAttack();
     FinalDamage = Rolls.Damage(
         WeaponDamage.EffectiveMinimumDamage,
         WeaponDamage.EffectiveMaximumDamage);
@@ -911,25 +946,18 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     const bool bHasStatus = MythicContext->HitIntents.Num() > (MythicContext->IsCriticalHit() ? 1 : 0);
     if (!bHasStatus && !Weather.StatusBonus.IsValid()) return;
 
-    bool bAnyStatusResisted = false;
     float BuildupMultiplier = 1.f;
     CaptureMagnitude(Statics.StatusBuildupMultiplier, EvaluateParameters, BuildupMultiplier);
     const float PerProc = ComputeBuildupPerProc(Settings->StatusBuildupPerProc, BuildupMultiplier) * Share;
-    for (const auto &Proc : Procs) {
-        const bool bSource = MythicContext->HasIntent(Proc.Type);
-        const bool bWeather = Weather.StatusBonus == Proc.Type;
-        if (!bSource && !bWeather) continue;
-        float Resistance = 0.f;
-        CaptureMagnitude(Proc.Resistance, EvaluateParameters, Resistance);
-        const float Chance = 1.f - MythicCombat::ClampProbability(Resistance, Settings->MaxStatusResistance);
-        if (!MythicCombat::RollSucceeds(Chance, Rolls.Branch(Proc.RollId).Roll(ERollLane::ResistStatus))) {
-            if (bSource) MythicContext->SetCalculatedIntent(Proc.Type, false);
-            bAnyStatusResisted = true;
-            continue;
-        }
-        const float Amount = bSource && bWeather ? PerProc + PerProc : PerProc;
-        OutExecutionOutput.AddOutputModifier(FGameplayModifierEvaluatedData(Proc.Buildup, EGameplayModOp::Additive, Amount));
-    }
+    const bool bAnyStatusResisted = ApplyBuildup(Procs, MythicContext->HitIntents, *Settings, Weather.StatusBonus, Rolls, PerProc,
+        [&](const auto &Key) {
+            float Resistance = 0.f;
+            CaptureMagnitude(Key, EvaluateParameters, Resistance);
+            return Resistance;
+        },
+        [&](const FMythicStatusProc &Proc, float Amount) {
+            OutExecutionOutput.AddOutputModifier(FGameplayModifierEvaluatedData(Proc.Buildup, EGameplayModOp::Additive, Amount));
+        });
     if (bAnyStatusResisted) {
         if (UMythicAbilitySystemComponent *TargetMythicASC = Cast<UMythicAbilitySystemComponent>(TargetASC)) {
             FGameplayCueParameters CueParams;

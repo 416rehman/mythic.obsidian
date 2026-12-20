@@ -39,6 +39,10 @@ namespace {
         }
         return -1;
     }
+
+    FMythicCcEscalationConfig ControlRules(const UAbilitySystemComponent *ASC) {
+        return FMythicCrowdControlRules::ConfigForTier(GetDefault<UMythicCombatSettings>()->CcEscalationByTier, ResolveTargetTierInt(ASC));
+    }
 }
 
 UE_DEFINE_GAMEPLAY_TAG(TAG_Status_Type_Burn, "Status.Type.Burn");
@@ -187,13 +191,9 @@ void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffec
     float Threshold;
     if (bPoise) {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ResolvePoise);
-        Threshold = GetPoise() + GetStrength() * Rules.PerStrength + GetArmor() * Rules.PerArmor;
-        if (const auto *Life = TargetASC->GetSet<UMythicAttributeSet_Life>()) {
-            Threshold *= 1.f - Life->ReadEncounterStrain(UMythicClockSubsystem::Now(*World)) * Rules.StrainWeight;
-        }
-        for (const auto &Tag : TargetASC->GetOwnedGameplayTags()) {
-            if (const float *Scale = Rules.StanceScale.Find(Tag)) Threshold *= *Scale;
-        }
+        const auto *Life = TargetASC->GetSet<UMythicAttributeSet_Life>();
+        const float Strain = Life ? Life->ReadEncounterStrain(UMythicClockSubsystem::Now(*World)) : 0.f;
+        Threshold = Rules.Threshold(GetPoise(), GetStrength(), GetArmor(), Strain, TargetASC->GetOwnedGameplayTags());
     } else {
         // Resistance already gates the proc. Only the attacker's threshold bonus applies here.
         float Reduction = 0.f;
@@ -209,9 +209,8 @@ void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffec
     const bool bImmune = bHardCC && TargetASC->HasMatchingGameplayTag(GAS_IMMUNE_HARDCC);
     float EffectiveThreshold = Threshold;
     if (bHardCC && !bImmune) {
-        const auto Tier = FMythicCrowdControlRules::ConfigForTier(Settings->CcEscalationByTier, ResolveTargetTierInt(TargetASC));
         const auto Trigger = FMythicCrowdControlRules::ResolveCcTrigger(
-            CcHardTrackStates.FindRef(Definition->StatusType), Tier, World->GetTimeSeconds());
+            CcHardTrackStates.FindRef(Definition->StatusType), ControlRules(TargetASC), UMythicClockSubsystem::Now(*World));
         EffectiveThreshold *= Trigger.EffectiveThresholdMultiplier;
     }
 
@@ -260,20 +259,74 @@ void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffec
     }
 }
 
-bool UMythicAttributeSet_Defense::TryAdmitHardCrowdControl(FGameplayTag Status,AActor* Instigator,AActor* Causer) {
-    auto* ASC=GetOwningAbilitySystemComponent();
-    if (!ASC || !ASC->IsOwnerActorAuthoritative()) return false;
-    if (ASC->HasMatchingGameplayTag(GAS_IMMUNE_HARDCC)) { UMythicStatusRegistry::PlayStatusCue(ASC,TAG_GameplayCue_Combat_Immune); return false; }
-    const auto* Settings=GetDefault<UMythicCombatSettings>();
-    const auto Config=FMythicCrowdControlRules::ConfigForTier(Settings->CcEscalationByTier,ResolveTargetTierInt(ASC));
-    const auto Resolution=FMythicCrowdControlRules::ResolveCcTrigger(CcHardTrackStates.FindRef(Status),Config,GetWorld() ? GetWorld()->GetTimeSeconds():0);
-    CcHardTrackStates.Add(Status,Resolution.NextState);
-    if (!Resolution.bGrantImmunity) return true;
-    auto Context=ASC->MakeEffectContext(); Context.AddInstigator(Instigator,Causer);
-    auto Spec=ASC->MakeOutgoingSpec(UMythicGE_CCImmune::StaticClass(),1,Context);
-    if (Spec.IsValid()) { Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_CCIMMUNE_DURATION,Config.ImmuneSeconds); ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get()); }
-    UMythicStatusRegistry::PlayStatusCue(ASC,TAG_GameplayCue_Combat_Immune);
+bool UMythicAttributeSet_Defense::TryAdmitHardCrowdControl(FGameplayTag Status, AActor *Instigator, AActor *Causer) {
+    auto *ASC = GetOwningAbilitySystemComponent();
+    if (!ASC || !ASC->IsOwnerActorAuthoritative() || !GetWorld()) return false;
+    if (!ASC->HasMatchingGameplayTag(GAS_IMMUNE_HARDCC)) {
+        const auto Config = ControlRules(ASC);
+        const auto Trigger = FMythicCrowdControlRules::ResolveCcTrigger(CcHardTrackStates.FindRef(Status),
+            Config, UMythicClockSubsystem::Now(*GetWorld()));
+        if (!Trigger.bGrantImmunity) {
+            CcHardTrackStates.Add(Status, Trigger.NextState);
+            return true;
+        }
+        CcHardTrackStates.Remove(Status);
+        auto Context = ASC->MakeEffectContext();
+        Context.AddInstigator(Instigator, Causer);
+        GrantControlImmunity(*ASC, Config.ImmuneSeconds, Context);
+    }
+    UMythicStatusRegistry::PlayStatusCue(ASC, TAG_GameplayCue_Combat_Immune);
     return false;
+}
+
+bool UMythicAttributeSet_Defense::GrantControlImmunity(UAbilitySystemComponent &ASC, float Seconds, FGameplayEffectContextHandle Context) {
+    if (Seconds <= 0.f) return true;
+    auto Spec = ASC.MakeOutgoingSpec(UMythicGE_CCImmune::StaticClass(), 1.f, Context);
+    if (!Spec.IsValid()) return false;
+    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_CCIMMUNE_DURATION, Seconds);
+    ControlImmunity = ASC.ApplyGameplayEffectSpecToSelf(*Spec.Data);
+    return ControlImmunity.IsValid();
+}
+
+void UMythicAttributeSet_Defense::CaptureControl(FMythicRecovery &Recovery, double Now) const {
+    Recovery.Controls.Reset();
+    Recovery.ImmuneUntil = 0.;
+    const auto *ASC = GetOwningAbilitySystemComponent();
+    if (!ASC) return;
+    if (!CcHardTrackStates.IsEmpty()) {
+        const auto Config = ControlRules(ASC);
+        for (const auto &[Status, Track] : CcHardTrackStates) {
+            if (Track.ActiveAt(Now, Config)) Recovery.Controls.Add({Status, Track});
+        }
+    }
+    // A rune can grant the same tag. Only the repeat-control effect travels with this window.
+    if (const auto *Effect = ControlImmunity.IsValid() ? ASC->GetActiveGameplayEffect(ControlImmunity) : nullptr) {
+        const float Remaining = Effect->GetTimeRemaining(GetWorld()->GetTimeSeconds());
+        if (Remaining > 0.f) Recovery.ImmuneUntil = Now + Remaining;
+    }
+}
+
+void UMythicAttributeSet_Defense::ClearControl(UAbilitySystemComponent &ASC) {
+    CcHardTrackStates.Reset();
+    if (ControlImmunity.IsValid()) {
+        const auto Previous = ControlImmunity;
+        ControlImmunity = {};
+        ASC.RemoveActiveGameplayEffect(Previous);
+    }
+}
+
+bool UMythicAttributeSet_Defense::RestoreControl(const FMythicRecovery &Recovery, double Now) {
+    auto *ASC = GetOwningAbilitySystemComponent();
+    if (!ASC) return false;
+    ClearControl(*ASC);
+    if (!Recovery.Controls.IsEmpty()) {
+        const auto Config = ControlRules(ASC);
+        for (const auto &Control : Recovery.Controls) {
+            if (Control.Track.ActiveAt(Now, Config)) CcHardTrackStates.Add(Control.Status, Control.Track);
+        }
+    }
+    return Recovery.ImmuneUntil <= Now
+        || GrantControlImmunity(*ASC, static_cast<float>(Recovery.ImmuneUntil - Now), ASC->MakeEffectContext());
 }
 
 void UMythicAttributeSet_Defense::OnRep_Armor(const FGameplayAttributeData &OldArmor) {
@@ -520,7 +573,7 @@ void UMythicAttributeSet_Defense::ResetCcAndBuildupState() {
         return;
     }
     ClearBuildupDeadlines();
-    CcHardTrackStates.Reset();
+    ClearControl(*ASC);
     for (const FGameplayAttribute &Attribute : GetBuildupAttributes()) {
         ASC->SetNumericAttributeBase(Attribute, 0.0f);
     }

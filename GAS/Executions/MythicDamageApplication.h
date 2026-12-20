@@ -28,20 +28,32 @@ struct FMythicWeaponStrike {
     const FGameplayTagContainer &Facets;
     const MythicCombat::FHitRollKey &Rolls;
     const FHitResult &Trace;
-    FVector Forward;
+    const FMythicEntityId &SourceId;
+    const FMythicEntityId &TargetId;
+    const FVector &Start;
+    const FTransform &Recipient;
     FGameplayTag Origin;
     float Shield;
     bool bSecondary = false;
     float Bonus = 1.f;
-    TOptional<bool> Critical;
+    const FGameplayTagContainer *Intents = nullptr;
+    const FGameplayTagContainer *Overrides = nullptr;
+    float Control = 1.f;
+};
+
+struct FMythicBuildup {
+    FGameplayTag Status;
+    float Amount;
 };
 
 struct FMythicStrikeResult {
     FMythicDamagePayment Payment;
+    float Attempted = 0.f;
     float Force = 0.f;
     bool bCritical = false;
     bool bDodged = false;
-    FGameplayTag WeatherStatus;
+    FGameplayTagContainer Intents;
+    TArray<FMythicBuildup, TInlineAllocator<static_cast<int32>(FMythicCondition::EBuildup::Count)>> Buildups;
 };
 
 struct MYTHIC_API FMythicTargetDamageRules {
@@ -54,16 +66,18 @@ struct MYTHIC_API FMythicTargetDamageRules {
         const class UMythicCombatSettings &Settings, float Shield, double Start, double &Limit) const;
 };
 
-/** Offscreen pulses stop before the first lethal hit so the authority can settle it through GAS. */
+/** Stop before a live pulse or a lethal one so the authority can settle the hit and award credit. */
 struct MYTHIC_API FMythicStatusProjection {
     FMythicStatusProjection(const FMythicCondition &Saved, double Until);
     FMythicStatusProjection(const FMythicConditionValues &Saved, TConstArrayView<FMythicStatusSpill> Statuses,
-                            const FMythicRecovery &Recovery, double Until);
+                            const FMythicRecovery &Recovery, double Until, bool bNextPulse = false);
     TArray<double, TInlineAllocator<static_cast<int32>(FMythicCondition::EBuildup::Count)>> Next;
     double Elapsed = 0.;
     float Health = 0.f;
     float Shield = 0.f;
     int32 LethalGroup = INDEX_NONE;
+    int32 DueGroup = INDEX_NONE;
+    FMythicDamagePayment Payment;
 };
 
 UCLASS()
@@ -74,6 +88,7 @@ public:
     void CaptureActionAttributes(const UAbilitySystemComponent* ASC,struct FMythicAbilityActionSource& Out) const;
     bool IsSourceAttribute(const FGameplayAttribute& Attribute) const;
 
+    static bool ValidateWeapon(const FGameplayEffectSpec &Spec, bool &bSecondary);
     static bool ResolveMassStrike(const UWorld &World, const FMythicWeaponStrike &Strike, FMythicStrikeResult &Result);
     static void ApplyLanding(class AMythicCharacter &Body, float Speed);
     static void ApplyWorldBoundary(AActor &Body, float Health);

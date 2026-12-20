@@ -46,6 +46,7 @@ struct MYTHIC_API FMythicSwingContacts {
     bool Contains(const FMythicEntityId& Entity) const;
     bool Contains(const FMythicSwingTarget& Target) const { return Targets.Contains(Target); }
     int32 Count(bool bResources) const { return bResources ? Resources : Targets.Num() - Resources; }
+    bool Accept(const FMythicSwingTarget &Key, int32 MaxTargets, bool bResource);
     void TakeNew(TArray<FHitResult>& Hits, int32 MaxTargets);
 
 private:
@@ -341,6 +342,12 @@ private:
     /** Frozen from the exact immutable secondary before commit; each spec/instance owns its own action. */
     float ActiveDamageMultiplier=1.0f;
     float ActiveAttackRateMultiplier=1.0f;
+    friend class UMythicAnimNotify_SphereOverlap;
+    struct FSampleContacts {
+        const UMythicAnimNotify_SphereOverlap *Sample;
+        TArray<FMythicMassContact> &Hits;
+    };
+    FSampleContacts *PendingContacts = nullptr;
     FMythicSwingContacts Contacts;
     int32 LastHitSample = INDEX_NONE;
     bool bWearPaid = false;

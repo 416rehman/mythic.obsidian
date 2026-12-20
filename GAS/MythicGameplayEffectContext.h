@@ -25,10 +25,12 @@ class UMythicAttributeSet_Life;
 class UGameplayAbility;
 class UMythicStatusEffectDefinition;
 struct FGameplayEventData;
+namespace MythicMassCombat { struct FReceipt; }
 
 struct FMythicTerminalKill {
     TWeakObjectPtr<AActor> Source;
     TWeakObjectPtr<AActor> Victim;
+    FMythicEntityId VictimId;
     TWeakObjectPtr<UMythicEntityPresentationComponent> Presentation;
     FMythicEntityPresentationInstance Instance;
     uint64 Activation = 0;
@@ -105,6 +107,9 @@ struct FMythicGameplayEffectContext : public FGameplayEffectContext {
     TSharedPtr<const FMythicAbilityActionSnapshot> ActionSnapshot;
     // Authority only. A pooled causer's address can represent a different NPC on the next pulse.
     FMythicEntityId StatusSource;
+    FMythicEntityId MassTarget;
+    // A kill can retire the entity before a talent measures its facing or chooses a centre.
+    const MythicMassCombat::FReceipt *MassHit = nullptr;
     // GAS duplicates the source intent for a sweep. Only the target execution settles HitRolls.
     MythicCombat::FHitRollKey SourceRolls;
     MythicCombat::FHitRollKey HitRolls;
@@ -202,6 +207,8 @@ public:
     virtual FGameplayEffectContext *Duplicate() const override {
         FMythicGameplayEffectContext *NewContext = new FMythicGameplayEffectContext();
         *NewContext = *this;
+        NewContext->MassHit = nullptr;
+        NewContext->MassTarget.Reset();
         NewContext->TerminalKill = nullptr;
         NewContext->TerminalKillEvent = nullptr;
         if (GetHitResult()) {

@@ -243,7 +243,7 @@ struct FTrackedTrial {
     bool Initialize(const FModifierTrial& Trial, int32 Count) {
         Active.Reserve(Count);
         Handles.SetNum(Count);
-        Request.Definition = Active.Define(FMythicEffectProjection::LifetimeOf(Trial.Effect));
+        Request.Definition = Active.Define(MythicEffectTranslation::LifetimeOf(Trial.Effect));
         Request.Source = {1, 1};
         Request.Duration = FTimespan::FromSeconds(Trial.Duration);
         return Request.Definition != INDEX_NONE;

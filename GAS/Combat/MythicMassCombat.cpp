@@ -15,11 +15,14 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GameModes/GameState/MythicGameState.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Effects/MythicEnemyScaling.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Effects/MythicStatusRoll.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDeathRecord.h"
@@ -64,6 +67,12 @@ static FParticipant Participant(FMassEntityHandle Entity) {
     return {uint32(Entity.Index) + 1, uint32(Entity.SerialNumber)};
 }
 
+struct FPulse {
+    bool bLive;
+    FMythicStatusSpill Group;
+    FMythicDamagePayment Payment;
+};
+
 struct FCombatant {
     FMythicCondition State;
     FMythicStrikeTarget Key;
@@ -71,6 +80,7 @@ struct FCombatant {
     const UMythicNpcKindDefinition *Kind = nullptr;
     FMythicTierScaling Scale;
     FGameplayTag Assignment;
+    int32 Tier = INDEX_NONE;
     FGameplayTagContainer Tags;
     FGameplayTagContainer Passives;
     FProfile *Profile = nullptr;
@@ -80,6 +90,16 @@ struct FCombatant {
     bool bTrained = false;
 
     float Read(const FGameplayAttribute &KeyToRead, float Fallback = 0.f) const;
+
+    float Control(FGameplayTag StateTag, bool bBonus, float Fallback) const {
+        if (!Tags.HasTag(StateTag)) return 1.f;
+        const auto *Rules = GetDefault<UMythicCombatSettings>();
+        FMythicControlMagnitudes Values{bBonus, Rules->MaxControlReduction, Rules->MinControlMultiplier};
+        for (const auto &Group : State.Statuses) {
+            if (!Group.bInhibited && Group.GrantedState.MatchesTag(StateTag)) Values.Add(Group.Control.Get(-1.f));
+        }
+        return Values.Resolve(Fallback);
+    }
 };
 
 namespace {
@@ -224,7 +244,7 @@ struct FProfile {
                 if (!UnsupportedModifier(Mod).IsEmpty()) return false;
                 const int32 Slot = Keys.AddUnique(Mod.Attribute);
                 if (bBase) {
-                    float Base;
+                    float Base = 0.f;
                     if (Mod.ModifierOp != EGameplayModOp::Override || Bases.Contains(Mod.Attribute)
                         || !Mod.ModifierMagnitude.GetStaticMagnitudeIfPossible(1.f, Base) || !FMath::IsFinite(Base)) return false;
                     Bases.Add(Mod.Attribute, Base);
@@ -258,7 +278,7 @@ struct FProfile {
             const auto Id = FGuid::NewDeterministicGuid(Effect->GetPathName());
             for (int32 I = 0; I < Effect->Modifiers.Num(); ++I) {
                 const auto &Mod = Effect->Modifiers[I];
-                float Value;
+                float Value = 0.f;
                 if (Mod.ModifierOp != EGameplayModOp::Additive || !UnsupportedModifier(Mod).IsEmpty()
                     || !Mod.ModifierMagnitude.GetStaticMagnitudeIfPossible(1.f, Value) || !FMath::IsFinite(Value)) return false;
                 Conditions.Add({Rules.Num(), Row.Bit});
@@ -270,6 +290,13 @@ struct FProfile {
             if (!BindPassive(Def, Rules)) Unsupported.AddTag(Def.AffixTag);
         }
         const auto &Ruleset = *GetDefault<UMythicCombatSettings>();
+        Keys.AddUnique(FOffense::GetStatusThresholdReductionAttribute());
+        Keys.AddUnique(FOffense::GetStatusBuildupMultiplierAttribute());
+        for (const auto &Key : UMythicStatusRegistry::ScalingAttributes()) Keys.AddUnique(Key);
+        for (const auto &Proc : Registry->GetOnHit()) {
+            Keys.AddUnique(Proc.Chance.AttributeToCapture);
+            Keys.AddUnique(Proc.Resistance.AttributeToCapture);
+        }
         Keys.AddUnique(FDefense::GetPoiseAttribute());
         Keys.AddUnique(FDefense::GetStrengthAttribute());
         Keys.AddUnique(FOffense::GetPowerAttribute());
@@ -435,13 +462,9 @@ bool FCombat::Prepare() {
 }
 
 namespace {
-bool SupportsGroups(UWorld &World, TConstArrayView<FMythicStatusSpill> Groups) {
-    if (Groups.IsEmpty()) return true;
-    const auto *Registry = World.GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Break = Registry->FindStatusByBuildupAttribute(FDefense::GetStaggerBuildupAttribute());
+bool SupportsGroups(TConstArrayView<FMythicStatusSpill> Groups) {
     for (const auto &Group : Groups) {
-        if (Group.Period != 0. || Group.Damage != 0.f
-            || (Group.Status != GAS_STATUS_POISE_GRACE && (!Break || Group.Status != Break->StatusType))) return false;
+        if (Group.bWorldSource || !Group.Source.IsValid()) return false;
     }
     return true;
 }
@@ -460,7 +483,7 @@ bool FCombat::CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Sub
     if (Condition->StatusSpill != INDEX_NONE) {
         if (!Living.BodyStatusSpills.IsValidIndex(Condition->StatusSpill)) return false;
         const auto &Spill = Living.BodyStatusSpills[Condition->StatusSpill];
-        if (Spill.Entity != Subject.Entity || !SupportsGroups(*Living.GetWorld(), Spill.Groups)) return false;
+        if (Spill.Entity != Subject.Entity || !SupportsGroups(Spill.Groups)) return false;
     }
     const auto *Kind = Kinds.Find(Identity->GetKindTag());
     if (!Kind || (bAttack && (Kind->Strike == INDEX_NONE || !View.GetFragmentDataPtr<FMythicNpcFightFragment>()
@@ -496,7 +519,7 @@ void RefreshNeeds(FMythicMetabolism &Needs) {
 }
 }
 
-bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, double Now, FCombatant &Row) {
+bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, double Now, FCombatant &Row, FPulse *Pulse) {
     const FMassEntityView View(Manager, Subject.Entity);
     const auto &Identity = View.GetFragmentData<FMythicIdentityFragment>();
     const auto *Origin = MythicNpcSpawner::ResolveOrigin(Living, Identity);
@@ -511,6 +534,7 @@ bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subje
     Row.bPractice = Spec.Job && Spec.Job->bPracticeTarget;
     Row.bTrained = !!Spec.Attack;
     Row.Assignment = Data.Assignment;
+    Row.Tier = Spec.Tier.IsValid() ? GetAITierInt(Spec.Tier) : INDEX_NONE;
     Row.Scale = Spec.ScalingFor(*Living.GetWorld());
     Row.Tags.Reset();
     Row.Profile->ReadPassives(Spec, Row);
@@ -527,23 +551,52 @@ bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subje
     if (Condition.StatusSpill != INDEX_NONE) {
         if (!Living.BodyStatusSpills.IsValidIndex(Condition.StatusSpill)) return false;
         const auto &Spill = Living.BodyStatusSpills[Condition.StatusSpill];
-        if (Spill.Entity != Subject.Entity || !SupportsGroups(*Living.GetWorld(), Spill.Groups)) return false;
+        if (Spill.Entity != Subject.Entity || !SupportsGroups(Spill.Groups)) return false;
         Groups = Spill.Groups;
         Recovery = &Spill.Recovery;
     }
-    const double Elapsed = Now - Saved.WrittenAt;
+    // Resolve old rates before applying the current party and survival bonuses.
+    double Until = Now - Saved.WrittenAt;
+    if (Pulse) {
+        // Subtracting a large world time may round the exact scheduled pulse down.
+        for (const auto &Group : Groups) {
+            if (Saved.WrittenAt + Group.FirstPulse <= Now) Until = FMath::Max(Until, Group.FirstPulse);
+        }
+    }
+    const FMythicStatusProjection Projection(Saved, Groups, *Recovery, Until, Pulse && Pulse->bLive);
+    if (Pulse) {
+        if (Projection.DueGroup == INDEX_NONE) return false;
+        Pulse->Group = Groups[Projection.DueGroup];
+        Pulse->Payment = Projection.Payment;
+    } else if (Projection.LethalGroup != INDEX_NONE) return false;
+    const double Elapsed = Projection.Elapsed;
     auto &Current = Row.State;
     static_cast<FMythicConditionValues &>(Current) = Saved;
-    Current.WrittenAt = Now;
+    Current.WrittenAt = Pulse ? Saved.WrittenAt + Elapsed : Now;
     Current.Subject = Subject.Id;
     Current.Statuses.Reset();
-    for (const auto &Group : Groups) {
-        if (Group.Remaining <= Elapsed) continue;
+    for (int32 Index = 0; Index < Groups.Num(); ++Index) {
+        const auto &Group = Groups[Index];
+        const double Next = Projection.Next[Index] + (Index == Projection.DueGroup ? Group.Period : 0.);
+        if (Group.Remaining <= Elapsed && (Group.Period == 0. || Next > Group.Remaining)) continue;
         auto &Active = Current.Statuses.Add_GetRef(Group);
         Active.Remaining -= Elapsed;
+        Active.FirstPulse = FMath::Clamp(Next - Elapsed, 0., Group.Period);
         if (!Active.bInhibited && Active.GrantedState.IsValid()) Row.Tags.AddTag(Active.GrantedState);
     }
     Current.Recovery.Changes.Reset();
+    Current.Recovery.ImmuneUntil = 0.;
+    Current.Recovery.Controls.Reset();
+    if (Recovery->ImmuneUntil > Current.WrittenAt) {
+        Current.Recovery.ImmuneUntil = Recovery->ImmuneUntil;
+        Row.Tags.AddTag(GAS_IMMUNE_HARDCC);
+    }
+    if (!Recovery->Controls.IsEmpty()) {
+        const auto Tier = FMythicCrowdControlRules::ConfigForTier(GetDefault<UMythicCombatSettings>()->CcEscalationByTier, Row.Tier);
+        for (const auto &Control : Recovery->Controls) {
+            if (Control.Track.ActiveAt(Current.WrittenAt, Tier)) Current.Recovery.Controls.Add(Control);
+        }
+    }
     auto &Needs = Current.Needs;
     if (!Saved.IsSet()) {
         const auto &Relations = Living.GetKindRelations();
@@ -555,10 +608,7 @@ bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subje
     RefreshNeeds(Needs);
     if (!Row.Profile->Evaluate(Row)) return false;
     if (!Saved.IsSet()) return true;
-    if (Current.Life.InCombatUntil > Now) Row.Tags.AddTag(GAS_STATE_INCOMBAT);
-    // Resolve elapsed time under the old rates before applying current party and survival bonuses.
-    const FMythicStatusProjection Projection(Saved, Groups, *Recovery, Elapsed);
-    if (Projection.LethalGroup != INDEX_NONE) return false;
+    if (Current.Life.InCombatUntil > Current.WrittenAt) Row.Tags.AddTag(GAS_STATE_INCOMBAT);
     Current.Health.Value = FMath::Min(Projection.Health, Current.MaxHealth);
     Current.Shield.Value = FMath::Min(Projection.Shield, Current.MaxShield);
     Current.Stamina.Value = FMath::Min(Current.MaxStamina, Recovery->Read(Saved.Stamina, Elapsed,
@@ -624,6 +674,7 @@ void FCombat::Cancel(FMassEntityHandle Entity) {
 
 void FCombat::Advance(FMassEntityManager &Manager, UMythicCognitiveBrainSubsystem &Brain, double Now) {
     if (!Prepare()) return;
+    AdvancePulses(Manager, Now);
     const auto Through = FTimespan::FromSeconds(Now);
     FActionEvent Event;
     while (Actions.Poll(Through, Event)) {
@@ -651,47 +702,177 @@ void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double
     if (!Strike.Victim.Resolve(World, Bounds) || !FMythicStrikeTarget::NaturalContact(Frame, Bounds, Strike.Reach, Touch)
         || !FMythicCombatQueryResolver::HasLineOfSight(World, Frame.GetLocation(), Touch.ImpactPoint, nullptr, nullptr)) return;
     if (!Read(Manager, Strike.Attacker, Now, *Attacking) || !Read(Manager, Strike.Victim, Now, *Defending)) return;
-    Resolve(Manager, *Attacking, *Defending, Touch.ToHitResult(Frame.GetLocation()));
+    const auto &Body = *Attacking;
+    const auto ReadStat = [&](const FGameplayAttribute &Key, const FGameplayTagContainer &) { return Body.Read(Key); };
+    const auto &Facets = Body.Kind->Body.Attack.GetDefaultObject()->GetAssetTags();
+    const FGameplayTagContainer Weapon;
+    FAttack Attack{Body.Key.Id, Body.Transform.GetLocation(), Body.Tags, Weapon, Facets, GAS_HIT_NATURALATTACK, ReadStat};
+    Attack.Control = Body.Control(GAS_DEBUFF_WEAKENED, false, GetDefault<UMythicCombatSettings>()->WeakenedDamagePenalty);
+    auto Target = MoveTemp(Defending);
+    Resolve(Manager, &Attack, Attacking.Get(), *Target, Touch.ToHitResult(Frame.GetLocation()), {}, nullptr);
+    Defending = MoveTemp(Target);
 }
 
 namespace {
-void ReactToForce(UWorld &World, FCombatant &Target, const FCombatant &Source, const MythicCombat::FHitRollKey &Key, float Force) {
-    if (Force <= 0.f || !Target.State.Life.IsAlive()) return;
-    auto &State = Target.State;
-    const auto &Rules = GetDefault<UMythicCombatSettings>()->Poise;
-    auto &Meter = State.Buildups[static_cast<int32>(FMythicConditionValues::EBuildup::Stagger)];
-    Meter += Force;
-    float Threshold = Target.Read(FDefense::GetPoiseAttribute()) + Target.Read(FDefense::GetStrengthAttribute()) * Rules.PerStrength
-        + Target.Read(FDefense::GetArmorAttribute()) * Rules.PerArmor;
-    Threshold *= 1.f - State.Strain * Rules.StrainWeight;
-    for (const auto &Tag : Target.Tags) if (const auto *Scale = Rules.StanceScale.Find(Tag)) Threshold *= *Scale;
-    if (Meter < Threshold) {
-        MythicMassRowEvents::RecordForEntity(World, Target.Key.Entity, EMythicMassRowEventKind::Flinch);
-        return;
+struct FApplication {
+    UWorld &World;
+    FCombatant &Target;
+    const FAttack &Source;
+    const MythicCombat::FHitRollKey &Key;
+    const UMythicStatusRegistry &Registry;
+    const UMythicCombatSettings &Settings;
+
+    void Consume(FGameplayTag State) const {
+        auto &Groups = Target.State.Statuses;
+        Groups.RemoveAll([&](const auto &Group) {
+            if (!Group.GrantedState.MatchesTag(State)) return false;
+            Target.Tags.RemoveTag(Group.GrantedState);
+            return true;
+        });
     }
-    Meter = 0.f;
-    if (Target.Tags.HasTag(GAS_IMMUNE_HARDCC)) return;
-    const auto *Registry = World.GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Grace = Registry->FindStatus(GAS_STATUS_POISE_GRACE);
-    const auto *Break = Registry->FindStatusByBuildupAttribute(FDefense::GetStaggerBuildupAttribute());
-    if (!Grace || !Break || !Break->bHardCrowdControl) return;
-    const bool bHeavy = UMythicDecisionSettings::Get().Utility.BucklesOnBreak(true, Target.Tags.HasTag(GAS_STATE_EXHAUSTED),
-        Force, Threshold, Rules.HeavyBand);
-    const float Duration = bHeavy ? Rules.HeavySeconds : Rules.BriefSeconds;
-    const auto Grant = [&](const UMythicStatusEffectDefinition &Status, float Seconds) {
-        auto &Group = State.Statuses.AddDefaulted_GetRef();
-        Group.Status = Status.StatusType;
-        Group.GrantedState = Status.GrantedStateTag;
-        Group.Source = Source.Key.Id;
+
+    bool Grant(const UMythicStatusEffectDefinition &Definition, float Duration) const {
+        const auto *Effect = Definition.EffectToApply.GetDefaultObject();
+        if (!Effect || Definition.bWorldExposure) return false;
+        auto &Groups = Target.State.Statuses;
+        const auto Policy = MythicEffectTranslation::LifetimeOf(*Effect);
+        const int32 Index = Policy.Group == EGroupBy::Independent ? INDEX_NONE : Groups.IndexOfByPredicate([&](const auto &Group) {
+            return Group.Status == Definition.StatusType && (Policy.Group != EGroupBy::Source || Group.Source == Source.Id);
+        });
+        auto *Previous = Index == INDEX_NONE ? nullptr : &Groups[Index];
+        const int32 Count = Previous ? Previous->Stacks : 0;
+        const bool bFull = Policy.Limit > 0 && Count >= Policy.Limit;
+        if (bFull && Policy.Overflow != EOverflow::Clamp) {
+            if (Policy.Overflow == EOverflow::Clear) {
+                Groups.RemoveAt(Index, 1, EAllowShrinking::No);
+                if (!Groups.ContainsByPredicate([&](const auto &Group) { return Group.GrantedState == Definition.GrantedStateTag; })) {
+                    Target.Tags.RemoveTag(Definition.GrantedStateTag);
+                }
+            }
+            return false;
+        }
+        const auto Read = [&](const FGameplayAttribute &Attribute) { return Source.Read(Attribute, Target.Tags); };
+        const FMythicStrikeStats Stats{Source.Tags, Read};
+        const FMythicStatusRoll Roll(Definition, Stats, Duration, Policy.Limit, Count);
+        const auto Values = Roll.Resolve(Key, Source.Branch, Count, Previous ? Previous->Damage : 0.f,
+            Previous ? Previous->Control.Get(-1.f) : -1.f);
+        if (!(Values.Duration > 0.f) || !FMath::IsFinite(Values.Duration)) return false;
+        const auto *Reaction = Definition.SelectReaction(Target.Tags);
+        if (Reaction && Reaction->bSuppressStatusApplication) {
+            if (Reaction->bConsumeExistingStatus) Consume(Reaction->RequiredTargetTag);
+            return true;
+        }
+        const double OldDuration = Previous ? Previous->Remaining : 0.;
+        auto &Group = Previous ? *Previous : Groups.AddDefaulted_GetRef();
+        Group.Status = Definition.StatusType;
+        Group.GrantedState = Definition.GrantedStateTag;
+        Group.Source = Source.Id;
         Group.SourceTags = Source.Tags;
         Group.Rolls = Key;
-        Group.Stacks = 1;
-        Group.Remaining = Seconds;
-    };
-    Grant(*Grace, Duration + Rules.GraceSeconds);
-    Grant(*Break, Duration);
-    State.Strain = FMath::Min(1.f, State.Strain + Rules.BreakStrain);
-    MythicMassRowEvents::RecordForEntity(World, Target.Key.Entity, EMythicMassRowEventKind::Stagger, bHeavy ? 1 : 0, Duration);
+        Group.Activation = Source.Activation;
+        Group.Branch = Values.Branch;
+        Group.Generation = Source.Generation;
+        Group.Stacks = bFull ? Count : Count + 1;
+        Group.Damage = Values.Damage;
+        Group.Control = Values.Control;
+        Group.Remaining = Values.Duration;
+        if (Previous && Policy.Reapply == EReapply::Keep) Group.Remaining = OldDuration;
+        if (Previous && Policy.Reapply == EReapply::Extend) Group.Remaining += OldDuration;
+        Group.Period = Effect->Period.GetValueAtLevel(Group.Level);
+        if (!Previous || Policy.bResetPeriod) {
+            Group.FirstPulse = Policy.bExecuteOnApply ? 0. : Group.Period;
+        }
+        if (!Previous) Group.PulseOrder = Groups.Num() > 1 ? Groups[Groups.Num() - 2].PulseOrder + 1 : 0;
+        if (Group.Period > 0. && Group.Damage > 0.f) {
+            const auto &Rules = Settings.DamageOrigins.FindChecked(GAS_HIT_PERIODIC);
+            if (Rules.bTargetModifiers) Group.Incoming = Target.Read(FDefense::GetIncomingDamageMultiplierAttribute(), 1.f);
+            if (Rules.bArmor) {
+                const auto *State = World.GetGameState<AMythicGameState>();
+                if (State) Group.ArmorMitigation = State->GetArmorMitigation(Target.Read(FDefense::GetArmorAttribute()));
+            }
+        }
+        if (!Group.bInhibited && Group.GrantedState.IsValid()) Target.Tags.AddTag(Group.GrantedState);
+        if (Reaction && Reaction->bConsumeExistingStatus) Consume(Reaction->RequiredTargetTag);
+        return true;
+    }
+
+    bool Apply(const UMythicStatusEffectDefinition &Definition, float Duration,
+            TOptional<float> Gain = {}, bool bPoise = false) const {
+        auto &State = Target.State;
+        const auto &Poise = Settings.Poise;
+        auto &History = State.Recovery.Controls;
+        const bool bImmune = Definition.bHardCrowdControl && Target.Tags.HasTag(GAS_IMMUNE_HARDCC);
+        FMythicCcResolution Trigger;
+        FMythicCcEscalationConfig Tier;
+        int32 Prior = INDEX_NONE;
+        if (Definition.bHardCrowdControl && !bImmune) {
+            Tier = FMythicCrowdControlRules::ConfigForTier(Settings.CcEscalationByTier, Target.Tier);
+            Prior = History.IndexOfByPredicate([&](const auto &Entry) { return Entry.Status == Definition.StatusType; });
+            Trigger = FMythicCrowdControlRules::ResolveCcTrigger(Prior == INDEX_NONE ? FMythicCcTrackState{} : History[Prior].Track,
+                Tier, State.WrittenAt);
+        }
+        bool bHeavy = false;
+        if (Gain.IsSet()) {
+            const int32 Index = FDefense::GetBuildupAttributes().IndexOfByKey(Definition.BuildupAttribute);
+            if (Index == INDEX_NONE || !(Gain.GetValue() > 0.f)) return false;
+            auto &Meter = State.Buildups[Index];
+            Meter += Gain.GetValue();
+            float Threshold = bPoise
+                ? Poise.Threshold(Target.Read(FDefense::GetPoiseAttribute()), Target.Read(FDefense::GetStrengthAttribute()),
+                    Target.Read(FDefense::GetArmorAttribute()), State.Strain, Target.Tags)
+                : FDefense::ComputeBuildupThreshold(Source.Read(FOffense::GetStatusThresholdReductionAttribute(), Target.Tags));
+            if (Definition.bHardCrowdControl && !bImmune) Threshold *= Trigger.EffectiveThresholdMultiplier;
+            if (Meter < Threshold) {
+                if (bPoise) MythicMassRowEvents::RecordForEntity(World, Target.Key.Entity, EMythicMassRowEventKind::Flinch);
+                return false;
+            }
+            Meter = bPoise ? 0.f : Meter - Threshold;
+            if (bPoise) {
+                bHeavy = UMythicDecisionSettings::Get().Utility.BucklesOnBreak(true, Target.Tags.HasTag(GAS_STATE_EXHAUSTED),
+                    Gain.GetValue(), Threshold, Poise.HeavyBand);
+            }
+        }
+        if (bImmune) return false;
+        if (Trigger.bGrantImmunity) {
+            if (Prior != INDEX_NONE) History.RemoveAtSwap(Prior, 1, EAllowShrinking::No);
+            if (Tier.ImmuneSeconds > 0.f) {
+                State.Recovery.ImmuneUntil = State.WrittenAt + Tier.ImmuneSeconds;
+                Target.Tags.AddTag(GAS_IMMUNE_HARDCC);
+            }
+            return false;
+        }
+        if (bPoise) {
+            const auto *Grace = Registry.FindStatus(GAS_STATUS_POISE_GRACE);
+            if (!Grace || !Definition.bHardCrowdControl) return false;
+            Duration = bHeavy ? Poise.HeavySeconds : Poise.BriefSeconds;
+            if (!Grant(*Grace, Duration + Poise.GraceSeconds)) return false;
+        }
+        if (!Grant(Definition, Duration)) return false;
+        if (Definition.bHardCrowdControl) {
+            if (Prior != INDEX_NONE) History[Prior].Track = Trigger.NextState;
+            else History.Add({Definition.StatusType, Trigger.NextState});
+        }
+        if (bPoise) {
+            State.Strain = FMath::Min(1.f, State.Strain + Poise.BreakStrain);
+            MythicMassRowEvents::RecordForEntity(World, Target.Key.Entity, EMythicMassRowEventKind::Stagger, bHeavy ? 1 : 0, Duration);
+        }
+        return true;
+    }
+};
+
+void ApplyStatuses(UWorld &World, FCombatant &Target, const FAttack &Source, const MythicCombat::FHitRollKey &Key,
+        const FMythicStrikeResult &Impact) {
+    if (Impact.Force <= 0.f && Impact.Buildups.IsEmpty()) return;
+    const auto &Registry = *World.GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
+    const FApplication Statuses{World, Target, Source, Key, Registry, *GetDefault<UMythicCombatSettings>()};
+    if (Impact.Force > 0.f) {
+        if (const auto *Break = Registry.FindStatusByBuildupAttribute(FDefense::GetStaggerBuildupAttribute())) {
+            Statuses.Apply(*Break, 0.f, Impact.Force, true);
+        }
+    }
+    for (const auto &Gain : Impact.Buildups) {
+        if (const auto *Status = Registry.FindStatus(Gain.Status)) Statuses.Apply(*Status, 0.f, Gain.Amount);
+    }
 }
 }
 
@@ -705,9 +886,9 @@ void FCombat::Write(FMassEntityManager &Manager, FCombatant &Subject) {
     }
     if (!Saved.Life.IsAlive()) {
         Saved.Statuses.Reset();
-        Saved.Recovery.Changes.Reset();
+        Saved.Recovery = {};
     }
-    Living.StoreBodyCondition(Entity, Row, MoveTemp(Saved));
+    Living.StoreBodyCondition(Entity, Row, MoveTemp(Saved), true);
     auto &World = *Living.GetWorld();
     if (auto *Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>()) {
         Views->SetVitality(Entity, Row.Values.Health.Value / Row.Values.MaxHealth);
@@ -717,33 +898,161 @@ void FCombat::Write(FMassEntityManager &Manager, FCombatant &Subject) {
     }
 }
 
-void FCombat::Resolve(FMassEntityManager &Manager, FCombatant &Source, FCombatant &Target, const FHitResult &Hit) {
+FEffectHandle FCombat::Schedule(int32 Slot, double From, TConstArrayView<FMythicStatusSpill> Groups) {
+    double First = MAX_dbl;
+    for (const auto &Group : Groups) {
+        if (Group.Period > 0. && Group.FirstPulse <= Group.Remaining) First = FMath::Min(First, Group.FirstPulse);
+    }
+    if (First == MAX_dbl) return {};
+    const auto At = FTimespan::FromSeconds(From + First);
+    return Pulses.Schedule(Slot, FTimespan::Zero(), {FMath::Max(At, FTimespan(1)), FTimespan::Zero()});
+}
+
+void FCombat::AdvancePulses(FMassEntityManager &Manager, double Now) {
+    if (!Pulses.Num() || bAdvancingPulses) return;
+    TGuardValue<bool> Advancing(bAdvancingPulses, true);
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicMassCombatPulses);
+    FDue Due;
+    const auto Through = FTimespan::FromSeconds(Now);
+    while (Pulses.PopDue(Through, Due)) Living.ResolveBodyPulse(Manager, Due, Now);
+}
+
+bool FCombat::SettleDue(FMassEntityManager &Manager, const FMythicStrikeTarget &Target, double Now, bool bLive) {
+    if (!CanReceive(Manager, Target)) return false;
+    auto Row = MoveTemp(Defending);
+    if (!Row) Row = MakePimpl<FCombatant>();
+    FPulse Pulse{bLive};
+    const bool bPaid = Read(Manager, Target, Now, *Row, &Pulse)
+        && Resolve(Manager, nullptr, nullptr, *Row, {}, {}, nullptr, &Pulse);
+    Defending = MoveTemp(Row);
+    return bPaid;
+}
+
+bool FCombat::CanReceive(FMassEntityManager &Manager, const FMythicStrikeTarget &Target) {
+    return Prepare() && CanUse(Manager, Target, false);
+}
+
+MythicCombat::FHitRollKey FCombat::Reserve(FMassEntityManager &Manager, const FMythicEntityId &Source,
+        const FMythicStrikeTarget &Target) {
     auto &World = *Living.GetWorld();
     auto *Events = World.GetSubsystem<UMythicActionEventSubsystem>();
-    if (!Events || !UMythicCombatRelationshipLibrary::CanHarm(&World, Source.Key.Id, Target.Key.Id)) return;
+    if (!Events || !CanReceive(Manager, Target) || !UMythicCombatRelationshipLibrary::CanHarm(&World, Source, Target.Id)) return {};
+    const FVector Location = Manager.GetFragmentDataChecked<FTransformFragment>(Target.Entity).GetTransform().GetLocation();
+    return Events->GetCombatIncidents().Reserve(World, Source, {Target.Id, Target.Entity, Location});
+}
+
+void FCombat::Receive(FMassEntityManager &Manager, const FAttack &Source, const FMythicMassContact &Hit,
+        const MythicCombat::FHitRollKey &Reserved, FReceipt &Receipt) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicMassCombatReceive);
+    const double Now = UMythicClockSubsystem::Now(*Living.GetWorld());
+    AdvancePulses(Manager, Now);
+    if (!Source.Id.IsValid() || !CanReceive(Manager, Hit.Target)) return;
+    // A death can immediately trigger another attack. Each call owns its working state through settlement.
+    auto Target = MoveTemp(Defending);
+    if (!Target) Target = MakePimpl<FCombatant>();
+    if (Read(Manager, Hit.Target, Now, *Target)) {
+        Resolve(Manager, &Source, nullptr, *Target, Hit.Trace, Reserved, &Receipt);
+    }
+    Defending = MoveTemp(Target);
+}
+
+bool FCombat::ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, const FMythicStrikeTarget &Target,
+        FGameplayTag Status, float Duration, const MythicCombat::FHitRollKey &Key, float ResistRoll) {
+    auto &World = *Living.GetWorld();
+    const auto *Registry = World.GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
+    const auto *Definition = Registry ? Registry->FindStatus(Status) : nullptr;
+    if (!Definition || !Key.IsValid() || !Source.Id.IsValid()) return false;
+    const auto Now = UMythicClockSubsystem::Now(World);
+    AdvancePulses(Manager, Now);
+    if (!CanReceive(Manager, Target) || !UMythicCombatRelationshipLibrary::CanHarm(&World, Source.Id, Target.Id)) return false;
+    auto Row = MoveTemp(Defending);
+    if (!Row) Row = MakePimpl<FCombatant>();
+    bool bApplied = false;
+    if (Read(Manager, Target, Now, *Row)) {
+        const float Resistance = Definition->ResistanceAttribute.IsValid() ? Row->Read(Definition->ResistanceAttribute) : 0.f;
+        if (MythicCombat::RollSucceeds(MythicCombat::SurviveChanceFromResistance(Resistance), ResistRoll)) {
+            const FApplication Effects{World, *Row, Source, Key, *Registry, *GetDefault<UMythicCombatSettings>()};
+            const bool bGranted = Effects.Apply(*Definition, Duration);
+            // A blocked control can grant immunity and a full stack can be cleared on overflow.
+            if (Row->Profile->Forecast(*Row)) {
+                Write(Manager, *Row);
+                bApplied = bGranted;
+            }
+        }
+    }
+    Defending = MoveTemp(Row);
+    return bApplied;
+}
+
+bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FCombatant *Body, FCombatant &Target,
+        const FHitResult &Hit, const MythicCombat::FHitRollKey &Reserved, FReceipt *Receipt, const FPulse *Pulse) {
+    auto &World = *Living.GetWorld();
+    auto *Events = World.GetSubsystem<UMythicActionEventSubsystem>();
+    if (!Events || (!!Attack == !!Pulse)) return false;
+    const auto &SourceId = Attack ? Attack->Id : Pulse->Group.Source;
+    if (!UMythicCombatRelationshipLibrary::CanHarm(&World, SourceId, Target.Key.Id)) {
+        if (!Pulse || !Target.Profile->Forecast(Target)) return false;
+        // A change of allegiance can block a scheduled tick. Consume its time without paying damage.
+        Write(Manager, Target);
+        return true;
+    }
     const auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Target.Key.Entity);
     const MythicCombat::FMassVictim Victim{Target.Key.Id, Target.Key.Entity, Target.Transform.GetLocation(),
         Identity.GetFaction(), Identity.GetRoleTag(), Target.Tags.HasTag(TAG_NPC_HUNTABLE), Target.bPractice};
     auto &Incidents = Events->GetCombatIncidents();
-    const auto Key = Incidents.Reserve(World, Source.Key.Id, Victim);
-    const auto ReadSource = [&](const FGameplayAttribute &Attribute) { return Source.Read(Attribute); };
-    const auto ReadTarget = [&](const FGameplayAttribute &Attribute) { return Target.Read(Attribute); };
-    const FMythicStrikeStats From{Source.Tags, ReadSource};
-    const FMythicStrikeStats To{Target.Tags, ReadTarget};
-    const FGameplayTagContainer Weapon;
-    const auto &Facets = Source.Kind->Body.Attack.GetDefaultObject()->GetAssetTags();
+    const auto Key = Reserved.IsValid() ? Reserved : Incidents.Reserve(World, SourceId, Victim);
+    const auto &Tags = Attack ? Attack->Tags : Pulse->Group.SourceTags;
+    const auto &Facets = Attack ? Attack->Facets : FGameplayTagContainer::EmptyContainer;
+    const FGameplayTag Origin = Attack ? Attack->Origin : GAS_HIT_PERIODIC.GetTag();
+    const auto Status = Pulse ? Pulse->Group.Status : FGameplayTag{};
     auto &Defender = Target.State;
-    auto &Attacker = Source.State;
-    const FMythicWeaponStrike Strike{From, To, Weapon, Facets, Key, Hit, Target.Transform.GetRotation().GetForwardVector(),
-        GAS_HIT_NATURALATTACK, Defender.Shield.Value};
     FMythicStrikeResult Impact;
-    if (!UMythicDamageApplication::ResolveMassStrike(World, Strike, Impact) || Impact.bDodged || Impact.Payment.Total <= 0.f) return;
-    const auto &Rules = GetDefault<UMythicCombatSettings>()->DamageOrigins.FindChecked(Strike.Origin);
+    FReceipt Periodic;
+    if (Attack) {
+        const auto ReadSource = [&](const FGameplayAttribute &Attribute) { return Attack->Read(Attribute, Target.Tags); };
+        const auto ReadTarget = [&](const FGameplayAttribute &Attribute) { return Target.Read(Attribute); };
+        const FMythicStrikeStats From{Tags, ReadSource};
+        const FMythicStrikeStats To{Target.Tags, ReadTarget};
+        const FMythicWeaponStrike Strike{From, To, Attack->Weapon, Facets, Key, Hit, SourceId, Target.Key.Id,
+            Attack->Location, Target.Transform, Origin, Defender.Shield.Value, Attack->bSecondary, Attack->Bonus,
+            Attack->Intents, Attack->Overrides,
+            Attack->Control * Target.Control(GAS_DEBUFF_TERRIFIED, true, GetDefault<UMythicCombatSettings>()->TerrifiedDamageBonus)};
+        if (!UMythicDamageApplication::ResolveMassStrike(World, Strike, Impact)) return false;
+    } else {
+        Impact.Attempted = Pulse->Group.Damage;
+        Impact.Payment = Pulse->Payment;
+        Receipt = &Periodic;
+    }
+    if (Receipt) {
+        Receipt->Key = Key;
+        Receipt->Entity = Target.Key.Entity;
+        Receipt->Location = Victim.Location;
+        Receipt->Forward = Target.Transform.GetUnitAxis(EAxis::X);
+        Receipt->Tags = Target.Tags;
+        Receipt->Role = Victim.Role;
+        Receipt->bHostile = UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(&World, SourceId, Target.Key.Id);
+        Receipt->Intents = Impact.Intents;
+        Receipt->bCritical = Impact.bCritical;
+        Receipt->bDodged = Impact.bDodged;
+        Receipt->Attempted = Impact.Attempted;
+    }
+    if (Impact.bDodged) return true;
+    if (Impact.Payment.Total <= 0.f) {
+        if (Attack) ApplyStatuses(World, Target, *Attack, Key, Impact);
+        if (Pulse || !Impact.Buildups.IsEmpty()) {
+            if (!Target.Profile->Forecast(Target)) return false;
+            Write(Manager, Target);
+        }
+        return true;
+    }
+    const auto &Rules = GetDefault<UMythicCombatSettings>()->DamageOrigins.FindChecked(Origin);
     FBalance Balances;
     Balances.Values[FBalance::Shield] = {Defender.Shield.Value, Defender.Shield.Value};
     Balances.Values[FBalance::Health] = {Defender.Health.Value, Defender.Health.Value};
-    if (!Impacts.Pay(Balances, Participant(Source.Key.Entity), Participant(Target.Key.Entity), ++Sequence,
-            Rules.bShield, Impact.Payment.Total)) return;
+    const uint64 Payment = ++Sequence;
+    // Pay consumes this source within the call. Credit stays with SourceId even if the attacker has left the world.
+    const auto FromKey = Body ? Participant(Body->Key.Entity) : FParticipant{MAX_uint32, uint32((Payment - 1) % MAX_uint32) + 1};
+    if (!Impacts.Pay(Balances, FromKey, Participant(Target.Key.Entity), Payment, Rules.bShield, Impact.Payment.Total)) return false;
 
     const float Lost = FLife::ResolveAppliedHealthDamage(Defender.Health.Value, Balances.GetHealth());
     const bool bLethal = Balances.GetHealth() <= 0.f && !Target.bPractice;
@@ -752,62 +1061,77 @@ void FCombat::Resolve(FMassEntityManager &Manager, FCombatant &Source, FCombatan
     const MythicEncounter::FWound Wound(Lost, Defender.MaxHealth, Rules.EncounterStrainWeight, bLethal);
     if (Lost > 0.f && !Target.bPractice) {
         if (Rules.bCountStrike && Defender.StrikesTaken < MAX_int32) ++Defender.StrikesTaken;
-        Attacker.Strain = FMath::Min(1.f, Attacker.Strain + Wound.Attacker);
+        if (Body) Body->State.Strain = FMath::Min(1.f, Body->State.Strain + Wound.Attacker);
+        if (Receipt) Receipt->Strain = Wound.Attacker;
         Defender.Strain = FMath::Min(1.f, Defender.Strain + Wound.Victim);
     }
     const double CombatEnd = Defender.WrittenAt + GetDefault<UMythicLifeComponent>()->CombatTagDuration;
-    Attacker.Life.InCombatUntil = CombatEnd;
+    if (Body) Body->State.Life.InCombatUntil = CombatEnd;
     Defender.Life.InCombatUntil = CombatEnd;
     if (bLethal) {
         Defender.Life.Phase = EMythicLifePhase::Dead;
         Defender.Life.InCombatUntil = 0.;
         const auto &Relations = Living.GetKindRelations();
-        if (Relations.Get(Relations.Find(Source.Kind->Profile.KindTag), Relations.Find(Target.Kind->Profile.KindTag)).Predation > 0.f) {
-            auto &Needs = Attacker.Needs;
+        if (Body && Relations.Get(Relations.Find(Body->Kind->Profile.KindTag), Relations.Find(Target.Kind->Profile.KindTag)).Predation > 0.f) {
+            auto &Needs = Body->State.Needs;
             const float Meal = UMythicValuesSettings::Get().PredationMealFraction * Needs.MaxNourishment;
             Needs.Nourishment.Value = FMath::Min(Needs.MaxNourishment, Needs.Nourishment.Value + Meal);
             const uint8 Before = Needs.StatusMask;
             RefreshNeeds(Needs);
-            if (Before != Needs.StatusMask && !Source.Profile->Evaluate(Source, false)) return;
+            if (Before != Needs.StatusMask && !Body->Profile->Evaluate(*Body, false)) return false;
         }
     }
-    if (!Source.Profile->Forecast(Source) || (!bLethal && !Target.Profile->Forecast(Target))) return;
+    if ((Body && !Body->Profile->Forecast(*Body)) || (!bLethal && !Target.Profile->Forecast(Target))) return false;
+    if (Receipt) {
+        Receipt->Dealt = Impact.Payment.Total;
+        Receipt->HealthFraction = FMath::Clamp(Defender.Health.Value / Defender.MaxHealth, 0.f, 1.f);
+        Receipt->Lost = Lost;
+        Receipt->Absorbed = Impact.Payment.Shield;
+    }
+    AActor *Credit = Body ? nullptr : MythicCombat::FIncidents::ResolveSource(World, SourceId);
 
     if (Lost > 0.f && !Target.bPractice) {
         if (auto *Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Target.Key.Entity)) {
-            Fight->RememberWound(Target.Key.Id, Source.Key.Id, Rules, Lost, Defender.WrittenAt);
+            Fight->RememberWound(Target.Key.Id, SourceId, Rules, Lost, Defender.WrittenAt);
         }
         if (auto *Member = Manager.GetFragmentDataPtr<FMythicHabitatFragment>(Target.Key.Entity)) {
             Member->RememberWound(Wound.HerdThreat);
         }
-        const auto Category = UMythicCombatSettings::ResolveActionCategory(Strike.Origin, {}, Facets, &Source.Tags);
-        Incidents.Accept(Key, Victim, Lost * Rules.ViolenceWeight, bLethal, Category, nullptr);
+        const auto Category = UMythicCombatSettings::ResolveActionCategory(Origin, Status, Facets, &Tags);
+        Incidents.Accept(Key, Victim, Lost * Rules.ViolenceWeight, bLethal, Category, Credit);
     }
-    ReactToForce(World, Target, Source, Key, Impact.Force);
+    if (Attack && !bLethal) ApplyStatuses(World, Target, *Attack, Key, Impact);
     const int32 HitsTaken = Defender.StrikesTaken;
     const float Maximum = FMath::Max(1.f, Defender.MaxHealth);
-    Write(Manager, Source);
+    if (Body) Write(Manager, *Body);
     Write(Manager, Target);
-    if (!bLethal) return;
-
-    FMythicDeathRecord Death;
-    Death.Pose = Target.Transform;
-    Death.Origin = Strike.Origin;
-    Death.KillContext.bCriticalKill = Impact.bCritical;
-    Death.KillContext.HitsTaken = HitsTaken;
-    Death.KillContext.OverkillFraction = FMath::Max(0.f, Impact.Payment.Health() - Lost) / Maximum;
-    Death.KillContext.CauseTags.AppendTags(Facets);
-    Death.KillContext.CauseTags.AddTag(Strike.Origin);
-    if (Impact.bCritical) Death.KillContext.CauseTags.AddTag(GAS_HIT_CRITICAL);
-    FMythicLethalBodyImpact Motion;
-    Motion.Direction = (Target.Transform.GetLocation() - Source.Transform.GetLocation()).GetSafeNormal();
-    Motion.Source = EMythicCorpseImpactSource::AttackerBearing;
-    Motion.DamageFraction = Impact.Payment.Health() / Maximum;
-    Motion.bCritical = Impact.bCritical;
-    const FMythicMassDeath Kill{Victim, *Target.Kind, Target.Tags, Motion, Source.Key.Id, Target.Level,
-        Target.Kind->Body.Reward * Target.Scale.XpMult, Target.bTrained};
-    if (!Death.ResolveMass(World, Kill, nullptr)) {
-        UE_LOG(Myth, Error, TEXT("Could not record death of %s"), *Target.Key.Id.ToDebugString());
+    if (bLethal) {
+        FMythicDeathRecord Death;
+        Death.Pose = Target.Transform;
+        Death.Origin = Origin;
+        Death.KillContext.bCriticalKill = Impact.bCritical;
+        Death.KillContext.HitsTaken = HitsTaken;
+        Death.KillContext.OverkillFraction = FMath::Max(0.f, Impact.Payment.Health() - Lost) / Maximum;
+        Death.KillContext.CauseTags.AppendTags(Facets);
+        Death.KillContext.CauseTags.AddTag(Origin);
+        if (Status.IsValid()) Death.KillContext.CauseTags.AddTag(Status);
+        if (Impact.bCritical) Death.KillContext.CauseTags.AddTag(GAS_HIT_CRITICAL);
+        FMythicLethalBodyImpact Motion;
+        if (Attack) {
+            Motion.Direction = (Victim.Location - Attack->Location).GetSafeNormal();
+            Motion.Source = EMythicCorpseImpactSource::AttackerBearing;
+        }
+        Motion.DamageFraction = Impact.Payment.Health() / Maximum;
+        Motion.bCritical = Impact.bCritical;
+        const FMythicMassDeath Kill{Victim, *Target.Kind, Target.Tags, Motion, SourceId, Target.Level,
+            Target.Kind->Body.Reward * Target.Scale.XpMult, Target.bTrained};
+        if (Death.ResolveMass(World, Kill, Credit)) {
+            if (Receipt) Receipt->bKilled = true;
+        } else {
+            UE_LOG(Myth, Error, TEXT("Could not record death of %s"), *Target.Key.Id.ToDebugString());
+        }
     }
+    if (Pulse && IsValid(Credit)) FLife::ReportMassPulse(*Credit, Target.Key, Periodic, Pulse->Group);
+    return true;
 }
 }

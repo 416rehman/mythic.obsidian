@@ -820,15 +820,34 @@ bool UMythicLivingWorldSubsystem::GatherConditions(FMythicConditionCheckpoint &O
     return bComplete;
 }
 
-void UMythicLivingWorldSubsystem::StoreBodyCondition(FMassEntityHandle Entity, FMythicConditionFragment &Row, FMythicCondition &&Saved) {
+void UMythicLivingWorldSubsystem::StoreBodyCondition(FMassEntityHandle Entity, FMythicConditionFragment &Row,
+        FMythicCondition &&Saved, bool bLive) {
     check(Row.StatusSpill == INDEX_NONE);
     Row.Values = Saved;
-    if (auto *Pending = ConditionDeadlines.Find(Saved.Subject)) Pending->Entity = Entity;
+    if (bLive) CancelConditionDeadline(Saved.Subject);
+    else if (auto *Pending = ConditionDeadlines.Find(Saved.Subject)) Pending->Entity = Entity;
     else ArmConditionDeadline(Entity, Saved);
-    if (!Saved.Statuses.IsEmpty() || !Saved.Recovery.Changes.IsEmpty()) {
-        Row.StatusSpill = BodyStatusSpills.Add(FBodyStatusSpill{Entity, MoveTemp(Saved.Statuses), MoveTemp(Saved.Recovery)});
+    if (!Saved.Statuses.IsEmpty() || !Saved.Recovery.IsEmpty()) {
+        Row.StatusSpill = BodyStatusSpills.Add(FBodyStatusSpill{Entity, MoveTemp(Saved.Statuses), MoveTemp(Saved.Recovery), {}});
+        auto &Spill = BodyStatusSpills[Row.StatusSpill];
+        if (bLive) Spill.Pulse = Combat->Schedule(Row.StatusSpill, Row.Values.WrittenAt, Spill.Groups);
     }
     RefreshAgentMovement(Entity, Row, UMythicClockSubsystem::Now(*GetWorld()));
+}
+
+void UMythicLivingWorldSubsystem::ResolveBodyPulse(FMassEntityManager &Manager, const UE::MassAbilities::FDue &Due, double Now) {
+    const int32 Slot = static_cast<int32>(Due.Payload);
+    if (!BodyStatusSpills.IsValidIndex(Slot)) return;
+    const auto &Spill = BodyStatusSpills[Slot];
+    if (Spill.Pulse != Due.Effect || !Manager.IsEntityActive(Spill.Entity)) return;
+    const auto *Row = Manager.GetFragmentDataPtr<FMythicConditionFragment>(Spill.Entity);
+    if (!Row || Row->StatusSpill != Slot) return;
+    const FMythicStrikeTarget Target{Spill.Entity, Row->Values.Subject};
+    const double Through = FMath::Max(Now, (Due.Time + FTimespan(1)).GetTotalSeconds());
+    if (Combat->SettleDue(Manager, Target, Through, true)) return;
+
+    FMythicCondition Saved;
+    if (ReadBodyCondition(Target.Entity, Target.Id, Saved)) ArmConditionDeadline(Target.Entity, Saved);
 }
 
 void UMythicLivingWorldSubsystem::AttachBodyCondition(FMassEntityHandle Entity, const FMythicEntityId &Id, FMythicConditionFragment &Row) {
@@ -864,6 +883,7 @@ void UMythicLivingWorldSubsystem::DetachBodyCondition(FMassEntityHandle Entity, 
             auto &Spill = BodyStatusSpills[Row.StatusSpill];
             Saved.Statuses = MoveTemp(Spill.Groups);
             Saved.Recovery = MoveTemp(Spill.Recovery);
+            if (Spill.Pulse.IsValid()) ArmConditionDeadline({}, Saved);
         }
     }
     if (auto *Pending = ConditionDeadlines.Find(Id); Pending && Pending->Entity == Entity) {
@@ -961,13 +981,13 @@ void UMythicLivingWorldSubsystem::ResolveConditionDeadline(FMythicEntityId Id, u
     ConditionDeadlines.Remove(Id);
     if (!Body) {
         if (FindHusk(Entity) || !FindBodyCondition(*World, Entity, Id)) return;
+        if (MassCombat().SettleDue(Manager, {Entity, Id}, Clock->GetWorldTime(), false)) return;
         Body = AdmitHusk(Entity, {Id}, true);
         if (!Body) {
             bKeepLink = true;
             Retry();
             return;
         }
-        // Projection stops before the last pulse so GAS can decide mitigation, credit and drops.
         Body->Abilities().ExecuteDueStatusPulses();
     }
     if (FindHusk(Entity) != Body || Body->GetEntityId() != Id) return;
@@ -988,6 +1008,8 @@ void UMythicLivingWorldSubsystem::RefreshAgentMovement(FMassEntityHandle Entity,
 
 bool UMythicLivingWorldSubsystem::FreeBodyStatusSpill(FMassEntityHandle Entity, int32 Slot) {
     if (!BodyStatusSpills.IsValidIndex(Slot) || BodyStatusSpills[Slot].Entity != Entity) return false;
+    const auto Pulse = BodyStatusSpills[Slot].Pulse;
+    if (Combat && Pulse.IsValid()) Combat->Unschedule(Pulse);
     BodyStatusSpills.RemoveAt(Slot);
     return true;
 }
@@ -1027,7 +1049,7 @@ bool UMythicLivingWorldSubsystem::ReadBodyCondition(FMassEntityHandle Entity, co
     const auto *Row = World ? FindBodyCondition(*World, Entity, Expected) : nullptr;
     if (!Row) return false;
     Out.Statuses.Reset();
-    Out.Recovery.Changes.Reset();
+    Out.Recovery = {};
     if (Row->StatusSpill != INDEX_NONE) {
         if (!BodyStatusSpills.IsValidIndex(Row->StatusSpill)) return false;
         const auto &Spill = BodyStatusSpills[Row->StatusSpill];

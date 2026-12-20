@@ -5,6 +5,7 @@
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "MassLODSubsystem.h"
 #include "Mass/EntityHandle.h"
+#include "MassAbilities/Timeline.h"
 #include "GAS/Effects/MythicConditionCheckpoint.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
@@ -300,11 +301,13 @@ private:
         FMassEntityHandle Entity;
         TArray<FMythicStatusSpill> Groups;
         FMythicRecovery Recovery;
+        UE::MassAbilities::FEffectHandle Pulse;
     };
     TSparseArray<FBodyStatusSpill> BodyStatusSpills;
     friend class UMythicConditionObserver;
     friend class MythicMassCombat::FCombat;
     TPimplPtr<MythicMassCombat::FCombat> Combat;
+    void ResolveBodyPulse(FMassEntityManager &Manager, const UE::MassAbilities::FDue &Due, double Now);
     bool FreeBodyStatusSpill(FMassEntityHandle Entity, int32 Slot);
     struct FHuskRequest {
         FMythicEntityId Expected;
@@ -343,7 +346,7 @@ private:
     bool ReleaseHusk(FMassEntityHandle Entity, bool bDiscard = false);
     bool IsRestorableSubject(const FMythicEntityId &Subject) const;
     bool GatherConditions(FMythicConditionCheckpoint &Out, FString &Failure) const;
-    void StoreBodyCondition(FMassEntityHandle Entity, FMythicConditionFragment &Row, FMythicCondition &&Saved);
+    void StoreBodyCondition(FMassEntityHandle Entity, FMythicConditionFragment &Row, FMythicCondition &&Saved, bool bLive = false);
     void AttachBodyCondition(FMassEntityHandle Entity, const FMythicEntityId &Id, FMythicConditionFragment &Row);
     void DetachBodyCondition(FMassEntityHandle Entity, const FMythicConditionFragment &Row);
     void CancelConditionDeadline(const FMythicEntityId &Id);

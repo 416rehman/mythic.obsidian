@@ -4,7 +4,6 @@
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "Algo/Reverse.h"
 #include "GameplayEffectAggregator.h"
-#include "GameFramework/GameModeBase.h"
 #include "GameModes/MythicCheatManager.h"
 #include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -36,7 +35,7 @@
 #include "Tests/GAS/MythicPaymentStudy.h"
 #include "Tests/Itemization/MythicNpcEquipmentFixture.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
-#include "Tests/Progression/MythicAbilityTestFixture.h"
+#include "Player/MythicPlayerState.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include <limits>
@@ -47,16 +46,6 @@ using namespace MythicNpcPossessionTests;
 
 constexpr uint64 RollSeed = 173;
 enum EMethod { Gas, Compiled, Profile, Methods };
-
-int32 FindSlot(const UMythicInventoryComponent &Inventory, UMythicItemInstance &Item,
-        EMythicInventorySlotDomain Domain) {
-    for (int32 I = 0; I < Inventory.GetNumSlots(); ++I) {
-        const auto &Slot = Inventory.GetAllSlots()[I];
-        const bool bFits = Domain == EMythicInventorySlotDomain::Equipment ? Slot.AppliesEquipmentEffects() : Slot.IsEmptyPickupSlot();
-        if (bFits && Inventory.CanSlotAcceptItem(I, &Item)) return I;
-    }
-    return INDEX_NONE;
-}
 
 bool Resolve(const FMythicActionAffixSnapshot &Snapshot, TSet<FGuid> &Winners, TMap<FGameplayAttribute, float> &Expected) {
     return UMythicAffixApplicationComponent::ResolveActionEquipmentBases(Snapshot, {}, {}, {}, Expected)
@@ -478,28 +467,6 @@ struct FTalentTransfer {
     }
 };
 
-AMythicPlayerState *CreateWearer(FAutomationTestBase &Test, UWorld *World) {
-    if (!Test.TestTrue(TEXT("Authority game mode"), World && World->SetGameMode(FURL()))) return nullptr;
-    if (!World->AreActorsInitialized()) World->InitializeActorsForPlay(FURL());
-    auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
-    auto *Controller = World->SpawnActor<AMythicPlayerController>(World->GetAuthGameMode()->PlayerControllerClass);
-    if (!Test.TestTrue(TEXT("Authority and resident systems"), Controller && Living && Living->IsSystemActive())) return nullptr;
-    auto *Player = Controller->GetPlayerState<AMythicPlayerState>();
-    if (!Player) {
-        Player = World->SpawnActor<AMythicPlayerState>();
-        if (!Test.TestNotNull(TEXT("Player state"), Player)) return nullptr;
-        Controller->PlayerState = Player;
-        Player->SetOwner(Controller);
-    }
-    InitializeAbilityTestPlayer(Player, false);
-    auto *PlayerAffixes = Player->GetAffixApplicationComponent();
-    auto *Inventory = Player->GetEquipmentInventory();
-    if (!Test.TestTrue(TEXT("Player equipment"), PlayerAffixes && Inventory && Inventory->InventoryProfile)) return nullptr;
-    if (!PlayerAffixes->UActorComponent::IsRegistered()) PlayerAffixes->RegisterComponent();
-    Inventory->InitializeSlots();
-    return Player;
-}
-
 void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
     auto *World = Game.GetWorld();
     auto *Player = CreateWearer(Test, World);
@@ -733,10 +700,12 @@ void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
     if (!Test.TestTrue(TEXT("Stow the resident's weapon"), Stow(*Other, *Gear))) return;
     Attack(TEXT("Put away"), Resident, Human, PlayerPose, Natural, Rear, false);
     if (!Test.TestTrue(TEXT("Equip before releasing the resident's inventory"),
-        Other->TryTransferToSlot(Gear, Second) && !Resident.WornOutcomes.Grants.IsEmpty())) return;
-    if (!Test.TestTrue(TEXT("Release removes every grant before another identity can borrow the same component"),
-        Other->TryResetSlots() && Resident.WornOutcomes.Grants.IsEmpty()
-        && MythicTestIdentity::ReleaseEffectHost(*Living, Guard.Entity) && !Living->FindHusk(Guard.Entity))) return;
+        Other->TryTransferToSlot(Gear, Second))) return;
+    Attack(TEXT("Re-equipped"), Resident, Human, PlayerPose, Natural, Rear, true);
+    if (!Test.TestTrue(TEXT("Reset the resident's inventory"), Other->TryResetSlots())) return;
+    Attack(TEXT("Inventory removed"), Resident, Human, PlayerPose, Natural, Rear, false);
+    if (!Test.TestTrue(TEXT("Release the resident after unequipping"),
+        MythicTestIdentity::ReleaseEffectHost(*Living, Guard.Entity) && !Living->FindHusk(Guard.Entity))) return;
 
     FGuard Next;
     auto *Pack = Next.Admit(*Living, Pose.GetLocation() + Avatar->GetActorForwardVector() * 100.);

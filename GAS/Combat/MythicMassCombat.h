@@ -1,11 +1,15 @@
 #pragma once
 
 #include "GAS/Combat/MythicStrikeTarget.h"
+#include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/Executions/MythicMassImpact.h"
 #include "MassAbilityRuntime.h"
 #include "Templates/PimplPtr.h"
 
 struct FMassEntityManager;
+struct FGameplayAttribute;
+struct FMythicStatusSpill;
+struct FMythicConditionValues;
 class UMythicCognitiveBrainSubsystem;
 class UMythicLivingWorldSubsystem;
 
@@ -13,6 +17,45 @@ namespace MythicMassCombat {
 
 struct FProfile;
 struct FCombatant;
+struct FPulse;
+
+struct FAttack {
+    FMythicEntityId Id;
+    FVector Location;
+    const FGameplayTagContainer &Tags;
+    const FGameplayTagContainer &Weapon;
+    const FGameplayTagContainer &Facets;
+    FGameplayTag Origin;
+    TFunctionRef<float(const FGameplayAttribute &, const FGameplayTagContainer &)> Read;
+    bool bSecondary = false;
+    float Bonus = 1.f;
+    float Control = 1.f;
+    const FGameplayTagContainer *Intents = nullptr;
+    const FGameplayTagContainer *Overrides = nullptr;
+    FGuid Activation;
+    uint32 Branch = 0;
+    uint8 Generation = 0;
+};
+
+struct FReceipt {
+    MythicCombat::FHitRollKey Key;
+    FMassEntityHandle Entity;
+    FVector Location = FVector::ZeroVector;
+    FVector Forward = FVector::ZeroVector;
+    float HealthFraction = 1.f;
+    FGameplayTagContainer Tags;
+    FGameplayTag Role;
+    FGameplayTagContainer Intents;
+    float Attempted = 0.f;
+    float Dealt = 0.f;
+    float Lost = 0.f;
+    float Absorbed = 0.f;
+    float Strain = 0.f;
+    bool bHostile = false;
+    bool bDodged = false;
+    bool bCritical = false;
+    bool bKilled = false;
+};
 
 struct FStrike {
     FMythicStrikeTarget Attacker;
@@ -30,6 +73,7 @@ class FCombat {
     UMythicLivingWorldSubsystem &Living;
     FImpactExecution Impacts;
     FActionRuntime Actions{Impacts.Program};
+    FTimeline Pulses;
     TArray<TPimplPtr<FProfile>> Profiles;
     TMap<FGameplayTag, FKind> Kinds;
     TMap<FParticipant, FStrike> Strikes;
@@ -38,16 +82,28 @@ class FCombat {
     uint64 Sequence = 0;
     bool bReady = false;
     bool bRejected = false;
+    bool bAdvancingPulses = false;
 
     bool Prepare();
     bool CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, bool bAttack) const;
-    bool Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, double Now, FCombatant &Row);
+    bool Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, double Now, FCombatant &Row, FPulse *Pulse = nullptr);
+    void AdvancePulses(FMassEntityManager &Manager, double Now);
     void Contact(FMassEntityManager &Manager, const FStrike &Strike, double Now);
     void Write(FMassEntityManager &Manager, FCombatant &Subject);
-    void Resolve(FMassEntityManager &Manager, FCombatant &Source, FCombatant &Target, const FHitResult &Hit);
+    bool Resolve(FMassEntityManager &Manager, const FAttack *Attack, FCombatant *Body, FCombatant &Target,
+        const FHitResult &Hit, const MythicCombat::FHitRollKey &Reserved, FReceipt *Receipt, const FPulse *Pulse = nullptr);
 
 public:
     explicit FCombat(UMythicLivingWorldSubsystem &Owner) : Living(Owner) {}
+    FEffectHandle Schedule(int32 Slot, double From, TConstArrayView<FMythicStatusSpill> Groups);
+    void Unschedule(FEffectHandle Handle) { Pulses.Cancel(Handle); }
+    bool SettleDue(FMassEntityManager &Manager, const FMythicStrikeTarget &Target, double Now, bool bLive);
+    bool CanReceive(FMassEntityManager &Manager, const FMythicStrikeTarget &Target);
+    MythicCombat::FHitRollKey Reserve(FMassEntityManager &Manager, const FMythicEntityId &Source, const FMythicStrikeTarget &Target);
+    void Receive(FMassEntityManager &Manager, const FAttack &Source, const FMythicMassContact &Hit,
+        const MythicCombat::FHitRollKey &Reserved, FReceipt &Receipt);
+    bool ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, const FMythicStrikeTarget &Target,
+        FGameplayTag Status, float Duration, const MythicCombat::FHitRollKey &Key, float ResistRoll);
     bool IsStriking(FMassEntityHandle Entity, const FMythicEntityId &Id, const FMythicStrikeTarget &Victim) const;
     bool CanStrike(FMassEntityManager &Manager, FMassEntityHandle Entity, const FMythicStrikeTarget &Victim) const;
     bool Start(FMassEntityManager &Manager, FMassEntityHandle Entity, const FMythicStrikeTarget &Victim);

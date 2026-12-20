@@ -178,52 +178,19 @@ bool FMythicTriggeredProcTest::RunTest(const FString &Parameters) {
                   GA::PassesFacing(EMythicTriggerFacing::Behind, EMythicTriggerFacing::Any));
     }
 
-    // Sweep caps. A talent that hits everything nearby still needs a bound a designer can set.
-    {
-        auto Make = [](int32 Count) {
-            TArray<AActor *> Out;
-            for (int32 i = 1; i <= Count; ++i) {
-                Out.Add(reinterpret_cast<AActor *>(static_cast<UPTRINT>(i)));
-            }
-            return Out;
-        };
-
-        TArray<AActor *> Five = Make(5);
-        GA::LimitTargets(Five, 0);
-        TestEqual(TEXT("no cap keeps every target"), Five.Num(), 5);
-
-        TArray<AActor *> Capped = Make(5);
-        GA::LimitTargets(Capped, 3);
-        TestEqual(TEXT("a cap trims the sweep"), Capped.Num(), 3);
-
-        TArray<AActor *> Under = Make(2);
-        GA::LimitTargets(Under, 3);
-        TestEqual(TEXT("a cap above the count changes nothing"), Under.Num(), 2);
-
-        // The sweep is sorted nearest-first before the cap, so trimming keeps the closest.
-        TArray<AActor *> Order = Make(4);
-        GA::LimitTargets(Order, 2);
-        TestEqual(TEXT("the cap keeps the front of the list"), Order[0], reinterpret_cast<AActor *>(static_cast<UPTRINT>(1)));
-        TestEqual(TEXT("and the one after it"), Order[1], reinterpret_cast<AActor *>(static_cast<UPTRINT>(2)));
-
-        TArray<AActor *> Empty;
-        GA::LimitTargets(Empty, 3);
-        TestEqual(TEXT("an empty sweep stays empty"), Empty.Num(), 0);
-    }
-
     // Resistance. A talent must not ignore a resistance that a weapon proc respects.
     {
-        TestEqual(TEXT("no resistance lets everything through"), GA::SurviveChanceFromResistance(0.0f), 1.0f);
-        TestEqual(TEXT("half resistance halves the chance"), GA::SurviveChanceFromResistance(0.5f), 0.5f);
-        TestEqual(TEXT("full resistance is immunity"), GA::SurviveChanceFromResistance(1.0f), 0.0f);
+        TestEqual(TEXT("no resistance lets everything through"), MythicCombat::SurviveChanceFromResistance(0.0f), 1.0f);
+        TestEqual(TEXT("half resistance halves the chance"), MythicCombat::SurviveChanceFromResistance(0.5f), 0.5f);
+        TestEqual(TEXT("full resistance is immunity"), MythicCombat::SurviveChanceFromResistance(1.0f), 0.0f);
 
         // Resistances are rolled fractions and stack, so one above 1 is reachable exactly as dodge was.
         TestEqual(TEXT("resistance beyond full is still immunity, not negative"),
-                  GA::SurviveChanceFromResistance(3.0f), 0.0f);
+                  MythicCombat::SurviveChanceFromResistance(3.0f), 0.0f);
         TestFalse(TEXT("a fully resistant target is never affected"),
-                  MythicCombat::RollSucceeds(GA::SurviveChanceFromResistance(1.0f), 0.0f));
+                  MythicCombat::RollSucceeds(MythicCombat::SurviveChanceFromResistance(1.0f), 0.0f));
         TestTrue(TEXT("an unresistant target is always affected"),
-                 MythicCombat::RollSucceeds(GA::SurviveChanceFromResistance(0.0f), 0.999999f));
+                 MythicCombat::RollSucceeds(MythicCombat::SurviveChanceFromResistance(0.0f), 0.999999f));
     }
 
     // A clause must do something. One with neither a status nor an effect is authored but inert.

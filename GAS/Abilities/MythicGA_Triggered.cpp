@@ -5,7 +5,10 @@
 #include "GAS/MythicGameplayEffectContext.h"
 
 #include "AbilitySystemComponent.h"
-#include "Engine/OverlapResult.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GAS/Combat/MythicMassCombat.h"
+#include "MassEntitySubsystem.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 
@@ -70,10 +73,6 @@ bool UMythicGA_Triggered::PassesCondition(const FMythicTriggerCondition &Conditi
     return true;
 }
 
-float UMythicGA_Triggered::SurviveChanceFromResistance(float Resistance) {
-    return MythicCombat::ClampProbability(1.0f - Resistance);
-}
-
 float UMythicGA_Triggered::GetStatusResistance(const AActor *Target, const FGameplayTag &StatusType) {
     const UAbilitySystemComponent *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target);
     const UWorld *World = Target ? Target->GetWorld() : nullptr;
@@ -90,49 +89,22 @@ float UMythicGA_Triggered::GetStatusResistance(const AActor *Target, const FGame
     return ASC->GetGameplayAttributeValue(Definition->ResistanceAttribute, bFound);
 }
 
-void UMythicGA_Triggered::LimitTargets(TArray<AActor *> &Targets, int32 MaxTargets) {
-    if (MaxTargets > 0 && Targets.Num() > MaxTargets) {
-        Targets.SetNum(MaxTargets);
+namespace {
+void GatherRecipients(const UMythicGA_Triggered &Ability, AActor &Owner, const FMythicEntityId &Source,
+        const FMythicCombatQueryHit &Origin, float Radius, int32 MaxTargets, TArray<FMythicCombatQueryHit> &Hits) {
+    if (Radius <= 0.f) {
+        Hits.Add(Origin);
+        return;
     }
+    FMythicCombatQueryFilter Filter;
+    Filter.SourceActor = &Owner;
+    Filter.SourceEntityId = Source;
+    Filter.HarmScopeAbility = &Ability;
+    Filter.bFilterByHarm = true;
+    Filter.bRequireAbilityTarget = true;
+    Filter.MaxResults = MaxTargets;
+    FMythicCombatQueryResolver::QuerySphere(*Owner.GetWorld(), Origin.ImpactPoint, Radius, Filter, Hits);
 }
-
-void UMythicGA_Triggered::GatherClauseTargets(const FMythicTriggerSpec &Spec, AActor *Origin, AActor *Owner, TArray<AActor *> &Out) const {
-    const float Radius = ResolveRolledValue(Spec.RadiusParameter, Spec.Radius);
-    if (Radius <= 0.0f) {
-        Out.Add(Origin);
-        return;
-    }
-
-    const UWorld *World = Origin ? Origin->GetWorld() : nullptr;
-    if (!World) {
-        return;
-    }
-
-    TArray<FOverlapResult> Overlaps;
-    FCollisionQueryParams Params(SCENE_QUERY_STAT(MythicTriggerSweep), false, Owner);
-    World->OverlapMultiByChannel(Overlaps, Origin->GetActorLocation(), FQuat::Identity, ECC_Pawn,
-                                 FCollisionShape::MakeSphere(Radius), Params);
-
-    for (const FOverlapResult &Overlap : Overlaps) {
-        AActor *Candidate = Overlap.GetActor();
-        if (!Candidate || Candidate == Owner || Out.Contains(Candidate)) {
-            continue;
-        }
-        if (!UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Candidate)) {
-            continue;
-        }
-        // The same rule the damage execution applies, so a sweep cannot hit what a swing would not.
-        if (!FMythicHarmScope::Admit(*this, Owner, Candidate)) {
-            continue;
-        }
-        Out.Add(Candidate);
-    }
-
-    const FVector Centre = Origin->GetActorLocation();
-    Out.Sort([Centre](const AActor &A, const AActor &B) {
-        return FVector::DistSquared(A.GetActorLocation(), Centre) < FVector::DistSquared(B.GetActorLocation(), Centre);
-    });
-    LimitTargets(Out, Spec.MaxTargets);
 }
 
 EMythicTriggerFacing UMythicGA_Triggered::ResolveFacing(const FVector &OtherForward, const FVector &OtherToOwner, float Threshold) {
@@ -279,8 +251,14 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
         return;
     }
 
-    const UWorld *World = Owner->GetWorld();
-    const double Now = World ? World->GetTimeSeconds() : 0.0;
+    auto *World = Owner->GetWorld();
+    if (!World) return;
+    const double Now = World->GetTimeSeconds();
+    const auto *Other = Payload ? Payload->Target.Get() : nullptr;
+    const auto *MassHit = Incoming && !Other ? Incoming->MassHit : nullptr;
+    const auto SourceId = UMythicCombatRelationshipLibrary::ResolveEntityId(Owner);
+    auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
 
     // Exactly the three axes the environment subsystem publishes as tags. Gathered once, not per clause.
     FGameplayTagContainer WorldTags;
@@ -301,29 +279,36 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
         }
 
         AActor *Target = ResolveTarget(Spec, Payload, Owner);
-        if (!Target) {
+        FMythicCombatQueryHit Origin;
+        FGameplayTagContainer TargetTags;
+        float TargetHealth;
+        if (Target) {
+            Origin.Actor = Target;
+            Origin.ImpactPoint = Target->GetActorLocation();
+            if (const auto *TargetASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target)) {
+                TargetASC->GetOwnedGameplayTags(TargetTags);
+            }
+            TargetHealth = GetHealthFraction(Target);
+        } else if (MassHit) {
+            Origin.Kind = EMythicCombatQueryHitKind::MassEntity;
+            Origin.EntityId = Incoming->MassTarget;
+            Origin.MassEntity = MassHit->Entity;
+            Origin.ImpactPoint = MassHit->Location;
+            TargetTags = MassHit->Tags;
+            TargetHealth = MassHit->HealthFraction;
+        } else {
             continue;
         }
-
-        // Gated before the roll, so a clause whose condition is shut does not burn its chance.
-        FGameplayTagContainer TargetTags;
-        if (const UAbilitySystemComponent *TargetASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target)) {
-            TargetASC->GetOwnedGameplayTags(TargetTags);
-        }
         if (Spec.Condition.RequiredFacing != EMythicTriggerFacing::Any) {
-            const AActor *Other = Payload ? Payload->Target.Get() : nullptr;
-            const EMythicTriggerFacing Actual = Other
-                ? ResolveFacing(Other->GetActorForwardVector(), Owner->GetActorLocation() - Other->GetActorLocation(),
-                                Spec.Condition.FacingThreshold)
-                : EMythicTriggerFacing::Any;
-            if (!PassesFacing(Spec.Condition.RequiredFacing, Actual)) {
-                continue;
-            }
+            if (!Other && !MassHit) continue;
+            const auto Forward = Other ? Other->GetActorForwardVector() : MassHit->Forward;
+            const auto Position = Other ? Other->GetActorLocation() : MassHit->Location;
+            const auto Actual = ResolveFacing(Forward, Owner->GetActorLocation() - Position, Spec.Condition.FacingThreshold);
+            if (!PassesFacing(Spec.Condition.RequiredFacing, Actual)) continue;
         }
 
         const FGameplayTagContainer &EventTags = Payload ? Payload->InstigatorTags : FGameplayTagContainer::EmptyContainer;
-        if (!PassesCondition(Spec.Condition, WorldTags, EventTags, SourceTags, TargetTags, SourceHealth,
-                             GetHealthFraction(Target))) {
+        if (!PassesCondition(Spec.Condition, WorldTags, EventTags, SourceTags, TargetTags, SourceHealth, TargetHealth)) {
             continue;
         }
 
@@ -351,21 +336,46 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
 
         const TOptional<double> PreviousFire = LastFire ? TOptional<double>(*LastFire) : TOptional<double>();
         FMythicHarmScope Harm(*this, Owner);
-        TArray<AActor *> Recipients;
-        GatherClauseTargets(Spec, Target, Owner, Recipients);
+        TArray<FMythicCombatQueryHit> Recipients;
+        GatherRecipients(*this, *Owner, SourceId, Origin, ResolveRolledValue(Spec.RadiusParameter, Spec.Radius),
+            Spec.MaxTargets, Recipients);
+        if (Recipients.IsEmpty()) continue;
 
         bool bLanded = false;
         ExecutingClauses.Add(Index);
-        LastFireTimes.Add(Index,Now);
+        LastFireTimes.Add(Index, Now);
+        const float Seconds = ResolveRolledValue(Spec.DurationParameter, Spec.Duration);
+        const float Duration = FMath::IsFinite(Seconds) && Seconds > 0.f ? Seconds : 0.f;
         for (int32 RecipientIndex = 0; RecipientIndex < Recipients.Num(); ++RecipientIndex) {
-            AActor *Recipient = Recipients[RecipientIndex];
-            const bool bApplyStatus = Spec.StatusToApply.IsValid() && MythicCombat::RollSucceeds(
-                SurviveChanceFromResistance(GetStatusResistance(Recipient, Spec.StatusToApply)),
-                Rolls.Branch(RecipientIndex).Roll(MythicCombat::ERollLane::ResistTrigger));
             auto *OwnerASC = GetAbilitySystemComponentFromActorInfo();
-            if (!OwnerASC || (!bApplyStatus && !Spec.EffectToApply)) {
-                continue;
+            if (!OwnerASC || OwnerASC->GetAvatarActor() != Owner) break;
+            auto &Hit = Recipients[RecipientIndex];
+            const float ResistRoll = Rolls.Branch(RecipientIndex).Roll(MythicCombat::ERollLane::ResistTrigger);
+            const uint32 ChildBranch = HashCombine(Clause, static_cast<uint32>(RecipientIndex));
+            if (Hit.Kind == EMythicCombatQueryHitKind::MassEntity && Mass && Living && !Spec.EffectToApply) {
+                auto &Manager = Mass->GetMutableEntityManager();
+                const FMythicStrikeTarget Subject{Hit.MassEntity, Hit.EntityId};
+                auto &Combat = Living->MassCombat();
+                if (Combat.CanReceive(Manager, Subject)) {
+                    if (!FMythicHarmScope::Admit(*this, World, SourceId, Hit.EntityId)) continue;
+                    const auto Read = [OwnerASC](const FGameplayAttribute &Attribute, const FGameplayTagContainer &) {
+                        return Attribute.IsValid() && OwnerASC->HasAttributeSetForAttribute(Attribute)
+                            ? OwnerASC->GetNumericAttribute(Attribute) : 0.f;
+                    };
+                    const auto &Empty = FGameplayTagContainer::EmptyContainer;
+                    MythicMassCombat::FAttack Source{SourceId, Owner->GetActorLocation(), SourceTags, Empty, Empty, GAS_HIT_TALENT, Read};
+                    Source.Activation = Activation;
+                    Source.Generation = Depth;
+                    Source.Branch = ChildBranch;
+                    bLanded |= Combat.ApplyStatus(Manager, Source, Subject, Spec.StatusToApply, Duration, EventKey, ResistRoll);
+                    continue;
+                }
             }
+            AActor *Recipient = Hit.ClaimTarget(*World);
+            if (!Recipient) continue;
+            const bool bApplyStatus = Spec.StatusToApply.IsValid() && MythicCombat::RollSucceeds(
+                MythicCombat::SurviveChanceFromResistance(GetStatusResistance(Recipient, Spec.StatusToApply)), ResistRoll);
+            if (!bApplyStatus && !Spec.EffectToApply) continue;
             // The child owns its payload and keeps the event's provenance without copying a direct damage snapshot.
             auto Context = OwnerASC->MakeEffectContext();
             Context.SetAbility(this);
@@ -376,12 +386,11 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
                 Child->ReactionGeneration = Depth;
                 Child->SourceActivationId = Activation;
                 Child->SourceRolls = EventKey;
-                Child->RollBranch = HashCombine(Clause, static_cast<uint32>(RecipientIndex));
+                Child->RollBranch = ChildBranch;
             }
             if (bApplyStatus) {
-                const float Duration = ResolveRolledValue(Spec.DurationParameter, Spec.Duration);
                 bLanded |= UMythicStatusRegistry::ApplyStatusToActorWithContext(Recipient, Spec.StatusToApply, Owner,
-                    FMath::IsFinite(Duration) && Duration > 0 ? Duration : 0, Context, this);
+                    Duration, Context, this);
             }
             if (Spec.EffectToApply) {
                 bLanded |= ApplyClauseEffect(Spec, Recipient, Context);

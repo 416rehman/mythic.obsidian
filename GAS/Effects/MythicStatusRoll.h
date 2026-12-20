@@ -5,6 +5,8 @@
 #include "MassAbilities/Magnitudes.h"
 
 class UAbilitySystemComponent;
+class FMythicStatusApplierStats;
+struct FMythicStrikeStats;
 class UMythicStatusEffectDefinition;
 struct FGameplayEffectContextHandle;
 enum class EMythicStatusControlOperation : uint8;
@@ -22,6 +24,9 @@ struct FMythicStatusRoll {
                       float DurationOverride, int32 StackLimit)
         : FMythicStatusRoll(Definition, SourceContext, DurationOverride, StackLimit, 0, nullptr, nullptr) {}
 
+    FMythicStatusRoll(const UMythicStatusEffectDefinition &Definition, const FMythicStrikeStats &Source,
+                      float DurationOverride, int32 StackLimit, int32 Stacks);
+
     FMythicStatusAmounts Resolve(const MythicCombat::FHitRollKey &Key, uint32 ParentBranch, int32 Stacks,
                                  float PreviousDamage, float PreviousControl) const;
 
@@ -29,6 +34,9 @@ private:
     friend class UMythicStatusRegistry;
     FMythicStatusRoll(const UMythicStatusEffectDefinition &Definition, const FGameplayEffectContextHandle &SourceContext,
                       float DurationOverride, int32 StackLimit, int32 Stacks, const AActor *Instigator, const UAbilitySystemComponent *Source);
+
+    FMythicStatusRoll(const UMythicStatusEffectDefinition &Definition, const FMythicStatusApplierStats &Applier,
+                      float DurationOverride, int32 StackLimit, int32 Stacks);
 
     UE::MassAbilities::FRange Damage{};
     UE::MassAbilities::FRange Duration{};

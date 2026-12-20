@@ -12,6 +12,7 @@ UCLASS()
 class MYTHIC_API UMythicAttributeSet_Defense : public UMythicAttributeSet {
     GENERATED_BODY()
     friend class UMythicStatusRegistry;
+    friend struct FMythicCondition;
 public:
     virtual void PostAttributeChange(const FGameplayAttribute& Attribute,float OldValue,float NewValue) override;
     bool TryAdmitHardCrowdControl(FGameplayTag Status,AActor* Instigator,AActor* Causer);
@@ -285,5 +286,11 @@ private:
 
     float ShieldBeforeChange = 0.0f;
 
+    void ClearControl(UAbilitySystemComponent &ASC);
+    void CaptureControl(FMythicRecovery &Recovery, double Now) const;
+    bool RestoreControl(const FMythicRecovery &Recovery, double Now);
+    bool GrantControlImmunity(UAbilitySystemComponent &ASC, float Seconds, FGameplayEffectContextHandle Context);
+
     TMap<FGameplayTag, FMythicCcTrackState> CcHardTrackStates;
+    FActiveGameplayEffectHandle ControlImmunity;
 };

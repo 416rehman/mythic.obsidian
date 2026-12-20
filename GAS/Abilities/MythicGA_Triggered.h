@@ -167,7 +167,7 @@ struct MYTHIC_API FMythicTriggerSpec {
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Trigger")
     FGameplayTag RadiusParameter;
 
-    // Most actors one sweep may affect. 0 = every actor it finds.
+    // Nearest eligible characters affected by the sweep. Zero includes everyone in range.
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Trigger", meta = (ClampMin = "0"))
     int32 MaxTargets = 0;
 
@@ -221,9 +221,6 @@ public:
     // Health as a 0..1 fraction. Returns 1 for anything with no health, so a "below half" gate stays shut on it.
     static float GetHealthFraction(const AActor *Actor);
 
-    // Trims a sweep to its cap, keeping the nearest. 0 means no cap.
-    static void LimitTargets(TArray<AActor *> &Targets, int32 MaxTargets);
-
     // Which arc of the other party the owner is standing in. Any when either vector is degenerate.
     static EMythicTriggerFacing ResolveFacing(const FVector &OtherForward, const FVector &OtherToOwner, float Threshold);
 
@@ -233,19 +230,10 @@ public:
     // Whether this occurrence is the Nth. Count includes the current event.
     static bool IsNthEvent(int32 EveryNth, int32 Count);
 
-    /**
-     * Chance a status gets through the target's resistance to it — the same 1 - Resist rule the damage execution
-     * applies, so a talent cannot ignore a resistance a weapon proc respects.
-     */
-    static float SurviveChanceFromResistance(float Resistance);
-
     // The target's resistance to a status, read from the attribute the status definition names. 0 when unknown.
     static float GetStatusResistance(const AActor *Target, const FGameplayTag &StatusType);
 
 protected:
-    // Every actor a clause should act on: the resolved target, or the sweep around it when a radius is authored.
-    void GatherClauseTargets(const FMythicTriggerSpec &Spec, AActor *Origin, AActor *Owner, TArray<AActor *> &Out) const;
-
     // Applies the clause's effect to the resolved target, with its rolled magnitude set by caller.
     bool ApplyClauseEffect(const FMythicTriggerSpec &Spec, AActor *Target, const FGameplayEffectContextHandle &Context) const;
 

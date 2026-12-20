@@ -17,6 +17,7 @@ struct FValueRange;
 }
 
 namespace MythicEffectTranslation {
+UE::MassAbilities::FEffectPolicy LifetimeOf(const UGameplayEffect& Effect);
 const FMythicBoundedAttributePair* BindLimits(const FGameplayAttribute& Attribute, UE::MassAbilities::FValueRange& Range);
 FText UnsupportedBehavior(const UGameplayEffect& Effect, FMassEffectSpec* Grant = nullptr);
 FText UnsupportedModifier(const FGameplayModifierInfo& Mod);
@@ -68,7 +69,6 @@ struct MYTHIC_API FMythicEffectProjection {
 
     FMassAbilityPreview Preview(float Seconds) const;
 
-    static UE::MassAbilities::FEffectPolicy LifetimeOf(const UGameplayEffect& Effect);
     static FText Unsupported(const UGameplayEffect& Effect);
     bool Translate(const UGameplayEffect& Effect, const FMythicStatRegistry& Registry,
         float Magnitude, float Duration, FText& Error);

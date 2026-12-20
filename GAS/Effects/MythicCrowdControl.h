@@ -81,10 +81,12 @@ struct FMythicCcTrackState {
     int32 TriggersInWindow = 0;
 
     UPROPERTY()
-    float WindowStartTime = 0.0f;
+    double WindowStartTime = 0.;
 
-    UPROPERTY()
-    float LastTriggerTime = 0.0f;
+    bool ActiveAt(double Now, const FMythicCcEscalationConfig &Config) const {
+        return TriggersInWindow > 0 && Now >= WindowStartTime
+            && Now - WindowStartTime <= FMath::Max(0.f, Config.RollingWindowSeconds);
+    }
 };
 
 struct FMythicCcResolution {
@@ -94,36 +96,24 @@ struct FMythicCcResolution {
 };
 
 struct FMythicCrowdControlRules {
-    static FMythicCcResolution ResolveCcTrigger(const FMythicCcTrackState &Prior, const FMythicCcEscalationConfig &Cfg, float Now) {
+    static FMythicCcResolution ResolveCcTrigger(const FMythicCcTrackState &Prior, const FMythicCcEscalationConfig &Cfg, double Now) {
         FMythicCcResolution Out;
 
-        const float Window = FMath::Max(0.0f, Cfg.RollingWindowSeconds);
-        const bool bHasActiveWindow = (Prior.TriggersInWindow > 0);
-        const bool bWithinWindow = bHasActiveWindow && ((Now - Prior.WindowStartTime) <= Window);
-
-        int32 CountThisTrigger;
-        float WindowStart;
-        if (bWithinWindow) {
-            CountThisTrigger = Prior.TriggersInWindow + 1;
-            WindowStart = Prior.WindowStartTime;
-        }
-        else {
-            CountThisTrigger = 1;
-            WindowStart = Now;
-        }
+        const bool bWithinWindow = Prior.ActiveAt(Now, Cfg);
+        const int64 CountThisTrigger = bWithinWindow ? int64(Prior.TriggersInWindow) + 1 : 1;
+        const double WindowStart = bWithinWindow ? Prior.WindowStartTime : Now;
 
         const float Step = FMath::Max(0.0f, Cfg.ThresholdEscalationStep);
         Out.EffectiveThresholdMultiplier = 1.0f + Step * static_cast<float>(CountThisTrigger - 1);
 
         const int32 ImmunityAt = FMath::Max(1, Cfg.ImmunityTriggerCount);
-        Out.NextState.LastTriggerTime = Now;
         if (CountThisTrigger >= ImmunityAt) {
             Out.bGrantImmunity = true;
             Out.NextState.TriggersInWindow = 0;
             Out.NextState.WindowStartTime = 0.0f;
         }
         else {
-            Out.NextState.TriggersInWindow = CountThisTrigger;
+            Out.NextState.TriggersInWindow = static_cast<int32>(CountThisTrigger);
             Out.NextState.WindowStartTime = WindowStart;
         }
         return Out;

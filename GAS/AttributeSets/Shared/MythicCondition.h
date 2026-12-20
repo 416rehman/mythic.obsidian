@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "GAS/Executions/MythicCombatRoll.h"
+#include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "UObject/ObjectKey.h"
 #include "World/Entity/MythicEntityId.h"
@@ -56,7 +57,15 @@ struct FMythicRecovery {
             return WrittenAt + (static_cast<double>(Boundary) - Gauge.Value) / Gauge.PerSecond;
         }
     };
+    struct FControl {
+        FGameplayTag Status;
+        FMythicCcTrackState Track;
+    };
     TArray<FChange, TInlineAllocator<3>> Changes;
+    TArray<FControl> Controls;
+    double ImmuneUntil = 0.;
+
+    bool IsEmpty() const { return Changes.IsEmpty() && Controls.IsEmpty() && ImmuneUntil == 0.; }
 
     void AppendSurvivalChanges(const FDrain &Food, const FDrain &Water, uint8 Active, double From, double Until,
         TConstArrayView<FMythicMappedSurvivalStatus> Effects, TFunctionRef<bool(const FMythicMappedSurvivalStatus &, bool)> MayChange);
@@ -72,7 +81,7 @@ struct FMythicRecovery {
     }
 };
 
-/** A single GAS source group. Runtime-only hazards retain a weak object key until travel. */
+/** One application or stack, keyed by the definition's stacking policy. */
 struct FMythicStatusSpill {
     FGameplayTag Status;
     FGameplayTag GrantedState;

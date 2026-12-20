@@ -10,6 +10,8 @@
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GameFramework/PlayerState.h"
 #include "Itemization/Affixes/MythicItemizationHash.h"
+#include "Itemization/Affixes/MythicAffixApplicationComponent.h"
+#include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "Mythic.h"
@@ -45,6 +47,38 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 namespace MythicNpcPossessionTests {
+AMythicPlayerState *CreateWearer(FAutomationTestBase &Test, UWorld *World) {
+    if (!Test.TestTrue(TEXT("Authority game mode"), World && (World->GetAuthGameMode() || World->SetGameMode(FURL())))) return nullptr;
+    if (!World->AreActorsInitialized()) World->InitializeActorsForPlay(FURL());
+    auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Controller = World->SpawnActor<AMythicPlayerController>(World->GetAuthGameMode()->PlayerControllerClass);
+    if (!Test.TestTrue(TEXT("Authority and resident systems"), Controller && Living && Living->IsSystemActive())) return nullptr;
+    auto *Player = Controller->GetPlayerState<AMythicPlayerState>();
+    if (!Player) {
+        Player = World->SpawnActor<AMythicPlayerState>();
+        if (!Test.TestNotNull(TEXT("Player state"), Player)) return nullptr;
+        Controller->PlayerState = Player;
+        Player->SetOwner(Controller);
+    }
+    InitializeAbilityTestPlayer(Player, false);
+    auto *PlayerAffixes = Player->GetAffixApplicationComponent();
+    auto *Inventory = Player->GetEquipmentInventory();
+    if (!Test.TestTrue(TEXT("Player equipment"), PlayerAffixes && Inventory && Inventory->InventoryProfile)) return nullptr;
+    if (!PlayerAffixes->UActorComponent::IsRegistered()) PlayerAffixes->RegisterComponent();
+    Inventory->InitializeSlots();
+    return Player;
+}
+
+int32 FindSlot(const UMythicInventoryComponent &Inventory, UMythicItemInstance &Item,
+        EMythicInventorySlotDomain Domain) {
+    for (int32 I = 0; I < Inventory.GetNumSlots(); ++I) {
+        const auto &Slot = Inventory.GetAllSlots()[I];
+        const bool bFits = Domain == EMythicInventorySlotDomain::Equipment ? Slot.AppliesEquipmentEffects() : Slot.IsEmptyPickupSlot();
+        if (bFits && Inventory.CanSlotAcceptItem(I, &Item)) return I;
+    }
+    return INDEX_NONE;
+}
+
 template <class T>
 T *Fragment(UMythicItemInstance &Item) {
     for (UItemFragment *Part : Item.GetFragmentsView()) {

@@ -10,6 +10,9 @@
 
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GAS/Combat/MythicMassCombat.h"
+#include "MassEntitySubsystem.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Resources/MythicResourceISM.h"
 #include "Settings/MythicCombatSettings.h"
@@ -90,6 +93,7 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
 
     FMythicHarmScope Harm(*ActiveAttack, Attacker);
     FGameplayAbilityTargetDataHandle TargetData;
+    TArray<FMythicMassContact> MassHits;
     if (SourceDomain == EMythicAttackSourceDomain::Weapon) {
         if (!IsRuntimeQueryConfigurationValid(HitboxRadius, HitboxLocationOffset, MaxTargets)) {
             return;
@@ -113,21 +117,35 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
         UE_LOG(LogMythicContact, Verbose, TEXT("sample=%s combat=%d resource=%d"),
             *GetName(), ResolvedCombatHits.Num(), ResolvedResourceHits.Num());
 
-        const auto& Contacts = ActiveAttack->GetContacts();
+        const auto &Contacts = ActiveAttack->GetContacts();
+        auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
+        auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+        const bool bUseMass = Mass && Living && Filter.SourceEntityId.IsValid()
+            && UMythicWeaponAttackAbility::UsesDefaultWeaponAttackTargetFilter(ActiveAttack->GetClass());
         auto ConvertAndFilter = [&](TArray<FMythicCombatQueryHit>& Source, TArray<FHitResult>& OutHits, bool bResources) {
             const int32 AlreadyHit = Contacts.Count(bResources);
             if (Source.IsEmpty() || (MaxTargets > 0 && AlreadyHit >= MaxTargets)) return;
             const int32 Remaining = MaxTargets > 0 ? MaxTargets - AlreadyHit : Source.Num();
             OutHits.Reserve(FMath::Min(Remaining, Source.Num()));
             TSet<FMythicSwingTarget, DefaultKeyFuncs<FMythicSwingTarget>, TInlineSetAllocator<4>> Seen;
+            int32 ActorsBefore = 0;
             for (auto &Hit : Source) {
-                if (OutHits.Num() >= Remaining) break;
+                if (OutHits.Num() + (bResources ? 0 : MassHits.Num()) >= Remaining) break;
                 if (!bResources && Contacts.Contains(Hit.EntityId)) continue;
-                // Both sample centers can be beyond a wall. Trace from the attacker's body before leasing a target.
+                // Both ends of the sweep can be beyond a wall.
                 if (!FMythicCombatQueryResolver::HasLineOfSight(*World, Origin,
                     Hit.ImpactPoint, Attacker, Hit.Actor.Get(), false)) {
                     UE_LOG(LogMythicContact, Verbose, TEXT("occluded=%s"), *Hit.EntityId.ToDebugString());
                     continue;
+                }
+                if (bUseMass && Hit.Kind == EMythicCombatQueryHitKind::MassEntity) {
+                    const FMythicStrikeTarget Target(Hit.MassEntity, Hit.EntityId);
+                    if (Living->MassCombat().CanReceive(Mass->GetMutableEntityManager(), Target)) {
+                        bool bSeen;
+                        Seen.Add(FMythicSwingTarget{Hit.EntityId}, &bSeen);
+                        if (!bSeen) MassHits.Add(FMythicMassContact{Target, Hit.ToHitResult(Origin), ActorsBefore});
+                        continue;
+                    }
                 }
                 if (Hit.Kind != EMythicCombatQueryHitKind::Resource) {
                     const AActor* Claimed = Hit.ClaimTarget(*World);
@@ -140,7 +158,9 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
                 if (!Key.IsValid() || Contacts.Contains(Key)) continue;
                 bool bSeen;
                 Seen.Add(Key, &bSeen);
-                if (!bSeen) OutHits.Add(MoveTemp(Result));
+                if (bSeen) continue;
+                if (Key.Entity.IsValid()) ++ActorsBefore;
+                OutHits.Add(MoveTemp(Result));
             }
         };
 
@@ -149,7 +169,7 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
         TArray<FHitResult> ResourceHits;
         ConvertAndFilter(ResolvedCombatHits, CombatOrDestructibleHits, false);
         ConvertAndFilter(ResolvedResourceHits, ResourceHits, true);
-        if (CombatOrDestructibleHits.IsEmpty() && ResourceHits.IsEmpty()) {
+        if (CombatOrDestructibleHits.IsEmpty() && ResourceHits.IsEmpty() && MassHits.IsEmpty()) {
             return;
         }
 
@@ -175,6 +195,9 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
 
     const APawn *AttackerPawn = Cast<APawn>(Attacker);
     AActor *EventTarget = AttackerPawn && AttackerPawn->GetController() ? Cast<AActor>(AttackerPawn->GetController()) : Attacker;
-    UE_LOG(LogMythicContact, Verbose, TEXT("dispatch=%s targets=%d"), *GetNameSafe(EventTarget), TargetData.Num());
+    // Only this server montage sample can supply Mass identities to the synchronous event.
+    UMythicWeaponAttackAbility::FSampleContacts Confirmed{this, MassHits};
+    TGuardValue<UMythicWeaponAttackAbility::FSampleContacts *> Scope(ActiveAttack->PendingContacts, &Confirmed);
+    UE_LOG(LogMythicContact, Verbose, TEXT("dispatch=%s targets=%d mass=%d"), *GetNameSafe(EventTarget), TargetData.Num(), MassHits.Num());
     UAbilitySystemBlueprintLibrary::SendGameplayEventToActor(EventTarget, SendToEventWithTag, Payload);
 }

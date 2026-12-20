@@ -46,7 +46,6 @@ struct MYTHIC_API FMythicDeathRecord {
     FGameplayTag Status;
     FMassEntityHandle Entity;
     TWeakObjectPtr<AMythicCorpse> Corpse;
-    TArray<TWeakObjectPtr<AMythicPlayerController>, TInlineAllocator<4>> Credited;
 
     FMythicDeathRecord() = default;
     FMythicDeathRecord(FMythicEntityId Victim, FMythicFactionId Faction, FGameplayTag Role, FMythicCellCoord At, bool bAffects = true)
@@ -58,6 +57,11 @@ struct MYTHIC_API FMythicDeathRecord {
 
 private:
     struct FVictim;
+    struct FCredit {
+        TWeakObjectPtr<AMythicPlayerController> Player;
+        bool bHostile;
+    };
+    TArray<FCredit, TInlineAllocator<4>> Credited;
     bool Settle(UWorld *World, const FVictim &Victim, AActor *Killer);
     void FindVictim(UMythicLifeComponent &Life, AActor &Owner, const UMythicLivingWorldSubsystem *Living);
     void CollectCredit(UWorld &World, AController *Controller, float Range);

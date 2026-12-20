@@ -1,13 +1,10 @@
 #pragma once
 
-#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-
-#include "MassAbilities/Grants.h"
 #include "MassAbilities/Participant.h"
+#include "World/Entity/MythicEntityId.h"
 
+/** A previous inventory cannot revoke the replacement's grants when it closes. */
 struct FMythicWornOutcomes {
+    FMythicEntityId Subject;
     UE::MassAbilities::FParticipant Owner;
-    TArray<UE::MassAbilities::FGrantHandle> Grants;
 };
-
-#endif

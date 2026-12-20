@@ -111,4 +111,8 @@ FORCEINLINE float DiminishMultiplier(float RawMultiplier, float SoftCapBonus, fl
 FORCEINLINE float ClampProbability(float Probability, float MaxChance = 1.0f) {
     return FMath::Clamp(Probability, 0.0f, FMath::Clamp(MaxChance, 0.0f, 1.0f));
 }
+
+FORCEINLINE float SurviveChanceFromResistance(float Resistance) {
+    return ClampProbability(1.f - Resistance);
+}
 }

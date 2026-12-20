@@ -165,7 +165,7 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFai
         Stamina = {};
         MaxHealth = MaxShield = MaxStamina = 0.f;
         Statuses.Reset();
-        Recovery.Changes.Reset();
+        Recovery = {};
         return true;
     }
 
@@ -188,6 +188,7 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFai
     }
     if (!UMythicStatusRegistry::CaptureGroups(ASC, WrittenAt, Statuses)) return Reject(TEXT("StatusPhaseUnavailable"));
     Recovery.Changes.Reset();
+    Defense->CaptureControl(Recovery, WrittenAt);
     // A full gauge with no future damage stays full regardless of its regeneration rate.
     if (Health.Value >= MaxHealth && Stamina.Value >= MaxStamina && Statuses.IsEmpty()) return true;
     if (Statuses.IsEmpty()) {
@@ -256,6 +257,8 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
         Body->StrikesTaken = IsSet() ? StrikesTaken : 0;
         Body->RestoreLifeState(Life, UMythicClockSubsystem::Now(*World));
     }
+    auto *MutableDefense = const_cast<UMythicAttributeSet_Defense *>(Defense);
+    if (!MutableDefense->RestoreControl(Recovery, UMythicClockSubsystem::Now(*World)) || ConditionSubject(ASC) != Subject) return false;
     if (Statuses.IsEmpty()) return true;
     const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
     if (!Registry) return false;

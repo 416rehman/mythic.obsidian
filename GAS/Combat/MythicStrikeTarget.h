@@ -1,12 +1,13 @@
 #pragma once
 
+#include "Engine/HitResult.h"
 #include "Mass/EntityHandle.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
 
 struct FMythicCombatCapsule;
 struct FMythicCombatQueryHit;
 
-// Keep a public player generation or a Mass serial through windup. A target needs GAS only at contact.
+// A player generation or a Mass serial protects the target through windup.
 struct MYTHIC_API FMythicStrikeTarget {
     FMythicStrikeTarget() = default;
     FMythicStrikeTarget(const FMythicEntityInstanceHandle& Player);
@@ -21,4 +22,10 @@ struct MYTHIC_API FMythicStrikeTarget {
     bool Resolve(const UWorld& World, FMythicCombatCapsule& Out) const;
     bool Matches(const AActor* Victim) const;
     static bool NaturalContact(const FTransform& Frame, const FMythicCombatCapsule& Target, float Reach, FMythicCombatQueryHit& Hit);
+};
+
+struct FMythicMassContact {
+    FMythicStrikeTarget Target;
+    FHitResult Trace;
+    int32 ActorsBefore = 0;
 };

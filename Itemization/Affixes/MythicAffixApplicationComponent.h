@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "GameplayEffectTypes.h"
+#include "GAS/Combat/MythicWornOutcomes.h"
 #include "Itemization/Affixes/MythicPermanentStatLedger.h"
 #include "Itemization/Affixes/MythicAffixTypes.h"
 #include "Stats/MythicStatTypes.h"
@@ -257,6 +258,7 @@ private:
                                        bool bForceFullRecompose = false);
     void QuarantineLedgerAfterRestoreFailure(TMap<FGuid, FMythicAppliedAffixState> &&FailedLedger);
     void QuarantineApplicationAfterSemanticReconciliationFailure(uint64 SemanticRevision);
+    FMythicWornOutcomes WornOutcomes;
     void DetachImpactRules();
     void QuarantineApplication();
     void ClearApplicationQuarantine();

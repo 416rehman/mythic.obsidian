@@ -118,6 +118,7 @@ struct MYTHIC_API FMythicCombatQueryFilter {
     FVector ConeDirection = FVector::ZeroVector;
     float ConeCosine = -1.0f;
     int32 MaxResults = 0;
+    bool bRequireAbilityTarget = false;
 };
 
 struct MYTHIC_API FMythicWeaponHitSample {

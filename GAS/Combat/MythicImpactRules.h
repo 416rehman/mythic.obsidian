@@ -1,7 +1,5 @@
 #pragma once
 
-#if WITH_EDITOR || WITH_DEV_AUTOMATION_TESTS
-
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Combat/MythicImpactGeometry.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
@@ -87,5 +85,3 @@ public:
         return true;
     }
 };
-
-#endif

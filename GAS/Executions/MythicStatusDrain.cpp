@@ -29,7 +29,7 @@ FMythicStatusProjection::FMythicStatusProjection(const FMythicCondition &Saved, 
     : FMythicStatusProjection(Saved, Saved.Statuses, Saved.Recovery, Until) {}
 
 FMythicStatusProjection::FMythicStatusProjection(const FMythicConditionValues &Saved, TConstArrayView<FMythicStatusSpill> Statuses,
-                                                const FMythicRecovery &Recovery, double Until)
+                                                const FMythicRecovery &Recovery, double Until, bool bNextPulse)
     : Health(Saved.Health.Value), Shield(Saved.Shield.Value) {
     if (Statuses.IsEmpty()) {
         Health = Recovery.Read(Saved.Health, Until, Saved.MaxHealth, &FMythicRecovery::FChange::Health);
@@ -79,11 +79,16 @@ FMythicStatusProjection::FMythicStatusProjection(const FMythicConditionValues &S
         const double Start = Next[First];
         Limit = FMath::Min(Limit, Group.Remaining);
         Recover(Start);
-        const auto Payment = Origin
+        const auto Cost = Origin
             ? FMythicTargetDamageRules{*Origin}.ProjectPulse(Statuses, Group, Settings, Shield, Start, Limit)
             : FMythicDamagePayment{};
-        const float Paid = Payment.Total;
-        const float Absorbed = Payment.Shield;
+        if (bNextPulse) {
+            DueGroup = First;
+            Payment = Cost;
+            return;
+        }
+        const float Paid = Cost.Total;
+        const float Absorbed = Cost.Shield;
         double Last = FMath::Max(0., FMath::CeilToDouble((Limit - Start) / Group.Period) - 1.);
         const double ShieldGain = Saved.Shield.PerSecond * Group.Period;
         if (Origin && Origin->bShield && Paid > 0.f && Last > 0.) {
@@ -99,16 +104,17 @@ FMythicStatusProjection::FMythicStatusProjection(const FMythicConditionValues &S
             if (Offset > 0. && Absorbed < Paid && Origin && Origin->bShield) return Absorbed;
             return static_cast<float>(FMath::Clamp(Shield + Offset * (ShieldGain - Absorbed), 0., static_cast<double>(Saved.MaxShield)));
         };
-        const double Damage = Payment.Health();
+        const double Damage = Cost.Health();
         const double Loss = Damage - Regen * Group.Period;
         const double Before = Health;
         const double Fatal = Before <= Damage ? 0. : Loss > 0. ? FMath::CeilToDouble((Before - Damage) / Loss) : Last + 1.;
         if (Fatal <= Last) {
-            LethalGroup = First;
+            DueGroup = LethalGroup = First;
             Elapsed = Start + Fatal * Group.Period;
             Next[First] = Elapsed;
             Health = static_cast<float>(Before - Fatal * Loss);
             Shield = ShieldBefore(Fatal);
+            Payment = Cost;
             return;
         }
         Elapsed = Start + Last * Group.Period;

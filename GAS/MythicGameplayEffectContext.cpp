@@ -28,6 +28,7 @@ FMythicTerminalKill FMythicTerminalKill::Capture(AActor *Source, AActor *Victim)
     Kill.Victim = Victim;
     if (Victim) {
         Kill.Location = Victim->GetActorLocation();
+        Kill.VictimId = UMythicCombatRelationshipLibrary::ResolveEntityId(Victim);
         if (const auto *Npc = Cast<AMythicNpcHusk>(Victim)) {
             Kill.Activation = Npc->GetActivation();
             Kill.NpcFaction = MythicCurrency::ResolveActorFactionTag(Npc);
@@ -185,6 +186,8 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
     if (Ar.IsLoading()) {
         HarmSequence = 0;
         StatusSource.Reset();
+        MassHit = nullptr;
+        MassTarget.Reset();
     }
     enum RepFlag {
         REP_Instigator,

@@ -6,10 +6,15 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 
 class AMythicNpcHusk;
+class AMythicPlayerState;
+enum class EMythicInventorySlotDomain : uint8;
 class UMythicInventoryComponent;
 class UMythicItemInstance;
 
 namespace MythicNpcPossessionTests {
+
+AMythicPlayerState *CreateWearer(FAutomationTestBase &Test, UWorld *World);
+int32 FindSlot(const UMythicInventoryComponent &Inventory, UMythicItemInstance &Item, EMythicInventorySlotDomain Domain);
 
 UMythicItemInstance *CreateGift(UGameInstance &Game, AActor &Owner, uint64 Seed = 0);
 

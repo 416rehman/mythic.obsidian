@@ -11,6 +11,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
 #include "GAS/Abilities/MythicHarvestAttackTargetData.h"
+#include "GAS/Combat/MythicStrikeTarget.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTags_GAS.h"
@@ -264,16 +265,17 @@ bool FMythicSwingContacts::Contains(const FMythicEntityId& Entity) const {
     return Entity.IsValid() && Targets.Contains(FMythicSwingTarget{Entity});
 }
 
+bool FMythicSwingContacts::Accept(const FMythicSwingTarget &Key, int32 MaxTargets, bool bResource) {
+    if (!Key.IsValid() || (MaxTargets > 0 && Count(bResource) >= MaxTargets)) return false;
+    bool bAlreadyHit;
+    Targets.Add(Key, &bAlreadyHit);
+    if (!bAlreadyHit && bResource) ++Resources;
+    return !bAlreadyHit;
+}
+
 void FMythicSwingContacts::TakeNew(TArray<FHitResult>& Hits, int32 MaxTargets) {
-    Hits.RemoveAll([&](const FHitResult& Hit) {
-        const bool bResource = Cast<UMythicResourceISM>(Hit.GetComponent()) != nullptr;
-        if (MaxTargets > 0 && Count(bResource) >= MaxTargets) return true;
-        const auto Key = FMythicSwingTarget::FromHit(Hit);
-        if (!Key.IsValid()) return true;
-        bool bAlreadyHit;
-        Targets.Add(Key, &bAlreadyHit);
-        if (!bAlreadyHit && bResource) ++Resources;
-        return bAlreadyHit;
+    Hits.RemoveAll([&](const FHitResult &Hit) {
+        return !Accept(FMythicSwingTarget::FromHit(Hit), MaxTargets, Cast<UMythicResourceISM>(Hit.GetComponent()) != nullptr);
     });
 }
 
@@ -1269,8 +1271,17 @@ void UMythicWeaponAttackAbility::HandleHitEvent(FGameplayEventData HitEvent) {
             IntersectWithCanonicalTargetHits(CanonicalHits, RequestedHits, Hits, Source);
         }
     }
-    Contacts.TakeNew(Hits, AuthorizedHitSamples[LastHitSample]->MaxTargets);
-    if (Hits.IsEmpty()) return;
+    const auto *Sample = AuthorizedHitSamples[LastHitSample];
+    Contacts.TakeNew(Hits, Sample->MaxTargets);
+    TConstArrayView<FMythicMassContact> MassHits;
+    if (PendingContacts && PendingContacts->Sample == Sample && ActiveSourceDomain == EMythicAttackSourceDomain::Weapon) {
+        auto &Confirmed = PendingContacts->Hits;
+        Confirmed.RemoveAll([&](const FMythicMassContact &Contact) {
+            return !Contacts.Accept({Contact.Target.Id}, Sample->MaxTargets, false);
+        });
+        MassHits = Confirmed;
+    }
+    if (Hits.IsEmpty() && MassHits.IsEmpty()) return;
 
     TArray<TPair<AActor *, FMythicHarvestResult>, TInlineAllocator<4>> AcceptedHarvests;
     const UAttackFragment *AttackFragment = ResolveAttackFragment(
@@ -1311,14 +1322,14 @@ void UMythicWeaponAttackAbility::HandleHitEvent(FGameplayEventData HitEvent) {
         return true;
     });
 
-    if (!Hits.IsEmpty() && IsActive()) {
+    if ((!Hits.IsEmpty() || !MassHits.IsEmpty()) && IsActive()) {
         // An accepted harvest already settled its tool cost. Combat pays at most once across all samples.
         if (!bWearPaid && !TryApplySourceDurabilityWear(GetDefault<UMythicCombatSettings>()->WeaponWearPerHit)) {
             FinishAttack(true);
             return;
         }
         bWearPaid = true;
-        ApplyDamageContainerNative(MythicWeaponDamage::MakeDamageContainer(), Hits, {}, -1, false);
+        ApplyDamageContainerNative(MythicWeaponDamage::MakeDamageContainer(), Hits, {}, -1, false, MassHits);
     }
 
     // After the swing's wear and damage have settled, so a rune answering a bite never runs inside the harvest

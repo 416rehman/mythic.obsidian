@@ -335,10 +335,10 @@ float UMythicStatusRegistry::RollScaledMagnitude(const FRollDefinition &Range, i
     return SampleMagnitude(MagnitudeRange(Range, Level, 0.f, SourceMultiplier), Roll01);
 }
 
-namespace {
-class FStatusApplierStats {
+class FMythicStatusApplierStats {
 public:
-    FStatusApplierStats(const AActor *Instigator, const FGameplayEffectContextHandle &Context,
+    explicit FMythicStatusApplierStats(const FMythicStrikeStats &Source) : Stats(&Source) {}
+    FMythicStatusApplierStats(const AActor *Instigator, const FGameplayEffectContextHandle &Context,
                         const UAbilitySystemComponent *ResolvedASC = nullptr) {
         const auto *Source = FMythicGameplayEffectContext::ExtractEffectContext(Context);
         if (Source && Source->ActionSnapshot && Source->ActionSnapshot->Source) {
@@ -356,6 +356,11 @@ public:
 
     bool Read(const FGameplayAttribute &Attribute, float &OutRaw) const {
         OutRaw = 0.0f;
+        if (Stats) {
+            if (!Attribute.IsValid()) return false;
+            OutRaw = Stats->Read(Attribute);
+            return true;
+        }
         if (Snapshot) {
             return Snapshot->EvaluateStat(Attribute, *SourceTags, TargetTags, OutRaw);
         }
@@ -398,6 +403,7 @@ public:
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
 
 private:
+    const FMythicStrikeStats *Stats = nullptr;
     const UAbilitySystemComponent *ASC = nullptr;
     const FMythicAbilityActionSource *Snapshot = nullptr;
     FGameplayTagContainer Scratch;
@@ -405,6 +411,7 @@ private:
     const FGameplayTagContainer *TargetTags = &FGameplayTagContainer::EmptyContainer;
 };
 
+namespace {
 float CombineControlMagnitudes(const UAbilitySystemComponent *ASC, const FGameplayTag &StateTag, float FallbackMagnitude, bool bBonus) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ControlMagnitudes);
     if (!ASC || !StateTag.IsValid()) {
@@ -429,21 +436,21 @@ float CombineControlMagnitudes(const UAbilitySystemComponent *ASC, const FGamepl
 
 bool UMythicStatusRegistry::TryReadApplierStat(const AActor *Instigator, const FGameplayAttribute &Attribute,
                                                float &OutRaw, const FGameplayEffectContextHandle &SourceContext) {
-    return FStatusApplierStats(Instigator, SourceContext).Read(Attribute, OutRaw);
+    return FMythicStatusApplierStats(Instigator, SourceContext).Read(Attribute, OutRaw);
 }
 
 float UMythicStatusRegistry::ResolveApplierMultiplier(const AActor *Instigator, const FGameplayAttribute &Attribute,
                                                       const FGameplayEffectContextHandle &SourceContext) {
-    return FStatusApplierStats(Instigator, SourceContext).Multiplier(Attribute);
+    return FMythicStatusApplierStats(Instigator, SourceContext).Multiplier(Attribute);
 }
 
 float UMythicStatusRegistry::ResolveApplierBonus(const AActor *Instigator, const FGameplayAttribute &Attribute,
                                                  const FGameplayEffectContextHandle &SourceContext) {
-    return FStatusApplierStats(Instigator, SourceContext).Bonus(Attribute);
+    return FMythicStatusApplierStats(Instigator, SourceContext).Bonus(Attribute);
 }
 
 float UMythicStatusRegistry::ResolveApplierPowerMultiplier(const AActor *Instigator, const FGameplayEffectContextHandle &SourceContext) {
-    return FStatusApplierStats(Instigator, SourceContext).PowerMultiplier();
+    return FMythicStatusApplierStats(Instigator, SourceContext).PowerMultiplier();
 }
 
 float UMythicStatusRegistry::GetControlReductionMultiplier(const UAbilitySystemComponent *TargetASC, FGameplayTag StateTag, float FallbackMagnitude) {
@@ -556,11 +563,18 @@ bool UMythicStatusRegistry::PrepareStatusPeriod(FGameplayEffectSpec &Spec, UAbil
 
 FMythicStatusRoll::FMythicStatusRoll(const UMythicStatusEffectDefinition &Definition, const FGameplayEffectContextHandle &SourceContext,
                                       float DurationOverride, int32 StackLimit, int32 Stacks, const AActor *Instigator, const UAbilitySystemComponent *Source)
+    : FMythicStatusRoll(Definition, FMythicStatusApplierStats(Instigator, SourceContext, Source), DurationOverride, StackLimit, Stacks) {}
+
+FMythicStatusRoll::FMythicStatusRoll(const UMythicStatusEffectDefinition &Definition, const FMythicStrikeStats &Source,
+                                      float DurationOverride, int32 StackLimit, int32 Stacks)
+    : FMythicStatusRoll(Definition, FMythicStatusApplierStats(Source), DurationOverride, StackLimit, Stacks) {}
+
+FMythicStatusRoll::FMythicStatusRoll(const UMythicStatusEffectDefinition &Definition, const FMythicStatusApplierStats &Applier,
+                                      float DurationOverride, int32 StackLimit, int32 Stacks)
     : Limit(StackLimit), Operation(Definition.ControlOperation) {
     // The FName index can differ between peers.
     const FNameBuilder StatusName(Definition.StatusType.GetTagName());
     StatusHash = GetTypeHash(StatusName.ToView());
-    const FStatusApplierStats Applier(Instigator, SourceContext, Source);
     const auto &Settings = *Applier.Settings;
     MaxReduction = Settings.MaxControlReduction;
     const bool bFull = Limit > 0 && Stacks >= Limit;

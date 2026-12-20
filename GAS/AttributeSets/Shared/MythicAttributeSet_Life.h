@@ -9,6 +9,10 @@
 
 class UMythicStatusEffectDefinition;
 struct FMythicTerminalKill;
+struct FMythicMassContact;
+struct FMythicStrikeTarget;
+struct FMythicStatusSpill;
+namespace MythicMassCombat { struct FReceipt; }
 
 UENUM(BlueprintType)
 enum class EMythicLethalOutcome : uint8 {
@@ -101,6 +105,11 @@ public:
     // where the damage execution records what the hit turned out to be.
     static void AppendHitTags(const FGameplayEffectContextHandle &Context, FGameplayTagContainer &OutTags);
 
+    static void ReportMassPulse(AActor &Source, const FMythicStrikeTarget &Target,
+        const MythicMassCombat::FReceipt &Receipt, const FMythicStatusSpill &Pulse);
+    static void ReportMassHit(UAbilitySystemComponent &Source, const FGameplayEffectSpec *Spec,
+        const FMythicMassContact &Contact, const MythicMassCombat::FReceipt &Receipt, const FMythicStatusSpill *Pulse = nullptr);
+
     void SendEventToInstigator(const FGameplayEffectModCallbackData &Data, AActor *Instigator, UAbilitySystemComponent *InstigatorASC,
                                UAbilitySystemComponent *OwnerASC,
                                FGameplayTag EventTag, float Magnitude, const FMythicTerminalKill *TerminalKill = nullptr);
@@ -108,6 +117,10 @@ public:
                           float Magnitude);
     virtual void PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) override;
 
+private:
+    static void DispatchHit(UAbilitySystemComponent &Source, FGameplayEventData &Event, const FMythicTerminalKill *Kill);
+
+public:
     static bool ComputeOutOfHealthLatch(float NewHealth);
 
     /** Returns the finite, positive health amount actually removed after clamping. */

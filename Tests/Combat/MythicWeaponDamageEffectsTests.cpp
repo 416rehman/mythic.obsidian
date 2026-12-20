@@ -327,7 +327,7 @@ bool FMythicWeaponDamageDirectTargetDispatchTest::RunTest(
         TArray<FHitResult>{HitA, HitB},
         TArray<AActor *>(),
         -1,
-        false);
+        false, {});
 
     const float DealtA = 200.0f - VictimAASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
     const float DealtB = 200.0f - VictimBASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());

@@ -15,6 +15,7 @@ class UMythicAbilityTagRelationshipMapping;
 class AMythicPlayerController;
 class UAttackFragment;
 class FMythicHarmScope;
+struct FMythicMassContact;
 
 UENUM(BlueprintType)
 enum class EMythicAbilityActivationPolicy : uint8 {
@@ -42,6 +43,8 @@ class MYTHIC_API UMythicGameplayAbility : public UGameplayAbility {
 
     friend class FMythicHarmScope;
     mutable FMythicHarmScope *ActiveHarmScope = nullptr;
+    TArray<FActiveGameplayEffectHandle> ApplyConfirmedDamage(const FMythicDamageContainerSpec &ContainerSpec,
+        TConstArrayView<FMythicMassContact> MassContacts);
     mutable TOptional<bool> bHasGrantHooks;
     mutable uint64 HarmSequence = 0;
     mutable FGameplayTagContainer CachedContextTags;
@@ -102,7 +105,8 @@ protected:
         const TArray<FHitResult> &HitResults,
         const TArray<AActor *> &TargetActors,
         int32 OverrideGameplayLevel,
-        bool bApplySourceWear);
+        bool bApplySourceWear,
+        TConstArrayView<FMythicMassContact> MassContacts = {});
 
     /** Applies authoritative wear to the exact live item fragment that granted this ability. */
     bool TryApplySourceDurabilityWear(int32 Amount);

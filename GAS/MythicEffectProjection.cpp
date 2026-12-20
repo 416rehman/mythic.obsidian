@@ -127,7 +127,9 @@ bool FMythicReactionProjection::Translate(const FMythicTriggerSpec& Rule, FText&
     return true;
 }
 
-UE::MassAbilities::FEffectPolicy FMythicEffectProjection::LifetimeOf(const UGameplayEffect& Def) {
+#endif
+
+UE::MassAbilities::FEffectPolicy MythicEffectTranslation::LifetimeOf(const UGameplayEffect& Def) {
     using namespace UE::MassAbilities;
     FEffectPolicy Policy;
     switch (Def.DurationPolicy) {
@@ -163,9 +165,10 @@ UE::MassAbilities::FEffectPolicy FMythicEffectProjection::LifetimeOf(const UGame
     return Policy;
 }
 
+#if WITH_EDITOR || WITH_DEV_AUTOMATION_TESTS
 namespace MythicEffectTranslation {
 void BindLifetime(const UGameplayEffect& Effect, FMassEffectSpec& Buff) {
-    const auto Policy = FMythicEffectProjection::LifetimeOf(Effect);
+    const auto Policy = LifetimeOf(Effect);
     Buff.Lifetime = EMassEffectLifetime(Policy.Lifetime);
     Buff.Group = EMassEffectGrouping(Policy.Group);
     Buff.Limit = Policy.Limit;

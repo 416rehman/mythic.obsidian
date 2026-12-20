@@ -415,7 +415,7 @@ void UMythicGA_Skill::ApplyStatus(const TArray<FHitResult> &Hits, AActor *Instig
             continue;
         }
         // The resistance gate a weapon proc passes through, so a skill cannot ignore what a proc respects.
-        const float Survives = UMythicGA_Triggered::SurviveChanceFromResistance(
+        const float Survives = MythicCombat::SurviveChanceFromResistance(
             UMythicGA_Triggered::GetStatusResistance(Target, Status));
         if (!MythicCombat::RollSucceeds(Survives, Rolls.Roll(MythicCombat::ERollLane::ResistSkillStatus))) {
             continue;

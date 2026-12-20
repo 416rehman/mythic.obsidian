@@ -1,6 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "GameplayEffectTypes.h"
+#include "World/Entity/MythicEntityId.h"
 #include "MythicAbilityWindowTypes.generated.h"
 
 UENUM(BlueprintType)
@@ -40,6 +41,8 @@ struct FMythicAbilitySignal {
     UPROPERTY(BlueprintReadOnly) FName Name;
     UPROPERTY(BlueprintReadOnly) TObjectPtr<AActor> Source;
     UPROPERTY(BlueprintReadOnly) TObjectPtr<AActor> Target;
+    /** Server identity survives removal of the defeated character's body. */
+    UPROPERTY(BlueprintReadOnly) FMythicEntityId TargetId;
     UPROPERTY(BlueprintReadOnly) TObjectPtr<AActor> Actor;
     UPROPERTY(BlueprintReadOnly) FVector Location = FVector::ZeroVector;
     UPROPERTY(BlueprintReadOnly) FVector PreviousLocation = FVector::ZeroVector;

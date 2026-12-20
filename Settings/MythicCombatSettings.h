@@ -161,6 +161,14 @@ struct FMythicPoiseRules {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise")
     TMap<FGameplayTag, float> StanceScale;
 
+    float Threshold(float Poise, float Strength, float Armor, float Strain, const FGameplayTagContainer &Tags) const {
+        float Value = (Poise + Strength * PerStrength + Armor * PerArmor) * (1.f - Strain * StrainWeight);
+        for (const auto &Tag : Tags) {
+            if (const float *Scale = StanceScale.Find(Tag)) Value *= *Scale;
+        }
+        return Value;
+    }
+
     float DirectionScale(float Facing) const {
         return Facing < 0.f ? FMath::Lerp(FlankScale, RearScale, -Facing) : FMath::Lerp(FlankScale, 1.f, Facing);
     }
@@ -308,7 +316,11 @@ struct FMythicImpactEquipment {
     UPROPERTY(EditAnywhere, Category = "Equipment")
     TSoftObjectPtr<UItemDefinition> Item;
 
-    /** Add decisions for hits by the wearer or against the wearer. Use contact time. Removing a rule restores the normal roll. */
+    /** Restrict these decisions to developer play sessions with the equipment preview enabled. Leave off for normal play. */
+    UPROPERTY(EditAnywhere, Category = "Equipment")
+    bool bPreviewOnly = false;
+
+    /** Decide results at contact for hits by or against the wearer. Removing a rule restores the normal roll. */
     UPROPERTY(EditAnywhere, Category = "Equipment", meta = (TitleProperty = "{Outcome}  {Decision}"))
     TArray<FMassAbilityOutcome> Outcomes;
 };
@@ -363,9 +375,14 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Damage", meta = (Categories = "GAS.Hit"))
     TMap<FGameplayTag, FMythicDamageOriginRules> DamageOrigins;
 
-    /** Server rules for Mythic.Abilities.Equipment. Add one row per item in this play test. Changes take effect in the next session. */
-    UPROPERTY(Config, EditAnywhere, Category = "Abilities|Play Test", meta = (TitleProperty = "Item"))
+    /** One row per item. The server applies its rules while an intact copy is equipped. Changes take effect next session. */
+    UPROPERTY(Config, EditAnywhere, Category = "Abilities|Equipment", meta = (TitleProperty = "Item"))
     TArray<FMythicImpactEquipment> ImpactEquipment;
+
+    /** Rules shared by all combatants. Filter by source, target, action or world tags to react to talents, effects and conditions.
+     * A rule with no conditions applies on every hit. Removing a rule leaves the normal rolls and other grants in place. */
+    UPROPERTY(Config, EditAnywhere, Category = "Abilities|Combat", meta = (TitleProperty = "{Outcome}  {Decision}"))
+    TArray<FMassAbilityOutcome> ImpactOutcomes;
 
     /** Ordered tag rules that classify settled hits and kills into EMythicActionCategory for LivingWorld incidents and witnesses. First matching row wins; unmatched combat defaults to Melee. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Action Category", meta = (TitleProperty = "Tag"))
