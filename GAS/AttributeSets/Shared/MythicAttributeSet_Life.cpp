@@ -324,8 +324,7 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
                 }
                 if (Source && InstigatorASC && StrainWeight > 0.f) {
                     if (auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(Victim->GetWorld())) {
-                        LivingWorld->RecordEncounterDamage(*InstigatorASC, *ASC,
-                            (HealthLost / FMath::Max(1.0f, GetMaxHealth())) * StrainWeight, bLethal);
+                        LivingWorld->RecordEncounterDamage(*InstigatorASC, *ASC, HealthLost, GetMaxHealth(), StrainWeight, bLethal);
                     }
                 }
             }

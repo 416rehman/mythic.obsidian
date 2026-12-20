@@ -82,22 +82,37 @@ FIncidents::FParticipant FIncidents::Participant(AActor *Actor) {
 }
 
 FIncidents::FKey FIncidents::KeyFor(AActor *Source, AActor &Target, const FMythicEntityId &SourceId) const {
+    FParticipant From = Participant(Source);
+    if (SourceId.IsValid()) From = FParticipant{SourceId};
+    return KeyFor(From, Participant(&Target), Target.GetActorLocation(),
+        FMythicLifeRules::ResolveMassEntity(Target.GetWorld(), &Target));
+}
+
+FIncidents::FKey FIncidents::KeyFor(const FParticipant &Source, const FParticipant &Victim,
+        const FVector &Location, FMassEntityHandle Entity) const {
     FKey Key;
-    if (SourceId.IsValid()) Key.Source.Id = SourceId;
-    else Key.Source = Participant(Source);
-    if (const auto *World = LivingWorld.Get()) {
-        if (const auto *Grid = World->GetTerritoryGrid()) Key.Cell = Grid->WorldToCell(Target.GetActorLocation());
-    }
-    const auto Entity = FMythicLifeRules::ResolveMassEntity(Target.GetWorld(), &Target);
-    if (Entity.IsSet()) {
-        const auto *Mass = Target.GetWorld()->GetSubsystem<UMassEntitySubsystem>();
-        if (Mass && Mass->GetEntityManager().IsEntityValid(Entity)) {
-            const auto &Manager = Mass->GetEntityManager();
-            if (const auto *Group = Manager.GetFragmentDataPtr<FMythicGroupFragment>(Entity)) Key.Victim.Group = Group->GroupId;
+    Key.Source = Source;
+    const auto *Living = LivingWorld.Get();
+    if (Living) {
+        if (const auto *Grid = Living->GetTerritoryGrid()) Key.Cell = Grid->WorldToCell(Location);
+        if (Entity.IsSet()) {
+            const auto *Mass = Living->GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+            if (Mass && Mass->GetEntityManager().IsEntityValid(Entity)) {
+                if (const auto *Group = Mass->GetEntityManager().GetFragmentDataPtr<FMythicGroupFragment>(Entity)) {
+                    Key.Victim.Group = Group->GroupId;
+                }
+            }
         }
     }
-    if (!Key.Victim.Group) Key.Victim = Participant(&Target);
+    if (!Key.Victim.Group) Key.Victim = Victim;
     return Key;
+}
+
+FHitRollKey FIncidents::Reserve(UWorld &World, const FMythicEntityId &Source, const FMassVictim &Victim) {
+    Bind(World);
+    if (!Clock.IsValid() || Window <= 0.) return {FGuid::NewGuid(), 0};
+    const auto Id = Touch(KeyFor({Source}, {Victim.Id}, Victim.Location, Victim.Entity), Clock->GetWorldTime());
+    return {Id, Active.FindChecked(Id).Attempts++};
 }
 
 void FIncidents::Bind(UWorld &World) {
@@ -165,18 +180,8 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
     }
 
     const auto *Living = LivingWorld.Get();
-    const auto *FactionDB = Living ? Living->GetFactionDatabase() : nullptr;
-    Row->Subject = Row->Key.Victim.Group ? Participant(&Victim).Id : Row->Key.Victim.Id;
-    Row->SourceFaction = Source ? MythicCurrency::ResolveActorFaction(Source, FactionDB)
-                                : MythicCurrency::ResolveNpcFaction(World, Row->Key.Source.Id);
-    Row->TargetFaction = MythicCurrency::ResolveActorFaction(&Victim, FactionDB);
-    ++Row->Hits;
-    Row->Damage += HealthLost;
-    Row->ActionCategory = ActionCategory;
-    const double Now = Clock->GetWorldTime();
-    if (Strike) *Strike = {Id, Now};
-    Refresh(Id, *Row, Now);
-
+    const auto Faction = MythicCurrency::ResolveActorFaction(&Victim, Living ? Living->GetFactionDatabase() : nullptr);
+    RecordImpact(Id, Participant(&Victim).Id, Faction, Source, HealthLost, ActionCategory, Strike);
     auto *Npc = Cast<AMythicNpcHusk>(&Victim);
     auto *Threats = World.GetSubsystem<UMythicPublicThreatSubsystem>();
     const auto *Player = CombatPlayer(Source);
@@ -192,7 +197,49 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
         return;
     }
     if (!Npc || Npc->Health().IsPracticeTarget()) return;
+    const auto *Asc = Npc->GetAbilitySystemComponent();
+    ReviewAssault(Id, Source, Npc, Npc->GetRoleTag(), Asc && Asc->HasMatchingGameplayTag(TAG_NPC_HUNTABLE), bLethal);
+}
 
+void FIncidents::RecordImpact(FGuid Id, const FMythicEntityId &Victim, FMythicFactionId Faction, AActor *Source,
+        float HealthLost, EMythicActionCategory ActionCategory, FStrikeReceipt *Strike) {
+    auto *Row = &Active.FindChecked(Id);
+    UWorld &World = *Clock->GetWorld();
+    const auto *Living = LivingWorld.Get();
+    const auto *FactionDB = Living ? Living->GetFactionDatabase() : nullptr;
+    Row->Subject = Row->Key.Victim.Group ? Victim : Row->Key.Victim.Id;
+    Row->SourceFaction = Source ? MythicCurrency::ResolveActorFaction(Source, FactionDB)
+                                : MythicCurrency::ResolveNpcFaction(World, Row->Key.Source.Id);
+    Row->TargetFaction = Faction;
+    ++Row->Hits;
+    Row->Damage += HealthLost;
+    Row->ActionCategory = ActionCategory;
+    const double Now = Clock->GetWorldTime();
+    if (Strike) *Strike = {Id, Now};
+    Refresh(Id, *Row, Now);
+}
+
+void FIncidents::Accept(const FHitRollKey &Roll, const FMassVictim &Victim, float HealthLost, bool bLethal,
+        EMythicActionCategory Category, AActor *Source) {
+    if (HealthLost <= 0.f || !Clock.IsValid()) return;
+    auto *Row = Active.Find(Roll.IncidentId);
+    if (!Row || Row->Key.Source.Id == Victim.Id || (!Row->Key.Victim.Group && Row->Key.Victim.Id != Victim.Id)) return;
+    RecordImpact(Roll.IncidentId, Victim.Id, Victim.Faction, Source, HealthLost, Category, nullptr);
+    if (Victim.bPractice) return;
+    if (Source) {
+        ReviewAssault(Roll.IncidentId, Source, nullptr, Victim.Role, Victim.bHuntable, bLethal);
+    } else if (auto *Threats = Clock->GetWorld()->GetSubsystem<UMythicPublicThreatSubsystem>()) {
+        Threats->RecordHarm(Row->Key.Source.Id, Victim.Id);
+    }
+}
+
+void FIncidents::ReviewAssault(FGuid Id, AActor *Source, AActor *Victim, FGameplayTag Role, bool bHuntable, bool bLethal) {
+    const auto *Player = CombatPlayer(Source);
+    if (!Player) return;
+    UWorld &World = *Clock->GetWorld();
+    const auto *Living = LivingWorld.Get();
+    const auto *Row = &Active.FindChecked(Id);
+    auto *Threats = World.GetSubsystem<UMythicPublicThreatSubsystem>();
     const auto *Registry = World.GetSubsystem<UMythicPlayerRegistrySubsystem>();
     const auto *Key = Registry ? Registry->FindKeyForObject(Player) : nullptr;
     FString Unregistered;
@@ -202,10 +249,7 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
     }
     if (Key->IsEmpty()) return;
     auto &Review = Reviews.FindOrAdd(Id);
-    const FGameplayTag Role = Npc->GetRoleTag();
-    const auto *Asc = Npc->GetAbilitySystemComponent();
-    const bool bExempt = (Asc && Asc->HasMatchingGameplayTag(TAG_NPC_HUNTABLE))
-        || IsOutlawTarget(Row->TargetFaction, Role, Living);
+    const bool bExempt = bHuntable || IsOutlawTarget(Row->TargetFaction, Role, Living);
     const auto Grade = ClassifyNpcViolence(bExempt, Review.bNpcInitiated);
     if (Review.Disposition == EMythicViolenceDisposition::None || Review.bPublicThreatPrecededAttack) {
         Review.bPublicThreatPrecededAttack = Threats && Threats->CanDefendAgainstThreat(Row->Subject, *Key);
@@ -225,7 +269,7 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
 
     FMythicActionEvent Attack;
     Attack.Perpetrator = Source;
-    Attack.Victim = Npc;
+    Attack.Victim = Victim;
     Attack.PerpPlayerKey = *Key;
     Attack.VictimFactionOverride = Input.TargetFaction;
     Attack.CrimeJurisdictionOverride = Input.TerritorialFaction;
@@ -235,7 +279,7 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
     Attack.ViolenceDisposition = Input.Disposition;
     Attack.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
     Attack.CategoryFlags = EMythicEventCategory::Combat;
-    Attack.ActionCategory = ActionCategory;
+    Attack.ActionCategory = Row->ActionCategory;
     Attack.CrimeKind = Crime;
     Attack.bFactionLawEvaluated = Law != nullptr;
     Attack.FactionLawDecision = MoveTemp(Decision);
@@ -330,8 +374,15 @@ void FIncidents::Flush() {
 
 FIncidentOutcome FIncidents::CloseDeath(AActor *Killer, AActor &Victim, const FMythicEntityId &SourceId) {
     Bind(*Victim.GetWorld());
+    return CloseDeath(KeyFor(Killer, Victim, SourceId), Participant(&Victim));
+}
+
+FIncidentOutcome FIncidents::CloseDeath(const FMythicEntityId &Source, const FMassVictim &Victim) {
+    return CloseDeath(KeyFor({Source}, {Victim.Id}, Victim.Location, Victim.Entity), {Victim.Id});
+}
+
+FIncidentOutcome FIncidents::CloseDeath(const FKey &Key, const FParticipant &Dead) {
     FIncidentOutcome Outcome;
-    const auto Key = KeyFor(Killer, Victim, SourceId);
     Outcome.KillerId = Key.Source.Id;
     if (const FGuid *Id = ByPair.Find(Key)) {
         Outcome.IncidentId = *Id;
@@ -344,7 +395,6 @@ FIncidentOutcome FIncidents::CloseDeath(AActor *Killer, AActor &Victim, const FM
         }
     }
     if (!Outcome.IncidentId.IsValid()) Outcome.IncidentId = FGuid::NewGuid();
-    const FParticipant Dead = Participant(&Victim);
     CloseFor(Dead);
     if (Key.Victim.Group) CloseFor(Key.Victim);
     return Outcome;

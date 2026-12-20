@@ -63,6 +63,15 @@ FMythicEncounterAssessment MythicEncounter::Assess(float Threat, float Pressure,
     return {Advantage, Risk};
 }
 
+MythicEncounter::FWound::FWound(float HealthLost, float MaximumHealth, float Weight, bool bLethal) {
+    const float Share = FMath::Min(1.f, (HealthLost / FMath::Max(1.f, MaximumHealth)) * Weight);
+    if (Share <= 0.f) return;
+    const auto &Tuning = GetTuning();
+    Attacker = AttackerStrain(Share, bLethal, Tuning);
+    Victim = VictimStrain(Share, Tuning);
+    HerdThreat = HerdThreatFromWound(Share, Tuning);
+}
+
 float MythicEncounter::VictimStrain(float HealthLostFraction, const FMythicEncounterTuning &Tuning) {
     return Tuning.Strain.VictimPerHealthLost * FMath::Clamp(HealthLostFraction, 0.0f, 1.0f);
 }

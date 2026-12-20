@@ -28,6 +28,7 @@ enum class EMythicEntityRetirementResult : uint8 {
 
 enum class EMythicHuskDemand : uint8 { Strike, Hit, Effect, Approach };
 
+namespace MythicMassCombat { class FCombat; }
 class AMythicNpcHusk;
 struct FMassEntityManager;
 class AMythicPlayerState;
@@ -135,7 +136,7 @@ public:
     bool CanRespond(const FMassEntityView& View, const FMythicEntityId& Expected, double Now) const;
     bool ReadNpcNeeds(const FMassEntityView &View, const FMythicEntityId &Expected, double Now, float &Hunger, float &Thirst) const;
     void RecordEncounterDamage(UAbilitySystemComponent &Attacker, UAbilitySystemComponent &Defender,
-                               float HealthLostFraction, bool bLethal);
+                               float HealthLost, float MaximumHealth, float Weight, bool bLethal);
     float ReadRecentEncounterStrain(const AActor &Actor, const UAbilitySystemComponent *ASC = nullptr) const;
     TConstArrayView<const FMythicNpcProfile *> FindWildKinds(EMythicBiome Biome) const;
     TConstArrayView<const FMythicNpcProfile *> GetDomesticKinds() const { return Kinds->Domestic; }
@@ -147,6 +148,7 @@ public:
     FMythicEncounterVitals ReadBodyVitals(FMassEntityHandle Entity, const FMythicConditionFragment &Row, double Now) const;
     bool ReadBodyCondition(FMassEntityHandle Entity, const FMythicEntityId &Expected, FMythicCondition &Out) const;
 
+    MythicMassCombat::FCombat &MassCombat();
     AMythicNpcHusk *FindHusk(FMassEntityHandle Entity) const;
     AMythicNpcHusk *ClaimHit(FMassEntityHandle Entity, const FMythicEntityId &Expected);
     bool RequestHusk(FMassEntityHandle Entity, const FMythicEntityId &Expected, EMythicHuskDemand Priority,
@@ -301,6 +303,8 @@ private:
     };
     TSparseArray<FBodyStatusSpill> BodyStatusSpills;
     friend class UMythicConditionObserver;
+    friend class MythicMassCombat::FCombat;
+    TPimplPtr<MythicMassCombat::FCombat> Combat;
     bool FreeBodyStatusSpill(FMassEntityHandle Entity, int32 Slot);
     struct FHuskRequest {
         FMythicEntityId Expected;

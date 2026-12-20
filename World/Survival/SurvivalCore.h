@@ -34,6 +34,10 @@ struct FSurvivalThresholds {
         OverheatedExit = FMath::Max(0.f, OverheatedEnter - Band);
     }
 
+    uint8 InitialFoodState(float Value, float Maximum) const {
+        return Maximum > 0.f && Value / Maximum > WellFedEnter ? ESSB_WellFed : ESSB_None;
+    }
+
     float WellFedEnd(float Maximum) const {
         const float Exit = WellFedExit * Maximum;
         return Exit / Maximum > WellFedExit ? std::nextafter(Exit, 0.f) : Exit;
@@ -81,6 +85,13 @@ struct FMythicSurvivalCore {
 
     static bool ResolveHighBand(bool bWasActive, float Value, float Enter, float Exit) {
         return bWasActive ? (Value > Exit) : (Value > Enter);
+    }
+
+    static uint8 ResolveGauges(float Food, float MaxFood, float Water, float MaxWater, float Warmth, float MaxWarmth,
+                               float Wetness, float MaxWetness, const FSurvivalThresholds &Thresholds, uint8 Previous) {
+        const auto Fraction = [](float Value, float Maximum) { return Maximum > 0.f ? FMath::Clamp(Value / Maximum, 0.f, 1.f) : 0.f; };
+        return ResolveStatus(Fraction(Food, MaxFood), Fraction(Water, MaxWater), Fraction(Warmth, MaxWarmth),
+                             Fraction(Wetness, MaxWetness), Thresholds, Previous);
     }
 
     static uint8 ResolveStatus(float NourishmentFrac, float HydrationFrac, float WarmthFrac, float WetnessFrac,

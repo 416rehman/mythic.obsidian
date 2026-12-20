@@ -7,12 +7,41 @@
 #include "MythicDamageApplication.generated.h"
 
 struct FMythicDamageOriginRules;
+struct FGameplayAttribute;
 
-/** Total includes damage absorbed by the shield, which still counts for stagger and threat. */
+/** Total includes shield absorption. Only health actually lost contributes to wound threat. */
 struct FMythicDamagePayment {
     float Total = 0.f;
     float Shield = 0.f;
     float Health() const { return Total - Shield; }
+};
+
+struct FMythicStrikeStats {
+    const FGameplayTagContainer &Tags;
+    TFunctionRef<float(const FGameplayAttribute &)> Read;
+};
+
+struct FMythicWeaponStrike {
+    const FMythicStrikeStats &Source;
+    const FMythicStrikeStats &Target;
+    const FGameplayTagContainer &Weapon;
+    const FGameplayTagContainer &Facets;
+    const MythicCombat::FHitRollKey &Rolls;
+    const FHitResult &Trace;
+    FVector Forward;
+    FGameplayTag Origin;
+    float Shield;
+    bool bSecondary = false;
+    float Bonus = 1.f;
+    TOptional<bool> Critical;
+};
+
+struct FMythicStrikeResult {
+    FMythicDamagePayment Payment;
+    float Force = 0.f;
+    bool bCritical = false;
+    bool bDodged = false;
+    FGameplayTag WeatherStatus;
 };
 
 struct MYTHIC_API FMythicTargetDamageRules {
@@ -45,6 +74,7 @@ public:
     void CaptureActionAttributes(const UAbilitySystemComponent* ASC,struct FMythicAbilityActionSource& Out) const;
     bool IsSourceAttribute(const FGameplayAttribute& Attribute) const;
 
+    static bool ResolveMassStrike(const UWorld &World, const FMythicWeaponStrike &Strike, FMythicStrikeResult &Result);
     static void ApplyLanding(class AMythicCharacter &Body, float Speed);
     static void ApplyWorldBoundary(AActor &Body, float Health);
     static bool CaptureStatusDefense(const FGameplayEffectSpec &Spec, const UAbilitySystemComponent &Target,

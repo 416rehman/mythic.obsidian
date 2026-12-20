@@ -620,6 +620,14 @@ namespace MythicEncounter {
     MYTHIC_API FMythicEncounterAssessment Assess(float Threat, float Pressure, float FriendlyStrength, float OpposingStrength,
                                                  const FMythicEncounterTuning &Tuning);
 
+    struct MYTHIC_API FWound {
+        float Attacker = 0.f;
+        float Victim = 0.f;
+        float HerdThreat = 0.f;
+
+        FWound(float HealthLost, float MaximumHealth, float Weight, bool bLethal);
+    };
+
     MYTHIC_API float VictimStrain(float HealthLostFraction, const FMythicEncounterTuning &Tuning);
     MYTHIC_API float AttackerStrain(float HealthRemovedFraction, bool bLethal, const FMythicEncounterTuning &Tuning);
     MYTHIC_API float DecayStrain(float Strain, double ElapsedSeconds, const FMythicEncounterTuning &Tuning);

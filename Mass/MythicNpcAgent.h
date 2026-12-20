@@ -7,6 +7,7 @@
 #include "MythicNpcAgent.generated.h"
 
 struct FMassEntityManager;
+struct FMythicDamageOriginRules;
 struct FMassEntityTemplate;
 class ALandscapeProxy;
 class UMythicLivingWorldSubsystem;
@@ -49,6 +50,8 @@ struct MYTHIC_API FMythicNpcFightFragment : public FMassFragment {
     bool bRanged = false;
 
     void Order(const FMythicEntityId& Target, double Now);
+    void RememberWound(const FMythicEntityId& Victim, const FMythicEntityId& Attacker,
+        const FMythicDamageOriginRules& Origin, float HealthLost, double Now);
     void RememberHit(const FMythicEntityId& Target, double Now, float Strength, float Duration);
     float ThreatAt(double Now) const {
         return Focus.IsValid() && RememberUntil > Now ? static_cast<float>(RememberUntil - Now) * ThreatDecay : 0.f;

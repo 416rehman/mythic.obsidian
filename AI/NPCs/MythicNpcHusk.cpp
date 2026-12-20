@@ -65,16 +65,14 @@ void AMythicNpcHusk::Prepare(const UMythicNpcKindDefinition &Defaults, bool bUna
             if (!Hit || !Hit->ResolvedDamage.bAccepted || Hit->ResolvedDamage.bDodged) return;
             const auto& Damage = Hit->ResolvedDamage;
             const auto* Rules = GetDefault<UMythicCombatSettings>()->DamageOrigins.Find(Damage.Origin);
-            if (!Rules || Rules->DamageSenseWeight <= 0.f || Rules->ThreatWeight <= 0.f) return;
+            if (!Rules || Damage.HealthLost <= 0.f) return;
             auto* Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
             if (!Mass || !Mass->GetEntityManager().IsEntityActive(Source)) return;
             auto* Fight = Mass->GetMutableEntityManager().GetFragmentDataPtr<FMythicNpcFightFragment>(Source);
             if (!Fight) return;
             const auto Attacker = Damage.bPeriodic && Hit->StatusSource.IsValid()
                 ? Hit->StatusSource : MythicCurrency::ResolveEntityId(Event->Instigator.Get());
-            if (Attacker == Data.EntityId) return;
-            Fight->RememberHit(Attacker, UMythicClockSubsystem::Now(*GetWorld()), Damage.HealthLost * Rules->ThreatWeight,
-                MythicEncounter::GetTuning().Assessment.StruckMemorySeconds * Rules->DamageSenseWeight);
+            Fight->RememberWound(Data.EntityId, Attacker, *Rules, Damage.HealthLost, UMythicClockSubsystem::Now(*GetWorld()));
         });
         ASC->OnAbilityEnded.AddWeakLambda(this, [this](const FAbilityEndedData &Event) {
             if (Event.AbilitySpecHandle == Combat.Attack) ReleaseStrike();
@@ -93,14 +91,12 @@ void AMythicNpcHusk::Prepare(const UMythicNpcKindDefinition &Defaults, bool bUna
 
 bool AMythicNpcHusk::Bind(FMassEntityHandle Entity, const FMythicIdentityFragment &Identity, int32 Level,
                            const FTransform &Transform, const FMythicCondition &Condition, bool bEquip) {
-    if (!Profile || !Condition.Subject.IsValid() || Source.IsSet() || !Entity.IsSet() || !Transform.IsValid()) return false;
+    if (!Profile || !Condition.Subject.IsValid() || Condition.Subject != Identity.GetEntityId()
+        || Source.IsSet() || !Entity.IsSet() || !Transform.IsValid()) return false;
     SetActorTransform(Transform);
     Source = Entity;
     Kind = Identity.GetKindTag();
-    Data.EntityId = Condition.Subject;
-    Data.Role = Identity.GetRoleTag();
-    Data.Assignment = Identity.GetAssignment();
-    Data.CombatLevel = Level;
+    Data = FMythicNPCData::ForCombat(Identity, Level);
     ++Activation;
     const auto Spec = Profile->MakeCombatSpec(Data, bCivilian);
     Life->BindEntityIdentity(Data.EntityId, Entity, Condition.Life.bRevivable, Spec.Job && Spec.Job->bPracticeTarget);

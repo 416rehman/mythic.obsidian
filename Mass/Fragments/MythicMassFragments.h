@@ -202,6 +202,10 @@ struct MYTHIC_API FMythicHabitatFragment : public FMassFragment {
     uint8 TerritorialRadius = 2;
     float LivestockRadius = 0.0f;
 
+    void RememberWound(float Threat) {
+        if (PackId) HerdThreat = FMath::Min(1.f, HerdThreat + Threat);
+    }
+
     float EncounterPressure() const { return FMath::Max(EcologicalPressure, HerdThreat); }
     bool IsDomestic() const { return LivestockRadius > 0.0f; }
 };

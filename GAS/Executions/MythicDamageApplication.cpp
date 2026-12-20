@@ -194,27 +194,33 @@ float TargetShield(const UAbilitySystemComponent &Target, float Captured) {
     return Captured;
 }
 
-float ResolveBlow(const FMythicPoiseRules &Rules, UAbilitySystemComponent &Target,
-                  FMythicGameplayEffectContext &Context, float Paid, FGameplayTag Weapon, bool bSecondary) {
+float StrikeForce(const FMythicPoiseRules &Rules, float Paid, FGameplayTag Weapon, bool bSecondary,
+        const FGameplayTagContainer &Facets, const FVector &Direction, const FVector &Forward) {
     float Force = Paid * Rules.ForcePerPoint;
     if (const float *Scale = Rules.ForceScale.Find(Weapon)) Force *= *Scale;
     if (bSecondary) Force *= Rules.SecondaryScale;
-    for (const FGameplayTag &Facet : Context.ActionFacets) {
+    for (const FGameplayTag &Facet : Facets) {
         if (Facet != Weapon) {
             if (const float *Scale = Rules.ForceScale.Find(Facet)) Force *= *Scale;
         }
     }
 
+    if (!Direction.IsZero() && !Forward.IsZero()) {
+        Force *= Rules.DirectionScale(MythicCombat::IncomingFacing(Direction, Forward));
+    }
+    return FMath::IsFinite(Force) ? FMath::Max(Force, 0.f) : 0.f;
+}
+
+float ResolveBlow(const FMythicPoiseRules &Rules, UAbilitySystemComponent &Target,
+                  FMythicGameplayEffectContext &Context, float Paid, FGameplayTag Weapon, bool bSecondary) {
     const AActor *Body = Target.GetAvatarActor();
     FVector Direction = MythicCombat::Travel(Context.GetHitResult()).GetSafeNormal();
     if (Direction.IsZero() && Body && Context.GetInstigator()) {
         Direction = (Body->GetActorLocation() - Context.GetInstigator()->GetActorLocation()).GetSafeNormal();
     }
     Context.ResolvedDamage.Direction = Direction;
-    if (Body && !Direction.IsZero()) {
-        Force *= Rules.DirectionScale(MythicCombat::IncomingFacing(Direction, Body->GetActorForwardVector()));
-    }
-    return FMath::IsFinite(Force) ? FMath::Max(Force, 0.f) : 0.f;
+    return StrikeForce(Rules, Paid, Weapon, bSecondary, Context.ActionFacets, Direction,
+        Body ? Body->GetActorForwardVector() : FVector::ZeroVector);
 }
 
 void EmitPaidDamage(UAbilitySystemComponent &Target, FMythicGameplayEffectContext &Context,
@@ -460,6 +466,140 @@ void UMythicDamageApplication::CaptureActionAttributes(const UAbilitySystemCompo
     Out.CaptureSourceAttributes(ASC, RelevantAttributesToCapture);
 }
 
+namespace {
+template <typename ReadStat>
+float ComposeStrike(float FinalDamage, const UMythicCombatSettings &Rules, const FMythicTargetDamageRules &Recipient,
+        const FGameplayTagContainer *SourceTags, const FGameplayTagContainer *SourceStateTags, const FGameplayTagContainer *TargetTags,
+        float OutgoingDamageMultiplier, float IncomingDamageMultiplier, float Control, bool bCritical, float BonusDamageMultiplier,
+        TConstArrayView<FGameplayEffectAttributeCaptureDefinition> Increased, TConstArrayView<FGameplayEffectAttributeCaptureDefinition> More,
+        ReadStat &&Read) {
+    const auto &Statics = MythicDamageApplicationStatics();
+    const auto CurveBonus = [&Rules](const FGameplayAttribute &Attribute, float RawBonus) {
+        return FMythicStatDiminishingRules::ApplyToBonus(Rules.StatDiminishing, Attribute, RawBonus);
+    };
+    if (bCritical) {
+        const auto &Critical = Statics.CriticalHitDamage;
+        FinalDamage = FMath::Max(0.f, FinalDamage * CurveBonus(Critical.AttributeToCapture, Read(Critical)));
+    }
+    if (BonusDamageMultiplier != 1.f) FinalDamage = FMath::Max(0.f, FinalDamage * BonusDamageMultiplier);
+    FinalDamage *= FMath::Max(0.f, OutgoingDamageMultiplier);
+    FinalDamage = Recipient.Origin.bTargetModifiers
+        ? Recipient.Scale(FinalDamage, IncomingDamageMultiplier, Control) : FinalDamage * Control;
+
+    static const FGameplayTag DebuffParent = GAS_DEBUFF;
+
+    if (TargetTags && TargetTags->HasTag(DebuffParent)) {
+        const float Bonus = Read(Statics.IncreasedDamageToEnemiesUnderStatusEffects);
+        if (Bonus != 0.0f) {
+            FinalDamage = FMath::Max(0.0f, FinalDamage * CurveBonus(Statics.IncreasedDamageToEnemiesUnderStatusEffects.AttributeToCapture, Bonus));
+        }
+    }
+
+    if (SourceStateTags && DebuffParent.IsValid() && SourceStateTags->HasTag(DebuffParent)) {
+        const float DecreasedDamageFromEnemiesUnderStatusEffects = Read(Statics.DecreasedDamageFromEnemiesUnderStatusEffects);
+        if (DecreasedDamageFromEnemiesUnderStatusEffects > 0.0f) {
+            FinalDamage = FMath::Max(0.0f, FinalDamage * FMath::Max(0.0f, 1.0f - DecreasedDamageFromEnemiesUnderStatusEffects));
+        }
+    }
+
+    if (SourceTags && SourceTags->HasTag(GAS_ABILITY_TYPE_SKILL)) {
+        const float Bonus = Read(Statics.BonusSkillDamage);
+        if (Bonus != 0.0f) {
+            FinalDamage = UMythicDamageApplication::ApplySkillDamageBonus(FinalDamage, true, CurveBonus(Statics.BonusSkillDamage.AttributeToCapture, Bonus) - 1.0f);
+        }
+    }
+
+    static const auto SuperiorTiers = FGameplayTagContainer::CreateFromArray(
+        TArray<FGameplayTag>{AI_TIER_SUPERIOR, AI_TIER_ELITE, AI_TIER_CHAMPION, AI_TIER_BOSS});
+    if (TargetTags && TargetTags->HasAny(SuperiorTiers)) {
+        const float Bonus = Read(Statics.BonusDamageToSuperiorEnemies);
+        if (Bonus != 0.0f) {
+            FinalDamage = FMath::Max(0.0f, FinalDamage * CurveBonus(Statics.BonusDamageToSuperiorEnemies.AttributeToCapture, Bonus));
+        }
+    }
+
+    {
+        const FMythicDamageComposeConfig &ComposeCfg = Rules.DamageCompose;
+        if (ComposeCfg.IsConfigured()) {
+            float SumIncreased = 0.0f;
+            for (const FGameplayEffectAttributeCaptureDefinition &Def : Increased) {
+                SumIncreased += Read(Def);
+            }
+            TArray<float, TInlineAllocator<8>> MoreMultipliers;
+            for (const FGameplayEffectAttributeCaptureDefinition &Def : More) {
+                MoreMultipliers.Add(Read(Def));
+            }
+            FinalDamage = FMath::Max(0.0f, FMythicDamageComposer::ComposeDamage(FinalDamage, SumIncreased, MoreMultipliers, ComposeCfg.MoreStackCap));
+        }
+    }
+    return FinalDamage;
+}
+
+FMythicWeatherCombatRules::FResult ApplyWeather(const UWorld *World, const UMythicCombatSettings *Settings,
+        const FGameplayTagContainer *Tags, const FMythicGameplayEffectContext *Context, float &FinalDamage) {
+    FMythicWeatherCombatRules::FResult Weather;
+    if (World && Settings->WeatherCombat.IsConfigured()) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_Weather);
+        if (const auto *Environment = World->GetSubsystem<UMythicEnvironmentSubsystem>()) {
+            const auto Sky = Environment->GetWeather();
+            if (Sky.IsValid()) {
+                Weather = FMythicWeatherCombatRules::Resolve(Settings->WeatherCombat.Mods, Sky, Tags, Context);
+                if (Weather.Multiplier != 1.f) {
+                    FinalDamage = FMath::Max(0.f, FinalDamage * Weather.Multiplier);
+                    UE_LOG(Myth, Verbose, TEXT("DamageApplication:: weather %s x%.2f -> %f"),
+                           *Sky.ToString(), Weather.Multiplier, FinalDamage);
+                }
+            }
+        }
+    }
+    return Weather;
+}
+}
+
+bool UMythicDamageApplication::ResolveMassStrike(const UWorld &World, const FMythicWeaponStrike &Strike,
+        FMythicStrikeResult &Result) {
+    Result = {};
+    const auto &Settings = *GetDefault<UMythicCombatSettings>();
+    const auto *Origin = Settings.DamageOrigins.Find(Strike.Origin);
+    if (!Origin || !Strike.Rolls.IsValid()) return false;
+    const FMythicTargetDamageRules Recipient{*Origin};
+    const auto &From = Strike.Source;
+    const auto &To = Strike.Target;
+    if (Recipient.Blocks(To.Tags.HasTag(GAS_BUFF_INVINCIBLE))) return false;
+    const auto &Stats = MythicDamageApplicationStatics();
+    const auto Read = [&](const FGameplayEffectAttributeCaptureDefinition &Key) {
+        return (Key.AttributeSource == EGameplayEffectAttributeCaptureSource::Source ? From : To).Read(Key.AttributeToCapture);
+    };
+    FMythicWeaponDamageProjection Weapon;
+    if (!MythicCombat::ResolveWeaponDamageProjection(Read(Stats.DamagePerHit), Strike.Weapon, From.Read, Weapon)) return false;
+    const MythicCombat::FHitRolls Rolls(Strike.Rolls);
+    FMythicHitIntent Critical;
+    const float Chance = From.Read(UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute());
+    if (!UMythicDamageCalculation::ResolveCapturedIntents(Strike.Rolls, {}, MakeArrayView(&Chance, 1),
+            Settings.ProbabilitySoftCap, MakeArrayView(&Critical, 1))) return false;
+    Result.bCritical = Strike.Critical.Get(Critical.bEnabled);
+    float Control = From.Tags.HasTag(GAS_BUFF_RAGE) ? 1.f + Settings.RageDamageBonus : 1.f;
+    if (To.Tags.HasTag(GAS_BUFF_FORTIFY)) Control *= FMath::Max(0.f, 1.f - Settings.FortifyDamageReduction);
+    const auto &Layout = *GetDefault<UMythicDamageApplication>();
+    const float Roll = Rolls.Damage(Weapon.EffectiveMinimumDamage, Weapon.EffectiveMaximumDamage);
+    float Amount = ComposeStrike(Roll, Settings, Recipient, &From.Tags, &From.Tags, &To.Tags,
+        Read(Stats.OutgoingDamageMultiplier), Read(Stats.IncomingDamageMultiplier), Control, Result.bCritical, Strike.Bonus,
+        Layout.IncreasedComposeCaptures, Layout.MoreComposeCaptures, Read);
+    Result.WeatherStatus = ApplyWeather(&World, &Settings, &From.Tags, nullptr, Amount).StatusBonus;
+    if (!FMath::IsFinite(Amount)) return false;
+    const float Dodge = MythicCombat::ClampProbability(Read(Stats.DodgeChance), Settings.MaxDodgeChance);
+    Result.bDodged = MythicCombat::RollSucceeds(Dodge, Rolls.Roll(MythicCombat::ERollLane::Dodge));
+    if (Result.bDodged) return true;
+    const auto *State = World.GetGameState<AMythicGameState>();
+    const float Mitigation = Origin->bArmor && State ? State->GetArmorMitigation(FMath::Max(0.f, Read(Stats.Armor))) : 0.f;
+    Result.Payment = Recipient.Settle(Amount, Mitigation, Settings.MinChipDamage, Strike.Shield);
+    if (Origin->bCanStagger && !To.Tags.HasTag(GAS_BUFF_POISE_GRACE)) {
+        Result.Force = StrikeForce(Settings.Poise, Result.Payment.Total, Weapon.WeaponClassTag, Strike.bSecondary,
+            Strike.Facets, MythicCombat::Travel(&Strike.Trace).GetSafeNormal(), Strike.Forward);
+    }
+    return true;
+}
+
 void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &ExecutionParams,
                                                       FGameplayEffectCustomExecutionOutput &OutExecutionOutput) const {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_DamageApplication);
@@ -648,118 +788,22 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
            *WeaponDamage.WeaponClassTag.ToString(),
            WeaponDamage.WeaponClassBonusMultiplier);
     }
-    // Every damage-affecting fraction below is a stacked 0.0-based bonus, so each rides its authored diminishing
-    // curve before it multiplies. A stat with no curve passes through unchanged, so this is a no-op until one is
-    // authored - the curves in UMythicCombatSettings::StatDiminishing are the brake, not this call.
-    auto CurveBonus = [Settings](const FGameplayAttribute &Attribute, float RawBonus) {
-        return FMythicStatDiminishingRules::ApplyToBonus(Settings->StatDiminishing, Attribute, RawBonus);
-    };
-
-    if (MythicContext->IsCriticalHit()) {
-        float CriticalHitDamage = 0.0f;
-        CaptureMagnitude(Statics.CriticalHitDamage, EvaluateParameters, CriticalHitDamage);
-        FinalDamage = FMath::Max(0.0f, FinalDamage * CurveBonus(UMythicAttributeSet_Offense::GetCriticalHitDamageAttribute(), CriticalHitDamage));
-        UE_LOG(Myth, Verbose, TEXT("DamageApplication:: Critical hit! Damage increased by %f Percent"), CriticalHitDamage * 100.0f);
+    float Control = 1.f;
+    if (SourceStateTags && SourceStateTags->HasTag(GAS_BUFF_RAGE)) Control *= 1.f + Settings->RageDamageBonus;
+    if (SourceStateTags && SourceStateTags->HasTag(GAS_DEBUFF_WEAKENED)) {
+        Control *= ActionSource ? ActionSource->ControlDamageMultiplier :
+            UMythicStatusRegistry::GetControlReductionMultiplier(SourceASC, GAS_DEBUFF_WEAKENED, Settings->WeakenedDamagePenalty);
     }
-
-    // A rune's one-shot multiplier is a MORE multiplier outside the compose buckets: no diminishing curve and no
-    // More stack cap, or "the next hit deals 500% more" quietly becomes less.
-    const float BonusDamageMultiplier = MythicContext->GetBonusDamageMultiplier();
-    if (BonusDamageMultiplier != 1.0f) {
-        FinalDamage = FMath::Max(0.0f, FinalDamage * BonusDamageMultiplier);
-        UE_LOG(Myth, Verbose, TEXT("DamageApplication:: bonus hit multiplier x%.3f -> %f"), BonusDamageMultiplier, FinalDamage);
-    }
-
-    FinalDamage *= OutgoingDamageMultiplier;
-
-    {
-        float StatusMult = 1.0f;
-        if (SourceTags) {
-            if (SourceStateTags->HasTag(GAS_BUFF_RAGE)) { StatusMult *= (1.0f + Settings->RageDamageBonus); }
-            if (SourceStateTags->HasTag(GAS_DEBUFF_WEAKENED)) { StatusMult *= MythicContext->ActionSnapshot ? MythicContext->ActionSnapshot->Source->ControlDamageMultiplier : UMythicStatusRegistry::GetControlReductionMultiplier(SourceASC, GAS_DEBUFF_WEAKENED, Settings->WeakenedDamagePenalty); }
-        }
-        if (Origin->bTargetModifiers) {
-            StatusMult = TargetControl(*TargetASC, TargetTags, *Settings, StatusMult);
-            FinalDamage = Recipient.Scale(FinalDamage, IncomingDamageMultiplier, StatusMult);
-        } else {
-            FinalDamage *= StatusMult;
-        }
-    }
-
-    static const FGameplayTag DebuffParent = GAS_DEBUFF;
-
-    if (TargetTags && TargetTags->HasTag(DebuffParent)) {
-        float Bonus = 0.0f;
-        CaptureMagnitude(Statics.IncreasedDamageToEnemiesUnderStatusEffects, EvaluateParameters, Bonus);
-        if (Bonus != 0.0f) {
-            FinalDamage = FMath::Max(0.0f, FinalDamage * CurveBonus(Statics.IncreasedDamageToEnemiesUnderStatusEffects.AttributeToCapture, Bonus));
-        }
-    }
-
-    if (SourceStateTags && DebuffParent.IsValid() && SourceStateTags->HasTag(DebuffParent)) {
-        float DecreasedDamageFromEnemiesUnderStatusEffects = 0.0f;
-        CaptureMagnitude(Statics.DecreasedDamageFromEnemiesUnderStatusEffects,
-                                                                   EvaluateParameters, DecreasedDamageFromEnemiesUnderStatusEffects);
-        if (DecreasedDamageFromEnemiesUnderStatusEffects > 0.0f) {
-            FinalDamage = FMath::Max(0.0f, FinalDamage * FMath::Max(0.0f, 1.0f - DecreasedDamageFromEnemiesUnderStatusEffects));
-        }
-    }
-
-    if (SourceTags && SourceTags->HasTag(GAS_ABILITY_TYPE_SKILL)) {
-        float Bonus = 0.0f;
-        CaptureMagnitude(Statics.BonusSkillDamage, EvaluateParameters, Bonus);
-        if (Bonus != 0.0f) {
-            FinalDamage = ApplySkillDamageBonus(FinalDamage, true, CurveBonus(Statics.BonusSkillDamage.AttributeToCapture, Bonus) - 1.0f);
-        }
-    }
-
-    static const auto SuperiorTiers = FGameplayTagContainer::CreateFromArray(
-        TArray<FGameplayTag>{AI_TIER_SUPERIOR, AI_TIER_ELITE, AI_TIER_CHAMPION, AI_TIER_BOSS});
-    if (TargetTags && TargetTags->HasAny(SuperiorTiers)) {
-        float Bonus = 0.0f;
-        CaptureMagnitude(Statics.BonusDamageToSuperiorEnemies, EvaluateParameters, Bonus);
-        if (Bonus != 0.0f) {
-            FinalDamage = FMath::Max(0.0f, FinalDamage * CurveBonus(Statics.BonusDamageToSuperiorEnemies.AttributeToCapture, Bonus));
-        }
-    }
-
-    {
-        const FMythicDamageComposeConfig &ComposeCfg = Settings->DamageCompose;
-        if (ComposeCfg.IsConfigured()) {
-            float SumIncreased = 0.0f;
-            for (const FGameplayEffectAttributeCaptureDefinition &Def : IncreasedComposeCaptures) {
-                float Value = 0.0f;
-                CaptureMagnitude(Def, EvaluateParameters, Value);
-                SumIncreased += Value;
-            }
-            TArray<float, TInlineAllocator<8>> MoreMultipliers;
-            for (const FGameplayEffectAttributeCaptureDefinition &Def : MoreComposeCaptures) {
-                float Value = 0.0f;
-                CaptureMagnitude(Def, EvaluateParameters, Value);
-                MoreMultipliers.Add(Value);
-            }
-            FinalDamage = FMath::Max(0.0f, FMythicDamageComposer::ComposeDamage(FinalDamage, SumIncreased, MoreMultipliers, ComposeCfg.MoreStackCap));
-            UE_LOG(Myth, Verbose, TEXT("DamageApplication:: compose ΣIncreased=%.3f MoreCount=%d -> %f"), SumIncreased, MoreMultipliers.Num(), FinalDamage);
-        }
-    }
-
-    FMythicWeatherCombatRules::FResult Weather;
-    if (World && Settings->WeatherCombat.IsConfigured()) {
-        TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_Weather);
-        if (const auto *Environment = World->GetSubsystem<UMythicEnvironmentSubsystem>()) {
-            const auto Sky = Environment->GetWeather();
-            if (Sky.IsValid()) {
-                // Action facets describe this strike. Other source states can affect the GAS captures independently.
-                const auto *Tags = SourceTags && MythicContext->ActionSnapshot ? &MythicContext->ActionFacets : SourceTags;
-                Weather = FMythicWeatherCombatRules::Resolve(Settings->WeatherCombat.Mods, Sky, Tags, MythicContext);
-                if (Weather.Multiplier != 1.f) {
-                    FinalDamage = FMath::Max(0.f, FinalDamage * Weather.Multiplier);
-                    UE_LOG(Myth, Verbose, TEXT("DamageApplication:: weather %s x%.2f -> %f"),
-                           *Sky.ToString(), Weather.Multiplier, FinalDamage);
-                }
-            }
-        }
-    }
+    if (Origin->bTargetModifiers) Control = TargetControl(*TargetASC, TargetTags, *Settings, Control);
+    FinalDamage = ComposeStrike(FinalDamage, *Settings, Recipient, SourceTags, SourceStateTags, TargetTags,
+        OutgoingDamageMultiplier, IncomingDamageMultiplier, Control, MythicContext->IsCriticalHit(), MythicContext->GetBonusDamageMultiplier(),
+        IncreasedComposeCaptures, MoreComposeCaptures, [&](const auto &Capture) {
+            float Value = 0.f;
+            CaptureMagnitude(Capture, EvaluateParameters, Value);
+            return Value;
+        });
+    const auto *WeatherTags = SourceTags && MythicContext->ActionSnapshot ? &MythicContext->ActionFacets : SourceTags;
+    const auto Weather = ApplyWeather(World, Settings, WeatherTags, MythicContext, FinalDamage);
 
     UE_LOG(Myth, Verbose, TEXT("DamageApplication:: Pre-mitigation damage: %f"), FinalDamage);
 

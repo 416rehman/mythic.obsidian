@@ -122,7 +122,7 @@ FMythicMovementProjection FMythicConditionValues::ProjectMovement(TConstArrayVie
     }
     // Nothing else can change the speed before the last immobilizing grant ends.
     if (StoppedUntil > Now) return {0.f, StoppedUntil};
-    const auto &Defaults = GetDefault<AMythicNpcHusk>()->Health();
+    const auto &Defaults = *GetDefault<UMythicLifeComponent>();
     const bool bHasted = HastedUntil > Now;
     const float Scale = Defaults.MovementScale(MovementMultiplier, Slow.Resolve(1.f - Defaults.SlowMultiplier), bHasted, false);
     return {Scale, bHasted ? FMath::Min(NextSlow, HastedUntil) : NextSlow};
@@ -191,11 +191,7 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFai
     // A full gauge with no future damage stays full regardless of its regeneration rate.
     if (Health.Value >= MaxHealth && Stamina.Value >= MaxStamina && Statuses.IsEmpty()) return true;
     if (Statuses.IsEmpty()) {
-        const auto FullAt = [](const FMythicRateAttribute &Gauge, float Cap) {
-            if (Gauge.Value >= Cap) return 0.;
-            return Gauge.PerSecond > 0.f ? (static_cast<double>(Cap) - Gauge.Value) / Gauge.PerSecond : MAX_dbl;
-        };
-        const double Full = FMath::Max(FullAt(Health, MaxHealth), FullAt(Stamina, MaxStamina));
+        const double Full = FMath::Max(Health.SecondsToFull(MaxHealth), Stamina.SecondsToFull(MaxStamina));
         return ASC.PlanRecovery(Recovery, WrittenAt, WrittenAt + Full) || Reject(TEXT("InvalidRecovery"));
     }
     return ASC.PlanRecovery(Recovery, WrittenAt, MAX_dbl, Statuses) || Reject(TEXT("InvalidRecovery"));
@@ -253,8 +249,7 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
     }
     if (!ASC.ApplyGameplayEffectSpecToSelf(*Spec.Data).WasSuccessfullyApplied() || ConditionSubject(ASC) != Subject) return false;
     const uint8 PreviousMask = IsSet() || bPlayer ? Needs.StatusMask
-        : (Initial.MaxNourishment > 0.f && Initial.Nourishment.Value / Initial.MaxNourishment > FSurvivalThresholds().WellFedEnter
-            ? ESSB_WellFed : ESSB_None);
+        : FSurvivalThresholds().InitialFoodState(Initial.Nourishment.Value, Initial.MaxNourishment);
     if (!ASC.RefreshSurvivalStates(PreviousMask) || ConditionSubject(ASC) != Subject) return false;
     if (auto *Body = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor())) {
         Body->LastStrike = {};

@@ -171,11 +171,16 @@ double FMythicCombatPresentationProjectionRules::EstimateStartingPressure(const 
             }
         }
     }
-    return ComputeEffectivePressure(ProjectPressure(WorldContext, true, true, {}, 0.f,
-        [&Defaults](const FGameplayAttribute& Attribute, float Fallback = 0.f) {
-            const float* Value = Defaults.Find(Attribute);
-            return Value ? *Value : Fallback;
-        }));
+    return NaturalPressure(WorldContext, true, [&Defaults](const FGameplayAttribute& Attribute, float Fallback) {
+        const float* Value = Defaults.Find(Attribute);
+        return Value ? *Value : Fallback;
+    });
+}
+
+double FMythicCombatPresentationProjectionRules::NaturalPressure(const UObject* WorldContext, bool bCombatCapable,
+    TFunctionRef<float(const FGameplayAttribute&, float)> Read) {
+    return ComputeEffectivePressure(ProjectPressure(WorldContext, bCombatCapable, true, {}, 0.f,
+        [Read](const FGameplayAttribute& Attribute, float Fallback = 0.f) { return Read(Attribute, Fallback); }));
 }
 
 FMythicCombatPressureSnapshot

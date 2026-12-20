@@ -8,6 +8,7 @@
 #include "MythicCorpseConfig.h"
 #include "MythicCorpseHazardSubsystem.h"
 #include "AI/NPCs/MythicNpcHusk.h"
+#include "Itemization/Inventory/MythicNpcEquipment.h"
 #include "AnimationRuntime.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "Mass/MythicNpcAgent.h"
@@ -528,28 +529,38 @@ FTransform BindSocket(const USkeletalMesh &Rig, FName SocketName) {
 bool AMythicCorpse::ServerCaptureBody(const AMythicNpcHusk &Source, const FVector &DeathVelocity,
                                       const FMythicLethalBodyImpact &Impact) {
     const auto *Kind = Source.GetProfile();
-    if (!HasAuthority() || !GetWorld() || !Kind || !Kind->Body.Rig || Source.GetEntityId() != SourceEntityId) return false;
+    return Kind && Source.GetEntityId() == SourceEntityId
+        && ServerCaptureBody(Source.GetMassSource(), *Kind, Source.GetAttackClass() != nullptr, DeathVelocity, Impact, &Source);
+}
+
+bool AMythicCorpse::ServerCaptureBody(FMassEntityHandle Entity, const UMythicNpcKindDefinition &Kind, bool bTrained,
+        const FVector &DeathVelocity, const FMythicLethalBodyImpact &Impact, const AMythicNpcHusk *Gear) {
+    if ((Gear && (Gear->GetMassSource() != Entity || Gear->GetEntityId() != SourceEntityId))
+        || !HasAuthority() || !GetWorld() || !Kind.Body.Rig) return false;
     const auto *Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
-    const auto Entity = Source.GetMassSource();
     if (!Mass || !Mass->GetEntityManager().IsEntityActive(Entity)) return false;
     const auto &Manager = Mass->GetEntityManager();
     const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
     if (!Identity || Identity->GetEntityId() != SourceEntityId) return false;
 
-    auto *Rig = Kind->Body.Rig.Get();
-    const FTransform MeshOffset = Kind->MeshAtFeet(Source.GetBodyScale());
+    auto *Rig = Kind.Body.Rig.Get();
+    const auto *Animation = Manager.GetFragmentDataPtr<FMythicNpcAnimationFragment>(Entity);
+    const float Scale = Animation ? Animation->Scale : Kind.Body.Scale;
+    const FTransform MeshOffset = Kind.MeshAtFeet(Scale);
     TArray<FMythicCorpseBodyPart> Captured;
-    if (Kind->Body.Death) {
+    if (Kind.Body.Death) {
         auto &Row = Captured.AddDefaulted_GetRef();
         Row.Mesh = Rig;
         Row.RelativeTransform = MeshOffset;
-        Row.KindTag = Kind->Profile.KindTag;
-        Row.DeathAnimation = Kind->Body.Death;
-        if (const auto *Key = Manager.GetFragmentDataPtr<FMythicNpcAnimationFragment>(Entity)) Row.CoatIndex = Key->Coat;
+        Row.KindTag = Kind.Profile.KindTag;
+        Row.DeathAnimation = Kind.Body.Death;
+        if (Animation) Row.CoatIndex = Animation->Coat;
     } else {
         const auto *Catalog = UMythicAppearanceCatalog::Get();
         FMythicAppearancePublicState Outfit;
-        if (!Catalog || !Source.GetEquipment().ResolveOutfit(*Identity, Source.GetAttackClass() != nullptr, Outfit)
+        const FMythicNpcEquipment Ambient{};
+        const auto &Equipment = Gear ? Gear->GetEquipment() : Ambient;
+        if (!Catalog || !Equipment.ResolveOutfit(*Identity, bTrained, Outfit)
             || Outfit.Parts.IsEmpty() || Outfit.Parts.Num() > MythicAppearanceLimits::Parts) return false;
         Captured.Reserve(Outfit.Parts.Num());
         for (const auto &Part : Outfit.Parts) {
@@ -565,8 +576,8 @@ bool AMythicCorpse::ServerCaptureBody(const AMythicNpcHusk &Source, const FVecto
         Root.RagdollFrame = Outfit.Frame;
         const auto *Motion = Config ? Config.Get() : GetDefault<UMythicCorpseConfig>();
         const uint32 Seed = HashCombineFast(GetTypeHash(DeathIncidentId), GetTypeHash(SourceEntityId)) | 1u;
-        Root.DeathMotion = FMythicCorpseMotion::Resolve(Impact, DeathVelocity, Source.GetActorForwardVector(),
-            ReferenceMassKg * FMath::Cube(Source.GetBodyScale()), Seed, Motion->DeathMotion);
+        Root.DeathMotion = FMythicCorpseMotion::Resolve(Impact, DeathVelocity, GetActorForwardVector(),
+            ReferenceMassKg * FMath::Cube(Scale), Seed, Motion->DeathMotion);
     }
 
     auto &FirstPart = Captured[0];
@@ -574,7 +585,7 @@ bool AMythicCorpse::ServerCaptureBody(const AMythicNpcHusk &Source, const FVecto
     if (const auto *View = Views ? Views->Find(Entity) : nullptr) FirstPart.Replaces = View->Frame.Instance;
 
     FHitResult Floor;
-    FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicCorpseGround), false, &Source);
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicCorpseGround), false, Gear);
     Query.AddIgnoredActor(this);
     const FVector Origin = GetActorLocation();
     if (GetWorld()->LineTraceSingleByObjectType(Floor, Origin + FVector::UpVector * 40.f,

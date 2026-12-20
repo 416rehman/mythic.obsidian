@@ -8,6 +8,7 @@
 #include "MassNavigationFragments.h"
 #include "MassNavMeshNavigationFragments.h"
 #include "MassSimulationLOD.h"
+#include "Settings/MythicCombatSettings.h"
 #include "SmoothOrientation/MassSmoothOrientationFragments.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "Steering/MassSteeringFragments.h"
@@ -18,6 +19,13 @@ void FMythicNpcFightFragment::Order(const FMythicEntityId& Target, double Now) {
     bOrdered = true;
     ThreatDecay = 0.f;
     RememberUntil = Now + MythicEncounter::GetTuning().Utility.OrderMemorySeconds;
+}
+
+void FMythicNpcFightFragment::RememberWound(const FMythicEntityId& Victim, const FMythicEntityId& Attacker,
+        const FMythicDamageOriginRules& Origin, float HealthLost, double Now) {
+    if (Attacker == Victim || HealthLost <= 0.f || Origin.ThreatWeight <= 0.f || Origin.DamageSenseWeight <= 0.f) return;
+    RememberHit(Attacker, Now, HealthLost * Origin.ThreatWeight,
+        MythicEncounter::GetTuning().Assessment.StruckMemorySeconds * Origin.DamageSenseWeight);
 }
 
 void FMythicNpcFightFragment::RememberHit(const FMythicEntityId& Target, double Now, float Strength, float Duration) {

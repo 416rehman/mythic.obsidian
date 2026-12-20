@@ -10,6 +10,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
+#include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Effects/MythicRestoreCondition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
@@ -173,6 +174,7 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
     }
     SocialGraph->ResetForLivingWorldRestore();
     ClearConditionDeadlines();
+    Combat.Reset();
     ResetHusks();
     IdleHusks.Reset();
     SimulationWorld.Reset();
@@ -280,23 +282,22 @@ bool UMythicLivingWorldSubsystem::RecordPredation(AMythicNpcHusk& Predator, cons
 }
 
 void UMythicLivingWorldSubsystem::RecordEncounterDamage(UAbilitySystemComponent &Attacker, UAbilitySystemComponent &Defender,
-                                                        float HealthLostFraction, bool bLethal) {
+                                                        float HealthLost, float MaximumHealth, float Weight, bool bLethal) {
     AActor *Source = Attacker.GetAvatarActor();
     AActor *Victim = Defender.GetAvatarActor();
     UWorld *World = GetWorld();
     if (!World || !Source || !Victim || Source == Victim || Source->GetWorld() != World || Victim->GetWorld() != World
-        || !Victim->HasAuthority() || !IsSystemActive() || HealthLostFraction <= 0.f) return;
+        || !Victim->HasAuthority() || !IsSystemActive() || HealthLost <= 0.f || Weight <= 0.f) return;
 
     const auto SourceId = MythicCurrency::ResolveEntityId(Source);
     const auto VictimId = MythicCurrency::ResolveEntityId(Victim);
     if (!SourceId.IsValid() || !VictimId.IsValid() || SourceId == VictimId) return;
     const auto Entity = FMythicLifeRules::ResolveMassEntity(World, Victim);
     const double Now = UMythicClockSubsystem::Now(*World);
-    const auto &Tuning = MythicEncounter::GetTuning();
-    const float DamageShare = FMath::Min(1.f, HealthLostFraction);
-    UMythicAttributeSet_Life::AddEncounterStrain(Attacker, MythicEncounter::AttackerStrain(DamageShare, bLethal, Tuning), Now);
+    const MythicEncounter::FWound Wound(HealthLost, MaximumHealth, Weight, bLethal);
+    UMythicAttributeSet_Life::AddEncounterStrain(Attacker, Wound.Attacker, Now);
     if (!IsValid(Victim) || Defender.GetAvatarActor() != Victim || MythicCurrency::ResolveEntityId(Victim) != VictimId) return;
-    UMythicAttributeSet_Life::AddEncounterStrain(Defender, MythicEncounter::VictimStrain(DamageShare, Tuning), Now);
+    UMythicAttributeSet_Life::AddEncounterStrain(Defender, Wound.Victim, Now);
 
     auto *Mass = Entity.IsSet() ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
     if (!Mass) return;
@@ -304,10 +305,7 @@ void UMythicLivingWorldSubsystem::RecordEncounterDamage(UAbilitySystemComponent 
     if (!Manager.IsEntityActive(Entity)) return;
     const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
     if (!Identity || Identity->GetEntityId() != VictimId) return;
-    auto *Member = Manager.GetFragmentDataPtr<FMythicHabitatFragment>(Entity);
-    if (Member && Member->PackId) {
-        Member->HerdThreat = FMath::Min(1.f, Member->HerdThreat + MythicEncounter::HerdThreatFromWound(DamageShare, Tuning));
-    }
+    if (auto *Member = Manager.GetFragmentDataPtr<FMythicHabitatFragment>(Entity)) Member->RememberWound(Wound.HerdThreat);
 }
 
 float UMythicLivingWorldSubsystem::ReadRecentEncounterStrain(const AActor &Actor, const UAbilitySystemComponent *ASC) const {
@@ -346,6 +344,11 @@ bool UMythicLivingWorldSubsystem::IsSystemActive() const {
         && TerritoryGrid != nullptr
         && SimThread.IsValid()
         && SimThread->IsRunning();
+}
+
+MythicMassCombat::FCombat &UMythicLivingWorldSubsystem::MassCombat() {
+    if (!Combat) Combat = MakePimpl<MythicMassCombat::FCombat>(*this);
+    return *Combat;
 }
 
 AMythicNpcHusk *UMythicLivingWorldSubsystem::FindHusk(FMassEntityHandle Entity) const {
@@ -835,6 +838,7 @@ void UMythicLivingWorldSubsystem::AttachBodyCondition(FMassEntityHandle Entity, 
 }
 
 void UMythicLivingWorldSubsystem::DetachBodyCondition(FMassEntityHandle Entity, const FMythicConditionFragment &Row) {
+    if (Combat) Combat->Cancel(Entity);
     PendingHusks.Remove(Entity);
     if (auto *Body = FindHusk(Entity)) {
         const auto Id = Body->GetEntityId();
@@ -1598,6 +1602,7 @@ void UMythicLivingWorldSubsystem::BeginEntityIdentityRestoreBarrier() {
         return;
     }
 
+    Combat.Reset();
     ResetHusks();
     for (TActorIterator<AMythicDesignerSpawner> It(World); It; ++It) {
         It->BeginLivingWorldRestore();

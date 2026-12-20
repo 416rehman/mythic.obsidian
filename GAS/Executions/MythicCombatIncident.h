@@ -4,6 +4,7 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "UObject/ObjectKey.h"
+#include "Mass/EntityHandle.h"
 #include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
 
 class UMythicActionEventSubsystem;
@@ -16,6 +17,16 @@ MYTHIC_API bool IsOutlawTarget(const FMythicFactionId &FactionId, FGameplayTag R
 MYTHIC_API EMythicViolenceDisposition ClassifyNpcViolence(bool bExempt, bool bNpcInitiated);
 MYTHIC_API bool IsTerritorialViolenceCrime(const FMythicActionEvent &Action);
 MYTHIC_API FHitRollKey ReserveHit(AActor *Source, AActor *Target);
+
+struct FMassVictim {
+    FMythicEntityId Id;
+    FMassEntityHandle Entity;
+    FVector Location;
+    FMythicFactionId Faction;
+    FGameplayTag Role;
+    bool bHuntable;
+    bool bPractice;
+};
 
 struct FIncidentOutcome {
     FGuid IncidentId;
@@ -30,6 +41,10 @@ struct FIncidentOutcome {
 // The authority action queue owns this storage for exactly one world. No actor owns another actor's history.
 class MYTHIC_API FIncidents {
 public:
+    FHitRollKey Reserve(UWorld &World, const FMythicEntityId &Source, const FMassVictim &Victim);
+    void Accept(const FHitRollKey &Roll, const FMassVictim &Victim, float HealthLost, bool bLethal,
+        EMythicActionCategory Category, AActor *Source);
+    FIncidentOutcome CloseDeath(const FMythicEntityId &Source, const FMassVictim &Victim);
     FHitRollKey Reserve(AActor *Source, AActor &Target, const FMythicEntityId &SourceId = {});
     void Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll, float HealthLost, bool bLethal,
                 FStrikeReceipt *Strike = nullptr, EMythicActionCategory ActionCategory = EMythicActionCategory::Melee,
@@ -89,6 +104,11 @@ private:
 
     static FParticipant Participant(AActor *Actor);
     FKey KeyFor(AActor *Source, AActor &Target, const FMythicEntityId &SourceId = {}) const;
+    FKey KeyFor(const FParticipant &Source, const FParticipant &Victim, const FVector &Location, FMassEntityHandle Entity) const;
+    FIncidentOutcome CloseDeath(const FKey &Key, const FParticipant &Dead);
+    void RecordImpact(FGuid Id, const FMythicEntityId &Victim, FMythicFactionId Faction, AActor *Source,
+        float HealthLost, EMythicActionCategory Category, FStrikeReceipt *Strike);
+    void ReviewAssault(FGuid Id, AActor *Source, AActor *Victim, FGameplayTag Role, bool bHuntable, bool bLethal);
     void Bind(UWorld &World);
     FGuid Touch(const FKey &Key, double Now);
     void Settle(FGuid Id);

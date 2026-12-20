@@ -27,7 +27,8 @@ struct FMythicNpcCombatSpec {
     float PartyDamage;
     const FMythicNpcAssignment* Job = nullptr;
 
-    TArray<FGameplayTag> SelectAffixes(const AActor &Avatar) const;
+    FMythicTierScaling ScalingFor(const UWorld& World) const;
+    TArray<FGameplayTag> SelectAffixes(const UWorld &World, const FVector &Location) const;
 };
 
 struct FMythicNpcCombat {

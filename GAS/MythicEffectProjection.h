@@ -1,7 +1,5 @@
 #pragma once
 
-#if WITH_EDITOR || WITH_DEV_AUTOMATION_TESTS
-
 #include "MassAbilityEffectRuntime.h"
 #include "MassAbilityReaction.h"
 
@@ -10,6 +8,22 @@ class UGameplayEffect;
 struct FAbilityDefinition;
 struct FAbilityRollSpec;
 struct FMythicTriggerSpec;
+struct FGameplayAttribute;
+struct FGameplayModifierInfo;
+struct FMythicBoundedAttributePair;
+namespace UE::MassAbilities {
+struct FModifierCalculation;
+struct FValueRange;
+}
+
+namespace MythicEffectTranslation {
+const FMythicBoundedAttributePair* BindLimits(const FGameplayAttribute& Attribute, UE::MassAbilities::FValueRange& Range);
+FText UnsupportedBehavior(const UGameplayEffect& Effect, FMassEffectSpec* Grant = nullptr);
+FText UnsupportedModifier(const FGameplayModifierInfo& Mod);
+bool BindContribution(const FGameplayModifierInfo& Mod, TArray<FGameplayAttribute>& Keys, UE::MassAbilities::FModifierCalculation& Out);
+}
+
+#if WITH_EDITOR || WITH_DEV_AUTOMATION_TESTS
 
 struct MYTHIC_API FMythicReactionProjection {
     TArray<FMassAbilityParameter> Parameters;

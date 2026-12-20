@@ -23,6 +23,8 @@ class UInventoryProfile;
 class UMythicCorpseConfig;
 class AMythicPlayerController;
 class AMythicNpcHusk;
+class UMythicNpcKindDefinition;
+struct FMassEntityHandle;
 class USkeletalMesh;
 class USkeletalMeshComponent;
 class UMaterialInterface;
@@ -110,6 +112,8 @@ public:
                                    UMythicInventoryComponent *ContentsToAbsorb = nullptr);
     bool ServerCaptureBody(const AMythicNpcHusk &Source, const FVector &DeathVelocity = FVector::ZeroVector,
         const FMythicLethalBodyImpact &Impact = {});
+    bool ServerCaptureBody(FMassEntityHandle Entity, const UMythicNpcKindDefinition &Kind, bool bTrained,
+        const FVector &DeathVelocity, const FMythicLethalBodyImpact &Impact, const AMythicNpcHusk *Gear = nullptr);
     const FMythicCorpseMotion* GetDeathMotion() const { return BodyParts.IsEmpty() ? nullptr : &BodyParts[0].DeathMotion; }
     void ServerInitializeHarvest(TConstArrayView<FMythicNpcHarvestYield> Yields);
     void ServerPublishLoot(bool bAdmitPossessions = true);

@@ -32,6 +32,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/Combat/MythicImpactRules.h"
+#include "GAS/Combat/MythicMassCombat.h"
 #include "MassAbilityRuntime.h"
 #include "MassAbilitySet.h"
 #include "MassCommonFragments.h"
@@ -535,6 +536,96 @@ bool FMythicHuskStrikeTest::RunTest(const FString &) {
     ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, Catalog = FMythicTestItemCatalog()] {
         return Catalog.RunWhenReady(*this, *Fixture->Game, [&] {
             TestTrue(TEXT("the equipped strike runs to completion"), ExerciseHuskStrike(*this, *Fixture));
+        });
+    }));
+    return true;
+}
+
+namespace {
+bool ExerciseMassStrike(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixture) {
+    UWorld &World = *Fixture.World;
+    auto &Living = *Fixture.Living;
+    auto &Manager = *Fixture.Manager;
+    auto *Clock = World.GetSubsystem<UMythicClockSubsystem>();
+    auto *Brain = World.GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    if (!Clock || !Brain || !Living.GetTerritoryGrid()) return false;
+
+    const int32 Capacity = UMythicPopulationSettings::Get().HuskPool.HuskLimit(World.GetNetMode());
+    for (int32 Index = 0; Index < Capacity; ++Index) {
+        if (!Fixture.Host(Fixture.Create(MythicTestIdentity::GuardRole()), EMythicHuskDemand::Hit)) return false;
+    }
+    if (!Test.TestEqual(TEXT("Other identities occupy every GAS slot"), Living.NumActiveHusks(), Capacity)) return false;
+
+    const auto &Relations = Living.GetKindRelations();
+    const auto &Kinds = Living.GetKindDefinitions();
+    const auto *Hunter = Kinds.FindByPredicate([&](const auto &Kind) {
+        return Kind->Profile.Habitat == EMythicNpcHabitat::Wild && Kind->Body.Attack && Kind->Body.Strike
+            && Relations.Hunts(Relations.Find(Kind->Profile.KindTag));
+    });
+    if (!Test.TestTrue(TEXT("The catalog contains a wild hunter"), Hunter != nullptr)) return false;
+    const auto From = Relations.Find((*Hunter)->Profile.KindTag);
+    const auto *Prey = Kinds.FindByPredicate([&](const auto &Kind) {
+        return Kind->Profile.Habitat == EMythicNpcHabitat::Wild
+            && Relations.Get(From, Relations.Find(Kind->Profile.KindTag)).Predation > 0.f;
+    });
+    if (!Test.TestTrue(TEXT("The hunter has natural prey"), Prey != nullptr)) return false;
+    FMythicNpcSpawnRequest Request;
+    Request.Purpose = EMythicNpcPurpose::Ecology;
+    Request.Cell = Living.GetTerritoryGrid()->WorldToCell(FVector::ZeroVector);
+    FMythicNpcSpawn Spawns[2];
+    Request.Kind = (*Hunter)->Profile.KindTag;
+    if (!MythicNpcSpawner::PrepareSpawn(Living, Request, Spawns[0])) return false;
+    Request.Kind = (*Prey)->Profile.KindTag;
+    if (!MythicNpcSpawner::PrepareSpawn(Living, Request, Spawns[1])) return false;
+    const auto Pair = MythicNpcSpawner::CreateNpcs(Manager, MakeArrayView(Spawns));
+    if (Pair.Num() != UE_ARRAY_COUNT(Spawns)) return false;
+    const auto Source = Pair[0];
+    const auto Target = Pair[1];
+    Fixture.Entities.Add(Source);
+    Fixture.Entities.Add(Target);
+    const MythicNpcSpawner::FAgentSite Sites[] = {{Source, FVector::ZeroVector}, {Target, FVector::ZeroVector}};
+    MythicNpcSpawner::ActivateAgents(Manager, Living, MakeArrayView(Sites));
+    const auto Id = Spawns[0].Identity.GetEntityId();
+    const FMythicStrikeTarget Victim(Target, Spawns[1].Identity.GetEntityId());
+    const auto &Fight = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Source);
+    FMythicCombatCapsule Bounds;
+    if (!Victim.Resolve(World, Bounds)) return false;
+    Manager.GetFragmentDataChecked<FTransformFragment>(Source).GetMutableTransform() = FTransform::Identity;
+    Manager.GetFragmentDataChecked<FTransformFragment>(Target).GetMutableTransform().SetLocation(
+        FVector::ForwardVector * (Bounds.Radius + Fight.Reach * .5));
+    auto &Combat = Living.MassCombat();
+    const double Start = Clock->GetWorldTime();
+    Combat.Advance(Manager, *Brain, Start);
+    if (!Test.TestTrue(TEXT("The hunt uses the Mass action"), Combat.CanStrike(Manager, Source, Victim))
+        || !Test.TestTrue(TEXT("The hunter takes its normal attack turn"),
+            Brain->RequestStrike(Id, Victim.Id, EMythicStrikeRole::Melee, {}) == EMythicEngagementAction::Strike)
+        || !Test.TestTrue(TEXT("The hunter commits without borrowing a slot"), Combat.Start(Manager, Source, Victim))) return false;
+
+    Clock->Restore(Start + (*Hunter)->Body.StrikeDuration() + GetDefault<UMythicCombatSettings>()->NpcStrikeMinRecoverySeconds);
+    Combat.Advance(Manager, *Brain, Clock->GetWorldTime());
+    const auto Wounded = Fixture.Read(Target);
+    Test.AddInfo(FString::Printf(TEXT("Mass combat %s -> %s health %.2f/%.2f shield %.2f/%.2f occupied slots %d/%d"),
+        *(*Hunter)->Profile.KindTag.ToString(), *(*Prey)->Profile.KindTag.ToString(), Wounded.Health.Value, Wounded.MaxHealth,
+        Wounded.Shield.Value, Wounded.MaxShield, Living.NumActiveHusks(), Capacity));
+    return Test.TestTrue(TEXT("Health or shield spent belongs to the struck Mass identity"),
+            Wounded.Subject == Victim.Id && Wounded.MaxHealth > 0.f
+            && (Wounded.Health.Value < Wounded.MaxHealth || Wounded.Shield.Value < Wounded.MaxShield))
+        && Test.TestTrue(TEXT("Recovery releases the attack turn"), !Brain->GetEngagements().Holds(Id, Victim.Id))
+        && Test.TestTrue(TEXT("Neither side borrowed a slot"), !Living.FindHusk(Source) && !Living.FindHusk(Target)
+            && Living.NumActiveHusks() == Capacity && Living.NumHusks() == Capacity);
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassCombatTest, "Mythic.Combat.NpcStrike.MassCombat",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicMassCombatTest::RunTest(const FString &) {
+    const auto Fixture = MakeShared<FMythicPoolTestWorld>();
+    if (!Fixture->Open(*this)) return false;
+    Fixture->World->BeginPlay();
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, Catalog = FMythicTestItemCatalog()] {
+        return Catalog.RunWhenReady(*this, *Fixture->Game, [&] {
+            TestTrue(TEXT("The Mass strike resolves with the GAS pool occupied"), ExerciseMassStrike(*this, *Fixture));
         });
     }));
     return true;
@@ -1046,7 +1137,7 @@ bool FMythicPoolAbilityKeyTest::RunTest(const FString &) {
         TArray<FGameplayTag> Selected;
         for (const auto& Tier : GetDefault<UMythicCombatSettings>()->EnemyTierScaling) {
             Spec.Tier = Tier.Key;
-            Selected.Append(Spec.SelectAffixes(Host));
+            Selected.Append(Spec.SelectAffixes(*Host.GetWorld(), Host.GetActorLocation()));
         }
         return Selected;
     };

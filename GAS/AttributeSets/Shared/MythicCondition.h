@@ -8,10 +8,16 @@
 #include "World/Entity/MythicEntityId.h"
 
 class UMythicAbilitySystemComponent;
+struct FMythicMappedSurvivalStatus;
 
 struct FMythicRateAttribute {
     float Value = 0.f;
     float PerSecond = 0.f;
+
+    double SecondsToFull(float Maximum) const {
+        if (Value >= Maximum) return 0.;
+        return PerSecond > 0.f ? (static_cast<double>(Maximum) - Value) / PerSecond : MAX_dbl;
+    }
 
     float Read(double Elapsed, float Maximum) const {
         return static_cast<float>(FMath::Clamp(Value + PerSecond * FMath::Max(0., Elapsed), 0., static_cast<double>(Maximum)));
@@ -41,7 +47,19 @@ struct FMythicRecovery {
         float Health;
         float Stamina;
     };
+    struct FDrain {
+        FMythicRateAttribute Gauge;
+        float Maximum = 0.f;
+        double WrittenAt = 0.;
+
+        double Due(float Boundary) const {
+            return WrittenAt + (static_cast<double>(Boundary) - Gauge.Value) / Gauge.PerSecond;
+        }
+    };
     TArray<FChange, TInlineAllocator<3>> Changes;
+
+    void AppendSurvivalChanges(const FDrain &Food, const FDrain &Water, uint8 Active, double From, double Until,
+        TConstArrayView<FMythicMappedSurvivalStatus> Effects, TFunctionRef<bool(const FMythicMappedSurvivalStatus &, bool)> MayChange);
 
     float Read(FMythicRateAttribute Gauge, double Elapsed, float Maximum, float FChange::*Rate) const {
         double From = 0.;

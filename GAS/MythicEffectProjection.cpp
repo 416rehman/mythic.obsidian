@@ -1,20 +1,24 @@
 #include "GAS/MythicEffectProjection.h"
 
-#if WITH_EDITOR || WITH_DEV_AUTOMATION_TESTS
-
 #include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
+#include "GAS/Executions/MythicMMC_StatContribution.h"
+#include "GAS/MythicStatContribution.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameplayEffect.h"
 #include "GameplayEffectComponent.h"
 #include "GameplayEffectComponents/TargetTagRequirementsGameplayEffectComponent.h"
 #include "GameplayEffectComponents/TargetTagsGameplayEffectComponent.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
+#include "MassAbilities/ModifierPlan.h"
+#include "Settings/MythicCombatSettings.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Stats/MythicStatRegistry.h"
 #include "UObject/UnrealType.h"
 
 #define LOCTEXT_NAMESPACE "MythicEffectProjection"
+
+#if WITH_EDITOR || WITH_DEV_AUTOMATION_TESTS
 
 const FMythicTriggerSpec* FMythicReactionProjection::SingleRule(const FAbilityDefinition& Grant, FText& Error) {
     const auto* Ability = Cast<UMythicGA_Triggered>(Grant.Ability.GetDefaultObject());
@@ -176,6 +180,10 @@ void BindLifetime(const UGameplayEffect& Effect, FMassEffectSpec& Buff) {
     Buff.GrantedTags = Effect.GetGrantedTags();
 }
 
+}
+#endif
+
+namespace MythicEffectTranslation {
 FGameplayTagQuery TargetQuery(const FGameplayTagRequirements& Rules) {
     const auto Filter = Rules.ConvertTagFieldsToTagQuery();
     if (Filter.IsEmpty()) return Rules.TagQuery;
@@ -217,7 +225,7 @@ bool ReadTagGrant(const UGameplayEffect& Effect, FMassEffectSpec& Buff) {
     return false;
 }
 
-FText UnsupportedBehavior(const UGameplayEffect& Effect, FMassEffectSpec* Grant = nullptr) {
+FText UnsupportedBehavior(const UGameplayEffect& Effect, FMassEffectSpec* Grant) {
     if (!Effect.GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint)
         || Effect.GetClass()->GetSuperClass() != UGameplayEffect::StaticClass()) {
         return LOCTEXT("Parent", "Review the parent effect for inherited gameplay before converting.");
@@ -245,6 +253,60 @@ FText UnsupportedModifier(const FGameplayModifierInfo& Mod) {
     return {};
 }
 
+bool Contribution(float& Factor, TConstArrayView<float> Args, TConstArrayView<float> Params) {
+    float Sum = 0.f;
+    int32 I = 0;
+    for (float Value : Args) {
+        Sum += FMythicStatContributionRules::ResolveBonus(Value, Params[I], Params[I + 1], Params[I + 2]);
+        I += 3;
+    }
+    Factor = UMythicMMC_StatContribution::MakeMultiplicativeFactor(Sum);
+    return true;
+}
+
+bool BindContribution(const FGameplayModifierInfo& Mod, TArray<FGameplayAttribute>& Keys, UE::MassAbilities::FModifierCalculation& Out) {
+    const auto Class = Mod.ModifierMagnitude.GetCustomMagnitudeCalculationClass();
+    const auto* Derived = Class ? Cast<UMythicMMC_StatContribution>(Class->GetDefaultObject()) : nullptr;
+    if (!Derived || Mod.ModifierOp != EGameplayModOp::MultiplyAdditive || Derived->GetTargetAttribute() != Mod.Attribute
+        || Class->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UGameplayModMagnitudeCalculation, CalculateBaseMagnitude))) return false;
+    FCustomCalculationBasedFloat Plain;
+    Plain.CalculationClassMagnitude = Class;
+    if (!(Mod.ModifierMagnitude == FGameplayEffectModifierMagnitude(Plain))) return false;
+    const auto& Captures = Derived->GetAttributeCaptureDefinitions();
+    const auto& Rows = GetDefault<UMythicCombatSettings>()->StatContributions.Contributions;
+    UE::MassAbilities::FModifierCalculation Calc;
+    Calc.Compute = Contribution;
+    for (const auto& Row : Rows) {
+        if (Row.TargetAttribute != Mod.Attribute || !FMythicStatContributionRules::IsRowLive(Row)) continue;
+        if (!Captures.Contains(FGameplayEffectAttributeCaptureDefinition(Row.SourceStat, EGameplayEffectAttributeCaptureSource::Target, false))) return false;
+        Calc.Reads.Add(Keys.AddUnique(Row.SourceStat));
+        Calc.Parameters.Append({Row.PerPoint, Row.SoftCapBonus, Row.CeilingBonus});
+    }
+    if (Calc.Reads.IsEmpty()) return false;
+    Out = MoveTemp(Calc);
+    return true;
+}
+
+const FMythicBoundedAttributePair* BindLimits(const FGameplayAttribute& Attribute, UE::MassAbilities::FValueRange& Range) {
+    const auto* Set = Attribute.GetAttributeSetClass()->GetDefaultObject<UMythicAttributeSet>();
+    if (const auto* Pair = Set->FindBoundedPairByCurrent(Attribute)) {
+        Range.Minimum = {Pair->CurrentFloor, INDEX_NONE, true};
+        Range.Maximum.bDiscard = Pair->BaseOverflowPolicy == EMythicAttributeBaseOverflowPolicy::Discard;
+        return Pair;
+    }
+    if (const auto* Upper = Set->FindBoundedPairByMaximum(Attribute)) {
+        Range.Minimum = {Upper->MaximumFloor, INDEX_NONE, true};
+    } else if (const auto Limits = Set->GetFixedLimits(Attribute); Limits.Reason) {
+        Range.Minimum = {Limits.Minimum, INDEX_NONE, Limits.bClampBase};
+        Range.Maximum = {Limits.Maximum, INDEX_NONE, Limits.bClampBase};
+    }
+    return nullptr;
+}
+
+}
+
+#if WITH_EDITOR || WITH_DEV_AUTOMATION_TESTS
+namespace MythicEffectTranslation {
 bool ReadStat(const FGameplayAttribute& Attribute, const FMythicStatRegistry& Registry,
               FMassAbilityParameter& Stat, FMassAbilityParameter& Capacity, FText& Error) {
     const auto* Definition = Attribute.IsValid() ? Registry.FindStat(Attribute) : nullptr;
@@ -257,7 +319,10 @@ bool ReadStat(const FGameplayAttribute& Attribute, const FMythicStatRegistry& Re
     };
     const auto* Set = Attribute.GetAttributeSetClass()->GetDefaultObject<UMythicAttributeSet>();
     Stat = {Definition->StatTag, Attribute.GetNumericValue(Set)};
-    if (const auto* Pair = Set->FindBoundedPairByCurrent(Attribute)) {
+    UE::MassAbilities::FValueRange Range{INDEX_NONE};
+    const auto* Pair = BindLimits(Attribute, Range);
+    if (Range.Minimum.Fixed > -MAX_flt) Stat.Minimum = Fixed(Range.Minimum.Fixed, Range.Minimum.bDiscard);
+    if (Pair) {
         const auto* Cap = Registry.FindStat(Pair->MaximumAttribute);
         if (!Cap) {
             Error = FText::Format(LOCTEXT("MissingLimit", "Register the maximum stat for {0}."), FText::FromString(Attribute.GetName()));
@@ -266,14 +331,9 @@ bool ReadStat(const FGameplayAttribute& Attribute, const FMythicStatRegistry& Re
         const auto Maximum = Cap->StatTag;
         Capacity = {Maximum, Pair->MaximumAttribute.GetNumericValue(Set)};
         Capacity.Minimum = Fixed(Pair->MaximumFloor, true);
-        Stat.Minimum = Fixed(Pair->CurrentFloor, true);
-        Stat.Maximum = {EMassAbilityLimitMode::Value, 0.f, Maximum,
-            Pair->BaseOverflowPolicy == EMythicAttributeBaseOverflowPolicy::Discard};
-    } else if (const auto* Upper = Set->FindBoundedPairByMaximum(Attribute)) {
-        Stat.Minimum = Fixed(Upper->MaximumFloor, true);
-    } else if (const auto Limits = Set->GetFixedLimits(Attribute); Limits.Reason) {
-        Stat.Minimum = Fixed(Limits.Minimum, Limits.bClampBase);
-        if (Limits.Maximum < MAX_flt) Stat.Maximum = Fixed(Limits.Maximum, Limits.bClampBase);
+        Stat.Maximum = {EMassAbilityLimitMode::Value, 0.f, Maximum, Range.Maximum.bDiscard};
+    } else if (Range.Maximum.Fixed < MAX_flt) {
+        Stat.Maximum = Fixed(Range.Maximum.Fixed, Range.Maximum.bDiscard);
     }
     return true;
 }
@@ -465,6 +525,6 @@ bool FMythicEffectProjection::Bind(const UGameplayEffect& Effect, const FMythicS
     return true;
 }
 
-#undef LOCTEXT_NAMESPACE
-
 #endif
+
+#undef LOCTEXT_NAMESPACE

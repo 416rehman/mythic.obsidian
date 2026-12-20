@@ -44,10 +44,9 @@ bool UMythicAbilitySystemComponent::RefreshSurvivalStates(TOptional<uint8> Previ
         ClearSurvivalStates();
         return true;
     }
-    const auto Fraction = [](float Value, float Maximum) { return Maximum > 0.f ? FMath::Clamp(Value / Maximum, 0.f, 1.f) : 0.f; };
-    const uint8 Mask = FMythicSurvivalCore::ResolveStatus(
-        Fraction(Set->GetNourishment(), Set->GetMaxNourishment()), Fraction(Set->GetHydration(), Set->GetMaxHydration()),
-        Fraction(Set->GetWarmth(), Set->GetMaxWarmth()), Fraction(Set->GetWetness(), Set->GetMaxWetness()),
+    const uint8 Mask = FMythicSurvivalCore::ResolveGauges(
+        Set->GetNourishment(), Set->GetMaxNourishment(), Set->GetHydration(), Set->GetMaxHydration(),
+        Set->GetWarmth(), Set->GetMaxWarmth(), Set->GetWetness(), Set->GetMaxWetness(),
         FSurvivalThresholds(Values), Previous.Get(ActiveSurvivalMask));
     const uint8 Changes = Mask ^ ActiveSurvivalMask;
     bSurvivalBound = true;
@@ -97,6 +96,25 @@ double UMythicAbilitySystemComponent::NextNeedBoundary() const {
     return FMath::Min(At(EMythicVital::Nourishment), At(EMythicVital::Hydration));
 }
 
+void FMythicRecovery::AppendSurvivalChanges(const FDrain &Food, const FDrain &Water, uint8 Active, double From, double Until,
+    TConstArrayView<FMythicMappedSurvivalStatus> Effects, TFunctionRef<bool(const FMythicMappedSurvivalStatus &, bool)> MayChange) {
+    const FSurvivalThresholds Thresholds;
+    for (const auto &Row : Effects) {
+        if (Row.HealthRegen == 0.f && Row.StaminaRegen == 0.f) continue;
+        const bool bLeaving = Row.Bit == ESSB_WellFed;
+        if (((Active & Row.Bit) != 0) != bLeaving) continue;
+        const auto &Drain = Row.Bit == ESSB_Dehydrated ? Water : Food;
+        if (Drain.Maximum <= 0.f || Drain.Gauge.PerSecond >= 0.f) continue;
+        const float Enter = Row.Bit == ESSB_Dehydrated ? Thresholds.DehydratedEnter : Thresholds.StarvingEnter;
+        if (!bLeaving && (Enter <= 0.f || (Row.Bit != ESSB_Dehydrated && Row.Bit != ESSB_Starving))) continue;
+        const float Boundary = bLeaving ? Thresholds.WellFedEnd(Drain.Maximum) : Thresholds.LowEntry(Enter, Drain.Maximum);
+        const double At = Drain.Due(Boundary);
+        if (At >= Until || !MayChange(Row, bLeaving)) continue;
+        const float Sign = bLeaving ? -1.f : 1.f;
+        Changes.Add({FMath::Max(0., At - From), Sign * Row.HealthRegen, Sign * Row.StaminaRegen});
+    }
+}
+
 bool UMythicAbilitySystemComponent::PlanRecovery(FMythicRecovery &Out, double From, double Until,
                                                TConstArrayView<FMythicStatusSpill> TimedStatuses) {
     Out.Changes.Reset();
@@ -124,29 +142,18 @@ bool UMythicAbilitySystemComponent::PlanRecovery(FMythicRecovery &Out, double Fr
         }
     }
     if (bNeedsChange) {
-        const auto Food = ReadVital(EMythicVital::Nourishment);
-        const auto Water = ReadVital(EMythicVital::Hydration);
-        const FSurvivalThresholds Thresholds;
-        for (const auto &Row : Registry->GetSurvivalEffects()) {
-            if (Row.HealthRegen == 0.f && Row.StaminaRegen == 0.f) continue;
-            const bool bLeaving = Row.Bit == ESSB_WellFed;
-            if (((ActiveSurvivalMask & Row.Bit) != 0) != bLeaving) continue;
-            const auto &Gauge = Row.Bit == ESSB_Dehydrated ? Water : Food;
-            if (!Gauge.Stamp || Gauge.Maximum <= 0.f || Gauge.Stamp->PerSecond >= 0.f) continue;
-            const float Enter = Row.Bit == ESSB_Dehydrated ? Thresholds.DehydratedEnter : Thresholds.StarvingEnter;
-            if (!bLeaving && (Enter <= 0.f || (Row.Bit != ESSB_Dehydrated && Row.Bit != ESSB_Starving))) continue;
-            const float Boundary = bLeaving ? Thresholds.WellFedEnd(Gauge.Maximum) : Thresholds.LowEntry(Enter, Gauge.Maximum);
-            const double At = Gauge.Stamp->WrittenAt + (static_cast<double>(Boundary) - Gauge.Sample) / Gauge.Stamp->PerSecond;
-            if (bCommittingVitals && At >= Until) continue;
-            if (bLeaving) {
-                const auto &Handle = SurvivalHandles[FMath::CountTrailingZeros(static_cast<uint32>(Row.Bit))];
-                if (!Handle.IsValid() || !GetActiveGameplayEffect(Handle)) continue;
-            } else if (HasSurvivalEffect(*this, Row.Effect.GetDefaultObject())) {
-                continue;
-            }
-            const float Sign = bLeaving ? -1.f : 1.f;
-            Out.Changes.Add({FMath::Max(0., At - From), Sign * Row.HealthRegen, Sign * Row.StaminaRegen});
-        }
+        const auto Sample = [this](EMythicVital Vital) {
+            const auto Gauge = ReadVital(Vital);
+            return Gauge.Stamp ? FMythicRecovery::FDrain{{Gauge.Sample, Gauge.Stamp->PerSecond}, Gauge.Maximum, Gauge.Stamp->WrittenAt}
+                               : FMythicRecovery::FDrain{};
+        };
+        const auto CanChange = [this](const FMythicMappedSurvivalStatus &Row, bool bLeaving) {
+            if (!bLeaving) return !HasSurvivalEffect(*this, Row.Effect.GetDefaultObject());
+            const auto &Handle = SurvivalHandles[FMath::CountTrailingZeros(static_cast<uint32>(Row.Bit))];
+            return Handle.IsValid() && GetActiveGameplayEffect(Handle);
+        };
+        Out.AppendSurvivalChanges(Sample(EMythicVital::Nourishment), Sample(EMythicVital::Hydration),
+            ActiveSurvivalMask, From, bCommittingVitals ? Until : MAX_dbl, Registry->GetSurvivalEffects(), CanChange);
     }
     if (Out.Changes.IsEmpty()) return true;
     Out.Changes.Sort([](const auto &A, const auto &B) { return A.At < B.At; });

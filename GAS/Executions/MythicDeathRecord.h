@@ -13,6 +13,20 @@ class AMythicPlayerState;
 class UMythicLifeComponent;
 class UMythicLivingWorldSubsystem;
 struct FMythicCorpseIdentity;
+struct FMythicLethalBodyImpact;
+class UMythicNpcKindDefinition;
+namespace MythicCombat { struct FMassVictim; }
+
+struct FMythicMassDeath {
+    const MythicCombat::FMassVictim &Subject;
+    const UMythicNpcKindDefinition &Kind;
+    const FGameplayTagContainer &Tags;
+    const FMythicLethalBodyImpact &Impact;
+    FMythicEntityId Source;
+    int32 Level;
+    float Experience;
+    bool bTrained;
+};
 
 // Synchronous authority snapshot. Only the World Record projection crosses the frame boundary.
 struct MYTHIC_API FMythicDeathRecord {
@@ -39,15 +53,17 @@ struct MYTHIC_API FMythicDeathRecord {
         : VictimId(Victim), VictimFaction(Faction), VictimRole(Role), Cell(At), bAffectsFaction(bAffects) {}
 
     static void Resolve(UMythicLifeComponent &Life, AActor *Killer);
+    bool ResolveMass(UWorld &World, const FMythicMassDeath &Death, AActor *Killer);
     bool Publish(UMythicLivingWorldSubsystem &Living, const FMythicWitnessClaim *Claim = nullptr);
 
 private:
-    void Settle(UMythicLifeComponent &Life, AActor *Killer);
+    struct FVictim;
+    bool Settle(UWorld *World, const FVictim &Victim, AActor *Killer);
     void FindVictim(UMythicLifeComponent &Life, AActor &Owner, const UMythicLivingWorldSubsystem *Living);
     void CollectCredit(UWorld &World, AController *Controller, float Range);
-    void AwardCredit(UMythicLifeComponent &Life, AActor &Owner, FGameplayTag Tier, int32 Rank, bool bLoot) const;
-    void CaptureCorpse(UMythicLifeComponent &Life, AMythicNpcHusk &Npc, const FMythicCorpseIdentity &Identity,
+    void AwardCredit(UWorld &World, const FVictim &Victim, FGameplayTag Tier, int32 Rank, bool bLoot) const;
+    void CaptureCorpse(UWorld &World, const FVictim &Victim, const FMythicCorpseIdentity &Identity,
         UMythicLivingWorldSubsystem *LivingWorld);
-    void NotifyMemory(AActor *Owner, const FMythicCorpseIdentity &Identity,
+    void NotifyMemory(UWorld *World, const FMythicCorpseIdentity &Identity,
         AMythicPlayerState *KillerPS, AController *Controller, AActor *Killer) const;
 };

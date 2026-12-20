@@ -9,6 +9,7 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GAS/Combat/MythicMassCombat.h"
 #include "GameFramework/Pawn.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/MythicPopulationAdmission.h"
@@ -708,10 +709,10 @@ void UMythicNpcFightProcessor::ConfigureQueries(const TSharedRef<FMassEntityMana
     UMythicNpcReplicationSubsystem::ConfigureMotion(Motion);
     Agents.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     Agents.AddRequirement<FMythicEncounterRetirementFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
-    Agents.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadOnly);
+    Agents.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     Agents.AddRequirement<FMythicGroupFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
-    Agents.AddRequirement<FMythicHabitatFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    Agents.AddRequirement<FMythicHabitatFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
     Agents.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadOnly);
     Agents.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
     Agents.AddRequirement<FMythicCombatCapsuleFragment>(EMassFragmentAccess::ReadOnly);
@@ -730,6 +731,8 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
     // Publish this decision before the bubble samples the rank, including newly engaged agents.
     ON_SCOPE_EXIT { if (Views) Views->Update(Motion, Context); };
     const double Now = UMythicClockSubsystem::Now(World);
+    auto &Combat = Living->MassCombat();
+    Combat.Advance(Manager, *Brain, Now);
     if (!UMythicClockSubsystem::TryStepCadence(&World, GetDefault<UMythicClockSettings>()->HuskCadenceId, LastDecision)) {
         Living->ServiceHusks(Manager, Now);
         return;
@@ -858,6 +861,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                         Fight.Opponent.Reset();
                         Agent.bEngaged = Agent.bHold = false;
                         Agent.bReplan = true;
+                        Combat.Cancel(Entity);
                         Brain->ReleaseStrike(Attacker);
                         Living->CancelHuskRequest(Entity);
                     }
@@ -875,7 +879,10 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 const FVector Offset = Center - Target.Bounds.Center;
                 const double DistanceSquared = Offset.SizeSquared();
                 const auto* Body = Living->FindHusk(Entity);
-                const bool bStriking = Body && Body->HasStrikeSlot(Target.Handle.Id);
+                const bool bActive = Combat.IsStriking(Entity, Attacker, Target.Handle);
+                if (!bActive) Combat.Cancel(Entity);
+                const bool bMass = bActive || (Fight.NaturalWindup > 0.f && Combat.CanStrike(Manager, Entity, Target.Handle));
+                const bool bStriking = bActive || (Body && Body->HasStrikeSlot(Target.Handle.Id));
                 bool bReserved = bStriking || Brain->GetEngagements().Holds(Attacker);
                 if (bReserved && !bStriking && (Fight.Opponent != Target.Handle.Id || Now >= Fight.ApproachUntil)) {
                     Brain->ReleaseStrike(Attacker);
@@ -883,10 +890,10 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                     bReserved = false;
                 }
                 Fight.Opponent = Target.Handle.Id;
-                ++Demand[Selected];
+                if (!bMass) ++Demand[Selected];
                 const bool bRecent = Fight.LastStrikeTurn > 0. && Now - Fight.LastStrikeTurn < Decisions.StrikeRotationSeconds;
                 const auto Role = FMythicEngagementSlots::RoleFor(Fight.bRanged, Offset, Target.Forward);
-                Contenders.Add({Entity, DistanceSquared, Selected, bStriking, bReserved, !bReserved && bRecent, Role});
+                Contenders.Add({Entity, DistanceSquared, Selected, bStriking, bReserved, !bReserved && bRecent, Role, bMass});
             }
         });
     }
@@ -907,8 +914,8 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 const auto& Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Candidate.Entity).GetEntityId();
                 int32& Remaining = Demand[Candidate.Target];
                 Candidate.Action = Candidate.bStriking ? EMythicEngagementAction::Strike
-                    : Brain->RequestStrike(Id, Target.Handle.Id, Candidate.Role, Target.Definition, Remaining > 0);
-                if (Candidate.Action == EMythicEngagementAction::Strike) --Remaining;
+                    : Brain->RequestStrike(Id, Target.Handle.Id, Candidate.Role, Target.Definition, Candidate.bMass || Remaining > 0);
+                if (!Candidate.bMass && Candidate.Action == EMythicEngagementAction::Strike) --Remaining;
             }
         }
     }
@@ -963,7 +970,15 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 bStartStrike = bInReach && !Candidate.bStriking && FVector::DotProduct(Frame.GetRotation().GetForwardVector(), -Outward) > Facing;
             }
 
-            // Movement and support use Mass alone. Prepare GAS when a reserved attacker can arrive by the next decision.
+            if (Candidate.bMass) {
+                Living->CancelHuskRequest(Entity);
+                if (bStartStrike) {
+                    if (Combat.Start(Manager, Entity, Target.Handle)) Fight.LastStrikeTurn = Now;
+                    else Brain->ReleaseStrike(Attacker);
+                }
+                continue;
+            }
+            // Only actions that still execute on GAS need to prepare an actor on approach.
             const double Arrival = Reach + Agent.TopSpeed() * Cadence->IntervalSeconds;
             if (!Candidate.bStriking && (!bStrike || RangeSq > FMath::Square(Arrival))) {
                 Living->CancelHuskRequest(Entity);

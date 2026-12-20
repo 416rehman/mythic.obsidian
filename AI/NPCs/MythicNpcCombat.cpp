@@ -55,13 +55,17 @@ bool ApplyBaseline(UAbilitySystemComponent &ASC, const FMythicNpcCombatSpec &Spe
 }
 }
 
-TArray<FGameplayTag> FMythicNpcCombatSpec::SelectAffixes(const AActor &Avatar) const {
+FMythicTierScaling FMythicNpcCombatSpec::ScalingFor(const UWorld& World) const {
+    return FMythicNpcCombat::ResolveScaling(World, Id, Data.CombatLevel, Tier, PartyHealth, PartyDamage, !!Attack);
+}
+
+TArray<FGameplayTag> FMythicNpcCombatSpec::SelectAffixes(const UWorld &World, const FVector &Location) const {
     const int32 Rank = GetAITierInt(Tier);
     if (Rank <= 1 || !Id.IsValid()) return {};
     uint8 Danger = static_cast<uint8>(EMythicDangerTier::Safe);
-    const auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(Avatar.GetWorld());
+    const auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
     if (const auto *Grid = Living ? Living->GetTerritoryGrid() : nullptr) {
-        Danger = static_cast<uint8>(Grid->GetCellDangerTier(Grid->WorldToCell(Avatar.GetActorLocation())));
+        Danger = static_cast<uint8>(Grid->GetCellDangerTier(Grid->WorldToCell(Location)));
     }
     const int32 Budget = FMythicNpcAffixSelector::ComputeAffixBudget(Rank, Danger);
     if (Budget <= 0) return {};
@@ -163,7 +167,7 @@ bool FMythicNpcCombat::Initialize(UAbilitySystemComponent &ASC, UMythicLifeCompo
     }
     if (Job) ASC.AddLooseGameplayTags(Job->Traits);
     else if (const auto* Definition = MythicNpcSpawner::GetKinds().Find(Spec.Kind)) ASC.AddLooseGameplayTags(Definition->Traits);
-    const auto Selected = Spec.SelectAffixes(*Avatar);
+    const auto Selected = Spec.SelectAffixes(*Avatar->GetWorld(), Avatar->GetActorLocation());
     if (!Selected.IsEmpty()) Grants = FMythicNpcAffixGranter::Grant(&ASC, Selected, Spec.Affixes);
 
     const float Maximum = Life.GetMaxHealth();
@@ -200,8 +204,7 @@ FMythicTierScaling FMythicNpcCombat::ResolveScaling(const UWorld& World, const F
 
 void FMythicNpcCombat::Refresh(UAbilitySystemComponent &ASC, UMythicLifeComponent &Life, const FMythicNpcCombatSpec &Spec) {
     const float Fraction = bReady ? Life.GetHealthNormalized() : 0.f;
-    const auto Tier = ResolveScaling(*ASC.GetWorld(), Spec.Id, Spec.Data.CombatLevel, Spec.Tier,
-        Spec.PartyHealth, Spec.PartyDamage, !!Spec.Attack);
+    const auto Tier = Spec.ScalingFor(*ASC.GetWorld());
     if (Scaling.IsValid()) {
         ASC.RemoveActiveGameplayEffect(Scaling);
         Scaling.Invalidate();
