@@ -98,6 +98,10 @@ class FCombat {
     void AdvancePulses(FMassEntityManager &Manager, double Now);
     void Contact(FMassEntityManager &Manager, const FStrike &Strike, double Now);
     void Write(FMassEntityManager &Manager, FCombatant &Subject);
+    void HitPlayer(FMassEntityManager &Manager, AActor &Target, const FAttack &Attack, const FHitResult &Hit, double Now);
+    void CommitHit(FMassEntityManager &Manager, FCombatant *Body, FCombatant *Target, AActor *Other,
+        const FAttack *Attack, const FPulse *Pulse, const FGameplayTagContainer &Intents,
+        const MythicCombat::FHitRollKey &Key, bool bLethal);
     bool Resolve(FMassEntityManager &Manager, const FAttack *Attack, FCombatant *Body, FCombatant &Target,
         const FHitResult &Hit, const MythicCombat::FHitRollKey &Reserved, FReceipt *Receipt, const FPulse *Pulse = nullptr);
 

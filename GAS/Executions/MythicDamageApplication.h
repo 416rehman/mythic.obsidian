@@ -7,6 +7,7 @@
 #include "MythicDamageApplication.generated.h"
 
 struct FMythicDamageOriginRules;
+namespace MythicMassCombat { struct FAttack; struct FReceipt; }
 struct FGameplayAttribute;
 
 /** Total includes shield absorption. Only health actually lost contributes to wound threat. */
@@ -22,23 +23,14 @@ struct FMythicStrikeStats {
 };
 
 struct FMythicWeaponStrike {
-    const FMythicStrikeStats &Source;
+    const MythicMassCombat::FAttack &Source;
     const FMythicStrikeStats &Target;
-    const FGameplayTagContainer &Weapon;
-    const FGameplayTagContainer &Facets;
     const MythicCombat::FHitRollKey &Rolls;
     const FHitResult &Trace;
-    const FMythicEntityId &SourceId;
     const FMythicEntityId &TargetId;
-    const FVector &Start;
     const FTransform &Recipient;
-    FGameplayTag Origin;
     float Shield;
-    bool bSecondary = false;
-    float Bonus = 1.f;
-    const FGameplayTagContainer *Intents = nullptr;
-    const FGameplayTagContainer *Overrides = nullptr;
-    float Control = 1.f;
+    float Control;
 };
 
 struct FMythicBuildup {
@@ -90,6 +82,8 @@ public:
 
     static bool ValidateWeapon(const FGameplayEffectSpec &Spec, bool &bSecondary);
     static bool ResolveMassStrike(const UWorld &World, const FMythicWeaponStrike &Strike, FMythicStrikeResult &Result);
+    static bool ApplyFromMass(AActor &Target, const MythicMassCombat::FAttack &Attack, const FHitResult &Hit,
+        const MythicMassCombat::FReceipt &Attacker, MythicMassCombat::FReceipt &Out);
     static void ApplyLanding(class AMythicCharacter &Body, float Speed);
     static void ApplyWorldBoundary(AActor &Body, float Health);
     static bool CaptureStatusDefense(const FGameplayEffectSpec &Spec, const UAbilitySystemComponent &Target,

@@ -197,7 +197,7 @@ void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffec
     } else {
         // Resistance already gates the proc. Only the attacker's threshold bonus applies here.
         float Reduction = 0.f;
-        if (Context && Context->ActionSnapshot && Context->ActionSnapshot->Source) {
+        if (Context && (Context->MassSource || (Context->ActionSnapshot && Context->ActionSnapshot->Source))) {
             UMythicStatusRegistry::TryReadApplierStat(Handle.GetOriginalInstigator(),
                 UMythicAttributeSet_Offense::GetStatusThresholdReductionAttribute(), Reduction, Handle);
         } else if (const auto *Source = Handle.GetInstigatorAbilitySystemComponent()) {

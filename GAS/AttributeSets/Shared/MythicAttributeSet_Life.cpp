@@ -425,13 +425,16 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
                     if (auto *Actions = Victim->GetWorld()->GetSubsystem<UMythicActionEventSubsystem>()) {
                         Actions->GetCombatIncidents().Accept(Source, *Victim, Context && !bPeriodic ? Context->HitRolls : MythicCombat::FHitRollKey{},
                             HealthLost * ViolenceWeight, bLethal, bCountStrike && Source && !bLethal ? &VictimLife->LastStrike : nullptr,
-                            ActionCategory, Context && bPeriodic ? Context->StatusSource : FMythicEntityId{});
+                            ActionCategory, Context && (bPeriodic || Context->MassSource) ? Context->StatusSource : FMythicEntityId{});
                     }
                 }
                 if (Source && InstigatorASC && StrainWeight > 0.f) {
                     if (auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(Victim->GetWorld())) {
                         LivingWorld->RecordEncounterDamage(*InstigatorASC, *ASC, HealthLost, GetMaxHealth(), StrainWeight, bLethal);
                     }
+                } else if (Context && Context->MassSource && StrainWeight > 0.f) {
+                    const MythicEncounter::FWound Wound(HealthLost, GetMaxHealth(), StrainWeight, bLethal);
+                    AddEncounterStrain(*ASC, Wound.Victim, UMythicClockSubsystem::Now(*Victim->GetWorld()));
                 }
             }
         }
@@ -535,8 +538,9 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
                 CombatText.StatusDefinition = const_cast<UMythicStatusEffectDefinition *>(StatusDefinition);
                 CombatText.Origin = StatusDefinition
                     ? EMythicCombatTextOrigin::StatusTick
-                    : (Instigator ? EMythicCombatTextOrigin::DirectDamage
-                                  : EMythicCombatTextOrigin::EnvironmentalDamage);
+                    : Instigator || (MythicCtx && MythicCtx->MassSource)
+                        ? EMythicCombatTextOrigin::DirectDamage
+                        : EMythicCombatTextOrigin::EnvironmentalDamage;
                 CombatText.bCritical = !StatusDefinition && MythicCtx && MythicCtx->IsCriticalHit();
                 CombatText.PresentationTag = PresentationTag;
                 RouteResolvedCombatText(CombatText, InstigatorASC, ASC);

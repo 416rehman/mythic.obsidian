@@ -25,7 +25,7 @@ class UMythicAttributeSet_Life;
 class UGameplayAbility;
 class UMythicStatusEffectDefinition;
 struct FGameplayEventData;
-namespace MythicMassCombat { struct FReceipt; }
+namespace MythicMassCombat { struct FAttack; struct FReceipt; }
 
 struct FMythicTerminalKill {
     TWeakObjectPtr<AActor> Source;
@@ -110,6 +110,8 @@ struct FMythicGameplayEffectContext : public FGameplayEffectContext {
     FMythicEntityId MassTarget;
     // A kill can retire the entity before a talent measures its facing or chooses a centre.
     const MythicMassCombat::FReceipt *MassHit = nullptr;
+    // Only the synchronous application may read the attacker's Mass row.
+    const MythicMassCombat::FAttack *MassSource = nullptr;
     // GAS duplicates the source intent for a sweep. Only the target execution settles HitRolls.
     MythicCombat::FHitRollKey SourceRolls;
     MythicCombat::FHitRollKey HitRolls;
@@ -208,6 +210,7 @@ public:
         FMythicGameplayEffectContext *NewContext = new FMythicGameplayEffectContext();
         *NewContext = *this;
         NewContext->MassHit = nullptr;
+        NewContext->MassSource = nullptr;
         NewContext->MassTarget.Reset();
         NewContext->TerminalKill = nullptr;
         NewContext->TerminalKillEvent = nullptr;

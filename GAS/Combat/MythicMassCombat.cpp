@@ -8,6 +8,7 @@
 #include "AI/NPCs/MythicNpcCombat.h"
 #include "AI/NpcAffixes/MythicNpcAffixPool.h"
 #include "Engine/GameInstance.h"
+#include "Components/PrimitiveComponent.h"
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
@@ -72,7 +73,7 @@ using FOffense = UMythicAttributeSet_Offense;
 using FUtility = UMythicAttributeSet_Utility;
 
 static FParticipant Participant(FMassEntityHandle Entity) {
-    return {uint32(Entity.Index) + 1, uint32(Entity.SerialNumber)};
+    return Entity.IsSet() ? FParticipant{uint32(Entity.Index) + 1, uint32(Entity.SerialNumber)} : FParticipant{};
 }
 
 struct FPulse {
@@ -737,9 +738,10 @@ bool FCombat::IsStriking(FMassEntityHandle Entity, const FMythicEntityId &Id, co
 }
 
 bool FCombat::CanStrike(FMassEntityManager &Manager, FMassEntityHandle Entity, const FMythicStrikeTarget &Victim) const {
-    if (!bReady || !Victim.Entity.IsSet() || Victim.Entity == Entity || !Manager.IsEntityActive(Entity)) return false;
+    if (!bReady || !Victim.IsSet() || Victim.Entity == Entity || !Manager.IsEntityActive(Entity)) return false;
     const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
-    return Identity && CanUse(Manager, {Entity, Identity->GetEntityId()}, true) && CanUse(Manager, Victim, false);
+    return Identity && CanUse(Manager, {Entity, Identity->GetEntityId()}, true)
+        && (Victim.Entity.IsSet() ? CanUse(Manager, Victim, false) : Victim.GetActor() != nullptr);
 }
 
 namespace {
@@ -836,7 +838,8 @@ void FCombat::Advance(FMassEntityManager &Manager, UMythicCognitiveBrainSubsyste
 
 void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double Now) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicMassCombatContact);
-    if (!CanUse(Manager, Strike.Attacker, true) || !CanUse(Manager, Strike.Victim, false)) return;
+    if (!CanUse(Manager, Strike.Attacker, true)
+        || (Strike.Victim.Entity.IsSet() && !CanUse(Manager, Strike.Victim, false))) return;
     const FMassEntityView Attacker(Manager, Strike.Attacker.Entity);
     if (!Living.CanRespond(Attacker, Strike.Attacker.Id, Now)) return;
     UWorld &World = *Living.GetWorld();
@@ -844,11 +847,16 @@ void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double
     FMythicCombatCapsule Bounds;
     FMythicCombatQueryHit Touch;
     if (!Strike.Victim.Resolve(World, Bounds)) return;
+    auto *Player = Strike.Victim.GetActor();
     FGameplayTagContainer WeaponTags;
     bool bSecondary = false;
     if (!Strike.Weapon.IsValid()) {
         if (!FMythicStrikeTarget::NaturalContact(Frame, Bounds, Strike.Reach, Touch)
-            || !FMythicCombatQueryResolver::HasLineOfSight(World, Frame.GetLocation(), Touch.ImpactPoint, nullptr, nullptr)) return;
+            || !FMythicCombatQueryResolver::HasLineOfSight(World, Frame.GetLocation(), Touch.ImpactPoint, nullptr, Player)) return;
+        if (Player) {
+            Touch.Actor = Player;
+            Touch.Component = Cast<UPrimitiveComponent>(Player->GetRootComponent());
+        }
     } else {
         const auto *Resident = Living.GetPersistentNPCRegistry()->FindNpcInventory(Strike.Attacker.Id);
         const auto Gear = Resident ? Resident->Gear : nullptr;
@@ -859,7 +867,7 @@ void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double
         const auto &Samples = Section->AuthorizedHitSamples;
         const auto *Notify = Samples[Strike.NextSample].Notify.Get();
         const auto *Previous = Strike.NextSample > 0 ? Samples[Strike.NextSample - 1].Notify.Get() : nullptr;
-        if (!Notify || !FMythicCombatQueryResolver::HasLineOfSight(World, Frame.GetLocation(), Bounds.Center, nullptr, Strike.Victim.GetActor())) return;
+        if (!Notify || !FMythicCombatQueryResolver::HasLineOfSight(World, Frame.GetLocation(), Bounds.Center, nullptr, Player)) return;
         FMythicCombatQueryFilter Filter;
         Filter.SourceEntityId = Strike.Attacker.Id;
         if (!Strike.Victim.WeaponContact(World, Notify->Sweep(Frame, Previous), Filter, Touch)) return;
@@ -871,7 +879,7 @@ void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double
         Gear->Wear(true, GetDefault<UMythicCombatSettings>()->WeaponWearPerHit);
     }
     ON_SCOPE_EXIT { Attacking->Gear.Reset(); Defending->Gear.Reset(); };
-    if (!Read(Manager, Strike.Attacker, Now, *Attacking) || !Read(Manager, Strike.Victim, Now, *Defending)) return;
+    if (!Read(Manager, Strike.Attacker, Now, *Attacking)) return;
     auto &Body = *Attacking;
     const auto ReadStat = [&](const FGameplayAttribute &Key, const FGameplayTagContainer &) { return Body.Read(Key); };
     const auto &Facets = Body.Kind->Body.Attack.GetDefaultObject()->GetAssetTags();
@@ -880,9 +888,14 @@ void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double
     FAttack Attack{Body.Key.Id, Body.Transform.GetLocation(), Body.Tags, WeaponTags, Facets, Origin, ReadStat};
     Attack.bSecondary = bSecondary;
     Attack.Control = Body.Control(GAS_DEBUFF_WEAKENED, false, GetDefault<UMythicCombatSettings>()->WeakenedDamagePenalty);
-    auto Target = MoveTemp(Defending);
-    Resolve(Manager, &Attack, Attacking.Get(), *Target, Touch.ToHitResult(Frame.GetLocation()), {}, nullptr);
-    Defending = MoveTemp(Target);
+    const auto Hit = Touch.ToHitResult(Frame.GetLocation());
+    if (Player) {
+        HitPlayer(Manager, *Player, Attack, Hit, Now);
+    } else if (Read(Manager, Strike.Victim, Now, *Defending)) {
+        auto Target = MoveTemp(Defending);
+        Resolve(Manager, &Attack, Attacking.Get(), *Target, Hit, {}, nullptr);
+        Defending = MoveTemp(Target);
+    }
 }
 
 namespace {
@@ -1192,6 +1205,74 @@ void React(UMythicLivingWorldSubsystem &Living, FMassEntityManager &Manager, FCo
 }
 }
 
+void FCombat::HitPlayer(FMassEntityManager &Manager, AActor &Target, const FAttack &Attack, const FHitResult &Hit, double Now) {
+    auto &World = *Living.GetWorld();
+    auto *Events = World.GetSubsystem<UMythicActionEventSubsystem>();
+    const auto *Life = UMythicLifeComponent::FindHealthComponent(&Target);
+    if (!Events || !Life) return;
+    const float Maximum = Life->GetMaxHealth();
+    auto &Body = *Attacking;
+    FReceipt From, Result;
+    From.Key = Events->GetCombatIncidents().Reserve(nullptr, Target, Attack.Id);
+    From.Entity = Body.Key.Entity;
+    From.Location = Attack.Location;
+    From.Forward = Body.Transform.GetUnitAxis(EAxis::X);
+    From.Tags = Attack.Tags;
+    From.HealthFraction = FMath::Clamp(Body.State.Health.Value / Body.State.MaxHealth, 0.f, 1.f);
+    if (!UMythicDamageApplication::ApplyFromMass(Target, Attack, Hit, From, Result) || Result.Dealt <= 0.f) return;
+
+    // A hit can trigger an immediate counterattack. Preserve any wounds or statuses it left on this row.
+    const auto Key = Body.Key;
+    if (!CanUse(Manager, Key, false) || !Read(Manager, Key, Now, Body)) return;
+    const auto &Rules = GetDefault<UMythicCombatSettings>()->DamageOrigins.FindChecked(Attack.Origin);
+    const MythicEncounter::FWound Wound(Result.Lost, Maximum, Rules.EncounterStrainWeight, Result.bKilled);
+    Body.State.Strain = FMath::Min(1.f, Body.State.Strain + Wound.Attacker);
+    Body.State.Life.InCombatUntil = Now + GetDefault<UMythicLifeComponent>()->CombatTagDuration;
+    if (!Body.Profile->Forecast(Body)) return;
+    CommitHit(Manager, &Body, nullptr, &Target, &Attack, nullptr, Result.Intents, Result.Key, Result.bKilled);
+}
+
+void FCombat::CommitHit(FMassEntityManager &Manager, FCombatant *Body, FCombatant *Target, AActor *Other,
+        const FAttack *Attack, const FPulse *Pulse, const FGameplayTagContainer &Intents,
+        const MythicCombat::FHitRollKey &Key, bool bLethal) {
+    const bool bDelivered = Body && Body->HasTalents();
+    const bool bReceived = Target && Target->HasTalents();
+    FMythicTriggerParty Attacker, Victim;
+    if (bDelivered || bReceived) {
+        if (Body) Body->Describe(Attacker);
+        else if (IsValid(Other)) Attacker.ReadActor(*Other);
+        if (Target) Target->Describe(Victim);
+        else if (IsValid(Other)) Victim.ReadActor(*Other);
+    }
+    // Commit the hit first. A reaction can immediately modify either of these same rows.
+    if (Body) Write(Manager, *Body);
+    if (Target) Write(Manager, *Target);
+    if (!bDelivered && !bReceived) return;
+
+    FGameplayTagContainer HitTags = Intents;
+    if (Attack) {
+        HitTags.AppendTags(Attack->Facets);
+        HitTags.AddTag(Attack->Origin);
+    } else {
+        HitTags.AddTag(GAS_HIT_PERIODIC);
+        HitTags.AddTag(Pulse->Group.Status);
+    }
+    const auto Branch = Attack ? Attack->Branch : Pulse->Group.Branch;
+    const auto Activation = Attack ? Attack->Activation : Pulse->Group.Activation;
+    const auto Generation = Attack ? Attack->Generation : Pulse->Group.Generation;
+    const auto Notify = [&](FCombatant &Owner, const FMythicTriggerParty &From, const FMythicTriggerParty &To,
+            FGameplayTag Damaged, FGameplayTag Killed) {
+        FMythicTriggerEvent Event{*Living.GetWorld(), Damaged, HitTags, From, To, Key, Branch, Pulse != nullptr};
+        React(Living, Manager, Owner, Event, Activation, Generation + 1);
+        if (bLethal) {
+            Event.Tag = Killed;
+            React(Living, Manager, Owner, Event, Activation, Generation + 1);
+        }
+    };
+    if (bDelivered) Notify(*Body, Attacker, Victim, GAS_EVENT_DMG_DELIVERED, GAS_EVENT_KILL);
+    if (bReceived) Notify(*Target, Victim, Attacker, GAS_EVENT_DMG_RECEIVED, GAS_EVENT_DEATH_POST);
+}
+
 bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FCombatant *Body, FCombatant &Target,
         const FHitResult &Hit, const MythicCombat::FHitRollKey &Reserved, FReceipt *Receipt, const FPulse *Pulse) {
     auto &World = *Living.GetWorld();
@@ -1217,14 +1298,10 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
     FMythicStrikeResult Impact;
     FReceipt Periodic;
     if (Attack) {
-        const auto ReadSource = [&](const FGameplayAttribute &Attribute) { return Attack->Read(Attribute, Target.Tags); };
         const auto ReadTarget = [&](const FGameplayAttribute &Attribute) { return Target.Read(Attribute); };
-        const FMythicStrikeStats From{Tags, ReadSource};
         const FMythicStrikeStats To{Target.Tags, ReadTarget};
-        const FMythicWeaponStrike Strike{From, To, Attack->Weapon, Facets, Key, Hit, SourceId, Target.Key.Id,
-            Attack->Location, Target.Transform, Origin, Defender.Shield.Value, Attack->bSecondary, Attack->Bonus,
-            Attack->Intents, Attack->Overrides,
-            Attack->Control * Target.Control(GAS_DEBUFF_TERRIFIED, true, GetDefault<UMythicCombatSettings>()->TerrifiedDamageBonus)};
+        const FMythicWeaponStrike Strike{*Attack, To, Key, Hit, Target.Key.Id, Target.Transform, Defender.Shield.Value,
+            Target.Control(GAS_DEBUFF_TERRIFIED, true, GetDefault<UMythicCombatSettings>()->TerrifiedDamageBonus)};
         if (!UMythicDamageApplication::ResolveMassStrike(World, Strike, Impact)) return false;
     } else {
         Impact.Attempted = Pulse->Group.Damage;
@@ -1313,37 +1390,7 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
     if (Attack && !bLethal) ApplyStatuses(World, Target, *Attack, Key, Impact);
     const int32 HitsTaken = Defender.StrikesTaken;
     const float Maximum = FMath::Max(1.f, Defender.MaxHealth);
-    if (Target.HasTalents() || (Body && Body->HasTalents())) {
-        FMythicTriggerParty Attacker, VictimParty;
-        Target.Describe(VictimParty);
-        if (Body) Body->Describe(Attacker);
-        else if (IsValid(Credit)) Attacker.ReadActor(*Credit);
-        // Commit the hit first. A reaction can immediately modify either of these same rows.
-        if (Body) Write(Manager, *Body);
-        Write(Manager, Target);
-        FGameplayTagContainer HitTags = Facets;
-        HitTags.AppendTags(Impact.Intents);
-        HitTags.AddTag(Origin);
-        if (Status.IsValid()) HitTags.AddTag(Status);
-        if (Impact.bCritical) HitTags.AddTag(GAS_HIT_CRITICAL);
-        const auto Branch = Attack ? Attack->Branch : Pulse->Group.Branch;
-        const auto Activation = Attack ? Attack->Activation : Pulse->Group.Activation;
-        const auto Generation = Attack ? Attack->Generation : Pulse->Group.Generation;
-        const auto Notify = [&](FCombatant &Owner, const FMythicTriggerParty &From, const FMythicTriggerParty &Other,
-                FGameplayTag Damaged, FGameplayTag Killed) {
-            FMythicTriggerEvent Event{World, Damaged, HitTags, From, Other, Key, Branch, Pulse != nullptr};
-            React(Living, Manager, Owner, Event, Activation, Generation + 1);
-            if (bLethal) {
-                Event.Tag = Killed;
-                React(Living, Manager, Owner, Event, Activation, Generation + 1);
-            }
-        };
-        if (Body && Body->HasTalents()) Notify(*Body, Attacker, VictimParty, GAS_EVENT_DMG_DELIVERED, GAS_EVENT_KILL);
-        if (Target.HasTalents()) Notify(Target, VictimParty, Attacker, GAS_EVENT_DMG_RECEIVED, GAS_EVENT_DEATH_POST);
-    } else {
-        if (Body) Write(Manager, *Body);
-        Write(Manager, Target);
-    }
+    CommitHit(Manager, Body, &Target, Credit, Attack, Pulse, Impact.Intents, Key, bLethal);
     if (bLethal) {
         FMythicDeathRecord Death;
         Death.Pose = Target.Transform;

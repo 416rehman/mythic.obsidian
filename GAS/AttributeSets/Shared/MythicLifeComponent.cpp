@@ -417,7 +417,8 @@ void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
     MythicCombatQA::RecordLife(AbilitySystemComponent.Get(), TEXT("downed"), Killer);
 #endif
-    UE_LOG(Myth, Log, TEXT("LifeComponent: %s is DOWNED (co-op) by %s."), *GetNameSafe(Owner), *GetNameSafe(Killer));
+    UE_LOG(Myth, Log, TEXT("LifeComponent: %s is DOWNED (co-op) by %s."), *GetNameSafe(Owner),
+        LifeState.DownedBy.IsValid() ? *LifeState.DownedBy.ToDebugString() : *GetNameSafe(Killer));
     OnDownedNative.Broadcast(Owner);
     OnDowned.Broadcast(Owner);
 
@@ -874,7 +875,7 @@ void UMythicLifeComponent::CaptureLethalKillContext(const FGameplayEffectSpec *D
         const auto &Paid = MythicCtx->ResolvedDamage;
         LethalOrigin = Paid.Origin;
         LethalStatus = Paid.Status;
-        if (Paid.bPeriodic) LethalSource = MythicCtx->StatusSource;
+        if (Paid.bPeriodic || MythicCtx->MassSource) LethalSource = MythicCtx->StatusSource;
         bLethalCritical = !Paid.bPeriodic && MythicCtx->IsCriticalHit();
         if (LethalStatus.IsValid()) {
             LethalCauseTags.AddTag(LethalStatus);

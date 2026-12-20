@@ -723,24 +723,31 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixt
     }
     Clock->Restore(At);
     Combat.Advance(Manager, *Brain, At);
-    if (!Test.TestTrue(TEXT("A resident may use its actual weapon"), Combat.CanStrike(Manager, Entity, Other))
-        || !Test.TestTrue(TEXT("The bandit takes its melee turn"), Brain->RequestStrike(Bandit.Id, Other.Id,
-            EMythicStrikeRole::Melee, {}) == EMythicEngagementAction::Strike)
-        || !Test.TestTrue(TEXT("The equipped Mass attack starts"), Combat.Start(Manager, Entity, Other))) return false;
-    if (!Test.TestEqual(TEXT("No contact before the first sample"), Fixture.Read(Rival).StrikesTaken, 0)) return false;
-    const auto *SwingView = Views->Find(Entity);
-    const auto *Event = SwingView ? SwingView->Frame.Events.Events.FindByPredicate([](const auto &Entry) {
-        return Entry.Kind == EMythicMassRowEventKind::Swing;
-    }) : nullptr;
-    if (!Test.TestTrue(TEXT("The equipped swing duration is published for replication"), Event && Event->DurationSeconds > 0.f)) return false;
-    Clock->Restore(At + Event->DurationSeconds + .001);
-    Combat.Advance(Manager, *Brain, Clock->GetWorldTime());
+    const auto Strike = [&](const FMythicStrikeTarget &Opponent) {
+        const auto *State = Views->Find(Entity);
+        if (!State) return false;
+        const uint32 Prior = State->Frame.Events.LatestSequence();
+        if (!Test.TestTrue(TEXT("A resident may use its actual weapon"), Combat.CanStrike(Manager, Entity, Opponent))
+            || !Test.TestTrue(TEXT("The bandit takes its melee turn"), Brain->RequestStrike(Bandit.Id, Opponent.Id,
+                EMythicStrikeRole::Melee, {}) == EMythicEngagementAction::Strike)
+            || !Test.TestTrue(TEXT("The equipped Mass attack starts"), Combat.Start(Manager, Entity, Opponent))) return false;
+        if (Opponent.Entity.IsSet() && !Test.TestEqual(TEXT("No contact before the first sample"), Fixture.Read(Opponent.Entity).StrikesTaken, 0)) return false;
+        const auto *SwingView = Views->Find(Entity);
+        const auto *Event = SwingView ? SwingView->Frame.Events.Events.FindByPredicate([&](const auto &Entry) {
+            return Entry.Sequence > Prior && Entry.Kind == EMythicMassRowEventKind::Swing;
+        }) : nullptr;
+        if (!Test.TestTrue(TEXT("The equipped swing duration is published for replication"), Event && Event->DurationSeconds > 0.f)) return false;
+        Clock->Restore(Clock->GetWorldTime() + Event->DurationSeconds + .001);
+        Combat.Advance(Manager, *Brain, Clock->GetWorldTime());
+        return Test.TestTrue(TEXT("The Mass attack releases its turn"), !Brain->GetEngagements().Holds(Bandit.Id)
+            && !Living.FindHusk(Entity));
+    };
+    if (!Strike(Other)) return false;
     const auto Result = Fixture.Read(Rival);
     Test.AddInfo(FString::Printf(TEXT("Mass weapon %s against resident %.2f/%.2f, contacts %d"),
         *GetNameSafe(Blade->AttackConfig.AttackMontage.Get()), Result.Health.Value, Result.MaxHealth, Result.StrikesTaken));
-    if (!Test.TestTrue(TEXT("One swing hits once and releases the turn"), Result.StrikesTaken == 1
-        && Result.Health.Value < Result.MaxHealth && !Brain->GetEngagements().Holds(Bandit.Id)
-        && !Living.FindHusk(Entity) && !Living.FindHusk(Rival))) return false;
+    if (!Test.TestTrue(TEXT("The axe hit the guard once"), Result.StrikesTaken == 1
+        && Result.Health.Value < Result.MaxHealth && !Living.FindHusk(Rival))) return false;
 
     auto *Statuses = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
     const auto *Poison = Statuses ? Statuses->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
@@ -764,7 +771,41 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixt
             && ((Context->StatusSource == Bandit.Id && Effect->Spec.GetStackCount() == 2)
                 || (Context->StatusSource == First.Id && Effect->Spec.GetStackCount() == 1)))) return false;
     }
-    return true;
+    auto *Presentation = Fixture.Pawn->FindComponentByClass<UMythicEntityPresentationComponent>();
+    auto *Life = UMythicLifeComponent::FindHealthComponent(Fixture.Pawn);
+    if (!Presentation || !Life) return false;
+    const FMythicEntityInstanceHandle PlayerInstance(Presentation->GetPresentationInstance(), Presentation);
+    const FMythicStrikeTarget PlayerTarget(PlayerInstance);
+    FMythicCombatCapsule Bounds;
+    if (!Test.TestTrue(TEXT("The player has a live combat target"), PlayerTarget.Resolve(*Fixture.World, Bounds))) return false;
+    Fixture.Pawn->AddActorWorldOffset(Sender.Center + Offset / Variants.Num() - Bounds.Center);
+    const float Health = Life->GetHealth();
+    int32 Received = 0;
+    FGameplayEffectContextHandle Receipt;
+    auto &Events = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED);
+    const auto Listener = Events.AddLambda([&](const FGameplayEventData *Event) {
+        if (!Event) return;
+        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
+        if (Context && Context->StatusSource == Bandit.Id && Context->MassTarget == Bandit.Id
+            && Context->MassHit && Context->MassHit->Entity == Entity && Context->HitRolls.IsValid()
+            && !Context->GetOriginalInstigatorAbilitySystemComponent()) {
+            ++Received;
+            Receipt = Event->ContextHandle;
+        }
+    });
+    const bool bResolved = Strike(PlayerTarget);
+    ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_RECEIVED).Remove(Listener);
+    const auto *After = FMythicGameplayEffectContext::ExtractEffectContext(Receipt);
+    Test.AddInfo(FString::Printf(TEXT("Mass weapon against player %.2f -> %.2f, events %d, source actor %d"),
+        Health, Life->GetHealth(), Received, Living.FindHusk(Entity) != nullptr));
+    if (!bResolved || !Test.TestTrue(TEXT("The player received a hit from the same resident"),
+        Received == 1 && After && !After->MassHit && !After->MassSource && After->StatusSource == Bandit.Id
+        && (Life->GetHealth() < Health || After->ResolvedDamage.ShieldAbsorbed > 0.f))) return false;
+
+    Life->ServerSetHealthFraction(1.f / Life->GetMaxHealth());
+    if (!Strike(PlayerTarget)) return false;
+    return Test.TestTrue(TEXT("A downed player remembers the same attacker without an actor"),
+        Life->IsDowned() && Life->GetLifeState().DownedBy == Bandit.Id);
 }
 
 bool ExerciseMassStrike(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixture) {

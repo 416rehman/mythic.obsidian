@@ -444,6 +444,11 @@ float CombineControlMagnitudes(const UAbilitySystemComponent *ASC, const FGamepl
 
 bool UMythicStatusRegistry::TryReadApplierStat(const AActor *Instigator, const FGameplayAttribute &Attribute,
                                                float &OutRaw, const FGameplayEffectContextHandle &SourceContext) {
+    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(SourceContext);
+    if (Context && Context->MassSource) {
+        OutRaw = Context->MassSource->Read(Attribute, FGameplayTagContainer::EmptyContainer);
+        return FMath::IsFinite(OutRaw);
+    }
     return FMythicStatusApplierStats(Instigator, SourceContext).Read(Attribute, OutRaw);
 }
 
@@ -680,10 +685,13 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     if (bExposure && (Instigator || !Causer || !FMath::IsFinite(ExposureLevel) || ExposureLevel <= 0.f
         || !FMath::IsFinite(DurationOverride) || DurationOverride <= 0.f)) return false;
     // Physical hazards may own their own stack. An exposure always belongs to the world, even when a corpse caused it.
+    const auto *Parent = FMythicGameplayEffectContext::ExtractEffectContext(SourceContext);
+    if (!MassSource && Parent) MassSource = Parent->MassSource;
+    const auto &Key = Parent ? Parent->EventRolls() : RollKey;
     AActor *StatusSourceActor = bExposure ? nullptr : (Instigator ? Instigator : Causer);
     if (MassSource) {
         auto *Target = TargetASC->GetAvatarActor();
-        if (StatusSourceActor || bExposure || !Target || !RollKey.IsValid()
+        if (StatusSourceActor || bExposure || !Target || !Key.IsValid()
             || !FMythicHarmScope::Allows(SourceContext, Target->GetWorld(), MassSource->Id, MythicCombat::FIncidents::Identify(*Target))) return false;
     } else {
         const bool bAllowed = Ability ? FMythicHarmScope::Admit(*Ability, StatusSourceActor, TargetASC->GetAvatarActor())
@@ -713,17 +721,16 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     Mythic->DamageOrigin = GAS_HIT_PERIODIC;
     Mythic->SetStatusDefinition(Definition);
     if (StatusSourceActor) Mythic->StatusSource = MythicCombat::FIncidents::Identify(*StatusSourceActor);
-    Mythic->SourceRolls = RollKey;
+    Mythic->SourceRolls = Key;
     if (MassSource) {
         Mythic->StatusSource = MassSource->Id;
         Mythic->SourceActivationId = MassSource->Activation;
         Mythic->ReactionGeneration = MassSource->Generation;
         Mythic->RollBranch = MassSource->Branch;
     }
-    if (const auto *Parent = FMythicGameplayEffectContext::ExtractEffectContext(SourceContext)) {
+    if (Parent) {
         Mythic->SourceActivationId = Parent->SourceActivationId;
         Mythic->ReactionGeneration = Parent->ReactionGeneration;
-        Mythic->SourceRolls = Parent->EventRolls();
     }
     if (!Mythic->SourceRolls.IsValid()) {
         Mythic->SourceRolls = MythicCombat::ReserveHit(StatusSourceActor, TargetASC->GetAvatarActor());
