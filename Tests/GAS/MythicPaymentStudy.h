@@ -27,7 +27,11 @@ struct FImpactExecution {
     FMassAbilityProgram Program;
     FEffectRuntime Effects{Program};
 
+    static bool Describe(const UMythicItemizationDataRegistrySubsystem &Registry, TArray<FMassAbilityParameter> &Profile,
+        TArray<FMassEffectSpec> &Specs, FText &Error);
     bool Compile(const UMythicItemizationDataRegistrySubsystem &Registry, FText &Error);
+    bool Pay(FMassAbilityRows Rows, FParticipant Source, FParticipant Target, uint64 Incident, bool bShield, float Total,
+        TArray<FEffectSpend> *Receipts);
     bool Pay(FBalance &Balance, FParticipant Source, FParticipant Target, uint64 Incident, bool bShield, float Total);
 };
 
