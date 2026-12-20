@@ -13,8 +13,6 @@
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
-#include "Serialization/MemoryWriter.h"
-#include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
 
 const UAttackFragment *FMythicNpcEquipment::Weapon() const {
@@ -32,6 +30,31 @@ const UAttackFragment *FMythicNpcEquipment::Weapon() const {
         }
     }
     return nullptr;
+}
+
+bool FMythicNpcEquipment::Issue(UMythicItemFactorySubsystem &Factory, UObject &ItemOuter, const FMythicEntityId &Id,
+        TConstArrayView<FMythicResidentPossession> Possessions, TArrayView<FMythicInventorySlotEntry> Slots,
+        TArray<FMythicInventoryRestoreSlot> &Staged) {
+    for (int32 Index = 0; Index < Possessions.Num(); ++Index) {
+        auto *Item = Possessions[Index].Materialize(Factory, ItemOuter, Id, Index);
+        if (!Item) return false;
+        int32 Pack = INDEX_NONE;
+        int32 Gear = INDEX_NONE;
+        for (int32 I = 0; I < Slots.Num(); ++I) {
+            const auto &Slot = Slots[I];
+            if (Slot.SlottedItemInstance || !Slot.AcceptsType(*Item) || !Slot.AllowsCopy(Slots, *Item)) continue;
+            if (Slot.IsGearSlot()) {
+                Gear = I;
+                break;
+            }
+            if (Pack == INDEX_NONE && Slot.IsEmptyPickupSlot()) Pack = I;
+        }
+        const int32 Destination = Gear == INDEX_NONE ? Pack : Gear;
+        if (Destination == INDEX_NONE) return false;
+        Staged.Add({Destination, TStrongObjectPtr<UMythicItemInstance>(Item), Destination});
+        Slots[Destination].SlottedItemInstance = Item;
+    }
+    return true;
 }
 
 bool FMythicNpcEquipment::Prepare(AActor &Owner, FMythicEntityId Id, const FMythicResidentRecord &Resident) {
@@ -64,31 +87,10 @@ bool FMythicNpcEquipment::Prepare(AActor &Owner, FMythicEntityId Id, const FMyth
         bReady = Data.ReadResident(Snapshot, Subject) && FSerializedInventoryData::Deserialize(
             Component, Data, FMythicInventoryRestoreContext::Resident(Subject), ItemOuter);
     } else {
-        bReady = true;
-        for (int32 Index = 0; Index < Possessions.Num(); ++Index) {
-            const FMythicResidentPossession &Possession = Possessions[Index];
-            auto *Item = Possession.Materialize(*Factory, *ItemOuter, Subject, Index);
-            if (!Item) {
-                bReady = false;
-                break;
-            }
-            const TArray<FMythicInventorySlotEntry> &Slots = Component->GetAllSlots();
-            bool bPlaced = false;
-            for (int32 Slot = 0; Slot < Slots.Num(); ++Slot) {
-                if (Slots[Slot].IsGearSlot() && !Slots[Slot].SlottedItemInstance && Component->CanSlotAcceptItem(Slot, Item)
-                    && Component->SetItemInSlot(Slot, Item)) {
-                    bPlaced = true;
-                    break;
-                }
-            }
-            UMythicItemInstance *Items[] = {Item};
-            if (!bPlaced && !Component->TryInsertItemsIntoEmptyCarriedSlots(Items)) {
-                Item->Destroy();
-                bReady = false;
-                break;
-            }
-        }
-        bReady = bReady && Archive();
+        TArray<FMythicInventorySlotEntry> Layout(Component->GetAllSlots());
+        TArray<FMythicInventoryRestoreSlot> Staged;
+        bReady = Issue(*Factory, *ItemOuter, Subject, Possessions, Layout, Staged)
+            && Component->TryRestoreSlots(Staged) && Archive();
     }
 
     if (!bReady) {
@@ -130,14 +132,9 @@ bool FMythicNpcEquipment::Archive() const {
         return LivingWorld->ReleaseNpcPossessions(Subject, *Component);
     }
     FSerializedInventoryData Data;
-    if (!FSerializedInventoryData::Serialize(Component, Data, FMythicInventoryRestoreContext::Resident(Subject))) {
-        return false;
-    }
     TArray<uint8> Bytes;
-    FMemoryWriter Writer(Bytes, true);
-    FObjectAndNameAsStringProxyArchive Ar(Writer, false);
-    FSerializedInventoryData::StaticStruct()->SerializeItem(Ar, &Data, nullptr);
-    return !Ar.IsError() && Registry->StoreResidentInventory(Subject, MoveTemp(Bytes));
+    return Data.WriteResident(Component->GetAllSlots(), Subject, Bytes)
+        && Registry->StoreResidentInventory(Subject, MoveTemp(Bytes));
 }
 
 bool FMythicNpcEquipment::Release(bool bArchive) {

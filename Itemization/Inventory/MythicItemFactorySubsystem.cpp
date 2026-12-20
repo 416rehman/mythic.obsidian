@@ -9,10 +9,19 @@
 #include "Itemization/Inventory/Fragments/Passive/AffixesFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/MythicGemFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
+#include "Itemization/MythicLootSettings.h"
+#include "System/MythicAssetManager.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Mythic/Mythic.h"
 
 namespace {
+const TSoftObjectPtr<UTalentPool> *RequiredTalentPool(const UItemFragment *Fragment, const UItemDefinition &Definition) {
+    const auto *Talents = Cast<UTalentFragment>(Fragment);
+    return Talents && UTalentFragment::ResolveTalentCount(Definition.Rarity, GetDefault<UMythicLootSettings>()) > 0
+        ? &Talents->TalentBuildData.TalentPool : nullptr;
+}
+
 bool GatherExactGemGrants(const UItemDefinition *ItemDefinition,
                           TArray<FMythicAffixGrantSpec> &OutGrants,
                           FName &OutDiagnosticCode) {
@@ -145,6 +154,12 @@ EMythicCreateItemStatus UMythicItemFactorySubsystem::EvaluateDefinitionReadyStat
     if (!GatherExactGemGrants(ItemDefinition, GemGrants, OutDiagnosticCode)) {
         return EMythicCreateItemStatus::InvalidData;
     }
+    for (const auto &Part : ItemDefinition->Fragments) {
+        if (const auto *Pool = RequiredTalentPool(Part, *ItemDefinition); Pool && !Pool->IsValid()) {
+            OutDiagnosticCode = TEXT("TalentPoolNotReady");
+            return Pool->IsNull() ? EMythicCreateItemStatus::InvalidData : EMythicCreateItemStatus::NotReady;
+        }
+    }
     const EProfileRequirement Requirement = ResolveProfileRequirement(
         ItemDefinition, ProfileId, OutDiagnosticCode);
     if (Requirement == EProfileRequirement::Invalid) {
@@ -183,17 +198,32 @@ EMythicCreateItemStatus UMythicItemFactorySubsystem::EvaluateDefinitionReadyStat
 
 FMythicCreateItemResult UMythicItemFactorySubsystem::CreateItemReady(
     const FMythicCreateItemRequest &Request) {
+    return BuildReadyItem(Request, nullptr);
+}
+
+FMythicCreateItemResult UMythicItemFactorySubsystem::BuildReadyItem(
+    const FMythicCreateItemRequest &Request, UObject *ResidentOuter) {
     FMythicCreateItemResult Result;
     UMythicItemizationDataRegistrySubsystem *Registry = GetGameInstance()
         ? GetGameInstance()->GetSubsystem<UMythicItemizationDataRegistrySubsystem>() : nullptr;
     TSharedPtr<const FCompiledAffixProfile> CompiledProfile;
-    Result.Status = EvaluateReadyState(Request, Registry, CompiledProfile, Result.DiagnosticCode);
+    if (ResidentOuter) {
+        const auto *World = GetWorld();
+        if (!World || World->GetNetMode() == NM_Client || !IsInGameThread() || Request.OwningActor
+            || !Request.ItemDefinition || Request.ItemLevel < 1 || Request.Quantity < 1) {
+            Result.Status = EMythicCreateItemStatus::InvalidData;
+            Result.DiagnosticCode = TEXT("InvalidResidentItemRequest");
+            return Result;
+        }
+        Result.Status = EvaluateDefinitionReadyState(Request.ItemDefinition, Registry, CompiledProfile, Result.DiagnosticCode);
+    } else {
+        Result.Status = EvaluateReadyState(Request, Registry, CompiledProfile, Result.DiagnosticCode);
+    }
     if (Result.Status != EMythicCreateItemStatus::Success) {
         return Result;
     }
 
-    // The item is deliberately not registered with its replication owner until InitializeTransactional commits.
-    UMythicItemInstance *Candidate = NewObject<UMythicItemInstance>(Request.OwningActor);
+    auto *Candidate = NewObject<UMythicItemInstance>(ResidentOuter ? ResidentOuter : Request.OwningActor.Get());
     if (!Candidate) {
         Result.Status = EMythicCreateItemStatus::GenerationFailed;
         Result.DiagnosticCode = TEXT("ItemAllocationFailed");
@@ -201,7 +231,7 @@ FMythicCreateItemResult UMythicItemFactorySubsystem::CreateItemReady(
     }
 
     const FMythicItemInitializeResult InitializeResult = Candidate->InitializeTransactional(
-        Request, CompiledProfile.Get());
+        Request, CompiledProfile.Get(), Registry);
     if (!InitializeResult.IsSuccess()) {
         Candidate->MarkAsGarbage();
         Result.Status = InitializeResult.Status == EMythicItemInitializeStatus::InvalidData
@@ -231,6 +261,24 @@ void UMythicItemFactorySubsystem::RequestItemDefinitionReadyAsync(
         ItemDefinition, ProfileId, DiagnosticCode);
     if (Requirement == EProfileRequirement::Invalid) {
         Completion.ExecuteIfBound(false);
+        return;
+    }
+    for (const auto &Part : ItemDefinition->Fragments) {
+        const auto *Pool = RequiredTalentPool(Part, *ItemDefinition);
+        if (!Pool) continue;
+        if (UTalentPool *Loaded = Pool->Get()) {
+            ReadyTalentPools.Add(Loaded);
+            continue;
+        }
+        const TWeakObjectPtr<UItemDefinition> Definition(ItemDefinition);
+        UMythicAssetManager::LoadAsync(this, *Pool, [this, Definition, Completion](UTalentPool *Loaded) mutable {
+            if (!Loaded || !Definition.IsValid()) {
+                Completion.ExecuteIfBound(false);
+                return;
+            }
+            ReadyTalentPools.Add(Loaded);
+            RequestItemDefinitionReadyAsync(Definition.Get(), Completion);
+        });
         return;
     }
     if (Requirement == EProfileRequirement::None && GemGrants.IsEmpty()) {

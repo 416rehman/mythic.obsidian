@@ -507,8 +507,10 @@ UMythicAffixApplicationComponent::BuildAuthoritativeCandidateSet(
             const bool bClosureReady = RequestItemDataClosure(*Item, *Registry);
             const int32 CandidateStart = OutCandidates.Num();
             bool bAppendDeferred = false;
-            if (!AppendEquippedItemCandidates(*Item, *Registry, OutCandidates, bAppendDeferred,
-                                              ProposedBaseSnapshots, bHasSnapshotOverride)) {
+            const auto Append = [&](FMythicAppliedAffixState &&Roll) {
+                OutCandidates.Add({Roll.SourceItem, MoveTemp(Roll.Snapshot)});
+            };
+            if (!FMythicAppliedAffixState::Collect(*Item, *Registry, Append, bAppendDeferred, ProposedBaseSnapshots, bHasSnapshotOverride)) {
                 OutCandidates.SetNum(CandidateStart, EAllowShrinking::No);
                 OutInvalidSourceItems.Add(ItemGuid);
                 continue;
@@ -561,15 +563,9 @@ UMythicAffixApplicationComponent::BuildAuthoritativeCandidateSet(
     return EAuthoritativeCollectionResult::Ready;
 }
 
-bool UMythicAffixApplicationComponent::AppendEquippedItemCandidates(
-    UMythicItemInstance &SourceItem,
-    UMythicItemizationDataRegistrySubsystem &Registry,
-    TArray<FMythicAffixApplicationCandidate> &OutCandidates,
-    bool &bOutDeferred,
-    const TConstArrayView<FRolledAffix> ProposedBaseSnapshots,
-    const bool bHasBaseSnapshotOverride) const {
-    // Collection owns the exact loaded semantic closure; ValidateCandidate resolves through this same subsystem.
-    (void)Registry;
+bool FMythicAppliedAffixState::Collect(UMythicItemInstance &SourceItem, const UMythicItemizationDataRegistrySubsystem &Registry,
+        TFunctionRef<void(FMythicAppliedAffixState &&)> Add, bool &bOutDeferred,
+        TConstArrayView<FRolledAffix> ProposedBaseSnapshots, bool bHasBaseSnapshotOverride) {
     bOutDeferred = false;
     if (!SourceItem.GetItemInstanceGuid().IsValid()) {
         return false;
@@ -636,8 +632,6 @@ bool UMythicAffixApplicationComponent::AppendEquippedItemCandidates(
         }
     }
 
-    TArray<FMythicAffixApplicationCandidate> ItemCandidates;
-    ItemCandidates.Reserve(Snapshots.Num());
     TSet<FGuid> ItemRollGuids;
     for (const FRolledAffix *Snapshot : Snapshots) {
         if (!Snapshot || !Snapshot->RollGuid.IsValid() || ItemRollGuids.Contains(Snapshot->RollGuid)) {
@@ -650,18 +644,9 @@ bool UMythicAffixApplicationComponent::AppendEquippedItemCandidates(
         ValidationState.SourceItemGuid = SourceItem.GetItemInstanceGuid();
         ValidationState.SourceItem = &SourceItem;
         ValidationState.Snapshot = *Snapshot;
-        if (!ValidateCandidate(ValidationState)) {
-            return false;
-        }
-
-        FMythicAffixApplicationCandidate &Candidate = ItemCandidates.AddDefaulted_GetRef();
-        Candidate.SourceItem = &SourceItem;
-        Candidate.Snapshot = *Snapshot;
+        if (!ValidationState.Resolve(Registry)) return false;
+        if (!bOutDeferred) Add(MoveTemp(ValidationState));
     }
-    if (bOutDeferred) {
-        return true;
-    }
-    OutCandidates.Append(MoveTemp(ItemCandidates));
     return true;
 }
 
@@ -766,48 +751,51 @@ void UMythicAffixApplicationComponent::GetQuarantinedSourceItems(TArray<FGuid> &
 }
 
 bool UMythicAffixApplicationComponent::ValidateCandidate(FMythicAppliedAffixState &Candidate) const {
-    if (!Candidate.RollGuid.IsValid() || !Candidate.SourceItemGuid.IsValid() ||
-        Candidate.Snapshot.RollGuid != Candidate.RollGuid || !Candidate.Snapshot.IsGameplayValid()) {
+    const auto *Registry = UGameInstance::GetSubsystem<UMythicItemizationDataRegistrySubsystem>(GetWorld() ? GetWorld()->GetGameInstance() : nullptr);
+    return Registry && Candidate.Resolve(*Registry);
+}
+
+bool FMythicAppliedAffixState::Resolve(const UMythicItemizationDataRegistrySubsystem &Registry) {
+    if (!RollGuid.IsValid() || !SourceItemGuid.IsValid() ||
+        Snapshot.RollGuid != RollGuid || !Snapshot.IsGameplayValid()) {
         return false;
     }
-    if (Candidate.Snapshot.Provenance.SourceItemGuid.IsValid()
-        && Candidate.Snapshot.Provenance.SourceItemGuid != Candidate.SourceItemGuid) {
-        const bool bValidSocketCopy = Candidate.Snapshot.Provenance.SourceKind == AFFIX_SOURCE_SOCKET
-            && Candidate.Snapshot.Provenance.OriginSocketGuid.IsValid()
-            && Candidate.Snapshot.Provenance.SourceItemGuid.IsValid();
+    if (Snapshot.Provenance.SourceItemGuid.IsValid()
+        && Snapshot.Provenance.SourceItemGuid != SourceItemGuid) {
+        const bool bValidSocketCopy = Snapshot.Provenance.SourceKind == AFFIX_SOURCE_SOCKET
+            && Snapshot.Provenance.OriginSocketGuid.IsValid()
+            && Snapshot.Provenance.SourceItemGuid.IsValid();
         if (!bValidSocketCopy) return false;
     }
-    const UGameInstance *GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
-    const UMythicItemizationDataRegistrySubsystem *Registry = GameInstance
-        ? GameInstance->GetSubsystem<UMythicItemizationDataRegistrySubsystem>() : nullptr;
-    const FPrimaryAssetId DefinitionId = Candidate.Snapshot.AffixDefinition.GetPrimaryAssetId();
-    const UMythicAffixDefinition *Definition = Registry ? Registry->FindAffix(DefinitionId) : nullptr;
+    const FPrimaryAssetId DefinitionId = Snapshot.AffixDefinition.GetPrimaryAssetId();
+    const UMythicAffixDefinition *Definition = Registry.FindAffix(DefinitionId);
     if (!Definition || !Definition->Application.IsValid() || !MythicAffix::IsSupportedModifierOp(Definition->ModifierOp)) {
         return false;
     }
-    const UMythicStatDefinition *Stat = Registry->FindStat(Definition->TargetStat.GetPrimaryAssetId());
+    const UMythicStatDefinition *Stat = Registry.FindStat(Definition->TargetStat.GetPrimaryAssetId());
     if (!Stat || !Stat->bCanBeAffixTarget || !Stat->StatTag.IsValid() || !Stat->Attribute.IsValid()
-        || !FMath::IsFinite(Candidate.Snapshot.Magnitude)
+        || !FMath::IsFinite(Snapshot.Magnitude)
         || (MythicAffix::ModifierRequiresNonZeroMagnitude(Definition->ModifierOp)
-            && FMath::IsNearlyZero(Candidate.Snapshot.Magnitude))) {
+            && FMath::IsNearlyZero(Snapshot.Magnitude))) {
         return false;
     }
     if (Definition->Application.Scope==EMythicAffixApplicationScope::Action && !FMythicAbilityActionSource::IsSupportedStat(Stat->Attribute)) return false;
-    Candidate.TargetStatTag = Stat->StatTag;
-    Candidate.TargetAttribute=Stat->Attribute; Candidate.Application=Definition->Application;
-    Candidate.SourceItemTags=Candidate.SourceItem.IsValid() ? Candidate.SourceItem->GetItemTags() : FGameplayTagContainer();
-    Candidate.StackingGroup = Definition->GetEffectiveStackingGroup();
-    Candidate.StackingRule = Definition->StackingRule;
-    Candidate.ConflictGroups = Definition->ConflictGroups;
-    Candidate.ModifierOp = Definition->ModifierOp;
-    Candidate.ComparisonDirection = Stat->ComparisonDirection;
-    Candidate.NeutralValue = Stat->NeutralValue;
-    Candidate.Magnitude = Candidate.Snapshot.Magnitude;
-    if (Candidate.StackingRule != EMythicAffixStackingRule::StackAll
-        && !Candidate.StackingGroup.IsValid()) return false;
-    if ((Candidate.StackingRule == EMythicAffixStackingRule::HighestPerItem
-         || Candidate.StackingRule == EMythicAffixStackingRule::HighestOverall)
-        && Candidate.ComparisonDirection == EMythicStatComparisonDirection::Neutral) return false;
+    TargetStatTag = Stat->StatTag;
+    TargetAttribute = Stat->Attribute;
+    Application = Definition->Application;
+    SourceItemTags = SourceItem.IsValid() ? SourceItem->GetItemTags() : FGameplayTagContainer();
+    StackingGroup = Definition->GetEffectiveStackingGroup();
+    StackingRule = Definition->StackingRule;
+    ConflictGroups = Definition->ConflictGroups;
+    ModifierOp = Definition->ModifierOp;
+    ComparisonDirection = Stat->ComparisonDirection;
+    NeutralValue = Stat->NeutralValue;
+    Magnitude = Snapshot.Magnitude;
+    if (StackingRule != EMythicAffixStackingRule::StackAll
+        && !StackingGroup.IsValid()) return false;
+    if ((StackingRule == EMythicAffixStackingRule::HighestPerItem
+         || StackingRule == EMythicAffixStackingRule::HighestOverall)
+        && ComparisonDirection == EMythicStatComparisonDirection::Neutral) return false;
     return true;
 }
 
@@ -935,7 +923,11 @@ bool UMythicAffixApplicationComponent::ComputeDesiredActiveRolls(
             return false;
         }
     }
-    return ComputeStackingWinners(Candidates, OutActiveRolls, [](const auto &Candidate) {
+    return FMythicActionAffixSnapshot::SelectPermanent(Candidates, OutActiveRolls);
+}
+
+bool FMythicActionAffixSnapshot::SelectPermanent(const TMap<FGuid, FMythicAppliedAffixState> &Rolls, TSet<FGuid> &Winners) {
+    return UMythicAffixApplicationComponent::ComputeStackingWinners(Rolls, Winners, [](const auto &Candidate) {
         return Candidate.Application.Scope == EMythicAffixApplicationScope::Permanent;
     });
 }
@@ -1350,18 +1342,28 @@ bool UMythicAffixApplicationComponent::CaptureActionAffixState(FMythicActionAffi
 bool UMythicAffixApplicationComponent::ResolveActionEquipmentBases(const FMythicActionAffixSnapshot &Snapshot,
         const FGameplayTagContainer &ActionFacets, const FGameplayTagContainer &AbilityFacets,
         const FGameplayTagContainer &SourceState, TMap<FGameplayAttribute, float> &OutBases) {
-    OutBases.Reset();
     TSet<FGuid> Winners;
-    if (!SelectActionRolls(Snapshot.Candidates, ActionFacets, AbilityFacets, SourceState, Winners)) return false;
+    if (!SelectActionRolls(Snapshot.Candidates, ActionFacets, AbilityFacets, SourceState, Winners)) {
+        OutBases.Reset();
+        return false;
+    }
+    return Snapshot.Compose(Winners, OutBases);
+}
+
+bool FMythicActionAffixSnapshot::Compose(const TSet<FGuid> &Winners, TMap<FGameplayAttribute, float> &OutBases) const {
+    OutBases.Reset();
     TMap<FGameplayAttribute, TArray<FMythicPermanentStatContribution>> Contributions;
     for (const auto &Winner : Winners) {
-        const auto &Candidate = Snapshot.Candidates.FindChecked(Winner);
-        if (!Candidate.TargetAttribute.IsValid() || !Snapshot.NonEquipmentBases.Contains(Candidate.TargetAttribute)) return false;
-        FMythicPermanentStatContribution Contribution; Contribution.SourceGuid=Candidate.RollGuid; Contribution.Attribute=Candidate.TargetAttribute;
-        Contribution.ModifierOp=Candidate.ModifierOp; Contribution.Magnitude=Candidate.Magnitude;
+        const auto &Candidate = Candidates.FindChecked(Winner);
+        if (!Candidate.TargetAttribute.IsValid() || !NonEquipmentBases.Contains(Candidate.TargetAttribute)) return false;
+        FMythicPermanentStatContribution Contribution;
+        Contribution.SourceGuid = Candidate.RollGuid;
+        Contribution.Attribute = Candidate.TargetAttribute;
+        Contribution.ModifierOp = Candidate.ModifierOp;
+        Contribution.Magnitude = Candidate.Magnitude;
         Contributions.FindOrAdd(Candidate.TargetAttribute).Add(Contribution);
     }
-    for (const auto& Base:Snapshot.NonEquipmentBases) {
+    for (const auto& Base:NonEquipmentBases) {
         float Resolved=0; const auto* Rows=Contributions.Find(Base.Key);
         const TArray<FMythicPermanentStatContribution> Empty;
         if (!FMythicPermanentStatLedger::Compose(Base.Value,Rows ? *Rows : Empty,Resolved)) { OutBases.Reset(); return false; }

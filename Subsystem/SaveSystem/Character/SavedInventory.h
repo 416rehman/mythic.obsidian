@@ -9,6 +9,8 @@
 class UMythicInventoryComponent;
 class UMythicItemInstance;
 struct FMythicEntityId;
+struct FMythicInventorySlotEntry;
+struct FMythicInventoryRestoreSlot;
 class UMythicSaveGameSubsystem;
 
 /** Explicit identity metadata supplied by the owning save/container schema. */
@@ -67,6 +69,9 @@ struct FSerializedInventoryData {
 
     TArray<FMythicAppearanceItemStamp> AppearanceStamps;
     bool ReadResident(const TArray<uint8> &Snapshot, const FMythicEntityId &Id);
+    bool WriteResident(TConstArrayView<FMythicInventorySlotEntry> Layout, const FMythicEntityId &Id, TArray<uint8> &Snapshot);
+    bool WriteSnapshot(TArray<uint8> &Snapshot);
+    bool StageItems(TConstArrayView<FMythicInventorySlotEntry> TargetSlots, UObject &Outer, TArray<FMythicInventoryRestoreSlot> &Staged) const;
 
     /** Exact current save schema version; unsupported layouts are rejected rather than converted at runtime. */
     UPROPERTY(BlueprintReadWrite)
@@ -92,4 +97,7 @@ struct FSerializedInventoryData {
                             UObject *ItemOuter = nullptr);
 
     static TArray<int32> ComputeSlotRestoreMapping(const TArray<FSoftObjectPath> &SavedSlotDefs, const TArray<FSoftObjectPath> &TargetSlotDefs);
+
+private:
+    bool CaptureSlots(TConstArrayView<FMythicInventorySlotEntry> SourceSlots, const FMythicInventoryRestoreContext &Context);
 };

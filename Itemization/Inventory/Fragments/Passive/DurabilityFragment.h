@@ -105,6 +105,7 @@ public:
 
 private:
     friend class UMythicInventoryComponent;
+    friend struct FMythicResidentGear;
 
     TOptional<EMythicItemDurabilityBeat> ApplyWear(int32 Amount);
     void PublishWear(EMythicItemDurabilityBeat Beat, bool bReconcileAffixes) const;

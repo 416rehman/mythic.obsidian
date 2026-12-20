@@ -203,14 +203,8 @@ public:
     virtual void EndAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
                             const FGameplayAbilityActivationInfo ActivationInfo, bool bReplicateEndAbility, bool bWasCancelled) override;
 
-    // Chance and internal cooldown in one decision, so the gate is testable without a world.
-    static bool ShouldProc(float ResolvedChance, float InternalCooldown, double Now, double LastFireTime, float Roll01);
-
     // True when the clause would do something. A clause with neither a status nor an effect is inert.
     static bool HasPayload(const FMythicTriggerSpec &Spec);
-
-    // The actor a clause acts on, given the event that fired it.
-    static AActor *ResolveTarget(const FMythicTriggerSpec &Spec, const FGameplayEventData *Payload, AActor *Owner);
 
     // Whether a clause's gate is open. Pure, so every world and health combination is testable without a world.
     static bool PassesCondition(const FMythicTriggerCondition &Condition, const FGameplayTagContainer &WorldTags,
@@ -227,9 +221,6 @@ public:
     // Whether a resolved arc satisfies what a clause asked for.
     static bool PassesFacing(EMythicTriggerFacing Required, EMythicTriggerFacing Actual);
 
-    // Whether this occurrence is the Nth. Count includes the current event.
-    static bool IsNthEvent(int32 EveryNth, int32 Count);
-
     // The target's resistance to a status, read from the attribute the status definition names. 0 when unknown.
     static float GetStatusResistance(const AActor *Target, const FGameplayTag &StatusType);
 
@@ -243,11 +234,5 @@ protected:
 private:
     TMap<FGameplayTag, FDelegateHandle> BoundEvents;
 
-    // Keyed by index into Triggers, so two clauses on the same event keep separate cooldowns.
-    TMap<int32, double> LastFireTimes;
-
-    // Qualifying events seen per clause, for EveryNthEvent.
-    TMap<int32, int32> EventCounts;
-    TSet<int32> ExecutingClauses;
-    uint32 TriggerBranch = 0;
+    TSharedPtr<struct FMythicTriggerState> TriggerState;
 };

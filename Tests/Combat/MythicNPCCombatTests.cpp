@@ -60,6 +60,7 @@
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/Inventory/MythicResidentGear.h"
 #include "Itemization/MythicLootSettings.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
@@ -552,15 +553,15 @@ bool FMythicHuskStrikeTest::RunTest(const FString &) {
 
 namespace {
 bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixture,
-        const FMythicStrikeTarget &Target, const FMythicCondition &Before) {
+        const FMythicStrikeTarget &First, const FMythicCondition &Wounded) {
     Fixture.Player = MythicNpcPossessionTests::CreateWearer(Test, Fixture.World);
     if (!Fixture.Player) return false;
     Fixture.Controller = Cast<AMythicPlayerController>(Fixture.Player->GetOwner());
     if (!Fixture.Controller) return false;
-    Fixture.Controller->SetPlayer(NewObject<ULocalPlayer>(GEngine));
     Fixture.Pawn = Fixture.World->SpawnActor<AMythicCharacter_Player>();
     if (!Fixture.Pawn) return false;
     Fixture.Controller->Possess(Fixture.Pawn);
+    Fixture.Controller->SetPlayer(NewObject<ULocalPlayer>(GEngine));
     auto *Items = Fixture.Game->GetSubsystem<UItemizationSubsystem>();
     auto *Factory = Fixture.Game->GetSubsystem<UMythicItemFactorySubsystem>();
     auto *ASC = Fixture.Player->GetMythicAbilitySystemComponent();
@@ -590,51 +591,125 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixt
     if (!Test.TestTrue(TEXT("The live weapon has an authored hit window"),
         Attack && Attack->GetRuntimeAttackSectionNames(Sections) && !Sections.IsEmpty()
         && Attack->GetRuntimeAuthorizedHitSamples(Sections[0], Samples) && !Samples.IsEmpty())) return false;
-    const auto *Sample = Samples[0];
-    FMythicCombatCapsule Bounds;
-    if (!Sample || !Target.Resolve(*Fixture.World, Bounds)) return false;
-    const auto Origin = Bounds.Center - Sample->HitboxLocationOffset;
-    Fixture.Pawn->SetActorLocation(Origin);
-    FMythicCombatQueryHit Hit;
-    if (!FMythicCombatCapsule::IntersectSphere(Origin + Sample->HitboxLocationOffset, Sample->HitboxRadius,
-        Bounds, Hit.ImpactPoint, Hit.ImpactNormal, Hit.Distance)) return false;
-    FMythicSwingContacts Contacts;
-    const FMythicSwingTarget Key{Target.Id};
-    if (!Test.TestTrue(TEXT("A follow-through cannot spend another hit on the same identity"),
-        Contacts.Accept(Key, Sample->MaxTargets, false) && !Contacts.Accept(Key, Sample->MaxTargets, false))) return false;
+    const auto Swing = [&](const FMythicStrikeTarget &Target, const FMythicCondition &Before) {
+        const auto *Sample = Samples[0];
+        FMythicCombatCapsule Bounds;
+        if (!Sample || !Target.Resolve(*Fixture.World, Bounds)) return false;
+        const auto Origin = Bounds.Center - Sample->HitboxLocationOffset;
+        Fixture.Pawn->SetActorLocation(Origin);
+        FMythicCombatQueryHit Hit;
+        if (!FMythicCombatCapsule::IntersectSphere(Origin + Sample->HitboxLocationOffset, Sample->HitboxRadius,
+            Bounds, Hit.ImpactPoint, Hit.ImpactNormal, Hit.Distance)) return false;
+        FMythicSwingContacts Contacts;
+        const FMythicSwingTarget Key{Target.Id};
+        if (!Test.TestTrue(TEXT("A follow-through cannot spend another hit on the same identity"),
+            Contacts.Accept(Key, Sample->MaxTargets, false) && !Contacts.Accept(Key, Sample->MaxTargets, false))) return false;
 
-    const auto Handle = ASC->GiveAbility(FGameplayAbilitySpec(UMythicGameplayAbility::StaticClass(), 1, INDEX_NONE,
-        const_cast<UAttackFragment *>(Attack)));
-    if (!Test.TestTrue(TEXT("The equipped fragment can issue a player attack"),
-        Handle.IsValid() && ASC->TryActivateAbility(Handle))) return false;
-    const auto *Granted = ASC->FindAbilitySpecFromHandle(Handle);
-    auto *Ability = Granted ? Cast<UMythicGameplayAbility>(Granted->GetPrimaryInstance()) : nullptr;
-    if (!Ability) return false;
-    int32 Delivered = 0;
-    auto &Callbacks = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED);
-    const auto Listener = Callbacks.AddLambda([&](const FGameplayEventData *Event) {
-        const auto *Context = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
-        if (Context && Context->MassHit && Context->MassHit->Entity == Target.Entity
-            && Context->MassTarget == Target.Id && Context->HitRolls.IsValid()
-            && Context->HitRolls == Context->SourceRolls && Context->ResolvedDamage.bAccepted) ++Delivered;
-    });
-    const int32 Fresh = Durability ? Durability->GetCurrentDurability() : 0;
-    const FMythicMassContact Contact{Target, Hit.ToHitResult(Origin)};
-    struct FDispatch : UMythicGameplayAbility { using UMythicGameplayAbility::ApplyDamageContainerNative; };
-    (Ability->*(&FDispatch::ApplyDamageContainerNative))(MythicWeaponDamage::MakeDamageContainer(),
-        {}, {}, INDEX_NONE, true, MakeArrayView(&Contact, 1));
-    ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).Remove(Listener);
-    ASC->ClearAbility(Handle);
-    const auto Paid = Fixture.Read(Target.Entity);
-    const int32 Wear = Durability ? Fresh - Durability->GetCurrentDurability() : 0;
-    Test.AddInfo(FString::Printf(TEXT("Mass weapon %s health %.2f -> %.2f shield %.2f -> %.2f events %d wear %d durable %d"),
-        *GetNameSafe(Weapon.Item->GetItemDefinition()), Before.Health.Value, Paid.Health.Value, Before.Shield.Value, Paid.Shield.Value,
-        Delivered, Wear, Durability != nullptr));
-    return Test.TestEqual(TEXT("Player receives one confirmed Mass hit"), Delivered, 1)
-        && Test.TestTrue(TEXT("The weapon spends the target's shield or health"),
-            Paid.Subject == Target.Id && (Paid.Shield.Value < Before.Shield.Value || Paid.Health.Value < Before.Health.Value))
-        && (!Durability || Test.TestEqual(TEXT("The weapon pays once"), Wear,
-            GetDefault<UMythicCombatSettings>()->WeaponWearPerHit));
+        const auto Handle = ASC->GiveAbility(FGameplayAbilitySpec(UMythicGameplayAbility::StaticClass(), 1, INDEX_NONE,
+            const_cast<UAttackFragment *>(Attack)));
+        if (!Test.TestTrue(TEXT("The equipped fragment can issue a player attack"),
+            Handle.IsValid() && ASC->TryActivateAbility(Handle))) return false;
+        const auto *Granted = ASC->FindAbilitySpecFromHandle(Handle);
+        auto *Ability = Granted ? Cast<UMythicGameplayAbility>(Granted->GetPrimaryInstance()) : nullptr;
+        if (!Ability) return false;
+        int32 Delivered = 0;
+        auto &Callbacks = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED);
+        const auto Listener = Callbacks.AddLambda([&](const FGameplayEventData *Event) {
+            const auto *Context = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
+            if (Context && Context->MassHit && Context->MassHit->Entity == Target.Entity
+                && Context->MassTarget == Target.Id && Context->HitRolls.IsValid()
+                && Context->HitRolls == Context->SourceRolls && Context->ResolvedDamage.bAccepted) ++Delivered;
+        });
+        const int32 Fresh = Durability ? Durability->GetCurrentDurability() : 0;
+        const FMythicMassContact Contact{Target, Hit.ToHitResult(Origin)};
+        struct FDispatch : UMythicGameplayAbility { using UMythicGameplayAbility::ApplyDamageContainerNative; };
+        (Ability->*(&FDispatch::ApplyDamageContainerNative))(MythicWeaponDamage::MakeDamageContainer(),
+            {}, {}, INDEX_NONE, true, MakeArrayView(&Contact, 1));
+        ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).Remove(Listener);
+        ASC->ClearAbility(Handle);
+        const auto Paid = Fixture.Read(Target.Entity);
+        const int32 Wear = Durability ? Fresh - Durability->GetCurrentDurability() : 0;
+        Test.AddInfo(FString::Printf(TEXT("Mass weapon %s health %.2f -> %.2f shield %.2f -> %.2f events %d wear %d durable %d"),
+            *GetNameSafe(Weapon.Item->GetItemDefinition()), Before.IsSet() ? Before.Health.Value : Paid.MaxHealth, Paid.Health.Value,
+            Before.IsSet() ? Before.Shield.Value : Paid.MaxShield, Paid.Shield.Value,
+            Delivered, Wear, Durability != nullptr));
+        return Test.TestEqual(TEXT("Player receives one confirmed Mass hit"), Delivered, 1)
+            && Test.TestTrue(TEXT("The weapon spends the target's shield or health"),
+                Paid.Subject == Target.Id && (Paid.Shield.Value < (Before.IsSet() ? Before.Shield.Value : Paid.MaxShield)
+                    || Paid.Health.Value < (Before.IsSet() ? Before.Health.Value : Paid.MaxHealth)))
+            && (!Durability || Test.TestEqual(TEXT("The weapon pays once"), Wear,
+                GetDefault<UMythicCombatSettings>()->WeaponWearPerHit));
+    };
+    if (!Swing(First, Wounded)) return false;
+
+    auto &Manager = *Fixture.Manager;
+    auto &Living = *Fixture.Living;
+    const auto Entity = Fixture.Create(MythicTestIdentity::BanditRole());
+    Manager.AddTagToEntity(Entity, FMythicDebugNpcTag::StaticStruct());
+    Fixture.Activate(Entity);
+    const auto Before = Fixture.Read(Entity);
+    const FMythicStrikeTarget Bandit{Entity, Before.Subject};
+    auto *Registry = Living.GetPersistentNPCRegistry();
+    if (!Test.TestTrue(TEXT("An armed resident can be hit directly"), Living.MassCombat().CanReceive(Manager, Bandit))) return false;
+    const auto *Resident = Registry->FindNpcInventory(Bandit.Id);
+    if (!Test.TestTrue(TEXT("The bandit equips its own inventory"), Resident && Resident->Gear
+        && !Resident->InventorySnapshot.IsEmpty())) return false;
+    const auto Rolls = Resident->Gear->Stats.Candidates;
+    const auto Condition = Resident->Gear->Durability;
+    const auto Original = Resident->InventorySnapshot;
+    TArray<FGuid> Granted;
+    for (const auto &Talent : Resident->Gear->Talents) Granted.Add(Talent.Item);
+    Test.AddInfo(FString::Printf(TEXT("Mass resident %d rolls, %d talents, %d durable pieces, %d bytes"),
+        Rolls.Num(), Granted.Num(), Condition.Num(), Original.Num()));
+    if (!Swing(Bandit, Before)) return false;
+    MythicNpcSpawner::ReleaseAgents(Manager, MakeArrayView(&Entity, 1));
+    Resident = Registry->FindNpcInventory(Bandit.Id);
+    if (!Test.TestTrue(TEXT("Leaving the area releases the combat data"), Resident && !Resident->Gear)) return false;
+    Fixture.Activate(Entity);
+    if (!Test.TestTrue(TEXT("Returning reads the saved equipment"), Living.MassCombat().CanReceive(Manager, Bandit))) return false;
+    Resident = Registry->FindNpcInventory(Bandit.Id);
+    if (!Resident || !Resident->Gear) return false;
+    if (!Test.TestEqual(TEXT("All equipped talents return"), Resident->Gear->Talents.Num(), Granted.Num())) return false;
+    for (int32 Index = 0; Index < Granted.Num(); ++Index) {
+        const auto &Talent = Resident->Gear->Talents[Index];
+        if (!Test.TestTrue(TEXT("The talent is still on the same item"), Talent.Item == Granted[Index] && Talent.Ability.IsValid())) return false;
+    }
+    for (const auto &Pair : Rolls) {
+        const auto *Restored = Resident->Gear->Stats.Candidates.Find(Pair.Key);
+        if (!Test.TestTrue(TEXT("A reloaded roll belongs to the same physical item"), Restored
+            && Restored->SourceItemGuid == Pair.Value.SourceItemGuid && Restored->Magnitude == Pair.Value.Magnitude)) return false;
+    }
+    for (const auto &Part : Condition) {
+        const auto *Restored = Resident->Gear->Durability.FindByPredicate([&](const auto &Other) { return Part.Item == Other.Item; });
+        const int32 Wear = Part.bWeapon ? 0 : GetDefault<UMythicCombatSettings>()->ArmorWearPerHit;
+        if (!Test.TestTrue(TEXT("Armor wear survives the handoff"), Restored && Restored->Remaining == Part.Remaining - Wear)) return false;
+    }
+    if (!Test.TestTrue(TEXT("The same items survive a reload without borrowing an actor"), !Living.FindHusk(Entity)
+        && (!Condition.IsEmpty() || Original == Resident->InventorySnapshot))) return false;
+
+    auto *Statuses = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    const auto *Poison = Statuses ? Statuses->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    if (!Poison) return false;
+    const auto &Empty = FGameplayTagContainer::EmptyContainer;
+    const auto Read = [](const FGameplayAttribute &, const FGameplayTagContainer &) { return 1.f; };
+    const auto Apply = [&](const FMythicEntityId &Id, uint32 Index) {
+        MythicMassCombat::FAttack Source{Id, FVector::ZeroVector, Empty, Empty, Empty, GAS_HIT_TALENT, Read};
+        const MythicCombat::FHitRollKey Key{Id.GetAuthorityGuid(), Index};
+        return UMythicStatusRegistry::ApplyFromMass(*Fixture.Pawn, Source, Poison->StatusType, 5.f, Key, 0.f);
+    };
+    if (!Test.TestTrue(TEXT("Two Mass sources can affect the player"), Apply(Bandit.Id, 1) && Apply(First.Id, 1)
+        && Apply(Bandit.Id, 2))) return false;
+    const auto Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Poison->GrantedStateTag.GetSingleTagContainer());
+    const auto Groups = ASC->GetActiveEffects(Query);
+    if (!Test.TestEqual(TEXT("Each source keeps one stack group"), Groups.Num(), 2)) return false;
+    for (const auto Handle : Groups) {
+        const auto *Effect = ASC->GetActiveGameplayEffect(Handle);
+        const auto *Context = Effect ? FMythicGameplayEffectContext::ExtractEffectContext(Effect->Spec.GetContext()) : nullptr;
+        if (!Test.TestTrue(TEXT("Only the reapplying source adds a stack"), Context && !Context->GetOriginalInstigatorAbilitySystemComponent()
+            && ((Context->StatusSource == Bandit.Id && Effect->Spec.GetStackCount() == 2)
+                || (Context->StatusSource == First.Id && Effect->Spec.GetStackCount() == 1)))) return false;
+    }
+    return true;
 }
 
 bool ExerciseMassStrike(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixture) {

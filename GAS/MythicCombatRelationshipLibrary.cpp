@@ -277,6 +277,10 @@ bool FMythicHarmScope::Allows(const FGameplayEffectSpec &Spec, const AActor *Sou
         const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
         if (Context && Context->StatusSource.GetDomain() == EMythicEntityDomain::PlayerCharacter
             && UMythicCombatRelationshipLibrary::IsPlayerPawn(Target)) return false;
+        if (Context && Context->StatusSource.IsValid() && Target) {
+            const auto TargetId = UMythicCombatRelationshipLibrary::ResolveEntityId(Target);
+            if (TargetId.IsValid()) return Allows(Spec, Target->GetWorld(), Context->StatusSource, TargetId);
+        }
     }
     if (!Spec.Def || Spec.Def->DurationPolicy != EGameplayEffectDurationType::Instant || Spec.GetPeriod() > 0.f) {
         return UMythicCombatRelationshipLibrary::CanHarm(Source, Target);

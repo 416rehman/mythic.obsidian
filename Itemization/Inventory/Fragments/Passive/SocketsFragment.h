@@ -81,6 +81,8 @@ public:
 #endif
 
 private:
+    friend class UMythicItemInstance;
+    bool InitializeSockets(const UMythicItemInstance &Item, float Draw);
     bool HasServerAuthority() const;
     UMythicItemizationDataRegistrySubsystem *ResolveRegistry() const;
     bool BuildSocketCandidates(const FGuid &SocketGuid, const FGuid &SourceGemItemGuid,

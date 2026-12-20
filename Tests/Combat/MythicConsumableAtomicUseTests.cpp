@@ -1,6 +1,7 @@
 #include "Misc/AutomationTest.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Tests/Combat/MythicConsumableUseTestTypes.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"

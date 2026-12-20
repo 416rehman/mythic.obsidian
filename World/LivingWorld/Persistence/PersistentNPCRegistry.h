@@ -74,7 +74,7 @@ struct MYTHIC_API FMythicResidentPossession {
     FSoftObjectPath Definition;
     int32 Quantity = 1;
 
-    UMythicItemInstance *Materialize(UMythicItemFactorySubsystem &Factory, AActor &Owner,
+    UMythicItemInstance *Materialize(UMythicItemFactorySubsystem &Factory, UObject &Outer,
                                     const FMythicEntityId &Id, int32 Index) const;
 };
 
@@ -95,6 +95,8 @@ struct FMythicPendingPossessions {
     int32 OrderIndex = INDEX_NONE;
 };
 
+struct FMythicResidentGear;
+
 struct MYTHIC_API FMythicResidentRecord {
     FMythicFactionId Faction;
     FGameplayTag RoleTag;
@@ -104,6 +106,7 @@ struct MYTHIC_API FMythicResidentRecord {
     FString Name;
     TArray<FMythicResidentPossession> Possessions;
     TArray<uint8> InventorySnapshot;
+    TSharedPtr<FMythicResidentGear> Gear;
     uint8 VisualArchetype = 0;
     uint8 DemographicFlags = 0;
     bool bPossessionsClaimed = false;
@@ -150,6 +153,7 @@ public:
     const FMythicResidentRecord *FindResident(const FMythicEntityId &EntityId) const;
     const FMythicResidentRecord *FindNpcInventory(const FMythicEntityId &EntityId) const;
     void DiscardTemporaryNpcInventory(const FMythicEntityId &EntityId);
+    bool FlushEquipment(const FMythicEntityId &Id, bool bRelease = false);
     bool StoreResidentInventory(const FMythicEntityId &EntityId, TArray<uint8> Snapshot);
     TConstArrayView<FMythicEntityId> FindResidentsAtHome(const FMythicCellCoord &Cell) const;
     int32 GetResidentCount() const { return Residents.Num() - DeceasedResidentCount; }
@@ -271,4 +275,5 @@ private:
     uint64 NextIdentityAllocationSequence = 1;
 
     friend class UMythicLivingWorldSubsystem;
+    friend struct FMythicResidentGear;
 };

@@ -18,6 +18,17 @@ public:
     TArray<UTalentDefinition *> TalentDefs;
 };
 
+USTRUCT()
+struct FMythicTalentProgress {
+    GENERATED_BODY()
+    UPROPERTY(SaveGame)
+    FGameplayTag Event;
+    UPROPERTY(SaveGame)
+    uint64 Count = 0;
+    UPROPERTY(SaveGame)
+    FTimespan ReadyAt = FTimespan::Zero();
+};
+
 USTRUCT(Blueprintable, BlueprintType)
 struct FTalentSpec : public FAbilityRollSpec {
     GENERATED_BODY()
@@ -30,15 +41,12 @@ struct FTalentSpec : public FAbilityRollSpec {
     UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "TalentDefs", SaveGame)
     bool bIsLocked = false;
 
-    FTalentSpec(FAbilityDefinition &AbilityRoll, TSoftObjectPtr<UTalentDefinition> SourceTalentDef, bool IsLocked = false) : FAbilityRollSpec(AbilityRoll) {
-        this->TalentDef = SourceTalentDef;
-        bIsLocked = IsLocked;
-    }
+    UPROPERTY(SaveGame, NotReplicated)
+    TArray<FMythicTalentProgress> Progress;
 
-    FTalentSpec() : FAbilityRollSpec() {
-        bIsLocked = false;
-        TalentDef = nullptr;
-    }
+    FTalentSpec() = default;
+    FTalentSpec(const FAbilityDefinition &AbilityRoll, UTalentDefinition *Definition, FRandomStream &Random)
+        : FAbilityRollSpec(AbilityRoll, Random), TalentDef(Definition) {}
 };
 
 USTRUCT(BlueprintType)
@@ -117,10 +125,7 @@ public:
 
     virtual bool CanBeStackedWith(const UItemFragment *Other) const override;
 
-    void RollTalents(UTalentPool *TalentPool, int NumTalentsToRoll, EItemRarity ItemRarity, const FGameplayTagContainer &TypeProbe);
-
-
-    static int32 ResolveTalentCount(int32 Rarity, const UMythicLootSettings *LootSettings);
+        static int32 ResolveTalentCount(int32 Rarity, const UMythicLootSettings *LootSettings);
 
     static bool IsTalentEligible(EItemRarity ItemRarity, EItemRarity MinRarity) {
         return static_cast<int32>(ItemRarity) >= static_cast<int32>(MinRarity);
@@ -138,6 +143,7 @@ public:
     }
 
     void RefreshWornTalents();
+    FTalentSpec *FindTalent(FGameplayAbilitySpecHandle Handle);
 
     virtual bool GetRolledAbilityValue(const FGameplayAbilitySpecHandle &Handle, const FGameplayTag &Parameter, float &OutValue) const override;
 
@@ -155,6 +161,8 @@ public:
     }
 
 private:
+    friend class UMythicItemInstance;
+    bool RollTalents(const UMythicItemInstance &Item, FRandomStream &Rng);
     void ReconcileTalents(bool bWorn);
     bool bLoadingDefinitions = false;
 };

@@ -6,6 +6,10 @@
 
 class UAttackFragment;
 class UMythicInventoryComponent;
+class UMythicItemFactorySubsystem;
+struct FMythicInventorySlotEntry;
+struct FMythicInventoryRestoreSlot;
+struct FMythicResidentPossession;
 struct FMythicResidentRecord;
 struct FMythicIdentityFragment;
 struct FMythicAppearancePublicState;
@@ -14,6 +18,9 @@ USTRUCT()
 struct FMythicNpcEquipment {
     GENERATED_BODY()
 
+    static bool Issue(UMythicItemFactorySubsystem &Factory, UObject &ItemOuter, const FMythicEntityId &Id,
+        TConstArrayView<FMythicResidentPossession> Possessions, TArrayView<FMythicInventorySlotEntry> Slots,
+        TArray<FMythicInventoryRestoreSlot> &Staged);
     bool Prepare(AActor &Owner, FMythicEntityId Id, const FMythicResidentRecord &Resident);
     const UAttackFragment *Weapon() const;
     bool ResolveOutfit(const FMythicIdentityFragment &Identity, bool bUniformed, FMythicAppearancePublicState &State) const;

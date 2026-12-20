@@ -238,6 +238,38 @@ void UMythicInventoryComponent::OnRep_Slots() {
     Slots.Owner = this;
 }
 
+void FMythicInventorySlotEntry::VisitProfile(const UInventoryProfile &Profile, TFunctionRef<void(const FMythicInventorySlotEntry &)> Add) {
+    for (const auto &GroupPair : Profile.SlotGroups) {
+        const FGameplayTag &GroupTag = GroupPair.Key;
+        const FInventorySlotGroup &Group = GroupPair.Value;
+
+        int32 EntryIndex = 0;
+        for (const FInventoryProfileEntry &Entry : Group.Slots) {
+            if (!Entry.SlotDefinition) {
+                UE_LOG(Myth, Error, TEXT("SlotDefinition is null in group %s on %s"),
+                       *GroupTag.ToString(), *Profile.GetName());
+                ++EntryIndex;
+                continue;
+            }
+
+            for (int32 i = 0; i < Entry.Count; ++i) {
+                FMythicInventorySlotEntry SlotEntry;
+                SlotEntry.SlotDefinition = Entry.SlotDefinition;
+                SlotEntry.SlotDomain = Group.SlotDomain;
+                SlotEntry.bAppliesEquipmentEffects = Group.bAppliesEquipmentEffects;
+                SlotEntry.GroupTag = GroupTag;
+                SlotEntry.EntryIndex = EntryIndex;
+                SlotEntry.bRequireUniqueInEntry = Entry.bRequireUniqueItems;
+                SlotEntry.bCanPlayerTake = Group.bCanPlayerTake;
+                SlotEntry.bCanPlayerPut = Group.bCanPlayerPut;
+
+                Add(SlotEntry);
+            }
+            ++EntryIndex;
+        }
+    }
+}
+
 void UMythicInventoryComponent::InitializeSlots() {
     if (IsOwnerMutationFrozen(GetOwner())) return;
     AActor *lOwner = GetOwner();
@@ -255,35 +287,7 @@ void UMythicInventoryComponent::InitializeSlots() {
         UE_LOG(Myth, Error, TEXT("Cannot replace the inventory on %s while equipment is still active."), *lOwner->GetName());
         return;
     }
-    for (const auto &GroupPair : InventoryProfile->SlotGroups) {
-        const FGameplayTag &GroupTag = GroupPair.Key;
-        const FInventorySlotGroup &Group = GroupPair.Value;
-
-        int32 EntryIndex = 0;
-        for (const FInventoryProfileEntry &Entry : Group.Slots) {
-            if (!Entry.SlotDefinition) {
-                UE_LOG(Myth, Error, TEXT("InitializeSlots: SlotDefinition is null in group %s for owner %s"),
-                       *GroupTag.ToString(), *lOwner->GetName());
-                ++EntryIndex;
-                continue;
-            }
-
-            for (int32 i = 0; i < Entry.Count; ++i) {
-                FMythicInventorySlotEntry SlotEntry;
-                SlotEntry.SlotDefinition = Entry.SlotDefinition;
-                SlotEntry.SlotDomain = Group.SlotDomain;
-                SlotEntry.bAppliesEquipmentEffects = Group.bAppliesEquipmentEffects;
-                SlotEntry.GroupTag = GroupTag;
-                SlotEntry.EntryIndex = EntryIndex;
-                SlotEntry.bRequireUniqueInEntry = Entry.bRequireUniqueItems;
-                SlotEntry.bCanPlayerTake = Group.bCanPlayerTake;
-                SlotEntry.bCanPlayerPut = Group.bCanPlayerPut;
-
-                Slots.AddSlotSilent(SlotEntry);
-            }
-            ++EntryIndex;
-        }
-    }
+    FMythicInventorySlotEntry::VisitProfile(*InventoryProfile, [&](const auto &Slot) { Slots.AddSlotSilent(Slot); });
     Slots.NotifyServerBatchAdded(0);
 
     const int32 NewSlotsSize = Slots.Num();
@@ -342,22 +346,17 @@ bool UMythicInventoryComponent::CanSlotAcceptItem(
         }
     }
 
-    if (Slot.bRequireUniqueInEntry && ItemInstance->GetItemDefinition()) {
-        for (int32 i = 0; i < Slots.Num(); ++i) {
-            if (i == SlotIndex) {
-                continue;
-            }
-            const FMythicInventorySlotEntry &OtherSlot = Slots.Items[i];
-            if (OtherSlot.GroupTag == Slot.GroupTag && OtherSlot.EntryIndex == Slot.EntryIndex
-                && OtherSlot.SlottedItemInstance
-                && OtherSlot.SlottedItemInstance != IgnoredUniqueItem
-                && OtherSlot.SlottedItemInstance
-                ->GetItemDefinition() == ItemInstance->GetItemDefinition()) {
-                return false;
-            }
-        }
-    }
+    return Slot.AllowsCopy(Slots.Items, *ItemInstance, IgnoredUniqueItem);
+}
 
+bool FMythicInventorySlotEntry::AllowsCopy(TConstArrayView<FMythicInventorySlotEntry> Layout,
+        const UMythicItemInstance &Item, const UMythicItemInstance *Ignored) const {
+    if (!bRequireUniqueInEntry || !Item.GetItemDefinition()) return true;
+    for (const auto &Other : Layout) {
+        if (&Other != this && Other.GroupTag == GroupTag && Other.EntryIndex == EntryIndex
+            && Other.SlottedItemInstance && Other.SlottedItemInstance != Ignored
+            && Other.SlottedItemInstance->GetItemDefinition() == Item.GetItemDefinition()) return false;
+    }
     return true;
 }
 
@@ -366,18 +365,14 @@ bool UMythicInventoryComponent::MeetsEquipRequirement(const FGameplayTag &Requir
 }
 
 bool UMythicInventoryComponent::SlotWhitelistAccepts(int32 SlotIndex, const UMythicItemInstance *Inst) const {
-    if (!Slots.IsValidIndex(SlotIndex) || !Inst) {
-        return false;
-    }
-    const FMythicInventorySlotEntry &Slot = Slots.Items[SlotIndex];
+    return Slots.IsValidIndex(SlotIndex) && Inst && Slots.Items[SlotIndex].AcceptsType(*Inst);
+}
 
-    if (!Slot.SlotDefinition || Slot.SlotDefinition->WhitelistedItemTypes.Num() == 0) {
-        return true;
-    }
-
+bool FMythicInventorySlotEntry::AcceptsType(const UMythicItemInstance &Item) const {
+    if (!SlotDefinition || SlotDefinition->WhitelistedItemTypes.IsEmpty()) return true;
     FGameplayTagContainer Probe;
-    Inst->GetTypeProbe(Probe);
-    return Probe.HasAny(Slot.SlotDefinition->WhitelistedItemTypes);
+    Item.GetTypeProbe(Probe);
+    return Probe.HasAny(SlotDefinition->WhitelistedItemTypes);
 }
 
 UMythicItemInstance *UMythicInventoryComponent::ReleaseFromSlot(int32 SlotIndex) {

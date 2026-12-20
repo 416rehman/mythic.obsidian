@@ -32,6 +32,7 @@ struct FRolledAffix;
 struct FMythicInventoryRestoreSlot {
     int32 TargetIndex = INDEX_NONE;
     TStrongObjectPtr<UMythicItemInstance> Item;
+    int32 SavedIndex = INDEX_NONE;
 };
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnActiveSlotChanged, int32, NewIndex, int32, OldIndex);
@@ -87,6 +88,11 @@ struct FMythicInventorySlotEntry : public FFastArraySerializerItem {
 
     UPROPERTY(Transient, NotReplicated)
     bool bClientLastKnownEquipmentEffects = false;
+
+    static void VisitProfile(const UInventoryProfile &Profile, TFunctionRef<void(const FMythicInventorySlotEntry &)> Add);
+    bool AcceptsType(const UMythicItemInstance &Item) const;
+    bool AllowsCopy(TConstArrayView<FMythicInventorySlotEntry> Layout, const UMythicItemInstance &Item,
+                    const UMythicItemInstance *Ignored = nullptr) const;
 
     void ClientUpdateActiveState(UMythicInventoryComponent* Owner);
     void ServerUpdateActiveState();

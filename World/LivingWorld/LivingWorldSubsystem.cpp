@@ -455,6 +455,28 @@ bool UMythicLivingWorldSubsystem::MakeHuskRoom(const FHuskRequest &Request, bool
     return Farthest.IsSet() && ReleaseHusk(Farthest);
 }
 
+bool UMythicLivingWorldSubsystem::ResolveCombatRole(const FMassEntityView &View, FCombatRole &Out) {
+    const auto &Identity = View.GetFragmentData<FMythicIdentityFragment>();
+    Out = {};
+    if (!Identity.GetRoleTag().IsValid()) return true;
+    const auto Id = Identity.GetEntityId();
+    const auto *Record = PersistentNPCRegistry ? PersistentNPCRegistry->FindIdentityRecord(Id) : nullptr;
+    if (!Record) return true;
+    const bool bTemporary = Record->Provenance == EMythicEntityIdentityProvenance::Runtime;
+    if (bTemporary && !View.HasTag<FMythicDebugNpcTag>()) return true;
+    if (Record->IsPlaced() && !View.GetFragmentDataPtr<FMythicPlacementFragment>()) return true;
+    const auto *Resident = PersistentNPCRegistry->FindNpcInventory(Id);
+    const auto Role = Resident ? Resident->RoleTag : Identity.GetRoleTag();
+    const auto *Definition = GetRoleCatalog().Find(Role);
+    Out.bEquip = Definition && Definition->CanFight();
+    Out.bUnarmed = Role.IsValid() && !Out.bEquip;
+    if (Out.bEquip && (bTemporary || (Resident && !Resident->bPossessionsClaimed))) {
+        const auto *Items = UGameInstance::GetSubsystem<UItemizationSubsystem>(GetWorld()->GetGameInstance());
+        if (!Items || !Items->AreItemCreationClosuresPrewarmed()) return false;
+    }
+    return !bTemporary || Resident || ResolveTemporaryPedInventory(Id, Role);
+}
+
 AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity, const FHuskRequest &Request, bool bDeadline) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicPopulation_AdmitHusk);
     UWorld *World = SimulationWorld.Get();
@@ -479,32 +501,19 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity,
     const auto *Position = View.GetFragmentDataPtr<FTransformFragment>();
     if (!Position && !bDeadline) return nullptr;
     const FTransform Transform = Position ? Position->GetTransform() : FTransform(Identity.GetSimulatedPosition(*TerritoryGrid));
-    const auto *Record = PersistentNPCRegistry ? PersistentNPCRegistry->FindIdentityRecord(Request.Expected) : nullptr;
-    const bool bDebug = Record && Record->Provenance == EMythicEntityIdentityProvenance::Runtime
-        && View.HasTag<FMythicDebugNpcTag>();
-    const bool bUsesRole = bDebug || (Record && Identity.GetRoleTag().IsValid()
-        && (Record->IsPlaced() ? View.GetFragmentDataPtr<FMythicPlacementFragment>() != nullptr
-            : Record->Provenance != EMythicEntityIdentityProvenance::Runtime));
-    const auto *Resident = bUsesRole ? PersistentNPCRegistry->FindNpcInventory(Request.Expected) : nullptr;
-    const auto Role = Resident ? Resident->RoleTag : Identity.GetRoleTag();
-    const auto *Definition = bUsesRole ? GetRoleCatalog().Find(Role) : nullptr;
-    const bool bEquip = Definition && Definition->CanFight();
-    const bool bUnarmed = bUsesRole && Role.IsValid() && !bEquip;
-    if (bEquip && (bDebug || (Resident && !Resident->bPossessionsClaimed))) {
-        const auto *Items = UGameInstance::GetSubsystem<UItemizationSubsystem>(World->GetGameInstance());
-        if (!Items || !Items->AreItemCreationClosuresPrewarmed()) return nullptr;
-    }
+    FCombatRole Role;
+    if (!ResolveCombatRole(View, Role)) return nullptr;
+    if (Role.bEquip && !PersistentNPCRegistry->FlushEquipment(Request.Expected, true)) return nullptr;
     AttachBodyCondition(Entity, Request.Expected, *Row);
     FMythicCondition Saved;
     if (!ReadBodyCondition(Entity, Request.Expected, Saved) || !MakeHuskRoom(Request)) return nullptr;
-    auto *Body = TakeHusk(*Profile, bUnarmed);
+    auto *Body = TakeHusk(*Profile, Role.bUnarmed);
     if (!Body) return nullptr;
-    if (bDebug) ResolveTemporaryPedInventory(Request.Expected, Identity.GetRoleTag());
     const auto *Capsule = View.GetFragmentDataPtr<FMythicCombatCapsuleFragment>();
     const auto *Look = View.GetFragmentDataPtr<FMythicNpcAnimationFragment>();
     Body->BodyScale = Look ? Look->Scale : Profile->Body.Scale;
     Body->CenterHeight = Capsule ? Capsule->CenterHeightOffset : 0.f;
-    const bool bBound = Body->Bind(Entity, Identity, Origin->CombatLevel, Transform, Saved, bEquip);
+    const bool bBound = Body->Bind(Entity, Identity, Origin->CombatLevel, Transform, Saved, Role.bEquip);
     if (!bBound || (bDeadline && !Body->Abilities().IsStatusPulseDue()) || !CompleteConditionTransfer(Entity, Request.Expected)) {
         Body->Park();
         IdleHusks.Add(Body);

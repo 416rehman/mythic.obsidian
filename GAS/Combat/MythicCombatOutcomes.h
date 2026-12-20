@@ -13,7 +13,7 @@ struct FMythicImpactSide {
     const FGameplayTagContainer &Tags;
 };
 
-class FMythicCombatOutcomes {
+class FMythicCombatOutcomes : public TSharedFromThis<FMythicCombatOutcomes> {
     using FParticipant = UE::MassAbilities::FParticipant;
     struct FWearer {
         FParticipant Participant;

@@ -18,6 +18,10 @@ class MYTHIC_API UMythicItemInstance : public UMythicReplicatedObject {
     GENERATED_BODY()
     friend class UMythicInventoryComponent;
     friend class UMythicAppearanceComponent;
+    friend class UMythicItemFactorySubsystem;
+
+    FMythicItemInitializeResult InitializeTransactional(const FMythicCreateItemRequest &Request,
+        const FCompiledAffixProfile *OptionalCompiledProfile, class UMythicItemizationDataRegistrySubsystem *Registry);
 
     void CommitInventoryBinding(UMythicInventoryComponent *NewInventory, int32 NewSlotIndex);
 
@@ -128,14 +132,6 @@ public:
 
     // Idempotent fresh-item helper used before fragments materialize affix RollGuids.
     bool EnsureNewItemInstanceGuid();
-
-    /**
-     * Builds all new-item state off the replication/inventory graph and commits only after affix generation succeeds.
-     * OptionalCompiledProfile must be the exact immutable, prewarmed closure selected by the item factory.
-     */
-    FMythicItemInitializeResult InitializeTransactional(
-        const FMythicCreateItemRequest &Request,
-        const FCompiledAffixProfile *OptionalCompiledProfile);
 
     static int32 ClampInitialStackQuantity(int32 Requested, int32 StackSizeMax);
 

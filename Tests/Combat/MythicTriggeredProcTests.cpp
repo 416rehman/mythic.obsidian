@@ -6,6 +6,7 @@
 #include "GAS/Executions/MythicCombatRoll.h"
 
 #include "GAS/Abilities/MythicGA_Triggered.h"
+#include "GAS/Combat/MythicTriggerState.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicTriggeredProcTest,
@@ -15,35 +16,32 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicTriggeredProcTest::RunTest(const FString &Parameters) {
     using GA = UMythicGA_Triggered;
 
-    // Chance, with no cooldown configured.
-    TestTrue(TEXT("a certain proc fires on the worst roll"), GA::ShouldProc(1.0f, 0.0f, 100.0, 0.0, 0.999999f));
-    TestFalse(TEXT("a zero chance never fires"), GA::ShouldProc(0.0f, 0.0f, 100.0, 0.0, 0.0f));
-    TestTrue(TEXT("a 25% proc fires on a roll inside the band"), GA::ShouldProc(0.25f, 0.0f, 100.0, 0.0, 0.20f));
-    TestFalse(TEXT("a 25% proc does not fire on a roll outside it"), GA::ShouldProc(0.25f, 0.0f, 100.0, 0.0, 0.30f));
-
-    // Rolled chances come from item affixes, so a stacked one can arrive above 1 exactly as dodge did.
-    TestFalse(TEXT("a stacked chance is still bounded, not free"), GA::ShouldProc(8.0f, 5.0f, 101.0, 100.0, 0.0f));
-
-    // Internal cooldown. Without it attack speed alone would carry a proc build.
-    TestFalse(TEXT("a proc inside its cooldown does not fire"), GA::ShouldProc(1.0f, 5.0f, 102.0, 100.0, 0.0f));
-    TestTrue(TEXT("a proc past its cooldown fires again"), GA::ShouldProc(1.0f, 5.0f, 106.0, 100.0, 0.0f));
-    TestTrue(TEXT("a proc exactly at its cooldown fires"), GA::ShouldProc(1.0f, 5.0f, 105.0, 100.0, 0.0f));
-
-    // A clause that has never fired must not be treated as on cooldown at world time zero.
-    TestTrue(TEXT("a clause that never fired is not on cooldown"), GA::ShouldProc(1.0f, 5.0f, 0.0, 0.0, 0.0f));
-
-    // Target resolution. Both damage events carry the other party in Target, so one rule covers dealing and taking.
     {
-        AActor *Owner = reinterpret_cast<AActor *>(0x1);
-        FGameplayEventData Payload;
-        FMythicTriggerSpec SelfSpec;
-        SelfSpec.Target = EMythicTriggerTarget::Self;
-        TestEqual(TEXT("Self resolves the owner"), GA::ResolveTarget(SelfSpec, &Payload, Owner), Owner);
-
-        FMythicTriggerSpec OtherSpec;
-        OtherSpec.Target = EMythicTriggerTarget::Other;
-        TestNull(TEXT("Other with an empty payload target resolves nothing"), GA::ResolveTarget(OtherSpec, &Payload, Owner));
-        TestNull(TEXT("Other with no payload resolves nothing"), GA::ResolveTarget(OtherSpec, nullptr, Owner));
+        using namespace UE::MassAbilities;
+        TGrantStore<int32> Grants;
+        FEventBatch Events;
+        const auto Grant = Grants.Give(1);
+        uint64 Event = 0;
+        const auto Send = [&](uint32 Every, float Chance, double Time, float Roll) {
+            const FTrigger Rule{Every, FTimespan::FromSeconds(5.), MythicCombat::ClampProbability(Chance)};
+            return Grants.Dispatch(Grant, 1, Events, ++Event, Rule, FTimespan::FromSeconds(Time), true,
+                [Roll](uint64) { return Roll; }, [](uint64) { return true; });
+        };
+        TestTrue(TEXT("Zero chance misses"), Send(0, 0.f, 0., 0.f) == EDelivery::Missed);
+        TestTrue(TEXT("An out-of-range roll misses"), Send(1, .25f, 0., .30f) == EDelivery::Missed);
+        TestTrue(TEXT("The third event passes at time zero"), Send(3, .25f, 0., .20f) == EDelivery::Applied);
+        TestTrue(TEXT("The fourth event counts"), Send(3, 1.f, 1., 0.f) == EDelivery::Counting);
+        TestTrue(TEXT("Excess chance cannot bypass cooldown"), Send(5, 8.f, 4., 0.f) == EDelivery::CoolingDown);
+        TestTrue(TEXT("The next third event lands at expiry"), Send(3, 1.f, 5., .999999f) == EDelivery::Applied);
+    }
+    {
+        FMythicTriggerParty Owner, Other;
+        Owner.Contact.MassEntity.Index = 1;
+        Owner.Contact.MassEntity.SerialNumber = 1;
+        FMythicTriggerSpec Rule;
+        TestNull(TEXT("An absent other has no contact"), FMythicTriggerParty::ResolveTarget(Rule, Owner, Other));
+        Rule.Target = EMythicTriggerTarget::Self;
+        TestTrue(TEXT("Self resolves a wearer without an actor"), FMythicTriggerParty::ResolveTarget(Rule, Owner, Other) == &Owner);
     }
 
     // Conditions. Every field defaults to "no gate", so a clause that authors none behaves as one without.
@@ -117,24 +115,6 @@ bool FMythicTriggeredProcTest::RunTest(const FString &Parameters) {
         // An actor with no health reads as full, so a below-half gate cannot fire on something that cannot bleed.
         TestFalse(TEXT("something with no health fails a below-half gate"),
                   GA::PassesCondition(Cornered, Empty, Empty, Empty, Empty, GA::GetHealthFraction(nullptr), 1.0f));
-    }
-
-    // Every-Nth counting. "Every third strike falls like a hammer" must land on 3, 6, 9 and nothing between.
-    {
-        TestTrue(TEXT("no cadence fires on the first event"), GA::IsNthEvent(0, 1));
-        TestTrue(TEXT("a cadence of one fires on every event"), GA::IsNthEvent(1, 7));
-
-        TestFalse(TEXT("third strike does not fire on the first"), GA::IsNthEvent(3, 1));
-        TestFalse(TEXT("third strike does not fire on the second"), GA::IsNthEvent(3, 2));
-        TestTrue(TEXT("third strike fires on the third"), GA::IsNthEvent(3, 3));
-        TestFalse(TEXT("third strike does not fire on the fourth"), GA::IsNthEvent(3, 4));
-        TestTrue(TEXT("third strike fires again on the sixth"), GA::IsNthEvent(3, 6));
-
-        // A count of zero means nothing has happened yet, which is never the Nth.
-        TestFalse(TEXT("a cadence never fires before any event"), GA::IsNthEvent(3, 0));
-
-        TestTrue(TEXT("one blow in five fires on the fifth"), GA::IsNthEvent(5, 5));
-        TestFalse(TEXT("one blow in five does not fire on the fourth"), GA::IsNthEvent(5, 4));
     }
 
     // Facing, measured from the other party's forward vector toward the owner, so Behind means their back is to us.

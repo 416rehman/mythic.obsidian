@@ -78,12 +78,20 @@ struct FMythicAppliedAffixState {
     FGameplayAttribute TargetAttribute;
     FMythicAffixApplicationRule Application;
     FGameplayTagContainer SourceItemTags;
+
+    static bool Collect(UMythicItemInstance &SourceItem, const UMythicItemizationDataRegistrySubsystem &Registry,
+        TFunctionRef<void(FMythicAppliedAffixState &&)> Add, bool &bDeferred,
+        TConstArrayView<FRolledAffix> ProposedBaseSnapshots = {}, bool bHasBaseSnapshotOverride = false);
+    bool Resolve(const UMythicItemizationDataRegistrySubsystem &Registry);
 };
 
 /** Value snapshot includes suppressed candidates; eligibility is evaluated before selecting winners. */
 struct FMythicActionAffixSnapshot {
     TMap<FGuid,FMythicAppliedAffixState> Candidates;
     TMap<FGameplayAttribute,float> NonEquipmentBases;
+
+    static bool SelectPermanent(const TMap<FGuid, FMythicAppliedAffixState> &Rolls, TSet<FGuid> &Winners);
+    bool Compose(const TSet<FGuid> &Winners, TMap<FGameplayAttribute, float> &OutBases) const;
 };
 
 /** Typed, source-addressed permanent progression/reward modifier staged for one atomic ledger transaction. */
@@ -220,12 +228,6 @@ private:
         TConstArrayView<FMythicAffixEquipmentSlotOverride> SlotOverrides = {},
         UMythicItemInstance *SnapshotOverrideSource = nullptr,
         TConstArrayView<FRolledAffix> ProposedBaseSnapshots = {});
-    bool AppendEquippedItemCandidates(UMythicItemInstance &SourceItem,
-                                      UMythicItemizationDataRegistrySubsystem &Registry,
-                                      TArray<FMythicAffixApplicationCandidate> &OutCandidates,
-                                      bool &bOutDeferred,
-                                      TConstArrayView<FRolledAffix> ProposedBaseSnapshots = {},
-                                      bool bHasBaseSnapshotOverride = false) const;
     bool RequestItemDataClosure(UMythicItemInstance &SourceItem,
                                 UMythicItemizationDataRegistrySubsystem &Registry);
     bool ReconcileCollectedSetTransactional(
@@ -252,6 +254,7 @@ private:
         FMythicPermanentStatContribution &OutContribution) const;
     bool ComputeDesiredActiveRolls(TMap<FGuid, FMythicAppliedAffixState> &Candidates,
                                    TSet<FGuid> &OutActiveRolls) const;
+    friend struct FMythicActionAffixSnapshot;
     static bool ComputeStackingWinners(const TMap<FGuid, FMythicAppliedAffixState> &Candidates,
                                        TSet<FGuid> &OutActiveRolls, TFunctionRef<bool(const FMythicAppliedAffixState &)> Eligible);
     bool TransitionLedgerTransactional(TMap<FGuid, FMythicAppliedAffixState> &&DesiredLedger,

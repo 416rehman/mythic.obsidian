@@ -1,4 +1,5 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "Itemization/Inventory/MythicResidentGear.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "Serialization/MemoryWriter.h"
 
@@ -168,12 +169,21 @@ void UMythicPersistentNPCRegistry::DiscardTemporaryNpcInventory(const FMythicEnt
     TemporaryNpcInventories.Remove(EntityId);
 }
 
+bool UMythicPersistentNPCRegistry::FlushEquipment(const FMythicEntityId &Id, bool bRelease) {
+    auto *Resident = FindMutableNpcInventory(Id);
+    if (!Resident || !Resident->Gear) return true;
+    if (!Resident->Gear->Flush(*this, Id, Resident->InventorySnapshot)) return false;
+    if (bRelease) Resident->Gear.Reset();
+    return true;
+}
+
 bool UMythicPersistentNPCRegistry::StoreResidentInventory(const FMythicEntityId &EntityId, TArray<uint8> Snapshot) {
     const auto &Limits = UMythicPersistenceSettings::Get();
     FMythicResidentRecord *Resident = FindMutableNpcInventory(EntityId);
     if (!Resident || IsPermaDead(EntityId) || Snapshot.IsEmpty() || Snapshot.Num() > Limits.MaxResidentInventoryBytes) {
         return false;
     }
+    Resident->Gear.Reset();
     Resident->InventorySnapshot = MoveTemp(Snapshot);
     return true;
 }
@@ -214,6 +224,7 @@ void UMythicPersistentNPCRegistry::CompletePossessions(const FMythicEntityId &Id
         PendingPossessions.Remove(Id);
     }
     if (auto *Resident = Residents.Find(Id)) {
+        Resident->Gear.Reset();
         Resident->InventorySnapshot.Empty();
         Resident->Possessions.Empty();
         Resident->bPossessionsClaimed = true;
@@ -689,6 +700,10 @@ void UMythicPersistentNPCRegistry::SerializeDetails(FArchive &Ar) {
     if (Ar.IsSaving()) {
         for (FMythicPersistentEntityIdentityRecord &Identity : IdentityRecords) {
             if (FMythicResidentRecord *Resident = Residents.Find(Identity.EntityId)) {
+                if (!FlushEquipment(Identity.EntityId)) {
+                    Ar.SetError();
+                    return;
+                }
                 Identity.EntityId.SerializeAuthority(Ar);
                 SerializeResident(Ar, *Resident);
             }

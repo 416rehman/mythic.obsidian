@@ -6,6 +6,7 @@
 #include "MythicItemFactorySubsystem.generated.h"
 
 class UAffixesFragment;
+class UTalentPool;
 class UMythicItemizationDataRegistrySubsystem;
 struct FCompiledAffixProfile;
 
@@ -43,6 +44,12 @@ public:
         FName &OutDiagnosticCode);
 
 private:
+    friend struct FMythicResidentPossession;
+    FMythicCreateItemResult BuildReadyItem(const FMythicCreateItemRequest &Request, UObject *ResidentOuter);
+
+    UPROPERTY(Transient)
+    TSet<TObjectPtr<UTalentPool>> ReadyTalentPools;
+
     enum class EProfileRequirement : uint8 { None, Valid, Invalid };
 
     static EProfileRequirement ResolveProfileRequirement(

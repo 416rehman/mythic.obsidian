@@ -242,30 +242,30 @@ FGuid USocketsFragment::DeriveSocketAffixRollGuid(const FGuid &HostItemGuid, con
 
 void USocketsFragment::OnInstanced(UMythicItemInstance *Instance) {
     Super::OnInstanced(Instance);
+    if (!Instance || !HasServerAuthority()) return;
+    FRandomStream Random(GetTypeHash(Instance->GetItemInstanceGuid()));
+    if (InitializeSockets(*Instance, Random.FRand())) RefreshOwningInventoryPresentation();
+}
+
+bool USocketsFragment::InitializeSockets(const UMythicItemInstance &Item, float Draw) {
     SocketStates.SetOwner(this);
-    if (!Instance || !HasServerAuthority()) {
-        return;
-    }
     if (!SocketStates.Items.IsEmpty()) {
         RequestRuntimeData();
-        return;
+        return true;
     }
-
-    const UItemDefinition *Definition = Instance->GetItemDefinition();
-    if (!Definition) {
-        return;
-    }
+    const UItemDefinition *Definition = Item.GetItemDefinition();
+    if (!Definition) return false;
     const FMythicSocketCountTable &Table = CountTableOverride.Rules.IsEmpty()
                                                 ? FMythicSocketMath::DefaultSocketCountTable()
                                                 : CountTableOverride;
     const int32 Count = FMythicSocketMath::RollSocketCount(
-        Definition->ItemType, Instance->GetItemLevel(), static_cast<int32>(Definition->Rarity.GetValue()),
-        Table, FMath::FRand());
+        Definition->ItemType, Item.GetItemLevel(), static_cast<int32>(Definition->Rarity.GetValue()),
+        Table, Draw);
     if (Count < 0 || Count > MythicSocketSerialization::MaxSocketsPerItem) {
         bRuntimeDataFailed = true;
         UE_LOG(Myth, Error, TEXT("Socket count %d exceeds the bounded runtime schema on %s."), Count,
-               *GetNameSafe(Instance));
-        return;
+               *GetNameSafe(&Item));
+        return false;
     }
 
     SocketStates.Items.Reset(Count);
@@ -276,12 +276,12 @@ void USocketsFragment::OnInstanced(UMythicItemInstance *Instance) {
         if (!Socket.SocketGuid.IsValid()) {
             SocketStates.Items.Reset();
             bRuntimeDataFailed = true;
-            return;
+            return false;
         }
     }
     SocketStates.MarkArrayDirty();
     bRuntimeDataReady = true;
-    RefreshOwningInventoryPresentation();
+    return true;
 }
 
 void USocketsFragment::OnInventorySlotChanged(UMythicInventoryComponent *NewInventory, int32 NewSlot) {

@@ -22,14 +22,13 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 UMythicItemInstance *FMythicResidentPossession::Materialize(
-    UMythicItemFactorySubsystem &Factory, AActor &Owner, const FMythicEntityId &Id, int32 Index) const {
+    UMythicItemFactorySubsystem &Factory, UObject &Outer, const FMythicEntityId &Id, int32 Index) const {
     FMythicCreateItemRequest Request;
     Request.ItemDefinition = Cast<UItemDefinition>(Definition.ResolveObject());
     if (!Request.ItemDefinition) return nullptr;
-    Request.OwningActor = &Owner;
     Request.Quantity = Quantity;
     Request.ServerSeed = HashCombine(GetTypeHash(Id), GetTypeHash(Index));
-    const auto Result = Factory.CreateItemReady(Request);
+    const auto Result = Factory.BuildReadyItem(Request, &Outer);
     return Result.IsSuccess() ? Result.Item.Get() : nullptr;
 }
 
@@ -95,6 +94,7 @@ bool UMythicLivingWorldSubsystem::SettleNpcPossessions(
             || Provider->GetEquipmentInventory() != Source) return false;
     }
     // A temporary kit row can retire independently. The exact source still belongs to the dying identity.
+    if (!Registry->FlushEquipment(Id)) return false;
     const auto *Record = Registry->FindNpcInventory(Id);
     if ((!Record && !Source) || (Record && Record->bPossessionsClaimed)) return false;
 
@@ -127,6 +127,7 @@ bool UMythicLivingWorldSubsystem::SettleNpcPossessions(
     }
     auto *Resident = Registry->FindMutableNpcInventory(Id);
     if (!Resident) return false;
+    Resident->Gear.Reset();
     auto Snapshot = MoveTemp(Resident->InventorySnapshot);
     auto AuthoredItems = MoveTemp(Resident->Possessions);
     if (!Snapshot.IsEmpty()) {

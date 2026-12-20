@@ -306,6 +306,12 @@ private:
     TSparseArray<FBodyStatusSpill> BodyStatusSpills;
     friend class UMythicConditionObserver;
     friend class MythicMassCombat::FCombat;
+
+    struct FCombatRole {
+        bool bEquip = false;
+        bool bUnarmed = false;
+    };
+    bool ResolveCombatRole(const FMassEntityView &View, FCombatRole &Out);
     TPimplPtr<MythicMassCombat::FCombat> Combat;
     void ResolveBodyPulse(FMassEntityManager &Manager, const UE::MassAbilities::FDue &Due, double Now);
     bool FreeBodyStatusSpill(FMassEntityHandle Entity, int32 Slot);

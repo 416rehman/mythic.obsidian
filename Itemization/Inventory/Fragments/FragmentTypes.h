@@ -180,30 +180,6 @@ struct MYTHIC_API FRolledAttributeSpec {
     UPROPERTY(BlueprintReadOnly)
     bool bIsApplied = false;
 
-    FRolledAttributeSpec() {}
-
-    FRolledAttributeSpec(FGameplayAttribute InAttribute, int ItemLvl, FRollDefinition &RollDef) {
-        Attribute = InAttribute;
-        bIsApplied = false;
-
-        if (Attribute.IsValid()) {
-            if (UStruct *AttrSet = Attribute.GetAttributeSetClass()) {
-                AttributeSetClassName = AttrSet->GetPathName();
-            }
-            AttributePropertyName = Attribute.GetName();
-        }
-
-        auto Min = RollDef.GetScaledMin(ItemLvl);
-        auto Max = RollDef.GetScaledMax(ItemLvl);
-
-        Value = FMath::RandRange(Min, Max);
-        if (RollDef.bWholeNumber) {
-            Value = FMath::RoundToFloat(Value);
-        }
-
-        Definition = RollDef;
-    }
-
     bool Serialize(FArchive &Ar);
 
     bool operator==(const FRolledAttributeSpec &Other) const {
@@ -344,11 +320,15 @@ struct FAbilityRollSpec {
     UPROPERTY(BlueprintReadOnly, SaveGame)
     FText RichText;
 
-    FAbilityRollSpec(FAbilityDefinition &AbilityRoll) {
-        this->AbilitySpec = FGameplayAbilitySpec();
-
-        for (auto &AttributeRoll : AbilityRoll.ParameterRolls) {
-            this->RolledAttributes.Add(FRolledTagSpec(AttributeRoll.Key, FMath::RandRange(AttributeRoll.Value.Min, AttributeRoll.Value.Max)));
+    FAbilityRollSpec(const FAbilityDefinition &AbilityRoll, FRandomStream &Random) {
+        TArray<FGameplayTag, TInlineAllocator<4>> Parameters;
+        AbilityRoll.ParameterRolls.GenerateKeyArray(Parameters);
+        Parameters.Sort([](FGameplayTag A, FGameplayTag B) { return A.GetTagName().LexicalLess(B.GetTagName()); });
+        RolledAttributes.Reserve(Parameters.Num());
+        for (const FGameplayTag Parameter : Parameters) {
+            const auto &Range = AbilityRoll.ParameterRolls.FindChecked(Parameter);
+            const float Value = Random.FRandRange(Range.Min, Range.Max);
+            RolledAttributes.Emplace(Parameter, Range.bWholeNumber ? FMath::RoundToFloat(Value) : Value);
         }
 
         if (!AbilityRoll.GetRichText(RichText, RolledAttributes)) {

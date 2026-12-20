@@ -369,16 +369,22 @@ void ReleaseAgents(FMassEntityManager& Manager, TConstArrayView<FMassEntityHandl
     const auto* Template = UMythicPopulationSettings::Get().Agents.Template.Get();
     if (Entities.IsEmpty() || !Template) return;
     TArray<FMassEntityHandle> Active;
+    auto *Living = Manager.GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
     auto* Brain = Manager.GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>();
     auto* Views = Manager.GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
     Active.Reserve(Entities.Num());
     for (const auto Entity : Entities) {
         if (!Manager.IsEntityActive(Entity) || !Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Entity)) continue;
         Active.Add(Entity);
-        if (Brain) Brain->ReleaseStrike(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId());
+        auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+        const auto Id = Identity.GetEntityId();
+        if (Brain) Brain->ReleaseStrike(Id);
+        if (Registry && Identity.GetRoleTag().IsValid() && !Registry->FlushEquipment(Id, true)) {
+            UE_LOG(LogMass, Error, TEXT("Retaining pending gear wear for %s"), *Id.ToDebugString());
+        }
         const auto* Kind = Manager.GetFragmentDataPtr<FMythicHabitatFragment>(Entity);
         if (Kind && Kind->IsDomestic() && !Kind->bPlayerOwned) continue;
-        auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         const auto& Transform = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform();
         Identity.SpawnOverridePos = Transform.GetLocation();
         if (auto* Post = Manager.GetFragmentDataPtr<FMythicPlacementFragment>(Entity)) Post->Facing = Transform.Rotator().Yaw;

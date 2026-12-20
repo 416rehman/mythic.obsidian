@@ -22,6 +22,8 @@ class UGameplayEffect;
 class UAbilitySystemComponent;
 class UMythicAbilitySystemComponent;
 struct FMythicStatusSpill;
+struct FMythicStrikeStats;
+namespace MythicMassCombat { struct FAttack; }
 class UMythicGameplayAbility;
 class UMythicStatusEffectDefinition;
 struct FStreamableHandle;
@@ -104,11 +106,15 @@ public:
      */
     static UAbilitySystemComponent *ResolveStatusEffectSourceASC(AActor *Instigator, UAbilitySystemComponent *TargetASC);
 
+    static bool ApplyFromMass(AActor &Target, const MythicMassCombat::FAttack &Source, FGameplayTag Status, float Duration,
+                              const MythicCombat::FHitRollKey &Key, float ResistRoll);
+
     /** Applies an already-resolved status to an ASC. Returns false when the status has no effect authored. */
     static bool ApplyStatusEffect(UAbilitySystemComponent *TargetASC, const UMythicStatusEffectDefinition *Definition, AActor *Instigator,
                                   AActor *Causer, float DurationOverride = 0, const FGameplayEffectContextHandle &SourceContext = {},
                                   const UMythicGameplayAbility *Ability = nullptr,
-                                  const MythicCombat::FHitRollKey &RollKey = {}, float ExposureLevel = 0.f);
+                                  const MythicCombat::FHitRollKey &RollKey = {}, float ExposureLevel = 0.f,
+                                  const MythicMassCombat::FAttack *MassSource = nullptr);
 
     static bool ApplyWorldExposure(UAbilitySystemComponent &Target, const UMythicStatusEffectDefinition *Definition,
                                    AActor &Causer, float Severity, float Duration);
@@ -120,7 +126,7 @@ public:
     /** A captured action can supply the stats after the source actor leaves. */
     static bool ComposeMagnitudes(FGameplayEffectSpec &Spec, const FGameplayEffectSpec *Previous,
                                   const FGameplayEffectContextHandle &SourceContext, float DurationOverride,
-                                  const AActor *Instigator);
+                                  const AActor *Instigator, const FMythicStrikeStats *MassStats = nullptr);
 
     static void RefreshSource(const FGameplayEffectSpec &Spec, const UWorld &World);
 

@@ -125,13 +125,26 @@ bool FSerializedInventoryData::Serialize(
     UMythicInventoryComponent *Component,
     FSerializedInventoryData &OutData,
     const FMythicInventoryRestoreContext &Context) {
-    const auto &Limits = UMythicPersistenceSettings::Get();
-    if (!Component) {
-        UE_LOG(MythSaveLoad, Error, TEXT("Inventory Serialize: Component is null"));
-        return false;
-    }
+    return Component && OutData.CaptureSlots(Component->GetAllSlots(), Context);
+}
 
-    const TArray<FMythicInventorySlotEntry> &SourceSlots = Component->GetAllSlots();
+bool FSerializedInventoryData::WriteResident(TConstArrayView<FMythicInventorySlotEntry> Layout,
+        const FMythicEntityId &Id, TArray<uint8> &Snapshot) {
+    if (!Id.IsValid() || !CaptureSlots(Layout, FMythicInventoryRestoreContext::Resident(Id))) return false;
+    return WriteSnapshot(Snapshot);
+}
+
+bool FSerializedInventoryData::WriteSnapshot(TArray<uint8> &Snapshot) {
+    Snapshot.Reset();
+    FMemoryWriter Writer(Snapshot, true);
+    FObjectAndNameAsStringProxyArchive Ar(Writer, false);
+    StaticStruct()->SerializeItem(Ar, this, nullptr);
+    return !Ar.IsError() && !Snapshot.IsEmpty();
+}
+
+bool FSerializedInventoryData::CaptureSlots(TConstArrayView<FMythicInventorySlotEntry> SourceSlots,
+        const FMythicInventoryRestoreContext &Context) {
+    const auto &Limits = UMythicPersistenceSettings::Get();
     if (SourceSlots.Num() > Limits.MaxInventorySlots) {
         UE_LOG(MythSaveLoad, Error, TEXT("Inventory Serialize: %d slots exceeds limit %d"),
                SourceSlots.Num(), Limits.MaxInventorySlots);
@@ -154,7 +167,7 @@ bool FSerializedInventoryData::Serialize(
     }
 
     TArray<FSerializedSlotData> StagedSlots;
-    TArray<FMythicAppearanceItemStamp> AppearanceStamps;
+    TArray<FMythicAppearanceItemStamp> StagedAppearance;
     StagedSlots.Reserve(SourceSlots.Num());
     int64 TotalSerializedBytes = 0;
     for (int32 Index = 0; Index < SourceSlots.Num(); ++Index) {
@@ -172,7 +185,7 @@ bool FSerializedInventoryData::Serialize(
                 return false;
             }
             TotalSerializedBytes += SavedSlot.ItemData.ByteData.Num();
-            AppearanceStamps.Add({Item->GetItemInstanceGuid(),Item->GetAppearanceData().Revision});
+            StagedAppearance.Add({Item->GetItemInstanceGuid(), Item->GetAppearanceData().Revision});
             if (TotalSerializedBytes > Limits.MaxInventoryBytes) {
                 UE_LOG(MythSaveLoad, Error,
                        TEXT("Inventory Serialize: aggregate item payload exceeded %lld bytes"),
@@ -183,11 +196,11 @@ bool FSerializedInventoryData::Serialize(
         StagedSlots.Add(MoveTemp(SavedSlot));
     }
 
-    OutData.SaveFormatVersion = CurrentInventorySaveFormatVersion;
-    OutData.SaveGameGuid = EffectiveContext.SaveGameGuid;
-    OutData.StableContainerId = EffectiveContext.StableContainerId;
-    OutData.Slots = MoveTemp(StagedSlots);
-    OutData.AppearanceStamps = MoveTemp(AppearanceStamps);
+    SaveFormatVersion = CurrentInventorySaveFormatVersion;
+    SaveGameGuid = EffectiveContext.SaveGameGuid;
+    StableContainerId = EffectiveContext.StableContainerId;
+    Slots = MoveTemp(StagedSlots);
+    AppearanceStamps = MoveTemp(StagedAppearance);
     return true;
 }
 
@@ -231,6 +244,40 @@ TArray<int32> FSerializedInventoryData::ComputeSlotRestoreMapping(
     return SaveToTarget;
 }
 
+bool FSerializedInventoryData::StageItems(TConstArrayView<FMythicInventorySlotEntry> TargetSlots,
+        UObject &Outer, TArray<FMythicInventoryRestoreSlot> &Staged) const {
+    TArray<FSoftObjectPath> SavedDefs;
+    SavedDefs.Reserve(Slots.Num());
+    for (const auto &Slot : Slots) {
+        SavedDefs.Add(Slot.SlotDefinition);
+    }
+    TArray<FSoftObjectPath> TargetDefs;
+    TargetDefs.Reserve(TargetSlots.Num());
+    for (const auto &Slot : TargetSlots) {
+        TargetDefs.Add(FSoftObjectPath(Slot.SlotDefinition));
+    }
+    const auto Mapping = ComputeSlotRestoreMapping(SavedDefs, TargetDefs);
+    Staged.Reset(Mapping.Num());
+    for (int32 Index = 0; Index < Mapping.Num(); ++Index) {
+        const auto &Saved = Slots[Index];
+        if (Mapping[Index] == INDEX_NONE) {
+            if (Saved.bHasItem) {
+                UE_LOG(MythSaveLoad, Error, TEXT("Inventory restore has no destination for occupied slot %d"), Index);
+                return false;
+            }
+            continue;
+        }
+
+        auto &Row = Staged.AddDefaulted_GetRef();
+        Row.TargetIndex = Mapping[Index];
+        Row.SavedIndex = Index;
+        if (Saved.bHasItem && !Saved.ItemData.Stage(&Outer, Index, Row.Item)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool FSerializedInventoryData::Deserialize(
     UMythicInventoryComponent *Component,
     const FSerializedInventoryData &InData,
@@ -255,36 +302,8 @@ bool FSerializedInventoryData::Deserialize(
     if (Component->GetAllSlots().IsEmpty() && Component->InventoryProfile) {
         Component->InitializeSlots();
     }
-    const auto &TargetSlots = Component->GetAllSlots();
-    TArray<FSoftObjectPath> SavedDefs;
-    SavedDefs.Reserve(InData.Slots.Num());
-    for (const auto &Slot : InData.Slots) {
-        SavedDefs.Add(Slot.SlotDefinition);
-    }
-    TArray<FSoftObjectPath> TargetDefs;
-    TargetDefs.Reserve(TargetSlots.Num());
-    for (const auto &Slot : TargetSlots) {
-        TargetDefs.Add(FSoftObjectPath(Slot.SlotDefinition));
-    }
-    const auto Mapping = ComputeSlotRestoreMapping(SavedDefs, TargetDefs);
     TArray<FMythicInventoryRestoreSlot> Staged;
-    Staged.Reserve(Mapping.Num());
-    for (int32 Index = 0; Index < Mapping.Num(); ++Index) {
-        const auto &Saved = InData.Slots[Index];
-        if (Mapping[Index] == INDEX_NONE) {
-            if (Saved.bHasItem) {
-                UE_LOG(MythSaveLoad, Error, TEXT("Inventory restore has no destination for occupied slot %d"), Index);
-                return false;
-            }
-            continue;
-        }
-
-        auto &Row = Staged.AddDefaulted_GetRef();
-        Row.TargetIndex = Mapping[Index];
-        if (Saved.bHasItem && !Saved.ItemData.Stage(ItemOuter ? ItemOuter : Component, Index, Row.Item)) {
-            return false;
-        }
-    }
+    if (!InData.StageItems(Component->GetAllSlots(), ItemOuter ? *ItemOuter : *Component, Staged)) return false;
     // Until the single commit, no staged item or fragment belongs to a replicated subobject list.
     if (!Component->TryRestoreSlots(Staged)) {
         UE_LOG(MythSaveLoad, Error, TEXT("Inventory restore rejected the staged layout on %s"), *GetNameSafe(Component));

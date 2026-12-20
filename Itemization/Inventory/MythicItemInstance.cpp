@@ -15,6 +15,7 @@
 #include "Fragments/Passive/DurabilityFragment.h"
 #include "Fragments/Passive/MythicGemFragment.h"
 #include "Fragments/Passive/SocketsFragment.h"
+#include "Fragments/Passive/TalentFragment.h"
 #include "Fragments/Passive/YieldQualityFragment.h"
 #include "Itemization/Loot/MythicWorldItem.h"
 #include "Mythic/Mythic.h"
@@ -477,12 +478,9 @@ UMythicItemInstance *UMythicItemInstance::CloneForStackSplit(
 
 FMythicItemInitializeResult UMythicItemInstance::InitializeTransactional(
     const FMythicCreateItemRequest &Request,
-    const FCompiledAffixProfile *OptionalCompiledProfile) {
+    const FCompiledAffixProfile *OptionalCompiledProfile, UMythicItemizationDataRegistrySubsystem *Registry) {
     FMythicItemInitializeResult Result;
-    if (ItemDefinition || !ItemFragments.IsEmpty() || ItemInstanceGuid.IsValid()
-        || !Request.ItemDefinition || !Request.OwningActor || !Request.OwningActor->HasAuthority()
-        || !Request.OwningActor->IsUsingRegisteredSubObjectList()
-        || Request.ItemLevel < 1 || Request.Quantity < 1) {
+    if (ItemDefinition || !ItemFragments.IsEmpty() || ItemInstanceGuid.IsValid() || !Request.ItemDefinition) {
         Result.DiagnosticCode = TEXT("InvalidTransactionalInitializeRequest");
         return Result;
     }
@@ -613,48 +611,41 @@ FMythicItemInitializeResult UMythicItemInstance::InitializeTransactional(
         StagedAffixes->AffixesRuntimeReplicatedData.bCorrupted = false;
     }
 
-    if (StagedGem) {
-        UGameInstance *GameInstance = Request.OwningActor->GetGameInstance();
-        UMythicItemizationDataRegistrySubsystem *Registry = GameInstance
-            ? GameInstance->GetSubsystem<UMythicItemizationDataRegistrySubsystem>() : nullptr;
-        if (!Registry) {
-            Result.Status = EMythicItemInitializeStatus::GenerationFailed;
-            Result.DiagnosticCode = TEXT("GemGrantRegistryUnavailable");
-            return Result;
-        }
-
-        // The staging-safe gem seam reads the owning item context. Publish these values only inside this unreachable
-        // candidate, and roll them back if any grant fails before replication/inventory ownership is registered.
-        ItemDefinition = Request.ItemDefinition;
-        ItemLevel = Request.ItemLevel;
-        Quantity = StagedQuantity;
-        ItemInstanceGuid = StagedItemInstanceGuid;
-        if (!StagedGem->MaterializeFreshGrantsForItem(*this, *Registry)) {
-            ItemDefinition = nullptr;
-            ItemLevel = 1;
-            Quantity = 1;
-            ItemInstanceGuid.Invalidate();
-            Result.Status = EMythicItemInitializeStatus::GenerationFailed;
-            Result.DiagnosticCode = TEXT("GemGrantMaterializationFailed");
-            return Result;
-        }
+    if (StagedGem && !Registry) {
+        Result.Status = EMythicItemInitializeStatus::GenerationFailed;
+        Result.DiagnosticCode = TEXT("GemGrantRegistryUnavailable");
+        return Result;
     }
-
-    // Publish the completed value graph to the still-unregistered item, then register it exactly once.
     ItemDefinition = Request.ItemDefinition;
     ItemLevel = Request.ItemLevel;
     Quantity = StagedQuantity;
     ItemInstanceGuid = StagedItemInstanceGuid;
-    ItemFragments = MoveTemp(StagedFragments);
-    SetOwner(Request.OwningActor);
-    for (UItemFragment *Fragment : ItemFragments) {
-        Fragment->SetOwner(Request.OwningActor);
-        if (Fragment == StagedAffixes || Fragment == StagedGem) {
-            // Generation already used the pinned closure above. Calling UAffixesFragment::OnInstanced would look up
-            // mutable registry state a second time; GemFragment would also start an async callback after commit.
-            Fragment->SetOwnerItemInstance(this);
+    if (StagedGem && !StagedGem->MaterializeFreshGrantsForItem(*this, *Registry)) {
+        Result.Status = EMythicItemInitializeStatus::GenerationFailed;
+        Result.DiagnosticCode = TEXT("GemGrantMaterializationFailed");
+        return Result;
+    }
+    FRandomStream Random(Request.ServerSeed ? GetTypeHash(Request.ServerSeed) : GetTypeHash(StagedItemInstanceGuid));
+    for (UItemFragment *Fragment : StagedFragments) {
+        if (auto *Sockets = Cast<USocketsFragment>(Fragment)) {
+            if (Sockets->InitializeSockets(*this, Random.FRand())) continue;
+            Result.DiagnosticCode = TEXT("SocketGenerationFailed");
+        } else if (auto *Talents = Cast<UTalentFragment>(Fragment)) {
+            if (Talents->RollTalents(*this, Random)) continue;
+            Result.DiagnosticCode = TEXT("TalentGenerationFailed");
+        } else {
+            continue;
         }
-        else {
+        Result.Status = EMythicItemInitializeStatus::GenerationFailed;
+        return Result;
+    }
+
+    ItemFragments = MoveTemp(StagedFragments);
+    if (Request.OwningActor) SetOwner(Request.OwningActor);
+    for (UItemFragment *Fragment : ItemFragments) {
+        if (Request.OwningActor) Fragment->SetOwner(Request.OwningActor);
+        if (Fragment != StagedAffixes && Fragment != StagedGem && !Fragment->IsA<USocketsFragment>()
+            && !Fragment->IsA<UTalentFragment>()) {
             Fragment->OnInstanced(this);
         }
     }

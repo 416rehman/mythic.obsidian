@@ -70,11 +70,16 @@ TArray<int32> UTalentFragment::SampleWithoutReplacement(const TArray<int32> &Eli
     return Picked;
 }
 
-void UTalentFragment::RollTalents(UTalentPool *TalentPool, int NumTalentsToRoll, EItemRarity ItemRarity, const FGameplayTagContainer &TypeProbe) {
-    if (!TalentPool) {
-        return;
-    }
-
+bool UTalentFragment::RollTalents(const UMythicItemInstance &Item, FRandomStream &Rng) {
+    const auto *Definition = Item.GetItemDefinition();
+    if (!Definition) return false;
+    const EItemRarity ItemRarity = Definition->Rarity;
+    const int32 NumTalentsToRoll = ResolveTalentCount(ItemRarity, GetDefault<UMythicLootSettings>());
+    if (NumTalentsToRoll <= 0) return true;
+    auto *TalentPool = TalentBuildData.TalentPool.Get();
+    if (!TalentPool) return false;
+    FGameplayTagContainer TypeProbe;
+    Item.GetTypeProbe(TypeProbe);
     TArray<int32> EligibleIndexes;
     EligibleIndexes.Reserve(TalentPool->TalentDefs.Num());
     for (int32 i = 0; i < TalentPool->TalentDefs.Num(); i++) {
@@ -87,47 +92,22 @@ void UTalentFragment::RollTalents(UTalentPool *TalentPool, int NumTalentsToRoll,
         }
     }
 
-    FRandomStream Rng(FMath::Rand());
     const TArray<int32> PickedIndexes = SampleWithoutReplacement(EligibleIndexes, NumTalentsToRoll, Rng);
 
     for (int32 RandIdx : PickedIndexes) {
-        auto TalentAtIdx = TalentPool->TalentDefs[RandIdx];
-        if (!TalentAtIdx) {
-            UE_LOG(Myth, Error, TEXT("UTalentFragment::OnInstanced: Invalid talent definition."));
-            continue;
-        }
-
-        // Unreachable while eligibility filters payload, kept so a future eligibility change cannot grant an
-        // empty talent silently.
-        if (!TalentAtIdx->HasAnyPayload()) {
-            UE_LOG(Myth, Error, TEXT("UTalentFragment::RollTalents: talent '%s' grants nothing (no ability)."),
-                   *TalentAtIdx->Name.ToString());
-            continue;
-        }
-
-        this->TalentRuntimeReplicatedData.RolledTalents.Add(FTalentSpec(TalentAtIdx->AbilityDef, TalentAtIdx, false));
+        auto *Selected = TalentPool->TalentDefs[RandIdx];
+        TalentRuntimeReplicatedData.RolledTalents.Emplace(Selected->AbilityDef, Selected, Rng);
     }
+    return true;
 }
 
 void UTalentFragment::OnInstanced(UMythicItemInstance *ItemInstance) {
     Super::OnInstanced(ItemInstance);
-
-    const auto *Owner = ItemInstance->GetOwningActor();
-    if (!Owner || !Owner->HasAuthority()) return;
-
-    UMythicAssetManager::LoadAsync(this, TalentBuildData.TalentPool, [this](UTalentPool *Pool) {
-        auto *Item = GetOwningItemInstance();
-        if (!IsValid(Item) || !Item->GetItemDefinition()) return;
-        if (!Pool) {
-            UE_LOG(Myth, Error, TEXT("Missing talent pool for %s"), *GetNameSafe(Item->GetItemDefinition()));
-            return;
-        }
-        const EItemRarity Rarity = Item->GetItemDefinition()->Rarity;
-        FGameplayTagContainer TypeProbe;
-        Item->GetTypeProbe(TypeProbe);
-        RollTalents(Pool, ResolveTalentCount(Rarity, GetDefault<UMythicLootSettings>()), Rarity, TypeProbe);
-        RefreshWornTalents();
-    });
+    const auto *Owner = ItemInstance ? ItemInstance->GetOwningActor() : nullptr;
+    if (Owner && Owner->HasAuthority()) {
+        FRandomStream Random(GetTypeHash(ItemInstance->GetItemInstanceGuid()));
+        if (RollTalents(*ItemInstance, Random)) RefreshWornTalents();
+    }
 }
 
 void UTalentFragment::OnItemActivated(UMythicItemInstance *ItemInstance) {
@@ -145,16 +125,18 @@ bool UTalentFragment::CanBeStackedWith(const UItemFragment *Other) const {
     return false;
 }
 
+FTalentSpec *UTalentFragment::FindTalent(FGameplayAbilitySpecHandle Handle) {
+    return Handle.IsValid() ? TalentRuntimeReplicatedData.RolledTalents.FindByPredicate(
+        [&](const auto &Talent) { return Talent.AbilitySpec.Handle == Handle; }) : nullptr;
+}
+
 bool UTalentFragment::GetRolledAbilityValue(const FGameplayAbilitySpecHandle &Handle, const FGameplayTag &Parameter, float &OutValue) const {
-    for (const FTalentSpec &TalentSpec : this->TalentRuntimeReplicatedData.RolledTalents) {
-        if (TalentSpec.AbilitySpec.Handle != Handle) {
-            continue;
-        }
-        for (const FRolledTagSpec &Rolled : TalentSpec.RolledAttributes) {
-            if (Rolled.Tag == Parameter) {
-                OutValue = Rolled.Value;
-                return true;
-            }
+    const auto *Talent = const_cast<UTalentFragment *>(this)->FindTalent(Handle);
+    if (!Talent) return false;
+    for (const auto &Roll : Talent->RolledAttributes) {
+        if (Roll.Tag == Parameter) {
+            OutValue = Roll.Value;
+            return true;
         }
     }
     return false;

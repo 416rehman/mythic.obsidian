@@ -3,11 +3,13 @@
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "AI/MythicTags_AI.h"
 #include "AI/NPCs/MythicNPCData.h"
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/NPCs/MythicNpcCombat.h"
 #include "AI/NpcAffixes/MythicNpcAffixPool.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
+#include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -32,6 +34,9 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GameplayEffect.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
+#include "Itemization/Inventory/MythicResidentGear.h"
+#include "Stats/MythicStatDefinition.h"
+#include "Misc/ScopeExit.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicMassRowEvents.h"
 #include "Mass/MythicNpcAgent.h"
@@ -84,12 +89,25 @@ struct FCombatant {
     FGameplayTagContainer Tags;
     FGameplayTagContainer Passives;
     FProfile *Profile = nullptr;
+    TSharedPtr<FMythicResidentGear> Gear;
     TArray<FModifierValue> Attributes;
     int32 Level = 0;
     bool bPractice = false;
     bool bTrained = false;
 
     float Read(const FGameplayAttribute &KeyToRead, float Fallback = 0.f) const;
+
+    bool HasTalents() const { return Gear && !Gear->Talents.IsEmpty(); }
+
+    void Describe(FMythicTriggerParty &Out) const {
+        Out.Contact.Kind = EMythicCombatQueryHitKind::MassEntity;
+        Out.Contact.EntityId = Key.Id;
+        Out.Contact.MassEntity = Key.Entity;
+        Out.Contact.ImpactPoint = Transform.GetLocation();
+        Out.Forward = Transform.GetUnitAxis(EAxis::X);
+        Out.Tags = Tags;
+        Out.Health = FMath::Clamp(State.Health.Value / FMath::Max(State.MaxHealth, 1.f), 0.f, 1.f);
+    }
 
     float Control(FGameplayTag StateTag, bool bBonus, float Fallback) const {
         if (!Tags.HasTag(StateTag)) return 1.f;
@@ -129,10 +147,7 @@ struct FProfile {
         int32 First;
         int32 Count;
     };
-    struct FSeed {
-        int32 Slot;
-        float Value;
-    };
+    using FSeed = FMythicResidentGear::FSeed;
 
     const UWorld *World = nullptr;
     TArray<TSubclassOf<UGameplayEffect>> Effects;
@@ -308,6 +323,16 @@ struct FProfile {
         }
         for (const auto &Key : Ruleset.DamageCompose.IncreasedBucketAttributes) if (Key.IsValid()) Keys.AddUnique(Key);
         for (const auto &Key : Ruleset.DamageCompose.MoreBucketAttributes) if (Key.IsValid()) Keys.AddUnique(Key);
+        if (!Assignments.IsEmpty()) {
+            TArray<const UMythicStatDefinition *> Stats;
+            Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>()->GetAllStatDefinitions(Stats);
+            for (const auto *Stat : Stats) {
+                if (Stat && Stat->bCanBeAffixTarget && Stat->Attribute.IsValid()
+                    && !Stat->Attribute.GetAttributeSetClass()->IsChildOf(UMythicAttributeSet_Survival::StaticClass())) {
+                    Keys.AddUnique(Stat->Attribute);
+                }
+            }
+        }
         for (const auto &Job : Assignments) {
             for (const auto &Roll : Job.Proficiencies) Keys.AddUnique(Roll.Attribute);
         }
@@ -328,13 +353,41 @@ struct FProfile {
         return CompileSeeds(Assignments) && Plan.Compile(Keys.Num(), Rules, Error, nullptr, Calculations, Limits);
     }
 
-    void Begin(const FCombatant &Row, TArray<FModifierValue> &Values) {
+    bool Fit(FMythicResidentGear &Gear, FGameplayTag Kind, FGameplayTag Assignment) const {
+        if (Gear.Kind == Kind && Gear.Job == Assignment) return true;
+        auto &Stats = Gear.Stats;
+        Stats.NonEquipmentBases.Reset();
+        Gear.Equipped.Reset();
+        const auto *Job = Seeds.Find(Assignment);
+        for (const auto &Pair : Stats.Candidates) {
+            const auto &Key = Pair.Value.TargetAttribute;
+            if (Stats.NonEquipmentBases.Contains(Key)) continue;
+            const auto *Slot = Slots.Find(Key);
+            if (!Slot) return false;
+            const auto *Override = Job ? Job->FindByPredicate([&](const auto &Seed) { return Seed.Slot == *Slot; }) : nullptr;
+            Stats.NonEquipmentBases.Add(Key, Override ? Override->Value : Defaults[*Slot].Base);
+        }
+        TSet<FGuid> Winners;
+        TMap<FGameplayAttribute, float> Bases;
+        if (!FMythicActionAffixSnapshot::SelectPermanent(Stats.Candidates, Winners)
+            || !Stats.Compose(Winners, Bases)) return false;
+        for (const auto &Base : Bases) Gear.Equipped.Add({Slots.FindChecked(Base.Key), Base.Value});
+        Gear.Kind = Kind;
+        Gear.Job = Assignment;
+        return true;
+    }
+
+    bool Begin(const FCombatant &Row, TArray<FModifierValue> &Values) {
         Values.Reset(Defaults.Num());
         Values.Append(Defaults);
         if (Row.Assignment.IsValid()) {
             if (const auto *Changes = Seeds.Find(Row.Assignment)) {
                 for (const auto &Seed : *Changes) Values[Seed.Slot] = {Seed.Value, Seed.Value};
             }
+        }
+        if (Row.Gear) {
+            if (!Fit(*Row.Gear, Row.Kind->Profile.KindTag, Row.Assignment)) return false;
+            for (const auto &Seed : Row.Gear->Equipped) Values[Seed.Slot] = {Seed.Value, Seed.Value};
         }
         for (const auto &Input : Conditions) Inputs[Input.Slot].bPresent = (Input.Mask & Row.State.Needs.StatusMask) != 0;
         for (const auto &Passive : Passives) {
@@ -343,14 +396,14 @@ struct FProfile {
         }
         Inputs[HealthScale].Magnitude = Row.Scale.HealthMult;
         Inputs[DamageScale].Magnitude = Row.Scale.DamageMult;
+        return true;
     }
 
     bool Evaluate(FCombatant &Row, bool bInitialize = true) {
         auto &Out = Row.State;
         if (Out.Needs.StatusMask & ~Supported) return false;
         auto &Values = Row.Attributes;
-        Begin(Row, Values);
-        if (!Plan.Evaluate(Values, Inputs, Work)) return false;
+        if (!Begin(Row, Values) || !Plan.Evaluate(Values, Inputs, Work)) return false;
         // A new life starts full only after tier, level and party scaling.
         Out.MaxHealth = Values[Maximum].Current;
         Out.Health = {bInitialize ? Out.MaxHealth : FMath::Min(Out.Health.Value, Out.MaxHealth), FMath::Max(0.f, Values[HealthRate].Current)};
@@ -386,7 +439,7 @@ struct FProfile {
         if (Recovery.Changes.IsEmpty()) return true;
         Recovery.Changes.Sort([](const auto &A, const auto &B) { return A.At < B.At; });
         auto &Values = ForecastValues;
-        Begin(Row, Values);
+        if (!Begin(Row, Values)) return false;
         float Regen = Values[HealthRate].Base;
         float Restore = Values[StaminaRate].Base;
         for (auto &Change : Recovery.Changes) {
@@ -493,17 +546,18 @@ bool FCombat::CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Sub
     const auto *Pose = View.GetFragmentDataPtr<FTransformFragment>();
     if (!Origin || !Definition || !Pose) return false;
     const auto Data = FMythicNPCData::ForCombat(*Identity, Origin->CombatLevel);
-    const auto *Role = Living.GetRoleCatalog().Find(Data.Role);
-    const auto Spec = Definition->MakeCombatSpec(Data, Role && !Role->CanFight());
+    UMythicLivingWorldSubsystem::FCombatRole Role;
+    if (!Living.ResolveCombatRole(View, Role)) return false;
+    const auto Spec = Definition->MakeCombatSpec(Data, Role.bUnarmed);
     if (bAttack && !Spec.Attack) return false;
     if (Data.Assignment.IsValid() && !Spec.Job) return false;
-    if (Role && Role->CanFight()) {
-        const auto *Registry = Living.GetPersistentNPCRegistry();
-        const auto *Owner = Registry ? Registry->FindNpcInventory(Subject.Id) : nullptr;
-        if (View.HasTag<FMythicDebugNpcTag>() || (Owner && !Owner->bPossessionsClaimed
-            && (!Owner->Possessions.IsEmpty() || !Owner->InventorySnapshot.IsEmpty()))) return false;
-    }
-    return Profiles[Kind->Profile]->Accepts(Spec, Pose->GetTransform().GetLocation());
+    const auto &Profile = *Profiles[Kind->Profile];
+    if (!Profile.Accepts(Spec, Pose->GetTransform().GetLocation())) return false;
+    if (!Role.bEquip) return true;
+    TSharedPtr<FMythicResidentGear> Gear;
+    auto *Registry = Living.GetPersistentNPCRegistry();
+    return Registry && FMythicResidentGear::Acquire(*Living.GetWorld(), *Registry, Subject.Id, Gear)
+        && (!Gear || Profile.Fit(*Gear, Identity->GetKindTag(), Data.Assignment));
 }
 
 namespace {
@@ -529,8 +583,11 @@ bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subje
     Row.Level = Origin->CombatLevel;
     Row.Transform = View.GetFragmentData<FTransformFragment>().GetTransform();
     const auto Data = FMythicNPCData::ForCombat(Identity, Origin->CombatLevel);
-    const auto *Role = Living.GetRoleCatalog().Find(Data.Role);
-    const auto Spec = Row.Kind->MakeCombatSpec(Data, Role && !Role->CanFight());
+    UMythicLivingWorldSubsystem::FCombatRole Role;
+    if (!Living.ResolveCombatRole(View, Role)) return false;
+    const auto *Resident = Role.bEquip ? Living.GetPersistentNPCRegistry()->FindNpcInventory(Subject.Id) : nullptr;
+    Row.Gear = Resident ? Resident->Gear : nullptr;
+    const auto Spec = Row.Kind->MakeCombatSpec(Data, Role.bUnarmed);
     Row.bPractice = Spec.Job && Spec.Job->bPracticeTarget;
     Row.bTrained = !!Spec.Attack;
     Row.Assignment = Data.Assignment;
@@ -701,6 +758,7 @@ void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double
     FMythicCombatQueryHit Touch;
     if (!Strike.Victim.Resolve(World, Bounds) || !FMythicStrikeTarget::NaturalContact(Frame, Bounds, Strike.Reach, Touch)
         || !FMythicCombatQueryResolver::HasLineOfSight(World, Frame.GetLocation(), Touch.ImpactPoint, nullptr, nullptr)) return;
+    ON_SCOPE_EXIT { Attacking->Gear.Reset(); Defending->Gear.Reset(); };
     if (!Read(Manager, Strike.Attacker, Now, *Attacking) || !Read(Manager, Strike.Victim, Now, *Defending)) return;
     const auto &Body = *Attacking;
     const auto ReadStat = [&](const FGameplayAttribute &Key, const FGameplayTagContainer &) { return Body.Read(Key); };
@@ -924,6 +982,7 @@ bool FCombat::SettleDue(FMassEntityManager &Manager, const FMythicStrikeTarget &
     FPulse Pulse{bLive};
     const bool bPaid = Read(Manager, Target, Now, *Row, &Pulse)
         && Resolve(Manager, nullptr, nullptr, *Row, {}, {}, nullptr, &Pulse);
+    Row->Gear.Reset();
     Defending = MoveTemp(Row);
     return bPaid;
 }
@@ -953,6 +1012,7 @@ void FCombat::Receive(FMassEntityManager &Manager, const FAttack &Source, const 
     if (Read(Manager, Hit.Target, Now, *Target)) {
         Resolve(Manager, &Source, nullptr, *Target, Hit.Trace, Reserved, &Receipt);
     }
+    Target->Gear.Reset();
     Defending = MoveTemp(Target);
 }
 
@@ -980,8 +1040,42 @@ bool FCombat::ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, co
             }
         }
     }
+    Row->Gear.Reset();
     Defending = MoveTemp(Row);
     return bApplied;
+}
+
+namespace {
+void React(UMythicLivingWorldSubsystem &Living, FMassEntityManager &Manager, FCombatant &Owner,
+        const FMythicTriggerEvent &Event, FGuid Activation, uint8 Generation) {
+    const auto &Empty = FGameplayTagContainer::EmptyContainer;
+    const auto ReadStat = [&](const FGameplayAttribute &Attribute, const FGameplayTagContainer &) { return Owner.Read(Attribute); };
+    FAttack Source{Owner.Key.Id, Event.Owner.Contact.ImpactPoint, Event.Owner.Tags, Empty, Empty, GAS_HIT_TALENT, ReadStat};
+    Source.Activation = Activation;
+    Source.Generation = Generation;
+    for (auto &Talent : Owner.Gear->Talents) {
+        const auto *Ability = Talent.Ability.Get();
+        if (Talent.bBroken || !Ability) continue;
+        for (int32 Index = 0; Index < Ability->Triggers.Num(); ++Index) {
+            const auto &Rule = Ability->Triggers[Index];
+            if (Rule.TriggerEvent != Event.Tag) continue;
+            const auto Apply = [&](FMythicCombatQueryHit &Contact, float ResistRoll, uint32 Branch, float Duration) {
+                Source.Branch = Branch;
+                auto *Actor = Contact.Actor.Get();
+                if (Contact.Kind == EMythicCombatQueryHitKind::MassEntity) {
+                    Actor = Living.FindHusk(Contact.MassEntity);
+                    if (!Actor) {
+                        return Living.MassCombat().ApplyStatus(Manager, Source, {Contact.MassEntity, Contact.EntityId},
+                            Rule.StatusToApply, Duration, Event.Key, ResistRoll);
+                    }
+                    if (MythicCombat::FIncidents::Identify(*Actor) != Contact.EntityId) return false;
+                }
+                return Actor && UMythicStatusRegistry::ApplyFromMass(*Actor, Source, Rule.StatusToApply, Duration, Event.Key, ResistRoll);
+            };
+            Talent.State.Fire(Index, Rule, Talent.Rolls[Index], Event, Apply);
+        }
+    }
+}
 }
 
 bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FCombatant *Body, FCombatant &Target,
@@ -1081,6 +1175,8 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
             if (Before != Needs.StatusMask && !Body->Profile->Evaluate(*Body, false)) return false;
         }
     }
+    if (Target.Gear && Rules.bWearArmor && Target.Gear->Wear(false, GetDefault<UMythicCombatSettings>()->ArmorWearPerHit)
+        && !bLethal && !Target.Profile->Evaluate(Target, false)) return false;
     if ((Body && !Body->Profile->Forecast(*Body)) || (!bLethal && !Target.Profile->Forecast(Target))) return false;
     if (Receipt) {
         Receipt->Dealt = Impact.Payment.Total;
@@ -1103,8 +1199,37 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
     if (Attack && !bLethal) ApplyStatuses(World, Target, *Attack, Key, Impact);
     const int32 HitsTaken = Defender.StrikesTaken;
     const float Maximum = FMath::Max(1.f, Defender.MaxHealth);
-    if (Body) Write(Manager, *Body);
-    Write(Manager, Target);
+    if (Target.HasTalents() || (Body && Body->HasTalents())) {
+        FMythicTriggerParty Attacker, VictimParty;
+        Target.Describe(VictimParty);
+        if (Body) Body->Describe(Attacker);
+        else if (IsValid(Credit)) Attacker.ReadActor(*Credit);
+        // Commit the hit first. A reaction can immediately modify either of these same rows.
+        if (Body) Write(Manager, *Body);
+        Write(Manager, Target);
+        FGameplayTagContainer HitTags = Facets;
+        HitTags.AppendTags(Impact.Intents);
+        HitTags.AddTag(Origin);
+        if (Status.IsValid()) HitTags.AddTag(Status);
+        if (Impact.bCritical) HitTags.AddTag(GAS_HIT_CRITICAL);
+        const auto Branch = Attack ? Attack->Branch : Pulse->Group.Branch;
+        const auto Activation = Attack ? Attack->Activation : Pulse->Group.Activation;
+        const auto Generation = Attack ? Attack->Generation : Pulse->Group.Generation;
+        const auto Notify = [&](FCombatant &Owner, const FMythicTriggerParty &From, const FMythicTriggerParty &Other,
+                FGameplayTag Damaged, FGameplayTag Killed) {
+            FMythicTriggerEvent Event{World, Damaged, HitTags, From, Other, Key, Branch, Pulse != nullptr};
+            React(Living, Manager, Owner, Event, Activation, Generation + 1);
+            if (bLethal) {
+                Event.Tag = Killed;
+                React(Living, Manager, Owner, Event, Activation, Generation + 1);
+            }
+        };
+        if (Body && Body->HasTalents()) Notify(*Body, Attacker, VictimParty, GAS_EVENT_DMG_DELIVERED, GAS_EVENT_KILL);
+        if (Target.HasTalents()) Notify(Target, VictimParty, Attacker, GAS_EVENT_DMG_RECEIVED, GAS_EVENT_DEATH_POST);
+    } else {
+        if (Body) Write(Manager, *Body);
+        Write(Manager, Target);
+    }
     if (bLethal) {
         FMythicDeathRecord Death;
         Death.Pose = Target.Transform;
