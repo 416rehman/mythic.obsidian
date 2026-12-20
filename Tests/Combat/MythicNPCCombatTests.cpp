@@ -22,6 +22,7 @@
 #include "Player/MythicPlayerState.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #if WITH_DEV_AUTOMATION_TESTS
+#include <limits>
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "Animation/AnimMontage.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
@@ -2023,6 +2024,8 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, EDeadlineCase Scenario) {
     const auto SourceId = Source->GetEntityId();
     Test.TestEqual(TEXT("one pending lethal threshold after release"), Living->GetConditionDeadlineCount(), 1);
     if (bReload) {
+        FMythicCondition Attacker;
+        if (!Attacker.Capture(Source->Abilities())) return false;
         TArray<uint8> Bytes;
         FMemoryWriter Writer(Bytes);
         Living->SaveLivingWorld(Writer);
@@ -2034,6 +2037,19 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, EDeadlineCase Scenario) {
         Test.TestEqual(TEXT("restore replaces the old timer"), Living->GetConditionDeadlineCount(), 1);
         Guard = Fixture.Create(MythicTestIdentity::GuardRole(), Provenance, Saved.Subject);
         Rival = Fixture.Create(MythicTestIdentity::BanditRole(), Provenance, SourceId);
+        const auto CheckPressure = [&](FMassEntityHandle Entity, const FMythicCondition &Prior) {
+            const auto &Row = Fixture.Manager->GetFragmentDataChecked<FMythicConditionFragment>(Entity);
+            const auto Vitals = Living->ReadBodyVitals(Entity, Row, Clock->GetWorldTime());
+            const auto &Tuning = MythicEncounter::GetTuning();
+            const auto Fight = MythicEncounter::MakeCondition(Vitals, Tuning.Utility.CapabilityExponent, Tuning);
+            Test.TestTrue(TEXT("Mass restored the same fighter before the next hit"),
+                          !Living->HasHuskDemand(Entity) && Row.Values.Subject == Prior.Subject && Prior.EffectivePressure > 0.f);
+            Test.TestEqual(TEXT("Mass keeps combat pressure through a world reload"),
+                           Vitals.EffectivePressure, static_cast<double>(Prior.EffectivePressure));
+            Test.TestTrue(TEXT("The NPC still contributes strength to the encounter"), Fight.Strength > 0.f);
+        };
+        CheckPressure(Guard, Saved);
+        CheckPressure(Rival, Attacker);
         Source = Fixture.Host(Rival, EMythicHuskDemand::Hit);
         if (!Source) return false;
         const auto& Grid = *Living->GetTerritoryGrid();
@@ -2239,6 +2255,15 @@ bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
     TestEqual(TEXT("shield recovery kept its limit"), After.MaxShield, Before.MaxShield);
     TestEqual(TEXT("stamina recovery kept its limit"), After.MaxStamina, Before.MaxStamina);
     auto Corrupt = Before;
+    Corrupt.EffectivePressure = 0.f;
+    TestTrue(TEXT("A character can have no combat pressure"),
+             FMythicConditionCheckpoint::Valid(Corrupt, Registry, Before.WrittenAt));
+    for (const float Value : {-1.f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+        Corrupt.EffectivePressure = Value;
+        TestFalse(TEXT("Invalid combat pressure cannot enter the world"),
+                  FMythicConditionCheckpoint::Valid(Corrupt, Registry, Before.WrittenAt));
+    }
+    Corrupt.EffectivePressure = Before.EffectivePressure;
     Corrupt.MaxShield = 0.f;
     TestFalse(TEXT("preflight rejects shield above the saved maximum"),
               FMythicConditionCheckpoint::Valid(Corrupt, Registry, Before.WrittenAt));
