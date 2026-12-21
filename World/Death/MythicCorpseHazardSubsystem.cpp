@@ -4,15 +4,13 @@
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemBlueprintLibrary.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 
 #include "Engine/World.h"
 #include "Engine/GameInstance.h"
 #include "GameFramework/Actor.h"
-#include "CollisionQueryParams.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
@@ -20,6 +18,26 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogMythCorpseHazard, Log, All);
+
+struct UMythicCorpseHazardSubsystem::FExposureBatch {
+    struct FEmitter {
+        TWeakObjectPtr<AMythicCorpse> Corpse;
+        float Severity;
+    };
+
+    TArray<FEmitter> Emitters;
+    TArray<FMythicCombatQueryHit> Hits;
+    TSet<FMythicEntityId> Seen;
+    TSet<TWeakObjectPtr<AActor>> SeenActors;
+
+    bool First(const FMythicCombatQueryHit &Hit) {
+        bool bSeen;
+        if (Hit.EntityId.IsValid()) Seen.Add(Hit.EntityId, &bSeen);
+        else if (Hit.Actor.IsValid()) SeenActors.Add(Hit.Actor, &bSeen);
+        else return false;
+        return !bSeen;
+    }
+};
 
 void UMythicCorpseHazardSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
@@ -30,9 +48,9 @@ void UMythicCorpseHazardSubsystem::Initialize(FSubsystemCollectionBase &Collecti
     const auto *Time = GetDefault<UMythicClockSettings>();
     const int32 Index = Time->FindCadence(CadenceId);
     if (!Time->Cadences.IsValidIndex(Index) || Time->Cadences[Index].IntervalSeconds <= 0.
-        || Config.DiseaseDurationIntervals <= 0.f || Config.MaxDiseaseCorpsesPerTick <= 0
-        || Config.MaxDiseaseTargetsPerCorpse <= 0 || !Settings->DiseaseStatus.IsValid()) {
-        UE_LOG(LogMythCorpseHazard, Error, TEXT("World Simulation requires a corpse cadence, disease status and sampling budgets."));
+        || !FMath::IsFinite(Config.DiseaseDurationIntervals) || Config.DiseaseDurationIntervals <= 0.f
+        || !Settings->DiseaseStatus.IsValid()) {
+        UE_LOG(LogMythCorpseHazard, Error, TEXT("World Simulation requires a disease status, cadence and duration."));
         return;
     }
     DiseaseDurationSeconds = static_cast<float>(Time->Cadences[Index].IntervalSeconds * Config.DiseaseDurationIntervals);
@@ -57,7 +75,6 @@ void UMythicCorpseHazardSubsystem::RefreshCadence() {
         } else {
             Clock->Cancel(HazardCadence);
             HazardCadence = 0;
-            DiseaseCursor = 0;
         }
     }
 }
@@ -136,67 +153,33 @@ void UMythicCorpseHazardSubsystem::TickHazards() {
         RefreshCadence();
         return;
     }
-    if (DiseaseCursor >= Num) {
-        DiseaseCursor = 0;
-    }
-
-    // A GAS callback can remove a corpse or register a new one. Finish the scan before applying effects.
-    Emitters.Reset(FMath::Min(Num, Config.MaxDiseaseCorpsesPerTick));
-    for (int32 Scanned = 0; Scanned < Num && Emitters.Num() < Config.MaxDiseaseCorpsesPerTick; ++Scanned) {
-        const auto &Entry = Corpses[DiseaseCursor];
-        if (++DiseaseCursor == Num) {
-            DiseaseCursor = 0;
-        }
+    if (!Exposure) Exposure = MakePimpl<FExposureBatch>();
+    auto &Batch = *Exposure;
+    Batch.Emitters.Reset();
+    for (const auto &Entry : Corpses) {
         const auto *Body = Entry.Get();
-        if (!Body || Body->AreHazardSignalsMuted()) {
-            continue;
-        }
-        const float Severity = FMythicCorpseHazardRules::DiseaseSeverity(static_cast<int32>(Body->GetDecompStage()), Config);
-        if (Severity > 0.f) {
-            Emitters.Add(FEmitter{Entry, Severity});
-        }
+        if (!Body || Body->AreHazardSignalsMuted()) continue;
+        const float Level = FMythicCorpseHazardRules::DiseaseSeverity(static_cast<int32>(Body->GetDecompStage()), Config);
+        if (Level > 0.f) Batch.Emitters.Add({Entry, Level});
     }
-    for (const auto &Emitter : Emitters) {
-        if (AMythicCorpse *Body = Emitter.Corpse.Get(); Body && !Body->AreHazardSignalsMuted()) {
-            ApplyDiseaseFromCorpse(Body, Emitter.Severity);
-        }
-    }
-}
+    if (Batch.Emitters.IsEmpty()) return;
 
-void UMythicCorpseHazardSubsystem::ApplyDiseaseFromCorpse(AMythicCorpse *Corpse, float Severity) {
-    UWorld *World = GetWorld();
-    const FVector Origin = Corpse->GetActorLocation();
-    Overlaps.Reset();
-    FCollisionQueryParams Params(SCENE_QUERY_STAT(CorpseDiseaseAura), false, Corpse);
-    World->OverlapMultiByObjectType(Overlaps, Origin, FQuat::Identity,
-                                    FCollisionObjectQueryParams(ECC_Pawn),
-                                    FCollisionShape::MakeSphere(Config.DiseaseRadius), Params);
-    if (Overlaps.Num() == 0) {
-        return;
-    }
-
-    Seen.Reset();
-    int32 Applied = 0;
-    for (const FOverlapResult &O : Overlaps) {
-        if (Applied >= Config.MaxDiseaseTargetsPerCorpse || !IsValid(Corpse) || Corpse->AreHazardSignalsMuted()) {
-            break;
+    // Overlapping fields refresh one status at the strongest severity. A reaction can remove a corpse during delivery.
+    Batch.Emitters.Sort([](const auto &A, const auto &B) { return A.Severity > B.Severity; });
+    Batch.Seen.Reset();
+    Batch.SeenActors.Reset();
+    FMythicCombatQueryFilter Filter;
+    Filter.bRequireAbilityTarget = true;
+    for (const auto &Emitter : Batch.Emitters) {
+        auto *Body = Emitter.Corpse.Get();
+        if (!Body || Body->AreHazardSignalsMuted()) continue;
+        Filter.SourceActor = Body;
+        FMythicCombatQueryResolver::QuerySphere(*World, Body->GetActorLocation(), Config.DiseaseRadius, Filter, Batch.Hits);
+        for (const auto &Hit : Batch.Hits) {
+            if (!IsValid(Body) || Body->AreHazardSignalsMuted()) break;
+            if (!Batch.First(Hit)) continue;
+            UMythicStatusRegistry::ApplyWorldExposure(Hit, Disease, *Body, Emitter.Severity, DiseaseDurationSeconds);
         }
-        AActor *Actor = O.GetActor();
-        if (!Actor || Actor == Corpse) {
-            continue;
-        }
-        UAbilitySystemComponent *ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Actor);
-        if (!ASC) {
-            continue;
-        }
-        bool bAlready = false;
-        Seen.Add(ASC, &bAlready);
-        if (bAlready) {
-            continue;
-        }
-
-        ++Applied;
-        UMythicStatusRegistry::ApplyWorldExposure(*ASC, Disease, *Corpse, Severity, DiseaseDurationSeconds);
     }
 }
 

@@ -313,6 +313,9 @@ protected:
     static class AController *ResolveController(AActor *Interactor);
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicMassExposureTest;
+#endif
     UFUNCTION()
     void OnRep_BodyParts();
     TSharedPtr<struct FStreamableHandle> BodyLoad;

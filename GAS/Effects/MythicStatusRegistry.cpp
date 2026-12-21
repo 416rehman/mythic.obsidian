@@ -2,6 +2,7 @@
 #include "MythicStatusRegistry.h"
 #include "GAS/MythicStatDiminishing.h"
 #include "GAS/MythicEffectProjection.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "Settings/MythicCombatSettings.h"
@@ -30,7 +31,10 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicDamageApplication.h"
+#include "AI/NPCs/MythicNpcHusk.h"
+#include "MassEntitySubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "Knowledge/MythicCodexComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
@@ -662,6 +666,27 @@ bool UMythicStatusRegistry::ComposeMagnitudes(FGameplayEffectSpec &Spec, const F
     if (Values.Duration > 0.f) Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DURATION, Values.Duration);
     if (Values.Control) Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, *Values.Control);
     return true;
+}
+
+bool UMythicStatusRegistry::ApplyWorldExposure(const FMythicCombatQueryHit &Target,
+        const UMythicStatusEffectDefinition *Definition, AActor &Causer, float Severity, float Duration) {
+    auto *World = Causer.GetWorld();
+    if (!World || !Causer.HasAuthority() || !Definition || !Definition->bWorldExposure) return false;
+    AActor *Actor = Target.Actor.Get();
+    if (Target.Kind == EMythicCombatQueryHitKind::MassEntity) {
+        auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+        auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
+        if (!Living || !Mass) return false;
+        auto *Body = Living->FindHusk(Target.MassEntity);
+        if (!Body) {
+            return Living->MassCombat().ApplyExposure(Mass->GetMutableEntityManager(),
+                {Target.MassEntity, Target.EntityId}, *Definition, Severity, Duration);
+        }
+        if (Body->GetEntityId() != Target.EntityId) return false;
+        Actor = Body;
+    }
+    auto *ASC = Actor ? UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Actor) : nullptr;
+    return ASC && ApplyWorldExposure(*ASC, Definition, Causer, Severity, Duration);
 }
 
 bool UMythicStatusRegistry::ApplyWorldExposure(UAbilitySystemComponent &Target, const UMythicStatusEffectDefinition *Definition,

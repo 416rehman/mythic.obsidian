@@ -12,11 +12,11 @@ struct FMythicCorpseHazardConfig {
     UPROPERTY(EditAnywhere, Category = "Disease")
     EMythicDecompStage DiseaseStartStage = EMythicDecompStage::Fresh;
 
-    /** Disease reach in centimetres. Raise to expose more pawns or lower to narrow the aura. Zero disables exposure. */
+    /** Disease reach in centimetres. Raise to expose more characters or lower to narrow the aura. Zero disables exposure. */
     UPROPERTY(EditAnywhere, Category = "Disease", meta = (ClampMin = "0", Units = "cm"))
     float DiseaseRadius = 0;
 
-    /** Disease severity units gained per contagious stage. Raise for stronger GAS penalties or lower to weaken them. Zero disables disease. */
+    /** Disease severity units gained per contagious stage. Raise for stronger penalties or lower to weaken them. Zero disables disease. */
     UPROPERTY(EditAnywhere, Category = "Disease", meta = (ClampMin = "0"))
     float DiseaseSeverityPerStage = 0;
 
@@ -39,14 +39,6 @@ struct FMythicCorpseHazardConfig {
     /** Scavenger lure weights, at least zero, in Fresh, Bloated, Decayed and Skeletal order. Raise a weight to favour that stage or lower it to draw fewer scavengers. */
     UPROPERTY(EditAnywhere, Category = "Carrion", meta = (ClampMin = "0"))
     FVector4f CarrionProfile = FVector4f(0, 0, 0, 0);
-
-    /** Maximum contagious bodies sampled per Clock interval, at least one. Raise to refresh more auras or lower to reduce authority overlap work. */
-    UPROPERTY(EditAnywhere, Category = "Budget", meta = (ClampMin = "1"))
-    int32 MaxDiseaseCorpsesPerTick = 0;
-
-    /** Maximum distinct GAS recipients per body per interval, at least one. Raise to affect larger crowds or lower to cap effect work. */
-    UPROPERTY(EditAnywhere, Category = "Budget", meta = (ClampMin = "1"))
-    int32 MaxDiseaseTargetsPerCorpse = 0;
 
     /** Live body limit on the server. Raise for more persistent corpses or lower to evict the oldest unlocked bodies sooner. Zero removes the limit. */
     UPROPERTY(EditAnywhere, Category = "Budget", meta = (ClampMin = "0"))

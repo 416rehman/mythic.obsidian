@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
-#include "Engine/OverlapResult.h"
+#include "Templates/PimplPtr.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "MythicCorpseHazard.h"
 #include "MythicCorpseHazardSubsystem.generated.h"
@@ -10,8 +10,6 @@
 class AMythicCorpse;
 class UMythicLivingWorldSubsystem;
 class UMythicTerritoryGrid;
-class UAbilitySystemComponent;
-
 class UMythicStatusEffectDefinition;
 
 UCLASS()
@@ -40,10 +38,11 @@ public:
     TConstArrayView<TWeakObjectPtr<AMythicCorpse>> GetRegisteredCorpses() const { return Corpses; }
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicMassExposureTest;
+#endif
     void RefreshCadence();
     void TickHazards();
-
-    void ApplyDiseaseFromCorpse(AMythicCorpse *Corpse, float Severity);
 
     void EnforceCorpseCap();
 
@@ -51,8 +50,6 @@ private:
 
     UPROPERTY()
     TArray<TWeakObjectPtr<AMythicCorpse>> Corpses;
-
-    int32 DiseaseCursor = 0;
 
     UPROPERTY()
     TObjectPtr<UMythicStatusEffectDefinition> Disease;
@@ -62,12 +59,6 @@ private:
     uint64 HazardCadence = 0;
     float DiseaseDurationSeconds = 0.f;
 
-    struct FEmitter {
-        TWeakObjectPtr<AMythicCorpse> Corpse;
-        float Severity;
-    };
-
-    TArray<FEmitter> Emitters;
-    TArray<FOverlapResult> Overlaps;
-    TSet<UAbilitySystemComponent *> Seen;
+    struct FExposureBatch;
+    TPimplPtr<FExposureBatch> Exposure;
 };

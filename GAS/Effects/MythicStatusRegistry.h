@@ -21,6 +21,7 @@ MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITU
 class UGameplayEffect;
 class UAbilitySystemComponent;
 class UMythicAbilitySystemComponent;
+struct FMythicCombatQueryHit;
 struct FMythicStatusSpill;
 struct FMythicStrikeStats;
 namespace MythicMassCombat { struct FAttack; }
@@ -115,6 +116,9 @@ public:
                                   const UMythicGameplayAbility *Ability = nullptr,
                                   const MythicCombat::FHitRollKey &RollKey = {}, float ExposureLevel = 0.f,
                                   const MythicMassCombat::FAttack *MassSource = nullptr);
+
+    static bool ApplyWorldExposure(const FMythicCombatQueryHit &Target, const UMythicStatusEffectDefinition *Definition,
+                                   AActor &Causer, float Severity, float Duration);
 
     static bool ApplyWorldExposure(UAbilitySystemComponent &Target, const UMythicStatusEffectDefinition *Definition,
                                    AActor &Causer, float Severity, float Duration);

@@ -12,6 +12,7 @@
 #include "TimerManager.h"
 #include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "World/Death/MythicCorpse.h"
+#include "World/Death/MythicCorpseHazardSubsystem.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -219,6 +220,20 @@ struct FMythicPoolTestWorld {
         Inputs.EntityId = Existing.IsValid() ? Existing
             : Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(Inputs.NameSeed, Provenance);
         return Entity;
+    }
+
+    bool SpawnWearer(FAutomationTestBase &Test) {
+        Player = MythicNpcPossessionTests::CreateWearer(Test, World);
+        if (!Player) return false;
+        Controller = Cast<AMythicPlayerController>(Player->GetOwner());
+        if (!Controller) return false;
+        Pawn = World->SpawnActor<AMythicCharacter_Player>();
+        if (!Pawn) return false;
+        Controller->Possess(Pawn);
+        Controller->SetPlayer(NewObject<ULocalPlayer>(GEngine));
+        auto *ASC = Player->GetMythicAbilitySystemComponent();
+        return Test.TestTrue(TEXT("The character owns the equipped player's abilities"),
+            ASC && ASC->GetAvatarActor() == Pawn && Pawn->GetAbilitySystemComponent() == ASC);
     }
 
     bool SpawnPlayer() {
@@ -726,19 +741,11 @@ bool ExerciseMassAreaSkill(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixt
 
 bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
         const FMythicStrikeTarget &Hunter, const FMythicStrikeTarget &First, const FMythicCondition &Wounded) {
-    Fixture.Player = MythicNpcPossessionTests::CreateWearer(Test, Fixture.World);
-    if (!Fixture.Player) return false;
-    Fixture.Controller = Cast<AMythicPlayerController>(Fixture.Player->GetOwner());
-    if (!Fixture.Controller) return false;
-    Fixture.Pawn = Fixture.World->SpawnActor<AMythicCharacter_Player>();
-    if (!Fixture.Pawn) return false;
-    Fixture.Controller->Possess(Fixture.Pawn);
-    Fixture.Controller->SetPlayer(NewObject<ULocalPlayer>(GEngine));
+    if (!Fixture.SpawnWearer(Test)) return false;
     auto *Items = Fixture.Game->GetSubsystem<UItemizationSubsystem>();
     auto *Factory = Fixture.Game->GetSubsystem<UMythicItemFactorySubsystem>();
     auto *ASC = Fixture.Player->GetMythicAbilitySystemComponent();
-    if (!Test.TestTrue(TEXT("The player controls the source of the swing"),
-        Items && Factory && ASC && ASC->GetAvatarActor() == Fixture.Pawn)) return false;
+    if (!Test.TestTrue(TEXT("The player can create items"), Items && Factory)) return false;
     FMythicCreateItemRequest Request;
     Request.OwningActor = Fixture.Controller;
     const auto Consider = [&](UItemDefinition *Definition) {
@@ -1090,6 +1097,86 @@ bool FMythicMassCombatTest::RunTest(const FString &) {
         if (!TestTrue(TEXT("Winterbite reaches the bandit after windup"), FinishEquippedSkill(*this, *Fixture))) return true;
         TestTrue(TEXT("The returning bandit fights without borrowing an actor"), ExerciseResidentStrike(*this, *Fixture));
         return true;
+    }));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassExposureTest, "Mythic.Arch.Combat.Status.MassWorldExposure",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicMassExposureTest::RunTest(const FString &) {
+    const auto Fixture = MakeShared<FMythicPoolTestWorld>();
+    if (!Fixture->Open(*this)) return false;
+    Fixture->World->BeginPlay();
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, Catalog = FMythicTestItemCatalog()] {
+        return Catalog.RunWhenReady(*this, *Fixture->Game, [&] {
+            auto &World = *Fixture->World;
+            auto &Living = *Fixture->Living;
+            auto &Manager = *Fixture->Manager;
+            auto *Hazards = World.GetSubsystem<UMythicCorpseHazardSubsystem>();
+            auto *Clock = World.GetSubsystem<UMythicClockSubsystem>();
+            if (!TestTrue(TEXT("The authority owns world hazards"), Hazards && Clock) || !Fixture->SpawnWearer(*this)) return;
+            const auto &Config = Hazards->GetConfig();
+            Fixture->Pawn->SetActorLocation(FVector::ForwardVector * (Config.DiseaseRadius * .5f), false, nullptr, ETeleportType::TeleportPhysics);
+            World.Tick(LEVELTICK_All, 0.f);
+            auto *ASC = Fixture->Player->GetMythicAbilitySystemComponent();
+            const auto Entity = Fixture->Create(MythicTestIdentity::BanditRole());
+            Manager.AddTagToEntity(Entity, FMythicDebugNpcTag::StaticStruct());
+            Fixture->Activate(Entity);
+            IndexSkillTargets(*Fixture);
+            const FMythicStrikeTarget Npc{Entity, Fixture->Read(Entity).Subject};
+            auto *Strong = World.SpawnActor<AMythicCorpse>();
+            auto *Weak = World.SpawnActor<AMythicCorpse>();
+            const auto *Disease = Hazards->Disease.Get();
+            if (!TestTrue(TEXT("Both sources registered with the live status library"), Strong && Weak && Disease)) return;
+            FMythicCombatQueryFilter Filter;
+            Filter.bRequireAbilityTarget = true;
+            Filter.SourceActor = Strong;
+            TArray<FMythicCombatQueryHit> Nearby;
+            FMythicCombatQueryResolver::QuerySphere(World, Strong->GetActorLocation(), Config.DiseaseRadius, Filter, Nearby);
+            const auto *Player = Nearby.FindByPredicate([&](const auto &Hit) { return Hit.Actor.Get() == Fixture->Pawn; });
+            const auto *Bandit = Nearby.FindByPredicate([&](const auto &Hit) { return Hit.MassEntity == Entity; });
+            if (!TestTrue(TEXT("The player's grid and collision hits share one pawn while the bandit stays in Mass"),
+                    Nearby.Num() == 2 && Player && Player->Kind == EMythicCombatQueryHitKind::Actor
+                    && Bandit && Bandit->Kind == EMythicCombatQueryHitKind::MassEntity)) return;
+            Strong->SetDecompStage(EMythicDecompStage::Skeletal);
+            Weak->SetDecompStage(Config.DiseaseStartStage);
+            const auto Sample = [&](AMythicCorpse &Expected) {
+                const auto Level = FMythicCorpseHazardRules::DiseaseSeverity(static_cast<int32>(Expected.GetDecompStage()), Config);
+                Hazards->TickHazards();
+                FGameplayEffectQuery Query;
+                Query.EffectDefinition = Disease->EffectToApply;
+                const auto Handles = ASC->GetActiveEffects(Query);
+                const auto *Active = Handles.Num() == 1 ? ASC->GetActiveGameplayEffect(Handles[0]) : nullptr;
+                const auto Saved = Fixture->Read(Entity);
+                AddInfo(FString::Printf(TEXT("Exposure severity %.2f, player %.2f, NPC groups %d, healing %.3f, actors %d"),
+                    Level, Active ? Active->Spec.GetLevel() : 0.f, Saved.Statuses.Num(), Saved.Health.PerSecond, Living.NumHusks()));
+                if (!TestTrue(TEXT("One player penalty from the strongest nearby source"), Active && Active->Spec.GetLevel() == Level
+                    && Active->Spec.GetContext().GetEffectCauser() == &Expected)
+                    || !TestEqual(TEXT("One Mass penalty in the overlapping fields"), Saved.Statuses.Num(), 1)) return false;
+                const auto &Group = Saved.Statuses[0];
+                return TestTrue(TEXT("The world owns one renewable status without a combat actor"), Group.bWorldSource
+                    && !Group.Source.IsValid() && Group.Status == Disease->StatusType && Group.Level == Level
+                    && Group.Stacks == 1 && Group.Remaining == Hazards->DiseaseDurationSeconds && Group.Rolls.IsValid()
+                    && Living.NumHusks() == 0 && Living.MassCombat().CanReceive(Manager, Npc));
+            };
+            if (!Sample(*Strong)) return;
+            const float StrongRate = Fixture->Read(Entity).Health.PerSecond;
+            Strong->Destroy();
+            if (!Sample(*Weak)) return;
+            Weak->Destroy();
+            const auto Saved = Fixture->Read(Entity);
+            TestTrue(TEXT("Lower severity restores part of the NPC's healing rate"), Saved.Health.PerSecond > StrongRate);
+            MythicNpcSpawner::ReleaseAgents(Manager, MakeArrayView(&Entity, 1));
+            Fixture->Activate(Entity);
+            MythicMassCombat::FEventTarget Snapshot;
+            TestTrue(TEXT("The penalty follows the NPC across cells after the corpse is gone"),
+                Living.MassCombat().Describe(Manager, Npc, Snapshot) && Snapshot.Tags.HasTagExact(Disease->GrantedStateTag));
+            Clock->Restore(Saved.WrittenAt + Saved.Statuses[0].Remaining);
+            TestTrue(TEXT("Expiry clears the penalty without an actor"),
+                Living.MassCombat().Describe(Manager, Npc, Snapshot) && !Snapshot.Tags.HasTagExact(Disease->GrantedStateTag)
+                && Living.NumHusks() == 0);
+        });
     }));
     return true;
 }

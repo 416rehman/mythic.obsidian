@@ -7,6 +7,7 @@
 #include "Components/PrimitiveComponent.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
+#include "GameFramework/Pawn.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
@@ -23,6 +24,7 @@
 #include "MassExecutionContext.h"
 #include "MassNavigationFragments.h"
 #include "MassNavigationSubsystem.h"
+#include "Player/MythicPlayerRegistrySubsystem.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Resources/MythicResourceISM.h"
 #include "Settings/MythicCombatSettings.h"
@@ -412,6 +414,10 @@ void CombineHitData(FMythicCombatQueryHit &Existing, const FMythicCombatQueryHit
     }
     if (!Existing.Actor.IsValid() && Candidate.Actor.IsValid()) {
         Existing.Actor = Candidate.Actor;
+        // A pawn and its spatial record are one target. Only a borrowed NPC actor can change owners between hits.
+        if (Existing.Kind == EMythicCombatQueryHitKind::MassEntity && !Candidate.Actor->IsA<AMythicNpcHusk>()) {
+            Existing.Kind = EMythicCombatQueryHitKind::Actor;
+        }
     }
     if (!Existing.bHasPhysicsHit && Candidate.bHasPhysicsHit) {
         Existing.bHasPhysicsHit = true;
@@ -465,11 +471,17 @@ void FinalizeOutHits(const FVector &SortOrigin, int32 MaxResults, TArray<FMythic
     }
 }
 
-void AssignMassMatchToHit(const FMassEntityHandle Entity, const FFilteredMassMatch &Match, FMythicCombatQueryHit &Dst) {
+void AssignMassMatchToHit(const UWorld &World, FMassEntityHandle Entity, const FFilteredMassMatch &Match, FMythicCombatQueryHit &Dst) {
     Dst.Kind = EMythicCombatQueryHitKind::MassEntity;
     Dst.EntityId = Match.EntityId;
     Dst.MassEntity = Entity;
     Dst.Actor.Reset();
+    if (Match.EntityId.GetDomain() == EMythicEntityDomain::PlayerCharacter) {
+        Dst.Kind = EMythicCombatQueryHitKind::Actor;
+        if (const auto *Players = World.GetSubsystem<UMythicPlayerRegistrySubsystem>()) {
+            Dst.Actor = Players->GetPawnForEntity(Match.EntityId);
+        }
+    }
     Dst.Component.Reset();
     Dst.Item = INDEX_NONE;
     Dst.FaceIndex = INDEX_NONE;
@@ -773,7 +785,7 @@ void QuerySphereToOutputs(const FQueryServices &Services, const UWorld &World, c
     if (Filter.bIncludeMassEntities && Services.EntityManager && Services.ObstacleGrid) {
         VisitSphereMatches(Services, World, Center, Radius, Filter, ResolvedSourceId,
             [&](FMassEntityHandle Entity, const FFilteredMassMatch &Match) {
-                AssignMassMatchToHit(Entity, Match, OutCombatHits.AddDefaulted_GetRef());
+                AssignMassMatchToHit(World, Entity, Match, OutCombatHits.AddDefaulted_GetRef());
             });
     }
 
@@ -844,7 +856,7 @@ void QuerySweepToOutputs(const FQueryServices &Services, const UWorld &World, co
                 FFilteredMassMatch Match;
                 if (EvaluateMassGridItem(World, Services, Item.Entity, Filter, SourceId, Start, Geometry, Match)) {
                     FMythicCombatQueryHit &Hit = OutCombatHits.AddDefaulted_GetRef();
-                    AssignMassMatchToHit(Item.Entity, Match, Hit);
+                    AssignMassMatchToHit(World, Item.Entity, Match, Hit);
                 }
             }
         } Sink{World, Services, Filter, ResolvedSourceId, Start, TestSweep, OutCombatHits};
@@ -961,7 +973,7 @@ void QueryRayAllInternal(const FQueryServices &Services, const UWorld &World, co
                 FFilteredMassMatch Match;
                 if (EvaluateMassGridItem(World, Services, Item.Entity, Filter, SourceId, Start, Geometry, Match)) {
                     FMythicCombatQueryHit &Hit = OutHits.AddDefaulted_GetRef();
-                    AssignMassMatchToHit(Item.Entity, Match, Hit);
+                    AssignMassMatchToHit(World, Item.Entity, Match, Hit);
                 }
             }
         } Sink{World, Services, Filter, ResolvedSourceId, Start, TestRay, OutHits};
@@ -1093,7 +1105,7 @@ bool QueryRayInternal(const FQueryServices &Services, const UWorld &World, const
                     return;
                 }
                 FMythicCombatQueryHit Candidate;
-                AssignMassMatchToHit(Item.Entity, Match, Candidate);
+                AssignMassMatchToHit(World, Item.Entity, Match, Candidate);
                 if (bHasBest && !AreSameHitTarget(BestHit, Candidate) && !IsBetterHit(Candidate, BestHit, Start)) {
                     return;
                 }

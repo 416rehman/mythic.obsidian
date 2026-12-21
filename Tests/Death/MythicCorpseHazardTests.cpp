@@ -41,8 +41,7 @@ bool FMythicCorpseHazardTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("cadence runs on both authority modes"), Row.IntervalSeconds > 0.
              && Row.BudgetFor(NM_DedicatedServer) > 0 && Row.BudgetFor(NM_ListenServer) > 0);
     TestTrue(TEXT("sickness lasts through the next sample"), Cfg.DiseaseDurationIntervals > 1.f);
-    TestTrue(TEXT("bounded sampling and registry"), Cfg.MaxActiveCorpses > 0
-             && Cfg.MaxDiseaseTargetsPerCorpse > 0 && Cfg.MaxDiseaseCorpsesPerTick > 0);
+    TestTrue(TEXT("The server has a live corpse storage budget"), Cfg.MaxActiveCorpses > 0);
 
     {
         const float FreshNear = Rules::SanitationPenalty(Fresh, 0.0f, Cfg);

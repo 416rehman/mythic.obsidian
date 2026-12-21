@@ -9,7 +9,9 @@
 #include "World/Entity/MythicEntityId.h"
 
 class UMythicAbilitySystemComponent;
+class UMythicStatusRegistry;
 struct FMythicMappedSurvivalStatus;
+struct FMythicStatusSpill;
 
 struct FMythicRateAttribute {
     float Value = 0.f;
@@ -41,7 +43,7 @@ struct MYTHIC_API FMythicMetabolism {
     float Thirst(double Elapsed) const;
 };
 
-/** Falling food can remove Well Fed and grant Starving. Falling water can grant Dehydrated. */
+/** Recovery rates can change when a need crosses a threshold or a timed penalty expires. */
 struct FMythicRecovery {
     struct FChange {
         double At;
@@ -66,6 +68,8 @@ struct FMythicRecovery {
     double ImmuneUntil = 0.;
 
     bool IsEmpty() const { return Changes.IsEmpty() && Controls.IsEmpty() && ImmuneUntil == 0.; }
+
+    bool AppendExposureChanges(const UMythicStatusRegistry &Registry, TConstArrayView<FMythicStatusSpill> Statuses, double Horizon);
 
     void AppendSurvivalChanges(const FDrain &Food, const FDrain &Water, uint8 Active, double From, double Until,
         TConstArrayView<FMythicMappedSurvivalStatus> Effects, TFunctionRef<bool(const FMythicMappedSurvivalStatus &, bool)> MayChange);

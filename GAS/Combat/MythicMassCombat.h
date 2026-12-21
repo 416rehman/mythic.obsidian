@@ -13,6 +13,7 @@ struct FMythicConditionValues;
 class UAttackFragment;
 class UMythicCognitiveBrainSubsystem;
 class UMythicLivingWorldSubsystem;
+class UMythicStatusEffectDefinition;
 
 namespace MythicMassCombat {
 
@@ -128,6 +129,8 @@ public:
     MythicCombat::FHitRollKey Reserve(FMassEntityManager &Manager, const FMythicEntityId &Source, const FMythicStrikeTarget &Target);
     void Receive(FMassEntityManager &Manager, const FAttack &Source, const FMythicMassContact &Hit,
         const MythicCombat::FHitRollKey &Reserved, FReceipt &Receipt);
+    bool ApplyExposure(FMassEntityManager &Manager, const FMythicStrikeTarget &Target,
+        const UMythicStatusEffectDefinition &Definition, float Severity, float Duration);
     bool ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, const FMythicStrikeTarget &Target,
         FGameplayTag Status, float Duration, const MythicCombat::FHitRollKey &Key, float ResistRoll, TOptional<float> Gain = {});
     bool IsStriking(FMassEntityHandle Entity, const FMythicEntityId &Id, const FMythicStrikeTarget &Victim) const;

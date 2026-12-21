@@ -115,19 +115,12 @@ void FMythicRecovery::AppendSurvivalChanges(const FDrain &Food, const FDrain &Wa
     }
 }
 
-bool UMythicAbilitySystemComponent::PlanRecovery(FMythicRecovery &Out, double From, double Until,
-                                               TConstArrayView<FMythicStatusSpill> TimedStatuses) {
-    Out.Changes.Reset();
-    const bool bNeedsChange = bSurvivalBound && (bCommittingVitals || NextNeedBoundary() < Until);
-    if (!bNeedsChange && TimedStatuses.IsEmpty()) return true;
-    const auto *Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
-    const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
-    if (!Registry) return false;
-    // The live rate includes disease. Remove its additive contribution only when the saved status ends,
-    // then let the same GAS aggregate apply equipment and perk multipliers to the new base.
-    for (const auto &Group : TimedStatuses) {
-        if (!Group.bWorldSource || Group.bInhibited || Group.Remaining >= Until - From) continue;
-        const auto *Status = Registry->FindStatus(Group.Status);
+bool FMythicRecovery::AppendExposureChanges(const UMythicStatusRegistry &Registry,
+        TConstArrayView<FMythicStatusSpill> Statuses, double Horizon) {
+    // Restore the additive amount at expiry. Equipment and perks still modify the resulting rate.
+    for (const auto &Group : Statuses) {
+        if (!Group.bWorldSource || Group.bInhibited || Group.Remaining >= Horizon) continue;
+        const auto *Status = Registry.FindStatus(Group.Status);
         if (!Status || !Status->bWorldExposure) continue;
         const auto *Effect = Status->EffectToApply.GetDefaultObject();
         if (!Effect) return false;
@@ -138,9 +131,20 @@ bool UMythicAbilitySystemComponent::PlanRecovery(FMythicRecovery &Out, double Fr
             if (Modifier.ModifierOp != EGameplayModOp::Additive
                 || !Modifier.ModifierMagnitude.GetStaticMagnitudeIfPossible(Group.Level, Change)
                 || !FMath::IsFinite(Change)) return false;
-            Out.Changes.Add({Group.Remaining, bHealth ? -Change : 0.f, bHealth ? 0.f : -Change});
+            Changes.Add({Group.Remaining, bHealth ? -Change : 0.f, bHealth ? 0.f : -Change});
         }
     }
+    return true;
+}
+
+bool UMythicAbilitySystemComponent::PlanRecovery(FMythicRecovery &Out, double From, double Until,
+                                               TConstArrayView<FMythicStatusSpill> TimedStatuses) {
+    Out.Changes.Reset();
+    const bool bNeedsChange = bSurvivalBound && (bCommittingVitals || NextNeedBoundary() < Until);
+    if (!bNeedsChange && TimedStatuses.IsEmpty()) return true;
+    const auto *Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+    const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
+    if (!Registry || !Out.AppendExposureChanges(*Registry, TimedStatuses, Until - From)) return false;
     if (bNeedsChange) {
         const auto Sample = [this](EMythicVital Vital) {
             const auto Gauge = ReadVital(Vital);
