@@ -83,7 +83,8 @@ enum class EMythicRuneRefusal : uint8 {
     AlreadyWornHere,
     WornElsewhere,
     NoAbilitySystem,
-    GrantFailed
+    GrantFailed,
+    ActiveCommitment
 };
 
 USTRUCT(BlueprintType)
@@ -177,6 +178,7 @@ public:
     // a timed window the owning client counts down on its own clock; the server still decides the state after it.
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Progression|Runes")
     void SetRuneHudState(int32 SlotIndex, EMythicRuneHudState State, float DurationSeconds = 0.f, int32 Stacks = 0);
+    void ShowCooldown(const UMythicRuneDefinition &Rune, const struct FMassAbilityCooldown &Timer);
 
     // SERVER: the same, addressed by the rune. A rune that is not worn is ignored.
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Progression|Runes")
@@ -269,6 +271,9 @@ private:
     void SizeSlots();
 
     void ClearSlotAbility(int32 SlotIndex);
+
+    bool IsCommitted(int32 SlotIndex) const;
+    void SetHudWindow(int32 SlotIndex, EMythicRuneHudState State, double Start, double End, uint8 Stacks);
 
     const FMythicRuneRollSet *FindRollSet(const UMythicRuneDefinition *Rune) const;
 

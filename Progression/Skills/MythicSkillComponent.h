@@ -44,6 +44,8 @@ public:
     FMassAbilityCooldown GetCooldown(const UMythicSkillDefinition *Skill) const;
     FMassAbilityCooldown GetCooldown(FGameplayTag Group) const { return Cooldowns.Read(Group); }
     void RecordCooldown(FGameplayTag Group, const FMassAbilityCooldown &Timer);
+    FMassAbilityCooldown GetSourceCooldown(const FSoftObjectPath &Source) const { return Cooldowns.ReadSource(Source); }
+    bool RestartSourceCooldown(const FSoftObjectPath &Source, float Seconds, FMassAbilityCooldown &Timer);
     FSimpleMulticastDelegate &OnCooldownChanged() { return Cooldowns.OnChanged; }
     UFUNCTION(BlueprintPure, Category="Progression|Skills") static FText DescribeResult(EMythicAbilityResult Result);
     int32 GetRevision() const { return StateRevision; }

@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/EngineTypes.h"
-#include "Engine/TimerHandle.h"
+#include "MassAbilities/Timeline.h"
 #include "GameplayTagContainer.h"
 #include "UObject/ObjectKey.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
@@ -19,6 +19,7 @@ class UMythicLifeComponent;
 enum class EMythicMovementGrace : uint8;
 class UMythicLootManagerSubsystem;
 class UMythicRuneDefinition;
+class UMythicSkillComponent;
 class UMythicStatLedgerComponent;
 struct FGameplayEventData;
 struct FMythicMovementStart;
@@ -227,8 +228,8 @@ public:
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
     void SetRuneStateTag(FGameplayTag Tag, bool bOn);
 
-    // Starts a cooldown of Seconds, shortened by the owner's cooldown reduction, and shows it on the HUD. Survives
-    // death and respawn with the ability instance.
+    // Starts or replaces this rune's cooldown in seconds, after the wearer's reduction.
+    // Moving the rune or taking it off preserves the original deadline.
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
     bool StartRuneCooldown(float Seconds);
 
@@ -283,9 +284,6 @@ public:
     UFUNCTION(BlueprintPure, Category = "Mythic|Rune")
     int32 GetRuneSlotIndex() const;
 
-    // Seconds after cooldown reduction: Reduction is clamped to [0, MaxReduction] before it takes its share.
-    static float ScaleRuneCooldown(float Seconds, float CooldownReduction, float MaxReduction);
-
     // A cue tag played again inside the throttle is dropped.
     static bool ShouldThrottleRuneCue(double SecondsSinceLastPlay, float ThrottleSeconds);
 
@@ -303,6 +301,7 @@ protected:
     virtual void NotifyRunePreLootRoll(APlayerController *CreditedTo);
 
 private:
+    friend class FMythicSkillActions;
     void HandleRuneGameplayEvent(const FGameplayEventData *Payload, FGameplayTag EventTag);
     void HandleMovingTagChanged(const FGameplayTag Tag, int32 NewCount);
     void HandleCooldownEnded();
@@ -334,7 +333,7 @@ private:
     void ApplyRuneEffect(const TSoftClassPtr<UGameplayEffect> &EffectClass, float Magnitude, FGameplayTag HitTag);
     void FinishRuneGuard(bool bAlreadyRemoved, bool bNotify);
     void ExecuteRuneCue(FGameplayTag CueTag, const FVector &Location, bool bOwnerOnly);
-    float ReadCooldownReduction() const;
+    void WatchCooldown(const struct FMassAbilityCooldown &Timer);
 
     bool IsRuneAuthority() const;
     UMythicRuneComponent *ResolveRuneComponent() const;
@@ -367,9 +366,8 @@ private:
 
     FGameplayTagContainer HeldStateTags;
 
-    // Server world seconds the cooldown ends; 0 when none is running.
-    double CooldownEndTimeSeconds = 0.0;
-    FTimerHandle CooldownTimer;
+    TWeakObjectPtr<UMythicSkillComponent> Skills;
+    UE::MassAbilities::FEffectHandle Expiry;
 
     FGuid OwnedGuardHandle;
     FDelegateHandle OwnedGuardRemovedListener;

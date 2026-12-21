@@ -11,6 +11,7 @@
 
 #include "GAS/Abilities/MythicAbilityCost_Stamina.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
+#include "GAS/Abilities/MythicSkillActions.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
@@ -32,6 +33,8 @@
 #include "Progression/Runes/MythicRuneDefinition.h"
 #include "Progression/Runes/MythicTags_Rune.h"
 #include "Rewards/LootScaling.h"
+#include "Progression/Skills/MythicSkillComponent.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Settings/MythicCombatSettings.h"
 
 namespace {
@@ -82,22 +85,26 @@ void UMythicGA_Rune::ActivateAbility(const FGameplayAbilitySpecHandle Handle, co
     BindLootManager();
     bRuneBound = true;
 
-    OnRuneActivated();
+    if (Definition && ActorInfo->OwnerActor.IsValid()) {
+        Skills = ActorInfo->OwnerActor->FindComponentByClass<UMythicSkillComponent>();
+        if (Skills.IsValid()) WatchCooldown(Skills->GetSourceCooldown(FSoftObjectPath(Definition)));
+    }
+    if (bRuneBound) OnRuneActivated();
 }
 
 void UMythicGA_Rune::EndAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
                                 const FGameplayAbilityActivationInfo ActivationInfo, bool bReplicateEndAbility, bool bWasCancelled) {
     if (bRuneBound) {
         bRuneBound = false;
+        if (Expiry.IsValid()) {
+            if (auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld())) Clock->SkillActions()->Stop(*this);
+        }
+        Skills.Reset();
         OnRuneRemoved();
 
         if (IsRuneGuardActive()) FinishRuneGuard(false, false);
 
         UnbindAll(ActorInfo);
-        if (UWorld *World = GetWorld()) {
-            World->GetTimerManager().ClearTimer(CooldownTimer);
-        }
-        CooldownEndTimeSeconds = 0.0;
         CueLastPlayedSeconds.Empty();
 
         // Tags the rune still holds would outlive its socket; the pipeline that reads them cannot know it left.
@@ -217,9 +224,9 @@ void UMythicGA_Rune::HandleMovingTagChanged(const FGameplayTag Tag, int32 NewCou
 }
 
 void UMythicGA_Rune::HandleCooldownEnded() {
-    CooldownEndTimeSeconds = 0.0;
+    if (!bRuneBound) return;
     SetRuneHudState(EMythicRuneHudState::Hidden);
-    OnRuneCooldownEnded();
+    if (bRuneBound && !Expiry.IsValid()) OnRuneCooldownEnded();
 }
 
 void UMythicGA_Rune::HandleFallDamageResolved(float ImpactSpeed, float Damage, bool bPrevented) {
@@ -467,7 +474,7 @@ float UMythicGA_Rune::ReadRolled(FGameplayTag Parameter, float Fallback) const {
 
 void UMythicGA_Rune::SetRuneHudState(EMythicRuneHudState State, float DurationSeconds, int32 Stacks) {
     UMythicRuneComponent *Runes = RuneComponent.Get();
-    if (!Runes || !Definition || !IsRuneAuthority()) {
+    if (!Runes || !Definition || !IsRuneAuthority() || (bRuneBound && Expiry.IsValid())) {
         return;
     }
     const EMythicRuneHudState Previous = Runes->GetRuneHudState(Runes->FindSlotOfRune(Definition));
@@ -675,37 +682,32 @@ void UMythicGA_Rune::SetRuneStateTag(FGameplayTag Tag, bool bOn) {
     }
 }
 
-float UMythicGA_Rune::ScaleRuneCooldown(float Seconds, float CooldownReduction, float MaxReduction) {
-    const float Reduction = FMath::Clamp(CooldownReduction, 0.0f, FMath::Max(0.0f, MaxReduction));
-    return Seconds * (1.0f - Reduction);
-}
-
-float UMythicGA_Rune::ReadCooldownReduction() const {
-    return UMythicLifeComponent::EffectiveCooldownReduction(GetAbilitySystemComponentFromActorInfo());
+void UMythicGA_Rune::WatchCooldown(const FMassAbilityCooldown &Timer) {
+    auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld());
+    if (!Clock || (Timer.GetDuration().IsZero() && !Expiry.IsValid())) return;
+    Clock->SkillActions()->Watch(*this, Timer);
+    if (Expiry.IsValid() && RuneComponent.IsValid()) RuneComponent->ShowCooldown(*Definition, Timer);
 }
 
 bool UMythicGA_Rune::StartRuneCooldown(float Seconds) {
-    UWorld *World = GetWorld();
-    if (!World || Seconds <= 0.0f || !IsRuneAuthority()) {
-        return false;
-    }
-    const float Scaled = FMath::Max(ScaleRuneCooldown(Seconds, ReadCooldownReduction(), 1.0f), KINDA_SMALL_NUMBER);
-    CooldownEndTimeSeconds = World->GetTimeSeconds() + Scaled;
-    World->GetTimerManager().SetTimer(CooldownTimer, this, &UMythicGA_Rune::HandleCooldownEnded, Scaled, false);
-    SetRuneHudState(EMythicRuneHudState::Cooldown, Scaled);
+    if (!bRuneBound || !IsRuneAuthority() || !Skills.IsValid() || !(Seconds > 0.f) || !FMath::IsFinite(Seconds)
+        || !UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld())) return false;
+    const float Reduction = UMythicLifeComponent::EffectiveCooldownReduction(GetAbilitySystemComponentFromActorInfo());
+    FMassAbilityCooldown Timer;
+    if (!Skills->RestartSourceCooldown(FSoftObjectPath(Definition), Seconds * (1.f - Reduction), Timer)) return false;
+    WatchCooldown(Timer);
+    if (Timer.GetDuration().IsZero()) HandleCooldownEnded();
     return true;
 }
 
 bool UMythicGA_Rune::IsRuneOnCooldown() const {
-    return GetRuneCooldownRemaining() > 0.0f;
+    return GetRuneCooldownRemaining() > 0.f;
 }
 
 float UMythicGA_Rune::GetRuneCooldownRemaining() const {
-    const UWorld *World = GetWorld();
-    if (!World || CooldownEndTimeSeconds <= 0.0) {
-        return 0.0f;
-    }
-    return static_cast<float>(FMath::Max(0.0, CooldownEndTimeSeconds - World->GetTimeSeconds()));
+    if (!Expiry.IsValid() || !Skills.IsValid()) return 0.f;
+    const auto Now = FTimespan::FromSeconds(UMythicClockSubsystem::ServerSeconds(*GetWorld()));
+    return Skills->GetSourceCooldown(FSoftObjectPath(Definition)).Remaining(Now).GetTotalSeconds();
 }
 
 float UMythicGA_Rune::GetDistanceSinceStill() const {

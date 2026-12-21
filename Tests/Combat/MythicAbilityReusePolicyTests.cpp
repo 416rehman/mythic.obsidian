@@ -42,7 +42,7 @@ bool FAbilityNoTimedCooldownTest::RunTest(const FString&) {
     TestFalse(TEXT("restoration cannot manufacture timed debt for this policy"),Skills->StartCooldown(Definition,12));
     // A stale save row can arrive before definitions validate. It must stop gating/exporting after policy resolution.
     FMythicAbilityCatalogTestAccess::BeginPending(Skills->GetCatalog(),{Definition});
-    FMythicAbilityCooldownSave Debt; Debt.Skill=FSoftObjectPath(Definition); Debt.RemainingSeconds=12;
+    FMythicAbilityCooldownSave Debt; Debt.Source=FSoftObjectPath(Definition); Debt.RemainingSeconds=12;
     Skills->RestoreAbilityCooldowns({Debt});
     TestEqual(TEXT("unresolved saved debt is preserved while catalogue loading"),Skills->CaptureAbilityCooldowns().Num(),1);
     FMythicAbilityCatalogTestAccess::Complete(Skills->GetCatalog(),{});

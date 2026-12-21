@@ -60,7 +60,7 @@ USTRUCT()
 struct FMythicSkillCooldown : public FFastArraySerializerItem {
     GENERATED_BODY()
 
-    UPROPERTY(NotReplicated) FSoftObjectPath Skill;
+    UPROPERTY(NotReplicated) FSoftObjectPath Source;
     UPROPERTY() FGameplayTag Group;
     UPROPERTY() FMassAbilityCooldown Timer;
 };
@@ -73,8 +73,17 @@ struct FMythicSkillCooldownArray : public FFastArraySerializer {
     FSimpleMulticastDelegate OnChanged;
 
     FMassAbilityCooldown Read(FGameplayTag Group) const;
-    void Record(FGameplayTag Group, const FSoftObjectPath &Skill, FTimespan Now, const FMassAbilityCooldown &Timer);
-    bool Extend(FGameplayTag Group, const FSoftObjectPath &Skill, FTimespan Now, float Seconds, float Duration = 0.f);
+    FMassAbilityCooldown ReadSource(const FSoftObjectPath &Source) const;
+    void Record(FGameplayTag Group, const FSoftObjectPath &Source, FTimespan Now, const FMassAbilityCooldown &Timer,
+                bool bRestart = false);
+    bool Extend(FGameplayTag Group, const FSoftObjectPath &Source, FTimespan Now, float Seconds, float Duration = 0.f);
+
+    // Only groups go to the skill bar. A socketed rune already sends its window with the badge.
+    template<typename Type, typename SerializerType>
+    bool ShouldWriteFastArrayItem(const Type &Item, bool bWritingOnClient) const {
+        return Item.Group.IsValid() && FFastArraySerializer::ShouldWriteFastArrayItem<Type, SerializerType>(Item, bWritingOnClient);
+    }
+
     bool NetDeltaSerialize(FNetDeltaSerializeInfo &Info) {
         return FastArrayDeltaSerialize<FMythicSkillCooldown, FMythicSkillCooldownArray>(Items, Info, *this);
     }
@@ -88,7 +97,7 @@ template<> struct TStructOpsTypeTraits<FMythicSkillCooldownArray> : TStructOpsTy
 USTRUCT(BlueprintType)
 struct FMythicAbilityCooldownSave {
     GENERATED_BODY()
-    UPROPERTY(SaveGame) FSoftObjectPath Skill;
+    UPROPERTY(SaveGame) FSoftObjectPath Source;
     UPROPERTY(SaveGame) FGameplayTag Group;
     UPROPERTY(SaveGame) float RemainingSeconds = 0;
     UPROPERTY(SaveGame) float DurationSeconds = 0;

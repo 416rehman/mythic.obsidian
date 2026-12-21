@@ -41,6 +41,8 @@
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 #include "System/MythicAssetManager.h"
+#include "GAS/Abilities/MythicSkillActions.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "MassAbilityLoadout.h"
 #include "MassAbilitySet.h"
@@ -230,118 +232,6 @@ bool FMythicRunePreventDeathTest::RunTest(const FString &Parameters) {
     ApplyRuneAbilityTestDamage(Saved->AbilitySystem, 10.0f);
     TestEqual(TEXT("a later hit still takes health"), RuneAbilityTestHealthOf(Saved->AbilitySystem), 15.0f);
 
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicRuneCooldownTest,
-    "Mythic.GAS.Rune.Cooldown",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicRuneCooldownTest::RunTest(const FString &Parameters) {
-    FMythicRuneAbilityTestFixture Fixture;
-    const bool bReady = BuildRuneAbilityTestWorld(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
-
-    AMythicDamageTestPlayer *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
-    if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
-        return false;
-    }
-    FGameplayAbilitySpecHandle Handle;
-    UMythicGA_Rune *Rune = GrantRuneAbilityTestRune(Pawn->AbilitySystem, UMythicRuneTestAbility::StaticClass(), Handle);
-    if (!TestNotNull(TEXT("the rune was granted and instanced"), Rune)) {
-        return false;
-    }
-
-    TestFalse(TEXT("a fresh rune is not on cooldown"), Rune->IsRuneOnCooldown());
-    TestEqual(TEXT("and reports nothing remaining"), Rune->GetRuneCooldownRemaining(), 0.0f);
-    TestFalse(TEXT("a zero-length cooldown is refused"), Rune->StartRuneCooldown(0.0f));
-    TestFalse(TEXT("and starts nothing"), Rune->IsRuneOnCooldown());
-
-    if (!TestTrue(TEXT("a five second cooldown starts"), Rune->StartRuneCooldown(5.0f))) {
-        return false;
-    }
-    TestTrue(TEXT("the rune is on cooldown"), Rune->IsRuneOnCooldown());
-    TestTrue(TEXT("with the whole five seconds remaining"), FMath::IsNearlyEqual(Rune->GetRuneCooldownRemaining(), 5.0f, 0.01f));
-
-    AdvanceRuneAbilityTestWorld(Fixture.World, 2.0f);
-    TestTrue(TEXT("two seconds in, the rune is still on cooldown"), Rune->IsRuneOnCooldown());
-    TestTrue(TEXT("with about three seconds left"), FMath::IsNearlyEqual(Rune->GetRuneCooldownRemaining(), 3.0f, 0.25f));
-
-    AdvanceRuneAbilityTestWorld(Fixture.World, 3.2f);
-    TestFalse(TEXT("after five seconds of world time the cooldown is over"), Rune->IsRuneOnCooldown());
-    TestEqual(TEXT("and nothing remains"), Rune->GetRuneCooldownRemaining(), 0.0f);
-
-    // The denominator: the clock the assertion reads is the one the test advanced.
-    TestTrue(TEXT("world time moved at least five seconds"), Fixture.World->GetTimeSeconds() >= 5.0);
-
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicRuneCooldownReductionTest,
-    "Mythic.GAS.Rune.CooldownReduction",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicRuneCooldownReductionTest::RunTest(const FString &Parameters) {
-    // The rule on its own: reduction takes its share, the ceiling binds, garbage reads as none.
-    TestEqual(TEXT("30% reduction leaves 70 of 100"), UMythicGA_Rune::ScaleRuneCooldown(100.0f, 0.3f, 0.6f), 70.0f);
-    TestEqual(TEXT("reduction past the ceiling is held at the ceiling"), UMythicGA_Rune::ScaleRuneCooldown(100.0f, 0.9f, 0.6f), 40.0f);
-    TestEqual(TEXT("negative reduction reads as none"), UMythicGA_Rune::ScaleRuneCooldown(100.0f, -1.0f, 0.6f), 100.0f);
-    TestEqual(TEXT("a negative ceiling reads as no reduction"), UMythicGA_Rune::ScaleRuneCooldown(100.0f, 0.3f, -1.0f), 100.0f);
-
-    FMythicRuneAbilityTestFixture Fixture;
-    const bool bReady = BuildRuneAbilityTestWorld(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
-
-    AMythicDamageTestPlayer *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
-    if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
-        return false;
-    }
-    UMythicAbilitySystemComponent *ASC = Pawn->AbilitySystem;
-    if (!TestTrue(TEXT("the pawn carries the Utility set that holds cooldown reduction"),
-                  ASC->HasAttributeSetForAttribute(UMythicAttributeSet_Utility::GetCooldownReductionAttribute()))) {
-        return false;
-    }
-    FGameplayAbilitySpecHandle Handle;
-    UMythicGA_Rune *Rune = GrantRuneAbilityTestRune(ASC, UMythicRuneTestAbility::StaticClass(), Handle);
-    if (!TestNotNull(TEXT("the rune was granted and instanced"), Rune)) {
-        return false;
-    }
-
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCooldownReductionAttribute(), 0.3f);
-    if (!TestEqual(TEXT("the owner holds 30% cooldown reduction"),
-                   ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCooldownReductionAttribute()), 0.3f, 0.001f)) {
-        return false;
-    }
-    if (!TestTrue(TEXT("a hundred second cooldown starts"), Rune->StartRuneCooldown(100.0f))) {
-        return false;
-    }
-    TestTrue(TEXT("the reduced cooldown is seventy seconds"), FMath::IsNearlyEqual(Rune->GetRuneCooldownRemaining(), 70.0f, 0.05f));
-
-    // The denominator: with the reduction gone the same call is the full hundred.
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCooldownReductionAttribute(), 0.0f);
-    Rune->StartRuneCooldown(100.0f);
-    TestTrue(TEXT("without reduction the cooldown is the full hundred"), FMath::IsNearlyEqual(Rune->GetRuneCooldownRemaining(), 100.0f, 0.05f));
-
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxCooldownReductionAttribute(), 0.9f);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCooldownReductionAttribute(), 0.95f);
-    Rune->StartRuneCooldown(100.f);
-    TestTrue(TEXT("the owner's maximum reduction controls the rune"), FMath::IsNearlyEqual(Rune->GetRuneCooldownRemaining(), 10.f, 0.05f));
     return true;
 }
 
@@ -819,6 +709,159 @@ static UMythicRuneDefinition *FindRuneAbilityTestDefinition(FName Name) {
         UMythicRuneDefinition::StaticClass()->GetClassPathName(), Assets);
     const auto *Entry = Assets.FindByPredicate([Name](const FAssetData &Asset) { return Asset.AssetName == Name; });
     return Entry ? Cast<UMythicRuneDefinition>(Entry->GetAsset()) : nullptr;
+}
+static AMythicPlayerState *RuneWearer(UWorld &World, TConstArrayView<UMythicRuneDefinition *> Definitions) {
+    auto *Player = World.SpawnActor<AMythicPlayerState>();
+    if (!Player) return nullptr;
+    InitializeAbilityTestPlayer(Player, false);
+    auto *System = Player->GetMythicAbilitySystemComponent();
+    for (const auto *Definition : Definitions) {
+        if (!Definition) return nullptr;
+        if (Definition->RequiredTag.IsValid()) System->AddLooseGameplayTag(Definition->RequiredTag);
+    }
+    return Player;
+}
+
+static UMythicGA_Rune *WornRune(AMythicPlayerState &Player, const UMythicRuneDefinition &Definition) {
+    const auto *Spec = Player.GetMythicAbilitySystemComponent()->FindAbilitySpecFromClass(Definition.Ability);
+    return Spec && Spec->IsActive() ? Cast<UMythicGA_Rune>(Spec->GetPrimaryInstance()) : nullptr;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRuneCooldownTest, "Mythic.GAS.Rune.Cooldown",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicRuneCooldownTest::RunTest(const FString &) {
+    FMythicRuneAbilityTestFixture Fixture;
+    ON_SCOPE_EXIT { if (Fixture.GameInstance) DestroyOwnedAbilityTestWorld(Fixture.GameInstance); };
+    if (!BuildRuneAbilityTestWorld(*this, Fixture)) return false;
+    auto *World = Fixture.World;
+    auto *Ember = FindRuneAbilityTestDefinition(TEXT("Rune_LastEmber"));
+    auto *Other = FindRuneAbilityTestDefinition(TEXT("Rune_Threadneedle"));
+    UMythicRuneDefinition *Definitions[] = {Ember, Other};
+    auto *Player = RuneWearer(*World, Definitions);
+    if (!TestNotNull(TEXT("Both shipped definitions are available"), Player)) return false;
+    auto *Runes = Player->GetRuneComponent();
+    auto *Skills = Player->GetSkillComponent();
+    Runes->GrantSlot();
+    Runes->ServerEquipRune(0, Ember);
+    auto *First = WornRune(*Player, *Ember);
+    if (!TestNotNull(TEXT("Last Ember is active"), First)) return false;
+    TestFalse(TEXT("A fresh rune has no cooldown"), First->IsRuneOnCooldown());
+    TestFalse(TEXT("An empty request is refused"), First->StartRuneCooldown(0.f));
+    if (!TestTrue(TEXT("The five second cooldown starts"), First->StartRuneCooldown(5.f))) return false;
+    const FSoftObjectPath Source(Ember);
+    const auto Original = Skills->GetSourceCooldown(Source);
+    TestEqual(TEXT("The initial duration is five seconds"), First->GetRuneCooldownRemaining(), 5.f, .01f);
+    Runes->ServerMoveRune(0, 1);
+    Runes->ServerUnequipRune(1);
+    Runes->ServerEquipRune(0, Other);
+    AdvanceRuneAbilityTestWorld(World, 2.f);
+    auto *Replacement = WornRune(*Player, *Other);
+    if (!TestNotNull(TEXT("The replacement is active"), Replacement)) return false;
+    TestFalse(TEXT("The socket does not pass its cooldown to another rune"), Replacement->IsRuneOnCooldown());
+    auto Saved = Skills->CaptureAbilityCooldowns();
+    if (!TestTrue(TEXT("The unworn rune keeps the remaining time"), Saved.Num() == 1 && Saved[0].Source == Source
+            && FMath::IsNearlyEqual(Saved[0].RemainingSeconds, 3.f, .05f))) return false;
+
+    Runes->ServerEquipRune(1, Ember);
+    auto *Again = WornRune(*Player, *Ember);
+    if (!TestTrue(TEXT("A new instance inherits the original deadline"), Again && Again != First
+            && Again->IsRuneOnCooldown() && Skills->GetSourceCooldown(Source).GetDeadline() == Original.GetDeadline())) return false;
+    TestEqual(TEXT("The new socket shows the remaining time"), Runes->GetRuneHudRemainingSeconds(1), 3.f, .05f);
+    const auto *Badge = Runes->GetRuneHudStates().FindByPredicate([](const auto &Row) { return Row.SlotIndex == 1; });
+    TestTrue(TEXT("The sweep resumes partway through"), Badge && Badge->State == EMythicRuneHudState::Cooldown
+        && FMath::IsNearlyEqual(Badge->ServerEndTimeSeconds - Badge->ServerStartTimeSeconds, 5., .01));
+
+    auto *Loaded = RuneWearer(*World, Definitions);
+    if (!Loaded) return false;
+    TestTrue(TEXT("The other character starts ready"), Loaded->GetSkillComponent()->GetSourceCooldown(Source).GetDuration().IsZero());
+    Saved[0].SavedAtUtc = FDateTime::UtcNow() - FTimespan::FromSeconds(1.);
+    Loaded->GetSkillComponent()->RestoreAbilityCooldowns(Saved);
+    Loaded->GetRuneComponent()->RestoreRunes({TSoftObjectPtr<UMythicRuneDefinition>(Ember)}, Runes->GetUnlockedSlots());
+    auto *Resumed = WornRune(*Loaded, *Ember);
+    if (!TestTrue(TEXT("Time offline counts once"), Resumed && FMath::IsNearlyEqual(Resumed->GetRuneCooldownRemaining(), 2.f, .25f))) return false;
+    auto Clock = World->GetSubsystem<UMythicClockSubsystem>()->SkillActions();
+    AdvanceRuneAbilityTestWorld(World, 2.2f);
+    Clock->Advance(*World);
+    TestFalse(TEXT("The restored rune expires first"), Resumed->IsRuneOnCooldown());
+    TestTrue(TEXT("The original character is still waiting"), Again->IsRuneOnCooldown());
+    AdvanceRuneAbilityTestWorld(World, 1.f);
+    Clock->Advance(*World);
+    TestFalse(TEXT("The original cooldown is over"), Again->IsRuneOnCooldown());
+    TestTrue(TEXT("The rune was notified on its current socket"), Runes->GetRuneHudState(1) == EMythicRuneHudState::Ready);
+    return TestTrue(TEXT("No expired timer is saved"), Skills->CaptureAbilityCooldowns().IsEmpty());
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRuneCooldownReductionTest, "Mythic.GAS.Rune.CooldownReduction",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicRuneCooldownReductionTest::RunTest(const FString &) {
+    FMythicRuneAbilityTestFixture Fixture;
+    ON_SCOPE_EXIT { if (Fixture.GameInstance) DestroyOwnedAbilityTestWorld(Fixture.GameInstance); };
+    if (!BuildRuneAbilityTestWorld(*this, Fixture)) return false;
+    auto *Definition = FindRuneAbilityTestDefinition(TEXT("Rune_LastEmber"));
+    auto *Player = RuneWearer(*Fixture.World, {Definition});
+    if (!Player) return false;
+    auto *ASC = Player->GetMythicAbilitySystemComponent();
+    Player->GetRuneComponent()->ServerEquipRune(0, Definition);
+    auto *Rune = WornRune(*Player, *Definition);
+    if (!TestNotNull(TEXT("Last Ember is active"), Rune)) return false;
+    const auto Check = [&](float Reduction, float Expected) {
+        ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCooldownReductionAttribute(), Reduction);
+        TestTrue(FString::Printf(TEXT("Reduction %g leaves %g seconds"), Reduction, Expected),
+            Rune->StartRuneCooldown(100.f) && FMath::IsNearlyEqual(Rune->GetRuneCooldownRemaining(), Expected, .05f));
+    };
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxCooldownReductionAttribute(), .6f);
+    Check(.3f, 70.f);
+    Check(-1.f, 100.f);
+    Check(.9f, 40.f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxCooldownReductionAttribute(), -1.f);
+    Check(.3f, 100.f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxCooldownReductionAttribute(), .9f);
+    Check(.95f, 10.f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxCooldownReductionAttribute(), 1.f);
+    Check(1.f, 0.f);
+    return TestTrue(TEXT("No hidden minimum remains"),
+        !Rune->IsRuneOnCooldown() && Player->GetSkillComponent()->CaptureAbilityCooldowns().IsEmpty());
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRuneCommitmentTest, "Mythic.GAS.Rune.CommittedSocket",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicRuneCommitmentTest::RunTest(const FString &) {
+    FMythicRuneAbilityTestFixture Fixture;
+    ON_SCOPE_EXIT { if (Fixture.GameInstance) DestroyOwnedAbilityTestWorld(Fixture.GameInstance); };
+    if (!BuildRuneAbilityTestWorld(*this, Fixture)) return false;
+    auto *Ember = FindRuneAbilityTestDefinition(TEXT("Rune_LastEmber"));
+    auto *Wager = FindRuneAbilityTestDefinition(TEXT("Rune_BloodWager"));
+    auto *Flight = FindRuneAbilityTestDefinition(TEXT("Rune_Featherfall"));
+    auto *Other = FindRuneAbilityTestDefinition(TEXT("Rune_Threadneedle"));
+    auto *Player = RuneWearer(*Fixture.World, {Ember, Wager, Flight, Other});
+    if (!Player) return false;
+    auto *Runes = Player->GetRuneComponent();
+    Runes->GrantSlot();
+    Runes->ServerEquipRune(1, Other);
+    for (auto *Definition : {Ember, Wager}) {
+        Runes->ServerEquipRune(0, Definition);
+        auto *Active = WornRune(*Player, *Definition);
+        if (!TestNotNull(TEXT("The passive was granted"), Active)) return false;
+        Active->SetRuneHudState(EMythicRuneHudState::Active);
+        int32 OtherSlot;
+        TestTrue(TEXT("The picker explains why the slot is busy"),
+            Runes->CanEquipRune(0, Flight, OtherSlot) == EMythicRuneRefusal::ActiveCommitment);
+        Runes->ServerUnequipRune(0);
+        Runes->ServerEquipRune(0, Flight);
+        Runes->ServerMoveRune(1, 0);
+        TestTrue(TEXT("Removing, replacing or moving over a commitment preserves both runes"),
+            WornRune(*Player, *Definition) == Active && Runes->GetRuneInSlot(0) == Definition && Runes->GetRuneInSlot(1) == Other);
+        Active->SetRuneHudState(EMythicRuneHudState::Hidden);
+        Runes->ServerUnequipRune(0);
+        TestNull(TEXT("Settling releases the socket"), Runes->GetRuneInSlot(0));
+    }
+    Runes->ServerEquipRune(0, Flight);
+    TestTrue(TEXT("Featherfall is a continuous passive"), Runes->GetRuneHudState(0) == EMythicRuneHudState::Active);
+    Runes->ServerUnequipRune(0);
+    return TestNull(TEXT("A continuous passive can still be taken off"), Runes->GetRuneInSlot(0));
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRunePassageTest, "Mythic.GAS.Rune.MassPassage",

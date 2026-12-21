@@ -40,6 +40,11 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Rune")
     TSubclassOf<UGameplayAbility> Ability;
 
+    /** Enable for a debt or stake that must be settled before removing or replacing this rune.
+     * The lock lasts from Active until the next state. Leave off for permanent passives and brief flashes. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Rune")
+    bool bLockSocketWhileActive = false;
+
     // The deed that earns this rune. INVALID = no deed; the rune is available from the first hour.
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Rune")
     FGameplayTag RequiredTag;

@@ -3,6 +3,7 @@
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
+#include "GAS/Abilities/MythicGA_Rune.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GameFramework/PlayerController.h"
@@ -96,8 +97,35 @@ void FMythicSkillActions::Stop(UMythicGA_AbilityWindow &Window) {
     Window.ScheduledAction = {};
 }
 
+void FMythicSkillActions::Watch(UMythicGA_Rune &Rune, const FMassAbilityCooldown &Timer) {
+    Stop(Rune);
+    const auto Now = PlayTime(*Rune.GetWorld());
+    const FTimespan Left = Timer.Remaining(Now);
+    if (Left.IsZero()) return;
+
+    Rune.Expiry = Expirations.Schedule(0, Now, {Left, FTimespan::Zero()});
+    check(Rune.Expiry.IsValid());
+    Runes.Add(Rune.Expiry, &Rune);
+}
+
+void FMythicSkillActions::Stop(UMythicGA_Rune &Rune) {
+    if (!Rune.Expiry.IsValid()) return;
+    Expirations.Cancel(Rune.Expiry);
+    Runes.Remove(Rune.Expiry);
+    Rune.Expiry = {};
+}
+
 void FMythicSkillActions::Advance(const UWorld &World) {
     const auto Through = PlayTime(World);
+    UE::MassAbilities::FDue Due;
+    while (Expirations.PopDue(Through, Due)) {
+        TWeakObjectPtr<UMythicGA_Rune> Listener;
+        Runes.RemoveAndCopyValue(Due.Effect, Listener);
+        auto *Rune = Listener.Get();
+        if (!Rune || Rune->Expiry != Due.Effect) continue;
+        Rune->Expiry = {};
+        Rune->HandleCooldownEnded();
+    }
     if (Actions.NextDeadline() <= Through) Drain(Through);
 }
 

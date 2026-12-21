@@ -534,8 +534,14 @@ bool FSerializedCharacterData::Deserialize(AActor *TargetActor, const FSerialize
                    InData.GrantedUnlockTags.Num(), InData.AppliedUnlockRules.Num());
         }
 
-        // Last, after the story/achievement/unlock ledgers above: IsRuneUnlocked reads all three, so a rune gated on a
-        // deed the player has actually earned would otherwise be dropped as unearned.
+        // A passive can check its cooldown when RestoreRunes grants it.
+        UMythicSkillComponent *SkillComp = MythPS->GetSkillComponent();
+        if (SkillComp) {
+            SkillComp->RestoreSkillProgress(InData.SkillProgress, FMath::Max(1, InData.SkillModifierCapacity));
+            SkillComp->RestoreAbilityCooldowns(InData.AbilityCooldowns);
+        }
+
+        // Rune and skill unlocks depend on the deeds restored above.
         UMythicRuneComponent *RuneComp = MythPS->GetRuneComponent();
         if (RuneComp) {
             // Before the sockets: a re-granted rune reads its numbers as it activates.
@@ -553,13 +559,6 @@ bool FSerializedCharacterData::Deserialize(AActor *TargetActor, const FSerialize
                    InData.EquippedRunes.Num(), InData.UnlockedRuneSlots);
         }
 
-        // Beside the runes, and for the same reason: IsSkillUnlocked reads the achievement, unlock and story ledgers
-        // restored above, so a skill gated on an earned deed would otherwise be dropped as unearned.
-        UMythicSkillComponent *SkillComp = MythPS->GetSkillComponent();
-        if (SkillComp) {
-            SkillComp->RestoreSkillProgress(InData.SkillProgress, FMath::Max(1,InData.SkillModifierCapacity));
-            SkillComp->RestoreAbilityCooldowns(InData.AbilityCooldowns);
-        }
         if (SkillComp) {
             TArray<TSoftObjectPtr<UMythicSkillDefinition>> SavedSkills;
             SavedSkills.Reserve(InData.EquippedSkills.Num());

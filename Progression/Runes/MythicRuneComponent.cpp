@@ -5,7 +5,8 @@
 
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemInterface.h"
-#include "Engine/World.h"
+#include "MassAbilityCooldown.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "GameFramework/GameStateBase.h"
 #include "Mythic/Mythic.h"
 #include "Mythic/Narrative/MythicNarrativeStateComponent.h"
@@ -103,13 +104,7 @@ void UMythicRuneComponent::HandleHudStatesReceived() {
 
 double UMythicRuneComponent::GetServerWorldTimeSeconds() const {
     const UWorld *World = GetWorld();
-    if (!World) {
-        return 0.0;
-    }
-    if (const AGameStateBase *GameState = World->GetGameState()) {
-        return static_cast<double>(GameState->GetServerWorldTimeSeconds());
-    }
-    return World->GetTimeSeconds();
+    return World ? UMythicClockSubsystem::ServerSeconds(*World) : 0.;
 }
 
 int32 UMythicRuneComponent::FindSlotOfRune(const UMythicRuneDefinition *Rune) const {
@@ -232,28 +227,32 @@ void UMythicRuneComponent::SetRuneHudState(int32 SlotIndex, EMythicRuneHudState 
     }
 
     const double Now = GetServerWorldTimeSeconds();
-    const double End = DurationSeconds > 0.f ? Now + DurationSeconds : 0.0;
     const uint8 StackCount = static_cast<uint8>(FMath::Clamp(Stacks, 0, 255));
+    SetHudWindow(SlotIndex, State, Now, DurationSeconds > 0.f ? Now + DurationSeconds : 0., StackCount);
+}
 
-    if (FMythicRuneHudStateItem *Item = FindHudItem(SlotIndex)) {
-        if (Item->State == State && Item->Stacks == StackCount && Item->ServerEndTimeSeconds == End) {
-            return;
-        }
-        Item->State = State;
-        Item->Stacks = StackCount;
-        Item->ServerStartTimeSeconds = Now;
-        Item->ServerEndTimeSeconds = End;
-        HudStates.MarkItemDirty(*Item);
+void UMythicRuneComponent::ShowCooldown(const UMythicRuneDefinition &Rune, const FMassAbilityCooldown &Timer) {
+    if (!GetOwner() || !GetOwner()->HasAuthority()) return;
+    const int32 Slot = FindSlotOfRune(&Rune);
+    if (Slot == INDEX_NONE) return;
+    const double End = Timer.GetDeadline().GetTotalSeconds();
+    SetHudWindow(Slot, EMythicRuneHudState::Cooldown, End - Timer.GetDuration().GetTotalSeconds(), End, 0);
+}
+
+void UMythicRuneComponent::SetHudWindow(int32 SlotIndex, EMythicRuneHudState State, double Start, double End, uint8 Stacks) {
+    auto *Item = FindHudItem(SlotIndex);
+    if (!Item) {
+        Item = &HudStates.Items.AddDefaulted_GetRef();
+        Item->SlotIndex = SlotIndex;
+    } else if (Item->State == State && Item->Stacks == Stacks && Item->ServerEndTimeSeconds == End
+               && (End == 0. || Item->ServerStartTimeSeconds == Start)) {
+        return;
     }
-    else {
-        FMythicRuneHudStateItem &NewItem = HudStates.Items.AddDefaulted_GetRef();
-        NewItem.SlotIndex = SlotIndex;
-        NewItem.State = State;
-        NewItem.Stacks = StackCount;
-        NewItem.ServerStartTimeSeconds = Now;
-        NewItem.ServerEndTimeSeconds = End;
-        HudStates.MarkItemDirty(NewItem);
-    }
+    Item->State = State;
+    Item->Stacks = Stacks;
+    Item->ServerStartTimeSeconds = Start;
+    Item->ServerEndTimeSeconds = End;
+    HudStates.MarkItemDirty(*Item);
     OnRuneHudStateChanged.Broadcast();
 }
 
@@ -337,9 +336,8 @@ void UMythicRuneComponent::RevokeSlot() {
     }
 
     const int32 Closing = UnlockedSlots - 1;
-    if (GetRuneInSlot(Closing)) {
-        ServerUnequipRune(Closing);
-    }
+    if (IsCommitted(Closing)) return;
+    if (GetRuneInSlot(Closing)) ServerUnequipRune(Closing);
     UnlockedSlots--;
     OnRunesChanged.Broadcast();
 }
@@ -424,6 +422,12 @@ void UMythicRuneComponent::RestoreRunes(const TArray<TSoftObjectPtr<UMythicRuneD
     OnRunesChanged.Broadcast();
 }
 
+bool UMythicRuneComponent::IsCommitted(int32 SlotIndex) const {
+    if (GetRuneHudState(SlotIndex) != EMythicRuneHudState::Active || !EquippedRunes.IsValidIndex(SlotIndex)) return false;
+    const auto *Rune = EquippedRunes[SlotIndex].Get();
+    return Rune && Rune->bLockSocketWhileActive;
+}
+
 EMythicRuneRefusal UMythicRuneComponent::CanEquipRune(int32 SlotIndex, const UMythicRuneDefinition *Rune,
                                                       int32 &OutOtherSlot) const {
     OutOtherSlot = INDEX_NONE;
@@ -450,6 +454,7 @@ EMythicRuneRefusal UMythicRuneComponent::CanEquipRune(int32 SlotIndex, const UMy
     if (EquippedRunes.IsValidIndex(SlotIndex) && EquippedRunes[SlotIndex].ToSoftObjectPath() == RunePath) {
         return EMythicRuneRefusal::AlreadyWornHere;
     }
+    if (IsCommitted(SlotIndex)) return EMythicRuneRefusal::ActiveCommitment;
     for (int32 Other = 0; Other < EquippedRunes.Num(); Other++) {
         if (Other != SlotIndex && EquippedRunes[Other].ToSoftObjectPath() == RunePath) {
             OutOtherSlot = Other;
@@ -471,6 +476,8 @@ FText UMythicRuneComponent::DescribeRefusal(EMythicRuneRefusal Reason, int32 Oth
         return NSLOCTEXT("Mythic", "RuneRefusedSealed", "That socket is sealed");
     case EMythicRuneRefusal::DeedMissing:
         return NSLOCTEXT("Mythic", "RuneRefusedDeed", "Not earned yet");
+    case EMythicRuneRefusal::ActiveCommitment:
+        return NSLOCTEXT("Mythic", "RuneRefusedActive", "Settle this rune's debt or wager first");
     case EMythicRuneRefusal::AlreadyWornHere:
         return NSLOCTEXT("Mythic", "RuneRefusedWornHere", "Already worn here");
     case EMythicRuneRefusal::WornElsewhere:
@@ -550,6 +557,10 @@ void UMythicRuneComponent::ServerUnequipRune_Implementation(int32 SlotIndex) {
         return;
     }
     if (EquippedRunes[SlotIndex].IsNull()) {
+        return;
+    }
+    if (IsCommitted(SlotIndex)) {
+        Refuse(TEXT("remove"), SlotIndex, EMythicRuneRefusal::ActiveCommitment, EquippedRunes[SlotIndex].Get(), INDEX_NONE);
         return;
     }
 

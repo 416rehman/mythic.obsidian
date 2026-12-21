@@ -30,7 +30,7 @@ bool FAbilityRewardReadinessTest::RunTest(const FString&) {
     FMythicSkillProgress Saved; Saved.Skill=B; Saved.bLearned=false; Saved.ActiveModifierIds={B->Modifiers[0].ModifierId}; Saved.Uses=19; Saved.Level=2;
     Skills->RestoreSkillProgress({Saved},2);
     Skills->RestoreSkills({B,A});
-    FMythicAbilityCooldownSave Debt; Debt.Skill=FSoftObjectPath(B); Debt.RemainingSeconds=20;
+    FMythicAbilityCooldownSave Debt; Debt.Source=FSoftObjectPath(B); Debt.RemainingSeconds=20;
     Skills->RestoreAbilityCooldowns({Debt});
     Reward->SkillDefinition=B;
     TestTrue(TEXT("replay merges with a restored pending row"),Reward->Give(Context));

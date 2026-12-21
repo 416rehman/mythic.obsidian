@@ -3,9 +3,10 @@
 #include "MassAbilityRuntime.h"
 
 class UMythicGA_AbilityWindow;
+class UMythicGA_Rune;
 class UWorld;
 
-/** One play-time queue per world. Calendar jumps must never release a cast early. */
+/** Calendar jumps must never release a cast or a cooldown early. */
 class FMythicSkillActions {
     using FHandle = UE::MassAbilities::FActionHandle;
     using FParticipant = UE::MassAbilities::FParticipant;
@@ -13,6 +14,8 @@ class FMythicSkillActions {
     UE::MassAbilities::FActionRuntime Actions{Program};
     TMap<TTuple<float, float, float>, int32> Definitions;
     TMap<FHandle, TWeakObjectPtr<UMythicGA_AbilityWindow>> Windows;
+    UE::MassAbilities::FTimeline Expirations;
+    TMap<UE::MassAbilities::FEffectHandle, TWeakObjectPtr<UMythicGA_Rune>> Runes;
     bool bDraining = false;
 
     int32 Define(const UMythicGA_AbilityWindow &Window, bool bAwaitAim);
@@ -27,4 +30,6 @@ public:
     bool Confirm(UMythicGA_AbilityWindow &Window);
     bool Notify(const UMythicGA_AbilityWindow &Window, float Seconds, int32 Token);
     void Stop(UMythicGA_AbilityWindow &Window);
+    void Watch(UMythicGA_Rune &Rune, const FMassAbilityCooldown &Timer);
+    void Stop(UMythicGA_Rune &Rune);
 };
