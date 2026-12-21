@@ -435,10 +435,10 @@ void UMythicLivingWorldSubsystem::ResetHusks() {
 AMythicNpcHusk *UMythicLivingWorldSubsystem::TakeHusk(const UMythicNpcKindDefinition &Profile, bool bUnarmed) {
     AMythicNpcHusk *Body = nullptr;
     if (!IdleHusks.IsEmpty()) {
-        const auto *Attack = bUnarmed ? nullptr : Profile.Body.Attack.Get();
-        const int32 Match = IdleHusks.IndexOfByPredicate([Attack](const auto &Entry) {
+        const bool bTrained = !bUnarmed && Profile.Body.HasAttack();
+        const int32 Match = IdleHusks.IndexOfByPredicate([bTrained](const auto &Entry) {
             const auto *Idle = Entry.Get();
-            return Idle && Idle->GetAttackClass() == Attack;
+            return Idle && (Idle->GetAttackClass() != nullptr) == bTrained;
         });
         const int32 Index = Match == INDEX_NONE ? IdleHusks.Num() - 1 : Match;
         Body = IdleHusks[Index].Get();

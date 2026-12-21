@@ -5,7 +5,7 @@
 #include "Animation/AnimSequence.h"
 #include "Engine/SkeletalMesh.h"
 #include "GameplayEffect.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
+#include "GAS/MythicTags_GAS.h"
 #include "World/Death/MythicCorpse.h"
 #include "AI/MythicTags_AI.h"
 #include "Knowledge/MythicTags_Knowledge.h"
@@ -38,6 +38,20 @@ float FMythicNpcBody::StrikeDuration() const {
     return Strike ? Strike->GetPlayLength() : 0.f;
 }
 
+namespace {
+const TCHAR *StrikeError(const FMythicNpcBody &Body, bool bModular) {
+    if (Body.bUseEquippedWeapon && !bModular) return TEXT("Only a role can equip a weapon.");
+    if (Body.Strike && bModular) return TEXT("Clear the natural strike. A role attacks with its equipped weapon.");
+    if (!Body.Strike && (!Body.StrikeTags.IsEmpty() || Body.Reach != 0.f || Body.Windup != 0.f)) {
+        return TEXT("Choose a natural strike clip or clear its reach, windup and tags.");
+    }
+    if (Body.Strike && !Body.StrikeTags.HasTag(ACTION_REACH)) {
+        return TEXT("Include an Ability.Action.Reach tag for the natural strike.");
+    }
+    return nullptr;
+}
+}
+
 bool FMythicNpcBody::IsValid(bool bModular) const {
     if (!Rig || !Corpse || Scale <= 0.f || !FMath::IsFinite(Scale) || Offset.ContainsNaN()
         || !(HalfHeight >= Radius && Radius > 0.f) || !FMath::IsFinite(HalfHeight)
@@ -48,11 +62,11 @@ bool FMythicNpcBody::IsValid(bool bModular) const {
         || !(LoseSight >= Sight && Sight >= 0.f) || !FMath::IsFinite(LoseSight)
         || GetAITierInt(Tier) < 0 || Effects.IsEmpty()
         || Effects.ContainsByPredicate([](const auto& Effect) { return !Effect; })) return false;
-    if (bModular) return Attack && !Strike && !Death;
+    if (StrikeError(*this, bModular)) return false;
+    if (bModular) return !Death;
     if (!Death || Death->GetSkeleton() != Rig->GetSkeleton()) return false;
-    if (!Attack) return !Strike && Windup == 0.f && Reach == 0.f;
-    return Strike && Strike->GetSkeleton() == Rig->GetSkeleton() && Reach > 0.f && FMath::IsFinite(Reach)
-        && Windup > 0.f && Windup <= StrikeDuration();
+    return !Strike || (Strike->GetSkeleton() == Rig->GetSkeleton() && Reach > 0.f && FMath::IsFinite(Reach)
+        && Windup > 0.f && Windup <= StrikeDuration());
 }
 
 bool FMythicNpcAssignment::IsAdditionalTrait(FGameplayTag Trait) {
@@ -66,7 +80,7 @@ FTransform UMythicNpcKindDefinition::MeshAtFeet(float Scale) const {
 FMythicNpcCombatSpec UMythicNpcKindDefinition::MakeCombatSpec(const FMythicNPCData& Data, bool bUnarmed) const {
     const auto* Job = Data.FindAssignment();
     return {Data, Data.EntityId, Profile.KindTag, ResolveTier(Job), Job ? Job->Bestiary : Body.Bestiary,
-        bUnarmed ? TSubclassOf<UMythicGameplayAbility>() : Body.Attack, Body.Effects,
+        !bUnarmed && Body.HasAttack(), Body.Effects,
         Body.Affixes.Get(), Body.PartyHealth, Body.PartyDamage, Job};
 }
 
@@ -104,7 +118,8 @@ void UMythicNpcKindDefinition::Validate(FGameplayTag RoleKind, TArray<FString>& 
     }
     if (!Levels.IsValid()) Reject(TEXT("Choose a positive combat level range with minimum no higher than maximum."));
     if (!Body.IsValid(bRoles) || !Body.Bestiary.MatchesTag(CODEX_BESTIARY_ROOT) || Body.Bestiary == CODEX_BESTIARY_ROOT) {
-        Reject(TEXT("Choose a rig, valid body dimensions, combat and reward data, a bestiary entry and matching animations."));
+        const auto *Reason = StrikeError(Body, bRoles);
+        Reject(Reason ? Reason : TEXT("Choose a rig, valid dimensions, combat and rewards, a bestiary entry and matching animations."));
     }
     if (bRoles != Presentation.Provider.IsNull() || (!bRoles && (Profile.PublicIdentityDefinition.IsNull()
         || !(Presentation.WalkSpeed > 0.f)

@@ -13,7 +13,6 @@
 
 class AMythicCorpse;
 class UGameplayEffect;
-class UMythicGameplayAbility;
 class USkeletalMesh;
 struct FMythicNpcCombatSpec;
 struct FMythicNPCData;
@@ -129,7 +128,7 @@ struct MYTHIC_API FMythicNpcBody {
     UPROPERTY(EditDefaultsOnly, Category = "Combat", meta = (Categories = "Codex.Bestiary"))
     FGameplayTag Bestiary;
 
-    /** Base and derived effects in application order for every combat lease of this kind. */
+    /** Apply these effects in order when compiling the shared Mass attributes for this kind. */
     UPROPERTY(EditDefaultsOnly, Category = "Combat")
     TArray<TSubclassOf<UGameplayEffect>> Effects;
 
@@ -145,11 +144,17 @@ struct MYTHIC_API FMythicNpcBody {
     UPROPERTY(EditDefaultsOnly, Category = "Combat", meta = (ClampMin = "0"))
     float PartyDamage = 0.f;
 
-    /** Granted combat ability. Empty for noncombatants. An equipped attack supplies its own reach and timing. */
+    /** Enable for weapon users. Their role must permit combat and their equipped weapon supplies the strike.
+     * Leave off for a natural strike or for a kind that cannot attack. */
     UPROPERTY(EditDefaultsOnly, Category = "Combat")
-    TSubclassOf<UMythicGameplayAbility> Attack;
+    bool bUseEquippedWeapon = false;
 
-    /** Natural attack distance in centimetres at rig scale. Zero uses equipped attacks. */
+    /** Tags for natural strike bonuses. Include the reach used by combat decisions, such as Ability.Action.Reach.Melee.
+     * Leave empty for a kind without a natural strike. Weapons supply their own tags. */
+    UPROPERTY(EditDefaultsOnly, Category = "Combat", meta = (Categories = "Ability.Action"))
+    FGameplayTagContainer StrikeTags;
+
+    /** Natural attack distance in centimetres at rig scale. Raise it for longer contact reach. Zero without a strike. */
     UPROPERTY(EditDefaultsOnly, Category = "Combat", meta = (ClampMin = "0", Units = "cm"))
     float Reach = 0.f;
 
@@ -182,6 +187,7 @@ struct MYTHIC_API FMythicNpcBody {
     FLootTableOverride Loot;
 
     void SetDimensions(FMythicPlacementParams& Params) const;
+    bool HasAttack() const { return bUseEquippedWeapon || Strike != nullptr; }
     float StrikeDuration() const;
     bool IsValid(bool bModular) const;
 };

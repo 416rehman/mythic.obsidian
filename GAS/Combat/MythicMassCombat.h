@@ -105,12 +105,17 @@ struct FKind {
 };
 
 class FCombat {
+    struct FWeaponActions {
+        FGameplayTagContainer Facets;
+        TArray<int32> Variants;
+    };
+
     UMythicLivingWorldSubsystem &Living;
     FImpactExecution Impacts;
     FMassAbilityProgram ActionProgram;
     FActionRuntime Actions{ActionProgram};
     FGameplayTag PlayRate;
-    TMap<TWeakObjectPtr<const UAttackFragment>, TArray<int32>> WeaponActions;
+    TMap<TWeakObjectPtr<const UAttackFragment>, FWeaponActions> WeaponActions;
     FTimeline Pulses;
     TArray<TPimplPtr<FProfile>> Profiles;
     TMap<FGameplayTag, FKind> Kinds;
@@ -123,7 +128,7 @@ class FCombat {
     bool bAdvancingPulses = false;
 
     bool Prepare();
-    int32 BindWeapon(const UAttackFragment &Weapon, int32 Variant, const FGameplayTagContainer &Facets);
+    int32 BindWeapon(const UAttackFragment &Weapon, int32 Variant, FWeaponActions &Binding);
     bool CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, bool bAttack, FTransform *Ongoing = nullptr) const;
     bool Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, double Now, FCombatant &Row,
         const FTransform *Ongoing = nullptr, FPulse *Pulse = nullptr);

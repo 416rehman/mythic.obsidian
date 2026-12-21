@@ -56,7 +56,7 @@ bool ApplyBaseline(UAbilitySystemComponent &ASC, const FMythicNpcCombatSpec &Spe
 }
 
 FMythicTierScaling FMythicNpcCombatSpec::ScalingFor(const UWorld& World) const {
-    return FMythicNpcCombat::ResolveScaling(World, Id, Data.CombatLevel, Tier, PartyHealth, PartyDamage, !!Attack);
+    return FMythicNpcCombat::ResolveScaling(World, Id, Data.CombatLevel, Tier, PartyHealth, PartyDamage, bTrained);
 }
 
 TArray<FGameplayTag> FMythicNpcCombatSpec::SelectAffixes(const UWorld &World, const FVector &Location) const {
@@ -159,7 +159,7 @@ bool FMythicNpcCombat::Initialize(UAbilitySystemComponent &ASC, UMythicLifeCompo
     if (!ApplyBaseline(ASC, Spec, true)) return false;
     if (Job && !CastChecked<UMythicAbilitySystemComponent>(&ASC)->SeedNpcProficiencies(Job->Proficiencies)) return false;
     if (!ApplyBaseline(ASC, Spec, false)) return false;
-    if (!PrepareAttack(ASC, Spec.Attack)) return false;
+    if (!PrepareAttack(ASC, AttackClass(Avatar))) return false;
     Refresh(ASC, Life, Spec);
     if (!Scaling.IsValid()) return false;
     for (const FGameplayTag &Tag : {Spec.Kind, Spec.Tier, Spec.Bestiary}) {

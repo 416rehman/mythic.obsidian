@@ -380,7 +380,7 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
     const auto& Roles = MythicNpcSpawner::GetRoles();
     for (const auto& Kind : Kinds.Definitions) {
         const auto& Body = Kind->Body;
-        if (!Body.Attack) continue;
+        if (!Body.HasAttack()) continue;
         const bool bNormal = Kind.Get() == Kinds.RoleKind
             ? Roles.Assignments.ContainsByPredicate([&](const auto& Job) {
                 return !Job.bPracticeTarget && Kind->ResolveTier(&Job) == AI_TIER_NORMAL;

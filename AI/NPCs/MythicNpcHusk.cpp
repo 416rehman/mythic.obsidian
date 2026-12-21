@@ -6,6 +6,9 @@
 #include "Components/SceneComponent.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/Abilities/MythicGA_Triggered.h"
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+#include "GAS/Abilities/MythicNpcStrikeAbility.h"
+#endif
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -144,7 +147,10 @@ void AMythicNpcHusk::ReleaseStrike() {
 }
 
 UClass *AMythicNpcHusk::GetAttackClass() const {
-    return !bCivilian && Profile ? Profile->Body.Attack.Get() : nullptr;
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    if (!bCivilian && Profile && Profile->Body.HasAttack()) return UMythicNpcStrikeAbility::StaticClass();
+#endif
+    return nullptr;
 }
 
 bool AMythicNpcHusk::CanRelease() const {

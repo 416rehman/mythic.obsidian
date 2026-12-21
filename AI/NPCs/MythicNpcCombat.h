@@ -20,7 +20,7 @@ struct FMythicNpcCombatSpec {
     FGameplayTag Kind;
     FGameplayTag Tier;
     FGameplayTag Bestiary;
-    TSubclassOf<UMythicGameplayAbility> Attack;
+    bool bTrained;
     TConstArrayView<TSubclassOf<UGameplayEffect>> Effects;
     const UMythicNpcAffixPool *Affixes;
     float PartyHealth;

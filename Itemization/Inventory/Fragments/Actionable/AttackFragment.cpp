@@ -7,7 +7,9 @@
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimNotifyQueue.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 #include "GAS/Abilities/MythicNpcStrikeAbility.h"
+#endif
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
@@ -482,8 +484,10 @@ void UAttackFragment::OnItemActivated(UMythicItemInstance *ItemInstance) {
     }
 
     // The slot-gated NPC strike already consumes the equipped fragment. A second input grant could bypass that slot.
-    if (ASC->FindAbilitySpecFromClass(UMythicNpcStrikeAbility::StaticClass())
-        || !ShouldGrantAttackAbility(Runtime.AbilityHandle.IsValid())) return;
+    if (!ShouldGrantAttackAbility(Runtime.AbilityHandle.IsValid())) return;
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    if (ASC->FindAbilitySpecFromClass(UMythicNpcStrikeAbility::StaticClass())) return;
+#endif
     Runtime.AbilityHandle = GrantItemAbility(ASC, ItemInstance, AttackConfig.TriggerAbility, ShouldBindAbilityToGenericInput(ItemInstance));
     if (!Runtime.AbilityHandle.IsValid()) {
         UE_LOG(Myth, Error, TEXT("Failed to grant attack ability %s"), *GetNameSafe(AttackConfig.TriggerAbility));

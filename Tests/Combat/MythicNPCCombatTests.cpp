@@ -128,8 +128,21 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicNPCsCanFightTest::RunTest(const FString &Parameters) {
     const auto& Roles = MythicNpcSpawner::GetRoles();
     const auto* Kind = MythicNpcSpawner::GetKinds().RoleKind;
-    if (!TestTrue(TEXT("The role kind has an attack and a baseline"),
-        Kind && Kind->Body.Attack && !Kind->Body.Effects.IsEmpty())) return false;
+    if (!TestTrue(TEXT("The role kind attacks with equipped weapons and has a baseline"),
+        Kind && Kind->Body.bUseEquippedWeapon && !Kind->Body.Strike && !Kind->Body.Effects.IsEmpty())) return false;
+    FMythicNpcBody Preview = Kind->Body;
+    Preview.bUseEquippedWeapon = false;
+    TestTrue(TEXT("A peaceful role needs no attack"), Preview.IsValid(true) && !Preview.HasAttack());
+    Preview.StrikeTags.AddTag(ACTION_REACH_MELEE);
+    TestFalse(TEXT("A missing natural attack cannot supply action tags"), Preview.IsValid(true));
+    for (const auto &Definition : MythicNpcSpawner::GetKinds().Definitions) {
+        const auto &Body = Definition->Body;
+        if (!Body.Strike) continue;
+        TestTrue(Definition->GetName() + TEXT(" classifies the reach of its own strike"), Body.StrikeTags.HasTag(ACTION_REACH));
+        Preview = Body;
+        Preview.bUseEquippedWeapon = true;
+        TestFalse(TEXT("A natural attack and an equipped weapon cannot both own a strike"), Preview.IsValid(false));
+    }
     for (const auto& Job : Roles.Assignments) {
         const auto* Role = Roles.Find(Job.Role);
         if (!Role || !Role->CanFight()) continue;
@@ -1182,7 +1195,7 @@ bool ExerciseMassStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
     const auto &Relations = Living.GetKindRelations();
     const auto &Kinds = Living.GetKindDefinitions();
     const auto *Hunter = Kinds.FindByPredicate([&](const auto &Kind) {
-        return Kind->Profile.Habitat == EMythicNpcHabitat::Wild && Kind->Body.Attack && Kind->Body.Strike
+        return Kind->Profile.Habitat == EMythicNpcHabitat::Wild && Kind->Body.Strike
             && Relations.Hunts(Relations.Find(Kind->Profile.KindTag));
     });
     if (!Test.TestTrue(TEXT("The catalog contains a wild hunter"), Hunter != nullptr)) return false;

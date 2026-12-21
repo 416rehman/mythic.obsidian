@@ -2,7 +2,6 @@
 
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "Engine/World.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
 #include "Mass/EntityFragments.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Fragments/MythicTravelerFragment.h"
@@ -341,8 +340,7 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
             Agent.RoamRadius = FMath::Min(Agent.RoamRadius, Habitat->LivestockRadius);
             continue;
         }
-        const auto* Attack = Body.Attack.GetDefaultObject();
-        if (!Attack) continue;
+        if (!Body.HasAttack()) continue;
         if (Body.Strike) {
             Fight.NaturalWindup = Body.Windup;
             Fight.Reach = Body.Reach * Animation.Scale;
@@ -358,7 +356,7 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
             if (!Base) Base = &Baselines.Add(Kind, FMythicCombatPresentationProjectionRules::EstimateStartingPressure(World, Body.Effects));
             Fight.StartingPressure = static_cast<float>(*Base * Scale.HealthMult * Scale.DamageMult);
         }
-        Fight.bRanged = Attack->GetAssetTags().HasTag(Decisions.RangedReach);
+        Fight.bRanged = Body.StrikeTags.HasTag(Decisions.RangedReach);
     }
     if (Views) {
         for (const auto Entity : Entities) Views->Publish(Manager, Living, Entity);
