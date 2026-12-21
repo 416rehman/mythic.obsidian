@@ -16,6 +16,15 @@ enum class EMythicLifePhase : uint8 {
     Dead
 };
 
+/** Server combat strain recovers between hits, including time spent away from the world. */
+struct MYTHIC_API FMythicStrainSample {
+    double WrittenAt = 0.;
+    float Value = 0.f;
+
+    float Read(double Now) const;
+    void Add(float Amount, double Now);
+};
+
 /** Authority life state for any entity, stored in Combat and mirrored into Mass condition fragments. */
 struct MYTHIC_API FMythicEntityLifeState {
     EMythicLifePhase Phase = EMythicLifePhase::Alive;

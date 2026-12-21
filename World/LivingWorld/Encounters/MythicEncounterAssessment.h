@@ -630,6 +630,7 @@ namespace MythicEncounter {
 
     MYTHIC_API float VictimStrain(float HealthLostFraction, const FMythicEncounterTuning &Tuning);
     MYTHIC_API float AttackerStrain(float HealthRemovedFraction, bool bLethal, const FMythicEncounterTuning &Tuning);
+    inline float AddStrain(float Current, float Amount) { return FMath::Min(1.f, Current + Amount); }
     MYTHIC_API float DecayStrain(float Strain, double ElapsedSeconds, const FMythicEncounterTuning &Tuning);
     MYTHIC_API float HerdThreatFromWound(float HealthLostFraction, const FMythicEncounterTuning &Tuning);
 }

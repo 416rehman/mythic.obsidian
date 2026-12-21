@@ -3,7 +3,6 @@
 
 #include "CoreMinimal.h"
 #include "AbilitySystemComponent.h"
-#include "GameplayEffect.h"
 #include "MassAbilityResourceSample.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "MythicAttributeSet_Life.generated.h"
@@ -26,15 +25,6 @@ enum class EMythicLethalOutcome : uint8 {
     Die
 };
 
-UCLASS(NotBlueprintable)
-class UMythicGE_EncounterStrain final : public UGameplayEffect {
-    GENERATED_BODY()
-
-public:
-    UMythicGE_EncounterStrain();
-    static void Apply(UAbilitySystemComponent &ASC, float Value);
-};
-
 UCLASS()
 class MYTHIC_API UMythicAttributeSet_Life : public UMythicAttributeSet {
     GENERATED_BODY()
@@ -55,11 +45,6 @@ protected:
     /** Non-replicated healing meta attribute converted into a positive Health delta after resolution. */
     UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData Healing;
-
-    /** Authority-only shock of dealing or receiving a direct hit. The Clock projects recovery between writes. */
-    UPROPERTY(Transient)
-    FGameplayAttributeData EncounterStrain;
-    double StrainWrittenAt = 0.;
 
     friend class UMythicLifeComponent;
     TWeakObjectPtr<UMythicLifeComponent> HealthBody;
@@ -96,10 +81,6 @@ public:
     virtual void PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) override;
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, Damage);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, Healing);
-    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, EncounterStrain);
-
-    float ReadEncounterStrain(double Now) const;
-    static void AddEncounterStrain(UAbilitySystemComponent &ASC, float Amount, double Now);
 
     UFUNCTION()
     virtual void OnRep_MaxHealth(const FGameplayAttributeData &OldMaxHealth);

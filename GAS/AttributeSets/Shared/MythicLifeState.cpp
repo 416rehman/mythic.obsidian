@@ -15,6 +15,7 @@
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 
 namespace {
 FMythicConditionFragment *FindConditionFragment(UWorld &World, const MythicCombat::FLifeStore::FEntry &Entry) {
@@ -25,6 +26,16 @@ FMythicConditionFragment *FindConditionFragment(UWorld &World, const MythicComba
     }
     return Mass->GetEntityManager().GetFragmentDataPtr<FMythicConditionFragment>(Resolved);
 }
+}
+
+float FMythicStrainSample::Read(double Now) const {
+    return Now > WrittenAt ? MythicEncounter::DecayStrain(Value, Now - WrittenAt, MythicEncounter::GetTuning()) : Value;
+}
+
+void FMythicStrainSample::Add(float Amount, double Now) {
+    if (!(Amount > 0.f) || !FMath::IsFinite(Amount) || !FMath::IsFinite(Now) || Now < WrittenAt) return;
+    Value = MythicEncounter::AddStrain(Read(Now), Amount);
+    WrittenAt = Now;
 }
 
 bool FMythicLifeRules::CanReviveTarget(const bool bTargetDowned, const bool bReviverDowned) {

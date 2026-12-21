@@ -8,7 +8,6 @@
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
@@ -17,7 +16,6 @@
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
-#include "AbilitySystemGlobals.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "MassMovementFragments.h"
@@ -283,12 +281,10 @@ bool UMythicLivingWorldSubsystem::RecordPredation(AMythicNpcHusk& Predator, cons
     return Body.AdjustNeeds({FMythicMetabolism::PredationMeal(Body.GetSurvivalValues().Nourishment.Maximum)});
 }
 
-void UMythicLivingWorldSubsystem::RecordEncounterDamage(UAbilitySystemComponent &Attacker, UAbilitySystemComponent &Defender,
-                                                        float HealthLost, float MaximumHealth, float Weight, bool bLethal) {
-    AActor *Source = Attacker.GetAvatarActor();
-    AActor *Victim = Defender.GetAvatarActor();
+void UMythicLivingWorldSubsystem::RecordEncounterDamage(const AActor *Source, const AActor *Victim, float HealthLost,
+                                                        float MaximumHealth, float Weight, bool bLethal) {
     UWorld *World = GetWorld();
-    if (!World || !Source || !Victim || Source == Victim || Source->GetWorld() != World || Victim->GetWorld() != World
+    if (!World || !IsValid(Source) || !IsValid(Victim) || Source == Victim || Source->GetWorld() != World || Victim->GetWorld() != World
         || !Victim->HasAuthority() || !IsSystemActive() || HealthLost <= 0.f || Weight <= 0.f) return;
 
     const auto SourceId = MythicCurrency::ResolveEntityId(Source);
@@ -297,9 +293,8 @@ void UMythicLivingWorldSubsystem::RecordEncounterDamage(UAbilitySystemComponent 
     const auto Entity = FMythicLifeRules::ResolveMassEntity(World, Victim);
     const double Now = UMythicClockSubsystem::Now(*World);
     const MythicEncounter::FWound Wound(HealthLost, MaximumHealth, Weight, bLethal);
-    UMythicAttributeSet_Life::AddEncounterStrain(Attacker, Wound.Attacker, Now);
-    if (!IsValid(Victim) || Defender.GetAvatarActor() != Victim || MythicCurrency::ResolveEntityId(Victim) != VictimId) return;
-    UMythicAttributeSet_Life::AddEncounterStrain(Defender, Wound.Victim, Now);
+    if (auto *Attacker = UMythicLifeComponent::FindHealthComponent(Source)) Attacker->AddEncounterStrain(Wound.Attacker, Now);
+    if (auto *Defender = UMythicLifeComponent::FindHealthComponent(Victim)) Defender->AddEncounterStrain(Wound.Victim, Now);
 
     auto *Mass = Entity.IsSet() ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
     if (!Mass) return;
@@ -310,11 +305,10 @@ void UMythicLivingWorldSubsystem::RecordEncounterDamage(UAbilitySystemComponent 
     if (auto *Member = Manager.GetFragmentDataPtr<FMythicHabitatFragment>(Entity)) Member->RememberWound(Wound.HerdThreat);
 }
 
-float UMythicLivingWorldSubsystem::ReadRecentEncounterStrain(const AActor &Actor, const UAbilitySystemComponent *ASC) const {
+float UMythicLivingWorldSubsystem::ReadRecentEncounterStrain(const AActor &Actor) const {
     const UWorld *World = Actor.GetWorld();
     if (!World || World != GetWorld() || !Actor.HasAuthority()) return 0.f;
-    if (!ASC) ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(&Actor);
-    const auto *Life = ASC && ASC->GetAvatarActor() == &Actor ? ASC->GetSet<UMythicAttributeSet_Life>() : nullptr;
+    const auto *Life = UMythicLifeComponent::FindHealthComponent(&Actor);
     return Life ? Life->ReadEncounterStrain(UMythicClockSubsystem::Now(*World)) : 0.f;
 }
 

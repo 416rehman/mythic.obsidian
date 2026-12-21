@@ -48,7 +48,6 @@ bool UMythicGE_RestoreCondition::IsNeutralWrite(const FGameplayEffectModCallback
 TConstArrayView<FGameplayAttribute> UMythicRestoreAttributes::WritableAttributes() {
     static const auto Keys = [] {
         TArray<FGameplayAttribute> Attributes;
-        Attributes.Add(UMythicAttributeSet_Life::GetEncounterStrainAttribute());
         Attributes.Append(UMythicAttributeSet_Defense::GetBuildupAttributes());
         Attributes.Add(UMythicAttributeSet_Survival::GetNourishmentDecayRateAttribute());
         Attributes.Add(UMythicAttributeSet_Survival::GetHydrationDecayRateAttribute());
@@ -149,7 +148,7 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFai
     MaxStamina = FMath::Max(0.f, Utility->GetMaxStamina());
     Stamina = {Body->GetCurrentStamina(), FMath::Max(0.f, Utility->GetStaminaRegenRate())};
     MovementMultiplier = FMath::Max(0.f, Utility->GetMovementSpeedMultiplier());
-    Strain = LifeSet->ReadEncounterStrain(WrittenAt);
+    Strain = Body->ReadEncounterStrain(WrittenAt);
     EffectivePressure = static_cast<float>(ASC.GetCachedEffectivePressure(ASC.GetWorld(), ASC.GetAvatarActor()));
     const auto Attributes = UMythicAttributeSet_Defense::GetBuildupAttributes();
     for (int32 Index = 0; Index < Attributes.Num(); ++Index) {
@@ -185,7 +184,8 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
     const auto SetGauge = [&Spec](const FGameplayAttribute &Attribute, float Value) {
         Spec.Data->SetSetByCallerMagnitude(Attribute.GetUProperty()->GetFName(), Value);
     };
-    const FMythicStatusProjection Projection(*this, FMath::Max(0., UMythicClockSubsystem::Now(*World) - WrittenAt));
+    const double Now = UMythicClockSubsystem::Now(*World);
+    const FMythicStatusProjection Projection(*this, FMath::Max(0., Now - WrittenAt));
     const double Elapsed = Projection.Elapsed;
     auto *Game = World->GetGameInstance();
     const auto *Husk = Cast<AMythicNpcHusk>(ASC.GetAvatarActor());
@@ -199,7 +199,6 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
         SetGauge(Survival->GetHydrationDecayRateAttribute(), -Initial.Hydration.PerSecond);
     }
     if (IsSet()) {
-        SetGauge(LifeSet->GetEncounterStrainAttribute(), MythicEncounter::DecayStrain(Strain, Elapsed, MythicEncounter::GetTuning()));
         const auto Attributes = Defense->GetBuildupAttributes();
         const float Decay = GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond;
         for (int32 Index = 0; Index < Attributes.Num(); ++Index) {
@@ -221,13 +220,12 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
         if (!Body->CommitShield(Projection.Shield) || ConditionSubject(ASC) != Subject) return false;
         if (!Body->CommitStamina(Recovered) || ConditionSubject(ASC) != Subject) return false;
     }
-    if (Body) {
-        Body->LastStrike = {};
-        Body->StrikesTaken = IsSet() ? StrikesTaken : 0;
-        Body->RestoreLifeState(Life, UMythicClockSubsystem::Now(*World));
-    }
+    Body->EditStrain() = {Now, IsSet() ? MythicEncounter::DecayStrain(Strain, Elapsed, MythicEncounter::GetTuning()) : 0.f};
+    Body->LastStrike = {};
+    Body->StrikesTaken = IsSet() ? StrikesTaken : 0;
+    Body->RestoreLifeState(Life, Now);
     auto *MutableDefense = const_cast<UMythicAttributeSet_Defense *>(Defense);
-    if (!MutableDefense->RestoreControl(Recovery, UMythicClockSubsystem::Now(*World)) || ConditionSubject(ASC) != Subject) return false;
+    if (!MutableDefense->RestoreControl(Recovery, Now) || ConditionSubject(ASC) != Subject) return false;
     if (Statuses.IsEmpty()) return true;
     const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
     if (!Registry) return false;

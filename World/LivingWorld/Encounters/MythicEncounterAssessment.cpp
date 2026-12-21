@@ -41,7 +41,7 @@ FMythicEncounterCondition MythicEncounter::ReadCondition(const AActor &Actor, co
     Vitals.HealthFraction = Life->GetHealthNormalized();
     Vitals.StaminaFraction = Stamina.Maximum > 0.f ? Stamina.Read(UMythicClockSubsystem::Now(*Actor.GetWorld())) / Stamina.Maximum : 1.f;
     Vitals.bShowsFire = ASC && ASC->HasAnyMatchingGameplayTags(UMythicDecisionSettings::Get().FireSignals);
-    Vitals.Strain = LivingWorld ? LivingWorld->ReadRecentEncounterStrain(Actor, ASC) : 0.0f;
+    Vitals.Strain = LivingWorld ? LivingWorld->ReadRecentEncounterStrain(Actor) : 0.f;
     if (const UMythicAbilitySystemComponent *MythicASC = Cast<UMythicAbilitySystemComponent>(ASC)) {
         Vitals.EffectivePressure = MythicASC->GetCachedEffectivePressure(&Actor, &Actor);
     }

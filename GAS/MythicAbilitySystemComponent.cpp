@@ -415,7 +415,6 @@ void UMythicAbilitySystemComponent::NotifyAttributeChangedForPressure(
     if (Attribute == UMythicAttributeSet_Life::GetHealthChangeAttribute()
         || Attribute == UMythicAttributeSet_Life::GetDamageAttribute()
         || Attribute == UMythicAttributeSet_Life::GetHealingAttribute()
-        || Attribute == UMythicAttributeSet_Life::GetEncounterStrainAttribute()
         || Attribute == UMythicAttributeSet_Defense::GetShieldChangeAttribute()
         || Attribute == UMythicAttributeSet_Survival::GetNourishmentChangeAttribute()
         || UMythicAttributeSet_Defense::GetBuildupAttributes().Contains(Attribute)) {

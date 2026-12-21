@@ -26,6 +26,8 @@
 #include "MassNavigationSubsystem.h"
 #include "MassProcessingContext.h"
 #include "Misc/ScopeExit.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "Settings/MythicSessionSettings.h"
 #include "UObject/StrongObjectPtr.h"
 
@@ -581,6 +583,19 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
         }
         const auto PaidSample = Manager.GetFragmentDataChecked<FMythicPlayerValuesFragment>(Entity).Stamina;
         TestTrue(TEXT("Mass records the actual charge"), FMath::IsNearlyEqual(PaidSample.Value, Before - Paid));
+
+        const auto &Tuning = MythicEncounter::GetTuning();
+        const double Now = UMythicClockSubsystem::Now(*PlayerWorld);
+        const float Wound = MythicEncounter::VictimStrain(0.5f, Tuning);
+        Vitals->AddEncounterStrain(Wound, Now);
+        const auto &Strain = Manager.GetFragmentDataChecked<FMythicPlayerValuesFragment>(Entity).Strain;
+        TestTrue(TEXT("the player's Mass entity received the wound"), Strain.Value > 0.f && Strain.WrittenAt == Now);
+        const float Stored = Strain.Value;
+        const double Later = Now + Tuning.Strain.RecoverySeconds * Stored * 0.5;
+        const float Expected = MythicEncounter::DecayStrain(Stored, Later - Now, Tuning);
+        TestEqual(TEXT("checking recovery leaves the wound in place"), Vitals->ReadEncounterStrain(Later), Expected);
+        TestEqual(TEXT("the original strain remains available"), Vitals->ReadEncounterStrain(Now), Stored);
+
         const float Radius = Pawn->GetCapsuleComponent()->GetScaledCapsuleRadius();
         TestEqual(TEXT("the obstacle fits the player's capsule"),
                   Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Entity).Radius, Radius);
@@ -605,6 +620,7 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
         TestTrue(TEXT("changing the movement archetype preserves the balance"), Vitals->GetStaminaSample() == PaidSample);
         Presentation->AuthorityDeactivateEmbodiment();
         TestTrue(TEXT("unbinding retains the last balance for handoff"), Vitals->GetStaminaSample() == PaidSample);
+        TestEqual(TEXT("leaving Mass keeps the original strain and recovery time"), Vitals->ReadEncounterStrain(Later), Expected);
         TestFalse(TEXT("the retired generation leaves Mass"), Manager.IsEntityValid(Entity));
         TestFalse(TEXT("the retired generation leaves the grid"), InGrid());
     }, Registry));

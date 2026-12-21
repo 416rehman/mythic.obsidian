@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "AI/MythicTags_AI.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "AbilitySystemComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -540,7 +541,7 @@ bool FMythicPressureSnapshotCacheInvalidationTest::RunTest(
     UMythicAttributeSet_Life::SeedHealth(*ASC, 250.0f);
     UMythicAttributeSet_Defense::SeedShield(*ASC, 25.0f);
     if (!Vitals->TrySpendStamina(60.f)) return false;
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetEncounterStrainAttribute(), 0.4f);
+    Vitals->AddEncounterStrain(0.4f, UMythicClockSubsystem::Now(*World));
     if (!Vitals->AdjustNeeds({-40.f})) return false;
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetBurnBuildupAttribute(), 15.0f);
     TestTrue(TEXT("volatile vital and buildup updates preserve the pressure cache"),

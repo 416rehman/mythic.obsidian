@@ -39,7 +39,6 @@ class AMythicPlayerState;
 struct FMassEntityView;
 struct FMythicLivingWorldCapture;
 struct FMythicConditionFragment;
-class UAbilitySystemComponent;
 class UInventoryProfile;
 class UDataTable;
 class UMythicCausalFabric;
@@ -139,9 +138,8 @@ public:
     bool ReadNpcNeeds(FMassEntityHandle Entity, const FMythicEntityId &Expected, float &Hunger, float &Thirst) const;
     bool CanRespond(const FMassEntityView& View, const FMythicEntityId& Expected, double Now) const;
     bool ReadNpcNeeds(const FMassEntityView &View, const FMythicEntityId &Expected, double Now, float &Hunger, float &Thirst) const;
-    void RecordEncounterDamage(UAbilitySystemComponent &Attacker, UAbilitySystemComponent &Defender,
-                               float HealthLost, float MaximumHealth, float Weight, bool bLethal);
-    float ReadRecentEncounterStrain(const AActor &Actor, const UAbilitySystemComponent *ASC = nullptr) const;
+    void RecordEncounterDamage(const AActor *Source, const AActor *Victim, float HealthLost, float MaximumHealth, float Weight, bool bLethal);
+    float ReadRecentEncounterStrain(const AActor &Actor) const;
     TConstArrayView<const FMythicNpcProfile *> FindWildKinds(EMythicBiome Biome) const;
     TConstArrayView<const FMythicNpcProfile *> GetDomesticKinds() const { return Kinds->Domestic; }
     uint64 AllocatePackId() { return NextPackId++; }

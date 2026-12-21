@@ -1043,6 +1043,20 @@ FMythicPlayerValuesFragment *UMythicLifeComponent::FindPlayerValues() const {
     return Manager.IsEntityActive(PlayerValuesEntity) ? Manager.GetFragmentDataPtr<FMythicPlayerValuesFragment>(PlayerValuesEntity) : nullptr;
 }
 
+FMythicStrainSample &UMythicLifeComponent::EditStrain() {
+    if (auto *Values = FindPlayerValues()) return Values->Strain;
+    return DetachedStrain;
+}
+
+float UMythicLifeComponent::ReadEncounterStrain(double Now) const {
+    const auto *Values = FindPlayerValues();
+    return (Values ? Values->Strain : DetachedStrain).Read(Now);
+}
+
+void UMythicLifeComponent::AddEncounterStrain(float Amount, double Now) {
+    if (const auto *Owner = GetOwner(); Owner && Owner->HasAuthority()) EditStrain().Add(Amount, Now);
+}
+
 FMassAbilityResourceSample UMythicLifeComponent::GetHealthSample() const {
     if (const auto *Values = FindPlayerValues()) return Values->Health;
     return HealthSample;
@@ -1466,16 +1480,14 @@ void UMythicLifeComponent::MarkInCombat() {
     if (!AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_INCOMBAT)) {
         SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_INCOMBAT, true);
     }
+    auto *Clock = CombatTagDuration > 0.f ? UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld()) : nullptr;
+    const double Until = Clock ? Clock->GetWorldTime() + CombatTagDuration : 0.;
+    // An area attack can hit many targets at the same Clock instant.
+    if (CombatTagDeadlineHandle && LifeState.InCombatUntil == Until) return;
     UMythicClockSubsystem::CancelHandle(GetWorld(), CombatTagDeadlineHandle);
-    LifeState.InCombatUntil = 0.0;
-    const double Duration = static_cast<double>(CombatTagDuration);
-    if (Duration > 0.0) {
-        if (UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr) {
-            LifeState.InCombatUntil = Clock->GetWorldTime() + Duration;
-            CombatTagDeadlineHandle = Clock->ScheduleAt(
-                LifeState.InCombatUntil,
-                FSimpleDelegate::CreateUObject(this, &ThisClass::ClearInCombat));
-        }
+    LifeState.InCombatUntil = Until;
+    if (Clock) {
+        CombatTagDeadlineHandle = Clock->ScheduleAt(Until, FSimpleDelegate::CreateUObject(this, &ThisClass::ClearInCombat));
     }
     SyncLifeState();
 }

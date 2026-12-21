@@ -274,7 +274,9 @@ public:
 
     float MovementScale(float Multiplier, float Slow, bool bHasted, bool bSprinting) const;
 
-    // ---- Combat state ----
+    float ReadEncounterStrain(double Now) const;
+    void AddEncounterStrain(float Amount, double Now);
+
     // Fast travel, mounts and the HUD share one replicated state. Only another hit refreshes the deadline.
     UFUNCTION(BlueprintCallable, Category = "Mythic|Combat")
     void MarkInCombat();
@@ -363,6 +365,8 @@ protected:
     friend class UMythicPlayerRegistrySubsystem;
     friend class FMythicVitalSchedule;
     void CancelVitalEffects();
+    FMythicStrainSample DetachedStrain;
+    FMythicStrainSample &EditStrain();
     FMassEntityHandle PlayerValuesEntity;
     FMythicPlayerValuesFragment *FindPlayerValues() const;
     bool CommitHealth(float Value, const FGameplayEffectContextHandle &Context = {});

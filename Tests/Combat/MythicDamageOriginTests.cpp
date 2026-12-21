@@ -127,7 +127,6 @@ bool CheckDamageConsumers(FAutomationTestBase &Test, UWorld *World) {
     const auto *PeriodicRule = Origins.Find(GAS_HIT_PERIODIC);
     if (!Test.TestTrue(TEXT("shipped DirectWeapon and Periodic rules exist"), DirectRule && PeriodicRule)) return false;
 
-    VictimASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetEncounterStrainAttribute(), 0.f);
     const auto *Life = VictimASC->GetSet<UMythicAttributeSet_Life>();
     // Recovery during the interval can hide part of the wound.
     float PeriodicHealthLost = 0.f;
@@ -150,7 +149,7 @@ bool CheckDamageConsumers(FAutomationTestBase &Test, UWorld *World) {
              FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Poison->GrantedStateTag.GetSingleTagContainer()))) {
         VictimASC->RemoveActiveGameplayEffect(Handle);
     }
-    const float PeriodicStrain = VictimASC->GetNumericAttribute(UMythicAttributeSet_Life::GetEncounterStrainAttribute());
+    const float PeriodicStrain = Living->ReadRecentEncounterStrain(*Victim);
     Test.TestTrue(TEXT("periodic poison tick dealt health damage"), PeriodicHealthLost > 0.f);
     Test.TestTrue(TEXT("periodic hit feeds LivingWorld encounter strain according to EncounterStrainWeight"), PeriodicStrain > 0.f);
     const auto CheckThreat = [&](const FMythicDamageOriginRules& Rule, float Lost) {
@@ -169,13 +168,12 @@ bool CheckDamageConsumers(FAutomationTestBase &Test, UWorld *World) {
     const float PeriodicThreat = Fight().ThreatAt(Clock->GetWorldTime());
     Test.TestTrue(TEXT("Poison remembers its source"), PoisonFocus == PeriodicAttacker->GetEntityId());
 
-    VictimASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetEncounterStrainAttribute(), 0.f);
     const float HealthBeforeEnv = Life->GetHealth();
     ApplyTypedHit(EnvAttacker, GAS_HIT_ENVIRONMENT);
     const float EnvHealthLost = HealthBeforeEnv - Life->GetHealth();
-    const float EnvStrain = VictimASC->GetNumericAttribute(UMythicAttributeSet_Life::GetEncounterStrainAttribute());
+    const float EnvStrain = Living->ReadRecentEncounterStrain(*Victim);
     Test.TestTrue(TEXT("environment hit dealt health damage"), EnvHealthLost > 0.f);
-    Test.TestEqual(TEXT("environment hit with zero EncounterStrainWeight adds no encounter strain"), EnvStrain, 0.f);
+    Test.TestEqual(TEXT("environmental damage leaves existing strain unchanged"), EnvStrain, PeriodicStrain);
     Test.TestTrue(TEXT("Environmental damage does not divert attention"), Fight().Focus == PoisonFocus
         && Fight().ThreatAt(Clock->GetWorldTime()) == PeriodicThreat);
 

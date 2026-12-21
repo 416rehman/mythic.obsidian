@@ -1164,7 +1164,7 @@ struct FApplication {
             else History.Add({Definition.StatusType, Trigger.NextState});
         }
         if (bPoise) {
-            State.Strain = FMath::Min(1.f, State.Strain + Poise.BreakStrain);
+            State.Strain = MythicEncounter::AddStrain(State.Strain, Poise.BreakStrain);
             MythicMassRowEvents::RecordForEntity(World, Target.Key.Entity, EMythicMassRowEventKind::Stagger, bHeavy ? 1 : 0, Duration);
         }
         return true;
@@ -1404,7 +1404,7 @@ void FCombat::HitPlayer(FMassEntityManager &Manager, AActor &Target, const FAtta
     const auto &Rules = GetDefault<UMythicCombatSettings>()->DamageOrigins.FindChecked(Attack.Origin);
     const MythicEncounter::FWound Wound(Result.Lost, Maximum, Rules.EncounterStrainWeight, Result.bKilled);
     Recovery.Apply(Body.State, Result.bKilled);
-    Body.State.Strain = FMath::Min(1.f, Body.State.Strain + Wound.Attacker);
+    Body.State.Strain = MythicEncounter::AddStrain(Body.State.Strain, Wound.Attacker);
     Body.State.Life.InCombatUntil = Now + GetDefault<UMythicLifeComponent>()->CombatTagDuration;
     if (!Body.Profile->Forecast(Body)) return;
     CommitHit(Manager, &Body, nullptr, &Target, &Attack, nullptr, Result.Intents, Result.Key, Result.bKilled);
@@ -1522,9 +1522,9 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
     const MythicEncounter::FWound Wound(Lost, Defender.MaxHealth, Rules.EncounterStrainWeight, bLethal);
     if (Lost > 0.f && !Target.bPractice) {
         if (Rules.bCountStrike && Defender.StrikesTaken < MAX_int32) ++Defender.StrikesTaken;
-        if (Body) Body->State.Strain = FMath::Min(1.f, Body->State.Strain + Wound.Attacker);
+        if (Body) Body->State.Strain = MythicEncounter::AddStrain(Body->State.Strain, Wound.Attacker);
         if (Receipt) Receipt->Strain = Wound.Attacker;
-        Defender.Strain = FMath::Min(1.f, Defender.Strain + Wound.Victim);
+        Defender.Strain = MythicEncounter::AddStrain(Defender.Strain, Wound.Victim);
     }
     const double CombatEnd = Defender.WrittenAt + GetDefault<UMythicLifeComponent>()->CombatTagDuration;
     if (Body) {

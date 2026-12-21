@@ -136,7 +136,6 @@ bool FMythicStatRosterTest::RunTest(const FString& Parameters) {
                       Stat->bCanBeAffixTarget);
         }
     };
-    CheckInternalStat(UMythicAttributeSet_Life::GetEncounterStrainAttribute());
     CheckInternalStat(UMythicAttributeSet_Survival::GetNourishmentDecayRateAttribute());
     CheckInternalStat(UMythicAttributeSet_Survival::GetHydrationDecayRateAttribute());
 

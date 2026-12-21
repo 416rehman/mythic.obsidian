@@ -214,7 +214,7 @@ void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffec
     float Threshold;
     if (bPoise) {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ResolvePoise);
-        const auto *Life = TargetASC->GetSet<UMythicAttributeSet_Life>();
+        const auto *Life = ShieldBody.Get();
         const float Strain = Life ? Life->ReadEncounterStrain(UMythicClockSubsystem::Now(*World)) : 0.f;
         Threshold = Rules.Threshold(GetPoise(), GetStrength(), GetArmor(), Strain, TargetASC->GetOwnedGameplayTags());
     } else {
@@ -275,7 +275,7 @@ void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffec
     }
     const bool bApplied = UMythicStatusRegistry::ApplyStatusEffect(TargetASC, Definition, Instigator, Causer, Duration, Handle);
     if (bPoise && bApplied) {
-        UMythicAttributeSet_Life::AddEncounterStrain(*TargetASC, Rules.BreakStrain, UMythicClockSubsystem::Now(*World));
+        if (auto *Life = ShieldBody.Get()) Life->AddEncounterStrain(Rules.BreakStrain, UMythicClockSubsystem::Now(*World));
         if (AActor *Avatar = TargetASC->GetAvatarActor()) {
             MythicMassRowEvents::RecordForActor(*Avatar, EMythicMassRowEventKind::Stagger, bBuckle ? 1 : 0, Duration);
         }

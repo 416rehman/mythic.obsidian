@@ -136,36 +136,8 @@ FMythicAttributeLimits UMythicAttributeSet_Life::GetFixedLimits(const FGameplayA
 
 TConstArrayView<FGameplayAttribute>
 UMythicAttributeSet_Life::GetStateAttributes() const {
-    static const FGameplayAttribute Attributes[] = {GetDamageAttribute(), GetHealingAttribute(), GetHealthChangeAttribute(), GetEncounterStrainAttribute()};
+    static const FGameplayAttribute Attributes[] = {GetDamageAttribute(), GetHealingAttribute(), GetHealthChangeAttribute()};
     return Attributes;
-}
-
-UMythicGE_EncounterStrain::UMythicGE_EncounterStrain() {
-    DurationPolicy = EGameplayEffectDurationType::Instant;
-    auto &Modifier = Modifiers.AddDefaulted_GetRef();
-    Modifier.Attribute = UMythicAttributeSet_Life::GetEncounterStrainAttribute();
-    Modifier.ModifierOp = EGameplayModOp::Override;
-    FSetByCallerFloat Caller;
-    Caller.DataName = Modifier.Attribute.GetUProperty()->GetFName();
-    Modifier.ModifierMagnitude = FGameplayEffectModifierMagnitude(Caller);
-}
-
-void UMythicGE_EncounterStrain::Apply(UAbilitySystemComponent &ASC, float Value) {
-    const auto *Effect = GetDefault<UMythicGE_EncounterStrain>();
-    FGameplayEffectSpec Spec(Effect, ASC.MakeEffectContext(), 1.f);
-    Spec.SetSetByCallerMagnitude(Effect->Modifiers[0].Attribute.GetUProperty()->GetFName(), Value);
-    ASC.ApplyGameplayEffectSpecToSelf(Spec);
-}
-
-float UMythicAttributeSet_Life::ReadEncounterStrain(double Now) const {
-    return MythicEncounter::DecayStrain(GetEncounterStrain(), Now - StrainWrittenAt, MythicEncounter::GetTuning());
-}
-
-void UMythicAttributeSet_Life::AddEncounterStrain(UAbilitySystemComponent &ASC, float Amount, double Now) {
-    const auto *Life = ASC.GetSet<UMythicAttributeSet_Life>();
-    if (!Life || !ASC.IsOwnerActorAuthoritative() || Amount <= 0.f) return;
-    const float Next = FMath::Min(1.f, Life->ReadEncounterStrain(Now) + Amount);
-    UMythicGE_EncounterStrain::Apply(ASC, Next);
 }
 
 void UMythicAttributeSet_Life::OnRep_MaxHealth(const FGameplayAttributeData &OldMaxHealth) {
@@ -352,9 +324,9 @@ void UMythicAttributeSet_Life::ReportMassHit(UAbilitySystemComponent &Source, co
     Context->SetDodged(Receipt.bDodged);
     if (Receipt.bDodged || Receipt.Dealt <= 0.f) return;
 
-    if (Receipt.Strain > 0.f) AddEncounterStrain(Source, Receipt.Strain, UMythicClockSubsystem::Now(*Avatar->GetWorld()));
-    if (!Pulse) {
-        if (auto *Life = UMythicLifeComponent::FindHealthComponent(Avatar)) Life->MarkInCombat();
+    if (auto *Life = UMythicLifeComponent::FindHealthComponent(Avatar)) {
+        if (Receipt.Strain > 0.f) Life->AddEncounterStrain(Receipt.Strain, UMythicClockSubsystem::Now(*Avatar->GetWorld()));
+        if (!Pulse) Life->MarkInCombat();
     }
     FMythicResolvedCombatTextEvent Text;
     Text.SourceActor = Avatar;
@@ -457,7 +429,7 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
         Event.Target = Instigator;
         ASC->HandleGameplayEvent(Tag, &Event);
     };
-    const auto RecordAcceptedDamage = [this, ASC, InstigatorASC, Data](float PreviousHealth, float DamageMagnitude,
+    const auto RecordAcceptedDamage = [this, ASC, Data](float PreviousHealth, float DamageMagnitude,
         float HealthLost, bool bLethal, bool bPeriodic, bool bDirectChange, AActor *Source, AActor *Victim,
         const FMythicGameplayEffectContext *Context, UMythicLifeComponent *VictimLife, bool bCountStrike,
         float ViolenceWeight, float StrainWeight, EMythicActionCategory ActionCategory) {
@@ -477,13 +449,13 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
                             ActionCategory, Context && (bPeriodic || Context->MassSource) ? Context->StatusSource : FMythicEntityId{});
                     }
                 }
-                if (Source && InstigatorASC && StrainWeight > 0.f) {
-                    if (auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(Victim->GetWorld())) {
-                        LivingWorld->RecordEncounterDamage(*InstigatorASC, *ASC, HealthLost, GetMaxHealth(), StrainWeight, bLethal);
-                    }
-                } else if (Context && Context->MassSource && StrainWeight > 0.f) {
+                if (StrainWeight > 0.f && Context && Context->MassSource) {
                     const MythicEncounter::FWound Wound(HealthLost, GetMaxHealth(), StrainWeight, bLethal);
-                    AddEncounterStrain(*ASC, Wound.Victim, UMythicClockSubsystem::Now(*Victim->GetWorld()));
+                    VictimLife->AddEncounterStrain(Wound.Victim, UMythicClockSubsystem::Now(*Victim->GetWorld()));
+                } else if (StrainWeight > 0.f && Source) {
+                    if (auto *Living = Victim->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+                        Living->RecordEncounterDamage(Source, Victim, HealthLost, GetMaxHealth(), StrainWeight, bLethal);
+                    }
                 }
             }
         }
@@ -665,10 +637,6 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
 
 void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) {
     Super::PostGameplayEffectExecute(Data);
-    if (Data.EvaluatedData.Attribute == GetEncounterStrainAttribute()) {
-        if (const UWorld *World = Data.Target.GetWorld()) StrainWrittenAt = UMythicClockSubsystem::Now(*World);
-        return;
-    }
     if (UMythicGE_RestoreCondition::IsNeutralWrite(Data)) return;
 
     const FGameplayEffectContextHandle &EffectContext = Data.EffectSpec.GetEffectContext();
@@ -726,7 +694,7 @@ void UMythicAttributeSet_Life::ResetForRespawn() {
     bOutOfHealth = false;
     if (UAbilitySystemComponent *ASC = GetOwningAbilitySystemComponent()) {
         if (ASC->IsOwnerActorAuthoritative()) {
-            if (GetEncounterStrain() > 0.f) UMythicGE_EncounterStrain::Apply(*ASC, 0.f);
+            if (auto *Body = HealthBody.Get()) Body->EditStrain() = {};
             UMythicLifeComponent::SetReplicatedStateTag(ASC, GAS_STATE_DYING, false);
             UMythicLifeComponent::SetReplicatedStateTag(ASC, GAS_STATE_DEAD, false);
 
