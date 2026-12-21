@@ -7,7 +7,8 @@
 #include "GameplayEffect.h"
 #include "GameplayModMagnitudeCalculation.h"
 #include "GAS/MythicAttributeProvenance.h"
-#include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
+#include "Itemization/Inventory/Fragments/FragmentTypes.h"
+#include "Itemization/Inventory/Fragments/ItemFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Stats/MythicStatDefinition.h"
@@ -120,19 +121,6 @@ FString BreakdownItemName(const UMythicItemInstance* Item) {
         return BreakdownObjectName(Item);
     }
     return Definition->Name.IsEmpty() ? BreakdownObjectName(Definition) : Definition->Name.ToString();
-}
-
-const UTalentDefinition* FindBreakdownTalent(const UTalentFragment& Fragment, const UGameplayAbility* Ability) {
-    if (!Ability) {
-        return nullptr;
-    }
-    for (const FTalentSpec& Spec : Fragment.TalentRuntimeReplicatedData.RolledTalents) {
-        const UTalentDefinition* Talent = Spec.TalentDef.Get();
-        if (Talent && Talent->AbilityDef.Ability.Get() == Ability->GetClass()) {
-            return Talent;
-        }
-    }
-    return nullptr;
 }
 
 FString BreakdownNumber(const float Value) {
@@ -396,12 +384,9 @@ FString DescribeEffectSource(const FGameplayEffectContextHandle& Context) {
     const UItemFragment* Fragment = Cast<UItemFragment>(Source);
     const UMythicItemInstance* Item = Fragment ? Fragment->GetOwningItemInstance() : Cast<UMythicItemInstance>(Source);
 
-    if (const UTalentFragment* TalentFragment = Cast<UTalentFragment>(Source)) {
-        if (const UTalentDefinition* Talent = FindBreakdownTalent(*TalentFragment, Ability)) {
-            const FString TalentName = Talent->Name.IsEmpty() ? BreakdownObjectName(Talent) : Talent->Name.ToString();
-            return Item ? FString::Printf(TEXT("talent %s on %s"), *TalentName, *BreakdownItemName(Item))
-                        : FString::Printf(TEXT("talent %s"), *TalentName);
-        }
+    if (const auto* Talent = Cast<UTalentDefinition>(Source)) {
+        const FString Name = Talent->Name.IsEmpty() ? BreakdownObjectName(Talent) : Talent->Name.ToString();
+        return FString::Printf(TEXT("talent %s"), *Name);
     }
     if (Item) {
         return Ability ? FString::Printf(TEXT("%s on %s"), *BreakdownObjectName(Ability), *BreakdownItemName(Item))

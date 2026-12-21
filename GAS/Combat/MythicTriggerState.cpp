@@ -3,11 +3,16 @@
 #include "Engine/World.h"
 #include "AbilitySystemGlobals.h"
 #include "AbilitySystemComponent.h"
+#include "GameplayEffect.h"
 #include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
+
+bool FMythicTriggerSpec::CanApplyToMass() const {
+    return TriggerEvent.IsValid() && StatusToApply.IsValid() && !EffectToApply;
+}
 
 const FMythicTriggerParty *FMythicTriggerParty::ResolveTarget(const FMythicTriggerSpec &Rule,
         const FMythicTriggerParty &Owner, const FMythicTriggerParty &Other) {
@@ -24,15 +29,17 @@ void FMythicTriggerParty::ReadActor(AActor &Actor) {
     if (auto *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(&Actor)) ASC->GetOwnedGameplayTags(Tags);
 }
 
-bool FMythicTriggerState::Bind(const UMythicGA_Triggered &Ability, FGuid Item, const FTalentSpec *SavedTalent) {
-    const FString Path = Ability.GetClass()->GetPathName();
+bool FMythicTriggerState::Bind(const UTalentDefinition &Definition, FGuid Item, const FTalentSpec &Talent) {
+    if (!Definition.HasSharedRules()) return false;
+    const auto Resolve = [&Talent](FGameplayTag Parameter, float Default) { return Talent.Resolve(Parameter, Default); };
+    return Bind(Definition.Triggers, Definition.GetPathName(), Resolve, Item, Talent.Progress);
+}
+
+bool FMythicTriggerState::Bind(TConstArrayView<FMythicTriggerSpec> Rules, const FString &Path,
+        TFunctionRef<float(FGameplayTag, float)> Value, FGuid Item, TConstArrayView<FMythicTalentProgress> Progress) {
     Grant = {Item, FName(Path)};
     Branch = GetTypeHash(Path);
     if (Item.IsValid()) Branch = HashCombine(Branch, GetTypeHash(Item));
-    const auto &Rules = Ability.Triggers;
-    const auto Value = [&](FGameplayTag Parameter, float Default) {
-        return SavedTalent ? SavedTalent->Resolve(Parameter, Default) : Ability.ResolveRolledValue(Parameter, Default);
-    };
     Listeners.Reserve(Rules.Num());
     Grants.Reserve(Rules.Num());
     for (const auto &Rule : Rules) {
@@ -44,8 +51,8 @@ bool FMythicTriggerState::Bind(const UMythicGA_Triggered &Ability, FGuid Item, c
         const float Seconds = Value(Rule.DurationParameter, Rule.Duration);
         Listeners.Add({Event, Handle, {Value(Rule.ChanceParameter, Rule.Chance), Value(Rule.RadiusParameter, Rule.Radius),
             FMath::IsFinite(Seconds) && Seconds > 0.f ? Seconds : 0.f}});
-        if (!SavedTalent || !SavedTalent->Progress.IsValidIndex(Index)) continue;
-        const auto &Prior = SavedTalent->Progress[Index];
+        if (!Progress.IsValidIndex(Index)) continue;
+        const auto &Prior = Progress[Index];
         if (Prior.Event == Event && !Grants.Restore(Handle, Event, {Prior.ReadyAt, Prior.Count})) return false;
     }
     return true;

@@ -712,7 +712,7 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
         *Action.ToString(), Before.Health.Value, After.Health.Value, Delivered, Fixture.Living->FindHusk(Target.Entity) != nullptr));
     auto *Talent = LoadObject<UTalentDefinition>(nullptr,
         TEXT("/Game/Mythic/Itemization/Talents/Talent_SunderChant.Talent_SunderChant"));
-    if (!Test.TestTrue(TEXT("The equipped talent has a runtime ability"), Talent && Talent->AbilityDef.Ability)) return false;
+    if (!Test.TestTrue(TEXT("The equipped talent has a shared rule"), Talent && Talent->HasSharedRules())) return false;
     auto *Item = MythicNpcPossessionTests::CreateGift(*Fixture.Game, *Fixture.Controller, GetTypeHash(Target.Id));
     if (!Test.TestNotNull(TEXT("Issue a wearable item"), Item)) return false;
     UTalentFragment *Source = nullptr;
@@ -723,7 +723,7 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
     auto &Rolls = Source->TalentRuntimeReplicatedData.RolledTalents;
     Rolls.Reset();
     FRandomStream Roll(GetTypeHash(Item->GetItemInstanceGuid()));
-    Rolls.Emplace(Talent->AbilityDef, Talent, Roll);
+    Rolls.Emplace(*Talent, Roll);
     auto &Inventory = *Fixture.Player->GetEquipmentInventory();
     const int32 Slot = MythicNpcPossessionTests::FindSlot(Inventory, *Item, EMythicInventorySlotDomain::Equipment);
     if (!Test.TestTrue(TEXT("Equipping Sunder Chant listens without a GAS grant"),
@@ -980,7 +980,7 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
     if (!Test.TestEqual(TEXT("All equipped talents return"), Resident->Gear->Talents.Num(), Granted.Num())) return false;
     for (int32 Index = 0; Index < Granted.Num(); ++Index) {
         const auto &Talent = Resident->Gear->Talents[Index];
-        if (!Test.TestTrue(TEXT("The talent is still on the same item"), Talent.Item == Granted[Index] && Talent.Ability.IsValid())) return false;
+        if (!Test.TestTrue(TEXT("The talent is still on the same item"), Talent.Item == Granted[Index] && Talent.Definition.IsValid())) return false;
     }
     for (const auto &Pair : Rolls) {
         const auto *Restored = Resident->Gear->Stats.Candidates.Find(Pair.Key);

@@ -4,7 +4,6 @@
 #include "System/MythicAssetManager.h"
 #include "AssetRegistry/IAssetRegistry.h"
 
-#include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
@@ -63,7 +62,7 @@ bool FMythicTalentContentTest::RunTest(const FString &Parameters) {
             }
             ++TotalEntries;
 
-            TestTrue(*FString::Printf(TEXT("%s carries a payload"), *Where), Talent->HasAnyPayload());
+            TestTrue(*FString::Printf(TEXT("%s carries a payload"), *Where), Talent->HasSharedRules());
             TestFalse(*FString::Printf(TEXT("%s is named"), *Where), Talent->Name.IsEmpty());
 
             const FString TalentName = Talent->GetName();
@@ -94,16 +93,15 @@ bool FMythicTalentContentTest::RunTest(const FString &Parameters) {
                 SearchFrom = Close + 1;
             }
 
-            if (!Talent->AbilityDef.Ability) {
-                continue;
-            }
-            const UMythicGA_Triggered *Proc = Cast<UMythicGA_Triggered>(Talent->AbilityDef.Ability->GetDefaultObject());
-            if (!TestTrue(*FString::Printf(TEXT("%s has rules for both players and NPCs"), *TalentName),
-                    Proc && !Proc->Triggers.IsEmpty())) continue;
-            for (int32 ClauseIndex = 0; ClauseIndex < Proc->Triggers.Num(); ++ClauseIndex) {
-                const FMythicTriggerSpec &Spec = Proc->Triggers[ClauseIndex];
+            for (int32 ClauseIndex = 0; ClauseIndex < Talent->Triggers.Num(); ++ClauseIndex) {
+                const FMythicTriggerSpec &Spec = Talent->Triggers[ClauseIndex];
                 TestTrue(*FString::Printf(TEXT("%s clause %d can run without a granted ability"),
                                           *TalentName, ClauseIndex), Spec.CanApplyToMass());
+                if (Spec.DurationParameter.IsValid()) {
+                    const auto *Range = Talent->AbilityDef.ParameterRolls.Find(Spec.DurationParameter);
+                    TestTrue(*FString::Printf(TEXT("%s shows fractional seconds for a continuous duration"), *TalentName),
+                             Range && (Range->bWholeNumber || Range->DisplayDecimals > 0));
+                }
                 if (Spec.StatusToApply.IsValid()) {
                     TestTrue(*FString::Printf(TEXT("%s clause %d names a status the registry can apply"),
                                               *TalentName, ClauseIndex),

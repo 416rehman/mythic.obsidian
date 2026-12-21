@@ -5,7 +5,6 @@
 #include "Algo/Reverse.h"
 #include "GameplayEffectAggregator.h"
 #include "GameModes/MythicCheatManager.h"
-#include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
@@ -312,12 +311,12 @@ struct FTalentTransfer {
         const FAbilitySetSource Slot{Item, Set.Get()};
         if (!Item.IsValid() || !Gear.CanApplyWornEffects()) return false;
         const auto &Copies = Talents.TalentRuntimeReplicatedData.RolledTalents;
-        if (Talents.CountListeners(ASC) != Copies.Num() || !Talents.TalentRuntimeServerOnlyData.CustomAbilities.IsEmpty()) return false;
+        if (Talents.CountListeners(ASC) != Copies.Num()) return false;
         for (const auto &Copy : Copies) {
             const auto *Def = Copy.TalentDef.Get();
             if (!Def) return false;
             const auto &Grant = Def->AbilityDef;
-            const auto *Rule = FMythicReactionProjection::SingleRule(Grant, Error);
+            const auto *Rule = FMythicReactionProjection::SingleRule(*Def, Error);
             FMythicReactionProjection Projected;
             const FName Key(*Def->GetPathName(), Expected.Num() + 1);
             if (!Rule || !Projected.Translate(*Rule, Error) || !Projected.ReadRolls(Grant, Copy, Rolls.Add(Key), Error)) return false;

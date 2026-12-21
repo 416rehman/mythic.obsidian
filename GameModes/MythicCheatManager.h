@@ -99,11 +99,6 @@ public:
     UFUNCTION(Exec)
     void MythListTalents();
 
-    // Grants a talent's ability directly, so its verb can be exercised without farming a Rare-or-better drop
-    // that happens to roll it.
-    UFUNCTION(Exec)
-    void MythGiveTalent(const FString &TalentName);
-
     UFUNCTION(Exec)
     void MythListRunes();
 

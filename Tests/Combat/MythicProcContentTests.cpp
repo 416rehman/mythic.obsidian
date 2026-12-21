@@ -5,7 +5,6 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "GameplayTagsManager.h"
 
-#include "GAS/Abilities/MythicGA_Triggered.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -28,28 +27,19 @@ bool FMythicProcContentTest::RunTest(const FString &Parameters) {
 
     for (const FAssetData &Asset : TalentAssets) {
         UTalentDefinition *Talent = Cast<UTalentDefinition>(Asset.GetAsset());
-        if (!Talent || !Talent->AbilityDef.Ability) {
-            // Talents with no ability at all are tracked separately; this test guards the ones that are wired.
-            continue;
-        }
-
-        const UMythicGA_Triggered *Proc = Cast<UMythicGA_Triggered>(Talent->AbilityDef.Ability->GetDefaultObject());
-        if (!Proc) {
-            continue;
-        }
+        if (!TestNotNull(*Asset.AssetName.ToString(), Talent)) continue;
         ++ProcTalents;
 
         const FString Name = Asset.AssetName.ToString();
-        if (!TestTrue(*FString::Printf(TEXT("%s has at least one trigger clause"), *Name), Proc->Triggers.Num() > 0)) {
+        if (!TestTrue(*FString::Printf(TEXT("%s has at least one trigger clause"), *Name), Talent->Triggers.Num() > 0)) {
             continue;
         }
 
-        for (int32 Index = 0; Index < Proc->Triggers.Num(); ++Index) {
-            const FMythicTriggerSpec &Spec = Proc->Triggers[Index];
+        for (int32 Index = 0; Index < Talent->Triggers.Num(); ++Index) {
+            const FMythicTriggerSpec &Spec = Talent->Triggers[Index];
             const FString Where = FString::Printf(TEXT("%s clause %d"), *Name, Index);
-
-            TestTrue(*FString::Printf(TEXT("%s applies a status or an effect"), *Where),
-                     UMythicGA_Triggered::HasPayload(Spec));
+            TestTrue(*FString::Printf(TEXT("%s can apply a status to players and Mass NPCs"), *Where),
+                     Spec.CanApplyToMass());
 
             // An unregistered tag still passes IsValid() in the editor, so ask the manager.
             TestTrue(*FString::Printf(TEXT("%s trigger event is a registered tag"), *Where),
@@ -59,10 +49,7 @@ bool FMythicProcContentTest::RunTest(const FString &Parameters) {
                          Tags.RequestGameplayTag(Spec.StatusToApply.GetTagName(), false).IsValid());
             }
 
-            // A clause naming a rolled chance the talent never rolls falls back to its constant without a word,
-            // which reads as authored variance that is not there.
-            // Every parameter a clause names must be one the talent actually rolls. A missing roll falls back to
-            // the authored constant without a word, so the clause reads as having item variance it does not have.
+            // A missing roll would silently use the rule's default.
             for (const TPair<FGameplayTag, const TCHAR *> &Param : {
                      TPair<FGameplayTag, const TCHAR *>(Spec.ChanceParameter, TEXT("chance")),
                      TPair<FGameplayTag, const TCHAR *>(Spec.MagnitudeParameter, TEXT("magnitude")),
@@ -72,12 +59,6 @@ bool FMythicProcContentTest::RunTest(const FString &Parameters) {
                     TestTrue(*FString::Printf(TEXT("%s %s parameter is rolled by the talent"), *Where, Param.Value),
                              Talent->AbilityDef.ParameterRolls.Contains(Param.Key));
                 }
-            }
-
-            // A clause that applies an effect but names no magnitude hands it nothing to scale by.
-            if (Spec.EffectToApply) {
-                TestTrue(*FString::Printf(TEXT("%s effect clause names a magnitude"), *Where),
-                         Spec.MagnitudeParameter.IsValid() || Spec.Magnitude != 0.0f);
             }
 
             // A world gate outside Environment.* can never open: the world container holds only weather, time

@@ -1,9 +1,9 @@
 #include "Misc/AutomationTest.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
-#include "Tests/Combat/MythicTestEffects.h"
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
+#include "Itemization/Inventory/ViewModels/ItemTooltipVM.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -33,19 +33,13 @@ bool FMythicSavedRolledTalentTextTest::RunTest(const FString&) {
     Profile->SlotGroups.Add(FGameplayTag::RequestGameplayTag(TEXT("Inventory.Group.Inv.Equipment")),Group);
     Inventory->InventoryProfile=Profile; Inventory->InitializeSlots();
 
-    // Actual production rolling, with one eligible entry and a fixed roll. The
-    // already-loaded pool makes LoadAsync's normal Get() path synchronous.
+    auto* Talent = LoadObject<UTalentDefinition>(nullptr,
+        TEXT("/Game/Mythic/Itemization/Talents/Talent_IronboundReprisal.Talent_IronboundReprisal"));
+    if (!TestNotNull(TEXT("Ironbound Reprisal"), Talent)) return false;
     auto* Definition=NewObject<UItemDefinition>(Game);
     Definition->ItemType=FGameplayTag::RequestGameplayTag(TEXT("Itemization.Type.Equipment.Gear.Head"));
-    Definition->Rarity=Rare; Definition->StackSizeMax=1;
+    Definition->Rarity=Talent->MinRarity; Definition->StackSizeMax=1;
     auto* Pool=NewObject<UTalentPool>(Definition);
-    auto* Talent=NewObject<UTalentDefinition>(Pool);
-    Talent->AbilityDef.Ability=UMythicTestPassiveAbility::StaticClass();
-    const FGameplayTag Parameter=FGameplayTag::RequestGameplayTag(TEXT("SetByCaller.Generic"));
-    FRollDefinition Roll; Roll.Min=17; Roll.Max=17;
-    Talent->AbilityDef.ParameterRolls.Add(Parameter,Roll);
-    Talent->AbilityDef.RichText=FText::FromString(
-        FString::Printf(TEXT("Gain <#%s> defense."),*Parameter.ToString()));
     Pool->TalentDefs.Add(Talent);
     auto* Template=NewObject<UTalentFragment>(Definition);
     Template->TalentBuildData.TalentPool=Pool; Definition->Fragments.Add(Template);
@@ -58,10 +52,17 @@ bool FMythicSavedRolledTalentTextTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("canonical factory created the rolled gear"),Created.IsSuccess())) return false;
     auto* Item=Created.Item.Get();
     const auto* Fragment=Item->GetFragment<UTalentFragment>();
-    if (!TestTrue(TEXT("real talent rolling produced one rich-text spec"),Fragment &&
+    if (!TestTrue(TEXT("The item rolled one talent"),Fragment &&
         Fragment->TalentRuntimeReplicatedData.RolledTalents.Num()==1)) return false;
     const FTalentSpec Expected=Fragment->TalentRuntimeReplicatedData.RolledTalents[0];
-    if (!TestFalse(TEXT("rolled text must be nonempty"),Expected.RichText.IsEmpty())) return false;
+    const auto Original = UItemTooltipVM::BuildTalentDisplayData(Expected);
+    TestNotNull(TEXT("Ironbound Reprisal shows its status icon"), Original.Icon);
+    if (!TestEqual(TEXT("One rolled duration"), Expected.RolledAttributes.Num(), 1)) return false;
+    FNumberFormattingOptions Format;
+    Format.MinimumFractionalDigits = Format.MaximumFractionalDigits = 2;
+    const auto Seconds = FText::AsNumber(Expected.RolledAttributes[0].Value, &Format).ToString();
+    TestTrue(TEXT("The tooltip shows hundredths of a second"),
+        Original.Description.ToString().Contains(FString::Printf(TEXT("<Roll>%s</>"), *Seconds)));
     const FGuid Guid=Item->GetItemInstanceGuid();
     if (!TestTrue(TEXT("place the factory item through canonical inventory"),Inventory->SetItemInSlot(0,Item))) return false;
     FMythicInventoryRestoreContext Context;
@@ -82,7 +83,8 @@ bool FMythicSavedRolledTalentTextTest::RunTest(const FString&) {
         const FTalentSpec& Actual=RestoredTalent->TalentRuntimeReplicatedData.RolledTalents[0];
         TestTrue(TEXT("talent definition and lock preserved"),Actual.TalentDef==Expected.TalentDef && Actual.bIsLocked==Expected.bIsLocked);
         TestTrue(TEXT("rolled parameter preserved"),Actual.RolledAttributes==Expected.RolledAttributes);
-        TestEqual(TEXT("nonempty nested rich text preserved"),Actual.RichText.ToString(),Expected.RichText.ToString());
+        TestTrue(TEXT("The saved talent keeps its name, icon and rolled description"),
+            UItemTooltipVM::BuildTalentDisplayData(Actual) == Original);
         if (Pass==0 && !TestTrue(TEXT("canonical save after restore"),FSerializedInventoryData::Serialize(Inventory,Saved,Context))) return false;
     }
     return true;

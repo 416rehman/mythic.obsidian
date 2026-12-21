@@ -5,6 +5,7 @@
 #include "World/Entity/MythicEntityId.h"
 
 class UAttackFragment;
+class UTalentDefinition;
 class UMythicPersistentNPCRegistry;
 struct FMythicIdentityFragment;
 struct FMythicInventorySlotEntry;
@@ -31,7 +32,7 @@ struct FMythicResidentGear {
         FGuid Item;
         int32 Slot;
         int32 Index;
-        TWeakObjectPtr<const UMythicGA_Triggered> Ability;
+        TWeakObjectPtr<const UTalentDefinition> Definition;
         FMythicTriggerState State;
         bool bBroken = false;
     };

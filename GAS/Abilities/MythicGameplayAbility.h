@@ -64,10 +64,7 @@ class MYTHIC_API UMythicGameplayAbility : public UGameplayAbility {
     const FGameplayTagContainer &GetCachedAbilityContextTags(FGameplayTagContainer &FallbackScratch) const;
 
 public:
-    /**
-     * Value the granting source rolled under Parameter, or Fallback when it rolled nothing under that tag. This is
-     * how an ability's numbers come from the item that granted it rather than from the ability asset.
-     */
+    /** A caller may supply an amount on the ability grant. Use Fallback when the tag is absent. */
     UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Mythic|Ability")
     float ResolveRolledValue(const FGameplayTag &Parameter, float Fallback) const;
 

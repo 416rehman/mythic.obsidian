@@ -8,7 +8,6 @@
 #include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "GAS/Combat/MythicCombatOutcomes.h"
-#include "GAS/Abilities/MythicGA_Triggered.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
@@ -66,17 +65,12 @@ bool FMythicResidentGear::ReadItem(const FMythicInventorySlotEntry &Slot, int32 
             const auto &Copy = Rolled[Index];
             const auto *Def = Copy.TalentDef.Get();
             if (!Def) return false;
-            const auto *Ability = Cast<UMythicGA_Triggered>(Def->AbilityDef.Ability.GetDefaultObject());
-            if (!Ability || Ability->Triggers.ContainsByPredicate([](const auto &Rule) { return !Rule.CanApplyToMass(); })) {
-                UE_LOG(Myth, Error, TEXT("Cannot apply talent %s on Mass. Check its trigger and status."), *GetNameSafe(Def));
-                continue;
-            }
             auto &Entry = Talents.AddDefaulted_GetRef();
             Entry.Item = Id;
             Entry.Slot = SavedIndex;
             Entry.Index = Index;
-            Entry.Ability = Ability;
-            if (!Entry.State.Bind(*Ability, Id, &Copy)) {
+            Entry.Definition = Def;
+            if (!Entry.State.Bind(*Def, Id, Copy)) {
                 UE_LOG(Myth, Error, TEXT("Cannot restore talent %s on item %s."), *GetNameSafe(Def), *Id.ToString());
                 Talents.RemoveAt(Talents.Num() - 1, 1, EAllowShrinking::No);
                 continue;

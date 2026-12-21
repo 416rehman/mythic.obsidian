@@ -410,6 +410,19 @@ bool UItemTooltipVM::BuildWeaponAttackDisplayData(
     return true;
 }
 
+FTalentDisplayData UItemTooltipVM::BuildTalentDisplayData(const FTalentSpec &Spec) {
+    FTalentDisplayData Entry;
+    const auto *Definition = Spec.TalentDef.LoadSynchronous();
+    if (!Definition) {
+        Entry.Name = NSLOCTEXT("MythicItemDetails", "UnknownTalent", "Unknown Talent");
+        return Entry;
+    }
+    Entry.Name = Definition->Name;
+    Entry.Icon = Definition->Icon.LoadSynchronous();
+    if (!Spec.Describe(Entry.Description)) Entry.Description = Definition->Name;
+    return Entry;
+}
+
 UItemTooltipVM *UItemTooltipVM::CreateFromItemInstance(UObject *Outer, UMythicItemInstance *Item) {
     if (!Outer || !Item) {
         return nullptr;
@@ -452,23 +465,11 @@ UItemTooltipVM *UItemTooltipVM::CreateFromItemInstance(UObject *Outer, UMythicIt
 
     const UTalentFragment *TalentFrag = Item->GetFragment<UTalentFragment>();
     if (TalentFrag) {
+        const auto &Rolls = TalentFrag->TalentRuntimeReplicatedData.RolledTalents;
         TArray<FTalentDisplayData> TalentData;
-        for (const FTalentSpec &Spec : TalentFrag->TalentRuntimeReplicatedData.RolledTalents) {
-            FTalentDisplayData TEntry;
-            UTalentDefinition *TalentDef = Spec.TalentDef.IsNull() ? nullptr : Spec.TalentDef.LoadSynchronous();
-            if (TalentDef) {
-                TEntry.Name = TalentDef->Name;
-                TEntry.Icon = TalentDef->Icon.IsNull() ? nullptr : TalentDef->Icon.LoadSynchronous();
-                TEntry.Description = Spec.RichText;
-            }
-            else {
-                TEntry.Name = FText::FromString(TEXT("Unknown Talent"));
-                TEntry.Icon = nullptr;
-                TEntry.Description = Spec.RichText;
-            }
-            TalentData.Add(TEntry);
-        }
-        VM->SetTalents(TalentData);
+        TalentData.Reserve(Rolls.Num());
+        for (const auto &Spec : Rolls) TalentData.Add(BuildTalentDisplayData(Spec));
+        VM->SetTalents(MoveTemp(TalentData));
     }
 
     const UDurabilityFragment *DurFrag = Item->GetFragment<UDurabilityFragment>();

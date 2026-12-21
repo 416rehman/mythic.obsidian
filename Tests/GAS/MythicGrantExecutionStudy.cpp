@@ -377,9 +377,9 @@ struct FChain {
         auto *Registry = World->GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
         if (!Registry) return false;
         return FTalent::VisitUntil([&](const FTalent &Entry) {
-            const auto &[Def, Ability] = Entry;
-            if (Ability->Triggers.Num() != 1) return false;
-            const auto &Rule = Ability->Triggers[0];
+            auto *Def = Entry.Definition;
+            if (Def->Triggers.Num() != 1) return false;
+            const auto &Rule = Def->Triggers[0];
             if (Rule.TriggerEvent != GAS_EVENT_KILL || Rule.Target != EMythicTriggerTarget::Other
                 || Rule.Radius <= 0.f || Rule.Chance != 1.f || Rule.InternalCooldown > 0.f
                 || Rule.EveryNthEvent > 1 || Rule.EffectToApply || !Rule.StatusToApply.IsValid()
@@ -392,7 +392,7 @@ struct FChain {
             Talent = Def;
             Status = Kind;
             Grant.Rule = Rule;
-            Grant.Branch = GetTypeHash(Ability->GetClass()->GetPathName());
+            Grant.Branch = GetTypeHash(Def->GetPathName());
             return true;
         });
     }
@@ -1015,9 +1015,9 @@ struct FTrial : FChain {
         Anchor->RegisterComponent();
         Actor->SetActorLocation(Bodies[FirstVictim].Center);
         const auto Stats = Capture(Sender);
-        const auto Handle = Sender->GiveAbility(FGameplayAbilitySpec(Talent->AbilityDef.Ability, 1, INDEX_NONE, Talent));
+        const auto Handle = Sender->GiveAbility(FGameplayAbilitySpec(UMythicGA_Triggered::StaticClass(), 1, INDEX_NONE, Talent));
         const auto *Ability = Sender->FindAbilitySpecFromHandle(Handle);
-        if (!Test.TestTrue(TEXT("Shipped grant activated"), Ability && Ability->IsActive())) return false;
+        if (!Test.TestTrue(TEXT("The GAS comparison uses the shipped rule"), Ability && Ability->IsActive())) return false;
         const auto Victim = Group.Subjects[FirstVictim];
         auto *Life = Actor->FindComponentByClass<UMythicLifeComponent>();
         int32 Deaths = 0;

@@ -1,6 +1,5 @@
 #include "GAS/MythicEffectProjection.h"
 
-#include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Executions/MythicMMC_StatContribution.h"
@@ -21,13 +20,12 @@
 
 #if WITH_EDITOR || WITH_DEV_AUTOMATION_TESTS
 
-const FMythicTriggerSpec* FMythicReactionProjection::SingleRule(const FAbilityDefinition& Grant, FText& Error) {
-    const auto* Ability = Cast<UMythicGA_Triggered>(Grant.Ability.GetDefaultObject());
-    if (!Ability || Ability->Triggers.Num() != 1) {
+const FMythicTriggerSpec* FMythicReactionProjection::SingleRule(const UTalentDefinition& Talent, FText& Error) {
+    if (Talent.Triggers.Num() != 1) {
         Error = LOCTEXT("SingleStatus", "Choose a triggered talent with one status rule. Review other abilities and multiple rules separately.");
         return nullptr;
     }
-    return &Ability->Triggers[0];
+    return &Talent.Triggers[0];
 }
 
 void FMythicReactionProjection::ExampleFacing(const FMythicTriggerSpec& Rule, TMap<FGameplayTag, float>& Measurements) {

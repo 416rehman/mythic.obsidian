@@ -4,12 +4,12 @@
 #include "CoreMinimal.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
-#include "GAS/Abilities/MythicAbilityRollSource.h"
 #include "Itemization/Inventory/Fragments/ItemFragment.h"
 #include "TalentFragment.generated.h"
 
 class UMythicLootSettings;
 class UAbilitySystemComponent;
+struct FGameplayEventData;
 struct FMythicTriggerState;
 
 UCLASS(Blueprintable, BlueprintType)
@@ -48,8 +48,13 @@ struct FTalentSpec : public FAbilityRollSpec {
     TArray<FMythicTalentProgress> Progress;
 
     FTalentSpec() = default;
-    FTalentSpec(const FAbilityDefinition &AbilityRoll, UTalentDefinition *Definition, FRandomStream &Random)
-        : FAbilityRollSpec(AbilityRoll, Random), TalentDef(Definition) {}
+    FTalentSpec(UTalentDefinition &Definition, FRandomStream &Random)
+        : FAbilityRollSpec(Definition.AbilityDef, Random), TalentDef(&Definition) {}
+
+    bool Describe(FText &Out) const {
+        const auto *Definition = TalentDef.Get();
+        return Definition && Definition->AbilityDef.GetRichText(Out, RolledAttributes);
+    }
 };
 
 USTRUCT(BlueprintType)
@@ -69,7 +74,6 @@ struct FTalentRuntimeClientOnlyData {
 USTRUCT(BlueprintType)
 struct FTalentRuntimeServerOnlyData {
     GENERATED_BODY()
-    TMap<int32, FGameplayAbilitySpecHandle> CustomAbilities;
 };
 
 USTRUCT(Blueprintable, BlueprintType)
@@ -89,7 +93,7 @@ struct FTalentBuildData {
 };
 
 UCLASS(BlueprintType, Blueprintable, EditInlineNew, DefaultToInstanced)
-class MYTHIC_API UTalentFragment : public UItemFragment, public IMythicAbilityRollSource {
+class MYTHIC_API UTalentFragment : public UItemFragment {
     GENERATED_BODY()
 
 public:
@@ -149,14 +153,11 @@ public:
     void RefreshWornTalents();
     int32 CountListeners(const UAbilitySystemComponent &Owner) const;
     bool CanArchiveTalents() const;
-    FTalentSpec *FindTalent(FGameplayAbilitySpecHandle Handle);
-
-    virtual bool GetRolledAbilityValue(const FGameplayAbilitySpecHandle &Handle, const FGameplayTag &Parameter, float &OutValue) const override;
 
     // Helper function to get the talent for a specific TalentDefinition
     UFUNCTION(BlueprintCallable, Category = "Talent")
     bool GetTalentSpec(const UTalentDefinition *TalentDef, FTalentSpec &OutTalentSpec) {
-        for (FTalentSpec TalentSpec : this->TalentRuntimeReplicatedData.RolledTalents) {
+        for (const auto &TalentSpec : TalentRuntimeReplicatedData.RolledTalents) {
             if (TalentSpec.TalentDef == TalentDef) {
                 OutTalentSpec = TalentSpec;
                 return true;

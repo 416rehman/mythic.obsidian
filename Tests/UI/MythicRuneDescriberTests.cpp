@@ -202,7 +202,6 @@ bool FMythicRuneDescriberTalentRichTextTest::RunTest(const FString &Parameters) 
     // Talents roll through the same FAbilityDefinition::GetRichText. At the presentation defaults its output must
     // be what it always was: whole numbers, a % sign on a percentage value only, a bare range.
     FAbilityDefinition Talent;
-    Talent.Ability = UGameplayAbility::StaticClass();
     Talent.ParameterRolls.Add(TAG_RuneDescriberTestTalentLeech, DescriberRoll(0.10f, 0.25f, false, true, 0, TEXT("")));
     Talent.ParameterRolls.Add(TAG_RuneDescriberTestTalentPower, DescriberRoll(4.0f, 9.0f, true, false, 0, TEXT("")));
     Talent.RichText = FText::FromString(FString::Printf(TEXT("%s of damage dealt returns as health and grants %s power"),
@@ -225,7 +224,6 @@ bool FMythicRuneDescriberTalentRichTextTest::RunTest(const FString &Parameters) 
     TestTrue(TEXT("the rich text resolves with a fractional roll"), Talent.GetRichText(Drawn, Rolled));
     TestTrue(TEXT("a whole-number talent roll never shows a fraction"), Drawn.ToString().Contains(TEXT("<Roll>8</><Context>[4-9]</>")));
 
-    // Today's contract for a roll the text never mentions is a refusal, which FAbilityRollSpec turns into "???".
     Rolled.Emplace(TAG_RuneDescriberTestDistance, 10.0f);
     TestFalse(TEXT("a rolled tag the text never mentions is still refused"), Talent.GetRichText(Drawn, Rolled));
 

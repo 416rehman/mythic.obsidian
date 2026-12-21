@@ -4,7 +4,6 @@
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "MythicGA_Rune.h"
 #include "Progression/Skills/MythicSkillComponent.h"
-#include "GAS/Abilities/MythicAbilityRollSource.h"
 
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
@@ -1115,16 +1114,9 @@ FGameplayTagContainer UMythicGameplayAbility::BuildAbilityContextTags() const {
 
     return Out;
 }
+
 float UMythicGameplayAbility::ResolveRolledValue(const FGameplayTag &Parameter, float Fallback) const {
-    if (Parameter.IsValid()) {
-        if (const UObject *Source = GetCurrentSourceObject()) {
-            if (const IMythicAbilityRollSource *RollSource = Cast<IMythicAbilityRollSource>(Source)) {
-                float Rolled = 0.0f;
-                if (RollSource->GetRolledAbilityValue(GetCurrentAbilitySpecHandle(), Parameter, Rolled)) {
-                    return Rolled;
-                }
-            }
-        }
-    }
-    return Fallback;
+    const auto *Spec = Parameter.IsValid() ? GetCurrentAbilitySpec() : nullptr;
+    const auto *Value = Spec ? Spec->SetByCallerTagMagnitudes.Find(Parameter) : nullptr;
+    return Value ? *Value : Fallback;
 }

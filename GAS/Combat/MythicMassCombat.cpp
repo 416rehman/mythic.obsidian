@@ -11,7 +11,7 @@
 #include "Components/PrimitiveComponent.h"
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
-#include "GAS/Abilities/MythicGA_Triggered.h"
+#include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -1324,10 +1324,10 @@ void React(UMythicLivingWorldSubsystem &Living, FMassEntityManager &Manager, FCo
     FAttack Source{Owner.Key.Id, Event.Owner.Contact.ImpactPoint, Event.Owner.Tags, Empty, Empty, GAS_HIT_TALENT, ReadStat};
     Source.Activation = Activation;
     for (auto &Talent : Owner.Gear->Talents) {
-        const auto *Ability = Talent.Ability.Get();
-        if (Talent.bBroken || !Ability) continue;
-        for (int32 Index = 0; Index < Ability->Triggers.Num(); ++Index) {
-            const auto &Rule = Ability->Triggers[Index];
+        const auto *Definition = Talent.Definition.Get();
+        if (Talent.bBroken || !Definition) continue;
+        for (int32 Index = 0; Index < Definition->Triggers.Num(); ++Index) {
+            const auto &Rule = Definition->Triggers[Index];
             if (Rule.TriggerEvent != Event.Tag) continue;
             const auto Apply = [&](FMythicCombatQueryHit &Contact, float ResistRoll, uint32 Branch, float Duration,
                     const FMythicReactionPath &Path) {

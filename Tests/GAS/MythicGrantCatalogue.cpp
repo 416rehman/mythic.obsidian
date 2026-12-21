@@ -25,8 +25,7 @@ bool FTalent::VisitUntil(TFunctionRef<bool(const FTalent &)> Accept) {
     Definitions.Sort([](const auto &A, const auto &B) { return A.PackageName.LexicalLess(B.PackageName); });
     for (const auto &Asset : Definitions) {
         auto *Def = Cast<UTalentDefinition>(Asset.GetAsset());
-        const auto *Ability = Def ? Cast<UMythicGA_Triggered>(Def->AbilityDef.Ability.GetDefaultObject()) : nullptr;
-        if (Ability && Accept({Def, Ability})) return true;
+        if (Def && Accept({Def})) return true;
     }
     return false;
 }
@@ -42,7 +41,7 @@ TArray<FTalent> FTalent::Load() {
 
 #if WITH_EDITOR
 bool FTalent::CheckHitCombination(UMassAbilityProfile &Profile, UMassAbilityReaction &Listener, int32 &Combined) const {
-    const auto &Rule = Ability->Triggers[0];
+    const auto &Rule = Definition->Triggers[0];
     if (Rule.TriggerEvent != GAS_EVENT_DMG_DELIVERED) return true;
 
     auto &Hits = Profile.PreviewScene.IncomingEvents;
@@ -149,7 +148,7 @@ struct FCatalogue {
         Series.Reserve(Talents.Num());
         float Clearance = 0.f;
         for (const auto &Talent : Talents) {
-            for (const auto &Rule : Talent.Ability->Triggers) Clearance = FMath::Max(Clearance, Rule.Radius);
+            for (const auto &Rule : Talent.Definition->Triggers) Clearance = FMath::Max(Clearance, Rule.Radius);
         }
         if (!Test.TestTrue(TEXT("Pinned Mass cohort"), Group.Create(2, Pin, true, Clearance)) || !Group.CheckRecipients(Test)) return false;
         World->SetShouldTick(false);
@@ -170,7 +169,7 @@ struct FCatalogue {
         const auto Actors = World->GetActorCount();
         double Time = World->GetTimeSeconds();
         for (const auto &Talent : Talents) {
-            const auto &Rules = Talent.Ability->Triggers;
+            const auto &Rules = Talent.Definition->Triggers;
             if (!Test.TestEqual(*Talent.Definition->GetName(), Rules.Num(), 1)) return false;
             const auto &Rule = Rules[0];
             const auto *Status = Registry->FindStatus(Rule.StatusToApply);
@@ -195,7 +194,7 @@ struct FCatalogue {
             for (auto Tag : Gate.TargetQuery.GetGameplayTagArray()) Row.Tags.AddTag(Tag);
             const auto *GE = Status->EffectToApply.GetDefaultObject();
             if (!GE) return false;
-            const uint32 Seed = GetTypeHash(Talent.Ability->GetClass()->GetPathName());
+            const uint32 Seed = GetTypeHash(Talent.Definition->GetPathName());
             const FGuid Incident(1, 2, 3, Seed);
             const FMythicStatusRoll Roll(*Status, Origin(Stats, {Incident, 0}, Seed), Rule.Duration, GE->GetStackLimitCount());
             TOptional<FStatusReaction> Active;
@@ -288,8 +287,8 @@ struct FCatalogue {
         if (!Kit || !Kit->Give(Participant(Group, 0), Slot.Id, {}, Work).IsValid()) return false;
 
         FMythicTriggerSpec Rule;
-        Rule.TriggerEvent = Talent.Ability->Triggers[0].TriggerEvent;
-        Rule.StatusToApply = Talent.Ability->Triggers[0].StatusToApply;
+        Rule.TriggerEvent = Talent.Definition->Triggers[0].TriggerEvent;
+        Rule.StatusToApply = Talent.Definition->Triggers[0].StatusToApply;
         const auto &Body = Group.Manager->GetFragmentDataChecked<FTransformFragment>(Group.Subjects[1].Entity).GetTransform();
         const auto Other = Participant(Group, 1);
         const FVector Forward = Body.GetRotation().GetForwardVector();
@@ -356,7 +355,7 @@ struct FCatalogue {
         using namespace UE::MassAbilities;
         const auto &Talent = Row.Talent;
         const auto &Source = Talent.Definition->AbilityDef;
-        const auto &Rule = Talent.Ability->Triggers[0];
+        const auto &Rule = Talent.Definition->Triggers[0];
         const auto Owner = Participant(Group, 0), Other = Participant(Group, 1);
         FMythicReactionProjection Projected;
         FStatusReaction Active;
@@ -376,8 +375,7 @@ struct FCatalogue {
         };
         for (auto *Copy : {&High, &Low}) {
             const bool bHigh = Copy == &High;
-            auto *Item = NewObject<UTalentFragment>(Sender.GetOwnerActor());
-            auto &Spec = Item->TalentRuntimeReplicatedData.RolledTalents.AddDefaulted_GetRef();
+            FTalentSpec Spec;
             Spec.TalentDef = Talent.Definition;
             for (const auto &[Tag, Range] : Source.ParameterRolls) {
                 Spec.RolledAttributes.Emplace(Tag, bHigh ? Range.Max : Range.Min);
@@ -387,8 +385,8 @@ struct FCatalogue {
                 Test.AddError(FString::Printf(TEXT("%s · %s"), *Talent.Definition->GetName(), *Error.ToString()));
                 return false;
             }
-            FGameplayAbilitySpec Reference(Source.Ability, 1, INDEX_NONE, Item);
-            Item->TalentRuntimeServerOnlyData.CustomAbilities.Add(0, Reference.Handle);
+            FGameplayAbilitySpec Reference(UMythicGA_Triggered::StaticClass(), 1, INDEX_NONE, Talent.Definition);
+            for (const auto &Roll : Spec.RolledAttributes) Reference.SetByCallerTagMagnitudes.Add(Roll.Tag, Roll.Value);
             Copy->Handle = Sender.GiveAbility(Reference);
             Copy->Grant = Active.Runtime.Give(Owner, FGuid(bHigh ? 2 : 1, 0, 0, 0), Active.Definition, &Inputs);
             if (!Copy->Handle.IsValid() || !Copy->Grant.Handle.IsValid()) return false;
@@ -453,13 +451,14 @@ struct FCatalogue {
 
         for (const auto &Row : Series) {
             const auto &Talent = Row.Talent;
-            const auto &Rule = Talent.Ability->Triggers[0];
+            const auto &Rule = Talent.Definition->Triggers[0];
             if (!Talent.Definition->AbilityDef.ParameterRolls.IsEmpty()) {
                 if (!Test.TestTrue(*Talent.Definition->GetName(), CompareCopies(Test, *Sender, Row, Checked))) return false;
                 ++Rolled;
             }
             if (!Row.Measurements.IsEmpty()) Other->GetOwnerActor()->SetActorRotation(Row.Orientation);
-            const auto Given = Sender->GiveAbility(FGameplayAbilitySpec(Talent.Definition->AbilityDef.Ability, 1, INDEX_NONE, Talent.Definition));
+            const auto Given = Sender->GiveAbility(FGameplayAbilitySpec(UMythicGA_Triggered::StaticClass(), 1, INDEX_NONE,
+                Talent.Definition));
             const auto *Spec = Sender->FindAbilitySpecFromHandle(Given);
             if (!Test.TestTrue(*Talent.Definition->GetName(), Spec && Spec->IsActive())) return false;
             const auto &Resist = Row.Status->ResistanceAttribute;

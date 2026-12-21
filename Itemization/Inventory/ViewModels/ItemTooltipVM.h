@@ -12,6 +12,7 @@
 class UMythicItemInstance;
 class UMythicItemizationDataRegistrySubsystem;
 class UTexture2D;
+struct FTalentSpec;
 
 /**
  * Canonical item-local attack summary for a weapon tooltip.
@@ -256,6 +257,10 @@ public:
     /** Builds a display-only tooltip projection from an existing item; it never mutates authoritative item state. */
     UFUNCTION(BlueprintCallable, Category="Mythic|Tooltip")
     static UItemTooltipVM *CreateFromItemInstance(UObject *Outer, UMythicItemInstance *Item);
+
+    /** Format one item's saved talent roll for the inventory card or tooltip. */
+    UFUNCTION(BlueprintCallable, Category="Mythic|Tooltip")
+    static FTalentDisplayData BuildTalentDisplayData(const FTalentSpec &Spec);
 
     /**
      * Builds only the affix presentation projection. This is the hot-path-safe shared seam for item-detail rows:

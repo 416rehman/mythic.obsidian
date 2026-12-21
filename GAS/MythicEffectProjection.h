@@ -5,6 +5,7 @@
 
 class FMythicStatRegistry;
 class UGameplayEffect;
+class UTalentDefinition;
 struct FAbilityDefinition;
 struct FAbilityRollSpec;
 struct FMythicTriggerSpec;
@@ -30,7 +31,7 @@ struct MYTHIC_API FMythicReactionProjection {
     TArray<FMassAbilityParameter> Parameters;
     FMassReactionSpec Reaction;
 
-    static const FMythicTriggerSpec* SingleRule(const FAbilityDefinition& Grant, FText& Error);
+    static const FMythicTriggerSpec* SingleRule(const UTalentDefinition& Talent, FText& Error);
     static void ExampleFacing(const FMythicTriggerSpec& Rule, TMap<FGameplayTag, float>& Measurements);
     bool Translate(const FMythicTriggerSpec& Rule, FText& Error);
     bool ReadRolls(const FAbilityDefinition& Grant, const FAbilityRollSpec& Copy,

@@ -12,12 +12,11 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 
-#include "GAS/Abilities/MythicAbilityRollSource.h"
 #include "AbilitySystemGlobals.h"
 #include "Engine/GameInstance.h"
 
 #include "GAS/Combat/MythicTriggerState.h"
-#include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
+#include "Itemization/Inventory/Fragments/FragmentTypes.h"
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
@@ -25,8 +24,6 @@
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicCombatRoll.h"
-#include "Itemization/Inventory/Fragments/ItemFragment.h"
-#include "Itemization/Inventory/MythicItemInstance.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Mythic.h"
 
@@ -128,12 +125,11 @@ void UMythicGA_Triggered::ActivateAbility(const FGameplayAbilitySpecHandle Handl
         return;
     }
 
-    UObject *Source = GetSourceObject(Handle, ActorInfo);
-    const auto *Fragment = Cast<UItemFragment>(Source);
-    const auto *Item = Fragment ? Fragment->GetOwningItemInstance() : Cast<UMythicItemInstance>(Source);
-    auto *Talent = Cast<UTalentFragment>(Source);
+    const auto *Talent = Cast<UTalentDefinition>(GetSourceObject(Handle, ActorInfo));
+    if (Talent) Triggers = Talent->Triggers;
+    const auto Resolve = [this](FGameplayTag Parameter, float Default) { return ResolveRolledValue(Parameter, Default); };
     TriggerState = MakeShared<FMythicTriggerState>();
-    if (!TriggerState->Bind(*this, Item ? Item->GetItemInstanceGuid() : FGuid(), Talent ? Talent->FindTalent(Handle) : nullptr)) {
+    if (!TriggerState->Bind(Triggers, Talent ? Talent->GetPathName() : GetClass()->GetPathName(), Resolve)) {
         EndAbility(Handle, ActorInfo, ActivationInfo, true, true);
         return;
     }
@@ -157,15 +153,6 @@ void UMythicGA_Triggered::ActivateAbility(const FGameplayAbilitySpecHandle Handl
     } else {
         SetCanBeCanceled(false);
     }
-
-    // No EndAbility: this stays active for as long as the talent is equipped.
-}
-
-bool UMythicGA_Triggered::CanArchiveTalent() const {
-    // A running event holds a second reference until it saves its changes on the item.
-    if (!TriggerState || !TriggerState.IsUnique() || TriggerState->IsDirty()) return false;
-    auto *Fragment = Cast<UTalentFragment>(GetCurrentSourceObject());
-    return Fragment && Fragment->FindTalent(GetCurrentAbilitySpecHandle());
 }
 
 void UMythicGA_Triggered::EndAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
@@ -210,18 +197,12 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
     auto State = TriggerState;
     auto *ASC = GetAbilitySystemComponentFromActorInfo();
     if (!State || !ASC) return;
-    State->Dispatch(*this, *ASC, Payload, EventTag, [&] { return State == TriggerState; }, this);
-    if (State == TriggerState && State->IsDirty()) {
-        if (auto *Fragment = Cast<UTalentFragment>(GetCurrentSourceObject())) {
-            auto *Talent = Fragment->FindTalent(GetCurrentAbilitySpecHandle());
-            if (Talent && State->Save(*Talent)) State->Saved();
-        }
-    }
+    State->Dispatch(Triggers, *ASC, Payload, EventTag, [&] { return State == TriggerState; }, Cast<UTalentDefinition>(GetCurrentSourceObject()), this);
 }
 
-void FMythicTriggerState::Dispatch(const UMythicGA_Triggered &Rules, UAbilitySystemComponent &SourceASC,
+void FMythicTriggerState::Dispatch(TConstArrayView<FMythicTriggerSpec> Rules, UAbilitySystemComponent &SourceASC,
         const FGameplayEventData *Payload, FGameplayTag EventTag, TFunctionRef<bool()> IsBound,
-        const UMythicGA_Triggered *Instance) {
+        const UTalentDefinition *Talent, const UMythicGA_Triggered *Instance) {
     const auto *Incoming = Payload ? FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle) : nullptr;
     const FGuid Activation = Incoming ? Incoming->SourceActivationId : FGuid();
     const auto Reactions = Incoming ? Incoming->GetReactions() : FMythicReactionPath{};
@@ -242,8 +223,8 @@ void FMythicTriggerState::Dispatch(const UMythicGA_Triggered &Rules, UAbilitySys
         Participant->Describe(Incoming->MassTarget, Other);
     }
     const auto &EventTags = Payload ? Payload->InstigatorTags : FGameplayTagContainer::EmptyContainer;
-    for (int32 Index = 0; Index < Rules.Triggers.Num() && IsBound(); ++Index) {
-        const auto &Spec = Rules.Triggers[Index];
+    for (int32 Index = 0; Index < Rules.Num() && IsBound(); ++Index) {
+        const auto &Spec = Rules[Index];
         if (Spec.TriggerEvent != EventTag) continue;
         if (!EventKey.IsValid()) EventKey = MythicCombat::ReserveHit(nullptr, Owner);
         const FMythicTriggerEvent Event{*World, EventTag, EventTags, Wearer, Other, EventKey,
@@ -285,6 +266,7 @@ void FMythicTriggerState::Dispatch(const UMythicGA_Triggered &Rules, UAbilitySys
                 FMythicHarmScope::Bind(*Instance, Context);
             }
             Context.AddInstigator(Owner, Owner);
+            if (Talent) Context.AddSourceObject(Talent);
             if (auto *Child = FMythicGameplayEffectContext::ExtractEffectContext(Context)) {
                 Child->DamageOrigin = GAS_HIT_TALENT;
                 Child->SetReactions(Path);

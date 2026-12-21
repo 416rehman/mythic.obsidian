@@ -2044,35 +2044,6 @@ void UMythicCheatManager::MythListTalents() {
     }
 }
 
-void UMythicCheatManager::MythGiveTalent(const FString &TalentName) {
-    UMythicAbilitySystemComponent *ASC = Cheat_PlayerASC(GetOuterAPlayerController());
-    if (!ASC) {
-        UE_LOG(Myth, Error, TEXT(">>> No ASC"));
-        return;
-    }
-
-    const TArray<UTalentDefinition *> Talents = Cheat_Definitions<UTalentDefinition>();
-    UTalentDefinition *Match = nullptr;
-    for (UTalentDefinition *Talent : Talents) {
-        if (Talent->GetName().Contains(TalentName) || Talent->Name.ToString().Contains(TalentName)) {
-            Match = Talent;
-            break;
-        }
-    }
-    if (!Match) {
-        UE_LOG(Myth, Error, TEXT(">>> No talent matching '%s'. MythListTalents for the list."), *TalentName);
-        return;
-    }
-    if (!Match->AbilityDef.Ability) {
-        UE_LOG(Myth, Error, TEXT(">>> '%s' has no ability to grant"), *Match->GetName());
-        return;
-    }
-
-    FGameplayAbilitySpec Spec(Match->AbilityDef.Ability, 1, INDEX_NONE, Match);
-    ASC->GiveAbility(Spec);
-    UE_LOG(Myth, Log, TEXT(">>> Granted %s: %s"), *Match->GetName(), *Match->AbilityDef.RichText.ToString());
-}
-
 namespace {
 AMythicPlayerState *Cheat_PlayerState(APlayerController *PC) {
     return PC ? Cast<AMythicPlayerState>(PC->PlayerState) : nullptr;

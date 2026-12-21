@@ -1,8 +1,8 @@
 
 #include "TalentFragment.h"
-#include "GAS/Abilities/MythicGA_Triggered.h"
+#include "AbilitySystemComponent.h"
+#include "AbilitySystemGlobals.h"
 #include "GAS/Combat/MythicTriggerState.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/MythicLootSettings.h"
 #include "System/MythicAssetManager.h"
@@ -17,29 +17,13 @@ bool UTalentFragment::IsValidFragment(FText &OutErrorMessage) const {
         return false;
     }
 
-    for (auto TDef : Pool->TalentDefs) {
-        if (!TDef) {
-            continue;
-        }
-
-        if (!TDef->HasAnyPayload()) {
+    for (const auto *Definition : Pool->TalentDefs) {
+        if (!Definition || !Definition->HasSharedRules()) {
             OutErrorMessage = FText::FromString(FString::Printf(
-                TEXT("Talent '%s' does nothing: set AbilityDef.Ability."),
-                *TDef->Name.ToString()));
+                TEXT("Check the trigger event and status on each rule in %s."), *GetNameSafe(Definition)));
             return false;
         }
-        if (TDef->AbilityDef.Ability && !TDef->AbilityDef.IsValid(OutErrorMessage)) {
-            return false;
-        }
-
-        if (const UMythicGameplayAbility *AbilityCDO =
-                TDef->AbilityDef.Ability ? Cast<UMythicGameplayAbility>(TDef->AbilityDef.Ability->GetDefaultObject()) : nullptr) {
-            if (AbilityCDO->GetActivationPolicy() != EMythicAbilityActivationPolicy::OnSpawn) {
-                UE_LOG(Myth, Warning,
-                       TEXT("UTalentFragment::IsValidFragment: talent ability '%s' ActivationPolicy is not OnSpawn — talents must be passive."),
-                       *GetNameSafe(TDef->AbilityDef.Ability.Get()));
-            }
-        }
+        if (!Definition->AbilityDef.IsValid(OutErrorMessage)) return false;
     }
 
     return Super::IsValidFragment(OutErrorMessage);
@@ -83,7 +67,7 @@ bool UTalentFragment::RollTalents(EItemRarity ItemRarity, const FGameplayTagCont
         const UTalentDefinition *Def = TalentPool->TalentDefs[i];
         // A talent that grants nothing must not be eligible. Filtering it after the draw lets it consume a slot,
         // so an item silently ends up with fewer talents than its rarity promised.
-        if (Def && Def->HasAnyPayload() && IsTalentEligible(ItemRarity, Def->MinRarity)
+        if (Def && Def->HasSharedRules() && IsTalentEligible(ItemRarity, Def->MinRarity)
             && IsTalentAllowedOnItem(Def->AllowedItemTypes, TypeProbe)) {
             EligibleIndexes.Add(i);
         }
@@ -92,8 +76,7 @@ bool UTalentFragment::RollTalents(EItemRarity ItemRarity, const FGameplayTagCont
     const TArray<int32> PickedIndexes = SampleWithoutReplacement(EligibleIndexes, NumTalentsToRoll, Rng);
 
     for (int32 RandIdx : PickedIndexes) {
-        auto *Selected = TalentPool->TalentDefs[RandIdx];
-        Out.Emplace(Selected->AbilityDef, Selected, Rng);
+        Out.Emplace(*TalentPool->TalentDefs[RandIdx], Rng);
     }
     return true;
 }
@@ -126,24 +109,6 @@ bool UTalentFragment::CanBeStackedWith(const UItemFragment *Other) const {
     return false;
 }
 
-FTalentSpec *UTalentFragment::FindTalent(FGameplayAbilitySpecHandle Handle) {
-    const auto *Index = TalentRuntimeServerOnlyData.CustomAbilities.FindKey(Handle);
-    auto &Talents = TalentRuntimeReplicatedData.RolledTalents;
-    return Index && Talents.IsValidIndex(*Index) ? &Talents[*Index] : nullptr;
-}
-
-bool UTalentFragment::GetRolledAbilityValue(const FGameplayAbilitySpecHandle &Handle, const FGameplayTag &Parameter, float &OutValue) const {
-    const auto *Talent = const_cast<UTalentFragment *>(this)->FindTalent(Handle);
-    if (!Talent) return false;
-    for (const auto &Roll : Talent->RolledAttributes) {
-        if (Roll.Tag == Parameter) {
-            OutValue = Roll.Value;
-            return true;
-        }
-    }
-    return false;
-}
-
 void UTalentFragment::RefreshWornTalents() {
     const auto *Item = GetOwningItemInstance();
     if (Item) ReconcileTalents(Item->CanApplyWornEffects());
@@ -170,10 +135,6 @@ void UTalentFragment::StopListening() {
         }
     }
     Events.Reset();
-    const auto Abilities = MoveTemp(TalentRuntimeServerOnlyData.CustomAbilities);
-    if (ASC) {
-        for (const auto &Pair : Abilities) ASC->ClearAbility(Pair.Value);
-    }
 }
 
 void UTalentFragment::OnTalentEvent(const FGameplayEventData *Payload, FGameplayTag Event, uint64 Version) {
@@ -182,12 +143,12 @@ void UTalentFragment::OnTalentEvent(const FGameplayEventData *Payload, FGameplay
     const auto IsBound = [&] { return ListenerVersion == Version && ListeningTo.Get() == ASC; };
     for (int32 I = 0; I < Listeners.Num(); ++I) {
         const auto &Listener = Listeners[I];
-        const auto *Rules = CastChecked<UMythicGA_Triggered>(Listener.Definition->AbilityDef.Ability.GetDefaultObject());
-        if (!Rules->Triggers.ContainsByPredicate([Event](const auto &Rule) { return Rule.TriggerEvent == Event; })) continue;
+        const auto &Rules = Listener.Definition->Triggers;
+        if (!Rules.ContainsByPredicate([Event](const auto &Rule) { return Rule.TriggerEvent == Event; })) continue;
         // A reaction can break or remove its own item during dispatch.
         const int32 Index = Listener.Index;
         const auto State = Listener.State;
-        State->Dispatch(*Rules, *ASC, Payload, Event, IsBound);
+        State->Dispatch(Rules, *ASC, Payload, Event, IsBound, Listener.Definition.Get());
         if (!IsBound()) return;
         if (State->IsDirty() && State->Save(TalentRuntimeReplicatedData.RolledTalents[Index])) State->Saved();
     }
@@ -199,39 +160,24 @@ void UTalentFragment::Listen(UAbilitySystemComponent &Owner, FGuid ItemId) {
         StopListening();
         ListeningTo = &Owner;
     }
-    auto &Talents = TalentRuntimeReplicatedData.RolledTalents;
+    const auto &Talents = TalentRuntimeReplicatedData.RolledTalents;
     const uint64 Version = ListenerVersion;
     TArray<FSoftObjectPath> Missing;
     for (int32 Index = 0; Index < Talents.Num(); ++Index) {
-        auto &Talent = Talents[Index];
-        if (TalentRuntimeServerOnlyData.CustomAbilities.Contains(Index)
-            || Listeners.ContainsByPredicate([Index](const auto &Listener) { return Listener.Index == Index; })) continue;
+        const auto &Talent = Talents[Index];
+        if (Listeners.ContainsByPredicate([Index](const auto &Listener) { return Listener.Index == Index; })) continue;
         auto *Definition = Talent.TalentDef.Get();
         if (!Definition) {
             if (!Talent.TalentDef.IsNull()) Missing.AddUnique(Talent.TalentDef.ToSoftObjectPath());
             continue;
         }
-        const auto Ability = Definition->AbilityDef.Ability;
-        if (!Ability) continue;
-        const auto *Rules = Cast<UMythicGA_Triggered>(Ability.GetDefaultObject());
-        if (!Rules || Rules->Triggers.ContainsByPredicate([](const auto &Rule) { return !Rule.CanApplyToMass(); })) {
-            FGameplayAbilitySpec Grant(Ability, 1, INDEX_NONE, this);
-            TalentRuntimeServerOnlyData.CustomAbilities.Add(Index, Grant.Handle);
-            const auto Handle = Owner.GiveAbility(Grant);
-            if (Version != ListenerVersion) return;
-            if (!Handle.IsValid()) {
-                TalentRuntimeServerOnlyData.CustomAbilities.Remove(Index);
-                UE_LOG(Myth, Error, TEXT("Failed to grant custom talent %s"), *Definition->GetName());
-            }
-            continue;
-        }
         auto State = MakeShared<FMythicTriggerState>();
-        if (!State->Bind(*Rules, ItemId, &Talent)) {
+        if (!State->Bind(*Definition, ItemId, Talent)) {
             UE_LOG(Myth, Error, TEXT("Cannot restore talent %s on item %s."), *Definition->GetName(), *ItemId.ToString());
             continue;
         }
         Listeners.Add({Index, TStrongObjectPtr<UTalentDefinition>(Definition), MoveTemp(State)});
-        for (const auto &Rule : Rules->Triggers) {
+        for (const auto &Rule : Definition->Triggers) {
             const auto Tag = Rule.TriggerEvent;
             if (!Events.Contains(Tag)) {
                 Events.Add(Tag, Owner.GenericGameplayEventCallbacks.FindOrAdd(Tag).AddUObject(

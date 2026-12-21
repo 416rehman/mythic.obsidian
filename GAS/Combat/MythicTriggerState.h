@@ -7,6 +7,8 @@
 
 struct FMythicTriggerSpec;
 struct FTalentSpec;
+struct FMythicTalentProgress;
+class UTalentDefinition;
 struct FGameplayEventData;
 class UAbilitySystemComponent;
 class UMythicGA_Triggered;
@@ -43,11 +45,13 @@ struct FMythicTriggerRoll {
 };
 
 struct FMythicTriggerState {
-    bool Bind(const UMythicGA_Triggered &Ability, FGuid Item, const FTalentSpec *Saved);
+    bool Bind(const UTalentDefinition &Definition, FGuid Item, const FTalentSpec &Talent);
+    bool Bind(TConstArrayView<FMythicTriggerSpec> Rules, const FString &Path, TFunctionRef<float(FGameplayTag, float)> Value,
+        FGuid Item = {}, TConstArrayView<FMythicTalentProgress> Progress = {});
     bool Save(FTalentSpec &Talent) const;
-    void Dispatch(const UMythicGA_Triggered &Rules, UAbilitySystemComponent &Source,
+    void Dispatch(TConstArrayView<FMythicTriggerSpec> Rules, UAbilitySystemComponent &Source,
         const FGameplayEventData *Payload, FGameplayTag EventTag, TFunctionRef<bool()> IsBound,
-        const UMythicGA_Triggered *Instance = nullptr);
+        const UTalentDefinition *Talent, const UMythicGA_Triggered *Instance = nullptr);
     bool Fire(int32 Index, const FMythicTriggerSpec &Rule,
         const FMythicTriggerEvent &Event, TFunctionRef<bool(FMythicCombatQueryHit &, float, uint32, float, const FMythicReactionPath &)> Apply);
     bool IsDirty() const { return bDirty; }

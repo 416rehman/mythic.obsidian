@@ -11,7 +11,6 @@ class UMassAbilityReaction;
 namespace MythicGrantStudy {
 struct MYTHIC_API FTalent {
     UTalentDefinition *Definition;
-    const UMythicGA_Triggered *Ability;
 
     static bool VisitUntil(TFunctionRef<bool(const FTalent &)> Accept);
     static TArray<FTalent> Load();

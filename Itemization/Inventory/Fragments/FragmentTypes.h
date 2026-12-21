@@ -1,5 +1,7 @@
 #pragma once
-#include "Abilities/GameplayAbility.h"
+#include "AttributeSet.h"
+#include "GameplayEffectTypes.h"
+#include "GAS/Combat/MythicTriggerSpec.h"
 #include "Misc/DataValidation.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "GameplayTagContainer.h"
@@ -56,8 +58,7 @@ struct MYTHIC_API FRollDefinition {
     UPROPERTY(BlueprintReadOnly, EditDefaultsOnly, Category="Itemization")
     bool bWholeNumber = false;
 
-    // Fractional digits the rich text prints the value and its range with. Zero keeps the whole-number reading
-    // every talent has always had; a rune window of 0.35 s needs two.
+    /** Fractional digits for the value and its range. Use zero for counts or two to show hundredths of a second. */
     UPROPERTY(BlueprintReadOnly, EditDefaultsOnly, Category="Presentation", meta=(ClampMin="0", ClampMax="3"))
     int32 DisplayDecimals = 0;
 
@@ -221,10 +222,6 @@ USTRUCT(Blueprintable, BlueprintType)
 struct FAbilityDefinition {
     GENERATED_BODY()
 
-    // The ability to roll
-    UPROPERTY(BlueprintReadWrite, EditDefaultsOnly, SaveGame)
-    TSubclassOf<class UGameplayAbility> Ability;
-
     // Map of the attributes to roll.
     UPROPERTY(BlueprintReadWrite, EditDefaultsOnly, SaveGame)
     TMap<FGameplayTag, FRollDefinition> ParameterRolls;
@@ -272,15 +269,10 @@ struct FAbilityDefinition {
             }
         }
 
-        return Ability == Other.Ability && RichText.EqualTo(Other.RichText);
+        return RichText.EqualTo(Other.RichText);
     }
 
     bool IsValid(FText &OutErrorMessage) const {
-        if (!Ability) {
-            OutErrorMessage = FText::FromString("Ability is not set");
-            return false;
-        }
-
         for (auto &Roll : ParameterRolls) {
             if (!Roll.Key.IsValid()) {
                 OutErrorMessage = FText::FromString("Invalid gameplay tag in roll definition");
@@ -311,10 +303,6 @@ struct FAbilityRollSpec {
     UPROPERTY(BlueprintReadWrite, EditDefaultsOnly, SaveGame)
     TArray<FRolledTagSpec> RolledAttributes;
 
-    // The Rich text for this spec
-    UPROPERTY(BlueprintReadOnly, SaveGame)
-    FText RichText;
-
     FAbilityRollSpec(const FAbilityDefinition &AbilityRoll, FRandomStream &Random) {
         TArray<FGameplayTag, TInlineAllocator<4>> Parameters;
         AbilityRoll.ParameterRolls.GenerateKeyArray(Parameters);
@@ -324,10 +312,6 @@ struct FAbilityRollSpec {
             const auto &Range = AbilityRoll.ParameterRolls.FindChecked(Parameter);
             const float Value = Random.FRandRange(Range.Min, Range.Max);
             RolledAttributes.Emplace(Parameter, Range.bWholeNumber ? FMath::RoundToFloat(Value) : Value);
-        }
-
-        if (!AbilityRoll.GetRichText(RichText, RolledAttributes)) {
-            RichText = FText::FromString("???");
         }
     }
 
@@ -365,12 +349,16 @@ public:
     UPROPERTY(BlueprintReadWrite, EditDefaultsOnly)
     FText Name;
 
-    /** Roll ranges and reaction rules for a single copy of the talent on worn gear. */
+    /** Text and parameter ranges for one copy. Changing the ranges affects newly rolled items. */
     UPROPERTY(BlueprintReadWrite, EditDefaultsOnly)
     FAbilityDefinition AbilityDef;
 
-    bool HasAnyPayload() const {
-        return AbilityDef.Ability != nullptr;
+    /** Rules that run while this item is worn. Each rule has its own event count and cooldown. */
+    UPROPERTY(BlueprintReadOnly, EditDefaultsOnly, Category = "Talent")
+    TArray<FMythicTriggerSpec> Triggers;
+
+    bool HasSharedRules() const {
+        return !Triggers.IsEmpty() && !Triggers.ContainsByPredicate([](const auto &Rule) { return !Rule.CanApplyToMass(); });
     }
 
     // Minimum item rarity this talent is eligible to roll on. UTalentFragment::RollTalents only considers defs whose
@@ -390,9 +378,29 @@ public:
 #if WITH_EDITOR
     virtual EDataValidationResult IsDataValid(class FDataValidationContext &Context) const override {
         EDataValidationResult Result = Super::IsDataValid(Context);
-        if (!HasAnyPayload()) {
-            Context.AddError(FText::FromString("Talent does nothing: set AbilityDef.Ability."));
+        FText Error;
+        if (!AbilityDef.IsValid(Error)) {
+            Context.AddError(Error);
             Result = EDataValidationResult::Invalid;
+        }
+        if (Triggers.IsEmpty()) {
+            Context.AddError(FText::FromString(TEXT("Add at least one rule to Triggers.")));
+            Result = EDataValidationResult::Invalid;
+        }
+        for (int32 Index = 0; Index < Triggers.Num(); ++Index) {
+            const auto &Rule = Triggers[Index];
+            if (!Rule.CanApplyToMass()) {
+                Context.AddError(FText::FromString(FString::Printf(
+                    TEXT("Triggers[%d] needs a trigger event and a status that works for players and NPCs."), Index)));
+                Result = EDataValidationResult::Invalid;
+            }
+            for (const auto Parameter : {Rule.ChanceParameter, Rule.DurationParameter, Rule.RadiusParameter}) {
+                if (Parameter.IsValid() && !AbilityDef.ParameterRolls.Contains(Parameter)) {
+                    Context.AddError(FText::FromString(FString::Printf(
+                        TEXT("Triggers[%d] needs a roll for %s. Add its range or clear the parameter."), Index, *Parameter.ToString())));
+                    Result = EDataValidationResult::Invalid;
+                }
+            }
         }
 
         if (Icon.IsNull()) {

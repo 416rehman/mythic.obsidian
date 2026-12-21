@@ -5,7 +5,6 @@
 #include "World/Death/MythicCorpse.h"
 #include "Components/SceneComponent.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
-#include "GAS/Abilities/MythicGA_Triggered.h"
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 #include "GAS/Abilities/MythicNpcStrikeAbility.h"
 #endif
@@ -171,9 +170,7 @@ bool AMythicNpcHusk::CanRelease() const {
         }
     }
     return !ASC->GetActivatableAbilities().ContainsByPredicate([](const FGameplayAbilitySpec &Spec) {
-        if (!Spec.IsActive()) return false;
-        const auto *Listener = Cast<UMythicGA_Triggered>(Spec.GetPrimaryInstance());
-        return !Listener || !Listener->CanArchiveTalent();
+        return Spec.IsActive();
     });
 }
 
