@@ -33,7 +33,7 @@ float UMythicCookingRecipe::ComputePotencyForContext(const FMythicConversionProd
         : FMythicYieldQuality::TierValue(EMythicYieldQuality::Common);
     const float QualityMult = FMythicYieldQuality::PotencyMultiplierForTierValue(Rules, TierValue);
     const float FreshFactor = FMythicCookingCore::FreshnessPotencyFactor(Context.SnapshotMinFreshnessFraction, MinFreshnessPotencyFactor);
-    return FMythicCookingCore::ComputePotency(QualityMult, FreshFactor, Context.SnapshotCrafterProficiencyLevel, PotencyPerCookingLevel);
+    return FMythicCookingCore::ComputePotency(QualityMult, FreshFactor, Context.SnapshotCrafterProficiencyLevel, PotencyPerCookingLevel, MaxPotency);
 }
 
 void UMythicCookingRecipe::PostProcessProduct(UMythicItemInstance *ProductInstance, const FMythicConversionProductContext &Context) const {
@@ -45,13 +45,9 @@ void UMythicCookingRecipe::PostProcessProduct(UMythicItemInstance *ProductInstan
 
     if (const UConsumableEffectFragment *ConstFrag = ProductInstance->GetFragment<UConsumableEffectFragment>()) {
         UConsumableEffectFragment *Frag = const_cast<UConsumableEffectFragment *>(ConstFrag);
-        for (FConsumableEffectEntry &Entry : Frag->ConsumableEffectConfig.Effects) {
-            if (PotencySetByCallerTag.IsValid()) {
-                Entry.SetByCallerMagnitudes.Add(PotencySetByCallerTag, Potency);
-            }
-            if (NourishValue > 0.0f && NourishSetByCallerTag.IsValid()) {
-                Entry.SetByCallerMagnitudes.Add(NourishSetByCallerTag, FMythicCookingCore::QuantizePotency(NourishValue * Potency));
-            }
+        if (PotencySetByCallerTag.IsValid()) Frag->SetRolledMagnitude(PotencySetByCallerTag, Potency);
+        if (NourishValue > 0.f && NourishSetByCallerTag.IsValid()) {
+            Frag->SetRolledMagnitude(NourishSetByCallerTag, FMythicCookingCore::QuantizePotency(NourishValue * Potency));
         }
     }
 

@@ -26,7 +26,16 @@ class AMythicWorldItem;
 class AMythicPlayerController;
 class UMythicAffixApplicationComponent;
 class UDurabilityFragment;
+class UConsumableActionFragment;
+class UConsumableEffectFragment;
+struct FConsumableEffectConfig;
 struct FRolledAffix;
+
+struct FMythicItemUse {
+    UConsumableEffectFragment *Effect = nullptr;
+    const FConsumableEffectConfig *Config = nullptr;
+    UConsumableActionFragment *Action = nullptr;
+};
 
 /** Staged items stay alive through GAS callbacks without acquiring a replication owner before commit. */
 struct FMythicInventoryRestoreSlot {
@@ -362,6 +371,9 @@ public:
     UPROPERTY(BlueprintAssignable, Category = "Slots")
     FOnSlotUpdated OnSlotUpdated;
 
+    // Whole-bag consumers need the final layout, even when multiple slots change together.
+    FSimpleMulticastDelegate OnInventoryContentsChanged;
+
     /** Broadcast after the inventory gains or loses addressable slots. */
     UPROPERTY(BlueprintAssignable, Category = "Slots")
     FOnInventorySizeChanged OnInventorySizeChanged;
@@ -410,13 +422,11 @@ public:
         UMythicInventoryComponent *Target,
         FGameplayTag OptionalTypeFilter = FGameplayTag());
 
-    /** Executes an identity-checked in-inventory action and reports the quantity consumed by that action. */
     /** Synchronous consumable effects cannot reenter inventory use, mutation or save. */
     static bool IsOwnerUseInProgress(const AActor* Owner);
     static bool IsOwnerMutationFrozen(const AActor* Owner);
     /** Exact source reservation survives the private final-stack detachment. */
     static bool IsItemMutationFrozen(const UMythicItemInstance* Item);
-    EMythicInventoryActionResult ExecuteConsumableUse(const FMythicInventorySourceLocator& Source, int32& OutQuantityConsumed);
     EMythicInventoryActionResult TryUseItemInSlot(
         const FMythicInventorySourceLocator &Source,
         int32 &OutQuantityConsumed);
@@ -426,9 +436,13 @@ public:
         const FMythicInventorySourceLocator &Source,
         bool bJunk);
 
-    // returns true if the item in the slot has actionable fragments that support in-inventory use
+    FMythicItemUse ResolveItemUse(int32 SlotIndex) const;
+
     UFUNCTION(BlueprintPure, Category = "Slots")
-    bool CanUseItemInSlot(int32 SlotIndex) const;
+    bool CanUseItemInSlot(int32 SlotIndex) const {
+        const auto Use = ResolveItemUse(SlotIndex);
+        return Use.Effect || Use.Action;
+    }
 
     void NotifyItemInstanceUpdated(int32 SlotIndex, bool bReconcileAffixes = true);
 

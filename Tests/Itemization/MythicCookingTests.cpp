@@ -23,9 +23,9 @@ bool FMythicCookingPotencyTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("cooking level raises potency (when the recipe opts in)"),
              C::ComputePotency(1.0f, 1.0f, 20, 0.01f) > C::ComputePotency(1.0f, 1.0f, 0, 0.01f));
 
-    TestEqual(TEXT("hard clamp: absurd quality"), C::ComputePotency(1000.0f, 1.0f, 0, 0.0f), 2.0f);
-    TestEqual(TEXT("hard clamp: absurd level scaling"), C::ComputePotency(1.35f, 1.0f, 1000000, 10.0f), 2.0f);
-    TestEqual(TEXT("hard clamp: even a larger caller cap is pinned to 2.0"), C::ComputePotency(1000.0f, 1.0f, 0, 0.0f, 50.0f), 2.0f);
+    TestEqual(TEXT("strength can exceed double when the recipe allows it"), C::ComputePotency(3.f, 1.f, 0, 0.f), 3.f);
+    TestEqual(TEXT("a recipe can stop at triple strength"), C::ComputePotency(5.f, 1.f, 0, 0.f, 3.f), 3.f);
+    TestEqual(TEXT("rounding cannot cross a recipe limit"), C::ComputePotency(2.f, 1.f, 0, 0.f, 1.259f), 1.259f);
     TestTrue(TEXT("a stricter caller cap applies"), C::ComputePotency(1000.0f, 1.0f, 0, 0.0f, 1.5f) <= 1.5f);
 
     TestEqual(TEXT("negative quality floors at 0"), C::ComputePotency(-5.0f, 1.0f, 0, 0.0f), 0.0f);
@@ -41,13 +41,13 @@ bool FMythicCookingPotencyTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("portion crit inert by default"), C::PortionCritChance(100, 0.0f, 0.0f, 0.25f), 0.0f);
     TestTrue(TEXT("portion crit grows with level"), C::PortionCritChance(50, 0.01f, 0.002f, 0.25f) > C::PortionCritChance(0, 0.01f, 0.002f, 0.25f));
     TestEqual(TEXT("portion crit clamps at the recipe max"), C::PortionCritChance(100000, 0.01f, 0.01f, 0.25f), 0.25f);
-    TestEqual(TEXT("portion crit never exceeds the 50% ceiling"), C::PortionCritChance(100000, 0.5f, 0.5f, 5.0f), 0.5f);
+    TestEqual(TEXT("recipes can exceed half chance"), C::PortionCritChance(100, 0.f, 0.01f, 0.8f), 0.8f);
+    TestEqual(TEXT("probability cannot exceed one"), C::PortionCritChance(100, 0.f, 1.f, 5.f), 1.f);
 
     FMythicYieldQualityRules Rules;
     const float PristineMult = FMythicYieldQuality::PotencyMultiplierForTierValue(Rules, 3.0f);
     TestTrue(TEXT("an all-Pristine, fresh, high-level pot beats neutral"),
              C::ComputePotency(PristineMult, 1.0f, 50, 0.005f) > 1.0f);
-    TestTrue(TEXT("...and still respects the rail"), C::ComputePotency(PristineMult, 1.0f, 50, 0.005f) <= 2.0f);
 
     return true;
 }

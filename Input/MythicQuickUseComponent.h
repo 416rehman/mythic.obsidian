@@ -2,18 +2,27 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "Itemization/Inventory/MythicConsumableRoll.h"
 #include "MythicQuickUseComponent.generated.h"
 
 class UMythicInventoryComponent;
-class UMythicItemInstance;
 class UTexture2D;
 
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicQuickUseKey {
     GENERATED_BODY()
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame) FSoftObjectPath Definition;
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame) FName Variant;
-    bool operator==(const FMythicQuickUseKey& Other) const { return Definition==Other.Definition && Variant==Other.Variant; }
+    UPROPERTY(BlueprintReadOnly, SaveGame) FSoftObjectPath Definition;
+    UPROPERTY(BlueprintReadOnly, SaveGame) FName Variant;
+    UPROPERTY(SaveGame) TArray<FMythicConsumableRoll> Rolls;
+
+    bool operator==(const FMythicQuickUseKey &Other) const {
+        return Definition == Other.Definition && Variant == Other.Variant && Rolls == Other.Rolls;
+    }
+    friend uint32 GetTypeHash(const FMythicQuickUseKey &Key) {
+        uint32 Hash = HashCombineFast(GetTypeHash(Key.Definition), GetTypeHash(Key.Variant));
+        for (const auto &Roll : Key.Rolls) Hash = HashCombineFast(Hash, GetTypeHash(Roll));
+        return Hash;
+    }
     bool IsValid() const { return Definition.IsValid(); }
 };
 
@@ -50,10 +59,8 @@ protected:
 private:
     UFUNCTION(Server,Reliable) void ServerSelect(bool bHealing, FMythicQuickUseKey Key);
     UFUNCTION() void RebuildEntries();
-    UFUNCTION() void HandleSlot(int32 Slot);
-    UFUNCTION() void HandleSize(int32 NewSize,int32 OldSize);
+    void UnbindInventories();
     UFUNCTION() void HandlePawn(APawn* OldPawn,APawn* NewPawn);
-    static bool Describe(UMythicItemInstance* Item, bool bHealing, FMythicQuickUseEntry& Out);
     UPROPERTY(ReplicatedUsing=RebuildEntries) FMythicQuickUseKey SelectedHealing;
     UPROPERTY(ReplicatedUsing=RebuildEntries) FMythicQuickUseKey SelectedUtility;
     UPROPERTY(Transient) TArray<FMythicQuickUseEntry> HealingEntries;

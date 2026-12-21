@@ -1670,6 +1670,7 @@ void UMythicInventoryComponent::PublishSlotLayout(int32 OldSize, int32 FirstNewS
     if (FirstNewSlot != INDEX_NONE) {
         for (int32 Index = FirstNewSlot; Index < Slots.Num(); ++Index) OnSlotUpdated.Broadcast(Index);
     }
+    OnInventoryContentsChanged.Broadcast();
 }
 
 void UMythicInventoryComponent::HandleSlotsChanged(TConstArrayView<int32> ChangedIndices) {
@@ -1683,6 +1684,7 @@ void UMythicInventoryComponent::HandleSlotsChanged(TConstArrayView<int32> Change
         }
         OnSlotUpdated.Broadcast(idx);
     }
+    if (!Slots.bLayoutChanged) OnInventoryContentsChanged.Broadcast();
 }
 
 void UMythicInventoryComponent::HandleSlotsRemoved(TConstArrayView<int32> RemovedIndices) {
@@ -1870,6 +1872,7 @@ void UMythicInventoryComponent::NotifyItemInstanceUpdated(const int32 SlotIndex,
         ViewModel->RefreshSlotFromInventory(this, SlotIndex);
     }
     OnSlotUpdated.Broadcast(SlotIndex);
+    OnInventoryContentsChanged.Broadcast();
 
     // Equipment, restore, socket, crafting and durability mutations all converge here after their authoritative
     // item state is committed. Reconcile the complete equipped snapshot set so cross-item stacking/conflicts cannot
@@ -2192,25 +2195,6 @@ int32 UMythicInventoryComponent::TransferAllTakeableItemsToInventory(
     return TotalTransferred;
 }
 
-EMythicInventoryActionResult UMythicInventoryComponent::TryUseItemInSlot(
-    const FMythicInventorySourceLocator &Source,
-    int32 &OutQuantityConsumed) {
-    OutQuantityConsumed = 0;
-    if (!GetOwner() || !GetOwner()->HasAuthority() || IsOwnerUseInProgress(GetOwner())) return EMythicInventoryActionResult::CommitFailed;
-    UMythicItemInstance *Item = nullptr;
-    const EMythicInventoryActionResult SourceResult = ResolveSourceLocator(Source, Item);
-    if (SourceResult != EMythicInventoryActionResult::Succeeded) {
-        return SourceResult;
-    }
-    const FMythicInventorySlotEntry &SourceEntry = Slots.Items[Source.SlotIndex];
-    if (!SourceEntry.bCanPlayerTake) {
-        return EMythicInventoryActionResult::SourceProtected;
-    }
-    if (!CanUseItemInSlot(Source.SlotIndex)) return EMythicInventoryActionResult::NotUsable;
-
-    return ExecuteConsumableUse(Source, OutQuantityConsumed);
-}
-
 EMythicInventoryActionResult UMythicInventoryComponent::TrySetItemJunk(
     const FMythicInventorySourceLocator &Source,
     const bool bJunk) {
@@ -2237,58 +2221,39 @@ EMythicInventoryActionResult UMythicInventoryComponent::TrySetItemJunk(
     return EMythicInventoryActionResult::Succeeded;
 }
 
-bool UMythicInventoryComponent::CanUseItemInSlot(int32 SlotIndex) const {
-    if (!Slots.IsValidIndex(SlotIndex)) {
-        return false;
-    }
+FMythicItemUse UMythicInventoryComponent::ResolveItemUse(int32 SlotIndex) const {
+    if (!Slots.IsValidIndex(SlotIndex)) return {};
+    const auto &Slot = Slots.Items[SlotIndex];
+    auto *Item = Slot.SlottedItemInstance.Get();
+    if (!Slot.bCanPlayerTake || Slot.AppliesEquipmentEffects() || !IsValid(Item) || Item->GetStacks() <= 0) return {};
 
-    const FMythicInventorySlotEntry &Entry = Slots.Items[SlotIndex];
-    if (!Entry.bCanPlayerTake) {
-        return false;
-    }
-    if (Entry.AppliesEquipmentEffects()) return false;
-
-    UMythicItemInstance *Item = Entry.SlottedItemInstance;
-    if (!IsValid(Item) || Item->GetStacks()<=0) {
-        return false;
-    }
-
-    const auto* Effect=Item->GetFragment<UConsumableEffectFragment>();
-    const auto* Action=Item->GetFragment<UConsumableActionFragment>();
-    if ((!Effect && !Action) || (Effect && Action)) return false;
-    if (Item->CountFragmentsOfClass(UConsumableEffectFragment::StaticClass())
-        +Item->CountFragmentsOfClass(UConsumableActionFragment::StaticClass())!=1) return false;
-    auto* Definition=Item->GetItemDefinition();
-    const auto* Authored=Definition ? UItemDefinition::GetFragment<UConsumableEffectFragment>(Definition):nullptr;
-    const bool bTyped=Effect && (Effect->ConsumableEffectConfig.bHealing || Effect->ConsumableEffectConfig.bUtility
-        || (Authored && (Authored->ConsumableEffectConfig.bHealing || Authored->ConsumableEffectConfig.bUtility)));
-    if (bTyped) {
-        // Quick use is an authored consumable capability. Fresh factory items do not need a
-        // legacy mutable action tag, and malformed saved variants cannot bypass this contract.
-        if (!Authored || Effect->GetOwningItemInstance()!=Item || !Effect->CanBeStackedWith(Authored)) return false;
-        int32 EffectCount=0;
-        for (const UItemFragment* Fragment:Definition->Fragments) {
-            if (Cast<UConsumableActionFragment>(Fragment)) return false;
-            if (Cast<UConsumableEffectFragment>(Fragment)) ++EffectCount;
+    const auto FindSingleUse = [](TConstArrayView<TObjectPtr<UItemFragment>> Fragments) -> UItemFragment * {
+        UItemFragment *Found = nullptr;
+        for (UItemFragment *Fragment : Fragments) {
+            if (!IsValid(Fragment) || (!Fragment->IsA<UConsumableEffectFragment>() && !Fragment->IsA<UConsumableActionFragment>())) continue;
+            if (Found) return nullptr;
+            Found = Fragment;
         }
-        if (EffectCount!=1) return false;
-        const auto& Effects=Effect->ConsumableEffectConfig.Effects;
-        if (Effects.IsEmpty() || Effects.Num()>32) return false;
-        for (const auto& Payload:Effects) {
-            if (!Payload.GameplayEffectClass || !FMath::IsFinite(Payload.EffectLevel) || Payload.EffectLevel<=0
-                || Payload.SetByCallerMagnitudes.Num()>FConsumableEffectEntry::MaxSetByCallerMagnitudes) return false;
-            for (const auto& Magnitude:Payload.SetByCallerMagnitudes)
-                if (!Magnitude.Key.IsValid() || !FMath::IsFinite(Magnitude.Value)) return false;
-        }
-        return true;
+        return Found;
+    };
+    auto *Fragment = FindSingleUse(Item->GetFragmentsView());
+    auto *Definition = Item->GetItemDefinition();
+    if (!Fragment || Fragment->GetOwningItemInstance() != Item || !Definition) return {};
+    const auto *Template = FindSingleUse(Definition->Fragments);
+    if (!Template || Fragment->GetClass() != Template->GetClass()) return {};
+
+    FMythicItemUse Use;
+    if (auto *Effect = Cast<UConsumableEffectFragment>(Fragment)) {
+        const auto &Config = CastChecked<UConsumableEffectFragment>(Template)->ConsumableEffectConfig;
+        if (!Config.IsValid() || !Effect->HasValidInstanceData()) return {};
+        Use.Effect = Effect;
+        Use.Config = &Config;
+        if (Config.bHealing || Config.bUtility) return Use;
+    } else {
+        if (!Fragment->CanBeStackedWith(Template)) return {};
+        Use.Action = CastChecked<UConsumableActionFragment>(Fragment);
     }
 
-    if (!Item->HasTag(ITEMIZATION_ACTIONTYPE_ININVENTORY)) {
-        const UItemDefinition *Def = Item->GetItemDefinition();
-        if (!Def || !Def->ItemType.MatchesTag(ITEMIZATION_ACTIONTYPE_ININVENTORY)) {
-            return false;
-        }
-    }
-
-    return true;
+    if (!Item->HasTag(ITEMIZATION_ACTIONTYPE_ININVENTORY) && !Definition->ItemType.MatchesTag(ITEMIZATION_ACTIONTYPE_ININVENTORY)) return {};
+    return Use;
 }

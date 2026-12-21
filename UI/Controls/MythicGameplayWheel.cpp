@@ -40,7 +40,6 @@
 namespace {
 constexpr int32 SleepHoursPerDay = ETimespan::TicksPerDay / ETimespan::TicksPerHour;
 
-FString WheelKey(const FMythicQuickUseKey& Key) { return Key.Definition.ToString()+TEXT("|")+Key.Variant.ToString(); }
 const FText PingNames[] = {
     NSLOCTEXT("Mythic","PingGo","Go here"),NSLOCTEXT("Mythic","PingDanger","Danger"),
     NSLOCTEXT("Mythic","PingHelp","Need help"),NSLOCTEXT("Mythic","PingLoot","Loot"),
@@ -304,9 +303,9 @@ int32 UMythicGameplayWheel::SleepHour(int32 Sector) const {
 
 void UMythicGameplayWheel::RefreshCounts() {
     if (!bOpen || !QuickUse.IsValid() || Opener==EMythicControl::Ping) return;
-    TMap<FString,int32> Counts;
-    for (const auto& Entry:QuickUse->GetEntries(Opener==EMythicControl::Heal)) Counts.Add(WheelKey(Entry.Key),Entry.Quantity);
-    for (auto& Entry:Entries) Entry.Quantity=Counts.FindRef(WheelKey(Entry.Key));
+    TMap<FMythicQuickUseKey, int32> Counts;
+    for (const auto &Entry : QuickUse->GetEntries(Opener == EMythicControl::Heal)) Counts.Add(Entry.Key, Entry.Quantity);
+    for (auto &Entry : Entries) Entry.Quantity = Counts.FindRef(Entry.Key);
     for (int32 Index=0;Index<8;++Index) if (const int32 Item=ItemIndex(Index); Entries.IsValidIndex(Item)) {
         Cells[Index].Count->SetText(FText::AsNumber(Entries[Item].Quantity));
         Cells[Index].Icon->SetRenderOpacity(Entries[Item].Quantity>0 ? 1.0f:0.35f);
@@ -378,7 +377,17 @@ void UMythicGameplayWheel::RefreshItemPreview() {
     const auto& Entry=Entries[Index];
     PreviewName->SetText(Entry.Name);
     PreviewCount->SetText(FText::Format(NSLOCTEXT("Mythic","WheelItemQuantity","In inventory: {0}"),FText::AsNumber(Entry.Quantity)));
-    PreviewDescription->SetText(Entry.Description);
+    if (Entry.Key.Rolls.IsEmpty()) {
+        PreviewDescription->SetText(Entry.Description);
+    } else {
+        TArray<FText> Lines;
+        if (!Entry.Description.IsEmpty()) Lines.Add(Entry.Description);
+        for (const auto &Roll : Entry.Key.Rolls) {
+            const auto Label = FName::NameToDisplayString(Roll.Tag.GetTagLeafName().ToString(), false);
+            Lines.Add(FText::Format(NSLOCTEXT("Mythic", "WheelBatchValue", "{0}  {1}"), FText::FromString(Label), FText::AsNumber(Roll.Magnitude)));
+        }
+        PreviewDescription->SetText(FText::Join(FText::FromString(TEXT("\n")), Lines));
+    }
     PreviewIcon->SetBrush(Cells[Selected].Icon->GetBrush());
     PreviewIcon->SetVisibility(Cells[Selected].Icon->GetVisibility());
     ItemPreview->SetVisibility(ESlateVisibility::HitTestInvisible);

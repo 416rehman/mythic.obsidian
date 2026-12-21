@@ -8,6 +8,8 @@
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"
 #include "Itemization/Inventory/Fragments/Actionable/ConsumableEffectFragment.h"
 #include "Itemization/Inventory/Fragments/Actionable/ConsumableActionFragment.h"
+#include "Itemization/Cooking/MythicCookingRecipe.h"
+#include "Itemization/Cooking/MythicCookingCore.h"
 #include "Player/MythicPlayerController.h"
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
 #include "Input/MythicQuickUseComponent.h"
@@ -39,7 +41,7 @@ bool SaveUseItemHasError(UMythicItemInstance* Item) {
 UItemDefinition* MakeEffectUseDefinition(UObject* Outer,bool bUtility=true,int32 EffectCount=1) {
     auto* Definition=NewObject<UItemDefinition>(Outer);
     Definition->ItemType=ITEMIZATION_TYPE_CONSUMABLE_FOOD; Definition->StackSizeMax=5;
-    auto* Effect=NewObject<UConsumableEffectFragment>(Definition); Effect->InputTag=FGameplayTag();
+    auto *Effect = NewObject<UConsumableEffectFragment>(Definition);
     Effect->ConsumableEffectConfig.bHealing=true; Effect->ConsumableEffectConfig.bUtility=bUtility;
     for (int32 Index=0;Index<EffectCount;++Index) {
         auto& Entry=Effect->ConsumableEffectConfig.Effects.AddDefaulted_GetRef();
@@ -50,8 +52,8 @@ UItemDefinition* MakeEffectUseDefinition(UObject* Outer,bool bUtility=true,int32
     Definition->Fragments.Add(NewObject<UMythicConsumableUseAuditFragment>(Definition));
     return Definition;
 }
-UMythicItemInstance* PutUseItem(UMythicInventoryComponent* Inventory,UItemDefinition* Definition,int32 Slot,int32 Quantity) {
-    // Use the same transactional factory as loot/rewards. No test-only initialization or action-tag injection.
+UMythicItemInstance *PutUseItem(UMythicInventoryComponent *Inventory, UItemDefinition *Definition, int32 Slot, int32 Quantity,
+                                const UMythicCookingRecipe *Recipe = nullptr) {
     auto* Factory=Inventory->GetWorld()->GetGameInstance()->GetSubsystem<UMythicItemFactorySubsystem>();
     if (!Factory) return nullptr;
     FMythicCreateItemRequest Request;
@@ -59,7 +61,8 @@ UMythicItemInstance* PutUseItem(UMythicInventoryComponent* Inventory,UItemDefini
     Request.OwningActor=Inventory->GetOwner();
     const auto Created=Factory->CreateItemReady(Request);
     if (!Created.IsSuccess()) return nullptr;
-    auto* Item=Created.Item.Get();
+    auto *Item = Created.Item.Get();
+    if (Recipe) Recipe->PostProcessProduct(Item, {});
     if (Inventory->SetItemInSlot(Slot,Item)) return Item;
     Item->Destroy(); return nullptr;
 }
@@ -245,16 +248,23 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     auto* AppleEffect=const_cast<UConsumableEffectFragment*>(Apple->GetFragment<UConsumableEffectFragment>());
     const auto* PotionEffect=Potion->GetFragment<UConsumableEffectFragment>();
     if (!TestTrue(TEXT("typed runtime effects exist"),AppleEffect && PotionEffect)) return false;
-    TestTrue(TEXT("Apple is explicitly Healing and Utility"),AppleEffect->ConsumableEffectConfig.bHealing && AppleEffect->ConsumableEffectConfig.bUtility);
-    TestTrue(TEXT("Healing Draught is explicitly Healing only"),PotionEffect->ConsumableEffectConfig.bHealing && !PotionEffect->ConsumableEffectConfig.bUtility);
-    TestEqual(TEXT("Apple retains three canonical effects"),AppleEffect->ConsumableEffectConfig.Effects.Num(),3);
-    TestEqual(TEXT("Draught retains one canonical effect"),PotionEffect->ConsumableEffectConfig.Effects.Num(),1);
+    const auto *AppleConfig = AppleEffect->GetDefinitionConfig();
+    const auto *PotionConfig = PotionEffect->GetDefinitionConfig();
+    if (!TestTrue(TEXT("both items resolve their definitions"), AppleConfig && PotionConfig)) return false;
+    TestTrue(TEXT("Apple is explicitly Healing and Utility"), AppleConfig->bHealing && AppleConfig->bUtility);
+    TestTrue(TEXT("Healing Draught is explicitly Healing only"), PotionConfig->bHealing && !PotionConfig->bUtility);
+    TestEqual(TEXT("Apple retains three authored effects"), AppleConfig->Effects.Num(), 3);
+    TestEqual(TEXT("Draught retains one authored effect"), PotionConfig->Effects.Num(), 1);
+    TestTrue(TEXT("neither stack duplicates its definition"), AppleEffect->ConsumableEffectConfig.Effects.IsEmpty()
+        && PotionEffect->ConsumableEffectConfig.Effects.IsEmpty());
     TestTrue(TEXT("tagless Apple has inventory use admission"),Inventory->CanUseItemInSlot(0));
     TestTrue(TEXT("tagless Draught has inventory use admission"),Inventory->CanUseItemInSlot(1));
     const auto EntryCount=[&](bool bHealing,UItemDefinition* Definition) {
         int32 Count=0;
         for (const auto& Entry:Quick->GetEntries(bHealing)) if (Entry.Key.Definition==FSoftObjectPath(Definition)) {
-            ++Count; TestEqual(TEXT("quick-use count comes from exact physical stack"),Entry.Quantity,Definition==AppleDefinition ? 1:2);
+            ++Count;
+            const int32 Expected = Definition == AppleDefinition ? 1 : Potion->GetStacks();
+            TestEqual(TEXT("quick-use count comes from the matching physical stack"), Entry.Quantity, Expected);
         }
         return Count;
     };
@@ -266,7 +276,6 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
 
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(),100);
     UMythicAttributeSet_Life::SeedHealth(*ASC, 50);
-    const FConsumableEffectConfig OriginalConfig=AppleEffect->ConsumableEffectConfig;
     const auto RejectApple=[&](const TCHAR* Reason) {
         TestFalse(Reason,Inventory->CanUseItemInSlot(0));
         int32 Consumed=-1;
@@ -278,18 +287,16 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
         Quick->RefreshInventories();
         TestEqual(TEXT("invalid item is absent from the Healing catalogue"),EntryCount(true,AppleDefinition),0);
     };
-    AppleEffect->ConsumableEffectConfig.bHealing=false;
-    RejectApple(TEXT("runtime classification cannot contradict immutable definition"));
-    AppleEffect->ConsumableEffectConfig=OriginalConfig;
-    AppleEffect->ConsumableEffectConfig.QuickUseVariant=TEXT("UnauthoredVariant");
-    RejectApple(TEXT("runtime variant cannot contradict immutable definition"));
-    AppleEffect->ConsumableEffectConfig=OriginalConfig;
-    AppleEffect->ConsumableEffectConfig.Effects[0].EffectLevel=0.f;
-    RejectApple(TEXT("zero effect level fails structural admission"));
-    AppleEffect->ConsumableEffectConfig=OriginalConfig;
-    AppleEffect->ConsumableEffectConfig.Effects.Reset();
-    RejectApple(TEXT("empty effect payload fails structural admission"));
-    AppleEffect->ConsumableEffectConfig=OriginalConfig;
+    AppleEffect->ConsumableEffectConfig.bUtility = true;
+    RejectApple(TEXT("runtime classification cannot replace the definition"));
+    AppleEffect->ConsumableEffectConfig = {};
+    AppleEffect->ConsumableEffectConfig.QuickUseVariant = TEXT("UnauthoredVariant");
+    RejectApple(TEXT("runtime variant cannot replace the definition"));
+    AppleEffect->ConsumableEffectConfig = *AppleConfig;
+    AppleEffect->ConsumableEffectConfig.Effects[0].EffectLevel = 0.f;
+    RejectApple(TEXT("a second effect list on the physical item fails admission"));
+    AppleEffect->ConsumableEffectConfig = {};
+    TestFalse(TEXT("an occupied slot cannot be rerolled"), AppleEffect->SetRolledMagnitude(GAS_SETBYCALLER_GENERIC, 1.f));
     AppleEffect->SetOwnerItemInstance(Potion);
     RejectApple(TEXT("foreign fragment back-pointer cannot authorize use"));
     AppleEffect->SetOwnerItemInstance(Apple);
@@ -353,6 +360,26 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     TestEqual(TEXT("Draught accepts exactly one unit"),Consumed,1);
     TestEqual(TEXT("Draught leaves exactly one unit"),Potion->GetStacks(),1);
     TestTrue(TEXT("Draught's instant heal reaches real life"),Life->GetHealth()>50.f);
+    auto *Recipe = NewObject<UMythicCookingRecipe>(Game);
+    Recipe->NourishSetByCallerTag = GAS_SETBYCALLER_GENERIC;
+    Recipe->NourishValue = 12.25f;
+    auto *Batch = PutUseItem(Inventory, PotionDefinition, 0, 1, Recipe);
+    if (!TestNotNull(TEXT("the station prepares the new batch before routing"), Batch)) return false;
+    const auto *Rolled = Batch->GetFragment<UConsumableEffectFragment>();
+    if (!TestTrue(TEXT("rolled item remains usable"), Rolled && Inventory->CanUseItemInSlot(0))) return false;
+    TestFalse(TEXT("different strengths cannot stack"), Rolled->CanBeStackedWith(PotionEffect));
+    const auto Display = Rolled->GetPrimaryEffectDisplayData();
+    if (!TestTrue(TEXT("the batch tooltip still shows the heal"), Display.Modifiers.Num() == 1)) return false;
+    const float Shown = Display.Modifiers[0].Magnitude;
+    const float ExpectedHeal = FMythicCookingCore::QuantizePotency(Recipe->NourishValue * Recipe->ComputePotencyForContext({}));
+    TestEqual(TEXT("the batch displays its actual strength"), Shown, ExpectedHeal, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("the wheel distinguishes the two batches"), EntryCount(true, PotionDefinition), 2);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 1.f);
+    const float Before = Life->GetHealth();
+    TestEqual(TEXT("the separate batch can be used"), Eat(), EMythicInventoryActionResult::Succeeded);
+    TestEqual(TEXT("the actual change matches the display"), Life->GetHealth() - Before, Shown, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("the original stack survives unchanged"), Potion->GetStacks(), 1);
+    TestEqual(TEXT("only the original remains on the wheel"), EntryCount(true, PotionDefinition), 1);
     return true;
 }
 #endif

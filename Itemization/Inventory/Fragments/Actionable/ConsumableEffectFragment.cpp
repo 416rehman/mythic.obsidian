@@ -1,15 +1,9 @@
+#include "ConsumableEffectFragment.h"
 
-#include "ConsumableEffectFragment.h"
-#include "ConsumableEffectFragment.h"
 #include "AbilitySystemComponent.h"
-#include "GAS/MythicAbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
-#include "Itemization/Inventory/MythicInventoryComponent.h"
-#include "Mythic/Mythic.h"
 #include "UObject/UnrealType.h"
-#include "GameplayAbilitySpec.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
 
 static const FAttributeBasedFloat *GetAttributeBasedFloat(const FGameplayEffectModifierMagnitude &Magnitude) {
     static FStructProperty *Prop = nullptr;
@@ -254,107 +248,75 @@ FText FMythicEffectDisplayData::GetRichText(UAbilitySystemComponent *ASC, bool b
     return FText::FromString(Result);
 }
 
-
-void UConsumableEffectFragment::OnInstanced(UMythicItemInstance *ItemInstance) {
-    Super::OnInstanced(ItemInstance);
-    ConsumableEffectRuntimeReplicatedData.ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(ItemInstance->GetInventoryOwner());
-
-    if (InputTag.IsValid()) {
-        if (UMythicAbilitySystemComponent *MythicASC = Cast<UMythicAbilitySystemComponent>(ConsumableEffectRuntimeReplicatedData.ASC)) {
-            ConsumableEffectRuntimeReplicatedData.AbilityHandle = GrantItemAbility(MythicASC, ItemInstance, nullptr);
-            if (!ConsumableEffectRuntimeReplicatedData.AbilityHandle.IsValid()) {
-                UE_LOG(Myth, Error, TEXT("UConsumableEffectFragment::OnInstanced: Failed to grant generic ability for input handling."));
-            }
+bool FConsumableEffectConfig::IsValid() const {
+    if (Effects.IsEmpty()) return false;
+    for (const auto &Entry : Effects) {
+        if (!Entry.GameplayEffectClass || !FMath::IsFinite(Entry.EffectLevel) || Entry.EffectLevel <= 0.f) return false;
+        for (const auto &Pair : Entry.SetByCallerMagnitudes) {
+            if (!Pair.Key.IsValid() || !FMath::IsFinite(Pair.Value)) return false;
         }
     }
+    return true;
 }
 
-void UConsumableEffectFragment::ExecuteGenericAction(UMythicItemInstance *ItemInstance) {
-    ServerApplyEffects(ItemInstance);
+const FConsumableEffectConfig *UConsumableEffectFragment::GetDefinitionConfig() const {
+    if (!ParentItemInstance) return Cast<UItemDefinition>(GetOuter()) ? &ConsumableEffectConfig : nullptr;
+    auto *Definition = ParentItemInstance->GetItemDefinition();
+    const auto *Template = Definition ? UItemDefinition::GetFragment<UConsumableEffectFragment>(Definition) : nullptr;
+    return Template && Template->GetClass() == GetClass() ? &Template->ConsumableEffectConfig : nullptr;
 }
 
-void UConsumableEffectFragment::OnInventorySlotChanged(UMythicInventoryComponent *Inventory, int32 SlotIndex) {
-    Super::OnInventorySlotChanged(Inventory, SlotIndex);
-    ConsumableEffectRuntimeReplicatedData.ASC = Inventory
-        ? UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Inventory->GetOwner())
-        : nullptr;
-}
-
-void UConsumableEffectFragment::OnItemDeactivated(UMythicItemInstance *ItemInstance) {
-    Super::OnItemDeactivated(ItemInstance);
-    auto* ASC=ConsumableEffectRuntimeReplicatedData.ASC;
-    const auto Handle=ConsumableEffectRuntimeReplicatedData.AbilityHandle;
-    ConsumableEffectRuntimeReplicatedData.AbilityHandle=FGameplayAbilitySpecHandle();
-    if (ASC && Handle.IsValid()) ASC->ClearAbility(Handle);
-}
-
-void UConsumableEffectFragment::OnClientActionEnd(UMythicItemInstance *ItemInstance) {
-    // The canonical inventory request or granted GAS ability owns use; release is not a second use.
-}
-
-void UConsumableEffectFragment::ServerApplyEffects_Implementation(UMythicItemInstance *ItemInstance) {
-    if (!IsValid(ItemInstance) || GetOwningItemInstance()!=ItemInstance || ItemInstance->GetFragment<UConsumableEffectFragment>()!=this) return;
-    auto* Inventory=ItemInstance->GetInventoryComponent(); if (!Inventory) return;
-    FMythicInventorySourceLocator Source;
-    Source.Inventory=Inventory; Source.SlotIndex=ItemInstance->GetSlot(); Source.ExpectedItemGuid=ItemInstance->GetItemInstanceGuid(); Source.ExpectedQuantity=ItemInstance->GetStacks();
-    int32 Consumed=0; Inventory->TryUseItemInSlot(Source,Consumed);
-}
-
-bool UConsumableEffectFragment::RehydrateDefinitionEffects(const UConsumableEffectFragment* DefinitionFragment) {
-    if (!DefinitionFragment || GetClass()!=DefinitionFragment->GetClass()) return false;
-    auto& Saved=ConsumableEffectConfig.Effects;
-    const auto& Authored=DefinitionFragment->ConsumableEffectConfig.Effects;
-    // Historical entries saved their SBC data but never saved GE class or level. Their immutable identity was ordinal
-    // within this exact definition fragment. Changed shape has no sound correspondence and must quarantine the frame.
-    if (Saved.Num()!=Authored.Num() || Saved.Num()>32) return false;
-    for (int32 Index=0;Index<Saved.Num();++Index) {
-        const auto& Template=Authored[Index]; const auto& Entry=Saved[Index];
-        if (!Template.GameplayEffectClass || !FMath::IsFinite(Template.EffectLevel) || Template.EffectLevel<=0
-            || (Entry.GameplayEffectClass && Entry.GameplayEffectClass!=Template.GameplayEffectClass)
-            || Entry.SetByCallerMagnitudes.Num()>FConsumableEffectEntry::MaxSetByCallerMagnitudes) return false;
-        for (const auto& Pair:Entry.SetByCallerMagnitudes) if (!Pair.Key.IsValid() || !FMath::IsFinite(Pair.Value)) return false;
+bool UConsumableEffectFragment::SetRolledMagnitude(FGameplayTag Tag, float Magnitude) {
+    if (!Tag.IsValid() || !FMath::IsFinite(Magnitude) || !ParentItemInstance || ParentItemInstance->GetInventoryComponent()) return false;
+    int32 Index = 0;
+    while (Index < Rolls.Num() && Rolls[Index].Tag.GetTagName().LexicalLess(Tag.GetTagName())) ++Index;
+    if (!Rolls.IsValidIndex(Index) || Rolls[Index].Tag != Tag) {
+        Rolls.InsertDefaulted(Index);
+        Rolls[Index].Tag = Tag;
     }
-    for (int32 Index=0;Index<Saved.Num();++Index) {
-        Saved[Index].GameplayEffectClass=Authored[Index].GameplayEffectClass;
-        Saved[Index].EffectLevel=Authored[Index].EffectLevel;
+    Rolls[Index].Magnitude = Magnitude;
+    return true;
+}
+
+bool UConsumableEffectFragment::HasValidInstanceData() const {
+    // A second effect list on a physical stack would bypass the definition.
+    const auto &Local = ConsumableEffectConfig;
+    if (!Local.Effects.IsEmpty() || Local.bHealing || Local.bUtility || !Local.QuickUseVariant.IsNone() || Local.QuickUsePriority != 0) return false;
+    for (int32 Index = 0; Index < Rolls.Num(); ++Index) {
+        const auto &Roll = Rolls[Index];
+        if (!Roll.Tag.IsValid() || !FMath::IsFinite(Roll.Magnitude)) return false;
+        if (Index && !Rolls[Index - 1].Tag.GetTagName().LexicalLess(Roll.Tag.GetTagName())) return false;
     }
     return true;
 }
 
 bool UConsumableEffectFragment::CanBeStackedWith(const UItemFragment *Other) const {
-    auto OtherFrag = Cast<UConsumableEffectFragment>(Other);
-    if (!OtherFrag || ConsumableEffectConfig.bHealing!=OtherFrag->ConsumableEffectConfig.bHealing || ConsumableEffectConfig.bUtility!=OtherFrag->ConsumableEffectConfig.bUtility || ConsumableEffectConfig.QuickUseVariant!=OtherFrag->ConsumableEffectConfig.QuickUseVariant) {
-        return false;
-    }
-
-    if (ConsumableEffectConfig.Effects.Num() != OtherFrag->ConsumableEffectConfig.Effects.Num()) {
-        return false;
-    }
-
-    for (int32 i = 0; i < ConsumableEffectConfig.Effects.Num(); ++i) {
-        const auto &A = ConsumableEffectConfig.Effects[i];
-        const auto &B = OtherFrag->ConsumableEffectConfig.Effects[i];
-
-        if (A.GameplayEffectClass != B.GameplayEffectClass || A.EffectLevel != B.EffectLevel) {
-            return false;
-        }
-        if (A.SetByCallerMagnitudes.Num() != B.SetByCallerMagnitudes.Num()) {
-            return false;
-        }
-        for (const auto &Pair : A.SetByCallerMagnitudes) {
-            const float *OtherVal = B.SetByCallerMagnitudes.Find(Pair.Key);
-            if (!OtherVal || *OtherVal != Pair.Value) {
-                return false;
-            }
-        }
-    }
-    return Super::CanBeStackedWith(Other);
+    const auto *Fragment = Cast<UConsumableEffectFragment>(Other);
+    const auto *Config = GetDefinitionConfig();
+    return Fragment && Config && Config == Fragment->GetDefinitionConfig() && Rolls == Fragment->Rolls;
 }
 
+void UConsumableEffectFragment::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME_CONDITION(ThisClass, Rolls, COND_InitialOrOwner);
+}
 
-FMythicEffectModifierDisplayData UConsumableEffectFragment::ParseModifier(
+namespace {
+struct FConsumableEffectView {
+    const FConsumableEffectEntry &Entry;
+    TConstArrayView<FMythicConsumableRoll> Rolls;
+
+    float GetMagnitude(FGameplayTag Tag) const {
+        for (const auto &Roll : Rolls) {
+            if (Roll.Tag == Tag) return Roll.Magnitude;
+        }
+        return Entry.SetByCallerMagnitudes.FindRef(Tag);
+    }
+};
+
+FMythicEffectModifierDisplayData ParseModifier(
     const FGameplayModifierInfo &Modifier,
-    const TMap<FGameplayTag, float> &SetByCallerValues) {
+    const FConsumableEffectView &View) {
     FMythicEffectModifierDisplayData Data;
     Data.Attribute = Modifier.Attribute;
     Data.ModifierOp = Modifier.ModifierOp;
@@ -369,22 +331,21 @@ FMythicEffectModifierDisplayData UConsumableEffectFragment::ParseModifier(
     switch (CalcType) {
     case EGameplayEffectMagnitudeCalculation::ScalableFloat:
         Data.MagnitudeSource = EMythicMagnitudeSource::Static;
-        Modifier.ModifierMagnitude.GetStaticMagnitudeIfPossible(1.0f, Data.Magnitude);
+        Modifier.ModifierMagnitude.GetStaticMagnitudeIfPossible(View.Entry.EffectLevel, Data.Magnitude);
         break;
 
     case EGameplayEffectMagnitudeCalculation::SetByCaller: {
         Data.MagnitudeSource = EMythicMagnitudeSource::SetByCaller;
         const FSetByCallerFloat &SBC = Modifier.ModifierMagnitude.GetSetByCallerFloat();
         Data.SetByCallerTag = SBC.DataTag;
-        const float *Val = SetByCallerValues.Find(SBC.DataTag);
-        Data.Magnitude = Val ? *Val : 0.0f;
+        Data.Magnitude = View.GetMagnitude(SBC.DataTag);
         break;
     }
     case EGameplayEffectMagnitudeCalculation::AttributeBased: {
         Data.MagnitudeSource = EMythicMagnitudeSource::AttributeBased;
         if (const FAttributeBasedFloat *ABF = GetAttributeBasedFloat(Modifier.ModifierMagnitude)) {
             Data.BackingAttribute = ABF->BackingAttribute.AttributeToCapture;
-            Data.BackingCoefficient = ABF->Coefficient.GetValueAtLevel(1.0f);
+            Data.BackingCoefficient = ABF->Coefficient.GetValueAtLevel(View.Entry.EffectLevel);
         }
         break;
     }
@@ -401,10 +362,10 @@ FMythicEffectModifierDisplayData UConsumableEffectFragment::ParseModifier(
     return Data;
 }
 
-FMythicEffectDurationDisplayData UConsumableEffectFragment::ParseDuration(const UGameplayEffect *GE, const TMap<FGameplayTag, float> &SetByCallerValues) {
+FMythicEffectDurationDisplayData ParseDuration(const UGameplayEffect *GE, const FConsumableEffectView &View) {
     FMythicEffectDurationDisplayData Data;
     Data.DurationType = GE->DurationPolicy;
-    Data.Period = GE->Period.GetValueAtLevel(1.0f);
+    Data.Period = GE->Period.GetValueAtLevel(View.Entry.EffectLevel);
 
     if (GE->DurationPolicy == EGameplayEffectDurationType::HasDuration) {
         EGameplayEffectMagnitudeCalculation CalcType = GE->DurationMagnitude.GetMagnitudeCalculationType();
@@ -412,13 +373,12 @@ FMythicEffectDurationDisplayData UConsumableEffectFragment::ParseDuration(const 
         switch (CalcType) {
         case EGameplayEffectMagnitudeCalculation::ScalableFloat:
             Data.DurationSource = EMythicMagnitudeSource::Static;
-            GE->DurationMagnitude.GetStaticMagnitudeIfPossible(1.0f, Data.Duration);
+            GE->DurationMagnitude.GetStaticMagnitudeIfPossible(View.Entry.EffectLevel, Data.Duration);
             break;
         case EGameplayEffectMagnitudeCalculation::SetByCaller: {
             Data.DurationSource = EMythicMagnitudeSource::SetByCaller;
             const FSetByCallerFloat &SBC = GE->DurationMagnitude.GetSetByCallerFloat();
-            const float *Val = SetByCallerValues.Find(SBC.DataTag);
-            Data.Duration = Val ? *Val : 0.0f;
+            Data.Duration = View.GetMagnitude(SBC.DataTag);
             break;
         }
         case EGameplayEffectMagnitudeCalculation::AttributeBased: {
@@ -442,14 +402,15 @@ FMythicEffectDurationDisplayData UConsumableEffectFragment::ParseDuration(const 
     return Data;
 }
 
-FMythicEffectStackingDisplayData UConsumableEffectFragment::ParseStacking(const UGameplayEffect *GE) {
+FMythicEffectStackingDisplayData ParseStacking(const UGameplayEffect *GE) {
     FMythicEffectStackingDisplayData Data;
     Data.StackingType = GE->GetStackingType();
     Data.StackLimitCount = GE->StackLimitCount;
     return Data;
 }
 
-FMythicEffectDisplayData UConsumableEffectFragment::GetEffectDisplayDataFromEntry(const FConsumableEffectEntry &Entry) {
+FMythicEffectDisplayData DescribeConsumableEffect(const FConsumableEffectView &View) {
+    const auto &Entry = View.Entry;
     FMythicEffectDisplayData Result;
     if (!Entry.GameplayEffectClass) {
         return Result;
@@ -462,13 +423,18 @@ FMythicEffectDisplayData UConsumableEffectFragment::GetEffectDisplayDataFromEntr
     }
 
     for (const FGameplayModifierInfo &Mod : GE->Modifiers) {
-        Result.Modifiers.Add(ParseModifier(Mod, Entry.SetByCallerMagnitudes));
+        Result.Modifiers.Add(ParseModifier(Mod, View));
     }
 
-    Result.Duration = ParseDuration(GE, Entry.SetByCallerMagnitudes);
+    Result.Duration = ParseDuration(GE, View);
     Result.Stacking = ParseStacking(GE);
 
     return Result;
+}
+}
+
+FMythicEffectDisplayData UConsumableEffectFragment::GetEffectDisplayDataFromEntry(const FConsumableEffectEntry &Entry) {
+    return DescribeConsumableEffect({Entry, {}});
 }
 
 FMythicEffectDisplayData UConsumableEffectFragment::GetEffectDisplayData(TSubclassOf<UGameplayEffect> EffectClass) {
@@ -478,63 +444,42 @@ FMythicEffectDisplayData UConsumableEffectFragment::GetEffectDisplayData(TSubcla
 }
 
 FMythicEffectDisplayData UConsumableEffectFragment::GetPrimaryEffectDisplayData() const {
-    if (ConsumableEffectConfig.Effects.Num() > 0) {
-        return GetEffectDisplayDataFromEntry(ConsumableEffectConfig.Effects[0]);
-    }
-    return FMythicEffectDisplayData();
+    const auto *Config = GetDefinitionConfig();
+    if (!Config || Config->Effects.IsEmpty()) return {};
+    return DescribeConsumableEffect({Config->Effects[0], Rolls});
 }
 
 TArray<FMythicEffectDisplayData> UConsumableEffectFragment::GetAllEffectDisplayData() const {
     TArray<FMythicEffectDisplayData> Result;
-    for (const FConsumableEffectEntry &Entry : ConsumableEffectConfig.Effects) {
-        Result.Add(GetEffectDisplayDataFromEntry(Entry));
+    if (const auto *Config = GetDefinitionConfig()) {
+        Result.Reserve(Config->Effects.Num());
+        for (const auto &Entry : Config->Effects) Result.Add(DescribeConsumableEffect({Entry, Rolls}));
     }
     return Result;
 }
 
 FText UConsumableEffectFragment::GetCombinedRichText() const {
-    TArray<FString> Lines;
-    for (const FConsumableEffectEntry &Entry : ConsumableEffectConfig.Effects) {
-        if (!Entry.DisplayTextOverride.IsEmpty()) {
-            Lines.Add(Entry.DisplayTextOverride.ToString());
-        }
-        else {
-            auto Data = GetEffectDisplayDataFromEntry(Entry);
-            if (ConsumableEffectRuntimeReplicatedData.ASC) {
-                Lines.Add(Data.GetRichText(ConsumableEffectRuntimeReplicatedData.ASC).ToString());
-            }
-            else {
-                Lines.Add(Data.GetRichText().ToString());
-            }
-        }
+    const auto *Config = GetDefinitionConfig();
+    if (!Config) return FText::GetEmpty();
+    auto *Owner = ParentItemInstance ? ParentItemInstance->GetInventoryOwner() : nullptr;
+    auto *ASC = Owner ? UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Owner) : nullptr;
+    TArray<FText> Lines;
+    Lines.Reserve(Config->Effects.Num());
+    for (const auto &Entry : Config->Effects) {
+        Lines.Add(Entry.DisplayTextOverride.IsEmpty()
+            ? DescribeConsumableEffect({Entry, Rolls}).GetRichText(ASC)
+            : Entry.DisplayTextOverride);
     }
-    return FText::FromString(FString::Join(Lines, TEXT("\n")));
-}
-
-void UConsumableEffectFragment::OnRep_ConsumableEffectConfig() {
-    if (IsValid(ParentItemInstance) && ParentItemInstance->ContainsFragment(this)) {
-        ParentItemInstance->NotifyReplicatedItemState();
-    }
+    return FText::Join(FText::FromString(TEXT("\n")), Lines);
 }
 
 #if WITH_EDITOR
-bool UConsumableEffectFragment::IsValidFragment(FText& OutErrorMessage) const {
-    const auto& Config=ConsumableEffectConfig;
-    if (Config.Effects.Num()>32 || ((Config.bHealing || Config.bUtility) && Config.Effects.IsEmpty())) {
-        OutErrorMessage=NSLOCTEXT("Mythic","ConsumableEffectCount","Quick-use consumables require 1–32 effects.");
+bool UConsumableEffectFragment::IsValidFragment(FText &OutErrorMessage) const {
+    if (!ConsumableEffectConfig.IsValid()) {
+        OutErrorMessage = NSLOCTEXT("Mythic", "ConsumableEffectPayload",
+            "Add at least one effect. Each needs a class, a positive level, valid tags and finite values.");
         return false;
     }
-    for (const auto& Entry:Config.Effects) {
-        if (!Entry.GameplayEffectClass || !FMath::IsFinite(Entry.EffectLevel) || Entry.EffectLevel<=0
-            || Entry.SetByCallerMagnitudes.Num()>FConsumableEffectEntry::MaxSetByCallerMagnitudes) {
-            OutErrorMessage=NSLOCTEXT("Mythic","ConsumableEffectPayload","Each consumable effect requires a class, a finite positive level and at most 64 magnitudes.");
-            return false;
-        }
-        for (const auto& Pair:Entry.SetByCallerMagnitudes) if (!Pair.Key.IsValid() || !FMath::IsFinite(Pair.Value)) {
-            OutErrorMessage=NSLOCTEXT("Mythic","ConsumableEffectMagnitude","Consumable magnitudes require valid tags and finite values.");
-            return false;
-        }
-    }
-    return true;
+    return Super::IsValidFragment(OutErrorMessage);
 }
 #endif

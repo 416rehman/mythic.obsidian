@@ -1,6 +1,7 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "GAS/MythicTags_GAS.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Input/MythicTags_Input.h"
@@ -72,14 +73,16 @@ bool FMythicConsumableCompleteSaveRoundTrip::RunTest(const FString&) {
     if (!TestNotNull(TEXT("authority item owner"),Owner)) return false;
     auto* Definition=NewObject<UItemDefinition>(Instance); Definition->StackSizeMax=20;
     auto* Authored=NewObject<UConsumableEffectFragment>(Definition); Definition->Fragments.Add(Authored);
-    Authored->InputTag=FGameplayTag();
     auto& Config=Authored->ConsumableEffectConfig; Config.bHealing=true; Config.bUtility=true; Config.QuickUseVariant=TEXT("PreservedVariant");
     for (int32 Index=0;Index<3;++Index) {
         auto& Entry=Config.Effects.AddDefaulted_GetRef(); Entry.GameplayEffectClass=UGameplayEffect::StaticClass(); Entry.EffectLevel=2.f+Index;
-        Entry.SetByCallerMagnitudes.Add(INPUT_ACTION_SKILL_Q,22.f+Index);
+        Entry.SetByCallerMagnitudes.Add(GAS_SETBYCALLER_GENERIC, 22.f + Index);
     }
-    // An existing registered tag exercises exact payload serialization independently of effect execution.
     auto* Item=NewObject<UMythicItemInstance>(Owner); Item->SetOwner(Owner); Item->InitializeFixtureForTests(Definition,7,1);
+    auto *Cooked = const_cast<UConsumableEffectFragment *>(Item->GetFragment<UConsumableEffectFragment>());
+    if (!TestNotNull(TEXT("batch fragment exists"), Cooked)) return false;
+    TestTrue(TEXT("cook before the item is routed"), Cooked->SetRolledMagnitude(GAS_SETBYCALLER_GENERIC, 27.25f));
+    TestTrue(TEXT("second batch value"), Cooked->SetRolledMagnitude(GAS_SETBYCALLER_HEAL, 8.5f));
     TArray<uint8> Bytes;
     { FMemoryWriter Writer(Bytes,true); FObjectAndNameAsStringProxyArchive Ar(Writer,false); Ar.ArIsSaveGame=true; Item->Serialize(Ar); TestFalse(TEXT("complete item saves"),Ar.IsError()); }
     const auto Load=[&]() {
@@ -92,8 +95,12 @@ bool FMythicConsumableCompleteSaveRoundTrip::RunTest(const FString&) {
     TestEqual(TEXT("physical identity survives save"),Restored->GetItemInstanceGuid(),Item->GetItemInstanceGuid());
     const auto* Fragment=Restored->GetFragment<UConsumableEffectFragment>();
     if (!TestNotNull(TEXT("typed effect fragment restored"),Fragment)) return false;
-    TestTrue(TEXT("GE classes, levels, payload and quick-use classification survive array reconstruction"),Fragment->CanBeStackedWith(Authored));
-    TestEqual(TEXT("no effect entries disappear"),Fragment->ConsumableEffectConfig.Effects.Num(),3);
+    TestTrue(TEXT("the original and restored batches stack together"), Fragment->CanBeStackedWith(Cooked));
+    TestFalse(TEXT("an unrolled item does not stack with a cooked batch"), Fragment->CanBeStackedWith(Authored));
+    TestTrue(TEXT("the item reads the current definition"), Fragment->GetDefinitionConfig() == &Config);
+    TestTrue(TEXT("no effect maps are copied into the restored item"), Fragment->ConsumableEffectConfig.Effects.IsEmpty());
+    TestEqual(TEXT("both rolls survive"), Fragment->GetRolls().Num(), 2);
+    TestTrue(TEXT("both quantities survive unchanged"), Fragment->GetRolls() == Cooked->GetRolls());
     TestTrue(TEXT("restored fragment belongs to exact restored item"),Fragment->GetOwningItemInstance()==Restored);
     return true;
 }

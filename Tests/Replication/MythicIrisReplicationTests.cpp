@@ -276,7 +276,6 @@ bool FMythicIrisNineNetSerializeAuditTest::RunTest(const FString&) {
     CheckStruct(FMythicEntityPresentationInstance::StaticStruct(), TEXT("FMythicEntityPresentationInstance WithNetSerializer"));
     CheckStruct(FMythicMoralAxisStats::StaticStruct(), TEXT("FMythicMoralAxisStats WithNetSerializer"));
     CheckStruct(FMythicMoralSignature::StaticStruct(), TEXT("FMythicMoralSignature WithNetSerializer"));
-    CheckStruct(FConsumableEffectEntry::StaticStruct(), TEXT("FConsumableEffectEntry WithNetSerializer"));
     return true;
 }
 

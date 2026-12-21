@@ -24,18 +24,7 @@ public:
                       ToolTip = "Player-facing verb for this item action, such as Attack, Drink, or Use."))
     FText ActionDisplayName;
 
-#if WITH_EDITOR
-    virtual bool IsValidFragment(FText &OutErrorMessage) const override;
-#endif
     virtual bool CanBeStackedWith(const UItemFragment *Other) const override;
-
-    /** Called when action input starts. Override to implement item-specific behavior. */
-    UFUNCTION(BlueprintCallable)
-    virtual void OnClientActionBegin(UMythicItemInstance *ItemInst) {}
-
-    /** Called when action input ends. Override to implement item-specific behavior. */
-    UFUNCTION(BlueprintCallable)
-    virtual void OnClientActionEnd(UMythicItemInstance *ItemInstance) {}
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override {
         Super::GetLifetimeReplicatedProps(OutLifetimeProps);
@@ -43,16 +32,10 @@ public:
         DOREPLIFETIME(UActionableItemFragment, ActionDisplayName);
     }
 
-    virtual void ExecuteGenericAction(UMythicItemInstance *ItemInstance);
-
-    /** Executes under the owning inventory's exact source reservation. Must not mutate item quantity or slots. */
-    virtual bool ExecuteReservedInventoryAction(UMythicItemInstance* ItemInstance, bool& bConsumeOne) { bConsumeOne=false; return false; }
-
 protected:
-    // InputTag participates in authored stack identity and may resolve after the effect payload.
     UFUNCTION() void OnRep_InputTag() { OnRep_ParentItemInstance(); }
 
-    /** Grants one exact-fragment source spec; bBindInputTag controls only generic input routing, never SourceObject. */
+    /** The grant keeps its source item even when another input route activates it. */
     FGameplayAbilitySpecHandle GrantItemAbility(
         class UMythicAbilitySystemComponent *ASC,
         UMythicItemInstance *ItemInstance,

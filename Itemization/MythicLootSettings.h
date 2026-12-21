@@ -17,7 +17,6 @@ class UItemDefinition;
 class UMaterialInterface;
 class UMythicContextActionDefinition;
 class UMythicDigSiteRegistry;
-class UMythicGameplayAbility;
 class UMythicHarvestPromptWidget;
 class UMythicItemizationRuleset;
 class UMythicLootTable;
@@ -54,10 +53,6 @@ public:
     /** NPC equipment applies effects and carried slots hold loot. More slots cost memory per active fighter. */
     UPROPERTY(Config, EditAnywhere, Category = "Inventory")
     TSoftObjectPtr<UInventoryProfile> NpcInventory;
-
-    /** Default ability class activated by actionable items that declare an input tag without a specific Gameplay Ability, commonly consumables. Leave unset if every item authors its own ability. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Items")
-    TSoftClassPtr<UMythicGameplayAbility> DefaultItemInputAbility;
 
     /** Active season or release affix ruleset owning the concrete profile closure used for item affix generation. Preloaded at startup; leaving unset disables affix generation cleanly. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Itemization", meta = (AssetBundles = "Runtime"))

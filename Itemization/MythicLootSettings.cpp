@@ -19,7 +19,6 @@ void UMythicLootSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths
     for (const auto &Entry : StartingLoadout) {
         if (!Entry.Definition.IsNull()) OutPaths.Add(Entry.Definition.ToSoftObjectPath());
     }
-    if (!DefaultItemInputAbility.IsNull()) OutPaths.Add(DefaultItemInputAbility.ToSoftObjectPath());
     if (!ActiveItemizationRuleset.IsNull()) OutPaths.Add(ActiveItemizationRuleset.ToSoftObjectPath());
     if (!CurrencyItemDefinition.IsNull()) OutPaths.Add(CurrencyItemDefinition.ToSoftObjectPath());
     if (!DigSiteRegistry.IsNull()) OutPaths.Add(DigSiteRegistry.ToSoftObjectPath());

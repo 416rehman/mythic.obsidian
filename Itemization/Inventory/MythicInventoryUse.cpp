@@ -114,9 +114,6 @@ void UMythicInventoryComponent::SettleReservedConsumableUse(UMythicItemInstance*
     // No callback observes quantity zero in an occupied slot, or a source back-pointer naming an empty slot.
     Slots.Items[SlotIndex].SlottedItemInstance=nullptr;
     Item->OwningInventory=nullptr; Item->SlotIndex=INDEX_NONE; Item->Quantity=0;
-    // Passive-storage items have no worn effects to reconcile. Clear any exact input spec owned by the effect
-    // fragment before OnInventorySlotChanged clears its cached ASC. Every callback still sees both reservations.
-    if (auto* Effect=const_cast<UConsumableEffectFragment*>(Item->GetFragment<UConsumableEffectFragment>())) Effect->OnItemDeactivated(Item);
     for (UItemFragment* Fragment:Item->ItemFragments) if (IsValid(Fragment)) Fragment->OnInventorySlotChanged(nullptr,INDEX_NONE);
     // Item/fragment ownership may use actor or component registered lists. Retire only this item's own subtree.
     TArray<UObject*> OwnedObjects;
@@ -135,18 +132,17 @@ void UMythicInventoryComponent::SettleReservedConsumableUse(UMythicItemInstance*
     HandleSlotsChanged(TConstArrayView<int32>(&SlotIndex, 1));
 }
 
-EMythicInventoryActionResult UMythicInventoryComponent::ExecuteConsumableUse(const FMythicInventorySourceLocator& Source,int32& OutQuantityConsumed) {
+EMythicInventoryActionResult UMythicInventoryComponent::TryUseItemInSlot(const FMythicInventorySourceLocator &Source, int32 &OutQuantityConsumed) {
     OutQuantityConsumed=0;
     AActor* Owner=GetOwner();
     if (!IsInGameThread() || !IsValid(Owner) || !Owner->HasAuthority() || ActiveUseOwners.Contains(Owner)) return EMythicInventoryActionResult::CommitFailed;
     UMythicItemInstance* Item=nullptr;
     const auto Resolved=ResolveSourceLocator(Source,Item);
     if (Resolved!=EMythicInventoryActionResult::Succeeded) return Resolved;
-    if (!CanUseItemInSlot(Source.SlotIndex) || IsItemMutationFrozen(Item) || Item->GetOwningActor()!=Owner) return EMythicInventoryActionResult::NotUsable;
-    auto* Definition=Item->GetItemDefinition();
-    const auto* Effect=Item->GetFragment<UConsumableEffectFragment>();
-    auto* Action=const_cast<UConsumableActionFragment*>(Item->GetFragment<UConsumableActionFragment>());
-    if (!Definition || (!Effect && !Action) || (Effect && Action)) return EMythicInventoryActionResult::NotUsable;
+    if (!Slots.Items[Source.SlotIndex].bCanPlayerTake) return EMythicInventoryActionResult::SourceProtected;
+    const auto Use = ResolveItemUse(Source.SlotIndex);
+    if ((!Use.Effect && !Use.Action) || IsItemMutationFrozen(Item) || Item->GetOwningActor() != Owner) return EMythicInventoryActionResult::NotUsable;
+    auto *Definition = Item->GetItemDefinition();
     if (static_cast<uint8>(Source.UsePurpose)>static_cast<uint8>(EMythicItemUsePurpose::Utility)) return EMythicInventoryActionResult::InvalidRequest;
     auto* ASC=UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Owner);
     AActor* Avatar=ASC ? ASC->GetAvatarActor():nullptr;
@@ -160,26 +156,23 @@ EMythicInventoryActionResult UMythicInventoryComponent::ExecuteConsumableUse(con
     TStrongObjectPtr<AActor> KeepOwner(Owner), KeepAvatar(Avatar);
     TStrongObjectPtr<UMythicLifeComponent> KeepLife(Life);
     TArray<FGameplayEffectSpecHandle,TInlineAllocator<4>> Specs;
-    if (Effect) {
-        const auto* Authored=UItemDefinition::GetFragment<UConsumableEffectFragment>(Definition);
-        if (!Authored || Item->CountFragmentsOfClass(UConsumableEffectFragment::StaticClass())!=1
-            || Effect->GetOwningItemInstance()!=Item || !Effect->CanBeStackedWith(Authored)) return EMythicInventoryActionResult::NotUsable;
-        const auto& Config=Effect->ConsumableEffectConfig;
-        if (Config.Effects.IsEmpty() || Config.Effects.Num()>32) return EMythicInventoryActionResult::NotUsable;
+    if (Use.Effect) {
+        const auto &Config = *Use.Config;
         if (Source.UsePurpose==EMythicItemUsePurpose::Healing && !Config.bHealing) return EMythicInventoryActionResult::NotUsable;
         if (Source.UsePurpose==EMythicItemUsePurpose::Utility && !Config.bUtility) return EMythicInventoryActionResult::NotUsable;
         const bool bFullHealth = Life->GetHealth() >= Life->GetMaxHealth();
         if (bFullHealth && Config.bHealing && !Config.bUtility) return EMythicInventoryActionResult::NotUsable;
-        for (const auto& Entry:Config.Effects) {
-            if (!Entry.GameplayEffectClass || !FMath::IsFinite(Entry.EffectLevel) || Entry.EffectLevel<=0) return EMythicInventoryActionResult::NotUsable;
-            auto Context=ASC->MakeEffectContext(); Context.AddSourceObject(Effect);
+        Specs.Reserve(Config.Effects.Num());
+        for (const auto &Entry : Config.Effects) {
+            auto Context = ASC->MakeEffectContext();
+            Context.AddSourceObject(Use.Effect);
             auto Spec=ASC->MakeOutgoingSpec(Entry.GameplayEffectClass,Entry.EffectLevel,Context);
             if (!Spec.IsValid()) return EMythicInventoryActionResult::CommitFailed;
             for (const auto& Magnitude:Entry.SetByCallerMagnitudes) {
-                if (!Magnitude.Key.IsValid() || !FMath::IsFinite(Magnitude.Value)) return EMythicInventoryActionResult::NotUsable;
                 Spec.Data->SetSetByCallerMagnitude(Magnitude.Key,Magnitude.Value);
             }
-            Specs.Add(Spec);
+            for (const auto &Roll : Use.Effect->GetRolls()) Spec.Data->SetSetByCallerMagnitude(Roll.Tag, Roll.Magnitude);
+            Specs.Add(MoveTemp(Spec));
         }
         if (bFullHealth && Source.UsePurpose == EMythicItemUsePurpose::Healing) {
             const auto &Needs = Life->GetSurvivalValues();
@@ -188,22 +181,20 @@ EMythicInventoryActionResult UMythicInventoryComponent::ExecuteConsumableUse(con
                 return EMythicInventoryActionResult::NotUsable;
             }
         }
-    } else {
-        const auto* Authored=UItemDefinition::GetFragment<UConsumableActionFragment>(Definition);
-        if (Source.UsePurpose!=EMythicItemUsePurpose::Inventory || !Authored
-            || Item->CountFragmentsOfClass(UConsumableActionFragment::StaticClass())!=1
-            || Action->GetOwningItemInstance()!=Item || !Action->CanBeStackedWith(Authored)) return EMythicInventoryActionResult::NotUsable;
+    } else if (Source.UsePurpose != EMythicItemUsePurpose::Inventory) {
+        return EMythicInventoryActionResult::NotUsable;
     }
     ActiveUseOwners.Add(Owner); FrozenMutationOwners.Add(Owner); FrozenMutationItems.Add(Item);
     ON_SCOPE_EXIT { FrozenMutationItems.Remove(Item); FrozenMutationOwners.Remove(Owner); ActiveUseOwners.Remove(Owner); };
-    bool bAccepted=false, bConsumeOne=Effect!=nullptr;
-    if (Effect) {
+    bool bAccepted = false;
+    bool bConsumeOne = Use.Effect != nullptr;
+    if (Use.Effect) {
         for (const auto& Spec:Specs) {
             if (!IsLiveUseRecipient(Owner,ASC,Avatar,Life)) break;
             bAccepted |= ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get()).WasSuccessfullyApplied();
         }
     } else if (IsLiveUseRecipient(Owner,ASC,Avatar,Life)) {
-        bAccepted=Action->ExecuteReservedInventoryAction(Item,bConsumeOne);
+        bAccepted = Use.Action->ExecuteReservedInventoryAction(Item, bConsumeOne);
     }
     if (!bAccepted) return EMythicInventoryActionResult::CommitFailed;
     if (bConsumeOne) {

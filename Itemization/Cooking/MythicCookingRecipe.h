@@ -31,23 +31,28 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Cooking|Potency", meta = (Categories = "SetByCaller"))
     FGameplayTag NourishSetByCallerTag;
 
-    /** Extra potency per Cooking level (the recipe's CraftingProficiency). 0 = level-neutral (inert default).
-     *  The 2.0× hard clamp applies regardless. */
+    /** Added multiplier per Cooking level. Zero ignores skill. Higher values strengthen the dish. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Cooking|Potency", meta = (ClampMin = "0.0"))
     float PotencyPerCookingLevel = 0.0f;
+
+    /** Maximum strength multiplier for this recipe. Zero leaves strength open. Higher limits allow stronger batches. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Cooking|Potency", meta = (ClampMin = "0.0"))
+    float MaxPotency = 0.f;
 
     /** Potency factor at zero freshness (stale floor). 0.75 = a stale pot still cooks at 3/4 strength. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Cooking|Potency", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float MinFreshnessPotencyFactor = 0.75f;
 
-    // ── Portion crit (an extra plated portion; inert by default) ───────────────────────────────────────────────
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Cooking|Potency", meta = (ClampMin = "0.0", ClampMax = "0.5"))
+    /** Chance of one extra portion before skill, from zero to one. Higher chances give more food. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Cooking|Potency", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float PortionCritBaseChance = 0.0f;
 
+    /** Chance added per Cooking level. Zero ignores skill. Higher values reach the recipe maximum sooner. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Cooking|Potency", meta = (ClampMin = "0.0"))
     float PortionCritChancePerLevel = 0.0f;
 
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Cooking|Potency", meta = (ClampMin = "0.0", ClampMax = "0.5"))
+    /** Highest chance of one extra portion for this recipe. Zero disables it and one allows a guaranteed portion. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Cooking|Potency", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float PortionCritMaxChance = 0.25f;
 
     // ── Discovery (M4) ─────────────────────────────────────────────────────────────────────────────────────────

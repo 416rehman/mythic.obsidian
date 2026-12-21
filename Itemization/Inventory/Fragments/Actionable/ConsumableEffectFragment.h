@@ -1,7 +1,8 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
+#include "Itemization/Inventory/Fragments/ItemFragment.h"
+#include "Itemization/Inventory/MythicConsumableRoll.h"
 #include "Itemization/Inventory/Fragments/ActionableItemFragment.h"
 #include "GameplayEffect.h"
 #include "GameplayTagContainer.h"
@@ -118,126 +119,93 @@ struct MYTHIC_API FMythicEffectDisplayData {
 };
 
 USTRUCT(BlueprintType)
-struct FConsumableEffectRuntimeReplicatedData {
-    GENERATED_BODY()
-
-    UPROPERTY(BlueprintReadOnly)
-    UAbilitySystemComponent *ASC = nullptr;
-
-    UPROPERTY()
-    FGameplayAbilitySpecHandle AbilityHandle;
-};
-
-USTRUCT(BlueprintType)
 struct MYTHIC_API FConsumableEffectEntry {
     GENERATED_BODY()
 
-    static constexpr int32 MaxSetByCallerMagnitudes = 64;
-
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Effect")
+    /** Effect applied to the user. Each entry runs in order when the item is used. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Effect")
     TSubclassOf<UGameplayEffect> GameplayEffectClass;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Effect")
+    /** Positive effect level. Higher levels use higher entries on the effect's scaling curves. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Effect", meta = (UIMin = "1"))
     float EffectLevel = 1.0f;
 
-    // SetByCaller values for MODIFIERS
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Effect|SetByCaller", SaveGame, meta = (Categories = "SetByCaller"))
+    /** Base amounts in each effect's own units. A recipe can override the same tag for one batch. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Effect", meta = (Categories = "SetByCaller"))
     TMap<FGameplayTag, float> SetByCallerMagnitudes;
 
-    // Override display text for complex effects
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Effect|Display")
+    /** Optional tooltip for effects whose outcome depends on the player or target. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Effect")
     FText DisplayTextOverride;
-
-    bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
-};
-
-template<> struct TStructOpsTypeTraits<FConsumableEffectEntry> : TStructOpsTypeTraitsBase2<FConsumableEffectEntry> {
-    enum { WithNetSerializer = true };
 };
 
 USTRUCT(BlueprintType)
-struct FConsumableEffectConfig {
+struct MYTHIC_API FConsumableEffectConfig {
     GENERATED_BODY()
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category="Quick Use") bool bHealing = false;
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category="Quick Use") bool bUtility = false;
-    /** Stable authored variant. Different payloads must have different identities. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame, Category="Quick Use") FName QuickUseVariant = NAME_None;
-    /** Presentation order, lowest first. Resolved from the current definition; never changes stack identity. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quick Use") int32 QuickUsePriority = 0;
-    /** Explicit definition migration for formerly empty action consumables; never replaces a nonempty payload. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Migration") bool bMigrateLegacyEmptyAction = false;
+    /** Show on the healing wheel. Healing alone cannot spend an item at full health. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quick Use")
+    bool bHealing = false;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Effects", SaveGame)
+    /** Show on the utility wheel. A meal can also restore food at full health. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quick Use")
+    bool bUtility = false;
+
+    /** Stable identity for the saved wheel selection. Change it when the item changes purpose. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quick Use")
+    FName QuickUseVariant = NAME_None;
+
+    /** Lower numbers appear first on both wheels. Equal priorities sort by item name. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quick Use")
+    int32 QuickUsePriority = 0;
+
+    /** One or more effects. The same list drives use and the tooltip. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Effects")
     TArray<FConsumableEffectEntry> Effects;
+
+    bool IsValid() const;
 };
 
 UCLASS(BlueprintType, Blueprintable, EditInlineNew, DefaultToInstanced)
-class MYTHIC_API UConsumableEffectFragment : public UActionableItemFragment {
+class MYTHIC_API UConsumableEffectFragment : public UItemFragment {
     GENERATED_BODY()
 
 public:
     DECLARE_FRAGMENT(ConsumableEffect)
 
-    UPROPERTY(ReplicatedUsing=OnRep_ConsumableEffectConfig, EditAnywhere, BlueprintReadWrite, meta = (ShowOnlyInnerProperties), SaveGame)
+    /** Effect list and wheel settings shared by every item made from this definition. */
+    UPROPERTY(EditDefaultsOnly, Category = "Consumable", meta = (ShowOnlyInnerProperties))
     FConsumableEffectConfig ConsumableEffectConfig;
 
-    UPROPERTY(Replicated, BlueprintReadOnly, SaveGame)
-    FConsumableEffectRuntimeReplicatedData ConsumableEffectRuntimeReplicatedData;
-
-    virtual void OnClientActionEnd(UMythicItemInstance *ItemInstance) override;
-    virtual void OnInstanced(UMythicItemInstance *ItemInstance) override;
-    virtual void OnItemDeactivated(UMythicItemInstance *ItemInstance) override;
-    virtual void OnInventorySlotChanged(UMythicInventoryComponent *Inventory, int32 SlotIndex) override;
+    const FConsumableEffectConfig *GetDefinitionConfig() const;
+    const TArray<FMythicConsumableRoll> &GetRolls() const { return Rolls; }
+    bool SetRolledMagnitude(FGameplayTag Tag, float Magnitude);
+    bool HasValidInstanceData() const;
     virtual bool CanBeStackedWith(const UItemFragment *Other) const override;
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 #if WITH_EDITOR
-    virtual bool IsValidFragment(FText& OutErrorMessage) const override;
+    virtual bool IsValidFragment(FText &OutErrorMessage) const override;
 #endif
-    /** Rehydrates class/level after the SaveGame Effects array has reconstructed its entries. Preserves saved SBC values. */
-    bool RehydrateDefinitionEffects(const UConsumableEffectFragment* DefinitionFragment);
 
-    virtual void ExecuteGenericAction(UMythicItemInstance *ItemInstance) override;
-
-    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override {
-        Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-        DOREPLIFETIME_CONDITION(ThisClass, ConsumableEffectRuntimeReplicatedData, COND_InitialOrOwner);
-        DOREPLIFETIME_CONDITION(ThisClass, ConsumableEffectConfig, COND_InitialOrOwner);
-    }
-
-
-    // Get display data for an effect entry
     UFUNCTION(BlueprintPure, Category = "Mythic|Consumable")
     static FMythicEffectDisplayData GetEffectDisplayDataFromEntry(const FConsumableEffectEntry &Entry);
 
-    // Get display data for a GE class (no SetByCaller)
     UFUNCTION(BlueprintPure, Category = "Mythic|Consumable")
     static FMythicEffectDisplayData GetEffectDisplayData(TSubclassOf<UGameplayEffect> EffectClass);
 
-    // Get display data for the primary (first) effect
     UFUNCTION(BlueprintPure, Category = "Mythic|Consumable")
     FMythicEffectDisplayData GetPrimaryEffectDisplayData() const;
 
-    // Get display data for all effects
     UFUNCTION(BlueprintPure, Category = "Mythic|Consumable")
     TArray<FMythicEffectDisplayData> GetAllEffectDisplayData() const;
 
-    // Get combined rich text for all effects
     UFUNCTION(BlueprintPure, Category = "Mythic|Consumable")
     FText GetCombinedRichText() const;
 
-    UFUNCTION(Server, Reliable)
-    void ServerApplyEffects(UMythicItemInstance *ItemInstance);
+private:
+    // The order is part of stack equality and the saved wheel selection.
+    UPROPERTY(ReplicatedUsing = OnRep_Rolls, SaveGame)
+    TArray<FMythicConsumableRoll> Rolls;
 
-protected:
-    UFUNCTION() void OnRep_ConsumableEffectConfig();
-
-    static FMythicEffectModifierDisplayData ParseModifier(
-        const FGameplayModifierInfo &Modifier,
-        const TMap<FGameplayTag, float> &SetByCallerValues);
-
-    static FMythicEffectDurationDisplayData ParseDuration(
-        const UGameplayEffect *GE,
-        const TMap<FGameplayTag, float> &SetByCallerValues);
-
-    static FMythicEffectStackingDisplayData ParseStacking(const UGameplayEffect *GE);
+    UFUNCTION() void OnRep_Rolls() { OnRep_ParentItemInstance(); }
 };

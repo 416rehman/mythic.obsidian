@@ -1,61 +1,32 @@
-﻿
-
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "Itemization/Inventory/Fragments/ActionableItemFragment.h"
-#include "Itemization/Inventory/Fragments/FragmentTypes.h"
-#include "UObject/Object.h"
 #include "ConsumableActionFragment.generated.h"
-
-USTRUCT(Blueprintable, BlueprintType)
-struct FConsumableActionRuntimeServerOnlyData {
-    GENERATED_BODY()
-};
-
-USTRUCT(Blueprintable, BlueprintType)
-struct FConsumableActionRuntimeClientOnlyData {
-    GENERATED_BODY()
-};
-
-USTRUCT(Blueprintable, BlueprintType)
-struct FConsumableActionRuntimeReplicatedData {
-    GENERATED_BODY()
-
-    // Cache the ASC for the player
-    UPROPERTY(BlueprintReadOnly)
-    UMythicAbilitySystemComponent *ASC = nullptr;
-};
 
 USTRUCT(Blueprintable, BlueprintType)
 struct FConsumableActionConfig {
     GENERATED_BODY()
 
-    // The tag to add to the player ASC when the item is consumed
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tags", SaveGame)
-    FGameplayTagContainer TagsToAdd = FGameplayTagContainer();
+    /** Loose tags added to the user on success. Leave empty to add none. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tags")
+    FGameplayTagContainer TagsToAdd;
 
-    // The tag to remove from the player ASC when the item is consumed
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tags", SaveGame)
-    FGameplayTagContainer TagsToRemove = FGameplayTagContainer();
+    /** Loose tags removed from the user. This does not end a timed effect. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tags")
+    FGameplayTagContainer TagsToRemove;
 
-    // The Gameplay ability to grant to the player ASC when the item is consumed
-    // To activate the ability on grant, consider using a Passive ability
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Abilities", SaveGame)
-    TSoftClassPtr<UMythicGameplayAbility> GameplayAbility = nullptr;
+    /** Optional ability prepared by this item. The stack stays in the pack while it provides the ability. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Abilities")
+    TSubclassOf<UMythicGameplayAbility> GameplayAbility;
 
-    // Should we remove the ability instead of granting it
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Abilities", SaveGame)
+    /** Remove the matching ability on use. Leave off to grant it. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Abilities")
     bool RemoveAbility = false;
 
-    // The gameplay event to trigger when the item is consumed
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Gameplay Events", SaveGame)
-    FGameplayTag EventTag = FGameplayTag();
-};
-
-USTRUCT(Blueprintable, BlueprintType)
-struct FConsumableActionBuildData {
-    GENERATED_BODY()
+    /** Event sent to the user's abilities on use. An empty tag sends no event. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Gameplay Events")
+    FGameplayTag EventTag;
 };
 
 UCLASS(BlueprintType, Blueprintable, EditInlineNew, DefaultToInstanced)
@@ -65,54 +36,9 @@ class MYTHIC_API UConsumableActionFragment : public UActionableItemFragment {
 public:
     DECLARE_FRAGMENT(ConsumableAction)
 
-    /** Designer friendly configuration data that defines this fragment. */
-    /** REPLICATED and fields should be BlueprintReadOnly */
-    UPROPERTY(Replicated, EditAnywhere, BlueprintReadWrite, meta=(ShowOnlyInnerProperties), SaveGame)
-    FConsumableActionConfig ConsumableActionConfig = FConsumableActionConfig();
+    /** What using this definition does. Empty actions cannot consume a unit. */
+    UPROPERTY(EditDefaultsOnly, Category = "Consumable", meta = (ShowOnlyInnerProperties))
+    FConsumableActionConfig ConsumableActionConfig;
 
-    /** This is used in the OnInstanced method to calculate/fill the rest of the data. */
-    /** This should not be replicated or blueprint accessible and safely discarded after being used in the OnInstanced method. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, meta=(ShowOnlyInnerProperties))
-    FConsumableActionBuildData ConsumableActionBuildData = FConsumableActionBuildData();
-
-    /** Contains the runtime state of the fragment (replicated to client) */
-    /** REPLICATED */
-    UPROPERTY(Replicated, BlueprintReadOnly, SaveGame)
-    FConsumableActionRuntimeReplicatedData ConsumableActionRuntimeReplicatedData = FConsumableActionRuntimeReplicatedData();
-
-    /** Contains the runtime client side state of the fragment for use in methods like OnActiveItemClient */
-    /** Shouldn't be accessed on server side methods like OnActiveItem. */
-    UPROPERTY(BlueprintReadOnly)
-    FConsumableActionRuntimeClientOnlyData ConsumableActionRuntimeClientOnlyData = FConsumableActionRuntimeClientOnlyData();
-
-    /** Contains the runtime server-only state of the fragment for use in methods like OnActiveItem */
-    /** Shouldn't be accessed on client side methods like OnActiveItemClient. */
-    UPROPERTY(BlueprintReadOnly)
-    FConsumableActionRuntimeServerOnlyData ConsumableActionRuntimeServerOnlyData = FConsumableActionRuntimeServerOnlyData();
-
-    virtual void OnClientActionEnd(UMythicItemInstance *ItemInstance) override;
-
-    virtual void OnInstanced(UMythicItemInstance *ItemInstance) override;
-    virtual void OnItemActivated(UMythicItemInstance *ItemInstance) override;
-    virtual void OnItemDeactivated(UMythicItemInstance *ItemInstance) override;
-    virtual void OnInventorySlotChanged(UMythicInventoryComponent *Inventory, int32 SlotIndex) override;
-
-    virtual void ExecuteGenericAction(UMythicItemInstance *ItemInstance) override;
-    virtual bool ExecuteReservedInventoryAction(UMythicItemInstance* ItemInstance, bool& bConsumeOne) override;
-
-    virtual bool CanBeStackedWith(const UItemFragment *Other) const override;
-
-    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override {
-        Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-        REP_FRAGMENT_DATA(ConsumableAction)
-    }
-
-    UFUNCTION(Server, Reliable)
-    void ServerHandleAction(UMythicItemInstance *ItemInstance);
-
-    bool HandleGrantAbility(UMythicAbilitySystemComponent *ASC, UMythicItemInstance *ItemInstance);
-
-    void HandleInHandRemoveAbility(UMythicAbilitySystemComponent *ASC);
-
-    void HandleTags(UMythicItemInstance *ItemInstance);
+    bool ExecuteReservedInventoryAction(UMythicItemInstance *ItemInstance, bool &bConsumeOne);
 };

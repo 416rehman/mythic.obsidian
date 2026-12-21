@@ -13,7 +13,7 @@ void UMythicQuickUseComponent::BeginPlay() {
 }
 void UMythicQuickUseComponent::EndPlay(const EEndPlayReason::Type Reason) {
     if (auto* PC=Cast<APlayerController>(GetOwner())) PC->OnPossessedPawnChanged.RemoveDynamic(this,&ThisClass::HandlePawn);
-    for (auto& Weak:BoundInventories) if (auto* Inventory=Weak.Get()) { Inventory->OnSlotUpdated.RemoveAll(this); Inventory->OnInventorySizeChanged.RemoveAll(this); }
+    UnbindInventories();
     Super::EndPlay(Reason);
 }
 void UMythicQuickUseComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const {
@@ -22,51 +22,74 @@ void UMythicQuickUseComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProper
     DOREPLIFETIME_CONDITION(ThisClass,SelectedUtility,COND_OwnerOnly);
 }
 void UMythicQuickUseComponent::HandlePawn(APawn*,APawn*) { RefreshInventories(); }
-void UMythicQuickUseComponent::HandleSlot(int32) { RebuildEntries(); }
-void UMythicQuickUseComponent::HandleSize(int32,int32) { RebuildEntries(); }
-void UMythicQuickUseComponent::RefreshInventories() {
-    for (auto& Weak:BoundInventories) if (auto* Inventory=Weak.Get()) { Inventory->OnSlotUpdated.RemoveAll(this); Inventory->OnInventorySizeChanged.RemoveAll(this); }
+void UMythicQuickUseComponent::UnbindInventories() {
+    for (auto &Weak : BoundInventories) {
+        if (auto *Inventory = Weak.Get()) Inventory->OnInventoryContentsChanged.RemoveAll(this);
+    }
     BoundInventories.Reset();
+}
+void UMythicQuickUseComponent::RefreshInventories() {
+    UnbindInventories();
     if (auto* PC=Cast<AMythicPlayerController>(GetOwner())) for (auto* Inventory:PC->GetInventoryView()) if (Inventory) {
         BoundInventories.Add(Inventory);
-        Inventory->OnSlotUpdated.AddUniqueDynamic(this,&ThisClass::HandleSlot);
-        Inventory->OnInventorySizeChanged.AddUniqueDynamic(this,&ThisClass::HandleSize);
+        Inventory->OnInventoryContentsChanged.AddUObject(this, &ThisClass::RebuildEntries);
     }
     RebuildEntries();
 }
-bool UMythicQuickUseComponent::Describe(UMythicItemInstance* Item,bool bHealing,FMythicQuickUseEntry& Out) {
-    if (!IsValid(Item) || Item->GetStacks()<=0 || !Item->GetItemDefinition()) return false;
-    const auto* Fragment=Item->GetFragment<UConsumableEffectFragment>();
-    if (!Fragment || Fragment->ConsumableEffectConfig.Effects.IsEmpty()) return false;
-    const auto& Config=Fragment->ConsumableEffectConfig;
-    if (!(bHealing ? Config.bHealing : Config.bUtility)) return false;
-    // A saved or rolled variant must still agree with the immutable definition's quick-use contract.
-    const auto* Authored=UItemDefinition::GetFragment<UConsumableEffectFragment>(Item->GetItemDefinition());
-    if (!Authored || !Fragment->CanBeStackedWith(Authored)) return false;
-    Out.Key.Definition=FSoftObjectPath(Item->GetItemDefinition()); Out.Key.Variant=Config.QuickUseVariant;
-    Out.Name=Item->GetItemDefinition()->Name; Out.Icon=Item->GetItemDefinition()->Icon2d; Out.Quantity=Item->GetStacks();
-    Out.Description=Item->GetItemDefinition()->Description;
-    Out.SortPriority=Authored->ConsumableEffectConfig.QuickUsePriority;
-    return true;
+namespace {
+void AddQuickUseEntry(TArray<FMythicQuickUseEntry> &Entries, TMap<FMythicQuickUseKey, int32> &Indices,
+                      const FMythicQuickUseKey &Key, const UItemDefinition &Definition, int32 Quantity, int32 Priority) {
+    if (const auto *Index = Indices.Find(Key)) {
+        Entries[*Index].Quantity += Quantity;
+        return;
+    }
+    Indices.Add(Key, Entries.Num());
+    auto &Entry = Entries.AddDefaulted_GetRef();
+    Entry.Key = Key;
+    Entry.Name = Definition.Name;
+    Entry.Icon = Definition.Icon2d;
+    Entry.Description = Definition.Description;
+    Entry.Quantity = Quantity;
+    Entry.SortPriority = Priority;
 }
+}
+
 void UMythicQuickUseComponent::RebuildEntries() {
-    HealingEntries.Reset(); UtilityEntries.Reset();
-    for (auto& Weak:BoundInventories) if (auto* Inventory=Weak.Get()) {
-        const auto& Slots=Inventory->GetAllSlots();
-        for (int32 Index=0;Index<Slots.Num();++Index) if (Inventory->CanUseItemInSlot(Index)) for (bool bHealing:{true,false}) {
-            FMythicQuickUseEntry Entry;
-            if (!Describe(Slots[Index].SlottedItemInstance,bHealing,Entry)) continue;
-            auto& Entries=bHealing ? HealingEntries:UtilityEntries;
-            if (auto* Existing=Entries.FindByPredicate([&](const auto& Candidate){return Candidate.Key==Entry.Key;})) Existing->Quantity+=Entry.Quantity;
-            else Entries.Add(Entry);
+    HealingEntries.Reset();
+    UtilityEntries.Reset();
+    TMap<FMythicQuickUseKey, int32> HealingIndices, UtilityIndices;
+    for (auto &Weak : BoundInventories) {
+        auto *Inventory = Weak.Get();
+        if (!Inventory) continue;
+        for (int32 Index = 0; Index < Inventory->GetNumSlots(); ++Index) {
+            const auto Use = Inventory->ResolveItemUse(Index);
+            if (!Use.Effect || (!Use.Config->bHealing && !Use.Config->bUtility)) continue;
+            const auto *Item = Use.Effect->GetOwningItemInstance();
+            auto *Definition = Item->GetItemDefinition();
+            FMythicQuickUseKey Key;
+            Key.Definition = FSoftObjectPath(Definition);
+            Key.Variant = Use.Config->QuickUseVariant;
+            Key.Rolls = Use.Effect->GetRolls();
+            const auto Add = [&](auto &Entries, auto &Indices) {
+                AddQuickUseEntry(Entries, Indices, Key, *Definition, Item->GetStacks(), Use.Config->QuickUsePriority);
+            };
+            if (Use.Config->bHealing) Add(HealingEntries, HealingIndices);
+            if (Use.Config->bUtility) Add(UtilityEntries, UtilityIndices);
         }
     }
-    const auto Sort=[](const auto& A,const auto& B){
+    const auto Sort = [](const FMythicQuickUseEntry &A, const FMythicQuickUseEntry &B) {
         if (A.SortPriority!=B.SortPriority) return A.SortPriority<B.SortPriority;
         const int32 NameOrder=A.Name.CompareTo(B.Name);
         if (NameOrder!=0) return NameOrder<0;
-        const FString AP=A.Key.Definition.ToString(),BP=B.Key.Definition.ToString();
-        return AP==BP ? A.Key.Variant.LexicalLess(B.Key.Variant):AP<BP;
+        if (A.Key.Definition != B.Key.Definition) return A.Key.Definition.LexicalLess(B.Key.Definition);
+        if (A.Key.Variant != B.Key.Variant) return A.Key.Variant.LexicalLess(B.Key.Variant);
+        const auto &Left = A.Key.Rolls;
+        const auto &Right = B.Key.Rolls;
+        for (int32 Index = 0; Index < FMath::Min(Left.Num(), Right.Num()); ++Index) {
+            if (Left[Index].Tag != Right[Index].Tag) return Left[Index].Tag.GetTagName().LexicalLess(Right[Index].Tag.GetTagName());
+            if (Left[Index].Magnitude != Right[Index].Magnitude) return Left[Index].Magnitude > Right[Index].Magnitude;
+        }
+        return Left.Num() < Right.Num();
     };
     HealingEntries.Sort(Sort); UtilityEntries.Sort(Sort);
     if (GetOwner()->HasAuthority()) {
@@ -95,8 +118,11 @@ void UMythicQuickUseComponent::UseSelected(bool bHealing) {
     for (auto* Inventory:PC->GetInventoryView()) if (Inventory) {
         const auto& Slots=Inventory->GetAllSlots();
         for (int32 Index=0;Index<Slots.Num();++Index) {
-            auto* Item=Slots[Index].SlottedItemInstance.Get(); FMythicQuickUseEntry Entry;
-            if (!Inventory->CanUseItemInSlot(Index) || !Describe(Item,bHealing,Entry) || !(Entry.Key==Key)) continue;
+            const auto Use = Inventory->ResolveItemUse(Index);
+            if (!Use.Effect || !(bHealing ? Use.Config->bHealing : Use.Config->bUtility)) continue;
+            auto *Item = Use.Effect->GetOwningItemInstance();
+            if (Key.Definition != FSoftObjectPath(Item->GetItemDefinition()) || Key.Variant != Use.Config->QuickUseVariant
+                || Key.Rolls != Use.Effect->GetRolls()) continue;
             FMythicInventorySourceLocator Source;
             Source.Inventory=Inventory; Source.SlotIndex=Index; Source.ExpectedItemGuid=Item->GetItemInstanceGuid(); Source.ExpectedQuantity=Item->GetStacks();
             Source.UsePurpose=bHealing ? EMythicItemUsePurpose::Healing:EMythicItemUsePurpose::Utility;

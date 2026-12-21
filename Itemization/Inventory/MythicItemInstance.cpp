@@ -9,8 +9,8 @@
 #include "Itemization/Affixes/MythicTags_Affixes.h"
 #include "Fragments/ItemFragment.h"
 #include "Fragments/FragmentTypes.h"
-#include "Fragments/Actionable/ConsumableActionFragment.h"
 #include "Fragments/Actionable/ConsumableEffectFragment.h"
+#include "Fragments/Actionable/ConsumableActionFragment.h"
 #include "Fragments/Passive/AffixesFragment.h"
 #include "Fragments/Passive/DurabilityFragment.h"
 #include "Fragments/Passive/MythicGemFragment.h"
@@ -120,6 +120,18 @@ UClass *ResolveFramedFragmentClass(UItemDefinition *Definition, const FString &C
         && !FragmentClass->HasAnyClassFlags(
             CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists)
         ? FragmentClass : nullptr;
+}
+
+UItemFragment *CreateItemFragment(UMythicItemInstance *Item, UClass *Class, UItemFragment *Template) {
+    if (const auto *Action = Cast<UConsumableActionFragment>(Template)) {
+        auto *Instance = NewObject<UConsumableActionFragment>(Item, Class);
+        Instance->InputTag = Action->InputTag;
+        Instance->ActionDisplayName = Action->ActionDisplayName;
+        return Instance;
+    }
+    // Only the batch values vary. The definition already owns the effect maps.
+    if (Class->IsChildOf(UConsumableEffectFragment::StaticClass())) Template = nullptr;
+    return NewObject<UItemFragment>(Item, Class, NAME_None, RF_NoFlags, Template);
 }
 
 uint64 DeriveFactoryAffixSeed(const FGuid &ItemGuid, const FPrimaryAssetId &ProfileId) {
@@ -234,8 +246,7 @@ void UMythicItemInstance::Serialize(FArchive &Ar) {
             return;
         }
         UItemFragment *Template = FindUnusedFragmentTemplate(ItemDefinition, FragmentClass, UsedTemplates);
-        UItemFragment *NewFragment = NewObject<UItemFragment>(
-            this, FragmentClass, NAME_None, RF_NoFlags, Template);
+        UItemFragment *NewFragment = CreateItemFragment(this, FragmentClass, Template);
         if (!NewFragment) {
             Ar.SetError();
             return;
@@ -253,28 +264,17 @@ void UMythicItemInstance::Serialize(FArchive &Ar) {
             Ar.SetError();
             return;
         }
-        if (auto* EffectFragment=Cast<UConsumableEffectFragment>(NewFragment);
-            EffectFragment && !EffectFragment->RehydrateDefinitionEffects(Cast<UConsumableEffectFragment>(Template))) {
-            UE_LOG(MythSaveLoad, Error, TEXT("Effect consumable frame has no matching current definition entry shape"));
-            Ar.SetError(); return;
+        if (const auto *Effect = Cast<UConsumableEffectFragment>(NewFragment)) {
+            const auto *Authored = Cast<UConsumableEffectFragment>(Template);
+            if (!Authored || !Authored->ConsumableEffectConfig.IsValid() || !Effect->HasValidInstanceData()) {
+                UE_LOG(MythSaveLoad, Error, TEXT("Consumable has no valid effect definition or contains invalid batch values"));
+                Ar.SetError();
+                return;
+            }
         }
         StagedFragments.Add(NewFragment);
     }
 
-    // An authored opt-in repairs a historical empty action without rewriting any valid saved payload or identity.
-    if (const auto* Replacement=ItemDefinition?UItemDefinition::GetFragment<UConsumableEffectFragment>(ItemDefinition):nullptr;
-        Replacement && Replacement->ConsumableEffectConfig.bMigrateLegacyEmptyAction && !Replacement->ConsumableEffectConfig.Effects.IsEmpty()
-        && !StagedFragments.ContainsByPredicate([](const UItemFragment* Fragment){return Fragment && Fragment->IsA<UConsumableEffectFragment>();})) {
-        int32 EmptyIndex=INDEX_NONE;
-        for (int32 Index=0;Index<StagedFragments.Num();++Index) if (const auto* Legacy=Cast<UConsumableActionFragment>(StagedFragments[Index])) {
-            const auto& Config=Legacy->ConsumableActionConfig;
-            if (Config.TagsToAdd.IsEmpty() && Config.TagsToRemove.IsEmpty() && Config.GameplayAbility.IsNull() && !Config.EventTag.IsValid()) {
-                if (EmptyIndex!=INDEX_NONE) { EmptyIndex=INDEX_NONE; break; }
-                EmptyIndex=Index;
-            }
-        }
-        if (EmptyIndex!=INDEX_NONE) StagedFragments[EmptyIndex]=DuplicateObject<UConsumableEffectFragment>(Replacement,this);
-    }
     // Publish only after every nested fragment archive has consumed a valid complete payload.
     for (UItemFragment *Fragment : StagedFragments) Fragment->SetOwnerItemInstance(this);
     ItemFragments = MoveTemp(StagedFragments);
@@ -551,8 +551,7 @@ FMythicItemInitializeResult UMythicItemInstance::InitializeTransactional(
     UMythicGemFragment *StagedGem = nullptr;
     UYieldQualityFragment *StagedYieldQuality = nullptr;
     for (UItemFragment *Source : Request.ItemDefinition->Fragments) {
-        UItemFragment *Fragment = NewObject<UItemFragment>(
-            this, Source->GetClass(), NAME_None, RF_NoFlags, Source);
+        UItemFragment *Fragment = CreateItemFragment(this, Source->GetClass(), Source);
         if (!Fragment) {
             Result.Status = EMythicItemInitializeStatus::GenerationFailed;
             Result.DiagnosticCode = TEXT("FragmentAllocationFailed");
@@ -697,7 +696,7 @@ void UMythicItemInstance::AddFragmentFixtureForTests(TObjectPtr<UItemFragment> F
     auto owner = this->GetOwningActor();
     checkf(owner->HasAuthority(), TEXT("Only the server can add fragments to an item instance"));
 
-    UItemFragment *Fragment = NewObject<UItemFragment>(this, FragmentSource->GetClass(), NAME_None, RF_NoFlags, FragmentSource);
+    UItemFragment *Fragment = CreateItemFragment(this, FragmentSource->GetClass(), FragmentSource);
     Fragment->SetOwner(owner);
 
     ItemFragments.Add(Fragment);
@@ -873,23 +872,13 @@ void UMythicItemInstance::ServerApplyTransform(const FGameplayTag &NewItemType,
 }
 
 bool UMythicItemInstance::isStackableWith(const UMythicItemInstance *Other) const {
-    if (!Other || !AppearanceData.HasSameColors(Other->AppearanceData)) return false;
-    if (ItemDefinition && ItemDefinition->StackSizeMax <= 0) {
-        return false;
-    }
+    if (!Other || !ItemDefinition || ItemDefinition != Other->ItemDefinition || ItemDefinition->StackSizeMax <= 0
+        || !AppearanceData.HasSameColors(Other->AppearanceData) || ItemFragments.Num() != Other->ItemFragments.Num()) return false;
 
-    if (!Other) {
-        return false;
-    }
-    if (ItemFragments.Num() != Other->ItemFragments.Num()) {
-        return false;
-    }
-
-    for (int i = 0; i < ItemFragments.Num(); i++) {
-        if (ItemFragments[i] == nullptr) { continue; }
-        if (!ItemFragments[i]->CanBeStackedWith(Other->ItemFragments[i])) {
-            return false;
-        }
+    for (int32 Index = 0; Index < ItemFragments.Num(); ++Index) {
+        const auto *Left = ItemFragments[Index].Get();
+        const auto *Right = Other->ItemFragments[Index].Get();
+        if (!Left || !Right || Left->GetClass() != Right->GetClass() || !Left->CanBeStackedWith(Right)) return false;
     }
 
     return true;
