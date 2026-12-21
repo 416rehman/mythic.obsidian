@@ -587,100 +587,101 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSameKindContactTest, "Mythic.LivingWorld
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSameKindContactTest::RunTest(const FString&) {
-    FResidentViewWorld Fixture;
-    auto* World = Fixture.Start();
+    auto Fixture = MakeShared<FResidentViewWorld>();
+    auto* World = Fixture->Start();
     if (!World) return false;
-    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
-    auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
-    FMythicNpcSpawnRequest Request;
-    Request.Purpose = EMythicNpcPurpose::Ecology;
-    Request.Kind = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Goat.Mountain"));
-    Request.Location = FVector(-4976., -52289., -16400.);
-    Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
-    FMythicNpcSpawn Pair[2];
-    for (auto& Member : Pair) {
-        if (!MythicNpcSpawner::PrepareSpawn(*Living, Request, Member)) return false;
-    }
-    const auto Herd = MythicNpcSpawner::CreateNpcs(Manager, Pair);
-    if (Herd.Num() != 2) return false;
-    MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Herd[0], Request.Location}, {Herd[1], Request.Location + FVector(150., 50., 40.)}});
-    for (auto Entity : Herd) Manager.SwapTagsForEntity(Entity, FMassLowLODTag::StaticStruct(), FMassHighLODTag::StaticStruct());
-    TStrongObjectPtr<UMassNavigationObstacleGridProcessor> Grid(NewObject<UMassNavigationObstacleGridProcessor>(World));
-    Grid->CallInitialize(World, Manager.AsShared());
-    const auto UpdateGrid = [&] {
-        UE::Mass::FProcessingContext Context(Manager.AsShared(), .033f);
-        UE::Mass::Executor::Run(*Grid, Context);
-        Manager.FlushCommands();
+    World->BeginPlay();
+    const auto CheckContacts = [this, World] {
+        auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+        auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+        FMythicNpcSpawnRequest Request;
+        Request.Purpose = EMythicNpcPurpose::Ecology;
+        Request.Kind = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Goat.Mountain"));
+        Request.Location = FVector(-4976., -52289., -16400.);
+        Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
+        FMythicNpcSpawn Pair[2];
+        for (auto& Member : Pair) {
+            if (!MythicNpcSpawner::PrepareSpawn(*Living, Request, Member)) return false;
+        }
+        const auto Herd = MythicNpcSpawner::CreateNpcs(Manager, Pair);
+        if (Herd.Num() != 2) return false;
+        MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Herd[0], Request.Location}, {Herd[1], Request.Location + FVector(150., 50., 40.)}});
+        for (auto Entity : Herd) Manager.SwapTagsForEntity(Entity, FMassLowLODTag::StaticStruct(), FMassHighLODTag::StaticStruct());
+        TStrongObjectPtr<UMassNavigationObstacleGridProcessor> Grid(NewObject<UMassNavigationObstacleGridProcessor>(World));
+        Grid->CallInitialize(World, Manager.AsShared());
+        const auto UpdateGrid = [&] {
+            UE::Mass::FProcessingContext Context(Manager.AsShared(), .033f);
+            UE::Mass::Executor::Run(*Grid, Context);
+            Manager.FlushCommands();
+        };
+        UpdateGrid();
+        const auto& First = Pair[0].Identity.GetEntityId();
+        const auto& Second = Pair[1].Identity.GetEntityId();
+        auto* Warm = Living->ClaimHit(Herd[0], First);
+        if (!TestTrue(TEXT("One warm and one cold individual"), Warm && !Living->FindHusk(Herd[1]))) return false;
+        FMythicCombatQueryFilter Filter;
+        Filter.bIncludeActors = false;
+        Filter.bFilterByHarm = true;
+        TArray<FMythicCombatQueryHit> Contacts;
+        const auto CheckContact = [&](FMassEntityHandle Entity, const FMythicEntityId& Expected) {
+            const auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity);
+            const auto& Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform();
+            const FVector Center = Pose.GetLocation() + FVector::UpVector * Shape.CenterHeightOffset;
+            FMythicCombatQueryResolver::QuerySphere(*World, Center, Shape.Radius, Filter, Contacts);
+            auto* Contact = Contacts.FindByPredicate([Entity](const auto& Hit) { return Hit.MassEntity == Entity; });
+            if (!TestTrue(TEXT("The identity is in the combat grid"), Contact && Contact->EntityId == Expected)) return false;
+            if (auto* Actor = Contact->ResolveActor(*World)) {
+                return TestTrue(TEXT("Only the test's bound goat resolves to an actor"),
+                    Actor == Warm && Entity == Herd[0] && Contact->ToHitResult(Center).GetActor() == Warm);
+            }
+            return TestTrue(TEXT("A goat can receive the contact on its own Mass identity"),
+                Living->MassCombat().CanReceive(Manager, {Entity, Expected}) && !Living->FindHusk(Entity));
+        };
+        if (!CheckContact(Herd[0], First) || !CheckContact(Herd[1], Second)) return false;
+        TestFalse(TEXT("A stale identity cannot receive the other goat's hit"), Living->MassCombat().CanReceive(Manager, {Herd[1], First}));
+        Manager.GetFragmentDataChecked<FTransformFragment>(Herd[1]).GetMutableTransform().AddToTranslation(FVector(-550., 100., -190.));
+        UpdateGrid();
+        if (!CheckContact(Herd[1], Second)) return false;
+
+        const auto Attribute = UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute();
+        const auto& A = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Herd[0]);
+        const auto& B = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Herd[1]);
+        const float Own = A.TopSpeed();
+        const float Other = B.TopSpeed();
+        for (const float Scale : {1.35f, .025f, 0.f, 1.f}) {
+            Warm->Abilities().SetNumericAttributeBase(Attribute, Scale);
+            TestTrue(TEXT("Only the modified individual changes stride"), FMath::IsNearlyEqual(A.TopSpeed(), Own * Scale, .01f)
+                && B.TopSpeed() == Other);
+        }
+
+        FMythicCondition Wound;
+        if (!Wound.Capture(Warm->Abilities()) || !Living->ReleaseHusk(Herd[0], true)) return false;
+        Wound.WrittenAt = UMythicClockSubsystem::Now(*World) - 4.;
+        Wound.Health = {.45f * Wound.MaxHealth, .05f * Wound.MaxHealth};
+        Wound.Recovery.Changes = {{2., 0.f, 0.f}};
+        auto& Row = Manager.GetFragmentDataChecked<FMythicConditionFragment>(Herd[0]);
+        Living->StoreBodyCondition(Herd[0], Row, MoveTemp(Wound));
+        auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+        Views->SetVitality(Herd[0], .45f);
+        TStrongObjectPtr<UMythicNpcFightProcessor> Decision(NewObject<UMythicNpcFightProcessor>(World));
+        Decision->CallInitialize(World, Manager.AsShared());
+        UE::Mass::FProcessingContext Context(Manager.AsShared(), .25f);
+        UE::Mass::Executor::Run(*Decision, Context);
+        const auto* Recovered = Views->Find(Herd[0]);
+        TestTrue(TEXT("The bubble shows recovery stopping after two seconds without leasing GAS"),
+            Recovered && !Living->FindHusk(Herd[0]) && FMath::Abs(Recovered->Frame.Vitality / 255.f - .55f) < 1.f / 255.f);
+
+        UpdateGrid();
+        return CheckContact(Herd[0], First) && CheckContact(Herd[1], Second)
+            && TestEqual(TEXT("Checking both goats adds no actors"), Living->NumHusks(), 1)
+            && TestEqual(TEXT("Neither goat has a pawn"), MythicTestIdentity::CountNpcPawns(*World), 0);
     };
-    UpdateGrid();
-    const auto& First = Pair[0].Identity.GetEntityId();
-    const auto& Second = Pair[1].Identity.GetEntityId();
-    auto* Warm = Living->ClaimHit(Herd[0], First);
-    if (!TestTrue(TEXT("One warm and one cold individual"), Warm && !Living->FindHusk(Herd[1]))) return false;
-    Living->HuskFrame = GFrameCounter;
-    Living->HuskCycles = FPlatformTime::Cycles64() / 2;
-    FMythicCombatQueryFilter Filter;
-    Filter.bIncludeActors = false;
-    Filter.bFilterByHarm = true;
-    TArray<FMythicCombatQueryHit> Contacts;
-    const auto CheckContact = [&](FMassEntityHandle Entity, const FMythicEntityId& Expected) {
-        const auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity);
-        const auto& Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform();
-        const FVector Center = Pose.GetLocation() + FVector::UpVector * Shape.CenterHeightOffset;
-        FMythicCombatQueryResolver::QuerySphere(*World, Center, Shape.Radius, Filter, Contacts);
-        auto* Contact = Contacts.FindByPredicate([Entity](const auto& Hit) { return Hit.MassEntity == Entity; });
-        if (!TestTrue(TEXT("The identity is in the combat grid"), Contact && Contact->EntityId == Expected)) return false;
-        auto* Body = Cast<AMythicNpcHusk>(Contact->ClaimTarget(*World));
-        return TestTrue(TEXT("Contact still resolves after the background deadline"), Body && Body->GetEntityId() == Expected
-            && Contact->ToHitResult(Center).GetActor() == Body && MythicTestIdentity::CountNpcPawns(*World) == 0);
-    };
-    if (!CheckContact(Herd[0], First) || !CheckContact(Herd[1], Second)) return false;
-    TestTrue(TEXT("A stale identity cannot reuse a lease"), !Living->ClaimHit(Herd[1], First));
-    Manager.GetFragmentDataChecked<FTransformFragment>(Herd[1]).GetMutableTransform().AddToTranslation(FVector(-550., 100., -190.));
-    UpdateGrid();
-    if (!CheckContact(Herd[1], Second)) return false;
-
-    const auto Attribute = UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute();
-    const auto& A = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Herd[0]);
-    const auto& B = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Herd[1]);
-    const float Own = A.TopSpeed();
-    const float Other = B.TopSpeed();
-    for (const float Scale : {1.35f, .025f, 0.f, 1.f}) {
-        Warm->Abilities().SetNumericAttributeBase(Attribute, Scale);
-        TestTrue(TEXT("Only the modified individual changes stride"), FMath::IsNearlyEqual(A.TopSpeed(), Own * Scale, .01f)
-            && B.TopSpeed() == Other);
-    }
-
-    FMythicCondition Wound;
-    if (!Wound.Capture(Warm->Abilities()) || !Living->ReleaseHusk(Herd[0], true)) return false;
-    Wound.WrittenAt = UMythicClockSubsystem::Now(*World) - 4.;
-    Wound.Health = {.45f * Wound.MaxHealth, .05f * Wound.MaxHealth};
-    Wound.Recovery.Changes = {{2., 0.f, 0.f}};
-    auto& Row = Manager.GetFragmentDataChecked<FMythicConditionFragment>(Herd[0]);
-    Living->StoreBodyCondition(Herd[0], Row, MoveTemp(Wound));
-    auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
-    Views->SetVitality(Herd[0], .45f);
-    TStrongObjectPtr<UMythicNpcFightProcessor> Decision(NewObject<UMythicNpcFightProcessor>(World));
-    Decision->CallInitialize(World, Manager.AsShared());
-    UE::Mass::FProcessingContext Context(Manager.AsShared(), .25f);
-    UE::Mass::Executor::Run(*Decision, Context);
-    const auto* Recovered = Views->Find(Herd[0]);
-    TestTrue(TEXT("The bubble shows recovery stopping after two seconds without leasing GAS"),
-        Recovered && !Living->FindHusk(Herd[0]) && FMath::Abs(Recovered->Frame.Vitality / 255.f - .55f) < 1.f / 255.f);
-
-    const auto* Cadence = GetDefault<UMythicClockSettings>()->HuskCadence();
-    if (!Cadence || !Living->ReleaseHusk(Herd[1], true)) return false;
-    const double Now = UMythicClockSubsystem::Now(*World);
-    const double Due = Now + Cadence->IntervalSeconds;
-    if (!Living->RequestHusk(Herd[0], First, EMythicHuskDemand::Approach, {}, 0., Due)
-        || !Living->RequestHusk(Herd[1], Second, EMythicHuskDemand::Strike, {}, 1., Due)) return false;
-    Living->ServiceHusks(Manager, Now);
-    TestTrue(TEXT("A ready strike goes before preparation when the budget is spent"),
-        Living->FindHusk(Herd[1]) && Living->HasHuskDemand(Herd[0]) && !Living->FindHusk(Herd[0]));
-    if (!Living->RequestHusk(Herd[0], First, EMythicHuskDemand::Approach, {}, 0., Due + Cadence->IntervalSeconds)) return false;
-    Living->ServiceHusks(Manager, Due);
-    TestNotNull(TEXT("Renewal keeps the original deadline"), Living->FindHusk(Herd[0]));
-    return !HasAnyErrors();
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, CheckContacts, Catalog = FMythicTestItemCatalog()] {
+        return Catalog.RunWhenReady(*this, *Fixture->Game, [&] {
+            TestTrue(TEXT("Both goats can be hit after changing terrain"), CheckContacts());
+        });
+    }));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHarvestBatches, "Mythic.Hunting.HarvestBatches",

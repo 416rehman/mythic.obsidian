@@ -116,7 +116,7 @@ bool UMythicNpcStrikeAbility::Contact(const FAttackHitSample &Sample, const FAtt
         Filter.HarmScopeAbility = this;
         if (!Target.WeaponContact(*Source->GetWorld(), Shape, Filter, Contact)) return false;
     }
-    if (!Contact.ClaimTarget(*Source->GetWorld())) return false;
+    if (!Contact.ResolveActor(*Source->GetWorld())) return false;
     const auto Hit = Contact.ToHitResult(Start);
     TGuardValue<bool> Dispatch(bResolving, true);
     ApplyDamageContainerNative(MythicWeaponDamage::MakeDamageContainer(), {Hit}, {}, INDEX_NONE, Reach <= 0.f);

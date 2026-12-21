@@ -147,11 +147,7 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
                         continue;
                     }
                 }
-                if (Hit.Kind != EMythicCombatQueryHitKind::Resource) {
-                    const AActor* Claimed = Hit.ClaimTarget(*World);
-                    UE_LOG(LogMythicContact, Verbose, TEXT("claim=%s actor=%s"), *Hit.EntityId.ToDebugString(), *GetNameSafe(Claimed));
-                    if (!Claimed) continue;
-                }
+                if (Hit.Kind != EMythicCombatQueryHitKind::Resource && !Hit.ResolveActor(*World)) continue;
                 auto Result = Hit.ToHitResult(Origin);
                 if (!UMythicWeaponAttackAbility::IsHitAllowed(Result, SourceDomain, Attacker)) continue;
                 const auto Key = FMythicSwingTarget::FromHit(Result);

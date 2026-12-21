@@ -115,10 +115,7 @@ struct MYTHIC_API FMythicTriggerSpec {
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Trigger", meta = (Categories = "Status.Type"))
     FGameplayTag StatusToApply;
 
-    /**
-     * Effect applied when the clause lands — a heal, a buff, anything a status cannot express. Optional if the
-     * clause applies a status.
-     */
+    /** Only actors can execute a separate Gameplay Effect. Use Status to Apply for shared talents. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Trigger")
     TSubclassOf<UGameplayEffect> EffectToApply;
 
@@ -178,6 +175,8 @@ struct MYTHIC_API FMythicTriggerSpec {
      */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Trigger", meta = (ClampMin = "0"))
     int32 EveryNthEvent = 0;
+
+    bool CanApplyToMass() const { return TriggerEvent.IsValid() && StatusToApply.IsValid() && !EffectToApply; }
 };
 
 /**

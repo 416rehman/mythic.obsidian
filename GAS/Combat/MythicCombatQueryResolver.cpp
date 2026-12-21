@@ -1489,11 +1489,12 @@ void FMythicWeaponHitSample::OrderAndCapHits(TArray<FMythicCombatQueryHit>& Hits
     FinalizeOutHits<IsNearerImpact>(Origin, Limit, Hits);
 }
 
-AActor *FMythicCombatQueryHit::ClaimTarget(UWorld &World) {
+AActor *FMythicCombatQueryHit::ResolveActor(const UWorld &World) {
     auto *Current = Actor.Get();
-    if (!MassEntity.IsSet() || !EntityId.IsValid() || (Current && !Current->IsA<AMythicNpcHusk>())) return Current;
-    auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
-    auto *Body = Living ? Living->ClaimHit(MassEntity, EntityId) : nullptr;
+    if (!MassEntity.IsSet() || (Current && !Current->IsA<AMythicNpcHusk>())) return Current;
+    const auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Body = Living && EntityId.IsValid() ? Living->FindHusk(MassEntity) : nullptr;
+    if (Body && (Body->GetEntityId() != EntityId || Body->Health().IsDead())) Body = nullptr;
     Actor = Body;
     return Body;
 }

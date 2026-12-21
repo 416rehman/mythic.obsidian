@@ -50,7 +50,6 @@ struct FMythicResidentGear {
     FMythicWornOutcomes Binding;
     FMythicEntityId Owner;
     uint64 Revision = 0;
-    bool bSupported = true;
     bool bHasActions = false;
 
     ~FMythicResidentGear();

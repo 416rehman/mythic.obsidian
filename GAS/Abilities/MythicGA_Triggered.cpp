@@ -235,7 +235,7 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
         const auto Apply = [&](FMythicCombatQueryHit &Hit, float ResistRoll, uint32 ChildBranch, float Duration) {
             auto *OwnerASC = GetAbilitySystemComponentFromActorInfo();
             if (!OwnerASC || OwnerASC->GetAvatarActor() != Owner || State != TriggerState) return false;
-            if (Hit.Kind == EMythicCombatQueryHitKind::MassEntity && Mass && Living && !Spec.EffectToApply) {
+            if (Hit.Kind == EMythicCombatQueryHitKind::MassEntity && Mass && Living && Spec.CanApplyToMass()) {
                 auto &Manager = Mass->GetMutableEntityManager();
                 const FMythicStrikeTarget Subject{Hit.MassEntity, Hit.EntityId};
                 auto &Combat = Living->MassCombat();
@@ -253,7 +253,7 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
                     return Combat.ApplyStatus(Manager, Source, Subject, Spec.StatusToApply, Duration, EventKey, ResistRoll);
                 }
             }
-            AActor *Recipient = Hit.ClaimTarget(*World);
+            AActor *Recipient = Hit.ResolveActor(*World);
             if (!Recipient) return false;
             const bool bApplyStatus = Spec.StatusToApply.IsValid() && MythicCombat::RollSucceeds(
                 MythicCombat::SurviveChanceFromResistance(GetStatusResistance(Recipient, Spec.StatusToApply)), ResistRoll);

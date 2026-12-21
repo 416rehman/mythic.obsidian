@@ -350,16 +350,18 @@ bool FMythicHuskLeaseTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("a real agent owns its transform"), Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Entity))) return false;
     FMythicCombatQueryHit Hit;
     Hit.Kind = EMythicCombatQueryHitKind::MassEntity;
-    Hit.EntityId = Fixture.Read(Other).Subject;
-    Hit.MassEntity = Entity;
-    TestNull(TEXT("the wrong identity cannot claim this agent"), Hit.ClaimTarget(*Fixture.World));
     Hit.EntityId = Id;
-    TestEqual(TEXT("No actor exists before the first explicit claim"), Living.NumHusks(), 0);
-    auto *Husk = Cast<AMythicNpcHusk>(Hit.ClaimTarget(*Fixture.World));
-    if (!TestTrue(TEXT("a confirmed Mass hit claims one live GAS host"), Husk && Living.FindHusk(Entity) == Husk)) return false;
+    Hit.MassEntity = Entity;
+    TestNull(TEXT("Selecting a Mass target leaves it on Mass"), Hit.ResolveActor(*Fixture.World));
+    TestEqual(TEXT("A hit cannot allocate an ability actor"), Living.NumHusks(), 0);
+    auto *Husk = Fixture.Host(Entity, EMythicHuskDemand::Hit);
+    if (!TestTrue(TEXT("The test binds an existing GAS recipient"), Husk && Living.FindHusk(Entity) == Husk)) return false;
     TestEqual(TEXT("Only the requested actor exists"), Living.NumHusks(), 1);
+    Hit.EntityId = Fixture.Read(Other).Subject;
+    TestNull(TEXT("The wrong identity cannot resolve the bound actor"), Hit.ResolveActor(*Fixture.World));
+    Hit.EntityId = Id;
     TestTrue(TEXT("the hit resolves to the same ASC throughout the lease"),
-        Hit.ClaimTarget(*Fixture.World) == Husk && Hit.ToHitResult(Husk->GetActorLocation()).GetActor() == Husk && Husk->GetActivation()
+        Hit.ResolveActor(*Fixture.World) == Husk && Hit.ToHitResult(Husk->GetActorLocation()).GetActor() == Husk && Husk->GetActivation()
         && Husk->Health().GetEntityId() == Id && Husk->Health().GetHealth() > 0.f);
     TestEqual(TEXT("A claimed target has no NPC pawn"), MythicTestIdentity::CountNpcPawns(*Fixture.World), 0);
     const auto &ASC = Husk->Abilities();
@@ -390,14 +392,16 @@ bool FMythicHuskLeaseTest::RunTest(const FString &) {
         const auto *Idle = Views->Find(Entity);
         TestTrue(TEXT("the same body remains after its combat events expire"), Idle && Idle->Frame.Instance == Instance);
         TestEqual(TEXT("The visible idle agent needs no pawn"), MythicTestIdentity::CountNpcPawns(World), 0);
-        TestTrue(TEXT("a later request reuses the idle actor"), Hit.ClaimTarget(World) == Husk && Session->Living->NumHusks() == 1);
+        TestNull(TEXT("A previous hit cannot reclaim a parked actor"), Hit.ResolveActor(World));
+        TestTrue(TEXT("An explicit request reuses the idle actor"),
+            Session->Host(Entity, EMythicHuskDemand::Hit) == Husk && Session->Living->NumHusks() == 1);
         const auto *Rejoined = Views->Find(Entity);
         TestTrue(TEXT("a later hit still names the original body"), Rejoined && Rejoined->Frame.Instance == Instance);
         MythicNpcSpawner::ReleaseAgents(Entities, MakeArrayView(&Entity, 1));
         TestNull(TEXT("leaving the activation area retires the frame"), Views->Find(Entity));
         Entities.DestroyEntity(Entity);
         TestNull(TEXT("retiring the agent unbinds its lease"), Session->Living->FindHusk(Entity));
-        TestNull(TEXT("an old hit cannot target a recycled lease"), Hit.ClaimTarget(World));
+        TestNull(TEXT("an old hit cannot target a recycled lease"), Hit.ResolveActor(World));
         return true;
     }));
     return true;

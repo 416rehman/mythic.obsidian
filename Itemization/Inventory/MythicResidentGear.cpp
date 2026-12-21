@@ -2,6 +2,7 @@
 
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "Mythic.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Replication/MythicNpcReplication.h"
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
@@ -57,8 +58,8 @@ bool FMythicResidentGear::ReadItem(UMythicItemInstance &Item, const FMythicInven
             const auto *Def = Copy.TalentDef.Get();
             if (!Def) return false;
             const auto *Ability = Cast<UMythicGA_Triggered>(Def->AbilityDef.Ability.GetDefaultObject());
-            if (!Ability || Ability->Triggers.ContainsByPredicate([](const auto &Rule) { return !!Rule.EffectToApply; })) {
-                bSupported = false;
+            if (!Ability || Ability->Triggers.ContainsByPredicate([](const auto &Rule) { return !Rule.CanApplyToMass(); })) {
+                UE_LOG(Myth, Error, TEXT("Cannot apply talent %s on Mass. Check its trigger and status."), *GetNameSafe(Def));
                 continue;
             }
             auto &Entry = Talents.AddDefaulted_GetRef();
@@ -66,7 +67,11 @@ bool FMythicResidentGear::ReadItem(UMythicItemInstance &Item, const FMythicInven
             Entry.Slot = SavedIndex;
             Entry.Index = Index;
             Entry.Ability = Ability;
-            if (!Entry.State.Bind(*Ability, Id, &Copy)) return false;
+            if (!Entry.State.Bind(*Ability, Id, &Copy)) {
+                UE_LOG(Myth, Error, TEXT("Cannot restore talent %s on item %s."), *GetNameSafe(Def), *Id.ToString());
+                Talents.RemoveAt(Talents.Num() - 1, 1, EAllowShrinking::No);
+                continue;
+            }
             const auto Value = [&](FGameplayTag Tag, float Default) {
                 const auto *Roll = Copy.RolledAttributes.FindByPredicate([&](const auto &Part) { return Part.Tag == Tag; });
                 return Tag.IsValid() && Roll ? Roll->Value : Default;
@@ -108,7 +113,7 @@ bool FMythicResidentGear::Acquire(UWorld &World, UMythicPersistentNPCRegistry &R
     const uint64 Revision = Definitions->GetSemanticDataRevision();
     if (Record->Gear && Record->Gear->Revision == Revision) {
         Out = Record->Gear;
-        return Out->bSupported;
+        return true;
     }
     const auto *Profile = UMythicLootSettings::Get().NpcInventory.Get();
     const auto *Items = UGameInstance::GetSubsystem<UItemizationSubsystem>(Game);
@@ -149,7 +154,7 @@ bool FMythicResidentGear::Acquire(UWorld &World, UMythicPersistentNPCRegistry &R
         if (!Record->InventorySnapshot.IsEmpty() || !Data.WriteResident(Layout, Id, Snapshot)
             || !Registry.StoreResidentInventory(Id, MoveTemp(Snapshot))) return false;
     }
-    if (Gear->bSupported && !Gear->ImpactSlots.IsEmpty()) {
+    if (!Gear->ImpactSlots.IsEmpty()) {
         if (auto Rules = Gear->Outcomes.Pin()) Rules->Equip(Gear->Binding, Id, Gear->ImpactSlots, {});
     }
     if (auto *Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>()) {
@@ -158,7 +163,7 @@ bool FMythicResidentGear::Acquire(UWorld &World, UMythicPersistentNPCRegistry &R
     }
     Record->Gear = Gear;
     Out = MoveTemp(Gear);
-    return Out->bSupported;
+    return true;
 }
 
 bool FMythicResidentGear::Wear(bool bWeapon, int32 Amount) {

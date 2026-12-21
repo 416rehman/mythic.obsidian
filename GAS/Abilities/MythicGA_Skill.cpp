@@ -395,7 +395,7 @@ void UMythicGA_Skill::GatherTargets(const FMythicSkillShape &Scaled, const FVect
                 continue;
             }
         }
-        if (Hit.ClaimTarget(*World)) Hits.Add(Hit.ToHitResult(Origin));
+        if (Hit.ResolveActor(*World)) Hits.Add(Hit.ToHitResult(Origin));
     }
 }
 

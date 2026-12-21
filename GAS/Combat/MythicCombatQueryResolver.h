@@ -96,8 +96,8 @@ struct MYTHIC_API FMythicCombatQueryHit {
     bool bHasPhysicsHit = false;
     bool bBlockingHit = true;
 
-    /** Acquire GAS only after the ability selects a target. Spatial queries stay read-only. */
-    AActor *ClaimTarget(UWorld &World);
+    /** Looking up an existing recipient must not turn a Mass hit into a request for an actor. */
+    AActor *ResolveActor(const UWorld &World);
     FHitResult ToHitResult(const FVector &Origin) const;
 };
 
