@@ -3,6 +3,7 @@
 #include "MythicAbilityTagRelationshipMapping.h"
 #include "Abilities/MythicGameplayAbility.h"
 #include "AttributeSets/MythicAttributeSet.h"
+#include "MassAbilityResourceSample.h"
 #include "Abilities/MythicAbilityWindowTypes.h"
 #include "Combat/MythicCombatPresentationProjection.h"
 #include "Cues/MythicAbilityPoseRemnant.h"
@@ -174,12 +175,18 @@ public:
 
 private:
     friend class UMythicAttributeSet;
+    friend class UMythicLifeComponent;
     struct FVitalGauge {
-        FMythicVitalRate *Stamp = nullptr;
+        FMythicVitalRate *Output = nullptr;
         const FGameplayAttribute *Attribute = nullptr;
-        float Sample = 0.f;
-        float Maximum = 0.f;
+        FMassAbilityResourceSample Balance;
         float Rate = 0.f;
+        bool bSet = false;
+
+        FVitalGauge() = default;
+        FVitalGauge(FMythicVitalRate *Stamp, const FGameplayAttribute *Field, float Sample, float Maximum, float NewRate)
+            : Output(Stamp), Attribute(Field), Balance{Stamp->WrittenAt, Sample, Stamp->PerSecond, Maximum}, Rate(NewRate), bSet(true) {}
+        FVitalGauge(FMassAbilityResourceSample Sample, float NewRate) : Balance(Sample), Rate(NewRate), bSet(true) {}
     };
     TWeakObjectPtr<UMythicLifeComponent> VitalOwner;
     TWeakObjectPtr<class UMythicSurvivalComponent> PlayerSurvival;
@@ -204,7 +211,7 @@ private:
     double NextNeedBoundary() const;
     bool PlanRecovery(FMythicRecovery &Out, double From, double Until,
                       TConstArrayView<FMythicStatusSpill> TimedStatuses = {});
-    void AdjustRecovery(FGameplayEffectSpec &Spec, double From, double Until);
+    void AdjustRecovery(FGameplayEffectSpec &Spec, TOptional<float> &Stamina, double From, double Until);
 
     bool bMovingForSprint = false;
     struct FVitalCrossing {
@@ -215,7 +222,7 @@ private:
     uint64 VitalDeadlineHandle = 0;
     double VitalDeadline = 0.;
     FVitalGauge ReadVital(EMythicVital Vital) const;
-    void RefreshVital(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum = {});
+    void RefreshVital(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum = {}, TOptional<float> Replacement = {});
     bool bCommittingVitals = false;
     void ArmVitalDeadline();
     void CommitVitalCrossings();

@@ -35,7 +35,10 @@
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
+#include "Itemization/Affixes/MythicAffixDefinition.h"
+#include "Itemization/Inventory/Fragments/Passive/AffixesFragment.h"
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
+#include "Stats/MythicStatDefinition.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/ItemizationSubsystem.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
@@ -45,6 +48,9 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/Combat/MythicImpactRules.h"
 #include "GAS/Combat/MythicMassCombat.h"
+#include "GAS/Combat/MythicCombatPresentationProjection.h"
+#include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
+#include "World/Entity/MythicEntityPresentationView.h"
 #include "MassAbilityRuntime.h"
 #include "MassAbilitySet.h"
 #include "MassCommonFragments.h"
@@ -776,6 +782,22 @@ bool EquipRecoveryWeapon(FMassCombatWorld &Fixture, const FMythicStrikeTarget &B
         && Resident->Gear && Resident->Gear->WeaponId == Result.Item->GetItemInstanceGuid();
 }
 
+bool HasRecoveryRolls(const UMythicItemizationDataRegistrySubsystem &Data, const UMythicItemInstance &Weapon) {
+    const auto *Fragment = Weapon.GetFragment<UAffixesFragment>();
+    const auto *Hit = Data.FindStat(UMythicAttributeSet_Defense::GetLifePerHitAttribute());
+    const auto *Kill = Data.FindStat(UMythicAttributeSet_Defense::GetLifePerKillAttribute());
+    if (!Fragment || !Hit || !Kill) return false;
+    bool bHit = false, bKill = false;
+    for (const auto &Row : Fragment->GetAffixSnapshots().Items) {
+        const auto *Def = Data.FindAffix(Row.Affix.AffixDefinition.GetPrimaryAssetId());
+        if (!Def || Row.Affix.Magnitude <= 0.f) continue;
+        const auto Target = Def->TargetStat.GetPrimaryAssetId();
+        bHit |= Target == Hit->GetPrimaryAssetId();
+        bKill |= Target == Kill->GetPrimaryAssetId();
+    }
+    return bHit && bKill;
+}
+
 bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
         const FMythicStrikeTarget &Hunter, const FMythicStrikeTarget &First, const FMythicCondition &Wounded) {
     if (!Fixture.SpawnWearer(Test)) return false;
@@ -785,20 +807,29 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
     if (!Test.TestTrue(TEXT("The player can create items"), Items && Factory)) return false;
     FMythicCreateItemRequest Request;
     Request.OwningActor = Fixture.Controller;
+    const auto *Data = Fixture.Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
+    if (!Data) return false;
+    TArray<UItemDefinition *> Weapons;
     const auto Consider = [&](UItemDefinition *Definition) {
         if (Definition && Definition->ItemType.MatchesTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON)
             && UItemDefinition::GetFragment<UAttackFragment>(Definition)
-            && (!Request.ItemDefinition || UItemDefinition::GetFragment<UDurabilityFragment>(Definition))) {
-            Request.ItemDefinition = Definition;
-        }
+            && UItemDefinition::GetFragment<UAffixesFragment>(Definition)) Weapons.AddUnique(Definition);
     };
     for (auto *Definition : Items->GetItemDefinitions()) Consider(Definition);
     for (const auto &Path : Fixture.Living->GetRoleCatalog().ItemAssets) Consider(Cast<UItemDefinition>(Path.ResolveObject()));
-    if (!Test.TestTrue(TEXT("The catalog contains a melee weapon"), Request.ItemDefinition != nullptr)) return false;
-    // Replay the same two suffixes on separately issued weapons. Each item keeps its own identity.
+    Weapons.Sort([](const UItemDefinition &A, const UItemDefinition &B) { return A.GetPathName() < B.GetPathName(); });
+    // Use the same roll for both owners, even when the catalog loads in a different order.
     Request.ServerSeed = 79;
-    const auto Weapon = Factory->CreateItemReady(Request);
-    if (!Test.TestTrue(TEXT("The authority issues the weapon"), Weapon.IsSuccess())) return false;
+    FMythicCreateItemResult Weapon;
+    for (auto *Definition : Weapons) {
+        Request.ItemDefinition = Definition;
+        Weapon = Factory->CreateItemReady(Request);
+        if (!Test.TestTrue(TEXT("The authority issues the weapon"), Weapon.IsSuccess())) return false;
+        if (HasRecoveryRolls(*Data, *Weapon.Item)) break;
+        Weapon.Item->Destroy();
+        Weapon.Item = nullptr;
+    }
+    if (!Test.TestTrue(TEXT("The catalog supplies life on hit and kill"), Weapon.Item != nullptr)) return false;
     auto &Inventory = *Fixture.Player->GetEquipmentInventory();
     const int32 Slot = MythicNpcPossessionTests::FindSlot(Inventory, *Weapon.Item.Get(), EMythicInventorySlotDomain::Equipment);
     if (!Test.TestTrue(TEXT("The player equips the weapon"), Slot != INDEX_NONE && Inventory.TryTransferToSlot(Weapon.Item.Get(), Slot))) return false;
@@ -952,6 +983,16 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     if (!Test.TestTrue(TEXT("The returning resident has an equipped weapon and an outfit"),
         Blade && Blade->GetRuntimeAttackSectionNames(Variants) && !Variants.IsEmpty() && View
         && !View->Frame.Outfit.Parts.IsEmpty() && Clock && Brain)) return false;
+    Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Entity).bEngaged = true;
+    Views->Update(Manager);
+    View = Views->Find(Entity);
+    if (!View) return false;
+    const auto Public = FMythicCombatPresentationProjectionRules::BuildAuthorityRequest(
+        FMythicEntityPresentationView(Fixture.World, View->Frame.Instance), Fixture.Pawn, ASC, {});
+    const auto Recorded = Fixture.Read(Entity);
+    if (!Test.TestTrue(TEXT("focus shows the returning fighter's recorded pressure without borrowing an actor"),
+        Public.AssessmentInputs.bAssessmentPermitted && Recorded.EffectivePressure > 0.f
+        && Public.AssessmentInputs.SubjectEffectivePressure == Recorded.EffectivePressure && !Living.FindHusk(Entity))) return false;
     const auto Rival = Fixture.Create(MythicTestIdentity::GuardRole());
     Manager.AddTagToEntity(Rival, FMythicDebugNpcTag::StaticStruct());
     Fixture.Activate(Rival);
@@ -1964,7 +2005,7 @@ bool FMythicConditionHandoffTest::RunTest(const FString &) {
     const auto *Defense = ASC->GetSet<UMythicAttributeSet_Defense>();
     const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
     auto *Vitals = UMythicLifeComponent::FindHealthComponent(Target);
-    if (!Life || !Defense || !Utility || !Vitals || !Vitals->TrySpendStamina(Utility->GetCurrentStamina() / 2.f)) return false;
+    if (!Life || !Defense || !Utility || !Vitals || !Vitals->TrySpendStamina(Vitals->GetCurrentStamina() / 2.f)) return false;
     auto Context = Attacker->MakeEffectContext();
     FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
     const auto *Registry = Fixture.World->GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
@@ -1975,7 +2016,7 @@ bool FMythicConditionHandoffTest::RunTest(const FString &) {
     if (!Hit.IsValid()) return false;
     Attacker->ApplyGameplayEffectSpecToTarget(*Hit.Data, ASC);
     const float Health = Life->GetHealth();
-    const float Stamina = Utility->GetCurrentStamina();
+    const float Stamina = Vitals->GetCurrentStamina();
     const float Poison = Defense->GetPoisonBuildup();
     const float Strain = Living->ReadRecentEncounterStrain(*Target);
     if (!TestTrue(TEXT("a real hit creates a wound and strain for both participants"),
@@ -2011,10 +2052,10 @@ bool FMythicConditionHandoffTest::RunTest(const FString &) {
     auto* Restored = Fixture.Host(Fighter);
     if (!TestTrue(TEXT("The same host restores the fighter in one transaction"),
         Restored && Restored->GetAbilitySystemComponent() == ASC)) return false;
-    TestEqual(TEXT("one condition effect restores all gauges"), Commits, 1);
+    TestEqual(TEXT("one condition effect restores the remaining GAS attributes"), Commits, 1);
     TestFalse(TEXT("the active actor now owns condition"), Fixture.Read(Fighter).IsSet());
     TestEqual(TEXT("health advances by the GAS rate"), ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(), ExpectedHealth, UE_KINDA_SMALL_NUMBER);
-    TestEqual(TEXT("stamina advances without an offscreen tick"), ASC->GetSet<UMythicAttributeSet_Utility>()->GetCurrentStamina(), ExpectedStamina, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("stamina advances without an offscreen tick"), Vitals->GetCurrentStamina(), ExpectedStamina, UE_KINDA_SMALL_NUMBER);
     TestEqual(TEXT("strain advances on Clock time"), Living->ReadRecentEncounterStrain(*Restored), ExpectedStrain, UE_KINDA_SMALL_NUMBER);
     TestEqual(TEXT("buildup decays without a second proc"), ASC->GetSet<UMythicAttributeSet_Defense>()->GetPoisonBuildup(), ExpectedPoison, UE_KINDA_SMALL_NUMBER);
     TestEqual(TEXT("restoring a wound does not deal another hit"), Hits, 0);
@@ -2035,58 +2076,55 @@ bool FMythicActiveVitalTest::RunTest(const FString &) {
     auto *ASC = CastChecked<UMythicAbilitySystemComponent>(Target->GetAbilitySystemComponent());
     auto *Vitals = UMythicLifeComponent::FindHealthComponent(Target);
     const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
-    if (!Vitals || !Utility || !Vitals->TrySpendStamina(Utility->GetCurrentStamina() / 2.f)) return false;
+    if (!Vitals || !Utility || !Vitals->TrySpendStamina(Vitals->GetCurrentStamina() / 2.f)) return false;
 
     TStrongObjectPtr<UMythicPlayerStatusViewModel> HUD(NewObject<UMythicPlayerStatusViewModel>());
     HUD->InitializeForASC(ASC);
-    const float Sample = Utility->GetCurrentStamina();
+    const float Sample = Vitals->GetCurrentStamina();
     const float Maximum = Utility->GetMaxStamina();
     const float Rate = Utility->GetStaminaRegenRate();
     if (!TestTrue(TEXT("a real cost starts recovery"), Rate > 0.f && Maximum > Sample && Sample > 0.f
-            && Utility->GetVitalRate().PerSecond == Rate && ASC->HasActiveVitalRates())) return false;
+            && Vitals->GetStaminaSample().PerSecond == Rate && ASC->HasActiveVitalRates())) return false;
     const double Start = Clock->GetWorldTime();
     const double Delay = (static_cast<double>(Maximum) - Sample) / Rate;
     int32 Commits = 0;
-    const auto Handle = ASC->OnGameplayEffectAppliedDelegateToSelf.AddLambda(
-        [&](UAbilitySystemComponent *, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
-            if (Spec.Def && Spec.Def->IsA<UMythicGE_VitalBoundary>()
-                && Spec.SetByCallerNameMagnitudes.Contains(Utility->GetCurrentStaminaAttribute().GetUProperty()->GetFName())) ++Commits;
-        });
-    ON_SCOPE_EXIT { ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Handle); };
+    const auto Handle = ASC->OnVitalRateChanged.AddLambda([&] {
+        if (Vitals->GetStaminaSample().Value == Maximum) ++Commits;
+    });
+    ON_SCOPE_EXIT { ASC->OnVitalRateChanged.Remove(Handle); };
     const auto Advance = [&](double Time) {
         Clock->Restore(Time);
         Fixture.World->Tick(LEVELTICK_All, 0.f);
     };
     const float Halfway = (Maximum + Sample) / 2.f;
-    const float Reduction = FMath::Min(Utility->GetStaminaCostReduction(), GetDefault<UMythicCombatSettings>()->MaxStaminaCostReduction);
-    const float UnitCost = Vitals->EffectiveStaminaCost(1.f, Reduction);
+    const float Reduction = Utility->GetStaminaCostReduction();
+    const float UnitCost = FMythicLifeRules::EffectiveStaminaCost(1.f, Reduction);
     if (UnitCost <= 0.f) return false;
     const float PendingCost = Halfway / UnitCost;
     const double CostDelay = Vitals->SecondsUntilStaminaCostChanges(PendingCost);
     if (!TestTrue(TEXT("an unaffordable cost has a wake before the cap"),
             !Vitals->CanSpendStamina(PendingCost) && CostDelay > 0. && CostDelay < Delay)) return false;
     Clock->Restore(Start + CostDelay, true);
-    TestTrue(TEXT("the projected affordability edge matches the GAS check"), Vitals->CanSpendStamina(PendingCost));
+    TestTrue(TEXT("the projected affordability edge matches the spending check"), Vitals->CanSpendStamina(PendingCost));
     TestEqual(TEXT("no more wakes for an affordable cost during recovery"), Vitals->SecondsUntilStaminaCostChanges(PendingCost), 0.);
-    TestEqual(TEXT("typed reads include elapsed recovery"), Utility->GetCurrentStamina(), Halfway, UE_KINDA_SMALL_NUMBER);
-    const auto &Gauge = Utility->GetCurrentStaminaAttribute();
+    TestEqual(TEXT("typed reads include elapsed recovery"), Vitals->GetCurrentStamina(), Halfway, UE_KINDA_SMALL_NUMBER);
     TestTrue(TEXT("the HUD follows a moving resource"), HUD->ProjectVitals());
-    TestEqual(TEXT("the HUD and gameplay agree"), HUD->GetCurrentStamina(), Utility->GetCurrentStamina());
-    TestEqual(TEXT("reads cause no GAS write"), ASC->GetNumericAttribute(Gauge), Sample);
+    TestEqual(TEXT("the HUD and gameplay agree"), HUD->GetCurrentStamina(), Vitals->GetCurrentStamina());
+    TestEqual(TEXT("reads never settle the sample"), Vitals->GetStaminaSample().Value, Sample);
     TestEqual(TEXT("no halfway commit"), Commits, 0);
     const float Cost = Sample / 2.f;
     if (!Vitals->TrySpendStamina(Cost)) return false;
-    const float After = ASC->GetNumericAttribute(Gauge);
+    const float After = Vitals->GetStaminaSample().Value;
     TestEqual(TEXT("a second spend settles the projection once"), After,
-        Halfway - Vitals->EffectiveStaminaCost(Cost, Reduction), UE_KINDA_SMALL_NUMBER);
+        Halfway - FMythicLifeRules::EffectiveStaminaCost(Cost, Reduction), UE_KINDA_SMALL_NUMBER);
     const double FullAt = Clock->GetWorldTime() + (static_cast<double>(Maximum) - After) / Rate;
     Advance(Start + Delay);
     TestEqual(TEXT("the abandoned deadline never writes"), Commits, 0);
     Advance(FullAt);
-    TestEqual(TEXT("the cap materializes through GAS"), ASC->GetNumericAttribute(Gauge), Maximum);
+    TestEqual(TEXT("the reserve settled at capacity"), Vitals->GetStaminaSample().Value, Maximum);
     HUD->ProjectVitals();
     TestEqual(TEXT("the presentation stops at the same cap"), HUD->GetCurrentStamina(), Maximum);
-    TestEqual(TEXT("the rate stops at the cap"), Utility->GetVitalRate().PerSecond, 0.f);
+    TestEqual(TEXT("the rate stops at the cap"), Vitals->GetStaminaSample().PerSecond, 0.f);
     Advance(FullAt + Delay);
     TestEqual(TEXT("the threshold committed exactly once"), Commits, 1);
     return true;
@@ -2117,7 +2155,7 @@ bool FMythicSurvivalCombatTest::RunTest(const FString &) {
     auto *Vitals = UMythicLifeComponent::FindHealthComponent(Body);
     if (!TestTrue(TEXT("the prepared NPC has the shipped Well Fed modifier once"),
             Utility && Offense && Vitals && Count(Values.SurvivalWellFedEffect) == 1
-            && Vitals->TrySpendStamina(Utility->GetCurrentStamina() / 2.f))) return false;
+            && Vitals->TrySpendStamina(Vitals->GetCurrentStamina() / 2.f))) return false;
 
     const float Speed = Offense->GetAttackSpeed();
     FMythicCondition Meal;
@@ -2150,7 +2188,7 @@ bool FMythicSurvivalCombatTest::RunTest(const FString &) {
     const auto *ActiveUtility = ASC->GetSet<UMythicAttributeSet_Utility>();
     const auto *ActiveOffense = ASC->GetSet<UMythicAttributeSet_Offense>();
     const float ActiveHealth = ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
-    const float ActiveStamina = ActiveUtility->GetCurrentStamina();
+    const float ActiveStamina = Vitals->GetCurrentStamina();
     const float Slower = ActiveOffense->GetAttackSpeed();
     if (!TestTrue(TEXT("water and food cross on Clock and the real penalties reach the NPC"),
         Count(Values.SurvivalWellFedEffect) == 0 && Count(Values.SurvivalDehydratedEffect) == 1 && Slower < Speed
@@ -2160,7 +2198,7 @@ bool FMythicSurvivalCombatTest::RunTest(const FString &) {
     if (!Saved.Restore(*ASC)) return false;
     TestEqual(TEXT("health recovery matches the bodiless integral"), ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(),
         ActiveHealth, UE_KINDA_SMALL_NUMBER);
-    TestEqual(TEXT("stamina recovery matches the bodiless integral"), ActiveUtility->GetCurrentStamina(), ActiveStamina, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("stamina recovery matches the bodiless integral"), Vitals->GetCurrentStamina(), ActiveStamina, UE_KINDA_SMALL_NUMBER);
     TestEqual(TEXT("restoring cannot double the attack-speed penalty"), ActiveOffense->GetAttackSpeed(), Slower);
     TestEqual(TEXT("only one effect owns the penalty"), Count(Values.SurvivalDehydratedEffect), 1);
 

@@ -8,7 +8,7 @@
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameFramework/Actor.h"
@@ -34,8 +34,6 @@ void UMythicPlayerStatusViewModel::InitializeForASC(UAbilitySystemComponent *InA
 
     InASC->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute()).AddUObject(this, &UMythicPlayerStatusViewModel::HandleAttributeChanged);
     InASC->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetMaxHealthAttribute()).AddUObject(this, &UMythicPlayerStatusViewModel::HandleAttributeChanged);
-    InASC->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()).AddUObject(this, &UMythicPlayerStatusViewModel::HandleAttributeChanged);
-    InASC->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Utility::GetMaxStaminaAttribute()).AddUObject(this, &UMythicPlayerStatusViewModel::HandleAttributeChanged);
     InASC->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Defense::GetShieldAttribute()).AddUObject(this, &UMythicPlayerStatusViewModel::HandleAttributeChanged);
     InASC->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Defense::GetMaxShieldAttribute()).AddUObject(this, &UMythicPlayerStatusViewModel::HandleAttributeChanged);
 
@@ -169,15 +167,16 @@ bool UMythicPlayerStatusViewModel::ProjectVitals() {
     const auto *Component = ASC.Get();
     if (!Component) return false;
     const auto *Life = Component->GetSet<UMythicAttributeSet_Life>();
-    const auto *Utility = Component->GetSet<UMythicAttributeSet_Utility>();
+    const auto *Body = UMythicLifeComponent::FindHealthComponent(Component->GetAvatarActor());
+    const auto Stamina = Body ? Body->GetStaminaSample() : FMassAbilityResourceSample{};
     const auto *Defense = Component->GetSet<UMythicAttributeSet_Defense>();
     bProjectingVitals = (Life && Life->GetVitalRate().PerSecond != 0.f)
-        || (Utility && Utility->GetVitalRate().PerSecond != 0.f)
+        || Stamina.PerSecond != 0.f
         || (Defense && Defense->GetVitalRate().PerSecond != 0.f);
     CurHealth = Life ? Life->GetHealth() : 0.f;
     MaxHealthV = Life ? Life->GetMaxHealth() : 0.f;
-    CurStamina = Utility ? Utility->GetCurrentStamina() : 0.f;
-    MaxStaminaV = Utility ? Utility->GetMaxStamina() : 0.f;
+    CurStamina = Stamina.PerSecond != 0.f ? Stamina.Read(UMythicClockSubsystem::Now(*Body->GetWorld())) : Stamina.Value;
+    MaxStaminaV = Stamina.Maximum;
     CurShield = Defense ? Defense->GetShield() : 0.f;
     MaxShieldV = Defense ? Defense->GetMaxShield() : 0.f;
     SetHealthPercent(MaxHealthV > 0.f ? FMath::Clamp(CurHealth / MaxHealthV, 0.f, 1.f) : 0.f);
@@ -252,14 +251,6 @@ void UMythicPlayerStatusViewModel::HandleAttributeChanged(const FOnAttributeChan
         MaxHealthV = Data.NewValue;
         SetHealthPercent(MaxHealthV > 0.0f ? FMath::Clamp(CurHealth / MaxHealthV, 0.0f, 1.0f) : 0.0f);
     }
-    else if (A == UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()) {
-        CurStamina = Data.NewValue;
-        SetStaminaPercent(MaxStaminaV > 0.0f ? FMath::Clamp(CurStamina / MaxStaminaV, 0.0f, 1.0f) : 0.0f);
-    }
-    else if (A == UMythicAttributeSet_Utility::GetMaxStaminaAttribute()) {
-        MaxStaminaV = Data.NewValue;
-        SetStaminaPercent(MaxStaminaV > 0.0f ? FMath::Clamp(CurStamina / MaxStaminaV, 0.0f, 1.0f) : 0.0f);
-    }
     else if (A == UMythicAttributeSet_Defense::GetShieldAttribute()) {
         CurShield = Data.NewValue;
         SetShieldPercent(MaxShieldV > 0.0f ? FMath::Clamp(CurShield / MaxShieldV, 0.0f, 1.0f) : 0.0f);
@@ -289,8 +280,6 @@ void UMythicPlayerStatusViewModel::Unbind() {
     if (auto *MythicASC = Cast<UMythicAbilitySystemComponent>(A)) MythicASC->OnVitalRateChanged.RemoveAll(this);
     A->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute()).RemoveAll(this);
     A->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetMaxHealthAttribute()).RemoveAll(this);
-    A->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()).RemoveAll(this);
-    A->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Utility::GetMaxStaminaAttribute()).RemoveAll(this);
     A->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Defense::GetShieldAttribute()).RemoveAll(this);
     A->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Defense::GetMaxShieldAttribute()).RemoveAll(this);
 

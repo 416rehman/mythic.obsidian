@@ -165,15 +165,12 @@ bool FMythicMassFocusTest::RunTest(const FString &) {
         && Visible->bHasExactCombatLevel && Visible->ExactCombatLevel == Committed.SubjectCombatLevel);
     TestNull(TEXT("inspection never reserves a host"), Server.Living->FindHusk(Row.GetEntity()));
 
-    auto *Husk = Server.Living->ClaimHit(Row.GetEntity(), Server.Issuer);
-    if (!TestNotNull(TEXT("a later hit acquires its own lease"), Husk)) return false;
-    const auto Live = Read(Pawn);
-    TestEqual(TEXT("tier is stable across a lease"), Live.PresentedCombatRank, Committed.PresentedCombatRank);
-    TestEqual(TEXT("pressure now comes from the live effect state"),
-        Live.AssessmentInputs.SubjectEffectivePressure, Husk->Abilities().GetCachedEffectivePressure(Husk, Husk));
+    const auto &Fight = Row.GetFragmentData<FMythicNpcFightFragment>();
+    TestEqual(TEXT("focus reads the guard's starting pressure directly from Mass"),
+        Committed.AssessmentInputs.SubjectEffectivePressure, static_cast<double>(Fight.StartingPressure));
     Row.GetFragmentData<FMythicNpcAgentFragment>().bEngaged = false;
     Views->Update(Manager);
-    TestFalse(TEXT("a retained host cannot reveal private intent"), Read(Pawn).AssessmentInputs.bAssessmentPermitted);
+    TestFalse(TEXT("leaving combat immediately hides the assessment"), Read(Pawn).AssessmentInputs.bAssessmentPermitted);
     PC->ServerRequestContextActionOfferRefresh({});
     TestNull(TEXT("leaving focus revokes the read"), Combat->FindCurrentCombatPresentation(Subject));
     return true;

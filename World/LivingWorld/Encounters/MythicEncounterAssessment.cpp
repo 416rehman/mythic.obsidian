@@ -2,7 +2,7 @@
 
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -36,10 +36,10 @@ FMythicEncounterCondition MythicEncounter::ReadCondition(const AActor &Actor, co
     }
 
     const UAbilitySystemComponent *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(&Actor);
-    const auto *Utility = ASC ? ASC->GetSet<UMythicAttributeSet_Utility>() : nullptr;
+    const auto Stamina = Life->GetStaminaSample();
     FMythicEncounterVitals Vitals;
     Vitals.HealthFraction = Life->GetHealthNormalized();
-    Vitals.StaminaFraction = Utility && Utility->GetMaxStamina() > 0.0f ? Utility->GetCurrentStamina() / Utility->GetMaxStamina() : 1.0f;
+    Vitals.StaminaFraction = Stamina.Maximum > 0.f ? Stamina.Read(UMythicClockSubsystem::Now(*Actor.GetWorld())) / Stamina.Maximum : 1.f;
     Vitals.bShowsFire = ASC && ASC->HasAnyMatchingGameplayTags(UMythicDecisionSettings::Get().FireSignals);
     Vitals.Strain = LivingWorld ? LivingWorld->ReadRecentEncounterStrain(Actor, ASC) : 0.0f;
     if (const UMythicAbilitySystemComponent *MythicASC = Cast<UMythicAbilitySystemComponent>(ASC)) {

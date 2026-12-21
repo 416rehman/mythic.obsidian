@@ -21,7 +21,6 @@
 #include "Player/MythicFactionStandingComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "UObject/ObjectKey.h"
 #include "Misc/ScopeExit.h"
 
@@ -63,8 +62,7 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
         if (!TestNotNull(TEXT("production player avatar initializes"),Avatar)) return false;
         Player->GetFactionStanding()->SetStanding(Faction, Player->GetFactionStanding()->GetHostileThreshold());
         auto* ASC=Player->GetMythicAbilitySystemComponent(); auto* Skills=Player->GetSkillComponent();
-        ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(),100);
-        ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(),100);
+        if (!FillAbilityTestStamina(*ASC, 100.f)) return false;
         auto* A=MakeAbilityWindowTestDefinition(Game.Get(),FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.CinderLash")));
         auto* B=MakeAbilityWindowTestDefinition(Game.Get(),FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.ObsidianMaw")));
         RegisterAbilityTestDefinition(Skills,A,true,false); RegisterAbilityTestDefinition(Skills,B,true,false); Skills->GrantSlot();

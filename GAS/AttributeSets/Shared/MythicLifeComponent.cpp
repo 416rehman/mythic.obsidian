@@ -1,6 +1,8 @@
 #include "MythicLifeComponent.h"
 #include "MassAbilityAction.h"
-#include "MassAbilities/ResourceBalance.h"
+#include "Mass/Fragments/MythicMassFragments.h"
+#include "MassEntityManager.h"
+#include "MassEntitySubsystem.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "Player/MythicCharacter.h"
@@ -54,11 +56,11 @@ struct FStaminaPayment {
     float Spent = 0.f;
 };
 
-bool QuoteStamina(const UAbilitySystemComponent *System, float Cost, FStaminaPayment &Payment) {
+bool QuoteStamina(const UMythicLifeComponent &Life, const UAbilitySystemComponent *System, float Cost, FStaminaPayment &Payment) {
     const auto *Utility = System ? System->GetSet<UMythicAttributeSet_Utility>() : nullptr;
     if (!Utility) return false;
-    const float Price = UMythicLifeComponent::EffectiveStaminaCost(Cost, Utility->GetStaminaCostReduction());
-    const float Before = Utility->GetCurrentStamina();
+    const float Price = FMythicLifeRules::EffectiveStaminaCost(Cost, Utility->GetStaminaCostReduction());
+    const float Before = Life.GetCurrentStamina();
     Payment.After = Before;
     if (Price == MAX_flt || !FMassAbilityCost::TrySpend(Price, Payment.After)) return false;
     Payment.Spent = Before - Payment.After;
@@ -195,8 +197,9 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
 
     if (Owner->HasAuthority()) {
         const_cast<UMythicAttributeSet_Life *>(LifeSet.Get())->ResetForRespawn();
-        if (const UMythicAttributeSet_Utility *Util = AbilitySystemComponent->GetSet<UMythicAttributeSet_Utility>()) {
-            AbilitySystemComponent->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(), Util->GetMaxStamina());
+        if (const auto *Utility = AbilitySystemComponent->GetSet<UMythicAttributeSet_Utility>()) {
+            const float Full = Utility->GetMaxStamina();
+            PublishStamina({0., Full, 0.f, Full});
         }
         LifeState.bRevivable = LifeState.bRevivable || IsOwnerRevivablePlayer();
         if (!BoundEntityId.IsValid()) {
@@ -211,7 +214,10 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
     AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(HealthAttr).AddUObject(this, &ThisClass::TriggerHealthChange);
     AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(MaxHealthAttr).AddUObject(this, &ThisClass::TriggerMaxHealthChange);
 
-    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StartVitalRates(*this);
+    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) {
+        if (Owner->HasAuthority()) ASC->StartVitalRates(*this);
+        else OnRep_Stamina();
+    }
     const float Health = LifeSet->GetHealth();
     auto MaxHealth = AbilitySystemComponent->GetNumericAttribute(MaxHealthAttr);
 
@@ -714,6 +720,7 @@ void UMythicLifeComponent::CancelReviveChannel() {
 void UMythicLifeComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME(UMythicLifeComponent, ReviveProgressSeconds);
+    DOREPLIFETIME_CONDITION(UMythicLifeComponent, Stamina, COND_OwnerOnly);
 }
 
 bool UMythicLifeComponent::IsEligibleForSharedKillCredit(bool bIsKiller, float DistSqToVictim, float RangeSq) {
@@ -1034,21 +1041,52 @@ bool UMythicLifeComponent::ShouldRecoverFromExhaustion(float CurrentStamina, flo
     return FMythicLifeRules::ShouldRecoverFromExhaustion(CurrentStamina, MaxStamina, RecoverFraction);
 }
 
+FMythicPlayerValuesFragment *UMythicLifeComponent::FindPlayerValues() const {
+    if (!PlayerValuesEntity.IsSet()) return nullptr;
+    auto *Mass = UWorld::GetSubsystem<UMassEntitySubsystem>(GetWorld());
+    if (!Mass) return nullptr;
+    auto &Manager = Mass->GetMutableEntityManager();
+    return Manager.IsEntityActive(PlayerValuesEntity) ? Manager.GetFragmentDataPtr<FMythicPlayerValuesFragment>(PlayerValuesEntity) : nullptr;
+}
+
+FMassAbilityResourceSample UMythicLifeComponent::GetStaminaSample() const {
+    if (const auto *Values = FindPlayerValues()) return Values->Stamina;
+    return Stamina;
+}
+
+float UMythicLifeComponent::GetCurrentStamina() const {
+    const auto Sample = GetStaminaSample();
+    return Sample.PerSecond != 0.f ? Sample.Read(UMythicClockSubsystem::Now(*GetWorld())) : Sample.Value;
+}
+
+void UMythicLifeComponent::OnRep_Stamina() {
+    if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) System->OnVitalRateChanged.Broadcast();
+}
+
+void UMythicLifeComponent::PublishStamina(const FMassAbilityResourceSample &Sample) {
+    if (auto *Values = FindPlayerValues()) Values->Stamina = Sample;
+    if (Stamina == Sample) return;
+    Stamina = Sample;
+    OnRep_Stamina();
+}
+
+bool UMythicLifeComponent::CommitStamina(float Value) {
+    auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent);
+    if (!System || !System->IsOwnerActorAuthoritative() || System->VitalOwner.Get() != this || !FMath::IsFinite(Value)) return false;
+    System->RefreshVital(EMythicVital::Stamina, true, {}, Value);
+    return true;
+}
+
 bool UMythicLifeComponent::CanSpendStamina(float Cost) const {
     FStaminaPayment Payment;
-    return Cost == 0.f || QuoteStamina(AbilitySystemComponent, Cost, Payment);
+    return Cost == 0.f || QuoteStamina(*this, AbilitySystemComponent, Cost, Payment);
 }
 
 double UMythicLifeComponent::SecondsUntilStaminaCostChanges(float Cost) const {
     const auto *Utility = AbilitySystemComponent ? AbilitySystemComponent->GetSet<UMythicAttributeSet_Utility>() : nullptr;
     if (!Utility) return 0.;
-    const float Required = EffectiveStaminaCost(Cost, Utility->GetStaminaCostReduction());
-    return Utility->GetVitalRate().SecondsUntilAffordabilityChanges(Utility->GetCurrentStamina(), Utility->GetMaxStamina(), Required);
-}
-
-float UMythicLifeComponent::EffectiveStaminaCost(float RawCost, float StaminaCostReduction) {
-    const float Ceiling = GetDefault<UMythicCombatSettings>()->MaxStaminaCostReduction;
-    return FMythicLifeRules::EffectiveStaminaCost(RawCost, FMath::Min(StaminaCostReduction, Ceiling));
+    const float Required = FMythicLifeRules::EffectiveStaminaCost(Cost, Utility->GetStaminaCostReduction());
+    return GetStaminaSample().SecondsUntilAffordabilityChanges(UMythicClockSubsystem::Now(*GetWorld()), Required);
 }
 
 float UMythicLifeComponent::EffectiveCooldownReduction(const UAbilitySystemComponent *System) {
@@ -1067,22 +1105,22 @@ bool UMythicLifeComponent::PayStamina(float Cost, float &TotalPaid) {
     if (Cost == 0.f) return true;
     if (!AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative()) return false;
     FStaminaPayment Payment;
-    if (!QuoteStamina(AbilitySystemComponent, Cost, Payment)) return false;
+    if (!QuoteStamina(*this, AbilitySystemComponent, Cost, Payment)) return false;
+    const float Previous = TotalPaid;
     TotalPaid += Payment.Spent;
-    AbilitySystemComponent->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(), Payment.After);
-    return true;
+    if (Payment.Spent == 0.f || CommitStamina(Payment.After)) return true;
+    TotalPaid = Previous;
+    return false;
 }
 
 bool UMythicLifeComponent::AdjustStamina(float Delta) {
     auto *System = AbilitySystemComponent.Get();
     if (!System || !System->IsOwnerActorAuthoritative() || IsDead() || IsDowned()) return false;
-    const auto *Utility = System->GetSet<UMythicAttributeSet_Utility>();
-    if (!Utility) return false;
-    const float Current = Utility->GetCurrentStamina();
+    const auto Sample = GetStaminaSample();
+    const float Current = Sample.Read(UMythicClockSubsystem::Now(*GetWorld()));
     UE::MassAbilities::FResourceBalance Balance{Current};
-    if (!Balance.Adjust(Delta, Utility->GetMaxStamina())) return false;
-    if (Balance.Value != Current) System->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(), Balance.Value);
-    return true;
+    if (!Balance.Adjust(Delta, Sample.Maximum)) return false;
+    return Balance.Value == Current || CommitStamina(Balance.Value);
 }
 
 void UMythicLifeComponent::ClearGameplayTags() const {

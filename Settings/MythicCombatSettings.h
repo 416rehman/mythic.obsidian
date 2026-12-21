@@ -795,13 +795,6 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Cooldown", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float MaxCooldownReduction;
 
-    /**
-     * Most of a stamina cost that stacked stamina-cost reduction may remove, as a [0,1] fraction. At 1.0 a
-     * specialised build acts for free and stamina stops being a resource, so this is the knob that keeps it one.
-     */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Stamina", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float MaxStaminaCostReduction;
-
     /** How Resolve buys MaxStamina; see the struct for the curve it describes. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Stamina")
     FMythicResolveStaminaConfig ResolveStamina;

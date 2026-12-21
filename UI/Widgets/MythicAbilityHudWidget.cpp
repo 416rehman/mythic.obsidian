@@ -123,7 +123,7 @@ bool UMythicAbilityHudWidget::BindToLocalPlayer() {
         NewASC->OnVitalRateChanged.AddUObject(this, &ThisClass::QueueRefresh);
         ProjectionChanged=NewASC->OnAbilityProjectionChanged.AddUObject(this,&ThisClass::QueueRefresh);
         for (const auto Attribute:{UMythicAttributeSet_Life::GetHealthAttribute(),UMythicAttributeSet_Life::GetMaxHealthAttribute(),UMythicAttributeSet_Defense::GetShieldAttribute(),
-            UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(),UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute()})
+            UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute()})
             AttributeListeners.Emplace(Attribute,NewASC->GetGameplayAttributeValueChangeDelegate(Attribute).AddUObject(this,&ThisClass::HandleAttributeChanged));
     }
     QueueRefresh(); return true;

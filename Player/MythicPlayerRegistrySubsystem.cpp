@@ -10,6 +10,7 @@
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "MassCommandBuffer.h"
 #include "MassCommonFragments.h"
 #include "MassEntityBuilder.h"
@@ -166,7 +167,11 @@ void UMythicPlayerRegistrySubsystem::RegisterPlayerEntity(const FMythicEntityPre
     Builder.Add<FMassCharacterMovementCopyToMassTag>();
     Builder.Add<FMassCharacterOrientationCopyToMassTag>();
     Builder.Add<FMassNavigationObstacleGridCellLocationFragment>();
-    PlayerEntities.Add(Instance, FPlayerEntity{Builder.Commit(), Cast<AMythicCharacter>(Player)});
+    auto *Life = UMythicLifeComponent::FindHealthComponent(Player);
+    if (Life) Builder.Add_GetRef<FMythicPlayerValuesFragment>().Stamina = Life->Stamina;
+    const FMassEntityHandle Entity = Builder.Commit();
+    if (Life) Life->PlayerValuesEntity = Entity;
+    PlayerEntities.Add(Instance, FPlayerEntity{Entity, Cast<AMythicCharacter>(Player)});
 }
 
 void UMythicPlayerRegistrySubsystem::UnregisterPlayerEntity(const FMythicEntityPresentationInstance &Instance,
@@ -175,6 +180,9 @@ void UMythicPlayerRegistrySubsystem::UnregisterPlayerEntity(const FMythicEntityP
     FPlayerEntity Player;
     if (!PlayerEntities.RemoveAndCopyValue(Instance, Player)) return;
     const FMassEntityHandle Entity = Player.Entity;
+    if (auto *Life = UMythicLifeComponent::FindHealthComponent(Player.Pawn.Get()); Life && Life->PlayerValuesEntity == Entity) {
+        Life->PlayerValuesEntity = {};
+    }
     if (UMassEntitySubsystem *Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>()) {
         FMassEntityManager &Manager = Mass->GetMutableEntityManager();
         if (Manager.RequiresDeferredCommands()) {

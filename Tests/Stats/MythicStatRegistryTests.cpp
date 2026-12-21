@@ -49,8 +49,7 @@ UMythicStatCategoryDefinition* MakeCategory(const FScopedStatTestStringTable& Te
                                             const TCHAR* ObjectName = TEXT("DA_TestStatCategory"),
                                             FGameplayTag CategoryTag = TAG_StatRegistryTestCategory,
                                             int32 SheetOrder = 10) {
-    UMythicStatCategoryDefinition* Category =
-        NewObject<UMythicStatCategoryDefinition>(GetTransientPackage(), FName(ObjectName));
+    auto* Category = NewObject<UMythicStatCategoryDefinition>();
     Category->DeveloperName = FName(ObjectName);
     Category->DesignerPurpose = TEXT("Focused registry automation fixture.");
     Category->CategoryTag = CategoryTag;
@@ -62,8 +61,7 @@ UMythicStatCategoryDefinition* MakeCategory(const FScopedStatTestStringTable& Te
 UMythicStatDefinition* MakeStat(const FScopedStatTestStringTable& Texts, const TCHAR* ObjectName,
                                 FGameplayTag StatTag, FGameplayAttribute Attribute, int32 SheetOrder,
                                 UMythicStatCategoryDefinition* Category) {
-    UMythicStatDefinition* Stat =
-        NewObject<UMythicStatDefinition>(GetTransientPackage(), FName(ObjectName));
+    auto* Stat = NewObject<UMythicStatDefinition>();
     Stat->DeveloperName = FName(ObjectName);
     Stat->DesignerPurpose = TEXT("Focused registry automation fixture.");
     Stat->StatTag = StatTag;

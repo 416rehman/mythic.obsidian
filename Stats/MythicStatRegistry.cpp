@@ -2,6 +2,7 @@
 
 #include "Stats/MythicStatRegistry.h"
 
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "Stats/MythicStatCategoryDefinition.h"
 #include "Stats/MythicStatDefinition.h"
 
@@ -146,6 +147,9 @@ bool FMythicStatRegistry::Build(TConstArrayView<UMythicStatCategoryDefinition*> 
         }
 
         const UMythicStatDefinition* Pair = *PairPtr;
+        if (Stat->IsResourceBalance() && Pair->Attribute != UMythicAttributeSet_Utility::GetMaxStaminaAttribute()) {
+            OutErrors.Add(AssetError(Stat, NSLOCTEXT("MythicStatRegistry", "NoBalance", "This capacity has no Mass balance.")));
+        }
         if (Pair->PairedStat.GetPrimaryAssetId() != Stat->GetPrimaryAssetId()) {
             OutErrors.Add(AssetError(Stat, NSLOCTEXT("MythicStatRegistry", "NonReciprocalPair", "PairedStat must link back to this stat.")));
         }

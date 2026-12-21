@@ -8,7 +8,7 @@
 #include "Stats/MythicStatTypes.h"
 #include "MythicStatDefinition.generated.h"
 
-/** Canonical Primary Data Asset binding one player-facing stat to its GAS attribute and presentation rules. */
+/** Binds one stat to a source of values and its presentation rules. */
 UCLASS(BlueprintType)
 class MYTHIC_API UMythicStatDefinition : public UMythicDataAsset {
     GENERATED_BODY()
@@ -34,7 +34,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stat", meta = (Categories = "Stat.Attribute"))
     FGameplayTag StatTag;
 
-    /** Gameplay Ability System attribute that stores the live value of this stat. */
+    /** Leave empty only for a spendable Mass balance paired with its capacity. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stat")
     FGameplayAttribute Attribute;
 
@@ -83,6 +83,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stat")
     bool bCanBeAffixTarget = false;
 
+    bool IsResourceBalance() const { return PairRole == EMythicStatPairRole::Current && !Attribute.IsValid(); }
     virtual FPrimaryAssetId GetPrimaryAssetId() const override;
 
     EMythicStatFormat GetNumberFormat() const {

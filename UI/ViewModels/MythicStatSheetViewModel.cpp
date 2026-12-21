@@ -7,6 +7,8 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicStatSummary.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
@@ -16,9 +18,6 @@
 #include "Stats/MythicStatDefinition.h"
 #include "System/MythicAssetManager.h"
 #include "TimerManager.h"
-
-namespace {
-}
 
 void UMythicStatSheetViewModel::InitializeForASC(UAbilitySystemComponent* InASC) {
     if (!InASC) {
@@ -122,6 +121,7 @@ void UMythicStatSheetViewModel::Shutdown() {
     }
     PermanentStatLayerChangedHandle.Reset();
     AffixApplication.Reset();
+    if (auto *System = Cast<UMythicAbilitySystemComponent>(ASC.Get())) System->OnVitalRateChanged.RemoveAll(this);
     StatRegistry = nullptr;
     ASC = nullptr;
     bRebuildScheduled = false;
@@ -139,6 +139,9 @@ void UMythicStatSheetViewModel::HandleAttributeChanged(const FGameplayAttribute&
 void UMythicStatSheetViewModel::BindPermanentStatLayer(UAbilitySystemComponent *InASC) {
     if (!InASC) {
         return;
+    }
+    if (auto *System = Cast<UMythicAbilitySystemComponent>(InASC)) {
+        System->OnVitalRateChanged.AddUObject(this, &ThisClass::ScheduleRebuild);
     }
     UMythicAffixApplicationComponent *Application = nullptr;
     if (AActor *Owner = InASC->GetOwnerActor()) {
@@ -246,6 +249,20 @@ void UMythicStatSheetViewModel::Rebuild() {
         return;
     }
 
+    const auto *Application = AffixApplication.Get();
+    const auto ReadValues = [&](const UMythicStatDefinition &Stat, float &Base, float &Equipment, float &Current) {
+        if (Stat.IsResourceBalance()) {
+            const auto *Life = UMythicLifeComponent::FindHealthComponent(AbilitySystem->GetAvatarActor());
+            if (!Life) return false;
+            Base = Equipment = Current = Life->GetCurrentStamina();
+            return true;
+        }
+        if (!AbilitySystem->HasAttributeSetForAttribute(Stat.Attribute)) return false;
+        Base = Equipment = AbilitySystem->GetNumericAttributeBase(Stat.Attribute);
+        if (Application) Application->GetPermanentStatLayerValues(Stat.Attribute, Base, Equipment);
+        Current = AbilitySystem->GetNumericAttribute(Stat.Attribute);
+        return true;
+    };
     TArray<const UMythicStatCategoryDefinition*> Categories;
     StatRegistry->GetAllCategories(Categories);
 
@@ -264,18 +281,8 @@ void UMythicStatSheetViewModel::Rebuild() {
         Section.Style = Category->Style;
 
         for (const UMythicStatDefinition* Definition : StatRegistry->GetStatsInCategory(Category->GetPrimaryAssetId())) {
-            if (!Definition || !AbilitySystem->HasAttributeSetForAttribute(Definition->Attribute)) {
-                continue;
-            }
-
-            const float GasBaseValue = AbilitySystem->GetNumericAttributeBase(Definition->Attribute);
-            float BaseValue = GasBaseValue;
-            float EquipmentBaseValue = GasBaseValue;
-            if (const UMythicAffixApplicationComponent *Application = AffixApplication.Get()) {
-                Application->GetPermanentStatLayerValues(
-                    Definition->Attribute, BaseValue, EquipmentBaseValue);
-            }
-            const float CurrentValue = AbilitySystem->GetNumericAttribute(Definition->Attribute);
+            float BaseValue, EquipmentBaseValue, CurrentValue;
+            if (!Definition || !ReadValues(*Definition, BaseValue, EquipmentBaseValue, CurrentValue)) continue;
 
             const UMythicStatDefinition* Capacity = nullptr;
             float CapacityBaseValue = 0.0f;
@@ -284,15 +291,7 @@ void UMythicStatSheetViewModel::Rebuild() {
             bool bCapacityModified = false;
             if (Definition->PairRole == EMythicStatPairRole::Current) {
                 Capacity = StatRegistry->FindStat(Definition->PairedStat.GetPrimaryAssetId());
-                if (Capacity && AbilitySystem->HasAttributeSetForAttribute(Capacity->Attribute)) {
-                    const float CapacityGasBaseValue = AbilitySystem->GetNumericAttributeBase(Capacity->Attribute);
-                    CapacityBaseValue = CapacityGasBaseValue;
-                    CapacityEquipmentBaseValue = CapacityGasBaseValue;
-                    if (const UMythicAffixApplicationComponent *Application = AffixApplication.Get()) {
-                        Application->GetPermanentStatLayerValues(
-                            Capacity->Attribute, CapacityBaseValue, CapacityEquipmentBaseValue);
-                    }
-                    CapacityCurrentValue = AbilitySystem->GetNumericAttribute(Capacity->Attribute);
+                if (Capacity && ReadValues(*Capacity, CapacityBaseValue, CapacityEquipmentBaseValue, CapacityCurrentValue)) {
                     const float CapacityEpsilon = MythicStatPresentation::GetComparisonEpsilon(
                         Capacity->NumberPresentation);
                     bCapacityModified = FMath::Abs(CapacityCurrentValue - CapacityBaseValue) > CapacityEpsilon;

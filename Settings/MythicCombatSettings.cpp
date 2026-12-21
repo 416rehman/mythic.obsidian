@@ -122,7 +122,6 @@ UMythicCombatSettings::UMythicCombatSettings() {
 
     MaxCooldownReduction = 0.8f;
 
-    MaxStaminaCostReduction = 1.0f;
     ResolveStamina.BaseMaxStamina = 100.0f;
     ResolveStamina.ResolveBonusCeiling = 150.0f;
     ResolveStamina.ResolveHalfPoint = 40.0f;

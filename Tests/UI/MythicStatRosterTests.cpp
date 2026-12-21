@@ -5,6 +5,7 @@
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "Stats/MythicStatCategoryDefinition.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Stats/MythicStatRegistry.h"
@@ -100,7 +101,14 @@ bool FMythicStatRosterTest::RunTest(const FString& Parameters) {
         return false;
     }
 
-    TestEqual(TEXT("each GAS attribute has one canonical stat"), Stats.Num(), Attributes.Num());
+    const auto* Capacity = Registry.FindStat(UMythicAttributeSet_Utility::GetMaxStaminaAttribute());
+    const auto* Balance = Capacity ? Registry.FindStat(Capacity->PairedStat.GetPrimaryAssetId()) : nullptr;
+    if (!TestTrue(TEXT("the spendable balance keeps its tag and cannot roll as gear"),
+                  Balance && Balance->IsResourceBalance() && !Balance->bCanBeAffixTarget
+                      && Registry.FindStat(Balance->StatTag) == Balance)) {
+        return false;
+    }
+    TestEqual(TEXT("each attribute and the Mass balance have one canonical stat"), Stats.Num(), Attributes.Num() + 1);
     const auto CheckInternalStat = [&](const FGameplayAttribute& Attribute) {
         const auto* Stat = Registry.FindStat(Attribute);
         if (TestNotNull(*Attribute.GetName(), Stat)) {

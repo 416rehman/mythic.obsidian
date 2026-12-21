@@ -1,9 +1,18 @@
 #pragma once
 #if WITH_DEV_AUTOMATION_TESTS
 #include "GAS/Abilities/MythicAbilityIntentTargetData.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GameplayPrediction.h"
 #include "Tests/Combat/MythicAbilityWindowTestProbe.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
+
+inline UMythicLifeComponent *FillAbilityTestStamina(UMythicAbilitySystemComponent &System, float Maximum) {
+    auto *Life = UMythicLifeComponent::FindHealthComponent(System.GetAvatarActor());
+    if (!Life) return nullptr;
+    System.SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(), Maximum);
+    return Life->AdjustStamina(Maximum) && Life->GetCurrentStamina() == Maximum ? Life : nullptr;
+}
 
 inline UMythicSkillDefinition* MakeAbilityWindowTestDefinition(UObject* Outer,FGameplayTag CooldownTag) {
     auto* Definition=NewObject<UMythicSkillDefinition>(Outer);

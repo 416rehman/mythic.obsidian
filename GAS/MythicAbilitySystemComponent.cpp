@@ -19,7 +19,6 @@
 #include "GameModes/GameState/MythicGameState.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "Settings/MythicCombatSettings.h"
 #include "TimerManager.h"
@@ -422,7 +421,6 @@ void UMythicAbilitySystemComponent::NotifyAttributeChangedForPressure(
         || Attribute == UMythicAttributeSet_Life::GetHealingAttribute()
         || Attribute == UMythicAttributeSet_Life::GetEncounterStrainAttribute()
         || Attribute == UMythicAttributeSet_Defense::GetShieldAttribute()
-        || Attribute == UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()
         || Attribute == UMythicAttributeSet_Survival::GetNourishmentAttribute()
         || Attribute == UMythicAttributeSet_Survival::GetHydrationAttribute()
         || Attribute == UMythicAttributeSet_Survival::GetWarmthAttribute()

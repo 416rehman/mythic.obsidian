@@ -2,7 +2,6 @@
 
 #include "MythicAttributeSet_Utility.h"
 
-#include "GameplayEffectExtension.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Net/UnrealNetwork.h"
 #include "Itemization/MythicLootSettings.h"
@@ -10,7 +9,6 @@
 
 UMythicAttributeSet_Utility::UMythicAttributeSet_Utility() {
     InitMaxStamina(100.0f);
-    InitCurrentStamina(100.0f);
     InitStaminaRegenRate(10.0f);
 
     InitMaxCooldownReduction(0.60f);
@@ -23,8 +21,6 @@ UMythicAttributeSet_Utility::UMythicAttributeSet_Utility() {
 TConstArrayView<FMythicBoundedAttributePair>
 UMythicAttributeSet_Utility::GetBoundedAttributePairs() const {
     static const FMythicBoundedAttributePair Pairs[] = {
-        {GetCurrentStaminaAttribute(), GetMaxStaminaAttribute(), 0.0f,
-         0.0f, EMythicAttributeBaseOverflowPolicy::Discard},
         // Cooldown reduction is an investment stat: over-cap base investment
         // remains stored so later cap increases can expose it again.
         {GetCooldownReductionAttribute(), GetMaxCooldownReductionAttribute(),
@@ -38,6 +34,7 @@ bool UMythicAttributeSet_Utility::IsReductionFractionAttribute(const FGameplayAt
 }
 
 FMythicAttributeLimits UMythicAttributeSet_Utility::GetFixedLimits(const FGameplayAttribute &Attribute) const {
+    if (Attribute == GetMaxStaminaAttribute()) return {TEXT("stamina capacity"), 0.f, MAX_flt, true, 0.f};
     if (Attribute == GetStaminaCostReductionAttribute()) return {TEXT("fraction"), 0.f, 1.f};
     if (Attribute == GetMovementSpeedMultiplierAttribute()) return {TEXT("nonnegative speed")};
     if (Attribute == GetHarvestWorkMultiplierAttribute()) {
@@ -48,18 +45,8 @@ FMythicAttributeLimits UMythicAttributeSet_Utility::GetFixedLimits(const FGamepl
     return {};
 }
 
-bool UMythicAttributeSet_Utility::PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) {
-    if (!Super::PreGameplayEffectExecute(Data)) return false;
-    auto &Modifier = Data.EvaluatedData;
-    if (Modifier.Attribute == GetCurrentStaminaAttribute() && Modifier.ModifierOp == EGameplayModOp::Additive) {
-        Modifier.Magnitude += GetCurrentStamina() - CurrentStamina.GetCurrentValue();
-    }
-    return true;
-}
-
 void UMythicAttributeSet_Utility::PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) {
-    if (Attribute == GetCurrentStaminaAttribute()) VitalChanged(EMythicVital::Stamina, true);
-    else if (Attribute == GetMaxStaminaAttribute()) VitalChanged(EMythicVital::Stamina, false, OldValue);
+    if (Attribute == GetMaxStaminaAttribute()) VitalChanged(EMythicVital::Stamina, false, OldValue);
     else if (Attribute == GetStaminaRegenRateAttribute()) VitalChanged(EMythicVital::Stamina, false);
     Super::PostAttributeChange(Attribute, OldValue, NewValue);
 }
@@ -70,10 +57,6 @@ void UMythicAttributeSet_Utility::OnRep_Resolve(const FGameplayAttributeData &Ol
 
 void UMythicAttributeSet_Utility::OnRep_MaxStamina(const FGameplayAttributeData &OldValue) {
     GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Utility, MaxStamina, OldValue);
-}
-
-void UMythicAttributeSet_Utility::OnRep_CurrentStamina(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Utility, CurrentStamina, OldValue);
 }
 
 void UMythicAttributeSet_Utility::OnRep_StaminaRegenRate(const FGameplayAttributeData &OldValue) {
@@ -117,8 +100,6 @@ void UMythicAttributeSet_Utility::GetLifetimeReplicatedProps(TArray<FLifetimePro
 
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Utility, Resolve, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Utility, MaxStamina, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION(UMythicAttributeSet_Utility, VitalRate, COND_OwnerOnly);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Utility, CurrentStamina, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Utility, StaminaRegenRate, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Utility, StaminaCostReduction, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Utility, CooldownReduction, COND_OwnerOnly, REPNOTIFY_Always);

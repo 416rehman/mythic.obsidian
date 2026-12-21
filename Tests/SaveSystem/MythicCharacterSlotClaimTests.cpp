@@ -30,6 +30,7 @@
 #include "UObject/StrongObjectPtr.h"
 
 #include "GameModes/MythicGameMode.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
@@ -567,6 +568,19 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
         }
         TestTrue(TEXT("the Mass obstacle has the saved identity"),
                  Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId() == State->GetPersistentEntityId());
+        auto *Vitals = UMythicLifeComponent::FindHealthComponent(Pawn);
+        const auto *Values = Manager.GetFragmentDataPtr<FMythicPlayerValuesFragment>(Entity);
+        if (!TestTrue(TEXT("possession registers the starting balance on the player's Mass entity"),
+                      Vitals && Values && Values->Stamina.Maximum > 0.f && Values->Stamina == Vitals->GetStaminaSample())) {
+            return;
+        }
+        const float Before = Vitals->GetCurrentStamina();
+        float Paid = 0.f;
+        if (!TestTrue(TEXT("the possessed player can spend stamina"), Vitals->PayStamina(Before * 0.5f, Paid) && Paid > 0.f)) {
+            return;
+        }
+        const auto PaidSample = Manager.GetFragmentDataChecked<FMythicPlayerValuesFragment>(Entity).Stamina;
+        TestTrue(TEXT("Mass records the actual charge"), FMath::IsNearlyEqual(PaidSample.Value, Before - Paid));
         const float Radius = Pawn->GetCapsuleComponent()->GetScaledCapsuleRadius();
         TestEqual(TEXT("the obstacle fits the player's capsule"),
                   Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Entity).Radius, Radius);
@@ -588,7 +602,9 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
             return Obstacles.ContainsByPredicate([Entity](const auto &Item) { return Item.Entity == Entity; });
         };
         TestTrue(TEXT("NPC avoidance sees the player"), InGrid());
+        TestTrue(TEXT("changing the movement archetype preserves the balance"), Vitals->GetStaminaSample() == PaidSample);
         Presentation->AuthorityDeactivateEmbodiment();
+        TestTrue(TEXT("unbinding retains the last balance for handoff"), Vitals->GetStaminaSample() == PaidSample);
         TestFalse(TEXT("the retired generation leaves Mass"), Manager.IsEntityValid(Entity));
         TestFalse(TEXT("the retired generation leaves the grid"), InGrid());
     }, Registry));

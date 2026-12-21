@@ -28,7 +28,6 @@
 namespace MythicActionTargets {
 using namespace UE::MassAbilities;
 using namespace MythicEffectStudy;
-using FUtility = UMythicAttributeSet_Utility;
 
 struct FSeeker {
     FParticipant Subject;
@@ -68,8 +67,7 @@ UMythicGA_AbilityWindow *Activate(FAutomationTestBase &Test, AMythicPlayerState 
         auto *Window = Spec ? Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance()) : nullptr;
         if (!Test.TestNotNull(*Skill->GetName(), Window)) return nullptr;
         const float Full = Cost->AtLevel(Spec->Level) * 2;
-        ASC->SetNumericAttributeBase(FUtility::GetMaxStaminaAttribute(), Full);
-        ASC->SetNumericAttributeBase(FUtility::GetCurrentStaminaAttribute(), Full);
+        if (!FillAbilityTestStamina(*ASC, Full)) return nullptr;
         if (!Test.TestTrue(*Skill->GetName(), TryActivateTestWindow(*ASC, Spec->Handle))) return nullptr;
         return Window->IsWindowAuthority() ? Window : nullptr;
     }

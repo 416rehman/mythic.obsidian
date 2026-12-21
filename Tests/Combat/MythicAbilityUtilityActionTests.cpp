@@ -43,15 +43,15 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     if (!TestNotNull(TEXT("utility uses the actual equipped GAS window"),Window)) return false;
     CastChecked<UMythicUtilityWindowTestProbe>(Window)->bPrepareEscape=false;
     Window->bRequiresCameraAim=false;
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(),100);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(),100);
+    auto *Vitals = FillAbilityTestStamina(*ASC, 100.f);
+    if (!Vitals) return false;
     auto* Affixes=Player->FindComponentByClass<UMythicAffixApplicationComponent>();
     if (!TestNotNull(TEXT("production affix source exists"),Affixes)) return false;
     {
         TGuardValue<bool> Quarantine(Affixes->bApplicationQuarantined,true);
         TryActivateTestWindow(*ASC, Spec->Handle);
         TestFalse(TEXT("quarantined utility source cannot commit"),Window->IsWindowAuthority());
-        TestEqual(TEXT("quarantined utility spends no resource"),ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()),100.0f);
+        TestEqual(TEXT("quarantined utility spends no resource"),Vitals->GetCurrentStamina(),100.0f);
         TestEqual(TEXT("quarantined utility grants no practice"),Skills->GetSkillUses(Definition),0);
     }
     int32 DamageEvents=0;
@@ -90,7 +90,7 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     const FGuid Captured=Window->BeginAbilityAction(TEXT("Escape"));
     ASC->RemoveActiveGameplayEffect(Active); ASC->SetNumericAttributeBase(Attribute,20.0f);
     TestTrue(TEXT("declared source stat survives effect removal and live base changes"),Window->TryReadUtilityActionSourceAttribute(Captured,Attribute,Value) && FMath::IsNearlyEqual(Value,5.0f));
-    TestFalse(TEXT("undeclared source attribute cannot fall back to live stats"),Window->TryReadUtilityActionSourceAttribute(Captured,UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(),Value));
+    TestFalse(TEXT("undeclared source attribute cannot fall back to live stats"),Window->TryReadUtilityActionSourceAttribute(Captured,UMythicAttributeSet_Utility::GetStaminaRegenRateAttribute(),Value));
     {
         TGuardValue<int32> NativeCallbacks(Window->UtilityCallbackDepth,1);
         TestFalse(TEXT("CDO activation check respects native callback on the live instance"),GetDefault<UMythicAbilityWindowTestProbe>()->CanActivateAbility(Spec->Handle,ASC->AbilityActorInfo.Get()));

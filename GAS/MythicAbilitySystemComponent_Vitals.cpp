@@ -45,6 +45,7 @@ void UMythicAbilitySystemComponent::StartVitalRates(UMythicLifeComponent &Owner)
 
 void UMythicAbilitySystemComponent::StopVitalRates(const UMythicLifeComponent &Owner) {
     if (VitalOwner.Get() != &Owner) return;
+    auto *Bound = VitalOwner.Get();
     VitalOwner.Reset();
     if (auto *Needs = PlayerSurvival.Get()) {
         PlayerSurvival.Reset();
@@ -66,7 +67,11 @@ void UMythicAbilitySystemComponent::StopVitalRates(const UMythicLifeComponent &O
     };
     Unbind(GetSet<UMythicAttributeSet_Life>());
     Unbind(GetSet<UMythicAttributeSet_Defense>());
-    Unbind(GetSet<UMythicAttributeSet_Utility>());
+    if (auto *Set = const_cast<UMythicAttributeSet_Utility *>(GetSet<UMythicAttributeSet_Utility>())) {
+        Set->VitalOwner.Reset();
+        const auto Final = Bound->GetStaminaSample();
+        if (Final.PerSecond != 0.f) Bound->PublishStamina({0., Bound->GetCurrentStamina(), 0.f, Final.Maximum});
+    }
     if (auto *Set = const_cast<UMythicAttributeSet_Survival *>(GetSet<UMythicAttributeSet_Survival>())) {
         Set->VitalOwner.Reset();
         Set->FoodRate = {};
@@ -97,9 +102,12 @@ UMythicAbilitySystemComponent::FVitalGauge UMythicAbilitySystemComponent::ReadVi
         }
         break;
     case EMythicVital::Stamina:
-        if (auto *Set = const_cast<UMythicAttributeSet_Utility *>(GetSet<UMythicAttributeSet_Utility>())) {
-            return {&Set->VitalRate, &Set->GetCurrentStaminaAttribute(), Set->CurrentStamina.GetCurrentValue(),
-                    Set->GetMaxStamina(), Set->GetStaminaRegenRate()};
+        if (const auto *Set = GetSet<UMythicAttributeSet_Utility>()) {
+            const auto *Owner = VitalOwner.Get();
+            if (!Owner) return {};
+            auto Sample = Owner->GetStaminaSample();
+            Sample.Maximum = Set->GetMaxStamina();
+            return {Sample, Set->GetStaminaRegenRate()};
         }
         break;
     case EMythicVital::Nourishment:
@@ -121,72 +129,82 @@ UMythicAbilitySystemComponent::FVitalGauge UMythicAbilitySystemComponent::ReadVi
 bool UMythicAbilitySystemComponent::HasActiveVitalRates() const {
     const auto Active = [](const auto *Set) { return Set && Set->GetVitalRate().PerSecond != 0.f; };
     return Active(GetSet<UMythicAttributeSet_Life>()) || Active(GetSet<UMythicAttributeSet_Defense>())
-        || Active(GetSet<UMythicAttributeSet_Utility>());
+        || (VitalOwner.IsValid() && VitalOwner->GetStaminaSample().PerSecond != 0.f);
 }
 
-void UMythicAbilitySystemComponent::RefreshVital(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum) {
+void UMythicAbilitySystemComponent::RefreshVital(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum,
+                                                  TOptional<float> Replacement) {
     auto *Owner = VitalOwner.Get();
     if (!Owner) return;
-    const auto Gauge = ReadVital(Vital);
-    if (!Gauge.Stamp) return;
-    auto &Stamp = *Gauge.Stamp;
-    if (!bSample && Stamp.PerSecond != 0.f) {
-        // The old segment ends at the change, even if the new maximum is higher.
-        const float Projected = FMath::Min(Stamp.Read(*this, Gauge.Sample, PreviousMaximum.Get(Gauge.Maximum)), Gauge.Maximum);
-        if (Projected != Gauge.Sample) {
+    auto Gauge = ReadVital(Vital);
+    if (!Gauge.bSet) return;
+    auto &Balance = Gauge.Balance;
+    const double Now = UMythicClockSubsystem::Now(*GetWorld());
+    if (Replacement) {
+        Balance.Value = FMath::Clamp(Replacement.GetValue(), 0.f, Balance.Maximum);
+    } else if (!bSample) {
+        // A capacity increase cannot grant recovery for time spent at the old limit.
+        auto Previous = Balance;
+        Previous.Maximum = PreviousMaximum.Get(Balance.Maximum);
+        const float Projected = FMath::Min(Previous.Read(Now), Balance.Maximum);
+        if (Gauge.Attribute && Projected != Balance.Value) {
             FGameplayEffectSpec Spec(GetDefault<UMythicGE_VitalBoundary>(), MakeEffectContext(), 1.f);
             Spec.SetSetByCallerMagnitude(Gauge.Attribute->GetUProperty()->GetFName(), Projected);
             ApplyGameplayEffectSpecToSelf(Spec);
             return;
         }
+        Balance.Value = Projected;
     }
 
     const bool bMetabolism = Vital == EMythicVital::Nourishment || Vital == EMythicVital::Hydration;
     float Rate = bMetabolism ? FMath::Min(0.f, Gauge.Rate) : FMath::Max(0.f, Gauge.Rate);
-    float Target = bMetabolism ? 0.f : Gauge.Maximum;
+    float Target = bMetabolism ? 0.f : Balance.Maximum;
     if (bMetabolism && UMythicValuesSettings::Get().bSurvivalNeedsEnabled) {
-        Target = FSurvivalThresholds().NextDrainBoundary(Vital == EMythicVital::Nourishment, Gauge.Sample, Gauge.Maximum);
+        Target = FSurvivalThresholds().NextDrainBoundary(Vital == EMythicVital::Nourishment, Balance.Value, Balance.Maximum);
     } else if (Vital == EMythicVital::Health) {
-        if (Gauge.Sample <= 0.f) Rate = 0.f;
-        if (Rate > 0.f && Gauge.Sample < Target) {
+        if (Balance.Value <= 0.f) Rate = 0.f;
+        if (Rate > 0.f && Balance.Value < Target) {
             Target = FMythicHealthBandRules::NextRecoveryBoundary(GetDefault<UMythicCombatSettings>()->HealthBands.Bands,
-                                                                  Gauge.Sample, Gauge.Maximum);
+                                                                  Balance.Value, Balance.Maximum);
         }
-    } else if (Vital == EMythicVital::Stamina && Gauge.Maximum > 0.f) {
+    } else if (Vital == EMythicVital::Stamina && Balance.Maximum > 0.f) {
         const auto &Settings = UMythicValuesSettings::Get();
         if (Settings.bStaminaGatedSprint) {
             const bool bExhausted = HasMatchingGameplayTag(GAS_STATE_EXHAUSTED);
             const bool bCanSprint = bMovingForSprint && Rate > 0.f && Settings.SprintStaminaDrainPerSecond > 0.f;
             const bool bRest = bExhausted
-                ? !Owner->ShouldRecoverFromExhaustion(Gauge.Sample, Gauge.Maximum, Settings.SprintRecoverStaminaFraction)
-                : bCanSprint && Gauge.Sample <= 0.f;
+                ? !Owner->ShouldRecoverFromExhaustion(Balance.Value, Balance.Maximum, Settings.SprintRecoverStaminaFraction)
+                : bCanSprint && Balance.Value <= 0.f;
             if (bExhausted != bRest) {
                 Owner->SetSprintExhausted(bRest);
                 if (VitalOwner.Get() != Owner) return;
             }
-            if (!bRest && bCanSprint && Gauge.Sample > 0.f) {
+            if (!bRest && bCanSprint && Balance.Value > 0.f) {
                 Rate = -Settings.SprintStaminaDrainPerSecond;
                 Target = 0.f;
             } else if (bRest) {
-                const float Recovery = Gauge.Maximum * FMath::Clamp(Settings.SprintRecoverStaminaFraction, 0.f, 1.f);
-                if (Recovery > Gauge.Sample) Target = Recovery;
+                const float Recovery = Balance.Maximum * FMath::Clamp(Settings.SprintRecoverStaminaFraction, 0.f, 1.f);
+                if (Recovery > Balance.Value) Target = Recovery;
             }
         }
     }
-    if ((Target - Gauge.Sample) * Rate <= 0.f || !FMath::IsFinite(Rate)) Rate = 0.f;
-    const bool bChanged = Stamp.PerSecond != Rate;
+    if ((Target - Balance.Value) * Rate <= 0.f || !FMath::IsFinite(Rate)) Rate = 0.f;
+    const bool bChanged = Balance.PerSecond != Rate;
     auto &Crossing = VitalCrossing[static_cast<int32>(Vital)];
+    Balance.PerSecond = Rate;
+    Balance.WrittenAt = Rate != 0.f ? Now : 0.;
     if (Rate != 0.f) {
-        Stamp.WrittenAt = UMythicClockSubsystem::Now(*GetWorld());
-        Stamp.PerSecond = Rate;
-        const double Delay = (static_cast<double>(Target) - Gauge.Sample) / Rate;
-        Crossing = {Stamp.WrittenAt + Delay, Target};
+        Crossing = {Now + (static_cast<double>(Target) - Balance.Value) / Rate, Target};
     } else {
-        Stamp = {};
         Crossing = {};
     }
+    if (Gauge.Output) {
+        Gauge.Output->PerSecond = Rate;
+        Gauge.Output->WrittenAt = Balance.WrittenAt;
+    }
     if (!bCommittingVitals) ArmVitalDeadline();
-    if (bChanged && !bMetabolism) OnVitalRateChanged.Broadcast();
+    if (!Gauge.Output) Owner->PublishStamina(Balance);
+    else if (bChanged && !bMetabolism) OnVitalRateChanged.Broadcast();
 }
 
 void UMythicAbilitySystemComponent::ArmVitalDeadline() {
@@ -220,6 +238,7 @@ void UMythicAbilitySystemComponent::CommitVitalCrossings() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicASC_CommitVitalCrossings);
     const double Now = UMythicClockSubsystem::Now(*GetWorld());
     TOptional<FGameplayEffectSpec> Spec;
+    TOptional<float> Stamina;
     double FirstNeed = Now;
     for (int32 Index = 0; Index < static_cast<int32>(EMythicVital::Count); ++Index) {
         auto &Crossing = VitalCrossing[Index];
@@ -228,12 +247,15 @@ void UMythicAbilitySystemComponent::CommitVitalCrossings() {
         if (Index == static_cast<int32>(EMythicVital::Nourishment) || Index == static_cast<int32>(EMythicVital::Hydration)) {
             FirstNeed = FMath::Min(FirstNeed, Crossing.At);
         }
-        if (Gauge.Stamp) {
-            // A late Clock dispatch includes all elapsed recovery without stepping through intermediate frames.
-            const float Value = Gauge.Stamp->Read(*this, Gauge.Sample, Gauge.Maximum);
-            if (!Spec) Spec.Emplace(GetDefault<UMythicGE_VitalBoundary>(), MakeEffectContext(), 1.f);
-            Spec->SetSetByCallerMagnitude(Gauge.Attribute->GetUProperty()->GetFName(),
-                Gauge.Stamp->PerSecond > 0.f ? FMath::Max(Crossing.Target, Value) : FMath::Min(Crossing.Target, Value));
+        if (Gauge.bSet) {
+            const float Value = Gauge.Balance.Read(Now);
+            const float Settled = Gauge.Balance.PerSecond > 0.f ? FMath::Max(Crossing.Target, Value) : FMath::Min(Crossing.Target, Value);
+            if (Gauge.Attribute) {
+                if (!Spec) Spec.Emplace(GetDefault<UMythicGE_VitalBoundary>(), MakeEffectContext(), 1.f);
+                Spec->SetSetByCallerMagnitude(Gauge.Attribute->GetUProperty()->GetFName(), Settled);
+            } else {
+                Stamina = Settled;
+            }
         }
         Crossing = {};
     }
@@ -243,12 +265,15 @@ void UMythicAbilitySystemComponent::CommitVitalCrossings() {
         if (!Spec) Spec.Emplace(GetDefault<UMythicGE_VitalBoundary>(), MakeEffectContext(), 1.f);
         Needs->AppendExposure(Spec.GetValue());
     }
-    if (Spec) {
+    if (Spec || Stamina) {
         TGuardValue<bool> Committing(bCommittingVitals, true);
-        if (bSurvivalBound && FirstNeed < Now) AdjustRecovery(Spec.GetValue(), FirstNeed, Now);
-        ApplyGameplayEffectSpecToSelf(Spec.GetValue());
-        if (bExposureDue && PlayerSurvival.Get() == Needs) Needs->ScheduleExposure();
-        else if (bSurvivalBound) RefreshSurvivalStates();
+        if (Spec && bSurvivalBound && FirstNeed < Now) AdjustRecovery(Spec.GetValue(), Stamina, FirstNeed, Now);
+        if (Stamina) RefreshVital(EMythicVital::Stamina, true, {}, Stamina);
+        if (Spec && VitalOwner.IsValid()) {
+            ApplyGameplayEffectSpecToSelf(Spec.GetValue());
+            if (bExposureDue && PlayerSurvival.Get() == Needs) Needs->ScheduleExposure();
+            else if (bSurvivalBound) RefreshSurvivalStates();
+        }
     }
     ArmVitalDeadline();
 }

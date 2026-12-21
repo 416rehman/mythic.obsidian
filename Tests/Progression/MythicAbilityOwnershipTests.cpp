@@ -10,7 +10,6 @@
 #include "Rewards/AbilityReward.h"
 #include "Subsystem/SaveSystem/Character/CharacterData.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
@@ -100,8 +99,7 @@ bool FAbilityLifecycleTest::RunTest(const FString&) {
     auto* Skills=Player->GetSkillComponent(); auto* ASC=Player->GetMythicAbilitySystemComponent();
     // Exercise production lifecycle without depending on a retired designer prototype's behavior.
     auto* Shipped=MakeAbilityWindowTestDefinition(GetTransientPackage(),FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.CinderLash")));
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(),100);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(),100);
+    if (!FillAbilityTestStamina(*ASC, 100.f)) return false;
     auto* Life=UMythicLifeComponent::FindHealthComponent(Avatar);
     if (!TestNotNull(TEXT("production actor initialization populates the cached life component"),Life)) return false;
     if (!TestTrue(TEXT("the real avatar life component is initialized"),Life->IsInitialized())) return false;

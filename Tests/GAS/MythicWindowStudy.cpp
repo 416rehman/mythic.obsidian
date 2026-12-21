@@ -88,6 +88,7 @@ struct FReference {
 
 struct FNativeCast {
     UMythicAbilitySystemComponent *ASC = nullptr;
+    UMythicLifeComponent *Vitals = nullptr;
     FGameplayAbilitySpecHandle Spec;
     FActiveGameplayEffectHandle Debt;
     const FReference *Rule = nullptr;
@@ -273,7 +274,8 @@ struct FTrial {
         if (!Registry || !Mapping) return false;
         auto *ASC = Player->GetMythicAbilitySystemComponent();
         ASC->SetTagRelationshipMapping(Mapping);
-        const auto *Stat = Registry->FindStat(FUtility::GetCurrentStaminaAttribute());
+        const auto *Capacity = Registry->FindStat(FUtility::GetMaxStaminaAttribute());
+        const auto *Stat = Capacity ? Registry->FindStat(Capacity->PairedStat.GetPrimaryAssetId()) : nullptr;
         if (!Test.TestNotNull(TEXT("Stamina stat"), Stat)) return false;
         Stamina = Stat->StatTag;
         const FMassAbilityParameter Parameter{Stamina};
@@ -345,8 +347,9 @@ struct FTrial {
         if (!Cost || Cost->ShouldOnlyApplyCostOnHit()) return false;
         const float Raw = Cost->AtLevel(Spec.Level);
         ASC.SetNumericAttributeBase(FUtility::GetMaxStaminaAttribute(), Raw * 2);
-        ASC.SetNumericAttributeBase(FUtility::GetCurrentStaminaAttribute(), 0);
-        const float Payment = UMythicLifeComponent::EffectiveStaminaCost(Raw, Utility->GetStaminaCostReduction());
+        auto *Vitals = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor());
+        if (!Vitals || !Vitals->AdjustStamina(-Vitals->GetCurrentStamina())) return false;
+        const float Payment = FMythicLifeRules::EffectiveStaminaCost(Raw, Utility->GetStaminaCostReduction());
         if (!Test.TestEqual(TEXT("Empty balance gate"), Window.CheckCost(Handle, Info), Payment == 0.f)) return false;
 
         FGameplayTagContainer Required, Blocked;
@@ -359,9 +362,9 @@ struct FTrial {
         Ref.RequiredTags = Required;
         Ref.BlockedTags = Blocked;
         Ref.CooldownTags.AddTag(Skill.CooldownTag);
-        ASC.SetNumericAttributeBase(FUtility::GetCurrentStaminaAttribute(), Utility->GetMaxStamina());
+        if (!Vitals->AdjustStamina(Utility->GetMaxStamina())) return false;
         ASC.GetOwnedGameplayTags(Ref.Context.Source);
-        Ref.Before = Utility->GetCurrentStamina();
+        Ref.Before = Vitals->GetCurrentStamina();
         Ref.Offered.Reset(NewObject<UMassAbilityAction>());
         auto &Action = Ref.Offered->Action;
         Action.Source = Requirements(Required, Blocked);
@@ -424,14 +427,14 @@ struct FTrial {
         Running = &Window;
         if (bHostile && !Test.TestTrue(TEXT("Hostile admission resolves the intended player"),
             Window.GetWindowTarget() == Target.Get())) return false;
-        Ref.Paid = Ref.Before - Utility->GetCurrentStamina();
+        Ref.Paid = Ref.Before - Vitals->GetCurrentStamina();
         Ref.CooldownTime = Skills.GetCooldown(&Skill).GetDuration();
         Ref.CooldownTag = Skill.CooldownTag;
         if (!FMassAbilityAmount::ReadTime(Window.WindupSeconds, Ref.Windup)) return false;
         Test.AddInfo(FString::Printf(TEXT("WindowStudy skill=%s blocked=%d cost=%.4f start=%.4f cooldown=%.4f"),
             *Skill.GetName(), Blocked.Num(), Ref.Paid, Ref.Before, Ref.CooldownTime.GetTotalSeconds()));
         if (!Test.TestTrue(TEXT("Projection pays the same cost"), Runtime.Request(Input, Rows, Ref.Context, Cast)
-                == EActionResult::Accepted && Balance.Current == Utility->GetCurrentStamina())) return false;
+                == EActionResult::Accepted && Balance.Current == Vitals->GetCurrentStamina())) return false;
         ++Input.Input;
         if (!Test.TestTrue(TEXT("Both activations respect the paid cooldown"), Skills.GetCooldownRemaining(&Skill) > 0.f
                 && Runtime.Remaining(Caster, Ref.CooldownTag) == Ref.CooldownTime && !Window.CheckCooldown(Handle, Info, nullptr)
@@ -940,6 +943,9 @@ struct FComparison {
             Actor->AddInstanceComponent(Life);
             Life->RegisterComponent();
             Life->InitializeWithAbilitySystem(ASC);
+            Row.Vitals = Life;
+            // Both ledgers must still show the payment after the last cooldown has expired.
+            ASC->SetNumericAttributeBase(FUtility::GetStaminaRegenRateAttribute(), 0.f);
             ASC->SetNumericAttributeBase(FUtility::GetMaxStaminaAttribute(), Ref.Before);
             ASC->SetNumericAttributeBase(FUtility::GetStaminaCostReductionAttribute(), Ref.CostReduction);
             for (const auto Tag : Ref.Context.Source)
@@ -955,7 +961,7 @@ struct FComparison {
         const int64 Delta = int64(FPlatformMemory::GetStats().UsedPhysical) - int64(Memory);
         for (const auto &Row : Casters) {
             auto *ASC = Row.ASC;
-            ASC->SetNumericAttributeBase(FUtility::GetCurrentStaminaAttribute(), 0.f);
+            if (!Row.Vitals->AdjustStamina(-Row.Vitals->GetCurrentStamina())) return false;
             const auto *Ability = ASC->FindAbilitySpecFromHandle(Row.Spec)->GetPrimaryInstance();
             if (Ability->CheckCost(Row.Spec, ASC->AbilityActorInfo.Get(), nullptr) != (Row.Rule->Paid == 0.f)) return false;
         }
@@ -986,7 +992,7 @@ struct FComparison {
         for (int32 I = 0; I < Casters.Num(); ++I) {
             const auto &Row = Casters[I];
             const auto &Ref = *Row.Rule;
-            const float Balance = bNative ? Row.ASC->GetNumericAttribute(FUtility::GetCurrentStaminaAttribute()) : Balances[I].Current;
+            const float Balance = bNative ? Row.Vitals->GetCurrentStamina() : Balances[I].Current;
             const auto &Item = Progress[I];
             if (!Item.bCooldownEnded || Item.Stage != EActionStage::Completed || Balance != Ref.Before - Ref.Paid) {
                 Test.AddError(FString::Printf(TEXT("WindowStudy native=%d row=%d ended=%d final=%d paid=%g expected=%g"),
@@ -1072,7 +1078,7 @@ struct FComparison {
     static bool CheckEffectGrant(const FTrial &Trial, FNativeCast &Row) {
         const auto &Ref = *Row.Rule;
         auto *ASC = Row.ASC;
-        ASC->SetNumericAttributeBase(FUtility::GetCurrentStaminaAttribute(), Ref.Before);
+        if (!Row.Vitals->AdjustStamina(Ref.Before)) return false;
         auto *NativeBuff = NewObject<UGameplayEffect>();
         NativeBuff->DurationPolicy = EGameplayEffectDurationType::Infinite;
         FGameplayAbilitySpecConfig Config;
@@ -1180,7 +1186,7 @@ struct FComparison {
             Row.Activation = {Grants[I], uint64(Pass) + 1, I};
             Row.Debt = {};
             const float Full = Row.Rule->Before;
-            Row.ASC->SetNumericAttributeBase(FUtility::GetCurrentStaminaAttribute(), Full);
+            if (!Row.Vitals->AdjustStamina(Full)) return false;
             if (Row.ASC->GetOwnedGameplayTags() != Row.Rule->Context.Source) {
                 Test.AddError(FString::Printf(TEXT("WindowStudy source tags differ on row %d. GAS %s. Expected %s."), I,
                     *Row.ASC->GetOwnedGameplayTags().ToStringSimple(), *Row.Rule->Context.Source.ToStringSimple()));

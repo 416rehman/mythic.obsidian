@@ -830,7 +830,7 @@ bool FMythicRunePassageTest::RunTest(const FString &) {
     auto *Standing = Player->GetFactionStanding();
     Standing->SetStanding(Faction, Standing->GetHostileThreshold());
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute(), .5f);
-    const float Before = Utility->GetCurrentStamina();
+    const float Before = Life->GetCurrentStamina();
     const auto Dash = [&] {
         float Paid = 0.f;
         if (!Life->PayStamina(Settings.DashStaminaCost, Paid) || Paid <= 0.f) return 0.f;
@@ -840,16 +840,16 @@ bool FMythicRunePassageTest::RunTest(const FString &) {
     };
     const float Charged = Dash();
     if (!TestTrue(TEXT("The enemy earns one refund at the discounted price"),
-            Charged > 0.f && Charged < Settings.DashStaminaCost && Utility->GetCurrentStamina() == Before
+            Charged > 0.f && Charged < Settings.DashStaminaCost && Life->GetCurrentStamina() == Before
             && Runes->GetRuneHudState(0) == EMythicRuneHudState::Active)) return false;
     if (!Parties->AddCompanion(Player->GetCanonicalPlayerKey(), Id)) return false;
     if (!TestTrue(TEXT("The same guard as a companion gives no refund"),
-            Dash() == Charged && Utility->GetCurrentStamina() == Before - Charged * 2.f
+            Dash() == Charged && Life->GetCurrentStamina() == Before - Charged * 2.f
             && Runes->GetRuneHudState(0) == EMythicRuneHudState::Cooldown)) return false;
     ASC->OnAbilityMovementEnded.Broadcast(nullptr, End);
-    TestEqual(TEXT("Repeating the end cannot charge again"), Utility->GetCurrentStamina(), Before - Charged * 2.f);
+    TestEqual(TEXT("Repeating the end cannot charge again"), Life->GetCurrentStamina(), Before - Charged * 2.f);
     AddInfo(FString::Printf(TEXT("Threadneedle stamina=%g paid=%g refunded=%g missed=%g"),
-        Before, Charged, Charged, Before - Utility->GetCurrentStamina()));
+        Before, Charged, Charged, Before - Life->GetCurrentStamina()));
     return TestNull(TEXT("The guard needed no ability actor"), Group.Living->FindHusk(Guard));
 }
 
@@ -885,7 +885,6 @@ bool FMythicRuneStillTest::RunTest(const FString &) {
 
     auto *Profile = NewObject<UMassAbilityProfile>();
     constexpr float Cost = 20.f;
-    const auto Stamina = UMythicAttributeSet_Utility::GetCurrentStaminaAttribute();
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(), Cost);
     Profile->Parameters = {{Range, BaseRadius}, {Cut, BaseDiscount}, {RuneTest_Stamina, Cost}};
     auto *Rune = NewObject<UMassAbilitySet>();
@@ -970,8 +969,8 @@ bool FMythicRuneStillTest::RunTest(const FString &) {
             }
             const float NativeRadius = ASC->GetNumericAttribute(Radius);
             const float NativeDiscount = ASC->GetNumericAttribute(Discount);
-            ASC->SetNumericAttributeBase(Stamina, Cost);
-            const FExecutedModifier Payment{Energy, EModifierOp::AddBase, -UMythicLifeComponent::EffectiveStaminaCost(Cost, Reduction.Current)};
+            if (!Life->AdjustStamina(Cost)) return false;
+            const FExecutedModifier Payment{Energy, EModifierOp::AddBase, -FMythicLifeRules::EffectiveStaminaCost(Cost, Reduction.Current)};
             if (!Life->TrySpendStamina(Cost) || !Kit->Program.SetBase(Rows, RuneTest_Stamina, Cost, Work)
                 || !Kit->Program.Execute(Rows, MakeArrayView(&Payment, 1), 1, [](int32, float &Next) { return Next >= 0.f; }, Work)) return false;
             return TestTrue(TEXT("The equipped rune increases reach only after an uninterrupted stop"),
@@ -983,7 +982,7 @@ bool FMythicRuneStillTest::RunTest(const FString &) {
                        FMath::IsNearlyEqual(NativeDiscount, BaseDiscount + (bActive ? Saving : 0.f)))
                 && TestTrue(TEXT("The same wait, cancellation and removal rules govern both owners"),
                        FMath::IsNearlyEqual(Reach.Current, NativeRadius) && FMath::IsNearlyEqual(Reduction.Current, NativeDiscount)
-                       && FMath::IsNearlyEqual(Values[Energy].Current, ASC->GetNumericAttribute(Stamina)));
+                       && FMath::IsNearlyEqual(Values[Energy].Current, Life->GetCurrentStamina()));
         };
         const auto Move = [&] { Life->SampleMovement({}, Travel, false); };
         const auto Hold = [&] {

@@ -4,7 +4,6 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "Settings/MythicCombatSettings.h"
 #include "GameModes/MythicTags_Session.h"
@@ -54,8 +53,8 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     Source->GetController()->SetControlRotation(FRotator::ZeroRotator);
     auto* Player=Source->GetPlayerState<AMythicPlayerState>();
     auto* ASC=Player->GetMythicAbilitySystemComponent(); auto* Skills=Player->GetSkillComponent();
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(),100);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(),100);
+    auto *Vitals = FillAbilityTestStamina(*ASC, 100.f);
+    if (!Vitals) return false;
     auto* Definition=MakeAbilityWindowTestDefinition(Game,FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.Winterbite")));
     Definition->ReusePolicy=EMythicAbilityReusePolicy::NoTimedCooldown;
     RegisterAbilityTestDefinition(Skills,Definition,true,false); Skills->ServerEquipSkill(0,Definition);
@@ -109,11 +108,11 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     TestTrue(TEXT("an occluded target cannot displace the visible recipient"), Visible.Num() == 1 && Visible[0] == Near);
     FarASC->SetNumericAttributeBase(Health, Before);
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
-    const float Stamina=ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute());
+    const float Stamina=Vitals->GetCurrentStamina();
     const int32 Uses=Skills->GetSkillUses(Definition);
     TryActivateTestWindow(*ASC, Spec->Handle);
     TestFalse(TEXT("wall blocks both exact ray and assisted target"),Window->IsWindowAuthority());
-    TestEqual(TEXT("wall rejection pays no stamina"),ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()),Stamina);
+    TestEqual(TEXT("wall rejection pays no stamina"),Vitals->GetCurrentStamina(),Stamina);
     TestEqual(TEXT("wall rejection grants no practice"),Skills->GetSkillUses(Definition),Uses);
     Wall->Destroy();
 

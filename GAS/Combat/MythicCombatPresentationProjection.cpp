@@ -220,10 +220,7 @@ bool ReadCommittedNpc(UWorld &World, FMythicEntityCombatPresentationAuthorityReq
     if (!Origin || !Kind) return false;
     const auto &Id = Identity.GetEntityId();
     double Pressure = Fight->StartingPressure;
-    if (const auto *Husk = Living->FindHusk(Entity)) {
-        if (Husk->GetEntityId() != Id || !Husk->GetAttackClass()) return false;
-        Pressure = Husk->Abilities().GetCachedEffectivePressure(Husk, Husk);
-    } else if (Condition->Values.IsSet()) {
+    if (Condition->Values.IsSet()) {
         if (Condition->Values.Subject != Id) return false;
         Pressure = Condition->Values.EffectivePressure;
     }

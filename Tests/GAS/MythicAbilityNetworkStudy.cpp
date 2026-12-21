@@ -477,7 +477,8 @@ struct FCasts {
             Gain.To = GAS_SETBYCALLER_DAMAGE;
             Gain.Mode = EMassConversion::GainExtra;
             if (Setup.bFollowUps) {
-                const auto *Stat = Stats ? Stats->FindStat(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()) : nullptr;
+                const auto *Capacity = Stats ? Stats->FindStat(UMythicAttributeSet_Utility::GetMaxStaminaAttribute()) : nullptr;
+                const auto *Stat = Capacity ? Stats->FindStat(Capacity->PairedStat.GetPrimaryAssetId()) : nullptr;
                 if (!Stat) return false;
                 StaminaSlot = Profile->Parameters.Add({Stat->StatTag, float(Setup.Stamina)});
                 auto *SkillAsset = NewObject<UMassAbilityAction>();

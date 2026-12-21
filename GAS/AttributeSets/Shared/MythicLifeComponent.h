@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "Engine/EngineTypes.h"
 #include "GameplayEffectExtension.h"
+#include "MassAbilityResourceSample.h"
 #include "MythicAttributeSet_Life.h"
 #include "Components/GameFrameworkComponent.h"
 #include "GAS/MythicTags_GAS.h"
@@ -18,6 +19,7 @@
 #include "MythicLifeComponent.generated.h"
 
 class UMythicAbilitySystemComponent;
+struct FMythicPlayerValuesFragment;
 class APawn;
 class AMythicCorpse;
 struct FMythicDeathRecord;
@@ -323,6 +325,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|Combat", meta = (ClampMin = "0.0"))
     float CombatTagDuration = 8.0f;
 
+    UFUNCTION(BlueprintPure, Category = "Mythic|Health")
+    float GetCurrentStamina() const;
+    FMassAbilityResourceSample GetStaminaSample() const;
+
     // SERVER: attempt to spend stamina (StaminaCostReduction is applied). Returns false (and spends nothing) if
     // the owner does not have enough stamina. Abilities / sprint / dodge call this to gate actions.
     UFUNCTION(BlueprintCallable, Category = "Mythic|Health")
@@ -335,7 +341,6 @@ public:
     bool CanSpendStamina(float Cost) const;
     double SecondsUntilStaminaCostChanges(float Cost) const;
 
-    static float EffectiveStaminaCost(float RawCost, float StaminaCostReduction);
     static float EffectiveCooldownReduction(const UAbilitySystemComponent *System);
 
     static float ComputeRegenTarget(float Cur, float Max, float Rate, float DeltaSeconds);
@@ -408,6 +413,19 @@ protected:
 
     friend class UMythicAbilitySystemComponent;
     void SetSprintExhausted(bool bExhausted);
+
+    friend class UMythicPlayerRegistrySubsystem;
+    FMassEntityHandle PlayerValuesEntity;
+    FMythicPlayerValuesFragment *FindPlayerValues() const;
+    bool CommitStamina(float Value);
+    void PublishStamina(const FMassAbilityResourceSample &Sample);
+
+    // Also holds the joining player's balance until the grid registers the new body.
+    UPROPERTY(ReplicatedUsing=OnRep_Stamina)
+    FMassAbilityResourceSample Stamina;
+
+    UFUNCTION()
+    void OnRep_Stamina();
 
     void HandleBleedOutDeadline();
     void HandleMovementSampleDeadline();

@@ -10,6 +10,7 @@
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
@@ -500,7 +501,10 @@ bool FMythicPressureSnapshotCacheInvalidationTest::RunTest(
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 100.0f);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 100.0f);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(), 100.0f);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(), 100.0f);
+    auto *Vitals = NewObject<UMythicLifeComponent>(Combatant);
+    Combatant->AddInstanceComponent(Vitals);
+    Vitals->RegisterComponent();
+    Vitals->InitializeWithAbilitySystem(ASC);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Survival::GetMaxNourishmentAttribute(), 100.0f);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Survival::GetNourishmentAttribute(), 100.0f);
 
@@ -535,7 +539,7 @@ bool FMythicPressureSnapshotCacheInvalidationTest::RunTest(
 
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 250.0f);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 25.0f);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(), 40.0f);
+    if (!Vitals->TrySpendStamina(60.f)) return false;
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetEncounterStrainAttribute(), 0.4f);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Survival::GetNourishmentAttribute(), 60.0f);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetBurnBuildupAttribute(), 15.0f);

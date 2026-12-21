@@ -67,7 +67,6 @@ TConstArrayView<FGameplayAttribute> UMythicVitalBoundary::WritableAttributes(boo
         TArray<FGameplayAttribute> Attributes;
         Attributes.Add(UMythicAttributeSet_Life::GetHealthAttribute());
         Attributes.Add(UMythicAttributeSet_Defense::GetShieldAttribute());
-        Attributes.Add(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute());
         if (bIncludeHistory) {
             Attributes.Add(UMythicAttributeSet_Life::GetEncounterStrainAttribute());
             Attributes.Append(UMythicAttributeSet_Defense::GetBuildupAttributes());
@@ -149,7 +148,8 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFai
     Subject = Id;
     Needs = FMythicMetabolism::Capture(*Survival);
     Needs.StatusMask = ASC.ActiveSurvivalMask;
-    if (const auto *Body = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor())) {
+    const auto *Body = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor());
+    if (Body) {
         Life = Body->GetLifeState();
     } else if (const auto *Actions = World->GetSubsystem<UMythicActionEventSubsystem>()) {
         if (const FMythicEntityLifeState *StoredLife = Actions->GetCombatLifeStates().FindState(Id)) {
@@ -169,16 +169,15 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFai
         return true;
     }
 
-    if (const auto *Body = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor())) {
-        StrikesTaken = Body->GetStrikeCount();
-    }
+    if (!Body) return Reject(TEXT("MissingStamina"));
+    StrikesTaken = Body->GetStrikeCount();
     MaxHealth = LifeSet->GetMaxHealth();
     Health = {LifeSet->GetHealth(), FMath::Max(0.f, Defense->GetHealthRegenRate())};
     // Temporary shield grants leave with their effects. They cannot become permanent points on another body.
     MaxShield = FMath::Max(0.f, Defense->GetMaxShield());
     Shield = {FMath::Max(0.f, Defense->GetShield() - ASC.GetTotalOwnedShield()), FMath::Max(0.f, Defense->GetShieldRegenRate())};
     MaxStamina = FMath::Max(0.f, Utility->GetMaxStamina());
-    Stamina = {Utility->GetCurrentStamina(), FMath::Max(0.f, Utility->GetStaminaRegenRate())};
+    Stamina = {Body->GetCurrentStamina(), FMath::Max(0.f, Utility->GetStaminaRegenRate())};
     MovementMultiplier = FMath::Max(0.f, Utility->GetMovementSpeedMultiplier());
     Strain = LifeSet->ReadEncounterStrain(WrittenAt);
     EffectivePressure = static_cast<float>(ASC.GetCachedEffectivePressure(ASC.GetWorld(), ASC.GetAvatarActor()));
@@ -238,9 +237,6 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
     if (IsSet()) {
         SetGauge(LifeSet->GetHealthAttribute(), FMath::Min(Projection.Health, LifeSet->GetMaxHealth()));
         SetGauge(Defense->GetShieldAttribute(), FMath::Min(Projection.Shield, Defense->GetMaxShield()));
-        // Gear equipped on return cannot raise the recovery ceiling for time already spent away.
-        const float Recovered = Recovery.Read(Stamina, Elapsed, MaxStamina, &FMythicRecovery::FChange::Stamina);
-        SetGauge(Utility->GetCurrentStaminaAttribute(), FMath::Min(Recovered, Utility->GetMaxStamina()));
         SetGauge(LifeSet->GetEncounterStrainAttribute(), MythicEncounter::DecayStrain(Strain, Elapsed, MythicEncounter::GetTuning()));
         const auto Attributes = Defense->GetBuildupAttributes();
         const float Decay = GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond;
@@ -252,7 +248,13 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
     const uint8 PreviousMask = IsSet() || bPlayer ? Needs.StatusMask
         : FSurvivalThresholds().InitialFoodState(Initial.Nourishment.Value, Initial.MaxNourishment);
     if (!ASC.RefreshSurvivalStates(PreviousMask) || ConditionSubject(ASC) != Subject) return false;
-    if (auto *Body = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor())) {
+    auto *Body = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor());
+    if (IsSet()) {
+        // Equipment on return cannot raise the recovery ceiling for time spent away.
+        const float Recovered = Recovery.Read(Stamina, Elapsed, MaxStamina, &FMythicRecovery::FChange::Stamina);
+        if (!Body || !Body->CommitStamina(Recovered) || ConditionSubject(ASC) != Subject) return false;
+    }
+    if (Body) {
         Body->LastStrike = {};
         Body->StrikesTaken = IsSet() ? StrikesTaken : 0;
         Body->RestoreLifeState(Life, UMythicClockSubsystem::Now(*World));

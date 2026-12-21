@@ -765,7 +765,7 @@ float UMythicGA_Rune::GetSkillStaminaCost(UMythicGA_Skill *Skill) const {
     if (Raw <= 0.f) return 0.f;
     const auto *ASC = GetAbilitySystemComponentFromActorInfo();
     const auto *Utility = ASC ? ASC->GetSet<UMythicAttributeSet_Utility>() : nullptr;
-    return UMythicLifeComponent::EffectiveStaminaCost(Raw, Utility ? Utility->GetStaminaCostReduction() : 0.f);
+    return FMythicLifeRules::EffectiveStaminaCost(Raw, Utility ? Utility->GetStaminaCostReduction() : 0.f);
 }
 
 void UMythicGA_Rune::DeferToNextTick(FMythicRuneDeferredDelegate Callback) {

@@ -46,8 +46,8 @@ bool UMythicStatDefinition::AppendValidationErrors(TArray<FText>& OutErrors) con
     if (!StatTag.IsValid() || !StatTag.ToString().StartsWith(TEXT("Stat.Attribute."))) {
         OutErrors.Add(NSLOCTEXT("MythicStatDefinition", "InvalidStatTag", "StatTag must be a valid child of Stat.Attribute."));
     }
-    if (!Attribute.IsValid()) {
-        OutErrors.Add(NSLOCTEXT("MythicStatDefinition", "InvalidAttribute", "Attribute must resolve to a real GAS attribute property."));
+    if (!Attribute.IsValid() && (!IsResourceBalance() || bCanBeAffixTarget)) {
+        OutErrors.Add(NSLOCTEXT("MythicStatDefinition", "InvalidAttribute", "Only a current balance that cannot roll on gear may omit its attribute."));
     }
     if (!HasStableStatStringTableIdentity(DisplayName)) {
         OutErrors.Add(NSLOCTEXT("MythicStatDefinition", "InvalidDisplayName", "DisplayName must be nonempty and use a stable String Table identity."));

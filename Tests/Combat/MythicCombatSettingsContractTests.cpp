@@ -34,7 +34,6 @@ TArray<FMythicMovedValue> MovedValues(const UMythicCombatSettings &Settings) {
         {TEXT("MaxDodgeChance"), Settings.MaxDodgeChance, 0.75f},
         {TEXT("ProbabilitySoftCap"), Settings.ProbabilitySoftCap, 0.5f},
         {TEXT("MaxCooldownReduction"), Settings.MaxCooldownReduction, 0.8f},
-        {TEXT("MaxStaminaCostReduction"), Settings.MaxStaminaCostReduction, 1.0f},
         {TEXT("MaxStatusResistance"), Settings.MaxStatusResistance, 1.0f},
     };
 }
@@ -128,7 +127,6 @@ bool FMythicCombatSettingsInvariantsTest::RunTest(const FString &Parameters) {
         {TEXT("MaxDodgeChance"), Settings.MaxDodgeChance},
         {TEXT("ProbabilitySoftCap"), Settings.ProbabilitySoftCap},
         {TEXT("MaxCooldownReduction"), Settings.MaxCooldownReduction},
-        {TEXT("MaxStaminaCostReduction"), Settings.MaxStaminaCostReduction},
         {TEXT("MaxStatusResistance"), Settings.MaxStatusResistance},
     };
     for (const FMythicNamedValue &Ceiling : Ceilings) {

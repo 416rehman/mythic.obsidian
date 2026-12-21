@@ -148,7 +148,8 @@ bool UMythicAbilitySystemComponent::PlanRecovery(FMythicRecovery &Out, double Fr
     if (bNeedsChange) {
         const auto Sample = [this](EMythicVital Vital) {
             const auto Gauge = ReadVital(Vital);
-            return Gauge.Stamp ? FMythicRecovery::FDrain{{Gauge.Sample, Gauge.Stamp->PerSecond}, Gauge.Maximum, Gauge.Stamp->WrittenAt}
+            return Gauge.bSet ? FMythicRecovery::FDrain{{Gauge.Balance.Value, Gauge.Balance.PerSecond},
+                                                         Gauge.Balance.Maximum, Gauge.Balance.WrittenAt}
                                : FMythicRecovery::FDrain{};
         };
         const auto CanChange = [this](const FMythicMappedSurvivalStatus &Row, bool bLeaving) {
@@ -182,20 +183,21 @@ bool UMythicAbilitySystemComponent::PlanRecovery(FMythicRecovery &Out, double Fr
         && Evaluate(UMythicAttributeSet_Utility::GetStaminaRegenRateAttribute(), &FMythicRecovery::FChange::Stamina);
 }
 
-void UMythicAbilitySystemComponent::AdjustRecovery(FGameplayEffectSpec &Spec, double From, double Until) {
-    // A delayed deadline can include several nutritional changes. Settle the old and new segments in this GE.
+void UMythicAbilitySystemComponent::AdjustRecovery(FGameplayEffectSpec &Spec, TOptional<float> &StaminaValue, double From, double Until) {
+    // A delayed wake can span several changes in hunger or thirst.
     const auto Health = ReadVital(EMythicVital::Health);
     const auto Stamina = ReadVital(EMythicVital::Stamina);
-    const auto Recovering = [](const FVitalGauge &Gauge) { return Gauge.Stamp && Gauge.Stamp->PerSecond > 0.f; };
+    const auto Recovering = [](const FVitalGauge &Gauge) { return Gauge.Balance.PerSecond > 0.f; };
     if (!Recovering(Health) && !Recovering(Stamina)) return;
     FMythicRecovery Plan;
     if (!ensure(PlanRecovery(Plan, From, Until)) || Plan.Changes.IsEmpty()) return;
     const auto Adjust = [&](const FVitalGauge &Gauge, float FMythicRecovery::FChange::*Rate) {
-        if (!Recovering(Gauge) || Gauge.Stamp->WrittenAt > From) return;
-        FMythicRateAttribute Sample{Gauge.Sample, Gauge.Stamp->PerSecond};
-        Sample.Value = Sample.Read(From - Gauge.Stamp->WrittenAt, Gauge.Maximum);
-        const float Value = Plan.Read(Sample, Until - From, Gauge.Maximum, Rate);
-        Spec.SetSetByCallerMagnitude(Gauge.Attribute->GetUProperty()->GetFName(), Value);
+        const auto &Balance = Gauge.Balance;
+        if (!Recovering(Gauge) || Balance.WrittenAt > From) return;
+        const FMythicRateAttribute Sample{Balance.Read(From), Balance.PerSecond};
+        const float Value = Plan.Read(Sample, Until - From, Balance.Maximum, Rate);
+        if (Gauge.Attribute) Spec.SetSetByCallerMagnitude(Gauge.Attribute->GetUProperty()->GetFName(), Value);
+        else StaminaValue = Value;
     };
     Adjust(Health, &FMythicRecovery::FChange::Health);
     Adjust(Stamina, &FMythicRecovery::FChange::Stamina);

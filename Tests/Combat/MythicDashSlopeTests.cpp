@@ -110,8 +110,8 @@ public:
             const auto &Settings = *GetDefault<UMythicControlsSettings>();
             ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCooldownReductionAttribute(), 0.25f);
             const float Reduction = UMythicLifeComponent::EffectiveCooldownReduction(ASC);
-            const float Before = Utility->GetCurrentStamina();
-            const float Price = UMythicLifeComponent::EffectiveStaminaCost(Settings.DashStaminaCost, Utility->GetStaminaCostReduction());
+            const float Before = Avatar->GetCachedLife()->GetCurrentStamina();
+            const float Price = FMythicLifeRules::EffectiveStaminaCost(Settings.DashStaminaCost, Utility->GetStaminaCostReduction());
             const FGameplayTag Group = TAG_SystemDashCooldown;
             Test->TestTrue(TEXT("The player has cooldown reduction"), Reduction > 0.f);
             EndedHandle = ASC->OnAbilityMovementEnded.AddLambda([this](auto *, const FVector &Location) {
@@ -122,9 +122,9 @@ public:
             Traversal->Dash();
             if (!Test->TestTrue(TEXT("Dash activates on the slope with no movement input"), Traversal->IsDashing())) return true;
             Traversal->Dash();
-            Test->TestEqual(TEXT("One accepted dash charges stamina once"), Utility->GetCurrentStamina(), Before - Price);
+            Test->TestEqual(TEXT("One accepted dash charges stamina once"), Avatar->GetCachedLife()->GetCurrentStamina(), Before - Price);
             Test->TestEqual(TEXT("The rune sees one accepted press"), Rune->DashStartedCount, 1);
-            Test->TestEqual(TEXT("The rune reads the discounted payment"), Rune->LastDashCost, Before - Utility->GetCurrentStamina());
+            Test->TestEqual(TEXT("The rune reads the discounted payment"), Rune->LastDashCost, Before - Avatar->GetCachedLife()->GetCurrentStamina());
             Test->TestFalse(TEXT("The cooldown never grants a GAS tag"), ASC->HasMatchingGameplayTag(Group));
             const double Duration = Skills->GetCooldown(Group).GetDuration().GetTotalSeconds();
             Test->TestTrue(TEXT("Dash uses the same cooldown reduction as a skill"),
@@ -142,11 +142,10 @@ public:
         MaxClearance=FMath::Max(MaxClearance,Clear); MinClearance=FMath::Min(MinClearance,Clear);
         if (!Move->IsMovingOnGround()) ++AirFrames;
         if (Ends && ++SettledFrames == 1) {
-            const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
-            const float Before = Utility->GetCurrentStamina();
+            const float Before = Avatar->GetCachedLife()->GetCurrentStamina();
             Traversal->Dash();
             Test->TestFalse(TEXT("Cooldown blocks a second move after the first ends"), Traversal->IsDashing());
-            Test->TestEqual(TEXT("A denied move costs nothing"), Utility->GetCurrentStamina(), Before);
+            Test->TestEqual(TEXT("A denied move costs nothing"), Avatar->GetCachedLife()->GetCurrentStamina(), Before);
         }
         if (Frames > 150) { Test->AddError(TEXT("Dash did not finish within 150 frames")); return true; }
         if (SettledFrames<30) return false;

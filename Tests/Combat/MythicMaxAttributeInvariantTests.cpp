@@ -10,6 +10,7 @@
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
@@ -85,9 +86,6 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
         {TEXT("Shield"),
          UMythicAttributeSet_Defense::GetShieldAttribute(),
          UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 0.0f, false},
-        {TEXT("Stamina"),
-         UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(),
-         UMythicAttributeSet_Utility::GetMaxStaminaAttribute(), 0.0f, false},
         {TEXT("CooldownReduction"),
          UMythicAttributeSet_Utility::GetCooldownReductionAttribute(),
          UMythicAttributeSet_Utility::GetMaxCooldownReductionAttribute(),
@@ -160,8 +158,23 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
          false},
     };
 
-    TestEqual(TEXT("the typed invariant roster covers every current/max pair"),
-              Cases.Num(), 21);
+    TestEqual(TEXT("the typed roster covers the remaining attribute pairs"), Cases.Num(), 20);
+
+    auto *Vitals = NewObject<UMythicLifeComponent>(Owner);
+    Owner->AddInstanceComponent(Vitals);
+    Vitals->RegisterComponent();
+    Vitals->InitializeWithAbilitySystem(AbilitySystem);
+    const auto &Capacity = UMythicAttributeSet_Utility::GetMaxStaminaAttribute();
+    const float Full = Vitals->GetCurrentStamina();
+    if (!TestTrue(TEXT("The starting reserve is full"), Full > 0.f && Full == AbilitySystem->GetNumericAttribute(Capacity))) return false;
+    AbilitySystem->SetNumericAttributeBase(Capacity, Full * .5f);
+    TestEqual(TEXT("A lower capacity drops surplus stamina"), Vitals->GetCurrentStamina(), Full * .5f);
+    AbilitySystem->SetNumericAttributeBase(Capacity, Full);
+    TestEqual(TEXT("Raising capacity cannot restore that surplus"), Vitals->GetCurrentStamina(), Full * .5f);
+    AbilitySystem->SetNumericAttributeBase(Capacity, -Full);
+    TestEqual(TEXT("Capacity cannot be negative"), Vitals->GetStaminaSample().Maximum, 0.f);
+    TestEqual(TEXT("Zero capacity empties the reserve"), Vitals->GetCurrentStamina(), 0.f);
+    Vitals->UninitializeFromAbilitySystem();
 
     for (const FMaxInvariantCase &Entry : Cases) {
         const float InitialMaximum =

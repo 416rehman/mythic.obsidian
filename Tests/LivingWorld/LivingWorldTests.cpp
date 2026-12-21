@@ -1013,7 +1013,6 @@ bool FMythicUtilityReductionFractionClampTest::RunTest(const FString &Parameters
     TestTrue(TEXT("StaminaCostReduction is a reduction fraction"), U::IsReductionFractionAttribute(U::GetStaminaCostReductionAttribute()));
     TestTrue(TEXT("CooldownReduction is a reduction fraction (the fix)"), U::IsReductionFractionAttribute(U::GetCooldownReductionAttribute()));
 
-    TestFalse(TEXT("CurrentStamina is not a reduction fraction"), U::IsReductionFractionAttribute(U::GetCurrentStaminaAttribute()));
     TestFalse(TEXT("MaxStamina is not a reduction fraction"), U::IsReductionFractionAttribute(U::GetMaxStaminaAttribute()));
     TestFalse(TEXT("StaminaRegenRate is not a reduction fraction"), U::IsReductionFractionAttribute(U::GetStaminaRegenRateAttribute()));
     TestFalse(TEXT("Resolve is not a reduction fraction"), U::IsReductionFractionAttribute(U::GetResolveAttribute()));
@@ -1291,7 +1290,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicEffectiveStaminaCostTest::RunTest(const FString &Parameters) {
-    using L = UMythicLifeComponent;
+    using L = FMythicLifeRules;
     TestEqual(TEXT("0% reduction → full cost"), L::EffectiveStaminaCost(10.0f, 0.0f), 10.0f);
     TestEqual(TEXT("50% reduction → half cost"), L::EffectiveStaminaCost(10.0f, 0.5f), 5.0f);
     TestEqual(TEXT("100% reduction → free"), L::EffectiveStaminaCost(10.0f, 1.0f), 0.0f);

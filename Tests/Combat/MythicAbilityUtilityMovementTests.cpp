@@ -31,8 +31,7 @@ public:
                 if (Event.Skill == Window.Get()) ++Begins;
             });
             Ended=ASC->OnAbilityMovementEnded.AddLambda([this](auto* Ability,const FVector&){ if (Ability==Window.Get()) ++Ends; });
-            ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(),200);
-            ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(),200);
+            if (!Test->TestNotNull(TEXT("Stamina restored"), FillAbilityTestStamina(*ASC, 200.f))) return true;
             bInitialized=true;
         }
         if (Frames==0) {
@@ -53,7 +52,7 @@ public:
                 const bool bPath=Window->ValidateAbilityEscapePath(Direction,320,Path);
                 Test->AddInfo(FString::Printf(TEXT("Utility activation scenario%d: can%d/try%d/active%d/window%d, ready%d/owns%d, stamina%.3f, mode%d, path%d/%d, preparation%s, failure[%s], owner[%s], ASCavatar%s/controller%s"),
                     Scenario,bCanActivate,bActivated,Window->IsActive(),Window->IsWindowAuthority(),Skills && Skills->IsReady(),
-                    Skills && Skills->OwnsGrantedSpec(Definition,Handle),ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()),
+                    Skills && Skills->OwnsGrantedSpec(Definition,Handle),Avatar->GetCachedLife()->GetCurrentStamina(),
                     static_cast<int32>(Move->MovementMode),bPath,Path.Num(),*Window->EscapePreparation.ToString(),*FailureTags.ToStringSimple(),*OwnerTags.ToStringSimple(),
                     *GetNameSafe(ASC->GetAvatarActor()),*GetNameSafe(Avatar->GetController())));
                 auto* Capsule=Avatar->GetCapsuleComponent();
@@ -134,8 +133,8 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     auto* Capsule=Avatar->GetCapsuleComponent(); auto* Move=Avatar->GetCharacterMovement();
     const FVector Start=Avatar->GetActorLocation();
     auto* ASC=Player->GetMythicAbilitySystemComponent(); auto* Skills=Player->GetSkillComponent();
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(),200);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(),200);
+    auto *Vitals = FillAbilityTestStamina(*ASC, 200.f);
+    if (!Vitals) return false;
     auto* Definition=MakeAbilityWindowTestDefinition(Game,FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.CinderLash")));
     Definition->RuntimeAbility=UMythicUtilityWindowTestProbe::StaticClass(); Definition->ReusePolicy=EMythicAbilityReusePolicy::NoTimedCooldown;
     Definition->CooldownSeconds=0; Definition->CooldownTag={};
@@ -166,11 +165,11 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     TestEqual(TEXT("repeated cancellation cannot publish again"),Receipts.Num(),1);
     Avatar->ConsumeMovementInputVector(); Avatar->SetActorLocation(Start); Move->SetMovementMode(MOVE_Walking);
     auto* Wall=MythicAbilityTravel::Box(World,FVector(-70,0,100),FVector(10,300,100));
-    const float Before=ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute());
+    const float Before=Vitals->GetCurrentStamina();
     const int32 Uses=Skills->GetSkillUses(Definition);
     TryActivateTestWindow(*ASC, Spec->Handle);
     TestFalse(TEXT("first release is neutral backward intent and nearby wall rejects before payment"),Window->IsWindowAuthority());
-    TestEqual(TEXT("blocked admission spends no stamina"),ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()),Before);
+    TestEqual(TEXT("blocked admission spends no stamina"),Vitals->GetCurrentStamina(),Before);
     TestEqual(TEXT("blocked admission earns no use"),Skills->GetSkillUses(Definition),Uses);
     TArray<FVector> DiagnosticPath;
     FName StopReason;
@@ -184,10 +183,10 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     TestTrue(TEXT("admission honors the same component ignore as actual character movement"),TryActivateTestWindow(*ASC, Spec->Handle) && Window->IsWindowAuthority());
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     Capsule->IgnoreComponentWhenMoving(WallShape,false);
-    const float AfterIgnored=ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute());
+    const float AfterIgnored=Vitals->GetCurrentStamina();
     TryActivateTestWindow(*ASC, Spec->Handle);
     TestFalse(TEXT("removing the movement ignore restores wall rejection"),Window->IsWindowAuthority());
-    TestEqual(TEXT("restored wall rejection cannot pay again"),ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()),AfterIgnored);
+    TestEqual(TEXT("restored wall rejection cannot pay again"),Vitals->GetCurrentStamina(),AfterIgnored);
     Wall->Destroy();
     TestTrue(TEXT("neutral escape admits after obstruction removal"),TryActivateTestWindow(*ASC, Spec->Handle) && Window->IsWindowAuthority());
     TestTrue(TEXT("released prior lateral input does not replay"),Window->GetMovementIntentDirection(true).Equals(-FVector::ForwardVector,0.001));

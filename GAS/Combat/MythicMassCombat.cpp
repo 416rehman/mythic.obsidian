@@ -179,7 +179,7 @@ bool Operation(EGameplayModOp::Type Mode, EModifierOp &Out) {
 struct FProfile {
     enum ESlot {
         Maximum, Shield, Armor, Incoming, Damage, ShieldCap, HealthRate, ShieldRate,
-        Stamina, StaminaCap, StaminaRate, Movement, LifePerHit, LifePerKill
+        StaminaCap, StaminaRate, Movement, LifePerHit, LifePerKill
     };
     struct FConditional {
         int32 Slot;
@@ -203,7 +203,7 @@ struct FProfile {
     TArray<FGameplayAttribute> Keys{FLife::GetMaxHealthAttribute(), FDefense::GetShieldAttribute(),
         FDefense::GetArmorAttribute(), FDefense::GetIncomingDamageMultiplierAttribute(), FOffense::GetDamagePerHitAttribute(),
         FDefense::GetMaxShieldAttribute(), FDefense::GetHealthRegenRateAttribute(), FDefense::GetShieldRegenRateAttribute(),
-        FUtility::GetCurrentStaminaAttribute(), FUtility::GetMaxStaminaAttribute(), FUtility::GetStaminaRegenRateAttribute(),
+        FUtility::GetMaxStaminaAttribute(), FUtility::GetStaminaRegenRateAttribute(),
         FUtility::GetMovementSpeedMultiplierAttribute(), FDefense::GetLifePerHitAttribute(), FDefense::GetLifePerKillAttribute(),
         FOffense::GetAttackSpeedAttribute(), FOffense::GetCriticalHitChanceAttribute(),
         FOffense::GetCriticalHitDamageAttribute(), FOffense::GetOutgoingDamageMultiplierAttribute(), FDefense::GetDodgeChanceAttribute()};
@@ -521,7 +521,7 @@ struct FProfile {
         Out.MaxShield = Values[ShieldCap].Current;
         Out.Shield = {bInitialize ? Values[Shield].Current : FMath::Min(Out.Shield.Value, Out.MaxShield), FMath::Max(0.f, Values[ShieldRate].Current)};
         Out.MaxStamina = Values[StaminaCap].Current;
-        Out.Stamina = {bInitialize ? Values[Stamina].Current : FMath::Min(Out.Stamina.Value, Out.MaxStamina), FMath::Max(0.f, Values[StaminaRate].Current)};
+        Out.Stamina = {bInitialize ? Out.MaxStamina : FMath::Min(Out.Stamina.Value, Out.MaxStamina), FMath::Max(0.f, Values[StaminaRate].Current)};
         Out.MovementMultiplier = FMath::Max(0.f, Values[Movement].Current);
         Out.EffectivePressure = static_cast<float>(FMythicCombatPresentationProjectionRules::NaturalPressure(
             World, Row.bTrained, [&](const FGameplayAttribute &Key, float Fallback) {

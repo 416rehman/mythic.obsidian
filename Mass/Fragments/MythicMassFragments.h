@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "Mass/EntityHandle.h"
 #include "MassEntityTypes.h"
+#include "MassAbilityResourceSample.h"
 #include "AI/Cognition/CognitiveTypes.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -14,6 +15,14 @@
 
 class UMythicTerritoryGrid;
 struct FTransformFragment;
+
+/** A player stays in the obstacle grid without joining the NPC condition processors. */
+USTRUCT()
+struct MYTHIC_API FMythicPlayerValuesFragment : public FMassFragment {
+    GENERATED_BODY()
+
+    FMassAbilityResourceSample Stamina;
+};
 
 USTRUCT()
 struct MYTHIC_API FMythicConditionFragment : public FMassFragment {
