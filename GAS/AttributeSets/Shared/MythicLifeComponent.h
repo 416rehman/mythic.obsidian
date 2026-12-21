@@ -385,9 +385,7 @@ protected:
 
     void ReevaluateCrowdControl();
 
-    void HandleDamageDelivered(const struct FGameplayEventData *Payload);
-
-    void HandleKill(const struct FGameplayEventData *Payload);
+    void HandleLifeGain(const FGameplayEventData *Payload, FGameplayAttribute Attribute);
 
     void HandleDeathEvent(const struct FGameplayEventData *Payload);
     friend struct FMythicDeathRecord;

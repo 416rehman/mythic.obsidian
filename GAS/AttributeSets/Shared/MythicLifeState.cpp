@@ -64,6 +64,10 @@ float FMythicLifeRules::EffectiveStaminaCost(const float RawCost, const float St
     return RawCost * (1.0f - FMath::Clamp(StaminaCostReduction, 0.0f, 1.0f));
 }
 
+float FMythicLifeRules::HealthAfterGain(float Current, float Maximum, float Amount) {
+    return Current > 0.f && Current < Maximum && Amount > 0.f ? FMath::Min(Current + Amount, Maximum) : Current;
+}
+
 float FMythicLifeRules::ComputeRegenTarget(const float Cur, const float Max, const float Rate, const float DeltaSeconds) {
     if (Rate <= 0.0f || Cur >= Max) {
         return Cur;

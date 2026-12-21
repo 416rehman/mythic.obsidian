@@ -22,6 +22,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GAS/Combat/MythicCombatDispatchTrace.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
@@ -165,7 +166,10 @@ bool Operation(EGameplayModOp::Type Mode, EModifierOp &Out) {
 }
 
 struct FProfile {
-    enum ESlot { Maximum, Shield, Armor, Incoming, Damage, ShieldCap, HealthRate, ShieldRate, Stamina, StaminaCap, StaminaRate, Movement };
+    enum ESlot {
+        Maximum, Shield, Armor, Incoming, Damage, ShieldCap, HealthRate, ShieldRate,
+        Stamina, StaminaCap, StaminaRate, Movement, LifePerHit, LifePerKill
+    };
     struct FConditional {
         int32 Slot;
         uint8 Mask;
@@ -189,7 +193,8 @@ struct FProfile {
         FDefense::GetArmorAttribute(), FDefense::GetIncomingDamageMultiplierAttribute(), FOffense::GetDamagePerHitAttribute(),
         FDefense::GetMaxShieldAttribute(), FDefense::GetHealthRegenRateAttribute(), FDefense::GetShieldRegenRateAttribute(),
         FUtility::GetCurrentStaminaAttribute(), FUtility::GetMaxStaminaAttribute(), FUtility::GetStaminaRegenRateAttribute(),
-        FUtility::GetMovementSpeedMultiplierAttribute(), FOffense::GetAttackSpeedAttribute(), FOffense::GetCriticalHitChanceAttribute(),
+        FUtility::GetMovementSpeedMultiplierAttribute(), FDefense::GetLifePerHitAttribute(), FDefense::GetLifePerKillAttribute(),
+        FOffense::GetAttackSpeedAttribute(), FOffense::GetCriticalHitChanceAttribute(),
         FOffense::GetCriticalHitDamageAttribute(), FOffense::GetOutgoingDamageMultiplierAttribute(), FDefense::GetDodgeChanceAttribute()};
     TArray<FModifierValue> Defaults;
     TArray<FModifierValue> ForecastValues;
@@ -560,6 +565,20 @@ struct FProfile {
             Change.Stamina = FMath::Max(0.f, Values[StaminaRate].Current);
         }
         return true;
+    }
+};
+
+struct FHitRecovery {
+    float OnHit;
+    float OnKill;
+
+    explicit FHitRecovery(const FCombatant &From)
+        : OnHit(From.Attributes[FProfile::LifePerHit].Current), OnKill(From.Attributes[FProfile::LifePerKill].Current) {}
+
+    void Apply(FMythicCondition &State, bool bKilled) const {
+        float &Health = State.Health.Value;
+        Health = FMythicLifeRules::HealthAfterGain(Health, State.MaxHealth, OnHit);
+        if (bKilled) Health = FMythicLifeRules::HealthAfterGain(Health, State.MaxHealth, OnKill);
     }
 };
 
@@ -1334,6 +1353,7 @@ void FCombat::HitPlayer(FMassEntityManager &Manager, AActor &Target, const FAtta
     FReceipt From, Result;
     From.Key = Events->GetCombatIncidents().Reserve(nullptr, Target, Attack.Id);
     Body.Describe(From);
+    const FHitRecovery Recovery(Body);
     if (!UMythicDamageApplication::ApplyFromMass(Target, Attack, Hit, From, Result) || Result.Dealt <= 0.f) return;
 
     // A hit can trigger an immediate counterattack. Preserve any wounds or statuses it left on this row.
@@ -1341,6 +1361,7 @@ void FCombat::HitPlayer(FMassEntityManager &Manager, AActor &Target, const FAtta
     if (!CanUse(Manager, Key, false) || !Read(Manager, Key, Now, Body)) return;
     const auto &Rules = GetDefault<UMythicCombatSettings>()->DamageOrigins.FindChecked(Attack.Origin);
     const MythicEncounter::FWound Wound(Result.Lost, Maximum, Rules.EncounterStrainWeight, Result.bKilled);
+    Recovery.Apply(Body.State, Result.bKilled);
     Body.State.Strain = FMath::Min(1.f, Body.State.Strain + Wound.Attacker);
     Body.State.Life.InCombatUntil = Now + GetDefault<UMythicLifeComponent>()->CombatTagDuration;
     if (!Body.Profile->Forecast(Body)) return;
@@ -1464,7 +1485,10 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
         Defender.Strain = FMath::Min(1.f, Defender.Strain + Wound.Victim);
     }
     const double CombatEnd = Defender.WrittenAt + GetDefault<UMythicLifeComponent>()->CombatTagDuration;
-    if (Body) Body->State.Life.InCombatUntil = CombatEnd;
+    if (Body) {
+        Body->State.Life.InCombatUntil = CombatEnd;
+        FHitRecovery(*Body).Apply(Body->State, bLethal);
+    }
     Defender.Life.InCombatUntil = CombatEnd;
     if (bLethal) {
         Defender.Life.Phase = EMythicLifePhase::Dead;

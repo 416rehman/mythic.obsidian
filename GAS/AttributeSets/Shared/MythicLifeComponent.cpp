@@ -146,13 +146,13 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
         AbilitySystemComponent->GenericGameplayEventCallbacks.FindOrAdd(OnDeathGameplayEventTag).AddUObject(this, &ThisClass::HandleDeathEvent);
     }
 
-    if (OnDeliveredHitGameplayEventTag.IsValid()) {
-        AbilitySystemComponent->GenericGameplayEventCallbacks.FindOrAdd(OnDeliveredHitGameplayEventTag).AddUObject(this, &ThisClass::HandleDamageDelivered);
-    }
-
-    if (OnKillGameplayEventTag.IsValid()) {
-        AbilitySystemComponent->GenericGameplayEventCallbacks.FindOrAdd(OnKillGameplayEventTag).AddUObject(this, &ThisClass::HandleKill);
-    }
+    const auto BindGain = [this](FGameplayTag Event, FGameplayAttribute Attribute) {
+        if (Event.IsValid()) {
+            AbilitySystemComponent->GenericGameplayEventCallbacks.FindOrAdd(Event).AddUObject(this, &ThisClass::HandleLifeGain, Attribute);
+        }
+    };
+    BindGain(OnDeliveredHitGameplayEventTag, UMythicAttributeSet_Defense::GetLifePerHitAttribute());
+    BindGain(OnKillGameplayEventTag, UMythicAttributeSet_Defense::GetLifePerKillAttribute());
 
     if (const UCharacterMovementComponent *Move = Owner->FindComponentByClass<UCharacterMovementComponent>()) {
         BaseWalkSpeed = Move->MaxWalkSpeed;
@@ -988,50 +988,12 @@ void UMythicLifeComponent::ReevaluateCrowdControl() {
     FMythicLifeRules::ApplyMovementScale(GetWorld(), BoundMassEntity, BoundEntityId, Scale);
 }
 
-void UMythicLifeComponent::HandleDamageDelivered(const struct FGameplayEventData *Payload) {
-    if (!AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative()) {
-        return;
-    }
-    if (AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DEAD)) {
-        return;
-    }
-    const UMythicAttributeSet_Defense *Def = AbilitySystemComponent->GetSet<UMythicAttributeSet_Defense>();
-    if (!LifeSet || !Def) {
-        return;
-    }
-    const float LifePerHit = Def->GetLifePerHit();
-    if (LifePerHit <= 0.0f) {
-        return;
-    }
-    const float Cur = LifeSet->GetHealth();
-    const float Max = LifeSet->GetMaxHealth();
-    if (Cur > 0.0f && Cur < Max) {
-        AbilitySystemComponent->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),
-                                                        FMath::Min(Cur + LifePerHit, Max));
-    }
-}
-
-void UMythicLifeComponent::HandleKill(const struct FGameplayEventData *Payload) {
-    if (!AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative()) {
-        return;
-    }
-    if (AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DEAD)) {
-        return;
-    }
-    const UMythicAttributeSet_Defense *Def = AbilitySystemComponent->GetSet<UMythicAttributeSet_Defense>();
-    if (!LifeSet || !Def) {
-        return;
-    }
-    const float LifePerKill = Def->GetLifePerKill();
-    if (LifePerKill <= 0.0f) {
-        return;
-    }
-    const float Cur = LifeSet->GetHealth();
-    const float Max = LifeSet->GetMaxHealth();
-    if (Cur > 0.0f && Cur < Max) {
-        AbilitySystemComponent->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),
-                                                        FMath::Min(Cur + LifePerKill, Max));
-    }
+void UMythicLifeComponent::HandleLifeGain(const FGameplayEventData *, FGameplayAttribute Attribute) {
+    if (!LifeSet || !AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative()
+        || AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DEAD)) return;
+    const float Current = LifeSet->GetHealth();
+    const float Next = FMythicLifeRules::HealthAfterGain(Current, LifeSet->GetMaxHealth(), AbilitySystemComponent->GetNumericAttribute(Attribute));
+    if (Next > Current) AbilitySystemComponent->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), Next);
 }
 
 void UMythicLifeComponent::SetSprintExhausted(bool bExhausted) {

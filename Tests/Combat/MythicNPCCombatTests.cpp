@@ -38,6 +38,7 @@
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/ItemizationSubsystem.h"
+#include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
@@ -587,6 +588,8 @@ void IndexSkillTargets(FMythicPoolTestWorld &Fixture) {
 struct FMassCombatWorld : FMythicPoolTestWorld {
     FMythicStrikeTarget First;
     FMythicStrikeTarget Bandit;
+    float PerHit = 0.f;
+    float PerKill = 0.f;
     TWeakObjectPtr<UMythicGA_AbilityWindow> CastWindow;
     uint64 Started = 0;
 };
@@ -739,6 +742,36 @@ bool ExerciseMassAreaSkill(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixt
     return Paid(Near, BeforeNear, 0) && Paid(Far, BeforeFar, 1);
 }
 
+bool EquipRecoveryWeapon(FMassCombatWorld &Fixture, const FMythicStrikeTarget &Bandit, const FMythicCreateItemRequest &Request) {
+    auto *Registry = Fixture.Living->GetPersistentNPCRegistry();
+    const auto *Resident = Registry->FindNpcInventory(Bandit.Id);
+    const auto *Profile = UMythicLootSettings::Get().NpcInventory.Get();
+    if (!Profile || !Resident || !Resident->Gear || !Registry->FlushEquipment(Bandit.Id)) return false;
+    const auto Result = Fixture.Game->GetSubsystem<UMythicItemFactorySubsystem>()->CreateItemReady(Request);
+    if (!Result.IsSuccess()) return false;
+    TArray<FMythicInventorySlotEntry> Layout;
+    FMythicInventorySlotEntry::VisitProfile(*Profile, [&](const auto &Slot) { Layout.Add(Slot); });
+    FSerializedInventoryData Data;
+    TArray<FMythicInventoryRestoreSlot> Staged;
+    if (!Data.ReadResident(Resident->InventorySnapshot, Bandit.Id) || !Data.StageItems(Layout, *Registry, Staged)) return false;
+    bool bEquipped = false;
+    for (const auto &Row : Staged) {
+        auto &Slot = Layout[Row.TargetIndex];
+        auto *Item = Row.Item.Get();
+        if (Item && Item->GetItemInstanceGuid() == Resident->Gear->WeaponId) {
+            Item = Result.Item.Get();
+            if (!Slot.AcceptsType(*Item)) return false;
+            bEquipped = true;
+        }
+        Slot.SlottedItemInstance = Item;
+    }
+    TArray<uint8> Snapshot;
+    return bEquipped && Data.WriteResident(Layout, Bandit.Id, Snapshot)
+        && Registry->StoreResidentInventory(Bandit.Id, MoveTemp(Snapshot))
+        && Fixture.Living->MassCombat().CanReceive(*Fixture.Manager, Bandit)
+        && Resident->Gear && Resident->Gear->WeaponId == Result.Item->GetItemInstanceGuid();
+}
+
 bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
         const FMythicStrikeTarget &Hunter, const FMythicStrikeTarget &First, const FMythicCondition &Wounded) {
     if (!Fixture.SpawnWearer(Test)) return false;
@@ -758,11 +791,18 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
     for (auto *Definition : Items->GetItemDefinitions()) Consider(Definition);
     for (const auto &Path : Fixture.Living->GetRoleCatalog().ItemAssets) Consider(Cast<UItemDefinition>(Path.ResolveObject()));
     if (!Test.TestTrue(TEXT("The catalog contains a melee weapon"), Request.ItemDefinition != nullptr)) return false;
+    // Replay the same two suffixes on separately issued weapons. Each item keeps its own identity.
+    Request.ServerSeed = 79;
     const auto Weapon = Factory->CreateItemReady(Request);
     if (!Test.TestTrue(TEXT("The authority issues the weapon"), Weapon.IsSuccess())) return false;
     auto &Inventory = *Fixture.Player->GetEquipmentInventory();
     const int32 Slot = MythicNpcPossessionTests::FindSlot(Inventory, *Weapon.Item.Get(), EMythicInventorySlotDomain::Equipment);
     if (!Test.TestTrue(TEXT("The player equips the weapon"), Slot != INDEX_NONE && Inventory.TryTransferToSlot(Weapon.Item.Get(), Slot))) return false;
+    const auto *Defense = ASC->GetSet<UMythicAttributeSet_Defense>();
+    if (!Defense) return false;
+    Fixture.PerHit = Defense->GetLifePerHit();
+    Fixture.PerKill = Defense->GetLifePerKill();
+    if (!Test.TestTrue(TEXT("The rolled weapon grants both recovery bonuses"), Fixture.PerHit > 0.f && Fixture.PerKill > 0.f)) return false;
     const auto *Attack = Weapon.Item->GetFragment<UAttackFragment>();
     const auto *Durability = Weapon.Item->GetFragment<UDurabilityFragment>();
     TArray<FName> Sections;
@@ -819,7 +859,15 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
             && (!Durability || Test.TestEqual(TEXT("The weapon pays once"), Wear,
                 GetDefault<UMythicCombatSettings>()->WeaponWearPerHit));
     };
-    if (!Swing(First, Wounded) || !ExerciseMassAreaSkill(Test, Fixture, Hunter, First)) return false;
+    auto *Life = UMythicLifeComponent::FindHealthComponent(Fixture.Pawn);
+    if (!Life) return false;
+    Life->ServerSetHealthFraction(.5f);
+    const float BeforeHit = Life->GetHealth();
+    if (!Swing(First, Wounded)) return false;
+    Test.AddInfo(FString::Printf(TEXT("Player recovery %.3f, hit roll %.3f, kill roll %.3f"),
+        Life->GetHealth() - BeforeHit, Fixture.PerHit, Fixture.PerKill));
+    if (!Test.TestEqual(TEXT("One confirmed contact pays the player once"), Life->GetHealth(), BeforeHit + Fixture.PerHit, UE_KINDA_SMALL_NUMBER)
+        || !ExerciseMassAreaSkill(Test, Fixture, Hunter, First)) return false;
 
     auto &Manager = *Fixture.Manager;
     auto &Living = *Fixture.Living;
@@ -830,6 +878,7 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
     const FMythicStrikeTarget Bandit{Entity, Before.Subject};
     auto *Registry = Living.GetPersistentNPCRegistry();
     if (!Test.TestTrue(TEXT("An armed resident can be hit directly"), Living.MassCombat().CanReceive(Manager, Bandit))) return false;
+    if (!Test.TestTrue(TEXT("An independently issued weapon enters the bandit inventory"), EquipRecoveryWeapon(Fixture, Bandit, Request))) return false;
     const auto *Resident = Registry->FindNpcInventory(Bandit.Id);
     if (!Test.TestTrue(TEXT("The bandit equips its own inventory"), Resident && Resident->Gear
         && !Resident->InventorySnapshot.IsEmpty())) return false;
@@ -919,7 +968,9 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     }
     Clock->Restore(At);
     Combat.Advance(Manager, *Brain, At);
-    const auto Strike = [&](const FMythicStrikeTarget &Opponent) {
+    const auto Strike = [&](const FMythicStrikeTarget &Opponent, bool bFatal = false) {
+        const auto Before = Fixture.Read(Entity);
+        const int32 Contacts = Opponent.Entity.IsSet() ? Fixture.Read(Opponent.Entity).StrikesTaken : 0;
         const auto *State = Views->Find(Entity);
         if (!State) return false;
         const uint32 Prior = State->Frame.Events.LatestSequence();
@@ -927,7 +978,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
             || !Test.TestTrue(TEXT("The bandit takes its melee turn"), Brain->RequestStrike(Bandit.Id, Opponent.Id,
                 EMythicStrikeRole::Melee, {}) == EMythicEngagementAction::Strike)
             || !Test.TestTrue(TEXT("The equipped Mass attack starts"), Combat.Start(Manager, Entity, Opponent))) return false;
-        if (Opponent.Entity.IsSet() && !Test.TestEqual(TEXT("No contact before the first sample"), Fixture.Read(Opponent.Entity).StrikesTaken, 0)) return false;
+        if (Opponent.Entity.IsSet() && !Test.TestEqual(TEXT("No contact before the first sample"), Fixture.Read(Opponent.Entity).StrikesTaken, Contacts)) return false;
         const auto *SwingView = Views->Find(Entity);
         const auto *Event = SwingView ? SwingView->Frame.Events.Events.FindByPredicate([&](const auto &Entry) {
             return Entry.Sequence > Prior && Entry.Kind == EMythicMassRowEventKind::Swing;
@@ -935,8 +986,14 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
         if (!Test.TestTrue(TEXT("The equipped swing duration is published for replication"), Event && Event->DurationSeconds > 0.f)) return false;
         Clock->Restore(Clock->GetWorldTime() + Event->DurationSeconds + .001);
         Combat.Advance(Manager, *Brain, Clock->GetWorldTime());
-        return Test.TestTrue(TEXT("The Mass attack releases its turn"), !Brain->GetEngagements().Holds(Bandit.Id)
-            && !Living.FindHusk(Entity));
+        const auto After = Fixture.Read(Entity);
+        const float BeforeGain = FMythicStatusProjection(Before, After.WrittenAt - Before.WrittenAt).Health;
+        const float Restored = After.Health.Value - BeforeGain;
+        const float Expected = Fixture.PerHit + (bFatal ? Fixture.PerKill : 0.f);
+        Test.AddInfo(FString::Printf(TEXT("Mass recovery %.3f, expected %.3f, final death %d"), Restored, Expected, bFatal));
+        return Test.TestEqual(TEXT("Only a confirmed death adds the kill bonus"), Restored, Expected, UE_KINDA_SMALL_NUMBER)
+            && Test.TestTrue(TEXT("The Mass attack releases its turn"), !Brain->GetEngagements().Holds(Bandit.Id)
+                && !Living.FindHusk(Entity));
     };
     if (!Strike(Other)) return false;
     const auto Result = Fixture.Read(Rival);
@@ -944,6 +1001,8 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
         *GetNameSafe(Blade->AttackConfig.AttackMontage.Get()), Result.Health.Value, Result.MaxHealth, Result.StrikesTaken));
     if (!Test.TestTrue(TEXT("The axe hit the guard once"), Result.StrikesTaken == 1
         && Result.Health.Value < Result.MaxHealth && !Living.FindHusk(Rival))) return false;
+    Manager.GetFragmentDataChecked<FMythicConditionFragment>(Rival).Values.Health.Value = 1.f;
+    if (!Strike(Other, true)) return false;
 
     auto *Statuses = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
     const auto *Poison = Statuses ? Statuses->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;

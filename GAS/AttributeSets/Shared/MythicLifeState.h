@@ -45,6 +45,7 @@ struct MYTHIC_API FMythicLifeRules {
     static bool ShouldInterruptReviveOnDamage(float ReviverHealthNow, float ReviverHealthAtLastTick);
     static bool IsEligibleForSharedKillCredit(bool bIsKiller, float DistSqToVictim, float RangeSq);
     static float EffectiveStaminaCost(float RawCost, float StaminaCostReduction);
+    static float HealthAfterGain(float Current, float Maximum, float Amount);
     static float ComputeRegenTarget(float Cur, float Max, float Rate, float DeltaSeconds);
     static float ComputeStaminaAfterSprintTick(float Cur, float DrainPerSecond, float DeltaSeconds);
     static bool ShouldRecoverFromExhaustion(float CurrentStamina, float MaxStamina, float RecoverFraction);
