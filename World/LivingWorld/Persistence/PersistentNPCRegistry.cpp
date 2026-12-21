@@ -1,5 +1,12 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "Itemization/Inventory/MythicResidentGear.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "Itemization/Inventory/MythicInventoryComponent.h"
+#include "Itemization/Inventory/MythicItemFactorySubsystem.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/Inventory/MythicNpcEquipment.h"
+#include "Itemization/MythicLootSettings.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "Serialization/MemoryWriter.h"
 
@@ -169,11 +176,35 @@ void UMythicPersistentNPCRegistry::DiscardTemporaryNpcInventory(const FMythicEnt
     TemporaryNpcInventories.Remove(EntityId);
 }
 
-bool UMythicPersistentNPCRegistry::FlushEquipment(const FMythicEntityId &Id, bool bRelease) {
+bool UMythicPersistentNPCRegistry::CommitEquipment(const FMythicEntityId &Id, bool bRelease) {
     auto *Resident = FindMutableNpcInventory(Id);
     if (!Resident || !Resident->Gear) return true;
-    if (!Resident->Gear->Flush(*this, Id, Resident->InventorySnapshot)) return false;
+    if (!Resident->Gear->Commit(*this, Id, *Resident)) return false;
     if (bRelease) Resident->Gear.Reset();
+    return true;
+}
+
+bool UMythicPersistentNPCRegistry::FlushEquipment(const FMythicEntityId &Id, bool bRelease) {
+    if (!CommitEquipment(Id, bRelease)) return false;
+    auto *Record = FindMutableNpcInventory(Id);
+    if (!Record || !Record->Possessions.ContainsByPredicate([](const auto &Item) { return Item.Issued.IsValid(); })) return true;
+    auto *World = GetWorld();
+    auto *Factory = World ? UGameInstance::GetSubsystem<UMythicItemFactorySubsystem>(World->GetGameInstance()) : nullptr;
+    const auto *Profile = UMythicLootSettings::Get().NpcInventory.Get();
+    if (!Factory || !Profile || !Record->InventorySnapshot.IsEmpty()) return false;
+    TArray<FMythicInventorySlotEntry> Layout;
+    FMythicInventorySlotEntry::VisitProfile(*Profile, [&](const auto &Slot) { Layout.Add(Slot); });
+    TArray<FMythicInventoryRestoreSlot> Staged;
+    FSerializedInventoryData Data;
+    TArray<uint8> Snapshot;
+    const auto Possessions = Record->Possessions;
+    if (!FMythicNpcEquipment::Stage(*Factory, *this, Id, Possessions, Layout, Staged)
+        || !Data.WriteResident(Layout, Id, Snapshot)
+        || Snapshot.Num() > UMythicPersistenceSettings::Get().MaxResidentInventoryBytes) return false;
+    Record = FindMutableNpcInventory(Id);
+    if (!Record || Record->bPossessionsClaimed || !Record->InventorySnapshot.IsEmpty()) return false;
+    Record->InventorySnapshot = MoveTemp(Snapshot);
+    for (auto &Entry : Record->Possessions) Entry.Issued.Reset();
     return true;
 }
 
@@ -184,6 +215,7 @@ bool UMythicPersistentNPCRegistry::StoreResidentInventory(const FMythicEntityId 
         return false;
     }
     Resident->Gear.Reset();
+    for (auto &Entry : Resident->Possessions) Entry.Issued.Reset();
     Resident->InventorySnapshot = MoveTemp(Snapshot);
     return true;
 }
@@ -438,7 +470,13 @@ bool UMythicPersistentNPCRegistry::SerializePossessions(FArchive &Ar) {
             || NumLines <= 0 || NumLines > Limits.MaxInventorySlots) return false;
         if (Ar.IsLoading()) Pending.Lines.SetNum(NumLines);
         int64 Total = 0;
-        for (auto &Line : Pending.Lines) {
+        for (int32 LineIndex = 0; LineIndex < Pending.Lines.Num(); ++LineIndex) {
+            auto &Line = Pending.Lines[LineIndex];
+            if (Ar.IsSaving() && Line.Authored.Issued) {
+                auto *World = GetWorld();
+                TStrongObjectPtr<UMythicItemInstance> Item;
+                if (!World || !Line.Stage(*World, Id, LineIndex, Item)) return false;
+            }
             auto &Bytes = Line.Item.ByteData;
             int32 Size = Bytes.Num();
             Line.Authored.Definition.SerializePath(Ar);

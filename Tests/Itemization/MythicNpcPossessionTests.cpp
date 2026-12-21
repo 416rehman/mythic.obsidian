@@ -8,6 +8,7 @@
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "EngineUtils.h"
 #include "GAS/Executions/MythicDeathRecord.h"
+#include "GAS/Combat/MythicMassCombat.h"
 #include "GameFramework/PlayerState.h"
 #include "Itemization/Affixes/MythicItemizationHash.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
@@ -29,6 +30,8 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/Inventory/MythicItemRoll.h"
+#include "Itemization/Inventory/MythicResidentGear.h"
 #include "Itemization/ItemizationSubsystem.h"
 #include "Itemization/Loot/MythicWorldItem.h"
 #include "Itemization/MythicTags_Inventory.h"
@@ -158,24 +161,29 @@ AMythicWorldItem *FindDrop(UWorld &World, int32 &Count, FGuid ItemId = {}) {
     return Drop;
 }
 
-UMythicInventoryComponent *FGuard::Admit(UMythicLivingWorldSubsystem &Living, const FVector &Location) {
+bool FGuard::Spawn(UMythicLivingWorldSubsystem &Living, const FVector &Location) {
     auto *Mass = Living.GetWorld()->GetSubsystem<UMassEntitySubsystem>();
-    if (!Mass) return nullptr;
+    if (!Mass) return false;
     FMythicNpcSpawnRequest Request;
     Request.Location = Location;
     Request.Cell = Living.GetTerritoryGrid()->WorldToCell(Location);
     Request.Role = MythicTestIdentity::GuardRole();
     MythicNpcSpawner::FSpawnPlan Batch;
     if (!MythicNpcSpawner::Resolve(Living, Request, Batch)
-        || !MythicNpcSpawner::PrepareSpawn(Living, Request, Batch, NpcRow)) return nullptr;
+        || !MythicNpcSpawner::PrepareSpawn(Living, Request, Batch, NpcRow)) return false;
 
     auto &Manager = Mass->GetMutableEntityManager();
     const auto Created = MythicNpcSpawner::CreateNpcs(
         Manager, MakeArrayView(&NpcRow, 1), EMythicNpcParts::Debug);
-    if (Created.Num() != 1 || !Manager.IsEntityValid(Created[0])) return nullptr;
+    if (Created.Num() != 1 || !Manager.IsEntityValid(Created[0])) return false;
     Entity = Created[0];
     const MythicNpcSpawner::FAgentSite Site{Entity, Location};
     MythicNpcSpawner::ActivateAgents(Manager, Living, MakeArrayView(&Site, 1));
+    return true;
+}
+
+UMythicInventoryComponent *FGuard::Admit(UMythicLivingWorldSubsystem &Living, const FVector &Location) {
+    if (!Spawn(Living, Location)) return nullptr;
     Actor = MythicTestIdentity::BorrowForEffect(Living, Entity);
     if (!Actor) return nullptr;
     return Actor->GetEquipmentInventory();
@@ -348,6 +356,77 @@ bool RunAuthority(UWorld &World, APlayerController &Observer) {
 }
 #endif
 
+bool MatchesIssue(const FMythicItemRoll &Roll, const UMythicItemInstance &Item) {
+    if (Roll.Id != Item.GetItemInstanceGuid() || Roll.Definition.Get() != Item.GetItemDefinition()
+        || Roll.Quantity != Item.GetStacks() || Roll.Level != Item.GetItemLevel() || Roll.Tags != Item.GetItemTags()) return false;
+    const auto *Wear = Item.GetFragment<UDurabilityFragment>();
+    const auto *Affixes = Item.GetFragment<UAffixesFragment>();
+    const auto *Sockets = Item.GetFragment<USocketsFragment>();
+    const auto *Talents = Item.GetFragment<UTalentFragment>();
+    if ((Wear ? Wear->GetCurrentDurability() : 0) != Roll.Durability
+        || (Affixes ? Affixes->GetAffixSnapshots().Items.Num() : 0) != Roll.Affixes.Num()
+        || (Sockets ? Sockets->GetSocketCount() : 0) != Roll.Sockets.Num()
+        || (Talents ? Talents->TalentRuntimeReplicatedData.RolledTalents.Num() : 0) != Roll.Talents.Num()) return false;
+    for (int32 I = 0; I < Roll.Affixes.Num(); ++I) {
+        const auto &Actual = Affixes->GetAffixSnapshots().Items[I].Affix;
+        if (Roll.Affixes[I].RollGuid != Actual.RollGuid || Roll.Affixes[I].Magnitude != Actual.Magnitude) return false;
+    }
+    for (int32 I = 0; I < Roll.Sockets.Num(); ++I) {
+        if (Roll.Sockets[I].SocketGuid != Sockets->GetSocketState(I)->SocketGuid) return false;
+    }
+    for (int32 I = 0; I < Roll.Talents.Num(); ++I) {
+        const auto &Actual = Talents->TalentRuntimeReplicatedData.RolledTalents[I];
+        const auto &Expected = Roll.Talents[I];
+        if (Expected.TalentDef != Actual.TalentDef || !(Expected == Actual) || Expected.Progress.Num() != Actual.Progress.Num()) return false;
+        for (int32 J = 0; J < Expected.Progress.Num(); ++J) {
+            const auto &Before = Expected.Progress[J];
+            const auto &After = Actual.Progress[J];
+            if (Before.Event != After.Event || Before.Count != After.Count || Before.ReadyAt != After.ReadyAt) return false;
+        }
+    }
+    return true;
+}
+
+bool RecoverIssuedGear(FAutomationTestBase &Test, UMythicLivingWorldSubsystem &Living,
+        UMythicInventoryComponent &Destination, const FVector &Location) {
+    auto &World = *Living.GetWorld();
+    auto &Registry = *Living.GetPersistentNPCRegistry();
+    auto &Manager = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+    FGuard Guard;
+    if (!Guard.Spawn(Living, Location)) return false;
+    const auto Id = Guard.NpcRow.Identity.GetEntityId();
+    const FMythicStrikeTarget Target{Guard.Entity, Id};
+    if (!Living.MassCombat().CanReceive(Manager, Target)) return false;
+    const auto *Record = Registry.FindNpcInventory(Id);
+    if (!Record || !Record->Gear || !Record->InventorySnapshot.IsEmpty() || Living.FindHusk(Guard.Entity)) return false;
+    const auto Weapon = Record->Gear->WeaponId;
+    Record->Gear->Wear(true, GetDefault<UMythicCombatSettings>()->WeaponWearPerHit);
+    if (!Registry.CommitEquipment(Id, true) || Record->Gear || !Record->InventorySnapshot.IsEmpty()
+        || !Living.MassCombat().CanReceive(Manager, Target) || !Record->Gear || Weapon != Record->Gear->WeaponId) return false;
+    TMap<FGuid, FMythicItemRoll> Expected;
+    for (const auto &Entry : Record->Possessions) {
+        if (!Entry.Issued) return false;
+        if (Entry.Issued->bCanPlayerTake) Expected.Add(Entry.Issued->Roll.Id, Entry.Issued->Roll);
+    }
+    const auto Incident = FGuid::NewGuid();
+    if (!Expected.Contains(Weapon) || !Guard.Die(Living, Incident)
+        || !Living.SettleNpcPossessions(Id, Incident, Location, nullptr, nullptr)
+        || !Checkpoint(Registry)) return false;
+    Test.AddInfo(FString::Printf(TEXT("Items carried through a Mass death and checkpoint: %d"), Expected.Num()));
+    while (!Expected.IsEmpty()) {
+        Living.RetryNpcPossessions();
+        int32 Count;
+        auto *Drop = FindDrop(World, Count);
+        if (Count != 1 || !Drop || !Drop->ItemInstance) return false;
+        const auto Key = Drop->ItemInstance->GetItemInstanceGuid();
+        const auto *Roll = Expected.Find(Key);
+        if (!Roll || !MatchesIssue(*Roll, *Drop->ItemInstance)
+            || Destination.TryPickupWorldItem(Drop, false) != EMythicInventoryActionResult::Succeeded) return false;
+        Expected.Remove(Key);
+    }
+    return !Registry.HasPendingPossessions(Id, Incident);
+}
+
 void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
     auto *World = Game.GetWorld();
     auto *Living = Game.GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
@@ -463,6 +542,8 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
         Count == 1 && Drop && Drop->ItemInstance && Drop->ItemInstance->GetItemInstanceGuid() == Guid
         && Destination->TryPickupWorldItem(Drop, false) == EMythicInventoryActionResult::Succeeded
         && !Registry->HasPendingPossessions(Other, OtherIncident));
+    Test.TestTrue(TEXT("A Mass guard drops the same rolled equipment after a checkpoint"),
+        RecoverIssuedGear(Test, *Living, *Destination, Location));
 }
 
 }

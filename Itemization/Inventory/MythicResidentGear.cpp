@@ -16,6 +16,7 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/Inventory/MythicItemRoll.h"
 #include "Itemization/Inventory/MythicNpcEquipment.h"
 #include "Itemization/ItemizationSubsystem.h"
 #include "Itemization/MythicLootSettings.h"
@@ -27,31 +28,40 @@ FMythicResidentGear::~FMythicResidentGear() {
     if (auto Rules = Outcomes.Pin()) Rules->Clear(Binding);
 }
 
-bool FMythicResidentGear::ReadItem(UMythicItemInstance &Item, const FMythicInventorySlotEntry &Slot, int32 SavedIndex,
-        const UMythicItemizationDataRegistrySubsystem &Definitions) {
+bool FMythicResidentGear::ReadItem(const FMythicInventorySlotEntry &Slot, int32 SavedIndex,
+        const UMythicItemizationDataRegistrySubsystem &Definitions, const FMythicItemRoll *Issued) {
     if (!Slot.AppliesEquipmentEffects()) return true;
-    const auto Id = Item.GetItemInstanceGuid();
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicResidentGear_ReadItem);
+    auto *Item = Slot.SlottedItemInstance.Get();
+    if (!Item && !Issued) return false;
+    auto *Definition = Issued ? Issued->Definition.Get() : Item->GetItemDefinition();
+    if (!Definition || !Slot.SlotDefinition) return false;
+    const auto Id = Issued ? Issued->Id : Item->GetItemInstanceGuid();
     const bool bMainHand = Slot.SlotDefinition->SlotType == EInventorySlotType::MainHand;
-    const auto *Attack = UAttackFragment::FindPrimaryOnItem(&Item);
-    if (const auto *Part = Item.GetFragment<UDurabilityFragment>()) {
-        if (Part->IsBroken()) return true;
-        if (Part->GetMaxDurability() > 0 && (!Attack || bMainHand)) {
-            const int32 Current = Part->GetCurrentDurability();
+    const auto *Template = UAttackFragment::FindPrimaryOnDefinition(Definition);
+    const auto *Attack = Issued ? Template : UAttackFragment::FindPrimaryOnItem(Item);
+    const auto *Condition = Issued ? UItemDefinition::GetFragment<UDurabilityFragment>(Definition)
+        : Item->GetFragment<UDurabilityFragment>();
+    if (Condition) {
+        const bool bDurable = Condition->GetMaxDurability() > 0;
+        const int32 Current = Issued ? Issued->Durability : Condition->GetCurrentDurability();
+        const bool bBroken = Issued ? bDurable && Current <= 0 : Condition->IsBroken();
+        if (bBroken) return true;
+        if (bDurable && (!Attack || bMainHand)) {
             Durability.Add({Id, SavedIndex, Current, Current, Attack != nullptr});
         }
     }
-    if (bMainHand && Attack) {
-        const auto *Template = UAttackFragment::FindPrimaryOnDefinition(Item.GetItemDefinition());
-        if (Template && MythicWeaponAction::MatchesDefinition(Attack)
-            && Template->ResolveRuntimeAttackContract()) {
-            Weapon = Template;
-            WeaponId = Id;
-            Item.AppendTypeTags(WeaponTags, ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
-            Template->AppendActionFacets(WeaponTags);
-        }
+    if (bMainHand && Attack && Template && (Issued || MythicWeaponAction::MatchesDefinition(Attack))
+        && Template->ResolveRuntimeAttackContract()) {
+        Weapon = Template;
+        WeaponId = Id;
+        UMythicItemInstance::AppendTypeTags(WeaponTags, ITEMIZATION_TYPE_EQUIPMENT_WEAPON, Definition,
+            Issued ? Issued->Tags : Item->GetItemTags());
+        Template->AppendActionFacets(WeaponTags);
     }
-    if (const auto *Fragment = Item.GetFragment<UTalentFragment>()) {
-        const auto &Rolled = Fragment->TalentRuntimeReplicatedData.RolledTalents;
+    const auto *Fragment = Item ? Item->GetFragment<UTalentFragment>() : nullptr;
+    if (Issued || Fragment) {
+        const auto &Rolled = Issued ? Issued->Talents : Fragment->TalentRuntimeReplicatedData.RolledTalents;
         for (int32 Index = 0; Index < Rolled.Num(); ++Index) {
             const auto &Copy = Rolled[Index];
             const auto *Def = Copy.TalentDef.Get();
@@ -82,7 +92,7 @@ bool FMythicResidentGear::ReadItem(UMythicItemInstance &Item, const FMythicInven
         }
     }
     if (auto Rules = Outcomes.Pin()) {
-        if (const auto *Key = Rules->Slot(*Item.GetItemDefinition())) ImpactSlots.Add(Id, *Key);
+        if (const auto *Key = Rules->Slot(*Definition)) ImpactSlots.Add(Id, *Key);
     }
 
     bool bDuplicate = false;
@@ -97,7 +107,9 @@ bool FMythicResidentGear::ReadItem(UMythicItemInstance &Item, const FMythicInven
         const FGuid Guid = Roll.RollGuid;
         Stats.Candidates.Add(Guid, MoveTemp(Roll));
     };
-    return FMythicAppliedAffixState::Collect(Item, Definitions, Add, bDeferred) && !bDuplicate && !bDeferred;
+    const bool bValid = Issued ? FMythicAppliedAffixState::Collect(*Issued, Definitions, Add)
+        : FMythicAppliedAffixState::Collect(*Item, Definitions, Add, bDeferred);
+    return bValid && !bDuplicate && !bDeferred;
 }
 
 bool FMythicResidentGear::Acquire(UWorld &World, UMythicPersistentNPCRegistry &Registry, FMassEntityHandle Entity,
@@ -118,47 +130,53 @@ bool FMythicResidentGear::Acquire(UWorld &World, UMythicPersistentNPCRegistry &R
     const auto *Items = UGameInstance::GetSubsystem<UItemizationSubsystem>(Game);
     auto *Factory = UGameInstance::GetSubsystem<UMythicItemFactorySubsystem>(Game);
     if (!Profile || !Factory || !Items || !Items->AreItemCreationClosuresPrewarmed()
-        || !Registry.FlushEquipment(Id)) return false;
+        || !Registry.CommitEquipment(Id)) return false;
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicPrepareResidentGear);
 
     TArray<FMythicInventorySlotEntry> Layout;
     FMythicInventorySlotEntry::VisitProfile(*Profile, [&](const auto &Slot) { Layout.Add(Slot); });
-    TArray<FMythicInventoryRestoreSlot> Staged;
-    FSerializedInventoryData Data;
-    const bool bNew = Record->InventorySnapshot.IsEmpty();
-    if (bNew) {
-        if (!FMythicNpcEquipment::Issue(*Factory, Registry, Id, Record->Possessions, Layout, Staged)) return false;
-    } else {
-        if (!Data.ReadResident(Record->InventorySnapshot, Id) || !Data.StageItems(Layout, Registry, Staged)) return false;
-        for (const auto &Row : Staged) Layout[Row.TargetIndex].SlottedItemInstance = Row.Item.Get();
-    }
     auto Gear = MakeShared<FMythicResidentGear>();
     Gear->Owner = Id;
     Gear->Revision = Revision;
     if (auto *Rules = FMythicCombatOutcomes::Find(&World)) Gear->Outcomes = Rules->AsShared();
-    TSet<FGuid> Seen;
-    for (const auto &Row : Staged) {
-        auto *Item = Row.Item.Get();
-        if (!Item) continue;
-        const auto &Slot = Layout[Row.TargetIndex];
-        bool bDuplicate = false;
-        Seen.Add(Item->GetItemInstanceGuid(), &bDuplicate);
-        if (bDuplicate || !Slot.AcceptsType(*Item) || !Slot.AllowsCopy(Layout, *Item)
-            || !Gear->ReadItem(*Item, Slot, Row.SavedIndex, *Definitions)) return false;
-    }
-    Record = Registry.FindMutableNpcInventory(Id);
-    if (!Record || Record->bPossessionsClaimed || Registry.IsPermaDead(Id)) return false;
-    if (bNew) {
-        TArray<uint8> Snapshot;
-        if (!Record->InventorySnapshot.IsEmpty() || !Data.WriteResident(Layout, Id, Snapshot)
-            || !Registry.StoreResidentInventory(Id, MoveTemp(Snapshot))) return false;
+    TArray<const FMythicItemRoll *> Issued;
+    TArray<FMythicInventoryRestoreSlot> Staged;
+    TSet<FGuid, DefaultKeyFuncs<FGuid>, TInlineSetAllocator<4>> Seen;
+    if (Record->InventorySnapshot.IsEmpty()) {
+        auto Possessions = Record->Possessions;
+        if (!FMythicNpcEquipment::Issue(*Factory, Id, Possessions, Layout, Issued)) return false;
+        for (int32 Slot = 0; Slot < Issued.Num(); ++Slot) {
+            if (const auto *Item = Issued[Slot]) {
+                bool bDuplicate = false;
+                Seen.Add(Item->Id, &bDuplicate);
+                if (bDuplicate || !Gear->ReadItem(Layout[Slot], Slot, *Definitions, Item)) return false;
+            }
+        }
+        Record = Registry.FindMutableNpcInventory(Id);
+        if (!Record || Record->bPossessionsClaimed || Registry.IsPermaDead(Id) || !Record->InventorySnapshot.IsEmpty()) return false;
+        Record->Possessions = MoveTemp(Possessions);
+    } else {
+        FSerializedInventoryData Data;
+        if (!Data.ReadResident(Record->InventorySnapshot, Id) || !Data.StageItems(Layout, Registry, Staged)) return false;
+        for (const auto &Row : Staged) Layout[Row.TargetIndex].SlottedItemInstance = Row.Item.Get();
+        for (const auto &Row : Staged) {
+            auto *Item = Row.Item.Get();
+            if (!Item) continue;
+            const auto &Slot = Layout[Row.TargetIndex];
+            bool bDuplicate = false;
+            Seen.Add(Item->GetItemInstanceGuid(), &bDuplicate);
+            if (bDuplicate || !Slot.AcceptsType(*Item) || !Slot.AllowsCopy(Layout, *Item)
+                || !Gear->ReadItem(Slot, Row.SavedIndex, *Definitions)) return false;
+        }
+        Record = Registry.FindMutableNpcInventory(Id);
+        if (!Record || Record->bPossessionsClaimed || Registry.IsPermaDead(Id)) return false;
     }
     if (!Gear->ImpactSlots.IsEmpty()) {
         if (auto Rules = Gear->Outcomes.Pin()) Rules->Equip(Gear->Binding, Id, Gear->ImpactSlots, {});
     }
     if (auto *Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>()) {
         FMythicAppearancePublicState Outfit;
-        if (FMythicNpcEquipment::BuildOutfit(Identity, false, Layout, Outfit)) Views->SetOutfit(Entity, MoveTemp(Outfit));
+        if (FMythicNpcEquipment::BuildOutfit(Identity, false, Layout, Outfit, Issued)) Views->SetOutfit(Entity, MoveTemp(Outfit));
     }
     Record->Gear = Gear;
     Out = MoveTemp(Gear);
@@ -193,8 +211,46 @@ bool FMythicResidentGear::Wear(bool bWeapon, int32 Amount) {
     return bBroken;
 }
 
-bool FMythicResidentGear::Flush(UObject &Outer, const FMythicEntityId &Id, TArray<uint8> &Snapshot) {
+bool FMythicResidentGear::Commit(UObject &Outer, const FMythicEntityId &Id, FMythicResidentRecord &Record) {
     if (Id != Owner) return false;
+    if (!Record.InventorySnapshot.IsEmpty()) return Flush(Outer, Id, Record.InventorySnapshot);
+
+    struct FPendingTalent {
+        FTalentSpec *Target;
+        FTalentSpec Saved;
+    };
+
+    const auto Find = [&](int32 Slot, FGuid Guid) -> FMythicItemRoll * {
+        for (const auto &Entry : Record.Possessions) {
+            if (Entry.Issued && Entry.Issued->Slot == Slot && Entry.Issued->Roll.Id == Guid) return &Entry.Issued->Roll;
+        }
+        return nullptr;
+    };
+
+    TArray<FPendingTalent> Pending;
+    for (const auto &Talent : Talents) {
+        if (!Talent.State.IsDirty()) continue;
+        auto *Item = Find(Talent.Slot, Talent.Item);
+        if (!Item || !Item->Talents.IsValidIndex(Talent.Index)) return false;
+        auto &Update = Pending.Add_GetRef({&Item->Talents[Talent.Index], {}});
+        if (!Talent.State.Save(Update.Saved)) return false;
+    }
+    for (const auto &Part : Durability) {
+        if (Part.Remaining == Part.Saved) continue;
+        auto *Item = Find(Part.Slot, Part.Item);
+        if (!Item || Item->Durability != Part.Saved) return false;
+    }
+    for (auto &Part : Durability) {
+        if (Part.Remaining == Part.Saved) continue;
+        Find(Part.Slot, Part.Item)->Durability = Part.Remaining;
+        Part.Saved = Part.Remaining;
+    }
+    for (auto &Update : Pending) Update.Target->Progress = MoveTemp(Update.Saved.Progress);
+    for (auto &Talent : Talents) Talent.State.Saved();
+    return true;
+}
+
+bool FMythicResidentGear::Flush(UObject &Outer, const FMythicEntityId &Id, TArray<uint8> &Snapshot) {
     TArray<int32, TInlineAllocator<4>> Changes;
     for (const auto &Part : Durability) {
         if (Part.Remaining != Part.Saved) Changes.Add(Part.Slot);

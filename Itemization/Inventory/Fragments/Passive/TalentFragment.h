@@ -161,8 +161,8 @@ public:
     }
 
 private:
-    friend class UMythicItemInstance;
-    bool RollTalents(const UMythicItemInstance &Item, FRandomStream &Rng);
+    friend struct FMythicItemRoll;
+    bool RollTalents(EItemRarity Rarity, const FGameplayTagContainer &TypeProbe, FRandomStream &Rng, TArray<FTalentSpec> &Out) const;
     void ReconcileTalents(bool bWorn);
     bool bLoadingDefinitions = false;
 };

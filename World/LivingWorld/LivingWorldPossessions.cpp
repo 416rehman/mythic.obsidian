@@ -13,6 +13,7 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/Inventory/MythicItemRoll.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/ScopeExit.h"
@@ -21,14 +22,30 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
+FMythicCreateItemRequest FMythicResidentPossession::Request(const FMythicEntityId &Id, int32 Index) const {
+    FMythicCreateItemRequest Input;
+    Input.ItemDefinition = Cast<UItemDefinition>(Definition.ResolveObject());
+    Input.Quantity = Quantity;
+    Input.ServerSeed = HashCombine(GetTypeHash(Id), GetTypeHash(Index));
+    return Input;
+}
+
+bool FMythicResidentPossession::Issue(UMythicItemFactorySubsystem &Factory, const FMythicEntityId &Id, int32 Index) {
+    if (Issued) return Issued->Roll.Definition.IsValid();
+    auto Item = MakeShared<FMythicIssuedItem>();
+    FName Error;
+    if (Factory.RollItem(Request(Id, Index), true, Item->Roll, Error) != EMythicCreateItemStatus::Success) {
+        UE_LOG(LogMythLivingWorld, Warning, TEXT("Cannot issue %s to %s (%s)"),
+            *Definition.ToString(), *Id.ToDebugString(), *Error.ToString());
+        return false;
+    }
+    Issued = MoveTemp(Item);
+    return true;
+}
+
 UMythicItemInstance *FMythicResidentPossession::Materialize(
     UMythicItemFactorySubsystem &Factory, UObject &Outer, const FMythicEntityId &Id, int32 Index) const {
-    FMythicCreateItemRequest Request;
-    Request.ItemDefinition = Cast<UItemDefinition>(Definition.ResolveObject());
-    if (!Request.ItemDefinition) return nullptr;
-    Request.Quantity = Quantity;
-    Request.ServerSeed = HashCombine(GetTypeHash(Id), GetTypeHash(Index));
-    const auto Result = Factory.BuildReadyItem(Request, &Outer);
+    const auto Result = Factory.BuildReadyItem(Request(Id, Index), &Outer, Issued ? &Issued->Roll : nullptr);
     return Result.IsSuccess() ? Result.Item.Get() : nullptr;
 }
 
@@ -60,23 +77,24 @@ bool CapturePossessions(UMythicInventoryComponent &Source, FMythicPendingPossess
     return true;
 }
 
-bool StagePossession(UWorld &World, const FMythicEntityId &Id, FMythicPendingPossessions &Pending,
-                     const int32 Index, TStrongObjectPtr<UMythicItemInstance> &Item) {
-    auto *State = World.GetGameState();
-    if (!State || !Pending.Lines.IsValidIndex(Index)) return false;
-    auto &Line = Pending.Lines[Index];
-    if (!Line.Item.ByteData.IsEmpty()) return Line.Item.Stage(State, Index, Item);
-
-    auto *Factory = UGameInstance::GetSubsystem<UMythicItemFactorySubsystem>(World.GetGameInstance());
-    if (!Factory) return false;
-    Item.Reset(Line.Authored.Materialize(*Factory, *State, Id, Index));
-    if (!Item.Get()) return false;
-    if (Line.Item.Capture(*Item.Get())) return true;
-    DiscardStagedPossession(Item.Get());
-    Line.Item = {};
-    return false;
 }
 
+bool FMythicPossessionLine::Stage(UWorld &World, const FMythicEntityId &Id, int32 Index,
+        TStrongObjectPtr<UMythicItemInstance> &Out) {
+    auto *State = World.GetGameState();
+    if (!State) return false;
+    if (!Item.ByteData.IsEmpty()) return Item.Stage(State, Index, Out);
+    auto *Factory = UGameInstance::GetSubsystem<UMythicItemFactorySubsystem>(World.GetGameInstance());
+    if (!Factory) return false;
+    Out.Reset(Authored.Materialize(*Factory, *State, Id, Index));
+    if (!Out.Get()) return false;
+    if (Item.Capture(*Out.Get())) {
+        Authored.Issued.Reset();
+        return true;
+    }
+    DiscardStagedPossession(Out.Get());
+    Item = {};
+    return false;
 }
 
 bool UMythicLivingWorldSubsystem::SettleNpcPossessions(
@@ -94,7 +112,7 @@ bool UMythicLivingWorldSubsystem::SettleNpcPossessions(
             || Provider->GetEquipmentInventory() != Source) return false;
     }
     // A temporary kit row can retire independently. The exact source still belongs to the dying identity.
-    if (!Registry->FlushEquipment(Id)) return false;
+    if (!Registry->CommitEquipment(Id)) return false;
     const auto *Record = Registry->FindNpcInventory(Id);
     if ((!Record && !Source) || (Record && Record->bPossessionsClaimed)) return false;
 
@@ -146,7 +164,11 @@ bool UMythicLivingWorldSubsystem::SettleNpcPossessions(
             }
         }
     } else {
-        for (auto &Authored : AuthoredItems) Pending.Lines.AddDefaulted_GetRef().Authored = MoveTemp(Authored);
+        for (auto &Authored : AuthoredItems) {
+            if (!Authored.Issued || Authored.Issued->bCanPlayerTake) {
+                Pending.Lines.AddDefaulted_GetRef().Authored = MoveTemp(Authored);
+            }
+        }
     }
     if (Pending.Lines.IsEmpty()) Registry->CompletePossessions(Id);
     return true;
@@ -207,7 +229,7 @@ bool UMythicLivingWorldSubsystem::TransferNpcPossessionsToCorpse(AMythicCorpse &
     const int32 Start = Pending->Lines.Num() - Count;
     for (int32 Index = Start; Index < Pending->Lines.Num(); ++Index) {
         auto &Item = Staged.AddDefaulted_GetRef();
-        if (!StagePossession(*World, Id, *Pending, Index, Item)) break;
+        if (!Pending->Lines[Index].Stage(*World, Id, Index, Item)) break;
         Batch.Add(Item.Get());
     }
     if (Batch.Num() != Count || !Inventory->TryInsertItemsIntoEmptyCarriedSlots(Batch)) {
@@ -290,7 +312,7 @@ void UMythicLivingWorldSubsystem::RetryNpcPossessions() {
         Registry->DeliveringPossessions.Add(Id);
         ON_SCOPE_EXIT { Registry->DeliveringPossessions.Remove(Id); };
         TStrongObjectPtr<UMythicItemInstance> Item;
-        if (!StagePossession(*World, Id, *Pending, Pending->Lines.Num() - 1, Item)) continue;
+        if (!Pending->Lines.Last().Stage(*World, Id, Pending->Lines.Num() - 1, Item)) continue;
         Pending->Drop = Loot->Spawn(Item.Get(), Pending->Location, 0.f, nullptr, false, Id);
         if (!Pending->Drop.IsValid()) DiscardStagedPossession(Item.Get());
     }

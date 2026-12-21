@@ -1,4 +1,5 @@
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
+#include "Itemization/Inventory/MythicItemRoll.h"
 #include "GAS/Abilities/MythicAbilityActionTypes.h"
 #include "GAS/Combat/MythicCombatOutcomes.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
@@ -563,6 +564,68 @@ UMythicAffixApplicationComponent::BuildAuthoritativeCandidateSet(
     return EAuthoritativeCollectionResult::Ready;
 }
 
+namespace {
+using FAffixRefs = TArray<const FRolledAffix *, TInlineAllocator<8>>;
+
+bool CollectSockets(TConstArrayView<FMythicReplicatedSocketItem> Sockets, FAffixRefs &Snapshots) {
+    if (Sockets.Num() > MythicSocketSerialization::MaxSocketsPerItem) return false;
+    for (const auto &Socket : Sockets) {
+        if (!Socket.bFilled) {
+            if (Socket.SourceGemItemGuid.IsValid() || Socket.SocketedGemType.IsValid()
+                || !Socket.SocketedAffixSnapshots.IsEmpty()) {
+                return false;
+            }
+            continue;
+        }
+        if (!Socket.SocketGuid.IsValid() || !Socket.SourceGemItemGuid.IsValid()
+            || !Socket.SocketedGemType.IsValid() || Socket.SocketedAffixSnapshots.IsEmpty()
+            || Socket.SocketedAffixSnapshots.Num() > MythicSocketSerialization::MaxAffixesPerSocket) {
+            return false;
+        }
+        for (const FRolledAffix &Snapshot : Socket.SocketedAffixSnapshots) {
+            if (Snapshot.Provenance.SourceKind != AFFIX_SOURCE_SOCKET
+                || Snapshot.Provenance.OriginSocketGuid != Socket.SocketGuid
+                || Snapshot.Provenance.SourceItemGuid != Socket.SourceGemItemGuid) {
+                return false;
+            }
+            Snapshots.Add(&Snapshot);
+        }
+    }
+    return true;
+}
+
+bool ResolveSnapshots(const FAffixRefs &Snapshots, FGuid Id, UMythicItemInstance *Source, const FGameplayTagContainer &Tags,
+        const UMythicItemizationDataRegistrySubsystem &Registry, TFunctionRef<void(FMythicAppliedAffixState &&)> Add,
+        bool bDeferred = false) {
+    TSet<FGuid, DefaultKeyFuncs<FGuid>, TInlineSetAllocator<8>> Seen;
+    for (const auto *Snapshot : Snapshots) {
+        bool bDuplicate = false;
+        Seen.Add(Snapshot->RollGuid, &bDuplicate);
+        if (bDuplicate) return false;
+        FMythicAppliedAffixState State;
+        State.RollGuid = Snapshot->RollGuid;
+        State.SourceItemGuid = Id;
+        State.SourceItem = Source;
+        State.Snapshot = *Snapshot;
+        if (!State.Resolve(Registry)) return false;
+        if (!Source) State.SourceItemTags = Tags;
+        if (!bDeferred) Add(MoveTemp(State));
+    }
+    return true;
+}
+}
+
+bool FMythicAppliedAffixState::Collect(const FMythicItemRoll &Item, const UMythicItemizationDataRegistrySubsystem &Registry,
+        TFunctionRef<void(FMythicAppliedAffixState &&)> Add) {
+    if (!Item.Id.IsValid() || Item.Affixes.Num() > MythicAffixSerialization::MaxAffixesPerContainer
+        || Item.Grants.Num() > MythicAffixSerialization::MaxAffixesPerContainer) return false;
+    FAffixRefs Snapshots;
+    for (const auto &Roll : Item.Affixes) Snapshots.Add(&Roll);
+    for (const auto &Roll : Item.Grants) Snapshots.Add(&Roll);
+    return CollectSockets(Item.Sockets, Snapshots)
+        && ResolveSnapshots(Snapshots, Item.Id, nullptr, Item.Tags, Registry, Add);
+}
+
 bool FMythicAppliedAffixState::Collect(UMythicItemInstance &SourceItem, const UMythicItemizationDataRegistrySubsystem &Registry,
         TFunctionRef<void(FMythicAppliedAffixState &&)> Add, bool &bOutDeferred,
         TConstArrayView<FRolledAffix> ProposedBaseSnapshots, bool bHasBaseSnapshotOverride) {
@@ -571,7 +634,7 @@ bool FMythicAppliedAffixState::Collect(UMythicItemInstance &SourceItem, const UM
         return false;
     }
 
-    TArray<const FRolledAffix *> Snapshots;
+    FAffixRefs Snapshots;
     if (const UAffixesFragment *Affixes = SourceItem.GetFragment<UAffixesFragment>()) {
         if (Affixes->IsCorrupted() || !Affixes->AffixesConfig.AffixProfile.IsValid()) {
             return false;
@@ -605,49 +668,10 @@ bool FMythicAppliedAffixState::Collect(UMythicItemInstance &SourceItem, const UM
         }
     }
     if (const USocketsFragment *Sockets = SourceItem.GetFragment<USocketsFragment>()) {
-        if (Sockets->SocketStates.Items.Num() > MythicSocketSerialization::MaxSocketsPerItem) {
-            return false;
-        }
-        for (const FMythicReplicatedSocketItem &Socket : Sockets->SocketStates.Items) {
-            if (!Socket.bFilled) {
-                if (Socket.SourceGemItemGuid.IsValid() || Socket.SocketedGemType.IsValid()
-                    || !Socket.SocketedAffixSnapshots.IsEmpty()) {
-                    return false;
-                }
-                continue;
-            }
-            if (!Socket.SocketGuid.IsValid() || !Socket.SourceGemItemGuid.IsValid()
-                || !Socket.SocketedGemType.IsValid() || Socket.SocketedAffixSnapshots.IsEmpty()
-                || Socket.SocketedAffixSnapshots.Num() > MythicSocketSerialization::MaxAffixesPerSocket) {
-                return false;
-            }
-            for (const FRolledAffix &Snapshot : Socket.SocketedAffixSnapshots) {
-                if (Snapshot.Provenance.SourceKind != AFFIX_SOURCE_SOCKET
-                    || Snapshot.Provenance.OriginSocketGuid != Socket.SocketGuid
-                    || Snapshot.Provenance.SourceItemGuid != Socket.SourceGemItemGuid) {
-                    return false;
-                }
-                Snapshots.Add(&Snapshot);
-            }
-        }
+        if (!CollectSockets(Sockets->SocketStates.Items, Snapshots)) return false;
     }
-
-    TSet<FGuid> ItemRollGuids;
-    for (const FRolledAffix *Snapshot : Snapshots) {
-        if (!Snapshot || !Snapshot->RollGuid.IsValid() || ItemRollGuids.Contains(Snapshot->RollGuid)) {
-            return false;
-        }
-        ItemRollGuids.Add(Snapshot->RollGuid);
-
-        FMythicAppliedAffixState ValidationState;
-        ValidationState.RollGuid = Snapshot->RollGuid;
-        ValidationState.SourceItemGuid = SourceItem.GetItemInstanceGuid();
-        ValidationState.SourceItem = &SourceItem;
-        ValidationState.Snapshot = *Snapshot;
-        if (!ValidationState.Resolve(Registry)) return false;
-        if (!bOutDeferred) Add(MoveTemp(ValidationState));
-    }
-    return true;
+    return ResolveSnapshots(Snapshots, SourceItem.GetItemInstanceGuid(), &SourceItem, SourceItem.GetItemTags(),
+        Registry, Add, bOutDeferred);
 }
 
 bool UMythicAffixApplicationComponent::RequestItemDataClosure(

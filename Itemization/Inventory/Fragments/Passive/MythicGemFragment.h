@@ -8,6 +8,7 @@
 #include "MythicGemFragment.generated.h"
 
 class UMythicItemizationDataRegistrySubsystem;
+struct FMythicAffixGrantContext;
 
 /**
  * Data-authored gem payload.
@@ -53,10 +54,6 @@ public:
     /** Idempotently starts the exact typed data closure. It never synchronously loads gameplay assets. */
     void RequestRuntimeData();
 
-    /**
-     * Factory staging seam for fresh GrantSpecs. Requires the exact typed grant closure to be ready, mutates only
-     * this temporary fragment, and commits immutable snapshots only after every grant succeeds.
-     */
     bool MaterializeFreshGrantsForItem(
         UMythicItemInstance &OwningItem,
         const UMythicItemizationDataRegistrySubsystem &ReadyRegistry);
@@ -74,6 +71,9 @@ public:
 #endif
 
 private:
+    friend struct FMythicItemRoll;
+    bool RollGrants(FMythicAffixGrantContext &Context, const UMythicItemizationDataRegistrySubsystem &Registry,
+        TArray<FRolledAffix> &Candidates) const;
     bool HasServerAuthority() const;
     UMythicItemizationDataRegistrySubsystem *ResolveRegistry() const;
     bool MaterializeFreshGrants();

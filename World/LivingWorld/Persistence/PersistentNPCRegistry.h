@@ -12,6 +12,8 @@ class AMythicWorldItem;
 class UMythicItemFactorySubsystem;
 class UMythicLivingWorldSubsystem;
 
+struct FMythicIssuedItem;
+struct FMythicCreateItemRequest;
 enum class EMythicEntityIdentityRetention : uint8 {
     None = 0,
     LearnedDossier = 1 << 0,
@@ -73,6 +75,10 @@ struct MYTHIC_API FMythicPersistentEntityIdentityRecord {
 struct MYTHIC_API FMythicResidentPossession {
     FSoftObjectPath Definition;
     int32 Quantity = 1;
+    TSharedPtr<FMythicIssuedItem> Issued;
+
+    bool Issue(UMythicItemFactorySubsystem &Factory, const FMythicEntityId &Id, int32 Index);
+    FMythicCreateItemRequest Request(const FMythicEntityId &Id, int32 Index) const;
 
     UMythicItemInstance *Materialize(UMythicItemFactorySubsystem &Factory, UObject &Outer,
                                     const FMythicEntityId &Id, int32 Index) const;
@@ -82,6 +88,8 @@ struct FMythicPossessionLine {
     // The authored roll is needed only until the first successful materialization.
     FMythicResidentPossession Authored;
     FSerializedItemData Item;
+
+    bool Stage(UWorld &World, const FMythicEntityId &Id, int32 Index, TStrongObjectPtr<UMythicItemInstance> &Out);
 };
 
 struct FMythicPendingPossessions {
@@ -153,6 +161,7 @@ public:
     const FMythicResidentRecord *FindResident(const FMythicEntityId &EntityId) const;
     const FMythicResidentRecord *FindNpcInventory(const FMythicEntityId &EntityId) const;
     void DiscardTemporaryNpcInventory(const FMythicEntityId &EntityId);
+    bool CommitEquipment(const FMythicEntityId &Id, bool bRelease = false);
     bool FlushEquipment(const FMythicEntityId &Id, bool bRelease = false);
     bool StoreResidentInventory(const FMythicEntityId &EntityId, TArray<uint8> Snapshot);
     TConstArrayView<FMythicEntityId> FindResidentsAtHome(const FMythicCellCoord &Cell) const;

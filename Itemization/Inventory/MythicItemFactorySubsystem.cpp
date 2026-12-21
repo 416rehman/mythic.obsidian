@@ -13,6 +13,7 @@
 #include "Itemization/MythicLootSettings.h"
 #include "System/MythicAssetManager.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/Inventory/MythicItemRoll.h"
 #include "Mythic/Mythic.h"
 
 namespace {
@@ -201,26 +202,46 @@ FMythicCreateItemResult UMythicItemFactorySubsystem::CreateItemReady(
     return BuildReadyItem(Request, nullptr);
 }
 
-FMythicCreateItemResult UMythicItemFactorySubsystem::BuildReadyItem(
-    const FMythicCreateItemRequest &Request, UObject *ResidentOuter) {
-    FMythicCreateItemResult Result;
-    UMythicItemizationDataRegistrySubsystem *Registry = GetGameInstance()
-        ? GetGameInstance()->GetSubsystem<UMythicItemizationDataRegistrySubsystem>() : nullptr;
+EMythicCreateItemStatus UMythicItemFactorySubsystem::RollItem(const FMythicCreateItemRequest &Request,
+        bool bResident, FMythicItemRoll &Roll, FName &Error) const {
+    auto *Registry = UGameInstance::GetSubsystem<UMythicItemizationDataRegistrySubsystem>(GetGameInstance());
     TSharedPtr<const FCompiledAffixProfile> CompiledProfile;
-    if (ResidentOuter) {
+    EMythicCreateItemStatus Status;
+    if (bResident) {
         const auto *World = GetWorld();
         if (!World || World->GetNetMode() == NM_Client || !IsInGameThread() || Request.OwningActor
             || !Request.ItemDefinition || Request.ItemLevel < 1 || Request.Quantity < 1) {
-            Result.Status = EMythicCreateItemStatus::InvalidData;
-            Result.DiagnosticCode = TEXT("InvalidResidentItemRequest");
+            Error = TEXT("InvalidResidentItemRequest");
+            return EMythicCreateItemStatus::InvalidData;
+        }
+        Status = EvaluateDefinitionReadyState(Request.ItemDefinition, Registry, CompiledProfile, Error);
+    } else {
+        Status = EvaluateReadyState(Request, Registry, CompiledProfile, Error);
+    }
+    if (Status != EMythicCreateItemStatus::Success) return Status;
+    const auto Result = Roll.Generate(Request, CompiledProfile.Get(), Registry);
+    if (Result.IsSuccess()) return EMythicCreateItemStatus::Success;
+    Error = Result.DiagnosticCode;
+    return Result.Status == EMythicItemInitializeStatus::InvalidData
+        ? EMythicCreateItemStatus::InvalidData : EMythicCreateItemStatus::GenerationFailed;
+}
+
+FMythicCreateItemResult UMythicItemFactorySubsystem::BuildReadyItem(
+        const FMythicCreateItemRequest &Request, UObject *ResidentOuter, const FMythicItemRoll *Issued) {
+    FMythicCreateItemResult Result;
+    FMythicItemRoll Roll;
+    if (Issued) {
+        const auto *World = GetWorld();
+        if (!ResidentOuter || Request.OwningActor || !World || World->GetNetMode() == NM_Client || !IsInGameThread()
+            || !Request.ItemDefinition || Issued->Definition.Get() != Request.ItemDefinition.Get()) {
+            Result.DiagnosticCode = TEXT("InvalidIssuedItem");
             return Result;
         }
-        Result.Status = EvaluateDefinitionReadyState(Request.ItemDefinition, Registry, CompiledProfile, Result.DiagnosticCode);
+        // Loot may have to retry delivery. The resident still owns the roll until that succeeds.
+        Roll = *Issued;
     } else {
-        Result.Status = EvaluateReadyState(Request, Registry, CompiledProfile, Result.DiagnosticCode);
-    }
-    if (Result.Status != EMythicCreateItemStatus::Success) {
-        return Result;
+        Result.Status = RollItem(Request, ResidentOuter != nullptr, Roll, Result.DiagnosticCode);
+        if (Result.Status != EMythicCreateItemStatus::Success) return Result;
     }
 
     auto *Candidate = NewObject<UMythicItemInstance>(ResidentOuter ? ResidentOuter : Request.OwningActor.Get());
@@ -230,8 +251,7 @@ FMythicCreateItemResult UMythicItemFactorySubsystem::BuildReadyItem(
         return Result;
     }
 
-    const FMythicItemInitializeResult InitializeResult = Candidate->InitializeTransactional(
-        Request, CompiledProfile.Get(), Registry);
+    const auto InitializeResult = Candidate->InitializeTransactional(Request, MoveTemp(Roll));
     if (!InitializeResult.IsSuccess()) {
         Candidate->MarkAsGarbage();
         Result.Status = InitializeResult.Status == EMythicItemInitializeStatus::InvalidData

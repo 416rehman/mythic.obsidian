@@ -61,6 +61,8 @@ struct FMythicAffixEquipmentSlotOverride {
     UMythicItemInstance *ProposedItem = nullptr;
 };
 
+struct FMythicItemRoll;
+
 struct FMythicAppliedAffixState {
     FGuid RollGuid;
     FGuid SourceItemGuid;
@@ -82,6 +84,8 @@ struct FMythicAppliedAffixState {
     static bool Collect(UMythicItemInstance &SourceItem, const UMythicItemizationDataRegistrySubsystem &Registry,
         TFunctionRef<void(FMythicAppliedAffixState &&)> Add, bool &bDeferred,
         TConstArrayView<FRolledAffix> ProposedBaseSnapshots = {}, bool bHasBaseSnapshotOverride = false);
+    static bool Collect(const FMythicItemRoll &Item, const UMythicItemizationDataRegistrySubsystem &Registry,
+        TFunctionRef<void(FMythicAppliedAffixState &&)> Add);
     bool Resolve(const UMythicItemizationDataRegistrySubsystem &Registry);
 };
 

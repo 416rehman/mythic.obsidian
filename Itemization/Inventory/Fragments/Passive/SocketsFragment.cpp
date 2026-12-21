@@ -242,46 +242,53 @@ FGuid USocketsFragment::DeriveSocketAffixRollGuid(const FGuid &HostItemGuid, con
 
 void USocketsFragment::OnInstanced(UMythicItemInstance *Instance) {
     Super::OnInstanced(Instance);
-    if (!Instance || !HasServerAuthority()) return;
+    if (!Instance || !HasServerAuthority() || !Instance->GetItemDefinition()) return;
     FRandomStream Random(GetTypeHash(Instance->GetItemInstanceGuid()));
-    if (InitializeSockets(*Instance, Random.FRand())) RefreshOwningInventoryPresentation();
+    TArray<FMythicReplicatedSocketItem> Rolled;
+    if (!RollSockets(*Instance->GetItemDefinition(), Instance->GetItemLevel(), Random.FRand(), Rolled)) {
+        bRuntimeDataFailed = true;
+        return;
+    }
+    InstallSockets(MoveTemp(Rolled));
+    RefreshOwningInventoryPresentation();
 }
 
-bool USocketsFragment::InitializeSockets(const UMythicItemInstance &Item, float Draw) {
-    SocketStates.SetOwner(this);
+bool USocketsFragment::RollSockets(const UItemDefinition &Definition, int32 Level, float Draw,
+        TArray<FMythicReplicatedSocketItem> &Out) const {
     if (!SocketStates.Items.IsEmpty()) {
-        RequestRuntimeData();
+        Out = SocketStates.Items;
         return true;
     }
-    const UItemDefinition *Definition = Item.GetItemDefinition();
-    if (!Definition) return false;
     const FMythicSocketCountTable &Table = CountTableOverride.Rules.IsEmpty()
                                                 ? FMythicSocketMath::DefaultSocketCountTable()
                                                 : CountTableOverride;
     const int32 Count = FMythicSocketMath::RollSocketCount(
-        Definition->ItemType, Item.GetItemLevel(), static_cast<int32>(Definition->Rarity.GetValue()),
+        Definition.ItemType, Level, static_cast<int32>(Definition.Rarity.GetValue()),
         Table, Draw);
     if (Count < 0 || Count > MythicSocketSerialization::MaxSocketsPerItem) {
-        bRuntimeDataFailed = true;
-        UE_LOG(Myth, Error, TEXT("Socket count %d exceeds the bounded runtime schema on %s."), Count,
-               *GetNameSafe(&Item));
+        UE_LOG(Myth, Error, TEXT("Invalid socket count %d for %s."), Count, *GetNameSafe(&Definition));
         return false;
     }
 
-    SocketStates.Items.Reset(Count);
+    Out.Reserve(Count);
     for (int32 Index = 0; Index < Count; ++Index) {
-        FMythicReplicatedSocketItem &Socket = SocketStates.Items.AddDefaulted_GetRef();
+        auto &Socket = Out.AddDefaulted_GetRef();
         Socket.SocketGuid = FGuid::NewGuid();
         Socket.SocketColor = RolledSocketColor;
-        if (!Socket.SocketGuid.IsValid()) {
-            SocketStates.Items.Reset();
-            bRuntimeDataFailed = true;
-            return false;
-        }
+        if (!Socket.SocketGuid.IsValid()) return false;
     }
+    return true;
+}
+
+void USocketsFragment::InstallSockets(TArray<FMythicReplicatedSocketItem> &&Rolled) {
+    SocketStates.SetOwner(this);
+    if (!SocketStates.Items.IsEmpty()) {
+        RequestRuntimeData();
+        return;
+    }
+    SocketStates.Items = MoveTemp(Rolled);
     SocketStates.MarkArrayDirty();
     bRuntimeDataReady = true;
-    return true;
 }
 
 void USocketsFragment::OnInventorySlotChanged(UMythicInventoryComponent *NewInventory, int32 NewSlot) {

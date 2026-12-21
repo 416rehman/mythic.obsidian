@@ -9,9 +9,10 @@ class UMythicPersistentNPCRegistry;
 struct FMythicIdentityFragment;
 struct FMythicInventorySlotEntry;
 struct FMythicResidentRecord;
+struct FMythicItemRoll;
 class FMythicCombatOutcomes;
 
-/** The physical items stay in the saved inventory. Only rolls that can affect this resident enter combat. */
+/** The resident keeps the physical item. Combat holds only its equipped contributions and unsaved changes. */
 struct FMythicResidentGear {
     struct FDurability {
         FGuid Item;
@@ -55,10 +56,11 @@ struct FMythicResidentGear {
     ~FMythicResidentGear();
     static bool Acquire(UWorld &World, UMythicPersistentNPCRegistry &Registry, FMassEntityHandle Entity,
         const FMythicIdentityFragment &Identity, TSharedPtr<FMythicResidentGear> &Out);
-    bool Flush(UObject &Outer, const FMythicEntityId &Id, TArray<uint8> &Snapshot);
+    bool Commit(UObject &Outer, const FMythicEntityId &Id, FMythicResidentRecord &Record);
     bool Wear(bool bWeapon, int32 Amount);
 
 private:
-    bool ReadItem(UMythicItemInstance &Item, const FMythicInventorySlotEntry &Slot, int32 SavedIndex,
-        const UMythicItemizationDataRegistrySubsystem &Definitions);
+    bool ReadItem(const FMythicInventorySlotEntry &Slot, int32 SavedIndex,
+        const UMythicItemizationDataRegistrySubsystem &Definitions, const FMythicItemRoll *Issued = nullptr);
+    bool Flush(UObject &Outer, const FMythicEntityId &Id, TArray<uint8> &Snapshot);
 };

@@ -100,6 +100,9 @@ struct FMythicInventorySlotEntry : public FFastArraySerializerItem {
 
     static void VisitProfile(const UInventoryProfile &Profile, TFunctionRef<void(const FMythicInventorySlotEntry &)> Add);
     bool AcceptsType(const UMythicItemInstance &Item) const;
+    bool AcceptsType(const FGameplayTagContainer &Types) const;
+    bool AllowsCopy(TConstArrayView<FMythicInventorySlotEntry> Layout, const UItemDefinition *Definition,
+                    TFunctionRef<const UItemDefinition *(int32)> Occupant) const;
     bool AllowsCopy(TConstArrayView<FMythicInventorySlotEntry> Layout, const UMythicItemInstance &Item,
                     const UMythicItemInstance *Ignored = nullptr) const;
 

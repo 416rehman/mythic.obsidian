@@ -182,13 +182,7 @@ bool UMythicGemFragment::MaterializeFreshGrantsForItem(
     UMythicItemInstance &OwningItem,
     const UMythicItemizationDataRegistrySubsystem &ReadyRegistry) {
     GrantedAffixSnapshots.SetOwner(this);
-    if (GrantSpecs.IsEmpty() || !GrantedAffixSnapshots.Items.IsEmpty()
-        || GrantSpecs.Num() > MythicAffixSerialization::MaxAffixesPerContainer
-        || GetOwningItemInstance() != &OwningItem
-        || !OwningItem.GetItemInstanceGuid().IsValid() || !ReadyRegistry.IsCoreSemanticReady()) {
-        return false;
-    }
-
+    if (GetOwningItemInstance() != &OwningItem) return false;
     FMythicAffixGrantContext Context;
     Context.ItemInstanceGuid = OwningItem.GetItemInstanceGuid();
     Context.ItemLevel = FMath::Max(1, OwningItem.GetItemLevel());
@@ -196,9 +190,18 @@ bool UMythicGemFragment::MaterializeFreshGrantsForItem(
                          ? OwningItem.GetItemDefinition()->Rarity.GetValue()
                          : EItemRarity::Common;
     OwningItem.GetTypeProbe(Context.ContextTags);
-    Context.Seed = DeriveGrantSeed(Context.ItemInstanceGuid);
-
     TArray<FRolledAffix> Candidates;
+    if (!RollGrants(Context, ReadyRegistry, Candidates)) return false;
+    GrantedAffixSnapshots.ReplaceAll(MoveTemp(Candidates));
+    return true;
+}
+
+bool UMythicGemFragment::RollGrants(FMythicAffixGrantContext &Context,
+        const UMythicItemizationDataRegistrySubsystem &ReadyRegistry, TArray<FRolledAffix> &Candidates) const {
+    if (GrantSpecs.IsEmpty() || !GrantedAffixSnapshots.Items.IsEmpty()
+        || GrantSpecs.Num() > MythicAffixSerialization::MaxAffixesPerContainer
+        || !Context.ItemInstanceGuid.IsValid() || !ReadyRegistry.IsCoreSemanticReady()) return false;
+    Context.Seed = DeriveGrantSeed(Context.ItemInstanceGuid);
     Candidates.Reserve(GrantSpecs.Num());
     TSet<FGuid> RollGuids;
     for (int32 Index = 0; Index < GrantSpecs.Num(); ++Index) {
@@ -209,18 +212,13 @@ bool UMythicGemFragment::MaterializeFreshGrantsForItem(
             || Authored.SourceKind != AFFIX_SOURCE_GEM || !Authored.bLocked) {
             return false;
         }
-
-        // Container semantics are authoritative: gem grants are always locked and tagged as gem source.
-        FMythicAffixGrantSpec RuntimeSpec = Authored;
-        RuntimeSpec.SourceKind = AFFIX_SOURCE_GEM;
-        RuntimeSpec.bLocked = true;
         Context.RollOrdinal = Index;
 
         FRolledAffix Candidate;
-        if (!FMythicAffixGrantService::Materialize(RuntimeSpec, Context, ReadyRegistry, Candidate, nullptr)
+        if (!FMythicAffixGrantService::Materialize(Authored, Context, ReadyRegistry, Candidate, nullptr)
             || !Candidate.IsGameplayValid() || !Candidate.bIsLocked
             || Candidate.Provenance.SourceKind != AFFIX_SOURCE_GEM
-            || Candidate.Provenance.SourceItemGuid != OwningItem.GetItemInstanceGuid()
+            || Candidate.Provenance.SourceItemGuid != Context.ItemInstanceGuid
             || Candidate.Provenance.OriginSocketGuid.IsValid()
             || RollGuids.Contains(Candidate.RollGuid)) {
             return false;
@@ -228,8 +226,6 @@ bool UMythicGemFragment::MaterializeFreshGrantsForItem(
         RollGuids.Add(Candidate.RollGuid);
         Candidates.Add(MoveTemp(Candidate));
     }
-
-    GrantedAffixSnapshots.ReplaceAll(MoveTemp(Candidates));
     return true;
 }
 

@@ -50,6 +50,7 @@
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "Itemization/Inventory/MythicResidentGear.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 
 namespace {
@@ -536,7 +537,9 @@ private:
             const auto* Registry = Living->GetPersistentNPCRegistry();
             const auto* Inventory = Registry->FindNpcInventory(Id);
             Test.TestTrue(TEXT("The dispatched raider carries its own equipment outside the settlement population"),
-                !Registry->FindResident(Id) && Inventory && Inventory->Gear && !Inventory->InventorySnapshot.IsEmpty());
+                !Registry->FindResident(Id) && Inventory && Inventory->Gear && Inventory->Gear->WeaponId.IsValid()
+                && Inventory->InventorySnapshot.IsEmpty() && !Inventory->Possessions.IsEmpty()
+                && !Inventory->Possessions.ContainsByPredicate([](const auto &Item) { return !Item.Issued; }));
             const auto& Active = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Member);
             const auto* Job = Living->GetRoleCatalog().FindAssignment(Active.GetAssignment());
             Test.TestTrue(TEXT("The Mass attacker carries the assignment, tier and bestiary page"), Job

@@ -320,11 +320,19 @@ bool UMythicInventoryComponent::CanSlotAcceptItem(
 
 bool FMythicInventorySlotEntry::AllowsCopy(TConstArrayView<FMythicInventorySlotEntry> Layout,
         const UMythicItemInstance &Item, const UMythicItemInstance *Ignored) const {
-    if (!bRequireUniqueInEntry || !Item.GetItemDefinition()) return true;
-    for (const auto &Other : Layout) {
+    return AllowsCopy(Layout, Item.GetItemDefinition(), [&](int32 Index) -> const UItemDefinition * {
+        const auto *Other = Layout[Index].SlottedItemInstance.Get();
+        return Other && Other != Ignored ? Other->GetItemDefinition() : nullptr;
+    });
+}
+
+bool FMythicInventorySlotEntry::AllowsCopy(TConstArrayView<FMythicInventorySlotEntry> Layout,
+        const UItemDefinition *Definition, TFunctionRef<const UItemDefinition *(int32)> Occupant) const {
+    if (!bRequireUniqueInEntry || !Definition) return true;
+    for (int32 Index = 0; Index < Layout.Num(); ++Index) {
+        const auto &Other = Layout[Index];
         if (&Other != this && Other.GroupTag == GroupTag && Other.EntryIndex == EntryIndex
-            && Other.SlottedItemInstance && Other.SlottedItemInstance != Ignored
-            && Other.SlottedItemInstance->GetItemDefinition() == Item.GetItemDefinition()) return false;
+            && Occupant(Index) == Definition) return false;
     }
     return true;
 }
@@ -341,7 +349,11 @@ bool FMythicInventorySlotEntry::AcceptsType(const UMythicItemInstance &Item) con
     if (!SlotDefinition || SlotDefinition->WhitelistedItemTypes.IsEmpty()) return true;
     FGameplayTagContainer Probe;
     Item.GetTypeProbe(Probe);
-    return Probe.HasAny(SlotDefinition->WhitelistedItemTypes);
+    return AcceptsType(Probe);
+}
+
+bool FMythicInventorySlotEntry::AcceptsType(const FGameplayTagContainer &Types) const {
+    return !SlotDefinition || SlotDefinition->WhitelistedItemTypes.IsEmpty() || Types.HasAny(SlotDefinition->WhitelistedItemTypes);
 }
 
 UMythicItemInstance *UMythicInventoryComponent::ReleaseFromSlot(int32 SlotIndex) {

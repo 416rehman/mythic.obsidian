@@ -24,6 +24,7 @@
 #include "Tests/Itemization/MythicTestItemCatalog.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
 namespace MythicActionTargets {
 using namespace UE::MassAbilities;
@@ -219,9 +220,21 @@ struct FSearch {
             Dodged += Hit.bDodged;
             Shielded += Hit.ShieldAbsorbed > 0.f;
         }
-        Test.AddInfo(FString::Printf(TEXT("Ability hits=%d health loss=%d dodges=%d shields=%d held=%d apply_ms=%.3f"),
-            Targets.Num(), Hurt, Dodged, Shielded, Held, ApplySeconds * 1000.));
+        int32 Equipped = 0;
+        int32 Archived = 0;
+        const auto *Registry = Group.Living->GetPersistentNPCRegistry();
+        if (!Registry) return false;
+        for (const auto &Target : Targets) {
+            if (const auto *Row = Registry->FindNpcInventory(Target.Id)) {
+                Equipped += Row->Gear.IsValid();
+                Archived += !Row->InventorySnapshot.IsEmpty();
+            }
+        }
+        Test.AddInfo(FString::Printf(TEXT("Ability hits=%d health loss=%d dodges=%d shields=%d held=%d apply_ms=%.3f equipped=%d archives=%d"),
+            Targets.Num(), Hurt, Dodged, Shielded, Held, ApplySeconds * 1000., Equipped, Archived));
         return Test.TestTrue(TEXT("The attack changes Mass health"), Hurt > 0)
+            && Test.TestEqual(TEXT("Every guard uses its equipment"), Equipped, Targets.Num())
+            && Test.TestEqual(TEXT("Hitting a fresh guard never writes a save archive"), Archived, 0)
             && Test.TestEqual(TEXT("The attack borrows no ability actor"), Group.Living->NumActiveHusks(), Held);
     }
 

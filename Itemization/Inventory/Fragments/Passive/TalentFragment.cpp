@@ -70,16 +70,12 @@ TArray<int32> UTalentFragment::SampleWithoutReplacement(const TArray<int32> &Eli
     return Picked;
 }
 
-bool UTalentFragment::RollTalents(const UMythicItemInstance &Item, FRandomStream &Rng) {
-    const auto *Definition = Item.GetItemDefinition();
-    if (!Definition) return false;
-    const EItemRarity ItemRarity = Definition->Rarity;
+bool UTalentFragment::RollTalents(EItemRarity ItemRarity, const FGameplayTagContainer &TypeProbe, FRandomStream &Rng,
+        TArray<FTalentSpec> &Out) const {
     const int32 NumTalentsToRoll = ResolveTalentCount(ItemRarity, GetDefault<UMythicLootSettings>());
     if (NumTalentsToRoll <= 0) return true;
     auto *TalentPool = TalentBuildData.TalentPool.Get();
     if (!TalentPool) return false;
-    FGameplayTagContainer TypeProbe;
-    Item.GetTypeProbe(TypeProbe);
     TArray<int32> EligibleIndexes;
     EligibleIndexes.Reserve(TalentPool->TalentDefs.Num());
     for (int32 i = 0; i < TalentPool->TalentDefs.Num(); i++) {
@@ -96,7 +92,7 @@ bool UTalentFragment::RollTalents(const UMythicItemInstance &Item, FRandomStream
 
     for (int32 RandIdx : PickedIndexes) {
         auto *Selected = TalentPool->TalentDefs[RandIdx];
-        TalentRuntimeReplicatedData.RolledTalents.Emplace(Selected->AbilityDef, Selected, Rng);
+        Out.Emplace(Selected->AbilityDef, Selected, Rng);
     }
     return true;
 }
@@ -104,9 +100,13 @@ bool UTalentFragment::RollTalents(const UMythicItemInstance &Item, FRandomStream
 void UTalentFragment::OnInstanced(UMythicItemInstance *ItemInstance) {
     Super::OnInstanced(ItemInstance);
     const auto *Owner = ItemInstance ? ItemInstance->GetOwningActor() : nullptr;
-    if (Owner && Owner->HasAuthority()) {
+    if (Owner && Owner->HasAuthority() && ItemInstance->GetItemDefinition()) {
+        FGameplayTagContainer Probe;
+        ItemInstance->GetTypeProbe(Probe);
         FRandomStream Random(GetTypeHash(ItemInstance->GetItemInstanceGuid()));
-        if (RollTalents(*ItemInstance, Random)) RefreshWornTalents();
+        if (RollTalents(ItemInstance->GetItemDefinition()->Rarity, Probe, Random, TalentRuntimeReplicatedData.RolledTalents)) {
+            RefreshWornTalents();
+        }
     }
 }
 

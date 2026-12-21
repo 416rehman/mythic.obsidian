@@ -9,6 +9,7 @@ class UAffixesFragment;
 class UTalentPool;
 class UMythicItemizationDataRegistrySubsystem;
 struct FCompiledAffixProfile;
+struct FMythicItemRoll;
 
 /**
  * The sole authoritative construction boundary for new item instances.
@@ -45,7 +46,10 @@ public:
 
 private:
     friend struct FMythicResidentPossession;
-    FMythicCreateItemResult BuildReadyItem(const FMythicCreateItemRequest &Request, UObject *ResidentOuter);
+    EMythicCreateItemStatus RollItem(const FMythicCreateItemRequest &Request, bool bResident,
+        FMythicItemRoll &Roll, FName &Error) const;
+    FMythicCreateItemResult BuildReadyItem(const FMythicCreateItemRequest &Request, UObject *ResidentOuter,
+        const FMythicItemRoll *Issued = nullptr);
 
     UPROPERTY(Transient)
     TSet<TObjectPtr<UTalentPool>> ReadyTalentPools;

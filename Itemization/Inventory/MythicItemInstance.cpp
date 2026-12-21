@@ -1,6 +1,10 @@
 #include "MythicItemInstance.h"
 #include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
+#include "MythicItemRoll.h"
+#include "Fragments/Passive/BaitFragment.h"
+#include "Fragments/Passive/PerishableFragment.h"
 
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "MythicInventoryComponent.h"
 #include "Itemization/Affixes/MythicAffixCompiler.h"
 #include "Itemization/Affixes/MythicAffixGeneration.h"
@@ -476,34 +480,42 @@ UMythicItemInstance *UMythicItemInstance::CloneForStackSplit(
     return Clone;
 }
 
-FMythicItemInitializeResult UMythicItemInstance::InitializeTransactional(
-    const FMythicCreateItemRequest &Request,
-    const FCompiledAffixProfile *OptionalCompiledProfile, UMythicItemizationDataRegistrySubsystem *Registry) {
+FMythicItemInitializeResult FMythicItemRoll::Generate(const FMythicCreateItemRequest &Request,
+        const FCompiledAffixProfile *OptionalCompiledProfile, const UMythicItemizationDataRegistrySubsystem *Registry) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicItemRoll_Generate);
     FMythicItemInitializeResult Result;
-    if (ItemDefinition || !ItemFragments.IsEmpty() || ItemInstanceGuid.IsValid() || !Request.ItemDefinition) {
-        Result.DiagnosticCode = TEXT("InvalidTransactionalInitializeRequest");
+    if (!Request.ItemDefinition || Id.IsValid()) {
+        Result.DiagnosticCode = TEXT("InvalidItemRoll");
         return Result;
     }
 
-    if (!MythicWeaponAction::ValidateDefinition(Request.ItemDefinition)) {
-        Result.DiagnosticCode=TEXT("InvalidWeaponActionShape"); return Result;
+    auto *Template = Request.ItemDefinition.Get();
+    if (!MythicWeaponAction::ValidateDefinition(Template)) {
+        Result.DiagnosticCode = TEXT("InvalidWeaponActionShape");
+        return Result;
     }
     const UAffixesFragment *DefinitionAffixes = nullptr;
     const UMythicGemFragment *DefinitionGem = nullptr;
     const UYieldQualityFragment *DefinitionYieldQuality = nullptr;
-    for (const UItemFragment *Source : Request.ItemDefinition->Fragments) {
+    for (const UItemFragment *Source : Template->Fragments) {
         if (!Source) {
             Result.DiagnosticCode = TEXT("NullDefinitionFragment");
             return Result;
         }
-        if (const UAffixesFragment *Affixes = Cast<UAffixesFragment>(Source)) {
+        if (const auto *Part = Cast<UDurabilityFragment>(Source)) {
+            Durability = FMath::Max(0, Part->GetMaxDurability());
+        } else if (const auto *Food = Cast<UPerishableFragment>(Source)) {
+            FreshSince = Food->PerishableRuntimeReplicatedData.AnchorUtcSeconds;
+            if (FreshSince <= 0.) FreshSince = UPerishableFragment::UtcNowSeconds();
+        } else if (const auto *Bait = Cast<UBaitFragment>(Source)) {
+            Tags.AppendTags(Bait->BaitTags);
+        } else if (const auto *Modifier = Cast<UAffixesFragment>(Source)) {
             if (DefinitionAffixes) {
                 Result.DiagnosticCode = TEXT("MultipleAffixesFragments");
                 return Result;
             }
-            DefinitionAffixes = Affixes;
-        }
-        if (const UMythicGemFragment *Gem = Cast<UMythicGemFragment>(Source)) {
+            DefinitionAffixes = Modifier;
+        } else if (const auto *Gem = Cast<UMythicGemFragment>(Source)) {
             if (DefinitionGem || Gem->GrantSpecs.IsEmpty()
                 || Gem->GrantSpecs.Num() > MythicAffixSerialization::MaxAffixesPerContainer) {
                 Result.DiagnosticCode = DefinitionGem
@@ -511,9 +523,7 @@ FMythicItemInitializeResult UMythicItemInstance::InitializeTransactional(
                 return Result;
             }
             DefinitionGem = Gem;
-        }
-        if (const UYieldQualityFragment *YieldQuality =
-                Cast<UYieldQualityFragment>(Source)) {
+        } else if (const auto *YieldQuality = Cast<UYieldQualityFragment>(Source)) {
             if (DefinitionYieldQuality) {
                 Result.DiagnosticCode = TEXT("MultipleYieldQualityFragments");
                 return Result;
@@ -539,98 +549,66 @@ FMythicItemInitializeResult UMythicItemInstance::InitializeTransactional(
             Result.DiagnosticCode = TEXT("CompiledProfileMismatch");
             return Result;
         }
-    }
-    else if (OptionalCompiledProfile) {
+    } else if (OptionalCompiledProfile) {
         Result.DiagnosticCode = TEXT("UnexpectedCompiledProfile");
         return Result;
     }
 
-    TArray<TObjectPtr<UItemFragment>> StagedFragments;
-    StagedFragments.Reserve(Request.ItemDefinition->Fragments.Num());
-    UAffixesFragment *StagedAffixes = nullptr;
-    UMythicGemFragment *StagedGem = nullptr;
-    UYieldQualityFragment *StagedYieldQuality = nullptr;
-    for (UItemFragment *Source : Request.ItemDefinition->Fragments) {
-        UItemFragment *Fragment = CreateItemFragment(this, Source->GetClass(), Source);
-        if (!Fragment) {
-            Result.Status = EMythicItemInitializeStatus::GenerationFailed;
-            Result.DiagnosticCode = TEXT("FragmentAllocationFailed");
-            return Result;
-        }
-        Fragment->SetOwnerItemInstance(this);
-        StagedFragments.Add(Fragment);
-        if (UAffixesFragment *Affixes = Cast<UAffixesFragment>(Fragment)) StagedAffixes = Affixes;
-        if (UMythicGemFragment *Gem = Cast<UMythicGemFragment>(Fragment)) StagedGem = Gem;
-        if (UYieldQualityFragment *YieldQuality =
-                Cast<UYieldQualityFragment>(Fragment)) {
-            StagedYieldQuality = YieldQuality;
-        }
+    if (DefinitionYieldQuality) {
+        const auto Tier = Request.YieldQualityOverride.Get(DefinitionYieldQuality->QualityTier);
+        const auto Tag = FGameplayTag::RequestGameplayTag(FMythicYieldQuality::QualityTagName(Tier), false);
+        if (Tag.IsValid()) Tags.AddTag(Tag);
     }
-
-    if (Request.YieldQualityOverride.IsSet()) {
-        check(StagedYieldQuality);
-        // The resolved outcome is written into the unreachable staged graph before OnInstanced publishes its tag.
-        // No delivery retry or later mutable balance lookup can change the item that commits below.
-        StagedYieldQuality->QualityTier =
-            Request.YieldQualityOverride.GetValue();
-    }
-
-    const FGuid StagedItemInstanceGuid = FGuid::NewGuid();
-    const int32 StagedQuantity = ClampInitialStackQuantity(
-        Request.Quantity, Request.ItemDefinition->StackSizeMax);
-    if (!StagedItemInstanceGuid.IsValid()) {
+    Definition = Template;
+    Level = Request.ItemLevel;
+    Quantity = UMythicItemInstance::ClampInitialStackQuantity(Request.Quantity, Template->StackSizeMax);
+    Id = FGuid::NewGuid();
+    if (!Id.IsValid()) {
         Result.Status = EMythicItemInitializeStatus::GenerationFailed;
         Result.DiagnosticCode = TEXT("ItemIdentityAllocationFailed");
         return Result;
     }
 
-    if (StagedAffixes) {
+    FGameplayTagContainer Type;
+    if (Template->ItemType.IsValid()) Type.AddTag(Template->ItemType);
+    if (DefinitionAffixes) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicItemRoll_Affixes);
         FMythicAffixRollRequest RollRequest;
-        RollRequest.ItemInstanceGuid = StagedItemInstanceGuid;
-        RollRequest.ItemLevel = Request.ItemLevel;
-        RollRequest.Rarity = Request.ItemDefinition->Rarity.GetValue();
-        if (Request.ItemDefinition->ItemType.IsValid()) {
-            RollRequest.ContextTags.AddTag(Request.ItemDefinition->ItemType);
-        }
-        RollRequest.ContextTags.AppendTags(ItemTags);
+        RollRequest.ItemInstanceGuid = Id;
+        RollRequest.ItemLevel = Level;
+        RollRequest.Rarity = Template->Rarity.GetValue();
+        RollRequest.ContextTags = Type;
         RollRequest.ProfileId = OptionalCompiledProfile->ProfileId;
-        RollRequest.Seed = Request.ServerSeed != 0
-            ? Request.ServerSeed : DeriveFactoryAffixSeed(StagedItemInstanceGuid, RollRequest.ProfileId);
+        RollRequest.Seed = Request.ServerSeed ? Request.ServerSeed : DeriveFactoryAffixSeed(Id, RollRequest.ProfileId);
         RollRequest.AlgorithmVersion = OptionalCompiledProfile->Policy.AlgorithmVersion;
-
-        TArray<FRolledAffix> GeneratedSnapshots;
-        if (!FMythicAffixGenerator::Generate(
-                RollRequest, *OptionalCompiledProfile, GeneratedSnapshots, nullptr)) {
+        if (!FMythicAffixGenerator::Generate(RollRequest, *OptionalCompiledProfile, Affixes, nullptr)) {
             Result.Status = EMythicItemInitializeStatus::GenerationFailed;
             Result.DiagnosticCode = TEXT("AffixGenerationFailed");
             return Result;
         }
-        StagedAffixes->AffixSnapshots.SetOwner(StagedAffixes);
-        StagedAffixes->AffixSnapshots.ReplaceAll(MoveTemp(GeneratedSnapshots));
-        StagedAffixes->AffixesRuntimeReplicatedData.bCorrupted = false;
+    }
+    if (DefinitionGem) {
+        FMythicAffixGrantContext Context;
+        Context.ItemInstanceGuid = Id;
+        Context.ItemLevel = Level;
+        Context.Rarity = Template->Rarity.GetValue();
+        Context.ContextTags = Type;
+        if (!Registry || !DefinitionGem->RollGrants(Context, *Registry, Grants)) {
+            Result.Status = EMythicItemInitializeStatus::GenerationFailed;
+            Result.DiagnosticCode = TEXT("GemGrantMaterializationFailed");
+            return Result;
+        }
     }
 
-    if (StagedGem && !Registry) {
-        Result.Status = EMythicItemInitializeStatus::GenerationFailed;
-        Result.DiagnosticCode = TEXT("GemGrantRegistryUnavailable");
-        return Result;
-    }
-    ItemDefinition = Request.ItemDefinition;
-    ItemLevel = Request.ItemLevel;
-    Quantity = StagedQuantity;
-    ItemInstanceGuid = StagedItemInstanceGuid;
-    if (StagedGem && !StagedGem->MaterializeFreshGrantsForItem(*this, *Registry)) {
-        Result.Status = EMythicItemInitializeStatus::GenerationFailed;
-        Result.DiagnosticCode = TEXT("GemGrantMaterializationFailed");
-        return Result;
-    }
-    FRandomStream Random(Request.ServerSeed ? GetTypeHash(Request.ServerSeed) : GetTypeHash(StagedItemInstanceGuid));
-    for (UItemFragment *Fragment : StagedFragments) {
-        if (auto *Sockets = Cast<USocketsFragment>(Fragment)) {
-            if (Sockets->InitializeSockets(*this, Random.FRand())) continue;
+    FRandomStream Random(Request.ServerSeed ? GetTypeHash(Request.ServerSeed) : GetTypeHash(Id));
+    for (const UItemFragment *Part : Template->Fragments) {
+        if (const auto *SocketFragment = Cast<USocketsFragment>(Part)) {
+            if (SocketFragment->RollSockets(*Template, Level, Random.FRand(), Sockets)) continue;
             Result.DiagnosticCode = TEXT("SocketGenerationFailed");
-        } else if (auto *Talents = Cast<UTalentFragment>(Fragment)) {
-            if (Talents->RollTalents(*this, Random)) continue;
+        } else if (const auto *Pool = Cast<UTalentFragment>(Part)) {
+            TRACE_CPUPROFILER_EVENT_SCOPE(MythicItemRoll_Talents);
+            Talents = Pool->TalentRuntimeReplicatedData.RolledTalents;
+            if (Pool->RollTalents(Template->Rarity, Type, Random, Talents)) continue;
             Result.DiagnosticCode = TEXT("TalentGenerationFailed");
         } else {
             continue;
@@ -638,16 +616,62 @@ FMythicItemInitializeResult UMythicItemInstance::InitializeTransactional(
         Result.Status = EMythicItemInitializeStatus::GenerationFailed;
         return Result;
     }
+    Result.Status = EMythicItemInitializeStatus::Success;
+    return Result;
+}
 
+FMythicItemInitializeResult UMythicItemInstance::InitializeTransactional(const FMythicCreateItemRequest &Request,
+        FMythicItemRoll &&Roll) {
+    FMythicItemInitializeResult Result;
+    if (ItemDefinition || !ItemFragments.IsEmpty() || ItemInstanceGuid.IsValid() || !Roll.Id.IsValid()
+        || !Request.ItemDefinition || Roll.Definition.Get() != Request.ItemDefinition.Get()) {
+        Result.DiagnosticCode = TEXT("InvalidTransactionalInitializeRequest");
+        return Result;
+    }
+
+    TArray<TObjectPtr<UItemFragment>> StagedFragments;
+    StagedFragments.Reserve(Request.ItemDefinition->Fragments.Num());
+    for (UItemFragment *Source : Request.ItemDefinition->Fragments) {
+        UItemFragment *Fragment = Source ? CreateItemFragment(this, Source->GetClass(), Source) : nullptr;
+        if (!Fragment) {
+            Result.Status = EMythicItemInitializeStatus::GenerationFailed;
+            Result.DiagnosticCode = TEXT("FragmentAllocationFailed");
+            return Result;
+        }
+        Fragment->SetOwnerItemInstance(this);
+        StagedFragments.Add(Fragment);
+    }
+
+    ItemDefinition = Request.ItemDefinition;
+    ItemLevel = Roll.Level;
+    Quantity = Roll.Quantity;
+    ItemInstanceGuid = Roll.Id;
+    ItemTags = MoveTemp(Roll.Tags);
     ItemFragments = MoveTemp(StagedFragments);
-    if (Request.OwningActor) SetOwner(Request.OwningActor);
     for (UItemFragment *Fragment : ItemFragments) {
-        if (Request.OwningActor) Fragment->SetOwner(Request.OwningActor);
-        if (Fragment != StagedAffixes && Fragment != StagedGem && !Fragment->IsA<USocketsFragment>()
-            && !Fragment->IsA<UTalentFragment>()) {
+        if (auto *Affixes = Cast<UAffixesFragment>(Fragment)) {
+            Affixes->AffixSnapshots.SetOwner(Affixes);
+            Affixes->AffixSnapshots.ReplaceAll(MoveTemp(Roll.Affixes));
+            Affixes->AffixesRuntimeReplicatedData.bCorrupted = false;
+        } else if (auto *Gem = Cast<UMythicGemFragment>(Fragment)) {
+            Gem->GrantedAffixSnapshots.SetOwner(Gem);
+            Gem->GrantedAffixSnapshots.ReplaceAll(MoveTemp(Roll.Grants));
+        } else if (auto *Sockets = Cast<USocketsFragment>(Fragment)) {
+            Sockets->InstallSockets(MoveTemp(Roll.Sockets));
+        } else if (auto *Talents = Cast<UTalentFragment>(Fragment)) {
+            Talents->TalentRuntimeReplicatedData.RolledTalents = MoveTemp(Roll.Talents);
+        } else if (auto *Quality = Cast<UYieldQualityFragment>(Fragment)) {
+            Quality->QualityTier = Request.YieldQualityOverride.Get(Quality->QualityTier);
+        } else if (auto *Food = Cast<UPerishableFragment>(Fragment)) {
+            Food->PerishableRuntimeReplicatedData.AnchorUtcSeconds = Roll.FreshSince;
+        } else if (auto *Condition = Cast<UDurabilityFragment>(Fragment)) {
+            Condition->DurabilityRuntimeReplicatedData.Current = Roll.Durability;
+            Condition->DurabilityRuntimeReplicatedData.bBroken = Condition->GetMaxDurability() > 0 && Roll.Durability == 0;
+        } else if (!Fragment->IsA<UBaitFragment>()) {
             Fragment->OnInstanced(this);
         }
     }
+    if (Request.OwningActor) SetOwner(Request.OwningActor);
 
     UE_LOG(Myth, Verbose, TEXT("Transactionally initialized level %d item %s"), ItemLevel, *GetName());
     Result.Status = EMythicItemInitializeStatus::Success;
@@ -819,14 +843,19 @@ bool UMythicItemInstance::HasTypeTag(FGameplayTag Type) const {
 }
 
 void UMythicItemInstance::AppendTypeTags(FGameplayTagContainer &Out, FGameplayTag Root) const {
-    if (ItemDefinition && (!Root.IsValid() || ItemDefinition->ItemType.MatchesTag(Root))) {
-        Out.AddTag(ItemDefinition->ItemType);
+    AppendTypeTags(Out, Root, ItemDefinition, ItemTags);
+}
+
+void UMythicItemInstance::AppendTypeTags(FGameplayTagContainer &Out, FGameplayTag Root, const UItemDefinition *Definition,
+        const FGameplayTagContainer &Tags) {
+    if (Definition && (!Root.IsValid() || Definition->ItemType.MatchesTag(Root))) {
+        Out.AddTag(Definition->ItemType);
     }
     if (!Root.IsValid()) {
-        Out.AppendTags(ItemTags);
+        Out.AppendTags(Tags);
         return;
     }
-    for (const auto Tag : ItemTags) {
+    for (const auto Tag : Tags) {
         if (Tag.MatchesTag(Root)) Out.AddTag(Tag);
     }
 }

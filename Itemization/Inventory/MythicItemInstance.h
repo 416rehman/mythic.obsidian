@@ -11,7 +11,7 @@
 class UItemFragment;
 class UMythicInventorySlot;
 class UMythicInventoryComponent;
-struct FCompiledAffixProfile;
+struct FMythicItemRoll;
 
 UCLASS(Blueprintable, BlueprintType)
 class MYTHIC_API UMythicItemInstance : public UMythicReplicatedObject {
@@ -20,8 +20,7 @@ class MYTHIC_API UMythicItemInstance : public UMythicReplicatedObject {
     friend class UMythicAppearanceComponent;
     friend class UMythicItemFactorySubsystem;
 
-    FMythicItemInitializeResult InitializeTransactional(const FMythicCreateItemRequest &Request,
-        const FCompiledAffixProfile *OptionalCompiledProfile, class UMythicItemizationDataRegistrySubsystem *Registry);
+    FMythicItemInitializeResult InitializeTransactional(const FMythicCreateItemRequest &Request, FMythicItemRoll &&Roll);
 
     void CommitInventoryBinding(UMythicInventoryComponent *NewInventory, int32 NewSlotIndex);
 
@@ -198,6 +197,8 @@ public:
     /** Read the same definition and runtime tags as GetTypeProbe without owning a second container. */
     bool HasTypeTag(FGameplayTag Type) const;
     void AppendTypeTags(FGameplayTagContainer &Out, FGameplayTag Root = {}) const;
+    static void AppendTypeTags(FGameplayTagContainer &Out, FGameplayTag Root, const UItemDefinition *Definition,
+        const FGameplayTagContainer &Tags);
 
     /** Both sides must carry exactly the same explicit tags at and below Root. Other branches are irrelevant. */
     bool MatchesTypeTags(FGameplayTag Root, const FGameplayTagContainer &Other) const;

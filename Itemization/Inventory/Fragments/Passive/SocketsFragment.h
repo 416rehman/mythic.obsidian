@@ -7,6 +7,7 @@
 #include "SocketsFragment.generated.h"
 
 class UMythicAffixApplicationComponent;
+class UItemDefinition;
 class UMythicItemizationDataRegistrySubsystem;
 
 /**
@@ -82,7 +83,9 @@ public:
 
 private:
     friend class UMythicItemInstance;
-    bool InitializeSockets(const UMythicItemInstance &Item, float Draw);
+    friend struct FMythicItemRoll;
+    bool RollSockets(const UItemDefinition &Definition, int32 Level, float Draw, TArray<FMythicReplicatedSocketItem> &Out) const;
+    void InstallSockets(TArray<FMythicReplicatedSocketItem> &&Rolled);
     bool HasServerAuthority() const;
     UMythicItemizationDataRegistrySubsystem *ResolveRegistry() const;
     bool BuildSocketCandidates(const FGuid &SocketGuid, const FGuid &SourceGemItemGuid,

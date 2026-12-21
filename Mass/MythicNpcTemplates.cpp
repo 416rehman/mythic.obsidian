@@ -378,7 +378,7 @@ void ReleaseAgents(FMassEntityManager& Manager, TConstArrayView<FMassEntityHandl
         auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         const auto Id = Identity.GetEntityId();
         if (Brain) Brain->ReleaseStrike(Id);
-        if (Registry && Identity.GetRoleTag().IsValid() && !Registry->FlushEquipment(Id, true)) {
+        if (Registry && Identity.GetRoleTag().IsValid() && !Registry->CommitEquipment(Id, true)) {
             UE_LOG(LogMass, Error, TEXT("Retaining pending gear wear for %s"), *Id.ToDebugString());
         }
         const auto* Kind = Manager.GetFragmentDataPtr<FMythicHabitatFragment>(Entity);

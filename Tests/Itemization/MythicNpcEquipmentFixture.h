@@ -23,6 +23,7 @@ struct FGuard {
     FMassEntityHandle Entity;
     AMythicNpcHusk *Actor = nullptr;
 
+    bool Spawn(UMythicLivingWorldSubsystem &Living, const FVector &Location);
     UMythicInventoryComponent *Admit(UMythicLivingWorldSubsystem &Living, const FVector &Location);
     bool Die(UMythicLivingWorldSubsystem &Living, FGuid Incident) const;
 };
