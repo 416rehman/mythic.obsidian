@@ -6,7 +6,17 @@
 #include "GameplayTagContainer.h"
 #include "MythicInventoryActionTypes.generated.h"
 
+class UItemDefinition;
 class UMythicInventoryComponent;
+class UMythicItemInstance;
+
+/** Leave Source empty to spend from carried stacks of the definition. */
+struct FMythicItemCharge {
+    const UItemDefinition *Definition;
+    int32 Quantity;
+    const UMythicItemInstance *Source = nullptr;
+    FGameplayTag FailureTag;
+};
 
 /** Closed set of authoritative player-inventory operations exposed through the production request seam. */
 UENUM(BlueprintType)

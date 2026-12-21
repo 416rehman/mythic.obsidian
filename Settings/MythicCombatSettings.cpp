@@ -120,7 +120,6 @@ UMythicCombatSettings::UMythicCombatSettings() {
     MaxDodgeChance = 0.75f;
     ProbabilitySoftCap = 0.5f;
 
-    MaxCooldownReduction = 0.8f;
 
     ResolveStamina.BaseMaxStamina = 100.0f;
     ResolveStamina.ResolveBonusCeiling = 150.0f;
@@ -144,7 +143,6 @@ UMythicCombatSettings::UMythicCombatSettings() {
     RuneGuardShieldEffect = TSoftClassPtr<UGameplayEffect>(
         FSoftObjectPath(TEXT("/Game/Mythic/GAS/Effects/Runes/GE_Rune_Guard_Shield.GE_Rune_Guard_Shield_C")));
 
-    AbilityQueries.MaxPayloadScalar = 20.0f;
     ArmorWearPerHit = 1;
     WeaponWearPerHit = 1;
     MaxOwnedShieldCount = 32;

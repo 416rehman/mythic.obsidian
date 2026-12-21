@@ -149,9 +149,12 @@ struct FNative {
 
     void Spend(int32 Index, FRecord &Out) const {
         const auto &Info = Owners[Index];
-        for (bool &Admitted : Out.Admitted) Admitted = Payment->CheckCost(nullptr, {}, &Info, nullptr);
+        FMythicAbilityPayment Price;
+        float Paid = 0.f;
+        if (!Payment->AddTo(Price, nullptr, 1)) return;
+        for (bool &Admitted : Out.Admitted) Admitted = Price.CanPay(Info);
         for (int32 I = 0; I < Attempts; ++I) {
-            if (Out.Admitted[I]) Payment->ApplyCost(nullptr, {}, &Info, {});
+            if (Out.Admitted[I]) Price.Pay(Info, nullptr, Paid);
             Out.Remaining[I] = Info.AbilitySystemComponent->GetNumericAttribute(FLife::GetHealthAttribute());
         }
     }
@@ -159,7 +162,7 @@ struct FNative {
 
 bool Compare(FAutomationTestBase &Test, FCohort &Group, const UMythicItemizationDataRegistrySubsystem &Registry) {
     const auto &Settings = UMythicCombatSettings::Get();
-    const float Fraction = FMath::Min(Settings.DefaultHealthCostFraction, Settings.MaxHealthCostFraction);
+    const float Fraction = Settings.DefaultHealthCostFraction;
     const int32 Held = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Group.Fixture.World->GetNetMode());
     int32 Count = Held + 1;
     int32 Repeats = 3;

@@ -12,6 +12,7 @@
 #include "MythicItemInstance.h"
 #include "MythicItemFactorySubsystem.h"
 #include "Misc/ScopeExit.h"
+#include "Itemization/InventoryProviderInterface.h"
 #include "Itemization/MythicLootSettings.h"
 #include "Itemization/MythicDataAsset.h"
 #include "Itemization/MythicTags_Inventory.h"
@@ -944,11 +945,54 @@ int32 UMythicInventoryComponent::CountCarriedCurrency(const AMythicPlayerControl
     return static_cast<int32>(FMath::Min<int64>(Total, MAX_int32));
 }
 
+bool UMythicInventoryComponent::TrySpendItems(AActor &Owner, TConstArrayView<FMythicItemCharge> Costs, bool bCommit, int32 *Failed) {
+    if (Costs.IsEmpty()) return true;
+    const auto *Provider = Cast<IInventoryProviderInterface>(&Owner);
+    if (!Provider || IsOwnerMutationFrozen(&Owner) || (bCommit && !Owner.HasAuthority())) return false;
+    const auto Inventories = Provider->GetInventoryView();
+    TArray<FStagedSlotMutation, TInlineAllocator<2>> Plan;
+
+    // Reserve the granting stack first. A general ingredient may use only what remains.
+    for (bool bExact : {true, false}) {
+        for (int32 I = 0; I < Costs.Num(); ++I) {
+            const auto &Cost = Costs[I];
+            if (bExact != (Cost.Source != nullptr)) continue;
+            int32 Remaining = Cost.Quantity;
+            for (auto *Inventory : Inventories) {
+                if (Remaining <= 0) break;
+                if (!IsValid(Inventory) || Inventory->GetOwner() != &Owner) continue;
+                for (int32 SlotIndex = 0; SlotIndex < Inventory->Slots.Num() && Remaining > 0; ++SlotIndex) {
+                    const auto &Slot = Inventory->Slots.Items[SlotIndex];
+                    auto *Item = Slot.SlottedItemInstance.Get();
+                    if (!IsValid(Item) || Item->GetItemDefinition() != Cost.Definition || IsItemMutationFrozen(Item)) continue;
+                    if (bExact ? Item != Cost.Source : Slot.SlotDomain != EMythicInventorySlotDomain::Carried || !Slot.bCanPlayerTake) continue;
+                    auto *Change = Plan.FindByPredicate([Item](const auto &Entry) { return Entry.ExpectedItem == Item; });
+                    const int32 Available = Change ? Change->ProposedQuantity : Item->GetStacks();
+                    if (Available <= 0) continue;
+                    const int32 Used = FMath::Min(Available, Remaining);
+                    if (!Change) Change = &Plan.Add_GetRef(FStagedSlotMutation{Inventory, SlotIndex, Item});
+                    Change->ProposedQuantity = Available - Used;
+                    Change->ProposedItem = Change->ProposedQuantity ? Item : nullptr;
+                    Remaining -= Used;
+                }
+            }
+            if (!IsValid(Cost.Definition) || Remaining != 0) {
+                if (Failed) *Failed = I;
+                return false;
+            }
+        }
+    }
+    return !bCommit || Plan.IsEmpty() || Plan[0].Inventory->CommitRetiringItems(Plan);
+}
+
 bool UMythicInventoryComponent::TryChangeCarriedCurrency(AMythicPlayerController &Player, UItemDefinition &Definition, int32 Delta) {
     if (!Player.HasAuthority() || !Delta || Delta == MIN_int32 || !Definition.ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY)
         || Definition.StackSizeMax <= 0 || IsOwnerMutationFrozen(&Player) || IsOwnerUseInProgress(&Player)) return false;
-    const bool bCredit = Delta > 0;
-    int32 Remaining = FMath::Abs(Delta);
+    if (Delta < 0) {
+        const FMythicItemCharge Debit{&Definition, -Delta};
+        return TrySpendItems(Player, MakeArrayView(&Debit, 1), true);
+    }
+    int32 Remaining = Delta;
     TArray<FStagedSlotMutation, TInlineAllocator<2>> Plan;
     TArray<UMythicItemInstance *, TInlineAllocator<1>> Coins;
     ON_SCOPE_EXIT {
@@ -971,8 +1015,8 @@ bool UMythicInventoryComponent::TryChangeCarriedCurrency(AMythicPlayerController
     };
 
     // Use the same stack compatibility check as pickup. Nothing enters the world on a full purse.
-    UMythicItemInstance *Incoming = bCredit ? CreateStack() : nullptr;
-    if (bCredit && !Incoming) return false;
+    UMythicItemInstance *Incoming = CreateStack();
+    if (!Incoming) return false;
     const auto Inventories = Player.GetInventorySnapshot();
     for (UMythicInventoryComponent *Inventory : Inventories) {
         if (!IsValid(Inventory) || Inventory->GetOwner() != &Player) continue;
@@ -981,16 +1025,15 @@ bool UMythicInventoryComponent::TryChangeCarriedCurrency(AMythicPlayerController
             auto *Item = Slot.SlottedItemInstance.Get();
             if (Slot.SlotDomain != EMythicInventorySlotDomain::Carried || !Slot.bCanPlayerTake
                 || !Item || Item->GetItemDefinition() != &Definition || Item->GetStacks() <= 0) continue;
-            const int32 Available = bCredit ? GetStackMergeCapacity(*Incoming, Item) : Item->GetStacks();
+            const int32 Available = GetStackMergeCapacity(*Incoming, Item);
             if (Available <= 0) continue;
             const int32 Amount = FMath::Min(Remaining, Available);
-            const int32 Next = Item->GetStacks() + (bCredit ? Amount : -Amount);
-            Plan.Add({Inventory, Index, Item, Next ? Item : nullptr, Next});
+            Plan.Add({Inventory, Index, Item, Item, Item->GetStacks() + Amount});
             Remaining -= Amount;
         }
     }
 
-    if (bCredit && Remaining) {
+    if (Remaining) {
         for (UMythicInventoryComponent *Inventory : Inventories) {
             if (!IsValid(Inventory) || Inventory->GetOwner() != &Player) continue;
             for (int32 Index = 0; Index < Inventory->Slots.Num() && Remaining; ++Index) {

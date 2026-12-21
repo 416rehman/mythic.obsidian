@@ -251,10 +251,6 @@ struct FMythicAbilityQueryBounds {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "0", ClampMax = "360", Units = "deg"))
     float PartyAngle = 0.f;
 
-    /** Maximum multiplier applied by script-driven ability payloads, zero or higher. Raising it allows stronger payload scaling; lowering it caps accidental multipliers in MythicGA_AbilityWindow. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "0.0"))
-    float MaxPayloadScalar = 0.f;
-
     float ClampRadius(float Requested) const { return FMath::Clamp(Requested, Radius.Min, Radius.Max); }
     bool InReach(const FVector &Origin, const FVector &Point) const {
         return FVector::DistSquared(Origin, Point) <= FMath::Square(Reach);
@@ -710,10 +706,6 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Health Costs", meta = (ClampMin = "0", ClampMax = "1"))
     float DefaultHealthCostFraction;
 
-    /** Highest fraction of maximum health an ability may spend, from zero to one. Lower values reduce costly casts. A payment must always leave the caster alive. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Health Costs", meta = (ClampMin = "0", ClampMax = "1"))
-    float MaxHealthCostFraction;
-
     void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
     UClass *HealthPaymentEffect() const;
 
@@ -787,13 +779,6 @@ public:
      */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Probability", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float ProbabilitySoftCap;
-
-    /**
-     * Most of a cooldown that stacked cooldown reduction may remove, as a [0,1] fraction. It is the safety ceiling
-     * that keeps a deep reduction build off a degenerate zero-duration cooldown.
-     */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Cooldown", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float MaxCooldownReduction;
 
     /** How Resolve buys MaxStamina; see the struct for the curve it describes. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Stamina")

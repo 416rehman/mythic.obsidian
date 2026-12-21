@@ -48,7 +48,6 @@ class MYTHIC_API UMythicGameplayAbility : public UGameplayAbility {
     GENERATED_BODY()
 
     friend class FMythicHarmScope;
-    friend class UMythicAbilityCost_Stamina;
     mutable float StaminaPaid = 0.f;
     mutable FMythicHarmScope *ActiveHarmScope = nullptr;
     mutable TOptional<bool> bHasGrantHooks;
@@ -244,7 +243,7 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Ability Activation")
     EMythicAbilityActivationGroup ActivationGroup;
 
-    // Additional costs that must be paid to activate this ability
+    /** Combine all prices for each resource. Every resource must cover its total before the ability can start. */
     UPROPERTY(EditDefaultsOnly, Instanced, Category = Costs)
     TArray<TObjectPtr<UMythicAbilityCost>> AdditionalCosts;
 

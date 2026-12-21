@@ -215,6 +215,7 @@ public:
 
     static int32 CountCarriedCurrency(const AMythicPlayerController &Player, const UItemDefinition &Definition);
     static bool TryChangeCarriedCurrency(AMythicPlayerController &Player, UItemDefinition &Definition, int32 Delta);
+    static bool TrySpendItems(AActor &Owner, TConstArrayView<FMythicItemCharge> Costs, bool bCommit, int32 *Failed = nullptr);
 
     UMythicInventoryComponent(const FObjectInitializer &OI);
 

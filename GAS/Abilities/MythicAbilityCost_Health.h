@@ -9,7 +9,7 @@ class MYTHIC_API UMythicAbilityCost_Health : public UMythicAbilityCost {
 public:
     UMythicAbilityCost_Health();
 
-    /** Fraction of maximum health spent, from zero to one. Higher values leave less health. Mythic Combat caps every cost. */
+    /** Fraction of maximum health spent, from zero to one. Higher values leave less health. The total must leave the caster alive. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cost", meta = (ClampMin = "0", ClampMax = "1"))
     float MaxHealthFraction;
 
@@ -18,10 +18,5 @@ public:
     FGameplayTag FractionParameter;
 
     static bool CanSpend(float Health, float Cost);
-    virtual bool CheckCost(const UMythicGameplayAbility* Ability,FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,FGameplayTagContainer* OptionalRelevantTags) const override;
-    virtual double SecondsUntilCostChanges(const UMythicGameplayAbility *Ability, FGameplayAbilitySpecHandle Handle,
-                                           const FGameplayAbilityActorInfo *ActorInfo) const override;
-    virtual void ApplyCost(const UMythicGameplayAbility* Ability,FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,FGameplayAbilityActivationInfo ActivationInfo) override;
-private:
-    float ResolveFraction(const UMythicGameplayAbility* Ability) const;
+    virtual bool AddTo(FMythicAbilityPayment &Price, const UMythicGameplayAbility *Ability, int32 Level) const override;
 };

@@ -6,17 +6,8 @@
 #include "ScalableFloat.h"
 #include "GameplayTagContainer.h"
 #include "Itemization/Inventory/ItemDefinition.h"
-#include "Templates/SubclassOf.h"
 
 #include "MythicAbilityCost_InventoryItem.generated.h"
-
-struct FGameplayAbilityActivationInfo;
-struct FGameplayAbilitySpecHandle;
-
-class UMythicGameplayAbility;
-class UObject;
-struct FGameplayAbilityActorInfo;
-struct FGameplayTagContainer;
 
 UCLASS(meta=(DisplayName="Inventory Item"))
 class UMythicAbilityCost_InventoryItem : public UMythicAbilityCost {
@@ -25,13 +16,10 @@ class UMythicAbilityCost_InventoryItem : public UMythicAbilityCost {
 public:
     UMythicAbilityCost_InventoryItem();
 
-    virtual bool CheckCost(const UMythicGameplayAbility *Ability, const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
-                           FGameplayTagContainer *OptionalRelevantTags) const override;
-    virtual void ApplyCost(const UMythicGameplayAbility *Ability, const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
-                           const FGameplayAbilityActivationInfo ActivationInfo) override;
+    virtual bool AddTo(FMythicAbilityPayment &Price, const UMythicGameplayAbility *Ability, int32 Level) const override;
 
 protected:
-    /** How much of the item to spend (keyed on ability level) */
+    /** Whole carried items spent per activation at each level. A higher count requires more items of this type. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=AbilityCost)
     FScalableFloat Quantity;
 
@@ -39,7 +27,7 @@ protected:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=AbilityCost)
     UItemDefinition *ItemDefinition;
 
-    /** Tag sent back when the cost cannot be paid (drives "out of item" feedback). Mirrors the Stamina/ItemStack siblings. */
+    /** Message the HUD shows when the character lacks these items. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=AbilityCost)
     FGameplayTag FailureTag;
 };

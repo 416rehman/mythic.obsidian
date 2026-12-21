@@ -48,9 +48,22 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
         TestEqual(TEXT("cancelled validation awards no use"),Skills->GetSkillUses(Definition),0);
         TestEqual(TEXT("cancelled validation emits no begin"),Begins,0);
     }
-    TestTrue(TEXT("same real cast activates after the source state becomes safe"),TryActivateTestWindow(*ASC, Spec->Handle));
+    Window->AdditionalCosts.Add(NewObject<UMythicAbilityCost_Stamina>(Window));
+    if (!Vitals->AdjustStamina(-85.f)) return false;
+    FGameplayTagContainer Failure;
+    TestFalse(TEXT("two ten-point requirements cannot each use the same fifteen stamina"),
+              Window->CheckCost(Spec->Handle, ASC->AbilityActorInfo.Get(), &Failure));
+    TestTrue(TEXT("the HUD receives the cost failure"), Failure.HasTagExact(NOTIFY_ABILITY_ACTIVATION_FAILED_COST));
+    TryActivateTestWindow(*ASC, Spec->Handle);
+    TestFalse(TEXT("an unaffordable cast stays inactive"), Window->IsWindowAuthority() || Spec->IsActive());
+    TestEqual(TEXT("no part of the price was charged"), Vitals->GetCurrentStamina(), 15.f);
+    TestEqual(TEXT("the rejected cast has no cooldown"), Skills->GetCooldownRemaining(Definition), 0.f);
+    TestEqual(TEXT("the HUD waits for the entire price"), Window->SecondsUntilCostChanges(Spec->Handle, ASC->AbilityActorInfo.Get()),
+              Vitals->SecondsUntilStaminaCostChanges(20.f));
+    if (!Vitals->AdjustStamina(85.f)) return false;
+    TestTrue(TEXT("the same cast starts when funded"), TryActivateTestWindow(*ASC, Spec->Handle));
     TestTrue(TEXT("healthy control commits through production window"),Window->IsWindowAuthority());
-    TestEqual(TEXT("healthy control pays the authored native stamina cost exactly once"),Vitals->GetCurrentStamina(),90.0f);
+    TestEqual(TEXT("the cast pays the combined price once"), Vitals->GetCurrentStamina(), 80.f);
     TestTrue(TEXT("healthy control starts cooldown"),Skills->GetCooldownRemaining(Definition)>0);
     TestEqual(TEXT("healthy control records one practice use"),Skills->GetSkillUses(Definition),1);
     TestEqual(TEXT("healthy control publishes one begin"),Begins,1);

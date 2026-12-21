@@ -1092,8 +1092,8 @@ double UMythicLifeComponent::SecondsUntilStaminaCostChanges(float Cost) const {
 float UMythicLifeComponent::EffectiveCooldownReduction(const UAbilitySystemComponent *System) {
     const auto *Utility = System ? System->GetSet<UMythicAttributeSet_Utility>() : nullptr;
     if (!Utility) return 0.f;
-    const float Ceiling = FMath::Min(Utility->GetMaxCooldownReduction(), GetDefault<UMythicCombatSettings>()->MaxCooldownReduction);
-    return FMath::Clamp(Utility->GetCooldownReduction(), 0.f, FMath::Clamp(Ceiling, 0.f, 1.f));
+    const float Ceiling = FMath::Clamp(Utility->GetMaxCooldownReduction(), 0.f, 1.f);
+    return FMath::Clamp(Utility->GetCooldownReduction(), 0.f, Ceiling);
 }
 
 bool UMythicLifeComponent::TrySpendStamina(float Cost) {

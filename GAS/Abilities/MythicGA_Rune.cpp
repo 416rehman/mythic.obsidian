@@ -758,14 +758,15 @@ float UMythicGA_Rune::GetSkillStaminaCost(UMythicGA_Skill *Skill) const {
     if (!Skill) {
         return 0.0f;
     }
-    float Raw = 0.f;
+    FMassAbilityPrice Raw;
     for (const auto &Cost : Skill->AdditionalCosts) {
-        if (const auto *Stamina = Cast<UMythicAbilityCost_Stamina>(Cost)) Raw += Stamina->AtLevel(Skill->GetAbilityLevel());
+        const auto *Stamina = Cast<UMythicAbilityCost_Stamina>(Cost);
+        if (Stamina && !Raw.Add(Stamina->AtLevel(Skill->GetAbilityLevel()))) return 0.f;
     }
-    if (Raw <= 0.f) return 0.f;
+    if (Raw.Total() == 0.f) return 0.f;
     const auto *ASC = GetAbilitySystemComponentFromActorInfo();
     const auto *Utility = ASC ? ASC->GetSet<UMythicAttributeSet_Utility>() : nullptr;
-    return FMythicLifeRules::EffectiveStaminaCost(Raw, Utility ? Utility->GetStaminaCostReduction() : 0.f);
+    return FMythicLifeRules::EffectiveStaminaCost(Raw.Total(), Utility ? Utility->GetStaminaCostReduction() : 0.f);
 }
 
 void UMythicGA_Rune::DeferToNextTick(FMythicRuneDeferredDelegate Callback) {

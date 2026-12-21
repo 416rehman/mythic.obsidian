@@ -7,13 +7,6 @@
 #include "ScalableFloat.h"
 #include "MythicAbilityCost_ItemStack.generated.h"
 
-struct FGameplayAbilityActivationInfo;
-struct FGameplayAbilitySpecHandle;
-
-class UMythicGameplayAbility;
-class UObject;
-struct FGameplayAbilityActorInfo;
-
 UCLASS(meta=(DisplayName="Item Stack"))
 class UMythicAbilityCost_ItemTagStack : public UMythicAbilityCost {
     GENERATED_BODY()
@@ -21,13 +14,10 @@ class UMythicAbilityCost_ItemTagStack : public UMythicAbilityCost {
 public:
     UMythicAbilityCost_ItemTagStack();
 
-    virtual bool CheckCost(const UMythicGameplayAbility *Ability, const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
-                           FGameplayTagContainer *OptionalRelevantTags) const override;
-    virtual void ApplyCost(const UMythicGameplayAbility *Ability, const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
-                           const FGameplayAbilityActivationInfo ActivationInfo) override;
+    virtual bool AddTo(FMythicAbilityPayment &Price, const UMythicGameplayAbility *Ability, int32 Level) const override;
 
 protected:
-    /** How much of the tag to spend (keyed on ability level) */
+    /** Whole units spent from the granting stack at each level. Larger amounts require a fuller stack. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Costs)
     FScalableFloat Quantity;
 

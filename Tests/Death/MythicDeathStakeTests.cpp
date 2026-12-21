@@ -13,6 +13,7 @@
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/ItemizationSubsystem.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicSessionPartySubsystem.h"
@@ -188,6 +189,25 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
         const int32 Start = Items->DeathStake.MinStake;
         if (!Test.TestTrue(TEXT("the factory supplies a real purse"), Escrow && Start > 0 && Change(Start))) return;
         const int32 Initial = Balance();
+
+        const UMythicItemInstance *Coin = nullptr;
+        for (auto *Inventory : Owner->GetInventoryView()) {
+            if (!Inventory || Inventory->GetOwner() != Owner) continue;
+            for (const auto &Slot : Inventory->GetAllSlots()) {
+                auto *Item = Slot.SlottedItemInstance.Get();
+                if (Item && Item->GetItemDefinition() == Gold) Coin = Item;
+            }
+        }
+        if (!Test.TestNotNull(TEXT("the granting stack exists"), Coin)) return;
+        const FMythicItemCharge Costs[] = {{Gold, Initial}, {Gold, 1, Coin}};
+        if (!Test.TestFalse(TEXT("two prices cannot spend the same coin"), UMythicInventoryComponent::TrySpendItems(*Owner, Costs, true))
+            || !Test.TestEqual(TEXT("an uncovered price keeps the purse intact"), Balance(), Initial)
+            || !Change(1)
+            || !Test.TestTrue(TEXT("the exact source takes priority"), UMythicInventoryComponent::TrySpendItems(*Owner, Costs, false))
+            || !Test.TestEqual(TEXT("a preview leaves every coin in place"), Balance(), Initial + 1)
+            || !Test.TestTrue(TEXT("both costs commit together"), UMythicInventoryComponent::TrySpendItems(*Owner, Costs, true))
+            || !Test.TestEqual(TEXT("the granting stack and carried cost both paid"), Balance(), 0)
+            || !Change(Initial)) return;
         FMythicEntityId Receipt;
         if (!Test.TestTrue(TEXT("a death reserves carried gold"), Escrow->ReserveDeathStake(FTransform::Identity, &Receipt)
                           && Receipt.IsValid())) return;

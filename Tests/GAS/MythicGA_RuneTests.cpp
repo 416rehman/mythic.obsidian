@@ -339,9 +339,10 @@ bool FMythicRuneCooldownReductionTest::RunTest(const FString &Parameters) {
     Rune->StartRuneCooldown(100.0f);
     TestTrue(TEXT("without reduction the cooldown is the full hundred"), FMath::IsNearlyEqual(Rune->GetRuneCooldownRemaining(), 100.0f, 0.05f));
 
-    AddInfo(FString::Printf(TEXT("attribute ceiling %.2f, authored ceiling %.2f"),
-                            ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetMaxCooldownReductionAttribute()),
-                            GetDefault<UMythicCombatSettings>()->MaxCooldownReduction));
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxCooldownReductionAttribute(), 0.9f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCooldownReductionAttribute(), 0.95f);
+    Rune->StartRuneCooldown(100.f);
+    TestTrue(TEXT("the owner's maximum reduction controls the rune"), FMath::IsNearlyEqual(Rune->GetRuneCooldownRemaining(), 10.f, 0.05f));
     return true;
 }
 
@@ -695,9 +696,11 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
             && Payments.Pay(Balance, Rules.Settle(Cost, 0.f, Settings->MinChipDamage, Balance.GetShield()));
     };
 
-    if (!TestTrue(TEXT("the current balance covers the price"), Payment->CheckCost(nullptr, {}, &Info, nullptr))) return false;
+    FMythicAbilityPayment Price;
+    float Paid = 0.f;
+    if (!TestTrue(TEXT("the current balance covers the price"), Payment->AddTo(Price, nullptr, 1) && Price.CanPay(Info))) return false;
     const int32 Strikes = Pawn->GetCachedLife()->GetStrikeCount();
-    Payment->ApplyCost(nullptr, {}, &Info, {});
+    if (!TestTrue(TEXT("the authority pays the price"), Price.Pay(Info, nullptr, Paid))) return false;
     if (!TestTrue(TEXT("Pay from the same actorless balance"), Spend())) return false;
     TestEqual(TEXT("Health price agrees with GAS"), Balance.GetHealth(), RuneAbilityTestHealthOf(ASC));
     TestEqual(TEXT("Shield agrees with GAS"), Balance.GetShield(), RuneAbilityTestShield(ASC));
@@ -708,9 +711,16 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
     if (!Payments.Initialize(Balance, Cost, Maximum)) return false;
     TestFalse(TEXT("Reject an unaffordable commitment"), Spend());
     TestEqual(TEXT("Rejection leaves the balance intact"), Balance.GetHealth(), Cost);
-    TestFalse(TEXT("the last health cannot be spent"), Payment->CheckCost(nullptr, {}, &Info, nullptr));
-    Payment->ApplyCost(nullptr, {}, &Info, {});
+    TestFalse(TEXT("the last health cannot be spent"), Price.CanPay(Info));
+    TestFalse(TEXT("an old admission cannot pay twice"), Price.Pay(Info, nullptr, Paid));
     TestEqual(TEXT("a stale activation cannot kill its caster"), RuneAbilityTestHealthOf(ASC), Cost);
+
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), Cost * 2.f);
+    TestTrue(TEXT("one price is affordable with twice the cost"), Price.CanPay(Info));
+    if (!Payment->AddTo(Price, nullptr, 1)) return false;
+    TestFalse(TEXT("both prices must leave the caster alive"), Price.CanPay(Info));
+    TestFalse(TEXT("a combined health price cannot partially commit"), Price.Pay(Info, nullptr, Paid));
+    TestEqual(TEXT("neither part was debited"), RuneAbilityTestHealthOf(ASC), Cost * 2.f);
     return true;
 }
 

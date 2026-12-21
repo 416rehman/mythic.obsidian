@@ -24,46 +24,7 @@ UMythicAbilityCost_ItemTagStack::UMythicAbilityCost_ItemTagStack() {
     FailureTag = NOTIFY_ABILITY_ACTIVATION_FAILED_COST;
 }
 
-bool UMythicAbilityCost_ItemTagStack::CheckCost(const UMythicGameplayAbility *Ability, const FGameplayAbilitySpecHandle Handle,
-                                                const FGameplayAbilityActorInfo *ActorInfo, FGameplayTagContainer *OptionalRelevantTags) const {
-    if (!Ability) {
-        return false;
-    }
-
-    auto ItemInstance = StackCostSource(Ability);
-    if (!ItemInstance) {
-        return false;
-    }
-
-    const int32 AbilityLevel = Ability->GetAbilityLevel(Handle, ActorInfo);
-
-    const float NumStacksReal = Quantity.GetValueAtLevel(AbilityLevel);
-    const int32 NumStacks = FMath::TruncToInt(NumStacksReal);
-    const bool bCanApplyCost = ItemInstance->GetStacks() >= NumStacks;
-
-    if (!bCanApplyCost && OptionalRelevantTags && FailureTag.IsValid()) {
-        OptionalRelevantTags->AddTag(FailureTag);
-    }
-
-    return bCanApplyCost;
-}
-
-void UMythicAbilityCost_ItemTagStack::ApplyCost(const UMythicGameplayAbility *Ability, const FGameplayAbilitySpecHandle Handle,
-                                                const FGameplayAbilityActorInfo *ActorInfo, const FGameplayAbilityActivationInfo ActivationInfo) {
-    if (!ActorInfo->IsNetAuthority()) {
-        return;
-    }
-    if (!Ability) {
-        return;
-    }
-    auto ItemInstance = StackCostSource(Ability);
-    if (!ItemInstance) {
-        return;
-    }
-
-    const int32 AbilityLevel = Ability->GetAbilityLevel(Handle, ActorInfo);
-    const float NumStacksReal = Quantity.GetValueAtLevel(AbilityLevel);
-    const int32 NumStacks = FMath::TruncToInt(NumStacksReal);
-
-    ItemInstance->ConsumeItem(NumStacks);
+bool UMythicAbilityCost_ItemTagStack::AddTo(FMythicAbilityPayment &Price, const UMythicGameplayAbility *Ability, int32 Level) const {
+    const auto *Item = StackCostSource(Ability);
+    return IsValid(Item) && Price.AddItem(Item->GetItemDefinition(), Item, Quantity.GetValueAtLevel(Level), FailureTag);
 }

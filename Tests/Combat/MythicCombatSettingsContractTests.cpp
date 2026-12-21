@@ -33,7 +33,6 @@ TArray<FMythicMovedValue> MovedValues(const UMythicCombatSettings &Settings) {
         {TEXT("StatusBuildupPerProc"), Settings.StatusBuildupPerProc, 25.0f},
         {TEXT("MaxDodgeChance"), Settings.MaxDodgeChance, 0.75f},
         {TEXT("ProbabilitySoftCap"), Settings.ProbabilitySoftCap, 0.5f},
-        {TEXT("MaxCooldownReduction"), Settings.MaxCooldownReduction, 0.8f},
         {TEXT("MaxStatusResistance"), Settings.MaxStatusResistance, 1.0f},
     };
 }
@@ -50,7 +49,6 @@ const TCHAR *const VacatedGameStateProperties[] = {
     TEXT("StatusBuildupPerProc"),
     TEXT("MaxDodgeChance"),
     TEXT("ProbabilitySoftCap"),
-    TEXT("MaxCooldownReduction"),
 };
 }
 
@@ -126,7 +124,6 @@ bool FMythicCombatSettingsInvariantsTest::RunTest(const FString &Parameters) {
     const FMythicNamedValue Ceilings[] = {
         {TEXT("MaxDodgeChance"), Settings.MaxDodgeChance},
         {TEXT("ProbabilitySoftCap"), Settings.ProbabilitySoftCap},
-        {TEXT("MaxCooldownReduction"), Settings.MaxCooldownReduction},
         {TEXT("MaxStatusResistance"), Settings.MaxStatusResistance},
     };
     for (const FMythicNamedValue &Ceiling : Ceilings) {

@@ -678,7 +678,7 @@ void UMythicGA_AbilityWindow::ApplyAbilityPayload(AActor *Target, FName Row, flo
         Source = Spec.EffectContextHandle;
         auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Source);
         if (!Context) return;
-        Context->SetBonusDamageMultiplier(FMath::Min(Scalar, Bounds.MaxPayloadScalar));
+        Context->SetBonusDamageMultiplier(Scalar);
         AddTargetsToDamageContainerSpec(Spec, {}, TArray<AActor *>{Target});
         ApplyDamageContainerSpec(Spec);
     }
