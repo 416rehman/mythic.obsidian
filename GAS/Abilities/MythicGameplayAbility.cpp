@@ -1027,17 +1027,9 @@ AMythicPlayerController *UMythicGameplayAbility::GetMythicPlayerControllerFromAc
 }
 
 float UMythicGameplayAbility::GetClampedAttackSpeedPlayRate() const {
-    // AttackSpeed is a bonus fraction that defaults to zero, so the play rate is one plus the bonus.
-    float PlayRate = 1.0f;
-
-    if (UAbilitySystemComponent *ASC = GetAbilitySystemComponentFromActorInfo()) {
-        if (const UMythicAttributeSet_Offense *Offense = ASC->GetSet<UMythicAttributeSet_Offense>()) {
-            PlayRate = 1.0f + Offense->GetAttackSpeed();
-        }
-    }
-
-    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
-    return ComputeAttackSpeedPlayRate(PlayRate - 1.0f, Settings->MinAttackSpeedPlayRate, Settings->MaxAttackSpeedPlayRate);
+    const auto *System = GetAbilitySystemComponentFromActorInfo();
+    const auto *Offense = System ? System->GetSet<UMythicAttributeSet_Offense>() : nullptr;
+    return GetDefault<UMythicCombatSettings>()->AttackPlayRate(Offense ? Offense->GetAttackSpeed() : 0.f);
 }
 
 FName UMythicGameplayAbility::SelectAttackMontageSection(
@@ -1062,19 +1054,6 @@ FName UMythicGameplayAbility::SelectAttackMontageSection(
     return SectionNames.IsValidIndex(SectionIndex)
         ? SectionNames[SectionIndex]
         : NAME_None;
-}
-
-float UMythicGameplayAbility::ComputeAttackSpeedPlayRate(float AttackSpeedBonus, float MinRate, float MaxRate) {
-    const float Floor = FMath::Max(KINDA_SMALL_NUMBER, MinRate);
-    // FMath::Clamp returns the ceiling for a NaN input, so the old ceiling was this path's only sanitiser.
-    // Without a ceiling nothing else bounds Offense.AttackSpeed, and a NaN rate stalls PlayMontageAndWait forever.
-    if (!FMath::IsFinite(AttackSpeedBonus)) {
-        return Floor;
-    }
-    const float Rate = FMath::Max(Floor, 1.0f + AttackSpeedBonus);
-    // Exactly zero is the authored "no ceiling". Any other non-positive value is corrupt rather than deliberate,
-    // and still repairs to the floor the way an inverted band always has.
-    return MaxRate == 0.0f ? Rate : FMath::Min(Rate, FMath::Max(Floor, MaxRate));
 }
 
 const FGameplayTagContainer &UMythicGameplayAbility::GetCachedAbilityContextTags(

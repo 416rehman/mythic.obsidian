@@ -5,7 +5,6 @@
 #include "Mythic.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Replication/MythicNpcReplication.h"
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "GAS/Combat/MythicCombatOutcomes.h"
@@ -43,7 +42,7 @@ bool FMythicResidentGear::ReadItem(UMythicItemInstance &Item, const FMythicInven
     }
     if (bMainHand && Attack) {
         const auto *Template = UAttackFragment::FindPrimaryOnDefinition(Item.GetItemDefinition());
-        if (Template && Template->AttackConfig.TriggerAbility && MythicWeaponAction::MatchesDefinition(Attack)
+        if (Template && MythicWeaponAction::MatchesDefinition(Attack)
             && Template->ResolveRuntimeAttackContract()) {
             Weapon = Template;
             WeaponId = Id;

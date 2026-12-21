@@ -11,8 +11,6 @@
 #include "Components/PrimitiveComponent.h"
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -525,11 +523,12 @@ struct FProfile {
         return Out.MaxHealth > 0.f && Out.Shield.Value >= 0.f && Values[Armor].Current >= 0.f && Values[Incoming].Current >= 0.f;
     }
 
-    bool ApplyAction(FCombatant &Row, const FGameplayTagContainer &Facets, const FGameplayTagContainer &WeaponTags) {
+    bool ApplyAction(FCombatant &Row, const FGameplayTagContainer &Facets,
+            const FGameplayTagContainer &AbilityTags = FGameplayTagContainer::EmptyContainer) {
         if (!Row.Gear || !Row.Gear->bHasActions) return true;
         TMap<FGameplayAttribute, float> Bases;
-        if (!UMythicAffixApplicationComponent::ResolveActionEquipmentBases(Row.Gear->Stats, WeaponTags,
-                Facets, Row.Tags, Bases) || !Begin(Row, Row.Attributes)) return false;
+        if (!UMythicAffixApplicationComponent::ResolveActionEquipmentBases(Row.Gear->Stats, Facets,
+                AbilityTags, Row.Tags, Bases) || !Begin(Row, Row.Attributes)) return false;
         for (const auto &Pair : Bases) {
             const auto *Slot = Slots.Find(Pair.Key);
             if (!Slot) return false;
@@ -661,23 +660,17 @@ bool FCombat::Prepare() {
     return true;
 }
 
-int32 FCombat::BindWeapon(const UAttackFragment &Weapon, int32 Variant, FWeaponActions &Binding) {
+int32 FCombat::BindWeapon(const UAttackFragment &Weapon, int32 Variant) {
     const auto *Montage = Weapon.AttackConfig.AttackMontage.Get();
     if (!Montage || Variant < 0 || Variant >= Montage->GetNumSections()) return INDEX_NONE;
-    auto &Variants = Binding.Variants;
-    if (Variants.IsEmpty()) {
-        const auto *Ability = Weapon.AttackConfig.TriggerAbility.GetDefaultObject();
-        if (!Ability) return INDEX_NONE;
-        Binding.Facets = Ability->GetAssetTags();
-        Variants.Init(INDEX_NONE, Montage->GetNumSections());
-    }
+    auto &Variants = WeaponActions.FindOrAdd(&Weapon);
+    if (Variants.IsEmpty()) Variants.Init(INDEX_NONE, Montage->GetNumSections());
     if (!Variants.IsValidIndex(Variant)) return INDEX_NONE;
     auto &Index = Variants[Variant];
     if (Index != INDEX_NONE) return Index;
     const auto *Section = Weapon.GetRuntimeSection(Montage->GetSectionName(Variant));
     if (!Section || Section->AuthorizedHitSamples.IsEmpty()) return INDEX_NONE;
     FMassAbilityActionSpec Spec;
-    Spec.Tags = Binding.Facets;
     Weapon.AppendActionFacets(Spec.Tags);
     Spec.PlayRate.Value = PlayRate;
     Spec.Duration.Fixed = Section->DurationSeconds;
@@ -917,12 +910,9 @@ bool FCombat::Start(FMassEntityManager &Manager, FMassEntityHandle Entity, const
         Variant = Choice.RandHelper(Montage->GetNumSections());
         Strike.Weapon = Gear.WeaponId;
         Strike.Section = Montage->GetSectionName(Variant);
-        auto &Binding = WeaponActions.FindOrAdd(Weapon);
-        Action = BindWeapon(*Weapon, Variant, Binding);
-        if (Action == INDEX_NONE || !Attacking->Profile->ApplyAction(*Attacking, Binding.Facets, Gear.WeaponTags)) return false;
-        const auto *Settings = GetDefault<UMythicCombatSettings>();
-        Rate = UMythicGameplayAbility::ComputeAttackSpeedPlayRate(Attacking->Read(FOffense::GetAttackSpeedAttribute()),
-            Settings->MinAttackSpeedPlayRate, Settings->MaxAttackSpeedPlayRate);
+        Action = BindWeapon(*Weapon, Variant);
+        if (Action == INDEX_NONE || !Attacking->Profile->ApplyAction(*Attacking, Gear.WeaponTags)) return false;
+        Rate = GetDefault<UMythicCombatSettings>()->AttackPlayRate(Attacking->Read(FOffense::GetAttackSpeedAttribute()));
         Duration = Montage->GetSectionLength(Variant) / Rate;
     }
     const auto Grant = Actions.Give(Source, Action);
@@ -980,8 +970,8 @@ void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double
     if (!Strike.Victim.Resolve(World, Bounds)) return;
     auto *Player = Strike.Victim.GetActor();
     FGameplayTagContainer WeaponTags;
-    TWeakObjectPtr<const UAttackFragment> WeaponKey;
-    if (!Strike.Weapon.IsValid()) {
+    const bool bArmed = Strike.Weapon.IsValid();
+    if (!bArmed) {
         if (!FMythicStrikeTarget::NaturalContact(Frame, Bounds, Strike.Reach, Touch)
             || !FMythicCombatQueryResolver::HasLineOfSight(World, Frame.GetLocation(), Touch.ImpactPoint, nullptr, Player)) return;
         if (Player) {
@@ -1006,21 +996,16 @@ void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double
         if (!Active || Active->Handle != Strike.Handle) return;
         Active->NextSample = INDEX_NONE;
         WeaponTags = Gear->WeaponTags;
-        WeaponKey = Gear->Weapon;
         Gear->Wear(true, GetDefault<UMythicCombatSettings>()->WeaponWearPerHit);
     }
     ON_SCOPE_EXIT { Attacking->Gear.Reset(); };
     if (!Read(Manager, Strike.Attacker, Now, *Attacking)) return;
     auto &Body = *Attacking;
     const auto ReadStat = [&](const FGameplayAttribute &Key, const FGameplayTagContainer &) { return Body.Read(Key); };
-    const auto *Binding = Strike.Weapon.IsValid() ? WeaponActions.Find(WeaponKey) : nullptr;
-    if (Strike.Weapon.IsValid() && !Binding) return;
-    const auto &Facets = Binding ? Binding->Facets : Body.Kind->Body.StrikeTags;
-    if (!Body.Profile->ApplyAction(Body, Facets, Binding ? WeaponTags : Facets)) return;
-    const auto Origin = Binding ? GAS_HIT_DIRECTWEAPON.GetTag() : GAS_HIT_NATURALATTACK.GetTag();
-    if (Binding) WeaponTags.AppendTags(Facets);
-    FAttack Attack{Body.Key.Id, Body.Transform.GetLocation(), Body.Tags, WeaponTags,
-        Binding ? WeaponTags : Facets, Origin, ReadStat};
+    const auto &Facets = bArmed ? WeaponTags : Body.Kind->Body.StrikeTags;
+    if (!Body.Profile->ApplyAction(Body, Facets, bArmed ? FGameplayTagContainer::EmptyContainer : Facets)) return;
+    const auto Origin = bArmed ? GAS_HIT_DIRECTWEAPON.GetTag() : GAS_HIT_NATURALATTACK.GetTag();
+    FAttack Attack{Body.Key.Id, Body.Transform.GetLocation(), Body.Tags, WeaponTags, Facets, Origin, ReadStat};
     Attack.Control = Body.Control(GAS_DEBUFF_WEAKENED, false, GetDefault<UMythicCombatSettings>()->WeakenedDamagePenalty);
     const auto Hit = Touch.ToHitResult(Frame.GetLocation());
     if (Player) {

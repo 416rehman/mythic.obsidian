@@ -7,7 +7,6 @@
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
 #include "GAS/MythicAbilitySystemComponent.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -119,12 +118,7 @@ FMythicCombatPressureSnapshot ProjectPressure(const UObject* WorldContext, bool 
     }
 
     const float AttackSpeedBonus = Read(UMythicAttributeSet_Offense::GetAttackSpeedAttribute());
-    // The shared rule owns the band, including the no-ceiling case; a second copy here would drift from the
-    // swing the player actually gets.
-    const float PlayRate = UMythicGameplayAbility::ComputeAttackSpeedPlayRate(
-        AttackSpeedBonus,
-        Settings->MinAttackSpeedPlayRate,
-        Settings->MaxAttackSpeedPlayRate);
+    const float PlayRate = Settings->AttackPlayRate(AttackSpeedBonus);
     const float FallbackAttacksPerSecond = FMath::IsFinite(Settings->CombatRatingFallbackAttacksPerSecond)
         ? FMath::Clamp(Settings->CombatRatingFallbackAttacksPerSecond, 0.01f, 20.0f)
         : 1.0f;

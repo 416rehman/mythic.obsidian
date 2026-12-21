@@ -120,8 +120,7 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
         const auto &Contacts = ActiveAttack->GetContacts();
         auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
         auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
-        const bool bUseMass = Mass && Living && Filter.SourceEntityId.IsValid()
-            && UMythicWeaponAttackAbility::UsesDefaultWeaponAttackTargetFilter(ActiveAttack->GetClass());
+        const bool bUseMass = Mass && Living && Filter.SourceEntityId.IsValid();
         auto ConvertAndFilter = [&](TArray<FMythicCombatQueryHit>& Source, TArray<FHitResult>& OutHits, bool bResources) {
             const int32 AlreadyHit = Contacts.Count(bResources);
             if (Source.IsEmpty() || (MaxTargets > 0 && AlreadyHit >= MaxTargets)) return;

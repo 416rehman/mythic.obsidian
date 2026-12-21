@@ -457,7 +457,7 @@ bool ExerciseHuskStrike(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixture
     if (!Test.TestNotNull(TEXT("the host owns its permanent strike"), Strike)) return false;
 
     Test.TestNull(TEXT("equipping cannot grant a second path around the slot"),
-        Husk->Abilities().FindAbilitySpecFromClass(Weapon->AttackConfig.TriggerAbility));
+        Husk->Abilities().FindAbilitySpecFromClass(UMythicWeaponAttackAbility::StaticClass()));
     const auto *Montage = Weapon->AttackConfig.AttackMontage.Get();
     TArray<FName> Sections;
     if (!Montage || !Weapon->GetRuntimeAttackSectionNames(Sections)) return false;

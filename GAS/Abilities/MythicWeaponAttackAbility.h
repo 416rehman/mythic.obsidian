@@ -54,35 +54,13 @@ private:
     int32 Resources = 0;
 };
 
-/**
- * Canonical execution path for an item-granted weapon attack.
- *
- * The native class owns source validation, commit, prediction-stable variant selection, attack-speed cadence,
- * swept contacts, damage dispatch, and every terminal montage path. Blueprint children are presentation
- * and target-selection assets only; they cannot replace the activation graph or author a second damage cadence.
- */
-UCLASS(
-    Abstract, Blueprintable, HideCategories = (Advanced, Triggers),
-    meta = (KismetHideOverrides =
-                "K2_ShouldAbilityRespondToEvent,K2_CanActivateAbility,K2_ActivateAbility,K2_ActivateAbilityFromEvent,K2_CommitExecute,K2_OnEndAbility,BP_EditSpecValues,K2_OnAbilityAdded,K2_OnAbilityRemoved,K2_OnAvatarSet"))
-class MYTHIC_API UMythicWeaponAttackAbility : public UMythicGameplayAbility {
+/** Player input and prediction for the swing described by the equipped attack fragment. */
+UCLASS(NotBlueprintable)
+class MYTHIC_API UMythicWeaponAttackAbility final : public UMythicGameplayAbility {
     GENERATED_BODY()
 
 public:
     UMythicWeaponAttackAbility(const FObjectInitializer &ObjectInitializer = FObjectInitializer::Get());
-
-    /** Returns true only when this class has the sealed network, activation-group, and cadence policy. */
-    bool IsCanonicalWeaponAttackConfiguration(FText *OutError = nullptr) const;
-
-    /** Returns true when a Blueprint class serializes any hook outside the target-filter presentation seam. */
-    static bool HasForbiddenBlueprintHookOverride(
-        const UClass *AbilityClass, FName *OutFunctionName = nullptr);
-
-    /** Returns true when AbilityClass inherits the native default FilterWeaponAttackTargets without overrides. */
-    static bool UsesDefaultWeaponAttackTargetFilter(const UClass *AbilityClass);
-
-    /** Clears cached Blueprint-hook / target-filter reflection results (or all entries when AbilityClass is null). */
-    static void InvalidateClassValidationCache(const UClass *AbilityClass = nullptr);
 
     /** Only the next occurrence of an authorized sample on this activation can advance the sweep. */
     static bool TryConsumeExpectedHitEvent(
@@ -118,23 +96,6 @@ public:
     static void FilterTargetHitsForSourceDomain(
         TArray<FHitResult> &InOutHits,
         EMythicAttackSourceDomain SourceDomain,
-        const AActor *AvatarActor);
-
-    /**
-     * Keep the first hit per living identity or destructible. Instanced components use their exact instance index.
-     */
-    static void NormalizeUniqueTargetHits(
-        TArray<FHitResult> &InOutHits,
-        const AActor *AvatarActor);
-
-    /**
-     * Intersects a Blueprint-filtered target list with the native query results, preserving only original hit data
-     * and preventing a filter from expanding radius, cap, or target policy.
-     */
-    static void IntersectWithCanonicalTargetHits(
-        const TArray<FHitResult> &CanonicalHits,
-        const TArray<FHitResult> &RequestedHits,
-        TArray<FHitResult> &OutHits,
         const AActor *AvatarActor);
 
     /**
@@ -254,34 +215,9 @@ public:
                             bool bReplicateEndAbility,
                             bool bWasCancelled) override final;
 
-    virtual void PostLoad() override;
-
-#if WITH_EDITOR
-    virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;
-    virtual bool CanEditChange(const FProperty *InProperty) const override;
-    virtual void PostEditChangeProperty(FPropertyChangedEvent &PropertyChangedEvent) override;
-#endif
-
-protected:
-    /**
-     * Filters native query results for weapon-specific target rules. Returned actors are intersected with the
-     * original results, so Blueprint can reject targets but cannot fabricate range, cap, geometry, or authority.
-     */
-    UFUNCTION(BlueprintNativeEvent, BlueprintPure, Category = "Mythic|Ability|Weapon Attack",
-              meta = (BlueprintProtected = "true", DisplayName = "Filter Weapon Attack Targets",
-                      ToolTip = "Filter the native weapon-hit results. Added or altered targets are discarded by native validation."))
-    TArray<FHitResult> FilterWeaponAttackTargets(
-        const TArray<FHitResult> &CanonicalHits) const;
-    virtual TArray<FHitResult> FilterWeaponAttackTargets_Implementation(
-        const TArray<FHitResult> &CanonicalHits) const;
-
 private:
-    static void ComputeClassValidationUncached(
-        const UClass *AbilityClass,
-        bool &OutHasForbiddenHook,
-        FName &OutForbiddenHookName,
-        bool &OutUsesDefaultTargetFilter);
-    void ApplyCanonicalExecutionPolicy();
+    const UAttackFragment *ResolveSwing(FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
+        EMythicAttackSourceDomain &Domain) const;
     const UAttackFragment *ResolveAttackFragment(
         const FGameplayAbilitySpecHandle Handle,
         const FGameplayAbilityActorInfo *ActorInfo) const;

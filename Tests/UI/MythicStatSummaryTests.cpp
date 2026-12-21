@@ -85,7 +85,7 @@ bool FMythicBasicAttackDamageSummaryTest::RunTest(const FString &Parameters) {
     AttackFragment->SetOwnerItemInstance(Weapon);
     const FGameplayAbilitySpecHandle WeaponHandle = AbilitySystem->GiveAbility(
         FGameplayAbilitySpec(
-            UMythicStatSummaryWeaponAbilityFixture::StaticClass(),
+            UMythicWeaponAttackAbility::StaticClass(),
             1,
             INDEX_NONE,
             AttackFragment));

@@ -148,6 +148,13 @@ UMythicCombatSettings::UMythicCombatSettings() {
     NpcStrikeMinRecoverySeconds = 0.05f;
 }
 
+float UMythicCombatSettings::ComputeAttackSpeedPlayRate(float Bonus, float MinRate, float MaxRate) {
+    const float Floor = FMath::Max(KINDA_SMALL_NUMBER, MinRate);
+    if (!FMath::IsFinite(Bonus)) return Floor;
+    const float Rate = FMath::Max(Floor, 1.f + Bonus);
+    return MaxRate == 0.f ? Rate : FMath::Min(Rate, FMath::Max(Floor, MaxRate));
+}
+
 EMythicActionCategory UMythicCombatSettings::ResolveActionCategory(const FGameplayTag &Origin, const FGameplayTag &Status,
                                                                    const FGameplayTagContainer &ActionFacets,
                                                                    const FGameplayTagContainer *SourceTags) {

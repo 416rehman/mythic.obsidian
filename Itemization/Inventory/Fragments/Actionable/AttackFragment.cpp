@@ -49,30 +49,7 @@ bool UAttackFragment::IsValidFragment(FText &OutErrorMessage) const {
         return false;
     }
 
-    if (!this->AttackConfig.TriggerAbility) {
-        OutErrorMessage = FText::FromString("AttackFragment: TriggerAbility is not set");
-        return false;
-    }
-
-    if (AttackConfig.TriggerAbility->HasAnyClassFlags(
-            CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists)) {
-        OutErrorMessage = FText::FromString(
-            "AttackFragment: TriggerAbility must be a concrete, current MythicWeaponAttackAbility class");
-        return false;
-    }
-
-    const UMythicWeaponAttackAbility *AbilityCDO =
-        AttackConfig.TriggerAbility->GetDefaultObject<UMythicWeaponAttackAbility>();
-    if (!AbilityCDO
-        || !AbilityCDO->IsCanonicalWeaponAttackConfiguration(&OutErrorMessage)) {
-        if (OutErrorMessage.IsEmpty()) {
-            OutErrorMessage = FText::FromString(
-                "AttackFragment: TriggerAbility has no valid canonical weapon-attack CDO");
-        }
-        return false;
-    }
-
-    if (!this->AttackConfig.AttackMontage) {
+    if (!AttackConfig.AttackMontage) {
         OutErrorMessage = FText::FromString("AttackFragment: AttackMontage is not set");
         return false;
     }
@@ -338,7 +315,7 @@ bool UAttackFragment::ResolveRuntimeAttackContract(FText *OutError) const {
     else if (!HasCanonicalMontageRateScale(AttackMontage)) {
         RuntimeContractCache.Error = NSLOCTEXT(
             "AttackFragment", "InvalidRuntimeMontageRateScale",
-            "AttackFragment: live AttackMontage global Rate Scale must be finite and exactly 1.0; GAS AttackSpeed exclusively owns weapon cadence");
+            "AttackFragment: set Rate Scale to 1 so Attack Speed controls the timing");
     }
     else if (SectionCount <= 0) {
         RuntimeContractCache.Error = FText::FromString(
@@ -483,14 +460,15 @@ void UAttackFragment::OnItemActivated(UMythicItemInstance *ItemInstance) {
         return;
     }
 
-    // The slot-gated NPC strike already consumes the equipped fragment. A second input grant could bypass that slot.
     if (!ShouldGrantAttackAbility(Runtime.AbilityHandle.IsValid())) return;
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    // A comparison NPC already owns its turn through the test strike.
     if (ASC->FindAbilitySpecFromClass(UMythicNpcStrikeAbility::StaticClass())) return;
 #endif
-    Runtime.AbilityHandle = GrantItemAbility(ASC, ItemInstance, AttackConfig.TriggerAbility, ShouldBindAbilityToGenericInput(ItemInstance));
+    Runtime.AbilityHandle = GrantItemAbility(ASC, ItemInstance, UMythicWeaponAttackAbility::StaticClass(),
+        ShouldBindAbilityToGenericInput(ItemInstance));
     if (!Runtime.AbilityHandle.IsValid()) {
-        UE_LOG(Myth, Error, TEXT("Failed to grant attack ability %s"), *GetNameSafe(AttackConfig.TriggerAbility));
+        UE_LOG(Myth, Error, TEXT("Failed to grant the attack on %s"), *GetNameSafe(ItemInstance));
     }
 }
 
@@ -521,7 +499,7 @@ bool UAttackFragment::CanBeStackedWith(const UItemFragment *Other) const {
     const FAttackConfig &OtherConfig = OtherFragment->AttackConfig;
 
     return Super::CanBeStackedWith(Other) &&
-        AttackConfig.TriggerAbility == OtherConfig.TriggerAbility &&
+        AttackConfig.ActionFacets == OtherConfig.ActionFacets &&
         AttackConfig.AttackMontage == OtherConfig.AttackMontage &&
         DeathImpactScale == OtherFragment->DeathImpactScale;
 }

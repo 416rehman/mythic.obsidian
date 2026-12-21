@@ -9,7 +9,6 @@
 class UAnimMontage;
 class UMythicAbilitySystemComponent;
 class UMythicAnimNotify_SphereOverlap;
-class UMythicWeaponAttackAbility;
 
 struct FAttackHitSample {
     TWeakObjectPtr<const UMythicAnimNotify_SphereOverlap> Notify;
@@ -51,29 +50,14 @@ struct FAttackRuntimeServerOnlyData {
 
 };
 
-/** Immutable attack ability and montage configuration authored on a weapon's item definition. */
+/** Player input and Mass combat share this item's swing data. */
 USTRUCT(Blueprintable, BlueprintType)
 struct FAttackConfig {
     GENERATED_BODY()
 
-    /**
-     * Canonical native weapon-attack ability granted while this item is active. The typed base seals damage cadence,
-     * hit multiplicity, prediction, and montage lifecycle; Blueprint children may only customize presentation and
-     * target resolution.
-     */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attack",
-              meta = (AllowAbstract = "false",
-                      ToolTip = "Weapon attack ability whose native base owns commit, cadence, hit count, damage dispatch, and montage lifecycle."))
-    TSubclassOf<UMythicWeaponAttackAbility> TriggerAbility = nullptr;
-
-    /**
-     * Authored attack-variant montage played by the attack ability; each montage section is one complete attack
-     * cycle, selected uniformly at runtime, and GAS AttackSpeed exclusively modifies that selected section's play
-     * rate. The montage asset's global Rate Scale must remain exactly 1.0 so combat cadence and DPS presentation
-     * cannot diverge through a hidden second multiplier.
-     */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attack",
-              meta = (ToolTip = "Attack montage whose standalone sections are uniformly selected variants with one or more authorized temporal hit samples and one damage budget per section. Its global Rate Scale must be exactly 1.0; GAS AttackSpeed owns all runtime cadence scaling."))
+    /** One complete swing per section. Each needs a hit sample. Leave Rate Scale at 1 so the character's
+     * attack speed controls timing in combat and the damage estimate. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attack")
     TObjectPtr<UAnimMontage> AttackMontage = nullptr;
 
     /** Tags seen by affixes and impact rules. A weapon sweep defaults to melee reach. */
@@ -81,7 +65,7 @@ struct FAttackConfig {
     FGameplayTagContainer ActionFacets;
 };
 
-/** Instanced weapon fragment that grants the canonical attack ability and validates its montage contract. */
+/** One primary or secondary attack with its own input, montage and hit rules. */
 UCLASS(BlueprintType, Blueprintable, EditInlineNew, DefaultToInstanced)
 class MYTHIC_API UAttackFragment : public UActionableItemFragment {
     GENERATED_BODY()

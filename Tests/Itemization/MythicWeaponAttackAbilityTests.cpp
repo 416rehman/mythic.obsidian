@@ -15,7 +15,6 @@
 #include "Itemization/Storage/MythicStorageContainer.h"
 #include "Resources/MythicResourceISM.h"
 #include "Components/StaticMeshComponent.h"
-#include "Engine/BlueprintGeneratedClass.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Tests/Itemization/MythicWeaponAttackTestTypes.h"
 #include "UObject/UnrealType.h"
@@ -43,18 +42,8 @@ bool FMythicWeaponAttackTypedConfigTest::RunTest(const FString &Parameters) {
     }
 
     const UScriptStruct *ConfigStruct = FAttackConfig::StaticStruct();
-    const FClassProperty *TriggerAbilityProperty =
-        FindFProperty<FClassProperty>(
-            ConfigStruct, GET_MEMBER_NAME_CHECKED(FAttackConfig, TriggerAbility));
-    TestNotNull(TEXT("TriggerAbility remains reflected"), TriggerAbilityProperty);
-    if (TriggerAbilityProperty) {
-        TestEqual(TEXT("TriggerAbility accepts only the sealed weapon base"),
-                  TriggerAbilityProperty->MetaClass.Get(),
-                  UMythicWeaponAttackAbility::StaticClass());
-        TestFalse(TEXT("TriggerAbility is live definition configuration"),
-                  TriggerAbilityProperty->HasAnyPropertyFlags(CPF_SaveGame));
-        TestTrue(TEXT("Blueprint cannot replace TriggerAbility at runtime"),
-                 TriggerAbilityProperty->HasAnyPropertyFlags(CPF_BlueprintReadOnly));
+    for (TFieldIterator<FClassProperty> ClassField(ConfigStruct); ClassField; ++ClassField) {
+        AddError(FString::Printf(TEXT("Attack data should not select a class through %s"), *ClassField->GetName()));
     }
 
     const FProperty *MontageProperty = FindFProperty<FProperty>(
@@ -182,61 +171,9 @@ bool FMythicWeaponAttackTypedConfigTest::RunTest(const FString &Parameters) {
     TestFalse(TEXT("input-only weapon attacks never opt into event activation"),
               AbilityCDO->ShouldAbilityRespondToEvent(nullptr, nullptr));
 
-    FText CanonicalError;
-    TestTrue(TEXT("the native CDO satisfies the complete sealed policy"),
-             AbilityCDO->IsCanonicalWeaponAttackConfiguration(
-                 &CanonicalError));
-    if (!CanonicalError.IsEmpty()) {
-        AddError(FString::Printf(TEXT("Unexpected canonical-policy error: %s"),
-                                 *CanonicalError.ToString()));
-    }
-
-    FName ForbiddenLifecycleFunction = NAME_None;
-    TestFalse(TEXT("the native class does not implement a forbidden BP hook"),
-              UMythicWeaponAttackAbility::HasForbiddenBlueprintHookOverride(
-                  UMythicWeaponAttackAbility::StaticClass(),
-                  &ForbiddenLifecycleFunction));
-    TestTrue(TEXT("no forbidden hook is reported for the native class"),
-             ForbiddenLifecycleFunction.IsNone());
-
-#if WITH_EDITOR
-    const FString HiddenOverrides =
-        UMythicWeaponAttackAbility::StaticClass()->GetMetaData(
-            TEXT("KismetHideOverrides"));
-    const TCHAR *ForbiddenBlueprintHooks[] = {
-        TEXT("K2_ShouldAbilityRespondToEvent"),
-        TEXT("K2_CanActivateAbility"),
-        TEXT("K2_ActivateAbility"),
-        TEXT("K2_ActivateAbilityFromEvent"),
-        TEXT("K2_CommitExecute"),
-        TEXT("K2_OnEndAbility"),
-        TEXT("BP_EditSpecValues"),
-        TEXT("K2_OnAbilityAdded"),
-        TEXT("K2_OnAbilityRemoved"),
-        TEXT("K2_OnAvatarSet")};
-    for (const TCHAR *ForbiddenBlueprintHook : ForbiddenBlueprintHooks) {
-        TestTrue(
-            *FString::Printf(TEXT("%s is hidden from Blueprint Overrides"),
-                             ForbiddenBlueprintHook),
-            HiddenOverrides.Contains(ForbiddenBlueprintHook));
-    }
-
-    const FProperty *SealedProperties[] = {
-        CostEffectProperty,
-        CooldownEffectProperty,
-        AdditionalCostsProperty,
-        MaxChargesProperty,
-        RechargeSecondsProperty,
-        CooldownCategoryProperty};
-    for (const FProperty *SealedProperty : SealedProperties) {
-        if (SealedProperty) {
-            TestFalse(
-                *FString::Printf(TEXT("%s is locked in weapon attack Details"),
-                                 *SealedProperty->GetName()),
-                AbilityCDO->CanEditChange(SealedProperty));
-        }
-    }
-#endif
+    TestFalse(TEXT("The player can use the native class directly"),
+        UMythicWeaponAttackAbility::StaticClass()->HasAnyClassFlags(CLASS_Abstract));
+    static_assert(std::is_final_v<UMythicWeaponAttackAbility>);
     return true;
 }
 
@@ -444,15 +381,15 @@ bool FMythicWeaponAttackTargetNormalizationTest::RunTest(
     TArray<FHitResult> Hits;
     Hits.Emplace(Target, nullptr, FVector(1.0, 0.0, 0.0), FVector::ForwardVector);
     Hits.Emplace(Target, nullptr, FVector(2.0, 0.0, 0.0), FVector::ForwardVector);
-    Hits.Emplace(Avatar, nullptr, FVector::ZeroVector, FVector::ForwardVector);
+    TestFalse(TEXT("The source cannot strike itself"), UMythicWeaponAttackAbility::IsHitAllowed(
+        FHitResult(Avatar, nullptr, FVector::ZeroVector, FVector::ForwardVector), EMythicAttackSourceDomain::Weapon, Avatar));
     Hits.AddDefaulted();
     Hits.Emplace(SecondTarget, nullptr, FVector(3.0, 0.0, 0.0),
                  FVector::ForwardVector);
 
-    UMythicWeaponAttackAbility::NormalizeUniqueTargetHits(
-        Hits, Avatar);
-    TestEqual(TEXT("invalid, self, and duplicate actors are removed"), Hits.Num(),
-              2);
+    FMythicSwingContacts Contacts;
+    Contacts.TakeNew(Hits, 0);
+    TestEqual(TEXT("Only the first valid contact with each target survives"), Hits.Num(), 2);
     if (Hits.Num() == 2) {
         TestEqual(TEXT("the first target occurrence wins"), Hits[0].GetActor(),
                   Target);
@@ -476,21 +413,6 @@ bool FMythicWeaponAttackTargetNormalizationTest::RunTest(
     Next = Hits;
     Limited.TakeNew(Next, 1);
     TestTrue(TEXT("a limit applies across the whole section"), Next.IsEmpty());
-
-    AActor *FabricatedTarget = NewObject<AActor>(GetTransientPackage());
-    TArray<FHitResult> RequestedHits;
-    RequestedHits.Emplace(FabricatedTarget, nullptr, FVector::ZeroVector,
-                          FVector::ForwardVector);
-    RequestedHits.Add(Hits[0]);
-    TArray<FHitResult> IntersectedHits;
-    UMythicWeaponAttackAbility::IntersectWithCanonicalTargetHits(
-        Hits, RequestedHits, IntersectedHits, Avatar);
-    TestEqual(TEXT("Blueprint filtering cannot expand the native query"),
-              IntersectedHits.Num(), 1);
-    if (IntersectedHits.Num() == 1) {
-        TestEqual(TEXT("the original canonical hit data is retained"),
-                  IntersectedHits[0].GetActor(), Target);
-    }
     return true;
 }
 
@@ -524,8 +446,8 @@ bool FMythicWeaponAttackInstanceIdentityTest::RunTest(
         MakeResourceHit(FirstISM, 4, 2.0),
         MakeResourceHit(FirstISM, 5, 3.0),
         MakeResourceHit(SecondISM, 4, 4.0)};
-    UMythicWeaponAttackAbility::NormalizeUniqueTargetHits(
-        ResourceHits, Avatar);
+    FMythicSwingContacts Nodes;
+    Nodes.TakeNew(ResourceHits, 0);
     auto Mixed = ResourceHits;
     Mixed.Emplace(NewObject<AActor>(GetTransientPackage()), nullptr, FVector::ZeroVector, FVector::ForwardVector);
     FMythicSwingContacts ResourceSweep;
@@ -543,23 +465,6 @@ bool FMythicWeaponAttackInstanceIdentityTest::RunTest(
         TestEqual(TEXT("the same index on another ISM is preserved"),
                   ResourceHits[2].GetComponent(),
                   static_cast<UPrimitiveComponent *>(SecondISM));
-    }
-
-    TArray<FHitResult> RequestedHits;
-    if (ResourceHits.Num() >= 2) {
-        RequestedHits.Add(ResourceHits[1]);
-    }
-    RequestedHits.Add(MakeResourceHit(FirstISM, 99, 5.0));
-    TArray<FHitResult> IntersectedHits;
-    UMythicWeaponAttackAbility::IntersectWithCanonicalTargetHits(
-        ResourceHits, RequestedHits, IntersectedHits, Avatar);
-    TestEqual(TEXT("Blueprint filtering selects one exact resource instance"),
-              IntersectedHits.Num(), 1);
-    if (IntersectedHits.Num() == 1) {
-        TestEqual(TEXT("the selected canonical instance index is retained"),
-                  IntersectedHits[0].Item, 5);
-        TestEqual(TEXT("the selected canonical geometry is retained"),
-                  IntersectedHits[0].ImpactPoint.X, 3.0);
     }
 
     AActor *OrdinaryActor = NewObject<AActor>(GetTransientPackage());
@@ -592,21 +497,10 @@ bool FMythicWeaponAttackInstanceIdentityTest::RunTest(
                   WeaponCandidates[0].Item, 8);
     }
 
-    TArray<FHitResult> ExactSecondComponentRequest{
-        MakeResourceHit(SecondISM, 4, 9.0)};
-    TArray<FHitResult> ExactSecondComponentIntersection;
-    UMythicWeaponAttackAbility::IntersectWithCanonicalTargetHits(
-        ResourceHits, ExactSecondComponentRequest,
-        ExactSecondComponentIntersection, Avatar);
-    TestEqual(TEXT("an exact request cannot alias another destructible component"),
-              ExactSecondComponentIntersection.Num(), 1);
-    if (ExactSecondComponentIntersection.Num() == 1) {
-        TestEqual(TEXT("the requested destructible component identity wins"),
-                  ExactSecondComponentIntersection[0].GetComponent(),
-                  static_cast<UPrimitiveComponent *>(SecondISM));
-        TestEqual(TEXT("canonical geometry is retained for that component"),
-                  ExactSecondComponentIntersection[0].ImpactPoint.X, 4.0);
-    }
+    TestTrue(TEXT("The exact node on the second component was recorded"),
+        Nodes.Contains(FMythicSwingTarget::FromHit(MakeResourceHit(SecondISM, 4, 9.0))));
+    TestFalse(TEXT("A hit on another component cannot claim a new node"),
+        Nodes.Contains(FMythicSwingTarget::FromHit(MakeResourceHit(SecondISM, 5, 9.0))));
     return true;
 }
 
@@ -645,27 +539,10 @@ bool FMythicWeaponAttackUnrelatedProxyTest::RunTest(
     TestTrue(TEXT("a sibling destructible cannot authorize an unrelated proxy hit"),
              DomainCandidates.IsEmpty());
 
-    // Normalization only canonicalizes identity; rejecting the proxy is the domain filter's job asserted above. What
-    // must hold here is that the proxy keeps its own actor identity and never inherits the resource's instance.
-    TArray<FHitResult> NormalizedCandidates{UnrelatedProxyHit};
-    UMythicWeaponAttackAbility::NormalizeUniqueTargetHits(
-        NormalizedCandidates, Avatar);
-    TestEqual(TEXT("an unrelated proxy normalizes to itself"),
-              NormalizedCandidates.Num(), 1);
-    if (NormalizedCandidates.Num() == 1) {
-        TestEqual(TEXT("the proxy never adopts the resource instance index"),
-                  NormalizedCandidates[0].Item, UnrelatedProxyHit.Item);
-        TestEqual(TEXT("the proxy keeps its own component"),
-                  NormalizedCandidates[0].GetComponent(),
-                  static_cast<UPrimitiveComponent *>(UnrelatedProxy));
-    }
-
-    TArray<FHitResult> IntersectedHits;
-    UMythicWeaponAttackAbility::IntersectWithCanonicalTargetHits(
-        TArray<FHitResult>{ExactDestructibleHit},
-        TArray<FHitResult>{UnrelatedProxyHit}, IntersectedHits, Avatar);
-    TestTrue(TEXT("Blueprint cannot select a destructible through an unrelated proxy"),
-             IntersectedHits.IsEmpty());
+    const auto Node = FMythicSwingTarget::FromHit(ExactDestructibleHit);
+    const auto Proxy = FMythicSwingTarget::FromHit(UnrelatedProxyHit);
+    TestTrue(TEXT("The proxy keeps its own identity and cannot claim a resource hit"),
+        Node.IsValid() && Proxy.IsValid() && Node != Proxy);
     return true;
 }
 
@@ -706,8 +583,8 @@ bool FMythicWeaponAttackActorDestructibleIdentityTest::RunTest(
         ActorHits, EMythicAttackSourceDomain::Weapon, Avatar);
     TestEqual(TEXT("actor-backed destructible hits are valid tool targets"),
               ActorHits.Num(), 2);
-    UMythicWeaponAttackAbility::NormalizeUniqueTargetHits(
-        ActorHits, Avatar);
+    FMythicSwingContacts Contacts;
+    Contacts.TakeNew(ActorHits, 0);
     TestEqual(TEXT("Hit.Item cannot split one actor-backed destructible"),
               ActorHits.Num(), 1);
     if (ActorHits.Num() == 1) {
@@ -715,18 +592,8 @@ bool FMythicWeaponAttackActorDestructibleIdentityTest::RunTest(
                   ActorHits[0].ImpactPoint.X, 1.0);
     }
 
-    TArray<FHitResult> IntersectedHits;
-    UMythicWeaponAttackAbility::IntersectWithCanonicalTargetHits(
-        TArray<FHitResult>{MakeActorHit(3, 1.0)},
-        TArray<FHitResult>{MakeActorHit(99, 9.0)}, IntersectedHits, Avatar);
-    TestEqual(TEXT("actor selection ignores component-only Item variance"),
-              IntersectedHits.Num(), 1);
-    if (IntersectedHits.Num() == 1) {
-        TestEqual(TEXT("actor selection retains canonical hit data"),
-                  IntersectedHits[0].ImpactPoint.X, 1.0);
-        TestEqual(TEXT("actor selection retains the canonical Item payload"),
-                  IntersectedHits[0].Item, 3);
-    }
+    TestTrue(TEXT("A different Item on the same actor cannot earn another hit"),
+        Contacts.Contains(FMythicSwingTarget::FromHit(MakeActorHit(99, 9.0))));
     return true;
 }
 
@@ -846,12 +713,12 @@ bool FMythicDamageContainerExactDestructibleRoutingTest::RunTest(
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicWeaponAttackCachedHookAndMeleeChannelsTest,
-    "Mythic.Itemization.WeaponAttackAbility.CachedHookAndMeleeChannels",
+    FMythicWeaponMeleeChannelsTest,
+    "Mythic.Itemization.WeaponAttackAbility.MeleeChannels",
     EAutomationTestFlags_ApplicationContextMask
         | EAutomationTestFlags::ProductFilter)
 
-bool FMythicWeaponAttackCachedHookAndMeleeChannelsTest::RunTest(
+bool FMythicWeaponMeleeChannelsTest::RunTest(
     const FString & /*Parameters*/) {
     const FCollisionObjectQueryParams ObjectTypes =
         UMythicAnimNotify_SphereOverlap::BuildRuntimeObjectQueryParams();
@@ -863,53 +730,6 @@ bool FMythicWeaponAttackCachedHookAndMeleeChannelsTest::RunTest(
         TestTrue(TEXT("melee overlap enables configured object channel"),
                  (Mask & static_cast<int64>(ECC_TO_BITFIELD(Configured))) != 0);
     }
-
-    TestTrue(TEXT("base weapon attack uses native default target filter"),
-             UMythicWeaponAttackAbility::UsesDefaultWeaponAttackTargetFilter(
-                 UMythicWeaponAttackAbility::StaticClass()));
-    TestFalse(TEXT("native C++ subclass fails closed and disables fast bypass"),
-              UMythicWeaponAttackAbility::UsesDefaultWeaponAttackTargetFilter(
-                  UMythicWeaponAttackCustomFilterTestFixture::StaticClass()));
-
-    UBlueprintGeneratedClass *DefaultBpClass = NewObject<UBlueprintGeneratedClass>(
-        GetTransientPackage(),
-        MakeUniqueObjectName(GetTransientPackage(), UBlueprintGeneratedClass::StaticClass(),
-                             TEXT("MythicTestDefaultWeaponAttack_BP_C")));
-    DefaultBpClass->SetSuperStruct(UMythicWeaponAttackAbility::StaticClass());
-    DefaultBpClass->Bind();
-    DefaultBpClass->StaticLink(true);
-    TestTrue(TEXT("blueprint subclass without FilterWeaponAttackTargets override uses fast bypass"),
-             UMythicWeaponAttackAbility::UsesDefaultWeaponAttackTargetFilter(DefaultBpClass));
-
-    UBlueprintGeneratedClass *OverrideBpClass = NewObject<UBlueprintGeneratedClass>(
-        GetTransientPackage(),
-        MakeUniqueObjectName(GetTransientPackage(), UBlueprintGeneratedClass::StaticClass(),
-                             TEXT("MythicTestOverrideWeaponAttack_BP_C")));
-    OverrideBpClass->SetSuperStruct(UMythicWeaponAttackAbility::StaticClass());
-    UFunction *OverrideFn = NewObject<UFunction>(
-        OverrideBpClass, FName(TEXT("FilterWeaponAttackTargets")), RF_Public);
-    OverrideFn->FunctionFlags = FUNC_Event | FUNC_BlueprintEvent;
-    OverrideFn->Next = OverrideBpClass->Children;
-    OverrideBpClass->Children = OverrideFn;
-    OverrideBpClass->Bind();
-    OverrideBpClass->StaticLink(true);
-    OverrideBpClass->AddFunctionToFunctionMap(OverrideFn, OverrideFn->GetFName());
-    TestFalse(TEXT("blueprint subclass overriding FilterWeaponAttackTargets disables fast bypass"),
-              UMythicWeaponAttackAbility::UsesDefaultWeaponAttackTargetFilter(OverrideBpClass));
-
-    FName ForbiddenHook;
-    TestFalse(TEXT("native subclass has no forbidden blueprint hook override"),
-              UMythicWeaponAttackAbility::HasForbiddenBlueprintHookOverride(
-                  UMythicWeaponAttackDefaultFilterTestFixture::StaticClass(), &ForbiddenHook));
-    TestTrue(TEXT("no forbidden hook name reported"), ForbiddenHook.IsNone());
-
-    UMythicWeaponAttackAbility::InvalidateClassValidationCache(OverrideBpClass);
-    TestFalse(TEXT("cache invalidation preserves blueprint override detection"),
-              UMythicWeaponAttackAbility::UsesDefaultWeaponAttackTargetFilter(OverrideBpClass));
-    UMythicWeaponAttackAbility::InvalidateClassValidationCache();
-    TestTrue(TEXT("full cache reset preserves default blueprint detection"),
-             UMythicWeaponAttackAbility::UsesDefaultWeaponAttackTargetFilter(DefaultBpClass));
-    UMythicWeaponAttackAbility::InvalidateClassValidationCache();
     return true;
 }
 

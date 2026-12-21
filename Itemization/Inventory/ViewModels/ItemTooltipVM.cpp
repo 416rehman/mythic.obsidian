@@ -7,7 +7,6 @@
 #include "Itemization/Inventory/Fragments/Passive/AffixesFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "Itemization/Affixes/MythicPermanentStatLedger.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
@@ -304,7 +303,7 @@ bool UItemTooltipVM::CalculateWeaponAttackMetrics(
         return false;
     }
 
-    const float PlayRate = UMythicGameplayAbility::ComputeAttackSpeedPlayRate(
+    const float PlayRate = UMythicCombatSettings::ComputeAttackSpeedPlayRate(
         InAttackSpeedBonus, MinAttackSpeedPlayRate, MaxAttackSpeedPlayRate);
     if (!FMath::IsFinite(PlayRate) || PlayRate <= 0.0f) {
         return false;

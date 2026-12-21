@@ -371,6 +371,12 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "NPC Combat", meta = (ClampMin = "0.01", Units = "s"))
     float NpcStrikeMinRecoverySeconds;
 
+    /** Zero maximum leaves attack speed uncapped. The minimum must keep montage time advancing. */
+    static float ComputeAttackSpeedPlayRate(float Bonus, float MinRate, float MaxRate);
+    float AttackPlayRate(float Bonus) const {
+        return ComputeAttackSpeedPlayRate(Bonus, MinAttackSpeedPlayRate, MaxAttackSpeedPlayRate);
+    }
+
     static EMythicActionCategory ResolveActionCategory(const FGameplayTag &Origin, const FGameplayTag &Status,
                                                        const FGameplayTagContainer &ActionFacets,
                                                        const FGameplayTagContainer *SourceTags = nullptr);

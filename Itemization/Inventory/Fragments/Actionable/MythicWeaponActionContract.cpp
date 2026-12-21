@@ -56,7 +56,6 @@ bool MatchesDefinition(const UItemFragment* Fragment) {
                 || Heavy->AttackRateMultiplier!=AuthoredHeavy->AttackRateMultiplier) return false;
         }
         return Authored && Attack->IsSecondaryAttack()==Authored->IsSecondaryAttack()
-            && Attack->AttackConfig.TriggerAbility==Authored->AttackConfig.TriggerAbility
             && Attack->AttackConfig.AttackMontage==Authored->AttackConfig.AttackMontage
             && Attack->AttackConfig.ActionFacets==Authored->AttackConfig.ActionFacets;
     }

@@ -29,7 +29,6 @@
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/HarvestToolFragment.h"
 #include "Itemization/MythicTags_Inventory.h"
-#include "Misc/DataValidation.h"
 #include "Mythic.h"
 #include "Resources/MythicResourceISM.h"
 #include "Settings/MythicCombatSettings.h"
@@ -57,39 +56,6 @@ struct FWeaponAttackMontageInstanceKey {
                            GetTypeHash(Key.MontageInstanceId));
     }
 };
-
-struct FWeaponAttackClassCacheEntry {
-    bool bHasForbiddenHook = false;
-    FName ForbiddenHookName = NAME_None;
-    bool bUsesDefaultTargetFilter = false;
-};
-
-TMap<TWeakObjectPtr<const UClass>, FWeaponAttackClassCacheEntry> &
-WeaponAttackClassCache() {
-    static TMap<TWeakObjectPtr<const UClass>, FWeaponAttackClassCacheEntry> Cache;
-    return Cache;
-}
-
-const FWeaponAttackClassCacheEntry *FindOrBuildWeaponAttackClassCacheEntry(
-    const UClass *AbilityClass,
-    FWeaponAttackClassCacheEntry &StackFallback,
-    void (*ComputeFn)(const UClass *, bool &, FName &, bool &)) {
-    if (!AbilityClass || !AbilityClass->IsChildOf(UMythicWeaponAttackAbility::StaticClass())) {
-        return nullptr;
-    }
-    if (!IsInGameThread()) {
-        ComputeFn(AbilityClass, StackFallback.bHasForbiddenHook, StackFallback.ForbiddenHookName,
-                  StackFallback.bUsesDefaultTargetFilter);
-        return &StackFallback;
-    }
-    TMap<TWeakObjectPtr<const UClass>, FWeaponAttackClassCacheEntry> &Cache = WeaponAttackClassCache();
-    if (const FWeaponAttackClassCacheEntry *Found = Cache.Find(AbilityClass)) {
-        return Found;
-    }
-    FWeaponAttackClassCacheEntry Built;
-    ComputeFn(AbilityClass, Built.bHasForbiddenHook, Built.ForbiddenHookName, Built.bUsesDefaultTargetFilter);
-    return &Cache.Add(AbilityClass, Built);
-}
 
 TMap<FWeaponAttackMontageInstanceKey,
      TWeakObjectPtr<UMythicWeaponAttackAbility>> &
@@ -282,12 +248,7 @@ void FMythicSwingContacts::TakeNew(TArray<FHitResult>& Hits, int32 MaxTargets) {
 UMythicWeaponAttackAbility::UMythicWeaponAttackAbility(
     const FObjectInitializer &ObjectInitializer)
     : Super(ObjectInitializer) {
-    ApplyCanonicalExecutionPolicy();
-}
-
-void UMythicWeaponAttackAbility::ApplyCanonicalExecutionPolicy() {
-    // The client predicts the same montage section/rate, but only the server may terminate its copy. In particular,
-    // input release or a Blueprint cancel cannot shorten the authoritative attack cycle and start another swing.
+    // The client predicts a swing. Only the server can finish it and allow another.
     ReplicationPolicy = EGameplayAbilityReplicationPolicy::ReplicateNo;
     InstancingPolicy = EGameplayAbilityInstancingPolicy::InstancedPerActor;
     NetExecutionPolicy = EGameplayAbilityNetExecutionPolicy::LocalPredicted;
@@ -295,12 +256,8 @@ void UMythicWeaponAttackAbility::ApplyCanonicalExecutionPolicy() {
     bServerRespectsRemoteAbilityCancellation = false;
     bRetriggerInstancedAbility = false;
     bReplicateInputDirectly = false;
-    // Held input starts the next swing only after the current montage finishes its full recovery.
     ActivationPolicy = EMythicAbilityActivationPolicy::WhileInputActive;
-    // The complete authored section is the attack cycle used by the stat sheet/DPS projection. Keep it blocking so
-    // an unrelated exclusive ability cannot erase post-hit recovery and create an unreported effective attack rate.
-    // A future dodge/combo cancel system must open an explicit, data-authored window instead of inheriting a global
-    // replace-any-time loophole.
+    // Replacing the swing on contact would skip the recovery used by the damage estimate.
     ActivationGroup = EMythicAbilityActivationGroup::Exclusive_Blocking;
     AbilityTriggers.Reset();
     CostGameplayEffectClass = nullptr;
@@ -309,152 +266,6 @@ void UMythicWeaponAttackAbility::ApplyCanonicalExecutionPolicy() {
     MaxCharges = 1;
     RechargeSeconds = 0.0f;
     CooldownCategoryTag = FGameplayTag();
-}
-
-void UMythicWeaponAttackAbility::PostLoad() {
-    Super::PostLoad();
-    // Blueprint class-default serialization can otherwise restore unsafe inherited GAS policy overrides after the
-    // native constructor has run. Packaged content therefore receives the same sealed policy as fresh instances.
-    ApplyCanonicalExecutionPolicy();
-    InvalidateClassValidationCache(GetClass());
-}
-
-bool UMythicWeaponAttackAbility::IsCanonicalWeaponAttackConfiguration(
-    FText *OutError) const {
-    if (GetReplicationPolicy() != EGameplayAbilityReplicationPolicy::ReplicateNo
-        || GetInstancingPolicy() != EGameplayAbilityInstancingPolicy::InstancedPerActor
-        || GetNetExecutionPolicy() != EGameplayAbilityNetExecutionPolicy::LocalPredicted
-        || GetNetSecurityPolicy() != EGameplayAbilityNetSecurityPolicy::ServerOnlyTermination
-        || bServerRespectsRemoteAbilityCancellation || bRetriggerInstancedAbility
-        || bReplicateInputDirectly
-        || GetActivationPolicy() != EMythicAbilityActivationPolicy::WhileInputActive
-        || GetActivationGroup() != EMythicAbilityActivationGroup::Exclusive_Blocking
-        || !AbilityTriggers.IsEmpty()) {
-        SetConfigurationError(
-            OutError,
-            TEXT("Inherited GAS execution policy does not match the sealed weapon-attack policy"));
-        return false;
-    }
-    if (CostGameplayEffectClass || CooldownGameplayEffectClass
-        || !AdditionalCosts.IsEmpty() || MaxCharges != 1
-        || RechargeSeconds != 0.0f || CooldownCategoryTag.IsValid()) {
-        SetConfigurationError(
-            OutError,
-            TEXT("Inherited cost, cooldown, and charge fields must be empty for a cadence-owned weapon attack"));
-        return false;
-    }
-    FName ForbiddenFunction;
-    if (HasForbiddenBlueprintHookOverride(GetClass(),
-                                          &ForbiddenFunction)) {
-        if (OutError) {
-            *OutError = FText::Format(
-                NSLOCTEXT(
-                    "MythicWeaponAttackAbility", "ForbiddenLifecycleHook",
-                    "Blueprint hook override '{0}' bypasses the native weapon-attack contract"),
-                FText::FromName(ForbiddenFunction));
-        }
-        return false;
-    }
-    return true;
-}
-
-void UMythicWeaponAttackAbility::ComputeClassValidationUncached(
-    const UClass *AbilityClass,
-    bool &OutHasForbiddenHook,
-    FName &OutForbiddenHookName,
-    bool &OutUsesDefaultTargetFilter) {
-    OutHasForbiddenHook = false;
-    OutForbiddenHookName = NAME_None;
-    OutUsesDefaultTargetFilter = false;
-    if (!AbilityClass || !AbilityClass->IsChildOf(UMythicWeaponAttackAbility::StaticClass())) {
-        return;
-    }
-
-    struct FForbiddenBlueprintHook {
-        FName FunctionName;
-        const UClass *DeclaringClass;
-    };
-    static const FForbiddenBlueprintHook ForbiddenHooks[] = {
-        {GET_FUNCTION_NAME_CHECKED(UGameplayAbility, K2_ShouldAbilityRespondToEvent),
-         UGameplayAbility::StaticClass()},
-        {GET_FUNCTION_NAME_CHECKED(UGameplayAbility, K2_CanActivateAbility),
-         UGameplayAbility::StaticClass()},
-        {GET_FUNCTION_NAME_CHECKED(UGameplayAbility, K2_ActivateAbility),
-         UGameplayAbility::StaticClass()},
-        {GET_FUNCTION_NAME_CHECKED(UGameplayAbility, K2_ActivateAbilityFromEvent),
-         UGameplayAbility::StaticClass()},
-        {GET_FUNCTION_NAME_CHECKED(UGameplayAbility, K2_CommitExecute),
-         UGameplayAbility::StaticClass()},
-        {GET_FUNCTION_NAME_CHECKED(UGameplayAbility, K2_OnEndAbility),
-         UGameplayAbility::StaticClass()},
-        {GET_FUNCTION_NAME_CHECKED(UGameplayAbility, BP_EditSpecValues),
-         UGameplayAbility::StaticClass()},
-        {GET_FUNCTION_NAME_CHECKED(UMythicGameplayAbility, K2_OnAbilityAdded),
-         UMythicGameplayAbility::StaticClass()},
-        {GET_FUNCTION_NAME_CHECKED(UMythicGameplayAbility, K2_OnAbilityRemoved),
-         UMythicGameplayAbility::StaticClass()},
-        {GET_FUNCTION_NAME_CHECKED(UMythicGameplayAbility, K2_OnAvatarSet),
-         UMythicGameplayAbility::StaticClass()}};
-    for (const FForbiddenBlueprintHook &Hook : ForbiddenHooks) {
-        const UFunction *Function = AbilityClass->FindFunctionByName(Hook.FunctionName);
-        const UClass *FunctionOwner = Function ? Function->GetOuterUClass() : nullptr;
-        if (FunctionOwner && FunctionOwner != Hook.DeclaringClass) {
-            OutHasForbiddenHook = true;
-            OutForbiddenHookName = Hook.FunctionName;
-            break;
-        }
-    }
-
-    const UClass *NativeAncestor = AbilityClass;
-    while (NativeAncestor && !NativeAncestor->HasAnyClassFlags(CLASS_Native)) {
-        NativeAncestor = NativeAncestor->GetSuperClass();
-    }
-    const UFunction *FilterFunction = AbilityClass->FindFunctionByName(
-        GET_FUNCTION_NAME_CHECKED(UMythicWeaponAttackAbility, FilterWeaponAttackTargets));
-    const UClass *FilterOwner = FilterFunction ? FilterFunction->GetOuterUClass() : nullptr;
-    OutUsesDefaultTargetFilter = NativeAncestor == UMythicWeaponAttackAbility::StaticClass()
-        && FilterOwner == UMythicWeaponAttackAbility::StaticClass();
-}
-
-bool UMythicWeaponAttackAbility::HasForbiddenBlueprintHookOverride(
-    const UClass *AbilityClass, FName *OutFunctionName) {
-    if (OutFunctionName) {
-        *OutFunctionName = NAME_None;
-    }
-    FWeaponAttackClassCacheEntry StackFallback;
-    const FWeaponAttackClassCacheEntry *Entry = FindOrBuildWeaponAttackClassCacheEntry(
-        AbilityClass, StackFallback, &UMythicWeaponAttackAbility::ComputeClassValidationUncached);
-    if (!Entry || !Entry->bHasForbiddenHook) {
-        return false;
-    }
-    if (OutFunctionName) {
-        *OutFunctionName = Entry->ForbiddenHookName;
-    }
-    return true;
-}
-
-bool UMythicWeaponAttackAbility::UsesDefaultWeaponAttackTargetFilter(const UClass *AbilityClass) {
-    FWeaponAttackClassCacheEntry StackFallback;
-    const FWeaponAttackClassCacheEntry *Entry = FindOrBuildWeaponAttackClassCacheEntry(
-        AbilityClass, StackFallback, &UMythicWeaponAttackAbility::ComputeClassValidationUncached);
-    return Entry && Entry->bUsesDefaultTargetFilter;
-}
-
-void UMythicWeaponAttackAbility::InvalidateClassValidationCache(const UClass *AbilityClass) {
-    if (!IsInGameThread()) {
-        return;
-    }
-    TMap<TWeakObjectPtr<const UClass>, FWeaponAttackClassCacheEntry> &Cache = WeaponAttackClassCache();
-    if (!AbilityClass) {
-        Cache.Reset();
-        return;
-    }
-    for (auto It = Cache.CreateIterator(); It; ++It) {
-        const UClass *Cached = It.Key().Get();
-        if (!Cached || Cached->IsChildOf(AbilityClass)) {
-            It.RemoveCurrent();
-        }
-    }
 }
 
 bool UMythicWeaponAttackAbility::CommitAbility(
@@ -581,6 +392,20 @@ const UAttackFragment *UMythicWeaponAttackAbility::ResolveAttackFragment(
     const FGameplayAbilitySpec *Spec = ASC ? ASC->FindAbilitySpecFromHandle(Handle) : nullptr;
     const auto* Fragment=Cast<UAttackFragment>(Spec ? Spec->SourceObject.Get() : nullptr);
     return MythicWeaponAction::MatchesDefinition(Fragment) ? Fragment : nullptr;
+}
+
+const UAttackFragment *UMythicWeaponAttackAbility::ResolveSwing(FGameplayAbilitySpecHandle Handle,
+        const FGameplayAbilityActorInfo *ActorInfo, EMythicAttackSourceDomain &Domain) const {
+    const auto *Attack = ResolveAttackFragment(Handle, ActorInfo);
+    Domain = ResolveAttackSourceDomain(Attack);
+    if (!Attack || Domain == EMythicAttackSourceDomain::Invalid) {
+        UE_LOG(Myth, Error, TEXT("Attack %s requires one matching weapon or tool fragment"), *GetPathName());
+        return nullptr;
+    }
+    FText Error;
+    if (Attack->ResolveRuntimeAttackContract(&Error)) return Attack;
+    UE_LOG(Myth, Error, TEXT("Attack %s rejected %s. %s"), *GetPathName(), *GetNameSafe(Attack), *Error.ToString());
+    return nullptr;
 }
 
 EMythicAttackSourceDomain UMythicWeaponAttackAbility::ResolveAttackSourceDomain(
@@ -712,40 +537,14 @@ bool UMythicWeaponAttackAbility::CanActivateAbility(
     const FGameplayTagContainer *SourceTags,
     const FGameplayTagContainer *TargetTags,
     FGameplayTagContainer *OptionalRelevantTags) const {
-    FText ConfigurationError;
-    if (!IsCanonicalWeaponAttackConfiguration(&ConfigurationError)) {
-        UE_LOG(Myth, Error, TEXT("Weapon attack %s cannot activate: %s"),
-               *GetPathName(), *ConfigurationError.ToString());
-        return false;
-    }
-
-    // Validate the class before entering UGameplayAbility::CanActivateAbility: that engine path invokes a serialized
-    // K2_CanActivateAbility implementation. Valid weapon classes have no such override, so the remaining native GAS,
-    // tag, input-inhibition, and Mythic activation-group checks are retained without a hidden availability seam.
     if (!Super::CanActivateAbility(Handle, ActorInfo, SourceTags, TargetTags,
                                    OptionalRelevantTags)) {
         return false;
     }
 
-    const UAttackFragment *AttackFragment = ResolveAttackFragment(Handle, ActorInfo);
-    const EMythicAttackSourceDomain SourceDomain =
-        ResolveAttackSourceDomain(AttackFragment);
-    if (SourceDomain == EMythicAttackSourceDomain::Invalid) {
-        SetConfigurationError(
-            &ConfigurationError,
-            TEXT("source item must match exactly one weapon or tool type domain"));
-    }
-    if (!AttackFragment
-        || AttackFragment->AttackConfig.TriggerAbility.Get() != GetClass()
-        || SourceDomain == EMythicAttackSourceDomain::Invalid
-        || !AttackFragment->ResolveRuntimeAttackContract(&ConfigurationError)) {
-        UE_LOG(Myth, Error,
-               TEXT("Weapon attack %s requires an exact, live AttackFragment source: %s"),
-               *GetPathName(),
-               ConfigurationError.IsEmpty() ? TEXT("source ability/configuration mismatch")
-                                            : *ConfigurationError.ToString());
-        return false;
-    }
+    EMythicAttackSourceDomain SourceDomain;
+    const auto *AttackFragment = ResolveSwing(Handle, ActorInfo, SourceDomain);
+    if (!AttackFragment) return false;
     UMythicItemInstance *SourceItem = AttackFragment->GetOwningItemInstance();
     const UDurabilityFragment *Durability = SourceItem
         ? SourceItem->GetFragment<UDurabilityFragment>()
@@ -910,31 +709,15 @@ void UMythicWeaponAttackAbility::StartSwing() {
     const FGameplayAbilityActorInfo *ActorInfo = CurrentActorInfo;
     const FGameplayAbilityActivationInfo ActivationInfo = CurrentActivationInfo;
     FText ConfigurationError;
-    const UAttackFragment *AttackFragment = ResolveAttackFragment(Handle, ActorInfo);
-    UAnimMontage *AttackMontage =
-        AttackFragment ? AttackFragment->AttackConfig.AttackMontage : nullptr;
-    const EMythicAttackSourceDomain SourceDomain =
-        ResolveAttackSourceDomain(AttackFragment);
-    if (SourceDomain == EMythicAttackSourceDomain::Invalid) {
-        SetConfigurationError(
-            &ConfigurationError,
-            TEXT("source item must match exactly one weapon or tool type domain"));
-    }
-    if (!AttackFragment
-        || AttackFragment->AttackConfig.TriggerAbility.Get() != GetClass()
-        || SourceDomain == EMythicAttackSourceDomain::Invalid
-        || !IsCanonicalWeaponAttackConfiguration(&ConfigurationError)
-        || !AttackFragment->ResolveRuntimeAttackContract(&ConfigurationError)) {
-        UE_LOG(Myth, Error, TEXT("Weapon attack %s rejected invalid live source: %s"),
-               *GetPathName(),
-               ConfigurationError.IsEmpty() ? TEXT("source ability/configuration mismatch")
-                                            : *ConfigurationError.ToString());
+    EMythicAttackSourceDomain SourceDomain;
+    const auto *AttackFragment = ResolveSwing(Handle, ActorInfo, SourceDomain);
+    if (!AttackFragment) {
         EndAbility(Handle, ActorInfo, ActivationInfo, true, true);
         return;
     }
+    UAnimMontage *AttackMontage = AttackFragment->AttackConfig.AttackMontage;
     ActiveSourceDomain = SourceDomain;
     if (const auto* Heavy=Cast<UWeaponSecondaryAttackFragment>(AttackFragment)) {
-        // ResolveAttackFragment and MatchesDefinition already reject runtime values that drift from authored data.
         ActiveDamageMultiplier=Heavy->DamageMultiplier;
         ActiveAttackRateMultiplier=Heavy->AttackRateMultiplier;
     }
@@ -981,7 +764,7 @@ void UMythicWeaponAttackAbility::StartSwing() {
     if (!bHasCanonicalMontageRateScale && ConfigurationError.IsEmpty()) {
         SetConfigurationError(
             &ConfigurationError,
-            TEXT("live attack montage Rate Scale must be finite and exactly 1.0; GAS AttackSpeed exclusively owns cadence"));
+            TEXT("Set montage Rate Scale to 1 so Attack Speed controls the timing."));
     }
     if (SelectedSection.IsNone() || !FMath::IsFinite(PlayRate)
         || PlayRate <= KINDA_SMALL_NUMBER || !bHasCanonicalMontageRateScale
@@ -1134,20 +917,6 @@ void UMythicWeaponAttackAbility::UnregisterActiveMontageInstance() {
     RegisteredMontageInstanceId = INDEX_NONE;
 }
 
-void UMythicWeaponAttackAbility::NormalizeUniqueTargetHits(
-    TArray<FHitResult> &InOutHits,
-    const AActor *AvatarActor) {
-    TSet<FMythicSwingTarget> Seen;
-    InOutHits.RemoveAll([&](const FHitResult& Hit) {
-        if (Hit.GetActor() == AvatarActor) return true;
-        const auto Key = FMythicSwingTarget::FromHit(Hit);
-        if (!Key.IsValid()) return true;
-        bool bSeen;
-        Seen.Add(Key, &bSeen);
-        return bSeen;
-    });
-}
-
 void UMythicWeaponAttackAbility::ResolveCanonicalEventHits(
     const FGameplayEventData &HitEvent, TArray<FHitResult> &OutHits) {
     OutHits.Reset();
@@ -1172,34 +941,6 @@ void UMythicWeaponAttackAbility::ResolveCanonicalEventHits(
             OutHits.Emplace(PayloadTarget, nullptr,
                             PayloadTarget->GetActorLocation(),
                             FVector::ZeroVector);
-        }
-    }
-}
-
-TArray<FHitResult>
-UMythicWeaponAttackAbility::FilterWeaponAttackTargets_Implementation(
-    const TArray<FHitResult> &CanonicalHits) const {
-    return CanonicalHits;
-}
-
-void UMythicWeaponAttackAbility::IntersectWithCanonicalTargetHits(
-    const TArray<FHitResult> &CanonicalHits,
-    const TArray<FHitResult> &RequestedHits,
-    TArray<FHitResult> &OutHits,
-    const AActor *AvatarActor) {
-    TSet<FMythicSwingTarget> RequestedTargets;
-    for (const FHitResult &Requested : RequestedHits) {
-        const FMythicSwingTarget Identity =
-            FMythicSwingTarget::FromHit(Requested);
-        if (Identity.IsValid()) {
-            RequestedTargets.Add(Identity);
-        }
-    }
-
-    OutHits.Reset();
-    for (const auto& Hit : CanonicalHits) {
-        if (Hit.GetActor() != AvatarActor && RequestedTargets.Remove(FMythicSwingTarget::FromHit(Hit))) {
-            OutHits.Add(Hit);
         }
     }
 }
@@ -1264,12 +1005,6 @@ void UMythicWeaponAttackAbility::HandleHitEvent(FGameplayEventData HitEvent) {
         ResolveCanonicalEventHits(HitEvent, Hits);
         const auto* Source = GetAvatarActorFromActorInfo();
         FilterTargetHitsForSourceDomain(Hits, ActiveSourceDomain, Source);
-        if (!UsesDefaultWeaponAttackTargetFilter(GetClass())) {
-            auto CanonicalHits = MoveTemp(Hits);
-            NormalizeUniqueTargetHits(CanonicalHits, Source);
-            const auto RequestedHits = FilterWeaponAttackTargets(CanonicalHits);
-            IntersectWithCanonicalTargetHits(CanonicalHits, RequestedHits, Hits, Source);
-        }
     }
     const auto *Sample = AuthorizedHitSamples[LastHitSample];
     Contacts.TakeNew(Hits, Sample->MaxTargets);
@@ -1395,54 +1130,3 @@ void UMythicWeaponAttackAbility::EndAbility(
     bWearPaid = false;
     bEndingNativeLifecycle = false;
 }
-
-#if WITH_EDITOR
-EDataValidationResult UMythicWeaponAttackAbility::IsDataValid(
-    FDataValidationContext &Context) const {
-    InvalidateClassValidationCache(GetClass());
-    EDataValidationResult Result = Super::IsDataValid(Context);
-    FText Error;
-    if (!IsCanonicalWeaponAttackConfiguration(&Error)) {
-        Context.AddError(FText::Format(
-            NSLOCTEXT("MythicWeaponAttackAbility", "InvalidConfiguration",
-                      "Weapon attack configuration is invalid: {0}"),
-            Error));
-        Result = EDataValidationResult::Invalid;
-    }
-    return Result;
-}
-
-bool UMythicWeaponAttackAbility::CanEditChange(
-    const FProperty *InProperty) const {
-    if (InProperty) {
-        static const TSet<FName> SealedPolicyProperties = {
-            TEXT("ReplicationPolicy"),
-            TEXT("InstancingPolicy"),
-            TEXT("NetExecutionPolicy"),
-            TEXT("NetSecurityPolicy"),
-            TEXT("bServerRespectsRemoteAbilityCancellation"),
-            TEXT("bRetriggerInstancedAbility"),
-            TEXT("bReplicateInputDirectly"),
-            TEXT("ActivationPolicy"),
-            TEXT("ActivationGroup"),
-            TEXT("AbilityTriggers"),
-            TEXT("CostGameplayEffectClass"),
-            TEXT("CooldownGameplayEffectClass"),
-            TEXT("AdditionalCosts"),
-            TEXT("MaxCharges"),
-            TEXT("RechargeSeconds"),
-            TEXT("CooldownCategoryTag")};
-        if (SealedPolicyProperties.Contains(InProperty->GetFName())) {
-            return false;
-        }
-    }
-    return Super::CanEditChange(InProperty);
-}
-
-void UMythicWeaponAttackAbility::PostEditChangeProperty(
-    FPropertyChangedEvent &PropertyChangedEvent) {
-    Super::PostEditChangeProperty(PropertyChangedEvent);
-    ApplyCanonicalExecutionPolicy();
-    InvalidateClassValidationCache(GetClass());
-}
-#endif
