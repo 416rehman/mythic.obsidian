@@ -18,6 +18,7 @@
 #include "Iris/ReplicationState/PropertyNetSerializerInfoRegistry.h"
 #include "Iris/ReplicationState/ReplicationStateDescriptor.h"
 #include "Iris/ReplicationState/ReplicationStateDescriptorBuilder.h"
+#include "Iris/Serialization/NetSerializers.h"
 #include "Iris/ReplicationSystem/Filtering/NetObjectFilterDefinitions.h"
 #include "Iris/ReplicationSystem/ObjectReplicationBridgeConfig.h"
 #include "Itemization/Affixes/MythicAffixTypes.h"
@@ -267,6 +268,17 @@ bool FMythicIrisNpcSnapshot::RunTest(const FString&) {
     const auto Descriptor = FReplicationStateDescriptorBuilder::CreateDescriptorForStruct(Type);
     if (!Descriptor || Descriptor->MemberCount != 1 || Descriptor->MemberSerializerDescriptors[0].Serializer
         != Info->GetNetSerializer(nullptr)) return false;
+    const auto* Server = static_cast<const FStructNetSerializerConfig*>(Descriptor->MemberSerializerDescriptors[0].SerializerConfig);
+    if (!TestTrue(TEXT("The server owns a snapshot layout"), Server && Server->StateDescriptor.IsValid())) return false;
+    {
+        const auto ClientDescriptor = FReplicationStateDescriptorBuilder::CreateDescriptorForStruct(Type);
+        if (!ClientDescriptor || ClientDescriptor->MemberCount != 1) return false;
+        const auto* Client = static_cast<const FStructNetSerializerConfig*>(ClientDescriptor->MemberSerializerDescriptors[0].SerializerConfig);
+        if (!TestTrue(TEXT("A second world owns its own config"), Client && Client != Server)) return false;
+        TestTrue(TEXT("The two worlds share the immutable layout"), Client->StateDescriptor == Server->StateDescriptor);
+    }
+    TestTrue(TEXT("The server can release pending snapshots after the client disconnects"),
+        Server->StateDescriptor.IsValid() && Server->StateDescriptor->MemberDescriptors != nullptr);
     FReplicationStateDescriptorBuilder::FParameters Config;
     Config.SkipCheckForCustomNetSerializerForStruct = true;
     const auto Raw = FReplicationStateDescriptorBuilder::CreateDescriptorForStruct(Type, Config);

@@ -43,10 +43,23 @@ FSnapshotTrial Trial;
 FSnapshotTrial Comparison;
 #endif
 
+struct FSnapshotPropertyInfo final : FNamedStructPropertyNetSerializerInfo {
+    using FNamedStructPropertyNetSerializerInfo::FNamedStructPropertyNetSerializerInfo;
+    TRefCountPtr<const FReplicationStateDescriptor> Layout;
+
+    // Iris destroys each property's config when its world closes. Only the layout can be shared.
+    bool CanUseDefaultConfig(const FProperty*) const override { return false; }
+
+    FNetSerializerConfig* BuildNetSerializerConfig(void* Buffer, const FProperty*) const override {
+        auto* Config = new (Buffer) FStructNetSerializerConfig;
+        Config->StateDescriptor = Layout;
+        return Config;
+    }
+};
+
 class FSnapshotSerializer final : private FNetSerializerRegistryDelegates {
     FNetSerializer Serializer{};
-    FNamedStructPropertyNetSerializerInfo Info{FName(TEXT("MythicNpcSnapshot")), Serializer};
-    FStructNetSerializerConfig Config;
+    FSnapshotPropertyInfo Info{FName(TEXT("MythicNpcSnapshot")), Serializer};
     static inline uint32 SerialOffset = 0;
 
     static uint64& Stamp(NetSerializerValuePointer Buffer) {
@@ -124,7 +137,6 @@ class FSnapshotSerializer final : private FNetSerializerRegistryDelegates {
 #endif
         Serializer = UE_NET_GET_SERIALIZER(FStructNetSerializer);
         Serializer.Name = TEXT("MythicNpcSnapshot");
-        Serializer.DefaultConfig = &Config;
         Serializer.Quantize = &Quantize;
 #if WITH_DEV_AUTOMATION_TESTS
         if (Comparison.Mode != FSnapshotTrial::EMode::Normal) Serializer.IsEqual = &CompareSnapshots;
@@ -156,9 +168,9 @@ class FSnapshotSerializer final : private FNetSerializerRegistryDelegates {
     void OnPostFreezeNetSerializerRegistry() override {
         FReplicationStateDescriptorBuilder::FParameters Parameters;
         Parameters.SkipCheckForCustomNetSerializerForStruct = true;
-        Config.StateDescriptor = FReplicationStateDescriptorBuilder::CreateDescriptorForStruct(
+        Info.Layout = FReplicationStateDescriptorBuilder::CreateDescriptorForStruct(
             FMythicNpcSnapshot::StaticStruct(), Parameters);
-        const auto& Layout = *Config.StateDescriptor;
+        const auto& Layout = *Info.Layout;
         SerialOffset = Align(Layout.InternalSize, alignof(uint64));
         const uint32 Alignment = FMath::Max(uint32(alignof(uint64)), uint32(Layout.InternalAlignment));
         const uint32 Size = Align(SerialOffset + sizeof(uint64), Alignment);
