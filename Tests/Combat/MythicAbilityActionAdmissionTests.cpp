@@ -3,6 +3,7 @@
 #include "Tests/Combat/MythicAbilityWindowTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
+#include "GAS/Abilities/MythicAbilityCost_Health.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -83,11 +84,24 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
         TestEqual(TEXT("a refused payment sends no commit event"), Commits, 0);
         if (!Vitals->AdjustStamina(100.f)) return false;
     }
+    auto *HealthCost = NewObject<UMythicAbilityCost_Health>(Window);
+    Window->AdditionalCosts.Add(HealthCost);
+    Vitals->ServerSetHealthFraction(1.f);
+    const float Expected = Vitals->GetHealth() - Vitals->GetMaxHealth() * HealthCost->MaxHealthFraction;
+    if (!TestTrue(TEXT("the test price must leave the caster alive"), Expected > 0.f && Expected < Vitals->GetHealth())) return false;
+    int32 Payments = 0;
+    const auto OnDamage = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda([&](const FGameplayEventData *Event) {
+        if (!Event->InstigatorTags.HasTagExact(GAS_HIT_SELF)) return;
+        ++Payments;
+        TestTrue(TEXT("a rune sees the new cooldown"), Skills->GetCooldownRemaining(Definition) > 0.f);
+        TestEqual(TEXT("a rune sees the paid stamina"), Vitals->GetCurrentStamina(), 80.f);
+    });
     int32 CooldownChanges = 0;
     int32 StaminaChanges = 0;
     const auto OnCooldown = Skills->OnCooldownChanged().AddLambda([&] {
         ++CooldownChanges;
         TestEqual(TEXT("cooldown listeners see the paid balance"), Vitals->GetCurrentStamina(), 80.f);
+        TestEqual(TEXT("cooldown listeners see the health price"), Vitals->GetHealth(), Expected);
     });
     const auto OnStamina = ASC->OnVitalRateChanged.AddLambda([&] {
         ++StaminaChanges;
@@ -95,9 +109,11 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
     });
     ON_SCOPE_EXIT {
         Skills->OnCooldownChanged().Remove(OnCooldown);
+        ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).Remove(OnDamage);
         ASC->OnVitalRateChanged.Remove(OnStamina);
     };
-    TestTrue(TEXT("the same cast starts when funded"), TryActivateTestWindow(*ASC, Spec->Handle));
+    TestTrue(TEXT("the skill starts with both prices funded"), TryActivateTestWindow(*ASC, Spec->Handle));
+    TestEqual(TEXT("one health payment reaches runes"), Payments, 1);
     TestEqual(TEXT("the cooldown changes once"), CooldownChanges, 1);
     TestEqual(TEXT("stamina listeners hear one change"), StaminaChanges, 1);
     TestEqual(TEXT("existing listeners hear the funded cast once"), Commits, 1);

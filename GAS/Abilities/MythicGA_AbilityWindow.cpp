@@ -354,7 +354,7 @@ void UMythicGA_AbilityWindow::BeginAuthorityWindow() {
 
     const float Seconds = ResolveCooldownSeconds(Definition->CooldownSeconds, System);
     {
-        UMythicLifeComponent::FScopedStaminaUpdate Update(*Life);
+        UMythicLifeComponent::FScopedSkillPayment Payment(*Life);
         if (!Skills->TryReleaseSkill(Definition, Seconds, [&] { return TryPayCosts(Handle, Info, Activation); })) {
             AbortCast();
             return;

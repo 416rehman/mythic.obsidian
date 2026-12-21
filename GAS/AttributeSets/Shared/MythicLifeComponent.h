@@ -75,6 +75,7 @@ public:
     bool AdjustNeeds(const FMythicNeedLevels &Change);
     bool CommitNeeds(const FMythicNeedLevels &Levels);
     bool ReceiveHealing(FGameplayEventData &Event);
+    bool TrySpendHealth(float Fraction, const class UGameplayAbility *Ability, bool bCommit);
 
     /** Accepted strikes against this life, used when grading its remains. */
     int32 GetStrikeCount() const { return StrikesTaken; }
@@ -291,14 +292,20 @@ public:
     float GetCurrentStamina() const;
     FMassAbilityResourceSample GetStaminaSample() const;
 
-    // A listener can start another action. Let it see the cooldown and the new balance together.
-    class FScopedStaminaUpdate {
+    // A listener can start another skill. It must see both prices and the new cooldown.
+    class FScopedSkillPayment {
+        friend class UMythicLifeComponent;
         UMythicLifeComponent &Life;
-        bool bNested;
-        FMassAbilityResourceSample Before;
+        FScopedSkillPayment *Outer;
+        FMassAbilityResourceSample StaminaBefore;
+        FMassAbilityResourceSample HealthBefore;
+        TOptional<FGameplayEventData> HealthEvent;
+        float PaidFrom = 0.f;
+        float HealthLost = 0.f;
     public:
-        explicit FScopedStaminaUpdate(UMythicLifeComponent &Owner);
-        ~FScopedStaminaUpdate();
+        explicit FScopedSkillPayment(UMythicLifeComponent &Owner);
+        ~FScopedSkillPayment();
+        FScopedSkillPayment(const FScopedSkillPayment &) = delete;
     };
 
     // SERVER: attempt to spend stamina (StaminaCostReduction is applied). Returns false (and spends nothing) if
@@ -380,7 +387,7 @@ protected:
     UPROPERTY(ReplicatedUsing=OnRep_OwnerVitals)
     FMythicSurvivalValues Survival;
 
-    bool bDeferringStamina = false;
+    FScopedSkillPayment *SkillPayment = nullptr;
     bool CommitStamina(float Value);
     void PublishStamina(const FMassAbilityResourceSample &Sample);
 

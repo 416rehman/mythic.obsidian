@@ -173,7 +173,7 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group, const UMythicItemization
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRecipients="), Count);
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRepeats="), Repeats);
     if (Count < 1 || Count > MAX_int32 / Width || Repeats < 1 || !(Fraction > 0.f)
-        || !Settings.HealthPaymentEffect() || !Group.Create(Count, Held) || !Group.Pin(Test, Held)) return false;
+        || !Group.Create(Count, Held) || !Group.Pin(Test, Held)) return false;
     auto *Clock = Group.Fixture.World->GetSubsystem<UMythicClockSubsystem>();
     if (!Clock) return false;
     Clock->SetPaused(true);
@@ -184,8 +184,8 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group, const UMythicItemization
         Test.AddError(FString::Printf(TEXT("Could not grant both actions. %s"), *Error.ToString()));
         return false;
     }
-    FNative Gas;
-    Gas.Initialize(Group);
+    FNative Player;
+    Player.Initialize(Group);
     TArray<FAccount> Accounts;
     TArray<FRecord> Results;
     Accounts.SetNum(Count);
@@ -213,16 +213,16 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group, const UMythicItemization
                 else ++Unaffordable;
                 Account.Expected.Remaining[J] = Balance;
             }
-            Gas.Reset(I, Account);
+            Player.Reset(I, Account);
             if (!Batch.Reset(I, Account) || Batch.Rows(I).Values[Price].Current != PriceNow) return false;
         }
-        const bool bGasFirst = Pass % 2 == 0;
-        for (bool bNative : {bGasFirst, !bGasFirst}) {
+        const bool bPlayerFirst = Pass % 2 == 0;
+        for (bool bNative : {bPlayerFirst, !bPlayerFirst}) {
             auto &Times = bNative ? NativeTimes : ActionTimes;
             if (!Times.Sample([&] {
                     if (bNative) {
-                        TRACE_CPUPROFILER_EVENT_SCOPE(MythicHealthCost_GAS);
-                        for (int32 I = 0; I < Count; ++I) Gas.Spend(I, Results[I]);
+                        TRACE_CPUPROFILER_EVENT_SCOPE(MythicHealthCost_Player);
+                        for (int32 I = 0; I < Count; ++I) Player.Spend(I, Results[I]);
                     } else {
                         TRACE_CPUPROFILER_EVENT_SCOPE(MythicHealthCost_Actions);
                         for (int32 I = 0; I < Count; ++I) {
@@ -233,7 +233,7 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group, const UMythicItemization
                 })) return false;
             for (int32 I = 0; I < Count; ++I) {
                 const auto &Account = Accounts[I];
-                const float Left = bNative ? Gas.Owners[I].AbilitySystemComponent->GetSet<UMythicAttributeSet_Defense>()->GetShield()
+                const float Left = bNative ? Player.Owners[I].AbilitySystemComponent->GetSet<UMythicAttributeSet_Defense>()->GetShield()
                     : Batch.Rows(I).Values[Shield].Current;
                 if (!Group.Matches(I) || Group.Living->FindHusk(Group.Subjects[I].Entity)
                     || Results[I] != Account.Expected || Left != Account.Max) {
@@ -248,7 +248,7 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group, const UMythicItemization
         if (Pass && Current != Bytes) return false;
         Bytes = Current;
     }
-    NativeTimes.Report(Test, TEXT("HealthPaymentGAS"), Count);
+    NativeTimes.Report(Test, TEXT("HealthPaymentPlayer"), Count);
     ActionTimes.Report(Test, TEXT("HealthPaymentActions"), Count);
     Test.AddInfo(FString::Printf(TEXT("HealthCostStudy subjects=%d held=%d paid=%lld rejected=%lld commit_refusals=%lld work_bytes=%llu rows_bytes=%llu"),
         Count, Held, Paid, Unaffordable, RefusedAtCommit, Bytes, Batch.Values.GetAllocatedSize() + Batch.Inputs.GetAllocatedSize() + Batch.Grants.GetAllocatedSize()));

@@ -26,7 +26,6 @@ struct FMythicAbilityPayment {
     double SecondsUntilChange(const FGameplayAbilityActorInfo &Info) const;
 
 private:
-    bool PrepareHealth(const FGameplayAbilityActorInfo &Info, const UMythicGameplayAbility *Ability, FGameplayEffectSpecHandle *Spec) const;
     double SecondsUntilHealthChanges(const FGameplayAbilityActorInfo &Info) const;
     bool Resolve(const FGameplayAbilityActorInfo &Info, const UMythicGameplayAbility *Ability, float *Receipt, FGameplayTagContainer *Failure) const;
 };

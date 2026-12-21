@@ -67,6 +67,8 @@ protected:
 #endif
     void SetHealth(float Value, const FGameplayEffectContextHandle &Context = {});
     void ReceiveHealing(FGameplayEventData &Event);
+    void SettleDamage(FGameplayEventData &Event, float HealthBeforeDamage, float DamageDone, float AppliedHealthDamage,
+                      bool bDirectHealth, const FGameplayEffectModCallbackData *Data);
 
     bool bOutOfHealth = false;
 
@@ -112,11 +114,6 @@ public:
     static void ReportMassHit(UAbilitySystemComponent &Source, const FGameplayEffectSpec *Spec,
         const FMythicMassContact &Contact, const MythicMassCombat::FReceipt &Receipt, const FMythicStatusSpill *Pulse = nullptr);
 
-    void SendEventToInstigator(const FGameplayEffectModCallbackData &Data, AActor *Instigator, UAbilitySystemComponent *InstigatorASC,
-                               UAbilitySystemComponent *OwnerASC,
-                               FGameplayTag EventTag, float Magnitude, const FMythicTerminalKill *TerminalKill = nullptr);
-    void SendEventToOwner(const FGameplayEffectModCallbackData &Data, UAbilitySystemComponent *OwnerASC, AActor *Instigator, FGameplayTag EventTag,
-                          float Magnitude);
     virtual void PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) override;
 
 private:

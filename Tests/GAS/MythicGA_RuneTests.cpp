@@ -602,7 +602,7 @@ bool FMythicRuneSelfDamageAndHealTest::RunTest(const FString &Parameters) {
     }
 
     const auto *Settings = GetDefault<UMythicCombatSettings>();
-    if (!TestNotNull(TEXT("startup retained the shipped self effect"), Settings->HealthPaymentEffect())
+    if (!TestNotNull(TEXT("startup retained the shipped self effect"), Settings->RuneSelfDamageEffect.Get())
         || !TestNotNull(TEXT("startup retained the shipped healing effect"), Settings->RuneHealEffect.Get())) return false;
 
     AMythicDamageTestPlayer *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
@@ -666,11 +666,6 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
     if (!BuildRuneAbilityTestWorld(*this, Fixture)) return false;
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Fixture.GameInstance); };
     const auto *Settings = GetDefault<UMythicCombatSettings>();
-    UClass *Class = Settings->HealthPaymentEffect();
-    const auto *Effect = Class ? Class->GetDefaultObject<UGameplayEffect>() : nullptr;
-    if (!TestTrue(TEXT("one shipped instant recipient execution, with no raw modifiers"),
-        Effect && Effect->DurationPolicy == EGameplayEffectDurationType::Instant && Effect->Modifiers.IsEmpty()
-        && Effect->Executions.Num() == 1 && Effect->Executions[0].CalculationClass == UMythicFixedDamage::StaticClass())) return false;
     auto *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.f);
     if (!Pawn) return false;
     auto *ASC = Pawn->AbilitySystem.Get();
@@ -689,7 +684,8 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
     if (!Origin || !Payments.Compile() || !Payments.Initialize(Balance, Maximum, Maximum)) return false;
     const auto Spend = [&] {
         const FMythicTargetDamageRules Rules{*Origin};
-        return UMythicAbilityCost_Health::CanSpend(Balance.GetHealth(), Cost) && !Rules.Blocks(true)
+        float Available = Balance.GetHealth();
+        return Rules.SpendHealth(Cost, Available)
             && Payments.Pay(Balance, Rules.Settle(Cost, 0.f, Settings->MinChipDamage, Balance.GetShield()));
     };
 
@@ -697,10 +693,30 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
     float Paid = 0.f;
     if (!TestTrue(TEXT("the current balance covers the price"), Payment->AddTo(Price, nullptr, 1) && Price.CanPay(Info))) return false;
     const int32 Strikes = Pawn->GetCachedLife()->GetStrikeCount();
+    int32 SelfEffects = 0;
+    const auto Effect = ASC->OnGameplayEffectAppliedDelegateToSelf.AddLambda(
+        [&](UAbilitySystemComponent *, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
+            if (Spec.Def && Spec.Def->GetClass() == Settings->RuneSelfDamageEffect.Get()) ++SelfEffects;
+        });
+    auto &Received = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED);
+    int32 Charges = 0;
+    const auto OnCharge = Received.AddLambda([&](const FGameplayEventData *Event) {
+        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
+        TestTrue(TEXT("the cost carries the self origin"), Event->InstigatorTags.HasTagExact(GAS_HIT_SELF)
+            && Context && Context->ResolvedDamage.Origin == GAS_HIT_SELF);
+        TestEqual(TEXT("listeners see the price"), Event->EventMagnitude, Cost);
+        ++Charges;
+    });
+    ON_SCOPE_EXIT {
+        ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Effect);
+        ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).Remove(OnCharge);
+    };
     if (!TestTrue(TEXT("the authority pays the price"), Price.Pay(Info, nullptr, Paid))) return false;
     if (!TestTrue(TEXT("Pay from the same actorless balance"), Spend())) return false;
-    TestEqual(TEXT("Health price agrees with GAS"), Balance.GetHealth(), RuneAbilityTestHealthOf(ASC));
-    TestEqual(TEXT("Shield agrees with GAS"), Balance.GetShield(), RuneAbilityTestShield(ASC));
+    TestEqual(TEXT("both pay the same health"), Balance.GetHealth(), RuneAbilityTestHealthOf(ASC));
+    TestEqual(TEXT("both keep the same shield"), Balance.GetShield(), RuneAbilityTestShield(ASC));
+    TestEqual(TEXT("the price does not apply a self-damage effect"), SelfEffects, 0);
+    TestEqual(TEXT("one payment raises one damage event"), Charges, 1);
     TestEqual(TEXT("an invincible caster still pays once"), RuneAbilityTestHealthOf(ASC), Maximum - Cost);
     TestEqual(TEXT("shield cannot pay a health cost"), RuneAbilityTestShield(ASC), Maximum);
     TestEqual(TEXT("a payment does not count as a strike"), Pawn->GetCachedLife()->GetStrikeCount(), Strikes);
@@ -717,6 +733,7 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
     if (!Payment->AddTo(Price, nullptr, 1)) return false;
     TestFalse(TEXT("both prices must leave the caster alive"), Price.CanPay(Info));
     TestFalse(TEXT("a combined health price cannot partially commit"), Price.Pay(Info, nullptr, Paid));
+    TestEqual(TEXT("rejected payments publish no damage"), Charges, 1);
     TestEqual(TEXT("neither part was debited"), RuneAbilityTestHealthOf(ASC), Cost * 2.f);
     return true;
 }

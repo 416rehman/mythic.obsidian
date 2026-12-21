@@ -43,6 +43,7 @@
 #include "GameFramework/Pawn.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Settings/MythicCombatSettings.h"
+#include "MassAbilityAction.h"
 #include "GAS/MythicStatDiminishing.h"
 #include "GAS/Executions/MythicDamageCompose.h"
 #include "GAS/MythicWeatherCombatRules.h"
@@ -70,6 +71,12 @@ float FMythicTargetDamageRules::Scale(float Base, float Incoming, float Control)
     if (!Origin.bTargetModifiers) return Base;
     if (!FMath::IsFinite(Incoming) || !FMath::IsFinite(Control) || Incoming <= 0.f || Control <= 0.f) return 0.f;
     return Base * Incoming * Control;
+}
+
+bool FMythicTargetDamageRules::SpendHealth(float Cost, float &Health) const {
+    // A price cannot be waived by invincibility, paid with shield or amplified into a lethal wound.
+    if (Origin.bInvincibility || Origin.bTargetModifiers || Origin.bArmor || Origin.bShield || Origin.bChip || !(Cost > 0.f)) return false;
+    return FMassAbilityCost::TrySpend(Cost, Health, true);
 }
 
 FMythicDamagePayment FMythicTargetDamageRules::Settle(float Amount, float ArmorMitigation, float Chip, float Shield) const {

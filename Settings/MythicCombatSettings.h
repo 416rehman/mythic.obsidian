@@ -684,7 +684,7 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Runes")
     TSoftClassPtr<UGameplayEffect> RuneGuardMaxShieldEffect;
 
-    /** Instant MythicFixedDamage effect for runes and ability costs. It spends a positive number of health points through GAS.Hit.Self. Changing the effect changes both forms of payment. */
+    /** Instant MythicFixedDamage effect for rune self-damage. The rune supplies a positive amount in health points. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Health Costs")
     TSoftClassPtr<UGameplayEffect> RuneSelfDamageEffect;
 
@@ -693,7 +693,6 @@ public:
     float DefaultHealthCostFraction;
 
     void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
-    UClass *HealthPaymentEffect() const;
 
     /** Instant effect that adds SetByCaller.Generic to the Healing meta attribute. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Runes")

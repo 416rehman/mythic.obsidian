@@ -48,21 +48,22 @@ bool FMythicAbilityPayment::Resolve(const FGameplayAbilityActorInfo &Info, const
     };
     const bool bCommit = Receipt != nullptr;
     const float Cost = Stamina.Total();
-    auto *Life = Cost > 0.f ? UMythicLifeComponent::FindHealthComponent(Info.AvatarActor.Get()) : nullptr;
-    if (bCommit && Items.IsEmpty() && HealthFraction.Total() == 0.f) return Cost == 0.f || (Life && Life->PayStamina(Cost, *Receipt));
+    const float Fraction = HealthFraction.Total();
+    auto *Life = Cost > 0.f || Fraction > 0.f ? UMythicLifeComponent::FindHealthComponent(Info.AvatarActor.Get()) : nullptr;
+    if (bCommit && Items.IsEmpty()) {
+        if (Fraction == 0.f) return Cost == 0.f || (Life && Life->PayStamina(Cost, *Receipt));
+        if (Cost == 0.f) return Life && Life->TrySpendHealth(Fraction, Ability, true);
+    }
     if (Cost > 0.f && (!Life || !Life->CanSpendStamina(Cost))) return Reject(StaminaFailure);
-    FGameplayEffectSpecHandle Health;
-    if (!PrepareHealth(Info, Ability, bCommit ? &Health : nullptr)) return Reject(NOTIFY_ABILITY_ACTIVATION_FAILED_COST);
+    if (Fraction > 0.f && (!Life || !Life->TrySpendHealth(Fraction, Ability, false))) return Reject(NOTIFY_ABILITY_ACTIVATION_FAILED_COST);
     if (!Items.IsEmpty()) {
         AActor *Owner = Info.PlayerController.IsValid() ? static_cast<AActor *>(Info.PlayerController.Get()) : Info.OwnerActor.Get();
         int32 Failed = 0;
         if (!Owner || !UMythicInventoryComponent::TrySpendItems(*Owner, Items, bCommit, &Failed)) return Reject(Items[Failed].FailureTag);
     }
     if (!bCommit) return true;
-    if (Life && !Life->PayStamina(Cost, *Receipt)) return false;
-    if (!Health.IsValid()) return true;
-    auto *ASC = Info.AbilitySystemComponent.Get();
-    return ASC && ASC->ApplyGameplayEffectSpecToSelf(*Health.Data).WasSuccessfullyApplied();
+    if (Cost > 0.f && !Life->PayStamina(Cost, *Receipt)) return false;
+    return Fraction == 0.f || Life->TrySpendHealth(Fraction, Ability, true);
 }
 
 double FMythicAbilityPayment::SecondsUntilChange(const FGameplayAbilityActorInfo &Info) const {

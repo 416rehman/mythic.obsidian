@@ -1080,6 +1080,10 @@ void UMythicLifeComponent::PublishHealth(const FMassAbilityResourceSample &Sampl
     if (HealthSample == Sample) return;
     const auto Previous = HealthSample;
     HealthSample = Sample;
+    if (SkillPayment && SkillPayment->HealthEvent && SkillPayment->HealthEvent->ContextHandle.Get() == Context.Get()) {
+        SkillPayment->HealthBefore = Previous;
+        return;
+    }
     NotifyHealth(Previous, Context);
 }
 
@@ -1140,6 +1144,41 @@ void UMythicLifeComponent::PublishSurvival(const FMythicSurvivalValues &Sample) 
     OnRep_OwnerVitals();
 }
 
+bool UMythicLifeComponent::TrySpendHealth(float Fraction, const UGameplayAbility *Ability, bool bCommit) {
+    auto *System = AbilitySystemComponent.Get();
+    const auto *Origin = UMythicCombatSettings::Get().DamageOrigins.Find(GAS_HIT_SELF);
+    if (!Origin || !System || !LifeSet || LifeSet->HealthBody.Get() != this || System->GetAvatarActor() != GetOwner()) return false;
+    const float Cost = GetMaxHealth() * Fraction;
+    const float Before = GetHealth();
+    float After = Before;
+    if (!FMythicTargetDamageRules{*Origin}.SpendHealth(Cost, After)) return false;
+    if (!bCommit) return true;
+    if (!System->IsOwnerActorAuthoritative()) return false;
+
+    TOptional<FScopedSkillPayment> Local;
+    if (!SkillPayment || SkillPayment->HealthEvent) Local.Emplace(*this);
+    auto Handle = System->MakeEffectContext();
+    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
+    if (!Context) return false;
+    auto &Event = SkillPayment->HealthEvent.Emplace();
+    Event.ContextHandle = MoveTemp(Handle);
+    Event.EventMagnitude = Cost;
+    if (Ability) Event.ContextHandle.SetAbility(Ability);
+    Context->DamageOrigin = GAS_HIT_SELF;
+    Context->ResolvedDamage.bAccepted = true;
+    Context->ResolvedDamage.Attempted = Cost;
+    Event.Instigator = Event.ContextHandle.GetOriginalInstigator();
+    Event.Target = GetOwner();
+    Event.InstigatorTags = Event.TargetTags = System->GetOwnedGameplayTags();
+    UMythicAttributeSet_Life::AppendHitTags(Event.ContextHandle, Event.InstigatorTags);
+
+    SkillPayment->PaidFrom = Before;
+    SkillPayment->HealthLost = Before - After;
+    if (CommitHealth(After, Event.ContextHandle)) return true;
+    SkillPayment->HealthEvent.Reset();
+    return false;
+}
+
 bool UMythicLifeComponent::ReceiveHealing(FGameplayEventData &Event) {
     if (!LifeSet || LifeSet->HealthBody.Get() != this || !AbilitySystemComponent
         || !AbilitySystemComponent->IsOwnerActorAuthoritative() || Event.Target != GetOwner()) return false;
@@ -1176,21 +1215,32 @@ void UMythicLifeComponent::OnRep_OwnerVitals() {
     if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) System->OnVitalRateChanged.Broadcast();
 }
 
-UMythicLifeComponent::FScopedStaminaUpdate::FScopedStaminaUpdate(UMythicLifeComponent &Owner)
-    : Life(Owner), bNested(Owner.bDeferringStamina), Before(Owner.Stamina) {
-    Life.bDeferringStamina = true;
+UMythicLifeComponent::FScopedSkillPayment::FScopedSkillPayment(UMythicLifeComponent &Owner)
+    : Life(Owner), Outer(Owner.SkillPayment), StaminaBefore(Owner.Stamina) {
+    Life.SkillPayment = this;
 }
 
-UMythicLifeComponent::FScopedStaminaUpdate::~FScopedStaminaUpdate() {
-    Life.bDeferringStamina = bNested;
-    if (!bNested && !(Before == Life.Stamina)) Life.OnRep_OwnerVitals();
+UMythicLifeComponent::FScopedSkillPayment::~FScopedSkillPayment() {
+    Life.SkillPayment = Outer;
+    if (!HealthEvent) {
+        if (!Outer && !(StaminaBefore == Life.Stamina)) Life.OnRep_OwnerVitals();
+        return;
+    }
+    auto &Event = HealthEvent.GetValue();
+    auto *System = Event.ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
+    auto *Recipient = Life.LifeSet.Get();
+    if (!Recipient || !System || System != Life.AbilitySystemComponent || System->GetAvatarActor() != Event.Target) return;
+    Life.NotifyHealth(HealthBefore, Event.ContextHandle);
+    if (Life.LifeSet == Recipient && System->GetAvatarActor() == Event.Target) {
+        Recipient->SettleDamage(Event, PaidFrom, Event.EventMagnitude, HealthLost, false, nullptr);
+    }
 }
 
 void UMythicLifeComponent::PublishStamina(const FMassAbilityResourceSample &Sample) {
     if (auto *Values = FindPlayerValues()) Values->Stamina = Sample;
     if (Stamina == Sample) return;
     Stamina = Sample;
-    if (!bDeferringStamina) OnRep_OwnerVitals();
+    if (!SkillPayment) OnRep_OwnerVitals();
 }
 
 bool UMythicLifeComponent::CommitStamina(float Value) {

@@ -197,13 +197,6 @@ float UMythicCombatSettings::LandingDamage(float Speed) const {
     return FallCurve.Last().Damage;
 }
 
-UClass *UMythicCombatSettings::HealthPaymentEffect() const {
-    // A health price cannot be waived by invincibility, paid from shield or amplified into a lethal wound.
-    const auto *Row = DamageOrigins.Find(GAS_HIT_SELF);
-    if (!Row || Row->bInvincibility || Row->bTargetModifiers || Row->bShield || Row->bArmor || Row->bChip) return nullptr;
-    return RuneSelfDamageEffect.Get();
-}
-
 namespace MythicCombat {
 int32 ResolveCombatLevelAt(const UWorld *World, const FVector &Location) {
     EMythicDangerTier Tier = EMythicDangerTier::Safe;
