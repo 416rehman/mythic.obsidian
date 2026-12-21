@@ -37,7 +37,7 @@ private:
         bool bReserved;
         bool bRecent;
         EMythicStrikeRole Role;
-        bool bMass;
+        bool bCanAct;
         EMythicEngagementAction Action = EMythicEngagementAction::Wait;
     };
 

@@ -397,7 +397,11 @@ struct FProfile {
             }
         }
         for (const auto &Def : UMythicNpcAffixPool::Resolve(Pool)) {
-            if (!BindPassive(Def, Rules)) Unsupported.AddTag(Def.AffixTag);
+            if (!BindPassive(Def, Rules)) {
+                Unsupported.AddTag(Def.AffixTag);
+                UE_LOG(Myth, Error, TEXT("Cannot compile NPC affix %s in %s for Mass combat."),
+                    *Def.AffixTag.ToString(), *GetNameSafe(Pool));
+            }
         }
         const auto &Ruleset = *GetDefault<UMythicCombatSettings>();
         Keys.AddUnique(FOffense::GetStatusThresholdReductionAttribute());
@@ -644,7 +648,12 @@ bool FCombat::Prepare() {
         }
         auto &Binding = Kinds.Add(Tag);
         Binding.Profile = Index;
-        if (!Body.Strike || !Body.Attack) continue;
+        if (!Body.Attack) continue;
+        if (!Body.Attack->IsChildOf(UMythicNpcStrikeAbility::StaticClass())) {
+            UE_LOG(Myth, Error, TEXT("Cannot compile NPC attack %s for %s on Mass."), *GetNameSafe(Body.Attack.Get()), *Tag.ToString());
+            continue;
+        }
+        if (!Body.Strike) continue;
         FMassAbilityActionSpec Spec;
         Spec.Tags = Body.Attack.GetDefaultObject()->GetAssetTags();
         Spec.Windup.Fixed = Body.Windup;
@@ -655,6 +664,7 @@ bool FCombat::Prepare() {
             UE_LOG(Myth, Error, TEXT("Cannot compile attack for %s. %s"), *Tag.ToString(), *Error.ToString());
         }
     }
+    UE_LOG(Myth, Log, TEXT("Mass combat compiled %d NPC kinds with %d shared stat profiles."), Kinds.Num(), Profiles.Num());
     Attacking = MakePimpl<FCombatant>();
     Defending = MakePimpl<FCombatant>();
     bReady = true;

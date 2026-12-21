@@ -12,7 +12,6 @@
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GameFramework/Pawn.h"
 #include "Mass/MythicNpcAgent.h"
-#include "Mass/MythicPopulationAdmission.h"
 #include "Mass/Processors/MythicNpcPathProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommonFragments.h"
@@ -91,7 +90,6 @@ struct FOpponent {
     FVector Forward;
     FVector Velocity;
     float Strength;
-    FMassViewerHandle Viewer;
     float Readiness = 1.f;
     FMythicFactionId Faction;
     FMythicEntityId Pursuing;
@@ -136,7 +134,6 @@ struct FMythicNpcNeighbourhood {
     TMap<TTuple<FGameplayTag, FGameplayTag, FGameplayTag>, FPreferences> Preferences;
     FGameplayTagContainer Conditions;
     TMap<FIntPoint, int32> ByCell;
-    TArray<int32> Demand;
     double CellSize = 0.;
 
     void Reset(double Size, const UWorld& World) {
@@ -320,7 +317,7 @@ void GatherPlayers(UWorld& World, const UMythicLivingWorldSubsystem& Living, FMy
         if (!Bounds.IsValid()) continue;
         const int32 Index = Out.Add({Target, Presentation->GetPublicIdentitySnapshot().PublicIdentityDefinitionId,
             Living.GetKindRelations().Find(Presentation->GetAuthorityKind()), Bounds, Pawn->GetActorForwardVector(),
-            Pawn->GetVelocity(), Condition.Strength, Viewer.Handle, Condition.Readiness});
+            Pawn->GetVelocity(), Condition.Strength, Condition.Readiness});
         Out.Rows[Index].bShowsFire = Condition.bShowsFire;
         if (const auto* Player = Pawn->GetPlayerState<AMythicPlayerState>()) {
             Out.CaptureStanding(Living, *Player, Out.Rows[Index], Index, Now);
@@ -653,7 +650,7 @@ FMythicNpcArrivalQuery::FMythicNpcArrivalQuery(const AMythicPlayerState& Player,
         const uint64 Pack = Kind ? Kind->PackId : 0;
         const int32 Index = Nearby.Add({{Entity, Id}, {}, Survey->Relations.Find(Identity.GetKindTag()),
             {Center, Shape.Radius, Shape.HalfHeight}, Pose.GetRotation().GetForwardVector(), FVector::ZeroVector,
-            Condition.Strength, {}, Condition.Readiness, Identity.GetFaction(), Fight->Opponent, Pack, Group ? Group->GroupId : 0});
+            Condition.Strength, Condition.Readiness, Identity.GetFaction(), Fight->Opponent, Pack, Group ? Group->GroupId : 0});
         Nearby.Rows[Index].bYoung = Fight->bYoung;
         Nearby.Rows[Index].bShowsFire = Condition.bShowsFire;
         auto& Scan = Nearby.Configure(Index, *Living, Identity);
@@ -733,13 +730,8 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
     const double Now = UMythicClockSubsystem::Now(World);
     auto &Combat = Living->MassCombat();
     Combat.Advance(Manager, *Brain, Now);
-    if (!UMythicClockSubsystem::TryStepCadence(&World, GetDefault<UMythicClockSettings>()->HuskCadenceId, LastDecision)) {
-        Living->ServiceHusks(Manager, Now);
-        return;
-    }
-
-    const auto* Cadence = GetDefault<UMythicClockSettings>()->HuskCadence();
-    if (!Cadence) return;
+    Living->ServiceHusks(Manager, Now);
+    if (!UMythicClockSubsystem::TryStepCadence(&World, GetDefault<UMythicClockSettings>()->HuskCadenceId, LastDecision)) return;
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcDecision);
     auto& Targets = *Neighbours;
     const auto& Tuning = MythicEncounter::GetTuning();
@@ -748,7 +740,6 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcReadiness);
         Targets.Reset(Rules.PackSupportRadius, World);
-        const auto& Viewers = FMythicMassViewers::Read(World);
         Agents.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
             const auto Routes = Chunk.GetFragmentView<FMythicNpcAgentFragment>();
             const bool bRidden = Chunk.DoesArchetypeHaveTag<FMythicRiddenTag>();
@@ -771,13 +762,10 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 if (View->Frame.IsStationary() || Condition.Readiness <= 0.f) continue;
                 const auto& Pose = Transforms[i].GetTransform();
                 const auto Center = Shapes[i].CenterAt(Pose.GetLocation());
-                int32 Nearest = INDEX_NONE;
-                Viewers.NearestSquared(Center, 0., &Nearest);
-                const auto Viewer = Viewers.All().IsValidIndex(Nearest) ? Viewers.All()[Nearest].Handle : FMassViewerHandle{};
                 const uint64 Pack = Kinds.IsEmpty() ? 0 : Kinds[i].PackId;
                 Fight.SightIndex = Targets.Add({{Entity, Ids[i].GetEntityId()}, View->Frame.Cover(),
                     Relations.Find(Ids[i].GetKindTag()), {Center, Shapes[i].Radius, Shapes[i].HalfHeight},
-                    Pose.GetRotation().GetForwardVector(), Velocity[i].Value, Condition.Strength, Viewer, Condition.Readiness,
+                    Pose.GetRotation().GetForwardVector(), Velocity[i].Value, Condition.Strength, Condition.Readiness,
                     Ids[i].GetFaction(), Fight.Opponent, Pack, Groups.IsEmpty() ? 0 : Groups[i].GroupId});
                 Targets.Rows[Fight.SightIndex].bYoung = Fight.bYoung;
                 Targets.Rows[Fight.SightIndex].bShowsFire = Condition.bShowsFire;
@@ -821,11 +809,8 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
     const bool bWatched = FMythicLivingWorldDecisionHistory::HasWatches(World);
 #endif
     const auto& Navigation = UMythicPopulationSettings::Get().Agents;
-    auto& Demand = Targets.Demand;
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcChoose);
-        Demand.Reset();
-        Demand.AddZeroed(Targets.Rows.Num());
         Agents.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
             if (Chunk.DoesArchetypeHaveTag<FMythicRiddenTag>()) return;
             const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
@@ -863,7 +848,6 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                         Agent.bReplan = true;
                         Combat.Cancel(Entity);
                         Brain->ReleaseStrike(Attacker);
-                        Living->CancelHuskRequest(Entity);
                     }
                     if (Response.Retreats() && Agent.RoamRadius > 0.f) {
                         Retreat(Agent, Fight, Kind, Targets.Rows[Fight.SightIndex], Targets.Rows[Selected], Response.Mood, Now);
@@ -878,11 +862,9 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 const auto& Target = Targets.Rows[Selected];
                 const FVector Offset = Center - Target.Bounds.Center;
                 const double DistanceSquared = Offset.SizeSquared();
-                const auto* Body = Living->FindHusk(Entity);
-                const bool bActive = Combat.IsStriking(Entity, Attacker, Target.Handle);
-                if (!bActive) Combat.Cancel(Entity);
-                const bool bMass = bActive || Combat.CanStrike(Manager, Entity, Target.Handle);
-                const bool bStriking = bActive || (Body && Body->HasStrikeSlot(Target.Handle.Id));
+                const bool bCanAct = Living->CanRespond(FMassEntityView(Manager, Entity), Attacker, Now);
+                const bool bStriking = bCanAct && Combat.IsStriking(Entity, Attacker, Target.Handle);
+                if (!bStriking) Combat.Cancel(Entity);
                 bool bReserved = bStriking || Brain->GetEngagements().Holds(Attacker);
                 if (bReserved && !bStriking && (Fight.Opponent != Target.Handle.Id || Now >= Fight.ApproachUntil)) {
                     Brain->ReleaseStrike(Attacker);
@@ -890,39 +872,34 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                     bReserved = false;
                 }
                 Fight.Opponent = Target.Handle.Id;
-                if (!bMass) ++Demand[Selected];
                 const bool bRecent = Fight.LastStrikeTurn > 0. && Now - Fight.LastStrikeTurn < Decisions.StrikeRotationSeconds;
                 const auto Role = FMythicEngagementSlots::RoleFor(Fight.bRanged, Offset, Target.Forward);
-                Contenders.Add({Entity, DistanceSquared, Selected, bStriking, bReserved, !bReserved && bRecent, Role, bMass});
+                Contenders.Add({Entity, DistanceSquared, Selected, bStriking, bReserved, !bReserved && bRecent, Role, bCanAct});
             }
         });
     }
 
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcReservations);
-        FMythicPopulationAdmission::ShareHusks(World.GetNetMode(), Demand);
         Contenders.Sort([](const FContender& A, const FContender& B) {
             if (A.bStriking != B.bStriking) return A.bStriking;
             if (A.DistanceSquared != B.DistanceSquared) return A.DistanceSquared < B.DistanceSquared;
             return A.Entity.AsNumber() < B.Entity.AsNumber();
         });
-        // Rotate strike opportunities before renewing a recent attacker. Approaching agents need no husk.
+        // Give newcomers a turn before renewing a recent attacker.
         for (const bool bRecent : {false, true}) {
             for (auto& Candidate : Contenders) {
                 if (Candidate.bRecent != bRecent) continue;
                 const auto& Target = Targets.Rows[Candidate.Target];
                 const auto& Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Candidate.Entity).GetEntityId();
-                int32& Remaining = Demand[Candidate.Target];
                 Candidate.Action = Candidate.bStriking ? EMythicEngagementAction::Strike
-                    : Brain->RequestStrike(Id, Target.Handle.Id, Candidate.Role, Target.Definition, Candidate.bMass || Remaining > 0);
-                if (!Candidate.bMass && Candidate.Action == EMythicEngagementAction::Strike) --Remaining;
+                    : Brain->RequestStrike(Id, Target.Handle.Id, Candidate.Role, Target.Definition, Candidate.bCanAct);
             }
         }
     }
-    int32 Reserved = 0;
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcApproach);
-        for (const auto Candidate : Contenders) {
+        for (const auto& Candidate : Contenders) {
             const auto Entity = Candidate.Entity;
             auto& Target = Targets.Rows[Candidate.Target];
             const FMassEntityView Row(Manager, Entity);
@@ -970,39 +947,10 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 bStartStrike = bInReach && !Candidate.bStriking && FVector::DotProduct(Frame.GetRotation().GetForwardVector(), -Outward) > Facing;
             }
 
-            if (Candidate.bMass) {
-                Living->CancelHuskRequest(Entity);
-                if (bStartStrike) {
-                    if (Combat.Start(Manager, Entity, Target.Handle)) Fight.LastStrikeTurn = Now;
-                    else Brain->ReleaseStrike(Attacker);
-                }
-                continue;
-            }
-            // Only actions that still execute on GAS need to prepare an actor on approach.
-            const double Arrival = Reach + Agent.TopSpeed() * Cadence->IntervalSeconds;
-            if (!Candidate.bStriking && (!bStrike || RangeSq > FMath::Square(Arrival))) {
-                Living->CancelHuskRequest(Entity);
-                continue;
-            }
-            const auto Priority = bStartStrike ? EMythicHuskDemand::Strike : EMythicHuskDemand::Approach;
-            if (!Living->RequestHusk(Entity, Attacker, Priority, Target.Viewer, Candidate.DistanceSquared,
-                                     Now + Cadence->IntervalSeconds)) {
-                if (!Candidate.bStriking) Brain->ReleaseStrike(Attacker);
-                continue;
-            }
-            if (bStartStrike) Contenders[Reserved++] = Candidate;
-        }
-    }
-    Living->ServiceHusks(Manager, Now);
-    {
-        TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcStartStrikes);
-        for (int32 i = 0; i < Reserved; ++i) {
-            const auto& Candidate = Contenders[i];
-            auto* Body = Living->FindHusk(Candidate.Entity);
-            if (Body && Body->TryStrike(Targets.Rows[Candidate.Target].Handle)) {
-                Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Candidate.Entity).LastStrikeTurn = Now;
-            } else if (Body || !Living->HasHuskDemand(Candidate.Entity)) {
-                Brain->ReleaseStrike(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Candidate.Entity).GetEntityId());
+            if (bStartStrike) {
+                TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcStartStrikes);
+                if (Combat.Start(Manager, Entity, Target.Handle)) Fight.LastStrikeTurn = Now;
+                else Brain->ReleaseStrike(Attacker);
             }
         }
     }

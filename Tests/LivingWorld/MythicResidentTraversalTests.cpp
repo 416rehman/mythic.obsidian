@@ -12,6 +12,8 @@
 #include "MassNavigationProcessors.h"
 #include "MassNavigationFragments.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GAS/Combat/MythicMassCombat.h"
+#include "Tests/Itemization/MythicTestItemCatalog.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "MassEntityView.h"
 #include "Knowledge/MythicCodexComponent.h"
@@ -767,15 +769,12 @@ void FMythicPenPredationTest::GetTests(TArray<FString>& Names, TArray<FString>& 
     Names = Commands = {TEXT("Wild"), TEXT("Pen")};
 }
 
-bool FMythicPenPredationTest::RunTest(const FString& Parameters) {
-    auto Fixture = MakeShared<FResidentViewWorld>();
-    auto* World = Fixture->Start();
-    if (!World) return false;
+static bool StartPredation(FAutomationTestBase& Test, const TSharedPtr<FResidentViewWorld>& Fixture, bool bWild) {
+    auto* World = Fixture->Game->GetWorld();
     auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Clock = World->GetSubsystem<UMythicClockSubsystem>();
     auto* Stock = Living->GetDomesticPopulation();
     auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
-    const bool bWild = Parameters == TEXT("Wild");
     FMythicNpcSpawnRequest Request;
     Request.Seed = 817;
     FVector Center(35000., 42000., 15000.);
@@ -826,28 +825,20 @@ bool FMythicPenPredationTest::RunTest(const FString& Parameters) {
     const auto Hunter = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Wolf).GetEntityId();
     float Hunger = 0.f;
     float Thirst = 0.f;
-    if (!TestTrue(TEXT("Prey has metabolism without a GAS lease"), !Living->FindHusk(Prey)
+    if (!Test.TestTrue(TEXT("Prey has metabolism before combat"), !Living->FindHusk(Prey)
         && Living->ReadNpcNeeds(Prey, Id, Hunger, Thirst))) return false;
-    auto* Host = Living->ClaimHit(Wolf, Hunter);
-    if (!Host) return false;
-    FMythicCondition Meals;
-    if (!Meals.Capture(Host->Abilities())) return false;
-    const auto& Tuning = MythicEncounter::GetTuning();
     const auto& HunterFight = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Wolf);
-    const auto Measured = MythicEncounter::ReadCondition(*Host, Living, Tuning.Utility.CapabilityExponent, Tuning);
-    FMythicConditionFragment RecordedRow;
-    RecordedRow.Values = Meals;
-    const auto Recorded = MythicEncounter::MakeCondition(Living->ReadBodyVitals(Wolf, RecordedRow, Meals.WrittenAt),
-        Tuning.Utility.CapabilityExponent, Tuning);
-    TestTrue(TEXT("A natural attack projects pressure before its first GAS lease and while leased"),
-        HunterFight.StartingPressure > 0.f && Measured.Strength > 0.f);
-    TestTrue(TEXT("The same hunter keeps its measured capability when it returns to Mass"),
-        FMath::IsNearlyEqual(Measured.Strength, Recorded.Strength, UE_KINDA_SMALL_NUMBER));
-    Meals.Needs.Nourishment.Value = Meals.Needs.MaxNourishment * .01f;
-    if (!Meals.Restore(Host->Abilities()) || !Living->ReadNpcNeeds(Wolf, Hunter, Hunger, Thirst) || Hunger < .95f) return false;
+    if (!Test.TestTrue(TEXT("The hunter has combat pressure before its first hit"), HunterFight.StartingPressure > 0.f)) return false;
+    const auto Needs = FMythicMetabolism::Initial(Hunter, true);
+    if (!Test.TestTrue(TEXT("The hunter consumes nourishment"), Needs.Nourishment.PerSecond < 0.f)) return false;
+    const auto Born = Manager.GetFragmentDataChecked<FMythicConditionFragment>(Wolf).Values.WrittenAt;
+    const double HungryAt = Born + (Needs.Nourishment.Value - .01f * Needs.MaxNourishment) / -Needs.Nourishment.PerSecond;
+    Clock->Restore(FMath::Max(Clock->GetWorldTime(), HungryAt));
+    if (!Test.TestTrue(TEXT("The wolf is hungry on Mass"), Living->ReadNpcNeeds(Wolf, Hunter, Hunger, Thirst) && Hunger > .95f)) return false;
+    const FMythicStrikeTarget Target{Prey, Id};
+    auto& Combat = Living->MassCombat();
     TStrongObjectPtr<UMythicNpcFightProcessor> Processor(NewObject<UMythicNpcFightProcessor>(World));
     Processor->CallInitialize(World, Manager.AsShared());
-    // The simulation thread must be able to accept the clock steps between swings.
     const auto Decide = [Processor, &Manager] {
         UE::Mass::FProcessingContext Context(Manager.AsShared(), .25f);
         UE::Mass::Executor::Run(*Processor, Context);
@@ -860,19 +851,19 @@ bool FMythicPenPredationTest::RunTest(const FString& Parameters) {
         const FVector Start = Route.Anchor;
         Route.Anchor -= FVector::ForwardVector * (Range + HunterFight.Awareness);
         Decide();
-        TestFalse(TEXT("A hunter beyond its range leaves unprovoked prey alone"), Route.bEngaged || Host->HasStrikeSlot(Id));
+        Test.TestFalse(TEXT("A hunter beyond its range leaves unprovoked prey alone"), Route.bEngaged || Combat.IsStriking(Wolf, Hunter, Target));
         Route.TravelTo(Center + FVector::ForwardVector * HunterFight.Pursuit);
-        TestTrue(TEXT("A traveller can hunt along the route"), Route.WithinPursuitRange(Start, Territory, HunterFight.Pursuit));
-        TestFalse(TEXT("Travel cannot extend pursuit across the map"),
+        Test.TestTrue(TEXT("A traveller can hunt along the route"), Route.WithinPursuitRange(Start, Territory, HunterFight.Pursuit));
+        Test.TestFalse(TEXT("Travel cannot extend pursuit across the map"),
             Route.WithinPursuitRange(Start + FVector::RightVector * (Range + HunterFight.Awareness), Territory, HunterFight.Pursuit));
         Clock->Restore(Clock->GetWorldTime() + HunterFight.NaturalWindup);
         const auto& Escape = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Prey);
         Manager.GetFragmentDataChecked<FMassVelocityFragment>(Prey).Value = FVector::ForwardVector * Escape.TopSpeed();
     }
     Decide();
-    if (!TestTrue(TEXT("Hunger selects the living prey without borrowing its GAS host at windup"),
-        Host->HasStrikeSlot(Id) && !Living->FindHusk(Prey))) {
-        AddError(FString::Printf(TEXT("Hunter reaction %d, reach %.1f, hunger %.2f, temperament %.2f, prey leased %d"),
+    if (!Test.TestTrue(TEXT("The hungry wolf begins its swing on Mass"),
+        Combat.IsStriking(Wolf, Hunter, Target) && !Living->FindHusk(Wolf) && !Living->FindHusk(Prey))) {
+        Test.AddError(FString::Printf(TEXT("Hunter reaction %d, reach %.1f, hunger %.2f, temperament %.2f, prey leased %d"),
             int32(HunterFight.Reaction), HunterFight.Reach, Hunger, HunterFight.Temperament, Living->FindHusk(Prey) != nullptr));
         return false;
     }
@@ -880,53 +871,64 @@ bool FMythicPenPredationTest::RunTest(const FString& Parameters) {
     if (bWild) {
         const auto& Escape = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Prey);
         const auto& Reaction = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Prey);
-        TestFalse(TEXT("Wild predation needs no pen"), Stock->HasSites());
-        TestTrue(TEXT("The prey can move"), Escape.RoamRadius > 0.f);
-        TestTrue(TEXT("The prey can perceive its surroundings"), Reaction.SightIndex != INDEX_NONE);
-        TestTrue(*FString::Printf(TEXT("The prey flees the approaching predator (reaction %d, route %s, roam %.1f)"),
+        Test.TestFalse(TEXT("Wild predation needs no pen"), Stock->HasSites());
+        Test.TestTrue(TEXT("The prey can move"), Escape.RoamRadius > 0.f);
+        Test.TestTrue(TEXT("The prey can perceive its surroundings"), Reaction.SightIndex != INDEX_NONE);
+        Test.TestTrue(*FString::Printf(TEXT("The prey flees the approaching predator (reaction %d, route %s, roam %.1f)"),
             int(Reaction.Reaction), *Escape.CombatGoal.ToString(), Escape.RoamRadius),
             Escape.bEscaping && Escape.CombatGoal.X > Center.X);
         const auto& Pursuit = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Wolf);
         const FVector Committed = Pursuit.CombatGoal;
-        TestTrue(TEXT("The hunter carries its stride into the windup"), !Pursuit.bHold && Committed.X > Center.X);
+        Test.TestTrue(TEXT("The hunter carries its stride into the windup"), !Pursuit.bHold && Committed.X > Center.X);
         Manager.GetFragmentDataChecked<FMassVelocityFragment>(Prey).Value = FVector::RightVector * Escape.TopSpeed();
         Clock->Restore(Clock->GetWorldTime() + HunterFight.NaturalWindup * .5);
         Decide();
-        TestTrue(TEXT("A sidestep cannot redirect a committed strike"), Host->HasStrikeSlot(Id)
+        Test.TestTrue(TEXT("A sidestep cannot redirect a committed strike"), Combat.IsStriking(Wolf, Hunter, Target)
             && !Pursuit.bHold && Pursuit.CombatGoal == Committed);
     } else {
-        TestTrue(TEXT("The hunter plants its feet at stationary prey"),
+        Test.TestTrue(TEXT("The hunter plants its feet at stationary prey"),
             Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Wolf).bHold);
     }
-    // The last hit can release the victim's host before the next frame.
-    auto Damage = MakeShared<float>(0.f);
-    const auto Receipt = Host->Abilities().GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED)
-        .AddLambda([Damage, Id](const FGameplayEventData* Hit) {
-            const auto* Victim = Hit ? Cast<AMythicNpcHusk>(Hit->Target.Get()) : nullptr;
-            if (Victim && Victim->GetEntityId() == Id) *Damage += Hit->EventMagnitude;
-        });
-    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, World, Living, Clock, Stock, Site, Wolf, Prey, bWild,
-        Host, Id, Decide, Receipt, Damage, &Manager, Until = Clock->GetWorldTime() + 64.] {
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([&Test, Fixture, World, Living, Clock, Stock, Site, Wolf, Prey, bWild,
+        Hunter, Id, Decide, Hunger, &Manager, Until = Clock->GetWorldTime() + 64.] {
         Clock->Restore(Clock->GetWorldTime() + .25);
-        FWorldDelegates::OnWorldPreActorTick.Broadcast(World, LEVELTICK_All, 0.f);
+        Decide();
         Manager.FlushCommands();
-        if ((bWild ? *Damage <= 0.f : !Stock->Members(Site).IsEmpty()) && Clock->GetWorldTime() < Until) {
-            Decide();
-            return false;
-        }
-        Host->Abilities().GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).Remove(Receipt);
-        if (const auto* Victim = Living->FindHusk(Prey)) {
-            AddInfo(FString::Printf(TEXT("Wolf level %d, prey level %d, health %.1f of %.1f, damage %.1f"),
-                Host->GetCombatLevel(), Victim->GetCombatLevel(), Victim->Health().GetHealth(),
-                Victim->Health().GetMaxHealth(), *Damage));
-        }
-        TestTrue(TEXT("The wolf delivered damage to the admitted prey"), *Damage > 0.f);
-    TestEqual(TEXT("Predation needs no NPC pawn"), MythicTestIdentity::CountNpcPawns(*World), 0);
+        const bool bKilled = Living->GetPersistentNPCRegistry()->IsPermaDead(Id)
+            || (Manager.IsEntityActive(Prey) && Manager.DoesEntityHaveElement<FMythicDeadTag>(Prey));
+        FMythicCondition Wound;
+        const bool bHit = bKilled || (Living->ReadBodyCondition(Prey, Id, Wound) && Wound.StrikesTaken > 0 && Wound.Health.Value < Wound.MaxHealth);
+        if ((bWild ? !bHit : !Stock->Members(Site).IsEmpty()) && Clock->GetWorldTime() < Until) return false;
+        Test.TestTrue(TEXT("The wolf damaged its prey"), bHit);
+        Test.TestEqual(TEXT("The hunt needed no ability actor"), Living->NumHusks(), 0);
+        Test.TestEqual(TEXT("Predation needs no NPC pawn"), MythicTestIdentity::CountNpcPawns(*World), 0);
+        const auto& Row = Manager.GetFragmentDataChecked<FMythicConditionFragment>(Wolf);
+        const auto Vitals = Living->ReadBodyVitals(Wolf, Row, Clock->GetWorldTime());
+        Test.TestTrue(TEXT("The same hunter has combat pressure after the hit"),
+            Row.Values.Subject == Hunter && Vitals.EffectivePressure > 0.f);
+        float Remaining, Water;
+        if (!Test.TestTrue(TEXT("The hunter keeps its metabolism"), Living->ReadNpcNeeds(Wolf, Hunter, Remaining, Water))) return true;
+        Test.AddInfo(FString::Printf(TEXT("Mass predation %s, prey %.2f/%.2f, killed %d, hunger %.3f to %.3f, ability actors %d"),
+            bWild ? TEXT("wild") : TEXT("pen"), Wound.Health.Value, Wound.MaxHealth, bKilled, Hunger, Remaining, Living->NumHusks()));
         if (!bWild) {
-            TestTrue(TEXT("Predation retires the identity and frees its space"), Stock->Members(Site).IsEmpty()
+            Test.TestTrue(TEXT("Predation retires the identity and frees its space"), Stock->Members(Site).IsEmpty()
                 && !Stock->Find(Id).IsSet() && Living->GetPersistentNPCRegistry()->IsPermaDead(Id));
+            Test.TestTrue(TEXT("The kill feeds the wolf"), Remaining < Hunger);
         }
         return true;
+    }));
+    return true;
+}
+
+bool FMythicPenPredationTest::RunTest(const FString& Parameters) {
+    auto Fixture = MakeShared<FResidentViewWorld>();
+    auto* World = Fixture->Start();
+    if (!World) return false;
+    World->BeginPlay();
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, bWild = Parameters == TEXT("Wild"), Catalog = FMythicTestItemCatalog()] {
+        return Catalog.RunWhenReady(*this, *Fixture->Game, [&] {
+            TestTrue(TEXT("The hunter commits a Mass attack"), StartPredation(*this, Fixture, bWild));
+        });
     }));
     return true;
 }
