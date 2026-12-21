@@ -25,7 +25,9 @@ void FMythicTriggerParty::ReadActor(AActor &Actor) {
 }
 
 bool FMythicTriggerState::Bind(const UMythicGA_Triggered &Ability, FGuid Item, const FTalentSpec *SavedTalent) {
-    Branch = GetTypeHash(Ability.GetClass()->GetPathName());
+    const FString Path = Ability.GetClass()->GetPathName();
+    Grant = {Item, FName(Path)};
+    Branch = GetTypeHash(Path);
     if (Item.IsValid()) Branch = HashCombine(Branch, GetTypeHash(Item));
     const auto &Rules = Ability.Triggers;
     Listeners.Reserve(Rules.Num());
@@ -33,7 +35,7 @@ bool FMythicTriggerState::Bind(const UMythicGA_Triggered &Ability, FGuid Item, c
     for (const auto &Rule : Rules) {
         const auto Index = Listeners.Num();
         const auto Event = Rule.TriggerEvent;
-        if (!Event.IsValid() || !UMythicGA_Triggered::HasPayload(Rule)) return false;
+        if (!Event.IsValid() || Rule.MaxTargets < 0 || !UMythicGA_Triggered::HasPayload(Rule)) return false;
         const auto Handle = Grants.Give(Event);
         if (!Handle.IsValid()) return false;
         Listeners.Add({Event, Handle});
@@ -57,12 +59,15 @@ bool FMythicTriggerState::Save(FTalentSpec &Talent) const {
 }
 
 bool FMythicTriggerState::Fire(int32 Index, const FMythicTriggerSpec &Rule, const FMythicTriggerRoll &Amounts,
-        const FMythicTriggerEvent &Event, TFunctionRef<bool(FMythicCombatQueryHit &, float, uint32, float)> Apply) {
+        const FMythicTriggerEvent &Event, TFunctionRef<bool(FMythicCombatQueryHit &, float, uint32, float, const FMythicReactionPath &)> Apply) {
     using namespace UE::MassAbilities;
     if (Rule.TriggerEvent != Event.Tag || !Event.Key.IsValid() || !Listeners.IsValidIndex(Index)
         || !FMath::IsFinite(Rule.InternalCooldown) || Rule.InternalCooldown < 0.f) return false;
     const auto &Owner = Event.Owner;
     const auto &Other = Event.Other;
+    const FMythicReactionStep Step{Owner.Contact.EntityId, Other.Contact.EntityId,
+        {Grant.Source, Grant.Definition, Index}, Event.Tag.GetTagName()};
+    if (Event.Reactions.Contains(Step)) return false;
     const auto *Origin = FMythicTriggerParty::ResolveTarget(Rule, Owner, Other);
     if (!Origin) return false;
     const auto &Gate = Rule.Condition;
@@ -86,11 +91,13 @@ bool FMythicTriggerState::Fire(int32 Index, const FMythicTriggerSpec &Rule, cons
         return MythicCombat::FHitRolls(Event.Key).Branch(Clause(Count)).Roll(MythicCombat::ERollLane::Trigger);
     };
     const auto Deliver = [&](uint64 Count) {
+        auto Child = Event.Reactions;
+        if (!Child.TryAppend(Step)) return false;
         const auto Seed = Clause(Count);
         const auto Rolls = MythicCombat::FHitRolls(Event.Key).Branch(Seed);
         const auto Send = [&](FMythicCombatQueryHit &Hit, int32 Recipient) {
             const float Resist = Rolls.Branch(Recipient).Roll(MythicCombat::ERollLane::ResistTrigger);
-            return Apply(Hit, Resist, HashCombine(Seed, static_cast<uint32>(Recipient)), Amounts.Duration);
+            return Apply(Hit, Resist, HashCombine(Seed, static_cast<uint32>(Recipient)), Amounts.Duration, Child);
         };
         if (Amounts.Radius <= 0.f) {
             auto Hit = Origin->Contact;

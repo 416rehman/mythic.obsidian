@@ -764,12 +764,13 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     if (MassSource) {
         Mythic->StatusSource = MassSource->Id;
         Mythic->SourceActivationId = MassSource->Activation;
-        Mythic->ReactionGeneration = MassSource->Generation;
+        Mythic->SetReactions(MassSource->Reactions);
         Mythic->RollBranch = MassSource->Branch;
     }
     if (Parent) {
         Mythic->SourceActivationId = Parent->SourceActivationId;
-        Mythic->ReactionGeneration = Parent->ReactionGeneration;
+        Mythic->SetReactions(Parent->GetReactions());
+        Mythic->RollBranch = Parent->RollBranch;
     }
     if (!Mythic->SourceRolls.IsValid()) {
         Mythic->SourceRolls = MythicCombat::ReserveHit(StatusSourceActor, TargetASC->GetAvatarActor());

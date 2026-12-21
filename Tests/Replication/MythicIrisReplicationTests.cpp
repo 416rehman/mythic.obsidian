@@ -411,7 +411,7 @@ bool FMythicIrisEffectContextNetSerializerTest::RunTest(const FString&) {
     TestEqual(TEXT("BonusDamageMultiplier survives"), Target.GetBonusDamageMultiplier(), 1.35f);
     TestTrue(TEXT("HitTags survive"), Target.GetHitTags().HasTagExact(GAS_HIT_CRITICAL));
     TestTrue(TEXT("DamageOrigin survives"), Target.DamageOrigin == GAS_HIT_SKILL);
-    TestEqual(TEXT("ReactionGeneration clamps to 4"), Target.ReactionGeneration, uint8(4));
+    TestEqual(TEXT("Reaction depth survives replication"), Target.ReactionGeneration, Source.ReactionGeneration);
     TestTrue(TEXT("SourceActivationId survives"), Target.SourceActivationId == Source.SourceActivationId);
     TestTrue(TEXT("Networkable StatusDefinition survives"), Target.GetStatusDefinition() == StatusCDO);
     TestEqual(TEXT("ActionId survives"), Target.ActionId, Source.ActionId);

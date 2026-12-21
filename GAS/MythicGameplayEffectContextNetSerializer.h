@@ -19,7 +19,7 @@ struct MYTHIC_API FMythicGameplayEffectContextIrisWire {
     UPROPERTY() FGameplayTagContainer HitTags;
 
     UPROPERTY() FGameplayTag DamageOrigin;
-    UPROPERTY() uint8 ReactionGeneration = 0;
+    UPROPERTY() uint32 ReactionGeneration = 0;
     UPROPERTY() FGuid SourceActivationId;
     UPROPERTY() TWeakObjectPtr<UMythicStatusEffectDefinition> StatusDefinition;
 

@@ -72,7 +72,7 @@ bool UMythicStatusRegistry::CaptureGroups(const UMythicAbilitySystemComponent &A
         Group.SourceTags = *Spec.CapturedSourceTags.GetAggregatedTags();
         Group.Rolls = Context->SourceRolls;
         Group.Branch = Context->RollBranch;
-        Group.Generation = Context->ReactionGeneration;
+        Group.Reactions = Context->GetReactions();
         Group.Activation = Context->SourceActivationId;
         Group.Stacks = Spec.GetStackCount();
         Group.Level = Spec.GetLevel();
@@ -122,7 +122,7 @@ bool UMythicStatusRegistry::ResumeGroup(UMythicAbilitySystemComponent &ASC, cons
     Context->SourceRolls = Group.Rolls;
     Context->RollBranch = Group.Branch;
     Context->SourceActivationId = Group.Activation;
-    Context->ReactionGeneration = Group.Generation;
+    Context->SetReactions(Group.Reactions);
 
     FGameplayEffectSpec Spec(Effect, Handle, Group.Level);
     float Period = 0.f;

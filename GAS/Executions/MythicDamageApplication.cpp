@@ -690,7 +690,7 @@ bool UMythicDamageApplication::ApplyFromMass(AActor &Target, const MythicMassCom
     Context->DamageOrigin = Attack.Origin;
     Context->ActionFacets = Attack.Facets;
     Context->SourceActivationId = Attack.Activation;
-    Context->ReactionGeneration = Attack.Generation;
+    Context->SetReactions(Attack.Reactions);
     Context->RollBranch = Attack.Branch;
     Context->SourceRolls = Context->HitRolls = Attacker.Key;
     Handle.AddHitResult(Hit, true);

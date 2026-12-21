@@ -119,6 +119,7 @@ struct MYTHIC_API FMythicCombatQueryFilter {
     float ConeCosine = -1.0f;
     int32 MaxResults = 0;
     bool bRequireAbilityTarget = false;
+    bool bCallerRanksSphere = false;
 };
 
 struct MYTHIC_API FMythicWeaponHitSample {

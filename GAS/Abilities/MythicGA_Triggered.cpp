@@ -208,9 +208,8 @@ bool UMythicGA_Triggered::ApplyClauseEffect(const FMythicTriggerSpec &Spec, AAct
 
 void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, FGameplayTag EventTag) {
     const auto* Incoming=Payload ? FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle):nullptr;
-    if (Incoming && Incoming->ReactionGeneration>=4) return;
     const FGuid Activation = Incoming ? Incoming->SourceActivationId : FGuid();
-    const uint8 Depth = Incoming ? Incoming->ReactionGeneration + 1 : 1;
+    const auto Reactions = Incoming ? Incoming->GetReactions() : FMythicReactionPath{};
     const bool bPeriodic = Incoming && Incoming->DamageOrigin == GAS_HIT_PERIODIC;
     auto EventKey = Incoming ? Incoming->EventRolls() : MythicCombat::FHitRollKey{};
     auto State = TriggerState;
@@ -234,12 +233,13 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
         if (Spec.TriggerEvent != EventTag) continue;
         if (!EventKey.IsValid()) EventKey = MythicCombat::ReserveHit(nullptr, Owner);
         const FMythicTriggerEvent Event{*World, EventTag, EventTags, Wearer, Other, EventKey,
-            Incoming ? Incoming->RollBranch : 0u, bPeriodic, this};
+            Incoming ? Incoming->RollBranch : 0u, bPeriodic, Reactions, this};
         const float Seconds = ResolveRolledValue(Spec.DurationParameter, Spec.Duration);
         const FMythicTriggerRoll Amounts{ResolveRolledValue(Spec.ChanceParameter, Spec.Chance),
             ResolveRolledValue(Spec.RadiusParameter, Spec.Radius), FMath::IsFinite(Seconds) && Seconds > 0.f ? Seconds : 0.f};
         FMythicHarmScope Harm(*this, Owner);
-        const auto Apply = [&](FMythicCombatQueryHit &Hit, float ResistRoll, uint32 ChildBranch, float Duration) {
+        const auto Apply = [&](FMythicCombatQueryHit &Hit, float ResistRoll, uint32 ChildBranch, float Duration,
+                const FMythicReactionPath &Path) {
             auto *OwnerASC = GetAbilitySystemComponentFromActorInfo();
             if (!OwnerASC || OwnerASC->GetAvatarActor() != Owner || State != TriggerState) return false;
             if (Hit.Kind == EMythicCombatQueryHitKind::MassEntity && Mass && Living && Spec.CanApplyToMass()) {
@@ -255,7 +255,7 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
                     const auto &Empty = FGameplayTagContainer::EmptyContainer;
                     MythicMassCombat::FAttack Source{SourceId, Owner->GetActorLocation(), Wearer.Tags, Empty, Empty, GAS_HIT_TALENT, Read};
                     Source.Activation = Activation;
-                    Source.Generation = Depth;
+                    Source.Reactions = Path;
                     Source.Branch = ChildBranch;
                     return Combat.ApplyStatus(Manager, Source, Subject, Spec.StatusToApply, Duration, EventKey, ResistRoll);
                 }
@@ -272,7 +272,7 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
             Context.AddInstigator(Owner, Owner);
             if (auto *Child = FMythicGameplayEffectContext::ExtractEffectContext(Context)) {
                 Child->DamageOrigin = GAS_HIT_TALENT;
-                Child->ReactionGeneration = Depth;
+                Child->SetReactions(Path);
                 Child->SourceActivationId = Activation;
                 Child->SourceRolls = EventKey;
                 Child->RollBranch = ChildBranch;

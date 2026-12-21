@@ -588,7 +588,9 @@ bool FAbilityTalentDurationTest::RunTest(const FString&) {
     FGameplayEventData Event; Event.EventTag=GAS_EVENT_KILL; Event.Instigator=Player;
     Event.ContextHandle=ASC->MakeEffectContext();
     auto* Parent=FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle);
-    Parent->SourceActivationId=FGuid::NewGuid(); Parent->ReactionGeneration=2;
+    Parent->SourceActivationId = FGuid::NewGuid();
+    const auto Root = Event.ContextHandle;
+    FGameplayEffectContextHandle AppliedContext;
     Parent->ActionSnapshot=MakeShared<FMythicAbilityActionSnapshot>(); Parent->ActionId=TEXT("ParentDirectHit");
     Parent->ActionFacets.AddTag(FGameplayTag::RequestGameplayTag(TEXT("Ability.Action.Reach.Ranged")));
     int32 AppliedStatuses=0;
@@ -596,7 +598,9 @@ bool FAbilityTalentDurationTest::RunTest(const FString&) {
     const auto Listener=ASC->GenericGameplayEventCallbacks.FindOrAdd(StatusEvent).AddLambda([&](const FGameplayEventData* Applied) {
         ++AppliedStatuses;
         const auto* Child=FMythicGameplayEffectContext::ExtractEffectContext(Applied->ContextHandle);
-        TestTrue(TEXT("status-only talent preserves source activation and advances reaction depth"),Child && Child->SourceActivationId==Parent->SourceActivationId && Child->ReactionGeneration==3);
+        AppliedContext = Applied->ContextHandle;
+        TestTrue(TEXT("A status keeps its cast and the talent that applied it"), Child
+            && Child->SourceActivationId == Parent->SourceActivationId && Child->GetReactions().Num() == 1);
         TestTrue(TEXT("periodic status owns its payload without inheriting parent action damage or facets"),Child && Child->DamageOrigin==GAS_HIT_PERIODIC && !Child->ActionSnapshot && Child->ActionId.IsNone() && Child->ActionFacets.IsEmpty());
     });
     ON_SCOPE_EXIT { ASC->GenericGameplayEventCallbacks.FindOrAdd(StatusEvent).Remove(Listener); };
@@ -606,10 +610,13 @@ bool FAbilityTalentDurationTest::RunTest(const FString&) {
         Times.ContainsByPredicate([](float Seconds){return Seconds>1.2f && Seconds<=1.251f;}));
     TestEqual(TEXT("status-only talent emitted exactly one admitted application"),AppliedStatuses,1);
     ASC->RemoveActiveEffectsWithGrantedTags(Slow->GrantedStateTag.GetSingleTagContainer());
-    Parent->ReactionGeneration=4;
-    ASC->HandleGameplayEvent(GAS_EVENT_KILL,&Event);
-    TestEqual(TEXT("a depth-four parent cannot restart a status-only reaction chain"),AppliedStatuses,1);
-    TestFalse(TEXT("depth rejection applies no status"),ASC->HasMatchingGameplayTag(Slow->GrantedStateTag));
+    Event.ContextHandle = AppliedContext;
+    ASC->HandleGameplayEvent(GAS_EVENT_KILL, &Event);
+    TestEqual(TEXT("The status cannot trigger its own grant again"), AppliedStatuses, 1);
+    TestFalse(TEXT("The cycle cannot reapply slow"), ASC->HasMatchingGameplayTag(Slow->GrantedStateTag));
+    Event.ContextHandle = Root;
+    ASC->HandleGameplayEvent(GAS_EVENT_KILL, &Event);
+    TestEqual(TEXT("A separate hit still triggers the same grant"), AppliedStatuses, 2);
     ASC->ClearAbility(Handle);
     return true;
 }

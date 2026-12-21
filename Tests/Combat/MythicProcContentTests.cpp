@@ -94,11 +94,7 @@ bool FMythicProcContentTest::RunTest(const FString &Parameters) {
                          Tags.RequestGameplayTag(Spec.Condition.RequiredEventTag.GetTagName(), false).IsValid());
             }
 
-            // A sweep with no cap can pay out on a whole pack at once, which is a balance cliff rather than a
-            // feature. Anything that sweeps must say how wide it may go.
-            if (Spec.Radius > 0.0f || Spec.RadiusParameter.IsValid()) {
-                TestTrue(*FString::Printf(TEXT("%s sweep caps its targets"), *Where), Spec.MaxTargets > 0);
-            }
+            TestTrue(*FString::Printf(TEXT("%s has a valid recipient count"), *Where), Spec.MaxTargets >= 0);
 
             TestTrue(*FString::Printf(TEXT("%s source health window is not inverted"), *Where),
                      Spec.Condition.SourceHealthMin <= Spec.Condition.SourceHealthMax);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GAS/Combat/MythicReactionPath.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "MassAbilities/Grants.h"
 
@@ -27,8 +28,9 @@ struct FMythicTriggerEvent {
     const FMythicTriggerParty &Owner;
     const FMythicTriggerParty &Other;
     MythicCombat::FHitRollKey Key;
-    uint32 Branch = 0;
-    bool bPeriodic = false;
+    uint32 Branch;
+    bool bPeriodic;
+    const FMythicReactionPath &Reactions;
     const UMythicGA_Triggered *Ability = nullptr;
 };
 
@@ -42,7 +44,7 @@ struct FMythicTriggerState {
     bool Bind(const UMythicGA_Triggered &Ability, FGuid Item, const FTalentSpec *Saved);
     bool Save(FTalentSpec &Talent) const;
     bool Fire(int32 Index, const FMythicTriggerSpec &Rule, const FMythicTriggerRoll &Amounts,
-        const FMythicTriggerEvent &Event, TFunctionRef<bool(FMythicCombatQueryHit &, float, uint32, float)> Apply);
+        const FMythicTriggerEvent &Event, TFunctionRef<bool(FMythicCombatQueryHit &, float, uint32, float, const FMythicReactionPath &)> Apply);
     bool IsDirty() const { return bDirty; }
     void Saved() { bDirty = false; }
 
@@ -54,6 +56,7 @@ private:
     UE::MassAbilities::TGrantStore<FGameplayTag> Grants;
     UE::MassAbilities::FEventBatch Deliveries;
     TArray<FListener, TInlineAllocator<1>> Listeners;
+    FMythicReactionGrant Grant;
     uint32 Branch = 0;
     uint64 Sequence = 0;
     int32 Depth = 0;

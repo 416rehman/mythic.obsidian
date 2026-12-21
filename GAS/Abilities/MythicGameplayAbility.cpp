@@ -1,7 +1,6 @@
 
 
 #include "MythicGameplayAbility.h"
-#include "MythicGA_AbilityWindow.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "MythicGA_Rune.h"
 #include "Progression/Skills/MythicSkillComponent.h"
@@ -308,7 +307,7 @@ void WithMassSource(const FMythicEntityId &Attacker, UAbilitySystemComponent &AS
         Spec ? Context.DamageOrigin : GAS_HIT_SKILL.GetTag(), Read};
     Attack.Activation = Context.SourceActivationId;
     Attack.Branch = Context.RollBranch;
-    Attack.Generation = Context.ReactionGeneration;
+    Attack.Reactions = Context.GetReactions();
     if (Source) {
         const MythicMassCombat::FAction Action{Source->StateTags, Context.SourceRolls, Snapshot->RolledDamage,
             Context.ActionShare, Snapshot->bScaleWithPrimaryStats};
@@ -924,9 +923,6 @@ FGameplayEffectContextHandle UMythicGameplayAbility::MakeEffectContext(const FGa
     EffectContext->AddInstigator(Instigator, EffectCauser);
     EffectContext->AddSourceObject(SourceObject);
     EffectContext->DamageOrigin = MythicEffectOrigin::Classify(this, SourceObject);
-    if (const auto *Window = Cast<UMythicGA_AbilityWindow>(this)) {
-        EffectContext->SourceActivationId = Window->GetWindowActivationId();
-    }
 
     return ContextHandle;
 }

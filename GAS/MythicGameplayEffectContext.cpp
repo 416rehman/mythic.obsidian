@@ -68,8 +68,6 @@ namespace {
 constexpr int32 BonusDamageMultiplierNetMax = 1024;
 constexpr uint32 BonusDamageMultiplierNetBits = 24;
 
-constexpr uint32 ReactionGenerationNetBits = 3;
-
 // Writes bSet when saving and returns the bit read when loading, so one call gates both directions.
 bool SerializeFlag(FArchive &Ar, const bool bSet) {
     uint8 Bit = bSet ? 1 : 0;
@@ -364,14 +362,12 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
         bSuccess &= bHitTagsSuccess;
     }
 
+    if (Ar.IsLoading()) Reactions = {};
     if (RepBits & (1 << REP_Origin)) {
         bool bOriginSuccess = true;
         DamageOrigin.NetSerialize(Ar, Map, bOriginSuccess);
         bSuccess &= bOriginSuccess;
-        Ar.SerializeBits(&ReactionGeneration, ReactionGenerationNetBits);
-        if (Ar.IsLoading()) {
-            ReactionGeneration = FMath::Min<uint8>(ReactionGeneration, 4);
-        }
+        Ar.SerializeIntPacked(ReactionGeneration);
         if (SerializeFlag(Ar, SourceActivationId.IsValid())) {
             Ar << SourceActivationId;
         }

@@ -23,7 +23,7 @@ void FMythicGameplayEffectContextIrisWire::CaptureFrom(
         || Source.ReactionGeneration > 0 || CanReplicateObject(Status);
     if (bHasOrigin) {
         OutWire.DamageOrigin = Source.DamageOrigin;
-        OutWire.ReactionGeneration = FMath::Min<uint8>(Source.ReactionGeneration, 4);
+        OutWire.ReactionGeneration = Source.ReactionGeneration;
         if (Source.SourceActivationId.IsValid()) {
             OutWire.SourceActivationId = Source.SourceActivationId;
         }
@@ -67,7 +67,8 @@ void FMythicGameplayEffectContextIrisWire::ApplyTo(
     OutTarget.HitTags = Wire.HitTags;
 
     OutTarget.DamageOrigin = Wire.DamageOrigin;
-    OutTarget.ReactionGeneration = FMath::Min<uint8>(Wire.ReactionGeneration, 4);
+    OutTarget.Reactions = {};
+    OutTarget.ReactionGeneration = Wire.ReactionGeneration;
     if (Wire.SourceActivationId.IsValid()) {
         OutTarget.SourceActivationId = Wire.SourceActivationId;
     } else {

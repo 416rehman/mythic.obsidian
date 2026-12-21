@@ -1,6 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "GameplayEffectTypes.h"
+#include "GAS/Combat/MythicReactionPath.h"
 #include "Mass/EntityHandle.h"
 #include "World/Entity/MythicEntityId.h"
 #include "MythicAbilityWindowTypes.generated.h"
@@ -54,7 +55,9 @@ struct FMythicAbilityQuery {
     UPROPERTY(EditAnywhere,BlueprintReadWrite) float AngleDegrees = 360;
     /** Use yaw for the cone angle while retaining full three-dimensional range and line of sight. */
     UPROPERTY(EditAnywhere,BlueprintReadWrite) bool bHorizontalArc = false;
-    UPROPERTY(EditAnywhere,BlueprintReadWrite) int32 MaxTargets = 8;
+    /** Number of distinct recipients for this action. Zero reaches everyone eligible. A higher positive count adds targets in rank order. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (ClampMin = "0"))
+    int32 MaxTargets = 0;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) bool bParty = false;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) bool bRequireLOS = true;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) bool bLowestHealthFirst = false;
@@ -64,10 +67,9 @@ struct FMythicAbilityQuery {
 USTRUCT(BlueprintType)
 struct FMythicAbilitySignal {
     GENERATED_BODY()
-    /** Native dispatch provenance, retained by delayed signals; never authored by the graph. */
-    bool bReaction = false;
     /** Raw observations have no causal effect context and cannot originate offensive child actions. */
     bool bHasReactionLineage = true;
+    FMythicReactionPath Reactions;
     UPROPERTY(BlueprintReadOnly) FName Name;
     UPROPERTY(BlueprintReadOnly) TObjectPtr<AActor> Source;
     UPROPERTY(BlueprintReadOnly) TObjectPtr<AActor> Target;

@@ -97,13 +97,10 @@ bool UMythicGA_AbilityWindow::CaptureActionSource() {
 }
 
 FGuid UMythicGA_AbilityWindow::BeginAbilityAction(FName ActionId) {
-    const auto &Bounds = GetDefault<UMythicCombatSettings>()->AbilityQueries;
-    if (!IsWindowAuthority() || ActionGroups.Num()>=Bounds.MaxActionGroups || !bHasReactionLineage || (bInsideReaction && CurrentGeneration>=Bounds.MaxReactionGeneration)) return {};
+    if (!IsWindowAuthority() || !bHasReactionLineage) return {};
     const auto* Profile=ActionProfiles.Find(ActionId);
     const auto* PerActionSource=ActionSources.Find(ActionId);
-    TArray<FText> Errors;
-    // Multi-member actions are admitted when their shared secondary-proc receipt path is available.
-    if (!Profile || !PerActionSource || !Profile->Validate(Errors) || Profile->Shares.Num()!=1) return {};
+    if (!Profile || !PerActionSource || Profile->Shares.Num() != 1) return {};
     auto* ASC=CurrentActorInfo->AbilitySystemComponent.Get();
     const FGuid Serial=ActivationId;
     const FGuid GroupId=FGuid::NewGuid();
@@ -117,7 +114,6 @@ FGuid UMythicGA_AbilityWindow::BeginAbilityAction(FName ActionId) {
     if (!Context) return {};
     Context->ActionSnapshot=Snapshot; Context->ActionId=ActionId; Context->ActionGroupId=GroupId;
     Context->ActionFacets=Snapshot->Facets; Context->DamageOrigin=GAS_HIT_SKILL;
-    Context->SourceActivationId=Serial; Context->ReactionGeneration=bInsideReaction ? CurrentGeneration+1 : 0;
     if (Profile->Work==EMythicAbilityActionWork::Utility) {
         ActionGroups.Add(GroupId,Group); return GroupId;
     }
@@ -172,9 +168,10 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
     const auto* Found=ActionGroups.Find(ActionHandle);
     const TSharedPtr<FActionGroup> Group=Found ? *Found : nullptr;
     if (!Group || Group->Activation!=ActivationId || Group->Profile.Work!=EMythicAbilityActionWork::Offensive || !Group->Profile.Shares.IsValidIndex(ShareIndex)) return Empty;
-    auto& Claims=Group->ClaimedTargets[ShareIndex];
-    if (Claims.Contains(Recipient) || (Group->Profile.bOneTargetPerShare && !Claims.IsEmpty())
-        || (!Group->AllTargets.Contains(Recipient) && Group->AllTargets.Num() >= Group->Profile.MaximumTargets)) return Empty;
+    auto &Claims = Group->ClaimedTargets[ShareIndex];
+    const int32 Limit = Group->Profile.MaximumTargets;
+    if ((Group->Profile.bOneTargetPerShare && !Claims.IsEmpty()) || (Limit > 0 && Claims.Num() >= Limit)
+        || Claims.Contains(Recipient)) return Empty;
     auto *SourceASC = CurrentActorInfo->AbilitySystemComponent.Get();
     if (!SourceASC) return Empty;
     auto *Avatar = WindowAvatar.Get();
@@ -199,13 +196,13 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
     if (!Context->HitRolls.IsValid()) return Empty;
     // A pre-hit trigger may try to spend the same share again.
     Claims.Add(Recipient);
-    Group->AllTargets.Add(Recipient);
     Context->ActionOccurrenceId=FGuid::NewGuid(); Context->ActionShare=Group->Profile.Shares[ShareIndex];
     Context->ResolvedDamage={}; Context->ResolvedHealing={}; Context->OwnedShieldAbsorption.Reset();
     Context->SetShieldAbsorbed(0); Context->SetDodged(false);
-    const FGuid Serial=ActivationId; const int32 PreviousGeneration=CurrentGeneration;
-    CurrentGeneration=Context->ReactionGeneration;
-    ON_SCOPE_EXIT { if (Serial==ActivationId) CurrentGeneration=PreviousGeneration; };
+    const FGuid Serial = ActivationId;
+    const auto Previous = CurrentReactions;
+    CurrentReactions = Context->GetReactions();
+    ON_SCOPE_EXIT { if (Serial == ActivationId && !bCleaned) CurrentReactions = Previous; };
     FHitResult Hit(Target, nullptr, Point, FVector::UpVector);
     MythicCombat::SetImpactPath(Hit, Origin);
     Context->AddHitResult(Hit,true);

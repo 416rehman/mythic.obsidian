@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "GAS/Executions/MythicCombatRoll.h"
+#include "GAS/Combat/MythicReactionPath.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "UObject/ObjectKey.h"
@@ -95,7 +96,7 @@ struct FMythicStatusSpill {
     MythicCombat::FHitRollKey Rolls;
     FGuid Activation;
     uint32 Branch = 0;
-    uint8 Generation = 0;
+    FMythicReactionPath Reactions;
     int32 Stacks = 0;
     int32 PulseOrder = INDEX_NONE;
     float Level = 1.f;

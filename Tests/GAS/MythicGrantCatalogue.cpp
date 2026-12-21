@@ -343,6 +343,7 @@ struct FCatalogue {
         Actor->SetRootComponent(Shape);
         Actor->AddInstanceComponent(Shape);
         Shape->InitCapsuleSize(Body.Radius, Body.HalfHeight);
+        Shape->SetCollisionObjectType(ECC_Pawn);
         Shape->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
         Shape->SetCollisionResponseToAllChannels(ECR_Ignore);
         Shape->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
@@ -502,12 +503,12 @@ struct FCatalogue {
                 const auto &Live = Groups[0];
                 const auto &Values = Attempt.Values;
                 if (Live.Source != Group.Subjects[0].Id || Live.Status != Rule.StatusToApply || Live.Activation != Attempt.Key.IncidentId
-                    || Live.Rolls != Attempt.Key || Live.Branch != Values.Branch || Live.Stacks != 1 || Live.Generation != 1
+                    || Live.Rolls != Attempt.Key || Live.Branch != Values.Branch || Live.Stacks != 1 || Live.Reactions.Num() != 1
                     || Live.bInhibited || !FMath::IsNearlyEqual(Live.Damage, Values.Damage) || Live.Control != Values.Control
                     || !FMath::IsNearlyEqual(float(Live.Remaining), Values.Duration, KINDA_SMALL_NUMBER)) {
                     Test.AddError(FString::Printf(TEXT("GrantCatalogue talent=%s sample=%u source=%d rolls=%d generation=%d branch=%u/%u damage=%g/%g control=%g/%g duration=%g/%g"),
                         *Talent.Definition->GetName(), Attempt.Key.HitIndex, Live.Source == Group.Subjects[0].Id,
-                        Live.Rolls == Attempt.Key, Live.Generation, Live.Branch, Values.Branch, Live.Damage, Values.Damage,
+                        Live.Rolls == Attempt.Key, Live.Reactions.Num(), Live.Branch, Values.Branch, Live.Damage, Values.Damage,
                         Live.Control.Get(-1.f), Values.Control.Get(-1.f), Live.Remaining, Values.Duration));
                     return false;
                 }

@@ -318,7 +318,7 @@ void UMythicAttributeSet_Life::ReportMassHit(UAbilitySystemComponent &Source, co
         Context->SourceRolls = Pulse->Rolls;
         Context->SourceActivationId = Pulse->Activation;
         Context->RollBranch = Pulse->Branch;
-        Context->ReactionGeneration = Pulse->Generation;
+        Context->SetReactions(Pulse->Reactions);
         Context->StatusSource = Pulse->Source;
         Context->DamageOrigin = GAS_HIT_PERIODIC;
     }
@@ -624,7 +624,7 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
                 FMythicTriggerParty Other;
                 Other.ReadActor(*Victim);
                 Living->MassCombat().ReportStatusKill({MythicCtx->StatusSource, Status->StatusType, MythicCtx->EventRolls(),
-                    MythicCtx->SourceActivationId, MythicCtx->RollBranch, MythicCtx->ReactionGeneration}, Other);
+                    MythicCtx->SourceActivationId, MythicCtx->RollBranch, MythicCtx->GetReactions()}, Other);
             }
         }
     };

@@ -2999,8 +2999,17 @@ bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
     const auto *Poison = Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute());
     const auto Rival = Fixture.Create(MythicTestIdentity::BanditRole());
     auto *Source = Fixture.Host(Rival, EMythicHuskDemand::Hit);
-    if (!Poison || !Source || !Wound.Restore(*ASC)
-        || !Registry->ApplyStatusEffect(ASC, Poison, Source, Source)) return false;
+    if (!Poison || !Source || !Wound.Restore(*ASC)) return false;
+    auto Cast = Source->GetAbilitySystemComponent()->MakeEffectContext();
+    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Cast);
+    const FMythicReactionStep Grant{Source->GetEntityId(), Player->GetPersistentEntityId(),
+        {FGuid::NewGuid(), Poison->GetFName(), 0}, GAS_EVENT_DMG_DELIVERED.GetTag().GetTagName()};
+    auto SecondItem = Grant;
+    SecondItem.Id.Source = FGuid::NewGuid();
+    FMythicReactionPath Path;
+    if (!Context || !Path.TryAppend(Grant) || !Path.TryAppend(SecondItem)) return false;
+    Context->SetReactions(Path);
+    if (!Registry->ApplyStatusEffect(ASC, Poison, Source, Source, 0.f, Cast)) return false;
     auto *ControlState = const_cast<Defense *>(ASC->GetSet<Defense>());
     const auto *Freeze = Registry->FindStatusByBuildupAttribute(Defense::GetFreezeBuildupAttribute());
     const auto *Stun = Registry->FindStatusByBuildupAttribute(Defense::GetStunBuildupAttribute());
@@ -3030,6 +3039,12 @@ bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
     if (!Living->RestorePlayerCondition(*Player)) return false;
     FMythicCondition After;
     if (!After.Capture(*ASC) || !TestEqual(TEXT("one status survived a world reload"), After.Statuses.Num(), 1)) return false;
+    auto ResumedPath = After.Statuses[0].Reactions;
+    if (!TestTrue(TEXT("Poison remembers each contributing item after a world reload"),
+            ResumedPath.Num() == 2 && !ResumedPath.TryAppend(Grant) && !ResumedPath.TryAppend(SecondItem))) return false;
+    auto NextVictim = Grant;
+    NextVictim.Other = Source->GetEntityId();
+    TestTrue(TEXT("The same item can react to a different target"), ResumedPath.TryAppend(NextVictim));
     TestEqual(TEXT("the world kept health"), After.Health.Value, Before.Health.Value);
     if (Controls.ImmunityTriggerCount > 1) {
         if (!TestEqual(TEXT("The unrelated freeze window survives the reload"), After.Recovery.Controls.Num(), 1)) return false;
@@ -3070,7 +3085,7 @@ bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
     TestTrue(TEXT("the source and incident survive the reload"), Saved.Source == Restored.Source
         && Saved.SourceTags == Restored.SourceTags && Saved.Rolls.IncidentId == Restored.Rolls.IncidentId
         && Saved.Rolls.HitIndex == Restored.Rolls.HitIndex && Saved.Activation == Restored.Activation
-        && Saved.Branch == Restored.Branch && Saved.Generation == Restored.Generation);
+        && Saved.Branch == Restored.Branch && Saved.Reactions.Num() == Restored.Reactions.Num());
     TestTrue(TEXT("the paid status resumes in the same phase"), Saved.Status == Restored.Status
         && Saved.GrantedState == Restored.GrantedState && Saved.Damage == Restored.Damage
         && Saved.Stacks == Restored.Stacks && Saved.FirstPulse == Restored.FirstPulse

@@ -62,7 +62,7 @@ bool UMythicGA_AbilityWindow::TryReadUtilityActionSourceAttribute(FGuid ActionHa
 FGuid UMythicGA_AbilityWindow::ReserveSelfStatusGroup(const TArray<FGameplayTag>& Priority) {
     if (bCleaned || bEnding || bCommitted || !CurrentActorInfo || !CurrentActorInfo->IsNetAuthority()
         || !WindowAvatar.IsValid() || WindowAvatar.Get()!=GetAvatarActorFromActorInfo()
-        || !CheckTargetIncarnation(WindowAvatar.Get()) || StatusReservations.Num()>=4 || Priority.IsEmpty() || Priority.Num()>8) return {};
+        || !CheckTargetIncarnation(WindowAvatar.Get()) || Priority.IsEmpty()) return {};
     const auto* GI=GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
     const auto* Registry=GI ? GI->GetSubsystem<UMythicStatusRegistry>() : nullptr;
     auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo());
@@ -105,7 +105,7 @@ FMythicStatusGroupRemoval UMythicGA_AbilityWindow::ConsumeUtilityStatusGroup(FGu
     if (Receipt.bRemoved) {
         Receipt.ActionId=Group->Profile.ActionId; Receipt.ActionGroupId=ActionHandle; Receipt.Facets=Group->Profile.Facets;
         float Maximum=0;
-        if (IsWindowAuthority() && !bEnding && Receipt.ActivationId==ActivationId && SuccessfulUtilityRemovals.Num()<4
+        if (IsWindowAuthority() && !bEnding && Receipt.ActivationId==ActivationId
             && ReadUtilityParameter(&Group->Profile,TEXT("RemnantMaximum"),Maximum) && Maximum>0 && Maximum<=3)
             SuccessfulUtilityRemovals.Add(Receipt.ReceiptId,{ActivationId,RemovedAt,FMath::Min(Maximum,Receipt.RemainingSeconds)});
     }
@@ -114,7 +114,7 @@ FMythicStatusGroupRemoval UMythicGA_AbilityWindow::ConsumeUtilityStatusGroup(FGu
 
 FGuid UMythicGA_AbilityWindow::PrepareUtilityEscape(FName ActionId,FVector Direction) {
     if (bCleaned || bEnding || bCommitted || !CurrentActorInfo || !CurrentActorInfo->IsNetAuthority()
-        || PreparedUtilityEscapes.Num()>=4 || Direction.ContainsNaN()) return {};
+        || Direction.ContainsNaN()) return {};
     const auto* Profile=ActionProfiles.Find(ActionId);
     const auto* Source=ActionSources.Find(ActionId);
     const auto MovementFacet=FGameplayTag::RequestGameplayTag(TEXT("Ability.Action.Effect.Movement"),false);
@@ -148,7 +148,7 @@ bool UMythicGA_AbilityWindow::ValidatePreparedUtilityEscape(FGuid Preparation) c
 }
 
 bool UMythicGA_AbilityWindow::PresentUtilityStatusRemnant(FGuid RemovalReceiptId,FGuid EscapePreparation,UMythicAbilityPoseRemnantStyle* Style) {
-    if (!IsWindowAuthority() || bEnding || !IsValid(Style) || !Style->PoseMaterial || ActivePoseRemnants.Num()>=4
+    if (!IsWindowAuthority() || bEnding || !IsValid(Style) || !Style->PoseMaterial
         || !ValidatePreparedUtilityEscape(EscapePreparation)) return false;
     const auto* Success=SuccessfulUtilityRemovals.Find(RemovalReceiptId);
     const auto* Prepared=PreparedUtilityEscapes.Find(EscapePreparation);

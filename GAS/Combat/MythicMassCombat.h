@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GAS/Combat/MythicStrikeTarget.h"
+#include "GAS/Combat/MythicReactionPath.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/Executions/MythicMassImpact.h"
 #include "MassAbilityRuntime.h"
@@ -45,7 +46,7 @@ struct FAttack {
     const FGameplayTagContainer *Overrides = nullptr;
     FGuid Activation;
     uint32 Branch = 0;
-    uint8 Generation = 0;
+    FMythicReactionPath Reactions;
     const FAction *Action = nullptr;
 };
 
@@ -81,7 +82,7 @@ struct FStatusKill {
     MythicCombat::FHitRollKey Key;
     FGuid Activation;
     uint32 Branch;
-    uint8 Generation;
+    FMythicReactionPath Reactions;
 };
 
 struct FStrike {

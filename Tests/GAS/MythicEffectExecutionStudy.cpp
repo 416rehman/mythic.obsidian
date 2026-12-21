@@ -864,8 +864,8 @@ bool CompareLineage(FAutomationTestBase& Test, FCohort& Group, const UMythicItem
     if (!Root) return false;
     const auto Activation = FGuid::NewGuid();
     Root->SourceActivationId = Activation;
-    int32 Delivered = 0;
-    for (int32 Index = 0; Index < Length; ++Index) {
+    for (int32 Step = 0; Step <= Length; ++Step) {
+        const int32 Index = Step % Length;
         auto* ASC = Listeners[Index];
         int32 Applications = 0;
         FGameplayEffectContextHandle Next;
@@ -882,18 +882,18 @@ bool CompareLineage(FAutomationTestBase& Test, FCohort& Group, const UMythicItem
         const float Before = ASC->GetNumericAttribute(Attribute);
         ASC->HandleGameplayEvent(Event.EventTag, &Event);
         ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Hook);
-        if (Applications == 0) break;
+        if (Step == Length) {
+            if (!Test.TestEqual(TEXT("Returning to the first grant closes the loop"), Applications, 0)) return false;
+            break;
+        }
         const auto* Child = FMythicGameplayEffectContext::ExtractEffectContext(Next);
         if (!Test.TestTrue(TEXT("One application at each visited grant preserves lineage"), Applications == 1 && Child
-                && Child->SourceActivationId == Activation && Child->ReactionGeneration == Index + 1
+                && Child->SourceActivationId == Activation && Child->GetReactions().Num() == Step + 1
                 && ASC->GetNumericAttribute(Attribute) == Before + float(Index + 1))) return false;
-        ++Delivered;
         Parent = Next;
     }
-    Test.AddInfo(FString::Printf(TEXT("EffectStudy control=distinct_listeners requested=%d delivered=%d blocked=%d"),
-        Length, Delivered, Length - Delivered));
-    return Test.TestTrue(TEXT("An independent first grant can apply the effect"), Delivered > 0)
-        && ReplayRing(Test, Group, Stats, Grants, Activation);
+    Test.AddInfo(FString::Printf(TEXT("Delivered %d linked effects and stopped on the first repeated grant"), Length));
+    return ReplayRing(Test, Group, Stats, Grants, Activation);
 }
 }
 

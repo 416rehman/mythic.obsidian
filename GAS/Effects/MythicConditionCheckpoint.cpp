@@ -21,13 +21,45 @@ bool ConditionCountFits(FArchive &Ar, int32 Count, int64 MinimumBytes) {
         || (Ar.Tell() <= Ar.TotalSize() && Count <= (Ar.TotalSize() - Ar.Tell()) / MinimumBytes));
 }
 
+enum EStatusFlags : uint8 {
+    HasReactionPath = 1 << 7
+};
+
+bool SerializeReactionPath(FArchive &Ar, FMythicReactionPath &Path) {
+    int32 Count = Path.Num();
+    Ar << Count;
+    if (Count == 0 || !ConditionCountFits(Ar, Count, sizeof(FGuid) + sizeof(int32))) return false;
+
+    auto SerializeStep = [&](FMythicReactionStep &Step) {
+        if (!SerializeConditionId(Ar, Step.Owner) || !SerializeConditionId(Ar, Step.Other)) return false;
+        Ar << Step.Id.Source << Step.Id.Definition << Step.Id.Clause << Step.Tag;
+        return !Ar.IsError() && !Step.Id.Definition.IsNone() && Step.Id.Clause >= INDEX_NONE && !Step.Tag.IsNone();
+    };
+    if (Ar.IsSaving()) {
+        bool bValid = true;
+        Path.VisitNewestFirst([&](FMythicReactionStep Step) { bValid = bValid && SerializeStep(Step); });
+        return bValid;
+    }
+
+    TArray<FMythicReactionStep> Steps;
+    for (int32 Index = 0; Index < Count; ++Index) {
+        if (!SerializeStep(Steps.AddDefaulted_GetRef())) return false;
+    }
+    for (int32 Index = Count - 1; Index >= 0; --Index) {
+        if (!Path.TryAppend(Steps[Index])) return false;
+    }
+    return true;
+}
+
 bool SerializeStatusGroup(FArchive &Ar, FMythicStatusSpill &Group) {
     Ar << Group.Status << Group.GrantedState << Group.Incoming << Group.ArmorMitigation;
     if (!SerializeConditionId(Ar, Group.Source)) return false;
-    Ar << Group.Rolls.IncidentId << Group.Rolls.HitIndex << Group.Activation << Group.Branch << Group.Generation
+    uint8 Flags = Group.Reactions.Num() ? HasReactionPath : 0;
+    Ar << Group.Rolls.IncidentId << Group.Rolls.HitIndex << Group.Activation << Group.Branch << Flags
        << Group.Stacks << Group.PulseOrder << Group.Level << Group.Damage << Group.Control << Group.Remaining << Group.Period
        << Group.FirstPulse << Group.bWorldSource << Group.bInhibited;
 
+    if ((Flags & HasReactionPath) && !SerializeReactionPath(Ar, Group.Reactions)) return false;
     int32 Count = Group.SourceTags.Num();
     Ar << Count;
     if (!ConditionCountFits(Ar, Count, sizeof(int32))) return false;

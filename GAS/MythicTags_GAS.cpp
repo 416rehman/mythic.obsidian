@@ -109,6 +109,8 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_EVENT_DEATH_POST, "GAS.Event.PostDeath",
                                "Last event in the death pipeline, i.e. a talent could remove 'GAS_PIPELINE_DEATH_HANDLED' tag from owner");
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_EVENT_KILL, "GAS.Event.Kill", "Event called when owner kills another entity");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_SIGNAL_SHIELD_ABSORBED, "Shield.Absorbed", "An ability shield absorbed a hit");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_SIGNAL_LOOT_CREDIT, "Loot.Credit", "A kill awards the owner loot");
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_EVENT_HEAL_DELIVERED, "GAS.Event.Heal.Delivered", "Event called when owner heals another entity");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_EVENT_HEAL_RECEIVED, "GAS.Event.Heal.Received", "Event called when owner is healed by another entity");

@@ -20,7 +20,7 @@ bool FMythicAbilityQueryLimitTest::RunTest(const FString &) {
              && Bounds.Radius.Min > 0.f && Bounds.Radius.Min <= Bounds.Radius.Max);
     TestTrue(TEXT("the committed origin can reach the query"),
              FMath::IsFinite(Bounds.Reach) && Bounds.Reach >= Bounds.Radius.Max);
-    TestTrue(TEXT("the selection budget can return a target"), Bounds.MaxTargets > 0);
+    TestEqual(TEXT("A new query reaches every eligible target"), FMythicAbilityQuery().MaxTargets, 0);
     TestTrue(TEXT("party aim uses degrees"), FMath::IsWithinInclusive(Bounds.PartyAngle, 0.f, 360.f));
     TestEqual(TEXT("small positive radii have a lower bound"), Bounds.ClampRadius(0.f), Bounds.Radius.Min);
     TestEqual(TEXT("a build cannot exceed the area budget"), Bounds.ClampRadius(Bounds.Reach), Bounds.Radius.Max);
@@ -72,6 +72,10 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     Query.bRequireLOS = false;
     const auto Select = [&] { return Window->QueryAbilityTargets(Query, Source->GetActorLocation(), Source->GetActorForwardVector()); };
     const TArray<AActor *> Ordered{Near, Far};
+    Query.MaxTargets = -1;
+    TestTrue(TEXT("An invalid limit refuses the search"), Select().IsEmpty());
+    Query.MaxTargets = 0;
+    TestTrue(TEXT("No limit keeps both recipients"), Select() == Ordered);
     Query.MaxTargets = Ordered.Num();
     TestTrue(TEXT("visible candidates sort by distance and appear once"), Select() == Ordered);
 

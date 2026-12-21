@@ -906,7 +906,7 @@ void QuerySphereInternal(const FQueryServices &Services, const UWorld &World, co
     }
     const FMythicEntityId ResolvedSourceId = ResolveFilterSourceEntityId(Filter);
     QuerySphereToOutputs(Services, World, Center, Radius, Filter, ResolvedSourceId, OutHits, nullptr);
-    FinalizeOutHits(Center, Filter.MaxResults, OutHits);
+    if (!Filter.bCallerRanksSphere || Filter.MaxResults > 0) FinalizeOutHits(Center, Filter.MaxResults, OutHits);
 }
 
 void QuerySweepInternal(const FQueryServices &Services, const UWorld &World, const FVector &Start, const FVector &End,

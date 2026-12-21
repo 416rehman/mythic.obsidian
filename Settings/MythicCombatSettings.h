@@ -246,19 +246,10 @@ struct FMythicAbilityQueryBounds {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "0", Units = "cm"))
     float Reach = 0.f;
 
-    /** Recipients per query, at least one. Raising this admits more targets and line traces.
-     * Lowering it limits the number of targets hit or healed by each area effect. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "1"))
-    int32 MaxTargets = 0;
-
     /** Party aim cone in degrees from zero to a full circle. Widen it to include more allies or narrow
      * it to give the player finer control when party members are close together. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "0", ClampMax = "360", Units = "deg"))
     float PartyAngle = 0.f;
-
-    /** Maximum chained reaction generation allowed for recursive ability payloads, at least one. Raising it permits deeper trigger chains; lowering it stops runaway chained payloads earlier. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "1"))
-    int32 MaxReactionGeneration = 0;
 
     /** Maximum multiplier applied by script-driven ability payloads, zero or higher. Raising it allows stronger payload scaling; lowering it caps accidental multipliers in MythicGA_AbilityWindow. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "0.0"))
@@ -267,14 +258,6 @@ struct FMythicAbilityQueryBounds {
     /** Maximum resource points a single ability window grant can restore, zero or higher. Raising it lifts per-cast stamina or resource restores; lowering it caps scripted grants. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "0.0"))
     float MaxResourceGrant = 0.f;
-
-    /** Maximum simultaneous ability action groups open within one ability window activation, at least one. Raise it for multi-stage skills or lower it to bound per-cast action bookkeeping. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "1"))
-    int32 MaxActionGroups = 0;
-
-    /** Maximum distinct visited-target tracking keys per ability window activation, at least one. Raise it when one skill tracks many independent target sets or lower it to cap window state. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "1"))
-    int32 MaxVisitedKeys = 0;
 
     float ClampRadius(float Requested) const { return FMath::Clamp(Requested, Radius.Min, Radius.Max); }
     bool InReach(const FVector &Origin, const FVector &Point) const {
@@ -402,8 +385,7 @@ public:
     static EMythicActionCategory ResolveActionCategory(const struct FMythicGameplayEffectContext *Context,
                                                        const FGameplayTagContainer *SourceTags = nullptr);
 
-    /** Limits for aiming, damage, healing and chained effects. Positive distances in cm and recipient
-     * counts set how far and how many targets each cast can reach. Smaller limits reduce server queries. */
+    /** Aim and payload settings. Shorter distances in cm narrow searches. Each skill chooses its own recipient count. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Ability Queries")
     FMythicAbilityQueryBounds AbilityQueries;
 

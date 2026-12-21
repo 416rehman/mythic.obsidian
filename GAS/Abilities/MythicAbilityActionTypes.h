@@ -39,7 +39,9 @@ struct FMythicAbilityActionProfile {
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float MaximumDamage=0;
     /** Use canonical authored primary-stat contribution rows; never the equipped weapon's roll or class. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bScaleWithPrimaryStats=true;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumTargets=32;
+    /** Distinct recipients across all hits of this action. Zero reaches everyone eligible. A positive count spends one place per identity. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0"))
+    int32 MaximumTargets = 0;
     /** Each member spends its own fixed share. Misses cannot redistribute a budget. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<float> Shares={1.0f};
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bOneTargetPerShare=false;

@@ -1101,7 +1101,7 @@ struct FApplication {
         Group.Rolls = Key;
         Group.Activation = Source ? Source->Activation : FGuid{};
         Group.Branch = Values.Branch;
-        Group.Generation = Source ? Source->Generation : 0;
+        Group.Reactions = Source ? Source->Reactions : FMythicReactionPath{};
         Group.Stacks = bFull ? Count : Count + 1;
         Group.Damage = Values.Damage;
         Group.Control = Values.Control;
@@ -1338,20 +1338,21 @@ bool FCombat::ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, co
 
 namespace {
 void React(UMythicLivingWorldSubsystem &Living, FMassEntityManager &Manager, FCombatant &Owner,
-        const FMythicTriggerEvent &Event, FGuid Activation, uint8 Generation) {
+        const FMythicTriggerEvent &Event, FGuid Activation) {
     const auto &Empty = FGameplayTagContainer::EmptyContainer;
     const auto ReadStat = [&](const FGameplayAttribute &Attribute, const FGameplayTagContainer &) { return Owner.Read(Attribute); };
     FAttack Source{Owner.Key.Id, Event.Owner.Contact.ImpactPoint, Event.Owner.Tags, Empty, Empty, GAS_HIT_TALENT, ReadStat};
     Source.Activation = Activation;
-    Source.Generation = Generation;
     for (auto &Talent : Owner.Gear->Talents) {
         const auto *Ability = Talent.Ability.Get();
         if (Talent.bBroken || !Ability) continue;
         for (int32 Index = 0; Index < Ability->Triggers.Num(); ++Index) {
             const auto &Rule = Ability->Triggers[Index];
             if (Rule.TriggerEvent != Event.Tag) continue;
-            const auto Apply = [&](FMythicCombatQueryHit &Contact, float ResistRoll, uint32 Branch, float Duration) {
+            const auto Apply = [&](FMythicCombatQueryHit &Contact, float ResistRoll, uint32 Branch, float Duration,
+                    const FMythicReactionPath &Path) {
                 Source.Branch = Branch;
+                Source.Reactions = Path;
                 auto *Actor = Contact.Actor.Get();
                 if (Contact.Kind == EMythicCombatQueryHitKind::MassEntity) {
                     Actor = Living.FindHusk(Contact.MassEntity);
@@ -1395,8 +1396,8 @@ void FCombat::ReportStatusKill(const FStatusKill &Kill, const FMythicTriggerPart
     if (bTrigger) {
         auto Tags = GAS_HIT_PERIODIC.GetTag().GetSingleTagContainer();
         Tags.AddTag(Kill.Status);
-        const FMythicTriggerEvent Event{World, GAS_EVENT_KILL, Tags, From, Victim, Kill.Key, Kill.Branch, true};
-        React(Living, Manager, Killer, Event, Kill.Activation, Kill.Generation + 1);
+        const FMythicTriggerEvent Event{World, GAS_EVENT_KILL, Tags, From, Victim, Kill.Key, Kill.Branch, true, Kill.Reactions};
+        React(Living, Manager, Killer, Event, Kill.Activation);
     }
 }
 
@@ -1456,14 +1457,14 @@ void FCombat::CommitHit(FMassEntityManager &Manager, FCombatant *Body, FCombatan
     }
     const auto Branch = Attack ? Attack->Branch : Pulse->Group.Branch;
     const auto Activation = Attack ? Attack->Activation : Pulse->Group.Activation;
-    const auto Generation = Attack ? Attack->Generation : Pulse->Group.Generation;
+    const auto &Reactions = Attack ? Attack->Reactions : Pulse->Group.Reactions;
     const auto Notify = [&](FCombatant &Owner, const FMythicTriggerParty &From, const FMythicTriggerParty &To,
             FGameplayTag Damaged, FGameplayTag Killed) {
-        FMythicTriggerEvent Event{*Living.GetWorld(), Damaged, HitTags, From, To, Key, Branch, Pulse != nullptr};
-        React(Living, Manager, Owner, Event, Activation, Generation + 1);
+        FMythicTriggerEvent Event{*Living.GetWorld(), Damaged, HitTags, From, To, Key, Branch, Pulse != nullptr, Reactions};
+        React(Living, Manager, Owner, Event, Activation);
         if (bLethal) {
             Event.Tag = Killed;
-            React(Living, Manager, Owner, Event, Activation, Generation + 1);
+            React(Living, Manager, Owner, Event, Activation);
         }
     };
     if (bDelivered) Notify(*Body, Attacker, Victim, GAS_EVENT_DMG_DELIVERED, GAS_EVENT_KILL);
@@ -1620,7 +1621,7 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
         FMythicTriggerParty Other;
         Periodic.Describe(Target.Key.Id, Other);
         const auto &Group = Pulse->Group;
-        ReportStatusKill({SourceId, Status, Key, Group.Activation, Group.Branch, Group.Generation}, Other);
+        ReportStatusKill({SourceId, Status, Key, Group.Activation, Group.Branch, Group.Reactions}, Other);
     }
     return true;
 }

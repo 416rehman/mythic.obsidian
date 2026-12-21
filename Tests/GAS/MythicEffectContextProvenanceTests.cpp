@@ -198,7 +198,7 @@ bool FMythicProvenanceContextNetSerializeTest::RunTest(const FString &Parameters
 
     FMythicGameplayEffectContext Bare;
     Bare.DamageOrigin = GAS_HIT_TALENT;
-    Bare.ReactionGeneration = 2;
+    Bare.ReactionGeneration = 9;
     FMythicGameplayEffectContext Activated = Bare;
     Activated.SourceActivationId = FGuid::NewGuid();
     FMythicGameplayEffectContext BareLoaded;
@@ -211,7 +211,7 @@ bool FMythicProvenanceContextNetSerializeTest::RunTest(const FString &Parameters
         return false;
     }
     TestTrue(TEXT("origin and generation survive"),
-             BareLoaded.DamageOrigin == GAS_HIT_TALENT && BareLoaded.ReactionGeneration == 2);
+             BareLoaded.DamageOrigin == GAS_HIT_TALENT && BareLoaded.ReactionGeneration == Bare.ReactionGeneration);
     TestFalse(TEXT("no activation id is invented"), BareLoaded.SourceActivationId.IsValid());
     TestTrue(TEXT("the activation id survives"), ActivatedLoaded.SourceActivationId == Activated.SourceActivationId);
     TestEqual(TEXT("a context without an activation id skips its 128 bits"), ActivatedBits - BareBits, int64(128));

@@ -99,7 +99,14 @@ struct FMythicGameplayEffectContext : public FGameplayEffectContext {
 
     UPROPERTY() FGameplayTag DamageOrigin;
     UPROPERTY() FGuid SourceActivationId;
-    UPROPERTY() uint8 ReactionGeneration = 0;
+    UPROPERTY() uint32 ReactionGeneration = 0;
+
+    const FMythicReactionPath &GetReactions() const { return Reactions; }
+    void SetReactions(const FMythicReactionPath &Path) {
+        Reactions = Path;
+        ReactionGeneration = Path.Num();
+    }
+
     UPROPERTY() FName ActionId;
     UPROPERTY() FGuid ActionGroupId;
     UPROPERTY() FGuid ActionOccurrenceId;
@@ -246,6 +253,8 @@ private:
 
     friend class UMythicAttributeSet_Life;
     friend struct FMythicGameplayEffectContextIrisWire;
+    // Only the depth is public. The path contains private identities and gear.
+    FMythicReactionPath Reactions;
     const FMythicTerminalKill *TerminalKill = nullptr;
     const FGameplayEventData *TerminalKillEvent = nullptr;
 };

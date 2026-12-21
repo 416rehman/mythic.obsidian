@@ -12,6 +12,7 @@ class UMythicAbilitySystemComponent;
 class ACharacter;
 class UAbilityTask_ApplyRootMotionMoveToForce;
 struct FMythicLootCreditContext;
+struct FMythicGameplayEffectContext;
 struct FMythicTerminalKill;
 struct FLootTierBonus;
 class UMythicEntityPresentationComponent;
@@ -30,6 +31,8 @@ class MYTHIC_API UMythicGA_AbilityWindow : public UMythicGA_Skill {
     GENERATED_BODY()
 public:
     UMythicGA_AbilityWindow();
+    virtual FGameplayEffectContextHandle MakeEffectContext(FGameplayAbilitySpecHandle Handle,
+        const FGameplayAbilityActorInfo *ActorInfo) const override;
     virtual void ActivateAbility(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,FGameplayAbilityActivationInfo ActivationInfo,const FGameplayEventData* TriggerEventData) override;
     virtual void EndAbility(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,FGameplayAbilityActivationInfo ActivationInfo,bool bReplicateEndAbility,bool bWasCancelled) override;
     virtual bool CanActivateAbility(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,const FGameplayTagContainer* SourceTags=nullptr,const FGameplayTagContainer* TargetTags=nullptr,FGameplayTagContainer* OptionalRelevantTags=nullptr) const override;
@@ -93,7 +96,7 @@ public:
     UFUNCTION(BlueprintPure,Category="Window") int32 CountAbilityConditions(AActor* Target) const;
     UFUNCTION(BlueprintPure,Category="Window") int32 GetAbilityConditionMask(AActor* Target) const;
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") bool TrySpendAbilityBudget(FName Key,int32 Count = 1);
-    UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") bool TryVisitAbilityTarget(FName Set,AActor* Target,int32 Maximum = 32);
+    UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") bool TryVisitAbilityTarget(FName Set,AActor* Target,int32 Maximum = 0);
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") void ClearAbilityVisitedSet(FName Set);
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") TArray<AActor*> QueryAbilityTargets(FMythicAbilityQuery Query,FVector Origin,FVector Direction) const;
     UFUNCTION(BlueprintPure,Category="Window") bool IsValidAbilityTarget(AActor* Target,bool bParty,bool bRequireLOS = true) const;
@@ -173,6 +176,8 @@ private:
     void BeginSequence();
     void PublishLifecycleEvent(FGameplayTag EventTag);
     void ArmRecast();
+    void DispatchReaction(FName Name, FMythicAbilitySignal &Signal, const FMythicGameplayEffectContext *Context,
+        FName Event, const FMythicTerminalKill *TerminalKill = nullptr);
     void DispatchSignal(FName Name,FMythicAbilitySignal Signal,const FMythicTerminalKill* TerminalKill=nullptr);
     void CleanupWindow();
     void HandleActorEvent(const FGameplayEventData* Event,TWeakObjectPtr<AActor> Actor,FName Name);
@@ -196,10 +201,7 @@ private:
     FVector ActivationFacing = FVector::ForwardVector;
     FDelegateHandle AimDataListener;
     FTimerHandle AimDataTimeout;
-    int32 ScheduledSignals = 0;
-    int32 DispatchCount = 0;
-    int32 CurrentGeneration = 0;
-    bool bInsideReaction = false;
+    FMythicReactionPath CurrentReactions;
     bool bHasReactionLineage = true;
     FMythicAbilitySignal CaptureSignalLineage() const;
     TMap<FGameplayTag,float> Numbers;
@@ -212,7 +214,6 @@ private:
         FGameplayEffectSpecHandle Application;
         FGameplayEffectContextHandle Context;
         TArray<TSet<FMythicAbilityRecipient>> ClaimedTargets;
-        TSet<FMythicAbilityRecipient> AllTargets;
         bool bStatusIntent = false;
     };
     TMap<FGuid,TSharedPtr<FActionGroup>> ActionGroups;
@@ -250,8 +251,14 @@ private:
 #endif
     TMap<FName,TSet<FVisitedTarget>> Visited;
     const FMythicTerminalKill* CurrentTerminalKill=nullptr;
-    TArray<FTimerHandle> Timers;
-    struct FListener { TWeakObjectPtr<UAbilitySystemComponent> ASC; FGameplayTag Tag; FDelegateHandle Handle; bool bStatus = false; };
+    TSparseArray<FTimerHandle> Timers;
+    struct FListener {
+        TWeakObjectPtr<UAbilitySystemComponent> ASC;
+        FGameplayTag Tag;
+        FDelegateHandle Handle;
+        bool bStatus = false;
+        FName Name;
+    };
     TArray<FListener> Listeners;
     struct FShield { TWeakObjectPtr<UMythicAbilitySystemComponent> ASC; FGuid Handle; };
     TArray<FShield> Shields;
