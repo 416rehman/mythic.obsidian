@@ -240,9 +240,28 @@ AActor *FirstDamageTarget(const FGameplayAbilityTargetDataHandle &TargetData) {
 }
 }
 
+int32 UMythicGameplayAbility::DispatchCombatEvent(UAbilitySystemComponent &Source, FGameplayEventData &Event,
+        const FMythicStrikeTarget *Target) {
+    const bool bPreHit = Event.EventTag == GAS_EVENT_DMG_PRE;
+    const auto *Listeners = bPreHit && Target ? Source.GenericGameplayEventCallbacks.Find(Event.EventTag) : nullptr;
+    if (Target && (!bPreHit || (Listeners && Listeners->IsBound()))) {
+        auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle);
+        auto *World = Source.GetWorld();
+        auto *Living = World ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+        auto *Mass = Living ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
+        MythicMassCombat::FEventTarget Participant;
+        if (Context && Mass && Living->MassCombat().Describe(Mass->GetMutableEntityManager(), *Target, Participant)) {
+            TGuardValue<const MythicMassCombat::FEventTarget *> Scope(Context->MassParticipant, &Participant);
+            Event.TargetTags = Participant.Tags;
+            return Source.HandleGameplayEvent(Event.EventTag, &Event);
+        }
+    }
+    return Source.HandleGameplayEvent(Event.EventTag, &Event);
+}
+
 void UMythicGameplayAbility::SendEvent(AActor *PrimaryTarget, const FGameplayAbilityTargetDataHandle &TargetData,
                                        FGameplayEffectContextHandle EffectContextHandle, FGameplayTag EventTag,
-                                       const FGameplayTagContainer *PrebuiltContextTags) {
+                                       const FGameplayTagContainer *PrebuiltContextTags, const FMythicStrikeTarget *MassTarget) {
     if (!EventTag.IsValid()) {
         UE_LOG(Myth, Warning, TEXT("UMythicGameplayAbility::SendEvent: EventTag is not valid"));
         return;
@@ -262,7 +281,8 @@ void UMythicGameplayAbility::SendEvent(AActor *PrimaryTarget, const FGameplayAbi
     }
 
     EventData.Target = PrimaryTarget;
-    auto activations = SourceASC->HandleGameplayEvent(EventTag, &EventData);
+    EventData.EventTag = EventTag;
+    const int32 activations = DispatchCombatEvent(*SourceASC, EventData, MassTarget);
     UE_LOG(Myth, Verbose, TEXT("%s event sent to source %d abilities"), *EventTag.ToString(), activations);
 }
 
@@ -494,7 +514,7 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyConfirmedDamage
             if (Context) Context->bDamagePreDispatched = true;
             if (Context && Reserved.IsValid()) {
                 TGuardValue<FMythicEntityId> TargetId(Context->MassTarget, MassContacts[0].Target.Id);
-                SendEvent(nullptr, *Targets, ContainerSpec.EffectContextHandle, GAS_EVENT_DMG_PRE, &ContextTags);
+                SendEvent(nullptr, *Targets, ContainerSpec.EffectContextHandle, GAS_EVENT_DMG_PRE, &ContextTags, &MassContacts[0].Target);
             } else {
                 SendEvent(Primary, *Targets, ContainerSpec.EffectContextHandle, GAS_EVENT_DMG_PRE, &ContextTags);
             }

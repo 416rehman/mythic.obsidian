@@ -338,13 +338,15 @@ void UMythicGA_AbilityWindow::PublishLifecycleEvent(FGameplayTag EventTag) {
             if (auto *TargetASC = AbilityASC(Body)) TargetASC->GetOwnedGameplayTags(Event.TargetTags);
         } else if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle)) {
             Context->MassTarget = Focus.Id;
-            GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()->ReadBodyStates(Focus.Entity, Focus.Id, Event.TargetTags);
             FHitResult Hit;
             Hit.ImpactPoint = Hit.Location = Point;
             Context->AddHitResult(Hit, true);
+            const FMythicStrikeTarget Target(Focus.Entity, Focus.Id);
+            DispatchCombatEvent(*ASC, Event, &Target);
+            return;
         }
     }
-    ASC->HandleGameplayEvent(EventTag,&Event);
+    ASC->HandleGameplayEvent(EventTag, &Event);
 }
 void UMythicGA_AbilityWindow::ArmRecast() {
     if (!bAcceptRecast || bCleaned || bEnding) return;

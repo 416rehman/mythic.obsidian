@@ -47,13 +47,16 @@ struct FAttack {
     const FAction *Action = nullptr;
 };
 
-struct FReceipt {
-    MythicCombat::FHitRollKey Key;
+struct FEventTarget {
     FMassEntityHandle Entity;
     FVector Location = FVector::ZeroVector;
     FVector Forward = FVector::ZeroVector;
     float HealthFraction = 1.f;
     FGameplayTagContainer Tags;
+};
+
+struct FReceipt : FEventTarget {
+    MythicCombat::FHitRollKey Key;
     FGameplayTag Role;
     FGameplayTagContainer Intents;
     float Attempted = 0.f;
@@ -121,6 +124,7 @@ public:
     void Unschedule(FEffectHandle Handle) { Pulses.Cancel(Handle); }
     bool SettleDue(FMassEntityManager &Manager, const FMythicStrikeTarget &Target, double Now, bool bLive);
     bool CanReceive(FMassEntityManager &Manager, const FMythicStrikeTarget &Target);
+    bool Describe(FMassEntityManager &Manager, const FMythicStrikeTarget &Target, FEventTarget &Out);
     MythicCombat::FHitRollKey Reserve(FMassEntityManager &Manager, const FMythicEntityId &Source, const FMythicStrikeTarget &Target);
     void Receive(FMassEntityManager &Manager, const FAttack &Source, const FMythicMassContact &Hit,
         const MythicCombat::FHitRollKey &Reserved, FReceipt &Receipt);

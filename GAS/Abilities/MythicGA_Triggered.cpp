@@ -218,14 +218,14 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
     const auto &SourceId = Wearer.Contact.EntityId;
     if (auto *Target = Payload ? const_cast<AActor *>(Payload->Target.Get()) : nullptr) {
         Other.ReadActor(*Target);
-    } else if (const auto *Hit = Incoming ? Incoming->MassHit : nullptr) {
+    } else if (const auto *Participant = Incoming ? Incoming->MassParticipant : nullptr) {
         Other.Contact.Kind = EMythicCombatQueryHitKind::MassEntity;
         Other.Contact.EntityId = Incoming->MassTarget;
-        Other.Contact.MassEntity = Hit->Entity;
-        Other.Contact.ImpactPoint = Hit->Location;
-        Other.Forward = Hit->Forward;
-        Other.Tags = Hit->Tags;
-        Other.Health = Hit->HealthFraction;
+        Other.Contact.MassEntity = Participant->Entity;
+        Other.Contact.ImpactPoint = Participant->Location;
+        Other.Forward = Participant->Forward;
+        Other.Tags = Participant->Tags;
+        Other.Health = Participant->HealthFraction;
     }
     const auto &EventTags = Payload ? Payload->InstigatorTags : FGameplayTagContainer::EmptyContainer;
     for (int32 Index = 0; Index < Triggers.Num() && State == TriggerState; ++Index) {

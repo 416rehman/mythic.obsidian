@@ -223,7 +223,8 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
     if (Ar.IsLoading()) {
         HarmSequence = 0;
         StatusSource.Reset();
-        MassHit = nullptr;
+        MassParticipant = nullptr;
+        MassSource = nullptr;
         MassTarget.Reset();
     }
     enum RepFlag {

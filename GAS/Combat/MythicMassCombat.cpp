@@ -104,6 +104,14 @@ struct FCombatant {
 
     bool HasTalents() const { return Gear && !Gear->Talents.IsEmpty(); }
 
+    void Describe(FEventTarget &Out) const {
+        Out.Entity = Key.Entity;
+        Out.Location = Transform.GetLocation();
+        Out.Forward = Transform.GetUnitAxis(EAxis::X);
+        Out.HealthFraction = FMath::Clamp(State.Health.Value / FMath::Max(State.MaxHealth, 1.f), 0.f, 1.f);
+        Out.Tags = Tags;
+    }
+
     void Describe(FMythicTriggerParty &Out) const {
         Out.Contact.Kind = EMythicCombatQueryHitKind::MassEntity;
         Out.Contact.EntityId = Key.Id;
@@ -126,6 +134,20 @@ struct FCombatant {
 };
 
 namespace {
+// A status or kill can cause another hit before this one returns. Only the outer hit uses the cached buffers.
+template <typename F>
+bool WithDefender(TPimplPtr<FCombatant> &Cached, F &&Visit) {
+    if (!Cached) {
+        FCombatant Nested;
+        return Visit(Nested);
+    }
+    auto Row = MoveTemp(Cached);
+    const bool bApplied = Visit(*Row);
+    Row->Gear.Reset();
+    Cached = MoveTemp(Row);
+    return bApplied;
+}
+
 bool Operation(EGameplayModOp::Type Mode, EModifierOp &Out) {
     switch (Mode) {
     case EGameplayModOp::AddBase: Out = EModifierOp::AddBase; break;
@@ -879,7 +901,7 @@ void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double
         WeaponAbility = Weapon->AttackConfig.TriggerAbility.GetDefaultObject();
         Gear->Wear(true, GetDefault<UMythicCombatSettings>()->WeaponWearPerHit);
     }
-    ON_SCOPE_EXIT { Attacking->Gear.Reset(); Defending->Gear.Reset(); };
+    ON_SCOPE_EXIT { Attacking->Gear.Reset(); };
     if (!Read(Manager, Strike.Attacker, Now, *Attacking)) return;
     auto &Body = *Attacking;
     const auto ReadStat = [&](const FGameplayAttribute &Key, const FGameplayTagContainer &) { return Body.Read(Key); };
@@ -895,10 +917,11 @@ void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double
     const auto Hit = Touch.ToHitResult(Frame.GetLocation());
     if (Player) {
         HitPlayer(Manager, *Player, Attack, Hit, Now);
-    } else if (Read(Manager, Strike.Victim, Now, *Defending)) {
-        auto Target = MoveTemp(Defending);
-        Resolve(Manager, &Attack, Attacking.Get(), *Target, Hit, {}, nullptr);
-        Defending = MoveTemp(Target);
+    } else {
+        WithDefender(Defending, [&](FCombatant &Target) {
+            return Read(Manager, Strike.Victim, Now, Target)
+                && Resolve(Manager, &Attack, Attacking.Get(), Target, Hit, {}, nullptr);
+        });
     }
 }
 
@@ -1108,18 +1131,24 @@ void FCombat::AdvancePulses(FMassEntityManager &Manager, double Now) {
 
 bool FCombat::SettleDue(FMassEntityManager &Manager, const FMythicStrikeTarget &Target, double Now, bool bLive) {
     if (!CanReceive(Manager, Target)) return false;
-    auto Row = MoveTemp(Defending);
-    if (!Row) Row = MakePimpl<FCombatant>();
-    FPulse Pulse{bLive};
-    const bool bPaid = Read(Manager, Target, Now, *Row, &Pulse)
-        && Resolve(Manager, nullptr, nullptr, *Row, {}, {}, nullptr, &Pulse);
-    Row->Gear.Reset();
-    Defending = MoveTemp(Row);
-    return bPaid;
+    return WithDefender(Defending, [&](FCombatant &Row) {
+        FPulse Pulse{bLive};
+        return Read(Manager, Target, Now, Row, &Pulse)
+            && Resolve(Manager, nullptr, nullptr, Row, {}, {}, nullptr, &Pulse);
+    });
 }
 
 bool FCombat::CanReceive(FMassEntityManager &Manager, const FMythicStrikeTarget &Target) {
     return Prepare() && CanUse(Manager, Target, false);
+}
+
+bool FCombat::Describe(FMassEntityManager &Manager, const FMythicStrikeTarget &Target, FEventTarget &Out) {
+    if (!CanReceive(Manager, Target)) return false;
+    return WithDefender(Defending, [&](FCombatant &Row) {
+        if (!Read(Manager, Target, UMythicClockSubsystem::Now(*Living.GetWorld()), Row)) return false;
+        Row.Describe(Out);
+        return true;
+    });
 }
 
 MythicCombat::FHitRollKey FCombat::Reserve(FMassEntityManager &Manager, const FMythicEntityId &Source,
@@ -1137,14 +1166,11 @@ void FCombat::Receive(FMassEntityManager &Manager, const FAttack &Source, const 
     const double Now = UMythicClockSubsystem::Now(*Living.GetWorld());
     AdvancePulses(Manager, Now);
     if (!Source.Id.IsValid() || !CanReceive(Manager, Hit.Target)) return;
-    // A death can immediately trigger another attack. Each call owns its working state through settlement.
-    auto Target = MoveTemp(Defending);
-    if (!Target) Target = MakePimpl<FCombatant>();
-    if (Read(Manager, Hit.Target, Now, *Target)) {
-        if (!Resolve(Manager, &Source, nullptr, *Target, Hit.Trace, Reserved, &Receipt)) Receipt = {};
-    }
-    Target->Gear.Reset();
-    Defending = MoveTemp(Target);
+    const bool bResolved = WithDefender(Defending, [&](FCombatant &Target) {
+        return Read(Manager, Hit.Target, Now, Target)
+            && Resolve(Manager, &Source, nullptr, Target, Hit.Trace, Reserved, &Receipt);
+    });
+    if (!bResolved) Receipt = {};
 }
 
 bool FCombat::ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, const FMythicStrikeTarget &Target,
@@ -1156,24 +1182,17 @@ bool FCombat::ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, co
     const auto Now = UMythicClockSubsystem::Now(World);
     AdvancePulses(Manager, Now);
     if (!CanReceive(Manager, Target) || !UMythicCombatRelationshipLibrary::CanHarm(&World, Source.Id, Target.Id)) return false;
-    auto Row = MoveTemp(Defending);
-    if (!Row) Row = MakePimpl<FCombatant>();
-    bool bApplied = false;
-    if (Read(Manager, Target, Now, *Row)) {
-        const float Resistance = Definition->ResistanceAttribute.IsValid() ? Row->Read(Definition->ResistanceAttribute) : 0.f;
-        if (MythicCombat::RollSucceeds(MythicCombat::SurviveChanceFromResistance(Resistance), ResistRoll)) {
-            const FApplication Effects{World, *Row, Source, Key, *Registry, *GetDefault<UMythicCombatSettings>()};
-            const bool bGranted = Effects.Apply(*Definition, Duration, Gain);
-            // A blocked control can grant immunity and a full stack can be cleared on overflow.
-            if (Row->Profile->Forecast(*Row)) {
-                Write(Manager, *Row);
-                bApplied = bGranted;
-            }
-        }
-    }
-    Row->Gear.Reset();
-    Defending = MoveTemp(Row);
-    return bApplied;
+    return WithDefender(Defending, [&](FCombatant &Row) {
+        if (!Read(Manager, Target, Now, Row)) return false;
+        const float Resistance = Definition->ResistanceAttribute.IsValid() ? Row.Read(Definition->ResistanceAttribute) : 0.f;
+        if (!MythicCombat::RollSucceeds(MythicCombat::SurviveChanceFromResistance(Resistance), ResistRoll)) return false;
+        const FApplication Effects{World, Row, Source, Key, *Registry, *GetDefault<UMythicCombatSettings>()};
+        const bool bGranted = Effects.Apply(*Definition, Duration, Gain);
+        // A blocked control can grant immunity and a full stack can be cleared on overflow.
+        if (!Row.Profile->Forecast(Row)) return false;
+        Write(Manager, Row);
+        return bGranted;
+    });
 }
 
 namespace {
@@ -1218,11 +1237,7 @@ void FCombat::HitPlayer(FMassEntityManager &Manager, AActor &Target, const FAtta
     auto &Body = *Attacking;
     FReceipt From, Result;
     From.Key = Events->GetCombatIncidents().Reserve(nullptr, Target, Attack.Id);
-    From.Entity = Body.Key.Entity;
-    From.Location = Attack.Location;
-    From.Forward = Body.Transform.GetUnitAxis(EAxis::X);
-    From.Tags = Attack.Tags;
-    From.HealthFraction = FMath::Clamp(Body.State.Health.Value / Body.State.MaxHealth, 0.f, 1.f);
+    Body.Describe(From);
     if (!UMythicDamageApplication::ApplyFromMass(Target, Attack, Hit, From, Result) || Result.Dealt <= 0.f) return;
 
     // A hit can trigger an immediate counterattack. Preserve any wounds or statuses it left on this row.
@@ -1314,10 +1329,7 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
     }
     if (Receipt) {
         Receipt->Key = Key;
-        Receipt->Entity = Target.Key.Entity;
-        Receipt->Location = Victim.Location;
-        Receipt->Forward = Target.Transform.GetUnitAxis(EAxis::X);
-        Receipt->Tags = Target.Tags;
+        Target.Describe(*Receipt);
         Receipt->Role = Victim.Role;
         Receipt->bHostile = UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(&World, SourceId, Target.Key.Id);
         Receipt->Intents = Impact.Intents;

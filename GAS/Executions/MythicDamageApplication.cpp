@@ -684,7 +684,7 @@ bool UMythicDamageApplication::ApplyFromMass(AActor &Target, const MythicMassCom
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
     if (!Context) return false;
     TGuardValue<const MythicMassCombat::FAttack *> Source(Context->MassSource, &Attack);
-    TGuardValue<const MythicMassCombat::FReceipt *> Contact(Context->MassHit, &Attacker);
+    TGuardValue<const MythicMassCombat::FEventTarget *> Contact(Context->MassParticipant, &Attacker);
     Context->MassTarget = Attack.Id;
     Context->StatusSource = Attack.Id;
     Context->DamageOrigin = Attack.Origin;

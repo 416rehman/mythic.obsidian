@@ -58,7 +58,8 @@ class MYTHIC_API UMythicGameplayAbility : public UGameplayAbility {
     bool bDeferPureCalculationSpec = false;
 
     void SendEvent(AActor *PrimaryTarget, const FGameplayAbilityTargetDataHandle &TargetData, FGameplayEffectContextHandle EffectContextHandle,
-                   FGameplayTag EventTag, const FGameplayTagContainer *PrebuiltContextTags = nullptr);
+                   FGameplayTag EventTag, const FGameplayTagContainer *PrebuiltContextTags = nullptr,
+                   const FMythicStrikeTarget *MassTarget = nullptr);
     const FGameplayTagContainer &GetCachedAbilityContextTags(FGameplayTagContainer &FallbackScratch) const;
 
 public:
@@ -100,6 +101,7 @@ public:
                                                  const TArray<AActor *> &TargetActors);
 
 protected:
+    static int32 DispatchCombatEvent(UAbilitySystemComponent &Source, FGameplayEventData &Event, const FMythicStrikeTarget *Target);
     bool ResolveHitEquipment(FMythicGameplayEffectContext &Context, UAbilitySystemComponent *Source) const;
     static MythicCombat::FHitRollKey ApplyMassContact(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
         const FMythicMassContact &Contact, const FMythicEntityId &Attacker, const MythicCombat::FHitRollKey &Reserved,

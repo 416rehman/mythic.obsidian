@@ -33,6 +33,7 @@
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
+#include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/ItemizationSubsystem.h"
@@ -606,7 +607,22 @@ bool BeginEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture, co
     TGuardValue<bool> Headless(Window->bRequiresCameraAim, false);
     Fixture.Started = GFrameCounter;
     Fixture.Bandit = Target;
+    FGameplayEffectContextHandle Opening;
+    bool bSelected = false;
+    const auto Listener = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FGameplayEventData *Event) {
+        Opening = Event->ContextHandle;
+        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Opening);
+        const auto *Participant = Context ? Context->MassParticipant : nullptr;
+        bSelected = Participant && Participant->Entity == Target.Entity && Context->MassTarget == Target.Id
+            && Participant->HealthFraction > 0.f && Participant->HealthFraction < 1.f
+            && Participant->Forward.Equals(Pose.GetUnitAxis(EAxis::X)) && Participant->Location.Equals(Pose.GetLocation())
+            && Event->TargetTags == Participant->Tags;
+    });
     const bool bStarted = TryActivateTestWindow(*ASC, Spec->Handle);
+    ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_SKILL_BEGIN).Remove(Listener);
+    const auto *Stored = FMythicGameplayEffectContext::ExtractEffectContext(Opening);
+    if (!Test.TestTrue(TEXT("A cast exposes the wounded bandit only during its opening event"),
+        bSelected && Stored && !Stored->MassParticipant)) return false;
     const auto Focus = Window->GetWindowRecipient();
     Test.AddInfo(FString::Printf(TEXT("Equipped %s started %d, active %d, selected %d, windup %.2f"),
         *Skill->GetName(), bStarted, Window->IsWindowAuthority(), Focus.Id == Target.Id, Window->WindupSeconds));
@@ -626,7 +642,7 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
     auto &Events = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED);
     const auto Listener = Events.AddLambda([&](const FGameplayEventData *Event) {
         const auto *Hit = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
-        if (!Hit || !Hit->MassHit || Hit->MassTarget != Target.Id || !Hit->ActionSnapshot
+        if (!Hit || !Hit->MassParticipant || Hit->MassTarget != Target.Id || !Hit->ActionSnapshot
             || Hit->SourceActivationId != Window->GetWindowActivationId()) return;
         ++Delivered;
         Action = Hit->ActionId;
@@ -637,7 +653,20 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
     const auto After = Fixture.Read(Target.Entity);
     Test.AddInfo(FString::Printf(TEXT("Equipped Winterbite %s on Mass %.2f -> %.2f, events %d, borrowed %d"),
         *Action.ToString(), Before.Health.Value, After.Health.Value, Delivered, Fixture.Living->FindHusk(Target.Entity) != nullptr));
+    auto *Talent = LoadObject<UTalentDefinition>(nullptr,
+        TEXT("/Game/Mythic/Itemization/Talents/Talent_SunderChant.Talent_SunderChant"));
+    if (!Test.TestTrue(TEXT("The equipped talent has a runtime ability"), Talent && Talent->AbilityDef.Ability)) return false;
+    TStrongObjectPtr<UTalentFragment> Source(NewObject<UTalentFragment>(Fixture.Player));
+    FRandomStream Roll(GetTypeHash(Target.Id));
+    auto &Grant = Source->TalentRuntimeReplicatedData.RolledTalents.Emplace_GetRef(Talent->AbilityDef, Talent, Roll);
+    Grant.AbilitySpec = FGameplayAbilitySpec(Talent->AbilityDef.Ability, 1, INDEX_NONE, Source.Get());
+    const auto Handle = ASC->GiveAbility(Grant.AbilitySpec);
+    if (!Test.TestTrue(TEXT("Grant Sunder Chant"), Handle.IsValid())) return false;
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Completed);
+    ASC->ClearAbility(Handle);
+    // The event counts whether the talent wins or loses its chance roll.
+    if (!Test.TestTrue(TEXT("Sunder Chant sees the same Mass target once at the end of the skill"),
+        Grant.Progress.Num() == 1 && Grant.Progress[0].Event == GAS_EVENT_SKILL_END && Grant.Progress[0].Count == 1)) return false;
     return Test.TestTrue(TEXT("The equipped Blueprint spends one cold hit on the same Mass row"),
         Action == TEXT("BiteSlow") && Delivered == 1 && After.Health.Value < Before.Health.Value
             && !Fixture.Living->FindHusk(Target.Entity));
@@ -668,7 +697,7 @@ bool ExerciseMassAreaSkill(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixt
     auto &Events = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED);
     const auto Listener = Events.AddLambda([&](const FGameplayEventData *Event) {
         const auto *Hit = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
-        if (!Hit || !Hit->MassHit || Hit->DamageOrigin != GAS_HIT_SKILL) return;
+        if (!Hit || !Hit->MassParticipant || Hit->DamageOrigin != GAS_HIT_SKILL) return;
         Order.Add(Hit->MassTarget);
         Keys.Add(Hit->HitRolls);
     });
@@ -759,7 +788,7 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
         auto &Callbacks = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED);
         const auto Listener = Callbacks.AddLambda([&](const FGameplayEventData *Event) {
             const auto *Context = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
-            if (Context && Context->MassHit && Context->MassHit->Entity == Target.Entity
+            if (Context && Context->MassParticipant && Context->MassParticipant->Entity == Target.Entity
                 && Context->MassTarget == Target.Id && Context->HitRolls.IsValid()
                 && Context->HitRolls == Context->SourceRolls && Context->ResolvedDamage.bAccepted) ++Delivered;
         });
@@ -947,7 +976,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
         if (!Event) return;
         const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
         if (Context && Context->StatusSource == Bandit.Id && Context->MassTarget == Bandit.Id
-            && Context->MassHit && Context->MassHit->Entity == Entity && Context->HitRolls.IsValid()
+            && Context->MassParticipant && Context->MassParticipant->Entity == Entity && Context->HitRolls.IsValid()
             && !Context->GetOriginalInstigatorAbilitySystemComponent()) {
             ++Received;
             Receipt = Event->ContextHandle;
@@ -959,7 +988,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     Test.AddInfo(FString::Printf(TEXT("Mass weapon against player %.2f -> %.2f, events %d, source actor %d"),
         Health, Life->GetHealth(), Received, Living.FindHusk(Entity) != nullptr));
     if (!bResolved || !Test.TestTrue(TEXT("The player received a hit from the same resident"),
-        Received == 1 && After && !After->MassHit && !After->MassSource && After->StatusSource == Bandit.Id
+        Received == 1 && After && !After->MassParticipant && !After->MassSource && After->StatusSource == Bandit.Id
         && (Life->GetHealth() < Health || After->ResolvedDamage.ShieldAbsorbed > 0.f))) return false;
 
     Life->ServerSetHealthFraction(1.f / Life->GetMaxHealth());

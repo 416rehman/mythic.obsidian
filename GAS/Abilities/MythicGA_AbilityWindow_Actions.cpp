@@ -214,7 +214,7 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
     Pre.InstigatorTags=Context->ActionFacets; Pre.InstigatorTags.AddTag(GAS_ABILITY_TYPE_SKILL);
     auto* TargetData=new FGameplayAbilityTargetData_SingleTargetHit(Hit); Pre.TargetData.Add(TargetData);
     Context->bDamagePreDispatched = true;
-    SourceASC->HandleGameplayEvent(GAS_EVENT_DMG_PRE,&Pre);
+    DispatchCombatEvent(*SourceASC, Pre, Target ? nullptr : &Row);
     const auto StillValid = [&]() {
         return Group->Activation == ActivationId && IsWindowAuthority() && ActionGroups.Contains(ActionHandle) && ValidTarget();
     };

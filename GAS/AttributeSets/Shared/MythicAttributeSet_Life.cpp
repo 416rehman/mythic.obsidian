@@ -323,7 +323,7 @@ void UMythicAttributeSet_Life::ReportMassHit(UAbilitySystemComponent &Source, co
     }
     Context->AddHitResult(Contact.Trace, true);
     Context->MassTarget = Contact.Target.Id;
-    TGuardValue<const MythicMassCombat::FReceipt *> HitScope(Context->MassHit, &Receipt);
+    TGuardValue<const MythicMassCombat::FEventTarget *> HitScope(Context->MassParticipant, &Receipt);
     Context->HitRolls = Receipt.Key;
     Context->HitIntents = Receipt.Intents;
     Context->SetShieldAbsorbed(Receipt.Absorbed);
