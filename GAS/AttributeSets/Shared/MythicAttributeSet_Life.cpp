@@ -8,6 +8,7 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/Combat/MythicImpactGeometry.h"
 #include "GAS/Combat/MythicMassCombat.h"
+#include "GAS/Combat/MythicTriggerState.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 #include "Tests/Combat/MythicCombatAttribution.h"
@@ -616,6 +617,14 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
                 CueParams.Location = TerminalKill.Location;
                 CueParams.Instigator = Instigator;
                 KillerASC->ExecuteGameplayCueMulticast(TAG_GameplayCue_Combat_KillConfirm, CueParams);
+            }
+        } else if (!IsValid(InstigatorASC) && bPeriodic && Status && MythicCtx && MythicCtx->StatusSource.IsValid()
+                && TerminalKill.IsSameVictim(Victim)) {
+            if (auto *Living = Victim->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+                FMythicTriggerParty Other;
+                Other.ReadActor(*Victim);
+                Living->MassCombat().ReportStatusKill({MythicCtx->StatusSource, Status->StatusType, MythicCtx->EventRolls(),
+                    MythicCtx->SourceActivationId, MythicCtx->RollBranch, MythicCtx->ReactionGeneration}, Other);
             }
         }
     };

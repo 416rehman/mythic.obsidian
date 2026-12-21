@@ -10,6 +10,7 @@ struct FMassEntityManager;
 struct FGameplayAttribute;
 struct FMythicStatusSpill;
 struct FMythicConditionValues;
+struct FMythicTriggerParty;
 class UAttackFragment;
 class UMythicCognitiveBrainSubsystem;
 class UMythicLivingWorldSubsystem;
@@ -54,6 +55,8 @@ struct FEventTarget {
     FVector Forward = FVector::ZeroVector;
     float HealthFraction = 1.f;
     FGameplayTagContainer Tags;
+
+    void Describe(const FMythicEntityId &Id, FMythicTriggerParty &Out) const;
 };
 
 struct FReceipt : FEventTarget {
@@ -70,6 +73,15 @@ struct FReceipt : FEventTarget {
     bool bDodged = false;
     bool bCritical = false;
     bool bKilled = false;
+};
+
+struct FStatusKill {
+    FMythicEntityId Source;
+    FGameplayTag Status;
+    MythicCombat::FHitRollKey Key;
+    FGuid Activation;
+    uint32 Branch;
+    uint8 Generation;
 };
 
 struct FStrike {
@@ -107,8 +119,9 @@ class FCombat {
 
     bool Prepare();
     int32 BindWeapon(const UAttackFragment &Weapon, int32 Variant, const FGameplayTagContainer &Facets);
-    bool CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, bool bAttack, FPulse *Pulse = nullptr) const;
-    bool Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, double Now, FCombatant &Row, FPulse *Pulse = nullptr);
+    bool CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, bool bAttack, FTransform *Ongoing = nullptr) const;
+    bool Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, double Now, FCombatant &Row,
+        const FTransform *Ongoing = nullptr, FPulse *Pulse = nullptr);
     void AdvancePulses(FMassEntityManager &Manager, double Now);
     void Contact(FMassEntityManager &Manager, const FStrike &Strike, double Now);
     void Write(FMassEntityManager &Manager, FCombatant &Subject);
@@ -124,6 +137,7 @@ public:
     FEffectHandle Schedule(int32 Slot, double From, TConstArrayView<FMythicStatusSpill> Groups);
     void Unschedule(FEffectHandle Handle) { Pulses.Cancel(Handle); }
     bool SettleDue(FMassEntityManager &Manager, const FMythicStrikeTarget &Target, double Now, bool bLive);
+    void ReportStatusKill(const FStatusKill &Kill, const FMythicTriggerParty &Victim);
     bool CanReceive(FMassEntityManager &Manager, const FMythicStrikeTarget &Target);
     bool Describe(FMassEntityManager &Manager, const FMythicStrikeTarget &Target, FEventTarget &Out);
     MythicCombat::FHitRollKey Reserve(FMassEntityManager &Manager, const FMythicEntityId &Source, const FMythicStrikeTarget &Target);

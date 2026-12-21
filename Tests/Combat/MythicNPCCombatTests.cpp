@@ -931,6 +931,14 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     const auto *Resident = Registry->FindNpcInventory(Bandit.Id);
     if (!Resident || !Resident->Gear) return false;
 
+    const auto &Stats = Resident->Gear->Stats;
+    TSet<FGuid> Winners;
+    TMap<FGameplayAttribute, float> Equipped;
+    if (!FMythicActionAffixSnapshot::SelectPermanent(Stats.Candidates, Winners) || !Stats.Compose(Winners, Equipped)) return false;
+    const float PerHit = Equipped.FindRef(UMythicAttributeSet_Defense::GetLifePerHitAttribute());
+    const float PerKill = Equipped.FindRef(UMythicAttributeSet_Defense::GetLifePerKillAttribute());
+    if (!Test.TestTrue(TEXT("The bandit's full outfit includes both weapon rolls"),
+            PerHit >= Fixture.PerHit && PerKill >= Fixture.PerKill)) return false;
     const auto *Blade = Resident->Gear->Weapon.Get();
     auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
     auto *Brain = Fixture.World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
@@ -958,17 +966,21 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     Pose.AddToTranslation(Sender.Center + Offset / Variants.Num() - Recipient.Center);
     IndexSkillTargets(Fixture);
     auto &Combat = Living.MassCombat();
-    // The preceding axe hit can stagger the same resident. Respect its recovery before asking for a swing.
-    const auto HitState = Fixture.Read(Entity);
-    double At = Clock->GetWorldTime();
-    for (const auto &Status : HitState.Statuses) {
-        if (Status.GrantedState.MatchesTag(GAS_DEBUFF_STUNNED) || Status.GrantedState.MatchesTag(GAS_DEBUFF_FROZEN)) {
-            At = FMath::Max(At, HitState.WrittenAt + Status.Remaining);
-        }
-    }
-    Clock->Restore(At);
-    Combat.Advance(Manager, *Brain, At);
     const auto Strike = [&](const FMythicStrikeTarget &Opponent, bool bFatal = false) {
+        // A defender's equipment can stun the attacker on any hit, including a killing blow.
+        const auto HitState = Fixture.Read(Entity);
+        double At = Clock->GetWorldTime();
+        for (const auto &Status : HitState.Statuses) {
+            if (!Status.bInhibited && (Status.GrantedState.MatchesTag(GAS_DEBUFF_STUNNED)
+                    || Status.GrantedState.MatchesTag(GAS_DEBUFF_FROZEN))) {
+                At = FMath::Max(At, HitState.WrittenAt + Status.Remaining + FTimespan(1).GetTotalSeconds());
+            }
+        }
+        if (At > Clock->GetWorldTime()) {
+            Test.AddInfo(FString::Printf(TEXT("Waiting %.3f seconds for crowd control to end"), At - Clock->GetWorldTime()));
+            Clock->Restore(At);
+        }
+        Combat.Advance(Manager, *Brain, At);
         const auto Before = Fixture.Read(Entity);
         const int32 Contacts = Opponent.Entity.IsSet() ? Fixture.Read(Opponent.Entity).StrikesTaken : 0;
         const auto *State = Views->Find(Entity);
@@ -989,7 +1001,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
         const auto After = Fixture.Read(Entity);
         const float BeforeGain = FMythicStatusProjection(Before, After.WrittenAt - Before.WrittenAt).Health;
         const float Restored = After.Health.Value - BeforeGain;
-        const float Expected = Fixture.PerHit + (bFatal ? Fixture.PerKill : 0.f);
+        const float Expected = PerHit + (bFatal ? PerKill : 0.f);
         Test.AddInfo(FString::Printf(TEXT("Mass recovery %.3f, expected %.3f, final death %d"), Restored, Expected, bFatal));
         return Test.TestEqual(TEXT("Only a confirmed death adds the kill bonus"), Restored, Expected, UE_KINDA_SMALL_NUMBER)
             && Test.TestTrue(TEXT("The Mass attack releases its turn"), !Brain->GetEngagements().Holds(Bandit.Id)
@@ -1002,17 +1014,19 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     if (!Test.TestTrue(TEXT("The axe hit the guard once"), Result.StrikesTaken == 1
         && Result.Health.Value < Result.MaxHealth && !Living.FindHusk(Rival))) return false;
     Manager.GetFragmentDataChecked<FMythicConditionFragment>(Rival).Values.Health.Value = 1.f;
-    if (!Strike(Other, true)) return false;
+    if (!Strike(Other, true) || !Test.TestTrue(TEXT("The second contact killed the guard"),
+            Manager.DoesEntityHaveElement<FMythicDeadTag>(Rival))) return false;
 
     auto *Statuses = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
     const auto *Poison = Statuses ? Statuses->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
     if (!Poison) return false;
     const auto &Empty = FGameplayTagContainer::EmptyContainer;
     const auto Read = [](const FGameplayAttribute &, const FGameplayTagContainer &) { return 1.f; };
+    constexpr float Duration = 5.f;
     const auto Apply = [&](const FMythicEntityId &Id, uint32 Index) {
         MythicMassCombat::FAttack Source{Id, FVector::ZeroVector, Empty, Empty, Empty, GAS_HIT_TALENT, Read};
         const MythicCombat::FHitRollKey Key{Id.GetAuthorityGuid(), Index};
-        return UMythicStatusRegistry::ApplyFromMass(*Fixture.Pawn, Source, Poison->StatusType, 5.f, Key, 0.f);
+        return UMythicStatusRegistry::ApplyFromMass(*Fixture.Pawn, Source, Poison->StatusType, Duration, Key, 0.f);
     };
     if (!Test.TestTrue(TEXT("Two Mass sources can affect the player"), Apply(Bandit.Id, 1) && Apply(First.Id, 1)
         && Apply(Bandit.Id, 2))) return false;
@@ -1059,8 +1073,35 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
 
     Life->ServerSetHealthFraction(1.f / Life->GetMaxHealth());
     if (!Strike(PlayerTarget)) return false;
-    return Test.TestTrue(TEXT("A downed player remembers the same attacker without an actor"),
-        Life->IsDowned() && Life->GetLifeState().DownedBy == Bandit.Id);
+    if (!Test.TestTrue(TEXT("A downed player remembers the same attacker without an actor"),
+        Life->IsDowned() && Life->GetLifeState().DownedBy == Bandit.Id)) return false;
+
+    const auto Guard = Fixture.Create(MythicTestIdentity::GuardRole());
+    Manager.AddTagToEntity(Guard, FMythicDebugNpcTag::StaticStruct());
+    Fixture.Activate(Guard);
+    const FMythicStrikeTarget Victim{Guard, Fixture.Read(Guard).Subject};
+    MythicMassCombat::FAttack Source{Bandit.Id, Sender.Center, Empty, Empty, Empty, GAS_HIT_TALENT, Read};
+    const auto Key = Combat.Reserve(Manager, Bandit.Id, Victim);
+    if (!Test.TestTrue(TEXT("The bandit poisons a second guard"), Combat.ApplyStatus(Manager, Source, Victim,
+            Poison->StatusType, Duration, Key, 0.f))) return false;
+    Manager.GetFragmentDataChecked<FMythicConditionFragment>(Guard).Values.Health.Value = 1.f;
+    const auto Deadline = Fixture.Read(Guard).LethalDeadline();
+    if (!Test.TestTrue(TEXT("Poison can finish the guard"), Deadline.IsSet())) return false;
+
+    MythicNpcSpawner::ReleaseAgents(Manager, MakeArrayView(&Entity, 1));
+    if (Manager.DoesEntityHaveElement<FTransformFragment>(Entity)) Manager.RemoveFragmentFromEntity(Entity, FTransformFragment::StaticStruct());
+    const auto Before = Fixture.Read(Entity);
+    Clock->Restore(Deadline.GetValue() + .001);
+    Combat.Advance(Manager, *Brain, Clock->GetWorldTime());
+    if (!Test.TestTrue(TEXT("The poison killed the second guard"), Manager.DoesEntityHaveElement<FMythicDeadTag>(Guard))) return false;
+    Combat.Advance(Manager, *Brain, Clock->GetWorldTime());
+    const auto Rewarded = Fixture.Read(Entity);
+    const float Restored = Rewarded.Health.Value - FMythicStatusProjection(Before, Rewarded.WrittenAt - Before.WrittenAt).Health;
+    Test.AddInfo(FString::Printf(TEXT("Poison kill recovery %.3f, roll %.3f, borrowed %d"), Restored, PerKill,
+        Living.FindHusk(Entity) != nullptr || Living.FindHusk(Guard) != nullptr));
+    return Test.TestTrue(TEXT("The offscreen killer and guard stayed on Mass"), !Living.FindHusk(Entity)
+            && !Living.FindHusk(Guard))
+        && Test.TestEqual(TEXT("The delayed kill earns life once without another hit"), Restored, PerKill, UE_KINDA_SMALL_NUMBER);
 }
 
 bool ExerciseMassStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {

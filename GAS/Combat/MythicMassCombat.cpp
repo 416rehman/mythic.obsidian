@@ -50,6 +50,7 @@
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommonFragments.h"
 #include "MassEntityManager.h"
+#include "MassEntitySubsystem.h"
 #include "MassEntityView.h"
 #include "Mythic.h"
 #include "Replication/MythicNpcReplication.h"
@@ -58,6 +59,7 @@
 #include "Settings/MythicValuesSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Death/MythicCorpseTypes.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -79,9 +81,18 @@ static FParticipant Participant(FMassEntityHandle Entity) {
     return Entity.IsSet() ? FParticipant{uint32(Entity.Index) + 1, uint32(Entity.SerialNumber)} : FParticipant{};
 }
 
+void FEventTarget::Describe(const FMythicEntityId &Id, FMythicTriggerParty &Out) const {
+    Out.Contact.Kind = EMythicCombatQueryHitKind::MassEntity;
+    Out.Contact.EntityId = Id;
+    Out.Contact.MassEntity = Entity;
+    Out.Contact.ImpactPoint = Location;
+    Out.Forward = Forward;
+    Out.Tags = Tags;
+    Out.Health = HealthFraction;
+}
+
 struct FPulse {
     bool bLive;
-    FTransform Pose;
     FMythicStatusSpill Group;
     FMythicDamagePayment Payment;
 };
@@ -677,7 +688,7 @@ int32 FCombat::BindWeapon(const UAttackFragment &Weapon, int32 Variant, const FG
     return Index;
 }
 
-bool FCombat::CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, bool bAttack, FPulse *Pulse) const {
+bool FCombat::CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, bool bAttack, FTransform *Ongoing) const {
     if (!Subject.Entity.IsSet() || !Subject.Id.IsValid() || !Manager.IsEntityActive(Subject.Entity)
         || Living.FindHusk(Subject.Entity)) return false;
     const FMassEntityView View(Manager, Subject.Entity);
@@ -699,11 +710,11 @@ bool FCombat::CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Sub
     const auto *Definition = Living.FindKind(Identity->GetKindTag());
     const auto *Pose = View.GetFragmentDataPtr<FTransformFragment>();
     if (!Origin || !Definition) return false;
-    if (Pulse) {
-        // An existing status follows its owner into simulation. A new swing still needs a body in reach.
+    if (Ongoing) {
+        // Existing effects follow both participants into simulation. New attacks still need a body in reach.
         const auto *Grid = Living.GetTerritoryGrid();
         if (!Pose && !Grid) return false;
-        Pulse->Pose = Pose ? Pose->GetTransform() : FTransform(Identity->GetSimulatedPosition(*Grid));
+        *Ongoing = Pose ? Pose->GetTransform() : FTransform(Identity->GetSimulatedPosition(*Grid));
     } else if (!Pose) return false;
     const auto Data = FMythicNPCData::ForCombat(*Identity, Origin->CombatLevel);
     UMythicLivingWorldSubsystem::FCombatRole Role;
@@ -713,7 +724,7 @@ bool FCombat::CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Sub
         || (Definition->Body.Strike && Kind->Strike == INDEX_NONE))) return false;
     if (Data.Assignment.IsValid() && !Spec.Job) return false;
     const auto &Profile = *Profiles[Kind->Profile];
-    if (!Profile.Accepts(Spec, (Pulse ? Pulse->Pose : Pose->GetTransform()).GetLocation())) return false;
+    if (!Profile.Accepts(Spec, (Ongoing ? *Ongoing : Pose->GetTransform()).GetLocation())) return false;
     const bool bNeedsWeapon = bAttack && !Definition->Body.Strike;
     if (!Role.bEquip) return !bNeedsWeapon;
     TSharedPtr<FMythicResidentGear> Gear;
@@ -736,7 +747,8 @@ void RefreshNeeds(FMythicMetabolism &Needs) {
 }
 }
 
-bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, double Now, FCombatant &Row, FPulse *Pulse) {
+bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, double Now, FCombatant &Row,
+        const FTransform *Ongoing, FPulse *Pulse) {
     const FMassEntityView View(Manager, Subject.Entity);
     const auto &Identity = View.GetFragmentData<FMythicIdentityFragment>();
     const auto *Origin = MythicNpcSpawner::ResolveOrigin(Living, Identity);
@@ -744,7 +756,7 @@ bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subje
     Row.Kind = Living.FindKind(Identity.GetKindTag());
     Row.Key = Subject;
     Row.Level = Origin->CombatLevel;
-    Row.Transform = Pulse ? Pulse->Pose : View.GetFragmentData<FTransformFragment>().GetTransform();
+    Row.Transform = Ongoing ? *Ongoing : View.GetFragmentData<FTransformFragment>().GetTransform();
     const auto Data = FMythicNPCData::ForCombat(Identity, Origin->CombatLevel);
     UMythicLivingWorldSubsystem::FCombatRole Role;
     if (!Living.ResolveCombatRole(View, Role)) return false;
@@ -1220,10 +1232,11 @@ void FCombat::AdvancePulses(FMassEntityManager &Manager, double Now) {
 }
 
 bool FCombat::SettleDue(FMassEntityManager &Manager, const FMythicStrikeTarget &Target, double Now, bool bLive) {
+    FTransform Pose;
+    if (!Prepare() || !CanUse(Manager, Target, false, &Pose)) return false;
     FPulse Pulse{bLive};
-    if (!Prepare() || !CanUse(Manager, Target, false, &Pulse)) return false;
     return WithDefender(Defending, [&](FCombatant &Row) {
-        return Read(Manager, Target, Now, Row, &Pulse)
+        return Read(Manager, Target, Now, Row, &Pose, &Pulse)
             && Resolve(Manager, nullptr, nullptr, Row, {}, {}, nullptr, &Pulse);
     });
 }
@@ -1337,6 +1350,37 @@ void React(UMythicLivingWorldSubsystem &Living, FMassEntityManager &Manager, FCo
         }
     }
 }
+}
+
+void FCombat::ReportStatusKill(const FStatusKill &Kill, const FMythicTriggerParty &Victim) {
+    if (!Kill.Source.IsValid() || Kill.Source == Victim.Contact.EntityId) return;
+    auto &World = *Living.GetWorld();
+    const auto Owner = MythicCurrency::ResolveNpc(World, Kill.Source);
+    if (!Owner.IsSet() || !Prepare()) return;
+    auto &Manager = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+    const FMythicStrikeTarget Source{Owner.GetEntity(), Kill.Source};
+    FTransform Pose;
+    if (!CanUse(Manager, Source, false, &Pose)) return;
+
+    // A periodic kill grants the kill event alone. Its original contact already earned any life on hit.
+    FCombatant Killer;
+    if (!Read(Manager, Source, UMythicClockSubsystem::Now(World), Killer, &Pose)) return;
+    auto &State = Killer.State;
+    const float Gain = Killer.Attributes[FProfile::LifePerKill].Current;
+    const float Health = FMythicLifeRules::HealthAfterGain(State.Health.Value, State.MaxHealth, Gain);
+    const bool bRestore = Health > State.Health.Value;
+    const bool bTrigger = Killer.HasTalents() && Kill.Key.IsValid();
+    if (!bRestore && !bTrigger) return;
+    State.Health.Value = Health;
+    FMythicTriggerParty From;
+    if (bTrigger) Killer.Describe(From);
+    if (bRestore && Killer.Profile->Forecast(Killer)) Write(Manager, Killer);
+    if (bTrigger) {
+        auto Tags = GAS_HIT_PERIODIC.GetTag().GetSingleTagContainer();
+        Tags.AddTag(Kill.Status);
+        const FMythicTriggerEvent Event{World, GAS_EVENT_KILL, Tags, From, Victim, Kill.Key, Kill.Branch, true};
+        React(Living, Manager, Killer, Event, Kill.Activation, Kill.Generation + 1);
+    }
 }
 
 void FCombat::HitPlayer(FMassEntityManager &Manager, AActor &Target, const FAttack &Attack, const FHitResult &Hit, double Now) {
@@ -1553,7 +1597,14 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
             UE_LOG(Myth, Error, TEXT("Could not record death of %s"), *Target.Key.Id.ToDebugString());
         }
     }
-    if (Pulse && IsValid(Credit)) FLife::ReportMassPulse(*Credit, Target.Key, Periodic, Pulse->Group);
+    if (Pulse && IsValid(Credit)) {
+        FLife::ReportMassPulse(*Credit, Target.Key, Periodic, Pulse->Group);
+    } else if (Pulse && Periodic.bKilled && SourceId.IsValid()) {
+        FMythicTriggerParty Other;
+        Periodic.Describe(Target.Key.Id, Other);
+        const auto &Group = Pulse->Group;
+        ReportStatusKill({SourceId, Status, Key, Group.Activation, Group.Branch, Group.Generation}, Other);
+    }
     return true;
 }
 }
