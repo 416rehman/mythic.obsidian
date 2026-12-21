@@ -202,6 +202,8 @@ public:
     virtual void EndAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
                             const FGameplayAbilityActivationInfo ActivationInfo, bool bReplicateEndAbility, bool bWasCancelled) override;
 
+    bool CanArchiveTalent() const;
+
     // True when the clause would do something. A clause with neither a status nor an effect is inert.
     static bool HasPayload(const FMythicTriggerSpec &Spec);
 

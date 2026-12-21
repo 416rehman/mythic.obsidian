@@ -104,7 +104,7 @@ AMythicNpcHusk* BorrowForEffect(UMythicLivingWorldSubsystem& Living, FMassEntity
     if (!Manager.IsEntityActive(Entity)) return nullptr;
     const auto Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
     const auto Now = UMythicClockSubsystem::Now(World);
-    if (!Living.RequestHusk(Entity, Id, EMythicHuskDemand::Effect, {}, 0., Now)) return nullptr;
+    if (!Living.RequestHusk(Entity, Id, Now)) return nullptr;
     Living.ServiceHusks(Manager, Now);
     return Living.FindHusk(Entity);
 }

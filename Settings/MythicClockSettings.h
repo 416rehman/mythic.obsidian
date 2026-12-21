@@ -133,9 +133,9 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName AdmissionCadenceId;
 
-    /** Shorter intervals (world seconds) speed NPC reactions. More microseconds per host frame admit more GAS bodies in a rush. */
+    /** Time in world seconds between NPC combat decisions. Shorter intervals react sooner and score targets more often. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
-    FName HuskCadenceId;
+    FName NpcCombatCadenceId;
 
     /** Cadence row naming the minimum rearm interval and per-frame budget for farm plots, hives and pens. Lower the interval for finer production updates or raise it to reduce farm scheduling work. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
@@ -244,7 +244,7 @@ public:
     }
 
     const FMythicCadence *AdmissionCadence() const { return GetCadence(AdmissionCadenceId); }
-    const FMythicCadence *HuskCadence() const { return GetCadence(HuskCadenceId); }
+    const FMythicCadence *NpcCombatCadence() const { return GetCadence(NpcCombatCadenceId); }
     const FMythicCadence *SimulationCadence() const { return GetCadence(SimulationCadenceId); }
     double NpcEcologyInterval() const { return CadenceInterval(NpcEcologyCadenceId); }
 

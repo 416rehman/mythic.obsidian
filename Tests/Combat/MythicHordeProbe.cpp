@@ -266,7 +266,7 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
     const auto& Slots = World.GetSubsystem<UMythicCognitiveBrainSubsystem>()->GetEngagements();
     const auto& Pool = UMythicPopulationSettings::Get().HuskPool;
     const double Now = UMythicClockSubsystem::Now(World);
-    const auto* Cadence = GetDefault<UMythicClockSettings>()->HuskCadence();
+    const auto* Cadence = GetDefault<UMythicClockSettings>()->NpcCombatCadence();
     if (!Cadence) return false;
     RenewOrders(Now);
     const int32 FullBodies = MythicTestIdentity::CountNpcPawns(World);

@@ -78,6 +78,8 @@ namespace MythicBrain {
         Grief = 1 << 2,
         Joy = 1 << 3
     };
+
+    void VisitEmotions(uint8 Mask, TFunctionRef<void(uint8, FGameplayTag)> Visit);
 }
 
 struct FMythicIntention {

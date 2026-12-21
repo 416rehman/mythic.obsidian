@@ -222,7 +222,9 @@ void AMythicGameState::AddPlayerState(APlayerState *PlayerState) {
         if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
             Clock->SleepRosterChanged();
         }
+#if WITH_DEV_AUTOMATION_TESTS
         if (auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) Living->RefreshCombatScaling();
+#endif
     }
 }
 
@@ -232,7 +234,9 @@ void AMythicGameState::RemovePlayerState(APlayerState *PlayerState) {
         if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
             Clock->SleepRosterChanged();
         }
+#if WITH_DEV_AUTOMATION_TESTS
         if (auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) Living->RefreshCombatScaling();
+#endif
     }
 }
 

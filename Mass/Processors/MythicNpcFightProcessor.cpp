@@ -730,8 +730,10 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
     const double Now = UMythicClockSubsystem::Now(World);
     auto &Combat = Living->MassCombat();
     Combat.Advance(Manager, *Brain, Now);
-    Living->ServiceHusks(Manager, Now);
-    if (!UMythicClockSubsystem::TryStepCadence(&World, GetDefault<UMythicClockSettings>()->HuskCadenceId, LastDecision)) return;
+#if WITH_DEV_AUTOMATION_TESTS
+    if (Living->NumActiveHusks()) Living->ServiceHusks(Manager, Now);
+#endif
+    if (!UMythicClockSubsystem::TryStepCadence(&World, GetDefault<UMythicClockSettings>()->NpcCombatCadenceId, LastDecision)) return;
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcDecision);
     auto& Targets = *Neighbours;
     const auto& Tuning = MythicEncounter::GetTuning();

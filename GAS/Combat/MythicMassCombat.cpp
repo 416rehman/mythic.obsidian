@@ -782,6 +782,9 @@ bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subje
     Row.Profile->ReadPassives(Spec, Row);
     Row.Tags.AppendTags(Spec.Job ? Spec.Job->Traits : Row.Kind->Traits);
     for (const auto &Tag : {Spec.Kind, Spec.Tier, Spec.Bestiary}) if (Tag.IsValid()) Row.Tags.AddTag(Tag);
+    if (const auto *Mind = View.GetFragmentDataPtr<FMythicSocialFragment>(); Mind && Mind->Emotions) {
+        MythicBrain::VisitEmotions(Mind->Emotions, [&](uint8, FGameplayTag Tag) { Row.Tags.AddTag(Tag); });
+    }
 
     auto &Condition = View.GetFragmentData<FMythicConditionFragment>();
     Living.AttachBodyCondition(Subject.Entity, Subject.Id, Condition);
@@ -859,6 +862,10 @@ bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subje
     const float Decay = GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond;
     for (float &Value : Current.Buildups) Value = FDefense::ComputeBuildupAfterDecay(Value, Decay, static_cast<float>(Elapsed));
     return Current.Health.Value > 0.f;
+}
+
+bool FCombat::HasAction(FMassEntityHandle Entity) const {
+    return Strikes.Contains(Participant(Entity));
 }
 
 bool FCombat::IsStriking(FMassEntityHandle Entity, const FMythicEntityId &Id, const FMythicStrikeTarget &Victim) const {

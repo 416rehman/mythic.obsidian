@@ -436,7 +436,7 @@ bool FCheckPlayerAdmission::Update() {
     auto& Manager = Mass->GetMutableEntityManager();
     auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     const auto* Brain = World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
-    const auto* Cadence = GetDefault<UMythicClockSettings>()->HuskCadence();
+    const auto* Cadence = GetDefault<UMythicClockSettings>()->NpcCombatCadence();
     if (!Test->TestTrue(TEXT("A live authority owns the encounter"), Living && Living->IsSystemActive() && Brain && Cadence)) return true;
     const auto& Slots = Brain->GetEngagements();
     const double Now = UMythicClockSubsystem::Now(*World);

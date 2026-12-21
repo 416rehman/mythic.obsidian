@@ -147,6 +147,7 @@ public:
         const UMythicStatusEffectDefinition &Definition, float Severity, float Duration);
     bool ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, const FMythicStrikeTarget &Target,
         FGameplayTag Status, float Duration, const MythicCombat::FHitRollKey &Key, float ResistRoll, TOptional<float> Gain = {});
+    bool HasAction(FMassEntityHandle Entity) const;
     bool IsStriking(FMassEntityHandle Entity, const FMythicEntityId &Id, const FMythicStrikeTarget &Victim) const;
     bool CanStrike(FMassEntityManager &Manager, FMassEntityHandle Entity, const FMythicStrikeTarget &Victim) const;
     bool Start(FMassEntityManager &Manager, FMassEntityHandle Entity, const FMythicStrikeTarget &Victim);

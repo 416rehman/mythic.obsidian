@@ -178,7 +178,7 @@ void UMythicHabitatProcessor::Retire(UMythicLivingWorldSubsystem &Living, const 
         for (int32 Index = 0; Index < Chunk.GetNumEntities() && Budget > 0; ++Index) {
             const auto &Row = Rows[Index];
             const auto &Identity = Identities[Index];
-            if (Row.bPlayerOwned || Living.HasHuskDemand(Chunk.GetEntity(Index))) continue;
+            if (Row.bPlayerOwned || Living.HasCombatAction(Chunk.GetEntity(Index))) continue;
             if (Row.IsDomestic()) {
                 if (Anchors.Contains(Identity.SpawnOverridePos)) continue;
             } else if (Visited.Contains(Row.DenCell) ||

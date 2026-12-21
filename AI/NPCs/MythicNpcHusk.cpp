@@ -5,6 +5,7 @@
 #include "World/Death/MythicCorpse.h"
 #include "Components/SceneComponent.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
+#include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -23,7 +24,6 @@
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
 AMythicNpcHusk::AMythicNpcHusk() {
@@ -154,23 +154,23 @@ bool AMythicNpcHusk::CanRelease() const {
     if (!Combat.bReady || ASC->IsConditionTransitionActive() || Life->IsDowned()) return false;
     const auto *Brain = GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>();
     if (Brain && Brain->GetEngagements().Holds(Data.EntityId)) return false;
-    return !ASC->GetActivatableAbilities().ContainsByPredicate([](const FGameplayAbilitySpec &Ability) { return Ability.IsActive(); });
+    return !ASC->GetActivatableAbilities().ContainsByPredicate([](const FGameplayAbilitySpec &Spec) {
+        if (!Spec.IsActive()) return false;
+        const auto *Listener = Cast<UMythicGA_Triggered>(Spec.GetPrimaryInstance());
+        return !Listener || !Listener->CanArchiveTalent();
+    });
 }
 
 void AMythicNpcHusk::SetEmotions(uint8 Desired) {
     const uint8 Changed = Desired ^ ActiveEmotions;
     if (!Changed) return;
     // Tag callbacks can return this host before all changes are published.
-    const auto Apply = [this, Desired, Changed, Expected = Activation](uint8 Bit, FGameplayTag Tag) {
-        if (!(Changed & Bit) || Activation != Expected) return;
+    MythicBrain::VisitEmotions(Changed, [this, Desired, Expected = Activation](uint8 Bit, FGameplayTag Tag) {
+        if (Activation != Expected) return;
         ActiveEmotions ^= Bit;
         if (Desired & Bit) ASC->AddLooseGameplayTag(Tag);
         else ASC->RemoveLooseGameplayTag(Tag);
-    };
-    Apply(MythicBrain::Despair, TAG_LIVINGWORLD_EMOTION_DESPAIR);
-    Apply(MythicBrain::Fear, TAG_LIVINGWORLD_EMOTION_FEAR);
-    Apply(MythicBrain::Grief, TAG_LIVINGWORLD_EMOTION_GRIEF);
-    Apply(MythicBrain::Joy, TAG_LIVINGWORLD_EMOTION_JOY);
+    });
 }
 
 void AMythicNpcHusk::Park() {

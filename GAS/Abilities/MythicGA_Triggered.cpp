@@ -161,6 +161,13 @@ void UMythicGA_Triggered::ActivateAbility(const FGameplayAbilitySpecHandle Handl
     // No EndAbility: this stays active for as long as the talent is equipped.
 }
 
+bool UMythicGA_Triggered::CanArchiveTalent() const {
+    // A running event holds a second reference until it saves its changes on the item.
+    if (!TriggerState || !TriggerState.IsUnique() || TriggerState->IsDirty()) return false;
+    auto *Fragment = Cast<UTalentFragment>(GetCurrentSourceObject());
+    return Fragment && Fragment->FindTalent(GetCurrentAbilitySpecHandle());
+}
+
 void UMythicGA_Triggered::EndAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
                                      const FGameplayAbilityActivationInfo ActivationInfo, bool bReplicateEndAbility, bool bWasCancelled) {
     if (UAbilitySystemComponent *ASC = ActorInfo ? ActorInfo->AbilitySystemComponent.Get() : nullptr) {

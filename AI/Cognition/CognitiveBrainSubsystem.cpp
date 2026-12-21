@@ -59,6 +59,13 @@ TRACE_DECLARE_INT_COUNTER(MythicDecisionDeferred, TEXT("Mythic/Decision/Deferred
 TRACE_DECLARE_INT_COUNTER(MythicDecisionScratch, TEXT("Mythic/Decision/ScratchBytes"));
 
 namespace MythicBrain {
+    void VisitEmotions(uint8 Mask, TFunctionRef<void(uint8, FGameplayTag)> Visit) {
+        if (Mask & Despair) Visit(Despair, TAG_LIVINGWORLD_EMOTION_DESPAIR);
+        if (Mask & Fear) Visit(Fear, TAG_LIVINGWORLD_EMOTION_FEAR);
+        if (Mask & Grief) Visit(Grief, TAG_LIVINGWORLD_EMOTION_GRIEF);
+        if (Mask & Joy) Visit(Joy, TAG_LIVINGWORLD_EMOTION_JOY);
+    }
+
     float ScheduleUtility(EMythicSchedulePhase Phase, const FMythicDecisionUtility &Rules) {
         return Phase == EMythicSchedulePhase::Work ? Rules.WorkScheduled : Rules.WorkIdle;
     }
@@ -424,7 +431,7 @@ void UMythicCognitiveBrainSubsystem::ClosePlayerEngagements(const FMythicEntityI
             Agent.bEngaged = Agent.bHold = false;
             Agent.bReplan = true;
             ReleaseStrike(Identities[Index].GetEntityId());
-            Living->CancelHuskRequest(Chunk.GetEntity(Index));
+            Living->CancelNpcAttack(Chunk.GetEntity(Index));
         }
     });
 }
@@ -572,11 +579,13 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
         Mind.Emotions = Row.Emotions;
         Row.Beliefs = {};
     }
+#if WITH_DEV_AUTOMATION_TESTS
     for (int32 Index = 0; Index < Work.Rows.Num(); ++Index) {
         const auto &Recipient = Work.Recipients[Index];
         auto *Host = Living->FindHusk(Recipient.Entity);
         if (Host && Host->GetEntityId() == Recipient.Id) Host->SetEmotions(Work.Rows[Index].Emotions);
     }
+#endif
 }
 
 #if WITH_DEV_AUTOMATION_TESTS

@@ -1800,6 +1800,13 @@ bool FMythicPoolAbilityKeyTest::RunTest(const FString &) {
     const auto Effects = ASC->GetActiveEffects(FGameplayEffectQuery());
     const auto Temporary = ASC->GiveAbility(FGameplayAbilitySpec(Attack->Ability.Get(), Attack->Level, INDEX_NONE, Fixture.Game.Get()));
     if (!TestTrue(TEXT("the same ability can also have a transient grant"), Temporary.IsValid() && Temporary != Handle)) return false;
+
+    const auto IsCivilian = [&](const AMythicNpcHusk *Host) {
+        return Host && Host->GetMassSource() == Civilian && !Host->GetAttackClass() && !Host->GetResidentWeapon()
+            && !Host->GetAbilitySystemComponent()->FindAbilitySpecFromClass(AttackClass);
+    };
+    auto *Unarmed = Fixture.Host(Civilian);
+    if (!TestTrue(TEXT("A civilian beside an active fighter has no attack"), IsCivilian(Unarmed) && Unarmed != Body)) return false;
     if (!TestTrue(TEXT("release preserves the body"), Fixture.Release(Fighter) && IsValid(Body))) return false;
     TestFalse(TEXT("The parked grant has no active identity"), Body->GetActivation() != 0);
     TestFalse(TEXT("GAS cannot activate a retained grant while parked"), ASC->TryActivateAbility(Handle, false));
@@ -1807,10 +1814,6 @@ bool FMythicPoolAbilityKeyTest::RunTest(const FString &) {
     TestTrue(TEXT("only the permanent spec survives"), ASC->GetActivatableAbilities().Num() == 1
         && ASC->FindAbilitySpecFromHandle(Handle) && !ASC->FindAbilitySpecFromHandle(Temporary));
 
-    auto *Unarmed = Fixture.Host(Civilian);
-    if (!TestTrue(TEXT("a generated civilian of this class cannot acquire an armed body"),
-        Unarmed && Unarmed != Body && !Unarmed->GetAttackClass()
-        && !Unarmed->GetAbilitySystemComponent()->FindAbilitySpecFromClass(AttackClass))) return false;
     if (!Fixture.Release(Civilian)) return false;
 
     auto *Reused = Fixture.Host(Other);
@@ -1824,13 +1827,15 @@ bool FMythicPoolAbilityKeyTest::RunTest(const FString &) {
     }
 
     auto *Replacement = Fixture.Host(Fighter);
-    if (!TestTrue(TEXT("the same logical fighter can embody on a fresh body"),
-        Replacement && Replacement != Body && Replacement->GetMassSource() == Fighter)) return false;
+    if (!TestTrue(TEXT("The fighter can use the parked civilian actor"),
+        Replacement == Unarmed && Replacement->GetMassSource() == Fighter && Replacement->GetAttackClass() == AttackClass)) return false;
     TestEqual(TEXT("pool reuse applies tier XP once"), UMythicLifeComponent::FindHealthComponent(Reused)->XPReward, Reward);
-    TestEqual(TEXT("a fresh body grants the same XP"), UMythicLifeComponent::FindHealthComponent(Replacement)->XPReward, Reward);
-    TestTrue(TEXT("the same fighter on a fresh body reproduces its affix selection"),
+    TestEqual(TEXT("Switching actors preserves XP"), UMythicLifeComponent::FindHealthComponent(Replacement)->XPReward, Reward);
+    TestTrue(TEXT("The same fighter keeps its affixes after switching actors"),
         !Affixes.IsEmpty() && AffixSelection(*Replacement) == Affixes);
-    return true;
+    if (!Fixture.Release(Fighter)) return false;
+    const auto *Returned = Fixture.Host(Civilian);
+    return TestTrue(TEXT("The civilian cannot inherit the previous fighter's attack"), Returned == Replacement && IsCivilian(Returned));
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWorldBoundaryDeathTest, "Mythic.Combat.KillZ.RecordsDeath",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)

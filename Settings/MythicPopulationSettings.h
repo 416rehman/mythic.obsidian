@@ -252,21 +252,16 @@ struct MYTHIC_API FMythicNpcSignificanceConfig {
     bool bHydrateNearbyNpcs = true;
 };
 
-/** Server GAS hosts are reusable across NPCs with the same attack. */
-USTRUCT(BlueprintType)
+/** Reproduce the original actor budgets in combat comparison tests. */
+USTRUCT()
 struct MYTHIC_API FMythicHuskPoolConfig {
     GENERATED_BODY()
 
-    /** Maximum active GAS husks per player, at least one. Raise for larger fights or lower to reserve time for other players. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "GAS Hosts", meta = (ClampMin = "1"))
+    UPROPERTY()
     int32 HusksPerPlayer = 0;
-
-    /** Total GAS husks on solo and listen hosts, including idle bodies. Raise to support more parties or lower to save memory. Must cover a single player. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "GAS Hosts", meta = (ClampMin = "1"))
+    UPROPERTY()
     int32 HostHuskLimit = 0;
-
-    /** Total GAS husks on a dedicated server, including idle bodies. Raise to support larger groups or lower to save memory. Must cover a single player. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "GAS Hosts", meta = (ClampMin = "1"))
+    UPROPERTY()
     int32 ServerHuskLimit = 0;
 
     int32 HuskLimit(ENetMode Mode) const {
@@ -617,8 +612,8 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Significance")
     FMythicNpcSignificanceConfig Significance;
 
-    /** Warm hosts reduce first-hit latency. Increasing the limits keeps more GAS components in memory on the server. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "GAS Hosts")
+    /** GAS comparison tests only. Each limit is an actor count of at least one. Raising it increases test memory use. */
+    UPROPERTY(Config)
     FMythicHuskPoolConfig HuskPool;
 
     /** Settlement catchment and work per pass. Settlement density and faction population determine demand. */

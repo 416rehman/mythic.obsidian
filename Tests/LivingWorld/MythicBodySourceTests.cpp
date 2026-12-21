@@ -7,6 +7,7 @@
 #include "UI/Widgets/MythicVendorMenuWidget.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/Combat/MythicMassCombat.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
@@ -114,7 +115,7 @@ private:
         if (!Views || !Input || !Controls) return false;
         const double Now = World.GetTimeSeconds();
         if (!Target.IsValid()) {
-            Waiting = TEXT("an unleased practice target");
+            Waiting = TEXT("a Mass practice target");
             for (const auto& [Entity, View] : Views->GetViews()) {
                 const auto& Frame = View.Frame;
                 if (Frame.Presentation != EMythicMassPresentation::Target || Living.FindHusk(Entity) || !Frame.Vitality) continue;
@@ -150,6 +151,7 @@ private:
         Test.AddInfo(FString::Printf(TEXT("Practice target %s, route %s, public health %u to %u"),
             *Target.ToDebugString(), *Controls->GetLastPrimaryInputRoute().ToString(), Before, View->Frame.Vitality));
         Test.TestTrue(TEXT("The placed Mass target took damage from the mapped swing"), View->Frame.Vitality < Before);
+        Test.TestNull(TEXT("A mapped weapon hit never borrows an actor"), Living.FindHusk(Entity));
         return true;
     }
 };
@@ -521,28 +523,39 @@ private:
             return false;
         }
         if (!Controller.IsValid()) {
-            WaitingFor = TEXT("contact with the raider");
-            if (!Test.TestTrue(TEXT("The dispatch survives until contact"), Manager.IsEntityActive(Member))) return Finish();
-            auto* Host = Living->FindHusk(Member);
-            if (!Host) return false;
-            Test.TestTrue(TEXT("The combat lease belongs to this raider"),
-                Host->GetEntityId() == Id && Host->GetMassSource() == Member && Views->Find(Member) && MythicTestIdentity::CountNpcPawns(World) == 0);
+            WaitingFor = TEXT("the raider's first Mass attack");
+            if (!Test.TestTrue(TEXT("The dispatch survives until contact"), Manager.IsEntityActive(Member) && Target.IsValid())) return Finish();
+            auto* Player = Target->FindComponentByClass<UMythicEntityPresentationComponent>();
+            if (!Player) return false;
+            const FMythicEntityInstanceHandle Instance(Player->GetPresentationInstance(), Player);
+            auto& Combat = Living->MassCombat();
+            if (!Combat.IsStriking(Member, Id, FMythicStrikeTarget(Instance))) return false;
+            MythicMassCombat::FEventTarget Attacker;
+            Test.TestTrue(TEXT("The attacking raider needs neither an ability actor nor a pawn"), !Living->FindHusk(Member)
+                && Views->Find(Member) && MythicTestIdentity::CountNpcPawns(World) == 0);
+            const auto* Registry = Living->GetPersistentNPCRegistry();
+            const auto* Inventory = Registry->FindNpcInventory(Id);
+            Test.TestTrue(TEXT("The dispatched raider carries its own equipment outside the settlement population"),
+                !Registry->FindResident(Id) && Inventory && Inventory->Gear && !Inventory->InventorySnapshot.IsEmpty());
             const auto& Active = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Member);
             const auto* Job = Living->GetRoleCatalog().FindAssignment(Active.GetAssignment());
-            Test.TestTrue(TEXT("The combat lease carries this assignment, its tier and its bestiary page"),
-                Job && Host->Abilities().HasAllMatchingGameplayTags(Job->Traits)
-                && Host->Abilities().HasMatchingGameplayTag(Job->Tier) && Host->Abilities().HasMatchingGameplayTag(Job->Bestiary));
-            if (!Test.TestTrue(TEXT("The target remains present until contact"), Target.IsValid())) return Finish();
+            Test.TestTrue(TEXT("The Mass attacker carries the assignment, tier and bestiary page"), Job
+                && Combat.Describe(Manager, {Member, Id}, Attacker) && Attacker.Entity == Member && Attacker.Tags.HasAll(Job->Traits)
+                && Attacker.Tags.HasTag(Job->Tier) && Attacker.Tags.HasTag(Job->Bestiary));
+            Test.AddInfo(FString::Printf(TEXT("Raid attack %s, ability actors %d"), *Id.ToDebugString(), Living->NumHusks()));
             Controller = Cast<APlayerController>(Target->GetController());
             if (!Test.TestTrue(TEXT("The target is a possessed player"), Controller.IsValid())) return Finish();
             Controller->UnPossess();
             return false;
         }
         WaitingFor = TEXT("retirement after losing the target");
-        if (Director->CountPursuers(Raid.RaidAssignment) || Living->HasHuskDemand(Member) || Views->Find(Member)
+        if (Director->CountPursuers(Raid.RaidAssignment) || Living->HasCombatAction(Member) || Views->Find(Member)
             || (Manager.IsEntityActive(Member) && Manager.DoesEntityHaveElement<FMythicEncounterEntityTag>(Member))) return false;
         Test.TestFalse(TEXT("The player lost a pursuer without killing it"), Living->GetPersistentNPCRegistry()->IsPermaDead(Id));
-        Test.TestNull(TEXT("No server host remains"), Living->FindHusk(Member));
+        Test.TestNull(TEXT("No server actor remains"), Living->FindHusk(Member));
+        if (!Manager.IsEntityActive(Member)) {
+            Test.TestNull(TEXT("Retirement released the raider's equipment"), Living->GetPersistentNPCRegistry()->FindNpcInventory(Id));
+        }
         return Finish();
     }
 };

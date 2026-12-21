@@ -67,13 +67,11 @@ EDataValidationResult UMythicPopulationSettings::IsDataValid(FDataValidationCont
 bool UMythicPopulationSettings::HasValidAdmission() const {
     const auto *Clock = GetDefault<UMythicClockSettings>();
     const auto *Cadence = Clock->AdmissionCadence();
-    const auto *Fights = Clock->HuskCadence();
+    const auto *Fights = Clock->NpcCombatCadence();
     const auto *Habitat = Clock->GetCadence(Clock->HabitatCadenceId);
     if (!Habitat || !FMath::IsFinite(Habitat->IntervalSeconds) || Habitat->IntervalSeconds <= 0.
         || Ecology.HabitatWorkPerFrame <= 0) return false;
-    if (!Fights || Fights->IntervalSeconds <= 0. || Fights->HostBudget <= 0 || Fights->ServerBudget <= 0
-        || HuskPool.HusksPerPlayer <= 0 || HuskPool.HostHuskLimit < HuskPool.HusksPerPlayer
-        || HuskPool.ServerHuskLimit < HuskPool.HusksPerPlayer) return false;
+    if (!Fights || !FMath::IsFinite(Fights->IntervalSeconds) || Fights->IntervalSeconds <= 0.) return false;
     return Cadence && Cadence->IntervalSeconds > 0 && Cadence->HostBudget > 0 && Cadence->ServerBudget > 0
         && FMath::IsFinite(BodyVisibilityCheckInterval) && BodyVisibilityCheckInterval > 0.
         && FMath::IsFinite(BodyRetentionMarginCells) && BodyRetentionMarginCells >= 0.f

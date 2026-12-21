@@ -58,7 +58,7 @@ public:
 
 private:
 #if WITH_DEV_AUTOMATION_TESTS
-    friend class FMythicCognitiveBatchTest;
+    friend struct FMythicCognitiveBatchFixture;
     friend class FMythicClockSimEventReachesBeliefTest;
     friend class FMythicMassConversationTest;
     float LastScore(FMassEntityHandle Entity, EMythicDesireType Type) const;

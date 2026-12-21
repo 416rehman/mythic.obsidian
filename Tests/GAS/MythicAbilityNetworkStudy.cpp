@@ -53,7 +53,7 @@ bool MythicEffectStudy::FCohort::HoldOthers(int32 First) const {
     const auto Others = TConstArrayView<FSubject>(Subjects).Slice(First, Subjects.Num() - First);
     // These effects occupy server slots without borrowing from the player choosing a target.
     for (const auto &Other : Others) {
-        if (!Living->RequestHusk(Other.Entity, Other.Id, EMythicHuskDemand::Effect, {}, 0., Now)) return false;
+        if (!Living->RequestHusk(Other.Entity, Other.Id, Now)) return false;
     }
     Living->ServiceHusks(*Manager, Now);
     for (const auto &Other : Others) {
@@ -1255,7 +1255,7 @@ struct FNativeHosts {
         if (Setup.Hosts == EHosts::Pool) {
             const double Until = UMythicClockSubsystem::Now(*Living.GetWorld()) + Setup.Duration * (Setup.Limit + 1);
             for (const auto &Record : Records) {
-                if (!Living.RequestHusk(Record.Entity, Record.Id, EMythicHuskDemand::Effect, {}, 0., Until)) return false;
+                if (!Living.RequestHusk(Record.Entity, Record.Id, Until)) return false;
             }
         }
         return true;

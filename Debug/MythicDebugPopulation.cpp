@@ -7,6 +7,7 @@
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommonFragments.h"
+#include "MassEntityManager.h"
 #include "MassEntityQuery.h"
 #include "MassExecutionContext.h"
 #include "MassNavigationFragments.h"

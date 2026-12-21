@@ -98,6 +98,8 @@ EMythicEngagementAction UMythicCognitiveBrainSubsystem::RequestStrike(const FMyt
     TRACE_COUNTER_INCREMENT(MythicStrikeDemand);
     const auto &Limits = UMythicDecisionSettings::Get().SlotsFor(Definition, bPlayer);
     const auto Action = Engagements.Request(Attacker, Target, Role, Limits, bCanReserve);
-    if (Action != EMythicEngagementAction::Strike) TRACE_COUNTER_INCREMENT(MythicStrikeOverflow);
+    if (Action != EMythicEngagementAction::Strike) {
+        TRACE_COUNTER_INCREMENT(MythicStrikeOverflow);
+    }
     return Action;
 }

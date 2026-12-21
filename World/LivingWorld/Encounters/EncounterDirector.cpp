@@ -590,7 +590,7 @@ bool UMythicEncounterDirector::RetireMembers(FMythicActiveEncounter& Encounter) 
         if (Manager.IsEntityActive(Entity)) {
             const auto Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
             if (!Manager.DoesEntityHaveElement<FMythicEncounterRetirementFragment>(Entity)) {
-                LivingWorld->CancelHuskRequest(Entity);
+                LivingWorld->CancelNpcAttack(Entity);
                 if (Brain) Brain->ReleaseStrike(Id);
                 if (auto* Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity)) {
                     Agent->bEngaged = Agent->bHold = false;
@@ -598,7 +598,7 @@ bool UMythicEncounterDirector::RetireMembers(FMythicActiveEncounter& Encounter) 
                 }
                 Manager.AddFragmentToEntity(Entity, FMythicEncounterRetirementFragment::StaticStruct());
             }
-            if (LivingWorld->HasHuskDemand(Entity) || (Views && Views->Lingers(Entity))) continue;
+            if (LivingWorld->HasCombatAction(Entity) || (Views && Views->Lingers(Entity))) continue;
 
             auto& Retirement = Manager.GetFragmentDataChecked<FMythicEncounterRetirementFragment>(Entity);
             if (Retirement.NextObserverCheck > Now) continue;
