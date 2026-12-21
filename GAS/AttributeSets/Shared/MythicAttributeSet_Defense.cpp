@@ -1,8 +1,6 @@
 
 #include "MythicAttributeSet_Defense.h"
-#include "GAS/Effects/MythicBuildupExpiry.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "GAS/Effects/MythicRestoreCondition.h"
 
 #include "GameplayEffectExtension.h"
 #include "Net/UnrealNetwork.h"
@@ -58,12 +56,14 @@ UE_DEFINE_GAMEPLAY_TAG(TAG_Reaction_ExplosiveToxin, "Reaction.ExplosiveToxin");
 
 UMythicAttributeSet_Defense::UMythicAttributeSet_Defense() {
     InitIncomingDamageMultiplier(1.0f);
+    InitBleedBuildup(1.f);
+    InitPoisonBuildup(1.f);
     InitFallDamageTaken(1.0f);
     InitPoise(GetDefault<UMythicCombatSettings>()->BasePoise);
 }
 
 FMassAbilityResourceSample UMythicAttributeSet_Defense::GetShieldSample() const {
-    if (const auto *Body = ShieldBody.Get()) return Body->GetShieldSample();
+    if (const auto *Body = BoundLife.Get()) return Body->GetShieldSample();
     FMassAbilityResourceSample Sample;
     Sample.Maximum = GetMaxShield();
 #if WITH_DEV_AUTOMATION_TESTS
@@ -78,7 +78,7 @@ float UMythicAttributeSet_Defense::GetShield() const {
 }
 
 bool UMythicAttributeSet_Defense::SetShield(float Value, const FGameplayEffectContextHandle &Context) {
-    if (auto *Body = ShieldBody.Get()) return Body->CommitShield(Value, Context);
+    if (auto *Body = BoundLife.Get()) return Body->CommitShield(Value, Context);
 #if WITH_DEV_AUTOMATION_TESTS
     if (!FMath::IsFinite(Value)) return false;
     const float Before = UnboundTestShield;
@@ -103,17 +103,8 @@ void UMythicAttributeSet_Defense::SeedShield(UAbilitySystemComponent &System, fl
 #endif
 
 TConstArrayView<FGameplayAttribute> UMythicAttributeSet_Defense::GetStateAttributes() const {
-    static const TArray<FGameplayAttribute> State = [] {
-        TArray<FGameplayAttribute> Keys{GetShieldChangeAttribute()};
-        Keys.Append(GetBuildupAttributes());
-        return Keys;
-    }();
+    static const FGameplayAttribute State[] = { GetShieldChangeAttribute() };
     return State;
-}
-
-TConstArrayView<FGameplayAttribute>
-UMythicAttributeSet_Defense::GetBuildupAttributes() {
-    return UMythicStatusRegistry::BuildupAttributes();
 }
 
 FMythicAttributeLimits UMythicAttributeSet_Defense::GetFixedLimits(const FGameplayAttribute &Attribute) const {
@@ -123,7 +114,7 @@ FMythicAttributeLimits UMythicAttributeSet_Defense::GetFixedLimits(const FGamepl
         || UMythicStatusRegistry::ProcAttributes(EGameplayEffectAttributeCaptureSource::Target).Contains(Attribute)) {
         return {TEXT("fraction"), 0.f, 1.f};
     }
-    if (GetBuildupAttributes().Contains(Attribute)
+    if (Attribute == GetBleedBuildupAttribute() || Attribute == GetPoisonBuildupAttribute()
         || Attribute == GetArmorAttribute() || Attribute == GetPoiseAttribute()
         || Attribute == GetIncomingDamageMultiplierAttribute() || Attribute == GetFallDamageTakenAttribute()) {
         return {TEXT("non-negative")};
@@ -134,7 +125,7 @@ FMythicAttributeLimits UMythicAttributeSet_Defense::GetFixedLimits(const FGamepl
 void UMythicAttributeSet_Defense::PostAttributeChange(const FGameplayAttribute& Attribute,float OldValue,float NewValue) {
     if (Attribute == GetMaxShieldAttribute()) {
 #if WITH_DEV_AUTOMATION_TESTS
-        if (!ShieldBody.IsValid() && UnboundTestShield > NewValue) SetShield(NewValue);
+        if (!BoundLife.IsValid() && UnboundTestShield > NewValue) SetShield(NewValue);
 #endif
         VitalChanged(EMythicVital::Shield, false, OldValue);
     }
@@ -148,33 +139,16 @@ bool UMythicAttributeSet_Defense::PreGameplayEffectExecute(FGameplayEffectModCal
         return false;
     }
     auto &Modifier = Data.EvaluatedData;
-    if (Modifier.Attribute == GetStaggerBuildupAttribute() && Modifier.ModifierOp == EGameplayModOp::Additive
-        && Modifier.Magnitude > 0.f && !UMythicGE_RestoreCondition::IsNeutralWrite(Data)) {
-        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Data.EffectSpec.GetContext());
-        // Life can down, kill or recycle a body while settling the preceding damage modifier.
-        if (!Context || !Context->ResolvedDamage.bCanStagger || Context->ResolvedDamage.bKilled
-            || bBreakingPoise || Data.Target.HasMatchingGameplayTag(GAS_BUFF_POISE_GRACE)
-            || Data.Target.HasMatchingGameplayTag(GAS_STATE_DOWNED) || Data.Target.HasMatchingGameplayTag(GAS_STATE_DEAD)) return false;
-    }
     if (Modifier.Attribute == GetShieldChangeAttribute()) {
         if (!Data.Target.IsOwnerActorAuthoritative() || !FMath::IsFinite(Modifier.Magnitude)) return false;
         return !UMythicAttributeSet_Life::ModifierLowersPool(Modifier, GetShield())
             || FMythicHarmScope::Allows(Data.EffectSpec, Data.EffectSpec.GetContext().GetOriginalInstigator(), Data.Target.GetAvatarActor());
-    }
-    if (BuildupHandle && Modifier.ModifierOp == EGameplayModOp::Additive) {
-        const int32 Index = GetBuildupAttributes().IndexOfByKey(Modifier.Attribute);
-        if (Index != INDEX_NONE && BuildupEndsAt[Index] > 0.) {
-            // Settle elapsed decay inside the incoming hit so observers see a single change.
-            const double Now = UMythicClockSubsystem::Now(*Data.Target.GetWorld());
-            Modifier.Magnitude += ReadBuildupAt(Index, Now) - Modifier.Attribute.GetNumericValue(this);
-        }
     }
     return true;
 }
 
 void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) {
     Super::PostGameplayEffectExecute(Data);
-    const bool bRestoring = UMythicGE_RestoreCondition::IsNeutralWrite(Data);
     const auto &Mod = Data.EvaluatedData;
     if (Mod.Attribute == GetShieldChangeAttribute()) {
         SetShieldChange(0.f);
@@ -184,38 +158,47 @@ void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffec
             const auto *Pawn = Cast<APawn>(Data.Target.GetAvatarActor());
             if (auto *PC = Pawn ? Cast<AMythicPlayerController>(Pawn->GetController()) : nullptr) PC->ClientShowShieldBroken();
         }
-        return;
     }
+}
 
-    if (!Data.EvaluatedData.Attribute.IsValid()) return;
-    const int32 Index = GetBuildupAttributes().IndexOfByKey(Data.EvaluatedData.Attribute);
-    if (Index == INDEX_NONE || !Data.Target.IsOwnerActorAuthoritative()) return;
-    UAbilitySystemComponent *TargetASC = &Data.Target;
-    const float CurrentBuildup = Data.EvaluatedData.Attribute.GetNumericValue(this);
-    if (bRestoring || CurrentBuildup <= 0.f) {
-        TrackBuildup(Index, CurrentBuildup);
-        return;
+void UMythicAttributeSet_Defense::ReceiveBuildups(UAbilitySystemComponent &Target, TConstArrayView<FMythicBuildup> Gains,
+                                                 const FGameplayEffectContextHandle &Handle) {
+    auto *Defense = const_cast<UMythicAttributeSet_Defense *>(Target.GetSet<UMythicAttributeSet_Defense>());
+    if (!Defense || !Target.IsOwnerActorAuthoritative()) return;
+    const auto *Avatar = Target.GetAvatarActor();
+    const auto *Life = Defense->BoundLife.Get();
+    const auto Subject = Life ? Life->GetBoundEntityId() : FMythicEntityId{};
+    for (const auto &Gain : Gains) {
+        // Reactions can retire the recipient before the next status is delivered.
+        if (!IsValid(Avatar) || Avatar != Target.GetAvatarActor() || Defense->BoundLife.Get() != Life
+            || (Life && Life->GetBoundEntityId() != Subject)) break;
+        Defense->ReceiveBuildup(Gain.Meter, Gain.Amount, Handle);
     }
+}
 
-    const UWorld *World = TargetASC->GetWorld();
-    const UGameInstance *GameInstance = World ? World->GetGameInstance() : nullptr;
-    const UMythicStatusRegistry *Registry = GameInstance ? GameInstance->GetSubsystem<UMythicStatusRegistry>() : nullptr;
-    const auto *Definition = Registry ? Registry->FindStatusByBuildupAttribute(Data.EvaluatedData.Attribute) : nullptr;
-    if (!Definition) {
-        TrackBuildup(Index, CurrentBuildup);
-        return;
-    }
-
-    const auto &Handle = Data.EffectSpec.GetContext();
+void UMythicAttributeSet_Defense::ReceiveBuildup(EMythicStatusMeter Meter, float Amount, const FGameplayEffectContextHandle &Handle) {
+    auto *TargetASC = GetOwningAbilitySystemComponent();
+    if (!TargetASC || !TargetASC->IsOwnerActorAuthoritative() || !(Amount > 0.f) || Meter >= EMythicStatusMeter::None
+        || TargetASC->HasMatchingGameplayTag(GAS_STATE_DOWNED) || TargetASC->HasMatchingGameplayTag(GAS_STATE_DEAD)) return;
     const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
-    const bool bPoise = Data.EvaluatedData.Attribute == GetStaggerBuildupAttribute();
+    const bool bPoise = Meter == EMythicStatusMeter::Stagger;
+    if (bPoise && (!Context || !Context->ResolvedDamage.bCanStagger || Context->ResolvedDamage.bKilled
+        || bBreakingPoise || TargetASC->HasMatchingGameplayTag(GAS_BUFF_POISE_GRACE))) return;
+
+    const auto *World = TargetASC->GetWorld();
+    const auto *Game = World ? World->GetGameInstance() : nullptr;
+    const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
+    const auto *Definition = Registry ? Registry->FindStatusByMeter(Meter) : nullptr;
+    const auto *Current = GetMeters();
+    if (!Definition || !Current) return;
+    const double Now = UMythicClockSubsystem::Now(*World);
     const auto *Settings = GetDefault<UMythicCombatSettings>();
     const auto &Rules = Settings->Poise;
     float Threshold;
     if (bPoise) {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ResolvePoise);
-        const auto *Life = ShieldBody.Get();
-        const float Strain = Life ? Life->ReadEncounterStrain(UMythicClockSubsystem::Now(*World)) : 0.f;
+        const auto *Life = BoundLife.Get();
+        const float Strain = Life ? Life->ReadEncounterStrain(Now) : 0.f;
         Threshold = Rules.Threshold(GetPoise(), GetStrength(), GetArmor(), Strain, TargetASC->GetOwnedGameplayTags());
     } else {
         // Resistance already gates the proc. Only the attacker's threshold bonus applies here.
@@ -233,25 +216,29 @@ void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffec
     float EffectiveThreshold = Threshold;
     if (bHardCC && !bImmune) {
         const auto Trigger = FMythicCrowdControlRules::ResolveCcTrigger(
-            CcHardTrackStates.FindRef(Definition->StatusType), ControlRules(TargetASC), UMythicClockSubsystem::Now(*World));
+            CcHardTrackStates.FindRef(Definition->StatusType), ControlRules(TargetASC), Now);
         EffectiveThreshold *= Trigger.EffectiveThresholdMultiplier;
     }
 
-    if (CurrentBuildup < EffectiveThreshold) {
-        TrackBuildup(Index, CurrentBuildup);
-        if (bPoise && Data.EvaluatedData.Magnitude > 0.f) {
+    const auto &Scale = Definition->IncomingBuildupMultiplier;
+    const float Multiplier = Scale.IsValid() ? TargetASC->GetNumericAttribute(Scale) : 1.f;
+    float Points = Current->Read(Meter, Now);
+    const auto Result = FMythicStatusMeters::Accumulate(Points, Amount, Multiplier, EffectiveThreshold, bPoise);
+    if (Result == FMythicStatusMeters::EResult::Ignored) return;
+    // A break can synchronously fire another hit from the same target's passives.
+    const bool bTriggered = Result == FMythicStatusMeters::EResult::Triggered;
+    TGuardValue<bool> Breaking(bBreakingPoise, bBreakingPoise || (bPoise && bTriggered));
+    auto Next = *Current;
+    Next.Write(Meter, Points, Now, Settings->StatusBuildupDecayPerSecond, EffectiveThreshold);
+    PublishMeters(Next);
+    if (!bTriggered) {
+        if (bPoise) {
             if (AActor *Avatar = TargetASC->GetAvatarActor()) {
                 MythicMassRowEvents::RecordForActor(*Avatar, EMythicMassRowEventKind::Flinch);
             }
         }
         return;
     }
-
-    // Resolving a break can synchronously fire another hit from the same target's passives.
-    TGuardValue<bool> Breaking(bBreakingPoise, bBreakingPoise || bPoise);
-    const float Remaining = bPoise ? 0.f : CurrentBuildup - EffectiveThreshold;
-    TrackBuildup(Index, Remaining);
-    TargetASC->SetNumericAttributeBase(Data.EvaluatedData.Attribute, Remaining);
     if (bImmune) {
         UMythicStatusRegistry::PlayStatusCue(TargetASC, TAG_GameplayCue_Combat_Immune);
         return;
@@ -275,7 +262,7 @@ void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffec
     }
     const bool bApplied = UMythicStatusRegistry::ApplyStatusEffect(TargetASC, Definition, Instigator, Causer, Duration, Handle);
     if (bPoise && bApplied) {
-        if (auto *Life = ShieldBody.Get()) Life->AddEncounterStrain(Rules.BreakStrain, UMythicClockSubsystem::Now(*World));
+        if (auto *Life = BoundLife.Get()) Life->AddEncounterStrain(Rules.BreakStrain, UMythicClockSubsystem::Now(*World));
         if (AActor *Avatar = TargetASC->GetAvatarActor()) {
             MythicMassRowEvents::RecordForActor(*Avatar, EMythicMassRowEventKind::Stagger, bBuckle ? 1 : 0, Duration);
         }
@@ -400,40 +387,12 @@ void UMythicAttributeSet_Defense::OnRep_Poise(const FGameplayAttributeData &OldP
     GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, Poise, OldPoise);
 }
 
-void UMythicAttributeSet_Defense::OnRep_BurnBuildup(const FGameplayAttributeData &OldBurnBuildup) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, BurnBuildup, OldBurnBuildup);
-}
-
 void UMythicAttributeSet_Defense::OnRep_BleedBuildup(const FGameplayAttributeData &OldBleedBuildup) {
     GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, BleedBuildup, OldBleedBuildup);
 }
 
 void UMythicAttributeSet_Defense::OnRep_PoisonBuildup(const FGameplayAttributeData &OldPoisonBuildup) {
     GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, PoisonBuildup, OldPoisonBuildup);
-}
-
-void UMythicAttributeSet_Defense::OnRep_SlowBuildup(const FGameplayAttributeData &OldSlowBuildup) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, SlowBuildup, OldSlowBuildup);
-}
-
-void UMythicAttributeSet_Defense::OnRep_FreezeBuildup(const FGameplayAttributeData &OldFreezeBuildup) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, FreezeBuildup, OldFreezeBuildup);
-}
-
-void UMythicAttributeSet_Defense::OnRep_StunBuildup(const FGameplayAttributeData &OldStunBuildup) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, StunBuildup, OldStunBuildup);
-}
-
-void UMythicAttributeSet_Defense::OnRep_WeakenBuildup(const FGameplayAttributeData &OldWeakenBuildup) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, WeakenBuildup, OldWeakenBuildup);
-}
-
-void UMythicAttributeSet_Defense::OnRep_TerrifyBuildup(const FGameplayAttributeData &OldTerrifyBuildup) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, TerrifyBuildup, OldTerrifyBuildup);
-}
-
-void UMythicAttributeSet_Defense::OnRep_StaggerBuildup(const FGameplayAttributeData &OldStaggerBuildup) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, StaggerBuildup, OldStaggerBuildup);
 }
 
 void UMythicAttributeSet_Defense::OnRep_DecreasedDamageFromEnemiesUnderStatusEffects(
@@ -486,16 +445,8 @@ void UMythicAttributeSet_Defense::GetLifetimeReplicatedProps(TArray<FLifetimePro
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, TerrifyResistance, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, Poise, COND_OwnerOnly, REPNOTIFY_Always);
 
-    DOREPLIFETIME_CONDITION(UMythicAttributeSet_Defense, BuildupEndsAt, COND_OwnerOnly);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, BurnBuildup, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, BleedBuildup, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, PoisonBuildup, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, SlowBuildup, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, FreezeBuildup, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, StunBuildup, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, WeakenBuildup, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, TerrifyBuildup, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, StaggerBuildup, COND_OwnerOnly, REPNOTIFY_Always);
 
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, DecreasedDamageFromEnemiesUnderStatusEffects, COND_OwnerOnly,
                                    REPNOTIFY_Always);
@@ -514,74 +465,40 @@ float UMythicAttributeSet_Defense::ComputeBuildupThreshold(float ThresholdReduct
     return FMath::Max(1.0f, Settings->StatusBuildupThreshold * (1.0f - Cut));
 }
 
-bool UMythicAttributeSet_Defense::BuildupCrossesThreshold(float NewBuildup, float ThresholdReduction) {
-    return NewBuildup >= ComputeBuildupThreshold(ThresholdReduction);
-}
-
 float UMythicAttributeSet_Defense::ComputeBuildupAfterDecay(float Cur, float DecayPerSecond, float DeltaSeconds) {
     const float Decay = FMath::Max(0.0f, DecayPerSecond) * FMath::Max(0.0f, DeltaSeconds);
     return FMath::Max(0.0f, Cur - Decay);
 }
 
-float UMythicAttributeSet_Defense::ReadBuildup(const FGameplayAttribute &Attribute) const {
-    const int32 Index = GetBuildupAttributes().IndexOfByKey(Attribute);
-    const UWorld *World = GetWorld();
-    return Index != INDEX_NONE && World ? ReadBuildupAt(Index, UMythicClockSubsystem::Now(*World)) : 0.f;
+const FMythicStatusMeters *UMythicAttributeSet_Defense::GetMeters() const {
+    if (const auto *Life = BoundLife.Get()) return &Life->GetStatusMeters();
+#if WITH_DEV_AUTOMATION_TESTS
+    return &UnboundTestMeters;
+#else
+    return nullptr;
+#endif
 }
 
-float UMythicAttributeSet_Defense::ReadBuildupAt(int32 Index, double Now) const {
-    const auto Attributes = GetBuildupAttributes();
-    if (!Attributes.IsValidIndex(Index)) return 0.f;
-    const float Current = Attributes[Index].GetNumericValue(this);
-    if (BuildupEndsAt[Index] <= 0.) return Current;
-    const float Rate = GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond;
-    return FMath::Clamp(static_cast<float>((BuildupEndsAt[Index] - Now) * Rate), 0.f, Current);
-}
-
-void UMythicAttributeSet_Defense::TrackBuildup(int32 Index, float Current) {
-    const float Rate = GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond;
-    if (Current <= 0.f || Rate <= 0.f) {
-        BuildupEndsAt[Index] = 0.;
+void UMythicAttributeSet_Defense::PublishMeters(const FMythicStatusMeters &Meters) {
+    if (auto *Life = BoundLife.Get()) {
+        Life->PublishMeters(Meters);
         return;
     }
-    const double Now = UMythicClockSubsystem::Now(*GetWorld());
-    BuildupEndsAt[Index] = Now + static_cast<double>(Current) / Rate;
-    ArmBuildupDeadline(BuildupEndsAt[Index]);
+#if WITH_DEV_AUTOMATION_TESTS
+    UnboundTestMeters = Meters;
+    OnBuildupChanged.Broadcast();
+#endif
 }
 
-void UMythicAttributeSet_Defense::ArmBuildupDeadline(double Due) {
-    // Repeated hits usually delay the crossing. Keeping the earlier wake avoids a heap search on every hit.
-    if (BuildupHandle && BuildupDeadline <= Due) return;
-    if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
-        if (BuildupHandle) Clock->Cancel(BuildupHandle);
-        BuildupDeadline = Due;
-        BuildupHandle = Clock->ScheduleAt(Due, FSimpleDelegate::CreateUObject(this, &ThisClass::CommitExpiredBuildups));
-    }
+float UMythicAttributeSet_Defense::ReadBuildup(EMythicStatusMeter Meter) const {
+    const auto *World = GetWorld();
+    const auto *Meters = GetMeters();
+    return World && Meters ? Meters->Read(Meter, UMythicClockSubsystem::Now(*World)) : 0.f;
 }
 
-void UMythicAttributeSet_Defense::CommitExpiredBuildups() {
-    BuildupHandle = 0;
-    auto *ASC = GetOwningAbilitySystemComponent();
-    if (!ASC || !ASC->IsOwnerActorAuthoritative()) return;
-    const double Now = UMythicClockSubsystem::Now(*ASC->GetWorld());
-    bool bDue = false;
-    double Next = TNumericLimits<double>::Max();
-    for (double End : BuildupEndsAt) {
-        if (End > Now) Next = FMath::Min(Next, End);
-        else if (UMythicBuildupExpiry::IsDue(End, Now)) bDue = true;
-    }
-    if (Next < TNumericLimits<double>::Max()) ArmBuildupDeadline(Next);
-    if (bDue) {
-        ASC->ApplyGameplayEffectToSelf(GetDefault<UMythicGE_BuildupExpiry>(), 1.f, ASC->MakeEffectContext());
-    }
-}
-
-void UMythicAttributeSet_Defense::ClearBuildupDeadlines() {
-    if (BuildupHandle) {
-        if (auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld())) Clock->Cancel(BuildupHandle);
-        BuildupHandle = 0;
-    }
-    for (double &End : BuildupEndsAt) End = 0.;
+void UMythicAttributeSet_Defense::ClearBuildups() {
+    const auto *ASC = GetOwningAbilitySystemComponent();
+    if (ASC && ASC->IsOwnerActorAuthoritative()) PublishMeters({});
 }
 
 void UMythicAttributeSet_Defense::ResetCcAndBuildupState() {
@@ -589,10 +506,7 @@ void UMythicAttributeSet_Defense::ResetCcAndBuildupState() {
     if (!ASC || !ASC->IsOwnerActorAuthoritative()) {
         return;
     }
-    ClearBuildupDeadlines();
     ClearControl(*ASC);
-    for (const FGameplayAttribute &Attribute : GetBuildupAttributes()) {
-        ASC->SetNumericAttributeBase(Attribute, 0.0f);
-    }
+    PublishMeters({});
     SetShield(0.f);
 }

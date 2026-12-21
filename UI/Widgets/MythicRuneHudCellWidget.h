@@ -11,10 +11,7 @@ class UImage;
 class UMaterialInstanceDynamic;
 class UTextBlock;
 
-/**
- * One pooled rune badge on the HUD: the rune's icon, a radial sweep for a timed window and a stack count. Every
- * call re-texts the authored children; nothing is added or removed after construction.
- */
+/** A reusable HUD badge for a timed rune or a status with buildup. */
 UCLASS()
 class MYTHIC_API UMythicRuneHudCellWidget : public UUserWidget {
     GENERATED_BODY()
@@ -22,7 +19,9 @@ class MYTHIC_API UMythicRuneHudCellWidget : public UUserWidget {
 public:
     void SetEntry(const FMythicRuneBadgeEntry &Entry);
 
-    /** 0..1 of the radial sweep: what is left of an Active window, what has elapsed of a Cooldown. */
+    void SetStatus(const FMythicStatusBadgeEntry &Entry);
+
+    /** Fraction of the ring to fill, from 0 to 1. */
     void SetProgress(float Progress);
 
     void Clear();
@@ -36,7 +35,6 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UImage> Icon;
 
-    /** Carries the radial material; its Progress scalar is the only thing driven here. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UImage> Radial;
 
@@ -54,13 +52,14 @@ protected:
     FLinearColor CooldownTint = FLinearColor(0.35f, 0.35f, 0.35f, 1.0f);
 
 private:
+    void SetArtwork(const TSoftObjectPtr<UTexture2D> &Texture, const FLinearColor &Tint, bool bShowRing);
     const FLinearColor &TintFor(EMythicRuneHudState State) const;
 
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInstanceDynamic> RadialMaterial;
 
     FSoftObjectPath ShownIcon;
-    EMythicRuneHudState ShownState = EMythicRuneHudState::Hidden;
+    float ShownProgress = -1.f;
     int32 ShownStacks = INDEX_NONE;
-    bool bTimed = false;
+    bool bHasRing = false;
 };

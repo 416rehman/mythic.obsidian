@@ -105,7 +105,7 @@ bool CheckDamageConsumers(FAutomationTestBase &Test, UWorld *World) {
 
     auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
     auto *Registry = World->GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    const auto *Poison = Registry ? Registry->FindStatusByMeter(EMythicStatusMeter::Poison) : nullptr;
     const double Period = (Poison && Poison->EffectToApply) ? Poison->EffectToApply.GetDefaultObject()->Period.GetValueAtLevel(1.f) : 0.;
     if (!Test.TestTrue(TEXT("periodic poison status ready for consumer weight test"), Clock && Poison && Period > 0.)) return false;
     Clock->SetPaused(true);

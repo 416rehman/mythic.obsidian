@@ -33,11 +33,6 @@ struct FMythicWeaponStrike {
     float Control;
 };
 
-struct FMythicBuildup {
-    FGameplayTag Status;
-    float Amount;
-};
-
 struct FMythicStrikeResult {
     FMythicDamagePayment Payment;
     float Attempted = 0.f;
@@ -45,7 +40,7 @@ struct FMythicStrikeResult {
     bool bCritical = false;
     bool bDodged = false;
     FGameplayTagContainer Intents;
-    TArray<FMythicBuildup, TInlineAllocator<static_cast<int32>(FMythicCondition::EBuildup::Count)>> Buildups;
+    TArray<FMythicBuildup, TInlineAllocator<FMythicStatusMeters::Count>> Buildups;
 };
 
 struct MYTHIC_API FMythicTargetDamageRules {
@@ -64,7 +59,7 @@ struct MYTHIC_API FMythicStatusProjection {
     FMythicStatusProjection(const FMythicCondition &Saved, double Until);
     FMythicStatusProjection(const FMythicConditionValues &Saved, TConstArrayView<FMythicStatusSpill> Statuses,
                             const FMythicRecovery &Recovery, double Until, bool bNextPulse = false);
-    TArray<double, TInlineAllocator<static_cast<int32>(FMythicCondition::EBuildup::Count)>> Next;
+    TArray<double, TInlineAllocator<FMythicStatusMeters::Count>> Next;
     double Elapsed = 0.;
     float Health = 0.f;
     float Shield = 0.f;

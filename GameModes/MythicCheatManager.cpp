@@ -873,11 +873,11 @@ void UMythicCheatManager::MythClearStatus() {
             ASC->RemoveActiveEffectsWithGrantedTags(FGameplayTagContainer(Definition->GrantedStateTag));
             ASC->SetLooseGameplayTagCount(Definition->GrantedStateTag, 0);
         }
-        if (Definition->BuildupAttribute.IsValid()) {
-            Cheat_ChangeStat(*ASC, Definition->BuildupAttribute, 0.0f);
-        }
     }
-    UE_LOG(Myth, Warning, TEXT(">>> Cleared statuses and any buildup outside permanent bonuses."));
+    if (auto *Defense = const_cast<UMythicAttributeSet_Defense *>(ASC->GetSet<UMythicAttributeSet_Defense>())) {
+        Defense->ClearBuildups();
+    }
+    UE_LOG(Myth, Warning, TEXT(">>> Cleared statuses and buildup."));
 }
 
 void UMythicCheatManager::MythBuildup(const FString &StatusName, float Amount) {
@@ -891,16 +891,15 @@ void UMythicCheatManager::MythBuildup(const FString &StatusName, float Amount) {
     if (!Definition) {
         return;
     }
-    if (!Definition->BuildupAttribute.IsValid()) {
-        UE_LOG(Myth, Error, TEXT(">>> %s has no BuildupAttribute authored"), *Cheat_StatusShortName(Definition));
+    if (Definition->Meter == EMythicStatusMeter::Stagger || Definition->Meter >= EMythicStatusMeter::None
+        || !ASC->IsOwnerActorAuthoritative() || !(Amount > 0.f) || !FMath::IsFinite(Amount)) {
+        UE_LOG(Myth, Error, TEXT(">>> %s requires a regular meter, positive points and server authority"), *Cheat_StatusShortName(Definition));
         return;
     }
-
-    if (!Cheat_ChangeStat(*ASC, Definition->BuildupAttribute, Amount, EGameplayModOp::AddBase)) return;
-
-    const auto *Defense = ASC->GetSet<UMythicAttributeSet_Defense>();
+    auto *Defense = const_cast<UMythicAttributeSet_Defense *>(ASC->GetSet<UMythicAttributeSet_Defense>());
     if (!Defense) return;
-    const float Now = Defense->ReadBuildup(Definition->BuildupAttribute);
+    Defense->ReceiveBuildup(Definition->Meter, Amount, ASC->MakeEffectContext());
+    const float Now = Defense->ReadBuildup(Definition->Meter);
     UE_LOG(Myth, Warning, TEXT(">>> %s buildup +%.1f -> %.1f of %.1f"), *Cheat_StatusShortName(Definition), Amount, Now,
            UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f));
 }
@@ -941,7 +940,7 @@ void UMythicCheatManager::MythStatusList() {
         if (!Definition) {
             continue;
         }
-        const float Buildup = Defense && Definition->BuildupAttribute.IsValid() ? Defense->ReadBuildup(Definition->BuildupAttribute) : -1.0f;
+        const float Buildup = Defense && Definition->Meter < EMythicStatusMeter::None ? Defense->ReadBuildup(Definition->Meter) : -1.0f;
         const float Resist = ASC->HasAttributeSetForAttribute(Definition->ResistanceAttribute)
                                  ? ASC->GetNumericAttribute(Definition->ResistanceAttribute)
                                  : 0.0f;

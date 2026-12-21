@@ -169,7 +169,7 @@ bool FMythicMountTest::RunTest(const FString&) {
         if (!TestNotNull(TEXT("The unmounted NPC accepts effects"), Waiting)) return false;
         auto* WaitingEffects = Waiting->GetAbilitySystemComponent();
         auto* Statuses = Game->GetSubsystem<UMythicStatusRegistry>();
-        const auto* Stun = Statuses->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetStunBuildupAttribute());
+        const auto* Stun = Statuses->FindStatusByMeter(EMythicStatusMeter::Stun);
         if (!TestTrue(TEXT("A stun immobilizes the mount"), UMythicStatusRegistry::ApplyStatusEffect(
             WaitingEffects, Stun, Waiting, Waiting) && Route.TopSpeed() == 0.f)) return false;
         TestNull(TEXT("An immobilized mount cannot take a rider"), Domestic->AvailableMount(Animal, Keeper, Feet.GetLocation(), false));
@@ -200,7 +200,7 @@ bool FMythicMountTest::RunTest(const FString&) {
         auto* Effects = Target->GetAbilitySystemComponent();
         const auto* Movement = PC->GetPawn<AMythicRiddenPawn>()->GetCharacterMovement();
         const float Normal = Movement->MaxWalkSpeed;
-        const auto* Slow = Statuses->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetSlowBuildupAttribute());
+        const auto* Slow = Statuses->FindStatusByMeter(EMythicStatusMeter::Slow);
         if (!TestTrue(TEXT("The NPC accepts the authored slow"), UMythicStatusRegistry::ApplyStatusEffect(
             Effects, Slow, Target, Target))) return false;
         TestTrue(TEXT("Slow affects prediction and the active Mass NPC"), Movement->MaxWalkSpeed < Normal

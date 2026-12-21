@@ -25,6 +25,7 @@ struct MYTHIC_API FMythicPlayerValuesFragment : public FMassFragment {
     FMassAbilityResourceSample Health;
     FMassAbilityResourceSample Stamina;
     FMassAbilityResourceSample Shield;
+    FMythicStatusMeters Meters;
     FMythicSurvivalValues Survival;
     FMythicStrainSample Strain;
 };

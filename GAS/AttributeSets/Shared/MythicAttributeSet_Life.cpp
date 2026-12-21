@@ -35,7 +35,6 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "GAS/Effects/MythicRestoreCondition.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 
 TRACE_DECLARE_INT_COUNTER(MythicCombatSettled, TEXT("Mythic/Combat/Settled"));
@@ -177,7 +176,6 @@ bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallba
         return false;
     }
 
-    if (UMythicGE_RestoreCondition::IsNeutralWrite(Data)) return true;
     // Session rules are read at every tick, so an effect already running when PvP or friendly fire flips off
     // stops hurting without being removed. A missing or self instigator is a world or self source and always lands.
     const FGameplayModifierEvaluatedData &Mod = Data.EvaluatedData;
@@ -637,7 +635,6 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
 
 void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) {
     Super::PostGameplayEffectExecute(Data);
-    if (UMythicGE_RestoreCondition::IsNeutralWrite(Data)) return;
 
     const FGameplayEffectContextHandle &EffectContext = Data.EffectSpec.GetEffectContext();
     AActor *Instigator = EffectContext.GetOriginalInstigator();
@@ -654,6 +651,12 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
     };
 
     if (Data.EvaluatedData.Attribute == GetDamageAttribute()) {
+        auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(EffectContext);
+        // Keep this impact local before health and damage listeners can dispatch a follow-up.
+        auto Gains = Context ? MoveTemp(Context->PendingBuildups) : decltype(Context->PendingBuildups){};
+        const auto *Victim = ASC ? ASC->GetAvatarActor() : nullptr;
+        const auto *Body = HealthBody.Get();
+        const auto Subject = Body ? Body->GetBoundEntityId() : FMythicEntityId{};
         const float RawDamage = GetDamage();
         SetDamage(0.0f);
         if (bOutOfHealth) {
@@ -664,6 +667,10 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
         const float HealthAfterDamage = FMath::Clamp(HealthBeforeDamage - DamageDone, 0.0f, GetMaxHealth());
         SetHealth(HealthAfterDamage, EffectContext);
         Report(HealthBeforeDamage, DamageDone, ResolveAppliedHealthDamage(HealthBeforeDamage, HealthAfterDamage), false);
+        if (!Gains.IsEmpty() && ASC && IsValid(Victim) && ASC->GetAvatarActor() == Victim && HealthBody.Get() == Body
+            && (!Body || Body->GetBoundEntityId() == Subject) && !Context->ResolvedDamage.bKilled && !bOutOfHealth) {
+            UMythicAttributeSet_Defense::ReceiveBuildups(*ASC, Gains, EffectContext);
+        }
     }
     else if (Data.EvaluatedData.Attribute == GetHealingAttribute()) {
         const float Amount = GetHealing();

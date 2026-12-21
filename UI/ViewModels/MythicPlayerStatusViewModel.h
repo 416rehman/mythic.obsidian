@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GAS/AttributeSets/Shared/MythicStatusMeter.h"
 #include "AttributeSet.h"
 #include "MVVMViewModelBase.h"
 #include "GameplayTagContainer.h"
@@ -14,11 +15,7 @@ class UMythicStatusEffectDefinition;
 class UTexture2D;
 struct FOnAttributeChangeData;
 
-/**
- * One status the game can inflict, with everything a badge needs to draw itself. The list holds EVERY authored
- * status, not just active ones, so the badge row can pool its widgets once at startup and toggle visibility
- * rather than adding and removing children.
- */
+/** One row per registered condition keeps the display order stable while points rise and fall. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicStatusBadgeEntry {
     GENERATED_BODY()
@@ -50,7 +47,7 @@ struct MYTHIC_API FMythicStatusBadgeEntry {
     UPROPERTY(BlueprintReadOnly, Category = "Status")
     float BuildupFraction = 0.0f;
 
-    int32 BuildupIndex = INDEX_NONE;
+    EMythicStatusMeter Meter = EMythicStatusMeter::None;
 };
 
 /** One worn rune with something to show: its icon and the state the server published for it. */
@@ -141,6 +138,7 @@ public:
     void BindToRunes(UMythicRuneComponent *InRunes);
 
     bool ProjectBuildups();
+    bool IsProjectingBuildup() const { return bProjectingBuildup; }
     bool ProjectVitals();
     FSimpleMulticastDelegate OnVitalProjectionStarted;
     void SetHealthPercent(float V);
@@ -179,13 +177,12 @@ private:
 
     void BuildStatusBadges(UAbilitySystemComponent *InASC);
     void HandleBadgeTagChanged(const FGameplayTag Tag, int32 NewCount);
-    void HandleBadgeAttributeChanged(const FOnAttributeChangeData &Data);
+    void RefreshBuildups(bool bIncludeEmpty);
     void HandleVitalRateChanged();
     bool bProjectingVitals = false;
     bool bProjectingBuildup = false;
 
     TArray<FGameplayTag> BadgeBoundTags;
-    TArray<FGameplayAttribute> BadgeBoundAttributes;
     void Unbind();
 
     UFUNCTION()

@@ -19,7 +19,6 @@
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
-#include "GAS/Effects/MythicBuildupExpiry.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "UI/ViewModels/MythicPlayerStatusViewModel.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -151,14 +150,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAttributeReadTest, "Mythic.Combat.Attrib
                                  EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 bool FMythicAttributeReadTest::RunTest(const FString &) {
     using FDefense = UMythicAttributeSet_Defense;
-    const FGameplayAttribute &Buildup = FDefense::GetBurnBuildupAttribute();
-    FProperty *Field = Buildup.GetUProperty();
-    if (!TestNotNull(TEXT("buildup resolves on the native class"), Field)) {
+    const FGameplayAttribute &Resistance = FDefense::GetBurnResistanceAttribute();
+    FProperty *Field = Resistance.GetUProperty();
+    if (!TestNotNull(TEXT("resistance resolves on the native class"), Field)) {
         return false;
     }
     TestTrue(TEXT("the cached descriptor matches the current class"),
              Field == FDefense::StaticClass()->FindPropertyByName(Field->GetFName()));
-    TestEqual(TEXT("the GAS name matches reflection"), Buildup.GetName(), Field->GetName());
+    TestEqual(TEXT("the GAS name matches reflection"), Resistance.GetName(), Field->GetName());
 
     int32 Reads = 0;
     if (FParse::Value(FCommandLine::Get(), TEXT("MythicAttributeReads="), Reads) && Reads > 0) {
@@ -174,7 +173,7 @@ bool FMythicAttributeReadTest::RunTest(const FString &) {
             AddInfo(FString::Printf(TEXT("%s, %d attribute comparisons in %.4f ms"), Label, Reads, Milliseconds));
         };
         Measure(TEXT("GAS construction from a cached field"), [Field] { return FGameplayAttribute(Field); });
-        Measure(TEXT("Mythic getter"), []() -> const FGameplayAttribute & { return FDefense::GetBurnBuildupAttribute(); });
+        Measure(TEXT("Mythic getter"), []() -> const FGameplayAttribute & { return FDefense::GetBurnResistanceAttribute(); });
     }
     return true;
 }
@@ -198,59 +197,85 @@ bool FMythicStatusAttributeTest::RunTest(const FString &) {
     }
 
     Clock->SetPaused(true);
-    TArray<FGameplayAttribute> Buildups;
-    TestNull(TEXT("an unrelated attribute has no status"),
-             Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetArmorAttribute()));
-    TestNull(TEXT("an unset attribute has no status"), Registry->FindStatusByBuildupAttribute({}));
+    TArray<EMythicStatusMeter> Meters;
+    TestNull(TEXT("a direct effect has no meter"), Registry->FindStatusByMeter(EMythicStatusMeter::None));
     TestNull(TEXT("an unset type has no definition"), Registry->FindStatus({}));
     for (const auto &Mod : GetDefault<UMythicCombatSettings>()->WeatherCombat.Mods) {
         if (!Mod.AddStatusTag.IsValid()) continue;
         const auto *Owner = Registry->FindStatus(Mod.AddStatusTag);
         TestTrue(TEXT("every weather bonus borrows its own status gauge"), Owner && Owner->OnHitChanceAttribute.IsValid()
-            && Registry->FindStatusByBuildupAttribute(Owner->BuildupAttribute) == Owner);
+            && Registry->FindStatusByMeter(Owner->Meter) == Owner);
     }
     for (const auto *Status : Registry->GetAllStatuses()) {
-        const FGameplayAttribute &Buildup = Status->BuildupAttribute;
-        if (!Buildup.IsValid()) {
-            continue;
-        }
-        TestTrue(*Buildup.GetName(), Defense->IsStateAttribute(Buildup));
-        TestTrue(TEXT("lookup returns the exact shipped definition"), Registry->FindStatusByBuildupAttribute(Buildup) == Status);
+        const auto Meter = Status->Meter;
+        if (Meter == EMythicStatusMeter::None) continue;
+        TestTrue(TEXT("lookup returns the exact shipped definition"), Registry->FindStatusByMeter(Meter) == Status);
         TestTrue(TEXT("status type routes back to the exact definition"), Registry->FindStatus(Status->StatusType) == Status);
-        TestEqual(TEXT("buildup cannot be negative"), Defense->ClampCurrentValue(Buildup, -Amount, nullptr), 0.0f);
-        if (Buildup == UMythicAttributeSet_Defense::GetStaggerBuildupAttribute()) {
+        Defense->ReceiveBuildup(Meter, -Amount, ASC->MakeEffectContext());
+        TestEqual(TEXT("buildup cannot be negative"), Defense->ReadBuildup(Meter), 0.f);
+        Defense->ReceiveBuildup(Meter, Amount, ASC->MakeEffectContext());
+        if (Meter == EMythicStatusMeter::Stagger) {
             TestTrue(TEXT("Poise is measured in force points"), Defense->ClampCurrentValue(
                 Status->ResistanceAttribute, Amount, nullptr) == Amount);
-            ASC->ApplyGameplayEffectToSelf(AttributeEffect(Buildup, Amount), 1.f, ASC->MakeEffectContext());
-            TestEqual(TEXT("an unpriced modifier cannot break a stance"), ASC->GetNumericAttribute(Buildup), 0.f);
+            TestEqual(TEXT("an unpriced hit cannot break a stance"), Defense->ReadBuildup(Meter), 0.f);
             continue;
         }
         TestEqual(TEXT("resistance is capped"),
                   Defense->ClampCurrentValue(Status->ResistanceAttribute, 1.0f + Amount, nullptr), 1.0f);
-        ASC->ApplyGameplayEffectToSelf(AttributeEffect(Buildup, Amount), 1.0f, ASC->MakeEffectContext());
-        Buildups.Add(Buildup);
+        Meters.Add(Meter);
     }
-    if (!TestTrue(TEXT("the registry supplies buildup attributes"), !Buildups.IsEmpty())) {
-        return false;
-    }
+    TestEqual(TEXT("all meters except force take ordinary buildup"), Meters.Num(), FMythicStatusMeters::Count - 1);
     ASC->GetOwner()->SetRole(ROLE_AutonomousProxy);
     ASC->CacheIsNetSimulated();
     Defense->ResetCcAndBuildupState();
-    for (const FGameplayAttribute &Attribute : Buildups) {
-        TestEqual(*Attribute.GetName(), ASC->GetNumericAttribute(Attribute), Amount);
+    for (const auto Meter : Meters) {
+        Defense->ReceiveBuildup(Meter, Amount, ASC->MakeEffectContext());
+        TestEqual(TEXT("clients cannot clear or add points"), Defense->ReadBuildup(Meter), Amount);
     }
     ASC->GetOwner()->SetRole(ROLE_Authority);
     ASC->CacheIsNetSimulated();
     Clock->Restore(Clock->GetWorldTime() + Amount / (2. * Rate), true);
-    const float Expected = Amount / 2.f;
-    for (const FGameplayAttribute &Attribute : Buildups) {
-        TestEqual(*Attribute.GetName(), Defense->ReadBuildup(Attribute), Expected, UE_KINDA_SMALL_NUMBER);
+    for (const auto Meter : Meters) {
+        TestEqual(TEXT("meters decay on the world clock"), Defense->ReadBuildup(Meter), Amount / 2.f, UE_KINDA_SMALL_NUMBER);
     }
     Defense->ResetCcAndBuildupState();
-    for (const FGameplayAttribute &Attribute : Buildups) {
-        TestEqual(*Attribute.GetName(), ASC->GetNumericAttribute(Attribute), 0.0f);
+    for (const auto Meter : Meters) {
+        TestEqual(TEXT("a reset removes remaining points"), Defense->ReadBuildup(Meter), 0.f);
     }
-    AddInfo(FString::Printf(TEXT("Checked %d status buildup attributes."), Buildups.Num()));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicIncomingBuildupTest, "Mythic.Combat.Attributes.IncomingBuildup",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicIncomingBuildupTest::RunTest(const FString &) {
+    FAbilityCombatFixture Fixture;
+    auto *ASC = Fixture.Combatant();
+    auto *Defense = const_cast<UMythicAttributeSet_Defense *>(ASC->GetSet<UMythicAttributeSet_Defense>());
+    const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    if (!Defense || !Registry) return false;
+    Fixture.World->GetSubsystem<UMythicClockSubsystem>()->SetPaused(true);
+    const float Threshold = Defense->ComputeBuildupThreshold(0.f);
+    const float Hit = Threshold / 10.f;
+    for (const auto Meter : {EMythicStatusMeter::Bleed, EMythicStatusMeter::Poison}) {
+        const auto *Status = Registry->FindStatusByMeter(Meter);
+        if (!TestTrue(TEXT("armor stat bound"), Status && Status->IncomingBuildupMultiplier.IsValid())) return false;
+        const auto &Stat = Status->IncomingBuildupMultiplier;
+        TestEqual(TEXT("a naked target takes full buildup"), ASC->GetNumericAttribute(Stat), 1.f);
+        float MassPoints = 0.f;
+        for (float Scale : {.8f, .65f}) {
+            auto *Armor = AttributeEffect(Stat, Scale, EGameplayEffectDurationType::Infinite, EGameplayModOp::MultiplyCompound);
+            const auto Equipped = ASC->ApplyGameplayEffectToSelf(Armor, 1.f, ASC->MakeEffectContext());
+            if (!TestTrue(TEXT("armor is equipped"), Equipped.IsValid())) return false;
+            TestEqual(TEXT("equipping leaves earlier hits untouched"), Defense->ReadBuildup(Meter), MassPoints);
+            Defense->ReceiveBuildup(Meter, Hit, ASC->MakeEffectContext());
+            const float Expected = MassPoints + Hit * Scale;
+            FMythicStatusMeters::Accumulate(MassPoints, Hit, Scale, Threshold, false);
+            TestEqual(TEXT("the shared rule scales only the new hit"), MassPoints, Expected, UE_KINDA_SMALL_NUMBER);
+            ASC->RemoveActiveGameplayEffect(Equipped);
+            TestEqual(TEXT("taking armor off leaves the same scaled points"), Defense->ReadBuildup(Meter), Expected, UE_KINDA_SMALL_NUMBER);
+        }
+    }
     return true;
 }
 
@@ -262,24 +287,22 @@ bool FMythicLazyRateTest::RunTest(const FString &) {
     Fixture.World->InitializeActorsForPlay(FURL());
     auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
     auto *ASC = Fixture.Combatant();
-    const auto *Defense = ASC->GetSet<UMythicAttributeSet_Defense>();
+    auto *Defense = const_cast<UMythicAttributeSet_Defense *>(ASC->GetSet<UMythicAttributeSet_Defense>());
     const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
     const float Amount = GetDefault<UMythicCombatSettings>()->StatusBuildupPerProc;
     const float Rate = GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond;
     if (!TestTrue(TEXT("the real settings and defense set resolve"), Clock && Registry && Defense && Amount > 0.f && Rate > 0.f)) return false;
 
-    const auto &Poison = Defense->GetPoisonBuildupAttribute();
-    const auto &Burn = Defense->GetBurnBuildupAttribute();
+    const auto Poison = EMythicStatusMeter::Poison;
+    const auto Burn = EMythicStatusMeter::Burn;
     if (!TestTrue(TEXT("the status library includes both gauges"),
-            Registry->FindStatusByBuildupAttribute(Poison) && Registry->FindStatusByBuildupAttribute(Burn))) return false;
-    const auto Apply = [&](const FGameplayAttribute &Attribute, float Gain) {
-        ASC->ApplyGameplayEffectToSelf(AttributeEffect(Attribute, Gain), 1.f, ASC->MakeEffectContext());
+            Registry->FindStatusByMeter(Poison) && Registry->FindStatusByMeter(Burn))) return false;
+    const auto Apply = [&](EMythicStatusMeter Meter, float Gain) {
+        Defense->ReceiveBuildup(Meter, Gain, ASC->MakeEffectContext());
     };
     int32 Commits = 0;
     const auto Handle = ASC->OnGameplayEffectAppliedDelegateToSelf.AddLambda(
-        [&Commits](UAbilitySystemComponent *, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
-            if (Spec.Def && Spec.Def->IsA<UMythicGE_BuildupExpiry>()) ++Commits;
-        });
+        [&Commits](UAbilitySystemComponent *, const FGameplayEffectSpec &, FActiveGameplayEffectHandle) { ++Commits; });
     ON_SCOPE_EXIT { ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Handle); };
 
     Clock->SetPaused(true);
@@ -292,31 +315,48 @@ bool FMythicLazyRateTest::RunTest(const FString &) {
     Clock->Restore(Start + Window / 2., true);
     TestEqual(TEXT("the curve projects halfway"), Defense->ReadBuildup(Poison), Amount / 2.f, UE_KINDA_SMALL_NUMBER);
     TestTrue(TEXT("the local HUD projects the active rate"), HUD->ProjectBuildups());
-    const auto *Definition = Registry->FindStatusByBuildupAttribute(Poison);
+    const auto *Definition = Registry->FindStatusByMeter(Poison);
     const auto *Badge = HUD->GetStatusBadges().FindByPredicate([Definition](const FMythicStatusBadgeEntry &Entry) {
         return Entry.StatusType == Definition->StatusType;
     });
     if (!Badge) return false;
     TestEqual(TEXT("the HUD shows the same half-decayed fraction"), Badge->BuildupFraction,
         Defense->ReadBuildup(Poison) / Defense->ComputeBuildupThreshold(0.f), UE_KINDA_SMALL_NUMBER);
-    TestEqual(TEXT("reads do not materialize intermediate values"), ASC->GetNumericAttribute(Poison), Amount);
+    TestEqual(TEXT("reads preserve the original sample"), Defense->GetMeters()->Samples[static_cast<int32>(Poison)].Value, Amount);
     Apply(Poison, Amount / 2.f);
     Apply(Burn, Amount);
-    TestEqual(TEXT("the next hit settles elapsed decay in its own modifier"), ASC->GetNumericAttribute(Poison), Amount, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("the next hit settles elapsed decay"), Defense->ReadBuildup(Poison), Amount, UE_KINDA_SMALL_NUMBER);
     TestTrue(TEXT("no periodic or active GE performs the work"), ASC->GetActiveEffects(FGameplayEffectQuery()).IsEmpty());
     const auto Advance = [&](double Time) {
-        Clock->Restore(Time);
+        Clock->Restore(Time, true);
         Fixture.World->Tick(LEVELTICK_All, 0.f);
     };
     Advance(Start + Window);
-    TestEqual(TEXT("refreshing a gauge makes the old deadline harmless"), Commits, 0);
+    TestEqual(TEXT("a refresh leaves half the new points at the old expiry"), Defense->ReadBuildup(Poison), Amount / 2.f, UE_KINDA_SMALL_NUMBER);
     Advance(Start + Window * 2.);
-    TestEqual(TEXT("one GE commits both crossed thresholds"), Commits, 1);
-    TestEqual(TEXT("poison reaches zero"), ASC->GetNumericAttribute(Poison), 0.f);
-    TestEqual(TEXT("burn reaches zero"), ASC->GetNumericAttribute(Burn), 0.f);
+    TestEqual(TEXT("poison reaches zero"), Defense->ReadBuildup(Poison), 0.f);
+    TestEqual(TEXT("burn reaches zero"), Defense->ReadBuildup(Burn), 0.f);
     TestFalse(TEXT("the HUD stops projecting settled channels"), HUD->ProjectBuildups());
     Advance(Clock->GetWorldTime() + Window);
-    TestEqual(TEXT("a settled gauge registers no recurring work"), Commits, 1);
+    TestEqual(TEXT("neither buildup nor expiry applies an effect"), Commits, 0);
+
+    const auto *Stun = Registry->FindStatusByMeter(EMythicStatusMeter::Stun);
+    const auto *Stagger = Registry->FindStatusByMeter(EMythicStatusMeter::Stagger);
+    if (!TestTrue(TEXT("the status library includes stun and stagger"), Stun && Stagger)) return false;
+    const auto IsLit = [&](FGameplayTag Tag) {
+        return HUD->GetStatusBadges().ContainsByPredicate([Tag](const FMythicStatusBadgeEntry &Entry) {
+            return Entry.bActive && Entry.GrantedStateTag == Tag;
+        });
+    };
+    ASC->AddLooseGameplayTag(Stagger->GrantedStateTag);
+    TestTrue(TEXT("stagger lights its own badge"), IsLit(Stagger->GrantedStateTag));
+    TestFalse(TEXT("stagger alone leaves stun dark"), IsLit(Stun->GrantedStateTag));
+    ASC->AddLooseGameplayTag(Stun->GrantedStateTag);
+    TestTrue(TEXT("a separate stun lights both"), IsLit(Stun->GrantedStateTag) && IsLit(Stagger->GrantedStateTag));
+    ASC->RemoveLooseGameplayTag(Stun->GrantedStateTag);
+    TestFalse(TEXT("stun can expire while stagger is still active"), IsLit(Stun->GrantedStateTag));
+    ASC->RemoveLooseGameplayTag(Stagger->GrantedStateTag);
+    TestFalse(TEXT("the last badge clears"), IsLit(Stagger->GrantedStateTag));
     return true;
 }
 
@@ -325,7 +365,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusReadTest, "Mythic.Combat.Attribute
 bool FMythicStatusReadTest::RunTest(const FString &) {
     FAbilityCombatFixture Fixture;
     const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Slow = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetSlowBuildupAttribute()) : nullptr;
+    const auto *Slow = Registry ? Registry->FindStatusByMeter(EMythicStatusMeter::Slow) : nullptr;
     if (!TestNotNull(TEXT("the status library contains Slow"), Slow)) {
         return false;
     }
@@ -407,7 +447,7 @@ bool FMythicLiveIntentTest::RunTest(const FString &) {
     }
     const auto Procs = UMythicStatusRegistry::OnHitFor(Source);
     const auto *BurnProc = Procs.FindByPredicate([](const auto &Row) {
-        return Row.Buildup == UMythicAttributeSet_Defense::GetBurnBuildupAttribute();
+        return Row.Meter == EMythicStatusMeter::Burn;
     });
     if (!TestNotNull(TEXT("the library owns the Burn roll"), BurnProc)) return false;
     auto Key = MythicCombat::ReserveHit(Source->GetAvatarActor(), nullptr);

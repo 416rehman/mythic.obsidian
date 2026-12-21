@@ -19,7 +19,7 @@ bool FMythicAbilityActionProfile::Validate(TArray<FText>& Errors) const {
             if (OffensiveFacet.IsValid() && Facets.HasTag(OffensiveFacet)) Fail(TEXT("utility facets cannot advertise damage or status application"));
         }
         if (MinimumDamage!=0 || MaximumDamage!=0 || Damage.DamageApplicationEffect || Damage.DamageCalculationEffect
-            || BuildupEffect || BuildupAmount!=0 || StatusApplication!=EMythicAbilityStatusApplication::None
+            || BuildupAmount!=0 || StatusApplication!=EMythicAbilityStatusApplication::None
             || StatusType.IsValid() || StatusChance!=0 || StatusDuration!=0 || bScaleWithPrimaryStats)
             Fail(TEXT("utility cannot declare damage, primary-stat scaling, status application or offensive effects"));
         const auto Self=FGameplayTag::RequestGameplayTag(TEXT("Ability.Action.Target.Self"),false);
@@ -45,7 +45,7 @@ bool FMythicAbilityActionProfile::Validate(TArray<FText>& Errors) const {
         Fail(TEXT("utility declarations require the Utility work policy"));
     if (!FMath::IsFinite(MinimumDamage) || !FMath::IsFinite(MaximumDamage) || MinimumDamage<0 || MinimumDamage>MaximumDamage) Fail(TEXT("invalid authored damage range"));
     if (!Damage.DamageApplicationEffect || !Damage.DamageCalculationEffect) Fail(TEXT("action requires calculation and application effects, including zero-damage status work"));
-    for (auto Effect:{Damage.DamageApplicationEffect,Damage.DamageCalculationEffect,BuildupEffect}) if (Effect && Effect.GetDefaultObject()->DurationPolicy!=EGameplayEffectDurationType::Instant) Fail(TEXT("action work effects must be instant"));
+    for (auto Effect:{Damage.DamageApplicationEffect,Damage.DamageCalculationEffect}) if (Effect && Effect.GetDefaultObject()->DurationPolicy!=EGameplayEffectDurationType::Instant) Fail(TEXT("action work effects must be instant"));
     if (MaximumTargets < 0) Fail(TEXT("use zero for all eligible targets or a positive recipient count"));
     if (Shares.IsEmpty()) Fail(TEXT("damage requires at least one share"));
     double Total=0;
@@ -54,7 +54,7 @@ bool FMythicAbilityActionProfile::Validate(TArray<FText>& Errors) const {
     if (!FMath::IsFinite(StatusChance) || StatusChance<0 || StatusChance>1 || !FMath::IsFinite(StatusDuration) || StatusDuration<0
         || StatusDuration>GetDefault<UMythicCombatSettings>()->MaxStatusDurationSeconds) Fail(TEXT("invalid status chance or duration"));
     if (StatusApplication!=EMythicAbilityStatusApplication::None && !StatusType.IsValid()) Fail(TEXT("status work requires a canonical status ID"));
-    if (StatusApplication==EMythicAbilityStatusApplication::Buildup && (!BuildupEffect || !FMath::IsFinite(BuildupAmount) || BuildupAmount<=0)) Fail(TEXT("buildup requires an effect and a finite positive budget"));
+    if (StatusApplication==EMythicAbilityStatusApplication::Buildup && (!FMath::IsFinite(BuildupAmount) || BuildupAmount<=0)) Fail(TEXT("buildup requires a finite positive budget"));
     if (StatusApplication==EMythicAbilityStatusApplication::Direct && Shares.Num()!=1) Fail(TEXT("direct status admission cannot be multiplied by projectile shares; use partitioned buildup"));
     return Errors.Num()==Before;
 }

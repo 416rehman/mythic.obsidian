@@ -105,14 +105,16 @@ bool FMythicStatusEffectTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("a negative reduction cannot raise the threshold"),
                   Def::ComputeBuildupThreshold(-3.0f), Base);
 
-        TestFalse(TEXT("below the threshold does not cross"), Def::BuildupCrossesThreshold(Base - 1.0f, 0.0f));
-        TestTrue(TEXT("exactly at the threshold crosses"), Def::BuildupCrossesThreshold(Base, 0.0f));
-        TestTrue(TEXT("above the threshold crosses"), Def::BuildupCrossesThreshold(Base * 1.5f, 0.0f));
-
-        // Resistance is deliberately not a threshold input any more: it already gates every proc through
-        // 1 - Resist, so bending the threshold with it as well paid one stat twice.
-        TestTrue(TEXT("a reduced threshold is crossed by buildup the base would not have been"),
-                 Def::BuildupCrossesThreshold(Base * 0.8f, 0.25f));
+        using EResult = FMythicStatusMeters::EResult;
+        float Points = 0.f;
+        TestEqual(TEXT("half a meter keeps building"), FMythicStatusMeters::Accumulate(Points, Base / 2.f, 1.f, Base, false), EResult::Building);
+        TestEqual(TEXT("the next half triggers"), FMythicStatusMeters::Accumulate(Points, Base / 2.f, 1.f, Base, false), EResult::Triggered);
+        TestEqual(TEXT("the exact threshold spends the whole meter"), Points, 0.f);
+        TestEqual(TEXT("an oversized gain triggers once"), FMythicStatusMeters::Accumulate(Points, Base * 2.5f, 1.f, Base, false), EResult::Triggered);
+        TestEqual(TEXT("the excess stays for the next hit"), Points, Base * 1.5f);
+        Points = 0.f;
+        TestEqual(TEXT("an attacker can lower the threshold"), FMythicStatusMeters::Accumulate(
+            Points, Base * 0.8f, 1.f, Def::ComputeBuildupThreshold(0.25f), false), EResult::Triggered);
 
         // The parameter changed meaning from resistance to attacker reduction, and both are floats, so a caller
         // left passing a resistance compiles and silently shrinks the threshold. That shipped: the status bar

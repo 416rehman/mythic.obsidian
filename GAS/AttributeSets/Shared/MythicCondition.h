@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "MythicStatusMeter.h"
 #include "GameplayTagContainer.h"
 #include "MassAbilities/ResourceBalance.h"
 #include "GAS/Executions/MythicCombatRoll.h"
@@ -108,7 +109,6 @@ struct FMythicMovementProjection {
 
 /** Values on the authority at a single Clock instant. Only the bodiless Mass row owns this state. */
 struct MYTHIC_API FMythicConditionValues {
-    enum class EBuildup : uint8 { Burn, Bleed, Poison, Slow, Freeze, Stun, Weaken, Terrify, Stagger, Count };
     double WrittenAt = 0.;
     FMythicEntityId Subject;
     FMythicRateAttribute Health;
@@ -122,7 +122,7 @@ struct MYTHIC_API FMythicConditionValues {
     float Strain = 0.f;
     float EffectivePressure = 0.f;
     float MovementMultiplier = 1.f;
-    float Buildups[static_cast<uint8>(EBuildup::Count)] = {};
+    float Buildups[FMythicStatusMeters::Count] = {};
     FMythicEntityLifeState Life;
 
     bool IsSet() const { return Health.Value > 0.f; }

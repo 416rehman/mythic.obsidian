@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
+#include "Blueprint/UserWidgetPool.h"
 #include "FieldNotificationId.h"
 #include "MythicPlayerStatusWidget.generated.h"
 
@@ -44,6 +45,7 @@ public:
 protected:
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
+    virtual void ReleaseSlateResources(bool bReleaseChildren) override;
 
     void RefreshSalience();
 
@@ -93,13 +95,12 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD|Colours")
     FLinearColor ShieldEnd = FLinearColor(0.06f, 0.15f, 0.30f);
 
-    /**
-     * Exhausted is a player state rather than an inflicted status, so it keeps its own pin. Every status badge is
-     * found by name instead: a badge named Icon_<GrantedStateTag leaf> is shown whenever that status is active, so
-     * adding a status is a data asset plus an image named to match, with no code change here.
-     */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UWidget> Icon_Exhausted;
+
+    /** First status badge. Additional badges inherit its Blueprint class and spacing. */
+    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
+    TObjectPtr<UMythicRuneHudCellWidget> StatusCell;
 
     /**
      * One pooled cell per rune socket, authored in the Blueprint and re-texted here. A socket with nothing to show
@@ -162,12 +163,20 @@ private:
     bool bUpdatingProjection = false;
     void TickChip(float DeltaSeconds);
     void SetChipTicking(bool bEnabled);
+    void UpdateProjectionTimer();
+    bool bAnimatingBars = false;
 
     bool DecayStates(FMythicVitalBar &Bar, float DeltaSeconds);
 
     static void ApplyFlag(UWidget *Widget, bool bActive);
 
     void RefreshStatusBadges();
+    void PrepareStatusBadges();
+
+    UPROPERTY(Transient)
+    FUserWidgetPool StatusPool{*this};
+
+    bool bStatusesShown = false;
 
     void RefreshRuneBadges();
     void TickRunes();

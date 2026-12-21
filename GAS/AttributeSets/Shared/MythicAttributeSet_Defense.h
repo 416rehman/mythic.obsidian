@@ -68,41 +68,13 @@ protected:
     UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_Poise)
     FGameplayAttributeData Poise;
 
-    // Tracks current buildup towards Burn
-    UPROPERTY(BlueprintReadOnly, Category = "Buildup", ReplicatedUsing = OnRep_BurnBuildup)
-    FGameplayAttributeData BurnBuildup;
-
-    // Tracks current buildup towards Bleed
-    UPROPERTY(BlueprintReadOnly, Category = "Buildup", ReplicatedUsing = OnRep_BleedBuildup)
+    /** Armor multiplier for bleed points added by a new hit. */
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_BleedBuildup)
     FGameplayAttributeData BleedBuildup;
 
-    // Tracks current buildup towards Poison
-    UPROPERTY(BlueprintReadOnly, Category = "Buildup", ReplicatedUsing = OnRep_PoisonBuildup)
+    /** Armor multiplier for poison points added by a new hit. */
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_PoisonBuildup)
     FGameplayAttributeData PoisonBuildup;
-
-    // Tracks current buildup towards Slow
-    UPROPERTY(BlueprintReadOnly, Category = "Buildup", ReplicatedUsing = OnRep_SlowBuildup)
-    FGameplayAttributeData SlowBuildup;
-
-    // Tracks current buildup towards Freeze
-    UPROPERTY(BlueprintReadOnly, Category = "Buildup", ReplicatedUsing = OnRep_FreezeBuildup)
-    FGameplayAttributeData FreezeBuildup;
-
-    // Tracks current buildup towards Stun
-    UPROPERTY(BlueprintReadOnly, Category = "Buildup", ReplicatedUsing = OnRep_StunBuildup)
-    FGameplayAttributeData StunBuildup;
-
-    // Tracks current buildup towards Weaken
-    UPROPERTY(BlueprintReadOnly, Category = "Buildup", ReplicatedUsing = OnRep_WeakenBuildup)
-    FGameplayAttributeData WeakenBuildup;
-
-    // Tracks current buildup towards Terrify
-    UPROPERTY(BlueprintReadOnly, Category = "Buildup", ReplicatedUsing = OnRep_TerrifyBuildup)
-    FGameplayAttributeData TerrifyBuildup;
-
-    /** Force points carried between blows until the stance breaks or recovers. */
-    UPROPERTY(BlueprintReadOnly, Category = "Buildup", ReplicatedUsing = OnRep_StaggerBuildup)
-    FGameplayAttributeData StaggerBuildup;
 
     // Reduces incoming damage from enemies under status effects
     UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_DecreasedDamageFromEnemiesUnderStatusEffects)
@@ -123,10 +95,11 @@ protected:
 
     friend class UMythicAbilitySystemComponent;
     friend class UMythicLifeComponent;
-    TWeakObjectPtr<UMythicLifeComponent> ShieldBody;
+    TWeakObjectPtr<UMythicLifeComponent> BoundLife;
     bool SetShield(float Value, const FGameplayEffectContextHandle &Context = {});
 #if WITH_DEV_AUTOMATION_TESTS
     float UnboundTestShield = 0.f;
+    FMythicStatusMeters UnboundTestMeters;
 #endif
 
     // Shield Regen Rate is the rate at which shield regenerates per second.
@@ -164,15 +137,8 @@ public:
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, WeakenResistance);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, TerrifyResistance);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, Poise);
-    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, BurnBuildup);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, BleedBuildup);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, PoisonBuildup);
-    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, SlowBuildup);
-    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, FreezeBuildup);
-    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, StunBuildup);
-    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, WeakenBuildup);
-    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, TerrifyBuildup);
-    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, StaggerBuildup);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, DecreasedDamageFromEnemiesUnderStatusEffects);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, HealthRegenRate);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, MaxShield);
@@ -188,13 +154,15 @@ public:
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, IncomingDamageMultiplier);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, FallDamageTaken);
 
-    static TConstArrayView<FGameplayAttribute> GetBuildupAttributes();
     static float ComputeBuildupAfterDecay(float Cur, float DecayPerSecond, float DeltaSeconds);
 
-    /** Current buildup in points, projected from the last GAS write on the authoritative clock. */
+    /** Project the points remaining at the current game time. */
     UFUNCTION(BlueprintPure, Category = "Buildup")
-    float ReadBuildup(const FGameplayAttribute &Attribute) const;
-    float ReadBuildupAt(int32 Index, double Now) const;
+    float ReadBuildup(EMythicStatusMeter Meter) const;
+    void ReceiveBuildup(EMythicStatusMeter Meter, float Amount, const FGameplayEffectContextHandle &Handle);
+    static void ReceiveBuildups(UAbilitySystemComponent &Target, TConstArrayView<FMythicBuildup> Gains,
+                                const FGameplayEffectContextHandle &Handle);
+    mutable FSimpleMulticastDelegate OnBuildupChanged;
 
     /**
      * Buildup needed before a status lands, from the authored base less whatever the ATTACKER has specialised
@@ -203,9 +171,8 @@ public:
      */
     static float ComputeBuildupThreshold(float ThresholdReduction);
 
-    static bool BuildupCrossesThreshold(float NewBuildup, float ThresholdReduction);
-
-    void ClearBuildupDeadlines();
+    const FMythicStatusMeters *GetMeters() const;
+    void ClearBuildups();
     void ResetCcAndBuildupState();
 
     UFUNCTION()
@@ -233,23 +200,9 @@ public:
     UFUNCTION()
     virtual void OnRep_Poise(const FGameplayAttributeData &OldPoise);
     UFUNCTION()
-    virtual void OnRep_BurnBuildup(const FGameplayAttributeData &OldBurnBuildup);
-    UFUNCTION()
     virtual void OnRep_BleedBuildup(const FGameplayAttributeData &OldBleedBuildup);
     UFUNCTION()
     virtual void OnRep_PoisonBuildup(const FGameplayAttributeData &OldPoisonBuildup);
-    UFUNCTION()
-    virtual void OnRep_SlowBuildup(const FGameplayAttributeData &OldSlowBuildup);
-    UFUNCTION()
-    virtual void OnRep_FreezeBuildup(const FGameplayAttributeData &OldFreezeBuildup);
-    UFUNCTION()
-    virtual void OnRep_StunBuildup(const FGameplayAttributeData &OldStunBuildup);
-    UFUNCTION()
-    virtual void OnRep_WeakenBuildup(const FGameplayAttributeData &OldWeakenBuildup);
-    UFUNCTION()
-    virtual void OnRep_TerrifyBuildup(const FGameplayAttributeData &OldTerrifyBuildup);
-    UFUNCTION()
-    virtual void OnRep_StaggerBuildup(const FGameplayAttributeData &OldStaggerBuildup);
     UFUNCTION()
     virtual void OnRep_DecreasedDamageFromEnemiesUnderStatusEffects(const FGameplayAttributeData &OldDecreasedDamageFromEnemiesUnderStatusEffects);
     UFUNCTION()
@@ -279,16 +232,8 @@ protected:
     virtual TConstArrayView<FGameplayAttribute> GetStateAttributes() const override;
 
 private:
-    friend class UMythicBuildupExpiry;
-    void TrackBuildup(int32 Index, float Current);
     bool bBreakingPoise = false;
-    void ArmBuildupDeadline(double Due);
-    void CommitExpiredBuildups();
-
-    UPROPERTY(Replicated)
-    double BuildupEndsAt[static_cast<int32>(FMythicCondition::EBuildup::Count)] = {};
-    double BuildupDeadline = 0.;
-    uint64 BuildupHandle = 0;
+    void PublishMeters(const FMythicStatusMeters &Meters);
 
     void ClearControl(UAbilitySystemComponent &ASC);
     void CaptureControl(FMythicRecovery &Recovery, double Now) const;

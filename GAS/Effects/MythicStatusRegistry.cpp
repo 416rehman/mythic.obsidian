@@ -92,7 +92,7 @@ void UMythicStatusRegistry::Deinitialize() {
     SurvivalEffects.Reset();
     StatusByType.Reset();
     OnHit.Reset();
-    StatusByBuildup.Reset();
+    for (auto &Definition : StatusByMeter) Definition = nullptr;
     Library = nullptr;
     bIndexed = false;
     Super::Deinitialize();
@@ -143,7 +143,6 @@ struct FStatusFields {
     TArray<FGameplayAttribute> Chances;
     TArray<FGameplayAttribute> Resistances;
     TArray<FGameplayAttribute> Scaling;
-    TArray<FGameplayAttribute> Buildups;
 
     FStatusFields() {
         for (TFieldIterator<FStructProperty> It(UMythicAttributeSet_Offense::StaticClass(), EFieldIterationFlags::None); It; ++It) {
@@ -156,10 +155,7 @@ struct FStatusFields {
             if (It->Struct != FGameplayAttributeData::StaticStruct()) continue;
             const FString Name = It->GetName();
             if (Name.EndsWith(TEXT("Resistance"))) Resistances.Emplace(*It);
-            if (Name.EndsWith(TEXT("Buildup"))) Buildups.Emplace(*It);
         }
-        checkf(Buildups.Num() == static_cast<int32>(FMythicCondition::EBuildup::Count),
-               TEXT("The saved buildup layout must cover every Defense field"));
     }
 };
 
@@ -175,7 +171,6 @@ TConstArrayView<FGameplayAttribute> UMythicStatusRegistry::ProcAttributes(EGamep
 }
 
 TConstArrayView<FGameplayAttribute> UMythicStatusRegistry::ScalingAttributes() { return StatusFields().Scaling; }
-TConstArrayView<FGameplayAttribute> UMythicStatusRegistry::BuildupAttributes() { return StatusFields().Buildups; }
 
 void UMythicStatusRegistry::AppendCaptures(TArray<FGameplayEffectAttributeCaptureDefinition> &Out,
                                             EGameplayEffectAttributeCaptureSource Side) {
@@ -207,7 +202,6 @@ void UMythicStatusRegistry::BuildIndex() {
     TArray<FSoftObjectPath> IconPaths;
     StatusByType.Reserve(Library->Statuses.Num());
     OnHit.Reserve(Library->Statuses.Num());
-    StatusByBuildup.Reserve(Library->Statuses.Num());
     IconPaths.Reserve(Library->Statuses.Num());
     for (UMythicStatusEffectDefinition *Definition : Library->Statuses) {
         if (!Definition) {
@@ -222,14 +216,18 @@ void UMythicStatusRegistry::BuildIndex() {
                    *(*Existing)->GetName(), *Definition->GetName(), *Definition->StatusType.ToString());
             continue;
         }
-        StatusByType.Add(Definition->StatusType, Definition);
-        if (Definition->BuildupAttribute.IsValid()) {
-            const auto &Owner = StatusByBuildup.FindOrAdd(Definition->BuildupAttribute, Definition);
-            if (Owner == Definition && Definition->GrantedStateTag.IsValid()
+        if (Definition->Meter < EMythicStatusMeter::None) {
+            auto &Owner = StatusByMeter[static_cast<int32>(Definition->Meter)];
+            if (Owner) {
+                UE_LOG(Myth, Error, TEXT("StatusRegistry: %s and %s claim the same buildup meter."), *Owner->GetName(), *Definition->GetName());
+                continue;
+            }
+            Owner = Definition;
+            if (Definition->GrantedStateTag.IsValid()
                 && Definition->OnHitChanceAttribute.IsValid() && Definition->ResistanceAttribute.IsValid()) {
                 auto &Row = OnHit.AddDefaulted_GetRef();
                 Row.Type = Definition->StatusType;
-                Row.Buildup = Definition->BuildupAttribute;
+                Row.Meter = Definition->Meter;
                 Row.Chance = FGameplayEffectAttributeCaptureDefinition(Definition->OnHitChanceAttribute,
                     EGameplayEffectAttributeCaptureSource::Source, false);
                 Row.Resistance = FGameplayEffectAttributeCaptureDefinition(Definition->ResistanceAttribute,
@@ -238,6 +236,7 @@ void UMythicStatusRegistry::BuildIndex() {
                 Row.RollId = GetTypeHash(Identity.ToView());
             }
         }
+        StatusByType.Add(Definition->StatusType, Definition);
         const FSoftObjectPath IconPath = Definition->Icon.ToSoftObjectPath();
         if (IconPath.IsValid()) {
             IconPaths.AddUnique(IconPath);
@@ -259,9 +258,9 @@ UMythicStatusEffectDefinition *UMythicStatusRegistry::FindStatus(FGameplayTag St
     return Found ? *Found : nullptr;
 }
 
-UMythicStatusEffectDefinition *UMythicStatusRegistry::FindStatusByBuildupAttribute(const FGameplayAttribute &BuildupAttribute) const {
+UMythicStatusEffectDefinition *UMythicStatusRegistry::FindStatusByMeter(EMythicStatusMeter Meter) const {
     EnsureIndexed();
-    return StatusByBuildup.FindRef(BuildupAttribute);
+    return Meter < EMythicStatusMeter::None ? StatusByMeter[static_cast<int32>(Meter)].Get() : nullptr;
 }
 
 TArray<UMythicStatusEffectDefinition *> UMythicStatusRegistry::GetAllStatuses() const {

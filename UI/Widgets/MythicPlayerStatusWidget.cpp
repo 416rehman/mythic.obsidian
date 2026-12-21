@@ -7,6 +7,8 @@
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "Blueprint/WidgetTree.h"
+#include "Components/HorizontalBox.h"
+#include "Components/HorizontalBoxSlot.h"
 #include "Components/Image.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
@@ -192,7 +194,13 @@ void UMythicPlayerStatusWidget::NativeDestruct() {
             Layout->UnregisterHUDElement(RuneRow);
         }
     }
+    bAnimatingBars = false;
     Super::NativeDestruct();
+}
+
+void UMythicPlayerStatusWidget::ReleaseSlateResources(bool bReleaseChildren) {
+    Super::ReleaseSlateResources(bReleaseChildren);
+    StatusPool.ReleaseAllSlateResources();
 }
 
 void UMythicPlayerStatusWidget::InitBar(FMythicVitalBar &Bar, UImage *Image, const FLinearColor &Start, const FLinearColor &End,
@@ -297,6 +305,7 @@ bool UMythicPlayerStatusWidget::BindToLocalPlayer() {
     }
 
     ViewModel->InitializeForASC(ASC);
+    PrepareStatusBadges();
 
     const INotifyFieldValueChanged::FFieldValueChangedDelegate Delegate =
         INotifyFieldValueChanged::FFieldValueChangedDelegate::CreateUObject(this, &UMythicPlayerStatusWidget::HandleFieldChanged);
@@ -320,14 +329,20 @@ bool UMythicPlayerStatusWidget::BindToLocalPlayer() {
 }
 
 void UMythicPlayerStatusWidget::HandleFieldChanged(UObject *Object, UE::FieldNotification::FFieldId FieldId) {
-    if (bUpdatingProjection) return;
     using FDesc = UMythicPlayerStatusViewModel::FFieldNotificationClassDescriptor;
+    if (FieldId == FDesc::StatusBadges) {
+        const bool bHadStatuses = bStatusesShown;
+        RefreshStatusBadges();
+        if (bHadStatuses != bStatusesShown) RefreshSalience();
+        return;
+    }
+    if (bUpdatingProjection) return;
     if (FieldId == FDesc::HealthPercent || FieldId == FDesc::ShieldPercent || FieldId == FDesc::StaminaPercent) {
         RefreshBars();
         RefreshSalience();
         return;
     }
-    if (FieldId == UMythicPlayerStatusViewModel::FFieldNotificationClassDescriptor::RuneBadges) {
+    if (FieldId == FDesc::RuneBadges) {
         RefreshRuneBadges();
         RefreshSalience();
         return;
@@ -393,29 +408,23 @@ bool UMythicPlayerStatusWidget::DecayStates(FMythicVitalBar &Bar, float DeltaSec
 }
 
 void UMythicPlayerStatusWidget::SetChipTicking(bool bEnabled) {
+    if (bAnimatingBars == bEnabled) return;
+    bAnimatingBars = bEnabled;
+    for (const FMythicVitalBar *Bar : {&Health, &Stamina, &Shield}) {
+        if (Bar->Image) Bar->Image->ForceVolatile(bEnabled);
+    }
+    UpdateProjectionTimer();
+}
+
+void UMythicPlayerStatusWidget::UpdateProjectionTimer() {
     UWorld *World = GetWorld();
-    if (!World) {
-        return;
+    if (!World) return;
+    auto &Timers = World->GetTimerManager();
+    if (!bAnimatingBars && !(ViewModel && ViewModel->IsProjectingBuildup())) {
+        Timers.ClearTimer(ChipTimer);
     }
-    if (bEnabled) {
-        if (!World->GetTimerManager().IsTimerActive(ChipTimer)) {
-            World->GetTimerManager().SetTimer(ChipTimer, FTimerDelegate::CreateWeakLambda(this, [this]() {
-                TickChip(ChipTickInterval);
-            }), ChipTickInterval, true);
-        }
-        for (const FMythicVitalBar *Bar : {&Health, &Stamina, &Shield}) {
-            if (Bar->Image) {
-                Bar->Image->ForceVolatile(true);
-            }
-        }
-    }
-    else {
-        World->GetTimerManager().ClearTimer(ChipTimer);
-        for (const FMythicVitalBar *Bar : {&Health, &Stamina, &Shield}) {
-            if (Bar->Image) {
-                Bar->Image->ForceVolatile(false);
-            }
-        }
+    else if (!Timers.IsTimerActive(ChipTimer)) {
+        Timers.SetTimer(ChipTimer, FTimerDelegate::CreateUObject(this, &ThisClass::TickChip, ChipTickInterval), ChipTickInterval, true);
     }
 }
 
@@ -423,7 +432,11 @@ void UMythicPlayerStatusWidget::TickChip(float DeltaSeconds) {
     bool bStatesAlive = false;
     if (ViewModel) {
         TGuardValue<bool> Guard(bUpdatingProjection, true);
-        bStatesAlive |= ViewModel->ProjectBuildups();
+        const bool bProjecting = ViewModel->ProjectBuildups();
+        if (!bAnimatingBars) {
+            if (!bProjecting) UpdateProjectionTimer();
+            return;
+        }
         bStatesAlive |= ViewModel->ProjectVitals();
         if (Health.Target != ViewModel->GetHealthPercent() || Stamina.Target != ViewModel->GetStaminaPercent()
             || Shield.Target != ViewModel->GetShieldPercent()) {
@@ -541,19 +554,38 @@ void UMythicPlayerStatusWidget::RefreshBars() {
     Readout(Txt_Shield, Shield, ViewModel->GetCurrentShield());
 }
 
+void UMythicPlayerStatusWidget::PrepareStatusBadges() {
+    if (!StatusCell) return;
+    auto *Row = Cast<UHorizontalBox>(StatusCell->GetParent());
+    const auto *Prototype = Cast<UHorizontalBoxSlot>(StatusCell->Slot);
+    if (!Row || !Prototype) return;
+    const int32 Count = ViewModel->GetStatusBadges().Num();
+    while (StatusPool.GetActiveWidgets().Num() + 1 < Count) {
+        auto *Cell = StatusPool.GetOrCreateInstance<UMythicRuneHudCellWidget>(StatusCell->GetClass());
+        if (!Cell) break;
+        ApplyFlag(Cell, false);
+        auto *Placement = Row->AddChildToHorizontalBox(Cell);
+        Placement->SetPadding(Prototype->GetPadding());
+        Placement->SetVerticalAlignment(Prototype->GetVerticalAlignment());
+        Placement->SetHorizontalAlignment(Prototype->GetHorizontalAlignment());
+    }
+}
+
 void UMythicPlayerStatusWidget::RefreshStatusBadges() {
-    if (!ViewModel) {
-        return;
-    }
-    for (const FMythicStatusBadgeEntry &Entry : ViewModel->GetStatusBadges()) {
-        if (!Entry.GrantedStateTag.IsValid()) {
-            continue;
+    if (!ViewModel || !StatusCell) return;
+    const auto &Badges = ViewModel->GetStatusBadges();
+    const auto &Extra = StatusPool.GetActiveWidgets();
+    bStatusesShown = false;
+    for (int32 Index = 0; Index <= Extra.Num(); ++Index) {
+        auto *Cell = Index == 0 ? StatusCell.Get() : CastChecked<UMythicRuneHudCellWidget>(Extra[Index - 1]);
+        const bool bShow = Badges.IsValidIndex(Index) && (Badges[Index].bActive || Badges[Index].BuildupFraction > 0.f);
+        if (bShow) {
+            Cell->SetStatus(Badges[Index]);
+            bStatusesShown = true;
         }
-        const FString TagPath = Entry.GrantedStateTag.ToString();
-        int32 Dot = INDEX_NONE;
-        const FString Leaf = TagPath.FindLastChar(TCHAR('.'), Dot) ? TagPath.RightChop(Dot + 1) : TagPath;
-        ApplyFlag(GetWidgetFromName(FName(*(TEXT("Icon_") + Leaf))), Entry.bActive);
+        if (Cell->IsVisible() != bShow) ApplyFlag(Cell, bShow);
     }
+    if (!bUpdatingProjection) UpdateProjectionTimer();
 }
 
 void UMythicPlayerStatusWidget::ApplyFlag(UWidget *Widget, bool bActive) {
@@ -693,10 +725,7 @@ void UMythicPlayerStatusWidget::RefreshSalience() {
     }
 
     const float LowestVital = FMath::Min(ViewModel->GetHealthPercent(), ViewModel->GetStaminaPercent());
-    bool bAfflicted = ViewModel->GetExhausted();
-    for (const FMythicStatusBadgeEntry &Entry : ViewModel->GetStatusBadges()) {
-        bAfflicted |= Entry.bActive;
-    }
+    const bool bAfflicted = ViewModel->GetExhausted() || bStatusesShown;
 
     EMythicHUDSalience Want = EMythicHUDSalience::Hidden;
     if (ViewModel->GetInCombat() || LowestVital < UrgentVitalFraction || bAfflicted) {

@@ -467,10 +467,10 @@ bool FMythicCombatRollReplayTest::RunTest(const FString &) {
     Source.ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetApplyBleedOnHitChanceAttribute(), Chance);
     const auto Procs = UMythicStatusRegistry::OnHitFor(Source.ASC);
     const auto *Burn = Procs.FindByPredicate([](const auto &Row) {
-        return Row.Buildup == UMythicAttributeSet_Defense::GetBurnBuildupAttribute();
+        return Row.Meter == EMythicStatusMeter::Burn;
     });
     const auto *Bleed = Procs.FindByPredicate([](const auto &Row) {
-        return Row.Buildup == UMythicAttributeSet_Defense::GetBleedBuildupAttribute();
+        return Row.Meter == EMythicStatusMeter::Bleed;
     });
     if (!TestTrue(TEXT("both status roll keys resolve"), Burn && Bleed)) return false;
     const auto Replay = [&](bool bForceBurn) {

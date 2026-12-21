@@ -16,6 +16,7 @@
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicDamageApplication.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "Progression/Skills/MythicSkillDefinition.h"
 #include "Settings/MythicCombatSettings.h"
@@ -267,12 +268,9 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
     if (!MythicCombat::RollSucceeds(Survive, Rolls.Roll(MythicCombat::ERollLane::ResistSkillStatus))) return Result;
     if (!Gain.IsSet()) {
         UMythicStatusRegistry::ApplyStatusEffect(TargetASC,Status,WindowAvatar.Get(),WindowAvatar.Get(),Group->Profile.StatusDuration,Occurrence);
-    } else {
-        auto Buildup=SourceASC->MakeOutgoingSpec(Group->Profile.BuildupEffect,GetAbilityLevel(),Occurrence.Duplicate());
-        if (Buildup.IsValid()) {
-            Buildup.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Gain.GetValue());
-            Buildup.Data->AppendDynamicAssetTags(Context->ActionFacets);
-            SourceASC->ApplyGameplayEffectSpecToTarget(*Buildup.Data.Get(),TargetASC);
+    } else if (Status->Meter != EMythicStatusMeter::Stagger) {
+        if (auto *Defense = const_cast<UMythicAttributeSet_Defense *>(TargetASC->GetSet<UMythicAttributeSet_Defense>())) {
+            Defense->ReceiveBuildup(Status->Meter, Gain.GetValue(), Occurrence);
         }
     }
     return Result;

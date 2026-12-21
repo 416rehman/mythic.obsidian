@@ -163,9 +163,10 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
 #endif
 
     if (auto *Defense = const_cast<UMythicAttributeSet_Defense *>(InASC->GetSet<UMythicAttributeSet_Defense>())) {
-        Defense->ShieldBody = this;
+        Defense->BoundLife = this;
 #if WITH_DEV_AUTOMATION_TESTS
         Defense->UnboundTestShield = 0.f;
+        Defense->UnboundTestMeters = {};
 #endif
     }
     if (auto *Needs = const_cast<UMythicAttributeSet_Survival *>(InASC->GetSet<UMythicAttributeSet_Survival>())) {
@@ -220,7 +221,10 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
         if (Owner->HasAuthority()) ASC->StartVitalRates(*this);
         else OnRep_OwnerVitals();
     }
-    if (!Owner->HasAuthority()) NotifyHealth({}, {});
+    if (!Owner->HasAuthority()) {
+        NotifyHealth({}, {});
+        OnRep_Meters();
+    }
     OnMaxHealthChanged.Broadcast(LifeSet->GetMaxHealth(), 0.f, {});
     RefreshHealthBands();
 
@@ -273,7 +277,7 @@ void UMythicLifeComponent::UninitializeFromAbilitySystem() {
 
     if (AbilitySystemComponent) {
         if (auto *Defense = const_cast<UMythicAttributeSet_Defense *>(AbilitySystemComponent->GetSet<UMythicAttributeSet_Defense>());
-                Defense && Defense->ShieldBody.Get() == this) Defense->ShieldBody.Reset();
+                Defense && Defense->BoundLife.Get() == this) Defense->BoundLife.Reset();
         if (auto *Set = const_cast<UMythicAttributeSet_Survival *>(AbilitySystemComponent->GetSet<UMythicAttributeSet_Survival>());
             Set && Set->Body.Get() == this) Set->Body.Reset();
         AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(
@@ -335,6 +339,7 @@ void UMythicLifeComponent::ClearEntityBinding() {
     check(!IsInitialized());
     BoundEntityId.Reset();
     BoundMassEntity = {};
+    Meters = {};
     bPracticeTarget = false;
     LifeState = {};
     DownedKillerActor = nullptr;
@@ -708,6 +713,7 @@ void UMythicLifeComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> 
     DOREPLIFETIME(UMythicLifeComponent, HealthSample);
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Stamina, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Shield, COND_OwnerOnly);
+    DOREPLIFETIME_CONDITION(UMythicLifeComponent, Meters, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Survival, COND_OwnerOnly);
 }
 
@@ -1143,6 +1149,23 @@ void UMythicLifeComponent::PublishShield(const FMassAbilityResourceSample &Sampl
     if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) {
         if (Before > Sample.Value) System->SettleShieldLoss(Before, Sample.Value, Context);
         System->OnVitalRateChanged.Broadcast();
+    }
+}
+
+const FMythicStatusMeters &UMythicLifeComponent::GetStatusMeters() const {
+    if (const auto *Values = FindPlayerValues()) return Values->Meters;
+    return Meters;
+}
+
+void UMythicLifeComponent::PublishMeters(const FMythicStatusMeters &Sample) {
+    if (auto *Values = FindPlayerValues()) Values->Meters = Sample;
+    Meters = Sample;
+    OnRep_Meters();
+}
+
+void UMythicLifeComponent::OnRep_Meters() {
+    if (const auto *Defense = AbilitySystemComponent ? AbilitySystemComponent->GetSet<UMythicAttributeSet_Defense>() : nullptr) {
+        if (Defense->BoundLife.Get() == this) Defense->OnBuildupChanged.Broadcast();
     }
 }
 

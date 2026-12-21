@@ -11,6 +11,7 @@
 #include "Components/PrimitiveComponent.h"
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
+#include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -387,6 +388,7 @@ struct FProfile {
             }
         }
         for (const auto *Definition : Registry->GetAllStatuses()) {
+            if (Definition->IncomingBuildupMultiplier.IsValid()) Keys.AddUnique(Definition->IncomingBuildupMultiplier);
             if (Definition->bWorldExposure && !BindExposure(*Definition, Rules)) {
                 UE_LOG(Myth, Error, TEXT("Unsupported Mass world exposure %s"), *Definition->GetName());
             }
@@ -1142,20 +1144,21 @@ struct FApplication {
         }
         bool bHeavy = false;
         if (Gain.IsSet()) {
-            const int32 Index = FDefense::GetBuildupAttributes().IndexOfByKey(Definition.BuildupAttribute);
-            if (Index == INDEX_NONE || !(Gain.GetValue() > 0.f)) return false;
-            auto &Meter = State.Buildups[Index];
-            Meter += Gain.GetValue();
+            if (Definition.Meter >= EMythicStatusMeter::None || (Definition.Meter == EMythicStatusMeter::Stagger) != bPoise) return false;
+            auto &Meter = State.Buildups[static_cast<int32>(Definition.Meter)];
+            const auto &Scale = Definition.IncomingBuildupMultiplier;
             float Threshold = bPoise
                 ? Poise.Threshold(Target.Read(FDefense::GetPoiseAttribute()), Target.Read(FDefense::GetStrengthAttribute()),
                     Target.Read(FDefense::GetArmorAttribute()), State.Strain, Target.Tags)
                 : FDefense::ComputeBuildupThreshold(Source->Read(FOffense::GetStatusThresholdReductionAttribute(), Target.Tags));
             if (Definition.bHardCrowdControl && !bImmune) Threshold *= Trigger.EffectiveThresholdMultiplier;
-            if (Meter < Threshold) {
+            const auto Result = FMythicStatusMeters::Accumulate(Meter, Gain.GetValue(),
+                Scale.IsValid() ? Target.Read(Scale, 1.f) : 1.f, Threshold, bPoise);
+            if (Result == FMythicStatusMeters::EResult::Ignored) return false;
+            if (Result == FMythicStatusMeters::EResult::Building) {
                 if (bPoise) MythicMassRowEvents::RecordForEntity(World, Target.Key.Entity, EMythicMassRowEventKind::Flinch);
                 return false;
             }
-            Meter = bPoise ? 0.f : Meter - Threshold;
             if (bPoise) {
                 bHeavy = UMythicDecisionSettings::Get().Utility.BucklesOnBreak(true, Target.Tags.HasTag(GAS_STATE_EXHAUSTED),
                     Gain.GetValue(), Threshold, Poise.HeavyBand);
@@ -1195,12 +1198,12 @@ void ApplyStatuses(UWorld &World, FCombatant &Target, const FAttack &Source, con
     const auto &Registry = *World.GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
     const FApplication Statuses{World, Target, &Source, Key, Registry, *GetDefault<UMythicCombatSettings>()};
     if (Impact.Force > 0.f) {
-        if (const auto *Break = Registry.FindStatusByBuildupAttribute(FDefense::GetStaggerBuildupAttribute())) {
+        if (const auto *Break = Registry.FindStatusByMeter(EMythicStatusMeter::Stagger)) {
             Statuses.Apply(*Break, 0.f, Impact.Force, true);
         }
     }
     for (const auto &Gain : Impact.Buildups) {
-        if (const auto *Status = Registry.FindStatus(Gain.Status)) Statuses.Apply(*Status, 0.f, Gain.Amount);
+        if (const auto *Status = Registry.FindStatusByMeter(Gain.Meter)) Statuses.Apply(*Status, 0.f, Gain.Amount);
     }
 }
 }

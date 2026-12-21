@@ -30,7 +30,7 @@ bool FMythicStatusProcTest::RunTest(const FString &) {
     for (const auto &Row : Procs) {
         const auto *Owner = Registry->FindStatus(Row.Type);
         if (!TestTrue(TEXT("each row owns a unique roll and a reachable gauge"),
-                      Owner && !Seen.Contains(Row.RollId) && Registry->FindStatusByBuildupAttribute(Row.Buildup) == Owner
+                      Owner && !Seen.Contains(Row.RollId) && Registry->FindStatusByMeter(Row.Meter) == Owner
                       && Captures.RemoveSingle(Row.Chance) == 1 && Captures.RemoveSingle(Row.Resistance) == 1)) return false;
         Seen.Add(Row.RollId);
         auto *Source = Fixture.Combatant();
@@ -64,9 +64,9 @@ bool FMythicStatusProcTest::RunTest(const FString &) {
             return Context->ResolvedDamage.bAccepted;
         };
         if (!TestTrue(*FString::Printf(TEXT("%s can be resisted"), *Row.Type.ToString()), Strike(Combat->MaxStatusResistance)
-            && Target->GetNumericAttribute(Row.Buildup) == 0.f)) return false;
+            && Target->GetSet<UMythicAttributeSet_Defense>()->ReadBuildup(Row.Meter) == 0.f)) return false;
         if (!TestTrue(*FString::Printf(TEXT("%s builds through GAS"), *Row.Type.ToString()), Strike(0.f)
-            && Target->GetNumericAttribute(Row.Buildup) > 0.f)) return false;
+            && Target->GetSet<UMythicAttributeSet_Defense>()->ReadBuildup(Row.Meter) > 0.f)) return false;
     }
     TestTrue(TEXT("every reflected capture is bound to a definition"), Captures.IsEmpty());
     return true;

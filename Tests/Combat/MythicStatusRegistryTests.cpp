@@ -69,7 +69,7 @@ bool FMythicStatusLibraryTest::RunTest(const FString &Parameters) {
     const FString TypePrefix = TEXT("Status.Type.");
     const FString RunePrefix = TEXT("Status.Rune");
     TSet<FGameplayTag> SeenTypes;
-    TArray<FGameplayAttribute> CoveredBuildups;
+    TSet<EMythicStatusMeter> CoveredBuildups;
     int32 DebuffsChecked = 0;
     int32 RuneBuffsExempt = 0;
 
@@ -107,11 +107,11 @@ bool FMythicStatusLibraryTest::RunTest(const FString &Parameters) {
         TestTrue(*FString::Printf(TEXT("%s has a GrantedStateTag"), *Label), Definition->GrantedStateTag.IsValid());
         if (Definition->bWorldExposure) {
             TestTrue(TEXT("world exposure has no weapon, buildup or control roll"), !bRuneBuff
-                && !Definition->OnHitChanceAttribute.IsValid() && !Definition->BuildupAttribute.IsValid()
+                && !Definition->OnHitChanceAttribute.IsValid() && Definition->Meter == EMythicStatusMeter::None
                 && !Definition->bHardCrowdControl && !Definition->ResistanceAttribute.IsValid());
         } else if (!bRuneBuff) {
             TestTrue(*FString::Printf(TEXT("%s has an OnsetCueTag"), *Label), Definition->OnsetCueTag.IsValid());
-            TestTrue(*FString::Printf(TEXT("%s has a BuildupAttribute"), *Label), Definition->BuildupAttribute.IsValid());
+            TestTrue(*FString::Printf(TEXT("%s has a meter"), *Label), Definition->Meter < EMythicStatusMeter::None);
             TestTrue(*FString::Printf(TEXT("%s has a ResistanceAttribute"), *Label), Definition->ResistanceAttribute.IsValid());
         }
         TestFalse(*FString::Printf(TEXT("%s has a display name"), *Label), Definition->DisplayName.IsEmpty());
@@ -134,20 +134,16 @@ bool FMythicStatusLibraryTest::RunTest(const FString &Parameters) {
             TestTrue(*FString::Printf(TEXT("%s reaction has a RequiredTargetTag"), *Label), Reaction.RequiredTargetTag.IsValid());
         }
 
-        if (Definition->BuildupAttribute.IsValid()) {
-            CoveredBuildups.AddUnique(Definition->BuildupAttribute);
+        if (Definition->Meter < EMythicStatusMeter::None) {
+            TestFalse(TEXT("a saved meter has one owner"), CoveredBuildups.Contains(Definition->Meter));
+            CoveredBuildups.Add(Definition->Meter);
         }
     }
-
-    // Every buildup the damage pipeline writes must resolve to a status, or that status silently never fires.
-    const auto PipelineBuildups = UMythicAttributeSet_Defense::GetBuildupAttributes();
-    for (const FGameplayAttribute &Buildup : PipelineBuildups) {
-        TestTrue(*FString::Printf(TEXT("a status covers the %s the damage pipeline feeds"), *Buildup.GetName()), CoveredBuildups.Contains(Buildup));
-    }
+    TestEqual(TEXT("every saved buildup meter has a definition"), CoveredBuildups.Num(), FMythicStatusMeters::Count);
 
     // An exemption that swallowed the debuffs would report the same clean bill as one that matched nothing.
     AddInfo(FString::Printf(TEXT("%d debuffs checked, %d rune buffs exempt"), DebuffsChecked, RuneBuffsExempt));
-    TestTrue(TEXT("every pipeline debuff went through the full check"), DebuffsChecked >= PipelineBuildups.Num());
+    TestTrue(TEXT("every pipeline debuff went through the full check"), DebuffsChecked >= FMythicStatusMeters::Count);
 
     return true;
 }
@@ -189,7 +185,7 @@ bool FMythicStatusRollableTest::RunTest(const FString &Parameters) {
             TestFalse(TEXT("a world exposure does not roll on gear"), Definition->OnHitChanceAttribute.IsValid());
             continue;
         }
-        if (Definition->BuildupAttribute == UMythicAttributeSet_Defense::GetStaggerBuildupAttribute()) {
+        if (Definition->Meter == EMythicStatusMeter::Stagger) {
             TestTrue(TEXT("Poise opposes force"), !Definition->OnHitChanceAttribute.IsValid()
                 && Definition->ResistanceAttribute == UMythicAttributeSet_Defense::GetPoiseAttribute());
             continue;

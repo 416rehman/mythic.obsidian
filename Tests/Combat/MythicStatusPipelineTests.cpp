@@ -17,19 +17,9 @@
 #include "GAS/MythicTags_GAS.h"
 
 namespace {
-// Buildup must arrive as a real effect. Writing the attribute directly skips PostGameplayEffectExecute,
-// which is where the threshold lives, so a direct write can never trigger a status.
-void PushBuildup(UAbilitySystemComponent *ASC, const FGameplayAttribute &Attribute, float Amount) {
-    UGameplayEffect *Effect = NewObject<UGameplayEffect>(GetTransientPackage(), FName(TEXT("Test_StatusBuildup")));
-    Effect->DurationPolicy = EGameplayEffectDurationType::Instant;
-
-    FGameplayModifierInfo Mod;
-    Mod.Attribute = Attribute;
-    Mod.ModifierOp = EGameplayModOp::Additive;
-    Mod.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(Amount));
-    Effect->Modifiers.Add(Mod);
-
-    ASC->ApplyGameplayEffectToSelf(Effect, 1.0f, ASC->MakeEffectContext());
+void PushBuildup(UAbilitySystemComponent *ASC, EMythicStatusMeter Meter, float Amount) {
+    auto *Defense = const_cast<UMythicAttributeSet_Defense *>(ASC->GetSet<UMythicAttributeSet_Defense>());
+    Defense->ReceiveBuildup(Meter, Amount, ASC->MakeEffectContext());
 }
 }
 
@@ -65,7 +55,7 @@ bool FMythicStatusPipelineTest::RunTest(const FString &Parameters) {
     if (!TestNotNull(TEXT("Burn resolves from the registry — an empty registry must fail, not pass quietly"), Burn)) {
         return false;
     }
-    if (!TestTrue(TEXT("Burn has a buildup attribute"), Burn->BuildupAttribute.IsValid())) {
+    if (!TestTrue(TEXT("Burn has a meter"), Burn->Meter == EMythicStatusMeter::Burn)) {
         return false;
     }
 
@@ -83,17 +73,17 @@ bool FMythicStatusPipelineTest::RunTest(const FString &Parameters) {
     TestFalse(TEXT("target starts clean"), ASC->HasMatchingGameplayTag(GAS_DEBUFF_BURNING));
 
     // Below the threshold nothing should land, or the bar means nothing.
-    PushBuildup(ASC, Burn->BuildupAttribute, UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f) * 0.5f);
+    PushBuildup(ASC, Burn->Meter, UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f) * 0.5f);
     TestFalse(TEXT("half a threshold does not apply the status"), ASC->HasMatchingGameplayTag(GAS_DEBUFF_BURNING));
 
     // Crossing it must actually apply the effect, which is the whole chain: threshold, reaction check,
     // Event.ApplyStatus, the effect itself and the granted tag.
-    PushBuildup(ASC, Burn->BuildupAttribute, UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f));
+    PushBuildup(ASC, Burn->Meter, UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f));
     TestTrue(TEXT("crossing the threshold applies the status"), ASC->HasMatchingGameplayTag(GAS_DEBUFF_BURNING));
 
     // Crossing consumes the threshold rather than leaving the meter full, or the status would re-apply forever.
     TestTrue(TEXT("crossing consumes the buildup it spent"),
-             ASC->GetNumericAttribute(Burn->BuildupAttribute) < UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f));
+             ASC->GetSet<UMythicAttributeSet_Defense>()->ReadBuildup(Burn->Meter) < UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f));
 
     // The rolled magnitudes have to reach the effect. Without this the tag still lands and the status does
     // nothing at all, which every other assertion here would happily pass.
@@ -164,11 +154,11 @@ bool FMythicStatusSuppressionTest::RunTest(const FString &Parameters) {
         UMythicAbilitySystemComponent *Immune = MakeTarget();
         Immune->AddLooseGameplayTag(GAS_IMMUNE_HARDCC);
         const float Threshold = UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f);
-        PushBuildup(Immune, Stun->BuildupAttribute, Threshold * 2.0f);
+        PushBuildup(Immune, Stun->Meter, Threshold * 2.0f);
 
         TestFalse(TEXT("hard CC immunity blocks the stun"), Immune->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED));
         TestTrue(TEXT("the blocked stun still consumes its buildup"),
-                 Immune->GetNumericAttribute(Stun->BuildupAttribute) < Threshold * 2.0f);
+                 Immune->GetSet<UMythicAttributeSet_Defense>()->ReadBuildup(Stun->Meter) < Threshold * 2.0f);
     }
 
     // A reaction that suppresses the status must actually stop it landing: Burn onto a poisoned target detonates
@@ -176,7 +166,7 @@ bool FMythicStatusSuppressionTest::RunTest(const FString &Parameters) {
     {
         UMythicAbilitySystemComponent *Poisoned = MakeTarget();
         Poisoned->AddLooseGameplayTag(FGameplayTag::RequestGameplayTag(FName("Status.State.Poisoned"), false));
-        PushBuildup(Poisoned, Burn->BuildupAttribute, UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f) * 2.0f);
+        PushBuildup(Poisoned, Burn->Meter, UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f) * 2.0f);
 
         TestFalse(TEXT("the poison reaction suppresses the burn instead of applying it"),
                   Poisoned->HasMatchingGameplayTag(GAS_DEBUFF_BURNING));
@@ -185,7 +175,7 @@ bool FMythicStatusSuppressionTest::RunTest(const FString &Parameters) {
     // Without the reaction present, the same push must apply normally, or the test above would pass for any reason.
     {
         UMythicAbilitySystemComponent *Plain = MakeTarget();
-        PushBuildup(Plain, Burn->BuildupAttribute, UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f) * 2.0f);
+        PushBuildup(Plain, Burn->Meter, UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f) * 2.0f);
         TestTrue(TEXT("without the reaction the burn lands"), Plain->HasMatchingGameplayTag(GAS_DEBUFF_BURNING));
     }
 

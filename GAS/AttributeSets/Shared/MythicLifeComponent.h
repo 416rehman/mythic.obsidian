@@ -6,6 +6,7 @@
 #include "GameplayEffectExtension.h"
 #include "World/Survival/MythicSurvivalValues.h"
 #include "MassAbilityResourceSample.h"
+#include "MythicStatusMeter.h"
 #include "MythicAttributeSet_Life.h"
 #include "Components/GameFrameworkComponent.h"
 #include "GAS/MythicTags_GAS.h"
@@ -386,6 +387,15 @@ protected:
 
     UPROPERTY(ReplicatedUsing=OnRep_OwnerVitals)
     FMassAbilityResourceSample Shield;
+
+    const FMythicStatusMeters &GetStatusMeters() const;
+    void PublishMeters(const FMythicStatusMeters &Sample);
+
+    UPROPERTY(ReplicatedUsing=OnRep_Meters)
+    FMythicStatusMeters Meters;
+
+    UFUNCTION()
+    void OnRep_Meters();
 
     void PublishSurvival(const FMythicSurvivalValues &Sample);
     UPROPERTY(ReplicatedUsing=OnRep_OwnerVitals)

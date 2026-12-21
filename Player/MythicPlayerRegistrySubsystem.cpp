@@ -174,6 +174,7 @@ void UMythicPlayerRegistrySubsystem::RegisterPlayerEntity(const FMythicEntityPre
         Values.Health = Life->HealthSample;
         Values.Stamina = Life->Stamina;
         Values.Shield = Life->Shield;
+        Values.Meters = Life->Meters;
         Values.Survival = Life->Survival;
         Values.Strain = Life->DetachedStrain;
     }

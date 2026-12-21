@@ -192,7 +192,6 @@ void AMythicNpcHusk::Park() {
     Source.Reset();
     Equipment.Release(false);
     Life->UninitializeFromAbilitySystem();
-    Defense->ClearBuildupDeadlines();
     Combat.Reset(*ASC, GetAttackClass());
     Life->ClearEntityBinding();
     Data = {};

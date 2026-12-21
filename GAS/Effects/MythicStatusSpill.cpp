@@ -36,7 +36,7 @@ void UMythicStatusRegistry::RefreshSource(const FGameplayEffectSpec &Spec, const
 bool UMythicStatusRegistry::ClearCapturedGroups(UMythicAbilitySystemComponent &ASC) {
     if (!ASC.IsOwnerActorAuthoritative()) return false;
     // Removal can synchronously mutate the GAS container. Keep handles, and leave gear, perks and passive grants intact.
-    TArray<FActiveGameplayEffectHandle, TInlineAllocator<static_cast<int32>(FMythicConditionValues::EBuildup::Count)>> Previous;
+    TArray<FActiveGameplayEffectHandle, TInlineAllocator<FMythicStatusMeters::Count>> Previous;
     for (const FActiveGameplayEffect &Effect : &ASC.GetActiveGameplayEffects()) {
         if (IsCapturedStatus(Effect)) Previous.Add(Effect.Handle);
     }

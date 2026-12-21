@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GAS/AttributeSets/Shared/MythicStatusMeter.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "AttributeSet.h"
 #include "GameplayEffectTypes.h"
@@ -33,7 +34,7 @@ enum class EMythicStatusControlOperation : uint8;
 /** The registry resolves each on-hit definition once. Both executions walk these same rows. */
 struct FMythicStatusProc {
     FGameplayTag Type;
-    FGameplayAttribute Buildup;
+    EMythicStatusMeter Meter = EMythicStatusMeter::None;
     FGameplayEffectAttributeCaptureDefinition Chance;
     FGameplayEffectAttributeCaptureDefinition Resistance;
     uint32 RollId = 0;
@@ -78,14 +79,12 @@ public:
                                EGameplayEffectAttributeCaptureSource Side);
     static TConstArrayView<FGameplayAttribute> ProcAttributes(EGameplayEffectAttributeCaptureSource Side);
     static TConstArrayView<FGameplayAttribute> ScalingAttributes();
-    static TConstArrayView<FGameplayAttribute> BuildupAttributes();
 
     /** Returns the canonical definition for a Status.Type.* tag, or null when the tag is not authored. */
     UFUNCTION(BlueprintPure, Category = "Status")
     UMythicStatusEffectDefinition *FindStatus(FGameplayTag StatusType) const;
 
-    // Definition whose buildup attribute matches, used to turn a buildup change back into its status.
-    UMythicStatusEffectDefinition *FindStatusByBuildupAttribute(const FGameplayAttribute &BuildupAttribute) const;
+    UMythicStatusEffectDefinition *FindStatusByMeter(EMythicStatusMeter Meter) const;
 
     /** Returns every canonical authored status for deterministic UI and tooling enumeration. */
     UFUNCTION(BlueprintPure, Category = "Status")
@@ -219,7 +218,7 @@ private:
     TMap<FGameplayTag, TObjectPtr<UMythicStatusEffectDefinition>> StatusByType;
 
     UPROPERTY(Transient)
-    TMap<FGameplayAttribute, TObjectPtr<UMythicStatusEffectDefinition>> StatusByBuildup;
+    TObjectPtr<UMythicStatusEffectDefinition> StatusByMeter[static_cast<int32>(EMythicStatusMeter::None)] = {};
 
     /** Bounded game-instance residency handle for the canonical status icon set used by all HUD surfaces. */
     TSharedPtr<FStreamableHandle> StatusIconResidency;

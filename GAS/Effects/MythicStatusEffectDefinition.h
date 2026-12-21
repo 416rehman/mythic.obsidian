@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GAS/AttributeSets/Shared/MythicStatusMeter.h"
 #include "AttributeSet.h"
 #include "GameplayTagContainer.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
@@ -110,9 +111,13 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
     FGameplayAttribute OnHitChanceAttribute;
 
-    /** Attribute that accumulates buildup until the effective threshold applies this status. */
+    /** Which saved meter receives hits. Direct effects leave this unset. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
-    FGameplayAttribute BuildupAttribute;
+    EMythicStatusMeter Meter = EMythicStatusMeter::None;
+
+    /** Optional armor stat for incoming points. A value of 1 leaves the hit unchanged. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
+    FGameplayAttribute IncomingBuildupMultiplier;
 
     /** GAS resistance from zero to one. Higher resistance rejects more rolls. Stagger uses Poise points here as the threshold for force. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
@@ -146,11 +151,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
     EMythicStatusControlOperation ControlOperation = EMythicStatusControlOperation::Reduction;
 
-    /**
-     * Applier stat added on top of Power-scaled base damage, named by data exactly as BuildupAttribute and
-     * ResistanceAttribute are. This is a Bonus stat, so it is a fraction: 0.4 means +40%. Leave it unset on a
-     * status with no damage band - a stat pointed at a band of zero would validate green and do nothing.
-     */
+    /** Fraction added to Power-scaled damage. A value of 0.4 adds 40%. Leave unset on a status without damage. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
     FGameplayAttribute BonusDamageAttribute;
 

@@ -233,6 +233,7 @@ void EmitPaidDamage(UAbilitySystemComponent &Target, FMythicGameplayEffectContex
                     float ToShield, float ToHealth, FGameplayEffectCustomExecutionOutput &Output,
                     const FMythicDamageOriginRules &Origin, const FMythicPoiseRules &Poise,
                     FGameplayTag Weapon = {}, bool bSecondary = false, TOptional<float> ImpactForce = {}) {
+    Context.PendingBuildups.Reset();
     Context.OwnedShieldAbsorption.Reset();
     Context.SetShieldAbsorbed(ToShield);
     if (ToShield > 0.f) {
@@ -248,10 +249,7 @@ void EmitPaidDamage(UAbilitySystemComponent &Target, FMythicGameplayEffectContex
             const float Force = ImpactForce.IsSet() ? ImpactForce.GetValue()
                 : ResolveBlow(Poise, Target, Context, ToShield + ToHealth, Weapon, bSecondary);
             Context.ResolvedDamage.Force = Force;
-            if (Force > 0.f) {
-                Output.AddOutputModifier(FGameplayModifierEvaluatedData(
-                    UMythicAttributeSet_Defense::GetStaggerBuildupAttribute(), EGameplayModOp::Additive, Force));
-            }
+            if (Force > 0.f) Context.PendingBuildups.Add({EMythicStatusMeter::Stagger, Force});
         }
     }
 }
@@ -665,7 +663,7 @@ bool UMythicDamageApplication::ResolveMassStrike(const UWorld &World, const FMyt
     if (Weather.IsValid() || Result.Intents.Num() > (Result.bCritical ? 1 : 0)) {
         const float AmountPerProc = ComputeBuildupPerProc(Settings.StatusBuildupPerProc, Read(Stats.StatusBuildupMultiplier)) * Share;
         ApplyBuildup(Procs, Result.Intents, Settings, Weather, Rolls, AmountPerProc, Read,
-            [&](const FMythicStatusProc &Proc, float Gain) { Result.Buildups.Add({Proc.Type, Gain}); });
+            [&](const FMythicStatusProc &Proc, float Gain) { Result.Buildups.Add({Proc.Meter, Gain}); });
     }
     if (Origin->bCanStagger && !To.Tags.HasTag(GAS_BUFF_POISE_GRACE)) {
         Result.Force = StrikeForce(Settings.Poise, Result.Payment.Total, Weapon.WeaponClassTag, Strike.Source.bSecondary,
@@ -763,12 +761,8 @@ bool ExecuteMassStrike(UAbilitySystemComponent &Target, const FGameplayEffectSpe
     Context.ResolvedDamage.Direction = MythicCombat::Travel(Trace).GetSafeNormal();
     EmitPaidDamage(Target, Context, Impact.Payment.Shield, Impact.Payment.Health(), Output,
         Settings.DamageOrigins.FindChecked(Attack.Origin), Settings.Poise, {}, Attack.bSecondary, Impact.Force);
-    const auto *Registry = World.GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
-    for (const auto &Gain : Impact.Buildups) {
-        if (const auto *Effect = Registry->FindStatus(Gain.Status)) {
-            Output.AddOutputModifier(FGameplayModifierEvaluatedData(Effect->BuildupAttribute, EGameplayModOp::Additive, Gain.Amount));
-        }
-    }
+    if (Impact.Payment.Total > 0.f) Context.PendingBuildups.Append(Impact.Buildups);
+    else if (!Impact.Buildups.IsEmpty()) UMythicAttributeSet_Defense::ReceiveBuildups(Target, Impact.Buildups, Spec.GetContext());
     return true;
 }
 }
@@ -1057,8 +1051,13 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
             return Resistance;
         },
         [&](const FMythicStatusProc &Proc, float Amount) {
-            OutExecutionOutput.AddOutputModifier(FGameplayModifierEvaluatedData(Proc.Buildup, EGameplayModOp::Additive, Amount));
+            MythicContext->PendingBuildups.Add({Proc.Meter, Amount});
         });
+    if (ToShield <= 0.f && ToHealth <= 0.f && !MythicContext->PendingBuildups.IsEmpty()) {
+        // A status-only attack emits no damage modifier, so Life has no settlement callback.
+        const auto Gains = MoveTemp(MythicContext->PendingBuildups);
+        UMythicAttributeSet_Defense::ReceiveBuildups(*TargetASC, Gains, Spec->GetContext());
+    }
     if (bAnyStatusResisted) {
         if (UMythicAbilitySystemComponent *TargetMythicASC = Cast<UMythicAbilitySystemComponent>(TargetASC)) {
             FGameplayCueParameters CueParams;

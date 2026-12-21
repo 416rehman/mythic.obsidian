@@ -315,8 +315,8 @@ bool FMythicMovementHandoffTest::RunTest(const FString &) {
     if (!TestNotNull(TEXT("A moving guard accepts effects"), Husk)) return false;
     const auto Speed = [&] { return Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Entity).TopSpeed(); };
     const float FullSpeed = Speed();
-    const auto *Slow = Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetSlowBuildupAttribute());
-    const auto *Stun = Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetStunBuildupAttribute());
+    const auto *Slow = Registry->FindStatusByMeter(EMythicStatusMeter::Slow);
+    const auto *Stun = Registry->FindStatusByMeter(EMythicStatusMeter::Stun);
     const auto *Combat = GetDefault<UMythicCombatSettings>();
     if (!TestTrue(TEXT("GAS slows the guard"), Registry->ApplyStatusEffect(Husk->GetAbilitySystemComponent(),
             Slow, Husk, Husk, Combat->MaxStatusDurationSeconds) && Speed() > 0.f && Speed() < FullSpeed)) return false;
@@ -751,7 +751,7 @@ bool ExerciseMassAreaSkill(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixt
 
     auto *ASC = Fixture.Player->GetMythicAbilitySystemComponent();
     auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    const auto *Poison = Registry ? Registry->FindStatusByMeter(EMythicStatusMeter::Poison) : nullptr;
     if (!ASC || !Poison) return false;
     const auto Handle = ASC->GiveAbility(FGameplayAbilitySpec(UMythicGA_Skill::StaticClass(), 1));
     const auto *Granted = ASC->FindAbilitySpecFromHandle(Handle);
@@ -1112,7 +1112,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
             Manager.DoesEntityHaveElement<FMythicDeadTag>(Rival))) return false;
 
     auto *Statuses = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Poison = Statuses ? Statuses->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    const auto *Poison = Statuses ? Statuses->FindStatusByMeter(EMythicStatusMeter::Poison) : nullptr;
     if (!Poison) return false;
     const auto &Empty = FGameplayTagContainer::EmptyContainer;
     const auto Read = [](const FGameplayAttribute &, const FGameplayTagContainer &) { return 1.f; };
@@ -2059,7 +2059,7 @@ bool FMythicConditionHandoffTest::RunTest(const FString &) {
     auto Context = Attacker->MakeEffectContext();
     FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
     const auto *Registry = Fixture.World->GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
-    const auto *PoisonStatus = Registry ? Registry->FindStatusByBuildupAttribute(Defense->GetPoisonBuildupAttribute()) : nullptr;
+    const auto *PoisonStatus = Registry ? Registry->FindStatusByMeter(EMythicStatusMeter::Poison) : nullptr;
     if (!TestNotNull(TEXT("the shipped poison buildup is bound"), PoisonStatus)) return false;
     UMythicGameplayEffectContextLibrary::SetStatusIntent(Context, PoisonStatus->StatusType, true);
     const auto Hit = Attacker->MakeOutgoingSpec(MythicWeaponDamage::GetApplicationEffectClass(), 1.f, Context);
@@ -2067,7 +2067,7 @@ bool FMythicConditionHandoffTest::RunTest(const FString &) {
     Attacker->ApplyGameplayEffectSpecToTarget(*Hit.Data, ASC);
     const float Health = Life->GetHealth();
     const float Stamina = Vitals->GetCurrentStamina();
-    const float Poison = Defense->GetPoisonBuildup();
+    const float Poison = Defense->ReadBuildup(EMythicStatusMeter::Poison);
     const float Strain = Living->ReadRecentEncounterStrain(*Target);
     if (!TestTrue(TEXT("a real hit creates a wound and strain for both participants"),
             Health > 0.f && Health < Life->GetMaxHealth() && Strain > 0.f && Living->ReadRecentEncounterStrain(*Source) > 0.f)) return false;
@@ -2107,7 +2107,7 @@ bool FMythicConditionHandoffTest::RunTest(const FString &) {
     TestEqual(TEXT("health advances by the GAS rate"), ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(), ExpectedHealth, UE_KINDA_SMALL_NUMBER);
     TestEqual(TEXT("stamina advances without an offscreen tick"), Vitals->GetCurrentStamina(), ExpectedStamina, UE_KINDA_SMALL_NUMBER);
     TestEqual(TEXT("strain advances on Clock time"), Living->ReadRecentEncounterStrain(*Restored), ExpectedStrain, UE_KINDA_SMALL_NUMBER);
-    TestEqual(TEXT("buildup decays without a second proc"), ASC->GetSet<UMythicAttributeSet_Defense>()->GetPoisonBuildup(), ExpectedPoison, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("buildup decays without a second proc"), ASC->GetSet<UMythicAttributeSet_Defense>()->ReadBuildup(EMythicStatusMeter::Poison), ExpectedPoison, UE_KINDA_SMALL_NUMBER);
     TestEqual(TEXT("restoring a wound does not deal another hit"), Hits, 0);
     return true;
 }
@@ -2403,7 +2403,7 @@ bool FMythicStatusClockTest::RunTest(const FString &) {
     if (!Fixture.Open(*this)) return false;
     auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
     auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    const auto *Poison = Registry ? Registry->FindStatusByMeter(EMythicStatusMeter::Poison) : nullptr;
     if (!Clock || !Poison || !Poison->EffectToApply) return false;
     const auto *Effect = Poison->EffectToApply.GetDefaultObject();
     const double Period = Effect->Period.GetValueAtLevel(1.f);
@@ -2478,7 +2478,7 @@ bool FMythicStatusCheckpointBoundaryTest::RunTest(const FString &) {
     auto *Living = Fixture.Living;
     auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
     auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    const auto *Poison = Registry ? Registry->FindStatusByMeter(EMythicStatusMeter::Poison) : nullptr;
     if (!Clock || !Poison || !Poison->EffectToApply) return false;
     const double Period = Poison->EffectToApply.GetDefaultObject()->Period.GetValueAtLevel(1.f);
     if (!TestTrue(TEXT("shipped poison has a scheduled pulse"), Period > 0.)) return false;
@@ -2540,7 +2540,7 @@ bool FMythicStatusHandoffTest::RunTest(const FString &) {
     if (!Fixture.Open(*this)) return false;
     auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
     auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    const auto *Poison = Registry ? Registry->FindStatusByMeter(EMythicStatusMeter::Poison) : nullptr;
     if (!Clock || !Poison || !Poison->EffectToApply) return false;
     Clock->SetPaused(true);
     const auto Fighter = Fixture.Create(MythicTestIdentity::GuardRole());
@@ -2652,7 +2652,7 @@ bool FMythicStatusShieldTest::RunTest(const FString &) {
     if (!Fixture.Open(*this)) return false;
     auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
     auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    const auto *Poison = Registry ? Registry->FindStatusByMeter(EMythicStatusMeter::Poison) : nullptr;
     if (!Clock || !Poison || !Poison->EffectToApply) return false;
     Clock->SetPaused(true);
     const auto Fighter = Fixture.Create(MythicTestIdentity::GuardRole());
@@ -2731,7 +2731,7 @@ bool FMythicStatusLinkTest::RunTest(const FString &) {
     FMythicPoolTestWorld Fixture;
     if (!Fixture.Open(*this)) return false;
     auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    const auto *Poison = Registry ? Registry->FindStatusByMeter(EMythicStatusMeter::Poison) : nullptr;
     const auto Rival = Fixture.Create(MythicTestIdentity::BanditRole());
     const auto Other = Fixture.Create(MythicTestIdentity::BanditRole());
     auto *Caster = Fixture.Host(Rival);
@@ -2772,7 +2772,7 @@ bool FMythicStatusSourcePoolTest::RunTest(const FString &) {
     FMythicPoolTestWorld Fixture;
     if (!Fixture.Open(*this)) return false;
     auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    const auto *Poison = Registry ? Registry->FindStatusByMeter(EMythicStatusMeter::Poison) : nullptr;
     if (!Poison || !Poison->EffectToApply || Poison->EffectToApply.GetDefaultObject()->StackLimitCount < 2) return false;
     const auto Guard = Fixture.Create(MythicTestIdentity::GuardRole());
     const auto Rival = Fixture.Create(MythicTestIdentity::BanditRole());
@@ -2821,9 +2821,8 @@ bool ExerciseStatusDeadline(FAutomationTestBase &Test, FMythicPoolTestWorld &Fix
     const bool bBleed = Scenario == EDeadlineCase::Bleed;
     auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
     auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
-    const auto &Meter = bBleed ? UMythicAttributeSet_Defense::GetBleedBuildupAttribute()
-                               : UMythicAttributeSet_Defense::GetPoisonBuildupAttribute();
-    const auto *Status = Registry ? Registry->FindStatusByBuildupAttribute(Meter) : nullptr;
+    const auto Meter = bBleed ? EMythicStatusMeter::Bleed : EMythicStatusMeter::Poison;
+    const auto *Status = Registry ? Registry->FindStatusByMeter(Meter) : nullptr;
     if (!Clock || !Status || !Status->EffectToApply) return false;
     Clock->SetPaused(true);
     const auto Provenance = EMythicEntityIdentityProvenance::AuthoredNPC;
@@ -3086,7 +3085,7 @@ bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
     Wound.Shield.Value = Wound.MaxShield / 2.f;
     Wound.Needs.Nourishment.Value /= 2.f;
     Wound.Needs.Hydration.Value /= 2.f;
-    const auto *Poison = Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute());
+    const auto *Poison = Registry->FindStatusByMeter(EMythicStatusMeter::Poison);
     const auto Rival = Fixture.Create(MythicTestIdentity::BanditRole());
     auto *Source = Fixture.Host(Rival, EMythicHuskDemand::Hit);
     if (!Poison || !Source || !Wound.Restore(*ASC)) return false;
@@ -3101,8 +3100,8 @@ bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
     Context->SetReactions(Path);
     if (!Registry->ApplyStatusEffect(ASC, Poison, Source, Source, 0.f, Cast)) return false;
     auto *ControlState = const_cast<Defense *>(ASC->GetSet<Defense>());
-    const auto *Freeze = Registry->FindStatusByBuildupAttribute(Defense::GetFreezeBuildupAttribute());
-    const auto *Stun = Registry->FindStatusByBuildupAttribute(Defense::GetStunBuildupAttribute());
+    const auto *Freeze = Registry->FindStatusByMeter(EMythicStatusMeter::Freeze);
+    const auto *Stun = Registry->FindStatusByMeter(EMythicStatusMeter::Stun);
     if (!TestTrue(TEXT("The status library declares two hard controls"),
         ControlState && Freeze && Stun && Freeze->bHardCrowdControl && Stun->bHardCrowdControl)) return false;
     const auto Controls = FMythicCrowdControlRules::ConfigForTier(GetDefault<UMythicCombatSettings>()->CcEscalationByTier, INDEX_NONE);

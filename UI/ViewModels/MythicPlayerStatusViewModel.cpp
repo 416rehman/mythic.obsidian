@@ -108,7 +108,6 @@ void UMythicPlayerStatusViewModel::BuildStatusBadges(UAbilitySystemComponent *In
     StatusBadges.Reset();
     bProjectingBuildup = false;
     BadgeBoundTags.Reset();
-    BadgeBoundAttributes.Reset();
 
     const UWorld *World = InASC ? InASC->GetWorld() : nullptr;
     const UGameInstance *GameInstance = World ? World->GetGameInstance() : nullptr;
@@ -123,9 +122,9 @@ void UMythicPlayerStatusViewModel::BuildStatusBadges(UAbilitySystemComponent *In
         return A.StatusType.ToString() < B.StatusType.ToString();
     });
 
-    const auto *Defense = InASC->GetSet<UMythicAttributeSet_Defense>();
-    const double Now = UMythicClockSubsystem::Now(*World);
-    const float Threshold = UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.f);
+    if (const auto *Defense = InASC->GetSet<UMythicAttributeSet_Defense>()) {
+        Defense->OnBuildupChanged.AddUObject(this, &ThisClass::RefreshBuildups, true);
+    }
     for (const UMythicStatusEffectDefinition *Definition : Definitions) {
         if (!Definition || !Definition->StatusType.IsValid()) {
             continue;
@@ -137,27 +136,17 @@ void UMythicPlayerStatusViewModel::BuildStatusBadges(UAbilitySystemComponent *In
         Entry.Description = Definition->Description;
         Entry.Icon = Definition->Icon;
         Entry.DisplayColor = Definition->DisplayColor;
-        Entry.bActive = Definition->GrantedStateTag.IsValid() && InASC->HasMatchingGameplayTag(Definition->GrantedStateTag);
-        if (Defense && Definition->BuildupAttribute.IsValid()) {
-            Entry.BuildupIndex = Defense->GetBuildupAttributes().IndexOfByKey(Definition->BuildupAttribute);
-            if (Threshold > 0.f) Entry.BuildupFraction = FMath::Min(1.f, Defense->ReadBuildupAt(Entry.BuildupIndex, Now) / Threshold);
-            bProjectingBuildup |= Entry.BuildupFraction > 0.f;
-        }
+        Entry.bActive = Definition->GrantedStateTag.IsValid() && InASC->GetOwnedGameplayTags().HasTagExact(Definition->GrantedStateTag);
+        Entry.Meter = Definition->Meter;
         StatusBadges.Add(Entry);
 
         if (Definition->GrantedStateTag.IsValid()) {
             BadgeBoundTags.Add(Definition->GrantedStateTag);
-            InASC->RegisterGameplayTagEvent(Definition->GrantedStateTag, EGameplayTagEventType::NewOrRemoved)
+            InASC->RegisterGameplayTagEvent(Definition->GrantedStateTag, EGameplayTagEventType::AnyCountChange)
                  .AddUObject(this, &UMythicPlayerStatusViewModel::HandleBadgeTagChanged);
         }
-        if (Definition->BuildupAttribute.IsValid()) {
-            BadgeBoundAttributes.Add(Definition->BuildupAttribute);
-            InASC->GetGameplayAttributeValueChangeDelegate(Definition->BuildupAttribute)
-                 .AddUObject(this, &UMythicPlayerStatusViewModel::HandleBadgeAttributeChanged);
-        }
     }
-
-    UE_MVVM_BROADCAST_FIELD_VALUE_CHANGED(StatusBadges);
+    RefreshBuildups(true);
 }
 
 void UMythicPlayerStatusViewModel::HandleVitalRateChanged() {
@@ -191,54 +180,44 @@ bool UMythicPlayerStatusViewModel::ProjectVitals() {
 }
 
 bool UMythicPlayerStatusViewModel::ProjectBuildups() {
-    if (!bProjectingBuildup || GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond <= 0.f) return false;
+    if (!bProjectingBuildup) return false;
+    RefreshBuildups(false);
+    return bProjectingBuildup;
+}
+
+void UMythicPlayerStatusViewModel::RefreshBuildups(bool bIncludeEmpty) {
     const auto *Component = ASC.Get();
     const auto *Defense = Component ? Component->GetSet<UMythicAttributeSet_Defense>() : nullptr;
-    const float Threshold = UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.f);
-    if (!Defense || !Component->GetWorld() || Threshold <= 0.f) return false;
-    const double Now = UMythicClockSubsystem::Now(*Component->GetWorld());
+    const auto *Meters = Defense ? Defense->GetMeters() : nullptr;
     bProjectingBuildup = false;
-    bool bChanged = false;
+    const auto *World = Component ? Component->GetWorld() : nullptr;
+    const double Now = World ? UMythicClockSubsystem::Now(*World) : 0.;
+    bool bChanged = bIncludeEmpty;
     for (auto &Entry : StatusBadges) {
-        if (Entry.BuildupIndex == INDEX_NONE || Entry.BuildupFraction <= 0.f) continue;
-        const float Fraction = FMath::Min(1.f, Defense->ReadBuildupAt(Entry.BuildupIndex, Now) / Threshold);
+        if (Entry.Meter >= EMythicStatusMeter::None || (!bIncludeEmpty && Entry.BuildupFraction <= 0.f)) continue;
+        const auto Sample = Meters && World ? Meters->Samples[static_cast<int32>(Entry.Meter)] : FMassAbilityResourceSample{};
+        const float Fraction = Sample.Maximum > 0.f ? Sample.Read(Now) / Sample.Maximum : 0.f;
         bChanged |= Fraction != Entry.BuildupFraction;
-        bProjectingBuildup |= Fraction > 0.f;
+        bProjectingBuildup |= Fraction > 0.f && Sample.PerSecond < 0.f;
         Entry.BuildupFraction = Fraction;
     }
     if (bChanged) {
         UE_MVVM_BROADCAST_FIELD_VALUE_CHANGED(StatusBadges);
     }
-    return bProjectingBuildup;
 }
 
 void UMythicPlayerStatusViewModel::HandleBadgeTagChanged(const FGameplayTag Tag, int32 NewCount) {
+    // A child such as stagger also changes the stun count. Show only the conditions actually granted.
+    const bool bActive = NewCount > 0 && ASC.IsValid() && ASC->GetOwnedGameplayTags().HasTagExact(Tag);
     bool bChanged = false;
     for (FMythicStatusBadgeEntry &Entry : StatusBadges) {
-        if (Entry.GrantedStateTag == Tag && Entry.bActive != (NewCount > 0)) {
-            Entry.bActive = NewCount > 0;
+        if (Entry.GrantedStateTag == Tag && Entry.bActive != bActive) {
+            Entry.bActive = bActive;
             bChanged = true;
         }
     }
     if (bChanged) {
         UE_MVVM_BROADCAST_FIELD_VALUE_CHANGED(StatusBadges);
-    }
-}
-
-void UMythicPlayerStatusViewModel::HandleBadgeAttributeChanged(const FOnAttributeChangeData &Data) {
-    const int32 Index = UMythicAttributeSet_Defense::GetBuildupAttributes().IndexOfByKey(Data.Attribute);
-    const float Threshold = UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.f);
-    if (Index == INDEX_NONE || Threshold <= 0.f) return;
-
-    // GAS can publish the new raw sample before PostGameplayEffectExecute stamps its new deadline.
-    const float Fraction = FMath::Clamp(Data.NewValue / Threshold, 0.f, 1.f);
-    for (auto &Entry : StatusBadges) {
-        if (Entry.BuildupIndex == Index) {
-            bProjectingBuildup |= Fraction > 0.f;
-            Entry.BuildupFraction = Fraction;
-            UE_MVVM_BROADCAST_FIELD_VALUE_CHANGED(StatusBadges);
-            return;
-        }
     }
 }
 
@@ -277,13 +256,10 @@ void UMythicPlayerStatusViewModel::Unbind() {
         }
     }
     for (const FGameplayTag &Tag : BadgeBoundTags) {
-        A->RegisterGameplayTagEvent(Tag, EGameplayTagEventType::NewOrRemoved).RemoveAll(this);
+        A->RegisterGameplayTagEvent(Tag, EGameplayTagEventType::AnyCountChange).RemoveAll(this);
     }
-    for (const FGameplayAttribute &Attribute : BadgeBoundAttributes) {
-        A->GetGameplayAttributeValueChangeDelegate(Attribute).RemoveAll(this);
-    }
+    if (const auto *Defense = A->GetSet<UMythicAttributeSet_Defense>()) Defense->OnBuildupChanged.RemoveAll(this);
     BadgeBoundTags.Reset();
-    BadgeBoundAttributes.Reset();
 
     ASC = nullptr;
 }

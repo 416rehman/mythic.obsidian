@@ -156,7 +156,7 @@ void CheckPeriodicWear(FAutomationTestBase &Test, AMythicPlayerState &Player, TC
     auto *ASC = Player.GetMythicAbilitySystemComponent();
     auto *Life = UMythicLifeComponent::FindHealthComponent(ASC->GetAvatarActor());
     auto *Registry = World->GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    const auto *Poison = Registry ? Registry->FindStatusByMeter(EMythicStatusMeter::Poison) : nullptr;
     if (!Test.TestTrue(TEXT("resident poison, Clock and the equipped player are ready"),
             Poison && Poison->EffectToApply && Clock && Life && !Gear.IsEmpty())) return;
     TArray<int32> Before;

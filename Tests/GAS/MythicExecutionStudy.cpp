@@ -4,7 +4,6 @@
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/Effects/MythicBuildupExpiry.h"
 #include "GAS/Effects/MythicRestoreCondition.h"
 #include "GameplayEffectAggregator.h"
 #include "MassAbilities/Execution.h"
@@ -73,11 +72,8 @@ struct FCondition {
         auto Spec = ASC.MakeOutgoingSpec(UMythicGE_RestoreCondition::StaticClass(), 1.f, ASC.MakeEffectContext());
         if (!Spec.IsValid()) return false;
         Writes.Reset();
-        const float Amount = GetDefault<UMythicCombatSettings>()->StatusBuildupPerProc;
-        const auto Gauges = UMythicAttributeSet_Defense::GetBuildupAttributes();
         for (int32 I = 0; I < Keys.Num(); ++I) {
-            const int32 Gauge = Gauges.IndexOfByKey(Keys[I]);
-            const float Value = Gauge != INDEX_NONE ? Amount * Gauge / Gauges.Num() : .5f;
+            const float Value = .5f * (I + 1);
             Spec.Data->SetSetByCallerMagnitude(Keys[I].GetUProperty()->GetFName(), Value);
             Writes.Add({I, EModifierOp::Override, Value});
         }
@@ -97,30 +93,24 @@ struct FCondition {
         return Needs.Adjust(0., {Portion}, Result) && Test.TestEqual(TEXT("another meal cannot overfill the gauge"), Result.Nourishment, Capacity);
     }
 
-    bool Expire(FAutomationTestBase &Test, UAbilitySystemComponent &ASC, UMythicClockSubsystem &Clock) {
-        const auto Gauges = UMythicAttributeSet_Defense::GetBuildupAttributes();
-        const float Decay = GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond;
-        if (Gauges.Num() < 3 || Decay <= 0.f) return false;
-        const double Start = Clock.GetWorldTime();
-        TArray<double> Ends;
-        for (const auto &Key : Gauges) {
-            const int32 Slot = Keys.IndexOfByKey(Key);
-            if (Slot == INDEX_NONE) return false;
-            const float Amount = Values[Slot].Current;
-            Ends.Add(Amount > 0.f ? Start + double(Amount) / Decay : 0.);
-        }
-        for (double Time : {Start, Ends[1], Ends.Last() + (Ends.Last() - Start)}) {
-            Clock.Restore(Time);
-            ASC.GetWorld()->Tick(LEVELTICK_All, 0.f);
-            Writes.Reset();
-            for (int32 I = 0; I < Ends.Num(); ++I) {
-                if (!UMythicBuildupExpiry::IsDue(Ends[I], Clock.GetWorldTime())) continue;
-                Writes.Add({Keys.IndexOfByKey(Gauges[I]), EModifierOp::Override, 0.f});
-                Ends[I] = 0.;
+    static bool CheckDecay(FAutomationTestBase &Test) {
+        const auto &Settings = *GetDefault<UMythicCombatSettings>();
+        const float Decay = Settings.StatusBuildupDecayPerSecond;
+        const float PerProc = Settings.StatusBuildupPerProc;
+        if (Decay <= 0.f || PerProc <= 0.f) return false;
+        FMythicStatusMeters Meters;
+        const double Start = 100.;
+        for (int32 I = 0; I < FMythicStatusMeters::Count; ++I) {
+            const auto Meter = static_cast<EMythicStatusMeter>(I);
+            const float Points = PerProc * I;
+            Meters.Write(Meter, Points, Start, Decay, Settings.StatusBuildupThreshold);
+            for (float Delta : {0.f, PerProc / Decay, Points * 2.f / Decay}) {
+                const float Expected = UMythicAttributeSet_Defense::ComputeBuildupAfterDecay(Points, Decay, Delta);
+                if (!Test.TestEqual(TEXT("player sample matches NPC decay"), Meters.Read(Meter, Start + Delta),
+                                    Expected, UE_KINDA_SMALL_NUMBER)) return false;
             }
-            if (!Check(Test, ASC)) return false;
         }
-        return Test.TestTrue(TEXT("Every due gauge settled"), Writes.Num() == Gauges.Num() - 2);
+        return true;
     }
 };
 }
@@ -145,7 +135,7 @@ bool FMythicExecutionStudy::RunTest(const FString &) {
         && TestTrue(TEXT("Restorable attributes"), Condition.Compile(*ASC))
         && TestTrue(TEXT("Full condition"), Condition.Restore(*this, *ASC))
         && TestTrue(TEXT("Meal uses current maximum"), Condition.Eat(*this, *ASC))
-        && TestTrue(TEXT("Buildup through a hitch"), Condition.Expire(*this, *ASC, *Clock));
+        && TestTrue(TEXT("Buildup through a hitch"), Condition.CheckDecay(*this));
 }
 
 #endif

@@ -19,8 +19,8 @@ bool FMythicStaggerKeepsStun::RunTest(const FString &) {
     FAbilityCombatFixture Fixture;
     const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
     if (!TestNotNull(TEXT("shipped status registry"), Registry)) return false;
-    const auto *Stun = Registry->FindStatusByBuildupAttribute(Defense::GetStunBuildupAttribute());
-    const auto *Stagger = Registry->FindStatusByBuildupAttribute(Defense::GetStaggerBuildupAttribute());
+    const auto *Stun = Registry->FindStatusByMeter(EMythicStatusMeter::Stun);
+    const auto *Stagger = Registry->FindStatusByMeter(EMythicStatusMeter::Stagger);
     const auto *Grace = Registry->FindStatus(GAS_STATUS_POISE_GRACE);
     if (!TestTrue(TEXT("the library binds separate stance and control statuses"), Stun && Stagger && Grace
         && Stagger->StatusType == GAS_STATUS_STAGGER && Stagger->bHardCrowdControl && !Grace->bHardCrowdControl
@@ -78,7 +78,7 @@ bool FMythicStaggerKeepsStun::RunTest(const FString &) {
         if (!TestTrue(TEXT("every hit pays damage without chaining another break"), Strike()
             && !Target->HasMatchingGameplayTag(GAS_DEBUFF_STAGGER))) return false;
     }
-    TestEqual(TEXT("grace banks no hidden force"), Target->GetNumericAttribute(Defense::GetStaggerBuildupAttribute()), 0.f);
+    TestEqual(TEXT("grace banks no hidden force"), Target->GetSet<Defense>()->ReadBuildup(EMythicStatusMeter::Stagger), 0.f);
     if (!TestTrue(TEXT("the independent effects expire"), Expire(Stun) && Expire(Grace))) return false;
     TestFalse(TEXT("control releases at the real stun's end"), Target->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED));
     auto Immune = Target->MakeOutgoingSpec(UMythicGE_CCImmune::StaticClass(), 1.f, Target->MakeEffectContext());
@@ -88,10 +88,10 @@ bool FMythicStaggerKeepsStun::RunTest(const FString &) {
     if (!TestTrue(TEXT("hard control immunity is active"), Target->HasMatchingGameplayTag(GAS_IMMUNE_HARDCC))) return false;
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), Combat->MinChipDamage);
     TestTrue(TEXT("an immune target still loses poise"), Strike()
-        && Target->GetNumericAttribute(Defense::GetStaggerBuildupAttribute()) > 0.f);
+        && Target->GetSet<Defense>()->ReadBuildup(EMythicStatusMeter::Stagger) > 0.f);
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), Heavy);
     TestTrue(TEXT("immune break pays force and never staggers"), Strike()
-        && Target->GetNumericAttribute(Defense::GetStaggerBuildupAttribute()) == 0.f
+        && Target->GetSet<Defense>()->ReadBuildup(EMythicStatusMeter::Stagger) == 0.f
         && !Target->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED));
     return true;
 }

@@ -543,7 +543,9 @@ bool FMythicPressureSnapshotCacheInvalidationTest::RunTest(
     if (!Vitals->TrySpendStamina(60.f)) return false;
     Vitals->AddEncounterStrain(0.4f, UMythicClockSubsystem::Now(*World));
     if (!Vitals->AdjustNeeds({-40.f})) return false;
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetBurnBuildupAttribute(), 15.0f);
+    auto *Meters = const_cast<UMythicAttributeSet_Defense *>(ASC->GetSet<UMythicAttributeSet_Defense>());
+    Meters->ReceiveBuildup(EMythicStatusMeter::Burn, 15.f, ASC->MakeEffectContext());
+    TestTrue(TEXT("the impact filled the burn meter"), Meters->ReadBuildup(EMythicStatusMeter::Burn) > 0.f);
     TestTrue(TEXT("volatile vital and buildup updates preserve the pressure cache"),
              ASC->IsPressureSnapshotCacheValid());
 

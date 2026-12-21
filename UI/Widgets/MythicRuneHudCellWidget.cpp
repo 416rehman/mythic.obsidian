@@ -17,9 +17,6 @@ void UMythicRuneHudCellWidget::NativeOnInitialized() {
             Child->SetVisibility(ESlateVisibility::Collapsed);
         }
     }
-    if (Radial) {
-        RadialMaterial = Radial->GetDynamicMaterial();
-    }
 }
 
 const FLinearColor &UMythicRuneHudCellWidget::TintFor(EMythicRuneHudState State) const {
@@ -33,31 +30,37 @@ const FLinearColor &UMythicRuneHudCellWidget::TintFor(EMythicRuneHudState State)
     }
 }
 
-void UMythicRuneHudCellWidget::SetEntry(const FMythicRuneBadgeEntry &Entry) {
+void UMythicRuneHudCellWidget::SetArtwork(const TSoftObjectPtr<UTexture2D> &Texture, const FLinearColor &Tint, bool bShowRing) {
     if (Icon) {
-        const FSoftObjectPath IconPath = Entry.Icon.ToSoftObjectPath();
+        const FSoftObjectPath IconPath = Texture.ToSoftObjectPath();
         if (IconPath != ShownIcon) {
             ShownIcon = IconPath;
-            // An empty brush paints a white quad, so a rune with no art shows nothing rather than a blank plate.
+            // An empty brush paints a white quad.
             if (IconPath.IsNull()) {
                 Icon->SetVisibility(ESlateVisibility::Collapsed);
             }
             else {
-                Icon->SetBrushFromSoftTexture(Entry.Icon, false);
+                Icon->SetBrushFromSoftTexture(Texture, false);
                 Icon->SetVisibility(ESlateVisibility::HitTestInvisible);
             }
         }
-        if (ShownState != Entry.State) {
-            Icon->SetColorAndOpacity(TintFor(Entry.State));
+        if (Icon->GetColorAndOpacity() != Tint) {
+            Icon->SetColorAndOpacity(Tint);
         }
     }
-    ShownState = Entry.State;
-
-    bTimed = Entry.EndTimeSeconds > 0.0;
-    if (Radial) {
-        Radial->SetVisibility(bTimed ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    if (Radial && bHasRing != bShowRing) {
+        bHasRing = bShowRing;
+        Radial->SetVisibility(bHasRing ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     }
+}
 
+void UMythicRuneHudCellWidget::SetStatus(const FMythicStatusBadgeEntry &Entry) {
+    SetArtwork(Entry.Icon, Entry.bActive ? ActiveTint : CooldownTint, true);
+    SetProgress(Entry.bActive ? 1.f : Entry.BuildupFraction);
+}
+
+void UMythicRuneHudCellWidget::SetEntry(const FMythicRuneBadgeEntry &Entry) {
+    SetArtwork(Entry.Icon, TintFor(Entry.State), Entry.EndTimeSeconds > 0.0);
     if (Stacks && ShownStacks != Entry.Stacks) {
         ShownStacks = Entry.Stacks;
         if (Entry.Stacks > 0) {
@@ -71,22 +74,23 @@ void UMythicRuneHudCellWidget::SetEntry(const FMythicRuneBadgeEntry &Entry) {
 }
 
 void UMythicRuneHudCellWidget::SetProgress(float Progress) {
-    if (!bTimed) {
+    if (!bHasRing || Progress == ShownProgress) {
         return;
     }
     if (!RadialMaterial && Radial) {
         RadialMaterial = Radial->GetDynamicMaterial();
     }
     if (RadialMaterial) {
+        ShownProgress = Progress;
         RadialMaterial->SetScalarParameterValue(RuneCell_Progress, FMath::Clamp(Progress, 0.0f, 1.0f));
     }
 }
 
 void UMythicRuneHudCellWidget::Clear() {
     ShownIcon.Reset();
-    ShownState = EMythicRuneHudState::Hidden;
+    ShownProgress = -1.f;
     ShownStacks = INDEX_NONE;
-    bTimed = false;
+    bHasRing = false;
     SetTicking(false);
     for (UWidget *Child : {static_cast<UWidget *>(Icon.Get()), static_cast<UWidget *>(Radial.Get()), static_cast<UWidget *>(Stacks.Get())}) {
         if (Child) {
@@ -97,6 +101,6 @@ void UMythicRuneHudCellWidget::Clear() {
 
 void UMythicRuneHudCellWidget::SetTicking(bool bTicking) {
     if (Radial) {
-        Radial->ForceVolatile(bTicking && bTimed);
+        Radial->ForceVolatile(bTicking && bHasRing);
     }
 }

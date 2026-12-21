@@ -3,6 +3,7 @@
 #pragma once
 
 #include "GameplayEffectTypes.h"
+#include "GAS/AttributeSets/Shared/MythicStatusMeter.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "MythicAbilitySourceInterface.h"
@@ -137,6 +138,8 @@ struct FMythicGameplayEffectContext : public FGameplayEffectContext {
     const MythicCombat::FHitRollKey &EventRolls() const { return HitRolls.IsValid() ? HitRolls : SourceRolls; }
     float ActionShare = 1;
     FMythicAbilityDamageResult ResolvedDamage;
+    // Consumed once when Life settles this hit. Follow-up attacks start empty.
+    TArray<FMythicBuildup, TInlineAllocator<2>> PendingBuildups;
     FMythicAbilityHealResult ResolvedHealing;
     TArray<FMythicOwnedShieldAbsorption> OwnedShieldAbsorption;
     bool bDamagePreDispatched = false;
@@ -230,6 +233,7 @@ public:
         NewContext->MassParticipant = nullptr;
         NewContext->MassSource = nullptr;
         NewContext->MassTarget.Reset();
+        NewContext->PendingBuildups.Reset();
         NewContext->TerminalKill = nullptr;
         NewContext->TerminalKillEvent = nullptr;
         if (GetHitResult()) {

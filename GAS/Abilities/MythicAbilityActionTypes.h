@@ -50,7 +50,6 @@ struct FMythicAbilityActionProfile {
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float StatusChance=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float StatusDuration=0;
     /** Canonical status buildup GE with its magnitude supplied through SetByCaller.Generic. */
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) TSubclassOf<UGameplayEffect> BuildupEffect;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float BuildupAmount=0;
     bool Validate(TArray<FText>& Errors) const;
 };

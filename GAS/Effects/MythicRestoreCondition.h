@@ -4,14 +4,13 @@
 #include "GameplayEffectExecutionCalculation.h"
 #include "MythicRestoreCondition.generated.h"
 
-/** The server restores gauges before a new presentation becomes visible. Recovery is neither a hit nor a heal. */
+/** Set initial hunger and thirst rates on a reused NPC body. */
 UCLASS(NotBlueprintable)
 class MYTHIC_API UMythicGE_RestoreCondition final : public UGameplayEffect {
     GENERATED_BODY()
 
 public:
     UMythicGE_RestoreCondition();
-    static bool IsNeutralWrite(const struct FGameplayEffectModCallbackData &Data);
 };
 
 UCLASS()

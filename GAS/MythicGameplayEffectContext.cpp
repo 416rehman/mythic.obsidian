@@ -434,6 +434,7 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
         HitBases.Reset();
         ActionSnapshot.Reset(); ActionShare=1; ResolvedDamage={};
         OwnedShieldAbsorption.Reset(); ResolvedHealing={};
+        PendingBuildups.Reset();
         AddInstigator(Instigator.Get(), EffectCauser.Get());
     }
 

@@ -695,7 +695,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSlowSourcesTest, "Mythic.Arch.GAS.SlowSo
 bool FMythicSlowSourcesTest::RunTest(const FString &) {
     FAbilityCombatFixture Fixture;
     const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Slow = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetSlowBuildupAttribute()) : nullptr;
+    const auto *Slow = Registry ? Registry->FindStatusByMeter(EMythicStatusMeter::Slow) : nullptr;
     if (!TestTrue(TEXT("the shipped Slow definition selects a gameplay effect"), Slow && Slow->EffectToApply)) {
         return false;
     }
@@ -744,8 +744,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArchAttributeMetadataTest, "Mythic.Arch.
                                  EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicArchAttributeMetadataTest::RunTest(const FString &Parameters) {
-    const FGameplayAttribute &First = UMythicAttributeSet_Defense::GetBurnBuildupAttribute();
-    const FGameplayAttribute &Second = UMythicAttributeSet_Defense::GetBurnBuildupAttribute();
+    const FGameplayAttribute &First = UMythicAttributeSet_Defense::GetBurnResistanceAttribute();
+    const FGameplayAttribute &Second = UMythicAttributeSet_Defense::GetBurnResistanceAttribute();
     TestTrue(TEXT("native getters reuse a valid GAS descriptor"), First.IsValid() && &First == &Second);
 
     const FName MythicPackage = MythicArchTests::MythicScriptPackage();
