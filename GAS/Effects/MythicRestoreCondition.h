@@ -14,28 +14,12 @@ public:
     static bool IsNeutralWrite(const struct FGameplayEffectModCallbackData &Data);
 };
 
-UCLASS(NotBlueprintable)
-class MYTHIC_API UMythicGE_PredationMeal final : public UGameplayEffect {
-    GENERATED_BODY()
-
-public:
-    UMythicGE_PredationMeal();
-};
-
-UCLASS(NotBlueprintable)
-class MYTHIC_API UMythicGE_VitalBoundary final : public UGameplayEffect {
-    GENERATED_BODY()
-
-public:
-    UMythicGE_VitalBoundary();
-};
-
 UCLASS()
-class MYTHIC_API UMythicVitalBoundary final : public UGameplayEffectExecutionCalculation {
+class MYTHIC_API UMythicRestoreAttributes final : public UGameplayEffectExecutionCalculation {
     GENERATED_BODY()
 
 public:
-    static TConstArrayView<FGameplayAttribute> WritableAttributes(bool bRestore);
+    static TConstArrayView<FGameplayAttribute> WritableAttributes();
 
 private:
     virtual void Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,

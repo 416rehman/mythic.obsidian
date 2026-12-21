@@ -267,7 +267,7 @@ void UInventoryVM::InitializeFromInventoryComponent(UMythicInventoryComponent *I
         return;
     }
 
-    const auto AllSlots = InInventoryComponent->GetAllSlots();
+    const auto &AllSlots = InInventoryComponent->GetAllSlots();
 
     TSet<int32> InventoryIndices;
     TSet<int32> EquipmentIndices;

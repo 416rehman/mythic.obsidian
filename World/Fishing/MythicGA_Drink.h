@@ -2,17 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
-#include "GameplayEffect.h"
 #include "MythicGA_Drink.generated.h"
-
-UCLASS(NotBlueprintable)
-class MYTHIC_API UMythicGE_Drink final : public UGameplayEffect {
-    GENERATED_BODY()
-
-public:
-    UMythicGE_Drink();
-    static bool Apply(UAbilitySystemComponent &ASC, float Hydration, float Wetness);
-};
 
 UCLASS()
 class MYTHIC_API UMythicGA_Drink : public UMythicGameplayAbility {
@@ -25,7 +15,7 @@ public:
                                  const FGameplayAbilityActivationInfo ActivationInfo, const FGameplayEventData *TriggerEventData) override;
 
 protected:
-    // Hydration restored per successful drink (additive; the survival set clamps to [0, MaxHydration]).
+    /** Water restored per drink in points. Zero gives none. Higher amounts fill the reserve up to the drinker's capacity. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Drink", meta = (ClampMin = "0.0"))
     float HydrationRestored = 25.0f;
 

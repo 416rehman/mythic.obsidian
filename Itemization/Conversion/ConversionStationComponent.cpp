@@ -94,18 +94,9 @@ void FConversionJobArray::MarkDirtyAt(int32 Index) {
     }
 }
 
-void FConversionJobArray::PreReplicatedRemove(const TArrayView<int32> &R, int32 N) {
-    if (Owner) { Owner->NotifyJobsReplicated(); }
+void FConversionJobArray::PostReplicatedReceive(const FFastArraySerializer::FPostReplicatedReceiveParameters &) {
+    if (Owner) Owner->OnJobsChanged.Broadcast();
 }
-
-void FConversionJobArray::PostReplicatedAdd(const TArrayView<int32> &A, int32 N) {
-    if (Owner) { Owner->NotifyJobsReplicated(); }
-}
-
-void FConversionJobArray::PostReplicatedChange(const TArrayView<int32> &C, int32 N) {
-    if (Owner) { Owner->NotifyJobsReplicated(); }
-}
-
 
 UConversionStationComponent::UConversionStationComponent() {
     PrimaryComponentTick.bCanEverTick = false;
@@ -230,10 +221,6 @@ void UConversionStationComponent::EndPlay(const EEndPlayReason::Type Reason) {
     }
 
     Super::EndPlay(Reason);
-}
-
-void UConversionStationComponent::NotifyJobsReplicated() {
-    OnJobsChanged.Broadcast();
 }
 
 void UConversionStationComponent::OnRep_Fuel() {

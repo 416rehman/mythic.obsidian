@@ -127,34 +127,31 @@ void FMythicInventorySlotEntry::Clear() {
     }
 }
 
-void FMythicInventoryFastArray::PostReplicatedAdd(const TArrayView<int32> &AddedIndices, int32 FinalSize) {
-    if (Owner) {
-        UE_LOG(Myth, Verbose, TEXT("FastArray: PostReplicatedAdd called with %d indices"), AddedIndices.Num());
-        Owner->HandleSlotsAdded(AddedIndices, FinalSize);
+void FMythicInventoryFastArray::PostReplicatedAdd(const TArrayView<int32> &AddedIndices, int32) {
+    if (Owner && !AddedIndices.IsEmpty()) {
+        bLayoutChanged = true;
+        Owner->HandleSlotsChanged(AddedIndices);
     }
 }
 
-void FMythicInventoryFastArray::PostReplicatedChange(const TArrayView<int32> &ChangedIndices, int32 FinalSize) {
-    if (Owner) {
+void FMythicInventoryFastArray::PostReplicatedChange(const TArrayView<int32> &ChangedIndices, int32) {
+    if (Owner && !ChangedIndices.IsEmpty()) {
         UE_LOG(Myth, Verbose, TEXT("FastArray: PostReplicatedChange called with %d indices"), ChangedIndices.Num());
-        Owner->HandleSlotsChanged(ChangedIndices, FinalSize);
+        Owner->HandleSlotsChanged(ChangedIndices);
     }
 }
 
-void FMythicInventoryFastArray::PreReplicatedRemove(const TArrayView<int32> &RemovedIndices, int32 FinalSize) {
-    if (Owner) {
-        UE_LOG(Myth, Verbose, TEXT("FastArray: PreReplicatedRemove called with %d indices"), RemovedIndices.Num());
-        Owner->HandleSlotsRemoved(RemovedIndices, FinalSize);
+void FMythicInventoryFastArray::PreReplicatedRemove(const TArrayView<int32> &RemovedIndices, int32) {
+    if (Owner && !RemovedIndices.IsEmpty()) {
+        bLayoutChanged = true;
+        Owner->HandleSlotsRemoved(RemovedIndices);
     }
 }
 
-void FMythicInventoryFastArray::AddSlot(const FMythicInventorySlotEntry &NewSlot) {
-    FMythicInventorySlotEntry &AddedItem = Items.Add_GetRef(NewSlot);
-    MarkItemDirty(AddedItem);
-
-    if (Owner && Owner->GetNetMode() != NM_Client) {
-        int32 AddedIndex = Items.Num() - 1;
-        PostReplicatedAdd(TArrayView<int32>(&AddedIndex, 1), Items.Num());
+void FMythicInventoryFastArray::PostReplicatedReceive(const FPostReplicatedReceiveParameters &Parameters) {
+    if (bLayoutChanged) {
+        bLayoutChanged = false;
+        if (Owner) Owner->PublishSlotLayout(Parameters.OldArraySize);
     }
 }
 
@@ -163,23 +160,10 @@ void FMythicInventoryFastArray::AddSlotSilent(const FMythicInventorySlotEntry &N
     MarkItemDirty(AddedItem);
 }
 
-void FMythicInventoryFastArray::NotifyServerBatchAdded(int32 StartIndex) {
-    if (!Owner || Owner->GetNetMode() == NM_Client || Items.Num() <= StartIndex) {
-        return;
-    }
-    TArray<int32> AddedIndices;
-    AddedIndices.Reserve(Items.Num() - StartIndex);
-    for (int32 i = StartIndex; i < Items.Num(); ++i) {
-        AddedIndices.Add(i);
-    }
-    PostReplicatedAdd(AddedIndices, Items.Num());
-}
-
 void FMythicInventoryFastArray::RemoveSlotAt(int32 Index) {
     if (Items.IsValidIndex(Index)) {
         if (Owner && Owner->GetNetMode() != NM_Client) {
-            int32 RemovedIndex = Index;
-            PreReplicatedRemove(TArrayView<int32>(&RemovedIndex, 1), Items.Num() - 1);
+            Owner->HandleSlotsRemoved(TConstArrayView<int32>(&Index, 1));
         }
 
         Items.RemoveAt(Index);
@@ -232,11 +216,7 @@ void UMythicInventoryComponent::BeginPlay() {
         InitializeSlots();
     }
 
-    SetupLocalViewModel();
-}
-
-void UMythicInventoryComponent::OnRep_Slots() {
-    Slots.Owner = this;
+    if (!IsValid(ViewModel)) SetupLocalViewModel();
 }
 
 void FMythicInventorySlotEntry::VisitProfile(const UInventoryProfile &Profile, TFunctionRef<void(const FMythicInventorySlotEntry &)> Add) {
@@ -284,24 +264,12 @@ void UMythicInventoryComponent::InitializeSlots() {
         return;
     }
 
-    if (!TryResetSlots()) {
+    if (!TryClearSlotLayout()) {
         UE_LOG(Myth, Error, TEXT("Cannot replace the inventory on %s while equipment is still active."), *lOwner->GetName());
         return;
     }
     FMythicInventorySlotEntry::VisitProfile(*InventoryProfile, [&](const auto &Slot) { Slots.AddSlotSilent(Slot); });
-    Slots.NotifyServerBatchAdded(0);
-
-    const int32 NewSlotsSize = Slots.Num();
-    UE_LOG(Myth, Verbose, TEXT("Initialized Inventory from %d to %d slots"), OldSlotsSize, NewSlotsSize);
-
-    if (OldSlotsSize != NewSlotsSize) {
-        OnInventorySizeChanged.Broadcast(NewSlotsSize, OldSlotsSize);
-    }
-    else {
-        if (IsValid(ViewModel)) {
-            ViewModel->RefreshAllItemsFromInventory(this);
-        }
-    }
+    PublishSlotLayout(OldSlotsSize, 0);
 }
 
 bool UMythicInventoryComponent::CanAcceptItemType(const FGameplayTag &ItemType) const {
@@ -821,7 +789,7 @@ bool UMythicInventoryComponent::CommitValidatedSlots(TConstArrayView<FStagedSlot
         ChangedSlotsByInventory.FindOrAdd(Mutation.Inventory).Add(Mutation.SlotIndex);
     }
     for (TPair<UMythicInventoryComponent *, TArray<int32>> &Pair : ChangedSlotsByInventory) {
-        Pair.Key->HandleSlotsChanged(Pair.Value, Pair.Key->Slots.Num());
+        Pair.Key->HandleSlotsChanged(Pair.Value);
     }
     return true;
 }
@@ -1694,68 +1662,41 @@ EMythicInventoryActionResult UMythicInventoryComponent::TryPickupWorldItem(
     return EMythicInventoryActionResult::Succeeded;
 }
 
-void UMythicInventoryComponent::HandleSlotsAdded(const TArrayView<int32> &AddedIndices, int32 FinalSize) {
-    const int32 NumAdded = AddedIndices.Num();
-    const int32 OldSize = FinalSize - NumAdded;
-
+void UMythicInventoryComponent::PublishSlotLayout(int32 OldSize, int32 FirstNewSlot) {
     SetupLocalViewModel();
-
-    if (NumAdded > 0) {
-        OnInventorySizeChanged.Broadcast(FinalSize, OldSize);
+    if (Slots.Num() != OldSize) {
+        OnInventorySizeChanged.Broadcast(Slots.Num(), OldSize);
     }
-
-    for (int32 idx : AddedIndices) {
-        if (Slots.IsValidIndex(idx)) {
-            Slots.Items[idx].ClientUpdateActiveState(this);
-        }
-
-        if (IsValid(ViewModel)) {
-            ViewModel->RefreshSlotFromInventory(this, idx);
-        }
-        OnSlotUpdated.Broadcast(idx);
+    if (FirstNewSlot != INDEX_NONE) {
+        for (int32 Index = FirstNewSlot; Index < Slots.Num(); ++Index) OnSlotUpdated.Broadcast(Index);
     }
 }
 
-void UMythicInventoryComponent::HandleSlotsChanged(const TArrayView<int32> &ChangedIndices, int32) {
+void UMythicInventoryComponent::HandleSlotsChanged(TConstArrayView<int32> ChangedIndices) {
     for (int32 idx : ChangedIndices) {
         if (Slots.IsValidIndex(idx)) {
             Slots.Items[idx].ClientUpdateActiveState(this);
         }
 
-        if (IsValid(ViewModel)) {
+        if (!Slots.bLayoutChanged && IsValid(ViewModel)) {
             ViewModel->RefreshSlotFromInventory(this, idx);
         }
         OnSlotUpdated.Broadcast(idx);
     }
 }
 
-void UMythicInventoryComponent::HandleSlotsRemoved(const TArrayView<int32> &RemovedIndices, int32 FinalSize) {
-    for (int32 idx : RemovedIndices) {
-        if (Slots.IsValidIndex(idx)) {
-            FMythicInventorySlotEntry &Slot = Slots.Items[idx];
-            if (Slot.AppliesEquipmentEffects() && IsValid(Slot.ClientLastKnownItem)) {
-                Slot.ClientLastKnownItem->OnClientInactiveItem();
-
-                if (Slot.AppliesEquipmentEffects() && GetOwner()) {
-                    if (AMythicCharacter* CharOwner = Cast<AMythicCharacter>(GetOwner())) {
-                        if (Slot.SlotDefinition) {
-                            CharOwner->RemoveLocalEquipmentMesh(Slot.SlotDefinition->SlotType);
-                        }
-                    }
-                }
-
-                Slot.ClientLastKnownItem = nullptr;
+void UMythicInventoryComponent::HandleSlotsRemoved(TConstArrayView<int32> RemovedIndices) {
+    for (int32 Index : RemovedIndices) {
+        if (!Slots.IsValidIndex(Index)) continue;
+        FMythicInventorySlotEntry &Slot = Slots.Items[Index];
+        if (!Slot.AppliesEquipmentEffects() || !IsValid(Slot.ClientLastKnownItem)) continue;
+        Slot.ClientLastKnownItem->OnClientInactiveItem();
+        if (Slot.SlotDefinition) {
+            if (AMythicCharacter *Character = Cast<AMythicCharacter>(GetOwner())) {
+                Character->RemoveLocalEquipmentMesh(Slot.SlotDefinition->SlotType);
             }
         }
-    }
-
-    const int32 NumRemoved = RemovedIndices.Num();
-    const int32 OldSize = FinalSize + NumRemoved;
-
-    SetupLocalViewModel();
-
-    if (NumRemoved > 0) {
-        OnInventorySizeChanged.Broadcast(FinalSize, OldSize);
+        Slot.ClientLastKnownItem = nullptr;
     }
 }
 
@@ -1844,6 +1785,13 @@ void UMythicInventoryComponent::ServerRemoveItemByDefinition_Implementation(UIte
 }
 
 bool UMythicInventoryComponent::TryResetSlots() {
+    const int32 OldSize = Slots.Num();
+    if (!TryClearSlotLayout()) return false;
+    if (OldSize) PublishSlotLayout(OldSize);
+    return true;
+}
+
+bool UMythicInventoryComponent::TryClearSlotLayout() {
     const int32 Count = Slots.Num();
     TArray<FStagedSlotMutation> Plan;
     for (int32 Index = 0; Index < Count; ++Index) {
@@ -1950,13 +1898,15 @@ void UMythicInventoryComponent::AddSlot(UInventorySlotDefinition *SlotDefinition
         return;
     }
 
+    const int32 OldSize = Slots.Num();
     for (int32 i = 0; i < Count; ++i) {
         FMythicInventorySlotEntry NewSlot;
         NewSlot.SlotDefinition = SlotDefinition;
         NewSlot.SlotDomain = EMythicInventorySlotDomain::Carried;
 
-        Slots.AddSlot(NewSlot);
+        Slots.AddSlotSilent(NewSlot);
     }
+    PublishSlotLayout(OldSize, OldSize);
 
     UE_LOG(Myth, Verbose, TEXT("Added %d slots of type %s"), Count, *SlotDefinition->GetName());
 }
@@ -1972,6 +1922,7 @@ bool UMythicInventoryComponent::RemoveSlot(UInventorySlotDefinition *SlotDefinit
         return false;
     }
 
+    const int32 OldSize = Slots.Num();
     int32 RemovedCount = 0;
 
     for (int32 i = Slots.Items.Num() - 1; i >= 0; --i) {
@@ -2011,6 +1962,7 @@ bool UMythicInventoryComponent::RemoveSlot(UInventorySlotDefinition *SlotDefinit
         }
     }
 
+    if (RemovedCount) PublishSlotLayout(OldSize);
     return RemovedCount > 0;
 }
 

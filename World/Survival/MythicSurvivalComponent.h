@@ -6,11 +6,10 @@
 #include "GameplayTagContainer.h"
 #include "MythicSurvivalComponent.generated.h"
 
-struct FMythicMappedSurvivalStatus;
-class UMythicAttributeSet_Survival;
 class UMythicAbilitySystemComponent;
-struct FGameplayEffectSpec;
-struct FOnAttributeChangeData;
+struct FMythicExposureFlow;
+struct FMythicSurvivalValues;
+struct FMythicMappedSurvivalStatus;
 
 UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
 class MYTHIC_API UMythicSurvivalComponent : public UActorComponent {
@@ -26,18 +25,14 @@ protected:
 
 private:
     friend class UMythicAbilitySystemComponent;
-    void StartRates(UMythicAbilitySystemComponent &ASC, const UMythicAttributeSet_Survival &Set);
+    void StartRates(UMythicAbilitySystemComponent &ASC);
     void StopRates();
     void OnExposureTag(FGameplayTag Tag, int32 Count);
-    void OnGaugeChanged(const FOnAttributeChangeData &Change);
     void RefreshExposure();
-    void AppendExposure(FGameplayEffectSpec &Spec);
-    void ScheduleExposure();
+    FMythicExposureFlow EvaluateExposure(float Warmth, float Wetness, float MaxWarmth, float MaxWetness) const;
+    void ScheduleExposure(const FMythicSurvivalValues &Sample);
     void NotifyStatus(const FMythicMappedSurvivalStatus &Status, bool bOnset) const;
 
     double ExposureAt = 0.;
-    bool bApplyingExposure = false;
-    TWeakObjectPtr<const UMythicAttributeSet_Survival> SurvivalSet;
-
     TWeakObjectPtr<UMythicAbilitySystemComponent> HandlesOwnerASC;
 };

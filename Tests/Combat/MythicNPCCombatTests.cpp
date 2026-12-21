@@ -2204,9 +2204,9 @@ bool FMythicSurvivalCombatTest::RunTest(const FString &) {
     const auto Independent = ASC->ApplyGameplayEffectToSelf(Starving->GetDefaultObject<UGameplayEffect>(), 1.f, ASC->MakeEffectContext());
     const float Weaker = ActiveOffense->GetOutgoingDamageMultiplier();
     const auto Feed = [&](float Food) {
-        FGameplayEffectSpec Spec(GetDefault<UMythicGE_RestoreCondition>(), ASC->MakeEffectContext(), 1.f);
-        Spec.SetSetByCallerMagnitude(UMythicAttributeSet_Survival::GetNourishmentAttribute().GetUProperty()->GetFName(), Food);
-        return ASC->ApplyGameplayEffectSpecToSelf(Spec).WasSuccessfullyApplied();
+        auto Levels = ASC->GetSet<UMythicAttributeSet_Survival>()->GetLevels();
+        Levels.Nourishment = Food;
+        return Vitals->CommitNeeds(Levels);
     };
     if (!Independent.IsValid() || !Feed(0.f)) return false;
     TestEqual(TEXT("a matching independent effect is not applied twice"), Count(Values.SurvivalStarvingEffect), 1);

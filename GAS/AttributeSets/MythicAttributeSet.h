@@ -20,17 +20,6 @@ GAMEPLAYATTRIBUTE_VALUE_GETTER(PropertyName)
 
 enum class EMythicVital : uint8 { Health, Shield, Stamina, Nourishment, Hydration, Count };
 
-USTRUCT()
-struct MYTHIC_API FMythicVitalRate {
-    GENERATED_BODY()
-
-    UPROPERTY() double WrittenAt = 0.;
-    UPROPERTY() float PerSecond = 0.f;
-
-    float Read(const UObject &Owner, float Current, float Maximum) const;
-    double SecondsUntilAffordabilityChanges(float Current, float Maximum, float Required) const;
-};
-
 struct FGameplayEffectSpec;
 class UDataTable;
 
@@ -115,9 +104,6 @@ public:
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
 protected:
-    UFUNCTION()
-    void OnRep_VitalRate();
-
     void VitalChanged(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum = {});
     friend class UMythicAbilitySystemComponent;
     TWeakObjectPtr<class UMythicAbilitySystemComponent> VitalOwner;

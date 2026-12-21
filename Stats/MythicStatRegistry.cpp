@@ -4,6 +4,7 @@
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "Stats/MythicStatCategoryDefinition.h"
 #include "Stats/MythicStatDefinition.h"
@@ -151,7 +152,8 @@ bool FMythicStatRegistry::Build(TConstArrayView<UMythicStatCategoryDefinition*> 
         const UMythicStatDefinition* Pair = *PairPtr;
         if (Stat->IsResourceBalance() && Pair->Attribute != UMythicAttributeSet_Utility::GetMaxStaminaAttribute()
             && Pair->Attribute != UMythicAttributeSet_Defense::GetMaxShieldAttribute()
-            && Pair->Attribute != UMythicAttributeSet_Life::GetMaxHealthAttribute()) {
+            && Pair->Attribute != UMythicAttributeSet_Life::GetMaxHealthAttribute()
+            && !UMythicAttributeSet_Survival::FindBalance(Pair->Attribute)) {
             OutErrors.Add(AssetError(Stat, NSLOCTEXT("MythicStatRegistry", "NoBalance", "This capacity has no Mass balance.")));
         }
         if (Pair->PairedStat.GetPrimaryAssetId() != Stat->GetPrimaryAssetId()) {

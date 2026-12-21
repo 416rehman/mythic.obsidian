@@ -8,28 +8,9 @@
 
 #include "World/Fishing/MythicTags_Fishing.h"
 #include "World/Fishing/MythicWaterQuery.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Mythic.h"
-
-UMythicGE_Drink::UMythicGE_Drink() {
-    DurationPolicy = EGameplayEffectDurationType::Instant;
-    for (const auto &Gauge : {UMythicAttributeSet_Survival::GetHydrationAttribute(), UMythicAttributeSet_Survival::GetWetnessAttribute()}) {
-        FSetByCallerFloat Caller;
-        Caller.DataName = Gauge.GetUProperty()->GetFName();
-        auto &Modifier = Modifiers.AddDefaulted_GetRef();
-        Modifier.Attribute = Gauge;
-        Modifier.ModifierOp = EGameplayModOp::Additive;
-        Modifier.ModifierMagnitude = FGameplayEffectModifierMagnitude(Caller);
-    }
-}
-
-bool UMythicGE_Drink::Apply(UAbilitySystemComponent &ASC, float Hydration, float Wetness) {
-    if (!ASC.IsOwnerActorAuthoritative() || !ASC.GetSet<UMythicAttributeSet_Survival>()) return false;
-    FGameplayEffectSpec Spec(GetDefault<UMythicGE_Drink>(), ASC.MakeEffectContext(), 1.f);
-    Spec.SetSetByCallerMagnitude(UMythicAttributeSet_Survival::GetHydrationAttribute().GetUProperty()->GetFName(), FMath::Max(0.f, Hydration));
-    Spec.SetSetByCallerMagnitude(UMythicAttributeSet_Survival::GetWetnessAttribute().GetUProperty()->GetFName(), FMath::Max(0.f, Wetness));
-    return ASC.ApplyGameplayEffectSpecToSelf(Spec).WasSuccessfullyApplied();
-}
 
 UMythicGA_Drink::UMythicGA_Drink() {
     NetExecutionPolicy = EGameplayAbilityNetExecutionPolicy::ServerOnly;
@@ -68,11 +49,11 @@ void UMythicGA_Drink::ActivateAbility(const FGameplayAbilitySpecHandle Handle, c
         return;
     }
 
-    const auto *Survival = ASC->GetSet<UMythicAttributeSet_Survival>();
-    const bool bFeetInWater = bHitWater && Hit.Distance <= FeetInWaterDistance;
-    const float Wetness = Survival && MythicWaterQuery::WetnessShouldApply(bFeetInWater, Survival->GetWetness() > 0.f)
-        ? ImmersionWetness : 0.f;
-    if (!Survival || !UMythicGE_Drink::Apply(*ASC, HydrationRestored, Wetness)) {
+    auto *Body = UMythicLifeComponent::FindHealthComponent(Avatar);
+    const bool bFeetInWater = Hit.Distance <= FeetInWaterDistance;
+    const bool bAlreadyWet = Body && Body->GetSurvivalValues().Wetness.Read(UMythicClockSubsystem::Now(*World)) > 0.f;
+    const float Wetness = MythicWaterQuery::WetnessShouldApply(bFeetInWater, bAlreadyWet) ? FMath::Max(0.f, ImmersionWetness) : 0.f;
+    if (!Body || !Body->AdjustNeeds({0.f, FMath::Max(0.f, HydrationRestored), 0.f, Wetness})) {
         EndAbility(Handle, ActorInfo, ActivationInfo, true, true);
         return;
     }

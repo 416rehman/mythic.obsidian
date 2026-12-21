@@ -405,8 +405,8 @@ void UMythicCheatManager::MythListItems() {
 }
 
 void UMythicCheatManager::MythGiveItem(const FString &ItemName, int32 Count, int32 ItemLevel) {
-    APlayerController *PC = GetOuterAPlayerController();
-    if (!PC) {
+    auto *PC = Cast<AMythicPlayerController>(GetOuterAPlayerController());
+    if (!PC || !PC->HasAuthority() || Count <= 0) {
         return;
     }
 
@@ -422,20 +422,23 @@ void UMythicCheatManager::MythGiveItem(const FString &ItemName, int32 Count, int
         return;
     }
 
-    AMythicWorldItem *Dropped = LootManager->CreateAndGive(
-        MatchedItem,
-        FMath::Max(1, Count),
-        PC,
-        PC,
-        FMath::Max(1, ItemLevel)
-        );
+    auto *Inventory = PC->GetInventoryForItemDefinition(MatchedItem);
+    if (!Inventory) return;
 
-    if (Dropped) {
-        UE_LOG(Myth, Warning, TEXT(">>> Gave %d x %s (dropped)"), Count, *MatchedItem->Name.ToString());
+    const int32 Before = Inventory->GetItemCount(MatchedItem);
+    int32 Added = 0;
+    while (Added < Count) {
+        const int32 Quantity = UMythicItemInstance::ClampInitialStackQuantity(Count - Added, MatchedItem->StackSizeMax);
+        auto *Drop = LootManager->CreateAndGive(MatchedItem, Quantity, PC, PC, FMath::Max(1, ItemLevel));
+        const int32 Delivered = Inventory->GetItemCount(MatchedItem) - Before;
+        if (Drop || Delivered <= Added) {
+            UE_LOG(Myth, Warning, TEXT(">>> Added %d of %d x %s to inventory%s"), Delivered, Count,
+                   *MatchedItem->Name.ToString(), Drop ? TEXT(" (overflow dropped)") : TEXT(""));
+            return;
+        }
+        Added = Delivered;
     }
-    else {
-        UE_LOG(Myth, Warning, TEXT(">>> Gave %d x %s"), Count, *MatchedItem->Name.ToString());
-    }
+    UE_LOG(Myth, Warning, TEXT(">>> Gave %d x %s"), Added, *MatchedItem->Name.ToString());
 }
 
 void UMythicCheatManager::MythSpawnItem(const FString &ItemName, int32 Count, int32 ItemLevel) {

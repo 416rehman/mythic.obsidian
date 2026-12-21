@@ -23,6 +23,7 @@
 #include "Iris/ReplicationSystem/ObjectReplicationBridgeConfig.h"
 #include "Itemization/Affixes/MythicAffixTypes.h"
 #include "Itemization/Conversion/MythicConversionStation.h"
+#include "Itemization/Conversion/ConversionStationComponent.h"
 #include "Itemization/Inventory/Fragments/Actionable/ConsumableEffectFragment.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Loot/MythicWorldItem.h"
@@ -174,6 +175,29 @@ bool FMythicIrisRegisteredSubObjectListsTest::RunTest(const FString&) {
     const auto* Inv = GetDefault<UMythicInventoryComponent>();
     TestTrue(TEXT("UMythicInventoryComponent uses registered subobject list"),
         Inv && Inv->IsUsingRegisteredSubObjectList());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicIrisInventoryArrays, "Mythic.Arch.Replication.InventoryArrays",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicIrisInventoryArrays::RunTest(const FString&) {
+#if UE_WITH_IRIS
+    using namespace UE::Net;
+    const auto SendsChanges = [](UClass *Component, const UScriptStruct *Type) {
+        FReplicationStateDescriptorBuilder::FResult States;
+        FReplicationStateDescriptorBuilder::CreateDescriptorsForClass(States, Component);
+        return States.ContainsByPredicate([Type](const auto &State) {
+            if (!EnumHasAnyFlags(State->Traits, EReplicationStateTraits::IsFastArrayReplicationState)) return false;
+            const auto *Field = CastField<FStructProperty>(State->MemberProperties[0]);
+            return Field && Field->Struct == Type;
+        });
+    };
+    TestTrue(TEXT("Iris delivers inventory slot changes"),
+        SendsChanges(UMythicInventoryComponent::StaticClass(), FMythicInventoryFastArray::StaticStruct()));
+    TestTrue(TEXT("Iris delivers crafting queue changes"),
+        SendsChanges(UConversionStationComponent::StaticClass(), FConversionJobArray::StaticStruct()));
+#endif
     return true;
 }
 

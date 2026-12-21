@@ -27,6 +27,7 @@
 #include "GameModes/MythicGameMode.h"
 #include "Engine/World.h"
 #include "MythicAttributeSet_Defense.h"
+#include "MythicAttributeSet_Survival.h"
 #include "MythicAttributeSet_Utility.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Player/MythicPlayerController.h"
@@ -166,6 +167,9 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
         Defense->UnboundTestShield = 0.f;
 #endif
     }
+    if (auto *Needs = const_cast<UMythicAttributeSet_Survival *>(InASC->GetSet<UMythicAttributeSet_Survival>())) {
+        Needs->Body = this;
+    }
     ResetKillContextCapture();
 
     auto &Events = InASC->GenericGameplayEventCallbacks;
@@ -261,6 +265,8 @@ void UMythicLifeComponent::UninitializeFromAbilitySystem() {
     if (AbilitySystemComponent) {
         if (auto *Defense = const_cast<UMythicAttributeSet_Defense *>(AbilitySystemComponent->GetSet<UMythicAttributeSet_Defense>());
                 Defense && Defense->ShieldBody.Get() == this) Defense->ShieldBody.Reset();
+        if (auto *Set = const_cast<UMythicAttributeSet_Survival *>(AbilitySystemComponent->GetSet<UMythicAttributeSet_Survival>());
+            Set && Set->Body.Get() == this) Set->Body.Reset();
         AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(
             UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute()).RemoveAll(this);
         AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetMaxHealthAttribute()).RemoveAll(this);
@@ -692,6 +698,7 @@ void UMythicLifeComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> 
     DOREPLIFETIME(UMythicLifeComponent, HealthSample);
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Stamina, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Shield, COND_OwnerOnly);
+    DOREPLIFETIME_CONDITION(UMythicLifeComponent, Survival, COND_OwnerOnly);
 }
 
 bool UMythicLifeComponent::IsEligibleForSharedKillCredit(bool bIsKiller, float DistSqToVictim, float RangeSq) {
@@ -1103,6 +1110,33 @@ void UMythicLifeComponent::PublishShield(const FMassAbilityResourceSample &Sampl
         if (Before > Sample.Value) System->SettleShieldLoss(Before, Sample.Value, Context);
         System->OnVitalRateChanged.Broadcast();
     }
+}
+
+const FMythicSurvivalValues &UMythicLifeComponent::GetSurvivalValues() const {
+    if (const auto *Values = FindPlayerValues()) return Values->Survival;
+    return Survival;
+}
+
+void UMythicLifeComponent::PublishSurvival(const FMythicSurvivalValues &Sample) {
+    if (auto *Values = FindPlayerValues()) Values->Survival = Sample;
+    if (Survival == Sample) return;
+    Survival = Sample;
+    OnRep_OwnerVitals();
+}
+
+bool UMythicLifeComponent::AdjustNeeds(const FMythicNeedLevels &Change) {
+    auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent);
+    if (!System || !System->IsOwnerActorAuthoritative() || System->VitalOwner.Get() != this) return false;
+    System->SettleDueCondition();
+    FMythicNeedLevels Levels;
+    if (System->VitalOwner.Get() != this || !GetSurvivalValues().Adjust(UMythicClockSubsystem::Now(*GetWorld()), Change, Levels)) return false;
+    return System->UpdateNeeds(Levels, Change.Nourishment != 0.f || Change.Hydration != 0.f, Change.Warmth != 0.f || Change.Wetness != 0.f);
+}
+
+bool UMythicLifeComponent::CommitNeeds(const FMythicNeedLevels &Levels) {
+    auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent);
+    if (!System || !System->IsOwnerActorAuthoritative() || System->VitalOwner.Get() != this) return false;
+    return System->UpdateNeeds(Levels, true, true);
 }
 
 FMassAbilityResourceSample UMythicLifeComponent::GetStaminaSample() const {

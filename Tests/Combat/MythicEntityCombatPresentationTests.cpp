@@ -506,7 +506,7 @@ bool FMythicPressureSnapshotCacheInvalidationTest::RunTest(
     Vitals->RegisterComponent();
     Vitals->InitializeWithAbilitySystem(ASC);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Survival::GetMaxNourishmentAttribute(), 100.0f);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Survival::GetNourishmentAttribute(), 100.0f);
+    if (!Vitals->CommitNeeds({100.f})) return false;
 
     TestFalse(TEXT("pressure cache starts cold before first query"),
               ASC->IsPressureSnapshotCacheValid());
@@ -541,7 +541,7 @@ bool FMythicPressureSnapshotCacheInvalidationTest::RunTest(
     UMythicAttributeSet_Defense::SeedShield(*ASC, 25.0f);
     if (!Vitals->TrySpendStamina(60.f)) return false;
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetEncounterStrainAttribute(), 0.4f);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Survival::GetNourishmentAttribute(), 60.0f);
+    if (!Vitals->AdjustNeeds({-40.f})) return false;
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetBurnBuildupAttribute(), 15.0f);
     TestTrue(TEXT("volatile vital and buildup updates preserve the pressure cache"),
              ASC->IsPressureSnapshotCacheValid());

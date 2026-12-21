@@ -7,6 +7,8 @@
 #include "AbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Player/MythicPlayerController.h"
 #include "Misc/ScopeExit.h"
 #include "UObject/StrongObjectPtr.h"
@@ -16,6 +18,19 @@ namespace {
 TSet<const AActor*> ActiveUseOwners;
 TSet<const AActor*> FrozenMutationOwners;
 TSet<const UMythicItemInstance*> FrozenMutationItems;
+
+bool CanRestoreNeed(const FGameplayEffectSpecHandle &Spec, const FMythicSurvivalValues &Needs, double Now) {
+    const auto &Effect = *Spec.Data;
+    if (Effect.Def->DurationPolicy != EGameplayEffectDurationType::Instant) return false;
+    for (const auto &Mod : Effect.Def->Modifiers) {
+        if (Mod.Attribute != UMythicAttributeSet_Survival::GetNourishmentChangeAttribute() || Mod.ModifierOp != EGameplayModOp::Additive) continue;
+        float Amount = 0.f;
+        FMythicNeedLevels After;
+        if (Mod.ModifierMagnitude.AttemptCalculateMagnitude(Effect, Amount, false) && Amount > 0.f
+            && Needs.Adjust(Now, {Amount}, After) && After.Nourishment > Needs.Nourishment.Read(Now)) return true;
+    }
+    return false;
+}
 
 bool IsLiveUseRecipient(AActor* Owner, UAbilitySystemComponent* ASC, AActor* Avatar, UMythicLifeComponent* Life) {
     if (!IsValid(Owner) || !Owner->HasAuthority() || !IsValid(ASC) || !IsValid(Avatar) || !IsValid(Life)
@@ -73,7 +88,7 @@ bool UMythicInventoryComponent::CommitRetiringItems(TConstArrayView<FStagedSlotM
         TArray<int32> Removed;
         Removed.Reserve(Slots.Num());
         for (int32 Index = 0; Index < Slots.Num(); ++Index) Removed.Add(Index);
-        Slots.PreReplicatedRemove(Removed, 0);
+        HandleSlotsRemoved(Removed);
         Slots.Items.Reset();
         Slots.MarkArrayDirty();
     }
@@ -117,7 +132,7 @@ void UMythicInventoryComponent::SettleReservedConsumableUse(UMythicItemInstance*
     }
     Item->ItemFragments.Empty();
     Slots.MarkItemDirty(Slots.Items[SlotIndex]);
-    HandleSlotsChanged(TArrayView<int32>(&SlotIndex,1),Slots.Num());
+    HandleSlotsChanged(TConstArrayView<int32>(&SlotIndex, 1));
 }
 
 EMythicInventoryActionResult UMythicInventoryComponent::ExecuteConsumableUse(const FMythicInventorySourceLocator& Source,int32& OutQuantityConsumed) {
@@ -153,7 +168,8 @@ EMythicInventoryActionResult UMythicInventoryComponent::ExecuteConsumableUse(con
         if (Config.Effects.IsEmpty() || Config.Effects.Num()>32) return EMythicInventoryActionResult::NotUsable;
         if (Source.UsePurpose==EMythicItemUsePurpose::Healing && !Config.bHealing) return EMythicInventoryActionResult::NotUsable;
         if (Source.UsePurpose==EMythicItemUsePurpose::Utility && !Config.bUtility) return EMythicInventoryActionResult::NotUsable;
-        if ((Source.UsePurpose==EMythicItemUsePurpose::Healing || (Config.bHealing && !Config.bUtility)) && Life->GetHealth()>=Life->GetMaxHealth()) return EMythicInventoryActionResult::NotUsable;
+        const bool bFullHealth = Life->GetHealth() >= Life->GetMaxHealth();
+        if (bFullHealth && Config.bHealing && !Config.bUtility) return EMythicInventoryActionResult::NotUsable;
         for (const auto& Entry:Config.Effects) {
             if (!Entry.GameplayEffectClass || !FMath::IsFinite(Entry.EffectLevel) || Entry.EffectLevel<=0) return EMythicInventoryActionResult::NotUsable;
             auto Context=ASC->MakeEffectContext(); Context.AddSourceObject(Effect);
@@ -164,6 +180,13 @@ EMythicInventoryActionResult UMythicInventoryComponent::ExecuteConsumableUse(con
                 Spec.Data->SetSetByCallerMagnitude(Magnitude.Key,Magnitude.Value);
             }
             Specs.Add(Spec);
+        }
+        if (bFullHealth && Source.UsePurpose == EMythicItemUsePurpose::Healing) {
+            const auto &Needs = Life->GetSurvivalValues();
+            const double Now = UMythicClockSubsystem::Now(*GetWorld());
+            if (!Specs.ContainsByPredicate([&](const auto &Spec) { return CanRestoreNeed(Spec, Needs, Now); })) {
+                return EMythicInventoryActionResult::NotUsable;
+            }
         }
     } else {
         const auto* Authored=UItemDefinition::GetFragment<UConsumableActionFragment>(Definition);

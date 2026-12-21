@@ -108,25 +108,15 @@ struct FMythicInventoryFastArray : public FFastArraySerializer {
     UPROPERTY()
     TArray<FMythicInventorySlotEntry> Items = TArray<FMythicInventorySlotEntry>();
 
-    UPROPERTY(Transient)
+    // Iris only delivers slot changes when Items is the sole replicated field.
+    UPROPERTY(Transient, NotReplicated)
     TObjectPtr<UMythicInventoryComponent> Owner = nullptr;
 
     const TArray<FMythicInventorySlotEntry> &GetItems() const { return Items; }
     int32 Num() const { return Items.Num(); }
     bool IsValidIndex(int32 Index) const { return Items.IsValidIndex(Index); }
 
-    void AddSlot(const FMythicInventorySlotEntry &NewSlot);
-
-    /** Add without the per-slot server notify; pair with NotifyServerBatchAdded after the last add. */
     void AddSlotSilent(const FMythicInventorySlotEntry &NewSlot);
-
-    /**
-     * One server-side callback for every slot added since StartIndex, matching how replication batches the
-     * same adds for clients. The per-add path rebuilt the local ViewModel once per slot - a hundred-slot
-     * init meant a hundred full rebuilds.
-     */
-    void NotifyServerBatchAdded(int32 StartIndex);
-
     void RemoveSlotAt(int32 Index);
 
     void ModifySlotAtIndex(int32 Index, const TFunction<void(FMythicInventorySlotEntry &SlotData)> &Modifier);
@@ -139,6 +129,10 @@ struct FMythicInventoryFastArray : public FFastArraySerializer {
     void PostReplicatedAdd(const TArrayView<int32> &AddedIndices, int32 FinalSize);
     void PostReplicatedChange(const TArrayView<int32> &ChangedIndices, int32 FinalSize);
     void PreReplicatedRemove(const TArrayView<int32> &RemovedIndices, int32 FinalSize);
+    void PostReplicatedReceive(const FPostReplicatedReceiveParameters &Parameters);
+
+    // Iris delivers the indices before it compacts removed entries.
+    bool bLayoutChanged = false;
 
     FORCEINLINE void SetOwningInventory(UMythicInventoryComponent *InOwner) {
         Owner = InOwner;
@@ -176,17 +170,8 @@ public:
 protected:
     GENERATED_BODY()
 
-    /*
-    * Fast array serializer for inventory slots
-    */
-    /*
-    * Fast array serializer for inventory slots
-    */
-    UPROPERTY(ReplicatedUsing=OnRep_Slots, BlueprintReadOnly, Category = "Slots")
-    FMythicInventoryFastArray Slots = FMythicInventoryFastArray();
-
-    UFUNCTION()
-    void OnRep_Slots();
+    UPROPERTY(Replicated, BlueprintReadOnly, Category = "Slots")
+    FMythicInventoryFastArray Slots;
 
 public:
     // Inventory Profile to use for initialization
@@ -485,11 +470,12 @@ protected:
         UMythicItemInstance *&OutOccupant,
         ELocatorResolveMode Mode = ELocatorResolveMode::Authority) const;
 
-    void HandleSlotsAdded(const TArrayView<int32> &AddedIndices, int32 FinalSize);
-    void HandleSlotsChanged(const TArrayView<int32> &ChangedIndices, int32 FinalSize);
-    void HandleSlotsRemoved(const TArrayView<int32> &RemovedIndices, int32 FinalSize);
+    void HandleSlotsChanged(TConstArrayView<int32> ChangedIndices);
+    void HandleSlotsRemoved(TConstArrayView<int32> RemovedIndices);
 
 private:
+    bool TryClearSlotLayout();
+    void PublishSlotLayout(int32 OldSize, int32 FirstNewSlot = INDEX_NONE);
     bool TryFillEmptySlots(TConstArrayView<UMythicItemInstance *> Items, TConstArrayView<FGameplayTag> Equipment, bool bMoveFromSourceSlots);
     bool CommitRetiringItems(TConstArrayView<FStagedSlotMutation> Mutations, bool bRemoveSlots = false);
     static bool CommitValidatedSlots(TConstArrayView<FStagedSlotMutation> Mutations);

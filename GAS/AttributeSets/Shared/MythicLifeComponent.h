@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "Engine/EngineTypes.h"
 #include "GameplayEffectExtension.h"
+#include "World/Survival/MythicSurvivalValues.h"
 #include "MassAbilityResourceSample.h"
 #include "MythicAttributeSet_Life.h"
 #include "Components/GameFrameworkComponent.h"
@@ -70,6 +71,9 @@ public:
     float GetHealth() const;
     FMassAbilityResourceSample GetHealthSample() const;
     FMassAbilityResourceSample GetShieldSample() const;
+    const FMythicSurvivalValues &GetSurvivalValues() const;
+    bool AdjustNeeds(const FMythicNeedLevels &Change);
+    bool CommitNeeds(const FMythicNeedLevels &Levels);
 
     /** Accepted strikes against this life, used when grading its remains. */
     int32 GetStrikeCount() const { return StrikesTaken; }
@@ -366,6 +370,10 @@ protected:
 
     UPROPERTY(ReplicatedUsing=OnRep_OwnerVitals)
     FMassAbilityResourceSample Shield;
+
+    void PublishSurvival(const FMythicSurvivalValues &Sample);
+    UPROPERTY(ReplicatedUsing=OnRep_OwnerVitals)
+    FMythicSurvivalValues Survival;
 
     bool CommitStamina(float Value);
     void PublishStamina(const FMassAbilityResourceSample &Sample);

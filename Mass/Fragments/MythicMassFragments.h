@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "Mass/EntityHandle.h"
 #include "MassEntityTypes.h"
+#include "World/Survival/MythicSurvivalValues.h"
 #include "MassAbilityResourceSample.h"
 #include "AI/Cognition/CognitiveTypes.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
@@ -24,6 +25,7 @@ struct MYTHIC_API FMythicPlayerValuesFragment : public FMassFragment {
     FMassAbilityResourceSample Health;
     FMassAbilityResourceSample Stamina;
     FMassAbilityResourceSample Shield;
+    FMythicSurvivalValues Survival;
 };
 
 USTRUCT()

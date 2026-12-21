@@ -14,6 +14,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
+#include "GameplayEffect.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -234,11 +235,20 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, FMythicWorldClockFixture 
     auto *Life = &Npc->Health();
     auto *Target = &Npc->Abilities();
     const float Full = 1000.f;
-    Target->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), Full);
+    // The guard can roll gear on any of these stats. Its permanent bases must survive the engagement.
+    TStrongObjectPtr<UGameplayEffect> Duel(NewObject<UGameplayEffect>());
+    Duel->DurationPolicy = EGameplayEffectDurationType::Infinite;
+    const auto Override = [&](const FGameplayAttribute &Attribute, float Value) {
+        auto &Mod = Duel->Modifiers.AddDefaulted_GetRef();
+        Mod.Attribute = Attribute;
+        Mod.ModifierOp = EGameplayModOp::Override;
+        Mod.ModifierMagnitude = FScalableFloat(Value);
+    };
+    Override(UMythicAttributeSet_Life::GetMaxHealthAttribute(), Full);
+    Override(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(), 0.f);
+    if (!Target->ApplyGameplayEffectToSelf(Duel.Get(), 1.f, Target->MakeEffectContext()).IsValid()) return false;
     UMythicAttributeSet_Life::SeedHealth(*Target, Full);
     UMythicAttributeSet_Defense::SeedShield(*Target, 0.f);
-    Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(), 0.f);
-    Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(), 1.f);
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute(), 1.f);
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetPowerAttribute(), 1.f);
     auto *Controller = Cast<AMythicPlayerController>(Avatar->GetController());

@@ -44,9 +44,10 @@ bool UMythicAbilitySystemComponent::RefreshSurvivalStates(TOptional<uint8> Previ
         ClearSurvivalStates();
         return true;
     }
+    const auto Levels = Set->GetLevels();
     const uint8 Mask = FMythicSurvivalCore::ResolveGauges(
-        Set->GetNourishment(), Set->GetMaxNourishment(), Set->GetHydration(), Set->GetMaxHydration(),
-        Set->GetWarmth(), Set->GetMaxWarmth(), Set->GetWetness(), Set->GetMaxWetness(),
+        Levels.Nourishment, Set->GetMaxNourishment(), Levels.Hydration, Set->GetMaxHydration(),
+        Levels.Warmth, Set->GetMaxWarmth(), Levels.Wetness, Set->GetMaxWetness(),
         FSurvivalThresholds(Values), Previous.Get(ActiveSurvivalMask));
     const uint8 Changes = Mask ^ ActiveSurvivalMask;
     bSurvivalBound = true;

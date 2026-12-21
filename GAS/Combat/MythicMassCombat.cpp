@@ -1558,8 +1558,7 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
         const auto &Relations = Living.GetKindRelations();
         if (Body && Relations.Get(Relations.Find(Body->Kind->Profile.KindTag), Relations.Find(Target.Kind->Profile.KindTag)).Predation > 0.f) {
             auto &Needs = Body->State.Needs;
-            const float Meal = UMythicValuesSettings::Get().PredationMealFraction * Needs.MaxNourishment;
-            Needs.Nourishment.Value = FMath::Min(Needs.MaxNourishment, Needs.Nourishment.Value + Meal);
+            if (!Needs.Nourishment.Adjust(FMythicMetabolism::PredationMeal(Needs.MaxNourishment), Needs.MaxNourishment)) return false;
             const uint8 Before = Needs.StatusMask;
             RefreshNeeds(Needs);
             if (Before != Needs.StatusMask && !Body->Profile->Evaluate(*Body, false)) return false;

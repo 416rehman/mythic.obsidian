@@ -12,8 +12,9 @@
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/Fishing/MythicGA_Drink.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "World/Survival/SurvivalTags.h"
+#include <limits>
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSurvivalRatesTest, "Mythic.GAS.Survival.RatesAreAttributes",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -53,7 +54,9 @@ bool FMythicSurvivalRatesTest::RunTest(const FString &) {
     const auto Elapse = [Clock](double Delta) { Clock->Restore(Clock->GetWorldTime() + Delta, true); };
     Elapse(Step);
     TestEqual(TEXT("a read integrates food without writing GAS"), Set->GetNourishment(), Start - Rate * Step, UE_KINDA_SMALL_NUMBER);
-    TestEqual(TEXT("the GAS sample is still the initial value"), ASC->GetNumericAttribute(Set->GetNourishmentAttribute()), Start);
+    auto *Body = UMythicLifeComponent::FindHealthComponent(ASC->GetAvatarActor());
+    if (!Body) return false;
+    TestEqual(TEXT("a read keeps the initial Mass sample intact"), Body->GetSurvivalValues().Nourishment.Value, Start);
     const auto Supply = [](FGameplayEffectSpec &Spec, const FGameplayAttribute &Gauge, float Value) {
         Spec.SetSetByCallerMagnitude(Gauge.GetUProperty()->GetFName(), Value);
     };
@@ -65,32 +68,38 @@ bool FMythicSurvivalRatesTest::RunTest(const FString &) {
     TestEqual(TEXT("changing the rate settles only the old segment"), Mid, Start - Rate * Step, UE_KINDA_SMALL_NUMBER);
     TestEqual(TEXT("a GE halving the drain halves subsequent hunger"), Set->GetNourishment(), Mid - Rate * Step / 2.f, UE_KINDA_SMALL_NUMBER);
 
-    FGameplayEffectSpec Meal(GetDefault<UMythicGE_RestoreCondition>(), ASC->MakeEffectContext(), 1.f);
-    Supply(Meal, Set->GetNourishmentAttribute(), Thresholds.WellFedExit * Set->GetMaxNourishment() + Set->GetNourishmentDecayRate() * Step);
-    Supply(Meal, Set->GetHydrationAttribute(), Thresholds.DehydratedEnter * Set->GetMaxHydration() + Set->GetHydrationDecayRate() * Step);
-    if (!ASC->ApplyGameplayEffectSpecToSelf(Meal).WasSuccessfullyApplied()) return false;
+    auto Meal = Set->GetLevels();
+    Meal.Nourishment = Thresholds.WellFedExit * Set->GetMaxNourishment() + Set->GetNourishmentDecayRate() * Step;
+    Meal.Hydration = Thresholds.DehydratedEnter * Set->GetMaxHydration() + Set->GetHydrationDecayRate() * Step;
+    if (!Body->CommitNeeds(Meal)) return false;
     if (!TestTrue(TEXT("the effect survives inside its hysteresis band"), Active(Values.SurvivalWellFedEffect))) return false;
 
+    auto Previous = Body->GetSurvivalValues();
     int32 Settlements = 0;
-    const auto Handle = ASC->OnGameplayEffectAppliedDelegateToSelf.AddLambda(
-        [&](UAbilitySystemComponent *, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
-            if (Spec.Def && Spec.Def->IsA<UMythicGE_VitalBoundary>()
-                && Spec.SetByCallerNameMagnitudes.Contains(Set->GetNourishmentAttribute().GetUProperty()->GetFName())
-                && Spec.SetByCallerNameMagnitudes.Contains(Set->GetHydrationAttribute().GetUProperty()->GetFName())) ++Settlements;
-        });
-    ON_SCOPE_EXIT { ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Handle); };
+    const auto Handle = ASC->OnVitalRateChanged.AddLambda([&] {
+        const auto &Current = Body->GetSurvivalValues();
+        if (Current.Nourishment == Previous.Nourishment && Current.Hydration == Previous.Hydration) return;
+        ++Settlements;
+        TestEqual(TEXT("both drains settled together"), Current.Nourishment.WrittenAt, Current.Hydration.WrittenAt);
+        Previous = Current;
+    });
+    ON_SCOPE_EXIT { ASC->OnVitalRateChanged.Remove(Handle); };
     Clock->Restore(Clock->GetWorldTime() + Step + Step);
     World->Tick(LEVELTICK_All, 0.f);
     Clock->SetPaused(true);
-    TestEqual(TEXT("coincident threshold crossings use a single GE"), Settlements, 1);
+    TestEqual(TEXT("coincident crossings publish once"), Settlements, 1);
     TestTrue(TEXT("the authored thresholds change the active combat modifiers"),
         !Active(Values.SurvivalWellFedEffect) && Active(Values.SurvivalDehydratedEffect) && Utility->GetStaminaRegenRate() < FedRegen);
     Elapse(Step);
     const float BeforeDrink = Set->GetHydration();
     const float Drink = Set->GetMaxHydration() * Thresholds.DehydratedExit;
-    if (!UMythicGE_Drink::Apply(*ASC, Drink, 0.f)) return false;
+    if (!Body->AdjustNeeds({0.f, Drink})) return false;
     TestEqual(TEXT("a drink adds to the projected water value"), Set->GetHydration(), BeforeDrink + Drink, UE_KINDA_SMALL_NUMBER);
     TestFalse(TEXT("rehydration clears the actual Dehydrated effect"), Active(Values.SurvivalDehydratedEffect));
+    const auto BeforeInvalid = Body->GetSurvivalValues();
+    TestFalse(TEXT("a bad wetness change rejects the entire drink"),
+              Body->AdjustNeeds({0.f, Drink, 0.f, std::numeric_limits<float>::quiet_NaN()}));
+    TestTrue(TEXT("failed drinking cannot grant water"), Body->GetSurvivalValues() == BeforeInvalid);
     ASC->AddLooseGameplayTag(TAG_Status_Warm);
     const float Warmth = Set->GetWarmth();
     Elapse(Step);

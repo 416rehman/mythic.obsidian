@@ -84,20 +84,6 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
          UMythicAttributeSet_Utility::GetCooldownReductionAttribute(),
          UMythicAttributeSet_Utility::GetMaxCooldownReductionAttribute(),
          0.0f, true},
-        {TEXT("Nourishment"),
-         UMythicAttributeSet_Survival::GetNourishmentAttribute(),
-         UMythicAttributeSet_Survival::GetMaxNourishmentAttribute(), 0.0f,
-         false},
-        {TEXT("Hydration"),
-         UMythicAttributeSet_Survival::GetHydrationAttribute(),
-         UMythicAttributeSet_Survival::GetMaxHydrationAttribute(), 0.0f,
-         false},
-        {TEXT("Warmth"),
-         UMythicAttributeSet_Survival::GetWarmthAttribute(),
-         UMythicAttributeSet_Survival::GetMaxWarmthAttribute(), 0.0f, false},
-        {TEXT("Wetness"),
-         UMythicAttributeSet_Survival::GetWetnessAttribute(),
-         UMythicAttributeSet_Survival::GetMaxWetnessAttribute(), 0.0f, false},
         {TEXT("CombatProficiency"),
          UMythicAttributeSet_Proficiencies::GetCombatProficiencyAttribute(),
          UMythicAttributeSet_Proficiencies::GetCombatProficiencyMaxAttribute(),
@@ -152,7 +138,7 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
          false},
     };
 
-    TestEqual(TEXT("the typed roster covers the remaining attribute pairs"), Cases.Num(), 18);
+    TestEqual(TEXT("the typed roster covers the remaining attribute pairs"), Cases.Num(), 14);
 
     auto *Vitals = NewObject<UMythicLifeComponent>(Owner);
     Owner->AddInstanceComponent(Vitals);
@@ -190,6 +176,21 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
     TestEqual(TEXT("Restoring capacity cannot recover that shield"), Defense->GetShield(), Full * .5f);
     UMythicAttributeSet_Defense::SeedShield(*AbilitySystem, -Full);
     TestEqual(TEXT("Shield cannot go negative"), Defense->GetShield(), 0.f);
+    const auto *Needs = AbilitySystem->GetSet<UMythicAttributeSet_Survival>();
+    if (!Needs || !Vitals->CommitNeeds({Full, Full, Full, Full})) return false;
+    for (const auto &Limit : {Needs->GetMaxNourishmentAttribute(), Needs->GetMaxHydrationAttribute(),
+                              Needs->GetMaxWarmthAttribute(), Needs->GetMaxWetnessAttribute()}) {
+        const auto Field = Needs->FindBalance(Limit);
+        if (!Field) return false;
+        const float Value = Needs->GetLevels().*Field;
+        if (!TestTrue(Limit.GetName() + TEXT(" starts above zero"), Value > 0.f)) return false;
+        AbilitySystem->SetNumericAttributeBase(Limit, Value * .5f);
+        TestEqual(Limit.GetName() + TEXT(" discards surplus"), Needs->GetLevels().*Field, Value * .5f);
+        AbilitySystem->SetNumericAttributeBase(Limit, Value);
+        TestEqual(Limit.GetName() + TEXT(" cannot restore excess points"), Needs->GetLevels().*Field, Value * .5f);
+        AbilitySystem->SetNumericAttributeBase(Limit, -Value);
+        TestEqual(Limit.GetName() + TEXT(" cannot go negative"), Needs->GetLevels().*Field, 0.f);
+    }
     Vitals->UninitializeFromAbilitySystem();
 
     for (const FMaxInvariantCase &Entry : Cases) {

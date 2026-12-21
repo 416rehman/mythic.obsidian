@@ -12,7 +12,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Executions/MythicDamageApplication.h"
-#include "GAS/Effects/MythicRestoreCondition.h"
+#include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
@@ -277,9 +277,8 @@ bool UMythicLivingWorldSubsystem::RecordPredation(AMythicNpcHusk& Predator, cons
         || Predator.Health().IsDead()) return false;
     const auto& Matrix = GetKindRelations();
     if (Matrix.Get(Matrix.Find(Predator.GetKind()), Matrix.Find(Prey)).Predation <= 0.f) return false;
-    auto& ASC = Predator.Abilities();
-    const FGameplayEffectSpec Meal(GetDefault<UMythicGE_PredationMeal>(), ASC.MakeEffectContext(), 1.f);
-    return ASC.ApplyGameplayEffectSpecToSelf(Meal).WasSuccessfullyApplied();
+    auto &Body = Predator.Health();
+    return Body.AdjustNeeds({FMythicMetabolism::PredationMeal(Body.GetSurvivalValues().Nourishment.Maximum)});
 }
 
 void UMythicLivingWorldSubsystem::RecordEncounterDamage(UAbilitySystemComponent &Attacker, UAbilitySystemComponent &Defender,

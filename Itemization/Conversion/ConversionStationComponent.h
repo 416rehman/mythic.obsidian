@@ -69,7 +69,7 @@ protected:
     UPROPERTY()
     TArray<FConversionJobEntry> Items;
 
-    UPROPERTY(Transient)
+    UPROPERTY(Transient, NotReplicated)
     TObjectPtr<UConversionStationComponent> Owner = nullptr;
 
 public:
@@ -89,9 +89,7 @@ public:
     int32 IndexOfId(int32 JobId) const;
     void MarkDirtyAt(int32 Index);
 
-    void PreReplicatedRemove(const TArrayView<int32> &R, int32 N);
-    void PostReplicatedAdd(const TArrayView<int32> &A, int32 N);
-    void PostReplicatedChange(const TArrayView<int32> &C, int32 N);
+    void PostReplicatedReceive(const FFastArraySerializer::FPostReplicatedReceiveParameters &Parameters);
 };
 
 template <>
@@ -298,8 +296,6 @@ public:
     const FConversionFuelState &GetFuelState() const { return FuelState; }
     const FGameplayTagQuery &GetStationUseRequirement() const { return StationUseRequirement; }
     float GetServerUseRangeSq() const { return ServerUseRangeSq; }
-
-    void NotifyJobsReplicated();
 
     void FlushOwnerNetDormancy();
 

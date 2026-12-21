@@ -1,8 +1,6 @@
 #include "MythicAttributeSet.h"
 #include "AbilitySystemComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
-#include "MassAbilities/ResourceBalance.h"
-#include "World/Clock/MythicClockSubsystem.h"
 #include "Net/UnrealNetwork.h"
 #include "UObject/UnrealType.h"
 
@@ -20,20 +18,6 @@ FGameplayAttributeData *ResolveAttributeData(
 }
 
 } // namespace
-
-float FMythicVitalRate::Read(const UObject &Owner, float Current, float Maximum) const {
-    if (PerSecond == 0.f) return Current;
-    const auto *World = Owner.GetWorld();
-    return World ? UE::MassAbilities::FResourceBalance{Current, PerSecond}.Read(UMythicClockSubsystem::Now(*World) - WrittenAt, Maximum) : Current;
-}
-
-double FMythicVitalRate::SecondsUntilAffordabilityChanges(float Current, float Maximum, float Required) const {
-    return UE::MassAbilities::FResourceBalance{Current, PerSecond}.SecondsUntilAffordabilityChanges(Maximum, Required);
-}
-
-void UMythicAttributeSet::OnRep_VitalRate() {
-    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetOwningAbilitySystemComponent())) ASC->OnVitalRateChanged.Broadcast();
-}
 
 void UMythicAttributeSet::VitalChanged(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum) {
     if (auto *ASC = VitalOwner.Get()) ASC->RefreshVital(Vital, bSample, PreviousMaximum);

@@ -2,6 +2,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Tests/Combat/MythicConsumableUseTestTypes.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"
@@ -308,12 +309,42 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     if (!TestNotNull(TEXT("factory materializes duplicate effect shape for quarantine test"),Duplicate)) return false;
     TestFalse(TEXT("two consumable effect fragments are unusable"),Inventory->CanUseItemInSlot(3));
 
+    float Meal = 0.f;
+    for (const auto &Effect : AppleEffect->GetAllEffectDisplayData()) {
+        for (const auto &Modifier : Effect.Modifiers) {
+            if (Modifier.Attribute == UMythicAttributeSet_Survival::GetNourishmentChangeAttribute()) Meal += Modifier.Magnitude;
+        }
+    }
+    const auto *Survival = ASC->GetSet<UMythicAttributeSet_Survival>();
+    if (!TestTrue(TEXT("the apple advertises a meal"), Survival && Meal > 0.f)) return false;
+    auto Hungry = Survival->GetLevels();
+    Hungry.Nourishment = 0.f;
+    if (!Life->CommitNeeds(Hungry)) return false;
     int32 Consumed=-1;
     TestEqual(TEXT("tagless shipped Apple really executes canonical use"),Inventory->TryUseItemInSlot(LocateUse(Inventory,0,EMythicItemUsePurpose::Healing),Consumed),EMythicInventoryActionResult::Succeeded);
     TestEqual(TEXT("Apple accepts exactly one unit"),Consumed,1);
     TestNull(TEXT("final Apple unit clears its exact slot"),Inventory->GetItem(0));
+    TestEqual(TEXT("the last meal leaves the heal count at zero"), EntryCount(true, AppleDefinition), 0);
+    TestEqual(TEXT("the last meal leaves the utility count at zero"), EntryCount(false, AppleDefinition), 0);
     TestTrue(TEXT("Apple's canonical instant heal reaches real life"),Life->GetHealth()>50.f);
+    TestEqual(TEXT("the same apple supplies the displayed meal once"), Survival->GetNourishment(),
+              FMath::Min(Meal, Survival->GetMaxNourishment()), UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("no second food balance survives the meal"), Survival->GetNourishmentChange(), 0.f);
     UMythicAttributeSet_Life::SeedHealth(*ASC, 100);
+    if (!PutUseItem(Inventory, AppleDefinition, 0, 1)) return false;
+    auto Full = Hungry;
+    Full.Nourishment = Survival->GetMaxNourishment();
+    if (!Life->CommitNeeds(Full)) return false;
+    const auto Eat = [&] {
+        return Inventory->TryUseItemInSlot(LocateUse(Inventory, 0, EMythicItemUsePurpose::Healing), Consumed);
+    };
+    TestEqual(TEXT("full health and full food leave the meal alone"), Eat(), EMythicInventoryActionResult::NotUsable);
+    TestEqual(TEXT("the unnecessary meal costs nothing"), Consumed, 0);
+    if (!Life->CommitNeeds(Hungry)) return false;
+    TestEqual(TEXT("the heal key can feed a healthy player"), Eat(), EMythicInventoryActionResult::Succeeded);
+    TestEqual(TEXT("eating at full health consumes one unit"), Consumed, 1);
+    TestEqual(TEXT("the healthy player receives the same meal"), Survival->GetNourishment(),
+              FMath::Min(Meal, Survival->GetMaxNourishment()), UE_KINDA_SMALL_NUMBER);
     TestEqual(TEXT("Draught cannot bypass full-health gate through Inventory purpose"),Inventory->TryUseItemInSlot(LocateUse(Inventory,1,EMythicItemUsePurpose::Inventory),Consumed),EMythicInventoryActionResult::NotUsable);
     TestEqual(TEXT("full-health Draught consumes zero"),Consumed,0);
     TestEqual(TEXT("full-health Draught remains two units"),Potion->GetStacks(),2);

@@ -417,10 +417,7 @@ void UMythicAbilitySystemComponent::NotifyAttributeChangedForPressure(
         || Attribute == UMythicAttributeSet_Life::GetHealingAttribute()
         || Attribute == UMythicAttributeSet_Life::GetEncounterStrainAttribute()
         || Attribute == UMythicAttributeSet_Defense::GetShieldChangeAttribute()
-        || Attribute == UMythicAttributeSet_Survival::GetNourishmentAttribute()
-        || Attribute == UMythicAttributeSet_Survival::GetHydrationAttribute()
-        || Attribute == UMythicAttributeSet_Survival::GetWarmthAttribute()
-        || Attribute == UMythicAttributeSet_Survival::GetWetnessAttribute()
+        || Attribute == UMythicAttributeSet_Survival::GetNourishmentChangeAttribute()
         || UMythicAttributeSet_Defense::GetBuildupAttributes().Contains(Attribute)) {
         return;
     }

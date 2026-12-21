@@ -9,6 +9,7 @@
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicStatContribution.h"
@@ -268,6 +269,10 @@ void UMythicStatSheetViewModel::Rebuild() {
                 const auto *Body = UMythicLifeComponent::FindHealthComponent(AbilitySystem->GetAvatarActor());
                 if (!Body) return false;
                 Base = Equipment = Current = Body->GetCurrentStamina();
+            } else if (const auto Field = UMythicAttributeSet_Survival::FindBalance(Capacity->Attribute)) {
+                const auto *Survival = AbilitySystem->GetSet<UMythicAttributeSet_Survival>();
+                if (!Survival) return false;
+                Base = Equipment = Current = Survival->GetLevels().*Field;
             } else return false;
             return true;
         }

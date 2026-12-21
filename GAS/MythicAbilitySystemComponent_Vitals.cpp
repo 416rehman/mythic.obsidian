@@ -6,7 +6,6 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/Effects/MythicRestoreCondition.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Player/MythicPlayerState.h"
 #include "Settings/MythicCombatSettings.h"
@@ -31,15 +30,20 @@ void UMythicAbilitySystemComponent::StartVitalRates(UMythicLifeComponent &Owner)
     Bind(GetSet<UMythicAttributeSet_Life>(), EMythicVital::Health);
     Bind(GetSet<UMythicAttributeSet_Defense>(), EMythicVital::Shield);
     Bind(GetSet<UMythicAttributeSet_Utility>(), EMythicVital::Stamina);
-    if (const auto *Set = GetSet<UMythicAttributeSet_Survival>()) {
-        Bind(Set, EMythicVital::Nourishment);
-        RefreshVital(EMythicVital::Hydration, true);
+    if (auto *Set = const_cast<UMythicAttributeSet_Survival *>(GetSet<UMythicAttributeSet_Survival>())) {
+        Set->VitalOwner = this;
         const auto *Player = Cast<AMythicPlayerState>(GetOwnerActor());
-        if (Player && Player->GetSurvivalComponent() && UMythicValuesSettings::Get().bSurvivalNeedsEnabled) {
+        const auto &Values = UMythicValuesSettings::Get();
+        if (Player && Player->GetSurvivalComponent() && Values.bSurvivalNeedsEnabled) {
             bSurvivalBound = true;
             PlayerSurvival = Player->GetSurvivalComponent();
-            PlayerSurvival->StartRates(*this, *Set);
+            PlayerSurvival->StartRates(*this);
         }
+        const FMythicNeedLevels Initial{Set->GetMaxNourishment(), Set->GetMaxHydration(),
+            Values.NeutralWarmthFraction * Set->GetMaxWarmth(), 0.f};
+        const auto Levels = Set->PausedLevels.Get(Initial);
+        Set->PausedLevels.Reset();
+        UpdateNeeds(Levels, true, true);
     }
 }
 
@@ -76,10 +80,10 @@ void UMythicAbilitySystemComponent::StopVitalRates(const UMythicLifeComponent &O
     }
     if (auto *Set = const_cast<UMythicAttributeSet_Survival *>(GetSet<UMythicAttributeSet_Survival>())) {
         Set->VitalOwner.Reset();
-        Set->FoodRate = {};
-        Set->WaterRate = {};
-        Set->HeatRate = {};
-        Set->MoistureRate = {};
+        // PlayerState survives possession changes. Freeze here so the next pawn keeps the last meal.
+        if (GetWorld() && !GetWorld()->bIsTearingDown) {
+            Set->PausedLevels = Bound->GetSurvivalValues().Read(UMythicClockSubsystem::Now(*GetWorld()));
+        }
     }
 }
 
@@ -117,13 +121,10 @@ UMythicAbilitySystemComponent::FVitalGauge UMythicAbilitySystemComponent::ReadVi
         break;
     case EMythicVital::Nourishment:
     case EMythicVital::Hydration:
-        if (auto *Set = const_cast<UMythicAttributeSet_Survival *>(GetSet<UMythicAttributeSet_Survival>())) {
-            if (Vital == EMythicVital::Nourishment) {
-                return {&Set->FoodRate, &Set->GetNourishmentAttribute(), Set->Nourishment.GetCurrentValue(),
-                        Set->GetMaxNourishment(), -Set->GetNourishmentDecayRate()};
-            }
-            return {&Set->WaterRate, &Set->GetHydrationAttribute(), Set->Hydration.GetCurrentValue(),
-                    Set->GetMaxHydration(), -Set->GetHydrationDecayRate()};
+        if (const auto *Owner = VitalOwner.Get()) {
+            const auto &Sample = Owner->GetSurvivalValues();
+            const auto &Balance = Vital == EMythicVital::Nourishment ? Sample.Nourishment : Sample.Hydration;
+            return {Balance, Balance.PerSecond};
         }
         break;
     default: break;
@@ -155,22 +156,12 @@ void UMythicAbilitySystemComponent::RefreshVital(EMythicVital Vital, bool bSampl
         // A capacity increase cannot grant recovery for time spent at the old limit.
         auto Previous = Balance;
         Previous.Maximum = PreviousMaximum.Get(Balance.Maximum);
-        const float Projected = FMath::Min(Previous.Read(Now), Balance.Maximum);
-        if (Gauge.Attribute && Projected != Balance.Value) {
-            FGameplayEffectSpec Spec(GetDefault<UMythicGE_VitalBoundary>(), MakeEffectContext(), 1.f);
-            Spec.SetSetByCallerMagnitude(Gauge.Attribute->GetUProperty()->GetFName(), Projected);
-            ApplyGameplayEffectSpecToSelf(Spec);
-            return;
-        }
-        Balance.Value = Projected;
+        Balance.Value = FMath::Min(Previous.Read(Now), Balance.Maximum);
     }
 
-    const bool bMetabolism = Vital == EMythicVital::Nourishment || Vital == EMythicVital::Hydration;
-    float Rate = bMetabolism ? FMath::Min(0.f, Gauge.Rate) : FMath::Max(0.f, Gauge.Rate);
-    float Target = bMetabolism ? 0.f : Balance.Maximum;
-    if (bMetabolism && UMythicValuesSettings::Get().bSurvivalNeedsEnabled) {
-        Target = FSurvivalThresholds().NextDrainBoundary(Vital == EMythicVital::Nourishment, Balance.Value, Balance.Maximum);
-    } else if (Vital == EMythicVital::Health) {
+    float Rate = FMath::Max(0.f, Gauge.Rate);
+    float Target = Balance.Maximum;
+    if (Vital == EMythicVital::Health) {
         if (Balance.Value <= 0.f) Rate = 0.f;
         if (Rate > 0.f && Balance.Value < Target) {
             Target = FMythicHealthBandRules::NextRecoveryBoundary(GetDefault<UMythicCombatSettings>()->HealthBands.Bands,
@@ -197,6 +188,15 @@ void UMythicAbilitySystemComponent::RefreshVital(EMythicVital Vital, bool bSampl
             }
         }
     }
+    ScheduleVital(Vital, Balance, Now, Rate, Target);
+    if (!bCommittingVitals) ArmVitalDeadline();
+    if (Vital == EMythicVital::Health) Owner->PublishHealth(Balance, Context);
+    else if (Vital == EMythicVital::Stamina) Owner->PublishStamina(Balance);
+    else if (Vital == EMythicVital::Shield) Owner->PublishShield(Balance, Context);
+}
+
+void UMythicAbilitySystemComponent::ScheduleVital(EMythicVital Vital, FMassAbilityResourceSample &Balance, double Now,
+                                                   float Rate, float Target) {
     if ((Target - Balance.Value) * Rate <= 0.f || !FMath::IsFinite(Rate)) Rate = 0.f;
     auto &Crossing = VitalCrossing[static_cast<int32>(Vital)];
     Balance.PerSecond = Rate;
@@ -206,14 +206,42 @@ void UMythicAbilitySystemComponent::RefreshVital(EMythicVital Vital, bool bSampl
     } else {
         Crossing = {};
     }
-    if (Gauge.Output) {
-        Gauge.Output->PerSecond = Rate;
-        Gauge.Output->WrittenAt = Balance.WrittenAt;
+}
+
+bool UMythicAbilitySystemComponent::UpdateNeeds(const FMythicNeedLevels &Levels, bool bMetabolism, bool bExposure) {
+    auto *Owner = VitalOwner.Get();
+    const auto *Set = GetSet<UMythicAttributeSet_Survival>();
+    if (!Owner || !Set || !IsOwnerActorAuthoritative() || !FMath::IsFinite(Levels.Nourishment)
+        || !FMath::IsFinite(Levels.Hydration) || !FMath::IsFinite(Levels.Warmth) || !FMath::IsFinite(Levels.Wetness)) return false;
+    const double Now = UMythicClockSubsystem::Now(*GetWorld());
+    auto Sample = Owner->GetSurvivalValues();
+    if (bMetabolism) {
+        const auto Drain = [&](EMythicVital Vital, FMassAbilityResourceSample &Balance, float Points, float Maximum, float Rate) {
+            Balance.Value = FMath::Clamp(Points, 0.f, Maximum);
+            Balance.Maximum = Maximum;
+            const float Target = UMythicValuesSettings::Get().bSurvivalNeedsEnabled
+                ? FSurvivalThresholds().NextDrainBoundary(Vital == EMythicVital::Nourishment, Balance.Value, Maximum) : 0.f;
+            ScheduleVital(Vital, Balance, Now, -FMath::Max(0.f, Rate), Target);
+        };
+        Drain(EMythicVital::Nourishment, Sample.Nourishment, Levels.Nourishment, Set->GetMaxNourishment(), Set->GetNourishmentDecayRate());
+        Drain(EMythicVital::Hydration, Sample.Hydration, Levels.Hydration, Set->GetMaxHydration(), Set->GetHydrationDecayRate());
     }
+    auto *Player = PlayerSurvival.Get();
+    if (bExposure) {
+        const float MaxWarmth = Set->GetMaxWarmth(), MaxWetness = Set->GetMaxWetness();
+        const float Heat = FMath::Clamp(Levels.Warmth, 0.f, MaxWarmth), Wet = FMath::Clamp(Levels.Wetness, 0.f, MaxWetness);
+        const auto Flow = Player ? Player->EvaluateExposure(Heat, Wet, MaxWarmth, MaxWetness) : FMythicExposureFlow{};
+        Sample.Warmth = {Flow.Warmth != 0.f ? Now : 0., Heat, Flow.Warmth, MaxWarmth};
+        Sample.Wetness = {Flow.Wetness != 0.f ? Now : 0., Wet, Flow.Wetness, MaxWetness};
+        Sample.WarmthGoal = Flow.Goal;
+    }
+    Owner->PublishSurvival(Sample);
+    if (VitalOwner.Get() != Owner) return false;
+    if (!bApplyingCondition && (bSurvivalBound || Player) && !bChangingSurvival) RefreshSurvivalStates();
+    if (VitalOwner.Get() != Owner) return false;
+    if (bExposure && Player && PlayerSurvival.Get() == Player) Player->ScheduleExposure(Owner->GetSurvivalValues());
     if (!bCommittingVitals) ArmVitalDeadline();
-    if (Vital == EMythicVital::Health) Owner->PublishHealth(Balance, Context);
-    else if (Vital == EMythicVital::Stamina) Owner->PublishStamina(Balance);
-    else if (Vital == EMythicVital::Shield) Owner->PublishShield(Balance, Context);
+    return true;
 }
 
 void UMythicAbilitySystemComponent::ArmVitalDeadline() {
@@ -246,8 +274,7 @@ void UMythicAbilitySystemComponent::CommitVitalCrossings() {
     if (!VitalOwner.IsValid() || !IsOwnerActorAuthoritative() || !GetWorld()) return;
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicASC_CommitVitalCrossings);
     const double Now = UMythicClockSubsystem::Now(*GetWorld());
-    TOptional<FGameplayEffectSpec> Spec;
-    TOptional<float> Health, Shield, Stamina;
+    TOptional<float> Health, Shield, Stamina, Food, Water;
     double FirstNeed = Now;
     for (int32 Index = 0; Index < static_cast<int32>(EMythicVital::Count); ++Index) {
         auto &Crossing = VitalCrossing[Index];
@@ -259,9 +286,10 @@ void UMythicAbilitySystemComponent::CommitVitalCrossings() {
         if (Gauge.bSet) {
             const float Value = Gauge.Balance.Read(Now);
             const float Settled = Gauge.Balance.PerSecond > 0.f ? FMath::Max(Crossing.Target, Value) : FMath::Min(Crossing.Target, Value);
-            if (Gauge.Attribute) {
-                if (!Spec) Spec.Emplace(GetDefault<UMythicGE_VitalBoundary>(), MakeEffectContext(), 1.f);
-                Spec->SetSetByCallerMagnitude(Gauge.Attribute->GetUProperty()->GetFName(), Settled);
+            if (Index == static_cast<int32>(EMythicVital::Nourishment)) {
+                Food = Settled;
+            } else if (Index == static_cast<int32>(EMythicVital::Hydration)) {
+                Water = Settled;
             } else if (Index == static_cast<int32>(EMythicVital::Health)) {
                 Health = Settled;
             } else if (Index == static_cast<int32>(EMythicVital::Shield)) {
@@ -274,20 +302,18 @@ void UMythicAbilitySystemComponent::CommitVitalCrossings() {
     }
     auto *Needs = PlayerSurvival.Get();
     const bool bExposureDue = Needs && Needs->ExposureAt > 0. && Needs->ExposureAt <= Now;
-    if (bExposureDue) {
-        if (!Spec) Spec.Emplace(GetDefault<UMythicGE_VitalBoundary>(), MakeEffectContext(), 1.f);
-        Needs->AppendExposure(Spec.GetValue());
-    }
-    if (Spec || Health || Shield || Stamina) {
+    const bool bNeedDue = Food || Water;
+    if (bNeedDue || bExposureDue || Health || Shield || Stamina) {
         TGuardValue<bool> Committing(bCommittingVitals, true);
-        if (Spec && bSurvivalBound && FirstNeed < Now) AdjustRecovery(Health, Stamina, FirstNeed, Now);
+        if (bNeedDue && bSurvivalBound && FirstNeed < Now) AdjustRecovery(Health, Stamina, FirstNeed, Now);
         if (Health) RefreshVital(EMythicVital::Health, true, {}, Health);
         if (Shield) RefreshVital(EMythicVital::Shield, true, {}, Shield);
         if (Stamina) RefreshVital(EMythicVital::Stamina, true, {}, Stamina);
-        if (Spec && VitalOwner.IsValid()) {
-            ApplyGameplayEffectSpecToSelf(Spec.GetValue());
-            if (bExposureDue && PlayerSurvival.Get() == Needs) Needs->ScheduleExposure();
-            else if (bSurvivalBound) RefreshSurvivalStates();
+        if (auto *Owner = VitalOwner.Get(); Owner && (bNeedDue || bExposureDue)) {
+            auto Levels = Owner->GetSurvivalValues().Read(Now);
+            if (Food) Levels.Nourishment = *Food;
+            if (Water) Levels.Hydration = *Water;
+            UpdateNeeds(Levels, bNeedDue, bExposureDue);
         }
     }
     ArmVitalDeadline();

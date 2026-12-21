@@ -9,7 +9,7 @@
 #include "GameplayEffectAggregator.h"
 #include "MassAbilities/Execution.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Settings/MythicValuesSettings.h"
+#include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
@@ -46,47 +46,22 @@ bool CompareOperations(FAutomationTestBase &Test) {
 }
 
 struct FCondition {
-    struct FBound {
-        const FMythicBoundedAttributePair *Pair = nullptr;
-        int32 Maximum = INDEX_NONE;
-    };
-
     TArray<FGameplayAttribute> Keys;
-    TArray<FBound> Bounds;
     TArray<FModifierValue> Values;
     FModifierPlan Plan;
     FModifierWorkspace Work;
     FExecutionWorkspace Execution;
     TArray<FExecutedModifier> Writes;
-    TArray<int32> Boundary;
-    int32 RestoreCount = 0;
 
     bool Compile(const UAbilitySystemComponent &ASC) {
-        Keys.Append(UMythicVitalBoundary::WritableAttributes(true));
-        RestoreCount = Keys.Num();
-        for (const auto &Key : UMythicVitalBoundary::WritableAttributes(false)) {
-            const int32 Slot = Keys.IndexOfByKey(Key);
-            if (Slot == INDEX_NONE) return false;
-            Boundary.Add(Slot);
-        }
-        for (int32 I = 0; I < RestoreCount; ++I) {
-            const auto *Set = Keys[I].GetAttributeSetClass()->GetDefaultObject<UMythicAttributeSet>();
-            auto &Bound = Bounds.AddDefaulted_GetRef();
-            Bound.Pair = Set->FindBoundedPairByCurrent(Keys[I]);
-            if (Bound.Pair) Bound.Maximum = Keys.AddUnique(Bound.Pair->MaximumAttribute);
-        }
+        Keys.Append(UMythicRestoreAttributes::WritableAttributes());
         for (const auto &Key : Keys) Values.Add({ASC.GetNumericAttributeBase(Key)});
         FString Error;
         return Plan.Compile(Keys.Num(), {}, Error) && Plan.Evaluate(Values, {}, Work);
     }
 
     bool Check(FAutomationTestBase &Test, const UAbilitySystemComponent &ASC) {
-        if (!Execution.Apply(Plan, Values, {}, Work, Writes, 1, [&](int32 Slot, float &Base) {
-            if (!Bounds.IsValidIndex(Slot)) return false;
-            const auto &Bound = Bounds[Slot];
-            if (Bound.Pair) Base = UMythicAttributeSet::ClampBaseValue(*Bound.Pair, Base, Values[Bound.Maximum].Current);
-            return true;
-        })) return false;
+        if (!Execution.Apply(Plan, Values, {}, Work, Writes, 1, [&](int32 Slot, float &) { return Keys.IsValidIndex(Slot); })) return false;
         for (int32 I = 0; I < Keys.Num(); ++I) {
             if (!Test.TestEqual(Keys[I].GetName() + TEXT(" base"), Values[I].Base, ASC.GetNumericAttributeBase(Keys[I]))
                 || !Test.TestEqual(Keys[I].GetName(), Values[I].Current, ASC.GetNumericAttribute(Keys[I]))) return false;
@@ -94,38 +69,32 @@ struct FCondition {
         return true;
     }
 
-    bool Restore(FAutomationTestBase &Test, UAbilitySystemComponent &ASC, bool bRestore) {
-        auto Spec = ASC.MakeOutgoingSpec(bRestore ? UMythicGE_RestoreCondition::StaticClass()
-            : UMythicGE_VitalBoundary::StaticClass(), 1.f, ASC.MakeEffectContext());
+    bool Restore(FAutomationTestBase &Test, UAbilitySystemComponent &ASC) {
+        auto Spec = ASC.MakeOutgoingSpec(UMythicGE_RestoreCondition::StaticClass(), 1.f, ASC.MakeEffectContext());
         if (!Spec.IsValid()) return false;
         Writes.Reset();
         const float Amount = GetDefault<UMythicCombatSettings>()->StatusBuildupPerProc;
         const auto Gauges = UMythicAttributeSet_Defense::GetBuildupAttributes();
         for (int32 I = 0; I < Keys.Num(); ++I) {
-            float Value = bRestore ? .5f : .25f;
-            if (I < RestoreCount && Bounds[I].Pair) Value *= Values[Bounds[I].Maximum].Current;
             const int32 Gauge = Gauges.IndexOfByKey(Keys[I]);
-            if (Gauge != INDEX_NONE) Value = bRestore ? Amount * Gauge / Gauges.Num() : Amount;
+            const float Value = Gauge != INDEX_NONE ? Amount * Gauge / Gauges.Num() : .5f;
             Spec.Data->SetSetByCallerMagnitude(Keys[I].GetUProperty()->GetFName(), Value);
-            if (bRestore ? I < RestoreCount : Boundary.Contains(I)) Writes.Add({I, EModifierOp::Override, Value});
+            Writes.Add({I, EModifierOp::Override, Value});
         }
         return ASC.ApplyGameplayEffectSpecToSelf(*Spec.Data).WasSuccessfullyApplied() && Check(Test, ASC);
     }
 
     bool Eat(FAutomationTestBase &Test, UAbilitySystemComponent &ASC) {
-        const int32 Food = Keys.IndexOfByKey(UMythicAttributeSet_Survival::GetNourishmentAttribute());
-        if (!Bounds.IsValidIndex(Food) || !Bounds[Food].Pair) return false;
-        const float Capacity = Values[Bounds[Food].Maximum].Current;
-        const float Portion = UMythicValuesSettings::Get().PredationMealFraction * Capacity;
+        const float Capacity = ASC.GetSet<UMythicAttributeSet_Survival>()->GetMaxNourishment();
+        const float Portion = FMythicMetabolism::PredationMeal(Capacity);
         if (!(Portion > 0.f && Capacity > 0.f)) return false;
-        Writes.Reset();
-        Writes.Add({Food, EModifierOp::AddBase, Portion});
-        const int32 Meals = FMath::CeilToInt((Capacity - Values[Food].Current) / Portion) + 1;
-        for (int32 I = 0; I < Meals; ++I) {
-            if (!ASC.ApplyGameplayEffectToSelf(GetDefault<UMythicGE_PredationMeal>(), 1.f, ASC.MakeEffectContext()).WasSuccessfullyApplied()
-                || !Check(Test, ASC)) return false;
-        }
-        return Test.TestEqual(TEXT("Another meal cannot overfill the gauge"), Values[Food].Base, Capacity);
+        FMythicSurvivalValues Needs;
+        Needs.Nourishment.Maximum = Capacity;
+        FMythicNeedLevels Result;
+        if (!Needs.Adjust(0., {Portion}, Result)) return false;
+        Test.TestEqual(TEXT("meal uses the recipient's capacity"), Result.Nourishment, FMath::Min(Portion, Capacity));
+        Needs.Nourishment.Value = Capacity;
+        return Needs.Adjust(0., {Portion}, Result) && Test.TestEqual(TEXT("another meal cannot overfill the gauge"), Result.Nourishment, Capacity);
     }
 
     bool Expire(FAutomationTestBase &Test, UAbilitySystemComponent &ASC, UMythicClockSubsystem &Clock) {
@@ -173,9 +142,8 @@ bool FMythicExecutionStudy::RunTest(const FString &) {
 
     MythicExecutionStudy::FCondition Condition;
     return TestTrue(TEXT("Stack arithmetic"), MythicExecutionStudy::CompareOperations(*this))
-        && TestTrue(TEXT("Bounded attributes"), Condition.Compile(*ASC))
-        && TestTrue(TEXT("Full condition"), Condition.Restore(*this, *ASC, true))
-        && TestTrue(TEXT("Vital boundary"), Condition.Restore(*this, *ASC, false))
+        && TestTrue(TEXT("Restorable attributes"), Condition.Compile(*ASC))
+        && TestTrue(TEXT("Full condition"), Condition.Restore(*this, *ASC))
         && TestTrue(TEXT("Meal uses current maximum"), Condition.Eat(*this, *ASC))
         && TestTrue(TEXT("Buildup through a hitch"), Condition.Expire(*this, *ASC, *Clock));
 }

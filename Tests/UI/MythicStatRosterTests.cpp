@@ -105,6 +105,10 @@ bool FMythicStatRosterTest::RunTest(const FString& Parameters) {
     const FGameplayAttribute Capacities[]{
         UMythicAttributeSet_Utility::GetMaxStaminaAttribute(),
         UMythicAttributeSet_Defense::GetMaxShieldAttribute(),
+        UMythicAttributeSet_Survival::GetMaxNourishmentAttribute(),
+        UMythicAttributeSet_Survival::GetMaxHydrationAttribute(),
+        UMythicAttributeSet_Survival::GetMaxWarmthAttribute(),
+        UMythicAttributeSet_Survival::GetMaxWetnessAttribute(),
         UMythicAttributeSet_Life::GetMaxHealthAttribute()
     };
     for (const auto &Capacity : Capacities) {
@@ -114,6 +118,7 @@ bool FMythicStatRosterTest::RunTest(const FString& Parameters) {
                           && Registry.FindStat(Balance->StatTag) == Balance)) return false;
     }
     for (const auto &Adjustment : {UMythicAttributeSet_Life::GetHealthChangeAttribute(),
+                                   UMythicAttributeSet_Survival::GetNourishmentChangeAttribute(),
                                    UMythicAttributeSet_Defense::GetShieldChangeAttribute()}) {
         const auto *Field = Adjustment.GetUProperty();
         TestTrue(TEXT("a direct adjustment cannot become a second saved balance"),
@@ -132,9 +137,8 @@ bool FMythicStatRosterTest::RunTest(const FString& Parameters) {
         }
     };
     CheckInternalStat(UMythicAttributeSet_Life::GetEncounterStrainAttribute());
-    for (const auto& Attribute : GetDefault<UMythicAttributeSet_Survival>()->GetStateAttributes()) {
-        CheckInternalStat(Attribute);
-    }
+    CheckInternalStat(UMythicAttributeSet_Survival::GetNourishmentDecayRateAttribute());
+    CheckInternalStat(UMythicAttributeSet_Survival::GetHydrationDecayRateAttribute());
 
     TArray<FString> Missing;
     for (const FGameplayAttribute& Attribute : Attributes) {

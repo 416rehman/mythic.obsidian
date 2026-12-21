@@ -21,6 +21,7 @@ struct FMythicAttributeBreakdown;
 struct FMythicStatusSpill;
 struct FMythicNpcCombat;
 struct FMythicRecovery;
+struct FMythicNeedLevels;
 
 struct FMythicMovementStart {
     UMythicGA_Skill *Skill;
@@ -174,15 +175,11 @@ private:
     friend class UMythicAttributeSet;
     friend class UMythicLifeComponent;
     struct FVitalGauge {
-        FMythicVitalRate *Output = nullptr;
-        const FGameplayAttribute *Attribute = nullptr;
         FMassAbilityResourceSample Balance;
         float Rate = 0.f;
         bool bSet = false;
 
         FVitalGauge() = default;
-        FVitalGauge(FMythicVitalRate *Stamp, const FGameplayAttribute *Field, float Sample, float Maximum, float NewRate)
-            : Output(Stamp), Attribute(Field), Balance{Stamp->WrittenAt, Sample, Stamp->PerSecond, Maximum}, Rate(NewRate), bSet(true) {}
         FVitalGauge(FMassAbilityResourceSample Sample, float NewRate) : Balance(Sample), Rate(NewRate), bSet(true) {}
     };
     TWeakObjectPtr<UMythicLifeComponent> VitalOwner;
@@ -220,6 +217,8 @@ private:
     FVitalGauge ReadVital(EMythicVital Vital) const;
     void RefreshVital(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum = {}, TOptional<float> Replacement = {},
                       const FGameplayEffectContextHandle &Context = {});
+    void ScheduleVital(EMythicVital Vital, FMassAbilityResourceSample &Balance, double Now, float Rate, float Target);
+    bool UpdateNeeds(const FMythicNeedLevels &Levels, bool bMetabolism, bool bExposure);
     bool bCommittingVitals = false;
     void ArmVitalDeadline();
     void CommitVitalCrossings();

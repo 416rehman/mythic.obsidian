@@ -17,7 +17,7 @@ struct FMythicStatusSpill;
 
 using FMythicRateAttribute = UE::MassAbilities::FResourceBalance;
 
-/** A GAS snapshot, or the starting profile until first embodiment. Time advances on read. */
+/** Saved needs keep draining from the moment the character left the active simulation. */
 struct MYTHIC_API FMythicMetabolism {
     FMythicRateAttribute Nourishment;
     FMythicRateAttribute Hydration;
@@ -27,6 +27,7 @@ struct MYTHIC_API FMythicMetabolism {
     float Wetness = 0.f;
     uint8 StatusMask = 0;
 
+    static float PredationMeal(float Capacity);
     static FMythicMetabolism Initial(const FMythicEntityId &Id, bool bHunter);
     static FMythicMetabolism Capture(const class UMythicAttributeSet_Survival &Set);
     float Hunger(double Elapsed) const;

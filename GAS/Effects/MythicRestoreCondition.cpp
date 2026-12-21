@@ -35,60 +35,32 @@ FMythicEntityId ConditionSubject(const UMythicAbilitySystemComponent &ASC) {
 }
 }
 
-UMythicGE_PredationMeal::UMythicGE_PredationMeal() {
-    DurationPolicy = EGameplayEffectDurationType::Instant;
-    FAttributeBasedFloat Portion;
-    Portion.BackingAttribute = FGameplayEffectAttributeCaptureDefinition(
-        UMythicAttributeSet_Survival::GetMaxNourishmentAttribute(), EGameplayEffectAttributeCaptureSource::Target, false);
-    Portion.Coefficient.SetValue(UMythicValuesSettings::Get().PredationMealFraction);
-    auto &Meal = Modifiers.AddDefaulted_GetRef();
-    Meal.Attribute = UMythicAttributeSet_Survival::GetNourishmentAttribute();
-    Meal.ModifierOp = EGameplayModOp::Additive;
-    Meal.ModifierMagnitude = FGameplayEffectModifierMagnitude(Portion);
-}
-
 UMythicGE_RestoreCondition::UMythicGE_RestoreCondition() {
     DurationPolicy = EGameplayEffectDurationType::Instant;
-    Executions.AddDefaulted_GetRef().CalculationClass = UMythicVitalBoundary::StaticClass();
+    Executions.AddDefaulted_GetRef().CalculationClass = UMythicRestoreAttributes::StaticClass();
 }
 
 bool UMythicGE_RestoreCondition::IsNeutralWrite(const FGameplayEffectModCallbackData &Data) {
     return Data.EvaluatedData.ModifierOp == EGameplayModOp::Override && Data.EffectSpec.Def
-        && (Data.EffectSpec.Def->IsA<UMythicGE_RestoreCondition>() || Data.EffectSpec.Def->IsA<UMythicGE_VitalBoundary>());
+        && Data.EffectSpec.Def->IsA<UMythicGE_RestoreCondition>();
 }
 
-UMythicGE_VitalBoundary::UMythicGE_VitalBoundary() {
-    DurationPolicy = EGameplayEffectDurationType::Instant;
-    Executions.AddDefaulted_GetRef().CalculationClass = UMythicVitalBoundary::StaticClass();
-}
-
-TConstArrayView<FGameplayAttribute> UMythicVitalBoundary::WritableAttributes(bool bRestore) {
-    const auto Collect = [](bool bIncludeHistory) {
+TConstArrayView<FGameplayAttribute> UMythicRestoreAttributes::WritableAttributes() {
+    static const auto Keys = [] {
         TArray<FGameplayAttribute> Attributes;
-        if (bIncludeHistory) {
-            Attributes.Add(UMythicAttributeSet_Life::GetEncounterStrainAttribute());
-            Attributes.Append(UMythicAttributeSet_Defense::GetBuildupAttributes());
-            Attributes.Add(UMythicAttributeSet_Survival::GetNourishmentDecayRateAttribute());
-            Attributes.Add(UMythicAttributeSet_Survival::GetHydrationDecayRateAttribute());
-        }
-        Attributes.Add(UMythicAttributeSet_Survival::GetWarmthPerSecondAttribute());
-        Attributes.Add(UMythicAttributeSet_Survival::GetWetnessPerSecondAttribute());
-        Attributes.Add(UMythicAttributeSet_Survival::GetWarmthGoalAttribute());
-        Attributes.Add(UMythicAttributeSet_Survival::GetWarmthAttribute());
-        Attributes.Add(UMythicAttributeSet_Survival::GetWetnessAttribute());
-        Attributes.Add(UMythicAttributeSet_Survival::GetNourishmentAttribute());
-        Attributes.Add(UMythicAttributeSet_Survival::GetHydrationAttribute());
+        Attributes.Add(UMythicAttributeSet_Life::GetEncounterStrainAttribute());
+        Attributes.Append(UMythicAttributeSet_Defense::GetBuildupAttributes());
+        Attributes.Add(UMythicAttributeSet_Survival::GetNourishmentDecayRateAttribute());
+        Attributes.Add(UMythicAttributeSet_Survival::GetHydrationDecayRateAttribute());
         return Attributes;
-    };
-    static const auto Boundary = Collect(false);
-    static const auto Restore = Collect(true);
-    return bRestore ? Restore : Boundary;
+    }();
+    return Keys;
 }
 
-void UMythicVitalBoundary::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
-                                                 FGameplayEffectCustomExecutionOutput &Output) const {
+void UMythicRestoreAttributes::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
+                                                       FGameplayEffectCustomExecutionOutput &Output) const {
     const auto &Spec = Params.GetOwningSpec();
-    for (const auto &Attribute : WritableAttributes(Spec.Def && Spec.Def->IsA<UMythicGE_RestoreCondition>())) {
+    for (const auto &Attribute : WritableAttributes()) {
         if (const float *Value = Spec.SetByCallerNameMagnitudes.Find(Attribute.GetUProperty()->GetFName())) {
             Output.AddOutputModifier(FGameplayModifierEvaluatedData(Attribute, EGameplayModOp::Override, *Value));
         }
@@ -226,12 +198,6 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
         SetGauge(Survival->GetNourishmentDecayRateAttribute(), -Initial.Nourishment.PerSecond);
         SetGauge(Survival->GetHydrationDecayRateAttribute(), -Initial.Hydration.PerSecond);
     }
-    SetGauge(Survival->GetNourishmentAttribute(), Metabolism.Nourishment.Read(Elapsed, Survival->GetMaxNourishment()));
-    SetGauge(Survival->GetHydrationAttribute(), Metabolism.Hydration.Read(Elapsed, Survival->GetMaxHydration()));
-    if (IsSet() || bPlayer) {
-        SetGauge(Survival->GetWarmthAttribute(), Metabolism.Warmth);
-        SetGauge(Survival->GetWetnessAttribute(), Metabolism.Wetness);
-    }
     if (IsSet()) {
         SetGauge(LifeSet->GetEncounterStrainAttribute(), MythicEncounter::DecayStrain(Strain, Elapsed, MythicEncounter::GetTuning()));
         const auto Attributes = Defense->GetBuildupAttributes();
@@ -241,14 +207,17 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
         }
     }
     if (!ASC.ApplyGameplayEffectSpecToSelf(*Spec.Data).WasSuccessfullyApplied() || ConditionSubject(ASC) != Subject) return false;
+    auto *Body = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor());
+    if (!Body || !Body->CommitNeeds({Metabolism.Nourishment.Read(Elapsed, Survival->GetMaxNourishment()),
+                                     Metabolism.Hydration.Read(Elapsed, Survival->GetMaxHydration()),
+                                     Metabolism.Warmth, Metabolism.Wetness}) || ConditionSubject(ASC) != Subject) return false;
     const uint8 PreviousMask = IsSet() || bPlayer ? Needs.StatusMask
         : FSurvivalThresholds().InitialFoodState(Initial.Nourishment.Value, Initial.MaxNourishment);
     if (!ASC.RefreshSurvivalStates(PreviousMask) || ConditionSubject(ASC) != Subject) return false;
-    auto *Body = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor());
     if (IsSet()) {
         // Equipment on return cannot raise the recovery ceiling for time spent away.
         const float Recovered = Recovery.Read(Stamina, Elapsed, MaxStamina, &FMythicRecovery::FChange::Stamina);
-        if (!Body || !Body->CommitHealth(Projection.Health) || ConditionSubject(ASC) != Subject) return false;
+        if (!Body->CommitHealth(Projection.Health) || ConditionSubject(ASC) != Subject) return false;
         if (!Body->CommitShield(Projection.Shield) || ConditionSubject(ASC) != Subject) return false;
         if (!Body->CommitStamina(Recovered) || ConditionSubject(ASC) != Subject) return false;
     }
