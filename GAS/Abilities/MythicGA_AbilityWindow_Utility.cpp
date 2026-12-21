@@ -12,7 +12,6 @@
 #include "GameFramework/GameStateBase.h"
 #include "Player/MythicCharacter.h"
 #include "Abilities/Tasks/AbilityTask_ApplyRootMotionMoveToForce.h"
-#include "TimerManager.h"
 
 namespace {
 bool ReadUtilityParameter(const FMythicAbilityActionProfile* Profile,FName Name,float& Value) {
@@ -212,8 +211,7 @@ bool UMythicGA_AbilityWindow::StartPreparedUtilityEscape(FGuid ActionHandle,FGui
     if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) ASC->OnAbilityMovementStarted.Broadcast({this, Receipt.Start, GetStaminaPaid()});
     if (Serial!=ActivationId || !IsWindowAuthority() || bEnding || !MovementTask || !PendingUtilityMovement.IsSet()) return false;
     MovementTask->ReadyForActivation();
-    if (Serial==ActivationId && IsWindowAuthority() && MovementTask && PendingUtilityMovement.IsSet())
-        GetWorld()->GetTimerManager().SetTimer(MovementSampleTimer,this,&ThisClass::SampleMovement,0.03f,true);
+    if (Serial == ActivationId && PendingUtilityMovement.IsSet()) ScheduleMovementSample();
     return true;
 }
 
@@ -231,7 +229,6 @@ void UMythicGA_AbilityWindow::FinishUtilityMovement(EMythicAbilityMovementOutcom
     const bool bStarted=bUtilityMovementStarted; bUtilityMovementStarted=false;
     auto* Task=MovementTask.Get(); MovementTask=nullptr;
     if (Task) { Task->OnTimedOut.RemoveAll(this); Task->OnTimedOutAndDestinationReached.RemoveAll(this); Task->EndTask(); }
-    if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(MovementSampleTimer);
     if (WindowAvatar.IsValid()) Receipt.ActualEnd=WindowAvatar->GetActorLocation();
     Receipt.Outcome=Outcome;
     if (bStarted) if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) ASC->OnAbilityMovementEnded.Broadcast(this,Receipt.ActualEnd);

@@ -42,8 +42,11 @@ void UMythicAbilitySystemComponent::AbilitySpecInputReleased(FGameplayAbilitySpe
     Super::AbilitySpecInputReleased(Spec);
     InvokeAbilityInput(*this, Spec, EAbilityGenericReplicatedEvent::InputReleased);
 }
-void UMythicAbilitySystemComponent::CancelAbilityWindows() {
-    CancelAbilitiesByFunc([](const UMythicGameplayAbility* Ability,FGameplayAbilitySpecHandle){ return Ability && Ability->IsA<UMythicGA_AbilityWindow>(); },true);
+void UMythicAbilitySystemComponent::CancelAbilityWindows(bool bOnlyBeforeCommit) {
+    CancelAbilitiesByFunc([bOnlyBeforeCommit](const UMythicGameplayAbility *Ability, FGameplayAbilitySpecHandle) {
+        const auto *Window = Cast<UMythicGA_AbilityWindow>(Ability);
+        return Window && (!bOnlyBeforeCommit || Window->IsAwaitingCommit());
+    }, true);
 }
 int32 UMythicAbilitySystemComponent::AddAbilityGameplayCue(FGameplayTag Tag,const FGameplayCueParameters& Parameters) {
     const auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Parameters.EffectContext);

@@ -950,6 +950,11 @@ void UMythicLifeComponent::CaptureLethalKillContext(const FGameplayEffectSpec *D
 }
 
 void UMythicLifeComponent::HandleCrowdControlTagChanged(const FGameplayTag Tag, int32 NewCount) {
+    if (NewCount > 0 && (Tag == GAS_DEBUFF_STUNNED || Tag == GAS_DEBUFF_FROZEN)) {
+        if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent); System && System->IsOwnerActorAuthoritative()) {
+            System->CancelAbilityWindows(true);
+        }
+    }
     if (Tag == GAS_STATE_SPRINTING && AbilitySystemComponent && AbilitySystemComponent->IsOwnerActorAuthoritative()) {
         if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) {
             const float Threshold = GetDefault<UMythicCombatSettings>()->MovingSpeedThresholdCmPerSec;

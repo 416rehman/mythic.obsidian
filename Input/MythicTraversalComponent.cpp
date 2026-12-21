@@ -329,6 +329,7 @@ bool UMythicTraversalComponent::BeginDash(uint32 Request, FVector Direction) {
     }
 
     // Paying or interrupting another action can synchronously end this move.
+    if (DashRequest == Request && Character->HasAuthority()) ASC->CancelAbilityWindows(true);
     if (DashRequest == Request) ASC->CancelActivationGroupAbilities(EMythicAbilityActivationGroup::Exclusive_Replaceable, nullptr, false);
     if (DashRequest == Request) {
         SetComponentTickEnabled(true);

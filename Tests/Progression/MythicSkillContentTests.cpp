@@ -29,7 +29,7 @@ bool FMythicSkillContentTest::RunTest(const FString&) {
         auto* Runtime=Definition->RuntimeAbility.LoadSynchronous();
         if (!TestNotNull(TEXT("equippable runtime class loads"),Runtime)) continue;
         const auto* Window=Cast<UMythicGA_AbilityWindow>(Runtime->GetDefaultObject());
-        if (!TestNotNull(TEXT("runtime uses the bounded GAS window"),Window)) continue;
+        if (!TestNotNull(TEXT("runtime uses the shared skill schedule"),Window)) continue;
         if (Definition->HasTimedCooldown()) {
             TestFalse(TEXT("timed ability cooldown keys cannot collide"),Cooldowns.Contains(Definition->CooldownTag)); Cooldowns.Add(Definition->CooldownTag);
         }
@@ -38,7 +38,12 @@ bool FMythicSkillContentTest::RunTest(const FString&) {
         TestNotNull(TEXT("icon asset loads"),Definition->Icon.LoadSynchronous());
         const UFunction* Sequence=Runtime->FindFunctionByName(TEXT("OnWindowStarted"));
         TestTrue(TEXT("the ability owns an executable Blueprint sequence"),Sequence && Sequence->GetOuterUClass()==Runtime && !Sequence->Script.IsEmpty());
-        TestTrue(TEXT("window safety duration is finite and bounded"),FMath::IsFinite(Window->Duration) && Window->Duration>0 && Window->Duration<=120);
+        FTimespan Duration, Windup, Wait, Sample;
+        TestTrue(TEXT("The authored skill fits the play clock"),
+            FMassAbilityAmount::ReadTime(Window->Duration, Duration) && !Duration.IsZero()
+            && FMassAbilityAmount::ReadTime(Window->WindupSeconds, Windup) && Windup < FTimespan::MaxValue() - Duration
+            && FMassAbilityAmount::ReadTime(Window->AimTimeoutSeconds, Wait) && !Wait.IsZero()
+            && FMassAbilityAmount::ReadTime(Window->MovementSampleSeconds, Sample) && !Sample.IsZero());
         TestTrue(TEXT("new abilities use prediction-capable GAS"),Window->GetNetExecutionPolicy()==EGameplayAbilityNetExecutionPolicy::LocalPredicted);
         for (const auto& Budget:Window->Budgets) TestTrue(TEXT("authored event budgets are bounded"),!Budget.Key.IsNone() && Budget.Value>=0 && Budget.Value<=256);
     }

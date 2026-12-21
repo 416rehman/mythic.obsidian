@@ -420,7 +420,20 @@ struct FTrial {
         Window.OnUtilityMovementResolved.AddSP(Lifecycle, &FLifecycle::Receive, Live.World);
         BeganAt = Live.World->GetTimeSeconds();
         LastFrame = GFrameCounter;
-        if (!Test.TestTrue(TEXT("Activate equipped skill"), TryActivateTestWindow(ASC, Handle) && Window.IsWindowAuthority()
+        if (!TryActivateTestWindow(ASC, Handle)) return false;
+        if (Window.WindupSeconds > 0.f) {
+            if (!Test.TestTrue(TEXT("The real skill waits for windup before payment"),
+                Window.IsAwaitingCommit() && Lifecycle->Began.IsEmpty() && Ref.Before == Vitals->GetCurrentStamina()
+                && Window.CheckCooldown(Handle, Info, nullptr))) return false;
+            // Unreal can shorten a long world tick. Wait for the play clock to reach the release time.
+            const double Release = BeganAt + Window.WindupSeconds;
+            while (Window.IsAwaitingCommit() && Live.World->GetTimeSeconds() < Release) {
+                const double Previous = Live.World->GetTimeSeconds();
+                Live.World->Tick(LEVELTICK_All, float(Release - Previous) + KINDA_SMALL_NUMBER);
+                if (Live.World->GetTimeSeconds() <= Previous) return false;
+            }
+        }
+        if (!Test.TestTrue(TEXT("The equipped skill commits once"), Window.IsWindowAuthority()
                 && Lifecycle->Began.Num() == 1 && Lifecycle->Began[0].IsValid()
                 && Lifecycle->Began[0] == Window.GetWindowActivationId())) return false;
         Running = &Window;

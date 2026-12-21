@@ -1,4 +1,5 @@
 #include "World/Clock/MythicClockSubsystem.h"
+#include "GAS/Abilities/MythicSkillActions.h"
 
 #include "Engine/World.h"
 #include "GameModes/GameState/MythicGameState.h"
@@ -26,6 +27,7 @@ void UMythicClockSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
 void UMythicClockSubsystem::Deinitialize() {
     FWorldDelegates::OnWorldPreActorTick.RemoveAll(this);
     OnGroundingDue.Clear();
+    SkillSchedule.Reset();
     ClearSleep();
     Deadlines.Reset();
     Deferred.Reset();
@@ -109,10 +111,16 @@ void UMythicClockSubsystem::ReceiveAnchor(const FMythicClockAnchor &Replicated) 
     }
 }
 
+TSharedRef<FMythicSkillActions> UMythicClockSubsystem::SkillActions() {
+    if (!SkillSchedule) SkillSchedule = MakeShared<FMythicSkillActions>();
+    return SkillSchedule.ToSharedRef();
+}
+
 void UMythicClockSubsystem::Advance(UWorld *World, ELevelTick TickType, float DeltaSeconds) {
     if (World != GetWorld()) {
         return;
     }
+    if (SkillSchedule) SkillSchedule.ToSharedRef()->Advance(*World);
     // A paused or restored calendar must neither block an arriving client nor replay missed collision probes.
     if (OnGroundingDue.IsBound() && World->GetRealTimeSeconds() >= NextGroundingPass) {
         const int32 Index = Settings->FindCadence(Settings->GroundingCadenceId);

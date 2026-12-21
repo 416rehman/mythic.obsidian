@@ -6,6 +6,7 @@
 #include "GAS/Effects/MythicStatusGroupReservation.h"
 #include "GAS/Cues/MythicAbilityPoseRemnant.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
+#include "MassAbilityRuntime.h"
 #include "MythicGA_AbilityWindow.generated.h"
 
 class UMythicAbilitySystemComponent;
@@ -39,8 +40,21 @@ public:
     virtual bool CheckCooldown(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,FGameplayTagContainer* OptionalRelevantTags) const override;
     virtual void ApplyCooldown(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,FGameplayAbilityActivationInfo ActivationInfo) const override;
     float ResolveCooldownSeconds(float BaseSeconds,const UAbilitySystemComponent* ASC) const;
-    UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") float Duration = 30;
-    UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") float WindupSeconds = 0;
+    /** Active seconds after windup, greater than zero. Raising this lets the sequence and its reactions run longer. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Window", meta=(Units="s"))
+    float Duration = 30.f;
+
+    /** Seconds from aim to payment, zero or greater. Longer windups leave more time to interrupt the cast. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Window", meta=(Units="s", ClampMin="0"))
+    float WindupSeconds = 0.f;
+
+    /** Positive seconds the server waits for a player's aim. Longer waits tolerate more network delay. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Window", meta=(Units="s"))
+    float AimTimeoutSeconds = 2.f;
+
+    /** Positive seconds between movement samples. Smaller intervals give path effects more detail at higher cost. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Window|Movement", meta=(Units="s"))
+    float MovementSampleSeconds = .03f;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") float IntentRange = 1200;
     /** Pure self utility can admit movement or defense even when no camera ray can converge. */
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") bool bRequiresCameraAim = true;
@@ -135,6 +149,7 @@ public:
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") bool TryModifyAbilityLootCredit(FGuid Receipt,float Scale,FName Budget);
     FGuid GetWindowActivationId() const { return ActivationId; }
     bool IsWindowAuthority() const;
+    bool IsAwaitingCommit() const { return !bCleaned && !bEnding && !bCommitted; }
 protected:
     virtual bool ValidateAbilityIntent_Implementation();
     UFUNCTION() void HandleRecast(float TimeWaited);
@@ -142,6 +157,14 @@ protected:
     UFUNCTION() void HandleUtilityMovementReached();
     UFUNCTION() void HandleUtilityMovementTimedOut();
 private:
+    friend class FMythicSkillActions;
+    TWeakPtr<class FMythicSkillActions> Schedule;
+    UE::MassAbilities::FActionHandle ScheduledAction;
+    void AbortCast();
+    void DeliverStep(int32 Token);
+    void ScheduleMovementSample();
+    bool CheckWindupTarget() const;
+    EMythicAbilityIntent ResolvedIntent = EMythicAbilityIntent::Self;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FAbilityCueOwnershipTest;
     friend class FAbilityMassRecipientRecycleTest;
@@ -198,7 +221,6 @@ private:
     FVector ActivationMovement = FVector::ZeroVector;
     FVector ActivationFacing = FVector::ForwardVector;
     FDelegateHandle AimDataListener;
-    FTimerHandle AimDataTimeout;
     FMythicReactionPath CurrentReactions;
     bool bHasReactionLineage = true;
     FMythicAbilitySignal CaptureSignalLineage() const;
@@ -249,7 +271,11 @@ private:
 #endif
     TMap<FName,TSet<FVisitedTarget>> Visited;
     const FMythicTerminalKill* CurrentTerminalKill=nullptr;
-    TSparseArray<FTimerHandle> Timers;
+    struct FDeferredSignal {
+        FName Name;
+        FMythicAbilitySignal Context;
+    };
+    TSparseArray<FDeferredSignal> DeferredSignals;
     struct FListener {
         TWeakObjectPtr<UAbilitySystemComponent> ASC;
         FGameplayTag Tag;
@@ -269,7 +295,7 @@ private:
     FLootTierBonus* CurrentLootBonus = nullptr;
     FGameplayEffectContextHandle CurrentOutgoingContext;
     UPROPERTY() TObjectPtr<UAbilityTask_ApplyRootMotionMoveToForce> MovementTask;
-    FTimerHandle MovementSampleTimer;
+    bool bSamplePending = false;
     FName MovementSignal;
     FMythicAbilitySignal MovementLineage;
     struct FTrackedEffect { TWeakObjectPtr<UAbilitySystemComponent> ASC; FActiveGameplayEffectHandle Handle; };

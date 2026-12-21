@@ -10,6 +10,7 @@ class AMythicPlayerState;
 class APawn;
 class APlayerState;
 class UMythicClockSettings;
+class FMythicSkillActions;
 struct FGameplayTag;
 
 USTRUCT()
@@ -77,6 +78,7 @@ public:
     DECLARE_MULTICAST_DELEGATE_TwoParams(FGroundingDue, double, int32);
     FGroundingDue OnGroundingDue;
 
+    TSharedRef<FMythicSkillActions> SkillActions();
     uint64 ScheduleAt(double WorldTime, FSimpleDelegate Callback);
     uint64 RegisterCadence(FName Id, TOptional<uint32> Seed, FSimpleDelegate Callback);
     /** Return the steps accepted by the authority worker. Unaccepted deadlines retain their original order. */
@@ -89,6 +91,7 @@ public:
                                double *OutNow = nullptr, float *OutElapsed = nullptr, double MinInterval = 0.0);
 
 private:
+    TSharedPtr<FMythicSkillActions> SkillSchedule;
     double NextGroundingPass = 0.;
     using FCallback = TVariant<FSimpleDelegate, FCountedSteps>;
     struct FDeadline {

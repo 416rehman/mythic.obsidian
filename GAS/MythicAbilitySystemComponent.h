@@ -42,7 +42,7 @@ public:
 
     virtual void AbilitySpecInputPressed(FGameplayAbilitySpec& Spec) override;
     virtual void AbilitySpecInputReleased(FGameplayAbilitySpec& Spec) override;
-    void CancelAbilityWindows();
+    void CancelAbilityWindows(bool bOnlyBeforeCommit = false);
     void StartVitalRates(UMythicLifeComponent &Owner);
     void StopVitalRates(const UMythicLifeComponent &Owner);
     void SetSprintMovement(bool bMoving);

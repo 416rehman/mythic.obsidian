@@ -9,7 +9,6 @@
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/WorldSettings.h"
-#include "TimerManager.h"
 #include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "World/Death/MythicCorpse.h"
 #include "World/Death/MythicCorpseHazardSubsystem.h"
@@ -90,6 +89,7 @@
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
+#include "MassSimulationSubsystem.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Misc/ScopeExit.h"
@@ -629,14 +629,41 @@ bool BeginEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture, co
     Fixture.Manager->GetFragmentDataChecked<FMythicNpcFightFragment>(Target.Entity).Opponent = Source;
     if (!Test.TestTrue(TEXT("The bandit pursues the player"),
         UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Fixture.World, Source, Target.Id))) return false;
-    Fixture.World->GetTimerManager().Tick(0.f);
     // A headless controller supplies the aim, with no camera viewport.
     TGuardValue<bool> Headless(Window->bRequiresCameraAim, false);
     Fixture.Started = GFrameCounter;
     Fixture.Bandit = Target;
+    auto *Vitals = UMythicLifeComponent::FindHealthComponent(Fixture.Pawn);
+    if (!Vitals || Window->WindupSeconds <= 0.f) return false;
+    const float Before = Vitals->GetCurrentStamina();
+    const auto Pending = [&] {
+        return TryActivateTestWindow(*ASC, Spec->Handle) && Spec->IsActive() && Window->IsAwaitingCommit()
+            && Vitals->GetCurrentStamina() == Before && Skills->GetCooldownRemaining(Skill) <= 0.f;
+    };
+    if (!Test.TestTrue(TEXT("Windup reserves no stamina and starts no cooldown"), Pending())) return false;
+    ASC->AddLooseGameplayTag(GAS_DEBUFF_STUNNED);
+    ASC->RemoveLooseGameplayTag(GAS_DEBUFF_STUNNED);
+    if (!Test.TestTrue(TEXT("A brief stun cancels the windup for free"), !Spec->IsActive()
+        && Vitals->GetCurrentStamina() == Before && Skills->GetCooldownRemaining(Skill) <= 0.f)) return false;
+    if (!Test.TestTrue(TEXT("The same equipped skill can start again immediately"), Pending())) return false;
+    const auto Focus = Window->GetWindowRecipient();
+    if (!Test.TestTrue(TEXT("Winterbite locks the pursuing bandit"),
+        Focus.Id == Target.Id && Focus.Entity == Target.Entity)) return false;
+    Fixture.CastWindow = Window;
+    return true;
+}
+
+bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
+    auto *Window = Fixture.CastWindow.Get();
+    if (!Window || !Window->IsAwaitingCommit()) return false;
+    auto *ASC = Fixture.Player->GetMythicAbilitySystemComponent();
+    const auto &Target = Fixture.Bandit;
+    const auto &Pose = Fixture.Manager->GetFragmentDataChecked<FTransformFragment>(Target.Entity).GetTransform();
+    int32 Openings = 0;
     FGameplayEffectContextHandle Opening;
     bool bSelected = false;
-    const auto Listener = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FGameplayEventData *Event) {
+    const auto OnBegin = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FGameplayEventData *Event) {
+        ++Openings;
         Opening = Event->ContextHandle;
         const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Opening);
         const auto *Participant = Context ? Context->MassParticipant : nullptr;
@@ -645,25 +672,6 @@ bool BeginEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture, co
             && Participant->Forward.Equals(Pose.GetUnitAxis(EAxis::X)) && Participant->Location.Equals(Pose.GetLocation())
             && Event->TargetTags == Participant->Tags;
     });
-    const bool bStarted = TryActivateTestWindow(*ASC, Spec->Handle);
-    ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_SKILL_BEGIN).Remove(Listener);
-    const auto *Stored = FMythicGameplayEffectContext::ExtractEffectContext(Opening);
-    if (!Test.TestTrue(TEXT("A cast exposes the wounded bandit only during its opening event"),
-        bSelected && Stored && !Stored->MassParticipant)) return false;
-    const auto Focus = Window->GetWindowRecipient();
-    Test.AddInfo(FString::Printf(TEXT("Equipped %s started %d, active %d, selected %d, windup %.2f"),
-        *Skill->GetName(), bStarted, Window->IsWindowAuthority(), Focus.Id == Target.Id, Window->WindupSeconds));
-    if (!Test.TestTrue(TEXT("Winterbite locks the pursuing bandit"), bStarted && Window->IsWindowAuthority()
-        && Focus.Id == Target.Id && Focus.Entity == Target.Entity)) return false;
-    Fixture.CastWindow = Window;
-    return true;
-}
-
-bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
-    auto *Window = Fixture.CastWindow.Get();
-    if (!Window || !Window->IsWindowAuthority()) return false;
-    auto *ASC = Fixture.Player->GetMythicAbilitySystemComponent();
-    const auto &Target = Fixture.Bandit;
     int32 Delivered = 0;
     FName Action;
     auto &Events = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED);
@@ -675,8 +683,17 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
         Action = Hit->ActionId;
     });
     const auto Before = Fixture.Read(Target.Entity);
-    Fixture.World->GetTimerManager().Tick(Window->WindupSeconds + .001f);
+    auto *Vitals = UMythicLifeComponent::FindHealthComponent(Fixture.Pawn);
+    auto *Skills = Fixture.Player->GetSkillComponent();
+    const float Stamina = Vitals->GetCurrentStamina();
+    Fixture.World->Tick(LEVELTICK_All, Window->WindupSeconds + .001f);
+    Fixture.World->GetSubsystem<UMassSimulationSubsystem>()->ResumeSimulation();
+    ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_SKILL_BEGIN).Remove(OnBegin);
     ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_DELIVERED).Remove(Listener);
+    const auto *Stored = FMythicGameplayEffectContext::ExtractEffectContext(Opening);
+    if (!Test.TestTrue(TEXT("One paid cast exposes the wounded bandit only during its opening event"),
+        Openings == 1 && bSelected && Stored && !Stored->MassParticipant && Window->IsWindowAuthority()
+        && Vitals->GetCurrentStamina() < Stamina && Skills->GetCooldownRemaining(Skills->GetSkillInSlot(0)) > 0.f)) return false;
     const auto After = Fixture.Read(Target.Entity);
     Test.AddInfo(FString::Printf(TEXT("Equipped Winterbite %s on Mass %.2f -> %.2f, events %d, borrowed %d"),
         *Action.ToString(), Before.Health.Value, After.Health.Value, Delivered, Fixture.Living->FindHusk(Target.Entity) != nullptr));
@@ -1230,6 +1247,9 @@ bool FMythicMassCombatTest::RunTest(const FString &) {
     const auto Fixture = MakeShared<FMassCombatWorld>();
     if (!Fixture->Open(*this)) return false;
     Fixture->World->BeginPlay();
+    // The path processor retires every agent on this navigation-free map. A pause takes effect at frame end.
+    Fixture->World->GetSubsystem<UMassSimulationSubsystem>()->PauseSimulation();
+    Fixture->World->Tick(LEVELTICK_All, 0.f);
     ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, Catalog = FMythicTestItemCatalog()] {
         return Catalog.RunWhenReady(*this, *Fixture->Game, [&] {
             TestTrue(TEXT("The Mass strike resolves with the GAS pool occupied"), ExerciseMassStrike(*this, *Fixture));
