@@ -497,7 +497,7 @@ class FPeriodicStudy final : public IAutomationLatentCommand {
         Effect = Class->GetDefaultObject<UGameplayEffect>();
         Interval = Effect->Period.GetValueAtLevel(1.f);
         if (!(Interval > 0.) || Effect->Modifiers.Num() != 1 || Effect->GetGrantedTags().IsEmpty()
-            || Effect->Modifiers[0].Attribute != UMythicAttributeSet_Life::GetHealthAttribute()
+            || Effect->Modifiers[0].Attribute != UMythicAttributeSet_Life::GetHealingAttribute()
             || Effect->GetStackingType() != EGameplayEffectStackingType::AggregateByTarget
             || Effect->GetStackExpirationPolicy() != EGameplayEffectStackingExpirationPolicy::ClearEntireStack
             || Effect->StackPeriodResetPolicy != EGameplayEffectStackingPeriodPolicy::ResetOnSuccessfulApplication
@@ -512,7 +512,7 @@ class FPeriodicStudy final : public IAutomationLatentCommand {
         Reference = Group.Fixture.Combatant();
         // A numeric reference has no presentation target for the particle cue.
         Reference->bSuppressGameplayCues = true;
-        Reference->SetNumericAttributeBase(Effect->Modifiers[0].Attribute, Candidate.Health());
+        UMythicAttributeSet_Life::SeedHealth(*Reference, Candidate.Health());
         Sources = {Group.Fixture.Combatant(), Group.Fixture.Combatant()};
         Listener = Reference->OnPeriodicGameplayEffectExecuteDelegateOnSelf.AddLambda(
             [this](UAbilitySystemComponent* Source, const FGameplayEffectSpec& Spec, FActiveGameplayEffectHandle Applied) {
@@ -571,7 +571,7 @@ class FPeriodicStudy final : public IAutomationLatentCommand {
     }
 
     bool Matches() {
-        const float Health = Reference->GetNumericAttribute(Effect->Modifiers[0].Attribute);
+        const float Health = Reference->GetSet<UMythicAttributeSet_Life>()->GetHealth();
         const int32 Stacks = Handle.IsValid() ? Reference->GetCurrentStackCount(Handle) : 0;
         const auto& Tags = Effect->GetGrantedTags();
         const int32 Projected = Candidate.Current.Handle.IsValid() ? Candidate.Current.Spec.Stacks : 0;

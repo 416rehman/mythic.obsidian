@@ -154,7 +154,7 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
         // This fixture destroys its world before an async impact cue can finish loading.
         TargetASC->bSuppressGameplayCues = true;
         TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(),0);
-        const auto Health=[&]() { return TargetASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute()); };
+        const auto Health=[&]() { return TargetASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(); };
         const auto Shield=[&]() { return TargetASC->GetNumericAttribute(UMythicAttributeSet_Defense::GetShieldAttribute()); };
         const float HealthBefore = Health(), ShieldBefore = Shield();
         const auto Stale = WindowA->ApplyAbilityAction(Reused, H1);

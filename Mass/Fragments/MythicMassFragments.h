@@ -21,6 +21,7 @@ USTRUCT()
 struct MYTHIC_API FMythicPlayerValuesFragment : public FMassFragment {
     GENERATED_BODY()
 
+    FMassAbilityResourceSample Health;
     FMassAbilityResourceSample Stamina;
 };
 

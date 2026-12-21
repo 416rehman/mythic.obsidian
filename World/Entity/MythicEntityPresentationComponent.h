@@ -261,7 +261,7 @@ private:
         StatusEffectDelegateHandles;
     FDelegateHandle ActiveGameplayEffectAddedDelegateHandle;
     FDelegateHandle ActiveGameplayEffectRemovedDelegateHandle;
-    FDelegateHandle HealthAttributeDelegateHandle;
+    FDelegateHandle HealthSampleHandle;
     FDelegateHandle MaximumHealthAttributeDelegateHandle;
     FDelegateHandle HealthRateDelegateHandle;
     uint32 FactRevisionCounter = 0;

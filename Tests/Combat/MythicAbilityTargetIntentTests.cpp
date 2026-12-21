@@ -87,9 +87,8 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     Far->SetActorLocation(FarPosition);
 
     auto *FarASC = Far->GetPlayerState<AMythicPlayerState>()->GetMythicAbilitySystemComponent();
-    const auto &Health = UMythicAttributeSet_Life::GetHealthAttribute();
-    const float Before = FarASC->GetNumericAttribute(Health);
-    FarASC->SetNumericAttributeBase(Health, Before * 0.5f);
+    const float Before = FarASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
+    UMythicAttributeSet_Life::SeedHealth(*FarASC, Before * 0.5f);
     Query.bLowestHealthFirst = true;
     Query.MaxTargets = 1;
     const auto Wounded = Select();
@@ -106,7 +105,7 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     Query.bRequireLOS = true;
     const auto Visible = Select();
     TestTrue(TEXT("an occluded target cannot displace the visible recipient"), Visible.Num() == 1 && Visible[0] == Near);
-    FarASC->SetNumericAttributeBase(Health, Before);
+    UMythicAttributeSet_Life::SeedHealth(*FarASC, Before);
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     const float Stamina=Vitals->GetCurrentStamina();
     const int32 Uses=Skills->GetSkillUses(Definition);

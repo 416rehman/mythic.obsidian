@@ -30,7 +30,6 @@
 #include "MythicAttributeSet_Utility.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Player/MythicPlayerController.h"
-#include "Objectives/ObjectiveTracker.h"
 #include "MythicAttributeSet_Life.h"
 #include "Settings/MythicValuesSettings.h"
 #include "AbilitySystemGlobals.h"
@@ -155,24 +154,18 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
     }
 
     AbilitySystemComponent = InASC;
-    LifeSet = ResolvedLifeSet;
-
-    LifeSet->OnHealthChanged.AddUObject(this, &ThisClass::HandleHealthChanged);
-    LifeSet->OnMaxHealthChanged.AddUObject(this, &ThisClass::HandleMaxHealthChanged);
+    LifeSet = const_cast<UMythicAttributeSet_Life *>(ResolvedLifeSet);
+    LifeSet->HealthBody = this;
+#if WITH_DEV_AUTOMATION_TESTS
+    LifeSet->UnboundTestHealth.Reset();
+#endif
 
     ResetKillContextCapture();
 
-    if (OnDeathGameplayEventTag.IsValid()) {
-        AbilitySystemComponent->GenericGameplayEventCallbacks.FindOrAdd(OnDeathGameplayEventTag).AddUObject(this, &ThisClass::HandleDeathEvent);
-    }
-
-    const auto BindGain = [this](FGameplayTag Event, FGameplayAttribute Attribute) {
-        if (Event.IsValid()) {
-            AbilitySystemComponent->GenericGameplayEventCallbacks.FindOrAdd(Event).AddUObject(this, &ThisClass::HandleLifeGain, Attribute);
-        }
-    };
-    BindGain(OnDeliveredHitGameplayEventTag, UMythicAttributeSet_Defense::GetLifePerHitAttribute());
-    BindGain(OnKillGameplayEventTag, UMythicAttributeSet_Defense::GetLifePerKillAttribute());
+    auto &Events = InASC->GenericGameplayEventCallbacks;
+    Events.FindOrAdd(GAS_EVENT_DEATH).AddUObject(this, &ThisClass::HandleDeathEvent);
+    Events.FindOrAdd(GAS_EVENT_DMG_DELIVERED).AddUObject(this, &ThisClass::HandleLifeGain, UMythicAttributeSet_Defense::GetLifePerHitAttribute());
+    Events.FindOrAdd(GAS_EVENT_KILL).AddUObject(this, &ThisClass::HandleLifeGain, UMythicAttributeSet_Defense::GetLifePerKillAttribute());
 
     if (const UCharacterMovementComponent *Move = Owner->FindComponentByClass<UCharacterMovementComponent>()) {
         BaseWalkSpeed = Move->MaxWalkSpeed;
@@ -192,11 +185,10 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
 
     StartMovementSampling();
 
-    auto HealthAttr = UMythicAttributeSet_Life::GetHealthAttribute();
-    auto MaxHealthAttr = UMythicAttributeSet_Life::GetMaxHealthAttribute();
+    const auto &MaxHealthAttr = UMythicAttributeSet_Life::GetMaxHealthAttribute();
 
     if (Owner->HasAuthority()) {
-        const_cast<UMythicAttributeSet_Life *>(LifeSet.Get())->ResetForRespawn();
+        LifeSet->ResetForRespawn();
         if (const auto *Utility = AbilitySystemComponent->GetSet<UMythicAttributeSet_Utility>()) {
             const float Full = Utility->GetMaxStamina();
             PublishStamina({0., Full, 0.f, Full});
@@ -211,20 +203,14 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
         SyncLifeState();
     }
 
-    AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(HealthAttr).AddUObject(this, &ThisClass::TriggerHealthChange);
     AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(MaxHealthAttr).AddUObject(this, &ThisClass::TriggerMaxHealthChange);
 
     if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) {
         if (Owner->HasAuthority()) ASC->StartVitalRates(*this);
         else OnRep_Stamina();
     }
-    const float Health = LifeSet->GetHealth();
-    auto MaxHealth = AbilitySystemComponent->GetNumericAttribute(MaxHealthAttr);
-
-    const FGameplayEffectContextHandle EmptyContextHandle = FGameplayEffectContextHandle();
-    OnHealthChanged.Broadcast(Health, 0, HealthAttr, EmptyContextHandle);
-    OnMaxHealthChanged.Broadcast(MaxHealth, 0, MaxHealthAttr, EmptyContextHandle);
-
+    if (!Owner->HasAuthority()) NotifyHealth({}, {});
+    OnMaxHealthChanged.Broadcast(LifeSet->GetMaxHealth(), 0.f, {});
     RefreshHealthBands();
 
     ReevaluateCrowdControl();
@@ -250,25 +236,11 @@ void UMythicLifeComponent::UninitializeFromAbilitySystem() {
         }
     }
 
-    if (AbilitySystemComponent && OnDeathGameplayEventTag.IsValid()) {
-        if (FGameplayEventMulticastDelegate *Del = AbilitySystemComponent->GenericGameplayEventCallbacks.Find(OnDeathGameplayEventTag)) {
-            Del->RemoveAll(this);
-        }
-    }
-
-    if (AbilitySystemComponent && OnDeliveredHitGameplayEventTag.IsValid()) {
-        if (FGameplayEventMulticastDelegate *Del = AbilitySystemComponent->GenericGameplayEventCallbacks.Find(OnDeliveredHitGameplayEventTag)) {
-            Del->RemoveAll(this);
-        }
-    }
-
-    if (AbilitySystemComponent && OnKillGameplayEventTag.IsValid()) {
-        if (FGameplayEventMulticastDelegate *Del = AbilitySystemComponent->GenericGameplayEventCallbacks.Find(OnKillGameplayEventTag)) {
-            Del->RemoveAll(this);
-        }
-    }
-
     if (AbilitySystemComponent) {
+        const FGameplayTag Events[]{GAS_EVENT_DEATH, GAS_EVENT_DMG_DELIVERED, GAS_EVENT_KILL};
+        for (const FGameplayTag Event : Events) {
+            if (auto *Listeners = AbilitySystemComponent->GenericGameplayEventCallbacks.Find(Event)) Listeners->RemoveAll(this);
+        }
         const FGameplayTag SprintTag = GAS_STATE_SPRINTING;
         const FGameplayTag MovementAffectingTags[] = {GAS_DEBUFF_STUNNED, GAS_DEBUFF_FROZEN, GAS_DEBUFF_SLOWED, GAS_BUFF_HASTE, SprintTag, GAS_STATE_EXHAUSTED};
         for (const FGameplayTag &MoveTag : MovementAffectingTags) {
@@ -278,15 +250,11 @@ void UMythicLifeComponent::UninitializeFromAbilitySystem() {
         }
     }
 
-    if (LifeSet) {
-        LifeSet->OnHealthChanged.RemoveAll(this);
-        LifeSet->OnMaxHealthChanged.RemoveAll(this);
-    }
+    if (LifeSet && LifeSet->HealthBody.Get() == this) LifeSet->HealthBody.Reset();
 
     if (AbilitySystemComponent) {
         AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(
             UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute()).RemoveAll(this);
-        AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute()).RemoveAll(this);
         AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetMaxHealthAttribute()).RemoveAll(this);
     }
 
@@ -306,7 +274,7 @@ void UMythicLifeComponent::HandleDeathEvent(const FGameplayEventData *Payload) {
         return;
     }
     // Second gate for a listener that claimed the death on GAS.Event.Death rather than PreDeath.
-    if (LifeSet && const_cast<UMythicAttributeSet_Life *>(LifeSet.Get())->ConsumeDeathHandled()) {
+    if (LifeSet && LifeSet->ConsumeDeathHandled()) {
         return;
     }
     AActor *Killer = Payload ? const_cast<AActor *>(Payload->Instigator.Get()) : nullptr;
@@ -474,7 +442,7 @@ void UMythicLifeComponent::HandleBleedOutDeadline() {
         PrePayload.Instigator = Killer;
         PrePayload.Target = GetOwner();
         AbilitySystemComponent->HandleGameplayEvent(GAS_EVENT_DEATH_PRE, &PrePayload);
-        if (const_cast<UMythicAttributeSet_Life *>(LifeSet.Get())->ConsumeDeathHandled()) {
+        if (LifeSet->ConsumeDeathHandled()) {
             LeaveDownedState();
             CancelReviveChannel();
             OnRevivedNative.Broadcast(GetOwner());
@@ -519,17 +487,13 @@ void UMythicLifeComponent::LeaveDownedState() {
 }
 
 void UMythicLifeComponent::ServerSetHealthFraction(float Fraction) {
-    if (!AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative() || !LifeSet
-        || !FMath::IsFinite(Fraction)) {
-        return;
-    }
-    const float NewHealth = LifeSet->GetMaxHealth() * FMath::Clamp(Fraction, 0.0f, 1.0f);
-    AbilitySystemComponent->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), NewHealth);
-    const_cast<UMythicAttributeSet_Life *>(LifeSet.Get())->RefreshOutOfHealthLatch();
+    if (!LifeSet || !FMath::IsFinite(Fraction)) return;
+    const float NewHealth = LifeSet->GetMaxHealth() * FMath::Clamp(Fraction, 0.f, 1.f);
+    if (CommitHealth(NewHealth) && LifeSet) LifeSet->RefreshOutOfHealthLatch();
 }
 
 void UMythicLifeComponent::ServerReviveFromDowned() {
-    if (!AbilitySystemComponent || !IsDowned()) {
+    if (!AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative() || !IsDowned()) {
         return;
     }
     AActor *Reviver = ActiveReviver.Get();
@@ -537,13 +501,10 @@ void UMythicLifeComponent::ServerReviveFromDowned() {
     LifeState.bPayReviverOnNextRevive = false;
     LeaveDownedState();
 
-    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
-    const float Fraction = Settings ? Settings->ReviveHealthFraction : 0.5f;
     if (LifeSet) {
-        const float NewHealth = FMath::Max(1.0f, LifeSet->GetMaxHealth() * Fraction);
-        AbilitySystemComponent->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), NewHealth);
-        // Without this the latch set on going down survives the revive and every later hit is zeroed.
-        const_cast<UMythicAttributeSet_Life *>(LifeSet.Get())->RefreshOutOfHealthLatch();
+        const float Fraction = GetDefault<UMythicCombatSettings>()->ReviveHealthFraction;
+        const float NewHealth = FMath::Max(1.f, LifeSet->GetMaxHealth() * Fraction);
+        if (CommitHealth(NewHealth) && LifeSet) LifeSet->RefreshOutOfHealthLatch();
     }
 
     CancelReviveChannel();
@@ -720,6 +681,7 @@ void UMythicLifeComponent::CancelReviveChannel() {
 void UMythicLifeComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME(UMythicLifeComponent, ReviveProgressSeconds);
+    DOREPLIFETIME(UMythicLifeComponent, HealthSample);
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Stamina, COND_OwnerOnly);
 }
 
@@ -1018,7 +980,7 @@ void UMythicLifeComponent::HandleLifeGain(const FGameplayEventData *, FGameplayA
         || AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DEAD)) return;
     const float Current = LifeSet->GetHealth();
     const float Next = FMythicLifeRules::HealthAfterGain(Current, LifeSet->GetMaxHealth(), AbilitySystemComponent->GetNumericAttribute(Attribute));
-    if (Next > Current) AbilitySystemComponent->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), Next);
+    if (Next > Current) CommitHealth(Next);
 }
 
 void UMythicLifeComponent::SetSprintExhausted(bool bExhausted) {
@@ -1047,6 +1009,62 @@ FMythicPlayerValuesFragment *UMythicLifeComponent::FindPlayerValues() const {
     if (!Mass) return nullptr;
     auto &Manager = Mass->GetMutableEntityManager();
     return Manager.IsEntityActive(PlayerValuesEntity) ? Manager.GetFragmentDataPtr<FMythicPlayerValuesFragment>(PlayerValuesEntity) : nullptr;
+}
+
+FMassAbilityResourceSample UMythicLifeComponent::GetHealthSample() const {
+    if (const auto *Values = FindPlayerValues()) return Values->Health;
+    return HealthSample;
+}
+
+float UMythicLifeComponent::GetHealth() const {
+    const auto Sample = GetHealthSample();
+    return Sample.PerSecond != 0.f ? Sample.Read(UMythicClockSubsystem::Now(*GetWorld())) : Sample.Value;
+}
+
+float UMythicLifeComponent::GetMaxHealth() const {
+    if (!LifeSet || (HealthSample.Maximum > 0.f && !GetOwner()->HasAuthority())) return HealthSample.Maximum;
+    return LifeSet->GetMaxHealth();
+}
+
+float UMythicLifeComponent::GetHealthNormalized() const {
+    const float Maximum = GetMaxHealth();
+    return Maximum > 0.f ? GetHealth() / Maximum : 0.f;
+}
+
+bool UMythicLifeComponent::CommitHealth(float Value, const FGameplayEffectContextHandle &Context) {
+    if (!LifeSet || !AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative() || !FMath::IsFinite(Value)) return false;
+    auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent);
+    if (System && System->VitalOwner.Get() == this) {
+        System->RefreshVital(EMythicVital::Health, true, {}, Value, Context);
+    } else {
+        const float Maximum = GetMaxHealth();
+        PublishHealth({0., FMath::Clamp(Value, 0.f, Maximum), 0.f, Maximum}, Context);
+    }
+    return true;
+}
+
+void UMythicLifeComponent::PublishHealth(const FMassAbilityResourceSample &Sample, const FGameplayEffectContextHandle &Context) {
+    if (auto *Values = FindPlayerValues()) Values->Health = Sample;
+    if (HealthSample == Sample) return;
+    const auto Previous = HealthSample;
+    HealthSample = Sample;
+    NotifyHealth(Previous, Context);
+}
+
+void UMythicLifeComponent::OnRep_HealthSample(const FMassAbilityResourceSample &Previous) {
+    if (auto *Values = FindPlayerValues()) Values->Health = HealthSample;
+    if (LifeSet) NotifyHealth(Previous, {});
+}
+
+void UMythicLifeComponent::NotifyHealth(const FMassAbilityResourceSample &Previous, const FGameplayEffectContextHandle &Context) {
+    const double Now = Previous.PerSecond != 0.f || HealthSample.PerSecond != 0.f ? UMythicClockSubsystem::Now(*GetWorld()) : 0.;
+    const float Before = Previous.Read(Now);
+    const float After = HealthSample.Read(Now);
+    // The projected values can match exactly when a recovery deadline changes a low-health tag.
+    RefreshHealthBands(After);
+    if (LifeSet) LifeSet->OnHealthSampleChanged.Broadcast(Before, After);
+    if (Before != After) OnHealthChanged.Broadcast(After, Before, Context);
+    if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) System->OnVitalRateChanged.Broadcast();
 }
 
 FMassAbilityResourceSample UMythicLifeComponent::GetStaminaSample() const {
@@ -1316,279 +1334,19 @@ void UMythicLifeComponent::ClearInCombat() {
     SyncLifeState();
 }
 
-float UMythicLifeComponent::GetHealth() const {
-    return (LifeSet ? LifeSet->GetHealth() : 0.0f);
-}
-
-float UMythicLifeComponent::GetMaxHealth() const {
-    return (LifeSet ? LifeSet->GetMaxHealth() : 0.0f);
-}
-
-float UMythicLifeComponent::GetHealthNormalized() const {
-    if (LifeSet) {
-        const float Health = LifeSet->GetHealth();
-        const float MaxHealth = LifeSet->GetMaxHealth();
-
-        return ((MaxHealth > 0.0f) ? (Health / MaxHealth) : 0.0f);
-    }
-
-    return 0.0f;
-}
-
-void UMythicLifeComponent::TriggerGameplayEvent_DeliveredHit(AActor *DamageInstigator, const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude,
-                                                             float OldValue, float NewValue) const {
-    if (!OnDeliveredHitGameplayEventTag.IsValid()) {
-        UE_LOG(Myth, Error, TEXT("Skipping TriggerGameplayEvent_DeliveredHit: OnDeliveredHitGameplayEventTag is not set."));
-        return;
-    }
-
-    if (auto SourceASC = DamageEffectSpec->GetEffectContext().GetOriginalInstigatorAbilitySystemComponent()) {
-        if (!AbilitySystemComponent) {
-            UE_LOG(Myth, Error, TEXT("MythicHealthComponent: TriggerGameplayEvent_DeliveredHit: AbilitySystemComponent is NULL."));
-            return;
-        }
-
-        UDamageResult *DamageResult = NewObject<UDamageResult>();
-        DamageResult->OldHealth = OldValue;
-        DamageResult->NewHealth = NewValue;
-
-        FGameplayEventData Payload;
-        Payload.EventTag = OnDeliveredHitGameplayEventTag;
-        Payload.Instigator = DamageInstigator;
-        Payload.Target = AbilitySystemComponent->GetAvatarActor();
-        Payload.OptionalObject = DamageEffectSpec->Def;
-        Payload.OptionalObject2 = DamageResult;
-        Payload.ContextHandle = DamageEffectSpec->GetContext();
-        Payload.InstigatorTags = *DamageEffectSpec->CapturedSourceTags.GetAggregatedTags();
-        Payload.TargetTags = *DamageEffectSpec->CapturedTargetTags.GetAggregatedTags();
-        Payload.EventMagnitude = DamageMagnitude;
-
-        FScopedPredictionWindow NewScopedWindow(SourceASC, true);
-
-        SourceASC->HandleGameplayEvent(OnDeliveredHitGameplayEventTag, &Payload);
-    }
-    else {
-        UE_LOG(Myth, Error, TEXT("MythicHealthComponent: TriggerGameplayEvent_DeliveredHit: Source ASC is NULL."));
-    }
-}
-
-void UMythicLifeComponent::TriggerGameplayEvent_DeliveredHeal(AActor *DamageInstigator, const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude,
-                                                              float OldValue, float NewValue) {
-    if (!OnDeliveredHealGameplayEventTag.IsValid()) {
-        UE_LOG(Myth, Error, TEXT("Skipping TriggerGameplayEvent_DeliveredHeal: OnDeliveredHealGameplayEventTag is not set."));
-        return;
-    }
-
-    if (auto SourceASC = DamageEffectSpec->GetEffectContext().GetOriginalInstigatorAbilitySystemComponent()) {
-        if (!AbilitySystemComponent) {
-            UE_LOG(Myth, Error, TEXT("MythicHealthComponent: TriggerGameplayEvent_DeliveredHeal: AbilitySystemComponent is NULL."));
-            return;
-        }
-
-        UDamageResult *DamageResult = NewObject<UDamageResult>();
-        DamageResult->OldHealth = OldValue;
-        DamageResult->NewHealth = NewValue;
-
-        FGameplayEventData Payload;
-        Payload.EventTag = OnDeliveredHealGameplayEventTag;
-        Payload.Instigator = DamageInstigator;
-        Payload.Target = AbilitySystemComponent->GetAvatarActor();
-        Payload.OptionalObject = DamageEffectSpec->Def;
-        Payload.OptionalObject2 = DamageResult;
-        Payload.ContextHandle = DamageEffectSpec->GetContext();
-        Payload.InstigatorTags = *DamageEffectSpec->CapturedSourceTags.GetAggregatedTags();
-        Payload.TargetTags = *DamageEffectSpec->CapturedTargetTags.GetAggregatedTags();
-        Payload.EventMagnitude = DamageMagnitude;
-
-        FScopedPredictionWindow NewScopedWindow(SourceASC, true);
-
-        SourceASC->HandleGameplayEvent(OnDeliveredHealGameplayEventTag, &Payload);
-    }
-    else {
-        UE_LOG(Myth, Error, TEXT("MythicHealthComponent: TriggerGameplayEvent_DeliveredHeal: Source ASC is NULL."));
-    }
-}
-
-void UMythicLifeComponent::TriggerGameplayEvent_ReceivedHeal(AActor *DamageInstigator, const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude,
-                                                             float OldValue, float NewValue) {
-    if (!OnHealReceivedGameplayEventTag.IsValid()) {
-        UE_LOG(Myth, Error, TEXT("Skipping TriggerGameplayEvent_ReceivedHeal: OnHealReceivedGameplayEventTag is not set."));
-        return;
-    }
-
-    if (!AbilitySystemComponent) {
-        UE_LOG(Myth, Error, TEXT("MythicHealthComponent: TriggerGameplayEvent_ReceivedHeal: AbilitySystemComponent is NULL."));
-        return;
-    }
-
-    auto SourceASC = DamageEffectSpec->GetEffectContext().GetOriginalInstigatorAbilitySystemComponent();
-    if (!SourceASC) {
-        UE_LOG(Myth, Error, TEXT("MythicHealthComponent: TriggerGameplayEvent_ReceivedHeal: Source ASC is NULL."));
-        return;
-    }
-
-    UDamageResult *DamageResult = NewObject<UDamageResult>();
-    DamageResult->OldHealth = OldValue;
-    DamageResult->NewHealth = NewValue;
-
-    FGameplayEventData Payload;
-    Payload.EventTag = OnHealReceivedGameplayEventTag;
-    Payload.Instigator = DamageInstigator;
-    Payload.Target = SourceASC->GetAvatarActor();
-    Payload.OptionalObject = DamageEffectSpec->Def;
-    Payload.OptionalObject2 = DamageResult;
-    Payload.ContextHandle = DamageEffectSpec->GetContext();
-    Payload.InstigatorTags = *DamageEffectSpec->CapturedSourceTags.GetAggregatedTags();
-    Payload.TargetTags = *DamageEffectSpec->CapturedTargetTags.GetAggregatedTags();
-    Payload.EventMagnitude = DamageMagnitude;
-
-    FScopedPredictionWindow NewScopedWindow(AbilitySystemComponent, true);
-
-    AbilitySystemComponent->HandleGameplayEvent(OnHealReceivedGameplayEventTag, &Payload);
-}
-
-void UMythicLifeComponent::TriggerGameplayEvent_Death(AActor *DamageInstigator, const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude,
-                                                      float OldValue, float NewValue) {
-    if (!OnDeathGameplayEventTag.IsValid()) {
-        UE_LOG(Myth, Error, TEXT("Skipping TriggerGameplayEvent_Death: OnDeathGameplayEventTag is not set."));
-        return;
-    }
-    if (!AbilitySystemComponent) {
-        UE_LOG(Myth, Error, TEXT("MythicHealthComponent: TriggerGameplayEvent_Death: AbilitySystemComponent is NULL."));
-        return;
-    }
-
-    auto SourceASC = DamageEffectSpec->GetEffectContext().GetOriginalInstigatorAbilitySystemComponent();
-    if (!SourceASC) {
-        UE_LOG(Myth, Error, TEXT("MythicHealthComponent: TriggerGameplayEvent_Death: Source ASC is NULL."));
-        return;
-    }
-
-    UDamageResult *DamageResult = NewObject<UDamageResult>();
-    DamageResult->OldHealth = OldValue;
-    DamageResult->NewHealth = NewValue;
-
-    FGameplayEventData Payload;
-    Payload.EventTag = OnDeathGameplayEventTag;
-    Payload.Instigator = DamageInstigator;
-    Payload.Target = SourceASC->GetAvatarActor();
-    Payload.OptionalObject = DamageEffectSpec->Def;
-    Payload.OptionalObject2 = DamageResult;
-    Payload.ContextHandle = DamageEffectSpec->GetContext();
-    Payload.InstigatorTags = *DamageEffectSpec->CapturedSourceTags.GetAggregatedTags();
-    Payload.TargetTags = *DamageEffectSpec->CapturedTargetTags.GetAggregatedTags();
-    Payload.EventMagnitude = DamageMagnitude;
-
-    FScopedPredictionWindow NewScopedWindow(AbilitySystemComponent, true);
-
-    AbilitySystemComponent->HandleGameplayEvent(OnDeathGameplayEventTag, &Payload);
-}
-
-void UMythicLifeComponent::TriggerGameplayEvent_Kill(AActor *DamageInstigator, const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude,
-                                                     float OldValue, float NewValue) {
-    if (!OnKillGameplayEventTag.IsValid()) {
-        UE_LOG(Myth, Error, TEXT("Skipping TriggerGameplayEvent_Kill: OnKillGameplayEventTag is not set."));
-        return;
-    }
-    if (!AbilitySystemComponent) {
-        UE_LOG(Myth, Error, TEXT("MythicHealthComponent: TriggerGameplayEvent_Kill: AbilitySystemComponent is NULL."));
-        return;
-    }
-
-    auto SourceASC = DamageEffectSpec->GetEffectContext().GetOriginalInstigatorAbilitySystemComponent();
-    if (!SourceASC) {
-        UE_LOG(Myth, Error, TEXT("MythicHealthComponent: TriggerGameplayEvent_Kill: Source ASC is NULL."));
-        return;
-    }
-
-    UDamageResult *DamageResult = NewObject<UDamageResult>();
-    DamageResult->OldHealth = OldValue;
-    DamageResult->NewHealth = NewValue;
-
-    FGameplayEventData Payload;
-    Payload.EventTag = OnKillGameplayEventTag;
-    Payload.Instigator = DamageInstigator;
-    Payload.Target = AbilitySystemComponent->GetAvatarActor();
-    Payload.OptionalObject = DamageEffectSpec->Def;
-    Payload.OptionalObject2 = DamageResult;
-    Payload.ContextHandle = DamageEffectSpec->GetContext();
-    Payload.InstigatorTags = *DamageEffectSpec->CapturedSourceTags.GetAggregatedTags();
-    Payload.TargetTags = *DamageEffectSpec->CapturedTargetTags.GetAggregatedTags();
-    Payload.EventMagnitude = DamageMagnitude;
-
-    FScopedPredictionWindow NewScopedWindow(SourceASC, true);
-
-    SourceASC->HandleGameplayEvent(OnKillGameplayEventTag, &Payload);
-
-    if (SharedKillCreditRange > 0.0f) {
-        const AActor *KillerAvatar = SourceASC->GetAvatarActor();
-        const AController *KillerController = nullptr;
-        if (const APawn *KillerPawn = Cast<APawn>(KillerAvatar)) {
-            KillerController = KillerPawn->GetController();
-        }
-        if (Cast<AMythicPlayerController>(KillerController)) {
-            const AActor *VictimActor = AbilitySystemComponent->GetAvatarActor();
-            const FVector VictimLocation = VictimActor ? VictimActor->GetActorLocation() : FVector::ZeroVector;
-            const float RangeSq = FMath::Square(SharedKillCreditRange);
-            if (const UWorld *World = GetWorld()) {
-                if (const AGameStateBase *GameState = World->GetGameState()) {
-                    for (APlayerState *PS : GameState->PlayerArray) {
-                        if (!PS) {
-                            continue;
-                        }
-                        AMythicPlayerController *MythicPC = Cast<AMythicPlayerController>(PS->GetOwningController());
-                        if (!MythicPC || MythicPC == KillerController) {
-                            continue;
-                        }
-                        const APawn *PlayerPawn = PS->GetPawn();
-                        const float DistSq = PlayerPawn
-                            ? FVector::DistSquared(PlayerPawn->GetActorLocation(), VictimLocation)
-                            : TNumericLimits<float>::Max();
-                        if (!IsEligibleForSharedKillCredit(false, DistSq, RangeSq)) {
-                            continue;
-                        }
-                        if (UObjectiveTracker *Tracker = MythicPC->GetObjectiveTracker()) {
-                            Tracker->ApplySharedKillCredit(Payload);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-void UMythicLifeComponent::HandleHealthChanged(AActor *DamageInstigator, AActor *DamageCauser, const FGameplayEffectSpec *DamageEffectSpec,
-                                               float DamageMagnitude, float OldValue, float NewValue) {
-    if (NewValue > OldValue && OldValue > 0.0f) {
-        TriggerGameplayEvent_DeliveredHeal(DamageInstigator, DamageEffectSpec, DamageMagnitude, OldValue, NewValue);
-        TriggerGameplayEvent_ReceivedHeal(DamageInstigator, DamageEffectSpec, DamageMagnitude, OldValue, NewValue);
-    }
-    else if (NewValue <= 0.0f) {
-        TriggerGameplayEvent_Death(DamageInstigator, DamageEffectSpec, DamageMagnitude, OldValue, NewValue);
-        TriggerGameplayEvent_Kill(DamageInstigator, DamageEffectSpec, DamageMagnitude, OldValue, NewValue);
-    }
-    else if (NewValue < OldValue && OldValue > 0.0f) {
-        TriggerGameplayEvent_DeliveredHit(DamageInstigator, DamageEffectSpec, DamageMagnitude, OldValue, NewValue);
-    }
-}
-
-void UMythicLifeComponent::HandleMaxHealthChanged(AActor *DamageInstigator, AActor *DamageCauser, const FGameplayEffectSpec *DamageEffectSpec,
-                                                  float DamageMagnitude, float OldValue, float NewValue) {}
-
 void UMythicLifeComponent::RefreshHealthBands() const {
-    if (!AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative()) {
+    RefreshHealthBands(GetHealth());
+}
+
+void UMythicLifeComponent::RefreshHealthBands(float Current) const {
+    if (!LifeSet || !AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative()) {
         return;
     }
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     if (!Settings || !Settings->HealthBands.IsConfigured()) {
         return;
     }
-    const UMythicAttributeSet_Life *Life = AbilitySystemComponent->GetSet<UMythicAttributeSet_Life>();
-    if (!Life) {
-        return;
-    }
-
-    const float Fraction = FMythicHealthBandRules::FractionOf(Life->GetHealth(), Life->GetMaxHealth());
+    const float Fraction = FMythicHealthBandRules::FractionOf(Current, LifeSet->GetMaxHealth());
     FGameplayTagContainer Active;
     FMythicHealthBandRules::ResolveBands(Settings->HealthBands.Bands, Fraction, Active);
 

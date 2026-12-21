@@ -196,7 +196,6 @@ private:
     friend struct FMythicNpcCombat;
     void ResetNpcBases(TConstArrayView<TPair<FGameplayAttribute, float>> Bases);
     bool SeedNpcProficiencies(TConstArrayView<FRolledAttributeSpec> Rolls);
-    void PreserveNpcHealth(const UMythicLifeComponent &Life, float Fraction);
 
     friend class UMythicStatusRegistry;
     bool bApplyingCondition = false;
@@ -211,7 +210,7 @@ private:
     double NextNeedBoundary() const;
     bool PlanRecovery(FMythicRecovery &Out, double From, double Until,
                       TConstArrayView<FMythicStatusSpill> TimedStatuses = {});
-    void AdjustRecovery(FGameplayEffectSpec &Spec, TOptional<float> &Stamina, double From, double Until);
+    void AdjustRecovery(TOptional<float> &Health, TOptional<float> &Stamina, double From, double Until);
 
     bool bMovingForSprint = false;
     struct FVitalCrossing {
@@ -222,7 +221,8 @@ private:
     uint64 VitalDeadlineHandle = 0;
     double VitalDeadline = 0.;
     FVitalGauge ReadVital(EMythicVital Vital) const;
-    void RefreshVital(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum = {}, TOptional<float> Replacement = {});
+    void RefreshVital(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum = {}, TOptional<float> Replacement = {},
+                      const FGameplayEffectContextHandle &Context = {});
     bool bCommittingVitals = false;
     void ArmVitalDeadline();
     void CommitVitalCrossings();

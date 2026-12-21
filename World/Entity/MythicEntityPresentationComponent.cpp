@@ -379,10 +379,11 @@ void UMythicEntityPresentationComponent::AuthorityBindAbilitySystem(
         return;
     }
 
-    HealthAttributeDelegateHandle = InAbilitySystem
-        ->GetGameplayAttributeValueChangeDelegate(
-            UMythicAttributeSet_Life::GetHealthAttribute())
-        .AddUObject(this, &ThisClass::HandleVitalityAttributeChanged);
+    if (const auto *Life = InAbilitySystem->GetSet<UMythicAttributeSet_Life>()) {
+        HealthSampleHandle = Life->OnHealthSampleChanged.AddWeakLambda(this, [this](float, float) {
+            AuthorityRefreshPublicVitality();
+        });
+    }
     HealthRateDelegateHandle = InAbilitySystem
         ->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Defense::GetHealthRegenRateAttribute())
         .AddUObject(this, &ThisClass::HandleVitalityAttributeChanged);
@@ -556,10 +557,8 @@ void UMythicEntityPresentationComponent::UnbindAbilitySystem() {
     bStatusProjectionDirty = false;
     bVitalityProjectionDirty = false;
     if (UAbilitySystemComponent *AbilitySystem = BoundAbilitySystem.Get()) {
-        if (HealthAttributeDelegateHandle.IsValid()) {
-            AbilitySystem->GetGameplayAttributeValueChangeDelegate(
-                UMythicAttributeSet_Life::GetHealthAttribute())
-                .Remove(HealthAttributeDelegateHandle);
+        if (const auto *Life = AbilitySystem->GetSet<UMythicAttributeSet_Life>()) {
+            Life->OnHealthSampleChanged.Remove(HealthSampleHandle);
         }
         if (HealthRateDelegateHandle.IsValid()) {
             AbilitySystem->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Defense::GetHealthRegenRateAttribute())
@@ -607,7 +606,7 @@ void UMythicEntityPresentationComponent::UnbindAbilitySystem() {
             }
         }
     }
-    HealthAttributeDelegateHandle.Reset();
+    HealthSampleHandle.Reset();
     MaximumHealthAttributeDelegateHandle.Reset();
     HealthRateDelegateHandle.Reset();
     ActiveGameplayEffectAddedDelegateHandle.Reset();
@@ -775,7 +774,7 @@ void UMythicEntityPresentationComponent::AuthorityRefreshPublicVitality() {
                 Next.bValid = true;
                 Next.HealthFractionQuantized = QuantizePublicHealthFraction(
                     CurrentHealth / MaximumHealth);
-                const float Rate = Life->GetVitalRate().PerSecond;
+                const float Rate = Life->GetHealthSample().PerSecond;
                 if (Rate > 0.f && CurrentHealth < MaximumHealth) {
                     Next.RecoveryStartedAt = UMythicClockSubsystem::Now(*GetWorld());
                     const float Fraction = DequantizePublicHealthFraction(Next.HealthFractionQuantized);

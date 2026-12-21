@@ -129,7 +129,7 @@ bool FMythicHealthBandTagTest::RunTest(const FString &Parameters) {
     ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Actor));
 
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 100.0f);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 100.0f);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 100.0f);
 
     UMythicLifeComponent *Life = NewObject<UMythicLifeComponent>(Actor);
     Life->RegisterComponent();
@@ -138,16 +138,16 @@ bool FMythicHealthBandTagTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("a full-health actor advertises unhurt"), ASC->HasMatchingGameplayTag(GAS_STATE_HEALTH_UNHURT));
     TestFalse(TEXT("and nothing worse"), ASC->HasMatchingGameplayTag(GAS_STATE_HEALTH_LOW));
 
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 30.0f);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 30.0f);
     TestTrue(TEXT("a hurt actor advertises low"), ASC->HasMatchingGameplayTag(GAS_STATE_HEALTH_LOW));
     TestFalse(TEXT("30% is not critical"), ASC->HasMatchingGameplayTag(GAS_STATE_HEALTH_CRITICAL));
     TestFalse(TEXT("and is no longer unhurt"), ASC->HasMatchingGameplayTag(GAS_STATE_HEALTH_UNHURT));
 
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 10.0f);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 10.0f);
     TestTrue(TEXT("a dying actor advertises critical"), ASC->HasMatchingGameplayTag(GAS_STATE_HEALTH_CRITICAL));
 
     // Healing has to retract the band, or an execute talent keeps firing on a target that recovered.
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 100.0f);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 100.0f);
     TestFalse(TEXT("healing clears critical"), ASC->HasMatchingGameplayTag(GAS_STATE_HEALTH_CRITICAL));
     TestFalse(TEXT("healing clears low"), ASC->HasMatchingGameplayTag(GAS_STATE_HEALTH_LOW));
     TestTrue(TEXT("healing restores unhurt"), ASC->HasMatchingGameplayTag(GAS_STATE_HEALTH_UNHURT));
@@ -197,7 +197,7 @@ bool FMythicHealthBandGatesModifierTest::RunTest(const FString &Parameters) {
     Victim->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(VictimActor));
     Victim->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(VictimActor));
     Victim->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 1000.0f);
-    Victim->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 1000.0f);
+    UMythicAttributeSet_Life::SeedHealth(*Victim, 1000.0f);
 
     UMythicLifeComponent *Life = NewObject<UMythicLifeComponent>(VictimActor);
     Life->RegisterComponent();
@@ -229,22 +229,22 @@ bool FMythicHealthBandGatesModifierTest::RunTest(const FString &Parameters) {
     Hit->Modifiers.Add(HitMod);
 
     const auto Strike = [&]() -> float {
-        const float Before = Victim->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
+        const float Before = Victim->GetSet<UMythicAttributeSet_Life>()->GetHealth();
         FGameplayEffectSpec Spec(Hit, Attacker->MakeEffectContext(), 1.0f);
         Attacker->ApplyGameplayEffectSpecToTarget(Spec, Victim);
-        return Before - Victim->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
+        return Before - Victim->GetSet<UMythicAttributeSet_Life>()->GetHealth();
     };
 
     TestEqual(TEXT("a healthy target takes the unmodified hit"), Strike(), 10.0f);
 
-    Victim->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 100.0f);
+    UMythicAttributeSet_Life::SeedHealth(*Victim, 100.0f);
     if (!TestTrue(TEXT("the victim is now critical"), Victim->HasMatchingGameplayTag(GAS_STATE_HEALTH_CRITICAL))) {
         return false;
     }
     TestEqual(TEXT("a dying target takes the gated bonus"), Strike(), 17.5f);
 
     // And the gate has to close again, or the bonus is unconditional with extra steps.
-    Victim->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 1000.0f);
+    UMythicAttributeSet_Life::SeedHealth(*Victim, 1000.0f);
     TestEqual(TEXT("healing out of the band retracts the bonus"), Strike(), 10.0f);
 
     return true;

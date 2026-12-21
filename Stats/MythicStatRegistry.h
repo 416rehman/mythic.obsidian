@@ -35,6 +35,7 @@ public:
     const UMythicStatDefinition* FindStat(const FPrimaryAssetId& StatId) const;
     const UMythicStatDefinition* FindStat(FGameplayTag StatTag) const;
     const UMythicStatDefinition* FindStat(const FGameplayAttribute& Attribute) const;
+    const UMythicStatDefinition* FindBalance(const FGameplayAttribute& Capacity) const;
 
     void GetAllCategories(TArray<const UMythicStatCategoryDefinition*>& OutCategories) const;
     void GetAllStatDefinitions(TArray<const UMythicStatDefinition*>& OutStats) const;

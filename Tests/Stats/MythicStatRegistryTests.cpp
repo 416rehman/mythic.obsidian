@@ -85,7 +85,7 @@ bool FMythicStatRegistryResolutionTest::RunTest(const FString& Parameters) {
     UMythicStatCategoryDefinition* Category = MakeCategory(Texts);
     UMythicStatDefinition* Current = MakeStat(
         Texts, TEXT("Current"), TAG_StatRegistryTestCurrent,
-        UMythicAttributeSet_Life::GetHealthAttribute(), 10, Category);
+        {}, 10, Category);
     UMythicStatDefinition* Capacity = MakeStat(
         Texts, TEXT("Capacity"), TAG_StatRegistryTestCapacity,
         UMythicAttributeSet_Life::GetMaxHealthAttribute(), 20, Category);
@@ -111,7 +111,8 @@ bool FMythicStatRegistryResolutionTest::RunTest(const FString& Parameters) {
     TestTrue(TEXT("category resolves by logical tag"), Registry.FindCategory(Category->CategoryTag) == Category);
     TestTrue(TEXT("stat resolves by primary ID"), Registry.FindStat(Current->GetPrimaryAssetId()) == Current);
     TestTrue(TEXT("stat resolves by logical tag"), Registry.FindStat(Current->StatTag) == Current);
-    TestTrue(TEXT("stat resolves by GAS attribute"), Registry.FindStat(Current->Attribute) == Current);
+    TestTrue(TEXT("the capacity identifies its Mass balance"), Registry.FindBalance(Capacity->Attribute) == Current);
+    TestTrue(TEXT("the capacity resolves by GAS attribute"), Registry.FindStat(Capacity->Attribute) == Capacity);
 
     TArray<const UMythicStatDefinition*> Ordered;
     Registry.GetAllStatDefinitions(Ordered);
@@ -130,18 +131,18 @@ bool FMythicStatRegistryCategoryIndexTest::RunTest(const FString& Parameters) {
     UMythicStatCategoryDefinition* Second =
         MakeCategory(Texts, TEXT("DA_TestStatCategoryB"), TAG_StatRegistryTestCategoryB, 20);
 
-    UMythicStatDefinition* Health = MakeStat(
-        Texts, TEXT("Health"), TAG_StatRegistryTestCurrent,
-        UMythicAttributeSet_Life::GetHealthAttribute(), 20, First);
-    UMythicStatDefinition* MaxHealth = MakeStat(
-        Texts, TEXT("MaxHealth"), TAG_StatRegistryTestCapacity,
-        UMythicAttributeSet_Life::GetMaxHealthAttribute(), 10, First);
+    UMythicStatDefinition* Shield = MakeStat(
+        Texts, TEXT("Shield"), TAG_StatRegistryTestCurrent,
+        UMythicAttributeSet_Defense::GetShieldAttribute(), 20, First);
+    UMythicStatDefinition* MaxShield = MakeStat(
+        Texts, TEXT("MaxShield"), TAG_StatRegistryTestCapacity,
+        UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 10, First);
     UMythicStatDefinition* Armor = MakeStat(
         Texts, TEXT("Armor"), TAG_StatRegistryTestArmor,
         UMythicAttributeSet_Defense::GetArmorAttribute(), 10, Second);
 
     TArray<UMythicStatCategoryDefinition*> Categories{First, Second};
-    TArray<UMythicStatDefinition*> Stats{Health, Armor, MaxHealth};
+    TArray<UMythicStatDefinition*> Stats{Shield, Armor, MaxShield};
     TArray<FText> Errors;
     FMythicStatRegistry Registry;
     if (!TestTrue(TEXT("the two-category closure builds"), Registry.Build(Categories, Stats, Errors))) {
@@ -160,7 +161,7 @@ bool FMythicStatRegistryCategoryIndexTest::RunTest(const FString& Parameters) {
     TestEqual(TEXT("the second category keeps only its own stat"), SecondStats.Num(), 1);
     if (FirstStats.Num() == 2) {
         TestTrue(TEXT("the index preserves sheet order within a category"),
-                 FirstStats[0] == MaxHealth && FirstStats[1] == Health);
+                 FirstStats[0] == MaxShield && FirstStats[1] == Shield);
     }
     if (SecondStats.Num() == 1) {
         TestTrue(TEXT("armor belongs to the second category"), SecondStats[0] == Armor);
@@ -180,10 +181,10 @@ bool FMythicStatRegistryRejectsDuplicateAttributeTest::RunTest(const FString& Pa
     UMythicStatCategoryDefinition* Category = MakeCategory(Texts);
     UMythicStatDefinition* First = MakeStat(
         Texts, TEXT("First"), TAG_StatRegistryTestCurrent,
-        UMythicAttributeSet_Life::GetHealthAttribute(), 10, Category);
+        UMythicAttributeSet_Life::GetMaxHealthAttribute(), 10, Category);
     UMythicStatDefinition* Duplicate = MakeStat(
         Texts, TEXT("Duplicate"), TAG_StatRegistryTestDuplicate,
-        UMythicAttributeSet_Life::GetHealthAttribute(), 20, Category);
+        UMythicAttributeSet_Life::GetMaxHealthAttribute(), 20, Category);
 
     TArray<UMythicStatCategoryDefinition*> Categories{Category};
     TArray<UMythicStatDefinition*> Stats{First, Duplicate};
@@ -222,10 +223,9 @@ bool FMythicStatSheetReadsGASAggregatesTest::RunTest(const FString& Parameters) 
     ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(Owner));
     ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Owner));
 
-    const FGameplayAttribute HealthAttribute = UMythicAttributeSet_Life::GetHealthAttribute();
     const FGameplayAttribute MaxHealthAttribute = UMythicAttributeSet_Life::GetMaxHealthAttribute();
     const FGameplayAttribute ArmorAttribute = UMythicAttributeSet_Defense::GetArmorAttribute();
-    ASC->SetNumericAttributeBase(HealthAttribute, 75.0f);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 75.0f);
     ASC->SetNumericAttributeBase(MaxHealthAttribute, 100.0f);
     ASC->SetNumericAttributeBase(ArmorAttribute, 10.0f);
 
@@ -248,7 +248,7 @@ bool FMythicStatSheetReadsGASAggregatesTest::RunTest(const FString& Parameters) 
     FScopedStatTestStringTable Texts;
     UMythicStatCategoryDefinition* Category = MakeCategory(Texts);
     UMythicStatDefinition* Health = MakeStat(
-        Texts, TEXT("SheetHealth"), TAG_StatRegistryTestCurrent, HealthAttribute, 10, Category);
+        Texts, TEXT("SheetHealth"), TAG_StatRegistryTestCurrent, {}, 10, Category);
     UMythicStatDefinition* MaxHealth = MakeStat(
         Texts, TEXT("SheetMaxHealth"), TAG_StatRegistryTestCapacity, MaxHealthAttribute, 20, Category);
     UMythicStatDefinition* Armor = MakeStat(

@@ -253,7 +253,7 @@ bool FMythicWeaponDamageDirectTargetDispatchTest::RunTest(
         ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Actor));
         ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Actor));
         ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), MaxHealth);
-        ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), MaxHealth);
+        UMythicAttributeSet_Life::SeedHealth(*ASC, MaxHealth);
         ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), DamagePerHit);
         ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute(), 1.0f);
         ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(), 1.0f);
@@ -329,8 +329,8 @@ bool FMythicWeaponDamageDirectTargetDispatchTest::RunTest(
         -1,
         false, {});
 
-    const float DealtA = 200.0f - VictimAASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
-    const float DealtB = 200.0f - VictimBASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
+    const float DealtA = 200.0f - VictimAASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
+    const float DealtB = 200.0f - VictimBASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
     TestTrue(TEXT("first target takes positive damage"), DealtA > 0.0f);
     TestTrue(TEXT("second target takes positive damage"), DealtB > 0.0f);
     TestEqual(TEXT("both targets deliver one DMG_DELIVERED event each"), DeliveredCount, 2);

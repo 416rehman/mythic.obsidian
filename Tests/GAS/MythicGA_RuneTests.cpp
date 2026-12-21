@@ -74,7 +74,7 @@ bool BuildRuneAbilityTestWorld(FAutomationTestBase &Test, FMythicRuneAbilityTest
 }
 
 float RuneAbilityTestHealthOf(const UAbilitySystemComponent *ASC) {
-    return ASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
+    return ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
 }
 
 float RuneAbilityTestShield(const UAbilitySystemComponent *ASC) {
@@ -707,7 +707,7 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
     TestEqual(TEXT("an invincible caster still pays once"), RuneAbilityTestHealthOf(ASC), Maximum - Cost);
     TestEqual(TEXT("shield cannot pay a health cost"), RuneAbilityTestShield(ASC), Maximum);
     TestEqual(TEXT("a payment does not count as a strike"), Pawn->GetCachedLife()->GetStrikeCount(), Strikes);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), Cost);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, Cost);
     if (!Payments.Initialize(Balance, Cost, Maximum)) return false;
     TestFalse(TEXT("Reject an unaffordable commitment"), Spend());
     TestEqual(TEXT("Rejection leaves the balance intact"), Balance.GetHealth(), Cost);
@@ -715,7 +715,7 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
     TestFalse(TEXT("an old admission cannot pay twice"), Price.Pay(Info, nullptr, Paid));
     TestEqual(TEXT("a stale activation cannot kill its caster"), RuneAbilityTestHealthOf(ASC), Cost);
 
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), Cost * 2.f);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, Cost * 2.f);
     TestTrue(TEXT("one price is affordable with twice the cost"), Price.CanPay(Info));
     if (!Payment->AddTo(Price, nullptr, 1)) return false;
     TestFalse(TEXT("both prices must leave the caster alive"), Price.CanPay(Info));

@@ -43,7 +43,7 @@ bool FMythicViolenceDamageTest::RunTest(const FString &Parameters) {
     }
     UAbilitySystemComponent *PlayerASC = Player->GetMythicAbilitySystemComponent();
     PlayerASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 100.0f);
-    PlayerASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 100.0f);
+    UMythicAttributeSet_Life::SeedHealth(*PlayerASC, 100.0f);
 
     const auto Faction = MythicTestIdentity::CivicFaction(*Living);
     const auto SpawnNpc = [Living, Faction]() -> UAbilitySystemComponent* {
@@ -51,7 +51,7 @@ bool FMythicViolenceDamageTest::RunTest(const FString &Parameters) {
         if (!Npc) return nullptr;
         auto* ASC = Npc->GetAbilitySystemComponent();
         ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 100.0f);
-        ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 100.0f);
+        UMythicAttributeSet_Life::SeedHealth(*ASC, 100.0f);
         return ASC;
     };
     const auto Apply = [](UAbilitySystemComponent *Source, UAbilitySystemComponent *Target,
@@ -81,10 +81,9 @@ bool FMythicViolenceDamageTest::RunTest(const FString &Parameters) {
     }
 
     const FGameplayAttribute Damage = UMythicAttributeSet_Life::GetDamageAttribute();
-    const FGameplayAttribute Health = UMythicAttributeSet_Life::GetHealthAttribute();
     const int32 Baseline = Actions->GetRecentViolenceDecisions().Num();
     Apply(PlayerASC, Civilian, Damage, 10.0f);
-    TestEqual(TEXT("civilian accepted health loss"), Civilian->GetNumericAttribute(Health), 90.0f);
+    TestEqual(TEXT("civilian accepted health loss"), Civilian->GetSet<UMythicAttributeSet_Life>()->GetHealth(), 90.0f);
     Apply(Civilian, PlayerASC, Damage, 5.0f);
     Apply(PlayerASC, Civilian, Damage, 10.0f);
     if (!TestEqual(TEXT("first nonlethal strike records one assault despite retaliation and repeat strikes"),
@@ -97,7 +96,7 @@ bool FMythicViolenceDamageTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("first hit is an attack action"), Assault.ActionTag, FGameplayTag(TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK));
     TestTrue(TEXT("assault has a stable incident ID"), Assault.IncidentId.IsValid());
 
-    const float HealthBefore = Civilian->GetNumericAttribute(Health);
+    const float HealthBefore = Civilian->GetSet<UMythicAttributeSet_Life>()->GetHealth();
     const float Maximum = Civilian->GetNumericAttribute(UMythicAttributeSet_Life::GetMaxHealthAttribute());
     const float Strike = HealthBefore + Maximum;
     if (!TestTrue(TEXT("the strike is lethal at this NPC's current stats"), Maximum > 0.f && Strike > HealthBefore)) return false;
@@ -116,13 +115,13 @@ bool FMythicViolenceDamageTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("death reuses the assault incident"), Murder.IncidentId, Assault.IncidentId);
     TestEqual(TEXT("death retains the assault's legal jurisdiction"), Murder.Jurisdiction.Index, Assault.Jurisdiction.Index);
 
-    Apply(Ambusher, PlayerASC, Health, -5.0f);
-    Apply(PlayerASC, Ambusher, Damage, Ambusher->GetNumericAttribute(Health) + Maximum);
+    Apply(Ambusher, PlayerASC, UMythicAttributeSet_Life::GetHealthChangeAttribute(), -5.0f);
+    Apply(PlayerASC, Ambusher, Damage, Ambusher->GetSet<UMythicAttributeSet_Life>()->GetHealth() + Maximum);
     TestEqual(TEXT("a defending one-shot creates only a kill decision"), Actions->GetRecentViolenceDecisions().Num(), Baseline + 3);
     TestTrue(TEXT("an NPC's initial direct health damage permits self-defense"),
              Actions->GetRecentViolenceDecisions().Last().Disposition == EMythicViolenceDisposition::SelfDefense);
 
-    Apply(PlayerASC, OneShotVictim, Damage, OneShotVictim->GetNumericAttribute(Health) + Maximum);
+    Apply(PlayerASC, OneShotVictim, Damage, OneShotVictim->GetSet<UMythicAttributeSet_Life>()->GetHealth() + Maximum);
     const FMythicViolenceDecision &LethalFirstHit = Actions->GetRecentViolenceDecisions().Last();
     TestEqual(TEXT("unlawful one-shot creates only a kill decision"), Actions->GetRecentViolenceDecisions().Num(), Baseline + 4);
     TestTrue(TEXT("unlawful one-shot remains murder"), LethalFirstHit.CrimeKind == EMythicCrimeKind::Murder);

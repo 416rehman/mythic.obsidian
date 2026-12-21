@@ -624,7 +624,7 @@ void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
     }
     for (auto *ASC : {&Human, &Resident}) {
         ASC->SetNumericAttributeBase(Defense::GetShieldAttribute(), 0.f);
-        ASC->SetNumericAttributeBase(Life::GetHealthAttribute(), ASC->GetNumericAttribute(Life::GetMaxHealthAttribute()));
+        UMythicAttributeSet_Life::SeedHealth(*ASC, ASC->GetNumericAttribute(Life::GetMaxHealthAttribute()));
     }
     const auto *Effect = MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject();
     if (!Test.TestNotNull(TEXT("Weapon damage"), Effect)) return;
@@ -663,10 +663,10 @@ void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
         Snapshot->Source = Stats;
         Snapshot->RolledDamage = 2.f;
         Hit->ActionSnapshot = Snapshot;
-        const float Before = Target.GetNumericAttribute(Life::GetHealthAttribute());
+        const float Before = Target.GetSet<UMythicAttributeSet_Life>()->GetHealth();
         FGameplayEffectSpec Spec(Effect, Handle, 1.f);
         const bool bApplied = Source.ApplyGameplayEffectSpecToTarget(Spec, &Target).WasSuccessfullyApplied();
-        const float Lost = Before - Target.GetNumericAttribute(Life::GetHealthAttribute());
+        const float Lost = Before - Target.GetSet<UMythicAttributeSet_Life>()->GetHealth();
         Test.TestTrue(FString(Label) + TEXT(" takes health"), bApplied && Hit->ResolvedDamage.bAccepted && Lost > 0.f);
         Test.TestEqual(FString(Label) + TEXT(" matches the receipt"), Hit->ResolvedDamage.HealthLost, Lost, UE_KINDA_SMALL_NUMBER);
         Test.TestEqual(Label, Hit->IsCriticalHit(), bCritical);

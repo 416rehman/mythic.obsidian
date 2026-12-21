@@ -58,7 +58,7 @@ public:
         if (!ASC->HasBeenInitialized()) ASC->InitializeComponent();
         ASC->InitAbilityActorInfo(Pawn, Pawn);
         ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), MaxHealth);
-        ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), MaxHealth);
+        UMythicAttributeSet_Life::SeedHealth(*ASC, MaxHealth);
         Pawn->LifeAttributes->RefreshOutOfHealthLatch();
         Pawn->NotifyAbilitySystemActorInfo(ASC);
         return Pawn;

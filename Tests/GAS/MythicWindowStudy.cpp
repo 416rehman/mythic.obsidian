@@ -274,8 +274,7 @@ struct FTrial {
         if (!Registry || !Mapping) return false;
         auto *ASC = Player->GetMythicAbilitySystemComponent();
         ASC->SetTagRelationshipMapping(Mapping);
-        const auto *Capacity = Registry->FindStat(FUtility::GetMaxStaminaAttribute());
-        const auto *Stat = Capacity ? Registry->FindStat(Capacity->PairedStat.GetPrimaryAssetId()) : nullptr;
+        const auto *Stat = Registry->GetStatRegistry().FindBalance(FUtility::GetMaxStaminaAttribute());
         if (!Test.TestNotNull(TEXT("Stamina stat"), Stat)) return false;
         Stamina = Stat->StatTag;
         const FMassAbilityParameter Parameter{Stamina};

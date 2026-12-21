@@ -589,8 +589,7 @@ void UMythicLivingWorldSubsystem::ServiceHusks(FMassEntityManager &Manager, doub
             RetiringHusks.Add(Entry.Key);
             continue;
         }
-        // GAS projects recovery from the Clock between attribute changes.
-        if (Views && Body->Vitals->GetVitalRate().PerSecond != 0.f) {
+        if (Views && Body->Health().GetHealthSample().PerSecond != 0.f) {
             Views->SetVitality(Entry.Key, Body->Health().GetHealthNormalized());
         }
         const auto *Position = Manager.GetFragmentDataPtr<FTransformFragment>(Entry.Key);

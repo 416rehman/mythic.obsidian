@@ -36,7 +36,7 @@ bool FMythicStatusProcTest::RunTest(const FString &) {
         auto *Source = Fixture.Combatant();
         auto *Target = Fixture.Combatant();
         Target->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), Combat->BasePoise);
-        Target->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), Combat->BasePoise);
+        UMythicAttributeSet_Life::SeedHealth(*Target, Combat->BasePoise);
         Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), Combat->MinChipDamage);
         Source->SetNumericAttributeBase(Row.Chance.AttributeToCapture, Chance);
         auto Key = ReserveHit(Source->GetAvatarActor(), Target->GetAvatarActor());

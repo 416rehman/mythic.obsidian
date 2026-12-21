@@ -70,9 +70,6 @@ struct FMythicAttributeLimits {
     }
 };
 
-DECLARE_MULTICAST_DELEGATE_SixParams(FMythicAttributeEvent, AActor*, AActor*, const FGameplayEffectSpec*,
-                                     float, float, float);
-
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FMythicAttributeUpdateEvent, const FGameplayAttribute&, Attribute, float, OldValue, float, NewValue);
 
 UCLASS(Abstract)

@@ -2,6 +2,7 @@
 
 #include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Executions/MythicMMC_StatContribution.h"
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicTags_GAS.h"
@@ -512,8 +513,23 @@ bool FMythicEffectProjection::Bind(const UGameplayEffect& Effect, const FMythicS
         return false;
     }
     *this = {};
-    if (!MythicEffectTranslation::ReadStat(Attribute, Registry, Values[Recipient], Values[Capacity], Error)) return false;
     MythicEffectTranslation::BindLifetime(Effect, Buff);
+    if (Buff.Period.Fixed > 0.f && Attribute == UMythicAttributeSet_Life::GetHealingAttribute()) {
+        const auto &Maximum = UMythicAttributeSet_Life::GetMaxHealthAttribute();
+        const auto *Health = Registry.FindBalance(Maximum);
+        if (!Health || Magnitude < 0.f) {
+            Error = LOCTEXT("Health", "Periodic healing needs a health balance and a non-negative amount.");
+            return false;
+        }
+        FMassAbilityParameter Unused;
+        if (!MythicEffectTranslation::ReadStat(Maximum, Registry, Values[Capacity], Unused, Error)) return false;
+        auto &Balance = Values[Recipient];
+        Balance = {Health->StatTag, GetDefault<UMythicAttributeSet_Life>()->GetHealth()};
+        Balance.Minimum = {EMassAbilityLimitMode::Fixed, 0.f, {}, true};
+        Balance.Maximum = {EMassAbilityLimitMode::Value, 0.f, Values[Capacity].Key, true};
+    } else if (!MythicEffectTranslation::ReadStat(Attribute, Registry, Values[Recipient], Values[Capacity], Error)) {
+        return false;
+    }
     Buff.ApplicationTag = ApplicationTag;
     Buff.Duration.Value = Time;
     const FGameplayTag Capture = bFromEvent ? FGameplayTag{} : Caller;

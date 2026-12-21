@@ -80,9 +80,6 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
     AbilitySystem->InitAbilityActorInfo(Owner, Owner);
 
     const TArray<FMaxInvariantCase> Cases = {
-        {TEXT("Health"),
-         UMythicAttributeSet_Life::GetHealthAttribute(),
-         UMythicAttributeSet_Life::GetMaxHealthAttribute(), 1.0f, false},
         {TEXT("Shield"),
          UMythicAttributeSet_Defense::GetShieldAttribute(),
          UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 0.0f, false},
@@ -158,7 +155,7 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
          false},
     };
 
-    TestEqual(TEXT("the typed roster covers the remaining attribute pairs"), Cases.Num(), 20);
+    TestEqual(TEXT("the typed roster covers the remaining attribute pairs"), Cases.Num(), 19);
 
     auto *Vitals = NewObject<UMythicLifeComponent>(Owner);
     Owner->AddInstanceComponent(Vitals);
@@ -174,6 +171,16 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
     AbilitySystem->SetNumericAttributeBase(Capacity, -Full);
     TestEqual(TEXT("Capacity cannot be negative"), Vitals->GetStaminaSample().Maximum, 0.f);
     TestEqual(TEXT("Zero capacity empties the reserve"), Vitals->GetCurrentStamina(), 0.f);
+    const auto &MaxHealth = UMythicAttributeSet_Life::GetMaxHealthAttribute();
+    const float Start = Vitals->GetHealth();
+    TestTrue(TEXT("Health starts full"), Start > 1.f && Start == Vitals->GetMaxHealth());
+    AbilitySystem->SetNumericAttributeBase(MaxHealth, Start * .5f);
+    TestEqual(TEXT("A lower maximum removes excess health"), Vitals->GetHealth(), Start * .5f);
+    AbilitySystem->SetNumericAttributeBase(MaxHealth, Start);
+    TestEqual(TEXT("Restoring the maximum cannot heal"), Vitals->GetHealth(), Start * .5f);
+    AbilitySystem->SetNumericAttributeBase(MaxHealth, 0.f);
+    TestEqual(TEXT("Maximum health keeps a one-point floor"), Vitals->GetHealthSample().Maximum, 1.f);
+    TestEqual(TEXT("Health follows that floor"), Vitals->GetHealth(), 1.f);
     Vitals->UninitializeFromAbilitySystem();
 
     for (const FMaxInvariantCase &Entry : Cases) {
@@ -234,9 +241,6 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
                 ExpectedAfterRaise));
     }
 
-    // Floors are part of the same contract. Health retains a one-point valid
-    // capacity; every other gauge, stat cap, and progression capacity may be
-    // disabled at zero.
     for (const FMaxInvariantCase &Entry : Cases) {
         AbilitySystem->SetNumericAttributeBase(
             Entry.Maximum,
@@ -270,17 +274,16 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
     const float NaN = std::numeric_limits<float>::quiet_NaN();
     const float Infinity = std::numeric_limits<float>::infinity();
 
-    const FMaxInvariantCase &Health = Cases[0];
-    AbilitySystem->SetNumericAttributeBase(Health.Maximum, NaN);
+    AbilitySystem->SetNumericAttributeBase(MaxHealth, NaN);
     TestTrue(TEXT("a NaN health max sanitizes to one"),
              MaxInvariantNearlyEqual(
-                 AbilitySystem->GetNumericAttribute(Health.Maximum), 1.0f));
+                 AbilitySystem->GetNumericAttribute(MaxHealth), 1.0f));
     TestTrue(TEXT("a NaN health max cannot poison its stored base"),
              MaxInvariantNearlyEqual(
-                 AbilitySystem->GetNumericAttributeBase(Health.Maximum),
+                 AbilitySystem->GetNumericAttributeBase(MaxHealth),
                  1.0f));
 
-    const FMaxInvariantCase &Shield = Cases[1];
+    const FMaxInvariantCase &Shield = Cases[0];
     AbilitySystem->SetNumericAttributeBase(Shield.Maximum, Infinity);
     TestTrue(TEXT("an infinite non-health max sanitizes to zero"),
              MaxInvariantNearlyEqual(
@@ -318,59 +321,31 @@ bool FMythicClientBoundedAttributeTest::RunTest(const FString &Parameters) {
         NewObject<UMythicAbilitySystemComponent>(Owner);
     AbilitySystem->SetIsReplicated(true);
     AbilitySystem->RegisterComponent();
-    UMythicAttributeSet_Life *Life = NewObject<UMythicAttributeSet_Life>(Owner);
+    auto *Life = NewObject<UMythicAttributeSet_Life>(Owner);
     AbilitySystem->AddAttributeSetSubobject(Life);
+    AbilitySystem->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Owner));
+    AbilitySystem->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Utility>(Owner));
     AbilitySystem->InitAbilityActorInfo(Owner, Owner);
+    auto *Vitals = NewObject<UMythicLifeComponent>(Owner);
+    Owner->AddInstanceComponent(Vitals);
+    Vitals->RegisterComponent();
+    Vitals->InitializeWithAbilitySystem(AbilitySystem);
 
-    const FGameplayAttribute Health =
-        UMythicAttributeSet_Life::GetHealthAttribute();
-    const FGameplayAttribute MaxHealth =
-        UMythicAttributeSet_Life::GetMaxHealthAttribute();
-    FGameplayAttributeData *HealthData =
-        Health.GetGameplayAttributeData(Life);
-
-    const auto SetRole = [&](const ENetRole Role) {
-        Owner->SetRole(Role);
-        AbilitySystem->CacheIsNetSimulated();
-    };
-
-    // The owning client receives the server's refilled health before the
-    // effect that raised its maximum, then the effect.
-    const auto ReceiveServerHealthThenRaisedMaximum = [&](const TCHAR *Case) {
-        SetRole(ROLE_Authority);
-        AbilitySystem->SetNumericAttributeBase(MaxHealth, 130.0f);
-        AbilitySystem->SetNumericAttributeBase(Health, 130.0f);
-        SetRole(ROLE_AutonomousProxy);
-
-        const FGameplayAttributeData Previous = *HealthData;
-        *HealthData = FGameplayAttributeData(650.0f);
-        AbilitySystem->SetBaseAttributeValueFromReplication(
-            Health, *HealthData, Previous);
-        Life->PostRepNotifies();
-        AbilitySystem->SetNumericAttributeBase(MaxHealth, 650.0f);
-
-        TestTrue(
-            *FString::Printf(
-                TEXT("%s: the client shows the server's health once the "
-                     "raised maximum arrives"),
-                Case),
-            MaxInvariantNearlyEqual(
-                AbilitySystem->GetNumericAttribute(Health), 650.0f));
-    };
-
-    ReceiveServerHealthThenRaisedMaximum(TEXT("without a health modifier"));
-
-    SetRole(ROLE_Authority);
-    UGameplayEffect *Modifier = NewObject<UGameplayEffect>();
-    Modifier->DurationPolicy = EGameplayEffectDurationType::Infinite;
-    FGameplayModifierInfo &Info = Modifier->Modifiers.AddDefaulted_GetRef();
-    Info.Attribute = Health;
-    Info.ModifierOp = EGameplayModOp::Additive;
-    Info.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(0.0f));
-    AbilitySystem->ApplyGameplayEffectToSelf(
-        Modifier, 1.0f, AbilitySystem->MakeEffectContext());
-
-    ReceiveServerHealthThenRaisedMaximum(TEXT("with a health modifier"));
+    const auto &Maximum = UMythicAttributeSet_Life::GetMaxHealthAttribute();
+    const auto Previous = Vitals->GetHealthSample();
+    const float Raised = Previous.Maximum * 2.f;
+    Owner->SetRole(ROLE_AutonomousProxy);
+    AbilitySystem->CacheIsNetSimulated();
+    // The refill can arrive before the equipment that raised the maximum.
+    Vitals->HealthSample = {0., Raised, 0.f, Raised};
+    Vitals->OnRep_HealthSample(Previous);
+    TestEqual(TEXT("The old capacity cannot clip a server refill"), Life->GetHealth(), Raised);
+    TestEqual(TEXT("The client has the matching capacity"), Vitals->GetHealthSample().Maximum, Raised);
+    AbilitySystem->SetNumericAttributeBase(Maximum, Raised);
+    TestEqual(TEXT("Late capacity updates leave health alone"), Life->GetHealth(), Raised);
+    Vitals->ServerSetHealthFraction(0.f);
+    TestEqual(TEXT("A client cannot replace server health"), Vitals->GetHealth(), Raised);
+    Vitals->UninitializeFromAbilitySystem();
     return true;
 }
 

@@ -276,9 +276,9 @@ struct FImpactTrial {
         ASC->SetNumericAttributeBase(FDefense::GetDodgeChanceAttribute(), Case.Dodge);
         if (Case.bInvincible) ASC->AddLooseGameplayTag(GAS_BUFF_INVINCIBLE);
 
-        if (Case.bOverkill) ASC->SetNumericAttributeBase(FLife::GetHealthAttribute(), Case.Amount / 4.f);
+        if (Case.bOverkill) UMythicAttributeSet_Life::SeedHealth(*ASC, Case.Amount / 4.f);
         FBalance Balance;
-        const float Health = ASC->GetNumericAttribute(FLife::GetHealthAttribute());
+        const float Health = ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
         Balance.Values[FBalance::Health] = {Health, Health};
         Balance.Values[FBalance::Shield] = {Case.Shield, Case.Shield};
         const auto *Effect = Case.bFixed ? Fixed : MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject();
@@ -364,7 +364,7 @@ struct FImpactTrial {
             && Test.TestEqual(Label + TEXT(" absorbed"), Result.ShieldAbsorbed, Payment.Shield, UE_KINDA_SMALL_NUMBER)
             && Test.TestEqual(Label + TEXT(" loss"), Result.HealthLost, Health - Balance.GetHealth(), UE_KINDA_SMALL_NUMBER)
             && Test.TestEqual(Label + TEXT(" shield"), ASC->GetNumericAttribute(FDefense::GetShieldAttribute()), Balance.GetShield())
-            && Test.TestEqual(Label + TEXT(" health"), ASC->GetNumericAttribute(FLife::GetHealthAttribute()), Balance.GetHealth());
+            && Test.TestEqual(Label + TEXT(" health"), ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(), Balance.GetHealth());
     }
 };
 

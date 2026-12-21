@@ -2,6 +2,7 @@
 
 #include "Stats/MythicStatRegistry.h"
 
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "Stats/MythicStatCategoryDefinition.h"
 #include "Stats/MythicStatDefinition.h"
@@ -147,7 +148,8 @@ bool FMythicStatRegistry::Build(TConstArrayView<UMythicStatCategoryDefinition*> 
         }
 
         const UMythicStatDefinition* Pair = *PairPtr;
-        if (Stat->IsResourceBalance() && Pair->Attribute != UMythicAttributeSet_Utility::GetMaxStaminaAttribute()) {
+        if (Stat->IsResourceBalance() && Pair->Attribute != UMythicAttributeSet_Utility::GetMaxStaminaAttribute()
+            && Pair->Attribute != UMythicAttributeSet_Life::GetMaxHealthAttribute()) {
             OutErrors.Add(AssetError(Stat, NSLOCTEXT("MythicStatRegistry", "NoBalance", "This capacity has no Mass balance.")));
         }
         if (Pair->PairedStat.GetPrimaryAssetId() != Stat->GetPrimaryAssetId()) {
@@ -231,6 +233,11 @@ const UMythicStatDefinition* FMythicStatRegistry::FindStat(FGameplayTag StatTag)
 const UMythicStatDefinition* FMythicStatRegistry::FindStat(const FGameplayAttribute& Attribute) const {
     const UMythicStatDefinition* const* Found = StatsByAttribute.Find(Attribute);
     return Found ? *Found : nullptr;
+}
+
+const UMythicStatDefinition* FMythicStatRegistry::FindBalance(const FGameplayAttribute& Capacity) const {
+    const auto *Stat = FindStat(Capacity);
+    return Stat && Stat->PairRole == EMythicStatPairRole::Capacity ? FindStat(Stat->PairedStat.GetPrimaryAssetId()) : nullptr;
 }
 
 void FMythicStatRegistry::GetAllCategories(TArray<const UMythicStatCategoryDefinition*>& OutCategories) const {

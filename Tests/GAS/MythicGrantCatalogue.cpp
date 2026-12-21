@@ -439,7 +439,7 @@ struct FCatalogue {
         auto *Sender = MakeReference(0);
         auto *Other = MakeReference(1);
         const auto SetHealth = [](UMythicAbilitySystemComponent &ASC, float Fraction) {
-            ASC.SetNumericAttributeBase(FLife::GetHealthAttribute(), ASC.GetNumericAttribute(FLife::GetMaxHealthAttribute()) * Fraction);
+            UMythicAttributeSet_Life::SeedHealth(ASC, ASC.GetNumericAttribute(FLife::GetMaxHealthAttribute()) * Fraction);
         };
         TArray<FMythicStatusSpill> Groups;
         TMap<EDelivery, int32> Results;

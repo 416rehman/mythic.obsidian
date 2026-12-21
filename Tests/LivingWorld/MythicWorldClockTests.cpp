@@ -234,9 +234,8 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, FMythicWorldClockFixture 
     auto *Life = &Npc->Health();
     auto *Target = &Npc->Abilities();
     const float Full = 1000.f;
-    const auto Health = UMythicAttributeSet_Life::GetHealthAttribute();
     Target->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), Full);
-    Target->SetNumericAttributeBase(Health, Full);
+    UMythicAttributeSet_Life::SeedHealth(*Target, Full);
     Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 0.f);
     Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(), 0.f);
     Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(), 1.f);
@@ -268,9 +267,9 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, FMythicWorldClockFixture 
     };
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 10.f);
     for (int32 Index = 1; Index < Hits; ++Index) {
-        const float Before = Target->GetNumericAttribute(Health);
+        const float Before = Life->GetHealth();
         Ability->ApplyDamageContainer(Weapon, {Hit}, {});
-        const float After = Target->GetNumericAttribute(Health);
+        const float After = Life->GetHealth();
         if (!Test.TestTrue(TEXT("each opening strike removes health without killing"), After < Before && After > 0.f)
             || !Test.TestEqual(TEXT("Life counts each accepted weapon strike once"), Life->GetStrikeCount(), Index)) return false;
     }

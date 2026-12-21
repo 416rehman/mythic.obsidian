@@ -9,20 +9,19 @@
 namespace MythicMassCombat {
 bool FImpactExecution::Describe(const UMythicItemizationDataRegistrySubsystem &Registry, TArray<FMassAbilityParameter> &Profile,
         TArray<FMassEffectSpec> &Specs, FText &Error) {
-    const FGameplayAttribute Attributes[]{UMythicAttributeSet_Defense::GetShieldAttribute(), UMythicAttributeSet_Life::GetHealthAttribute()};
-    static_assert(UE_ARRAY_COUNT(Attributes) == FBalance::Count);
+    const UMythicStatDefinition *Balances[] = {
+        Registry.FindStat(UMythicAttributeSet_Defense::GetShieldAttribute()),
+        Registry.GetStatRegistry().FindBalance(UMythicAttributeSet_Life::GetMaxHealthAttribute())
+    };
+    static_assert(UE_ARRAY_COUNT(Balances) == FBalance::Count);
     Profile.SetNum(FBalance::Count);
     for (int32 I = 0; I < FBalance::Count; ++I) {
-        const auto &Attribute = Attributes[I];
-        const auto *Stat = Registry.FindStat(Attribute);
-        const auto *Set = Attribute.GetAttributeSetClass()->GetDefaultObject<UMythicAttributeSet>();
-        const auto *Pair = Set->FindBoundedPairByCurrent(Attribute);
-        if (!Stat || !Pair) {
-            Error = FText::FromString(FString::Printf(TEXT("Missing stat or bounds for %s."), *Attribute.GetName()));
+        if (!Balances[I]) {
+            Error = FText::FromString(TEXT("Register the shield and health balances before compiling damage."));
             return false;
         }
-        Profile[I].Key = Stat->StatTag;
-        Profile[I].Minimum = {EMassAbilityLimitMode::Fixed, Pair->CurrentFloor, {}, true};
+        Profile[I].Key = Balances[I]->StatTag;
+        Profile[I].Minimum = {EMassAbilityLimitMode::Fixed, 0.f, {}, true};
     }
 
     const auto Debit = [](FGameplayTag Key) {

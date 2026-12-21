@@ -226,8 +226,6 @@ public:
                                                 EObjectiveOfferResult OfferResult, int32 Current, int32 Required,
                                                 bool bRewardSucceeded, bool bRewardDroppedNearby);
 
-    void ApplySharedKillCredit(const FGameplayEventData &Payload);
-
     /**
      * Advances only objectives with an exact direct harvestable-definition match after an authoritative node commit.
      * Native server code owns invocation; invalid/nonpositive input is inert and no gameplay tag or string is accepted.

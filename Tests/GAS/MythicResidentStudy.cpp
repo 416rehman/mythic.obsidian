@@ -42,7 +42,7 @@ struct FHostCounts {
         Attributes += ASC.GetSpawnedAttributes().Num();
         Grants += ASC.GetActivatableAbilities().Num();
         for (const auto &Entry : ASC.GenericGameplayEventCallbacks) BoundEvents += Entry.Value.IsBound();
-        BoundVitals += ASC.GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute()).IsBound();
+        BoundVitals += ASC.GetSet<UMythicAttributeSet_Life>()->OnHealthSampleChanged.IsBound();
         BoundVitals += ASC.GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetMaxHealthAttribute()).IsBound();
         return true;
     }

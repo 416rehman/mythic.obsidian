@@ -113,7 +113,7 @@ FSessionRulesPlayer SpawnProductionPlayer(UWorld *World) {
     Out.Key = Out.State->GetCanonicalPlayerKey();
     if (Out.ASC) {
         Out.ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), FullHealth);
-        Out.ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), FullHealth);
+        UMythicAttributeSet_Life::SeedHealth(*Out.ASC, FullHealth);
         Out.ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 0.0f);
         Out.ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(), 0.0f);
         Out.ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(), 1.0f);
@@ -125,7 +125,7 @@ FSessionRulesPlayer SpawnProductionPlayer(UWorld *World) {
 }
 
 float HealthOf(const UAbilitySystemComponent *ASC) {
-    return ASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
+    return ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
 }
 
 /** A lethal hit downs a player-controlled pawn while the co-op down state is on and kills anything else. */
@@ -149,7 +149,7 @@ void AdvanceClock(UWorld *World, float Seconds) {
 }
 
 void RefillHealth(UAbilitySystemComponent *ASC) {
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), FullHealth);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, FullHealth);
 }
 
 UGameplayEffect *MakeInstantModifier(const FGameplayAttribute &Attribute, float Magnitude) {
@@ -636,7 +636,7 @@ bool FMythicSessionRulesPvPOffBlocksEveryPathTest::RunTest(const FString &Parame
         return HealthDropped(B.ASC, [&] { ApplyInstantModifier(A.ASC, B.ASC, UMythicAttributeSet_Life::GetDamageAttribute(), 10.0f); });
     }});
     Paths.Add({TEXT("negative Health modifier"), [&] {
-        return HealthDropped(B.ASC, [&] { ApplyInstantModifier(A.ASC, B.ASC, UMythicAttributeSet_Life::GetHealthAttribute(), -10.0f); });
+        return HealthDropped(B.ASC, [&] { ApplyInstantModifier(A.ASC, B.ASC, UMythicAttributeSet_Life::GetHealthChangeAttribute(), -10.0f); });
     }});
     Paths.Add({TEXT("ApplyStatusToActor"), [&] {
         const bool bApplied = UMythicStatusRegistry::ApplyStatusToActor(B.Avatar, Stun, A.Avatar);
@@ -686,7 +686,7 @@ bool FMythicSessionRulesPvPOffBlocksEveryPathTest::RunTest(const FString &Parame
     Run(TEXT("party-less, PvP off"), false);
     // The control: the same Health modifier lands on yourself, so a refusal above is the rule and not a dead pipeline.
     TestTrue(TEXT("control: a self Health effect lands with PvP off"), HealthDropped(A.ASC, [&] {
-        A.ASC->ApplyGameplayEffectToSelf(MakeInstantModifier(UMythicAttributeSet_Life::GetHealthAttribute(), -10.0f), 1.0f,
+        A.ASC->ApplyGameplayEffectToSelf(MakeInstantModifier(UMythicAttributeSet_Life::GetHealthChangeAttribute(), -10.0f), 1.0f,
                                          A.ASC->MakeEffectContext());
     }));
 
@@ -706,7 +706,7 @@ bool FMythicSessionRulesPvPOffBlocksEveryPathTest::RunTest(const FString &Parame
     int32 OverridesChecked = 0;
     if (TestTrue(TEXT("a third, party-less player initializes"), C.IsReady())) {
         auto OverrideHealthToZero = [&] {
-            UGameplayEffect *Effect = MakeInstantModifier(UMythicAttributeSet_Life::GetHealthAttribute(), 0.0f);
+            UGameplayEffect *Effect = MakeInstantModifier(UMythicAttributeSet_Life::GetHealthChangeAttribute(), 0.0f);
             Effect->Modifiers[0].ModifierOp = EGameplayModOp::Override;
             A.ASC->ApplyGameplayEffectToTarget(Effect, C.ASC, 1.0f, A.ASC->MakeEffectContext());
         };
@@ -781,7 +781,7 @@ bool FMythicSessionRulesUnpossessedAvatarTest::RunTest(const FString &Parameters
         ++Relations;
     }
 
-    auto HitA = [&] { ApplyInstantModifier(B.ASC, A.ASC, UMythicAttributeSet_Life::GetHealthAttribute(), -10.0f); };
+    auto HitA = [&] { ApplyInstantModifier(B.ASC, A.ASC, UMythicAttributeSet_Life::GetHealthChangeAttribute(), -10.0f); };
     TestFalse(TEXT("PvP off: the unpossessed avatar may not harm another player"), FLib::CanHarm(A.Avatar, B.Avatar));
     TestFalse(TEXT("PvP off: another player may not harm the unpossessed avatar"), FLib::CanHarm(B.Avatar, A.Avatar));
     TestFalse(TEXT("PvP off: a hit on the unpossessed avatar is refused in the pipeline"), HealthDropped(A.ASC, HitA));
@@ -994,7 +994,7 @@ bool FMythicSessionRulesPvPKillPaysNothingTest::RunTest(const FString &Parameter
     ControlASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(ControlNpc));
     ControlASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(ControlNpc));
     ControlASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 100.0f);
-    ControlASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 100.0f);
+    UMythicAttributeSet_Life::SeedHealth(*ControlASC, 100.0f);
     UMythicLifeComponent *ControlLife = NewObject<UMythicLifeComponent>(ControlNpc);
     ControlLife->RegisterComponent();
     ControlLife->InitializeWithAbilitySystem(ControlASC);

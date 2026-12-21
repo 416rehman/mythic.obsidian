@@ -168,7 +168,11 @@ void UMythicPlayerRegistrySubsystem::RegisterPlayerEntity(const FMythicEntityPre
     Builder.Add<FMassCharacterOrientationCopyToMassTag>();
     Builder.Add<FMassNavigationObstacleGridCellLocationFragment>();
     auto *Life = UMythicLifeComponent::FindHealthComponent(Player);
-    if (Life) Builder.Add_GetRef<FMythicPlayerValuesFragment>().Stamina = Life->Stamina;
+    if (Life) {
+        auto &Values = Builder.Add_GetRef<FMythicPlayerValuesFragment>();
+        Values.Health = Life->HealthSample;
+        Values.Stamina = Life->Stamina;
+    }
     const FMassEntityHandle Entity = Builder.Commit();
     if (Life) Life->PlayerValuesEntity = Entity;
     PlayerEntities.Add(Instance, FPlayerEntity{Entity, Cast<AMythicCharacter>(Player)});

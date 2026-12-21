@@ -217,8 +217,6 @@ void FMythicNpcCombat::Refresh(UAbilitySystemComponent &ASC, UMythicLifeComponen
     Effect.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_SCALING_DAMAGE, Tier.DamageMult);
     Scaling = ASC.ApplyGameplayEffectSpecToSelf(*Effect.Data.Get());
     if (!Scaling.IsValid()) return;
-    if (bReady && !Life.IsDead() && FMath::IsFinite(Fraction)) {
-        CastChecked<UMythicAbilitySystemComponent>(&ASC)->PreserveNpcHealth(Life, Fraction);
-    }
+    if (bReady && !Life.IsDead()) Life.ServerSetHealthFraction(Fraction);
     Life.XPReward = BaseXP * Tier.XpMult;
 }

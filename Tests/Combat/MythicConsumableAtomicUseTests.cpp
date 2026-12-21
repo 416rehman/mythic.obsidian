@@ -95,7 +95,7 @@ bool FMythicConsumableAtomicUseTest::RunTest(const FString&) {
     TestTrue(TEXT("pouch remains a loadout slot"),Inventory->GetAllSlots()[0].IsGearSlot());
     TestFalse(TEXT("pouch grants no worn effects"),Inventory->GetAllSlots()[0].AppliesEquipmentEffects());
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(),100);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),50);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 50);
     const auto OriginalGuid=Item->GetItemInstanceGuid();
     const auto QueryCount=ASC->GameplayEffectApplicationQueries.Num();
     ASC->GameplayEffectApplicationQueries.Add(FGameplayEffectApplicationQuery::CreateLambda([](const FActiveGameplayEffectsContainer&,const FGameplayEffectSpec&){return false;}));
@@ -138,7 +138,7 @@ bool FMythicConsumableAtomicUseTest::RunTest(const FString&) {
     TestEqual(TEXT("one real heal callback ran"),HealCallbacks,1);
     TestFalse(TEXT("owner reservation releases on unwind"),UMythicInventoryComponent::IsOwnerUseInProgress(Owner));
     TestFalse(TEXT("source serializes normally after settlement"),SaveUseItemHasError(Item));
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),100);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 100);
     Result=Inventory->TryUseItemInSlot(LocateUse(Inventory,0,EMythicItemUsePurpose::Healing),Consumed);
     TestEqual(TEXT("full-health Healing rejects"),Result,EMythicInventoryActionResult::NotUsable);
     TestEqual(TEXT("full-health Healing consumes zero"),Consumed,0);
@@ -186,7 +186,7 @@ bool FMythicConsumableAtomicUseTest::RunTest(const FString&) {
 
     auto* Multi=PutUseItem(Inventory,MakeEffectUseDefinition(Game,true,2),2,1);
     if (!TestNotNull(TEXT("two-effect source placed"),Multi)) return false;
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),50);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 50);
     int32 MultiCallbacks=0;
     const auto LossDelegate=ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).AddLambda([&](const FGameplayEventData*) {
         ++MultiCallbacks; ASC->InitAbilityActorInfo(Player,Player);
@@ -264,7 +264,7 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     TestEqual(TEXT("Draught cannot enter Utility"),EntryCount(false,PotionDefinition),0);
 
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(),100);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),50);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 50);
     const FConsumableEffectConfig OriginalConfig=AppleEffect->ConsumableEffectConfig;
     const auto RejectApple=[&](const TCHAR* Reason) {
         TestFalse(Reason,Inventory->CanUseItemInSlot(0));
@@ -313,11 +313,11 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     TestEqual(TEXT("Apple accepts exactly one unit"),Consumed,1);
     TestNull(TEXT("final Apple unit clears its exact slot"),Inventory->GetItem(0));
     TestTrue(TEXT("Apple's canonical instant heal reaches real life"),Life->GetHealth()>50.f);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),100);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 100);
     TestEqual(TEXT("Draught cannot bypass full-health gate through Inventory purpose"),Inventory->TryUseItemInSlot(LocateUse(Inventory,1,EMythicItemUsePurpose::Inventory),Consumed),EMythicInventoryActionResult::NotUsable);
     TestEqual(TEXT("full-health Draught consumes zero"),Consumed,0);
     TestEqual(TEXT("full-health Draught remains two units"),Potion->GetStacks(),2);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),50);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 50);
     TestEqual(TEXT("tagless shipped Draught really executes canonical use"),Inventory->TryUseItemInSlot(LocateUse(Inventory,1,EMythicItemUsePurpose::Healing),Consumed),EMythicInventoryActionResult::Succeeded);
     TestEqual(TEXT("Draught accepts exactly one unit"),Consumed,1);
     TestEqual(TEXT("Draught leaves exactly one unit"),Potion->GetStacks(),1);

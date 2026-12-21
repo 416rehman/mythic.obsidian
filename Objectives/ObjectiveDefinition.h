@@ -58,8 +58,6 @@ public:
     UPROPERTY(BlueprintReadOnly, Category = "Objective")
     FString NarrativeTaskId;
 
-    // The gameplay-event tag whose occurrences advance this objective (matched against FGameplayEventData::EventTag).
-    // Defaults to GAS.Event.Kill — the proven-emitted kill event (UMythicLifeComponent::TriggerGameplayEvent_Kill).
     /** GAS gameplay-event tag whose matching occurrences advance this objective. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Objective", meta = (Categories = "GAS.Event"))
     FGameplayTag TriggerEventTag = GAS_EVENT_KILL;

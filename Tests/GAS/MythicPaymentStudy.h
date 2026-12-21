@@ -22,16 +22,11 @@ struct FPayments {
     FModifierPlan Plan;
     FModifierWorkspace Work;
     FExecutionWorkspace Execution;
-    const FMythicBoundedAttributePair *Bounds[FBalance::Count]{};
 
     bool Compile() {
-        using Defense = UMythicAttributeSet_Defense;
-        using Life = UMythicAttributeSet_Life;
-        Bounds[FBalance::Shield] = GetDefault<Defense>()->FindBoundedPairByCurrent(Defense::GetShieldAttribute());
-        Bounds[FBalance::Health] = GetDefault<Life>()->FindBoundedPairByCurrent(Life::GetHealthAttribute());
         FString Error;
         Execution.Reserve(FBalance::Count);
-        return Bounds[FBalance::Shield] && Bounds[FBalance::Health] && Plan.Compile(FBalance::Count, {}, Error);
+        return Plan.Compile(FBalance::Count, {}, Error);
     }
 
     bool Initialize(FBalance &Row, float Health, float Shield) {
@@ -48,7 +43,7 @@ struct FPayments {
         };
         return Execution.Apply(Plan, Row.Values, {}, Work, Outputs, 1, [&](int32 Slot, float &Base) {
             // This comparison has no regeneration between impacts, so the previous balance is an upper bound.
-            Base = UMythicAttributeSet::ClampBaseValue(*Bounds[Slot], Base, Row.Values[Slot].Current);
+            Base = FMath::Clamp(Base, 0.f, Row.Values[Slot].Current);
             return true;
         });
     }

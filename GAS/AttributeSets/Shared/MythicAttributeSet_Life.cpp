@@ -3,6 +3,7 @@
 #include "MythicAttributeSet_Defense.h"
 #include "AbilitySystemGlobals.h"
 #include "GameplayEffectExtension.h"
+#include "GameplayEffectAggregator.h"
 #include "ProfilingDebugging/CountersTrace.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -91,24 +92,50 @@ void RouteResolvedCombatText(const FMythicResolvedCombatTextEvent &BaseEvent,
 }
 }
 
-UMythicAttributeSet_Life::UMythicAttributeSet_Life()
-    : MaxHealth(100.0f)
-      , Health(100.0f)
-      , Damage(0.0f)
-      , Healing(0.0f) {}
+UMythicAttributeSet_Life::UMythicAttributeSet_Life() : MaxHealth(100.f) {}
 
-TConstArrayView<FMythicBoundedAttributePair>
-UMythicAttributeSet_Life::GetBoundedAttributePairs() const {
-    static const FMythicBoundedAttributePair Pairs[] = {
-        {GetHealthAttribute(), GetMaxHealthAttribute(), 0.0f, 1.0f,
-         EMythicAttributeBaseOverflowPolicy::Discard}
-    };
-    return Pairs;
+FMassAbilityResourceSample UMythicAttributeSet_Life::GetHealthSample() const {
+    if (const auto *Body = HealthBody.Get()) return Body->GetHealthSample();
+    return {0., GetHealth(), 0.f, GetMaxHealth()};
+}
+
+float UMythicAttributeSet_Life::GetHealth() const {
+    if (const auto *Body = HealthBody.Get()) return Body->GetHealth();
+#if WITH_DEV_AUTOMATION_TESTS
+    if (UnboundTestHealth) return UnboundTestHealth.GetValue();
+#endif
+    return GetMaxHealth();
+}
+
+void UMythicAttributeSet_Life::SetHealth(float Value, const FGameplayEffectContextHandle &Context) {
+    if (auto *Body = HealthBody.Get()) {
+        Body->CommitHealth(Value, Context);
+        return;
+    }
+#if WITH_DEV_AUTOMATION_TESTS
+    const float Before = GetHealth();
+    UnboundTestHealth = FMath::Clamp(Value, 0.f, GetMaxHealth());
+    if (Before != UnboundTestHealth.GetValue()) OnHealthSampleChanged.Broadcast(Before, UnboundTestHealth.GetValue());
+#endif
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+void UMythicAttributeSet_Life::SeedHealth(UAbilitySystemComponent &System, float Value) {
+    auto *Life = const_cast<UMythicAttributeSet_Life *>(System.GetSet<UMythicAttributeSet_Life>());
+    check(Life);
+    Life->SetHealth(Value);
+    Life->RefreshOutOfHealthLatch();
+}
+#endif
+
+FMythicAttributeLimits UMythicAttributeSet_Life::GetFixedLimits(const FGameplayAttribute &Attribute) const {
+    if (Attribute == GetMaxHealthAttribute()) return {TEXT("floor"), 1.f, MAX_flt, true, 1.f};
+    return {};
 }
 
 TConstArrayView<FGameplayAttribute>
 UMythicAttributeSet_Life::GetStateAttributes() const {
-    static const FGameplayAttribute Attributes[] = {GetDamageAttribute(), GetHealingAttribute(), GetEncounterStrainAttribute()};
+    static const FGameplayAttribute Attributes[] = {GetDamageAttribute(), GetHealingAttribute(), GetHealthChangeAttribute(), GetEncounterStrainAttribute()};
     return Attributes;
 }
 
@@ -144,16 +171,10 @@ void UMythicAttributeSet_Life::OnRep_MaxHealth(const FGameplayAttributeData &Old
     GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Life, MaxHealth, OldMaxHealth);
 }
 
-void UMythicAttributeSet_Life::OnRep_Health(const FGameplayAttributeData &OldHealth) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Life, Health, OldHealth);
-}
-
 void UMythicAttributeSet_Life::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Life, MaxHealth, COND_None, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION(UMythicAttributeSet_Life, VitalRate, COND_OwnerOnly);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Life, Health, COND_None, REPNOTIFY_Always);
 }
 
 bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) {
@@ -165,9 +186,11 @@ bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallba
     // Session rules are read at every tick, so an effect already running when PvP or friendly fire flips off
     // stops hurting without being removed. A missing or self instigator is a world or self source and always lands.
     const FGameplayModifierEvaluatedData &Mod = Data.EvaluatedData;
+    if (Mod.Attribute == GetHealthChangeAttribute()
+        && (!Data.Target.IsOwnerActorAuthoritative() || !FMath::IsFinite(Mod.Magnitude))) return false;
     const bool bHarmful = (Mod.Attribute == GetDamageAttribute()
                            && (Mod.ModifierOp == EGameplayModOp::Override || Mod.Magnitude > 0.0f))
-        || (Mod.Attribute == GetHealthAttribute() && ModifierLowersPool(Mod, GetHealth()));
+        || (Mod.Attribute == GetHealthChangeAttribute() && ModifierLowersPool(Mod, GetHealth()));
     if (bHarmful) {
         UAbilitySystemComponent *ASC = GetOwningAbilitySystemComponent();
         if (ASC && ASC->IsOwnerActorAuthoritative()) {
@@ -179,7 +202,7 @@ bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallba
                 return false;
             }
             UAbilitySystemComponent *SourceASC = ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
-            if (Mod.Attribute == GetHealthAttribute() && GetHealth() > 0.f && Instigator && SourceASC && Victim
+            if (Mod.Attribute == GetHealthChangeAttribute() && GetHealth() > 0.f && Instigator && SourceASC && Victim
                 && SourceASC != ASC && SourceASC->GetAvatarActor() && SourceASC->GetAvatarActor() != Victim
                 && Data.EffectSpec.GetPeriod() <= 0.f && !bInHealthLossPreHook
                 && (!Context || (!Context->bDamagePreDispatched && Context->DamageOrigin != GAS_HIT_PERIODIC))) {
@@ -201,27 +224,16 @@ bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallba
         }
     }
 
-    if (Mod.Attribute == GetHealthAttribute()) {
-        const float Before = GetHealth();
-        HealthEffectWrites.Add({Before, {}});
-        if (Mod.ModifierOp == EGameplayModOp::Additive) {
-            Data.EvaluatedData.Magnitude += Before - Health.GetCurrentValue();
-        }
-    }
     return true;
 }
 
-void UMythicAttributeSet_Life::PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) {
-    Super::PreAttributeChange(Attribute, NewValue);
-    if (Attribute == GetHealthAttribute() && !HealthEffectWrites.IsEmpty() && !HealthEffectWrites.Last().AppliedHealth) {
-        // Save the clamped value before attribute listeners can apply another effect.
-        HealthEffectWrites.Last().AppliedHealth = NewValue;
-    }
-}
-
 void UMythicAttributeSet_Life::PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) {
-    if (Attribute == GetHealthAttribute()) VitalChanged(EMythicVital::Health, true);
-    else if (Attribute == GetMaxHealthAttribute()) VitalChanged(EMythicVital::Health, false, OldValue);
+    if (Attribute == GetMaxHealthAttribute()) {
+#if WITH_DEV_AUTOMATION_TESTS
+        if (UnboundTestHealth && UnboundTestHealth.GetValue() > NewValue) SetHealth(NewValue);
+#endif
+        VitalChanged(EMythicVital::Health, false, OldValue);
+    }
     Super::PostAttributeChange(Attribute, OldValue, NewValue);
 }
 
@@ -638,16 +650,16 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
         const float DamageDone = FMath::IsFinite(RawDamage) ? FMath::Max(0.0f, RawDamage) : 0.0f;
         const float HealthBeforeDamage = GetHealth();
         const float HealthAfterDamage = FMath::Clamp(HealthBeforeDamage - DamageDone, 0.0f, GetMaxHealth());
-        SetHealth(HealthAfterDamage);
+        SetHealth(HealthAfterDamage, EffectContext);
         SettleDamage(HealthBeforeDamage, DamageDone, ResolveAppliedHealthDamage(HealthBeforeDamage, HealthAfterDamage), false);
     }
     else if (Data.EvaluatedData.Attribute == GetHealingAttribute()) {
         const float HealingDone = FMath::IsFinite(GetHealing()) ? FMath::Max(0.0f,GetHealing()) : 0.0f;
         const float HealthBefore = GetHealth();
 
-        const float NewHealth = FMath::Clamp(GetHealth() + HealingDone, 0.0f, GetMaxHealth());
-        SetHealth(NewHealth);
+        const float NewHealth = FMath::Clamp(HealthBefore + HealingDone, 0.0f, GetMaxHealth());
         SetHealing(0.0f);
+        SetHealth(NewHealth, EffectContext);
 
         if (auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(EffectContext)) {
             Context->ResolvedHealing.Attempted=HealingDone;
@@ -679,22 +691,22 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
             }
         }
     }
-    else if (Data.EvaluatedData.Attribute == GetHealthAttribute()) {
-        if (HealthEffectWrites.IsEmpty()) {
-            return;
-        }
-        const FHealthEffectWrite Write = HealthEffectWrites.Pop(EAllowShrinking::No);
-        const float HealthRemoved = ResolveAppliedHealthDamage(Write.PreviousHealth, Write.AppliedHealth.Get(Write.PreviousHealth));
-        if (HealthRemoved > 0.f) {
-            const float DamageMagnitude = Data.EvaluatedData.ModifierOp == EGameplayModOp::Additive
-                ? FMath::Max(HealthRemoved, -Data.EvaluatedData.Magnitude) : HealthRemoved;
-            SettleDamage(Write.PreviousHealth, DamageMagnitude, HealthRemoved, true);
-        } else if (bOutOfHealth && !ComputeOutOfHealthLatch(GetHealth())) {
-            bOutOfHealth = false;
+    else if (Data.EvaluatedData.Attribute == GetHealthChangeAttribute()) {
+        const auto &Mod = Data.EvaluatedData;
+        SetHealthChange(0.f);
+        const float Before = GetHealth();
+        const float Result = FAggregator::StaticExecModOnBaseValue(Before, Mod.ModifierOp, Mod.Magnitude);
+        if (!FMath::IsFinite(Result)) return;
+        const float After = FMath::Clamp(Result, 0.f, GetMaxHealth());
+        SetHealth(After, EffectContext);
+        const float Removed = ResolveAppliedHealthDamage(Before, After);
+        if (Removed > 0.f) {
+            SettleDamage(Before, FMath::Max(Removed, Before - Result), Removed, true);
+        } else {
+            RefreshOutOfHealthLatch();
         }
     }
 }
-
 
 void UMythicAttributeSet_Life::ResetForRespawn() {
     SetHealth(GetMaxHealth());

@@ -101,7 +101,7 @@ void ApplyLifeHookTestDamage(UAbilitySystemComponent *ASC, const float Amount) {
 
 // Fall damage and hazards write Health itself, skipping the Damage meta attribute.
 void ApplyDirectHealthLoss(UAbilitySystemComponent *ASC, const float Amount) {
-    ApplyInstantModifier(ASC, UMythicAttributeSet_Life::GetHealthAttribute(), -Amount);
+    ApplyInstantModifier(ASC, UMythicAttributeSet_Life::GetHealthChangeAttribute(), -Amount);
 }
 
 // Life movement sampling runs on Clock deadlines processed during UWorld pre-actor tick.

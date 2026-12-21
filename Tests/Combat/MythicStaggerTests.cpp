@@ -41,7 +41,7 @@ bool FMythicStaggerKeepsStun::RunTest(const FString &) {
     constexpr int32 Swarm = 30;
     const float Health = Heavy * (Swarm + Swarm);
     Target->SetNumericAttributeBase(Life::GetMaxHealthAttribute(), Health);
-    Target->SetNumericAttributeBase(Life::GetHealthAttribute(), Health);
+    UMythicAttributeSet_Life::SeedHealth(*Target, Health);
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), Heavy);
     auto Strike = [&]() {
         auto Handle = Source->MakeEffectContext();
@@ -50,9 +50,9 @@ bool FMythicStaggerKeepsStun::RunTest(const FString &) {
         Hit->DamageOrigin = GAS_HIT_NATURALATTACK;
         const auto Spec = Source->MakeOutgoingSpec(MythicWeaponDamage::GetApplicationEffectClass(), 1.f, Handle);
         if (!Spec.IsValid()) return false;
-        const float Before = Target->GetNumericAttribute(Life::GetHealthAttribute());
+        const float Before = Target->GetSet<UMythicAttributeSet_Life>()->GetHealth();
         Source->ApplyGameplayEffectSpecToTarget(*Spec.Data, Target);
-        return Target->GetNumericAttribute(Life::GetHealthAttribute()) < Before;
+        return Target->GetSet<UMythicAttributeSet_Life>()->GetHealth() < Before;
     };
     auto Expire = [&](const UMythicStatusEffectDefinition *Definition) {
         FGameplayEffectQuery Query;

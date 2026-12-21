@@ -319,10 +319,6 @@ void UObjectiveTracker::HandleGameplayEvent(const FGameplayEventData *Payload) {
     }
 }
 
-void UObjectiveTracker::ApplySharedKillCredit(const FGameplayEventData &Payload) {
-    HandleGameplayEvent(&Payload);
-}
-
 bool UObjectiveTracker::MatchesHarvestableDefinition(
     const UObjectiveDefinition *Objective,
     const UMythicHarvestableDefinition *HarvestableDefinition) {

@@ -48,10 +48,14 @@ struct FPayments {
 
     bool Compile(const UMythicItemizationDataRegistrySubsystem &Registry, float Fraction, FText &Error) {
         FMassAbilityParameter Layout[Width];
-        const FGameplayAttribute Stats[]{FLife::GetHealthAttribute(), FDefense::GetShieldAttribute(), FLife::GetMaxHealthAttribute()};
+        const UMythicStatDefinition *Stats[]{
+            Registry.GetStatRegistry().FindBalance(FLife::GetMaxHealthAttribute()),
+            Registry.FindStat(FDefense::GetShieldAttribute()),
+            Registry.FindStat(FLife::GetMaxHealthAttribute())
+        };
         static_assert(UE_ARRAY_COUNT(Stats) == Price);
         for (int32 I = 0; I < Price; ++I) {
-            const auto *Stat = Registry.FindStat(Stats[I]);
+            const auto *Stat = Stats[I];
             if (!Stat) return false;
             Layout[I].Key = Stat->StatTag;
         }
@@ -142,7 +146,7 @@ struct FNative {
     void Reset(int32 Index, const FAccount &Account) const {
         auto *ASC = Owners[Index].AbilitySystemComponent.Get();
         ASC->SetNumericAttributeBase(FLife::GetMaxHealthAttribute(), Account.Max);
-        ASC->SetNumericAttributeBase(FLife::GetHealthAttribute(), Account.Start);
+        UMythicAttributeSet_Life::SeedHealth(*ASC, Account.Start);
         ASC->SetNumericAttributeBase(FDefense::GetMaxShieldAttribute(), Account.Max);
         ASC->SetNumericAttributeBase(FDefense::GetShieldAttribute(), Account.Max);
     }
@@ -155,7 +159,7 @@ struct FNative {
         for (bool &Admitted : Out.Admitted) Admitted = Price.CanPay(Info);
         for (int32 I = 0; I < Attempts; ++I) {
             if (Out.Admitted[I]) Price.Pay(Info, nullptr, Paid);
-            Out.Remaining[I] = Info.AbilitySystemComponent->GetNumericAttribute(FLife::GetHealthAttribute());
+            Out.Remaining[I] = Info.AbilitySystemComponent->GetSet<UMythicAttributeSet_Life>()->GetHealth();
         }
     }
 };

@@ -1040,7 +1040,7 @@ struct FTrial : FChain {
             if (IsValid(Sender)) Sender->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL).Remove(Killed);
         };
         const double Deadline = Clock->GetWorldTime() + Interval();
-        Root->SetNumericAttributeBase(FLife::GetHealthAttribute(), StartingHealth());
+        UMythicAttributeSet_Life::SeedHealth(*Root, StartingHealth());
         Root->SetNumericAttributeBase(FDefense::GetShieldAttribute(), 0.f);
         if (!Apply(*Sender, *Root, Incident, 0)) return false;
         if (bDetach && !Sender->GetOwnerActor()->Destroy()) return false;
@@ -1127,7 +1127,7 @@ struct FTrial : FChain {
             auto *ASC = Reference(Native, Index);
             Native.Components.Add(ASC);
             if (Index == Source) continue;
-            ASC->SetNumericAttributeBase(FLife::GetHealthAttribute(), StartingHealth());
+            UMythicAttributeSet_Life::SeedHealth(*ASC, StartingHealth());
             ASC->SetNumericAttributeBase(FDefense::GetShieldAttribute(), 0.f);
         }
         auto *Sender = Native.Components[Source];

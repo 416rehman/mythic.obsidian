@@ -51,13 +51,13 @@ void AMythicNpcHusk::Prepare(const UMythicNpcKindDefinition &Defaults, bool bUna
     check(!Source.IsSet() && !IsNetMode(NM_Client));
     if (!Profile) {
         ASC->InitAbilityActorInfo(this, this);
-        const auto UpdateVitality = [this](const FOnAttributeChangeData&) {
+        const auto UpdateVitality = [this](const auto &...) {
             if (!Source.IsSet() || Vitals->GetMaxHealth() <= UE_SMALL_NUMBER) return;
             if (auto* Views = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>()) {
                 Views->SetVitality(Source, Vitals->GetHealth() / Vitals->GetMaxHealth());
             }
         };
-        ASC->GetGameplayAttributeValueChangeDelegate(Vitals->GetHealthAttribute()).AddWeakLambda(this, UpdateVitality);
+        Vitals->OnHealthSampleChanged.AddWeakLambda(this, UpdateVitality);
         ASC->GetGameplayAttributeValueChangeDelegate(Vitals->GetMaxHealthAttribute()).AddWeakLambda(this, UpdateVitality);
         ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddWeakLambda(this, [this](const FGameplayEventData *Event) {
             if (!Event || !Source.IsSet() || Life->IsDead() || Life->IsPracticeTarget()) return;

@@ -132,7 +132,7 @@ struct FComparison {
         auto *ASC = Row.ASC;
         auto Rows = State(I);
         if (!Impact.Program.Initialize(Rows, {}, Work)) return false;
-        ASC->SetNumericAttributeBase(FLife::GetHealthAttribute(), Health);
+        UMythicAttributeSet_Life::SeedHealth(*ASC, Health);
         ASC->SetNumericAttributeBase(FDefense::GetShieldAttribute(), Reserve);
         const int64 Index = int64(I) + Pass;
         Row.Strength[Short] = Reserve * (1 + Index % 3);
@@ -166,7 +166,7 @@ struct FComparison {
         FGameplayEffectSpec Spec(Fixed.Get(), Context, 1.f);
         Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Row.Gas.Amount);
         if (!Attacker->ApplyGameplayEffectSpecToTarget(Spec, Row.ASC).WasSuccessfullyApplied() || !Hit->ResolvedDamage.bAccepted) return false;
-        Row.Gas.Health = Row.ASC->GetNumericAttribute(FLife::GetHealthAttribute());
+        Row.Gas.Health = Row.ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
         Row.Gas.Shield = Row.ASC->GetNumericAttribute(FDefense::GetShieldAttribute());
         return Row.bOrdered && Hit->ResolvedDamage.HealthLost == Health - Row.Gas.Health
             && Hit->ResolvedDamage.ShieldAbsorbed == Row.Gas.Amount - Hit->ResolvedDamage.HealthLost;
@@ -260,7 +260,7 @@ struct FComparison {
         auto Rows = State(0);
         if (!Impact.Program.Initialize(Rows, {}, Work)) return false;
         auto *ASC = Target.ASC;
-        ASC->SetNumericAttributeBase(FLife::GetHealthAttribute(), Health);
+        UMythicAttributeSet_Life::SeedHealth(*ASC, Health);
         ASC->SetNumericAttributeBase(FDefense::GetShieldAttribute(), Reserve);
         TArray<FGuid> Native;
         const int32 Limit = UMythicCombatSettings::Get().MaxOwnedShieldCount;

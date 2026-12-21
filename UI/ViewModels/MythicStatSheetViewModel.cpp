@@ -7,6 +7,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicStatContribution.h"
@@ -252,9 +253,17 @@ void UMythicStatSheetViewModel::Rebuild() {
     const auto *Application = AffixApplication.Get();
     const auto ReadValues = [&](const UMythicStatDefinition &Stat, float &Base, float &Equipment, float &Current) {
         if (Stat.IsResourceBalance()) {
-            const auto *Life = UMythicLifeComponent::FindHealthComponent(AbilitySystem->GetAvatarActor());
-            if (!Life) return false;
-            Base = Equipment = Current = Life->GetCurrentStamina();
+            const auto *Capacity = StatRegistry->FindStat(Stat.PairedStat.GetPrimaryAssetId());
+            if (!Capacity) return false;
+            if (Capacity->Attribute == UMythicAttributeSet_Life::GetMaxHealthAttribute()) {
+                const auto *Life = AbilitySystem->GetSet<UMythicAttributeSet_Life>();
+                if (!Life) return false;
+                Base = Equipment = Current = Life->GetHealth();
+            } else if (Capacity->Attribute == UMythicAttributeSet_Utility::GetMaxStaminaAttribute()) {
+                const auto *Body = UMythicLifeComponent::FindHealthComponent(AbilitySystem->GetAvatarActor());
+                if (!Body) return false;
+                Base = Equipment = Current = Body->GetCurrentStamina();
+            } else return false;
             return true;
         }
         if (!AbilitySystem->HasAttributeSetForAttribute(Stat.Attribute)) return false;

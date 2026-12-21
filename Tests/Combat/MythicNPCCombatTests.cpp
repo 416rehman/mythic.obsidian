@@ -543,8 +543,7 @@ bool ExerciseHuskStrike(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixture
     FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
     const auto Counter = Receiver->MakeOutgoingSpec(MythicWeaponDamage::GetApplicationEffectClass(), 1.f, Context);
     if (!Counter.IsValid()) return false;
-    Husk->Abilities().SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),
-                                             GetDefault<UMythicCombatSettings>()->MinChipDamage);
+    UMythicAttributeSet_Life::SeedHealth(Husk->Abilities(), GetDefault<UMythicCombatSettings>()->MinChipDamage);
     Receiver->ApplyGameplayEffectSpecToTarget(*Counter.Data, &Husk->Abilities());
     if (!Test.TestTrue(TEXT("a lethal return hit kills the bandit"), Life.IsDead())
         || !Test.TestTrue(TEXT("the registry records permanent death"), Fixture.Living->GetPersistentNPCRegistry()->IsPermaDead(Id))
@@ -1728,8 +1727,7 @@ bool FMythicNPCCommittedVitalityTest::RunTest(const FString &Parameters) {
 
     const float MaximumHealth = ASC->GetNumericAttribute(
         UMythicAttributeSet_Life::GetMaxHealthAttribute());
-    const float Health = ASC->GetNumericAttribute(
-        UMythicAttributeSet_Life::GetHealthAttribute());
+    const float Health = ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
     const float Armor = ASC->GetNumericAttribute(
         UMythicAttributeSet_Defense::GetArmorAttribute());
 
@@ -1757,8 +1755,8 @@ bool FMythicNPCCommittedVitalityTest::RunTest(const FString &Parameters) {
     if (!Clock || !Life || Living->ClaimHit(Entity, NPC->GetEntityId()) != NPC) return false;
     Clock->SetPaused(true);
     const float Start = UMythicEntityPresentationComponent::DequantizePublicHealthFraction(View->Frame.Vitality / 2);
-    ASC->SetNumericAttributeBase(Life->GetHealthAttribute(), MaximumHealth * Start);
-    const float Rate = Life->GetVitalRate().PerSecond;
+    UMythicAttributeSet_Life::SeedHealth(*ASC, MaximumHealth * Start);
+    const float Rate = Life->GetHealthSample().PerSecond;
     if (!TestTrue(TEXT("The wounded guard regenerates"), Rate > 0.f)) return false;
     const auto BeforeRecovery = View->Frame.Vitality;
     const auto Revision = View->VitalityRevision;
@@ -1781,13 +1779,12 @@ bool FMythicNPCCommittedVitalityTest::RunTest(const FString &Parameters) {
     if (!TestTrue(TEXT("the authored attack resolves a real damage application"), Hit.IsValid())) return false;
     const float LastHit = GetDefault<UMythicCombatSettings>()->MinChipDamage;
     if (!TestTrue(TEXT("the strike floor leaves one lethal hit"), LastHit > 0.f && LastHit < Health)) return false;
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), LastHit);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, LastHit);
     Attacker->ApplyGameplayEffectSpecToTarget(*Hit.Data, ASC);
     TestTrue(TEXT("lethal damage publishes the dead state"),
              ASC->HasMatchingGameplayTag(GAS_STATE_DEAD));
     TestTrue(TEXT("lethal damage consumes all health"),
-             FMath::IsNearlyZero(ASC->GetNumericAttribute(
-                 UMythicAttributeSet_Life::GetHealthAttribute())));
+             FMath::IsNearlyZero(ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth()));
     TestFalse(TEXT("Death immediately retires the living nameplate identity"), Views->Resolve(Instance).IsSet());
     return true;
 }
@@ -2692,10 +2689,12 @@ bool FMythicStatusLinkTest::RunTest(const FString &) {
     if (!Body || !Registry->ApplyStatusEffect(&Body->Abilities(), Poison, Caster, Caster)) return false;
     FMythicCondition Applied;
     if (!Applied.Capture(Body->Abilities()) || Applied.Statuses.Num() != 1) return false;
-    if (!Fixture.Release(Guard) || !Fixture.Release(Rival)) return false;
+    // Only the original caster's slot may be free when the other NPC arrives.
+    if (!Fixture.Release(Rival)) return false;
     auto* Borrower = Fixture.Host(Other);
     if (!TestTrue(TEXT("The original caster's host now belongs to a different identity"),
         Caster == Borrower && Borrower->GetEntityId() != SourceId)) return false;
+    if (!Fixture.Release(Guard)) return false;
     auto* Restored = Fixture.Host(Guard);
     if (!TestTrue(TEXT("The guard retains one Mass identity through a host change"),
         Restored && Restored->GetEntityId() == Applied.Subject && Restored->GetMassSource() == Guard)) return false;

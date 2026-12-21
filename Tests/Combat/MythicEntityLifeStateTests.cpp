@@ -401,7 +401,7 @@ bool FMythicEntityLifeKeyedTest::ExerciseLife(FLifeWorld &Scene) {
 
         const float MaxHealth = 200.0f;
         VictimASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), MaxHealth);
-        VictimASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), MaxHealth);
+        UMythicAttributeSet_Life::SeedHealth(*VictimASC, MaxHealth);
         VictimASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 0.0f);
         VictimASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(), 1.0f);
         VictimASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetPoiseAttribute(), CombatSettings->BasePoise);

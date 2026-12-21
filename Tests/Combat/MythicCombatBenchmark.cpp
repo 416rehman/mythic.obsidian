@@ -147,7 +147,7 @@ struct FPlacementProbe {
             return false;
         }
         if (*FirstBody == FObjectKey(&Pawn) || ASC.HasMatchingGameplayTag(GAS_STATE_DEAD)
-            || ASC.GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute()) <= 0.f) return false;
+            || ASC.GetSet<UMythicAttributeSet_Life>()->GetHealth() <= 0.f) return false;
         UE_LOG(Myth, Display, TEXT("MythicPlacementQA owner player=%d alive"), State.GetPlayerId());
         FirstBody = FObjectKey(&Pawn);
         if (bRoseFromBoundary) return true;
@@ -159,7 +159,7 @@ struct FPlacementProbe {
         auto& State = *Player.GetPlayerState<AMythicPlayerState>();
         auto& Body = *CastChecked<AMythicCharacter>(Player.GetPawn());
         auto& ASC = *State.GetAbilitySystemComponent();
-        const float Health = ASC.GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
+        const float Health = ASC.GetSet<UMythicAttributeSet_Life>()->GetHealth();
         if (!FirstBody) {
             if (Health <= 0.f || ASC.HasMatchingGameplayTag(GAS_BUFF_INVINCIBLE)) return false;
             FirstBody = FObjectKey(&Body);
@@ -259,10 +259,10 @@ struct FWorkload : TSharedFromThis<FWorkload> {
         Result.ShieldAbsorbed += Context->ResolvedDamage.ShieldAbsorbed;
     }
 
-    void OnReplicatedHealth(const FOnAttributeChangeData &Change, int32 PlayerId) {
-        if (Change.NewValue < Change.OldValue) {
+    void OnReplicatedHealth(float Before, float After, int32 PlayerId) {
+        if (After < Before) {
             UE_LOG(Myth, Display, TEXT("MythicCombatQA remote player=%d loss=%.6f ticks=%lld"),
-                   PlayerId, Change.OldValue - Change.NewValue, FDateTime::UtcNow().GetTicks());
+                   PlayerId, Before - After, FDateTime::UtcNow().GetTicks());
         }
     }
 
@@ -318,7 +318,7 @@ struct FWorkload : TSharedFromThis<FWorkload> {
                     return;
                 }
                 if (Horde) ObserverWorld = &World;
-                ASC->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute())
+                ASC->GetSet<UMythicAttributeSet_Life>()->OnHealthSampleChanged
                     .AddSP(AsShared(), &FWorkload::OnReplicatedHealth, State->GetPlayerId());
                 UE_LOG(Myth, Display, TEXT("MythicCombatQA ready player=%d"), State->GetPlayerId());
                 bComplete = true;

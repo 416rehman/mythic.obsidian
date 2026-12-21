@@ -183,7 +183,7 @@ bool UMythicAbilitySystemComponent::PlanRecovery(FMythicRecovery &Out, double Fr
         && Evaluate(UMythicAttributeSet_Utility::GetStaminaRegenRateAttribute(), &FMythicRecovery::FChange::Stamina);
 }
 
-void UMythicAbilitySystemComponent::AdjustRecovery(FGameplayEffectSpec &Spec, TOptional<float> &StaminaValue, double From, double Until) {
+void UMythicAbilitySystemComponent::AdjustRecovery(TOptional<float> &HealthValue, TOptional<float> &StaminaValue, double From, double Until) {
     // A delayed wake can span several changes in hunger or thirst.
     const auto Health = ReadVital(EMythicVital::Health);
     const auto Stamina = ReadVital(EMythicVital::Stamina);
@@ -191,14 +191,12 @@ void UMythicAbilitySystemComponent::AdjustRecovery(FGameplayEffectSpec &Spec, TO
     if (!Recovering(Health) && !Recovering(Stamina)) return;
     FMythicRecovery Plan;
     if (!ensure(PlanRecovery(Plan, From, Until)) || Plan.Changes.IsEmpty()) return;
-    const auto Adjust = [&](const FVitalGauge &Gauge, float FMythicRecovery::FChange::*Rate) {
+    const auto Adjust = [&](TOptional<float> &Result, const FVitalGauge &Gauge, float FMythicRecovery::FChange::*Rate) {
         const auto &Balance = Gauge.Balance;
         if (!Recovering(Gauge) || Balance.WrittenAt > From) return;
         const FMythicRateAttribute Sample{Balance.Read(From), Balance.PerSecond};
-        const float Value = Plan.Read(Sample, Until - From, Balance.Maximum, Rate);
-        if (Gauge.Attribute) Spec.SetSetByCallerMagnitude(Gauge.Attribute->GetUProperty()->GetFName(), Value);
-        else StaminaValue = Value;
+        Result = Plan.Read(Sample, Until - From, Balance.Maximum, Rate);
     };
-    Adjust(Health, &FMythicRecovery::FChange::Health);
-    Adjust(Stamina, &FMythicRecovery::FChange::Stamina);
+    Adjust(HealthValue, Health, &FMythicRecovery::FChange::Health);
+    Adjust(StaminaValue, Stamina, &FMythicRecovery::FChange::Stamina);
 }

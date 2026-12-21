@@ -6,6 +6,7 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "Settings/MythicCombatSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include <cmath>
 
 UMythicAbilityCost_Health::UMythicAbilityCost_Health()
@@ -29,7 +30,7 @@ double FMythicAbilityPayment::SecondsUntilHealthChanges(const FGameplayAbilityAc
     if (!Life) return 0.;
     const float Maximum = Life->GetMaxHealth();
     const float Cost = Maximum * HealthFraction.Total();
-    return Life->GetVitalRate().SecondsUntilAffordabilityChanges(Life->GetHealth(), Maximum, std::nextafter(Cost, Maximum));
+    return Life->GetHealthSample().SecondsUntilAffordabilityChanges(UMythicClockSubsystem::Now(*ASC->GetWorld()), std::nextafter(Cost, Maximum));
 }
 
 bool FMythicAbilityPayment::PrepareHealth(const FGameplayAbilityActorInfo &Info, const UMythicGameplayAbility *Ability,

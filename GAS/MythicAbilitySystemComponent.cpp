@@ -339,10 +339,6 @@ bool UMythicAbilitySystemComponent::SeedNpcProficiencies(TConstArrayView<FRolled
     return true;
 }
 
-void UMythicAbilitySystemComponent::PreserveNpcHealth(const UMythicLifeComponent &Life, float Fraction) {
-    SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), Life.GetMaxHealth() * Fraction);
-}
-
 FMythicCombatPressureSnapshot UMythicAbilitySystemComponent::GetCachedAuthorityPressureSnapshot(
     const UObject *WorldContext, const AActor *Actor) const {
     const UWorld *World = GEngine
@@ -416,7 +412,7 @@ void UMythicAbilitySystemComponent::NotifyAttributeChangedForPressure(
     if (!CachedPressureSnapshot.bValid) {
         return;
     }
-    if (Attribute == UMythicAttributeSet_Life::GetHealthAttribute()
+    if (Attribute == UMythicAttributeSet_Life::GetHealthChangeAttribute()
         || Attribute == UMythicAttributeSet_Life::GetDamageAttribute()
         || Attribute == UMythicAttributeSet_Life::GetHealingAttribute()
         || Attribute == UMythicAttributeSet_Life::GetEncounterStrainAttribute()

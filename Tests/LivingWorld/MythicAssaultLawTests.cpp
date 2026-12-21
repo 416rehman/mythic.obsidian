@@ -459,10 +459,9 @@ bool FMythicMassPatrolKillTest::RunTest(const FString &) {
         FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
         const auto Hit = Source->MakeOutgoingSpec(MythicWeaponDamage::GetApplicationEffectClass(), 1.f, Context);
         if (!Hit.IsValid()) return false;
-        Victim->Abilities().SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), LastHit);
+        UMythicAttributeSet_Life::SeedHealth(Victim->Abilities(), LastHit);
         Source->ApplyGameplayEffectSpecToTarget(*Hit.Data, &Victim->Abilities());
-        return TestEqual(TEXT("a lethal strike consumes the last health"), Victim->Abilities().GetNumericAttribute(
-            UMythicAttributeSet_Life::GetHealthAttribute()), 0.f)
+        return TestEqual(TEXT("a lethal strike consumes the last health"), Victim->Abilities().GetSet<UMythicAttributeSet_Life>()->GetHealth(), 0.f)
             && TestTrue(TEXT("the Mass target dies"), Victim->Health().IsDead());
     };
 

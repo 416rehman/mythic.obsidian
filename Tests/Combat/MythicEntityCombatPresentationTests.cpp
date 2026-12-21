@@ -496,7 +496,7 @@ bool FMythicPressureSnapshotCacheInvalidationTest::RunTest(
     ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Survival>(Combatant));
 
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 500.0f);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 500.0f);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 500.0f);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 40.0f);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 100.0f);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 100.0f);
@@ -537,7 +537,7 @@ bool FMythicPressureSnapshotCacheInvalidationTest::RunTest(
 
     AssertMatchesUncached(TEXT("initial populate"));
 
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 250.0f);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 250.0f);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 25.0f);
     if (!Vitals->TrySpendStamina(60.f)) return false;
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetEncounterStrainAttribute(), 0.4f);

@@ -4,15 +4,19 @@
 #include "CoreMinimal.h"
 #include "AbilitySystemComponent.h"
 #include "GameplayEffect.h"
+#include "MassAbilityResourceSample.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "MythicAttributeSet_Life.generated.h"
 
+class UMythicLifeComponent;
 class UMythicStatusEffectDefinition;
 struct FMythicTerminalKill;
 struct FMythicMassContact;
 struct FMythicStrikeTarget;
 struct FMythicStatusSpill;
 namespace MythicMassCombat { struct FReceipt; }
+
+DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicHealthSampleChanged, float /* Before */, float /* After */);
 
 UENUM(BlueprintType)
 enum class EMythicLethalOutcome : uint8 {
@@ -39,13 +43,9 @@ protected:
     UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_MaxHealth)
     FGameplayAttributeData MaxHealth;
 
-    /** Current health replicated to clients and available to Blueprint UI bindings. */
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_Health)
-    FGameplayAttributeData Health;
-
-    friend class UMythicAbilitySystemComponent;
-    UPROPERTY(ReplicatedUsing=OnRep_VitalRate)
-    FMythicVitalRate VitalRate;
+    /** A direct adjustment bypasses shield and strike rewards. Each execution consumes the modifier immediately. */
+    UPROPERTY(Transient)
+    FGameplayAttributeData HealthChange;
 
     /** Non-replicated damage meta attribute converted into a negative Health delta after combat resolution. */
     UPROPERTY(BlueprintReadOnly, Category = "Attributes")
@@ -60,18 +60,19 @@ protected:
     FGameplayAttributeData EncounterStrain;
     double StrainWrittenAt = 0.;
 
-    struct FHealthEffectWrite {
-        float PreviousHealth = 0.f;
-        TOptional<float> AppliedHealth;
-    };
-    TArray<FHealthEffectWrite, TInlineAllocator<2>> HealthEffectWrites;
+    friend class UMythicLifeComponent;
+    TWeakObjectPtr<UMythicLifeComponent> HealthBody;
+#if WITH_DEV_AUTOMATION_TESTS
+    TOptional<float> UnboundTestHealth;
+#endif
+    void SetHealth(float Value, const FGameplayEffectContextHandle &Context = {});
 
     bool bOutOfHealth = false;
 
     bool bInDeathPreHook = false;
     bool bInHealthLossPreHook = false;
 
-    virtual TConstArrayView<FMythicBoundedAttributePair> GetBoundedAttributePairs() const override;
+    virtual FMythicAttributeLimits GetFixedLimits(const FGameplayAttribute &Attribute) const override;
 
     virtual TConstArrayView<FGameplayAttribute> GetStateAttributes() const override;
 
@@ -79,9 +80,15 @@ public:
     UMythicAttributeSet_Life();
 
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, MaxHealth);
-    MYTHIC_ATTRIBUTE_MUTATORS(UMythicAttributeSet_Life, Health)
-    float GetHealth() const { return VitalRate.Read(*this, Health.GetCurrentValue(), GetMaxHealth()); }
-    const FMythicVitalRate &GetVitalRate() const { return VitalRate; }
+    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, HealthChange);
+
+    float GetHealth() const;
+    FMassAbilityResourceSample GetHealthSample() const;
+    mutable FMythicHealthSampleChanged OnHealthSampleChanged;
+
+#if WITH_DEV_AUTOMATION_TESTS
+    static void SeedHealth(UAbilitySystemComponent &System, float Value);
+#endif
     virtual void PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) override;
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, Damage);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, Healing);
@@ -92,15 +99,9 @@ public:
 
     UFUNCTION()
     virtual void OnRep_MaxHealth(const FGameplayAttributeData &OldMaxHealth);
-    UFUNCTION()
-    virtual void OnRep_Health(const FGameplayAttributeData &OldHealth);
-
-    mutable FMythicAttributeEvent OnHealthChanged;
-    mutable FMythicAttributeEvent OnMaxHealthChanged;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
     virtual bool PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) override;
-    virtual void PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) override;
     // Tags describing the hit itself, beyond the source's own. Read from the Mythic effect context, which is
     // where the damage execution records what the hit turned out to be.
     static void AppendHitTags(const FGameplayEffectContextHandle &Context, FGameplayTagContainer &OutTags);
@@ -156,11 +157,7 @@ public:
     /** Whether an evaluated modifier can only lower a pool sitting at Current. Override and multiply ops hide harm behind a positive magnitude. */
     static bool ModifierLowersPool(const FGameplayModifierEvaluatedData &Mod, float Current);
 
-    /**
-     * Re-derives the out-of-health latch from current health. Anything that restores health with
-     * SetNumericAttributeBase must call this: that path skips PostGameplayEffectExecute, so the latch set on
-     * death stays set and every later hit is zeroed.
-     */
+    /** A restore or revive can return health outside normal hit settlement. */
     void RefreshOutOfHealthLatch();
 
     /**

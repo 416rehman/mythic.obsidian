@@ -24,20 +24,8 @@ class APawn;
 class AMythicCorpse;
 struct FMythicDeathRecord;
 
-UCLASS(Blueprintable, BlueprintType)
-class UDamageResult : public UObject {
-    GENERATED_BODY()
-
-public:
-    UPROPERTY(BlueprintReadOnly, Category = "Damage")
-    float OldHealth;
-
-    UPROPERTY(BlueprintReadOnly, Category = "Damage")
-    float NewHealth;
-};
-
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FMythicHealthChanged, float, New, float, Old, FGameplayAttribute,
-                                              Attribute, const FGameplayEffectContextHandle&, ContextHandle);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FMythicHealthChanged, float, New, float, Old,
+                                                const FGameplayEffectContextHandle&, ContextHandle);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FMythicOnDeath, AActor*, DeadActor);
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicResolvedDeathEvent, const FMythicDeathRecord &);
@@ -80,6 +68,7 @@ public:
     // Returns the current health value.
     UFUNCTION(BlueprintCallable, Category = "Mythic|Health")
     float GetHealth() const;
+    FMassAbilityResourceSample GetHealthSample() const;
 
     /** Accepted strikes against this life, used when grading its remains. */
     int32 GetStrikeCount() const { return StrikesTaken; }
@@ -107,35 +96,11 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Health")
     float GetHealthNormalized() const;
 
-    void TriggerGameplayEvent_DeliveredHit(AActor *DamageInstigator, const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude, float OldValue, float
-                                           NewValue) const;
-    void TriggerGameplayEvent_DeliveredHeal(AActor *DamageInstigator, const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude, float OldValue, float
-                                            NewValue);
-    void TriggerGameplayEvent_Kill(AActor *DamageInstigator, const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude, float OldValue,
-                                   float NewValue);
-    void TriggerGameplayEvent_ReceivedHeal(AActor *DamageInstigator, const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude, float OldValue, float
-                                           NewValue);
-    void TriggerGameplayEvent_Death(AActor *DamageInstigator, const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude, float OldValue, float
-                                    NewValue);
-
-public:
     /**
      * Republishes the GAS.State.Health.* tags for the owner's current health fraction. Authority only: the tags
      * replicate, so a client that recomputed them locally would fight the server's copy.
      */
     void RefreshHealthBands() const;
-
-    void TriggerHealthChange(const FOnAttributeChangeData &OnAttributeChangeData) const {
-        if (OnHealthChanged.IsBound()) {
-            FGameplayEffectContextHandle Context = FGameplayEffectContextHandle();
-            if (auto ModData = OnAttributeChangeData.GEModData) {
-                Context = ModData->EffectSpec.GetEffectContext();
-            }
-
-            OnHealthChanged.Broadcast(OnAttributeChangeData.NewValue, OnAttributeChangeData.OldValue, OnAttributeChangeData.Attribute, Context);
-        }
-        RefreshHealthBands();
-    }
 
     void TriggerMaxHealthChange(const FOnAttributeChangeData &OnAttributeChangeData) const {
         if (OnMaxHealthChanged.IsBound()) {
@@ -144,7 +109,7 @@ public:
                 Context = ModData->EffectSpec.GetEffectContext();
             }
 
-            OnMaxHealthChanged.Broadcast(OnAttributeChangeData.NewValue, OnAttributeChangeData.OldValue, OnAttributeChangeData.Attribute, Context);
+            OnMaxHealthChanged.Broadcast(OnAttributeChangeData.NewValue, OnAttributeChangeData.OldValue, Context);
         }
         RefreshHealthBands();
     }
@@ -233,8 +198,7 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Health")
     void ServerReviveFromDowned();
 
-    // SERVER: sets Health to a [0,1] fraction of MaxHealth and re-derives the death latch. The one health write a
-    // Blueprint rune may make: SetNumericAttributeBase alone leaves the latch set and every later hit zeroed.
+    /** Sets the fraction of maximum health and lets a revived character take damage again. */
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Health")
     void ServerSetHealthFraction(float Fraction);
 
@@ -349,41 +313,8 @@ public:
 
     static bool ShouldRecoverFromExhaustion(float CurrentStamina, float MaxStamina, float RecoverFraction);
 
-    // If set, gameplay event with this tag will be triggered on the Instigator AbilitySystemComponent when the health value goes down (if currently: 0 < health)
-    // To disable this, unset the tag (HealthChangeDelegate_Internal can be used to trigger similar GameplayEvents).
-    // Abilities activated by this event have magnitude set to the amount of damage dealt, and OptionalObject2 set to a UDamageResult object.
-    // Use Case: On delivering hit, heal for X amount
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GAS|Instigator")
-    FGameplayTag OnDeliveredHitGameplayEventTag = GAS_EVENT_DMG_DELIVERED;
-
-    // If set, gameplay event with this tag will be triggered on the Instigator AbilitySystemComponent when the health value goes to 0 or below (if currently: 0 < health)
-    // To disable this, unset the tag (HealthChangeDelegate_Internal can be used to trigger similar GameplayEvents).
-    // Use Case: Killing enemies has a chance to restore health for X amount
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GAS|Instigator")
-    FGameplayTag OnKillGameplayEventTag = GAS_EVENT_KILL;
-
-    // If set, gameplay event with this tag will be triggered on the Instigator AbilitySystemComponent when the health value goes up (if currently: 0 < health <= MaxHealth)
-    // To disable this, unset the tag (HealthChangeDelegate_Internal can be used to trigger similar GameplayEvents).
-    // Use Case: Healing others restores your health for X amount
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GAS|Instigator")
-    FGameplayTag OnDeliveredHealGameplayEventTag = GAS_EVENT_HEAL_DELIVERED;
-
-    // If set, gameplay event with this tag will be triggered on the owning AbilitySystemComponent when the health value goes up (if currently: 0 < health <= MaxHealth)
-    // To disable this, unset the tag (HealthChangeDelegate_Internal can be used to trigger similar GameplayEvents).
-    // Use Case: When healed, increase critical chance by X amount for Y seconds
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GAS")
-    FGameplayTag OnHealReceivedGameplayEventTag = GAS_EVENT_HEAL_RECEIVED;
-
-    // If set, gameplay event with this tag will be triggered on the owning AbilitySystemComponent when the health value goes to 0 or below (if currently: 0 < health)
-    // To disable this, unset the tag (HealthChangeDelegate_Internal can be used to trigger similar GameplayEvents).
-    // Use Case: When you die and you have allies nearby, create an aura at your death location that heals allies for X amount
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GAS")
-    FGameplayTag OnDeathGameplayEventTag = GAS_EVENT_DEATH;
-
 protected:
     virtual void OnUnregister() override;
-    void BroadcastInitialValues();
-
     void ClearGameplayTags() const;
 
     void HandleCrowdControlTagChanged(const FGameplayTag Tag, int32 NewCount);
@@ -417,6 +348,17 @@ protected:
     friend class UMythicPlayerRegistrySubsystem;
     FMassEntityHandle PlayerValuesEntity;
     FMythicPlayerValuesFragment *FindPlayerValues() const;
+    bool CommitHealth(float Value, const FGameplayEffectContextHandle &Context = {});
+    void PublishHealth(const FMassAbilityResourceSample &Sample, const FGameplayEffectContextHandle &Context = {});
+    void NotifyHealth(const FMassAbilityResourceSample &Previous, const FGameplayEffectContextHandle &Context);
+    void RefreshHealthBands(float Current) const;
+
+    UPROPERTY(ReplicatedUsing=OnRep_HealthSample)
+    FMassAbilityResourceSample HealthSample;
+
+    UFUNCTION()
+    void OnRep_HealthSample(const FMassAbilityResourceSample &Previous);
+
     bool CommitStamina(float Value);
     void PublishStamina(const FMassAbilityResourceSample &Sample);
 
@@ -447,19 +389,12 @@ protected:
     bool bFallTracked = false;
     float FallStartZ = 0.0f;
 
-    virtual void HandleHealthChanged(AActor *DamageInstigator, AActor *DamageCauser, const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude,
-                                     float OldValue, float NewValue);
-
-    virtual void HandleMaxHealthChanged(AActor *DamageInstigator, AActor *DamageCauser, const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude,
-                                        float OldValue, float NewValue);
-
-
 protected:
     UPROPERTY()
     TObjectPtr<UAbilitySystemComponent> AbilitySystemComponent;
 
     UPROPERTY()
-    TObjectPtr<const UMythicAttributeSet_Life> LifeSet;
+    TObjectPtr<UMythicAttributeSet_Life> LifeSet;
 
     float BaseWalkSpeed = 0.0f;
 
@@ -476,6 +411,7 @@ protected:
     friend class UMythicAttributeSet_Life;
 #if WITH_AUTOMATION_WORKER
     friend class FMythicViolenceDamageTest;
+    friend class FMythicClientBoundedAttributeTest;
 #endif
     void ResetKillContextCapture();
     void CaptureLethalKillContext(const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude, float OldValue, bool bCanTransferImpact);

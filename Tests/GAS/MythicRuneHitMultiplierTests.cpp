@@ -57,7 +57,7 @@ bool BuildHitFixture(FAutomationTestBase &Test, FMythicHitFixture &Out) {
     Out.TargetASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(Target));
     Out.TargetASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Target));
     Out.TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 1000.0f);
-    Out.TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 1000.0f);
+    UMythicAttributeSet_Life::SeedHealth(*Out.TargetASC, 1000.0f);
     Out.TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 0.0f);
     Out.TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 0.0f);
     Out.TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(), 0.0f);
@@ -140,10 +140,10 @@ bool FMythicRuneHitMultiplierExecutionTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("the hit tag rides the same context"),
              FMythicGameplayEffectContext::ExtractEffectContext(Empowered)->GetHitTags().HasTagExact(GAS_HIT_RUNE_FIRSTSTRIKE));
 
-    const float HealthBefore = Fixture.TargetASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
+    const float HealthBefore = Fixture.TargetASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
     const float Baseline = DealHit(Fixture, Plain);
     const float Boosted = DealHit(Fixture, Empowered);
-    const float HealthAfter = Fixture.TargetASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
+    const float HealthAfter = Fixture.TargetASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
 
     if (!TestTrue(TEXT("the baseline hit landed"), Baseline > 0.0f)) {
         return false;

@@ -165,7 +165,7 @@ void CheckPeriodicWear(FAutomationTestBase &Test, AMythicPlayerState &Player, TC
     for (const auto *Piece : Gear) Before.Add(Piece->GetCurrentDurability());
     const int32 Strikes = Life->GetStrikeCount();
     const auto *Vitals = ASC->GetSet<UMythicAttributeSet_Life>();
-    ASC->SetNumericAttributeBase(Vitals->GetHealthAttribute(), Vitals->GetMaxHealth());
+    UMythicAttributeSet_Life::SeedHealth(*ASC, Vitals->GetMaxHealth());
     Clock->SetPaused(true);
     if (!Test.TestTrue(TEXT("a world status applies"), Registry->ApplyStatusEffect(ASC, Poison, nullptr, nullptr))) return;
 

@@ -184,8 +184,7 @@ public:
     UFUNCTION(Exec)
     void MythSetAttribute(const FString &AttributeName, float Value);
 
-    // Goes through the life component so the death latch follows the write; MythSetAttribute Health leaves it stale.
-    // A value above 1 reads as a percent.
+    // Values above one are percentages. Reviving here also clears the death latch.
     UFUNCTION(Exec)
     void MythSetHealth(float Fraction);
 

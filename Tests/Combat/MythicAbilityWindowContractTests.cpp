@@ -95,7 +95,7 @@ bool FAbilityShieldHitReceiptTest::RunTest(const FString&) {
     Target->OnOwnedShieldAbsorbed.AddLambda([&](FGuid Id,float Amount,const FGameplayEffectContextHandle&) {
         ++Receipts; Absorbed+=Amount;
         TestEqual(TEXT("the earliest-expiring owner receives the absorption"),Id,A);
-        TestEqual(TEXT("health is settled before a shield reaction"),Target->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute()),100.0f);
+        TestEqual(TEXT("health is settled before a shield reaction"),Target->GetSet<UMythicAttributeSet_Life>()->GetHealth(),100.0f);
         Target->RemoveOwnedShield(A); // Reentrant expiry/conversion may mutate the ledger during publication.
     });
     auto* GE=NewObject<UGameplayEffect>(); GE->DurationPolicy=EGameplayEffectDurationType::Instant;
@@ -116,12 +116,12 @@ bool FAbilityShieldHitReceiptTest::RunTest(const FString&) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityHealReceiptTest,"Mythic.Combat.Abilities.HealReceiptReentrancy",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
 bool FAbilityHealReceiptTest::RunTest(const FString&) {
     FAbilityCombatFixture F; auto* ASC=F.Combatant();
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),90);
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 90);
     auto* Heal=AttributeEffect(UMythicAttributeSet_Life::GetHealingAttribute(),50);
     int32 Calls=0;
     ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).AddLambda([&](const FGameplayEventData*) {
         if (++Calls==1) {
-            ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),10);
+            UMythicAttributeSet_Life::SeedHealth(*ASC, 10);
             ASC->ApplyGameplayEffectToSelf(Heal,1,ASC->MakeEffectContext());
         }
     });
@@ -129,7 +129,7 @@ bool FAbilityHealReceiptTest::RunTest(const FString&) {
     const auto* Receipt=FMythicGameplayEffectContext::ExtractEffectContext(Context);
     TestEqual(TEXT("the original heal records its own actual gain"),Receipt->ResolvedHealing.Gained,10.0f);
     TestEqual(TEXT("overheal belongs only to that resolved application"),Receipt->ResolvedHealing.Unused,40.0f);
-    TestEqual(TEXT("nested healing really ran after the first heal"),ASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute()),60.0f);
+    TestEqual(TEXT("nested healing really ran after the first heal"),ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(),60.0f);
     ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).Clear();
     return true;
 }
@@ -653,7 +653,7 @@ bool FAbilityActionSnapshotTest::RunTest(const FString&) {
     TestEqual(TEXT("current target shield absorbs its exact share"),C->ResolvedDamage.ShieldAbsorbed,30.0f);
     TestEqual(TEXT("the remaining action damage reaches health"),C->ResolvedDamage.HealthLost,20.0f);
     Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(),1);
-    Target->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),10);
+    UMythicAttributeSet_Life::SeedHealth(*Target, 10);
     auto DeathPre=Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH_PRE).AddLambda([&](const FGameplayEventData*) {
         Target->ApplyGameplayEffectToSelf(AttributeEffect(UMythicAttributeSet_Life::GetHealingAttribute(),1),1,Target->MakeEffectContext());
     });
@@ -662,18 +662,19 @@ bool FAbilityActionSnapshotTest::RunTest(const FString&) {
     TestEqual(TEXT("recipient mitigation is read at impact"),D->ResolvedDamage.Attempted,100.0f);
     TestEqual(TEXT("overkill records actual health loss before the separate death-pre heal"),D->ResolvedDamage.HealthLost,10.0f);
     TestFalse(TEXT("death prevention is not reported as a kill"),D->ResolvedDamage.bKilled);
-    TestEqual(TEXT("death-pre heal remains real health"),Target->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute()),1.0f);
+    TestEqual(TEXT("death-pre heal remains real health"),Target->GetSet<UMythicAttributeSet_Life>()->GetHealth(),1.0f);
     Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH_PRE).Remove(DeathPre);
-    Target->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),10);
+    UMythicAttributeSet_Life::SeedHealth(*Target, 10);
     bool bHealed=false; float NestedGain=0;
-    const auto OnHealth=Target->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute()).AddLambda([&](const FOnAttributeChangeData& Change) {
-        if (bHealed || Change.NewValue>0) return;
+    auto &HealthEvents = Target->GetSet<UMythicAttributeSet_Life>()->OnHealthSampleChanged;
+    const auto OnHealth = HealthEvents.AddLambda([&](float, float After) {
+        if (bHealed || After>0) return;
         bHealed=true; auto HealingContext=Target->MakeEffectContext();
         Target->ApplyGameplayEffectToSelf(AttributeEffect(UMythicAttributeSet_Life::GetHealingAttribute(),1),1,HealingContext);
         NestedGain=FMythicGameplayEffectContext::ExtractEffectContext(HealingContext)->ResolvedHealing.Gained;
     });
     auto Third=MakeContext(); Source->ApplyGameplayEffectToTarget(GE,Target,1,Third);
-    Target->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute()).Remove(OnHealth);
+    HealthEvents.Remove(OnHealth);
     const auto* E=FMythicGameplayEffectContext::ExtractEffectContext(Third);
     TestTrue(TEXT("health-change reentry was exercised"),bHealed);
     TestEqual(TEXT("attribute callbacks cannot overwrite the outer health-loss receipt"),E->ResolvedDamage.HealthLost,10.0f);
@@ -719,16 +720,17 @@ bool FAbilityNestedKillTest::RunTest(const FString&) {
         auto Snapshot=MakeShared<FMythicAbilityActionSnapshot>(); Snapshot->Source=Sealed; Snapshot->RolledDamage=Amount;
         C->ActionSnapshot=Snapshot; return Handle;
     };
-    Target->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),10);
+    UMythicAttributeSet_Life::SeedHealth(*Target, 10);
     int32 Deaths=0,Kills=0; bool Nested=false; auto Child=MakeContext(10);
     const auto D=Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH).AddLambda([&](const FGameplayEventData*){++Deaths;});
     const auto K=Source->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL).AddLambda([&](const FGameplayEventData*){++Kills;});
-    const auto H=Target->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute()).AddLambda([&](const FOnAttributeChangeData& Change) {
-        if (Nested || Change.NewValue!=5) return;
+    auto &HealthEvents = Target->GetSet<UMythicAttributeSet_Life>()->OnHealthSampleChanged;
+    const auto H = HealthEvents.AddLambda([&](float, float After) {
+        if (Nested || After!=5) return;
         Nested=true; Source->ApplyGameplayEffectToTarget(GE,Target,1,Child);
     });
     auto Parent=MakeContext(5); Source->ApplyGameplayEffectToTarget(GE,Target,1,Parent);
-    Target->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute()).Remove(H);
+    HealthEvents.Remove(H);
     Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH).Remove(D);
     Source->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL).Remove(K);
     const auto* A=FMythicGameplayEffectContext::ExtractEffectContext(Parent); const auto* B=FMythicGameplayEffectContext::ExtractEffectContext(Child);
@@ -780,7 +782,7 @@ bool FAbilityDirectHealthSettlementTest::RunTest(const FString&) {
     ParentContext->bDamagePreDispatched = true;
     PeriodicContext->DamageOrigin = GAS_HIT_PERIODIC;
     const auto Apply = [&](const FGameplayEffectContextHandle &Context, float Amount) {
-        UGameplayEffect *Effect = AttributeEffect(UMythicAttributeSet_Life::GetHealthAttribute(), -Amount);
+        UGameplayEffect *Effect = AttributeEffect(UMythicAttributeSet_Life::GetHealthChangeAttribute(), -Amount);
         Source->ApplyGameplayEffectToTarget(Effect, Target, 1.f, Context);
     };
 
@@ -823,15 +825,16 @@ bool FAbilityDirectHealthSettlementTest::RunTest(const FString&) {
 
     Apply(Hit, 14.f);
     bool bNested = false;
-    const auto Nested = Target->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute()).AddLambda(
-        [&](const FOnAttributeChangeData &) {
+    auto &HealthEvents = Target->GetSet<UMythicAttributeSet_Life>()->OnHealthSampleChanged;
+    const auto Nested = HealthEvents.AddLambda(
+        [&](float, float) {
             if (!bNested) {
                 bNested = true;
                 Apply(Child, 8.f);
             }
         });
     Apply(Parent, 7.f);
-    Target->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute()).Remove(Nested);
+    HealthEvents.Remove(Nested);
     TestEqual(TEXT("parent owns its seven points despite nested work"), ParentContext->ResolvedDamage.HealthLost, 7.f);
     TestEqual(TEXT("child owns its eight points"), ChildContext->ResolvedDamage.HealthLost, 8.f);
     Apply(Periodic, 3.f);
@@ -902,7 +905,7 @@ bool FAbilityActionRecipientConditionsTest::RunTest(const FString&) {
     auto* Hit=NewObject<UGameplayEffect>(); Hit->DurationPolicy=EGameplayEffectDurationType::Instant;
     Hit->Executions.AddDefaulted_GetRef().CalculationClass=UMythicDamageApplication::StaticClass();
     Target->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(),10000);
-    Target->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),10000);
+    UMythicAttributeSet_Life::SeedHealth(*Target, 10000);
     const auto Strike=[&]() {
         auto Context=Source->MakeEffectContext(); auto* C=FMythicGameplayEffectContext::ExtractEffectContext(Context);
         C->ActionSnapshot=Snapshot; C->ActionFacets=Snapshot->Facets; C->DamageOrigin=GAS_HIT_SKILL;

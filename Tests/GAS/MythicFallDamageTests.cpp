@@ -43,7 +43,7 @@ AMythicDamageTestPlayer *SpawnFallDamagePawn(UWorld *World) {
 }
 
 float FallDamageHealthOf(const AMythicDamageTestPlayer *Pawn) {
-    return Pawn->AbilitySystem->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
+    return Pawn->AbilitySystem->GetSet<UMythicAttributeSet_Life>()->GetHealth();
 }
 
 float FallDamageTakenOf(const AMythicDamageTestPlayer *Pawn) {

@@ -56,32 +56,27 @@ bool FMythicReviveLatchTest::RunTest(const FString &Parameters) {
     ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Target));
 
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 100.0f);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 100.0f);
-    Life->RefreshOutOfHealthLatch();
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 100.0f);
 
     ApplyDamage(ASC, 30.0f);
-    TestEqual(TEXT("a normal hit takes health"), ASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute()), 70.0f);
+    TestEqual(TEXT("a normal hit takes health"), Life->GetHealth(), 70.0f);
 
     // Drop to zero: the latch is what stops a corpse from being hit again.
     ApplyDamage(ASC, 200.0f);
-    TestEqual(TEXT("lethal damage empties health"), ASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute()), 0.0f);
+    TestEqual(TEXT("lethal damage empties health"), Life->GetHealth(), 0.0f);
 
-    // Revive restores health with SetNumericAttributeBase, which skips PostGameplayEffectExecute. Without
-    // refreshing the latch the target stays invulnerable for the rest of the session.
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 50.0f);
-    Life->RefreshOutOfHealthLatch();
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 50.0f);
 
     ApplyDamage(ASC, 20.0f);
     TestEqual(TEXT("a revived target can be damaged again"),
-              ASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute()), 30.0f);
+              Life->GetHealth(), 30.0f);
 
     // Restoring to zero must NOT clear the latch: that would make a corpse damageable.
     ApplyDamage(ASC, 500.0f);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 0.0f);
-    Life->RefreshOutOfHealthLatch();
+    UMythicAttributeSet_Life::SeedHealth(*ASC, 0.0f);
     ApplyDamage(ASC, 10.0f);
     TestEqual(TEXT("a target still at zero stays latched"),
-              ASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute()), 0.0f);
+              Life->GetHealth(), 0.0f);
 
     return true;
 }
