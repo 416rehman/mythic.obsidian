@@ -345,7 +345,7 @@ private:
     bool CompleteConditionTransfer(FMassEntityHandle Entity, const FMythicEntityId &Id);
     void ResetHusks();
     AMythicNpcHusk *TakeHusk(const UMythicNpcKindDefinition &Profile, bool bUnarmed);
-    AMythicNpcHusk *AdmitHusk(FMassEntityHandle Entity, const FHuskRequest &Request, bool bDeadline = false);
+    AMythicNpcHusk *AdmitHusk(FMassEntityHandle Entity, const FHuskRequest &Request);
     void UnchargeHusk(FMassViewerHandle Viewer);
     bool MakeHuskRoom(const FHuskRequest &Request, bool bTransfer = false);
     bool ReleaseHusk(FMassEntityHandle Entity, bool bDiscard = false);
@@ -363,7 +363,6 @@ private:
         FMassEntityHandle Entity;
         uint64 Handle = 0;
         uint64 Generation = 0;
-        TWeakObjectPtr<AMythicNpcHusk> Retiring;
         bool bTemporary = false;
     };
     uint64 ConditionGeneration = 0;

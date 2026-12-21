@@ -447,7 +447,7 @@ bool UMythicLivingWorldSubsystem::ResolveCombatRole(const FMassEntityView &View,
     return !bTemporary || Resident || ResolveTemporaryPedInventory(Id, Role);
 }
 
-AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity, const FHuskRequest &Request, bool bDeadline) {
+AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity, const FHuskRequest &Request) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicPopulation_AdmitHusk);
     UWorld *World = SimulationWorld.Get();
     if (!World || bChangingHusks || bReplacingCheckpoint || FindHusk(Entity)) return nullptr;
@@ -469,8 +469,7 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity,
     const auto *Profile = FindKind(Identity.GetKindTag());
     if (!Profile || !Origin) return nullptr;
     const auto *Position = View.GetFragmentDataPtr<FTransformFragment>();
-    if (!Position && !bDeadline) return nullptr;
-    const FTransform Transform = Position ? Position->GetTransform() : FTransform(Identity.GetSimulatedPosition(*TerritoryGrid));
+    if (!Position) return nullptr;
     FCombatRole Role;
     if (!ResolveCombatRole(View, Role)) return nullptr;
     if (Role.bEquip && !PersistentNPCRegistry->FlushEquipment(Request.Expected, true)) return nullptr;
@@ -483,8 +482,8 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity,
     const auto *Look = View.GetFragmentDataPtr<FMythicNpcAnimationFragment>();
     Body->BodyScale = Look ? Look->Scale : Profile->Body.Scale;
     Body->CenterHeight = Capsule ? Capsule->CenterHeightOffset : 0.f;
-    const bool bBound = Body->Bind(Entity, Identity, Origin->CombatLevel, Transform, Saved, Role.bEquip);
-    if (!bBound || (bDeadline && !Body->Abilities().IsStatusPulseDue()) || !CompleteConditionTransfer(Entity, Request.Expected)) {
+    const bool bBound = Body->Bind(Entity, Identity, Origin->CombatLevel, Position->GetTransform(), Saved, Role.bEquip);
+    if (!bBound || !CompleteConditionTransfer(Entity, Request.Expected)) {
         Body->Park();
         IdleHusks.Add(Body);
         if (auto *Before = FindBodyCondition(*World, Entity, Request.Expected)) Before->Values.Life = Saved.Life;
@@ -495,9 +494,7 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity,
     ActiveHusks.Add(Entity, {Body, Until, Request.DistanceSquared, Request.Viewer,
         Request.Priority == EMythicHuskDemand::Hit || Request.Priority == EMythicHuskDemand::Strike ? GFrameCounter : 0});
     if (const auto *Mind = View.GetFragmentDataPtr<FMythicSocialFragment>()) Body->SetEmotions(Mind->Emotions);
-    if (!bDeadline) {
-        if (auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>()) Views->Publish(Mass->GetMutableEntityManager(), *this, Entity);
-    }
+    if (auto *Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>()) Views->Publish(Mass->GetMutableEntityManager(), *this, Entity);
     PendingHusks.Remove(Entity);
     return Body;
 }
@@ -915,13 +912,11 @@ void UMythicLivingWorldSubsystem::ResolveConditionDeadline(FMythicEntityId Id, u
     }
     auto &Manager = Mass->GetMutableEntityManager();
     const bool bTemporary = !Entity.IsSet() || Pending->bTemporary;
-    auto *Body = Pending->Retiring.Get();
     const auto Retry = [&] {
         // Leave the current owner intact. A contested inventory or callback must not drop or replay a hit.
         auto &Next = ConditionDeadlines.FindOrAdd(Id);
         Next.Entity = Entity;
         Next.Generation = ++ConditionGeneration;
-        Next.Retiring = Body;
         Next.bTemporary = bTemporary;
         Next.Handle = Clock->ScheduleAt(Clock->GetWorldTime() + GetDefault<UMythicClockSettings>()->SimulationInterval(),
             FSimpleDelegate::CreateUObject(this, &ThisClass::ResolveConditionDeadline, Id, Next.Generation));
@@ -930,7 +925,7 @@ void UMythicLivingWorldSubsystem::ResolveConditionDeadline(FMythicEntityId Id, u
         Retry();
         return;
     }
-    if (!Body && PersistentNPCRegistry->IsPermaDead(Id)) {
+    if (PersistentNPCRegistry->IsPermaDead(Id)) {
         ConditionDeadlines.Remove(Id);
         FMythicCondition Retired;
         DetachedConditions.Take(Id, Retired);
@@ -958,19 +953,8 @@ void UMythicLivingWorldSubsystem::ResolveConditionDeadline(FMythicEntityId Id, u
         if (bTemporary && !bKeepLink && Manager.IsEntityValid(Entity)) Manager.DestroyEntity(Entity);
     };
     ConditionDeadlines.Remove(Id);
-    if (!Body) {
-        if (FindHusk(Entity) || !FindBodyCondition(*World, Entity, Id)) return;
-        if (MassCombat().SettleDue(Manager, {Entity, Id}, Clock->GetWorldTime(), false)) return;
-        Body = AdmitHusk(Entity, {Id}, true);
-        if (!Body) {
-            bKeepLink = true;
-            Retry();
-            return;
-        }
-        Body->Abilities().ExecuteDueStatusPulses();
-    }
-    if (FindHusk(Entity) != Body || Body->GetEntityId() != Id) return;
-    if (!ReleaseHusk(Entity)) {
+    if (FindHusk(Entity) || !FindBodyCondition(*World, Entity, Id)) return;
+    if (!MassCombat().SettleDue(Manager, {Entity, Id}, Clock->GetWorldTime(), false)) {
         bKeepLink = true;
         Retry();
     }

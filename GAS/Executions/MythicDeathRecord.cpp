@@ -292,6 +292,22 @@ void FMythicDeathRecord::CaptureCorpse(UWorld &World, const FVictim &Victim,
     if (Body) Body->ServerPublishLoot();
 }
 
+FGameplayTagContainer FMythicDeathRecord::CauseTags(FGameplayTag Origin, FGameplayTag Status, FGameplayTag State,
+        bool bCritical, const FGameplayTagContainer &Facets, const FGameplayTagContainer &HitTags) {
+    // Only the status that dealt the final damage can change the harvest. Other rolls were possible later effects.
+    FGameplayTagContainer Tags;
+    if (Status.IsValid()) {
+        Tags.AddTag(Status);
+        if (State.IsValid()) Tags.AddTag(State);
+    } else {
+        if (Origin.IsValid()) Tags.AddTag(Origin);
+        if (bCritical) Tags.AddTag(GAS_HIT_CRITICAL);
+        Tags.AppendTags(Facets);
+        Tags.AppendTags(HitTags);
+    }
+    return Tags;
+}
+
 void FMythicDeathRecord::Resolve(UMythicLifeComponent &Life, AActor *Killer) {
     FMythicDeathRecord Death;
     auto *Owner = Life.GetOwner();

@@ -877,18 +877,10 @@ void UMythicLifeComponent::CaptureLethalKillContext(const FGameplayEffectSpec *D
         LethalStatus = Paid.Status;
         if (Paid.bPeriodic || MythicCtx->MassSource) LethalSource = MythicCtx->StatusSource;
         bLethalCritical = !Paid.bPeriodic && MythicCtx->IsCriticalHit();
-        if (LethalStatus.IsValid()) {
-            LethalCauseTags.AddTag(LethalStatus);
-            const auto *Status = MythicCtx->GetStatusDefinition();
-            if (Status && Status->StatusType == LethalStatus && Status->GrantedStateTag.IsValid()) {
-                LethalCauseTags.AddTag(Status->GrantedStateTag);
-            }
-        } else {
-            // The source's proc rolls describe possible later effects. Only the settled hit caused this death.
-            if (LethalOrigin.IsValid()) LethalCauseTags.AddTag(LethalOrigin);
-            LethalCauseTags.AppendTags(MythicCtx->ActionFacets);
-            LethalCauseTags.AppendTags(MythicCtx->GetHitTags());
-        }
+        const auto *Status = MythicCtx->GetStatusDefinition();
+        const auto State = Status && Status->StatusType == LethalStatus ? Status->GrantedStateTag : FGameplayTag{};
+        LethalCauseTags = FMythicDeathRecord::CauseTags(LethalOrigin, LethalStatus, State, bLethalCritical,
+            MythicCtx->ActionFacets, MythicCtx->GetHitTags());
     }
     const float MaxHealth = FMath::Max(1.0f, GetMaxHealth());
     LethalOverkillFraction = FMath::Max(0.0f, (DamageMagnitude - FMath::Max(0.0f, OldValue)) / MaxHealth);

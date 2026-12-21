@@ -80,6 +80,7 @@ static FParticipant Participant(FMassEntityHandle Entity) {
 
 struct FPulse {
     bool bLive;
+    FTransform Pose;
     FMythicStatusSpill Group;
     FMythicDamagePayment Payment;
 };
@@ -239,7 +240,10 @@ struct FProfile {
 
     bool SupportsGroups(TConstArrayView<FMythicStatusSpill> Groups) const {
         for (const auto &Group : Groups) {
-            if (Group.bWorldSource ? !SupportsExposure(Group.Status) : !Group.Source.IsValid()) return false;
+            if (Group.Source.IsValid()) continue;
+            // An environmental hit can have a damage schedule without a character to credit.
+            const auto *Definition = Registry->FindStatus(Group.Status);
+            if (!Definition || (Definition->bWorldExposure && (!Group.bWorldSource || !SupportsExposure(Group.Status)))) return false;
         }
         return true;
     }
@@ -654,7 +658,7 @@ int32 FCombat::BindWeapon(const UAttackFragment &Weapon, int32 Variant, const FG
     return Index;
 }
 
-bool FCombat::CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, bool bAttack) const {
+bool FCombat::CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, bool bAttack, FPulse *Pulse) const {
     if (!Subject.Entity.IsSet() || !Subject.Id.IsValid() || !Manager.IsEntityActive(Subject.Entity)
         || Living.FindHusk(Subject.Entity)) return false;
     const FMassEntityView View(Manager, Subject.Entity);
@@ -675,7 +679,13 @@ bool FCombat::CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Sub
     const auto *Origin = MythicNpcSpawner::ResolveOrigin(Living, *Identity);
     const auto *Definition = Living.FindKind(Identity->GetKindTag());
     const auto *Pose = View.GetFragmentDataPtr<FTransformFragment>();
-    if (!Origin || !Definition || !Pose) return false;
+    if (!Origin || !Definition) return false;
+    if (Pulse) {
+        // An existing status follows its owner into simulation. A new swing still needs a body in reach.
+        const auto *Grid = Living.GetTerritoryGrid();
+        if (!Pose && !Grid) return false;
+        Pulse->Pose = Pose ? Pose->GetTransform() : FTransform(Identity->GetSimulatedPosition(*Grid));
+    } else if (!Pose) return false;
     const auto Data = FMythicNPCData::ForCombat(*Identity, Origin->CombatLevel);
     UMythicLivingWorldSubsystem::FCombatRole Role;
     if (!Living.ResolveCombatRole(View, Role)) return false;
@@ -684,7 +694,7 @@ bool FCombat::CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Sub
         || (Definition->Body.Strike && Kind->Strike == INDEX_NONE))) return false;
     if (Data.Assignment.IsValid() && !Spec.Job) return false;
     const auto &Profile = *Profiles[Kind->Profile];
-    if (!Profile.Accepts(Spec, Pose->GetTransform().GetLocation())) return false;
+    if (!Profile.Accepts(Spec, (Pulse ? Pulse->Pose : Pose->GetTransform()).GetLocation())) return false;
     const bool bNeedsWeapon = bAttack && !Definition->Body.Strike;
     if (!Role.bEquip) return !bNeedsWeapon;
     TSharedPtr<FMythicResidentGear> Gear;
@@ -715,7 +725,7 @@ bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subje
     Row.Kind = Living.FindKind(Identity.GetKindTag());
     Row.Key = Subject;
     Row.Level = Origin->CombatLevel;
-    Row.Transform = View.GetFragmentData<FTransformFragment>().GetTransform();
+    Row.Transform = Pulse ? Pulse->Pose : View.GetFragmentData<FTransformFragment>().GetTransform();
     const auto Data = FMythicNPCData::ForCombat(Identity, Origin->CombatLevel);
     UMythicLivingWorldSubsystem::FCombatRole Role;
     if (!Living.ResolveCombatRole(View, Role)) return false;
@@ -1191,9 +1201,9 @@ void FCombat::AdvancePulses(FMassEntityManager &Manager, double Now) {
 }
 
 bool FCombat::SettleDue(FMassEntityManager &Manager, const FMythicStrikeTarget &Target, double Now, bool bLive) {
-    if (!CanReceive(Manager, Target)) return false;
+    FPulse Pulse{bLive};
+    if (!Prepare() || !CanUse(Manager, Target, false, &Pulse)) return false;
     return WithDefender(Defending, [&](FCombatant &Row) {
-        FPulse Pulse{bLive};
         return Read(Manager, Target, Now, Row, &Pulse)
             && Resolve(Manager, nullptr, nullptr, Row, {}, {}, nullptr, &Pulse);
     });
@@ -1498,13 +1508,12 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
         FMythicDeathRecord Death;
         Death.Pose = Target.Transform;
         Death.Origin = Origin;
+        Death.Status = Status;
         Death.KillContext.bCriticalKill = Impact.bCritical;
         Death.KillContext.HitsTaken = HitsTaken;
         Death.KillContext.OverkillFraction = FMath::Max(0.f, Impact.Payment.Health() - Lost) / Maximum;
-        Death.KillContext.CauseTags.AppendTags(Facets);
-        Death.KillContext.CauseTags.AddTag(Origin);
-        if (Status.IsValid()) Death.KillContext.CauseTags.AddTag(Status);
-        if (Impact.bCritical) Death.KillContext.CauseTags.AddTag(GAS_HIT_CRITICAL);
+        Death.KillContext.CauseTags = FMythicDeathRecord::CauseTags(Origin, Status,
+            Pulse ? Pulse->Group.GrantedState : FGameplayTag{}, Impact.bCritical, Facets);
         FMythicLethalBodyImpact Motion;
         if (Attack) {
             Motion.Direction = (Victim.Location - Attack->Location).GetSafeNormal();

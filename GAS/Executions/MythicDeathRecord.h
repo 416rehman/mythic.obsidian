@@ -51,6 +51,8 @@ struct MYTHIC_API FMythicDeathRecord {
     FMythicDeathRecord(FMythicEntityId Victim, FMythicFactionId Faction, FGameplayTag Role, FMythicCellCoord At, bool bAffects = true)
         : VictimId(Victim), VictimFaction(Faction), VictimRole(Role), Cell(At), bAffectsFaction(bAffects) {}
 
+    static FGameplayTagContainer CauseTags(FGameplayTag Origin, FGameplayTag Status, FGameplayTag State, bool bCritical,
+        const FGameplayTagContainer &Facets, const FGameplayTagContainer &HitTags = FGameplayTagContainer::EmptyContainer);
     static void Resolve(UMythicLifeComponent &Life, AActor *Killer);
     bool ResolveMass(UWorld &World, const FMythicMassDeath &Death, AActor *Killer);
     bool Publish(UMythicLivingWorldSubsystem &Living, const FMythicWitnessClaim *Claim = nullptr);
