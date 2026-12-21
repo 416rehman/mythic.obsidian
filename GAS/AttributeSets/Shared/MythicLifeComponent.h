@@ -274,15 +274,7 @@ public:
     float MovementScale(float Multiplier, float Slow, bool bHasted, bool bSprinting) const;
 
     // ---- Combat state ----
-    // SERVER: put the owner in combat and keep them there for CombatTagDuration, refreshing on every fresh hit.
-    //
-    // GAS.State.InCombat was declared, and READ in four separate places -- the fast-travel block, mount summoning,
-    // POI discovery and the HUD -- but was applied by NOTHING. Every one of those "you can't do that in combat"
-    // checks was therefore dead code that always said "sure, go ahead". This is the missing half.
-    //
-    // The tag is a REPLICATED loose tag, not a plain loose one: those stay server-side, and the owning client needs
-    // to see this to drive the HUD. It is not a Gameplay Effect because there is no magnitude, no stacking and no
-    // duration curve here -- just a flag with a timeout, which is what a loose tag is for.
+    // Fast travel, mounts and the HUD share one replicated state. Only another hit refreshes the deadline.
     UFUNCTION(BlueprintCallable, Category = "Mythic|Combat")
     void MarkInCombat();
 
@@ -352,6 +344,8 @@ protected:
     void SetSprintExhausted(bool bExhausted);
 
     friend class UMythicPlayerRegistrySubsystem;
+    friend class FMythicVitalSchedule;
+    void CancelVitalEffects();
     FMassEntityHandle PlayerValuesEntity;
     FMythicPlayerValuesFragment *FindPlayerValues() const;
     bool CommitHealth(float Value, const FGameplayEffectContextHandle &Context = {});

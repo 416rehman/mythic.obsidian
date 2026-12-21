@@ -1,6 +1,7 @@
 #include "MythicPlayerRegistrySubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "Player/MythicCharacter.h"
 #include "MythicPlayerState.h"
 #include "MythicPlayerController.h"
@@ -189,6 +190,7 @@ void UMythicPlayerRegistrySubsystem::UnregisterPlayerEntity(const FMythicEntityP
     if (auto *Life = UMythicLifeComponent::FindHealthComponent(Player.Pawn.Get()); Life && Life->PlayerValuesEntity == Entity) {
         Life->PlayerValuesEntity = {};
     }
+    if (auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) Living->CancelVitalEffects(Entity);
     if (UMassEntitySubsystem *Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>()) {
         FMassEntityManager &Manager = Mass->GetMutableEntityManager();
         if (Manager.RequiresDeferredCommands()) {

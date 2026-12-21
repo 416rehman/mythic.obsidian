@@ -77,10 +77,6 @@ using FDefense = UMythicAttributeSet_Defense;
 using FOffense = UMythicAttributeSet_Offense;
 using FUtility = UMythicAttributeSet_Utility;
 
-static FParticipant Participant(FMassEntityHandle Entity) {
-    return Entity.IsSet() ? FParticipant{uint32(Entity.Index) + 1, uint32(Entity.SerialNumber)} : FParticipant{};
-}
-
 void FEventTarget::Describe(const FMythicEntityId &Id, FMythicTriggerParty &Out) const {
     Out.Contact.Kind = EMythicCombatQueryHitKind::MassEntity;
     Out.Contact.EntityId = Id;

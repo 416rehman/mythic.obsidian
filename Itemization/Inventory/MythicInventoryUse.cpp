@@ -31,7 +31,10 @@ struct FConsumableApplication {
         if (!Definition) return false;
         Grant = FMythicVitalEffect::Bind(*Definition, Entry.EffectLevel,
             [&](FGameplayTag Tag) { return Entry.FindMagnitude(Tag, Source.GetRolls()); });
-        return Grant.IsSet() || PrepareSpec(System, Source);
+        if (Grant) return true;
+        auto Context = System.MakeEffectContext();
+        Context.AddSourceObject(&Source);
+        return PrepareSpec(System, Source, Context);
     }
 
     bool CanFeed(const FMythicSurvivalValues &Needs, double Now) const {
@@ -55,18 +58,21 @@ struct FConsumableApplication {
         if (Grant) {
             auto Context = System.MakeEffectContext();
             Context.AddSourceObject(&Source);
-            if (auto Result = Grant->TryApply(System, Context, Before)) return Result.GetValue();
-            // An earlier entry can install an immunity query. Preserve the original source tags if it did.
-            if (!PrepareSpec(System, Source)) return false;
-            Spec.Data->CapturedSourceTags.GetActorTags() = Before;
+            const auto BindQuery = [&] {
+                if (!PrepareSpec(System, Source, Context)) return false;
+                Spec.Data->CapturedSourceTags.GetActorTags() = Before;
+                return true;
+            };
+            if (Grant->IsTimed() && !System.GameplayEffectApplicationQueries.IsEmpty() && !BindQuery()) return false;
+            if (auto Result = Grant->TryApply(System, Context, Before, Spec.Data.Get())) return Result.GetValue();
+            if (!Spec.IsValid() && !BindQuery()) return false;
         }
         return System.ApplyGameplayEffectSpecToSelf(*Spec.Data).WasSuccessfullyApplied();
     }
 
 private:
-    bool PrepareSpec(UAbilitySystemComponent &System, const UConsumableEffectFragment &Source) {
-        auto Context = System.MakeEffectContext();
-        Context.AddSourceObject(&Source);
+    bool PrepareSpec(UAbilitySystemComponent &System, const UConsumableEffectFragment &Source,
+            const FGameplayEffectContextHandle &Context) {
         Spec = System.MakeOutgoingSpec(Entry.GameplayEffectClass, Entry.EffectLevel, Context);
         if (!Spec.IsValid()) return false;
         for (const auto &Pair : Entry.SetByCallerMagnitudes) Spec.Data->SetSetByCallerMagnitude(Pair.Key, Pair.Value);

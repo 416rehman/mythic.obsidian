@@ -8,6 +8,7 @@
 #include "Player/MythicCharacter.h"
 #include "GameFramework/WorldSettings.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 
 #include "Mythic.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -226,7 +227,15 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
     ReevaluateCrowdControl();
 }
 
+void UMythicLifeComponent::CancelVitalEffects() {
+    if (!PlayerValuesEntity.IsSet()) return;
+    if (auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
+        Living->CancelVitalEffects(PlayerValuesEntity);
+    }
+}
+
 void UMythicLifeComponent::UninitializeFromAbilitySystem() {
+    CancelVitalEffects();
     if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StopVitalRates(*this);
     ClearGameplayTags();
 
@@ -408,6 +417,7 @@ void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
     }
     AActor *Owner = GetOwner();
     LifeState.Phase = EMythicLifePhase::Downed;
+    CancelVitalEffects();
     LifeState.DownedBy = LethalSource.IsValid() ? LethalSource : MythicCurrency::ResolveEntityId(Killer);
     DownedKillerActor = Killer;
     CancelReviveChannel();
@@ -707,7 +717,7 @@ bool UMythicLifeComponent::IsEligibleForSharedKillCredit(bool bIsKiller, float D
 
 void UMythicLifeComponent::SetReplicatedStateTag(UAbilitySystemComponent *ASC, const FGameplayTag &Tag, bool bActive) {
     if (ASC && Tag.IsValid()) {
-        ASC->SetLooseGameplayTagCount(Tag, bActive ? 1 : 0, EGameplayTagReplicationState::TagOnly);
+        ASC->SetLooseGameplayTagCount(Tag, bActive ? 1 : 0, EGameplayTagReplicationState::CountToOwner);
     }
 }
 
@@ -729,6 +739,7 @@ void UMythicLifeComponent::StartDeath(AActor *Killer) {
 }
 
 void UMythicLifeComponent::CommitDeathState(AActor *Owner) {
+    CancelVitalEffects();
     UMythicClockSubsystem::CancelHandle(GetWorld(), BleedOutDeadlineHandle);
     UMythicClockSubsystem::CancelHandle(GetWorld(), MovementSampleDeadlineHandle);
     SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DYING, true);

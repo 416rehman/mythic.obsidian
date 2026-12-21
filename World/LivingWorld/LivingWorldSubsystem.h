@@ -31,6 +31,7 @@ enum class EMythicEntityRetirementResult : uint8 {
 enum class EMythicHuskDemand : uint8 { Hit, Effect };
 #endif
 
+class FMythicVitalSchedule;
 namespace MythicMassCombat { class FCombat; }
 class AMythicNpcHusk;
 struct FMassEntityManager;
@@ -153,6 +154,8 @@ public:
     bool ReadBodyStates(FMassEntityHandle Entity, const FMythicEntityId &Expected, FGameplayTagContainer &Out) const;
 
     MythicMassCombat::FCombat &MassCombat();
+    TSharedRef<FMythicVitalSchedule> VitalEffects();
+    void CancelVitalEffects(FMassEntityHandle Entity);
     void CancelNpcAttack(FMassEntityHandle Entity);
     bool HasCombatAction(FMassEntityHandle Entity) const;
 
@@ -322,6 +325,8 @@ private:
     };
     bool ResolveCombatRole(const FMassEntityView &View, FCombatRole &Out);
     TPimplPtr<MythicMassCombat::FCombat> Combat;
+    TSharedPtr<FMythicVitalSchedule> VitalSchedule;
+    void ResetVitalEffects();
     void ResolveBodyPulse(FMassEntityManager &Manager, const UE::MassAbilities::FDue &Due, double Now);
     bool FreeBodyStatusSpill(FMassEntityHandle Entity, int32 Slot);
 

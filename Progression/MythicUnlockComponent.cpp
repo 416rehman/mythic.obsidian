@@ -268,7 +268,7 @@ void UMythicUnlockComponent::EnsureSchematicTagOnASC(const FGameplayTag &Schemat
     const IInventoryProviderInterface *Provider = Cast<IInventoryProviderInterface>(GetOwner());
     UAbilitySystemComponent *ASC = Provider ? Provider->GetSchematicsASC() : nullptr;
     if (ASC && !ASC->HasMatchingGameplayTag(SchematicTag)) {
-        ASC->AddLooseGameplayTag(SchematicTag, 1, EGameplayTagReplicationState::TagOnly);
+        ASC->AddLooseGameplayTag(SchematicTag, 1, EGameplayTagReplicationState::CountToOwner);
     }
 }
 

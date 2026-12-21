@@ -4,6 +4,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/Effects/MythicVitalEffect.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
@@ -318,6 +319,23 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     if (!TestNotNull(TEXT("factory materializes duplicate effect shape for quarantine test"),Duplicate)) return false;
     TestFalse(TEXT("two consumable effect fragments are unusable"),Inventory->CanUseItemInSlot(3));
 
+    const auto *Repeat = AppleConfig->Effects.FindByPredicate([](const auto &Entry) {
+        const auto *Definition = Entry.GameplayEffectClass.GetDefaultObject();
+        return Definition && Definition->DurationPolicy == EGameplayEffectDurationType::HasDuration;
+    });
+    if (!TestNotNull(TEXT("The meal has an authored recovery period"), Repeat)) return false;
+    const auto *Recovery = Repeat->GameplayEffectClass.GetDefaultObject();
+    const auto *Seconds = Repeat->FindMagnitude(Recovery->DurationMagnitude.GetSetByCallerFloat().DataTag, AppleEffect->GetRolls());
+    const auto *Amount = Repeat->FindMagnitude(GAS_SETBYCALLER_GENERIC, AppleEffect->GetRolls());
+    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    if (!TestTrue(TEXT("The meal specifies strength and duration"), Clock && Amount && Seconds)) return false;
+    const double Duration = *Seconds;
+    const double Period = Recovery->Period.GetValueAtLevel(Repeat->EffectLevel);
+    if (!TestTrue(TEXT("The interval is positive and fits the duration"), Period > 0. && Duration >= Period)) return false;
+    const float Pulse = *Amount;
+    const double Start = Clock->GetWorldTime();
+    Clock->Restore(Start, true);
+
     float Meal = 0.f;
     for (const auto &Effect : AppleEffect->GetAllEffectDisplayData()) {
         for (const auto &Modifier : Effect.Modifiers) {
@@ -342,6 +360,9 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     TestEqual(TEXT("the last meal leaves the heal count at zero"), EntryCount(true, AppleDefinition), 0);
     TestEqual(TEXT("the last meal leaves the utility count at zero"), EntryCount(false, AppleDefinition), 0);
     TestTrue(TEXT("Apple's canonical instant heal reaches real life"),Life->GetHealth()>50.f);
+    TestTrue(TEXT("The meal grants healing"), ASC->HasMatchingGameplayTag(GAS_BUFF_HEALING));
+    TestFalse(TEXT("Eating does not block travel"), ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
+    TestEqual(TEXT("No GAS timer owns recovery"), ASC->GetGameplayEffectCount(Repeat->GameplayEffectClass, nullptr, false), 0);
     TestEqual(TEXT("the same apple supplies the displayed meal once"), Survival->GetNourishment(),
               FMath::Min(Meal, Survival->GetMaxNourishment()), UE_KINDA_SMALL_NUMBER);
     TestEqual(TEXT("no second food balance survives the meal"), Survival->GetNourishmentChange(), 0.f);
@@ -356,7 +377,17 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     TestEqual(TEXT("full health and full food leave the meal alone"), Eat(), EMythicInventoryActionResult::NotUsable);
     TestEqual(TEXT("the unnecessary meal costs nothing"), Consumed, 0);
     if (!Life->CommitNeeds(Hungry)) return false;
+    int32 RecoveryQueries = 0;
+    ASC->GameplayEffectApplicationQueries.Add(FGameplayEffectApplicationQuery::CreateLambda(
+        [&](const FActiveGameplayEffectsContainer &, const FGameplayEffectSpec &Spec) {
+            if (Spec.Def == Recovery) ++RecoveryQueries;
+            return true;
+        }));
     TestEqual(TEXT("the heal key can feed a healthy player"), Eat(), EMythicInventoryActionResult::Succeeded);
+    ASC->GameplayEffectApplicationQueries.Pop();
+    TestEqual(TEXT("A new immunity check sees the second application exactly once"), RecoveryQueries, 1);
+    TestEqual(TEXT("The query cannot split the two meals across systems"),
+        ASC->GetGameplayEffectCount(Repeat->GameplayEffectClass, nullptr, false), 0);
     TestEqual(TEXT("eating at full health consumes one unit"), Consumed, 1);
     TestEqual(TEXT("the healthy player receives the same meal"), Survival->GetNourishment(),
               FMath::Min(Meal, Survival->GetMaxNourishment()), UE_KINDA_SMALL_NUMBER);
@@ -431,6 +462,44 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     TestTrue(TEXT("The skill resolves without applying a GAS effect"),
         FMythicVitalEffect::TryApplySkill(*ASC, *Skill.Data).Get(false));
     TestEqual(TEXT("The same offer produces the same gain"), Life->GetHealth() - AfterBatch, Shown, UE_KINDA_SMALL_NUMBER);
+
+    int32 Pulses = 0;
+    float Restored = 0.f;
+    const auto Observe = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).AddLambda(
+        [&](const FGameplayEventData *Event) {
+            if (Event && Event->OptionalObject == Recovery) {
+                ++Pulses;
+                Restored += Event->EventMagnitude;
+            }
+        });
+    ON_SCOPE_EXIT { ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).Remove(Observe); };
+    const auto Advance = [&](double At) {
+        Clock->Restore(At);
+        World->Tick(LEVELTICK_All, 0.f);
+    };
+    Advance(Start + Duration - Period);
+    Life->MarkInCombat();
+    const double CombatEnd = Life->GetLifeState().InCombatUntil;
+    TestTrue(TEXT("The real combat deadline extends beyond this meal"), CombatEnd > Start + Duration);
+    Advance(Start + Duration);
+    const int32 ExpectedPulses = FMath::FloorToInt(Duration / Period);
+    TestEqual(TEXT("The last payment is due at expiry"), Pulses, ExpectedPulses);
+    TestEqual(TEXT("Two meals share each payment"), Restored, ExpectedPulses * Pulse * 2.f);
+    TestFalse(TEXT("Recovery expires with its last payment"), ASC->HasMatchingGameplayTag(GAS_BUFF_HEALING));
+    TestTrue(TEXT("The hit still prevents travel"), ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
+    Advance(CombatEnd);
+    TestFalse(TEXT("Only the hit deadline clears combat"), ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
+    TestEqual(TEXT("No orphaned payment follows expiry"), Pulses, ExpectedPulses);
+
+    if (!Life->CommitNeeds(Hungry) || !PutUseItem(Inventory, AppleDefinition, 0, 1)) return false;
+    TestEqual(TEXT("A fresh recovery can start"), Eat(), EMythicInventoryActionResult::Succeeded);
+    const int32 AtDetach = Pulses;
+    ASC->AddLooseGameplayTag(GAS_BUFF_HEALING, 1, EGameplayTagReplicationState::CountToOwner);
+    Life->UninitializeFromAbilitySystem();
+    TestEqual(TEXT("Detaching leaves a different healing source intact"), ASC->GetTagCount(GAS_BUFF_HEALING), 1);
+    ASC->RemoveLooseGameplayTag(GAS_BUFF_HEALING, 1, EGameplayTagReplicationState::CountToOwner);
+    Advance(CombatEnd + Duration);
+    TestEqual(TEXT("Detaching cancels every remaining payment"), Pulses, AtDetach);
     return true;
 }
 #endif

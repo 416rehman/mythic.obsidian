@@ -794,10 +794,10 @@ void UMythicGameplayAbility::SetCategoryBlock(bool bBlocked) {
         return;
     }
     if (bBlocked) {
-        ASC->AddLooseGameplayTag(CooldownCategoryTag, 1, EGameplayTagReplicationState::TagOnly);
+        ASC->AddLooseGameplayTag(CooldownCategoryTag, 1, EGameplayTagReplicationState::CountToOwner);
     }
     else {
-        ASC->RemoveLooseGameplayTag(CooldownCategoryTag, 1, EGameplayTagReplicationState::TagOnly);
+        ASC->RemoveLooseGameplayTag(CooldownCategoryTag, 1, EGameplayTagReplicationState::CountToOwner);
     }
 }
 

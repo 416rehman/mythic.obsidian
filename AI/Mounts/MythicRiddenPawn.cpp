@@ -64,10 +64,10 @@ bool AMythicRiddenPawn::Enter(FMassEntityHandle Entity, const FMythicOccupiedSea
     if (!HasAuthority() || !PC || !CanRide(*Rider)) return false;
     Animal = Entity;
     Seat = Occupied;
-    Rider->GetAbilitySystemComponent()->AddLooseGameplayTag(TAG_GAS_State_Mounted, 1, EGameplayTagReplicationState::TagOnly);
+    Rider->GetAbilitySystemComponent()->AddLooseGameplayTag(TAG_GAS_State_Mounted, 1, EGameplayTagReplicationState::CountToOwner);
     PC->Possess(this);
     if (PC->GetPawn() != this) {
-        Rider->GetAbilitySystemComponent()->RemoveLooseGameplayTag(TAG_GAS_State_Mounted, 1, EGameplayTagReplicationState::TagOnly);
+        Rider->GetAbilitySystemComponent()->RemoveLooseGameplayTag(TAG_GAS_State_Mounted, 1, EGameplayTagReplicationState::CountToOwner);
         return false;
     }
 
@@ -217,7 +217,7 @@ void AMythicRiddenPawn::Leave(bool bForced) {
     Rider->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
     if (PC) PC->Possess(Rider);
     if (auto* ASC = Rider->GetAbilitySystemComponent()) {
-        ASC->RemoveLooseGameplayTag(TAG_GAS_State_Mounted, 1, EGameplayTagReplicationState::TagOnly);
+        ASC->RemoveLooseGameplayTag(TAG_GAS_State_Mounted, 1, EGameplayTagReplicationState::CountToOwner);
     }
     Rider->ForceNetUpdate();
     ClearSeat();

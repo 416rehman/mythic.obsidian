@@ -11,6 +11,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/Combat/MythicMassCombat.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
@@ -163,6 +164,7 @@ void UMythicLivingWorldSubsystem::PreDeinitialize() {
 }
 
 void UMythicLivingWorldSubsystem::ReleaseWorld() {
+    ResetVitalEffects();
     if (!SimulationWorld.IsValid() && !SimThread) return;
     StopSimulation();
     if (SettlementRegistry) {
@@ -344,6 +346,22 @@ bool UMythicLivingWorldSubsystem::IsSystemActive() const {
         && TerritoryGrid != nullptr
         && SimThread.IsValid()
         && SimThread->IsRunning();
+}
+
+TSharedRef<FMythicVitalSchedule> UMythicLivingWorldSubsystem::VitalEffects() {
+    if (!VitalSchedule) VitalSchedule = MakeShared<FMythicVitalSchedule>(*GetWorld()->GetSubsystem<UMythicClockSubsystem>());
+    return VitalSchedule.ToSharedRef();
+}
+
+void UMythicLivingWorldSubsystem::CancelVitalEffects(FMassEntityHandle Entity) {
+    if (VitalSchedule) VitalSchedule.ToSharedRef()->Cancel(Entity);
+}
+
+void UMythicLivingWorldSubsystem::ResetVitalEffects() {
+    if (VitalSchedule) {
+        VitalSchedule->Stop();
+        VitalSchedule.Reset();
+    }
 }
 
 MythicMassCombat::FCombat &UMythicLivingWorldSubsystem::MassCombat() {
@@ -1568,6 +1586,7 @@ void UMythicLivingWorldSubsystem::BeginEntityIdentityRestoreBarrier() {
         return;
     }
 
+    ResetVitalEffects();
     Combat.Reset();
 #if WITH_DEV_AUTOMATION_TESTS
     ResetHusks();

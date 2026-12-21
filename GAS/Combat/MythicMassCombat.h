@@ -19,6 +19,10 @@ class UMythicStatusEffectDefinition;
 
 namespace MythicMassCombat {
 
+inline FParticipant Participant(FMassEntityHandle Entity) {
+    return Entity.IsSet() ? FParticipant{uint32(Entity.Index) + 1, uint32(Entity.SerialNumber)} : FParticipant{};
+}
+
 struct FProfile;
 struct FCombatant;
 struct FPulse;

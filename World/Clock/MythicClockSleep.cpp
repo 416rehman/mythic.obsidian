@@ -70,7 +70,7 @@ bool UMythicClockSubsystem::SleepUntil(AMythicPlayerState &Player, int32 WakeHou
         ASC->RegisterGameplayTagEvent(Tag, EGameplayTagEventType::NewOrRemoved)
             .AddUObject(this, &ThisClass::OnSleepBlocked, TWeakObjectPtr<AMythicPlayerState>(&Player));
     }
-    ASC->AddLooseGameplayTag(TAG_Status_Sleeping, 1, EGameplayTagReplicationState::TagOnly);
+    ASC->AddLooseGameplayTag(TAG_Status_Sleeping, 1, EGameplayTagReplicationState::CountToOwner);
     SleepRosterChanged();
     return true;
 }
@@ -84,7 +84,7 @@ void UMythicClockSubsystem::RemoveSleeper(int32 Index) {
         for (FGameplayTag Tag : SleepBlockers()) {
             ASC->RegisterGameplayTagEvent(Tag, EGameplayTagEventType::NewOrRemoved).RemoveAll(this);
         }
-        ASC->RemoveLooseGameplayTag(TAG_Status_Sleeping, 1, EGameplayTagReplicationState::TagOnly);
+        ASC->RemoveLooseGameplayTag(TAG_Status_Sleeping, 1, EGameplayTagReplicationState::CountToOwner);
     }
 }
 
