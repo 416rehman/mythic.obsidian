@@ -1176,11 +1176,21 @@ void UMythicLifeComponent::OnRep_OwnerVitals() {
     if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) System->OnVitalRateChanged.Broadcast();
 }
 
+UMythicLifeComponent::FScopedStaminaUpdate::FScopedStaminaUpdate(UMythicLifeComponent &Owner)
+    : Life(Owner), bNested(Owner.bDeferringStamina), Before(Owner.Stamina) {
+    Life.bDeferringStamina = true;
+}
+
+UMythicLifeComponent::FScopedStaminaUpdate::~FScopedStaminaUpdate() {
+    Life.bDeferringStamina = bNested;
+    if (!bNested && !(Before == Life.Stamina)) Life.OnRep_OwnerVitals();
+}
+
 void UMythicLifeComponent::PublishStamina(const FMassAbilityResourceSample &Sample) {
     if (auto *Values = FindPlayerValues()) Values->Stamina = Sample;
     if (Stamina == Sample) return;
     Stamina = Sample;
-    OnRep_OwnerVitals();
+    if (!bDeferringStamina) OnRep_OwnerVitals();
 }
 
 bool UMythicLifeComponent::CommitStamina(float Value) {

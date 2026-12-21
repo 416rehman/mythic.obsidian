@@ -817,7 +817,12 @@ double UMythicGameplayAbility::SecondsUntilCostChanges(FGameplayAbilitySpecHandl
 void UMythicGameplayAbility::ApplyCost(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
                                        const FGameplayAbilityActivationInfo ActivationInfo) const {
     Super::ApplyCost(Handle, ActorInfo, ActivationInfo);
-    if (!ActorInfo || !ActorInfo->IsNetAuthority()) return;
+    TryPayCosts(Handle, ActorInfo, ActivationInfo);
+}
+
+bool UMythicGameplayAbility::TryPayCosts(FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
+                                         FGameplayAbilityActivationInfo ActivationInfo) const {
+    if (!ActorInfo || !ActorInfo->IsNetAuthority() || (AreChargesEnabled() && CurrentCharges <= 0)) return false;
 
     bool bHit = false;
     if (AdditionalCosts.ContainsByPredicate([](const auto &Part) { return Part && Part->ShouldOnlyApplyCostOnHit(); })) {
@@ -835,8 +840,9 @@ void UMythicGameplayAbility::ApplyCost(const FGameplayAbilitySpecHandle Handle, 
 
     FMythicAbilityPayment Price;
     float Paid = 0.f;
-    if (!Price.Collect(*this, Handle, *ActorInfo, bHit) || !Price.Pay(*ActorInfo, this, IsInstantiated() ? StaminaPaid : Paid)) return;
+    if (!Price.Collect(*this, Handle, *ActorInfo, bHit) || !Price.Pay(*ActorInfo, this, IsInstantiated() ? StaminaPaid : Paid)) return false;
     if (AreChargesEnabled()) const_cast<UMythicGameplayAbility *>(this)->ConsumeChargeOnActivation();
+    return true;
 }
 
 void UMythicGameplayAbility::ApplyCooldown(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,

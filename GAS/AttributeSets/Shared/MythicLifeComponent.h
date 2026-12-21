@@ -291,6 +291,16 @@ public:
     float GetCurrentStamina() const;
     FMassAbilityResourceSample GetStaminaSample() const;
 
+    // A listener can start another action. Let it see the cooldown and the new balance together.
+    class FScopedStaminaUpdate {
+        UMythicLifeComponent &Life;
+        bool bNested;
+        FMassAbilityResourceSample Before;
+    public:
+        explicit FScopedStaminaUpdate(UMythicLifeComponent &Owner);
+        ~FScopedStaminaUpdate();
+    };
+
     // SERVER: attempt to spend stamina (StaminaCostReduction is applied). Returns false (and spends nothing) if
     // the owner does not have enough stamina. Abilities / sprint / dodge call this to gate actions.
     UFUNCTION(BlueprintCallable, Category = "Mythic|Health")
@@ -370,6 +380,7 @@ protected:
     UPROPERTY(ReplicatedUsing=OnRep_OwnerVitals)
     FMythicSurvivalValues Survival;
 
+    bool bDeferringStamina = false;
     bool CommitStamina(float Value);
     void PublishStamina(const FMassAbilityResourceSample &Sample);
 

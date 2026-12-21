@@ -38,7 +38,6 @@ public:
     virtual void EndAbility(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,FGameplayAbilityActivationInfo ActivationInfo,bool bReplicateEndAbility,bool bWasCancelled) override;
     virtual bool CanActivateAbility(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,const FGameplayTagContainer* SourceTags=nullptr,const FGameplayTagContainer* TargetTags=nullptr,FGameplayTagContainer* OptionalRelevantTags=nullptr) const override;
     virtual bool CheckCooldown(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,FGameplayTagContainer* OptionalRelevantTags) const override;
-    virtual void ApplyCooldown(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,FGameplayAbilityActivationInfo ActivationInfo) const override;
     float ResolveCooldownSeconds(float BaseSeconds,const UAbilitySystemComponent* ASC) const;
     /** Active seconds after windup, greater than zero. Raising this lets the sequence and its reactions run longer. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Window", meta=(Units="s"))
@@ -158,6 +157,15 @@ protected:
     UFUNCTION() void HandleUtilityMovementTimedOut();
 private:
     friend class FMythicSkillActions;
+    // The two partial Blueprint nodes can send a commit event before they ask for payment.
+    bool K2_CommitAbilityCost(bool) override final { return false; }
+    bool K2_CommitAbilityCooldown(bool, bool) override final { return false; }
+    bool CommitAbility(FGameplayAbilitySpecHandle, const FGameplayAbilityActorInfo *, FGameplayAbilityActivationInfo,
+                       FGameplayTagContainer *) override final { return false; }
+    bool CommitAbilityCost(FGameplayAbilitySpecHandle, const FGameplayAbilityActorInfo *, FGameplayAbilityActivationInfo,
+                           FGameplayTagContainer *) override final { return false; }
+    bool CommitAbilityCooldown(FGameplayAbilitySpecHandle, const FGameplayAbilityActorInfo *, FGameplayAbilityActivationInfo,
+                               bool, FGameplayTagContainer *) override final { return false; }
     TWeakPtr<class FMythicSkillActions> Schedule;
     UE::MassAbilities::FActionHandle ScheduledAction;
     void AbortCast();

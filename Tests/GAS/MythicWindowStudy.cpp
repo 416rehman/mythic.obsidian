@@ -341,7 +341,7 @@ struct FTrial {
         const auto Handle = Spec.Handle;
         const auto *Info = ASC.AbilityActorInfo.Get();
         const auto *Utility = ASC.GetSet<FUtility>();
-        if (!Utility || !Skill.HasTimedCooldown() || Window.AdditionalCosts.Num() != 1) return false;
+        if (!Utility || !Skill.HasTimedCooldown() || Window.GetCostGameplayEffect() || Window.AdditionalCosts.Num() != 1) return false;
         const auto *Cost = Cast<UMythicAbilityCost_Stamina>(Window.AdditionalCosts[0]);
         if (!Cost || Cost->ShouldOnlyApplyCostOnHit()) return false;
         const float Raw = Cost->AtLevel(Spec.Level);

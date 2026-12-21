@@ -596,6 +596,22 @@ float UMythicSkillComponent::GetCooldownRemaining(const UMythicSkillDefinition *
     return Timer.Remaining(Now).GetTotalSeconds();
 }
 
+bool UMythicSkillComponent::TryReleaseSkill(const UMythicSkillDefinition *Skill, float Seconds, TFunctionRef<bool()> Pay) {
+    if (!GetOwner() || !GetOwner()->HasAuthority() || !IsReady() || !IsSkillUnlocked(Skill)) return false;
+    if (!Skill->HasTimedCooldown()) return Pay();
+
+    const auto Now = FTimespan::FromSeconds(UMythicClockSubsystem::ServerSeconds(*GetWorld()));
+    FTimespan Duration;
+    if (!Skill->CooldownTag.IsValid() || GetCooldown(Skill).GetDeadline() > Now
+        || !FMassAbilityAmount::ReadTime(Seconds, Duration)) return false;
+
+    FMassAbilityCooldown Timer;
+    if (!Duration.IsZero() && !Timer.Extend(Now, Duration)) return false;
+    if (!Pay()) return false;
+    if (!Duration.IsZero()) Cooldowns.Record(Skill->CooldownTag, FSoftObjectPath(Skill), Now, Timer);
+    return true;
+}
+
 bool UMythicSkillComponent::StartCooldown(UMythicSkillDefinition *Skill, float Seconds) {
     if (!Skill || !GetOwner() || !GetOwner()->HasAuthority() || !IsCatalogued(Skill)
         || !Skill->HasTimedCooldown() || !Skill->CooldownTag.IsValid()) return false;

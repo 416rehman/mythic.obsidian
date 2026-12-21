@@ -229,11 +229,6 @@ float UMythicGA_AbilityWindow::ResolveCooldownSeconds(float BaseSeconds,const UA
     const float Adjusted=BaseSeconds+Delta;
     return FMath::Max(0.f,FMath::IsFinite(Adjusted) ? Adjusted : BaseSeconds) * (1.f - UMythicLifeComponent::EffectiveCooldownReduction(ASC));
 }
-void UMythicGA_AbilityWindow::ApplyCooldown(FGameplayAbilitySpecHandle,const FGameplayAbilityActorInfo* Info,FGameplayAbilityActivationInfo) const {
-    if (!Info || !Info->IsNetAuthority()) return;
-    auto* Definition=GetSkillDefinition(); auto* Skills=GetSkillComponent(); if (!Definition || !Skills || !Definition->HasTimedCooldown()) return;
-    Skills->StartCooldown(Definition,ResolveCooldownSeconds(Definition->CooldownSeconds,Info->AbilitySystemComponent.Get()));
-}
 void UMythicGA_AbilityWindow::ActivateAbility(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* Info,FGameplayAbilityActivationInfo Activation,const FGameplayEventData* Event) {
     UMythicGameplayAbility::ActivateAbility(Handle,Info,Activation,Event);
     bCleaned=false; bEnding=false; bCommitted=false; bSequenceStarted=false; bLifecycleEnded=false; ActivationId=FGuid::NewGuid();
@@ -334,24 +329,41 @@ void UMythicGA_AbilityWindow::BeginPredictedSequence() {
     TGuardValue<bool> Prediction(bPredictingMotion,true); OnPredictedWindowStarted();
 }
 void UMythicGA_AbilityWindow::BeginAuthorityWindow() {
-    const auto Handle=CurrentSpecHandle; const auto* Info=CurrentActorInfo; const auto Activation=CurrentActivationInfo;
-    const FGuid CommittingActivation=ActivationId;
-    TGuardValue<int32> NativeCallbacks(UtilityCallbackDepth,UtilityCallbackDepth+1);
-    auto* Skills=GetSkillComponent(); auto* Definition=GetSkillDefinition();
-    if (!Skills || !Skills->IsReady() || !Skills->OwnsGrantedSpec(Definition,Handle) || !CheckWindupTarget() || !CaptureActionSource()
+    const auto Handle = CurrentSpecHandle;
+    const auto *Info = CurrentActorInfo;
+    const auto Activation = CurrentActivationInfo;
+    const FGuid Releasing = ActivationId;
+    TGuardValue<int32> NativeCallbacks(UtilityCallbackDepth, UtilityCallbackDepth + 1);
+    auto *Skills = GetSkillComponent();
+    auto *Definition = GetSkillDefinition();
+    if (!Skills || !Skills->IsReady() || !Skills->OwnsGrantedSpec(Definition, Handle) || !CheckWindupTarget() || !CaptureActionSource()
         || !ValidateAbilityIntent() || !ValidatePreparedUtilityEscapes()) {
-        if (!bCleaned && CommittingActivation==ActivationId) EndAbility(Handle,Info,Activation,true,true);
+        if (Releasing == ActivationId) AbortCast();
         return;
     }
-    // Authoring validation can synchronously cancel, unequip or replace the avatar.
-    // Check the same admitted activation again before GAS is allowed to pay its costs.
-    if (bCleaned || bEnding || bCommitted || CommittingActivation!=ActivationId) return;
-    const auto *System = Info ? Info->AbilitySystemComponent.Get() : nullptr;
-    if (!CanWindUp(System) || !Info->IsNetAuthority() || !WindowAvatar.IsValid() || WindowAvatar.Get()!=GetAvatarActorFromActorInfo()
-        || !CheckTargetIncarnation(WindowAvatar.Get()) || !Skills->IsReady() || !Skills->OwnsGrantedSpec(Definition,Handle)
-        || !CommitAbility(Handle,Info,Activation)) { AbortCast(); return; }
-    if (bCleaned || CommittingActivation!=ActivationId) return;
-    bCommitted=true;
+    // Blueprint validation can cancel, unequip or replace the avatar.
+    if (!IsAwaitingCommit() || Releasing != ActivationId) return;
+    auto *System = Info ? Info->AbilitySystemComponent.Get() : nullptr;
+    auto *Life = UMythicLifeComponent::FindHealthComponent(WindowAvatar.Get());
+    if (!Life || !CanWindUp(System) || !Info->IsNetAuthority() || WindowAvatar.Get() != GetAvatarActorFromActorInfo()
+        || !CheckTargetIncarnation(WindowAvatar.Get()) || !Skills->OwnsGrantedSpec(Definition, Handle)
+        || !System->FindAbilitySpecFromHandle(Handle) || GetCostGameplayEffect()) {
+        AbortCast();
+        return;
+    }
+
+    const float Seconds = ResolveCooldownSeconds(Definition->CooldownSeconds, System);
+    {
+        UMythicLifeComponent::FScopedStaminaUpdate Update(*Life);
+        if (!Skills->TryReleaseSkill(Definition, Seconds, [&] { return TryPayCosts(Handle, Info, Activation); })) {
+            AbortCast();
+            return;
+        }
+    }
+    if (!IsAwaitingCommit() || Releasing != ActivationId) return;
+    bCommitted = true;
+    System->NotifyAbilityCommit(this);
+    if (!IsWindowAuthority() || Releasing != ActivationId) return;
     Skills->RecordSkillUse(Definition);
     PublishLifecycleEvent(GAS_EVENT_SKILL_BEGIN);
     if (bCleaned || bEnding) return;

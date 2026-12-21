@@ -175,6 +175,8 @@ public:
 
 
 protected:
+    bool TryPayCosts(FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
+                     FGameplayAbilityActivationInfo ActivationInfo) const;
     float GetStaminaPaid() const { return StaminaPaid; }
     FGameplayTagContainer BuildAbilityContextTags() const;
     void InvalidateCachedContextTags() const { bCachedContextTagsValid = false; }

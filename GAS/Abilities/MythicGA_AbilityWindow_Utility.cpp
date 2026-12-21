@@ -29,7 +29,7 @@ bool UMythicGA_AbilityWindow::CanActivateAbility(FGameplayAbilitySpecHandle Hand
     // callback is on its stack, so a nested activation cannot overwrite that Blueprint frame.
     const auto* Spec=Info && Info->AbilitySystemComponent.IsValid() ? Info->AbilitySystemComponent->FindAbilitySpecFromHandle(Handle) : nullptr;
     const auto* Instance=Spec ? Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance()) : nullptr;
-    return UtilityCallbackDepth==0 && (!Instance || Instance->UtilityCallbackDepth==0)
+    return !GetCostGameplayEffect() && UtilityCallbackDepth == 0 && (!Instance || Instance->UtilityCallbackDepth == 0)
         && Super::CanActivateAbility(Handle,Info,SourceTags,TargetTags,RelevantTags);
 }
 

@@ -29,7 +29,6 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
     const auto Begin=ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FGameplayEventData*) { ++Begins; });
     ON_SCOPE_EXIT { ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_SKILL_BEGIN).Remove(Begin); };
     for (const bool bQuarantined:{false,true}) {
-        // Inject each transaction failure precondition; activation and payment remain the actual GAS path.
         TGuardValue<bool> Reconcile(Affixes->bReconciliationInProgress,!bQuarantined);
         TGuardValue<bool> Quarantine(Affixes->bApplicationQuarantined,bQuarantined);
         TryActivateTestWindow(*ASC, Spec->Handle);
@@ -61,7 +60,47 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
     TestEqual(TEXT("the HUD waits for the entire price"), Window->SecondsUntilCostChanges(Spec->Handle, ASC->AbilityActorInfo.Get()),
               Vitals->SecondsUntilStaminaCostChanges(20.f));
     if (!Vitals->AdjustStamina(85.f)) return false;
+    int32 Commits = 0;
+    const auto OnCommit = ASC->AbilityCommittedCallbacks.AddLambda([&](UGameplayAbility *Ability) {
+        if (Ability == Window) ++Commits;
+    });
+    ON_SCOPE_EXIT { ASC->AbilityCommittedCallbacks.Remove(OnCommit); };
+    {
+        TGuardValue<float> Windup(Window->WindupSeconds, 0.1f);
+        TestTrue(TEXT("a funded skill can start its windup"), TryActivateTestWindow(*ASC, Spec->Handle));
+        TestTrue(TEXT("the cast is waiting for release"), Window->IsAwaitingCommit());
+        UGameplayAbility *Nodes = Window;
+        TestFalse(TEXT("a Blueprint cannot take payment early"), Nodes->K2_CommitAbility());
+        TestFalse(TEXT("a Blueprint cannot spend stamina separately"), Nodes->K2_CommitAbilityCost(true));
+        TestFalse(TEXT("a Blueprint cannot force the cooldown"), Nodes->K2_CommitAbilityCooldown(true, true));
+        TestEqual(TEXT("windup reserves no stamina"), Vitals->GetCurrentStamina(), 100.f);
+        if (!Vitals->TrySpendStamina(100.f)) return false;
+        Game->GetWorld()->Tick(LEVELTICK_All, Window->WindupSeconds * 2.f);
+        TestFalse(TEXT("the unfunded cast ends at release"), Spec->IsActive());
+        TestEqual(TEXT("the other action leaves this skill ready"), Skills->GetCooldownRemaining(Definition), 0.f);
+        TestEqual(TEXT("a failed payment earns no practice"), Skills->GetSkillUses(Definition), 0);
+        TestEqual(TEXT("a failed payment never opens a hit window"), Begins, 0);
+        TestEqual(TEXT("a refused payment sends no commit event"), Commits, 0);
+        if (!Vitals->AdjustStamina(100.f)) return false;
+    }
+    int32 CooldownChanges = 0;
+    int32 StaminaChanges = 0;
+    const auto OnCooldown = Skills->OnCooldownChanged().AddLambda([&] {
+        ++CooldownChanges;
+        TestEqual(TEXT("cooldown listeners see the paid balance"), Vitals->GetCurrentStamina(), 80.f);
+    });
+    const auto OnStamina = ASC->OnVitalRateChanged.AddLambda([&] {
+        ++StaminaChanges;
+        TestTrue(TEXT("stamina listeners see the cooldown"), Skills->GetCooldownRemaining(Definition) > 0.f);
+    });
+    ON_SCOPE_EXIT {
+        Skills->OnCooldownChanged().Remove(OnCooldown);
+        ASC->OnVitalRateChanged.Remove(OnStamina);
+    };
     TestTrue(TEXT("the same cast starts when funded"), TryActivateTestWindow(*ASC, Spec->Handle));
+    TestEqual(TEXT("the cooldown changes once"), CooldownChanges, 1);
+    TestEqual(TEXT("stamina listeners hear one change"), StaminaChanges, 1);
+    TestEqual(TEXT("existing listeners hear the funded cast once"), Commits, 1);
     TestTrue(TEXT("healthy control commits through production window"),Window->IsWindowAuthority());
     TestEqual(TEXT("the cast pays the combined price once"), Vitals->GetCurrentStamina(), 80.f);
     TestTrue(TEXT("healthy control starts cooldown"),Skills->GetCooldownRemaining(Definition)>0);

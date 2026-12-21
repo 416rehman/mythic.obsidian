@@ -52,6 +52,7 @@ public:
     UMythicAbilityCatalog* GetCatalog() const;
     TArray<FMythicAbilityCooldownSave> CaptureAbilityCooldowns() const;
     void RestoreAbilityCooldowns(const TArray<FMythicAbilityCooldownSave>& Saved);
+    bool TryReleaseSkill(const UMythicSkillDefinition *Skill, float Seconds, TFunctionRef<bool()> Pay);
     bool StartCooldown(UMythicSkillDefinition* Skill, float ResolvedSeconds);
     void SetRestoring(bool bValue);
     void RebuildProgressIndex();
