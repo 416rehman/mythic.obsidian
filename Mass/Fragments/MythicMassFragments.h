@@ -23,6 +23,7 @@ struct MYTHIC_API FMythicPlayerValuesFragment : public FMassFragment {
 
     FMassAbilityResourceSample Health;
     FMassAbilityResourceSample Stamina;
+    FMassAbilityResourceSample Shield;
 };
 
 USTRUCT()

@@ -155,7 +155,7 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
         TargetASC->bSuppressGameplayCues = true;
         TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(),0);
         const auto Health=[&]() { return TargetASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(); };
-        const auto Shield=[&]() { return TargetASC->GetNumericAttribute(UMythicAttributeSet_Defense::GetShieldAttribute()); };
+        const auto Shield=[&]() { return TargetASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(); };
         const float HealthBefore = Health(), ShieldBefore = Shield();
         const auto Stale = WindowA->ApplyAbilityAction(Reused, H1);
         TestTrue(TEXT("a stale action cannot damage the second recipient"),

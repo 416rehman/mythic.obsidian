@@ -10,7 +10,7 @@ namespace MythicMassCombat {
 bool FImpactExecution::Describe(const UMythicItemizationDataRegistrySubsystem &Registry, TArray<FMassAbilityParameter> &Profile,
         TArray<FMassEffectSpec> &Specs, FText &Error) {
     const UMythicStatDefinition *Balances[] = {
-        Registry.FindStat(UMythicAttributeSet_Defense::GetShieldAttribute()),
+        Registry.GetStatRegistry().FindBalance(UMythicAttributeSet_Defense::GetMaxShieldAttribute()),
         Registry.GetStatRegistry().FindBalance(UMythicAttributeSet_Life::GetMaxHealthAttribute())
     };
     static_assert(UE_ARRAY_COUNT(Balances) == FBalance::Count);

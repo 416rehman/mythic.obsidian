@@ -693,7 +693,7 @@ FMythicAbilityHealResult UMythicGA_AbilityWindow::ApplyAbilityHeal(AActor* Targe
     if (!IsWindowAuthority() || !HealingEffect || !IsValidAbilityTarget(Target,true,false) || !FMath::IsFinite(Amount) || Amount<=0) return {};
     auto* TargetASC=AbilityASC(Target); auto Spec=MakeOutgoingGameplayEffectSpec(HealingEffect,GetAbilityLevel());
     if (!Spec.IsValid()) return {};
-    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC,FMath::Min(Amount,GetAbilityMaxHealth(Target)));
+    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Amount);
     TargetASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
     const auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Spec.Data->GetContext());
     return Context ? Context->ResolvedHealing : FMythicAbilityHealResult();
@@ -701,7 +701,6 @@ FMythicAbilityHealResult UMythicGA_AbilityWindow::ApplyAbilityHeal(AActor* Targe
 FGuid UMythicGA_AbilityWindow::GrantOwnedShield(AActor* Target,FName Key,float Amount,float ShieldDuration) {
     if (!IsWindowAuthority() || !IsValidAbilityTarget(Target,true,false)) return {};
     auto* ASC=Cast<UMythicAbilitySystemComponent>(AbilityASC(Target)); if (!ASC) return {};
-    Amount=FMath::Min(Amount,GetAbilityMaxHealth(Target));
     const FGuid Handle=ASC->GrantOwnedShield(this,ActivationId,Key,Amount,ShieldDuration);
     if (Handle.IsValid()) {
         Shields.Add({ASC,Handle});

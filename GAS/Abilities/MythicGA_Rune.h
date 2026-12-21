@@ -111,7 +111,7 @@ public:
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
     void OnRuneSkillDashEnded(UMythicGA_Skill *Skill, FVector EndLocation);
 
-    // The guard from BeginRuneGuard ran out or was ended. The pre-guard Shield is already back.
+    // Fires after this rune's remaining protection is removed.
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
     void OnRuneGuardEnded();
 
@@ -158,10 +158,7 @@ public:
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
     void SetRuneHudState(EMythicRuneHudState State, float DurationSeconds = 0.0f, int32 Stacks = 0);
 
-    /**
-     * Raises MaxShield then Shield by ShieldAmount for DurationSeconds. The Shield the owner had before is handed
-     * back when the guard ends, whatever the guard absorbed. A guard begun while one holds replaces it silently.
-     */
+    /** Adds shield points and capacity for the supplied number of seconds. Starting again replaces this rune's ward. */
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
     void BeginRuneGuard(float ShieldAmount, float DurationSeconds);
 
@@ -169,7 +166,7 @@ public:
     void EndRuneGuard();
 
     UFUNCTION(BlueprintPure, Category = "Mythic|Rune")
-    bool IsRuneGuardActive() const { return bGuardActive; }
+    bool IsRuneGuardActive() const { return OwnedGuardHandle.IsValid(); }
 
     // Amount through the Damage meta on the owner with HitTag stamped on the hit, so numbers, Dmg.Received and
     // PreDeath all see it. No armour by design: the wound was already decided.
@@ -317,7 +314,6 @@ private:
     void HandleMovementStarted(const FMythicMovementStart &Event);
     void HandleAbilityActivated(UGameplayAbility *Ability);
     void HandleAbilityEnded(const FAbilityEndedData &Data);
-    void HandleGuardShieldRemoved(const FGameplayEffectRemovalInfo &RemovalInfo);
     void HandlePreLootRoll(APlayerController *CreditedTo, FLootTierBonus &Bonus);
 
     UFUNCTION()
@@ -339,7 +335,7 @@ private:
     // DurationSeconds > 0, SetByCaller.Duration; HitTag lands on the effect context.
     FActiveGameplayEffectHandle ApplyRuneEffect(const TSoftClassPtr<UGameplayEffect> &EffectClass, float Magnitude, float DurationSeconds,
                                                 FGameplayTag HitTag);
-    void FinishRuneGuard(bool bShieldEffectAlreadyRemoved, bool bNotify);
+    void FinishRuneGuard(bool bAlreadyRemoved, bool bNotify);
     void ExecuteRuneCue(FGameplayTag CueTag, const FVector &Location, bool bOwnerOnly);
     float ReadCooldownReduction() const;
 
@@ -378,8 +374,6 @@ private:
     double CooldownEndTimeSeconds = 0.0;
     FTimerHandle CooldownTimer;
 
-    FActiveGameplayEffectHandle GuardMaxShieldHandle;
-    FActiveGameplayEffectHandle GuardShieldHandle;
     FGuid OwnedGuardHandle;
     FDelegateHandle OwnedGuardRemovedListener;
 
@@ -388,6 +382,4 @@ private:
 
     bool bRuneBound = false;
     bool bInPreDeath = false;
-    bool bGuardActive = false;
-    bool bEndingGuard = false;
 };

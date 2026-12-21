@@ -80,9 +80,6 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
     AbilitySystem->InitAbilityActorInfo(Owner, Owner);
 
     const TArray<FMaxInvariantCase> Cases = {
-        {TEXT("Shield"),
-         UMythicAttributeSet_Defense::GetShieldAttribute(),
-         UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 0.0f, false},
         {TEXT("CooldownReduction"),
          UMythicAttributeSet_Utility::GetCooldownReductionAttribute(),
          UMythicAttributeSet_Utility::GetMaxCooldownReductionAttribute(),
@@ -155,7 +152,7 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
          false},
     };
 
-    TestEqual(TEXT("the typed roster covers the remaining attribute pairs"), Cases.Num(), 19);
+    TestEqual(TEXT("the typed roster covers the remaining attribute pairs"), Cases.Num(), 18);
 
     auto *Vitals = NewObject<UMythicLifeComponent>(Owner);
     Owner->AddInstanceComponent(Vitals);
@@ -181,6 +178,18 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
     AbilitySystem->SetNumericAttributeBase(MaxHealth, 0.f);
     TestEqual(TEXT("Maximum health keeps a one-point floor"), Vitals->GetHealthSample().Maximum, 1.f);
     TestEqual(TEXT("Health follows that floor"), Vitals->GetHealth(), 1.f);
+
+    const auto &MaxShield = UMythicAttributeSet_Defense::GetMaxShieldAttribute();
+    const auto *Defense = AbilitySystem->GetSet<UMythicAttributeSet_Defense>();
+    AbilitySystem->SetNumericAttributeBase(MaxShield, Full);
+    UMythicAttributeSet_Defense::SeedShield(*AbilitySystem, Full * 2.f);
+    TestEqual(TEXT("Shield cannot exceed capacity"), Defense->GetShield(), Full);
+    AbilitySystem->SetNumericAttributeBase(MaxShield, Full * .5f);
+    TestEqual(TEXT("Reduced capacity discards surplus shield"), Defense->GetShield(), Full * .5f);
+    AbilitySystem->SetNumericAttributeBase(MaxShield, Full);
+    TestEqual(TEXT("Restoring capacity cannot recover that shield"), Defense->GetShield(), Full * .5f);
+    UMythicAttributeSet_Defense::SeedShield(*AbilitySystem, -Full);
+    TestEqual(TEXT("Shield cannot go negative"), Defense->GetShield(), 0.f);
     Vitals->UninitializeFromAbilitySystem();
 
     for (const FMaxInvariantCase &Entry : Cases) {
@@ -283,14 +292,13 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
                  AbilitySystem->GetNumericAttributeBase(MaxHealth),
                  1.0f));
 
-    const FMaxInvariantCase &Shield = Cases[0];
-    AbilitySystem->SetNumericAttributeBase(Shield.Maximum, Infinity);
+    AbilitySystem->SetNumericAttributeBase(MaxShield, Infinity);
     TestTrue(TEXT("an infinite non-health max sanitizes to zero"),
              MaxInvariantNearlyEqual(
-                 AbilitySystem->GetNumericAttribute(Shield.Maximum), 0.0f));
+                 AbilitySystem->GetNumericAttribute(MaxShield), 0.0f));
     TestTrue(TEXT("an infinite non-health max cannot poison its stored base"),
              MaxInvariantNearlyEqual(
-                 AbilitySystem->GetNumericAttributeBase(Shield.Maximum),
+                 AbilitySystem->GetNumericAttributeBase(MaxShield),
                  0.0f));
 
     return true;

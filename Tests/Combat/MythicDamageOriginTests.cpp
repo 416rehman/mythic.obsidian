@@ -110,7 +110,7 @@ bool CheckDamageConsumers(FAutomationTestBase &Test, UWorld *World) {
     if (!Test.TestTrue(TEXT("periodic poison status ready for consumer weight test"), Clock && Poison && Period > 0.)) return false;
     Clock->SetPaused(true);
     const double Start = Clock->GetWorldTime();
-    VictimASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 0.f);
+    UMythicAttributeSet_Defense::SeedShield(*VictimASC, 0.f);
 
     const float HitDamage = 10.f;
     const auto ApplyTypedHit = [&](AMythicNpcHusk *Source, FGameplayTag Origin) {

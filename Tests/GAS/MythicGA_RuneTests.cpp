@@ -78,7 +78,7 @@ float RuneAbilityTestHealthOf(const UAbilitySystemComponent *ASC) {
 }
 
 float RuneAbilityTestShield(const UAbilitySystemComponent *ASC) {
-    return ASC->GetNumericAttribute(UMythicAttributeSet_Defense::GetShieldAttribute());
+    return ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield();
 }
 
 float RuneAbilityTestMaxShield(const UAbilitySystemComponent *ASC) {
@@ -158,7 +158,6 @@ AMythicPlayerController *SpawnRuneAbilityTestController(UWorld *World, AMythicDa
     return PC;
 }
 
-// The guard effects the way the authored assets are shaped, applied by hand in a chosen order.
 void ApplyRuneAbilityTestGuardEffect(UAbilitySystemComponent *ASC, TSubclassOf<UGameplayEffect> EffectClass, float Amount, float Seconds) {
     const FGameplayEffectSpecHandle Spec = ASC->MakeOutgoingSpec(EffectClass, 1.0f, ASC->MakeEffectContext());
     Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Amount);
@@ -506,8 +505,6 @@ bool FMythicRuneGuardTest::RunTest(const FString &Parameters) {
     UMythicCombatSettings *Settings = GetMutableDefault<UMythicCombatSettings>();
     TGuardValue<TSoftClassPtr<UGameplayEffect>> MaxShieldEffect(Settings->RuneGuardMaxShieldEffect,
                                                                 TSoftClassPtr<UGameplayEffect>(UMythicRuneTestGuardMaxShieldEffect::StaticClass()));
-    TGuardValue<TSoftClassPtr<UGameplayEffect>> ShieldEffect(Settings->RuneGuardShieldEffect,
-                                                             TSoftClassPtr<UGameplayEffect>(UMythicRuneTestGuardShieldEffect::StaticClass()));
 
     AMythicDamageTestPlayer *Guarded = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     AMythicDamageTestPlayer *Reversed = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
@@ -516,7 +513,7 @@ bool FMythicRuneGuardTest::RunTest(const FString &Parameters) {
     }
     for (AMythicDamageTestPlayer *Pawn : {Guarded, Reversed}) {
         Pawn->AbilitySystem->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 100.0f);
-        Pawn->AbilitySystem->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 50.0f);
+        UMythicAttributeSet_Defense::SeedShield(*Pawn->AbilitySystem, 50.0f);
     }
     UMythicAbilitySystemComponent *ASC = Guarded->AbilitySystem;
     if (!TestEqual(TEXT("the guarded pawn starts with a 50 of 100 shield"), RuneAbilityTestShield(ASC), 50.0f)) {
@@ -536,10 +533,10 @@ bool FMythicRuneGuardTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("MaxShield rose by the guard"), RuneAbilityTestMaxShield(ASC), 1100.0f);
     TestEqual(TEXT("Shield rose by the whole guard on top of what it had"), RuneAbilityTestShield(ASC), 1050.0f);
 
-    // The denominator: the same two effects in the other order clamp the add against the old ceiling.
-    ApplyRuneAbilityTestGuardEffect(Reversed->AbilitySystem, UMythicRuneTestGuardShieldEffect::StaticClass(), 1000.0f, 1.0f);
+    // Granting points first would discard everything above the old maximum.
+    UMythicAttributeSet_Defense::SeedShield(*Reversed->AbilitySystem, 1050.f);
     ApplyRuneAbilityTestGuardEffect(Reversed->AbilitySystem, UMythicRuneTestGuardMaxShieldEffect::StaticClass(), 1000.0f, 1.0f);
-    TestTrue(TEXT("Shield before MaxShield loses the add to the clamp"), RuneAbilityTestShield(Reversed->AbilitySystem) < 1050.0f);
+    TestEqual(TEXT("A late capacity increase leaves the old limit in place"), RuneAbilityTestShield(Reversed->AbilitySystem), 100.f);
 
     // A hit the guard absorbed must not come out of the Shield the owner had before it.
     UMythicAbilitySystemComponent *Attacker = Reversed->AbilitySystem;
@@ -683,7 +680,7 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
     const float Maximum = RuneAbilityTestHealthOf(ASC);
     const float Cost = Maximum * Settings->DefaultHealthCostFraction;
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), Maximum);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), Maximum);
+    UMythicAttributeSet_Defense::SeedShield(*ASC, Maximum);
     ASC->AddLooseGameplayTag(GAS_BUFF_INVINCIBLE);
 
     MythicPaymentStudy::FBalance Balance;

@@ -133,10 +133,14 @@ bool FMythicStatRegistryCategoryIndexTest::RunTest(const FString& Parameters) {
 
     UMythicStatDefinition* Shield = MakeStat(
         Texts, TEXT("Shield"), TAG_StatRegistryTestCurrent,
-        UMythicAttributeSet_Defense::GetShieldAttribute(), 20, First);
+        {}, 20, First);
     UMythicStatDefinition* MaxShield = MakeStat(
         Texts, TEXT("MaxShield"), TAG_StatRegistryTestCapacity,
         UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 10, First);
+    Shield->PairRole = EMythicStatPairRole::Current;
+    Shield->PairedStat.SetAsset(MaxShield);
+    MaxShield->PairRole = EMythicStatPairRole::Capacity;
+    MaxShield->PairedStat.SetAsset(Shield);
     UMythicStatDefinition* Armor = MakeStat(
         Texts, TEXT("Armor"), TAG_StatRegistryTestArmor,
         UMythicAttributeSet_Defense::GetArmorAttribute(), 10, Second);

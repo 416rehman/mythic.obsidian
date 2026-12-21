@@ -236,7 +236,7 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, FMythicWorldClockFixture 
     const float Full = 1000.f;
     Target->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), Full);
     UMythicAttributeSet_Life::SeedHealth(*Target, Full);
-    Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 0.f);
+    UMythicAttributeSet_Defense::SeedShield(*Target, 0.f);
     Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(), 0.f);
     Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(), 1.f);
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute(), 1.f);

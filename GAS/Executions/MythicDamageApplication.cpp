@@ -123,7 +123,6 @@ struct FDamageApplicationStatics {
     FGameplayEffectAttributeCaptureDefinition StatusBuildupMultiplier;
 
     FGameplayEffectAttributeCaptureDefinition Armor;
-    FGameplayEffectAttributeCaptureDefinition Shield;
     FGameplayEffectAttributeCaptureDefinition DecreasedDamageFromEnemiesUnderStatusEffects;
     FGameplayEffectAttributeCaptureDefinition DodgeChance;
     FGameplayEffectAttributeCaptureDefinition IncomingDamageMultiplier;
@@ -160,8 +159,6 @@ struct FDamageApplicationStatics {
 
         Armor = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Defense::GetArmorAttribute(), EGameplayEffectAttributeCaptureSource::Target,
                                                           false);
-        Shield = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Defense::GetShieldAttribute(), EGameplayEffectAttributeCaptureSource::Target,
-                                                           false);
         DecreasedDamageFromEnemiesUnderStatusEffects = FGameplayEffectAttributeCaptureDefinition(
             UMythicAttributeSet_Defense::GetDecreasedDamageFromEnemiesUnderStatusEffectsAttribute(), EGameplayEffectAttributeCaptureSource::Target, false);
         DodgeChance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(),
@@ -191,11 +188,9 @@ float TargetArmorMitigation(const UAbilitySystemComponent &Target, float Armor) 
     return State ? State->GetArmorMitigation(FMath::Max(0.f, Armor)) : 0.f;
 }
 
-float TargetShield(const UAbilitySystemComponent &Target, float Captured) {
-    if (const auto *Defense = Target.GetSet<UMythicAttributeSet_Defense>()) {
-        return Defense->GetVitalRate().Read(*Defense, Captured, Defense->GetMaxShield());
-    }
-    return Captured;
+float TargetShield(const UAbilitySystemComponent &Target) {
+    const auto *Defense = Target.GetSet<UMythicAttributeSet_Defense>();
+    return Defense ? Defense->GetShield() : 0.f;
 }
 
 float StrikeForce(const FMythicPoiseRules &Rules, float Paid, FGameplayTag Weapon, bool bSecondary,
@@ -234,9 +229,8 @@ void EmitPaidDamage(UAbilitySystemComponent &Target, FMythicGameplayEffectContex
     Context.OwnedShieldAbsorption.Reset();
     Context.SetShieldAbsorbed(ToShield);
     if (ToShield > 0.f) {
-        if (auto *ASC = Cast<UMythicAbilitySystemComponent>(&Target)) ASC->BeginOwnedShieldDamage();
         Output.AddOutputModifier(FGameplayModifierEvaluatedData(
-            UMythicAttributeSet_Defense::GetShieldAttribute(), EGameplayModOp::Additive, -ToShield));
+            UMythicAttributeSet_Defense::GetShieldChangeAttribute(), EGameplayModOp::Additive, -ToShield));
     }
     // A shield-only impact still reaches Life for the same threat, feedback and source attribution.
     if (ToShield > 0.f || ToHealth > 0.f) {
@@ -260,7 +254,6 @@ UMythicFixedDamage::UMythicFixedDamage() {
     const auto &Stats = MythicDamageApplicationStatics();
     RelevantAttributesToCapture.Add(Stats.IncomingDamageMultiplier);
     RelevantAttributesToCapture.Add(Stats.Armor);
-    RelevantAttributesToCapture.Add(Stats.Shield);
 }
 
 void UMythicFixedDamage::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
@@ -315,7 +308,7 @@ FRecipientDefense EvaluateRecipientDefense(const FGameplayEffectSpec &Spec, cons
     FRecipientDefense Out;
     if (Origin.bTargetModifiers) Out.Incoming = FMath::Max(0.f, Read(Stats.IncomingDamageMultiplier, 1.f));
     if (Origin.bArmor) Out.ArmorMitigation = TargetArmorMitigation(Target, Read(Stats.Armor, 0.f));
-    if (bIncludeShield && Origin.bShield) Out.Shield = TargetShield(Target, Read(Stats.Shield, 0.f));
+    if (bIncludeShield && Origin.bShield) Out.Shield = TargetShield(Target);
     return Out;
 }
 }
@@ -441,7 +434,6 @@ UMythicDamageApplication::UMythicDamageApplication() {
     RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().OutgoingDamageMultiplier);
     RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().StatusBuildupMultiplier);
     RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().Armor);
-    RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().Shield);
     RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().DecreasedDamageFromEnemiesUnderStatusEffects);
     RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().DodgeChance);
     UMythicStatusRegistry::AppendCaptures(RelevantAttributesToCapture, EGameplayEffectAttributeCaptureSource::Target);
@@ -748,7 +740,7 @@ bool ExecuteMassStrike(UAbilitySystemComponent &Target, const FGameplayEffectSpe
     const auto &Settings = *GetDefault<UMythicCombatSettings>();
     const float Control = Tags->HasTag(GAS_DEBUFF_TERRIFIED)
         ? UMythicStatusRegistry::GetControlBonusMultiplier(&Target, GAS_DEBUFF_TERRIFIED, Settings.TerrifiedDamageBonus) : 1.f;
-    const float Shield = TargetShield(Target, Read(UMythicAttributeSet_Defense::GetShieldAttribute()));
+    const float Shield = TargetShield(Target);
     const FMythicStrikeStats Defense{*Tags, Read};
     const FMythicWeaponStrike Strike{Attack, Defense, Context.HitRolls, *Trace, Id, Avatar->GetActorTransform(), Shield, Control};
     FMythicStrikeResult Impact;
@@ -1010,11 +1002,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     if (Origin->bArmor) CaptureMagnitude(Statics.Armor, EvaluateParameters, Armor);
     const float MitigationFraction = Origin->bArmor ? TargetArmorMitigation(*TargetASC, Armor) : 0.f;
     const float Share = MythicContext->ActionSnapshot ? MythicContext->ActionShare : 1.f;
-    float Shield = 0.f;
-    if (Origin->bShield) {
-        CaptureMagnitude(Statics.Shield, EvaluateParameters, Shield);
-        Shield = TargetShield(*TargetASC, Shield);
-    }
+    const float Shield = Origin->bShield ? TargetShield(*TargetASC) : 0.f;
     const auto Payment = Recipient.Settle(FinalDamage, MitigationFraction, Settings->MinChipDamage * Share, Shield);
     float ToShield = Payment.Shield;
     float ToHealth = Payment.Health();

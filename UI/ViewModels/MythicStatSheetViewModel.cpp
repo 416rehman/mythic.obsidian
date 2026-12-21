@@ -8,6 +8,7 @@
 #include "GameFramework/Actor.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicStatContribution.h"
@@ -259,6 +260,10 @@ void UMythicStatSheetViewModel::Rebuild() {
                 const auto *Life = AbilitySystem->GetSet<UMythicAttributeSet_Life>();
                 if (!Life) return false;
                 Base = Equipment = Current = Life->GetHealth();
+            } else if (Capacity->Attribute == UMythicAttributeSet_Defense::GetMaxShieldAttribute()) {
+                const auto *Defense = AbilitySystem->GetSet<UMythicAttributeSet_Defense>();
+                if (!Defense) return false;
+                Base = Equipment = Current = Defense->GetShield();
             } else if (Capacity->Attribute == UMythicAttributeSet_Utility::GetMaxStaminaAttribute()) {
                 const auto *Body = UMythicLifeComponent::FindHealthComponent(AbilitySystem->GetAvatarActor());
                 if (!Body) return false;

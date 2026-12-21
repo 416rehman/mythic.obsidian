@@ -250,7 +250,7 @@ bool FMythicEntityLifeKeyedTest::ExerciseLife(FLifeWorld &Scene) {
 
         const float MaxHealth = Victim.Life->GetMaxHealth();
         Victim.ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetArmorAttribute(), 0.0f);
-        Victim.ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 0.0f);
+        UMythicAttributeSet_Defense::SeedShield(*Victim.ASC, 0.0f);
         Victim.ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(), 1.0f);
 
         // Movement sampling reads Mass velocity and transform fragments without ACharacter or MovementComponent.
@@ -402,7 +402,7 @@ bool FMythicEntityLifeKeyedTest::ExerciseLife(FLifeWorld &Scene) {
         const float MaxHealth = 200.0f;
         VictimASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), MaxHealth);
         UMythicAttributeSet_Life::SeedHealth(*VictimASC, MaxHealth);
-        VictimASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 0.0f);
+        UMythicAttributeSet_Defense::SeedShield(*VictimASC, 0.0f);
         VictimASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(), 1.0f);
         VictimASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetPoiseAttribute(), CombatSettings->BasePoise);
 

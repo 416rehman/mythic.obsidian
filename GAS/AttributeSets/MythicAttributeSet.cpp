@@ -164,7 +164,9 @@ float UMythicAttributeSet::ClampCurrentValue(
                               OutReason);
     }
     const auto Limits = GetFixedLimits(Attribute);
-    return Limits.Reason ? ApplyClampRule(Evaluated, Limits.Clamp(Evaluated), Limits.Reason, OutReason) : Evaluated;
+    if (!Limits.Reason) return Evaluated;
+    const auto *Reason = Limits.NonFiniteFallback && !FMath::IsFinite(Evaluated) ? TEXT("not finite") : Limits.Reason;
+    return ApplyClampRule(Evaluated, Limits.Clamp(Evaluated), Reason, OutReason);
 }
 
 void UMythicAttributeSet::PreAttributeChange(

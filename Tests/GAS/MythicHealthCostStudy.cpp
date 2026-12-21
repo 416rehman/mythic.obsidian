@@ -50,7 +50,7 @@ struct FPayments {
         FMassAbilityParameter Layout[Width];
         const UMythicStatDefinition *Stats[]{
             Registry.GetStatRegistry().FindBalance(FLife::GetMaxHealthAttribute()),
-            Registry.FindStat(FDefense::GetShieldAttribute()),
+            Registry.GetStatRegistry().FindBalance(FDefense::GetMaxShieldAttribute()),
             Registry.FindStat(FLife::GetMaxHealthAttribute())
         };
         static_assert(UE_ARRAY_COUNT(Stats) == Price);
@@ -148,7 +148,7 @@ struct FNative {
         ASC->SetNumericAttributeBase(FLife::GetMaxHealthAttribute(), Account.Max);
         UMythicAttributeSet_Life::SeedHealth(*ASC, Account.Start);
         ASC->SetNumericAttributeBase(FDefense::GetMaxShieldAttribute(), Account.Max);
-        ASC->SetNumericAttributeBase(FDefense::GetShieldAttribute(), Account.Max);
+        UMythicAttributeSet_Defense::SeedShield(*ASC, Account.Max);
     }
 
     void Spend(int32 Index, FRecord &Out) const {
@@ -233,7 +233,7 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group, const UMythicItemization
                 })) return false;
             for (int32 I = 0; I < Count; ++I) {
                 const auto &Account = Accounts[I];
-                const float Left = bNative ? Gas.Owners[I].AbilitySystemComponent->GetNumericAttribute(FDefense::GetShieldAttribute())
+                const float Left = bNative ? Gas.Owners[I].AbilitySystemComponent->GetSet<UMythicAttributeSet_Defense>()->GetShield()
                     : Batch.Rows(I).Values[Shield].Current;
                 if (!Group.Matches(I) || Group.Living->FindHusk(Group.Subjects[I].Entity)
                     || Results[I] != Account.Expected || Left != Account.Max) {

@@ -114,7 +114,7 @@ FSessionRulesPlayer SpawnProductionPlayer(UWorld *World) {
     if (Out.ASC) {
         Out.ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), FullHealth);
         UMythicAttributeSet_Life::SeedHealth(*Out.ASC, FullHealth);
-        Out.ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 0.0f);
+        UMythicAttributeSet_Defense::SeedShield(*Out.ASC, 0.0f);
         Out.ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(), 0.0f);
         Out.ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(), 1.0f);
         Out.ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute(), 1.0f);

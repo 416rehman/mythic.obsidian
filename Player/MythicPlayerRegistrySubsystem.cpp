@@ -172,6 +172,7 @@ void UMythicPlayerRegistrySubsystem::RegisterPlayerEntity(const FMythicEntityPre
         auto &Values = Builder.Add_GetRef<FMythicPlayerValuesFragment>();
         Values.Health = Life->HealthSample;
         Values.Stamina = Life->Stamina;
+        Values.Shield = Life->Shield;
     }
     const FMassEntityHandle Entity = Builder.Commit();
     if (Life) Life->PlayerValuesEntity = Entity;

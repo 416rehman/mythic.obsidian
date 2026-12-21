@@ -68,7 +68,7 @@ struct FStatusReplay {
         Target->SetNumericAttributeBase(FLife::GetMaxHealthAttribute(), Expected.MaxHealth);
         UMythicAttributeSet_Life::SeedHealth(*Target, Expected.Health.Value);
         Target->SetNumericAttributeBase(FDefense::GetMaxShieldAttribute(), Expected.MaxShield);
-        Target->SetNumericAttributeBase(FDefense::GetShieldAttribute(), Expected.Shield.Value);
+        UMythicAttributeSet_Defense::SeedShield(*Target, Expected.Shield.Value);
         Target->SetNumericAttributeBase(FDefense::GetIncomingDamageMultiplierAttribute(), Incoming);
         return true;
     }
@@ -192,7 +192,7 @@ struct FStatusReplay {
         Expected.Health.Value = 1.5f * Row.Damage * Row.Incoming;
         Expected.Shield.Value = 0.f;
         UMythicAttributeSet_Life::SeedHealth(*Target, Expected.Health.Value);
-        Target->SetNumericAttributeBase(FDefense::GetShieldAttribute(), Expected.Shield.Value);
+        UMythicAttributeSet_Defense::SeedShield(*Target, Expected.Shield.Value);
         const auto Deadline = Expected.LethalDeadline();
         if (!Deadline || !Test.TestEqual(TEXT("Second pulse kills"), *Deadline, Expected.WrittenAt + 2. * Period)) return false;
         Clock->Restore(Expected.WrittenAt + Period, true);
@@ -287,7 +287,7 @@ struct FStatusReplay {
             Target->ExecuteDueStatusPulses();
             const FMythicStatusProjection Projected(Expected, Delta);
             const float Life = Target->GetSet<UMythicAttributeSet_Life>()->GetHealth();
-            const float Shield = Target->GetNumericAttribute(FDefense::GetShieldAttribute());
+            const float Shield = Target->GetSet<UMythicAttributeSet_Defense>()->GetShield();
             const int32 Due = Algo::CountIf(Scheduled, [&](const auto &Item) { return Item.At <= Delta; });
             while (Executed < Due) {
                 const auto &Pulse = Scheduled[Executed++];

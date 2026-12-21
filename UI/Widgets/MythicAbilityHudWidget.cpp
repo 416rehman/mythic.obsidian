@@ -122,7 +122,7 @@ bool UMythicAbilityHudWidget::BindToLocalPlayer() {
         TagsChanged=NewASC->RegisterGenericGameplayTagEvent().AddUObject(this,&ThisClass::HandleTagChanged);
         NewASC->OnVitalRateChanged.AddUObject(this, &ThisClass::QueueRefresh);
         ProjectionChanged=NewASC->OnAbilityProjectionChanged.AddUObject(this,&ThisClass::QueueRefresh);
-        for (const auto Attribute:{UMythicAttributeSet_Life::GetMaxHealthAttribute(),UMythicAttributeSet_Defense::GetShieldAttribute(),
+        for (const auto Attribute:{UMythicAttributeSet_Life::GetMaxHealthAttribute(),
             UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute()})
             AttributeListeners.Emplace(Attribute,NewASC->GetGameplayAttributeValueChangeDelegate(Attribute).AddUObject(this,&ThisClass::HandleAttributeChanged));
     }

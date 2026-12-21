@@ -270,7 +270,7 @@ struct FImpactTrial {
         const FMythicTargetDamageRules Rules{*Origin};
         auto *ASC = Reference(Group, Index);
         ASC->SetNumericAttributeBase(FDefense::GetMaxShieldAttribute(), Case.Shield);
-        ASC->SetNumericAttributeBase(FDefense::GetShieldAttribute(), Case.Shield);
+        UMythicAttributeSet_Defense::SeedShield(*ASC, Case.Shield);
         ASC->SetNumericAttributeBase(FDefense::GetArmorAttribute(), Case.Armor);
         ASC->SetNumericAttributeBase(FDefense::GetIncomingDamageMultiplierAttribute(), Case.Incoming);
         ASC->SetNumericAttributeBase(FDefense::GetDodgeChanceAttribute(), Case.Dodge);
@@ -363,7 +363,7 @@ struct FImpactTrial {
             && Test.TestEqual(Label + TEXT(" dodge"), Result.bDodged, bDodge)
             && Test.TestEqual(Label + TEXT(" absorbed"), Result.ShieldAbsorbed, Payment.Shield, UE_KINDA_SMALL_NUMBER)
             && Test.TestEqual(Label + TEXT(" loss"), Result.HealthLost, Health - Balance.GetHealth(), UE_KINDA_SMALL_NUMBER)
-            && Test.TestEqual(Label + TEXT(" shield"), ASC->GetNumericAttribute(FDefense::GetShieldAttribute()), Balance.GetShield())
+            && Test.TestEqual(Label + TEXT(" shield"), ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(), Balance.GetShield())
             && Test.TestEqual(Label + TEXT(" health"), ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(), Balance.GetHealth());
     }
 };

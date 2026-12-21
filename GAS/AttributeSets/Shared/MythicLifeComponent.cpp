@@ -160,6 +160,12 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
     LifeSet->UnboundTestHealth.Reset();
 #endif
 
+    if (auto *Defense = const_cast<UMythicAttributeSet_Defense *>(InASC->GetSet<UMythicAttributeSet_Defense>())) {
+        Defense->ShieldBody = this;
+#if WITH_DEV_AUTOMATION_TESTS
+        Defense->UnboundTestShield = 0.f;
+#endif
+    }
     ResetKillContextCapture();
 
     auto &Events = InASC->GenericGameplayEventCallbacks;
@@ -207,7 +213,7 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
 
     if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) {
         if (Owner->HasAuthority()) ASC->StartVitalRates(*this);
-        else OnRep_Stamina();
+        else OnRep_OwnerVitals();
     }
     if (!Owner->HasAuthority()) NotifyHealth({}, {});
     OnMaxHealthChanged.Broadcast(LifeSet->GetMaxHealth(), 0.f, {});
@@ -253,6 +259,8 @@ void UMythicLifeComponent::UninitializeFromAbilitySystem() {
     if (LifeSet && LifeSet->HealthBody.Get() == this) LifeSet->HealthBody.Reset();
 
     if (AbilitySystemComponent) {
+        if (auto *Defense = const_cast<UMythicAttributeSet_Defense *>(AbilitySystemComponent->GetSet<UMythicAttributeSet_Defense>());
+                Defense && Defense->ShieldBody.Get() == this) Defense->ShieldBody.Reset();
         AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(
             UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute()).RemoveAll(this);
         AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetMaxHealthAttribute()).RemoveAll(this);
@@ -683,6 +691,7 @@ void UMythicLifeComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> 
     DOREPLIFETIME(UMythicLifeComponent, ReviveProgressSeconds);
     DOREPLIFETIME(UMythicLifeComponent, HealthSample);
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Stamina, COND_OwnerOnly);
+    DOREPLIFETIME_CONDITION(UMythicLifeComponent, Shield, COND_OwnerOnly);
 }
 
 bool UMythicLifeComponent::IsEligibleForSharedKillCredit(bool bIsKiller, float DistSqToVictim, float RangeSq) {
@@ -1067,6 +1076,35 @@ void UMythicLifeComponent::NotifyHealth(const FMassAbilityResourceSample &Previo
     if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) System->OnVitalRateChanged.Broadcast();
 }
 
+FMassAbilityResourceSample UMythicLifeComponent::GetShieldSample() const {
+    if (const auto *Values = FindPlayerValues()) return Values->Shield;
+    return Shield;
+}
+
+bool UMythicLifeComponent::CommitShield(float Value, const FGameplayEffectContextHandle &Context) {
+    if (!AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative() || !FMath::IsFinite(Value)) return false;
+    if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent); System && System->VitalOwner.Get() == this) {
+        System->RefreshVital(EMythicVital::Shield, true, {}, Value, Context);
+    } else {
+        const auto *Defense = AbilitySystemComponent->GetSet<UMythicAttributeSet_Defense>();
+        if (!Defense) return false;
+        const float Maximum = Defense->GetMaxShield();
+        PublishShield({0., FMath::Clamp(Value, 0.f, Maximum), 0.f, Maximum}, Context);
+    }
+    return true;
+}
+
+void UMythicLifeComponent::PublishShield(const FMassAbilityResourceSample &Sample, const FGameplayEffectContextHandle &Context) {
+    if (auto *Values = FindPlayerValues()) Values->Shield = Sample;
+    if (Shield == Sample) return;
+    const float Before = Shield.PerSecond == 0.f ? Shield.Value : Shield.Read(UMythicClockSubsystem::Now(*GetWorld()));
+    Shield = Sample;
+    if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) {
+        if (Before > Sample.Value) System->SettleShieldLoss(Before, Sample.Value, Context);
+        System->OnVitalRateChanged.Broadcast();
+    }
+}
+
 FMassAbilityResourceSample UMythicLifeComponent::GetStaminaSample() const {
     if (const auto *Values = FindPlayerValues()) return Values->Stamina;
     return Stamina;
@@ -1077,7 +1115,7 @@ float UMythicLifeComponent::GetCurrentStamina() const {
     return Sample.PerSecond != 0.f ? Sample.Read(UMythicClockSubsystem::Now(*GetWorld())) : Sample.Value;
 }
 
-void UMythicLifeComponent::OnRep_Stamina() {
+void UMythicLifeComponent::OnRep_OwnerVitals() {
     if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) System->OnVitalRateChanged.Broadcast();
 }
 
@@ -1085,7 +1123,7 @@ void UMythicLifeComponent::PublishStamina(const FMassAbilityResourceSample &Samp
     if (auto *Values = FindPlayerValues()) Values->Stamina = Sample;
     if (Stamina == Sample) return;
     Stamina = Sample;
-    OnRep_Stamina();
+    OnRep_OwnerVitals();
 }
 
 bool UMythicLifeComponent::CommitStamina(float Value) {

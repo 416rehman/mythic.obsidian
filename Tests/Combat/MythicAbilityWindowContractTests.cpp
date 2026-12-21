@@ -61,27 +61,28 @@ bool FAbilityOwnedShieldSeparationTest::RunTest(const FString&) {
         for (auto Handle:ASC->GetActiveEffects(FGameplayEffectQuery())) if (!BeforeB.Contains(Handle)) MaximumB=Handle;
         if (!TestTrue(TEXT("second contribution has its own maximum effect"),MaximumB.IsValid())) return false;
         if (Damage>0) {
-            // Drive the same meta boundary as canonical damage; external resource writes alone must not charge Bell.
-            auto Context=ASC->MakeEffectContext(); ASC->BeginOwnedShieldDamage();
-            ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(),70-Damage);
-            ASC->ConsumeOwnedShieldDamage(Damage,Context);
+            auto Context = ASC->MakeEffectContext();
+            FMythicGameplayEffectContext::ExtractEffectContext(Context)->SetShieldAbsorbed(Damage);
+            UMythicAttributeSet_Defense::SeedShield(*ASC, 70 - Damage, Context);
         }
         ASC->RemoveActiveGameplayEffect(MaximumB);
         TestEqual(TEXT("external removal leaves the other source's exact residual"),ASC->GetOwnedShieldRemaining(A),40-Damage);
-        TestEqual(TEXT("external removal does not subtract its cap loss twice"),ASC->GetNumericAttribute(UMythicAttributeSet_Defense::GetShieldAttribute()),40-Damage);
+        TestEqual(TEXT("external removal does not subtract its cap loss twice"),ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(),40-Damage);
         TestEqual(TEXT("removed source has no residual"),ASC->GetOwnedShieldRemaining(B),0.0f);
         ASC->GrantOwnedShield(Source,Activation,TEXT("Bell"),0,6);
         TestEqual(TEXT("a zero replacement removes this pulse's previous shield"),ASC->GetOwnedShieldRemaining(A),0.0f);
-        TestEqual(TEXT("zero replacement leaves no owned shield"),ASC->GetNumericAttribute(UMythicAttributeSet_Defense::GetShieldAttribute()),0.0f);
+        TestEqual(TEXT("zero replacement leaves no owned shield"),ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(),0.0f);
     }
     auto* ASC=F.Combatant();
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(),1000);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(),10);
-    ASC->ApplyGameplayEffectToSelf(AttributeEffect(UMythicAttributeSet_Defense::GetShieldAttribute(),2,EGameplayEffectDurationType::Infinite,EGameplayModOp::Multiplicitive),1,ASC->MakeEffectContext());
+    UMythicAttributeSet_Defense::SeedShield(*ASC, 10);
+    ASC->ApplyGameplayEffectToSelf(AttributeEffect(UMythicAttributeSet_Defense::GetShieldChangeAttribute(), 2,
+        EGameplayEffectDurationType::Instant, EGameplayModOp::Multiplicitive), 1, ASC->MakeEffectContext());
+    TestEqual(TEXT("A multiplier scales the existing points once"), ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(), 20.f);
     const auto Shield=ASC->GrantOwnedShield(ASC->GetAvatarActor(),FGuid::NewGuid(),TEXT("Dawn"),20,4);
-    TestEqual(TEXT("grant amounts use evaluated shield units"),ASC->GetNumericAttribute(UMythicAttributeSet_Defense::GetShieldAttribute()),40.0f);
+    TestEqual(TEXT("grant amounts use evaluated shield units"),ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(),40.0f);
     ASC->RemoveOwnedShield(Shield);
-    TestEqual(TEXT("removal preserves unrelated shield under a multiplier"),ASC->GetNumericAttribute(UMythicAttributeSet_Defense::GetShieldAttribute()),20.0f);
+    TestEqual(TEXT("removal preserves the unrelated multiplied shield"),ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(),20.0f);
     return true;
 }
 
@@ -106,7 +107,7 @@ bool FAbilityShieldHitReceiptTest::RunTest(const FString&) {
     TestTrue(TEXT("a canonical hit produces an actual absorption receipt"),Absorbed>0);
     TestEqual(TEXT("one hit publishes one source receipt"),Receipts,1);
     TestEqual(TEXT("reentrant removal cannot spend another shield"),Target->GetOwnedShieldRemaining(B),1000.0f);
-    TestEqual(TEXT("the other shield remains in the attribute"),Target->GetNumericAttribute(UMythicAttributeSet_Defense::GetShieldAttribute()),1000.0f);
+    TestEqual(TEXT("the other shield stays intact"),Target->GetSet<UMythicAttributeSet_Defense>()->GetShield(),1000.0f);
     Target->PublishOwnedShieldDamage(Context);
     TestEqual(TEXT("the same context cannot publish its receipt twice"),Receipts,1);
     Target->OnOwnedShieldAbsorbed.Clear();
@@ -645,7 +646,7 @@ bool FAbilityActionSnapshotTest::RunTest(const FString&) {
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute(),50);
     Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(),.5f);
     Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(),100);
-    Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(),30);
+    UMythicAttributeSet_Defense::SeedShield(*Target, 30);
     auto First=MakeContext(); Source->ApplyGameplayEffectToTarget(GE,Target,1,First);
     const auto* C=FMythicGameplayEffectContext::ExtractEffectContext(First);
     TestTrue(TEXT("authored action is accepted"),C->ResolvedDamage.bAccepted);

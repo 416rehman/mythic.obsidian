@@ -65,7 +65,6 @@ UMythicGE_VitalBoundary::UMythicGE_VitalBoundary() {
 TConstArrayView<FGameplayAttribute> UMythicVitalBoundary::WritableAttributes(bool bRestore) {
     const auto Collect = [](bool bIncludeHistory) {
         TArray<FGameplayAttribute> Attributes;
-        Attributes.Add(UMythicAttributeSet_Defense::GetShieldAttribute());
         if (bIncludeHistory) {
             Attributes.Add(UMythicAttributeSet_Life::GetEncounterStrainAttribute());
             Attributes.Append(UMythicAttributeSet_Defense::GetBuildupAttributes());
@@ -234,7 +233,6 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
         SetGauge(Survival->GetWetnessAttribute(), Metabolism.Wetness);
     }
     if (IsSet()) {
-        SetGauge(Defense->GetShieldAttribute(), FMath::Min(Projection.Shield, Defense->GetMaxShield()));
         SetGauge(LifeSet->GetEncounterStrainAttribute(), MythicEncounter::DecayStrain(Strain, Elapsed, MythicEncounter::GetTuning()));
         const auto Attributes = Defense->GetBuildupAttributes();
         const float Decay = GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond;
@@ -251,6 +249,7 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
         // Equipment on return cannot raise the recovery ceiling for time spent away.
         const float Recovered = Recovery.Read(Stamina, Elapsed, MaxStamina, &FMythicRecovery::FChange::Stamina);
         if (!Body || !Body->CommitHealth(Projection.Health) || ConditionSubject(ASC) != Subject) return false;
+        if (!Body->CommitShield(Projection.Shield) || ConditionSubject(ASC) != Subject) return false;
         if (!Body->CommitStamina(Recovered) || ConditionSubject(ASC) != Subject) return false;
     }
     if (Body) {

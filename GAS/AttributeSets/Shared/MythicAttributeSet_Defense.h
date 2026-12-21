@@ -4,10 +4,14 @@
 #include "CoreMinimal.h"
 #include "AbilitySystemComponent.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
+#include "MassAbilityResourceSample.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 
 #include "MythicAttributeSet_Defense.generated.h"
+
+class UMythicLifeComponent;
+
 UCLASS()
 class MYTHIC_API UMythicAttributeSet_Defense : public UMythicAttributeSet {
     GENERATED_BODY()
@@ -113,13 +117,17 @@ protected:
     UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_MaxShield)
     FGameplayAttributeData MaxShield;
 
-    // Shield is a secondary health bar that absorbs damage before health is affected.
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_Shield)
-    FGameplayAttributeData Shield;
+    /** Instant adjustments use shield points. Temporary protection keeps its own source and expiry. */
+    UPROPERTY(Transient)
+    FGameplayAttributeData ShieldChange;
 
     friend class UMythicAbilitySystemComponent;
-    UPROPERTY(ReplicatedUsing=OnRep_VitalRate)
-    FMythicVitalRate VitalRate;
+    friend class UMythicLifeComponent;
+    TWeakObjectPtr<UMythicLifeComponent> ShieldBody;
+    bool SetShield(float Value, const FGameplayEffectContextHandle &Context = {});
+#if WITH_DEV_AUTOMATION_TESTS
+    float UnboundTestShield = 0.f;
+#endif
 
     // Shield Regen Rate is the rate at which shield regenerates per second.
     UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_ShieldRegenRate)
@@ -168,9 +176,12 @@ public:
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, DecreasedDamageFromEnemiesUnderStatusEffects);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, HealthRegenRate);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, MaxShield);
-    MYTHIC_ATTRIBUTE_MUTATORS(UMythicAttributeSet_Defense, Shield)
-    float GetShield() const { return VitalRate.Read(*this, Shield.GetCurrentValue(), GetMaxShield()); }
-    const FMythicVitalRate &GetVitalRate() const { return VitalRate; }
+    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, ShieldChange);
+    FMassAbilityResourceSample GetShieldSample() const;
+    float GetShield() const;
+#if WITH_DEV_AUTOMATION_TESTS
+    static void SeedShield(UAbilitySystemComponent &System, float Value, const FGameplayEffectContextHandle &Context = {});
+#endif
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, ShieldRegenRate);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, LifePerHit);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, LifePerKill);
@@ -246,8 +257,6 @@ public:
     UFUNCTION()
     virtual void OnRep_MaxShield(const FGameplayAttributeData &OldMaxShield);
     UFUNCTION()
-    virtual void OnRep_Shield(const FGameplayAttributeData &OldShield);
-    UFUNCTION()
     virtual void OnRep_ShieldRegenRate(const FGameplayAttributeData &OldShieldRegenRate);
     UFUNCTION()
     virtual void OnRep_LifePerHit(const FGameplayAttributeData &OldLifePerHit);
@@ -260,7 +269,6 @@ public:
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
-    virtual void PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) override;
 
     virtual FMythicAttributeLimits GetFixedLimits(const FGameplayAttribute &Attribute) const override;
 
@@ -268,9 +276,7 @@ public:
     virtual void PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) override;
 
 protected:
-    virtual TConstArrayView<FMythicBoundedAttributePair> GetBoundedAttributePairs() const override;
-
-    virtual TConstArrayView<FGameplayAttribute> GetStateAttributes() const override { return GetBuildupAttributes(); }
+    virtual TConstArrayView<FGameplayAttribute> GetStateAttributes() const override;
 
 private:
     friend class UMythicBuildupExpiry;
@@ -283,8 +289,6 @@ private:
     double BuildupEndsAt[static_cast<int32>(FMythicCondition::EBuildup::Count)] = {};
     double BuildupDeadline = 0.;
     uint64 BuildupHandle = 0;
-
-    float ShieldBeforeChange = 0.0f;
 
     void ClearControl(UAbilitySystemComponent &ASC);
     void CaptureControl(FMythicRecovery &Recovery, double Now) const;

@@ -505,14 +505,6 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Equipment Wear", meta = (ClampMin = "0"))
     int32 WeaponWearPerHit;
 
-    /** Maximum concurrent owned shield entries allowed on one Ability System Component, at least one. Raise to permit more simultaneous shield sources or lower to bound per-hit shield consumption cost. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Shields", meta = (ClampMin = "1"))
-    int32 MaxOwnedShieldCount;
-
-    /** Longest lifetime in seconds accepted and authored for any single owned shield grant, at least one second. Raise to allow longer barrier durations or lower to cap temporary shield effects. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Shields", meta = (ClampMin = "1.0", Units = "s"))
-    float MaxOwnedShieldDurationSeconds;
-
     /** Positive world seconds without contact before an incident closes. Raising this joins more blows under one law
      * review. Lowering it settles damage in the World Record sooner. */
     UPROPERTY(Config, EditAnywhere, Category = "Incidents", meta = (ClampMin = "0", UIMin = "0", Units = "s"))
@@ -687,16 +679,10 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Runes", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float FeatherfallCalloutFraction;
 
-    /**
-     * Duration effect that adds SetByCaller.Generic to MaxShield for SetByCaller.Duration seconds. A rune guard applies
-     * it before the Shield effect so the Shield add is not clamped against the old ceiling.
-     */
+    /** Capacity added by a temporary shield, in points. The grant supplies the amount and owns the expiry.
+     * The effect must raise MaxShield before the new points arrive. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Runes")
     TSoftClassPtr<UGameplayEffect> RuneGuardMaxShieldEffect;
-
-    /** Duration effect that adds SetByCaller.Generic to Shield for SetByCaller.Duration seconds. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Runes")
-    TSoftClassPtr<UGameplayEffect> RuneGuardShieldEffect;
 
     /** Instant MythicFixedDamage effect for runes and ability costs. It spends a positive number of health points through GAS.Hit.Self. Changing the effect changes both forms of payment. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Health Costs")

@@ -90,10 +90,7 @@ void UMythicGA_Rune::EndAbility(const FGameplayAbilitySpecHandle Handle, const F
         bRuneBound = false;
         OnRuneRemoved();
 
-        // A guard the Blueprint did not close hands the Shield back quietly; the rune has already had its last word.
-        if (bGuardActive) {
-            FinishRuneGuard(false, false);
-        }
+        if (IsRuneGuardActive()) FinishRuneGuard(false, false);
 
         UnbindAll(ActorInfo);
         if (UWorld *World = GetWorld()) {
@@ -274,12 +271,6 @@ void UMythicGA_Rune::HandleAbilityEnded(const FAbilityEndedData &Data) {
     }
     const AActor *Avatar = GetAvatarActorFromActorInfo();
     NotifyRuneSkillDashEnded(Skill, Avatar ? Avatar->GetActorLocation() : FVector::ZeroVector);
-}
-
-void UMythicGA_Rune::HandleGuardShieldRemoved(const FGameplayEffectRemovalInfo &RemovalInfo) {
-    if (!bEndingGuard && bGuardActive) {
-        FinishRuneGuard(true, true);
-    }
 }
 
 void UMythicGA_Rune::HandlePreLootRoll(APlayerController *CreditedTo, FLootTierBonus &Bonus) {
@@ -514,25 +505,25 @@ FActiveGameplayEffectHandle UMythicGA_Rune::ApplyRuneEffect(const TSoftClassPtr<
     return ApplyGameplayEffectSpecToOwner(GetCurrentAbilitySpecHandle(), GetCurrentActorInfo(), GetCurrentActivationInfo(), Spec);
 }
 
-void UMythicGA_Rune::BeginRuneGuard(float ShieldAmount,float DurationSeconds) {
-    auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo());
+void UMythicGA_Rune::BeginRuneGuard(float ShieldAmount, float DurationSeconds) {
+    auto *ASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo());
     if (!ASC || !IsRuneAuthority()) return;
-    if (bGuardActive) FinishRuneGuard(false,false);
-    OwnedGuardHandle=ASC->GrantOwnedShield(this,FGuid::NewGuid(),TEXT("RuneGuard"),ShieldAmount,DurationSeconds);
-    bGuardActive=OwnedGuardHandle.IsValid();
-    if (bGuardActive) OwnedGuardRemovedListener=ASC->OnOwnedShieldRemoved.AddWeakLambda(this,[this](FGuid Handle) {
-        if (Handle==OwnedGuardHandle) FinishRuneGuard(true,true);
+    if (IsRuneGuardActive()) FinishRuneGuard(false, false);
+    OwnedGuardHandle = ASC->GrantOwnedShield(this, FGuid::NewGuid(), TEXT("RuneGuard"), ShieldAmount, DurationSeconds);
+    if (!IsRuneGuardActive()) return;
+    OwnedGuardRemovedListener = ASC->OnOwnedShieldRemoved.AddWeakLambda(this, [this](FGuid Handle) {
+        if (Handle == OwnedGuardHandle) FinishRuneGuard(true, true);
     });
 }
+
 void UMythicGA_Rune::EndRuneGuard() {
-    if (bGuardActive && IsRuneAuthority()) FinishRuneGuard(false,true);
+    if (IsRuneGuardActive() && IsRuneAuthority()) FinishRuneGuard(false, true);
 }
-void UMythicGA_Rune::FinishRuneGuard(bool bAlreadyRemoved,bool bNotify) {
-    auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo());
-    bGuardActive=false;
-    const FGuid Handle=OwnedGuardHandle;
+
+void UMythicGA_Rune::FinishRuneGuard(bool bAlreadyRemoved, bool bNotify) {
+    const FGuid Handle = OwnedGuardHandle;
     OwnedGuardHandle.Invalidate();
-    if (ASC) {
+    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) {
         ASC->OnOwnedShieldRemoved.Remove(OwnedGuardRemovedListener);
         if (!bAlreadyRemoved) ASC->RemoveOwnedShield(Handle);
     }

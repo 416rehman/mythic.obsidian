@@ -140,13 +140,9 @@ UMythicCombatSettings::UMythicCombatSettings() {
     FeatherfallCalloutFraction = 0.5f;
     RuneGuardMaxShieldEffect = TSoftClassPtr<UGameplayEffect>(
         FSoftObjectPath(TEXT("/Game/Mythic/GAS/Effects/Runes/GE_Rune_Guard_MaxShield.GE_Rune_Guard_MaxShield_C")));
-    RuneGuardShieldEffect = TSoftClassPtr<UGameplayEffect>(
-        FSoftObjectPath(TEXT("/Game/Mythic/GAS/Effects/Runes/GE_Rune_Guard_Shield.GE_Rune_Guard_Shield_C")));
 
     ArmorWearPerHit = 1;
     WeaponWearPerHit = 1;
-    MaxOwnedShieldCount = 32;
-    MaxOwnedShieldDurationSeconds = 120.0f;
     CombatQuery.MeleeObjectTypes = {ECC_Pawn, ECC_WorldDynamic, ECC_Destructible};
     NpcStrikeMinFacingDot = 0.2f;
     NpcStrikeMinRecoverySeconds = 0.05f;

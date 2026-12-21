@@ -59,7 +59,7 @@ bool BuildHitFixture(FAutomationTestBase &Test, FMythicHitFixture &Out) {
     Out.TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 1000.0f);
     UMythicAttributeSet_Life::SeedHealth(*Out.TargetASC, 1000.0f);
     Out.TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 0.0f);
-    Out.TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 0.0f);
+    UMythicAttributeSet_Defense::SeedShield(*Out.TargetASC, 0.0f);
     Out.TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(), 0.0f);
 
     Out.Damage = NewObject<UGameplayEffect>(GetTransientPackage(), FName(TEXT("Test_RuneHitMultiplier")));

@@ -40,8 +40,6 @@ void UMythicPlayerStatusViewModel::InitializeForASC(UAbilitySystemComponent *InA
         });
     }
     InASC->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetMaxHealthAttribute()).AddUObject(this, &UMythicPlayerStatusViewModel::HandleAttributeChanged);
-    InASC->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Defense::GetShieldAttribute()).AddUObject(this, &UMythicPlayerStatusViewModel::HandleAttributeChanged);
-    InASC->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Defense::GetMaxShieldAttribute()).AddUObject(this, &UMythicPlayerStatusViewModel::HandleAttributeChanged);
 
     const FGameplayTag StatusTags[] = {GAS_STATE_INCOMBAT, GAS_STATE_EXHAUSTED};
     for (const FGameplayTag &Tag : StatusTags) {
@@ -177,16 +175,15 @@ bool UMythicPlayerStatusViewModel::ProjectVitals() {
     const auto Stamina = Body ? Body->GetStaminaSample() : FMassAbilityResourceSample{};
     const auto *Defense = Component->GetSet<UMythicAttributeSet_Defense>();
     const auto Health = Life ? Life->GetHealthSample() : FMassAbilityResourceSample{};
-    bProjectingVitals = Health.PerSecond != 0.f
-        || Stamina.PerSecond != 0.f
-        || (Defense && Defense->GetVitalRate().PerSecond != 0.f);
-    const double Now = Health.PerSecond != 0.f || Stamina.PerSecond != 0.f ? UMythicClockSubsystem::Now(*Component->GetWorld()) : 0.;
+    const auto Shield = Defense ? Defense->GetShieldSample() : FMassAbilityResourceSample{};
+    bProjectingVitals = Health.PerSecond != 0.f || Stamina.PerSecond != 0.f || Shield.PerSecond != 0.f;
+    const double Now = bProjectingVitals ? UMythicClockSubsystem::Now(*Component->GetWorld()) : 0.;
     CurHealth = Health.Read(Now);
     MaxHealthV = Health.Maximum;
     CurStamina = Stamina.Read(Now);
     MaxStaminaV = Stamina.Maximum;
-    CurShield = Defense ? Defense->GetShield() : 0.f;
-    MaxShieldV = Defense ? Defense->GetMaxShield() : 0.f;
+    CurShield = Shield.Read(Now);
+    MaxShieldV = Shield.Maximum;
     SetHealthPercent(MaxHealthV > 0.f ? FMath::Clamp(CurHealth / MaxHealthV, 0.f, 1.f) : 0.f);
     SetStaminaPercent(MaxStaminaV > 0.f ? FMath::Clamp(CurStamina / MaxStaminaV, 0.f, 1.f) : 0.f);
     SetShieldPercent(MaxShieldV > 0.f ? FMath::Clamp(CurShield / MaxShieldV, 0.f, 1.f) : 0.f);
@@ -251,14 +248,6 @@ void UMythicPlayerStatusViewModel::HandleAttributeChanged(const FOnAttributeChan
         MaxHealthV = Data.NewValue;
         SetHealthPercent(MaxHealthV > 0.0f ? FMath::Clamp(CurHealth / MaxHealthV, 0.0f, 1.0f) : 0.0f);
     }
-    else if (A == UMythicAttributeSet_Defense::GetShieldAttribute()) {
-        CurShield = Data.NewValue;
-        SetShieldPercent(MaxShieldV > 0.0f ? FMath::Clamp(CurShield / MaxShieldV, 0.0f, 1.0f) : 0.0f);
-    }
-    else if (A == UMythicAttributeSet_Defense::GetMaxShieldAttribute()) {
-        MaxShieldV = Data.NewValue;
-        SetShieldPercent(MaxShieldV > 0.0f ? FMath::Clamp(CurShield / MaxShieldV, 0.0f, 1.0f) : 0.0f);
-    }
 }
 
 void UMythicPlayerStatusViewModel::HandleTagChanged(const FGameplayTag Tag, int32 NewCount) {
@@ -280,8 +269,6 @@ void UMythicPlayerStatusViewModel::Unbind() {
     if (auto *MythicASC = Cast<UMythicAbilitySystemComponent>(A)) MythicASC->OnVitalRateChanged.RemoveAll(this);
     if (const auto *Life = A->GetSet<UMythicAttributeSet_Life>()) Life->OnHealthSampleChanged.RemoveAll(this);
     A->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetMaxHealthAttribute()).RemoveAll(this);
-    A->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Defense::GetShieldAttribute()).RemoveAll(this);
-    A->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Defense::GetMaxShieldAttribute()).RemoveAll(this);
 
     const FGameplayTag StatusTags[] = {GAS_STATE_INCOMBAT, GAS_STATE_EXHAUSTED};
     for (const FGameplayTag &Tag : StatusTags) {

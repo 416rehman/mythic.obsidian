@@ -2620,7 +2620,7 @@ bool FMythicStatusShieldTest::RunTest(const FString &) {
     ASC->SetNumericAttributeBase(Defense::GetIncomingDamageMultiplierAttribute(), 0.5f);
     ASC->SetNumericAttributeBase(Defense::GetMaxShieldAttribute(), Aggregate);
     ASC->SetNumericAttributeBase(Defense::GetShieldRegenRateAttribute(), 0.f);
-    ASC->SetNumericAttributeBase(Defense::GetShieldAttribute(), Aggregate / 4.f);
+    Defense::SeedShield(*ASC, Aggregate / 4.f);
     FMythicCondition Saved;
     if (!Saved.Capture(*ASC) || !TestEqual(TEXT("one saved source"), Saved.Statuses.Num(), 1)) return false;
     const auto &Group = Saved.Statuses[0];

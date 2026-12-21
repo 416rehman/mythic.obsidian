@@ -545,23 +545,30 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
     Test.TestTrue(TEXT("The first action retains its own bases and rolls"),
         Compare(First, Replay, &Test) && Replay.OrderIndependentCompareEqual(Initial));
     if (!Test.TestTrue(TEXT("Resident agrees with native aggregation"), Compare(Second, AfterTransfer))) return;
-    const bool bPinned = !MythicTestIdentity::ReleaseEffectHost(*Living, Guard.Entity);
-    if (!Test.TestTrue(TEXT("Stock listeners retain the host until the gear is stowed"), bPinned)) return;
-    Test.TestEqual(TEXT("A retirement attempt preserves all listeners"), Listeners(ResidentASC), Active + OtherListeners);
+    if (!Test.TestTrue(TEXT("Worn talents can leave the borrowed ability actor"),
+            MythicTestIdentity::ReleaseEffectHost(*Living, Guard.Entity) && !Living->FindHusk(Guard.Entity))) return;
+    Guard.Actor = MythicTestIdentity::BorrowForEffect(*Living, Guard.Entity);
+    if (!Test.TestNotNull(TEXT("The same NPC returns"), Guard.Actor)) return;
+    Other = Guard.Actor->GetEquipmentInventory();
+    NpcAffixes = Guard.Actor->FindComponentByClass<UMythicAffixApplicationComponent>();
+    Gear = Other ? Other->GetItem(To) : nullptr;
+    if (!Test.TestTrue(TEXT("The same item returns in its equipment slot"),
+            Gear && Gear->GetItemInstanceGuid() == Trial.Item && Gear->CanApplyWornEffects())) return;
+    Talents = Gear->GetFragment<UTalentFragment>();
+    auto &Returned = Guard.Actor->Abilities();
+    if (!Test.TestTrue(TEXT("Each talent returns exactly once"),
+            Talents && Listeners(Returned, Talents) == Active && Listeners(Returned) == Active + OtherListeners)) return;
+    FMythicActionAffixSnapshot Restored;
+    if (!Test.TestTrue(TEXT("The item and gem keep both rolls"),
+            NpcAffixes && NpcAffixes->CaptureActionAffixState(Restored) && ContainsBoth(Restored)
+            && Compare(Restored, Replay) && Replay.OrderIndependentCompareEqual(AfterTransfer))) return;
     if (!Test.TestTrue(TEXT("Stow the transferred gear"), Stow(*Other, *Gear))) return;
     if (!Test.TestTrue(TEXT("Stowing the item removes both rolls from the resident"),
         !Gear->CanApplyWornEffects() && NpcAffixes->CaptureActionAffixState(Stowed)
         && !Stowed.Candidates.Contains(ItemRoll) && !Stowed.Candidates.Contains(GemRoll))) return;
-    Test.TestEqual(TEXT("The resident loses the item's listeners"), Listeners(ResidentASC, Talents), 0);
-    Test.TestEqual(TEXT("Unrelated talents keep listening"), Listeners(ResidentASC), OtherListeners);
-    for (int32 I = 0; I < Other->GetNumSlots(); ++I) {
-        auto *Item = Other->GetItem(I);
-        const auto *Source = Item ? Item->GetFragment<UTalentFragment>() : nullptr;
-        if (!Source || !Listeners(ResidentASC, Source)) continue;
-        if (!Test.TestFalse(TEXT("Independent listeners still retain the host"), MythicTestIdentity::ReleaseEffectHost(*Living, Guard.Entity))
-            || !Test.TestTrue(TEXT("Stow another source of passive grants"), Stow(*Other, *Item))) return;
-    }
-    if (!Test.TestTrue(TEXT("Release the resident host after the passive grants end"),
+    Test.TestEqual(TEXT("The resident loses the item's listeners"), Listeners(Returned, Talents), 0);
+    Test.TestEqual(TEXT("Unrelated talents keep listening"), Listeners(Returned), OtherListeners);
+    if (!Test.TestTrue(TEXT("Returning the actor leaves unrelated gear equipped"),
         MythicTestIdentity::ReleaseEffectHost(*Living, Guard.Entity))) return;
     const int32 Held = Living->NumActiveHusks();
     if (!Trial.Record(Human, First, Removed) || !Trial.Record(Npc, Second, Stowed) || !Trial.Prepare(Error)) {
@@ -579,8 +586,8 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
         && !Living->FindHusk(Guard.Entity) && Living->NumActiveHusks() == Held)) return;
     Test.TestTrue(TEXT("No host is needed to finish the second action"),
         Compare(Second, Replay) && Replay.OrderIndependentCompareEqual(AfterTransfer));
-    Test.AddInfo(FString::Printf(TEXT("EquipmentStudy seed=%llu player=%d resident=%d values=%d/%d listeners=%d independent=%d pinned=%d replies=%d named=%d"),
-        RollSeed, First.Candidates.Num(), Second.Candidates.Num(), Initial.Num(), AfterTransfer.Num(), Active, OtherListeners, bPinned, Trial.Replies, Trial.Magnitudes.Num()));
+    Test.AddInfo(FString::Printf(TEXT("EquipmentStudy seed=%llu player=%d resident=%d values=%d/%d listeners=%d independent=%d replies=%d named=%d"),
+        RollSeed, First.Candidates.Num(), Second.Candidates.Num(), Initial.Num(), AfterTransfer.Num(), Active, OtherListeners, Trial.Replies, Trial.Magnitudes.Num()));
 }
 
 void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
@@ -623,7 +630,7 @@ void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
         if (!Test.TestTrue(TEXT("Put the previous weapon away"), Stow(*Other, *Old))) return;
     }
     for (auto *ASC : {&Human, &Resident}) {
-        ASC->SetNumericAttributeBase(Defense::GetShieldAttribute(), 0.f);
+        Defense::SeedShield(*ASC, 0.f);
         UMythicAttributeSet_Life::SeedHealth(*ASC, ASC->GetNumericAttribute(Life::GetMaxHealthAttribute()));
     }
     const auto *Effect = MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject();

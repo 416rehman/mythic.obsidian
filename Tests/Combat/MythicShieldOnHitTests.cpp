@@ -53,7 +53,7 @@ bool FMythicShieldOnHitTest::RunTest(const FString &Parameters) {
     UMythicAttributeSet_Life::SeedHealth(*TargetASC, 100.0f);
     // Far more shield than the hit can possibly be, so nothing reaches health.
     TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 100000.0f);
-    TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 100000.0f);
+    UMythicAttributeSet_Defense::SeedShield(*TargetASC, 100000.0f);
 
     int32 ReceivedCount = 0;
     float ReceivedMagnitude = 0.0f;
@@ -77,7 +77,7 @@ bool FMythicShieldOnHitTest::RunTest(const FString &Parameters) {
 
     SourceASC->ApplyGameplayEffectToTarget(Damage, TargetASC, 1.0f, Context);
 
-    const float ShieldLeft = TargetASC->GetNumericAttribute(UMythicAttributeSet_Defense::GetShieldAttribute());
+    const float ShieldLeft = TargetASC->GetSet<UMythicAttributeSet_Defense>()->GetShield();
     const float HealthLeft = TargetASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
     const float Absorbed = 100000.0f - ShieldLeft;
 

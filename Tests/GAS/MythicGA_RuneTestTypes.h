@@ -178,18 +178,6 @@ public:
     }
 };
 
-/** The shape of GE_Rune_Guard_Shield: SetByCaller.Duration long, Shield += SetByCaller.Generic. Test-only. */
-UCLASS(NotBlueprintable, Hidden)
-class UMythicRuneTestGuardShieldEffect : public UGameplayEffect {
-    GENERATED_BODY()
-
-public:
-    UMythicRuneTestGuardShieldEffect() {
-        MythicRuneTestEffects::SetSetByCallerDuration(this);
-        MythicRuneTestEffects::AddSetByCallerModifier(this, UMythicAttributeSet_Defense::GetShieldAttribute());
-    }
-};
-
 /** A skill that moves the caster and costs the default stamina, the way GA_Skill_Evade does. Test-only. */
 UCLASS(NotBlueprintable, Hidden)
 class UMythicRuneTestDashSkill : public UMythicGA_Skill {

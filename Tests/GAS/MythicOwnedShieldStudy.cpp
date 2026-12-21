@@ -60,7 +60,7 @@ struct FComparison {
     TStrongObjectPtr<UClass> CapacityEffect;
     float Health = GetDefault<FLife>()->GetMaxHealth();
     float Reserve = Health / 8.f;
-    float Duration = UMythicCombatSettings::Get().MaxOwnedShieldDurationSeconds;
+    float Duration = 1.f;
 
     ~FComparison() {
         for (auto &Row : Subjects) if (Row.ASC) Row.ASC->OnOwnedShieldAbsorbed.Remove(Row.Listener);
@@ -73,6 +73,8 @@ struct FComparison {
     }
 
     bool Initialize(FCohort &Group, const UMythicItemizationDataRegistrySubsystem &Registry, FText &Error) {
+        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyDuration="), Duration);
+        if (!FMath::IsFinite(Duration) || Duration <= 0.f) return false;
         const auto &Settings = UMythicCombatSettings::Get();
         const auto *Effect = Settings.FallDamageEffect.LoadSynchronous();
         const auto *Stat = Registry.FindStat(FDefense::GetMaxShieldAttribute());
@@ -133,7 +135,7 @@ struct FComparison {
         auto Rows = State(I);
         if (!Impact.Program.Initialize(Rows, {}, Work)) return false;
         UMythicAttributeSet_Life::SeedHealth(*ASC, Health);
-        ASC->SetNumericAttributeBase(FDefense::GetShieldAttribute(), Reserve);
+        UMythicAttributeSet_Defense::SeedShield(*ASC, Reserve);
         const int64 Index = int64(I) + Pass;
         Row.Strength[Short] = Reserve * (1 + Index % 3);
         Row.Strength[Long] = Reserve * (1 + Index % 2);
@@ -153,7 +155,7 @@ struct FComparison {
         }
         const float Total = GrantsTotal + Reserve;
         return ASC->GetNumericAttribute(FDefense::GetMaxShieldAttribute()) == Total && Rows.Values[Capacity].Current == Total
-            && ASC->GetNumericAttribute(FDefense::GetShieldAttribute()) == Total && Rows.Values[FBalance::Shield].Current == Total;
+            && ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield() == Total && Rows.Values[FBalance::Shield].Current == Total;
     }
 
     bool NativeHit(int32 I) {
@@ -167,7 +169,7 @@ struct FComparison {
         Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Row.Gas.Amount);
         if (!Attacker->ApplyGameplayEffectSpecToTarget(Spec, Row.ASC).WasSuccessfullyApplied() || !Hit->ResolvedDamage.bAccepted) return false;
         Row.Gas.Health = Row.ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
-        Row.Gas.Shield = Row.ASC->GetNumericAttribute(FDefense::GetShieldAttribute());
+        Row.Gas.Shield = Row.ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield();
         return Row.bOrdered && Hit->ResolvedDamage.HealthLost == Health - Row.Gas.Health
             && Hit->ResolvedDamage.ShieldAbsorbed == Row.Gas.Amount - Hit->ResolvedDamage.HealthLost;
     }
@@ -247,7 +249,7 @@ struct FComparison {
         Row.ShieldLeft = After;
         const auto Matches = [&](float Expected) {
             return ASC->GetNumericAttribute(FDefense::GetMaxShieldAttribute()) == Expected && Rows.Values[Capacity].Current == Expected
-                && ASC->GetNumericAttribute(FDefense::GetShieldAttribute()) == After && Rows.Values[FBalance::Shield].Current == After;
+                && ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield() == After && Rows.Values[FBalance::Shield].Current == After;
         };
         return Receipts == Paid.Num() && Matches(After) && ASC->RemoveActiveGameplayEffect(Native)
             && Effects.Remove(Limit) && ConsumeEvent(Effects.GetTime(), EEffectChange::Removed, Row.Target, Rows, Limit)
@@ -261,16 +263,16 @@ struct FComparison {
         if (!Impact.Program.Initialize(Rows, {}, Work)) return false;
         auto *ASC = Target.ASC;
         UMythicAttributeSet_Life::SeedHealth(*ASC, Health);
-        ASC->SetNumericAttributeBase(FDefense::GetShieldAttribute(), Reserve);
+        UMythicAttributeSet_Defense::SeedShield(*ASC, Reserve);
         TArray<FGuid> Native;
-        const int32 Limit = UMythicCombatSettings::Get().MaxOwnedShieldCount;
+        Native.Reserve(Count);
         for (const auto &Source : Subjects) {
             const auto Id = ASC->GrantOwnedShield(Source.ASC->GetAvatarActor(), FGuid::NewGuid(), TEXT("Share"), Reserve, Duration);
             if (Id.IsValid()) Native.Add(Id);
         }
-        if (Native.Num() != FMath::Min(Count, Limit) || ASC->GetTotalOwnedShield() != Native.Num() * Reserve) return false;
+        if (Native.Num() != Count || ASC->GetTotalOwnedShield() != Count * Reserve) return false;
         for (const auto &Id : Native) if (!ASC->RemoveOwnedShield(Id)) return false;
-        if (ASC->GetNumericAttribute(FDefense::GetShieldAttribute()) != Reserve) return false;
+        if (ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield() != Reserve) return false;
 
         auto &Effects = Impact.Effects;
         Effects.Reserve(Count, Count);
@@ -344,7 +346,7 @@ struct FComparison {
             Maximum -= Row.Strength[J];
             ShieldLeft -= Row.Remaining[J];
             if (Row.ASC->GetNumericAttribute(FDefense::GetMaxShieldAttribute()) != Maximum || Rows.Values[Capacity].Current != Maximum
-                || Row.ASC->GetNumericAttribute(FDefense::GetShieldAttribute()) != ShieldLeft
+                || Row.ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield() != ShieldLeft
                 || Rows.Values[FBalance::Shield].Current != ShieldLeft) return false;
         }
         return true;

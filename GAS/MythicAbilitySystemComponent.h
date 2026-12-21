@@ -54,10 +54,7 @@ public:
     bool RemoveOwnedShield(FGuid Handle);
     float GetOwnedShieldRemaining(FGuid Handle) const;
     float GetTotalOwnedShield() const;
-    void ReconcileOwnedShields(float ActualShield,float AttributeLoss = 0);
-    void ConsumeOwnedShieldDamage(float Amount, const FGameplayEffectContextHandle& Context);
     void PublishOwnedShieldDamage(const FGameplayEffectContextHandle& Context);
-    void BeginOwnedShieldDamage() { bProcessingShieldDamage = true; }
     FMythicOwnedShieldAbsorbed OnOwnedShieldAbsorbed;
     FMythicOwnedShieldRemoved OnOwnedShieldRemoved;
     FMythicMovementStarted OnAbilityMovementStarted;
@@ -248,16 +245,13 @@ protected:
         FGuid ActivationId;
         FName LocalKey;
         float Remaining = 0;
-        double Expiry = 0;
-        uint64 Sequence = 0;
+        double Expiry = 0.;
         FActiveGameplayEffectHandle MaximumEffect;
-        float RemovalClamp = 0;
     };
     TArray<FOwnedShield> OwnedShields;
     FTimerHandle OwnedShieldTimer;
-    uint64 ShieldSequence = 0;
-    bool bWritingOwnedShield = false;
-    bool bProcessingShieldDamage = false;
+    friend class UMythicAttributeSet_Defense;
+    void SettleShieldLoss(float Before, float After, const FGameplayEffectContextHandle &Context);
     void ScheduleShieldExpiry();
     void ExpireOwnedShields();
     bool RemoveOwnedShieldInternal(FGuid Handle,bool bMaximumAlreadyRemoved);

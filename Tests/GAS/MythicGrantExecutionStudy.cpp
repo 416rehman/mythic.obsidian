@@ -1041,7 +1041,7 @@ struct FTrial : FChain {
         };
         const double Deadline = Clock->GetWorldTime() + Interval();
         UMythicAttributeSet_Life::SeedHealth(*Root, StartingHealth());
-        Root->SetNumericAttributeBase(FDefense::GetShieldAttribute(), 0.f);
+        UMythicAttributeSet_Defense::SeedShield(*Root, 0.f);
         if (!Apply(*Sender, *Root, Incident, 0)) return false;
         if (bDetach && !Sender->GetOwnerActor()->Destroy()) return false;
         Clock->Restore(Deadline, false);
@@ -1128,7 +1128,7 @@ struct FTrial : FChain {
             Native.Components.Add(ASC);
             if (Index == Source) continue;
             UMythicAttributeSet_Life::SeedHealth(*ASC, StartingHealth());
-            ASC->SetNumericAttributeBase(FDefense::GetShieldAttribute(), 0.f);
+            UMythicAttributeSet_Defense::SeedShield(*ASC, 0.f);
         }
         auto *Sender = Native.Components[Source];
         if (!Apply(*Sender, *Native.Components[FirstVictim], Incident, 0)) return false;

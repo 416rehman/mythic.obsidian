@@ -519,18 +519,17 @@ bool FMythicAttributeProvenanceClampReasonsTest::RunTest(const FString &Paramete
     UMythicAttributeSet_Life *Life = NewObject<UMythicAttributeSet_Life>(GetTransientPackage());
     UMythicAttributeSet_Defense *Defense = NewObject<UMythicAttributeSet_Defense>(GetTransientPackage());
     const FGameplayAttribute Critical = UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute();
-    const FGameplayAttribute Shield = UMythicAttributeSet_Defense::GetShieldAttribute();
+    const FGameplayAttribute MaxShield = UMythicAttributeSet_Defense::GetMaxShieldAttribute();
     const FGameplayAttribute MaxHealth = UMythicAttributeSet_Life::GetMaxHealthAttribute();
     const FGameplayAttribute Armor = UMythicAttributeSet_Defense::GetArmorAttribute();
-    const float ShieldCap = Defense->GetMaxShield();
 
     const FProvenanceClampCase Cases[] = {
         {Offense, Critical, 1.7f, 1.0f, TEXT("probability")},
         {Offense, Critical, -0.2f, 0.0f, TEXT("probability")},
         {Offense, Critical, 0.3f, 0.3f, nullptr},
-        {Defense, Shield, ShieldCap + 50.0f, ShieldCap, TEXT("max MaxShield")},
-        {Defense, Shield, -5.0f, 0.0f, TEXT("non-negative")},
-        {Defense, Shield, std::numeric_limits<float>::quiet_NaN(), 0.0f, TEXT("not finite")},
+        {Defense, MaxShield, 50.0f, 50.0f, nullptr},
+        {Defense, MaxShield, -5.0f, 0.0f, TEXT("non-negative")},
+        {Defense, MaxShield, std::numeric_limits<float>::quiet_NaN(), 0.0f, TEXT("not finite")},
         {Life, MaxHealth, 0.25f, 1.0f, TEXT("floor")},
         {Defense, Armor, -3.0f, 0.0f, TEXT("non-negative")},
         {Defense, Armor, 4.0f, 4.0f, nullptr},

@@ -178,7 +178,7 @@ bool Operation(EGameplayModOp::Type Mode, EModifierOp &Out) {
 
 struct FProfile {
     enum ESlot {
-        Maximum, Shield, Armor, Incoming, Damage, ShieldCap, HealthRate, ShieldRate,
+        Maximum, Armor, Incoming, Damage, ShieldCap, HealthRate, ShieldRate,
         StaminaCap, StaminaRate, Movement, LifePerHit, LifePerKill
     };
     struct FConditional {
@@ -200,7 +200,7 @@ struct FProfile {
 
     const UWorld *World = nullptr;
     TArray<TSubclassOf<UGameplayEffect>> Effects;
-    TArray<FGameplayAttribute> Keys{FLife::GetMaxHealthAttribute(), FDefense::GetShieldAttribute(),
+    TArray<FGameplayAttribute> Keys{FLife::GetMaxHealthAttribute(),
         FDefense::GetArmorAttribute(), FDefense::GetIncomingDamageMultiplierAttribute(), FOffense::GetDamagePerHitAttribute(),
         FDefense::GetMaxShieldAttribute(), FDefense::GetHealthRegenRateAttribute(), FDefense::GetShieldRegenRateAttribute(),
         FUtility::GetMaxStaminaAttribute(), FUtility::GetStaminaRegenRateAttribute(),
@@ -519,7 +519,7 @@ struct FProfile {
         Out.MaxHealth = Values[Maximum].Current;
         Out.Health = {bInitialize ? Out.MaxHealth : FMath::Min(Out.Health.Value, Out.MaxHealth), FMath::Max(0.f, Values[HealthRate].Current)};
         Out.MaxShield = Values[ShieldCap].Current;
-        Out.Shield = {bInitialize ? Values[Shield].Current : FMath::Min(Out.Shield.Value, Out.MaxShield), FMath::Max(0.f, Values[ShieldRate].Current)};
+        Out.Shield = {bInitialize ? 0.f : FMath::Min(Out.Shield.Value, Out.MaxShield), FMath::Max(0.f, Values[ShieldRate].Current)};
         Out.MaxStamina = Values[StaminaCap].Current;
         Out.Stamina = {bInitialize ? Out.MaxStamina : FMath::Min(Out.Stamina.Value, Out.MaxStamina), FMath::Max(0.f, Values[StaminaRate].Current)};
         Out.MovementMultiplier = FMath::Max(0.f, Values[Movement].Current);

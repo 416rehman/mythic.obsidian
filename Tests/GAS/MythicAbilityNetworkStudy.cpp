@@ -690,11 +690,11 @@ struct FNativePayments {
             ASC->SetNumericAttributeBase(FLife::GetMaxHealthAttribute(), Setup.StartingHealth);
             UMythicAttributeSet_Life::SeedHealth(*ASC, Setup.StartingHealth);
             ASC->SetNumericAttributeBase(FDefense::GetMaxShieldAttribute(), Setup.StartingShield);
-            ASC->SetNumericAttributeBase(FDefense::GetShieldAttribute(), Setup.StartingShield);
+            UMythicAttributeSet_Defense::SeedShield(*ASC, Setup.StartingShield);
             ASC->SetNumericAttributeBase(FDefense::GetArmorAttribute(), 0.f);
             ASC->SetNumericAttributeBase(FDefense::GetIncomingDamageMultiplierAttribute(), 1.f);
             if (ASC->GetIsReplicated() || ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth() != Setup.StartingHealth
-                || ASC->GetNumericAttribute(FDefense::GetShieldAttribute()) != Setup.StartingShield) return false;
+                || ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield() != Setup.StartingShield) return false;
             Accounts.Add(ASC);
         }
         return true;
@@ -712,7 +712,7 @@ struct FNativePayments {
         Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Amount);
         if (!Sender->ApplyGameplayEffectSpecToTarget(Spec, Target).WasSuccessfullyApplied() || !Hit->ResolvedDamage.bAccepted) return false;
         const float Life = Target->GetSet<UMythicAttributeSet_Life>()->GetHealth();
-        const float Guard = Target->GetNumericAttribute(FDefense::GetShieldAttribute());
+        const float Guard = Target->GetSet<UMythicAttributeSet_Defense>()->GetShield();
         if (!FMath::IsNearlyEqual(Hit->ResolvedDamage.HealthLost, Balance.GetHealth() - Life, UE_KINDA_SMALL_NUMBER)
             || !FMath::IsNearlyEqual(Hit->ResolvedDamage.ShieldAbsorbed, Balance.GetShield() - Guard, UE_KINDA_SMALL_NUMBER)) return false;
         Balance.Values[MythicPaymentStudy::FBalance::Shield] = {Guard, Guard};

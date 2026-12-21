@@ -4,6 +4,7 @@
 #include "UObject/UObjectIterator.h"
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "Stats/MythicStatCategoryDefinition.h"
@@ -103,6 +104,7 @@ bool FMythicStatRosterTest::RunTest(const FString& Parameters) {
 
     const FGameplayAttribute Capacities[]{
         UMythicAttributeSet_Utility::GetMaxStaminaAttribute(),
+        UMythicAttributeSet_Defense::GetMaxShieldAttribute(),
         UMythicAttributeSet_Life::GetMaxHealthAttribute()
     };
     for (const auto &Capacity : Capacities) {
@@ -111,12 +113,14 @@ bool FMythicStatRosterTest::RunTest(const FString& Parameters) {
                       Balance && Balance->IsResourceBalance() && !Balance->bCanBeAffixTarget
                           && Registry.FindStat(Balance->StatTag) == Balance)) return false;
     }
-    const auto &Adjustment = UMythicAttributeSet_Life::GetHealthChangeAttribute();
-    const auto *Field = Adjustment.GetUProperty();
-    TestTrue(TEXT("a direct adjustment cannot become a second saved balance"),
-             Field && Field->HasAnyPropertyFlags(CPF_Transient) && !Field->HasAnyPropertyFlags(CPF_Net));
-    TestNull(TEXT("a direct adjustment is not a gear stat"), Registry.FindStat(Adjustment));
-    TestEqual(TEXT("the adjustment has a single input"), Attributes.RemoveSingle(Adjustment), 1);
+    for (const auto &Adjustment : {UMythicAttributeSet_Life::GetHealthChangeAttribute(),
+                                   UMythicAttributeSet_Defense::GetShieldChangeAttribute()}) {
+        const auto *Field = Adjustment.GetUProperty();
+        TestTrue(TEXT("a direct adjustment cannot become a second saved balance"),
+                 Field && Field->HasAnyPropertyFlags(CPF_Transient) && !Field->HasAnyPropertyFlags(CPF_Net));
+        TestNull(TEXT("a direct adjustment is not a gear stat"), Registry.FindStat(Adjustment));
+        TestEqual(TEXT("the adjustment has a single input"), Attributes.RemoveSingle(Adjustment), 1);
+    }
     TestEqual(TEXT("each stored attribute and each Mass balance has one stat"), Stats.Num(), Attributes.Num() + int32(UE_ARRAY_COUNT(Capacities)));
     const auto CheckInternalStat = [&](const FGameplayAttribute& Attribute) {
         const auto* Stat = Registry.FindStat(Attribute);

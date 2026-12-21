@@ -66,7 +66,8 @@ void UMythicAbilitySystemComponent::StopVitalRates(const UMythicLifeComponent &O
     }
     if (auto *Set = const_cast<UMythicAttributeSet_Defense *>(GetSet<UMythicAttributeSet_Defense>())) {
         Set->VitalOwner.Reset();
-        Set->VitalRate = {};
+        const auto Final = Bound->GetShieldSample();
+        if (Final.PerSecond != 0.f) Bound->PublishShield({0., Set->GetShield(), 0.f, Final.Maximum});
     }
     if (auto *Set = const_cast<UMythicAttributeSet_Utility *>(GetSet<UMythicAttributeSet_Utility>())) {
         Set->VitalOwner.Reset();
@@ -99,8 +100,10 @@ UMythicAbilitySystemComponent::FVitalGauge UMythicAbilitySystemComponent::ReadVi
         }
         break;
     case EMythicVital::Shield:
-        if (auto *Set = const_cast<UMythicAttributeSet_Defense *>(GetSet<UMythicAttributeSet_Defense>())) {
-            return {&Set->VitalRate, &Set->GetShieldAttribute(), Set->Shield.GetCurrentValue(), Set->GetMaxShield(), Set->GetShieldRegenRate()};
+        if (const auto *Set = GetSet<UMythicAttributeSet_Defense>()) {
+            auto Sample = Set->GetShieldSample();
+            Sample.Maximum = Set->GetMaxShield();
+            return {Sample, Set->GetShieldRegenRate()};
         }
         break;
     case EMythicVital::Stamina:
@@ -129,10 +132,13 @@ UMythicAbilitySystemComponent::FVitalGauge UMythicAbilitySystemComponent::ReadVi
 }
 
 bool UMythicAbilitySystemComponent::HasActiveVitalRates() const {
-    const auto *Defense = GetSet<UMythicAttributeSet_Defense>();
     const auto *Owner = VitalOwner.Get();
-    return (Defense && Defense->GetVitalRate().PerSecond != 0.f)
-        || (Owner && (Owner->GetHealthSample().PerSecond != 0.f || Owner->GetStaminaSample().PerSecond != 0.f));
+    if (Owner) {
+        return Owner->GetHealthSample().PerSecond != 0.f || Owner->GetShieldSample().PerSecond != 0.f
+            || Owner->GetStaminaSample().PerSecond != 0.f;
+    }
+    const auto *Defense = GetSet<UMythicAttributeSet_Defense>();
+    return Defense && Defense->GetShieldSample().PerSecond != 0.f;
 }
 
 void UMythicAbilitySystemComponent::RefreshVital(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum,
@@ -192,7 +198,6 @@ void UMythicAbilitySystemComponent::RefreshVital(EMythicVital Vital, bool bSampl
         }
     }
     if ((Target - Balance.Value) * Rate <= 0.f || !FMath::IsFinite(Rate)) Rate = 0.f;
-    const bool bChanged = Balance.PerSecond != Rate;
     auto &Crossing = VitalCrossing[static_cast<int32>(Vital)];
     Balance.PerSecond = Rate;
     Balance.WrittenAt = Rate != 0.f ? Now : 0.;
@@ -208,7 +213,7 @@ void UMythicAbilitySystemComponent::RefreshVital(EMythicVital Vital, bool bSampl
     if (!bCommittingVitals) ArmVitalDeadline();
     if (Vital == EMythicVital::Health) Owner->PublishHealth(Balance, Context);
     else if (Vital == EMythicVital::Stamina) Owner->PublishStamina(Balance);
-    else if (bChanged && !bMetabolism) OnVitalRateChanged.Broadcast();
+    else if (Vital == EMythicVital::Shield) Owner->PublishShield(Balance, Context);
 }
 
 void UMythicAbilitySystemComponent::ArmVitalDeadline() {
@@ -242,7 +247,7 @@ void UMythicAbilitySystemComponent::CommitVitalCrossings() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicASC_CommitVitalCrossings);
     const double Now = UMythicClockSubsystem::Now(*GetWorld());
     TOptional<FGameplayEffectSpec> Spec;
-    TOptional<float> Health, Stamina;
+    TOptional<float> Health, Shield, Stamina;
     double FirstNeed = Now;
     for (int32 Index = 0; Index < static_cast<int32>(EMythicVital::Count); ++Index) {
         auto &Crossing = VitalCrossing[Index];
@@ -259,6 +264,8 @@ void UMythicAbilitySystemComponent::CommitVitalCrossings() {
                 Spec->SetSetByCallerMagnitude(Gauge.Attribute->GetUProperty()->GetFName(), Settled);
             } else if (Index == static_cast<int32>(EMythicVital::Health)) {
                 Health = Settled;
+            } else if (Index == static_cast<int32>(EMythicVital::Shield)) {
+                Shield = Settled;
             } else {
                 Stamina = Settled;
             }
@@ -271,10 +278,11 @@ void UMythicAbilitySystemComponent::CommitVitalCrossings() {
         if (!Spec) Spec.Emplace(GetDefault<UMythicGE_VitalBoundary>(), MakeEffectContext(), 1.f);
         Needs->AppendExposure(Spec.GetValue());
     }
-    if (Spec || Health || Stamina) {
+    if (Spec || Health || Shield || Stamina) {
         TGuardValue<bool> Committing(bCommittingVitals, true);
         if (Spec && bSurvivalBound && FirstNeed < Now) AdjustRecovery(Health, Stamina, FirstNeed, Now);
         if (Health) RefreshVital(EMythicVital::Health, true, {}, Health);
+        if (Shield) RefreshVital(EMythicVital::Shield, true, {}, Shield);
         if (Stamina) RefreshVital(EMythicVital::Stamina, true, {}, Stamina);
         if (Spec && VitalOwner.IsValid()) {
             ApplyGameplayEffectSpecToSelf(Spec.GetValue());

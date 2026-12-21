@@ -69,6 +69,7 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Health")
     float GetHealth() const;
     FMassAbilityResourceSample GetHealthSample() const;
+    FMassAbilityResourceSample GetShieldSample() const;
 
     /** Accepted strikes against this life, used when grading its remains. */
     int32 GetStrikeCount() const { return StrikesTaken; }
@@ -359,15 +360,22 @@ protected:
     UFUNCTION()
     void OnRep_HealthSample(const FMassAbilityResourceSample &Previous);
 
+    friend class UMythicAttributeSet_Defense;
+    bool CommitShield(float Value, const FGameplayEffectContextHandle &Context = {});
+    void PublishShield(const FMassAbilityResourceSample &Sample, const FGameplayEffectContextHandle &Context = {});
+
+    UPROPERTY(ReplicatedUsing=OnRep_OwnerVitals)
+    FMassAbilityResourceSample Shield;
+
     bool CommitStamina(float Value);
     void PublishStamina(const FMassAbilityResourceSample &Sample);
 
     // Also holds the joining player's balance until the grid registers the new body.
-    UPROPERTY(ReplicatedUsing=OnRep_Stamina)
+    UPROPERTY(ReplicatedUsing=OnRep_OwnerVitals)
     FMassAbilityResourceSample Stamina;
 
     UFUNCTION()
-    void OnRep_Stamina();
+    void OnRep_OwnerVitals();
 
     void HandleBleedOutDeadline();
     void HandleMovementSampleDeadline();

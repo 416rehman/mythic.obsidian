@@ -17,6 +17,8 @@
 #include "GAS/MythicTags_GAS.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GameplayEffectAggregator.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -60,13 +62,53 @@ UMythicAttributeSet_Defense::UMythicAttributeSet_Defense() {
     InitPoise(GetDefault<UMythicCombatSettings>()->BasePoise);
 }
 
-TConstArrayView<FMythicBoundedAttributePair>
-UMythicAttributeSet_Defense::GetBoundedAttributePairs() const {
-    static const FMythicBoundedAttributePair Pairs[] = {
-        {GetShieldAttribute(), GetMaxShieldAttribute(), 0.0f, 0.0f,
-         EMythicAttributeBaseOverflowPolicy::Discard}
-    };
-    return Pairs;
+FMassAbilityResourceSample UMythicAttributeSet_Defense::GetShieldSample() const {
+    if (const auto *Body = ShieldBody.Get()) return Body->GetShieldSample();
+    FMassAbilityResourceSample Sample;
+    Sample.Maximum = GetMaxShield();
+#if WITH_DEV_AUTOMATION_TESTS
+    Sample.Value = UnboundTestShield;
+#endif
+    return Sample;
+}
+
+float UMythicAttributeSet_Defense::GetShield() const {
+    const auto Sample = GetShieldSample();
+    return Sample.PerSecond != 0.f ? Sample.Read(UMythicClockSubsystem::Now(*GetWorld())) : Sample.Value;
+}
+
+bool UMythicAttributeSet_Defense::SetShield(float Value, const FGameplayEffectContextHandle &Context) {
+    if (auto *Body = ShieldBody.Get()) return Body->CommitShield(Value, Context);
+#if WITH_DEV_AUTOMATION_TESTS
+    if (!FMath::IsFinite(Value)) return false;
+    const float Before = UnboundTestShield;
+    UnboundTestShield = FMath::Clamp(Value, 0.f, GetMaxShield());
+    if (Before > UnboundTestShield) {
+        if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetOwningAbilitySystemComponent())) {
+            ASC->SettleShieldLoss(Before, UnboundTestShield, Context);
+        }
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+void UMythicAttributeSet_Defense::SeedShield(UAbilitySystemComponent &System, float Value, const FGameplayEffectContextHandle &Context) {
+    auto *Defense = const_cast<UMythicAttributeSet_Defense *>(System.GetSet<UMythicAttributeSet_Defense>());
+    check(Defense);
+    Defense->SetShield(Value, Context);
+}
+#endif
+
+TConstArrayView<FGameplayAttribute> UMythicAttributeSet_Defense::GetStateAttributes() const {
+    static const TArray<FGameplayAttribute> State = [] {
+        TArray<FGameplayAttribute> Keys{GetShieldChangeAttribute()};
+        Keys.Append(GetBuildupAttributes());
+        return Keys;
+    }();
+    return State;
 }
 
 TConstArrayView<FGameplayAttribute>
@@ -74,21 +116,15 @@ UMythicAttributeSet_Defense::GetBuildupAttributes() {
     return UMythicStatusRegistry::BuildupAttributes();
 }
 
-void UMythicAttributeSet_Defense::PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) {
-    Super::PreAttributeChange(Attribute, NewValue);
-
-    if (Attribute == GetShieldAttribute()) {
-        ShieldBeforeChange = GetShield();
-    }
-}
-
 FMythicAttributeLimits UMythicAttributeSet_Defense::GetFixedLimits(const FGameplayAttribute &Attribute) const {
+    if (Attribute == GetMaxShieldAttribute()) return {TEXT("non-negative"), 0.f, MAX_flt, true, 0.f};
     if (Attribute == GetDodgeChanceAttribute()) return {TEXT("probability"), 0.f, 1.f};
     if (Attribute == GetDecreasedDamageFromEnemiesUnderStatusEffectsAttribute()
         || UMythicStatusRegistry::ProcAttributes(EGameplayEffectAttributeCaptureSource::Target).Contains(Attribute)) {
         return {TEXT("fraction"), 0.f, 1.f};
     }
-    if (GetBuildupAttributes().Contains(Attribute) || Attribute == GetArmorAttribute() || Attribute == GetPoiseAttribute()
+    if (GetBuildupAttributes().Contains(Attribute)
+        || Attribute == GetArmorAttribute() || Attribute == GetPoiseAttribute()
         || Attribute == GetIncomingDamageMultiplierAttribute() || Attribute == GetFallDamageTakenAttribute()) {
         return {TEXT("non-negative")};
     }
@@ -96,12 +132,15 @@ FMythicAttributeLimits UMythicAttributeSet_Defense::GetFixedLimits(const FGamepl
 }
 
 void UMythicAttributeSet_Defense::PostAttributeChange(const FGameplayAttribute& Attribute,float OldValue,float NewValue) {
-    if (Attribute == GetShieldAttribute()) VitalChanged(EMythicVital::Shield, true);
-    else if (Attribute == GetMaxShieldAttribute()) VitalChanged(EMythicVital::Shield, false, OldValue);
+    if (Attribute == GetMaxShieldAttribute()) {
+#if WITH_DEV_AUTOMATION_TESTS
+        if (!ShieldBody.IsValid() && UnboundTestShield > NewValue) SetShield(NewValue);
+#endif
+        VitalChanged(EMythicVital::Shield, false, OldValue);
+    }
     else if (Attribute == GetShieldRegenRateAttribute()) VitalChanged(EMythicVital::Shield, false);
     else if (Attribute == GetHealthRegenRateAttribute()) VitalChanged(EMythicVital::Health, false);
     Super::PostAttributeChange(Attribute, OldValue, NewValue);
-    if (Attribute == GetShieldAttribute()) if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetOwningAbilitySystemComponent())) ASC->ReconcileOwnedShields(NewValue,FMath::Max(0.0f,OldValue-NewValue));
 }
 
 bool UMythicAttributeSet_Defense::PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) {
@@ -117,7 +156,12 @@ bool UMythicAttributeSet_Defense::PreGameplayEffectExecute(FGameplayEffectModCal
             || bBreakingPoise || Data.Target.HasMatchingGameplayTag(GAS_BUFF_POISE_GRACE)
             || Data.Target.HasMatchingGameplayTag(GAS_STATE_DOWNED) || Data.Target.HasMatchingGameplayTag(GAS_STATE_DEAD)) return false;
     }
-    if (BuildupHandle && Modifier.ModifierOp == EGameplayModOp::Additive && Modifier.Attribute != GetShieldAttribute()) {
+    if (Modifier.Attribute == GetShieldChangeAttribute()) {
+        if (!Data.Target.IsOwnerActorAuthoritative() || !FMath::IsFinite(Modifier.Magnitude)) return false;
+        return !UMythicAttributeSet_Life::ModifierLowersPool(Modifier, GetShield())
+            || FMythicHarmScope::Allows(Data.EffectSpec, Data.EffectSpec.GetContext().GetOriginalInstigator(), Data.Target.GetAvatarActor());
+    }
+    if (BuildupHandle && Modifier.ModifierOp == EGameplayModOp::Additive) {
         const int32 Index = GetBuildupAttributes().IndexOfByKey(Modifier.Attribute);
         if (Index != INDEX_NONE && BuildupEndsAt[Index] > 0.) {
             // Settle elapsed decay inside the incoming hit so observers see a single change.
@@ -125,41 +169,20 @@ bool UMythicAttributeSet_Defense::PreGameplayEffectExecute(FGameplayEffectModCal
             Modifier.Magnitude += ReadBuildupAt(Index, Now) - Modifier.Attribute.GetNumericValue(this);
         }
     }
-    if (UMythicGE_RestoreCondition::IsNeutralWrite(Data)) return true;
-    // Same veto as Life: a shield drain from a source the session rules refuse never lands.
-    if (Data.EvaluatedData.Attribute == GetShieldAttribute()
-        && UMythicAttributeSet_Life::ModifierLowersPool(Data.EvaluatedData, GetShield())) {
-        const UAbilitySystemComponent *ASC = GetOwningAbilitySystemComponent();
-        if (ASC && ASC->IsOwnerActorAuthoritative()
-            && !FMythicHarmScope::Allows(Data.EffectSpec, Data.EffectSpec.GetContext().GetOriginalInstigator(), ASC->GetAvatarActor())) {
-            return false;
-        }
-    }
-    if (Modifier.Attribute == GetShieldAttribute() && Modifier.ModifierOp == EGameplayModOp::Additive) {
-        Modifier.Magnitude += GetShield() - Shield.GetCurrentValue();
-    }
     return true;
 }
 
 void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) {
     Super::PostGameplayEffectExecute(Data);
     const bool bRestoring = UMythicGE_RestoreCondition::IsNeutralWrite(Data);
-    if (Data.EvaluatedData.Attribute == GetShieldAttribute()) {
-        if (bRestoring) return;
-        const float Absorbed = ShieldBeforeChange - GetShield();
-        if (auto* MythicASC=Cast<UMythicAbilitySystemComponent>(GetOwningAbilitySystemComponent()))
-            MythicASC->ConsumeOwnedShieldDamage(FMath::Max(0.0f,Absorbed),Data.EffectSpec.GetContext());
-        if (Absorbed > 0.0f) {
-            const UAbilitySystemComponent *ASC = GetOwningAbilitySystemComponent();
-            const APawn *Avatar = ASC ? Cast<APawn>(ASC->GetAvatarActor()) : nullptr;
-            const bool bBroke = GetShield() <= 0.0f && ShieldBeforeChange > 0.0f;
-            if (bBroke && ASC && ASC->IsOwnerActorAuthoritative()) {
-                if (AMythicPlayerController *PC = Avatar ? Cast<AMythicPlayerController>(Avatar->GetController()) : nullptr) {
-                    // Exact shield magnitudes travel through the bounded resolved-combat-text batch. This rare reliable
-                    // RPC is retained only for the shield-break callout.
-                    PC->ClientShowShieldBroken();
-                }
-            }
+    const auto &Mod = Data.EvaluatedData;
+    if (Mod.Attribute == GetShieldChangeAttribute()) {
+        SetShieldChange(0.f);
+        const float Before = GetShield();
+        const float Result = FAggregator::StaticExecModOnBaseValue(Before, Mod.ModifierOp, Mod.Magnitude);
+        if (SetShield(Result, Data.EffectSpec.GetContext()) && Before > 0.f && Result <= 0.f) {
+            const auto *Pawn = Cast<APawn>(Data.Target.GetAvatarActor());
+            if (auto *PC = Pawn ? Cast<AMythicPlayerController>(Pawn->GetController()) : nullptr) PC->ClientShowShieldBroken();
         }
         return;
     }
@@ -427,10 +450,6 @@ void UMythicAttributeSet_Defense::OnRep_MaxShield(const FGameplayAttributeData &
     GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, MaxShield, OldMaxShield);
 }
 
-void UMythicAttributeSet_Defense::OnRep_Shield(const FGameplayAttributeData &OldShield) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, Shield, OldShield);
-}
-
 void UMythicAttributeSet_Defense::OnRep_ShieldRegenRate(const FGameplayAttributeData &OldShieldRegenRate) {
     GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, ShieldRegenRate, OldShieldRegenRate);
 }
@@ -482,8 +501,6 @@ void UMythicAttributeSet_Defense::GetLifetimeReplicatedProps(TArray<FLifetimePro
                                    REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, HealthRegenRate, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, MaxShield, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION(UMythicAttributeSet_Defense, VitalRate, COND_OwnerOnly);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, Shield, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, ShieldRegenRate, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, LifePerHit, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, LifePerKill, COND_OwnerOnly, REPNOTIFY_Always);
@@ -577,5 +594,5 @@ void UMythicAttributeSet_Defense::ResetCcAndBuildupState() {
     for (const FGameplayAttribute &Attribute : GetBuildupAttributes()) {
         ASC->SetNumericAttributeBase(Attribute, 0.0f);
     }
-    ASC->SetNumericAttributeBase(GetShieldAttribute(), 0.0f);
+    SetShield(0.f);
 }

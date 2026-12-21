@@ -416,7 +416,7 @@ void UMythicAbilitySystemComponent::NotifyAttributeChangedForPressure(
         || Attribute == UMythicAttributeSet_Life::GetDamageAttribute()
         || Attribute == UMythicAttributeSet_Life::GetHealingAttribute()
         || Attribute == UMythicAttributeSet_Life::GetEncounterStrainAttribute()
-        || Attribute == UMythicAttributeSet_Defense::GetShieldAttribute()
+        || Attribute == UMythicAttributeSet_Defense::GetShieldChangeAttribute()
         || Attribute == UMythicAttributeSet_Survival::GetNourishmentAttribute()
         || Attribute == UMythicAttributeSet_Survival::GetHydrationAttribute()
         || Attribute == UMythicAttributeSet_Survival::GetWarmthAttribute()
