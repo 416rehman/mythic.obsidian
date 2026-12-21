@@ -105,10 +105,8 @@ void CheckWornTalents(FAutomationTestBase &Test, UAbilitySystemComponent &ASC,
         for (const auto &Spec : ASC.GetActivatableAbilities()) {
             if (Spec.SourceObject.Get() == Source) ++Grants;
         }
-        Test.TestEqual(TEXT("GAS grants match each current item's rolled talents"), Grants, bGranted ? Talents.Num() : 0);
-        for (const auto &Talent : Talents) {
-            Test.TestEqual(TEXT("talent's grant handle follows its host"), Talent.AbilitySpec.Handle.IsValid(), bGranted);
-        }
+        Test.TestEqual(TEXT("Item talents need no GAS abilities"), Grants, 0);
+        Test.TestEqual(TEXT("The item listens only while wearable"), Source->CountListeners(ASC), bGranted ? Talents.Num() : 0);
     }
     Test.TestTrue(TEXT("profile exercises real rolled talents"), Rolled > 0);
 }

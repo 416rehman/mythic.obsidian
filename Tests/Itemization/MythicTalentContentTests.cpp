@@ -98,11 +98,12 @@ bool FMythicTalentContentTest::RunTest(const FString &Parameters) {
                 continue;
             }
             const UMythicGA_Triggered *Proc = Cast<UMythicGA_Triggered>(Talent->AbilityDef.Ability->GetDefaultObject());
-            if (!Proc) {
-                continue;
-            }
+            if (!TestTrue(*FString::Printf(TEXT("%s has rules for both players and NPCs"), *TalentName),
+                    Proc && !Proc->Triggers.IsEmpty())) continue;
             for (int32 ClauseIndex = 0; ClauseIndex < Proc->Triggers.Num(); ++ClauseIndex) {
                 const FMythicTriggerSpec &Spec = Proc->Triggers[ClauseIndex];
+                TestTrue(*FString::Printf(TEXT("%s clause %d can run without a granted ability"),
+                                          *TalentName, ClauseIndex), Spec.CanApplyToMass());
                 if (Spec.StatusToApply.IsValid()) {
                     TestTrue(*FString::Printf(TEXT("%s clause %d names a status the registry can apply"),
                                               *TalentName, ClauseIndex),

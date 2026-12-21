@@ -583,9 +583,11 @@ bool FAbilityTalentDurationTest::RunTest(const FString&) {
     auto* Spec=ASC->FindAbilitySpecFromHandle(Handle);
     auto* Talent=Spec ? Cast<UMythicGA_Triggered>(Spec->GetPrimaryInstance()):nullptr;
     if (!TestNotNull(TEXT("talent has an instanced event listener"),Talent)) return false;
-    auto& Clause=Talent->Triggers[0]; Clause.Target=EMythicTriggerTarget::Self;
-    Clause.StatusToApply=Slow->StatusType; Clause.Chance=1; Clause.Duration=1.25f;
-    ASC->TryActivateAbility(Handle);
+    auto& Clause = Talent->Triggers[0];
+    Clause.EffectToApply = nullptr;
+    Clause.StatusToApply = Slow->StatusType;
+    Clause.Duration = 1.25f;
+    if (!TestTrue(TEXT("A status-only trigger activates"), ASC->TryActivateAbility(Handle))) return false;
     FGameplayEventData Event; Event.EventTag=GAS_EVENT_KILL; Event.Instigator=Player;
     Event.ContextHandle=ASC->MakeEffectContext();
     auto* Parent=FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle);

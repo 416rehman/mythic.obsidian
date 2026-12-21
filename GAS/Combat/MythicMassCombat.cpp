@@ -1344,7 +1344,7 @@ void React(UMythicLivingWorldSubsystem &Living, FMassEntityManager &Manager, FCo
                 }
                 return Actor && UMythicStatusRegistry::ApplyFromMass(*Actor, Source, Rule.StatusToApply, Duration, Event.Key, ResistRoll);
             };
-            Talent.State.Fire(Index, Rule, Talent.Rolls[Index], Event, Apply);
+            Talent.State.Fire(Index, Rule, Event, Apply);
         }
     }
 }

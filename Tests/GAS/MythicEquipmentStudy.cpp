@@ -173,9 +173,15 @@ bool Stow(UMythicInventoryComponent &Inventory, UMythicItemInstance &Item) {
 }
 
 int32 Listeners(UAbilitySystemComponent &ASC, const UTalentFragment *Source = nullptr) {
+    if (Source) return Source->CountListeners(ASC);
+    const auto *Husk = Cast<AMythicNpcHusk>(ASC.GetOwnerActor());
+    auto *Inventory = Husk ? Husk->GetEquipmentInventory() : nullptr;
+    if (!Inventory) return 0;
     int32 Count = 0;
-    for (const auto &Spec : ASC.GetActivatableAbilities()) {
-        if ((!Source || Spec.SourceObject.Get() == Source) && Spec.IsActive() && Spec.Ability->IsA<UMythicGA_Triggered>()) ++Count;
+    for (int32 Slot = 0; Slot < Inventory->GetNumSlots(); ++Slot) {
+        const auto *Item = Inventory->GetItem(Slot);
+        const auto *Talents = Item ? Item->GetFragment<UTalentFragment>() : nullptr;
+        if (Talents) Count += Talents->CountListeners(ASC);
     }
     return Count;
 }
@@ -195,15 +201,15 @@ struct FExpectedTalent {
     float Radius;
     int32 MaxTargets;
 
-    void Read(FGuid Id, const FMythicTriggerSpec &Rule, const UMythicGA_Triggered &Native) {
+    void Read(FGuid Id, const FMythicTriggerSpec &Rule, const FTalentSpec &Copy) {
         Listener = Id;
         Event = Rule.TriggerEvent;
         Status = Rule.StatusToApply;
         bSelf = Rule.Target == EMythicTriggerTarget::Self;
         Interval = FMath::Max<int32>(1, Rule.EveryNthEvent);
-        Magnitude = Native.ResolveRolledValue(Rule.MagnitudeParameter, Rule.Magnitude);
-        Duration = Native.ResolveRolledValue(Rule.DurationParameter, Rule.Duration);
-        Radius = Native.ResolveRolledValue(Rule.RadiusParameter, Rule.Radius);
+        Magnitude = Copy.Resolve(Rule.MagnitudeParameter, Rule.Magnitude);
+        Duration = Copy.Resolve(Rule.DurationParameter, Rule.Duration);
+        Radius = Copy.Resolve(Rule.RadiusParameter, Rule.Radius);
         MaxTargets = Rule.MaxTargets;
 
         const auto &Gate = Rule.Condition;
@@ -305,11 +311,11 @@ struct FTalentTransfer {
         Item = Gear.GetItemInstanceGuid();
         const FAbilitySetSource Slot{Item, Set.Get()};
         if (!Item.IsValid() || !Gear.CanApplyWornEffects()) return false;
-        for (const auto &Copy : Talents.TalentRuntimeReplicatedData.RolledTalents) {
-            const auto *Spec = ASC.FindAbilitySpecFromHandle(Copy.AbilitySpec.Handle);
-            const auto *Native = Spec ? Cast<UMythicGA_Triggered>(Spec->GetPrimaryInstance()) : nullptr;
+        const auto &Copies = Talents.TalentRuntimeReplicatedData.RolledTalents;
+        if (Talents.CountListeners(ASC) != Copies.Num() || !Talents.TalentRuntimeServerOnlyData.CustomAbilities.IsEmpty()) return false;
+        for (const auto &Copy : Copies) {
             const auto *Def = Copy.TalentDef.Get();
-            if (!Def || !Native || !Spec->IsActive() || Spec->SourceObject.Get() != &Talents) return false;
+            if (!Def) return false;
             const auto &Grant = Def->AbilityDef;
             const auto *Rule = FMythicReactionProjection::SingleRule(Grant, Error);
             FMythicReactionProjection Projected;
@@ -323,7 +329,7 @@ struct FTalentTransfer {
             auto *Listener = NewObject<UMassAbilityReaction>(Set.Get());
             Listener->Reaction = MoveTemp(Projected.Reaction);
             Set->Reactions.Add(Key, Listener);
-            Expected.AddDefaulted_GetRef().Read(Slot.ListenerId(Key), *Rule, *Native);
+            Expected.AddDefaulted_GetRef().Read(Slot.ListenerId(Key), *Rule, Copy);
             FTimespan Cooldown;
             if (!FMassAbilityAmount::ReadTime(Rule->InternalCooldown, Cooldown)) return false;
             Delay = FMath::Max(Delay, Cooldown);

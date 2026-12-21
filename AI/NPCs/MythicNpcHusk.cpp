@@ -19,6 +19,9 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
+#include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
+#include "Itemization/Inventory/MythicInventoryComponent.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
 #include "Mass/MythicNpcAgent.h"
 #include "MassEntitySubsystem.h"
 #include "Replication/MythicNpcReplication.h"
@@ -160,6 +163,13 @@ bool AMythicNpcHusk::CanRelease() const {
     if (!Combat.bReady || ASC->IsConditionTransitionActive() || Life->IsDowned()) return false;
     const auto *Brain = GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>();
     if (Brain && Brain->GetEngagements().Holds(Data.EntityId)) return false;
+    if (auto *Inventory = GetEquipmentInventory()) {
+        for (int32 Slot = 0; Slot < Inventory->GetNumSlots(); ++Slot) {
+            const auto *Item = Inventory->GetItem(Slot);
+            const auto *Talents = Item ? Item->GetFragment<UTalentFragment>() : nullptr;
+            if (Talents && !Talents->CanArchiveTalents()) return false;
+        }
+    }
     return !ASC->GetActivatableAbilities().ContainsByPredicate([](const FGameplayAbilitySpec &Spec) {
         if (!Spec.IsActive()) return false;
         const auto *Listener = Cast<UMythicGA_Triggered>(Spec.GetPrimaryInstance());

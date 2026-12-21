@@ -2,12 +2,15 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "UObject/StrongObjectPtr.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "GAS/Abilities/MythicAbilityRollSource.h"
 #include "Itemization/Inventory/Fragments/ItemFragment.h"
 #include "TalentFragment.generated.h"
 
 class UMythicLootSettings;
+class UAbilitySystemComponent;
+struct FMythicTriggerState;
 
 UCLASS(Blueprintable, BlueprintType)
 class UTalentPool : public UDataAsset {
@@ -66,6 +69,7 @@ struct FTalentRuntimeClientOnlyData {
 USTRUCT(BlueprintType)
 struct FTalentRuntimeServerOnlyData {
     GENERATED_BODY()
+    TMap<int32, FGameplayAbilitySpecHandle> CustomAbilities;
 };
 
 USTRUCT(Blueprintable, BlueprintType)
@@ -143,6 +147,8 @@ public:
     }
 
     void RefreshWornTalents();
+    int32 CountListeners(const UAbilitySystemComponent &Owner) const;
+    bool CanArchiveTalents() const;
     FTalentSpec *FindTalent(FGameplayAbilitySpecHandle Handle);
 
     virtual bool GetRolledAbilityValue(const FGameplayAbilitySpecHandle &Handle, const FGameplayTag &Parameter, float &OutValue) const override;
@@ -164,5 +170,18 @@ private:
     friend struct FMythicItemRoll;
     bool RollTalents(EItemRarity Rarity, const FGameplayTagContainer &TypeProbe, FRandomStream &Rng, TArray<FTalentSpec> &Out) const;
     void ReconcileTalents(bool bWorn);
+    void Listen(UAbilitySystemComponent &Owner, FGuid ItemId);
+    void StopListening();
+    void OnTalentEvent(const FGameplayEventData *Payload, FGameplayTag Event, uint64 Version);
+
+    struct FListener {
+        int32 Index;
+        TStrongObjectPtr<UTalentDefinition> Definition;
+        TSharedPtr<FMythicTriggerState> State;
+    };
+    TArray<FListener> Listeners;
+    TMap<FGameplayTag, FDelegateHandle> Events;
+    TWeakObjectPtr<UAbilitySystemComponent> ListeningTo;
+    uint64 ListenerVersion = 0;
     bool bLoadingDefinitions = false;
 };

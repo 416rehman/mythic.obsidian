@@ -30,6 +30,9 @@ bool FMythicTriggerState::Bind(const UMythicGA_Triggered &Ability, FGuid Item, c
     Branch = GetTypeHash(Path);
     if (Item.IsValid()) Branch = HashCombine(Branch, GetTypeHash(Item));
     const auto &Rules = Ability.Triggers;
+    const auto Value = [&](FGameplayTag Parameter, float Default) {
+        return SavedTalent ? SavedTalent->Resolve(Parameter, Default) : Ability.ResolveRolledValue(Parameter, Default);
+    };
     Listeners.Reserve(Rules.Num());
     Grants.Reserve(Rules.Num());
     for (const auto &Rule : Rules) {
@@ -38,7 +41,9 @@ bool FMythicTriggerState::Bind(const UMythicGA_Triggered &Ability, FGuid Item, c
         if (!Event.IsValid() || Rule.MaxTargets < 0 || !UMythicGA_Triggered::HasPayload(Rule)) return false;
         const auto Handle = Grants.Give(Event);
         if (!Handle.IsValid()) return false;
-        Listeners.Add({Event, Handle});
+        const float Seconds = Value(Rule.DurationParameter, Rule.Duration);
+        Listeners.Add({Event, Handle, {Value(Rule.ChanceParameter, Rule.Chance), Value(Rule.RadiusParameter, Rule.Radius),
+            FMath::IsFinite(Seconds) && Seconds > 0.f ? Seconds : 0.f}});
         if (!SavedTalent || !SavedTalent->Progress.IsValidIndex(Index)) continue;
         const auto &Prior = SavedTalent->Progress[Index];
         if (Prior.Event == Event && !Grants.Restore(Handle, Event, {Prior.ReadyAt, Prior.Count})) return false;
@@ -58,11 +63,12 @@ bool FMythicTriggerState::Save(FTalentSpec &Talent) const {
     return true;
 }
 
-bool FMythicTriggerState::Fire(int32 Index, const FMythicTriggerSpec &Rule, const FMythicTriggerRoll &Amounts,
+bool FMythicTriggerState::Fire(int32 Index, const FMythicTriggerSpec &Rule,
         const FMythicTriggerEvent &Event, TFunctionRef<bool(FMythicCombatQueryHit &, float, uint32, float, const FMythicReactionPath &)> Apply) {
     using namespace UE::MassAbilities;
     if (Rule.TriggerEvent != Event.Tag || !Event.Key.IsValid() || !Listeners.IsValidIndex(Index)
         || !FMath::IsFinite(Rule.InternalCooldown) || Rule.InternalCooldown < 0.f) return false;
+    const auto &Amounts = Listeners[Index].Amounts;
     const auto &Owner = Event.Owner;
     const auto &Other = Event.Other;
     const FMythicReactionStep Step{Owner.Contact.EntityId, Other.Contact.EntityId,

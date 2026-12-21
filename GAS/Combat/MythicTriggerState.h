@@ -7,6 +7,8 @@
 
 struct FMythicTriggerSpec;
 struct FTalentSpec;
+struct FGameplayEventData;
+class UAbilitySystemComponent;
 class UMythicGA_Triggered;
 
 struct FMythicTriggerParty {
@@ -43,7 +45,10 @@ struct FMythicTriggerRoll {
 struct FMythicTriggerState {
     bool Bind(const UMythicGA_Triggered &Ability, FGuid Item, const FTalentSpec *Saved);
     bool Save(FTalentSpec &Talent) const;
-    bool Fire(int32 Index, const FMythicTriggerSpec &Rule, const FMythicTriggerRoll &Amounts,
+    void Dispatch(const UMythicGA_Triggered &Rules, UAbilitySystemComponent &Source,
+        const FGameplayEventData *Payload, FGameplayTag EventTag, TFunctionRef<bool()> IsBound,
+        const UMythicGA_Triggered *Instance = nullptr);
+    bool Fire(int32 Index, const FMythicTriggerSpec &Rule,
         const FMythicTriggerEvent &Event, TFunctionRef<bool(FMythicCombatQueryHit &, float, uint32, float, const FMythicReactionPath &)> Apply);
     bool IsDirty() const { return bDirty; }
     void Saved() { bDirty = false; }
@@ -52,6 +57,7 @@ private:
     struct FListener {
         FGameplayTag Event;
         UE::MassAbilities::FGrantHandle Grant;
+        FMythicTriggerRoll Amounts;
     };
     UE::MassAbilities::TGrantStore<FGameplayTag> Grants;
     UE::MassAbilities::FEventBatch Deliveries;

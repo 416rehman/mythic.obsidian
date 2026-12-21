@@ -32,7 +32,6 @@ struct FMythicResidentGear {
         int32 Slot;
         int32 Index;
         TWeakObjectPtr<const UMythicGA_Triggered> Ability;
-        TArray<FMythicTriggerRoll, TInlineAllocator<1>> Rolls;
         FMythicTriggerState State;
         bool bBroken = false;
     };

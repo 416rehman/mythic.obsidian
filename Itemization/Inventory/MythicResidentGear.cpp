@@ -81,14 +81,6 @@ bool FMythicResidentGear::ReadItem(const FMythicInventorySlotEntry &Slot, int32 
                 Talents.RemoveAt(Talents.Num() - 1, 1, EAllowShrinking::No);
                 continue;
             }
-            const auto Value = [&](FGameplayTag Tag, float Default) {
-                const auto *Roll = Copy.RolledAttributes.FindByPredicate([&](const auto &Part) { return Part.Tag == Tag; });
-                return Tag.IsValid() && Roll ? Roll->Value : Default;
-            };
-            for (const auto &Rule : Ability->Triggers) {
-                Entry.Rolls.Add({Value(Rule.ChanceParameter, Rule.Chance), Value(Rule.RadiusParameter, Rule.Radius),
-                    Value(Rule.DurationParameter, Rule.Duration)});
-            }
         }
     }
     if (auto Rules = Outcomes.Pin()) {

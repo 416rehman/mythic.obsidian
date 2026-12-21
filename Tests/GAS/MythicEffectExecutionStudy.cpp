@@ -6,7 +6,6 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Async/ParallelFor.h"
 #include "Async/TaskGraphInterfaces.h"
-#include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/Combat/MythicImpactRules.h"
 #include "GAS/Executions/MythicCombatRoll.h"
@@ -24,6 +23,7 @@
 #include "MassAbilityReactionRuntime.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Tests/Combat/MythicTestEffects.h"
 #include "Tests/GAS/MythicModifierTrial.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
@@ -824,9 +824,7 @@ namespace MythicEffectStudy {
 bool CompareLineage(FAutomationTestBase& Test, FCohort& Group, const UMythicItemizationDataRegistrySubsystem& Stats) {
     FAbilityCombatFixture Fixture;
     auto* Buff = LoadClass<UGameplayEffect>(nullptr, PowerStack);
-    auto* Class = LoadClass<UMythicGA_Triggered>(nullptr,
-        TEXT("/Game/Mythic/Itemization/Talents/Abilities/TGA_Graveburst.TGA_Graveburst_C"));
-    if (!Buff || !Class) return false;
+    if (!Buff) return false;
 
     const auto& Definition = *Buff->GetDefaultObject<UGameplayEffect>();
     int32 Length = Definition.GetStackLimitCount() + 1;
@@ -839,23 +837,17 @@ bool CompareLineage(FAutomationTestBase& Test, FCohort& Group, const UMythicItem
         auto* Player = Fixture.World->SpawnActor<AMythicPlayerState>();
         InitializeAbilityTestPlayer(Player);
         auto* ASC = Player->GetMythicAbilitySystemComponent();
-        const auto Handle = ASC->GiveAbility(FGameplayAbilitySpec(Class, 1, INDEX_NONE, Player));
+        const auto Handle = ASC->GiveAbility(FGameplayAbilitySpec(UMythicTestTriggeredAbility::StaticClass(), 1, INDEX_NONE, Player));
         auto* Spec = ASC->FindAbilitySpecFromHandle(Handle);
-        auto* Talent = Spec ? Cast<UMythicGA_Triggered>(Spec->GetPrimaryInstance()) : nullptr;
-        if (!Talent || Talent->Triggers.IsEmpty()) return false;
-        const auto Event = Talent->Triggers[0].TriggerEvent;
-        if (!Event.IsValid()) return false;
-        // Changing one instance isolates event delivery from rolls, facing and target selection.
-        Talent->Triggers.Reset();
-        auto& Clause = Talent->Triggers.AddDefaulted_GetRef();
-        Clause.TriggerEvent = Event;
-        Clause.Target = EMythicTriggerTarget::Self;
+        auto* Talent = Spec ? Cast<UMythicTestTriggeredAbility>(Spec->GetPrimaryInstance()) : nullptr;
+        if (!Talent || Spec->IsActive()) return false;
+        auto& Clause = Talent->Triggers[0];
         Clause.EffectToApply = Buff;
         Clause.MagnitudeParameter = GAS_SETBYCALLER_GENERIC;
         Clause.Magnitude = Index + 1;
         Clause.DurationParameter = GAS_SETBYCALLER_DURATION;
         Clause.Duration = 60.f;
-        if (!Spec->IsActive() && !ASC->TryActivateAbility(Handle)) return false;
+        if (!ASC->TryActivateAbility(Handle)) return false;
         Grants.Add(Clause);
         Listeners.Add(ASC);
     }

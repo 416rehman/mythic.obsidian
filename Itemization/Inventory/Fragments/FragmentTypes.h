@@ -1,5 +1,4 @@
 #pragma once
-#include "GameplayAbilitySpec.h"
 #include "Abilities/GameplayAbility.h"
 #include "Misc/DataValidation.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -306,11 +305,7 @@ USTRUCT(BlueprintType)
 struct FAbilityRollSpec {
     GENERATED_BODY()
 
-    FAbilityRollSpec() {}
-
-    // Granted ability spec
-    UPROPERTY(BlueprintReadWrite, EditDefaultsOnly)
-    FGameplayAbilitySpec AbilitySpec;
+    FAbilityRollSpec() = default;
 
     // Attributes used in the ability
     UPROPERTY(BlueprintReadWrite, EditDefaultsOnly, SaveGame)
@@ -334,6 +329,12 @@ struct FAbilityRollSpec {
         if (!AbilityRoll.GetRichText(RichText, RolledAttributes)) {
             RichText = FText::FromString("???");
         }
+    }
+
+    float Resolve(FGameplayTag Parameter, float Default) const {
+        if (!Parameter.IsValid()) return Default;
+        const auto *Roll = RolledAttributes.FindByPredicate([Parameter](const auto &Entry) { return Entry.Tag == Parameter; });
+        return Roll ? Roll->Value : Default;
     }
 
     bool operator==(const FAbilityRollSpec &Other) const {
@@ -364,9 +365,7 @@ public:
     UPROPERTY(BlueprintReadWrite, EditDefaultsOnly)
     FText Name;
 
-    // Ability to grant. The ability MUST be a passive ability (activated at grant time)
-    // The source object of the ability will be the owning TalentFragment.
-    //
+    /** Roll ranges and reaction rules for a single copy of the talent on worn gear. */
     UPROPERTY(BlueprintReadWrite, EditDefaultsOnly)
     FAbilityDefinition AbilityDef;
 

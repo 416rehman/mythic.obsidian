@@ -49,18 +49,17 @@ public:
     }
 };
 
-/**
- * A proc ability whose single clause is a class default. A clause written onto the live CDO never reaches the
- * instance GiveAbility creates, so the only honest fixture is a class that constructs with one. Test-only.
- */
+/** Tests configure their rule before activation captures its rolls. */
 UCLASS(NotBlueprintable, Hidden)
 class UMythicTestTriggeredAbility : public UMythicGA_Triggered {
     GENERATED_BODY()
 
 public:
     UMythicTestTriggeredAbility() {
-        FMythicTriggerSpec Clause;
-        Clause.TriggerEvent = GAS_EVENT_KILL;
-        Triggers.Add(Clause);
+        ActivationPolicy = EMythicAbilityActivationPolicy::OnInputTriggered;
+        auto &Rule = Triggers.AddDefaulted_GetRef();
+        Rule.TriggerEvent = GAS_EVENT_KILL;
+        Rule.Target = EMythicTriggerTarget::Self;
+        Rule.EffectToApply = UMythicTestPassiveEffect::StaticClass();
     }
 };

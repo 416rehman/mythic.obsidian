@@ -233,6 +233,7 @@ protected:
     void HandleTriggerEvent(const FGameplayEventData *Payload, FGameplayTag EventTag);
 
 private:
+    friend struct FMythicTriggerState;
     TMap<FGameplayTag, FDelegateHandle> BoundEvents;
 
     TSharedPtr<struct FMythicTriggerState> TriggerState;

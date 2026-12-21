@@ -80,9 +80,10 @@ bool FMythicTriggeredSurvivesCancelAllTest::RunTest(const FString &Parameters) {
     // What EnterDownedState and StartDeath both do.
     ASC->CancelAllAbilities();
 
-    TestFalse(TEXT("CancelAllAbilities ended the control passive, so the sweep really ran"),
-              IsTriggeredSpecActive(ASC, ControlHandle));
-    TestTrue(TEXT("the trigger ability is still active after CancelAllAbilities"), IsTriggeredSpecActive(ASC, TriggeredHandle));
+    const bool bCancelled = !IsTriggeredSpecActive(ASC, ControlHandle);
+    const bool bListening = IsTriggeredSpecActive(ASC, TriggeredHandle);
+    TestTrue(TEXT("CancelAllAbilities ended the control passive"), bCancelled);
+    TestTrue(TEXT("The trigger ability stays active through cancellation"), bListening);
     TestTrue(TEXT("its event callback is still bound after CancelAllAbilities"), IsTriggeredEventBound(ASC, GAS_EVENT_KILL));
 
     // Refusing cancellation must not refuse removal, or a rune could never leave its socket.
@@ -90,7 +91,6 @@ bool FMythicTriggeredSurvivesCancelAllTest::RunTest(const FString &Parameters) {
     TestNull(TEXT("clearing the ability still removes it"), ASC->FindAbilitySpecFromHandle(TriggeredHandle));
     TestFalse(TEXT("and unbinds its event"), IsTriggeredEventBound(ASC, GAS_EVENT_KILL));
 
-    AddInfo(FString::Printf(TEXT("abilities granted: 2, cancelled by the sweep: %d, survived: %d"),
-                            IsTriggeredSpecActive(ASC, ControlHandle) ? 0 : 1, IsTriggeredSpecActive(ASC, TriggeredHandle) ? 1 : 0));
+    AddInfo(FString::Printf(TEXT("Control cancelled %d, trigger survived %d"), bCancelled, bListening));
     return true;
 }

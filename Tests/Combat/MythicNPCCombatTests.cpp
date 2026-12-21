@@ -713,15 +713,31 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
     auto *Talent = LoadObject<UTalentDefinition>(nullptr,
         TEXT("/Game/Mythic/Itemization/Talents/Talent_SunderChant.Talent_SunderChant"));
     if (!Test.TestTrue(TEXT("The equipped talent has a runtime ability"), Talent && Talent->AbilityDef.Ability)) return false;
-    TStrongObjectPtr<UTalentFragment> Source(NewObject<UTalentFragment>(Fixture.Player));
-    FRandomStream Roll(GetTypeHash(Target.Id));
-    auto &Grant = Source->TalentRuntimeReplicatedData.RolledTalents.Emplace_GetRef(Talent->AbilityDef, Talent, Roll);
-    Grant.AbilitySpec = FGameplayAbilitySpec(Talent->AbilityDef.Ability, 1, INDEX_NONE, Source.Get());
-    const auto Handle = ASC->GiveAbility(Grant.AbilitySpec);
-    if (!Test.TestTrue(TEXT("Grant Sunder Chant"), Handle.IsValid())) return false;
+    auto *Item = MythicNpcPossessionTests::CreateGift(*Fixture.Game, *Fixture.Controller, GetTypeHash(Target.Id));
+    if (!Test.TestNotNull(TEXT("Issue a wearable item"), Item)) return false;
+    UTalentFragment *Source = nullptr;
+    for (UItemFragment *Fragment : Item->GetFragmentsView()) {
+        if (auto *Talents = Cast<UTalentFragment>(Fragment)) Source = Talents;
+    }
+    if (!Test.TestNotNull(TEXT("Equipment has a talent pool"), Source)) return false;
+    auto &Rolls = Source->TalentRuntimeReplicatedData.RolledTalents;
+    Rolls.Reset();
+    FRandomStream Roll(GetTypeHash(Item->GetItemInstanceGuid()));
+    Rolls.Emplace(Talent->AbilityDef, Talent, Roll);
+    auto &Inventory = *Fixture.Player->GetEquipmentInventory();
+    const int32 Slot = MythicNpcPossessionTests::FindSlot(Inventory, *Item, EMythicInventorySlotDomain::Equipment);
+    if (!Test.TestTrue(TEXT("Equipping Sunder Chant listens without a GAS grant"),
+            Slot != INDEX_NONE && Inventory.TryTransferToSlot(Item, Slot) && Source->CountListeners(*ASC) == 1
+            && !ASC->GetActivatableAbilities().ContainsByPredicate(
+                [Source](const auto &Spec) { return Spec.SourceObject.Get() == Source; }))) return false;
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Completed);
-    ASC->ClearAbility(Handle);
-    // The event counts whether the talent wins or loses its chance roll.
+    ASC->CancelAllAbilities();
+    if (!Test.TestEqual(TEXT("Cancelling active skills leaves the worn talent listening"), Source->CountListeners(*ASC), 1)) return false;
+    const int32 Pack = MythicNpcPossessionTests::FindSlot(Inventory, *Item, EMythicInventorySlotDomain::Carried);
+    if (!Test.TestTrue(TEXT("Stowing the gear stops Sunder Chant"),
+            Pack != INDEX_NONE && Inventory.TryTransferToSlot(Item, Pack) && Source->CountListeners(*ASC) == 0)) return false;
+    if (!Test.TestTrue(TEXT("Sunder Chant stays on the stowed item"), Rolls.Num() == 1 && Rolls[0].TalentDef.Get() == Talent)) return false;
+    const auto &Grant = Rolls[0];
     if (!Test.TestTrue(TEXT("Sunder Chant sees the same Mass target once at the end of the skill"),
         Grant.Progress.Num() == 1 && Grant.Progress[0].Event == GAS_EVENT_SKILL_END && Grant.Progress[0].Count == 1)) return false;
     return Test.TestTrue(TEXT("The equipped Blueprint spends one cold hit on the same Mass row"),
@@ -1071,7 +1087,11 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
         }) : nullptr;
         if (!Test.TestTrue(TEXT("The equipped swing duration is published for replication"), Event && Event->DurationSeconds > 0.f)) return false;
         Clock->Restore(Clock->GetWorldTime() + Event->DurationSeconds + .001);
-        Combat.Advance(Manager, *Brain, Clock->GetWorldTime());
+        // This comparison needs a landed hit. Impact tests exercise the dodge roll separately.
+        {
+            TGuardValue<float> NoDodge(GetMutableDefault<UMythicCombatSettings>()->MaxDodgeChance, 0.f);
+            Combat.Advance(Manager, *Brain, Clock->GetWorldTime());
+        }
         const auto After = Fixture.Read(Entity);
         const float BeforeGain = FMythicStatusProjection(Before, After.WrittenAt - Before.WrittenAt).Health;
         const float Restored = After.Health.Value - BeforeGain;

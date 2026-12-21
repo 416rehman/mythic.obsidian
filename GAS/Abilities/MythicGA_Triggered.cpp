@@ -207,14 +207,28 @@ bool UMythicGA_Triggered::ApplyClauseEffect(const FMythicTriggerSpec &Spec, AAct
 }
 
 void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, FGameplayTag EventTag) {
-    const auto* Incoming=Payload ? FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle):nullptr;
+    auto State = TriggerState;
+    auto *ASC = GetAbilitySystemComponentFromActorInfo();
+    if (!State || !ASC) return;
+    State->Dispatch(*this, *ASC, Payload, EventTag, [&] { return State == TriggerState; }, this);
+    if (State == TriggerState && State->IsDirty()) {
+        if (auto *Fragment = Cast<UTalentFragment>(GetCurrentSourceObject())) {
+            auto *Talent = Fragment->FindTalent(GetCurrentAbilitySpecHandle());
+            if (Talent && State->Save(*Talent)) State->Saved();
+        }
+    }
+}
+
+void FMythicTriggerState::Dispatch(const UMythicGA_Triggered &Rules, UAbilitySystemComponent &SourceASC,
+        const FGameplayEventData *Payload, FGameplayTag EventTag, TFunctionRef<bool()> IsBound,
+        const UMythicGA_Triggered *Instance) {
+    const auto *Incoming = Payload ? FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle) : nullptr;
     const FGuid Activation = Incoming ? Incoming->SourceActivationId : FGuid();
     const auto Reactions = Incoming ? Incoming->GetReactions() : FMythicReactionPath{};
     const bool bPeriodic = Incoming && Incoming->DamageOrigin == GAS_HIT_PERIODIC;
     auto EventKey = Incoming ? Incoming->EventRolls() : MythicCombat::FHitRollKey{};
-    auto State = TriggerState;
-    AActor *Owner = GetAvatarActorFromActorInfo();
-    if (!State || !Owner || !Owner->HasAuthority()) return;
+    auto *Owner = SourceASC.GetAvatarActor();
+    if (!IsValid(Owner) || !Owner->HasAuthority()) return;
     auto *World = Owner->GetWorld();
     if (!World) return;
     auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
@@ -228,29 +242,28 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
         Participant->Describe(Incoming->MassTarget, Other);
     }
     const auto &EventTags = Payload ? Payload->InstigatorTags : FGameplayTagContainer::EmptyContainer;
-    for (int32 Index = 0; Index < Triggers.Num() && State == TriggerState; ++Index) {
-        const auto &Spec = Triggers[Index];
+    for (int32 Index = 0; Index < Rules.Triggers.Num() && IsBound(); ++Index) {
+        const auto &Spec = Rules.Triggers[Index];
         if (Spec.TriggerEvent != EventTag) continue;
         if (!EventKey.IsValid()) EventKey = MythicCombat::ReserveHit(nullptr, Owner);
         const FMythicTriggerEvent Event{*World, EventTag, EventTags, Wearer, Other, EventKey,
-            Incoming ? Incoming->RollBranch : 0u, bPeriodic, Reactions, this};
-        const float Seconds = ResolveRolledValue(Spec.DurationParameter, Spec.Duration);
-        const FMythicTriggerRoll Amounts{ResolveRolledValue(Spec.ChanceParameter, Spec.Chance),
-            ResolveRolledValue(Spec.RadiusParameter, Spec.Radius), FMath::IsFinite(Seconds) && Seconds > 0.f ? Seconds : 0.f};
-        FMythicHarmScope Harm(*this, Owner);
+            Incoming ? Incoming->RollBranch : 0u, bPeriodic, Reactions, Instance};
+        TOptional<FMythicHarmScope> Harm;
+        if (Instance) Harm.Emplace(*Instance, Owner);
         const auto Apply = [&](FMythicCombatQueryHit &Hit, float ResistRoll, uint32 ChildBranch, float Duration,
                 const FMythicReactionPath &Path) {
-            auto *OwnerASC = GetAbilitySystemComponentFromActorInfo();
-            if (!OwnerASC || OwnerASC->GetAvatarActor() != Owner || State != TriggerState) return false;
+            if (!IsBound() || SourceASC.GetAvatarActor() != Owner) return false;
             if (Hit.Kind == EMythicCombatQueryHitKind::MassEntity && Mass && Living && Spec.CanApplyToMass()) {
                 auto &Manager = Mass->GetMutableEntityManager();
                 const FMythicStrikeTarget Subject{Hit.MassEntity, Hit.EntityId};
                 auto &Combat = Living->MassCombat();
                 if (Combat.CanReceive(Manager, Subject)) {
-                    if (!FMythicHarmScope::Admit(*this, World, SourceId, Hit.EntityId)) return false;
-                    const auto Read = [OwnerASC](const FGameplayAttribute &Attribute, const FGameplayTagContainer &) {
-                        return Attribute.IsValid() && OwnerASC->HasAttributeSetForAttribute(Attribute)
-                            ? OwnerASC->GetNumericAttribute(Attribute) : 0.f;
+                    const bool bAllowed = Instance ? FMythicHarmScope::Admit(*Instance, World, SourceId, Hit.EntityId)
+                        : UMythicCombatRelationshipLibrary::CanHarm(World, SourceId, Hit.EntityId);
+                    if (!bAllowed) return false;
+                    const auto Read = [&SourceASC](const FGameplayAttribute &Attribute, const FGameplayTagContainer &) {
+                        return Attribute.IsValid() && SourceASC.HasAttributeSetForAttribute(Attribute)
+                            ? SourceASC.GetNumericAttribute(Attribute) : 0.f;
                     };
                     const auto &Empty = FGameplayTagContainer::EmptyContainer;
                     MythicMassCombat::FAttack Source{SourceId, Owner->GetActorLocation(), Wearer.Tags, Empty, Empty, GAS_HIT_TALENT, Read};
@@ -263,12 +276,14 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
             AActor *Recipient = Hit.ResolveActor(*World);
             if (!Recipient) return false;
             const bool bApplyStatus = Spec.StatusToApply.IsValid() && MythicCombat::RollSucceeds(
-                MythicCombat::SurviveChanceFromResistance(GetStatusResistance(Recipient, Spec.StatusToApply)), ResistRoll);
+                MythicCombat::SurviveChanceFromResistance(UMythicGA_Triggered::GetStatusResistance(Recipient, Spec.StatusToApply)), ResistRoll);
             if (!bApplyStatus && !Spec.EffectToApply) return false;
             // The child owns its payload and keeps the event's provenance without copying a direct damage snapshot.
-            auto Context = OwnerASC->MakeEffectContext();
-            Context.SetAbility(this);
-            FMythicHarmScope::Bind(*this, Context);
+            auto Context = SourceASC.MakeEffectContext();
+            if (Instance) {
+                Context.SetAbility(Instance);
+                FMythicHarmScope::Bind(*Instance, Context);
+            }
             Context.AddInstigator(Owner, Owner);
             if (auto *Child = FMythicGameplayEffectContext::ExtractEffectContext(Context)) {
                 Child->DamageOrigin = GAS_HIT_TALENT;
@@ -280,21 +295,15 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
             bool bLanded = false;
             if (bApplyStatus) {
                 bLanded |= UMythicStatusRegistry::ApplyStatusToActorWithContext(Recipient, Spec.StatusToApply, Owner,
-                    Duration, Context, this);
+                    Duration, Context, Instance);
             }
-            if (Spec.EffectToApply) {
-                bLanded |= ApplyClauseEffect(Spec, Recipient, Context);
+            if (Instance && Spec.EffectToApply) {
+                bLanded |= Instance->ApplyClauseEffect(Spec, Recipient, Context);
             }
             return bLanded;
         };
-        const bool bApplied = State->Fire(Index, Spec, Amounts, Event, Apply);
-        if (State != TriggerState) break;
-        if (bApplied) UMythicStatusRegistry::PlayStatusCue(GetAbilitySystemComponentFromActorInfo(), TAG_GameplayCue_Affix_Proc);
-    }
-    if (State == TriggerState && State->IsDirty()) {
-        if (auto *Fragment = Cast<UTalentFragment>(GetCurrentSourceObject())) {
-            auto *Talent = Fragment->FindTalent(GetCurrentAbilitySpecHandle());
-            if (Talent && State->Save(*Talent)) State->Saved();
-        }
+        const bool bApplied = Fire(Index, Spec, Event, Apply);
+        if (!IsBound()) break;
+        if (bApplied) UMythicStatusRegistry::PlayStatusCue(&SourceASC, TAG_GameplayCue_Affix_Proc);
     }
 }

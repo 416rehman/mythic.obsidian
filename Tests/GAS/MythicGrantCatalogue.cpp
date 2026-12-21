@@ -387,8 +387,9 @@ struct FCatalogue {
                 Test.AddError(FString::Printf(TEXT("%s · %s"), *Talent.Definition->GetName(), *Error.ToString()));
                 return false;
             }
-            Spec.AbilitySpec = FGameplayAbilitySpec(Source.Ability, 1, INDEX_NONE, Item);
-            Copy->Handle = Sender.GiveAbility(Spec.AbilitySpec);
+            FGameplayAbilitySpec Reference(Source.Ability, 1, INDEX_NONE, Item);
+            Item->TalentRuntimeServerOnlyData.CustomAbilities.Add(0, Reference.Handle);
+            Copy->Handle = Sender.GiveAbility(Reference);
             Copy->Grant = Active.Runtime.Give(Owner, FGuid(bHigh ? 2 : 1, 0, 0, 0), Active.Definition, &Inputs);
             if (!Copy->Handle.IsValid() || !Copy->Grant.Handle.IsValid()) return false;
         }
