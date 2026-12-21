@@ -116,11 +116,9 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Skill|Reuse")
     EMythicAbilityReusePolicy ReusePolicy = EMythicAbilityReusePolicy::TimedCooldown;
 
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Skill")
+    /** Unique reuse group for a timed skill. Leave empty for skills that only check their cost. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Skill|Reuse")
     FGameplayTag CooldownTag;
-
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Skill")
-    TSubclassOf<UGameplayEffect> CooldownEffect;
 
     /** Base reuse time in seconds. Longer times delay the next cast. Use a positive value for timed skills or zero for no timer. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Skill", meta = (ClampMin = "0", Units = "s"))

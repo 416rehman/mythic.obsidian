@@ -12,7 +12,6 @@ inline UMythicSkillDefinition* MakeAbilityWindowTestDefinition(UObject* Outer,FG
     Definition->Hint=FText::FromString(TEXT("Automation only"));
     Definition->Icon=FSoftObjectPath(TEXT("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture"));
     Definition->RuntimeAbility=UMythicAbilityWindowTestProbe::StaticClass();
-    Definition->CooldownEffect=UMythicAbilityTestCooldown::StaticClass();
     Definition->CooldownTag=CooldownTag; Definition->CooldownSeconds=10;
     Definition->bHasMasteryTrack=true; Definition->MasteryUseThresholds={10,25};
     FMythicAbilityActionProfile& Action=Definition->Actions.AddDefaulted_GetRef();

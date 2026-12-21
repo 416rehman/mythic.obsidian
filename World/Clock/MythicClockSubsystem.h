@@ -36,6 +36,8 @@ public:
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
     virtual void Deinitialize() override;
 
+    /** Synchronized play time in seconds. Moving the calendar cannot reset a paid action. */
+    static double ServerSeconds(const UWorld &World);
     static double Now(const UWorld &World);
     double GetWorldTime() const;
     FTimespan GetTimespan() const;

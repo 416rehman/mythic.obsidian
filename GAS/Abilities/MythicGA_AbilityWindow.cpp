@@ -181,17 +181,17 @@ bool UMythicGA_AbilityWindow::ValidateAbilityGroundPoint(FVector Point,FVector& 
     return !GetWorld()->LineTraceSingleByChannel(Obstacle,Avatar->GetActorLocation(),Ground.ImpactPoint+FVector(0,0,20),ECC_Visibility,Params)
         || FVector::DistSquared(Obstacle.ImpactPoint,Ground.ImpactPoint)<FMath::Square(50.0f);
 }
-bool UMythicGA_AbilityWindow::CheckCooldown(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* Info,FGameplayTagContainer* Tags) const {
+bool UMythicGA_AbilityWindow::CheckCooldown(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* Info,FGameplayTagContainer*) const {
     const auto* Definition=Cast<UMythicSkillDefinition>(GetSourceObject(Handle,Info));
     const auto* PS=Info ? Cast<AMythicPlayerState>(Info->OwnerActor.Get()) : nullptr;
     const auto* Skills=PS ? PS->GetSkillComponent() : nullptr;
     return Skills && Definition && Skills->IsReady() && Skills->IsSkillUnlocked(Definition)
-        && (!Definition->HasTimedCooldown() || (Skills->GetCooldownRemaining(Definition)<=0 && Super::CheckCooldown(Handle,Info,Tags)));
+        && Skills->GetCooldownRemaining(Definition) <= 0.f;
 }
 float UMythicGA_AbilityWindow::ResolveCooldownSeconds(float BaseSeconds,const UAbilitySystemComponent* ASC) const {
     const float Delta=GetAbilityNumber(AbilityParameter(TEXT("Ability.Parameter.CooldownDelta")),0);
     const float Adjusted=BaseSeconds+Delta;
-    return FMath::Max(0.f,FMath::IsFinite(Adjusted) ? Adjusted : BaseSeconds)*(1.f-EffectiveCooldownReduction(ASC));
+    return FMath::Max(0.f,FMath::IsFinite(Adjusted) ? Adjusted : BaseSeconds) * (1.f - UMythicLifeComponent::EffectiveCooldownReduction(ASC));
 }
 void UMythicGA_AbilityWindow::ApplyCooldown(FGameplayAbilitySpecHandle,const FGameplayAbilityActorInfo* Info,FGameplayAbilityActivationInfo) const {
     if (!Info || !Info->IsNetAuthority()) return;

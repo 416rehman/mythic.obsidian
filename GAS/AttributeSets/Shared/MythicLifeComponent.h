@@ -327,14 +327,15 @@ public:
     // the owner does not have enough stamina. Abilities / sprint / dodge call this to gate actions.
     UFUNCTION(BlueprintCallable, Category = "Mythic|Health")
     bool TrySpendStamina(float Cost);
+    // Add each charge to the action's total before changes to stamina can trigger another action.
+    bool PayStamina(float Cost, float &TotalPaid);
 
-    // READ-ONLY affordability check matching TrySpendStamina's reduction rule (client-safe; no spend, no auth gate).
-    // The stamina ability cost's CheckCost calls this so check + apply agree (single source of the stamina spend rule).
     UFUNCTION(BlueprintCallable, Category = "Mythic|Health")
     bool CanSpendStamina(float Cost) const;
     double SecondsUntilStaminaCostChanges(float Cost) const;
 
     static float EffectiveStaminaCost(float RawCost, float StaminaCostReduction);
+    static float EffectiveCooldownReduction(const UAbilitySystemComponent *System);
 
     static float ComputeRegenTarget(float Cur, float Max, float Rate, float DeltaSeconds);
 

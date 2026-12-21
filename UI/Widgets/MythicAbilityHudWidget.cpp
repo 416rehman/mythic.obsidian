@@ -118,8 +118,7 @@ bool UMythicAbilityHudWidget::BindToLocalPlayer() {
         NewSkills->OnSkillsChanged.AddUniqueDynamic(this,&ThisClass::QueueRefresh);
         Activated=NewASC->AbilityActivatedCallbacks.AddUObject(this,&ThisClass::HandleAbilityChanged);
         Ended=NewASC->AbilityEndedCallbacks.AddUObject(this,&ThisClass::HandleAbilityChanged);
-        Added=NewASC->OnActiveGameplayEffectAddedDelegateToSelf.AddUObject(this,&ThisClass::HandleEffectAdded);
-        Removed=NewASC->OnAnyGameplayEffectRemovedDelegate().AddUObject(this,&ThisClass::HandleEffectRemoved);
+        NewSkills->OnCooldownChanged().AddUObject(this, &ThisClass::QueueRefresh);
         TagsChanged=NewASC->RegisterGenericGameplayTagEvent().AddUObject(this,&ThisClass::HandleTagChanged);
         NewASC->OnVitalRateChanged.AddUObject(this, &ThisClass::QueueRefresh);
         ProjectionChanged=NewASC->OnAbilityProjectionChanged.AddUObject(this,&ThisClass::QueueRefresh);
@@ -139,20 +138,21 @@ void UMythicAbilityHudWidget::Unbind() {
     CameraAdjustmentChanged.Reset(); BoundControls.Reset(); HandleCameraAdjustmentChanged(false);
     if (auto* PC=Cast<AMythicPlayerController>(BoundController.Get())) PC->OnLocalGameplayOwnerChanged.Remove(OwnerChanged);
     if (auto* PC=BoundController.Get()) PC->OnPossessedPawnChanged.RemoveDynamic(this,&ThisClass::HandlePawnChanged);
-    if (auto* Component=Skills.Get()) Component->OnSkillsChanged.RemoveDynamic(this,&ThisClass::QueueRefresh);
+    if (auto *Component = Skills.Get()) {
+        Component->OnSkillsChanged.RemoveDynamic(this, &ThisClass::QueueRefresh);
+        Component->OnCooldownChanged().RemoveAll(this);
+    }
     if (auto* Component=ASC.Get()) {
         Component->OnVitalRateChanged.RemoveAll(this);
         Component->AbilityActivatedCallbacks.Remove(Activated); Component->AbilityEndedCallbacks.Remove(Ended);
-        Component->OnActiveGameplayEffectAddedDelegateToSelf.Remove(Added); Component->OnAnyGameplayEffectRemovedDelegate().Remove(Removed);
         Component->RegisterGenericGameplayTagEvent().Remove(TagsChanged); Component->OnAbilityProjectionChanged.Remove(ProjectionChanged);
         for (const auto& Pair:AttributeListeners) Component->GetGameplayAttributeValueChangeDelegate(Pair.Key).Remove(Pair.Value);
-        for (const auto& Pair:CooldownTimeListeners) if (auto* Events=Component->GetActiveEffectEventSet(Pair.Key)) Events->OnTimeChanged.Remove(Pair.Value);
     }
-    CooldownTimeListeners.Reset(); AttributeListeners.Reset(); ASC.Reset(); Skills.Reset(); BoundController.Reset();
+    AttributeListeners.Reset(); ASC.Reset(); Skills.Reset(); BoundController.Reset();
     if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(CooldownTimer);
     for (auto& Cell:Cells) {
         ++Cell.IconRevision; if (Cell.IconLoad) Cell.IconLoad->CancelHandle(); Cell.IconLoad.Reset(); Cell.IconPath.Reset();
-        Cell.Definition=nullptr; Cell.SpecHandle={}; Cell.CooldownEnds=0; Cell.ShownSeconds=INDEX_NONE;
+        Cell.Definition=nullptr; Cell.SpecHandle={}; Cell.Cooldown={}; Cell.ShownSeconds=INDEX_NONE;
         Cell.Icon->SetBrushFromTexture(nullptr); Cell.Icon->SetVisibility(ESlateVisibility::Collapsed);
         Cell.Sweep->SetVisibility(ESlateVisibility::Collapsed); Cell.Sweep->ForceVolatile(false);
         Cell.Countdown->SetVisibility(ESlateVisibility::Collapsed); Cell.Glyph->SetControl(EMythicControl::Count);
@@ -192,17 +192,6 @@ void UMythicAbilityHudWidget::HandleAbilityChanged(UGameplayAbility* Ability) {
     if (const auto* Mythic=Cast<UMythicGameplayAbility>(Ability); Mythic && Mythic->GetActivationGroup()!=EMythicAbilityActivationGroup::Independent) { QueueRefresh(); return; }
     if (Ability) for (const auto& Cell:Cells) if (Cell.SpecHandle==Ability->GetCurrentAbilitySpecHandle()) { QueueRefresh(); break; }
 }
-bool UMythicAbilityHudWidget::IsCooldownTag(const FGameplayTagContainer& Tags) const {
-    for (const auto& Cell:Cells) if (Cell.Definition && Cell.Definition->HasTimedCooldown() && Tags.HasTagExact(Cell.Definition->CooldownTag)) return true;
-    return false;
-}
-void UMythicAbilityHudWidget::HandleEffectAdded(UAbilitySystemComponent*,const FGameplayEffectSpec& Spec,FActiveGameplayEffectHandle) {
-    FGameplayTagContainer Tags; Spec.GetAllGrantedTags(Tags); if (IsCooldownTag(Tags)) QueueRefresh();
-}
-void UMythicAbilityHudWidget::HandleEffectRemoved(const FActiveGameplayEffect& Effect) {
-    FGameplayTagContainer Tags; Effect.Spec.GetAllGrantedTags(Tags); if (IsCooldownTag(Tags)) QueueRefresh();
-}
-
 void UMythicAbilityHudWidget::RefreshIcon(int32 Index,const FSoftObjectPath& Path) {
     auto& Cell=Cells[Index]; if (Cell.IconPath==Path) return;
     Cell.IconPath=Path; const uint32 Revision=++Cell.IconRevision;
@@ -225,9 +214,7 @@ void UMythicAbilityHudWidget::Refresh() {
     if (!Component || !OwnerSkills || !PS || PS->GetMythicAbilitySystemComponent()!=Component || PS->GetSkillComponent()!=OwnerSkills) {
         if (!BindToLocalPlayer()) RetryBinding(); return;
     }
-    for (const auto& Pair:CooldownTimeListeners) if (auto* Events=Component->GetActiveEffectEventSet(Pair.Key)) Events->OnTimeChanged.Remove(Pair.Value);
-    CooldownTimeListeners.Reset();
-    const double Now=GetWorld()->GetTimeSeconds();
+    const FTimespan Now = FTimespan::FromSeconds(UMythicClockSubsystem::ServerSeconds(*GetWorld()));
     bool Timed=false;
     double CostDelay = 0.;
     const bool bMovingVitals = Component->HasActiveVitalRates();
@@ -239,13 +226,10 @@ void UMythicAbilityHudWidget::Refresh() {
         FGameplayAbilitySpec* Spec=nullptr;
         if (Cell.Definition) for (auto& Candidate:Component->GetActivatableAbilities())
             if (Candidate.SourceObject.Get()==Cell.Definition && Candidate.GetDynamicSpecSourceTags().HasTagExact(OwnerSkills->GetSlotInputTag(Index))) { Spec=&Candidate; Cell.SpecHandle=Candidate.Handle; break; }
-        float Remaining=0,Duration=0; OwnerSkills->GetCooldownDisplay(Cell.Definition,Remaining,Duration);
-        Cell.CooldownEnds=Remaining>0 ? Now+Remaining : 0; Cell.CooldownDuration=Duration; Timed|=Remaining>0;
-        if (Cell.Definition && Cell.Definition->HasTimedCooldown()) {
-            const auto Handles=Component->GetActiveEffects(FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Cell.Definition->CooldownTag.GetSingleTagContainer()));
-            for (const auto Handle:Handles) if (!CooldownTimeListeners.Contains(Handle)) if (auto* Events=Component->GetActiveEffectEventSet(Handle))
-                CooldownTimeListeners.Add(Handle,Events->OnTimeChanged.AddWeakLambda(this,[this](FActiveGameplayEffectHandle,float,float) { QueueRefresh(); }));
-        }
+        Cell.Cooldown = OwnerSkills->GetCooldown(Cell.Definition);
+        const float Remaining = Cell.Cooldown.Remaining(Now).GetTotalSeconds();
+        if (Remaining > 0.f) Timed = true;
+        else Cell.Cooldown = {};
         FText State;
         const bool Active=Spec && Spec->IsActive();
         const auto* Ability=Spec ? (Spec->GetPrimaryInstance() ? Spec->GetPrimaryInstance() : Spec->Ability.Get()) : nullptr;
@@ -289,13 +273,23 @@ void UMythicAbilityHudWidget::HandleVitalCostChange() {
 
 void UMythicAbilityHudWidget::AdvanceCooldowns() {
     if (!bConstructed || !GetWorld()) return;
-    const double Now=GetWorld()->GetTimeSeconds(); bool Timed=false,Expired=false;
+    const FTimespan Now = FTimespan::FromSeconds(UMythicClockSubsystem::ServerSeconds(*GetWorld()));
+    bool Timed = false, Expired = false;
     for (auto& Cell:Cells) {
-        const float Remaining=FMath::Max(0.0,Cell.CooldownEnds-Now); Timed|=Remaining>0;
-        if (Cell.CooldownEnds>0 && Remaining<=0) { Cell.CooldownEnds=0; Expired=true; Cell.Sweep->SetVisibility(ESlateVisibility::Collapsed); Cell.Sweep->ForceVolatile(false); }
+        const float Remaining = Cell.Cooldown.Remaining(Now).GetTotalSeconds();
+        Timed |= Remaining > 0.f;
+        if (!Cell.Cooldown.GetDuration().IsZero() && Remaining <= 0.f) {
+            Cell.Cooldown = {};
+            Expired = true;
+            Cell.Sweep->SetVisibility(ESlateVisibility::Collapsed);
+            Cell.Sweep->ForceVolatile(false);
+        }
         const int32 Seconds=Remaining>0 ? FMath::Max(1,FMath::CeilToInt(Remaining)) : 0;
         if (Cell.ShownSeconds!=Seconds) { Cell.ShownSeconds=Seconds; Cell.Countdown->SetText(Seconds>0 ? FText::AsNumber(Seconds) : FText::GetEmpty()); Cell.Countdown->SetVisibility(Seconds>0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed); }
-        if (Cell.SweepMaterial && Remaining>0 && Cell.CooldownDuration>0) Cell.SweepMaterial->SetScalarParameterValue(TEXT("Progress"),1-FMath::Clamp(Remaining/Cell.CooldownDuration,0.0f,1.0f));
+        if (Cell.SweepMaterial && Remaining > 0.f) {
+            const float Duration = Cell.Cooldown.GetDuration().GetTotalSeconds();
+            Cell.SweepMaterial->SetScalarParameterValue(TEXT("Progress"), 1.f - Remaining / Duration);
+        }
     }
     if (!Timed) GetWorld()->GetTimerManager().ClearTimer(CooldownTimer);
     if (Expired) QueueRefresh(); // Re-query authority once at the expiry edge, never from every cosmetic beat.

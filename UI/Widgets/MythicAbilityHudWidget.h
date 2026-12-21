@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
-#include "GameplayEffectTypes.h"
+#include "MassAbilityCooldown.h"
 #include "GameplayAbilitySpec.h"
 #include "AttributeSet.h"
 #include "MythicAbilityHudWidget.generated.h"
@@ -18,7 +18,6 @@ class UMythicSkillComponent;
 class UMythicSkillDefinition;
 class UMythicAbilitySystemComponent;
 class UGameplayAbility;
-class UAbilitySystemComponent;
 struct FStreamableHandle;
 struct FOnAttributeChangeData;
 
@@ -35,8 +34,7 @@ struct FMythicAbilityHudCell {
     FGameplayAbilitySpecHandle SpecHandle;
     FSoftObjectPath IconPath;
     TSharedPtr<FStreamableHandle> IconLoad;
-    double CooldownEnds=0;
-    float CooldownDuration=0;
+    FMassAbilityCooldown Cooldown;
     int32 ShownSeconds=INDEX_NONE;
     uint32 IconRevision=0;
 };
@@ -68,22 +66,18 @@ private:
     double CostDeadline = 0.;
     void RefreshIcon(int32 Index,const FSoftObjectPath& Path);
     void HandleAbilityChanged(UGameplayAbility* Ability);
-    void HandleEffectAdded(UAbilitySystemComponent*,const FGameplayEffectSpec&,FActiveGameplayEffectHandle);
-    void HandleEffectRemoved(const FActiveGameplayEffect&);
     void HandleTagChanged(FGameplayTag,int32);
     void HandleAttributeChanged(const FOnAttributeChangeData&);
-    bool IsCooldownTag(const FGameplayTagContainer& Tags) const;
     UPROPERTY(Transient) TArray<FMythicAbilityHudCell> Cells;
     TWeakObjectPtr<UMythicSkillComponent> Skills;
     TWeakObjectPtr<UMythicAbilitySystemComponent> ASC;
     TWeakObjectPtr<APlayerController> BoundController;
-    FDelegateHandle Activated,Ended,Added,Removed,TagsChanged,ProjectionChanged;
+    FDelegateHandle Activated,Ended,TagsChanged,ProjectionChanged;
     FDelegateHandle OwnerChanged;
     FDelegateHandle CameraAdjustmentChanged;
     TWeakObjectPtr<UMythicControlsComponent> BoundControls;
     UPROPERTY(Transient) TObjectPtr<UHorizontalBox> CameraAdjustmentHint;
     TArray<TPair<FGameplayAttribute,FDelegateHandle>> AttributeListeners;
-    TMap<FActiveGameplayEffectHandle,FDelegateHandle> CooldownTimeListeners;
     FTimerHandle BindRetry,RefreshTimer,CooldownTimer;
     int32 BindAttempts=0;
     bool bConstructed=false;

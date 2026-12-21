@@ -3,7 +3,6 @@
 
 #include "CoreMinimal.h"
 #include "Abilities/GameplayAbilityTypes.h"
-#include "GameplayEffectTypes.h"
 #include "Components/ActorComponent.h"
 #include "GameplayTagContainer.h"
 #include "MythicSkillDefinition.h"
@@ -42,8 +41,10 @@ public:
     UFUNCTION(BlueprintPure, Category="Progression|Skills") bool IsReady() const;
     UFUNCTION(BlueprintPure, Category="Progression|Skills") EMythicAbilityResult Preflight(EMythicAbilityAction Action, int32 SlotIndex, const UMythicSkillDefinition* Skill, FName ModifierId, bool bActive) const;
     UFUNCTION(BlueprintPure, Category="Progression|Skills") float GetCooldownRemaining(const UMythicSkillDefinition* Skill) const;
-    /** Local seconds and actual effect duration for display; called on state changes, not each cosmetic timer beat. */
-    void GetCooldownDisplay(const UMythicSkillDefinition* Skill,float& Remaining,float& Duration) const;
+    FMassAbilityCooldown GetCooldown(const UMythicSkillDefinition *Skill) const;
+    FMassAbilityCooldown GetCooldown(FGameplayTag Group) const { return Cooldowns.Read(Group); }
+    void RecordCooldown(FGameplayTag Group, const FMassAbilityCooldown &Timer);
+    FSimpleMulticastDelegate &OnCooldownChanged() { return Cooldowns.OnChanged; }
     UFUNCTION(BlueprintPure, Category="Progression|Skills") static FText DescribeResult(EMythicAbilityResult Result);
     int32 GetRevision() const { return StateRevision; }
     bool OwnsGrantedSpec(const UMythicSkillDefinition* Skill, FGameplayAbilitySpecHandle Handle) const;
@@ -222,6 +223,7 @@ protected:
 
     // Sparse owner-only rows begin when an ability is learned and retain ownership even without practice.
     UPROPERTY(Replicated) FMythicSkillProgressArray Progress;
+    UPROPERTY(Replicated) FMythicSkillCooldownArray Cooldowns;
     UPROPERTY(ReplicatedUsing=OnRep_Skills) bool bStateReady = false;
     UPROPERTY(ReplicatedUsing=OnRep_Skills) int32 StateRevision = 0;
 
@@ -270,14 +272,11 @@ private:
     TMap<FSoftObjectPath, int32> ProgressIndex;
     TMap<FGameplayTag, TArray<TWeakObjectPtr<UMythicSkillDefinition>>> PrerequisiteIndex;
     TSet<FGameplayTag> RefinementPrerequisiteTags;
-    TMap<FSoftObjectPath, double> CooldownExpiries;
-    TMap<FSoftObjectPath, FActiveGameplayEffectHandle> CooldownHandles;
     UPROPERTY() TArray<FMythicSkillProgress> UnavailableProgress;
     UPROPERTY() TArray<TSoftObjectPtr<UMythicSkillDefinition>> PendingEquippedSkills;
     bool bHasPendingEquippedRestore = false;
     FDelegateHandle PendingCatalogueReadyHandle;
     bool bPendingProgressMaterialization = false;
-    bool bPendingCooldownMaterialization = false;
     bool bRestoring = false;
     int32 PendingRestoreLoads = 0;
     uint32 RestoreGeneration = 0;

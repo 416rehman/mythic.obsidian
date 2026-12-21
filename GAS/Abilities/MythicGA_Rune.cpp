@@ -682,7 +682,7 @@ float UMythicGA_Rune::ScaleRuneCooldown(float Seconds, float CooldownReduction, 
 }
 
 float UMythicGA_Rune::ReadCooldownReduction() const {
-    return EffectiveCooldownReduction(GetAbilitySystemComponentFromActorInfo());
+    return UMythicLifeComponent::EffectiveCooldownReduction(GetAbilitySystemComponentFromActorInfo());
 }
 
 bool UMythicGA_Rune::StartRuneCooldown(float Seconds) {

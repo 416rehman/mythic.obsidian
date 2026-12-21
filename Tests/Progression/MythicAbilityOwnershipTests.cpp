@@ -64,8 +64,8 @@ bool FAbilityCharacterOwnershipTest::RunTest(const FString&) {
     Skills->ServerUnequipSkill(0);
     TestTrue(TEXT("unequipping does not erase cooldown"),Skills->GetCooldownRemaining(A)>=Before-.1f);
     Skills->ServerEquipSkill(0,A);
-    for (auto Handle:ASC->GetActiveEffects(FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(A->CooldownTag.GetSingleTagContainer()))) ASC->RemoveActiveGameplayEffect(Handle);
-    TestTrue(TEXT("dispel cannot erase the authority cooldown clock"),Skills->GetCooldownRemaining(A)>29);
+    TestFalse(TEXT("Re-equipping never grants a cooldown through GAS"), ASC->HasMatchingGameplayTag(A->CooldownTag));
+    TestTrue(TEXT("The original cooldown still blocks the skill"), Skills->GetCooldownRemaining(A) > 29);
     FSerializedCharacterData Saved;
     if (!TestTrue(TEXT("real character serialization succeeds"),FSerializedCharacterData::Serialize(Player,Saved))) return false;
     TestEqual(TEXT("all learned abilities are saved, including unequipped ones"),Saved.SkillProgress.Num(),3);
@@ -80,7 +80,7 @@ bool FAbilityCharacterOwnershipTest::RunTest(const FString&) {
     TestTrue(TEXT("E restores through the character integration"),Skills->GetSkillInSlot(1)==B);
     TestTrue(TEXT("unequipped ownership survives reload"),Skills->IsSkillUnlocked(LearnedOnly));
     TestTrue(TEXT("the active transformation follows its stable ID after reorder"),Skills->IsModifierActive(A,A->FindModifier(ModifierId)));
-    TestTrue(TEXT("save/load pauses remaining cooldown without clearing it"),Skills->GetCooldownRemaining(A)>29);
+    TestTrue(TEXT("a fresh reload keeps the unexpired cooldown"),Skills->GetCooldownRemaining(A)>29);
     TestTrue(TEXT("restored state is ready for requests"),Skills->IsReady());
     TestTrue(TEXT("replaying the same character save is safe"),FSerializedCharacterData::Deserialize(Player,Saved));
     TestEqual(TEXT("load replay grants exactly Q and E"),ASC->GetActivatableAbilities().Num(),2);

@@ -1,4 +1,5 @@
 #include "MythicAbilityCost_Health.h"
+#include "MassAbilityAction.h"
 #include "MythicGA_AbilityWindow.h"
 #include "AbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -20,7 +21,7 @@ float UMythicAbilityCost_Health::ResolveFraction(const UMythicGameplayAbility *A
 }
 
 bool UMythicAbilityCost_Health::CanSpend(float Health, float Cost) {
-    return FMath::IsFinite(Health) && FMath::IsFinite(Cost) && Cost >= 0.f && Health > Cost;
+    return FMassAbilityCost::TrySpend(Cost, Health, true);
 }
 
 bool UMythicAbilityCost_Health::CheckCost(const UMythicGameplayAbility *Ability, FGameplayAbilitySpecHandle,

@@ -174,7 +174,6 @@ public:
 
 
 protected:
-    static float EffectiveCooldownReduction(const UAbilitySystemComponent *ASC);
     FGameplayTagContainer BuildAbilityContextTags() const;
     void InvalidateCachedContextTags() const { bCachedContextTagsValid = false; }
 

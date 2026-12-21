@@ -2,6 +2,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GameplayTagContainer.h"
+#include "MassAbilityCooldown.h"
 #include "UObject/SoftObjectPtr.h"
 #include "Net/Serialization/FastArraySerializer.h"
 #include "MythicSkillProgressTypes.generated.h"
@@ -54,9 +56,41 @@ template<> struct TStructOpsTypeTraits<FMythicSkillProgressArray> : TStructOpsTy
     enum { WithNetDeltaSerializer = true };
 };
 
+USTRUCT()
+struct FMythicSkillCooldown : public FFastArraySerializerItem {
+    GENERATED_BODY()
+
+    UPROPERTY(NotReplicated) FSoftObjectPath Skill;
+    UPROPERTY() FGameplayTag Group;
+    UPROPERTY() FMassAbilityCooldown Timer;
+};
+
+USTRUCT()
+struct FMythicSkillCooldownArray : public FFastArraySerializer {
+    GENERATED_BODY()
+
+    UPROPERTY() TArray<FMythicSkillCooldown> Items;
+    FSimpleMulticastDelegate OnChanged;
+
+    FMassAbilityCooldown Read(FGameplayTag Group) const;
+    void Record(FGameplayTag Group, const FSoftObjectPath &Skill, FTimespan Now, const FMassAbilityCooldown &Timer);
+    bool Extend(FGameplayTag Group, const FSoftObjectPath &Skill, FTimespan Now, float Seconds, float Duration = 0.f);
+    bool NetDeltaSerialize(FNetDeltaSerializeInfo &Info) {
+        return FastArrayDeltaSerialize<FMythicSkillCooldown, FMythicSkillCooldownArray>(Items, Info, *this);
+    }
+    void PostReplicatedReceive(const FFastArraySerializer::FPostReplicatedReceiveParameters &) { OnChanged.Broadcast(); }
+};
+
+template<> struct TStructOpsTypeTraits<FMythicSkillCooldownArray> : TStructOpsTypeTraitsBase2<FMythicSkillCooldownArray> {
+    enum { WithNetDeltaSerializer = true };
+};
+
 USTRUCT(BlueprintType)
 struct FMythicAbilityCooldownSave {
     GENERATED_BODY()
     UPROPERTY(SaveGame) FSoftObjectPath Skill;
+    UPROPERTY(SaveGame) FGameplayTag Group;
     UPROPERTY(SaveGame) float RemainingSeconds = 0;
+    UPROPERTY(SaveGame) float DurationSeconds = 0;
+    UPROPERTY(SaveGame) FDateTime SavedAtUtc = FDateTime::MinValue();
 };

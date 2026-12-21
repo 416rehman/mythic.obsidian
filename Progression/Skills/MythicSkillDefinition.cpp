@@ -1,7 +1,7 @@
 
 #include "MythicSkillDefinition.h"
 #include "Misc/DataValidation.h"
-#include "GameplayEffect.h"
+#include "MassAbilityProfile.h"
 
 int32 UMythicSkillDefinition::FindModifier(FName Id) const {
     return Id.IsNone() ? INDEX_NONE : Modifiers.IndexOfByPredicate([Id](const FMythicSkillModifier& M) { return M.ModifierId == Id; });
@@ -13,14 +13,11 @@ bool UMythicSkillDefinition::ValidateDefinition(TArray<FText>& Errors) const {
     if (!HasPayload()) Fail(TEXT("Ability requires a runtime class."));
     if (ReusePolicy!=EMythicAbilityReusePolicy::TimedCooldown && ReusePolicy!=EMythicAbilityReusePolicy::NoTimedCooldown)
         Fail(TEXT("Ability requires a supported reuse policy."));
-    if (HasTimedCooldown() && (!CooldownTag.IsValid() || !CooldownEffect || !FMath::IsFinite(CooldownSeconds) || CooldownSeconds <= 0))
-        Fail(TEXT("Ability requires a unique cooldown tag, duration effect and positive finite duration."));
-    if (!HasTimedCooldown() && (CooldownTag.IsValid() || CooldownEffect || CooldownSeconds != 0))
-        Fail(TEXT("No-timed-cooldown abilities must author zero seconds and no cooldown tag or effect."));
-    if (CooldownEffect && CooldownEffect.GetDefaultObject()->DurationPolicy!=EGameplayEffectDurationType::HasDuration)
-        Fail(TEXT("Ability cooldown effect must have a finite duration policy."));
-    if (CooldownEffect && CooldownEffect.GetDefaultObject()->GetStackingType()!=EGameplayEffectStackingType::None)
-        Fail(TEXT("Ability cooldown effects must not stack across definitions or restorations."));
+    FTimespan Time;
+    if (HasTimedCooldown() && (!CooldownTag.IsValid() || !FMassAbilityAmount::ReadTime(CooldownSeconds, Time) || Time.IsZero()))
+        Fail(TEXT("A timed ability needs a unique cooldown tag and a positive duration in seconds."));
+    if (!HasTimedCooldown() && (CooldownTag.IsValid() || CooldownSeconds != 0))
+        Fail(TEXT("An ability without a timer needs zero seconds and no cooldown tag."));
     if (Acquisition == EMythicAbilityAcquisition::Prerequisite && !RequiredTag.IsValid()) Fail(TEXT("Prerequisite ability requires a permanent fact tag."));
     if (Acquisition != EMythicAbilityAcquisition::Starter && Hint.IsEmpty()) Fail(TEXT("Locked ability requires an acquisition hint."));
     TSet<FName> ActionIds, ParameterNames;

@@ -136,7 +136,7 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(),200);
     auto* Definition=MakeAbilityWindowTestDefinition(Game,FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.CinderLash")));
     Definition->RuntimeAbility=UMythicUtilityWindowTestProbe::StaticClass(); Definition->ReusePolicy=EMythicAbilityReusePolicy::NoTimedCooldown;
-    Definition->CooldownSeconds=0; Definition->CooldownTag={}; Definition->CooldownEffect=nullptr;
+    Definition->CooldownSeconds=0; Definition->CooldownTag={};
     FMythicAbilityActionProfile Utility; Utility.ActionId=TEXT("Escape"); Utility.Work=EMythicAbilityActionWork::Utility;
     Utility.bScaleWithPrimaryStats=false; Utility.MaximumTargets=1;
     Utility.Facets.AddTag(FGameplayTag::RequestGameplayTag(TEXT("Ability.Action.Target.Self")));

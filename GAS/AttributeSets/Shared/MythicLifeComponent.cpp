@@ -1,4 +1,5 @@
 #include "MythicLifeComponent.h"
+#include "MassAbilityAction.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "Player/MythicCharacter.h"
@@ -47,6 +48,22 @@
 #endif
 
 namespace {
+struct FStaminaPayment {
+    float After = 0.f;
+    float Spent = 0.f;
+};
+
+bool QuoteStamina(const UAbilitySystemComponent *System, float Cost, FStaminaPayment &Payment) {
+    const auto *Utility = System ? System->GetSet<UMythicAttributeSet_Utility>() : nullptr;
+    if (!Utility) return false;
+    const float Price = UMythicLifeComponent::EffectiveStaminaCost(Cost, Utility->GetStaminaCostReduction());
+    const float Before = Utility->GetCurrentStamina();
+    Payment.After = Before;
+    if (Price == MAX_flt || !FMassAbilityCost::TrySpend(Price, Payment.After)) return false;
+    Payment.Spent = Before - Payment.After;
+    return true;
+}
+
 float ReadActorHealth(const AActor &Actor, const float Fallback) {
     if (const UMythicLifeComponent *Life = UMythicLifeComponent::FindHealthComponent(&Actor)) {
         return Life->GetHealth();
@@ -1017,15 +1034,8 @@ bool UMythicLifeComponent::ShouldRecoverFromExhaustion(float CurrentStamina, flo
 }
 
 bool UMythicLifeComponent::CanSpendStamina(float Cost) const {
-    if (!FMath::IsFinite(Cost) || Cost<0.0f) return false;
-    if (Cost <= 0.0f) {
-        return true;
-    }
-    const UMythicAttributeSet_Utility *Util = AbilitySystemComponent ? AbilitySystemComponent->GetSet<UMythicAttributeSet_Utility>() : nullptr;
-    if (!Util) {
-        return false;
-    }
-    return Util->GetCurrentStamina() >= EffectiveStaminaCost(Cost, Util->GetStaminaCostReduction());
+    FStaminaPayment Payment;
+    return Cost == 0.f || QuoteStamina(AbilitySystemComponent, Cost, Payment);
 }
 
 double UMythicLifeComponent::SecondsUntilStaminaCostChanges(float Cost) const {
@@ -1040,21 +1050,25 @@ float UMythicLifeComponent::EffectiveStaminaCost(float RawCost, float StaminaCos
     return FMythicLifeRules::EffectiveStaminaCost(RawCost, FMath::Min(StaminaCostReduction, Ceiling));
 }
 
+float UMythicLifeComponent::EffectiveCooldownReduction(const UAbilitySystemComponent *System) {
+    const auto *Utility = System ? System->GetSet<UMythicAttributeSet_Utility>() : nullptr;
+    if (!Utility) return 0.f;
+    const float Ceiling = FMath::Min(Utility->GetMaxCooldownReduction(), GetDefault<UMythicCombatSettings>()->MaxCooldownReduction);
+    return FMath::Clamp(Utility->GetCooldownReduction(), 0.f, FMath::Clamp(Ceiling, 0.f, 1.f));
+}
+
 bool UMythicLifeComponent::TrySpendStamina(float Cost) {
-    if (!FMath::IsFinite(Cost) || Cost<0.0f) return false;
-    if (!AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative() || Cost <= 0.0f) {
-        return Cost <= 0.0f;
-    }
-    const UMythicAttributeSet_Utility *Util = AbilitySystemComponent->GetSet<UMythicAttributeSet_Utility>();
-    if (!Util) {
-        return false;
-    }
-    const float Effective = EffectiveStaminaCost(Cost, Util->GetStaminaCostReduction());
-    const float Cur = Util->GetCurrentStamina();
-    if (!FMath::IsFinite(Cur) || !FMath::IsFinite(Effective) || Effective==MAX_flt || Cur < Effective) {
-        return false;
-    }
-    AbilitySystemComponent->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(), Cur - Effective);
+    float Paid = 0.f;
+    return PayStamina(Cost, Paid);
+}
+
+bool UMythicLifeComponent::PayStamina(float Cost, float &TotalPaid) {
+    if (Cost == 0.f) return true;
+    if (!AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative()) return false;
+    FStaminaPayment Payment;
+    if (!QuoteStamina(AbilitySystemComponent, Cost, Payment)) return false;
+    TotalPaid += Payment.Spent;
+    AbilitySystemComponent->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(), Payment.After);
     return true;
 }
 

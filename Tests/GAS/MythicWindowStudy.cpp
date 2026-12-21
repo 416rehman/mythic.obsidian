@@ -125,7 +125,7 @@ void UMythicCastTimingProbe::ApplyCooldown(FGameplayAbilitySpecHandle, const FGa
     auto &Row = *CastRecord;
     auto *ASC = Row.ASC;
     const auto &Rule = *Row.Rule;
-    auto Effect = ASC->MakeOutgoingSpec(Rule.Skill->CooldownEffect, 1, ASC->MakeEffectContext());
+    auto Effect = ASC->MakeOutgoingSpec(UMythicAbilityTestCooldown::StaticClass(), 1, ASC->MakeEffectContext());
     if (!Effect.IsValid()) return;
     Effect.Data->SetDuration(float(Rule.CooldownTime.GetTotalSeconds()), true);
     Effect.Data->DynamicGrantedTags.AddTag(Rule.CooldownTag);
@@ -425,17 +425,15 @@ struct FTrial {
         if (bHostile && !Test.TestTrue(TEXT("Hostile admission resolves the intended player"),
             Window.GetWindowTarget() == Target.Get())) return false;
         Ref.Paid = Ref.Before - Utility->GetCurrentStamina();
-        float Remaining, Duration;
-        Skills.GetCooldownDisplay(&Skill, Remaining, Duration);
+        Ref.CooldownTime = Skills.GetCooldown(&Skill).GetDuration();
         Ref.CooldownTag = Skill.CooldownTag;
-        if (!FMassAbilityAmount::ReadTime(Duration, Ref.CooldownTime)
-            || !FMassAbilityAmount::ReadTime(Window.WindupSeconds, Ref.Windup)) return false;
+        if (!FMassAbilityAmount::ReadTime(Window.WindupSeconds, Ref.Windup)) return false;
         Test.AddInfo(FString::Printf(TEXT("WindowStudy skill=%s blocked=%d cost=%.4f start=%.4f cooldown=%.4f"),
-            *Skill.GetName(), Blocked.Num(), Ref.Paid, Ref.Before, Duration));
+            *Skill.GetName(), Blocked.Num(), Ref.Paid, Ref.Before, Ref.CooldownTime.GetTotalSeconds()));
         if (!Test.TestTrue(TEXT("Projection pays the same cost"), Runtime.Request(Input, Rows, Ref.Context, Cast)
                 == EActionResult::Accepted && Balance.Current == Utility->GetCurrentStamina())) return false;
         ++Input.Input;
-        if (!Test.TestTrue(TEXT("Projection shares the GAS cooldown boundary"), Remaining > 0.f
+        if (!Test.TestTrue(TEXT("Both activations respect the paid cooldown"), Skills.GetCooldownRemaining(&Skill) > 0.f
                 && Runtime.Remaining(Caster, Ref.CooldownTag) == Ref.CooldownTime && !Window.CheckCooldown(Handle, Info, nullptr)
                 && Runtime.Request(Input, Rows, Ref.Context, Cast) == EActionResult::Cooldown)) return false;
         if (!Runtime.Revoke(Grant)) return false;
@@ -653,10 +651,11 @@ struct FTrial {
         InitializeAbilityTestPlayer(Restored, false);
         auto *Loaded = Restored->GetSkillComponent();
         Loaded->RestoreAbilityCooldowns(Saved);
-        float Remaining, Duration;
-        Loaded->GetCooldownDisplay(Skill, Remaining, Duration);
-        return Test.TestTrue(TEXT("Full duration restored onto a fresh ASC"),
-            Remaining == Seconds && Duration == Seconds && Restored->GetMythicAbilitySystemComponent()->HasMatchingGameplayTag(Skill->CooldownTag));
+        const float Remaining = Loaded->GetCooldownRemaining(Skill);
+        const double Duration = Loaded->GetCooldown(Skill).GetDuration().GetTotalSeconds();
+        return Test.TestTrue(TEXT("The same deadline survives on a fresh character without applying a GAS effect"),
+            Remaining > 0.f && Remaining <= Seconds && Duration == Seconds
+            && !Restored->GetMythicAbilitySystemComponent()->HasMatchingGameplayTag(Skill->CooldownTag));
     }
 
 };

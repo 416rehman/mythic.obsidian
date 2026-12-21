@@ -9,27 +9,34 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityCooldownDisplayTest,"Mythic.Combat.Abil
 bool FAbilityCooldownDisplayTest::RunTest(const FString&) {
     auto* Game=NewObject<UGameInstance>(GEngine); Game->InitializeStandalone();
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
-    auto* Player=Game->GetWorld()->SpawnActor<AMythicPlayerState>(); InitializeAbilityTestPlayer(Player);
-    if (!TestNotNull(TEXT("local production avatar initializes"),InitializeAbilityTestAvatar(Player))) return false;
-    auto* ASC=Player->GetMythicAbilitySystemComponent(); auto* Skills=Player->GetSkillComponent();
+    auto *Player = Game->GetWorld()->SpawnActor<AMythicPlayerState>();
+    InitializeAbilityTestPlayer(Player);
+    auto *Skills = Player->GetSkillComponent();
     auto* Definition=MakeAbilityWindowTestDefinition(Game,FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.CinderLash")));
     RegisterAbilityTestDefinition(Skills,Definition,true,false);
-    auto Apply=[&](float Seconds) {
-        auto Spec=ASC->MakeOutgoingSpec(Definition->CooldownEffect,1,ASC->MakeEffectContext());
-        Spec.Data->SetDuration(Seconds,true); Spec.Data->DynamicGrantedTags.AddTag(Definition->CooldownTag);
-        return ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
-    };
-    // Model overlapping replicated effects without authority's independent monotonic debt map.
-    const auto Old=Apply(100); ASC->ModifyActiveEffectStartTime(Old,-95);
-    const auto Current=Apply(20);
-    float Remaining=0,Duration=0; Skills->GetCooldownDisplay(Definition,Remaining,Duration);
-    TestEqual(TEXT("the effect with longest remaining time gates input"),Remaining,20.0f,0.01f);
-    TestEqual(TEXT("radial uses that effect's resolved duration, not an old or authored span"),Duration,20.0f,0.01f);
-    Definition->ReusePolicy=EMythicAbilityReusePolicy::NoTimedCooldown;
-    Skills->GetCooldownDisplay(Definition,Remaining,Duration);
-    TestEqual(TEXT("no-timed policy exposes no fabricated remainder"),Remaining,0.0f);
-    TestEqual(TEXT("no-timed policy exposes no radial duration"),Duration,0.0f);
-    ASC->RemoveActiveGameplayEffect(Old); ASC->RemoveActiveGameplayEffect(Current);
-    return true;
+    if (!TestTrue(TEXT("A skill starts its own cooldown"), Skills->StartCooldown(Definition, 100.f))) return false;
+    TestFalse(TEXT("The cooldown never adds a GAS effect"),
+        Player->GetAbilitySystemComponent()->HasMatchingGameplayTag(Definition->CooldownTag));
+
+    auto Saved = Skills->CaptureAbilityCooldowns();
+    if (!TestEqual(TEXT("One deadline saved"), Saved.Num(), 1)) return false;
+    Saved[0].SavedAtUtc -= FTimespan::FromSeconds(95);
+    auto *Other = Game->GetWorld()->SpawnActor<AMythicPlayerState>();
+    auto *Loaded = Other->GetSkillComponent();
+    Loaded->RestoreAbilityCooldowns(Saved);
+    const float Left = Loaded->GetCooldownRemaining(Definition);
+    TestTrue(TEXT("Time offline counts against the cooldown"), Left > 4.f && Left <= 5.f);
+    TestEqual(TEXT("The HUD sweep keeps the paid duration"), Loaded->GetCooldown(Definition).GetDuration(), FTimespan::FromSeconds(100));
+    TestTrue(TEXT("A new longer deadline replaces the old one"), Loaded->StartCooldown(Definition, 20.f));
+    Loaded->RestoreAbilityCooldowns(Saved);
+    TestEqual(TEXT("A stale restore cannot shorten or restart the sweep"),
+        Loaded->GetCooldown(Definition).GetDuration(), FTimespan::FromSeconds(20));
+
+    Saved[0].SavedAtUtc -= FTimespan::FromSeconds(5);
+    auto *Expired = Game->GetWorld()->SpawnActor<AMythicPlayerState>()->GetSkillComponent();
+    Expired->RestoreAbilityCooldowns(Saved);
+    TestTrue(TEXT("Expired cooldowns stay out of the next save"), Expired->CaptureAbilityCooldowns().IsEmpty());
+    Definition->ReusePolicy = EMythicAbilityReusePolicy::NoTimedCooldown;
+    return TestEqual(TEXT("No timer means no sweep"), Loaded->GetCooldown(Definition).GetDuration(), FTimespan::Zero());
 }
 #endif

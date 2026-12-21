@@ -18,7 +18,7 @@ bool FAbilityNoTimedCooldownTest::RunTest(const FString&) {
     Definition->ReusePolicy=EMythicAbilityReusePolicy::NoTimedCooldown;
     TArray<FText> Errors;
     TestFalse(TEXT("no-timed policy rejects contradictory authored cooldown data"),Definition->ValidateDefinition(Errors));
-    Definition->CooldownSeconds=0; Definition->CooldownTag={}; Definition->CooldownEffect=nullptr;
+    Definition->CooldownSeconds=0; Definition->CooldownTag={};
     Errors.Reset(); TestTrue(TEXT("resource-gated definition requires no dummy cooldown effect or tag"),Definition->ValidateDefinition(Errors));
     RegisterAbilityTestDefinition(Skills,Definition,true,false); Skills->ServerEquipSkill(0,Definition);
     auto* Spec=FindAbilityTestSpec(ASC,Definition);

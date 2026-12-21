@@ -38,7 +38,7 @@
 #include "Itemization/MythicTags_Inventory.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GameplayEffect.h"
 #include "Engine/World.h"
@@ -48,7 +48,6 @@
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
-#include "Settings/MythicCombatSettings.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/GameStateBase.h"
 #include "GenericTeamAgentInterface.h"
@@ -875,16 +874,9 @@ void UMythicGameplayAbility::ApplyCost(const FGameplayAbilitySpecHandle Handle, 
     }
 }
 
-float UMythicGameplayAbility::EffectiveCooldownReduction(const UAbilitySystemComponent *ASC) {
-    const auto *Utility = ASC ? ASC->GetSet<UMythicAttributeSet_Utility>() : nullptr;
-    if (!Utility) return 0.f;
-    const float Ceiling = FMath::Min(Utility->GetMaxCooldownReduction(), GetDefault<UMythicCombatSettings>()->MaxCooldownReduction);
-    return FMath::Clamp(Utility->GetCooldownReduction(), 0.f, FMath::Clamp(Ceiling, 0.f, 1.f));
-}
-
 void UMythicGameplayAbility::ApplyCooldown(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
                                            const FGameplayAbilityActivationInfo ActivationInfo) const {
-    const float Mult = 1.f - EffectiveCooldownReduction(ActorInfo ? ActorInfo->AbilitySystemComponent.Get() : nullptr);
+    const float Mult = 1.f - UMythicLifeComponent::EffectiveCooldownReduction(ActorInfo ? ActorInfo->AbilitySystemComponent.Get() : nullptr);
 
     if (Mult >= 1.0f) {
         Super::ApplyCooldown(Handle, ActorInfo, ActivationInfo);

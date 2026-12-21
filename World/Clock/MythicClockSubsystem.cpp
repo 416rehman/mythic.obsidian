@@ -4,11 +4,9 @@
 #include "GameModes/GameState/MythicGameState.h"
 #include "Settings/MythicClockSettings.h"
 
-namespace {
-double ServerSeconds(const UWorld &World) {
+double UMythicClockSubsystem::ServerSeconds(const UWorld &World) {
     const AGameStateBase *GameState = World.GetGameState();
     return GameState ? GameState->GetServerWorldTimeSeconds() : World.GetTimeSeconds();
-}
 }
 
 double UMythicClockSubsystem::Now(const UWorld &World) {

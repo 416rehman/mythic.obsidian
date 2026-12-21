@@ -3,8 +3,8 @@
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemInterface.h"
 #include "Engine/GameInstance.h"
-#include "GameFramework/GameStateBase.h"
-#include "HAL/PlatformTime.h"
+#include "MassAbilityProfile.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Mythic/Input/MythicTags_Input.h"
 #include "Mythic/Narrative/MythicNarrativeStateComponent.h"
 #include "Mythic/Player/MythicPlayerState.h"
@@ -31,6 +31,7 @@ void UMythicSkillComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>
     DOREPLIFETIME_CONDITION(UMythicSkillComponent, EquippedSkills, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(UMythicSkillComponent, UnlockedSlots, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(UMythicSkillComponent, Progress, COND_OwnerOnly);
+    DOREPLIFETIME_CONDITION(UMythicSkillComponent, Cooldowns, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(UMythicSkillComponent, ModifierCapacity, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(UMythicSkillComponent, bStateReady, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(UMythicSkillComponent, StateRevision, COND_OwnerOnly);
@@ -448,9 +449,18 @@ void UMythicSkillComponent::DeferCatalogueRestore() {
 void UMythicSkillComponent::HandleDeferredCatalogueReady() {
     if (auto* Ready=GetCatalog()) Ready->OnReady.Remove(PendingCatalogueReadyHandle);
     PendingCatalogueReadyHandle.Reset();
-    // Multicast callback order is unspecified. All three parts materialize in one explicit dependency order.
+    if (const auto *Ready = GetCatalog()) {
+        for (auto &Row : Cooldowns.Items) {
+            if (Row.Skill.IsNull() || Row.Group.IsValid()) continue;
+            const auto *Skill = Ready->Find(Row.Skill);
+            if (Skill && Skill->HasTimedCooldown()) {
+                Row.Group = Skill->CooldownTag;
+                Cooldowns.MarkItemDirty(Row);
+            }
+        }
+    }
+    // A slot needs the restored level and modifiers before it grants the skill.
     if (bPendingProgressMaterialization) { bPendingProgressMaterialization=false; RestoreSkillProgress({},ModifierCapacity); }
-    if (bPendingCooldownMaterialization) { bPendingCooldownMaterialization=false; RestoreAbilityCooldowns(CaptureAbilityCooldowns()); }
     if (bHasPendingEquippedRestore) RestoreSkills(MoveTemp(PendingEquippedSkills));
     --PendingRestoreLoads; Changed();
 }
@@ -542,79 +552,102 @@ void UMythicSkillComponent::RestoreSkills(TArray<TSoftObjectPtr<UMythicSkillDefi
         Changed();
     });
 }
-float UMythicSkillComponent::GetCooldownRemaining(const UMythicSkillDefinition* Skill) const {
-    if (!Skill || !Skill->HasTimedCooldown()) return 0;
-    float Remaining = FMath::Max(0.0, CooldownExpiries.FindRef(FSoftObjectPath(Skill))-FPlatformTime::Seconds());
-    if (auto* ASC=ResolveASC(); ASC && Skill->CooldownTag.IsValid()) {
-        const auto Times = ASC->GetActiveEffectsTimeRemaining(FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Skill->CooldownTag.GetSingleTagContainer()));
-        for (float Time : Times) Remaining = FMath::Max(Remaining,Time);
-    }
-    return Remaining;
-}
-void UMythicSkillComponent::GetCooldownDisplay(const UMythicSkillDefinition* Skill,float& Remaining,float& Duration) const {
-    Remaining=Duration=0;
-    if (!Skill || !Skill->HasTimedCooldown()) return;
-    Remaining=FMath::Max(0.0,CooldownExpiries.FindRef(FSoftObjectPath(Skill))-FPlatformTime::Seconds());
-    if (auto* ASC=ResolveASC(); ASC && Skill->CooldownTag.IsValid()) {
-        const auto Times=ASC->GetActiveEffectsTimeRemainingAndDuration(FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Skill->CooldownTag.GetSingleTagContainer()));
-        float LongestEffect=-1;
-        for (const auto& Time:Times) if (FMath::IsFinite(Time.Key) && FMath::IsFinite(Time.Value) && Time.Key>0 && Time.Value>0) {
-            if (Time.Key>LongestEffect) { LongestEffect=Time.Key; Duration=Time.Value; }
-        }
-        Remaining=FMath::Max(Remaining,LongestEffect);
-    }
-    Duration=FMath::Max(Duration,Remaining);
+
+FMassAbilityCooldown FMythicSkillCooldownArray::Read(FGameplayTag Group) const {
+    if (Group.IsValid()) for (const auto &Row : Items) if (Row.Group == Group) return Row.Timer;
+    return {};
 }
 
-bool UMythicSkillComponent::StartCooldown(UMythicSkillDefinition* Skill,float Seconds) {
-    if (!Skill || !GetOwner() || !GetOwner()->HasAuthority() || !IsCatalogued(Skill) || !Skill->HasTimedCooldown() || !FMath::IsFinite(Seconds) || Seconds <= 0) return false;
-    auto* ASC=ResolveASC(); if (!ASC || !Skill->CooldownEffect || !Skill->CooldownTag.IsValid()) return false;
-    const FSoftObjectPath Path(Skill);
-    const float Duration = FMath::Max(Seconds,GetCooldownRemaining(Skill));
-    auto Spec=ASC->MakeOutgoingSpec(Skill->CooldownEffect,1,ASC->MakeEffectContext());
-    if (!Spec.IsValid()) return false;
-    Spec.Data->SetDuration(Duration,true);
-    Spec.Data->DynamicGrantedTags.AddTag(Skill->CooldownTag);
-    const auto Handle=ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
-    if (!Handle.IsValid()) return false;
-    if (const auto* Previous=CooldownHandles.Find(Path); Previous && Previous->IsValid() && *Previous!=Handle) ASC->RemoveActiveGameplayEffect(*Previous);
-    CooldownHandles.Add(Path,Handle); CooldownExpiries.Add(Path,FPlatformTime::Seconds()+Duration);
+bool FMythicSkillCooldownArray::Extend(FGameplayTag Group, const FSoftObjectPath &Skill, FTimespan Now, float Seconds, float Duration) {
+    FTimespan Delay, Original;
+    if ((!Group.IsValid() && Skill.IsNull()) || !FMassAbilityAmount::ReadTime(Seconds, Delay)
+        || !FMassAbilityAmount::ReadTime(Duration, Original)) return false;
+
+    FMassAbilityCooldown Timer;
+    if (!Timer.Extend(Now, Delay, Original)) return false;
+    Record(Group, Skill, Now, Timer);
     return true;
 }
+
+void FMythicSkillCooldownArray::Record(FGameplayTag Group, const FSoftObjectPath &Skill, FTimespan Now, const FMassAbilityCooldown &Timer) {
+    if (Items.RemoveAllSwap([Now](const FMythicSkillCooldown &Row) {
+        return Row.Timer.GetDeadline() <= Now;
+    }, EAllowShrinking::No)) MarkArrayDirty();
+    auto *Existing = Items.FindByPredicate([&](const FMythicSkillCooldown &Row) {
+        return Group.IsValid() ? Row.Group == Group : Row.Skill == Skill;
+    });
+    if (Existing && Existing->Timer.GetDeadline() >= Timer.GetDeadline()) return;
+    auto &Row = Existing ? *Existing : Items.AddDefaulted_GetRef();
+    Row.Skill = Skill;
+    Row.Group = Group;
+    Row.Timer = Timer;
+    MarkItemDirty(Row);
+    OnChanged.Broadcast();
+}
+
+FMassAbilityCooldown UMythicSkillComponent::GetCooldown(const UMythicSkillDefinition *Skill) const {
+    return Skill && Skill->HasTimedCooldown() ? Cooldowns.Read(Skill->CooldownTag) : FMassAbilityCooldown();
+}
+
+float UMythicSkillComponent::GetCooldownRemaining(const UMythicSkillDefinition *Skill) const {
+    const auto Timer = GetCooldown(Skill);
+    if (Timer.GetDuration().IsZero()) return 0.f;
+    const FTimespan Now = FTimespan::FromSeconds(UMythicClockSubsystem::ServerSeconds(*GetWorld()));
+    return Timer.Remaining(Now).GetTotalSeconds();
+}
+
+bool UMythicSkillComponent::StartCooldown(UMythicSkillDefinition *Skill, float Seconds) {
+    if (!Skill || !GetOwner() || !GetOwner()->HasAuthority() || !IsCatalogued(Skill)
+        || !Skill->HasTimedCooldown() || !Skill->CooldownTag.IsValid()) return false;
+    const auto Now = FTimespan::FromSeconds(UMythicClockSubsystem::ServerSeconds(*GetWorld()));
+    return Cooldowns.Extend(Skill->CooldownTag, FSoftObjectPath(Skill), Now, Seconds);
+}
+
+void UMythicSkillComponent::RecordCooldown(FGameplayTag Group, const FMassAbilityCooldown &Timer) {
+    if (!GetOwner() || !GetOwner()->HasAuthority() || !Group.IsValid()) return;
+    const auto Now = FTimespan::FromSeconds(UMythicClockSubsystem::ServerSeconds(*GetWorld()));
+    if (Timer.GetDeadline() > Now) Cooldowns.Record(Group, {}, Now, Timer);
+}
+
 TArray<FMythicAbilityCooldownSave> UMythicSkillComponent::CaptureAbilityCooldowns() const {
     TArray<FMythicAbilityCooldownSave> Saved;
-    const double Now=FPlatformTime::Seconds();
-    for (const auto& Pair:CooldownExpiries) {
-        // An authored policy change can retire a former timed debt after normal catalogue validation.
-        if (const auto* Catalog=GetCatalog(); Catalog && Catalog->IsReady())
-            if (const auto* Definition=Catalog->Find(Pair.Key); Definition && !Definition->HasTimedCooldown()) continue;
-        const float Remaining=static_cast<float>(Pair.Value-Now);
-        if (FMath::IsFinite(Remaining) && Remaining>0) { auto& Row=Saved.AddDefaulted_GetRef(); Row.Skill=Pair.Key; Row.RemainingSeconds=Remaining; }
-    }
-    if (const auto* Catalog=GetCatalog()) for (const auto& Skill:Catalog->GetDefinitions()) {
-        const float Remaining=GetCooldownRemaining(Skill);
-        if (Remaining>0) {
-            auto* Existing=Saved.FindByPredicate([&](const auto& Row) { return Row.Skill==FSoftObjectPath(Skill); });
-            if (Existing) Existing->RemainingSeconds=FMath::Max(Existing->RemainingSeconds,Remaining);
-            else { auto& Row=Saved.AddDefaulted_GetRef(); Row.Skill=FSoftObjectPath(Skill); Row.RemainingSeconds=Remaining; }
-        }
+    if (Cooldowns.Items.IsEmpty()) return Saved;
+    const auto *Catalog = GetCatalog();
+    const FTimespan Now = FTimespan::FromSeconds(UMythicClockSubsystem::ServerSeconds(*GetWorld()));
+    const auto Utc = FDateTime::UtcNow();
+    for (const auto &Row : Cooldowns.Items) {
+        const auto Remaining = Row.Timer.Remaining(Now);
+        if (Remaining.IsZero()) continue;
+        const auto *Skill = Catalog && Catalog->IsReady() ? Catalog->Find(Row.Skill) : nullptr;
+        if (Skill && !Skill->HasTimedCooldown()) continue;
+        auto &Entry = Saved.AddDefaulted_GetRef();
+        Entry.Skill = Row.Skill;
+        if (Row.Skill.IsNull()) Entry.Group = Row.Group;
+        Entry.RemainingSeconds = Remaining.GetTotalSeconds();
+        Entry.DurationSeconds = Row.Timer.GetDuration().GetTotalSeconds();
+        Entry.SavedAtUtc = Utc;
     }
     return Saved;
 }
-void UMythicSkillComponent::RestoreAbilityCooldowns(const TArray<FMythicAbilityCooldownSave>& Saved) {
-    if (!GetOwner() || !GetOwner()->HasAuthority()) return;
-    auto* Catalog=GetCatalog();
-    if (Catalog && !Catalog->IsReady()) {
-        const double Now=FPlatformTime::Seconds();
-        for (const auto& Row:Saved) if (!Row.Skill.IsNull() && FMath::IsFinite(Row.RemainingSeconds) && Row.RemainingSeconds>0)
-            CooldownExpiries.FindOrAdd(Row.Skill)=FMath::Max(CooldownExpiries.FindRef(Row.Skill),Now+Row.RemainingSeconds);
-        bStateReady=false;
-        bPendingCooldownMaterialization=true; DeferCatalogueRestore();
-        return;
+
+void UMythicSkillComponent::RestoreAbilityCooldowns(const TArray<FMythicAbilityCooldownSave> &Saved) {
+    if (!GetOwner() || !GetOwner()->HasAuthority() || Saved.IsEmpty()) return;
+    const auto *Catalog = GetCatalog();
+    const FTimespan Now = FTimespan::FromSeconds(UMythicClockSubsystem::ServerSeconds(*GetWorld()));
+    const auto Utc = FDateTime::UtcNow();
+    for (const auto &Row : Saved) {
+        const auto *Skill = Catalog && Catalog->IsReady() ? Catalog->Find(Row.Skill) : nullptr;
+        if (Skill && !Skill->HasTimedCooldown()) continue;
+        const double Elapsed = Row.SavedAtUtc > FDateTime::MinValue() && Row.SavedAtUtc < Utc
+            ? (Utc - Row.SavedAtUtc).GetTotalSeconds() : 0.;
+        if (Row.RemainingSeconds > Elapsed) {
+            const FGameplayTag Group = Skill ? Skill->CooldownTag : Row.Group;
+            if (!Group.IsValid() && !Row.Skill.IsNull()) DeferCatalogueRestore();
+            Cooldowns.Extend(Group, Row.Skill, Now, Row.RemainingSeconds - Elapsed, Row.DurationSeconds);
+        }
     }
-    if (!Catalog) return;
-    for (const auto& Row:Saved) StartCooldown(Catalog->Find(Row.Skill),Row.RemainingSeconds);
 }
+
 FText UMythicSkillComponent::DescribeResult(EMythicAbilityResult Result) {
     switch(Result) {
         case EMythicAbilityResult::Success:return FText::GetEmpty();
