@@ -146,7 +146,6 @@ UMythicCombatSettings::UMythicCombatSettings() {
         FSoftObjectPath(TEXT("/Game/Mythic/GAS/Effects/Runes/GE_Rune_Guard_Shield.GE_Rune_Guard_Shield_C")));
 
     AbilityQueries.MaxPayloadScalar = 20.0f;
-    AbilityQueries.MaxResourceGrant = 1000.0f;
     ArmorWearPerHit = 1;
     WeaponWearPerHit = 1;
     MaxOwnedShieldCount = 32;

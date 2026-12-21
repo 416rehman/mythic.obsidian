@@ -329,6 +329,7 @@ public:
     bool TrySpendStamina(float Cost);
     // Add each charge to the action's total before changes to stamina can trigger another action.
     bool PayStamina(float Cost, float &TotalPaid);
+    bool AdjustStamina(float Delta);
 
     UFUNCTION(BlueprintCallable, Category = "Mythic|Health")
     bool CanSpendStamina(float Cost) const;

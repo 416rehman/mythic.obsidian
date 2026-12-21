@@ -255,10 +255,6 @@ struct FMythicAbilityQueryBounds {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "0.0"))
     float MaxPayloadScalar = 0.f;
 
-    /** Maximum resource points a single ability window grant can restore, zero or higher. Raising it lifts per-cast stamina or resource restores; lowering it caps scripted grants. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "0.0"))
-    float MaxResourceGrant = 0.f;
-
     float ClampRadius(float Requested) const { return FMath::Clamp(Requested, Radius.Min, Radius.Max); }
     bool InReach(const FVector &Origin, const FVector &Point) const {
         return FVector::DistSquared(Origin, Point) <= FMath::Square(Reach);

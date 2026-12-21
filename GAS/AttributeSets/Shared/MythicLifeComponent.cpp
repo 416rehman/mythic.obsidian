@@ -1,5 +1,6 @@
 #include "MythicLifeComponent.h"
 #include "MassAbilityAction.h"
+#include "MassAbilities/ResourceBalance.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "Player/MythicCharacter.h"
@@ -1069,6 +1070,18 @@ bool UMythicLifeComponent::PayStamina(float Cost, float &TotalPaid) {
     if (!QuoteStamina(AbilitySystemComponent, Cost, Payment)) return false;
     TotalPaid += Payment.Spent;
     AbilitySystemComponent->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(), Payment.After);
+    return true;
+}
+
+bool UMythicLifeComponent::AdjustStamina(float Delta) {
+    auto *System = AbilitySystemComponent.Get();
+    if (!System || !System->IsOwnerActorAuthoritative() || IsDead() || IsDowned()) return false;
+    const auto *Utility = System->GetSet<UMythicAttributeSet_Utility>();
+    if (!Utility) return false;
+    const float Current = Utility->GetCurrentStamina();
+    UE::MassAbilities::FResourceBalance Balance{Current};
+    if (!Balance.Adjust(Delta, Utility->GetMaxStamina())) return false;
+    if (Balance.Value != Current) System->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(), Balance.Value);
     return true;
 }
 

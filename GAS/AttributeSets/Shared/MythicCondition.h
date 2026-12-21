@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
+#include "MassAbilities/ResourceBalance.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/Combat/MythicReactionPath.h"
 #include "GAS/Effects/MythicCrowdControl.h"
@@ -14,19 +15,7 @@ class UMythicStatusRegistry;
 struct FMythicMappedSurvivalStatus;
 struct FMythicStatusSpill;
 
-struct FMythicRateAttribute {
-    float Value = 0.f;
-    float PerSecond = 0.f;
-
-    double SecondsToFull(float Maximum) const {
-        if (Value >= Maximum) return 0.;
-        return PerSecond > 0.f ? (static_cast<double>(Maximum) - Value) / PerSecond : MAX_dbl;
-    }
-
-    float Read(double Elapsed, float Maximum) const {
-        return static_cast<float>(FMath::Clamp(Value + PerSecond * FMath::Max(0., Elapsed), 0., static_cast<double>(Maximum)));
-    }
-};
+using FMythicRateAttribute = UE::MassAbilities::FResourceBalance;
 
 /** A GAS snapshot, or the starting profile until first embodiment. Time advances on read. */
 struct MYTHIC_API FMythicMetabolism {

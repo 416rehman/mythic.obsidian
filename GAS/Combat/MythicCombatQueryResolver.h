@@ -215,6 +215,10 @@ public:
     static void QuerySphere(const FMythicCombatQueryContext &Context, const FVector &Center, float Radius,
                             const FMythicCombatQueryFilter &Filter, TArray<FMythicCombatQueryHit> &OutHits);
 
+    /** Sweep a movement segment without collecting or sorting hits. A stationary subject passes nobody. */
+    static bool CrossedEnemy(const UWorld &World, const FMythicEntityId &Source, const FVector &Start,
+                             const FVector &End, float Radius);
+
     static void QuerySweep(const UWorld &World, const FVector &Start, const FVector &End, float Radius,
                            const FMythicCombatQueryFilter &Filter, TArray<FMythicCombatQueryHit> &OutHits);
 

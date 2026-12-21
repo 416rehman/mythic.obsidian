@@ -1041,6 +1041,12 @@ UMythicAbilitySystemComponent *UMythicGameplayAbility::GetMythicAbilitySystemCom
     return CurrentActorInfo ? Cast<UMythicAbilitySystemComponent>(CurrentActorInfo->AbilitySystemComponent.Get()) : nullptr;
 }
 
+bool UMythicGameplayAbility::AdjustOwnerStamina(float Delta) {
+    if (!IsActive() || !CurrentActorInfo || !CurrentActorInfo->IsNetAuthority()) return false;
+    auto *Life = UMythicLifeComponent::FindHealthComponent(CurrentActorInfo->AvatarActor.Get());
+    return Life && Life->AdjustStamina(Delta);
+}
+
 AController *UMythicGameplayAbility::GetControllerFromActorInfo() const {
     return CurrentActorInfo ? Cast<AController>(CurrentActorInfo->PlayerController.Get()) : nullptr;
 }

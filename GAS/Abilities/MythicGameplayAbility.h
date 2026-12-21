@@ -203,6 +203,10 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Ability")
     UMythicAbilitySystemComponent *GetMythicAbilitySystemComponentFromActorInfo() const;
 
+    /** Change the owner's stamina in points. A positive amount restores it. A penalty can use the remaining balance. */
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Ability")
+    bool AdjustOwnerStamina(float Delta);
+
     /** Returns the live AttackSpeed montage play rate after applying the GameState's combat-safe clamps. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Ability")
     float GetClampedAttackSpeedPlayRate() const;

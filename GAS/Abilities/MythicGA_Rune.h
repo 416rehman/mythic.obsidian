@@ -4,6 +4,7 @@
 #include "Engine/EngineTypes.h"
 #include "Engine/TimerHandle.h"
 #include "GameplayTagContainer.h"
+#include "UObject/ObjectKey.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "Progression/Runes/MythicRuneComponent.h"
 #include "UI/HUD/MythicHudNotice.h"
@@ -258,6 +259,10 @@ public:
     UFUNCTION(BlueprintPure, Category = "Mythic|Rune")
     float GetSkillStaminaCost(UMythicGA_Skill *Skill) const;
 
+    /** Did the movement pass a living enemy within RadiusMetres of the path? Equipment can extend the radius. */
+    UFUNCTION(BlueprintPure, BlueprintAuthorityOnly, Category = "Mythic|Rune")
+    bool PassedEnemy(FVector Start, FVector End, float RadiusMetres) const;
+
     // Runs Callback on the next server tick, for work that must not run inside the callback that asked for it.
     // Dropped if the rune leaves its socket first.
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
@@ -308,6 +313,7 @@ private:
     void HandleMovementGrace(EMythicMovementGrace Phase);
     void HandleFallDepthSampled(float Metres);
     const FMythicMovementStart *MovementStart = nullptr;
+    TOptional<FObjectKey> MovingSkill;
     void HandleMovementStarted(const FMythicMovementStart &Event);
     void HandleAbilityActivated(UGameplayAbility *Ability);
     void HandleAbilityEnded(const FAbilityEndedData &Data);

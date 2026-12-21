@@ -49,6 +49,11 @@
 #include "GAS/Mounts/MythicTags_Mounts.h"
 #include "NativeGameplayTags.h"
 #include "Tests/GAS/MythicEffectStudy.h"
+#include "AI/Party/PartySubsystem.h"
+#include "Input/MythicControlsSettings.h"
+#include "Player/MythicFactionStandingComponent.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
+#include "Tests/Progression/MythicAbilityTestFixture.h"
 #endif
 
 namespace {
@@ -790,6 +795,62 @@ static UMythicRuneDefinition *FindRuneAbilityTestDefinition(FName Name) {
         UMythicRuneDefinition::StaticClass()->GetClassPathName(), Assets);
     const auto *Entry = Assets.FindByPredicate([Name](const FAssetData &Asset) { return Asset.AssetName == Name; });
     return Entry ? Cast<UMythicRuneDefinition>(Entry->GetAsset()) : nullptr;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRunePassageTest, "Mythic.GAS.Rune.MassPassage",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicRunePassageTest::RunTest(const FString &) {
+    MythicEffectStudy::FCohort Group;
+    if (!Group.Start()) return false;
+    auto *World = Group.Fixture.World;
+    auto *Definition = FindRuneAbilityTestDefinition(TEXT("Rune_Threadneedle"));
+    auto *Player = World->SpawnActor<AMythicPlayerState>();
+    auto *Parties = World->GetSubsystem<UMythicPartySubsystem>();
+    if (!Player || !Definition || !Parties) return false;
+    InitializeAbilityTestPlayer(Player, false);
+    auto *Avatar = InitializeAbilityTestAvatar(Player);
+    auto *Life = UMythicLifeComponent::FindHealthComponent(Avatar);
+    auto *Runes = Player->GetRuneComponent();
+    auto *ASC = Player->GetMythicAbilitySystemComponent();
+    const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
+    if (!Life || !Runes || !Utility) return false;
+    if (Definition->RequiredTag.IsValid()) ASC->AddLooseGameplayTag(Definition->RequiredTag);
+    Runes->ServerEquipRune(0, Definition);
+    if (!TestTrue(TEXT("Threadneedle is in the first socket"), Runes->GetRuneInSlot(0) == Definition)) return false;
+
+    const auto &Settings = *GetDefault<UMythicControlsSettings>();
+    const FVector Start = Avatar->GetActorLocation();
+    const FVector End = Start + Avatar->GetActorForwardVector() * Settings.DashDistance;
+    const auto Faction = MythicTestIdentity::CivicFaction(*Group.Living);
+    if (!Faction.IsValid()) return false;
+    const auto Guard = MythicTestIdentity::SpawnNpc(*Group.Living, MythicTestIdentity::GuardRole(), Faction, (Start + End) * .5);
+    if (!Guard.IsSet()) return false;
+    const auto Id = Group.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Guard).GetEntityId();
+    auto *Standing = Player->GetFactionStanding();
+    Standing->SetStanding(Faction, Standing->GetHostileThreshold());
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute(), .5f);
+    const float Before = Utility->GetCurrentStamina();
+    const auto Dash = [&] {
+        float Paid = 0.f;
+        if (!Life->PayStamina(Settings.DashStaminaCost, Paid) || Paid <= 0.f) return 0.f;
+        ASC->OnAbilityMovementStarted.Broadcast({nullptr, Start, Paid});
+        ASC->OnAbilityMovementEnded.Broadcast(nullptr, End);
+        return Paid;
+    };
+    const float Charged = Dash();
+    if (!TestTrue(TEXT("The enemy earns one refund at the discounted price"),
+            Charged > 0.f && Charged < Settings.DashStaminaCost && Utility->GetCurrentStamina() == Before
+            && Runes->GetRuneHudState(0) == EMythicRuneHudState::Active)) return false;
+    if (!Parties->AddCompanion(Player->GetCanonicalPlayerKey(), Id)) return false;
+    if (!TestTrue(TEXT("The same guard as a companion gives no refund"),
+            Dash() == Charged && Utility->GetCurrentStamina() == Before - Charged * 2.f
+            && Runes->GetRuneHudState(0) == EMythicRuneHudState::Cooldown)) return false;
+    ASC->OnAbilityMovementEnded.Broadcast(nullptr, End);
+    TestEqual(TEXT("Repeating the end cannot charge again"), Utility->GetCurrentStamina(), Before - Charged * 2.f);
+    AddInfo(FString::Printf(TEXT("Threadneedle stamina=%g paid=%g refunded=%g missed=%g"),
+        Before, Charged, Charged, Before - Utility->GetCurrentStamina()));
+    return TestNull(TEXT("The guard needed no ability actor"), Group.Living->FindHusk(Guard));
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRuneStillTest, "Mythic.GAS.MassExperiment.RuneStill",

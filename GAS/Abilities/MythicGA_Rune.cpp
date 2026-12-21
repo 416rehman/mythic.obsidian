@@ -11,9 +11,12 @@
 #include "GAS/Abilities/MythicAbilityCost_Stamina.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
@@ -154,10 +157,13 @@ void UMythicGA_Rune::HandleMovementStarted(const FMythicMovementStart &Event) {
 }
 
 void UMythicGA_Rune::NotifyRuneSkillDashStarted(UMythicGA_Skill *Skill, const FVector &StartLocation) {
+    MovingSkill.Emplace(Skill);
     OnRuneSkillDashStarted(Skill, StartLocation);
 }
 
 void UMythicGA_Rune::NotifyRuneSkillDashEnded(UMythicGA_Skill *Skill, const FVector &EndLocation) {
+    if (!MovingSkill.IsSet() || MovingSkill.GetValue() != FObjectKey(Skill)) return;
+    MovingSkill.Reset();
     OnRuneSkillDashEnded(Skill, EndLocation);
 }
 
@@ -308,6 +314,7 @@ void UMythicGA_Rune::BindAvatar(AActor *Avatar) {
 }
 
 void UMythicGA_Rune::UnbindAvatar() {
+    MovingSkill.Reset();
     if (AMythicCharacter *Character = BoundCharacter.Get()) {
         Character->OnFallDamageResolved.Remove(FallResolvedHandle);
         Character->OnMythicMovementModeChange.RemoveDynamic(this, &UMythicGA_Rune::HandleMovementModeChanged);
@@ -733,6 +740,17 @@ void UMythicGA_Rune::CreditRuneTravel(float Metres) {
     if (Life && Metres > 0.0f && IsRuneAuthority()) {
         Life->AddDistanceSinceStill(Metres * 100.0f);
     }
+}
+
+bool UMythicGA_Rune::PassedEnemy(FVector Start, FVector End, float RadiusMetres) const {
+    if (!IsRuneAuthority() || !FMath::IsFinite(RadiusMetres) || RadiusMetres < 0.f) return false;
+    const auto *Avatar = GetAvatarActorFromActorInfo();
+    const auto *System = GetAbilitySystemComponentFromActorInfo();
+    if (!Avatar || !System) return false;
+    const auto *Offense = System->GetSet<UMythicAttributeSet_Offense>();
+    const float Radius = UMythicGA_Skill::ScaleRadius(RadiusMetres * 100.f, Offense ? Offense->GetSkillRadiusBonus() : 0.f);
+    const auto Id = UMythicCombatRelationshipLibrary::ResolveEntityId(Avatar);
+    return FMythicCombatQueryResolver::CrossedEnemy(*Avatar->GetWorld(), Id, Start, End, Radius);
 }
 
 float UMythicGA_Rune::GetSkillStaminaCost(UMythicGA_Skill *Skill) const {

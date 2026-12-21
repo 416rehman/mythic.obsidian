@@ -741,7 +741,6 @@ bool EvaluateMassGridItem(const UWorld &World, const FQueryServices &Services, c
         return false;
     }
 
-    // A leased host can change between the query and the hit. Only ClaimTarget may resolve it.
     OutMatch.EntityId = Resolved.EntityId;
     return PassesHarmAndLOSFields(World, Services, Filter, SourceId, QueryOrigin, EMythicCombatQueryHitKind::MassEntity,
                                    Resolved.EntityId, nullptr, OutMatch.ImpactPoint, bCheckLOS);
@@ -821,15 +820,12 @@ void QuerySphereToOutputs(const FQueryServices &Services, const UWorld &World, c
     }
 }
 
-void QuerySweepToOutputs(const FQueryServices &Services, const UWorld &World, const FVector &Start, const FVector &End,
-                         const float Radius, const FMythicCombatQueryFilter &Filter, const FMythicEntityId &ResolvedSourceId,
-                         TArray<FMythicCombatQueryHit> &OutCombatHits, TArray<FMythicCombatQueryHit> *OutResourceHits) {
+template <typename MassVisitor, typename ActorVisitor>
+bool VisitSweepMatches(const FQueryServices &Services, const UWorld &World, const FVector &Start, const FVector &End,
+                       float Radius, const FMythicCombatQueryFilter &Filter, const FMythicEntityId &ResolvedSourceId,
+                       MassVisitor VisitMass, ActorVisitor VisitActor) {
     const FVector Segment = End - Start;
     const double SegmentLengthSq = Segment.SizeSquared();
-    if (SegmentLengthSq <= UE_KINDA_SMALL_NUMBER) {
-        QuerySphereToOutputs(Services, World, Start, Radius, Filter, ResolvedSourceId, OutCombatHits, OutResourceHits);
-        return;
-    }
 
     const float SafeRadius = FMath::Max(Radius, Services.Settings.MinQueryExtentCm);
     const float SegmentLength = static_cast<float>(FMath::Sqrt(SegmentLengthSq));
@@ -847,21 +843,22 @@ void QuerySweepToOutputs(const FQueryServices &Services, const UWorld &World, co
             const FMythicEntityId &SourceId;
             const FVector &Start;
             decltype(TestSweep) &Geometry;
-            TArray<FMythicCombatQueryHit> &OutCombatHits;
+            MassVisitor &Emit;
+            bool bDone = false;
 
             void Add(const FMassNavigationObstacleItem &Item) {
-                if (!Item.Entity.IsSet()) {
+                if (bDone || !Item.Entity.IsSet()) {
                     return;
                 }
                 FFilteredMassMatch Match;
                 if (EvaluateMassGridItem(World, Services, Item.Entity, Filter, SourceId, Start, Geometry, Match)) {
-                    FMythicCombatQueryHit &Hit = OutCombatHits.AddDefaulted_GetRef();
-                    AssignMassMatchToHit(World, Item.Entity, Match, Hit);
+                    bDone = Emit(Item.Entity, Match);
                 }
             }
-        } Sink{World, Services, Filter, ResolvedSourceId, Start, TestSweep, OutCombatHits};
+        } Sink{World, Services, Filter, ResolvedSourceId, Start, TestSweep, VisitMass};
 
         QueryObstacleGridAlongSegment(*Services.ObstacleGrid, Start, End, SafeRadius + Services.GridExtraPadCm, Sink);
+        if (Sink.bDone) return true;
     }
 
     if (Filter.bIncludeActors) {
@@ -870,7 +867,7 @@ void QuerySweepToOutputs(const FQueryServices &Services, const UWorld &World, co
         PhysicsQueryBounds += End;
         PhysicsQueryBounds = PhysicsQueryBounds.ExpandBy(FVector(SafeRadius));
         if (!ShouldRunPhysicsActorQuery(Services, Filter.ObjectQueryParams, PhysicsQueryBounds)) {
-            return;
+            return false;
         }
         TArray<FHitResult> LocalPhysicsHits;
         TArray<FHitResult> &PhysicsHits = Services.ScratchPhysicsHits ? *Services.ScratchPhysicsHits : LocalPhysicsHits;
@@ -888,14 +885,29 @@ void QuerySweepToOutputs(const FQueryServices &Services, const UWorld &World, co
             if (!PassesPhysicsCandidateFilter(World, Services, Filter, ResolvedSourceId, Start, Candidate, ConeLocation)) {
                 continue;
             }
-            if (OutResourceHits && Candidate.Kind == EMythicCombatQueryHitKind::Resource) {
-                MergeHit(*OutResourceHits, MoveTemp(Candidate));
-            }
-            else {
-                MergeHit(OutCombatHits, MoveTemp(Candidate));
-            }
+            if (VisitActor(MoveTemp(Candidate))) return true;
         }
     }
+    return false;
+}
+
+void QuerySweepToOutputs(const FQueryServices &Services, const UWorld &World, const FVector &Start, const FVector &End,
+                         const float Radius, const FMythicCombatQueryFilter &Filter, const FMythicEntityId &ResolvedSourceId,
+                         TArray<FMythicCombatQueryHit> &OutCombatHits, TArray<FMythicCombatQueryHit> *OutResourceHits) {
+    if (FVector::DistSquared(Start, End) <= UE_KINDA_SMALL_NUMBER) {
+        QuerySphereToOutputs(Services, World, Start, Radius, Filter, ResolvedSourceId, OutCombatHits, OutResourceHits);
+        return;
+    }
+    VisitSweepMatches(Services, World, Start, End, Radius, Filter, ResolvedSourceId,
+        [&](FMassEntityHandle Entity, const FFilteredMassMatch &Match) {
+            AssignMassMatchToHit(World, Entity, Match, OutCombatHits.AddDefaulted_GetRef());
+            return false;
+        },
+        [&](FMythicCombatQueryHit &&Hit) {
+            auto &Results = OutResourceHits && Hit.Kind == EMythicCombatQueryHitKind::Resource ? *OutResourceHits : OutCombatHits;
+            MergeHit(Results, MoveTemp(Hit));
+            return false;
+        });
 }
 
 void QuerySphereInternal(const FQueryServices &Services, const UWorld &World, const FVector &Center, const float Radius,
@@ -1567,6 +1579,21 @@ void FMythicCombatQueryResolver::QuerySphere(const FMythicCombatQueryContext &Co
     }
     const FQueryServices Services = ServicesFromContext(Context);
     QuerySphereInternal(Services, *Context.World, Center, Radius, Filter, OutHits);
+}
+
+bool FMythicCombatQueryResolver::CrossedEnemy(const UWorld &World, const FMythicEntityId &Source,
+        const FVector &Start, const FVector &End, float Radius) {
+    if (!Source.IsValid() || Start.ContainsNaN() || End.ContainsNaN() || !FMath::IsFinite(Radius) || Radius < 0.f) return false;
+    if (FVector::DistSquared(Start, End) <= UE_KINDA_SMALL_NUMBER) return false;
+    FMythicCombatQueryFilter Filter;
+    Filter.SourceEntityId = Source;
+    Filter.bExcludeDowned = true;
+    const auto Enemy = [&](const FMythicEntityId &Id) {
+        return UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(&World, Source, Id);
+    };
+    return VisitSweepMatches(GatherServices(World), World, Start, End, Radius, Filter, Source,
+        [&](FMassEntityHandle, const FFilteredMassMatch &Match) { return Enemy(Match.EntityId); },
+        [&](const FMythicCombatQueryHit &Hit) { return Enemy(Hit.EntityId); });
 }
 
 void FMythicCombatQueryResolver::QuerySweep(const UWorld &World, const FVector &Start, const FVector &End, const float Radius,

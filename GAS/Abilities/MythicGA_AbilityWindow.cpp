@@ -698,11 +698,6 @@ FMythicAbilityHealResult UMythicGA_AbilityWindow::ApplyAbilityHeal(AActor* Targe
     const auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Spec.Data->GetContext());
     return Context ? Context->ResolvedHealing : FMythicAbilityHealResult();
 }
-bool UMythicGA_AbilityWindow::ApplyAbilityResource(AActor* Target,float Amount) {
-    if (!IsWindowAuthority() || !StaminaEffect || !IsValidAbilityTarget(Target,true,false) || !FMath::IsFinite(Amount) || Amount<=0) return false;
-    auto Spec=MakeOutgoingGameplayEffectSpec(StaminaEffect,GetAbilityLevel()); if (!Spec.IsValid()) return false;
-    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC,FMath::Clamp(Amount,0.0f,GetDefault<UMythicCombatSettings>()->AbilityQueries.MaxResourceGrant)); AbilityASC(Target)->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get()); return true;
-}
 FGuid UMythicGA_AbilityWindow::GrantOwnedShield(AActor* Target,FName Key,float Amount,float ShieldDuration) {
     if (!IsWindowAuthority() || !IsValidAbilityTarget(Target,true,false)) return {};
     auto* ASC=Cast<UMythicAbilitySystemComponent>(AbilityASC(Target)); if (!ASC) return {};

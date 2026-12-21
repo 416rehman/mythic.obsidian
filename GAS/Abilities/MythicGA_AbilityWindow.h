@@ -51,7 +51,6 @@ public:
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") TMap<FName,int32> Budgets;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") TMap<FName,FMythicAbilityPayload> Payloads;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") TSubclassOf<UGameplayEffect> HealingEffect;
-    UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") TSubclassOf<UGameplayEffect> StaminaEffect;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") bool bAcceptRecast = false;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") bool bListenForLootCredits = false;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") FGameplayTag CastCue;
@@ -102,7 +101,6 @@ public:
     UFUNCTION(BlueprintPure,Category="Window") bool IsValidAbilityTarget(AActor* Target,bool bParty,bool bRequireLOS = true) const;
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") void ApplyAbilityPayload(AActor* Target,FName PayloadRow,float Scalar = 1);
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") FMythicAbilityHealResult ApplyAbilityHeal(AActor* Target,float Amount);
-    UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") bool ApplyAbilityResource(AActor* Target,float Amount);
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") FGuid GrantOwnedShield(AActor* Target,FName Key,float Amount,float ShieldDuration);
     UFUNCTION(BlueprintPure,Category="Window") float GetOwnedShieldRemaining(FGuid Handle) const;
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") void RemoveOwnedShield(FGuid Handle);
