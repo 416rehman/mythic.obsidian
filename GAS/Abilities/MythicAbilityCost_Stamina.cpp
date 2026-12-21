@@ -8,7 +8,7 @@ UMythicAbilityCost_Stamina::UMythicAbilityCost_Stamina() {
     FailureTag = NOTIFY_ABILITY_ACTIVATION_FAILED_COST;
 }
 
-bool UMythicAbilityCost_Stamina::AddTo(FMythicAbilityPayment &Price, const UMythicGameplayAbility *, int32 Level) const {
+bool UMythicAbilityCost_Stamina::AddTo(FMythicAbilityPayment &Price) const {
     Price.StaminaFailure = FailureTag;
-    return Price.Stamina.Add(AtLevel(Level));
+    return Price.Stamina.Add(AtLevel(Price.Level));
 }

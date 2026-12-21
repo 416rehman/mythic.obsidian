@@ -16,7 +16,7 @@ class UMythicAbilityCost_InventoryItem : public UMythicAbilityCost {
 public:
     UMythicAbilityCost_InventoryItem();
 
-    virtual bool AddTo(FMythicAbilityPayment &Price, const UMythicGameplayAbility *Ability, int32 Level) const override;
+    virtual bool AddTo(FMythicAbilityPayment &Price) const override;
 
 protected:
     /** Whole carried items spent per activation at each level. A higher count requires more items of this type. */

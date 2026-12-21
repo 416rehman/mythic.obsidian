@@ -826,17 +826,30 @@ void UMythicGameplayAbility::SetCategoryBlock(bool bBlocked) {
     }
 }
 
+bool UMythicGameplayAbility::QuoteCosts(FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo &Info,
+                                        FMythicAbilityPayment &Price, bool bIncludeHitCosts, FGameplayTagContainer *Failure) const {
+    const auto *System = Info.AbilitySystemComponent.Get();
+    const auto *Spec = System ? System->FindAbilitySpecFromHandle(Handle) : nullptr;
+    if (!Spec) return false;
+    Price.Life = UMythicLifeComponent::FindHealthComponent(Info.AvatarActor.Get());
+    Price.Owner = Info.PlayerController.IsValid() ? static_cast<AActor *>(Info.PlayerController.Get()) : Info.OwnerActor.Get();
+    Price.Ability = this;
+    Price.Source = Spec->SourceObject.Get();
+    Price.Level = Spec->Level;
+    return Price.Collect(AdditionalCosts, bIncludeHitCosts, Failure);
+}
+
 bool UMythicGameplayAbility::CheckCost(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
                                        FGameplayTagContainer *OptionalRelevantTags) const {
     if (!ActorInfo || !Super::CheckCost(Handle, ActorInfo, OptionalRelevantTags)) return false;
     if (AdditionalCosts.IsEmpty()) return true;
     FMythicAbilityPayment Price;
-    return Price.Collect(*this, Handle, *ActorInfo, true, OptionalRelevantTags) && Price.CanPay(*ActorInfo, OptionalRelevantTags);
+    return QuoteCosts(Handle, *ActorInfo, Price, true, OptionalRelevantTags) && Price.CanPay(OptionalRelevantTags);
 }
 
 double UMythicGameplayAbility::SecondsUntilCostChanges(FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo) const {
     FMythicAbilityPayment Price;
-    return ActorInfo && !AdditionalCosts.IsEmpty() && Price.Collect(*this, Handle, *ActorInfo, true) ? Price.SecondsUntilChange(*ActorInfo) : 0.;
+    return ActorInfo && !AdditionalCosts.IsEmpty() && QuoteCosts(Handle, *ActorInfo, Price, true) ? Price.SecondsUntilChange() : 0.;
 }
 
 void UMythicGameplayAbility::ApplyCost(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
@@ -849,23 +862,24 @@ bool UMythicGameplayAbility::TryPayCosts(FGameplayAbilitySpecHandle Handle, cons
                                          FGameplayAbilityActivationInfo ActivationInfo) const {
     if (!ActorInfo || !ActorInfo->IsNetAuthority() || (AreChargesEnabled() && CurrentCharges <= 0)) return false;
 
-    bool bHit = false;
-    if (AdditionalCosts.ContainsByPredicate([](const auto &Part) { return Part && Part->ShouldOnlyApplyCostOnHit(); })) {
-        if (auto *ASC = Cast<UMythicAbilitySystemComponent>(ActorInfo->AbilitySystemComponent.Get())) {
-            FGameplayAbilityTargetDataHandle Targets;
-            ASC->GetAbilityTargetData(Handle, ActivationInfo, Targets);
-            for (int32 Index = 0; Index < Targets.Num(); ++Index) {
-                if (UAbilitySystemBlueprintLibrary::TargetDataHasHitResult(Targets, Index)) {
-                    bHit = true;
-                    break;
+    if (!AdditionalCosts.IsEmpty()) {
+        bool bHit = false;
+        if (AdditionalCosts.ContainsByPredicate([](const auto &Part) { return Part && Part->ShouldOnlyApplyCostOnHit(); })) {
+            if (auto *ASC = Cast<UMythicAbilitySystemComponent>(ActorInfo->AbilitySystemComponent.Get())) {
+                FGameplayAbilityTargetDataHandle Targets;
+                ASC->GetAbilityTargetData(Handle, ActivationInfo, Targets);
+                for (int32 Index = 0; Index < Targets.Num(); ++Index) {
+                    if (UAbilitySystemBlueprintLibrary::TargetDataHasHitResult(Targets, Index)) {
+                        bHit = true;
+                        break;
+                    }
                 }
             }
         }
+        FMythicAbilityPayment Price;
+        float Paid = 0.f;
+        if (!QuoteCosts(Handle, *ActorInfo, Price, bHit) || !Price.Pay(IsInstantiated() ? StaminaPaid : Paid)) return false;
     }
-
-    FMythicAbilityPayment Price;
-    float Paid = 0.f;
-    if (!Price.Collect(*this, Handle, *ActorInfo, bHit) || !Price.Pay(*ActorInfo, this, IsInstantiated() ? StaminaPaid : Paid)) return false;
     if (AreChargesEnabled()) const_cast<UMythicGameplayAbility *>(this)->ConsumeChargeOnActivation();
     return true;
 }

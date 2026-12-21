@@ -17,5 +17,5 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cost")
     FGameplayTag FractionParameter;
 
-    virtual bool AddTo(FMythicAbilityPayment &Price, const UMythicGameplayAbility *Ability, int32 Level) const override;
+    virtual bool AddTo(FMythicAbilityPayment &Price) const override;
 };

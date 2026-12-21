@@ -14,7 +14,7 @@ class UMythicAbilityCost_ItemTagStack : public UMythicAbilityCost {
 public:
     UMythicAbilityCost_ItemTagStack();
 
-    virtual bool AddTo(FMythicAbilityPayment &Price, const UMythicGameplayAbility *Ability, int32 Level) const override;
+    virtual bool AddTo(FMythicAbilityPayment &Price) const override;
 
 protected:
     /** Whole units spent from the granting stack at each level. Larger amounts require a fuller stack. */

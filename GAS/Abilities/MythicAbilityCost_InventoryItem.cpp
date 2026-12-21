@@ -10,6 +10,6 @@ UMythicAbilityCost_InventoryItem::UMythicAbilityCost_InventoryItem() {
     FailureTag = NOTIFY_ABILITY_ACTIVATION_FAILED_COST;
 }
 
-bool UMythicAbilityCost_InventoryItem::AddTo(FMythicAbilityPayment &Price, const UMythicGameplayAbility *, int32 Level) const {
-    return Price.AddItem(ItemDefinition, nullptr, Quantity.GetValueAtLevel(Level), FailureTag);
+bool UMythicAbilityCost_InventoryItem::AddTo(FMythicAbilityPayment &Price) const {
+    return Price.AddItem(ItemDefinition, nullptr, Quantity.GetValueAtLevel(Price.Level), FailureTag);
 }

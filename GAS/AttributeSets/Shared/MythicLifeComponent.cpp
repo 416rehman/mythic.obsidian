@@ -1,4 +1,5 @@
 #include "MythicLifeComponent.h"
+#include "Abilities/GameplayAbility.h"
 #include "MassAbilityAction.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassEntityManager.h"
@@ -1181,7 +1182,7 @@ void UMythicLifeComponent::PublishSurvival(const FMythicSurvivalValues &Sample) 
     OnRep_OwnerVitals();
 }
 
-bool UMythicLifeComponent::TrySpendHealth(float Fraction, const UGameplayAbility *Ability, bool bCommit) {
+bool UMythicLifeComponent::TrySpendHealth(float Fraction, const UObject *Ability, bool bCommit) {
     auto *System = AbilitySystemComponent.Get();
     const auto *Origin = UMythicCombatSettings::Get().DamageOrigins.Find(GAS_HIT_SELF);
     if (!Origin || !System || !LifeSet || LifeSet->HealthBody.Get() != this || System->GetAvatarActor() != GetOwner()) return false;
@@ -1200,7 +1201,8 @@ bool UMythicLifeComponent::TrySpendHealth(float Fraction, const UGameplayAbility
     auto &Event = SkillPayment->HealthEvent.Emplace();
     Event.ContextHandle = MoveTemp(Handle);
     Event.EventMagnitude = Cost;
-    if (Ability) Event.ContextHandle.SetAbility(Ability);
+    if (const auto *GameplayAbility = Cast<UGameplayAbility>(Ability)) Event.ContextHandle.SetAbility(GameplayAbility);
+    else if (Ability) Event.ContextHandle.AddSourceObject(Ability);
     Context->DamageOrigin = GAS_HIT_SELF;
     Context->ResolvedDamage.bAccepted = true;
     Context->ResolvedDamage.Attempted = Cost;

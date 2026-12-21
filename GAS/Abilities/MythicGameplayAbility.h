@@ -274,6 +274,8 @@ private:
 
     FTimerHandle ChargeRechargeTimer;
 
+    bool QuoteCosts(FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo &Info, FMythicAbilityPayment &Price,
+                    bool bIncludeHitCosts, FGameplayTagContainer *Failure = nullptr) const;
     void InitializeCharges();
     void ConsumeChargeOnActivation();
     void EnsureRechargeTimer();

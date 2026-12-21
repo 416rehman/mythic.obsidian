@@ -76,7 +76,7 @@ public:
     bool AdjustNeeds(const FMythicNeedLevels &Change);
     bool CommitNeeds(const FMythicNeedLevels &Levels);
     bool ReceiveHealing(FGameplayEventData &Event);
-    bool TrySpendHealth(float Fraction, const class UGameplayAbility *Ability, bool bCommit);
+    bool TrySpendHealth(float Fraction, const UObject *Ability, bool bCommit);
 
     /** Accepted strikes against this life, used when grading its remains. */
     int32 GetStrikeCount() const { return StrikesTaken; }

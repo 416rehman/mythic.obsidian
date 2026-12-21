@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
 #include "GAS/Abilities/MythicAbilityCost_Health.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "MassAbilityRuntime.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -130,7 +131,7 @@ struct FPayments {
 };
 
 struct FNative {
-    TArray<FGameplayAbilityActorInfo> Owners;
+    TArray<UAbilitySystemComponent *> Owners;
     UMythicAbilityCost_Health *Payment = nullptr;
 
     void Initialize(FCohort &Group) {
@@ -139,12 +140,12 @@ struct FNative {
         for (int32 I = 0; I < Owners.Num(); ++I) {
             auto *ASC = Reference(Group, I);
             ASC->AddLooseGameplayTag(GAS_BUFF_INVINCIBLE);
-            Owners[I].InitFromActor(ASC->GetOwnerActor(), ASC->GetAvatarActor(), ASC);
+            Owners[I] = ASC;
         }
     }
 
     void Reset(int32 Index, const FAccount &Account) const {
-        auto *ASC = Owners[Index].AbilitySystemComponent.Get();
+        auto *ASC = Owners[Index];
         ASC->SetNumericAttributeBase(FLife::GetMaxHealthAttribute(), Account.Max);
         UMythicAttributeSet_Life::SeedHealth(*ASC, Account.Start);
         ASC->SetNumericAttributeBase(FDefense::GetMaxShieldAttribute(), Account.Max);
@@ -152,14 +153,14 @@ struct FNative {
     }
 
     void Spend(int32 Index, FRecord &Out) const {
-        const auto &Info = Owners[Index];
-        FMythicAbilityPayment Price;
+        auto *ASC = Owners[Index];
+        FMythicAbilityPayment Price{UMythicLifeComponent::FindHealthComponent(ASC->GetAvatarActor())};
         float Paid = 0.f;
-        if (!Payment->AddTo(Price, nullptr, 1)) return;
-        for (bool &Admitted : Out.Admitted) Admitted = Price.CanPay(Info);
+        if (!Payment->AddTo(Price)) return;
+        for (bool &Admitted : Out.Admitted) Admitted = Price.CanPay();
         for (int32 I = 0; I < Attempts; ++I) {
-            if (Out.Admitted[I]) Price.Pay(Info, nullptr, Paid);
-            Out.Remaining[I] = Info.AbilitySystemComponent->GetSet<UMythicAttributeSet_Life>()->GetHealth();
+            if (Out.Admitted[I]) Price.Pay(Paid);
+            Out.Remaining[I] = ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
         }
     }
 };
@@ -233,7 +234,7 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group, const UMythicItemization
                 })) return false;
             for (int32 I = 0; I < Count; ++I) {
                 const auto &Account = Accounts[I];
-                const float Left = bNative ? Player.Owners[I].AbilitySystemComponent->GetSet<UMythicAttributeSet_Defense>()->GetShield()
+                const float Left = bNative ? Player.Owners[I]->GetSet<UMythicAttributeSet_Defense>()->GetShield()
                     : Batch.Rows(I).Values[Shield].Current;
                 if (!Group.Matches(I) || Group.Living->FindHusk(Group.Subjects[I].Entity)
                     || Results[I] != Account.Expected || Left != Account.Max) {

@@ -559,8 +559,6 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
     auto *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.f);
     if (!Pawn) return false;
     auto *ASC = Pawn->AbilitySystem.Get();
-    FGameplayAbilityActorInfo Info;
-    Info.InitFromActor(Pawn, Pawn, ASC);
     auto *Payment = NewObject<UMythicAbilityCost_Health>(ASC);
     const float Maximum = RuneAbilityTestHealthOf(ASC);
     const float Cost = Maximum * Settings->DefaultHealthCostFraction;
@@ -579,9 +577,9 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
             && Payments.Pay(Balance, Rules.Settle(Cost, 0.f, Settings->MinChipDamage, Balance.GetShield()));
     };
 
-    FMythicAbilityPayment Price;
+    FMythicAbilityPayment Price{Pawn->GetCachedLife()};
     float Paid = 0.f;
-    if (!TestTrue(TEXT("the current balance covers the price"), Payment->AddTo(Price, nullptr, 1) && Price.CanPay(Info))) return false;
+    if (!TestTrue(TEXT("the current balance covers the price"), Payment->AddTo(Price) && Price.CanPay())) return false;
     const int32 Strikes = Pawn->GetCachedLife()->GetStrikeCount();
     int32 SelfEffects = 0;
     const auto Effect = ASC->OnGameplayEffectAppliedDelegateToSelf.AddLambda(
@@ -601,7 +599,7 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
         ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Effect);
         ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).Remove(OnCharge);
     };
-    if (!TestTrue(TEXT("the authority pays the price"), Price.Pay(Info, nullptr, Paid))) return false;
+    if (!TestTrue(TEXT("the authority pays the price"), Price.Pay(Paid))) return false;
     if (!TestTrue(TEXT("Pay from the same actorless balance"), Spend())) return false;
     TestEqual(TEXT("both pay the same health"), Balance.GetHealth(), RuneAbilityTestHealthOf(ASC));
     TestEqual(TEXT("both keep the same shield"), Balance.GetShield(), RuneAbilityTestShield(ASC));
@@ -614,15 +612,15 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
     if (!Payments.Initialize(Balance, Cost, Maximum)) return false;
     TestFalse(TEXT("Reject an unaffordable commitment"), Spend());
     TestEqual(TEXT("Rejection leaves the balance intact"), Balance.GetHealth(), Cost);
-    TestFalse(TEXT("the last health cannot be spent"), Price.CanPay(Info));
-    TestFalse(TEXT("an old admission cannot pay twice"), Price.Pay(Info, nullptr, Paid));
+    TestFalse(TEXT("the last health cannot be spent"), Price.CanPay());
+    TestFalse(TEXT("an old admission cannot pay twice"), Price.Pay(Paid));
     TestEqual(TEXT("a stale activation cannot kill its caster"), RuneAbilityTestHealthOf(ASC), Cost);
 
     UMythicAttributeSet_Life::SeedHealth(*ASC, Cost * 2.f);
-    TestTrue(TEXT("one price is affordable with twice the cost"), Price.CanPay(Info));
-    if (!Payment->AddTo(Price, nullptr, 1)) return false;
-    TestFalse(TEXT("both prices must leave the caster alive"), Price.CanPay(Info));
-    TestFalse(TEXT("a combined health price cannot partially commit"), Price.Pay(Info, nullptr, Paid));
+    TestTrue(TEXT("one price is affordable with twice the cost"), Price.CanPay());
+    if (!Payment->AddTo(Price)) return false;
+    TestFalse(TEXT("both prices must leave the caster alive"), Price.CanPay());
+    TestFalse(TEXT("a combined health price cannot partially commit"), Price.Pay(Paid));
     TestEqual(TEXT("rejected payments publish no damage"), Charges, 1);
     TestEqual(TEXT("neither part was debited"), RuneAbilityTestHealthOf(ASC), Cost * 2.f);
     return true;

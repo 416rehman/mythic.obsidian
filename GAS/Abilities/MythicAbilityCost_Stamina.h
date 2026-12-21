@@ -15,7 +15,7 @@ public:
 
     float AtLevel(int32 Level) const { return Cost.GetValueAtLevel(Level); }
 
-    virtual bool AddTo(FMythicAbilityPayment &Price, const UMythicGameplayAbility *Ability, int32 Level) const override;
+    virtual bool AddTo(FMythicAbilityPayment &Price) const override;
 
 protected:
     /** Stamina spent per activation (keyed on ability level). StaminaCostReduction is applied on top. */
