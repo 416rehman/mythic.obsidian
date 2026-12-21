@@ -301,16 +301,21 @@ void UConsumableEffectFragment::GetLifetimeReplicatedProps(TArray<FLifetimePrope
     DOREPLIFETIME_CONDITION(ThisClass, Rolls, COND_InitialOrOwner);
 }
 
+const float *FConsumableEffectEntry::FindMagnitude(FGameplayTag Tag, TConstArrayView<FMythicConsumableRoll> Rolls) const {
+    for (const auto &Roll : Rolls) {
+        if (Roll.Tag == Tag) return &Roll.Magnitude;
+    }
+    return SetByCallerMagnitudes.Find(Tag);
+}
+
 namespace {
 struct FConsumableEffectView {
     const FConsumableEffectEntry &Entry;
     TConstArrayView<FMythicConsumableRoll> Rolls;
 
     float GetMagnitude(FGameplayTag Tag) const {
-        for (const auto &Roll : Rolls) {
-            if (Roll.Tag == Tag) return Roll.Magnitude;
-        }
-        return Entry.SetByCallerMagnitudes.FindRef(Tag);
+        const auto *Value = Entry.FindMagnitude(Tag, Rolls);
+        return Value ? *Value : 0.f;
     }
 };
 

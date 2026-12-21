@@ -19,7 +19,7 @@ struct FValueRange;
 namespace MythicEffectTranslation {
 UE::MassAbilities::FEffectPolicy LifetimeOf(const UGameplayEffect& Effect);
 const FMythicBoundedAttributePair* BindLimits(const FGameplayAttribute& Attribute, UE::MassAbilities::FValueRange& Range);
-FText UnsupportedBehavior(const UGameplayEffect& Effect, FMassEffectSpec* Grant = nullptr);
+FText UnsupportedBehavior(const UGameplayEffect& Effect, FMassEffectSpec* Grant = nullptr, bool bHandlesCues = false);
 FText UnsupportedModifier(const FGameplayModifierInfo& Mod);
 bool BindContribution(const FGameplayModifierInfo& Mod, TArray<FGameplayAttribute>& Keys, UE::MassAbilities::FModifierCalculation& Out);
 }

@@ -2,6 +2,7 @@
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
 
 #include "AbilitySystemComponent.h"
+#include "GAS/Effects/MythicVitalEffect.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -480,29 +481,25 @@ void UMythicGA_Rune::SetRuneHudState(EMythicRuneHudState State, float DurationSe
     }
 }
 
-FActiveGameplayEffectHandle UMythicGA_Rune::ApplyRuneEffect(const TSoftClassPtr<UGameplayEffect> &EffectClass, float Magnitude,
-                                                            float DurationSeconds, FGameplayTag HitTag) {
+void UMythicGA_Rune::ApplyRuneEffect(const TSoftClassPtr<UGameplayEffect> &EffectClass, float Magnitude, FGameplayTag HitTag) {
     UClass *Loaded = EffectClass.Get();
     if (!Loaded) {
         UE_LOG(Myth, Warning, TEXT("Runes: %s needs a rune effect that Mythic Combat settings do not name (%s)"), *GetName(),
                *EffectClass.ToString());
-        return FActiveGameplayEffectHandle();
+        return;
     }
-    const FGameplayEffectSpecHandle Spec = MakeOutgoingGameplayEffectSpec(Loaded, GetAbilityLevel());
-    if (!Spec.IsValid()) {
-        return FActiveGameplayEffectHandle();
-    }
+    const auto Spec = MakeOutgoingGameplayEffectSpec(Loaded, GetAbilityLevel());
+    auto *Owner = GetAbilitySystemComponentFromActorInfo();
+    if (!Spec.IsValid() || !Owner || !IsRuneAuthority()) return;
     Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Magnitude);
-    if (DurationSeconds > 0.0f) {
-        Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_DURATION, DurationSeconds);
-    }
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.Data->GetContext());
     if (EffectClass == GetDefault<UMythicCombatSettings>()->RuneSelfDamageEffect) {
-        if (!Context) return FActiveGameplayEffectHandle();
+        if (!Context) return;
         Context->DamageOrigin = GAS_HIT_SELF;
     }
     if (Context && HitTag.IsValid()) Context->AddHitTag(HitTag);
-    return ApplyGameplayEffectSpecToOwner(GetCurrentAbilitySpecHandle(), GetCurrentActorInfo(), GetCurrentActivationInfo(), Spec);
+    if (FMythicVitalEffect::TryApplySkill(*Owner, *Spec.Data).IsSet()) return;
+    ApplyGameplayEffectSpecToOwner(GetCurrentAbilitySpecHandle(), GetCurrentActorInfo(), GetCurrentActivationInfo(), Spec);
 }
 
 void UMythicGA_Rune::BeginRuneGuard(float ShieldAmount, float DurationSeconds) {
@@ -535,14 +532,14 @@ void UMythicGA_Rune::DealRuneSelfDamage(float Amount, FGameplayTag HitTag) {
     if (Amount <= 0.0f || !IsRuneAuthority()) {
         return;
     }
-    ApplyRuneEffect(GetDefault<UMythicCombatSettings>()->RuneSelfDamageEffect, Amount, 0.0f, HitTag);
+    ApplyRuneEffect(GetDefault<UMythicCombatSettings>()->RuneSelfDamageEffect, Amount, HitTag);
 }
 
 void UMythicGA_Rune::HealRune(float Amount) {
     if (Amount <= 0.0f || !IsRuneAuthority()) {
         return;
     }
-    ApplyRuneEffect(GetDefault<UMythicCombatSettings>()->RuneHealEffect, Amount, 0.0f, FGameplayTag());
+    ApplyRuneEffect(GetDefault<UMythicCombatSettings>()->RuneHealEffect, Amount, FGameplayTag());
 }
 
 bool UMythicGA_Rune::TryChargeCurrency(int32 Amount) {

@@ -137,6 +137,8 @@ struct MYTHIC_API FConsumableEffectEntry {
     /** Optional tooltip for effects whose outcome depends on the player or target. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Effect")
     FText DisplayTextOverride;
+
+    const float *FindMagnitude(FGameplayTag Tag, TConstArrayView<FMythicConsumableRoll> Rolls) const;
 };
 
 USTRUCT(BlueprintType)

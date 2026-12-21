@@ -7,6 +7,7 @@
 #include "GameFramework/MovementComponent.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicNpcAgent.h"
+#include "MassAbilities/ResourceBalance.h"
 #include "MassCommonFragments.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
@@ -65,7 +66,10 @@ float FMythicLifeRules::EffectiveStaminaCost(const float RawCost, const float St
 }
 
 float FMythicLifeRules::HealthAfterGain(float Current, float Maximum, float Amount) {
-    return Current > 0.f && Current < Maximum && Amount > 0.f ? FMath::Min(Current + Amount, Maximum) : Current;
+    // Passive recovery cannot save a character at zero. A death-prevention effect still can.
+    UE::MassAbilities::FResourceBalance Health{Current};
+    if (Current > 0.f) Health.Gain(Amount, Maximum);
+    return Health.Value;
 }
 
 float FMythicLifeRules::ComputeRegenTarget(const float Cur, const float Max, const float Rate, const float DeltaSeconds) {

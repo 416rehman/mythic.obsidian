@@ -417,6 +417,45 @@ void UMythicAttributeSet_Life::SendEventToOwner(const FGameplayEffectModCallback
     }
 }
 
+void UMythicAttributeSet_Life::ReceiveHealing(FGameplayEventData &Event) {
+    UE::MassAbilities::FResourceBalance Health{GetHealth()};
+    const auto Gain = Health.Gain(Event.EventMagnitude, GetMaxHealth());
+    if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle)) {
+        Context->ResolvedHealing = {Gain.Attempted, Gain.Gained, Gain.Unused()};
+    }
+    if (Gain.Attempted == 0.f) return;
+
+    auto *Owner = GetOwningAbilitySystemComponent();
+    auto *Sender = Event.ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
+    AActor *Instigator = Event.ContextHandle.GetOriginalInstigator();
+    AActor *Victim = Owner ? Owner->GetAvatarActor() : nullptr;
+    AActor *Source = Sender && Sender->GetAvatarActor() ? Sender->GetAvatarActor() : Instigator;
+    if (Gain.Gained > 0.f) SetHealth(Health.Value, Event.ContextHandle);
+    RefreshOutOfHealthLatch();
+
+    // Use the captured recipient. A callback can replace the avatar before the next notification.
+    if (!IsValid(Owner) || Owner->GetAvatarActor() != Victim) return;
+    if (IsValid(Sender)) Sender->HandleGameplayEvent(GAS_EVENT_HEAL_DELIVERED, &Event);
+    if (!IsValid(Owner) || Owner->GetAvatarActor() != Victim) return;
+    Event.EventTag = GAS_EVENT_HEAL_RECEIVED;
+    Event.Target = Instigator;
+    Owner->HandleGameplayEvent(Event.EventTag, &Event);
+
+    if (!IsValid(Owner) || !Owner->IsOwnerActorAuthoritative() || Owner->GetAvatarActor() != Victim
+        || !IsValid(Instigator) || !IsValid(Source) || !IsValid(Victim) || Source == Victim
+        || Instigator == Owner->GetOwnerActor() || Sender == Owner) return;
+    auto *World = Owner->GetWorld();
+    if (auto *Actions = World ? World->GetSubsystem<UMythicActionEventSubsystem>() : nullptr) {
+        FMythicActionEvent HealAction;
+        HealAction.Perpetrator = Source;
+        HealAction.Victim = Victim;
+        HealAction.ActionTag = TAG_LIVINGWORLD_ACTION_MERCY_TEND;
+        HealAction.CategoryFlags = EMythicEventCategory::Social;
+        HealAction.ActionCategory = EMythicActionCategory::Magic_Healing;
+        Actions->SubmitAction(HealAction);
+    }
+}
+
 void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) {
     Super::PostGameplayEffectExecute(Data);
     if (Data.EvaluatedData.Attribute == GetEncounterStrainAttribute()) {
@@ -654,42 +693,11 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
         SettleDamage(HealthBeforeDamage, DamageDone, ResolveAppliedHealthDamage(HealthBeforeDamage, HealthAfterDamage), false);
     }
     else if (Data.EvaluatedData.Attribute == GetHealingAttribute()) {
-        const float HealingDone = FMath::IsFinite(GetHealing()) ? FMath::Max(0.0f,GetHealing()) : 0.0f;
-        const float HealthBefore = GetHealth();
-
-        const float NewHealth = FMath::Clamp(HealthBefore + HealingDone, 0.0f, GetMaxHealth());
-        SetHealing(0.0f);
-        SetHealth(NewHealth, EffectContext);
-
-        if (auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(EffectContext)) {
-            Context->ResolvedHealing.Attempted=HealingDone;
-            Context->ResolvedHealing.Gained=FMath::Clamp(NewHealth-HealthBefore,0.0f,HealingDone);
-            Context->ResolvedHealing.Unused=HealingDone-Context->ResolvedHealing.Gained;
-        }
-
-        bOutOfHealth = ComputeOutOfHealthLatch(GetHealth());
-
-        if (HealingDone > 0.0f) {
-            SendEventToInstigator(Data, Instigator, InstigatorASC, ASC, GAS_EVENT_HEAL_DELIVERED, HealingDone);
-            SendEventToOwner(Data, ASC, Instigator, GAS_EVENT_HEAL_RECEIVED, HealingDone);
-            if (ASC && ASC->IsOwnerActorAuthoritative()) {
-                AActor *Victim = ASC->GetAvatarActor();
-                AActor *Source = InstigatorASC && InstigatorASC->GetAvatarActor() ? InstigatorASC->GetAvatarActor() : Instigator;
-                const bool bExternalHeal = Instigator && Source && Victim && Source != Victim
-                    && Instigator != ASC->GetOwnerActor() && InstigatorASC != ASC;
-                if (bExternalHeal) {
-                    if (auto *Actions = ASC->GetWorld() ? ASC->GetWorld()->GetSubsystem<UMythicActionEventSubsystem>() : nullptr) {
-                        FMythicActionEvent HealAction;
-                        HealAction.Perpetrator = Source;
-                        HealAction.Victim = Victim;
-                        HealAction.ActionTag = TAG_LIVINGWORLD_ACTION_MERCY_TEND;
-                        HealAction.CategoryFlags = EMythicEventCategory::Social;
-                        HealAction.ActionCategory = EMythicActionCategory::Magic_Healing;
-                        Actions->SubmitAction(HealAction);
-                    }
-                }
-            }
-        }
+        const float Amount = GetHealing();
+        SetHealing(0.f);
+        FGameplayEventData Event;
+        BuildDamageEventPayload(Data, Instigator, ASC ? ASC->GetAvatarActor() : nullptr, GAS_EVENT_HEAL_DELIVERED, Amount, Event);
+        ReceiveHealing(Event);
     }
     else if (Data.EvaluatedData.Attribute == GetHealthChangeAttribute()) {
         const auto &Mod = Data.EvaluatedData;

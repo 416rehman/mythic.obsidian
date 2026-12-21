@@ -3,6 +3,8 @@
 #include "Tests/Combat/MythicConsumableUseTestTypes.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
+#include "GAS/Effects/MythicVitalEffect.h"
+#include "GAS/MythicGameplayEffectContext.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"
@@ -327,8 +329,14 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     auto Hungry = Survival->GetLevels();
     Hungry.Nourishment = 0.f;
     if (!Life->CommitNeeds(Hungry)) return false;
+    int32 FoodWrites = 0;
+    const auto FoodInput = UMythicAttributeSet_Survival::GetNourishmentChangeAttribute();
+    const auto FoodListener = ASC->GetGameplayAttributeValueChangeDelegate(FoodInput).AddLambda(
+        [&](const FOnAttributeChangeData &) { ++FoodWrites; });
     int32 Consumed=-1;
     TestEqual(TEXT("tagless shipped Apple really executes canonical use"),Inventory->TryUseItemInSlot(LocateUse(Inventory,0,EMythicItemUsePurpose::Healing),Consumed),EMythicInventoryActionResult::Succeeded);
+    ASC->GetGameplayAttributeValueChangeDelegate(FoodInput).Remove(FoodListener);
+    TestEqual(TEXT("The shipped meal never writes the GAS input"), FoodWrites, 0);
     TestEqual(TEXT("Apple accepts exactly one unit"),Consumed,1);
     TestNull(TEXT("final Apple unit clears its exact slot"),Inventory->GetItem(0));
     TestEqual(TEXT("the last meal leaves the heal count at zero"), EntryCount(true, AppleDefinition), 0);
@@ -356,7 +364,42 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     TestEqual(TEXT("full-health Draught consumes zero"),Consumed,0);
     TestEqual(TEXT("full-health Draught remains two units"),Potion->GetStacks(),2);
     UMythicAttributeSet_Life::SeedHealth(*ASC, 50);
-    TestEqual(TEXT("tagless shipped Draught really executes canonical use"),Inventory->TryUseItemInSlot(LocateUse(Inventory,1,EMythicItemUsePurpose::Healing),Consumed),EMythicInventoryActionResult::Succeeded);
+    const auto Drink = [&] {
+        return Inventory->TryUseItemInSlot(LocateUse(Inventory, 1, EMythicItemUsePurpose::Healing), Consumed);
+    };
+    ASC->GameplayEffectApplicationQueries.Add(FGameplayEffectApplicationQuery::CreateLambda(
+        [](const FActiveGameplayEffectsContainer &, const FGameplayEffectSpec &) { return false; }));
+    const auto Blocked = Drink();
+    ASC->GameplayEffectApplicationQueries.Pop();
+    TestEqual(TEXT("Immunity rejects the instant effect"), Blocked, EMythicInventoryActionResult::CommitFailed);
+    TestEqual(TEXT("Immunity preserves both doses"), Potion->GetStacks(), 2);
+    TestEqual(TEXT("Immunity preserves health"), Life->GetHealth(), 50.f);
+
+    int32 HealingWrites = 0;
+    const auto HealInput = UMythicAttributeSet_Life::GetHealingAttribute();
+    const auto Monitor = ASC->GetGameplayAttributeValueChangeDelegate(HealInput).AddLambda(
+        [&](const FOnAttributeChangeData &) { ++HealingWrites; });
+    FMythicAbilityHealResult Receipt;
+    int32 Received = 0;
+    const auto Capture = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).AddLambda(
+        [&](const FGameplayEventData *Event) {
+            ++Received;
+            TestTrue(TEXT("The event identifies the actual item"), Event->ContextHandle.GetSourceObject() == PotionEffect);
+            if (const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle)) {
+                Receipt = Context->ResolvedHealing;
+            }
+        });
+    const auto Accepted = Drink();
+    ASC->GetGameplayAttributeValueChangeDelegate(HealInput).Remove(Monitor);
+    ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).Remove(Capture);
+    TestEqual(TEXT("Shipped draught succeeds"), Accepted, EMythicInventoryActionResult::Succeeded);
+    TestEqual(TEXT("The instant heal never writes the GAS input"), HealingWrites, 0);
+    TestEqual(TEXT("One notification reaches the player"), Received, 1);
+    const auto Draught = PotionEffect->GetPrimaryEffectDisplayData();
+    if (!TestEqual(TEXT("The draught has one amount"), Draught.Modifiers.Num(), 1)) return false;
+    TestEqual(TEXT("The offer matches the tooltip"), Receipt.Attempted, Draught.Modifiers[0].Magnitude);
+    TestEqual(TEXT("Only missing health fits"), Receipt.Gained, Life->GetHealth() - 50.f);
+    TestEqual(TEXT("The excess is available for synergies"), Receipt.Unused, Receipt.Attempted - Receipt.Gained);
     TestEqual(TEXT("Draught accepts exactly one unit"),Consumed,1);
     TestEqual(TEXT("Draught leaves exactly one unit"),Potion->GetStacks(),1);
     TestTrue(TEXT("Draught's instant heal reaches real life"),Life->GetHealth()>50.f);
@@ -380,6 +423,14 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     TestEqual(TEXT("the actual change matches the display"), Life->GetHealth() - Before, Shown, UE_KINDA_SMALL_NUMBER);
     TestEqual(TEXT("the original stack survives unchanged"), Potion->GetStacks(), 1);
     TestEqual(TEXT("only the original remains on the wheel"), EntryCount(true, PotionDefinition), 1);
+
+    const auto Skill = ASC->MakeOutgoingSpec(PotionConfig->Effects[0].GameplayEffectClass, 1.f, ASC->MakeEffectContext());
+    if (!TestTrue(TEXT("The same heal can be authored on a skill"), Skill.IsValid())) return false;
+    Skill.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Shown);
+    const float AfterBatch = Life->GetHealth();
+    TestTrue(TEXT("The skill resolves without applying a GAS effect"),
+        FMythicVitalEffect::TryApplySkill(*ASC, *Skill.Data).Get(false));
+    TestEqual(TEXT("The same offer produces the same gain"), Life->GetHealth() - AfterBatch, Shown, UE_KINDA_SMALL_NUMBER);
     return true;
 }
 #endif

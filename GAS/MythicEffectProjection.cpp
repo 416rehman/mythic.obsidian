@@ -229,13 +229,13 @@ bool ReadTagGrant(const UGameplayEffect& Effect, FMassEffectSpec& Buff) {
     return false;
 }
 
-FText UnsupportedBehavior(const UGameplayEffect& Effect, FMassEffectSpec* Grant) {
+FText UnsupportedBehavior(const UGameplayEffect& Effect, FMassEffectSpec* Grant, bool bHandlesCues) {
     if (!Effect.GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint)
         || Effect.GetClass()->GetSuperClass() != UGameplayEffect::StaticClass()) {
         return LOCTEXT("Parent", "Review the parent effect for inherited gameplay before converting.");
     }
     if (!Effect.Executions.IsEmpty()) return LOCTEXT("Execution", "Port the execution calculations and their captures first.");
-    if (!Effect.GameplayCues.IsEmpty()) return LOCTEXT("Cue", "Review cue tags and magnitudes with the presentation bindings.");
+    if (!bHandlesCues && !Effect.GameplayCues.IsEmpty()) return LOCTEXT("Cue", "Review cue tags and magnitudes with the presentation bindings.");
     if (Grant ? !ReadTagGrant(Effect, *Grant) : Effect.FindComponent<UGameplayEffectComponent>() != nullptr) {
         return LOCTEXT("Component", "Review the effect components and their rules.");
     }

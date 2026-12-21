@@ -66,6 +66,7 @@ protected:
     TOptional<float> UnboundTestHealth;
 #endif
     void SetHealth(float Value, const FGameplayEffectContextHandle &Context = {});
+    void ReceiveHealing(FGameplayEventData &Event);
 
     bool bOutOfHealth = false;
 

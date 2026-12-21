@@ -1,4 +1,5 @@
 #include "MythicGA_AbilityWindow.h"
+#include "GAS/Effects/MythicVitalEffect.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "Input/MythicCombatUtilityComponent.h"
 #include "MythicAbilityIntentTargetData.h"
@@ -690,12 +691,16 @@ void UMythicGA_AbilityWindow::ApplyAbilityPayload(AActor *Target, FName Row, flo
         Payload->StatusDuration, Source);
 }
 FMythicAbilityHealResult UMythicGA_AbilityWindow::ApplyAbilityHeal(AActor* Target,float Amount) {
-    if (!IsWindowAuthority() || !HealingEffect || !IsValidAbilityTarget(Target,true,false) || !FMath::IsFinite(Amount) || Amount<=0) return {};
-    auto* TargetASC=AbilityASC(Target); auto Spec=MakeOutgoingGameplayEffectSpec(HealingEffect,GetAbilityLevel());
-    if (!Spec.IsValid()) return {};
+    if (!IsWindowAuthority() || !HealingEffect || !IsValidAbilityTarget(Target, true, false)
+        || !FMath::IsFinite(Amount) || Amount <= 0.f) return {};
+    auto *TargetASC = AbilityASC(Target);
+    const auto Serial = ActivationId;
+    auto Spec = MakeOutgoingGameplayEffectSpec(HealingEffect, GetAbilityLevel());
+    if (!IsValid(TargetASC) || !Spec.IsValid() || !IsWindowAuthority() || ActivationId != Serial
+        || !IsValid(Target) || AbilityASC(Target) != TargetASC || !IsValidAbilityTarget(Target, true, false)) return {};
     Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Amount);
-    TargetASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
-    const auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Spec.Data->GetContext());
+    if (!FMythicVitalEffect::TryApplySkill(*TargetASC, *Spec.Data).IsSet()) TargetASC->ApplyGameplayEffectSpecToSelf(*Spec.Data);
+    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.Data->GetContext());
     return Context ? Context->ResolvedHealing : FMythicAbilityHealResult();
 }
 FGuid UMythicGA_AbilityWindow::GrantOwnedShield(AActor* Target,FName Key,float Amount,float ShieldDuration) {

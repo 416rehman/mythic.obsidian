@@ -74,6 +74,7 @@ public:
     const FMythicSurvivalValues &GetSurvivalValues() const;
     bool AdjustNeeds(const FMythicNeedLevels &Change);
     bool CommitNeeds(const FMythicNeedLevels &Levels);
+    bool ReceiveHealing(FGameplayEventData &Event);
 
     /** Accepted strikes against this life, used when grading its remains. */
     int32 GetStrikeCount() const { return StrikesTaken; }

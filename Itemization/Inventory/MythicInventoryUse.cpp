@@ -5,7 +5,7 @@
 #include "Fragments/Actionable/ConsumableActionFragment.h"
 #include "AbilitySystemGlobals.h"
 #include "AbilitySystemComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/Effects/MythicVitalEffect.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -19,18 +19,61 @@ TSet<const AActor*> ActiveUseOwners;
 TSet<const AActor*> FrozenMutationOwners;
 TSet<const UMythicItemInstance*> FrozenMutationItems;
 
-bool CanRestoreNeed(const FGameplayEffectSpecHandle &Spec, const FMythicSurvivalValues &Needs, double Now) {
-    const auto &Effect = *Spec.Data;
-    if (Effect.Def->DurationPolicy != EGameplayEffectDurationType::Instant) return false;
-    for (const auto &Mod : Effect.Def->Modifiers) {
-        if (Mod.Attribute != UMythicAttributeSet_Survival::GetNourishmentChangeAttribute() || Mod.ModifierOp != EGameplayModOp::Additive) continue;
-        float Amount = 0.f;
-        FMythicNeedLevels After;
-        if (Mod.ModifierMagnitude.AttemptCalculateMagnitude(Effect, Amount, false) && Amount > 0.f
-            && Needs.Adjust(Now, {Amount}, After) && After.Nourishment > Needs.Nourishment.Read(Now)) return true;
+struct FConsumableApplication {
+    const FConsumableEffectEntry &Entry;
+    TOptional<FMythicVitalEffect> Grant;
+    FGameplayEffectSpecHandle Spec;
+
+    explicit FConsumableApplication(const FConsumableEffectEntry &InEntry) : Entry(InEntry) {}
+
+    bool Prepare(UAbilitySystemComponent &System, const UConsumableEffectFragment &Source) {
+        const auto *Definition = Entry.GameplayEffectClass.GetDefaultObject();
+        if (!Definition) return false;
+        Grant = FMythicVitalEffect::Bind(*Definition, Entry.EffectLevel,
+            [&](FGameplayTag Tag) { return Entry.FindMagnitude(Tag, Source.GetRolls()); });
+        return Grant.IsSet() || PrepareSpec(System, Source);
     }
-    return false;
-}
+
+    bool CanFeed(const FMythicSurvivalValues &Needs, double Now) const {
+        const auto Fits = [&](float Amount) {
+            FMythicNeedLevels After;
+            return Amount > 0.f && Needs.Adjust(Now, {Amount}, After) && After.Nourishment > Needs.Nourishment.Read(Now);
+        };
+        if (Grant) return Fits(Grant->Food());
+        const auto &Effect = *Spec.Data;
+        if (Effect.Def->DurationPolicy != EGameplayEffectDurationType::Instant) return false;
+        for (const auto &Mod : Effect.Def->Modifiers) {
+            if (Mod.Attribute != UMythicAttributeSet_Survival::GetNourishmentChangeAttribute()
+                || Mod.ModifierOp != EGameplayModOp::AddBase) continue;
+            float Amount = 0.f;
+            if (Mod.ModifierMagnitude.AttemptCalculateMagnitude(Effect, Amount, false) && Fits(Amount)) return true;
+        }
+        return false;
+    }
+
+    bool Apply(UAbilitySystemComponent &System, const UConsumableEffectFragment &Source, const FGameplayTagContainer &Before) {
+        if (Grant) {
+            auto Context = System.MakeEffectContext();
+            Context.AddSourceObject(&Source);
+            if (auto Result = Grant->TryApply(System, Context, Before)) return Result.GetValue();
+            // An earlier entry can install an immunity query. Preserve the original source tags if it did.
+            if (!PrepareSpec(System, Source)) return false;
+            Spec.Data->CapturedSourceTags.GetActorTags() = Before;
+        }
+        return System.ApplyGameplayEffectSpecToSelf(*Spec.Data).WasSuccessfullyApplied();
+    }
+
+private:
+    bool PrepareSpec(UAbilitySystemComponent &System, const UConsumableEffectFragment &Source) {
+        auto Context = System.MakeEffectContext();
+        Context.AddSourceObject(&Source);
+        Spec = System.MakeOutgoingSpec(Entry.GameplayEffectClass, Entry.EffectLevel, Context);
+        if (!Spec.IsValid()) return false;
+        for (const auto &Pair : Entry.SetByCallerMagnitudes) Spec.Data->SetSetByCallerMagnitude(Pair.Key, Pair.Value);
+        for (const auto &Roll : Source.GetRolls()) Spec.Data->SetSetByCallerMagnitude(Roll.Tag, Roll.Magnitude);
+        return true;
+    }
+};
 
 bool IsLiveUseRecipient(AActor* Owner, UAbilitySystemComponent* ASC, AActor* Avatar, UMythicLifeComponent* Life) {
     if (!IsValid(Owner) || !Owner->HasAuthority() || !IsValid(ASC) || !IsValid(Avatar) || !IsValid(Life)
@@ -155,29 +198,21 @@ EMythicInventoryActionResult UMythicInventoryComponent::TryUseItemInSlot(const F
     TStrongObjectPtr<UAbilitySystemComponent> KeepASC(ASC);
     TStrongObjectPtr<AActor> KeepOwner(Owner), KeepAvatar(Avatar);
     TStrongObjectPtr<UMythicLifeComponent> KeepLife(Life);
-    TArray<FGameplayEffectSpecHandle,TInlineAllocator<4>> Specs;
+    TArray<FConsumableApplication, TInlineAllocator<4>> Applications;
     if (Use.Effect) {
         const auto &Config = *Use.Config;
         if (Source.UsePurpose==EMythicItemUsePurpose::Healing && !Config.bHealing) return EMythicInventoryActionResult::NotUsable;
         if (Source.UsePurpose==EMythicItemUsePurpose::Utility && !Config.bUtility) return EMythicInventoryActionResult::NotUsable;
         const bool bFullHealth = Life->GetHealth() >= Life->GetMaxHealth();
         if (bFullHealth && Config.bHealing && !Config.bUtility) return EMythicInventoryActionResult::NotUsable;
-        Specs.Reserve(Config.Effects.Num());
+        Applications.Reserve(Config.Effects.Num());
         for (const auto &Entry : Config.Effects) {
-            auto Context = ASC->MakeEffectContext();
-            Context.AddSourceObject(Use.Effect);
-            auto Spec=ASC->MakeOutgoingSpec(Entry.GameplayEffectClass,Entry.EffectLevel,Context);
-            if (!Spec.IsValid()) return EMythicInventoryActionResult::CommitFailed;
-            for (const auto& Magnitude:Entry.SetByCallerMagnitudes) {
-                Spec.Data->SetSetByCallerMagnitude(Magnitude.Key,Magnitude.Value);
-            }
-            for (const auto &Roll : Use.Effect->GetRolls()) Spec.Data->SetSetByCallerMagnitude(Roll.Tag, Roll.Magnitude);
-            Specs.Add(MoveTemp(Spec));
+            if (!Applications.Emplace_GetRef(Entry).Prepare(*ASC, *Use.Effect)) return EMythicInventoryActionResult::CommitFailed;
         }
         if (bFullHealth && Source.UsePurpose == EMythicItemUsePurpose::Healing) {
             const auto &Needs = Life->GetSurvivalValues();
             const double Now = UMythicClockSubsystem::Now(*GetWorld());
-            if (!Specs.ContainsByPredicate([&](const auto &Spec) { return CanRestoreNeed(Spec, Needs, Now); })) {
+            if (!Applications.ContainsByPredicate([&](const auto &App) { return App.CanFeed(Needs, Now); })) {
                 return EMythicInventoryActionResult::NotUsable;
             }
         }
@@ -189,9 +224,10 @@ EMythicInventoryActionResult UMythicInventoryComponent::TryUseItemInSlot(const F
     bool bAccepted = false;
     bool bConsumeOne = Use.Effect != nullptr;
     if (Use.Effect) {
-        for (const auto& Spec:Specs) {
-            if (!IsLiveUseRecipient(Owner,ASC,Avatar,Life)) break;
-            bAccepted |= ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get()).WasSuccessfullyApplied();
+        const FGameplayTagContainer Before = ASC->GetOwnedGameplayTags();
+        for (auto &App : Applications) {
+            if (!IsLiveUseRecipient(Owner, ASC, Avatar, Life)) break;
+            bAccepted |= App.Apply(*ASC, *Use.Effect, Before);
         }
     } else if (IsLiveUseRecipient(Owner,ASC,Avatar,Life)) {
         bAccepted = Use.Action->ExecuteReservedInventoryAction(Item, bConsumeOne);

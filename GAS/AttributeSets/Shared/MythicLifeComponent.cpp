@@ -1124,6 +1124,13 @@ void UMythicLifeComponent::PublishSurvival(const FMythicSurvivalValues &Sample) 
     OnRep_OwnerVitals();
 }
 
+bool UMythicLifeComponent::ReceiveHealing(FGameplayEventData &Event) {
+    if (!LifeSet || LifeSet->HealthBody.Get() != this || !AbilitySystemComponent
+        || !AbilitySystemComponent->IsOwnerActorAuthoritative() || Event.Target != GetOwner()) return false;
+    LifeSet->ReceiveHealing(Event);
+    return true;
+}
+
 bool UMythicLifeComponent::AdjustNeeds(const FMythicNeedLevels &Change) {
     auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent);
     if (!System || !System->IsOwnerActorAuthoritative() || System->VitalOwner.Get() != this) return false;

@@ -331,10 +331,7 @@ private:
     // The bonus the running loot roll is holding, or null with a warning naming the verb that asked too late.
     FLootTierBonus *ResolvePendingLootBonus(const TCHAR *Verb);
 
-    // Applies one of the Mythic Combat rune effects to the owner with SetByCaller.Generic = Magnitude and, when
-    // DurationSeconds > 0, SetByCaller.Duration; HitTag lands on the effect context.
-    FActiveGameplayEffectHandle ApplyRuneEffect(const TSoftClassPtr<UGameplayEffect> &EffectClass, float Magnitude, float DurationSeconds,
-                                                FGameplayTag HitTag);
+    void ApplyRuneEffect(const TSoftClassPtr<UGameplayEffect> &EffectClass, float Magnitude, FGameplayTag HitTag);
     void FinishRuneGuard(bool bAlreadyRemoved, bool bNotify);
     void ExecuteRuneCue(FGameplayTag CueTag, const FVector &Location, bool bOwnerOnly);
     float ReadCooldownReduction() const;
