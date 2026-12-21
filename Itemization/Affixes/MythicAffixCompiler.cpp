@@ -74,7 +74,8 @@ void AddQueryExpression(FMythicAffixCanonicalWriter &Writer,
     for (const FGameplayTagQueryExpression &Child : Expression.ExprSet) {
         FMythicAffixCanonicalWriter ChildWriter("MYTHIC_AFFIX_QUERY_NODE_V1");
         AddQueryExpression(ChildWriter, Child);
-        Children.Add(ChildWriter.GetBytes());
+        const auto ChildBytes = ChildWriter.GetBytes();
+        Children.Emplace(ChildBytes.GetData(), ChildBytes.Num());
     }
     Children.Sort([](const TArray<uint8> &A, const TArray<uint8> &B) {
         return CanonicalBytesLess(A, B);

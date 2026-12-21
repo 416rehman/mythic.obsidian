@@ -5,14 +5,14 @@
 namespace {
 constexpr uint64 PcgMultiplier = 6364136223846793005ULL;
 
-void AppendUInt32LE(TArray<uint8> &Bytes, uint32 Value) {
+void AppendUInt32LE(auto &Bytes, uint32 Value) {
     Bytes.Add(static_cast<uint8>(Value));
     Bytes.Add(static_cast<uint8>(Value >> 8));
     Bytes.Add(static_cast<uint8>(Value >> 16));
     Bytes.Add(static_cast<uint8>(Value >> 24));
 }
 
-void AppendUInt64LE(TArray<uint8> &Bytes, uint64 Value) {
+void AppendUInt64LE(auto &Bytes, uint64 Value) {
     AppendUInt32LE(Bytes, static_cast<uint32>(Value));
     AppendUInt32LE(Bytes, static_cast<uint32>(Value >> 32));
 }
@@ -26,7 +26,7 @@ uint64 ReadUInt64LE(const uint8 *Bytes) {
     return static_cast<uint64>(ReadUInt32LE(Bytes)) | (static_cast<uint64>(ReadUInt32LE(Bytes + 4)) << 32);
 }
 
-bool AppendCanonicalString(const FString &Value, TArray<uint8> &OutBytes) {
+bool AppendCanonicalString(const FString &Value, auto &OutBytes) {
     FString Canonical = Value;
     Canonical.ReplaceInline(TEXT("\\"), TEXT("/"), ESearchCase::CaseSensitive);
     Canonical.ToLowerInline();
@@ -183,7 +183,6 @@ bool FMythicAffixRngFactory::BuildSubstreamCanonical(
     if (AlgorithmVersion != 1 || !StreamOwnerId.IsValid() || !AffixDefinitionId.IsValid()
         || RollOrdinal < 0 || TierRank < 0) return false;
     FMythicAffixCanonicalWriter Writer("MYTHIC_AFFIX_RNG_V2");
-    Writer.Reserve(160);
     Writer.AddUInt64(ServerSeed);
     Writer.AddInt32(AlgorithmVersion);
     if (!StreamOwnerCanonicalBytes.IsEmpty()) {
@@ -220,10 +219,9 @@ bool FMythicAffixRngFactory::BuildSubstream(uint64 ServerSeed, int32 AlgorithmVe
 FGuid FMythicAffixRngFactory::GuidFromCanonicalBytes(const ANSICHAR *DomainWithNull,
                                                       TConstArrayView<uint8> Payload) {
     FMythicAffixCanonicalWriter Writer(DomainWithNull);
-    TArray<uint8> Bytes = Writer.GetBytes();
-    Bytes.Append(Payload.GetData(), Payload.Num());
+    Writer.AddRawBytes(Payload);
     FSHA256Signature Digest{};
-    if (!Writer.IsValid() || !MythicItemizationHash::Sha256(Bytes, Digest)) return FGuid();
+    if (!Writer.IsValid() || !MythicItemizationHash::Sha256(Writer.GetBytes(), Digest)) return FGuid();
     uint8 GuidBytes[16];
     FMemory::Memcpy(GuidBytes, Digest.Signature, sizeof(GuidBytes));
     GuidBytes[6] = static_cast<uint8>((GuidBytes[6] & 0x0f) | 0x50);

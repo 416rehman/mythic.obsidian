@@ -6,7 +6,6 @@ class MYTHIC_API FMythicAffixCanonicalWriter {
 public:
     explicit FMythicAffixCanonicalWriter(const ANSICHAR *DomainWithNull);
 
-    void Reserve(int32 TotalBytes) { Bytes.Reserve(TotalBytes); }
     void AddUInt8(uint8 Value);
     void AddInt32(int32 Value);
     void AddUInt32(uint32 Value);
@@ -18,11 +17,11 @@ public:
     bool AddName(FName Value) { return AddString(Value.ToString()); }
     bool AddPrimaryAssetId(const FPrimaryAssetId &Value);
 
-    const TArray<uint8> &GetBytes() const { return Bytes; }
+    TConstArrayView<uint8> GetBytes() const { return Bytes; }
     bool IsValid() const { return bValid; }
 
 private:
-    TArray<uint8> Bytes;
+    TArray<uint8, TInlineAllocator<256>> Bytes;
     bool bValid = true;
 };
 

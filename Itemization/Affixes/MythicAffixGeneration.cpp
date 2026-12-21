@@ -4,12 +4,15 @@
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 
 namespace {
+template <typename T>
+using TAffixSet = TSet<T, DefaultKeyFuncs<T>, TInlineSetAllocator<8>>;
+
 struct FAffixGenerationLedger {
-    TSet<FPrimaryAssetId> Definitions;
-    TSet<FGameplayTag> Stats;
-    TSet<FGameplayTag> Conflicts;
-    TSet<FGameplayTag> UniqueStackingGroups;
-    TSet<FGuid> RollGuids;
+    TAffixSet<FPrimaryAssetId> Definitions;
+    TAffixSet<FGameplayTag> Stats;
+    TAffixSet<FGameplayTag> Conflicts;
+    TAffixSet<FGameplayTag> UniqueStackingGroups;
+    TAffixSet<FGuid> RollGuids;
 };
 
 bool PickTierFromProgression(
@@ -75,33 +78,58 @@ bool PickTier(const FCompiledAffix &Affix, const FGuid &OriginGuid,
                                    OutProgression, OutTier, OutDraw);
 }
 
-bool CanAcceptAffix(const FCompiledAffix &Affix, const FCompiledAffixPolicy &Policy,
-                    const FAffixGenerationLedger &Ledger, FName *OutReason) {
+const TCHAR *AffixConflict(const FCompiledAffix &Affix, const FCompiledAffixPolicy &Policy,
+                           const FAffixGenerationLedger &Ledger) {
     if (Policy.bDisallowDuplicateAffixDefinition
         && Ledger.Definitions.Contains(Affix.Definition.DefinitionId)) {
-        if (OutReason) *OutReason = TEXT("DuplicateAffix");
-        return false;
+        return TEXT("DuplicateAffix");
     }
     if (Policy.bDisallowDuplicateTargetStat
         && Ledger.Stats.Contains(Affix.Definition.TargetStatTag)) {
-        if (OutReason) *OutReason = TEXT("DuplicateTargetStat");
-        return false;
+        return TEXT("DuplicateTargetStat");
     }
     for (const FGameplayTag &Conflict : Affix.Definition.ConflictGroups) {
         if (Ledger.Conflicts.Contains(Conflict)) {
-            if (OutReason) *OutReason = TEXT("ConflictGroup");
-            return false;
+            return TEXT("ConflictGroup");
         }
     }
     if (Affix.Definition.StackingRule != EMythicAffixStackingRule::StackAll
         && Affix.Definition.StackingGroup.IsValid()
         && Ledger.UniqueStackingGroups.Contains(Affix.Definition.StackingGroup)) {
-        if (OutReason) *OutReason = TEXT("StackingGroup");
-        return false;
+        return TEXT("StackingGroup");
     }
-    if (OutReason) *OutReason = NAME_None;
-    return true;
+    return nullptr;
 }
+
+struct FAffixRowOptions {
+    const FCompiledAffixPoolRow &Row;
+    const FCompiledAffixTierProgression *Progression = nullptr;
+    const int32 *GroupRemaining = nullptr;
+    int64 MinimumCost = MAX_int64;
+    bool bContextRejected = false;
+    bool bHasTier = false;
+
+    FAffixRowOptions(const FCompiledAffixPoolRow &InRow, const FMythicAffixRollRequest &Request,
+                const int32 *Remaining) : Row(InRow), GroupRemaining(Remaining) {
+        bContextRejected = !Row.EligibilityQuery.IsEmpty() && !Row.EligibilityQuery.Matches(Request.ContextTags);
+        if (bContextRejected || !GroupRemaining || *GroupRemaining <= 0) return;
+        Progression = Row.Affix.ResolveProgression(Request.ContextTags);
+        if (!Progression) return;
+        for (const auto &Tier : Progression->Tiers) {
+            if (Tier.MinItemLevel <= Request.ItemLevel) {
+                bHasTier = true;
+                MinimumCost = FMath::Min(MinimumCost, Tier.BudgetCost);
+            }
+        }
+    }
+
+    const TCHAR *Reject(const FCompiledAffixPolicy &Policy, const FAffixGenerationLedger &Ledger, int64 Budget) const {
+        if (bContextRejected) return TEXT("ContextQuery");
+        if (!GroupRemaining || *GroupRemaining <= 0) return TEXT("RollGroupCap");
+        if (const auto *Conflict = AffixConflict(Row.Affix, Policy, Ledger)) return Conflict;
+        return bHasTier && MinimumCost <= Budget ? nullptr : TEXT("NoEligibleTier");
+    }
+};
 
 void ReserveAffix(const FCompiledAffix &Affix, const FRolledAffix &Snapshot,
                   FAffixGenerationLedger &Ledger) {
@@ -119,7 +147,6 @@ FGuid MakeRollGuid(const FMythicAffixGrantContext &Context, const FCompiledAffix
                    const FCompiledAffixTier &Tier, const FGuid &GrantGuid,
                    const FGuid &SliceGuid, const FGuid &PoolRowGuid) {
     FMythicAffixCanonicalWriter Payload("MYTHIC_AFFIX_ROLL_FIELDS_V2");
-    Payload.Reserve(160);
     Payload.AddGuid(Context.ItemInstanceGuid);
     Payload.AddInt32(Context.RollOrdinal);
     if (!Affix.Definition.CanonicalDefinitionIdBytes.IsEmpty()) {
@@ -266,7 +293,7 @@ bool FMythicAffixGenerator::Generate(const FMythicAffixRollRequest &Request,
     int64 RemainingBudget = Budget->bUnlimitedMagnitudeBudget ? MAX_int64 : Budget->MagnitudeBudget;
     int32 RollOrdinal = 0;
     for (const FCompiledAffixGrant &Grant : Profile.GuaranteedGrants) {
-        if (!CanAcceptAffix(Grant.Affix, Profile.Policy, Ledger, nullptr)) return false;
+        if (AffixConflict(Grant.Affix, Profile.Policy, Ledger)) return false;
         FMythicAffixGrantContext Context{Request.ItemInstanceGuid, Request.ItemLevel,
             Request.Rarity, Request.ContextTags, Request.Seed, Profile.ProfileId,
             Profile.Policy.PolicyId, FPrimaryAssetId(), RollOrdinal};
@@ -299,58 +326,30 @@ bool FMythicAffixGenerator::Generate(const FMythicAffixRollRequest &Request,
         ++RollOrdinal;
     }
 
-    // Eligibility query, tier progression, and MinItemLevel never change mid-roll; precompute once per row.
-    struct FStaticRowState {
-        const FCompiledAffixTierProgression *Progression = nullptr;
-        bool bFailedContextQuery = false;
-        bool bHasLevelEligibleTier = false;
-    };
-    int32 TotalRowCount = 0;
-    TArray<int32, TInlineAllocator<16>> SliceRowOffsets;
-    SliceRowOffsets.Reserve(Profile.RandomSlices.Num());
-    for (const FCompiledAffixSlice &Slice : Profile.RandomSlices) {
-        SliceRowOffsets.Add(TotalRowCount);
-        TotalRowCount += Slice.Rows.Num();
+    if (Budget->RandomRollCount == 0) {
+        OutSnapshots = MoveTemp(Temporary);
+        return true;
     }
-    TArray<FStaticRowState, TInlineAllocator<64>> StaticRowStates;
-    StaticRowStates.SetNum(TotalRowCount);
-    for (int32 SliceIdx = 0; SliceIdx < Profile.RandomSlices.Num(); ++SliceIdx) {
-        const FCompiledAffixSlice &Slice = Profile.RandomSlices[SliceIdx];
-        const int32 BaseOffset = SliceRowOffsets[SliceIdx];
-        for (int32 RowIdx = 0; RowIdx < Slice.Rows.Num(); ++RowIdx) {
-            const FCompiledAffixPoolRow &Row = Slice.Rows[RowIdx];
-            FStaticRowState &RowState = StaticRowStates[BaseOffset + RowIdx];
-            if (!Row.EligibilityQuery.IsEmpty() && !Row.EligibilityQuery.Matches(Request.ContextTags)) {
-                RowState.bFailedContextQuery = true;
-                continue;
-            }
-            RowState.Progression = Row.Affix.ResolveProgression(Request.ContextTags);
-            if (RowState.Progression) {
-                for (const FCompiledAffixTier &Tier : RowState.Progression->Tiers) {
-                    if (Tier.MinItemLevel <= Request.ItemLevel) {
-                        RowState.bHasLevelEligibleTier = true;
-                        break;
-                    }
-                }
-            }
+
+    // Rows point into this map, so finish inserting groups before any row takes its counter.
+    TMap<FGameplayTag, int32, TInlineSetAllocator<4>> GroupRemaining(Budget->RollGroupCaps);
+    TArray<FAffixRowOptions, TInlineAllocator<64>> Options;
+    for (const auto &Slice : Profile.RandomSlices) {
+        for (const auto &Row : Slice.Rows) {
+            Options.Emplace(Row, Request, GroupRemaining.Find(Row.RollGroup));
         }
     }
 
-    struct FEligibleRowEntry {
-        const FCompiledAffixPoolRow *Row = nullptr;
-        const FCompiledAffixTierProgression *Progression = nullptr;
-    };
     struct FEligibleSlice {
         const FCompiledAffixSlice *Slice = nullptr;
         int32 FirstRowOffset = 0;
         int32 RowCount = 0;
     };
-    TArray<FEligibleRowEntry, TInlineAllocator<64>> EligibleRowPool;
+    TArray<const FAffixRowOptions *, TInlineAllocator<64>> EligibleRowPool;
     TArray<FEligibleSlice, TInlineAllocator<8>> EligibleSlices;
     TArray<int64, TInlineAllocator<16>> SliceWeights;
     TArray<int64, TInlineAllocator<32>> RowWeights;
-    TMap<FGameplayTag, int32> RollGroupUsed;
-    TSet<FGuid> RemovedRows;
+    TAffixSet<FGuid> RemovedRows;
     int32 RandomLanded = 0;
     while (RandomLanded < Budget->RandomRollCount) {
         FMythicAffixRollDecisionTrace *Decision = OptionalTrace
@@ -362,45 +361,20 @@ bool FMythicAffixGenerator::Generate(const FMythicAffixRollRequest &Request,
         EligibleRowPool.Reset();
         EligibleSlices.Reset();
         int32 HighestConfiguredPriority = MIN_int32;
-        for (int32 SliceIdx = 0; SliceIdx < Profile.RandomSlices.Num(); ++SliceIdx) {
-            const FCompiledAffixSlice &Slice = Profile.RandomSlices[SliceIdx];
-            const int32 BaseOffset = SliceRowOffsets[SliceIdx];
+        int32 OptionIndex = 0;
+        for (const auto &Slice : Profile.RandomSlices) {
             bool bHasUnremoved = false;
             const int32 FirstRowOffset = EligibleRowPool.Num();
-            for (int32 RowIdx = 0; RowIdx < Slice.Rows.Num(); ++RowIdx) {
-                const FCompiledAffixPoolRow &Row = Slice.Rows[RowIdx];
-                const FStaticRowState &RowState = StaticRowStates[BaseOffset + RowIdx];
+            for (const auto &Row : Slice.Rows) {
+                const auto &OptionsForRow = Options[OptionIndex++];
                 const bool bRemoved = RemovedRows.Contains(Row.PoolRowGuid);
-                if (!bRemoved) {
-                    bHasUnremoved = true;
-                }
+                bHasUnremoved |= !bRemoved;
+                const auto *Rejection = bRemoved ? TEXT("WithoutReplacement")
+                    : OptionsForRow.Reject(Profile.Policy, Ledger, RemainingBudget);
+                if (!Rejection) EligibleRowPool.Add(&OptionsForRow);
+                if (!Decision) continue;
 
-                if (!Decision) {
-                    if (bRemoved || RowState.bFailedContextQuery || !RowState.bHasLevelEligibleTier) {
-                        continue;
-                    }
-                    const int32 *GroupCap = Budget->RollGroupCaps.Find(Row.RollGroup);
-                    if (!GroupCap || RollGroupUsed.FindRef(Row.RollGroup) >= *GroupCap) {
-                        continue;
-                    }
-                    if (!CanAcceptAffix(Row.Affix, Profile.Policy, Ledger, nullptr)) {
-                        continue;
-                    }
-                    bool bHasEligibleTier = false;
-                    for (const FCompiledAffixTier &Tier : RowState.Progression->Tiers) {
-                        if (Tier.MinItemLevel <= Request.ItemLevel
-                            && (Budget->bUnlimitedMagnitudeBudget || Tier.BudgetCost <= RemainingBudget)) {
-                            bHasEligibleTier = true;
-                            break;
-                        }
-                    }
-                    if (bHasEligibleTier) {
-                        EligibleRowPool.Add({&Row, RowState.Progression});
-                    }
-                    continue;
-                }
-
-                FMythicAffixCandidateTrace Candidate;
+                auto &Candidate = Decision->Candidates.AddDefaulted_GetRef();
                 Candidate.SliceGuid = Slice.SliceGuid;
                 Candidate.SlicePriority = Slice.Priority;
                 Candidate.SliceWeight = Slice.SliceWeight;
@@ -409,40 +383,12 @@ bool FMythicAffixGenerator::Generate(const FMythicAffixRollRequest &Request,
                 Candidate.AffixDefinition = Row.Affix.Definition.Definition;
                 Candidate.RollGroup = Row.RollGroup;
                 Candidate.CompiledRowWeight = Row.SelectionWeight;
-                FName Rejection;
-                if (bRemoved) Rejection = TEXT("WithoutReplacement");
-                else if (RowState.bFailedContextQuery) Rejection = TEXT("ContextQuery");
-                else {
-                    const int32 *GroupCap = Budget->RollGroupCaps.Find(Row.RollGroup);
-                    if (!GroupCap || RollGroupUsed.FindRef(Row.RollGroup) >= *GroupCap) {
-                        Rejection = TEXT("RollGroupCap");
-                    }
-                    else if (!CanAcceptAffix(Row.Affix, Profile.Policy, Ledger, &Rejection)) {}
-                    else if (!RowState.bHasLevelEligibleTier) {
-                        Rejection = TEXT("NoEligibleTier");
-                    }
-                    else {
-                        int64 MinCost = MAX_int64;
-                        bool bFoundTier = false;
-                        for (const FCompiledAffixTier &Tier : RowState.Progression->Tiers) {
-                            if (Tier.MinItemLevel <= Request.ItemLevel
-                                && (Budget->bUnlimitedMagnitudeBudget || Tier.BudgetCost <= RemainingBudget)) {
-                                bFoundTier = true;
-                                MinCost = FMath::Min(MinCost, Tier.BudgetCost);
-                            }
-                        }
-                        if (!bFoundTier) {
-                            Rejection = TEXT("NoEligibleTier");
-                        }
-                        else {
-                            Candidate.MinimumEligibleTierCost = MinCost;
-                            Candidate.bEligible = true;
-                            EligibleRowPool.Add({&Row, RowState.Progression});
-                        }
-                    }
+                if (Rejection) {
+                    Candidate.RejectionCode = FName(Rejection);
+                } else {
+                    Candidate.MinimumEligibleTierCost = OptionsForRow.MinimumCost;
+                    Candidate.bEligible = true;
                 }
-                Candidate.RejectionCode = Rejection;
-                Decision->Candidates.Add(MoveTemp(Candidate));
             }
             if (bHasUnremoved) {
                 HighestConfiguredPriority = FMath::Max(HighestConfiguredPriority, Slice.Priority);
@@ -482,7 +428,7 @@ bool FMythicAffixGenerator::Generate(const FMythicAffixRollRequest &Request,
         const FEligibleSlice &ChosenSlice = EligibleSlices[SliceIndex];
         RowWeights.Reset();
         for (int32 Offset = 0; Offset < ChosenSlice.RowCount; ++Offset) {
-            RowWeights.Add(EligibleRowPool[ChosenSlice.FirstRowOffset + Offset].Row->SelectionWeight);
+            RowWeights.Add(EligibleRowPool[ChosenSlice.FirstRowOffset + Offset]->Row.SelectionWeight);
         }
         FMythicAffixRngV1 RowRng(0, 0);
         if (!FMythicAffixRngFactory::BuildSubstreamCanonical(
@@ -493,8 +439,8 @@ bool FMythicAffixGenerator::Generate(const FMythicAffixRollRequest &Request,
         uint64 RowDraw = 0;
         if (!RowRng.PickWeightedIndex(RowWeights, RowIndex, &RowDraw)
             || RowIndex < 0 || RowIndex >= ChosenSlice.RowCount) return false;
-        const FEligibleRowEntry &ChosenEntry = EligibleRowPool[ChosenSlice.FirstRowOffset + RowIndex];
-        const FCompiledAffixPoolRow &Row = *ChosenEntry.Row;
+        const FAffixRowOptions &ChosenEntry = *EligibleRowPool[ChosenSlice.FirstRowOffset + RowIndex];
+        const FCompiledAffixPoolRow &Row = ChosenEntry.Row;
         RemovedRows.Add(Row.PoolRowGuid);
         FMythicAffixGrantContext Context{Request.ItemInstanceGuid, Request.ItemLevel,
             Request.Rarity, Request.ContextTags, Request.Seed, Profile.ProfileId,
@@ -521,7 +467,7 @@ bool FMythicAffixGenerator::Generate(const FMythicAffixRollRequest &Request,
                 Row.RowRevision, &Profile, nullptr, Snapshot, Decision)
             || Ledger.RollGuids.Contains(Snapshot.RollGuid)) return false;
         if (!Budget->bUnlimitedMagnitudeBudget) RemainingBudget -= Tier->BudgetCost;
-        RollGroupUsed.FindOrAdd(Row.RollGroup)++;
+        --GroupRemaining.FindChecked(Row.RollGroup);
         if (Decision) Decision->BudgetAfter = RemainingBudget;
         ReserveAffix(Row.Affix, Snapshot, Ledger);
         Temporary.Add(MoveTemp(Snapshot));

@@ -186,11 +186,20 @@ bool FMythicAffixRngAndSelectionTest::RunTest(const FString &Parameters) {
         0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
     };
     FSHA256Signature Digest{};
-    TestTrue(TEXT("project-local SHA-256 accepts the standard abc vector"),
+    TestTrue(TEXT("Item SHA-256 accepts the standard abc vector"),
              MythicItemizationHash::Sha256(Sha256AbcInput, Digest));
-    TestTrue(TEXT("project-local SHA-256 matches the standard abc digest"),
+    TestTrue(TEXT("Item SHA-256 matches the standard abc digest"),
              FMemory::Memcmp(Digest.Signature, Sha256AbcExpected,
                              UE_ARRAY_COUNT(Sha256AbcExpected)) == 0);
+
+    TestEqual(TEXT("A short roll keeps its saved identity"),
+              FMythicAffixRngFactory::GuidFromCanonicalBytes("Mythic.Affix.Roll.V2", Sha256AbcInput),
+              FGuid(0xf3225ea5u, 0xbd53b612u, 0xa1dab9a7u, 0x7573ffabu));
+    TArray<uint8> Payload;
+    for (int32 Value = 0; Value <= MAX_uint8; ++Value) Payload.Add(static_cast<uint8>(Value));
+    TestEqual(TEXT("A roll larger than the inline buffer keeps its saved identity"),
+              FMythicAffixRngFactory::GuidFromCanonicalBytes("Mythic.Affix.Roll.V2", Payload),
+              FGuid(0x28cdcf0au, 0x945ed102u, 0xade18a98u, 0xa0753ea6u));
 
     FMythicAffixRngV1 Golden(42, 54);
     const uint32 Expected[] = {
@@ -260,6 +269,34 @@ bool FMythicAffixRngAndSelectionTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("generation stores the derived one-based rank"), First[0].TierRank, 1);
     TestEqual(TEXT("generation records the physical item as source provenance"),
               First[0].Provenance.SourceItemGuid, ItemGuid);
+
+    auto Limited = Profile;
+    auto &Budget = Limited.Policy.Budgets.FindChecked(Request.Rarity);
+    Budget.bUnlimitedMagnitudeBudget = false;
+    Budget.MagnitudeBudget = 4;
+    Budget.RandomRollCount = 2;
+    for (auto &Slice : Limited.RandomSlices) {
+        Slice.Rows[0].Affix.Progressions[0].Tiers[0].BudgetCost = 2;
+    }
+    FMythicAffixRollTrace Trace;
+    if (!TestTrue(TEXT("The shared budget buys both rolls"), FMythicAffixGenerator::Generate(Request, Limited, First, nullptr))
+        || !TestTrue(TEXT("The trace uses the same rules"), FMythicAffixGenerator::Generate(Request, Limited, Second, &Trace))
+        || !TestEqual(TEXT("Two rolls were issued"), First.Num(), 2)
+        || !TestEqual(TEXT("Two traced rolls were issued"), Second.Num(), 2)
+        || !TestEqual(TEXT("One decision per draw"), Trace.Decisions.Num(), 2)) return false;
+    for (int32 Index = 0; Index < First.Num(); ++Index) {
+        TestEqual(TEXT("Tracing keeps the identity"), Second[Index].RollGuid, First[Index].RollGuid);
+        TestEqual(TEXT("Tracing keeps the magnitude"), Second[Index].Magnitude, First[Index].Magnitude);
+    }
+    TestEqual(TEXT("The second roll spent the remaining budget"), Trace.Decisions.Last().BudgetAfter, int64(0));
+    TestTrue(TEXT("The first choice is unavailable on the second draw"),
+        Trace.Decisions.Last().Candidates.ContainsByPredicate([&](const auto &Candidate) {
+            return Candidate.PoolRowGuid == Trace.Decisions[0].SelectedPoolRowGuid
+                && Candidate.RejectionCode == TEXT("WithoutReplacement");
+        }));
+    --Budget.MagnitudeBudget;
+    TestFalse(TEXT("A tier over the remaining budget cannot roll"), FMythicAffixGenerator::Generate(Request, Limited, First, nullptr));
+    TestTrue(TEXT("An incomplete mandatory roll yields no item bonuses"), First.IsEmpty());
     return true;
 }
 
