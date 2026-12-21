@@ -39,4 +39,5 @@ namespace MythicWeaponDamage {
 MYTHIC_API TSubclassOf<UGameplayEffect> GetCalculationEffectClass();
 MYTHIC_API TSubclassOf<UGameplayEffect> GetApplicationEffectClass();
 MYTHIC_API FMythicDamageContainer MakeDamageContainer();
+MYTHIC_API bool CanApplyToMass(const UGameplayEffect *Effect);
 }

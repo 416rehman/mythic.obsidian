@@ -32,4 +32,14 @@ struct FMythicMassContact {
     FMythicStrikeTarget Target;
     FHitResult Trace;
     int32 ActorsBefore = 0;
+
+    template <typename OnActor, typename OnMass>
+    static void VisitInOrder(int32 ActorCount, TConstArrayView<FMythicMassContact> Contacts, OnActor Actor, OnMass Mass) {
+        int32 Next = 0;
+        for (const auto &Contact : Contacts) {
+            while (Next < ActorCount && Next < Contact.ActorsBefore) Actor(Next++);
+            Mass(Contact);
+        }
+        while (Next < ActorCount) Actor(Next++);
+    }
 };

@@ -8,6 +8,10 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Combat/MythicImpactGeometry.h"
+#include "GAS/Combat/MythicMassCombat.h"
+#include "GAS/Effects/MythicWeaponDamageEffects.h"
+#include "MassEntitySubsystem.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Executions/MythicCombatRoll.h"
@@ -127,7 +131,7 @@ FGuid UMythicGA_AbilityWindow::BeginAbilityAction(FName ActionId) {
     FGameplayTagContainer WorkTags=Snapshot->Facets; WorkTags.AddTag(GAS_ABILITY_TYPE_SKILL);
     auto MakeWork=[&](TSubclassOf<UGameplayEffect> Effect) {
         auto Spec=ASC->MakeOutgoingSpec(Effect,GetAbilityLevel(),Group->Context);
-        if (Spec.IsValid()) { Spec.Data->AppendDynamicAssetTags(WorkTags); Spec.Data->CapturedSourceTags.GetSpecTags().AppendTags(WorkTags); }
+        if (Spec.IsValid()) Spec.Data->AppendDynamicAssetTags(WorkTags);
         return Spec;
     };
     Group->Application=MakeWork(Profile->Damage.DamageApplicationEffect);
@@ -151,35 +155,58 @@ void UMythicGA_AbilityWindow::EndAbilityAction(FGuid ActionHandle) {
 }
 
 FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyAbilityAction(AActor* Target,FGuid ActionHandle,int32 ShareIndex) {
+    return ApplyActionToRecipient(FMythicAbilityRecipient(Target), ActionHandle, ShareIndex);
+}
+
+FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
+        const FMythicAbilityRecipient &Recipient, FGuid ActionHandle, int32 ShareIndex) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ApplyAbilityAction);
     FMythicAbilityDamageResult Empty;
-    const auto ValidTarget=[&](){ return IsValidAbilityTarget(Target,false,true) && !Target->GetActorLocation().ContainsNaN()
-        && GetDefault<UMythicCombatSettings>()->AbilityQueries.InReach(Origin, Target->GetActorLocation()); };
+    AActor *Target;
+    FVector Point;
+    const auto ValidTarget = [&]() {
+        return ValidateRecipient(Recipient, false, true, Target, Point)
+            && GetDefault<UMythicCombatSettings>()->AbilityQueries.InReach(Origin, Point);
+    };
     if (!IsWindowAuthority() || !ValidTarget()) return Empty;
     const auto* Found=ActionGroups.Find(ActionHandle);
     const TSharedPtr<FActionGroup> Group=Found ? *Found : nullptr;
     if (!Group || Group->Activation!=ActivationId || Group->Profile.Work!=EMythicAbilityActionWork::Offensive || !Group->Profile.Shares.IsValidIndex(ShareIndex)) return Empty;
     auto& Claims=Group->ClaimedTargets[ShareIndex];
-    if (Claims.Contains(Target) || (Group->Profile.bOneTargetPerShare && !Claims.IsEmpty())
-        || (!Group->AllTargets.Contains(Target) && Group->AllTargets.Num()>=Group->Profile.MaximumTargets)) return Empty;
-    auto* TargetASC=UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target);
-    auto* SourceASC=CurrentActorInfo->AbilitySystemComponent.Get();
-    if (!TargetASC || !SourceASC) return Empty;
-    FMythicHarmScope Harm(*this, WindowAvatar.Get());
-    if (!FMythicHarmScope::Admit(*this, WindowAvatar.Get(), Target)) return Empty;
-    // Reserve before callbacks, so recursive delivery cannot spend the same target/share twice.
-    Claims.Add(Target); Group->AllTargets.Add(Target);
-    FGameplayEffectContextHandle Occurrence=Group->Context.Duplicate();
+    if (Claims.Contains(Recipient) || (Group->Profile.bOneTargetPerShare && !Claims.IsEmpty())
+        || (!Group->AllTargets.Contains(Recipient) && Group->AllTargets.Num() >= Group->Profile.MaximumTargets)) return Empty;
+    auto *SourceASC = CurrentActorInfo->AbilitySystemComponent.Get();
+    if (!SourceASC) return Empty;
+    auto *Avatar = WindowAvatar.Get();
+    auto *World = GetWorld();
+    const auto Attacker = UMythicCombatRelationshipLibrary::ResolveEntityId(Avatar);
+    auto *Living = Recipient.IsMass() ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    auto *Mass = Living ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
+    const FMythicStrikeTarget Row(Recipient.Entity, Recipient.Id);
+    FMythicHarmScope Harm(*this, Avatar);
+    FGameplayEffectContextHandle Occurrence = Group->Context.Duplicate();
     FMythicHarmScope::Bind(*this, Occurrence);
-    auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Occurrence);
-    Context->HitRolls = MythicCombat::ReserveHit(WindowAvatar.Get(), Target);
+    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Occurrence);
+    if (Target) {
+        if (!FMythicHarmScope::Admit(*this, Avatar, Target)) return Empty;
+        Context->HitRolls = MythicCombat::ReserveHit(Avatar, Target);
+    } else {
+        if (!Mass || !MythicWeaponDamage::CanApplyToMass(Group->Application.Data->Def)
+            || !FMythicHarmScope::Admit(*this, World, Attacker, Recipient.Id)) return Empty;
+        Context->HitRolls = Living->MassCombat().Reserve(Mass->GetMutableEntityManager(), Attacker, Row);
+        Context->MassTarget = Recipient.Id;
+    }
+    if (!Context->HitRolls.IsValid()) return Empty;
+    // A pre-hit trigger may try to spend the same share again.
+    Claims.Add(Recipient);
+    Group->AllTargets.Add(Recipient);
     Context->ActionOccurrenceId=FGuid::NewGuid(); Context->ActionShare=Group->Profile.Shares[ShareIndex];
     Context->ResolvedDamage={}; Context->ResolvedHealing={}; Context->OwnedShieldAbsorption.Reset();
     Context->SetShieldAbsorbed(0); Context->SetDodged(false);
     const FGuid Serial=ActivationId; const int32 PreviousGeneration=CurrentGeneration;
     CurrentGeneration=Context->ReactionGeneration;
     ON_SCOPE_EXIT { if (Serial==ActivationId) CurrentGeneration=PreviousGeneration; };
-    FHitResult Hit(Target,nullptr,Target->GetActorLocation(),FVector::UpVector);
+    FHitResult Hit(Target, nullptr, Point, FVector::UpVector);
     MythicCombat::SetImpactPath(Hit, Origin);
     Context->AddHitResult(Hit,true);
     FGameplayEventData Pre;
@@ -188,13 +215,38 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyAbilityAction(AActor* T
     auto* TargetData=new FGameplayAbilityTargetData_SingleTargetHit(Hit); Pre.TargetData.Add(TargetData);
     Context->bDamagePreDispatched = true;
     SourceASC->HandleGameplayEvent(GAS_EVENT_DMG_PRE,&Pre);
-    if (Group->Activation!=ActivationId || !IsWindowAuthority() || !ActionGroups.Contains(ActionHandle) || !ValidTarget()) return Empty;
+    const auto StillValid = [&]() {
+        return Group->Activation == ActivationId && IsWindowAuthority() && ActionGroups.Contains(ActionHandle) && ValidTarget();
+    };
+    if (!StillValid()) return Empty;
     FGameplayEffectSpec Spec(*Group->Application.Data.Get(), Occurrence);
-    SourceASC->ApplyGameplayEffectSpecToTarget(Spec,TargetASC);
+    if (Target) {
+        auto *TargetASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target);
+        if (!TargetASC) return Empty;
+        SourceASC->ApplyGameplayEffectSpecToTarget(Spec, TargetASC);
+    } else if (Mass) {
+        ApplyMassContact(Living->MassCombat(), Mass->GetMutableEntityManager(), {Row, Hit}, Attacker,
+            Context->HitRolls, *SourceASC, Spec);
+    }
     const FMythicAbilityDamageResult Result=Context->ResolvedDamage;
     if (!Result.bAccepted || Result.bDodged || !Group->bStatusIntent || Group->Profile.StatusApplication==EMythicAbilityStatusApplication::None
-        || Group->Activation!=ActivationId || !IsWindowAuthority() || !ActionGroups.Contains(ActionHandle) || !ValidTarget()) return Result;
-    const auto* GI=GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+        || !StillValid()) return Result;
+    const auto &Profile = Group->Profile;
+    TOptional<float> Gain;
+    if (Profile.StatusApplication == EMythicAbilityStatusApplication::Buildup) {
+        float Multiplier = 1.f;
+        UMythicStatusRegistry::TryReadApplierStat(Avatar, UMythicAttributeSet_Offense::GetStatusBuildupMultiplierAttribute(),
+            Multiplier, Occurrence);
+        Gain = UMythicDamageApplication::ComputeBuildupPerProc(Profile.BuildupAmount, Multiplier) * Context->ActionShare;
+    }
+    if (!Target) {
+        if (Mass) ApplyMassStatus(Living->MassCombat(), Mass->GetMutableEntityManager(), Row, Attacker, Context->HitRolls,
+            *SourceASC, *Context, Profile.StatusType, Profile.StatusDuration, Gain);
+        return Result;
+    }
+    auto *TargetASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target);
+    if (!TargetASC) return Result;
+    const auto *GI = World->GetGameInstance();
     const auto* Registry=GI ? GI->GetSubsystem<UMythicStatusRegistry>() : nullptr;
     const auto* Status=Registry ? Registry->FindStatus(Group->Profile.StatusType) : nullptr;
     if (!Status) return Result;
@@ -203,14 +255,12 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyAbilityAction(AActor* T
     const float Survive=1-MythicCombat::ClampProbability(Resistance,GetDefault<UMythicCombatSettings>()->MaxStatusResistance);
     const MythicCombat::FHitRolls Rolls(Context->HitRolls);
     if (!MythicCombat::RollSucceeds(Survive, Rolls.Roll(MythicCombat::ERollLane::ResistSkillStatus))) return Result;
-    if (Group->Profile.StatusApplication==EMythicAbilityStatusApplication::Direct) {
+    if (!Gain.IsSet()) {
         UMythicStatusRegistry::ApplyStatusEffect(TargetASC,Status,WindowAvatar.Get(),WindowAvatar.Get(),Group->Profile.StatusDuration,Occurrence);
     } else {
         auto Buildup=SourceASC->MakeOutgoingSpec(Group->Profile.BuildupEffect,GetAbilityLevel(),Occurrence.Duplicate());
         if (Buildup.IsValid()) {
-            float Multiplier=1; UMythicStatusRegistry::TryReadApplierStat(WindowAvatar.Get(),UMythicAttributeSet_Offense::GetStatusBuildupMultiplierAttribute(),Multiplier,Occurrence);
-            const float Amount=UMythicDamageApplication::ComputeBuildupPerProc(Group->Profile.BuildupAmount,Multiplier)*Context->ActionShare;
-            Buildup.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC,Amount);
+            Buildup.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Gain.GetValue());
             Buildup.Data->AppendDynamicAssetTags(Context->ActionFacets);
             SourceASC->ApplyGameplayEffectSpecToTarget(*Buildup.Data.Get(),TargetASC);
         }

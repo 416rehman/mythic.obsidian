@@ -1,6 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "GameplayEffectTypes.h"
+#include "Mass/EntityHandle.h"
 #include "World/Entity/MythicEntityId.h"
 #include "MythicAbilityWindowTypes.generated.h"
 
@@ -15,6 +16,35 @@ struct FMythicAbilityHealResult {
     UPROPERTY(BlueprintReadOnly) float Attempted = 0;
     UPROPERTY(BlueprintReadOnly) float Gained = 0;
     UPROPERTY(BlueprintReadOnly) float Unused = 0;
+};
+
+/** Opaque server target for an ability window. A Mass row keeps its serial and identity across callbacks. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicAbilityRecipient {
+    GENERATED_BODY()
+
+    FMythicAbilityRecipient() = default;
+    explicit FMythicAbilityRecipient(AActor *Target);
+    explicit FMythicAbilityRecipient(const struct FMythicCombatQueryHit &Hit);
+
+    TWeakObjectPtr<AActor> Actor;
+    FMassEntityHandle Entity;
+    FMythicEntityId Id;
+
+    bool IsMass() const { return Entity.IsSet() && Id.IsValid(); }
+    bool operator==(const FMythicAbilityRecipient &Other) const {
+        if (Id.IsValid() || Other.Id.IsValid()) return Id == Other.Id;
+        return Actor == Other.Actor;
+    }
+    friend uint32 GetTypeHash(const FMythicAbilityRecipient &Target) {
+        return Target.Id.IsValid() ? GetTypeHash(Target.Id) : GetTypeHash(Target.Actor);
+    }
+    bool Precedes(const FMythicAbilityRecipient &Other) const;
+};
+
+template <>
+struct TStructOpsTypeTraits<FMythicAbilityRecipient> : TStructOpsTypeTraitsBase2<FMythicAbilityRecipient> {
+    enum { WithIdenticalViaEquality = true };
 };
 
 USTRUCT(BlueprintType)

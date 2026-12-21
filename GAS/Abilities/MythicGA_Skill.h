@@ -250,23 +250,22 @@ public:
     static FVector ComputeMovementDestination(const FVector &Start, const FVector &Forward, float Distance);
 
     bool HasDamage() const { return Damage.DamageCalculationEffect != nullptr || Damage.DamageApplicationEffect != nullptr; }
+    const FGameplayTagContainer &GetSkillClassification() const { return Classification; }
 
 protected:
+    FGameplayTagContainer Classification;
+
     // Authority only. Self effect, then damage and status on everything the shape took.
     void ExecutePayload();
 
-    /**
-     * Everything the shape took, nearest first. The world supplies candidates, FMythicSkillTargeting decides
-     * which of them the shape actually holds.
-     */
-    void GatherTargets(const FMythicSkillShape &Scaled, const FVector &Origin, const FVector &Forward, TArray<FHitResult> &OutHits) const;
+    // Keep mixed hits in selection order so follow-up effects match their damage.
+    void GatherTargets(const FMythicSkillShape &Scaled, const FVector &Origin, const FVector &Forward,
+        TArray<FHitResult> &Hits, TArray<FMythicMassContact> &MassHits) const;
 
     void ApplySelfEffect();
 
-    void ApplyStatus(const TArray<FHitResult> &Hits, AActor *Instigator, const FGameplayTag &Status, float Chance, float DurationOverride = 0) const;
-
-    // Marks both specs as skill-delivered so the damage execution's BonusSkillDamage gate can see them.
-    static void MarkSpecAsSkill(FMythicDamageContainerSpec &Spec);
+    void ApplyStatus(const TArray<FHitResult> &Hits, AActor *Instigator, FGameplayTag Status, float Chance,
+        float Duration = 0.f, const FGameplayEffectContextHandle &Source = {}, TConstArrayView<FMythicMassContact> MassHits = {}) const;
 
     // Returns the dash task when one was started, so the caller knows what the skill is waiting on.
     UAbilityTask_ApplyRootMotionMoveToForce *StartMovement();

@@ -35,6 +35,7 @@ public:
     static bool Allows(const FGameplayEffectContextHandle &Context, const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
     static MythicCombat::FHitRollKey ClaimHit(const FGameplayEffectContextHandle &Handle, AActor *Source, AActor *Target);
     static MythicCombat::FHitRollKey StatusHit(const UMythicGameplayAbility &Ability, AActor *Source, AActor *Target);
+    MythicCombat::FHitRollKey StatusHit(const FMythicEntityId &Target) const;
 
 #if WITH_DEV_AUTOMATION_TESTS
     int32 ResolutionCount = 0;

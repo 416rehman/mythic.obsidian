@@ -20,6 +20,14 @@ struct FProfile;
 struct FCombatant;
 struct FPulse;
 
+struct FAction {
+    const FGameplayTagContainer &State;
+    MythicCombat::FHitRollKey Rolls;
+    float Damage;
+    float Share;
+    bool bScaleWithPrimaryStats;
+};
+
 struct FAttack {
     FMythicEntityId Id;
     FVector Location;
@@ -36,6 +44,7 @@ struct FAttack {
     FGuid Activation;
     uint32 Branch = 0;
     uint8 Generation = 0;
+    const FAction *Action = nullptr;
 };
 
 struct FReceipt {
@@ -52,6 +61,7 @@ struct FReceipt {
     float Lost = 0.f;
     float Absorbed = 0.f;
     float Strain = 0.f;
+    float Force = 0.f;
     bool bHostile = false;
     bool bDodged = false;
     bool bCritical = false;
@@ -115,7 +125,7 @@ public:
     void Receive(FMassEntityManager &Manager, const FAttack &Source, const FMythicMassContact &Hit,
         const MythicCombat::FHitRollKey &Reserved, FReceipt &Receipt);
     bool ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, const FMythicStrikeTarget &Target,
-        FGameplayTag Status, float Duration, const MythicCombat::FHitRollKey &Key, float ResistRoll);
+        FGameplayTag Status, float Duration, const MythicCombat::FHitRollKey &Key, float ResistRoll, TOptional<float> Gain = {});
     bool IsStriking(FMassEntityHandle Entity, const FMythicEntityId &Id, const FMythicStrikeTarget &Victim) const;
     bool CanStrike(FMassEntityManager &Manager, FMassEntityHandle Entity, const FMythicStrikeTarget &Victim) const;
     bool Start(FMassEntityManager &Manager, FMassEntityHandle Entity, const FMythicStrikeTarget &Victim);

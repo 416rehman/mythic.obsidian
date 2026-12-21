@@ -42,14 +42,20 @@ template <typename ReadAttribute>
 void ResolveCapturedAttributes(FMythicGameplayEffectContext &Context, TConstArrayView<FMythicStatusProc> Procs,
                                ReadAttribute &&Read) {
     const auto &Key = Context.SourceRolls.IsValid() ? Context.SourceRolls : Context.HitRolls;
-    const float SoftCap = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
-    ResolveRolls(Key, Procs, SoftCap, [&](int32 Slot, auto Roll) {
-        const FGameplayTag Type = Slot ? Procs[Slot - 1].Type : GAS_HIT_CRITICAL.GetTag();
-        if (Context.IntentOverrides.HasTagExact(Type)) return;
-        const bool bProc = Roll(Read(Slot ? Procs[Slot - 1].Chance : CriticalCapture()));
-        if (bProc || Context.HasIntent(Type)) Context.SetCalculatedIntent(Type, bProc);
-    });
+    UMythicDamageCalculation::ResolveIntentTags(Key, Procs, &Context.IntentOverrides, Context.HitIntents, Read);
 }
+}
+
+bool UMythicDamageCalculation::ResolveIntentTags(const MythicCombat::FHitRollKey &Key, TConstArrayView<FMythicStatusProc> Procs,
+        const FGameplayTagContainer *Overrides, FGameplayTagContainer &Intents,
+        TFunctionRef<float(const FGameplayEffectAttributeCaptureDefinition &)> Read) {
+    const float SoftCap = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
+    return ResolveRolls(Key, Procs, SoftCap, [&](int32 Slot, auto Roll) {
+        const FGameplayTag Type = Slot ? Procs[Slot - 1].Type : GAS_HIT_CRITICAL.GetTag();
+        if (Overrides && Overrides->HasTagExact(Type)) return;
+        if (Roll(Read(Slot ? Procs[Slot - 1].Chance : CriticalCapture()))) Intents.AddTag(Type);
+        else if (Intents.HasTagExact(Type)) Intents.RemoveTag(Type);
+    });
 }
 
 bool UMythicDamageCalculation::ResolveCapturedIntents(const MythicCombat::FHitRollKey &Key,

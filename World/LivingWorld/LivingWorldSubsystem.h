@@ -148,6 +148,7 @@ public:
     void RefreshAgentMovement(FMassEntityHandle Entity, const FMythicConditionFragment &Row, double Now);
     FMythicEncounterVitals ReadBodyVitals(FMassEntityHandle Entity, const FMythicConditionFragment &Row, double Now) const;
     bool ReadBodyCondition(FMassEntityHandle Entity, const FMythicEntityId &Expected, FMythicCondition &Out) const;
+    bool ReadBodyStates(FMassEntityHandle Entity, const FMythicEntityId &Expected, FGameplayTagContainer &Out) const;
 
     MythicMassCombat::FCombat &MassCombat();
     AMythicNpcHusk *FindHusk(FMassEntityHandle Entity) const;

@@ -11,6 +11,10 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GAS/Combat/MythicStrikeTarget.h"
+#include "Mass/Fragments/MythicMassFragments.h"
+#include "MassEntitySubsystem.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
@@ -40,9 +44,6 @@ AMythicPlayerState* AbilityPlayer(AActor* Actor) {
     if (auto* PS=Cast<AMythicPlayerState>(Actor)) return PS;
     const auto* Pawn=Cast<APawn>(Actor);
     return Pawn ? Pawn->GetPlayerState<AMythicPlayerState>() : nullptr;
-}
-bool AbilityLOS(const UWorld* World,FVector From,AActor* Target,AActor* Ignore) {
-    return World && Target && FMythicCombatQueryResolver::HasLineOfSight(*World, From, Target->GetActorLocation(), Ignore, Target, true);
 }
 UMythicStatusRegistry* AbilityStatuses(const UObject* Context) {
     const auto* GI=Context && Context->GetWorld() ? Context->GetWorld()->GetGameInstance() : nullptr;
@@ -136,7 +137,7 @@ float UMythicGA_AbilityWindow::ResolveIntentRange() const {
 
 bool UMythicGA_AbilityWindow::ResolveIntent() {
     AActor* Avatar=WindowAvatar.Get(); if (!Avatar || !GetWorld()) return false;
-    Origin=Avatar->GetActorLocation(); IntentTarget=Avatar;
+    Origin=Avatar->GetActorLocation(); IntentTarget=FMythicAbilityRecipient(Avatar);
     EMythicAbilityIntent Intent=InitialIntent;
     for (const auto& Override:IntentOverrides) if (HasAbilityFlag(Override.Key)) { Intent=Override.Value; break; }
     const float Range = ResolveIntentRange();
@@ -149,11 +150,13 @@ bool UMythicGA_AbilityWindow::ResolveIntent() {
         Query.MaxTargets = Bounds.MaxTargets;
         Query.AngleDegrees = Bounds.PartyAngle;
         Query.bParty = true;
-        auto Found=QueryAbilityTargets(Query,Origin,GetAimDirection());
-        Found.Remove(Avatar);
-        Found.RemoveAll([Avatar,Range](AActor* Target) { return FVector::DistSquared(Avatar->GetActorLocation(),Target->GetActorLocation())>FMath::Square(Range); });
-        if (Found.IsEmpty()) { if (Intent==EMythicAbilityIntent::Party) return true; return false; }
-        IntentTarget=Found[0]; return true;
+        for (const auto &Target : QueryAbilityRecipients(Query, Origin, GetAimDirection())) {
+            if (Target.Actor.Get() != Avatar && FVector::DistSquared(Origin, GetRecipientLocation(Target)) <= FMath::Square(Range)) {
+                IntentTarget = Target;
+                break;
+            }
+        }
+        return true;
     }
     FVector Eye; FRotator Rotation; Avatar->GetActorEyesViewPoint(Eye,Rotation);
     const FVector End=Eye+GetAimDirection()*Range;
@@ -162,7 +165,7 @@ bool UMythicGA_AbilityWindow::ResolveIntent() {
     const FVector Point=HitView ? Hit.ImpactPoint : End;
     if (!GetWorld()->LineTraceSingleByChannel(Hit,Point+FVector(0,0,150),Point-FVector(0,0,1500),ECC_WorldStatic,Params)) return false;
     if (FVector::DistSquared(Avatar->GetActorLocation(),Hit.ImpactPoint)>FMath::Square(Range+200)) return false;
-    Origin=Hit.ImpactPoint; IntentTarget.Reset(); return true;
+    Origin=Hit.ImpactPoint; IntentTarget = {}; return true;
 }
 bool UMythicGA_AbilityWindow::ValidateAbilityIntent_Implementation() { return true; }
 bool UMythicGA_AbilityWindow::ValidateAbilityGroundPoint(FVector Point,FVector& GroundPoint) const {
@@ -314,17 +317,33 @@ void UMythicGA_AbilityWindow::PublishLifecycleEvent(FGameplayTag EventTag) {
     auto* ASC=GetAbilitySystemComponentFromActorInfo();
     FMythicAbilityQuery Query=LifecycleTargetQuery; Query.bParty=false; Query.MaxTargets=1;
     const FVector CasterLocation=WindowAvatar->GetActorLocation();
-    AActor* Focus=IntentTarget.Get();
-    if (!FMath::IsFinite(Query.Radius) || Query.Radius<=0 || !FMath::IsFinite(Query.AngleDegrees)) Focus=nullptr;
-    else if (!IsValidAbilityTarget(Focus,false,Query.bRequireLOS)
-        || FVector::DistSquared(CasterLocation,Focus->GetActorLocation())>FMath::Square(GetDefault<UMythicCombatSettings>()->AbilityQueries.ClampRadius(Query.Radius))) {
-        const auto Targets=QueryAbilityTargets(Query,CasterLocation,GetAimDirection());
-        Focus=Targets.IsEmpty() ? nullptr:Targets[0];
+    FMythicAbilityRecipient Focus = IntentTarget;
+    if (!FMath::IsFinite(Query.Radius) || Query.Radius <= 0 || !FMath::IsFinite(Query.AngleDegrees)) Focus = {};
+    else if (!IsValidRecipient(Focus, false, Query.bRequireLOS)
+        || FVector::DistSquared(CasterLocation, GetRecipientLocation(Focus)) > FMath::Square(GetDefault<UMythicCombatSettings>()->AbilityQueries.ClampRadius(Query.Radius))) {
+        const auto Targets = QueryAbilityRecipients(Query, CasterLocation, GetAimDirection());
+        Focus = Targets.IsEmpty() ? FMythicAbilityRecipient{} : Targets[0];
     }
-    FGameplayEventData Event; Event.EventTag=EventTag; Event.Instigator=WindowAvatar.Get(); Event.Target=Focus;
-    Event.ContextHandle=MakeEffectContext(CurrentSpecHandle,CurrentActorInfo);
-    Event.InstigatorTags=Classification; Event.InstigatorTags.AppendTags(GetAssetTags());
-    if (auto* TargetASC=AbilityASC(Focus)) TargetASC->GetOwnedGameplayTags(Event.TargetTags);
+    FGameplayEventData Event;
+    Event.EventTag = EventTag;
+    Event.Instigator = WindowAvatar.Get();
+    Event.ContextHandle = MakeEffectContext(CurrentSpecHandle, CurrentActorInfo);
+    Event.InstigatorTags = Classification;
+    Event.InstigatorTags.AppendTags(GetAssetTags());
+    AActor *Body;
+    FVector Point;
+    if (ResolveRecipient(Focus, Body, Point)) {
+        Event.Target = Body;
+        if (Body) {
+            if (auto *TargetASC = AbilityASC(Body)) TargetASC->GetOwnedGameplayTags(Event.TargetTags);
+        } else if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle)) {
+            Context->MassTarget = Focus.Id;
+            GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()->ReadBodyStates(Focus.Entity, Focus.Id, Event.TargetTags);
+            FHitResult Hit;
+            Hit.ImpactPoint = Hit.Location = Point;
+            Context->AddHitResult(Hit, true);
+        }
+    }
     ASC->HandleGameplayEvent(EventTag,&Event);
 }
 void UMythicGA_AbilityWindow::ArmRecast() {
@@ -380,13 +399,11 @@ void UMythicGA_AbilityWindow::ClearAbilityVisitedSet(FName Key) { if (IsWindowAu
 float UMythicGA_AbilityWindow::GetAbilityMaxHealth(AActor* Target) const { const auto* ASC=CheckTargetIncarnation(Target) ? AbilityASC(Target) : nullptr; const auto* Life=ASC ? ASC->GetSet<UMythicAttributeSet_Life>() : nullptr; return Life ? Life->GetMaxHealth() : 0; }
 float UMythicGA_AbilityWindow::GetAbilityHealthFraction(AActor* Target) const { const auto* ASC=CheckTargetIncarnation(Target) ? AbilityASC(Target) : nullptr; const auto* Life=ASC ? ASC->GetSet<UMythicAttributeSet_Life>() : nullptr; return Life && Life->GetMaxHealth()>0 ? FMath::Clamp(Life->GetHealth()/Life->GetMaxHealth(),0.0f,1.0f) : 1; }
 bool UMythicGA_AbilityWindow::IsValidAbilityTarget(AActor* Target,bool bParty,bool bRequireLOS) const {
-    return IsEligibleAbilityTarget(Target,bParty,bRequireLOS,true);
+    return IsValidRecipient(FMythicAbilityRecipient(Target), bParty, bRequireLOS);
 }
-bool UMythicGA_AbilityWindow::IsEligibleAbilityTarget(AActor *Target, bool bParty, bool bRequireLOS, bool bRetain,
-                                                        float *OutHealthFraction) const {
-    if (!CheckTargetIncarnation(Target, bRetain)) return false;
+
+bool UMythicGA_AbilityWindow::EligibleActor(AActor *Target, bool bParty, float *OutHealthFraction) const {
     AActor *Avatar = WindowAvatar.Get();
-    if (!IsValid(Target) || !Avatar || Target->GetWorld() != GetWorld() || Target->IsActorBeingDestroyed()) return false;
     const auto *ASC = AbilityASC(Target);
     if (!ASC || ASC->GetAvatarActor() != Target) return false;
     const auto *Life = UMythicLifeComponent::FindHealthComponent(Target);
@@ -400,12 +417,106 @@ bool UMythicGA_AbilityWindow::IsEligibleAbilityTarget(AActor *Target, bool bPart
         const float Max = Vitals->GetMaxHealth();
         *OutHealthFraction = Max > 0.f ? Health / Max : 1.f;
     }
-    return !bRequireLOS || AbilityLOS(GetWorld(), Avatar->GetActorLocation(), Target, Avatar);
+    return true;
 }
 
-TArray<AActor*> UMythicGA_AbilityWindow::QueryAbilityTargets(FMythicAbilityQuery Query, FVector QueryOrigin, FVector Direction) const {
+FMythicAbilityRecipient::FMythicAbilityRecipient(AActor *Target)
+    : Actor(Target), Id(UMythicCombatRelationshipLibrary::ResolveEntityId(Target)) {}
+
+FMythicAbilityRecipient::FMythicAbilityRecipient(const FMythicCombatQueryHit &Hit)
+    : Actor(Hit.Actor), Id(Hit.EntityId) {
+    if (Hit.MassEntity.IsSet() && (!Actor.IsValid() || Actor->IsA<AMythicNpcHusk>())) {
+        Entity = Hit.MassEntity;
+        Actor.Reset();
+    }
+}
+
+bool FMythicAbilityRecipient::Precedes(const FMythicAbilityRecipient &Other) const {
+    const FName Name = Actor.IsValid() ? Actor->GetFName() : NAME_None;
+    const FName OtherName = Other.Actor.IsValid() ? Other.Actor->GetFName() : NAME_None;
+    if (Name != OtherName) return Name.LexicalLess(OtherName);
+    if (Id.GetAuthorityGuid() != Other.Id.GetAuthorityGuid()) return Id.GetAuthorityGuid() < Other.Id.GetAuthorityGuid();
+    return Id.GetDomain() < Other.Id.GetDomain();
+}
+
+bool UMythicGA_AbilityWindow::ResolveRecipient(const FMythicAbilityRecipient &Target, AActor *&Actor, FVector &Point, bool bRetain) const {
+    auto *World = GetWorld();
+    if (!World) return false;
+    Actor = Target.Actor.Get();
+    if (Target.IsMass()) {
+        auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+        FMythicCombatCapsule Capsule;
+        if (!Living || !FMythicStrikeTarget(Target.Entity, Target.Id).Resolve(*World, Capsule)) return false;
+        // Only read a body that already owns the state. Looking at an NPC never requests one.
+        Actor = Living->FindHusk(Target.Entity);
+        if (!Actor) {
+            Point = Capsule.Center;
+            return true;
+        }
+    }
+    if (!CheckTargetIncarnation(Actor, bRetain) || Actor->GetWorld() != World || Actor->IsActorBeingDestroyed()
+        || (Target.Id.IsValid() && UMythicCombatRelationshipLibrary::ResolveEntityId(Actor) != Target.Id)) return false;
+    Point = Actor->GetActorLocation();
+    return !Point.ContainsNaN();
+}
+
+AActor *UMythicGA_AbilityWindow::GetWindowTarget() const {
+    AActor *Actor;
+    FVector Point;
+    return ResolveRecipient(IntentTarget, Actor, Point) ? Actor : nullptr;
+}
+
+FVector UMythicGA_AbilityWindow::GetRecipientLocation(const FMythicAbilityRecipient &Recipient) const {
+    AActor *Actor;
+    FVector Point;
+    return ResolveRecipient(Recipient, Actor, Point) ? Point : FVector::ZeroVector;
+}
+
+bool UMythicGA_AbilityWindow::HasRecipientStatus(const FMythicAbilityRecipient &Recipient, FGameplayTag Status) const {
+    AActor *Actor;
+    FVector Point;
+    if (!ResolveRecipient(Recipient, Actor, Point)) return false;
+    if (Actor) return HasAbilityStatus(Actor, Status);
+    const auto *Registry = AbilityStatuses(this);
+    const auto *Definition = Registry ? Registry->FindStatus(Status) : nullptr;
+    FGameplayTagContainer States;
+    const auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    return Living && Living->ReadBodyStates(Recipient.Entity, Recipient.Id, States)
+        && States.HasTag(Definition ? Definition->GrantedStateTag : Status);
+}
+
+bool UMythicGA_AbilityWindow::EligibleRecipient(const FMythicAbilityRecipient &Target, AActor *Actor, bool bParty, float *Health) const {
+    if (!WindowAvatar.IsValid()) return false;
+    if (Actor) return EligibleActor(Actor, bParty, Health);
+    const auto *World = GetWorld();
+    const auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    if (!Mass) return false;
+    const auto *Row = Mass->GetEntityManager().GetFragmentDataPtr<FMythicConditionFragment>(Target.Entity);
+    if (!Row || !Row->Values.Life.IsAlive()) return false;
+    const auto &State = Row->Values;
+    if (State.Subject.IsValid() && (State.Subject != Target.Id || !State.IsSet())) return false;
+    if (Health) *Health = State.MaxHealth > 0.f ? State.Health.Value / State.MaxHealth : 1.f;
+    const auto Source = UMythicCombatRelationshipLibrary::ResolveEntityId(WindowAvatar.Get());
+    return bParty ? UMythicCombatRelationshipLibrary::IsAbilityPartyMember(World, Source, Target.Id)
+                  : UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(World, Source, Target.Id);
+}
+
+bool UMythicGA_AbilityWindow::ValidateRecipient(const FMythicAbilityRecipient &Target, bool bParty, bool bRequireLOS,
+        AActor *&Actor, FVector &Point) const {
+    if (!ResolveRecipient(Target, Actor, Point) || !EligibleRecipient(Target, Actor, bParty)) return false;
+    return !bRequireLOS || FMythicCombatQueryResolver::HasLineOfSight(*GetWorld(), WindowAvatar->GetActorLocation(),
+        Point, WindowAvatar.Get(), Actor, true);
+}
+
+bool UMythicGA_AbilityWindow::IsValidRecipient(const FMythicAbilityRecipient &Recipient, bool bParty, bool bRequireLOS) const {
+    AActor *Actor;
+    FVector Point;
+    return ValidateRecipient(Recipient, bParty, bRequireLOS, Actor, Point);
+}
+
+TArray<FMythicAbilityRecipient> UMythicGA_AbilityWindow::QueryAbilityRecipients(FMythicAbilityQuery Query, FVector QueryOrigin, FVector Direction) const {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_QueryAbilityTargets);
-    TArray<AActor*> Result;
+    TArray<FMythicAbilityRecipient> Result;
     AActor *Avatar = WindowAvatar.Get();
     if (!CurrentActorInfo || !CurrentActorInfo->IsNetAuthority() || !Avatar || QueryOrigin.ContainsNaN() || Direction.ContainsNaN()
         || !FMath::IsFinite(Query.Radius) || Query.Radius <= 0 || !FMath::IsFinite(Query.AngleDegrees) || Query.MaxTargets <= 0) return Result;
@@ -428,6 +539,7 @@ TArray<AActor*> UMythicGA_AbilityWindow::QueryAbilityTargets(FMythicAbilityQuery
     Filter.ObjectQueryParams = FCollisionObjectQueryParams(ECC_Pawn);
     Filter.bIncludeMassEntities = true;
     Filter.bIncludeActors = true;
+    Filter.bRequireAbilityTarget = true;
     Filter.bExcludeSource = !Query.bPrioritizeSelf;
     Filter.bExcludeDead = true;
     Filter.bExcludeDowned = true;
@@ -443,7 +555,7 @@ TArray<AActor*> UMythicGA_AbilityWindow::QueryAbilityTargets(FMythicAbilityQuery
     if (Found.IsEmpty()) return Result;
 
     struct FCandidate {
-        AActor *Actor;
+        FMythicAbilityRecipient Target;
         double DistanceSquared;
         float HealthFraction;
         bool bSelf;
@@ -452,38 +564,52 @@ TArray<AActor*> UMythicGA_AbilityWindow::QueryAbilityTargets(FMythicAbilityQuery
             if (bSelf != Other.bSelf) return bSelf;
             if (HealthFraction != Other.HealthFraction) return HealthFraction < Other.HealthFraction;
             if (DistanceSquared != Other.DistanceSquared) return DistanceSquared < Other.DistanceSquared;
-            return Actor->GetFName().LexicalLess(Other.Actor->GetFName());
+            return Target.Precedes(Other.Target);
         }
     };
 
     FMemMark Mark(FMemStack::Get());
     TArray<FCandidate, TMemStackAllocator<>> Ranked;
     Ranked.Reserve(FMath::Min(Found.Num(), Cap));
-    for (auto &Hit : Found) {
-        AActor *Target = Hit.ClaimTarget(*World);
-        if (!IsValid(Target)) continue;
-        const FVector Delta = Target->GetActorLocation() - QueryOrigin;
-        FCandidate Candidate{Target, Delta.SizeSquared(), 1.f, Query.bPrioritizeSelf && Target == Avatar};
+    for (const auto &Hit : Found) {
+        FMythicAbilityRecipient Target(Hit);
+        AActor *Actor;
+        FVector Point;
+        if (!ResolveRecipient(Target, Actor, Point, false)) continue;
+        const FVector Delta = Point - QueryOrigin;
+        FCandidate Candidate{Target, Delta.SizeSquared(), 1.f, Query.bPrioritizeSelf && Actor == Avatar};
         if (Candidate.DistanceSquared > RadiusSquared) continue;
         if (bCone) {
             const FVector Arc = Query.bHorizontalArc ? FVector(Delta.X, Delta.Y, 0) : Delta;
             if (!Arc.IsNearlyZero() && FVector::DotProduct(Arc.GetSafeNormal(), Direction) < Cosine) continue;
         }
-        // The last visible recipient sets a lower bound. Distance-only queries can reject a loser before GAS.
+        // Distance can rule a target out early unless health decides the order.
         const bool bFull = Ranked.Num() == Cap;
         if (bFull && !Query.bLowestHealthFirst && !(Candidate < Ranked.Last())) continue;
-        if (Ranked.ContainsByPredicate([Target](const FCandidate &Other) { return Target == Other.Actor; })) continue;
+        if (Ranked.ContainsByPredicate([&Target](const FCandidate &Other) { return Target == Other.Target; })) continue;
         float *Health = Query.bLowestHealthFirst ? &Candidate.HealthFraction : nullptr;
-        if (!IsEligibleAbilityTarget(Target, Query.bParty, false, false, Health)) continue;
+        if (!EligibleRecipient(Target, Actor, Query.bParty, Health)) continue;
         if (bFull && Query.bLowestHealthFirst && !(Candidate < Ranked.Last())) continue;
-        if (Query.bRequireLOS && !AbilityLOS(World, QueryOrigin, Target, Avatar)) continue;
+        if (Query.bRequireLOS && !FMythicCombatQueryResolver::HasLineOfSight(*World, QueryOrigin, Point, Avatar, Actor, true)) continue;
         if (bFull) Ranked.Pop(EAllowShrinking::No);
         Ranked.Insert(Candidate, Algo::UpperBound(Ranked, Candidate));
     }
 
     Result.Reserve(Ranked.Num());
     for (const auto &Entry : Ranked) {
-        if (CheckTargetIncarnation(Entry.Actor)) Result.Add(Entry.Actor);
+        AActor *Actor;
+        FVector Point;
+        if (ResolveRecipient(Entry.Target, Actor, Point)) Result.Add(Entry.Target);
+    }
+    return Result;
+}
+
+TArray<AActor*> UMythicGA_AbilityWindow::QueryAbilityTargets(FMythicAbilityQuery Query, FVector QueryOrigin, FVector Direction) const {
+    TArray<AActor *> Result;
+    for (const auto &Target : QueryAbilityRecipients(Query, QueryOrigin, Direction)) {
+        AActor *Actor;
+        FVector Point;
+        if (ResolveRecipient(Target, Actor, Point) && Actor) Result.Add(Actor);
     }
     return Result;
 }
@@ -494,7 +620,7 @@ void UMythicGA_AbilityWindow::ApplyAbilityPayload(AActor* Target,FName Row,float
         || !Bounds.InReach(Origin, Target->GetActorLocation())) return;
     FMythicHarmScope Harm(*this, WindowAvatar.Get());
     if (Payload->Damage.DamageCalculationEffect && Payload->Damage.DamageApplicationEffect && Scalar>0) {
-        auto Spec=MakeDamageContainerSpec(Payload->Damage); MarkSpecAsSkill(Spec);
+        auto Spec=MakeDamageContainerSpec(Payload->Damage);
         if (auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Spec.EffectContextHandle)) { Context->SetBonusDamageMultiplier(FMath::Clamp(Scalar,0.0f,Bounds.MaxPayloadScalar)); Context->ReactionGeneration=CurrentGeneration+1; }
         AddTargetsToDamageContainerSpec(Spec,{},TArray<AActor*>{Target}); ApplyDamageContainerSpec(Spec);
     }

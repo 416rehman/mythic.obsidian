@@ -66,7 +66,6 @@ void UMythicSkillComponent::BeginPlay() {
     }
 }
 void UMythicSkillComponent::EndPlay(const EEndPlayReason::Type Reason) {
-    ++ServerActionSerial;
     ++RestoreGeneration;
     if (auto* Catalog = GetCatalog()) Catalog->OnReady.RemoveAll(this);
     if (auto* PS = Cast<AMythicPlayerState>(GetOwner())) {
@@ -412,12 +411,15 @@ void UMythicSkillComponent::ServerRequestAbilityAction_Implementation(FGuid Id,E
     if (!GetOwner() || !GetOwner()->HasAuthority()) return;
     const auto Result = Preflight(Action,Slot,Skill,ModifierId,bActive);
     if (Result != EMythicAbilityResult::Success) { ClientAbilityActionResult(Id,Result,StateRevision); return; }
-    const uint32 Serial = ++ServerActionSerial;
-    if (Action == EMythicAbilityAction::Equip && Skill && !Skill->RuntimeAbility.IsNull() && !Skill->RuntimeAbility.IsValid()) {
-        UMythicAssetManager::LoadAsync(this,Skill->RuntimeAbility,[this,Id,Action,Slot,Skill,ModifierId,bActive,Serial](TSubclassOf<UGameplayAbility> Loaded) {
-            const auto Reply = Serial != ServerActionSerial ? EMythicAbilityResult::NotReady : ExecuteAction(Action,Slot,Skill,ModifierId,bActive);
-            ClientAbilityActionResult(Id,Reply,StateRevision);
-        });
+    if (Action != EMythicAbilityAction::Modifier) ++SlotRequestSerial[Slot];
+    if (Action == EMythicAbilityAction::Equip && !Skill->RuntimeAbility.IsNull() && !Skill->RuntimeAbility.IsValid()) {
+        UMythicAssetManager::LoadAsync(this, Skill->RuntimeAbility,
+            [this, Id, Slot, Skill, Serial = SlotRequestSerial[Slot], Generation = RestoreGeneration](TSubclassOf<UGameplayAbility>) {
+                const bool bCurrent = Generation == RestoreGeneration && Serial == SlotRequestSerial[Slot];
+                const auto Reply = bCurrent ? ExecuteAction(EMythicAbilityAction::Equip, Slot, Skill, NAME_None, false)
+                                            : EMythicAbilityResult::NotReady;
+                ClientAbilityActionResult(Id, Reply, StateRevision);
+            });
         return;
     }
     ClientAbilityActionResult(Id,ExecuteAction(Action,Slot,Skill,ModifierId,bActive),StateRevision);
@@ -511,7 +513,7 @@ void UMythicSkillComponent::RestoreSkills(TArray<TSoftObjectPtr<UMythicSkillDefi
         DeferCatalogueRestore();
         return;
     }
-    ++ServerActionSerial; const uint32 Serial = ++RestoreGeneration;
+    const uint32 Serial = ++RestoreGeneration;
     UnlockedSlots = SlotCount; SizeSlots();
     for (int32 i = 0; i < SlotCount; ++i) {
         ClearSlotAbility(i);

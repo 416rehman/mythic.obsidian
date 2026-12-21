@@ -1,5 +1,6 @@
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 
+#include "GameplayEffectComponent.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
@@ -44,6 +45,18 @@ TSubclassOf<UGameplayEffect> MythicWeaponDamage::GetCalculationEffectClass() {
 
 TSubclassOf<UGameplayEffect> MythicWeaponDamage::GetApplicationEffectClass() {
     return UMythicGE_WeaponDamageApplication::StaticClass();
+}
+
+bool MythicWeaponDamage::CanApplyToMass(const UGameplayEffect *Effect) {
+    if (!Effect || Effect->DurationPolicy != EGameplayEffectDurationType::Instant || !Effect->Modifiers.IsEmpty()
+        || Effect->Executions.Num() != 1 || Effect->FindComponent<UGameplayEffectComponent>()
+        || !Effect->GetGrantedTags().IsEmpty() || !Effect->GetBlockedAbilityTags().IsEmpty()) return false;
+    const auto &Execution = Effect->Executions[0];
+    if (Execution.CalculationClass != UMythicDamageApplication::StaticClass() || !Execution.ConditionalGameplayEffects.IsEmpty()
+        || !Execution.CalculationModifiers.IsEmpty() || !Execution.PassedInTags.IsEmpty()) return false;
+    if (Effect->GameplayCues.Num() != 1) return false;
+    const auto &Tags = Effect->GameplayCues[0].GameplayCueTags;
+    return Tags.Num() == 1 && Tags.HasTagExact(TAG_GameplayCue_Damage_Hit);
 }
 
 FMythicDamageContainer MythicWeaponDamage::MakeDamageContainer() {

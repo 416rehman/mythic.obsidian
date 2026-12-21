@@ -266,6 +266,7 @@ private:
 
     // Server-only, index-matched to EquippedSkills.
     TArray<FGameplayAbilitySpecHandle> GrantedHandles;
+    uint32 SlotRequestSerial[SlotCount] = {};
     TMap<FSoftObjectPath, int32> ProgressIndex;
     TMap<FGameplayTag, TArray<TWeakObjectPtr<UMythicSkillDefinition>>> PrerequisiteIndex;
     TSet<FGameplayTag> RefinementPrerequisiteTags;
@@ -279,6 +280,5 @@ private:
     bool bPendingCooldownMaterialization = false;
     bool bRestoring = false;
     int32 PendingRestoreLoads = 0;
-    uint32 ServerActionSerial = 0;
     uint32 RestoreGeneration = 0;
 };

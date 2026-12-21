@@ -2,7 +2,7 @@
 #include "MythicGA_Skill.h"
 
 #include "AbilitySystemComponent.h"
-#include "AbilitySystemGlobals.h"
+#include "MassEntitySubsystem.h"
 #include "Abilities/Tasks/AbilityTask_ApplyRootMotionMoveToForce.h"
 #include "Abilities/Tasks/AbilityTask_PlayMontageAndWait.h"
 #include "Abilities/Tasks/AbilityTask_WaitGameplayEvent.h"
@@ -15,7 +15,11 @@
 #include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Effects/MythicWeaponDamageEffects.h"
+#include "GAS/MythicGameplayEffectContext.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTags_GAS.h"
@@ -216,6 +220,10 @@ float UMythicGA_Skill::ResolveStatusChance() const {
 
 void UMythicGA_Skill::ActivateAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
                                       const FGameplayAbilityActivationInfo ActivationInfo, const FGameplayEventData *TriggerEventData) {
+    auto *Definition = GetSkillDefinition();
+    auto *Skills = Definition ? GetSkillComponent() : nullptr;
+    Classification = Skills ? Skills->GetEffectiveClassification(Definition)
+        : Definition ? Definition->ClassificationTags : FGameplayTagContainer{};
     Super::ActivateAbility(Handle, ActorInfo, ActivationInfo, TriggerEventData);
 
     if (!CommitAbility(Handle, ActorInfo, ActivationInfo)) {
@@ -226,9 +234,8 @@ void UMythicGA_Skill::ActivateAbility(const FGameplayAbilitySpecHandle Handle, c
     // One cast is one use, so it is counted here and not in ExecutePayload: a montage carrying three impact notifies
     // runs the payload three times, and a skill that finds nobody has still been practised. Authority mode only, so
     // the predicting client counts nothing there is no way to take back.
-    UMythicSkillDefinition *Practised = HasAuthority(&ActivationInfo) ? GetSkillDefinition() : nullptr;
-    if (UMythicSkillComponent *Skills = Practised ? GetSkillComponent() : nullptr) {
-        Skills->RecordSkillUse(Practised);
+    if (Skills && HasAuthority(&ActivationInfo)) {
+        Skills->RecordSkillUse(Definition);
     }
 
     UAbilityTask_ApplyRootMotionMoveToForce *Dash = StartMovement();
@@ -321,26 +328,33 @@ void UMythicGA_Skill::ExecutePayload() {
 
     FMythicHarmScope Harm(*this, Owner);
     TArray<FHitResult> Hits;
-    GatherTargets(Scaled, Origin, Forward, Hits);
-    if (Hits.IsEmpty()) {
-        return;
-    }
+    TArray<FMythicMassContact> MassHits;
+    GatherTargets(Scaled, Origin, Forward, Hits, MassHits);
+    if (Hits.IsEmpty() && MassHits.IsEmpty()) return;
 
+    FGameplayEffectContextHandle Source;
     if (HasDamage()) {
-        FMythicDamageContainerSpec Spec = MakeDamageContainerSpec(Damage);
-        MarkSpecAsSkill(Spec);
-        AddTargetsToDamageContainerSpec(Spec, Hits, TArray<AActor *>());
-        ApplyDamageContainerSpec(Spec);
+        auto Spec = MakeDamageContainerSpec(Damage);
+        Source = Spec.EffectContextHandle;
+        AddTargetsToDamageContainerSpec(Spec, Hits, {});
+        if (MassHits.IsEmpty()) ApplyDamageContainerSpec(Spec);
+        else ApplyConfirmedDamage(Spec, MassHits);
     }
 
-    const FGameplayTag Status = ResolveStatusToApply();
-    if (Status.IsValid()) {
-        ApplyStatus(Hits, Owner, Status, ResolveStatusChance());
+    const auto Status = ResolveStatusToApply();
+    if (!Status.IsValid() || !IsValid(Owner) || GetAvatarActorFromActorInfo() != Owner) return;
+    if (!Source.IsValid()) {
+        Source = MakeEffectContext(CurrentSpecHandle, CurrentActorInfo);
+        auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Source);
+        if (!Context) return;
+        Context->ActionFacets = Classification;
+        if (!ResolveHitEquipment(*Context, GetAbilitySystemComponentFromActorInfo())) return;
     }
+    ApplyStatus(Hits, Owner, Status, ResolveStatusChance(), 0.f, Source, MassHits);
 }
 
 void UMythicGA_Skill::GatherTargets(const FMythicSkillShape &Scaled, const FVector &Origin, const FVector &Forward,
-                                    TArray<FHitResult> &OutHits) const {
+        TArray<FHitResult> &Hits, TArray<FMythicMassContact> &MassHits) const {
     AActor *Owner = GetAvatarActorFromActorInfo();
     UWorld *World = Owner ? Owner->GetWorld() : nullptr;
     if (!World || Scaled.Radius <= 0.0f) {
@@ -351,35 +365,37 @@ void UMythicGA_Skill::GatherTargets(const FMythicSkillShape &Scaled, const FVect
     Filter.SourceActor = Owner;
     Filter.SourceEntityId = UMythicCombatRelationshipLibrary::ResolveEntityId(Owner);
     Filter.HarmScopeAbility = this;
-    Filter.ObjectQueryParams = FCollisionObjectQueryParams(ECC_Pawn);
-    Filter.bIncludeMassEntities = true;
-    Filter.bIncludeActors = true;
-    Filter.bExcludeSource = true;
-    Filter.bExcludeDead = true;
     Filter.bFilterByHarm = true;
+    Filter.bRequireAbilityTarget = true;
 
     TArray<FMythicCombatQueryHit> Found;
     FMythicCombatQueryResolver::QuerySphere(*World, Origin, Scaled.Radius, Filter, Found);
 
-    TArray<FMythicCombatQueryHit *> Candidates;
     TArray<FVector> Points;
-    Candidates.Reserve(Found.Num());
     Points.Reserve(Found.Num());
-    for (auto &Hit : Found) {
+    for (const auto &Hit : Found) {
         const auto *Actor = Hit.Actor.Get();
-        if (Actor == Owner || (!Actor && !Hit.MassEntity.IsSet())) continue;
-        if (Actor && !UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Actor)) continue;
-        Candidates.Add(&Hit);
         Points.Add(Actor ? Actor->GetActorLocation() : Hit.ImpactPoint);
     }
 
     TArray<int32> Selected;
     FMythicSkillTargeting::SelectTargets(Scaled, Origin, Forward, Points, Selected);
+    if (Selected.IsEmpty()) return;
 
-    OutHits.Reserve(Selected.Num());
-    for (const int32 Index : Selected) {
-        auto &Hit = *Candidates[Index];
-        if (Hit.ClaimTarget(*World)) OutHits.Add(Hit.ToHitResult(Origin));
+    const bool bDirect = Filter.SourceEntityId.IsValid()
+        && (!HasDamage() || MythicWeaponDamage::CanApplyToMass(Damage.DamageApplicationEffect.GetDefaultObject()));
+    auto *Living = bDirect ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    auto *Mass = Living ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
+    for (int32 Index : Selected) {
+        auto &Hit = Found[Index];
+        if (Mass && Hit.Kind == EMythicCombatQueryHitKind::MassEntity) {
+            const FMythicStrikeTarget Target{Hit.MassEntity, Hit.EntityId};
+            if (Living->MassCombat().CanReceive(Mass->GetMutableEntityManager(), Target)) {
+                MassHits.Add(FMythicMassContact{Target, Hit.ToHitResult(Origin), Hits.Num()});
+                continue;
+            }
+        }
+        if (Hit.ClaimTarget(*World)) Hits.Add(Hit.ToHitResult(Origin));
     }
 }
 
@@ -403,34 +419,39 @@ void UMythicGA_Skill::ApplySelfEffect() {
     K2_ApplyGameplayEffectSpecToOwner(SpecHandle);
 }
 
-void UMythicGA_Skill::ApplyStatus(const TArray<FHitResult> &Hits, AActor *Instigator, const FGameplayTag &Status, float Chance, float DurationOverride) const {
-    for (const FHitResult &Hit : Hits) {
-        AActor *Target = Hit.GetActor();
-        if (!Target || !FMythicHarmScope::Admit(*this, Instigator, Target)) {
-            continue;
-        }
+void UMythicGA_Skill::ApplyStatus(const TArray<FHitResult> &Hits, AActor *Instigator, FGameplayTag Status,
+        float Chance, float Duration, const FGameplayEffectContextHandle &Source, TConstArrayView<FMythicMassContact> MassHits) const {
+    using namespace MythicCombat;
+    const auto ApplyActor = [&](int32 Index) {
+        auto *Target = Hits[Index].GetActor();
+        if (!Target || !FMythicHarmScope::Admit(*this, Instigator, Target)) return;
         const auto Key = FMythicHarmScope::StatusHit(*this, Instigator, Target);
-        const MythicCombat::FHitRolls Rolls(Key);
-        if (!MythicCombat::RollSucceeds(Chance, Rolls.Roll(MythicCombat::ERollLane::SkillStatus))) {
-            continue;
+        const FHitRolls Rolls(Key);
+        if (!RollSucceeds(Chance, Rolls.Roll(ERollLane::SkillStatus))) return;
+        const float Survives = SurviveChanceFromResistance(UMythicGA_Triggered::GetStatusResistance(Target, Status));
+        if (RollSucceeds(Survives, Rolls.Roll(ERollLane::ResistSkillStatus))) {
+            UMythicStatusRegistry::ApplyStatusToActorWithContext(Target, Status, Instigator, Duration, Source, this, Key);
         }
-        // The resistance gate a weapon proc passes through, so a skill cannot ignore what a proc respects.
-        const float Survives = MythicCombat::SurviveChanceFromResistance(
-            UMythicGA_Triggered::GetStatusResistance(Target, Status));
-        if (!MythicCombat::RollSucceeds(Survives, Rolls.Roll(MythicCombat::ERollLane::ResistSkillStatus))) {
-            continue;
-        }
-        UMythicStatusRegistry::ApplyStatusToActorWithContext(Target, Status, Instigator, DurationOverride, {}, this, Key);
-    }
-}
+    };
 
-void UMythicGA_Skill::MarkSpecAsSkill(FMythicDamageContainerSpec &Spec) {
-    const FGameplayTagContainer SkillTag(GAS_ABILITY_TYPE_SKILL);
-
-    if (Spec.DamageApplicationEffectSpec.IsValid() && Spec.DamageApplicationEffectSpec.Data.IsValid()) {
-        Spec.DamageApplicationEffectSpec.Data->AppendDynamicAssetTags(SkillTag);
-    }
-    if (Spec.DamageCalculationEffectSpec.IsValid() && Spec.DamageCalculationEffectSpec.Data.IsValid()) {
-        Spec.DamageCalculationEffectSpec.Data->AppendDynamicAssetTags(SkillTag);
-    }
+    auto *World = Instigator->GetWorld();
+    auto *Living = !MassHits.IsEmpty() && World ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    auto *Mass = Living ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
+    auto *ASC = GetAbilitySystemComponentFromActorInfo();
+    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Source);
+    const auto *Scope = FMythicHarmScope::Find(*this);
+    const auto Id = Mass ? UMythicCombatRelationshipLibrary::ResolveEntityId(Instigator) : FMythicEntityId{};
+    const auto ApplyMass = [&](const FMythicMassContact &Hit) {
+        if (!Mass || !Context || !Scope || !IsValid(ASC) || ASC->GetAvatarActor() != Instigator
+            || !FMythicHarmScope::Admit(*this, World, Id, Hit.Target.Id)) return;
+        auto &Combat = Living->MassCombat();
+        auto &Manager = Mass->GetMutableEntityManager();
+        auto Key = Scope->StatusHit(Hit.Target.Id);
+        if (!Key.IsValid()) Key = Combat.Reserve(Manager, Id, Hit.Target);
+        if (!Key.IsValid()) return;
+        const FHitRolls Rolls(Key);
+        if (!RollSucceeds(Chance, Rolls.Roll(ERollLane::SkillStatus))) return;
+        ApplyMassStatus(Combat, Manager, Hit.Target, Id, Key, *ASC, *Context, Status, Duration);
+    };
+    FMythicMassContact::VisitInOrder(Hits.Num(), MassHits, ApplyActor, ApplyMass);
 }

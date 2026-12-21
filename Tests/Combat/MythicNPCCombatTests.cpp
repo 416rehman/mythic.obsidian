@@ -9,6 +9,7 @@
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/WorldSettings.h"
+#include "TimerManager.h"
 #include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "World/Death/MythicCorpse.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
@@ -28,6 +29,7 @@
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
 #include "GAS/Abilities/MythicNpcStrikeAbility.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
+#include "GAS/Abilities/MythicGA_Skill.h"
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
@@ -49,6 +51,9 @@
 #include "MassEntityQuery.h"
 #include "Serialization/MemoryWriter.h"
 #include "MassExecutionContext.h"
+#include "MassExecutor.h"
+#include "MassNavigationProcessors.h"
+#include "MassProcessingContext.h"
 #include "Settings/MythicValuesSettings.h"
 #include "World/Survival/SurvivalCore.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
@@ -66,6 +71,7 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
@@ -81,6 +87,7 @@
 #include "Tests/Itemization/MythicNpcEquipmentFixture.h"
 #include "Engine/LocalPlayer.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "Tests/Combat/MythicAbilityWindowTestFixture.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -552,8 +559,144 @@ bool FMythicHuskStrikeTest::RunTest(const FString &) {
 }
 
 namespace {
-bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixture,
-        const FMythicStrikeTarget &First, const FMythicCondition &Wounded) {
+void IndexSkillTargets(FMythicPoolTestWorld &Fixture) {
+    auto &Manager = *Fixture.Manager;
+    auto *Grid = NewObject<UMassNavigationObstacleGridProcessor>(Fixture.World);
+    Grid->CallInitialize(Fixture.World, Manager.AsShared());
+    UE::Mass::FProcessingContext Frame(Manager.AsShared(), Fixture.World->GetDeltaSeconds());
+    UE::Mass::Executor::Run(*Grid, Frame);
+    Manager.FlushCommands();
+}
+
+struct FMassCombatWorld : FMythicPoolTestWorld {
+    FMythicStrikeTarget First;
+    FMythicStrikeTarget Bandit;
+    TWeakObjectPtr<UMythicGA_AbilityWindow> CastWindow;
+    uint64 Started = 0;
+};
+
+bool BeginEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture, const FMythicStrikeTarget &Target) {
+    auto *Skills = Fixture.Player->GetSkillComponent();
+    auto *ASC = Fixture.Player->GetMythicAbilitySystemComponent();
+    auto *Skill = LoadObject<UMythicSkillDefinition>(nullptr,
+        TEXT("/Game/Mythic/Progression/Abilities/DA_Ability_Winterbite.DA_Ability_Winterbite"));
+    if (!Test.TestTrue(TEXT("Learn the catalogued ability"), Skill && Skill->RuntimeAbility.LoadSynchronous()
+        && Skills->IsReady() && Skills->LearnSkill(Skill))) return false;
+    Skills->ServerEquipSkill(0, Skill);
+    auto *Spec = FindAbilityTestSpec(ASC, Skill);
+    auto *Window = Spec ? Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance()) : nullptr;
+    if (!Test.TestNotNull(TEXT("Equipping grants the live Blueprint"), Window)) return false;
+
+    auto &Pose = Fixture.Manager->GetFragmentDataChecked<FTransformFragment>(Target.Entity).GetMutableTransform();
+    Pose.SetLocation(FVector(4000, 0, 0));
+    FMythicCombatCapsule Bounds;
+    if (!Target.Resolve(*Fixture.World, Bounds)) return false;
+    FVector Eye;
+    FRotator Facing;
+    Fixture.Pawn->GetActorEyesViewPoint(Eye, Facing);
+    Fixture.Pawn->AddActorWorldOffset(Bounds.Center - Eye - FVector(250, 0, 0));
+    Fixture.Controller->SetControlRotation(FRotator::ZeroRotator);
+    IndexSkillTargets(Fixture);
+    const auto Source = UMythicCombatRelationshipLibrary::ResolveEntityId(Fixture.Pawn);
+    Fixture.Manager->GetFragmentDataChecked<FMythicNpcFightFragment>(Target.Entity).Opponent = Source;
+    if (!Test.TestTrue(TEXT("The bandit pursues the player"),
+        UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Fixture.World, Source, Target.Id))) return false;
+    Fixture.World->GetTimerManager().Tick(0.f);
+    // A headless controller supplies the aim, with no camera viewport.
+    TGuardValue<bool> Headless(Window->bRequiresCameraAim, false);
+    Fixture.Started = GFrameCounter;
+    Fixture.Bandit = Target;
+    const bool bStarted = TryActivateTestWindow(*ASC, Spec->Handle);
+    const auto Focus = Window->GetWindowRecipient();
+    Test.AddInfo(FString::Printf(TEXT("Equipped %s started %d, active %d, selected %d, windup %.2f"),
+        *Skill->GetName(), bStarted, Window->IsWindowAuthority(), Focus.Id == Target.Id, Window->WindupSeconds));
+    if (!Test.TestTrue(TEXT("Winterbite locks the pursuing bandit"), bStarted && Window->IsWindowAuthority()
+        && Focus.Id == Target.Id && Focus.Entity == Target.Entity)) return false;
+    Fixture.CastWindow = Window;
+    return true;
+}
+
+bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
+    auto *Window = Fixture.CastWindow.Get();
+    if (!Window || !Window->IsWindowAuthority()) return false;
+    auto *ASC = Fixture.Player->GetMythicAbilitySystemComponent();
+    const auto &Target = Fixture.Bandit;
+    int32 Delivered = 0;
+    FName Action;
+    auto &Events = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED);
+    const auto Listener = Events.AddLambda([&](const FGameplayEventData *Event) {
+        const auto *Hit = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
+        if (!Hit || !Hit->MassHit || Hit->MassTarget != Target.Id || !Hit->ActionSnapshot
+            || Hit->SourceActivationId != Window->GetWindowActivationId()) return;
+        ++Delivered;
+        Action = Hit->ActionId;
+    });
+    const auto Before = Fixture.Read(Target.Entity);
+    Fixture.World->GetTimerManager().Tick(Window->WindupSeconds + .001f);
+    ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_DELIVERED).Remove(Listener);
+    const auto After = Fixture.Read(Target.Entity);
+    Test.AddInfo(FString::Printf(TEXT("Equipped Winterbite %s on Mass %.2f -> %.2f, events %d, borrowed %d"),
+        *Action.ToString(), Before.Health.Value, After.Health.Value, Delivered, Fixture.Living->FindHusk(Target.Entity) != nullptr));
+    Window->EndAbilityWindow(EMythicAbilityWindowEnd::Completed);
+    return Test.TestTrue(TEXT("The equipped Blueprint spends one cold hit on the same Mass row"),
+        Action == TEXT("BiteSlow") && Delivered == 1 && After.Health.Value < Before.Health.Value
+            && !Fixture.Living->FindHusk(Target.Entity));
+}
+
+bool ExerciseMassAreaSkill(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixture, const FMythicStrikeTarget &Near,
+        const FMythicStrikeTarget &Far) {
+    IndexSkillTargets(Fixture);
+
+    auto *ASC = Fixture.Player->GetMythicAbilitySystemComponent();
+    auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    if (!ASC || !Poison) return false;
+    const auto Handle = ASC->GiveAbility(FGameplayAbilitySpec(UMythicGA_Skill::StaticClass(), 1));
+    const auto *Granted = ASC->FindAbilitySpecFromHandle(Handle);
+    auto *Skill = Granted ? Cast<UMythicGA_Skill>(Granted->GetPrimaryInstance()) : nullptr;
+    if (!Skill) return false;
+    Skill->Damage = MythicWeaponDamage::MakeDamageContainer();
+    Skill->Shape.Shape = EMythicSkillShape::Sphere;
+    Skill->Shape.Radius = 500.f;
+    Skill->Shape.MaxTargets = 0;
+    Skill->StatusToApply = Poison->StatusType;
+    Skill->StatusChance = 1.f;
+    Fixture.Pawn->SetActorLocation(FVector(-150, 0, 65));
+    const auto Caster = UMythicCombatRelationshipLibrary::ResolveEntityId(Fixture.Pawn);
+    TArray<FMythicEntityId> Order;
+    TArray<MythicCombat::FHitRollKey> Keys;
+    auto &Events = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED);
+    const auto Listener = Events.AddLambda([&](const FGameplayEventData *Event) {
+        const auto *Hit = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
+        if (!Hit || !Hit->MassHit || Hit->DamageOrigin != GAS_HIT_SKILL) return;
+        Order.Add(Hit->MassTarget);
+        Keys.Add(Hit->HitRolls);
+    });
+    const auto BeforeNear = Fixture.Read(Near.Entity);
+    const auto BeforeFar = Fixture.Read(Far.Entity);
+    const bool bActivated = ASC->TryActivateAbility(Handle);
+    Events.Remove(Listener);
+    ASC->ClearAbility(Handle);
+    Test.AddInfo(FString::Printf(TEXT("Mass skill recipients %d, occupied slots %d"), Order.Num(), Fixture.Living->NumActiveHusks()));
+    if (!Test.TestTrue(TEXT("The area skill activated"), bActivated)
+        || !Test.TestTrue(TEXT("Both targets confirm once, nearest first"), Order.Num() == 2 && Order[0] == Near.Id && Order[1] == Far.Id)
+        || !Test.TestTrue(TEXT("Each contact has a distinct roll"), Keys[0].IsValid() && Keys[1].IsValid() && Keys[0] != Keys[1])) return false;
+    const auto Paid = [&](const FMythicStrikeTarget &Target, const FMythicCondition &Before, int32 Index) {
+        const auto After = Fixture.Read(Target.Entity);
+        const auto *Group = After.Statuses.FindByPredicate([&](const auto &Row) {
+            return Row.Status == Poison->StatusType && Row.Source == Caster;
+        });
+        Test.AddInfo(FString::Printf(TEXT("Mass skill target %d health %.2f -> %.2f, poison %d, borrowed %d"), Index,
+            Before.Health.Value, After.Health.Value, Group ? Group->Stacks : 0, Fixture.Living->FindHusk(Target.Entity) != nullptr));
+        return Test.TestTrue(TEXT("The NPC took damage without a borrowed actor"),
+                After.Health.Value < Before.Health.Value && !Fixture.Living->FindHusk(Target.Entity))
+            && Test.TestTrue(TEXT("The follow-up status belongs to this hit"), Group && Group->Rolls == Keys[Index]);
+    };
+    return Paid(Near, BeforeNear, 0) && Paid(Far, BeforeFar, 1);
+}
+
+bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
+        const FMythicStrikeTarget &Hunter, const FMythicStrikeTarget &First, const FMythicCondition &Wounded) {
     Fixture.Player = MythicNpcPossessionTests::CreateWearer(Test, Fixture.World);
     if (!Fixture.Player) return false;
     Fixture.Controller = Cast<AMythicPlayerController>(Fixture.Player->GetOwner());
@@ -640,7 +783,7 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixt
             && (!Durability || Test.TestEqual(TEXT("The weapon pays once"), Wear,
                 GetDefault<UMythicCombatSettings>()->WeaponWearPerHit));
     };
-    if (!Swing(First, Wounded)) return false;
+    if (!Swing(First, Wounded) || !ExerciseMassAreaSkill(Test, Fixture, Hunter, First)) return false;
 
     auto &Manager = *Fixture.Manager;
     auto &Living = *Fixture.Living;
@@ -687,6 +830,22 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixt
     if (!Test.TestTrue(TEXT("The same items survive a reload without borrowing an actor"), !Living.FindHusk(Entity)
         && (!Condition.IsEmpty() || Original == Resident->InventorySnapshot))) return false;
 
+    Fixture.First = First;
+    return BeginEquippedSkill(Test, Fixture, Bandit);
+}
+
+bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
+    auto &Manager = *Fixture.Manager;
+    auto &Living = *Fixture.Living;
+    auto *ASC = Fixture.Player->GetMythicAbilitySystemComponent();
+    const auto &Bandit = Fixture.Bandit;
+    Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Bandit.Entity).Opponent = {};
+    const auto &First = Fixture.First;
+    const auto Entity = Bandit.Entity;
+    auto *Registry = Living.GetPersistentNPCRegistry();
+    const auto *Resident = Registry->FindNpcInventory(Bandit.Id);
+    if (!Resident || !Resident->Gear) return false;
+
     const auto *Blade = Resident->Gear->Weapon.Get();
     auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
     auto *Brain = Fixture.World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
@@ -712,6 +871,7 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixt
     }
     auto &Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Rival).GetMutableTransform();
     Pose.AddToTranslation(Sender.Center + Offset / Variants.Num() - Recipient.Center);
+    IndexSkillTargets(Fixture);
     auto &Combat = Living.MassCombat();
     // The preceding axe hit can stagger the same resident. Respect its recovery before asking for a swing.
     const auto HitState = Fixture.Read(Entity);
@@ -808,7 +968,7 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixt
         Life->IsDowned() && Life->GetLifeState().DownedBy == Bandit.Id);
 }
 
-bool ExerciseMassStrike(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixture) {
+bool ExerciseMassStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
     UWorld &World = *Fixture.World;
     auto &Living = *Fixture.Living;
     auto &Manager = *Fixture.Manager;
@@ -877,7 +1037,7 @@ bool ExerciseMassStrike(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixture
             Wounded.Subject == Victim.Id && Wounded.MaxHealth > 0.f
             && (Wounded.Health.Value < Wounded.MaxHealth || Wounded.Shield.Value < Wounded.MaxShield))
         && Test.TestTrue(TEXT("Recovery releases the attack turn"), !Brain->GetEngagements().Holds(Id, Victim.Id))
-        && ExerciseMassWeaponHit(Test, Fixture, Victim, Wounded)
+        && ExerciseMassWeaponHit(Test, Fixture, {Source, Id}, Victim, Wounded)
         && Test.TestTrue(TEXT("Neither side borrowed a slot"), !Living.FindHusk(Source) && !Living.FindHusk(Target)
             && Living.NumActiveHusks() == Capacity && Living.NumHusks() == Capacity);
 }
@@ -887,13 +1047,20 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassCombatTest, "Mythic.Combat.NpcStrike
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FMythicMassCombatTest::RunTest(const FString &) {
-    const auto Fixture = MakeShared<FMythicPoolTestWorld>();
+    const auto Fixture = MakeShared<FMassCombatWorld>();
     if (!Fixture->Open(*this)) return false;
     Fixture->World->BeginPlay();
     ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, Catalog = FMythicTestItemCatalog()] {
         return Catalog.RunWhenReady(*this, *Fixture->Game, [&] {
             TestTrue(TEXT("The Mass strike resolves with the GAS pool occupied"), ExerciseMassStrike(*this, *Fixture));
         });
+    }));
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture] {
+        if (!Fixture->CastWindow.IsValid()) return true;
+        if (GFrameCounter == Fixture->Started) return false;
+        if (!TestTrue(TEXT("Winterbite reaches the bandit after windup"), FinishEquippedSkill(*this, *Fixture))) return true;
+        TestTrue(TEXT("The returning bandit fights without borrowing an actor"), ExerciseResidentStrike(*this, *Fixture));
+        return true;
     }));
     return true;
 }

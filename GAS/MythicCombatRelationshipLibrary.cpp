@@ -355,6 +355,11 @@ MythicCombat::FHitRollKey FMythicHarmScope::StatusHit(const UMythicGameplayAbili
     return MythicCombat::ReserveHit(Source, Target);
 }
 
+MythicCombat::FHitRollKey FMythicHarmScope::StatusHit(const FMythicEntityId &Target) const {
+    const auto *Verdict = EntityVerdicts.Find(Target);
+    return Verdict ? Verdict->LastHit : MythicCombat::FHitRollKey{};
+}
+
 bool FMythicHarmScope::FParticipant::StillBound(const AActor *Actor) const {
     if (!HuskActivation) return true;
     const auto *Husk = Cast<AMythicNpcHusk>(Actor);

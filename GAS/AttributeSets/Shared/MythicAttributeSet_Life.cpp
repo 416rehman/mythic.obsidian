@@ -6,6 +6,7 @@
 #include "ProfilingDebugging/CountersTrace.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/Combat/MythicImpactGeometry.h"
 #include "GAS/Combat/MythicMassCombat.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
@@ -299,10 +300,13 @@ void UMythicAttributeSet_Life::ReportMassPulse(AActor &Source, const FMythicStri
 void UMythicAttributeSet_Life::ReportMassHit(UAbilitySystemComponent &Source, const FGameplayEffectSpec *Spec,
         const FMythicMassContact &Contact, const MythicMassCombat::FReceipt &Receipt, const FMythicStatusSpill *Pulse) {
     auto *Avatar = Source.GetAvatarActor();
-    if (!IsValid(Avatar) || !Avatar->HasAuthority() || !Receipt.Key.IsValid() || Receipt.bDodged || Receipt.Dealt <= 0.f) return;
+    if (!IsValid(Avatar) || !Avatar->HasAuthority() || !Receipt.Key.IsValid() || (!Spec && !Pulse)) return;
+    const auto *Original = Spec ? FMythicGameplayEffectContext::ExtractEffectContext(Spec->GetContext()) : nullptr;
+    // A sweep reuses its spec. Each window hit already owns its context.
+    const bool bOccurrence = Original && Original->ActionSnapshot;
+    if (!bOccurrence && (Receipt.bDodged || Receipt.Dealt <= 0.f)) return;
     FGameplayEventData Event;
-    if (!Spec && !Pulse) return;
-    Event.ContextHandle = Spec ? Spec->GetContext().Duplicate() : Source.MakeEffectContext();
+    Event.ContextHandle = bOccurrence ? Spec->GetContext() : Spec ? Spec->GetContext().Duplicate() : Source.MakeEffectContext();
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle);
     if (!Context) return;
     UMythicStatusEffectDefinition *Status = nullptr;
@@ -334,6 +338,11 @@ void UMythicAttributeSet_Life::ReportMassHit(UAbilitySystemComponent &Source, co
     Result.HealthLost = Receipt.Lost;
     Result.ShieldAbsorbed = Receipt.Absorbed;
     Result.bKilled = Receipt.bKilled;
+    Result.bDodged = Receipt.bDodged;
+    Result.Force = Receipt.Force;
+    Result.Direction = MythicCombat::Travel(&Contact.Trace).GetSafeNormal();
+    Context->SetDodged(Receipt.bDodged);
+    if (Receipt.bDodged || Receipt.Dealt <= 0.f) return;
 
     if (Receipt.Strain > 0.f) AddEncounterStrain(Source, Receipt.Strain, UMythicClockSubsystem::Now(*Avatar->GetWorld()));
     if (!Pulse) {

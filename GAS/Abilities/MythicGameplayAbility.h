@@ -16,6 +16,12 @@ class AMythicPlayerController;
 class UAttackFragment;
 class FMythicHarmScope;
 struct FMythicMassContact;
+struct FMythicStrikeTarget;
+struct FMythicEntityId;
+struct FMassEntityManager;
+namespace MythicMassCombat { class FCombat; }
+namespace MythicCombat { struct FHitRollKey; }
+struct FMythicGameplayEffectContext;
 
 UENUM(BlueprintType)
 enum class EMythicAbilityActivationPolicy : uint8 {
@@ -43,8 +49,6 @@ class MYTHIC_API UMythicGameplayAbility : public UGameplayAbility {
 
     friend class FMythicHarmScope;
     mutable FMythicHarmScope *ActiveHarmScope = nullptr;
-    TArray<FActiveGameplayEffectHandle> ApplyConfirmedDamage(const FMythicDamageContainerSpec &ContainerSpec,
-        TConstArrayView<FMythicMassContact> MassContacts);
     mutable TOptional<bool> bHasGrantHooks;
     mutable uint64 HarmSequence = 0;
     mutable FGameplayTagContainer CachedContextTags;
@@ -96,6 +100,17 @@ public:
                                                  const TArray<AActor *> &TargetActors);
 
 protected:
+    bool ResolveHitEquipment(FMythicGameplayEffectContext &Context, UAbilitySystemComponent *Source) const;
+    static MythicCombat::FHitRollKey ApplyMassContact(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
+        const FMythicMassContact &Contact, const FMythicEntityId &Attacker, const MythicCombat::FHitRollKey &Reserved,
+        UAbilitySystemComponent &ASC, FGameplayEffectSpec &Spec);
+    static void ApplyMassStatus(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
+        const FMythicStrikeTarget &Target, const FMythicEntityId &Attacker, const MythicCombat::FHitRollKey &Key,
+        UAbilitySystemComponent &ASC, const FMythicGameplayEffectContext &Context, FGameplayTag Status, float Duration,
+        TOptional<float> Gain = {});
+    TArray<FActiveGameplayEffectHandle> ApplyConfirmedDamage(const FMythicDamageContainerSpec &ContainerSpec,
+        TConstArrayView<FMythicMassContact> MassContacts);
+
     /**
      * Native combat dispatch seam used when a higher-level transaction owns source-item wear for the attack cycle.
      * Blueprint never receives the bypass flag; ordinary damage calls retain their canonical one-wear behavior.

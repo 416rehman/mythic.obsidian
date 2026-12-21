@@ -1053,6 +1053,27 @@ FMythicEncounterVitals UMythicLivingWorldSubsystem::ReadBodyVitals(
     return Vitals;
 }
 
+bool UMythicLivingWorldSubsystem::ReadBodyStates(FMassEntityHandle Entity, const FMythicEntityId &Expected, FGameplayTagContainer &Out) const {
+    auto *World = GetWorld();
+    const auto *Row = World ? FindBodyCondition(*World, Entity, Expected) : nullptr;
+    if (!Row || !Row->Values.Life.IsAlive()) return false;
+    if (const auto *Husk = FindHusk(Entity)) {
+        if (Husk->GetEntityId() != Expected) return false;
+        Husk->Abilities().GetOwnedGameplayTags(Out);
+        return true;
+    }
+    Out.Reset();
+    if (Row->StatusSpill == INDEX_NONE) return true;
+    if (!BodyStatusSpills.IsValidIndex(Row->StatusSpill)) return false;
+    const auto &Spill = BodyStatusSpills[Row->StatusSpill];
+    if (Spill.Entity != Entity) return false;
+    const double Elapsed = FMath::Max(0., UMythicClockSubsystem::Now(*World) - Row->Values.WrittenAt);
+    for (const auto &Group : Spill.Groups) {
+        if (!Group.bInhibited && Group.Remaining > Elapsed && Group.GrantedState.IsValid()) Out.AddTag(Group.GrantedState);
+    }
+    return true;
+}
+
 bool UMythicLivingWorldSubsystem::ReadBodyCondition(FMassEntityHandle Entity, const FMythicEntityId &Expected, FMythicCondition &Out) const {
     UWorld *World = GetWorld();
     const auto *Row = World ? FindBodyCondition(*World, Entity, Expected) : nullptr;

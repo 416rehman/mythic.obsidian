@@ -1141,14 +1141,14 @@ void FCombat::Receive(FMassEntityManager &Manager, const FAttack &Source, const 
     auto Target = MoveTemp(Defending);
     if (!Target) Target = MakePimpl<FCombatant>();
     if (Read(Manager, Hit.Target, Now, *Target)) {
-        Resolve(Manager, &Source, nullptr, *Target, Hit.Trace, Reserved, &Receipt);
+        if (!Resolve(Manager, &Source, nullptr, *Target, Hit.Trace, Reserved, &Receipt)) Receipt = {};
     }
     Target->Gear.Reset();
     Defending = MoveTemp(Target);
 }
 
 bool FCombat::ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, const FMythicStrikeTarget &Target,
-        FGameplayTag Status, float Duration, const MythicCombat::FHitRollKey &Key, float ResistRoll) {
+        FGameplayTag Status, float Duration, const MythicCombat::FHitRollKey &Key, float ResistRoll, TOptional<float> Gain) {
     auto &World = *Living.GetWorld();
     const auto *Registry = World.GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
     const auto *Definition = Registry ? Registry->FindStatus(Status) : nullptr;
@@ -1163,7 +1163,7 @@ bool FCombat::ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, co
         const float Resistance = Definition->ResistanceAttribute.IsValid() ? Row->Read(Definition->ResistanceAttribute) : 0.f;
         if (MythicCombat::RollSucceeds(MythicCombat::SurviveChanceFromResistance(Resistance), ResistRoll)) {
             const FApplication Effects{World, *Row, Source, Key, *Registry, *GetDefault<UMythicCombatSettings>()};
-            const bool bGranted = Effects.Apply(*Definition, Duration);
+            const bool bGranted = Effects.Apply(*Definition, Duration, Gain);
             // A blocked control can grant immunity and a full stack can be cleared on overflow.
             if (Row->Profile->Forecast(*Row)) {
                 Write(Manager, *Row);
@@ -1324,6 +1324,7 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
         Receipt->bCritical = Impact.bCritical;
         Receipt->bDodged = Impact.bDodged;
         Receipt->Attempted = Impact.Attempted;
+        Receipt->Force = Impact.Force;
     }
     if (Impact.bDodged) return true;
     if (Impact.Payment.Total <= 0.f) {

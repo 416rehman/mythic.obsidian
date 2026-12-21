@@ -579,6 +579,15 @@ bool UMythicDamageApplication::ValidateWeapon(const FGameplayEffectSpec &Spec, b
 }
 
 namespace {
+float ActionDamage(const UMythicCombatSettings &Settings, const MythicMassCombat::FAction &Action,
+        TFunctionRef<float(const FGameplayAttribute &)> Read) {
+    const float Damage = Action.bScaleWithPrimaryStats
+        ? FMythicStatContributionRules::ApplyToBase(Settings.StatContributions.Contributions,
+            UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), Action.Damage, Read)
+        : Action.Damage;
+    return Damage * Action.Share;
+}
+
 template <typename ReadResistance, typename Apply>
 bool ApplyBuildup(TConstArrayView<FMythicStatusProc> Procs, FGameplayTagContainer &Intents,
         const UMythicCombatSettings &Settings, FGameplayTag Weather, const MythicCombat::FHitRolls &Rolls,
@@ -615,40 +624,38 @@ bool UMythicDamageApplication::ResolveMassStrike(const UWorld &World, const FMyt
     const auto Read = [&](const FGameplayEffectAttributeCaptureDefinition &Key) {
         return (Key.AttributeSource == EGameplayEffectAttributeCaptureSource::Source ? From : To).Read(Key.AttributeToCapture);
     };
-    FMythicWeaponDamageProjection Weapon;
-    if (!MythicCombat::ResolveWeaponDamageProjection(Read(Stats.DamagePerHit), Strike.Source.Weapon, From.Read, Weapon)) return false;
+    const auto *Action = Strike.Source.Action;
+    const auto &SourceState = Action ? Action->State : From.Tags;
+    const float Share = Action ? Action->Share : 1.f;
+    if (!(Share > 0.f && Share <= 1.f)) return false;
     const MythicCombat::FHitRolls Rolls(Strike.Rolls);
+    FMythicWeaponDamageProjection Weapon;
+    float Roll;
+    if (Action) {
+        Roll = ActionDamage(Settings, *Action, From.Read);
+    } else {
+        if (!MythicCombat::ResolveWeaponDamageProjection(Read(Stats.DamagePerHit), Strike.Source.Weapon, From.Read, Weapon)) return false;
+        Roll = Rolls.Damage(Weapon.EffectiveMinimumDamage, Weapon.EffectiveMaximumDamage);
+    }
     const auto *Registry = World.GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
     const auto Procs = Registry->GetOnHit();
-    if (Strike.Source.Intents) {
-        Result.Intents = *Strike.Source.Intents;
-    } else {
-        constexpr int32 Capacity = static_cast<int32>(FMythicCondition::EBuildup::Count) + 1;
-        TArray<float, TInlineAllocator<Capacity>> Chances;
-        TArray<FMythicHitIntent, TInlineAllocator<Capacity>> Intents;
-        Chances.Reserve(1 + Procs.Num());
-        Chances.Add(From.Read(UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute()));
-        for (const auto &Proc : Procs) Chances.Add(Read(Proc.Chance));
-        Intents.SetNum(Chances.Num());
-        if (!UMythicDamageCalculation::ResolveCapturedIntents(Strike.Rolls, Procs, Chances,
-                Settings.ProbabilitySoftCap, Intents)) return false;
-        if (Intents[0].bEnabled) Result.Intents.AddTag(GAS_HIT_CRITICAL);
-        for (int32 I = 0; I < Procs.Num(); ++I) if (Intents[I + 1].bEnabled) Result.Intents.AddTag(Procs[I].Type);
-    }
+    if (Strike.Source.Intents) Result.Intents = *Strike.Source.Intents;
+    if ((Action || !Strike.Source.Intents)
+        && !UMythicDamageCalculation::ResolveIntentTags(Action ? Action->Rolls : Strike.Rolls, Procs,
+            Strike.Source.Overrides, Result.Intents, Read)) return false;
     if (auto *Outcomes = FMythicCombatOutcomes::Find(&World)) {
-        Outcomes->Decide(World, {Strike.Source.Id, From.Tags}, {Strike.TargetId, To.Tags}, Strike.Source.Location, Strike.Recipient,
+        Outcomes->Decide(World, {Strike.Source.Id, SourceState}, {Strike.TargetId, To.Tags}, Strike.Source.Location, Strike.Recipient,
             &Strike.Trace, Strike.Source.Facets, Strike.Source.Origin, Result.Intents, Strike.Source.Overrides);
     }
     Result.bCritical = Result.Intents.HasTagExact(GAS_HIT_CRITICAL);
     float Control = Strike.Control * Strike.Source.Control;
-    if (From.Tags.HasTag(GAS_BUFF_RAGE)) Control *= 1.f + Settings.RageDamageBonus;
+    if (SourceState.HasTag(GAS_BUFF_RAGE)) Control *= 1.f + Settings.RageDamageBonus;
     if (Origin->bTargetModifiers && To.Tags.HasTag(GAS_BUFF_FORTIFY)) Control *= FMath::Max(0.f, 1.f - Settings.FortifyDamageReduction);
     const auto &Layout = *GetDefault<UMythicDamageApplication>();
-    const float Roll = Rolls.Damage(Weapon.EffectiveMinimumDamage, Weapon.EffectiveMaximumDamage);
-    float Amount = ComposeStrike(Roll, Settings, Recipient, &From.Tags, &From.Tags, &To.Tags,
+    float Amount = ComposeStrike(Roll, Settings, Recipient, &From.Tags, &SourceState, &To.Tags,
         Read(Stats.OutgoingDamageMultiplier), Read(Stats.IncomingDamageMultiplier), Control, Result.bCritical, Strike.Source.Bonus,
         Layout.IncreasedComposeCaptures, Layout.MoreComposeCaptures, Read);
-    const auto Weather = ApplyWeather(&World, &Settings, &From.Tags, nullptr, Amount).StatusBonus;
+    const auto Weather = ApplyWeather(&World, &Settings, Action ? &Strike.Source.Facets : &From.Tags, nullptr, Amount).StatusBonus;
     if (!FMath::IsFinite(Amount)) return false;
     Result.Attempted = Amount;
     const float Dodge = MythicCombat::ClampProbability(Read(Stats.DodgeChance), Settings.MaxDodgeChance);
@@ -656,9 +663,9 @@ bool UMythicDamageApplication::ResolveMassStrike(const UWorld &World, const FMyt
     if (Result.bDodged) return true;
     const auto *State = World.GetGameState<AMythicGameState>();
     const float Mitigation = Origin->bArmor && State ? State->GetArmorMitigation(FMath::Max(0.f, Read(Stats.Armor))) : 0.f;
-    Result.Payment = Recipient.Settle(Amount, Mitigation, Settings.MinChipDamage, Strike.Shield);
+    Result.Payment = Recipient.Settle(Amount, Mitigation, Settings.MinChipDamage * Share, Strike.Shield);
     if (Weather.IsValid() || Result.Intents.Num() > (Result.bCritical ? 1 : 0)) {
-        const float AmountPerProc = ComputeBuildupPerProc(Settings.StatusBuildupPerProc, Read(Stats.StatusBuildupMultiplier));
+        const float AmountPerProc = ComputeBuildupPerProc(Settings.StatusBuildupPerProc, Read(Stats.StatusBuildupMultiplier)) * Share;
         ApplyBuildup(Procs, Result.Intents, Settings, Weather, Rolls, AmountPerProc, Read,
             [&](const FMythicStatusProc &Proc, float Gain) { Result.Buildups.Add({Proc.Type, Gain}); });
     }
@@ -876,15 +883,14 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     bool bSecondary = false;
     float FinalDamage=0;
     if (MythicContext->ActionSnapshot) {
-        FinalDamage=MythicContext->ActionSnapshot->RolledDamage;
-        if (MythicContext->ActionSnapshot->bScaleWithPrimaryStats) {
-            const auto& Source=*MythicContext->ActionSnapshot->Source;
-            FinalDamage=FMythicStatContributionRules::ApplyToBase(Settings->StatContributions.Contributions,
-                UMythicAttributeSet_Offense::GetDamagePerHitAttribute(),FinalDamage,[&](const FGameplayAttribute& Attribute) {
-                    float Value=0; Source.EvaluateStat(Attribute,*SourceTags,TargetTags,Value); return Value;
-                });
-        }
-        FinalDamage*=MythicContext->ActionShare;
+        const auto &Snapshot = *MythicContext->ActionSnapshot;
+        const MythicMassCombat::FAction Action{*SourceStateTags, MythicContext->SourceRolls, Snapshot.RolledDamage,
+            MythicContext->ActionShare, Snapshot.bScaleWithPrimaryStats};
+        FinalDamage = ActionDamage(*Settings, Action, [&](const FGameplayAttribute &Attribute) {
+            float Value = 0.f;
+            ActionSource->EvaluateStat(Attribute, *SourceTags, TargetTags, Value);
+            return Value;
+        });
     } else {
     FMythicWeaponDamageProjection WeaponDamage;
     const auto &DynamicTags = Spec->GetDynamicAssetTags();

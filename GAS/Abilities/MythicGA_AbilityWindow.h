@@ -67,12 +67,21 @@ public:
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") FGuid BeginAbilityAction(FName ActionId);
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") void EndAbilityAction(FGuid ActionHandle);
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") FMythicAbilityDamageResult ApplyAbilityAction(AActor* Target,FGuid ActionHandle,int32 ShareIndex = 0);
+    UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window")
+    FMythicAbilityDamageResult ApplyActionToRecipient(const FMythicAbilityRecipient &Recipient, FGuid ActionHandle, int32 ShareIndex = 0);
+    /** Evaluate once before the loop. A hit can kill a recipient or change which target ranks next. */
+    UFUNCTION(BlueprintCallable,BlueprintPure=false,BlueprintAuthorityOnly,Category="Window")
+    TArray<FMythicAbilityRecipient> QueryAbilityRecipients(FMythicAbilityQuery Query, FVector Origin, FVector Direction) const;
+    UFUNCTION(BlueprintPure,Category="Window") FMythicAbilityRecipient GetWindowRecipient() const { return IntentTarget; }
+    UFUNCTION(BlueprintPure,Category="Window") bool IsValidRecipient(const FMythicAbilityRecipient &Recipient, bool bParty, bool bRequireLOS = true) const;
+    UFUNCTION(BlueprintPure,Category="Window") FVector GetRecipientLocation(const FMythicAbilityRecipient &Recipient) const;
+    UFUNCTION(BlueprintPure,Category="Window") bool HasRecipientStatus(const FMythicAbilityRecipient &Recipient, FGameplayTag Status) const;
     UFUNCTION(BlueprintPure,Category="Window|Utility") bool TryGetResolvedUtilityParameter(FName ActionId,FName Name,float& Value) const;
     UFUNCTION(BlueprintPure,Category="Window|Utility") bool TryGetUtilityActionParameter(FGuid ActionHandle,FName Name,float& Value) const;
     UFUNCTION(BlueprintPure,Category="Window|Utility") bool TryReadUtilityActionSourceAttribute(FGuid ActionHandle,FGameplayAttribute Attribute,float& Value) const;
     UFUNCTION(BlueprintPure,Category="Window") bool HasAbilityFlag(FGameplayTag Tag) const;
     UFUNCTION(BlueprintPure,Category="Window") FVector GetWindowOrigin() const { return Origin; }
-    UFUNCTION(BlueprintPure,Category="Window") AActor* GetWindowTarget() const { return CheckTargetIncarnation(IntentTarget.Get()) ? IntentTarget.Get():nullptr; }
+    UFUNCTION(BlueprintPure,Category="Window") AActor* GetWindowTarget() const;
     UFUNCTION(BlueprintPure,Category="Window") AActor* GetWindowAvatar() const { return WindowAvatar.Get(); }
     UFUNCTION(BlueprintPure,Category="Window") FVector GetAimDirection() const;
     /** Frozen world movement input; a neutral request uses the activation's facing or its opposite. */
@@ -124,7 +133,6 @@ public:
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") bool ModifyAbilityOutgoingHit(float Multiplier);
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") bool TryModifyAbilityLootCredit(FGuid Receipt,float Scale,FName Budget);
     FGuid GetWindowActivationId() const { return ActivationId; }
-    FGameplayTagContainer GetWindowClassification() const { return Classification; }
     bool IsWindowAuthority() const;
 protected:
     virtual bool ValidateAbilityIntent_Implementation();
@@ -139,7 +147,10 @@ private:
     friend class FAbilityUtilityActionTest;
 #endif
     bool CheckTargetIncarnation(AActor* Actor,bool bRetain = true) const;
-    bool IsEligibleAbilityTarget(AActor *Target, bool bParty, bool bRequireLOS, bool bRetain, float *OutHealthFraction = nullptr) const;
+    bool EligibleActor(AActor *Target, bool bParty, float *OutHealthFraction) const;
+    bool ResolveRecipient(const FMythicAbilityRecipient &Target, AActor *&Actor, FVector &Point, bool bRetain = true) const;
+    bool EligibleRecipient(const FMythicAbilityRecipient &Target, AActor *Actor, bool bParty, float *Health = nullptr) const;
+    bool ValidateRecipient(const FMythicAbilityRecipient &Target, bool bParty, bool bRequireLOS, AActor *&Actor, FVector &Point) const;
     struct FRetainedActor {
         TWeakObjectPtr<UMythicEntityPresentationComponent> Presentation;
         FMythicEntityPresentationInstance Instance;
@@ -169,7 +180,7 @@ private:
     void HandleLootCredit(const FMythicLootCreditContext& Credit,FLootTierBonus& Bonus);
     void SampleMovement();
     TWeakObjectPtr<AActor> WindowAvatar;
-    TWeakObjectPtr<AActor> IntentTarget;
+    FMythicAbilityRecipient IntentTarget;
     FGuid ActivationId;
     FVector Origin = FVector::ZeroVector;
     FVector PreviousMovementLocation = FVector::ZeroVector;
@@ -200,8 +211,8 @@ private:
         FMythicAbilityActionProfile Profile;
         FGameplayEffectSpecHandle Application;
         FGameplayEffectContextHandle Context;
-        TArray<TSet<TWeakObjectPtr<AActor>>> ClaimedTargets;
-        TSet<TWeakObjectPtr<AActor>> AllTargets;
+        TArray<TSet<FMythicAbilityRecipient>> ClaimedTargets;
+        TSet<FMythicAbilityRecipient> AllTargets;
         bool bStatusIntent = false;
     };
     TMap<FGuid,TSharedPtr<FActionGroup>> ActionGroups;
@@ -224,7 +235,6 @@ private:
     bool bUtilityMovementStarted=false;
     int32 UtilityCallbackDepth=0;
     FGameplayTagContainer Flags;
-    FGameplayTagContainer Classification;
     TMap<FName,int32> RemainingBudgets;
     struct FVisitedTarget {
         TWeakObjectPtr<AActor> Actor;

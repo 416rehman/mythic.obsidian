@@ -23,6 +23,9 @@ public:
                                   const FGameplayTagContainer &SpecSourceTags, const UGameplayEffect *Calculation);
     static void ResolveActionIntents(struct FMythicGameplayEffectContext &Context, const FGameplayTagContainer *TargetTags,
                                      TConstArrayView<struct FMythicStatusProc> Procs);
+    static bool ResolveIntentTags(const MythicCombat::FHitRollKey &Key, TConstArrayView<struct FMythicStatusProc> Procs,
+        const FGameplayTagContainer *Overrides, FGameplayTagContainer &Intents,
+        TFunctionRef<float(const FGameplayEffectAttributeCaptureDefinition &)> Read);
     /** Critical chance comes first, followed by the status registry's on-hit order, including overridden rolls. */
     static bool ResolveCapturedIntents(const MythicCombat::FHitRollKey &Key, TConstArrayView<struct FMythicStatusProc> Procs,
                                        TConstArrayView<float> Chances, float SoftCap, TArrayView<FMythicHitIntent> Results);

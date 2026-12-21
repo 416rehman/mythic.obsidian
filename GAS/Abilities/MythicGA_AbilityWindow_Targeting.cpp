@@ -18,18 +18,26 @@ bool UMythicGA_AbilityWindow::ResolveHostileIntent(float Range) {
     RayFilter.bIncludeMassEntities = true;
     RayFilter.bIncludeActors = true;
     RayFilter.bExcludeSource = true;
+    RayFilter.bRequireAbilityTarget = true;
     RayFilter.bExcludeDead = true;
     RayFilter.bExcludeDowned = true;
 
     FMythicCombatQueryHit RayHit;
     float BlockingDistance = Range;
     const bool bHit = FMythicCombatQueryResolver::QueryRay(*World, Eye, Eye + Direction * Range, RayFilter, RayHit, &BlockingDistance);
-    const auto Eligible=[&](AActor* Target) {
-        return IsEligibleAbilityTarget(Target,false,false,false)
-            && FVector::DistSquared(Avatar->GetActorLocation(),Target->GetActorLocation())<=FMath::Square(Range);
+    const auto Eligible = [&](const FMythicAbilityRecipient &Target, AActor *&Actor, FVector &Point) {
+        return ResolveRecipient(Target, Actor, Point, false)
+            && FVector::DistSquared(Avatar->GetActorLocation(), Point) <= FMath::Square(Range)
+            && EligibleRecipient(Target, Actor, false);
     };
-    if (bHit && Eligible(RayHit.ClaimTarget(*World)) && CheckTargetIncarnation(RayHit.Actor.Get())) {
-        IntentTarget=RayHit.Actor.Get(); return true;
+    AActor *Actor;
+    FVector Point;
+    if (bHit) {
+        const FMythicAbilityRecipient Target(RayHit);
+        if (Eligible(Target, Actor, Point) && ResolveRecipient(Target, Actor, Point)) {
+            IntentTarget = Target;
+            return true;
+        }
     }
     if (!FMath::IsFinite(HostileAimAssistDegrees) || HostileAimAssistDegrees<=0) return false;
     const double MaxDepth = bHit ? FVector::DotProduct(RayHit.ImpactPoint - Eye, Direction) : static_cast<double>(BlockingDistance);
@@ -40,21 +48,23 @@ bool UMythicGA_AbilityWindow::ResolveHostileIntent(float Range) {
     TArray<FMythicCombatQueryHit> Candidates;
     FMythicCombatQueryResolver::QuerySphere(*World, Avatar->GetActorLocation(), Range, AssistFilter, Candidates);
 
-    AActor* Best=nullptr; double BestOffset=DBL_MAX,BestDepth=DBL_MAX;
-    for (auto& Candidate : Candidates) {
-        auto* Target = Candidate.ClaimTarget(*World);
-        if (Target==Best || !Eligible(Target)) continue;
-        const FVector Point=Target->GetTargetLocation(Avatar);
+    TOptional<FMythicAbilityRecipient> Best;
+    double BestOffset = DBL_MAX, BestDepth = DBL_MAX;
+    for (const auto &Candidate : Candidates) {
+        const FMythicAbilityRecipient Target(Candidate);
+        if ((Best && *Best == Target) || !Eligible(Target, Actor, Point)) continue;
+        if (Actor) Point = Actor->GetTargetLocation(Avatar);
         if (Point.ContainsNaN()) continue;
         const FVector Delta=Point-Eye;
         const double Depth=FVector::DotProduct(Delta,Direction);
         if (Depth<=0 || Depth>MaxDepth || FVector::DotProduct(Delta.GetSafeNormal(),Direction)<Cosine) continue;
         const double Offset=(Delta-Direction*Depth).SizeSquared();
         if (Offset>BestOffset || (Offset==BestOffset && (Depth>BestDepth
-            || (Depth==BestDepth && Best && !Target->GetFName().LexicalLess(Best->GetFName()))))) continue;
-        if (!FMythicCombatQueryResolver::HasLineOfSight(*World, Eye, Point, Avatar, Target, false)) continue;
+            || (Depth==BestDepth && Best && !Target.Precedes(*Best))))) continue;
+        if (!FMythicCombatQueryResolver::HasLineOfSight(*World, Eye, Point, Avatar, Actor, false)) continue;
         Best=Target; BestOffset=Offset; BestDepth=Depth;
     }
-    if (!Best || !CheckTargetIncarnation(Best)) return false;
-    IntentTarget=Best; return true;
+    if (!Best || !ResolveRecipient(*Best, Actor, Point)) return false;
+    IntentTarget = *Best;
+    return true;
 }
