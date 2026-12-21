@@ -169,14 +169,14 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
         return ValidateRecipient(Recipient, false, true, Target, Point)
             && GetDefault<UMythicCombatSettings>()->AbilityQueries.InReach(Origin, Point);
     };
-    if (!IsWindowAuthority() || !ValidTarget()) return Empty;
+    if (!IsWindowAuthority()) return Empty;
     const auto* Found=ActionGroups.Find(ActionHandle);
     const TSharedPtr<FActionGroup> Group=Found ? *Found : nullptr;
     if (!Group || Group->Activation!=ActivationId || Group->Profile.Work!=EMythicAbilityActionWork::Offensive || !Group->Profile.Shares.IsValidIndex(ShareIndex)) return Empty;
     auto &Claims = Group->ClaimedTargets[ShareIndex];
     const int32 Limit = Group->Profile.MaximumTargets;
     if ((Group->Profile.bOneTargetPerShare && !Claims.IsEmpty()) || (Limit > 0 && Claims.Num() >= Limit)
-        || Claims.Contains(Recipient)) return Empty;
+        || Claims.Contains(Recipient) || !ValidTarget()) return Empty;
     auto *SourceASC = CurrentActorInfo->AbilitySystemComponent.Get();
     if (!SourceASC) return Empty;
     auto *Avatar = WindowAvatar.Get();

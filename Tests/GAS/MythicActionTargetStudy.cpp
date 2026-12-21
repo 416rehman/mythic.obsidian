@@ -2,10 +2,12 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "AI/Party/PartySubsystem.h"
 #include "GAS/Abilities/MythicAbilityCost_Stamina.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GameFramework/GameModeBase.h"
 #include "MassAbilityTargeting.h"
@@ -190,8 +192,36 @@ struct FSearch {
         return true;
     }
 
+    bool PrepareGuards(FAutomationTestBase &Test, TConstArrayView<FMythicAbilityRecipient> Targets) const {
+        auto *World = Group.Fixture.World;
+        auto *Brain = World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
+        const auto *Registry = Group.Living->GetPersistentNPCRegistry();
+        const int32 Budget = UMythicPopulationSettings::Get().Agents.EquipmentPerFrame;
+        if (!Brain || !Registry || Budget <= 0 || Targets.IsEmpty()) return false;
+        // Leave the last group waiting so the same attack also exercises immediate equipment.
+        const int32 Steps = FParse::Param(FCommandLine::Get(), TEXT("MythicStudyImmediate")) ? 0 : (Targets.Num() - 1) / Budget;
+        const double Now = UMythicClockSubsystem::Now(*World);
+        double Total = 0., Worst = 0.;
+        for (int32 Step = 0; Step < Steps; ++Step) {
+            const double Begin = FPlatformTime::Seconds();
+            Group.Living->MassCombat().Advance(*Group.Manager, *Brain, Now);
+            const double Elapsed = FPlatformTime::Seconds() - Begin;
+            Total += Elapsed;
+            Worst = FMath::Max(Worst, Elapsed);
+        }
+        int32 Ready = 0;
+        for (const auto &Target : Targets) {
+            const auto *Record = Registry->FindNpcInventory(Target.Id);
+            Ready += Record && Record->Gear.IsValid();
+        }
+        Test.AddInfo(FString::Printf(TEXT("Equipment ready=%d waiting=%d steps=%d total_ms=%.3f worst_ms=%.3f"),
+            Ready, Targets.Num() - Ready, Steps, Total * 1000., Worst * 1000.));
+        return Test.TestEqual(TEXT("Each step prepares the configured number of guards"), Ready, Steps * Budget);
+    }
+
     bool ExpectDamage(FAutomationTestBase &Test, UMythicGA_AbilityWindow &Window, FName ActionId,
                       TConstArrayView<FMythicAbilityRecipient> Targets) const {
+        if (!PrepareGuards(Test, Targets)) return false;
         const auto Action = Window.BeginAbilityAction(ActionId);
         if (!Test.TestTrue(TEXT("Open the damage action"), Action.IsValid())) return false;
         ON_SCOPE_EXIT { Window.EndAbilityAction(Action); };

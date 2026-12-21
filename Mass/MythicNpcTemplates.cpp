@@ -32,6 +32,7 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "AI/NPCs/MythicNpcCombat.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
+#include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Effects/MythicEnemyScaling.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -348,6 +349,7 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
             const auto* Role = Living.GetRoleCatalog().Find(Identity.GetRoleTag());
             if (!Role || !Role->CanFight()) continue;
             Fight.Reach = Decisions.MeleeAttackRange;
+            Living.MassCombat().QueueEquipment(Entity);
         }
         if (const auto* Origin = MythicNpcSpawner::ResolveOrigin(Living, Identity)) {
             const auto Scale = FMythicNpcCombat::ResolveScaling(*World, Identity.GetEntityId(), Origin->CombatLevel,

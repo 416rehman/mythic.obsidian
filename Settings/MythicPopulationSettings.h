@@ -422,6 +422,10 @@ struct MYTHIC_API FMythicNpcAgentSettings {
     UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "1"))
     int32 ProjectionsPerFrame = 0;
 
+    /** Armed NPCs to prepare each server frame, at least one. Raise to show their equipment sooner at higher CPU cost. Attacks can use any NPC immediately. */
+    UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "1"))
+    int32 EquipmentPerFrame = 0;
+
     /** Travel in cm between floor samples. Shorter distances fit uneven ground more closely and increase navigation work. */
     UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "1", Units = "cm"))
     float FloorStride = 0.f;
@@ -459,7 +463,8 @@ struct MYTHIC_API FMythicNpcAgentSettings {
     float RoamCells = 0.f;
 
     bool IsValid() const {
-        return !Template.IsNull() && ProjectionsPerFrame > 0 && PathsPerFrame > 0 && PathsInFlight >= PathsPerFrame
+        return !Template.IsNull() && ProjectionsPerFrame > 0 && EquipmentPerFrame > 0
+            && PathsPerFrame > 0 && PathsInFlight >= PathsPerFrame
             && FloorStride >= 1.f && FloorChecksPerFrame > 0 && FloorTolerance >= 1.f && BlockedSeconds > 0.f
             && RetrySeconds > 0.f && RestSeconds >= 0.f && RoamCells > 0.f;
     }

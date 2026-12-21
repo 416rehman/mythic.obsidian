@@ -39,6 +39,7 @@
 #include "GameplayEffect.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Inventory/MythicResidentGear.h"
+#include "Itemization/ItemizationSubsystem.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Misc/ScopeExit.h"
 #include "Mass/Fragments/MythicMassFragments.h"
@@ -53,6 +54,7 @@
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicDecisionSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "Settings/MythicValuesSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Death/MythicCorpseTypes.h"
@@ -933,6 +935,21 @@ void FCombat::Cancel(FMassEntityHandle Entity) {
     if (Strikes.RemoveAndCopyValue(Participant(Entity), Strike)) Actions.Revoke(Strike.Handle.Grant);
 }
 
+void FCombat::PrepareEquipment(FMassEntityManager &Manager) {
+    if (PendingEquipment.IsEmpty()) return;
+    const auto *Items = UGameInstance::GetSubsystem<UItemizationSubsystem>(Living.GetWorld()->GetGameInstance());
+    if (!Items || !Items->AreItemCreationClosuresPrewarmed()) return;
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcPrepareEquipment);
+    int32 Remaining = UMythicPopulationSettings::Get().Agents.EquipmentPerFrame;
+    while (Remaining-- > 0 && !PendingEquipment.IsEmpty()) {
+        const auto Entity = PendingEquipment.PopFrontValue();
+        if (!Manager.IsEntityActive(Entity) || !Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Entity)) continue;
+        const auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+        // A strike before this turn prepares the same rolls on demand.
+        CanUse(Manager, {Entity, Identity.GetEntityId()}, false);
+    }
+}
+
 void FCombat::Advance(FMassEntityManager &Manager, UMythicCognitiveBrainSubsystem &Brain, double Now) {
     if (!Prepare()) return;
     AdvancePulses(Manager, Now);
@@ -955,6 +972,7 @@ void FCombat::Advance(FMassEntityManager &Manager, UMythicCognitiveBrainSubsyste
             if (bOwnsTurn) Brain.ReleaseStrike(Strike.Attacker.Id);
         }
     }
+    PrepareEquipment(Manager);
 }
 
 void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double Now) {
