@@ -343,9 +343,7 @@ private:
     uint64 HuskCycles = 0;
     bool bChangingHusks = false;
     bool CompleteConditionTransfer(FMassEntityHandle Entity, const FMythicEntityId &Id);
-    void WarmHusks();
     void ResetHusks();
-    AMythicNpcHusk *SpawnHusk(const UMythicNpcKindDefinition &Profile, bool bUnarmed);
     AMythicNpcHusk *TakeHusk(const UMythicNpcKindDefinition &Profile, bool bUnarmed);
     AMythicNpcHusk *AdmitHusk(FMassEntityHandle Entity, const FHuskRequest &Request, bool bDeadline = false);
     void UnchargeHusk(FMassViewerHandle Viewer);

@@ -280,8 +280,7 @@ bool FMythicEmptyTownTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("Startup completed without viewers"), Living.IsSystemActive())) return false;
     TestFalse(TEXT("Starting the simulation parks no pawns"), bool(TActorIterator<APawn>(World)));
     TestEqual(TEXT("No authority leases before demand"), Living.NumActiveHusks(), 0);
-    TestEqual(TEXT("Only GAS hosts warm on the server"), Living.NumHusks() > 0,
-        UMythicPopulationSettings::Get().HuskPool.WarmHusksPerAttack > 0);
+    TestEqual(TEXT("Startup creates no NPC ability actors"), Living.NumHusks(), 0);
     return true;
 }
 

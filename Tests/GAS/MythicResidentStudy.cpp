@@ -243,7 +243,6 @@ public:
         if (Group && GFrameCounter == FirstFrame) return false;
         auto &Config = GetMutableDefault<UMythicPopulationSettings>()->HuskPool;
         auto Capacity = Config;
-        Capacity.WarmHusksPerAttack = 0;
         Capacity.HostHuskLimit = Capacity.ServerHuskLimit = Capacity.HusksPerPlayer = Count;
         // Other worlds share these settings between latent steps.
         TGuardValue<FMythicHuskPoolConfig> ScopedCapacity(Config, Capacity);

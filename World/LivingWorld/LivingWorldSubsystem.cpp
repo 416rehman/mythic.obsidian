@@ -147,7 +147,6 @@ bool UMythicLivingWorldSubsystem::StartPreparedWorld() {
     if (!Replicator) return false;
     if (!AdoptWeather()) Replicator->PublishWeather(WeatherView->GetProjection());
     Replicator->SyncProxies(this);
-    WarmHusks();
     StartSimulation(FirstSimulationTick);
     return IsSystemActive();
 }
@@ -362,38 +361,6 @@ void UMythicLivingWorldSubsystem::RefreshCombatScaling() {
     }
 }
 
-AMythicNpcHusk *UMythicLivingWorldSubsystem::SpawnHusk(const UMythicNpcKindDefinition &Profile, bool bUnarmed) {
-    FActorSpawnParameters Params;
-    Params.ObjectFlags |= RF_Transient;
-    auto *Body = GetWorld()->SpawnActor<AMythicNpcHusk>(Params);
-    if (Body) Body->Prepare(Profile, bUnarmed);
-    return Body;
-}
-
-void UMythicLivingWorldSubsystem::WarmHusks() {
-    const auto& Pool = UMythicPopulationSettings::Get().HuskPool;
-    if (!Pool.WarmHusksPerAttack) return;
-    const int32 Limit = Pool.HuskLimit(GetWorld()->GetNetMode());
-    ActiveHusks.Reserve(Limit);
-    IdleHusks.Reserve(Limit);
-    // A pooled ASC keeps its granted ability when a different kind has the same attack.
-    TSet<const UClass*> Ready;
-    for (const auto& Entry : Kinds->Definitions) {
-        const auto& Profile = *Entry.Get();
-        for (const bool bUnarmed : {false, true}) {
-            if (bUnarmed && &Profile != Kinds->RoleKind) continue;
-            const auto* Ability = bUnarmed ? nullptr : Profile.Body.Attack.Get();
-            if (Ready.Contains(Ability)) continue;
-            Ready.Add(Ability);
-            for (int32 Index = 0; Index < Pool.WarmHusksPerAttack && NumHusks() < Limit; ++Index) {
-                auto *Body = SpawnHusk(Profile, bUnarmed);
-                if (!Body) return;
-                IdleHusks.Add(Body);
-            }
-        }
-    }
-}
-
 void UMythicLivingWorldSubsystem::ResetHusks() {
     TGuardValue<bool> Changing(bChangingHusks, true);
     PendingHusks.Reset();
@@ -414,21 +381,24 @@ void UMythicLivingWorldSubsystem::ResetHusks() {
 }
 
 AMythicNpcHusk *UMythicLivingWorldSubsystem::TakeHusk(const UMythicNpcKindDefinition &Profile, bool bUnarmed) {
-    const auto* Attack = bUnarmed ? nullptr : Profile.Body.Attack.Get();
-    for (int32 Index = IdleHusks.Num() - 1; Index >= 0; --Index) {
-        auto *Body = IdleHusks[Index].Get();
-        if (Body && Body->GetAttackClass() != Attack) continue;
+    AMythicNpcHusk *Body = nullptr;
+    if (!IdleHusks.IsEmpty()) {
+        const auto *Attack = bUnarmed ? nullptr : Profile.Body.Attack.Get();
+        const int32 Match = IdleHusks.IndexOfByPredicate([Attack](const auto &Entry) {
+            const auto *Idle = Entry.Get();
+            return Idle && Idle->GetAttackClass() == Attack;
+        });
+        const int32 Index = Match == INDEX_NONE ? IdleHusks.Num() - 1 : Match;
+        Body = IdleHusks[Index].Get();
         IdleHusks.RemoveAtSwap(Index, EAllowShrinking::No);
-        if (Body) {
-            if (Body->GetProfile() != &Profile || Body->bCivilian != bUnarmed) Body->Prepare(Profile, bUnarmed);
-            return Body;
-        }
     }
-    const int32 Limit = UMythicPopulationSettings::Get().HuskPool.HuskLimit(GetWorld()->GetNetMode());
-    if (NumHusks() < Limit) return SpawnHusk(Profile, bUnarmed);
-    if (IdleHusks.IsEmpty()) return nullptr;
-    auto *Body = IdleHusks.Pop(EAllowShrinking::No).Get();
-    Body->Prepare(Profile, bUnarmed);
+    if (!Body) {
+        if (NumHusks() >= UMythicPopulationSettings::Get().HuskPool.HuskLimit(GetWorld()->GetNetMode())) return nullptr;
+        FActorSpawnParameters Params;
+        Params.ObjectFlags |= RF_Transient;
+        Body = GetWorld()->SpawnActor<AMythicNpcHusk>(Params);
+    }
+    if (Body && (Body->GetProfile() != &Profile || Body->bCivilian != bUnarmed)) Body->Prepare(Profile, bUnarmed);
     return Body;
 }
 

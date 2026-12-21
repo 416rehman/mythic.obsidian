@@ -10,6 +10,7 @@
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameFramework/PlayerController.h"
@@ -273,6 +274,10 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
     for (auto& Group : Groups) {
         auto* Pawn = Group.Player.Get();
         const bool bAlive = Group.KeepAlive();
+        auto* Presentation = Pawn ? Pawn->FindComponentByClass<UMythicEntityPresentationComponent>() : nullptr;
+        const FMythicStrikeTarget Opponent(Presentation
+            ? FMythicEntityInstanceHandle(Presentation->GetPresentationInstance(), Presentation) : FMythicEntityInstanceHandle());
+        int32 MassStrikes = 0;
         int32 Engaged = 0, Moving = 0, Leases = 0, Held = 0, Striking = 0;
         int32 Close = 0, Waiting = 0, Missing = 0, Dead = 0;
         int32 Demand = 0, Served = 0, Overdue = 0;
@@ -295,6 +300,8 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
             if (bReserved) ++Held;
             const auto& Location = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation();
             if (Pawn && FVector::DistSquaredXY(Location, Pawn->GetActorLocation()) <= FMath::Square(Fight->Reach)) ++Close;
+            const bool bMass = Living.MassCombat().IsStriking(Entity, Identity.GetEntityId(), Opponent);
+            if (bMass) ++MassStrikes;
             const auto* Body = Living.FindHusk(Entity);
             // A lease can linger after an attack. Only a current reservation is waiting for a turn.
             const bool bRequested = bReserved && Living.HasHuskDemand(Entity);
@@ -309,11 +316,10 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
                 if (bRequested) ++Served;
                 ++Leases;
                 if (Body->HasStrikeSlot(Pawn)) ++Striking;
-            } else if (bReserved) {
+            } else if (bReserved && !bMass) {
                 ++Waiting;
             }
         }
-        const auto* Presentation = Pawn ? Pawn->FindComponentByClass<UMythicEntityPresentationComponent>() : nullptr;
         const auto& Limits = UMythicDecisionSettings::Get().SlotsFor(Presentation
             ? Presentation->GetPublicIdentitySnapshot().PublicIdentityDefinitionId : FPrimaryAssetId(), true);
         const int32 Cap = Limits.Melee + Limits.Flank + Limits.Ranged;
@@ -321,10 +327,10 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
         const bool bWithin = Counts.Melee <= Limits.Melee && Counts.Flank <= Limits.Flank && Counts.Ranged <= Limits.Ranged;
         bReady &= Engaged == PerPlayer && bAlive && FullBodies == 0;
         UE_LOG(Myth, Display, TEXT("MythicHordeQA sample=%d player=%d alive=%d engaged=%d moving=%d pawns=%d ")
-            TEXT("leases=%d budget=%d held=%d cap=%d strikes=%d pool=%d limit=%d restores=%d ")
+            TEXT("leases=%d budget=%d held=%d cap=%d strikes=%d mass_strikes=%d pool=%d limit=%d restores=%d ")
             TEXT("roles=%d waiting=%d close=%d demand=%d served=%d overdue=%d restored_npcs=%d missing=%d dead=%d"),
             bMeasuring, Group.PlayerId, bAlive, Engaged, Moving, FullBodies, Leases, Pool.HusksPerPlayer, Held, Cap,
-            Striking, Living.NumHusks(), Pool.HuskLimit(World.GetNetMode()), Group.Heals, bWithin, Waiting, Close, Demand,
+            Striking + MassStrikes, MassStrikes, Living.NumHusks(), Pool.HuskLimit(World.GetNetMode()), Group.Heals, bWithin, Waiting, Close, Demand,
             Served, Overdue, Group.AttackerHeals, Missing, Dead);
     }
     return bReady;
@@ -477,13 +483,20 @@ bool FMythicHordeProbe::ResolveCounter() {
 }
 
 void FMythicHordeProbe::OnCounter(const FGameplayEventData* Event) {
-    const auto* Target = Event ? Cast<AMythicNpcHusk>(Event->Target.Get()) : nullptr;
-    const auto* Context = Target ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
+    const auto* Context = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
     if (!Context || Context->DamageOrigin != GAS_HIT_DIRECTWEAPON || !Context->ResolvedDamage.bAccepted
-        || Context->ResolvedDamage.bDodged || Event->EventMagnitude <= 0.f || !Groups[0].Attackers.Contains(Target->GetMassSource())) return;
-    const int32 Hits = ++Contacts.FindOrAdd(Target->GetEntityId());
-    UE_LOG(Myth, Display, TEXT("MythicHordeQA counter contacts=%d damage=%.3f health=%.3f"),
-        Hits, Event->EventMagnitude, Target->Health().GetHealth());
+        || Context->ResolvedDamage.bDodged || Event->EventMagnitude <= 0.f) return;
+    const auto* Target = Cast<AMythicNpcHusk>(Event->Target.Get());
+    const auto* Row = Context->MassParticipant;
+    if (!Target && !Row) return;
+    const auto Entity = Target ? Target->GetMassSource() : Row->Entity;
+    if (!Groups[0].Attackers.Contains(Entity)) return;
+    const int32 Hits = ++Contacts.FindOrAdd(Target ? Target->GetEntityId() : Context->MassTarget);
+    const float Health = Target
+        ? Target->Health().GetHealth() / FMath::Max(1.f, Target->Health().GetMaxHealth())
+        : Row->HealthFraction;
+    UE_LOG(Myth, Display, TEXT("MythicHordeQA counter contacts=%d damage=%.3f health_fraction=%.3f"),
+        Hits, Event->EventMagnitude, Health);
 }
 
 bool FMythicHordeProbe::Finish(double Now) {

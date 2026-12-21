@@ -72,7 +72,6 @@ bool UMythicPopulationSettings::HasValidAdmission() const {
     if (!Habitat || !FMath::IsFinite(Habitat->IntervalSeconds) || Habitat->IntervalSeconds <= 0.
         || Ecology.HabitatWorkPerFrame <= 0) return false;
     if (!Fights || Fights->IntervalSeconds <= 0. || Fights->HostBudget <= 0 || Fights->ServerBudget <= 0
-        || HuskPool.WarmHusksPerAttack < 0
         || HuskPool.HusksPerPlayer <= 0 || HuskPool.HostHuskLimit < HuskPool.HusksPerPlayer
         || HuskPool.ServerHuskLimit < HuskPool.HusksPerPlayer) return false;
     return Cadence && Cadence->IntervalSeconds > 0 && Cadence->HostBudget > 0 && Cadence->ServerBudget > 0

@@ -23,6 +23,7 @@
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GameModes/GameState/MythicGameState.h"
+#include "GAS/Combat/MythicCombatDispatchTrace.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Effects/MythicCrowdControl.h"
@@ -1229,6 +1230,10 @@ void React(UMythicLivingWorldSubsystem &Living, FMassEntityManager &Manager, FCo
 }
 
 void FCombat::HitPlayer(FMassEntityManager &Manager, AActor &Target, const FAttack &Attack, const FHitResult &Hit, double Now) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_MassHitPlayer);
+#if WITH_DEV_AUTOMATION_TESTS && UE_MEMORY_TAGS_TRACE_ENABLED && UE_TRACE_ENABLED
+    const auto Sample = FMythicCombatDispatchTrace::Begin();
+#endif
     auto &World = *Living.GetWorld();
     auto *Events = World.GetSubsystem<UMythicActionEventSubsystem>();
     const auto *Life = UMythicLifeComponent::FindHealthComponent(&Target);

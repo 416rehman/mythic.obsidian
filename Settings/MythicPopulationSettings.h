@@ -257,10 +257,6 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicHuskPoolConfig {
     GENERATED_BODY()
 
-    /** Idle GAS hosts per distinct attack at world start. Higher counts trade memory for faster first use. Zero waits for demand. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "GAS Hosts", meta = (ClampMin = "0"))
-    int32 WarmHusksPerAttack = 0;
-
     /** Maximum active GAS husks per player, at least one. Raise for larger fights or lower to reserve time for other players. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "GAS Hosts", meta = (ClampMin = "1"))
     int32 HusksPerPlayer = 0;

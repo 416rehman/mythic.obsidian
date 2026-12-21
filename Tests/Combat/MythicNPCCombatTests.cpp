@@ -338,10 +338,10 @@ bool FMythicHuskLeaseTest::RunTest(const FString &) {
     Hit.MassEntity = Entity;
     TestNull(TEXT("the wrong identity cannot claim this agent"), Hit.ClaimTarget(*Fixture.World));
     Hit.EntityId = Id;
-    const int32 Warm = Living.NumHusks();
+    TestEqual(TEXT("No actor exists before the first explicit claim"), Living.NumHusks(), 0);
     auto *Husk = Cast<AMythicNpcHusk>(Hit.ClaimTarget(*Fixture.World));
     if (!TestTrue(TEXT("a confirmed Mass hit claims one live GAS host"), Husk && Living.FindHusk(Entity) == Husk)) return false;
-    TestEqual(TEXT("a matching warmed grant avoids a spawn"), Living.NumHusks(), Warm);
+    TestEqual(TEXT("Only the requested actor exists"), Living.NumHusks(), 1);
     TestTrue(TEXT("the hit resolves to the same ASC throughout the lease"),
         Hit.ClaimTarget(*Fixture.World) == Husk && Hit.ToHitResult(Husk->GetActorLocation()).GetActor() == Husk && Husk->GetActivation()
         && Husk->Health().GetEntityId() == Id && Husk->Health().GetHealth() > 0.f);
@@ -374,7 +374,7 @@ bool FMythicHuskLeaseTest::RunTest(const FString &) {
         const auto *Idle = Views->Find(Entity);
         TestTrue(TEXT("the same body remains after its combat events expire"), Idle && Idle->Frame.Instance == Instance);
         TestEqual(TEXT("The visible idle agent needs no pawn"), MythicTestIdentity::CountNpcPawns(World), 0);
-        TestNotNull(TEXT("a later hit can reclaim GAS"), Hit.ClaimTarget(World));
+        TestTrue(TEXT("a later request reuses the idle actor"), Hit.ClaimTarget(World) == Husk && Session->Living->NumHusks() == 1);
         const auto *Rejoined = Views->Find(Entity);
         TestTrue(TEXT("a later hit still names the original body"), Rejoined && Rejoined->Frame.Instance == Instance);
         MythicNpcSpawner::ReleaseAgents(Entities, MakeArrayView(&Entity, 1));

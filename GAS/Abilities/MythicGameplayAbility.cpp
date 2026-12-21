@@ -53,12 +53,7 @@
 #include "GameFramework/GameStateBase.h"
 #include "GenericTeamAgentInterface.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
-#if WITH_DEV_AUTOMATION_TESTS
-#include "Misc/CommandLine.h"
-#include "Misc/Parse.h"
-#include "ProfilingDebugging/CountersTrace.h"
-#include "ProfilingDebugging/TagTrace.h"
-#endif
+#include "GAS/Combat/MythicCombatDispatchTrace.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicGameplayAbility)
 
@@ -200,17 +195,6 @@ FMythicDamageContainerSpec UMythicGameplayAbility::MakeDamageContainerSpec(const
 }
 
 namespace {
-#if WITH_DEV_AUTOMATION_TESTS && UE_MEMORY_TAGS_TRACE_ENABLED && UE_TRACE_ENABLED
-TRACE_DECLARE_INT_COUNTER(MythicCombatDispatchCycles, TEXT("Mythic/Combat/DispatchCycles"));
-
-struct FCombatDispatchSample {
-    uint64 Start = FPlatformTime::Cycles64();
-    ~FCombatDispatchSample() {
-        TRACE_COUNTER_SET(MythicCombatDispatchCycles, static_cast<int64>(FPlatformTime::Cycles64() - Start));
-    }
-};
-#endif
-
 AActor *FirstDamageTarget(const FGameplayAbilityTargetDataHandle &TargetData) {
     const auto FirstActor = [](const auto &Actors) -> AActor * {
         for (const auto &Weak : Actors) {
@@ -582,13 +566,7 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
     TConstArrayView<FMythicMassContact> MassContacts) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ApplyDamageContainer);
 #if WITH_DEV_AUTOMATION_TESTS && UE_MEMORY_TAGS_TRACE_ENABLED && UE_TRACE_ENABLED
-    // Allocation timestamps are sampled. The timer's allocation and free bound the exact event indices instead.
-    static const bool bTraceAllocations = FParse::Param(FCommandLine::Get(), TEXT("MythicCombatQAAllocations"));
-    TUniquePtr<FCombatDispatchSample> Sample;
-    if (bTraceAllocations) {
-        UE_MEMSCOPE(FName(TEXT("MythicCombatDispatch")));
-        Sample = MakeUnique<FCombatDispatchSample>();
-    }
+    const auto Sample = FMythicCombatDispatchTrace::Begin();
 #endif
     TArray<FActiveGameplayEffectHandle> AllEffects;
 
