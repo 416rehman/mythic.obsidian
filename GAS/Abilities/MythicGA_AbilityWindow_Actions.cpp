@@ -217,7 +217,7 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
     Pre.InstigatorTags=Context->ActionFacets; Pre.InstigatorTags.AddTag(GAS_ABILITY_TYPE_SKILL);
     auto* TargetData=new FGameplayAbilityTargetData_SingleTargetHit(Hit); Pre.TargetData.Add(TargetData);
     Context->bDamagePreDispatched = true;
-    DispatchCombatEvent(*SourceASC, Pre, Target ? nullptr : &Row);
+    MythicCombat::DispatchCombatEvent(*SourceASC, Pre, Target ? nullptr : &Row);
     const auto StillValid = [&]() {
         return Group->Activation == ActivationId && IsWindowAuthority() && ActionGroups.Contains(ActionHandle) && ValidTarget();
     };
@@ -236,7 +236,7 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
         FGameplayEffectSpec Spec(*Application.Data, Occurrence);
         SourceASC->ApplyGameplayEffectSpecToTarget(Spec, TargetASC);
     } else if (Mass) {
-        ApplyMassContact(Living->MassCombat(), Mass->GetMutableEntityManager(), {Row, Hit}, Attacker,
+        MythicCombat::ApplyMassContact(Living->MassCombat(), Mass->GetMutableEntityManager(), {Row, Hit}, Attacker,
             Context->HitRolls, *SourceASC, Occurrence, Group->Damage);
     }
     const FMythicAbilityDamageResult Result=Context->ResolvedDamage;
@@ -251,7 +251,7 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
         Gain = UMythicDamageApplication::ComputeBuildupPerProc(Profile.BuildupAmount, Multiplier) * Context->ActionShare;
     }
     if (!Target) {
-        if (Mass) ApplyMassStatus(Living->MassCombat(), Mass->GetMutableEntityManager(), Row, Attacker, Context->HitRolls,
+        if (Mass) MythicCombat::ApplyMassStatus(Living->MassCombat(), Mass->GetMutableEntityManager(), Row, Attacker, Context->HitRolls,
             *SourceASC, *Context, Profile.StatusType, Profile.StatusDuration, Gain);
         return Result;
     }

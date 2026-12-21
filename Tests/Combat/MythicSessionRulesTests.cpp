@@ -537,9 +537,19 @@ bool FMythicHarmScopeTest::RunTest(const FString &Parameters) {
     const auto Weapon = MythicWeaponDamage::MakeDamageContainer();
     FHitResult Hit;
     Hit.HitObjectHandle = FActorInstanceHandle(B.Avatar);
+    auto SkillHit = A.ASC->MakeEffectContext();
+    {
+        FMythicHarmScope Skill(*A.State, A.Avatar);
+        TestTrue(TEXT("a hit without a gameplay ability is admitted"), FMythicHarmScope::Admit(*A.State, A.Avatar, B.Avatar));
+        FMythicHarmScope::Bind(*A.State, SkillHit);
+        TestTrue(TEXT("the matching context reuses admission"), FMythicHarmScope::Allows(SkillHit, A.Avatar, B.Avatar));
+        TestEqual(TEXT("one live check for a skill without a grant"), Skill.ReuseCount, 1);
+    }
     FGameplayEffectContextHandle Earlier;
     {
         FMythicHarmScope Dispatch(*Ability, A.Avatar);
+        TestTrue(TEXT("a later hit checks the relationship again"), FMythicHarmScope::Allows(SkillHit, A.Avatar, B.Avatar));
+        TestEqual(TEXT("a finished skill cannot borrow the next weapon check"), Dispatch.ResolutionCount, 0);
         TestTrue(TEXT("the sweep accepts the target"), FMythicHarmScope::Admit(*Ability, A.Avatar, B.Avatar));
         auto Spec = Ability->MakeDamageContainerSpec(Weapon);
         Ability->AddTargetsToDamageContainerSpec(Spec, {Hit}, {});

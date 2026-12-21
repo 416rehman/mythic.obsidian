@@ -14,15 +14,6 @@ class UMythicAbilitySystemComponent;
 class UMythicAbilityTagRelationshipMapping;
 class AMythicPlayerController;
 class UAttackFragment;
-class FMythicHarmScope;
-struct FGameplayEffectAttributeCaptureSpecContainer;
-struct FMythicMassContact;
-struct FMythicStrikeTarget;
-struct FMythicEntityId;
-struct FMassEntityManager;
-namespace MythicMassCombat { class FCombat; }
-namespace MythicCombat { struct FHitRollKey; }
-struct FMythicGameplayEffectContext;
 
 UENUM(BlueprintType)
 enum class EMythicAbilityActivationPolicy : uint8 {
@@ -48,11 +39,8 @@ UCLASS()
 class MYTHIC_API UMythicGameplayAbility : public UGameplayAbility {
     GENERATED_BODY()
 
-    friend class FMythicHarmScope;
     mutable float StaminaPaid = 0.f;
-    mutable FMythicHarmScope *ActiveHarmScope = nullptr;
     mutable TOptional<bool> bHasGrantHooks;
-    mutable uint64 HarmSequence = 0;
     mutable FGameplayTagContainer CachedContextTags;
     mutable FGameplayAbilitySpecHandle CachedContextSpecHandle;
     mutable FObjectKey CachedContextSourceObject;
@@ -101,16 +89,7 @@ public:
 protected:
     enum class EDamageDispatch : uint8 { Stored, Immediate, MassOnly };
     virtual FMythicDamageContainerSpec PrepareDamage(const FMythicDamageContainer &Container, int32 Level, EDamageDispatch Dispatch);
-    static int32 DispatchCombatEvent(UAbilitySystemComponent &Source, FGameplayEventData &Event, const FMythicStrikeTarget *Target);
     bool ResolveHitEquipment(FMythicGameplayEffectContext &Context, UAbilitySystemComponent *Source) const;
-    static MythicCombat::FHitRollKey ApplyMassContact(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
-        const FMythicMassContact &Contact, const FMythicEntityId &Attacker, const MythicCombat::FHitRollKey &Reserved,
-        UAbilitySystemComponent &ASC, const FGameplayEffectContextHandle &Handle, FMythicMassDamageSource &Damage,
-        const FGameplayEffectAttributeCaptureSpecContainer *Captures = nullptr);
-    static void ApplyMassStatus(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
-        const FMythicStrikeTarget &Target, const FMythicEntityId &Attacker, const MythicCombat::FHitRollKey &Key,
-        UAbilitySystemComponent &ASC, const FMythicGameplayEffectContext &Context, FGameplayTag Status, float Duration,
-        TOptional<float> Gain = {});
     TArray<FActiveGameplayEffectHandle> ApplyConfirmedDamage(const FMythicDamageContainerSpec &ContainerSpec,
         TConstArrayView<FMythicMassContact> MassContacts);
 

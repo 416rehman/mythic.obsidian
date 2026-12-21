@@ -12,7 +12,7 @@
 #include "GameFramework/Pawn.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameModes/MythicTags_Session.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
+#include "Abilities/GameplayAbility.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GameplayEffect.h"
@@ -28,6 +28,10 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 namespace {
+// Only the number travels with a hit. The stack pointer never leaves this thread.
+thread_local FMythicHarmScope *CurrentHarm = nullptr;
+thread_local uint64 NextHarmSequence = 0;
+
 /**
  * The PlayerState whose ability system an actor carries. APawn::UnPossessed clears the pawn's PlayerState (mounting
  * unpossesses the rider's character while it stays the ASC avatar), so this is the owner the instigator walk misses.
@@ -240,33 +244,37 @@ bool UMythicCombatRelationshipLibrary::CanHarm(const UWorld *World, const FMythi
     return AllowsLiveHarm(World, Resolve(World, SourceEntityId, TargetEntityId));
 }
 
-FMythicHarmScope::FMythicHarmScope(const UMythicGameplayAbility &Ability, const AActor *Source)
-    : Attacker(Source), World(IsValid(Source) && Source->GetNetMode() != NM_Client ? Source->GetWorld() : nullptr),
+FMythicHarmScope::FMythicHarmScope(const UObject &InAction, const AActor *Source)
+    : Action(InAction), Attacker(Source), World(IsValid(Source) && Source->GetNetMode() != NM_Client ? Source->GetWorld() : nullptr),
       Roster(World ? World->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>() : nullptr),
       Companions(World ? World->GetSubsystem<UMythicPartySubsystem>() : nullptr),
-      Sequence(++Ability.HarmSequence), Binding(Ability.ActiveHarmScope, this) {
+      Sequence(++NextHarmSequence), Binding(CurrentHarm, this) {
     check(IsInGameThread());
 }
 
-FMythicHarmScope *FMythicHarmScope::Find(const UMythicGameplayAbility &Ability) {
-    return Ability.ActiveHarmScope;
+FMythicHarmScope *FMythicHarmScope::Find(const UObject &Action) {
+    for (auto *Scope = CurrentHarm; Scope; Scope = Scope->Binding.GetOriginalValue()) {
+        if (&Scope->Action == &Action) return Scope;
+    }
+    return nullptr;
 }
 
-void FMythicHarmScope::Bind(const UMythicGameplayAbility &Ability, const FGameplayEffectContextHandle &Handle) {
+void FMythicHarmScope::Bind(const UObject &Action, const FGameplayEffectContextHandle &Handle) {
     if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle)) {
-        const auto *Scope = Find(Ability);
-        Context->HarmSequence = Scope && Handle.GetAbilityInstance_NotReplicated() == &Ability ? Scope->Sequence : 0;
+        const auto *Scope = Find(Action);
+        const auto *Ability = Handle.GetAbilityInstance_NotReplicated();
+        Context->HarmSequence = Scope && (!Ability || Ability == &Action) ? Scope->Sequence : 0;
     }
 }
 
-bool FMythicHarmScope::Admit(const UMythicGameplayAbility &Ability, const AActor *Source, const AActor *Target) {
-    auto *Scope = Find(Ability);
+bool FMythicHarmScope::Admit(const UObject &Action, const AActor *Source, const AActor *Target) {
+    auto *Scope = Find(Action);
     return Scope ? Scope->Check(Source, Target) : UMythicCombatRelationshipLibrary::CanHarm(Source, Target);
 }
 
-bool FMythicHarmScope::Admit(const UMythicGameplayAbility &Ability, const UWorld *World,
+bool FMythicHarmScope::Admit(const UObject &Action, const UWorld *World,
                              const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId) {
-    auto *Scope = Find(Ability);
+    auto *Scope = Find(Action);
     return Scope ? Scope->Check(World, SourceEntityId, TargetEntityId)
         : UMythicCombatRelationshipLibrary::CanHarm(World, SourceEntityId, TargetEntityId);
 }
@@ -303,12 +311,9 @@ bool FMythicHarmScope::Allows(const FGameplayEffectSpec &Spec, const UWorld *Wor
 
 FMythicHarmScope *FMythicHarmScope::Find(const FGameplayEffectContextHandle &Handle) {
     const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
-    if (Context && Context->HarmSequence) {
-        const auto *Ability = Cast<UMythicGameplayAbility>(Handle.GetAbilityInstance_NotReplicated());
-        auto *Scope = Ability ? Find(*Ability) : nullptr;
-        if (Scope && Scope->Sequence == Context->HarmSequence) {
-            return Scope;
-        }
+    if (!Context || !Context->HarmSequence) return nullptr;
+    for (auto *Scope = CurrentHarm; Scope; Scope = Scope->Binding.GetOriginalValue()) {
+        if (Scope->Sequence == Context->HarmSequence) return Scope;
     }
     return nullptr;
 }
@@ -345,8 +350,8 @@ MythicCombat::FHitRollKey FMythicHarmScope::ClaimHit(const FGameplayEffectContex
     return Key;
 }
 
-MythicCombat::FHitRollKey FMythicHarmScope::StatusHit(const UMythicGameplayAbility &Ability, AActor *Source, AActor *Target) {
-    if (const auto *Scope = Find(Ability)) {
+MythicCombat::FHitRollKey FMythicHarmScope::StatusHit(const UObject &Action, AActor *Source, AActor *Target) {
+    if (const auto *Scope = Find(Action)) {
         if (const auto *Verdict = Scope->Verdicts.Find(Target); Verdict && Verdict->LastHit.IsValid()
             && Scope->Instigator.StillBound(Source) && Verdict->Target.StillBound(Target)) {
             return Verdict->LastHit;

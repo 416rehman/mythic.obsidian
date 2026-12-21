@@ -4,8 +4,17 @@
 #include "GameplayTagContainer.h"
 #include "MythicDamageContainer.generated.h"
 
+class UAbilitySystemComponent;
 class UGameplayEffect;
 class UMythicGameplayAbility;
+struct FGameplayEventData;
+struct FGameplayEffectAttributeCaptureSpecContainer;
+struct FMassEntityManager;
+struct FMythicEntityId;
+struct FMythicGameplayEffectContext;
+struct FMythicMassContact;
+struct FMythicStrikeTarget;
+namespace MythicMassCombat { class FCombat; }
 
 struct FMythicMassDamageSource {
     const UGameplayEffect *Effect = nullptr;
@@ -16,6 +25,19 @@ struct FMythicMassDamageSource {
         FGameplayTagContainer ActionTags);
     void Refresh(const FGameplayEffectContextHandle &Context);
 };
+
+namespace MythicCombat {
+struct FHitRollKey;
+MYTHIC_API int32 DispatchCombatEvent(UAbilitySystemComponent &Source, FGameplayEventData &Event, const FMythicStrikeTarget *Target);
+MYTHIC_API FHitRollKey ApplyMassContact(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
+    const FMythicMassContact &Contact, const FMythicEntityId &Attacker, const FHitRollKey &Reserved,
+    UAbilitySystemComponent &ASC, const FGameplayEffectContextHandle &Handle, FMythicMassDamageSource &Damage,
+    const FGameplayEffectAttributeCaptureSpecContainer *Captures = nullptr);
+MYTHIC_API void ApplyMassStatus(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
+    const FMythicStrikeTarget &Target, const FMythicEntityId &Attacker, const FHitRollKey &Key,
+    UAbilitySystemComponent &ASC, const FMythicGameplayEffectContext &Context, FGameplayTag Status, float Duration,
+    TOptional<float> Gain = {});
+}
 
 /**
  * Exact typed identity for a destructible collision target.

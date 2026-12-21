@@ -404,7 +404,7 @@ void UMythicGA_AbilityWindow::PublishLifecycleEvent(FGameplayTag EventTag) {
             Hit.ImpactPoint = Hit.Location = Point;
             Context->AddHitResult(Hit, true);
             const FMythicStrikeTarget Target(Focus.Entity, Focus.Id);
-            DispatchCombatEvent(*ASC, Event, &Target);
+            MythicCombat::DispatchCombatEvent(*ASC, Event, &Target);
             return;
         }
     }

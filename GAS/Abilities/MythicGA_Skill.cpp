@@ -451,7 +451,7 @@ void UMythicGA_Skill::ApplyStatus(const TArray<FHitResult> &Hits, AActor *Instig
         if (!Key.IsValid()) return;
         const FHitRolls Rolls(Key);
         if (!RollSucceeds(Chance, Rolls.Roll(ERollLane::SkillStatus))) return;
-        ApplyMassStatus(Combat, Manager, Hit.Target, Id, Key, *ASC, *Context, Status, Duration);
+        MythicCombat::ApplyMassStatus(Combat, Manager, Hit.Target, Id, Key, *ASC, *Context, Status, Duration);
     };
     FMythicMassContact::VisitInOrder(Hits.Num(), MassHits, ApplyActor, ApplyMass);
 }

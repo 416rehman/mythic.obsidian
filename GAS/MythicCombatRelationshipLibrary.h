@@ -18,23 +18,23 @@ struct FGameplayEffectContextHandle;
 struct FGameplayEffectSpec;
 struct FHitResult;
 
-/** One synchronous authority dispatch. Nested calls restore the enclosing ability's scope on return. */
+/** Only the current call can reuse a relationship. A delayed hit must check again. */
 class MYTHIC_API FMythicHarmScope {
 public:
-    FMythicHarmScope(const UMythicGameplayAbility &Ability, const AActor *Attacker);
+    FMythicHarmScope(const UObject &Action, const AActor *Attacker);
     FMythicHarmScope(const FMythicHarmScope &) = delete;
     FMythicHarmScope &operator=(const FMythicHarmScope &) = delete;
 
-    static FMythicHarmScope *Find(const UMythicGameplayAbility &Ability);
-    static void Bind(const UMythicGameplayAbility &Ability, const FGameplayEffectContextHandle &Context);
-    static bool Admit(const UMythicGameplayAbility &Ability, const AActor *Source, const AActor *Target);
-    static bool Admit(const UMythicGameplayAbility &Ability, const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
+    static FMythicHarmScope *Find(const UObject &Action);
+    static void Bind(const UObject &Action, const FGameplayEffectContextHandle &Context);
+    static bool Admit(const UObject &Action, const AActor *Source, const AActor *Target);
+    static bool Admit(const UObject &Action, const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
     static bool Allows(const FGameplayEffectSpec &Spec, const AActor *Source, const AActor *Target);
     static bool Allows(const FGameplayEffectSpec &Spec, const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
     static bool Allows(const FGameplayEffectContextHandle &Context, const AActor *Source, const AActor *Target);
     static bool Allows(const FGameplayEffectContextHandle &Context, const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
     static MythicCombat::FHitRollKey ClaimHit(const FGameplayEffectContextHandle &Handle, AActor *Source, AActor *Target);
-    static MythicCombat::FHitRollKey StatusHit(const UMythicGameplayAbility &Ability, AActor *Source, AActor *Target);
+    static MythicCombat::FHitRollKey StatusHit(const UObject &Action, AActor *Source, AActor *Target);
     MythicCombat::FHitRollKey StatusHit(const FMythicEntityId &Target) const;
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -67,6 +67,7 @@ private:
     bool Check(const AActor *Source, const AActor *Target);
     bool Check(const UWorld *QueryWorld, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
     TWeakObjectPtr<const AActor> PendingTarget;
+    const UObject &Action;
     const AActor *Attacker;
     const UWorld *World;
     const UMythicHarvestClaimMembershipSubsystem *Roster;

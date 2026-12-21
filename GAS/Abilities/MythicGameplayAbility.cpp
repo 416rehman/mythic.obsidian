@@ -21,9 +21,7 @@
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "GAS/Executions/MythicDamageApplication.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Combat/MythicMassCombat.h"
-#include "GAS/Effects/MythicStatusRegistry.h"
 #include "MassEntitySubsystem.h"
 #include "Settings/MythicCombatSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -76,7 +74,7 @@ UMythicGameplayAbility::UMythicGameplayAbility(const FObjectInitializer &ObjectI
 
 bool UMythicGameplayAbility::CanRemainGrantedWhilePooled() const {
     // Strike slots block event triggers while parked. Owned-tag triggers and charges carry occupant state.
-    if (IsActive() || bIsAbilityEnding || ActiveHarmScope || AreChargesEnabled()
+    if (IsActive() || bIsAbilityEnding || FMythicHarmScope::Find(*this) || AreChargesEnabled()
         || ActivationPolicy == EMythicAbilityActivationPolicy::OnSpawn) return false;
     if (!bHasGrantHooks.IsSet()) {
         const auto *Type = GetClass();
@@ -225,25 +223,6 @@ AActor *FirstDamageTarget(const FGameplayAbilityTargetDataHandle &TargetData) {
 }
 }
 
-int32 UMythicGameplayAbility::DispatchCombatEvent(UAbilitySystemComponent &Source, FGameplayEventData &Event,
-        const FMythicStrikeTarget *Target) {
-    const bool bPreHit = Event.EventTag == GAS_EVENT_DMG_PRE;
-    const auto *Listeners = bPreHit && Target ? Source.GenericGameplayEventCallbacks.Find(Event.EventTag) : nullptr;
-    if (Target && (!bPreHit || (Listeners && Listeners->IsBound()))) {
-        auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle);
-        auto *World = Source.GetWorld();
-        auto *Living = World ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
-        auto *Mass = Living ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
-        MythicMassCombat::FEventTarget Participant;
-        if (Context && Mass && Living->MassCombat().Describe(Mass->GetMutableEntityManager(), *Target, Participant)) {
-            TGuardValue<const MythicMassCombat::FEventTarget *> Scope(Context->MassParticipant, &Participant);
-            Event.TargetTags = Participant.Tags;
-            return Source.HandleGameplayEvent(Event.EventTag, &Event);
-        }
-    }
-    return Source.HandleGameplayEvent(Event.EventTag, &Event);
-}
-
 void UMythicGameplayAbility::SendEvent(AActor *PrimaryTarget, const FGameplayAbilityTargetDataHandle &TargetData,
                                        FGameplayEffectContextHandle EffectContextHandle, FGameplayTag EventTag,
                                        const FGameplayTagContainer *PrebuiltContextTags, const FMythicStrikeTarget *MassTarget) {
@@ -267,101 +246,12 @@ void UMythicGameplayAbility::SendEvent(AActor *PrimaryTarget, const FGameplayAbi
 
     EventData.Target = PrimaryTarget;
     EventData.EventTag = EventTag;
-    const int32 activations = DispatchCombatEvent(*SourceASC, EventData, MassTarget);
+    const int32 activations = MythicCombat::DispatchCombatEvent(*SourceASC, EventData, MassTarget);
     UE_LOG(Myth, Verbose, TEXT("%s event sent to source %d abilities"), *EventTag.ToString(), activations);
 }
 
 TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainerSpec(const FMythicDamageContainerSpec &ContainerSpec) {
     return ApplyConfirmedDamage(ContainerSpec, {});
-}
-
-namespace {
-void WithMassSource(const FMythicEntityId &Attacker, UAbilitySystemComponent &ASC, const FMythicGameplayEffectContext &Context,
-        const FMythicMassDamageSource *Damage, const FGameplayEffectAttributeCaptureSpecContainer *Captures,
-        TFunctionRef<void(MythicMassCombat::FAttack &)> Apply) {
-    auto *Avatar = ASC.GetAvatarActor();
-    if (!IsValid(Avatar) || !Avatar->HasAuthority() || UMythicCombatRelationshipLibrary::ResolveEntityId(Avatar) != Attacker) return;
-    const auto *Snapshot = Context.ActionSnapshot.Get();
-    const auto *Source = Snapshot ? Snapshot->Source.Get() : nullptr;
-    if (Snapshot && !Source) return;
-    FGameplayTagContainer Scratch;
-    if (!Damage && !Source) {
-        ASC.GetOwnedGameplayTags(Scratch);
-        Scratch.AppendTags(Context.ActionFacets);
-    }
-    const auto &Tags = Source ? Source->GetEvaluationTags(Context.ActionFacets, Scratch)
-        : Damage ? *Damage->Tags.GetAggregatedTags() : Scratch;
-    const auto Read = [&](const FGameplayAttribute &Attribute, const FGameplayTagContainer &TargetTags) {
-        float Value = 0.f;
-        if (Source) return Source->EvaluateStat(Attribute, Tags, &TargetTags, Value) ? Value : 0.f;
-        FAggregatorEvaluateParameters Evaluation;
-        Evaluation.SourceTags = &Tags;
-        Evaluation.TargetTags = &TargetTags;
-        if (Captures) {
-            const FGameplayEffectAttributeCaptureDefinition Key(Attribute, EGameplayEffectAttributeCaptureSource::Source, false);
-            const auto *Capture = Captures->FindCaptureSpecByDefinition(Key, true);
-            if (Capture && Context.Evaluate(*Capture, Evaluation, Value)) return Value;
-        }
-        return Context.ReadSource(ASC, Attribute, Evaluation, Value) ? Value : 0.f;
-    };
-    const auto &Weapon = Damage && !Source ? Damage->DynamicTags : FGameplayTagContainer::EmptyContainer;
-    const auto &Facets = Damage && !Source ? Damage->Tags.GetSpecTags() : Context.ActionFacets;
-    MythicMassCombat::FAttack Attack{Attacker, Avatar->GetActorLocation(), Tags, Weapon, Facets,
-        Damage ? Context.DamageOrigin : GAS_HIT_SKILL.GetTag(), Read};
-    Attack.Activation = Context.SourceActivationId;
-    Attack.Branch = Context.RollBranch;
-    Attack.Reactions = Context.GetReactions();
-    if (Source) {
-        const MythicMassCombat::FAction Action{Source->StateTags, Context.SourceRolls, Snapshot->RolledDamage,
-            Context.ActionShare, Snapshot->bScaleWithPrimaryStats};
-        Attack.Action = &Action;
-        if (Source->StateTags.HasTag(GAS_DEBUFF_WEAKENED)) Attack.Control = Source->ControlDamageMultiplier;
-        Apply(Attack);
-    } else {
-        if (Damage && Tags.HasTag(GAS_DEBUFF_WEAKENED)) {
-            Attack.Control = UMythicStatusRegistry::GetControlReductionMultiplier(&ASC, GAS_DEBUFF_WEAKENED,
-                GetDefault<UMythicCombatSettings>()->WeakenedDamagePenalty);
-        }
-        Apply(Attack);
-    }
-}
-}
-
-MythicCombat::FHitRollKey UMythicGameplayAbility::ApplyMassContact(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
-        const FMythicMassContact &Contact, const FMythicEntityId &Attacker, const MythicCombat::FHitRollKey &Reserved,
-        UAbilitySystemComponent &ASC, const FGameplayEffectContextHandle &Handle, FMythicMassDamageSource &Damage,
-        const FGameplayEffectAttributeCaptureSpecContainer *Captures) {
-    auto *Avatar = ASC.GetAvatarActor();
-    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
-    if (!Context || !IsValid(Avatar) || !FMythicHarmScope::Allows(Handle, Avatar->GetWorld(), Attacker, Contact.Target.Id)
-        || (Context->DamageOrigin != GAS_HIT_DIRECTWEAPON && Context->DamageOrigin != GAS_HIT_SKILL)) return {};
-    bool bSecondary = false;
-    if (!Context->ActionSnapshot) {
-        if (!UMythicDamageApplication::ValidateWeapon(Handle.GetSourceObject(), Damage.DynamicTags, bSecondary)) return {};
-        // Earlier contacts can change the attacker's state. A committed cast keeps its original tags.
-        Damage.Refresh(Handle);
-    }
-    MythicMassCombat::FReceipt Receipt;
-    WithMassSource(Attacker, ASC, *Context, &Damage, Captures, [&](MythicMassCombat::FAttack &Attack) {
-        Attack.bSecondary = bSecondary;
-        Attack.Intents = &Context->HitIntents;
-        Attack.Overrides = &Context->IntentOverrides;
-        Attack.Bonus = Context->GetBonusDamageMultiplier();
-        Combat.Receive(Manager, Attack, Contact, Reserved, Receipt);
-    });
-    if (Receipt.Key.IsValid() && IsValid(Avatar) && ASC.GetAvatarActor() == Avatar) {
-        UMythicAttributeSet_Life::ReportMassHit(ASC, Handle, &Damage, Contact, Receipt);
-    }
-    return Receipt.Key;
-}
-
-void UMythicGameplayAbility::ApplyMassStatus(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
-        const FMythicStrikeTarget &Target, const FMythicEntityId &Attacker, const MythicCombat::FHitRollKey &Key,
-        UAbilitySystemComponent &ASC, const FMythicGameplayEffectContext &Context, FGameplayTag Status, float Duration, TOptional<float> Gain) {
-    const auto Resistance = MythicCombat::FHitRolls(Key).Roll(MythicCombat::ERollLane::ResistSkillStatus);
-    WithMassSource(Attacker, ASC, Context, nullptr, nullptr, [&](const MythicMassCombat::FAttack &Attack) {
-        Combat.ApplyStatus(Manager, Attack, Target, Status, Duration, Key, Resistance, Gain);
-    });
 }
 
 bool UMythicGameplayAbility::ResolveHitEquipment(FMythicGameplayEffectContext &Context, UAbilitySystemComponent *Source) const {
@@ -464,10 +354,11 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyConfirmedDamage
         TOptional<FMythicHarmScope> LocalHarm;
         const auto *Targets = &ContainerSpec.TargetsHandle;
         FGameplayAbilityTargetDataHandle Revalidated;
+        auto *ActiveHarmScope = FMythicHarmScope::Find(*this);
         if (!ActiveHarmScope || ActiveHarmScope->bApplying) {
             // Blueprint can hold a spec across a roster change. Filter before Dmg.Pre can trigger other effects.
             const AActor *Source = GetAvatarActorFromActorInfo();
-            LocalHarm.Emplace(*this, Source);
+            ActiveHarmScope = &LocalHarm.Emplace(*this, Source);
             const auto Refused = [&](const TWeakObjectPtr<AActor> &Actor) {
                 return !Actor.IsValid() || !FMythicHarmScope::Admit(*this, Source, Actor.Get());
             };
@@ -555,7 +446,7 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyConfirmedDamage
             };
             const auto ApplyMass = [&](const FMythicMassContact &Contact) {
                 if (!bCalculated || !IsValid(SourceASC)) return;
-                const auto Key = ApplyMassContact(Living->MassCombat(), Mass->GetMutableEntityManager(), Contact, Attacker,
+                const auto Key = MythicCombat::ApplyMassContact(Living->MassCombat(), Mass->GetMutableEntityManager(), Contact, Attacker,
                     Reserved, *SourceASC, ContainerSpec.EffectContextHandle, Damage,
                     Application ? &Application->CapturedRelevantAttributes : &LiveCaptures);
                 Reserved = {};
@@ -606,7 +497,8 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
     if (bApplySourceWear && !TryApplySourceDurabilityWear(WeaponWear)) return AllEffects;
 
     TOptional<FMythicHarmScope> LocalHarm;
-    if (!ActiveHarmScope || ActiveHarmScope->bApplying) {
+    const auto *Scope = FMythicHarmScope::Find(*this);
+    if (!Scope || Scope->bApplying) {
         LocalHarm.Emplace(*this, GetAvatarActorFromActorInfo());
     }
     const auto Dispatch = HitResults.IsEmpty() && TargetActors.IsEmpty() ? EDamageDispatch::MassOnly : EDamageDispatch::Immediate;
