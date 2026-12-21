@@ -8,6 +8,8 @@
 #include "GameFramework/Actor.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicGameplayEffectContext.h"
+#include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/Abilities/MythicAbilityActionTypes.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/MythicTags_GAS.h"
@@ -367,8 +369,8 @@ bool FMythicAffixPermanentApplicationRollbackTest::RunTest(const FString &Parame
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicActionAffixEligibilityTest,"Mythic.Itemization.Affixes.ActionEligibilityAndComposition",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
 bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
-    const auto Melee=FGameplayTag::RequestGameplayTag(TEXT("Ability.Action.Reach.Melee"));
-    const auto Ranged=FGameplayTag::RequestGameplayTag(TEXT("Ability.Action.Reach.Ranged"));
+    const FGameplayTag Melee = ACTION_REACH_MELEE;
+    const FGameplayTag Ranged = ACTION_REACH_RANGED;
     const auto Fire=FGameplayTag::RequestGameplayTag(TEXT("Ability.Action.Element.Fire"));
     const auto Power=UMythicAttributeSet_Offense::GetPowerAttribute();
     FMythicActionAffixSnapshot Snapshot; Snapshot.NonEquipmentBases.Add(Power,100);
@@ -383,7 +385,12 @@ bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
     FGameplayTagContainer WholeAbility; WholeAbility.AddTag(Melee); WholeAbility.AddTag(Ranged);
     Add(4,99,FGameplayTagQuery::MakeQuery_MatchAllTags(WholeAbility));
     TMap<FGameplayAttribute,float> MeleeBases,RangedBases;
-    TestTrue(TEXT("melee equipment resolves"),UMythicAffixApplicationComponent::ResolveActionEquipmentBases(Snapshot,Melee.GetSingleTagContainer(),WholeAbility,{},MeleeBases));
+    auto *Weapon = NewObject<UAttackFragment>();
+    FGameplayTagContainer Sweep;
+    Weapon->AppendActionFacets(Sweep);
+    TestTrue(TEXT("The default sweep is melee"), Sweep.HasTagExact(Melee));
+    TestTrue(TEXT("melee equipment resolves"), UMythicAffixApplicationComponent::ResolveActionEquipmentBases(
+        Snapshot, Sweep, WholeAbility, {}, MeleeBases));
     TestTrue(TEXT("ranged equipment resolves"),UMythicAffixApplicationComponent::ResolveActionEquipmentBases(Snapshot,Ranged.GetSingleTagContainer(),WholeAbility,{},RangedBases));
     TestEqual(TEXT("ineligible strongest affixes never suppress melee"),MeleeBases.FindRef(Power),105.0f);
     TestEqual(TEXT("ranged action selects its own strongest eligible affix"),RangedBases.FindRef(Power),109.0f);
@@ -406,6 +413,19 @@ bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
     TestTrue(TEXT("GAS evaluates recomposed ranged base without mutation"),FMythicAbilityActionSource::CaptureStat(ASC,Power,{},RangedBases,RangedValue));
     TestEqual(TEXT("temporary multiplication applies above melee equipment"),MeleeValue,210.0f);
     TestEqual(TEXT("temporary multiplication applies above ranged equipment"),RangedValue,218.0f);
+    FMythicGameplayEffectContext Swing;
+    Swing.HitBases = MakeShared<TMap<FGameplayAttribute, float>>(MeleeBases);
+    FGameplayEffectAttributeCaptureSpec Capture(FGameplayEffectAttributeCaptureDefinition(Power,
+        EGameplayEffectAttributeCaptureSource::Source, false));
+    ASC->CaptureAttributeForGameplayEffect(Capture);
+    float Value = 0.f;
+    TestTrue(TEXT("The sweep evaluates its conditional value"), Swing.Evaluate(Capture, {}, Value));
+    TestEqual(TEXT("The attack uses the same equipped base under the temporary multiplier"), Value, MeleeValue);
+    Swing.HitBases.Reset();
+    TestTrue(TEXT("The next attack can still read the live value"), Swing.Evaluate(Capture, {}, Value));
+    TestEqual(TEXT("No conditional roll carries into the next hit"), Value, 206.f);
+    TestTrue(TEXT("Weapon affixes can affect the base weapon roll"),
+        FMythicAbilityActionSource::CanModifyHit(UMythicAttributeSet_Offense::GetDamagePerHitAttribute()));
     TestEqual(TEXT("live equipment base is untouched"),ASC->GetNumericAttributeBase(Power),103.0f);
     TestEqual(TEXT("live aggregate is untouched"),ASC->GetNumericAttribute(Power),206.0f);
     TestEqual(TEXT("snapshot evaluation emitted no attribute change"),Changes,0);

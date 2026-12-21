@@ -61,12 +61,16 @@ bool FMythicAbilityActionProfile::Validate(TArray<FText>& Errors) const {
 
 
 bool FMythicAbilityActionSource::IsSupportedStat(const FGameplayAttribute& Attribute) {
-    if (!Attribute.IsValid()) return false;
     // Direct weapon projection is deliberately absent from authored ability actions.
     for (const auto& Weapon:{UMythicAttributeSet_Offense::GetDamagePerHitAttribute(),UMythicAttributeSet_Offense::GetBonusSwordDamageAttribute(),
         UMythicAttributeSet_Offense::GetBonusAxeDamageAttribute(),UMythicAttributeSet_Offense::GetBonusDaggerDamageAttribute(),
         UMythicAttributeSet_Offense::GetBonusSickleDamageAttribute(),UMythicAttributeSet_Offense::GetBonusSpearDamageAttribute(),UMythicAttributeSet_Offense::GetBonusHammerDamageAttribute()})
         if (Attribute==Weapon) return false;
+    return CanModifyHit(Attribute);
+}
+
+bool FMythicAbilityActionSource::CanModifyHit(const FGameplayAttribute &Attribute) {
+    if (!Attribute.IsValid()) return false;
     if (GetDefault<UMythicDamageApplication>()->IsSourceAttribute(Attribute) || GetDefault<UMythicDamageCalculation>()->IsSourceAttribute(Attribute)
         || Attribute==UMythicAttributeSet_Offense::GetStatusThresholdReductionAttribute()) return true;
     for (const auto& Row:GetDefault<UMythicCombatSettings>()->StatContributions.Contributions) if (Row.SourceStat==Attribute && Row.TargetAttribute==UMythicAttributeSet_Offense::GetDamagePerHitAttribute()) return true;

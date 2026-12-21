@@ -96,6 +96,7 @@ struct FMythicAbilityActionSource {
     void CaptureSourceAttributes(const UAbilitySystemComponent *ASC,
                                  TConstArrayView<FGameplayEffectAttributeCaptureDefinition> Definitions);
     static bool IsSupportedStat(const FGameplayAttribute& Attribute);
+    static bool CanModifyHit(const FGameplayAttribute &Attribute);
     static bool CaptureStat(UAbilitySystemComponent* ASC,const FGameplayAttribute& Attribute,const FGameplayTagContainer& SourceTags,
         const TMap<FGameplayAttribute,float>& ReplacementBases,float& Out);
     TMap<FGameplayAttribute,float> Stats;

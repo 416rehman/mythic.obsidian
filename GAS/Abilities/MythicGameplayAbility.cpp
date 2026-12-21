@@ -33,6 +33,7 @@
 #include "Physics/PhysicalMaterialWithTags.h"
 #include "Player/MythicPlayerController.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Itemization/Inventory/Fragments/ItemFragment.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
@@ -142,7 +143,7 @@ FMythicDamageContainerSpec UMythicGameplayAbility::MakeDamageContainerSpec(const
     // effect causer. Building a generic ASC context here silently strips the provenance that weapon procs,
     // attribution, combat telemetry, and downstream execution calculations rely on.
     ReturnSpec.EffectContextHandle = MakeEffectContext(CurrentSpecHandle, ActorInfo);
-    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ReturnSpec.EffectContextHandle);
+    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ReturnSpec.EffectContextHandle);
     if (GetCurrentSourceObject() == ActorInfo->AvatarActor.Get() && (!Context || Context->DamageOrigin != GAS_HIT_NATURALATTACK)) {
         if (const auto *Weapon = FMythicNpcCombat::AttackWeapon(GetCurrentSourceObject(), GetClass())) {
             ReturnSpec.EffectContextHandle.AddSourceObject(Weapon);
@@ -175,29 +176,24 @@ FMythicDamageContainerSpec UMythicGameplayAbility::MakeDamageContainerSpec(const
     }
 
 
-    if (const UObject *Src = ReturnSpec.EffectContextHandle.GetSourceObject(); Src && Src != GetCurrentSourceObject()) {
-        if (const UItemFragment *SrcFragment = Cast<UItemFragment>(Src)) {
-            if (UMythicItemInstance *WeaponInst = SrcFragment->GetOwningItemInstance()) {
-                FGameplayTagContainer WeaponClassTags;
-                WeaponInst->AppendTypeTags(WeaponClassTags, ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
-                if (!WeaponClassTags.IsEmpty()) {
-                    if (ReturnSpec.DamageApplicationEffectSpec.IsValid() && ReturnSpec.DamageApplicationEffectSpec.Data.IsValid()) {
-                        ReturnSpec.DamageApplicationEffectSpec.Data->AppendDynamicAssetTags(WeaponClassTags);
-                    }
-                    if (ReturnSpec.DamageCalculationEffectSpec.IsValid() && ReturnSpec.DamageCalculationEffectSpec.Data.IsValid()) {
-                        ReturnSpec.DamageCalculationEffectSpec.Data->AppendDynamicAssetTags(WeaponClassTags);
-                    }
-                }
+    if (Context && !Context->ActionSnapshot) {
+        if (const auto *Attack = Cast<UAttackFragment>(Context->GetSourceObject())) {
+            Attack->AppendActionFacets(Context->ActionFacets);
+            if (const auto *Item = Attack->GetOwningItemInstance()) {
+                Item->AppendTypeTags(Context->ActionFacets, ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
             }
+        } else if (const auto *Skill = Cast<UMythicSkillDefinition>(Context->GetSourceObject())) {
+            Context->ActionFacets.AppendTags(Skill->ClassificationTags);
         }
     }
 
     FGameplayTagContainer ScratchContextTags;
     const FGameplayTagContainer &ContextTags = GetCachedAbilityContextTags(ScratchContextTags);
-    for (FGameplayEffectSpecHandle* Spec : {&ReturnSpec.DamageCalculationEffectSpec,&ReturnSpec.DamageApplicationEffectSpec}) {
-        if (Spec->IsValid()) {
-            Spec->Data->AppendDynamicAssetTags(ContextTags);
-            Spec->Data->CapturedSourceTags.GetSpecTags().AppendTags(ContextTags);
+    for (auto *Spec : {&ReturnSpec.DamageCalculationEffectSpec, &ReturnSpec.DamageApplicationEffectSpec}) {
+        if (!Spec->IsValid()) continue;
+        Spec->Data->AppendDynamicAssetTags(ContextTags);
+        if (Context && !Context->ActionFacets.IsEmpty()) {
+            Spec->Data->AppendDynamicAssetTags(Context->ActionFacets);
         }
     }
     return ReturnSpec;
@@ -294,8 +290,8 @@ void ApplyWeaponContact(MythicMassCombat::FCombat &Combat, FMassEntityManager &M
         Evaluation.SourceTags = &Tags;
         Evaluation.TargetTags = &TargetTags;
         float Value = 0.f;
-        if (Capture && Capture->AttemptCalculateAttributeMagnitude(Evaluation, Value)) return Value;
-        return Attribute.IsValid() && ASC.HasAttributeSetForAttribute(Attribute) ? ASC.GetNumericAttribute(Attribute) : 0.f;
+        if (Capture && Context->Evaluate(*Capture, Evaluation, Value)) return Value;
+        return Context->ReadSource(ASC, Attribute, Evaluation, Value) ? Value : 0.f;
     };
     MythicMassCombat::FAttack Attack{Attacker, Avatar->GetActorLocation(), Tags, Spec.GetDynamicAssetTags(),
         Spec.CapturedSourceTags.GetSpecTags(), Context->DamageOrigin, Read};
@@ -338,12 +334,21 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyConfirmedDamage
     bool bCalculated = false;
     MythicCombat::FHitRollKey Reserved;
     const auto Calculate = [&](AActor *Primary) {
-        FMythicGameplayEffectContext *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContainerSpec.EffectContextHandle);
+        auto *Source = GetAbilitySystemComponentFromActorInfo();
+        auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContainerSpec.EffectContextHandle);
         if (Context) {
+            if (!Context->ActionSnapshot && Source && Source->GetOwner()) {
+                const auto *Affixes = Source->GetOwner()->FindComponentByClass<UMythicAffixApplicationComponent>();
+                if (!Affixes) {
+                    Context->HitBases.Reset();
+                } else if (!Affixes->ResolveHitBases(Context->ActionFacets, GetAssetTags(), Context->HitBases)) {
+                    UE_LOG(Myth, Error, TEXT("Unable to evaluate equipped rolls for %s"), *GetName());
+                    return false;
+                }
+            }
             Context->SourceRolls = Reserved.IsValid() ? Reserved : MythicCombat::ReserveHit(GetAvatarActorFromActorInfo(), Primary);
             Context->HitRolls = {};
         }
-        auto *Source = GetAbilitySystemComponentFromActorInfo();
         const auto &Calculation = ContainerSpec.DamageCalculationEffectSpec;
         if (Calculation.IsValid()) {
             AllEffects.Push(Source && UMythicDamageCalculation::TryResolveSource(*Source, Calculation)
@@ -367,7 +372,6 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyConfirmedDamage
                 if (FallbackSpec.IsValid()) {
                     if (!SpecTags.IsEmpty()) {
                         FallbackSpec.Data->AppendDynamicAssetTags(SpecTags);
-                        FallbackSpec.Data->CapturedSourceTags.GetSpecTags().AppendTags(SpecTags);
                     }
                     AllEffects.Push(K2_ApplyGameplayEffectSpecToOwner(FallbackSpec));
                 }

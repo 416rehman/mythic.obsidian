@@ -25,6 +25,7 @@ class UMythicAttributeSet_Life;
 class UGameplayAbility;
 class UMythicStatusEffectDefinition;
 struct FGameplayEventData;
+struct FGameplayEffectCustomExecutionParameters;
 namespace MythicMassCombat { struct FAttack; struct FReceipt; }
 
 struct FMythicTerminalKill {
@@ -105,6 +106,16 @@ struct FMythicGameplayEffectContext : public FGameplayEffectContext {
     UPROPERTY() FGameplayTagContainer ActionFacets;
     /** Authoritative work budget and snapshot never travel to clients. */
     TSharedPtr<const FMythicAbilityActionSnapshot> ActionSnapshot;
+
+    // A sweep shares its equipment bases. Each target still evaluates its own conditional modifiers.
+    TSharedPtr<const TMap<FGameplayAttribute, float>> HitBases;
+    bool Evaluate(const FGameplayEffectAttributeCaptureSpec &Capture,
+        const FAggregatorEvaluateParameters &Evaluation, float &Value) const;
+    bool Evaluate(const FGameplayEffectCustomExecutionParameters &Execution, const FGameplayEffectAttributeCaptureDefinition &Capture,
+        const FAggregatorEvaluateParameters &Evaluation, float &Value) const;
+    bool ReadSource(UAbilitySystemComponent &Source, const FGameplayAttribute &Attribute,
+        const FAggregatorEvaluateParameters &Evaluation, float &Value) const;
+
     // Authority only. A pooled causer's address can represent a different NPC on the next pulse.
     FMythicEntityId StatusSource;
     FMythicEntityId MassTarget;
@@ -231,6 +242,8 @@ protected:
     TWeakObjectPtr<const UObject> AbilitySourceObject;
 
 private:
+    const float *FindHitBase(const FGameplayEffectAttributeCaptureDefinition &Capture) const;
+
     friend class UMythicAttributeSet_Life;
     friend struct FMythicGameplayEffectContextIrisWire;
     const FMythicTerminalKill *TerminalKill = nullptr;

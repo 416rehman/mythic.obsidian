@@ -75,6 +75,10 @@ struct FAttackConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attack",
               meta = (ToolTip = "Attack montage whose standalone sections are uniformly selected variants with one or more authorized temporal hit samples and one damage budget per section. Its global Rate Scale must be exactly 1.0; GAS AttackSpeed owns all runtime cadence scaling."))
     TObjectPtr<UAnimMontage> AttackMontage = nullptr;
+
+    /** Tags seen by affixes and impact rules. A weapon sweep defaults to melee reach. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attack", meta = (Categories = "Ability.Action"))
+    FGameplayTagContainer ActionFacets;
 };
 
 /** Instanced weapon fragment that grants the canonical attack ability and validates its montage contract. */
@@ -86,6 +90,7 @@ public:
     UAttackFragment();
     bool IsSecondaryAttack() const;
     FGameplayTag GetCanonicalInputTag() const;
+    void AppendActionFacets(FGameplayTagContainer &Out) const;
     static const UAttackFragment* FindPrimaryOnItem(const UMythicItemInstance* Item);
     static const UAttackFragment* FindPrimaryOnDefinition(const UItemDefinition* Definition);
     float GetDeathImpactScale() const {

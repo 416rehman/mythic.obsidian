@@ -19,6 +19,12 @@
 UAttackFragment::UAttackFragment() { InputTag=INPUT_ACTION_ATTACK; }
 bool UAttackFragment::IsSecondaryAttack() const { return IsA<UWeaponSecondaryAttackFragment>(); }
 FGameplayTag UAttackFragment::GetCanonicalInputTag() const { return IsSecondaryAttack()?INPUT_ACTION_ATTACK_ALT:INPUT_ACTION_ATTACK; }
+
+void UAttackFragment::AppendActionFacets(FGameplayTagContainer &Out) const {
+    Out.AppendTags(AttackConfig.ActionFacets);
+    if (!AttackConfig.ActionFacets.HasTag(ACTION_REACH)) Out.AddTag(ACTION_REACH_MELEE);
+}
+
 const UAttackFragment* UAttackFragment::FindPrimaryOnItem(const UMythicItemInstance* Item) {
     const UAttackFragment* Found=nullptr;
     if (Item) for (const auto& Fragment:Item->GetFragmentsView()) if (const auto* Attack=Cast<UAttackFragment>(Fragment); Attack && !Attack->IsSecondaryAttack()) {

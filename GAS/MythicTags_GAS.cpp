@@ -42,6 +42,9 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_BUFF_GAMEPLAY_GAMBIT, "GAS.Buff.Gameplay.Gamb
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_ABILITY_HEAL, "GAS.Ability.Heal", "The entity heals another entity");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_ABILITY_TYPE_SKILL, "GAS.Ability.Type.Skill", "Marks an outgoing hit as delivered by a skill");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(ACTION_REACH, "Ability.Action.Reach", "Delivery range used by action rules");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(ACTION_REACH_MELEE, "Ability.Action.Reach.Melee", "Contact within melee reach");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(ACTION_REACH_RANGED, "Ability.Action.Reach.Ranged", "Contact at range");
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_SETBYCALLER_GENERIC, "SetByCaller.Generic", "Generic SetByCaller tag to use when no other tag is appropriate");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_SETBYCALLER_DAMAGE, "SetByCaller.Damage", "Used by effects that deal damage");

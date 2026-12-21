@@ -2,6 +2,8 @@
 #include "GAS/MythicTags_GAS.h"
 
 #include "Abilities/GameplayAbility.h"
+#include "AbilitySystemComponent.h"
+#include "GameplayEffectExecutionCalculation.h"
 #include "AI/NPCs/MythicNpcCombat.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "World/Entity/MythicCurrencyResolver.h"
@@ -99,6 +101,41 @@ FMythicGameplayEffectContext *FMythicGameplayEffectContext::ExtractEffectContext
     }
 
     return nullptr;
+}
+
+const float *FMythicGameplayEffectContext::FindHitBase(const FGameplayEffectAttributeCaptureDefinition &Capture) const {
+    return HitBases && Capture.AttributeSource == EGameplayEffectAttributeCaptureSource::Source
+        ? HitBases->Find(Capture.AttributeToCapture) : nullptr;
+}
+
+bool FMythicGameplayEffectContext::Evaluate(const FGameplayEffectAttributeCaptureSpec &Capture,
+        const FAggregatorEvaluateParameters &Evaluation, float &Value) const {
+    if (const float *Base = FindHitBase(Capture.GetBackingDefinition())) {
+        return Capture.AttemptCalculateAttributeMagnitudeWithBase(Evaluation, *Base, Value);
+    }
+    return Capture.AttemptCalculateAttributeMagnitude(Evaluation, Value);
+}
+
+bool FMythicGameplayEffectContext::Evaluate(const FGameplayEffectCustomExecutionParameters &Execution,
+        const FGameplayEffectAttributeCaptureDefinition &Capture, const FAggregatorEvaluateParameters &Evaluation, float &Value) const {
+    if (const float *Base = FindHitBase(Capture)) {
+        return Execution.AttemptCalculateCapturedAttributeMagnitudeWithBase(Capture, Evaluation, *Base, Value);
+    }
+    return Execution.AttemptCalculateCapturedAttributeMagnitude(Capture, Evaluation, Value);
+}
+
+bool FMythicGameplayEffectContext::ReadSource(UAbilitySystemComponent &Source, const FGameplayAttribute &Attribute,
+        const FAggregatorEvaluateParameters &Evaluation, float &Value) const {
+    if (!Attribute.IsValid() || !Source.HasAttributeSetForAttribute(Attribute)) return false;
+    const float *Base = HitBases ? HitBases->Find(Attribute) : nullptr;
+    if (!Base) {
+        Value = Source.GetNumericAttribute(Attribute);
+        return true;
+    }
+    FGameplayEffectAttributeCaptureSpec Capture(FGameplayEffectAttributeCaptureDefinition(
+        Attribute, EGameplayEffectAttributeCaptureSource::Source, false));
+    Source.CaptureAttributeForGameplayEffect(Capture);
+    return Capture.AttemptCalculateAttributeMagnitudeWithBase(Evaluation, *Base, Value);
 }
 
 void FMythicGameplayEffectContext::SetAbilitySource(const IMythicAbilitySourceInterface *InObject, float InSourceLevel) {
@@ -397,6 +434,7 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
         TerminalKill = nullptr;
         TerminalKillEvent = nullptr;
         bDamagePreDispatched = false;
+        HitBases.Reset();
         ActionSnapshot.Reset(); ActionShare=1; ResolvedDamage={};
         OwnedShieldAbsorption.Reset(); ResolvedHealing={};
         AddInstigator(Instigator.Get(), EffectCauser.Get());

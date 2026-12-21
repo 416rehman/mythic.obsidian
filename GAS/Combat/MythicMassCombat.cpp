@@ -12,6 +12,7 @@
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
+#include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "GAS/Abilities/MythicNpcStrikeAbility.h"
 #include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
@@ -423,10 +424,10 @@ struct FProfile {
         return Out.MaxHealth > 0.f && Out.Shield.Value >= 0.f && Values[Armor].Current >= 0.f && Values[Incoming].Current >= 0.f;
     }
 
-    bool ApplyAction(FCombatant &Row, const FGameplayTagContainer &Facets) {
+    bool ApplyAction(FCombatant &Row, const FGameplayTagContainer &Facets, const FGameplayTagContainer &WeaponTags) {
         if (!Row.Gear || !Row.Gear->bHasActions) return true;
         TMap<FGameplayAttribute, float> Bases;
-        if (!UMythicAffixApplicationComponent::ResolveActionEquipmentBases(Row.Gear->Stats, Row.Gear->WeaponTags,
+        if (!UMythicAffixApplicationComponent::ResolveActionEquipmentBases(Row.Gear->Stats, WeaponTags,
                 Facets, Row.Tags, Bases) || !Begin(Row, Row.Attributes)) return false;
         for (const auto &Pair : Bases) {
             const auto *Slot = Slots.Find(Pair.Key);
@@ -786,9 +787,9 @@ bool FCombat::Start(FMassEntityManager &Manager, FMassEntityHandle Entity, const
         Variant = Choice.RandHelper(Montage->GetNumSections());
         Strike.Weapon = Gear.WeaponId;
         Strike.Section = Montage->GetSectionName(Variant);
-        const auto &Facets = Body.Attack.GetDefaultObject()->GetAssetTags();
+        const auto &Facets = Weapon->AttackConfig.TriggerAbility.GetDefaultObject()->GetAssetTags();
         Action = BindWeapon(*Weapon, Variant, Facets);
-        if (Action == INDEX_NONE || !Attacking->Profile->ApplyAction(*Attacking, Facets)) return false;
+        if (Action == INDEX_NONE || !Attacking->Profile->ApplyAction(*Attacking, Facets, Gear.WeaponTags)) return false;
         const auto *Settings = GetDefault<UMythicCombatSettings>();
         Rate = UMythicGameplayAbility::ComputeAttackSpeedPlayRate(Attacking->Read(FOffense::GetAttackSpeedAttribute()),
             Settings->MinAttackSpeedPlayRate, Settings->MaxAttackSpeedPlayRate);
@@ -849,7 +850,7 @@ void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double
     if (!Strike.Victim.Resolve(World, Bounds)) return;
     auto *Player = Strike.Victim.GetActor();
     FGameplayTagContainer WeaponTags;
-    bool bSecondary = false;
+    const UMythicWeaponAttackAbility *WeaponAbility = nullptr;
     if (!Strike.Weapon.IsValid()) {
         if (!FMythicStrikeTarget::NaturalContact(Frame, Bounds, Strike.Reach, Touch)
             || !FMythicCombatQueryResolver::HasLineOfSight(World, Frame.GetLocation(), Touch.ImpactPoint, nullptr, Player)) return;
@@ -875,18 +876,21 @@ void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double
         if (!Active || Active->Handle != Strike.Handle) return;
         Active->NextSample = INDEX_NONE;
         WeaponTags = Gear->WeaponTags;
-        bSecondary = Weapon->IsSecondaryAttack();
+        WeaponAbility = Weapon->AttackConfig.TriggerAbility.GetDefaultObject();
         Gear->Wear(true, GetDefault<UMythicCombatSettings>()->WeaponWearPerHit);
     }
     ON_SCOPE_EXIT { Attacking->Gear.Reset(); Defending->Gear.Reset(); };
     if (!Read(Manager, Strike.Attacker, Now, *Attacking)) return;
     auto &Body = *Attacking;
     const auto ReadStat = [&](const FGameplayAttribute &Key, const FGameplayTagContainer &) { return Body.Read(Key); };
-    const auto &Facets = Body.Kind->Body.Attack.GetDefaultObject()->GetAssetTags();
-    if (Strike.Weapon.IsValid() && !Body.Profile->ApplyAction(Body, Facets)) return;
-    const auto Origin = Strike.Weapon.IsValid() ? GAS_HIT_DIRECTWEAPON.GetTag() : GAS_HIT_NATURALATTACK.GetTag();
-    FAttack Attack{Body.Key.Id, Body.Transform.GetLocation(), Body.Tags, WeaponTags, Facets, Origin, ReadStat};
-    Attack.bSecondary = bSecondary;
+    const auto *Ability = WeaponAbility ? static_cast<const UMythicGameplayAbility *>(WeaponAbility)
+        : Body.Kind->Body.Attack.GetDefaultObject();
+    const auto &Facets = Ability->GetAssetTags();
+    if (WeaponAbility && !Body.Profile->ApplyAction(Body, Facets, WeaponTags)) return;
+    const auto Origin = WeaponAbility ? GAS_HIT_DIRECTWEAPON.GetTag() : GAS_HIT_NATURALATTACK.GetTag();
+    if (WeaponAbility) WeaponTags.AppendTags(Facets);
+    FAttack Attack{Body.Key.Id, Body.Transform.GetLocation(), Body.Tags, WeaponTags,
+        WeaponAbility ? WeaponTags : Facets, Origin, ReadStat};
     Attack.Control = Body.Control(GAS_DEBUFF_WEAKENED, false, GetDefault<UMythicCombatSettings>()->WeakenedDamagePenalty);
     const auto Hit = Touch.ToHitResult(Frame.GetLocation());
     if (Player) {

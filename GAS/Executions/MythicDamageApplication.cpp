@@ -837,7 +837,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         if (ActionSource && Capture.AttributeSource==EGameplayEffectAttributeCaptureSource::Source) {
             return ActionSource->EvaluateStat(Capture.AttributeToCapture, *Evaluation.SourceTags, Evaluation.TargetTags, Out);
         }
-        return ExecutionParams.AttemptCalculateCapturedAttributeMagnitude(Capture,Evaluation,Out);
+        return MythicContext->Evaluate(ExecutionParams, Capture, Evaluation, Out);
     };
 
     const UWorld *World = TargetASC->GetWorld();
@@ -908,9 +908,8 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
                         return Value;
                     }
                 }
-                return Attribute.IsValid()
-                    && SourceASC->HasAttributeSetForAttribute(Attribute)
-                    ? SourceASC->GetNumericAttribute(Attribute) : 0.0f;
+                float Value = 0.f;
+                return MythicContext->ReadSource(*SourceASC, Attribute, EvaluateParameters, Value) ? Value : 0.f;
             },
             WeaponDamage)) {
         MarkDamageExecutionAborted(OutExecutionOutput);

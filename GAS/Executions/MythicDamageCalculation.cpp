@@ -130,7 +130,7 @@ bool UMythicDamageCalculation::ResolveLiveSource(UAbilitySystemComponent &Source
         FGameplayEffectAttributeCaptureSpec CaptureSpec(Capture);
         Source.CaptureAttributeForGameplayEffect(CaptureSpec);
         float Chance = 0.0f;
-        CaptureSpec.AttemptCalculateAttributeMagnitude(Evaluation, Chance);
+        Context.Evaluate(CaptureSpec, Evaluation, Chance);
         return Chance;
     });
     return true;
@@ -168,7 +168,7 @@ void UMythicDamageCalculation::ResolveIntents(const FGameplayEffectCustomExecuti
     Evaluation.TargetTags = TargetTags;
     ResolveCapturedAttributes(*MythicContext, Procs, [&](const auto &Capture) {
         float Chance = 0.f;
-        ExecutionParams.AttemptCalculateCapturedAttributeMagnitude(Capture, Evaluation, Chance);
+        MythicContext->Evaluate(ExecutionParams, Capture, Evaluation, Chance);
         return Chance;
     });
 }

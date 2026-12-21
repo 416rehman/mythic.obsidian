@@ -779,7 +779,7 @@ bool FMythicAppliedAffixState::Resolve(const UMythicItemizationDataRegistrySubsy
             && FMath::IsNearlyZero(Snapshot.Magnitude))) {
         return false;
     }
-    if (Definition->Application.Scope==EMythicAffixApplicationScope::Action && !FMythicAbilityActionSource::IsSupportedStat(Stat->Attribute)) return false;
+    if (Definition->Application.Scope==EMythicAffixApplicationScope::Action && !FMythicAbilityActionSource::CanModifyHit(Stat->Attribute)) return false;
     TargetStatTag = Stat->StatTag;
     TargetAttribute = Stat->Attribute;
     Application = Definition->Application;
@@ -1267,10 +1267,12 @@ void UMythicAffixApplicationComponent::RebuildIndexes() {
     RollGuidsByStat.Reset();
     ActiveRollGuids.Reset();
     SuppressedRollGuids.Reset();
+    bHasActionRolls = false;
 
     for (const TPair<FGuid, FMythicAppliedAffixState> &Pair : Ledger) {
         const FGuid RollGuid = Pair.Key;
         const FMythicAppliedAffixState &State = Pair.Value;
+        bHasActionRolls |= State.Application.Scope == EMythicAffixApplicationScope::Action;
         RollGuidsBySourceItem.Add(State.SourceItemGuid, RollGuid);
         if (State.StackingGroup.IsValid()) {
             RollGuidsByStackingGroup.Add(State.StackingGroup, RollGuid);
@@ -1319,23 +1321,53 @@ double UMythicAffixApplicationComponent::GetNormalizedContributionDelta(
     }
 }
 
-bool UMythicAffixApplicationComponent::CaptureActionAffixState(FMythicActionAffixSnapshot& Out) const {
-    Out={};
-    if (!HasServerAuthority() || !AbilitySystemComponent || bApplicationQuarantined || bReconciliationInProgress || bAuthoritativeEnumerationInProgress) return false;
-    Out.Candidates=Ledger;
-    for (auto& Pair:Out.Candidates) {
-        auto& Candidate=Pair.Value; Candidate.SourceItem.Reset();
-        if (Out.NonEquipmentBases.Contains(Candidate.TargetAttribute)) continue;
-        if (!Candidate.TargetAttribute.IsValid() || !AbilitySystemComponent->HasAttributeSetForAttribute(Candidate.TargetAttribute)) { Out={}; return false; }
-        float NonEquipment=0,Equipment=0;
-        const float ActualBase=AbilitySystemComponent->GetNumericAttributeBase(Candidate.TargetAttribute);
-        if (GetPermanentStatLayerValues(Candidate.TargetAttribute,NonEquipment,Equipment)) {
-            const float Tolerance=UE_KINDA_SMALL_NUMBER*FMath::Max3(1.0f,FMath::Abs(ActualBase),FMath::Abs(Equipment));
-            if (!FMath::IsFinite(ActualBase) || !FMath::IsNearlyEqual(ActualBase,Equipment,Tolerance)) { Out={}; return false; }
-        } else NonEquipment=ActualBase;
-        if (!FMath::IsFinite(NonEquipment)) { Out={}; return false; }
-        Out.NonEquipmentBases.Add(Candidate.TargetAttribute,NonEquipment);
+bool UMythicAffixApplicationComponent::CaptureNonEquipmentBases(TMap<FGameplayAttribute, float> &Bases) const {
+    Bases.Reset();
+    if (!HasServerAuthority() || !AbilitySystemComponent || bApplicationQuarantined
+        || bReconciliationInProgress || bAuthoritativeEnumerationInProgress) return false;
+    for (const auto &Pair : Ledger) {
+        const auto &Attribute = Pair.Value.TargetAttribute;
+        if (Bases.Contains(Attribute)) continue;
+        if (!Attribute.IsValid() || !AbilitySystemComponent->HasAttributeSetForAttribute(Attribute)) return false;
+        const float Actual = AbilitySystemComponent->GetNumericAttributeBase(Attribute);
+        if (!FMath::IsFinite(Actual)) return false;
+        float BeforeGear = Actual;
+        float WithGear = 0.f;
+        if (GetPermanentStatLayerValues(Attribute, BeforeGear, WithGear)) {
+            const float Tolerance = UE_KINDA_SMALL_NUMBER * FMath::Max3(1.f, FMath::Abs(Actual), FMath::Abs(WithGear));
+            if (!FMath::IsNearlyEqual(Actual, WithGear, Tolerance)) return false;
+        }
+        if (!FMath::IsFinite(BeforeGear)) return false;
+        Bases.Add(Attribute, BeforeGear);
     }
+    return true;
+}
+
+bool UMythicAffixApplicationComponent::CaptureActionAffixState(FMythicActionAffixSnapshot &Out) const {
+    if (!CaptureNonEquipmentBases(Out.NonEquipmentBases)) {
+        Out = {};
+        return false;
+    }
+    Out.Candidates = Ledger;
+    for (auto &Pair : Out.Candidates) Pair.Value.SourceItem.Reset();
+    return true;
+}
+
+bool UMythicAffixApplicationComponent::ResolveHitBases(const FGameplayTagContainer &Action,
+        const FGameplayTagContainer &Ability, TSharedPtr<const TMap<FGameplayAttribute, float>> &Out) const {
+    Out.Reset();
+    if (!bHasActionRolls) return true;
+    if (!AbilitySystemComponent) return false;
+    TSet<FGuid> Winners;
+    if (!SelectActionRolls(Ledger, Action, Ability, AbilitySystemComponent->GetOwnedGameplayTags(), Winners)) return false;
+    if (Winners.Num() == ActiveRollGuids.Num() && Winners.Includes(ActiveRollGuids)) return true;
+    TMap<FGameplayAttribute, float> BeforeGear;
+    TMap<FGameplayAttribute, float> Bases;
+    if (!CaptureNonEquipmentBases(BeforeGear) || !FMythicActionAffixSnapshot::Compose(Ledger, BeforeGear, Winners, Bases)) return false;
+    for (auto It = Bases.CreateIterator(); It; ++It) {
+        if (It.Value() == AbilitySystemComponent->GetNumericAttributeBase(It.Key())) It.RemoveCurrent();
+    }
+    if (!Bases.IsEmpty()) Out = MakeShared<TMap<FGameplayAttribute, float>>(MoveTemp(Bases));
     return true;
 }
 
@@ -1351,11 +1383,16 @@ bool UMythicAffixApplicationComponent::ResolveActionEquipmentBases(const FMythic
 }
 
 bool FMythicActionAffixSnapshot::Compose(const TSet<FGuid> &Winners, TMap<FGameplayAttribute, float> &OutBases) const {
+    return Compose(Candidates, NonEquipmentBases, Winners, OutBases);
+}
+
+bool FMythicActionAffixSnapshot::Compose(const TMap<FGuid, FMythicAppliedAffixState> &Rolls,
+        const TMap<FGameplayAttribute, float> &Bases, const TSet<FGuid> &Winners, TMap<FGameplayAttribute, float> &OutBases) {
     OutBases.Reset();
     TMap<FGameplayAttribute, TArray<FMythicPermanentStatContribution>> Contributions;
     for (const auto &Winner : Winners) {
-        const auto &Candidate = Candidates.FindChecked(Winner);
-        if (!Candidate.TargetAttribute.IsValid() || !NonEquipmentBases.Contains(Candidate.TargetAttribute)) return false;
+        const auto &Candidate = Rolls.FindChecked(Winner);
+        if (!Candidate.TargetAttribute.IsValid() || !Bases.Contains(Candidate.TargetAttribute)) return false;
         FMythicPermanentStatContribution Contribution;
         Contribution.SourceGuid = Candidate.RollGuid;
         Contribution.Attribute = Candidate.TargetAttribute;
@@ -1363,11 +1400,15 @@ bool FMythicActionAffixSnapshot::Compose(const TSet<FGuid> &Winners, TMap<FGamep
         Contribution.Magnitude = Candidate.Magnitude;
         Contributions.FindOrAdd(Candidate.TargetAttribute).Add(Contribution);
     }
-    for (const auto& Base:NonEquipmentBases) {
-        float Resolved=0; const auto* Rows=Contributions.Find(Base.Key);
-        const TArray<FMythicPermanentStatContribution> Empty;
-        if (!FMythicPermanentStatLedger::Compose(Base.Value,Rows ? *Rows : Empty,Resolved)) { OutBases.Reset(); return false; }
-        OutBases.Add(Base.Key,Resolved);
+    const TArray<FMythicPermanentStatContribution> Empty;
+    for (const auto &Base : Bases) {
+        float Resolved = 0.f;
+        const auto *Rows = Contributions.Find(Base.Key);
+        if (!FMythicPermanentStatLedger::Compose(Base.Value, Rows ? *Rows : Empty, Resolved)) {
+            OutBases.Reset();
+            return false;
+        }
+        OutBases.Add(Base.Key, Resolved);
     }
     return true;
 }

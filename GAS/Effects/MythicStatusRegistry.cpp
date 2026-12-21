@@ -352,13 +352,20 @@ public:
         if (Source && Source->ActionSnapshot && Source->ActionSnapshot->Source) {
             Snapshot = Source->ActionSnapshot->Source.Get();
             SourceTags = &Snapshot->GetEvaluationTags(Source->ActionFacets, Scratch);
-            if (const FHitResult *Hit = Context.GetHitResult()) {
-                if (const auto *Target = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Hit->GetActor())) {
+        } else if (Instigator) {
+            ASC = ResolvedASC ? ResolvedASC : UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Instigator);
+            if (Source && Source->HitBases && ASC && Source->GetInstigatorAbilitySystemComponent() == ASC) {
+                Hit = Source;
+                Scratch = ASC->GetOwnedGameplayTags();
+                Scratch.AppendTags(Source->ActionFacets);
+            }
+        }
+        if (Snapshot || Hit) {
+            if (const auto *Trace = Context.GetHitResult()) {
+                if (const auto *Target = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Trace->GetActor())) {
                     TargetTags = &Target->GetOwnedGameplayTags();
                 }
             }
-        } else if (Instigator) {
-            ASC = ResolvedASC ? ResolvedASC : UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Instigator);
         }
     }
 
@@ -371,6 +378,12 @@ public:
         }
         if (Snapshot) {
             return Snapshot->EvaluateStat(Attribute, *SourceTags, TargetTags, OutRaw);
+        }
+        if (Hit) {
+            FAggregatorEvaluateParameters Evaluation;
+            Evaluation.SourceTags = &Scratch;
+            Evaluation.TargetTags = TargetTags;
+            return Hit->ReadSource(*Hit->GetInstigatorAbilitySystemComponent(), Attribute, Evaluation, OutRaw);
         }
         // A missing multiplier must leave a hazard's authored roll intact.
         if (!ASC || !Attribute.IsValid() || !ASC->HasAttributeSetForAttribute(Attribute)) {
@@ -412,6 +425,7 @@ public:
 
 private:
     const FMythicStrikeStats *Stats = nullptr;
+    const FMythicGameplayEffectContext *Hit = nullptr;
     const UAbilitySystemComponent *ASC = nullptr;
     const FMythicAbilityActionSource *Snapshot = nullptr;
     FGameplayTagContainer Scratch;

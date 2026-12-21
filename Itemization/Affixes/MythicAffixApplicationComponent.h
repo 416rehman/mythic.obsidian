@@ -91,6 +91,8 @@ struct FMythicActionAffixSnapshot {
     TMap<FGameplayAttribute,float> NonEquipmentBases;
 
     static bool SelectPermanent(const TMap<FGuid, FMythicAppliedAffixState> &Rolls, TSet<FGuid> &Winners);
+    static bool Compose(const TMap<FGuid, FMythicAppliedAffixState> &Rolls, const TMap<FGameplayAttribute, float> &Bases,
+        const TSet<FGuid> &Winners, TMap<FGameplayAttribute, float> &OutBases);
     bool Compose(const TSet<FGuid> &Winners, TMap<FGameplayAttribute, float> &OutBases) const;
 };
 
@@ -117,6 +119,8 @@ class MYTHIC_API UMythicAffixApplicationComponent : public UActorComponent {
 public:
     UMythicAffixApplicationComponent();
     bool CaptureActionAffixState(FMythicActionAffixSnapshot& Out) const;
+    bool ResolveHitBases(const FGameplayTagContainer &Action, const FGameplayTagContainer &Ability,
+        TSharedPtr<const TMap<FGameplayAttribute, float>> &Out) const;
     static bool SelectActionRolls(const TMap<FGuid, FMythicAppliedAffixState> &Candidates,
         const FGameplayTagContainer &ActionFacets, const FGameplayTagContainer &AbilityFacets,
         const FGameplayTagContainer &SourceState, TSet<FGuid> &Winners);
@@ -271,6 +275,8 @@ private:
     UFUNCTION()
     void OnRep_PermanentStatLayer();
 
+    bool CaptureNonEquipmentBases(TMap<FGameplayAttribute, float> &Bases) const;
+
     static bool SnapshotsEquivalent(const FRolledAffix &A, const FRolledAffix &B);
     static double GetNormalizedContributionDelta(const FMythicAppliedAffixState &Candidate);
 
@@ -292,6 +298,7 @@ private:
     TMultiMap<FGameplayTag, FGuid> RollGuidsByStat;
     TSet<FGuid> ActiveRollGuids;
     TSet<FGuid> SuppressedRollGuids;
+    bool bHasActionRolls = false;
     TSet<FGuid> AuthoritativeDataQuarantinedSourceItemGuids;
     TSet<FGuid> FatalQuarantinedSourceItemGuids;
     TSet<FPrimaryAssetId> PendingProfileClosures;

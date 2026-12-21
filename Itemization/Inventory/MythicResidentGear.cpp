@@ -4,7 +4,8 @@
 #include "Engine/World.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Replication/MythicNpcReplication.h"
-#include "Itemization/Inventory/ItemDefinition.h"
+#include "GAS/Abilities/MythicWeaponAttackAbility.h"
+#include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "GAS/Combat/MythicCombatOutcomes.h"
 #include "GAS/Abilities/MythicGA_Triggered.h"
@@ -30,25 +31,23 @@ bool FMythicResidentGear::ReadItem(UMythicItemInstance &Item, const FMythicInven
         const UMythicItemizationDataRegistrySubsystem &Definitions) {
     if (!Slot.AppliesEquipmentEffects()) return true;
     const auto Id = Item.GetItemInstanceGuid();
+    const bool bMainHand = Slot.SlotDefinition->SlotType == EInventorySlotType::MainHand;
+    const auto *Attack = UAttackFragment::FindPrimaryOnItem(&Item);
     if (const auto *Part = Item.GetFragment<UDurabilityFragment>()) {
         if (Part->IsBroken()) return true;
-        if (Part->GetMaxDurability() > 0) {
-            const auto *Attack = Item.GetFragment<UAttackFragment>();
-            if (!Attack || Slot.SlotDefinition->SlotType == EInventorySlotType::MainHand) {
-                const int32 Current = Part->GetCurrentDurability();
-                Durability.Add({Id, SavedIndex, Current, Current, Attack != nullptr});
-            }
+        if (Part->GetMaxDurability() > 0 && (!Attack || bMainHand)) {
+            const int32 Current = Part->GetCurrentDurability();
+            Durability.Add({Id, SavedIndex, Current, Current, Attack != nullptr});
         }
     }
-    if (Slot.SlotDefinition->SlotType == EInventorySlotType::MainHand) {
-        if (const auto *Attack = Item.GetFragment<UAttackFragment>()) {
-            const auto *Template = UItemDefinition::GetFragment<UAttackFragment>(Item.GetItemDefinition());
-            if (Template && Template->AttackConfig.AttackMontage == Attack->AttackConfig.AttackMontage
-                && Template->IsSecondaryAttack() == Attack->IsSecondaryAttack() && Template->ResolveRuntimeAttackContract()) {
-                Weapon = Template;
-                WeaponId = Id;
-                Item.AppendTypeTags(WeaponTags, ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
-            }
+    if (bMainHand && Attack) {
+        const auto *Template = UAttackFragment::FindPrimaryOnDefinition(Item.GetItemDefinition());
+        if (Template && Template->AttackConfig.TriggerAbility && MythicWeaponAction::MatchesDefinition(Attack)
+            && Template->ResolveRuntimeAttackContract()) {
+            Weapon = Template;
+            WeaponId = Id;
+            Item.AppendTypeTags(WeaponTags, ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
+            Template->AppendActionFacets(WeaponTags);
         }
     }
     if (const auto *Fragment = Item.GetFragment<UTalentFragment>()) {

@@ -589,7 +589,7 @@ bool FMythicAffixCompiler::ValidateDefinitionAuthoring(
     const UMythicStatDefinition *Stat = StatRegistry.FindStat(
         Definition.TargetStat.GetPrimaryAssetId());
     bValid &= Stat && Stat->bCanBeAffixTarget && Stat->Attribute.IsValid();
-    if (Stat && Definition.Application.Scope==EMythicAffixApplicationScope::Action) bValid &= FMythicAbilityActionSource::IsSupportedStat(Stat->Attribute);
+    if (Stat && Definition.Application.Scope==EMythicAffixApplicationScope::Action) bValid &= FMythicAbilityActionSource::CanModifyHit(Stat->Attribute);
     bValid &= Definition.StackingRule == EMythicAffixStackingRule::StackAll
         || Definition.GetEffectiveStackingGroup().IsValid();
     if (Stat && (Definition.StackingRule == EMythicAffixStackingRule::HighestPerItem
