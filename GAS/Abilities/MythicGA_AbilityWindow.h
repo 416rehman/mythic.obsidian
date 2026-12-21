@@ -239,7 +239,9 @@ private:
     struct FActionGroup {
         FGuid Activation;
         FMythicAbilityActionProfile Profile;
-        FGameplayEffectSpecHandle Application;
+        FMythicMassDamageSource Damage;
+        FGameplayEffectSpecHandle ActorApplication;
+        int32 Level = INDEX_NONE;
         FGameplayEffectContextHandle Context;
         TArray<TSet<FMythicAbilityRecipient>> ClaimedTargets;
         bool bStatusIntent = false;

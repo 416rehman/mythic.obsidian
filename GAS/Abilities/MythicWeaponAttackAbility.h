@@ -125,9 +125,6 @@ public:
         return ActiveSourceDomain;
     }
 
-    /** One per-hit context factor, composed before canonical Dmg.Pre; all damage and wear remain canonical. */
-    virtual FMythicDamageContainerSpec MakeDamageContainerSpec(const FMythicDamageContainer& Container,int32 OverrideGameplayLevel=-1) override final;
-
     /** Native commit path: validates the active spec and broadcasts commit without dispatching Blueprint hooks. */
     virtual bool CommitAbility(
         const FGameplayAbilitySpecHandle Handle,
@@ -216,6 +213,7 @@ public:
                             bool bWasCancelled) override final;
 
 private:
+    FMythicDamageContainerSpec PrepareDamage(const FMythicDamageContainer &Container, int32 Level, EDamageDispatch Dispatch) override;
     const UAttackFragment *ResolveSwing(FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
         EMythicAttackSourceDomain &Domain) const;
     const UAttackFragment *ResolveAttackFragment(

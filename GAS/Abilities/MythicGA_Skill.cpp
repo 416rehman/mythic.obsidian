@@ -334,7 +334,7 @@ void UMythicGA_Skill::ExecutePayload() {
 
     FGameplayEffectContextHandle Source;
     if (HasDamage()) {
-        auto Spec = MakeDamageContainerSpec(Damage);
+        auto Spec = PrepareDamage(Damage, INDEX_NONE, Hits.IsEmpty() ? EDamageDispatch::MassOnly : EDamageDispatch::Immediate);
         Source = Spec.EffectContextHandle;
         AddTargetsToDamageContainerSpec(Spec, Hits, {});
         if (MassHits.IsEmpty()) ApplyDamageContainerSpec(Spec);

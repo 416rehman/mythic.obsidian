@@ -81,7 +81,7 @@ public:
     void CaptureActionAttributes(const UAbilitySystemComponent* ASC,struct FMythicAbilityActionSource& Out) const;
     bool IsSourceAttribute(const FGameplayAttribute& Attribute) const;
 
-    static bool ValidateWeapon(const FGameplayEffectSpec &Spec, bool &bSecondary);
+    static bool ValidateWeapon(const UObject *Source, const FGameplayTagContainer &Tags, bool &bSecondary);
     static bool ResolveMassStrike(const UWorld &World, const FMythicWeaponStrike &Strike, FMythicStrikeResult &Result);
     static bool ApplyFromMass(AActor &Target, const MythicMassCombat::FAttack &Attack, const FHitResult &Hit,
         const MythicMassCombat::FReceipt &Attacker, MythicMassCombat::FReceipt &Out);

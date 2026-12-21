@@ -15,6 +15,7 @@ class UMythicAbilityTagRelationshipMapping;
 class AMythicPlayerController;
 class UAttackFragment;
 class FMythicHarmScope;
+struct FGameplayEffectAttributeCaptureSpecContainer;
 struct FMythicMassContact;
 struct FMythicStrikeTarget;
 struct FMythicEntityId;
@@ -56,7 +57,6 @@ class MYTHIC_API UMythicGameplayAbility : public UGameplayAbility {
     mutable FGameplayAbilitySpecHandle CachedContextSpecHandle;
     mutable FObjectKey CachedContextSourceObject;
     mutable bool bCachedContextTagsValid = false;
-    bool bDeferPureCalculationSpec = false;
 
     void SendEvent(AActor *PrimaryTarget, const FGameplayAbilityTargetDataHandle &TargetData, FGameplayEffectContextHandle EffectContextHandle,
                    FGameplayTag EventTag, const FGameplayTagContainer *PrebuiltContextTags = nullptr,
@@ -81,7 +81,7 @@ public:
     /** Builds an unapplied damage spec with this active ability's exact source-object and effect-causer provenance. */
     UFUNCTION(BlueprintCallable, Category = "MythicAbility",
               meta = (ToolTip = "Build an unapplied damage spec using this active ability's exact source object, ability source, effect causer, and level."))
-    virtual FMythicDamageContainerSpec MakeDamageContainerSpec(const FMythicDamageContainer &Container, int32 OverrideGameplayLevel = -1);
+    FMythicDamageContainerSpec MakeDamageContainerSpec(const FMythicDamageContainer &Container, int32 OverrideGameplayLevel = -1);
 
     /** Applies a previously built damage spec to its canonical living and destructible target sets. */
     UFUNCTION(BlueprintCallable, Category = "MythicAbility",
@@ -102,11 +102,14 @@ public:
                                                  const TArray<AActor *> &TargetActors);
 
 protected:
+    enum class EDamageDispatch : uint8 { Stored, Immediate, MassOnly };
+    virtual FMythicDamageContainerSpec PrepareDamage(const FMythicDamageContainer &Container, int32 Level, EDamageDispatch Dispatch);
     static int32 DispatchCombatEvent(UAbilitySystemComponent &Source, FGameplayEventData &Event, const FMythicStrikeTarget *Target);
     bool ResolveHitEquipment(FMythicGameplayEffectContext &Context, UAbilitySystemComponent *Source) const;
     static MythicCombat::FHitRollKey ApplyMassContact(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
         const FMythicMassContact &Contact, const FMythicEntityId &Attacker, const MythicCombat::FHitRollKey &Reserved,
-        UAbilitySystemComponent &ASC, FGameplayEffectSpec &Spec);
+        UAbilitySystemComponent &ASC, const FGameplayEffectContextHandle &Handle, FMythicMassDamageSource &Damage,
+        const FGameplayEffectAttributeCaptureSpecContainer *Captures = nullptr);
     static void ApplyMassStatus(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
         const FMythicStrikeTarget &Target, const FMythicEntityId &Attacker, const MythicCombat::FHitRollKey &Key,
         UAbilitySystemComponent &ASC, const FMythicGameplayEffectContext &Context, FGameplayTag Status, float Duration,

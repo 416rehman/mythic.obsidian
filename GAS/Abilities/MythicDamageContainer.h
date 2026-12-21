@@ -1,12 +1,21 @@
 #pragma once
 #include "Abilities/GameplayAbilityTargetTypes.h"
+#include "GameplayEffectTypes.h"
 #include "GameplayTagContainer.h"
 #include "MythicDamageContainer.generated.h"
 
-class URPGAbilitySystemComponent;
 class UGameplayEffect;
 class UMythicGameplayAbility;
-class URPGTargetType;
+
+struct FMythicMassDamageSource {
+    const UGameplayEffect *Effect = nullptr;
+    FGameplayTagContainer DynamicTags;
+    FTagContainerAggregator Tags;
+
+    bool Capture(const UGameplayEffect *Application, const FGameplayEffectContextHandle &Context,
+        FGameplayTagContainer ActionTags);
+    void Refresh(const FGameplayEffectContextHandle &Context);
+};
 
 /**
  * Exact typed identity for a destructible collision target.
@@ -85,6 +94,7 @@ struct FMythicDamageContainerSpec {
     /** Deferred pure source-intent effect used when native hit dispatch resolves intents without allocating a spec. */
     const UGameplayEffect *DeferredCalculationEffect = nullptr;
     int32 DeferredCalculationLevel = INDEX_NONE;
+    const UGameplayEffect *MassApplication = nullptr;
 
     /**
      * Adds exact hit data and actor-only data without inferring destructible sibling components. Component-backed

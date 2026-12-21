@@ -5,6 +5,25 @@
 #include "GameFramework/Actor.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
+#include "GAS/Effects/MythicWeaponDamageEffects.h"
+
+bool FMythicMassDamageSource::Capture(const UGameplayEffect *Application, const FGameplayEffectContextHandle &Context,
+        FGameplayTagContainer ActionTags) {
+    if (!MythicWeaponDamage::CanApplyToMass(Application)) return false;
+    Effect = Application;
+    DynamicTags = MoveTemp(ActionTags);
+    auto &SpecTags = Tags.GetSpecTags();
+    SpecTags = Effect->GetAssetTags();
+    SpecTags.AppendTags(DynamicTags);
+    Refresh(Context);
+    return true;
+}
+
+void FMythicMassDamageSource::Refresh(const FGameplayEffectContextHandle &Context) {
+    auto &ActorTags = Tags.GetActorTags();
+    ActorTags.Reset();
+    Context.GetOwnedGameplayTags(ActorTags, Tags.GetSpecTags());
+}
 
 FMythicDestructibleTargetIdentity
 FMythicDestructibleTargetIdentity::ResolveActor(const AActor *Actor) {

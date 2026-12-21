@@ -5,7 +5,7 @@
 #include "AI/Party/PartySubsystem.h"
 #include "GAS/Abilities/MythicAbilityCost_Stamina.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GameFramework/GameModeBase.h"
 #include "MassAbilityTargeting.h"
@@ -66,10 +66,14 @@ UMythicGA_AbilityWindow *Activate(FAutomationTestBase &Test, AMythicPlayerState 
         auto *Spec = FindAbilityTestSpec(ASC, Skill);
         auto *Window = Spec ? Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance()) : nullptr;
         if (!Test.TestNotNull(*Skill->GetName(), Window)) return nullptr;
-        const float Full = Cost->AtLevel(Spec->Level) * 2;
-        if (!FillAbilityTestStamina(*ASC, Full)) return nullptr;
+        auto *Life = UMythicLifeComponent::FindHealthComponent(ASC->GetAvatarActor());
+        if (!Test.TestNotNull(TEXT("The equipped player has a stamina record"), Life)) return nullptr;
+        const float Capacity = Life->GetStaminaSample().Maximum;
+        if (!Test.TestTrue(TEXT("The character can pay for the learned skill at full stamina"),
+            Life->AdjustStamina(Capacity) && Life->CanSpendStamina(Cost->AtLevel(Spec->Level)))) return nullptr;
         if (!Test.TestTrue(*Skill->GetName(), TryActivateTestWindow(*ASC, Spec->Handle))) return nullptr;
-        return Window->IsWindowAuthority() ? Window : nullptr;
+        if (Window->IsAwaitingCommit()) Player.GetWorld()->Tick(LEVELTICK_All, Window->WindupSeconds + UE_KINDA_SMALL_NUMBER);
+        return Test.TestTrue(TEXT("The equipped cast commits after windup"), Window->IsWindowAuthority()) ? Window : nullptr;
     }
     return nullptr;
 }
@@ -192,11 +196,14 @@ struct FSearch {
         ON_SCOPE_EXIT { Window.EndAbilityAction(Action); };
         const int32 Held = Group.Living->NumActiveHusks();
         int32 Hurt = 0, Dodged = 0, Shielded = 0;
+        double ApplySeconds = 0.;
         FMythicCondition Before, After;
         for (int32 I = 0; I < Targets.Num(); ++I) {
             const auto &Target = Targets[I];
             if (!Group.Living->ReadBodyCondition(Target.Entity, Target.Id, Before)) return false;
+            const double Begin = FPlatformTime::Seconds();
             const auto Hit = Window.ApplyActionToRecipient(Target, Action);
+            ApplySeconds += FPlatformTime::Seconds() - Begin;
             if (!Hit.bAccepted || Window.ApplyActionToRecipient(Target, Action).bAccepted
                 || !Group.Living->ReadBodyCondition(Target.Entity, Target.Id, After)) {
                 Test.AddError(FString::Printf(TEXT("Expected one accepted hit on recipient %d, first accepted %d"), I, Hit.bAccepted));
@@ -212,8 +219,8 @@ struct FSearch {
             Dodged += Hit.bDodged;
             Shielded += Hit.ShieldAbsorbed > 0.f;
         }
-        Test.AddInfo(FString::Printf(TEXT("Ability hits=%d health loss=%d dodges=%d shields=%d held=%d"),
-            Targets.Num(), Hurt, Dodged, Shielded, Held));
+        Test.AddInfo(FString::Printf(TEXT("Ability hits=%d health loss=%d dodges=%d shields=%d held=%d apply_ms=%.3f"),
+            Targets.Num(), Hurt, Dodged, Shielded, Held, ApplySeconds * 1000.));
         return Test.TestTrue(TEXT("The attack changes Mass health"), Hurt > 0)
             && Test.TestEqual(TEXT("The attack borrows no ability actor"), Group.Living->NumActiveHusks(), Held);
     }

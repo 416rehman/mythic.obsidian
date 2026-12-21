@@ -560,10 +560,9 @@ FMythicWeatherCombatRules::FResult ApplyWeather(const UWorld *World, const UMyth
 }
 }
 
-bool UMythicDamageApplication::ValidateWeapon(const FGameplayEffectSpec &Spec, bool &bSecondary) {
+bool UMythicDamageApplication::ValidateWeapon(const UObject *Source, const FGameplayTagContainer &Tags, bool &bSecondary) {
     bSecondary = false;
-    const auto *Attack = Cast<UAttackFragment>(Spec.GetEffectContext().GetSourceObject());
-    const auto &Tags = Spec.GetDynamicAssetTags();
+    const auto *Attack = Cast<UAttackFragment>(Source);
     if (!Attack) return !Tags.HasTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
     bSecondary = Attack->IsSecondaryAttack();
     switch (UMythicWeaponAttackAbility::ResolveAttackSourceDomain(Attack)) {
@@ -893,7 +892,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     } else {
     FMythicWeaponDamageProjection WeaponDamage;
     const auto &DynamicTags = Spec->GetDynamicAssetTags();
-    if (!ValidateWeapon(*Spec, bSecondary)) {
+    if (!ValidateWeapon(Spec->GetEffectContext().GetSourceObject(), DynamicTags, bSecondary)) {
         MarkDamageExecutionAborted(OutExecutionOutput);
         UE_LOG(Myth, Error,
                TEXT("DamageApplication:: attack source fragment and sealed dynamic weapon-class tags disagree"));

@@ -830,12 +830,12 @@ void UMythicWeaponAttackAbility::StartSwing() {
     }
 }
 
-FMythicDamageContainerSpec UMythicWeaponAttackAbility::MakeDamageContainerSpec(const FMythicDamageContainer& Container,int32 OverrideGameplayLevel) {
-    if (!IsActive() || ActiveSourceDomain==EMythicAttackSourceDomain::Invalid) return {};
-    auto Spec=Super::MakeDamageContainerSpec(Container,OverrideGameplayLevel);
-    if (auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Spec.EffectContextHandle)) {
-        // Calculation/application share this context. Only application consumes its bonus, after Dmg.Pre reactions.
-        Context->SetBonusDamageMultiplier(Context->GetBonusDamageMultiplier()*ActiveDamageMultiplier);
+FMythicDamageContainerSpec UMythicWeaponAttackAbility::PrepareDamage(
+        const FMythicDamageContainer &Container, int32 Level, EDamageDispatch Dispatch) {
+    if (!IsActive() || ActiveSourceDomain == EMythicAttackSourceDomain::Invalid) return {};
+    auto Spec = Super::PrepareDamage(Container, Level, Dispatch);
+    if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.EffectContextHandle)) {
+        Context->SetBonusDamageMultiplier(Context->GetBonusDamageMultiplier() * ActiveDamageMultiplier);
     }
     return Spec;
 }

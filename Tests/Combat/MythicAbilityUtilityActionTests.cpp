@@ -66,7 +66,9 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     const FGuid Handle=Window->BeginAbilityAction(TEXT("Escape"));
     TestTrue(TEXT("one utility group is admitted"),Handle.IsValid());
     TestEqual(TEXT("utility builds no outgoing or calculation GE"),ASC->GetActiveEffects(FGameplayEffectQuery()).Num(),BeforeEffects);
-    if (const auto* Group=Window->ActionGroups.Find(Handle)) TestFalse(TEXT("utility stores no offensive application spec"),(*Group)->Application.IsValid());
+    const auto *Group = Window->ActionGroups.Find(Handle);
+    TestTrue(TEXT("Utility prepares neither Mass damage nor an actor effect"),
+        Group && !(*Group)->Damage.Effect && !(*Group)->ActorApplication.IsValid());
     float Value=0;
     Definition->Actions[0].Parameters[0].Value=500;
     TestTrue(TEXT("parameter remains frozen despite authoring object mutation"),Window->TryGetUtilityActionParameter(Handle,TEXT("Distance"),Value) && Value==320);

@@ -218,6 +218,30 @@ bool FMythicWeaponDamageSourceProvenanceTest::RunTest(
                      == ExactSource);
     }
 
+    struct FDirect : UMythicGameplayAbility {
+        static FMythicDamageContainerSpec ForMass(UMythicGameplayAbility &Active) {
+            return (Active.*(&FDirect::PrepareDamage))(MythicWeaponDamage::MakeDamageContainer(), INDEX_NONE, EDamageDispatch::MassOnly);
+        }
+    };
+    const auto Mass = FDirect::ForMass(*Ability);
+    TestTrue(TEXT("Mass contact keeps the exact weapon without constructing a target effect"),
+        !Mass.DamageApplicationEffectSpec.IsValid() && Mass.MassApplication == GetDefault<UMythicGE_WeaponDamageApplication>()
+        && Mass.EffectContextHandle.GetSourceObject() == ExactSource);
+    if (Spec.DamageApplicationEffectSpec.IsValid()) {
+        auto &Application = *Spec.DamageApplicationEffectSpec.Data;
+        FMythicMassDamageSource Source;
+        TestTrue(TEXT("Mass uses the same source and attack tags as a stored effect"),
+            Source.Capture(Mass.MassApplication, Mass.EffectContextHandle, Application.GetDynamicAssetTags())
+            && *Source.Tags.GetAggregatedTags() == *Application.CapturedSourceTags.GetAggregatedTags());
+        ASC->AddLooseGameplayTag(GAS_DEBUFF_WEAKENED);
+        Source.Refresh(Mass.EffectContextHandle);
+        Application.RecaptureSourceActorTags();
+        TestTrue(TEXT("A pre-hit change reaches the next contact"),
+            Source.Tags.GetAggregatedTags()->HasTagExact(GAS_DEBUFF_WEAKENED)
+            && *Source.Tags.GetAggregatedTags() == *Application.CapturedSourceTags.GetAggregatedTags());
+        ASC->RemoveLooseGameplayTag(GAS_DEBUFF_WEAKENED);
+    }
+
     ASC->ClearAbility(Handle);
     return true;
 }

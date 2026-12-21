@@ -144,11 +144,14 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
         Harm.Reset();
         if (!TestTrue(TEXT("fresh action activates with its own cooldown identity"), TryActivateTestWindow(*ASC, SpecB->Handle) && WindowB->IsWindowAuthority())) return false;
         const FGuid H2=WindowB->BeginAbilityAction(TEXT("Probe")); if (!TestTrue(TEXT("fresh unspent action exists"),H2.IsValid())) return false;
-        const auto* OldGroup = WindowA->ActionGroups.Find(H1);
+        const auto OldGroup = WindowA->ActionGroups.FindRef(H1);
         if (!TestTrue(TEXT("the original activation and action are still live and unspent"),
             WindowA->IsWindowAuthority() && WindowA->GetWindowActivationId() == ActivationA && OldGroup
-            && (*OldGroup)->Activation == ActivationA
-            && (*OldGroup)->ClaimedTargets.Num() == 1 && (*OldGroup)->ClaimedTargets[0].IsEmpty())) return false;
+            && OldGroup->Activation == ActivationA
+            && OldGroup->ClaimedTargets.Num() == 1 && OldGroup->ClaimedTargets[0].IsEmpty())) return false;
+        const auto Group = WindowB->ActionGroups.FindRef(H2);
+        if (!TestTrue(TEXT("An offensive group can hit Mass before any actor needs an effect"),
+            Group && Group->Damage.Effect && !Group->ActorApplication.IsValid())) return false;
         TestTrue(TEXT("a fresh action passes the other target gates"), WindowB->IsValidAbilityTarget(Reused, false, true));
         auto* TargetASC=Reused->GetAbilitySystemComponent();
         // This fixture destroys its world before an async impact cue can finish loading.
@@ -161,6 +164,9 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
         TestTrue(TEXT("a stale action cannot damage the second recipient"),
             !Stale.bAccepted && Stale.HealthLost == 0 && Stale.ShieldAbsorbed == 0 && Health() == HealthBefore && Shield() == ShieldBefore);
         const auto Fresh = WindowB->ApplyAbilityAction(Reused, H2);
+        TestTrue(TEXT("Only the accepted actor contact needs an application effect"),
+            !OldGroup->ActorApplication.IsValid() && Group->ActorApplication.IsValid()
+            && *Group->ActorApplication.Data->CapturedSourceTags.GetAggregatedTags() == *Group->Damage.Tags.GetAggregatedTags());
         TestTrue(TEXT("a fresh activation settles damage on the second NPC"),
             Fresh.bAccepted && Fresh.HealthLost + Fresh.ShieldAbsorbed > 0 && Health() > 0
             && FMath::IsNearlyEqual(HealthBefore - Health(), Fresh.HealthLost)

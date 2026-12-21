@@ -7,6 +7,7 @@
 #include "ProfilingDebugging/CountersTrace.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/Abilities/MythicDamageContainer.h"
 #include "GAS/Combat/MythicImpactGeometry.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Combat/MythicTriggerState.h"
@@ -299,20 +300,21 @@ void UMythicAttributeSet_Life::ReportMassPulse(AActor &Source, const FMythicStri
     if (auto *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(&Source)) {
         FMythicMassContact Contact{Target};
         Contact.Trace.ImpactPoint = Receipt.Location;
-        ReportMassHit(*ASC, nullptr, Contact, Receipt, &Pulse);
+        ReportMassHit(*ASC, {}, nullptr, Contact, Receipt, &Pulse);
     }
 }
 
-void UMythicAttributeSet_Life::ReportMassHit(UAbilitySystemComponent &Source, const FGameplayEffectSpec *Spec,
+void UMythicAttributeSet_Life::ReportMassHit(UAbilitySystemComponent &Source, const FGameplayEffectContextHandle &Origin,
+        const FMythicMassDamageSource *Direct,
         const FMythicMassContact &Contact, const MythicMassCombat::FReceipt &Receipt, const FMythicStatusSpill *Pulse) {
     auto *Avatar = Source.GetAvatarActor();
-    if (!IsValid(Avatar) || !Avatar->HasAuthority() || !Receipt.Key.IsValid() || (!Spec && !Pulse)) return;
-    const auto *Original = Spec ? FMythicGameplayEffectContext::ExtractEffectContext(Spec->GetContext()) : nullptr;
-    // A sweep reuses its spec. Each window hit already owns its context.
+    if (!IsValid(Avatar) || !Avatar->HasAuthority() || !Receipt.Key.IsValid() || (!Direct && !Pulse)) return;
+    const auto *Original = FMythicGameplayEffectContext::ExtractEffectContext(Origin);
+    // A sweep shares its context across hits. Each window occurrence already owns a separate one.
     const bool bOccurrence = Original && Original->ActionSnapshot;
     if (!bOccurrence && (Receipt.bDodged || Receipt.Dealt <= 0.f)) return;
     FGameplayEventData Event;
-    Event.ContextHandle = bOccurrence ? Spec->GetContext() : Spec ? Spec->GetContext().Duplicate() : Source.MakeEffectContext();
+    Event.ContextHandle = bOccurrence ? Origin : Direct ? Origin.Duplicate() : Source.MakeEffectContext();
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle);
     if (!Context) return;
     UMythicStatusEffectDefinition *Status = nullptr;
@@ -375,8 +377,8 @@ void UMythicAttributeSet_Life::ReportMassHit(UAbilitySystemComponent &Source, co
 
     Event.EventTag = GAS_EVENT_DMG_DELIVERED;
     Event.Instigator = Event.ContextHandle.GetOriginalInstigator();
-    Event.OptionalObject = Spec ? Spec->Def.Get() : Status->EffectToApply.GetDefaultObject();
-    Event.InstigatorTags = Spec ? *Spec->CapturedSourceTags.GetAggregatedTags() : Pulse->SourceTags;
+    Event.OptionalObject = Direct ? Direct->Effect : Status->EffectToApply.GetDefaultObject();
+    Event.InstigatorTags = Direct ? *Direct->Tags.GetAggregatedTags() : Pulse->SourceTags;
     AppendHitTags(Event.ContextHandle, Event.InstigatorTags);
     Event.TargetTags = Receipt.Tags;
     Event.EventMagnitude = Receipt.Dealt;

@@ -9,7 +9,6 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Combat/MythicImpactGeometry.h"
 #include "GAS/Combat/MythicMassCombat.h"
-#include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "MassEntitySubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
@@ -124,14 +123,20 @@ FGuid UMythicGA_AbilityWindow::BeginAbilityAction(FName ActionId) {
     Snapshot->RolledDamage = Rolls.Damage(Profile->MinimumDamage, Profile->MaximumDamage);
     Snapshot->bScaleWithPrimaryStats = Profile->bScaleWithPrimaryStats;
     if (!FMath::IsFinite(Snapshot->RolledDamage) || Snapshot->RolledDamage<0) return {};
-    FGameplayTagContainer WorkTags=Snapshot->Facets; WorkTags.AddTag(GAS_ABILITY_TYPE_SKILL);
-    auto MakeWork=[&](TSubclassOf<UGameplayEffect> Effect) {
-        auto Spec=ASC->MakeOutgoingSpec(Effect,GetAbilityLevel(),Group->Context);
+    FGameplayTagContainer WorkTags = Snapshot->Facets;
+    WorkTags.AddTag(GAS_ABILITY_TYPE_SKILL);
+    Group->Level = GetAbilityLevel();
+    const auto MakeWork = [&](TSubclassOf<UGameplayEffect> Effect) {
+        auto Spec = ASC->MakeOutgoingSpec(Effect, Group->Level, Group->Context);
         if (Spec.IsValid()) Spec.Data->AppendDynamicAssetTags(WorkTags);
         return Spec;
     };
-    Group->Application=MakeWork(Profile->Damage.DamageApplicationEffect);
-    if (!Group->Application.IsValid()) return {};
+    const auto Application = Profile->Damage.DamageApplicationEffect;
+    if (!Application) return {};
+    if (!Group->Damage.Capture(Application.GetDefaultObject(), Group->Context, WorkTags)) {
+        Group->ActorApplication = MakeWork(Application);
+        if (!Group->ActorApplication.IsValid()) return {};
+    }
     const auto CalculationEffect = Profile->Damage.DamageCalculationEffect;
     if (UMythicDamageCalculation::CanResolveSourceDirectly(*ASC, CalculationEffect.GetDefaultObject())) {
         UMythicDamageCalculation::ResolveActionIntents(*Context, nullptr, UMythicStatusRegistry::OnHitFor(ASC));
@@ -188,7 +193,7 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
         if (!FMythicHarmScope::Admit(*this, Avatar, Target)) return Empty;
         Context->HitRolls = MythicCombat::ReserveHit(Avatar, Target);
     } else {
-        if (!Mass || !MythicWeaponDamage::CanApplyToMass(Group->Application.Data->Def)
+        if (!Mass || !Group->Damage.Effect
             || !FMythicHarmScope::Admit(*this, World, Attacker, Recipient.Id)) return Empty;
         Context->HitRolls = Living->MassCombat().Reserve(Mass->GetMutableEntityManager(), Attacker, Row);
         Context->MassTarget = Recipient.Id;
@@ -216,14 +221,22 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
         return Group->Activation == ActivationId && IsWindowAuthority() && ActionGroups.Contains(ActionHandle) && ValidTarget();
     };
     if (!StillValid()) return Empty;
-    FGameplayEffectSpec Spec(*Group->Application.Data.Get(), Occurrence);
     if (Target) {
         auto *TargetASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target);
         if (!TargetASC) return Empty;
+        auto &Application = Group->ActorApplication;
+        if (!Application.IsValid()) {
+            Application = SourceASC->MakeOutgoingSpec(Group->Profile.Damage.DamageApplicationEffect, Group->Level, Group->Context);
+            if (!Application.IsValid()) return Empty;
+            Application.Data->AppendDynamicAssetTags(Group->Damage.DynamicTags);
+            // The first actor can arrive after earlier Mass hits have changed the cast's owner.
+            Application.Data->CapturedSourceTags = Group->Damage.Tags;
+        }
+        FGameplayEffectSpec Spec(*Application.Data, Occurrence);
         SourceASC->ApplyGameplayEffectSpecToTarget(Spec, TargetASC);
     } else if (Mass) {
         ApplyMassContact(Living->MassCombat(), Mass->GetMutableEntityManager(), {Row, Hit}, Attacker,
-            Context->HitRolls, *SourceASC, Spec);
+            Context->HitRolls, *SourceASC, Occurrence, Group->Damage);
     }
     const FMythicAbilityDamageResult Result=Context->ResolvedDamage;
     if (!Result.bAccepted || Result.bDodged || !Group->bStatusIntent || Group->Profile.StatusApplication==EMythicAbilityStatusApplication::None
