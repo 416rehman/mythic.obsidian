@@ -11,15 +11,16 @@
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "GameFramework/GameStateBase.h"
 #include "Player/MythicCharacter.h"
-#include "Abilities/Tasks/AbilityTask_ApplyRootMotionMoveToForce.h"
 
 namespace {
-bool ReadUtilityParameter(const FMythicAbilityActionProfile* Profile,FName Name,float& Value) {
+bool ReadUtilityParameter(const FMythicAbilityActionProfile* Profile, FName Name, float &Value, float *Minimum = nullptr) {
     Value=0;
     if (!Profile || Profile->Work!=EMythicAbilityActionWork::Utility || Name.IsNone()) return false;
     const auto* Parameter=Profile->Parameters.FindByPredicate([Name](const auto& Row){ return Row.Name==Name; });
     if (!Parameter || !FMath::IsFinite(Parameter->Value) || Parameter->Value<Parameter->Minimum || Parameter->Value>Parameter->Maximum) return false;
-    Value=Parameter->Value; return true;
+    Value = Parameter->Value;
+    if (Minimum) *Minimum = Parameter->Minimum;
+    return true;
 }
 }
 
@@ -117,13 +118,14 @@ FGuid UMythicGA_AbilityWindow::PrepareUtilityEscape(FName ActionId,FVector Direc
     const auto* Profile=ActionProfiles.Find(ActionId);
     const auto* Source=ActionSources.Find(ActionId);
     const auto MovementFacet=FGameplayTag::RequestGameplayTag(TEXT("Ability.Action.Effect.Movement"),false);
-    float Distance=0,Transit=0;
+    float Distance = 0.f, Transit = 0.f, Minimum = 0.f;
     if (!Source || !Profile || !MovementFacet.IsValid() || !Profile->Facets.HasTagExact(MovementFacet)
-        || !TryGetResolvedUtilityParameter(ActionId,TEXT("Distance"),Distance)
-        || !TryGetResolvedUtilityParameter(ActionId,TEXT("Transit"),Transit) || Transit<0.05f || Transit>1.0f) return {};
+        || !ReadUtilityParameter(Profile, TEXT("Distance"), Distance, &Minimum)
+        || !ReadUtilityParameter(Profile, TEXT("Transit"), Transit) || Transit <= 0.f || Transit > Duration) return {};
     Direction=Direction.GetSafeNormal2D(); TArray<FVector> Points;
     if (!ValidateAbilityEscapePath(Direction,Distance,Points)) return {};
     const auto* Character=CastChecked<ACharacter>(WindowAvatar.Get());
+    if (FVector::Dist2D(Character->GetActorLocation(), Points.Last()) + UE_KINDA_SMALL_NUMBER < Minimum) return {};
     FPreparedUtilityEscape Prepared;
     Prepared.ActionId=ActionId; Prepared.Activation=ActivationId; Prepared.Avatar=WindowAvatar; Prepared.Source=*Source;
     Prepared.Start=Character->GetActorLocation(); Prepared.End=Points.Last(); Prepared.Direction=Direction;
@@ -186,7 +188,7 @@ bool UMythicGA_AbilityWindow::ValidatePreparedUtilityEscapes() const {
 }
 
 bool UMythicGA_AbilityWindow::StartPreparedUtilityEscape(FGuid ActionHandle,FGuid Preparation) {
-    if (!IsWindowAuthority() || bEnding || MovementTask || PendingUtilityMovement.IsSet()) return false;
+    if (!IsWindowAuthority() || bEnding || MotionId || PendingUtilityMovement.IsSet()) return false;
     TGuardValue<int32> NativeCallbacks(UtilityCallbackDepth,UtilityCallbackDepth+1);
     const auto* Found=ActionGroups.Find(ActionHandle);
     const auto* Prepared=PreparedUtilityEscapes.Find(Preparation);
@@ -198,37 +200,26 @@ bool UMythicGA_AbilityWindow::StartPreparedUtilityEscape(FGuid ActionHandle,FGui
     FMythicAbilityMovementReceipt Receipt;
     Receipt.ActionId=Request.ActionId; Receipt.ActionGroupId=ActionHandle; Receipt.ReceiptId=FGuid::NewGuid();
     Receipt.ActivationId=ActivationId; Receipt.Facets=Group->Profile.Facets; Receipt.Start=Request.Start; Receipt.AdmittedEnd=Request.End;
-    Receipt.ActualEnd=WindowAvatar->GetActorLocation(); PendingUtilityMovement=Receipt; bUtilityMovementStarted=false;
-    if (!bStillAdmitted) { FinishUtilityMovement(EMythicAbilityMovementOutcome::StartFailed); return false; }
-    PreviousMovementLocation=Receipt.Start; MovementLineage=CaptureSignalLineage();
-    MovementTask=UAbilityTask_ApplyRootMotionMoveToForce::ApplyRootMotionMoveToForce(this,TEXT("UtilityEscape"),Request.End,Request.Transit,
-        false,MOVE_Walking,false,nullptr,ERootMotionFinishVelocityMode::ClampVelocity,FVector::ZeroVector,0);
-    if (!MovementTask) { FinishUtilityMovement(EMythicAbilityMovementOutcome::StartFailed); return false; }
-    MovementTask->OnTimedOut.AddDynamic(this,&ThisClass::HandleUtilityMovementTimedOut);
-    MovementTask->OnTimedOutAndDestinationReached.AddDynamic(this,&ThisClass::HandleUtilityMovementReached);
-    const FGuid Serial=ActivationId;
-    bUtilityMovementStarted=true;
-    if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) ASC->OnAbilityMovementStarted.Broadcast({this, Receipt.Start, GetStaminaPaid()});
-    if (Serial!=ActivationId || !IsWindowAuthority() || bEnding || !MovementTask || !PendingUtilityMovement.IsSet()) return false;
-    MovementTask->ReadyForActivation();
-    if (Serial == ActivationId && PendingUtilityMovement.IsSet()) ScheduleMovementSample();
-    return true;
+    Receipt.ActualEnd = WindowAvatar->GetActorLocation();
+    PendingUtilityMovement = Receipt;
+    PreviousMovementLocation = Receipt.Start;
+    MovementLineage = CaptureSignalLineage();
+    if (!bStillAdmitted || !StartMotion(Request.End, Request.Transit)) {
+        FinishUtilityMovement(EMythicAbilityMovementOutcome::StartFailed);
+        return false;
+    }
+    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) {
+        ASC->OnAbilityMovementStarted.Broadcast({this, Receipt.Start, GetStaminaPaid()});
+    }
+    return Receipt.ActivationId == ActivationId && IsWindowAuthority() && !bEnding && MotionId && PendingUtilityMovement.IsSet();
 }
-
-void UMythicGA_AbilityWindow::HandleUtilityMovementReached() {
-    const bool Reached=PendingUtilityMovement.IsSet() && WindowAvatar.IsValid()
-        && WindowAvatar->GetActorLocation().Equals(PendingUtilityMovement->AdmittedEnd,20.0);
-    FinishUtilityMovement(Reached ? EMythicAbilityMovementOutcome::Reached : EMythicAbilityMovementOutcome::Blocked);
-}
-void UMythicGA_AbilityWindow::HandleUtilityMovementTimedOut() { FinishUtilityMovement(EMythicAbilityMovementOutcome::Blocked); }
 
 void UMythicGA_AbilityWindow::FinishUtilityMovement(EMythicAbilityMovementOutcome Outcome) {
     if (!PendingUtilityMovement.IsSet()) return;
     TGuardValue<int32> NativeCallbacks(UtilityCallbackDepth,UtilityCallbackDepth+1);
     auto Receipt=PendingUtilityMovement.GetValue(); PendingUtilityMovement.Reset(); // Claim before all callbacks.
-    const bool bStarted=bUtilityMovementStarted; bUtilityMovementStarted=false;
-    auto* Task=MovementTask.Get(); MovementTask=nullptr;
-    if (Task) { Task->OnTimedOut.RemoveAll(this); Task->OnTimedOutAndDestinationReached.RemoveAll(this); Task->EndTask(); }
+    const bool bStarted = MotionId != 0;
+    StopMotion();
     if (WindowAvatar.IsValid()) Receipt.ActualEnd=WindowAvatar->GetActorLocation();
     Receipt.Outcome=Outcome;
     if (bStarted) if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) ASC->OnAbilityMovementEnded.Broadcast(this,Receipt.ActualEnd);
@@ -268,7 +259,7 @@ bool UMythicGA_AbilityWindow::QueryAbilityEscapePath(ACharacter* Character,FVect
     }
     if (!Move->IsMovingOnGround()) { StopReason=TEXT("NotGrounded"); return false; }
     if (Direction.ContainsNaN()) { StopReason=TEXT("InvalidDirection"); return false; }
-    if (!FMath::IsFinite(Distance) || Distance<40 || Distance>600) { StopReason=TEXT("InvalidDistance"); return false; }
+    if (!FMath::IsFinite(Distance) || Distance <= 0.f) { StopReason=TEXT("InvalidDistance"); return false; }
     Direction.Z=0; Direction=Direction.GetSafeNormal();
     if (Direction.IsNearlyZero()) { StopReason=TEXT("InvalidDirection"); return false; }
     const FVector Start=Character->GetActorLocation();
@@ -284,23 +275,26 @@ bool UMythicGA_AbilityWindow::QueryAbilityEscapePath(ACharacter* Character,FVect
     // Admission and actual CharacterMovement must respect the same authored
     // collision policy, including component ignores and complex movement traces.
     Capsule->InitSweepCollisionParams(Query,Responses);
-    const float StepHeight=FMath::Clamp(Move->MaxStepHeight,0.0f,100.0f);
-    const int32 Steps=FMath::CeilToInt(Distance/40.0f);
-    Points.Reserve(Steps);
+    const float StepHeight = FMath::Max(0.f, Move->MaxStepHeight);
+    const float Clearance = UCharacterMovementComponent::MIN_FLOOR_DIST;
+    const float Probe = 2.f * (StepHeight + UCharacterMovementComponent::MAX_FLOOR_DIST);
+    const double Samples = FMath::CeilToDouble(double(Distance) / Radius);
+    if (Samples >= MAX_int32) { StopReason = TEXT("InvalidDistance"); return false; }
+    const int32 Steps = static_cast<int32>(Samples);
     for (int32 Index=1;Index<=Steps;++Index) {
-        FVector Candidate=Start+Direction*FMath::Min(Distance,Index*40.0f);
+        FVector Candidate = Start + Direction * FMath::Min(Distance, Index * Radius);
         // Probe from above the previous floor so even a shallow uphill does not
         // begin inside the ground. Use the capsule's floor distance, not the hit
         // point's Z: contact can be off-center on a slope.
         Candidate.Z=Previous.Z+StepHeight;
-        FFindFloorResult Floor; Move->ComputeFloorDist(Candidate,2*StepHeight+6,2*StepHeight+6,Floor,Radius);
+        FFindFloorResult Floor; Move->ComputeFloorDist(Candidate,Probe,Probe,Floor,Radius);
         if (!Floor.IsWalkableFloor() || Floor.HitResult.bStartPenetrating) {
             StopReason=Floor.HitResult.bStartPenetrating ? TEXT("FloorPenetration") : TEXT("NoWalkableFloor");
             StoppingHit=Floor.HitResult; break;
         }
         Candidate.Z-=Floor.bLineTrace ? Floor.LineDist : Floor.FloorDist;
-        Candidate.Z+=2.0f;
-        if (!FMath::IsFinite(Candidate.Z) || FMath::Abs(Candidate.Z-Previous.Z)>StepHeight+2.0f) {
+        Candidate.Z += Clearance;
+        if (!FMath::IsFinite(Candidate.Z) || FMath::Abs(Candidate.Z-Previous.Z)>StepHeight + Clearance) {
             StopReason=TEXT("FloorStepExceeded"); StoppingHit=Floor.HitResult; break;
         }
         FHitResult Hit;
@@ -309,9 +303,5 @@ bool UMythicGA_AbilityWindow::QueryAbilityEscapePath(ACharacter* Character,FVect
         }
         Points.Add(Candidate); Previous=Candidate;
     }
-    if (Points.IsEmpty() || FVector::DistSquared2D(Start,Points.Last())<FMath::Square(40.0f)) {
-        if (StopReason==TEXT("Complete")) StopReason=TEXT("InsufficientGroundDistance");
-        Points.Reset(); return false;
-    }
-    return true;
+    return !Points.IsEmpty();
 }

@@ -11,6 +11,9 @@ class UMythicAbilitySystemComponent;
 class UGameplayAbility;
 class UAnimMontage;
 class UPrimitiveComponent;
+class UCharacterMovementComponent;
+
+enum class EMythicTraversalMotion : uint8 { Dash, Mantle, SkillPath, GroundEscape };
 
 /** A validated capsule route, never accepted from a client. */
 struct FMythicMantleRoute {
@@ -34,6 +37,8 @@ public:
     UFUNCTION(BlueprintCallable, Category="Traversal") void CancelTraversal();
     bool IsMantling() const { return ActiveRequest != 0; }
     bool IsDashing() const { return DashRequest != 0; }
+    static uint16 MoveTo(UCharacterMovementComponent &Move, FName Name, FVector Start, FVector End, float Seconds, EMythicTraversalMotion Motion);
+    static float RemainingMotion(UCharacterMovementComponent &Move, uint16 Id);
     static bool HasValidDashSettings();
     static bool BuildDashDestination(ACharacter* Character, FVector Direction, FVector& Destination);
     static bool BuildMantleRoute(ACharacter* Character, FVector Direction, FMythicMantleRoute& Route);

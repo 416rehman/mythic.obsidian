@@ -80,8 +80,11 @@ FVector HeldMovement(ACharacter &Character) {
     }
     return Direction;
 }
+}
 
-uint16 MoveTo(UCharacterMovementComponent &Move, FName Name, FVector Start, FVector End, float Seconds, bool bFollowFloor) {
+uint16 UMythicTraversalComponent::MoveTo(UCharacterMovementComponent &Move, FName Name, FVector Start, FVector End,
+                                        float Seconds, EMythicTraversalMotion Motion) {
+    if (!FMath::IsFinite(Seconds) || Seconds <= 0.f || Start.ContainsNaN() || End.ContainsNaN()) return 0;
     auto Source = MakeShared<FRootMotionSource_MoveToForce>();
     Source->InstanceName = Name;
     Source->AccumulateMode = ERootMotionAccumulateMode::Override;
@@ -89,16 +92,26 @@ uint16 MoveTo(UCharacterMovementComponent &Move, FName Name, FVector Start, FVec
     Source->StartLocation = Start;
     Source->TargetLocation = End;
     Source->Duration = Seconds;
-    Source->bRestrictSpeedToExpected = true;
+    const bool bSkill = Motion == EMythicTraversalMotion::SkillPath || Motion == EMythicTraversalMotion::GroundEscape;
+    Source->bRestrictSpeedToExpected = !bSkill;
     Source->FinishVelocityParams.Mode = ERootMotionFinishVelocityMode::ClampVelocity;
-    Source->FinishVelocityParams.ClampVelocity = Move.GetMaxSpeed();
-    if (bFollowFloor) {
+    Source->FinishVelocityParams.ClampVelocity = bSkill ? 0.f : Move.GetMaxSpeed();
+    if (Motion == EMythicTraversalMotion::Dash || Motion == EMythicTraversalMotion::GroundEscape) {
         // The movement component climbs steps and supplies gravity after a ledge.
         Source->Settings.SetFlag(ERootMotionSourceSettingsFlags::IgnoreZAccumulate);
         Source->Settings.UnSetFlag(ERootMotionSourceSettingsFlags::UseSensitiveLiftoffCheck);
     }
+    else if (Motion == EMythicTraversalMotion::SkillPath) {
+        Source->Settings.SetFlag(ERootMotionSourceSettingsFlags::UseSensitiveLiftoffCheck);
+    }
     return Move.ApplyRootMotionSource(Source);
 }
+
+float UMythicTraversalComponent::RemainingMotion(UCharacterMovementComponent &Move, uint16 Id) {
+    const auto Source = Move.GetRootMotionSourceByID(Id);
+    if (!Source || Source->Status.HasFlag(ERootMotionSourceStatusFlags::Finished)
+        || Source->Status.HasFlag(ERootMotionSourceStatusFlags::MarkedForRemoval)) return 0.f;
+    return FMath::Max(Source->GetDuration() - Source->GetTime(), 0.f);
 }
 
 UMythicTraversalComponent::UMythicTraversalComponent() {
@@ -312,7 +325,7 @@ bool UMythicTraversalComponent::BeginDash(uint32 Request, FVector Direction) {
 
     auto &Move = *Character->GetCharacterMovement();
     const FVector Origin = Character->GetActorLocation();
-    MotionId = MoveTo(Move, TEXT("SystemDash"), Origin, Destination, Settings.DashDuration, true);
+    MotionId = MoveTo(Move, TEXT("SystemDash"), Origin, Destination, Settings.DashDuration, EMythicTraversalMotion::Dash);
     if (!MotionId) return false;
     DashRequest = Request;
     ASC->AbilityActivatedCallbacks.AddUObject(this, &ThisClass::OnAbilityStarted);
@@ -450,7 +463,7 @@ bool UMythicTraversalComponent::StartMantleLeg() {
     const float Seconds=MantleDuration*(Leg==0?0.45f:(Leg==1?0.45f:0.1f));
     const uint32 Request = ActiveRequest;
     const FName Name(*FString::Printf(TEXT("SystemMantle_%u_%d"), ActiveRequest, Leg));
-    const uint16 Applied = MoveTo(*Move, Name, Start, End, Seconds, false);
+    const uint16 Applied = MoveTo(*Move, Name, Start, End, Seconds, EMythicTraversalMotion::Mantle);
     if (!Request || ActiveRequest!=Request || bEnding) { if (Applied) Move->RemoveRootMotionSourceByID(Applied); return false; }
     MotionId=Applied; LegEnd=GetWorld()->GetTimeSeconds()+Seconds;
     return MotionId!=0;
@@ -470,9 +483,7 @@ void UMythicTraversalComponent::TickComponent(float Delta,ELevelTick TickType,FA
             FinishDash();
             return;
         }
-        const auto Source = Character->GetCharacterMovement()->GetRootMotionSourceByID(MotionId);
-        if (!Source || Source->Status.HasFlag(ERootMotionSourceStatusFlags::Finished)
-            || Source->Status.HasFlag(ERootMotionSourceStatusFlags::MarkedForRemoval)) FinishDash();
+        if (RemainingMotion(*Character->GetCharacterMovement(), MotionId) <= 0.f) FinishDash();
         return;
     }
     if (!GetOwner()->HasAuthority() || !ActiveRequest) return;

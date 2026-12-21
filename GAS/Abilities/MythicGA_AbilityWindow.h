@@ -11,7 +11,7 @@
 
 class UMythicAbilitySystemComponent;
 class ACharacter;
-class UAbilityTask_ApplyRootMotionMoveToForce;
+class UCharacterMovementComponent;
 struct FMythicLootCreditContext;
 struct FMythicGameplayEffectContext;
 struct FMythicTerminalKill;
@@ -54,6 +54,18 @@ public:
     /** Positive seconds between movement samples. Smaller intervals give path effects more detail at higher cost. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Window|Movement", meta=(Units="s"))
     float MovementSampleSeconds = .03f;
+
+    /** Maximum route length in cm for this skill, positive. Raise it to allow longer paths including detours. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Window|Movement", meta=(Units="cm", ClampMin="0"))
+    float MaxPathLength = 2500.f;
+
+    /** Distance in cm from a waypoint that permits the next leg. Larger values allow wider turns. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Window|Movement", meta=(Units="cm", ClampMin="0"))
+    float WaypointTolerance = 80.f;
+
+    /** Maximum gap in cm at the end of a ground escape. Larger values accept shorter travel near obstacles. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Window|Movement", meta=(Units="cm", ClampMin="0"))
+    float EscapeArrivalTolerance = 20.f;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") float IntentRange = 1200;
     /** Pure self utility can admit movement or defense even when no camera ray can converge. */
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") bool bRequiresCameraAim = true;
@@ -152,9 +164,6 @@ public:
 protected:
     virtual bool ValidateAbilityIntent_Implementation();
     UFUNCTION() void HandleRecast(float TimeWaited);
-    UFUNCTION() void HandleMovementFinished();
-    UFUNCTION() void HandleUtilityMovementReached();
-    UFUNCTION() void HandleUtilityMovementTimedOut();
 private:
     friend class FMythicSkillActions;
     // The two partial Blueprint nodes can send a commit event before they ask for payment.
@@ -170,7 +179,11 @@ private:
     UE::MassAbilities::FActionHandle ScheduledAction;
     void AbortCast();
     void DeliverStep(int32 Token);
-    void ScheduleMovementSample();
+    bool StartMotion(FVector End, float Seconds);
+    void StopMotion();
+    bool ScheduleMovementSample(float Remaining);
+    void AdvanceMotion();
+    void HandleMovementFinished();
     bool CheckWindupTarget() const;
     EMythicAbilityIntent ResolvedIntent = EMythicAbilityIntent::Self;
 #if WITH_DEV_AUTOMATION_TESTS
@@ -263,7 +276,6 @@ private:
     TMap<FGuid,FSuccessfulUtilityRemoval> SuccessfulUtilityRemovals;
     UPROPERTY() TArray<FMythicAbilityPoseRemnantEvent> ActivePoseRemnants;
     TOptional<FMythicAbilityMovementReceipt> PendingUtilityMovement;
-    bool bUtilityMovementStarted=false;
     int32 UtilityCallbackDepth=0;
     FGameplayTagContainer Flags;
     TMap<FName,int32> RemainingBudgets;
@@ -304,14 +316,14 @@ private:
     const FMythicLootCreditContext* CurrentLootCredit = nullptr;
     FLootTierBonus* CurrentLootBonus = nullptr;
     FGameplayEffectContextHandle CurrentOutgoingContext;
-    UPROPERTY() TObjectPtr<UAbilityTask_ApplyRootMotionMoveToForce> MovementTask;
-    bool bSamplePending = false;
+    TWeakObjectPtr<UCharacterMovementComponent> MotionOwner;
+    uint16 MotionId = 0;
     FName MovementSignal;
     FMythicAbilitySignal MovementLineage;
     struct FTrackedEffect { TWeakObjectPtr<UAbilitySystemComponent> ASC; FActiveGameplayEffectHandle Handle; };
     TArray<FTrackedEffect> Effects;
     TArray<FVector> MovementPath;
-    float PathSpeed = 0;
+    double PathSpeed = 0.;
     int32 MovementPoint = 0;
     bool StartNextMovementSegment();
 };

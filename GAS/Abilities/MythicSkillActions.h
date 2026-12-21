@@ -14,6 +14,7 @@ class FMythicSkillActions {
     UE::MassAbilities::FActionRuntime Actions{Program};
     TMap<TTuple<float, float, float>, int32> Definitions;
     TMap<FHandle, TWeakObjectPtr<UMythicGA_AbilityWindow>> Windows;
+    TArray<FHandle> MotionChecks;
     UE::MassAbilities::FTimeline Expirations;
     TMap<UE::MassAbilities::FEffectHandle, TWeakObjectPtr<UMythicGA_Rune>> Runes;
     bool bDraining = false;
@@ -26,6 +27,7 @@ class FMythicSkillActions {
 public:
     FMythicSkillActions();
     void Advance(const UWorld &World);
+    void AfterMovement();
     bool Start(UMythicGA_AbilityWindow &Window, bool bAwaitAim);
     bool Confirm(UMythicGA_AbilityWindow &Window);
     bool Notify(const UMythicGA_AbilityWindow &Window, float Seconds, int32 Token);

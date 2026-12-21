@@ -5,7 +5,7 @@
 #include "MythicAbilityIntentTargetData.h"
 #include "AbilitySystemGlobals.h"
 #include "Abilities/Tasks/AbilityTask_WaitInputPress.h"
-#include "Abilities/Tasks/AbilityTask_ApplyRootMotionMoveToForce.h"
+#include "Input/MythicTraversalComponent.h"
 #include "AIController.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
@@ -428,18 +428,63 @@ bool UMythicGA_AbilityWindow::ScheduleSignal(FName Name, float Delay) {
     return false;
 }
 
-void UMythicGA_AbilityWindow::ScheduleMovementSample() {
-    if (bSamplePending || !IsWindowAuthority() || bEnding || !MovementTask) return;
-    if (const auto Timeline = Schedule.Pin()) bSamplePending = Timeline->Notify(*this, MovementSampleSeconds, 0);
+bool UMythicGA_AbilityWindow::StartMotion(FVector End, float Seconds) {
+    auto *Character = Cast<ACharacter>(WindowAvatar.Get());
+    auto *Move = Character ? Character->GetCharacterMovement() : nullptr;
+    if (!Move || MotionId || bCleaned || bEnding || !(MovementSampleSeconds > 0.f) || !FMath::IsFinite(MovementSampleSeconds)) return false;
+    const bool bEscape = PendingUtilityMovement.IsSet();
+    const FGuid CastId = ActivationId;
+    const auto Id = UMythicTraversalComponent::MoveTo(*Move, bEscape ? TEXT("UtilityEscape") : TEXT("AbilityPath"),
+        Character->GetActorLocation(), End, Seconds, bEscape ? EMythicTraversalMotion::GroundEscape : EMythicTraversalMotion::SkillPath);
+    if (!Id) return false;
+    if (CastId != ActivationId || bCleaned || bEnding || !ScheduleMovementSample(Seconds)) {
+        Move->RemoveRootMotionSourceByID(Id);
+        return false;
+    }
+    MotionOwner = Move;
+    MotionId = Id;
+    return true;
+}
+
+void UMythicGA_AbilityWindow::StopMotion() {
+    auto *Move = MotionOwner.Get();
+    const uint16 Id = MotionId;
+    MotionOwner.Reset();
+    MotionId = 0;
+    if (Move && Id) Move->RemoveRootMotionSourceByID(Id);
+}
+
+bool UMythicGA_AbilityWindow::ScheduleMovementSample(float Remaining) {
+    const auto Timeline = Schedule.Pin();
+    const float Delay = IsWindowAuthority() ? FMath::Min(MovementSampleSeconds, Remaining) : Remaining;
+    return Timeline && Timeline->Notify(*this, Delay, 0);
+}
+
+void UMythicGA_AbilityWindow::AdvanceMotion() {
+    if (!MotionId || bEnding) return;
+    auto *Move = MotionOwner.Get();
+    const float Remaining = Move ? UMythicTraversalComponent::RemainingMotion(*Move, MotionId) : 0.f;
+    const auto CastId = ActivationId;
+    SampleMovement();
+    if (CastId != ActivationId || bEnding || !MotionId) return;
+    if (Remaining > 0.f) {
+        if (!ScheduleMovementSample(Remaining)) AbortCast();
+        return;
+    }
+    if (!IsWindowAuthority()) {
+        StopMotion();
+        return;
+    }
+    WindowAvatar->ForceNetUpdate();
+    if (PendingUtilityMovement.IsSet()) {
+        const bool bReached = Move && WindowAvatar->GetActorLocation().Equals(PendingUtilityMovement->AdmittedEnd, EscapeArrivalTolerance);
+        FinishUtilityMovement(bReached ? EMythicAbilityMovementOutcome::Reached : EMythicAbilityMovementOutcome::Blocked);
+    } else {
+        HandleMovementFinished();
+    }
 }
 
 void UMythicGA_AbilityWindow::DeliverStep(int32 Token) {
-    if (Token == 0) {
-        bSamplePending = false;
-        SampleMovement();
-        ScheduleMovementSample();
-        return;
-    }
     const int32 Slot = Token - 1;
     if (!DeferredSignals.IsValidIndex(Slot)) return;
     auto Deferred = MoveTemp(DeferredSignals[Slot]);
@@ -939,43 +984,70 @@ void UMythicGA_AbilityWindow::PlayAbilityCue(FGameplayTag Tag,FVector Location,b
     } else ASC->ExecuteGameplayCueMulticast(Tag,Params);
 }
 bool UMythicGA_AbilityWindow::StartAbilityMovement(FVector Destination,float Seconds,FName Signal) { return StartAbilityPathMovement(TArray<FVector>{Destination},Seconds,Signal); }
-bool UMythicGA_AbilityWindow::StartAbilityPathMovement(const TArray<FVector>& Points,float Seconds,FName Signal) {
-    if (!(IsWindowAuthority() || bPredictingMotion) || bEnding || MovementTask || Points.IsEmpty() || !FMath::IsFinite(Seconds) || Seconds<=0 || Seconds>3) return false;
-    auto* Character=Cast<ACharacter>(WindowAvatar.Get()); if (!Character) return false;
-    float Length=0; FVector Previous=Character->GetActorLocation();
-    for (FVector Point:Points) { if (Point.ContainsNaN()) return false; Length+=FVector::Dist(Previous,Point); Previous=Point; }
-    if (Length<=1 || Length>2500) return false;
-    MovementPath=Points; MovementPoint=0; PathSpeed=Length/Seconds; MovementSignal=Signal; PreviousMovementLocation=Character->GetActorLocation();
-    MovementLineage=CaptureSignalLineage();
-    if (IsWindowAuthority()) if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) ASC->OnAbilityMovementStarted.Broadcast({this, PreviousMovementLocation, GetStaminaPaid()});
-    return StartNextMovementSegment();
+bool UMythicGA_AbilityWindow::StartAbilityPathMovement(const TArray<FVector> &Points, float Seconds, FName Signal) {
+    if (!(IsWindowAuthority() || bPredictingMotion) || bEnding || MotionId || Points.IsEmpty() || !WindowAvatar.IsValid()
+        || !FMath::IsFinite(Seconds) || Seconds <= 0.f || Seconds > Duration || !FMath::IsFinite(MaxPathLength)) return false;
+    const FVector Start = WindowAvatar->GetActorLocation();
+    FVector Previous = Start;
+    double Length = 0.;
+    for (const FVector &Point : Points) {
+        if (Point.ContainsNaN()) return false;
+        Length += FVector::Dist(Previous, Point);
+        Previous = Point;
+    }
+    if (!(Length > UE_KINDA_SMALL_NUMBER && Length <= MaxPathLength)) return false;
+    TGuardValue<int32> Callbacks(UtilityCallbackDepth, UtilityCallbackDepth + 1);
+    MovementPath = Points;
+    MovementPoint = 0;
+    PathSpeed = Length / Seconds;
+    MovementSignal = Signal;
+    PreviousMovementLocation = Start;
+    MovementLineage = CaptureSignalLineage();
+    if (!StartNextMovementSegment()) return false;
+    if (IsWindowAuthority()) {
+        if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) {
+            ASC->OnAbilityMovementStarted.Broadcast({this, Start, GetStaminaPaid()});
+        }
+    }
+    return MotionId != 0;
 }
+
 bool UMythicGA_AbilityWindow::StartNextMovementSegment() {
-    auto* Character=Cast<ACharacter>(WindowAvatar.Get()); if (!Character || !MovementPath.IsValidIndex(MovementPoint)) return false;
-    const FVector Destination=MovementPath[MovementPoint];
-    const float Seconds=FMath::Clamp(FVector::Dist(Character->GetActorLocation(),Destination)/FMath::Max(PathSpeed,1.0f),0.01f,3.0f);
-    MovementTask=UAbilityTask_ApplyRootMotionMoveToForce::ApplyRootMotionMoveToForce(this,TEXT("AbilityPath"),Destination,Seconds,false,MOVE_Walking,false,nullptr,ERootMotionFinishVelocityMode::ClampVelocity,FVector::ZeroVector,0);
-    if (!MovementTask) return false;
-    MovementTask->OnTimedOut.AddDynamic(this,&ThisClass::HandleMovementFinished);
-    MovementTask->OnTimedOutAndDestinationReached.AddDynamic(this,&ThisClass::HandleMovementFinished);
-    MovementTask->ReadyForActivation();
-    ScheduleMovementSample();
-    return true;
+    const FVector Start = WindowAvatar->GetActorLocation();
+    while (MovementPath.IsValidIndex(MovementPoint)) {
+        const FVector End = MovementPath[MovementPoint];
+        const double Distance = FVector::Dist(Start, End);
+        if (Distance > UE_KINDA_SMALL_NUMBER) return StartMotion(End, Distance / PathSpeed);
+        ++MovementPoint;
+    }
+    return false;
 }
+
 void UMythicGA_AbilityWindow::SampleMovement() {
-    if (!IsWindowAuthority() || !MovementTask) return;
-    auto Signal=MovementLineage; Signal.Actor=WindowAvatar.Get(); Signal.Location=WindowAvatar->GetActorLocation(); Signal.PreviousLocation=PreviousMovementLocation;
-    if (PendingUtilityMovement.IsSet()) PendingUtilityMovement->ActualEnd=Signal.Location;
-    PreviousMovementLocation=Signal.Location; DispatchSignal(TEXT("Movement.Sample"),Signal);
+    if (!IsWindowAuthority() || !MotionId) return;
+    auto Signal = MovementLineage;
+    Signal.Actor = WindowAvatar.Get();
+    Signal.Location = WindowAvatar->GetActorLocation();
+    Signal.PreviousLocation = PreviousMovementLocation;
+    if (PendingUtilityMovement.IsSet()) PendingUtilityMovement->ActualEnd = Signal.Location;
+    PreviousMovementLocation = Signal.Location;
+    DispatchSignal(TEXT("Movement.Sample"), Signal);
 }
+
 void UMythicGA_AbilityWindow::HandleMovementFinished() {
-    if (!MovementTask) return;
-    SampleMovement(); MovementTask=nullptr;
-    if (!IsWindowAuthority() || bEnding) return;
-    const bool Reached=FVector::DistSquared(WindowAvatar->GetActorLocation(),MovementPath[MovementPoint])<FMath::Square(80.0f);
-    if (Reached && ++MovementPoint<MovementPath.Num() && StartNextMovementSegment()) return;
-    if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) ASC->OnAbilityMovementEnded.Broadcast(this,WindowAvatar->GetActorLocation());
-    auto Signal=MovementLineage; Signal.Actor=WindowAvatar.Get(); Signal.Location=WindowAvatar->GetActorLocation(); DispatchSignal(MovementSignal,Signal);
+    TGuardValue<int32> Callbacks(UtilityCallbackDepth, UtilityCallbackDepth + 1);
+    StopMotion();
+    const FVector End = WindowAvatar->GetActorLocation();
+    const bool bReached = FVector::DistSquared(End, MovementPath[MovementPoint]) <= FMath::Square(WaypointTolerance);
+    if (bReached && ++MovementPoint < MovementPath.Num() && StartNextMovementSegment()) return;
+    auto Signal = MovementLineage;
+    Signal.Actor = WindowAvatar.Get();
+    Signal.Location = End;
+    const FName Finished = MovementSignal;
+    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) {
+        ASC->OnAbilityMovementEnded.Broadcast(this, End);
+    }
+    if (IsWindowAuthority() && !bEnding) DispatchSignal(Finished, Signal);
 }
 void UMythicGA_AbilityWindow::EndAbilityWindow(EMythicAbilityWindowEnd Reason) {
     if (!IsWindowAuthority() || bEnding) return;
@@ -994,7 +1066,6 @@ void UMythicGA_AbilityWindow::CleanupWindow() {
     if (bCleaned) return; bCleaned=true;
     if (const auto Timeline = Schedule.Pin()) Timeline->Stop(*this);
     Schedule.Reset();
-    bSamplePending = false;
     DeferredSignals.Reset();
     if (PendingUtilityMovement.IsSet()) FinishUtilityMovement(WindowAvatar.IsValid() && WindowAvatar.Get()==GetAvatarActorFromActorInfo()
         && CheckTargetIncarnation(WindowAvatar.Get()) ? EMythicAbilityMovementOutcome::Cancelled : EMythicAbilityMovementOutcome::AvatarLost);
@@ -1020,8 +1091,13 @@ void UMythicGA_AbilityWindow::CleanupWindow() {
     for (const auto& Cue:Cues) if (auto* ASC=Cue.ASC.Get()) ASC->RemoveAbilityGameplayCue(Cue.ReplicationId);
     for (const auto& Pair:RetainedActors) if (auto* Presentation=Pair.Value.Presentation.Get()) Presentation->OnPresentationDeactivated.Remove(Pair.Value.Deactivated);
     RetainedActors.Reset(); InvalidatedActors.Reset();
-    if (MovementTask && WindowAvatar.IsValid()) if (auto* ASC=Cast<UMythicAbilitySystemComponent>(OwnerASC)) ASC->OnAbilityMovementEnded.Broadcast(this,WindowAvatar->GetActorLocation());
-    MovementTask=nullptr; Listeners.Reset(); Shields.Reset(); ShieldListeners.Reset(); Effects.Reset(); Cues.Reset();
+    if (MotionId) {
+        StopMotion();
+        if (WindowAvatar.IsValid() && WindowAvatar->HasAuthority()) {
+            if (auto *ASC = Cast<UMythicAbilitySystemComponent>(OwnerASC)) ASC->OnAbilityMovementEnded.Broadcast(this, WindowAvatar->GetActorLocation());
+        }
+    }
+    Listeners.Reset(); Shields.Reset(); ShieldListeners.Reset(); Effects.Reset(); Cues.Reset();
     CurrentReactions = {};
     MovementLineage = {};
     CurrentOutgoingContext={}; CurrentLootCredit=nullptr; CurrentLootBonus=nullptr;

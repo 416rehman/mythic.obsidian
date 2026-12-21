@@ -149,10 +149,22 @@ void FMythicSkillActions::Drain(FTimespan Through) {
             if (Window->CurrentActorInfo->IsNetAuthority()) Window->BeginAuthorityWindow();
             else Window->BeginPredictedSequence();
         } else if (Event.Stage == EActionStage::Notification) {
-            Window->DeliverStep(Event.Notification);
+            // Deadlines run before physics. Reading a moving capsule here would report last frame's position.
+            if (Event.Notification == 0) MotionChecks.Add(Event.Handle);
+            else Window->DeliverStep(Event.Notification);
         } else if (Event.Stage == EActionStage::Completed) {
             if (Window->IsWindowAuthority()) Window->EndAbilityWindow(EMythicAbilityWindowEnd::NaturalExpiry);
             else Stop(*Window);
         }
     }
+}
+
+void FMythicSkillActions::AfterMovement() {
+    for (const FHandle Cast : MotionChecks) {
+        auto *Window = Windows.FindRef(Cast).Get();
+        if (!Window || Window->ScheduledAction != Cast) continue;
+        if (!Window->CheckTargetIncarnation(Window->WindowAvatar.Get()) || !Source(*Window).IsValid()) Window->AbortCast();
+        else Window->AdvanceMotion();
+    }
+    MotionChecks.Reset();
 }

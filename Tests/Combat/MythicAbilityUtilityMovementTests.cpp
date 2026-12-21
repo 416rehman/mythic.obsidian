@@ -153,9 +153,12 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     Avatar->AddMovementInput(FVector::RightVector,1);
     TestTrue(TEXT("current lateral command admits a grounded escape"),TryActivateTestWindow(*ASC, Spec->Handle) && Window->IsWindowAuthority());
     TestTrue(TEXT("escape follows movement independently of camera aim"),Window->GetMovementIntentDirection(true).Equals(FVector::RightVector,0.001));
+    TArray<FVector> Route;
+    TestTrue(TEXT("ground checks follow longer authored routes"), Window->ValidateAbilityEscapePath(FVector::RightVector, 800.f, Route)
+        && !Route.IsEmpty() && FMath::IsNearlyEqual(FVector::Dist2D(Start, Route.Last()), 800., UE_KINDA_SMALL_NUMBER));
     const FGuid Action=Window->BeginAbilityAction(TEXT("Escape")),Preparation=Window->EscapePreparation;
     TestTrue(TEXT("precommit capsule path has an authority token"),Preparation.IsValid());
-    TestTrue(TEXT("prepared escape starts one native movement task"),Window->StartPreparedUtilityEscape(Action,Preparation));
+    TestTrue(TEXT("prepared escape starts one native move"),Window->StartPreparedUtilityEscape(Action,Preparation));
     TestFalse(TEXT("same action and prepared endpoint cannot start twice"),Window->StartPreparedUtilityEscape(Action,Preparation));
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     TestTrue(TEXT("cancellation emits exactly one owned movement receipt"),Receipts.Num()==1 && Receipts[0].Outcome==EMythicAbilityMovementOutcome::Cancelled
@@ -206,7 +209,7 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     });
     TestTrue(TEXT("callback cancellation fixture admits through GAS"),TryActivateTestWindow(*ASC, Spec->Handle) && Window->IsWindowAuthority());
     const FGuid ReentryAction=Window->BeginAbilityAction(TEXT("Escape"));
-    TestFalse(TEXT("movement-start cancellation cannot continue arming the task"),Window->StartPreparedUtilityEscape(ReentryAction,Window->EscapePreparation));
+    TestFalse(TEXT("a cancelled escape cannot continue moving"),Window->StartPreparedUtilityEscape(ReentryAction,Window->EscapePreparation));
     ASC->OnAbilityMovementStarted.Remove(Reentry);
     TestTrue(TEXT("real movement-start callback ran"),bMovementCallback);
     TestFalse(TEXT("same instance cannot activate inside movement-start callback"),bNestedActivation);

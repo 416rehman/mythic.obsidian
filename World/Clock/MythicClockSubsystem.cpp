@@ -26,6 +26,7 @@ void UMythicClockSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
 
 void UMythicClockSubsystem::Deinitialize() {
     FWorldDelegates::OnWorldPreActorTick.RemoveAll(this);
+    FWorldDelegates::OnWorldPostActorTick.RemoveAll(this);
     OnGroundingDue.Clear();
     SkillSchedule.Reset();
     ClearSleep();
@@ -112,7 +113,12 @@ void UMythicClockSubsystem::ReceiveAnchor(const FMythicClockAnchor &Replicated) 
 }
 
 TSharedRef<FMythicSkillActions> UMythicClockSubsystem::SkillActions() {
-    if (!SkillSchedule) SkillSchedule = MakeShared<FMythicSkillActions>();
+    if (!SkillSchedule) {
+        SkillSchedule = MakeShared<FMythicSkillActions>();
+        FWorldDelegates::OnWorldPostActorTick.AddWeakLambda(this, [this](UWorld *World, ELevelTick, float) {
+            if (World == GetWorld() && SkillSchedule) SkillSchedule.ToSharedRef()->AfterMovement();
+        });
+    }
     return SkillSchedule.ToSharedRef();
 }
 
