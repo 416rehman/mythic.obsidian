@@ -712,6 +712,7 @@ void UMythicGameplayAbility::PreActivate(const FGameplayAbilitySpecHandle Handle
                                          FOnGameplayAbilityEnded::FDelegate *OnGameplayAbilityEndedDelegate,
                                          const FGameplayEventData *TriggerEventData) {
     InvalidateCachedContextTags();
+    if (IsInstantiated()) StaminaPaid = 0.f;
     Super::PreActivate(Handle, ActorInfo, ActivationInfo, OnGameplayAbilityEndedDelegate, TriggerEventData);
 }
 

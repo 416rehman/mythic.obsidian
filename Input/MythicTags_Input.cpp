@@ -12,6 +12,6 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(INPUT_ACTION_SKILL_E, "Input.Action.SkillE", "Act
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(INPUT_ACTION_SKILL_R, "Input.Action.SkillR", "Active skill slot R (equippable skill loadout)");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(INPUT_ACTION_SKILL_T, "Input.Action.SkillT", "Active skill slot T (equippable skill loadout)");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(INPUT_ACTION_INTERACT, "Input.Action.Interact", "Interact with world");
-UE_DEFINE_GAMEPLAY_TAG_COMMENT(INPUT_ACTION_DODGE, "Input.Action.Dodge", "Dodge/roll");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(INPUT_ACTION_BLOCK, "Input.Action.Block", "Block/shield");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(INPUT_ACTION_CONSUMABLE, "Input.Action.Consumable", "Use consumable item");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_SystemDashCooldown, "Cooldown.System.Dash", "Character cooldown for the dash control");

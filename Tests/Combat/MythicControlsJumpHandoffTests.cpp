@@ -6,8 +6,7 @@
 #include "Input/MythicControlsComponent.h"
 #include "Input/MythicPlayerInput.h"
 #include "GAS/MythicTags_GAS.h"
-#include "Input/MythicTags_Input.h"
-#include "Tests/Combat/MythicAbilityInputTestAbility.h"
+#include "Input/MythicTraversalComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "UI/Controls/MythicGameplayWheel.h"
 #include "GameFramework/Character.h"
@@ -178,72 +177,74 @@ bool FMythicControlsJumpHandoff::RunTest(const FString&) {
         TestTrue(TEXT("stale release cannot stop new pawn's independent jump"),Original->bPressedJump);
         Original->StopJumping();
     }
-    // Real GAS input admission, distinct from the direct Character::Jump route above.
-    // No root-motion/terrain claim: the native probe proves this exact physical Dash
-    // edge reaches GAS despite the previous frame's real suppressed=true state.
-    const auto GiveDashInputProbe=[&]() {
-        FGameplayAbilitySpec Spec(UMythicAbilityInputTestAbility::StaticClass(),1,INDEX_NONE,Controls);
-        Spec.GetDynamicSpecSourceTags().AddTag(INPUT_ACTION_DODGE);
-        return ASC->GiveAbility(Spec);
+    int32 DasherIndex = 0;
+    const auto SpawnDasher = [&]() -> UMythicTraversalComponent * {
+        PC->UnPossess();
+        State = World->SpawnActor<AMythicPlayerState>();
+        if (!State) return nullptr;
+        InitializeAbilityTestPlayer(State);
+        ASC = State->GetMythicAbilitySystemComponent();
+        PC->PlayerState = State;
+        State->SetOwner(PC);
+        // The other input fixtures are still standing at the origin.
+        const FVector Start(0, 0, 1000. * ++DasherIndex);
+        auto *Character = World->SpawnActor<AMythicCharacter_Player>(Start, FRotator::ZeroRotator);
+        if (!Character) return nullptr;
+        PC->Possess(Character);
+        Character->GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+        return Character->FindComponentByClass<UMythicTraversalComponent>();
     };
-    for (bool bWheel:{false,true}) for (FKey Key:{EKeys::LeftShift,EKeys::Gamepad_FaceButton_Right}) {
-        auto* Character=SpawnCharacter(); if (!Character) return false;
-        Possess(Character);
-        const auto Handle=GiveDashInputProbe();
-        auto* Probe=Cast<UMythicAbilityInputTestAbility>(ASC->FindAbilitySpecFromHandle(Handle)->GetPrimaryInstance());
-        if (!TestNotNull(TEXT("real GAS dash-input instance"),Probe)) return false;
-        Open(bWheel,[&]() { PC->FlushPressedKeys(); });
+    for (bool bWheel : {false, true}) for (FKey Key : {EKeys::LeftShift, EKeys::Gamepad_FaceButton_Right}) {
+        auto *Traversal = SpawnDasher();
+        if (!TestNotNull(TEXT("The current player owns traversal"), Traversal)) return false;
+        Open(bWheel, [&]() { PC->FlushPressedKeys(); });
         ASC->SetAbilityInputSuppressed(PC->IsGameplayAbilityInputBlocked());
-        TestFalse(TEXT("open overlay really suppresses GAS admission"),ASC->CanAcceptAbilityInput());
-        TestTrue(TEXT("dash physical press consumed"),Controls->HandleKey(Key,IE_Pressed));
-        TestFalse(TEXT("closed overlay permits current controller gameplay"),PC->IsGameplayAbilityInputBlocked());
-        TestTrue(TEXT("same edge refreshes stale ASC suppression before the next controller frame"),ASC->CanAcceptAbilityInput());
-        ASC->ProcessAbilityInput(1.f/60.f,false);
-        TestEqual(TEXT("exactly one real GAS activation after overlay close"),Probe->Trace.Num(),1);
-        if (Probe->Trace.Num()==1) TestEqual(TEXT("first dispatch activates"),Probe->Trace[0],FName(TEXT("Activate")));
-        Controls->HandleKey(Key,IE_Released); ASC->ProcessAbilityInput(1.f/60.f,false);
-        TestEqual(TEXT("real release reaches the same GAS owner"),Probe->Trace.Num(),2);
-        if (Probe->Trace.Num()==2) TestEqual(TEXT("second dispatch releases"),Probe->Trace[1],FName(TEXT("Release")));
-        ASC->ClearAbility(Handle); Controls->CancelHeldInput();
+        TestFalse(TEXT("The overlay blocks actions"), ASC->CanAcceptAbilityInput());
+        TestTrue(TEXT("The physical press is consumed"), Controls->HandleKey(Key, IE_Pressed));
+        TestFalse(TEXT("Closing the overlay restores control"), PC->IsGameplayAbilityInputBlocked());
+        TestTrue(TEXT("The same press starts the real dash"), Traversal->IsDashing());
+        Controls->HandleKey(Key, IE_Released);
+        TestTrue(TEXT("A tap finishes its movement after release"), Traversal->IsDashing());
+        Traversal->CancelTraversal();
+        TestFalse(TEXT("Canceling traversal stops the move"), Traversal->IsDashing());
     }
     {
-        auto* Character=SpawnCharacter(); if (!Character) return false;
-        Possess(Character); const auto Handle=GiveDashInputProbe();
-        auto* Probe=Cast<UMythicAbilityInputTestAbility>(ASC->FindAbilitySpecFromHandle(Handle)->GetPrimaryInstance());
-        if (!Probe) return false;
-        Open(true,[]() {}); ASC->SetAbilityInputSuppressed(true); ASC->AddLooseGameplayTag(GAS_INPUT_BLOCKED);
-        Controls->HandleKey(EKeys::Gamepad_FaceButton_Right,IE_Pressed); ASC->ProcessAbilityInput(1.f/60.f,false);
-        TestFalse(TEXT("fresh controller gate never overrides GAS blocked-input tag"),ASC->CanAcceptAbilityInput());
-        TestTrue(TEXT("tag-blocked close admits no GAS activation"),Probe->Trace.IsEmpty());
-        Controls->HandleKey(EKeys::Gamepad_FaceButton_Right,IE_Released);
+        auto *Traversal = SpawnDasher();
+        if (!TestNotNull(TEXT("The next player owns traversal"), Traversal)) return false;
+        Open(true, []() {});
+        ASC->SetAbilityInputSuppressed(true);
+        ASC->AddLooseGameplayTag(GAS_INPUT_BLOCKED);
+        Controls->HandleKey(EKeys::Gamepad_FaceButton_Right, IE_Pressed);
+        TestFalse(TEXT("Closing the overlay respects a blocked input tag"), Traversal->IsDashing());
+        Controls->HandleKey(EKeys::Gamepad_FaceButton_Right, IE_Released);
         ASC->RemoveLooseGameplayTag(GAS_INPUT_BLOCKED);
-        Controls->HandleKey(EKeys::Gamepad_FaceButton_Right,IE_Pressed); ASC->ProcessAbilityInput(1.f/60.f,false);
-        TestEqual(TEXT("fresh physical edge works after blocker removed"),Probe->Trace.Num(),1);
-        Controls->HandleKey(EKeys::Gamepad_FaceButton_Right,IE_Released); ASC->ProcessAbilityInput(1.f/60.f,false);
-        ASC->ClearAbility(Handle); Controls->CancelHeldInput();
+        Controls->HandleKey(EKeys::Gamepad_FaceButton_Right, IE_Pressed);
+        TestTrue(TEXT("A fresh press works after the block clears"), Traversal->IsDashing());
+        Controls->CancelHeldInput();
+        TestFalse(TEXT("Canceling a held key stops its dash"), Traversal->IsDashing());
+        Controls->HandleKey(EKeys::Gamepad_FaceButton_Right, IE_Released);
     }
     {
-        auto* Character=SpawnCharacter(); if (!Character) return false;
-        Possess(Character); const auto Handle=GiveDashInputProbe();
-        auto* Probe=Cast<UMythicAbilityInputTestAbility>(ASC->FindAbilitySpecFromHandle(Handle)->GetPrimaryInstance());
-        if (!Probe) return false;
-        Open(true,[]() {}); ASC->SetAbilityInputSuppressed(true);
-        bool CanceledDuringProjection=false;
-        const auto Notification=ASC->OnAbilityProjectionChanged.AddLambda([&]() {
-            if (!CanceledDuringProjection && !PC->IsGameplayAbilityInputBlocked()) {
-                CanceledDuringProjection=true; Controls->CancelHeldInput();
+        auto *Traversal = SpawnDasher();
+        if (!TestNotNull(TEXT("The current player owns the next press"), Traversal)) return false;
+        Open(true, []() {});
+        ASC->SetAbilityInputSuppressed(true);
+        bool bCanceled = false;
+        const auto Notification = ASC->OnAbilityProjectionChanged.AddLambda([&]() {
+            if (!bCanceled && !PC->IsGameplayAbilityInputBlocked()) {
+                bCanceled = true;
+                Controls->CancelHeldInput();
             }
         });
-        Controls->HandleKey(EKeys::LeftShift,IE_Pressed);
+        Controls->HandleKey(EKeys::LeftShift, IE_Pressed);
         ASC->OnAbilityProjectionChanged.Remove(Notification);
-        ASC->ProcessAbilityInput(1.f/60.f,false);
-        TestTrue(TEXT("suppression refresh actually invoked reentrant projection observer"),CanceledDuringProjection);
-        TestTrue(TEXT("observer cancellation cannot be resurrected into GAS input"),Probe->Trace.IsEmpty());
-        Controls->HandleKey(EKeys::LeftShift,IE_Released);
-        Controls->HandleKey(EKeys::LeftShift,IE_Pressed); ASC->ProcessAbilityInput(1.f/60.f,false);
-        TestEqual(TEXT("fresh press after canceled handoff still activates"),Probe->Trace.Num(),1);
-        Controls->HandleKey(EKeys::LeftShift,IE_Released); ASC->ProcessAbilityInput(1.f/60.f,false);
-        ASC->ClearAbility(Handle); Controls->CancelHeldInput();
+        TestTrue(TEXT("Closing the overlay called the observer"), bCanceled);
+        TestFalse(TEXT("The observer canceled this press"), Traversal->IsDashing());
+        Controls->HandleKey(EKeys::LeftShift, IE_Released);
+        Controls->HandleKey(EKeys::LeftShift, IE_Pressed);
+        TestTrue(TEXT("A new press starts a dash"), Traversal->IsDashing());
+        Controls->HandleKey(EKeys::LeftShift, IE_Released);
+        Traversal->CancelTraversal();
     }
     Controls->OnCameraAdjustmentChanged.Clear(); Controls->CancelHeldInput(); Controls->CloseWheel(false);
     return true;

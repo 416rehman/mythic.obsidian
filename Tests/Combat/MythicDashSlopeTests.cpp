@@ -1,11 +1,14 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Tests/GAS/MythicGA_RuneTestTypes.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Input/MythicTraversalComponent.h"
 #include "Input/MythicControlsSettings.h"
-#include "GAS/Abilities/MythicGA_SystemDash.h"
+#include "Input/MythicTags_Input.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "AbilitySystemComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -79,7 +82,7 @@ public:
           Deadline(FPlatformTime::Seconds()+15.0) {}
     virtual ~FDashSlopeCompletionCommand() override {
         if (IsValid(Avatar.Get())) {
-            if (auto* ASC=Cast<UMythicAbilitySystemComponent>(Avatar->GetAbilitySystemComponent()); ASC && EndedHandle.IsValid()) ASC->OnAbilityEnded.Remove(EndedHandle);
+            if (auto* ASC=Cast<UMythicAbilitySystemComponent>(Avatar->GetAbilitySystemComponent()); ASC && EndedHandle.IsValid()) ASC->OnAbilityMovementEnded.Remove(EndedHandle);
             if (auto* Traversal=Avatar->FindComponentByClass<UMythicTraversalComponent>()) Traversal->CancelTraversal();
         }
         if (Game.IsValid()) DestroyOwnedAbilityTestWorld(Game.Get());
@@ -96,28 +99,36 @@ public:
         if (!Traversal || !Move || !ASC) { Test->AddError(TEXT("dash lost its production owner")); return true; }
         if (!bStarted) {
             Start=Previous=Avatar->GetActorLocation(); FacingYaw=Avatar->GetActorRotation().Yaw;
-            for (const auto& Spec:ASC->GetActivatableAbilities())
-                if (Spec.SourceObject.Get()==Traversal && Spec.Ability && Spec.Ability->GetClass()==UMythicGA_SystemDash::StaticClass()) DashHandle=Spec.Handle;
-            if (!Test->TestTrue(TEXT("traversal granted the production dash spec"),DashHandle.IsValid())) return true;
-            EndedHandle=ASC->OnAbilityEnded.AddLambda([this](const FAbilityEndedData& Data) {
-                if (Data.AbilitySpecHandle!=DashHandle || bEnded) return;
-                bEnded=true; bCancelled=Data.bWasCancelled; EndedFrame=Frames;
-                EndPosition=IsValid(Avatar.Get()) ? Avatar->GetActorLocation() : FVector::ZeroVector;
+            const auto *Player = Avatar->GetPlayerState<AMythicPlayerState>();
+            const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
+            if (!Player || !Utility) { Test->AddError(TEXT("Missing player resources")); return true; }
+            auto *Skills = Player->GetSkillComponent();
+            FGameplayAbilitySpecHandle RuneHandle;
+            const auto *Rune = UMythicRuneTestSeamAbility::Equip(ASC, RuneHandle);
+            if (!Test->TestNotNull(TEXT("The player wears a rune that listens for movement"), Rune)) return true;
+            ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute(), 0.5f);
+            const auto &Settings = *GetDefault<UMythicControlsSettings>();
+            ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCooldownReductionAttribute(), 0.25f);
+            const float Reduction = UMythicLifeComponent::EffectiveCooldownReduction(ASC);
+            const float Before = Utility->GetCurrentStamina();
+            const float Price = UMythicLifeComponent::EffectiveStaminaCost(Settings.DashStaminaCost, Utility->GetStaminaCostReduction());
+            const FGameplayTag Group = TAG_SystemDashCooldown;
+            Test->TestTrue(TEXT("The player has cooldown reduction"), Reduction > 0.f);
+            EndedHandle = ASC->OnAbilityMovementEnded.AddLambda([this](auto *, const FVector &Location) {
+                ++Ends;
+                EndedFrame = Frames;
+                EndPosition = Location;
             });
-            Test->AddInfo(FString::Printf(TEXT("Dash input fixture: local%d accept%d pending%s facing%.1f start%s floor[%s]"),
-                Avatar->IsLocallyControlled(),ASC->CanAcceptAbilityInput(),*Avatar->GetPendingMovementInputVector().ToString(),FacingYaw,*Start.ToString(),*FloorString(Move)));
-            // The fixture controller is a plain APlayerController, so the per-frame edge processing AMythicPlayerController::PostProcessInput runs is called here directly.
-            Traversal->Dash(); ASC->ProcessAbilityInput(1.0f/60.0f,false);
-            const auto* Spec=ASC->FindAbilitySpecFromHandle(DashHandle);
-            bool bActive=Spec && Spec->IsActive();
-            if (!bActive) {
-                FGameplayTagContainer Failure;
-                if (const auto* Instance=Spec ? Spec->GetPrimaryInstance() : nullptr) Instance->CanActivateAbility(DashHandle,ASC->AbilityActorInfo.Get(),nullptr,nullptr,&Failure);
-                Test->AddInfo(FString::Printf(TEXT("Dodge input did not activate the dash (failure %s); activating the granted spec through TryActivateAbility"),*Failure.ToString()));
-                bActive=ASC->TryActivateAbility(DashHandle);
-                Spec=ASC->FindAbilitySpecFromHandle(DashHandle); bActive=bActive && Spec && Spec->IsActive();
-            }
-            if (!Test->TestTrue(TEXT("dash activates on the slope with no movement input"),bActive)) return true;
+            Traversal->Dash();
+            if (!Test->TestTrue(TEXT("Dash activates on the slope with no movement input"), Traversal->IsDashing())) return true;
+            Traversal->Dash();
+            Test->TestEqual(TEXT("One accepted dash charges stamina once"), Utility->GetCurrentStamina(), Before - Price);
+            Test->TestEqual(TEXT("The rune sees one accepted press"), Rune->DashStartedCount, 1);
+            Test->TestEqual(TEXT("The rune reads the discounted payment"), Rune->LastDashCost, Before - Utility->GetCurrentStamina());
+            Test->TestFalse(TEXT("The cooldown never grants a GAS tag"), ASC->HasMatchingGameplayTag(Group));
+            const double Duration = Skills->GetCooldown(Group).GetDuration().GetTotalSeconds();
+            Test->TestTrue(TEXT("Dash uses the same cooldown reduction as a skill"),
+                FMath::IsNearlyEqual(Duration, double(Settings.DashCooldown * (1.f - Reduction)), UE_KINDA_SMALL_NUMBER));
             bSeenSource=Move->GetRootMotionSource(TEXT("SystemDash")).IsValid();
             Test->TestTrue(TEXT("production dash installed its CMC root-motion source"),bSeenSource);
             bStarted=true;
@@ -130,29 +141,32 @@ public:
         const double Clear=Ramp.Clearance(Position,Radius,Half);
         MaxClearance=FMath::Max(MaxClearance,Clear); MinClearance=FMath::Min(MinClearance,Clear);
         if (!Move->IsMovingOnGround()) ++AirFrames;
-        if (bEnded) ++SettledFrames;
-        if (Frames>150) { Test->AddError(FString::Printf(TEXT("dash did not retire within 150 frames (ended%d cancelled%d)"),bEnded,bCancelled)); return true; }
+        if (Ends && ++SettledFrames == 1) {
+            const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
+            const float Before = Utility->GetCurrentStamina();
+            Traversal->Dash();
+            Test->TestFalse(TEXT("Cooldown blocks a second move after the first ends"), Traversal->IsDashing());
+            Test->TestEqual(TEXT("A denied move costs nothing"), Utility->GetCurrentStamina(), Before);
+        }
+        if (Frames > 150) { Test->AddError(TEXT("Dash did not finish within 150 frames")); return true; }
         if (SettledFrames<30) return false;
         const FVector Delta=Position-Start;
         const double Along=FVector::DotProduct(FVector(Delta.X,Delta.Y,0),Ramp.Uphill);
         const double Lateral=(FVector(Delta.X,Delta.Y,0)-Ramp.Uphill*Along).Size();
         const double YawDrift=FRotator::NormalizeAxis(Avatar->GetActorRotation().Yaw-FacingYaw);
-        const auto* Spec=ASC->FindAbilitySpecFromHandle(DashHandle);
-        Test->AddInfo(FString::Printf(TEXT("Dash completed: frames%d endedFrame%d cancelled%d source%d air%d, start%s expected%s end%s final%s, along%.1f lateral%.1f maxstep%.2f clearance[%.2f..%.2f] yawdrift%.2f floor[%s]"),
-            Frames,EndedFrame,bCancelled,bSeenSource,AirFrames,*Start.ToString(),*Expected.ToString(),*EndPosition.ToString(),*Position.ToString(),
+        Test->AddInfo(FString::Printf(TEXT("Dash completed: frames%d endedFrame%d ends%d source%d air%d, start%s expected%s end%s final%s, along%.1f lateral%.1f maxstep%.2f clearance[%.2f..%.2f] yawdrift%.2f floor[%s]"),
+            Frames,EndedFrame,Ends,bSeenSource,AirFrames,*Start.ToString(),*Expected.ToString(),*EndPosition.ToString(),*Position.ToString(),
             Along,Lateral,MaxStep,MinClearance,MaxClearance,YawDrift,*FloorString(Move)));
         Test->TestTrue(TEXT("production root-motion source was observed"),bSeenSource);
-        Test->TestTrue(TEXT("dash ended within a second of simulated movement"),bEnded && EndedFrame<=60);
-        Test->TestFalse(TEXT("dash reached its destination instead of timing out cancelled"),bCancelled);
-        Test->TestTrue(TEXT("dash ended at the admitted destination"),bEnded && FVector::Distance(EndPosition,Expected)<60.0);
+        Test->TestTrue(TEXT("dash ended within a second of simulated movement"),Ends == 1 && EndedFrame<=60);
+        Test->TestTrue(TEXT("dash ended at the admitted destination"),Ends == 1 && FVector::Distance(EndPosition,Expected)<60.0);
         Test->TestTrue(TEXT("backstep travelled uphill away from the facing"),Along>=300.0 && Lateral<30.0);
         Test->TestTrue(TEXT("successive CMC movement remained continuous rather than teleporting"),MaxStep>0.1 && MaxStep<60.0);
         Test->TestTrue(TEXT("capsule followed the slope instead of flying off it or sinking"),MaxClearance<60.0 && MinClearance>-5.0);
         Test->TestTrue(TEXT("avatar ends standing on the walkable ramp"),Move->IsMovingOnGround() && Move->CurrentFloor.IsWalkableFloor());
         Test->TestTrue(TEXT("a backstep never turns the character"),FMath::Abs(YawDrift)<5.0);
-        Test->TestTrue(TEXT("completed dash releases its ability"),Spec && !Spec->IsActive());
+        Test->TestFalse(TEXT("Movement releases its owner"), Traversal->IsDashing());
         Test->TestFalse(TEXT("completed dash source is removed after real CMC cleanup"),Move->GetRootMotionSource(TEXT("SystemDash")).IsValid());
-        Traversal->ReleaseDash(); ASC->ProcessAbilityInput(1.0f/60.0f,false);
         return true;
     }
 private:
@@ -163,12 +177,12 @@ private:
     FVector Expected,Start=FVector::ZeroVector,Previous=FVector::ZeroVector,EndPosition=FVector::ZeroVector;
     float Radius,Half;
     double Deadline,FacingYaw=0;
-    FGameplayAbilitySpecHandle DashHandle;
+    int32 Ends = 0;
     FDelegateHandle EndedHandle;
     uint64 LastEngineFrame=MAX_uint64;
     int32 Frames=0,EndedFrame=-1,SettledFrames=0,AirFrames=0;
     double MaxStep=0,MaxClearance=-1e9,MinClearance=1e9;
-    bool bStarted=false,bEnded=false,bCancelled=false,bSeenSource=false;
+    bool bStarted=false,bSeenSource=false;
 };
 }
 

@@ -47,6 +47,8 @@ void UMythicAbilityCost_Stamina::ApplyCost(const UMythicGameplayAbility *Ability
     }
 
     if (UMythicLifeComponent *Life = UMythicLifeComponent::FindHealthComponent(ActorInfo->AvatarActor.Get())) {
-        Life->TrySpendStamina(AtLevel(Ability->GetAbilityLevel(Handle, ActorInfo)));
+        const float Price = AtLevel(Ability->GetAbilityLevel(Handle, ActorInfo));
+        if (Ability->IsInstantiated()) Life->PayStamina(Price, Ability->StaminaPaid);
+        else Life->TrySpendStamina(Price);
     }
 }

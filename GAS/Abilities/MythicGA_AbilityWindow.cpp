@@ -818,7 +818,7 @@ bool UMythicGA_AbilityWindow::StartAbilityPathMovement(const TArray<FVector>& Po
     if (Length<=1 || Length>2500) return false;
     MovementPath=Points; MovementPoint=0; PathSpeed=Length/Seconds; MovementSignal=Signal; PreviousMovementLocation=Character->GetActorLocation();
     MovementLineage=CaptureSignalLineage();
-    if (IsWindowAuthority()) if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) ASC->OnAbilityMovementStarted.Broadcast(this,PreviousMovementLocation);
+    if (IsWindowAuthority()) if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) ASC->OnAbilityMovementStarted.Broadcast({this, PreviousMovementLocation, GetStaminaPaid()});
     return StartNextMovementSegment();
 }
 bool UMythicGA_AbilityWindow::StartNextMovementSegment() {

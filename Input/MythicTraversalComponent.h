@@ -1,14 +1,14 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
-#include "GameplayAbilitySpec.h"
+#include "MassAbilityCooldown.h"
 #include "Engine/NetSerialization.h"
 #include "GameFramework/Character.h"
 #include "MythicTraversalComponent.generated.h"
 
 class ACharacter;
 class UMythicAbilitySystemComponent;
-class UMythicGA_SystemDash;
+class UGameplayAbility;
 class UAnimMontage;
 class UPrimitiveComponent;
 
@@ -30,10 +30,10 @@ public:
     UFUNCTION(BlueprintCallable, Category="Traversal") void Jump();
     UFUNCTION(BlueprintCallable, Category="Traversal") void ReleaseJump();
     UFUNCTION(BlueprintCallable, Category="Traversal") void Dash();
-    UFUNCTION(BlueprintCallable, Category="Traversal") void ReleaseDash();
+    void CancelDash();
     UFUNCTION(BlueprintCallable, Category="Traversal") void CancelTraversal();
     bool IsMantling() const { return ActiveRequest != 0; }
-    bool OwnsDashSpec(FGameplayAbilitySpecHandle Handle) const;
+    bool IsDashing() const { return DashRequest != 0; }
     static bool HasValidDashSettings();
     static bool BuildDashDestination(ACharacter* Character, FVector Direction, FVector& Destination);
     static bool BuildMantleRoute(ACharacter* Character, FVector Direction, FMythicMantleRoute& Route);
@@ -50,6 +50,14 @@ public:
     UPROPERTY(EditDefaultsOnly, Category="Traversal|Mantle", meta=(ClampMin="0.2",ClampMax="2.0")) float LowMantleSeconds=0.65f;
     UPROPERTY(EditDefaultsOnly, Category="Traversal|Mantle", meta=(ClampMin="0.2",ClampMax="2.0")) float HighMantleSeconds=1.0f;
 private:
+    UFUNCTION(Server, Reliable) void ServerRequestDash(uint32 Request, FVector_NetQuantizeNormal Direction);
+    UFUNCTION(Server, Reliable) void ServerCancelDash(uint32 Request);
+    UFUNCTION(Client, Reliable) void ClientDashRejected(uint32 Request);
+    bool BeginDash(uint32 Request, FVector Direction);
+    void FinishDash();
+    void OnAbilityStarted(UGameplayAbility *Ability);
+    uint32 NewRequest();
+    bool AcceptRequest(uint32 Request);
     UFUNCTION(Server,Reliable) void ServerRequestMantle(uint32 Request, FVector_NetQuantizeNormal Direction);
     UFUNCTION(Server,Reliable) void ServerCancelMantle(uint32 Request);
     UFUNCTION(Client,Reliable) void ClientMantleRejected(uint32 Request);
@@ -60,7 +68,9 @@ private:
     void FinishMantle(bool bCancelled);
     bool ValidateActiveMantle() const;
     UPROPERTY(Transient) TObjectPtr<UMythicAbilitySystemComponent> ASC;
-    FGameplayAbilitySpecHandle DashHandle;
+    FMassAbilityCooldown PredictedCooldown;
+    uint32 DashRequest = 0, PredictedRequest = 0;
+    bool bStartingDash = false, bDashAnnounced = false;
     FMythicMantleRoute ActiveRoute;
     uint32 NextRequest=0, LastServerRequest=0, PendingRequest=0, ActiveRequest=0, VisualRequest=0;
     uint16 MotionId=0;

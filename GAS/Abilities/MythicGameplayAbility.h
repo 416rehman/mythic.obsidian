@@ -48,6 +48,8 @@ class MYTHIC_API UMythicGameplayAbility : public UGameplayAbility {
     GENERATED_BODY()
 
     friend class FMythicHarmScope;
+    friend class UMythicAbilityCost_Stamina;
+    mutable float StaminaPaid = 0.f;
     mutable FMythicHarmScope *ActiveHarmScope = nullptr;
     mutable TOptional<bool> bHasGrantHooks;
     mutable uint64 HarmSequence = 0;
@@ -174,6 +176,7 @@ public:
 
 
 protected:
+    float GetStaminaPaid() const { return StaminaPaid; }
     FGameplayTagContainer BuildAbilityContextTags() const;
     void InvalidateCachedContextTags() const { bCachedContextTagsValid = false; }
 

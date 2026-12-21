@@ -40,10 +40,25 @@ public:
     UPROPERTY(Config, EditAnywhere, Category="Controls", meta=(ClampMin="1"))
     FVector2D InteractionPromptSize = FVector2D::ZeroVector;
     UPROPERTY(Config, EditAnywhere, Category="Wheels", meta=(ClampMin="0.15",ClampMax="0.6")) float WheelHoldSeconds = 0.30f;
-    UPROPERTY(Config, EditAnywhere, Category="Traversal", meta=(ClampMin="40",ClampMax="600")) float DashDistance = 400;
-    UPROPERTY(Config, EditAnywhere, Category="Traversal", meta=(ClampMin="0.1",ClampMax="0.6")) float DashDuration = 0.20f;
-    UPROPERTY(Config, EditAnywhere, Category="Traversal", meta=(ClampMin="0",ClampMax="100")) float DashStaminaCost = 10;
-    UPROPERTY(Config, EditAnywhere, Category="Traversal", meta=(ClampMin="0.2",ClampMax="5")) float DashCooldown = 0.60f;
+    /** Horizontal travel in cm, at least MinimumDashDistance. Longer moves reach farther and cost more sweep work. */
+    UPROPERTY(Config, EditAnywhere, Category="Traversal", meta=(Units="cm"))
+    float DashDistance = 0;
+
+    /** Shortest useful dash in cm, positive and at most DashDistance. Raising it rejects more obstructed moves before payment. */
+    UPROPERTY(Config, EditAnywhere, Category="Traversal", meta=(Units="cm"))
+    float MinimumDashDistance = 0;
+
+    /** Seconds of motion, above zero. A longer dash covers the same distance more slowly. */
+    UPROPERTY(Config, EditAnywhere, Category="Traversal", meta=(Units="s"))
+    float DashDuration = 0;
+
+    /** Stamina per dash before the character's cost reduction. Zero makes it free. Higher prices leave less for attacks. */
+    UPROPERTY(Config, EditAnywhere, Category="Traversal", meta=(ClampMin="0"))
+    float DashStaminaCost = 0;
+
+    /** Seconds before another dash, before cooldown reduction. Zero allows a new dash as soon as movement ends. */
+    UPROPERTY(Config, EditAnywhere, Category="Traversal", meta=(ClampMin="0", Units="s"))
+    float DashCooldown = 0;
     /** Maximum number of visible candidates in a single target lock request. */
     UPROPERTY(Config, EditAnywhere, Category="Targeting", meta=(ClampMin="1")) int32 LockCandidatesPerRequest = 0;
     UPROPERTY(Config, EditAnywhere, Category="Targeting") float LockRange = 2000;

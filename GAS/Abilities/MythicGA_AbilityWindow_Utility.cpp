@@ -209,7 +209,7 @@ bool UMythicGA_AbilityWindow::StartPreparedUtilityEscape(FGuid ActionHandle,FGui
     MovementTask->OnTimedOutAndDestinationReached.AddDynamic(this,&ThisClass::HandleUtilityMovementReached);
     const FGuid Serial=ActivationId;
     bUtilityMovementStarted=true;
-    if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) ASC->OnAbilityMovementStarted.Broadcast(this,Receipt.Start);
+    if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) ASC->OnAbilityMovementStarted.Broadcast({this, Receipt.Start, GetStaminaPaid()});
     if (Serial!=ActivationId || !IsWindowAuthority() || bEnding || !MovementTask || !PendingUtilityMovement.IsSet()) return false;
     MovementTask->ReadyForActivation();
     if (Serial==ActivationId && IsWindowAuthority() && MovementTask && PendingUtilityMovement.IsSet())

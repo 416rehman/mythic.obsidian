@@ -1,6 +1,5 @@
 #include "GAS/Abilities/MythicGA_Rune.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
-#include "GAS/Abilities/MythicGA_SystemDash.h"
 
 #include "AbilitySystemComponent.h"
 #include "Engine/World.h"
@@ -72,7 +71,7 @@ void UMythicGA_Rune::ActivateAbility(const FGameplayAbilitySpecHandle Handle, co
     AbilityActivatedHandle = ASC->AbilityActivatedCallbacks.AddUObject(this, &UMythicGA_Rune::HandleAbilityActivated);
     AbilityEndedHandle = ASC->OnAbilityEnded.AddUObject(this, &UMythicGA_Rune::HandleAbilityEnded);
     if (auto* MythicASC=Cast<UMythicAbilitySystemComponent>(ASC)) {
-        MythicASC->OnAbilityMovementStarted.AddUObject(this, &UMythicGA_Rune::NotifyRuneSkillDashStarted);
+        MythicASC->OnAbilityMovementStarted.AddUObject(this, &UMythicGA_Rune::HandleMovementStarted);
         MythicASC->OnAbilityMovementEnded.AddUObject(this, &UMythicGA_Rune::NotifyRuneSkillDashEnded);
     }
     BindAvatar(ActorInfo->AvatarActor.Get());
@@ -147,6 +146,11 @@ void UMythicGA_Rune::NotifyRuneFallDepth(float Metres) {
 
 void UMythicGA_Rune::NotifyRuneStillBegan() {
     OnRuneStillBegan();
+}
+
+void UMythicGA_Rune::HandleMovementStarted(const FMythicMovementStart &Event) {
+    TGuardValue<const FMythicMovementStart *> Current(MovementStart, &Event);
+    NotifyRuneSkillDashStarted(Event.Skill, Event.Origin);
 }
 
 void UMythicGA_Rune::NotifyRuneSkillDashStarted(UMythicGA_Skill *Skill, const FVector &StartLocation) {
@@ -247,7 +251,7 @@ void UMythicGA_Rune::HandleMovementModeChanged(EMovementMode PrevMovementMode, u
 }
 
 void UMythicGA_Rune::HandleAbilityActivated(UGameplayAbility *Ability) {
-    if (Cast<UMythicGA_AbilityWindow>(Ability) || Cast<UMythicGA_SystemDash>(Ability)) return;
+    if (Cast<UMythicGA_AbilityWindow>(Ability)) return;
     UMythicGA_Skill *Skill = Cast<UMythicGA_Skill>(Ability);
     if (!Skill || Skill->Movement == EMythicSkillMovement::None || !IsRuneAuthority()) {
         return;
@@ -257,7 +261,7 @@ void UMythicGA_Rune::HandleAbilityActivated(UGameplayAbility *Ability) {
 }
 
 void UMythicGA_Rune::HandleAbilityEnded(const FAbilityEndedData &Data) {
-    if (Cast<UMythicGA_AbilityWindow>(Data.AbilityThatEnded) || Cast<UMythicGA_SystemDash>(Data.AbilityThatEnded)) return;
+    if (Cast<UMythicGA_AbilityWindow>(Data.AbilityThatEnded)) return;
     UMythicGA_Skill *Skill = Cast<UMythicGA_Skill>(Data.AbilityThatEnded);
     if (!Skill || Skill->Movement == EMythicSkillMovement::None || !IsRuneAuthority()) {
         return;
@@ -732,6 +736,7 @@ void UMythicGA_Rune::CreditRuneTravel(float Metres) {
 }
 
 float UMythicGA_Rune::GetSkillStaminaCost(UMythicGA_Skill *Skill) const {
+    if (MovementStart && MovementStart->Skill == Skill) return MovementStart->StaminaPaid;
     if (!Skill) {
         return 0.0f;
     }

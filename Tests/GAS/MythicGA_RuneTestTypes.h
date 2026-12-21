@@ -86,6 +86,8 @@ class UMythicRuneTestSeamAbility : public UMythicGA_Rune {
     GENERATED_BODY()
 
 public:
+    static UMythicRuneTestSeamAbility *Equip(UAbilitySystemComponent *System, FGameplayAbilitySpecHandle &Handle);
+
     int32 KillCount = 0;
     int32 LandedCount = 0;
     float LastImpactSpeed = 0.0f;
@@ -96,6 +98,7 @@ public:
     TArray<float> FallDepths;
     int32 DashStartedCount = 0;
     int32 DashEndedCount = 0;
+    float LastDashCost = 0.f;
     TWeakObjectPtr<UMythicGA_Skill> LastDashSkill;
     FVector LastDashStart = FVector::ZeroVector;
     FVector LastDashEnd = FVector::ZeroVector;
@@ -134,6 +137,7 @@ protected:
         DashStartedCount++;
         LastDashSkill = Skill;
         LastDashStart = StartLocation;
+        LastDashCost = GetSkillStaminaCost(Skill);
         Super::NotifyRuneSkillDashStarted(Skill, StartLocation);
     }
 

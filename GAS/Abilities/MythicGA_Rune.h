@@ -20,6 +20,7 @@ class UMythicLootManagerSubsystem;
 class UMythicRuneDefinition;
 class UMythicStatLedgerComponent;
 struct FGameplayEventData;
+struct FMythicMovementStart;
 struct FLootTierBonus;
 
 DECLARE_DYNAMIC_DELEGATE(FMythicRuneDeferredDelegate);
@@ -102,7 +103,7 @@ public:
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
     void OnRuneDistance(float CentimetresAccrued);
 
-    // A skill that moves the caster (Dash or Teleport) started; StartLocation is where the avatar stood.
+    /** Movement began at StartLocation. Skill is empty for a built-in action. GetSkillStaminaCost reads its payment here. */
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
     void OnRuneSkillDashStarted(UMythicGA_Skill *Skill, FVector StartLocation);
 
@@ -253,8 +254,7 @@ public:
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
     void CreditRuneTravel(float Metres);
 
-    // What the owner pays to cast Skill: its authored stamina costs at the skill's level after the owner's
-    // stamina-cost reduction. 0 for a skill with no stamina cost.
+    /** During movement start, return the stamina actually paid. Otherwise quote the given skill at its current level. */
     UFUNCTION(BlueprintPure, Category = "Mythic|Rune")
     float GetSkillStaminaCost(UMythicGA_Skill *Skill) const;
 
@@ -307,6 +307,8 @@ private:
     void HandleFallDamageResolved(float ImpactSpeed, float Damage, bool bPrevented);
     void HandleMovementGrace(EMythicMovementGrace Phase);
     void HandleFallDepthSampled(float Metres);
+    const FMythicMovementStart *MovementStart = nullptr;
+    void HandleMovementStarted(const FMythicMovementStart &Event);
     void HandleAbilityActivated(UGameplayAbility *Ability);
     void HandleAbilityEnded(const FAbilityEndedData &Data);
     void HandleGuardShieldRemoved(const FGameplayEffectRemovalInfo &RemovalInfo);

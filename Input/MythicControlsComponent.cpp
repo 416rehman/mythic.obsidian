@@ -178,7 +178,6 @@ bool UMythicControlsComponent::IsControlKey(FKey Key,EMythicControl C) const { r
 FGameplayTag UMythicControlsComponent::GetAbilityInputTag(EMythicControl C) const {
     switch(C) {
     case EMythicControl::Primary:return INPUT_ACTION_ATTACK; case EMythicControl::Secondary:return INPUT_ACTION_ATTACK_ALT;
-    case EMythicControl::Dash:return INPUT_ACTION_DODGE;
     case EMythicControl::SkillQ:return INPUT_ACTION_SKILL_Q; case EMythicControl::SkillE:return INPUT_ACTION_SKILL_E;
     case EMythicControl::SkillR:return INPUT_ACTION_SKILL_R; case EMythicControl::SkillT:return INPUT_ACTION_SKILL_T;
     default:return FGameplayTag();
@@ -247,7 +246,7 @@ bool UMythicControlsComponent::HandleKey(FKey Key,EInputEvent Event) {
 void UMythicControlsComponent::DispatchPress(EMythicControl C) {
     auto* PC=Player(); if (!PC) return;
     if (PC->GetPawn<AMythicRiddenPawn>() && (C == EMythicControl::Whistle || C == EMythicControl::Crouch
-        || C == EMythicControl::Jump || GetAbilityInputTag(C).IsValid())) return;
+        || C == EMythicControl::Jump || C == EMythicControl::Dash || GetAbilityInputTag(C).IsValid())) return;
     if (C == EMythicControl::Whistle) {
         PC->ServerCallMount();
         return;
@@ -268,7 +267,10 @@ void UMythicControlsComponent::DispatchPress(EMythicControl C) {
     auto* Traversal=Character ? Character->FindComponentByClass<UMythicTraversalComponent>():nullptr;
     switch(C) {
     case EMythicControl::Jump: HeldJumpCharacter=Character; if (Traversal) Traversal->Jump(); else if (Character) Character->Jump(); break;
-    case EMythicControl::Dash: if (Traversal) Traversal->Dash(); break;
+    case EMythicControl::Dash:
+        HeldDash = Traversal;
+        if (Traversal) Traversal->Dash();
+        break;
     case EMythicControl::Crouch:
         if (Character) {
             const auto* Settings=UMythicUserSettings::Get();
@@ -366,6 +368,12 @@ void UMythicControlsComponent::DispatchRelease(EMythicControl C,bool bCanceled) 
     if (C==EMythicControl::Crouch) {
         auto* Character=HeldCrouchCharacter.Get(); HeldCrouchCharacter.Reset();
         if (Character && (!Character->GetController() || Character->GetController()==Player())) Character->UnCrouch();
+    }
+    if (C == EMythicControl::Dash) {
+        auto *Traversal = HeldDash.Get();
+        HeldDash.Reset();
+        if (bCanceled && Traversal) Traversal->CancelDash();
+        return;
     }
     const auto Tag=GetAbilityInputTag(C);
     if (Tag.IsValid()) {

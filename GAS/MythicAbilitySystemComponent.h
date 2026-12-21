@@ -20,6 +20,14 @@ struct FMythicAttributeBreakdown;
 struct FMythicStatusSpill;
 struct FMythicNpcCombat;
 struct FMythicRecovery;
+
+struct FMythicMovementStart {
+    UMythicGA_Skill *Skill;
+    FVector Origin;
+    float StaminaPaid;
+};
+
+DECLARE_MULTICAST_DELEGATE_OneParam(FMythicMovementStarted, const FMythicMovementStart &);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicAbilityMovement, UMythicGA_Skill*, const FVector&);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicStatusGroupWillApply, const UMythicStatusEffectDefinition*, const UAbilitySystemComponent*);
 
@@ -51,7 +59,7 @@ public:
     void BeginOwnedShieldDamage() { bProcessingShieldDamage = true; }
     FMythicOwnedShieldAbsorbed OnOwnedShieldAbsorbed;
     FMythicOwnedShieldRemoved OnOwnedShieldRemoved;
-    FMythicAbilityMovement OnAbilityMovementStarted;
+    FMythicMovementStarted OnAbilityMovementStarted;
     FMythicAbilityMovement OnAbilityMovementEnded;
     /** Invalidates exact status reservations before canonical applications can invoke GAS callbacks. */
     FMythicStatusGroupWillApply OnStatusGroupWillApply;

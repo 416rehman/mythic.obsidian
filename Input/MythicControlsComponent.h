@@ -18,6 +18,7 @@ class UMythicGameplayWheel;
 class UMythicControlsPage;
 class UMythicAbilitySystemComponent;
 class UMythicInteractionComponent;
+class UMythicTraversalComponent;
 class UMythicNameplateDirector;
 class AMythicPlayerController;
 class ACharacter;
@@ -136,6 +137,7 @@ private:
     bool bExplicitPrimaryHarvestAim = false;
     TWeakObjectPtr<ACharacter> HeldCrouchCharacter;
     TWeakObjectPtr<ACharacter> HeldJumpCharacter;
+    TWeakObjectPtr<UMythicTraversalComponent> HeldDash;
     TSet<FKey> SuppressedKeys;
     FTimerHandle HoldTimer;
     TWeakObjectPtr<UMythicInteractionComponent> FocusedInteraction;

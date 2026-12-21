@@ -163,6 +163,10 @@ void ApplyRuneAbilityTestGuardEffect(UAbilitySystemComponent *ASC, TSubclassOf<U
 
 }
 
+UMythicRuneTestSeamAbility *UMythicRuneTestSeamAbility::Equip(UAbilitySystemComponent *System, FGameplayAbilitySpecHandle &Handle) {
+    return Cast<UMythicRuneTestSeamAbility>(GrantRuneAbilityTestRune(System, StaticClass(), Handle));
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicRunePreventDeathTest,
     "Mythic.GAS.Rune.PreventDeath",
@@ -363,8 +367,7 @@ bool FMythicRuneFallDamageImmunityTest::RunTest(const FString &Parameters) {
     const float LethalImpact = Curve.Last().Speed;
 
     FGameplayAbilitySpecHandle Handle;
-    UMythicRuneTestSeamAbility *Rune = Cast<UMythicRuneTestSeamAbility>(
-        GrantRuneAbilityTestRune(Immune->AbilitySystem, UMythicRuneTestSeamAbility::StaticClass(), Handle));
+    UMythicRuneTestSeamAbility *Rune = UMythicRuneTestSeamAbility::Equip(Immune->AbilitySystem, Handle);
     if (!TestNotNull(TEXT("the rune was granted and instanced"), Rune)) {
         return false;
     }
@@ -515,7 +518,7 @@ bool FMythicRuneGuardTest::RunTest(const FString &Parameters) {
     }
 
     FGameplayAbilitySpecHandle Handle;
-    UMythicRuneTestSeamAbility *Rune = Cast<UMythicRuneTestSeamAbility>(GrantRuneAbilityTestRune(ASC, UMythicRuneTestSeamAbility::StaticClass(), Handle));
+    UMythicRuneTestSeamAbility *Rune = UMythicRuneTestSeamAbility::Equip(ASC, Handle);
     if (!TestNotNull(TEXT("the rune was granted and instanced"), Rune)) {
         return false;
     }
@@ -729,7 +732,7 @@ bool FMythicRuneKillRoutingTest::RunTest(const FString &Parameters) {
     }
     UMythicAbilitySystemComponent *ASC = Pawn->AbilitySystem;
     FGameplayAbilitySpecHandle Handle;
-    UMythicRuneTestSeamAbility *Rune = Cast<UMythicRuneTestSeamAbility>(GrantRuneAbilityTestRune(ASC, UMythicRuneTestSeamAbility::StaticClass(), Handle));
+    UMythicRuneTestSeamAbility *Rune = UMythicRuneTestSeamAbility::Equip(ASC, Handle);
     if (!TestNotNull(TEXT("the rune was granted and instanced"), Rune)) {
         return false;
     }
@@ -1121,7 +1124,7 @@ bool FMythicRuneOutcomeTest::RunTest(const FString &) {
     if (!TestNotNull(TEXT("Reference character"), Pawn)) return false;
     auto *ASC = Pawn->AbilitySystem.Get();
     FGameplayAbilitySpecHandle Observer;
-    auto *Rune = Cast<UMythicRuneTestSeamAbility>(GrantRuneAbilityTestRune(ASC, UMythicRuneTestSeamAbility::StaticClass(), Observer));
+    auto *Rune = UMythicRuneTestSeamAbility::Equip(ASC, Observer);
     if (!TestNotNull(TEXT("The reference rune is listening"), Rune)) return false;
     auto *Definition = FindRuneAbilityTestDefinition(TEXT("Rune_IronbarkPact"));
     if (!TestTrue(TEXT("The shipped Ironbark Pact has a rune ability"),
@@ -1385,7 +1388,7 @@ bool FMythicRuneDashSeamsTest::RunTest(const FString &Parameters) {
     }
     UMythicAbilitySystemComponent *ASC = Pawn->AbilitySystem;
     FGameplayAbilitySpecHandle Handle;
-    UMythicRuneTestSeamAbility *Rune = Cast<UMythicRuneTestSeamAbility>(GrantRuneAbilityTestRune(ASC, UMythicRuneTestSeamAbility::StaticClass(), Handle));
+    UMythicRuneTestSeamAbility *Rune = UMythicRuneTestSeamAbility::Equip(ASC, Handle);
     if (!TestNotNull(TEXT("the rune was granted and instanced"), Rune)) {
         return false;
     }
@@ -1453,7 +1456,7 @@ bool FMythicRuneAvatarSeamsTest::RunTest(const FString &Parameters) {
     UMythicAbilitySystemComponent *ASC = Pawn->AbilitySystem;
     UMythicLifeComponent *Life = Pawn->GetCachedLife();
     FGameplayAbilitySpecHandle Handle;
-    UMythicRuneTestSeamAbility *Rune = Cast<UMythicRuneTestSeamAbility>(GrantRuneAbilityTestRune(ASC, UMythicRuneTestSeamAbility::StaticClass(), Handle));
+    UMythicRuneTestSeamAbility *Rune = UMythicRuneTestSeamAbility::Equip(ASC, Handle);
     if (!TestNotNull(TEXT("the rune was granted and instanced"), Rune)) {
         return false;
     }

@@ -27,7 +27,9 @@ public:
         auto* World=Game->GetWorld(); auto* Move=Avatar->GetCharacterMovement();
         if (!bInitialized) {
             Window->OnUtilityMovementResolved.AddLambda([this](const auto& Receipt){ Receipts.Add(Receipt); });
-            Started=ASC->OnAbilityMovementStarted.AddLambda([this](auto* Ability,const FVector&){ if (Ability==Window.Get()) ++Begins; });
+            Started = ASC->OnAbilityMovementStarted.AddLambda([this](const FMythicMovementStart &Event) {
+                if (Event.Skill == Window.Get()) ++Begins;
+            });
             Ended=ASC->OnAbilityMovementEnded.AddLambda([this](auto* Ability,const FVector&){ if (Ability==Window.Get()) ++Ends; });
             ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(),200);
             ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(),200);
@@ -198,8 +200,8 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
 
     Avatar->SetActorLocation(Start); Move->StopMovementImmediately(); Move->SetMovementMode(MOVE_Walking);
     bool bMovementCallback=false,bNestedActivation=false;
-    const auto Reentry=ASC->OnAbilityMovementStarted.AddLambda([&](auto* Ability,const FVector&) {
-        if (Ability!=Window) return;
+    const auto Reentry = ASC->OnAbilityMovementStarted.AddLambda([&](const FMythicMovementStart &Event) {
+        if (Event.Skill != Window) return;
         bMovementCallback=true; Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
         bNestedActivation=TryActivateTestWindow(*ASC, Spec->Handle);
     });

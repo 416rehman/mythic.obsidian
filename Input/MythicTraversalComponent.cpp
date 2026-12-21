@@ -9,17 +9,19 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/RootMotionSource.h"
-#include "GAS/Abilities/MythicGA_SystemDash.h"
+#include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "Input/MythicTags_Input.h"
+#include "MassAbilityProfile.h"
+#include "Player/MythicPlayerState.h"
+#include "Progression/Skills/MythicSkillComponent.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Input/MythicControlsSettings.h"
+#include "Input/MythicTags_Input.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicAbilityIntentComponent.h"
 #include "UObject/ConstructorHelpers.h"
-
-DEFINE_LOG_CATEGORY_STATIC(LogMythicTraversal,Log,All);
 
 namespace {
 bool SweepShape(ACharacter* C,const FCollisionShape& Shape,const FVector& From,const FVector& To,FHitResult& Hit) {
@@ -61,7 +63,44 @@ struct FDashProbe {
         return true;
     }
 };
+
+bool IsPlanarInput(const FVector &Direction) {
+    return !Direction.ContainsNaN() && FMath::IsNearlyZero(Direction.Z, 0.001)
+        && FMath::IsNearlyEqual(Direction.SizeSquared(), 1., 0.02);
 }
+
+FVector HeldMovement(ACharacter &Character) {
+    FVector Direction = Character.GetPendingMovementInputVector().GetSafeNormal2D();
+    if (Direction.IsNearlyZero()) {
+        if (auto *Controller = Character.GetController()) {
+            if (auto *Navigation = Controller->FindComponentByClass<UMythicNavigationComponent>()) {
+                Navigation->TryGetCurrentCommandDirection(&Character, Direction);
+            }
+        }
+    }
+    return Direction;
+}
+
+uint16 MoveTo(UCharacterMovementComponent &Move, FName Name, FVector Start, FVector End, float Seconds, bool bFollowFloor) {
+    auto Source = MakeShared<FRootMotionSource_MoveToForce>();
+    Source->InstanceName = Name;
+    Source->AccumulateMode = ERootMotionAccumulateMode::Override;
+    Source->Priority = 1000;
+    Source->StartLocation = Start;
+    Source->TargetLocation = End;
+    Source->Duration = Seconds;
+    Source->bRestrictSpeedToExpected = true;
+    Source->FinishVelocityParams.Mode = ERootMotionFinishVelocityMode::ClampVelocity;
+    Source->FinishVelocityParams.ClampVelocity = Move.GetMaxSpeed();
+    if (bFollowFloor) {
+        // The movement component climbs steps and supplies gravity after a ledge.
+        Source->Settings.SetFlag(ERootMotionSourceSettingsFlags::IgnoreZAccumulate);
+        Source->Settings.UnSetFlag(ERootMotionSourceSettingsFlags::UseSensitiveLiftoffCheck);
+    }
+    return Move.ApplyRootMotionSource(Source);
+}
+}
+
 UMythicTraversalComponent::UMythicTraversalComponent() {
     SetIsReplicatedByDefault(true);
     PrimaryComponentTick.bCanEverTick=true; PrimaryComponentTick.bStartWithTickEnabled=false;
@@ -73,19 +112,10 @@ void UMythicTraversalComponent::InitializeAbilitySystem(UMythicAbilitySystemComp
     if (auto* Character=Cast<ACharacter>(GetOwner())) if (auto* Move=Character->GetCharacterMovement()) Move->GetNavAgentPropertiesRef().bCanCrouch=true;
     if (ASC!=InASC) {
         CancelTraversal();
-        if (ASC && GetOwner()->HasAuthority() && DashHandle.IsValid()) ASC->ClearAbility(DashHandle);
-        DashHandle={}; ASC=InASC;
+        ASC = InASC;
+        PredictedCooldown = {};
+        PredictedRequest = 0;
     }
-    if (!ASC || !GetOwner()->HasAuthority() || ASC->GetAvatarActor()!=GetOwner()) return;
-    if (const auto* Spec=ASC->FindAbilitySpecFromHandle(DashHandle); Spec && Spec->SourceObject.Get()==this) return;
-    FGameplayAbilitySpec Spec(UMythicGA_SystemDash::StaticClass(),1,INDEX_NONE,this);
-    Spec.GetDynamicSpecSourceTags().AddTag(INPUT_ACTION_DODGE);
-    DashHandle=ASC->GiveAbility(Spec);
-}
-bool UMythicTraversalComponent::OwnsDashSpec(FGameplayAbilitySpecHandle Handle) const {
-    if (!ASC || ASC->GetAvatarActor()!=GetOwner()) return false;
-    const auto* Spec=ASC->FindAbilitySpecFromHandle(Handle);
-    return Spec && Spec->SourceObject.Get()==this && Spec->Ability && Spec->Ability->GetClass()==UMythicGA_SystemDash::StaticClass();
 }
 bool UMythicTraversalComponent::IsMovementAllowed(const ACharacter* Character) {
     if (!IsValid(Character) || !Character->GetController() || !Character->GetCharacterMovement()) return false;
@@ -100,21 +130,21 @@ bool UMythicTraversalComponent::IsMovementAllowed(const ACharacter* Character) {
 bool UMythicTraversalComponent::CaptureDirections(ACharacter* Character,FVector& Aim,FVector& Movement) {
     Aim=Movement=FVector::ZeroVector;
     if (!Character) return false;
-    Movement=Character->GetPendingMovementInputVector().GetSafeNormal2D();
-    if (auto* PC=Cast<AMythicPlayerController>(Character->GetController())) {
-        if (Movement.IsNearlyZero()) if (auto* Navigation=PC->FindComponentByClass<UMythicNavigationComponent>())
-            Navigation->TryGetCurrentCommandDirection(Character,Movement);
+    Movement = HeldMovement(*Character);
+    if (auto *PC = Cast<AMythicPlayerController>(Character->GetController())) {
         if (PC->GetLocalPlayer()) return PC->AbilityIntentComponent && PC->AbilityIntentComponent->TryCaptureAimDirection(1400,Aim);
     }
     Aim=Character->GetBaseAimRotation().Vector().GetSafeNormal();
     return !Aim.ContainsNaN() && !Aim.IsNearlyZero();
 }
 bool UMythicTraversalComponent::HasValidDashSettings() {
-    const auto* S=GetDefault<UMythicControlsSettings>();
-    return S && FMath::IsFinite(S->DashDistance) && S->DashDistance>=40 && S->DashDistance<=600
-        && FMath::IsFinite(S->DashDuration) && S->DashDuration>=0.1f && S->DashDuration<=0.6f
-        && FMath::IsFinite(S->DashStaminaCost) && S->DashStaminaCost>=0 && S->DashStaminaCost<=100
-        && FMath::IsFinite(S->DashCooldown) && S->DashCooldown>=0.2f && S->DashCooldown<=5;
+    const auto &Settings = *GetDefault<UMythicControlsSettings>();
+    FTimespan Time;
+    return FMath::IsFinite(Settings.DashDistance) && Settings.DashDistance >= Settings.MinimumDashDistance
+        && Settings.MinimumDashDistance > 0.f
+        && FMassAbilityAmount::ReadTime(Settings.DashDuration, Time) && !Time.IsZero()
+        && FMassAbilityAmount::ReadTime(Settings.DashCooldown, Time)
+        && FMath::IsFinite(Settings.DashStaminaCost) && Settings.DashStaminaCost >= 0.f;
 }
 FVector UMythicTraversalComponent::ResolveDashDirection(const ACharacter* Character,FVector Movement) {
     const FVector Held=Movement.ContainsNaN() ? FVector::ZeroVector : Movement.GetSafeNormal2D();
@@ -129,24 +159,25 @@ bool UMythicTraversalComponent::BuildDashDestination(ACharacter* Character,FVect
     auto* Move=Character->GetCharacterMovement(); auto* Capsule=Character->GetCapsuleComponent();
     if (!Capsule || Move->UpdatedComponent!=Capsule) return false;
     const float Radius=Capsule->GetScaledCapsuleRadius(), Half=Capsule->GetScaledCapsuleHalfHeight();
+    if (Radius <= UE_KINDA_SMALL_NUMBER) return false;
     const float Step=FMath::Max(0.0f,Move->MaxStepHeight), MaxFloor=UCharacterMovementComponent::MAX_FLOOR_DIST;
     // Anything under step height is the CMC's to climb in motion, so the probe rides that high and only walls stop it.
     const float Lift=FMath::Clamp(Step,2.0f,2*(Half-Radius));
     const FDashProbe Probe{Character,Move,FCollisionShape::MakeCapsule(Radius,Half-Lift*0.5f),Lift,Step,Half};
-    const float Requested=GetDefault<UMythicControlsSettings>()->DashDistance;
+    const auto &Settings = *GetDefault<UMythicControlsSettings>();
+    const float Requested = Settings.DashDistance;
     const float Drop=FMath::Tan(FMath::DegreesToRadians(Move->GetWalkableFloorAngle()));
     const FVector Start=Character->GetActorLocation();
     FFindFloorResult Floor; Move->FindFloor(Start,Floor,false);
     bool bOnFloor=Floor.IsWalkableFloor(); FVector Normal=bOnFloor ? Floor.HitResult.ImpactNormal : FVector::UpVector;
     FVector Pos=Start; float Covered=0; FHitResult Hit; FVector Rest=FVector::ZeroVector, RestNormal=FVector::UpVector;
-    for (int32 Iter=0;Iter<24 && Covered<Requested-UE_KINDA_SMALL_NUMBER;++Iter) {
+    float LastFloorContact = -1.f;
+    while (Covered < Requested - UE_KINDA_SMALL_NUMBER) {
         const FVector Along=bOnFloor ? AlongFloor(Direction,Normal) : Direction;
-        const float Segment=FMath::Min(100.0f,Requested-Covered);
+        const float Segment = FMath::Min(2.f * Radius, Requested - Covered);
+        if (Covered + Segment <= Covered) return false;
         const bool bClear=Probe.Sweep(Pos,Pos+Along*Segment,Hit);
-        UE_LOG(LogMythicTraversal,VeryVerbose,TEXT("Dash sweep actor=%s authority=%d iter=%d pos=%s along=%s clear=%d penetrating=%d hitTime=%f component=%s normal=%s"),
-            *Character->GetPathName(),Character->HasAuthority(),Iter,*Pos.ToString(),*Along.ToString(),bClear,Hit.bStartPenetrating,Hit.Time,
-            *GetPathNameSafe(Hit.GetComponent()),*Hit.ImpactNormal.ToString());
-        if (Hit.bStartPenetrating) { if (Iter==0) return false; break; }
+        if (Hit.bStartPenetrating) break;
         if (bClear) {
             // Every segment ends on the real floor, so a crest or a ramp that flattens is followed, not extrapolated.
             Covered+=Segment; Pos+=Along*Segment;
@@ -157,19 +188,32 @@ bool UMythicTraversalComponent::BuildDashDestination(ACharacter* Character,FVect
         const float Advance=Segment*Hit.Time;
         if (Move->IsWalkable(Hit)) {
             // The floor pitches up: adopt its plane and keep going from the contact.
-            Covered+=Advance; Pos=Hit.Location+Hit.Normal*0.5f; Normal=Hit.ImpactNormal; bOnFloor=true; continue;
+            Covered += Advance;
+            if (Covered <= LastFloorContact + UE_KINDA_SMALL_NUMBER) break;
+            LastFloorContact = Covered;
+            Pos = Hit.Location + Hit.Normal * 0.5f;
+            Normal = Hit.ImpactNormal;
+            bOnFloor = true;
+            continue;
         }
         // A riser no taller than a step is climbed in motion: probe up, over and down the way StepUp does.
-        const FVector Over=Hit.Location+FVector(0,0,Step), Ahead=Over+Direction*(Radius+2); FHitResult StepHit;
+        const float Stride = FMath::Min(Radius + 2.f, Requested - Covered - Advance);
+        const FVector Over = Hit.Location + FVector(0, 0, Step), Ahead = Over + Direction * Stride;
+        FHitResult StepHit;
         const bool bStepped=Probe.Sweep(Hit.Location,Over,StepHit) && Probe.Sweep(Over,Ahead,StepHit)
             && Probe.Settle(Ahead,Step+Lift+MaxFloor,Rest,RestNormal) && Rest.Z-Pos.Z<=Step+1;
-        if (bStepped) { Covered+=Advance+Radius+2; Pos=Rest; Normal=RestNormal; bOnFloor=true; continue; }
+        if (bStepped && Covered + Advance + Stride > Covered) {
+            Covered += Advance + Stride;
+            Pos = Rest;
+            Normal = RestNormal;
+            bOnFloor = true;
+            continue;
+        }
         const float Kept=FMath::Max(0.0f,Advance-2.0f);
         Covered+=Kept; Pos+=Along*Kept; break;
     }
-    Covered=FMath::Min(Covered,Requested);
-    if (Covered<40) return false;
-    Destination=FVector(Pos.X,Pos.Y,Pos.Z);
+    if (Covered < Settings.MinimumDashDistance) return false;
+    Destination = Pos;
     if (Probe.Settle(Pos,Lift+Step+MaxFloor,Rest,RestNormal)) Destination=Rest;
     return SweepCapsule(Character,Destination,Destination,Hit);
 }
@@ -208,17 +252,130 @@ bool UMythicTraversalComponent::BuildMantleRoute(ACharacter* Character,FVector D
     Route.Height=Height; Route.Support=Top.GetComponent(); Route.SupportTransform=Top.GetComponent()->GetComponentTransform();
     return true;
 }
-void UMythicTraversalComponent::Dash() {
-    auto* Character=Cast<ACharacter>(GetOwner());
-    if (!Character || !Character->IsLocallyControlled() || !ASC || !ASC->CanAcceptAbilityInput()) return;
-    ASC->AbilityInputTagPressed(INPUT_ACTION_DODGE);
+uint32 UMythicTraversalComponent::NewRequest() {
+    if (!++NextRequest) ++NextRequest;
+    return NextRequest;
 }
-void UMythicTraversalComponent::ReleaseDash() { if (ASC) ASC->AbilityInputTagReleased(INPUT_ACTION_DODGE); }
+
+bool UMythicTraversalComponent::AcceptRequest(uint32 Request) {
+    if (!Request || static_cast<int32>(Request - LastServerRequest) <= 0) return false;
+    LastServerRequest = Request;
+    return true;
+}
+
+void UMythicTraversalComponent::Dash() {
+    auto *Character = Cast<ACharacter>(GetOwner());
+    if (!Character || !Character->IsLocallyControlled()) return;
+
+    // Resolve the backstep here so a remote player's last turn doesn't depend on the server's yaw.
+    const FVector Direction = ResolveDashDirection(Character, HeldMovement(*Character));
+    const uint32 Request = NewRequest();
+    if (Character->HasAuthority()) {
+        if (AcceptRequest(Request)) BeginDash(Request, Direction);
+    } else if (BeginDash(Request, Direction) && Request == DashRequest) {
+        ServerRequestDash(Request, Direction);
+    }
+}
+
+void UMythicTraversalComponent::ServerRequestDash_Implementation(uint32 Request, FVector_NetQuantizeNormal Direction) {
+    if (!AcceptRequest(Request) || !BeginDash(Request, Direction)) ClientDashRejected(Request);
+}
+
+void UMythicTraversalComponent::ClientDashRejected_Implementation(uint32 Request) {
+    if (Request != PredictedRequest) return;
+    PredictedRequest = 0;
+    PredictedCooldown = {};
+    if (DashRequest == Request) FinishDash();
+}
+
+bool UMythicTraversalComponent::BeginDash(uint32 Request, FVector Direction) {
+    if (bStartingDash || bEnding || IsDashing() || IsMantling() || PendingRequest || !IsPlanarInput(Direction)) return false;
+    TGuardValue<bool> Starting(bStartingDash, true);
+    auto *Character = Cast<ACharacter>(GetOwner());
+    if (!Character || !ASC || ASC->GetAvatarActor() != Character || !ASC->CanAcceptAbilityInput()
+        || ASC->IsActivationGroupBlocked(EMythicAbilityActivationGroup::Exclusive_Replaceable)) return false;
+
+    auto *State = Character->GetPlayerState<AMythicPlayerState>();
+    auto *Skills = State ? State->GetSkillComponent() : nullptr;
+    const auto Now = FTimespan::FromSeconds(UMythicClockSubsystem::ServerSeconds(*GetWorld()));
+    if (!Skills || !Skills->GetCooldown(TAG_SystemDashCooldown).Remaining(Now).IsZero()
+        || !PredictedCooldown.Remaining(Now).IsZero()) return false;
+
+    const auto &Settings = *GetDefault<UMythicControlsSettings>();
+    auto *Life = Character->FindComponentByClass<UMythicLifeComponent>();
+    FVector Destination;
+    if (!Life || !Life->CanSpendStamina(Settings.DashStaminaCost) || !BuildDashDestination(Character, Direction, Destination)) return false;
+    const float Delay = Settings.DashCooldown * (1.f - UMythicLifeComponent::EffectiveCooldownReduction(ASC));
+    FMassAbilityCooldown Timer;
+    FTimespan Wait;
+    if (!FMassAbilityAmount::ReadTime(Delay, Wait) || (!Wait.IsZero() && !Timer.Extend(Now, Wait))) return false;
+
+    auto &Move = *Character->GetCharacterMovement();
+    const FVector Origin = Character->GetActorLocation();
+    MotionId = MoveTo(Move, TEXT("SystemDash"), Origin, Destination, Settings.DashDuration, true);
+    if (!MotionId) return false;
+    DashRequest = Request;
+    ASC->AbilityActivatedCallbacks.AddUObject(this, &ThisClass::OnAbilityStarted);
+    float Paid = 0.f;
+    if (Character->HasAuthority()) {
+        if (!Life->PayStamina(Settings.DashStaminaCost, Paid)) {
+            FinishDash();
+            return false;
+        }
+        Skills->RecordCooldown(TAG_SystemDashCooldown, Timer);
+    } else {
+        PredictedRequest = Request;
+        PredictedCooldown = Timer;
+    }
+
+    // Paying or interrupting another action can synchronously end this move.
+    if (DashRequest == Request) ASC->CancelActivationGroupAbilities(EMythicAbilityActivationGroup::Exclusive_Replaceable, nullptr, false);
+    if (DashRequest == Request) {
+        SetComponentTickEnabled(true);
+        if (Character->HasAuthority()) {
+            bDashAnnounced = true;
+            ASC->OnAbilityMovementStarted.Broadcast({nullptr, Origin, Paid});
+        }
+    }
+    return true;
+}
+
+void UMythicTraversalComponent::OnAbilityStarted(UGameplayAbility *Ability) {
+    const auto *Action = Cast<UMythicGameplayAbility>(Ability);
+    if (Action && Action->GetActivationGroup() != EMythicAbilityActivationGroup::Independent) FinishDash();
+}
+
+void UMythicTraversalComponent::ServerCancelDash_Implementation(uint32 Request) {
+    if (Request == DashRequest) FinishDash();
+}
+
+void UMythicTraversalComponent::CancelDash() {
+    if (!IsDashing()) return;
+    if (!GetOwner()->HasAuthority() && !bStartingDash) ServerCancelDash(DashRequest);
+    FinishDash();
+}
+
+void UMythicTraversalComponent::FinishDash() {
+    if (!IsDashing()) return;
+    TGuardValue<bool> Ending(bEnding, true);
+    DashRequest = 0;
+    SetComponentTickEnabled(false);
+    if (auto *Character = Cast<ACharacter>(GetOwner())) {
+        if (auto *Move = Character->GetCharacterMovement()) Move->RemoveRootMotionSourceByID(MotionId);
+    }
+    MotionId = 0;
+    if (ASC) ASC->AbilityActivatedCallbacks.RemoveAll(this);
+    if (bDashAnnounced) {
+        bDashAnnounced = false;
+        if (ASC) ASC->OnAbilityMovementEnded.Broadcast(nullptr, GetOwner()->GetActorLocation());
+    }
+}
+
 void UMythicTraversalComponent::Jump() {
     auto* Character=Cast<ACharacter>(GetOwner());
     if (!Character || !Character->IsLocallyControlled() || bJumpHeld || !IsMovementAllowed(Character)) return;
     bJumpHeld=true;
-    if (IsMantling()) return;
+    if (IsMantling() || IsDashing() || bStartingDash) return;
     FVector Aim, Movement; FMythicMantleRoute Route;
     const bool bHasAim=CaptureDirections(Character,Aim,Movement);
     // Mantle follows a current movement command first. This is local traversal
@@ -226,7 +383,7 @@ void UMythicTraversalComponent::Jump() {
     FVector Direction=Movement.ContainsNaN() ? FVector::ZeroVector : Movement.GetSafeNormal2D();
     if (Direction.IsNearlyZero() && bHasAim) Direction=Aim.GetSafeNormal2D();
     if (!Direction.IsNearlyZero() && BuildMantleRoute(Character,Direction,Route)) {
-        PendingRequest=++NextRequest; if (!PendingRequest) PendingRequest=++NextRequest;
+        PendingRequest = NewRequest();
         ServerRequestMantle(PendingRequest,Direction);
     } else Character->Jump();
 }
@@ -237,17 +394,15 @@ void UMythicTraversalComponent::CancelTraversal() {
     const uint32 Request=ActiveRequest ? ActiveRequest : PendingRequest;
     ReleaseJump(); PendingRequest=0;
     if (Request) ServerCancelMantle(Request);
-    if (ASC) ASC->AbilityInputTagCanceled(INPUT_ACTION_DODGE);
+    CancelDash();
     if (GetOwner() && GetOwner()->HasAuthority()) FinishMantle(true);
 }
 void UMythicTraversalComponent::ServerRequestMantle_Implementation(uint32 Request,FVector_NetQuantizeNormal Direction) {
     auto* Character=Cast<ACharacter>(GetOwner());
     const FVector Aim(Direction);
-    if (!Request || static_cast<int32>(Request-LastServerRequest)<=0) return;
-    LastServerRequest=Request;
+    if (!AcceptRequest(Request)) return;
     FMythicMantleRoute Route;
-    const bool bDirectionValid=!Aim.ContainsNaN() && FMath::IsNearlyZero(Aim.Z,0.001f) && FMath::IsNearlyEqual(Aim.SizeSquared(),1.0,0.02f);
-    if (bEnding || IsMantling() || !bDirectionValid || !BuildMantleRoute(Character,Aim,Route)
+    if (bEnding || bStartingDash || IsDashing() || IsMantling() || !IsPlanarInput(Aim) || !BuildMantleRoute(Character,Aim,Route)
         || !ASC || ASC->IsActivationGroupBlocked(EMythicAbilityActivationGroup::Exclusive_Replaceable)) {ClientMantleRejected(Request); return;}
     const bool bHigh=Route.Height>110;
     const auto* Montage=bHigh?HighMantleMontage.Get():LowMantleMontage.Get();
@@ -292,14 +447,9 @@ bool UMythicTraversalComponent::StartMantleLeg() {
     const FVector Start=Character->GetActorLocation(), End=ActiveRoute.Points[Leg];
     FHitResult Hit; if (!SweepCapsule(Character,Start,End,Hit)) return false;
     const float Seconds=MantleDuration*(Leg==0?0.45f:(Leg==1?0.45f:0.1f));
-    auto Source=MakeShared<FRootMotionSource_MoveToForce>();
-    Source->InstanceName=FName(*FString::Printf(TEXT("SystemMantle_%u_%d"),ActiveRequest,Leg));
-    Source->AccumulateMode=ERootMotionAccumulateMode::Override; Source->Priority=1000;
-    Source->StartLocation=Start; Source->TargetLocation=End; Source->Duration=Seconds; Source->bRestrictSpeedToExpected=true;
-    Source->FinishVelocityParams.Mode=ERootMotionFinishVelocityMode::ClampVelocity;
-    Source->FinishVelocityParams.ClampVelocity=Move->GetMaxSpeed();
-    const uint32 Request=ActiveRequest;
-    const uint16 Applied=Move->ApplyRootMotionSource(Source);
+    const uint32 Request = ActiveRequest;
+    const FName Name(*FString::Printf(TEXT("SystemMantle_%u_%d"), ActiveRequest, Leg));
+    const uint16 Applied = MoveTo(*Move, Name, Start, End, Seconds, false);
     if (!Request || ActiveRequest!=Request || bEnding) { if (Applied) Move->RemoveRootMotionSourceByID(Applied); return false; }
     MotionId=Applied; LegEnd=GetWorld()->GetTimeSeconds()+Seconds;
     return MotionId!=0;
@@ -313,6 +463,17 @@ bool UMythicTraversalComponent::ValidateActiveMantle() const {
 }
 void UMythicTraversalComponent::TickComponent(float Delta,ELevelTick TickType,FActorComponentTickFunction* Tick) {
     Super::TickComponent(Delta,TickType,Tick);
+    if (IsDashing()) {
+        auto *Character = Cast<ACharacter>(GetOwner());
+        if (!IsMovementAllowed(Character)) {
+            FinishDash();
+            return;
+        }
+        const auto Source = Character->GetCharacterMovement()->GetRootMotionSourceByID(MotionId);
+        if (!Source || Source->Status.HasFlag(ERootMotionSourceStatusFlags::Finished)
+            || Source->Status.HasFlag(ERootMotionSourceStatusFlags::MarkedForRemoval)) FinishDash();
+        return;
+    }
     if (!GetOwner()->HasAuthority() || !ActiveRequest) return;
     const double Now=GetWorld()->GetTimeSeconds();
     if (!ValidateActiveMantle() || Now>MantleEnd) {FinishMantle(true); return;}
@@ -372,7 +533,6 @@ void UMythicTraversalComponent::MulticastMantlePresentation_Implementation(uint3
 void UMythicTraversalComponent::EndPlay(EEndPlayReason::Type Reason) {
     CancelTraversal();
     if (VisualRequest) MulticastMantlePresentation_Implementation(VisualRequest,false,false,0);
-    if (ASC && GetOwner()->HasAuthority() && DashHandle.IsValid()) ASC->ClearAbility(DashHandle);
-    DashHandle={}; ASC=nullptr;
+    ASC = nullptr;
     Super::EndPlay(Reason);
 }
