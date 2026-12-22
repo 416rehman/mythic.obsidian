@@ -3,7 +3,7 @@
 #include "GAS/Abilities/MythicGA_Rune.h"
 
 bool UMythicRuneDefinition::HasPayload() const {
-    return Ability.Get() && Ability->IsChildOf(UMythicGA_Rune::StaticClass());
+    return EffectLevel > 0 && Ability && !Ability->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists);
 }
 
 float UMythicRuneDefinition::GetParameterMidpoint(FGameplayTag Parameter, float Fallback) const {

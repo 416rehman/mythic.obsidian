@@ -1,6 +1,5 @@
 #include "Misc/AutomationTest.h"
 
-#include "Abilities/GameplayAbility.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -21,8 +20,6 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_RuneRollTestUnrolled, "Rune.Param.Automation.R
 
 namespace {
 
-// Rolls land on the server inside the equip verb and grant on the owner's ASC, so the owner is the player state
-// that carries both.
 struct FMythicRuneRollFixture {
     UGameInstance *GameInstance = nullptr;
     AMythicPlayerState *PlayerState = nullptr;
@@ -99,16 +96,6 @@ int32 OpenEveryRollTestSocket(UMythicRuneComponent *Runes) {
     return Runes->GetUnlockedSlots();
 }
 
-int32 RollTestCountGrantedFrom(const UAbilitySystemComponent *ASC, const UMythicRuneDefinition *Rune) {
-    int32 Count = 0;
-    for (const FGameplayAbilitySpec &Spec : ASC->GetActivatableAbilities()) {
-        if (!Spec.PendingRemove && Spec.SourceObject.Get() == Rune) {
-            Count++;
-        }
-    }
-    return Count;
-}
-
 // Every parameter the rune rolls, read back through the public getter. Empty when any is missing, so a caller
 // comparing two snapshots cannot pass on a half-rolled set.
 TMap<FGameplayTag, float> SnapshotRolls(const UMythicRuneComponent *Runes, const UMythicRuneDefinition *Rune) {
@@ -155,11 +142,7 @@ bool FMythicRuneRollFirstSocketTest::RunTest(const FString &Parameters) {
     UMythicRuneComponent *Runes = Fixture.Runes;
     UMythicRuneDefinition *Rune = MakeRollTestRune();
 
-    // Only a rune ability can be socketed; the definition is where that rule lives.
-    UMythicRuneDefinition *NotARune = NewObject<UMythicRuneDefinition>();
-    NotARune->Ability = UGameplayAbility::StaticClass();
-    TestFalse(TEXT("a plain gameplay ability is no rune payload"), NotARune->HasPayload());
-    TestTrue(TEXT("a rune ability is"), Rune->HasPayload());
+    TestTrue(TEXT("the rolled rune is usable"), Rune->HasPayload());
 
     // Before any socket: no numbers, and the definition answers with midpoints.
     float Value = 0.0f;
@@ -174,7 +157,7 @@ bool FMythicRuneRollFirstSocketTest::RunTest(const FString &Parameters) {
     if (!TestTrue(TEXT("the rune took the first socket"), Runes->GetRuneInSlot(0) == Rune)) {
         return false;
     }
-    TestEqual(TEXT("its passive is granted once"), RollTestCountGrantedFrom(Fixture.ASC, Rune), 1);
+    TestEqual(TEXT("its passive runs once"), CountWornRunes(*Fixture.Runes, Rune), 1);
 
     // The first socket rolls every parameter, inside its own range, whole where the range says so.
     if (!TestEqual(TEXT("the first socket writes one roll set"), Runes->GetRuneRolls().Num(), 1)) {
@@ -338,8 +321,8 @@ bool FMythicRuneRollSaveRoundTripTest::RunTest(const FString &Parameters) {
         SameRolls(*this, TEXT("restored rolls read back"), Original, SnapshotRolls(Runes, Rune));
         Runes->RestoreRunes(Saved, Data.UnlockedRuneSlots);
         TestTrue(TEXT("the rune comes back to its socket"), Runes->GetRuneInSlot(0) == Rune);
-        TestEqual(TEXT("its passive is granted exactly once"), RollTestCountGrantedFrom(Fixture.ASC, Rune), 1);
-        SameRolls(*this, TEXT("re-granting a restored rune keeps its roll"), Original, SnapshotRolls(Runes, Rune));
+        TestEqual(TEXT("its passive runs once"), CountWornRunes(*Fixture.Runes, Rune), 1);
+        SameRolls(*this, TEXT("restoring a rune again keeps its roll"), Original, SnapshotRolls(Runes, Rune));
         TestEqual(TEXT("and writes no second set"), Runes->GetRuneRolls().Num(), 1);
     }
 
@@ -351,7 +334,7 @@ bool FMythicRuneRollSaveRoundTripTest::RunTest(const FString &Parameters) {
             return false;
         }
         TestTrue(TEXT("the reload wears the rune"), Runes->GetRuneInSlot(0) == Rune);
-        TestEqual(TEXT("its passive is granted exactly once after the reload"), RollTestCountGrantedFrom(Fixture.ASC, Rune), 1);
+        TestEqual(TEXT("its passive runs once after the reload"), CountWornRunes(*Fixture.Runes, Rune), 1);
         SameRolls(*this, TEXT("a reload keeps the roll"), Original, SnapshotRolls(Runes, Rune));
         TestEqual(TEXT("one set survives the reload"), Runes->GetRuneRolls().Num(), 1);
     }

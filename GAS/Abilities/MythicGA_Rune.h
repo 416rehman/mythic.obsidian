@@ -5,7 +5,8 @@
 #include "MassAbilities/Timeline.h"
 #include "GameplayTagContainer.h"
 #include "UObject/ObjectKey.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
+#include "Abilities/GameplayAbilityTypes.h"
+#include "MythicDamageContainer.h"
 #include "Progression/Runes/MythicRuneComponent.h"
 #include "UI/HUD/MythicHudNotice.h"
 #include "MythicGA_Rune.generated.h"
@@ -13,7 +14,9 @@
 class AMythicCharacter;
 class AMythicPlayerController;
 class APlayerController;
+class UGameplayAbility;
 class UGameplayEffect;
+class UMythicAbilitySystemComponent;
 class UMythicLifeComponent;
 enum class EMythicMovementGrace : uint8;
 class UMythicLootManagerSubsystem;
@@ -21,37 +24,23 @@ class UMythicRuneDefinition;
 class UMythicSkillComponent;
 class UMythicStatDefinition;
 class UMythicStatLedgerComponent;
-struct FGameplayEventData;
+struct FAbilityEndedData;
 struct FMythicEntityId;
 struct FMythicMovementStart;
 struct FLootTierBonus;
 
 DECLARE_DYNAMIC_DELEGATE(FMythicRuneDeferredDelegate);
 
-/**
- * Base of every rune. A rune is a Blueprint on this class that changes one rule of the game; C++ holds only the
- * seams the Blueprint listens on and the verbs it may call back into. UMythicRuneComponent grants it with the rune
- * definition as the spec's source object; it stays active from grant to unequip and refuses the downed / death
- * cancel sweep, so a cheat-death rune is still listening when the lethal blow lands.
- *
- * Server only. Everything a client sees leaves through the rune HUD channel, a cue, or a Client RPC.
- */
-UCLASS(Abstract, Blueprintable)
-class MYTHIC_API UMythicGA_Rune : public UMythicGameplayAbility {
+/** Server-side Blueprint state for one socket. Moving the rune keeps this instance and its pending work. */
+UCLASS(Abstract, Blueprintable, BlueprintType)
+class MYTHIC_API UMythicGA_Rune : public UObject {
     GENERATED_BODY()
 
 public:
-    UMythicGA_Rune(const FObjectInitializer &ObjectInitializer = FObjectInitializer::Get());
-
-    virtual void ActivateAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
-                                 const FGameplayAbilityActivationInfo ActivationInfo, const FGameplayEventData *TriggerEventData) override;
-
-    virtual void EndAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
-                            const FGameplayAbilityActivationInfo ActivationInfo, bool bReplicateEndAbility, bool bWasCancelled) override;
-
-    virtual void OnAvatarSet(const FGameplayAbilityActorInfo *ActorInfo, const FGameplayAbilitySpec &Spec) override;
-
-    // ---- Seams the rune Blueprint implements. All fire on the server only. ----
+    virtual UWorld *GetWorld() const override;
+    void Attach(UMythicAbilitySystemComponent &System, UMythicRuneDefinition &Rune);
+    void Detach();
+    bool IsWorn() const { return bRuneBound; }
 
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
     void OnRuneActivated();
@@ -66,7 +55,7 @@ public:
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
     void OnRuneStateLost(FGameplayTag State);
 
-    // The rune is leaving its socket. The ability is still active here, so every verb below still works.
+    // The wearer remains available for cleanup until this event returns.
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
     void OnRuneRemoved();
 
@@ -122,6 +111,10 @@ public:
 
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
     void OnRuneSkillDashEnded(UObject *Skill, FVector EndLocation);
+
+    /** Only the part of this hit spent by this rune's guard. Excludes other shields and direct health costs. */
+    UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
+    void OnRuneGuardAbsorbed(float Amount);
 
     // Fires after this rune's remaining protection is removed.
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
@@ -327,7 +320,7 @@ public:
     UFUNCTION(BlueprintPure, Category = "Mythic|Rune")
     UMythicRuneDefinition *GetRuneDefinition() const { return Definition; }
 
-    // The socket this rune sits in, or INDEX_NONE when it was granted outside a rune component.
+    // The socket this rune sits in, or INDEX_NONE when it has no socket.
     UFUNCTION(BlueprintPure, Category = "Mythic|Rune")
     int32 GetRuneSlotIndex() const;
 
@@ -349,6 +342,9 @@ protected:
 
 private:
     friend class FMythicSkillActions;
+    friend class UMythicRuneComponent;
+    AActor *Wearer() const;
+    FGameplayEffectContextHandle RuneContext() const;
     const FGameplayEventData *CurrentEvent = nullptr;
     float RuneRadius(float Metres) const;
     FGameplayEffectContextHandle MakeRuneStrike(const FMythicEntityId &Other) const;
@@ -373,7 +369,7 @@ private:
     void UnbindAvatar();
     void BindLootManager();
     void UnbindLootManager();
-    void UnbindAll(const FGameplayAbilityActorInfo *ActorInfo);
+    void UnbindAll();
 
     // Null when the rune runs outside a game instance that owns loot, which is every client and most tests.
     UMythicLootManagerSubsystem *ResolveLootManager() const;
@@ -387,14 +383,13 @@ private:
     void WatchCooldown(const struct FMassAbilityCooldown &Timer);
 
     bool IsRuneAuthority() const;
-    UMythicRuneComponent *ResolveRuneComponent() const;
-    UMythicLifeComponent *ResolveLifeComponent() const;
     AMythicPlayerController *ResolvePlayerController() const;
     UMythicStatLedgerComponent *ResolveStatLedger() const;
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicRuneDefinition> Definition;
 
+    TWeakObjectPtr<UMythicAbilitySystemComponent> WearerSystem;
     TWeakObjectPtr<UMythicRuneComponent> RuneComponent;
     TWeakObjectPtr<AMythicCharacter> BoundCharacter;
     TWeakObjectPtr<UMythicLifeComponent> BoundLife;
@@ -424,6 +419,7 @@ private:
 
     FGuid OwnedGuardHandle;
     FDelegateHandle OwnedGuardRemovedListener;
+    FDelegateHandle OwnedGuardAbsorbedListener;
 
     // Server world seconds each cue tag last played, for the throttle.
     TMap<FGameplayTag, double> CueLastPlayedSeconds;

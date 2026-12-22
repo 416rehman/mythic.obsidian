@@ -103,8 +103,7 @@ public:
             const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
             if (!Player || !Utility) { Test->AddError(TEXT("Missing player resources")); return true; }
             auto *Skills = Player->GetSkillComponent();
-            FGameplayAbilitySpecHandle RuneHandle;
-            const auto *Rune = UMythicRuneTestSeamAbility::Equip(ASC, RuneHandle);
+            const auto *Rune = UMythicRuneTestSeamAbility::Equip(ASC);
             if (!Test->TestNotNull(TEXT("The player wears a rune that listens for movement"), Rune)) return true;
             ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute(), 0.5f);
             const auto &Settings = *GetDefault<UMythicControlsSettings>();

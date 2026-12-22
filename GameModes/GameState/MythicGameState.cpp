@@ -185,6 +185,7 @@ void AMythicGameState::SetWorldTier(uint8 NewWorldTier) {
 
     if (ActiveWorldTierInitEffectHandle.IsValid()) {
         AbilitySystemComponent->RemoveActiveGameplayEffect(ActiveWorldTierInitEffectHandle);
+        ActiveWorldTierInitEffectHandle.Invalidate();
     }
 
     WorldTier = NewWorldTier;
@@ -193,6 +194,7 @@ void AMythicGameState::SetWorldTier(uint8 NewWorldTier) {
         MARK_PROPERTY_DIRTY_FROM_NAME(AMythicGameState, HighestWorldTier, this);
     }
 
+    if (!WorldTierAttributesInitializationEffect) return;
     FGameplayEffectContextHandle EffectContext = AbilitySystemComponent->MakeEffectContext();
     EffectContext.AddSourceObject(this);
     FGameplayEffectSpecHandle SpecHandle = AbilitySystemComponent->MakeOutgoingSpec(WorldTierAttributesInitializationEffect, NewWorldTier, EffectContext);

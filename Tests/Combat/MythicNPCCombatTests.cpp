@@ -1032,7 +1032,7 @@ UMythicRuneDefinition *SocketCombatRune(AMythicPlayerState &Player, FName Name) 
     if (!Rune || !Runes) return nullptr;
     if (Rune->RequiredTag.IsValid()) Player.GetMythicAbilitySystemComponent()->AddLooseGameplayTag(Rune->RequiredTag);
     Runes->ServerEquipRune(0, Rune);
-    return Runes->GetRuneInSlot(0) == Rune ? Rune : nullptr;
+    return Runes->GetRuneInSlot(0) == Rune && Runes->GetActiveRune(0) ? Rune : nullptr;
 }
 
 UMythicItemInstance *EquipGuardWeapon(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixture, FMythicCreateItemRequest &Request) {

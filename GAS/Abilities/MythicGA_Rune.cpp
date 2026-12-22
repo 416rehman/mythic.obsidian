@@ -44,29 +44,16 @@ namespace {
 const FName RuneRowElementName(TEXT("RuneRow"));
 }
 
-UMythicGA_Rune::UMythicGA_Rune(const FObjectInitializer &ObjectInitializer) : Super(ObjectInitializer) {
-    ActivationPolicy = EMythicAbilityActivationPolicy::OnSpawn;
-    // A rune rewrites a rule of the game, so it resolves on the server only and is never predicted.
-    NetExecutionPolicy = EGameplayAbilityNetExecutionPolicy::ServerOnly;
-    InstancingPolicy = EGameplayAbilityInstancingPolicy::InstancedPerActor;
+UWorld *UMythicGA_Rune::GetWorld() const {
+    const auto *System = WearerSystem.Get();
+    return System ? System->GetWorld() : nullptr;
 }
 
-void UMythicGA_Rune::ActivateAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
-                                     const FGameplayAbilityActivationInfo ActivationInfo, const FGameplayEventData *TriggerEventData) {
-    Super::ActivateAbility(Handle, ActorInfo, ActivationInfo, TriggerEventData);
-
-    UAbilitySystemComponent *ASC = ActorInfo ? ActorInfo->AbilitySystemComponent.Get() : nullptr;
-    if (!ASC || !ActorInfo->IsNetAuthority()) {
-        EndAbility(Handle, ActorInfo, ActivationInfo, true, true);
-        return;
-    }
-
-    // Being downed and dying both CancelAllAbilities. A rune that ended there would switch off until respawn,
-    // and a cheat-death rune would never hear the blow it exists for.
-    SetCanBeCanceled(false);
-
-    Definition = Cast<UMythicRuneDefinition>(GetCurrentSourceObject());
-    RuneComponent = ResolveRuneComponent();
+void UMythicGA_Rune::Attach(UMythicAbilitySystemComponent &System, UMythicRuneDefinition &Rune) {
+    if (bRuneBound || !System.IsOwnerActorAuthoritative()) return;
+    WearerSystem = &System;
+    Definition = &Rune;
+    RuneComponent = Cast<UMythicRuneComponent>(GetOuter());
 
     const FGameplayTag Listened[] = {GAS_EVENT_DEATH_PRE, GAS_EVENT_DMG_PRE, GAS_EVENT_DMG_DELIVERED, GAS_EVENT_DMG_RECEIVED,
                                      GAS_EVENT_KILL, GAS_EVENT_MOVED, GAS_EVENT_ITEM_ACQUIRED, GAS_EVENT_ITEM_USED,
@@ -75,66 +62,46 @@ void UMythicGA_Rune::ActivateAbility(const FGameplayAbilitySpecHandle Handle, co
         || GetClass()->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneEvent));
     for (const FGameplayTag &EventTag : Listened) {
         if (EventTag == GAS_EVENT_DMG_PRE && !bReadsHit) continue;
-        const FDelegateHandle Bound = ASC->GenericGameplayEventCallbacks.FindOrAdd(EventTag).AddUObject(
+        const FDelegateHandle Bound = System.GenericGameplayEventCallbacks.FindOrAdd(EventTag).AddUObject(
             this, &UMythicGA_Rune::HandleRuneGameplayEvent, EventTag);
         BoundEvents.Add(EventTag, Bound);
     }
-    MovingTagHandle = ASC->RegisterGameplayTagEvent(GAS_STATE_MOVING, EGameplayTagEventType::NewOrRemoved)
+    MovingTagHandle = System.RegisterGameplayTagEvent(GAS_STATE_MOVING, EGameplayTagEventType::NewOrRemoved)
                           .AddUObject(this, &UMythicGA_Rune::HandleMovingTagChanged);
-    AbilityActivatedHandle = ASC->AbilityActivatedCallbacks.AddUObject(this, &UMythicGA_Rune::HandleAbilityActivated);
-    AbilityEndedHandle = ASC->OnAbilityEnded.AddUObject(this, &UMythicGA_Rune::HandleAbilityEnded);
-    if (auto* MythicASC=Cast<UMythicAbilitySystemComponent>(ASC)) {
-        MythicASC->OnAbilityMovementStarted.AddUObject(this, &UMythicGA_Rune::HandleMovementStarted);
-        MythicASC->OnAbilityMovementEnded.AddUObject(this, &UMythicGA_Rune::NotifyRuneSkillDashEnded);
-    }
-    BindAvatar(ActorInfo->AvatarActor.Get());
+    AbilityActivatedHandle = System.AbilityActivatedCallbacks.AddUObject(this, &UMythicGA_Rune::HandleAbilityActivated);
+    AbilityEndedHandle = System.OnAbilityEnded.AddUObject(this, &UMythicGA_Rune::HandleAbilityEnded);
+    System.OnAbilityMovementStarted.AddUObject(this, &UMythicGA_Rune::HandleMovementStarted);
+    System.OnAbilityMovementEnded.AddUObject(this, &UMythicGA_Rune::NotifyRuneSkillDashEnded);
+    BindAvatar(System.GetAvatarActor());
     BindLootManager();
     bRuneBound = true;
 
-    if (Definition && ActorInfo->OwnerActor.IsValid()) {
-        Skills = ActorInfo->OwnerActor->FindComponentByClass<UMythicSkillComponent>();
+    if (const auto *Owner = System.GetOwnerActor()) {
+        Skills = Owner->FindComponentByClass<UMythicSkillComponent>();
         if (Skills.IsValid()) WatchCooldown(Skills->GetSourceCooldown(FSoftObjectPath(Definition)));
     }
     if (bRuneBound) OnRuneActivated();
 }
 
-void UMythicGA_Rune::EndAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
-                                const FGameplayAbilityActivationInfo ActivationInfo, bool bReplicateEndAbility, bool bWasCancelled) {
-    if (bRuneBound) {
-        bRuneBound = false;
-        if (Expiry.IsValid()) {
-            if (auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld())) Clock->SkillActions()->Stop(*this);
-        }
-        Skills.Reset();
-        OnRuneRemoved();
-
-        if (IsRuneGuardActive()) FinishRuneGuard(false, false);
-
-        UnbindAll(ActorInfo);
-        while (!HeldBonuses.IsEmpty()) ClearRuneBonus(HeldBonuses.CreateConstIterator().Key());
-        CueLastPlayedSeconds.Empty();
-
-        // Tags the rune still holds would outlive its socket; the pipeline that reads them cannot know it left.
-        if (UAbilitySystemComponent *ASC = ActorInfo ? ActorInfo->AbilitySystemComponent.Get() : nullptr) {
-            for (const FGameplayTag &Held : HeldStateTags) {
-                UMythicLifeComponent::SetReplicatedStateTag(ASC, Held, false);
-            }
-        }
-        HeldStateTags.Reset();
-
-        SetRuneHudState(EMythicRuneHudState::Hidden);
+void UMythicGA_Rune::Detach() {
+    if (!bRuneBound) return;
+    bRuneBound = false;
+    if (Expiry.IsValid()) {
+        if (auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld())) Clock->SkillActions()->Stop(*this);
     }
-
-    Super::EndAbility(Handle, ActorInfo, ActivationInfo, bReplicateEndAbility, bWasCancelled);
-}
-
-void UMythicGA_Rune::OnAvatarSet(const FGameplayAbilityActorInfo *ActorInfo, const FGameplayAbilitySpec &Spec) {
-    Super::OnAvatarSet(ActorInfo, Spec);
-
-    // The instance lives on the player state and outlives the pawn; each new pawn needs its seams bound again.
-    if (bRuneBound) {
-        BindAvatar(ActorInfo ? ActorInfo->AvatarActor.Get() : nullptr);
+    Skills.Reset();
+    OnRuneRemoved();
+    UnbindAll();
+    if (IsRuneGuardActive()) FinishRuneGuard(false, false);
+    while (!HeldBonuses.IsEmpty()) ClearRuneBonus(HeldBonuses.CreateConstIterator().Key());
+    if (auto *ASC = WearerSystem.Get()) {
+        for (const FGameplayTag &Held : HeldStateTags) {
+            UMythicLifeComponent::SetReplicatedStateTag(ASC, Held, false);
+        }
     }
+    HeldStateTags.Reset();
+    WearerSystem.Reset();
+    RuneComponent.Reset();
 }
 
 // ---- Native seams ----
@@ -211,7 +178,7 @@ void UMythicGA_Rune::HandleRuneGameplayEvent(const FGameplayEventData *Payload, 
         NotifyRuneKill(Data);
     }
     else if (EventTag == GAS_EVENT_HARVEST_STRUCK.GetTag() && Data.InstigatorTags.HasTag(HARVEST_FELLED)) {
-        const UAbilitySystemComponent *ASC = GetAbilitySystemComponentFromActorInfo();
+        const UAbilitySystemComponent *ASC = WearerSystem.Get();
         if (ASC && ASC->HasMatchingGameplayTag(RUNE_RULE_FELLEDISKILL)) {
             NotifyRuneKill(Data);
         }
@@ -221,7 +188,7 @@ void UMythicGA_Rune::HandleRuneGameplayEvent(const FGameplayEventData *Payload, 
 
 void UMythicGA_Rune::WatchRuneState(FGameplayTag State) {
     if (!bRuneBound || !State.IsValid() || !IsRuneAuthority()) return;
-    auto *System = GetAbilitySystemComponentFromActorInfo();
+    auto *System = WearerSystem.Get();
     if (!System || StateWatches.ContainsByPredicate([State](const auto &Watch) { return Watch.Key == State; })) return;
     auto &Changed = System->RegisterGameplayTagEvent(State, EGameplayTagEventType::NewOrRemoved);
     StateWatches.Emplace(State, Changed.AddUObject(this, &UMythicGA_Rune::HandleRuneState));
@@ -289,7 +256,7 @@ void UMythicGA_Rune::HandleAbilityActivated(UGameplayAbility *Ability) {
     if (!Skill || Skill->Movement == EMythicSkillMovement::None || !IsRuneAuthority()) {
         return;
     }
-    const AActor *Avatar = GetAvatarActorFromActorInfo();
+    const AActor *Avatar = Wearer();
     NotifyRuneSkillDashStarted(Skill, Avatar ? Avatar->GetActorLocation() : FVector::ZeroVector);
 }
 
@@ -298,7 +265,7 @@ void UMythicGA_Rune::HandleAbilityEnded(const FAbilityEndedData &Data) {
     if (!Skill || Skill->Movement == EMythicSkillMovement::None || !IsRuneAuthority()) {
         return;
     }
-    const AActor *Avatar = GetAvatarActorFromActorInfo();
+    const AActor *Avatar = Wearer();
     NotifyRuneSkillDashEnded(Skill, Avatar ? Avatar->GetActorLocation() : FVector::ZeroVector);
 }
 
@@ -367,8 +334,8 @@ void UMythicGA_Rune::UnbindLootManager() {
     PreLootRollHandle.Reset();
 }
 
-void UMythicGA_Rune::UnbindAll(const FGameplayAbilityActorInfo *ActorInfo) {
-    if (UAbilitySystemComponent *ASC = ActorInfo ? ActorInfo->AbilitySystemComponent.Get() : nullptr) {
+void UMythicGA_Rune::UnbindAll() {
+    if (auto *ASC = WearerSystem.Get()) {
         for (const TPair<FGameplayTag, FDelegateHandle> &Bound : BoundEvents) {
             if (FGameplayEventMulticastDelegate *Delegate = ASC->GenericGameplayEventCallbacks.Find(Bound.Key)) {
                 Delegate->Remove(Bound.Value);
@@ -382,10 +349,8 @@ void UMythicGA_Rune::UnbindAll(const FGameplayAbilityActorInfo *ActorInfo) {
         }
         ASC->AbilityActivatedCallbacks.Remove(AbilityActivatedHandle);
         ASC->OnAbilityEnded.Remove(AbilityEndedHandle);
-        if (auto* MythicASC=Cast<UMythicAbilitySystemComponent>(ASC)) {
-            MythicASC->OnAbilityMovementStarted.RemoveAll(this);
-            MythicASC->OnAbilityMovementEnded.RemoveAll(this);
-        }
+        ASC->OnAbilityMovementStarted.RemoveAll(this);
+        ASC->OnAbilityMovementEnded.RemoveAll(this);
     }
     BoundEvents.Empty();
     StateWatches.Reset();
@@ -399,30 +364,22 @@ void UMythicGA_Rune::UnbindAll(const FGameplayAbilityActorInfo *ActorInfo) {
 // ---- Resolution ----
 
 bool UMythicGA_Rune::IsRuneAuthority() const {
-    const FGameplayAbilityActorInfo *Info = GetCurrentActorInfo();
-    return Info && Info->IsNetAuthority();
+    const auto *System = WearerSystem.Get();
+    return System && System->IsOwnerActorAuthoritative();
 }
 
-UMythicRuneComponent *UMythicGA_Rune::ResolveRuneComponent() const {
-    if (const AActor *Owner = GetOwningActorFromActorInfo()) {
-        if (UMythicRuneComponent *Runes = Owner->FindComponentByClass<UMythicRuneComponent>()) {
-            return Runes;
-        }
-    }
-    const AActor *Avatar = GetAvatarActorFromActorInfo();
-    return Avatar ? Avatar->FindComponentByClass<UMythicRuneComponent>() : nullptr;
-}
-
-UMythicLifeComponent *UMythicGA_Rune::ResolveLifeComponent() const {
-    return UMythicLifeComponent::FindHealthComponent(GetAvatarActorFromActorInfo());
+AActor *UMythicGA_Rune::Wearer() const {
+    const auto *System = WearerSystem.Get();
+    return System ? System->GetAvatarActor() : nullptr;
 }
 
 AMythicPlayerController *UMythicGA_Rune::ResolvePlayerController() const {
-    if (AMythicPlayerController *PC = GetMythicPlayerControllerFromActorInfo()) {
-        return PC;
+    if (const APawn *Pawn = Cast<APawn>(Wearer())) {
+        if (auto *Controller = Cast<AMythicPlayerController>(Pawn->GetController())) return Controller;
     }
-    const APawn *Pawn = Cast<APawn>(GetAvatarActorFromActorInfo());
-    return Pawn ? Cast<AMythicPlayerController>(Pawn->GetController()) : nullptr;
+    const auto *System = WearerSystem.Get();
+    const auto *State = System ? Cast<APlayerState>(System->GetOwnerActor()) : nullptr;
+    return State ? Cast<AMythicPlayerController>(State->GetOwner()) : nullptr;
 }
 
 UMythicLootManagerSubsystem *UMythicGA_Rune::ResolveLootManager() const {
@@ -431,7 +388,8 @@ UMythicLootManagerSubsystem *UMythicGA_Rune::ResolveLootManager() const {
 }
 
 UMythicStatLedgerComponent *UMythicGA_Rune::ResolveStatLedger() const {
-    if (const AActor *Owner = GetOwningActorFromActorInfo()) {
+    const auto *System = WearerSystem.Get();
+    if (const auto *Owner = System ? System->GetOwnerActor() : nullptr) {
         if (UMythicStatLedgerComponent *Ledger = Owner->FindComponentByClass<UMythicStatLedgerComponent>()) {
             return Ledger;
         }
@@ -448,7 +406,7 @@ bool UMythicGA_Rune::PreventDeath(float RestoreHealthFraction) {
         UE_LOG(Myth, Warning, TEXT("Runes: %s called PreventDeath outside OnRunePreDeath; nothing was prevented"), *GetName());
         return false;
     }
-    UAbilitySystemComponent *ASC = GetAbilitySystemComponentFromActorInfo();
+    UAbilitySystemComponent *ASC = WearerSystem.Get();
     if (!ASC || !IsRuneAuthority()) {
         return false;
     }
@@ -459,12 +417,12 @@ bool UMythicGA_Rune::PreventDeath(float RestoreHealthFraction) {
     }
     ASC->AddLooseGameplayTag(GAS_PIPELINE_DEATH_HANDLED);
 
-    if (UMythicLifeComponent *Life = ResolveLifeComponent()) {
+    if (UMythicLifeComponent *Life = BoundLife.Get()) {
         Life->ServerSetHealthFraction(RestoreHealthFraction);
     }
     else {
         UE_LOG(Myth, Warning, TEXT("Runes: %s prevented death but %s has no life component; the owner is left at 1 health"),
-               *GetName(), *GetNameSafe(GetAvatarActorFromActorInfo()));
+               *GetName(), *GetNameSafe(Wearer()));
     }
     return true;
 }
@@ -498,28 +456,28 @@ float UMythicGA_Rune::ReadRolled(FGameplayTag Parameter, float Fallback) const {
 }
 
 bool UMythicGA_Rune::WearerHasState(FGameplayTag State) const {
-    const auto *System = GetAbilitySystemComponentFromActorInfo();
+    const auto *System = WearerSystem.Get();
     return System && System->HasMatchingGameplayTag(State);
 }
 
 float UMythicGA_Rune::ReadRuneStat(const UMythicStatDefinition *Stat) const {
-    const auto *System = GetAbilitySystemComponentFromActorInfo();
+    const auto *System = WearerSystem.Get();
     return System && Stat && Stat->Attribute.IsValid() && System->HasAttributeSetForAttribute(Stat->Attribute)
         ? System->GetNumericAttribute(Stat->Attribute) : 0.f;
 }
 
 float UMythicGA_Rune::GetWearerHealthFraction() const {
-    const auto *Life = ResolveLifeComponent();
+    const auto *Life = BoundLife.Get();
     return Life ? Life->GetHealthNormalized() : 0.f;
 }
 
 bool UMythicGA_Rune::IsWearerDead() const {
-    const auto *Life = ResolveLifeComponent();
+    const auto *Life = BoundLife.Get();
     return !Life || Life->IsDead();
 }
 
 bool UMythicGA_Rune::AdjustRuneStamina(float Delta) {
-    auto *Life = ResolveLifeComponent();
+    auto *Life = BoundLife.Get();
     return bRuneBound && IsRuneAuthority() && Life && Life->AdjustStamina(Delta);
 }
 
@@ -536,7 +494,7 @@ bool UMythicGA_Rune::SetRuneBonus(TSubclassOf<UGameplayEffect> Bonus, float Magn
     const auto *Effect = Bonus.GetDefaultObject();
     if (Effect->DurationPolicy == EGameplayEffectDurationType::Instant
         || Effect->GetStackingType() != EGameplayEffectStackingType::None) return false;
-    auto *System = GetAbilitySystemComponentFromActorInfo();
+    auto *System = WearerSystem.Get();
     if (!System) return false;
 
     if (const auto *Handle = HeldBonuses.Find(Bonus)) {
@@ -547,7 +505,7 @@ bool UMythicGA_Rune::SetRuneBonus(TSubclassOf<UGameplayEffect> Bonus, float Magn
             && Current->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, false) == Magnitude) return true;
     }
 
-    const auto Spec = MakeOutgoingGameplayEffectSpec(Bonus, GetAbilityLevel());
+    const auto Spec = System->MakeOutgoingSpec(Bonus, Definition->EffectLevel, RuneContext());
     if (!Spec.IsValid()) return false;
     Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Magnitude);
     Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_DURATION, DurationSeconds);
@@ -573,12 +531,12 @@ bool UMythicGA_Rune::SetRuneBonus(TSubclassOf<UGameplayEffect> Bonus, float Magn
 void UMythicGA_Rune::ClearRuneBonus(TSubclassOf<UGameplayEffect> Bonus) {
     FActiveGameplayEffectHandle Handle;
     if (!HeldBonuses.RemoveAndCopyValue(Bonus, Handle) || !Handle.IsValid()) return;
-    if (auto *System = GetAbilitySystemComponentFromActorInfo()) System->RemoveActiveGameplayEffect(Handle);
+    if (auto *System = WearerSystem.Get()) System->RemoveActiveGameplayEffect(Handle);
 }
 
 void UMythicGA_Rune::SetRuneHudState(EMythicRuneHudState State, float DurationSeconds, int32 Stacks) {
     UMythicRuneComponent *Runes = RuneComponent.Get();
-    if (!Runes || !Definition || !IsRuneAuthority() || (bRuneBound && Expiry.IsValid())) {
+    if (!bRuneBound || !Runes || !Definition || !IsRuneAuthority() || Expiry.IsValid()) {
         return;
     }
     const EMythicRuneHudState Previous = Runes->GetRuneHudState(Runes->FindSlotOfRune(Definition));
@@ -599,9 +557,10 @@ void UMythicGA_Rune::ApplyRuneEffect(const TSoftClassPtr<UGameplayEffect> &Effec
                *EffectClass.ToString());
         return;
     }
-    const auto Spec = MakeOutgoingGameplayEffectSpec(Loaded, GetAbilityLevel());
-    auto *Owner = GetAbilitySystemComponentFromActorInfo();
-    if (!Spec.IsValid() || !Owner || !IsRuneAuthority()) return;
+    auto *Owner = WearerSystem.Get();
+    if (!Owner || !IsRuneAuthority()) return;
+    const auto Spec = Owner->MakeOutgoingSpec(Loaded, Definition->EffectLevel, RuneContext());
+    if (!Spec.IsValid()) return;
     Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Magnitude);
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.Data->GetContext());
     if (EffectClass == GetDefault<UMythicCombatSettings>()->RuneSelfDamageEffect) {
@@ -610,15 +569,19 @@ void UMythicGA_Rune::ApplyRuneEffect(const TSoftClassPtr<UGameplayEffect> &Effec
     }
     if (Context && HitTag.IsValid()) Context->AddHitTag(HitTag);
     if (FMythicVitalEffect::TryApplySkill(*Owner, *Spec.Data).IsSet()) return;
-    ApplyGameplayEffectSpecToOwner(GetCurrentAbilitySpecHandle(), GetCurrentActorInfo(), GetCurrentActivationInfo(), Spec);
+    Owner->ApplyGameplayEffectSpecToSelf(*Spec.Data);
 }
 
 void UMythicGA_Rune::BeginRuneGuard(float ShieldAmount, float DurationSeconds) {
-    auto *ASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo());
-    if (!ASC || !IsRuneAuthority()) return;
+    auto *ASC = WearerSystem.Get();
+    if (!bRuneBound || !ASC || !IsRuneAuthority()) return;
     if (IsRuneGuardActive()) FinishRuneGuard(false, false);
     OwnedGuardHandle = ASC->GrantOwnedShield(this, FGuid::NewGuid(), TEXT("RuneGuard"), ShieldAmount, DurationSeconds);
     if (!IsRuneGuardActive()) return;
+    OwnedGuardAbsorbedListener = ASC->OnOwnedShieldAbsorbed.AddWeakLambda(this,
+        [this](FGuid Handle, float Amount, const FGameplayEffectContextHandle &) {
+            if (Handle == OwnedGuardHandle) OnRuneGuardAbsorbed(Amount);
+        });
     OwnedGuardRemovedListener = ASC->OnOwnedShieldRemoved.AddWeakLambda(this, [this](FGuid Handle) {
         if (Handle == OwnedGuardHandle) FinishRuneGuard(true, true);
     });
@@ -631,10 +594,12 @@ void UMythicGA_Rune::EndRuneGuard() {
 void UMythicGA_Rune::FinishRuneGuard(bool bAlreadyRemoved, bool bNotify) {
     const FGuid Handle = OwnedGuardHandle;
     OwnedGuardHandle.Invalidate();
-    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) {
+    if (auto *ASC = WearerSystem.Get()) {
+        ASC->OnOwnedShieldAbsorbed.Remove(OwnedGuardAbsorbedListener);
         ASC->OnOwnedShieldRemoved.Remove(OwnedGuardRemovedListener);
         if (!bAlreadyRemoved) ASC->RemoveOwnedShield(Handle);
     }
+    OwnedGuardAbsorbedListener.Reset();
     OwnedGuardRemovedListener.Reset();
     if (bNotify) NotifyRuneGuardEnded();
 }
@@ -703,12 +668,7 @@ bool UMythicGA_Rune::IsRuneLootForOwner() const {
                *GetName());
         return false;
     }
-    const FGameplayAbilityActorInfo *Info = GetCurrentActorInfo();
-    const APlayerController *Owner = Info ? Info->PlayerController.Get() : nullptr;
-    if (!Owner) {
-        Owner = ResolvePlayerController();
-    }
-    return PendingLootController != nullptr && PendingLootController == Owner;
+    return PendingLootController && PendingLootController == ResolvePlayerController();
 }
 
 void UMythicGA_Rune::ShowRuneCallout(FText Text, FLinearColor Color, float LifetimeSeconds) {
@@ -732,7 +692,7 @@ void UMythicGA_Rune::RaiseRuneNotice(EMythicNoticeKind Kind, FText Text) {
 }
 
 void UMythicGA_Rune::PlayRuneCue(FGameplayTag CueTag, bool bOwnerOnly) {
-    const AActor *Avatar = GetAvatarActorFromActorInfo();
+    const AActor *Avatar = Wearer();
     ExecuteRuneCue(CueTag, Avatar ? Avatar->GetActorLocation() : FVector::ZeroVector, bOwnerOnly);
 }
 
@@ -745,7 +705,7 @@ bool UMythicGA_Rune::ShouldThrottleRuneCue(double SecondsSinceLastPlay, float Th
 }
 
 void UMythicGA_Rune::ExecuteRuneCue(FGameplayTag CueTag, const FVector &Location, bool bOwnerOnly) {
-    UMythicAbilitySystemComponent *ASC = GetMythicAbilitySystemComponentFromActorInfo();
+    UMythicAbilitySystemComponent *ASC = WearerSystem.Get();
     const UWorld *World = GetWorld();
     if (!ASC || !World || !CueTag.IsValid() || !IsRuneAuthority()) {
         return;
@@ -758,7 +718,7 @@ void UMythicGA_Rune::ExecuteRuneCue(FGameplayTag CueTag, const FVector &Location
     }
     CueLastPlayedSeconds.Add(CueTag, Now);
 
-    AActor *Avatar = GetAvatarActorFromActorInfo();
+    AActor *Avatar = Wearer();
     FGameplayCueParameters Params;
     Params.Instigator = Avatar;
     Params.EffectCauser = Avatar;
@@ -773,7 +733,7 @@ void UMythicGA_Rune::ExecuteRuneCue(FGameplayTag CueTag, const FVector &Location
 }
 
 void UMythicGA_Rune::SetRuneStateTag(FGameplayTag Tag, bool bOn) {
-    UAbilitySystemComponent *ASC = GetAbilitySystemComponentFromActorInfo();
+    UAbilitySystemComponent *ASC = WearerSystem.Get();
     if (!ASC || !Tag.IsValid() || !IsRuneAuthority()) {
         return;
     }
@@ -796,7 +756,7 @@ void UMythicGA_Rune::WatchCooldown(const FMassAbilityCooldown &Timer) {
 bool UMythicGA_Rune::StartRuneCooldown(float Seconds) {
     if (!bRuneBound || !IsRuneAuthority() || !Skills.IsValid() || !(Seconds > 0.f) || !FMath::IsFinite(Seconds)
         || !UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld())) return false;
-    const float Reduction = UMythicLifeComponent::EffectiveCooldownReduction(GetAbilitySystemComponentFromActorInfo());
+    const float Reduction = UMythicLifeComponent::EffectiveCooldownReduction(WearerSystem.Get());
     FMassAbilityCooldown Timer;
     if (!Skills->RestartSourceCooldown(FSoftObjectPath(Definition), Seconds * (1.f - Reduction), Timer)) return false;
     WatchCooldown(Timer);
@@ -815,29 +775,29 @@ float UMythicGA_Rune::GetRuneCooldownRemaining() const {
 }
 
 float UMythicGA_Rune::GetDistanceSinceStill() const {
-    const UMythicLifeComponent *Life = ResolveLifeComponent();
+    const UMythicLifeComponent *Life = BoundLife.Get();
     return Life ? Life->GetDistanceSinceStill() : 0.0f;
 }
 
 float UMythicGA_Rune::GetSecondsStill() const {
-    const UMythicLifeComponent *Life = ResolveLifeComponent();
+    const UMythicLifeComponent *Life = BoundLife.Get();
     return Life ? Life->GetSecondsStill() : 0.0f;
 }
 
 float UMythicGA_Rune::GetFallDepthMetres() const {
-    const UMythicLifeComponent *Life = ResolveLifeComponent();
+    const UMythicLifeComponent *Life = BoundLife.Get();
     return Life ? Life->GetFallDepthMetres() : 0.0f;
 }
 
 void UMythicGA_Rune::CreditRuneTravel(float Metres) {
-    UMythicLifeComponent *Life = ResolveLifeComponent();
+    UMythicLifeComponent *Life = BoundLife.Get();
     if (Life && Metres > 0.0f && IsRuneAuthority()) {
         Life->AddDistanceSinceStill(Metres * 100.0f);
     }
 }
 
 float UMythicGA_Rune::RuneRadius(float Metres) const {
-    const auto *System = GetAbilitySystemComponentFromActorInfo();
+    const auto *System = WearerSystem.Get();
     if (!System || !FMath::IsFinite(Metres) || Metres < 0.f) return 0.f;
     const auto *Offense = System->GetSet<UMythicAttributeSet_Offense>();
     return UMythicGA_Skill::ScaleRadius(Metres * 100.f, Offense ? Offense->GetSkillRadiusBonus() : 0.f);
@@ -845,21 +805,32 @@ float UMythicGA_Rune::RuneRadius(float Metres) const {
 
 bool UMythicGA_Rune::PassedEnemy(FVector Start, FVector End, float RadiusMetres) const {
     if (!IsRuneAuthority()) return false;
-    const auto *Avatar = GetAvatarActorFromActorInfo();
+    const auto *Avatar = Wearer();
     const float Radius = RuneRadius(RadiusMetres);
     if (!Avatar || !(Radius > 0.f)) return false;
     const auto Id = UMythicCombatRelationshipLibrary::ResolveEntityId(Avatar);
     return FMythicCombatQueryResolver::CrossedEnemy(*Avatar->GetWorld(), Id, Start, End, Radius);
 }
 
+FGameplayEffectContextHandle UMythicGA_Rune::RuneContext() const {
+    auto *System = WearerSystem.Get();
+    if (!System || !Definition) return {};
+    auto Source = System->MakeEffectContext();
+    if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Source)) {
+        Context->AddSourceObject(Definition);
+        Context->DamageOrigin = MythicEffectOrigin::Classify(nullptr, Definition);
+    }
+    return Source;
+}
+
 FGameplayEffectContextHandle UMythicGA_Rune::MakeRuneStrike(const FMythicEntityId &Other) const {
-    auto Source = MakeEffectContext(CurrentSpecHandle, CurrentActorInfo);
+    auto Source = RuneContext();
     if (!CurrentEvent) return Source;
     const auto *Cause = FMythicGameplayEffectContext::ExtractEffectContext(CurrentEvent->ContextHandle);
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Source);
     if (!Cause || !Context || !Definition || !CurrentEvent->EventTag.IsValid()) return {};
     auto Path = Cause->GetReactions();
-    const auto Owner = UMythicCombatRelationshipLibrary::ResolveEntityId(GetAvatarActorFromActorInfo());
+    const auto Owner = UMythicCombatRelationshipLibrary::ResolveEntityId(Wearer());
     const FMythicReactionStep Step{Owner, Other, {{}, Definition->GetOutermost()->GetFName()}, CurrentEvent->EventTag.GetTagName()};
     if (!Path.TryAppend(Step)) return {};
     Context->SetReactions(Path);
@@ -869,21 +840,20 @@ FGameplayEffectContextHandle UMythicGA_Rune::MakeRuneStrike(const FMythicEntityI
 }
 
 int32 UMythicGA_Rune::StrikeRuneArea(const FMythicDamageContainer &Damage, float RadiusMetres, FGameplayTag Status, float DurationSeconds) {
-    auto *ASC = GetAbilitySystemComponentFromActorInfo();
+    auto *ASC = WearerSystem.Get();
     if (!bRuneBound || !IsRuneAuthority() || !ASC || !FMath::IsFinite(DurationSeconds) || DurationSeconds < 0.f) return 0;
     FMythicSkillShape Shape;
     Shape.Radius = RuneRadius(RadiusMetres);
-    FGameplayTagContainer Scratch;
-    const auto Strike = DamageAction(*ASC, Scratch);
+    const FMythicDamageAction Strike{*this, *ASC, Definition->CategoryTags};
     const FMythicAreaAction Area{Shape, &Damage, Status, 1.f, DurationSeconds, true};
-    return Area.Apply(Strike, MakeRuneStrike({}), GetAbilityLevel());
+    return Area.Apply(Strike, MakeRuneStrike({}), Definition->EffectLevel);
 }
 
 void UMythicGA_Rune::StrikeRuneEventTarget(const FMythicDamageContainer &Damage) {
     if (!CurrentEvent || !bRuneBound || !IsRuneAuthority()) return;
-    auto *ASC = GetAbilitySystemComponentFromActorInfo();
-    auto *Avatar = GetAvatarActorFromActorInfo();
-    if (!ASC || !IsValid(Avatar) || ASC->GetAvatarActor() != Avatar) return;
+    auto *ASC = WearerSystem.Get();
+    auto *Avatar = Wearer();
+    if (!ASC || !IsValid(Avatar)) return;
     FMythicTriggerParty Other;
     Other.ReadOther(*CurrentEvent);
     const auto &Hit = Other.Contact;
@@ -898,10 +868,9 @@ void UMythicGA_Rune::StrikeRuneEventTarget(const FMythicDamageContainer &Damage)
 
     const auto Source = MakeRuneStrike(Hit.EntityId);
     if (!Source.IsValid()) return;
-    FGameplayTagContainer Scratch;
-    const auto Strike = DamageAction(*ASC, Scratch);
+    const FMythicDamageAction Strike{*this, *ASC, Definition->CategoryTags};
     using EDispatch = FMythicDamageAction::EDispatch;
-    auto Spec = Strike.Prepare(Damage, Source, GetAbilityLevel(), bMass ? EDispatch::MassOnly : EDispatch::Immediate);
+    auto Spec = Strike.Prepare(Damage, Source, Definition->EffectLevel, bMass ? EDispatch::MassOnly : EDispatch::Immediate);
     const auto Trace = Hit.ToHitResult(Avatar->GetActorLocation());
     if (bMass) {
         const FMythicMassContact Contact{{Hit.MassEntity, Hit.EntityId}, Trace};
@@ -924,7 +893,7 @@ float UMythicGA_Rune::GetSkillStaminaCost(UObject *Action) const {
         if (Stamina && !Raw.Add(Stamina->AtLevel(Skill->GetAbilityLevel()))) return 0.f;
     }
     if (Raw.Total() == 0.f) return 0.f;
-    const auto *ASC = GetAbilitySystemComponentFromActorInfo();
+    const auto *ASC = WearerSystem.Get();
     const auto *Utility = ASC ? ASC->GetSet<UMythicAttributeSet_Utility>() : nullptr;
     return FMythicLifeRules::EffectiveStaminaCost(Raw.Total(), Utility ? Utility->GetStaminaCostReduction() : 0.f);
 }

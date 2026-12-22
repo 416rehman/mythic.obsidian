@@ -95,6 +95,7 @@ void UMythicPlayerStatusViewModel::RebuildRuneBadges() {
             Entry.Icon = Rune->GetHudIconOrIcon();
             Entry.Name = Rune->Name;
             Entry.State = Item.State;
+            Entry.BadgeStatus = Rune->BadgeStatus;
             Entry.StartTimeSeconds = Item.ServerStartTimeSeconds + Offset;
             Entry.EndTimeSeconds = Item.ServerEndTimeSeconds > 0.0 ? Item.ServerEndTimeSeconds + Offset : 0.0;
             Entry.Stacks = Item.Stacks;
@@ -102,6 +103,14 @@ void UMythicPlayerStatusViewModel::RebuildRuneBadges() {
         RuneBadges.Sort([](const FMythicRuneBadgeEntry &A, const FMythicRuneBadgeEntry &B) { return A.SlotIndex < B.SlotIndex; });
     }
     UE_MVVM_BROADCAST_FIELD_VALUE_CHANGED(RuneBadges);
+}
+
+bool UMythicPlayerStatusViewModel::ShouldShowStatus(const FMythicStatusBadgeEntry &Status, int32 VisibleSlots) const {
+    if (Status.BuildupFraction > 0.f) return true;
+    return Status.bActive && !RuneBadges.ContainsByPredicate([&](const FMythicRuneBadgeEntry &Rune) {
+        return Rune.State == EMythicRuneHudState::Active && Rune.SlotIndex < VisibleSlots
+            && Rune.BadgeStatus.IsValid() && Rune.BadgeStatus == Status.StatusType;
+    });
 }
 
 void UMythicPlayerStatusViewModel::BuildStatusBadges(UAbilitySystemComponent *InASC) {

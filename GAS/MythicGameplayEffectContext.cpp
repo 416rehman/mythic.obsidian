@@ -7,7 +7,7 @@
 #include "AI/NPCs/MythicNpcCombat.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "World/Entity/MythicCurrencyResolver.h"
-#include "GAS/Abilities/MythicGA_Rune.h"
+#include "Progression/Runes/MythicRuneDefinition.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
 #include "Progression/Skills/MythicSkillDefinition.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
@@ -203,7 +203,7 @@ FGameplayTag MythicEffectOrigin::Classify(const UGameplayAbility *Ability, const
     if ((Source && Source->IsA<UMythicSkillDefinition>()) || (Ability && Ability->IsA<UMythicGA_Skill>())) {
         return GAS_HIT_SKILL;
     }
-    if (Ability && Ability->IsA<UMythicGA_Rune>()) {
+    if (Source && Source->IsA<UMythicRuneDefinition>()) {
         return GAS_HIT_RUNE;
     }
     if (const UAttackFragment *Attack = Cast<UAttackFragment>(Source); Attack && Attack->GetOwningItemInstance()) {

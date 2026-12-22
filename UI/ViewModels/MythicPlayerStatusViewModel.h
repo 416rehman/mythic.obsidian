@@ -67,6 +67,8 @@ struct MYTHIC_API FMythicRuneBadgeEntry {
     UPROPERTY(BlueprintReadOnly, Category = "Rune")
     EMythicRuneHudState State = EMythicRuneHudState::Hidden;
 
+    FGameplayTag BadgeStatus;
+
     // Local world seconds, so a view compares against the clock it already ticks with. End is 0 when nothing is timed.
     UPROPERTY(BlueprintReadOnly, Category = "Rune")
     double StartTimeSeconds = 0.0;
@@ -123,6 +125,7 @@ public:
     TArray<FMythicStatusBadgeEntry> StatusBadges;
 
     const TArray<FMythicStatusBadgeEntry> &GetStatusBadges() const { return StatusBadges; }
+    bool ShouldShowStatus(const FMythicStatusBadgeEntry &Status, int32 VisibleSlots) const;
 
     /**
      * Every worn rune the server has given a state other than Hidden, in socket order. Rebuilt only when the

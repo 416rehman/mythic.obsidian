@@ -8,7 +8,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#include "GAS/Abilities/MythicGA_Rune.h"
+#include "Progression/Runes/MythicRuneDefinition.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
 #include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
@@ -94,8 +94,8 @@ bool FMythicProvenanceSourceRulesTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("a talent fragment names the origin even with no ability"),
              MythicEffectOrigin::Classify(nullptr, Helmet) == GAS_HIT_TALENT);
     TestTrue(TEXT("a skill ability is a skill"), MythicEffectOrigin::Classify(Skill, nullptr) == GAS_HIT_SKILL);
-    TestTrue(TEXT("a rune ability is a rune"),
-             MythicEffectOrigin::Classify(GetDefault<UMythicGA_Rune>(), nullptr) == GAS_HIT_RUNE);
+    TestTrue(TEXT("a rune definition identifies the source without an ability"),
+             MythicEffectOrigin::Classify(nullptr, GetDefault<UMythicRuneDefinition>()) == GAS_HIT_RUNE);
     TestTrue(TEXT("an attack fragment outside any item is not a weapon hit"),
              MythicEffectOrigin::Classify(Talent, Weapon) == FGameplayTag{});
 

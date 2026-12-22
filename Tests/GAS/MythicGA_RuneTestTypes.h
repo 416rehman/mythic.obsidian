@@ -14,6 +14,15 @@
 
 UMythicRuneDefinition *FindRuneAbilityTestDefinition(FName Name);
 
+inline int32 CountWornRunes(const UMythicRuneComponent &Runes, const UMythicRuneDefinition *Definition) {
+    int32 Count = 0;
+    for (int32 Index = 0; Index < Runes.GetEquippedRunes().Num(); ++Index) {
+        const auto *Rune = Runes.GetActiveRune(Index);
+        if (Rune && Rune->IsWorn() && Rune->GetRuneDefinition() == Definition) ++Count;
+    }
+    return Count;
+}
+
 namespace MythicRuneTestEffects {
 inline void AddSetByCallerModifier(UGameplayEffect *Effect, const FGameplayAttribute &Attribute) {
     FGameplayModifierInfo Mod;
@@ -88,7 +97,7 @@ class UMythicRuneTestSeamAbility : public UMythicGA_Rune {
     GENERATED_BODY()
 
 public:
-    static UMythicRuneTestSeamAbility *Equip(UAbilitySystemComponent *System, FGameplayAbilitySpecHandle &Handle);
+    static UMythicRuneTestSeamAbility *Equip(UMythicAbilitySystemComponent *System);
 
     int32 KillCount = 0;
     int32 LandedCount = 0;

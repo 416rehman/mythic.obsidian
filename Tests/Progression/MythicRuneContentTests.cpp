@@ -2,6 +2,7 @@
 #include "Misc/AutomationTest.h"
 
 #include "System/MythicAssetManager.h"
+#include "Abilities/GameplayAbility.h"
 #include "Abilities/Tasks/AbilityTask.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
@@ -105,8 +106,7 @@ bool FMythicRuneContentTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    // Every Blueprint in the ability folder that derives from the rune base. A definition may only grant one of
-    // these, and each of these must be granted by exactly one definition.
+// A shared or unclaimed Blueprint leaves the catalogue ambiguous.
     TArray<FAssetData> AbilityAssets;
     Registry.GetAssetsByPath(FName(RuneContent_AbilityRoot), AbilityAssets, false);
     // A cook can index both the stripped Blueprint and its generated class. Validate each class once.
@@ -195,18 +195,16 @@ bool FMythicRuneContentTest::RunTest(const FString &Parameters) {
             RuneContent_CheckUiTexture(*this, Name, TEXT("HUD icon"), Rune->HudIcon);
         }
 
+        if (Name == TEXT("Rune_RootedStance") || Name == TEXT("Rune_LastEmber")) {
+            TestTrue(*FString::Printf(TEXT("%s shares its active badge with its condition"), *Name), Rune->BadgeStatus.IsValid());
+        }
         UClass *Ability = Rune->Ability;
-        const bool bRuneAbility = Ability && Ability->IsChildOf(UMythicGA_Rune::StaticClass());
-        TestTrue(*FString::Printf(TEXT("%s ability %s is a UMythicGA_Rune subclass"), *Name,
-                                  Ability ? *Ability->GetName() : TEXT("(none)")),
-                 bRuneAbility);
-        TestTrue(*FString::Printf(TEXT("%s grants an ability"), *Name), Rune->HasPayload());
-        if (bRuneAbility) {
+        if (TestTrue(*FString::Printf(TEXT("%s has a usable rune Blueprint"), *Name), Rune->HasPayload())) {
             TestTrue(*FString::Printf(TEXT("%s ability %s is authored under %s"), *Name, *Ability->GetName(),
                                       RuneContent_AbilityRoot),
                      RuneAbilityClasses.Contains(Ability));
             if (const FString *Other = ClaimedAbilities.Find(Ability)) {
-                AddError(FString::Printf(TEXT("%s and %s grant the same ability %s"), *Name, **Other,
+                AddError(FString::Printf(TEXT("%s and %s use the same rune Blueprint %s"), *Name, **Other,
                                          *Ability->GetName()));
             }
             else {
@@ -269,13 +267,13 @@ bool FMythicRuneContentTest::RunTest(const FString &Parameters) {
                     AddError(FString::Printf(TEXT("%s depends on the GAS task %s"), *Ability->GetName(), *Class->GetName()));
                 }
                 if (Call && (Class->IsChildOf(UAbilitySystemComponent::StaticClass()) || Class == UAbilitySystemBlueprintLibrary::StaticClass()
-                    || (Class->IsChildOf(UGameplayAbility::StaticClass()) && !Class->IsChildOf(UMythicGA_Rune::StaticClass())))) {
+                    || Class->IsChildOf(UGameplayAbility::StaticClass()))) {
                     AddError(FString::Printf(TEXT("%s calls %s directly"), *Ability->GetName(), *Call->GetPathName()));
                 }
             }
         }
         if (!ClaimedAbilities.Contains(Ability)) {
-            AddError(FString::Printf(TEXT("%s is a rune ability no definition grants"), *Ability->GetName()));
+            AddError(FString::Printf(TEXT("%s is a rune Blueprint with no definition"), *Ability->GetName()));
         }
     }
 

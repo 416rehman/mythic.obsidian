@@ -1,7 +1,6 @@
 
 #include "Misc/AutomationTest.h"
 
-#include "Abilities/GameplayAbility.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -19,9 +18,6 @@
 
 namespace {
 
-// Every rune verb is authority-gated and grants on the OWNER's ASC, so none of them can be reached without a live
-// owner. The player state is that owner in the game and already carries both the ability system and the sockets,
-// so spawning one is the honest fixture rather than a stand-in.
 struct FMythicRuneFixture {
     UGameInstance *GameInstance = nullptr;
     AMythicPlayerState *PlayerState = nullptr;
@@ -89,30 +85,8 @@ int32 RawUnlockedSlots(const UMythicRuneComponent *Runes) {
     return Field ? Field->GetPropertyValue_InContainer(Runes) : INDEX_NONE;
 }
 
-// A rune's passive is granted with the rune as the spec's source object, so the ASC's own list says whether it is
-// still worn. The component keeps its handles private; this is the seam it leaves open.
-int32 CountGrantedFrom(const UAbilitySystemComponent *ASC, const UMythicRuneDefinition *Rune) {
-    int32 Count = 0;
-    for (const FGameplayAbilitySpec &Spec : ASC->GetActivatableAbilities()) {
-        if (!Spec.PendingRemove && Spec.SourceObject.Get() == Rune) {
-            Count++;
-        }
-    }
-    return Count;
-}
-
 FGameplayTag RegisteredTag(const TCHAR *Name) {
     return FGameplayTag::RequestGameplayTag(FName(Name), false);
-}
-
-// The spec handle a rune's passive was granted under. A move must carry this handle, not mint a new one.
-FGameplayAbilitySpecHandle HandleGrantedFrom(const UAbilitySystemComponent *ASC, const UMythicRuneDefinition *Rune) {
-    for (const FGameplayAbilitySpec &Spec : ASC->GetActivatableAbilities()) {
-        if (!Spec.PendingRemove && Spec.SourceObject.Get() == Rune) {
-            return Spec.Handle;
-        }
-    }
-    return FGameplayAbilitySpecHandle();
 }
 
 }
@@ -202,7 +176,7 @@ bool FMythicRuneLockedSlotRefusedTest::RunTest(const FString &Parameters) {
         return false;
     }
     TestNull(TEXT("a shut socket takes no rune"), Runes->GetRuneInSlot(1));
-    TestEqual(TEXT("and grants nothing"), CountGrantedFrom(Fixture.ASC, Second), 0);
+    TestEqual(TEXT("and grants nothing"), CountWornRunes(*Fixture.Runes, Second), 0);
 
     // The denominator: the open socket takes a rune, and socket two takes one the moment it is earned.
     Runes->ServerEquipRune(0, First);
@@ -211,7 +185,7 @@ bool FMythicRuneLockedSlotRefusedTest::RunTest(const FString &Parameters) {
     Runes->GrantSlot();
     Runes->ServerEquipRune(1, Second);
     TestTrue(TEXT("the earned socket takes the rune it just refused"), Runes->GetRuneInSlot(1) == Second);
-    TestEqual(TEXT("and grants its passive"), CountGrantedFrom(Fixture.ASC, Second), 1);
+    TestEqual(TEXT("and starts its passive"), CountWornRunes(*Fixture.Runes, Second), 1);
 
     return true;
 }
@@ -311,7 +285,7 @@ bool FMythicRuneAchievementDeedTest::RunTest(const FString &Parameters) {
 
     Runes->ServerEquipRune(0, Deeded);
     TestTrue(TEXT("and the verb lets it into a socket"), Runes->GetRuneInSlot(0) == Deeded);
-    TestEqual(TEXT("granting its passive"), CountGrantedFrom(Fixture.ASC, Deeded), 1);
+    TestEqual(TEXT("starts its passive"), CountWornRunes(*Fixture.Runes, Deeded), 1);
 
     return true;
 }
@@ -337,9 +311,9 @@ bool FMythicRunePayloadRequiredTest::RunTest(const FString &Parameters) {
     UMythicRuneDefinition *Inert = NewObject<UMythicRuneDefinition>();
     TestFalse(TEXT("a rune with no ability has no payload"), Inert->HasPayload());
 
-    UMythicRuneDefinition *WrongBase = NewObject<UMythicRuneDefinition>();
-    WrongBase->Ability = UGameplayAbility::StaticClass();
-    TestFalse(TEXT("an ability that is not a rune is no payload either"), WrongBase->HasPayload());
+    auto *Abstract = NewObject<UMythicRuneDefinition>();
+    Abstract->Ability = UMythicGA_Rune::StaticClass();
+    TestFalse(TEXT("a socket cannot instantiate the abstract rune base"), Abstract->HasPayload());
 
     Runes->ServerEquipRune(0, Inert);
     TestNull(TEXT("an inert rune never occupies a socket"), Runes->GetRuneInSlot(0));
@@ -347,11 +321,15 @@ bool FMythicRunePayloadRequiredTest::RunTest(const FString &Parameters) {
     Runes->ServerEquipRune(0, nullptr);
     TestNull(TEXT("nor does nothing at all"), Runes->GetRuneInSlot(0));
 
-    // The denominator: the same socket, same call, a rune that does carry a rune ability.
     UMythicRuneDefinition *Carrying = MakeRune(FGameplayTag());
-    TestTrue(TEXT("a rune whose ability is a UMythicGA_Rune has a payload"), Carrying->HasPayload());
+    TestTrue(TEXT("a concrete rune can run"), Carrying->HasPayload());
     Runes->ServerEquipRune(0, Carrying);
     TestTrue(TEXT("and it equips"), Runes->GetRuneInSlot(0) == Carrying);
+    auto *Invalid = MakeRune(FGameplayTag());
+    Invalid->EffectLevel = 0;
+    int32 Other = INDEX_NONE;
+    TestTrue(TEXT("An invalid effect level cannot replace the worn rune"),
+        Runes->CanEquipRune(0, Invalid, Other) == EMythicRuneRefusal::NoPayload);
 
     return true;
 }
@@ -388,7 +366,7 @@ bool FMythicRuneOneSocketEachTest::RunTest(const FString &Parameters) {
     Runes->ServerEquipRune(1, Worn);
     TestNull(TEXT("the same rune cannot be worn twice"), Runes->GetRuneInSlot(1));
     TestTrue(TEXT("the first wear survives the refusal"), Runes->GetRuneInSlot(0) == Worn);
-    TestEqual(TEXT("and it is still granted exactly once"), CountGrantedFrom(Fixture.ASC, Worn), 1);
+    TestEqual(TEXT("and it runs once"), CountWornRunes(*Fixture.Runes, Worn), 1);
 
     // The denominator: a different rune still fits that socket.
     UMythicRuneDefinition *Other = MakeRune(FGameplayTag());
@@ -511,25 +489,27 @@ bool FMythicRuneAbilityLifetimeTest::RunTest(const FString &Parameters) {
     UMythicRuneDefinition *First = MakeRune(FGameplayTag());
     UMythicRuneDefinition *Second = MakeRune(FGameplayTag());
 
+    const int32 Before = Fixture.ASC->GetActivatableAbilities().Num();
     Runes->ServerEquipRune(0, First);
-    if (!TestEqual(TEXT("wearing a rune grants its passive once"), CountGrantedFrom(Fixture.ASC, First), 1)) {
+    TestEqual(TEXT("Equipping a rune adds no GAS ability"), Fixture.ASC->GetActivatableAbilities().Num(), Before);
+    if (!TestEqual(TEXT("wearing a rune starts it once"), CountWornRunes(*Fixture.Runes, First), 1)) {
         return false;
     }
 
-    // Swapping a socket is where a leak pays: the old passive would keep firing for a rune the player took off.
+    const auto *Original = Runes->GetActiveRune(0);
     Runes->ServerEquipRune(0, Second);
+    TestTrue(TEXT("The original listener stopped"), Original && !Original->IsWorn());
     TestTrue(TEXT("the socket now wears the second rune"), Runes->GetRuneInSlot(0) == Second);
-    TestEqual(TEXT("the replaced rune's passive is handed back"), CountGrantedFrom(Fixture.ASC, First), 0);
-    TestEqual(TEXT("and the new one is granted once"), CountGrantedFrom(Fixture.ASC, Second), 1);
+    TestEqual(TEXT("the replaced rune's passive stops"), CountWornRunes(*Fixture.Runes, First), 0);
+    TestEqual(TEXT("and the new one runs once"), CountWornRunes(*Fixture.Runes, Second), 1);
 
     // Taking a rune off must clear the passive, not merely blank the socket.
     Runes->ServerUnequipRune(0);
     TestNull(TEXT("the socket is empty"), Runes->GetRuneInSlot(0));
-    TestEqual(TEXT("and its passive is gone"), CountGrantedFrom(Fixture.ASC, Second), 0);
+    TestEqual(TEXT("and its passive is gone"), CountWornRunes(*Fixture.Runes, Second), 0);
 
-    // The denominator: wearing it again grants it back, exactly once.
     Runes->ServerEquipRune(0, Second);
-    TestEqual(TEXT("re-wearing grants it once more"), CountGrantedFrom(Fixture.ASC, Second), 1);
+    TestEqual(TEXT("re-equipping starts it once more"), CountWornRunes(*Fixture.Runes, Second), 1);
 
     return true;
 }
@@ -630,24 +610,27 @@ bool FMythicRuneRestoreTest::RunTest(const FString &Parameters) {
         return false;
     }
 
+    const int32 Before = Fixture.ASC->GetActivatableAbilities().Num();
     Runes->RestoreRunes(Saved, Ceiling + 5);
 
     TestEqual(TEXT("a saved count above the ceiling is clamped to it"), RawUnlockedSlots(Runes), Ceiling);
     TestEqual(TEXT("the strip is sized to the ceiling"), Runes->GetEquippedRunes().Num(), Ceiling);
     TestTrue(TEXT("the worn rune comes back to its socket"), Runes->GetRuneInSlot(0) == Deeded);
-    TestEqual(TEXT("and its passive is granted again"), CountGrantedFrom(Fixture.ASC, Deeded), 1);
+    TestEqual(TEXT("and its passive starts again"), CountWornRunes(*Fixture.Runes, Deeded), 1);
     TestNull(TEXT("an empty socket stays empty"), Runes->GetRuneInSlot(1));
     TestNull(TEXT("a rune whose deed is gone is dropped"), Runes->GetRuneInSlot(2));
-    TestEqual(TEXT("and nothing is granted for it"), CountGrantedFrom(Fixture.ASC, Lost), 0);
+    TestEqual(TEXT("and nothing is granted for it"), CountWornRunes(*Fixture.Runes, Lost), 0);
 
-    // Loading twice in one session must not leave two copies of the same passive on the ASC.
+    const auto *Restored = Runes->GetActiveRune(0);
     TArray<TSoftObjectPtr<UMythicRuneDefinition>> Reloaded;
     Reloaded.Add(Deeded);
     Runes->RestoreRunes(Reloaded, 2);
+    TestTrue(TEXT("Restoring again stops the previous listener"), Restored && !Restored->IsWorn());
+    TestEqual(TEXT("Restoring sockets adds no GAS abilities"), Fixture.ASC->GetActivatableAbilities().Num(), Before);
 
     TestEqual(TEXT("a saved count below the ceiling is kept, not reset to one"), RawUnlockedSlots(Runes), 2);
     TestTrue(TEXT("the rune is worn once more"), Runes->GetRuneInSlot(0) == Deeded);
-    TestEqual(TEXT("its passive is still granted exactly once"), CountGrantedFrom(Fixture.ASC, Deeded), 1);
+    TestEqual(TEXT("its passive runs once"), CountWornRunes(*Fixture.Runes, Deeded), 1);
 
     // The restored count is what the player grows from; a later unlock adds to it.
     Runes->GrantSlot();
@@ -686,17 +669,14 @@ bool FMythicRuneMoveTest::RunTest(const FString &Parameters) {
     if (!TestTrue(TEXT("the rune took the first socket"), Runes->GetRuneInSlot(0) == Moved)) {
         return false;
     }
-    const FGameplayAbilitySpecHandle Granted = HandleGrantedFrom(Fixture.ASC, Moved);
-    if (!TestTrue(TEXT("the passive was granted under a real handle"), Granted.IsValid())) {
-        return false;
-    }
+    const auto *Original = Runes->GetActiveRune(0);
+    if (!TestNotNull(TEXT("The rune is running in the first socket"), Original)) return false;
 
-    // One verb, one destination. A move built from unequip + equip would hand the passive back and mint a new spec.
     Runes->ServerMoveRune(0, 1);
     TestNull(TEXT("the source socket is empty"), Runes->GetRuneInSlot(0));
     TestTrue(TEXT("the destination wears the rune"), Runes->GetRuneInSlot(1) == Moved);
-    TestEqual(TEXT("the passive is still granted exactly once"), CountGrantedFrom(Fixture.ASC, Moved), 1);
-    TestTrue(TEXT("and under the same handle it was granted with"), HandleGrantedFrom(Fixture.ASC, Moved) == Granted);
+    TestEqual(TEXT("the passive runs once"), CountWornRunes(*Fixture.Runes, Moved), 1);
+    TestTrue(TEXT("moving carries the same state"), Runes->GetActiveRune(1) == Original && Original->GetRuneSlotIndex() == 1);
 
     // Refusals must not touch either socket: a shut destination, an empty source, a source that is its own target.
     Runes->ServerMoveRune(1, 2);
@@ -710,19 +690,19 @@ bool FMythicRuneMoveTest::RunTest(const FString &Parameters) {
     Runes->ServerMoveRune(-1, 1);
     TestTrue(TEXT("an out-of-range socket on either side changes nothing"), Runes->GetRuneInSlot(1) == Moved);
     TestEqual(TEXT("the strip never grew"), Runes->GetEquippedRunes().Num(), Runes->MaxSlots);
-    TestEqual(TEXT("no refusal re-granted the passive"), CountGrantedFrom(Fixture.ASC, Moved), 1);
+    TestEqual(TEXT("no refusal duplicated the passive"), CountWornRunes(*Fixture.Runes, Moved), 1);
 
     // Moving onto a worn socket replaces what it held, and the replaced passive goes with it.
     UMythicRuneDefinition *Replaced = MakeRune(FGameplayTag());
     Runes->ServerEquipRune(0, Replaced);
-    if (!TestEqual(TEXT("the other rune is worn and granted"), CountGrantedFrom(Fixture.ASC, Replaced), 1)) {
+    if (!TestEqual(TEXT("the other rune is running"), CountWornRunes(*Fixture.Runes, Replaced), 1)) {
         return false;
     }
     Runes->ServerMoveRune(1, 0);
     TestTrue(TEXT("the moved rune took the worn socket"), Runes->GetRuneInSlot(0) == Moved);
     TestNull(TEXT("its old socket is empty"), Runes->GetRuneInSlot(1));
-    TestEqual(TEXT("the replaced rune's passive is handed back"), CountGrantedFrom(Fixture.ASC, Replaced), 0);
-    TestEqual(TEXT("the moved rune is still granted once"), CountGrantedFrom(Fixture.ASC, Moved), 1);
+    TestEqual(TEXT("the replaced rune's passive stops"), CountWornRunes(*Fixture.Runes, Replaced), 0);
+    TestEqual(TEXT("the moved rune runs once"), CountWornRunes(*Fixture.Runes, Moved), 1);
 
     AddInfo(FString::Printf(TEXT("sockets: %d, open: %d, moves attempted: 7, landed: 2"), Runes->MaxSlots,
                             Runes->GetUnlockedSlots()));
@@ -889,7 +869,6 @@ bool FMythicRuneRefusalReasonsTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("a different rune still fits the second socket"),
              Runes->CanEquipRune(1, Other, OtherSlot) == EMythicRuneRefusal::None);
 
-    // A component whose owner carries no ability system has nowhere to grant a passive.
     AActor *Bare = Fixture.GameInstance->GetWorld()->SpawnActor<AActor>();
     UMythicRuneComponent *Orphan = NewObject<UMythicRuneComponent>(Bare);
     Orphan->RegisterComponent();

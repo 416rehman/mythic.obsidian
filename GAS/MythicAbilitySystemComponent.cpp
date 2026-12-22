@@ -9,6 +9,7 @@
 #include "Itemization/InventoryProviderInterface.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "Player/MythicPlayerState.h"
+#include "Progression/Runes/MythicRuneComponent.h"
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
@@ -109,6 +110,9 @@ void UMythicAbilitySystemComponent::InitAbilityActorInfo(AActor *InOwnerActor, A
             }
         }
         return;
+    }
+    if (auto *Runes = InOwnerActor->FindComponentByClass<UMythicRuneComponent>()) {
+        Runes->BindAvatar(InAvatarActor);
     }
     UMythicAffixApplicationComponent *Application =
         InOwnerActor->FindComponentByClass<UMythicAffixApplicationComponent>();

@@ -2,14 +2,13 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Abilities/GameplayAbilityTypes.h"
 #include "Components/ActorComponent.h"
 #include "MythicRuneDefinition.h"
 #include "Net/Serialization/FastArraySerializer.h"
 #include "UObject/SoftObjectPtr.h"
 #include "MythicRuneComponent.generated.h"
 
-class UAbilitySystemComponent;
+class UMythicAbilitySystemComponent;
 class UMythicRuneComponent;
 
 // What the owner's HUD draws for a worn rune. Hidden draws nothing and is the state of every socket by default.
@@ -83,7 +82,6 @@ enum class EMythicRuneRefusal : uint8 {
     AlreadyWornHere,
     WornElsewhere,
     NoAbilitySystem,
-    GrantFailed,
     ActiveCommitment
 };
 
@@ -127,21 +125,20 @@ class MYTHIC_API UMythicRuneComponent : public UActorComponent {
 public:
     UMythicRuneComponent();
 
-    // How many sockets this character can ever have. Slot one is free; the rest arrive as GrantPerkSlot unlocks.
+    /** Maximum sockets per character, from 1 to 8. Raising this allows more unlocks. Lowering it removes excess sockets.
+     * The first socket opens immediately. The current HUD has room for four. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Progression|Runes", meta = (ClampMin = "1", ClampMax = "8"))
     int32 MaxSlots = 4;
 
-    // SERVER: put Rune in SlotIndex, granting its passive ability on the owner's ASC. Every refusal reaches the
-    // owning client through ClientRuneRequestRefused. Whatever the slot held is cleared once the new grant lands.
+    // A refusal leaves the current rune in place and reaches the owning client.
     UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Progression|Runes")
     void ServerEquipRune(int32 SlotIndex, UMythicRuneDefinition *Rune);
 
-    // SERVER: empty SlotIndex and clear the ability it granted. An already-empty slot stays silent.
+    // Emptying a socket also stops its ongoing bonuses.
     UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Progression|Runes")
     void ServerUnequipRune(int32 SlotIndex);
 
-    // SERVER: carry the rune worn in FromSlot to ToSlot without re-granting its ability. Whatever ToSlot held is
-    // cleared. One player intent, one validated verb, one broadcast.
+    // A move replaces the destination rune and preserves the moving rune's current state.
     UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Progression|Runes")
     void ServerMoveRune(int32 FromSlot, int32 ToSlot);
 
@@ -171,6 +168,9 @@ public:
 
     UFUNCTION(BlueprintPure, Category = "Progression|Runes")
     UMythicRuneDefinition *GetRuneInSlot(int32 SlotIndex) const;
+
+    UMythicGA_Rune *GetActiveRune(int32 SlotIndex) const;
+    void BindAvatar(AActor *Avatar);
 
     const TArray<TSoftObjectPtr<UMythicRuneDefinition>> &GetEquippedRunes() const { return EquippedRunes; }
 
@@ -223,12 +223,10 @@ public:
     // Close the highest socket, taking out whatever it held first. The first socket never closes.
     void RevokeSlot();
 
-    // Authority-only. Restores persisted rune state and re-grants each restored rune's ability. A restored rune with
-    // no roll set rolls one first, so a save older than rune rolls reads as a first socket.
+    // Restored runes use saved rolls or roll once if the character has none.
     void RestoreRunes(const TArray<TSoftObjectPtr<UMythicRuneDefinition>> &SavedRunes, int32 SavedUnlockedSlots);
 
-    // Authority-only. Replaces every roll set with the saved ones. Runs before RestoreRunes so a re-granted ability
-    // finds its numbers the moment it activates.
+    // Restore rolls first so each rune sees its saved values when it starts.
     void RestoreRuneRolls(const TArray<FMythicRuneRollSet> &SavedRolls);
 
     UPROPERTY(BlueprintAssignable, Category = "Progression|Runes")
@@ -266,11 +264,12 @@ protected:
 private:
     friend struct FMythicRuneHudStateArray;
 
-    UAbilitySystemComponent *ResolveASC() const;
+    UMythicAbilitySystemComponent *ResolveASC() const;
 
     void SizeSlots();
 
-    void ClearSlotAbility(int32 SlotIndex);
+    void ClearSlot(int32 SlotIndex);
+    bool FillSlot(int32 SlotIndex, UMythicRuneDefinition &Rune, UMythicAbilitySystemComponent &System);
 
     bool IsCommitted(int32 SlotIndex) const;
     void SetHudWindow(int32 SlotIndex, EMythicRuneHudState State, double Start, double End, uint8 Stacks);
@@ -293,5 +292,6 @@ private:
                 int32 OtherSlot);
 
     // Server-only, index-matched to EquippedRunes.
-    TArray<FGameplayAbilitySpecHandle> GrantedHandles;
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UMythicGA_Rune>> ActiveRunes;
 };

@@ -3,7 +3,8 @@
 
 #include "MythicRuneDefinition.h"
 
-#include "AbilitySystemComponent.h"
+#include "GAS/Abilities/MythicGA_Rune.h"
+#include "GAS/MythicAbilitySystemComponent.h"
 #include "AbilitySystemInterface.h"
 #include "MassAbilityCooldown.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -46,34 +47,20 @@ void UMythicRuneComponent::BeginPlay() {
 }
 
 void UMythicRuneComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
-    const AActor *Owner = GetOwner();
-    if (Owner && Owner->HasAuthority()) {
-        for (int32 SlotIndex = 0; SlotIndex < GrantedHandles.Num(); SlotIndex++) {
-            ClearSlotAbility(SlotIndex);
-        }
-    }
+    for (int32 Index = 0; Index < ActiveRunes.Num(); ++Index) ClearSlot(Index);
     Super::EndPlay(EndPlayReason);
 }
 
-UAbilitySystemComponent *UMythicRuneComponent::ResolveASC() const {
-    if (const IAbilitySystemInterface *ASI = Cast<IAbilitySystemInterface>(GetOwner())) {
-        return ASI->GetAbilitySystemComponent();
-    }
-    return nullptr;
+UMythicAbilitySystemComponent *UMythicRuneComponent::ResolveASC() const {
+    const auto *Owner = Cast<IAbilitySystemInterface>(GetOwner());
+    return Owner ? Cast<UMythicAbilitySystemComponent>(Owner->GetAbilitySystemComponent()) : nullptr;
 }
 
 void UMythicRuneComponent::SizeSlots() {
     const int32 Slots = FMath::Max(MaxSlots, 1);
-    // Lowering MaxSlots drops sockets: hand their abilities back before the entries go.
-    for (int32 SlotIndex = Slots; SlotIndex < GrantedHandles.Num(); SlotIndex++) {
-        ClearSlotAbility(SlotIndex);
-    }
-    if (EquippedRunes.Num() != Slots) {
-        EquippedRunes.SetNum(Slots);
-    }
-    if (GrantedHandles.Num() != Slots) {
-        GrantedHandles.SetNum(Slots);
-    }
+    for (int32 Index = Slots; Index < ActiveRunes.Num(); ++Index) ClearSlot(Index);
+    EquippedRunes.SetNum(Slots);
+    ActiveRunes.SetNum(Slots);
     const int32 Dropped = HudStates.Items.RemoveAll([Slots](const FMythicRuneHudStateItem &Item) { return Item.SlotIndex >= Slots; });
     if (Dropped > 0) {
         HudStates.MarkArrayDirty();
@@ -265,14 +252,31 @@ void UMythicRuneComponent::SetRuneHudStateForRune(const UMythicRuneDefinition *R
     SetRuneHudState(SlotIndex, State, DurationSeconds, Stacks);
 }
 
-void UMythicRuneComponent::ClearSlotAbility(int32 SlotIndex) {
-    if (!GrantedHandles.IsValidIndex(SlotIndex) || !GrantedHandles[SlotIndex].IsValid()) {
-        return;
+UMythicGA_Rune *UMythicRuneComponent::GetActiveRune(int32 SlotIndex) const {
+    return ActiveRunes.IsValidIndex(SlotIndex) ? ActiveRunes[SlotIndex].Get() : nullptr;
+}
+
+void UMythicRuneComponent::BindAvatar(AActor *Avatar) {
+    for (const auto &Rune : ActiveRunes) {
+        if (Rune) Rune->BindAvatar(Avatar);
     }
-    if (UAbilitySystemComponent *ASC = ResolveASC()) {
-        ASC->ClearAbility(GrantedHandles[SlotIndex]);
+}
+
+void UMythicRuneComponent::ClearSlot(int32 SlotIndex) {
+    if (auto *Rune = GetActiveRune(SlotIndex)) {
+        ActiveRunes[SlotIndex] = nullptr;
+        Rune->Detach();
     }
-    GrantedHandles[SlotIndex] = FGameplayAbilitySpecHandle();
+}
+
+bool UMythicRuneComponent::FillSlot(int32 SlotIndex, UMythicRuneDefinition &Rune, UMythicAbilitySystemComponent &System) {
+    // The Blueprint can read the socket and publish a badge during its first callback.
+    const bool bRolled = EnsureRuneRolled(&Rune);
+    auto *Active = NewObject<UMythicGA_Rune>(this, Rune.Ability, NAME_None, RF_Transient);
+    EquippedRunes[SlotIndex] = &Rune;
+    ActiveRunes[SlotIndex] = Active;
+    Active->Attach(System, Rune);
+    return bRolled;
 }
 
 bool UMythicRuneComponent::IsSlotUnlocked(int32 SlotIndex) const {
@@ -352,7 +356,7 @@ void UMythicRuneComponent::RestoreRunes(const TArray<TSoftObjectPtr<UMythicRuneD
     SizeSlots();
 
     for (int32 SlotIndex = 0; SlotIndex < EquippedRunes.Num(); SlotIndex++) {
-        ClearSlotAbility(SlotIndex);
+        ClearSlot(SlotIndex);
         EquippedRunes[SlotIndex].Reset();
     }
     bool bHudChanged = HudStates.Items.Num() > 0;
@@ -361,7 +365,7 @@ void UMythicRuneComponent::RestoreRunes(const TArray<TSoftObjectPtr<UMythicRuneD
         HudStates.MarkArrayDirty();
     }
 
-    UAbilitySystemComponent *ASC = ResolveASC();
+    auto *ASC = ResolveASC();
     bool bRolled = false;
     for (int32 SlotIndex = 0; SlotIndex < SavedRunes.Num(); SlotIndex++) {
         const FSoftObjectPath SavedPath = SavedRunes[SlotIndex].ToSoftObjectPath();
@@ -394,23 +398,12 @@ void UMythicRuneComponent::RestoreRunes(const TArray<TSoftObjectPtr<UMythicRuneD
                    *Rune->RequiredTag.ToString());
             continue;
         }
-        if (!ASC) {
+        if (!ASC || !ASC->IsOwnerActorAuthoritative()) {
             UE_LOG(Myth, Error, TEXT("Runes: restore failed — %s has no ability system."), *GetNameSafe(GetOwner()));
             break;
         }
 
-        // The passive activates inside GiveAbility and reads its socket and its numbers back, so the socket must
-        // already name the rune and the roll must already exist. A save older than rune rolls rolls here.
-        bRolled |= EnsureRuneRolled(Rune);
-        EquippedRunes[SlotIndex] = Rune;
-        const FGameplayAbilitySpecHandle Handle = ASC->GiveAbility(FGameplayAbilitySpec(Rune->Ability, 1, INDEX_NONE, Rune));
-        if (!Handle.IsValid()) {
-            UE_LOG(Myth, Error, TEXT("Runes: restore failed — could not grant '%s'."), *GetNameSafe(Rune));
-            EquippedRunes[SlotIndex].Reset();
-            bHudChanged |= ClearHudItem(SlotIndex);
-            continue;
-        }
-        GrantedHandles[SlotIndex] = Handle;
+        bRolled |= FillSlot(SlotIndex, *Rune, *ASC);
     }
 
     if (bRolled) {
@@ -461,7 +454,8 @@ EMythicRuneRefusal UMythicRuneComponent::CanEquipRune(int32 SlotIndex, const UMy
             return EMythicRuneRefusal::WornElsewhere;
         }
     }
-    if (!ResolveASC()) {
+    const auto *System = ResolveASC();
+    if (!System || (GetOwner()->HasAuthority() && !System->IsOwnerActorAuthoritative())) {
         return EMythicRuneRefusal::NoAbilitySystem;
     }
     return EMythicRuneRefusal::None;
@@ -518,30 +512,10 @@ void UMythicRuneComponent::ServerEquipRune_Implementation(int32 SlotIndex, UMyth
         return;
     }
 
-    // Grant before clearing the old ability, so a failed grant leaves the socket exactly as the player saw it. The
-    // socket names the new rune first because the passive activates inside GiveAbility and reads its socket back
-    // through FindSlotOfRune; the first-socket roll lands first for the same reason, so the ability reads its
-    // numbers as it activates.
-    UAbilitySystemComponent *ASC = ResolveASC();
-    const TSoftObjectPtr<UMythicRuneDefinition> Previous = EquippedRunes[SlotIndex];
+    auto *System = ResolveASC();
+    ClearSlot(SlotIndex);
     const bool bHudCleared = ClearHudItem(SlotIndex);
-    const bool bRolled = EnsureRuneRolled(Rune);
-    EquippedRunes[SlotIndex] = Rune;
-    const FGameplayAbilitySpecHandle Handle = ASC->GiveAbility(FGameplayAbilitySpec(Rune->Ability, 1, INDEX_NONE, Rune));
-    if (!Handle.IsValid()) {
-        EquippedRunes[SlotIndex] = Previous;
-        if (bRolled) {
-            RuneRolls.RemoveAt(RuneRolls.Num() - 1);
-        }
-        if (bHudCleared) {
-            OnRuneHudStateChanged.Broadcast();
-        }
-        Refuse(TEXT("equip"), SlotIndex, EMythicRuneRefusal::GrantFailed, Rune, INDEX_NONE);
-        return;
-    }
-
-    ClearSlotAbility(SlotIndex);
-    GrantedHandles[SlotIndex] = Handle;
+    const bool bRolled = FillSlot(SlotIndex, *Rune, *System);
     if (bRolled) {
         OnRuneRollsChanged.Broadcast();
     }
@@ -564,7 +538,7 @@ void UMythicRuneComponent::ServerUnequipRune_Implementation(int32 SlotIndex) {
         return;
     }
 
-    ClearSlotAbility(SlotIndex);
+    ClearSlot(SlotIndex);
     EquippedRunes[SlotIndex].Reset();
     if (ClearHudItem(SlotIndex)) {
         OnRuneHudStateChanged.Broadcast();
@@ -604,10 +578,10 @@ void UMythicRuneComponent::ServerMoveRune_Implementation(int32 FromSlot, int32 T
         return;
     }
 
-    ClearSlotAbility(ToSlot);
-    GrantedHandles[ToSlot] = GrantedHandles[FromSlot];
+    ClearSlot(ToSlot);
+    ActiveRunes[ToSlot] = ActiveRunes[FromSlot];
     EquippedRunes[ToSlot] = EquippedRunes[FromSlot];
-    GrantedHandles[FromSlot] = FGameplayAbilitySpecHandle();
+    ActiveRunes[FromSlot] = nullptr;
     EquippedRunes[FromSlot].Reset();
 
     bool bHudChanged = ClearHudItem(ToSlot);

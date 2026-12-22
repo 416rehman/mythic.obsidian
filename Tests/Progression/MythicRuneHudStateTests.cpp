@@ -1,7 +1,6 @@
 
 #include "Misc/AutomationTest.h"
 
-#include "Abilities/GameplayAbility.h"
 #include "CoreGlobals.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -294,6 +293,8 @@ bool FMythicRuneHudStateViewModelBadgesTest::RunTest(const FString &Parameters) 
     Runes->GrantSlot();
     UMythicRuneDefinition *First = MakeHudTestRune(TEXT("/Game/Mythic/UI/Test/T_RuneA.T_RuneA"));
     UMythicRuneDefinition *Second = MakeHudTestRune(TEXT("/Game/Mythic/UI/Test/T_RuneB.T_RuneB"));
+    Second->BadgeStatus = FGameplayTag::RequestGameplayTag(TEXT("Status.Rune.Rooted"));
+    if (!TestTrue(TEXT("The rune status exists"), Second->BadgeStatus.IsValid())) return false;
     Runes->ServerEquipRune(0, First);
     Runes->ServerEquipRune(1, Second);
     if (!TestTrue(TEXT("both runes are worn"), Runes->GetRuneInSlot(0) == First && Runes->GetRuneInSlot(1) == Second)) {
@@ -338,6 +339,21 @@ bool FMythicRuneHudStateViewModelBadgesTest::RunTest(const FString &Parameters) 
     }
     TestEqual(TEXT("the list broadcast again"), Broadcasts, 2);
 
+    FMythicStatusBadgeEntry Status;
+    Status.bActive = true;
+    Status.StatusType = Second->BadgeStatus;
+    TestFalse(TEXT("The active rune alone represents its own status"), ViewModel->ShouldShowStatus(Status, 2));
+    TestTrue(TEXT("A rune outside the visible row cannot hide a status"), ViewModel->ShouldShowStatus(Status, 1));
+    Status.BuildupFraction = 0.5f;
+    TestTrue(TEXT("A buildup meter is always distinct"), ViewModel->ShouldShowStatus(Status, 2));
+    Status.BuildupFraction = 0.f;
+    for (const auto &Other : ViewModel->GetStatusBadges()) {
+        if (Other.StatusType == Status.StatusType) continue;
+        auto Active = Other;
+        Active.bActive = true;
+        TestTrue(TEXT("Other active conditions stay visible"), ViewModel->ShouldShowStatus(Active, 2));
+    }
+
     // Hidden is omitted, not listed dark: the row pools four cells and collapses the ones with nothing to say.
     Runes->SetRuneHudState(0, EMythicRuneHudState::Hidden);
     if (!TestEqual(TEXT("a Hidden rune leaves the list"), ViewModel->GetRuneBadges().Num(), 1)) {
@@ -348,6 +364,7 @@ bool FMythicRuneHudStateViewModelBadgesTest::RunTest(const FString &Parameters) 
     // The sockets themselves are a change too: taking the rune off drops its badge without a state call.
     Runes->ServerUnequipRune(1);
     TestEqual(TEXT("unequipping drops the badge"), ViewModel->GetRuneBadges().Num(), 0);
+    TestTrue(TEXT("A status can outlast its rune"), ViewModel->ShouldShowStatus(Status, 2));
 
     return true;
 }

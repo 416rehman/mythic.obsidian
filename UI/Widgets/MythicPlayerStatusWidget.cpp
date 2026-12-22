@@ -344,6 +344,7 @@ void UMythicPlayerStatusWidget::HandleFieldChanged(UObject *Object, UE::FieldNot
     }
     if (FieldId == FDesc::RuneBadges) {
         RefreshRuneBadges();
+        RefreshStatusBadges();
         RefreshSalience();
         return;
     }
@@ -578,7 +579,7 @@ void UMythicPlayerStatusWidget::RefreshStatusBadges() {
     bStatusesShown = false;
     for (int32 Index = 0; Index <= Extra.Num(); ++Index) {
         auto *Cell = Index == 0 ? StatusCell.Get() : CastChecked<UMythicRuneHudCellWidget>(Extra[Index - 1]);
-        const bool bShow = Badges.IsValidIndex(Index) && (Badges[Index].bActive || Badges[Index].BuildupFraction > 0.f);
+        const bool bShow = Badges.IsValidIndex(Index) && ViewModel->ShouldShowStatus(Badges[Index], RuneCellCount);
         if (bShow) {
             Cell->SetStatus(Badges[Index]);
             bStatusesShown = true;
