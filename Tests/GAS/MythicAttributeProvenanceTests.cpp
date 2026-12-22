@@ -10,7 +10,6 @@
 #include "GameplayEffectComponents/TargetTagRequirementsGameplayEffectComponent.h"
 #include "Misc/ScopeExit.h"
 
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -18,10 +17,9 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicAttributeProvenance.h"
 #include "GAS/MythicTags_GAS.h"
-#include "Settings/MythicPopulationSettings.h"
+#include "Player/MythicPlayerState.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
-#include "Tests/LivingWorld/MythicTestIdentity.h"
 
 #include <limits>
 
@@ -173,10 +171,12 @@ bool FMythicAttributeProvenanceReproducesTest::RunTest(const FString &Parameters
         return false;
     }
 
-    auto* NPC = MythicTestIdentity::StartWorldWithGuard(*World);
-    if (!TestNotNull(TEXT("The guard has a live ability system"), NPC)) return false;
-    auto* AbilitySystem = &NPC->Abilities();
-    ExpectProvenanceReproduces(*this, *AbilitySystem, TEXT("guard"));
+    if (!TestTrue(TEXT("the world starts"), World->SetGameMode(FURL()))) return false;
+    World->InitializeActorsForPlay(FURL());
+    const auto *Player = World->SpawnActor<AMythicPlayerState>();
+    auto *AbilitySystem = Player ? Player->GetMythicAbilitySystemComponent() : nullptr;
+    if (!TestNotNull(TEXT("The player has a live ability system"), AbilitySystem)) return false;
+    ExpectProvenanceReproduces(*this, *AbilitySystem, TEXT("player"));
 
     // Two applications of the non-stacking buff are two effects, so each must read as its own timed term.
     FActiveGameplayEffectHandle Buffs[2];
@@ -201,7 +201,7 @@ bool FMythicAttributeProvenanceReproducesTest::RunTest(const FString &Parameters
             }
         }
     }
-    ExpectProvenanceReproduces(*this, *AbilitySystem, TEXT("buffed guard"));
+    ExpectProvenanceReproduces(*this, *AbilitySystem, TEXT("buffed player"));
     return true;
 }
 

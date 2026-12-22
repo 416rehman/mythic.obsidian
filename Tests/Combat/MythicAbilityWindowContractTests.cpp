@@ -1,6 +1,7 @@
 #include "Misc/AutomationTest.h"
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Tests/GAS/MythicHeldEffects.h"
 #include "Tests/GAS/MythicModifierTrial.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -595,7 +596,10 @@ bool FMythicTargetContextTest::RunTest(const FString &) {
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityDirectControlTest,"Mythic.Combat.Abilities.DirectControlAdmission",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
 bool FAbilityDirectControlTest::RunTest(const FString&) {
-    FAbilityCombatFixture F; auto* ASC=F.Combatant(); auto* Source=F.Combatant();
+    FAbilityCombatFixture F; auto* Source=F.Combatant();
+    auto* Player=F.World->SpawnActor<AMythicPlayerState>(); InitializeAbilityTestPlayer(Player);
+    if (!TestNotNull(TEXT("a possessed player receives the control"),InitializeAbilityTestAvatar(Player))) return false;
+    auto* ASC=Player->GetMythicAbilitySystemComponent();
     const auto* Stun=LoadObject<UMythicStatusEffectDefinition>(nullptr,TEXT("/Game/Mythic/GAS/Statuses/DA_Status_Stun.DA_Status_Stun"));
     if (!TestNotNull(TEXT("canonical stun is authored"),Stun)) return false;
     const auto Config=FMythicCrowdControlRules::ConfigForTier(GetDefault<UMythicCombatSettings>()->CcEscalationByTier,-1);
@@ -605,9 +609,12 @@ bool FAbilityDirectControlTest::RunTest(const FString&) {
     TestEqual(TEXT("failed status does not advertise an application"),ApplyEvents,0);
     for (int32 i=1;i<Config.ImmunityTriggerCount;++i) {
         TestTrue(TEXT("valid direct control participates in the common escalation window"),UMythicStatusRegistry::ApplyStatusEffect(ASC,Stun,Source->GetAvatarActor(),nullptr,1));
-        const auto Times=ASC->GetActiveEffectsTimeRemaining(FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Stun->GrantedStateTag.GetSingleTagContainer()));
-        TestTrue(TEXT("authored one-second duration reaches the effect"),Times.ContainsByPredicate([](float Seconds){return Seconds>0 && Seconds<=1.01f;}));
-        ASC->RemoveActiveEffectsWithGrantedTags(Stun->GrantedStateTag.GetSingleTagContainer());
+        const auto Clock=FMythicVitalSchedule::ForStatus(*ASC);
+        if (!TestTrue(TEXT("the player's Mass record holds the stun"),Clock && CountHeldEffects(*ASC,Stun->EffectToApply)==1)) return false;
+        FMythicPlayerEffect Held;
+        Clock->VisitEffects(*ASC,[&](const FMythicPlayerEffect& Effect){if (Effect.Definition==Stun->EffectToApply.GetDefaultObject()) Held=Effect;});
+        TestTrue(TEXT("authored one-second duration reaches the effect"),Held.Remaining>0 && Held.Remaining<=1.01);
+        Clock->RemoveStatus(*ASC,Held.Handle);
     }
     TestFalse(TEXT("the immunity-triggering application does not stun"),UMythicStatusRegistry::ApplyStatusEffect(ASC,Stun,Source->GetAvatarActor(),nullptr,1));
     TestTrue(TEXT("direct ability control grants canonical immunity"),ASC->HasMatchingGameplayTag(GAS_IMMUNE_HARDCC));

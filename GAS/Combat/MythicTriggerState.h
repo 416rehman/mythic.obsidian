@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GameplayTagContainer.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicReactionPath.h"
 #include "GAS/Executions/MythicCombatRoll.h"

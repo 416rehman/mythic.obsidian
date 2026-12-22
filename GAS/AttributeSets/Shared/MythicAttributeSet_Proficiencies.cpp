@@ -67,108 +67,108 @@ UMythicAttributeSet_Proficiencies::GetStateAttributes() const {
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_CombatProficiency(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, CombatProficiency, OldValue);
+    PublishReplicated(GetCombatProficiencyAttribute(), CombatProficiency, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_CombatProficiencyMax(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, CombatProficiencyMax, OldValue);
+    PublishReplicated(GetCombatProficiencyMaxAttribute(), CombatProficiencyMax, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_WoodcuttingProficiency(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, WoodcuttingProficiency, OldValue);
+    PublishReplicated(GetWoodcuttingProficiencyAttribute(), WoodcuttingProficiency, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_WoodcuttingProficiencyMax(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, WoodcuttingProficiencyMax, OldValue);
+    PublishReplicated(GetWoodcuttingProficiencyMaxAttribute(), WoodcuttingProficiencyMax, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_ConstructionProficiency(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, ConstructionProficiency, OldValue);
+    PublishReplicated(GetConstructionProficiencyAttribute(), ConstructionProficiency, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_ConstructionProficiencyMax(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, ConstructionProficiencyMax, OldValue);
+    PublishReplicated(GetConstructionProficiencyMaxAttribute(), ConstructionProficiencyMax, OldValue);
 }
 
 
 void UMythicAttributeSet_Proficiencies::OnRep_TradingProficiency(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, TradingProficiency, OldValue);
+    PublishReplicated(GetTradingProficiencyAttribute(), TradingProficiency, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_TradingProficiencyMax(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, TradingProficiencyMax, OldValue);
+    PublishReplicated(GetTradingProficiencyMaxAttribute(), TradingProficiencyMax, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_HuntingProficiency(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, HuntingProficiency, OldValue);
+    PublishReplicated(GetHuntingProficiencyAttribute(), HuntingProficiency, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_HuntingProficiencyMax(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, HuntingProficiencyMax, OldValue);
+    PublishReplicated(GetHuntingProficiencyMaxAttribute(), HuntingProficiencyMax, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_CraftingProficiency(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, CraftingProficiency, OldValue);
+    PublishReplicated(GetCraftingProficiencyAttribute(), CraftingProficiency, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_CraftingProficiencyMax(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, CraftingProficiencyMax, OldValue);
+    PublishReplicated(GetCraftingProficiencyMaxAttribute(), CraftingProficiencyMax, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_AlchemyProficiency(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, AlchemyProficiency, OldValue);
+    PublishReplicated(GetAlchemyProficiencyAttribute(), AlchemyProficiency, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_AlchemyProficiencyMax(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, AlchemyProficiencyMax, OldValue);
+    PublishReplicated(GetAlchemyProficiencyMaxAttribute(), AlchemyProficiencyMax, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_CookingProficiency(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, CookingProficiency, OldValue);
+    PublishReplicated(GetCookingProficiencyAttribute(), CookingProficiency, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_CookingProficiencyMax(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, CookingProficiencyMax, OldValue);
+    PublishReplicated(GetCookingProficiencyMaxAttribute(), CookingProficiencyMax, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_MiningProficiency(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, MiningProficiency, OldValue);
+    PublishReplicated(GetMiningProficiencyAttribute(), MiningProficiency, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_MiningProficiencyMax(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, MiningProficiencyMax, OldValue);
+    PublishReplicated(GetMiningProficiencyMaxAttribute(), MiningProficiencyMax, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_FarmingProficiency(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, FarmingProficiency, OldValue);
+    PublishReplicated(GetFarmingProficiencyAttribute(), FarmingProficiency, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_FarmingProficiencyMax(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, FarmingProficiencyMax, OldValue);
+    PublishReplicated(GetFarmingProficiencyMaxAttribute(), FarmingProficiencyMax, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_FishingProficiency(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, FishingProficiency, OldValue);
+    PublishReplicated(GetFishingProficiencyAttribute(), FishingProficiency, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_FishingProficiencyMax(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, FishingProficiencyMax, OldValue);
+    PublishReplicated(GetFishingProficiencyMaxAttribute(), FishingProficiencyMax, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_HarvestingProficiency(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, HarvestingProficiency, OldValue);
+    PublishReplicated(GetHarvestingProficiencyAttribute(), HarvestingProficiency, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_HarvestingProficiencyMax(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, HarvestingProficiencyMax, OldValue);
+    PublishReplicated(GetHarvestingProficiencyMaxAttribute(), HarvestingProficiencyMax, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_OverallXp(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, OverallXp, OldValue);
+    PublishReplicated(GetOverallXpAttribute(), OverallXp, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::OnRep_OverallXpMax(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, OverallXpMax, OldValue);
+    PublishReplicated(GetOverallXpMaxAttribute(), OverallXpMax, OldValue);
 }
 
 void UMythicAttributeSet_Proficiencies::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {

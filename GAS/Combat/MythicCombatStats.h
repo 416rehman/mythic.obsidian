@@ -1,12 +1,33 @@
 #pragma once
 
 #include "AttributeSet.h"
+#include "MassAbilities/Timeline.h"
 #include "MassAbilityStatSnapshot.h"
+
+class UGameplayEffect;
 
 /** The player's Mass record owns the live rules. An action can keep a rule after the next stat change. */
 struct MYTHIC_API FMythicCombatStats {
     using FRule = TSharedPtr<const UE::MassAbilities::FStatSnapshot>;
     TSharedPtr<const struct FMythicEquippedAffixes> Equipment;
+
+    /** One stat change held by a live effect on this player. */
+    struct FModifier {
+        UE::MassAbilities::FEffectHandle Effect;
+        FGameplayAttribute Attribute;
+        UE::MassAbilities::EModifierOp Op;
+        float Magnitude;
+
+        bool operator==(const FModifier &) const = default;
+    };
+
+    /** Replace every change from one effect. Zero stacks removes them. Returns false when nothing changed. */
+    bool SetModifiers(UE::MassAbilities::FEffectHandle Source, const UGameplayEffect &Effect, float Level, int32 Stacks);
+    bool Modifies(const FGameplayAttribute &Attribute) const {
+        return Modifiers.ContainsByPredicate([&](const auto &Mod) { return Mod.Attribute == Attribute; });
+    }
+    /** Changes from one effect are together and in its authored order. */
+    TConstArrayView<FModifier> GetModifiers() const { return Modifiers; }
 
     bool ResolveEquipment(const FGameplayTagContainer &Action, const FGameplayTagContainer &Ability,
                           const FGameplayTagContainer &State, TMap<FGameplayAttribute, float> &Out) const;
@@ -28,7 +49,8 @@ private:
     friend struct FMythicAbilityActionSource;
     struct FEntry {
         FRule Rule;
-        bool bSource;
+        bool bSource = false;
     };
+    TArray<FModifier> Modifiers;
     TMap<FGameplayAttribute, FEntry> Values;
 };

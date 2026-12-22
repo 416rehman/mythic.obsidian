@@ -11,7 +11,9 @@
 #include "Sound/SoundBase.h"
 #include "GameplayEffectComponents/TargetTagsGameplayEffectComponent.h"
 #include "GameplayTagsManager.h"
+#include "Misc/DataValidation.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Settings/MythicValuesSettings.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Itemization/Affixes/MythicAffixDefinition.h"
@@ -49,6 +51,48 @@ static TSet<FString> GatherRollableAttributes() {
     return Out;
 }
 }
+
+#if WITH_EDITOR
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicStatusDesignerErrorsTest,
+    "Mythic.Combat.Status.DesignerErrors",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicStatusDesignerErrorsTest::RunTest(const FString &Parameters) {
+    const auto Problems = [](const UObject &Asset) {
+        FDataValidationContext Context;
+        Asset.IsDataValid(Context);
+        TArray<FText> Warnings, Errors;
+        Context.SplitIssues(Warnings, Errors);
+        return FText::Join(FText::FromString(TEXT("\n")), Errors).ToString();
+    };
+    TestEqual(TEXT("the shipped survival effects pass"), Problems(*GetDefault<UMythicValuesSettings>()), FString());
+
+    const UMythicStatusEffectDefinition *Exposure = nullptr;
+    const auto *Library = GetDefault<UMythicCombatSettings>()->StatusEffectLibrary.LoadSynchronous();
+    if (!TestNotNull(TEXT("StatusEffectLibrary loads"), Library)) return false;
+    for (const UMythicStatusEffectDefinition *Status : Library->Statuses) {
+        if (!Status) continue;
+        TestEqual(Status->GetName() + TEXT(" passes"), Problems(*Status), FString());
+        if (Status->bWorldExposure) Exposure = Status;
+    }
+    if (!TestNotNull(TEXT("a world exposure ships"), Exposure)) return false;
+
+    auto *Buildup = DuplicateObject(Exposure, GetTransientPackage());
+    Buildup->bWorldExposure = false;
+    Buildup->Meter = EMythicStatusMeter::Poison;
+    TestTrue(TEXT("stat changes an NPC would ignore are named"), Problems(*Buildup).Contains(GetNameSafe(Buildup->EffectToApply.GetDefaultObject())));
+
+    auto *Empty = DuplicateObject(Exposure, GetTransientPackage());
+    Empty->EffectToApply = nullptr;
+    TestFalse(TEXT("a status without an effect is rejected"), Problems(*Empty).IsEmpty());
+
+    auto *Values = DuplicateObject(GetDefault<UMythicValuesSettings>(), GetTransientPackage());
+    Values->SurvivalColdEffect = Exposure->EffectToApply.Get();
+    TestTrue(TEXT("a survival effect that times out is named by its setting"), Problems(*Values).Contains(TEXT("Survival Cold Effect")));
+    return true;
+}
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicStatusLibraryTest,

@@ -10,7 +10,6 @@
 
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_IMMUNE_HARDCC);
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_IMMUNE_FALLDAMAGE);
-UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_SETBYCALLER_CCIMMUNE_DURATION);
 
 /** Active effects and the released Mass row combine control in the same order. */
 struct FMythicControlMagnitudes {

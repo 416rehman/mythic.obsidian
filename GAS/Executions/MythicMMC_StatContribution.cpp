@@ -45,16 +45,19 @@ float UMythicMMC_StatContribution::CalculateBaseMagnitude_Implementation(const F
         return 1.0f;
     }
 
-    FAggregatorEvaluateParameters Params;
-    Params.SourceTags = Spec.CapturedSourceTags.GetAggregatedTags();
-    Params.TargetTags = Spec.CapturedTargetTags.GetAggregatedTags();
-
-    float Power = 0.0f;
-    float Strength = 0.0f;
-    float Resolve = 0.0f;
-    GetCapturedAttributeMagnitude(PowerDef, Spec, Params, Power);
-    GetCapturedAttributeMagnitude(StrengthDef, Spec, Params, Strength);
-    GetCapturedAttributeMagnitude(ResolveDef, Spec, Params, Resolve);
+    // The captures above recalculate this effect when a stat changes. The amount comes from the character's own rule.
+    auto *Owner = Spec.GetContext().GetInstigatorAbilitySystemComponent();
+    const auto Read = [&](const FGameplayAttribute &Attribute) {
+        float Value = 0.f;
+        if (Owner) {
+            UMythicAttributeSet::ReadCombatStat(*Owner, Attribute, *Spec.CapturedSourceTags.GetAggregatedTags(),
+                *Spec.CapturedTargetTags.GetAggregatedTags(), Value);
+        }
+        return Value;
+    };
+    const float Power = Read(PowerDef.AttributeToCapture);
+    const float Strength = Read(StrengthDef.AttributeToCapture);
+    const float Resolve = Read(ResolveDef.AttributeToCapture);
 
     const float Contribution = FMythicStatContributionRules::ResolveTarget(
         Settings->StatContributions.Contributions, TargetAttribute,

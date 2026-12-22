@@ -1038,6 +1038,11 @@ void UMythicLifeComponent::SetPlayerStats(FMythicPlayerValuesFragment *Values) {
     if (System && System->VitalOwner.Get() == this) System->SetPlayerStats(Values);
 }
 
+void UMythicLifeComponent::ResumeNeeds() {
+    auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent);
+    if (System && System->VitalOwner.Get() == this && System->bSurvivalBound) System->RefreshSurvivalStates();
+}
+
 FMythicStrainSample &UMythicLifeComponent::EditStrain() {
     if (auto *Values = FindPlayerValues()) return Values->Strain;
     return DetachedStrain;

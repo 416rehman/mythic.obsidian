@@ -99,7 +99,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Identity")
     FGameplayTag GrantedStateTag;
 
-    /** GameplayEffect applied after buildup crosses the threshold or a direct application succeeds. */
+    /**
+     * What the status does once it takes hold. A world exposure changes stats for players and NPCs. Any other status
+     * changes stats only for a player, so leave modifiers out of one that hits build up.
+     */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
     TSubclassOf<UGameplayEffect> EffectToApply;
 
@@ -166,7 +169,11 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
     FGameplayAttribute ControlMagnitudeAttribute;
 
-    /** On uses the world ASC and the hazard's positive severity as the GAS effect level. Higher severity samples stronger exposure curves. Off uses ordinary source rolls. */
+    /**
+     * On for a status that a place inflicts, such as disease. The hazard's severity becomes the effect's level, so a
+     * stronger hazard reads further along each stat curve, on players and NPCs alike. Off for a status that a
+     * character inflicts with its own rolls.
+     */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
     bool bWorldExposure = false;
 
@@ -181,6 +188,10 @@ public:
     /** Ordered reactions against statuses already on the target; the first matching entry wins. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Reactions")
     TArray<FMythicStatusReaction> Reactions;
+
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;
+#endif
 
     const FMythicStatusReaction *SelectReaction(const FGameplayTagContainer &TargetTags) const {
         return Reactions.FindByPredicate([&](const FMythicStatusReaction &Reaction) {

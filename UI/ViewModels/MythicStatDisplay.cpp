@@ -498,6 +498,9 @@ void AppendBreakdownLines(const FMythicAttributeBreakdown& Breakdown, const floa
     if (!Breakdown.ClampReason.IsNone()) {
         OutLines.Add(FString::Printf(TEXT("  %-10s %10s  %s"), TEXT("clamp"), *BreakdownNumber(Breakdown.Stored),
                                      *Breakdown.ClampReason.ToString()));
+    } else if (Breakdown.Stored != Breakdown.Evaluated) {
+        OutLines.Add(FString::Printf(TEXT("  %-10s %10s  includes changes only the server holds"), TEXT("server"),
+                                     *BreakdownNumber(Breakdown.Stored)));
     }
     if (LiveValue != Breakdown.Stored) {
         OutLines.Add(FString::Printf(TEXT("  %-10s %10s  differs from stored"), TEXT("live"), *BreakdownNumber(LiveValue)));

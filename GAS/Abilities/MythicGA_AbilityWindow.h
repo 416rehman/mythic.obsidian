@@ -148,7 +148,10 @@ public:
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") void ApplyAbilityPayload(AActor* Target,FName PayloadRow,float Scalar = 1);
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") FMythicAbilityHealResult ApplyAbilityHeal(AActor* Target,float Amount);
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") FGuid GrantOwnedShield(AActor* Target,FName Key,float Amount,float ShieldDuration);
-    /** Give party members and companions a ward. Reusing the key on this recipient replaces this cast's grant. */
+    /**
+     * Give a party member or companion a ward. It is refused during windup and ends when this skill's window closes.
+     * Reusing the key on this recipient replaces this cast's grant.
+     */
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Window")
     FGuid GrantShieldToRecipient(const FMythicAbilityRecipient &Recipient, FName Key, float Amount, float ShieldDuration);
     UFUNCTION(BlueprintPure,Category="Window") float GetOwnedShieldRemaining(FGuid Handle) const;

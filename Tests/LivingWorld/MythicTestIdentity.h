@@ -16,7 +16,6 @@ int32 CountNpcPawns(const UWorld& World);
 FMassEntityHandle SpawnThinkingGuard(UMythicLivingWorldSubsystem& Living, FMythicFactionId Faction);
     AMythicNpcHusk* SpawnCombatant(UMythicLivingWorldSubsystem& Living, FGameplayTag Role, FMythicFactionId Faction,
                                   TOptional<FVector> Position = {});
-AMythicNpcHusk* StartWorldWithGuard(UWorld& World);
     AMythicNpcHusk* BorrowForEffect(UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity);
     bool ReleaseEffectHost(UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity);
 

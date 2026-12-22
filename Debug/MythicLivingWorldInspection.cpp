@@ -15,6 +15,7 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicAttributeProvenance.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
@@ -708,16 +709,23 @@ FString MythicLivingWorldInspection::ReadTopic(EMythicInspectionTopic Topic, con
                     Spec.Level, YesNo(Spec.IsActive()), *GetNameSafe(Spec.SourceObject.Get())));
             }
         } else {
+            const auto AddEffect = [&Text](const UGameplayEffect* Effect, const FGameplayEffectContextHandle& Context, int32 Stacks,
+                                           float Remaining, bool bInhibited) {
+                const FString Source = MythicStatDisplay::DescribeEffectSource(Context);
+                AddLine(Text, FString::Printf(TEXT("Effect %s | stacks %d | %s%s%s%s"), *MythicStatDisplay::DescribeEffectName(Effect), Stacks,
+                    *MythicStatDisplay::DescribeTimeRemaining(Remaining, Remaining), Source.IsEmpty() ? TEXT("") : TEXT(" | source "), *Source,
+                    bInhibited ? TEXT(" | inhibited") : TEXT("")));
+            };
+            if (const auto Clock = FMythicVitalSchedule::ForStatus(*ASC)) {
+                Clock->VisitEffects(*ASC, [&](const FMythicPlayerEffect& Effect) {
+                    AddEffect(Effect.Definition, Effect.Context, Effect.Stacks, static_cast<float>(Effect.Remaining), false);
+                });
+            }
             const float WorldTime = ASC->GetActiveGameplayEffects().GetWorldTime();
             for (const FActiveGameplayEffectHandle Handle : ASC->GetActiveEffects(FGameplayEffectQuery{})) {
                 if (const FActiveGameplayEffect* Effect = ASC->GetActiveGameplayEffect(Handle)) {
-                    const float Remaining = MythicAttributeProvenance::ReadTimeRemaining(*Effect, WorldTime);
-                    const FString Source = MythicStatDisplay::DescribeEffectSource(Effect->Spec.GetContext());
-                    AddLine(Text, FString::Printf(TEXT("Effect %s | stacks %d | %s%s%s%s"),
-                        *MythicStatDisplay::DescribeEffectName(Effect->Spec.Def), Effect->Spec.GetStackCount(),
-                        *MythicStatDisplay::DescribeTimeRemaining(Remaining, Remaining),
-                        Source.IsEmpty() ? TEXT("") : TEXT(" | source "), *Source,
-                        Effect->bIsInhibited ? TEXT(" | inhibited") : TEXT("")));
+                    AddEffect(Effect->Spec.Def, Effect->Spec.GetContext(), Effect->Spec.GetStackCount(),
+                        MythicAttributeProvenance::ReadTimeRemaining(*Effect, WorldTime), Effect->bIsInhibited);
                 }
             }
             FGameplayTagContainer Tags;

@@ -81,11 +81,7 @@ bool FMythicStaggerKeepsStun::RunTest(const FString &) {
     TestEqual(TEXT("grace banks no hidden force"), Target->GetSet<Defense>()->ReadBuildup(EMythicStatusMeter::Stagger), 0.f);
     if (!TestTrue(TEXT("the independent effects expire"), Expire(Stun) && Expire(Grace))) return false;
     TestFalse(TEXT("control releases at the real stun's end"), Target->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED));
-    auto Immune = Target->MakeOutgoingSpec(UMythicGE_CCImmune::StaticClass(), 1.f, Target->MakeEffectContext());
-    if (!Immune.IsValid()) return false;
-    Immune.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_CCIMMUNE_DURATION, Combat->MaxStatusDurationSeconds);
-    Target->ApplyGameplayEffectSpecToSelf(*Immune.Data);
-    if (!TestTrue(TEXT("hard control immunity is active"), Target->HasMatchingGameplayTag(GAS_IMMUNE_HARDCC))) return false;
+    Target->AddLooseGameplayTag(GAS_IMMUNE_HARDCC);
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), Combat->MinChipDamage);
     TestTrue(TEXT("an immune target still loses poise"), Strike()
         && Target->GetSet<Defense>()->ReadBuildup(EMythicStatusMeter::Stagger) > 0.f);

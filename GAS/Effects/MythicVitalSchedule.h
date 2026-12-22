@@ -38,6 +38,17 @@ struct FMythicTimedStatus {
     double Remaining(FTimespan Now) const { return FMath::Max(0., (Phase.Ends - Now).GetTotalSeconds()); }
 };
 
+/** Any live effect on a player, for tools that explain where a stat came from. */
+struct FMythicPlayerEffect {
+    UE::MassAbilities::FEffectHandle Handle;
+    const UGameplayEffect *Definition = nullptr;
+    FGameplayEffectContextHandle Context;
+    float Level = 1.f;
+    int32 Stacks = 1;
+    /** Seconds left, or -1 when it lasts until its owner removes it. */
+    double Remaining = -1.;
+};
+
 /** One clock entry for the entire world. The Mass generation prevents a new body inheriting an old grant. */
 class FMythicVitalSchedule : public TSharedFromThis<FMythicVitalSchedule> {
     using FHandle = UE::MassAbilities::FEffectHandle;
@@ -48,6 +59,7 @@ class FMythicVitalSchedule : public TSharedFromThis<FMythicVitalSchedule> {
         FGameplayTagContainer SourceTags;
         TWeakObjectPtr<UMythicAbilitySystemComponent> Recipient;
         FGameplayEffectSpecHandle Status;
+        float Level = 1.f;
     };
 
     struct FSource {
@@ -93,7 +105,15 @@ public:
     bool ReadStatus(const UAbilitySystemComponent &System, FHandle Handle, FMythicTimedStatus &Out) const;
     bool RemoveStatus(const UAbilitySystemComponent &System, FHandle Handle);
     bool HasDueStatus(const UAbilitySystemComponent &System, FTimespan Through) const;
-    void Cancel(FMassEntityHandle Entity, bool bIncludeStatuses);
+    /** Keep an effect's tags and stat changes on a player. With no duration it lasts until Drop. */
+    FHandle Hold(UMythicAbilitySystemComponent &System, const UGameplayEffect &Effect, FTimespan Duration = FTimespan::Zero());
+    bool Holds(FHandle Handle) const { return Deliveries.Contains(Handle); }
+    /** World time when it ends, or zero once it is gone. */
+    double EndsAt(FHandle Handle) const;
+    static void Drop(const UWorld *World, FHandle &Handle);
+    void VisitEffects(const UAbilitySystemComponent &System, TFunctionRef<void(const FMythicPlayerEffect &)> Visit) const;
+    /** Without everything, only healing and food over time stop. */
+    void Cancel(FMassEntityHandle Entity, bool bEverything);
     void Drain();
     void Stop();
 };

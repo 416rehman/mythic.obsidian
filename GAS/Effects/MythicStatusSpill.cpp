@@ -69,7 +69,7 @@ bool UMythicStatusRegistry::ClearCapturedGroups(UMythicAbilitySystemComponent &A
     return RemoveMatching(ASC, IsCapturedStatus);
 }
 
-bool UMythicStatusRegistry::CaptureGroups(const UMythicAbilitySystemComponent &ASC, double Now, TArray<FMythicStatusSpill> &Groups) {
+bool UMythicStatusRegistry::CaptureGroups(UMythicAbilitySystemComponent &ASC, double Now, TArray<FMythicStatusSpill> &Groups) {
     Groups.Reset();
     if (!ASC.IsOwnerActorAuthoritative() || !ASC.GetWorld()) return false;
     const float ServerSeconds = ASC.GetWorld()->GetTimeSeconds();

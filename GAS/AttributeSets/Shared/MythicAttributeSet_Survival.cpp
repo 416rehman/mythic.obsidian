@@ -115,16 +115,16 @@ void UMythicAttributeSet_Survival::PostAttributeChange(const FGameplayAttribute 
 }
 
 void UMythicAttributeSet_Survival::OnRep_MaxNourishment(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Survival, MaxNourishment, OldValue);
+    PublishReplicated(GetMaxNourishmentAttribute(), MaxNourishment, OldValue);
 }
 void UMythicAttributeSet_Survival::OnRep_MaxHydration(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Survival, MaxHydration, OldValue);
+    PublishReplicated(GetMaxHydrationAttribute(), MaxHydration, OldValue);
 }
 void UMythicAttributeSet_Survival::OnRep_MaxWarmth(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Survival, MaxWarmth, OldValue);
+    PublishReplicated(GetMaxWarmthAttribute(), MaxWarmth, OldValue);
 }
 void UMythicAttributeSet_Survival::OnRep_MaxWetness(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Survival, MaxWetness, OldValue);
+    PublishReplicated(GetMaxWetnessAttribute(), MaxWetness, OldValue);
 }
 
 void UMythicAttributeSet_Survival::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {

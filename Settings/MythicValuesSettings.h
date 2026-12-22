@@ -101,19 +101,19 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "States", meta = (ClampMin = "0", ClampMax = "1"))
     float WetColdAggravation;
 
-    /** Gameplay effect during Starving. Choose a recovery penalty or clear for feedback alone. */
+    /** Stat changes while Starving, on players and NPCs. Use fixed Add (Base) modifiers on an infinite effect: a larger penalty makes hunger more urgent. Clear for the notice alone. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "States")
     TSoftClassPtr<UGameplayEffect> SurvivalStarvingEffect;
 
-    /** Gameplay effect during Well Fed. Choose a food benefit or clear for feedback alone. */
+    /** Stat changes while Well Fed, on players and NPCs. Use fixed Add (Base) modifiers on an infinite effect: a larger bonus rewards keeping food up. Clear for the notice alone. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "States")
     TSoftClassPtr<UGameplayEffect> SurvivalWellFedEffect;
 
-    /** Gameplay effect during Dehydrated. Choose a stamina penalty or clear for feedback alone. */
+    /** Stat changes while Dehydrated, on players and NPCs. Use fixed Add (Base) modifiers on an infinite effect: a larger penalty makes water more urgent. Clear for the notice alone. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "States")
     TSoftClassPtr<UGameplayEffect> SurvivalDehydratedEffect;
 
-    /** Gameplay effect during Cold. Choose a stamina penalty or clear for feedback alone. */
+    /** Stat changes while Cold, on players and NPCs. Use fixed Add (Base) modifiers on an infinite effect: a larger penalty makes warmth more urgent. Clear for the notice alone. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "States")
     TSoftClassPtr<UGameplayEffect> SurvivalColdEffect;
 
@@ -206,4 +206,8 @@ public:
     float SkillLevelUseTailGrowth = 1.5f;
 
     void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
+
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;
+#endif
 };

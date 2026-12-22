@@ -182,6 +182,7 @@ void UMythicPlayerRegistrySubsystem::RegisterPlayerEntity(const FMythicEntityPre
     const FMassEntityHandle Entity = Builder.Commit();
     if (Life) Life->PlayerValuesEntity = Entity;
     PlayerEntities.Add(Instance, FPlayerEntity{Entity, Cast<AMythicCharacter>(Player)});
+    if (Life) Life->ResumeNeeds();
 }
 
 void UMythicPlayerRegistrySubsystem::UnregisterPlayerEntity(const FMythicEntityPresentationInstance &Instance,

@@ -11,6 +11,8 @@
 #include "GameplayEffectAggregator.h"
 #include "GameplayEffectAttributeCaptureDefinition.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
+#include "GAS/Combat/MythicCombatStats.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "HAL/IConsoleManager.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
@@ -22,6 +24,8 @@ struct FMythicProvenanceEffectIndex {
     TMap<FActiveGameplayEffectHandle, const FActiveGameplayEffect *> ByHandle;
     TArray<const FActiveGameplayEffect *> Inhibited;
     TSet<FGameplayAttribute> Aggregated;
+    TSharedPtr<const FMythicCombatStats> Stats;
+    TMap<UE::MassAbilities::FEffectHandle, FMythicPlayerEffect> Held;
     float WorldTime = 0.0f;
 };
 
@@ -43,6 +47,10 @@ FMythicProvenanceEffectIndex BuildProvenanceEffectIndex(const UAbilitySystemComp
         for (const FGameplayModifierInfo &Modifier : Definition->Modifiers) {
             Index.Aggregated.Add(Modifier.Attribute);
         }
+    }
+    Index.Stats = UMythicAbilitySystemComponent::PlayerStats(AbilitySystem);
+    if (const auto Clock = FMythicVitalSchedule::ForStatus(AbilitySystem)) {
+        Clock->VisitEffects(AbilitySystem, [&](const FMythicPlayerEffect &Effect) { Index.Held.Add(Effect.Handle, Effect); });
     }
     return Index;
 }
@@ -73,17 +81,45 @@ int32 FindProvenanceModifierIndex(const UGameplayEffect &Definition, const FAggr
     return INDEX_NONE;
 }
 
-void AppendProvenanceChannelTerms(const FMythicProvenanceEffectIndex &Index, const EGameplayModEvaluationChannel Channel,
-                                  const TArray<FAggregatorMod> *ModsByOp, TArray<FMythicAttributeTerm> &OutTerms) {
-    // Mirrors FAggregatorModChannel::EvaluateWithBase: the first qualified Override returns before any other mod.
-    const FAggregatorMod *Winner = nullptr;
-    for (const FAggregatorMod &Mod : ModsByOp[EGameplayModOp::Override]) {
-        if (Mod.Qualifies()) {
-            Winner = &Mod;
-            break;
+void AppendProvenanceHeldTerms(const FMythicProvenanceEffectIndex &Index, const FGameplayAttribute &Attribute,
+                               TArray<FMythicAttributeTerm> &OutTerms) {
+    if (!Index.Stats) return;
+    UE::MassAbilities::FEffectHandle Previous;
+    int32 ModifierIndex = 0;
+    for (const auto &Mod : Index.Stats->GetModifiers()) {
+        ModifierIndex = Mod.Effect == Previous ? ModifierIndex + 1 : 0;
+        Previous = Mod.Effect;
+        if (Mod.Attribute != Attribute) continue;
+        FMythicAttributeTerm &Term = OutTerms.AddDefaulted_GetRef();
+        Term.Op = EGameplayModOp::Type(Mod.Op);
+        Term.Magnitude = Mod.Magnitude;
+        Term.bQualified = true;
+        Term.ModifierIndex = ModifierIndex;
+        if (const auto *Effect = Index.Held.Find(Mod.Effect)) {
+            Term.Definition = Effect->Definition;
+            Term.StackCount = Effect->Stacks;
+            Term.Level = Effect->Level;
+            Term.TimeRemaining = static_cast<float>(Effect->Remaining);
+            Term.Context = Effect->Context;
+            Effect->Definition->Modifiers[ModifierIndex].ModifierMagnitude.GetStaticMagnitudeIfPossible(Effect->Level, Term.PerStackMagnitude);
         }
     }
+}
 
+// The first qualified Override in a channel returns before any other modifier.
+void SettleProvenanceOverrides(TArrayView<FMythicAttributeTerm> Terms) {
+    TMap<uint8, const FMythicAttributeTerm *> Winners;
+    for (auto &Term : Terms) {
+        if (Term.bQualified && Term.Op == EGameplayModOp::Override && !Winners.Contains(Term.Channel)) {
+            Winners.Add(Term.Channel, &Term);
+            Term.bOverrideWinner = true;
+        }
+    }
+    for (auto &Term : Terms) Term.bCounts = Term.bQualified && (Term.bOverrideWinner || !Winners.Contains(Term.Channel));
+}
+
+void AppendProvenanceChannelTerms(const FMythicProvenanceEffectIndex &Index, const EGameplayModEvaluationChannel Channel,
+                                  const TArray<FAggregatorMod> *ModsByOp, TArray<FMythicAttributeTerm> &OutTerms) {
     for (int32 OpIndex = 0; OpIndex < EGameplayModOp::Max; ++OpIndex) {
         for (const FAggregatorMod &Mod : ModsByOp[OpIndex]) {
             FMythicAttributeTerm &Term = OutTerms.AddDefaulted_GetRef();
@@ -92,8 +128,6 @@ void AppendProvenanceChannelTerms(const FMythicProvenanceEffectIndex &Index, con
             Term.Magnitude = Mod.EvaluatedMagnitude;
             Term.bQualified = Mod.Qualifies();
             Term.bPredicted = Mod.IsPredicted;
-            Term.bOverrideWinner = &Mod == Winner;
-            Term.bCounts = Term.bQualified && (!Winner || Term.bOverrideWinner);
             Term.Handle = Mod.ActiveHandle;
             const FActiveGameplayEffect *Effect = Index.ByHandle.FindRef(Mod.ActiveHandle);
             if (Effect && Effect->Spec.Def) {
@@ -142,10 +176,14 @@ void ReadProvenanceAttribute(UMythicAbilitySystemComponent &AbilitySystem, const
                              FMythicAttributeBreakdown &Out) {
     Out = FMythicAttributeBreakdown();
     Out.Attribute = Attribute;
-    Out.Base = AbilitySystem.GetNumericAttributeBase(Attribute);
+    // A client's own effects can hold an older base than the one the server sent.
+    const FGameplayAttributeData *Data = Attribute.GetGameplayAttributeData(&Set);
+    Out.Base = Data ? Data->GetBaseValue() : Attribute.GetNumericValue(&Set);
     Out.BaseOrigin = ReadProvenanceBaseOrigin(Set, Attribute, Out.Base);
     Out.Evaluated = Out.Base;
 
+    AppendProvenanceHeldTerms(Index, Attribute, Out.Terms);
+    const bool bHeld = !Out.Terms.IsEmpty();
     // Capturing creates an aggregator when none exists, so an attribute no active effect modifies stays base only.
     if (Index.Aggregated.Contains(Attribute)) {
         FGameplayEffectAttributeCaptureSpec Capture(FGameplayEffectAttributeCaptureDefinition(
@@ -157,21 +195,25 @@ void ReadProvenanceAttribute(UMythicAbilitySystemComponent &AbilitySystem, const
         Parameters.IncludePredictiveMods = AbilitySystem.IsNetSimulating();
         TMap<EGameplayModEvaluationChannel, const TArray<FAggregatorMod> *> ModsByChannel;
         if (Capture.AttemptGatherAttributeMods(Parameters, ModsByChannel)) {
-            Capture.AttemptCalculateAttributeMagnitude(Parameters, Out.Evaluated);
+            Capture.AttemptCalculateAttributeMagnitudeWithBase(Parameters, Out.Base, Out.Evaluated);
             ModsByChannel.KeySort(TLess<EGameplayModEvaluationChannel>());
             for (const TPair<EGameplayModEvaluationChannel, const TArray<FAggregatorMod> *> &Channel : ModsByChannel) {
                 AppendProvenanceChannelTerms(Index, Channel.Key, Channel.Value, Out.Terms);
             }
         }
     }
+    SettleProvenanceOverrides(Out.Terms);
+    if (bHeld) UMythicAttributeSet::ReadCombatStat(AbilitySystem, Attribute, {}, {}, Out.Evaluated);
     AppendProvenanceInhibitedTerms(Index, Attribute, Out.Terms);
 
-    Out.Stored = Set.ClampCurrentValue(Attribute, Out.Evaluated, &Out.ClampReason);
+    // The server does not send the changes it holds on Mass, so a client cannot add them up. It shows the number it received.
+    Out.Stored = AbilitySystem.IsOwnerActorAuthoritative()
+        ? Set.ClampCurrentValue(Attribute, Out.Evaluated, &Out.ClampReason) : Attribute.GetNumericValue(&Set);
 }
 
 bool IsProvenanceModified(const FMythicAttributeBreakdown &Breakdown) {
     return !Breakdown.Terms.IsEmpty()
-        || !Breakdown.ClampReason.IsNone()
+        || Breakdown.Stored != Breakdown.Evaluated
         || Breakdown.BaseOrigin == EMythicAttributeBaseOrigin::Unexplained;
 }
 

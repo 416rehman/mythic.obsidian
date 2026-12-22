@@ -304,16 +304,14 @@ struct FRecipientDefense {
     float Shield = 0.f;
 };
 
-FRecipientDefense EvaluateRecipientDefense(const FGameplayEffectSpec &Spec, const UAbilitySystemComponent &Target,
+FRecipientDefense EvaluateRecipientDefense(const FGameplayEffectSpec &Spec, UAbilitySystemComponent &Target,
                                      const FMythicDamageOriginRules &Origin, bool bIncludeShield) {
     const auto &Stats = MythicDamageApplicationStatics();
-    FAggregatorEvaluateParameters Tags;
-    Tags.SourceTags = Spec.CapturedSourceTags.GetAggregatedTags();
-    Tags.TargetTags = &Target.GetOwnedGameplayTags();
-    const auto Read = [&](const FGameplayEffectAttributeCaptureDefinition &Attribute, float Fallback) {
-        const auto *Capture = Spec.CapturedRelevantAttributes.FindCaptureSpecByDefinition(Attribute, true);
-        float Value = Fallback;
-        return Capture && Capture->AttemptCalculateAttributeMagnitude(Tags, Value) ? Value : Fallback;
+    const auto &SourceTags = *Spec.CapturedSourceTags.GetAggregatedTags();
+    const auto &TargetTags = Target.GetOwnedGameplayTags();
+    const auto Read = [&](const FGameplayEffectAttributeCaptureDefinition &Capture, float Fallback) {
+        float Value;
+        return UMythicAttributeSet::ReadCombatStat(Target, Capture.AttributeToCapture, SourceTags, TargetTags, Value) ? Value : Fallback;
     };
     FRecipientDefense Out;
     if (Origin.bTargetModifiers) Out.Incoming = FMath::Max(0.f, Read(Stats.IncomingDamageMultiplier, 1.f));
@@ -323,7 +321,7 @@ FRecipientDefense EvaluateRecipientDefense(const FGameplayEffectSpec &Spec, cons
 }
 }
 
-bool UMythicDamageApplication::CaptureStatusDefense(const FGameplayEffectSpec &Spec, const UAbilitySystemComponent &Target,
+bool UMythicDamageApplication::CaptureStatusDefense(const FGameplayEffectSpec &Spec, UAbilitySystemComponent &Target,
                                                     FMythicStatusSpill &Group) {
     const auto *Origin = GetDefault<UMythicCombatSettings>()->DamageOrigins.Find(GAS_HIT_PERIODIC);
     if (!Origin) return false;
@@ -729,7 +727,7 @@ bool UMythicDamageApplication::ApplyFromMass(AActor &Target, const MythicMassCom
         SourceTags.AppendTags(Attack.Weapon);
         FGameplayTagContainer TargetTags = System->GetOwnedGameplayTags();
         const FMythicDamageInput Input{Handle, SourceTags, TargetTags, Effect};
-        if (!ExecuteMassStrike(*System, Input, *Context, nullptr, nullptr)) return false;
+        if (!ExecuteMassStrike(*System, Input, *Context, nullptr)) return false;
         const auto &Damage = Context->ResolvedDamage;
         if (Damage.bAccepted && !Damage.bDodged && Damage.Attempted > 0.f && IsValid(System)
             && IsValid(&Target) && System->GetAvatarActor() == &Target && IsValid(Life) && Life->PlayerValuesEntity == Body) {
@@ -773,8 +771,7 @@ void ReportDodge(UAbilitySystemComponent &Target, FMythicGameplayEffectContext &
 }
 
 bool UMythicDamageApplication::ExecuteMassStrike(UAbilitySystemComponent &Target, const FMythicDamageInput &Input,
-        FMythicGameplayEffectContext &Context, const FGameplayEffectCustomExecutionParameters *Params,
-        FGameplayEffectCustomExecutionOutput *Output) {
+        FMythicGameplayEffectContext &Context, FGameplayEffectCustomExecutionOutput *Output) {
     auto *Avatar = Target.GetAvatarActor();
     const auto *Trace = Context.GetHitResult();
     if (!Avatar || !Trace || !Target.IsOwnerActorAuthoritative()) return false;
@@ -783,16 +780,10 @@ bool UMythicDamageApplication::ExecuteMassStrike(UAbilitySystemComponent &Target
     const auto &World = *Avatar->GetWorld();
     const auto Allowed = [&] { return FMythicHarmScope::Allows(Input.Context, &World, Attack.Id, Id); };
     if (!Allowed()) return false;
-    const auto Stats = Params ? nullptr : UMythicAbilitySystemComponent::PlayerStats(Target);
+    const auto Stats = UMythicAbilitySystemComponent::PlayerStats(Target);
     const auto Read = [&](const FGameplayAttribute &Key) {
         float Value = 0.f;
-        if (Params) {
-            FAggregatorEvaluateParameters Evaluation;
-            Evaluation.SourceTags = &Input.SourceTags;
-            Evaluation.TargetTags = &Input.TargetTags;
-            const FGameplayEffectAttributeCaptureDefinition Capture(Key, EGameplayEffectAttributeCaptureSource::Target, false);
-            if (Params->AttemptCalculateCapturedAttributeMagnitude(Capture, Evaluation, Value)) return Value;
-        } else if (Stats) {
+        if (Stats) {
             if (Stats->Read(Key, Input.SourceTags, Input.TargetTags, Value)) return Value;
         } else if (UMythicAttributeSet::ReadCombatStat(Target, Key, Input.SourceTags, Input.TargetTags, Value)) {
             return Value;
@@ -858,8 +849,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     auto SourceASC = ExecutionParams.GetSourceAbilitySystemComponent();
     auto TargetASC = ExecutionParams.GetTargetAbilitySystemComponent();
     if (MythicContext->MassSource) {
-        if (!TargetASC || !ExecuteMassStrike(*TargetASC, FMythicDamageInput::From(*Spec), *MythicContext,
-                &ExecutionParams, &OutExecutionOutput)) {
+        if (!TargetASC || !ExecuteMassStrike(*TargetASC, FMythicDamageInput::From(*Spec), *MythicContext, &OutExecutionOutput)) {
             TRACE_COUNTER_INCREMENT(MythicCombatRefused);
             MarkDamageExecutionAborted(OutExecutionOutput);
         }

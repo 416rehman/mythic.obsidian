@@ -5,6 +5,7 @@
 #include "AbilitySystemComponent.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "MassAbilityResourceSample.h"
+#include "MassAbilities/Timeline.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 
@@ -21,7 +22,7 @@ class MYTHIC_API UMythicAttributeSet_Defense : public UMythicAttributeSet {
 public:
     virtual void PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) override;
     virtual void PostAttributeChange(const FGameplayAttribute& Attribute,float OldValue,float NewValue) override;
-    bool TryAdmitHardCrowdControl(FGameplayTag Status,AActor* Instigator,AActor* Causer);
+    bool TryAdmitHardCrowdControl(FGameplayTag Status);
 
 protected:
     // Reduces incoming damage from same level or lower enemies - Increased by leveling up (i.e level 1 = 1, level 2 = 2, etc.)
@@ -239,11 +240,10 @@ private:
     bool bBreakingPoise = false;
     void PublishMeters(const FMythicStatusMeters &Meters);
 
-    void ClearControl(UAbilitySystemComponent &ASC);
     void CaptureControl(FMythicRecovery &Recovery, double Now) const;
     bool RestoreControl(const FMythicRecovery &Recovery, double Now);
-    bool GrantControlImmunity(UAbilitySystemComponent &ASC, float Seconds, FGameplayEffectContextHandle Context);
+    void GrantControlImmunity(double Seconds);
 
     TMap<FGameplayTag, FMythicCcTrackState> CcHardTrackStates;
-    FActiveGameplayEffectHandle ControlImmunity;
+    UE::MassAbilities::FEffectHandle ControlImmunity;
 };

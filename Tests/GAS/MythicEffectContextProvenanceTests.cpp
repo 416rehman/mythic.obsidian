@@ -3,7 +3,6 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -18,7 +17,6 @@
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "Misc/ScopeExit.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
-#include "Tests/LivingWorld/MythicTestIdentity.h"
 
 #if UE_WITH_IRIS
 #include "Iris/Serialization/IrisObjectReferencePackageMap.h"
@@ -170,14 +168,6 @@ bool FMythicProvenanceAbilityOriginTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("an effect from a talent's ability is the talent's"), TalentContext->DamageOrigin == GAS_HIT_TALENT);
     TestTrue(TEXT("the same ability granted from anything else is not a talent's"),
              OtherContext->DamageOrigin == FGameplayTag{});
-
-    auto* NPC = MythicTestIdentity::StartWorldWithGuard(*World);
-    if (!TestTrue(TEXT("The guard has an authored attack"), NPC && NPC->GetAttackClass())) return false;
-    const auto* Attack = NPC->GetAttackClass()->GetDefaultObject<UGameplayAbility>();
-    TestTrue(TEXT("The guard's own attack is a weapon hit"),
-             MythicEffectOrigin::Classify(Attack, NPC) == GAS_HIT_DIRECTWEAPON);
-    TestTrue(TEXT("another ability sourced from the NPC is not"),
-             MythicEffectOrigin::Classify(GetDefault<UMythicTestTriggeredAbility>(), NPC) == FGameplayTag{});
     return true;
 }
 

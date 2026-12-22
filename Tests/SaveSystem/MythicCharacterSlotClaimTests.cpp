@@ -644,7 +644,7 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
         TestTrue(TEXT("NPC avoidance sees the player"), InGrid());
         TestTrue(TEXT("changing the movement archetype preserves the balance"), Vitals->GetStaminaSample() == PaidSample);
         Presentation->AuthorityDeactivateEmbodiment();
-        TestTrue(TEXT("unbinding retains the last balance for handoff"), Vitals->GetStaminaSample() == PaidSample);
+        TestEqual(TEXT("unbinding retains the last balance for handoff"), Vitals->GetStaminaSample().Value, PaidSample.Value);
         TestEqual(TEXT("leaving Mass keeps the original strain and recovery time"), Vitals->ReadEncounterStrain(Later), Expected);
         TestFalse(TEXT("the retired generation leaves Mass"), Manager.IsEntityValid(Entity));
         TestFalse(TEXT("the retired generation leaves the grid"), InGrid());

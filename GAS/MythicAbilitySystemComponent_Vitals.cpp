@@ -33,10 +33,35 @@ TSharedPtr<const FMythicCombatStats> UMythicAbilitySystemComponent::PlayerStats(
 
 void UMythicAbilitySystemComponent::SetPlayerStats(FMythicPlayerValuesFragment *Values) {
     BoundStats.Reset();
-    if (!Values) return;
+    if (!Values) {
+        DropSurvivalEffects();
+        return;
+    }
 
+    const auto Previous = Values->CombatStats;
     Values->CombatStats = BuildCombatStats(*this);
     BoundStats = Values->CombatStats;
+    if (!Previous || Previous->Modifiers.IsEmpty()) return;
+    // Effects belong to the character's record, so they outlast a new binding of its stats.
+    TArray<FGameplayAttribute> Changed;
+    for (const auto &Mod : Previous->Modifiers) Changed.AddUnique(Mod.Attribute);
+    Values->CombatStats->Modifiers = MoveTemp(Previous->Modifiers);
+    for (const auto &Attribute : Changed) RefreshStat(Attribute);
+}
+
+void UMythicAbilitySystemComponent::SetEffectModifiers(UE::MassAbilities::FEffectHandle Source, const UGameplayEffect &Effect,
+        float Level, int32 Stacks) {
+    if (Effect.Modifiers.IsEmpty()) return;
+    const auto Stats = BoundStats.Pin();
+    // A player can leave Mass before their effects end. The number still has to drop back.
+    if (Stats && !Stats->SetModifiers(Source, Effect, Level, Stacks)) return;
+    TArray<FGameplayAttribute, TInlineAllocator<4>> Changed;
+    for (const auto &Mod : Effect.Modifiers) Changed.AddUnique(Mod.Attribute);
+    for (const auto &Attribute : Changed) RefreshStat(Attribute);
+}
+
+void UMythicAbilitySystemComponent::RefreshStat(const FGameplayAttribute &Attribute) {
+    if (HasAttributeSetForAttribute(Attribute)) SetNumericAttributeBase(Attribute, GetNumericAttributeBase(Attribute));
 }
 
 TSharedPtr<FMythicCombatStats> UMythicAbilitySystemComponent::BuildCombatStats(UAbilitySystemComponent &System) {

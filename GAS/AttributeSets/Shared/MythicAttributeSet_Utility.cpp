@@ -52,47 +52,47 @@ void UMythicAttributeSet_Utility::PostAttributeChange(const FGameplayAttribute &
 }
 
 void UMythicAttributeSet_Utility::OnRep_Resolve(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Utility, Resolve, OldValue);
+    PublishReplicated(GetResolveAttribute(), Resolve, OldValue);
 }
 
 void UMythicAttributeSet_Utility::OnRep_MaxStamina(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Utility, MaxStamina, OldValue);
+    PublishReplicated(GetMaxStaminaAttribute(), MaxStamina, OldValue);
 }
 
 void UMythicAttributeSet_Utility::OnRep_StaminaRegenRate(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Utility, StaminaRegenRate, OldValue);
+    PublishReplicated(GetStaminaRegenRateAttribute(), StaminaRegenRate, OldValue);
 }
 
 void UMythicAttributeSet_Utility::OnRep_StaminaCostReduction(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Utility, StaminaCostReduction, OldValue);
+    PublishReplicated(GetStaminaCostReductionAttribute(), StaminaCostReduction, OldValue);
 }
 
 void UMythicAttributeSet_Utility::OnRep_CooldownReduction(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Utility, CooldownReduction, OldValue);
+    PublishReplicated(GetCooldownReductionAttribute(), CooldownReduction, OldValue);
 }
 
 void UMythicAttributeSet_Utility::OnRep_MaxCooldownReduction(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Utility, MaxCooldownReduction, OldValue);
+    PublishReplicated(GetMaxCooldownReductionAttribute(), MaxCooldownReduction, OldValue);
 }
 
 void UMythicAttributeSet_Utility::OnRep_ProficiencyXPBonus(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Utility, ProficiencyXPBonus, OldValue);
+    PublishReplicated(GetProficiencyXPBonusAttribute(), ProficiencyXPBonus, OldValue);
 }
 
 void UMythicAttributeSet_Utility::OnRep_MovementSpeedMultiplier(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Utility, MovementSpeedMultiplier, OldValue);
+    PublishReplicated(GetMovementSpeedMultiplierAttribute(), MovementSpeedMultiplier, OldValue);
 }
 
 void UMythicAttributeSet_Utility::OnRep_ItemRarityFind(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Utility, ItemRarityFind, OldValue);
+    PublishReplicated(GetItemRarityFindAttribute(), ItemRarityFind, OldValue);
 }
 
 void UMythicAttributeSet_Utility::OnRep_ItemQuantityFind(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Utility, ItemQuantityFind, OldValue);
+    PublishReplicated(GetItemQuantityFindAttribute(), ItemQuantityFind, OldValue);
 }
 
 void UMythicAttributeSet_Utility::OnRep_HarvestWorkMultiplier(const FGameplayAttributeData &OldValue) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Utility, HarvestWorkMultiplier, OldValue);
+    PublishReplicated(GetHarvestWorkMultiplierAttribute(), HarvestWorkMultiplier, OldValue);
 }
 
 void UMythicAttributeSet_Utility::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {

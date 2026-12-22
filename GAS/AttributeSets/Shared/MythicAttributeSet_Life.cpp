@@ -141,7 +141,7 @@ UMythicAttributeSet_Life::GetStateAttributes() const {
 }
 
 void UMythicAttributeSet_Life::OnRep_MaxHealth(const FGameplayAttributeData &OldMaxHealth) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Life, MaxHealth, OldMaxHealth);
+    PublishReplicated(GetMaxHealthAttribute(), MaxHealth, OldMaxHealth);
 }
 
 void UMythicAttributeSet_Life::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {

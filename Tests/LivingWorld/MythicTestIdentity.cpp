@@ -91,13 +91,6 @@ AMythicNpcHusk* SpawnCombatant(UMythicLivingWorldSubsystem& Living, FGameplayTag
     return Living.ClaimHit(Entity, Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId());
 }
 
-AMythicNpcHusk* StartWorldWithGuard(UWorld& World) {
-    if (!World.SetGameMode(FURL())) return nullptr;
-    World.InitializeActorsForPlay(FURL());
-    auto* Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
-    return Living && Living->IsSystemActive() ? SpawnCombatant(*Living, GuardRole(), CivicFaction(*Living)) : nullptr;
-}
-
 AMythicNpcHusk* BorrowForEffect(UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity) {
     auto& World = *Living.GetWorld();
     auto& Manager = World.GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();

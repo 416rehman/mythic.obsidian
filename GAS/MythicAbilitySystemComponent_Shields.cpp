@@ -106,9 +106,7 @@ FGuid UMythicAbilitySystemComponent::GrantOwnedShield(const AActor *Source, FGui
 }
 
 void UMythicAbilitySystemComponent::RefreshShieldCapacity() {
-    // Re-evaluate the replicated maximum without changing the character's permanent base.
-    const auto Attribute = UMythicAttributeSet_Defense::GetMaxShieldAttribute();
-    SetNumericAttributeBase(Attribute, GetNumericAttributeBase(Attribute));
+    RefreshStat(UMythicAttributeSet_Defense::GetMaxShieldAttribute());
 }
 
 float UMythicAbilitySystemComponent::ExtraShieldCapacity() const {

@@ -121,6 +121,9 @@ protected:
     /** State attributes beyond the Current side of each bounded pair, which is always state. */
     virtual TConstArrayView<FGameplayAttribute> GetStateAttributes() const;
 
+    /** A client shows the server's number. Call from each stat's replication callback. */
+    void PublishReplicated(const FGameplayAttribute &Attribute, const FGameplayAttributeData &New, const FGameplayAttributeData &Old);
+
     /** Returns Clamped. Writes Reason to OutReason, if given, when Clamped differs from Value. */
     static float ApplyClampRule(float Value, float Clamped, const TCHAR *Reason, FName *OutReason);
 

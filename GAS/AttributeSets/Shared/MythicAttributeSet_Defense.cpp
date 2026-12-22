@@ -10,6 +10,7 @@
 #include "Engine/GameInstance.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicDecisionSettings.h"
 #include "GAS/MythicTags_GAS.h"
@@ -298,7 +299,7 @@ void UMythicAttributeSet_Defense::ReceiveBuildup(EMythicStatusMeter Meter, float
     }
 }
 
-bool UMythicAttributeSet_Defense::TryAdmitHardCrowdControl(FGameplayTag Status, AActor *Instigator, AActor *Causer) {
+bool UMythicAttributeSet_Defense::TryAdmitHardCrowdControl(FGameplayTag Status) {
     auto *ASC = GetOwningAbilitySystemComponent();
     if (!ASC || !ASC->IsOwnerActorAuthoritative() || !GetWorld()) return false;
     if (!ASC->HasMatchingGameplayTag(GAS_IMMUNE_HARDCC)) {
@@ -310,21 +311,17 @@ bool UMythicAttributeSet_Defense::TryAdmitHardCrowdControl(FGameplayTag Status, 
             return true;
         }
         CcHardTrackStates.Remove(Status);
-        auto Context = ASC->MakeEffectContext();
-        Context.AddInstigator(Instigator, Causer);
-        GrantControlImmunity(*ASC, Config.ImmuneSeconds, Context);
+        GrantControlImmunity(Config.ImmuneSeconds);
     }
     UMythicStatusRegistry::PlayStatusCue(ASC, TAG_GameplayCue_Combat_Immune);
     return false;
 }
 
-bool UMythicAttributeSet_Defense::GrantControlImmunity(UAbilitySystemComponent &ASC, float Seconds, FGameplayEffectContextHandle Context) {
-    if (Seconds <= 0.f) return true;
-    auto Spec = ASC.MakeOutgoingSpec(UMythicGE_CCImmune::StaticClass(), 1.f, Context);
-    if (!Spec.IsValid()) return false;
-    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_CCIMMUNE_DURATION, Seconds);
-    ControlImmunity = ASC.ApplyGameplayEffectSpecToSelf(*Spec.Data);
-    return ControlImmunity.IsValid();
+void UMythicAttributeSet_Defense::GrantControlImmunity(double Seconds) {
+    FMythicVitalSchedule::Drop(GetWorld(), ControlImmunity);
+    auto *System = Cast<UMythicAbilitySystemComponent>(GetOwningAbilitySystemComponent());
+    const auto Clock = System && Seconds > 0. ? FMythicVitalSchedule::ForStatus(*System, true) : nullptr;
+    if (Clock) ControlImmunity = Clock->Hold(*System, *GetDefault<UMythicGE_CCImmune>(), FTimespan::FromSeconds(Seconds));
 }
 
 void UMythicAttributeSet_Defense::CaptureControl(FMythicRecovery &Recovery, double Now) const {
@@ -339,123 +336,111 @@ void UMythicAttributeSet_Defense::CaptureControl(FMythicRecovery &Recovery, doub
         }
     }
     // A rune can grant the same tag. Only the repeat-control effect travels with this window.
-    if (const auto *Effect = ControlImmunity.IsValid() ? ASC->GetActiveGameplayEffect(ControlImmunity) : nullptr) {
-        const float Remaining = Effect->GetTimeRemaining(GetWorld()->GetTimeSeconds());
-        if (Remaining > 0.f) Recovery.ImmuneUntil = Now + Remaining;
-    }
-}
-
-void UMythicAttributeSet_Defense::ClearControl(UAbilitySystemComponent &ASC) {
-    CcHardTrackStates.Reset();
-    if (ControlImmunity.IsValid()) {
-        const auto Previous = ControlImmunity;
-        ControlImmunity = {};
-        ASC.RemoveActiveGameplayEffect(Previous);
-    }
+    const auto Clock = FMythicVitalSchedule::ForStatus(*ASC);
+    if (const double Ends = Clock ? Clock->EndsAt(ControlImmunity) : 0.; Ends > Now) Recovery.ImmuneUntil = Ends;
 }
 
 bool UMythicAttributeSet_Defense::RestoreControl(const FMythicRecovery &Recovery, double Now) {
     auto *ASC = GetOwningAbilitySystemComponent();
     if (!ASC) return false;
-    ClearControl(*ASC);
+    CcHardTrackStates.Reset();
     if (!Recovery.Controls.IsEmpty()) {
         const auto Config = ControlRules(ASC);
         for (const auto &Control : Recovery.Controls) {
             if (Control.Track.ActiveAt(Now, Config)) CcHardTrackStates.Add(Control.Status, Control.Track);
         }
     }
-    return Recovery.ImmuneUntil <= Now
-        || GrantControlImmunity(*ASC, static_cast<float>(Recovery.ImmuneUntil - Now), ASC->MakeEffectContext());
+    GrantControlImmunity(Recovery.ImmuneUntil - Now);
+    return true;
 }
 
 void UMythicAttributeSet_Defense::OnRep_Armor(const FGameplayAttributeData &OldArmor) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, Armor, OldArmor);
+    PublishReplicated(GetArmorAttribute(), Armor, OldArmor);
 }
 
 void UMythicAttributeSet_Defense::OnRep_Strength(const FGameplayAttributeData &OldStrength) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, Strength, OldStrength);
+    PublishReplicated(GetStrengthAttribute(), Strength, OldStrength);
 }
 
 void UMythicAttributeSet_Defense::OnRep_DodgeChance(const FGameplayAttributeData &OldDodgeChance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, DodgeChance, OldDodgeChance);
+    PublishReplicated(GetDodgeChanceAttribute(), DodgeChance, OldDodgeChance);
 }
 
 void UMythicAttributeSet_Defense::OnRep_BurnResistance(const FGameplayAttributeData &OldBurnResistance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, BurnResistance, OldBurnResistance);
+    PublishReplicated(GetBurnResistanceAttribute(), BurnResistance, OldBurnResistance);
 }
 
 void UMythicAttributeSet_Defense::OnRep_BleedResistance(const FGameplayAttributeData &OldBleedResistance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, BleedResistance, OldBleedResistance);
+    PublishReplicated(GetBleedResistanceAttribute(), BleedResistance, OldBleedResistance);
 }
 
 void UMythicAttributeSet_Defense::OnRep_PoisonResistance(const FGameplayAttributeData &OldPoisonResistance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, PoisonResistance, OldPoisonResistance);
+    PublishReplicated(GetPoisonResistanceAttribute(), PoisonResistance, OldPoisonResistance);
 }
 
 void UMythicAttributeSet_Defense::OnRep_SlowResistance(const FGameplayAttributeData &OldSlowResistance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, SlowResistance, OldSlowResistance);
+    PublishReplicated(GetSlowResistanceAttribute(), SlowResistance, OldSlowResistance);
 }
 
 void UMythicAttributeSet_Defense::OnRep_FreezeResistance(const FGameplayAttributeData &OldFreezeResistance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, FreezeResistance, OldFreezeResistance);
+    PublishReplicated(GetFreezeResistanceAttribute(), FreezeResistance, OldFreezeResistance);
 }
 
 void UMythicAttributeSet_Defense::OnRep_StunResistance(const FGameplayAttributeData &OldStunResistance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, StunResistance, OldStunResistance);
+    PublishReplicated(GetStunResistanceAttribute(), StunResistance, OldStunResistance);
 }
 
 void UMythicAttributeSet_Defense::OnRep_WeakenResistance(const FGameplayAttributeData &OldWeakenResistance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, WeakenResistance, OldWeakenResistance);
+    PublishReplicated(GetWeakenResistanceAttribute(), WeakenResistance, OldWeakenResistance);
 }
 
 void UMythicAttributeSet_Defense::OnRep_TerrifyResistance(const FGameplayAttributeData &OldTerrifyResistance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, TerrifyResistance, OldTerrifyResistance);
+    PublishReplicated(GetTerrifyResistanceAttribute(), TerrifyResistance, OldTerrifyResistance);
 }
 
 void UMythicAttributeSet_Defense::OnRep_Poise(const FGameplayAttributeData &OldPoise) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, Poise, OldPoise);
+    PublishReplicated(GetPoiseAttribute(), Poise, OldPoise);
 }
 
 void UMythicAttributeSet_Defense::OnRep_BleedBuildup(const FGameplayAttributeData &OldBleedBuildup) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, BleedBuildup, OldBleedBuildup);
+    PublishReplicated(GetBleedBuildupAttribute(), BleedBuildup, OldBleedBuildup);
 }
 
 void UMythicAttributeSet_Defense::OnRep_PoisonBuildup(const FGameplayAttributeData &OldPoisonBuildup) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, PoisonBuildup, OldPoisonBuildup);
+    PublishReplicated(GetPoisonBuildupAttribute(), PoisonBuildup, OldPoisonBuildup);
 }
 
 void UMythicAttributeSet_Defense::OnRep_DecreasedDamageFromEnemiesUnderStatusEffects(
     const FGameplayAttributeData &OldDecreasedDamageFromEnemiesUnderStatusEffects) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, DecreasedDamageFromEnemiesUnderStatusEffects,
-                                OldDecreasedDamageFromEnemiesUnderStatusEffects);
+    PublishReplicated(GetDecreasedDamageFromEnemiesUnderStatusEffectsAttribute(), DecreasedDamageFromEnemiesUnderStatusEffects, OldDecreasedDamageFromEnemiesUnderStatusEffects);
 }
 
 void UMythicAttributeSet_Defense::OnRep_HealthRegenRate(const FGameplayAttributeData &OldHealthRegenRate) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, HealthRegenRate, OldHealthRegenRate);
+    PublishReplicated(GetHealthRegenRateAttribute(), HealthRegenRate, OldHealthRegenRate);
 }
 
 void UMythicAttributeSet_Defense::OnRep_MaxShield(const FGameplayAttributeData &OldMaxShield) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, MaxShield, OldMaxShield);
+    PublishReplicated(GetMaxShieldAttribute(), MaxShield, OldMaxShield);
 }
 
 void UMythicAttributeSet_Defense::OnRep_ShieldRegenRate(const FGameplayAttributeData &OldShieldRegenRate) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, ShieldRegenRate, OldShieldRegenRate);
+    PublishReplicated(GetShieldRegenRateAttribute(), ShieldRegenRate, OldShieldRegenRate);
 }
 
 void UMythicAttributeSet_Defense::OnRep_LifePerHit(const FGameplayAttributeData &OldLifePerHit) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, LifePerHit, OldLifePerHit);
+    PublishReplicated(GetLifePerHitAttribute(), LifePerHit, OldLifePerHit);
 }
 
 void UMythicAttributeSet_Defense::OnRep_LifePerKill(const FGameplayAttributeData &OldLifePerKill) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, LifePerKill, OldLifePerKill);
+    PublishReplicated(GetLifePerKillAttribute(), LifePerKill, OldLifePerKill);
 }
 
 void UMythicAttributeSet_Defense::OnRep_IncomingDamageMultiplier(const FGameplayAttributeData &OldIncomingDamageMultiplier) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, IncomingDamageMultiplier, OldIncomingDamageMultiplier);
+    PublishReplicated(GetIncomingDamageMultiplierAttribute(), IncomingDamageMultiplier, OldIncomingDamageMultiplier);
 }
 
 void UMythicAttributeSet_Defense::OnRep_FallDamageTaken(const FGameplayAttributeData &OldFallDamageTaken) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, FallDamageTaken, OldFallDamageTaken);
+    PublishReplicated(GetFallDamageTakenAttribute(), FallDamageTaken, OldFallDamageTaken);
 }
 
 void UMythicAttributeSet_Defense::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
@@ -535,7 +520,8 @@ void UMythicAttributeSet_Defense::ResetCcAndBuildupState() {
     if (!ASC || !ASC->IsOwnerActorAuthoritative()) {
         return;
     }
-    ClearControl(*ASC);
+    CcHardTrackStates.Reset();
+    FMythicVitalSchedule::Drop(GetWorld(), ControlImmunity);
     PublishMeters({});
     SetShield(0.f);
 }

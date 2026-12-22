@@ -110,10 +110,13 @@ const float *FMythicGameplayEffectContext::FindHitBase(const FGameplayEffectAttr
 
 bool FMythicGameplayEffectContext::Evaluate(const FGameplayEffectCustomExecutionParameters &Execution,
         const FGameplayEffectAttributeCaptureDefinition &Capture, const FAggregatorEvaluateParameters &Evaluation, float &Value) const {
-    if (const float *Base = FindHitBase(Capture)) {
-        return Execution.AttemptCalculateCapturedAttributeMagnitudeWithBase(Capture, Evaluation, *Base, Value);
-    }
-    return Execution.AttemptCalculateCapturedAttributeMagnitude(Capture, Evaluation, Value);
+    const auto TagsOf = [](const FGameplayTagContainer *Tags) -> const FGameplayTagContainer & {
+        return Tags ? *Tags : FGameplayTagContainer::EmptyContainer;
+    };
+    auto *System = Capture.AttributeSource == EGameplayEffectAttributeCaptureSource::Source
+        ? Execution.GetSourceAbilitySystemComponent() : Execution.GetTargetAbilitySystemComponent();
+    return System && UMythicAttributeSet::ReadCombatStat(*System, Capture.AttributeToCapture,
+        TagsOf(Evaluation.SourceTags), TagsOf(Evaluation.TargetTags), Value, FindHitBase(Capture));
 }
 
 bool FMythicGameplayEffectContext::ReadSource(UAbilitySystemComponent &Source, const FGameplayAttribute &Attribute,

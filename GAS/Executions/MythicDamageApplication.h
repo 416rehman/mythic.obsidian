@@ -97,7 +97,7 @@ public:
         const MythicMassCombat::FReceipt &Attacker, MythicMassCombat::FReceipt &Out);
     static void ApplyLanding(class AMythicCharacter &Body, float Speed);
     static void ApplyWorldBoundary(AActor &Body, float Health);
-    static bool CaptureStatusDefense(const FGameplayEffectSpec &Spec, const UAbilitySystemComponent &Target,
+    static bool CaptureStatusDefense(const FGameplayEffectSpec &Spec, UAbilitySystemComponent &Target,
                                      FMythicStatusSpill &Group);
     static bool ExecuteTargetDamage(const FGameplayEffectSpec &Spec, UAbilitySystemComponent *Target,
         FGameplayTag Magnitude, FGameplayEffectCustomExecutionOutput *Output);
@@ -130,8 +130,7 @@ private:
     static bool DeliverDamage(UAbilitySystemComponent &Target, const FMythicDamageInput &Input, float Shield,
         const FMythicDamagePayment &Payment, TFunctionRef<bool()> StillAllowed);
     static bool ExecuteMassStrike(UAbilitySystemComponent &Target, const FMythicDamageInput &Input,
-        FMythicGameplayEffectContext &Context, const FGameplayEffectCustomExecutionParameters *Params,
-        FGameplayEffectCustomExecutionOutput *Output);
+        FMythicGameplayEffectContext &Context, FGameplayEffectCustomExecutionOutput *Output);
     TArray<FGameplayEffectAttributeCaptureDefinition> IncreasedComposeCaptures;
     TArray<FGameplayEffectAttributeCaptureDefinition> MoreComposeCaptures;
 };

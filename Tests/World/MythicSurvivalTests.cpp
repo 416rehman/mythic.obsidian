@@ -9,6 +9,7 @@
 #include "GAS/Effects/MythicRestoreCondition.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "Misc/ScopeExit.h"
+#include "Tests/GAS/MythicHeldEffects.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -42,9 +43,7 @@ bool FMythicSurvivalRatesTest::RunTest(const FString &) {
         && Set->GetNourishmentDecayRate() == Values.NourishmentDecayPerSecond && Set->GetHydrationDecayRate() == Values.HydrationDecayPerSecond)) return false;
 
     const auto Active = [&](const TSoftClassPtr<UGameplayEffect> &Effect) {
-        FGameplayEffectQuery Query;
-        Query.EffectDefinition = Effect.Get();
-        return Effect.IsValid() && ASC->GetActiveEffects(Query).Num() == 1;
+        return CountHeldEffects(*ASC, Effect.Get()) == 1 && CountEngineEffects(*ASC, Effect.Get()) == 0;
     };
     if (!TestTrue(TEXT("full nourishment applies the shipped Well Fed effect"), Active(Values.SurvivalWellFedEffect))) return false;
     const float FedRegen = Utility->GetStaminaRegenRate();

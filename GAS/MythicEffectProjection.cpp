@@ -2,6 +2,8 @@
 
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicMMC_StatContribution.h"
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicTags_GAS.h"
@@ -252,6 +254,56 @@ FText UnsupportedModifier(const FGameplayModifierInfo& Mod) {
     }
     if (!Mod.SourceTags.IsEmpty() || !Mod.TargetTags.IsEmpty()) return LOCTEXT("Tags", "Review modifier tag requirements.");
     return {};
+}
+
+FText UnsupportedAmount(const FGameplayModifierInfo& Mod) {
+    const auto Error = UnsupportedModifier(Mod);
+    if (!Error.IsEmpty()) return Error;
+    float Value = 0.f;
+    return Mod.ModifierMagnitude.GetStaticMagnitudeIfPossible(1.f, Value) && FMath::IsFinite(Value) ? FText::GetEmpty()
+        : LOCTEXT("Amount", "Set its magnitude to a Scalable Float with a number or a curve by level.");
+}
+
+FText UnsupportedAdditions(const UGameplayEffect& Effect) {
+    for (int32 I = 0; I < Effect.Modifiers.Num(); ++I) {
+        const auto& Mod = Effect.Modifiers[I];
+        auto Error = UnsupportedAmount(Mod);
+        if (Error.IsEmpty() && Mod.ModifierOp != EGameplayModOp::AddBase) {
+            Error = LOCTEXT("Addition", "Set its operation to Add (Base), so recovery can be planned while the character is away.");
+        } else if (Error.IsEmpty() && Mod.Attribute.GetAttributeSetClass()->IsChildOf(UMythicAttributeSet_Survival::StaticClass())) {
+            Error = LOCTEXT("Gauge", "Choose a stat other than food, water, warmth or wetness.");
+        }
+        if (!Error.IsEmpty()) {
+            return FText::Format(LOCTEXT("ModifierEntry", "Modifier {0} ({1}): {2}"), I, FText::FromString(Mod.Attribute.GetName()), Error);
+        }
+    }
+    return {};
+}
+
+FText UnsupportedExposure(const UGameplayEffect& Effect) {
+    if (Effect.DurationPolicy != EGameplayEffectDurationType::HasDuration || Effect.Period.GetValueAtLevel(1.f) != 0.f
+        || Effect.DurationMagnitude.GetSetByCallerFloat().DataTag != GAS_SETBYCALLER_STATUS_DURATION) {
+        return LOCTEXT("ExposureTime", "Give it a duration set by caller with SetByCaller.Status.Duration and no period.");
+    }
+    if (Effect.GetStackingType() != EGameplayEffectStackingType::AggregateByTarget || Effect.GetStackLimitCount() != 1) {
+        return LOCTEXT("ExposureStack", "Set stacking to Aggregate by Target with a limit of 1.");
+    }
+    FMassEffectSpec Grant;
+    const auto Error = UnsupportedBehavior(Effect, &Grant);
+    if (!Error.IsEmpty()) return Error;
+    if (!Grant.Target.IsEmpty() || !Grant.Ongoing.IsEmpty() || !Grant.RemoveWhen.IsEmpty()) {
+        return LOCTEXT("ExposureTags", "Clear its tag requirements. The hazard decides who is exposed.");
+    }
+    return UnsupportedAdditions(Effect);
+}
+
+FText UnsupportedNeed(const UGameplayEffect& Effect) {
+    if (Effect.DurationPolicy != EGameplayEffectDurationType::Infinite || Effect.Period.GetValueAtLevel(1.f) != 0.f
+        || Effect.GetStackingType() != EGameplayEffectStackingType::None) {
+        return LOCTEXT("NeedTime", "Make it infinite with no period or stacking. It ends when the need recovers.");
+    }
+    const auto Error = UnsupportedBehavior(Effect);
+    return Error.IsEmpty() ? UnsupportedAdditions(Effect) : Error;
 }
 
 bool Contribution(float& Factor, TConstArrayView<float> Args, TConstArrayView<float> Params) {

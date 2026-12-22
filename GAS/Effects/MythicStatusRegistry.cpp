@@ -124,17 +124,18 @@ void UMythicStatusRegistry::IndexSurvivalEffects() {
         Row.Name = Name;
         Row.TermTag = Term;
         const auto *Effect = Row.Effect.GetDefaultObject();
-        if (!ensureMsgf(Effect && Effect->DurationPolicy == EGameplayEffectDurationType::Infinite
-            && Effect->Period.GetValueAtLevel(1.f) == 0.f && Effect->Executions.IsEmpty() && Effect->GetGrantedTags().IsEmpty(),
-            TEXT("A survival state needs a persistent modifier-only effect: %s"), *Soft.ToString())) return;
+        if (!Effect) {
+            // The player still sees and learns a state that changes no stats.
+            if (Soft.IsNull()) SurvivalEffects.Add(MoveTemp(Row));
+            else UE_LOG(Myth, Error, TEXT("StatusRegistry: survival effect %s failed to load."), *Soft.ToString());
+            return;
+        }
+        const auto Problem = MythicEffectTranslation::UnsupportedNeed(*Effect);
+        if (!ensureMsgf(Problem.IsEmpty(), TEXT("%s: %s"), *Soft.ToString(), *Problem.ToString())) return;
 
         for (const auto &Modifier : Effect->Modifiers) {
             float Value = 0.f;
-            if (!ensureMsgf(Modifier.ModifierOp == EGameplayModOp::Additive
-                && Modifier.EvaluationChannelSettings.GetEvaluationChannel() == EGameplayModEvaluationChannel::Channel0
-                && Modifier.SourceTags.IsEmpty() && Modifier.TargetTags.IsEmpty()
-                && Modifier.ModifierMagnitude.GetStaticMagnitudeIfPossible(1.f, Value) && FMath::IsFinite(Value),
-                TEXT("A survival state needs unconditional AddBase modifiers: %s"), *Soft.ToString())) return;
+            Modifier.ModifierMagnitude.GetStaticMagnitudeIfPossible(1.f, Value);
             if (Modifier.Attribute == UMythicAttributeSet_Defense::GetHealthRegenRateAttribute()) Row.HealthRegen += Value;
             if (Modifier.Attribute == UMythicAttributeSet_Utility::GetStaminaRegenRateAttribute()) Row.StaminaRegen += Value;
         }
@@ -200,8 +201,11 @@ bool IsDamagePulse(const UGameplayEffect &Effect) {
 }
 
 UMythicStatusRegistry::EStatusDelivery UMythicStatusRegistry::Classify(const UGameplayEffect &Effect) {
-    if (!Effect.Modifiers.IsEmpty() || !Effect.GameplayCues.IsEmpty()) return EStatusDelivery::Engine;
     const bool bPulse = IsDamagePulse(Effect);
+    if ((bPulse && !Effect.Modifiers.IsEmpty()) || !Effect.GameplayCues.IsEmpty()
+        || Effect.Modifiers.ContainsByPredicate([](const auto &Mod) {
+               return !MythicEffectTranslation::UnsupportedAmount(Mod).IsEmpty();
+           })) return EStatusDelivery::Engine;
     if (bPulse) {
         const auto &Execution = Effect.Executions[0];
         if (!Execution.CalculationModifiers.IsEmpty() || !Execution.ConditionalGameplayEffects.IsEmpty()
@@ -909,7 +913,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     auto *StatusTarget = Cast<UMythicAbilitySystemComponent>(TargetASC);
     TSharedPtr<FMythicVitalSchedule> Native;
     FGameplayEffectSpecHandle Active;
-    if (StatusTarget && !bExposure && TargetWorld && TargetWorld->GetGameInstance()) {
+    if (StatusTarget && TargetWorld && TargetWorld->GetGameInstance()) {
         const auto *Registry = TargetWorld->GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
         if (Registry) Native = Registry->StatusClock(*StatusTarget, *Spec.Data);
         if (Native) {
@@ -979,7 +983,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         Defense = const_cast<UMythicAttributeSet_Defense *>(TargetASC->GetSet<UMythicAttributeSet_Defense>());
         if (!Defense) return false;
         if (const auto* Previous=Defense->CcHardTrackStates.Find(Definition->StatusType)) PreviousControl=*Previous;
-        if (!Defense->TryAdmitHardCrowdControl(Definition->StatusType,Instigator,Causer)) return false;
+        if (!Defense->TryAdmitHardCrowdControl(Definition->StatusType)) return false;
     }
     const auto *SelectedReaction = Definition->SelectReaction(TargetASC->GetOwnedGameplayTags());
     auto *Recipient = TargetASC->GetAvatarActor();

@@ -153,6 +153,8 @@ void AMythicCharacter_Player::InitializeASC() {
     }
     if (LifeComponent && !LifeComponent->IsInitialized()) LifeComponent->InitializeWithAbilitySystem(ASC_Ref);
     if (HasAuthority()) {
+        // Saved effects resume on the character's Mass record, so the record comes first.
+        TryActivateEntityPresentation();
         auto *Game = GetGameInstance();
         const auto *Saves = Game ? Game->GetSubsystem<UMythicSaveGameSubsystem>() : nullptr;
         if (State && Saves && Saves->IsCharacterLoadedBy(State->GetPersistentCharacterId(), State)) {

@@ -286,19 +286,7 @@ struct FProfile {
 
     bool BindExposure(const UMythicStatusEffectDefinition &Definition, TArray<FModifierRule> &Rules) {
         const auto *Effect = Definition.EffectToApply.GetDefaultObject();
-        FMassEffectSpec Grant;
-        if (!Effect || Effect->DurationPolicy != EGameplayEffectDurationType::HasDuration
-            || Effect->GetStackingType() != EGameplayEffectStackingType::AggregateByTarget
-            || Effect->GetStackLimitCount() != 1 || Effect->Period.GetValueAtLevel(1.f) != 0.f
-            || Effect->DurationMagnitude.GetSetByCallerFloat().DataTag != GAS_SETBYCALLER_STATUS_DURATION
-            || !UnsupportedBehavior(*Effect, &Grant).IsEmpty() || !Grant.Target.IsEmpty()
-            || !Grant.Ongoing.IsEmpty() || !Grant.RemoveWhen.IsEmpty()) return false;
-        for (const auto &Mod : Effect->Modifiers) {
-            float Value;
-            if (Mod.ModifierOp != EGameplayModOp::Additive || !UnsupportedModifier(Mod).IsEmpty()
-                || Mod.Attribute.GetAttributeSetClass()->IsChildOf(UMythicAttributeSet_Survival::StaticClass())
-                || !Mod.ModifierMagnitude.GetStaticMagnitudeIfPossible(1.f, Value) || !FMath::IsFinite(Value)) return false;
-        }
+        if (!Effect || !UnsupportedExposure(*Effect).IsEmpty()) return false;
         const auto Id = FGuid::NewDeterministicGuid(Effect->GetPathName());
         Exposures.Add({Definition.StatusType, Effect->Modifiers, Inputs.Num()});
         for (int32 I = 0; I < Effect->Modifiers.Num(); ++I) {
@@ -434,16 +422,15 @@ struct FProfile {
         Inputs.SetNum(Rules.Num());
         Survival = Registry->GetSurvivalEffects();
         for (const auto &Row : Survival) {
-            const auto *Effect = Row.Effect.GetDefaultObject();
-            if (!Row.Bit || (Supported & Row.Bit) || !Effect || !UnsupportedBehavior(*Effect).IsEmpty()
-                || Effect->DurationPolicy != EGameplayEffectDurationType::Infinite || Effect->Period.GetValueAtLevel(1.f) != 0.f) return false;
+            if (!Row.Bit || (Supported & Row.Bit)) return false;
             Supported |= Row.Bit;
+            const auto *Effect = Row.Effect.GetDefaultObject();
+            if (!Effect) continue;
             const auto Id = FGuid::NewDeterministicGuid(Effect->GetPathName());
             for (int32 I = 0; I < Effect->Modifiers.Num(); ++I) {
                 const auto &Mod = Effect->Modifiers[I];
                 float Value = 0.f;
-                if (Mod.ModifierOp != EGameplayModOp::Additive || !UnsupportedModifier(Mod).IsEmpty()
-                    || !Mod.ModifierMagnitude.GetStaticMagnitudeIfPossible(1.f, Value) || !FMath::IsFinite(Value)) return false;
+                if (!Mod.ModifierMagnitude.GetStaticMagnitudeIfPossible(1.f, Value)) return false;
                 Conditions.Add({Rules.Num(), Row.Bit});
                 Inputs.Add({Value});
                 Rules.Add({Id, I, Keys.AddUnique(Mod.Attribute), INDEX_NONE, 0, 0, EModifierOp::AddBase});

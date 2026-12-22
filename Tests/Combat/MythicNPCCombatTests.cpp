@@ -57,6 +57,7 @@
 #include "MassCommonFragments.h"
 #include "Tests/GAS/MythicEffectStudy.h"
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"
+#include "Tests/GAS/MythicHeldEffects.h"
 #include "Progression/Runes/MythicRuneDefinition.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicFactionStandingComponent.h"
@@ -69,6 +70,7 @@
 #include "MassNavigationProcessors.h"
 #include "MassProcessingContext.h"
 #include "Settings/MythicValuesSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Survival/SurvivalCore.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
@@ -86,6 +88,7 @@
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusGroupReservation.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
+#include "GAS/MythicAttributeProvenance.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
@@ -1744,15 +1747,18 @@ bool FMythicMassExposureTest::RunTest(const FString &) {
             const auto Sample = [&](AMythicCorpse &Expected) {
                 const auto Level = FMythicCorpseHazardRules::DiseaseSeverity(static_cast<int32>(Expected.GetDecompStage()), Config);
                 Hazards->TickHazards();
-                FGameplayEffectQuery Query;
-                Query.EffectDefinition = Disease->EffectToApply;
-                const auto Handles = ASC->GetActiveEffects(Query);
-                const auto *Active = Handles.Num() == 1 ? ASC->GetActiveGameplayEffect(Handles[0]) : nullptr;
+                TArray<FMythicPlayerEffect> Held;
+                if (const auto Effects = FMythicVitalSchedule::ForStatus(*ASC)) {
+                    Effects->VisitEffects(*ASC, [&](const FMythicPlayerEffect &Effect) {
+                        if (Effect.Definition == Disease->EffectToApply.GetDefaultObject()) Held.Add(Effect);
+                    });
+                }
+                const auto *Active = Held.Num() == 1 && !CountEngineEffects(*ASC, Disease->EffectToApply) ? &Held[0] : nullptr;
                 const auto Saved = Fixture->Read(Entity);
                 AddInfo(FString::Printf(TEXT("Exposure severity %.2f, player %.2f, NPC groups %d, healing %.3f, actors %d"),
-                    Level, Active ? Active->Spec.GetLevel() : 0.f, Saved.Statuses.Num(), Saved.Health.PerSecond, Living.NumHusks()));
-                if (!TestTrue(TEXT("One player penalty from the strongest nearby source"), Active && Active->Spec.GetLevel() == Level
-                    && Active->Spec.GetContext().GetEffectCauser() == &Expected)
+                    Level, Active ? Active->Level : 0.f, Saved.Statuses.Num(), Saved.Health.PerSecond, Living.NumHusks()));
+                if (!TestTrue(TEXT("One player penalty from the strongest nearby source"), Active && Active->Level == Level
+                    && Active->Context.GetEffectCauser() == &Expected)
                     || !TestEqual(TEXT("One Mass penalty in the overlapping fields"), Saved.Statuses.Num(), 1)) return false;
                 const auto &Group = Saved.Statuses[0];
                 return TestTrue(TEXT("The world owns one renewable status without a combat actor"), Group.bWorldSource
@@ -2211,6 +2217,7 @@ bool FMythicNPCCommittedVitalityTest::RunTest(const FString &Parameters) {
     if (!Clock || !Life || Living->ClaimHit(Entity, NPC->GetEntityId()) != NPC) return false;
     Clock->SetPaused(true);
     const float Start = UMythicEntityPresentationComponent::DequantizePublicHealthFraction(View->Frame.Vitality / 2);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetHealthRegenRateAttribute(), MaximumHealth * Start);
     UMythicAttributeSet_Life::SeedHealth(*ASC, MaximumHealth * Start);
     const float Rate = Life->GetHealthSample().PerSecond;
     if (!TestTrue(TEXT("The wounded guard regenerates"), Rate > 0.f)) return false;
@@ -2594,20 +2601,17 @@ bool FMythicSurvivalCombatTest::RunTest(const FString &) {
     const FSurvivalThresholds Thresholds(Values);
     if (!Clock || !Values.bSurvivalNeedsEnabled) return false;
     Clock->SetPaused(true);
-    const auto Entity = Fixture.Create(MythicTestIdentity::GuardRole());
-    auto *Body = Fixture.Host(Entity);
-    if (!Body) return false;
-    auto *ASC = CastChecked<UMythicAbilitySystemComponent>(Body->GetAbilitySystemComponent());
+    if (!Fixture.SpawnPlayer()) return false;
+    auto *ASC = Fixture.Player->GetMythicAbilitySystemComponent();
     const auto Count = [&](const TSoftClassPtr<UGameplayEffect> &Effect) {
-        FGameplayEffectQuery Query;
-        Query.EffectDefinition = Effect.Get();
-        return Effect.IsValid() ? ASC->GetActiveEffects(Query).Num() : INDEX_NONE;
+        return CountEngineEffects(*ASC, Effect.Get()) ? INDEX_NONE : CountHeldEffects(*ASC, Effect.Get());
     };
     const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
     const auto *Offense = ASC->GetSet<UMythicAttributeSet_Offense>();
-    auto *Vitals = UMythicLifeComponent::FindHealthComponent(Body);
-    if (!TestTrue(TEXT("the prepared NPC has the shipped Well Fed modifier once"),
-            Utility && Offense && Vitals && Count(Values.SurvivalWellFedEffect) == 1
+    const auto *Life = ASC->GetSet<UMythicAttributeSet_Life>();
+    auto *Vitals = UMythicLifeComponent::FindHealthComponent(Fixture.Pawn);
+    if (!TestTrue(TEXT("a player joins Mass with the shipped Well Fed effect once"),
+            Utility && Offense && Life && Vitals && Count(Values.SurvivalWellFedEffect) == 1
             && Vitals->TrySpendStamina(Vitals->GetCurrentStamina() / 2.f))) return false;
 
     const float Speed = Offense->GetAttackSpeed();
@@ -2625,52 +2629,150 @@ bool FMythicSurvivalCombatTest::RunTest(const FString &) {
         Step > 0.f && Meal.Stamina.Read(Elapsed, Utility->GetMaxStamina()) < Utility->GetMaxStamina()
         && Meal.Restore(*ASC) && Count(Values.SurvivalWellFedEffect) == 1)) return false;
 
-    if (!Fixture.Release(Entity)) return false;
-    const auto Saved = Fixture.Read(Entity);
-    if (!TestTrue(TEXT("the Mass spill retains the two upcoming changes to recovery"),
+    FMythicCondition Saved;
+    if (!Saved.Capture(*ASC) || !TestTrue(TEXT("the saved condition retains the two upcoming changes to recovery"),
         Saved.Recovery.Changes.Num() >= 2 && Saved.Recovery.Changes[0].At > 0. && Saved.Recovery.Changes[1].At < Elapsed)) return false;
-    Body = Fixture.Host(Entity);
-    if (!Body) return false;
-    ASC = CastChecked<UMythicAbilitySystemComponent>(Body->GetAbilitySystemComponent());
-    if (!TestEqual(TEXT("Well Fed survives a reborrow inside the hysteresis band"), Count(Values.SurvivalWellFedEffect), 1)) return false;
+    Fixture.Pawn->GetEntityPresentationComponent_Implementation()->AuthorityDeactivateEmbodiment();
+    if (!TestTrue(TEXT("leaving Mass ends the effect"), !UMythicAbilitySystemComponent::PlayerStats(*ASC)
+        && Offense->GetAttackSpeed() == Speed && Count(Values.SurvivalWellFedEffect) == 0)) return false;
+    Fixture.Controller->UnPossess();
+    Fixture.Controller->Possess(Fixture.Pawn);
+    if (!TestTrue(TEXT("Well Fed survives a new body inside the hysteresis band"),
+        Saved.Restore(*ASC) && Count(Values.SurvivalWellFedEffect) == 1)) return false;
 
     Clock->Restore(Saved.WrittenAt + Elapsed);
-    if (!TestFalse(TEXT("release waits for the queued nutritional changes"), Fixture.Release(Entity))) return false;
     Fixture.World->Tick(LEVELTICK_All, 0.f);
     Clock->SetPaused(true);
-    const auto *ActiveUtility = ASC->GetSet<UMythicAttributeSet_Utility>();
-    const auto *ActiveOffense = ASC->GetSet<UMythicAttributeSet_Offense>();
-    const float ActiveHealth = ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
+    const float ActiveHealth = Life->GetHealth();
     const float ActiveStamina = Vitals->GetCurrentStamina();
-    const float Slower = ActiveOffense->GetAttackSpeed();
-    if (!TestTrue(TEXT("water and food cross on Clock and the real penalties reach the NPC"),
+    const float Slower = Offense->GetAttackSpeed();
+    if (!TestTrue(TEXT("water and food cross on Clock and the real penalties reach the player"),
         Count(Values.SurvivalWellFedEffect) == 0 && Count(Values.SurvivalDehydratedEffect) == 1 && Slower < Speed
-        && ActiveStamina < Saved.Stamina.Read(Elapsed, ActiveUtility->GetMaxStamina()))) return false;
+        && ActiveStamina < Saved.Stamina.Read(Elapsed, Utility->GetMaxStamina()))) return false;
 
-    // Reuse the original snapshot on the same individual to compare a late Clock dispatch with no body at all.
+    // Reuse the saved condition on the same character to compare a late Clock dispatch with no body at all.
     if (!Saved.Restore(*ASC)) return false;
-    TestEqual(TEXT("health recovery matches the bodiless integral"), ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(),
-        ActiveHealth, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("health recovery matches the bodiless integral"), Life->GetHealth(), ActiveHealth, UE_KINDA_SMALL_NUMBER);
     TestEqual(TEXT("stamina recovery matches the bodiless integral"), Vitals->GetCurrentStamina(), ActiveStamina, UE_KINDA_SMALL_NUMBER);
-    TestEqual(TEXT("restoring cannot double the attack-speed penalty"), ActiveOffense->GetAttackSpeed(), Slower);
+    TestEqual(TEXT("restoring cannot double the attack-speed penalty"), Offense->GetAttackSpeed(), Slower);
     TestEqual(TEXT("only one effect owns the penalty"), Count(Values.SurvivalDehydratedEffect), 1);
 
-    const auto *Starving = Values.SurvivalStarvingEffect.Get();
+    const TSubclassOf<UGameplayEffect> Starving = Values.SurvivalStarvingEffect.Get();
     if (!Starving) return false;
-    const auto Independent = ASC->ApplyGameplayEffectToSelf(Starving->GetDefaultObject<UGameplayEffect>(), 1.f, ASC->MakeEffectContext());
-    const float Weaker = ActiveOffense->GetOutgoingDamageMultiplier();
+    const auto Independent = ASC->ApplyGameplayEffectToSelf(Starving.GetDefaultObject(), 1.f, ASC->MakeEffectContext());
+    const float Weaker = Offense->GetOutgoingDamageMultiplier();
     const auto Feed = [&](float Food) {
         auto Levels = ASC->GetSet<UMythicAttributeSet_Survival>()->GetLevels();
         Levels.Nourishment = Food;
         return Vitals->CommitNeeds(Levels);
     };
     if (!Independent.IsValid() || !Feed(0.f)) return false;
-    TestEqual(TEXT("a matching independent effect is not applied twice"), Count(Values.SurvivalStarvingEffect), 1);
-    TestEqual(TEXT("independent damage contribution is unchanged"), ActiveOffense->GetOutgoingDamageMultiplier(), Weaker);
+    TestEqual(TEXT("a matching independent effect is not applied twice"), CountHeldEffects(*ASC, Starving), 0);
+    TestEqual(TEXT("independent damage contribution is unchanged"), Offense->GetOutgoingDamageMultiplier(), Weaker);
     if (!Feed(Needs.MaxNourishment)) return false;
     TestNotNull(TEXT("a meal never removes another source's effect"), ASC->GetActiveGameplayEffect(Independent));
     if (!ASC->RemoveActiveGameplayEffect(Independent)) return false;
-    TestTrue(TEXT("the authored penalty modifies the actual combat multiplier"), ActiveOffense->GetOutgoingDamageMultiplier() > Weaker);
+    const float Fed = Offense->GetOutgoingDamageMultiplier();
+    TestTrue(TEXT("the authored penalty modifies the actual combat multiplier"), Fed > Weaker);
+    TestTrue(TEXT("hunger alone applies the same penalty"), Feed(0.f) && Count(Values.SurvivalStarvingEffect) == 1
+        && Offense->GetOutgoingDamageMultiplier() == Weaker);
+    TestTrue(TEXT("eating restores the number"), Feed(Needs.MaxNourishment) && Offense->GetOutgoingDamageMultiplier() == Fed);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPlayerEffectStatsTest, "Mythic.GAS.PlayerEffects.MassOwnsStatChanges",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicPlayerEffectStatsTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this)) return false;
+    auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    const auto *Disease = Registry ? Registry->FindStatus(GetDefault<UMythicWorldSimulationSettings>()->DiseaseStatus) : nullptr;
+    if (!Clock || !Disease || !Fixture.SpawnPlayer()) return false;
+    Clock->SetPaused(true);
+    auto *ASC = Fixture.Player->GetMythicAbilitySystemComponent();
+    const auto &Config = GetDefault<UMythicWorldSimulationSettings>()->CorpseHazards;
+    // Out of its own reach, so only this test exposes the player.
+    auto *Corpse = Fixture.World->SpawnActor<AMythicCorpse>(FVector::ForwardVector * Config.DiseaseRadius * 2.f, FRotator::ZeroRotator);
+    const auto &Power = UMythicAttributeSet_Offense::GetPowerAttribute();
+    const auto &Regen = UMythicAttributeSet_Defense::GetHealthRegenRateAttribute();
+    const auto Read = [&](const FGameplayAttribute &Attribute) { return ASC->GetNumericAttribute(Attribute); };
+    // Leave room under Power for the worst authored severity.
+    float Drain = 0.f;
+    const float Severity = FMythicCorpseHazardRules::DiseaseSeverity(FMythicCorpseHazardRules::MaxStageInt, Config);
+    const auto *Effect = Disease->EffectToApply.GetDefaultObject();
+    const auto *Weakness = Effect->Modifiers.FindByPredicate([&](const auto &Mod) { return Mod.Attribute == Power; });
+    if (!TestTrue(TEXT("Disease takes Power"), Corpse && Weakness
+        && Weakness->ModifierMagnitude.GetStaticMagnitudeIfPossible(Severity, Drain) && Drain < 0.f)) return false;
+    ASC->SetNumericAttributeBase(Power, Read(Power) - Drain * 2.f);
+    ASC->SetNumericAttributeBase(Regen, 100.f);
+    const float Before[] = {Read(Power), Read(Regen)};
+
+    const double Duration = GetDefault<UMythicCombatSettings>()->MinStatusDurationSeconds;
+    const double Applied = Clock->GetWorldTime();
+    if (!TestTrue(TEXT("a corpse exposes the player"), Registry->ApplyWorldExposure(*ASC, Disease, *Corpse, Severity, Duration)
+        && CountHeldEffects(*ASC, Disease->EffectToApply) == 1)) return false;
+    TestEqual(TEXT("the engine holds no copy"), CountEngineEffects(*ASC, Disease->EffectToApply), 0);
+    TestEqual(TEXT("Power drops by the authored amount"), Read(Power), Before[0] + Drain, UE_KINDA_SMALL_NUMBER);
+    TestTrue(TEXT("the player heals slower"), Read(Regen) < Before[1]);
+    TestEqual(TEXT("the base stays free of the effect"), ASC->GetNumericAttributeBase(Power), Before[0]);
+    float Resolved = 0.f;
+    TestTrue(TEXT("a hit reads the same Power"), UMythicAttributeSet::ReadCombatStat(*ASC, Power, {}, {}, Resolved) && Resolved == Read(Power));
+
+    FMythicAttributeBreakdown Breakdown;
+    if (!TestTrue(TEXT("the stat explains itself"), ASC->ReadAttribute(Power, Breakdown))) return false;
+    const auto *Term = Breakdown.Terms.FindByPredicate([&](const auto &Row) { return Row.Definition == Effect; });
+    TestTrue(TEXT("the breakdown names Disease, its amount and its time left"), Term && Term->bCounts && Term->Magnitude == Drain
+        && Term->Level == Severity && Term->ModifierIndex == int32(Weakness - Effect->Modifiers.GetData())
+        && Term->TimeRemaining > 0.f && Term->TimeRemaining <= Duration && Term->Context.GetEffectCauser() == Corpse);
+    TestTrue(TEXT("the listed terms add up to the live value"), Breakdown.Base == Before[0] && Breakdown.Evaluated == Read(Power)
+        && Breakdown.Stored == Read(Power));
+
+    ASC->SetNumericAttributeBase(Power, Before[0] + 1.f);
+    TestEqual(TEXT("new gear stacks with the penalty"), Read(Power), Before[0] + 1.f + Drain, UE_KINDA_SMALL_NUMBER);
+    ASC->SetNumericAttributeBase(Power, Before[0]);
+
+    // The number a client shows is the server's. The client holds no effect to work it out from.
+    const float Sick = Read(Power);
+    Fixture.Player->SetRole(ROLE_AutonomousProxy);
+    ASC->CacheIsNetSimulated();
+    ASC->SetNumericAttributeBase(Power, Before[0]);
+    TestEqual(TEXT("a client keeps the server's number"), Read(Power), Sick);
+    TestTrue(TEXT("a client's breakdown shows that number"), ASC->ReadAttribute(Power, Breakdown) && Breakdown.Stored == Sick);
+    Fixture.Player->SetRole(ROLE_Authority);
+    ASC->CacheIsNetSimulated();
+
+    Clock->Restore(Applied + Duration * 2.);
+    Fixture.World->Tick(LEVELTICK_All, 0.f);
+    Clock->SetPaused(true);
+    TestEqual(TEXT("the penalty ends on time"), CountHeldEffects(*ASC, Disease->EffectToApply), 0);
+    TestEqual(TEXT("Power returns"), Read(Power), Before[0]);
+    TestEqual(TEXT("healing returns"), Read(Regen), Before[1]);
+
+    const auto Derivation = LoadClass<UGameplayEffect>(nullptr, TEXT("/Game/Mythic/GAS/Derivation/GE_StatDerivation.GE_StatDerivation_C"));
+    const auto Schedule = FMythicVitalSchedule::ForStatus(*ASC, true);
+    if (!Derivation || !Schedule || !ASC->ApplyGameplayEffectToSelf(Derivation->GetDefaultObject<UGameplayEffect>(), 1.f,
+            ASC->MakeEffectContext()).IsValid()) return false;
+    const auto &Strength = UMythicAttributeSet_Defense::GetStrengthAttribute();
+    const auto &MaxHealth = UMythicAttributeSet_Life::GetMaxHealthAttribute();
+    ASC->SetNumericAttributeBase(Strength, 20.f);
+    auto *Frailty = NewObject<UGameplayEffect>(GetTransientPackage());
+    Frailty->DurationPolicy = EGameplayEffectDurationType::Infinite;
+    auto &Mod = Frailty->Modifiers.AddDefaulted_GetRef();
+    Mod.Attribute = Strength;
+    Mod.ModifierOp = EGameplayModOp::AddBase;
+    Mod.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(-Read(Strength) / 2.f));
+    const float Hale[] = {Read(Strength), Read(MaxHealth)};
+    auto Held = Schedule->Hold(*ASC, *Frailty);
+    TestEqual(TEXT("Strength drops by half"), Read(Strength), Hale[0] / 2.f);
+    TestTrue(TEXT("Max Health derived from Strength follows it"), Read(MaxHealth) < Hale[1]);
+    FMythicVitalSchedule::Drop(Fixture.World, Held);
+    TestTrue(TEXT("both return together"), !Held.IsValid() && Read(Strength) == Hale[0] && Read(MaxHealth) == Hale[1]);
+
+    if (!Registry->ApplyWorldExposure(*ASC, Disease, *Corpse, Severity, Duration) || Read(Power) == Before[0]) return false;
+    Fixture.Pawn->GetEntityPresentationComponent_Implementation()->AuthorityDeactivateEmbodiment();
+    TestEqual(TEXT("a player who leaves Mass leaves its changes behind"), Read(Power), Before[0]);
     return true;
 }
 
@@ -3516,9 +3618,9 @@ bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("The status library declares two hard controls"),
         ControlState && Freeze && Stun && Freeze->bHardCrowdControl && Stun->bHardCrowdControl)) return false;
     const auto Controls = FMythicCrowdControlRules::ConfigForTier(GetDefault<UMythicCombatSettings>()->CcEscalationByTier, INDEX_NONE);
-    if (Controls.ImmunityTriggerCount > 1 && !ControlState->TryAdmitHardCrowdControl(Freeze->StatusType, Source, Source)) return false;
+    if (Controls.ImmunityTriggerCount > 1 && !ControlState->TryAdmitHardCrowdControl(Freeze->StatusType)) return false;
     for (int32 Index = 0; Index < Controls.ImmunityTriggerCount; ++Index) {
-        const bool bAdmitted = ControlState->TryAdmitHardCrowdControl(Stun->StatusType, Source, Source);
+        const bool bAdmitted = ControlState->TryAdmitHardCrowdControl(Stun->StatusType);
         TestEqual(TEXT("The authored trigger grants immunity"), bAdmitted, Index + 1 < Controls.ImmunityTriggerCount);
     }
     FMythicCondition Before;

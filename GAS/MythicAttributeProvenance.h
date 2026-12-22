@@ -35,7 +35,7 @@ struct MYTHIC_API FMythicAttributeTerm {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     uint8 Channel = 0;
 
-    /** What the aggregator applies, stacks included. */
+    /** What the character's stat rule applies, stacks included. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     float Magnitude = 0.0f;
 
@@ -105,7 +105,7 @@ struct MYTHIC_API FMythicAttributeBreakdown {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     float Evaluated = 0.0f;
 
-    /** Evaluated after the attribute set's clamp. Matches the live current value on authority. */
+    /** Evaluated after the attribute set's clamp. A client shows the number the server sent. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     float Stored = 0.0f;
 
@@ -113,7 +113,7 @@ struct MYTHIC_API FMythicAttributeBreakdown {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     FName ClampReason;
 
-    /** Aggregator terms by channel, operation and order, then the modifiers of inhibited effects. */
+    /** Effects held on Mass, then engine effects by channel, operation and order, then the modifiers of inhibited effects. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     TArray<FMythicAttributeTerm> Terms;
 };

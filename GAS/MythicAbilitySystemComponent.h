@@ -5,6 +5,7 @@
 #include "AttributeSets/MythicAttributeSet.h"
 #include "MassAbilityResourceSample.h"
 #include "MassAbilities/Participant.h"
+#include "MassAbilities/Timeline.h"
 #include "Templates/PimplPtr.h"
 #include "Misc/Timespan.h"
 #include "Abilities/MythicAbilityWindowTypes.h"
@@ -198,6 +199,10 @@ private:
     TWeakObjectPtr<UMythicLifeComponent> VitalOwner;
     TWeakPtr<FMythicCombatStats> BoundStats;
     void SetPlayerStats(FMythicPlayerValuesFragment *Values);
+    /** Change what a live effect adds to this player's stats. Zero stacks removes it. */
+    void SetEffectModifiers(UE::MassAbilities::FEffectHandle Source, const UGameplayEffect &Effect, float Level, int32 Stacks);
+    /** Publish a stat again after its rule changed on Mass. The permanent base stays as it was. */
+    void RefreshStat(const FGameplayAttribute &Attribute);
     TWeakObjectPtr<class UMythicSurvivalComponent> PlayerSurvival;
     friend class UMythicSurvivalComponent;
     friend class UMythicAttributeSet_Survival;
@@ -212,12 +217,13 @@ private:
     bool bApplyingCondition = false;
 
     // Each status occupies one bit, even when its authored effect is absent.
-    FActiveGameplayEffectHandle SurvivalHandles[sizeof(uint8) * CHAR_BIT];
+    UE::MassAbilities::FEffectHandle SurvivalHandles[sizeof(uint8) * CHAR_BIT];
     uint8 ActiveSurvivalMask = 0;
     bool bSurvivalBound = false;
     bool bChangingSurvival = false;
     bool RefreshSurvivalStates(TOptional<uint8> Previous = {});
     void ClearSurvivalStates();
+    void DropSurvivalEffects();
     double NextNeedBoundary() const;
     bool PlanRecovery(FMythicRecovery &Out, double From, double Until,
                       TConstArrayView<FMythicStatusSpill> TimedStatuses = {});

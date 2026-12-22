@@ -9,7 +9,9 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicTags_GAS.h"
+#include "MassAbilityStatSnapshot.h"
 #include "World/Survival/MythicSurvivalComponent.h"
 #include "Settings/MythicValuesSettings.h"
 #include "World/Survival/SurvivalCore.h"
@@ -27,12 +29,11 @@ void UMythicAbilitySystemComponent::ClearSurvivalStates() {
     if (!bSurvivalBound) return;
     bSurvivalBound = false;
     ActiveSurvivalMask = 0;
-    for (auto &Handle : SurvivalHandles) {
-        if (!Handle.IsValid()) continue;
-        const auto Retiring = Handle;
-        Handle = {};
-        RemoveActiveGameplayEffect(Retiring);
-    }
+    DropSurvivalEffects();
+}
+
+void UMythicAbilitySystemComponent::DropSurvivalEffects() {
+    for (auto &Handle : SurvivalHandles) FMythicVitalSchedule::Drop(GetWorld(), Handle);
 }
 
 bool UMythicAbilitySystemComponent::RefreshSurvivalStates(TOptional<uint8> Previous) {
@@ -49,38 +50,33 @@ bool UMythicAbilitySystemComponent::RefreshSurvivalStates(TOptional<uint8> Previ
         Levels.Nourishment, Set->GetMaxNourishment(), Levels.Hydration, Set->GetMaxHydration(),
         Levels.Warmth, Set->GetMaxWarmth(), Levels.Wetness, Set->GetMaxWetness(),
         FSurvivalThresholds(Values), Previous.Get(ActiveSurvivalMask));
-    const uint8 Changes = Mask ^ ActiveSurvivalMask;
     bSurvivalBound = true;
-    if (!Changes) return true;
+    if (!Mask && !ActiveSurvivalMask) return true;
 
     const auto *Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
     const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
     if (!Registry) return false;
+    // A state can begin before the character joins Mass. Its effect starts when they do.
+    const auto Schedule = FMythicVitalSchedule::ForStatus(*this, true);
     TGuardValue<bool> Guard(bChangingSurvival, true);
     for (const auto &Row : Registry->GetSurvivalEffects()) {
-        if (!(Changes & Row.Bit)) continue;
         const bool bActive = (Mask & Row.Bit) != 0;
         auto &Handle = SurvivalHandles[FMath::CountTrailingZeros(static_cast<uint32>(Row.Bit))];
-        if (bActive) {
+        if (!bActive) {
+            FMythicVitalSchedule::Drop(GetWorld(), Handle);
+        } else if (const auto *Definition = Row.Effect.GetDefaultObject(); Definition && Schedule && !Schedule->Holds(Handle)
             // An independently granted effect belongs to its original source, including when the gauge recovers.
-            const auto *Definition = Row.Effect.GetDefaultObject();
-            if (!HasSurvivalEffect(*this, Definition)) {
-                auto Context = MakeEffectContext();
-                Context.AddSourceObject(GetOwnerActor());
-                const auto Applied = ApplyGameplayEffectToSelf(Definition, 1.f, Context);
-                if (!bSurvivalBound || VitalOwner.Get() != Owner) {
-                    if (Applied.IsValid()) RemoveActiveGameplayEffect(Applied);
-                    return false;
-                }
-                if (!Applied.IsValid()) return false;
-                Handle = Applied;
+            && !HasSurvivalEffect(*this, Definition)) {
+            auto Held = Schedule->Hold(*this, *Definition);
+            if (!Held.IsValid()) return false;
+            if (!bSurvivalBound || VitalOwner.Get() != Owner) {
+                FMythicVitalSchedule::Drop(GetWorld(), Held);
+                return false;
             }
-        } else if (Handle.IsValid()) {
-            const auto Retiring = Handle;
-            Handle = {};
-            RemoveActiveGameplayEffect(Retiring);
-            if (!bSurvivalBound || VitalOwner.Get() != Owner) return false;
+            Handle = Held;
         }
+        if (!bSurvivalBound || VitalOwner.Get() != Owner) return false;
+        if (bActive == ((ActiveSurvivalMask & Row.Bit) != 0)) continue;
         ActiveSurvivalMask ^= Row.Bit;
         if (auto *Player = PlayerSurvival.Get()) Player->NotifyStatus(Row, bActive);
         if (!bSurvivalBound || VitalOwner.Get() != Owner) return false;
@@ -155,8 +151,8 @@ bool UMythicAbilitySystemComponent::PlanRecovery(FMythicRecovery &Out, double Fr
         };
         const auto CanChange = [this](const FMythicMappedSurvivalStatus &Row, bool bLeaving) {
             if (!bLeaving) return !HasSurvivalEffect(*this, Row.Effect.GetDefaultObject());
-            const auto &Handle = SurvivalHandles[FMath::CountTrailingZeros(static_cast<uint32>(Row.Bit))];
-            return Handle.IsValid() && GetActiveGameplayEffect(Handle);
+            const auto Clock = FMythicVitalSchedule::ForStatus(*this);
+            return Clock && Clock->Holds(SurvivalHandles[FMath::CountTrailingZeros(static_cast<uint32>(Row.Bit))]);
         };
         Out.AppendSurvivalChanges(Sample(EMythicVital::Nourishment), Sample(EMythicVital::Hydration),
             ActiveSurvivalMask, From, bCommittingVitals ? Until : MAX_dbl, Registry->GetSurvivalEffects(), CanChange);
@@ -164,18 +160,16 @@ bool UMythicAbilitySystemComponent::PlanRecovery(FMythicRecovery &Out, double Fr
     if (Out.Changes.IsEmpty()) return true;
     Out.Changes.Sort([](const auto &A, const auto &B) { return A.At < B.At; });
 
-    // Evaluate each prospective AddBase change through the current GAS aggregate. Multipliers, overrides and
+    // Evaluate each prospective AddBase change through the character's current rule. Multipliers, overrides and
     // modifiers from items or perks stay in the same channels, and changing a rate never applies an effect twice.
     const auto Evaluate = [&](const FGameplayAttribute &Attribute, float FMythicRecovery::FChange::*Member) {
-        FGameplayEffectAttributeCaptureSpec Capture(FGameplayEffectAttributeCaptureDefinition(
-            Attribute, EGameplayEffectAttributeCaptureSource::Target, false));
-        CaptureAttributeForGameplayEffect(Capture);
-        float Base = GetNumericAttributeBase(Attribute);
+        const auto Rule = UMythicAttributeSet::CaptureCombatStat(*this, Attribute);
+        if (!Rule) return false;
+        float Base = Rule->GetBase();
         for (auto &Change : Out.Changes) {
             Base += Change.*Member;
             float Evaluated;
-            if (!Capture.AttemptCalculateAttributeMagnitudeWithBase(FAggregatorEvaluateParameters{}, Base, Evaluated)
-                || !FMath::IsFinite(Evaluated)) return false;
+            if (!Rule->Evaluate({}, {}, Evaluated, &Base)) return false;
             Change.*Member = FMath::Max(0.f, Evaluated);
         }
         return true;

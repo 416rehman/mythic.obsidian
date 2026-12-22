@@ -25,6 +25,13 @@ const FMythicBoundedAttributePair* BindLimits(const FGameplayAttribute& Attribut
 bool ReadTagGrant(const UGameplayEffect& Effect, FMassEffectSpec& Buff);
 FText UnsupportedBehavior(const UGameplayEffect& Effect, FMassEffectSpec* Grant = nullptr, bool bHandlesCues = false);
 FText UnsupportedModifier(const FGameplayModifierInfo& Mod);
+
+/** Why this change cannot be read from the effect's level alone. Empty when it can. */
+FText UnsupportedAmount(const FGameplayModifierInfo& Mod);
+/** Why a hazard cannot apply this effect to players and NPCs. Empty when it can. */
+FText UnsupportedExposure(const UGameplayEffect& Effect);
+/** Why hunger, thirst or temperature cannot hold this effect on players and NPCs. Empty when they can. */
+FText UnsupportedNeed(const UGameplayEffect& Effect);
 bool BindContribution(const FGameplayModifierInfo& Mod, TArray<FGameplayAttribute>& Keys, UE::MassAbilities::FModifierCalculation& Out);
 }
 

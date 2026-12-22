@@ -198,6 +198,13 @@ TSharedPtr<const UE::MassAbilities::FStatSnapshot> UMythicAttributeSet::ImportCo
         return Rules && !Rules->IsEmpty() ? MythicEffectTranslation::RequirementQuery(*Rules) : FGameplayTagQuery{};
     };
     auto Result = MakeShared<UE::MassAbilities::FStatSnapshot>(Base);
+    if (const auto *Player = Cast<UMythicAbilitySystemComponent>(&System)) {
+        if (const auto Stats = Player->BoundStats.Pin()) {
+            for (const auto &Mod : Stats->Modifiers) {
+                if (Mod.Attribute == Attribute && !Result->Add(0, Mod.Op, Mod.Magnitude)) return {};
+            }
+        }
+    }
     Channels.KeySort([](auto A, auto B) { return A < B; });
     for (const auto &Channel : Channels) {
         for (int32 Op = 0; Op < EGameplayModOp::Max; ++Op) {
@@ -223,14 +230,36 @@ void UMythicAttributeSet::PreAttributeChange(
     Super::PreAttributeChange(Attribute, NewValue);
     // A conditional modifier can change without changing the owner's displayed number.
     CombatStats.Remove(Attribute);
+    // Stat previews can evaluate an attribute set without a character.
+    const auto *Owner = Cast<AActor>(GetOuter()) ? GetOwningAbilitySystemComponent() : nullptr;
+    if (Owner && !Owner->IsOwnerActorAuthoritative()) {
+        // Some of the server's changes live only on Mass, so a client cannot rebuild the number from its own effects.
+        NewValue = Attribute.GetNumericValue(this);
+        return;
+    }
     if (auto *System = VitalOwner.Get()) {
         const auto Stats = System->BoundStats.Pin();
-        if (auto *Entry = Stats ? Stats->Values.Find(Attribute) : nullptr) {
+        const bool bModified = Stats && Stats->Modifies(Attribute);
+        auto *Entry = bModified ? &Stats->Values.FindOrAdd(Attribute) : Stats ? Stats->Values.Find(Attribute) : nullptr;
+        if (Entry) {
             Entry->Rule = ImportCombatStat(*System, Attribute);
+            if (bModified && Entry->Rule) Entry->Rule->Evaluate({}, {}, NewValue);
         }
     }
 
     NewValue = ClampCurrentValue(Attribute, NewValue, nullptr);
+}
+
+void UMythicAttributeSet::PublishReplicated(const FGameplayAttribute &Attribute, const FGameplayAttributeData &New,
+        const FGameplayAttributeData &Old) {
+    FOnAttributeChangeData Change;
+    Change.Attribute = Attribute;
+    Change.OldValue = Old.GetCurrentValue();
+    Change.NewValue = New.GetCurrentValue();
+    OnAttributeChanged.Broadcast(Attribute, Change.OldValue, Change.NewValue);
+    if (auto *System = GetOwningAbilitySystemComponent()) {
+        System->GetGameplayAttributeValueChangeDelegate(Attribute).Broadcast(Change);
+    }
 }
 
 float UMythicAttributeSet::ClampBaseValue(const FMythicBoundedAttributePair &Pair, float Value, float EffectiveMaximum) {
@@ -275,20 +304,8 @@ void UMythicAttributeSet::ReconcileBoundedAttribute(
 
     UAbilitySystemComponent *AbilitySystem =
         GetOwningAbilitySystemComponent();
-    if (AbilitySystem && !AbilitySystem->IsOwnerActorAuthoritative()) {
-        // The server owns this value, and the effect that raised its maximum
-        // can arrive after it. Writing a clamp here would outlive that effect,
-        // so only an aggregator re-evaluates the replicated base. Without one,
-        // the server's clamped value arrives in the same bunch as the maximum.
-        if (bMaximumChanged) {
-            if (const FGameplayAttributeData *Data =
-                    ResolveAttributeData(Pair.CurrentAttribute, *this)) {
-                AbilitySystem->SetBaseAttributeValueFromReplication(
-                    Pair.CurrentAttribute, *Data, *Data);
-            }
-        }
-        return;
-    }
+    // The server's clamped value arrives in the same bunch as the maximum.
+    if (AbilitySystem && !AbilitySystem->IsOwnerActorAuthoritative()) return;
 
     const float CurrentFloor = SanitizeFloor(Pair.CurrentFloor);
     const float Maximum =

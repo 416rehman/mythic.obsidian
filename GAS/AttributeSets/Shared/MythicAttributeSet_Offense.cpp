@@ -37,109 +37,108 @@ FMythicAttributeLimits UMythicAttributeSet_Offense::GetFixedLimits(const FGamepl
 }
 
 void UMythicAttributeSet_Offense::OnRep_Power(const FGameplayAttributeData &OldPower) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, Power, OldPower);
+    PublishReplicated(GetPowerAttribute(), Power, OldPower);
 }
 
 void UMythicAttributeSet_Offense::OnRep_DamagePerHit(const FGameplayAttributeData &OldDamagePerHit) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, DamagePerHit, OldDamagePerHit);
+    PublishReplicated(GetDamagePerHitAttribute(), DamagePerHit, OldDamagePerHit);
 }
 
 void UMythicAttributeSet_Offense::OnRep_AttackSpeed(const FGameplayAttributeData &OldAttackSpeed) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, AttackSpeed, OldAttackSpeed);
+    PublishReplicated(GetAttackSpeedAttribute(), AttackSpeed, OldAttackSpeed);
 }
 
 void UMythicAttributeSet_Offense::OnRep_CriticalHitChance(const FGameplayAttributeData &OldCriticalHitChance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, CriticalHitChance, OldCriticalHitChance);
+    PublishReplicated(GetCriticalHitChanceAttribute(), CriticalHitChance, OldCriticalHitChance);
 }
 
 void UMythicAttributeSet_Offense::OnRep_CriticalHitDamage(const FGameplayAttributeData &OldCriticalHitDamage) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, CriticalHitDamage, OldCriticalHitDamage);
+    PublishReplicated(GetCriticalHitDamageAttribute(), CriticalHitDamage, OldCriticalHitDamage);
 }
 
 void UMythicAttributeSet_Offense::OnRep_ApplyBurnOnHitChance(const FGameplayAttributeData &OldApplyBurnOnHitChance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, ApplyBurnOnHitChance, OldApplyBurnOnHitChance);
+    PublishReplicated(GetApplyBurnOnHitChanceAttribute(), ApplyBurnOnHitChance, OldApplyBurnOnHitChance);
 }
 
 void UMythicAttributeSet_Offense::OnRep_ApplyBleedOnHitChance(const FGameplayAttributeData &OldApplyBleedOnHitChance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, ApplyBleedOnHitChance, OldApplyBleedOnHitChance);
+    PublishReplicated(GetApplyBleedOnHitChanceAttribute(), ApplyBleedOnHitChance, OldApplyBleedOnHitChance);
 }
 
 void UMythicAttributeSet_Offense::OnRep_ApplyPoisonOnHitChance(const FGameplayAttributeData &OldApplyPoisonOnHitChance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, ApplyPoisonOnHitChance, OldApplyPoisonOnHitChance);
+    PublishReplicated(GetApplyPoisonOnHitChanceAttribute(), ApplyPoisonOnHitChance, OldApplyPoisonOnHitChance);
 }
 
 void UMythicAttributeSet_Offense::OnRep_ApplySlowOnHitChance(const FGameplayAttributeData &OldApplySlowOnHitChance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, ApplySlowOnHitChance, OldApplySlowOnHitChance);
+    PublishReplicated(GetApplySlowOnHitChanceAttribute(), ApplySlowOnHitChance, OldApplySlowOnHitChance);
 }
 
 void UMythicAttributeSet_Offense::OnRep_ApplyFreezeOnHitChance(const FGameplayAttributeData &OldApplyFreezeOnHitChance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, ApplyFreezeOnHitChance, OldApplyFreezeOnHitChance);
+    PublishReplicated(GetApplyFreezeOnHitChanceAttribute(), ApplyFreezeOnHitChance, OldApplyFreezeOnHitChance);
 }
 
 void UMythicAttributeSet_Offense::OnRep_ApplyStunOnHitChance(const FGameplayAttributeData &OldApplyStunOnHitChance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, ApplyStunOnHitChance, OldApplyStunOnHitChance);
+    PublishReplicated(GetApplyStunOnHitChanceAttribute(), ApplyStunOnHitChance, OldApplyStunOnHitChance);
 }
 
 void UMythicAttributeSet_Offense::OnRep_ApplyWeakenOnHitChance(const FGameplayAttributeData &OldApplyWeakenOnHitChance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, ApplyWeakenOnHitChance, OldApplyWeakenOnHitChance);
+    PublishReplicated(GetApplyWeakenOnHitChanceAttribute(), ApplyWeakenOnHitChance, OldApplyWeakenOnHitChance);
 }
 
 void UMythicAttributeSet_Offense::OnRep_ApplyTerrifyOnHitChance(const FGameplayAttributeData &OldApplyTerrifyOnHitChance) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, ApplyTerrifyOnHitChance, OldApplyTerrifyOnHitChance);
+    PublishReplicated(GetApplyTerrifyOnHitChanceAttribute(), ApplyTerrifyOnHitChance, OldApplyTerrifyOnHitChance);
 }
 
 void UMythicAttributeSet_Offense::OnRep_ControlPotency(const FGameplayAttributeData &OldControlPotency) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, ControlPotency, OldControlPotency);
+    PublishReplicated(GetControlPotencyAttribute(), ControlPotency, OldControlPotency);
 }
 
 void UMythicAttributeSet_Offense::OnRep_BonusSkillDamage(const FGameplayAttributeData &OldBonusSkillDamage) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, BonusSkillDamage, OldBonusSkillDamage);
+    PublishReplicated(GetBonusSkillDamageAttribute(), BonusSkillDamage, OldBonusSkillDamage);
 }
 
 void UMythicAttributeSet_Offense::OnRep_StatusThresholdReduction(const FGameplayAttributeData &OldStatusThresholdReduction) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, StatusThresholdReduction, OldStatusThresholdReduction);
+    PublishReplicated(GetStatusThresholdReductionAttribute(), StatusThresholdReduction, OldStatusThresholdReduction);
 }
 
 void UMythicAttributeSet_Offense::OnRep_BonusSwordDamage(const FGameplayAttributeData &OldBonusSwordDamage) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, BonusSwordDamage, OldBonusSwordDamage);
+    PublishReplicated(GetBonusSwordDamageAttribute(), BonusSwordDamage, OldBonusSwordDamage);
 }
 
 void UMythicAttributeSet_Offense::OnRep_BonusAxeDamage(const FGameplayAttributeData &OldBonusAxeDamage) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, BonusAxeDamage, OldBonusAxeDamage);
+    PublishReplicated(GetBonusAxeDamageAttribute(), BonusAxeDamage, OldBonusAxeDamage);
 }
 
 void UMythicAttributeSet_Offense::OnRep_BonusDaggerDamage(const FGameplayAttributeData &OldBonusDaggerDamage) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, BonusDaggerDamage, OldBonusDaggerDamage);
+    PublishReplicated(GetBonusDaggerDamageAttribute(), BonusDaggerDamage, OldBonusDaggerDamage);
 }
 
 void UMythicAttributeSet_Offense::OnRep_BonusSickleDamage(const FGameplayAttributeData &OldBonusSickleDamage) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, BonusSickleDamage, OldBonusSickleDamage);
+    PublishReplicated(GetBonusSickleDamageAttribute(), BonusSickleDamage, OldBonusSickleDamage);
 }
 
 void UMythicAttributeSet_Offense::OnRep_BonusSpearDamage(const FGameplayAttributeData &OldBonusSpearDamage) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, BonusSpearDamage, OldBonusSpearDamage);
+    PublishReplicated(GetBonusSpearDamageAttribute(), BonusSpearDamage, OldBonusSpearDamage);
 }
 
 void UMythicAttributeSet_Offense::OnRep_BonusHammerDamage(const FGameplayAttributeData &OldBonusHammerDamage) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, BonusHammerDamage, OldBonusHammerDamage);
+    PublishReplicated(GetBonusHammerDamageAttribute(), BonusHammerDamage, OldBonusHammerDamage);
 }
 
 void UMythicAttributeSet_Offense::
 OnRep_IncreasedDamageToEnemiesUnderStatusEffects(const FGameplayAttributeData &OldIncreasedDamageToEnemiesUnderStatusEffects) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, IncreasedDamageToEnemiesUnderStatusEffects,
-                                OldIncreasedDamageToEnemiesUnderStatusEffects);
+    PublishReplicated(GetIncreasedDamageToEnemiesUnderStatusEffectsAttribute(), IncreasedDamageToEnemiesUnderStatusEffects, OldIncreasedDamageToEnemiesUnderStatusEffects);
 }
 
 void UMythicAttributeSet_Offense::OnRep_BonusDamageToSuperiorEnemies(const FGameplayAttributeData &OldBonusDamageToSuperiorEnemies) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, BonusDamageToSuperiorEnemies, OldBonusDamageToSuperiorEnemies);
+    PublishReplicated(GetBonusDamageToSuperiorEnemiesAttribute(), BonusDamageToSuperiorEnemies, OldBonusDamageToSuperiorEnemies);
 }
 
 void UMythicAttributeSet_Offense::OnRep_OutgoingDamageMultiplier(const FGameplayAttributeData &OldOutgoingDamageMultiplier) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, OutgoingDamageMultiplier, OldOutgoingDamageMultiplier);
+    PublishReplicated(GetOutgoingDamageMultiplierAttribute(), OutgoingDamageMultiplier, OldOutgoingDamageMultiplier);
 }
 
 void UMythicAttributeSet_Offense::OnRep_StatusBuildupMultiplier(const FGameplayAttributeData &OldStatusBuildupMultiplier) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, StatusBuildupMultiplier, OldStatusBuildupMultiplier);
+    PublishReplicated(GetStatusBuildupMultiplierAttribute(), StatusBuildupMultiplier, OldStatusBuildupMultiplier);
 }
 
 void UMythicAttributeSet_Offense::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
@@ -189,58 +188,58 @@ void UMythicAttributeSet_Offense::GetLifetimeReplicatedProps(TArray<FLifetimePro
 }
 
 void UMythicAttributeSet_Offense::OnRep_BurnBonusDamage(const FGameplayAttributeData &OldBurnBonusDamage) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, BurnBonusDamage, OldBurnBonusDamage);
+    PublishReplicated(GetBurnBonusDamageAttribute(), BurnBonusDamage, OldBurnBonusDamage);
 }
 
 void UMythicAttributeSet_Offense::OnRep_BleedBonusDamage(const FGameplayAttributeData &OldBleedBonusDamage) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, BleedBonusDamage, OldBleedBonusDamage);
+    PublishReplicated(GetBleedBonusDamageAttribute(), BleedBonusDamage, OldBleedBonusDamage);
 }
 
 void UMythicAttributeSet_Offense::OnRep_PoisonBonusDamage(const FGameplayAttributeData &OldPoisonBonusDamage) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, PoisonBonusDamage, OldPoisonBonusDamage);
+    PublishReplicated(GetPoisonBonusDamageAttribute(), PoisonBonusDamage, OldPoisonBonusDamage);
 }
 
 void UMythicAttributeSet_Offense::OnRep_BurnDurationMultiplier(const FGameplayAttributeData &OldBurnDurationMultiplier) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, BurnDurationMultiplier, OldBurnDurationMultiplier);
+    PublishReplicated(GetBurnDurationMultiplierAttribute(), BurnDurationMultiplier, OldBurnDurationMultiplier);
 }
 
 void UMythicAttributeSet_Offense::OnRep_BleedDurationMultiplier(const FGameplayAttributeData &OldBleedDurationMultiplier) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, BleedDurationMultiplier, OldBleedDurationMultiplier);
+    PublishReplicated(GetBleedDurationMultiplierAttribute(), BleedDurationMultiplier, OldBleedDurationMultiplier);
 }
 
 void UMythicAttributeSet_Offense::OnRep_PoisonDurationMultiplier(const FGameplayAttributeData &OldPoisonDurationMultiplier) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, PoisonDurationMultiplier, OldPoisonDurationMultiplier);
+    PublishReplicated(GetPoisonDurationMultiplierAttribute(), PoisonDurationMultiplier, OldPoisonDurationMultiplier);
 }
 
 void UMythicAttributeSet_Offense::OnRep_SlowDurationMultiplier(const FGameplayAttributeData &OldSlowDurationMultiplier) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, SlowDurationMultiplier, OldSlowDurationMultiplier);
+    PublishReplicated(GetSlowDurationMultiplierAttribute(), SlowDurationMultiplier, OldSlowDurationMultiplier);
 }
 
 void UMythicAttributeSet_Offense::OnRep_FreezeDurationMultiplier(const FGameplayAttributeData &OldFreezeDurationMultiplier) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, FreezeDurationMultiplier, OldFreezeDurationMultiplier);
+    PublishReplicated(GetFreezeDurationMultiplierAttribute(), FreezeDurationMultiplier, OldFreezeDurationMultiplier);
 }
 
 void UMythicAttributeSet_Offense::OnRep_StunDurationMultiplier(const FGameplayAttributeData &OldStunDurationMultiplier) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, StunDurationMultiplier, OldStunDurationMultiplier);
+    PublishReplicated(GetStunDurationMultiplierAttribute(), StunDurationMultiplier, OldStunDurationMultiplier);
 }
 
 void UMythicAttributeSet_Offense::OnRep_WeakenDurationMultiplier(const FGameplayAttributeData &OldWeakenDurationMultiplier) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, WeakenDurationMultiplier, OldWeakenDurationMultiplier);
+    PublishReplicated(GetWeakenDurationMultiplierAttribute(), WeakenDurationMultiplier, OldWeakenDurationMultiplier);
 }
 
 void UMythicAttributeSet_Offense::OnRep_TerrifyDurationMultiplier(const FGameplayAttributeData &OldTerrifyDurationMultiplier) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, TerrifyDurationMultiplier, OldTerrifyDurationMultiplier);
+    PublishReplicated(GetTerrifyDurationMultiplierAttribute(), TerrifyDurationMultiplier, OldTerrifyDurationMultiplier);
 }
 
 void UMythicAttributeSet_Offense::OnRep_SkillRadiusBonus(const FGameplayAttributeData &OldSkillRadiusBonus) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, SkillRadiusBonus, OldSkillRadiusBonus);
+    PublishReplicated(GetSkillRadiusBonusAttribute(), SkillRadiusBonus, OldSkillRadiusBonus);
 }
 
 void UMythicAttributeSet_Offense::OnRep_SkillTargetCountBonus(const FGameplayAttributeData &OldSkillTargetCountBonus) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, SkillTargetCountBonus, OldSkillTargetCountBonus);
+    PublishReplicated(GetSkillTargetCountBonusAttribute(), SkillTargetCountBonus, OldSkillTargetCountBonus);
 }
 
 void UMythicAttributeSet_Offense::OnRep_SkillDurationBonus(const FGameplayAttributeData &OldSkillDurationBonus) {
-    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Offense, SkillDurationBonus, OldSkillDurationBonus);
+    PublishReplicated(GetSkillDurationBonusAttribute(), SkillDurationBonus, OldSkillDurationBonus);
 }
 
