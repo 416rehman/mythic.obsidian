@@ -1,6 +1,9 @@
 #include "MythicAttributeSet.h"
 #include "AbilitySystemComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicEffectProjection.h"
+#include "GameplayEffectAggregator.h"
+#include "MassAbilityStatSnapshot.h"
 #include "Net/UnrealNetwork.h"
 #include "UObject/UnrealType.h"
 
@@ -153,9 +156,63 @@ float UMythicAttributeSet::ClampCurrentValue(
     return ApplyClampRule(Evaluated, Limits.Clamp(Evaluated), Reason, OutReason);
 }
 
+TSharedPtr<const UE::MassAbilities::FStatSnapshot> UMythicAttributeSet::CaptureCombatStat(
+        UAbilitySystemComponent &System, const FGameplayAttribute &Attribute) {
+    if (!Attribute.IsValid()) return {};
+    const UMythicAttributeSet *Owner = nullptr;
+    const UClass *Type = Attribute.GetAttributeSetClass();
+    for (const UAttributeSet *Set : System.GetSpawnedAttributes()) {
+        if (Set && Set->IsA(Type)) {
+            Owner = Cast<UMythicAttributeSet>(Set);
+            break;
+        }
+    }
+    // Batch updates can change a rule before Unreal broadcasts the new attribute value.
+    const bool bReuse = Owner && !FScopedAggregatorOnDirtyBatch::GlobalBatchCount;
+    if (bReuse) {
+        if (const auto *Saved = Owner->CombatStats.Find(Attribute)) return *Saved;
+    }
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ImportStat);
+    if (!Owner && !System.HasAttributeSetForAttribute(Attribute)) return {};
+    // Gathering updates qualification flags. Use a temporary copy so a nested cast cannot change an outer hit.
+    FGameplayEffectAttributeCaptureSpec Spec(FGameplayEffectAttributeCaptureDefinition(
+        Attribute, EGameplayEffectAttributeCaptureSource::Source, true));
+    System.CaptureAttributeForGameplayEffect(Spec);
+    float Base;
+    TMap<EGameplayModEvaluationChannel, const TArray<FAggregatorMod> *> Channels;
+    if (!Spec.AttemptCalculateAttributeBaseValue(Base) || !FMath::IsFinite(Base)
+        || !Spec.AttemptGatherAttributeMods({}, Channels)) return {};
+
+    const auto Condition = [](const FGameplayTagRequirements *Rules) {
+        return Rules && !Rules->IsEmpty() ? MythicEffectTranslation::RequirementQuery(*Rules) : FGameplayTagQuery{};
+    };
+    auto Result = MakeShared<UE::MassAbilities::FStatSnapshot>(Base);
+    Channels.KeySort([](auto A, auto B) { return A < B; });
+    for (const auto &Channel : Channels) {
+        for (int32 Op = 0; Op < EGameplayModOp::Max; ++Op) {
+            for (const auto &Mod : Channel.Value[Op]) {
+                // A recipient can satisfy a rule that was inactive on the caster.
+                if (Mod.IsPredicted) continue;
+                if (!Result->Add(uint8(Channel.Key), UE::MassAbilities::EModifierOp(Op), Mod.EvaluatedMagnitude,
+                        Condition(Mod.SourceTagReqs), Condition(Mod.TargetTagReqs))) return {};
+            }
+        }
+    }
+    if (bReuse) Owner->CombatStats.Add(Attribute, Result);
+    return Result;
+}
+
+bool UMythicAttributeSet::ReadCombatStat(UAbilitySystemComponent &System, const FGameplayAttribute &Attribute,
+        const FGameplayTagContainer &Source, const FGameplayTagContainer &Target, float &Out, const float *Base) {
+    const auto Rules = CaptureCombatStat(System, Attribute);
+    return Rules && Rules->Evaluate(Source, Target, Out, Base);
+}
+
 void UMythicAttributeSet::PreAttributeChange(
     const FGameplayAttribute &Attribute, float &NewValue) {
     Super::PreAttributeChange(Attribute, NewValue);
+    // A conditional modifier can change without changing the owner's displayed number.
+    CombatStats.Remove(Attribute);
 
     NewValue = ClampCurrentValue(Attribute, NewValue, nullptr);
 }
@@ -271,6 +328,7 @@ void UMythicAttributeSet::ReconcileAllBoundedAttributes() {
 
 void UMythicAttributeSet::InitFromMetaDataTable(
     const UDataTable *DataTable) {
+    CombatStats.Reset();
     Super::InitFromMetaDataTable(DataTable);
     ReconcileAllBoundedAttributes();
 }

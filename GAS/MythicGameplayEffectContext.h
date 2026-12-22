@@ -114,12 +114,10 @@ struct FMythicGameplayEffectContext : public FGameplayEffectContext {
 
     // A sweep shares its equipment bases. Each target still evaluates its own conditional modifiers.
     TSharedPtr<const TMap<FGameplayAttribute, float>> HitBases;
-    bool Evaluate(const FGameplayEffectAttributeCaptureSpec &Capture,
-        const FAggregatorEvaluateParameters &Evaluation, float &Value) const;
     bool Evaluate(const FGameplayEffectCustomExecutionParameters &Execution, const FGameplayEffectAttributeCaptureDefinition &Capture,
         const FAggregatorEvaluateParameters &Evaluation, float &Value) const;
     bool ReadSource(UAbilitySystemComponent &Source, const FGameplayAttribute &Attribute,
-        const FAggregatorEvaluateParameters &Evaluation, float &Value) const;
+        const FGameplayTagContainer &SourceTags, const FGameplayTagContainer &TargetTags, float &Value) const;
 
     // Authority only. A pooled causer's address can represent a different NPC on the next pulse.
     FMythicEntityId StatusSource;

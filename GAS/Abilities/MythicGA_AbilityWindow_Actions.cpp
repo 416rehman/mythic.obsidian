@@ -308,7 +308,7 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
     } else {
         FMythicAbilityDamageResult Outcome;
         const auto Key = MythicCombat::ApplyMassContact(Living->MassCombat(), Mass->GetMutableEntityManager(), {Row, Hit},
-            Attacker, bShared ? MythicCombat::FHitRollKey{} : Context->HitRolls, *SourceASC, Occurrence, Group->Damage, nullptr, &Outcome);
+            Attacker, bShared ? MythicCombat::FHitRollKey{} : Context->HitRolls, *SourceASC, Occurrence, Group->Damage, &Outcome);
         // Without a pre-hit event we reserve inside combat. A rejected target never spent the share.
         if (bShared && !Key.IsValid()) Claims.Remove(Recipient);
         return Outcome;

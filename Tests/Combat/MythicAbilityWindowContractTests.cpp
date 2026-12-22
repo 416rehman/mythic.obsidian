@@ -911,6 +911,15 @@ bool FAbilityActionRecipientConditionsTest::RunTest(const FString&) {
     FAbilityCombatFixture F; auto* Source=F.Combatant(); auto* Target=F.Combatant();
     const auto Ranged=FGameplayTag::RequestGameplayTag(TEXT("Ability.Action.Reach.Ranged"));
     const auto Outgoing=UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute();
+    FGameplayTagContainer LiveTags(Ranged);
+    LiveTags.AddTag(GAS_ABILITY_TYPE_SKILL);
+    const FGameplayTagContainer Wounded(GAS_STATE_HEALTH_CRITICAL);
+    FMythicGameplayEffectContext Live;
+    const auto CheckLive = [&](const TCHAR *Label, float Expected) {
+        float Current;
+        TestTrue(Label, Live.ReadSource(*Source, Outgoing, LiveTags, Wounded, Current) && Current == Expected);
+    };
+    CheckLive(TEXT("The first contact sees the unmodified base"), 1.f);
     auto* Talent=AttributeEffect(Outgoing,.75f,EGameplayEffectDurationType::Infinite);
     Talent->Modifiers[0].SourceTags.RequireTags.AddTag(Ranged);
     Talent->Modifiers[0].SourceTags.TagQuery = FGameplayTagQuery::MakeQuery_MatchTag(GAS_ABILITY_TYPE_SKILL);
@@ -928,6 +937,9 @@ bool FAbilityActionRecipientConditionsTest::RunTest(const FString&) {
     auto Snapshot=MakeShared<FMythicAbilityActionSnapshot>(); Snapshot->Source=Sealed; Snapshot->RolledDamage=100;
     Snapshot->Facets.AddTag(Ranged);
     Sealed->FinishCapture();
+    CheckLive(TEXT("A conditional bonus changes the next contact even when the owner's displayed stat stays the same"), 1.75f);
+    TestTrue(TEXT("A new contact can reuse the rules saved by the action"),
+        UMythicAttributeSet::CaptureCombatStat(*Source, Outgoing).Get() == Sealed->FindCapture(Outgoing));
     TestTrue(TEXT("Only recipient rules need another calculation"),
         Sealed->FindCapture(Outgoing) && Sealed->FindCapture(Burn.Attribute)
         && !Sealed->FindCapture(UMythicAttributeSet_Offense::GetPowerAttribute()));
@@ -948,7 +960,9 @@ bool FAbilityActionRecipientConditionsTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("the reserved group can qualify both conditional modifiers"), Qualifies())) return false;
     // Changing the caster after commitment cannot change the saved cast, including its conditional modifiers.
     Source->RemoveActiveGameplayEffect(TalentHandle); Source->RemoveActiveGameplayEffect(ProcHandle);
+    CheckLive(TEXT("The live contact loses the bonus when the grant ends"), 1.f);
     Source->SetNumericAttributeBase(Outgoing,50);
+    CheckLive(TEXT("A subsequent contact reads the changed base"), 50.f);
     const TWeakObjectPtr<UGameplayEffect> OriginalTalent=Talent,OriginalProc=ProcTalent;
     Talent=nullptr; ProcTalent=nullptr;
     TStrongObjectPtr<UGameInstance> KeepFixture(F.Game);

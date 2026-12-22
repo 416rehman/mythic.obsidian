@@ -22,6 +22,7 @@ enum class EMythicVital : uint8 { Health, Shield, Stamina, Nourishment, Hydratio
 
 struct FGameplayEffectSpec;
 class UDataTable;
+namespace UE::MassAbilities { class FStatSnapshot; }
 
 /** Determines whether an over-cap base value remains stored behind an evaluated maximum. */
 enum class EMythicAttributeBaseOverflowPolicy : uint8 {
@@ -77,6 +78,12 @@ public:
     /** Reconciles every explicit Current/Maximum pair after initialization, restore, or runtime set registration. */
     void ReconcileAllBoundedAttributes();
 
+    /** Keep the returned rules for a cast. Read them again for each live contact. */
+    static TSharedPtr<const UE::MassAbilities::FStatSnapshot> CaptureCombatStat(
+        UAbilitySystemComponent &System, const FGameplayAttribute &Attribute);
+    static bool ReadCombatStat(UAbilitySystemComponent &System, const FGameplayAttribute &Attribute,
+        const FGameplayTagContainer &Source, const FGameplayTagContainer &Target, float &Out, const float *Base = nullptr);
+
     virtual void InitFromMetaDataTable(const UDataTable *DataTable) override;
 
     virtual void PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) override;
@@ -119,6 +126,7 @@ protected:
 
 private:
     friend class FMythicArchAttributeMetadataTest;
+    mutable TMap<FGameplayAttribute, TSharedPtr<const UE::MassAbilities::FStatSnapshot>> CombatStats;
 
     static float SanitizeFloor(float Floor);
     static float SanitizeMaximum(

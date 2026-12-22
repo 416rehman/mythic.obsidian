@@ -6,6 +6,7 @@
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "MythicDamageCalculation.h"
+#include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "GAS/MythicStatContribution.h"
 #include "AbilitySystemComponent.h"
 #include "ProfilingDebugging/CountersTrace.h"
@@ -781,18 +782,16 @@ bool UMythicDamageApplication::ExecuteMassStrike(UAbilitySystemComponent &Target
     const auto &World = *Avatar->GetWorld();
     const auto Allowed = [&] { return FMythicHarmScope::Allows(Input.Context, &World, Attack.Id, Id); };
     if (!Allowed()) return false;
-    FAggregatorEvaluateParameters Evaluation;
-    Evaluation.SourceTags = &Input.SourceTags;
-    Evaluation.TargetTags = &Input.TargetTags;
     const auto Read = [&](const FGameplayAttribute &Key) {
         float Value = 0.f;
-        const FGameplayEffectAttributeCaptureDefinition Capture(Key, EGameplayEffectAttributeCaptureSource::Target, false);
         if (Params) {
+            FAggregatorEvaluateParameters Evaluation;
+            Evaluation.SourceTags = &Input.SourceTags;
+            Evaluation.TargetTags = &Input.TargetTags;
+            const FGameplayEffectAttributeCaptureDefinition Capture(Key, EGameplayEffectAttributeCaptureSource::Target, false);
             if (Params->AttemptCalculateCapturedAttributeMagnitude(Capture, Evaluation, Value)) return Value;
-        } else {
-            FGameplayEffectAttributeCaptureSpec Current(Capture);
-            Target.CaptureAttributeForGameplayEffect(Current);
-            if (Current.AttemptCalculateAttributeMagnitude(Evaluation, Value)) return Value;
+        } else if (UMythicAttributeSet::ReadCombatStat(Target, Key, Input.SourceTags, Input.TargetTags, Value)) {
+            return Value;
         }
         return Target.GetNumericAttribute(Key);
     };
@@ -969,7 +968,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
                     }
                 }
                 float Value = 0.f;
-                return MythicContext->ReadSource(*SourceASC, Attribute, EvaluateParameters, Value) ? Value : 0.f;
+                return MythicContext->ReadSource(*SourceASC, Attribute, *SourceTags, *TargetTags, Value) ? Value : 0.f;
             },
             WeaponDamage)) {
         MarkDamageExecutionAborted(OutExecutionOutput);

@@ -120,23 +120,15 @@ bool UMythicDamageCalculation::ResolveLiveSource(UAbilitySystemComponent &Source
 
     const FGameplayTagContainer &OwnedTags = Source.GetOwnedGameplayTags();
     FGameplayTagContainer CombinedSourceTags;
-    FAggregatorEvaluateParameters Evaluation;
-    if (SpecSourceTags.IsEmpty()) {
-        Evaluation.SourceTags = &OwnedTags;
-    }
-    else {
+    if (!SpecSourceTags.IsEmpty()) {
         CombinedSourceTags = OwnedTags;
         CombinedSourceTags.AppendTags(SpecSourceTags);
-        Evaluation.SourceTags = &CombinedSourceTags;
     }
-    Evaluation.TargetTags = &OwnedTags;
-
+    const auto &SourceTags = SpecSourceTags.IsEmpty() ? OwnedTags : CombinedSourceTags;
     const auto Procs = UMythicStatusRegistry::OnHitFor(&Source);
     ResolveCapturedAttributes(Context, Procs, [&](const FGameplayEffectAttributeCaptureDefinition &Capture) {
-        FGameplayEffectAttributeCaptureSpec CaptureSpec(Capture);
-        Source.CaptureAttributeForGameplayEffect(CaptureSpec);
-        float Chance = 0.0f;
-        Context.Evaluate(CaptureSpec, Evaluation, Chance);
+        float Chance = 0.f;
+        Context.ReadSource(Source, Capture.AttributeToCapture, SourceTags, OwnedTags, Chance);
         return Chance;
     });
     return true;

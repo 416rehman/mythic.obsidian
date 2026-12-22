@@ -409,20 +409,17 @@ bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
     int32 Changes=0; const auto Listener=ASC->GetGameplayAttributeValueChangeDelegate(Power).AddLambda([&](const FOnAttributeChangeData&){++Changes;});
     const int32 EffectCount=ASC->GetActiveEffects(FGameplayEffectQuery()).Num();
     float MeleeValue=0,RangedValue=0;
-    TestTrue(TEXT("GAS evaluates recomposed melee base without mutation"),FMythicAbilityActionSource::CaptureStat(ASC,Power,{},MeleeBases,MeleeValue));
-    TestTrue(TEXT("GAS evaluates recomposed ranged base without mutation"),FMythicAbilityActionSource::CaptureStat(ASC,Power,{},RangedBases,RangedValue));
+    TestTrue(TEXT("The action evaluates its melee base without mutation"),FMythicAbilityActionSource::CaptureStat(ASC,Power,{},MeleeBases,MeleeValue));
+    TestTrue(TEXT("The action evaluates its ranged base without mutation"),FMythicAbilityActionSource::CaptureStat(ASC,Power,{},RangedBases,RangedValue));
     TestEqual(TEXT("temporary multiplication applies above melee equipment"),MeleeValue,210.0f);
     TestEqual(TEXT("temporary multiplication applies above ranged equipment"),RangedValue,218.0f);
     FMythicGameplayEffectContext Swing;
     Swing.HitBases = MakeShared<TMap<FGameplayAttribute, float>>(MeleeBases);
-    FGameplayEffectAttributeCaptureSpec Capture(FGameplayEffectAttributeCaptureDefinition(Power,
-        EGameplayEffectAttributeCaptureSource::Source, false));
-    ASC->CaptureAttributeForGameplayEffect(Capture);
     float Value = 0.f;
-    TestTrue(TEXT("The sweep evaluates its conditional value"), Swing.Evaluate(Capture, {}, Value));
+    TestTrue(TEXT("The sweep evaluates its conditional value"), Swing.ReadSource(*ASC, Power, Sweep, {}, Value));
     TestEqual(TEXT("The attack uses the same equipped base under the temporary multiplier"), Value, MeleeValue);
     Swing.HitBases.Reset();
-    TestTrue(TEXT("The next attack can still read the live value"), Swing.Evaluate(Capture, {}, Value));
+    TestTrue(TEXT("The next attack can still read the live value"), Swing.ReadSource(*ASC, Power, Sweep, {}, Value));
     TestEqual(TEXT("No conditional roll carries into the next hit"), Value, 206.f);
     TestTrue(TEXT("Weapon affixes can affect the base weapon roll"),
         FMythicAbilityActionSource::CanModifyHit(UMythicAttributeSet_Offense::GetDamagePerHitAttribute()));
@@ -431,6 +428,23 @@ bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
     TestEqual(TEXT("snapshot evaluation emitted no attribute change"),Changes,0);
     TestEqual(TEXT("snapshot evaluation added no gameplay effect"),ASC->GetActiveEffects(FGameplayEffectQuery()).Num(),EffectCount);
     ASC->GetGameplayAttributeValueChangeDelegate(Power).Remove(Listener);
+
+    auto *Bonus = NewObject<UGameplayEffect>();
+    Bonus->DurationPolicy = EGameplayEffectDurationType::Infinite;
+    auto &Conditional = Bonus->Modifiers.AddDefaulted_GetRef();
+    Conditional.Attribute = Power;
+    Conditional.ModifierOp = EGameplayModOp::AddBase;
+    Conditional.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(10.f));
+    Conditional.SourceTags.RequireTags.AddTag(Melee);
+    const auto Grant = ASC->ApplyGameplayEffectToSelf(Bonus, 1.f, ASC->MakeEffectContext());
+    TestEqual(TEXT("The melee bonus leaves the character sheet unchanged"), ASC->GetNumericAttribute(Power), 206.f);
+    TestTrue(TEXT("The next melee contact gains the new bonus before multiplication"),
+        Swing.ReadSource(*ASC, Power, Sweep, {}, Value) && Value == 226.f);
+    TestTrue(TEXT("An ineligible action still has only the ordinary multiplier"),
+        Swing.ReadSource(*ASC, Power, Ranged.GetSingleTagContainer(), {}, Value) && Value == 206.f);
+    ASC->RemoveActiveGameplayEffect(Grant);
+    TestTrue(TEXT("The next melee contact loses just the expired bonus"),
+        Swing.ReadSource(*ASC, Power, Sweep, {}, Value) && Value == 206.f);
     TestTrue(TEXT("power feeds authored action damage"),FMythicAbilityActionSource::IsSupportedStat(Power));
     TestFalse(TEXT("health/armor-only strength is not an action source stat"),FMythicAbilityActionSource::IsSupportedStat(UMythicAttributeSet_Defense::GetStrengthAttribute()));
     TestFalse(TEXT("weapon rolls cannot replace ability action damage"),FMythicAbilityActionSource::IsSupportedStat(UMythicAttributeSet_Offense::GetDamagePerHitAttribute()));

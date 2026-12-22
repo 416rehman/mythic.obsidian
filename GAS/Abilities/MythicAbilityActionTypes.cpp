@@ -1,13 +1,12 @@
 #include "MythicAbilityActionTypes.h"
 #include "GameplayEffect.h"
-#include "GameplayEffectAggregator.h"
 #include "AbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
-#include "GAS/MythicEffectProjection.h"
+#include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "GAS/MythicTags_GAS.h"
 #include "MassAbilityStatSnapshot.h"
 #include "Settings/MythicCombatSettings.h"
@@ -84,38 +83,8 @@ bool FMythicAbilityActionSource::CanModifyHit(const FGameplayAttribute &Attribut
     return false;
 }
 
-namespace {
-TOptional<UE::MassAbilities::FStatSnapshot> ReadCastStat(UAbilitySystemComponent &ASC, const FGameplayAttribute &Attribute) {
-    // Gathering updates qualification flags. Use a temporary copy so a nested cast cannot change an outer hit.
-    FGameplayEffectAttributeCaptureSpec Spec(FGameplayEffectAttributeCaptureDefinition(
-        Attribute, EGameplayEffectAttributeCaptureSource::Source, true));
-    ASC.CaptureAttributeForGameplayEffect(Spec);
-    float Base;
-    TMap<EGameplayModEvaluationChannel, const TArray<FAggregatorMod> *> Channels;
-    if (!Spec.AttemptCalculateAttributeBaseValue(Base) || !FMath::IsFinite(Base)
-        || !Spec.AttemptGatherAttributeMods({}, Channels)) return {};
-
-    const auto Condition = [](const FGameplayTagRequirements *Rules) {
-        return Rules && !Rules->IsEmpty() ? MythicEffectTranslation::RequirementQuery(*Rules) : FGameplayTagQuery{};
-    };
-    UE::MassAbilities::FStatSnapshot Result(Base);
-    Channels.KeySort([](auto A, auto B) { return A < B; });
-    for (const auto &Channel : Channels) {
-        for (int32 Op = 0; Op < EGameplayModOp::Max; ++Op) {
-            for (const auto &Mod : Channel.Value[Op]) {
-                // A recipient can satisfy a rule that was inactive on the caster.
-                if (Mod.IsPredicted) continue;
-                if (!Result.Add(uint8(Channel.Key), UE::MassAbilities::EModifierOp(Op), Mod.EvaluatedMagnitude,
-                        Condition(Mod.SourceTagReqs), Condition(Mod.TargetTagReqs))) return {};
-            }
-        }
-    }
-    return Result;
-}
-}
-
 struct FMythicAbilityActionSource::FCaptureSet {
-    TMap<FGameplayAttribute, UE::MassAbilities::FStatSnapshot> Values;
+    TMap<FGameplayAttribute, TSharedPtr<const UE::MassAbilities::FStatSnapshot>> Values;
     bool bComplete = true;
 };
 
@@ -123,7 +92,7 @@ void FMythicAbilityActionSource::FinishCapture() {
     if (!Captured || !Captured->bComplete) return;
 
     for (auto It = Captured->Values.CreateIterator(); It; ++It) {
-        if (!It.Value().UsesTarget()) It.RemoveCurrent();
+        if (!It.Value()->UsesTarget()) It.RemoveCurrent();
     }
     if (Captured->Values.IsEmpty()) {
         Captured->Values.Empty();
@@ -135,14 +104,17 @@ void FMythicAbilityActionSource::FinishCapture() {
 }
 
 const UE::MassAbilities::FStatSnapshot *FMythicAbilityActionSource::FindCapture(const FGameplayAttribute &Attribute) const {
-    return Captured ? Captured->Values.Find(Attribute) : nullptr;
+    if (Captured) {
+        if (const auto *Value = Captured->Values.Find(Attribute)) return Value->Get();
+    }
+    return nullptr;
 }
 
 void FMythicAbilityActionSource::Capture(UAbilitySystemComponent &ASC, const FGameplayAttribute &Attribute) {
     if (!Captured) Captured = MakeShared<FCaptureSet>();
     check(Captured.IsUnique());
-    if (auto Value = ReadCastStat(ASC, Attribute)) {
-        Captured->Values.Add(Attribute, MoveTemp(*Value));
+    if (auto Value = UMythicAttributeSet::CaptureCombatStat(ASC, Attribute)) {
+        Captured->Values.Add(Attribute, MoveTemp(Value));
     } else {
         Captured->bComplete = false;
     }
@@ -181,9 +153,8 @@ void FMythicAbilityActionSource::CaptureAdditionalAttributes(UAbilitySystemCompo
 bool FMythicAbilityActionSource::CaptureStat(UAbilitySystemComponent *ASC, const FGameplayAttribute &Attribute,
     const FGameplayTagContainer &SourceTags, const TMap<FGameplayAttribute, float> &ReplacementBases, float &Out) {
     Out = 0;
-    if (!ASC || !Attribute.IsValid() || !ASC->HasAttributeSetForAttribute(Attribute)) return false;
-    const auto Value = ReadCastStat(*ASC, Attribute);
-    return Value && Value->Evaluate(SourceTags, FGameplayTagContainer::EmptyContainer, Out, ReplacementBases.Find(Attribute));
+    return ASC && UMythicAttributeSet::ReadCombatStat(*ASC, Attribute, SourceTags,
+        FGameplayTagContainer::EmptyContainer, Out, ReplacementBases.Find(Attribute));
 }
 
 const FGameplayTagContainer &FMythicAbilityActionSource::GetEvaluationTags(

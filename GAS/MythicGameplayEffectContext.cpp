@@ -1,4 +1,5 @@
 #include "MythicGameplayEffectContext.h"
+#include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "GAS/MythicTags_GAS.h"
 
 #include "Abilities/GameplayAbility.h"
@@ -107,14 +108,6 @@ const float *FMythicGameplayEffectContext::FindHitBase(const FGameplayEffectAttr
         ? HitBases->Find(Capture.AttributeToCapture) : nullptr;
 }
 
-bool FMythicGameplayEffectContext::Evaluate(const FGameplayEffectAttributeCaptureSpec &Capture,
-        const FAggregatorEvaluateParameters &Evaluation, float &Value) const {
-    if (const float *Base = FindHitBase(Capture.GetBackingDefinition())) {
-        return Capture.AttemptCalculateAttributeMagnitudeWithBase(Evaluation, *Base, Value);
-    }
-    return Capture.AttemptCalculateAttributeMagnitude(Evaluation, Value);
-}
-
 bool FMythicGameplayEffectContext::Evaluate(const FGameplayEffectCustomExecutionParameters &Execution,
         const FGameplayEffectAttributeCaptureDefinition &Capture, const FAggregatorEvaluateParameters &Evaluation, float &Value) const {
     if (const float *Base = FindHitBase(Capture)) {
@@ -124,17 +117,9 @@ bool FMythicGameplayEffectContext::Evaluate(const FGameplayEffectCustomExecution
 }
 
 bool FMythicGameplayEffectContext::ReadSource(UAbilitySystemComponent &Source, const FGameplayAttribute &Attribute,
-        const FAggregatorEvaluateParameters &Evaluation, float &Value) const {
-    if (!Attribute.IsValid() || !Source.HasAttributeSetForAttribute(Attribute)) return false;
-    const float *Base = HitBases ? HitBases->Find(Attribute) : nullptr;
-    if (!Base) {
-        Value = Source.GetNumericAttribute(Attribute);
-        return true;
-    }
-    FGameplayEffectAttributeCaptureSpec Capture(FGameplayEffectAttributeCaptureDefinition(
-        Attribute, EGameplayEffectAttributeCaptureSource::Source, false));
-    Source.CaptureAttributeForGameplayEffect(Capture);
-    return Capture.AttemptCalculateAttributeMagnitudeWithBase(Evaluation, *Base, Value);
+        const FGameplayTagContainer &SourceTags, const FGameplayTagContainer &TargetTags, float &Value) const {
+    return UMythicAttributeSet::ReadCombatStat(Source, Attribute, SourceTags, TargetTags, Value,
+                                              HitBases ? HitBases->Find(Attribute) : nullptr);
 }
 
 void FMythicGameplayEffectContext::SetAbilitySource(const IMythicAbilitySourceInterface *InObject, float InSourceLevel) {

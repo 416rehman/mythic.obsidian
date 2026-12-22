@@ -468,10 +468,8 @@ public:
             return Snapshot->EvaluateStat(Attribute, *SourceTags, TargetTags, OutRaw);
         }
         if (Hit) {
-            FAggregatorEvaluateParameters Evaluation;
-            Evaluation.SourceTags = &Scratch;
-            Evaluation.TargetTags = TargetTags;
-            return Hit->ReadSource(*Hit->GetInstigatorAbilitySystemComponent(), Attribute, Evaluation, OutRaw);
+            return Hit->ReadSource(*Hit->GetInstigatorAbilitySystemComponent(), Attribute, Scratch,
+                TargetTags ? *TargetTags : FGameplayTagContainer::EmptyContainer, OutRaw);
         }
         // A missing multiplier must leave a hazard's authored roll intact.
         if (!ASC || !Attribute.IsValid() || !ASC->HasAttributeSetForAttribute(Attribute)) {
