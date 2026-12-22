@@ -257,7 +257,8 @@ FGameplayTag ResolveRunePresentationTag(const FMythicGameplayEffectContext *Myth
 }
 }
 
-void UMythicAttributeSet_Life::DispatchHit(UAbilitySystemComponent &Source, FGameplayEventData &Event, const FMythicTerminalKill *Kill) {
+void UMythicAttributeSet_Life::DispatchHit(UAbilitySystemComponent &Source, const FMythicTerminalKill *Kill,
+        TFunctionRef<FGameplayEventData *()> MakeEvent) {
     // Only the settled hit can award health. Replaying its notification cannot spend it again.
     auto *Avatar = Source.GetAvatarActor();
     auto *Life = UMythicLifeComponent::FindHealthComponent(Avatar);
@@ -266,15 +267,19 @@ void UMythicAttributeSet_Life::DispatchHit(UAbilitySystemComponent &Source, FGam
             Life->RecoverFromStrike(Kill ? Defense->GetLifePerKill() : Defense->GetLifePerHit());
         }
     }
+    const FGameplayTag Tag = Kill ? GAS_EVENT_KILL : GAS_EVENT_DMG_DELIVERED;
     if (!IsValid(&Source) || Source.GetAvatarActor() != Avatar
-        || !UMythicAbilitySystemComponent::ObservesEvent(Source, Event.EventTag)) return;
-    if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle); Kill && Context) {
+        || !UMythicAbilitySystemComponent::ObservesEvent(Source, Tag)) return;
+    auto *Event = MakeEvent();
+    if (!Event) return;
+    Event->EventTag = Tag;
+    if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle); Kill && Context) {
         TGuardValue<const FMythicTerminalKill *> KillScope(Context->TerminalKill, Kill);
-        TGuardValue<const FGameplayEventData *> EventScope(Context->TerminalKillEvent, &Event);
-        Source.HandleGameplayEvent(Event.EventTag, &Event);
+        TGuardValue<const FGameplayEventData *> EventScope(Context->TerminalKillEvent, Event);
+        Source.HandleGameplayEvent(Tag, Event);
         return;
     }
-    Source.HandleGameplayEvent(Event.EventTag, &Event);
+    Source.HandleGameplayEvent(Tag, Event);
 }
 
 void UMythicAttributeSet_Life::ReportMassPulse(AActor &Source, const FMythicStrikeTarget &Target,
@@ -286,42 +291,22 @@ void UMythicAttributeSet_Life::ReportMassPulse(AActor &Source, const FMythicStri
     }
 }
 
-void UMythicAttributeSet_Life::ReportMassHit(UAbilitySystemComponent &Source, const FGameplayEffectContextHandle &Origin,
-        const FMythicMassDamageSource *Direct,
+FMythicAbilityDamageResult UMythicAttributeSet_Life::ReportMassHit(UAbilitySystemComponent &Source,
+        const FGameplayEffectContextHandle &Origin, const FMythicMassDamageSource *Direct,
         const FMythicMassContact &Contact, const MythicMassCombat::FReceipt &Receipt, const FMythicStatusSpill *Pulse) {
     auto *Avatar = Source.GetAvatarActor();
-    if (!IsValid(Avatar) || !Avatar->HasAuthority() || !Receipt.Key.IsValid() || (!Direct && !Pulse)) return;
-    const auto *Original = FMythicGameplayEffectContext::ExtractEffectContext(Origin);
-    // A sweep shares its context across hits. Each window occurrence already owns a separate one.
-    const bool bOccurrence = Original && Original->ActionSnapshot;
-    if (!bOccurrence && (Receipt.bDodged || Receipt.Dealt <= 0.f)) return;
-    FGameplayEventData Event;
-    Event.ContextHandle = bOccurrence ? Origin : Direct ? Origin.Duplicate() : Source.MakeEffectContext();
-    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle);
-    if (!Context) return;
+    if (!IsValid(Avatar) || !Avatar->HasAuthority() || !Receipt.Key.IsValid() || (!Direct && !Pulse)) return {};
+    auto *Original = FMythicGameplayEffectContext::ExtractEffectContext(Origin);
+    if (!Original && !Pulse) return {};
     UMythicStatusEffectDefinition *Status = nullptr;
     if (Pulse) {
         Status = Avatar->GetGameInstance()->GetSubsystem<UMythicStatusRegistry>()->FindStatus(Pulse->Status);
-        if (!Status) return;
-        Context->SetStatusDefinition(Status);
-        Context->SourceRolls = Pulse->Rolls;
-        Context->SourceActivationId = Pulse->Activation;
-        Context->RollBranch = Pulse->Branch;
-        Context->SetReactions(Pulse->Reactions);
-        Context->StatusSource = Pulse->Source;
-        Context->DamageOrigin = GAS_HIT_PERIODIC;
+        if (!Status) return {};
     }
-    Context->AddHitResult(Contact.Trace, true);
-    Context->MassTarget = Contact.Target.Id;
-    TGuardValue<const MythicMassCombat::FEventTarget *> HitScope(Context->MassParticipant, &Receipt);
-    Context->HitRolls = Receipt.Key;
-    Context->HitIntents = Receipt.Intents;
-    Context->SetShieldAbsorbed(Receipt.Absorbed);
-    auto &Result = Context->ResolvedDamage;
-    Result = {};
+    FMythicAbilityDamageResult Result;
     Result.bAccepted = true;
     Result.Attempted = Receipt.Attempted;
-    Result.Origin = Context->DamageOrigin;
+    Result.Origin = Pulse ? GAS_HIT_PERIODIC.GetTag() : Original->DamageOrigin;
     Result.bPeriodic = Pulse != nullptr;
     if (Pulse) Result.Status = Pulse->Status;
     Result.bCanStagger = GetDefault<UMythicCombatSettings>()->DamageOrigins.FindChecked(Result.Origin).bCanStagger;
@@ -331,8 +316,20 @@ void UMythicAttributeSet_Life::ReportMassHit(UAbilitySystemComponent &Source, co
     Result.bDodged = Receipt.bDodged;
     Result.Force = Receipt.Force;
     Result.Direction = MythicCombat::Travel(&Contact.Trace).GetSafeNormal();
-    Context->SetDodged(Receipt.bDodged);
-    if (Receipt.bDodged || Receipt.Dealt <= 0.f) return;
+
+    const auto SetHit = [&](FMythicGameplayEffectContext &Context) {
+        Context.AddHitResult(Contact.Trace, true);
+        Context.MassTarget = Contact.Target.Id;
+        Context.HitRolls = Receipt.Key;
+        Context.HitIntents = Receipt.Intents;
+        Context.SetShieldAbsorbed(Receipt.Absorbed);
+        Context.SetDodged(Receipt.bDodged);
+        Context.ResolvedDamage = Result;
+    };
+    // A pre-hit listener can retain its context. Other targets share the cast until a listener needs a copy.
+    const bool bObservedBefore = Original && Original->ActionSnapshot && Original->ActionOccurrenceId.IsValid();
+    if (bObservedBefore) SetHit(*Original);
+    if (Receipt.bDodged || Receipt.Dealt <= 0.f) return Result;
 
     if (auto *Life = UMythicLifeComponent::FindHealthComponent(Avatar)) {
         if (Receipt.Strain > 0.f) Life->AddEncounterStrain(Receipt.Strain, UMythicClockSubsystem::Now(*Avatar->GetWorld()));
@@ -341,7 +338,7 @@ void UMythicAttributeSet_Life::ReportMassHit(UAbilitySystemComponent &Source, co
     FMythicResolvedCombatTextEvent Text;
     Text.SourceActor = Avatar;
     Text.WorldLocation = Contact.Trace.ImpactPoint;
-    Text.PresentationTag = ResolveRunePresentationTag(Context);
+    Text.PresentationTag = ResolveRunePresentationTag(Original);
     if (ShouldEmitResolvedCombatText(Receipt.Lost, true)) {
         Text.Magnitude = Receipt.Lost;
         Text.StatusDefinition = Status;
@@ -357,15 +354,42 @@ void UMythicAttributeSet_Life::ReportMassHit(UAbilitySystemComponent &Source, co
         RouteResolvedCombatText(Text, &Source, nullptr);
     }
 
-    Event.EventTag = GAS_EVENT_DMG_DELIVERED;
-    Event.Instigator = Event.ContextHandle.GetOriginalInstigator();
-    Event.OptionalObject = Direct ? Direct->Effect : Status->EffectToApply.GetDefaultObject();
-    Event.InstigatorTags = Direct ? *Direct->Tags.GetAggregatedTags() : Pulse->SourceTags;
-    AppendHitTags(Event.ContextHandle, Event.InstigatorTags);
-    Event.TargetTags = Receipt.Tags;
-    Event.EventMagnitude = Receipt.Dealt;
-    if (!Pulse) DispatchHit(Source, Event, nullptr);
-    if (!IsValid(&Source) || Source.GetAvatarActor() != Avatar) return;
+    TOptional<FGameplayEventData> Event;
+    TOptional<TGuardValue<const MythicMassCombat::FEventTarget *>> HitScope;
+    const auto MakeEvent = [&]() -> FGameplayEventData * {
+        if (Event) return &Event.GetValue();
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_CreateHitEvent);
+        auto &Data = Event.Emplace();
+        Data.ContextHandle = bObservedBefore ? Origin : Direct ? Origin.Duplicate() : Source.MakeEffectContext();
+        auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Data.ContextHandle);
+        if (!Context) {
+            Event.Reset();
+            return nullptr;
+        }
+        if (Pulse) {
+            Context->SetStatusDefinition(Status);
+            Context->SourceRolls = Pulse->Rolls;
+            Context->SourceActivationId = Pulse->Activation;
+            Context->RollBranch = Pulse->Branch;
+            Context->SetReactions(Pulse->Reactions);
+            Context->StatusSource = Pulse->Source;
+            Context->DamageOrigin = Result.Origin;
+        } else if (Context->ActionSnapshot && !bObservedBefore) {
+            Context->ActionOccurrenceId = FGuid::NewGuid();
+            Context->bDamagePreDispatched = true;
+        }
+        if (!bObservedBefore) SetHit(*Context);
+        HitScope.Emplace(Context->MassParticipant, &Receipt);
+        Data.Instigator = Data.ContextHandle.GetOriginalInstigator();
+        Data.OptionalObject = Direct ? Direct->Effect : Status->EffectToApply.GetDefaultObject();
+        Data.InstigatorTags = Direct ? *Direct->Tags.GetAggregatedTags() : Pulse->SourceTags;
+        AppendHitTags(Data.ContextHandle, Data.InstigatorTags);
+        Data.TargetTags = Receipt.Tags;
+        Data.EventMagnitude = Receipt.Dealt;
+        return &Data;
+    };
+    if (!Pulse) DispatchHit(Source, nullptr, MakeEvent);
+    if (!IsValid(&Source) || Source.GetAvatarActor() != Avatar) return Result;
     auto *Mythic = Cast<UMythicAbilitySystemComponent>(&Source);
     FGameplayCueParameters Cue;
     Cue.Location = Contact.Trace.ImpactPoint;
@@ -378,11 +402,14 @@ void UMythicAttributeSet_Life::ReportMassHit(UAbilitySystemComponent &Source, co
         Kill.Location = Receipt.Location;
         Kill.NpcRole = Receipt.Role;
         Kill.bHostile = Receipt.bHostile;
-        Event.EventTag = GAS_EVENT_KILL;
-        Event.EventMagnitude = Receipt.Dealt - Receipt.Absorbed;
-        DispatchHit(Source, Event, &Kill);
+        DispatchHit(Source, &Kill, [&]() -> FGameplayEventData * {
+            auto *Data = MakeEvent();
+            if (Data) Data->EventMagnitude = Receipt.Dealt - Receipt.Absorbed;
+            return Data;
+        });
         if (IsValid(Mythic) && Mythic->GetAvatarActor() == Avatar) Mythic->ExecuteGameplayCueMulticast(TAG_GameplayCue_Combat_KillConfirm, Cue);
     }
+    return Result;
 }
 
 void UMythicAttributeSet_Life::ReceiveHealing(FGameplayEventData &Event) {
@@ -586,10 +613,9 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
 
         if (ASC) {
             if (bDirectExternalHit && InstigatorASC) {
-                Event.EventTag = GAS_EVENT_DMG_DELIVERED;
                 Event.Target = Victim;
                 Event.EventMagnitude = TotalDealt;
-                DispatchHit(*InstigatorASC, Event, nullptr);
+                DispatchHit(*InstigatorASC, nullptr, [&] { return &Event; });
             }
             NotifyOwner(GAS_EVENT_DMG_RECEIVED, TotalDealt);
         }
@@ -628,10 +654,9 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
         return;
     }
     if (bExternal && TerminalKill.IsSameVictim(Victim) && IsValid(InstigatorASC) && InstigatorASC->GetAvatarActor() == Source) {
-        Event.EventTag = GAS_EVENT_KILL;
         Event.EventMagnitude = LethalMagnitude;
         Event.Target = TerminalKill.Victim.Get();
-        DispatchHit(*InstigatorASC, Event, &TerminalKill);
+        DispatchHit(*InstigatorASC, &TerminalKill, [&] { return &Event; });
         if (auto *KillerASC = Cast<UMythicAbilitySystemComponent>(InstigatorASC)) {
             FGameplayCueParameters CueParams;
             CueParams.Location = TerminalKill.Location;

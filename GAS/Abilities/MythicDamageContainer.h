@@ -13,6 +13,7 @@ struct FGameplayEffectAttributeCaptureSpecContainer;
 struct FMassEntityManager;
 struct FMythicEntityId;
 struct FMythicGameplayEffectContext;
+struct FMythicAbilityDamageResult;
 struct FMythicMassContact;
 struct FMythicStrikeTarget;
 namespace MythicMassCombat { class FCombat; }
@@ -34,7 +35,7 @@ MYTHIC_API int32 DispatchCombatEvent(UAbilitySystemComponent &Source, FGameplayE
 MYTHIC_API FHitRollKey ApplyMassContact(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
     const FMythicMassContact &Contact, const FMythicEntityId &Attacker, const FHitRollKey &Reserved,
     UAbilitySystemComponent &ASC, const FGameplayEffectContextHandle &Handle, FMythicMassDamageSource &Damage,
-    const FGameplayEffectAttributeCaptureSpecContainer *Captures = nullptr);
+    const FGameplayEffectAttributeCaptureSpecContainer *Captures = nullptr, FMythicAbilityDamageResult *Outcome = nullptr);
 MYTHIC_API void ApplySkillStatus(const UObject &Action, AActor *Instigator, AActor *Target, FGameplayTag Status,
     float Chance, float Duration, const FGameplayEffectContextHandle &Context);
 MYTHIC_API void ApplyMassStatus(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,

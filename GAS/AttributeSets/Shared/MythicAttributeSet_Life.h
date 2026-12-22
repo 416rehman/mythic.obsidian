@@ -10,6 +10,7 @@
 class UMythicLifeComponent;
 class UMythicStatusEffectDefinition;
 struct FMythicTerminalKill;
+struct FMythicAbilityDamageResult;
 struct FMythicDamageInput;
 struct FMythicMassContact;
 struct FMythicMassDamageSource;
@@ -97,13 +98,14 @@ public:
 
     static void ReportMassPulse(AActor &Source, const FMythicStrikeTarget &Target,
         const MythicMassCombat::FReceipt &Receipt, const FMythicStatusSpill &Pulse);
-    static void ReportMassHit(UAbilitySystemComponent &Source, const FGameplayEffectContextHandle &Origin, const FMythicMassDamageSource *Direct,
+    static FMythicAbilityDamageResult ReportMassHit(UAbilitySystemComponent &Source, const FGameplayEffectContextHandle &Origin, const FMythicMassDamageSource *Direct,
         const FMythicMassContact &Contact, const MythicMassCombat::FReceipt &Receipt, const FMythicStatusSpill *Pulse = nullptr);
 
     virtual void PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) override;
 
 private:
-    static void DispatchHit(UAbilitySystemComponent &Source, FGameplayEventData &Event, const FMythicTerminalKill *Kill);
+    static void DispatchHit(UAbilitySystemComponent &Source, const FMythicTerminalKill *Kill,
+        TFunctionRef<FGameplayEventData *()> MakeEvent);
 
 public:
     static bool ComputeOutOfHealthLatch(float NewHealth);

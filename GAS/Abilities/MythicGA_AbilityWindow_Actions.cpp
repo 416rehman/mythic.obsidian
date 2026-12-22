@@ -118,6 +118,7 @@ FGuid UMythicGA_AbilityWindow::BeginAbilityAction(FName ActionId) {
         ActionGroups.Add(GroupId,Group); return GroupId;
     }
     // A cast can open a group before any contact. All its targets share the server's group roll.
+    Context->ActionShare = Profile->Shares[0];
     Context->SourceRolls = {GroupId};
     const MythicCombat::FHitRolls Rolls(Context->SourceRolls);
     if (Profile->StatusApplication != EMythicAbilityStatusApplication::None
@@ -235,25 +236,39 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
     auto *Living = Recipient.IsMass() ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
     auto *Mass = Living ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
     const FMythicStrikeTarget Row(Recipient.Entity, Recipient.Id);
-    FMythicHarmScope Harm(*this, Avatar);
-    FGameplayEffectContextHandle Occurrence = Group->Context.Duplicate();
-    FMythicHarmScope::Bind(*this, Occurrence);
+    if (!Target && (!Mass || !Group->Damage.Effect)) return Empty;
+    const bool bObserved = UMythicAbilitySystemComponent::ObservesEvent(*SourceASC, GAS_EVENT_DMG_PRE);
+    const auto *CastSource = FMythicGameplayEffectContext::ExtractEffectContext(Group->Context);
+    if (!CastSource) return Empty;
+    const float Share = Group->Profile.Shares[ShareIndex];
+    const bool bShared = !Target && !bObserved && CastSource->ActionSnapshot && CastSource->ActionShare == Share;
+    FGameplayEffectContextHandle Occurrence = bShared ? Group->Context : Group->Context.Duplicate();
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Occurrence);
-    if (Target) {
-        if (!FMythicHarmScope::Admit(*this, Avatar, Target)) return Empty;
-        Context->HitRolls = Context->ActionSnapshot ? MythicCombat::ReserveHit(Avatar, Target) : Context->SourceRolls;
-    } else {
-        if (!Mass || !Group->Damage.Effect
-            || !FMythicHarmScope::Admit(*this, World, Attacker, Recipient.Id)) return Empty;
-        Context->HitRolls = Living->MassCombat().Reserve(Mass->GetMutableEntityManager(), Attacker, Row);
-        Context->MassTarget = Recipient.Id;
+    TOptional<FMythicHarmScope> Harm;
+    if (!bShared) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_PrepareActionHit);
+        Harm.Emplace(*this, Avatar);
+        FMythicHarmScope::Bind(*this, Occurrence);
+        if (Target) {
+            if (!FMythicHarmScope::Admit(*this, Avatar, Target)) return Empty;
+            Context->HitRolls = Context->ActionSnapshot ? MythicCombat::ReserveHit(Avatar, Target) : Context->SourceRolls;
+        } else {
+            if (!FMythicHarmScope::Admit(*this, World, Attacker, Recipient.Id)) return Empty;
+            Context->HitRolls = Living->MassCombat().Reserve(Mass->GetMutableEntityManager(), Attacker, Row);
+            Context->MassTarget = Recipient.Id;
+        }
+        if (!Context->HitRolls.IsValid()) return Empty;
+        Context->ActionOccurrenceId = FGuid::NewGuid();
+        Context->ActionShare = Share;
+        Context->ResolvedDamage = {};
+        Context->ResolvedHealing = {};
+        Context->OwnedShieldAbsorption.Reset();
+        Context->SetShieldAbsorbed(0);
+        Context->SetDodged(false);
+        Context->bDamagePreDispatched = true;
     }
-    if (!Context->HitRolls.IsValid()) return Empty;
     // A pre-hit trigger may try to spend the same share again.
     Claims.Add(Recipient);
-    Context->ActionOccurrenceId=FGuid::NewGuid(); Context->ActionShare=Group->Profile.Shares[ShareIndex];
-    Context->ResolvedDamage={}; Context->ResolvedHealing={}; Context->OwnedShieldAbsorption.Reset();
-    Context->SetShieldAbsorbed(0); Context->SetDodged(false);
     const FGuid Serial = ActivationId;
     const auto Previous = CurrentReactions;
     CurrentReactions = Context->GetReactions();
@@ -263,8 +278,6 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
     const auto StillValid = [&]() {
         return Group->Activation == ActivationId && IsWindowAuthority() && ActionGroups.Contains(ActionHandle) && ValidTarget();
     };
-    Context->bDamagePreDispatched = true;
-    const bool bObserved = UMythicAbilitySystemComponent::ObservesEvent(*SourceASC, GAS_EVENT_DMG_PRE);
     if (Target || bObserved) Context->AddHitResult(Hit, true);
     if (bObserved) {
         FGameplayEventData Pre;
@@ -293,9 +306,12 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
         FGameplayEffectSpec Spec(*Application.Data, Occurrence);
         SourceASC->ApplyGameplayEffectSpecToTarget(Spec, TargetASC);
     } else {
-        MythicCombat::ApplyMassContact(Living->MassCombat(), Mass->GetMutableEntityManager(), {Row, Hit}, Attacker,
-            Context->HitRolls, *SourceASC, Occurrence, Group->Damage);
-        return Context->ResolvedDamage;
+        FMythicAbilityDamageResult Outcome;
+        const auto Key = MythicCombat::ApplyMassContact(Living->MassCombat(), Mass->GetMutableEntityManager(), {Row, Hit},
+            Attacker, bShared ? MythicCombat::FHitRollKey{} : Context->HitRolls, *SourceASC, Occurrence, Group->Damage, nullptr, &Outcome);
+        // Without a pre-hit event we reserve inside combat. A rejected target never spent the share.
+        if (bShared && !Key.IsValid()) Claims.Remove(Recipient);
+        return Outcome;
     }
     const auto Result = Context->ResolvedDamage;
     const auto &OnHit = Group->Damage.SkillStatus;

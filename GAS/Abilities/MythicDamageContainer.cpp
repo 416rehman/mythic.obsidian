@@ -120,7 +120,7 @@ void WithMassSource(const FMythicEntityId &Attacker, UAbilitySystemComponent &AS
 MythicCombat::FHitRollKey MythicCombat::ApplyMassContact(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
         const FMythicMassContact &Contact, const FMythicEntityId &Attacker, const MythicCombat::FHitRollKey &Reserved,
         UAbilitySystemComponent &ASC, const FGameplayEffectContextHandle &Handle, FMythicMassDamageSource &Damage,
-        const FGameplayEffectAttributeCaptureSpecContainer *Captures) {
+        const FGameplayEffectAttributeCaptureSpecContainer *Captures, FMythicAbilityDamageResult *Outcome) {
     auto *Avatar = ASC.GetAvatarActor();
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
     if (!Context || !IsValid(Avatar) || !FMythicHarmScope::Allows(Handle, Avatar->GetWorld(), Attacker, Contact.Target.Id)
@@ -141,7 +141,8 @@ MythicCombat::FHitRollKey MythicCombat::ApplyMassContact(MythicMassCombat::FComb
         Combat.Receive(Manager, Attack, Contact, Reserved, Receipt);
     });
     if (Receipt.Key.IsValid() && IsValid(Avatar) && ASC.GetAvatarActor() == Avatar) {
-        UMythicAttributeSet_Life::ReportMassHit(ASC, Handle, &Damage, Contact, Receipt);
+        const auto Result = UMythicAttributeSet_Life::ReportMassHit(ASC, Handle, &Damage, Contact, Receipt);
+        if (Outcome) *Outcome = Result;
     }
     return Receipt.Key;
 }
