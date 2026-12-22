@@ -590,6 +590,22 @@ bool UMythicStatusRegistry::PrepareStatusPeriod(FGameplayEffectSpec &Spec, UAbil
     return true;
 }
 
+const UMythicStatusEffectDefinition *FMythicSkillStatus::Resolve(const MythicCombat::FHitRollKey &Key, float Share,
+        TFunctionRef<float(const FGameplayAttribute &)> Source, TFunctionRef<float(const FGameplayAttribute &)> Target,
+        TOptional<float> &Gain) const {
+    const auto *Status = Definition.Get();
+    if (!Status) return nullptr;
+    const auto &Attribute = Status->ResistanceAttribute;
+    const float Resistance = Attribute.IsValid() ? Target(Attribute) : 0.f;
+    const float Chance = 1.f - MythicCombat::ClampProbability(Resistance, GetDefault<UMythicCombatSettings>()->MaxStatusResistance);
+    if (!MythicCombat::RollSucceeds(Chance, MythicCombat::FHitRolls(Key).Roll(MythicCombat::ERollLane::ResistSkillStatus))) return nullptr;
+    if (Buildup.IsSet()) {
+        const float Multiplier = Source(UMythicAttributeSet_Offense::GetStatusBuildupMultiplierAttribute());
+        Gain = UMythicDamageApplication::ComputeBuildupPerProc(Buildup.GetValue(), Multiplier) * Share;
+    }
+    return Status;
+}
+
 FMythicStatusRoll::FMythicStatusRoll(const UMythicStatusEffectDefinition &Definition, const FGameplayEffectContextHandle &SourceContext,
                                       float DurationOverride, int32 StackLimit, int32 Stacks, const AActor *Instigator, const UAbilitySystemComponent *Source)
     : FMythicStatusRoll(Definition, FMythicStatusApplierStats(Instigator, SourceContext, Source), DurationOverride, StackLimit, Stacks) {}

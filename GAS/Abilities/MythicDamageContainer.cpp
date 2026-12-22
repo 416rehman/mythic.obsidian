@@ -103,7 +103,8 @@ void WithMassSource(const FMythicEntityId &Attacker, UAbilitySystemComponent &AS
     Attack.Reactions = Context.GetReactions();
     if (Source) {
         const MythicMassCombat::FAction Action{Source->StateTags, Context.SourceRolls, Snapshot->RolledDamage,
-            Context.ActionShare, Snapshot->bScaleWithPrimaryStats};
+            Context.ActionShare, Snapshot->bScaleWithPrimaryStats,
+            Damage && !Damage->SkillStatus.Definition.IsExplicitlyNull() ? &Damage->SkillStatus : nullptr};
         Attack.Action = &Action;
         if (Source->StateTags.HasTag(GAS_DEBUFF_WEAKENED)) Attack.Control = Source->ControlDamageMultiplier;
         Apply(Attack);
@@ -160,10 +161,10 @@ void MythicCombat::ApplySkillStatus(const UObject &Action, AActor *Instigator, A
 
 void MythicCombat::ApplyMassStatus(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
         const FMythicStrikeTarget &Target, const FMythicEntityId &Attacker, const MythicCombat::FHitRollKey &Key,
-        UAbilitySystemComponent &ASC, const FMythicGameplayEffectContext &Context, FGameplayTag Status, float Duration, TOptional<float> Gain) {
+        UAbilitySystemComponent &ASC, const FMythicGameplayEffectContext &Context, FGameplayTag Status, float Duration) {
     const auto Resistance = MythicCombat::FHitRolls(Key).Roll(MythicCombat::ERollLane::ResistSkillStatus);
     WithMassSource(Attacker, ASC, Context, nullptr, nullptr, [&](const MythicMassCombat::FAttack &Attack) {
-        Combat.ApplyStatus(Manager, Attack, Target, Status, Duration, Key, Resistance, Gain);
+        Combat.ApplyStatus(Manager, Attack, Target, Status, Duration, Key, Resistance);
     });
 }
 

@@ -705,6 +705,8 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
         }));
     int32 Delivered = 0;
     FName Action;
+    FGameplayTagContainer DeliveredTags;
+    FMythicCondition AtImpact;
     auto &Events = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED);
     const auto Listener = Events.AddLambda([&](const FGameplayEventData *Event) {
         const auto *Hit = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
@@ -712,6 +714,8 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
             || Hit->SourceActivationId != Window->GetWindowActivationId()) return;
         ++Delivered;
         Action = Hit->ActionId;
+        DeliveredTags = Event->TargetTags;
+        AtImpact = Fixture.Read(Target.Entity);
     });
     const auto Before = Fixture.Read(Target.Entity);
     auto *Vitals = UMythicLifeComponent::FindHealthComponent(Fixture.Pawn);
@@ -723,6 +727,18 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
     ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_DELIVERED).Remove(Listener);
     Test.TestEqual(TEXT("A listener for the damage family sees the chosen NPC before impact"), PreHits, 1);
     const auto After = Fixture.Read(Target.Entity);
+    Test.TestEqual(TEXT("The damage event sees the paid hit"), AtImpact.Health.Value, After.Health.Value);
+    const auto *Skill = Skills->GetSkillInSlot(0);
+    const auto *Profile = Skill ? Skill->Actions.FindByPredicate([&](const auto &Row) { return Row.ActionId == Action; }) : nullptr;
+    if (!Test.TestNotNull(TEXT("The delivered action belongs to the equipped skill"), Profile)) return false;
+    // An equipped talent can add a different status later in the same event.
+    for (const auto &Effect : After.Statuses) {
+        if (Effect.Activation != Window->GetWindowActivationId() || Effect.Status != Profile->StatusType || Effect.bInhibited) continue;
+        Test.TestTrue(TEXT("The damage event sees the skill's status on the target"),
+            DeliveredTags.HasTagExact(Effect.GrantedState) && AtImpact.Statuses.ContainsByPredicate([&](const auto &Group) {
+                return Group.Status == Effect.Status && Group.Activation == Effect.Activation && Group.Rolls == Effect.Rolls;
+            }));
+    }
     Interrupt = Window->BeginAbilityAction(Action);
     const auto Cancelled = Window->ApplyActionToRecipient(Window->GetWindowRecipient(), Interrupt);
     ASC->RemoveGameplayEventTagContainerDelegate(DamageEvents, BeforeHit);

@@ -1193,9 +1193,11 @@ struct FApplication {
     }
 };
 
-void ApplyStatuses(UWorld &World, FCombatant &Target, const FAttack &Source, const MythicCombat::FHitRollKey &Key,
+bool ApplyStatuses(UWorld &World, FCombatant &Target, const FAttack &Source, const MythicCombat::FHitRollKey &Key,
         const FMythicStrikeResult &Impact) {
-    if (Impact.Force <= 0.f && Impact.Buildups.IsEmpty()) return;
+    const auto *Skill = Source.Action ? Source.Action->SkillStatus : nullptr;
+    const bool bHasBuildup = Impact.Force > 0.f || !Impact.Buildups.IsEmpty();
+    if (!bHasBuildup && !Skill) return false;
     const auto &Registry = *World.GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
     const FApplication Statuses{World, Target, &Source, Key, Registry, *GetDefault<UMythicCombatSettings>()};
     if (Impact.Force > 0.f) {
@@ -1206,6 +1208,15 @@ void ApplyStatuses(UWorld &World, FCombatant &Target, const FAttack &Source, con
     for (const auto &Gain : Impact.Buildups) {
         if (const auto *Status = Registry.FindStatusByMeter(Gain.Meter)) Statuses.Apply(*Status, 0.f, Gain.Amount);
     }
+    if (Skill) {
+        const auto ReadSource = [&](const FGameplayAttribute &Attribute) { return Source.Read(Attribute, Target.Tags); };
+        const auto ReadTarget = [&](const FGameplayAttribute &Attribute) { return Target.Read(Attribute); };
+        TOptional<float> Gain;
+        const auto *Status = Skill->Resolve(Key, Source.Action->Share, ReadSource, ReadTarget, Gain);
+        if (!Status) return bHasBuildup;
+        Statuses.Apply(*Status, Skill->Duration, Gain);
+    }
+    return true;
 }
 }
 
@@ -1321,7 +1332,7 @@ bool FCombat::ApplyExposure(FMassEntityManager &Manager, const FMythicStrikeTarg
 }
 
 bool FCombat::ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, const FMythicStrikeTarget &Target,
-        FGameplayTag Status, float Duration, const MythicCombat::FHitRollKey &Key, float ResistRoll, TOptional<float> Gain) {
+        FGameplayTag Status, float Duration, const MythicCombat::FHitRollKey &Key, float ResistRoll) {
     auto &World = *Living.GetWorld();
     const auto *Registry = World.GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
     const auto *Definition = Registry ? Registry->FindStatus(Status) : nullptr;
@@ -1334,7 +1345,7 @@ bool FCombat::ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, co
         const float Resistance = Definition->ResistanceAttribute.IsValid() ? Row.Read(Definition->ResistanceAttribute) : 0.f;
         if (!MythicCombat::RollSucceeds(MythicCombat::SurviveChanceFromResistance(Resistance), ResistRoll)) return false;
         const FApplication Effects{World, Row, &Source, Key, *Registry, *GetDefault<UMythicCombatSettings>()};
-        const bool bGranted = Effects.Apply(*Definition, Duration, Gain);
+        const bool bGranted = Effects.Apply(*Definition, Duration);
         // A blocked control can grant immunity and a full stack can be cleared on overflow.
         if (!Row.Profile->Forecast(Row)) return false;
         Write(Manager, Row);
@@ -1516,19 +1527,20 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
     }
     if (Receipt) {
         Receipt->Key = Key;
-        Target.Describe(*Receipt);
-        Receipt->Role = Victim.Role;
-        Receipt->bHostile = UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(&World, SourceId, Target.Key.Id);
         Receipt->Intents = Impact.Intents;
         Receipt->bCritical = Impact.bCritical;
         Receipt->bDodged = Impact.bDodged;
         Receipt->Attempted = Impact.Attempted;
         Receipt->Force = Impact.Force;
     }
-    if (Impact.bDodged) return true;
+    if (Impact.bDodged) {
+        if (Receipt) Target.Describe(*Receipt);
+        return true;
+    }
     if (Impact.Payment.Total <= 0.f) {
-        if (Attack) ApplyStatuses(World, Target, *Attack, Key, Impact);
-        if (Pulse || !Impact.Buildups.IsEmpty()) {
+        const bool bChanged = Pulse || (Attack && ApplyStatuses(World, Target, *Attack, Key, Impact));
+        if (Receipt) Target.Describe(*Receipt);
+        if (bChanged) {
             if (!Target.Profile->Forecast(Target)) return false;
             Write(Manager, Target);
         }
@@ -1561,6 +1573,10 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
     }
     Defender.Life.InCombatUntil = CombatEnd;
     if (bLethal) {
+        if (Receipt) {
+            Receipt->Role = Victim.Role;
+            Receipt->bHostile = UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(&World, SourceId, Target.Key.Id);
+        }
         Defender.Life.Phase = EMythicLifePhase::Dead;
         Defender.Life.InCombatUntil = 0.;
         const auto &Relations = Living.GetKindRelations();
@@ -1574,10 +1590,11 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
     }
     if (Target.Gear && Rules.bWearArmor && Target.Gear->Wear(false, GetDefault<UMythicCombatSettings>()->ArmorWearPerHit)
         && !bLethal && !Target.Profile->Evaluate(Target, false)) return false;
+    if (Attack && !bLethal) ApplyStatuses(World, Target, *Attack, Key, Impact);
     if ((Body && !Body->Profile->Forecast(*Body)) || (!bLethal && !Target.Profile->Forecast(Target))) return false;
     if (Receipt) {
+        Target.Describe(*Receipt);
         Receipt->Dealt = Impact.Payment.Total;
-        Receipt->HealthFraction = FMath::Clamp(Defender.Health.Value / Defender.MaxHealth, 0.f, 1.f);
         Receipt->Lost = Lost;
         Receipt->Absorbed = Impact.Payment.Shield;
     }
@@ -1593,7 +1610,6 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
         const auto Category = UMythicCombatSettings::ResolveActionCategory(Origin, Status, Facets, &Tags);
         Incidents.Accept(Key, Victim, Lost * Rules.ViolenceWeight, bLethal, Category, Credit);
     }
-    if (Attack && !bLethal) ApplyStatuses(World, Target, *Attack, Key, Impact);
     const int32 HitsTaken = Defender.StrikesTaken;
     const float Maximum = FMath::Max(1.f, Defender.MaxHealth);
     CommitHit(Manager, Body, &Target, Credit, Attack, Pulse, Impact.Intents, Key, bLethal);

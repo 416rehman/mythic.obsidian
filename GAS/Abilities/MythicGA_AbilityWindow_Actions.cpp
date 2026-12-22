@@ -120,7 +120,16 @@ FGuid UMythicGA_AbilityWindow::BeginAbilityAction(FName ActionId) {
     // A cast can open a group before any contact. All its targets share the server's group roll.
     Context->SourceRolls = {GroupId};
     const MythicCombat::FHitRolls Rolls(Context->SourceRolls);
-    Group->bStatusIntent = MythicCombat::RollSucceeds(Profile->StatusChance, Rolls.Roll(MythicCombat::ERollLane::SkillStatus));
+    if (Profile->StatusApplication != EMythicAbilityStatusApplication::None
+        && MythicCombat::RollSucceeds(Profile->StatusChance, Rolls.Roll(MythicCombat::ERollLane::SkillStatus))) {
+        const auto *Instance = GetWorld()->GetGameInstance();
+        const auto *Registry = Instance ? Instance->GetSubsystem<UMythicStatusRegistry>() : nullptr;
+        auto &Status = Group->Damage.SkillStatus;
+        Status.Definition = Registry ? Registry->FindStatus(Profile->StatusType) : nullptr;
+        if (!Status.Definition.IsValid()) return {};
+        Status.Duration = Profile->StatusDuration;
+        if (Profile->StatusApplication == EMythicAbilityStatusApplication::Buildup) Status.Buildup = Profile->BuildupAmount;
+    }
     Snapshot->RolledDamage = Rolls.Damage(Profile->MinimumDamage, Profile->MaximumDamage);
     Snapshot->bScaleWithPrimaryStats = Profile->bScaleWithPrimaryStats;
     if (!FMath::IsFinite(Snapshot->RolledDamage) || Snapshot->RolledDamage<0) return {};
@@ -283,39 +292,29 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
         }
         FGameplayEffectSpec Spec(*Application.Data, Occurrence);
         SourceASC->ApplyGameplayEffectSpecToTarget(Spec, TargetASC);
-    } else if (Mass) {
+    } else {
         MythicCombat::ApplyMassContact(Living->MassCombat(), Mass->GetMutableEntityManager(), {Row, Hit}, Attacker,
             Context->HitRolls, *SourceASC, Occurrence, Group->Damage);
+        return Context->ResolvedDamage;
     }
-    const FMythicAbilityDamageResult Result=Context->ResolvedDamage;
-    if (!Result.bAccepted || Result.bDodged || !Group->bStatusIntent || Group->Profile.StatusApplication==EMythicAbilityStatusApplication::None
-        || !StillValid()) return Result;
-    const auto &Profile = Group->Profile;
-    TOptional<float> Gain;
-    if (Profile.StatusApplication == EMythicAbilityStatusApplication::Buildup) {
-        float Multiplier = 1.f;
-        UMythicStatusRegistry::TryReadApplierStat(Avatar, UMythicAttributeSet_Offense::GetStatusBuildupMultiplierAttribute(),
-            Multiplier, Occurrence);
-        Gain = UMythicDamageApplication::ComputeBuildupPerProc(Profile.BuildupAmount, Multiplier) * Context->ActionShare;
-    }
-    if (!Target) {
-        if (Mass) MythicCombat::ApplyMassStatus(Living->MassCombat(), Mass->GetMutableEntityManager(), Row, Attacker, Context->HitRolls,
-            *SourceASC, *Context, Profile.StatusType, Profile.StatusDuration, Gain);
-        return Result;
-    }
+    const auto Result = Context->ResolvedDamage;
+    const auto &OnHit = Group->Damage.SkillStatus;
+    if (!Result.bAccepted || Result.bDodged || Result.bKilled || OnHit.Definition.IsExplicitlyNull() || !StillValid()) return Result;
     auto *TargetASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target);
     if (!TargetASC) return Result;
-    const auto *GI = World->GetGameInstance();
-    const auto* Registry=GI ? GI->GetSubsystem<UMythicStatusRegistry>() : nullptr;
-    const auto* Status=Registry ? Registry->FindStatus(Group->Profile.StatusType) : nullptr;
+    const auto ReadSource = [&](const FGameplayAttribute &Attribute) {
+        float Value = 1.f;
+        UMythicStatusRegistry::TryReadApplierStat(Avatar, Attribute, Value, Occurrence);
+        return Value;
+    };
+    const auto ReadTarget = [&](const FGameplayAttribute &Attribute) {
+        return TargetASC->HasAttributeSetForAttribute(Attribute) ? TargetASC->GetNumericAttribute(Attribute) : 0.f;
+    };
+    TOptional<float> Gain;
+    const auto *Status = OnHit.Resolve(Context->HitRolls, Context->ActionShare, ReadSource, ReadTarget, Gain);
     if (!Status) return Result;
-    const float Resistance=Status->ResistanceAttribute.IsValid() && TargetASC->HasAttributeSetForAttribute(Status->ResistanceAttribute)
-        ? TargetASC->GetNumericAttribute(Status->ResistanceAttribute) : 0;
-    const float Survive=1-MythicCombat::ClampProbability(Resistance,GetDefault<UMythicCombatSettings>()->MaxStatusResistance);
-    const MythicCombat::FHitRolls Rolls(Context->HitRolls);
-    if (!MythicCombat::RollSucceeds(Survive, Rolls.Roll(MythicCombat::ERollLane::ResistSkillStatus))) return Result;
     if (!Gain.IsSet()) {
-        UMythicStatusRegistry::ApplyStatusEffect(TargetASC,Status,WindowAvatar.Get(),WindowAvatar.Get(),Group->Profile.StatusDuration,Occurrence);
+        UMythicStatusRegistry::ApplyStatusEffect(TargetASC, Status, Avatar, Avatar, OnHit.Duration, Occurrence);
     } else if (Status->Meter != EMythicStatusMeter::Stagger) {
         if (auto *Defense = const_cast<UMythicAttributeSet_Defense *>(TargetASC->GetSet<UMythicAttributeSet_Defense>())) {
             Defense->ReceiveBuildup(Status->Meter, Gain.GetValue(), Occurrence);

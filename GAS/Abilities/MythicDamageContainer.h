@@ -2,6 +2,7 @@
 #include "Abilities/GameplayAbilityTargetTypes.h"
 #include "GameplayEffectTypes.h"
 #include "GameplayTagContainer.h"
+#include "GAS/Effects/MythicStatusRoll.h"
 #include "MythicDamageContainer.generated.h"
 
 class UAbilitySystemComponent;
@@ -20,6 +21,7 @@ struct FMythicMassDamageSource {
     const UGameplayEffect *Effect = nullptr;
     FGameplayTagContainer DynamicTags;
     FTagContainerAggregator Tags;
+    FMythicSkillStatus SkillStatus;
 
     bool Capture(const UGameplayEffect *Application, const FGameplayEffectContextHandle &Context,
         FGameplayTagContainer ActionTags);
@@ -37,8 +39,7 @@ MYTHIC_API void ApplySkillStatus(const UObject &Action, AActor *Instigator, AAct
     float Chance, float Duration, const FGameplayEffectContextHandle &Context);
 MYTHIC_API void ApplyMassStatus(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
     const FMythicStrikeTarget &Target, const FMythicEntityId &Attacker, const FHitRollKey &Key,
-    UAbilitySystemComponent &ASC, const FMythicGameplayEffectContext &Context, FGameplayTag Status, float Duration,
-    TOptional<float> Gain = {});
+    UAbilitySystemComponent &ASC, const FMythicGameplayEffectContext &Context, FGameplayTag Status, float Duration);
 }
 
 /**

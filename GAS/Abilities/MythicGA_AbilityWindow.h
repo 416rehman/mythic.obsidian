@@ -286,7 +286,6 @@ private:
         int32 Level = INDEX_NONE;
         FGameplayEffectContextHandle Context;
         TArray<TSet<FMythicAbilityRecipient>> ClaimedTargets;
-        bool bStatusIntent = false;
     };
     bool PrepareDamage(FActionGroup &Group) const;
     TMap<FGuid,TSharedPtr<FActionGroup>> ActionGroups;

@@ -7,9 +7,20 @@
 class UAbilitySystemComponent;
 class FMythicStatusApplierStats;
 struct FMythicStrikeStats;
+struct FGameplayAttribute;
 class UMythicStatusEffectDefinition;
 struct FGameplayEffectContextHandle;
 enum class EMythicStatusControlOperation : uint8;
+
+struct FMythicSkillStatus {
+    TWeakObjectPtr<UMythicStatusEffectDefinition> Definition;
+    float Duration = 0.f;
+    TOptional<float> Buildup;
+
+    const UMythicStatusEffectDefinition *Resolve(const MythicCombat::FHitRollKey &Key, float Share,
+        TFunctionRef<float(const FGameplayAttribute &)> Source, TFunctionRef<float(const FGameplayAttribute &)> Target,
+        TOptional<float> &Gain) const;
+};
 
 struct FMythicStatusAmounts {
     float Damage = 0.f;

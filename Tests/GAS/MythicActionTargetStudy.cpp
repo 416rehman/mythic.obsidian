@@ -37,7 +37,7 @@ struct FSeeker {
     FMythicEntityId Id;
 };
 
-UMythicGA_AbilityWindow *Activate(FAutomationTestBase &Test, AMythicPlayerState &Player, FName &ActionId) {
+UMythicGA_AbilityWindow *Activate(FAutomationTestBase &Test, AMythicPlayerState &Player, FName &ActionId, FGameplayTag &Status) {
     auto *ASC = Player.GetMythicAbilitySystemComponent();
     auto *Skills = Player.GetSkillComponent();
     ASC->SetTagRelationshipMapping(GetDefault<UMythicCombatSettings>()->DefaultAbilityTagRelationshipMapping.LoadSynchronous());
@@ -46,11 +46,13 @@ UMythicGA_AbilityWindow *Activate(FAutomationTestBase &Test, AMythicPlayerState 
     const FMythicAbilityActionProfile *Damage = nullptr;
     for (const auto &Definition : Definitions) {
         Damage = Definition->Actions.FindByPredicate([](const FMythicAbilityActionProfile &Profile) {
-            return Profile.Work == EMythicAbilityActionWork::Offensive && Profile.MinimumDamage > 0.f;
+            return Profile.Work == EMythicAbilityActionWork::Offensive && Profile.MinimumDamage > 0.f
+                && Profile.StatusApplication == EMythicAbilityStatusApplication::Direct && Profile.StatusChance == 1.f
+                && Profile.StatusType.IsValid();
         });
         if (Damage) break;
     }
-    if (!Test.TestNotNull(TEXT("A damaging skill is available"), Damage)) return nullptr;
+    if (!Test.TestNotNull(TEXT("A damaging skill always attempts a status"), Damage)) return nullptr;
     for (const auto &Definition : Definitions) {
         const auto *Class = Definition->RuntimeAbility.LoadSynchronous();
         const auto *Default = Class ? Cast<UMythicGA_AbilityWindow>(Class->GetDefaultObject()) : nullptr;
@@ -59,6 +61,7 @@ UMythicGA_AbilityWindow *Activate(FAutomationTestBase &Test, AMythicPlayerState 
         if (!Cost) continue;
         auto *Skill = DuplicateObject<UMythicSkillDefinition>(Definition, &Player);
         ActionId = Damage->ActionId;
+        Status = Damage->StatusType;
         auto *Action = Skill->Actions.FindByPredicate([&](const auto &Row) { return Row.ActionId == ActionId; });
         if (!Action) Action = &Skill->Actions.AddDefaulted_GetRef();
         *Action = *Damage;
@@ -84,6 +87,7 @@ struct FSearch {
     FCohort &Group;
     FVector Center;
     float Radius;
+    FGameplayTag Status;
     FSeeker Opponent;
     FMythicCombatQueryContext Context;
     TMap<FMassEntityHandle, int32> Rows;
@@ -225,7 +229,8 @@ struct FSearch {
         if (!Test.TestTrue(TEXT("Open the damage action"), Action.IsValid())) return false;
         ON_SCOPE_EXIT { Window.EndAbilityAction(Action); };
         const int32 Held = Group.Living->NumActiveHusks();
-        int32 Hurt = 0, Dodged = 0, Shielded = 0;
+        const FGuid Cast = Window.GetWindowActivationId();
+        int32 Hurt = 0, Dodged = 0, Shielded = 0, Applied = 0;
         double ApplySeconds = 0.;
         FMythicCondition Before, After;
         for (int32 I = 0; I < Targets.Num(); ++I) {
@@ -245,6 +250,15 @@ struct FSearch {
                     I, Start, Hit.HealthLost, After.Health.Value));
                 return false;
             }
+            if (After.Statuses.ContainsByPredicate([&](const FMythicStatusSpill &Effect) {
+                return Effect.Status == Status && Effect.Activation == Cast && Effect.Remaining > 0.;
+            })) {
+                if (Hit.bDodged || Hit.bKilled) {
+                    Test.AddError(FString::Printf(TEXT("A dodged or lethal hit left a status on recipient %d"), I));
+                    return false;
+                }
+                ++Applied;
+            }
             Hurt += Hit.HealthLost > 0.f;
             Dodged += Hit.bDodged;
             Shielded += Hit.ShieldAbsorbed > 0.f;
@@ -259,9 +273,10 @@ struct FSearch {
                 Archived += !Row->InventorySnapshot.IsEmpty();
             }
         }
-        Test.AddInfo(FString::Printf(TEXT("Ability hits=%d health loss=%d dodges=%d shields=%d held=%d apply_ms=%.3f equipped=%d archives=%d"),
-            Targets.Num(), Hurt, Dodged, Shielded, Held, ApplySeconds * 1000., Equipped, Archived));
+        Test.AddInfo(FString::Printf(TEXT("Ability hits=%d health loss=%d dodges=%d shields=%d held=%d apply_ms=%.3f equipped=%d archives=%d %s=%d"),
+            Targets.Num(), Hurt, Dodged, Shielded, Held, ApplySeconds * 1000., Equipped, Archived, *Status.ToString(), Applied));
         return Test.TestTrue(TEXT("The attack changes Mass health"), Hurt > 0)
+            && Test.TestTrue(TEXT("The cast leaves its status on Mass recipients"), Applied > 0)
             && Test.TestEqual(TEXT("Every guard uses its equipment"), Equipped, Targets.Num())
             && Test.TestEqual(TEXT("Hitting a fresh guard never writes a save archive"), Archived, 0)
             && Test.TestEqual(TEXT("The attack borrows no ability actor"), Group.Living->NumActiveHusks(), Held);
@@ -336,11 +351,12 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group) {
     Diplomacy.SetRelationship(Enemy, Faction, EMythicFactionRelation::Hostile);
     Diplomacy.CommitWrites();
     FName ActionId;
-    auto *Window = Activate(Test, *Player, ActionId);
+    FGameplayTag Status;
+    auto *Window = Activate(Test, *Player, ActionId, Status);
     if (!Test.TestNotNull(TEXT("Open a learned skill"), Window)) return false;
     ON_SCOPE_EXIT { Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled); };
 
-    FSearch Search{Group, Avatar->GetActorLocation(), Bounds.Radius.Max};
+    FSearch Search{Group, Avatar->GetActorLocation(), Bounds.Radius.Max, Status};
     const int32 Held = bPlayerBusy ? Config.HusksPerPlayer : Slots - Available;
     if (!Test.TestTrue(TEXT("Place guards in range and other NPCs outside"), Search.Place(Faction, Count, Held))) return false;
     if (bPlayerBusy) {

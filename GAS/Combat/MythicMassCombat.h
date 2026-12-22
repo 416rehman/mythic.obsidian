@@ -11,6 +11,7 @@
 struct FMassEntityManager;
 struct FGameplayAttribute;
 struct FMythicStatusSpill;
+struct FMythicSkillStatus;
 struct FMythicConditionValues;
 struct FMythicTriggerParty;
 class UAttackFragment;
@@ -34,6 +35,7 @@ struct FAction {
     float Damage;
     float Share;
     bool bScaleWithPrimaryStats;
+    const FMythicSkillStatus *SkillStatus = nullptr;
 };
 
 struct FAttack {
@@ -150,7 +152,7 @@ public:
     bool ApplyExposure(FMassEntityManager &Manager, const FMythicStrikeTarget &Target,
         const UMythicStatusEffectDefinition &Definition, float Severity, float Duration);
     bool ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, const FMythicStrikeTarget &Target,
-        FGameplayTag Status, float Duration, const MythicCombat::FHitRollKey &Key, float ResistRoll, TOptional<float> Gain = {});
+        FGameplayTag Status, float Duration, const MythicCombat::FHitRollKey &Key, float ResistRoll);
     void QueueEquipment(FMassEntityHandle Entity) { PendingEquipment.Add(Entity); }
     bool HasAction(FMassEntityHandle Entity) const;
     bool IsStriking(FMassEntityHandle Entity, const FMythicEntityId &Id, const FMythicStrikeTarget &Victim) const;
