@@ -60,6 +60,13 @@ const FActiveGameplayEffect *FindActiveStatusStack(const UAbilitySystemComponent
         return nullptr;
     }
 
+    if (MassSource && StackingType == EGameplayEffectStackingType::AggregateBySource
+        && EffectCDO.DurationPolicy == EGameplayEffectDurationType::HasDuration
+        && EffectCDO.GetStackExpirationPolicy() == EGameplayEffectStackingExpirationPolicy::ClearEntireStack) {
+        const auto *Target = Cast<UMythicAbilitySystemComponent>(&TargetASC);
+        if (Target && !Target->IsConditionTransitionActive()) return Target->FindSourceStatus(*Definition, MassSource->Id);
+    }
+
     for (const FActiveGameplayEffect &Effect : &TargetASC.GetActiveGameplayEffects()) {
         if (Effect.Spec.Def != &EffectCDO || Effect.Spec.GetEffectContext().GetSourceObject() != Definition) {
             continue;

@@ -52,6 +52,7 @@ bool UMythicStatusRegistry::CaptureGroups(const UMythicAbilitySystemComponent &A
     Groups.Reset();
     if (!ASC.IsOwnerActorAuthoritative() || !ASC.GetWorld()) return false;
     const float ServerSeconds = ASC.GetWorld()->GetTimeSeconds();
+    TArray<uint64, TInlineAllocator<FMythicStatusMeters::Count>> Order;
     for (const FActiveGameplayEffect &Effect : &ASC.GetActiveGameplayEffects()) {
         if (!IsCapturedStatus(Effect)) continue;
         const auto &Spec = Effect.Spec;
@@ -59,8 +60,10 @@ bool UMythicStatusRegistry::CaptureGroups(const UMythicAbilitySystemComponent &A
         const auto *Definition = Context->GetStatusDefinition();
         FMythicStatusSpill Group;
         Group.Remaining = Effect.GetTimeRemaining(ServerSeconds);
-        if (!ASC.CaptureStatusPhase(Effect.Handle, Now, Group)) return false;
+        uint64 Applied = 0;
+        if (!ASC.CaptureStatusPhase(Effect.Handle, Now, Group, &Applied)) return false;
         if (!(Group.Remaining > 0.)) continue;
+        Group.PulseOrder = Order.Add(Applied);
         Group.Source = Context->StatusSource;
         if (!Group.Source.IsValid()) {
             auto *Actor = Context->GetOriginalInstigator();
@@ -85,7 +88,10 @@ bool UMythicStatusRegistry::CaptureGroups(const UMythicAbilitySystemComponent &A
     }
     // GAS can swap entries on removal. A simultaneous lethal pulse must still credit the original source.
     if (Groups.Num() > 1) {
-        Groups.StableSort([](const FMythicStatusSpill &A, const FMythicStatusSpill &B) { return A.PulseOrder < B.PulseOrder; });
+        Groups.StableSort([&](const FMythicStatusSpill &A, const FMythicStatusSpill &B) {
+            return Order[A.PulseOrder] < Order[B.PulseOrder];
+        });
+        for (int32 Index = 0; Index < Groups.Num(); ++Index) Groups[Index].PulseOrder = Index;
     }
     return true;
 }

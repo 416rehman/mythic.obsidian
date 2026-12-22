@@ -4,9 +4,41 @@
 #include "GameplayEffect.h"
 #include "TimerManager.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
+#include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/MythicGameplayEffectContext.h"
+#include "MassAbilities/Timeline.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "World/Clock/MythicClockSubsystem.h"
+
+struct UMythicAbilitySystemComponent::FStatusSchedule {
+    using FSource = TPair<FMythicEntityId, FObjectKey>;
+
+    struct FBinding {
+        UE::MassAbilities::FEffectHandle Time;
+        FSource Source;
+        double Period;
+    };
+
+    UE::MassAbilities::FTimeline Timeline;
+    TSparseMap<FActiveGameplayEffectHandle, FBinding> Groups;
+    TMap<FSource, FActiveGameplayEffectHandle> BySource;
+    bool bDraining = false;
+
+    void Forget(FActiveGameplayEffectHandle Handle) {
+        FBinding Group;
+        if (!Groups.RemoveAndCopyValue(Handle, Group)) return;
+        Timeline.Cancel(Group.Time);
+        if (Group.Source.Key.IsValid() && BySource.FindRef(Group.Source) == Handle) BySource.Remove(Group.Source);
+    }
+};
+
+const FActiveGameplayEffect *UMythicAbilitySystemComponent::FindSourceStatus(
+        const UMythicStatusEffectDefinition &Definition, const FMythicEntityId &Source) const {
+    if (!StatusSchedule) return nullptr;
+    const auto *Handle = StatusSchedule->BySource.Find({Source, FObjectKey(&Definition)});
+    return Handle ? GetActiveGameplayEffect(*Handle) : nullptr;
+}
 
 void UMythicAbilitySystemComponent::TrackStatusPulse(FActiveGameplayEffectHandle Handle, double Period, double FirstDelay, bool bExpiresNow) {
     auto *Effect = ActiveGameplayEffects.GetActiveGameplayEffect(Handle);
@@ -15,47 +47,58 @@ void UMythicAbilitySystemComponent::TrackStatusPulse(FActiveGameplayEffectHandle
     if (!Effect || Effect->IsPendingRemove || !IsOwnerActorAuthoritative() || !Clock
         || Effect->GetDuration() <= 0.f || !Effect->Spec.Def
         || Effect->Spec.Def->GetStackExpirationPolicy() != EGameplayEffectStackingExpirationPolicy::ClearEntireStack) return;
-    // GAS installs a finite duration timer while applying the spec. Retain its duration and replace just the wake,
-    // so the stock timer cannot remove a group before a coincident final pulse on a long frame.
-    if (Effect->DurationHandle.IsValid()) World->GetTimerManager().ClearTimer(Effect->DurationHandle);
-    const double Now = Clock->GetWorldTime();
-    const double Ends = bExpiresNow ? Now : Now + Effect->GetDuration();
-    for (auto &Pulse : StatusPulses) {
-        if (Pulse.Handle == Handle) {
-            // The shipped statuses refresh duration without postponing the next tick.
-            Pulse.Ends = Ends;
-            Pulse.bExpiresNow = bExpiresNow;
-            ArmStatusDeadline(FMath::Min(Pulse.Next, Ends));
+    if (!StatusSchedule) StatusSchedule = MakePimpl<FStatusSchedule>();
+    auto &Schedule = *StatusSchedule;
+    const auto Now = FTimespan::FromSeconds(Clock->GetWorldTime());
+    const auto Ends = bExpiresNow ? Now : Now + FTimespan::FromSeconds(Effect->GetDuration());
+    if (const auto *Current = Schedule.Groups.Find(Handle)) {
+        if (!ensure(Schedule.Timeline.SetExpiry(Current->Time, Ends))) return;
+    } else {
+        auto &Binding = Schedule.Groups.Add(Handle);
+        const auto Index = Schedule.Groups.FindId(Handle).AsInteger();
+        const auto Next = Period > 0. ? Now + FTimespan::FromSeconds(FirstDelay) : FTimespan::MaxValue();
+        Binding.Time = Schedule.Timeline.Resume(Index, {Ends, FTimespan::FromSeconds(Period), Next});
+        if (!ensure(Binding.Time.IsValid())) {
+            Schedule.Groups.Remove(Handle);
             return;
         }
+        Binding.Period = Period;
+        if (Effect->Spec.Def->GetStackingType() == EGameplayEffectStackingType::AggregateBySource) {
+            const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Effect->Spec.GetContext());
+            if (Context && Context->StatusSource.IsValid()) {
+                Binding.Source = {Context->StatusSource, FObjectKey(Effect->Spec.GetContext().GetSourceObject())};
+                Schedule.BySource.Add(Binding.Source, Handle);
+            }
+        }
+        Effect->EventSet.OnEffectRemoved.AddUObject(this, &ThisClass::OnPulseRemoved, Handle);
     }
 
-    Effect->EventSet.OnEffectRemoved.AddUObject(this, &ThisClass::OnPulseRemoved, Handle);
-    const double Next = Period > 0. ? Now + FirstDelay : TNumericLimits<double>::Max();
-    StatusPulses.Add(FStatusPulse{Handle, Period, Next, Ends, bExpiresNow});
-    ArmStatusDeadline(FMath::Min(Next, Ends));
+    // A GAS timer could remove the effect before its last pulse on a long frame.
+    if (Effect->DurationHandle.IsValid()) World->GetTimerManager().ClearTimer(Effect->DurationHandle);
+    ArmStatusDeadline();
 }
 
 float UMythicAbilitySystemComponent::ReadStatusRemaining(const FActiveGameplayEffect &Effect, float GameTime) const {
-    for (const auto &Pulse : StatusPulses) {
-        if (Pulse.Handle == Effect.Handle && GetWorld()) {
-            return static_cast<float>(FMath::Max(0., Pulse.Ends - UMythicClockSubsystem::Now(*GetWorld())));
-        }
+    const auto *Binding = StatusSchedule ? StatusSchedule->Groups.Find(Effect.Handle) : nullptr;
+    UE::MassAbilities::FEffectPhase Phase;
+    if (Binding && GetWorld() && StatusSchedule->Timeline.Read(Binding->Time, Phase)) {
+        return static_cast<float>(FMath::Max(0., Phase.Ends.GetTotalSeconds() - UMythicClockSubsystem::Now(*GetWorld())));
     }
     return Effect.GetTimeRemaining(GameTime);
 }
 
-bool UMythicAbilitySystemComponent::CaptureStatusPhase(FActiveGameplayEffectHandle Handle, double Now, FMythicStatusSpill &Group) const {
-    for (int32 Index = 0; Index < StatusPulses.Num(); ++Index) {
-        const auto &Pulse = StatusPulses[Index];
-        if (Pulse.Handle == Handle) {
-            if (Pulse.bExpiresNow || (Pulse.Next <= Pulse.Ends && Pulse.Next <= Now)) return false;
-            Group.PulseOrder = Index;
-            Group.Period = Pulse.Period;
-            Group.FirstPulse = FMath::Clamp(Pulse.Next - Now, 0., Pulse.Period);
-            Group.Remaining = FMath::Max(0., Pulse.Ends - Now);
-            return true;
-        }
+bool UMythicAbilitySystemComponent::CaptureStatusPhase(FActiveGameplayEffectHandle Handle, double Now,
+        FMythicStatusSpill &Group, uint64 *Order) const {
+    if (const auto *Binding = StatusSchedule ? StatusSchedule->Groups.Find(Handle) : nullptr) {
+        UE::MassAbilities::FEffectPhase Phase;
+        const auto At = FTimespan::FromSeconds(Now);
+        if (!StatusSchedule->Timeline.Read(Binding->Time, Phase)
+            || (Phase.NextPulse <= Phase.Ends && Phase.NextPulse <= At)) return false;
+        if (Order) *Order = Binding->Time.ApplicationOrder();
+        Group.Period = Binding->Period;
+        Group.FirstPulse = FMath::Clamp((Phase.NextPulse - At).GetTotalSeconds(), 0., Group.Period);
+        Group.Remaining = FMath::Max(0., (Phase.Ends - At).GetTotalSeconds());
+        return true;
     }
     // Non-periodic definitions with custom expiration retain their own GAS policy.
     const auto *Effect = GetActiveGameplayEffect(Handle);
@@ -63,26 +106,26 @@ bool UMythicAbilitySystemComponent::CaptureStatusPhase(FActiveGameplayEffectHand
 }
 
 void UMythicAbilitySystemComponent::OnPulseRemoved(const FGameplayEffectRemovalInfo &, FActiveGameplayEffectHandle Handle) {
-    StatusPulses.RemoveAll([Handle](const FStatusPulse &Pulse) { return Pulse.Handle == Handle; });
-    if (StatusPulses.IsEmpty() && StatusDeadlineHandle) {
-        if (auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld())) Clock->Cancel(StatusDeadlineHandle);
-        StatusDeadlineHandle = 0;
-    }
+    StatusSchedule->Forget(Handle);
+    ArmStatusDeadline();
 }
 
-void UMythicAbilitySystemComponent::ArmStatusDeadline(double Due) {
-    if (StatusDeadlineHandle && StatusDeadline <= Due) return;
+void UMythicAbilitySystemComponent::ArmStatusDeadline() {
+    if (StatusSchedule->bDraining) return;
+    const auto Next = StatusSchedule->Timeline.NextDeadline();
+    if (StatusDeadlineHandle && StatusDeadline == Next) return;
     if (auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld())) {
         if (StatusDeadlineHandle) Clock->Cancel(StatusDeadlineHandle);
-        StatusDeadline = Due;
-        StatusDeadlineHandle = Clock->ScheduleAt(Due, FSimpleDelegate::CreateUObject(this, &ThisClass::ProcessStatusPulses));
+        StatusDeadline = Next;
+        StatusDeadlineHandle = Next == FTimespan::MaxValue() ? 0
+            : Clock->ScheduleAt(Next.GetTotalSeconds(), FSimpleDelegate::CreateUObject(this, &ThisClass::ProcessStatusPulses));
     }
 }
 
 bool UMythicAbilitySystemComponent::IsStatusPulseDue() const {
     const auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld());
     return Clock && IsOwnerActorAuthoritative() && !IsConditionTransitionActive()
-        && StatusDeadlineHandle && StatusDeadline <= Clock->GetWorldTime();
+        && HasDueStatus(Clock->GetWorldTime());
 }
 
 bool UMythicAbilitySystemComponent::ExecuteDueStatusPulses() {
@@ -97,45 +140,29 @@ void UMythicAbilitySystemComponent::ProcessStatusPulses() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicASC_ProcessStatusPulses);
     StatusDeadlineHandle = 0;
     if (!IsOwnerActorAuthoritative() || !GetWorld()) return;
-    const double Now = UMythicClockSubsystem::Now(*GetWorld());
-    TGuardValue<bool> Applying(bApplyingCondition, true);
-    for (;;) {
-        int32 Index = INDEX_NONE;
-        double Due = TNumericLimits<double>::Max();
-        for (int32 Candidate = 0; Candidate < StatusPulses.Num(); ++Candidate) {
-            const auto &Pulse = StatusPulses[Candidate];
-            const double Boundary = FMath::Min(Pulse.Next, Pulse.Ends);
-            if (Boundary < Due) {
-                Index = Candidate;
-                Due = Boundary;
+    const auto Through = FTimespan::FromSeconds(UMythicClockSubsystem::Now(*GetWorld()));
+    auto &Schedule = *StatusSchedule;
+    {
+        TGuardValue<bool> Draining(Schedule.bDraining, true);
+        TGuardValue<bool> Applying(bApplyingCondition, true);
+        UE::MassAbilities::FDue Due;
+        while (Schedule.Timeline.PopDue(Through, Due)) {
+            const auto Id = FSetElementId::FromInteger(static_cast<int32>(Due.Payload));
+            const auto &Group = Schedule.Groups.Get(Id);
+            check(Group.Value.Time == Due.Effect);
+            // A callback can remove the group and reuse its slot.
+            const auto Handle = Group.Key;
+            if (Due.bExpired) {
+                Schedule.Forget(Handle);
+                RemoveActiveGameplayEffect(Handle);
+            } else if (const auto *Effect = GetActiveGameplayEffect(Handle)) {
+                UMythicStatusRegistry::RefreshSource(Effect->Spec, *GetWorld());
+                ExecutePeriodicEffect(Handle);
+            } else {
+                Schedule.Forget(Handle);
             }
-        }
-        if (Index == INDEX_NONE) return;
-        if (Due > Now) {
-            ArmStatusDeadline(Due);
-            return;
-        }
-        auto *First = &StatusPulses[Index];
-        if (First->Ends < First->Next) {
-            const auto Expired = First->Handle;
-            StatusPulses.RemoveAt(Index, 1, EAllowShrinking::No);
-            RemoveActiveGameplayEffect(Expired);
             if (!IsValid(this) || !GetWorld()) return;
-            continue;
-        }
-        // Advance first because a GAS callback can remove or refresh this group.
-        const auto Handle = First->Handle;
-        const bool bExpiresNow = First->bExpiresNow;
-        const double Next = First->Next + First->Period;
-        if (Next <= First->Next) return;
-        First->Next = Next;
-        if (const auto *Effect = GetActiveGameplayEffect(Handle)) {
-            UMythicStatusRegistry::RefreshSource(Effect->Spec, *GetWorld());
-            ExecutePeriodicEffect(Handle);
-            if (!IsValid(this) || !GetWorld()) return;
-            if (bExpiresNow && StatusPulses.ContainsByPredicate([Handle](const FStatusPulse &Pulse) {
-                    return Pulse.Handle == Handle && Pulse.bExpiresNow;
-                })) RemoveActiveGameplayEffect(Handle);
         }
     }
+    ArmStatusDeadline();
 }

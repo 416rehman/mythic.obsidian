@@ -1288,10 +1288,24 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     for (const auto Handle : Groups) {
         const auto *Effect = ASC->GetActiveGameplayEffect(Handle);
         const auto *Context = Effect ? FMythicGameplayEffectContext::ExtractEffectContext(Effect->Spec.GetContext()) : nullptr;
-        if (!Test.TestTrue(TEXT("Only the reapplying source adds a stack"), Context && !Context->GetOriginalInstigatorAbilitySystemComponent()
+        if (!Test.TestTrue(TEXT("Only the reapplying source adds a stack"), Context
+            && ASC->FindSourceStatus(*Poison, Context->StatusSource) == Effect
+            && !Context->GetOriginalInstigatorAbilitySystemComponent()
             && ((Context->StatusSource == Bandit.Id && Effect->Spec.GetStackCount() == 2)
                 || (Context->StatusSource == First.Id && Effect->Spec.GetStackCount() == 1)))) return false;
     }
+    const auto *BanditPoison = ASC->FindSourceStatus(*Poison, Bandit.Id);
+    const auto *OtherPoison = ASC->FindSourceStatus(*Poison, First.Id);
+    if (!BanditPoison || !OtherPoison) return false;
+    const auto Survivor = OtherPoison->Handle;
+    ASC->RemoveActiveGameplayEffect(BanditPoison->Handle);
+    if (!Test.TestTrue(TEXT("Cleansing one attacker leaves the other poison active"),
+            !ASC->FindSourceStatus(*Poison, Bandit.Id) && ASC->FindSourceStatus(*Poison, First.Id) == ASC->GetActiveGameplayEffect(Survivor))
+        || !Apply(Bandit.Id, 3)) return false;
+    BanditPoison = ASC->FindSourceStatus(*Poison, Bandit.Id);
+    OtherPoison = ASC->FindSourceStatus(*Poison, First.Id);
+    if (!Test.TestTrue(TEXT("Reapplying after a cleanse starts fresh and preserves the other attacker"),
+            BanditPoison && BanditPoison->Spec.GetStackCount() == 1 && OtherPoison && OtherPoison->Handle == Survivor)) return false;
     auto *Presentation = Fixture.Pawn->FindComponentByClass<UMythicEntityPresentationComponent>();
     auto *Life = UMythicLifeComponent::FindHealthComponent(Fixture.Pawn);
     if (!Presentation || !Life) return false;

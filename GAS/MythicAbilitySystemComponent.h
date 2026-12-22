@@ -4,6 +4,8 @@
 #include "Abilities/MythicGameplayAbility.h"
 #include "AttributeSets/MythicAttributeSet.h"
 #include "MassAbilityResourceSample.h"
+#include "Templates/PimplPtr.h"
+#include "Misc/Timespan.h"
 #include "Abilities/MythicAbilityWindowTypes.h"
 #include "Combat/MythicCombatPresentationProjection.h"
 #include "Cues/MythicAbilityPoseRemnant.h"
@@ -19,6 +21,7 @@ class UMythicLifeComponent;
 class UMythicStatusEffectDefinition;
 struct FMythicAttributeBreakdown;
 struct FMythicStatusSpill;
+struct FMythicEntityId;
 struct FMythicNpcCombat;
 struct FMythicRecovery;
 struct FMythicNeedLevels;
@@ -62,14 +65,15 @@ public:
     /** Invalidates exact status reservations before canonical applications can invoke GAS callbacks. */
     FMythicStatusGroupWillApply OnStatusGroupWillApply;
     bool HasDueCondition(double Now) const {
-        return (VitalDeadlineHandle && VitalDeadline <= Now) || (StatusDeadlineHandle && StatusDeadline <= Now);
+        return (VitalDeadlineHandle && VitalDeadline <= Now) || HasDueStatus(Now);
     }
     void SettleDueCondition();
     float ReadStatusRemaining(const FActiveGameplayEffect &Effect, float GameTime) const;
     bool IsStatusPulseDue() const;
     bool ExecuteDueStatusPulses();
     void TrackStatusPulse(FActiveGameplayEffectHandle Handle, double Period, double FirstDelay, bool bExpiresNow = false);
-    bool CaptureStatusPhase(FActiveGameplayEffectHandle Handle, double Now, FMythicStatusSpill &Group) const;
+    bool CaptureStatusPhase(FActiveGameplayEffectHandle Handle, double Now, FMythicStatusSpill &Group, uint64 *Order = nullptr) const;
+    const FActiveGameplayEffect *FindSourceStatus(const UMythicStatusEffectDefinition &Definition, const FMythicEntityId &Source) const;
     /** Local projection invalidation after avatar, grant/removal or input suppression changes. No replicated loadout. */
     FSimpleMulticastDelegate OnAbilityProjectionChanged;
     bool CanAcceptAbilityInput() const;
@@ -222,17 +226,12 @@ private:
     void ArmVitalDeadline();
     void CommitVitalCrossings();
 
-    struct FStatusPulse {
-        FActiveGameplayEffectHandle Handle;
-        double Period;
-        double Next;
-        double Ends;
-        bool bExpiresNow;
-    };
-    TArray<FStatusPulse> StatusPulses;
+    struct FStatusSchedule;
+    TPimplPtr<FStatusSchedule> StatusSchedule;
     uint64 StatusDeadlineHandle = 0;
-    double StatusDeadline = 0.;
-    void ArmStatusDeadline(double Due);
+    FTimespan StatusDeadline;
+    bool HasDueStatus(double Now) const { return StatusDeadlineHandle && StatusDeadline <= FTimespan::FromSeconds(Now); }
+    void ArmStatusDeadline();
     void ProcessStatusPulses();
     void OnPulseRemoved(const FGameplayEffectRemovalInfo &Info, FActiveGameplayEffectHandle Handle);
 
