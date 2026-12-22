@@ -3,6 +3,8 @@
 
 #include "System/MythicAssetManager.h"
 #include "Abilities/Tasks/AbilityTask.h"
+#include "AbilitySystemBlueprintLibrary.h"
+#include "AbilitySystemComponent.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Components/RichTextBlockImageDecorator.h"
 #include "Engine/Blueprint.h"
@@ -262,8 +264,13 @@ bool FMythicRuneContentTest::RunTest(const FString &Parameters) {
             for (const auto &Reference : Function->ScriptAndPropertyObjectReferences) {
                 const auto *Call = Cast<UFunction>(Reference.Get());
                 const auto *Class = Call ? Call->GetOwnerClass() : Cast<UClass>(Reference.Get());
-                if (Class && Class->IsChildOf(UAbilityTask::StaticClass())) {
+                if (!Class) continue;
+                if (Class->IsChildOf(UAbilityTask::StaticClass())) {
                     AddError(FString::Printf(TEXT("%s depends on the GAS task %s"), *Ability->GetName(), *Class->GetName()));
+                }
+                if (Call && (Class->IsChildOf(UAbilitySystemComponent::StaticClass()) || Class == UAbilitySystemBlueprintLibrary::StaticClass()
+                    || (Class->IsChildOf(UGameplayAbility::StaticClass()) && !Class->IsChildOf(UMythicGA_Rune::StaticClass())))) {
+                    AddError(FString::Printf(TEXT("%s calls %s directly"), *Ability->GetName(), *Call->GetPathName()));
                 }
             }
         }

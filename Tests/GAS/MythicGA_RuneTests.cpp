@@ -1204,7 +1204,8 @@ bool FMythicRuneMotionTest::RunTest(const FString &) {
         };
 
         FGameplayAbilitySpecHandle Reference;
-        if (!GrantRuneAbilityTestRune(ASC, Definition->Ability.Get(), Reference, Definition)) return false;
+        auto *Worn = GrantRuneAbilityTestRune(ASC, Definition->Ability.Get(), Reference, Definition);
+        if (!Worn) return false;
         const auto Skill = Give(0);
         const auto Gear = Give(1);
         const auto Trigger = Give(2);
@@ -1223,7 +1224,23 @@ bool FMythicRuneMotionTest::RunTest(const FString &) {
         ASC->AddLooseGameplayTag(GAS_STATE_MOVING);
         const auto Again = Give(3);
         if (!Again.IsValid() || !Take(Trigger) || !Check(true, false, false)) return false;
+        FGameplayEffectQuery Query;
+        Query.EffectSource = Definition;
+        const auto Buffs = ASC->GetActiveEffects(Query);
+        if (!TestEqual(TEXT("One movement bonus belongs to this rune"), Buffs.Num(), 1)) return false;
+        auto *BonusClass = ASC->GetActiveGameplayEffect(Buffs[0])->Spec.Def->GetClass();
+        if (!TestTrue(TEXT("Refreshing a continuous bonus leaves one copy"),
+                Worn->SetRuneBonus(BonusClass, Gain) && ASC->GetActiveGameplayEffect(Buffs[0])
+                && FMath::IsNearlyEqual(ASC->GetNumericAttribute(Attribute), Base + Gain))) return false;
+        FGameplayAbilitySpecHandle Other;
+        auto *Second = UMythicRuneTestSeamAbility::Equip(ASC, Other);
+        if (!Second || !Second->SetRuneBonus(BonusClass, Gain)) return false;
+        if (!TestTrue(TEXT("The same bonus from two separate sockets stacks"),
+                FMath::IsNearlyEqual(ASC->GetNumericAttribute(Attribute), Base + Gain + Gain))) return false;
         ASC->ClearAbility(Reference);
+        if (!TestTrue(TEXT("Unequipping leaves the other source alone"),
+                !ASC->GetActiveGameplayEffect(Buffs[0]) && FMath::IsNearlyEqual(ASC->GetNumericAttribute(Attribute), Base + Gain))) return false;
+        ASC->ClearAbility(Other);
         if (!Take(Skill) || !Check(false, false, false)) return false;
         ASC->RemoveLooseGameplayTag(GAS_STATE_MOVING);
         if (!Take(Again)) return false;

@@ -19,6 +19,7 @@ enum class EMythicMovementGrace : uint8;
 class UMythicLootManagerSubsystem;
 class UMythicRuneDefinition;
 class UMythicSkillComponent;
+class UMythicStatDefinition;
 class UMythicStatLedgerComponent;
 struct FGameplayEventData;
 struct FMythicEntityId;
@@ -164,6 +165,34 @@ public:
     // definition has no such parameter.
     UFUNCTION(BlueprintPure, Category = "Mythic|Rune")
     float ReadRolled(FGameplayTag Parameter, float Fallback) const;
+
+    UFUNCTION(BlueprintPure, Category = "Mythic|Rune")
+    bool WearerHasState(FGameplayTag State) const;
+
+    /** Reads a stat such as max health or critical chance, including bonuses from other equipment. */
+    UFUNCTION(BlueprintPure, Category = "Mythic|Rune")
+    float ReadRuneStat(const UMythicStatDefinition *Stat) const;
+
+    UFUNCTION(BlueprintPure, Category = "Mythic|Rune")
+    float GetWearerHealthFraction() const;
+
+    UFUNCTION(BlueprintPure, Category = "Mythic|Rune")
+    bool IsWearerDead() const;
+
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
+    bool AdjustRuneStamina(float Delta);
+
+    /** Equivalent free fall at the wearer's gravity. ImpactSpeed is in centimetres per second. */
+    UFUNCTION(BlueprintPure, Category = "Mythic|Rune")
+    float ImpactDropMetres(float ImpactSpeed) const;
+
+    /** Replaces this socket's copy of the bonus. For a caller timed bonus, use positive seconds or -1 until cleared. */
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
+    bool SetRuneBonus(TSubclassOf<UGameplayEffect> Bonus, float Magnitude = 0.f, float DurationSeconds = -1.f);
+
+    /** Unequipping clears all bonuses automatically. Clear one early when its condition ends. */
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
+    void ClearRuneBonus(TSubclassOf<UGameplayEffect> Bonus);
 
     // What the owner's HUD shows on this rune's cell. DurationSeconds > 0 draws a timer that ends then.
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
@@ -388,6 +417,7 @@ private:
     APlayerController *PendingLootController = nullptr;
 
     FGameplayTagContainer HeldStateTags;
+    TMap<TSubclassOf<UGameplayEffect>, FActiveGameplayEffectHandle> HeldBonuses;
 
     TWeakObjectPtr<UMythicSkillComponent> Skills;
     UE::MassAbilities::FEffectHandle Expiry;

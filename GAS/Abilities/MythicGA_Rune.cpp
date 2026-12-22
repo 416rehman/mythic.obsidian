@@ -38,6 +38,7 @@
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Stats/MythicStatDefinition.h"
 
 namespace {
 const FName RuneRowElementName(TEXT("RuneRow"));
@@ -110,6 +111,7 @@ void UMythicGA_Rune::EndAbility(const FGameplayAbilitySpecHandle Handle, const F
         if (IsRuneGuardActive()) FinishRuneGuard(false, false);
 
         UnbindAll(ActorInfo);
+        while (!HeldBonuses.IsEmpty()) ClearRuneBonus(HeldBonuses.CreateConstIterator().Key());
         CueLastPlayedSeconds.Empty();
 
         // Tags the rune still holds would outlive its socket; the pipeline that reads them cannot know it left.
@@ -493,6 +495,85 @@ float UMythicGA_Rune::ReadRolled(FGameplayTag Parameter, float Fallback) const {
         return Rolled;
     }
     return Definition->GetParameterMidpoint(Parameter, Fallback);
+}
+
+bool UMythicGA_Rune::WearerHasState(FGameplayTag State) const {
+    const auto *System = GetAbilitySystemComponentFromActorInfo();
+    return System && System->HasMatchingGameplayTag(State);
+}
+
+float UMythicGA_Rune::ReadRuneStat(const UMythicStatDefinition *Stat) const {
+    const auto *System = GetAbilitySystemComponentFromActorInfo();
+    return System && Stat && Stat->Attribute.IsValid() && System->HasAttributeSetForAttribute(Stat->Attribute)
+        ? System->GetNumericAttribute(Stat->Attribute) : 0.f;
+}
+
+float UMythicGA_Rune::GetWearerHealthFraction() const {
+    const auto *Life = ResolveLifeComponent();
+    return Life ? Life->GetHealthNormalized() : 0.f;
+}
+
+bool UMythicGA_Rune::IsWearerDead() const {
+    const auto *Life = ResolveLifeComponent();
+    return !Life || Life->IsDead();
+}
+
+bool UMythicGA_Rune::AdjustRuneStamina(float Delta) {
+    auto *Life = ResolveLifeComponent();
+    return bRuneBound && IsRuneAuthority() && Life && Life->AdjustStamina(Delta);
+}
+
+float UMythicGA_Rune::ImpactDropMetres(float ImpactSpeed) const {
+    const auto *Character = BoundCharacter.Get();
+    const auto *Movement = Character ? Character->GetCharacterMovement() : nullptr;
+    const float Gravity = Movement ? FMath::Abs(Movement->GetGravityZ()) : 0.f;
+    return Gravity > 0.f && FMath::IsFinite(ImpactSpeed) ? FMath::Square(ImpactSpeed) / (2.f * Gravity * 100.f) : 0.f;
+}
+
+bool UMythicGA_Rune::SetRuneBonus(TSubclassOf<UGameplayEffect> Bonus, float Magnitude, float DurationSeconds) {
+    if (!bRuneBound || !IsRuneAuthority() || !Bonus || !FMath::IsFinite(Magnitude) || !FMath::IsFinite(DurationSeconds)
+        || (DurationSeconds <= 0.f && DurationSeconds != FGameplayEffectConstants::INFINITE_DURATION)) return false;
+    const auto *Effect = Bonus.GetDefaultObject();
+    if (Effect->DurationPolicy == EGameplayEffectDurationType::Instant
+        || Effect->GetStackingType() != EGameplayEffectStackingType::None) return false;
+    auto *System = GetAbilitySystemComponentFromActorInfo();
+    if (!System) return false;
+
+    if (const auto *Handle = HeldBonuses.Find(Bonus)) {
+        if (!Handle->IsValid()) return false;
+        const auto *Current = System->GetActiveGameplayEffect(*Handle);
+        if (Current && Current->Spec.GetDuration() == FGameplayEffectConstants::INFINITE_DURATION
+            && DurationSeconds == FGameplayEffectConstants::INFINITE_DURATION
+            && Current->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, false) == Magnitude) return true;
+    }
+
+    const auto Spec = MakeOutgoingGameplayEffectSpec(Bonus, GetAbilityLevel());
+    if (!Spec.IsValid()) return false;
+    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Magnitude);
+    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_DURATION, DurationSeconds);
+    ClearRuneBonus(Bonus);
+    if (!bRuneBound || HeldBonuses.Contains(Bonus)) return false;
+
+    // Granting tags can synchronously clear the bonus or take the rune out of its socket.
+    HeldBonuses.Add(Bonus);
+    const auto Applied = System->ApplyGameplayEffectSpecToSelf(*Spec.Data);
+    auto *Slot = HeldBonuses.Find(Bonus);
+    if (!Slot || Slot->IsValid()) {
+        if (Applied.IsValid()) System->RemoveActiveGameplayEffect(Applied);
+        return false;
+    }
+    if (!Applied.IsValid()) {
+        HeldBonuses.Remove(Bonus);
+        return false;
+    }
+    *Slot = Applied;
+    return true;
+}
+
+void UMythicGA_Rune::ClearRuneBonus(TSubclassOf<UGameplayEffect> Bonus) {
+    FActiveGameplayEffectHandle Handle;
+    if (!HeldBonuses.RemoveAndCopyValue(Bonus, Handle) || !Handle.IsValid()) return;
+    if (auto *System = GetAbilitySystemComponentFromActorInfo()) System->RemoveActiveGameplayEffect(Handle);
 }
 
 void UMythicGA_Rune::SetRuneHudState(EMythicRuneHudState State, float DurationSeconds, int32 Stacks) {
