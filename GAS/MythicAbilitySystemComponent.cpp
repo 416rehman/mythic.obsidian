@@ -7,7 +7,8 @@
 #include "System/MythicAssetManager.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
-#include "GAS/Abilities/MythicGA_AbilityWindow.h"
+#include "Player/MythicPlayerState.h"
+#include "Progression/Skills/MythicSkillComponent.h"
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "Input/MythicTags_Input.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
@@ -85,7 +86,6 @@ void UMythicAbilitySystemComponent::ReadyForReplication() {
 
 void UMythicAbilitySystemComponent::InitAbilityActorInfo(AActor *InOwnerActor, AActor *InAvatarActor) {
     if (GetAvatarActor() && GetAvatarActor() != InAvatarActor) {
-        CancelAbilityWindows();
         TArray<FGuid> Handles;
         for (const auto& Shield : OwnedShields) Handles.Add(Shield.Handle);
         for (FGuid Handle : Handles) RemoveOwnedShield(Handle);
@@ -204,8 +204,6 @@ void UMythicAbilitySystemComponent::CancelActiveAbilityInput(FGameplayAbilitySpe
     ABILITYLIST_SCOPE_LOCK();
     auto* Spec=FindAbilitySpecFromHandle(Handle);
     if (!Spec || !Spec->IsActive()) return;
-    // GAS windows disallow arbitrary client termination. This narrow interruption route
-    // checks the exact active prediction key and uses the authored family cancel policy.
     const auto Instances=Spec->GetAbilityInstances();
     for (auto* Instance:Instances) {
         auto* Ability=Cast<UMythicGameplayAbility>(Instance);
@@ -290,6 +288,7 @@ void UMythicAbilitySystemComponent::ClearAbilityInput() {
     if (bClearingAbilityInput) return;
     TGuardValue<bool> Clearing(bClearingAbilityInput,true);
     ++InputClearEpoch;
+    if (auto *State = Cast<AMythicPlayerState>(GetOwner())) State->GetSkillComponent()->ClearSkillInput();
     auto Handles=MoveTemp(InputHeldSpecHandles);
     for (const auto& Edge:AbilityInputEdges) Handles.AddUnique(Edge.Handle);
     for (auto Handle:ProcessingInputOwners) Handles.AddUnique(Handle);

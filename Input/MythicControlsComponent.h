@@ -131,6 +131,7 @@ private:
     TArray<FMythicControlBinding> EffectiveBindings;
     TMap<FKey,FMythicControlPress> Presses;
     TMap<EMythicControl,int32> HeldActions;
+    TWeakObjectPtr<class UMythicSkillComponent> HeldSkills;
     TMap<EMythicControl,TWeakObjectPtr<UMythicAbilitySystemComponent>> HeldAbilitySystems;
     FMythicHarvestNodeId PrimaryHarvestNode;
     FName LastPrimaryInputRoute;

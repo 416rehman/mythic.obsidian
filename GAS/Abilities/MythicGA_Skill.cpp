@@ -12,7 +12,6 @@
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/RootMotionSource.h"
 
-#include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicMassCombat.h"
@@ -423,15 +422,7 @@ void UMythicGA_Skill::ApplyStatus(const TArray<FHitResult> &Hits, AActor *Instig
         float Chance, float Duration, const FGameplayEffectContextHandle &Source, TConstArrayView<FMythicMassContact> MassHits) const {
     using namespace MythicCombat;
     const auto ApplyActor = [&](int32 Index) {
-        auto *Target = Hits[Index].GetActor();
-        if (!Target || !FMythicHarmScope::Admit(*this, Instigator, Target)) return;
-        const auto Key = FMythicHarmScope::StatusHit(*this, Instigator, Target);
-        const FHitRolls Rolls(Key);
-        if (!RollSucceeds(Chance, Rolls.Roll(ERollLane::SkillStatus))) return;
-        const float Survives = SurviveChanceFromResistance(UMythicGA_Triggered::GetStatusResistance(Target, Status));
-        if (RollSucceeds(Survives, Rolls.Roll(ERollLane::ResistSkillStatus))) {
-            UMythicStatusRegistry::ApplyStatusToActorWithContext(Target, Status, Instigator, Duration, Source, this, Key);
-        }
+        MythicCombat::ApplySkillStatus(*this, Instigator, Hits[Index].GetActor(), Status, Chance, Duration, Source);
     };
 
     auto *World = Instigator->GetWorld();

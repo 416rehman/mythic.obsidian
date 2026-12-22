@@ -2,8 +2,8 @@
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
+#include "Styling/SlateBrush.h"
 #include "MassAbilityCooldown.h"
-#include "GameplayAbilitySpec.h"
 #include "AttributeSet.h"
 #include "MythicAbilityHudWidget.generated.h"
 
@@ -13,11 +13,9 @@ class UMythicControlsComponent;
 class UBorder;
 class UCommonTextBlock;
 class UMaterialInstanceDynamic;
-class UMythicControlGlyph;
 class UMythicSkillComponent;
 class UMythicSkillDefinition;
 class UMythicAbilitySystemComponent;
-class UGameplayAbility;
 struct FStreamableHandle;
 struct FOnAttributeChangeData;
 
@@ -29,9 +27,8 @@ struct FMythicAbilityHudCell {
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SweepMaterial;
     UPROPERTY() TObjectPtr<UCommonTextBlock> Countdown;
     UPROPERTY() TObjectPtr<UCommonTextBlock> State;
-    UPROPERTY() TObjectPtr<UMythicControlGlyph> Glyph;
+    UPROPERTY() TObjectPtr<UImage> Plate;
     UPROPERTY() TObjectPtr<UMythicSkillDefinition> Definition;
-    FGameplayAbilitySpecHandle SpecHandle;
     FSoftObjectPath IconPath;
     TSharedPtr<FStreamableHandle> IconLoad;
     FMassAbilityCooldown Cooldown;
@@ -65,14 +62,15 @@ private:
     uint64 CostDeadlineHandle = 0;
     double CostDeadline = 0.;
     void RefreshIcon(int32 Index,const FSoftObjectPath& Path);
-    void HandleAbilityChanged(UGameplayAbility* Ability);
     void HandleTagChanged(FGameplayTag,int32);
     void HandleAttributeChanged(const FOnAttributeChangeData&);
     UPROPERTY(Transient) TArray<FMythicAbilityHudCell> Cells;
+    UPROPERTY(Transient) FSlateBrush SlotPlate;
+    UPROPERTY(Transient) FSlateBrush LockedPlate;
     TWeakObjectPtr<UMythicSkillComponent> Skills;
     TWeakObjectPtr<UMythicAbilitySystemComponent> ASC;
     TWeakObjectPtr<APlayerController> BoundController;
-    FDelegateHandle Activated,Ended,TagsChanged,ProjectionChanged;
+    FDelegateHandle TagsChanged,ProjectionChanged;
     FDelegateHandle OwnerChanged;
     FDelegateHandle CameraAdjustmentChanged;
     TWeakObjectPtr<UMythicControlsComponent> BoundControls;

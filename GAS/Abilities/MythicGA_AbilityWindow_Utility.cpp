@@ -24,19 +24,9 @@ bool ReadUtilityParameter(const FMythicAbilityActionProfile* Profile, FName Name
 }
 }
 
-bool UMythicGA_AbilityWindow::CanActivateAbility(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* Info,
-    const FGameplayTagContainer* SourceTags,const FGameplayTagContainer* TargetTags,FGameplayTagContainer* RelevantTags) const {
-    // GAS may ask the CDO. Consult the actual equipped instance while a native utility
-    // callback is on its stack, so a nested activation cannot overwrite that Blueprint frame.
-    const auto* Spec=Info && Info->AbilitySystemComponent.IsValid() ? Info->AbilitySystemComponent->FindAbilitySpecFromHandle(Handle) : nullptr;
-    const auto* Instance=Spec ? Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance()) : nullptr;
-    return !GetCostGameplayEffect() && UtilityCallbackDepth == 0 && (!Instance || Instance->UtilityCallbackDepth == 0)
-        && Super::CanActivateAbility(Handle,Info,SourceTags,TargetTags,RelevantTags);
-}
-
 bool UMythicGA_AbilityWindow::TryGetResolvedUtilityParameter(FName ActionId,FName Name,float& Value) const {
     Value=0;
-    return !bCleaned && !bEnding && CurrentActorInfo && CurrentActorInfo->IsNetAuthority()
+    return !bCleaned && !bEnding && IsAuthority()
         && WindowAvatar.IsValid() && CheckTargetIncarnation(WindowAvatar.Get())
         && ReadUtilityParameter(ActionProfiles.Find(ActionId),Name,Value);
 }
@@ -60,12 +50,12 @@ bool UMythicGA_AbilityWindow::TryReadUtilityActionSourceAttribute(FGuid ActionHa
 }
 
 FGuid UMythicGA_AbilityWindow::ReserveSelfStatusGroup(const TArray<FGameplayTag>& Priority) {
-    if (bCleaned || bEnding || bCommitted || !CurrentActorInfo || !CurrentActorInfo->IsNetAuthority()
-        || !WindowAvatar.IsValid() || WindowAvatar.Get()!=GetAvatarActorFromActorInfo()
+    if (bCleaned || bEnding || bCommitted || !IsAuthority()
+        || !WindowAvatar.IsValid() || WindowAvatar.Get()!=CurrentPawn()
         || !CheckTargetIncarnation(WindowAvatar.Get()) || Priority.IsEmpty()) return {};
     const auto* GI=GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
     const auto* Registry=GI ? GI->GetSubsystem<UMythicStatusRegistry>() : nullptr;
-    auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo());
+    auto* ASC=Cast<UMythicAbilitySystemComponent>(SourceSystem());
     if (!Registry || !ASC) return {};
     TArray<const UMythicStatusEffectDefinition*> Definitions;
     for (const auto Tag:Priority) {
@@ -113,7 +103,7 @@ FMythicStatusGroupRemoval UMythicGA_AbilityWindow::ConsumeUtilityStatusGroup(FGu
 }
 
 FGuid UMythicGA_AbilityWindow::PrepareUtilityEscape(FName ActionId,FVector Direction) {
-    if (bCleaned || bEnding || bCommitted || !CurrentActorInfo || !CurrentActorInfo->IsNetAuthority()
+    if (bCleaned || bEnding || bCommitted || !IsAuthority()
         || Direction.ContainsNaN()) return {};
     const auto* Profile=ActionProfiles.Find(ActionId);
     const auto* Source=ActionSources.Find(ActionId);
@@ -153,7 +143,7 @@ bool UMythicGA_AbilityWindow::PresentUtilityStatusRemnant(FGuid RemovalReceiptId
         || !ValidatePreparedUtilityEscape(EscapePreparation)) return false;
     const auto* Success=SuccessfulUtilityRemovals.Find(RemovalReceiptId);
     const auto* Prepared=PreparedUtilityEscapes.Find(EscapePreparation);
-    auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo());
+    auto* ASC=Cast<UMythicAbilitySystemComponent>(SourceSystem());
     auto* Presentation=WindowAvatar->FindComponentByClass<UMythicEntityPresentationComponent>();
     if (!Success || Success->Activation!=ActivationId || Success->Duration<=0 || !Prepared || !ASC
         || !Presentation || !Presentation->GetPresentationInstance().IsValid()) return false;
@@ -177,7 +167,7 @@ bool UMythicGA_AbilityWindow::PlayPreparedUtilityDepartureCue(FGuid Preparation,
     FGameplayCueParameters Params;
     Params.Location=Prepared->Departure.GetLocation()-Prepared->Departure.GetUnitAxis(EAxis::Z)*Prepared->HalfHeight;
     Params.Normal=Prepared->Direction; Params.Instigator=WindowAvatar.Get(); Params.EffectCauser=WindowAvatar.Get();
-    Params.SourceObject=GetSkillDefinition(); Params.EffectContext=MakeEffectContext(CurrentSpecHandle,CurrentActorInfo);
+    Params.SourceObject=GetSkillDefinition(); Params.EffectContext=MakeEffectContext();
     Prepared->bDeparturePresented=true;
     Character->PublishAbilityCue(Cue,Params); return true;
 }
@@ -208,7 +198,7 @@ bool UMythicGA_AbilityWindow::StartPreparedUtilityEscape(FGuid ActionHandle,FGui
         FinishUtilityMovement(EMythicAbilityMovementOutcome::StartFailed);
         return false;
     }
-    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) {
+    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(SourceSystem())) {
         ASC->OnAbilityMovementStarted.Broadcast({this, Receipt.Start, GetStaminaPaid()});
     }
     return Receipt.ActivationId == ActivationId && IsWindowAuthority() && !bEnding && MotionId && PendingUtilityMovement.IsSet();
@@ -222,7 +212,7 @@ void UMythicGA_AbilityWindow::FinishUtilityMovement(EMythicAbilityMovementOutcom
     StopMotion();
     if (WindowAvatar.IsValid()) Receipt.ActualEnd=WindowAvatar->GetActorLocation();
     Receipt.Outcome=Outcome;
-    if (bStarted) if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) ASC->OnAbilityMovementEnded.Broadcast(this,Receipt.ActualEnd);
+    if (bStarted) if (auto* ASC=Cast<UMythicAbilitySystemComponent>(SourceSystem())) ASC->OnAbilityMovementEnded.Broadcast(this,Receipt.ActualEnd);
     if (Receipt.ActivationId==ActivationId) {
         OnUtilityMovementResolved.Broadcast(Receipt);
         OnUtilityMovementFinished(Receipt);

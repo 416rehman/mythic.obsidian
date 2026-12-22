@@ -3,6 +3,7 @@
 #include "Settings/MythicIdentitySettings.h"
 #include "Mythic/Mythic.h"
 #include "MythicPlayerState.h"
+#include "Progression/Skills/MythicSkillComponent.h"
 #include "MythicPlayerController.h"
 #include "MythicAbilityIntentComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -528,28 +529,27 @@ void AMythicCharacter::SetupPlayerInputComponent(UInputComponent *PlayerInputCom
 }
 
 void AMythicCharacter::Input_AbilityInputTagCanceled(FGameplayTag InputTag) {
-    if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) ASC->AbilityInputTagCanceled(InputTag);
+    if (const int32 Slot = UMythicSkillComponent::SlotForInput(InputTag); Slot != INDEX_NONE) {
+        if (auto *State = GetPlayerState<AMythicPlayerState>()) State->GetSkillComponent()->ReleaseSkill(Slot, true);
+        return;
+    }
+    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) ASC->AbilityInputTagCanceled(InputTag);
 }
 
 void AMythicCharacter::Input_AbilityInputTagPressed(FGameplayTag InputTag) {
-    UE_LOG(Myth, Log, TEXT("AMythicCharacter::Input_AbilityInputTagPressed: Tag=%s, Character=%s"),
-           *InputTag.ToString(),
-           *GetName());
-    if (UMythicAbilitySystemComponent *MythicASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) {
-        MythicASC->AbilityInputTagPressed(InputTag);
+    if (const int32 Slot = UMythicSkillComponent::SlotForInput(InputTag); Slot != INDEX_NONE) {
+        if (auto *State = GetPlayerState<AMythicPlayerState>()) State->GetSkillComponent()->QueueSkill(Slot);
+        return;
     }
-    else {
-        UE_LOG(Myth, Error, TEXT("  -> FAILED: No ASC found!"));
-    }
+    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) ASC->AbilityInputTagPressed(InputTag);
 }
 
 void AMythicCharacter::Input_AbilityInputTagReleased(FGameplayTag InputTag) {
-    if (UMythicAbilitySystemComponent *MythicASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) {
-        MythicASC->AbilityInputTagReleased(InputTag);
+    if (const int32 Slot = UMythicSkillComponent::SlotForInput(InputTag); Slot != INDEX_NONE) {
+        if (auto *State = GetPlayerState<AMythicPlayerState>()) State->GetSkillComponent()->ReleaseSkill(Slot, false);
+        return;
     }
-    else {
-        UE_LOG(Myth, Error, TEXT("  -> FAILED: No ASC found!"));
-    }
+    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) ASC->AbilityInputTagReleased(InputTag);
 }
 
 void AMythicCharacter::PostInitializeComponents() {

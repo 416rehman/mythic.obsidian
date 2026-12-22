@@ -9,6 +9,7 @@
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "GAS/Abilities/MythicGA_Rune.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
+#include "Progression/Skills/MythicSkillDefinition.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
@@ -199,7 +200,7 @@ void FMythicGameplayEffectContext::SetStatusDefinition(const UMythicStatusEffect
 }
 
 FGameplayTag MythicEffectOrigin::Classify(const UGameplayAbility *Ability, const UObject *Source) {
-    if (Ability && Ability->IsA<UMythicGA_Skill>()) {
+    if ((Source && Source->IsA<UMythicSkillDefinition>()) || (Ability && Ability->IsA<UMythicGA_Skill>())) {
         return GAS_HIT_SKILL;
     }
     if (Ability && Ability->IsA<UMythicGA_Rune>()) {

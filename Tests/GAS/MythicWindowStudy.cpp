@@ -296,9 +296,8 @@ struct FTrial {
         Skills->LearnSkill(Skill);
         Skills->ServerEquipSkill(0, Skill);
         auto *ASC = Player->GetMythicAbilitySystemComponent();
-        auto *Spec = FindAbilityTestSpec(ASC, Skill);
-        auto *Window = Spec ? Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance()) : nullptr;
-        return Test.TestNotNull(*Skill->GetName(), Window) && Reference(Test, *ASC, *Skills, *Skill, *Spec, *Window);
+        auto *Window = Skills->GetWindow(0);
+        return Test.TestNotNull(*Skill->GetName(), Window) && Reference(Test, *ASC, *Skills, *Skill, *Window);
     }
 
     bool Advance(FAutomationTestBase &Test) {
@@ -337,26 +336,26 @@ struct FTrial {
     }
 
     bool Reference(FAutomationTestBase &Test, UMythicAbilitySystemComponent &ASC, UMythicSkillComponent &Skills,
-            UMythicSkillDefinition &Skill, const FGameplayAbilitySpec &Spec, UMythicGA_AbilityWindow &Window) {
-        const auto Handle = Spec.Handle;
-        const auto *Info = ASC.AbilityActorInfo.Get();
+            UMythicSkillDefinition &Skill, UMythicGA_AbilityWindow &Window) {
+        const auto Level = Skills.GetSkillLevel(&Skill);
         const auto *Utility = ASC.GetSet<FUtility>();
-        if (!Utility || !Skill.HasTimedCooldown() || Window.GetCostGameplayEffect() || Window.AdditionalCosts.Num() != 1) return false;
+        if (!Utility || !Skill.HasTimedCooldown() || Window.AdditionalCosts.Num() != 1) return false;
         const auto *Cost = Cast<UMythicAbilityCost_Stamina>(Window.AdditionalCosts[0]);
         if (!Cost || Cost->ShouldOnlyApplyCostOnHit()) return false;
-        const float Raw = Cost->AtLevel(Spec.Level);
+        const float Raw = Cost->AtLevel(Level);
         ASC.SetNumericAttributeBase(FUtility::GetMaxStaminaAttribute(), Raw * 2);
         auto *Vitals = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor());
         if (!Vitals || !Vitals->AdjustStamina(-Vitals->GetCurrentStamina())) return false;
         const float Payment = FMythicLifeRules::EffectiveStaminaCost(Raw, Utility->GetStaminaCostReduction());
-        if (!Test.TestEqual(TEXT("Empty balance gate"), Window.CheckCost(Handle, Info), Payment == 0.f)) return false;
+        if (!Test.TestEqual(TEXT("Empty balance gate"), Window.CanStart(), Payment == 0.f)) return false;
 
         FGameplayTagContainer Required, Blocked;
-        Window.ResolveActivationTags(ASC.AbilityTagRelationshipMapping, Required, Blocked);
+        const auto Tags = Skills.GetEffectiveClassification(&Skill);
+        Window.ResolveActivationTags(ASC, Tags, Required, Blocked);
         FReference &Ref = References.AddDefaulted_GetRef();
         Ref.Skill = &Skill;
-        Ref.Template.Reset(CastChecked<UMythicGA_AbilityWindow>(Spec.Ability));
-        Ref.Level = Spec.Level;
+        Ref.Template.Reset(Window.GetClass()->GetDefaultObject<UMythicGA_AbilityWindow>());
+        Ref.Level = Level;
         Ref.CostReduction = Utility->GetStaminaCostReduction();
         Ref.RequiredTags = Required;
         Ref.BlockedTags = Blocked;
@@ -367,7 +366,7 @@ struct FTrial {
         Ref.Offered.Reset(NewObject<UMassAbilityAction>());
         auto &Action = Ref.Offered->Action;
         Action.Source = Requirements(Required, Blocked);
-        Action.Tags = Window.GetAssetTags();
+        Action.Tags = Tags;
         Action.Costs.Add({Stamina, {{}, Payment}});
         Action.CooldownTag = Skill.CooldownTag;
         Action.Cooldown.Fixed = Window.ResolveCooldownSeconds(Skill.CooldownSeconds, &ASC);
@@ -394,14 +393,13 @@ struct FTrial {
             FMassAbilityContext WithBlock = Ref.Context;
             WithBlock.Source.AddTag(Tag);
             ++Input.Input;
-            const bool bDenied = !Window.DoesAbilitySatisfyTagRequirements(ASC)
+            const bool bDenied = !Window.CanStart()
                 && Runtime.Request(Input, Rows, WithBlock, Cast) == EActionResult::Source;
             ASC.RemoveLooseGameplayTag(Tag);
             if (!Test.TestTrue(*Tag.ToString(), bDenied && Balance.Base == Ref.Before)) return false;
         }
         ++Input.Input;
-        if (!Test.TestTrue(TEXT("GAS ready"), Window.DoesAbilitySatisfyTagRequirements(ASC)
-                && Window.CheckCost(Handle, Info) && Window.CheckCooldown(Handle, Info, nullptr))) return false;
+        if (!Test.TestTrue(TEXT("the funded skill is ready"), Window.CanStart())) return false;
 
         const bool bHostile = Window.InitialIntent == EMythicAbilityIntent::Hostile;
         if (bHostile) {
@@ -420,11 +418,11 @@ struct FTrial {
         Window.OnUtilityMovementResolved.AddSP(Lifecycle, &FLifecycle::Receive, Live.World);
         BeganAt = Live.World->GetTimeSeconds();
         LastFrame = GFrameCounter;
-        if (!TryActivateTestWindow(ASC, Handle)) return false;
+        if (!Skills.PressSkill(0)) return false;
         if (Window.WindupSeconds > 0.f) {
             if (!Test.TestTrue(TEXT("The real skill waits for windup before payment"),
                 Window.IsAwaitingCommit() && Lifecycle->Began.IsEmpty() && Ref.Before == Vitals->GetCurrentStamina()
-                && Window.CheckCooldown(Handle, Info, nullptr))) return false;
+                && Skills.GetCooldownRemaining(&Skill) == 0.f)) return false;
             // Unreal can shorten a long world tick. Wait for the play clock to reach the release time.
             const double Release = BeganAt + Window.WindupSeconds;
             while (Window.IsAwaitingCommit() && Live.World->GetTimeSeconds() < Release) {
@@ -449,7 +447,7 @@ struct FTrial {
                 == EActionResult::Accepted && Balance.Current == Vitals->GetCurrentStamina())) return false;
         ++Input.Input;
         if (!Test.TestTrue(TEXT("Both activations respect the paid cooldown"), Skills.GetCooldownRemaining(&Skill) > 0.f
-                && Runtime.Remaining(Caster, Ref.CooldownTag) == Ref.CooldownTime && !Window.CheckCooldown(Handle, Info, nullptr)
+                && Runtime.Remaining(Caster, Ref.CooldownTag) == Ref.CooldownTime && !Window.CanStart()
                 && Runtime.Request(Input, Rows, Ref.Context, Cast) == EActionResult::Cooldown)) return false;
         if (!Runtime.Revoke(Grant)) return false;
         FActionEvent Event;

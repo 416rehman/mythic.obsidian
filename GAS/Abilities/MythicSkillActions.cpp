@@ -7,6 +7,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/Pawn.h"
 
 namespace {
 FTimespan PlayTime(const UWorld &World) {
@@ -20,15 +21,13 @@ FMythicSkillActions::FMythicSkillActions() {
     verify(Program.Compile({}, {}, Error));
 }
 
-int32 FMythicSkillActions::Define(const UMythicGA_AbilityWindow &Window, bool bAwaitAim) {
-    const float Wait = bAwaitAim ? Window.AimTimeoutSeconds : 0.f;
-    if (!(Window.Duration > 0.f) || (bAwaitAim && !(Wait > 0.f))) return INDEX_NONE;
-    const auto Key = MakeTuple(Window.WindupSeconds, Window.Duration, Wait);
+int32 FMythicSkillActions::Define(const UMythicGA_AbilityWindow &Window) {
+    if (!(Window.Duration > 0.f)) return INDEX_NONE;
+    const auto Key = MakeTuple(Window.WindupSeconds, Window.Duration);
     if (const int32 *Found = Definitions.Find(Key)) return *Found;
     FMassAbilityActionSpec Rule;
     Rule.Windup.Fixed = Window.WindupSeconds;
     Rule.Duration.Fixed = Window.Duration;
-    Rule.ConfirmationSeconds = Wait;
     FText Error;
     const int32 Definition = Actions.Define(Rule, Error);
     if (Definition != INDEX_NONE) Definitions.Add(Key, Definition);
@@ -36,28 +35,28 @@ int32 FMythicSkillActions::Define(const UMythicGA_AbilityWindow &Window, bool bA
 }
 
 FMythicSkillActions::FParticipant FMythicSkillActions::Source(const UMythicGA_AbilityWindow &Window) {
-    const auto *Info = Window.CurrentActorInfo;
-    auto *Avatar = Window.WindowAvatar.Get();
-    if (!Info || !Avatar || Info->AvatarActor.Get() != Avatar) return {};
-    if (Info->IsNetAuthority()) {
+    const auto *Avatar = Window.CurrentPawn();
+    if (!Avatar || Window.WindowAvatar.Get() != Avatar) return {};
+    if (Window.IsAuthority()) {
         const auto *Life = UMythicLifeComponent::FindHealthComponent(Avatar);
         return Life ? MythicMassCombat::Participant(Life->GetMassEntity()) : FParticipant{};
     }
     // Only the owner predicts. Its local seat and current body identify this preview in the client world.
-    const auto *Player = Info->PlayerController.IsValid() ? Info->PlayerController->GetLocalPlayer() : nullptr;
+    const auto *Controller = Cast<APlayerController>(Avatar->GetController());
+    const auto *Player = Controller ? Controller->GetLocalPlayer() : nullptr;
     const auto *Body = Window.RetainedActors.Find(Avatar);
     const int32 Seat = Player ? Player->GetIndexInGameInstance() : INDEX_NONE;
     return Seat != INDEX_NONE && Body ? FParticipant{uint32(Seat) + 1, Body->Instance.EmbodimentGeneration} : FParticipant{};
 }
 
-bool FMythicSkillActions::Start(UMythicGA_AbilityWindow &Window, bool bAwaitAim) {
+bool FMythicSkillActions::Start(UMythicGA_AbilityWindow &Window) {
     const auto Id = Window.ActivationId;
     const auto Now = PlayTime(*Window.GetWorld());
     Drain(Now);
     if (Window.bCleaned || Window.ActivationId != Id) return false;
     const auto Owner = Source(Window);
     if (!Owner.IsValid()) return false;
-    const int32 Definition = Define(Window, bAwaitAim);
+    const int32 Definition = Define(Window);
     if (Definition == INDEX_NONE) return false;
     const auto Grant = Actions.Give(Owner, Definition);
     if (Actions.Request({Owner, {}, Grant, 1}, {}, {}, Window.ScheduledAction) != UE::MassAbilities::EActionResult::Accepted) {
@@ -65,16 +64,6 @@ bool FMythicSkillActions::Start(UMythicGA_AbilityWindow &Window, bool bAwaitAim)
         return false;
     }
     Windows.Add(Window.ScheduledAction, &Window);
-    Drain(Now);
-    return true;
-}
-
-bool FMythicSkillActions::Confirm(UMythicGA_AbilityWindow &Window) {
-    const auto Cast = Window.ScheduledAction;
-    const auto Now = PlayTime(*Window.GetWorld());
-    Drain(Now);
-    if (Window.ScheduledAction != Cast || Window.bCleaned) return false;
-    if (Actions.Confirm(Source(Window), Cast, {}, {}, {}) != UE::MassAbilities::EActionResult::Accepted) return false;
     Drain(Now);
     return true;
 }
@@ -146,7 +135,7 @@ void FMythicSkillActions::Drain(FTimespan Through) {
             || !Window->CheckTargetIncarnation(Window->WindowAvatar.Get())) {
             Window->AbortCast();
         } else if (Event.Stage == EActionStage::Ready) {
-            if (Window->CurrentActorInfo->IsNetAuthority()) Window->BeginAuthorityWindow();
+            if (Window->IsAuthority()) Window->BeginAuthorityWindow();
             else Window->BeginPredictedSequence();
         } else if (Event.Stage == EActionStage::Notification) {
             // Deadlines run before physics. Reading a moving capsule here would report last frame's position.

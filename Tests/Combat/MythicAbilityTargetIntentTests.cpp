@@ -58,12 +58,10 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     auto* Definition=MakeAbilityWindowTestDefinition(Game,FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.Winterbite")));
     Definition->ReusePolicy=EMythicAbilityReusePolicy::NoTimedCooldown;
     RegisterAbilityTestDefinition(Skills,Definition,true,false); Skills->ServerEquipSkill(0,Definition);
-    auto* Spec=FindAbilityTestSpec(ASC,Definition);
-    if (!TestNotNull(TEXT("real equipped spec exists"),Spec)) return false;
-    auto* Window=Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance());
+    auto *Window = Skills->GetWindow(0);
     if (!TestNotNull(TEXT("production window exists"),Window)) return false;
     Window->InitialIntent=EMythicAbilityIntent::Hostile; Window->IntentRange=1200;
-    TryActivateTestWindow(*ASC, Spec->Handle);
+    Skills->PressSkill(0);
     TestTrue(TEXT("far on-ray target commits"),Window->IsWindowAuthority());
     TestTrue(TEXT("far pointed-at enemy wins over nearer enemy in the old broad cone"),Window->GetWindowTarget()==Far);
     FMythicAbilityQuery Query;
@@ -109,7 +107,7 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     const float Stamina=Vitals->GetCurrentStamina();
     const int32 Uses=Skills->GetSkillUses(Definition);
-    TryActivateTestWindow(*ASC, Spec->Handle);
+    Skills->PressSkill(0);
     TestFalse(TEXT("wall blocks both exact ray and assisted target"),Window->IsWindowAuthority());
     TestEqual(TEXT("wall rejection pays no stamina"),Vitals->GetCurrentStamina(),Stamina);
     TestEqual(TEXT("wall rejection grants no practice"),Skills->GetSkillUses(Definition),Uses);
@@ -117,11 +115,11 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
 
     // Just outside the collision capsule but within the small authored assist cone.
     Far->SetActorLocation(Eye+FVector(800,70,0));
-    TryActivateTestWindow(*ASC, Spec->Handle);
+    Skills->PressSkill(0);
     TestTrue(TEXT("small angular assistance admits a visible target"),Window->IsWindowAuthority() && Window->GetWindowTarget()==Far);
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     Far->SetActorLocation(Eye+FVector(800,300,0));
-    TryActivateTestWindow(*ASC, Spec->Handle);
+    Skills->PressSkill(0);
     TestFalse(TEXT("broad off-reticle cone no longer silently acquires a target"),Window->IsWindowAuthority());
     return true;
 }

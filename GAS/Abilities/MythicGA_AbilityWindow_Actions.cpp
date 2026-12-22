@@ -18,7 +18,7 @@
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
-#include "Progression/Skills/MythicSkillDefinition.h"
+#include "Progression/Skills/MythicSkillComponent.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -33,9 +33,9 @@ float UMythicGA_AbilityWindow::GetAbilityParameter(FName Name,float Fallback) co
 bool UMythicGA_AbilityWindow::CaptureActionSource() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_CaptureActionSource);
     if (ActionProfiles.IsEmpty()) return true;
-    if (bCleaned || !CurrentActorInfo || !CurrentActorInfo->IsNetAuthority() || !WindowAvatar.IsValid()
-        || WindowAvatar.Get()!=CurrentActorInfo->AvatarActor.Get() || !CheckTargetIncarnation(WindowAvatar.Get())) return false;
-    auto* ASC=CurrentActorInfo->AbilitySystemComponent.Get();
+    if (bCleaned || !IsAuthority() || !WindowAvatar.IsValid()
+        || WindowAvatar.Get()!=CurrentPawn() || !CheckTargetIncarnation(WindowAvatar.Get())) return false;
+    auto* ASC=SourceSystem();
     auto Source=MakeShared<FMythicAbilityActionSource>();
     ASC->GetOwnedGameplayTags(Source->StateTags);
     Source->AbilityFacets=Classification;
@@ -101,7 +101,6 @@ FGuid UMythicGA_AbilityWindow::BeginAbilityAction(FName ActionId) {
     const auto* Profile=ActionProfiles.Find(ActionId);
     const auto* PerActionSource=ActionSources.Find(ActionId);
     if (!Profile || !PerActionSource || Profile->Shares.Num() != 1) return {};
-    auto* ASC=CurrentActorInfo->AbilitySystemComponent.Get();
     const FGuid Serial=ActivationId;
     const FGuid GroupId=FGuid::NewGuid();
     auto Group=MakeShared<FActionGroup>();
@@ -109,7 +108,7 @@ FGuid UMythicGA_AbilityWindow::BeginAbilityAction(FName ActionId) {
     Group->ClaimedTargets.SetNum(Profile->Shares.Num());
     auto Snapshot=MakeShared<FMythicAbilityActionSnapshot>();
     Snapshot->Source=*PerActionSource; Snapshot->ActionId=ActionId; Snapshot->Facets=Profile->Facets;
-    Group->Context=MakeEffectContext(CurrentSpecHandle,CurrentActorInfo);
+    Group->Context=MakeEffectContext();
     auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Group->Context);
     if (!Context) return {};
     Context->ActionSnapshot=Snapshot; Context->ActionId=ActionId; Context->ActionGroupId=GroupId;
@@ -124,32 +123,72 @@ FGuid UMythicGA_AbilityWindow::BeginAbilityAction(FName ActionId) {
     Snapshot->RolledDamage = Rolls.Damage(Profile->MinimumDamage, Profile->MaximumDamage);
     Snapshot->bScaleWithPrimaryStats = Profile->bScaleWithPrimaryStats;
     if (!FMath::IsFinite(Snapshot->RolledDamage) || Snapshot->RolledDamage<0) return {};
-    FGameplayTagContainer WorkTags = Snapshot->Facets;
-    WorkTags.AddTag(GAS_ABILITY_TYPE_SKILL);
-    Group->Level = GetAbilityLevel();
-    const auto MakeWork = [&](TSubclassOf<UGameplayEffect> Effect) {
-        auto Spec = ASC->MakeOutgoingSpec(Effect, Group->Level, Group->Context);
-        if (Spec.IsValid()) Spec.Data->AppendDynamicAssetTags(WorkTags);
-        return Spec;
-    };
-    const auto Application = Profile->Damage.DamageApplicationEffect;
-    if (!Application) return {};
-    if (!Group->Damage.Capture(Application.GetDefaultObject(), Group->Context, WorkTags)) {
-        Group->ActorApplication = MakeWork(Application);
-        if (!Group->ActorApplication.IsValid()) return {};
-    }
-    const auto CalculationEffect = Profile->Damage.DamageCalculationEffect;
-    if (UMythicDamageCalculation::CanResolveSourceDirectly(*ASC, CalculationEffect.GetDefaultObject())) {
-        UMythicDamageCalculation::ResolveActionIntents(*Context, nullptr, UMythicStatusRegistry::OnHitFor(ASC));
-    } else {
-        const auto Calculation = MakeWork(CalculationEffect);
-        if (!Calculation.IsValid() || !ASC->ApplyGameplayEffectSpecToSelf(*Calculation.Data).WasSuccessfullyApplied()) {
-            return {};
-        }
-    }
+    if (!PrepareDamage(*Group)) return {};
     if (Serial!=ActivationId || !IsWindowAuthority()) return {};
     ActionGroups.Add(GroupId,Group);
     return GroupId;
+}
+
+bool UMythicGA_AbilityWindow::PrepareDamage(FActionGroup &Group) const {
+    auto *ASC = SourceSystem();
+    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Group.Context);
+    const auto &Damage = Group.Profile.Damage;
+    if (!ASC || !Context || !Damage.DamageApplicationEffect || !Damage.DamageCalculationEffect) return false;
+    Group.Level = CastLevel;
+    FGameplayTagContainer WorkTags = Context->ActionFacets;
+    WorkTags.AddTag(GAS_ABILITY_TYPE_SKILL);
+    const auto MakeWork = [&](TSubclassOf<UGameplayEffect> Effect) {
+        auto Spec = ASC->MakeOutgoingSpec(Effect, Group.Level, Group.Context);
+        if (Spec.IsValid()) Spec.Data->AppendDynamicAssetTags(WorkTags);
+        return Spec;
+    };
+    if (!Group.Damage.Capture(Damage.DamageApplicationEffect.GetDefaultObject(), Group.Context, WorkTags)) {
+        Group.ActorApplication = MakeWork(Damage.DamageApplicationEffect);
+        if (!Group.ActorApplication.IsValid()) return false;
+    }
+    if (Context->ActionSnapshot && UMythicDamageCalculation::CanResolveSourceDirectly(*ASC, Damage.DamageCalculationEffect.GetDefaultObject())) {
+        UMythicDamageCalculation::ResolveActionIntents(*Context, nullptr, UMythicStatusRegistry::OnHitFor(ASC));
+        return true;
+    }
+    const auto Calculation = MakeWork(Damage.DamageCalculationEffect);
+    return Calculation.IsValid() && (UMythicDamageCalculation::TryResolveSource(*ASC, Calculation)
+        || ASC->ApplyGameplayEffectSpecToSelf(*Calculation.Data).WasSuccessfullyApplied());
+}
+
+void UMythicGA_AbilityWindow::ApplyAbilityPayload(AActor *Target, FName Row, float Scalar) {
+    const auto *Payload = Payloads.Find(Row);
+    const auto &Bounds = GetDefault<UMythicCombatSettings>()->AbilityQueries;
+    if (!IsWindowAuthority() || !bHasReactionLineage || !Payload || !IsValidAbilityTarget(Target, false, false)
+        || !FMath::IsFinite(Scalar) || Scalar < 0.f || !Bounds.InReach(Origin, Target->GetActorLocation())) return;
+    auto *Avatar = WindowAvatar.Get();
+    auto Source = MakeEffectContext();
+    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Source);
+    if (!Context) return;
+    const FGuid Serial = ActivationId;
+    FMythicHarmScope Harm(*this, Avatar);
+    if (Payload->Damage.DamageCalculationEffect && Payload->Damage.DamageApplicationEffect && Scalar > 0.f) {
+        if (!FMythicHarmScope::Admit(*this, Avatar, Target)) return;
+        Context->ActionFacets = Classification;
+        FMythicHarmScope::Bind(*this, Source);
+        Context->SourceRolls = FMythicHarmScope::ClaimHit(Source, Avatar, Target);
+        Context->SetBonusDamageMultiplier(Scalar);
+        auto *Owner = GetSkillComponent()->GetOwner();
+        const auto *Affixes = Owner->FindComponentByClass<UMythicAffixApplicationComponent>();
+        if (Affixes && !Affixes->ResolveHitBases(Classification, FGameplayTagContainer::EmptyContainer, Context->HitBases)) return;
+        const FGuid Handle = FGuid::NewGuid();
+        auto Group = MakeShared<FActionGroup>();
+        Group->Activation = Serial;
+        Group->Context = Source;
+        Group->Profile.Damage = Payload->Damage;
+        Group->ClaimedTargets.SetNum(Group->Profile.Shares.Num());
+        if (!PrepareDamage(*Group) || Serial != ActivationId || !IsWindowAuthority()) return;
+        ActionGroups.Add(Handle, Group);
+        ApplyAbilityAction(Target, Handle, 0);
+        ActionGroups.Remove(Handle);
+    }
+    if (Serial != ActivationId || !IsWindowAuthority() || !Payload->Status.IsValid() || !IsValidAbilityTarget(Target, false, false)) return;
+    MythicCombat::ApplySkillStatus(*this, Avatar, Target, Payload->Status, FMath::Clamp(Payload->Chance, 0.f, 1.f),
+        Payload->StatusDuration, Source);
 }
 
 void UMythicGA_AbilityWindow::EndAbilityAction(FGuid ActionHandle) {
@@ -178,7 +217,7 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
     const int32 Limit = Group->Profile.MaximumTargets;
     if ((Group->Profile.bOneTargetPerShare && !Claims.IsEmpty()) || (Limit > 0 && Claims.Num() >= Limit)
         || Claims.Contains(Recipient) || !ValidTarget()) return Empty;
-    auto *SourceASC = CurrentActorInfo->AbilitySystemComponent.Get();
+    auto *SourceASC = SourceSystem();
     if (!SourceASC) return Empty;
     auto *Avatar = WindowAvatar.Get();
     auto *World = GetWorld();
@@ -192,7 +231,7 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Occurrence);
     if (Target) {
         if (!FMythicHarmScope::Admit(*this, Avatar, Target)) return Empty;
-        Context->HitRolls = MythicCombat::ReserveHit(Avatar, Target);
+        Context->HitRolls = Context->ActionSnapshot ? MythicCombat::ReserveHit(Avatar, Target) : Context->SourceRolls;
     } else {
         if (!Mass || !Group->Damage.Effect
             || !FMythicHarmScope::Admit(*this, World, Attacker, Recipient.Id)) return Empty;

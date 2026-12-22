@@ -12,8 +12,8 @@ namespace {
 class FUtilityTravelCommand final : public IAutomationLatentCommand {
 public:
     FUtilityTravelCommand(FAutomationTestBase* InTest,UGameInstance* InGame,AMythicCharacter_Player* InAvatar,
-        UMythicUtilityWindowTestProbe* InWindow,UMythicAbilitySystemComponent* InASC,FGameplayAbilitySpecHandle InHandle,FVector InStart)
-        : Test(InTest),Game(InGame),Avatar(InAvatar),Window(InWindow),ASC(InASC),Handle(InHandle),Start(InStart),Deadline(FPlatformTime::Seconds()+15) {}
+        UMythicUtilityWindowTestProbe* InWindow,UMythicAbilitySystemComponent* InASC,FVector InStart)
+        : Test(InTest),Game(InGame),Avatar(InAvatar),Window(InWindow),ASC(InASC),Start(InStart),Deadline(FPlatformTime::Seconds()+15) {}
     virtual ~FUtilityTravelCommand() override {
         Window->OnUtilityMovementResolved.Clear();
         ASC->OnAbilityMovementStarted.Remove(Started); ASC->OnAbilityMovementEnded.Remove(Ended);
@@ -39,20 +39,17 @@ public:
             Avatar->SetActorLocation(Start); Avatar->ConsumeMovementInputVector(); Avatar->SetActorRotation(FRotator::ZeroRotator);
             Move->StopMovementImmediately(); Move->SetMovementMode(MOVE_Walking);
             FGameplayTagContainer FailureTags,OwnerTags;
-            const bool bCanActivate=Window->CanActivateAbility(Handle,ASC->AbilityActorInfo.Get(),nullptr,nullptr,&FailureTags);
-            const bool bActivated=TryActivateTestWindow(*ASC, Handle);
+            auto *Skills = Window->GetSkillComponent();
+            const bool bCanActivate = Window->CanStart(nullptr, &FailureTags);
+            const bool bActivated = Skills && Skills->PressSkill(0);
             if (!bActivated || !Window->IsWindowAuthority()) {
                 ASC->GetOwnedGameplayTags(OwnerTags);
-                const auto* Player=Cast<AMythicPlayerState>(ASC->GetOwnerActor());
-                const auto* Skills=Player ? Player->GetSkillComponent() : nullptr;
-                const auto* Spec=ASC->FindAbilitySpecFromHandle(Handle);
-                const auto* Definition=Spec ? Cast<UMythicSkillDefinition>(Spec->SourceObject.Get()) : nullptr;
                 TArray<FVector> Path;
                 const FVector Direction=Window->GetMovementIntentDirection(true).GetSafeNormal2D();
                 const bool bPath=Window->ValidateAbilityEscapePath(Direction,320,Path);
                 Test->AddInfo(FString::Printf(TEXT("Utility activation scenario%d: can%d/try%d/active%d/window%d, ready%d/owns%d, stamina%.3f, mode%d, path%d/%d, preparation%s, failure[%s], owner[%s], ASCavatar%s/controller%s"),
                     Scenario,bCanActivate,bActivated,Window->IsActive(),Window->IsWindowAuthority(),Skills && Skills->IsReady(),
-                    Skills && Skills->OwnsGrantedSpec(Definition,Handle),Avatar->GetCachedLife()->GetCurrentStamina(),
+                    Skills && Skills->GetWindow(0) == Window.Get(),Avatar->GetCachedLife()->GetCurrentStamina(),
                     static_cast<int32>(Move->MovementMode),bPath,Path.Num(),*Window->EscapePreparation.ToString(),*FailureTags.ToStringSimple(),*OwnerTags.ToStringSimple(),
                     *GetNameSafe(ASC->GetAvatarActor()),*GetNameSafe(Avatar->GetController())));
                 auto* Capsule=Avatar->GetCapsuleComponent();
@@ -106,7 +103,6 @@ private:
     TStrongObjectPtr<AMythicCharacter_Player> Avatar;
     TStrongObjectPtr<UMythicUtilityWindowTestProbe> Window;
     TStrongObjectPtr<UMythicAbilitySystemComponent> ASC;
-    FGameplayAbilitySpecHandle Handle;
     FVector Start;
     TWeakObjectPtr<AActor> Obstacle;
     TArray<FMythicAbilityMovementReceipt> Receipts;
@@ -144,14 +140,13 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     Utility.Facets.AddTag(FGameplayTag::RequestGameplayTag(TEXT("Ability.Action.Effect.Movement")));
     Utility.Parameters={{TEXT("Distance"),320,40,600},{TEXT("Transit"),0.22f,0.05f,1}}; Definition->Actions={Utility};
     RegisterAbilityTestDefinition(Skills,Definition,true,false); Skills->ServerEquipSkill(0,Definition);
-    auto* Spec=FindAbilityTestSpec(ASC,Definition);
-    auto* Window=Spec ? Cast<UMythicUtilityWindowTestProbe>(Spec->GetPrimaryInstance()):nullptr;
+    auto *Window = Cast<UMythicUtilityWindowTestProbe>(Skills->GetWindow(0));
     if (!TestNotNull(TEXT("real equipped utility probe exists"),Window)) return false;
     TArray<FMythicAbilityMovementReceipt> Receipts;
     Window->OnUtilityMovementResolved.AddLambda([&](const auto& Receipt){ Receipts.Add(Receipt); });
     ON_SCOPE_EXIT { Window->OnUtilityMovementResolved.Clear(); };
     Avatar->AddMovementInput(FVector::RightVector,1);
-    TestTrue(TEXT("current lateral command admits a grounded escape"),TryActivateTestWindow(*ASC, Spec->Handle) && Window->IsWindowAuthority());
+    TestTrue(TEXT("current lateral command admits a grounded escape"),Skills->PressSkill(0) && Window->IsWindowAuthority());
     TestTrue(TEXT("escape follows movement independently of camera aim"),Window->GetMovementIntentDirection(true).Equals(FVector::RightVector,0.001));
     TArray<FVector> Route;
     TestTrue(TEXT("ground checks follow longer authored routes"), Window->ValidateAbilityEscapePath(FVector::RightVector, 800.f, Route)
@@ -170,7 +165,7 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     auto* Wall=MythicAbilityTravel::Box(World,FVector(-70,0,100),FVector(10,300,100));
     const float Before=Vitals->GetCurrentStamina();
     const int32 Uses=Skills->GetSkillUses(Definition);
-    TryActivateTestWindow(*ASC, Spec->Handle);
+    Skills->PressSkill(0);
     TestFalse(TEXT("first release is neutral backward intent and nearby wall rejects before payment"),Window->IsWindowAuthority());
     TestEqual(TEXT("blocked admission spends no stamina"),Vitals->GetCurrentStamina(),Before);
     TestEqual(TEXT("blocked admission earns no use"),Skills->GetSkillUses(Definition),Uses);
@@ -183,15 +178,15 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
         DiagnosticPath.IsEmpty() && StopReason==TEXT("CorridorBlocked") && StoppingHit.GetActor()==Wall);
     auto* WallShape=CastChecked<UPrimitiveComponent>(Wall->GetRootComponent());
     Capsule->IgnoreComponentWhenMoving(WallShape,true);
-    TestTrue(TEXT("admission honors the same component ignore as actual character movement"),TryActivateTestWindow(*ASC, Spec->Handle) && Window->IsWindowAuthority());
+    TestTrue(TEXT("admission honors the same component ignore as actual character movement"),Skills->PressSkill(0) && Window->IsWindowAuthority());
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     Capsule->IgnoreComponentWhenMoving(WallShape,false);
     const float AfterIgnored=Vitals->GetCurrentStamina();
-    TryActivateTestWindow(*ASC, Spec->Handle);
+    Skills->PressSkill(0);
     TestFalse(TEXT("removing the movement ignore restores wall rejection"),Window->IsWindowAuthority());
     TestEqual(TEXT("restored wall rejection cannot pay again"),Vitals->GetCurrentStamina(),AfterIgnored);
     Wall->Destroy();
-    TestTrue(TEXT("neutral escape admits after obstruction removal"),TryActivateTestWindow(*ASC, Spec->Handle) && Window->IsWindowAuthority());
+    TestTrue(TEXT("neutral escape admits after obstruction removal"),Skills->PressSkill(0) && Window->IsWindowAuthority());
     TestTrue(TEXT("released prior lateral input does not replay"),Window->GetMovementIntentDirection(true).Equals(-FVector::ForwardVector,0.001));
     const FGuid DriftAction=Window->BeginAbilityAction(TEXT("Escape"));
     Avatar->SetActorLocation(Start+FVector(10,0,0));
@@ -205,9 +200,9 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     const auto Reentry = ASC->OnAbilityMovementStarted.AddLambda([&](const FMythicMovementStart &Event) {
         if (Event.Skill != Window) return;
         bMovementCallback=true; Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
-        bNestedActivation=TryActivateTestWindow(*ASC, Spec->Handle);
+        bNestedActivation=Skills->PressSkill(0);
     });
-    TestTrue(TEXT("callback cancellation fixture admits through GAS"),TryActivateTestWindow(*ASC, Spec->Handle) && Window->IsWindowAuthority());
+    TestTrue(TEXT("callback cancellation fixture admits through GAS"),Skills->PressSkill(0) && Window->IsWindowAuthority());
     const FGuid ReentryAction=Window->BeginAbilityAction(TEXT("Escape"));
     TestFalse(TEXT("a cancelled escape cannot continue moving"),Window->StartPreparedUtilityEscape(ReentryAction,Window->EscapePreparation));
     ASC->OnAbilityMovementStarted.Remove(Reentry);
@@ -215,7 +210,7 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     TestFalse(TEXT("same instance cannot activate inside movement-start callback"),bNestedActivation);
     TestTrue(TEXT("start callback cancellation produces one receipt"),Receipts.Num()==3 && Receipts.Last().Outcome==EMythicAbilityMovementOutcome::Cancelled);
 
-    ADD_LATENT_AUTOMATION_COMMAND(FUtilityTravelCommand(this,Game,Avatar,Window,ASC,Spec->Handle,Start));
+    ADD_LATENT_AUTOMATION_COMMAND(FUtilityTravelCommand(this,Game,Avatar,Window,ASC,Start));
     bLatentOwnsWorld=true;
     return true;
 }

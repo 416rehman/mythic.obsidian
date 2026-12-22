@@ -55,10 +55,16 @@ bool FAbilityRewardReadinessTest::RunTest(const FString&) {
     TestEqual(TEXT("restored practice remains exact after catalogue materialization"),Skills->GetSkillUses(B),19);
     TestTrue(TEXT("reward acceptance preserves a restored refinement"),Skills->GetActiveModifiers(B).Contains(0));
     TestTrue(TEXT("reloaded early save retains earned ownership"),ReloadSkills->IsSkillUnlocked(A) && ReloadSkills->IsSkillUnlocked(B));
-    TestEqual(TEXT("readiness grants exactly two selected specs"),ASC->GetActivatableAbilities().Num(),2);
+    const auto *Q = Skills->GetWindow(0);
+    const auto *E = Skills->GetWindow(1);
+    TestTrue(TEXT("readiness restores the two selected skills"), Q && Q->GetSkillDefinition() == B
+        && E && E->GetSkillDefinition() == A && !Skills->GetWindow(2) && !Skills->GetWindow(3));
+    TestTrue(TEXT("the second save restores the same two skills"), ReloadSkills->GetWindow(0) && ReloadSkills->GetWindow(1)
+        && ReloadSkills->GetSkillInSlot(0) == B && ReloadSkills->GetSkillInSlot(1) == A);
     Catalog->OnReady.Broadcast();
     TestEqual(TEXT("duplicate readiness cannot duplicate progress"),Skills->GetSkillProgress().Num(),2);
-    TestEqual(TEXT("duplicate readiness cannot duplicate specs"),ASC->GetActivatableAbilities().Num(),2);
+    TestTrue(TEXT("a repeated notification keeps both bindings"), Skills->GetWindow(0) == Q && Skills->GetWindow(1) == E);
+    TestTrue(TEXT("no skill grant exists on the ability system"), ASC->GetActivatableAbilities().IsEmpty());
     TestTrue(TEXT("debt survives materialization"),Skills->GetCooldownRemaining(B)>0);
     return true;
 }

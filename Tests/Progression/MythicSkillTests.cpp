@@ -1,5 +1,6 @@
 
 #include "Misc/AutomationTest.h"
+#include "Tests/Combat/MythicAbilityWindowTestProbe.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 
 #include "Abilities/GameplayAbility.h"
@@ -21,9 +22,6 @@
 
 namespace {
 
-// Every skill verb is authority-gated and grants on the OWNER's ASC, so none of them can be reached without a live
-// owner. The player state is that owner in the game and already carries both the ability system and the slots, so
-// spawning one is the honest fixture rather than a stand-in.
 struct FMythicSkillFixture {
     UGameInstance *GameInstance = nullptr;
     AMythicPlayerState *PlayerState = nullptr;
@@ -69,7 +67,7 @@ bool BuildSkillFixture(FAutomationTestBase &Test, FMythicSkillFixture &Out) {
 
 UMythicSkillDefinition *MakeSkillDef(UMythicSkillComponent* Skills,const FGameplayTag RequiredTag) {
     UMythicSkillDefinition *Skill = NewObject<UMythicSkillDefinition>();
-    Skill->Ability = UGameplayAbility::StaticClass();
+    Skill->RuntimeAbility = UMythicAbilityWindowTestProbe::StaticClass();
     Skill->RequiredTag = RequiredTag;
     Skill->Acquisition=RequiredTag.IsValid() ? EMythicAbilityAcquisition::Prerequisite:EMythicAbilityAcquisition::Starter;
     RegisterAbilityTestDefinition(Skills,Skill,false);
@@ -91,33 +89,11 @@ int32 RawUnlockedSkillSlots(const UMythicSkillComponent *Skills) {
     return Field ? Field->GetPropertyValue_InContainer(Skills) : INDEX_NONE;
 }
 
-// A skill's ability is granted with the skill as the spec's source object, so the ASC's own list says whether it is
-// still bound. The component keeps its handles private; this is the seam it leaves open.
-const FGameplayAbilitySpec *FindGrantedSkillSpec(const UAbilitySystemComponent *ASC, const UMythicSkillDefinition *Skill) {
-    for (const FGameplayAbilitySpec &Spec : ASC->GetActivatableAbilities()) {
-        if (!Spec.PendingRemove && Spec.SourceObject.Get() == Skill) {
-            return &Spec;
-        }
-    }
-    return nullptr;
-}
-
-int32 CountGrantedSkillSpecs(const UAbilitySystemComponent *ASC, const UMythicSkillDefinition *Skill) {
+int32 CountEquippedWindows(const UMythicSkillComponent *Skills, const UMythicSkillDefinition *Skill = nullptr) {
     int32 Count = 0;
-    for (const FGameplayAbilitySpec &Spec : ASC->GetActivatableAbilities()) {
-        if (!Spec.PendingRemove && Spec.SourceObject.Get() == Skill) {
-            Count++;
-        }
-    }
-    return Count;
-}
-
-int32 CountLiveSkillSpecs(const UAbilitySystemComponent *ASC) {
-    int32 Count = 0;
-    for (const FGameplayAbilitySpec &Spec : ASC->GetActivatableAbilities()) {
-        if (!Spec.PendingRemove) {
-            Count++;
-        }
+    for (int32 Slot = 0; Slot < UMythicSkillComponent::SlotCount; ++Slot) {
+        const auto *Window = Skills->GetWindow(Slot);
+        if (Window && (!Skill || Window->GetSkillDefinition() == Skill)) ++Count;
     }
     return Count;
 }
@@ -202,7 +178,7 @@ bool FMythicSkillLockedSlotRefusedTest::RunTest(const FString &Parameters) {
 
     UMythicSkillDefinition *First = MakeSkillDef(Skills,FGameplayTag());
     UMythicSkillDefinition *Second = NewObject<UMythicSkillDefinition>();
-    Second->Ability = UGameplayAbility::StaticClass();
+    Second->RuntimeAbility = UMythicAbilityWindowTestProbe::StaticClass();
     Second->Acquisition = EMythicAbilityAcquisition::RewardOnly;
     RegisterAbilityTestDefinition(Skills, Second, false);
     // Available sockets do not grant learned ownership.
@@ -212,7 +188,7 @@ bool FMythicSkillLockedSlotRefusedTest::RunTest(const FString &Parameters) {
         return false;
     }
     TestNull(TEXT("a shut slot takes no skill"), Skills->GetSkillInSlot(1));
-    TestEqual(TEXT("and grants nothing"), CountGrantedSkillSpecs(Fixture.ASC, Second), 0);
+    TestEqual(TEXT("and grants nothing"), CountEquippedWindows(Skills, Second), 0);
 
     // The denominator: the open slot takes a skill, and slot two takes one the moment it is earned.
     Skills->ServerEquipSkill(0, First);
@@ -221,7 +197,7 @@ bool FMythicSkillLockedSlotRefusedTest::RunTest(const FString &Parameters) {
     Skills->LearnSkill(Second);
     Skills->ServerEquipSkill(1, Second);
     TestTrue(TEXT("the earned slot takes the skill it just refused"), Skills->GetSkillInSlot(1) == Second);
-    TestEqual(TEXT("and grants its ability"), CountGrantedSkillSpecs(Fixture.ASC, Second), 1);
+    TestEqual(TEXT("and grants its ability"), CountEquippedWindows(Skills, Second), 1);
 
     return true;
 }
@@ -264,7 +240,7 @@ bool FMythicSkillSlotRangeTest::RunTest(const FString &Parameters) {
     TestNull(TEXT("nothing landed off the end"), Skills->GetSkillInSlot(Slots));
     TestNull(TEXT("nor before the start"), Skills->GetSkillInSlot(-1));
     TestTrue(TEXT("and the bound skill is untouched"), Skills->GetSkillInSlot(0) == Bound);
-    TestEqual(TEXT("granted exactly once throughout"), CountGrantedSkillSpecs(Fixture.ASC, Bound), 1);
+    TestEqual(TEXT("granted exactly once throughout"), CountEquippedWindows(Skills, Bound), 1);
 
     return true;
 }
@@ -312,14 +288,14 @@ bool FMythicSkillDeedGatingTest::RunTest(const FString &Parameters) {
     // The predicate is advice; the verb is the gate. Both have to hold.
     Skills->ServerEquipSkill(0, Locked);
     TestNull(TEXT("an unearned skill never reaches a slot"), Skills->GetSkillInSlot(0));
-    TestEqual(TEXT("and nothing is granted for it"), CountGrantedSkillSpecs(Fixture.ASC, Locked), 0);
+    TestEqual(TEXT("and nothing is granted for it"), CountEquippedWindows(Skills, Locked), 0);
 
     Skills->ServerEquipSkill(0, Free);
     TestTrue(TEXT("a skill needing no deed equips"), Skills->GetSkillInSlot(0) == Free);
 
     Skills->ServerEquipSkill(0, Deeded);
     TestTrue(TEXT("an earned skill equips"), Skills->GetSkillInSlot(0) == Deeded);
-    TestEqual(TEXT("granting its ability"), CountGrantedSkillSpecs(Fixture.ASC, Deeded), 1);
+    TestEqual(TEXT("granting its ability"), CountEquippedWindows(Skills, Deeded), 1);
 
     return true;
 }
@@ -376,7 +352,7 @@ bool FMythicSkillAchievementDeedTest::RunTest(const FString &Parameters) {
 
     Skills->ServerEquipSkill(0, Deeded);
     TestTrue(TEXT("and the verb lets it into a slot"), Skills->GetSkillInSlot(0) == Deeded);
-    TestEqual(TEXT("granting its ability"), CountGrantedSkillSpecs(Fixture.ASC, Deeded), 1);
+    TestEqual(TEXT("granting its ability"), CountEquippedWindows(Skills, Deeded), 1);
 
     return true;
 }
@@ -398,7 +374,7 @@ bool FMythicSkillPayloadRequiredTest::RunTest(const FString &Parameters) {
         return false;
     }
     UMythicSkillComponent *Skills = Fixture.Skills;
-    const int32 SpecsBefore = CountLiveSkillSpecs(Fixture.ASC);
+    const int32 Before = CountEquippedWindows(Skills);
 
     UMythicSkillDefinition *Inert = NewObject<UMythicSkillDefinition>();
     RegisterAbilityTestDefinition(Skills,Inert);
@@ -411,16 +387,13 @@ bool FMythicSkillPayloadRequiredTest::RunTest(const FString &Parameters) {
     Skills->ServerEquipSkill(0, nullptr);
     TestNull(TEXT("nor does nothing at all"), Skills->GetSkillInSlot(0));
 
-    // The refusal has to happen before the ASC is asked. GiveAbility would reject a null class anyway, but it does so
-    // by logging an error, which is a shipped-game log spike rather than a clean refusal.
-    TestEqual(TEXT("the ability system was never asked"), CountLiveSkillSpecs(Fixture.ASC), SpecsBefore);
-
-    // The denominator: the same slot, same call, a skill that does carry an ability.
+    TestEqual(TEXT("an inert skill never creates a runtime"), CountEquippedWindows(Skills), Before);
     UMythicSkillDefinition *Carrying = MakeSkillDef(Skills,FGameplayTag());
     TestTrue(TEXT("a skill with an ability has a payload"), Carrying->HasPayload());
     Skills->ServerEquipSkill(0, Carrying);
     TestTrue(TEXT("and it equips"), Skills->GetSkillInSlot(0) == Carrying);
-    TestEqual(TEXT("granting exactly one spec"), CountLiveSkillSpecs(Fixture.ASC), SpecsBefore + 1);
+    TestEqual(TEXT("equipping creates one runtime"), CountEquippedWindows(Skills), Before + 1);
+    TestTrue(TEXT("the player needs no GAS grant for the skill"), Fixture.ASC->GetActivatableAbilities().IsEmpty());
 
     return true;
 }
@@ -457,7 +430,7 @@ bool FMythicSkillOneSlotEachTest::RunTest(const FString &Parameters) {
     Skills->ServerEquipSkill(1, Bound);
     TestNull(TEXT("the same skill cannot fill both slots"), Skills->GetSkillInSlot(1));
     TestTrue(TEXT("the first binding survives the refusal"), Skills->GetSkillInSlot(0) == Bound);
-    TestEqual(TEXT("and it is still granted exactly once"), CountGrantedSkillSpecs(Fixture.ASC, Bound), 1);
+    TestEqual(TEXT("and it is still granted exactly once"), CountEquippedWindows(Skills, Bound), 1);
 
     // The denominator: a different skill still fits that slot.
     UMythicSkillDefinition *Other = MakeSkillDef(Skills,FGameplayTag());
@@ -469,7 +442,7 @@ bool FMythicSkillOneSlotEachTest::RunTest(const FString &Parameters) {
     Skills->ServerUnequipSkill(0);
     Skills->ServerEquipSkill(1, Bound);
     TestTrue(TEXT("a freed skill moves to the other slot"), Skills->GetSkillInSlot(1) == Bound);
-    TestEqual(TEXT("still granted exactly once after the move"), CountGrantedSkillSpecs(Fixture.ASC, Bound), 1);
+    TestEqual(TEXT("still granted exactly once after the move"), CountEquippedWindows(Skills, Bound), 1);
 
     return true;
 }
@@ -499,24 +472,24 @@ bool FMythicSkillAbilityLifetimeTest::RunTest(const FString &Parameters) {
     UMythicSkillDefinition *Second = MakeSkillDef(Skills,FGameplayTag());
 
     Skills->ServerEquipSkill(0, First);
-    if (!TestEqual(TEXT("equipping a skill grants its ability once"), CountGrantedSkillSpecs(Fixture.ASC, First), 1)) {
+    if (!TestEqual(TEXT("equipping a skill grants its ability once"), CountEquippedWindows(Skills, First), 1)) {
         return false;
     }
 
     // Swapping a slot is where a leak pays: the old ability keeps answering the key for a skill the player unslotted.
     Skills->ServerEquipSkill(0, Second);
     TestTrue(TEXT("the slot now holds the second skill"), Skills->GetSkillInSlot(0) == Second);
-    TestEqual(TEXT("the replaced skill's ability is handed back"), CountGrantedSkillSpecs(Fixture.ASC, First), 0);
-    TestEqual(TEXT("and the new one is granted once"), CountGrantedSkillSpecs(Fixture.ASC, Second), 1);
+    TestEqual(TEXT("the replaced skill's ability is handed back"), CountEquippedWindows(Skills, First), 0);
+    TestEqual(TEXT("and the new one is granted once"), CountEquippedWindows(Skills, Second), 1);
 
     // Unslotting must clear the ability, not merely blank the array entry.
     Skills->ServerUnequipSkill(0);
     TestNull(TEXT("the slot is empty"), Skills->GetSkillInSlot(0));
-    TestEqual(TEXT("and its ability is gone"), CountGrantedSkillSpecs(Fixture.ASC, Second), 0);
+    TestEqual(TEXT("and its ability is gone"), CountEquippedWindows(Skills, Second), 0);
 
     // The denominator: equipping it again grants it back, exactly once.
     Skills->ServerEquipSkill(0, Second);
-    TestEqual(TEXT("re-equipping grants it once more"), CountGrantedSkillSpecs(Fixture.ASC, Second), 1);
+    TestEqual(TEXT("re-equipping grants it once more"), CountEquippedWindows(Skills, Second), 1);
 
     return true;
 }
@@ -542,8 +515,6 @@ bool FMythicSkillInputBindingTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    // The slot IS the key binding. AbilityInputTagPressed matches a pressed key against the granted spec's dynamic
-    // source tags, so a spec without its slot's tag is a skill no key can ever fire.
     const FGameplayTag SlotZeroKey = Skills->GetSlotInputTag(0);
     const FGameplayTag SlotOneKey = Skills->GetSlotInputTag(1);
     if (!TestTrue(TEXT("slot one answers to a key"), SlotZeroKey.IsValid())) {
@@ -571,44 +542,26 @@ bool FMythicSkillInputBindingTest::RunTest(const FString &Parameters) {
     Skills->ServerEquipSkill(0, OnQ);
     Skills->ServerEquipSkill(1, OnE);
 
-    const FGameplayAbilitySpec *QSpec = FindGrantedSkillSpec(Fixture.ASC, OnQ);
-    const FGameplayAbilitySpec *ESpec = FindGrantedSkillSpec(Fixture.ASC, OnE);
-    if (!TestNotNull(TEXT("the first slot granted a spec"), QSpec) || !TestNotNull(TEXT("the second slot granted a spec"), ESpec)) {
-        return false;
-    }
+    const auto SkillAt = [Skills](FGameplayTag Key) {
+        const auto *Window = Skills->GetWindow(Skills->SlotForInput(Key));
+        return Window ? Window->GetSkillDefinition() : nullptr;
+    };
+    TestTrue(TEXT("Q selects the first skill"), SkillAt(SlotZeroKey) == OnQ);
+    TestTrue(TEXT("E selects the second skill"), SkillAt(SlotOneKey) == OnE);
 
-    TestTrue(TEXT("the first slot's skill answers the first slot's key"),
-             QSpec->GetDynamicSpecSourceTags().HasTagExact(SlotZeroKey));
-    TestFalse(TEXT("and does not answer the other key"), QSpec->GetDynamicSpecSourceTags().HasTagExact(SlotOneKey));
-    TestTrue(TEXT("the second slot's skill answers the second slot's key"),
-             ESpec->GetDynamicSpecSourceTags().HasTagExact(SlotOneKey));
-    TestFalse(TEXT("and does not answer the other key"), ESpec->GetDynamicSpecSourceTags().HasTagExact(SlotZeroKey));
-
-    // The binding belongs to the slot, not to the skill. Moving a skill has to move which key fires it.
     Skills->ServerUnequipSkill(0);
     Skills->ServerUnequipSkill(1);
     Skills->ServerEquipSkill(1, OnQ);
-    const FGameplayAbilitySpec *MovedSpec = FindGrantedSkillSpec(Fixture.ASC, OnQ);
-    if (!TestNotNull(TEXT("the moved skill is granted again"), MovedSpec)) {
-        return false;
-    }
-    TestTrue(TEXT("the moved skill now answers the second slot's key"),
-             MovedSpec->GetDynamicSpecSourceTags().HasTagExact(SlotOneKey));
-    TestFalse(TEXT("and no longer answers the first"), MovedSpec->GetDynamicSpecSourceTags().HasTagExact(SlotZeroKey));
+    TestTrue(TEXT("the moved skill answers E"), SkillAt(SlotOneKey) == OnQ);
+    TestNull(TEXT("Q no longer activates it"), SkillAt(SlotZeroKey));
 
-    // Persisted/legacy row tags cannot redirect a canonical socket's GAS identity.
-    // Physical key remaps belong to the local Enhanced Input profile, tested separately.
     const FGameplayTag Rebound = SkillTestTag(TEXT("Input.Action.Ability1"));
     if (Rebound.IsValid() && Rebound != SlotOneKey && Skills->SlotInputTags.IsValidIndex(1)) {
         Skills->SlotInputTags[1] = Rebound;
         Skills->ServerUnequipSkill(1);
         Skills->ServerEquipSkill(1, OnQ);
-        const FGameplayAbilitySpec *ReboundSpec = FindGrantedSkillSpec(Fixture.ASC, OnQ);
-        if (TestNotNull(TEXT("the rebound slot granted a spec"), ReboundSpec)) {
-            TestFalse(TEXT("a stale row cannot redirect the slot to a foreign action"),
-                     ReboundSpec->GetDynamicSpecSourceTags().HasTagExact(Rebound));
-            TestTrue(TEXT("the slot retains its canonical semantic action"), ReboundSpec->GetDynamicSpecSourceTags().HasTagExact(SlotOneKey));
-        }
+        TestNull(TEXT("a stale row cannot redirect the slot to a foreign action"), SkillAt(Rebound));
+        TestTrue(TEXT("the slot retains its canonical semantic action"), SkillAt(SlotOneKey) == OnQ);
     }
     else {
         AddWarning(TEXT("Input.Action.Ability1 is not registered in this build; the authored-row rebind is untested"));
@@ -716,23 +669,12 @@ bool FMythicSkillRestoreTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("a shorter save leaves all slots open"), RawUnlockedSkillSlots(Skills), Ceiling);
     TestEqual(TEXT("the slot bar is sized to the ceiling"), Skills->GetEquippedSkills().Num(), Ceiling);
     TestTrue(TEXT("the bound skill comes back to its slot"), Skills->GetSkillInSlot(0) == Deeded);
-    TestEqual(TEXT("and its ability is granted again"), CountGrantedSkillSpecs(Fixture.ASC, Deeded), 1);
+    TestEqual(TEXT("and its ability is granted again"), CountEquippedWindows(Skills, Deeded), 1);
     TestNull(TEXT("a skill whose deed is gone is dropped"), Skills->GetSkillInSlot(1));
-    TestEqual(TEXT("and nothing is granted for it"), CountGrantedSkillSpecs(Fixture.ASC, Lost), 0);
+    TestEqual(TEXT("and nothing is granted for it"), CountEquippedWindows(Skills, Lost), 0);
 
-    // Restoring a slot without re-granting would give the player a filled bar whose keys do nothing, which is the
-    // failure a bare array restore cannot see.
-    const FGameplayAbilitySpec *RestoredSpec = FindGrantedSkillSpec(Fixture.ASC, Deeded);
-    if (TestNotNull(TEXT("the restored skill has a live spec"), RestoredSpec)) {
-        const FGameplayTag SlotZeroKey = Skills->GetSlotInputTag(0);
-        if (SlotZeroKey.IsValid()) {
-            TestTrue(TEXT("and it answers its slot's key after a reload"),
-                     RestoredSpec->GetDynamicSpecSourceTags().HasTagExact(SlotZeroKey));
-        }
-    }
-
-    // Loading twice in one session must not leave two copies of the same ability on the ASC, and an empty saved entry
-    // must stay empty rather than sliding a skill up the bar.
+    const auto *Restored = Skills->GetWindow(Skills->SlotForInput(Skills->GetSlotInputTag(0)));
+    TestTrue(TEXT("the saved slot key addresses the restored skill"), Restored && Restored->GetSkillDefinition() == Deeded);
     TArray<TSoftObjectPtr<UMythicSkillDefinition>> Reloaded;
     Reloaded.AddDefaulted();
     Reloaded.Add(Deeded);
@@ -741,7 +683,7 @@ bool FMythicSkillRestoreTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("reloading preserves the full bar"), RawUnlockedSkillSlots(Skills), UMythicSkillComponent::SlotCount);
     TestNull(TEXT("an empty slot stays empty"), Skills->GetSkillInSlot(0));
     TestTrue(TEXT("the skill is bound at the slot it was saved in"), Skills->GetSkillInSlot(1) == Deeded);
-    TestEqual(TEXT("its ability is still granted exactly once"), CountGrantedSkillSpecs(Fixture.ASC, Deeded), 1);
+    TestEqual(TEXT("its ability is still granted exactly once"), CountEquippedWindows(Skills, Deeded), 1);
 
     Skills->MaxSlots = Ceiling + 1;
     Skills->GrantSlot();

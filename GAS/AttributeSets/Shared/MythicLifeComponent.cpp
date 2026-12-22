@@ -38,6 +38,7 @@
 #include "AbilitySystemGlobals.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerState.h"
+#include "Progression/Skills/MythicSkillComponent.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -429,6 +430,7 @@ void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
     CancelReviveChannel();
 
     SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DOWNED, true);
+    if (auto *State = Cast<AMythicPlayerState>(AbilitySystemComponent->GetOwner())) State->GetSkillComponent()->CancelWindows();
     AbilitySystemComponent->CancelAllAbilities();
 
     if (UCharacterMovementComponent *Move = Owner ? Owner->FindComponentByClass<UCharacterMovementComponent>() : nullptr) {
@@ -752,6 +754,7 @@ void UMythicLifeComponent::CommitDeathState(AActor *Owner) {
     SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DYING, true);
     SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DEAD, true);
     if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StopVitalRates(*this);
+    if (auto *State = Cast<AMythicPlayerState>(AbilitySystemComponent->GetOwner())) State->GetSkillComponent()->CancelWindows();
     AbilitySystemComponent->CancelAllAbilities();
 
     LifeState.Phase = EMythicLifePhase::Dead;
@@ -959,7 +962,7 @@ void UMythicLifeComponent::CaptureLethalKillContext(const FGameplayEffectSpec *D
 void UMythicLifeComponent::HandleCrowdControlTagChanged(const FGameplayTag Tag, int32 NewCount) {
     if (NewCount > 0 && (Tag == GAS_DEBUFF_STUNNED || Tag == GAS_DEBUFF_FROZEN)) {
         if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent); System && System->IsOwnerActorAuthoritative()) {
-            System->CancelAbilityWindows(true);
+            if (auto *State = Cast<AMythicPlayerState>(System->GetOwner())) State->GetSkillComponent()->CancelWindows(true);
         }
     }
     if (Tag == GAS_STATE_SPRINTING && AbilitySystemComponent && AbilitySystemComponent->IsOwnerActorAuthoritative()) {

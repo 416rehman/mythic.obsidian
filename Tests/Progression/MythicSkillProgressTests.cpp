@@ -1,6 +1,7 @@
 
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Misc/AutomationTest.h"
+#include "Tests/Combat/MythicAbilityWindowTestProbe.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 
 #include "Abilities/GameplayAbility.h"
@@ -63,7 +64,7 @@ FMythicSkillModifier MakeModifier(float RadiusDelta, int32 PointCost) {
 // No RequiredTag, so nothing but the gate under test can refuse the modifier.
 UMythicSkillDefinition *MakeSkillWithModifiers(UMythicSkillComponent* Skills,std::initializer_list<FMythicSkillModifier> Modifiers) {
     UMythicSkillDefinition *Skill = NewObject<UMythicSkillDefinition>();
-    Skill->Ability = UGameplayAbility::StaticClass();
+    Skill->RuntimeAbility = UMythicAbilityWindowTestProbe::StaticClass();
     Skill->Modifiers = Modifiers;
     RegisterAbilityTestDefinition(Skills,Skill);
     return Skill;
@@ -73,7 +74,7 @@ UMythicSkillDefinition *MakeSkillWithModifiers(UMythicSkillComponent* Skills,std
 // to buy. Each row is real and priced at one point, leaving only the gate under test able to refuse it.
 UMythicSkillDefinition *MakeSkillWithNModifiers(UMythicSkillComponent* Skills,int32 Count) {
     UMythicSkillDefinition *Skill = NewObject<UMythicSkillDefinition>();
-    Skill->Ability = UGameplayAbility::StaticClass();
+    Skill->RuntimeAbility = UMythicAbilityWindowTestProbe::StaticClass();
     for (int32 Index = 0; Index < Count; Index++) {
         FMythicSkillModifier Modifier;
         Modifier.RadiusDelta = 25.0f * (Index + 1);
@@ -465,7 +466,7 @@ bool FAbilityIndependentMasteryTest::RunTest(const FString&) {
     FMythicSkillProgressFixture F;
     if (!BuildSkillProgressFixture(*this,F)) return false;
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(F.GameInstance); };
-    auto* Skill=NewObject<UMythicSkillDefinition>(); Skill->Ability=UGameplayAbility::StaticClass();
+    auto* Skill=NewObject<UMythicSkillDefinition>(); Skill->RuntimeAbility = UMythicAbilityWindowTestProbe::StaticClass();
     Skill->bHasMasteryTrack=true; Skill->MasteryUseThresholds={2,5};
     RegisterAbilityTestDefinition(F.Skills,Skill,true,false);
     TestEqual(TEXT("zero behavior rows can have three ranks"),F.Skills->GetMaxSkillLevel(Skill),3);

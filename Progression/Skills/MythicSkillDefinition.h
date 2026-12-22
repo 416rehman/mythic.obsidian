@@ -2,7 +2,6 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Abilities/GameplayAbility.h"
 #include "Engine/DataAsset.h"
 #include "GameplayTagContainer.h"
 #include "GAS/Abilities/MythicAbilityActionTypes.h"
@@ -10,6 +9,7 @@
 #include "MythicSkillDefinition.generated.h"
 
 class UTexture2D;
+class UMythicGA_AbilityWindow;
 
 UENUM(BlueprintType)
 enum class EMythicAbilityAcquisition : uint8 { Starter, RewardOnly, Prerequisite };
@@ -111,7 +111,7 @@ public:
     EMythicAbilityAcquisition Acquisition = EMythicAbilityAcquisition::RewardOnly;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Skill", meta = (AssetBundles = "Runtime"))
-    TSoftClassPtr<UGameplayAbility> RuntimeAbility;
+    TSoftClassPtr<UMythicGA_AbilityWindow> RuntimeAbility;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Skill|Reuse")
     EMythicAbilityReusePolicy ReusePolicy = EMythicAbilityReusePolicy::TimedCooldown;
@@ -147,10 +147,6 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Skill", meta = (MultiLine = true))
     FText Description;
 
-    // Active. The slot it sits in decides which key fires it.
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Skill")
-    TSubclassOf<UGameplayAbility> Ability;
-
     // Permanent fact required only by Acquisition=Prerequisite. RewardOnly ownership comes from reward delivery.
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Skill")
     FGameplayTag RequiredTag;
@@ -178,8 +174,7 @@ public:
     /** Zero uses only authored conflict groups. No global four-choice cap for unrelated behaviors. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Skill|Refinements", meta=(ClampMin="0",ClampMax="50")) int32 RefinementSelectionLimit = 0;
 
-    bool HasPayload() const { return !RuntimeAbility.IsNull() || Ability != nullptr; }
-    TSubclassOf<UGameplayAbility> GetLoadedAbility() const { return RuntimeAbility.IsNull() ? Ability : TSubclassOf<UGameplayAbility>(RuntimeAbility.Get()); }
+    bool HasPayload() const { return !RuntimeAbility.IsNull(); }
     int32 FindModifier(FName Id) const;
     bool ValidateDefinition(TArray<FText>& Errors) const;
 #if WITH_EDITOR

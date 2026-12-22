@@ -1,4 +1,6 @@
 #include "Misc/AutomationTest.h"
+#include "Abilities/GameplayAbility.h"
+#include "GAS/Abilities/MythicAbilityCost.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
 #include "Progression/Skills/MythicSkillDefinition.h"
 #include "Settings/MythicValuesSettings.h"
@@ -25,7 +27,6 @@ bool FMythicSkillContentTest::RunTest(const FString&) {
         TArray<FText> Errors; const bool Valid=Definition->ValidateDefinition(Errors);
         TestTrue(*Definition->GetName(),Valid); for (const auto& Error:Errors) AddError(Error.ToString());
         TestTrue(TEXT("only the new authored root is in the live catalogue"),Definition->GetPathName().StartsWith(TEXT("/Game/Mythic/Progression/Abilities/")));
-        TestNull(TEXT("metadata has no legacy hard ability reference"),Definition->Ability.Get());
         auto* Runtime=Definition->RuntimeAbility.LoadSynchronous();
         if (!TestNotNull(TEXT("equippable runtime class loads"),Runtime)) continue;
         const auto* Window=Cast<UMythicGA_AbilityWindow>(Runtime->GetDefaultObject());
@@ -38,14 +39,17 @@ bool FMythicSkillContentTest::RunTest(const FString&) {
         TestNotNull(TEXT("icon asset loads"),Definition->Icon.LoadSynchronous());
         const UFunction* Sequence=Runtime->FindFunctionByName(TEXT("OnWindowStarted"));
         TestTrue(TEXT("the ability owns an executable Blueprint sequence"),Sequence && Sequence->GetOuterUClass()==Runtime && !Sequence->Script.IsEmpty());
-        FTimespan Duration, Windup, Wait, Sample;
+        FTimespan Duration, Windup, Sample;
         TestTrue(TEXT("The authored skill fits the play clock"),
             FMassAbilityAmount::ReadTime(Window->Duration, Duration) && !Duration.IsZero()
             && FMassAbilityAmount::ReadTime(Window->WindupSeconds, Windup) && Windup < FTimespan::MaxValue() - Duration
-            && FMassAbilityAmount::ReadTime(Window->AimTimeoutSeconds, Wait) && !Wait.IsZero()
             && FMassAbilityAmount::ReadTime(Window->MovementSampleSeconds, Sample) && !Sample.IsZero());
-        TestTrue(TEXT("new abilities use prediction-capable GAS"),Window->GetNetExecutionPolicy()==EGameplayAbilityNetExecutionPolicy::LocalPredicted);
-        for (const auto& Budget:Window->Budgets) TestTrue(TEXT("authored event budgets are bounded"),!Budget.Key.IsNone() && Budget.Value>=0 && Budget.Value<=256);
+        TestFalse(TEXT("the equipped Blueprint has no GAS parent"), Runtime->IsChildOf(UGameplayAbility::StaticClass()));
+        TestTrue(TEXT("prediction is available on the equipped Blueprint"), Runtime->FindFunctionByName(TEXT("OnPredictedWindowStarted")) != nullptr);
+        for (const auto &Budget : Window->Budgets)
+            TestTrue(TEXT("each named budget has an authored non-negative count"), !Budget.Key.IsNone() && Budget.Value >= 0);
+        for (const auto &Price : Window->AdditionalCosts)
+            TestTrue(TEXT("an equipped skill pays at release"), Price && !Price->ShouldOnlyApplyCostOnHit());
     }
     for (const TCHAR* Identity:{TEXT("CinderLash"),TEXT("ObsidianMaw"),TEXT("Winterbite"),TEXT("MortalMolt")})
         TestTrue(*FString::Printf(TEXT("accepted ability %s is configured"),Identity),Names.Contains(FName(*FString::Printf(TEXT("DA_Ability_%s"),Identity))));

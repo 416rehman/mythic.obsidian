@@ -1,5 +1,4 @@
 #include "GAS/Abilities/MythicGA_Rune.h"
-#include "GAS/Abilities/MythicGA_AbilityWindow.h"
 
 #include "AbilitySystemComponent.h"
 #include "GAS/Effects/MythicVitalEffect.h"
@@ -161,12 +160,12 @@ void UMythicGA_Rune::HandleMovementStarted(const FMythicMovementStart &Event) {
     NotifyRuneSkillDashStarted(Event.Skill, Event.Origin);
 }
 
-void UMythicGA_Rune::NotifyRuneSkillDashStarted(UMythicGA_Skill *Skill, const FVector &StartLocation) {
+void UMythicGA_Rune::NotifyRuneSkillDashStarted(UObject *Skill, const FVector &StartLocation) {
     MovingSkill.Emplace(Skill);
     OnRuneSkillDashStarted(Skill, StartLocation);
 }
 
-void UMythicGA_Rune::NotifyRuneSkillDashEnded(UMythicGA_Skill *Skill, const FVector &EndLocation) {
+void UMythicGA_Rune::NotifyRuneSkillDashEnded(UObject *Skill, const FVector &EndLocation) {
     if (!MovingSkill.IsSet() || MovingSkill.GetValue() != FObjectKey(Skill)) return;
     MovingSkill.Reset();
     OnRuneSkillDashEnded(Skill, EndLocation);
@@ -262,7 +261,6 @@ void UMythicGA_Rune::HandleMovementModeChanged(EMovementMode PrevMovementMode, u
 }
 
 void UMythicGA_Rune::HandleAbilityActivated(UGameplayAbility *Ability) {
-    if (Cast<UMythicGA_AbilityWindow>(Ability)) return;
     UMythicGA_Skill *Skill = Cast<UMythicGA_Skill>(Ability);
     if (!Skill || Skill->Movement == EMythicSkillMovement::None || !IsRuneAuthority()) {
         return;
@@ -272,7 +270,6 @@ void UMythicGA_Rune::HandleAbilityActivated(UGameplayAbility *Ability) {
 }
 
 void UMythicGA_Rune::HandleAbilityEnded(const FAbilityEndedData &Data) {
-    if (Cast<UMythicGA_AbilityWindow>(Data.AbilityThatEnded)) return;
     UMythicGA_Skill *Skill = Cast<UMythicGA_Skill>(Data.AbilityThatEnded);
     if (!Skill || Skill->Movement == EMythicSkillMovement::None || !IsRuneAuthority()) {
         return;
@@ -743,8 +740,9 @@ bool UMythicGA_Rune::PassedEnemy(FVector Start, FVector End, float RadiusMetres)
     return FMythicCombatQueryResolver::CrossedEnemy(*Avatar->GetWorld(), Id, Start, End, Radius);
 }
 
-float UMythicGA_Rune::GetSkillStaminaCost(UMythicGA_Skill *Skill) const {
-    if (MovementStart && MovementStart->Skill == Skill) return MovementStart->StaminaPaid;
+float UMythicGA_Rune::GetSkillStaminaCost(UObject *Action) const {
+    if (MovementStart && MovementStart->Skill == Action) return MovementStart->StaminaPaid;
+    const auto *Skill = Cast<UMythicGA_Skill>(Action);
     if (!Skill) {
         return 0.0f;
     }

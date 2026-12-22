@@ -6,7 +6,7 @@
 bool UMythicGA_AbilityWindow::ResolveHostileIntent(float Range) {
     AActor* Avatar=WindowAvatar.Get();
     UWorld* World = GetWorld();
-    if (!World || !Avatar || !CurrentActorInfo || !CurrentActorInfo->IsNetAuthority()) return false;
+    if (!World || !Avatar || !IsAuthority()) return false;
     FVector Eye; FRotator Rotation; Avatar->GetActorEyesViewPoint(Eye,Rotation);
     const FVector Direction=GetAimDirection().GetSafeNormal();
     if (Eye.ContainsNaN() || Direction.ContainsNaN() || Direction.IsNearlyZero()) return false;

@@ -8,6 +8,13 @@
 #include "CommonUIExtensions.h"
 #include "Engine/LocalPlayer.h"
 #include "Components/Button.h"
+#include "Components/Image.h"
+#include "Components/Overlay.h"
+#include "Components/OverlaySlot.h"
+#include "Components/SizeBox.h"
+#include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
+#include "UI/Controls/MythicControlGlyph.h"
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/WidgetTree.h"
 #include "Materials/MaterialInterface.h"
@@ -43,6 +50,35 @@ FSlateBrush FMythicUIStyle::MakeSlotBrush(bool bLocked) {
     Brush.OutlineSettings.Width = S.SlotEdgeWidth;
     Brush.OutlineSettings.RoundingType = ESlateBrushRoundingType::FixedRadius;
     return Brush;
+}
+
+UImage *FMythicUIStyle::AddHudLayer(UWidgetTree &Tree, UOverlay &Layers, float Inset) {
+    auto *Image = Tree.ConstructWidget<UImage>();
+    auto *Slot = Layers.AddChildToOverlay(Image);
+    // An unloaded texture and the slot material can report different desired sizes.
+    Slot->SetHorizontalAlignment(HAlign_Fill);
+    Slot->SetVerticalAlignment(VAlign_Fill);
+    Slot->SetPadding(FMargin(Inset));
+    return Image;
+}
+
+FMythicUIStyle::FHudSlot FMythicUIStyle::MakeHudSlot(UWidgetTree &Tree, UVerticalBox &Column, const FSlateBrush &Brush) {
+    const auto &Style = Get();
+    auto *Well = Tree.ConstructWidget<USizeBox>();
+    Well->SetWidthOverride(Style.HudSlotSize);
+    Well->SetHeightOverride(Style.HudSlotSize);
+    Column.AddChildToVerticalBox(Well)->SetHorizontalAlignment(HAlign_Center);
+    auto *Layers = Tree.ConstructWidget<UOverlay>();
+    Well->AddChild(Layers);
+    auto *Plate = AddHudLayer(Tree, *Layers);
+    Plate->SetBrush(Brush);
+    auto *Icon = AddHudLayer(Tree, *Layers, Style.SpaceXS);
+    Icon->SetVisibility(ESlateVisibility::Collapsed);
+    auto *Glyph = Tree.ConstructWidget<UMythicControlGlyph>();
+    auto *Key = Column.AddChildToVerticalBox(Glyph);
+    Key->SetHorizontalAlignment(HAlign_Center);
+    Key->SetPadding(FMargin(0, Style.SpaceXS, 0, 0));
+    return {Layers, Plate, Icon, Glyph};
 }
 
 void FMythicUIStyle::ApplyTextStyle(UCommonTextBlock *Text, EMythicTextRole Role) {

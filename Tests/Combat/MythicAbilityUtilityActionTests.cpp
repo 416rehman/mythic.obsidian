@@ -38,8 +38,7 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     Invalid=Utility; const auto DuplicateParameter=Invalid.Parameters[0]; Invalid.Parameters.Add(DuplicateParameter); Errors.Reset();
     TestFalse(TEXT("duplicate parameters cannot resolve by row order"),Invalid.Validate(Errors));
     Definition->Actions={Utility}; RegisterAbilityTestDefinition(Skills,Definition,true,false); Skills->ServerEquipSkill(0,Definition);
-    auto* Spec=FindAbilityTestSpec(ASC,Definition);
-    auto* Window=Spec ? Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance()) : nullptr;
+    auto *Window = Skills->GetWindow(0);
     if (!TestNotNull(TEXT("utility uses the actual equipped GAS window"),Window)) return false;
     CastChecked<UMythicUtilityWindowTestProbe>(Window)->bPrepareEscape=false;
     Window->bRequiresCameraAim=false;
@@ -49,7 +48,7 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     if (!TestNotNull(TEXT("production affix source exists"),Affixes)) return false;
     {
         TGuardValue<bool> Quarantine(Affixes->bApplicationQuarantined,true);
-        TryActivateTestWindow(*ASC, Spec->Handle);
+        Skills->PressSkill(0);
         TestFalse(TEXT("quarantined utility source cannot commit"),Window->IsWindowAuthority());
         TestEqual(TEXT("quarantined utility spends no resource"),Vitals->GetCurrentStamina(),100.0f);
         TestEqual(TEXT("quarantined utility grants no practice"),Skills->GetSkillUses(Definition),0);
@@ -57,7 +56,7 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     int32 DamageEvents=0;
     const auto Listener=ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE).AddLambda([&](const FGameplayEventData*){++DamageEvents;});
     ON_SCOPE_EXIT { ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE).Remove(Listener); };
-    TestTrue(TEXT("solo self utility commits through GAS"),TryActivateTestWindow(*ASC, Spec->Handle) && Window->IsWindowAuthority());
+    TestTrue(TEXT("solo self utility commits through GAS"),Skills->PressSkill(0) && Window->IsWindowAuthority());
     const auto FirstSource = Window->ActionSources.FindRef(TEXT("Escape"));
     if (!TestTrue(TEXT("utility skips offensive capture work"), FirstSource && FirstSource->Stats.IsEmpty())) {
         return false;
@@ -86,18 +85,18 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     auto& Modifier=Effect->Modifiers.AddDefaulted_GetRef(); Modifier.Attribute=Attribute;
     Modifier.ModifierOp=EGameplayModOp::Additive; Modifier.ModifierMagnitude=FGameplayEffectModifierMagnitude(FScalableFloat(3));
     const auto Active=ASC->ApplyGameplayEffectToSelf(Effect,1,ASC->MakeEffectContext());
-    TestTrue(TEXT("declared source-stat utility commits"),TryActivateTestWindow(*ASC, Spec->Handle) && Window->IsWindowAuthority());
+    TestTrue(TEXT("declared source-stat utility commits"),Skills->PressSkill(0) && Window->IsWindowAuthority());
     TestTrue(TEXT("reactivation captures a fresh source without changing the previous snapshot"),
         Window->ActionSources.FindRef(TEXT("Escape")) != FirstSource && FirstSource->Stats.IsEmpty());
     const FGuid Captured=Window->BeginAbilityAction(TEXT("Escape"));
     ASC->RemoveActiveGameplayEffect(Active); ASC->SetNumericAttributeBase(Attribute,20.0f);
     TestTrue(TEXT("declared source stat survives effect removal and live base changes"),Window->TryReadUtilityActionSourceAttribute(Captured,Attribute,Value) && FMath::IsNearlyEqual(Value,5.0f));
     TestFalse(TEXT("undeclared source attribute cannot fall back to live stats"),Window->TryReadUtilityActionSourceAttribute(Captured,UMythicAttributeSet_Utility::GetStaminaRegenRateAttribute(),Value));
+    Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     {
         TGuardValue<int32> NativeCallbacks(Window->UtilityCallbackDepth,1);
-        TestFalse(TEXT("CDO activation check respects native callback on the live instance"),GetDefault<UMythicAbilityWindowTestProbe>()->CanActivateAbility(Spec->Handle,ASC->AbilityActorInfo.Get()));
+        TestFalse(TEXT("a native callback cannot restart the equipped skill"), Window->CanStart());
     }
-    Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     auto* Registry=Game->GetSubsystem<UMythicStatusRegistry>();
     auto* Burn=Registry ? const_cast<UMythicStatusEffectDefinition*>(Registry->FindStatus(FGameplayTag::RequestGameplayTag(TEXT("Status.Type.Burn")))) : nullptr;
     if (!TestNotNull(TEXT("canonical Burn exists for removal callback regression"),Burn)) return false;
@@ -110,7 +109,7 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     Shed.Parameters={{TEXT("RemnantMaximum"),3,0,3}};
     Definition->Actions.Add(Shed);
     auto* Probe=CastChecked<UMythicUtilityWindowTestProbe>(Window); Probe->bReserveBurn=true;
-    TestTrue(TEXT("status utility reserves through precommit validation"),TryActivateTestWindow(*ASC, Spec->Handle) && Probe->StatusReservation.IsValid());
+    TestTrue(TEXT("status utility reserves through precommit validation"),Skills->PressSkill(0) && Probe->StatusReservation.IsValid());
     const auto EscapeSource = Window->ActionSources.FindRef(Utility.ActionId);
     const auto ShedSource = Window->ActionSources.FindRef(Shed.ActionId);
     if (!TestTrue(TEXT("each profile owns its specialization"), EscapeSource && ShedSource && EscapeSource != ShedSource)) return false;
@@ -122,14 +121,14 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     const auto Reentry=ASC->OnAnyGameplayEffectRemovedDelegate().AddLambda([&](const FActiveGameplayEffect& Removed) {
         if (Removed.Spec.GetContext().GetSourceObject()!=Burn) return;
         bObservedRemoval=true; Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
-        bNestedActivation=TryActivateTestWindow(*ASC, Spec->Handle);
+        bNestedActivation=Skills->PressSkill(0);
     });
     const auto Removal=Window->ConsumeUtilityStatusGroup(ShedHandle,OldReservation);
     ASC->OnAnyGameplayEffectRemovedDelegate().Remove(Reentry);
     TestTrue(TEXT("real GAS removal callback executes exactly one successful operation"),bObservedRemoval && Removal.bRemoved && Removal.ActionGroupId==ShedHandle);
     TestFalse(TEXT("same instance cannot reactivate inside removal callback"),bNestedActivation);
     TestFalse(TEXT("cancelled removal continuation cannot reuse old handles"),Window->ConsumeUtilityStatusGroup(ShedHandle,OldReservation).bRemoved);
-    TestTrue(TEXT("fresh activation succeeds after native callback unwinds"),TryActivateTestWindow(*ASC, Spec->Handle) && Window->IsWindowAuthority());
+    TestTrue(TEXT("fresh activation succeeds after native callback unwinds"),Skills->PressSkill(0) && Window->IsWindowAuthority());
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     return true;
 }

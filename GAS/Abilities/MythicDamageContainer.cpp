@@ -5,6 +5,8 @@
 #include "Destructible.h"
 #include "GameFramework/Actor.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
+#include "GAS/Abilities/MythicGA_Triggered.h"
+#include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
@@ -132,6 +134,18 @@ MythicCombat::FHitRollKey MythicCombat::ApplyMassContact(MythicMassCombat::FComb
         UMythicAttributeSet_Life::ReportMassHit(ASC, Handle, &Damage, Contact, Receipt);
     }
     return Receipt.Key;
+}
+
+void MythicCombat::ApplySkillStatus(const UObject &Action, AActor *Instigator, AActor *Target, FGameplayTag Status,
+        float Chance, float Duration, const FGameplayEffectContextHandle &Context) {
+    if (!Target || !FMythicHarmScope::Admit(Action, Instigator, Target)) return;
+    const auto Key = FMythicHarmScope::StatusHit(Action, Instigator, Target);
+    const FHitRolls Rolls(Key);
+    if (!RollSucceeds(Chance, Rolls.Roll(ERollLane::SkillStatus))) return;
+    const float Survives = SurviveChanceFromResistance(UMythicGA_Triggered::GetStatusResistance(Target, Status));
+    if (!RollSucceeds(Survives, Rolls.Roll(ERollLane::ResistSkillStatus))) return;
+    FMythicHarmScope::Bind(Action, Context);
+    UMythicStatusRegistry::ApplyStatusToActorWithContext(Target, Status, Instigator, Duration, Context, nullptr, Key);
 }
 
 void MythicCombat::ApplyMassStatus(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,

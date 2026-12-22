@@ -1,7 +1,6 @@
 #include "MythicSkillComponent.h"
 #include "MythicAbilityCatalog.h"
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemInterface.h"
+#include "GAS/Abilities/MythicGA_AbilityWindow.h"
 #include "Engine/GameInstance.h"
 #include "MassAbilityProfile.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -54,6 +53,7 @@ void UMythicSkillComponent::BeginPlay() {
     MaxSlots = UnlockedSlots = SlotCount;
     SlotInputTags.Reset(SlotCount);
     for (int32 Slot=0; Slot<SlotCount; ++Slot) SlotInputTags.Add(CanonicalSlotInputTag(Slot));
+    if (auto *State = Cast<APlayerState>(GetOwner())) State->OnPawnSet.AddUniqueDynamic(this, &ThisClass::HandlePawnSet);
     if (GetOwner()->HasAuthority()) {
         SizeSlots();
         if (auto* PS = Cast<AMythicPlayerState>(GetOwner())) {
@@ -68,22 +68,29 @@ void UMythicSkillComponent::BeginPlay() {
 }
 void UMythicSkillComponent::EndPlay(const EEndPlayReason::Type Reason) {
     ++RestoreGeneration;
+    if (auto *State = Cast<APlayerState>(GetOwner())) State->OnPawnSet.RemoveDynamic(this, &ThisClass::HandlePawnSet);
     if (auto* Catalog = GetCatalog()) Catalog->OnReady.RemoveAll(this);
     if (auto* PS = Cast<AMythicPlayerState>(GetOwner())) {
         if (auto* A = PS->GetAchievementComponent()) A->OnAchievementUnlocked.RemoveDynamic(this, &ThisClass::HandlePermanentTag);
         if (auto* N = PS->GetNarrativeState()) N->OnStoryTagEarned.RemoveDynamic(this, &ThisClass::HandlePermanentTag);
     }
-    if (GetOwner() && GetOwner()->HasAuthority()) for (int32 i = 0; i < GrantedHandles.Num(); ++i) ClearSlotAbility(i);
+    CancelWindows();
     Super::EndPlay(Reason);
 }
-UAbilitySystemComponent* UMythicSkillComponent::ResolveASC() const {
-    const auto* ASI = Cast<IAbilitySystemInterface>(GetOwner());
-    return ASI ? ASI->GetAbilitySystemComponent() : nullptr;
+void UMythicSkillComponent::HandlePawnSet(APlayerState *Player, APawn *NewPawn, APawn *OldPawn) {
+    if (NewPawn == OldPawn) return;
+    CancelWindows();
+    if (!NewPawn || !Player->HasAuthority()) return;
+    // A press sent before respawn may arrive after possession of the next body.
+    for (int32 Slot = 0; Slot < EquippedSkills.Num(); ++Slot) {
+        if (auto *Skill = GetSkillInSlot(Slot)) SetSlot(Slot, Skill);
+    }
 }
+
 void UMythicSkillComponent::SizeSlots() {
     MaxSlots = UnlockedSlots = SlotCount;
     EquippedSkills.SetNum(SlotCount);
-    GrantedHandles.SetNum(SlotCount);
+    Windows.SetNum(SlotCount);
 }
 FGameplayTag UMythicSkillComponent::CanonicalSlotInputTag(int32 Slot) {
     switch (Slot) {
@@ -94,21 +101,159 @@ FGameplayTag UMythicSkillComponent::CanonicalSlotInputTag(int32 Slot) {
     default: return FGameplayTag();
     }
 }
-void UMythicSkillComponent::ClearSlotAbility(int32 Slot) {
-    if (!GrantedHandles.IsValidIndex(Slot)) return;
-    if (auto* ASC = ResolveASC(); ASC && GrantedHandles[Slot].IsValid()) ASC->ClearAbility(GrantedHandles[Slot]);
-    GrantedHandles[Slot] = {};
+bool UMythicSkillComponent::SetSlot(int32 Slot, UMythicSkillDefinition *Definition) {
+    auto *Runtime = Definition ? Definition->RuntimeAbility.Get() : nullptr;
+    if (Definition && (!Runtime || Runtime->HasAnyClassFlags(CLASS_Abstract) || !Runtime->IsChildOf(UMythicGA_AbilityWindow::StaticClass()))) return false;
+    auto &Entry = EquippedSkills[Slot];
+    Entry.Definition = Definition;
+    Entry.Runtime = Runtime;
+    Entry.Binding = ++NextBinding;
+    RefreshWindow(Slot);
+    return true;
 }
-FGameplayAbilitySpecHandle UMythicSkillComponent::GrantSlotAbility(UAbilitySystemComponent* ASC, UMythicSkillDefinition* Skill, int32 Slot) {
-    if (!ASC || !Skill || !Skill->GetLoadedAbility() || !GetSlotInputTag(Slot).IsValid()) return {};
-    FGameplayAbilitySpec Spec(Skill->GetLoadedAbility(), 1, INDEX_NONE, Skill);
-    Spec.GetDynamicSpecSourceTags().AddTag(GetSlotInputTag(Slot));
-    Spec.GetDynamicSpecSourceTags().AppendTags(GetEffectiveClassification(Skill));
-    return ASC->GiveAbility(Spec);
+
+void UMythicSkillComponent::RefreshWindow(int32 Slot) {
+    const auto Entry = EquippedSkills[Slot];
+    auto *Old = Windows[Slot].Get();
+    if (Old && Old->Binding == Entry.Binding && Old->GetClass() == Entry.Runtime && Old->GetSkillDefinition() == Entry.Definition) return;
+    Windows[Slot] = nullptr;
+    HeldSkills[Slot].Reset();
+    if (Old) {
+        Old->AbortCast();
+        // Finishing a cast can synchronously replace this slot.
+        if (EquippedSkills[Slot].Binding != Entry.Binding) return;
+    }
+    if (!Entry.Definition || !Entry.Runtime || Entry.Runtime.Get() != Entry.Definition->RuntimeAbility.Get()) return;
+    auto *Window = NewObject<UMythicGA_AbilityWindow>(this, Entry.Runtime);
+    Window->Slot = Slot;
+    Window->Binding = Entry.Binding;
+    Window->Skill = Entry.Definition;
+    Windows[Slot] = Window;
 }
+
+void UMythicSkillComponent::OnRep_EquippedSkills() {
+    Windows.SetNum(EquippedSkills.Num());
+    for (int32 Slot = 0; Slot < EquippedSkills.Num(); ++Slot) RefreshWindow(Slot);
+    OnSkillsChanged.Broadcast();
+}
+
+TArray<TSoftObjectPtr<UMythicSkillDefinition>> UMythicSkillComponent::GetEquippedSkillsForSave() const {
+    if (bHasPendingEquippedRestore) return PendingEquippedSkills;
+    TArray<TSoftObjectPtr<UMythicSkillDefinition>> Saved;
+    Saved.Reserve(EquippedSkills.Num());
+    for (const auto &Entry : EquippedSkills) Saved.Emplace(Entry.Definition.Get());
+    return Saved;
+}
+
+UMythicGA_AbilityWindow *UMythicSkillComponent::GetWindow(int32 Slot) const {
+    return Windows.IsValidIndex(Slot) ? Windows[Slot].Get() : nullptr;
+}
+
+int32 UMythicSkillComponent::SlotForInput(FGameplayTag Input) {
+    for (int32 Slot = 0; Slot < SlotCount; ++Slot)
+        if (CanonicalSlotInputTag(Slot) == Input) return Slot;
+    return INDEX_NONE;
+}
+
+void UMythicSkillComponent::QueueSkill(int32 Slot) {
+    auto *Window = GetWindow(Slot);
+    if (!Window || HeldSkills[Slot].IsValid()) return;
+    HeldSkills[Slot] = Window;
+    PendingPresses.Add(Window);
+}
+
+void UMythicSkillComponent::ReleaseSkill(int32 Slot, bool bCanceled) {
+    if (Slot < 0 || Slot >= SlotCount) return;
+    auto Held = HeldSkills[Slot];
+    HeldSkills[Slot].Reset();
+    if (bCanceled && Held.IsValid()) {
+        PendingPresses.Remove(Held);
+        Held->InterruptInput();
+    }
+}
+
+void UMythicSkillComponent::ProcessSkillInput(bool bBlocked) {
+    const bool bJustBlocked = bBlocked && !bInputBlocked;
+    bInputBlocked = bBlocked;
+    if (bBlocked) {
+        if (bJustBlocked || !PendingPresses.IsEmpty()) ClearSkillInput();
+        return;
+    }
+    if (PendingPresses.IsEmpty()) return;
+    const uint32 Epoch = InputEpoch;
+    const auto Inputs = MoveTemp(PendingPresses);
+    for (const auto &Input : Inputs) {
+        if (InputEpoch != Epoch) break;
+        if (auto *Window = Input.Get(); Window && GetWindow(Window->Slot) == Window) PressSkill(Window->Slot);
+    }
+}
+
+void UMythicSkillComponent::ClearSkillInput() {
+    ++InputEpoch;
+    PendingPresses.Reset();
+    for (int32 Slot = 0; Slot < SlotCount; ++Slot) {
+        HeldSkills[Slot].Reset();
+        if (auto *Window = GetWindow(Slot)) Window->InterruptInput();
+    }
+}
+
+bool UMythicSkillComponent::PressSkill(int32 Slot) {
+    auto *Window = GetWindow(Slot);
+    auto *Pawn = Window ? Window->CurrentPawn() : nullptr;
+    if (!Pawn) return false;
+    const bool bServer = GetOwner()->HasAuthority();
+    if (!bServer && !Pawn->IsLocallyControlled()) return false;
+    uint32 Press = ++Window->LastPress;
+    if (!Press) Press = ++Window->LastPress;
+    if (!Window->IsActive()) return Window->StartCast(Press, nullptr);
+    if (!Window->bAcceptRecast || Window->bEnding) return false;
+    if (!bServer) ServerPressSkill(Slot, Window->Binding, Press, Window->ActivePress, {});
+    else if (Window->IsWindowAuthority()) Window->DispatchSignal(TEXT("Recast"), {});
+    return true;
+}
+
+void UMythicSkillComponent::ServerPressSkill_Implementation(uint8 Slot, uint32 Binding, uint32 Press, uint32 Recast,
+                                                            const FMythicAbilityIntentTargetData &Intent) {
+    auto *Window = GetWindow(Slot);
+    if (!Window || Window->Binding != Binding || !Press) {
+        ClientFinishSkill(Slot, Binding, Press, true);
+        return;
+    }
+    if (int32(Press - Window->LastPress) <= 0) return;
+    Window->LastPress = Press;
+    if (Recast) {
+        if (Window->ActivePress == Recast && Window->bAcceptRecast && Window->IsWindowAuthority() && !Window->bEnding)
+            Window->DispatchSignal(TEXT("Recast"), {});
+        return;
+    }
+    if (!Window->StartCast(Press, &Intent)) ClientFinishSkill(Slot, Binding, Press, true);
+}
+
+void UMythicSkillComponent::ServerCancelSkill_Implementation(uint8 Slot, uint32 Binding, uint32 Press) {
+    auto *Window = GetWindow(Slot);
+    if (Window && Window->Binding == Binding && Window->ActivePress == Press) Window->AbortCast();
+}
+
+void UMythicSkillComponent::ClientFinishSkill_Implementation(uint8 Slot, uint32 Binding, uint32 Press, bool bCancelled) {
+    auto *Window = GetWindow(Slot);
+    if (Window && Window->Binding == Binding && Window->ActivePress == Press) Window->FinishCast(bCancelled);
+}
+
+void UMythicSkillComponent::CancelWindows(bool bOnlyBeforeCommit) {
+    if (!bOnlyBeforeCommit) {
+        ++InputEpoch;
+        PendingPresses.Reset();
+        for (auto &Held : HeldSkills) Held.Reset();
+    }
+    for (int32 Slot = 0; Slot < Windows.Num(); ++Slot) {
+        auto *Window = GetWindow(Slot);
+        if (Window && (!bOnlyBeforeCommit || Window->IsAwaitingCommit())) Window->AbortCast();
+    }
+}
+
 FGameplayTag UMythicSkillComponent::GetSlotInputTag(int32 Slot) const { return CanonicalSlotInputTag(Slot); }
 bool UMythicSkillComponent::IsSlotUnlocked(int32 Slot) const { return Slot >= 0 && Slot < GetUnlockedSlots(); }
-UMythicSkillDefinition* UMythicSkillComponent::GetSkillInSlot(int32 Slot) const { return EquippedSkills.IsValidIndex(Slot) ? EquippedSkills[Slot].Get() : nullptr; }
+UMythicSkillDefinition* UMythicSkillComponent::GetSkillInSlot(int32 Slot) const { return EquippedSkills.IsValidIndex(Slot) ? EquippedSkills[Slot].Definition.Get() : nullptr; }
 bool UMythicSkillComponent::HasPermanentPrerequisite(const UMythicSkillDefinition* Skill) const {
     return Skill && HasPermanentFact(Skill->RequiredTag);
 }
@@ -331,21 +476,10 @@ void UMythicSkillComponent::GrantSkillLevel(UMythicSkillDefinition* Skill, int32
     if (Uses < TNumericLimits<int64>::Max()) Entry.Uses = FMath::Max(Entry.Uses,static_cast<int32>(FMath::Min<int64>(Uses,MAX_int32)));
     MarkProgress(FSoftObjectPath(Skill)); Changed();
 }
-bool UMythicSkillComponent::IsActive(const UMythicSkillDefinition* Skill) const {
+bool UMythicSkillComponent::IsActive(const UMythicSkillDefinition *Skill) const {
     if (!Skill) return false;
-    auto* ASC = ResolveASC(); if (!ASC) return false;
-    if (GetOwner() && !GetOwner()->HasAuthority()) for (const auto& Spec:ASC->GetActivatableAbilities()) if (Spec.SourceObject.Get()==Skill && Spec.IsActive()) return true;
-    for (int32 i = 0; i < EquippedSkills.Num(); ++i) if (EquippedSkills[i].ToSoftObjectPath() == FSoftObjectPath(Skill) && GrantedHandles.IsValidIndex(i))
-        if (auto* Spec = ASC->FindAbilitySpecFromHandle(GrantedHandles[i]); Spec && Spec->IsActive()) return true;
-    return false;
-}
-bool UMythicSkillComponent::OwnsGrantedSpec(const UMythicSkillDefinition* Skill, FGameplayAbilitySpecHandle Handle) const {
-    for (int32 i = 0; i < GrantedHandles.Num(); ++i)
-        if (GrantedHandles[i] == Handle && EquippedSkills.IsValidIndex(i) && EquippedSkills[i].Get() == Skill) return true;
-    // Clients receive GAS specs independently of private component state.
-    if (GetOwner() && !GetOwner()->HasAuthority()) if (auto* ASC = ResolveASC())
-        if (const auto* Spec = ASC->FindAbilitySpecFromHandle(Handle))
-            return Spec->SourceObject.Get() == Skill && IsSkillUnlocked(Skill);
+    for (const auto &Window : Windows)
+        if (Window && Window->GetSkillDefinition() == Skill && Window->IsActive()) return true;
     return false;
 }
 EMythicAbilityResult UMythicSkillComponent::Preflight(EMythicAbilityAction Action,int32 Slot,const UMythicSkillDefinition* Skill,FName ModifierId,bool bActive) const {
@@ -362,7 +496,7 @@ EMythicAbilityResult UMythicSkillComponent::Preflight(EMythicAbilityAction Actio
     if (!IsSkillUnlocked(Skill)) return EMythicAbilityResult::LockedAbility;
     if (IsActive(Skill)) return EMythicAbilityResult::ActiveAbility;
     if (Action == EMythicAbilityAction::Equip) {
-        for (int32 i = 0; i < EquippedSkills.Num(); ++i) if (i != Slot && EquippedSkills[i].ToSoftObjectPath() == FSoftObjectPath(Skill)) return EMythicAbilityResult::EquippedElsewhere;
+        for (int32 i = 0; i < EquippedSkills.Num(); ++i) if (i != Slot && GetSkillInSlot(i) == Skill) return EMythicAbilityResult::EquippedElsewhere;
         return EMythicAbilityResult::Success;
     }
     const int32 Index = Skill->FindModifier(ModifierId);
@@ -389,22 +523,10 @@ EMythicAbilityResult UMythicSkillComponent::ExecuteAction(EMythicAbilityAction A
         if (Had == bActive) return Result;
         if (bActive) Entry.ActiveModifierIds.Add(ModifierId); else Entry.ActiveModifierIds.Remove(ModifierId);
         MarkProgress(FSoftObjectPath(Skill));
-        if (auto* ASC = ResolveASC()) for (int32 i = 0; i < EquippedSkills.Num(); ++i)
-            if (GetSkillInSlot(i) == Skill) if (auto* Spec = ASC->FindAbilitySpecFromHandle(GrantedHandles[i])) {
-                Spec->GetDynamicSpecSourceTags().Reset();
-                Spec->GetDynamicSpecSourceTags().AddTag(GetSlotInputTag(i));
-                Spec->GetDynamicSpecSourceTags().AppendTags(GetEffectiveClassification(Skill));
-                ASC->MarkAbilitySpecDirty(*Spec);
-            }
-    } else if (Action == EMythicAbilityAction::Unequip) {
-        if (EquippedSkills[Slot].IsNull()) return Result;
-        ClearSlotAbility(Slot); EquippedSkills[Slot].Reset();
     } else {
-        if (GetSkillInSlot(Slot) == Skill) return Result;
-        auto* ASC = ResolveASC();
-        const auto Handle = GrantSlotAbility(ASC,Skill,Slot);
-        if (!Handle.IsValid()) return EMythicAbilityResult::GrantFailed;
-        ClearSlotAbility(Slot); GrantedHandles[Slot] = Handle; EquippedSkills[Slot] = Skill;
+        auto *Replacement = Action == EMythicAbilityAction::Equip ? Skill : nullptr;
+        if (GetSkillInSlot(Slot) == Replacement) return Result;
+        if (!SetSlot(Slot, Replacement)) return EMythicAbilityResult::GrantFailed;
     }
     Changed(); return Result;
 }
@@ -415,7 +537,7 @@ void UMythicSkillComponent::ServerRequestAbilityAction_Implementation(FGuid Id,E
     if (Action != EMythicAbilityAction::Modifier) ++SlotRequestSerial[Slot];
     if (Action == EMythicAbilityAction::Equip && !Skill->RuntimeAbility.IsNull() && !Skill->RuntimeAbility.IsValid()) {
         UMythicAssetManager::LoadAsync(this, Skill->RuntimeAbility,
-            [this, Id, Slot, Skill, Serial = SlotRequestSerial[Slot], Generation = RestoreGeneration](TSubclassOf<UGameplayAbility>) {
+            [this, Id, Slot, Skill, Serial = SlotRequestSerial[Slot], Generation = RestoreGeneration](TSubclassOf<UMythicGA_AbilityWindow>) {
                 const bool bCurrent = Generation == RestoreGeneration && Serial == SlotRequestSerial[Slot];
                 const auto Reply = bCurrent ? ExecuteAction(EMythicAbilityAction::Equip, Slot, Skill, NAME_None, false)
                                             : EMythicAbilityResult::NotReady;
@@ -459,7 +581,7 @@ void UMythicSkillComponent::HandleDeferredCatalogueReady() {
             }
         }
     }
-    // A slot needs the restored level and modifiers before it grants the skill.
+    // A restored slot must see the saved level and modifiers on its first cast.
     if (bPendingProgressMaterialization) { bPendingProgressMaterialization=false; RestoreSkillProgress({},ModifierCapacity); }
     if (bHasPendingEquippedRestore) RestoreSkills(MoveTemp(PendingEquippedSkills));
     --PendingRestoreLoads; Changed();
@@ -526,9 +648,8 @@ void UMythicSkillComponent::RestoreSkills(TArray<TSoftObjectPtr<UMythicSkillDefi
     const uint32 Serial = ++RestoreGeneration;
     UnlockedSlots = SlotCount; SizeSlots();
     for (int32 i = 0; i < SlotCount; ++i) {
-        ClearSlotAbility(i);
+        SetSlot(i, nullptr);
         if (Serial != RestoreGeneration) return;
-        EquippedSkills[i].Reset();
     }
     TArray<FSoftObjectPath> Classes;
     TArray<TObjectPtr<UMythicSkillDefinition>> Definitions;
@@ -544,10 +665,7 @@ void UMythicSkillComponent::RestoreSkills(TArray<TSoftObjectPtr<UMythicSkillDefi
     UMythicAssetManager::LoadAsync(this,Classes,[this, Definitions = MoveTemp(Definitions), Serial](const TArray<UObject*>&) {
         --PendingRestoreLoads;
         if (Serial != RestoreGeneration) { Changed(); return; }
-        for (int32 i=0;i<SlotCount;++i) if (Definitions[i]) {
-            const auto Handle = GrantSlotAbility(ResolveASC(),Definitions[i],i);
-            if (Handle.IsValid()) { GrantedHandles[i]=Handle; EquippedSkills[i]=Definitions[i]; }
-        }
+        for (int32 i=0;i<SlotCount;++i) if (Definitions[i]) SetSlot(i, Definitions[i]);
         PendingEquippedSkills.Reset(); bHasPendingEquippedRestore=false;
         Changed();
     });

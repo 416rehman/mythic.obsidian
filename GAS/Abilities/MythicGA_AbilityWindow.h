@@ -1,6 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
-#include "MythicGA_Skill.h"
+#include "Abilities/GameplayAbilityTypes.h"
+#include "MythicDamageContainer.h"
 #include "MythicAbilityWindowTypes.h"
 #include "MythicAbilityActionTypes.h"
 #include "GAS/Effects/MythicStatusGroupReservation.h"
@@ -9,7 +10,12 @@
 #include "MassAbilityRuntime.h"
 #include "MythicGA_AbilityWindow.generated.h"
 
+class UMythicAbilityCost;
 class UMythicAbilitySystemComponent;
+class UMythicSkillComponent;
+class UMythicSkillDefinition;
+struct FMythicAbilityIntentTargetData;
+struct FMythicAbilityPayment;
 class ACharacter;
 class UCharacterMovementComponent;
 struct FMythicLootCreditContext;
@@ -27,17 +33,35 @@ struct FMythicAbilityPayload {
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(ClampMin="0")) float StatusDuration = 0;
 };
 
-UCLASS(Abstract,Blueprintable)
-class MYTHIC_API UMythicGA_AbilityWindow : public UMythicGA_Skill {
+UCLASS(Abstract, Blueprintable, BlueprintType)
+class MYTHIC_API UMythicGA_AbilityWindow : public UObject {
     GENERATED_BODY()
 public:
-    UMythicGA_AbilityWindow();
-    virtual FGameplayEffectContextHandle MakeEffectContext(FGameplayAbilitySpecHandle Handle,
-        const FGameplayAbilityActorInfo *ActorInfo) const override;
-    virtual void ActivateAbility(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,FGameplayAbilityActivationInfo ActivationInfo,const FGameplayEventData* TriggerEventData) override;
-    virtual void EndAbility(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,FGameplayAbilityActivationInfo ActivationInfo,bool bReplicateEndAbility,bool bWasCancelled) override;
-    virtual bool CanActivateAbility(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,const FGameplayTagContainer* SourceTags=nullptr,const FGameplayTagContainer* TargetTags=nullptr,FGameplayTagContainer* OptionalRelevantTags=nullptr) const override;
-    virtual bool CheckCooldown(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,FGameplayTagContainer* OptionalRelevantTags) const override;
+    virtual UWorld *GetWorld() const override;
+    UMythicSkillComponent *GetSkillComponent() const;
+    UMythicSkillDefinition *GetSkillDefinition() const { return Skill; }
+    bool CanStart(double *SecondsUntilCostChanges = nullptr, FGameplayTagContainer *Failure = nullptr) const;
+    void ResolveActivationTags(const UAbilitySystemComponent &System, const FGameplayTagContainer &Tags,
+        FGameplayTagContainer &Required, FGameplayTagContainer &Blocked) const;
+    bool IsActive() const { return !bCleaned; }
+    float GetStaminaPaid() const { return StaminaPaid; }
+
+    /** Change stamina during a committed cast. Positive points restore stamina and negative points spend up to the remaining balance. */
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Window")
+    bool AdjustOwnerStamina(float Delta);
+
+    /** Costs paid together on release. Increasing a price can prevent the skill from starting or interrupt its windup. */
+    UPROPERTY(EditDefaultsOnly, Instanced, Category="Window|Cost")
+    TArray<TObjectPtr<UMythicAbilityCost>> AdditionalCosts;
+
+    /** The caster needs every listed state to start and release. Leave empty to require none. */
+    UPROPERTY(EditDefaultsOnly, Category="Window|Requirements")
+    FGameplayTagContainer ActivationRequiredTags;
+
+    /** Any of these states prevents a cast, including a release after windup. Leave empty for the normal skill rules. */
+    UPROPERTY(EditDefaultsOnly, Category="Window|Requirements")
+    FGameplayTagContainer ActivationBlockedTags;
+
     float ResolveCooldownSeconds(float BaseSeconds,const UAbilitySystemComponent* ASC) const;
     /** Active seconds after windup, greater than zero. Raising this lets the sequence and its reactions run longer. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Window", meta=(Units="s"))
@@ -46,10 +70,6 @@ public:
     /** Seconds from aim to payment, zero or greater. Longer windups leave more time to interrupt the cast. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Window", meta=(Units="s", ClampMin="0"))
     float WindupSeconds = 0.f;
-
-    /** Positive seconds the server waits for a player's aim. Longer waits tolerate more network delay. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Window", meta=(Units="s"))
-    float AimTimeoutSeconds = 2.f;
 
     /** Positive seconds between movement samples. Smaller intervals give path effects more detail at higher cost. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Window|Movement", meta=(Units="s"))
@@ -163,21 +183,33 @@ public:
     bool IsAwaitingCommit() const { return !bCleaned && !bEnding && !bCommitted; }
 protected:
     virtual bool ValidateAbilityIntent_Implementation();
-    UFUNCTION() void HandleRecast(float TimeWaited);
+    void AbortCast();
 private:
+    friend class UMythicSkillComponent;
     friend class FMythicSkillActions;
-    // The two partial Blueprint nodes can send a commit event before they ask for payment.
-    bool K2_CommitAbilityCost(bool) override final { return false; }
-    bool K2_CommitAbilityCooldown(bool, bool) override final { return false; }
-    bool CommitAbility(FGameplayAbilitySpecHandle, const FGameplayAbilityActorInfo *, FGameplayAbilityActivationInfo,
-                       FGameplayTagContainer *) override final { return false; }
-    bool CommitAbilityCost(FGameplayAbilitySpecHandle, const FGameplayAbilityActorInfo *, FGameplayAbilityActivationInfo,
-                           FGameplayTagContainer *) override final { return false; }
-    bool CommitAbilityCooldown(FGameplayAbilitySpecHandle, const FGameplayAbilityActorInfo *, FGameplayAbilityActivationInfo,
-                               bool, FGameplayTagContainer *) override final { return false; }
+
+    UPROPERTY(Transient) TObjectPtr<UMythicSkillDefinition> Skill;
+    uint8 Slot = 0;
+    uint32 Binding = 0;
+    uint32 LastPress = 0;
+    uint32 ActivePress = 0;
+    int32 CastLevel = 0;
+    float StaminaPaid = 0.f;
+
+    APawn *CurrentPawn() const;
+    UAbilitySystemComponent *SourceSystem() const;
+    bool IsAuthority() const;
+    bool IsEquipped() const;
+    bool MeetsRequirements(const UAbilitySystemComponent &System) const;
+    bool QuoteCosts(FMythicAbilityPayment &Price, FGameplayTagContainer *Failure = nullptr) const;
+    FGameplayEffectContextHandle MakeEffectContext() const;
+    FGameplayEffectSpecHandle MakeEffect(TSubclassOf<UGameplayEffect> Effect) const;
+    bool CaptureIntent(FMythicAbilityIntentTargetData &Intent) const;
+    bool StartCast(uint32 Press, const FMythicAbilityIntentTargetData *RemoteIntent);
+    void InterruptInput();
+    void FinishCast(bool bCancelled);
     TWeakPtr<class FMythicSkillActions> Schedule;
     UE::MassAbilities::FActionHandle ScheduledAction;
-    void AbortCast();
     void DeliverStep(int32 Token);
     bool StartMotion(FVector End, float Seconds);
     void StopMotion();
@@ -209,7 +241,6 @@ private:
     bool ResolveHostileIntent(float Range);
     void BeginAuthorityWindow();
     void BeginPredictedSequence();
-    void ReceiveAimData(const FGameplayAbilityTargetDataHandle& Data,FGameplayTag ApplicationTag);
     void ResolveSnapshot();
     bool CaptureActionSource();
     bool ValidatePreparedUtilityEscapes() const;
@@ -217,7 +248,6 @@ private:
     bool ValidatePreparedUtilityEscape(FGuid Preparation) const;
     void BeginSequence();
     void PublishLifecycleEvent(FGameplayTag EventTag);
-    void ArmRecast();
     void DispatchReaction(FName Name, FMythicAbilitySignal &Signal, const FMythicGameplayEffectContext *Context,
         FName Event, const FMythicTerminalKill *TerminalKill = nullptr);
     void DispatchSignal(FName Name,FMythicAbilitySignal Signal,const FMythicTerminalKill* TerminalKill=nullptr);
@@ -241,7 +271,6 @@ private:
     FVector ActivationAim = FVector::ZeroVector;
     FVector ActivationMovement = FVector::ZeroVector;
     FVector ActivationFacing = FVector::ForwardVector;
-    FDelegateHandle AimDataListener;
     FMythicReactionPath CurrentReactions;
     bool bHasReactionLineage = true;
     FMythicAbilitySignal CaptureSignalLineage() const;
@@ -259,6 +288,7 @@ private:
         TArray<TSet<FMythicAbilityRecipient>> ClaimedTargets;
         bool bStatusIntent = false;
     };
+    bool PrepareDamage(FActionGroup &Group) const;
     TMap<FGuid,TSharedPtr<FActionGroup>> ActionGroups;
     TMap<FGuid,TSharedPtr<FMythicStatusGroupReservation>> StatusReservations;
     struct FPreparedUtilityEscape {
@@ -278,6 +308,7 @@ private:
     TOptional<FMythicAbilityMovementReceipt> PendingUtilityMovement;
     int32 UtilityCallbackDepth=0;
     FGameplayTagContainer Flags;
+    FGameplayTagContainer Classification;
     TMap<FName,int32> RemainingBudgets;
     struct FVisitedTarget {
         TWeakObjectPtr<AActor> Actor;

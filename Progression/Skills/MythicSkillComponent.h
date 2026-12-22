@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Abilities/GameplayAbilityTypes.h"
+#include "GAS/Abilities/MythicAbilityIntentTargetData.h"
 #include "Components/ActorComponent.h"
 #include "GameplayTagContainer.h"
 #include "MythicSkillDefinition.h"
@@ -10,8 +10,17 @@
 #include "UObject/SoftObjectPtr.h"
 #include "MythicSkillComponent.generated.h"
 
-class UAbilitySystemComponent;
 class UMythicAbilityCatalog;
+
+USTRUCT()
+struct FMythicEquippedSkill {
+    GENERATED_BODY()
+
+    UPROPERTY() TObjectPtr<UMythicSkillDefinition> Definition;
+    UPROPERTY() TSubclassOf<UMythicGA_AbilityWindow> Runtime;
+    // Unequipping and re-equipping the same skill must invalidate earlier presses.
+    UPROPERTY() uint32 Binding = 0;
+};
 
 UENUM(BlueprintType)
 enum class EMythicAbilityResult : uint8 {
@@ -49,7 +58,14 @@ public:
     FSimpleMulticastDelegate &OnCooldownChanged() { return Cooldowns.OnChanged; }
     UFUNCTION(BlueprintPure, Category="Progression|Skills") static FText DescribeResult(EMythicAbilityResult Result);
     int32 GetRevision() const { return StateRevision; }
-    bool OwnsGrantedSpec(const UMythicSkillDefinition* Skill, FGameplayAbilitySpecHandle Handle) const;
+    UMythicGA_AbilityWindow *GetWindow(int32 Slot) const;
+    bool PressSkill(int32 Slot);
+    void CancelWindows(bool bOnlyBeforeCommit = false);
+    static int32 SlotForInput(FGameplayTag Input);
+    void QueueSkill(int32 Slot);
+    void ReleaseSkill(int32 Slot, bool bCanceled);
+    void ProcessSkillInput(bool bBlocked);
+    void ClearSkillInput();
     FGameplayTagContainer GetEffectiveClassification(const UMythicSkillDefinition* Skill) const;
     UMythicAbilityCatalog* GetCatalog() const;
     TArray<FMythicAbilityCooldownSave> CaptureAbilityCooldowns() const;
@@ -85,13 +101,11 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Progression|Skills", meta = (ClampMin = "1", ClampMax = "8"))
     int32 MaxModifierCapacity = 4;
 
-    // SERVER: put Skill in SlotIndex, granting its ability on the owner's ASC under that slot's input tag. Refuses (and
-    // says why) for an out-of-range or locked slot, a skill with no ability, a skill whose RequiredTag the player has
-    // not earned, or a skill already bound to another slot. The new grant succeeds before the previous spec is cleared.
+    // The previous slot stays usable until the replacement is ready.
     UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Progression|Skills")
     void ServerEquipSkill(int32 SlotIndex, UMythicSkillDefinition *Skill);
 
-    // SERVER: empty SlotIndex and clear the ability it granted.
+    // Clearing a slot invalidates presses still in flight.
     UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Progression|Skills")
     void ServerUnequipSkill(int32 SlotIndex);
 
@@ -170,12 +184,12 @@ public:
     UFUNCTION(BlueprintPure, Category = "Progression|Skills")
     int32 GetModifierCapacity() const;
 
-    const TArray<TSoftObjectPtr<UMythicSkillDefinition>> &GetEquippedSkills() const { return EquippedSkills; }
+    const TArray<FMythicEquippedSkill> &GetEquippedSkills() const { return EquippedSkills; }
 
     TArray<FMythicSkillProgress> GetSkillProgress() const;
     /** Trusted authority reward intake records earned ownership before catalogue loading completes. No RPC surface. */
     bool AcceptRewardSkill(UMythicSkillDefinition* Skill);
-    const TArray<TSoftObjectPtr<UMythicSkillDefinition>>& GetEquippedSkillsForSave() const { return bHasPendingEquippedRestore ? PendingEquippedSkills : EquippedSkills; }
+    TArray<TSoftObjectPtr<UMythicSkillDefinition>> GetEquippedSkillsForSave() const;
 
     // Open the next slot. Called by the GrantSkillSlot unlock effect; clamped to MaxSlots.
     void GrantSlot();
@@ -200,7 +214,6 @@ public:
     // The level Uses has bought against that ladder, never above Ceiling and never below one.
     static int32 LevelFromUses(const TArray<int32> &Thresholds, float TailGrowth, int32 Ceiling, int64 Uses);
 
-    // Authority-only. Restores persisted skill state and re-grants each restored skill's ability.
     void RestoreSkills(TArray<TSoftObjectPtr<UMythicSkillDefinition>> SavedSkills);
 
     // Authority-only. Restores practice, levels and active modifiers, re-running every gate the live verbs run —
@@ -217,9 +230,8 @@ protected:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
-    // Always MaxSlots long on the server; an empty slot is a null entry, so a slot index is an array index.
-    UPROPERTY(ReplicatedUsing = OnRep_Skills, BlueprintReadOnly, SaveGame, Category = "Progression|Skills")
-    TArray<TSoftObjectPtr<UMythicSkillDefinition>> EquippedSkills;
+    UPROPERTY(ReplicatedUsing=OnRep_EquippedSkills)
+    TArray<FMythicEquippedSkill> EquippedSkills;
 
     UPROPERTY(ReplicatedUsing = OnRep_Skills, BlueprintReadOnly, SaveGame, Category = "Progression|Skills")
     int32 UnlockedSlots = SlotCount;
@@ -237,13 +249,23 @@ protected:
     void OnRep_Skills();
 
 private:
-    UAbilitySystemComponent *ResolveASC() const;
+    friend class UMythicGA_AbilityWindow;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicSkillPressTest;
+#endif
+
+    UFUNCTION() void HandlePawnSet(APlayerState *Player, APawn *NewPawn, APawn *OldPawn);
+    UFUNCTION() void OnRep_EquippedSkills();
+    UFUNCTION(Server, Reliable)
+    void ServerPressSkill(uint8 Slot, uint32 Binding, uint32 Press, uint32 Recast, const FMythicAbilityIntentTargetData &Intent);
+    UFUNCTION(Server, Reliable)
+    void ServerCancelSkill(uint8 Slot, uint32 Binding, uint32 Press);
+    UFUNCTION(Client, Reliable)
+    void ClientFinishSkill(uint8 Slot, uint32 Binding, uint32 Press, bool bCancelled);
 
     void SizeSlots();
-
-    void ClearSlotAbility(int32 SlotIndex);
-
-    FGameplayAbilitySpecHandle GrantSlotAbility(UAbilitySystemComponent *ASC, UMythicSkillDefinition *Skill, int32 SlotIndex);
+    void RefreshWindow(int32 Slot);
+    bool SetSlot(int32 Slot, UMythicSkillDefinition *Definition);
 
     FMythicSkillProgress *FindProgress(const FSoftObjectPath &SkillPath);
 
@@ -269,8 +291,12 @@ private:
 
     class UMythicStatLedgerComponent *ResolveStatLedger() const;
 
-    // Server-only, index-matched to EquippedSkills.
-    TArray<FGameplayAbilitySpecHandle> GrantedHandles;
+    UPROPERTY(Transient) TArray<TObjectPtr<UMythicGA_AbilityWindow>> Windows;
+    TArray<TWeakObjectPtr<UMythicGA_AbilityWindow>, TInlineAllocator<SlotCount>> PendingPresses;
+    TWeakObjectPtr<UMythicGA_AbilityWindow> HeldSkills[SlotCount];
+    uint32 NextBinding = 0;
+    uint32 InputEpoch = 0;
+    bool bInputBlocked = false;
     uint32 SlotRequestSerial[SlotCount] = {};
     TMap<FSoftObjectPath, int32> ProgressIndex;
     TMap<FGameplayTag, TArray<TWeakObjectPtr<UMythicSkillDefinition>>> PrerequisiteIndex;

@@ -24,7 +24,7 @@ bool FAbilityCharacterOwnershipTest::RunTest(const FString&) {
     if (!TestNotNull(TEXT("the shipped definition supplies a real duration cooldown"),Shipped)) return false;
     const auto MakeDefinition=[&]() {
         auto* Definition=DuplicateObject<UMythicSkillDefinition>(Shipped,GetTransientPackage());
-        Definition->RuntimeAbility.Reset(); Definition->Ability=UGameplayAbility::StaticClass();
+        Definition->RuntimeAbility = UMythicAbilityWindowTestProbe::StaticClass();
         Definition->Acquisition=EMythicAbilityAcquisition::RewardOnly;
         Definition->Modifiers.Reset();
         for (const FName Id:{FName(TEXT("SavedChoiceA")),FName(TEXT("SavedChoiceB"))}) {
@@ -82,7 +82,8 @@ bool FAbilityCharacterOwnershipTest::RunTest(const FString&) {
     TestTrue(TEXT("a fresh reload keeps the unexpired cooldown"),Skills->GetCooldownRemaining(A)>29);
     TestTrue(TEXT("restored state is ready for requests"),Skills->IsReady());
     TestTrue(TEXT("replaying the same character save is safe"),FSerializedCharacterData::Deserialize(Player,Saved));
-    TestEqual(TEXT("load replay grants exactly Q and E"),ASC->GetActivatableAbilities().Num(),2);
+    TestTrue(TEXT("load replay equips exactly Q and E"), Skills->GetWindow(0) && Skills->GetWindow(1) && !Skills->GetWindow(2) && !Skills->GetWindow(3));
+    TestEqual(TEXT("restoring a skill never grants a GAS ability"), ASC->GetActivatableAbilities().Num(), 0);
     TestEqual(TEXT("load replay cannot duplicate ownership"),Skills->GetSkillProgress().Num(),3);
     FSerializedCharacterData RoundTrip;
     TestTrue(TEXT("the reconstructed character serializes again"),FSerializedCharacterData::Serialize(Player,RoundTrip));
@@ -123,17 +124,10 @@ bool FAbilityLifecycleTest::RunTest(const FString&) {
         auto* Definition=DuplicateObject<UMythicSkillDefinition>(Shipped,GetTransientPackage());
         if (Attempt) Definition->CooldownTag=FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.Winterbite"));
         RegisterAbilityTestDefinition(Skills,Definition); Skills->ServerEquipSkill(0,Definition);
-        FGameplayAbilitySpec* Spec=nullptr;
-        for (auto& Candidate:ASC->GetActivatableAbilities()) if (Candidate.SourceObject.Get()==Definition) { Spec=&Candidate; break; }
-        if (!TestNotNull(TEXT("equipped ability grants one spec"),Spec)) break;
-        auto* Runtime=Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance());
-        if (!TestNotNull(TEXT("equipped runtime exists before activation"),Runtime)) break;
-        FGameplayTagContainer FailureTags;
-        TestTrue(TEXT("lifecycle fixture passes the production cost gate"),Runtime->CheckCost(Spec->Handle,ASC->AbilityActorInfo.Get(),&FailureTags));
-        TestTrue(TEXT("lifecycle fixture passes the production cooldown gate"),Runtime->CheckCooldown(Spec->Handle,ASC->AbilityActorInfo.Get(),&FailureTags));
-        TestTrue(TEXT("authority can activate the equipped ability"),TryActivateTestWindow(*ASC, Spec->Handle));
-        auto* Window=Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance());
-        if (!TestNotNull(TEXT("the authored ability uses the window runtime"),Window)) break;
+        auto *Window = Skills->GetWindow(0);
+        if (!TestNotNull(TEXT("equipped runtime exists before activation"), Window)) break;
+        TestTrue(TEXT("the equipped skill is ready and affordable"), Window->CanStart() && Skills->GetCooldownRemaining(Definition) == 0.f);
+        TestTrue(TEXT("authority can activate the equipped ability"), Skills->PressSkill(0));
         TestTrue(TEXT("the authored ability committed"),Window->IsWindowAuthority());
         Window->EndAbilityWindow(Attempt ? EMythicAbilityWindowEnd::Cancelled:EMythicAbilityWindowEnd::Completed);
     }

@@ -4,7 +4,7 @@
 #include "Input/MythicCombatUtilityComponent.h"
 #include "MythicAbilityIntentTargetData.h"
 #include "AbilitySystemGlobals.h"
-#include "Abilities/Tasks/AbilityTask_WaitInputPress.h"
+#include "MythicAbilityCost.h"
 #include "Input/MythicTraversalComponent.h"
 #include "AIController.h"
 #include "Engine/World.h"
@@ -52,30 +52,66 @@ UMythicStatusRegistry* AbilityStatuses(const UObject* Context) {
     return GI ? GI->GetSubsystem<UMythicStatusRegistry>() : nullptr;
 }
 FGameplayTag AbilityParameter(const TCHAR* Key) { return FGameplayTag::RequestGameplayTag(FName(Key),false); }
-bool CanWindUp(const UAbilitySystemComponent *System) {
-    return System && !System->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED) && !System->HasMatchingGameplayTag(GAS_DEBUFF_FROZEN);
-}
 }
 
-UMythicGA_AbilityWindow::UMythicGA_AbilityWindow() {
-    bCancelOnInputInterrupted=true;
-    NetExecutionPolicy=EGameplayAbilityNetExecutionPolicy::LocalPredicted;
-    NetSecurityPolicy=EGameplayAbilityNetSecurityPolicy::ServerOnlyTermination;
+UWorld *UMythicGA_AbilityWindow::GetWorld() const {
+    const auto *Skills = GetSkillComponent();
+    return Skills ? Skills->GetWorld() : nullptr;
 }
 
-FGameplayEffectContextHandle UMythicGA_AbilityWindow::MakeEffectContext(FGameplayAbilitySpecHandle Handle,
-        const FGameplayAbilityActorInfo *ActorInfo) const {
-    auto Result = Super::MakeEffectContext(Handle, ActorInfo);
+UMythicSkillComponent *UMythicGA_AbilityWindow::GetSkillComponent() const {
+    return Cast<UMythicSkillComponent>(GetOuter());
+}
+
+APawn *UMythicGA_AbilityWindow::CurrentPawn() const {
+    const auto *Skills = GetSkillComponent();
+    const auto *Player = Skills ? Cast<AMythicPlayerState>(Skills->GetOwner()) : nullptr;
+    return Player ? Player->GetPawn() : nullptr;
+}
+
+UAbilitySystemComponent *UMythicGA_AbilityWindow::SourceSystem() const {
+    return AbilityASC(ActivePress ? WindowAvatar.Get() : CurrentPawn());
+}
+
+bool UMythicGA_AbilityWindow::IsAuthority() const {
+    const auto *Skills = GetSkillComponent();
+    return Skills && Skills->GetOwner() && Skills->GetOwner()->HasAuthority();
+}
+
+bool UMythicGA_AbilityWindow::IsEquipped() const {
+    const auto *Skills = GetSkillComponent();
+    return Skills && Skills->IsReady() && Skills->GetWindow(Slot) == this && Skills->GetSkillInSlot(Slot) == Skill
+        && Skills->IsSlotUnlocked(Slot) && Skills->IsSkillUnlocked(Skill);
+}
+
+FGameplayEffectContextHandle UMythicGA_AbilityWindow::MakeEffectContext() const {
+    auto *System = SourceSystem();
+    if (!System) return {};
+    auto Result = System->MakeEffectContext();
     if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Result)) {
+        Context->AddSourceObject(Skill);
+        Context->DamageOrigin = MythicEffectOrigin::Classify(nullptr, Skill);
         Context->SourceActivationId = ActivationId;
         Context->SetReactions(CurrentReactions);
     }
     return Result;
 }
 
+FGameplayEffectSpecHandle UMythicGA_AbilityWindow::MakeEffect(TSubclassOf<UGameplayEffect> Effect) const {
+    auto *System = SourceSystem();
+    if (!System || !Effect) return {};
+    auto Spec = System->MakeOutgoingSpec(Effect, CastLevel, MakeEffectContext());
+    if (Spec.IsValid()) Spec.Data->CapturedSourceTags.GetSpecTags().AppendTags(Classification);
+    return Spec;
+}
+
+bool UMythicGA_AbilityWindow::AdjustOwnerStamina(float Delta) {
+    auto *Life = IsWindowAuthority() ? UMythicLifeComponent::FindHealthComponent(WindowAvatar.Get()) : nullptr;
+    return Life && Life->AdjustStamina(Delta);
+}
+
 bool UMythicGA_AbilityWindow::IsWindowAuthority() const {
-    return bCommitted && !bCleaned && CurrentActorInfo && CurrentActorInfo->IsNetAuthority()
-        && WindowAvatar.IsValid() && WindowAvatar.Get()==GetAvatarActorFromActorInfo() && CheckTargetIncarnation(WindowAvatar.Get());
+    return bCommitted && !bCleaned && IsAuthority() && WindowAvatar.Get() == CurrentPawn() && CheckTargetIncarnation(WindowAvatar.Get());
 }
 bool UMythicGA_AbilityWindow::CheckTargetIncarnation(AActor* Actor,bool bRetain) const {
     if (!IsValid(Actor) || InvalidatedActors.Contains(Actor)) return false;
@@ -98,31 +134,35 @@ bool UMythicGA_AbilityWindow::CheckTargetIncarnation(AActor* Actor,bool bRetain)
     auto* Mutable=const_cast<UMythicGA_AbilityWindow*>(this);
     Record.Deactivated=Presentation->OnPresentationDeactivated.AddWeakLambda(Mutable,[Mutable,Target=TWeakObjectPtr<AActor>(Actor)](UMythicEntityPresentationComponent&,const FMythicEntityPresentationInstance&) {
         Mutable->InvalidatedActors.Add(Target);
-        if (Target==Mutable->WindowAvatar) { if (!Mutable->bCleaned) Mutable->EndAbility(Mutable->CurrentSpecHandle,Mutable->CurrentActorInfo,Mutable->CurrentActivationInfo,true,true); return; }
+        if (Target == Mutable->WindowAvatar) { Mutable->AbortCast(); return; }
         FMythicAbilitySignal Signal; Signal.Actor=Target.Get(); Signal.Target=Target.Get(); Mutable->DispatchSignal(TEXT("Target.Invalidated"),Signal);
     });
     RetainedActors.Add(Actor,Record); return true;
 }
+static float ResolveSkillNumber(const UMythicSkillDefinition &Definition, const FMythicAbilityNumber &Number, TConstArrayView<int32> Active) {
+    double Value = Number.Value;
+    for (int32 Index : Active) Value += Definition.Modifiers[Index].NumberDeltas.FindRef(Number.Key);
+    return FMath::IsFinite(Value) ? FMath::Clamp(static_cast<float>(Value), Number.Minimum, Number.Maximum) : Number.Value;
+}
+
 void UMythicGA_AbilityWindow::ResolveSnapshot() {
-    InvalidateCachedContextTags();
     Numbers.Reset(); Parameters.Reset(); ActionProfiles.Reset(); ActionGroups.Reset(); ActionSources.Reset(); Flags.Reset(); Classification.Reset();
     const auto* Definition=GetSkillDefinition(); const auto* Skills=GetSkillComponent();
     if (!Definition || !Skills) return;
     Flags=Definition->BehaviorFlags;
     Classification=Skills->GetEffectiveClassification(Definition);
-    for (const auto& N:Definition->Numbers) {
-        double Value=N.Value;
-        for (int32 Index:Skills->GetActiveModifiers(Definition)) Value+=Definition->Modifiers[Index].NumberDeltas.FindRef(N.Key);
-        Numbers.Add(N.Key,FMath::IsFinite(Value) ? FMath::Clamp(static_cast<float>(Value),N.Minimum,N.Maximum) : N.Value);
-    }
+    // Gaining a mastery level on release must not change the damage of the cast that earned it.
+    CastLevel = Skills->GetSkillLevel(Definition);
+    const auto Active = Skills->GetActiveModifiers(Definition);
+    for (const auto &N : Definition->Numbers) Numbers.Add(N.Key, ResolveSkillNumber(*Definition, N, Active));
     for (const auto& Parameter:Definition->Parameters) {
         double Value=Parameter.Value;
-        for (int32 Index:Skills->GetActiveModifiers(Definition)) Value+=Definition->Modifiers[Index].ParameterDeltas.FindRef(Parameter.Name);
+        for (int32 Index : Active) Value+=Definition->Modifiers[Index].ParameterDeltas.FindRef(Parameter.Name);
         Parameters.Add(Parameter.Name,FMath::IsFinite(Value) ? FMath::Clamp(static_cast<float>(Value),Parameter.Minimum,Parameter.Maximum) : Parameter.Value);
     }
     for (const auto& Action:Definition->Actions) ActionProfiles.Add(Action.ActionId,Action);
     TSet<FName> Overridden;
-    for (int32 Index:Skills->GetActiveModifiers(Definition)) {
+    for (int32 Index : Active) {
         const auto& Modifier=Definition->Modifiers[Index]; Flags.AppendTags(Modifier.BehaviorFlags);
         for (const auto& Action:Modifier.ActionOverrides) {
             // Conflicting action rewrites fail closed, independent of authored row order.
@@ -133,7 +173,13 @@ void UMythicGA_AbilityWindow::ResolveSnapshot() {
     }
 }
 float UMythicGA_AbilityWindow::GetAbilityNumber(FGameplayTag Key,float Fallback) const {
-    if (const float* Number=Numbers.Find(Key)) return *Number;
+    if (IsActive()) {
+        if (const float *Number = Numbers.Find(Key)) return *Number;
+    } else if (Skill) {
+        // Cost previews can run before the first cast and after changing modifiers.
+        for (const auto &Number : Skill->Numbers)
+            if (Number.Key == Key) return ResolveSkillNumber(*Skill, Number, GetSkillComponent()->GetActiveModifiers(Skill));
+    }
     return FMath::IsFinite(Fallback) ? Fallback : 0;
 }
 bool UMythicGA_AbilityWindow::HasAbilityFlag(FGameplayTag Tag) const { return Tag.IsValid() && Flags.HasTagExact(Tag); }
@@ -169,9 +215,7 @@ bool UMythicGA_AbilityWindow::CheckWindupTarget() const {
 bool UMythicGA_AbilityWindow::ResolveIntent() {
     AActor* Avatar=WindowAvatar.Get(); if (!Avatar || !GetWorld()) return false;
     Origin=Avatar->GetActorLocation(); IntentTarget=FMythicAbilityRecipient(Avatar);
-    EMythicAbilityIntent Intent=InitialIntent;
-    for (const auto& Override:IntentOverrides) if (HasAbilityFlag(Override.Key)) { Intent=Override.Value; break; }
-    ResolvedIntent = Intent;
+    const auto Intent = ResolvedIntent;
     const float Range = ResolveIntentRange();
     if (Intent==EMythicAbilityIntent::Self) return true;
     if (Intent==EMythicAbilityIntent::Hostile) return ResolveHostileIntent(Range);
@@ -217,157 +261,176 @@ bool UMythicGA_AbilityWindow::ValidateAbilityGroundPoint(FVector Point,FVector& 
     return !GetWorld()->LineTraceSingleByChannel(Obstacle, Eye, Ground.ImpactPoint + FVector(0,0,20), ECC_Visibility, Params)
         || FVector::DistSquared(Obstacle.ImpactPoint,Ground.ImpactPoint)<FMath::Square(50.0f);
 }
-bool UMythicGA_AbilityWindow::CheckCooldown(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* Info,FGameplayTagContainer*) const {
-    const auto* Definition=Cast<UMythicSkillDefinition>(GetSourceObject(Handle,Info));
-    const auto* PS=Info ? Cast<AMythicPlayerState>(Info->OwnerActor.Get()) : nullptr;
-    const auto* Skills=PS ? PS->GetSkillComponent() : nullptr;
-    return Skills && Definition && Skills->IsReady() && Skills->IsSkillUnlocked(Definition)
-        && Skills->GetCooldownRemaining(Definition) <= 0.f;
+void UMythicGA_AbilityWindow::ResolveActivationTags(const UAbilitySystemComponent &System, const FGameplayTagContainer &Tags,
+        FGameplayTagContainer &Required, FGameplayTagContainer &Blocked) const {
+    Required = ActivationRequiredTags;
+    Blocked = ActivationBlockedTags;
+    const auto *Source = Cast<UMythicAbilitySystemComponent>(&System);
+    if (Source && Source->AbilityTagRelationshipMapping)
+        Source->AbilityTagRelationshipMapping->GetRequiredAndBlockedActivationTags(Tags, &Required, &Blocked);
 }
+
+bool UMythicGA_AbilityWindow::MeetsRequirements(const UAbilitySystemComponent &System) const {
+    const auto *Avatar = CurrentPawn();
+    const auto *Life = UMythicLifeComponent::FindHealthComponent(Avatar);
+    if (!Life || Life->IsDead() || Life->IsDowned() || System.GetAvatarActor() != Avatar
+        || System.HasMatchingGameplayTag(GAS_INPUT_BLOCKED) || System.HasMatchingGameplayTag(GAS_DEBUFF_STUNNED)
+        || System.HasMatchingGameplayTag(GAS_DEBUFF_FROZEN)) return false;
+    const auto &Tags = IsActive() ? Classification : GetSkillComponent()->GetEffectiveClassification(Skill);
+    if (System.AreAbilityTagsBlocked(Tags)) return false;
+    FGameplayTagContainer Required, Blocked;
+    ResolveActivationTags(System, Tags, Required, Blocked);
+    return System.HasAllMatchingGameplayTags(Required) && !System.HasAnyMatchingGameplayTags(Blocked);
+}
+
+bool UMythicGA_AbilityWindow::QuoteCosts(FMythicAbilityPayment &Price, FGameplayTagContainer *Failure) const {
+    auto *Pawn = CurrentPawn();
+    if (!Pawn) return false;
+    Price.Life = UMythicLifeComponent::FindHealthComponent(Pawn);
+    Price.Owner = Pawn->GetController();
+    Price.Ability = this;
+    Price.Source = Skill;
+    Price.Level = IsActive() ? CastLevel : GetSkillComponent()->GetSkillLevel(Skill);
+    return Price.Collect(AdditionalCosts, true, Failure);
+}
+
+bool UMythicGA_AbilityWindow::CanStart(double *SecondsUntilCostChanges, FGameplayTagContainer *Failure) const {
+    if (SecondsUntilCostChanges) *SecondsUntilCostChanges = 0.;
+    if (IsActive() || UtilityCallbackDepth || !IsEquipped() || GetSkillComponent()->GetCooldownRemaining(Skill) > 0.f) return false;
+    const auto *System = AbilityASC(CurrentPawn());
+    if (!System || !MeetsRequirements(*System)) return false;
+    FMythicAbilityPayment Price;
+    if (!QuoteCosts(Price, Failure)) return false;
+    if (SecondsUntilCostChanges) *SecondsUntilCostChanges = Price.SecondsUntilChange();
+    return Price.CanPay(Failure);
+}
+
 float UMythicGA_AbilityWindow::ResolveCooldownSeconds(float BaseSeconds,const UAbilitySystemComponent* ASC) const {
     const float Delta=GetAbilityNumber(AbilityParameter(TEXT("Ability.Parameter.CooldownDelta")),0);
     const float Adjusted=BaseSeconds+Delta;
     return FMath::Max(0.f,FMath::IsFinite(Adjusted) ? Adjusted : BaseSeconds) * (1.f - UMythicLifeComponent::EffectiveCooldownReduction(ASC));
 }
-void UMythicGA_AbilityWindow::ActivateAbility(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* Info,FGameplayAbilityActivationInfo Activation,const FGameplayEventData* Event) {
-    UMythicGameplayAbility::ActivateAbility(Handle,Info,Activation,Event);
-    bCleaned=false; bEnding=false; bCommitted=false; bSequenceStarted=false; bLifecycleEnded=false; ActivationId=FGuid::NewGuid();
-    ActivationAim=FVector::ZeroVector;
-    ActivationMovement=FVector::ZeroVector; ActivationFacing=FVector::ForwardVector;
-    WindowAvatar=Info ? Info->AvatarActor.Get() : nullptr;
-    StartTime=GetWorld() ? GetWorld()->GetTimeSeconds() : 0;
+bool UMythicGA_AbilityWindow::CaptureIntent(FMythicAbilityIntentTargetData &Intent) const {
+    auto *Pawn = CurrentPawn();
+    if (!Pawn) return false;
+    auto *Controller = Pawn->GetController();
+    // Input is sampled after the movement callbacks. Last frame's direction can still point forward after release.
+    FVector Movement = Pawn->GetPendingMovementInputVector().GetSafeNormal2D();
+    if (Movement.IsNearlyZero() && Controller) {
+        if (const auto *Navigation = Controller->FindComponentByClass<UMythicNavigationComponent>())
+            Navigation->TryGetCurrentCommandDirection(Pawn, Movement);
+    }
+    Intent.MovementDirection = Movement;
+    FVector Aim = Pawn->GetBaseAimRotation().Vector().GetSafeNormal();
+    if (auto *PC = Cast<AMythicPlayerController>(Controller); bRequiresCameraAim && PC && PC->GetLocalPlayer()) {
+        const float Range = ResolveIntentRange();
+        if (!PC->AbilityIntentComponent || !PC->AbilityIntentComponent->TryCaptureAimDirection(Range, Aim)) return false;
+        if (ResolvedIntent == EMythicAbilityIntent::Hostile) {
+            if (auto *Utility = PC->FindComponentByClass<UMythicCombatUtilityComponent>()) {
+                FVector LockedAim;
+                if (Utility->TryGetLockedAimDirection(Range, LockedAim)) Aim = LockedAim;
+            }
+        }
+    }
+    Intent.AimDirection = Aim;
+    return Intent.HasValidDirections();
+}
+
+bool UMythicGA_AbilityWindow::StartCast(uint32 Press, const FMythicAbilityIntentTargetData *RemoteIntent) {
+    if (!CanStart()) return false;
+    auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld());
+    if (!Clock) return false;
+    ResolveSnapshot();
+    ResolvedIntent = InitialIntent;
+    for (const auto &Override : IntentOverrides) if (HasAbilityFlag(Override.Key)) { ResolvedIntent = Override.Value; break; }
+    FMythicAbilityIntentTargetData Intent;
+    if (RemoteIntent) {
+        if (!RemoteIntent->HasValidDirections()) return false;
+        Intent = *RemoteIntent;
+    } else if (!CaptureIntent(Intent)) return false;
+
+    WindowAvatar = CurrentPawn();
+    if (!CheckTargetIncarnation(WindowAvatar.Get())) return false;
+    bCleaned = bEnding = bCommitted = bSequenceStarted = bLifecycleEnded = false;
+    ActivePress = Press;
+    StaminaPaid = 0.f;
+    ActivationId = FGuid::NewGuid();
+    ActivationAim = FVector(Intent.AimDirection).GetSafeNormal();
+    ActivationMovement = FVector(Intent.MovementDirection).GetSafeNormal2D();
+    ActivationFacing = WindowAvatar->GetActorForwardVector().GetSafeNormal2D();
+    Origin = WindowAvatar->GetActorLocation();
+    IntentTarget = {};
+    StartTime = GetWorld()->GetTimeSeconds();
     Visited.Reset();
     LootReceipts.Reset();
     CurrentReactions = {};
     bHasReactionLineage = true;
     MovementLineage = {};
     RemainingBudgets = Budgets;
-    ResolveSnapshot();
-    auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld());
-    if (!Clock || !Info || !CheckTargetIncarnation(WindowAvatar.Get())) { AbortCast(); return; }
+
     const auto Timeline = Clock->SkillActions();
     Schedule = Timeline;
-    Origin=WindowAvatar->GetActorLocation();
-    ActivationFacing=WindowAvatar->GetActorForwardVector().GetSafeNormal2D();
-    if (Info->IsLocallyControlled()) {
-        if (const auto* Pawn=Cast<APawn>(WindowAvatar.Get())) {
-            // Player activation runs after this frame's Enhanced Input callbacks. LastMovementInput
-            // would replay the prior frame on release, so only the pending human command is eligible.
-            if (Info->PlayerController.IsValid()) {
-                ActivationMovement=Pawn->GetPendingMovementInputVector().GetSafeNormal2D();
-                if (ActivationMovement.IsNearlyZero()) if (const auto* Navigation=Info->PlayerController->FindComponentByClass<UMythicNavigationComponent>())
-                    Navigation->TryGetCurrentCommandDirection(Pawn,ActivationMovement);
-            }
-            else if (const auto* Character=Cast<ACharacter>(Pawn)) ActivationMovement=Character->GetCharacterMovement()->GetCurrentAcceleration().GetSafeNormal2D();
-        }
-        if (auto* PC=Cast<AMythicPlayerController>(Info->PlayerController.Get()); bRequiresCameraAim && PC && PC->GetLocalPlayer()) {
-            const float Range = ResolveIntentRange();
-            if (!PC->AbilityIntentComponent || !PC->AbilityIntentComponent->TryCaptureAimDirection(Range,ActivationAim)) {
-                EndAbility(Handle,Info,Activation,true,true); return;
-            }
-            // A lock nominates only hostile intent and must still fit the current camera policy and fresh LOS.
-            // Ground/self/movement intent remains unchanged; authority independently resolves the transmitted ray.
-            EMythicAbilityIntent AimIntent=InitialIntent;
-            for (const auto& Override:IntentOverrides) if (HasAbilityFlag(Override.Key)) { AimIntent=Override.Value; break; }
-            if (AimIntent==EMythicAbilityIntent::Hostile) if (auto* Utility=PC->FindComponentByClass<UMythicCombatUtilityComponent>()) {
-                FVector LockedAim;
-                if (Utility->TryGetLockedAimDirection(Range,LockedAim)) ActivationAim=LockedAim;
-            }
-        } else ActivationAim=GetAimDirection(); // Authority AI and isolated headless fixtures have no local camera.
+    const bool bServer = IsAuthority();
+    if (!bServer) GetSkillComponent()->ServerPressSkill(Slot, Binding, Press, 0, Intent);
+    if ((bServer && !ResolveIntent()) || !Timeline->Start(*this)) {
+        if (ActivePress == Press) InterruptInput();
+    } else if (IsActive() && ActivePress == Press) {
+        GetSkillComponent()->OnSkillsChanged.Broadcast();
     }
-    auto* ASC=Info->AbilitySystemComponent.Get();
-    if (!CanWindUp(ASC)) {
-        AbortCast();
-        return;
-    }
-    const FGuid Starting = ActivationId;
-    if (!Info->IsNetAuthority()) {
-        FScopedPredictionWindow Prediction(ASC,true);
-        auto* Aim=new FMythicAbilityIntentTargetData();
-        Aim->AimDirection=ActivationAim; Aim->MovementDirection=ActivationMovement;
-        FGameplayAbilityTargetDataHandle Data; Data.Add(Aim);
-        ASC->CallServerSetReplicatedTargetData(Handle,Activation.GetActivationPredictionKey(),Data,FGameplayTag(),ASC->ScopedPredictionKey);
-        if (!Timeline->Start(*this, false) && Starting == ActivationId) AbortCast();
-        return;
-    }
-    const bool bAwaitAim = !Info->IsLocallyControlled() && Info->PlayerController.IsValid();
-    if ((!bAwaitAim && !ResolveIntent()) || !Timeline->Start(*this, bAwaitAim)) {
-        if (Starting == ActivationId) AbortCast();
-        return;
-    }
-    if (bAwaitAim && Starting == ActivationId && IsAwaitingCommit()) {
-        AimDataListener = ASC->AbilityTargetDataSetDelegate(Handle, Activation.GetActivationPredictionKey())
-            .AddUObject(this, &ThisClass::ReceiveAimData);
-        ASC->CallReplicatedTargetDataDelegatesIfSet(Handle, Activation.GetActivationPredictionKey());
-    }
-}
-void UMythicGA_AbilityWindow::AbortCast() {
-    if (!bCleaned && !bEnding) EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, true);
+    return true;
 }
 
-void UMythicGA_AbilityWindow::ReceiveAimData(const FGameplayAbilityTargetDataHandle& Data,FGameplayTag) {
-    if (!AimDataListener.IsValid() || !IsAwaitingCommit() || !CurrentActorInfo || !CurrentActorInfo->IsNetAuthority()) return;
-    auto* ASC=GetAbilitySystemComponentFromActorInfo();
-    ASC->AbilityTargetDataSetDelegate(CurrentSpecHandle,CurrentActivationInfo.GetActivationPredictionKey()).Remove(AimDataListener); AimDataListener.Reset();
-    FVector Aim=FVector::ZeroVector,MoveIntent=FVector::ZeroVector; bool bValid=false;
-    if (Data.Num()==1 && Data.Get(0) && Data.Get(0)->GetScriptStruct()==FMythicAbilityIntentTargetData::StaticStruct()) {
-        const auto* Intent=static_cast<const FMythicAbilityIntentTargetData*>(Data.Get(0));
-        bValid=Intent->HasValidDirections(); Aim=Intent->AimDirection; MoveIntent=Intent->MovementDirection;
-    }
-    ASC->ConsumeClientReplicatedTargetData(CurrentSpecHandle,CurrentActivationInfo.GetActivationPredictionKey());
-    if (!bValid) { AbortCast(); return; }
-    ActivationAim = Aim.GetSafeNormal();
-    ActivationMovement = MoveIntent.GetSafeNormal2D();
-    const auto Serial = ActivationId;
-    const auto Timeline = Schedule.Pin();
-    if ((!Timeline || !ResolveIntent() || !Timeline->Confirm(*this)) && Serial == ActivationId) AbortCast();
+void UMythicGA_AbilityWindow::InterruptInput() {
+    if (!IsActive() || bEnding) return;
+    if (!IsAuthority()) GetSkillComponent()->ServerCancelSkill(Slot, Binding, ActivePress);
+    AbortCast();
 }
+
+void UMythicGA_AbilityWindow::AbortCast() {
+    if (!bCleaned && !bEnding) FinishCast(true);
+}
+
 void UMythicGA_AbilityWindow::BeginPredictedSequence() {
-    if (bCleaned || bEnding || !CurrentActorInfo || CurrentActorInfo->IsNetAuthority() || !CurrentActorInfo->IsLocallyControlled()) return;
-    ArmRecast();
+    if (bCleaned || bEnding || IsAuthority() || !CurrentPawn() || !CurrentPawn()->IsLocallyControlled()) return;
     StartTime = GetWorld()->GetTimeSeconds();
-    TGuardValue<bool> Prediction(bPredictingMotion,true); OnPredictedWindowStarted();
+    TGuardValue<bool> Prediction(bPredictingMotion, true);
+    OnPredictedWindowStarted();
 }
+
 void UMythicGA_AbilityWindow::BeginAuthorityWindow() {
-    const auto Handle = CurrentSpecHandle;
-    const auto *Info = CurrentActorInfo;
-    const auto Activation = CurrentActivationInfo;
     const FGuid Releasing = ActivationId;
     TGuardValue<int32> NativeCallbacks(UtilityCallbackDepth, UtilityCallbackDepth + 1);
     auto *Skills = GetSkillComponent();
     auto *Definition = GetSkillDefinition();
-    if (!Skills || !Skills->IsReady() || !Skills->OwnsGrantedSpec(Definition, Handle) || !CheckWindupTarget() || !CaptureActionSource()
+    if (!IsEquipped() || !CheckWindupTarget() || !CaptureActionSource()
         || !ValidateAbilityIntent() || !ValidatePreparedUtilityEscapes()) {
         if (Releasing == ActivationId) AbortCast();
         return;
     }
     // Blueprint validation can cancel, unequip or replace the avatar.
     if (!IsAwaitingCommit() || Releasing != ActivationId) return;
-    auto *System = Info ? Info->AbilitySystemComponent.Get() : nullptr;
-    auto *Life = UMythicLifeComponent::FindHealthComponent(WindowAvatar.Get());
-    if (!Life || !CanWindUp(System) || !Info->IsNetAuthority() || WindowAvatar.Get() != GetAvatarActorFromActorInfo()
-        || !CheckTargetIncarnation(WindowAvatar.Get()) || !Skills->OwnsGrantedSpec(Definition, Handle)
-        || !System->FindAbilitySpecFromHandle(Handle) || GetCostGameplayEffect()) {
+    auto *System = SourceSystem();
+    FMythicAbilityPayment Price;
+    if (!System || !IsAuthority() || WindowAvatar.Get() != CurrentPawn() || !CheckTargetIncarnation(WindowAvatar.Get())
+        || !IsEquipped() || !MeetsRequirements(*System) || !QuoteCosts(Price) || !Price.Life) {
         AbortCast();
         return;
     }
 
     const float Seconds = ResolveCooldownSeconds(Definition->CooldownSeconds, System);
     {
-        UMythicLifeComponent::FScopedSkillPayment Payment(*Life);
-        if (!Skills->TryReleaseSkill(Definition, Seconds, [&] { return TryPayCosts(Handle, Info, Activation); })) {
+        UMythicLifeComponent::FScopedSkillPayment Payment(*Price.Life);
+        if (!Skills->TryReleaseSkill(Definition, Seconds, [&] { return Price.Pay(StaminaPaid); })) {
             AbortCast();
             return;
         }
     }
     if (!IsAwaitingCommit() || Releasing != ActivationId) return;
     bCommitted = true;
-    System->NotifyAbilityCommit(this);
-    if (!IsWindowAuthority() || Releasing != ActivationId) return;
+    if (!IsWindowAuthority()) { AbortCast(); return; }
     Skills->RecordSkillUse(Definition);
     PublishLifecycleEvent(GAS_EVENT_SKILL_BEGIN);
     if (bCleaned || bEnding) return;
-    ArmRecast();
     if (bListenForLootCredits) if (auto* Loot=UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld()))
         LootListener=Loot->OnAbilityLootCredit.AddUObject(this,&ThisClass::HandleLootCredit);
     if (CastCue.IsValid()) PlayAbilityCue(CastCue,Origin,false,nullptr);
@@ -376,7 +439,7 @@ void UMythicGA_AbilityWindow::BeginAuthorityWindow() {
 void UMythicGA_AbilityWindow::BeginSequence() { if (IsWindowAuthority() && !bEnding && !bSequenceStarted) { bSequenceStarted=true; StartTime=GetWorld()->GetTimeSeconds(); OnWindowStarted(); } }
 void UMythicGA_AbilityWindow::PublishLifecycleEvent(FGameplayTag EventTag) {
     if (!IsWindowAuthority()) return;
-    auto* ASC=GetAbilitySystemComponentFromActorInfo();
+    auto* ASC=SourceSystem();
     FMythicAbilityQuery Query=LifecycleTargetQuery; Query.bParty=false; Query.MaxTargets=1;
     const FVector CasterLocation=WindowAvatar->GetActorLocation();
     FMythicAbilityRecipient Focus = IntentTarget;
@@ -389,9 +452,9 @@ void UMythicGA_AbilityWindow::PublishLifecycleEvent(FGameplayTag EventTag) {
     FGameplayEventData Event;
     Event.EventTag = EventTag;
     Event.Instigator = WindowAvatar.Get();
-    Event.ContextHandle = MakeEffectContext(CurrentSpecHandle, CurrentActorInfo);
+    Event.ContextHandle = MakeEffectContext();
     Event.InstigatorTags = Classification;
-    Event.InstigatorTags.AppendTags(GetAssetTags());
+    Event.InstigatorTags.AddTag(GAS_ABILITY_TYPE_SKILL);
     AActor *Body;
     FVector Point;
     if (ResolveRecipient(Focus, Body, Point)) {
@@ -410,21 +473,12 @@ void UMythicGA_AbilityWindow::PublishLifecycleEvent(FGameplayTag EventTag) {
     }
     ASC->HandleGameplayEvent(EventTag, &Event);
 }
-void UMythicGA_AbilityWindow::ArmRecast() {
-    if (!bAcceptRecast || bCleaned || bEnding) return;
-    auto* Wait=UAbilityTask_WaitInputPress::WaitInputPress(this,false);
-    Wait->OnPress.AddDynamic(this,&ThisClass::HandleRecast); Wait->ReadyForActivation();
-}
-void UMythicGA_AbilityWindow::HandleRecast(float) {
-    if (IsWindowAuthority() && !bEnding) DispatchSignal(TEXT("Recast"),{});
-    if (!bEnding && !bCleaned) ArmRecast();
-}
 bool UMythicGA_AbilityWindow::ScheduleSignal(FName Name, float Delay) {
     const auto Timeline = Schedule.Pin();
     if (!Timeline || !IsWindowAuthority() || bEnding || Name.IsNone()) return false;
-    const int32 Slot = DeferredSignals.Add(FDeferredSignal{Name, CaptureSignalLineage()});
-    if (Timeline->Notify(*this, Delay, Slot + 1)) return true;
-    DeferredSignals.RemoveAt(Slot);
+    const int32 SignalIndex = DeferredSignals.Add(FDeferredSignal{Name, CaptureSignalLineage()});
+    if (Timeline->Notify(*this, Delay, SignalIndex + 1)) return true;
+    DeferredSignals.RemoveAt(SignalIndex);
     return false;
 }
 
@@ -485,10 +539,10 @@ void UMythicGA_AbilityWindow::AdvanceMotion() {
 }
 
 void UMythicGA_AbilityWindow::DeliverStep(int32 Token) {
-    const int32 Slot = Token - 1;
-    if (!DeferredSignals.IsValidIndex(Slot)) return;
-    auto Deferred = MoveTemp(DeferredSignals[Slot]);
-    DeferredSignals.RemoveAt(Slot);
+    const int32 SignalIndex = Token - 1;
+    if (!DeferredSignals.IsValidIndex(SignalIndex)) return;
+    auto Deferred = MoveTemp(DeferredSignals[SignalIndex]);
+    DeferredSignals.RemoveAt(SignalIndex);
     DispatchSignal(Deferred.Name, MoveTemp(Deferred.Context));
 }
 
@@ -673,7 +727,7 @@ TArray<FMythicAbilityRecipient> UMythicGA_AbilityWindow::QueryAbilityRecipients(
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_QueryAbilityTargets);
     TArray<FMythicAbilityRecipient> Result;
     AActor *Avatar = WindowAvatar.Get();
-    if (!CurrentActorInfo || !CurrentActorInfo->IsNetAuthority() || !Avatar || QueryOrigin.ContainsNaN() || Direction.ContainsNaN()
+    if (!IsAuthority() || !Avatar || QueryOrigin.ContainsNaN() || Direction.ContainsNaN()
         || !FMath::IsFinite(Query.Radius) || Query.Radius <= 0 || !FMath::IsFinite(Query.AngleDegrees) || Query.MaxTargets < 0) return Result;
     const auto &Bounds = GetDefault<UMythicCombatSettings>()->AbilityQueries;
     if (!Bounds.InReach(Origin, QueryOrigin)) return Result;
@@ -770,36 +824,12 @@ TArray<AActor*> UMythicGA_AbilityWindow::QueryAbilityTargets(FMythicAbilityQuery
     }
     return Result;
 }
-void UMythicGA_AbilityWindow::ApplyAbilityPayload(AActor *Target, FName Row, float Scalar) {
-    const auto *Payload = Payloads.Find(Row);
-    const auto &Bounds = GetDefault<UMythicCombatSettings>()->AbilityQueries;
-    if (!IsWindowAuthority() || !bHasReactionLineage || !Payload || !IsValidAbilityTarget(Target, false, false)
-        || !FMath::IsFinite(Scalar) || Scalar < 0.f || !Bounds.InReach(Origin, Target->GetActorLocation())) return;
-    FMythicHarmScope Harm(*this, WindowAvatar.Get());
-    const FGuid Serial = ActivationId;
-    FGameplayEffectContextHandle Source;
-    if (Payload->Damage.DamageCalculationEffect && Payload->Damage.DamageApplicationEffect && Scalar > 0.f) {
-        auto Spec = MakeDamageContainerSpec(Payload->Damage);
-        Source = Spec.EffectContextHandle;
-        auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Source);
-        if (!Context) return;
-        Context->SetBonusDamageMultiplier(Scalar);
-        AddTargetsToDamageContainerSpec(Spec, {}, TArray<AActor *>{Target});
-        ApplyDamageContainerSpec(Spec);
-    }
-    if (Serial != ActivationId || !IsWindowAuthority() || !Payload->Status.IsValid() || !IsValidAbilityTarget(Target, false, false)) return;
-    if (!Source.IsValid()) Source = MakeEffectContext(CurrentSpecHandle, CurrentActorInfo);
-    FHitResult Hit;
-    Hit.HitObjectHandle = FActorInstanceHandle(Target);
-    ApplyStatus(TArray<FHitResult>{Hit}, WindowAvatar.Get(), Payload->Status, FMath::Clamp(Payload->Chance, 0.f, 1.f),
-        Payload->StatusDuration, Source);
-}
 FMythicAbilityHealResult UMythicGA_AbilityWindow::ApplyAbilityHeal(AActor* Target,float Amount) {
     if (!IsWindowAuthority() || !HealingEffect || !IsValidAbilityTarget(Target, true, false)
         || !FMath::IsFinite(Amount) || Amount <= 0.f) return {};
     auto *TargetASC = AbilityASC(Target);
     const auto Serial = ActivationId;
-    auto Spec = MakeOutgoingGameplayEffectSpec(HealingEffect, GetAbilityLevel());
+    auto Spec = MakeEffect(HealingEffect);
     if (!IsValid(TargetASC) || !Spec.IsValid() || !IsWindowAuthority() || ActivationId != Serial
         || !IsValid(Target) || AbilityASC(Target) != TargetASC || !IsValidAbilityTarget(Target, true, false)) return {};
     Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Amount);
@@ -962,7 +992,7 @@ bool UMythicGA_AbilityWindow::TryModifyAbilityLootCredit(FGuid Receipt,float Sca
 FActiveGameplayEffectHandle UMythicGA_AbilityWindow::ApplyTrackedAbilityEffect(AActor* Target,TSubclassOf<UGameplayEffect> Effect,float EffectDuration,FName RemovedSignal) {
     if (!IsWindowAuthority() || !Effect || !FMath::IsFinite(EffectDuration) || EffectDuration <= 0.f
         || !(IsValidAbilityTarget(Target, true, false) || IsValidAbilityTarget(Target, false, false))) return {};
-    auto* ASC=AbilityASC(Target); auto Spec=MakeOutgoingGameplayEffectSpec(Effect,GetAbilityLevel()); if (!Spec.IsValid()) return {};
+    auto* ASC=AbilityASC(Target); auto Spec=MakeEffect(Effect); if (!Spec.IsValid()) return {};
     Spec.Data->SetDuration(EffectDuration,true); const auto Handle=ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
     if (Handle.IsValid()) {
         Effects.Add({ASC,Handle}); const FGuid Serial=ActivationId; const auto Lineage=CaptureSignalLineage();
@@ -974,9 +1004,9 @@ FActiveGameplayEffectHandle UMythicGA_AbilityWindow::ApplyTrackedAbilityEffect(A
 }
 void UMythicGA_AbilityWindow::PlayAbilityCue(FGameplayTag Tag,FVector Location,bool bPersistent,AActor* Target) {
     if (!IsWindowAuthority() || !Tag.IsValid() || Location.ContainsNaN()) return;
-    auto* ASC=Cast<UMythicAbilitySystemComponent>(Target ? AbilityASC(Target) : GetAbilitySystemComponentFromActorInfo()); if (!ASC) return;
+    auto* ASC=Cast<UMythicAbilitySystemComponent>(Target ? AbilityASC(Target) : SourceSystem()); if (!ASC) return;
     FGameplayCueParameters Params; Params.Location=Location; Params.Normal=GetAimDirection(); Params.Instigator=WindowAvatar.Get(); Params.EffectCauser=Target ? Target : WindowAvatar.Get(); Params.SourceObject=GetSkillDefinition();
-    Params.EffectContext=MakeEffectContext(CurrentSpecHandle,CurrentActorInfo);
+    Params.EffectContext=MakeEffectContext();
     if (bPersistent) {
         if (Cues.ContainsByPredicate([ASC,Tag](const auto& Cue){ return Cue.ASC==ASC && Cue.Tag==Tag; })) return;
         const int32 Id=ASC->AddAbilityGameplayCue(Tag,Params);
@@ -1005,7 +1035,7 @@ bool UMythicGA_AbilityWindow::StartAbilityPathMovement(const TArray<FVector> &Po
     MovementLineage = CaptureSignalLineage();
     if (!StartNextMovementSegment()) return false;
     if (IsWindowAuthority()) {
-        if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) {
+        if (auto *ASC = Cast<UMythicAbilitySystemComponent>(SourceSystem())) {
             ASC->OnAbilityMovementStarted.Broadcast({this, Start, GetStaminaPaid()});
         }
     }
@@ -1044,7 +1074,7 @@ void UMythicGA_AbilityWindow::HandleMovementFinished() {
     Signal.Actor = WindowAvatar.Get();
     Signal.Location = End;
     const FName Finished = MovementSignal;
-    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo())) {
+    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(SourceSystem())) {
         ASC->OnAbilityMovementEnded.Broadcast(this, End);
     }
     if (IsWindowAuthority() && !bEnding) DispatchSignal(Finished, Signal);
@@ -1052,11 +1082,11 @@ void UMythicGA_AbilityWindow::HandleMovementFinished() {
 void UMythicGA_AbilityWindow::EndAbilityWindow(EMythicAbilityWindowEnd Reason) {
     if (!IsWindowAuthority() || bEnding) return;
     bEnding=true; OnWindowEnding(Reason);
-    EndAbility(CurrentSpecHandle,CurrentActorInfo,CurrentActivationInfo,true,Reason==EMythicAbilityWindowEnd::Cancelled || Reason==EMythicAbilityWindowEnd::AvatarLost || Reason==EMythicAbilityWindowEnd::Invalidated);
+    FinishCast(Reason==EMythicAbilityWindowEnd::Cancelled || Reason==EMythicAbilityWindowEnd::AvatarLost || Reason==EMythicAbilityWindowEnd::Invalidated);
 }
 void UMythicGA_AbilityWindow::RemoveAbilityCue(FGameplayTag Tag,AActor* Target) {
     if (!IsWindowAuthority() || !Tag.IsValid()) return;
-    auto* ASC=Target ? AbilityASC(Target) : GetAbilitySystemComponentFromActorInfo();
+    auto* ASC=Target ? AbilityASC(Target) : SourceSystem();
     const int32 Index=Cues.IndexOfByPredicate([ASC,Tag](const FCue& Cue) { return Cue.ASC==ASC && Cue.Tag==Tag; });
     if (Index==INDEX_NONE) return;
     const FCue Removed=Cues[Index]; Cues.RemoveAt(Index);
@@ -1067,17 +1097,13 @@ void UMythicGA_AbilityWindow::CleanupWindow() {
     if (const auto Timeline = Schedule.Pin()) Timeline->Stop(*this);
     Schedule.Reset();
     DeferredSignals.Reset();
-    if (PendingUtilityMovement.IsSet()) FinishUtilityMovement(WindowAvatar.IsValid() && WindowAvatar.Get()==GetAvatarActorFromActorInfo()
+    if (PendingUtilityMovement.IsSet()) FinishUtilityMovement(WindowAvatar.IsValid() && WindowAvatar.Get()==CurrentPawn()
         && CheckTargetIncarnation(WindowAvatar.Get()) ? EMythicAbilityMovementOutcome::Cancelled : EMythicAbilityMovementOutcome::AvatarLost);
-    UAbilitySystemComponent* OwnerASC=CurrentActorInfo ? CurrentActorInfo->AbilitySystemComponent.Get() : nullptr;
+    UAbilitySystemComponent* OwnerASC=SourceSystem();
     ActionGroups.Reset(); ActionSources.Reset();
     StatusReservations.Reset();
     PreparedUtilityEscapes.Reset();
     SuccessfulUtilityRemovals.Reset(); ActivePoseRemnants.Reset();
-    if (auto* ASC=OwnerASC; ASC && AimDataListener.IsValid()) {
-        ASC->AbilityTargetDataSetDelegate(CurrentSpecHandle,CurrentActivationInfo.GetActivationPredictionKey()).Remove(AimDataListener); AimDataListener.Reset();
-        ASC->ConsumeClientReplicatedTargetData(CurrentSpecHandle,CurrentActivationInfo.GetActivationPredictionKey());
-    }
     if (GetWorld()) {
         if (auto* Loot=GetWorld()->GetSubsystem<UMythicLootManagerSubsystem>()) Loot->OnAbilityLootCredit.Remove(LootListener);
     }
@@ -1102,7 +1128,7 @@ void UMythicGA_AbilityWindow::CleanupWindow() {
     MovementLineage = {};
     CurrentOutgoingContext={}; CurrentLootCredit=nullptr; CurrentLootBonus=nullptr;
 }
-void UMythicGA_AbilityWindow::EndAbility(FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* Info,FGameplayAbilityActivationInfo Activation,bool Replicate,bool Cancelled) {
+void UMythicGA_AbilityWindow::FinishCast(bool Cancelled) {
     if (bCleaned) return;
     if (!bEnding) { bEnding=true; if (IsWindowAuthority()) OnWindowEnding(Cancelled ? EMythicAbilityWindowEnd::Cancelled : EMythicAbilityWindowEnd::Completed); }
     if (bCleaned) return;
@@ -1111,10 +1137,19 @@ void UMythicGA_AbilityWindow::EndAbility(FGameplayAbilitySpecHandle Handle,const
         if (bCleaned) return;
     }
     if (Cancelled || PendingUtilityMovement.IsSet()) {
-        if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponentFromActorInfo()))
+        if (auto* ASC=Cast<UMythicAbilitySystemComponent>(SourceSystem()))
             for (const auto& Remnant:ActivePoseRemnants) ASC->PublishAbilityPoseRemnant(Remnant,true);
     }
+    auto *Skills = GetSkillComponent();
+    const auto Press = ActivePress;
+    TGuardValue<int32> Callback(UtilityCallbackDepth, UtilityCallbackDepth + 1);
     CleanupWindow();
-    UMythicGameplayAbility::EndAbility(Handle,Info,Activation,Replicate,Cancelled);
-    if (auto* Skills=GetSkillComponent()) Skills->OnSkillsChanged.Broadcast();
+    ActivePress = 0;
+    WindowAvatar.Reset();
+    if (Skills && Skills->GetOwner()) {
+        if (Skills->GetOwner()->HasAuthority() && Skills->GetOwner()->GetNetConnection()) {
+            Skills->ClientFinishSkill(Slot, Binding, Press, Cancelled);
+        }
+        Skills->OnSkillsChanged.Broadcast();
+    }
 }

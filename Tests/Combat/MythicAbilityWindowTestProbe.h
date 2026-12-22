@@ -1,4 +1,5 @@
 #pragma once
+#include "GameplayEffect.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
 #include "GAS/Abilities/MythicAbilityCost_Stamina.h"
 #include "MythicAbilityWindowTestProbe.generated.h"
@@ -14,7 +15,7 @@ public:
     bool bCancelDuringValidation=false;
 protected:
     virtual bool ValidateAbilityIntent_Implementation() override {
-        if (bCancelDuringValidation) EndAbility(CurrentSpecHandle,CurrentActorInfo,CurrentActivationInfo,true,true);
+        if (bCancelDuringValidation) AbortCast();
         return true;
     }
 };

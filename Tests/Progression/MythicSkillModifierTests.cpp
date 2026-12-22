@@ -1,6 +1,7 @@
 
 #include "Misc/AutomationTest.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
+#include "Tests/Combat/MythicAbilityWindowTestProbe.h"
 
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -77,7 +78,7 @@ bool BuildModifierFixture(FAutomationTestBase &Test, FMythicSkillModifierFixture
     }
 
     Out.Definition = NewObject<UMythicSkillDefinition>();
-    Out.Definition->Ability = UMythicGA_Skill::StaticClass();
+    Out.Definition->RuntimeAbility = UMythicAbilityWindowTestProbe::StaticClass();
     Out.Definition->Modifiers = Modifiers;
     RegisterAbilityTestDefinition(Out.Skills,Out.Definition);
 

@@ -18,6 +18,7 @@
 
 #include "Mythic.h"
 #include "MythicPlayerState.h"
+#include "Progression/Skills/MythicSkillComponent.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Progression/MythicStatLedgerComponent.h"
 #include "Player/MythicCharacter.h"
@@ -3695,8 +3696,12 @@ void AMythicPlayerController::SetupInputComponent() {
 void AMythicPlayerController::PostProcessInput(const float DeltaTime, const bool bGamePaused) {
     if (ControlsComponent) ControlsComponent->AdvanceInput(DeltaTime);
     if (AbilityIntentComponent) AbilityIntentComponent->AdvanceReticle(DeltaTime);
+    const bool bBlocked = IsGameplayAbilityInputBlocked();
+    if (auto *State = GetPlayerState<AMythicPlayerState>()) {
+        if (auto *Skills = State->GetSkillComponent()) Skills->ProcessSkillInput(bGamePaused || bBlocked);
+    }
     if (UMythicAbilitySystemComponent *MythicASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) {
-        MythicASC->SetAbilityInputSuppressed(IsGameplayAbilityInputBlocked());
+        MythicASC->SetAbilityInputSuppressed(bBlocked);
         MythicASC->ProcessAbilityInput(DeltaTime, bGamePaused);
     }
 

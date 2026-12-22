@@ -66,15 +66,14 @@ UMythicGA_AbilityWindow *Activate(FAutomationTestBase &Test, AMythicPlayerState 
         Action->bOneTargetPerShare = false;
         RegisterAbilityTestDefinition(Skills, Skill, true, Skill->bUseLegacyModifierProgression);
         Skills->ServerEquipSkill(0, Skill);
-        auto *Spec = FindAbilityTestSpec(ASC, Skill);
-        auto *Window = Spec ? Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance()) : nullptr;
+        auto *Window = Skills->GetWindow(0);
         if (!Test.TestNotNull(*Skill->GetName(), Window)) return nullptr;
         auto *Life = UMythicLifeComponent::FindHealthComponent(ASC->GetAvatarActor());
         if (!Test.TestNotNull(TEXT("The equipped player has a stamina record"), Life)) return nullptr;
         const float Capacity = Life->GetStaminaSample().Maximum;
         if (!Test.TestTrue(TEXT("The character can pay for the learned skill at full stamina"),
-            Life->AdjustStamina(Capacity) && Life->CanSpendStamina(Cost->AtLevel(Spec->Level)))) return nullptr;
-        if (!Test.TestTrue(*Skill->GetName(), TryActivateTestWindow(*ASC, Spec->Handle))) return nullptr;
+            Life->AdjustStamina(Capacity) && Life->CanSpendStamina(Cost->AtLevel(Skills->GetSkillLevel(Skill))))) return nullptr;
+        if (!Test.TestTrue(*Skill->GetName(), Skills->PressSkill(0))) return nullptr;
         if (Window->IsAwaitingCommit()) Player.GetWorld()->Tick(LEVELTICK_All, Window->WindupSeconds + UE_KINDA_SMALL_NUMBER);
         return Test.TestTrue(TEXT("The equipped cast commits after windup"), Window->IsWindowAuthority()) ? Window : nullptr;
     }

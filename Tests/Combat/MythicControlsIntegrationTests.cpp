@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Tests/Combat/MythicAbilityWindowTestProbe.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "GAS/MythicTags_GAS.h"
@@ -37,7 +38,7 @@ bool FMythicFourSkillGrantRestore::RunTest(const FString&) {
     TArray<TSoftObjectPtr<UMythicSkillDefinition>> Saved;
     for (int32 Index=0;Index<4;++Index) {
         auto* Definition=NewObject<UMythicSkillDefinition>(Instance);
-        Definition->Ability=UGameplayAbility::StaticClass(); Definition->Acquisition=EMythicAbilityAcquisition::RewardOnly;
+        Definition->RuntimeAbility = UMythicAbilityWindowTestProbe::StaticClass(); Definition->Acquisition=EMythicAbilityAcquisition::RewardOnly;
         RegisterAbilityTestDefinition(Skills,Definition,false);
         Skills->ServerEquipSkill(Index,Definition);
         TestNull(TEXT("an available socket does not grant reward ownership"),Skills->GetSkillInSlot(Index));
@@ -48,12 +49,12 @@ bool FMythicFourSkillGrantRestore::RunTest(const FString&) {
     const auto Verify=[&]() {
         for (int32 Index=0;Index<4;++Index) {
             TestTrue(TEXT("exact slot position retained"),Skills->GetSkillInSlot(Index)==Saved[Index].Get());
-            int32 Count=0;
-            for (const auto& Spec:ASC->GetActivatableAbilities()) if (!Spec.PendingRemove && Spec.SourceObject.Get()==Saved[Index].Get()) {
-                ++Count;
-                for (int32 Other=0;Other<4;++Other) TestEqual(TEXT("granted spec owns exactly its socket key"),Spec.GetDynamicSpecSourceTags().HasTagExact(Keys[Other]),Index==Other);
-            }
-            TestEqual(TEXT("exactly one granted spec per equipped definition"),Count,1);
+            const auto *Window = Skills->GetWindow(Index);
+            TestTrue(TEXT("the input addresses the equipped skill"), Window && Window->GetSkillDefinition() == Saved[Index].Get());
+            for (int32 Other = 0; Other < UE_ARRAY_COUNT(Keys); ++Other)
+                TestEqual(TEXT("only the matching key resolves the slot"), Skills->SlotForInput(Keys[Other]) == Index, Index == Other);
+            TestFalse(TEXT("equipping never grants a GAS ability"), ASC->GetActivatableAbilities().ContainsByPredicate(
+                [&](const FGameplayAbilitySpec &Spec) { return Spec.SourceObject.Get() == Saved[Index].Get(); }));
         }
     };
     Verify();

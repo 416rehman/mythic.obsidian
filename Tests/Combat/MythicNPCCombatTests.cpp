@@ -624,8 +624,7 @@ bool BeginEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture, co
     if (!Test.TestTrue(TEXT("Learn the catalogued ability"), Skill && Skill->RuntimeAbility.LoadSynchronous()
         && Skills->IsReady() && Skills->LearnSkill(Skill))) return false;
     Skills->ServerEquipSkill(0, Skill);
-    auto *Spec = FindAbilityTestSpec(ASC, Skill);
-    auto *Window = Spec ? Cast<UMythicGA_AbilityWindow>(Spec->GetPrimaryInstance()) : nullptr;
+    auto *Window = Skills->GetWindow(0);
     if (!Test.TestNotNull(TEXT("Equipping grants the live Blueprint"), Window)) return false;
 
     auto &Pose = Fixture.Manager->GetFragmentDataChecked<FTransformFragment>(Target.Entity).GetMutableTransform();
@@ -650,13 +649,13 @@ bool BeginEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture, co
     if (!Vitals || Window->WindupSeconds <= 0.f) return false;
     const float Before = Vitals->GetCurrentStamina();
     const auto Pending = [&] {
-        return TryActivateTestWindow(*ASC, Spec->Handle) && Spec->IsActive() && Window->IsAwaitingCommit()
+        return Skills->PressSkill(0) && Window->IsActive() && Window->IsAwaitingCommit()
             && Vitals->GetCurrentStamina() == Before && Skills->GetCooldownRemaining(Skill) <= 0.f;
     };
     if (!Test.TestTrue(TEXT("Windup reserves no stamina and starts no cooldown"), Pending())) return false;
     ASC->AddLooseGameplayTag(GAS_DEBUFF_STUNNED);
     ASC->RemoveLooseGameplayTag(GAS_DEBUFF_STUNNED);
-    if (!Test.TestTrue(TEXT("A brief stun cancels the windup for free"), !Spec->IsActive()
+    if (!Test.TestTrue(TEXT("A brief stun cancels the windup for free"), !Window->IsActive()
         && Vitals->GetCurrentStamina() == Before && Skills->GetCooldownRemaining(Skill) <= 0.f)) return false;
     if (!Test.TestTrue(TEXT("The same equipped skill can start again immediately"), Pending())) return false;
     const auto Focus = Window->GetWindowRecipient();

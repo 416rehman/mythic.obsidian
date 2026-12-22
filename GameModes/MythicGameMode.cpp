@@ -20,6 +20,7 @@
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "Player/MythicCharacter.h"
 #include "Player/MythicPlayerState.h"
+#include "Progression/Skills/MythicSkillComponent.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicSessionSettings.h"
@@ -132,9 +133,7 @@ void AMythicGameMode::Logout(AController *Exiting) {
         Parties->UnregisterController(Cast<AMythicPlayerController>(Exiting));
     if (HasAuthority() && Exiting) {
         if (auto *PS = Exiting->GetPlayerState<AMythicPlayerState>()) {
-            if (auto *ASC = Cast<UMythicAbilitySystemComponent>(PS->GetAbilitySystemComponent())) {
-                ASC->CancelAbilityWindows();
-            }
+            if (auto *Skills = PS->GetSkillComponent()) Skills->CancelWindows();
         }
     }
     ConsumeGuestChallenge(Exiting);

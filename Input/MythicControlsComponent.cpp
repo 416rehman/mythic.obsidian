@@ -19,6 +19,8 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Player/MythicPlayerController.h"
+#include "Player/MythicPlayerState.h"
+#include "Progression/Skills/MythicSkillComponent.h"
 #include "Player/MythicAbilityIntentComponent.h"
 #include "Input/MythicTraversalComponent.h"
 #include "Input/MythicCombatUtilityComponent.h"
@@ -251,6 +253,13 @@ void UMythicControlsComponent::DispatchPress(EMythicControl C) {
         PC->ServerCallMount();
         return;
     }
+    if (IsSkill(C)) {
+        if (auto *State = PC->GetPlayerState<AMythicPlayerState>()) {
+            HeldSkills = State->GetSkillComponent();
+            if (HeldSkills.IsValid()) HeldSkills->QueueSkill(UMythicSkillComponent::SlotForInput(GetAbilityInputTag(C)));
+        }
+        return;
+    }
     if (auto *ASC = AbilitySystem()) {
         if (C == EMythicControl::Primary) {
             DispatchPrimaryAttack(*ASC);
@@ -376,6 +385,10 @@ void UMythicControlsComponent::DispatchRelease(EMythicControl C,bool bCanceled) 
         return;
     }
     const auto Tag=GetAbilityInputTag(C);
+    if (IsSkill(C)) {
+        if (auto *Skills = HeldSkills.Get()) Skills->ReleaseSkill(UMythicSkillComponent::SlotForInput(Tag), bCanceled);
+        return;
+    }
     if (Tag.IsValid()) {
         TWeakObjectPtr<UMythicAbilitySystemComponent> Captured;
         HeldAbilitySystems.RemoveAndCopyValue(C,Captured);

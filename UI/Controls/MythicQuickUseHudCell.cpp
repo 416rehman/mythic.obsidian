@@ -4,9 +4,7 @@
 #include "Components/Image.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
-#include "Components/SizeBox.h"
 #include "Components/VerticalBox.h"
-#include "Components/VerticalBoxSlot.h"
 #include "Engine/AssetManager.h"
 #include "Engine/StreamableManager.h"
 #include "Engine/Texture2D.h"
@@ -21,20 +19,15 @@ void UMythicQuickUseHudCell::InitializePurpose(bool bInHealing) { bHealing=bInHe
 void UMythicQuickUseHudCell::Build() {
     if (!WidgetTree || Icon) return;
     auto* Column=WidgetTree->ConstructWidget<UVerticalBox>(); WidgetTree->RootWidget=Column;
-    auto* Well=WidgetTree->ConstructWidget<USizeBox>(); Well->SetWidthOverride(52); Well->SetHeightOverride(52);
-    Column->AddChildToVerticalBox(Well)->SetHorizontalAlignment(HAlign_Center);
-    auto* Layers=WidgetTree->ConstructWidget<UOverlay>(); Well->AddChild(Layers);
-    auto* Plate=WidgetTree->ConstructWidget<UImage>(); Plate->SetBrush(FMythicUIStyle::MakeSlotBrush()); Layers->AddChildToOverlay(Plate);
-    Icon=WidgetTree->ConstructWidget<UImage>(); Icon->SetDesiredSizeOverride({40,40});
-    auto* IconSlot=Layers->AddChildToOverlay(Icon); IconSlot->SetHorizontalAlignment(HAlign_Center); IconSlot->SetVerticalAlignment(VAlign_Center);
-    Empty=FMythicUIStyle::MakeText(this,EMythicTextRole::Subtle);
-    auto Font=Empty->GetFont(); Font.Size=11; Empty->SetFont(Font);
-    auto* EmptySlot=Layers->AddChildToOverlay(Empty); EmptySlot->SetHorizontalAlignment(HAlign_Center); EmptySlot->SetVerticalAlignment(VAlign_Center);
-    Count=FMythicUIStyle::MakeText(this,EMythicTextRole::Body); Font=Count->GetFont(); Font.Size=14; Count->SetFont(Font);
-    auto* CountSlot=Layers->AddChildToOverlay(Count); CountSlot->SetHorizontalAlignment(HAlign_Right); CountSlot->SetVerticalAlignment(VAlign_Bottom); CountSlot->SetPadding(FMargin(0,0,4,1));
-    Glyph=WidgetTree->ConstructWidget<UMythicControlGlyph>(); Glyph->GlyphHeight=22;
-    auto* GlyphSlot=Column->AddChildToVerticalBox(Glyph); GlyphSlot->SetHorizontalAlignment(HAlign_Center); GlyphSlot->SetPadding(FMargin(0,2,0,0));
-    Icon->SetVisibility(ESlateVisibility::Collapsed); SetVisibility(ESlateVisibility::HitTestInvisible);
+    const auto Well = FMythicUIStyle::MakeHudSlot(*WidgetTree, *Column, FMythicUIStyle::MakeSlotBrush());
+    Icon = Well.Icon;
+    Glyph = Well.Glyph;
+    Empty = FMythicUIStyle::MakeText(this, EMythicTextRole::Body);
+    Empty->SetColorAndOpacity(FSlateColor(FMythicUIStyle::Get().Ink));
+    auto* EmptySlot=Well.Layers->AddChildToOverlay(Empty); EmptySlot->SetHorizontalAlignment(HAlign_Center); EmptySlot->SetVerticalAlignment(VAlign_Center);
+    Count=FMythicUIStyle::MakeText(this,EMythicTextRole::Body); auto Font=Count->GetFont(); Font.Size=14; Count->SetFont(Font);
+    auto* CountSlot=Well.Layers->AddChildToOverlay(Count); CountSlot->SetHorizontalAlignment(HAlign_Right); CountSlot->SetVerticalAlignment(VAlign_Bottom); CountSlot->SetPadding(FMargin(0,0,4,1));
+    SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 void UMythicQuickUseHudCell::NativeConstruct() {
     Super::NativeConstruct(); bConstructed=true; Build();

@@ -99,7 +99,7 @@ public:
     int32 DashStartedCount = 0;
     int32 DashEndedCount = 0;
     float LastDashCost = 0.f;
-    TWeakObjectPtr<UMythicGA_Skill> LastDashSkill;
+    TWeakObjectPtr<UObject> LastDashSkill;
     FVector LastDashStart = FVector::ZeroVector;
     FVector LastDashEnd = FVector::ZeroVector;
     int32 GuardEndedCount = 0;
@@ -133,7 +133,7 @@ protected:
         Super::NotifyRuneStillBegan();
     }
 
-    virtual void NotifyRuneSkillDashStarted(UMythicGA_Skill *Skill, const FVector &StartLocation) override {
+    virtual void NotifyRuneSkillDashStarted(UObject *Skill, const FVector &StartLocation) override {
         DashStartedCount++;
         LastDashSkill = Skill;
         LastDashStart = StartLocation;
@@ -141,7 +141,7 @@ protected:
         Super::NotifyRuneSkillDashStarted(Skill, StartLocation);
     }
 
-    virtual void NotifyRuneSkillDashEnded(UMythicGA_Skill *Skill, const FVector &EndLocation) override {
+    virtual void NotifyRuneSkillDashEnded(UObject *Skill, const FVector &EndLocation) override {
         DashEndedCount++;
         LastDashSkill = Skill;
         LastDashEnd = EndLocation;

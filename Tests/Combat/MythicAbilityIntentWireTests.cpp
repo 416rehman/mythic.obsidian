@@ -1,6 +1,6 @@
 #include "Misc/AutomationTest.h"
 #if WITH_DEV_AUTOMATION_TESTS
-#include "GAS/Abilities/MythicAbilityIntentTargetData.h"
+#include "Progression/Skills/MythicSkillComponent.h"
 #include "Serialization/BitReader.h"
 #include "Serialization/BitWriter.h"
 #include "HAL/IConsoleManager.h"
@@ -53,25 +53,16 @@ bool FMythicAbilityIntentWireTest::RunTest(const FString&) {
     }
     TestTrue(TEXT("truncated direction payload sets archive error"),Truncated.IsError());
     TestFalse(TEXT("truncated direction payload cannot be accepted"),bRead);
-    // Exercise GAS's derived-struct cache and target-data handle transport as well.
-    // Iris uses reflected fields instead; authority always validates the decoded struct.
-    const auto HandleRoundTrip=[this](bool bValid) {
-        FGameplayAbilityTargetDataHandle Source,LoadedHandle;
-        auto* Intent=new FMythicAbilityIntentTargetData();
-        Intent->AimDirection=bValid ? FVector::ForwardVector : FVector(0.5,0,0);
-        Intent->MovementDirection=FVector::RightVector; Source.Add(Intent);
-        FBitWriter HandleWriter(1024,true); bool bHandleSaved=false;
-        Source.NetSerialize(HandleWriter,nullptr,bHandleSaved);
-        TestFalse(TEXT("bounded GAS handle writes without archive failure"),HandleWriter.IsError());
-        FBitReader HandleReader(HandleWriter.GetData(),HandleWriter.GetNumBits()); bool bHandleRead=false;
-        LoadedHandle.NetSerialize(HandleReader,nullptr,bHandleRead);
-        if (!TestTrue(TEXT("GAS restores exactly one typed intent"),!HandleReader.IsError() && LoadedHandle.Num()==1
-            && LoadedHandle.Get(0) && LoadedHandle.Get(0)->GetScriptStruct()==FMythicAbilityIntentTargetData::StaticStruct())) return;
-        const auto* Decoded=static_cast<const FMythicAbilityIntentTargetData*>(LoadedHandle.Get(0));
-        TestEqual(TEXT("authority validation rejects malformed directions even when GAS accepts its handle"),Decoded->HasValidDirections(),bValid);
-        TestTrue(TEXT("lateral movement survives the GAS handle"),FVector(Decoded->MovementDirection).Equals(FVector::RightVector,0.0001));
-    };
-    HandleRoundTrip(true); HandleRoundTrip(false);
+    const UFunction *Press = UMythicSkillComponent::StaticClass()->FindFunctionByName(TEXT("ServerPressSkill"));
+    if (!TestNotNull(TEXT("skill input has a server request"), Press)) return false;
+    const auto *Intent = FindFProperty<FStructProperty>(Press, TEXT("Intent"));
+    TestTrue(TEXT("the server receives the two directions as part of the press"),
+        Press->HasAllFunctionFlags(FUNC_NetServer | FUNC_NetReliable)
+        && Intent && Intent->Struct == FMythicAbilityIntentTargetData::StaticStruct());
+    for (TFieldIterator<FProperty> It(Press); It; ++It) {
+        TestTrue(TEXT("no target, position or effect can be sent with a press"),
+            *It == Intent || It->IsA<FUInt32Property>() || It->IsA<FByteProperty>());
+    }
     return true;
 }
 #endif

@@ -14,7 +14,6 @@ class AMythicCharacter;
 class AMythicPlayerController;
 class APlayerController;
 class UGameplayEffect;
-class UMythicGA_Skill;
 class UMythicLifeComponent;
 enum class EMythicMovementGrace : uint8;
 class UMythicLootManagerSubsystem;
@@ -107,10 +106,10 @@ public:
 
     /** Movement began at StartLocation. Skill is empty for a built-in action. GetSkillStaminaCost reads its payment here. */
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
-    void OnRuneSkillDashStarted(UMythicGA_Skill *Skill, FVector StartLocation);
+    void OnRuneSkillDashStarted(UObject *Skill, FVector StartLocation);
 
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
-    void OnRuneSkillDashEnded(UMythicGA_Skill *Skill, FVector EndLocation);
+    void OnRuneSkillDashEnded(UObject *Skill, FVector EndLocation);
 
     // Fires after this rune's remaining protection is removed.
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
@@ -255,7 +254,7 @@ public:
 
     /** During movement start, return the stamina actually paid. Otherwise quote the given skill at its current level. */
     UFUNCTION(BlueprintPure, Category = "Mythic|Rune")
-    float GetSkillStaminaCost(UMythicGA_Skill *Skill) const;
+    float GetSkillStaminaCost(UObject *Skill) const;
 
     /** Did the movement pass a living enemy within RadiusMetres of the path? Equipment can extend the radius. */
     UFUNCTION(BlueprintPure, BlueprintAuthorityOnly, Category = "Mythic|Rune")
@@ -295,8 +294,8 @@ protected:
     virtual void NotifyRuneFallBegan();
     virtual void NotifyRuneFallDepth(float Metres);
     virtual void NotifyRuneStillBegan();
-    virtual void NotifyRuneSkillDashStarted(UMythicGA_Skill *Skill, const FVector &StartLocation);
-    virtual void NotifyRuneSkillDashEnded(UMythicGA_Skill *Skill, const FVector &EndLocation);
+    virtual void NotifyRuneSkillDashStarted(UObject *Skill, const FVector &StartLocation);
+    virtual void NotifyRuneSkillDashEnded(UObject *Skill, const FVector &EndLocation);
     virtual void NotifyRuneGuardEnded();
     virtual void NotifyRunePreLootRoll(APlayerController *CreditedTo);
 

@@ -67,9 +67,9 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
         auto* B=MakeAbilityWindowTestDefinition(Game.Get(),FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.ObsidianMaw")));
         RegisterAbilityTestDefinition(Skills,A,true,false); RegisterAbilityTestDefinition(Skills,B,true,false); Skills->GrantSlot();
         Skills->ServerEquipSkill(0,A); Skills->ServerEquipSkill(1,B);
-        auto* SpecA=FindAbilityTestSpec(ASC,A); auto* SpecB=FindAbilityTestSpec(ASC,B);
-        if (!TestTrue(TEXT("both probes use real granted Q/E specs"),SpecA && SpecB)) return false;
-        auto* WindowA=Cast<UMythicGA_AbilityWindow>(SpecA->GetPrimaryInstance()); auto* WindowB=Cast<UMythicGA_AbilityWindow>(SpecB->GetPrimaryInstance());
+    auto *WindowA = Skills->GetWindow(0);
+    auto *WindowB = Skills->GetWindow(1);
+    if (!TestTrue(TEXT("both skills are equipped"), WindowA && WindowB)) return false;
         if (!TestTrue(TEXT("both probes are production windows"),WindowA && WindowB)) return false;
         auto& Manager=Mass->GetMutableEntityManager();
         const auto Spawn = [&] {
@@ -98,7 +98,7 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
             Retire(EB);
         };
         bool bCleaned=false; ON_SCOPE_EXIT { if (!bCleaned) CleanupEntities(); };
-        if (!TestTrue(TEXT("first action activates through real GAS"), TryActivateTestWindow(*ASC, SpecA->Handle) && WindowA->IsWindowAuthority())) return false;
+        if (!TestTrue(TEXT("first action activates through real GAS"), Skills->PressSkill(0) && WindowA->IsWindowAuthority())) return false;
         EA = Spawn();
         auto* OriginalActor = MythicTestIdentity::BorrowForEffect(*LWS, EA);
         if (!TestTrue(TEXT("the guard was placed in Mass"), Manager.IsEntityActive(EA))
@@ -142,7 +142,7 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
         TestTrue(TEXT("the new person receives a fresh verdict"), FMythicHarmScope::Admit(*WindowA, Avatar, Reused));
         TestEqual(TEXT("body reuse costs one required re-resolution"), Harm->ResolutionCount, BeforeReuse + 1);
         Harm.Reset();
-        if (!TestTrue(TEXT("fresh action activates with its own cooldown identity"), TryActivateTestWindow(*ASC, SpecB->Handle) && WindowB->IsWindowAuthority())) return false;
+        if (!TestTrue(TEXT("fresh action activates with its own cooldown identity"), Skills->PressSkill(1) && WindowB->IsWindowAuthority())) return false;
         const FGuid H2=WindowB->BeginAbilityAction(TEXT("Probe")); if (!TestTrue(TEXT("fresh unspent action exists"),H2.IsValid())) return false;
         const auto OldGroup = WindowA->ActionGroups.FindRef(H1);
         if (!TestTrue(TEXT("the original activation and action are still live and unspent"),

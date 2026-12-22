@@ -3,6 +3,7 @@
 #include "MythicGameplayAbility.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "MythicGA_Rune.h"
+#include "MythicGA_Skill.h"
 #include "Progression/Skills/MythicSkillComponent.h"
 
 #include "AbilitySystemBlueprintLibrary.h"

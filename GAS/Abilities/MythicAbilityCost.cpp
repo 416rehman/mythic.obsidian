@@ -1,4 +1,5 @@
 #include "MythicAbilityCost.h"
+#include "MythicGA_AbilityWindow.h"
 
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicTags_GAS.h"
@@ -43,19 +44,20 @@ bool FMythicAbilityPayment::Resolve(float *Receipt, FGameplayTagContainer *Failu
     const bool bCommit = Receipt != nullptr;
     const float Cost = Stamina.Total();
     const float Fraction = HealthFraction.Total();
+    const UObject *Payer = Fraction > 0.f && Ability && Ability->IsA<UMythicGA_AbilityWindow>() ? Source : Ability;
     if (bCommit && Items.IsEmpty()) {
         if (Fraction == 0.f) return Cost == 0.f || (Life && Life->PayStamina(Cost, *Receipt));
-        if (Cost == 0.f) return Life && Life->TrySpendHealth(Fraction, Ability, true);
+        if (Cost == 0.f) return Life && Life->TrySpendHealth(Fraction, Payer, true);
     }
     if (Cost > 0.f && (!Life || !Life->CanSpendStamina(Cost))) return Reject(StaminaFailure);
-    if (Fraction > 0.f && (!Life || !Life->TrySpendHealth(Fraction, Ability, false))) return Reject(NOTIFY_ABILITY_ACTIVATION_FAILED_COST);
+    if (Fraction > 0.f && (!Life || !Life->TrySpendHealth(Fraction, Payer, false))) return Reject(NOTIFY_ABILITY_ACTIVATION_FAILED_COST);
     if (!Items.IsEmpty()) {
         int32 Failed = 0;
         if (!Owner || !UMythicInventoryComponent::TrySpendItems(*Owner, Items, bCommit, &Failed)) return Reject(Items[Failed].FailureTag);
     }
     if (!bCommit) return true;
     if (Cost > 0.f && !Life->PayStamina(Cost, *Receipt)) return false;
-    return Fraction == 0.f || Life->TrySpendHealth(Fraction, Ability, true);
+    return Fraction == 0.f || Life->TrySpendHealth(Fraction, Payer, true);
 }
 
 double FMythicAbilityPayment::SecondsUntilChange() const {

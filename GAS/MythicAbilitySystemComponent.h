@@ -14,7 +14,6 @@ class UWorld;
 
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FMythicOwnedShieldAbsorbed, FGuid, float, const FGameplayEffectContextHandle&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicOwnedShieldRemoved, FGuid);
-class UMythicGA_Skill;
 class UMythicLifeComponent;
 class UMythicStatusEffectDefinition;
 struct FMythicAttributeBreakdown;
@@ -24,13 +23,13 @@ struct FMythicRecovery;
 struct FMythicNeedLevels;
 
 struct FMythicMovementStart {
-    UMythicGA_Skill *Skill;
+    UObject *Skill;
     FVector Origin;
     float StaminaPaid;
 };
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicMovementStarted, const FMythicMovementStart &);
-DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicAbilityMovement, UMythicGA_Skill*, const FVector&);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicAbilityMovement, UObject *, const FVector&);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicStatusGroupWillApply, const UMythicStatusEffectDefinition*, const UAbilitySystemComponent*);
 
 UCLASS(BlueprintType, Blueprintable)
@@ -42,7 +41,6 @@ public:
 
     virtual void AbilitySpecInputPressed(FGameplayAbilitySpec& Spec) override;
     virtual void AbilitySpecInputReleased(FGameplayAbilitySpec& Spec) override;
-    void CancelAbilityWindows(bool bOnlyBeforeCommit = false);
     void StartVitalRates(UMythicLifeComponent &Owner);
     void StopVitalRates(const UMythicLifeComponent &Owner);
     void SetSprintMovement(bool bMoving);

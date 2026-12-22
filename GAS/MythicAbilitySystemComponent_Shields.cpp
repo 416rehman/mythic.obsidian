@@ -1,5 +1,4 @@
 #include "MythicAbilitySystemComponent.h"
-#include "Abilities/MythicGA_AbilityWindow.h"
 #include "AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "MythicGameplayEffectContext.h"
 #include "MythicTags_GAS.h"
@@ -41,12 +40,6 @@ void UMythicAbilitySystemComponent::AbilitySpecInputPressed(FGameplayAbilitySpec
 void UMythicAbilitySystemComponent::AbilitySpecInputReleased(FGameplayAbilitySpec& Spec) {
     Super::AbilitySpecInputReleased(Spec);
     InvokeAbilityInput(*this, Spec, EAbilityGenericReplicatedEvent::InputReleased);
-}
-void UMythicAbilitySystemComponent::CancelAbilityWindows(bool bOnlyBeforeCommit) {
-    CancelAbilitiesByFunc([bOnlyBeforeCommit](const UMythicGameplayAbility *Ability, FGameplayAbilitySpecHandle) {
-        const auto *Window = Cast<UMythicGA_AbilityWindow>(Ability);
-        return Window && (!bOnlyBeforeCommit || Window->IsAwaitingCommit());
-    }, true);
 }
 int32 UMythicAbilitySystemComponent::AddAbilityGameplayCue(FGameplayTag Tag,const FGameplayCueParameters& Parameters) {
     const auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Parameters.EffectContext);

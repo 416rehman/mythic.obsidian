@@ -33,6 +33,8 @@ MYTHIC_API FHitRollKey ApplyMassContact(MythicMassCombat::FCombat &Combat, FMass
     const FMythicMassContact &Contact, const FMythicEntityId &Attacker, const FHitRollKey &Reserved,
     UAbilitySystemComponent &ASC, const FGameplayEffectContextHandle &Handle, FMythicMassDamageSource &Damage,
     const FGameplayEffectAttributeCaptureSpecContainer *Captures = nullptr);
+MYTHIC_API void ApplySkillStatus(const UObject &Action, AActor *Instigator, AActor *Target, FGameplayTag Status,
+    float Chance, float Duration, const FGameplayEffectContextHandle &Context);
 MYTHIC_API void ApplyMassStatus(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
     const FMythicStrikeTarget &Target, const FMythicEntityId &Attacker, const FHitRollKey &Key,
     UAbilitySystemComponent &ASC, const FMythicGameplayEffectContext &Context, FGameplayTag Status, float Duration,
