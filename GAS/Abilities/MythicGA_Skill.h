@@ -92,6 +92,17 @@ struct MYTHIC_API FMythicSkillTargeting {
                               const TArray<FVector> &Points, TArray<int32> &OutSelected);
 };
 
+struct MYTHIC_API FMythicAreaAction {
+    FMythicSkillShape Scaled;
+    const FMythicDamageContainer *Damage;
+    FGameplayTag Status;
+    float Chance;
+    float Duration = 0.f;
+    bool bEnemiesOnly = false;
+
+    int32 Apply(const FMythicDamageAction &Strike, FGameplayEffectContextHandle Source, int32 Level) const;
+};
+
 /**
  * What the modifiers a character has switched on add up to. A skill can carry several at once, so the ability folds
  * one set of numbers rather than walking the list at every resolve point.
@@ -257,15 +268,7 @@ protected:
 
     // Authority only. Self effect, then damage and status on everything the shape took.
     void ExecutePayload();
-
-    // Keep mixed hits in selection order so follow-up effects match their damage.
-    void GatherTargets(const FMythicSkillShape &Scaled, const FVector &Origin, const FVector &Forward,
-        TArray<FHitResult> &Hits, TArray<FMythicMassContact> &MassHits) const;
-
     void ApplySelfEffect();
-
-    void ApplyStatus(const TArray<FHitResult> &Hits, AActor *Instigator, FGameplayTag Status, float Chance,
-        float Duration = 0.f, const FGameplayEffectContextHandle &Source = {}, TConstArrayView<FMythicMassContact> MassHits = {}) const;
 
     // Returns the dash task when one was started, so the caller knows what the skill is waiting on.
     UAbilityTask_ApplyRootMotionMoveToForce *StartMovement();

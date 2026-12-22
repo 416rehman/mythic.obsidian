@@ -12,6 +12,8 @@
 #include "GAS/MythicTags_GAS.h"
 #include "MythicGA_RuneTestTypes.generated.h"
 
+UMythicRuneDefinition *FindRuneAbilityTestDefinition(FName Name);
+
 namespace MythicRuneTestEffects {
 inline void AddSetByCallerModifier(UGameplayEffect *Effect, const FGameplayAttribute &Attribute) {
     FGameplayModifierInfo Mod;

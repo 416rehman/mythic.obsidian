@@ -3,6 +3,7 @@
 #include "AbilitySystemComponent.h"
 #include "GAS/Effects/MythicVitalEffect.h"
 #include "Engine/World.h"
+#include "UObject/Package.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameplayEffect.h"
@@ -16,6 +17,9 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GAS/Combat/MythicTriggerState.h"
+#include "GAS/Combat/MythicStrikeTarget.h"
+#include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -190,6 +194,7 @@ void UMythicGA_Rune::HandleRuneGameplayEvent(const FGameplayEventData *Payload, 
     }
     const FGameplayEventData Empty;
     const FGameplayEventData &Data = Payload ? *Payload : Empty;
+    TGuardValue<const FGameplayEventData *> DuringEvent(CurrentEvent, Payload);
 
     if (EventTag == GAS_EVENT_DEATH_PRE.GetTag()) {
         TGuardValue<bool> PreDeathScope(bInPreDeath, true);
@@ -732,15 +737,80 @@ void UMythicGA_Rune::CreditRuneTravel(float Metres) {
     }
 }
 
-bool UMythicGA_Rune::PassedEnemy(FVector Start, FVector End, float RadiusMetres) const {
-    if (!IsRuneAuthority() || !FMath::IsFinite(RadiusMetres) || RadiusMetres < 0.f) return false;
-    const auto *Avatar = GetAvatarActorFromActorInfo();
+float UMythicGA_Rune::RuneRadius(float Metres) const {
     const auto *System = GetAbilitySystemComponentFromActorInfo();
-    if (!Avatar || !System) return false;
+    if (!System || !FMath::IsFinite(Metres) || Metres < 0.f) return 0.f;
     const auto *Offense = System->GetSet<UMythicAttributeSet_Offense>();
-    const float Radius = UMythicGA_Skill::ScaleRadius(RadiusMetres * 100.f, Offense ? Offense->GetSkillRadiusBonus() : 0.f);
+    return UMythicGA_Skill::ScaleRadius(Metres * 100.f, Offense ? Offense->GetSkillRadiusBonus() : 0.f);
+}
+
+bool UMythicGA_Rune::PassedEnemy(FVector Start, FVector End, float RadiusMetres) const {
+    if (!IsRuneAuthority()) return false;
+    const auto *Avatar = GetAvatarActorFromActorInfo();
+    const float Radius = RuneRadius(RadiusMetres);
+    if (!Avatar || !(Radius > 0.f)) return false;
     const auto Id = UMythicCombatRelationshipLibrary::ResolveEntityId(Avatar);
     return FMythicCombatQueryResolver::CrossedEnemy(*Avatar->GetWorld(), Id, Start, End, Radius);
+}
+
+FGameplayEffectContextHandle UMythicGA_Rune::MakeRuneStrike(const FMythicEntityId &Other) const {
+    auto Source = MakeEffectContext(CurrentSpecHandle, CurrentActorInfo);
+    if (!CurrentEvent) return Source;
+    const auto *Cause = FMythicGameplayEffectContext::ExtractEffectContext(CurrentEvent->ContextHandle);
+    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Source);
+    if (!Cause || !Context || !Definition || !CurrentEvent->EventTag.IsValid()) return {};
+    auto Path = Cause->GetReactions();
+    const auto Owner = UMythicCombatRelationshipLibrary::ResolveEntityId(GetAvatarActorFromActorInfo());
+    const FMythicReactionStep Step{Owner, Other, {{}, Definition->GetOutermost()->GetFName()}, CurrentEvent->EventTag.GetTagName()};
+    if (!Path.TryAppend(Step)) return {};
+    Context->SetReactions(Path);
+    Context->SourceActivationId = Cause->SourceActivationId;
+    Context->RollBranch = Cause->RollBranch;
+    return Source;
+}
+
+int32 UMythicGA_Rune::StrikeRuneArea(const FMythicDamageContainer &Damage, float RadiusMetres, FGameplayTag Status, float DurationSeconds) {
+    auto *ASC = GetAbilitySystemComponentFromActorInfo();
+    if (!bRuneBound || !IsRuneAuthority() || !ASC || !FMath::IsFinite(DurationSeconds) || DurationSeconds < 0.f) return 0;
+    FMythicSkillShape Shape;
+    Shape.Radius = RuneRadius(RadiusMetres);
+    FGameplayTagContainer Scratch;
+    const auto Strike = DamageAction(*ASC, Scratch);
+    const FMythicAreaAction Area{Shape, &Damage, Status, 1.f, DurationSeconds, true};
+    return Area.Apply(Strike, MakeRuneStrike({}), GetAbilityLevel());
+}
+
+void UMythicGA_Rune::StrikeRuneEventTarget(const FMythicDamageContainer &Damage) {
+    if (!CurrentEvent || !bRuneBound || !IsRuneAuthority()) return;
+    auto *ASC = GetAbilitySystemComponentFromActorInfo();
+    auto *Avatar = GetAvatarActorFromActorInfo();
+    if (!ASC || !IsValid(Avatar) || ASC->GetAvatarActor() != Avatar) return;
+    FMythicTriggerParty Other;
+    Other.ReadOther(*CurrentEvent);
+    const auto &Hit = Other.Contact;
+    const auto Owner = UMythicCombatRelationshipLibrary::ResolveEntityId(Avatar);
+    if (!Other.IsPresent() || Avatar == Hit.Actor.Get() || (Owner.IsValid() && Owner == Hit.EntityId)) return;
+    const bool bMass = Hit.Kind == EMythicCombatQueryHitKind::MassEntity;
+    FMythicHarmScope Harm(*this, Avatar);
+    if (bMass) {
+        if (!MythicWeaponDamage::CanApplyToMass(Damage.DamageApplicationEffect.GetDefaultObject())
+            || !FMythicHarmScope::Admit(*this, Avatar->GetWorld(), Owner, Hit.EntityId)) return;
+    } else if (!FMythicHarmScope::Admit(*this, Avatar, Hit.Actor.Get())) return;
+
+    const auto Source = MakeRuneStrike(Hit.EntityId);
+    if (!Source.IsValid()) return;
+    FGameplayTagContainer Scratch;
+    const auto Strike = DamageAction(*ASC, Scratch);
+    using EDispatch = FMythicDamageAction::EDispatch;
+    auto Spec = Strike.Prepare(Damage, Source, GetAbilityLevel(), bMass ? EDispatch::MassOnly : EDispatch::Immediate);
+    const auto Trace = Hit.ToHitResult(Avatar->GetActorLocation());
+    if (bMass) {
+        const FMythicMassContact Contact{{Hit.MassEntity, Hit.EntityId}, Trace};
+        Strike.Apply(Spec, MakeArrayView(&Contact, 1));
+    } else {
+        Spec.AddTargets({Trace}, {}, this, Avatar);
+        Strike.Apply(Spec, {});
+    }
 }
 
 float UMythicGA_Rune::GetSkillStaminaCost(UObject *Action) const {

@@ -85,6 +85,7 @@ public:
 
 protected:
     using EDamageDispatch = FMythicDamageAction::EDispatch;
+    FMythicDamageAction DamageAction(UAbilitySystemComponent &System, FGameplayTagContainer &Scratch) const;
     FMythicDamageContainerSpec PrepareDamage(const FMythicDamageContainer &Container, int32 Level, EDamageDispatch Dispatch);
     TArray<FActiveGameplayEffectHandle> ApplyConfirmedDamage(const FMythicDamageContainerSpec &ContainerSpec,
         TConstArrayView<FMythicMassContact> MassContacts);

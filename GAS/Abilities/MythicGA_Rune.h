@@ -21,6 +21,7 @@ class UMythicRuneDefinition;
 class UMythicSkillComponent;
 class UMythicStatLedgerComponent;
 struct FGameplayEventData;
+struct FMythicEntityId;
 struct FMythicMovementStart;
 struct FLootTierBonus;
 
@@ -260,6 +261,14 @@ public:
     UFUNCTION(BlueprintPure, BlueprintAuthorityOnly, Category = "Mythic|Rune")
     bool PassedEnemy(FVector Start, FVector End, float RadiusMetres) const;
 
+    /** Hit enemies around the wearer. Radius is in metres before gear. An optional status uses its own duration at zero seconds. */
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
+    int32 StrikeRuneArea(const FMythicDamageContainer &Damage, float RadiusMetres, FGameplayTag Status, float DurationSeconds);
+
+    /** During a combat event, strike the other participant while their identity is still valid. */
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
+    void StrikeRuneEventTarget(const FMythicDamageContainer &Damage);
+
     // Runs Callback on the next server tick, for work that must not run inside the callback that asked for it.
     // Dropped if the rune leaves its socket first.
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
@@ -301,6 +310,9 @@ protected:
 
 private:
     friend class FMythicSkillActions;
+    const FGameplayEventData *CurrentEvent = nullptr;
+    float RuneRadius(float Metres) const;
+    FGameplayEffectContextHandle MakeRuneStrike(const FMythicEntityId &Other) const;
     void HandleRuneGameplayEvent(const FGameplayEventData *Payload, FGameplayTag EventTag);
     void HandleMovingTagChanged(const FGameplayTag Tag, int32 NewCount);
     void HandleCooldownEnded();

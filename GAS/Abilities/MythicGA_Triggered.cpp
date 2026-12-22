@@ -200,6 +200,19 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
     State->Dispatch(Triggers, *ASC, Payload, EventTag, [&] { return State == TriggerState; }, Cast<UTalentDefinition>(GetCurrentSourceObject()), this);
 }
 
+void FMythicTriggerParty::ReadOther(const FGameplayEventData &Event) {
+    if (auto *Target = const_cast<AActor *>(Event.Target.Get())) {
+        // A player's damage event can name the player state. Aim at the body that made this hit.
+        if (Target == Event.ContextHandle.GetOriginalInstigator()) {
+            const auto *Source = Event.ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
+            if (Source && Source->GetOwnerActor() == Target) Target = Source->GetAvatarActor();
+        }
+        if (IsValid(Target)) ReadActor(*Target);
+    } else if (const auto *Incoming = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle)) {
+        if (Incoming->MassParticipant) Incoming->MassParticipant->Describe(Incoming->MassTarget, *this);
+    }
+}
+
 void FMythicTriggerState::Dispatch(TConstArrayView<FMythicTriggerSpec> Rules, UAbilitySystemComponent &SourceASC,
         const FGameplayEventData *Payload, FGameplayTag EventTag, TFunctionRef<bool()> IsBound,
         const UTalentDefinition *Talent, const UMythicGA_Triggered *Instance) {
@@ -217,11 +230,7 @@ void FMythicTriggerState::Dispatch(TConstArrayView<FMythicTriggerSpec> Rules, UA
     FMythicTriggerParty Wearer, Other;
     Wearer.ReadActor(*Owner);
     const auto &SourceId = Wearer.Contact.EntityId;
-    if (auto *Target = Payload ? const_cast<AActor *>(Payload->Target.Get()) : nullptr) {
-        Other.ReadActor(*Target);
-    } else if (const auto *Participant = Incoming ? Incoming->MassParticipant : nullptr) {
-        Participant->Describe(Incoming->MassTarget, Other);
-    }
+    if (Payload) Other.ReadOther(*Payload);
     const auto &EventTags = Payload ? Payload->InstigatorTags : FGameplayTagContainer::EmptyContainer;
     for (int32 Index = 0; Index < Rules.Num() && IsBound(); ++Index) {
         const auto &Spec = Rules[Index];

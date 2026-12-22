@@ -97,7 +97,7 @@ void WithMassSource(const FMythicEntityId &Attacker, UAbilitySystemComponent &AS
     const auto &Weapon = Damage && !Source ? Damage->DynamicTags : FGameplayTagContainer::EmptyContainer;
     const auto &Facets = Damage && !Source ? Damage->Tags.GetSpecTags() : Context.ActionFacets;
     MythicMassCombat::FAttack Attack{Attacker, Avatar->GetActorLocation(), Tags, Weapon, Facets,
-        Damage ? Context.DamageOrigin : GAS_HIT_SKILL.GetTag(), Read};
+        Context.DamageOrigin, Read};
     Attack.Activation = Context.SourceActivationId;
     Attack.Branch = Context.RollBranch;
     Attack.Reactions = Context.GetReactions();
@@ -124,7 +124,8 @@ MythicCombat::FHitRollKey MythicCombat::ApplyMassContact(MythicMassCombat::FComb
     auto *Avatar = ASC.GetAvatarActor();
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
     if (!Context || !IsValid(Avatar) || !FMythicHarmScope::Allows(Handle, Avatar->GetWorld(), Attacker, Contact.Target.Id)
-        || (Context->DamageOrigin != GAS_HIT_DIRECTWEAPON && Context->DamageOrigin != GAS_HIT_SKILL)) return {};
+        || (Context->DamageOrigin != GAS_HIT_DIRECTWEAPON && Context->DamageOrigin != GAS_HIT_SKILL
+            && Context->DamageOrigin != GAS_HIT_RUNE)) return {};
     bool bSecondary = false;
     if (!Context->ActionSnapshot) {
         if (!UMythicDamageApplication::ValidateWeapon(Handle.GetSourceObject(), Damage.DynamicTags, bSecondary)) return {};

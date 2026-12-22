@@ -55,6 +55,10 @@
 #include "MassAbilitySet.h"
 #include "MassCommonFragments.h"
 #include "Tests/GAS/MythicEffectStudy.h"
+#include "Tests/GAS/MythicGA_RuneTestTypes.h"
+#include "Progression/Runes/MythicRuneDefinition.h"
+#include "AI/Party/PartySubsystem.h"
+#include "Player/MythicFactionStandingComponent.h"
 #include "Mass/MythicNpcAgent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "MassEntityQuery.h"
@@ -1022,6 +1026,119 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
     return BeginEquippedSkill(Test, Fixture, Bandit);
 }
 
+UMythicRuneDefinition *SocketCombatRune(AMythicPlayerState &Player, FName Name) {
+    auto *Runes = Player.GetRuneComponent();
+    auto *Rune = FindRuneAbilityTestDefinition(Name);
+    if (!Rune || !Runes) return nullptr;
+    if (Rune->RequiredTag.IsValid()) Player.GetMythicAbilitySystemComponent()->AddLooseGameplayTag(Rune->RequiredTag);
+    Runes->ServerEquipRune(0, Rune);
+    return Runes->GetRuneInSlot(0) == Rune ? Rune : nullptr;
+}
+
+UMythicItemInstance *EquipGuardWeapon(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixture, FMythicCreateItemRequest &Request) {
+    auto *Items = Fixture.Game->GetSubsystem<UItemizationSubsystem>();
+    auto *Factory = Fixture.Game->GetSubsystem<UMythicItemFactorySubsystem>();
+    if (!Test.TestTrue(TEXT("The player can create items"), Items && Factory)) return nullptr;
+    Request.OwningActor = Fixture.Controller;
+    for (auto *Definition : Items->GetItemDefinitions()) {
+        if (Definition && UItemDefinition::GetFragment<UWeaponBlockFragment>(Definition)) {
+            Request.ItemDefinition = Definition;
+            break;
+        }
+    }
+    if (!Test.TestTrue(TEXT("A shipped weapon can guard"), Request.ItemDefinition != nullptr)) return nullptr;
+    const auto Result = Factory->CreateItemReady(Request);
+    if (!Test.TestTrue(TEXT("The player receives the weapon"), Result.IsSuccess())) return nullptr;
+    auto *Item = Result.Item.Get();
+    auto &Inventory = *Fixture.Player->GetEquipmentInventory();
+    const int32 Slot = MythicNpcPossessionTests::FindSlot(Inventory, *Item, EMythicInventorySlotDomain::Equipment);
+    if (!Test.TestTrue(TEXT("The player equips it"), Slot != INDEX_NONE && Inventory.TryTransferToSlot(Item, Slot))) return nullptr;
+    return Item;
+}
+
+bool ExerciseLandingRune(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixture, bool bEquipped) {
+    if (bEquipped) {
+        FMythicCreateItemRequest Request;
+        if (!EquipGuardWeapon(Test, Fixture, Request)) return false;
+    }
+    auto &Player = *Fixture.Player;
+    const auto *Rune = SocketCombatRune(Player, TEXT("Rune_Ridgebreaker"));
+    if (!Test.TestNotNull(TEXT("The character sockets the landing rune"), Rune)) return false;
+    auto *Runes = Player.GetRuneComponent();
+    float Metres, Radius, Stun;
+    if (!Runes->GetRolledRuneValue(Rune, FGameplayTag::RequestGameplayTag(TEXT("Rune.Param.Ridgebreaker.MinFall")), Metres)
+        || !Runes->GetRolledRuneValue(Rune, FGameplayTag::RequestGameplayTag(TEXT("Rune.Param.Ridgebreaker.Radius")), Radius)
+        || !Runes->GetRolledRuneValue(Rune, FGameplayTag::RequestGameplayTag(TEXT("Rune.Param.Ridgebreaker.Stun")), Stun)) return false;
+
+    auto &Living = *Fixture.Living;
+    const auto Faction = MythicTestIdentity::CivicFaction(Living);
+    auto *Standing = Player.GetFactionStanding();
+    auto *Party = Fixture.World->GetSubsystem<UMythicPartySubsystem>();
+    if (!Faction.IsValid() || !Party || !Standing) return false;
+    Standing->SetStanding(Faction, Standing->GetHostileThreshold());
+    auto &Body = *Fixture.Pawn;
+    const auto Start = Body.GetActorLocation();
+    const auto Offset = Body.GetActorForwardVector() * (Radius * 100.f * .5f);
+    const auto AddGuard = [&](const FVector &Point) {
+        const auto Row = MythicTestIdentity::SpawnNpc(Living, MythicTestIdentity::GuardRole(), Faction, Point);
+        if (Row.IsSet()) Fixture.Entities.Add(Row);
+        return Row;
+    };
+    const auto Enemy = AddGuard(Start + Offset);
+    const auto Friend = AddGuard(Start - Offset);
+    if (!Enemy.IsSet() || !Friend.IsSet()) return false;
+    auto &Manager = *Fixture.Manager;
+    const auto IdOf = [&](FMassEntityHandle Row) { return Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Row).GetEntityId(); };
+    const FMythicStrikeTarget Target{Enemy, IdOf(Enemy)};
+    const FMythicStrikeTarget Ally{Friend, IdOf(Friend)};
+    if (!Party->AddCompanion(Player.GetCanonicalPlayerKey(), Ally.Id)) return false;
+    auto &Combat = Living.MassCombat();
+    MythicMassCombat::FEventTarget Before, Safe;
+    if (!Test.TestTrue(TEXT("The guards start alive and in reach"), Combat.Describe(Manager, Target, Before)
+        && Combat.Describe(Manager, Ally, Safe) && Before.HealthFraction > 0.f && Safe.HealthFraction > 0.f)) return false;
+    IndexSkillTargets(Fixture);
+
+    auto *ASC = Player.GetMythicAbilitySystemComponent();
+    int32 Hits = 0;
+    MythicCombat::FHitRollKey Roll;
+    const auto Listener = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).AddLambda(
+        [&](const FGameplayEventData *Event) {
+            const auto *Hit = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
+            if (!Hit || Hit->DamageOrigin != GAS_HIT_RUNE || Hit->GetSourceObject() != Rune) return;
+            ++Hits;
+            if (Hit->MassTarget == Target.Id && Hit->GetBonusDamageMultiplier() > 1.f) Roll = Hit->HitRolls;
+        });
+    auto *Movement = Body.GetCharacterMovement();
+    const auto Land = [&](float Height) {
+        Movement->Velocity.Z = -FMath::Sqrt(2.f * FMath::Abs(Movement->GetGravityZ()) * (Height * 100.f));
+        Body.Landed(FHitResult{});
+    };
+    TGuardValue<float> NoDodge(GetMutableDefault<UMythicCombatSettings>()->MaxDodgeChance, 0.f);
+    Land(Metres * .5f);
+    Test.TestEqual(TEXT("A short drop cannot trigger the rune"), Hits, 0);
+    Land(Metres + 1.f);
+    ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_DELIVERED).Remove(Listener);
+    const auto After = Fixture.Read(Enemy);
+    MythicMassCombat::FEventTarget Struck, Protected;
+    if (!Combat.Describe(Manager, Target, Struck) || !Combat.Describe(Manager, Ally, Protected)) return false;
+    const auto *Control = After.Statuses.FindByPredicate([](const auto &Row) {
+        return Row.GrantedState == GAS_DEBUFF_STUNNED;
+    });
+    const float Damage = ASC->GetNumericAttribute(UMythicAttributeSet_Offense::GetDamagePerHitAttribute());
+    Test.AddInfo(FString::Printf(TEXT("Landing base %.2f, hits %d, enemy %.2f -> %.2f, companion %.2f -> %.2f, rolled stun %.3f, remaining %.3f"),
+        Damage, Hits, Before.HealthFraction, Struck.HealthFraction, Safe.HealthFraction, Protected.HealthFraction, Stun,
+        Control ? Control->Remaining : 0.));
+    if (!Test.TestTrue(TEXT("Landing stuns the enemy for the wearer's roll"), Control && FMath::IsNearlyEqual(float(Control->Remaining), Stun))) return false;
+    const bool bPaid = bEquipped || Damage > 0.f;
+    return (bPaid
+        ? Test.TestTrue(TEXT("The amplified landing hit reaches one enemy"), Hits == 1 && Roll.IsValid()
+            && Control->Rolls == Roll && Struck.HealthFraction < Before.HealthFraction)
+        : Test.TestTrue(TEXT("A stun without damage pays no on-hit rewards"), Hits == 0 && Struck.HealthFraction == Before.HealthFraction))
+        && Test.TestTrue(TEXT("The companion inside the same radius is unharmed"),
+            Protected.HealthFraction == Safe.HealthFraction && !Protected.Tags.HasTag(GAS_DEBUFF_STUNNED))
+        && Test.TestTrue(TEXT("Neither guard borrowed an ability actor"), !Living.FindHusk(Enemy) && !Living.FindHusk(Friend));
+}
+
 bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
     auto &Manager = *Fixture.Manager;
     auto &Living = *Fixture.Living;
@@ -1079,6 +1196,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     Pose.AddToTranslation(Sender.Center + Offset / Variants.Num() - Recipient.Center);
     IndexSkillTargets(Fixture);
     auto &Combat = Living.MassCombat();
+    float CounterLoss = 0.f;
     const auto Strike = [&](const FMythicStrikeTarget &Opponent, bool bFatal = false) {
         // A defender's equipment can stun the attacker on any hit, including a killing blow.
         const auto HitState = Fixture.Read(Entity);
@@ -1117,7 +1235,8 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
         }
         const auto After = Fixture.Read(Entity);
         const float BeforeGain = FMythicStatusProjection(Before, After.WrittenAt - Before.WrittenAt).Health;
-        const float Restored = After.Health.Value - BeforeGain;
+        // The counter lands before the original attacker receives life on hit.
+        const float Restored = After.Health.Value - (BeforeGain - CounterLoss);
         const float Expected = PerHit + (bFatal ? PerKill : 0.f);
         Test.AddInfo(FString::Printf(TEXT("Mass recovery %.3f, expected %.3f, final death %d"), Restored, Expected, bFatal));
         return Test.TestEqual(TEXT("Only a confirmed death adds the kill bonus"), Restored, Expected, UE_KINDA_SMALL_NUMBER)
@@ -1187,6 +1306,30 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     if (!bResolved || !Test.TestTrue(TEXT("The player received a hit from the same resident"),
         Received == 1 && After && !After->MassParticipant && !After->MassSource && After->StatusSource == Bandit.Id
         && (Life->GetHealth() < Health || After->ResolvedDamage.ShieldAbsorbed > 0.f))) return false;
+
+    const auto *Counter = SocketCombatRune(*Fixture.Player, TEXT("Rune_Riposte"));
+    if (!Test.TestNotNull(TEXT("The character sockets a counterattack"), Counter)) return false;
+    Life->ServerSetHealthFraction(1.f);
+    const float Guarded = Life->GetHealth();
+    int32 Replies = 0;
+    const auto Reply = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).AddLambda(
+        [&](const FGameplayEventData *Event) {
+            const auto *Hit = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
+            if (Hit && Hit->DamageOrigin == GAS_HIT_RUNE && Hit->GetSourceObject() == Counter && Hit->MassTarget == Bandit.Id
+                && Hit->MassParticipant && Hit->MassParticipant->Entity == Entity && Hit->GetReactions().Num() == 1) {
+                CounterLoss += Hit->ResolvedDamage.HealthLost;
+                ++Replies;
+            }
+        });
+    ASC->AddLooseGameplayTag(GAS_BUFF_FORTIFY);
+    const bool bBlocked = Strike(PlayerTarget);
+    ASC->RemoveLooseGameplayTag(GAS_BUFF_FORTIFY);
+    ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_DELIVERED).Remove(Reply);
+    Fixture.Player->GetRuneComponent()->ServerUnequipRune(0);
+    Test.AddInfo(FString::Printf(TEXT("Riposte responses %d, counter loss %.2f, player %.2f -> %.2f"), Replies, CounterLoss, Guarded, Life->GetHealth()));
+    if (!Test.TestTrue(TEXT("The parry protects the wearer and hits the same Mass attacker once"),
+        bBlocked && Replies == 1 && CounterLoss > 0.f && Guarded == Life->GetHealth() && !Living.FindHusk(Entity))) return false;
+    CounterLoss = 0.f;
 
     Life->ServerSetHealthFraction(1.f / Life->GetMaxHealth());
     if (!Strike(PlayerTarget)) return false;
@@ -1321,6 +1464,29 @@ bool FMythicMassCombatTest::RunTest(const FString &) {
     return true;
 }
 
+IMPLEMENT_COMPLEX_AUTOMATION_TEST(FMythicLandingRuneTest, "Mythic.Combat.NpcStrike.LandingRune",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+void FMythicLandingRuneTest::GetTests(TArray<FString> &Names, TArray<FString> &Commands) const {
+    Names = {TEXT("Unarmed"), TEXT("Equipped")};
+    Commands = Names;
+}
+
+bool FMythicLandingRuneTest::RunTest(const FString &Command) {
+    const auto Fixture = MakeShared<FMythicPoolTestWorld>();
+    if (!Fixture->Open(*this)) return false;
+    Fixture->World->BeginPlay();
+    Fixture->World->GetSubsystem<UMassSimulationSubsystem>()->PauseSimulation();
+    Fixture->World->Tick(LEVELTICK_All, 0.f);
+    const bool bEquipped = Command == TEXT("Equipped");
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, bEquipped, Catalog = FMythicTestItemCatalog()] {
+        return Catalog.RunWhenReady(*this, *Fixture->Game, [&] {
+            if (Fixture->SpawnWearer(*this)) TestTrue(TEXT("Landing resolves against the Mass population"), ExerciseLandingRune(*this, *Fixture, bEquipped));
+        });
+    }));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassDefenseTest, "Mythic.Combat.WeaponDefense.EquippedGuard",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -1333,24 +1499,10 @@ bool FMythicMassDefenseTest::RunTest(const FString &) {
     ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, Catalog = FMythicTestItemCatalog()] {
         return Catalog.RunWhenReady(*this, *Fixture->Game, [&] {
             if (!Fixture->SpawnWearer(*this)) return;
-            auto *Items = Fixture->Game->GetSubsystem<UItemizationSubsystem>();
-            auto *Factory = Fixture->Game->GetSubsystem<UMythicItemFactorySubsystem>();
-            if (!TestTrue(TEXT("The player can create items"), Items && Factory)) return;
             FMythicCreateItemRequest Request;
-            Request.OwningActor = Fixture->Controller;
-            for (auto *Definition : Items->GetItemDefinitions()) {
-                if (Definition && UItemDefinition::GetFragment<UWeaponBlockFragment>(Definition)) {
-                    Request.ItemDefinition = Definition;
-                    break;
-                }
-            }
-            if (!TestTrue(TEXT("A shipped weapon can guard"), Request.ItemDefinition != nullptr)) return;
-            const auto Result = Factory->CreateItemReady(Request);
-            if (!TestTrue(TEXT("The player receives the weapon"), Result.IsSuccess())) return;
-            auto *Item = Result.Item.Get();
+            auto *Item = EquipGuardWeapon(*this, *Fixture, Request);
+            if (!Item) return;
             auto &Inventory = *Fixture->Player->GetEquipmentInventory();
-            const int32 Slot = MythicNpcPossessionTests::FindSlot(Inventory, *Item, EMythicInventorySlotDomain::Equipment);
-            if (!TestTrue(TEXT("The player equips it"), Slot != INDEX_NONE && Inventory.TryTransferToSlot(Item, Slot))) return;
             FGuid Id;
             const auto *Guard = Cast<UWeaponBlockFragment>(MythicWeaponAction::EquippedSecondary(&Inventory, Id));
             if (!TestTrue(TEXT("The secondary belongs to the equipped weapon"),

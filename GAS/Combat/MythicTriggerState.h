@@ -21,6 +21,7 @@ struct FMythicTriggerParty {
 
     bool IsPresent() const { return Contact.Actor.IsValid() || Contact.MassEntity.IsSet(); }
     void ReadActor(AActor &Actor);
+    void ReadOther(const FGameplayEventData &Event);
     static const FMythicTriggerParty *ResolveTarget(const FMythicTriggerSpec &Rule,
         const FMythicTriggerParty &Owner, const FMythicTriggerParty &Other);
 };

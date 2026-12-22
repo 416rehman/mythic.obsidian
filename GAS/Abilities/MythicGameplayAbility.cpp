@@ -115,6 +115,10 @@ FMythicDamageContainerSpec UMythicGameplayAbility::MakeDamageContainerSpec(const
     return PrepareDamage(Container, OverrideGameplayLevel, EDamageDispatch::Stored);
 }
 
+FMythicDamageAction UMythicGameplayAbility::DamageAction(UAbilitySystemComponent &System, FGameplayTagContainer &Scratch) const {
+    return {*this, System, GetCachedAbilityContextTags(Scratch), GetAssetTags()};
+}
+
 FMythicDamageContainerSpec UMythicGameplayAbility::PrepareDamage(
         const FMythicDamageContainer &Container, int32 Level, EDamageDispatch Dispatch) {
     auto *System = GetAbilitySystemComponentFromActorInfo();
@@ -133,7 +137,7 @@ FMythicDamageContainerSpec UMythicGameplayAbility::PrepareDamage(
         if (const auto *Skill = Cast<UMythicGA_Skill>(this)) Context->ActionFacets.AppendTags(Skill->GetSkillClassification());
     }
     FGameplayTagContainer Scratch;
-    const FMythicDamageAction Damage{*this, *System, GetCachedAbilityContextTags(Scratch), GetAssetTags()};
+    const auto Damage = DamageAction(*System, Scratch);
     return Damage.Prepare(Container, Handle, Level == INDEX_NONE ? GetAbilityLevel() : Level, Dispatch);
 }
 
@@ -146,7 +150,7 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyConfirmedDamage
     auto *System = GetAbilitySystemComponentFromActorInfo();
     if (!System || !CurrentActorInfo || !CurrentActorInfo->IsNetAuthority()) return {};
     FGameplayTagContainer Scratch;
-    const FMythicDamageAction Damage{*this, *System, GetCachedAbilityContextTags(Scratch), GetAssetTags()};
+    const auto Damage = DamageAction(*System, Scratch);
     return Damage.Apply(Spec, MassContacts, [this](const FGameplayAbilityTargetData &Target) {
         return CanApplyDamageContainerTarget(Target);
     });

@@ -702,7 +702,7 @@ static AMythicDamageTestPlayer *SpawnRuneAttackTestPlayer(UWorld *World) {
     return Pawn;
 }
 
-static UMythicRuneDefinition *FindRuneAbilityTestDefinition(FName Name) {
+UMythicRuneDefinition *FindRuneAbilityTestDefinition(FName Name) {
     TArray<FAssetData> Assets;
     UMythicAssetManager::DefinitionRegistry().GetAssetsByClass(
         UMythicRuneDefinition::StaticClass()->GetClassPathName(), Assets);
