@@ -8,6 +8,7 @@
 #include "GameFramework/Actor.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/Abilities/MythicAbilityActionTypes.h"
@@ -146,7 +147,7 @@ bool FMythicAffixStackingWinnerTest::RunTest(const FString &Parameters) {
 
     TSet<FGuid> Active;
     TestTrue(TEXT("HighestPerItem candidates produce a valid winner set"),
-             UMythicAffixApplicationComponent::SelectActionRolls(Candidates, {}, {}, {}, Active));
+             FMythicActionAffixSnapshot::SelectActionRolls(Candidates, {}, {}, {}, Active));
     TestFalse(TEXT("weaker candidate on one item is suppressed"), Active.Contains(WeakRoll));
     TestTrue(TEXT("stronger candidate wins within its source item"), Active.Contains(StrongRoll));
     TestTrue(TEXT("another source item has an independent winner"),
@@ -156,7 +157,7 @@ bool FMythicAffixStackingWinnerTest::RunTest(const FString &Parameters) {
         Pair.Value.StackingRule = EMythicAffixStackingRule::HighestOverall;
     }
     TestTrue(TEXT("HighestOverall candidates produce a valid winner set"),
-             UMythicAffixApplicationComponent::SelectActionRolls(Candidates, {}, {}, {}, Active));
+             FMythicActionAffixSnapshot::SelectActionRolls(Candidates, {}, {}, {}, Active));
     TestEqual(TEXT("HighestOverall activates exactly one candidate"), Active.Num(), 1);
     TestTrue(TEXT("HighestOverall chooses the greatest beneficial contribution"),
              Active.Contains(StrongRoll));
@@ -171,7 +172,7 @@ bool FMythicAffixStackingWinnerTest::RunTest(const FString &Parameters) {
         LowestRoll, ItemB, EMythicAffixStackingRule::HighestOverall, 0.75f,
         EMythicStatComparisonDirection::LowerIsBetter));
     TestTrue(TEXT("lower-is-better candidates use stat comparison semantics"),
-             UMythicAffixApplicationComponent::SelectActionRolls(Candidates, {}, {}, {}, Active));
+             FMythicActionAffixSnapshot::SelectActionRolls(Candidates, {}, {}, {}, Active));
     TestTrue(TEXT("the greatest beneficial reduction wins"), Active.Contains(LowestRoll));
 
     Candidates.Reset();
@@ -186,7 +187,7 @@ bool FMythicAffixStackingWinnerTest::RunTest(const FString &Parameters) {
     Candidates.Add(DivideHigherWeak, DivideHalf);
     Candidates.Add(DivideHigherStrong, DivideDouble);
     TestTrue(TEXT("DivideAdditive higher-is-better candidates normalize through the inverse"),
-             UMythicAffixApplicationComponent::SelectActionRolls(Candidates, {}, {}, {}, Active));
+             FMythicActionAffixSnapshot::SelectActionRolls(Candidates, {}, {}, {}, Active));
     TestTrue(TEXT("dividing by one half beats dividing by two for a higher-is-better stat"),
              Active.Contains(DivideHigherStrong));
 
@@ -204,7 +205,7 @@ bool FMythicAffixStackingWinnerTest::RunTest(const FString &Parameters) {
     Candidates.Add(DivideLowerWeak, DivideByOneQuarter);
     Candidates.Add(DivideLowerStrong, DivideByTwo);
     TestTrue(TEXT("DivideAdditive lower-is-better candidates normalize through the inverse"),
-             UMythicAffixApplicationComponent::SelectActionRolls(Candidates, {}, {}, {}, Active));
+             FMythicActionAffixSnapshot::SelectActionRolls(Candidates, {}, {}, {}, Active));
     TestTrue(TEXT("dividing by two beats dividing by one point two five for a lower-is-better stat"),
              Active.Contains(DivideLowerStrong));
 
@@ -220,7 +221,7 @@ bool FMythicAffixStackingWinnerTest::RunTest(const FString &Parameters) {
     Candidates.Add(ConflictRunnerUp, RunnerUp);
     Candidates.Add(ConflictWinner, Winner);
     TestTrue(TEXT("cross-item conflict groups produce a deterministic winner set"),
-             UMythicAffixApplicationComponent::SelectActionRolls(Candidates, {}, {}, {}, Active));
+             FMythicActionAffixSnapshot::SelectActionRolls(Candidates, {}, {}, {}, Active));
     TestEqual(TEXT("a conflict group activates exactly one candidate"), Active.Num(), 1);
     TestTrue(TEXT("conflicts use stable source identity rather than magnitude"),
              Active.Contains(ConflictWinner));
@@ -389,14 +390,13 @@ bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
     FGameplayTagContainer Sweep;
     Weapon->AppendActionFacets(Sweep);
     TestTrue(TEXT("The default sweep is melee"), Sweep.HasTagExact(Melee));
-    TestTrue(TEXT("melee equipment resolves"), UMythicAffixApplicationComponent::ResolveActionEquipmentBases(
-        Snapshot, Sweep, WholeAbility, {}, MeleeBases));
-    TestTrue(TEXT("ranged equipment resolves"),UMythicAffixApplicationComponent::ResolveActionEquipmentBases(Snapshot,Ranged.GetSingleTagContainer(),WholeAbility,{},RangedBases));
+    TestTrue(TEXT("melee equipment resolves"), Snapshot.Resolve(Sweep, WholeAbility, {}, MeleeBases));
+    TestTrue(TEXT("ranged equipment resolves"),Snapshot.Resolve(Ranged.GetSingleTagContainer(),WholeAbility,{},RangedBases));
     TestEqual(TEXT("ineligible strongest affixes never suppress melee"),MeleeBases.FindRef(Power),105.0f);
     TestEqual(TEXT("ranged action selects its own strongest eligible affix"),RangedBases.FindRef(Power),109.0f);
     auto FireOnly=Snapshot.Candidates.FindChecked(FGuid(4,0,0,0)); FireOnly.Application.ActionQuery=FGameplayTagQuery::MakeQuery_MatchTag(Fire);
     Snapshot.Candidates[FireOnly.RollGuid]=FireOnly;
-    TestTrue(TEXT("source state is a separate query domain"),UMythicAffixApplicationComponent::ResolveActionEquipmentBases(Snapshot,Melee.GetSingleTagContainer(),WholeAbility,Fire.GetSingleTagContainer(),MeleeBases));
+    TestTrue(TEXT("source state is a separate query domain"),Snapshot.Resolve(Melee.GetSingleTagContainer(),WholeAbility,Fire.GetSingleTagContainer(),MeleeBases));
     TestEqual(TEXT("fire on the source cannot turn a contact action into fire"),MeleeBases.FindRef(Power),105.0f);
     auto* Game=NewObject<UGameInstance>(GEngine); Game->InitializeStandalone(); ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
     auto* Actor=Game->GetWorld()->SpawnActor<AActor>(); auto* ASC=NewObject<UMythicAbilitySystemComponent>(Actor);
@@ -413,6 +413,30 @@ bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
     TestTrue(TEXT("The action evaluates its ranged base without mutation"),FMythicAbilityActionSource::CaptureStat(ASC,Power,{},RangedBases,RangedValue));
     TestEqual(TEXT("temporary multiplication applies above melee equipment"),MeleeValue,210.0f);
     TestEqual(TEXT("temporary multiplication applies above ranged equipment"),RangedValue,218.0f);
+    const auto Equipment = MakeShared<FMythicEquippedAffixes>();
+    Equipment->Conditional = Snapshot;
+    Equipment->AppliedBases.Add(Power, 103.f);
+    const auto Stats = UMythicAbilitySystemComponent::BuildCombatStats(*ASC);
+    Stats->Equipment = Equipment;
+    if (!TestTrue(TEXT("the worn item has a permanent winner"),
+            FMythicActionAffixSnapshot::SelectPermanent(Snapshot.Candidates, Equipment->ActiveRollGuids))) return false;
+    TMap<FGameplayAttribute, float> Bases;
+    const auto CheckAction = [&](const TCHAR *Label, const FGameplayTagContainer &Action, float Expected) {
+        float Result = 0.f;
+        TestTrue(Label, Stats->ResolveEquipment(Action, WholeAbility, {}, Bases)
+            && Stats->Read(Power, Action, {}, Result, &Bases) && Result == Expected);
+    };
+    CheckAction(TEXT("the player and NPC agree on a melee bonus"), Sweep, MeleeValue);
+    CheckAction(TEXT("the same item chooses its ranged roll"), Ranged.GetSingleTagContainer(), RangedValue);
+    CheckAction(TEXT("an unrelated action keeps the permanent bonus"), {}, 206.f);
+    TestTrue(TEXT("unchanged gear needs no replacement bases"), Bases.IsEmpty());
+    Equipment->Conditional.Candidates.Remove(FGuid(2, 0, 0, 0));
+    CheckAction(TEXT("removing the melee roll restores the underlying bonus"), Sweep, 206.f);
+    CheckAction(TEXT("removing one roll preserves the ranged bonus"), Ranged.GetSingleTagContainer(), RangedValue);
+    Equipment->AppliedBases.Reset();
+    Equipment->ActiveRollGuids.Reset();
+    Equipment->Conditional.Candidates.Remove(FGuid(1, 0, 0, 0));
+    CheckAction(TEXT("an action-only item uses the current base before the multiplier"), Ranged.GetSingleTagContainer(), 224.f);
     FMythicGameplayEffectContext Swing;
     Swing.HitBases = MakeShared<TMap<FGameplayAttribute, float>>(MeleeBases);
     float Value = 0.f;

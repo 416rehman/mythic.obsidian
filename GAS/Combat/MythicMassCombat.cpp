@@ -572,7 +572,7 @@ struct FProfile {
             const FGameplayTagContainer &AbilityTags = FGameplayTagContainer::EmptyContainer) {
         if (!Row.Gear || !Row.Gear->bHasActions) return true;
         TMap<FGameplayAttribute, float> Bases;
-        if (!UMythicAffixApplicationComponent::ResolveActionEquipmentBases(Row.Gear->Stats, Facets,
+        if (!Row.Gear->Stats.Resolve(Facets,
                 AbilityTags, Row.Tags, Bases) || !Begin(Row, Row.Attributes)) return false;
         for (const auto &Pair : Bases) {
             const auto *Slot = Slots.Find(Pair.Key);

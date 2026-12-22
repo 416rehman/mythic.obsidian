@@ -47,7 +47,7 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     auto* Affixes=Player->FindComponentByClass<UMythicAffixApplicationComponent>();
     if (!TestNotNull(TEXT("production affix source exists"),Affixes)) return false;
     {
-        TGuardValue<bool> Quarantine(Affixes->bApplicationQuarantined,true);
+        TGuardValue<bool> Quarantine(Affixes->Equipped->bQuarantined,true);
         Skills->PressSkill(0);
         TestFalse(TEXT("quarantined utility source cannot commit"),Window->IsWindowAuthority());
         TestEqual(TEXT("quarantined utility spends no resource"),Vitals->GetCurrentStamina(),100.0f);

@@ -9,6 +9,7 @@
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
+#include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -41,6 +42,11 @@ void UMythicAbilitySystemComponent::SetPlayerStats(FMythicPlayerValuesFragment *
 TSharedPtr<FMythicCombatStats> UMythicAbilitySystemComponent::BuildCombatStats(UAbilitySystemComponent &System) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_PublishPlayerStats);
     auto Stats = MakeShared<FMythicCombatStats>();
+    if (const auto *Owner = System.GetOwner()) {
+        if (const auto *Affixes = Owner->FindComponentByClass<UMythicAffixApplicationComponent>()) {
+            Stats->Equipment = Affixes->GetEquippedAffixes();
+        }
+    }
     const auto Include = [&](const FGameplayAttribute &Key, bool bSource = true) {
         if (!Key.IsValid()) return;
         if (auto *Entry = Stats->Values.Find(Key)) {

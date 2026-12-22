@@ -6,6 +6,10 @@
 /** The player's Mass record owns the live rules. An action can keep a rule after the next stat change. */
 struct MYTHIC_API FMythicCombatStats {
     using FRule = TSharedPtr<const UE::MassAbilities::FStatSnapshot>;
+    TSharedPtr<const struct FMythicEquippedAffixes> Equipment;
+
+    bool ResolveEquipment(const FGameplayTagContainer &Action, const FGameplayTagContainer &Ability,
+                          const FGameplayTagContainer &State, TMap<FGameplayAttribute, float> &Out) const;
 
     const FRule *Find(const FGameplayAttribute &Attribute) const {
         const auto *Entry = Values.Find(Attribute);

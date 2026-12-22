@@ -2,6 +2,7 @@
 #include "Itemization/Inventory/MythicItemRoll.h"
 #include "GAS/Abilities/MythicAbilityActionTypes.h"
 #include "GAS/Combat/MythicCombatOutcomes.h"
+#include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 
 #include "AbilitySystemInterface.h"
@@ -160,7 +161,7 @@ void UMythicAffixApplicationComponent::HandleRegistrySemanticDataChanged(
     }
     PendingSemanticDataRevision = FMath::Max(PendingSemanticDataRevision,
                                              SemanticRevision);
-    if (bReconciliationInProgress || bAuthoritativeEnumerationInProgress) {
+    if (Equipped->bReconciling || Equipped->bEnumerating) {
         bReconciliationRequested = true;
         return;
     }
@@ -178,7 +179,7 @@ bool UMythicAffixApplicationComponent::ApplySnapshotsTransactional(
     if (Snapshots.IsEmpty()) {
         return true;
     }
-    if (bApplicationQuarantined || !HasServerAuthority() || !ResolveAbilitySystem() || !SourceItem) {
+    if (Equipped->bQuarantined || !HasServerAuthority() || !ResolveAbilitySystem() || !SourceItem) {
         return false;
     }
 
@@ -222,7 +223,7 @@ bool UMythicAffixApplicationComponent::RemoveSnapshotsTransactional(
     if (Snapshots.IsEmpty()) {
         return true;
     }
-    if (bApplicationQuarantined || !HasServerAuthority() || !ResolveAbilitySystem() || !SourceItem) {
+    if (Equipped->bQuarantined || !HasServerAuthority() || !ResolveAbilitySystem() || !SourceItem) {
         return false;
     }
 
@@ -248,7 +249,7 @@ void UMythicAffixApplicationComponent::GetActiveSourcesForStat(const FGameplayTa
                                                                TArray<FGuid> &OutRollGuids) const {
     OutRollGuids.Reset();
     RollGuidsByStat.MultiFind(StatTag, OutRollGuids);
-    OutRollGuids.RemoveAll([this](const FGuid &RollGuid) { return !ActiveRollGuids.Contains(RollGuid); });
+    OutRollGuids.RemoveAll([this](const FGuid &RollGuid) { return !Equipped->ActiveRollGuids.Contains(RollGuid); });
     OutRollGuids.Sort();
 }
 
@@ -256,7 +257,7 @@ void UMythicAffixApplicationComponent::ReconcileFromAuthoritativeSnapshots() {
     if (!HasServerAuthority()) {
         return;
     }
-    if (bReconciliationInProgress || bAuthoritativeEnumerationInProgress) {
+    if (Equipped->bReconciling || Equipped->bEnumerating) {
         bReconciliationRequested = true;
         return;
     }
@@ -272,7 +273,7 @@ void UMythicAffixApplicationComponent::ReconcileFromAuthoritativeSnapshots() {
         return;
     }
 
-    bAuthoritativeEnumerationInProgress = true;
+    Equipped->bEnumerating = true;
     bReconciliationRequested = false;
 
     FEquippedSources Sources;
@@ -290,7 +291,7 @@ void UMythicAffixApplicationComponent::ReconcileFromAuthoritativeSnapshots() {
         UE_LOG(Myth, Error, TEXT("Affix application reconciliation failed on %s"), *GetNameSafe(GetOwner()));
     }
 
-    bAuthoritativeEnumerationInProgress = false;
+    Equipped->bEnumerating = false;
     if (bReconciliationRequested) {
         bReconciliationRequested = false;
         ReconcileFromAuthoritativeSnapshots();
@@ -327,12 +328,12 @@ bool UMythicAffixApplicationComponent::ReconcileCollectedSetTransactional(
     const TConstArrayView<FMythicAffixEquipmentSlotOverride> SlotOverrides,
     UMythicItemInstance *SnapshotOverrideSource,
     const TConstArrayView<FRolledAffix> ProposedBaseSnapshots) {
-    if (!HasServerAuthority() || !ResolveAbilitySystem() || bReconciliationInProgress
-        || bAuthoritativeEnumerationInProgress) {
+    if (!HasServerAuthority() || !ResolveAbilitySystem() || Equipped->bReconciling
+        || Equipped->bEnumerating) {
         return false;
     }
 
-    TGuardValue<bool> EnumerationGuard(bAuthoritativeEnumerationInProgress, true);
+    TGuardValue<bool> EnumerationGuard(Equipped->bEnumerating, true);
     FEquippedSources Sources;
     const EAuthoritativeCollectionResult Result = BuildAuthoritativeCandidateSet(
         Sources, SlotOverrides, SnapshotOverrideSource, ProposedBaseSnapshots);
@@ -360,7 +361,7 @@ void UMythicAffixApplicationComponent::RequestAuthoritativeReconciliation() {
     if (!HasServerAuthority()) {
         return;
     }
-    if (bReconciliationInProgress || bAuthoritativeEnumerationInProgress) {
+    if (Equipped->bReconciling || Equipped->bEnumerating) {
         bReconciliationRequested = true;
         return;
     }
@@ -763,7 +764,7 @@ bool UMythicAffixApplicationComponent::IsRegistered(const FGuid RollGuid) const 
 }
 
 bool UMythicAffixApplicationComponent::IsActive(const FGuid RollGuid) const {
-    return ActiveRollGuids.Contains(RollGuid);
+    return Equipped->ActiveRollGuids.Contains(RollGuid);
 }
 
 void UMythicAffixApplicationComponent::GetQuarantinedSourceItems(TArray<FGuid> &OutSourceItemGuids) const {
@@ -951,27 +952,27 @@ bool UMythicAffixApplicationComponent::ComputeDesiredActiveRolls(
 }
 
 bool FMythicActionAffixSnapshot::SelectPermanent(const TMap<FGuid, FMythicAppliedAffixState> &Rolls, TSet<FGuid> &Winners) {
-    return UMythicAffixApplicationComponent::ComputeStackingWinners(Rolls, Winners, [](const auto &Candidate) {
+    return ComputeStackingWinners(Rolls, Winners, [](const auto &Candidate) {
         return Candidate.Application.Scope == EMythicAffixApplicationScope::Permanent;
     });
 }
 
-bool UMythicAffixApplicationComponent::SelectActionRolls(
-        const TMap<FGuid, FMythicAppliedAffixState> &Candidates, const FGameplayTagContainer &ActionFacets,
+bool FMythicActionAffixSnapshot::SelectActionRolls(
+        const TMap<FGuid, FMythicAppliedAffixState> &Rolls, const FGameplayTagContainer &ActionFacets,
         const FGameplayTagContainer &AbilityFacets, const FGameplayTagContainer &SourceState, TSet<FGuid> &Winners) {
-    return ComputeStackingWinners(Candidates, Winners, [&](const auto &Candidate) {
+    return ComputeStackingWinners(Rolls, Winners, [&](const auto &Candidate) {
         return Candidate.Application.Matches(ActionFacets, AbilityFacets, SourceState, Candidate.SourceItemTags);
     });
 }
 
-bool UMythicAffixApplicationComponent::ComputeStackingWinners(
-        const TMap<FGuid, FMythicAppliedAffixState> &Candidates, TSet<FGuid> &OutActiveRolls,
+bool FMythicActionAffixSnapshot::ComputeStackingWinners(
+        const TMap<FGuid, FMythicAppliedAffixState> &Rolls, TSet<FGuid> &OutActiveRolls,
         TFunctionRef<bool(const FMythicAppliedAffixState &)> Eligible) {
     using namespace UE::MassAbilities;
     OutActiveRolls.Reset();
     TArray<FRuleChoice, TInlineAllocator<8>> Choices;
-    Choices.Reserve(Candidates.Num());
-    for (const auto &Pair : Candidates) {
+    Choices.Reserve(Rolls.Num());
+    for (const auto &Pair : Rolls) {
         const auto &Candidate = Pair.Value;
         if (!Eligible(Candidate)) continue;
         if (Pair.Key != Candidate.RollGuid) return false;
@@ -1009,11 +1010,11 @@ bool UMythicAffixApplicationComponent::ComputeStackingWinners(
 bool UMythicAffixApplicationComponent::TransitionLedgerTransactional(
     TMap<FGuid, FMythicAppliedAffixState> &&DesiredLedger,
     const bool bForceFullRecompose) {
-    if (bReconciliationInProgress || !HasServerAuthority() || !ResolveAbilitySystem()) {
+    if (Equipped->bReconciling || !HasServerAuthority() || !ResolveAbilitySystem()) {
         return false;
     }
 
-    TGuardValue<bool> ReconciliationGuard(bReconciliationInProgress, true);
+    TGuardValue<bool> ReconciliationGuard(Equipped->bReconciling, true);
     TSet<FGuid> DesiredActiveRolls;
     if (!ComputeDesiredActiveRolls(DesiredLedger, DesiredActiveRolls)) {
         return false;
@@ -1121,7 +1122,7 @@ bool UMythicAffixApplicationComponent::RemovePermanentStatSourceTransactional(
 bool UMythicAffixApplicationComponent::ReplacePermanentStatSourceSetTransactional(
     const TConstArrayView<FGuid> OwnedSourceGuids,
     const TConstArrayView<FMythicPermanentStatSourceSpec> DesiredSources) {
-    if (bReconciliationInProgress || !HasServerAuthority() || bApplicationQuarantined
+    if (Equipped->bReconciling || !HasServerAuthority() || Equipped->bQuarantined
         || !ResolveAbilitySystem()) {
         return false;
     }
@@ -1155,13 +1156,13 @@ bool UMythicAffixApplicationComponent::ReplacePermanentStatSourceSetTransactiona
     TArray<FMythicPermanentStatContribution> DesiredContributions;
     FString ResolutionFailure;
     if (!BuildDesiredPermanentContributions(
-            Ledger, ActiveRollGuids, StagedSources, DesiredContributions, &ResolutionFailure)) {
+            Ledger, Equipped->ActiveRollGuids, StagedSources, DesiredContributions, &ResolutionFailure)) {
         UE_LOG(Myth, Error, TEXT("Permanent stat source resolution failed on %s: %s"),
                *GetNameSafe(GetOwner()), *ResolutionFailure);
         return false;
     }
 
-    TGuardValue<bool> ReconciliationGuard(bReconciliationInProgress, true);
+    TGuardValue<bool> ReconciliationGuard(Equipped->bReconciling, true);
     FMythicPermanentStatReconcileResult Result;
     if (!PermanentStatLedger.ReconcileTransactional(
             *AbilitySystemComponent, DesiredContributions, Result)) {
@@ -1190,10 +1191,14 @@ void UMythicAffixApplicationComponent::PublishPermanentStatLayer() {
         Entry.NonEquipmentBaseValue = Snapshot.NonEquipmentBase;
         Entry.EquipmentBaseValue = Snapshot.EquipmentBase;
     }
-    if (PermanentStatLayer == NewLayer) {
-        return;
+    const bool bChanged = PermanentStatLayer != NewLayer;
+    if (bChanged) PermanentStatLayer = MoveTemp(NewLayer);
+    // Changing an action-only affix can leave every permanent stat untouched.
+    if (!Equipped->Conditional.Candidates.IsEmpty()) {
+        Equipped->AppliedBases.Reset();
+        Equipped->bBasesValid = CaptureNonEquipmentBases(Equipped->Conditional.NonEquipmentBases, &Equipped->AppliedBases);
     }
-    PermanentStatLayer = MoveTemp(NewLayer);
+    if (!bChanged) return;
     PermanentStatLayerChanged.Broadcast();
     if (AActor *Owner = GetOwner()) {
         Owner->ForceNetUpdate();
@@ -1275,12 +1280,12 @@ void UMythicAffixApplicationComponent::DetachImpactRules() {
 }
 
 void UMythicAffixApplicationComponent::QuarantineApplication() {
-    bApplicationQuarantined = true;
+    Equipped->bQuarantined = true;
     DetachImpactRules();
 }
 
 void UMythicAffixApplicationComponent::ClearApplicationQuarantine() {
-    bApplicationQuarantined = false;
+    Equipped->bQuarantined = false;
     FatalQuarantinedSourceItemGuids.Reset();
 }
 
@@ -1289,9 +1294,9 @@ void UMythicAffixApplicationComponent::RebuildIndexes() {
     RollGuidsByStackingGroup.Reset();
     RollGuidsByConflictGroup.Reset();
     RollGuidsByStat.Reset();
-    ActiveRollGuids.Reset();
+    Equipped->ActiveRollGuids.Reset();
     SuppressedRollGuids.Reset();
-    bHasActionRolls = false;
+    bool bHasActionRolls = false;
 
     for (const TPair<FGuid, FMythicAppliedAffixState> &Pair : Ledger) {
         const FGuid RollGuid = Pair.Key;
@@ -1306,12 +1311,16 @@ void UMythicAffixApplicationComponent::RebuildIndexes() {
         }
         if (State.TargetStatTag.IsValid()) RollGuidsByStat.Add(State.TargetStatTag, RollGuid);
         if (State.State == EMythicAffixApplyResult::Active) {
-            ActiveRollGuids.Add(RollGuid);
+            Equipped->ActiveRollGuids.Add(RollGuid);
         }
         else {
             SuppressedRollGuids.Add(RollGuid);
         }
     }
+    Equipped->Conditional = {};
+    Equipped->AppliedBases.Reset();
+    Equipped->bBasesValid = true;
+    if (bHasActionRolls) Equipped->Conditional.CaptureCandidates(Ledger);
 }
 
 bool UMythicAffixApplicationComponent::SnapshotsEquivalent(const FRolledAffix &A, const FRolledAffix &B) {
@@ -1326,7 +1335,7 @@ bool UMythicAffixApplicationComponent::SnapshotsEquivalent(const FRolledAffix &A
         && A.bIsLocked == B.bIsLocked;
 }
 
-double UMythicAffixApplicationComponent::GetNormalizedContributionDelta(
+double FMythicActionAffixSnapshot::GetNormalizedContributionDelta(
     const FMythicAppliedAffixState &Candidate) {
     const double Magnitude = static_cast<double>(Candidate.Magnitude);
     switch (Candidate.ModifierOp.GetValue()) {
@@ -1345,10 +1354,11 @@ double UMythicAffixApplicationComponent::GetNormalizedContributionDelta(
     }
 }
 
-bool UMythicAffixApplicationComponent::CaptureNonEquipmentBases(TMap<FGameplayAttribute, float> &Bases) const {
+bool UMythicAffixApplicationComponent::CaptureNonEquipmentBases(TMap<FGameplayAttribute, float> &Bases,
+        TMap<FGameplayAttribute, float> *Applied) const {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ReadEquipmentBases);
     Bases.Reset();
-    if (!HasServerAuthority() || !AbilitySystemComponent || bApplicationQuarantined
-        || bReconciliationInProgress || bAuthoritativeEnumerationInProgress) return false;
+    if (!HasServerAuthority() || !AbilitySystemComponent || Equipped->bQuarantined) return false;
     for (const auto &Pair : Ledger) {
         const auto &Attribute = Pair.Value.TargetAttribute;
         if (Bases.Contains(Attribute)) continue;
@@ -1358,8 +1368,8 @@ bool UMythicAffixApplicationComponent::CaptureNonEquipmentBases(TMap<FGameplayAt
         float BeforeGear = Actual;
         float WithGear = 0.f;
         if (GetPermanentStatLayerValues(Attribute, BeforeGear, WithGear)) {
-            const float Tolerance = UE_KINDA_SMALL_NUMBER * FMath::Max3(1.f, FMath::Abs(Actual), FMath::Abs(WithGear));
-            if (!FMath::IsNearlyEqual(Actual, WithGear, Tolerance)) return false;
+            if (!FMythicPermanentStatLedger::BaseValuesEqual(Actual, WithGear)) return false;
+            if (Applied) Applied->Add(Attribute, WithGear);
         }
         if (!FMath::IsFinite(BeforeGear)) return false;
         Bases.Add(Attribute, BeforeGear);
@@ -1368,42 +1378,79 @@ bool UMythicAffixApplicationComponent::CaptureNonEquipmentBases(TMap<FGameplayAt
 }
 
 bool UMythicAffixApplicationComponent::CaptureActionAffixState(FMythicActionAffixSnapshot &Out) const {
-    if (!CaptureNonEquipmentBases(Out.NonEquipmentBases)) {
+    if (!Equipped->IsReady() || !CaptureNonEquipmentBases(Out.NonEquipmentBases, nullptr)) {
         Out = {};
         return false;
     }
-    Out.Candidates = Ledger;
-    for (auto &Pair : Out.Candidates) Pair.Value.SourceItem.Reset();
+    Out.CaptureCandidates(Ledger);
     return true;
 }
 
-bool UMythicAffixApplicationComponent::ResolveHitBases(const FGameplayTagContainer &Action,
-        const FGameplayTagContainer &Ability, TSharedPtr<const TMap<FGameplayAttribute, float>> &Out) const {
-    Out.Reset();
-    if (!bHasActionRolls) return true;
-    if (!AbilitySystemComponent) return false;
-    TSet<FGuid> Winners;
-    if (!SelectActionRolls(Ledger, Action, Ability, AbilitySystemComponent->GetOwnedGameplayTags(), Winners)) return false;
-    if (Winners.Num() == ActiveRollGuids.Num() && Winners.Includes(ActiveRollGuids)) return true;
-    TMap<FGameplayAttribute, float> BeforeGear;
-    TMap<FGameplayAttribute, float> Bases;
-    if (!CaptureNonEquipmentBases(BeforeGear) || !FMythicActionAffixSnapshot::Compose(Ledger, BeforeGear, Winners, Bases)) return false;
-    for (auto It = Bases.CreateIterator(); It; ++It) {
-        if (It.Value() == AbilitySystemComponent->GetNumericAttributeBase(It.Key())) It.RemoveCurrent();
+void FMythicActionAffixSnapshot::CaptureCandidates(const TMap<FGuid, FMythicAppliedAffixState> &Rolls) {
+    Candidates = Rolls;
+    for (auto &Pair : Candidates) Pair.Value.SourceItem.Reset();
+}
+
+bool FMythicCombatStats::ResolveEquipment(const FGameplayTagContainer &Action, const FGameplayTagContainer &Ability,
+        const FGameplayTagContainer &State, TMap<FGameplayAttribute, float> &Out) const {
+    if (!Equipment) {
+        Out.Reset();
+        return true;
     }
+    return Equipment->Conditional.Resolve(Action, Ability, State, Out, this);
+}
+
+bool FMythicActionAffixSnapshot::Resolve(const FGameplayTagContainer &Action, const FGameplayTagContainer &Ability,
+        const FGameplayTagContainer &State, TMap<FGameplayAttribute, float> &Out, const FMythicCombatStats *Live) const {
+    Out.Reset();
+    const auto *Gear = Live ? Live->Equipment.Get() : nullptr;
+    if (Gear && !Gear->IsReady()) return false;
+    if (Gear && Candidates.IsEmpty()) return true;
+    TSet<FGuid> Winners;
+    if (!SelectActionRolls(Candidates, Action, Ability, State, Winners)) return false;
+    if (!Gear) return Compose(Winners, Out);
+    const auto &Active = Gear->ActiveRollGuids;
+    if (Winners.Num() == Active.Num() && Winners.Includes(Active)) return true;
+
+    TMap<FGameplayAttribute, float> BeforeGear;
+    for (const auto &[Key, Base] : NonEquipmentBases) {
+        const auto *Rule = Live->Find(Key);
+        if (!Rule) continue;
+        if (!*Rule) return false;
+        const float Current = (*Rule)->GetBase();
+        if (const float *Applied = Gear->AppliedBases.Find(Key)) {
+            if (!FMythicPermanentStatLedger::BaseValuesEqual(Current, *Applied)) return false;
+        } else if (Base != Current) {
+            // A stat with only conditional rolls can change between equipment transactions.
+            if (BeforeGear.IsEmpty()) BeforeGear = NonEquipmentBases;
+            BeforeGear.FindChecked(Key) = Current;
+        }
+    }
+    const auto &Bases = BeforeGear.IsEmpty() ? NonEquipmentBases : BeforeGear;
+    if (!Compose(Candidates, Bases, Winners, Out)) return false;
+    for (auto It = Out.CreateIterator(); It; ++It) {
+        const auto *Rule = Live->Find(It.Key());
+        if (!Rule || It.Value() == (*Rule)->GetBase()) It.RemoveCurrent();
+    }
+    return true;
+}
+
+bool UMythicAffixApplicationComponent::ResolveHitBases(UAbilitySystemComponent &System, const FGameplayTagContainer &Action,
+        const FGameplayTagContainer &Ability, TSharedPtr<const TMap<FGameplayAttribute, float>> &Out) {
+    Out.Reset();
+    auto Stats = UMythicAbilitySystemComponent::PlayerStats(System);
+    if (!Stats) {
+        const auto *Owner = System.GetOwner();
+        const auto *Affixes = Owner ? Owner->FindComponentByClass<UMythicAffixApplicationComponent>() : nullptr;
+        if (!Affixes) return true;
+        if (!Affixes->Equipped->IsReady()) return false;
+        if (Affixes->Equipped->Conditional.Candidates.IsEmpty()) return true;
+        Stats = UMythicAbilitySystemComponent::BuildCombatStats(System);
+    }
+    TMap<FGameplayAttribute, float> Bases;
+    if (!Stats->ResolveEquipment(Action, Ability, System.GetOwnedGameplayTags(), Bases)) return false;
     if (!Bases.IsEmpty()) Out = MakeShared<TMap<FGameplayAttribute, float>>(MoveTemp(Bases));
     return true;
-}
-
-bool UMythicAffixApplicationComponent::ResolveActionEquipmentBases(const FMythicActionAffixSnapshot &Snapshot,
-        const FGameplayTagContainer &ActionFacets, const FGameplayTagContainer &AbilityFacets,
-        const FGameplayTagContainer &SourceState, TMap<FGameplayAttribute, float> &OutBases) {
-    TSet<FGuid> Winners;
-    if (!SelectActionRolls(Snapshot.Candidates, ActionFacets, AbilityFacets, SourceState, Winners)) {
-        OutBases.Reset();
-        return false;
-    }
-    return Snapshot.Compose(Winners, OutBases);
 }
 
 bool FMythicActionAffixSnapshot::Compose(const TSet<FGuid> &Winners, TMap<FGameplayAttribute, float> &OutBases) const {

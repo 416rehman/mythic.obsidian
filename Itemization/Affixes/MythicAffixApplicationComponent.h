@@ -9,7 +9,9 @@
 #include "Stats/MythicStatTypes.h"
 #include "MythicAffixApplicationComponent.generated.h"
 
+class UAbilitySystemComponent;
 class UMythicAbilitySystemComponent;
+struct FMythicCombatStats;
 class UMythicItemInstance;
 class UMythicInventoryComponent;
 class UMythicItemizationDataRegistrySubsystem;
@@ -90,14 +92,38 @@ struct FMythicAppliedAffixState {
 };
 
 /** Value snapshot includes suppressed candidates; eligibility is evaluated before selecting winners. */
-struct FMythicActionAffixSnapshot {
+struct MYTHIC_API FMythicActionAffixSnapshot {
     TMap<FGuid,FMythicAppliedAffixState> Candidates;
     TMap<FGameplayAttribute,float> NonEquipmentBases;
 
+    void CaptureCandidates(const TMap<FGuid, FMythicAppliedAffixState> &Rolls);
+    static bool SelectActionRolls(const TMap<FGuid, FMythicAppliedAffixState> &Rolls,
+        const FGameplayTagContainer &Action, const FGameplayTagContainer &Ability,
+        const FGameplayTagContainer &State, TSet<FGuid> &Winners);
+    bool Resolve(const FGameplayTagContainer &Action, const FGameplayTagContainer &Ability,
+        const FGameplayTagContainer &State, TMap<FGameplayAttribute, float> &Out, const FMythicCombatStats *Live = nullptr) const;
     static bool SelectPermanent(const TMap<FGuid, FMythicAppliedAffixState> &Rolls, TSet<FGuid> &Winners);
     static bool Compose(const TMap<FGuid, FMythicAppliedAffixState> &Rolls, const TMap<FGameplayAttribute, float> &Bases,
         const TSet<FGuid> &Winners, TMap<FGameplayAttribute, float> &OutBases);
     bool Compose(const TSet<FGuid> &Winners, TMap<FGameplayAttribute, float> &OutBases) const;
+
+private:
+    static double GetNormalizedContributionDelta(const FMythicAppliedAffixState &Candidate);
+    static bool ComputeStackingWinners(const TMap<FGuid, FMythicAppliedAffixState> &Rolls,
+        TSet<FGuid> &OutActiveRolls, TFunctionRef<bool(const FMythicAppliedAffixState &)> Eligible);
+};
+
+/** The player's Mass record and inventory share the committed rolls. Suppressed rolls may win for a different action. */
+struct MYTHIC_API FMythicEquippedAffixes {
+    TSet<FGuid> ActiveRollGuids;
+    FMythicActionAffixSnapshot Conditional;
+    TMap<FGameplayAttribute, float> AppliedBases;
+    bool bQuarantined = false;
+    bool bReconciling = false;
+    bool bEnumerating = false;
+    bool bBasesValid = true;
+
+    bool IsReady() const { return bBasesValid && !bQuarantined && !bReconciling && !bEnumerating; }
 };
 
 /** Typed, source-addressed permanent progression/reward modifier staged for one atomic ledger transaction. */
@@ -108,14 +134,7 @@ struct FMythicPermanentStatSourceSpec {
     float Magnitude = 0.0f;
 };
 
-/**
- * Authoritative owner of the permanent equipment-affix stat-source layer.
- *
- * The component retains every equipped candidate, including suppressed Highest candidates, and is the only runtime
- * authority for cross-item stacking. Active affixes are resolved from current Affix/Stat Definitions and composed
- * transactionally into GAS base attributes. Temporary buffs/debuffs remain ordinary GameplayEffects layered by GAS
- * over that base. The component never removes an affix by applying an inverse value.
- */
+/** Commits equipment and progression changes before exposing the new rolls to combat. */
 UCLASS(ClassGroup=(Mythic), meta=(BlueprintSpawnableComponent))
 class MYTHIC_API UMythicAffixApplicationComponent : public UActorComponent {
     GENERATED_BODY()
@@ -123,13 +142,9 @@ class MYTHIC_API UMythicAffixApplicationComponent : public UActorComponent {
 public:
     UMythicAffixApplicationComponent();
     bool CaptureActionAffixState(FMythicActionAffixSnapshot& Out) const;
-    bool ResolveHitBases(const FGameplayTagContainer &Action, const FGameplayTagContainer &Ability,
-        TSharedPtr<const TMap<FGameplayAttribute, float>> &Out) const;
-    static bool SelectActionRolls(const TMap<FGuid, FMythicAppliedAffixState> &Candidates,
-        const FGameplayTagContainer &ActionFacets, const FGameplayTagContainer &AbilityFacets,
-        const FGameplayTagContainer &SourceState, TSet<FGuid> &Winners);
-    static bool ResolveActionEquipmentBases(const FMythicActionAffixSnapshot& Snapshot,const FGameplayTagContainer& ActionFacets,
-        const FGameplayTagContainer& AbilityFacets,const FGameplayTagContainer& SourceState,TMap<FGameplayAttribute,float>& OutBases);
+    TSharedRef<const FMythicEquippedAffixes> GetEquippedAffixes() const { return Equipped; }
+    static bool ResolveHitBases(UAbilitySystemComponent &System, const FGameplayTagContainer &Action,
+        const FGameplayTagContainer &Ability, TSharedPtr<const TMap<FGameplayAttribute, float>> &Out);
 
     /** Adds an entire source batch in one ledger transition; failure restores every previously written GAS base. */
     bool ApplySnapshotsTransactional(UMythicItemInstance *SourceItem,
@@ -174,7 +189,7 @@ public:
 
     bool IsRegistered(FGuid RollGuid) const;
     bool IsActive(FGuid RollGuid) const;
-    bool IsApplicationQuarantined() const { return bApplicationQuarantined; }
+    bool IsApplicationQuarantined() const { return Equipped->bQuarantined; }
     void GetQuarantinedSourceItems(TArray<FGuid> &OutSourceItemGuids) const;
     int32 GetRegisteredCandidateCount() const { return Ledger.Num(); }
     int32 GetSuppressedCandidateCount() const { return SuppressedRollGuids.Num(); }
@@ -262,9 +277,6 @@ private:
         FMythicPermanentStatContribution &OutContribution) const;
     bool ComputeDesiredActiveRolls(TMap<FGuid, FMythicAppliedAffixState> &Candidates,
                                    TSet<FGuid> &OutActiveRolls) const;
-    friend struct FMythicActionAffixSnapshot;
-    static bool ComputeStackingWinners(const TMap<FGuid, FMythicAppliedAffixState> &Candidates,
-                                       TSet<FGuid> &OutActiveRolls, TFunctionRef<bool(const FMythicAppliedAffixState &)> Eligible);
     bool TransitionLedgerTransactional(TMap<FGuid, FMythicAppliedAffixState> &&DesiredLedger,
                                        bool bForceFullRecompose = false);
     void QuarantineLedgerAfterRestoreFailure(TMap<FGuid, FMythicAppliedAffixState> &&FailedLedger);
@@ -279,10 +291,9 @@ private:
     UFUNCTION()
     void OnRep_PermanentStatLayer();
 
-    bool CaptureNonEquipmentBases(TMap<FGameplayAttribute, float> &Bases) const;
+    bool CaptureNonEquipmentBases(TMap<FGameplayAttribute, float> &Bases, TMap<FGameplayAttribute, float> *Applied) const;
 
     static bool SnapshotsEquivalent(const FRolledAffix &A, const FRolledAffix &B);
-    static double GetNormalizedContributionDelta(const FMythicAppliedAffixState &Candidate);
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicAbilitySystemComponent> AbilitySystemComponent;
@@ -300,18 +311,14 @@ private:
     TMultiMap<FGameplayTag, FGuid> RollGuidsByStackingGroup;
     TMultiMap<FGameplayTag, FGuid> RollGuidsByConflictGroup;
     TMultiMap<FGameplayTag, FGuid> RollGuidsByStat;
-    TSet<FGuid> ActiveRollGuids;
+    TSharedRef<FMythicEquippedAffixes> Equipped = MakeShared<FMythicEquippedAffixes>();
     TSet<FGuid> SuppressedRollGuids;
-    bool bHasActionRolls = false;
     TSet<FGuid> AuthoritativeDataQuarantinedSourceItemGuids;
     TSet<FGuid> FatalQuarantinedSourceItemGuids;
     TSet<FPrimaryAssetId> PendingProfileClosures;
     TWeakObjectPtr<UMythicItemizationDataRegistrySubsystem> BoundRegistry;
     FDelegateHandle RegistryReadinessHandle;
     FDelegateHandle RegistrySemanticDataChangedHandle;
-    bool bApplicationQuarantined = false;
-    bool bReconciliationInProgress = false;
-    bool bAuthoritativeEnumerationInProgress = false;
     bool bReconciliationRequested = false;
     uint64 PendingSemanticDataRevision = 0;
 

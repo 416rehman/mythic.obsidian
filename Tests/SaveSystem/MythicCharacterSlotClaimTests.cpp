@@ -36,6 +36,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatStats.h"
+#include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Player/MythicCharacter_Player.h"
@@ -588,6 +589,8 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
         if (!TestTrue(TEXT("the skill takes its rules from the possessed player's Mass entity"),
                       Stats && Stats == UMythicAbilitySystemComponent::PlayerStats(System)
                       && Stats->Read(Key, {}, {}, Initial) && Launched.CaptureCombatStats(*Stats))) return;
+        TestTrue(TEXT("possession uses the inventory's committed gear on Mass"),
+                 Stats->Equipment && Stats->Equipment.Get() == &State->GetAffixApplicationComponent()->GetEquippedAffixes().Get());
         const float Base = System.GetNumericAttributeBase(Key);
         System.SetNumericAttributeBase(Key, Base + .25f);
         float Current = 0.f;

@@ -76,7 +76,9 @@ public:
     /** Returns the non-equipment and equipment-composed bases in deterministic attribute order. */
     void GetLayerSnapshots(TArray<FMythicPermanentStatLayerSnapshot> &OutSnapshots) const;
 
-    /** Pure deterministic GAS-channel composition used by runtime and focused automation tests. */
+    static bool BaseValuesEqual(float Left, float Right);
+
+    /** Equipment, progression and action rolls share the same modifier order. */
     static bool Compose(
         float ExternalBase,
         TConstArrayView<FMythicPermanentStatContribution> Contributions,

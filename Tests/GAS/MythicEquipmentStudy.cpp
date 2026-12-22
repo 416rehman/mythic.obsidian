@@ -7,6 +7,8 @@
 #include "GameModes/MythicCheatManager.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GAS/Combat/MythicCombatStats.h"
+#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/MythicEffectProjection.h"
@@ -47,8 +49,8 @@ constexpr uint64 RollSeed = 173;
 enum EMethod { Gas, Compiled, Profile, Methods };
 
 bool Resolve(const FMythicActionAffixSnapshot &Snapshot, TSet<FGuid> &Winners, TMap<FGameplayAttribute, float> &Expected) {
-    return UMythicAffixApplicationComponent::ResolveActionEquipmentBases(Snapshot, {}, {}, {}, Expected)
-        && UMythicAffixApplicationComponent::SelectActionRolls(Snapshot.Candidates, {}, {}, {}, Winners);
+    return FMythicActionAffixSnapshot::SelectActionRolls(Snapshot.Candidates, {}, {}, {}, Winners)
+        && Snapshot.Compose(Winners, Expected);
 }
 
 FMassAbilityModifier ProjectRoll(const FMythicAppliedAffixState &Roll) {
@@ -505,6 +507,12 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
     const auto *Talents = Gear->GetFragment<UTalentFragment>();
     if (!Test.TestNotNull(TEXT("Rolled talent source"), Talents)) return;
     auto &PlayerASC = *Player->GetMythicAbilitySystemComponent();
+    const auto Stats = UMythicAbilitySystemComponent::BuildCombatStats(PlayerASC);
+    TSet<FGuid> Permanent;
+    if (!Test.TestTrue(TEXT("the current player sees both the item and the gem when choosing permanent bonuses"),
+            Stats->Equipment && Stats->Equipment->IsReady()
+            && FMythicActionAffixSnapshot::SelectPermanent(First.Candidates, Permanent)
+            && !Permanent.IsEmpty() && Stats->Equipment->ActiveRollGuids.Includes(Permanent))) return;
     bool bCheckedBase = false;
     for (const auto &Entry : Initial) {
         const auto &Attribute = Entry.Key;
@@ -545,6 +553,9 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
         NpcAffixes->CaptureActionAffixState(Second) && ContainsBoth(Second))) return;
     if (!Test.TestTrue(TEXT("New actions drop both of the previous owner's rolls"),
         PlayerAffixes->CaptureActionAffixState(Removed) && !Removed.Candidates.Contains(ItemRoll) && !Removed.Candidates.Contains(GemRoll))) return;
+    Test.TestTrue(TEXT("the same player record releases the item and gem when ownership changes"),
+        !Stats->Equipment->ActiveRollGuids.Contains(ItemRoll) && !Stats->Equipment->ActiveRollGuids.Contains(GemRoll)
+        && !Stats->Equipment->Conditional.Candidates.Contains(ItemRoll) && !Stats->Equipment->Conditional.Candidates.Contains(GemRoll));
     Test.TestTrue(TEXT("The first action retains its own bases and rolls"),
         Compare(First, Replay, &Test) && Replay.OrderIndependentCompareEqual(Initial));
     if (!Test.TestTrue(TEXT("Resident agrees with native aggregation"), Compare(Second, AfterTransfer))) return;

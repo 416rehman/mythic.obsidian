@@ -28,8 +28,8 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
     const auto Begin=ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FGameplayEventData*) { ++Begins; });
     ON_SCOPE_EXIT { ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_SKILL_BEGIN).Remove(Begin); };
     for (const bool bQuarantined:{false,true}) {
-        TGuardValue<bool> Reconcile(Affixes->bReconciliationInProgress,!bQuarantined);
-        TGuardValue<bool> Quarantine(Affixes->bApplicationQuarantined,bQuarantined);
+        TGuardValue<bool> Reconcile(Affixes->Equipped->bReconciling,!bQuarantined);
+        TGuardValue<bool> Quarantine(Affixes->Equipped->bQuarantined,bQuarantined);
         Skills->PressSkill(0);
         TestFalse(TEXT("unsafe source capture ends the attempted cast"),Window->IsActive());
         TestEqual(TEXT("failed capture spends no stamina"),Vitals->GetCurrentStamina(),100.0f);

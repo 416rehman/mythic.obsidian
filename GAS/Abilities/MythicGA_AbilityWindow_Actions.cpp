@@ -43,9 +43,9 @@ bool UMythicGA_AbilityWindow::CaptureActionSource() {
         if (!Profile.Value.Validate(Errors)) return false;
         bHasOffensiveWork|=Profile.Value.Work==EMythicAbilityActionWork::Offensive;
     }
+    auto Stats = UMythicAbilitySystemComponent::PlayerStats(*ASC);
+    if (!Stats) Stats = UMythicAbilitySystemComponent::BuildCombatStats(*ASC);
     if (bHasOffensiveWork) {
-        auto Stats = UMythicAbilitySystemComponent::PlayerStats(*ASC);
-        if (!Stats) Stats = UMythicAbilitySystemComponent::BuildCombatStats(*ASC);
         if (!Source->CaptureCombatStats(*Stats)) return false;
         const auto *Settings = GetDefault<UMythicCombatSettings>();
         Source->ControlDamageMultiplier = UMythicStatusRegistry::GetControlReductionMultiplier(
@@ -59,14 +59,14 @@ bool UMythicGA_AbilityWindow::CaptureActionSource() {
         Source->Stats.FindOrAdd(Attribute)=Value;
     }
     Source->CaptureAdditionalAttributes(*ASC);
-    FMythicActionAffixSnapshot Equipment;
-    const auto* Affixes=ASC->GetOwner() ? ASC->GetOwner()->FindComponentByClass<UMythicAffixApplicationComponent>() : nullptr;
-    if (Affixes && !Affixes->CaptureActionAffixState(Equipment)) return false;
     int32 RemainingProfiles = ActionProfiles.Num();
     ActionSources.Reserve(RemainingProfiles);
     for (const auto& Profile:ActionProfiles) {
         TMap<FGameplayAttribute,float> Bases;
-        if (!UMythicAffixApplicationComponent::ResolveActionEquipmentBases(Equipment,Profile.Value.Facets,Classification,Source->StateTags,Bases)) { ActionSources.Reset(); return false; }
+        if (!Stats->ResolveEquipment(Profile.Value.Facets, Classification, Source->StateTags, Bases)) {
+            ActionSources.Reset();
+            return false;
+        }
         // Only the last profile can change the original source without affecting its siblings.
         auto PerAction = --RemainingProfiles == 0 ? Source : MakeShared<FMythicAbilityActionSource>(*Source);
         PerAction->EquipmentBases = MoveTemp(Bases);
@@ -168,9 +168,8 @@ void UMythicGA_AbilityWindow::ApplyAbilityPayload(AActor *Target, FName Row, flo
         FMythicHarmScope::Bind(*this, Source);
         Context->SourceRolls = FMythicHarmScope::ClaimHit(Source, Avatar, Target);
         Context->SetBonusDamageMultiplier(Scalar);
-        auto *Owner = GetSkillComponent()->GetOwner();
-        const auto *Affixes = Owner->FindComponentByClass<UMythicAffixApplicationComponent>();
-        if (Affixes && !Affixes->ResolveHitBases(Classification, FGameplayTagContainer::EmptyContainer, Context->HitBases)) return;
+        if (!UMythicAffixApplicationComponent::ResolveHitBases(*SourceSystem(), Classification,
+                FGameplayTagContainer::EmptyContainer, Context->HitBases)) return;
         const FGuid Handle = FGuid::NewGuid();
         auto Group = MakeShared<FActionGroup>();
         Group->Activation = Serial;

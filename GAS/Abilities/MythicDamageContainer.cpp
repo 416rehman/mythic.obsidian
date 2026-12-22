@@ -310,13 +310,7 @@ AActor *FirstDamageTarget(const FGameplayAbilityTargetDataHandle &TargetData) {
 bool FMythicDamageAction::ResolveHitEquipment(FMythicGameplayEffectContext &Context, UAbilitySystemComponent &System,
         const FGameplayTagContainer &AssetTags) {
     if (Context.ActionSnapshot) return true;
-    auto *Owner = System.GetOwner();
-    const auto *Affixes = Owner ? Owner->FindComponentByClass<UMythicAffixApplicationComponent>() : nullptr;
-    if (!Affixes) {
-        Context.HitBases.Reset();
-        return true;
-    }
-    if (Affixes->ResolveHitBases(Context.ActionFacets, AssetTags, Context.HitBases)) return true;
+    if (UMythicAffixApplicationComponent::ResolveHitBases(System, Context.ActionFacets, AssetTags, Context.HitBases)) return true;
     UE_LOG(Myth, Error, TEXT("Unable to evaluate equipped rolls for %s"), *GetNameSafe(Context.GetSourceObject()));
     return false;
 }

@@ -39,16 +39,16 @@ FString AttributeSortKey(const FGameplayAttribute &Attribute) {
                            *Attribute.GetName());
 }
 
-bool BaseValuesEqual(const float Left, const float Right) {
-    const float Scale = FMath::Max3(1.0f, FMath::Abs(Left), FMath::Abs(Right));
-    return FMath::IsNearlyEqual(Left, Right, UE_KINDA_SMALL_NUMBER * Scale);
-}
-
 struct FStagedAttributeWrite {
     FGameplayAttribute Attribute;
     float ActualBefore = 0.0f;
     float Target = 0.0f;
 };
+}
+
+bool FMythicPermanentStatLedger::BaseValuesEqual(const float Left, const float Right) {
+    const float Scale = FMath::Max3(1.0f, FMath::Abs(Left), FMath::Abs(Right));
+    return FMath::IsNearlyEqual(Left, Right, UE_KINDA_SMALL_NUMBER * Scale);
 }
 
 bool FMythicPermanentStatLedger::Compose(
