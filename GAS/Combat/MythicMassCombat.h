@@ -157,6 +157,8 @@ public:
     bool CanStrike(FMassEntityManager &Manager, FMassEntityHandle Entity, const FMythicStrikeTarget &Victim) const;
     bool Start(FMassEntityManager &Manager, FMassEntityHandle Entity, const FMythicStrikeTarget &Victim);
     void Advance(FMassEntityManager &Manager, UMythicCognitiveBrainSubsystem &Brain, double Now);
+    void Defend(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, bool bHold);
+    void CancelStrike(FMassEntityHandle Entity);
     void Cancel(FMassEntityHandle Entity);
 };
 }

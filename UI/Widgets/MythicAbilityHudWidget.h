@@ -10,6 +10,7 @@
 class UImage;
 class UHorizontalBox;
 class UMythicControlsComponent;
+class UMythicInventoryComponent;
 class UBorder;
 class UCommonTextBlock;
 class UMaterialInstanceDynamic;
@@ -54,6 +55,8 @@ private:
     void BindController(APlayerController* Controller);
     void HandleOwnerChanged();
     void HandleCameraAdjustmentChanged(bool bOpen);
+    void HandleEquipmentChanged();
+    void RefreshSecondary(bool bAcceptsInput);
     UFUNCTION() void QueueRefresh();
     UFUNCTION() void HandlePawnChanged(APawn* OldPawn,APawn* NewPawn);
     void Refresh();
@@ -75,6 +78,13 @@ private:
     FDelegateHandle CameraAdjustmentChanged;
     TWeakObjectPtr<UMythicControlsComponent> BoundControls;
     UPROPERTY(Transient) TObjectPtr<UHorizontalBox> CameraAdjustmentHint;
+    UPROPERTY(Transient) TObjectPtr<UBorder> SecondaryHint;
+    UPROPERTY(Transient) TObjectPtr<UCommonTextBlock> SecondaryLabel;
+    TWeakObjectPtr<UMythicInventoryComponent> Equipment;
+    FDelegateHandle EquipmentChanged;
+    enum class ESecondary : uint8 { None, Heavy, Guard };
+    ESecondary Secondary = ESecondary::None;
+    bool bEquipmentChanged = false;
     TArray<TPair<FGameplayAttribute,FDelegateHandle>> AttributeListeners;
     FTimerHandle BindRetry,RefreshTimer,CooldownTimer;
     int32 BindAttempts=0;

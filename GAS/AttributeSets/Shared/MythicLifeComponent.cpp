@@ -962,7 +962,7 @@ void UMythicLifeComponent::CaptureLethalKillContext(const FGameplayEffectSpec *D
 
 void UMythicLifeComponent::HandleCrowdControlTagChanged(const FGameplayTag Tag, int32 NewCount) {
     if (NewCount > 0 && (Tag == GAS_DEBUFF_STUNNED || Tag == GAS_DEBUFF_FROZEN)) {
-        if (auto *Player = Cast<AMythicCharacter_Player>(GetOwner())) Player->InterruptSwing();
+        if (auto *Player = Cast<AMythicCharacter_Player>(GetOwner())) Player->InterruptWeapon();
         if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent); System && System->IsOwnerActorAuthoritative()) {
             if (auto *State = Cast<AMythicPlayerState>(System->GetOwner())) State->GetSkillComponent()->CancelWindows(true);
         }

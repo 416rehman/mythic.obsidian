@@ -7,6 +7,7 @@
 class AMythicCharacter_Player;
 class FMythicSkillActions;
 class UAbilitySystemComponent;
+class UMythicAbilitySystemComponent;
 class UAnimMontage;
 class UMythicInventoryComponent;
 struct FGameplayEventData;
@@ -32,6 +33,16 @@ struct FMythicSwingPlayback {
     uint32 Press = 0;
 };
 
+struct FMythicWeaponDefense {
+    UE::MassAbilities::FParticipant Owner;
+    FGuid Item;
+    TWeakPtr<FMythicSkillActions> Schedule;
+    TWeakObjectPtr<UMythicInventoryComponent> Equipment;
+    TWeakObjectPtr<UMythicAbilitySystemComponent> Recipient;
+    FDelegateHandle EquipmentChanged;
+    FGameplayTagContainer Granted;
+};
+
 struct FMythicWeaponSwing {
     using FHandle = UE::MassAbilities::FActionHandle;
     struct FQueuedPress {
@@ -46,6 +57,7 @@ struct FMythicWeaponSwing {
     int32 NextSample = 0;
     TWeakObjectPtr<const UAttackFragment> Attack;
     TWeakObjectPtr<UMythicInventoryComponent> Inventory;
+    FDelegateHandle EquipmentChanged;
     TWeakPtr<FMythicSkillActions> Schedule;
     FMythicHarvestNodeId Node;
     uint32 Generation = 0;

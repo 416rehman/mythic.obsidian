@@ -16,6 +16,7 @@
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
+#include "Itemization/Inventory/Fragments/Actionable/WeaponBlockFragment.h"
 #include "Player/MythicCharacter_Player.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GameFramework/Character.h"
@@ -262,7 +263,10 @@ void UMythicControlsComponent::DispatchPress(EMythicControl C) {
         }
         return;
     }
-    if (C == EMythicControl::Secondary && BeginWeaponInput(true)) return;
+    if (C == EMythicControl::Secondary) {
+        BeginWeaponInput(true);
+        return;
+    }
     if (auto *ASC = AbilitySystem()) {
         if (C == EMythicControl::Primary) {
             DispatchPrimaryAttack(*ASC);
@@ -299,15 +303,27 @@ void UMythicControlsComponent::DispatchPress(EMythicControl C) {
     }
 }
 
-bool UMythicControlsComponent::BeginWeaponInput(bool bHeavy, FGuid Tool) {
+bool UMythicControlsComponent::BeginWeaponInput(bool bSecondary, FGuid Tool) {
     auto *PC = Player();
     auto *Pawn = PC ? PC->GetPawn<AMythicCharacter_Player>() : nullptr;
     if (!Pawn) return false;
-    const auto *Attack = MythicWeaponAction::EquippedAttack(PC->GetEquipmentInventory(), bHeavy, Tool);
-    if (!Attack) return false;
-    auto &Held = bHeavy ? HeldHeavy : HeldPrimary;
-    Held = Attack->GetOwningItemInstance()->GetItemInstanceGuid();
-    if (Pawn->CanStartSwing() && !Pawn->TryWeaponSwing(Held, bHeavy, Tool.IsValid() ? PrimaryHarvestNode.GetGuid() : FGuid{}))
+    auto &Held = bSecondary ? HeldHeavy : HeldPrimary;
+    if (bSecondary) {
+        FGuid Item;
+        const auto *Action = MythicWeaponAction::EquippedSecondary(PC->GetEquipmentInventory(), Item);
+        if (!Action) return false;
+        if (Action->IsA<UWeaponBlockFragment>()) {
+            HeldDefense = Pawn;
+            Pawn->ServerSetWeaponDefense(Item);
+            return true;
+        }
+        Held = Item;
+    } else {
+        const auto *Attack = MythicWeaponAction::EquippedAttack(PC->GetEquipmentInventory(), false, Tool);
+        if (!Attack) return false;
+        Held = Attack->GetOwningItemInstance()->GetItemInstanceGuid();
+    }
+    if (Pawn->CanStartSwing() && !Pawn->TryWeaponSwing(Held, bSecondary, Tool.IsValid() ? PrimaryHarvestNode.GetGuid() : FGuid{}))
         Held.Invalidate();
     return true;
 }
@@ -404,7 +420,13 @@ void UMythicControlsComponent::DispatchPrimaryAttack(UMythicAbilitySystemCompone
 }
 void UMythicControlsComponent::DispatchRelease(EMythicControl C,bool bCanceled) {
     if (C == EMythicControl::Primary) HeldPrimary.Invalidate();
-    if (C == EMythicControl::Secondary) HeldHeavy.Invalidate();
+    if (C == EMythicControl::Secondary) {
+        HeldHeavy.Invalidate();
+        auto *Pawn = HeldDefense.Get();
+        HeldDefense.Reset();
+        if (Pawn && Pawn->GetController() == Player()) Pawn->ServerSetWeaponDefense(FGuid{});
+        return;
+    }
     if (C==EMythicControl::Crouch) {
         auto* Character=HeldCrouchCharacter.Get(); HeldCrouchCharacter.Reset();
         if (Character && (!Character->GetController() || Character->GetController()==Player())) Character->UnCrouch();

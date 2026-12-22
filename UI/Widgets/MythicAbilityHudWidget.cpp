@@ -16,12 +16,16 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicTags_GAS.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "Input/MythicInputConfig.h"
 #include "Input/MythicControlsComponent.h"
+#include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
+#include "Itemization/Inventory/Fragments/Actionable/WeaponBlockFragment.h"
+#include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Player/MythicCharacter.h"
 #include "Player/MythicPlayerState.h"
@@ -41,29 +45,50 @@ void UMythicAbilityHudWidget::NativeOnInitialized() { Super::NativeOnInitialized
 void UMythicAbilityHudWidget::BuildCells() {
     if (!WidgetTree || !Cells.IsEmpty()) return;
     auto* Root=WidgetTree->ConstructWidget<UVerticalBox>(); WidgetTree->RootWidget=Root;
-    CameraAdjustmentHint=WidgetTree->ConstructWidget<UHorizontalBox>();
-    Root->AddChildToVerticalBox(CameraAdjustmentHint)->SetPadding(FMargin(0,0,0,6));
-    const auto AddHint=[this](const FText& Text) {
-        auto* Label=FMythicUIStyle::MakeText(this,EMythicTextRole::Subtle); Label->SetText(Text);
-        CameraAdjustmentHint->AddChildToHorizontalBox(Label)->SetPadding(FMargin(4,0));
-    };
-    const auto AddGlyph=[this](EMythicControl Control) {
-        auto* Glyph=WidgetTree->ConstructWidget<UMythicControlGlyph>(); Glyph->SetControl(Control); Glyph->GlyphHeight=22;
-        CameraAdjustmentHint->AddChildToHorizontalBox(Glyph)->SetVerticalAlignment(VAlign_Center);
-    };
-    AddHint(NSLOCTEXT("Mythic","CameraAdjustmentMode","Camera adjustment"));
-    AddGlyph(EMythicControl::Secondary); AddGlyph(EMythicControl::Primary);
-    AddHint(NSLOCTEXT("Mythic","CameraAdjustmentZoom","Zoom"));
-    AddGlyph(EMythicControl::CameraMode); AddHint(NSLOCTEXT("Mythic","CameraAdjustmentExit","Exit"));
-    CameraAdjustmentHint->SetVisibility(ESlateVisibility::Collapsed);
-    auto* Row=WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(),TEXT("AbilityRow"));
-    Root->AddChildToVerticalBox(Row);
-    const auto *Kit = UMythicUIKit::Get();
     const auto &Style = FMythicUIStyle::Get();
-    auto* Heal=WidgetTree->ConstructWidget<UMythicQuickUseHudCell>(); Heal->InitializePurpose(true);
-    auto* HealSlot=Row->AddChildToHorizontalBox(Heal); HealSlot->SetVerticalAlignment(VAlign_Bottom); HealSlot->SetPadding(FMargin(0, 0, Style.SpaceM, 0));
+    const auto *Kit = UMythicUIKit::Get();
     SlotPlate = FMythicUIStyle::MakeSlotBrush();
     LockedPlate = FMythicUIStyle::MakeSlotBrush(true);
+    const auto AddGlyph = [this](UHorizontalBox &Line, EMythicControl Control) {
+        auto *Glyph = WidgetTree->ConstructWidget<UMythicControlGlyph>();
+        Glyph->SetControl(Control);
+        Line.AddChildToHorizontalBox(Glyph)->SetVerticalAlignment(VAlign_Center);
+    };
+
+    CameraAdjustmentHint = WidgetTree->ConstructWidget<UHorizontalBox>();
+    Root->AddChildToVerticalBox(CameraAdjustmentHint)->SetPadding(FMargin(0, 0, 0, Style.SpaceS));
+    const auto AddHint = [this, &Style](const FText &Text) {
+        auto *Label = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
+        Label->SetText(Text);
+        CameraAdjustmentHint->AddChildToHorizontalBox(Label)->SetPadding(FMargin(Style.SpaceXS, 0));
+    };
+    AddHint(NSLOCTEXT("Mythic", "CameraAdjustmentMode", "Camera adjustment"));
+    AddGlyph(*CameraAdjustmentHint, EMythicControl::Secondary);
+    AddGlyph(*CameraAdjustmentHint, EMythicControl::Primary);
+    AddHint(NSLOCTEXT("Mythic", "CameraAdjustmentZoom", "Zoom"));
+    AddGlyph(*CameraAdjustmentHint, EMythicControl::CameraMode);
+    AddHint(NSLOCTEXT("Mythic", "CameraAdjustmentExit", "Exit"));
+    CameraAdjustmentHint->SetVisibility(ESlateVisibility::Collapsed);
+
+    SecondaryHint = WidgetTree->ConstructWidget<UBorder>();
+    SecondaryHint->SetBrush(SlotPlate);
+    SecondaryHint->SetPadding(FMargin(Style.SpaceS, Style.SpaceXS));
+    auto *HintSlot = Root->AddChildToVerticalBox(SecondaryHint);
+    HintSlot->SetHorizontalAlignment(HAlign_Center);
+    HintSlot->SetPadding(FMargin(0, 0, 0, Style.SpaceS));
+    auto *Hint = WidgetTree->ConstructWidget<UHorizontalBox>();
+    SecondaryHint->SetContent(Hint);
+    AddGlyph(*Hint, EMythicControl::Secondary);
+    SecondaryLabel = FMythicUIStyle::MakeText(this, EMythicTextRole::Body);
+    auto *Caption = Hint->AddChildToHorizontalBox(SecondaryLabel);
+    Caption->SetVerticalAlignment(VAlign_Center);
+    Caption->SetPadding(FMargin(Style.SpaceS, 0, 0, 0));
+    SecondaryHint->SetVisibility(ESlateVisibility::Collapsed);
+
+    auto *Row = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("AbilityRow"));
+    Root->AddChildToVerticalBox(Row);
+    auto* Heal=WidgetTree->ConstructWidget<UMythicQuickUseHudCell>(); Heal->InitializePurpose(true);
+    auto* HealSlot=Row->AddChildToHorizontalBox(Heal); HealSlot->SetVerticalAlignment(VAlign_Bottom); HealSlot->SetPadding(FMargin(0, 0, Style.SpaceM, 0));
     Cells.SetNum(UMythicSkillComponent::SlotCount);
     for (int32 Index=0;Index<UMythicSkillComponent::SlotCount;++Index) {
         auto& Cell=Cells[Index];
@@ -126,7 +151,15 @@ bool UMythicAbilityHudWidget::BindToLocalPlayer() {
             UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute()})
             AttributeListeners.Emplace(Attribute,NewASC->GetGameplayAttributeValueChangeDelegate(Attribute).AddUObject(this,&ThisClass::HandleAttributeChanged));
     }
-    QueueRefresh(); return true;
+    auto *Controller = Cast<AMythicPlayerController>(PC);
+    auto *Inventory = Controller ? Controller->GetEquipmentInventory() : nullptr;
+    if (Equipment.Get() != Inventory) {
+        if (auto *Old = Equipment.Get()) Old->OnEquipmentChanged.Remove(EquipmentChanged);
+        Equipment = Inventory;
+        if (Inventory) EquipmentChanged = Inventory->OnEquipmentChanged.AddUObject(this, &ThisClass::HandleEquipmentChanged);
+    }
+    HandleEquipmentChanged();
+    return true;
 }
 
 void UMythicAbilityHudWidget::Unbind() {
@@ -135,7 +168,13 @@ void UMythicAbilityHudWidget::Unbind() {
         CostDeadlineHandle = 0;
     }
     if (auto* Controls=BoundControls.Get()) Controls->OnCameraAdjustmentChanged.Remove(CameraAdjustmentChanged);
-    CameraAdjustmentChanged.Reset(); BoundControls.Reset(); HandleCameraAdjustmentChanged(false);
+    if (auto *Inventory = Equipment.Get()) Inventory->OnEquipmentChanged.Remove(EquipmentChanged);
+    Equipment.Reset();
+    Secondary = ESecondary::None;
+    if (SecondaryHint) SecondaryHint->SetVisibility(ESlateVisibility::Collapsed);
+    CameraAdjustmentChanged.Reset();
+    BoundControls.Reset();
+    if (CameraAdjustmentHint) CameraAdjustmentHint->SetVisibility(ESlateVisibility::Collapsed);
     if (auto* PC=Cast<AMythicPlayerController>(BoundController.Get())) PC->OnLocalGameplayOwnerChanged.Remove(OwnerChanged);
     if (auto* PC=BoundController.Get()) PC->OnPossessedPawnChanged.RemoveDynamic(this,&ThisClass::HandlePawnChanged);
     if (auto *Component = Skills.Get()) {
@@ -182,7 +221,35 @@ void UMythicAbilityHudWidget::BindController(APlayerController* PC) {
     }
 }
 void UMythicAbilityHudWidget::HandleCameraAdjustmentChanged(bool bOpen) {
-    if (CameraAdjustmentHint) CameraAdjustmentHint->SetVisibility(bOpen ? ESlateVisibility::HitTestInvisible:ESlateVisibility::Collapsed);
+    if (CameraAdjustmentHint) CameraAdjustmentHint->SetVisibility(bOpen ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    if (bOpen && SecondaryHint) SecondaryHint->SetVisibility(ESlateVisibility::Collapsed);
+    else QueueRefresh();
+}
+
+void UMythicAbilityHudWidget::HandleEquipmentChanged() {
+    bEquipmentChanged = true;
+    QueueRefresh();
+}
+
+void UMythicAbilityHudWidget::RefreshSecondary(bool bAcceptsInput) {
+    if (bEquipmentChanged) {
+        bEquipmentChanged = false;
+        FGuid Item;
+        const auto *Action = MythicWeaponAction::EquippedSecondary(Equipment.Get(), Item);
+        Secondary = !Action ? ESecondary::None : Action->IsA<UWeaponBlockFragment>() ? ESecondary::Guard : ESecondary::Heavy;
+    }
+    const auto *System = ASC.Get();
+    if (!bAcceptsInput || !Equipment.IsValid() || Secondary == ESecondary::None || CameraAdjustmentHint->IsVisible()
+        || System->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED) || System->HasMatchingGameplayTag(GAS_DEBUFF_FROZEN)) {
+        SecondaryHint->SetVisibility(ESlateVisibility::Collapsed);
+        return;
+    }
+    const bool bGuarding = Secondary == ESecondary::Guard && System->HasMatchingGameplayTag(GAS_STATE_GUARDING);
+    const auto &Style = FMythicUIStyle::Get();
+    const FText Caption = Secondary == ESecondary::Heavy ? NSLOCTEXT("Mythic", "HeavyAttackHint", "Heavy attack")
+        : bGuarding ? NSLOCTEXT("Mythic", "GuardingHint", "Guarding") : NSLOCTEXT("Mythic", "HoldToGuardHint", "Hold to guard");
+    FMythicUIStyle::SetOptionalText(SecondaryLabel, Caption, bGuarding ? Style.AccentBright : Style.Ink);
+    SecondaryHint->SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 void UMythicAbilityHudWidget::HandleOwnerChanged() { if (!BindToLocalPlayer()) RetryBinding(); QueueRefresh(); }
 void UMythicAbilityHudWidget::HandlePawnChanged(APawn*,APawn*) { HandleOwnerChanged(); }
@@ -218,6 +285,7 @@ void UMythicAbilityHudWidget::Refresh() {
     const auto *Character = GetOwningPlayerPawn<AMythicCharacter>();
     const bool bLoaded = OwnerSkills->IsReady();
     const bool bAcceptsInput = bLoaded && Character && Component->GetAvatarActor() == Character && Component->CanAcceptAbilityInput();
+    RefreshSecondary(bAcceptsInput);
     for (int32 Index=0;Index<Cells.Num();++Index) {
         auto& Cell=Cells[Index]; Cell.Definition=OwnerSkills->GetSkillInSlot(Index);
         RefreshIcon(Index,Cell.Definition ? Cell.Definition->Icon.ToSoftObjectPath() : FSoftObjectPath{});

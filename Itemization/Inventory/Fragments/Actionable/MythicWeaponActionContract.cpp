@@ -7,7 +7,6 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/PlayerController.h"
-#include "Input/MythicTags_Input.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
@@ -26,7 +25,7 @@ bool ValidateDefinition(const UItemDefinition* Definition,FText* Error) {
             if (Attack->InputTag!=Attack->GetCanonicalInputTag()) return Fail(TEXT("Attack role has a noncanonical input tag"));
         } else if (const auto* Block=Cast<UWeaponBlockFragment>(Fragment)) {
             ++Secondary;
-            if (Block->InputTag!=INPUT_ACTION_ATTACK_ALT || !Block->HasUsableEffect()) return Fail(TEXT("Invalid held defense contract"));
+            if (!Block->HasValidBuffs()) return Fail(TEXT("Invalid held defense contract"));
         }
     }
     const bool bWeapon=Definition->ItemType.MatchesTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
@@ -92,10 +91,6 @@ static bool Match(const UItemFragment *Fragment, const UItemFragment *&Template)
             && Attack->AttackConfig.AttackMontage==Authored->AttackConfig.AttackMontage
             && Attack->AttackConfig.ActionFacets==Authored->AttackConfig.ActionFacets;
     }
-    if (const auto* Block=Cast<UWeaponBlockFragment>(Fragment)) {
-        const auto* Authored=Cast<UWeaponBlockFragment>(Template);
-        return Authored && Block->GuardEffect==Authored->GuardEffect && Block->HasUsableEffect();
-    }
     return false;
 }
 bool MatchesDefinition(const UItemFragment *Fragment) {
@@ -103,10 +98,8 @@ bool MatchesDefinition(const UItemFragment *Fragment) {
     return Match(Fragment, Template);
 }
 
-const UAttackFragment *EquippedAttack(const UMythicInventoryComponent *Inventory, bool bSecondary,
-        FGuid Tool, const UAttackFragment **OutDefinition) {
-    if (OutDefinition) *OutDefinition = nullptr;
-    if (!Inventory || (bSecondary && Tool.IsValid())) return nullptr;
+static const UMythicItemInstance *EquippedItem(const UMythicInventoryComponent *Inventory, FGuid Tool) {
+    if (!Inventory) return nullptr;
     const UMythicItemInstance *Source = nullptr;
     for (const auto &Slot : Inventory->GetAllSlots()) {
         const auto *Item = Slot.SlottedItemInstance.Get();
@@ -116,6 +109,27 @@ const UAttackFragment *EquippedAttack(const UMythicInventoryComponent *Inventory
         if (Source) return nullptr;
         Source = Item;
     }
+    return Source;
+}
+
+const UItemFragment *EquippedSecondary(const UMythicInventoryComponent *Inventory, FGuid &Item) {
+    Item.Invalidate();
+    const auto *Source = EquippedItem(Inventory, {});
+    if (!Source || ResolveAttackSourceDomain(*Source) != EMythicAttackSourceDomain::Weapon) return nullptr;
+    const auto *Guard = UItemDefinition::GetFragment<UWeaponBlockFragment>(Source->GetItemDefinition());
+    const UAttackFragment *Action = Guard ? UAttackFragment::FindPrimaryOnItem(Source)
+        : Source->GetFragment<UWeaponSecondaryAttackFragment>();
+    const UItemFragment *Template = nullptr;
+    if (!Action || !Match(Action, Template)) return nullptr;
+    Item = Source->GetItemInstanceGuid();
+    return Guard ? Guard : Template;
+}
+
+const UAttackFragment *EquippedAttack(const UMythicInventoryComponent *Inventory, bool bSecondary,
+        FGuid Tool, const UAttackFragment **OutDefinition) {
+    if (OutDefinition) *OutDefinition = nullptr;
+    if (bSecondary && Tool.IsValid()) return nullptr;
+    const auto *Source = EquippedItem(Inventory, Tool);
     if (!Source) return nullptr;
     const UAttackFragment *Attack = bSecondary ? Source->GetFragment<UWeaponSecondaryAttackFragment>()
         : UAttackFragment::FindPrimaryOnItem(Source);

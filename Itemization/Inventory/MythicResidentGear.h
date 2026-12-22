@@ -5,6 +5,7 @@
 #include "World/Entity/MythicEntityId.h"
 
 class UAttackFragment;
+class UWeaponBlockFragment;
 class UTalentDefinition;
 class UMythicPersistentNPCRegistry;
 struct FMythicIdentityFragment;
@@ -38,6 +39,7 @@ struct FMythicResidentGear {
     };
 
     TWeakObjectPtr<const UAttackFragment> Weapon;
+    TWeakObjectPtr<const UWeaponBlockFragment> Defense;
     FGuid WeaponId;
     FGameplayTagContainer WeaponTags;
     FMythicActionAffixSnapshot Stats;

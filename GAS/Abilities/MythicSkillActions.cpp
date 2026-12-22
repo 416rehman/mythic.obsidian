@@ -77,18 +77,31 @@ UAnimMontage *FMythicSkillActions::SwingMontage(const UAttackFragment &Attack) {
     return Attack.AttackConfig.AttackMontage;
 }
 
-bool FMythicSkillActions::StartSwing(AMythicCharacter_Player &Player, const UAttackFragment &Definition,
-        const FMythicSwingPlayback &Playback) {
-    const auto Owner = SwingSource(Player);
+bool FMythicSkillActions::PrepareWeapon(const AMythicCharacter_Player &Player) {
     auto *Game = Player.GetGameInstance();
     const auto *Registry = Game ? Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>() : nullptr;
     FText Error;
-    if (!Owner.IsValid() || !Registry || !Attacks.Prepare(*Registry, Error)) return false;
+    if (!Registry || !Attacks.Prepare(*Registry, Error)) return false;
+    QueueSwings(PlayTime(*Player.GetWorld()));
+    return true;
+}
+
+FMythicSkillActions::FParticipant FMythicSkillActions::HoldDefense(const AMythicCharacter_Player &Player, FGuid Item,
+        const UWeaponBlockFragment &Definition, FGameplayTagContainer &Granted) {
+    const auto Owner = SwingSource(Player);
+    if (!Owner.IsValid() || !PrepareWeapon(Player) || !Attacks.Hold(Owner, Item, Definition)) return {};
+    Attacks.Runtime.AppendTags(Owner, Granted);
+    return Owner;
+}
+
+bool FMythicSkillActions::StartSwing(AMythicCharacter_Player &Player, const UAttackFragment &Definition,
+        const FMythicSwingPlayback &Playback) {
+    const auto Owner = SwingSource(Player);
+    if (!Owner.IsValid() || !PrepareWeapon(Player)) return false;
     auto &Swing = Player.Swing;
     Swing.Action = Attacks.BindWeapon(Definition, *Playback.Montage, Playback.Section);
     if (Swing.Action == INDEX_NONE) return false;
 
-    QueueSwings(PlayTime(*Player.GetWorld()));
     if (!Attacks.Start(Owner, {}, Swing.Action, Playback.Press, Playback.Rate, Swing.Handle)) return false;
     Swings.Add(Swing.Handle, &Player);
     return true;

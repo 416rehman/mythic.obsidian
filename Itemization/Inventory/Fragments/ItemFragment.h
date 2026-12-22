@@ -51,6 +51,9 @@ protected:
     }
 
 public:
+    /** Return false for rules read from the definition that have no state to save or replicate per item. */
+    virtual bool NeedsInstance() const { return true; }
+
     virtual void OnInstanced(UMythicItemInstance *Instance) {
         SetOwnerItemInstance(Instance);
     }

@@ -106,7 +106,7 @@ private:
     UMythicAbilitySystemComponent* AbilitySystem() const;
     void DispatchPress(EMythicControl Control);
     void DispatchPrimaryAttack(UMythicAbilitySystemComponent &ASC);
-    bool BeginWeaponInput(bool bHeavy, FGuid Tool = {});
+    bool BeginWeaponInput(bool bSecondary, FGuid Tool = {});
     void RepeatWeaponInput(AMythicPlayerController &PC);
     void DispatchRelease(EMythicControl Control, bool bCanceled);
     void AdvanceHoldActions();
@@ -135,6 +135,7 @@ private:
     TMap<EMythicControl,TWeakObjectPtr<UMythicAbilitySystemComponent>> HeldAbilitySystems;
     FGuid HeldPrimary;
     FGuid HeldHeavy;
+    TWeakObjectPtr<class AMythicCharacter_Player> HeldDefense;
     FMythicHarvestNodeId PrimaryHarvestNode;
     FName LastPrimaryInputRoute;
     bool bExplicitPrimaryHarvestAim = false;

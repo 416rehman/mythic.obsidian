@@ -31,6 +31,8 @@
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
+#include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
+#include "Itemization/Inventory/Fragments/Actionable/WeaponBlockFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "Itemization/Affixes/MythicAffixDefinition.h"
@@ -796,7 +798,7 @@ bool ExerciseMassAreaSkill(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixt
     return Paid(Near, BeforeNear, 0) && Paid(Far, BeforeFar, 1);
 }
 
-bool EquipRecoveryWeapon(FMassCombatWorld &Fixture, const FMythicStrikeTarget &Bandit, const FMythicCreateItemRequest &Request) {
+bool EquipResidentWeapon(FMassCombatWorld &Fixture, const FMythicStrikeTarget &Bandit, const FMythicCreateItemRequest &Request) {
     auto *Registry = Fixture.Living->GetPersistentNPCRegistry();
     const auto *Resident = Registry->FindNpcInventory(Bandit.Id);
     const auto *Profile = UMythicLootSettings::Get().NpcInventory.Get();
@@ -953,7 +955,7 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
     const FMythicStrikeTarget Bandit{Entity, Before.Subject};
     auto *Registry = Living.GetPersistentNPCRegistry();
     if (!Test.TestTrue(TEXT("An armed resident can be hit directly"), Living.MassCombat().CanReceive(Manager, Bandit))) return false;
-    if (!Test.TestTrue(TEXT("An independently issued weapon enters the bandit inventory"), EquipRecoveryWeapon(Fixture, Bandit, Request))) return false;
+    if (!Test.TestTrue(TEXT("An independently issued weapon enters the bandit inventory"), EquipResidentWeapon(Fixture, Bandit, Request))) return false;
     const auto *Resident = Registry->FindNpcInventory(Bandit.Id);
     if (!Test.TestTrue(TEXT("The bandit equips its own inventory"), Resident && Resident->Gear
         && !Resident->InventorySnapshot.IsEmpty())) return false;
@@ -1289,6 +1291,82 @@ bool FMythicMassCombatTest::RunTest(const FString &) {
         if (!TestTrue(TEXT("Winterbite reaches the bandit after windup"), FinishEquippedSkill(*this, *Fixture))) return true;
         TestTrue(TEXT("The returning bandit fights without borrowing an actor"), ExerciseResidentStrike(*this, *Fixture));
         return true;
+    }));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassDefenseTest, "Mythic.Combat.WeaponDefense.EquippedGuard",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicMassDefenseTest::RunTest(const FString &) {
+    const auto Fixture = MakeShared<FMassCombatWorld>();
+    if (!Fixture->Open(*this)) return false;
+    Fixture->World->BeginPlay();
+    Fixture->World->GetSubsystem<UMassSimulationSubsystem>()->PauseSimulation();
+    Fixture->World->Tick(LEVELTICK_All, 0.f);
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, Catalog = FMythicTestItemCatalog()] {
+        return Catalog.RunWhenReady(*this, *Fixture->Game, [&] {
+            if (!Fixture->SpawnWearer(*this)) return;
+            auto *Items = Fixture->Game->GetSubsystem<UItemizationSubsystem>();
+            auto *Factory = Fixture->Game->GetSubsystem<UMythicItemFactorySubsystem>();
+            if (!TestTrue(TEXT("The player can create items"), Items && Factory)) return;
+            FMythicCreateItemRequest Request;
+            Request.OwningActor = Fixture->Controller;
+            for (auto *Definition : Items->GetItemDefinitions()) {
+                if (Definition && UItemDefinition::GetFragment<UWeaponBlockFragment>(Definition)) {
+                    Request.ItemDefinition = Definition;
+                    break;
+                }
+            }
+            if (!TestTrue(TEXT("A shipped weapon can guard"), Request.ItemDefinition != nullptr)) return;
+            const auto Result = Factory->CreateItemReady(Request);
+            if (!TestTrue(TEXT("The player receives the weapon"), Result.IsSuccess())) return;
+            auto *Item = Result.Item.Get();
+            auto &Inventory = *Fixture->Player->GetEquipmentInventory();
+            const int32 Slot = MythicNpcPossessionTests::FindSlot(Inventory, *Item, EMythicInventorySlotDomain::Equipment);
+            if (!TestTrue(TEXT("The player equips it"), Slot != INDEX_NONE && Inventory.TryTransferToSlot(Item, Slot))) return;
+            FGuid Id;
+            const auto *Guard = Cast<UWeaponBlockFragment>(MythicWeaponAction::EquippedSecondary(&Inventory, Id));
+            if (!TestTrue(TEXT("The secondary belongs to the equipped weapon"),
+                Guard && Id == Item->GetItemInstanceGuid())) return;
+            TestNull(TEXT("The weapon reads its guard from the definition"), Item->GetFragment<UWeaponBlockFragment>());
+            auto &Living = *Fixture->Living;
+            auto &Combat = Living.MassCombat();
+            auto &Manager = *Fixture->Manager;
+            const auto Entity = Fixture->Create(MythicTestIdentity::BanditRole());
+            Manager.AddTagToEntity(Entity, FMythicDebugNpcTag::StaticStruct());
+            Fixture->Activate(Entity);
+            const FMythicStrikeTarget Npc{Entity, Fixture->Read(Entity).Subject};
+            if (!TestTrue(TEXT("The NPC equips its own copy"), Combat.CanReceive(Manager, Npc)
+                && EquipResidentWeapon(*Fixture, Npc, Request))) return;
+            const auto *Resident = Living.GetPersistentNPCRegistry()->FindNpcInventory(Npc.Id);
+            if (!TestTrue(TEXT("Separate rolls share the same guard definition"),
+                Resident && Resident->Gear && Resident->Gear->WeaponId != Id && Resident->Gear->Defense.Get() == Guard)) return;
+            auto &Player = *Fixture->Pawn;
+            auto &System = *Fixture->Player->GetMythicAbilitySystemComponent();
+            Player.ServerSetWeaponDefense(Resident->Gear->WeaponId);
+            TestFalse(TEXT("A player cannot borrow the NPC weapon"), System.HasMatchingGameplayTag(GAS_STATE_GUARDING));
+            Player.ServerSetWeaponDefense(Id);
+            Combat.Defend(Manager, Npc, true);
+            MythicMassCombat::FEventTarget Target;
+            TestTrue(TEXT("Both defend with the same buffs and no borrowed actor"),
+                Combat.HasAction(Entity) && Combat.Describe(Manager, Npc, Target) && !Living.FindHusk(Entity)
+                && Target.Tags.HasTagExact(GAS_STATE_GUARDING) && Target.Tags.HasAllExact(Guard->GrantedTags)
+                && System.HasMatchingGameplayTag(GAS_STATE_GUARDING) && System.HasAllMatchingGameplayTags(Guard->GrantedTags));
+            Player.ServerSetWeaponDefense({});
+            TestTrue(TEXT("Releasing one weapon leaves the other defending"),
+                !System.HasMatchingGameplayTag(GAS_STATE_GUARDING) && Combat.HasAction(Entity));
+            Player.ServerSetWeaponDefense(Id);
+            const int32 Pack = MythicNpcPossessionTests::FindSlot(Inventory, *Item, EMythicInventorySlotDomain::Carried);
+            TestTrue(TEXT("Putting the weapon away ends the hold"),
+                System.HasMatchingGameplayTag(GAS_STATE_GUARDING) && Pack != INDEX_NONE && Inventory.TryTransferToSlot(Item, Pack)
+                && !System.HasMatchingGameplayTag(GAS_STATE_GUARDING));
+            Combat.Defend(Manager, Npc, false);
+            TestTrue(TEXT("Leaving support releases the NPC guard"), !Combat.HasAction(Entity)
+                && Combat.Describe(Manager, Npc, Target) && !Target.Tags.HasTagExact(GAS_STATE_GUARDING));
+            Player.ServerSetWeaponDefense(Id);
+            TestFalse(TEXT("A stale press cannot guard with the stowed weapon"), System.HasMatchingGameplayTag(GAS_STATE_GUARDING));
+        });
     }));
     return true;
 }

@@ -16,6 +16,7 @@
 #include "GAS/MythicTags_GAS.h"
 #include "Input/MythicTraversalComponent.h"
 #include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
+#include "Itemization/Inventory/Fragments/Actionable/WeaponBlockFragment.h"
 #include "Itemization/Inventory/Fragments/Actionable/WeaponSecondaryAttackFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/HarvestToolFragment.h"
@@ -48,6 +49,67 @@ bool CheckHarvestTarget(const APawn &Pawn, UMythicItemInstance &Item, const UMyt
     const auto *Definition = Resource ? Resource->HarvestableDefinition.Get() : nullptr;
     return Definition && Definition->RequiredToolType == Tool->ToolType && Tool->ToolTier >= Definition->MinimumToolTier;
 }
+}
+
+UMythicAbilitySystemComponent *AMythicCharacter_Player::WeaponInputSystem() const {
+    auto *System = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent());
+    if (!GetController() || GetController()->GetPawn() != this || !CanStartSwing()
+        || LifeComponent->IsDead() || LifeComponent->IsDowned() || !System
+        || System->GetAvatarActor() != this || !System->CanAcceptAbilityInput()
+        || System->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED) || System->HasMatchingGameplayTag(GAS_DEBUFF_FROZEN)
+        || System->IsActivationGroupBlocked(EMythicAbilityActivationGroup::Exclusive_Blocking)) return nullptr;
+    return System;
+}
+
+void AMythicCharacter_Player::ServerSetWeaponDefense_Implementation(FGuid Item) {
+    if (!Item.IsValid()) {
+        StopDefense(false);
+        return;
+    }
+    if (Defense.Owner.IsValid()) return;
+    auto *System = WeaponInputSystem();
+    auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
+    if (!System || !Clock) return;
+    auto *Equipment = IInventoryProviderInterface::FindEquipment(GetController());
+    FGuid Equipped;
+    const auto *Definition = Cast<UWeaponBlockFragment>(MythicWeaponAction::EquippedSecondary(Equipment, Equipped));
+    if (!Definition || Item != Equipped) return;
+    const auto Actions = Clock->SkillActions();
+    FGameplayTagContainer Granted;
+    const auto Defender = Actions->HoldDefense(*this, Item, *Definition, Granted);
+    if (!Defender.IsValid()) return;
+    Defense.Owner = Defender;
+    Defense.Item = Item;
+    Defense.Schedule = Actions;
+    Defense.Equipment = Equipment;
+    Defense.Recipient = System;
+    Defense.EquipmentChanged = Equipment->OnEquipmentChanged.AddUObject(this, &ThisClass::OnDefenseEquipmentChanged);
+    if (TraversalComponent) TraversalComponent->CancelDash();
+    System->CancelActivationGroupAbilities(EMythicAbilityActivationGroup::Exclusive_Replaceable, nullptr, false);
+    // Each tag can trigger an unequip. Remove only counts that have reached the player.
+    for (const auto &Tag : Granted) {
+        if (Defense.Owner != Defender || Defense.Item != Item) break;
+        Defense.Granted.AddTag(Tag);
+        System->AddLooseGameplayTag(Tag, 1, EGameplayTagReplicationState::CountToOwner);
+    }
+}
+
+void AMythicCharacter_Player::OnDefenseEquipmentChanged() {
+    FGuid Item;
+    const auto *Equipment = IInventoryProviderInterface::FindEquipment(GetController());
+    if (Equipment != Defense.Equipment.Get() || !Cast<UWeaponBlockFragment>(MythicWeaponAction::EquippedSecondary(Equipment, Item))
+        || Defense.Item != Item) StopDefense(true);
+}
+
+void AMythicCharacter_Player::StopDefense(bool bInterrupted) {
+    if (!Defense.Owner.IsValid()) return;
+    auto Previous = MoveTemp(Defense);
+    Defense = {};
+    if (auto *Equipment = Previous.Equipment.Get()) Equipment->OnEquipmentChanged.Remove(Previous.EquipmentChanged);
+    if (auto Actions = Previous.Schedule.Pin()) Actions->StopDefense(Previous.Owner, bInterrupted);
+    if (auto *System = Previous.Recipient.Get()) {
+        System->RemoveLooseGameplayTags(Previous.Granted, 1, EGameplayTagReplicationState::CountToOwner);
+    }
 }
 
 bool AMythicCharacter_Player::CanStartSwing() const {
@@ -94,14 +156,9 @@ bool FMythicWeaponSwing::HasSource(const AMythicCharacter_Player &Player) const 
 }
 
 bool FMythicWeaponSwing::Start(AMythicCharacter_Player &Player, FGuid Item, bool bHeavy, FGuid Target) {
-    auto *Controller = Player.GetController();
-    if (!Item.IsValid() || !Controller || Controller->GetPawn() != &Player || !Player.CanStartSwing()
-        || Player.LifeComponent->IsDead() || Player.LifeComponent->IsDowned()) return false;
-    auto *System = Cast<UMythicAbilitySystemComponent>(Player.GetAbilitySystemComponent());
-    if (!System || System->GetAvatarActor() != &Player || !System->CanAcceptAbilityInput()
-        || System->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED) || System->HasMatchingGameplayTag(GAS_DEBUFF_FROZEN)
-        || System->IsActivationGroupBlocked(EMythicAbilityActivationGroup::Exclusive_Blocking)) return false;
-    auto *Equipment = IInventoryProviderInterface::FindEquipment(Controller);
+    auto *System = Player.WeaponInputSystem();
+    if (!Item.IsValid() || !System) return false;
+    auto *Equipment = IInventoryProviderInterface::FindEquipment(Player.GetController());
     const UAttackFragment *Definition = nullptr;
     const auto *Source = MythicWeaponAction::EquippedAttack(Equipment, bHeavy, Target.IsValid() ? Item : FGuid{}, &Definition);
     if (!Source || Source->GetOwningItemInstance()->GetItemInstanceGuid() != Item) return false;
@@ -131,7 +188,7 @@ bool FMythicWeaponSwing::Start(AMythicCharacter_Player &Player, FGuid Item, bool
     Attack = Source;
     Schedule = Actions;
     Inventory = Equipment;
-    Equipment->OnEquipmentChanged.AddUObject(&Player, &AMythicCharacter_Player::OnSwingEquipmentChanged);
+    EquipmentChanged = Equipment->OnEquipmentChanged.AddUObject(&Player, &AMythicCharacter_Player::OnSwingEquipmentChanged);
     NextSample = 0;
     bWearPaid = false;
     Contacts.Reset();
@@ -144,6 +201,7 @@ bool FMythicWeaponSwing::Start(AMythicCharacter_Player &Player, FGuid Item, bool
     }
 
     const auto Started = Handle;
+    Player.StopDefense(true);
     if (Player.TraversalComponent) Player.TraversalComponent->CancelDash();
     System->CancelActivationGroupAbilities(EMythicAbilityActivationGroup::Exclusive_Replaceable, nullptr, false);
     if (Handle == Started) Play(Player, Playback);
@@ -152,7 +210,7 @@ bool FMythicWeaponSwing::Start(AMythicCharacter_Player &Player, FGuid Item, bool
 
 void FMythicWeaponSwing::Finish(AMythicCharacter_Player &Player, bool bInterrupted) {
     if (!IsActive()) return;
-    if (auto *Equipment = Inventory.Get()) Equipment->OnEquipmentChanged.RemoveAll(&Player);
+    if (auto *Equipment = Inventory.Get()) Equipment->OnEquipmentChanged.Remove(EquipmentChanged);
     if (auto Actions = Schedule.Pin()) Actions->StopSwing(Handle);
     Handle = {};
     Harvest.Action = {};

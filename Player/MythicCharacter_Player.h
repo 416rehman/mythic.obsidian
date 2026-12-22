@@ -32,6 +32,7 @@ class AMythicCharacter_Player : public AMythicCharacter,
     friend struct FMythicWeaponSwing;
     friend class FMythicSkillActions;
     FMythicWeaponSwing Swing;
+    FMythicWeaponDefense Defense;
 
     UPROPERTY(ReplicatedUsing=OnRep_SwingPlayback)
     FMythicSwingPlayback SwingPlayback;
@@ -43,6 +44,8 @@ class AMythicCharacter_Player : public AMythicCharacter,
     UFUNCTION(Client, Reliable)
     void ClientRejectSwing(uint32 Press, uint32 LastPress, double ReadyAt);
     void OnSwingEquipmentChanged();
+    void OnDefenseEquipmentChanged();
+    UMythicAbilitySystemComponent *WeaponInputSystem() const;
 
     // Consumes death/health events, runs regen, and drives respawn for this pawn (owns no attributes; the
     // player's ASC + attribute sets live on the PlayerState).
@@ -69,6 +72,10 @@ public:
     bool CanStartSwing() const;
     bool TryWeaponSwing(FGuid Item, bool bHeavy, FGuid Node);
     void InterruptSwing() { Swing.Finish(*this, true); }
+    void InterruptWeapon() { InterruptSwing(); StopDefense(true); }
+    void StopDefense(bool bInterrupted);
+    UFUNCTION(Server, Reliable)
+    void ServerSetWeaponDefense(FGuid Item);
     void ActivatePlayerCamera(APlayerController* PC, UInputComponent* Input);
     virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
     virtual void PawnClientRestart() override;

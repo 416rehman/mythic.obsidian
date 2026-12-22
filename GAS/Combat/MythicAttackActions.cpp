@@ -5,6 +5,8 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
+#include "Itemization/Inventory/Fragments/Actionable/WeaponBlockFragment.h"
+#include "GAS/MythicTags_GAS.h"
 #include "Mythic.h"
 #include "Stats/MythicStatDefinition.h"
 
@@ -45,6 +47,8 @@ int32 FAttackActions::BindWeapon(const UAttackFragment &Definition, const UAnimM
     }
     FMassAbilityActionSpec Spec;
     Definition.AppendActionFacets(Spec.Tags);
+    Spec.Block.AddTag(GAS_STATE_GUARDING);
+    Spec.Cancel.AddTag(GAS_STATE_GUARDING);
     Spec.PlayRate.Value = PlayRate;
     Spec.Duration.Fixed = Montage.GetSectionLength(Variant);
     Spec.Tasks.Reserve(Hits.Num());
@@ -72,9 +76,50 @@ bool FAttackActions::Start(FParticipant Source, FParticipant Target, int32 Actio
     const auto Grant = Runtime.Give(Source, Action);
     if (!Grant.IsValid()) return false;
     FModifierValue Timing[]{{Rate, Rate}};
-    if (Runtime.Request({Source, Target, Grant, Sequence}, {Timing, {}}, {}, Handle) == EActionResult::Accepted) return true;
+    if (Runtime.Request({Source, Target, Grant, Sequence}, {Timing, {}}, {}, Handle) == EActionResult::Accepted) {
+        // Payment interrupted the hold. Retire its grant before a second press can reuse it.
+        Release(Source, true);
+        return true;
+    }
     Runtime.Revoke(Grant);
     return false;
+}
+
+bool FAttackActions::Hold(FParticipant Owner, FGuid Item, const UWeaponBlockFragment &Definition) {
+    if (!PlayRate.IsValid() || !Owner.IsValid() || !Item.IsValid() || Holds.Contains(Owner)) return false;
+    const int32 *Action = Defenses.Find(&Definition);
+    if (!Action) {
+        if (!Definition.HasValidBuffs()) return false;
+        FMassAbilityActionSpec Spec;
+        Spec.bWaitForRelease = true;
+        Spec.Tags.AddTag(GAS_STATE_GUARDING);
+        Spec.GrantedTags = Definition.GrantedTags;
+        Spec.GrantedTags.AddTag(GAS_STATE_GUARDING);
+        FText Error;
+        const int32 Binding = Runtime.Define(Spec, Error);
+        if (Binding == INDEX_NONE) {
+            UE_LOG(Myth, Error, TEXT("Cannot prepare %s. %s"), *Definition.GetName(), *Error.ToString());
+            return false;
+        }
+        Action = &Defenses.Add(&Definition, Binding);
+    }
+
+    FActionHandle Handle;
+    if (!Start(Owner, {}, *Action, 1, 1.f, Handle)) return false;
+    Holds.Add(Owner, FHold{Item, Handle});
+    return true;
+}
+
+FGuid FAttackActions::HeldItem(FParticipant Owner) const {
+    const auto *Hold = Holds.Find(Owner);
+    return Hold ? Hold->Item : FGuid{};
+}
+
+void FAttackActions::Release(FParticipant Owner, bool bInterrupted) {
+    FHold Held;
+    if (!Holds.RemoveAndCopyValue(Owner, Held)) return;
+    if (!bInterrupted) Runtime.Finish(Owner, Held.Handle, false);
+    Runtime.Revoke(Held.Handle.Grant);
 }
 
 const UMythicAnimNotify_SphereOverlap *FAttackActions::Sample(int32 Action, int32 Index) const {

@@ -4,6 +4,7 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATE_DEAD, "GAS.State.Dead", "The entity is 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATE_DYING, "GAS.State.Dying", "The entity is dying");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATE_DOWNED, "GAS.State.Downed", "Co-op down state: incapacitated but revivable (bleeds out if not revived)");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATE_INCOMBAT, "GAS.State.InCombat", "The entity was damaged recently");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATE_GUARDING, "GAS.State.Guarding", "The equipped weapon is held in defense.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATE_SPRINTING, "GAS.State.Sprinting", "The entity is sprinting");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATE_EXHAUSTED, "GAS.State.Exhausted", "Winded: out of stamina from sprinting — the sprint speed bonus is suppressed until stamina recovers");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATE_MOVING, "GAS.State.Moving",
@@ -21,6 +22,7 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_BURNING, "GAS.Debuff.Burning", "The en
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_POISONED, "GAS.Debuff.Poisoned", "The entity is poisoned and taking damage over time");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_STUNNED, "GAS.Debuff.Stunned", "The entity is stunned and cannot act");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_STAGGER, "GAS.Debuff.Stunned.Stagger", "A broken stance prevents acting until the stagger ends.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_BUFF, "GAS.Buff", "Beneficial conditions on a participant.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_BUFF_POISE_GRACE, "GAS.Buff.PoiseGrace", "A recovered stance resists another break.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_STAGGER, "Status.Type.Stagger", "Blows that break poise apply Stagger.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_POISE_GRACE, "Status.Type.PoiseGrace", "Breaking poise starts the recovery window.");
@@ -32,7 +34,7 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_TERRIFIED, "GAS.Debuff.Terrified", "Th
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_BUFF_HEALING, "GAS.Buff.Healing", "The entity is healing and gaining health over time");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_BUFF_RAGE, "GAS.Buff.Rage", "The entity is enraged and deals increased damage");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_BUFF_HASTE, "GAS.Buff.Haste", "The entity is hasted and moves at an increased speed");
-UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_BUFF_FORTIFY, "GAS.Buff.Fortify", "The entity is fortified and receives increased damage");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_BUFF_FORTIFY, "GAS.Buff.Fortify", "Fortify reduces incoming damage by the fraction in Combat settings.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_BUFF_ENLIGHTEN, "GAS.Buff.Enlighten", "The entity is enlightened and gains increased proficiency XP");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_BUFF_INVINCIBLE, "GAS.Buff.Invincible", "The entity is invincible and cannot be damaged");
 

@@ -4,6 +4,8 @@
 #include "Itemization/Inventory/Fragments/ActionableItemFragment.h"
 #include "ConsumableActionFragment.generated.h"
 
+class UMythicGameplayAbility;
+
 USTRUCT(Blueprintable, BlueprintType)
 struct FConsumableActionConfig {
     GENERATED_BODY()

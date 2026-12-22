@@ -90,10 +90,12 @@ void CheckWeaponSummary(FAutomationTestBase &Test, UGameInstance &Game) {
     Test.TestTrue(TEXT("Damage on the sheet includes the same Power and axe bonus as combat"),
         Summary->CalculateRange(ASC, Minimum, Maximum) && Minimum > 0.f && Maximum > Minimum
         && Minimum == Expected.EffectiveMinimumDamage && Maximum == Expected.EffectiveMaximumDamage);
+    const float Average = Summary->Calculate(ASC);
     const auto Pressure = ASC->GetCachedAuthorityPressureSnapshot(Player, Player);
-    Test.TestTrue(TEXT("The summary and NPC threat assessment use the same midpoint"),
-        FMath::IsNearlyEqual(Summary->Calculate(ASC), (Minimum + Maximum) * 0.5f)
-        && Pressure.ExpectedDamagePerHit == Expected.EffectiveAverageDamage);
+    Test.TestEqual(TEXT("The summary uses the combat estimate"), Average, Expected.EffectiveAverageDamage, 0.f);
+    Test.TestEqual(TEXT("NPC threat uses the same value as the summary"), Pressure.ExpectedDamagePerHit, Average, 0.f);
+    // Combat scales the midpoint. Averaging the scaled endpoints rounds in a different order.
+    Test.TestEqual(TEXT("The estimate is the midpoint of the shown range"), Average, (Minimum + Maximum) * 0.5f, UE_KINDA_SMALL_NUMBER);
 
     const int32 Bag = FindSlot(*Inventory, *Axe, EMythicInventorySlotDomain::Carried);
     if (!Test.TestTrue(TEXT("Stow the axe"), Bag != INDEX_NONE && Inventory->TryTransferToSlot(Axe, Bag))) return;

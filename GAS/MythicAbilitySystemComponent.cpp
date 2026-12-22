@@ -502,6 +502,7 @@ void UMythicAbilitySystemComponent::AddAbilityToActivationGroup(EMythicAbilityAc
 
     case EMythicAbilityActivationGroup::Exclusive_Replaceable:
     case EMythicAbilityActivationGroup::Exclusive_Blocking:
+        if (auto *Player = Cast<AMythicCharacter_Player>(GetAvatarActor())) Player->StopDefense(true);
         CancelActivationGroupAbilities(EMythicAbilityActivationGroup::Exclusive_Replaceable, MythicAbility, bReplicateCancelAbility);
         break;
 

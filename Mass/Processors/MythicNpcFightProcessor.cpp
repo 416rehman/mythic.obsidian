@@ -866,7 +866,8 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 const double DistanceSquared = Offset.SizeSquared();
                 const bool bCanAct = Living->CanRespond(FMassEntityView(Manager, Entity), Attacker, Now);
                 const bool bStriking = bCanAct && Combat.IsStriking(Entity, Attacker, Target.Handle);
-                if (!bStriking) Combat.Cancel(Entity);
+                if (!bCanAct) Combat.Cancel(Entity);
+                else if (!bStriking) Combat.CancelStrike(Entity);
                 bool bReserved = bStriking || Brain->GetEngagements().Holds(Attacker);
                 if (bReserved && !bStriking && (Fight.Opponent != Target.Handle.Id || Now >= Fight.ApproachUntil)) {
                     Brain->ReleaseStrike(Attacker);
@@ -949,6 +950,9 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 bStartStrike = bInReach && !Candidate.bStriking && FVector::DotProduct(Frame.GetRotation().GetForwardVector(), -Outward) > Facing;
             }
 
+            if (!bNatural && Candidate.bCanAct) {
+                Combat.Defend(Manager, {Entity, Attacker}, !bStrike && Agent.bHold);
+            }
             if (bStartStrike) {
                 TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcStartStrikes);
                 if (Combat.Start(Manager, Entity, Target.Handle)) Fight.LastStrikeTurn = Now;

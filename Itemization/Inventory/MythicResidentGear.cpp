@@ -10,6 +10,7 @@
 #include "GAS/Combat/MythicCombatOutcomes.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
+#include "Itemization/Inventory/Fragments/Actionable/WeaponBlockFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
@@ -53,6 +54,7 @@ bool FMythicResidentGear::ReadItem(const FMythicInventorySlotEntry &Slot, int32 
     if (bMainHand && Attack && Template && (Issued || MythicWeaponAction::MatchesDefinition(Attack))
         && Template->ResolveRuntimeAttackContract()) {
         Weapon = Template;
+        Defense = UItemDefinition::GetFragment<UWeaponBlockFragment>(Definition);
         WeaponId = Id;
         UMythicItemInstance::AppendTypeTags(WeaponTags, ITEMIZATION_TYPE_EQUIPMENT_WEAPON, Definition,
             Issued ? Issued->Tags : Item->GetItemTags());
@@ -179,6 +181,7 @@ bool FMythicResidentGear::Wear(bool bWeapon, int32 Amount) {
         bBroken = true;
         if (Part.Item == WeaponId) {
             Weapon.Reset();
+            Defense.Reset();
             WeaponId.Invalidate();
             WeaponTags.Reset();
         }

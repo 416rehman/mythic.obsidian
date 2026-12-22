@@ -36,6 +36,7 @@ class FMythicSkillActions {
     void Drain(FTimespan Through);
     void Release(FHandle Cast);
     static FParticipant SwingSource(const AMythicCharacter_Player &Player);
+    bool PrepareWeapon(const AMythicCharacter_Player &Player);
     void QueueSwings(FTimespan Through);
     void DeliverSwing(FSwingEvent Event);
 
@@ -46,6 +47,9 @@ public:
     UAnimMontage *SwingMontage(const UAttackFragment &Attack);
     bool StartSwing(AMythicCharacter_Player &Player, const UAttackFragment &Definition, const FMythicSwingPlayback &Playback);
     void StopSwing(FHandle Handle);
+    FParticipant HoldDefense(const AMythicCharacter_Player &Player, FGuid Item, const UWeaponBlockFragment &Definition,
+        FGameplayTagContainer &Granted);
+    void StopDefense(FParticipant Owner, bool bInterrupted) { Attacks.Release(Owner, bInterrupted); }
     bool Start(UMythicGA_AbilityWindow &Window);
     bool Notify(const UMythicGA_AbilityWindow &Window, float Seconds, int32 Token);
     void Stop(UMythicGA_AbilityWindow &Window);

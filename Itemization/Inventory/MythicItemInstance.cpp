@@ -244,8 +244,8 @@ void UMythicItemInstance::Serialize(FArchive &Ar) {
         if (Ar.IsError()) return;
 
         UClass *FragmentClass = ResolveFramedFragmentClass(ItemDefinition, ClassPathString);
-        if (!FragmentClass || !FragmentClass->IsChildOf(UItemFragment::StaticClass())) {
-            UE_LOG(MythSaveLoad, Error, TEXT("Missing framed item fragment class %s"), *ClassPathString);
+        if (!FragmentClass || !FragmentClass->GetDefaultObject<UItemFragment>()->NeedsInstance()) {
+            UE_LOG(MythSaveLoad, Error, TEXT("Invalid saved item fragment class %s"), *ClassPathString);
             Ar.SetError();
             return;
         }
@@ -632,6 +632,7 @@ FMythicItemInitializeResult UMythicItemInstance::InitializeTransactional(const F
     TArray<TObjectPtr<UItemFragment>> StagedFragments;
     StagedFragments.Reserve(Request.ItemDefinition->Fragments.Num());
     for (UItemFragment *Source : Request.ItemDefinition->Fragments) {
+        if (Source && !Source->NeedsInstance()) continue;
         UItemFragment *Fragment = Source ? CreateItemFragment(this, Source->GetClass(), Source) : nullptr;
         if (!Fragment) {
             Result.Status = EMythicItemInitializeStatus::GenerationFailed;
@@ -720,6 +721,7 @@ void UMythicItemInstance::AddFragmentFixtureForTests(TObjectPtr<UItemFragment> F
     auto owner = this->GetOwningActor();
     checkf(owner->HasAuthority(), TEXT("Only the server can add fragments to an item instance"));
 
+    if (!FragmentSource->NeedsInstance()) return;
     UItemFragment *Fragment = CreateItemFragment(this, FragmentSource->GetClass(), FragmentSource);
     Fragment->SetOwner(owner);
 

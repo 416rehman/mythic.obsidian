@@ -1,6 +1,7 @@
 ﻿#include "ConsumableActionFragment.h"
 
 #include "AbilitySystemGlobals.h"
+#include "GameplayAbilitySpec.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
@@ -30,7 +31,11 @@ bool UConsumableActionFragment::ExecuteReservedInventoryAction(UMythicItemInstan
                 return !Spec.PendingRemove && !Spec.RemoveAfterActivation && Spec.Ability
                     && Spec.Ability->GetClass() == Action.GameplayAbility.Get() && Spec.SourceObject.Get() == this;
             });
-            if (!bGranted && !GrantItemAbility(ASC, ItemInstance, Action.GameplayAbility).IsValid()) return false;
+            if (!bGranted) {
+                FGameplayAbilitySpec Spec(Action.GameplayAbility, 1, INDEX_NONE, this);
+                if (InputTag.IsValid()) Spec.GetDynamicSpecSourceTags().AddTag(InputTag);
+                if (!ASC->GiveAbility(Spec).IsValid()) return false;
+            }
             bRetainForGrant = true;
             bAccepted = true;
         }

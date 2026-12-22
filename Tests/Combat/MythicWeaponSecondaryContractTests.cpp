@@ -22,7 +22,7 @@ bool FMythicWeaponSecondaryContractTest::RunTest(const FString&) {
     TestEqual(TEXT("heavy damage defaults to 1.75"),Heavy->DamageMultiplier,1.75f);
     TestEqual(TEXT("heavy rate defaults to 0.70"),Heavy->AttackRateMultiplier,0.70f);
     Heavy->AttackRateMultiplier=0;
-    TestFalse(TEXT("zero heavy cadence rejects definition before granting"),MythicWeaponAction::ValidateDefinition(Definition.Get()));
+    TestFalse(TEXT("A heavy swing must have a positive rate"),MythicWeaponAction::ValidateDefinition(Definition.Get()));
     Heavy->AttackRateMultiplier=0.7f;
     Heavy->DamageMultiplier=std::numeric_limits<float>::infinity();
     TestFalse(TEXT("nonfinite heavy damage rejects definition"),MythicWeaponAction::ValidateDefinition(Definition.Get()));
@@ -35,8 +35,13 @@ bool FMythicWeaponSecondaryContractTest::RunTest(const FString&) {
     Definition->Fragments.Add(Guard);
     TestFalse(TEXT("Heavy plus block is rejected"),MythicWeaponAction::ValidateDefinition(Definition.Get()));
     Definition->Fragments={Primary,Guard};
-    TestTrue(TEXT("Canonical Fortify has a separately owned persistent handle"),Guard->HasUsableEffect());
+    TestTrue(TEXT("A held defense grants buffs"),Guard->HasValidBuffs());
     TestTrue(TEXT("Primary plus guard is legal"),MythicWeaponAction::ValidateDefinition(Definition.Get()));
+    Guard->GrantedTags.Reset();
+    TestFalse(TEXT("An empty guard cannot take over the secondary input"), Guard->HasValidBuffs());
+    Guard->GrantedTags.AddTag(INPUT_ACTION_ATTACK);
+    TestFalse(TEXT("Input tags cannot become buffs"), Guard->HasValidBuffs());
+    Guard->GrantedTags = GetDefault<UWeaponBlockFragment>()->GrantedTags;
     Definition->ItemType=ITEMIZATION_TYPE_EQUIPMENT_TOOL;
     TestFalse(TEXT("A tool cannot publish a weapon secondary"),MythicWeaponAction::ValidateDefinition(Definition.Get()));
     Definition->Fragments={Primary};

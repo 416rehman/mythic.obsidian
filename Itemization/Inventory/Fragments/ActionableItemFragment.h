@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include "CoreMinimal.h"
@@ -6,7 +5,7 @@
 #include "Itemization/Inventory/Fragments/ItemFragment.h"
 #include "ActionableItemFragment.generated.h"
 
-/** Abstract item-fragment base for server-authoritative activation and deactivation behavior. */
+/** Input and inventory text shared by item actions. */
 UCLASS(BlueprintType, Blueprintable, EditInlineNew, DefaultToInstanced, Abstract, meta=(ShowOnlyInnerProperties))
 class MYTHIC_API UActionableItemFragment : public UItemFragment {
     GENERATED_BODY()
@@ -34,10 +33,4 @@ public:
 
 protected:
     UFUNCTION() void OnRep_InputTag() { OnRep_ParentItemInstance(); }
-
-    /** The grant keeps its source item even when another input route activates it. */
-    FGameplayAbilitySpecHandle GrantItemAbility(
-        class UMythicAbilitySystemComponent *ASC,
-        UMythicItemInstance *ItemInstance,
-        TSubclassOf<class UMythicGameplayAbility> AbilityClass);
 };

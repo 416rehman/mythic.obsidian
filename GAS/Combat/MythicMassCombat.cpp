@@ -12,6 +12,7 @@
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
+#include "Itemization/Inventory/Fragments/Actionable/WeaponBlockFragment.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -740,6 +741,14 @@ bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subje
     Row.Tier = Spec.Tier.IsValid() ? GetAITierInt(Spec.Tier) : INDEX_NONE;
     Row.Scale = Spec.ScalingFor(*Living.GetWorld());
     Row.Tags.Reset();
+    const auto Owner = Participant(Subject.Entity);
+    if (const auto Held = Actions.HeldItem(Owner); Held.IsValid()) {
+        if (Row.Gear && Row.Gear->WeaponId == Held && Row.Gear->Defense.IsValid()) {
+            Actions.Runtime.AppendTags(Owner, Row.Tags);
+        } else {
+            Actions.Release(Owner, true);
+        }
+    }
     Row.Profile->ReadPassives(Spec, Row);
     Row.Tags.AppendTags(Spec.Job ? Spec.Job->Traits : Row.Kind->Traits);
     for (const auto &Tag : {Spec.Kind, Spec.Tier, Spec.Bestiary}) if (Tag.IsValid()) Row.Tags.AddTag(Tag);
@@ -826,7 +835,8 @@ bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subje
 }
 
 bool FCombat::HasAction(FMassEntityHandle Entity) const {
-    return Strikes.Contains(Participant(Entity));
+    const auto Owner = Participant(Entity);
+    return Strikes.Contains(Owner) || Actions.HeldItem(Owner).IsValid();
 }
 
 bool FCombat::IsStriking(FMassEntityHandle Entity, const FMythicEntityId &Id, const FMythicStrikeTarget &Victim) const {
@@ -894,7 +904,37 @@ bool FCombat::Start(FMassEntityManager &Manager, FMassEntityHandle Entity, const
     return true;
 }
 
+void FCombat::Defend(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, bool bHold) {
+    const auto Owner = Participant(Subject.Entity);
+    const auto Held = Actions.HeldItem(Owner);
+    if (!bHold) {
+        if (Held.IsValid()) Actions.Release(Owner, false);
+        return;
+    }
+    if (!bReady || Strikes.Contains(Owner)) return;
+    auto *Registry = Living.GetPersistentNPCRegistry();
+    const auto *Resident = Registry ? Registry->FindNpcInventory(Subject.Id) : nullptr;
+    const auto *Gear = Resident ? Resident->Gear.Get() : nullptr;
+    if (Held.IsValid()) {
+        if (Gear && Gear->WeaponId == Held && Gear->Defense.IsValid()) return;
+        Actions.Release(Owner, true);
+    }
+    if (!Resident || (Gear && !Gear->Defense.IsValid())
+        || (!Gear && Resident->Possessions.IsEmpty() && Resident->InventorySnapshot.IsEmpty())
+        || !CanUse(Manager, Subject, true)
+        || !Living.CanRespond(FMassEntityView(Manager, Subject.Entity), Subject.Id, UMythicClockSubsystem::Now(*Living.GetWorld()))) return;
+    Resident = Registry->FindNpcInventory(Subject.Id);
+    Gear = Resident ? Resident->Gear.Get() : nullptr;
+    const auto *Defense = Gear ? Gear->Defense.Get() : nullptr;
+    if (Defense) Actions.Hold(Owner, Gear->WeaponId, *Defense);
+}
+
 void FCombat::Cancel(FMassEntityHandle Entity) {
+    CancelStrike(Entity);
+    Actions.Release(Participant(Entity), true);
+}
+
+void FCombat::CancelStrike(FMassEntityHandle Entity) {
     FStrike Strike;
     if (Strikes.RemoveAndCopyValue(Participant(Entity), Strike)) Actions.Runtime.Revoke(Strike.Handle.Grant);
 }
@@ -1179,6 +1219,10 @@ void FCombat::Write(FMassEntityManager &Manager, FCombatant &Subject) {
         Saved.Recovery = {};
     }
     Living.StoreBodyCondition(Entity, Row, MoveTemp(Saved), true);
+    if (Actions.HeldItem(Participant(Entity)).IsValid()
+        && !Living.CanRespond(FMassEntityView(Manager, Entity), Subject.Key.Id, Row.Values.WrittenAt)) {
+        Actions.Release(Participant(Entity), true);
+    }
     auto &World = *Living.GetWorld();
     if (auto *Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>()) {
         Views->SetVitality(Entity, Row.Values.Health.Value / Row.Values.MaxHealth);
