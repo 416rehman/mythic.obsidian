@@ -7,7 +7,6 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameplayEffect.h"
-#include "TimerManager.h"
 
 #include "GAS/Abilities/MythicAbilityCost_Stamina.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
@@ -218,6 +217,21 @@ void UMythicGA_Rune::HandleRuneGameplayEvent(const FGameplayEventData *Payload, 
     OnRuneEvent(EventTag, Data);
 }
 
+void UMythicGA_Rune::WatchRuneState(FGameplayTag State) {
+    if (!bRuneBound || !State.IsValid() || !IsRuneAuthority()) return;
+    auto *System = GetAbilitySystemComponentFromActorInfo();
+    if (!System || StateWatches.ContainsByPredicate([State](const auto &Watch) { return Watch.Key == State; })) return;
+    auto &Changed = System->RegisterGameplayTagEvent(State, EGameplayTagEventType::NewOrRemoved);
+    StateWatches.Emplace(State, Changed.AddUObject(this, &UMythicGA_Rune::HandleRuneState));
+    HandleRuneState(State, System->GetTagCount(State));
+}
+
+void UMythicGA_Rune::HandleRuneState(FGameplayTag State, int32 Count) {
+    if (!bRuneBound) return;
+    if (Count > 0) OnRuneStateGained(State);
+    else OnRuneStateLost(State);
+}
+
 void UMythicGA_Rune::HandleMovingTagChanged(const FGameplayTag Tag, int32 NewCount) {
     if (!IsRuneAuthority()) {
         return;
@@ -358,6 +372,9 @@ void UMythicGA_Rune::UnbindAll(const FGameplayAbilityActorInfo *ActorInfo) {
                 Delegate->Remove(Bound.Value);
             }
         }
+        for (const auto &Watch : StateWatches) {
+            ASC->UnregisterGameplayTagEvent(Watch.Value, Watch.Key, EGameplayTagEventType::NewOrRemoved);
+        }
         if (MovingTagHandle.IsValid()) {
             ASC->UnregisterGameplayTagEvent(MovingTagHandle, GAS_STATE_MOVING, EGameplayTagEventType::NewOrRemoved);
         }
@@ -369,6 +386,7 @@ void UMythicGA_Rune::UnbindAll(const FGameplayAbilityActorInfo *ActorInfo) {
         }
     }
     BoundEvents.Empty();
+    StateWatches.Reset();
     MovingTagHandle.Reset();
     AbilityActivatedHandle.Reset();
     AbilityEndedHandle.Reset();
@@ -831,14 +849,11 @@ float UMythicGA_Rune::GetSkillStaminaCost(UObject *Action) const {
 }
 
 void UMythicGA_Rune::DeferToNextTick(FMythicRuneDeferredDelegate Callback) {
-    UWorld *World = GetWorld();
-    if (!World || !IsRuneAuthority()) {
-        return;
-    }
-    World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this, Callback]() {
-        if (bRuneBound) {
-            Callback.ExecuteIfBound();
-        }
+    if (!bRuneBound || !Callback.IsBound() || !IsRuneAuthority()) return;
+    auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld());
+    if (!Clock) return;
+    Clock->SkillActions()->Defer(FSimpleDelegate::CreateWeakLambda(this, [this, Callback] {
+        if (bRuneBound) Callback.ExecuteIfBound();
     }));
 }
 

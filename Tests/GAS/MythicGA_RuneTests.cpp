@@ -132,14 +132,14 @@ void ApplyRuneAbilityTestDamage(UAbilitySystemComponent *ASC, float Amount) {
 }
 
 // One automation test runs inside a single engine frame. World time only moves through UWorld::Tick, and the world
-// settings clamp each step to MaxUndilatedFrameTime, so a long wait is many short frames. LEVELTICK_TimeOnly skips
-// actor ticks and the timer manager, so the timers get the same step by hand under a fresh frame counter.
+// settings clamp each step to MaxUndilatedFrameTime. Time-only ticks skip gameplay, so advance its clocks here.
 void AdvanceRuneAbilityTestWorld(UWorld *World, float Seconds) {
     constexpr float StepSeconds = 0.2f;
     const int32 Frames = FMath::CeilToInt32(Seconds / StepSeconds);
     for (int32 Frame = 0; Frame < Frames; Frame++) {
         ++GFrameCounter;
         World->Tick(LEVELTICK_TimeOnly, StepSeconds);
+        World->GetSubsystem<UMythicClockSubsystem>()->SkillActions()->Advance(*World);
         World->GetTimerManager().Tick(StepSeconds);
     }
 }
@@ -779,13 +779,10 @@ bool FMythicRuneCooldownTest::RunTest(const FString &) {
     Loaded->GetRuneComponent()->RestoreRunes({TSoftObjectPtr<UMythicRuneDefinition>(Ember)}, Runes->GetUnlockedSlots());
     auto *Resumed = WornRune(*Loaded, *Ember);
     if (!TestTrue(TEXT("Time offline counts once"), Resumed && FMath::IsNearlyEqual(Resumed->GetRuneCooldownRemaining(), 2.f, .25f))) return false;
-    auto Clock = World->GetSubsystem<UMythicClockSubsystem>()->SkillActions();
     AdvanceRuneAbilityTestWorld(World, 2.2f);
-    Clock->Advance(*World);
     TestFalse(TEXT("The restored rune expires first"), Resumed->IsRuneOnCooldown());
     TestTrue(TEXT("The original character is still waiting"), Again->IsRuneOnCooldown());
     AdvanceRuneAbilityTestWorld(World, 1.f);
-    Clock->Advance(*World);
     TestFalse(TEXT("The original cooldown is over"), Again->IsRuneOnCooldown());
     TestTrue(TEXT("The rune was notified on its current socket"), Runes->GetRuneHudState(1) == EMythicRuneHudState::Ready);
     return TestTrue(TEXT("No expired timer is saved"), Skills->CaptureAbilityCooldowns().IsEmpty());

@@ -55,6 +55,16 @@ public:
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
     void OnRuneActivated();
 
+    /** Report whether the wearer has State now, then signal when the first source arrives or the last leaves. */
+    UFUNCTION(BlueprintCallable, Category = "Mythic|Rune")
+    void WatchRuneState(FGameplayTag State);
+
+    UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
+    void OnRuneStateGained(FGameplayTag State);
+
+    UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
+    void OnRuneStateLost(FGameplayTag State);
+
     // The rune is leaving its socket. The ability is still active here, so every verb below still works.
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
     void OnRuneRemoved();
@@ -315,6 +325,7 @@ private:
     FGameplayEffectContextHandle MakeRuneStrike(const FMythicEntityId &Other) const;
     void HandleRuneGameplayEvent(const FGameplayEventData *Payload, FGameplayTag EventTag);
     void HandleMovingTagChanged(const FGameplayTag Tag, int32 NewCount);
+    void HandleRuneState(FGameplayTag State, int32 Count);
     void HandleCooldownEnded();
     void HandleFallDamageResolved(float ImpactSpeed, float Damage, bool bPrevented);
     void HandleMovementGrace(EMythicMovementGrace Phase);
@@ -361,6 +372,7 @@ private:
 
     TMap<FGameplayTag, FDelegateHandle> BoundEvents;
     FDelegateHandle MovingTagHandle;
+    TArray<TPair<FGameplayTag, FDelegateHandle>, TInlineAllocator<1>> StateWatches;
     FDelegateHandle AbilityActivatedHandle;
     FDelegateHandle AbilityEndedHandle;
     FDelegateHandle FallResolvedHandle;

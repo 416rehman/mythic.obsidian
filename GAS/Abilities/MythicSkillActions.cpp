@@ -197,6 +197,12 @@ void FMythicSkillActions::Stop(UMythicGA_Rune &Rune) {
 }
 
 void FMythicSkillActions::Advance(const UWorld &World) {
+    if (!Deferred.IsEmpty()) {
+        // A callback may queue another payment. That payment belongs to the next step.
+        Swap(Ready, Deferred);
+        for (const auto &Callback : Ready) Callback.ExecuteIfBound();
+        Ready.Reset();
+    }
     const auto Through = PlayTime(World);
     UE::MassAbilities::FDue Due;
     while (Expirations.PopDue(Through, Due)) {

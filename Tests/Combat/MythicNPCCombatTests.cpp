@@ -1307,9 +1307,18 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
         Received == 1 && After && !After->MassParticipant && !After->MassSource && After->StatusSource == Bandit.Id
         && (Life->GetHealth() < Health || After->ResolvedDamage.ShieldAbsorbed > 0.f))) return false;
 
+    Life->ServerSetHealthFraction(1.f);
+    ASC->AddLooseGameplayTag(GAS_BUFF_FORTIFY);
     const auto *Counter = SocketCombatRune(*Fixture.Player, TEXT("Rune_Riposte"));
     if (!Test.TestNotNull(TEXT("The character sockets a counterattack"), Counter)) return false;
-    Life->ServerSetHealthFraction(1.f);
+    auto *Runes = Fixture.Player->GetRuneComponent();
+    const auto State = [&] { return Runes->GetRuneHudState(0); };
+    if (!Test.TestTrue(TEXT("The new rune sees Fortify already held"), State() == EMythicRuneHudState::Active)) return false;
+    ASC->AddLooseGameplayTag(GAS_BUFF_FORTIFY);
+    ASC->RemoveLooseGameplayTag(GAS_BUFF_FORTIFY);
+    Test.TestTrue(TEXT("One remaining source keeps the guard"), State() == EMythicRuneHudState::Active);
+    ASC->RemoveLooseGameplayTag(GAS_BUFF_FORTIFY);
+    Test.TestTrue(TEXT("The last source ends the guard"), State() == EMythicRuneHudState::Hidden);
     const float Guarded = Life->GetHealth();
     int32 Replies = 0;
     const auto Reply = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).AddLambda(
@@ -1325,7 +1334,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     const bool bBlocked = Strike(PlayerTarget);
     ASC->RemoveLooseGameplayTag(GAS_BUFF_FORTIFY);
     ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_DELIVERED).Remove(Reply);
-    Fixture.Player->GetRuneComponent()->ServerUnequipRune(0);
+    Runes->ServerUnequipRune(0);
     Test.AddInfo(FString::Printf(TEXT("Riposte responses %d, counter loss %.2f, player %.2f -> %.2f"), Replies, CounterLoss, Guarded, Life->GetHealth()));
     if (!Test.TestTrue(TEXT("The parry protects the wearer and hits the same Mass attacker once"),
         bBlocked && Replies == 1 && CounterLoss > 0.f && Guarded == Life->GetHealth() && !Living.FindHusk(Entity))) return false;

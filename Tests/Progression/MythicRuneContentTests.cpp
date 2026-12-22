@@ -2,6 +2,7 @@
 #include "Misc/AutomationTest.h"
 
 #include "System/MythicAssetManager.h"
+#include "Abilities/Tasks/AbilityTask.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Components/RichTextBlockImageDecorator.h"
 #include "Engine/Blueprint.h"
@@ -257,6 +258,15 @@ bool FMythicRuneContentTest::RunTest(const FString &Parameters) {
     }
 
     for (UClass *Ability : RuneAbilityClasses) {
+        for (TFieldIterator<UFunction> Function(Ability, EFieldIterationFlags::None); Function; ++Function) {
+            for (const auto &Reference : Function->ScriptAndPropertyObjectReferences) {
+                const auto *Call = Cast<UFunction>(Reference.Get());
+                const auto *Class = Call ? Call->GetOwnerClass() : Cast<UClass>(Reference.Get());
+                if (Class && Class->IsChildOf(UAbilityTask::StaticClass())) {
+                    AddError(FString::Printf(TEXT("%s depends on the GAS task %s"), *Ability->GetName(), *Class->GetName()));
+                }
+            }
+        }
         if (!ClaimedAbilities.Contains(Ability)) {
             AddError(FString::Printf(TEXT("%s is a rune ability no definition grants"), *Ability->GetName()));
         }

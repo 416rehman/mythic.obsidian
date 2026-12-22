@@ -26,6 +26,8 @@ class FMythicSkillActions {
     MythicMassCombat::FAttackActions Attacks;
     TMap<FHandle, TWeakObjectPtr<AMythicCharacter_Player>> Swings;
     TArray<FSwingEvent> PendingSwings;
+    TArray<FSimpleDelegate> Deferred;
+    TArray<FSimpleDelegate> Ready;
     TMap<TWeakObjectPtr<UAnimMontage>, bool> ToolMontages;
     UE::MassAbilities::FTimeline Expirations;
     TMap<UE::MassAbilities::FEffectHandle, TWeakObjectPtr<UMythicGA_Rune>> Runes;
@@ -42,6 +44,7 @@ class FMythicSkillActions {
 
 public:
     FMythicSkillActions();
+    void Defer(FSimpleDelegate Callback) { Deferred.Add(MoveTemp(Callback)); }
     void Advance(const UWorld &World);
     void AfterMovement();
     UAnimMontage *SwingMontage(const UAttackFragment &Attack);
