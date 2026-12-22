@@ -889,6 +889,13 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
     if (!Test.TestTrue(TEXT("The live weapon has an authored hit window"),
         Attack && Attack->GetRuntimeAttackSectionNames(Sections) && !Sections.IsEmpty()
         && Attack->GetRuntimeAuthorizedHitSamples(Sections[0], Samples) && !Samples.IsEmpty())) return false;
+    TArray<FGameplayAbilitySpecHandle> WeaponGrants;
+    for (const auto &Spec : ASC->GetActivatableAbilities()) {
+        if (Spec.Ability && Spec.Ability->IsA<UMythicWeaponAttackAbility>()) WeaponGrants.Add(Spec.Handle);
+    }
+    for (const auto Grant : WeaponGrants) ASC->ClearAbility(Grant);
+    if (!Test.TestNull(TEXT("The equipped weapon has no GAS attack to call"),
+        ASC->FindAbilitySpecFromClass(UMythicWeaponAttackAbility::StaticClass()))) return false;
     const auto Swing = [&](const FMythicStrikeTarget &Target, const FMythicCondition &Before) {
         const auto *Sample = Samples[0];
         FMythicCombatCapsule Bounds;
@@ -903,28 +910,21 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
         if (!Test.TestTrue(TEXT("A follow-through cannot spend another hit on the same identity"),
             Contacts.Accept(Key, Sample->MaxTargets, false) && !Contacts.Accept(Key, Sample->MaxTargets, false))) return false;
 
-        const auto Handle = ASC->GiveAbility(FGameplayAbilitySpec(UMythicGameplayAbility::StaticClass(), 1, INDEX_NONE,
-            const_cast<UAttackFragment *>(Attack)));
-        if (!Test.TestTrue(TEXT("The equipped fragment can issue a player attack"),
-            Handle.IsValid() && ASC->TryActivateAbility(Handle))) return false;
-        const auto *Granted = ASC->FindAbilitySpecFromHandle(Handle);
-        auto *Ability = Granted ? Cast<UMythicGameplayAbility>(Granted->GetPrimaryInstance()) : nullptr;
-        if (!Ability) return false;
         int32 Delivered = 0;
         auto &Callbacks = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED);
         const auto Listener = Callbacks.AddLambda([&](const FGameplayEventData *Event) {
             const auto *Context = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
-            if (Context && Context->MassParticipant && Context->MassParticipant->Entity == Target.Entity
+            if (Context && !Context->GetAbility() && Context->GetSourceObject() == Attack
+                && Context->DamageOrigin == GAS_HIT_DIRECTWEAPON && Context->MassParticipant && Context->MassParticipant->Entity == Target.Entity
                 && Context->MassTarget == Target.Id && Context->HitRolls.IsValid()
                 && Context->HitRolls == Context->SourceRolls && Context->ResolvedDamage.bAccepted) ++Delivered;
         });
         const int32 Fresh = Durability ? Durability->GetCurrentDurability() : 0;
         const FMythicMassContact Contact{Target, Hit.ToHitResult(Origin)};
-        struct FDispatch : UMythicGameplayAbility { using UMythicGameplayAbility::ApplyDamageContainerNative; };
-        (Ability->*(&FDispatch::ApplyDamageContainerNative))(MythicWeaponDamage::MakeDamageContainer(),
-            {}, {}, INDEX_NONE, true, MakeArrayView(&Contact, 1));
+        bool bWearPaid = false;
+        const bool Accepted = MythicWeaponDamage::ApplyHits(*Attack, *ASC, *Attack, {}, MakeArrayView(&Contact, 1), bWearPaid);
         ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).Remove(Listener);
-        ASC->ClearAbility(Handle);
+        if (!Test.TestTrue(TEXT("The equipped item pays for a swing without a granted ability"), Accepted && bWearPaid)) return false;
         const auto Paid = Fixture.Read(Target.Entity);
         const int32 Wear = Durability ? Fresh - Durability->GetCurrentDurability() : 0;
         Test.AddInfo(FString::Printf(TEXT("Mass weapon %s health %.2f -> %.2f shield %.2f -> %.2f events %d wear %d durable %d"),

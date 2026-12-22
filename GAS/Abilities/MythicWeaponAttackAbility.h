@@ -213,7 +213,6 @@ public:
                             bool bWasCancelled) override final;
 
 private:
-    FMythicDamageContainerSpec PrepareDamage(const FMythicDamageContainer &Container, int32 Level, EDamageDispatch Dispatch) override;
     const UAttackFragment *ResolveSwing(FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
         EMythicAttackSourceDomain &Domain) const;
     const UAttackFragment *ResolveAttackFragment(
@@ -273,8 +272,7 @@ private:
     uint32 ActiveHarvestGeneration = 0;
     FDelegateHandle HarvestTargetDataListener;
     FTimerHandle HarvestTargetTimeout;
-    /** Frozen from the exact immutable secondary before commit; each spec/instance owns its own action. */
-    float ActiveDamageMultiplier=1.0f;
+    TWeakObjectPtr<const UAttackFragment> ActiveAttack;
     float ActiveAttackRateMultiplier=1.0f;
     friend class UMythicAnimNotify_SphereOverlap;
     struct FSampleContacts {

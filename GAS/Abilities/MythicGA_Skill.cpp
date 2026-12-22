@@ -347,7 +347,8 @@ void UMythicGA_Skill::ExecutePayload() {
         auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Source);
         if (!Context) return;
         Context->ActionFacets = Classification;
-        if (!ResolveHitEquipment(*Context, GetAbilitySystemComponentFromActorInfo())) return;
+        auto *System = GetAbilitySystemComponentFromActorInfo();
+        if (!System || !FMythicDamageAction::ResolveHitEquipment(*Context, *System, GetAssetTags())) return;
     }
     ApplyStatus(Hits, Owner, Status, ResolveStatusChance(), 0.f, Source, MassHits);
 }

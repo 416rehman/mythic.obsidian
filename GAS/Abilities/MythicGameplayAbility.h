@@ -46,9 +46,6 @@ class MYTHIC_API UMythicGameplayAbility : public UGameplayAbility {
     mutable FObjectKey CachedContextSourceObject;
     mutable bool bCachedContextTagsValid = false;
 
-    void SendEvent(AActor *PrimaryTarget, const FGameplayAbilityTargetDataHandle &TargetData, FGameplayEffectContextHandle EffectContextHandle,
-                   FGameplayTag EventTag, const FGameplayTagContainer *PrebuiltContextTags = nullptr,
-                   const FMythicStrikeTarget *MassTarget = nullptr);
     const FGameplayTagContainer &GetCachedAbilityContextTags(FGameplayTagContainer &FallbackScratch) const;
 
 public:
@@ -87,9 +84,8 @@ public:
                                                  const TArray<AActor *> &TargetActors);
 
 protected:
-    enum class EDamageDispatch : uint8 { Stored, Immediate, MassOnly };
-    virtual FMythicDamageContainerSpec PrepareDamage(const FMythicDamageContainer &Container, int32 Level, EDamageDispatch Dispatch);
-    bool ResolveHitEquipment(FMythicGameplayEffectContext &Context, UAbilitySystemComponent *Source) const;
+    using EDamageDispatch = FMythicDamageAction::EDispatch;
+    FMythicDamageContainerSpec PrepareDamage(const FMythicDamageContainer &Container, int32 Level, EDamageDispatch Dispatch);
     TArray<FActiveGameplayEffectHandle> ApplyConfirmedDamage(const FMythicDamageContainerSpec &ContainerSpec,
         TConstArrayView<FMythicMassContact> MassContacts);
 
@@ -104,9 +100,6 @@ protected:
         int32 OverrideGameplayLevel,
         bool bApplySourceWear,
         TConstArrayView<FMythicMassContact> MassContacts = {});
-
-    /** Applies authoritative wear to the exact live item fragment that granted this ability. */
-    bool TryApplySourceDurabilityWear(int32 Amount);
 
     /** Lets a subclass skip the application effect for one target; the pre-damage event has already been sent. */
     virtual bool CanApplyDamageContainerTarget(const FGameplayAbilityTargetData &) const { return true; }

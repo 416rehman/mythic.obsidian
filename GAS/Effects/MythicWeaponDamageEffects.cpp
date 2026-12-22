@@ -1,6 +1,18 @@
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 
+#include "AbilitySystemComponent.h"
 #include "GameplayEffectComponent.h"
+#include "GAS/Combat/MythicCombatDispatchTrace.h"
+#include "GAS/Combat/MythicStrikeTarget.h"
+#include "GAS/MythicAbilitySourceInterface.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
+#include "GAS/MythicGameplayEffectContext.h"
+#include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
+#include "Itemization/Inventory/Fragments/Actionable/WeaponSecondaryAttackFragment.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/MythicTags_Inventory.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "Settings/MythicCombatSettings.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
@@ -64,4 +76,44 @@ FMythicDamageContainer MythicWeaponDamage::MakeDamageContainer() {
     Container.DamageCalculationEffect = GetCalculationEffectClass();
     Container.DamageApplicationEffect = GetApplicationEffectClass();
     return Container;
+}
+
+bool MythicWeaponDamage::ApplyHits(const UObject &Action, UAbilitySystemComponent &System, const UAttackFragment &Attack,
+        const TArray<FHitResult> &Hits, TConstArrayView<FMythicMassContact> MassHits, bool &bWearPaid) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ApplyDamageContainer);
+#if WITH_DEV_AUTOMATION_TESTS && UE_MEMORY_TAGS_TRACE_ENABLED && UE_TRACE_ENABLED
+    const auto Sample = FMythicCombatDispatchTrace::Begin();
+#endif
+    auto *Avatar = System.GetAvatarActor();
+    if (!IsValid(Avatar) || !Avatar->HasAuthority() || (Hits.IsEmpty() && MassHits.IsEmpty())
+        || !MythicWeaponAction::IsEquippedSource(&Attack, System.AbilityActorInfo.Get())) return false;
+    const auto *Item = Attack.GetOwningItemInstance();
+    if (!Item->HasTypeTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON) || Item->HasTypeTag(ITEMIZATION_TYPE_EQUIPMENT_TOOL)) return false;
+    auto Handle = System.MakeEffectContext();
+    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
+    if (!Context) return false;
+    Context->AddSourceObject(&Attack);
+    Context->SetAbilitySource(Cast<IMythicAbilitySourceInterface>(&Attack), 0.f);
+    Context->DamageOrigin = MythicEffectOrigin::Classify(nullptr, &Attack);
+    if (const auto *Heavy = Cast<UWeaponSecondaryAttackFragment>(&Attack)) {
+        Context->SetBonusDamageMultiplier(Heavy->DamageMultiplier);
+    }
+
+    // Harvest and every sample of this swing share one wear payment.
+    if (!bWearPaid) {
+        if (!FMythicDamageAction::TryWear(&Attack, GetDefault<UMythicCombatSettings>()->WeaponWearPerHit)) return false;
+        bWearPaid = true;
+    }
+    TOptional<FMythicHarmScope> LocalHarm;
+    if (!FMythicHarmScope::Pending(Action)) LocalHarm.Emplace(Action, Avatar);
+
+    FGameplayTagContainer Tags;
+    Item->AppendTypeTags(Tags, ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
+    const FMythicDamageAction Damage{Action, System, Tags};
+    using EDispatch = FMythicDamageAction::EDispatch;
+    auto Spec = Damage.Prepare(MakeDamageContainer(), Handle, Handle.GetAbilityLevel(),
+        Hits.IsEmpty() ? EDispatch::MassOnly : EDispatch::Immediate);
+    Spec.AddTargets(Hits, {}, &Action, Avatar);
+    Damage.Apply(Spec, MassHits);
+    return true;
 }

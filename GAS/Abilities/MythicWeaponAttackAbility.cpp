@@ -600,7 +600,8 @@ void UMythicWeaponAttackAbility::ActivateAbility(
     MontageTask = nullptr;
     AuthorizedHitSamples.Reset();
     ActiveSourceDomain = EMythicAttackSourceDomain::Invalid;
-    ActiveDamageMultiplier=1.0f; ActiveAttackRateMultiplier=1.0f;
+    ActiveAttack.Reset();
+    ActiveAttackRateMultiplier = 1.0f;
     ActiveHarvestCycleToken = FMythicHarvestAttackCycleToken();
     ActiveHarvestNodeId = FMythicHarvestNodeId();
     ActiveHarvestGeneration = 0;
@@ -717,8 +718,8 @@ void UMythicWeaponAttackAbility::StartSwing() {
     }
     UAnimMontage *AttackMontage = AttackFragment->AttackConfig.AttackMontage;
     ActiveSourceDomain = SourceDomain;
+    ActiveAttack = AttackFragment;
     if (const auto* Heavy=Cast<UWeaponSecondaryAttackFragment>(AttackFragment)) {
-        ActiveDamageMultiplier=Heavy->DamageMultiplier;
         ActiveAttackRateMultiplier=Heavy->AttackRateMultiplier;
     }
 
@@ -828,16 +829,6 @@ void UMythicWeaponAttackAbility::StartSwing() {
             EndAbility(Handle, ActorInfo, ActivationInfo, true, true);
         }
     }
-}
-
-FMythicDamageContainerSpec UMythicWeaponAttackAbility::PrepareDamage(
-        const FMythicDamageContainer &Container, int32 Level, EDamageDispatch Dispatch) {
-    if (!IsActive() || ActiveSourceDomain == EMythicAttackSourceDomain::Invalid) return {};
-    auto Spec = Super::PrepareDamage(Container, Level, Dispatch);
-    if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.EffectContextHandle)) {
-        Context->SetBonusDamageMultiplier(Context->GetBonusDamageMultiplier() * ActiveDamageMultiplier);
-    }
-    return Spec;
 }
 
 bool UMythicWeaponAttackAbility::ResolveContact(const UMythicAnimNotify_SphereOverlap &Sample,
@@ -1019,8 +1010,7 @@ void UMythicWeaponAttackAbility::HandleHitEvent(FGameplayEventData HitEvent) {
     if (Hits.IsEmpty() && MassHits.IsEmpty()) return;
 
     TArray<TPair<AActor *, FMythicHarvestResult>, TInlineAllocator<4>> AcceptedHarvests;
-    const UAttackFragment *AttackFragment = ResolveAttackFragment(
-        CurrentSpecHandle, CurrentActorInfo);
+    const auto *AttackFragment = ActiveAttack.Get();
     AController *Controller = Avatar ? Avatar->GetController() : nullptr;
 
     Hits.RemoveAll([&](const FHitResult& Hit) {
@@ -1058,13 +1048,11 @@ void UMythicWeaponAttackAbility::HandleHitEvent(FGameplayEventData HitEvent) {
     });
 
     if ((!Hits.IsEmpty() || !MassHits.IsEmpty()) && IsActive()) {
-        // An accepted harvest already settled its tool cost. Combat pays at most once across all samples.
-        if (!bWearPaid && !TryApplySourceDurabilityWear(GetDefault<UMythicCombatSettings>()->WeaponWearPerHit)) {
+        auto *System = GetAbilitySystemComponentFromActorInfo();
+        if (!System || !AttackFragment || !MythicWeaponDamage::ApplyHits(*this, *System, *AttackFragment, Hits, MassHits, bWearPaid)) {
             FinishAttack(true);
             return;
         }
-        bWearPaid = true;
-        ApplyDamageContainerNative(MythicWeaponDamage::MakeDamageContainer(), Hits, {}, -1, false, MassHits);
     }
 
     // After the swing's wear and damage have settled, so a rune answering a bite never runs inside the harvest
@@ -1122,7 +1110,8 @@ void UMythicWeaponAttackAbility::EndAbility(
     MontageTask = nullptr;
     AuthorizedHitSamples.Reset();
     ActiveSourceDomain = EMythicAttackSourceDomain::Invalid;
-    ActiveDamageMultiplier=1.0f; ActiveAttackRateMultiplier=1.0f;
+    ActiveAttack.Reset();
+    ActiveAttackRateMultiplier = 1.0f;
     Super::EndAbility(Handle, ActorInfo, ActivationInfo, bReplicateEndAbility,
                       bWasCancelled);
     LastHitSample = INDEX_NONE;

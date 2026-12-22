@@ -2,6 +2,8 @@
 
 #include "MythicGameplayAbility.h"
 #include "AI/NPCs/MythicNpcHusk.h"
+#include "AI/NPCs/MythicNpcCombat.h"
+#include "GAS/Combat/MythicStrikeTarget.h"
 #include "MythicGA_Rune.h"
 #include "MythicGA_Skill.h"
 #include "Progression/Skills/MythicSkillComponent.h"
@@ -19,21 +21,13 @@
 #include "GAS/MythicAbilityTagRelationshipMapping.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
-#include "GAS/Executions/MythicCombatIncident.h"
-#include "GAS/Executions/MythicDamageCalculation.h"
-#include "GAS/Executions/MythicDamageApplication.h"
-#include "GAS/Combat/MythicMassCombat.h"
-#include "MassEntitySubsystem.h"
 #include "Settings/MythicCombatSettings.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Physics/PhysicalMaterialWithTags.h"
 #include "Player/MythicPlayerController.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
-#include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Itemization/Inventory/Fragments/ItemFragment.h"
 #include "Itemization/MythicTags_Inventory.h"
-#include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -122,350 +116,40 @@ FMythicDamageContainerSpec UMythicGameplayAbility::MakeDamageContainerSpec(const
 }
 
 FMythicDamageContainerSpec UMythicGameplayAbility::PrepareDamage(
-        const FMythicDamageContainer &Container, int32 OverrideGameplayLevel, EDamageDispatch Dispatch) {
-    FMythicDamageContainerSpec ReturnSpec;
+        const FMythicDamageContainer &Container, int32 Level, EDamageDispatch Dispatch) {
+    auto *System = GetAbilitySystemComponentFromActorInfo();
+    const auto *Info = GetCurrentActorInfo();
+    if (!System || !Info || !CurrentSpecHandle.IsValid()) return {};
 
-    if (OverrideGameplayLevel == INDEX_NONE) {
-        OverrideGameplayLevel = GetAbilityLevel();
-    }
-    UAbilitySystemComponent *OwningASC = GetAbilitySystemComponentFromActorInfo();
-    const FGameplayAbilityActorInfo *ActorInfo = GetCurrentActorInfo();
-    if (!OwningASC || !ActorInfo || !CurrentSpecHandle.IsValid()) {
-        UE_LOG(Myth, Error,
-               TEXT("UMythicGameplayAbility::MakeDamageContainerSpec: no active spec/actor info/owning ASC"));
-        return ReturnSpec;
-    }
-    // Preserve the active ability, exact SourceObject (the live item fragment), ability-source metadata, and
-    // effect causer. Building a generic ASC context here silently strips the provenance that weapon procs,
-    // attribution, combat telemetry, and downstream execution calculations rely on.
-    ReturnSpec.EffectContextHandle = MakeEffectContext(CurrentSpecHandle, ActorInfo);
-    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ReturnSpec.EffectContextHandle);
-    if (GetCurrentSourceObject() == ActorInfo->AvatarActor.Get() && (!Context || Context->DamageOrigin != GAS_HIT_NATURALATTACK)) {
+    auto Handle = MakeEffectContext(CurrentSpecHandle, Info);
+    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
+    if (!Context) return {};
+    if (GetCurrentSourceObject() == Info->AvatarActor.Get() && Context->DamageOrigin != GAS_HIT_NATURALATTACK) {
         if (const auto *Weapon = FMythicNpcCombat::AttackWeapon(GetCurrentSourceObject(), GetClass())) {
-            ReturnSpec.EffectContextHandle.AddSourceObject(Weapon);
+            Handle.AddSourceObject(Weapon);
         }
     }
-
-    if (Container.DamageCalculationEffect) {
-        if (Dispatch != EDamageDispatch::Stored
-            && UMythicDamageCalculation::CanResolveSourceDirectly(*OwningASC, Container.DamageCalculationEffect.GetDefaultObject())) {
-            ReturnSpec.DeferredCalculationEffect = Container.DamageCalculationEffect.GetDefaultObject();
-            ReturnSpec.DeferredCalculationLevel = OverrideGameplayLevel;
-        }
-        else {
-            ReturnSpec.DamageCalculationEffectSpec = OwningASC->MakeOutgoingSpec(
-                Container.DamageCalculationEffect, OverrideGameplayLevel, ReturnSpec.EffectContextHandle);
-        }
+    if (!Context->ActionSnapshot && !Cast<UAttackFragment>(Handle.GetSourceObject())) {
+        if (const auto *Skill = Cast<UMythicGA_Skill>(this)) Context->ActionFacets.AppendTags(Skill->GetSkillClassification());
     }
-    else {
-        UE_LOG(Myth, Error, TEXT("UMythicGameplayAbility::MakeDamageContainerSpec: Container.DamageCalculationEffect is null"));
-    }
-
-    if (!Container.DamageApplicationEffect) {
-        UE_LOG(Myth, Error, TEXT("UMythicGameplayAbility::MakeDamageContainerSpec: Container.DamageApplicationEffect is null"));
-    } else if (Dispatch == EDamageDispatch::MassOnly) {
-        ReturnSpec.MassApplication = Container.DamageApplicationEffect.GetDefaultObject();
-    } else {
-        ReturnSpec.DamageApplicationEffectSpec = OwningASC->MakeOutgoingSpec(
-            Container.DamageApplicationEffect, OverrideGameplayLevel, ReturnSpec.EffectContextHandle);
-    }
-
-    if (Context && !Context->ActionSnapshot) {
-        if (const auto *Attack = Cast<UAttackFragment>(Context->GetSourceObject())) {
-            Attack->AppendActionFacets(Context->ActionFacets);
-            if (const auto *Item = Attack->GetOwningItemInstance()) {
-                Item->AppendTypeTags(Context->ActionFacets, ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
-            }
-        } else if (const auto *Skill = Cast<UMythicGA_Skill>(this)) {
-            Context->ActionFacets.AppendTags(Skill->GetSkillClassification());
-        }
-    }
-
-    if (!ReturnSpec.DamageCalculationEffectSpec.IsValid() && !ReturnSpec.DamageApplicationEffectSpec.IsValid()) return ReturnSpec;
-    FGameplayTagContainer ScratchContextTags;
-    const FGameplayTagContainer &ContextTags = GetCachedAbilityContextTags(ScratchContextTags);
-    for (auto *Spec : {&ReturnSpec.DamageCalculationEffectSpec, &ReturnSpec.DamageApplicationEffectSpec}) {
-        if (!Spec->IsValid()) continue;
-        Spec->Data->AppendDynamicAssetTags(ContextTags);
-        if (Context && !Context->ActionFacets.IsEmpty()) {
-            Spec->Data->AppendDynamicAssetTags(Context->ActionFacets);
-        }
-    }
-    return ReturnSpec;
+    FGameplayTagContainer Scratch;
+    const FMythicDamageAction Damage{*this, *System, GetCachedAbilityContextTags(Scratch), GetAssetTags()};
+    return Damage.Prepare(Container, Handle, Level == INDEX_NONE ? GetAbilityLevel() : Level, Dispatch);
 }
 
-namespace {
-AActor *FirstDamageTarget(const FGameplayAbilityTargetDataHandle &TargetData) {
-    const auto FirstActor = [](const auto &Actors) -> AActor * {
-        for (const auto &Weak : Actors) {
-            if (AActor *Actor = Weak.Get()) {
-                return Actor;
-            }
-        }
-        return nullptr;
-    };
-    for (const auto &Entry : TargetData.Data) {
-        if (!Entry.IsValid()) {
-            continue;
-        }
-        AActor *Target = nullptr;
-        if (const auto *Hit = Entry->GetHitResult()) {
-            Target = Hit->GetActor();
-        } else if (Entry->GetScriptStruct() == FGameplayAbilityTargetData_ActorArray::StaticStruct()) {
-            Target = FirstActor(static_cast<const FGameplayAbilityTargetData_ActorArray &>(*Entry).TargetActorArray);
-        } else {
-            Target = FirstActor(Entry->GetActors());
-        }
-        if (Target) {
-            return Target;
-        }
-    }
-    return nullptr;
-}
-}
-
-void UMythicGameplayAbility::SendEvent(AActor *PrimaryTarget, const FGameplayAbilityTargetDataHandle &TargetData,
-                                       FGameplayEffectContextHandle EffectContextHandle, FGameplayTag EventTag,
-                                       const FGameplayTagContainer *PrebuiltContextTags, const FMythicStrikeTarget *MassTarget) {
-    if (!EventTag.IsValid()) {
-        UE_LOG(Myth, Warning, TEXT("UMythicGameplayAbility::SendEvent: EventTag is not valid"));
-        return;
-    }
-
-    auto SourceASC = GetAbilitySystemComponentFromActorInfo();
-    FGameplayEventData EventData;
-    EventData.Instigator = SourceASC->GetAvatarActor();
-    EventData.TargetData = TargetData;
-    EventData.ContextHandle = EffectContextHandle;
-    if (PrebuiltContextTags) {
-        EventData.InstigatorTags = *PrebuiltContextTags;
-    }
-    else {
-        FGameplayTagContainer ScratchContextTags;
-        EventData.InstigatorTags = GetCachedAbilityContextTags(ScratchContextTags);
-    }
-
-    EventData.Target = PrimaryTarget;
-    EventData.EventTag = EventTag;
-    const int32 activations = MythicCombat::DispatchCombatEvent(*SourceASC, EventData, MassTarget);
-    UE_LOG(Myth, Verbose, TEXT("%s event sent to source %d abilities"), *EventTag.ToString(), activations);
-}
-
-TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainerSpec(const FMythicDamageContainerSpec &ContainerSpec) {
-    return ApplyConfirmedDamage(ContainerSpec, {});
-}
-
-bool UMythicGameplayAbility::ResolveHitEquipment(FMythicGameplayEffectContext &Context, UAbilitySystemComponent *Source) const {
-    if (Context.ActionSnapshot) return true;
-    auto *Owner = Source ? Source->GetOwner() : nullptr;
-    const auto *Affixes = Owner ? Owner->FindComponentByClass<UMythicAffixApplicationComponent>() : nullptr;
-    if (!Affixes) {
-        Context.HitBases.Reset();
-        return true;
-    }
-    if (Affixes->ResolveHitBases(Context.ActionFacets, GetAssetTags(), Context.HitBases)) return true;
-    UE_LOG(Myth, Error, TEXT("Unable to evaluate equipped rolls for %s"), *GetName());
-    return false;
+TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainerSpec(const FMythicDamageContainerSpec &Spec) {
+    return ApplyConfirmedDamage(Spec, {});
 }
 
 TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyConfirmedDamage(
-        const FMythicDamageContainerSpec &ContainerSpec, TConstArrayView<FMythicMassContact> MassContacts) {
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ApplyDamageContainerSpec);
-    TArray<FActiveGameplayEffectHandle> AllEffects;
-
-    if (!CurrentActorInfo || !CurrentActorInfo->IsNetAuthority()) {
-        return AllEffects;
-    }
-
-    AllEffects.Reserve(1 + ContainerSpec.TargetsHandle.Num());
-    if (!ContainerSpec.DamageCalculationEffectSpec.IsValid() && !ContainerSpec.DeferredCalculationEffect) {
-        UE_LOG(Myth, Error, TEXT("UMythicGameplayAbility::ApplyDamageContainerSpec: ContainerSpec.DamageCalculationEffectSpec is null"));
-        return AllEffects;
-    }
-    FGameplayTagContainer ScratchContextTags;
-    const FGameplayTagContainer &ContextTags = GetCachedAbilityContextTags(ScratchContextTags);
-    const auto *Application = ContainerSpec.DamageApplicationEffectSpec.Data.Get();
-    FMythicMassDamageSource Damage;
-    FGameplayEffectAttributeCaptureSpecContainer LiveCaptures;
-    if (!MassContacts.IsEmpty()) {
-        const auto &Handle = ContainerSpec.EffectContextHandle;
-        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
-        if (!Context) return AllEffects;
-        if (Application) {
-            if (!Damage.Capture(Application->Def, Handle, Application->GetDynamicAssetTags())) return AllEffects;
-        } else {
-            auto *Source = GetAbilitySystemComponentFromActorInfo();
-            if (!Source || ContainerSpec.TargetsHandle.Num() != 0) return AllEffects;
-            FGameplayTagContainer Tags = ContextTags;
-            Tags.AppendTags(Context->ActionFacets);
-            if (!Damage.Capture(ContainerSpec.MassApplication, Handle, MoveTemp(Tags))) return AllEffects;
-            for (const auto &Def : GetDefault<UMythicDamageApplication>()->GetAttributeCaptureDefinitions()) {
-                if (Def.AttributeSource == EGameplayEffectAttributeCaptureSource::Source) LiveCaptures.AddCaptureDefinition(Def);
-            }
-            LiveCaptures.CaptureAttributes(Source, EGameplayEffectAttributeCaptureSource::Source);
-        }
-    }
-
-    bool bCalculated = false;
-    MythicCombat::FHitRollKey Reserved;
-    const auto Calculate = [&](AActor *Primary) {
-        auto *Source = GetAbilitySystemComponentFromActorInfo();
-        auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContainerSpec.EffectContextHandle);
-        if (Context) {
-            if (!ResolveHitEquipment(*Context, Source)) return false;
-            Context->SourceRolls = Reserved.IsValid() ? Reserved : MythicCombat::ReserveHit(GetAvatarActorFromActorInfo(), Primary);
-            Context->HitRolls = {};
-        }
-        const auto &Calculation = ContainerSpec.DamageCalculationEffectSpec;
-        if (Calculation.IsValid()) {
-            AllEffects.Push(Source && UMythicDamageCalculation::TryResolveSource(*Source, Calculation)
-                                ? FActiveGameplayEffectHandle::GetInstantExecutedHandle()
-                                : K2_ApplyGameplayEffectSpecToOwner(Calculation));
-        }
-        else {
-            const auto &SpecTags = Application ? Application->CapturedSourceTags.GetSpecTags() : Damage.Tags.GetSpecTags();
-            if (Source && Context
-                && UMythicDamageCalculation::ResolveLiveSource(*Source, *Context, SpecTags, ContainerSpec.DeferredCalculationEffect)) {
-                AllEffects.Push(FActiveGameplayEffectHandle::GetInstantExecutedHandle());
-            }
-            else if (Source && ContainerSpec.DeferredCalculationEffect) {
-                const int32 Level = ContainerSpec.DeferredCalculationLevel == INDEX_NONE
-                    ? GetAbilityLevel()
-                    : ContainerSpec.DeferredCalculationLevel;
-                const FGameplayEffectSpecHandle FallbackSpec = Source->MakeOutgoingSpec(
-                    ContainerSpec.DeferredCalculationEffect->GetClass(), Level, ContainerSpec.EffectContextHandle);
-                if (FallbackSpec.IsValid()) {
-                    if (!SpecTags.IsEmpty()) {
-                        FallbackSpec.Data->AppendDynamicAssetTags(SpecTags);
-                    }
-                    AllEffects.Push(K2_ApplyGameplayEffectSpecToOwner(FallbackSpec));
-                }
-                else {
-                    AllEffects.Push(FActiveGameplayEffectHandle());
-                }
-            }
-            else {
-                AllEffects.Push(FActiveGameplayEffectHandle());
-            }
-        }
-        return AllEffects.Last().WasSuccessfullyApplied();
-    };
-
-    if (ContainerSpec.TargetsHandle.Num() > 0 || !MassContacts.IsEmpty()) {
-        TOptional<FMythicHarmScope> LocalHarm;
-        const auto *Targets = &ContainerSpec.TargetsHandle;
-        FGameplayAbilityTargetDataHandle Revalidated;
-        auto *ActiveHarmScope = FMythicHarmScope::Find(*this);
-        if (!ActiveHarmScope || ActiveHarmScope->bApplying) {
-            // Blueprint can hold a spec across a roster change. Filter before Dmg.Pre can trigger other effects.
-            const AActor *Source = GetAvatarActorFromActorInfo();
-            ActiveHarmScope = &LocalHarm.Emplace(*this, Source);
-            const auto Refused = [&](const TWeakObjectPtr<AActor> &Actor) {
-                return !Actor.IsValid() || !FMythicHarmScope::Admit(*this, Source, Actor.Get());
-            };
-            for (const auto &Entry : Targets->Data) {
-                if (!Entry.IsValid()) {
-                    continue;
-                }
-                if (const auto *Hit = Entry->GetHitResult()) {
-                    if (!Refused(Hit->GetActor())) {
-                        Revalidated.Data.Add(Entry);
-                    }
-                    continue;
-                }
-                auto Actors = Entry->GetActors();
-                const int32 Removed = Actors.RemoveAll(Refused);
-                if (!Actors.IsEmpty()) {
-                    if (!Removed) {
-                        Revalidated.Data.Add(Entry);
-                    } else if (Entry->GetScriptStruct() == FGameplayAbilityTargetData_ActorArray::StaticStruct()) {
-                        auto *Group = new FGameplayAbilityTargetData_ActorArray();
-                        Group->TargetActorArray = MoveTemp(Actors);
-                        Revalidated.Add(Group);
-                    }
-                }
-            }
-            Targets = &Revalidated;
-        }
-        TGuardValue<bool> Applying(ActiveHarmScope->bApplying, true);
-        FMythicHarmScope::Bind(*this, ContainerSpec.EffectContextHandle);
-        auto *Primary = FirstDamageTarget(*Targets);
-        auto *SourceASC = GetAbilitySystemComponentFromActorInfo();
-        auto *World = GetWorld();
-        auto *Living = !MassContacts.IsEmpty() && World ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
-        auto *Mass = Living ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
-        if (!Mass || !SourceASC) MassContacts = {};
-        const auto Attacker = MassContacts.IsEmpty() ? FMythicEntityId{}
-            : UMythicCombatRelationshipLibrary::ResolveEntityId(SourceASC->GetAvatarActor());
-        while (!MassContacts.IsEmpty() && (!Primary || MassContacts[0].ActorsBefore == 0)) {
-            Reserved = Living->MassCombat().Reserve(Mass->GetMutableEntityManager(), Attacker, MassContacts[0].Target);
-            if (Reserved.IsValid()) {
-                Primary = nullptr;
-                break;
-            }
-            MassContacts = MassContacts.RightChop(1);
-        }
-        if (Primary || Reserved.IsValid()) {
-            ActiveHarmScope->PendingTarget = Primary;
-            if (!Calculate(Primary)) {
-                return AllEffects;
-            }
-            bCalculated = true;
-            auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContainerSpec.EffectContextHandle);
-            if (Context) Context->bDamagePreDispatched = true;
-            if (Context && Reserved.IsValid()) {
-                TGuardValue<FMythicEntityId> TargetId(Context->MassTarget, MassContacts[0].Target.Id);
-                SendEvent(nullptr, *Targets, ContainerSpec.EffectContextHandle, GAS_EVENT_DMG_PRE, &ContextTags, &MassContacts[0].Target);
-            } else {
-                SendEvent(Primary, *Targets, ContainerSpec.EffectContextHandle, GAS_EVENT_DMG_PRE, &ContextTags);
-            }
-        }
-
-        if (!Application && !Damage.Effect) {
-            UE_LOG(Myth, Error, TEXT("UMythicGameplayAbility::ApplyDamageContainerSpec: ContainerSpec.DamageApplicationEffectSpec is null"));
-        }
-        else if (Application && Targets->Data.Num() == 1 && MassContacts.IsEmpty()) {
-            const auto &Target = Targets->Data[0];
-            if (Target.IsValid() && CanApplyDamageContainerTarget(*Target)) {
-                ContainerSpec.DamageApplicationEffectSpec.Data->RecaptureSourceActorTags();
-                AllEffects.Append(ApplyGameplayEffectSpecToTarget(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo,
-                                                                  ContainerSpec.DamageApplicationEffectSpec, *Targets));
-            }
-        }
-        else {
-            FGameplayAbilityTargetDataHandle SingleTarget;
-            if (Targets->Num() > 0) SingleTarget.Data.Reserve(1);
-            const auto ApplyActor = [&](int32 I) {
-                const auto &Target = Targets->Data[I];
-                if (!Target.IsValid() || !CanApplyDamageContainerTarget(*Target)) return;
-                // Dmg.Pre and earlier hits can change source tags. GAS already copies the spec and context per target.
-                ContainerSpec.DamageApplicationEffectSpec.Data->RecaptureSourceActorTags();
-                SingleTarget.Data.Reset();
-                SingleTarget.Data.Add(Target);
-                AllEffects.Append(ApplyGameplayEffectSpecToTarget(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo,
-                                                                  ContainerSpec.DamageApplicationEffectSpec, SingleTarget));
-            };
-            const auto ApplyMass = [&](const FMythicMassContact &Contact) {
-                if (!bCalculated || !IsValid(SourceASC)) return;
-                const auto Key = MythicCombat::ApplyMassContact(Living->MassCombat(), Mass->GetMutableEntityManager(), Contact, Attacker,
-                    Reserved, *SourceASC, ContainerSpec.EffectContextHandle, Damage,
-                    Application ? &Application->CapturedRelevantAttributes : &LiveCaptures);
-                Reserved = {};
-                if (auto *Verdict = ActiveHarmScope->EntityVerdicts.Find(Contact.Target.Id)) Verdict->LastHit = Key;
-            };
-            FMythicMassContact::VisitInOrder(Targets->Num(), MassContacts, ApplyActor, ApplyMass);
-        }
-    }
-
-    if (AActor *Primary = FirstDamageTarget(ContainerSpec.DestructibleTargetsHandle)) {
-        if (!bCalculated && !Calculate(Primary)) {
-            return AllEffects;
-        }
-        SendEvent(Primary, ContainerSpec.DestructibleTargetsHandle, ContainerSpec.EffectContextHandle,
-                  GAS_EVENT_DMG_DESTRUCTIBLE, &ContextTags);
-    }
-
-    return AllEffects;
+        const FMythicDamageContainerSpec &Spec, TConstArrayView<FMythicMassContact> MassContacts) {
+    auto *System = GetAbilitySystemComponentFromActorInfo();
+    if (!System || !CurrentActorInfo || !CurrentActorInfo->IsNetAuthority()) return {};
+    FGameplayTagContainer Scratch;
+    const FMythicDamageAction Damage{*this, *System, GetCachedAbilityContextTags(Scratch), GetAssetTags()};
+    return Damage.Apply(Spec, MassContacts, [this](const FGameplayAbilityTargetData &Target) {
+        return CanApplyDamageContainerTarget(Target);
+    });
 }
 
 TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer(const FMythicDamageContainer &Container, const TArray<FHitResult> &HitResults,
@@ -494,12 +178,15 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
 
     const bool bConnected = !TargetActors.IsEmpty() || !HitResults.IsEmpty() || !MassContacts.IsEmpty();
     if (!bConnected) return AllEffects;
-    const int32 WeaponWear = GetDefault<UMythicCombatSettings>()->WeaponWearPerHit;
-    if (bApplySourceWear && !TryApplySourceDurabilityWear(WeaponWear)) return AllEffects;
+    if (bApplySourceWear) {
+        auto *Source = GetCurrentSourceObject();
+        const auto *Fragment = Source == CurrentActorInfo->AvatarActor.Get()
+            ? FMythicNpcCombat::AttackWeapon(Source, GetClass()) : Cast<UItemFragment>(Source);
+        if (!FMythicDamageAction::TryWear(Fragment, GetDefault<UMythicCombatSettings>()->WeaponWearPerHit)) return {};
+    }
 
     TOptional<FMythicHarmScope> LocalHarm;
-    const auto *Scope = FMythicHarmScope::Find(*this);
-    if (!Scope || Scope->bApplying) {
+    if (!FMythicHarmScope::Pending(*this)) {
         LocalHarm.Emplace(*this, GetAvatarActorFromActorInfo());
     }
     const auto Dispatch = HitResults.IsEmpty() && TargetActors.IsEmpty() ? EDamageDispatch::MassOnly : EDamageDispatch::Immediate;
@@ -508,41 +195,9 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
     return MassContacts.IsEmpty() ? ApplyDamageContainerSpec(Spec) : ApplyConfirmedDamage(Spec, MassContacts);
 }
 
-bool UMythicGameplayAbility::TryApplySourceDurabilityWear(const int32 Amount) {
-    if (Amount < 0 || !CurrentActorInfo || !CurrentActorInfo->IsNetAuthority()) {
-        return false;
-    }
-    UObject *Source = GetCurrentSourceObject();
-    const UItemFragment *SourceFragment = Cast<UItemFragment>(Source);
-    if (Source && Source == CurrentActorInfo->AvatarActor.Get()) {
-        SourceFragment = FMythicNpcCombat::AttackWeapon(Source, GetClass());
-    }
-    UMythicItemInstance *Item = SourceFragment
-        ? SourceFragment->GetOwningItemInstance()
-        : nullptr;
-    UDurabilityFragment *Durability = Item
-        ? const_cast<UDurabilityFragment *>(
-              Item->GetFragment<UDurabilityFragment>())
-        : nullptr;
-    // Durability remains opt-in for general ability sources. Harvest-tool composition is validated separately and
-    // therefore always supplies one; an unrelated spell or innate ability must not lose damage just for lacking it.
-    if (!Durability) {
-        return true;
-    }
-    if (Durability->IsBroken()) {
-        return false;
-    }
-    if (Amount > 0) {
-        Durability->ServerApplyWear(Amount);
-    }
-    return true;
-}
-
 void UMythicGameplayAbility::AddTargetsToDamageContainerSpec(FMythicDamageContainerSpec &ContainerSpec, const TArray<FHitResult> &HitResults,
                                                              const TArray<AActor *> &TargetActors) {
-    // Dmg.Pre names every target in the spec before the execution's own gate runs, so a refused player must
-    // never enter it: a trigger clause riding that event would otherwise land its effect on someone the hit cannot touch.
-    ContainerSpec.AddTargets(HitResults, TargetActors, this);
+    ContainerSpec.AddTargets(HitResults, TargetActors, this, GetAvatarActorFromActorInfo());
 }
 
 bool UMythicGameplayAbility::CanChangeActivationGroup(EMythicAbilityActivationGroup NewGroup) const {

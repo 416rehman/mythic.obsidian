@@ -10,7 +10,6 @@
 
 class AActor;
 class AMythicPlayerState;
-class UMythicGameplayAbility;
 class UMythicHarvestClaimMembershipSubsystem;
 class UMythicPartySubsystem;
 class UWorld;
@@ -26,6 +25,7 @@ public:
     FMythicHarmScope &operator=(const FMythicHarmScope &) = delete;
 
     static FMythicHarmScope *Find(const UObject &Action);
+    static FMythicHarmScope *Pending(const UObject &Action);
     static void Bind(const UObject &Action, const FGameplayEffectContextHandle &Context);
     static bool Admit(const UObject &Action, const AActor *Source, const AActor *Target);
     static bool Admit(const UObject &Action, const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
@@ -43,7 +43,7 @@ public:
 #endif
 
 private:
-    friend class UMythicGameplayAbility;
+    friend struct FMythicDamageAction;
     struct FParticipant {
         const AMythicPlayerState *Player = nullptr;
         FMythicEntityId Identity;

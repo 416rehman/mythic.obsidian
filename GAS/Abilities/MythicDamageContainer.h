@@ -6,7 +6,7 @@
 
 class UAbilitySystemComponent;
 class UGameplayEffect;
-class UMythicGameplayAbility;
+class UItemFragment;
 struct FGameplayEventData;
 struct FGameplayEffectAttributeCaptureSpecContainer;
 struct FMassEntityManager;
@@ -125,5 +125,22 @@ struct FMythicDamageContainerSpec {
      * destructibles must arrive as FHitResult entries so their component, instance Item, and geometry survive.
      */
     void AddTargets(const TArray<FHitResult> &HitResults, const TArray<AActor *> &TargetActors,
-                    const UMythicGameplayAbility *Ability = nullptr);
+                    const UObject *Action = nullptr, const AActor *Attacker = nullptr);
+};
+
+struct MYTHIC_API FMythicDamageAction {
+    enum class EDispatch : uint8 { Stored, Immediate, MassOnly };
+
+    const UObject &Action;
+    UAbilitySystemComponent &System;
+    const FGameplayTagContainer &ContextTags;
+    const FGameplayTagContainer &AssetTags = FGameplayTagContainer::EmptyContainer;
+
+    FMythicDamageContainerSpec Prepare(const FMythicDamageContainer &Container, FGameplayEffectContextHandle Handle,
+        int32 Level, EDispatch Dispatch) const;
+    TArray<FActiveGameplayEffectHandle> Apply(const FMythicDamageContainerSpec &Spec, TConstArrayView<FMythicMassContact> MassContacts,
+        TFunctionRef<bool(const FGameplayAbilityTargetData &)> CanApply = [](const auto &) { return true; }) const;
+    static bool ResolveHitEquipment(FMythicGameplayEffectContext &Context, UAbilitySystemComponent &System,
+        const FGameplayTagContainer &AssetTags);
+    static bool TryWear(const UItemFragment *Fragment, int32 Amount);
 };

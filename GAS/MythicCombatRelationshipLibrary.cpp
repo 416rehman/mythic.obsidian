@@ -259,6 +259,11 @@ FMythicHarmScope *FMythicHarmScope::Find(const UObject &Action) {
     return nullptr;
 }
 
+FMythicHarmScope *FMythicHarmScope::Pending(const UObject &Action) {
+    auto *Scope = Find(Action);
+    return Scope && !Scope->bApplying ? Scope : nullptr;
+}
+
 void FMythicHarmScope::Bind(const UObject &Action, const FGameplayEffectContextHandle &Handle) {
     if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle)) {
         const auto *Scope = Find(Action);

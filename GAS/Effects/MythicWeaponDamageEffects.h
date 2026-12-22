@@ -34,8 +34,11 @@ public:
     UMythicGE_WeaponDamageApplication();
 };
 
-/** Native accessors for systems that consume the canonical weapon-damage pair. */
+class UAttackFragment;
+
 namespace MythicWeaponDamage {
+MYTHIC_API bool ApplyHits(const UObject &Action, UAbilitySystemComponent &System, const UAttackFragment &Attack,
+    const TArray<FHitResult> &Hits, TConstArrayView<FMythicMassContact> MassHits, bool &bWearPaid);
 MYTHIC_API TSubclassOf<UGameplayEffect> GetCalculationEffectClass();
 MYTHIC_API TSubclassOf<UGameplayEffect> GetApplicationEffectClass();
 MYTHIC_API FMythicDamageContainer MakeDamageContainer();
