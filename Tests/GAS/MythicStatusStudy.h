@@ -57,17 +57,20 @@ inline FGameplayEffectContextHandle Origin(const TSharedRef<FMythicAbilityAction
 struct FPeriodicStatus {
     FGameplayTag Type;
     FGameplayTag State;
+    FMythicStatusSpill::FStates GrantedTags;
     float Period;
     int32 Limit;
 
     explicit FPeriodicStatus(const UMythicStatusEffectDefinition &Status)
         : Type(Status.StatusType), State(Status.GrantedStateTag),
+          GrantedTags(Status.EffectToApply.GetDefaultObject()->GetGrantedTags().GetGameplayTagArray()),
           Period(Status.EffectToApply.GetDefaultObject()->Period.GetValueAtLevel(1.f)),
           Limit(Status.EffectToApply.GetDefaultObject()->GetStackLimitCount()) {}
 
     bool Record(FMythicStatusSpill &Row, const MythicCombat::FHitRollKey &Key, double At, const FMythicStatusAmounts &Values) const {
         Row.Status = Type;
         Row.GrantedState = State;
+        Row.GrantedTags = GrantedTags;
         Row.Activation = Key.IncidentId;
         Row.Rolls = Key;
         Row.Branch = Values.Branch;

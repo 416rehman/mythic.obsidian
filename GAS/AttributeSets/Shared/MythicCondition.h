@@ -81,6 +81,9 @@ struct FMythicRecovery {
 struct FMythicStatusSpill {
     FGameplayTag Status;
     FGameplayTag GrantedState;
+    // Keep common grants inline. The definition restores the full set on load.
+    using FStates = TArray<FGameplayTag, TInlineAllocator<2>>;
+    FStates GrantedTags;
     FMythicEntityId Source;
     FObjectKey LocalSource;
     FGameplayTagContainer SourceTags;
@@ -100,6 +103,13 @@ struct FMythicStatusSpill {
     double FirstPulse = 0.;
     bool bWorldSource = false;
     bool bInhibited = false;
+
+    bool Grants(FGameplayTag Tag) const {
+        return GrantedTags.ContainsByPredicate([Tag](FGameplayTag Given) { return Given.MatchesTag(Tag); });
+    }
+    bool GrantsAny(const FGameplayTagContainer &Tags) const {
+        return GrantedTags.ContainsByPredicate([&](FGameplayTag Given) { return Given.MatchesAny(Tags); });
+    }
 };
 
 struct FMythicMovementProjection {

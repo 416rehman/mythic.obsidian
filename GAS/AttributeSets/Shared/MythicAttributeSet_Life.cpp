@@ -150,23 +150,23 @@ void UMythicAttributeSet_Life::GetLifetimeReplicatedProps(TArray<FLifetimeProper
 }
 
 namespace {
-void BuildDamageEventPayload(const FGameplayEffectModCallbackData &Data, AActor *Instigator, AActor *Target,
+void BuildDamageEventPayload(const FGameplayEffectSpec &Spec, AActor *Instigator, AActor *Target,
                              const FGameplayTag EventTag, const float Magnitude, FGameplayEventData &OutPayload) {
     OutPayload.EventTag = EventTag;
     OutPayload.Instigator = Instigator;
     OutPayload.Target = Target;
-    OutPayload.OptionalObject = Data.EffectSpec.Def;
-    OutPayload.ContextHandle = Data.EffectSpec.GetContext();
+    OutPayload.OptionalObject = Spec.Def;
+    OutPayload.ContextHandle = Spec.GetContext();
     if (const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(OutPayload.ContextHandle);
         Context && Context->ActionGroupId.IsValid()) {
         OutPayload.InstigatorTags = Context->ActionFacets;
         OutPayload.InstigatorTags.AddTag(GAS_ABILITY_TYPE_SKILL);
     }
     else {
-        OutPayload.InstigatorTags = *Data.EffectSpec.CapturedSourceTags.GetAggregatedTags();
+        OutPayload.InstigatorTags = *Spec.CapturedSourceTags.GetAggregatedTags();
     }
-    UMythicAttributeSet_Life::AppendHitTags(Data.EffectSpec.GetContext(), OutPayload.InstigatorTags);
-    OutPayload.TargetTags = *Data.EffectSpec.CapturedTargetTags.GetAggregatedTags();
+    UMythicAttributeSet_Life::AppendHitTags(Spec.GetContext(), OutPayload.InstigatorTags);
+    OutPayload.TargetTags = *Spec.CapturedTargetTags.GetAggregatedTags();
     OutPayload.EventMagnitude = Magnitude;
 }
 }
@@ -207,7 +207,7 @@ bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallba
                     TOptional<TGuardValue<FGameplayTag>> Origin;
                     if (Context) Origin.Emplace(Context->DamageOrigin, ResolveHealthLossOrigin(Context->DamageOrigin, 0.f));
                     FGameplayEventData Event;
-                    BuildDamageEventPayload(Data, Instigator, Victim, GAS_EVENT_DMG_PRE, 0.f, Event);
+                    BuildDamageEventPayload(Data.EffectSpec, Instigator, Victim, GAS_EVENT_DMG_PRE, 0.f, Event);
                     SourceASC->HandleGameplayEvent(Event.EventTag, &Event);
                 }
                 if (GetHealth() <= 0.f || !IsValid(Victim) || ASC->GetAvatarActor() != Victim
@@ -424,10 +424,10 @@ void UMythicAttributeSet_Life::ReceiveHealing(FGameplayEventData &Event) {
 }
 
 void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float HealthBeforeDamage, float DamageDone,
-                                            float AppliedHealthDamage, bool bDirectHealth, const FGameplayEffectModCallbackData *Data) {
+                                            float AppliedHealthDamage, bool bDirectHealth, const FGameplayEffectSpec *Spec) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_DamageSettlement);
     const auto &EffectContext = Event.ContextHandle;
-    const float Period = Data ? Data->EffectSpec.GetPeriod() : 0.f;
+    const float Period = Spec ? Spec->GetPeriod() : 0.f;
     AActor *Instigator = EffectContext.GetOriginalInstigator();
     AActor *Causer = EffectContext.GetEffectCauser();
     auto InstigatorASC = EffectContext.GetOriginalInstigatorAbilitySystemComponent();
@@ -438,7 +438,7 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
         Event.Target = Instigator;
         ASC->HandleGameplayEvent(Tag, &Event);
     };
-    const auto RecordAcceptedDamage = [this, ASC, Data](float PreviousHealth, float DamageMagnitude,
+    const auto RecordAcceptedDamage = [this, ASC, Spec](float PreviousHealth, float DamageMagnitude,
         float HealthLost, bool bLethal, bool bPeriodic, bool bDirectChange, AActor *Source, AActor *Victim,
         const FMythicGameplayEffectContext *Context, UMythicLifeComponent *VictimLife, bool bCountStrike,
         float ViolenceWeight, float StrainWeight, EMythicActionCategory ActionCategory) {
@@ -448,7 +448,7 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
         if (VictimLife) {
             if (bCountStrike && VictimLife->StrikesTaken < MAX_int32) ++VictimLife->StrikesTaken;
             if (bLethal) {
-                VictimLife->CaptureLethalKillContext(Data ? &Data->EffectSpec : nullptr, DamageMagnitude, PreviousHealth, !bDirectChange);
+                VictimLife->CaptureLethalKillContext(Spec, DamageMagnitude, PreviousHealth, !bDirectChange);
             }
             if (Victim && Source != Victim) {
                 if (ViolenceWeight > 0.f) {
@@ -506,7 +506,7 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
     const EMythicActionCategory ActionCategory = UMythicCombatSettings::ResolveActionCategory(
         Origin, Status ? Status->StatusType : FGameplayTag{},
         MythicCtx ? MythicCtx->ActionFacets : FGameplayTagContainer{},
-        Data ? Data->EffectSpec.CapturedSourceTags.GetAggregatedTags() : &Event.InstigatorTags);
+        Spec ? Spec->CapturedSourceTags.GetAggregatedTags() : &Event.InstigatorTags);
     const FMythicTerminalKill TerminalKill = bAuthoritative && bKilledThisApplication
         ? FMythicTerminalKill::Capture(Source, Victim) : FMythicTerminalKill();
     const bool bVictimHasLife = Life && Life->IsInitialized();
@@ -528,7 +528,7 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
         MythicCtx->ResolvedDamage.bKilled = bKilledThisApplication;
     }
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-    MythicCombatQA::RecordLife(ASC, TEXT("settled"), Source, Data, HealthBeforeDamage,
+    MythicCombatQA::RecordLife(ASC, TEXT("settled"), Source, Spec, HealthBeforeDamage,
                                AppliedHealthDamage, ShieldAbsorbed, bKilledThisApplication, bDirectHealth);
 #endif
     if (!bPractice) {
@@ -648,50 +648,56 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
     }
 }
 
+void UMythicAttributeSet_Life::ReportDamage(const FGameplayEffectSpec &Spec, float Before, float Amount, float Applied, bool bDirectHealth) {
+    const auto &Handle = Spec.GetContext();
+    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
+    TOptional<TGuardValue<FGameplayTag>> DirectOrigin;
+    if (bDirectHealth && Context) {
+        DirectOrigin.Emplace(Context->DamageOrigin, ResolveHealthLossOrigin(Context->DamageOrigin, Spec.GetPeriod()));
+    }
+    const auto *ASC = GetOwningAbilitySystemComponent();
+    FGameplayEventData Event;
+    BuildDamageEventPayload(Spec, Handle.GetOriginalInstigator(), ASC ? ASC->GetAvatarActor() : nullptr,
+        GAS_EVENT_DMG_DELIVERED, Amount, Event);
+    SettleDamage(Event, Before, Amount, Applied, bDirectHealth, &Spec);
+}
+
+void UMythicAttributeSet_Life::ReceiveDamage(const FGameplayEffectSpec &Spec, float RawDamage) {
+    if (bOutOfHealth) return;
+    const auto &EffectContext = Spec.GetContext();
+    auto *ASC = GetOwningAbilitySystemComponent();
+    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(EffectContext);
+    // Keep this impact local before health and damage listeners can dispatch a follow-up.
+    auto Gains = Context ? MoveTemp(Context->PendingBuildups) : decltype(Context->PendingBuildups){};
+    const auto *Victim = ASC ? ASC->GetAvatarActor() : nullptr;
+    const auto *Body = HealthBody.Get();
+    const auto Subject = Body ? Body->GetBoundEntityId() : FMythicEntityId{};
+    const float DamageDone = FMath::IsFinite(RawDamage) ? FMath::Max(0.0f, RawDamage) : 0.0f;
+    const float HealthBeforeDamage = GetHealth();
+    const float HealthAfterDamage = FMath::Clamp(HealthBeforeDamage - DamageDone, 0.0f, GetMaxHealth());
+    SetHealth(HealthAfterDamage, EffectContext);
+    ReportDamage(Spec, HealthBeforeDamage, DamageDone, ResolveAppliedHealthDamage(HealthBeforeDamage, HealthAfterDamage), false);
+    if (!Gains.IsEmpty() && ASC && IsValid(Victim) && ASC->GetAvatarActor() == Victim && HealthBody.Get() == Body
+        && (!Body || Body->GetBoundEntityId() == Subject) && !Context->ResolvedDamage.bKilled && !bOutOfHealth) {
+        UMythicAttributeSet_Defense::ReceiveBuildups(*ASC, Gains, EffectContext);
+    }
+}
+
 void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) {
     Super::PostGameplayEffectExecute(Data);
-
-    const FGameplayEffectContextHandle &EffectContext = Data.EffectSpec.GetEffectContext();
-    AActor *Instigator = EffectContext.GetOriginalInstigator();
-    auto *ASC = GetOwningAbilitySystemComponent();
-    const auto Report = [&](float Before, float Amount, float Applied, bool bDirectHealth) {
-        auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(EffectContext);
-        TOptional<TGuardValue<FGameplayTag>> DirectOrigin;
-        if (bDirectHealth && Context) {
-            DirectOrigin.Emplace(Context->DamageOrigin, ResolveHealthLossOrigin(Context->DamageOrigin, Data.EffectSpec.GetPeriod()));
-        }
-        FGameplayEventData Event;
-        BuildDamageEventPayload(Data, Instigator, ASC ? ASC->GetAvatarActor() : nullptr, GAS_EVENT_DMG_DELIVERED, Amount, Event);
-        SettleDamage(Event, Before, Amount, Applied, bDirectHealth, &Data);
-    };
-
+    const auto &Spec = Data.EffectSpec;
     if (Data.EvaluatedData.Attribute == GetDamageAttribute()) {
-        auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(EffectContext);
-        // Keep this impact local before health and damage listeners can dispatch a follow-up.
-        auto Gains = Context ? MoveTemp(Context->PendingBuildups) : decltype(Context->PendingBuildups){};
-        const auto *Victim = ASC ? ASC->GetAvatarActor() : nullptr;
-        const auto *Body = HealthBody.Get();
-        const auto Subject = Body ? Body->GetBoundEntityId() : FMythicEntityId{};
         const float RawDamage = GetDamage();
-        SetDamage(0.0f);
-        if (bOutOfHealth) {
-            return;
-        }
-        const float DamageDone = FMath::IsFinite(RawDamage) ? FMath::Max(0.0f, RawDamage) : 0.0f;
-        const float HealthBeforeDamage = GetHealth();
-        const float HealthAfterDamage = FMath::Clamp(HealthBeforeDamage - DamageDone, 0.0f, GetMaxHealth());
-        SetHealth(HealthAfterDamage, EffectContext);
-        Report(HealthBeforeDamage, DamageDone, ResolveAppliedHealthDamage(HealthBeforeDamage, HealthAfterDamage), false);
-        if (!Gains.IsEmpty() && ASC && IsValid(Victim) && ASC->GetAvatarActor() == Victim && HealthBody.Get() == Body
-            && (!Body || Body->GetBoundEntityId() == Subject) && !Context->ResolvedDamage.bKilled && !bOutOfHealth) {
-            UMythicAttributeSet_Defense::ReceiveBuildups(*ASC, Gains, EffectContext);
-        }
+        SetDamage(0.f);
+        ReceiveDamage(Spec, RawDamage);
     }
     else if (Data.EvaluatedData.Attribute == GetHealingAttribute()) {
+        const auto *ASC = GetOwningAbilitySystemComponent();
         const float Amount = GetHealing();
         SetHealing(0.f);
         FGameplayEventData Event;
-        BuildDamageEventPayload(Data, Instigator, ASC ? ASC->GetAvatarActor() : nullptr, GAS_EVENT_HEAL_DELIVERED, Amount, Event);
+        BuildDamageEventPayload(Spec, Spec.GetContext().GetOriginalInstigator(), ASC ? ASC->GetAvatarActor() : nullptr,
+            GAS_EVENT_HEAL_DELIVERED, Amount, Event);
         ReceiveHealing(Event);
     }
     else if (Data.EvaluatedData.Attribute == GetHealthChangeAttribute()) {
@@ -701,10 +707,10 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
         const float Result = FAggregator::StaticExecModOnBaseValue(Before, Mod.ModifierOp, Mod.Magnitude);
         if (!FMath::IsFinite(Result)) return;
         const float After = FMath::Clamp(Result, 0.f, GetMaxHealth());
-        SetHealth(After, EffectContext);
+        SetHealth(After, Spec.GetContext());
         const float Removed = ResolveAppliedHealthDamage(Before, After);
         if (Removed > 0.f) {
-            Report(Before, FMath::Max(Removed, Before - Result), Removed, true);
+            ReportDamage(Spec, Before, FMath::Max(Removed, Before - Result), Removed, true);
         } else {
             RefreshOutOfHealthLatch();
         }

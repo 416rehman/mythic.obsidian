@@ -72,6 +72,7 @@ bool UMythicStatusRegistry::CaptureGroups(const UMythicAbilitySystemComponent &A
         }
         Group.Status = Definition->StatusType;
         Group.GrantedState = Definition->GrantedStateTag;
+        Group.GrantedTags = Spec.Def->GetGrantedTags().GetGameplayTagArray();
         Group.SourceTags = *Spec.CapturedSourceTags.GetAggregatedTags();
         Group.Rolls = Context->SourceRolls;
         Group.Branch = Context->RollBranch;

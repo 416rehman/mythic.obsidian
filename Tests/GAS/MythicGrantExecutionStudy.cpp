@@ -1356,7 +1356,7 @@ struct FTrial : FChain {
             auto &Health = Timed.Health[Index];
             if (bLoading) {
                 FMythicCondition Data;
-                if (!State.Conditions.Take(Subject.Id, Data) || !FMythicConditionCheckpoint::Valid(Data, Registry, Epoch)
+                if (!State.Conditions.Take(Subject.Id, Data) || !FMythicConditionCheckpoint::Prepare(Data, Registry, Epoch)
                     || Data.Subject != Subject.Id || Data.WrittenAt != Epoch || Data.Statuses.Num() > 1
                     || !Timed.Program.SetBase({MakeArrayView(&Health, 1), {}}, GAS_STATE_HEALTH, Data.Health.Value, Work)) return false;
                 if (Data.Statuses.IsEmpty()) continue;

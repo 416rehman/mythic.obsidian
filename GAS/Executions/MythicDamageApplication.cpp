@@ -229,13 +229,25 @@ float ResolveBlow(const FMythicPoiseRules &Rules, UAbilitySystemComponent &Targe
         Body ? Body->GetActorForwardVector() : FVector::ZeroVector);
 }
 
+void PrepareImpact(UAbilitySystemComponent &Target, FMythicGameplayEffectContext &Context, float ToShield, float ToHealth,
+                   const FMythicDamageOriginRules &Origin, const FMythicPoiseRules &Poise, FGameplayTag Weapon = {},
+                   bool bSecondary = false, TOptional<float> ImpactForce = {}) {
+    Context.PendingBuildups.Reset();
+    Context.OwnedShieldAbsorption.Reset();
+    Context.SetShieldAbsorbed(ToShield);
+    if (!Origin.bCanStagger || (ToShield <= 0.f && ToHealth <= 0.f) || !Target.IsOwnerActorAuthoritative()
+        || Target.HasMatchingGameplayTag(GAS_BUFF_POISE_GRACE)) return;
+    const float Force = ImpactForce.IsSet() ? ImpactForce.GetValue()
+        : ResolveBlow(Poise, Target, Context, ToShield + ToHealth, Weapon, bSecondary);
+    Context.ResolvedDamage.Force = Force;
+    if (Force > 0.f) Context.PendingBuildups.Add({EMythicStatusMeter::Stagger, Force});
+}
+
 void EmitPaidDamage(UAbilitySystemComponent &Target, FMythicGameplayEffectContext &Context,
                     float ToShield, float ToHealth, FGameplayEffectCustomExecutionOutput &Output,
                     const FMythicDamageOriginRules &Origin, const FMythicPoiseRules &Poise,
                     FGameplayTag Weapon = {}, bool bSecondary = false, TOptional<float> ImpactForce = {}) {
-    Context.PendingBuildups.Reset();
-    Context.OwnedShieldAbsorption.Reset();
-    Context.SetShieldAbsorbed(ToShield);
+    PrepareImpact(Target, Context, ToShield, ToHealth, Origin, Poise, Weapon, bSecondary, ImpactForce);
     if (ToShield > 0.f) {
         Output.AddOutputModifier(FGameplayModifierEvaluatedData(
             UMythicAttributeSet_Defense::GetShieldChangeAttribute(), EGameplayModOp::Additive, -ToShield));
@@ -244,13 +256,6 @@ void EmitPaidDamage(UAbilitySystemComponent &Target, FMythicGameplayEffectContex
     if (ToShield > 0.f || ToHealth > 0.f) {
         Output.AddOutputModifier(FGameplayModifierEvaluatedData(
             UMythicAttributeSet_Life::GetDamageAttribute(), EGameplayModOp::Additive, ToHealth));
-        if (Origin.bCanStagger && Target.IsOwnerActorAuthoritative()
-            && !Target.HasMatchingGameplayTag(GAS_BUFF_POISE_GRACE)) {
-            const float Force = ImpactForce.IsSet() ? ImpactForce.GetValue()
-                : ResolveBlow(Poise, Target, Context, ToShield + ToHealth, Weapon, bSecondary);
-            Context.ResolvedDamage.Force = Force;
-            if (Force > 0.f) Context.PendingBuildups.Add({EMythicStatusMeter::Stagger, Force});
-        }
     }
 }
 }
@@ -264,7 +269,8 @@ UMythicFixedDamage::UMythicFixedDamage() {
 void UMythicFixedDamage::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
                                                FGameplayEffectCustomExecutionOutput &Output) const {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicDamageApplication_Fixed);
-    if (!UMythicDamageApplication::ExecuteTargetDamage(Params, Output, GAS_SETBYCALLER_GENERIC)) {
+    if (!UMythicDamageApplication::ExecuteTargetDamage(Params.GetOwningSpec(), Params.GetTargetAbilitySystemComponent(),
+            GAS_SETBYCALLER_GENERIC, &Output)) {
         UMythicDamageApplication::MarkDamageExecutionAborted(Output);
     }
 }
@@ -272,7 +278,8 @@ void UMythicFixedDamage::Execute_Implementation(const FGameplayEffectCustomExecu
 void UMythicStatusDamage::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
                                                 FGameplayEffectCustomExecutionOutput &Output) const {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicDamageApplication_StatusTick);
-    UMythicDamageApplication::ExecuteTargetDamage(Params, Output, GAS_SETBYCALLER_STATUS_DAMAGE);
+    UMythicDamageApplication::ExecuteTargetDamage(Params.GetOwningSpec(), Params.GetTargetAbilitySystemComponent(),
+        GAS_SETBYCALLER_STATUS_DAMAGE, &Output);
 }
 
 namespace {
@@ -366,11 +373,9 @@ void UMythicDamageApplication::ApplyWorldBoundary(AActor &Body, float Health) {
     ApplyImpact(Body, GAS_HIT_ENVIRONMENT_KILLZ, Health);
 }
 
-bool UMythicDamageApplication::ExecuteTargetDamage(const FGameplayEffectCustomExecutionParameters &Params,
-                                                   FGameplayEffectCustomExecutionOutput &Output, const FGameplayTag &Magnitude) {
-    const auto &Spec = Params.GetOwningSpec();
+bool UMythicDamageApplication::ExecuteTargetDamage(const FGameplayEffectSpec &Spec, UAbilitySystemComponent *Target,
+        FGameplayTag Magnitude, FGameplayEffectCustomExecutionOutput *Output) {
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
-    auto *Target = Params.GetTargetAbilitySystemComponent();
     if (!Target || !Target->IsOwnerActorAuthoritative() || !Spec.Def || !Context) return false;
 
     const auto *Definition = Context->GetStatusDefinition();
@@ -418,8 +423,27 @@ bool UMythicDamageApplication::ExecuteTargetDamage(const FGameplayEffectCustomEx
     if (Payment.Total <= 0.f) return false;
     Context->ResolvedDamage.bAccepted = true;
     Context->ResolvedDamage.Attempted = Attempted;
-    Output.MarkStackCountHandledManually();
-    EmitPaidDamage(*Target, *Context, Payment.Shield, Payment.Health(), Output, *Origin, Settings.Poise);
+    if (Output) {
+        Output->MarkStackCountHandledManually();
+        EmitPaidDamage(*Target, *Context, Payment.Shield, Payment.Health(), *Output, *Origin, Settings.Poise);
+        return true;
+    }
+
+    auto *Life = const_cast<UMythicAttributeSet_Life *>(Target->GetSet<UMythicAttributeSet_Life>());
+    if (!Life || Life->IsDead()) return false;
+    PrepareImpact(*Target, *Context, Payment.Shield, Payment.Health(), *Origin, Settings.Poise);
+    if (Payment.Shield > 0.f) {
+        auto *DefenseSet = const_cast<UMythicAttributeSet_Defense *>(Target->GetSet<UMythicAttributeSet_Defense>());
+        auto *Avatar = Target->GetAvatarActor();
+        const auto *Body = Life->HealthBody.Get();
+        const auto Id = Body ? Body->GetBoundEntityId() : FMythicEntityId{};
+        if (!DefenseSet || !DefenseSet->ApplyShieldChange(Defense.Shield, Defense.Shield - Payment.Shield, Spec.GetContext())) return false;
+        // Shield listeners may replace the body or change who can harm it.
+        if (!IsValid(Target) || !IsValid(Avatar) || Target->GetAvatarActor() != Avatar || Life->HealthBody.Get() != Body
+            || (Body && Body->GetBoundEntityId() != Id)
+            || !AllowsDamageScope(Spec, Context, Context->GetOriginalInstigator(), SourceASC, Avatar, Target)) return true;
+    }
+    Life->ReceiveDamage(Spec, Payment.Health());
     return true;
 }
 

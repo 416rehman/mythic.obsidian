@@ -1380,9 +1380,29 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     Fixture.Activate(Guard);
     const FMythicStrikeTarget Victim{Guard, Fixture.Read(Guard).Subject};
     MythicMassCombat::FAttack Source{Bandit.Id, Sender.Center, Empty, Empty, Empty, GAS_HIT_TALENT, Read};
-    const auto Key = Combat.Reserve(Manager, Bandit.Id, Victim);
-    if (!Test.TestTrue(TEXT("The bandit poisons a second guard"), Combat.ApplyStatus(Manager, Source, Victim,
-            Poison->StatusType, Duration, Key, 0.f))) return false;
+    const auto Inflict = [&](const UMythicStatusEffectDefinition &Definition) {
+        const auto Key = Combat.Reserve(Manager, Bandit.Id, Victim);
+        return Combat.ApplyStatus(Manager, Source, Victim, Definition.StatusType, Duration, Key, 0.f);
+    };
+    if (!Test.TestTrue(TEXT("The bandit poisons a second guard"), Inflict(*Poison))) return false;
+    const auto &Granted = Poison->EffectToApply.GetDefaultObject()->GetGrantedTags();
+    MythicMassCombat::FEventTarget Current;
+    FGameplayTagContainer States;
+    if (!Test.TestTrue(TEXT("Combat and the living world see all poison tags"),
+            Combat.Describe(Manager, Victim, Current) && Current.Tags.HasAllExact(Granted)
+            && Living.ReadBodyStates(Guard, Victim.Id, States) && States == Granted)) return false;
+    bool bReacted = false;
+    for (const auto *Next : Statuses->GetAllStatuses()) {
+        const auto *Reaction = Next->SelectReaction(Current.Tags);
+        if (!Reaction || !Reaction->bConsumeExistingStatus || !Reaction->bSuppressStatusApplication
+            || !Granted.HasTag(Reaction->RequiredTargetTag)) continue;
+        if (!Test.TestTrue(TEXT("The authored reaction consumes poison and replaces the incoming status"),
+                Inflict(*Next) && Living.ReadBodyStates(Guard, Victim.Id, States) && States.IsEmpty()
+                && Combat.Describe(Manager, Victim, Current) && !Current.Tags.HasAnyExact(Granted))) return false;
+        bReacted = true;
+        break;
+    }
+    if (!Test.TestTrue(TEXT("A fresh poison can land after the reaction"), bReacted && Inflict(*Poison))) return false;
     Manager.GetFragmentDataChecked<FMythicConditionFragment>(Guard).Values.Health.Value = 1.f;
     const auto Deadline = Fixture.Read(Guard).LethalDeadline();
     if (!Test.TestTrue(TEXT("Poison can finish the guard"), Deadline.IsSet())) return false;
@@ -2955,6 +2975,12 @@ bool FMythicStatusShieldTest::RunTest(const FString &) {
     const auto Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Poison->GrantedStateTag.GetSingleTagContainer());
     const auto Groups = ASC->GetActiveEffects(Query);
     if (!TestEqual(TEXT("one live poison group"), Groups.Num(), 1)) return false;
+    for (const auto *Status : Registry->GetAllStatuses()) {
+        const auto *Definition = Status->EffectToApply.GetDefaultObject();
+        if (Definition && Definition->Period.GetValueAtLevel(1.f) > 0.f) {
+            TestTrue(*FString::Printf(TEXT("%s supports direct damage"), *Status->GetName()), Registry->PaysDamageDirectly(Definition));
+        }
+    }
     const auto *Effect = ASC->GetActiveGameplayEffect(Groups[0]);
     const float Aggregate = Effect->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
     if (!TestTrue(TEXT("a rolled poison tick damages the guard"), Aggregate > 0.f)) return false;
@@ -2976,8 +3002,10 @@ bool FMythicStatusShieldTest::RunTest(const FString &) {
 
     Clock->Restore(Saved.WrittenAt + Group.FirstPulse);
     Fixture.World->Tick(LEVELTICK_All, 0.f);
-    TestEqual(TEXT("GAS and projection agree on shield"), ASC->GetSet<Defense>()->GetShield(), Projected.Shield, UE_KINDA_SMALL_NUMBER);
-    TestEqual(TEXT("GAS and projection agree on health"), ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(),
+    const auto *Paid = ASC->GetActiveGameplayEffect(Groups[0]);
+    TestTrue(TEXT("the live tick bypasses GAS damage and shield modifiers"), Paid && Paid->Spec.ModifiedAttributes.IsEmpty());
+    TestEqual(TEXT("the live shield matches the projected balance"), ASC->GetSet<Defense>()->GetShield(), Projected.Shield, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("live health matches the projected balance"), ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(),
               Projected.Health, UE_KINDA_SMALL_NUMBER);
 
     // Replay the shipped cadence with a full, partial and replenishing shield. Compare the independent
@@ -3443,20 +3471,20 @@ bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
     auto Corrupt = Before;
     Corrupt.EffectivePressure = 0.f;
     TestTrue(TEXT("A character can have no combat pressure"),
-             FMythicConditionCheckpoint::Valid(Corrupt, Registry, Before.WrittenAt));
+             FMythicConditionCheckpoint::Prepare(Corrupt, Registry, Before.WrittenAt));
     for (const float Value : {-1.f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
         Corrupt.EffectivePressure = Value;
         TestFalse(TEXT("Invalid combat pressure cannot enter the world"),
-                  FMythicConditionCheckpoint::Valid(Corrupt, Registry, Before.WrittenAt));
+                  FMythicConditionCheckpoint::Prepare(Corrupt, Registry, Before.WrittenAt));
     }
     Corrupt.EffectivePressure = Before.EffectivePressure;
     Corrupt.MaxShield = 0.f;
     TestFalse(TEXT("preflight rejects shield above the saved maximum"),
-              FMythicConditionCheckpoint::Valid(Corrupt, Registry, Before.WrittenAt));
+              FMythicConditionCheckpoint::Prepare(Corrupt, Registry, Before.WrittenAt));
     Corrupt.MaxShield = Before.MaxShield;
     Corrupt.MaxStamina = 0.f;
     TestFalse(TEXT("preflight rejects stamina above the saved maximum"),
-              FMythicConditionCheckpoint::Valid(Corrupt, Registry, Before.WrittenAt));
+              FMythicConditionCheckpoint::Prepare(Corrupt, Registry, Before.WrittenAt));
     TestEqual(TEXT("the world kept food"), After.Needs.Nourishment.Value, Before.Needs.Nourishment.Value);
     TestEqual(TEXT("the world kept water"), After.Needs.Hydration.Value, Before.Needs.Hydration.Value);
     const auto &Saved = Before.Statuses[0];
@@ -3466,7 +3494,8 @@ bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
         && Saved.Rolls.HitIndex == Restored.Rolls.HitIndex && Saved.Activation == Restored.Activation
         && Saved.Branch == Restored.Branch && Saved.Reactions.Num() == Restored.Reactions.Num());
     TestTrue(TEXT("the paid status resumes in the same phase"), Saved.Status == Restored.Status
-        && Saved.GrantedState == Restored.GrantedState && Saved.Damage == Restored.Damage
+        && Saved.GrantedState == Restored.GrantedState && Saved.GrantedTags == Restored.GrantedTags
+        && Saved.Damage == Restored.Damage
         && Saved.Stacks == Restored.Stacks && Saved.FirstPulse == Restored.FirstPulse
         && Saved.Period == Restored.Period && Saved.Control == Restored.Control);
     if (!Living->RestorePlayerCondition(*Player) || !After.Capture(*ASC)) return false;

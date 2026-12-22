@@ -185,7 +185,7 @@ void FMythicConditionCheckpoint::Serialize(FArchive &Ar) {
     }
 }
 
-bool FMythicConditionCheckpoint::Valid(const FMythicCondition &Row, const UMythicStatusRegistry *Statuses, double Epoch) {
+bool FMythicConditionCheckpoint::Prepare(FMythicCondition &Row, const UMythicStatusRegistry *Statuses, double Epoch) {
     const auto ValidRate = [](const FMythicRateAttribute &Rate) {
         return FMath::IsFinite(Rate.Value) && Rate.Value >= 0.f && FMath::IsFinite(Rate.PerSecond);
     };
@@ -224,7 +224,7 @@ bool FMythicConditionCheckpoint::Valid(const FMythicCondition &Row, const UMythi
             || !FMath::IsFinite(Change.Stamina)) return false;
         Last = Change.At;
     }
-    for (const auto &Group : Row.Statuses) {
+    for (auto &Group : Row.Statuses) {
         const auto *Definition = Statuses ? Statuses->FindStatus(Group.Status) : nullptr;
         const auto *Effect = Definition ? Definition->EffectToApply.GetDefaultObject() : nullptr;
         if (!Effect || !Group.Rolls.IsValid() || Group.Stacks <= 0
@@ -239,6 +239,7 @@ bool FMythicConditionCheckpoint::Valid(const FMythicCondition &Row, const UMythi
             || !FMath::IsFinite(Group.Remaining) || Group.Remaining <= 0.
             || !FMath::IsFinite(Group.Period) || Group.Period != Effect->Period.GetValueAtLevel(Group.Level)
             || !FMath::IsWithinInclusive(Group.FirstPulse, 0., Group.Period)) return false;
+        Group.GrantedTags = Effect->GetGrantedTags().GetGameplayTagArray();
     }
     return true;
 }

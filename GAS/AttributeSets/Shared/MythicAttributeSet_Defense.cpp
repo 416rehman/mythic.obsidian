@@ -154,11 +154,18 @@ void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffec
         SetShieldChange(0.f);
         const float Before = GetShield();
         const float Result = FAggregator::StaticExecModOnBaseValue(Before, Mod.ModifierOp, Mod.Magnitude);
-        if (SetShield(Result, Data.EffectSpec.GetContext()) && Before > 0.f && Result <= 0.f) {
-            const auto *Pawn = Cast<APawn>(Data.Target.GetAvatarActor());
-            if (auto *PC = Pawn ? Cast<AMythicPlayerController>(Pawn->GetController()) : nullptr) PC->ClientShowShieldBroken();
-        }
+        ApplyShieldChange(Before, Result, Data.EffectSpec.GetContext());
     }
+}
+
+bool UMythicAttributeSet_Defense::ApplyShieldChange(float Before, float After, const FGameplayEffectContextHandle &Context) {
+    auto *Target = GetOwningAbilitySystemComponent();
+    auto *Pawn = Target && Before > 0.f && After <= 0.f ? Cast<APawn>(Target->GetAvatarActor()) : nullptr;
+    if (!SetShield(After, Context)) return false;
+    if (IsValid(Pawn) && IsValid(Target) && Pawn == Target->GetAvatarActor()) {
+        if (auto *PC = Cast<AMythicPlayerController>(Pawn->GetController())) PC->ClientShowShieldBroken();
+    }
+    return true;
 }
 
 void UMythicAttributeSet_Defense::ReceiveBuildups(UAbilitySystemComponent &Target, TConstArrayView<FMythicBuildup> Gains,

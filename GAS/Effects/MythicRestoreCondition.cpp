@@ -70,13 +70,14 @@ FMythicMovementProjection FMythicConditionValues::ProjectMovement(TConstArrayVie
     for (const auto &Group : Groups) {
         const double End = WrittenAt + Group.Remaining;
         if (End <= Now || Group.bInhibited) continue;
-        const auto Tag = Group.GrantedState;
-        if (Tag.MatchesTag(GAS_DEBUFF_STUNNED) || Tag.MatchesTag(GAS_DEBUFF_FROZEN)) {
+        if (Group.Grants(GAS_DEBUFF_STUNNED) || Group.Grants(GAS_DEBUFF_FROZEN)) {
             StoppedUntil = FMath::Max(StoppedUntil, End);
-        } else if (Tag.MatchesTag(GAS_DEBUFF_SLOWED)) {
+        }
+        if (Group.Grants(GAS_DEBUFF_SLOWED)) {
             Slow.Add(Group.Control.Get(-1.f));
             NextSlow = FMath::Min(NextSlow, End);
-        } else if (Tag.MatchesTag(GAS_BUFF_HASTE)) {
+        }
+        if (Group.Grants(GAS_BUFF_HASTE)) {
             HastedUntil = FMath::Max(HastedUntil, End);
         }
     }

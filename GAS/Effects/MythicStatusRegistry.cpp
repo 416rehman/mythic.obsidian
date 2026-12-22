@@ -98,6 +98,7 @@ void UMythicStatusRegistry::Deinitialize() {
     }
     SurvivalEffects.Reset();
     StatusByType.Reset();
+    DirectPulses.Reset();
     OnHit.Reset();
     for (auto &Definition : StatusByMeter) Definition = nullptr;
     Library = nullptr;
@@ -184,6 +185,24 @@ void UMythicStatusRegistry::AppendCaptures(TArray<FGameplayEffectAttributeCaptur
     for (const auto &Attribute : ProcAttributes(Side)) Out.Emplace(Attribute, Side, false);
 }
 
+namespace {
+bool IsDamagePulse(const UGameplayEffect &Effect) {
+    return Effect.Executions.Num() == 1 && Effect.Executions[0].CalculationClass == UMythicStatusDamage::StaticClass();
+}
+
+bool CanPayDirectly(const UGameplayEffect &Effect) {
+    if (!IsDamagePulse(Effect) || !Effect.Modifiers.IsEmpty() || !Effect.GameplayCues.IsEmpty()) return false;
+    const auto &Execution = Effect.Executions[0];
+    FMassEffectSpec Grant;
+    return Execution.CalculationModifiers.IsEmpty() && Execution.ConditionalGameplayEffects.IsEmpty()
+        && Execution.PassedInTags.IsEmpty() && MythicEffectTranslation::ReadTagGrant(Effect, Grant);
+}
+}
+
+bool UMythicStatusRegistry::PaysDamageDirectly(const UGameplayEffect *Effect) const {
+    return DirectPulses.Contains(FObjectKey(Effect));
+}
+
 void UMythicStatusRegistry::BuildIndex() {
     if (bIndexed) {
         return;
@@ -244,6 +263,8 @@ void UMythicStatusRegistry::BuildIndex() {
             }
         }
         StatusByType.Add(Definition->StatusType, Definition);
+        const auto *Effect = Definition->EffectToApply.GetDefaultObject();
+        if (Effect && CanPayDirectly(*Effect)) DirectPulses.Add(FObjectKey(Effect));
         const FSoftObjectPath IconPath = Definition->Icon.ToSoftObjectPath();
         if (IconPath.IsValid()) {
             IconPaths.AddUnique(IconPath);
@@ -576,8 +597,7 @@ bool UMythicStatusRegistry::PrepareStatusPeriod(FGameplayEffectSpec &Spec, UAbil
     const UGameplayEffect *Effect = Spec.Def.Get();
     Period = Spec.GetPeriod();
     if (!Effect || !FMath::IsFinite(Period) || Period < 0.f) return false;
-    const bool bPulse = Effect->Executions.Num() == 1
-        && Effect->Executions[0].CalculationClass == UMythicStatusDamage::StaticClass();
+    const bool bPulse = IsDamagePulse(*Effect);
     if (Period == UGameplayEffect::NO_PERIOD) {
         return !bPulse && !Effect->Modifiers.ContainsByPredicate([](const FGameplayModifierInfo &Modifier) {
             return Modifier.Attribute == UMythicAttributeSet_Life::GetDamageAttribute();

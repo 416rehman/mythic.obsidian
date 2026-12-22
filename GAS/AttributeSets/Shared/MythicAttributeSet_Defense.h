@@ -16,6 +16,7 @@ UCLASS()
 class MYTHIC_API UMythicAttributeSet_Defense : public UMythicAttributeSet {
     GENERATED_BODY()
     friend class UMythicStatusRegistry;
+    friend class UMythicDamageApplication;
     friend struct FMythicCondition;
 public:
     virtual void PostAttributeChange(const FGameplayAttribute& Attribute,float OldValue,float NewValue) override;
@@ -97,6 +98,7 @@ protected:
     friend class UMythicLifeComponent;
     TWeakObjectPtr<UMythicLifeComponent> BoundLife;
     bool SetShield(float Value, const FGameplayEffectContextHandle &Context = {});
+    bool ApplyShieldChange(float Before, float After, const FGameplayEffectContextHandle &Context);
 #if WITH_DEV_AUTOMATION_TESTS
     float UnboundTestShield = 0.f;
     FMythicStatusMeters UnboundTestMeters;

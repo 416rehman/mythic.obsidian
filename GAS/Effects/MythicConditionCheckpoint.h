@@ -15,5 +15,5 @@ struct FMythicConditionCheckpoint {
     bool Take(const FMythicEntityId &Id, FMythicCondition &Out);
 
     void Serialize(FArchive &Ar);
-    static bool Valid(const FMythicCondition &Condition, const UMythicStatusRegistry *Statuses, double Epoch);
+    static bool Prepare(FMythicCondition &Condition, const UMythicStatusRegistry *Statuses, double Epoch);
 };

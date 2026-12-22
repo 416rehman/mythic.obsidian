@@ -237,7 +237,7 @@ bool UMythicLivingWorldSubsystem::CanRespond(const FMassEntityView& View, const 
     const double Elapsed = FMath::Max(0., Now - Row->Values.WrittenAt);
     return Spill.Entity == View.GetEntity() && !Spill.Groups.ContainsByPredicate([Elapsed](const FMythicStatusSpill& Group) {
         return !Group.bInhibited && Group.Remaining > Elapsed
-            && (Group.GrantedState.MatchesTag(GAS_DEBUFF_STUNNED) || Group.GrantedState.MatchesTag(GAS_DEBUFF_FROZEN));
+            && (Group.Grants(GAS_DEBUFF_STUNNED) || Group.Grants(GAS_DEBUFF_FROZEN));
     });
 }
 
@@ -973,7 +973,7 @@ FMythicEncounterVitals UMythicLivingWorldSubsystem::ReadBodyVitals(
     if (Spill) {
         const auto& Signals = UMythicDecisionSettings::Get().FireSignals;
         Vitals.bShowsFire = Spill->Groups.ContainsByPredicate([&](const FMythicStatusSpill& Group) {
-            return !Group.bInhibited && Group.Remaining > Elapsed && Group.GrantedState.MatchesAny(Signals);
+            return !Group.bInhibited && Group.Remaining > Elapsed && Group.GrantsAny(Signals);
         });
     }
     if (Values.MaxHealth > UE_SMALL_NUMBER) {
@@ -1009,7 +1009,9 @@ bool UMythicLivingWorldSubsystem::ReadBodyStates(FMassEntityHandle Entity, const
     if (Spill.Entity != Entity) return false;
     const double Elapsed = FMath::Max(0., UMythicClockSubsystem::Now(*World) - Row->Values.WrittenAt);
     for (const auto &Group : Spill.Groups) {
-        if (!Group.bInhibited && Group.Remaining > Elapsed && Group.GrantedState.IsValid()) Out.AddTag(Group.GrantedState);
+        if (!Group.bInhibited && Group.Remaining > Elapsed) {
+            for (const auto Tag : Group.GrantedTags) Out.AddTag(Tag);
+        }
     }
     return true;
 }
@@ -1779,8 +1781,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
         for (const auto &Members : Party) {
             for (const auto &Member : Members.Value) Companions.Add(Member.PersistedEntityId);
         }
-        for (const auto &Row : Conditions.Rows) {
-            if (!FMythicConditionCheckpoint::Valid(Row, Statuses, Epoch.WorldTime)) return false;
+        for (auto &Row : Conditions.Rows) {
+            if (!FMythicConditionCheckpoint::Prepare(Row, Statuses, Epoch.WorldTime)) return false;
             if (Row.Subject.GetDomain() == EMythicEntityDomain::PlayerCharacter) continue;
             const auto *SubjectRecord = Identity->FindIdentityRecord(Row.Subject);
             if (!SubjectRecord || SubjectRecord->IsPermaDead()

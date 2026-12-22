@@ -84,8 +84,8 @@ public:
     static void ApplyWorldBoundary(AActor &Body, float Health);
     static bool CaptureStatusDefense(const FGameplayEffectSpec &Spec, const UAbilitySystemComponent &Target,
                                      FMythicStatusSpill &Group);
-    static bool ExecuteTargetDamage(const FGameplayEffectCustomExecutionParameters &Params,
-                                    FGameplayEffectCustomExecutionOutput &Output, const FGameplayTag &Magnitude);
+    static bool ExecuteTargetDamage(const FGameplayEffectSpec &Spec, UAbilitySystemComponent *Target,
+        FGameplayTag Magnitude, FGameplayEffectCustomExecutionOutput *Output);
     static float ApplySkillDamageBonus(float Damage, bool bIsSkillHit, float BonusSkillDamage);
 
     // Buildup one landed proc contributes. Never negative: a hit must never drain the meter it is filling.

@@ -12,6 +12,7 @@
 #include "Itemization/MythicDataAsset.h"
 #include "NativeGameplayTags.h"
 #include "Subsystems/GameInstanceSubsystem.h"
+#include "UObject/ObjectKey.h"
 #include "MythicStatusRegistry.generated.h"
 
 // Magnitudes an authored status effect reads so the same effect can carry a different number per application.
@@ -85,6 +86,7 @@ public:
     UMythicStatusEffectDefinition *FindStatus(FGameplayTag StatusType) const;
 
     UMythicStatusEffectDefinition *FindStatusByMeter(EMythicStatusMeter Meter) const;
+    bool PaysDamageDirectly(const UGameplayEffect *Effect) const;
 
     /** Returns every canonical authored status for deterministic UI and tooling enumeration. */
     UFUNCTION(BlueprintPure, Category = "Status")
@@ -207,6 +209,7 @@ private:
     UPROPERTY(Transient)
     TArray<FMythicMappedSurvivalStatus> SurvivalEffects;
     TArray<FMythicStatusProc> OnHit;
+    TSet<FObjectKey> DirectPulses;
 
     static bool PrepareStatusPeriod(FGameplayEffectSpec &Spec, UAbilitySystemComponent &Target, float &Period);
 

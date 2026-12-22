@@ -47,14 +47,17 @@ protected:
     FGameplayAttributeData Healing;
 
     friend class UMythicLifeComponent;
+    friend class UMythicDamageApplication;
     TWeakObjectPtr<UMythicLifeComponent> HealthBody;
 #if WITH_DEV_AUTOMATION_TESTS
     TOptional<float> UnboundTestHealth;
 #endif
     void SetHealth(float Value, const FGameplayEffectContextHandle &Context = {});
     void ReceiveHealing(FGameplayEventData &Event);
+    void ReceiveDamage(const FGameplayEffectSpec &Spec, float RawDamage);
+    void ReportDamage(const FGameplayEffectSpec &Spec, float Before, float Amount, float Applied, bool bDirectHealth);
     void SettleDamage(FGameplayEventData &Event, float HealthBeforeDamage, float DamageDone, float AppliedHealthDamage,
-                      bool bDirectHealth, const FGameplayEffectModCallbackData *Data);
+                      bool bDirectHealth, const FGameplayEffectSpec *Spec);
 
     bool bOutOfHealth = false;
 

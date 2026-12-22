@@ -12,10 +12,13 @@ FMythicDamagePayment FMythicTargetDamageRules::ProjectPulse(TConstArrayView<FMyt
     for (const auto &Active : Statuses) {
         if (Active.bInhibited || Active.Remaining < Start
             || (Active.Remaining == Start && Active.PulseOrder < Group.PulseOrder)) continue;
-        if (Active.GrantedState.MatchesTag(GAS_DEBUFF_TERRIFIED)) Fear.Add(Active.Control.Get(-1.f));
-        else if (Active.GrantedState.MatchesTag(GAS_BUFF_FORTIFY)) bFortified = true;
-        else if (Active.GrantedState.MatchesTag(GAS_BUFF_INVINCIBLE)) bInvincible = true;
-        else continue;
+        const bool bFear = Active.Grants(GAS_DEBUFF_TERRIFIED);
+        const bool bFortify = Active.Grants(GAS_BUFF_FORTIFY);
+        const bool bImmune = Active.Grants(GAS_BUFF_INVINCIBLE);
+        if (!bFear && !bFortify && !bImmune) continue;
+        if (bFear) Fear.Add(Active.Control.Get(-1.f));
+        bFortified |= bFortify;
+        bInvincible |= bImmune;
         Limit = FMath::Min(Limit, Active.Remaining);
     }
     if (Blocks(bInvincible)) return {};

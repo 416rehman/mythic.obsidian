@@ -1,11 +1,14 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 
+#include "AbilitySystemGlobals.h"
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameplayEffect.h"
 #include "TimerManager.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "MassAbilities/Timeline.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -141,6 +144,8 @@ void UMythicAbilitySystemComponent::ProcessStatusPulses() {
     StatusDeadlineHandle = 0;
     if (!IsOwnerActorAuthoritative() || !GetWorld()) return;
     const auto Through = FTimespan::FromSeconds(UMythicClockSubsystem::Now(*GetWorld()));
+    const auto *Game = GetWorld()->GetGameInstance();
+    const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
     auto &Schedule = *StatusSchedule;
     {
         TGuardValue<bool> Draining(Schedule.bDraining, true);
@@ -155,9 +160,25 @@ void UMythicAbilitySystemComponent::ProcessStatusPulses() {
             if (Due.bExpired) {
                 Schedule.Forget(Handle);
                 RemoveActiveGameplayEffect(Handle);
-            } else if (const auto *Effect = GetActiveGameplayEffect(Handle)) {
-                UMythicStatusRegistry::RefreshSource(Effect->Spec, *GetWorld());
-                ExecutePeriodicEffect(Handle);
+            } else if (auto *Effect = ActiveGameplayEffects.GetActiveGameplayEffect(Handle)) {
+                if (Effect->bIsInhibited || Effect->IsPendingRemove) continue;
+                auto &Spec = Effect->Spec;
+                UMythicStatusRegistry::RefreshSource(Spec, *GetWorld());
+                const auto *Source = Spec.GetContext().GetInstigatorAbilitySystemComponent();
+                if (!Registry || !Registry->PaysDamageDirectly(Spec.Def.Get()) || OnPeriodicGameplayEffectExecuteDelegateOnSelf.IsBound()
+                    || (Source && Source->OnPeriodicGameplayEffectExecuteDelegateOnTarget.IsBound())) {
+                    ExecutePeriodicEffect(Handle);
+                } else {
+                    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_DirectStatusPayment);
+                    // A damage listener can remove this very effect while the payment still uses its context.
+                    FScopedActiveGameplayEffectLock Lock(ActiveGameplayEffects);
+                    FScopeCurrentGameplayEffectBeingApplied ApplyingEffect(&Spec, this);
+                    Spec.ModifiedAttributes.Reset();
+                    auto &Tags = Spec.CapturedTargetTags.GetActorTags();
+                    Tags.Reset();
+                    GetOwnedGameplayTags(Tags);
+                    UMythicDamageApplication::ExecuteTargetDamage(Spec, this, GAS_SETBYCALLER_STATUS_DAMAGE, nullptr);
+                }
             } else {
                 Schedule.Forget(Handle);
             }

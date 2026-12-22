@@ -103,6 +103,7 @@ struct FCombatant {
     FGameplayTag Assignment;
     int32 Tier = INDEX_NONE;
     FGameplayTagContainer Tags;
+    FMythicStatusSpill::FStates StatusOnly;
     FGameplayTagContainer Passives;
     FProfile *Profile = nullptr;
     TSharedPtr<FMythicResidentGear> Gear;
@@ -114,6 +115,27 @@ struct FCombatant {
     float Read(const FGameplayAttribute &KeyToRead, float Fallback = 0.f) const;
 
     bool HasTalents() const { return Gear && !Gear->Talents.IsEmpty(); }
+
+    void AddBodyTag(FGameplayTag Tag) {
+        StatusOnly.RemoveSingleSwap(Tag, EAllowShrinking::No);
+        Tags.AddTag(Tag);
+    }
+
+    void AddStatusTags(const FMythicStatusSpill &Group) {
+        if (Group.bInhibited) return;
+        for (const auto Tag : Group.GrantedTags) {
+            if (Tags.HasTagExact(Tag)) continue;
+            Tags.AddTag(Tag);
+            StatusOnly.Add(Tag);
+        }
+    }
+
+    void RebuildStatusTags() {
+        // A surviving status or an innate trait may still grant the same tag.
+        for (const auto Tag : StatusOnly) Tags.RemoveTag(Tag);
+        StatusOnly.Reset();
+        for (const auto &Group : State.Statuses) AddStatusTags(Group);
+    }
 
     void Describe(FEventTarget &Out) const {
         Out.Entity = Key.Entity;
@@ -138,7 +160,7 @@ struct FCombatant {
         const auto *Rules = GetDefault<UMythicCombatSettings>();
         FMythicControlMagnitudes Values{bBonus, Rules->MaxControlReduction, Rules->MinControlMultiplier};
         for (const auto &Group : State.Statuses) {
-            if (!Group.bInhibited && Group.GrantedState.MatchesTag(StateTag)) Values.Add(Group.Control.Get(-1.f));
+            if (!Group.bInhibited && Group.Grants(StateTag)) Values.Add(Group.Control.Get(-1.f));
         }
         return Values.Resolve(Fallback);
     }
@@ -744,6 +766,7 @@ bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subje
     Row.Tier = Spec.Tier.IsValid() ? GetAITierInt(Spec.Tier) : INDEX_NONE;
     Row.Scale = Spec.ScalingFor(*Living.GetWorld());
     Row.Tags.Reset();
+    Row.StatusOnly.Reset();
     const auto Owner = Participant(Subject.Entity);
     if (const auto Held = Actions.HeldItem(Owner); Held.IsValid()) {
         if (Row.Gear && Row.Gear->WeaponId == Held && Row.Gear->Defense.IsValid()) {
@@ -800,14 +823,14 @@ bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subje
         auto &Active = Current.Statuses.Add_GetRef(Group);
         Active.Remaining -= Elapsed;
         Active.FirstPulse = FMath::Clamp(Next - Elapsed, 0., Group.Period);
-        if (!Active.bInhibited && Active.GrantedState.IsValid()) Row.Tags.AddTag(Active.GrantedState);
+        Row.AddStatusTags(Active);
     }
     Current.Recovery.Changes.Reset();
     Current.Recovery.ImmuneUntil = 0.;
     Current.Recovery.Controls.Reset();
     if (Recovery->ImmuneUntil > Current.WrittenAt) {
         Current.Recovery.ImmuneUntil = Recovery->ImmuneUntil;
-        Row.Tags.AddTag(GAS_IMMUNE_HARDCC);
+        Row.AddBodyTag(GAS_IMMUNE_HARDCC);
     }
     if (!Recovery->Controls.IsEmpty()) {
         const auto Tier = FMythicCrowdControlRules::ConfigForTier(GetDefault<UMythicCombatSettings>()->CcEscalationByTier, Row.Tier);
@@ -826,7 +849,7 @@ bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subje
     RefreshNeeds(Needs);
     if (!Row.Profile->Evaluate(Row)) return false;
     if (!Saved.IsSet()) return true;
-    if (Current.Life.InCombatUntil > Current.WrittenAt) Row.Tags.AddTag(GAS_STATE_INCOMBAT);
+    if (Current.Life.InCombatUntil > Current.WrittenAt) Row.AddBodyTag(GAS_STATE_INCOMBAT);
     Current.Health.Value = FMath::Min(Projection.Health, Current.MaxHealth);
     Current.Shield.Value = FMath::Min(Projection.Shield, Current.MaxShield);
     Current.Stamina.Value = FMath::Min(Current.MaxStamina, Recovery->Read(Saved.Stamina, Elapsed,
@@ -1049,12 +1072,10 @@ struct FApplication {
     const UMythicCombatSettings &Settings;
 
     void Consume(FGameplayTag State) const {
-        auto &Groups = Target.State.Statuses;
-        Groups.RemoveAll([&](const auto &Group) {
-            if (!Group.GrantedState.MatchesTag(State)) return false;
-            Target.Tags.RemoveTag(Group.GrantedState);
-            return true;
+        const auto Removed = Target.State.Statuses.RemoveAll([State](const FMythicStatusSpill &Group) {
+            return Group.Grants(State);
         });
+        if (Removed) Target.RebuildStatusTags();
     }
 
     bool Grant(const UMythicStatusEffectDefinition &Definition, float Duration, float Level = 1.f) const {
@@ -1072,9 +1093,7 @@ struct FApplication {
         if (bFull && Policy.Overflow != EOverflow::Clamp) {
             if (Policy.Overflow == EOverflow::Clear) {
                 Groups.RemoveAt(Index, 1, EAllowShrinking::No);
-                if (!Groups.ContainsByPredicate([&](const auto &Group) { return Group.GrantedState == Definition.GrantedStateTag; })) {
-                    Target.Tags.RemoveTag(Definition.GrantedStateTag);
-                }
+                Target.RebuildStatusTags();
             }
             return false;
         }
@@ -1095,6 +1114,7 @@ struct FApplication {
         auto &Group = Previous ? *Previous : Groups.AddDefaulted_GetRef();
         Group.Status = Definition.StatusType;
         Group.GrantedState = Definition.GrantedStateTag;
+        if (!Previous) Group.GrantedTags = Effect->GetGrantedTags().GetGameplayTagArray();
         Group.Source = Owner;
         Group.bWorldSource = Definition.bWorldExposure;
         Group.Level = Level;
@@ -1122,7 +1142,7 @@ struct FApplication {
                 if (State) Group.ArmorMitigation = State->GetArmorMitigation(Target.Read(FDefense::GetArmorAttribute()));
             }
         }
-        if (!Group.bInhibited && Group.GrantedState.IsValid()) Target.Tags.AddTag(Group.GrantedState);
+        if (!Previous) Target.AddStatusTags(Group);
         if (Reaction && Reaction->bConsumeExistingStatus) Consume(Reaction->RequiredTargetTag);
         return true;
     }
@@ -1170,7 +1190,7 @@ struct FApplication {
             if (Prior != INDEX_NONE) History.RemoveAtSwap(Prior, 1, EAllowShrinking::No);
             if (Tier.ImmuneSeconds > 0.f) {
                 State.Recovery.ImmuneUntil = State.WrittenAt + Tier.ImmuneSeconds;
-                Target.Tags.AddTag(GAS_IMMUNE_HARDCC);
+                Target.AddBodyTag(GAS_IMMUNE_HARDCC);
             }
             return false;
         }
