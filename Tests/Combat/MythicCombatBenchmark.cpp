@@ -65,19 +65,19 @@ static bool IsTestAgent(const UWorld *World, FMassEntityHandle Entity, const FMy
 }
 
 void RecordLife(const UAbilitySystemComponent *ASC, const TCHAR *Event, const AActor *Source,
-                const FGameplayEffectSpec *Spec, float HealthBefore, float HealthPaid,
+                const FMythicDamageInput *Input, float HealthBefore, float HealthPaid,
                 float ShieldPaid, bool bOutOfHealth, bool bDirect) {
-    if (auto Horde = ActiveHorde.Pin(); Horde && Spec && ASC && HealthPaid > 0.f) {
+    if (auto Horde = ActiveHorde.Pin(); Horde && Input && ASC && HealthPaid > 0.f) {
         const auto *Victim = Cast<AMythicNpcHusk>(ASC->GetAvatarActor());
         if (!Victim || !IsTestAgent(Victim->GetWorld(), Victim->GetMassSource(), Victim->GetEntityId())) return;
         if (!bOutOfHealth) {
             Horde->NoteDamage(Victim->GetMassSource());
         } else {
-            const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec->GetContext());
+            const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Input->Context);
             const auto *Killer = Cast<AMythicNpcHusk>(Source);
             UE_LOG(Myth, Display, TEXT("MythicHordeQA lethal agent=%llu source=%s other=%llu effect=%s health_before=%f max=%f attempted=%f paid=%f"),
                 uint64(Victim->GetMassSource().AsNumber()), *GetNameSafe(Source), Killer ? uint64(Killer->GetMassSource().AsNumber()) : 0,
-                *GetNameSafe(Spec->Def.Get()), HealthBefore, Victim->Health().GetMaxHealth(),
+                *GetNameSafe(Input->Definition), HealthBefore, Victim->Health().GetMaxHealth(),
                 Context ? Context->ResolvedDamage.Attempted : 0.f, HealthPaid);
         }
     }
@@ -90,7 +90,7 @@ void RecordLife(const UAbilitySystemComponent *ASC, const TCHAR *Event, const AA
     const auto *Life = ASC->GetSet<UMythicAttributeSet_Life>();
     const auto *Defense = ASC->GetSet<UMythicAttributeSet_Defense>();
     const auto *Needs = ASC->GetSet<UMythicAttributeSet_Survival>();
-    const auto *Context = Spec ? FMythicGameplayEffectContext::ExtractEffectContext(Spec->GetContext()) : nullptr;
+    const auto *Context = Input ? FMythicGameplayEffectContext::ExtractEffectContext(Input->Context) : nullptr;
     const auto *Paid = Context ? &Context->ResolvedDamage : nullptr;
     const float Health = Life ? Life->GetHealth() : 0.f;
     const float Shield = Defense ? Defense->GetShield() : 0.f;
@@ -103,12 +103,12 @@ void RecordLife(const UAbilitySystemComponent *ASC, const TCHAR *Event, const AA
         State->GetPlayerId(), *Pawn->GetName(), Event,
         State->GetAbilitySystemComponent() == ASC && Pawn->GetPlayerState() == State,
         UMythicClockSubsystem::Now(*World), World->GetTimeSeconds(), *GetNameSafe(Source),
-        *GetNameSafe(Spec ? Spec->GetContext().GetOriginalInstigator() : nullptr),
-        *GetNameSafe(Spec ? Spec->GetContext().GetEffectCauser() : nullptr),
-        *GetNameSafe(Spec ? Spec->Def.Get() : nullptr),
+        *GetNameSafe(Input ? Input->Context.GetOriginalInstigator() : nullptr),
+        *GetNameSafe(Input ? Input->Context.GetEffectCauser() : nullptr),
+        *GetNameSafe(Input ? Input->Definition : nullptr),
         Paid ? *Paid->Origin.ToString() : TEXT("None"), Paid ? *Paid->Status.ToString() : TEXT("None"),
         Paid && Paid->bPeriodic, bDirect, Paid && Paid->bAccepted, Paid ? Paid->Attempted : 0.f,
-        Spec ? HealthBefore : Health, HealthPaid, Health, Life ? Life->GetMaxHealth() : 0.f, ShieldPaid, Shield,
+        Input ? HealthBefore : Health, HealthPaid, Health, Life ? Life->GetMaxHealth() : 0.f, ShieldPaid, Shield,
         bOutOfHealth, ASC->HasMatchingGameplayTag(GAS_STATE_DOWNED), ASC->HasMatchingGameplayTag(GAS_STATE_DEAD),
         ASC->HasMatchingGameplayTag(GAS_BUFF_INVINCIBLE), Needs != nullptr, Needs ? Needs->GetNourishment() : 0.f,
         Needs ? Needs->GetHydration() : 0.f, Needs ? Needs->GetWarmth() : 0.f, Needs ? Needs->GetWetness() : 0.f,

@@ -1377,6 +1377,10 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
         if (Context && Context->StatusSource == Bandit.Id && Context->MassTarget == Bandit.Id
             && Context->MassParticipant && Context->MassParticipant->Entity == Entity && Context->HitRolls.IsValid()
             && !Context->GetOriginalInstigatorAbilitySystemComponent()) {
+            Test.TestTrue(TEXT("The hit keeps its authored weapon and attack tags for reactions"),
+                Context->MassSource && Event->InstigatorTags.HasAllExact(Context->MassSource->Weapon)
+                && Event->InstigatorTags.HasAllExact(Context->ActionFacets)
+                && Event->OptionalObject == MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject());
             ++Received;
             Receipt = Event->ContextHandle;
         }

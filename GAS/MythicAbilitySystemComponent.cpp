@@ -456,6 +456,18 @@ void UMythicAbilitySystemComponent::ExecuteGameplayCueMulticast(FGameplayTag Cue
     }
 }
 
+void UMythicAbilitySystemComponent::ExecuteEffectCues(const UGameplayEffect &Definition, FGameplayCueParameters &Params,
+        float Level, const FGameplayAttribute &Modified, float Amount) {
+    Params.GameplayEffectLevel = static_cast<int32>(Level);
+    Params.AbilityLevel = Params.EffectContext.GetAbilityLevel();
+    Params.bGameplayEffectActive = true;
+    for (auto Cue : Definition.GameplayCues) {
+        Params.RawMagnitude = Cue.MagnitudeAttribute.IsValid() && Cue.MagnitudeAttribute == Modified ? Amount : 0.f;
+        Params.NormalizedMagnitude = Cue.NormalizeLevel(Level);
+        for (const auto Tag : Cue.GameplayCueTags) ExecuteGameplayCueMulticast(Tag, Params);
+    }
+}
+
 void UMythicAbilitySystemComponent::ExecuteGameplayCueOwnerOnly(FGameplayTag CueTag, const FGameplayCueParameters &CueParams) {
     if (!CueTag.IsValid()) {
         return;

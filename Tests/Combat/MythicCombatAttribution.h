@@ -6,11 +6,11 @@
 
 class AActor;
 class UAbilitySystemComponent;
-struct FGameplayEffectSpec;
+struct FMythicDamageInput;
 
 namespace MythicCombatQA {
 void RecordLife(const UAbilitySystemComponent *ASC, const TCHAR *Event, const AActor *Source,
-                const FGameplayEffectSpec *Spec = nullptr, float HealthBefore = 0.f,
+                const FMythicDamageInput *Input = nullptr, float HealthBefore = 0.f,
                 float HealthPaid = 0.f, float ShieldPaid = 0.f, bool bOutOfHealth = false, bool bDirect = false);
 }
 

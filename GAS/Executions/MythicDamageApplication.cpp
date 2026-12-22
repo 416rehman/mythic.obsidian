@@ -243,11 +243,7 @@ void PrepareImpact(UAbilitySystemComponent &Target, FMythicGameplayEffectContext
     if (Force > 0.f) Context.PendingBuildups.Add({EMythicStatusMeter::Stagger, Force});
 }
 
-void EmitPaidDamage(UAbilitySystemComponent &Target, FMythicGameplayEffectContext &Context,
-                    float ToShield, float ToHealth, FGameplayEffectCustomExecutionOutput &Output,
-                    const FMythicDamageOriginRules &Origin, const FMythicPoiseRules &Poise,
-                    FGameplayTag Weapon = {}, bool bSecondary = false, TOptional<float> ImpactForce = {}) {
-    PrepareImpact(Target, Context, ToShield, ToHealth, Origin, Poise, Weapon, bSecondary, ImpactForce);
+void EmitPaidDamage(float ToShield, float ToHealth, FGameplayEffectCustomExecutionOutput &Output) {
     if (ToShield > 0.f) {
         Output.AddOutputModifier(FGameplayModifierEvaluatedData(
             UMythicAttributeSet_Defense::GetShieldChangeAttribute(), EGameplayModOp::Additive, -ToShield));
@@ -423,27 +419,32 @@ bool UMythicDamageApplication::ExecuteTargetDamage(const FGameplayEffectSpec &Sp
     if (Payment.Total <= 0.f) return false;
     Context->ResolvedDamage.bAccepted = true;
     Context->ResolvedDamage.Attempted = Attempted;
+    PrepareImpact(*Target, *Context, Payment.Shield, Payment.Health(), *Origin, Settings.Poise);
     if (Output) {
         Output->MarkStackCountHandledManually();
-        EmitPaidDamage(*Target, *Context, Payment.Shield, Payment.Health(), *Output, *Origin, Settings.Poise);
+        EmitPaidDamage(Payment.Shield, Payment.Health(), *Output);
         return true;
     }
+    return DeliverDamage(*Target, FMythicDamageInput::From(Spec), Defense.Shield, Payment, [&] {
+        return AllowsDamageScope(Spec, Context, Context->GetOriginalInstigator(), SourceASC, Target->GetAvatarActor(), Target);
+    });
+}
 
-    auto *Life = const_cast<UMythicAttributeSet_Life *>(Target->GetSet<UMythicAttributeSet_Life>());
+bool UMythicDamageApplication::DeliverDamage(UAbilitySystemComponent &Target, const FMythicDamageInput &Input,
+        float Shield, const FMythicDamagePayment &Payment, TFunctionRef<bool()> StillAllowed) {
+    auto *Life = const_cast<UMythicAttributeSet_Life *>(Target.GetSet<UMythicAttributeSet_Life>());
     if (!Life || Life->IsDead()) return false;
-    PrepareImpact(*Target, *Context, Payment.Shield, Payment.Health(), *Origin, Settings.Poise);
     if (Payment.Shield > 0.f) {
-        auto *DefenseSet = const_cast<UMythicAttributeSet_Defense *>(Target->GetSet<UMythicAttributeSet_Defense>());
-        auto *Avatar = Target->GetAvatarActor();
+        auto *Defense = const_cast<UMythicAttributeSet_Defense *>(Target.GetSet<UMythicAttributeSet_Defense>());
+        auto *Avatar = Target.GetAvatarActor();
         const auto *Body = Life->HealthBody.Get();
         const auto Id = Body ? Body->GetBoundEntityId() : FMythicEntityId{};
-        if (!DefenseSet || !DefenseSet->ApplyShieldChange(Defense.Shield, Defense.Shield - Payment.Shield, Spec.GetContext())) return false;
+        if (!Defense || !Defense->ApplyShieldChange(Shield, Shield - Payment.Shield, Input.Context)) return false;
         // Shield listeners may replace the body or change who can harm it.
-        if (!IsValid(Target) || !IsValid(Avatar) || Target->GetAvatarActor() != Avatar || Life->HealthBody.Get() != Body
-            || (Body && Body->GetBoundEntityId() != Id)
-            || !AllowsDamageScope(Spec, Context, Context->GetOriginalInstigator(), SourceASC, Avatar, Target)) return true;
+        if (!IsValid(&Target) || !IsValid(Avatar) || Target.GetAvatarActor() != Avatar || Life->HealthBody.Get() != Body
+            || (Body && Body->GetBoundEntityId() != Id) || !StillAllowed()) return true;
     }
-    Life->ReceiveDamage(Spec, Payment.Health());
+    Life->ReceiveDamage(Input, Payment.Health());
     return true;
 }
 
@@ -714,11 +715,34 @@ bool UMythicDamageApplication::ApplyFromMass(AActor &Target, const MythicMassCom
     Context->RollBranch = Attack.Branch;
     Context->SourceRolls = Context->HitRolls = Attacker.Key;
     Handle.AddHitResult(Hit, true);
-    FGameplayEffectSpec Spec(MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject(), Handle, 1.f);
-    Spec.CapturedSourceTags.GetActorTags() = Attack.Tags;
-    Spec.CapturedSourceTags.GetSpecTags() = Attack.Facets;
-    Spec.AppendDynamicAssetTags(Attack.Weapon);
-    ASC->ApplyGameplayEffectSpecToSelf(Spec);
+    const auto *Effect = MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject();
+    auto *System = Cast<UMythicAbilitySystemComponent>(ASC);
+    auto *Life = UMythicLifeComponent::FindHealthComponent(&Target);
+    if (System && Life && Life->AbilitySystemComponent == System && Life->FindPlayerValues()
+        && System->GameplayEffectApplicationQueries.IsEmpty() && !System->OnGameplayEffectAppliedDelegateToSelf.IsBound()) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_DirectPlayerStrike);
+        const auto Body = Life->PlayerValuesEntity;
+        FGameplayTagContainer SourceTags = Attack.Tags;
+        SourceTags.AppendTags(Attack.Facets);
+        SourceTags.AppendTags(Attack.Weapon);
+        FGameplayTagContainer TargetTags = System->GetOwnedGameplayTags();
+        const FMythicDamageInput Input{Handle, SourceTags, TargetTags, Effect};
+        if (!ExecuteMassStrike(*System, Input, *Context, nullptr, nullptr)) return false;
+        const auto &Damage = Context->ResolvedDamage;
+        if (Damage.bAccepted && !Damage.bDodged && Damage.Attempted > 0.f && IsValid(System)
+            && IsValid(&Target) && System->GetAvatarActor() == &Target && IsValid(Life) && Life->PlayerValuesEntity == Body) {
+            FGameplayCueParameters Cue(Handle);
+            Cue.AggregatedSourceTags = MoveTemp(SourceTags);
+            Cue.AggregatedTargetTags = MoveTemp(TargetTags);
+            System->ExecuteEffectCues(*Effect, Cue, 1.f);
+        }
+    } else {
+        FGameplayEffectSpec Spec(Effect, Handle, 1.f);
+        Spec.CapturedSourceTags.GetActorTags() = Attack.Tags;
+        Spec.CapturedSourceTags.GetSpecTags() = Attack.Facets;
+        Spec.AppendDynamicAssetTags(Attack.Weapon);
+        ASC->ApplyGameplayEffectSpecToSelf(Spec);
+    }
     const auto &Result = Context->ResolvedDamage;
     if (!Result.bAccepted) return false;
     Out.Key = Attacker.Key;
@@ -735,41 +759,48 @@ bool UMythicDamageApplication::ApplyFromMass(AActor &Target, const MythicMassCom
 
 namespace {
 void ReportDodge(UAbilitySystemComponent &Target, FMythicGameplayEffectContext &Context,
-        FGameplayEffectCustomExecutionOutput &Output) {
+        FGameplayEffectCustomExecutionOutput *Output) {
     Context.SetDodged(true);
     Context.ResolvedDamage.bDodged = true;
     TRACE_COUNTER_INCREMENT(MythicCombatDodged);
-    UMythicDamageApplication::MarkDamageExecutionAborted(Output);
+    if (Output) UMythicDamageApplication::MarkDamageExecutionAborted(*Output);
     if (const auto *Pawn = Cast<APawn>(Target.GetAvatarActor())) {
         if (auto *PC = Cast<AMythicPlayerController>(Pawn->GetController())) PC->ClientShowDodge();
     }
 }
+}
 
-bool ExecuteMassStrike(UAbilitySystemComponent &Target, const FGameplayEffectSpec &Spec,
-        FMythicGameplayEffectContext &Context, const FGameplayEffectCustomExecutionParameters &Params,
-        FGameplayEffectCustomExecutionOutput &Output) {
+bool UMythicDamageApplication::ExecuteMassStrike(UAbilitySystemComponent &Target, const FMythicDamageInput &Input,
+        FMythicGameplayEffectContext &Context, const FGameplayEffectCustomExecutionParameters *Params,
+        FGameplayEffectCustomExecutionOutput *Output) {
     auto *Avatar = Target.GetAvatarActor();
     const auto *Trace = Context.GetHitResult();
-    const auto *Tags = Spec.CapturedTargetTags.GetAggregatedTags();
-    if (!Avatar || !Trace || !Tags || !Target.IsOwnerActorAuthoritative()) return false;
+    if (!Avatar || !Trace || !Target.IsOwnerActorAuthoritative()) return false;
     const auto Id = MythicCombat::FIncidents::Identify(*Avatar);
     const auto &Attack = *Context.MassSource;
     const auto &World = *Avatar->GetWorld();
-    if (!FMythicHarmScope::Allows(Spec, &World, Attack.Id, Id)) return false;
+    const auto Allowed = [&] { return FMythicHarmScope::Allows(Input.Context, &World, Attack.Id, Id); };
+    if (!Allowed()) return false;
     FAggregatorEvaluateParameters Evaluation;
-    Evaluation.SourceTags = Spec.CapturedSourceTags.GetAggregatedTags();
-    Evaluation.TargetTags = Tags;
+    Evaluation.SourceTags = &Input.SourceTags;
+    Evaluation.TargetTags = &Input.TargetTags;
     const auto Read = [&](const FGameplayAttribute &Key) {
         float Value = 0.f;
         const FGameplayEffectAttributeCaptureDefinition Capture(Key, EGameplayEffectAttributeCaptureSource::Target, false);
-        if (!Params.AttemptCalculateCapturedAttributeMagnitude(Capture, Evaluation, Value)) Value = Target.GetNumericAttribute(Key);
-        return Value;
+        if (Params) {
+            if (Params->AttemptCalculateCapturedAttributeMagnitude(Capture, Evaluation, Value)) return Value;
+        } else {
+            FGameplayEffectAttributeCaptureSpec Current(Capture);
+            Target.CaptureAttributeForGameplayEffect(Current);
+            if (Current.AttemptCalculateAttributeMagnitude(Evaluation, Value)) return Value;
+        }
+        return Target.GetNumericAttribute(Key);
     };
     const auto &Settings = *GetDefault<UMythicCombatSettings>();
-    const float Control = Tags->HasTag(GAS_DEBUFF_TERRIFIED)
+    const float Control = Input.TargetTags.HasTag(GAS_DEBUFF_TERRIFIED)
         ? UMythicStatusRegistry::GetControlBonusMultiplier(&Target, GAS_DEBUFF_TERRIFIED, Settings.TerrifiedDamageBonus) : 1.f;
     const float Shield = TargetShield(Target);
-    const FMythicStrikeStats Defense{*Tags, Read};
+    const FMythicStrikeStats Defense{Input.TargetTags, Read};
     const FMythicWeaponStrike Strike{Attack, Defense, Context.HitRolls, *Trace, Id, Avatar->GetActorTransform(), Shield, Control};
     FMythicStrikeResult Impact;
     if (!UMythicDamageApplication::ResolveMassStrike(World, Strike, Impact)) return false;
@@ -781,14 +812,20 @@ bool ExecuteMassStrike(UAbilitySystemComponent &Target, const FGameplayEffectSpe
         ReportDodge(Target, Context, Output);
         return true;
     }
-    UMythicDamageApplication::HandleResolvedDamageCuePolicy(Impact.Attempted, Output);
+    const auto &Origin = Settings.DamageOrigins.FindChecked(Attack.Origin);
     Context.ResolvedDamage.Direction = MythicCombat::Travel(Trace).GetSafeNormal();
-    EmitPaidDamage(Target, Context, Impact.Payment.Shield, Impact.Payment.Health(), Output,
-        Settings.DamageOrigins.FindChecked(Attack.Origin), Settings.Poise, {}, Attack.bSecondary, Impact.Force);
-    if (Impact.Payment.Total > 0.f) Context.PendingBuildups.Append(Impact.Buildups);
-    else if (!Impact.Buildups.IsEmpty()) UMythicAttributeSet_Defense::ReceiveBuildups(Target, Impact.Buildups, Spec.GetContext());
+    PrepareImpact(Target, Context, Impact.Payment.Shield, Impact.Payment.Health(),
+        Origin, Settings.Poise, {}, Attack.bSecondary, Impact.Force);
+    if (Output) {
+        HandleResolvedDamageCuePolicy(Impact.Attempted, *Output);
+        EmitPaidDamage(Impact.Payment.Shield, Impact.Payment.Health(), *Output);
+    }
+    if (Impact.Payment.Total > 0.f) {
+        Context.PendingBuildups.Append(Impact.Buildups);
+        return Output || DeliverDamage(Target, Input, Shield, Impact.Payment, Allowed);
+    }
+    if (!Impact.Buildups.IsEmpty()) UMythicAttributeSet_Defense::ReceiveBuildups(Target, Impact.Buildups, Input.Context);
     return true;
-}
 }
 
 void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &ExecutionParams,
@@ -818,7 +855,8 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     auto SourceASC = ExecutionParams.GetSourceAbilitySystemComponent();
     auto TargetASC = ExecutionParams.GetTargetAbilitySystemComponent();
     if (MythicContext->MassSource) {
-        if (!TargetASC || !ExecuteMassStrike(*TargetASC, *Spec, *MythicContext, ExecutionParams, OutExecutionOutput)) {
+        if (!TargetASC || !ExecuteMassStrike(*TargetASC, FMythicDamageInput::From(*Spec), *MythicContext,
+                &ExecutionParams, &OutExecutionOutput)) {
             TRACE_COUNTER_INCREMENT(MythicCombatRefused);
             MarkDamageExecutionAborted(OutExecutionOutput);
         }
@@ -1000,7 +1038,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     CaptureMagnitude(Statics.DodgeChance, EvaluateParameters, DodgeChance);
     DodgeChance = MythicCombat::ClampProbability(DodgeChance, Settings->MaxDodgeChance);
     if (MythicCombat::RollSucceeds(DodgeChance, Rolls.Roll(ERollLane::Dodge))) {
-        ReportDodge(*TargetASC, *MythicContext, OutExecutionOutput);
+        ReportDodge(*TargetASC, *MythicContext, &OutExecutionOutput);
         return;
     }
 
@@ -1058,8 +1096,8 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     UE_LOG(Myth, Verbose, TEXT("DamageApplication:: ArmorMit=%.2f Armor=%.1f -> ToShield=%.1f ToHealth=%.1f"),
            MitigationFraction, Armor, ToShield, ToHealth);
 
-    EmitPaidDamage(*TargetASC, *MythicContext, ToShield, ToHealth, OutExecutionOutput,
-                   *Origin, Settings->Poise, ForceWeapon, bSecondary);
+    PrepareImpact(*TargetASC, *MythicContext, ToShield, ToHealth, *Origin, Settings->Poise, ForceWeapon, bSecondary);
+    EmitPaidDamage(ToShield, ToHealth, OutExecutionOutput);
 
     // Most blows carry no proc. Skip the multiplier capture and the whole resistance pass in that case.
     const bool bHasStatus = MythicContext->HitIntents.Num() > (MythicContext->IsCriticalHit() ? 1 : 0);

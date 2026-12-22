@@ -10,6 +10,7 @@
 class UMythicLifeComponent;
 class UMythicStatusEffectDefinition;
 struct FMythicTerminalKill;
+struct FMythicDamageInput;
 struct FMythicMassContact;
 struct FMythicMassDamageSource;
 struct FMythicStrikeTarget;
@@ -54,10 +55,10 @@ protected:
 #endif
     void SetHealth(float Value, const FGameplayEffectContextHandle &Context = {});
     void ReceiveHealing(FGameplayEventData &Event);
-    void ReceiveDamage(const FGameplayEffectSpec &Spec, float RawDamage);
-    void ReportDamage(const FGameplayEffectSpec &Spec, float Before, float Amount, float Applied, bool bDirectHealth);
+    void ReceiveDamage(const FMythicDamageInput &Input, float RawDamage);
+    void ReportDamage(const FMythicDamageInput &Input, float Before, float Amount, float Applied, bool bDirectHealth);
     void SettleDamage(FGameplayEventData &Event, float HealthBeforeDamage, float DamageDone, float AppliedHealthDamage,
-                      bool bDirectHealth, const FGameplayEffectSpec *Spec);
+                      bool bDirectHealth, const FMythicDamageInput *Input);
 
     bool bOutOfHealth = false;
 

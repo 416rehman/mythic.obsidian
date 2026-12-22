@@ -109,13 +109,6 @@ bool FMythicVitalEffect::Deliver(UMythicAbilitySystemComponent *System, UMythicL
     FGameplayCueParameters Params(Context);
     Params.AggregatedSourceTags = MoveTemp(Event.InstigatorTags);
     Params.AggregatedTargetTags = MoveTemp(Event.TargetTags);
-    Params.GameplayEffectLevel = static_cast<int32>(Level);
-    Params.AbilityLevel = Context.GetAbilityLevel();
-    Params.bGameplayEffectActive = true;
-    for (auto Cue : Definition->GameplayCues) {
-        Params.RawMagnitude = Cue.MagnitudeAttribute == Definition->Modifiers[0].Attribute ? Amount : 0.f;
-        Params.NormalizedMagnitude = Cue.NormalizeLevel(Level);
-        for (const auto Tag : Cue.GameplayCueTags) System->ExecuteGameplayCueMulticast(Tag, Params);
-    }
+    System->ExecuteEffectCues(*Definition, Params, Level, Definition->Modifiers[0].Attribute, Amount);
     return true;
 }

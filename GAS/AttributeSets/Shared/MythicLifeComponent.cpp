@@ -878,11 +878,11 @@ namespace {
 constexpr float LethalHitContactToleranceCm = 25.f;
 }
 
-void UMythicLifeComponent::CaptureLethalKillContext(const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude, float OldValue,
+void UMythicLifeComponent::CaptureLethalKillContext(const FMythicDamageInput *Input, float DamageMagnitude, float OldValue,
     bool bCanTransferImpact) {
     ResetLethalCause();
-    if (!DamageEffectSpec) return;
-    const FGameplayEffectContextHandle ContextHandle = DamageEffectSpec->GetContext();
+    if (!Input) return;
+    const auto &ContextHandle = Input->Context;
     const auto *MythicCtx = FMythicGameplayEffectContext::ExtractEffectContext(ContextHandle);
     if (MythicCtx) {
         const auto &Paid = MythicCtx->ResolvedDamage;
@@ -900,7 +900,7 @@ void UMythicLifeComponent::CaptureLethalKillContext(const FGameplayEffectSpec *D
 
     const AActor *Victim = GetOwner();
     if (!bCanTransferImpact || !Victim || !AbilitySystemComponent || UMythicCombatRelationshipLibrary::IsPlayerPawn(Victim)
-        || DamageEffectSpec->GetPeriod() > 0.f
+        || Input->Period > 0.f
         || (MythicCtx && MythicCtx->DamageOrigin == GAS_HIT_PERIODIC)) {
         return;
     }

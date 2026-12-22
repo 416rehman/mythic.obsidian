@@ -165,6 +165,9 @@ public:
     /** Executes a transient gameplay cue on every client through the authoritative unreliable multicast path. */
     UFUNCTION(BlueprintCallable, Category = "GameplayCue")
     void ExecuteGameplayCueMulticast(FGameplayTag CueTag, const FGameplayCueParameters &CueParams);
+    void ExecuteEffectCues(const UGameplayEffect &Definition, FGameplayCueParameters &Params, float Level,
+        const FGameplayAttribute &Modified = {}, float Amount = 0.f);
+
     /** Native authority-only cosmetic publication; ordered create/cancel for a finite pose lease. */
     void PublishAbilityPoseRemnant(const FMythicAbilityPoseRemnantEvent& Event,bool bCancel);
 

@@ -7,6 +7,7 @@
 #include "MythicDamageApplication.generated.h"
 
 struct FMythicDamageOriginRules;
+struct FMythicGameplayEffectContext;
 namespace MythicMassCombat { struct FAttack; struct FReceipt; }
 struct FGameplayAttribute;
 
@@ -15,6 +16,20 @@ struct FMythicDamagePayment {
     float Total = 0.f;
     float Shield = 0.f;
     float Health() const { return Total - Shield; }
+};
+
+/** A synchronous view of a hit. Mass and engine effects supply the same facts to health and death. */
+struct FMythicDamageInput {
+    FGameplayEffectContextHandle Context;
+    const FGameplayTagContainer &SourceTags;
+    const FGameplayTagContainer &TargetTags;
+    const UGameplayEffect *Definition;
+    float Period = 0.f;
+
+    static FMythicDamageInput From(const FGameplayEffectSpec &Spec) {
+        return {Spec.GetContext(), *Spec.CapturedSourceTags.GetAggregatedTags(), *Spec.CapturedTargetTags.GetAggregatedTags(),
+            Spec.Def.Get(), Spec.GetPeriod()};
+    }
 };
 
 struct FMythicStrikeStats {
@@ -112,6 +127,11 @@ protected:
     virtual void Execute_Implementation(const FGameplayEffectCustomExecutionParameters& ExecutionParams, FGameplayEffectCustomExecutionOutput& OutExecutionOutput) const override;
 
 private:
+    static bool DeliverDamage(UAbilitySystemComponent &Target, const FMythicDamageInput &Input, float Shield,
+        const FMythicDamagePayment &Payment, TFunctionRef<bool()> StillAllowed);
+    static bool ExecuteMassStrike(UAbilitySystemComponent &Target, const FMythicDamageInput &Input,
+        FMythicGameplayEffectContext &Context, const FGameplayEffectCustomExecutionParameters *Params,
+        FGameplayEffectCustomExecutionOutput *Output);
     TArray<FGameplayEffectAttributeCaptureDefinition> IncreasedComposeCaptures;
     TArray<FGameplayEffectAttributeCaptureDefinition> MoreComposeCaptures;
 };

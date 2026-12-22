@@ -377,6 +377,7 @@ protected:
 
     friend class UMythicPlayerRegistrySubsystem;
     friend class FMythicVitalSchedule;
+    friend class UMythicDamageApplication;
     void CancelVitalEffects(bool bIncludeDamage = true);
     FMythicStrainSample DetachedStrain;
     FMythicStrainSample &EditStrain();
@@ -480,7 +481,7 @@ protected:
     friend class FMythicClientBoundedAttributeTest;
 #endif
     void ResetKillContextCapture();
-    void CaptureLethalKillContext(const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude, float OldValue, bool bCanTransferImpact);
+    void CaptureLethalKillContext(const FMythicDamageInput *Input, float DamageMagnitude, float OldValue, bool bCanTransferImpact);
     FMythicLethalBodyImpact LethalBodyImpact;
     int32 StrikesTaken = 0;
     MythicCombat::FStrikeReceipt LastStrike;
