@@ -177,7 +177,7 @@ public:
     }
 };
 
-/** The shape of GE_Rune_Guard_MaxShield: SetByCaller.Duration long, MaxShield += SetByCaller.Generic. Test-only. */
+/** Changes maximum shield independently of any ward, for capacity and payment tests. */
 UCLASS(NotBlueprintable, Hidden)
 class UMythicRuneTestGuardMaxShieldEffect : public UGameplayEffect {
     GENERATED_BODY()

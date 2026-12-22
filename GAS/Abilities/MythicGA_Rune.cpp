@@ -613,7 +613,7 @@ void UMythicGA_Rune::BeginRuneGuard(float ShieldAmount, float DurationSeconds) {
     auto *ASC = WearerSystem.Get();
     if (!bRuneBound || !ASC || !IsRuneAuthority()) return;
     if (IsRuneGuardActive()) FinishRuneGuard(false, false);
-    OwnedGuardHandle = ASC->GrantOwnedShield(this, FGuid::NewGuid(), TEXT("RuneGuard"), ShieldAmount, DurationSeconds);
+    OwnedGuardHandle = ASC->GrantOwnedShield(ASC->GetAvatarActor(), FGuid::NewGuid(), TEXT("RuneGuard"), ShieldAmount, DurationSeconds);
     if (!IsRuneGuardActive()) return;
     OwnedGuardAbsorbedListener = ASC->OnOwnedShieldAbsorbed.AddWeakLambda(this,
         [this](FGuid Handle, float Amount, const FGameplayEffectContextHandle &) {

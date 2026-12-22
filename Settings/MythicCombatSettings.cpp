@@ -138,8 +138,6 @@ UMythicCombatSettings::UMythicCombatSettings() {
     RuneFlashSeconds = 1.0f;
     RuneWhiffFlashSeconds = 0.5f;
     FeatherfallCalloutFraction = 0.5f;
-    RuneGuardMaxShieldEffect = TSoftClassPtr<UGameplayEffect>(
-        FSoftObjectPath(TEXT("/Game/Mythic/GAS/Effects/Runes/GE_Rune_Guard_MaxShield.GE_Rune_Guard_MaxShield_C")));
 
     ArmorWearPerHit = 1;
     WeaponWearPerHit = 1;

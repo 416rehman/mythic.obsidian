@@ -841,7 +841,7 @@ FMythicAbilityHealResult UMythicGA_AbilityWindow::ApplyAbilityHeal(AActor* Targe
 FGuid UMythicGA_AbilityWindow::GrantOwnedShield(AActor* Target,FName Key,float Amount,float ShieldDuration) {
     if (!IsWindowAuthority() || !IsValidAbilityTarget(Target,true,false)) return {};
     auto* ASC=Cast<UMythicAbilitySystemComponent>(AbilityASC(Target)); if (!ASC) return {};
-    const FGuid Handle=ASC->GrantOwnedShield(this,ActivationId,Key,Amount,ShieldDuration);
+    const FGuid Handle=ASC->GrantOwnedShield(GetWindowAvatar(), ActivationId, Key, Amount, ShieldDuration);
     if (Handle.IsValid()) {
         Shields.Add({ASC,Handle});
         if (!ShieldListeners.Contains(ASC)) ShieldListeners.Add(ASC,ASC->OnOwnedShieldAbsorbed.AddUObject(this,&ThisClass::HandleShieldAbsorption));

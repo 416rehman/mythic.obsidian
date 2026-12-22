@@ -85,9 +85,7 @@ void UMythicAbilitySystemComponent::ReadyForReplication() {
 
 void UMythicAbilitySystemComponent::InitAbilityActorInfo(AActor *InOwnerActor, AActor *InAvatarActor) {
     if (GetAvatarActor() && GetAvatarActor() != InAvatarActor) {
-        TArray<FGuid> Handles;
-        for (const auto& Shield : OwnedShields) Handles.Add(Shield.Handle);
-        for (FGuid Handle : Handles) RemoveOwnedShield(Handle);
+        ClearOwnedShields();
     }
     Super::InitAbilityActorInfo(InOwnerActor, InAvatarActor);
 

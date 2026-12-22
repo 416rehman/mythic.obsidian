@@ -4,6 +4,7 @@
 #include "Abilities/MythicGameplayAbility.h"
 #include "AttributeSets/MythicAttributeSet.h"
 #include "MassAbilityResourceSample.h"
+#include "MassAbilities/Participant.h"
 #include "Templates/PimplPtr.h"
 #include "Misc/Timespan.h"
 #include "Abilities/MythicAbilityWindowTypes.h"
@@ -11,6 +12,7 @@
 #include "Cues/MythicAbilityPoseRemnant.h"
 #include "MythicAbilitySystemComponent.generated.h"
 
+namespace MythicMassCombat { class FShieldGrants; }
 class AGameStateBase;
 class UMythicInventoryComponent;
 class UWorld;
@@ -57,7 +59,7 @@ public:
     FSimpleMulticastDelegate OnVitalRateChanged;
     int32 AddAbilityGameplayCue(FGameplayTag Tag,const FGameplayCueParameters& Parameters);
     bool RemoveAbilityGameplayCue(int32 ReplicationId);
-    FGuid GrantOwnedShield(UObject* Source, FGuid ActivationId, FName LocalKey, float Amount, float Duration);
+    FGuid GrantOwnedShield(const AActor *Source, FGuid ActivationId, FName LocalKey, float Amount, float Duration);
     bool RemoveOwnedShield(FGuid Handle);
     float GetOwnedShieldRemaining(FGuid Handle) const;
     float GetTotalOwnedShield() const;
@@ -247,23 +249,15 @@ private:
     void ProcessStatusPulses();
     void OnPulseRemoved(const FGameplayEffectRemovalInfo &Info, FActiveGameplayEffectHandle Handle);
 
-protected:
-    struct FOwnedShield {
-        FGuid Handle;
-        TWeakObjectPtr<UObject> Source;
-        FGuid ActivationId;
-        FName LocalKey;
-        float Remaining = 0;
-        double Expiry = 0.;
-        FActiveGameplayEffectHandle MaximumEffect;
-    };
-    TArray<FOwnedShield> OwnedShields;
-    FTimerHandle OwnedShieldTimer;
+private:
+    TWeakPtr<MythicMassCombat::FShieldGrants> ShieldGrants;
+    UE::MassAbilities::FParticipant ShieldTarget;
     friend class UMythicAttributeSet_Defense;
     void SettleShieldLoss(float Before, float After, const FGameplayEffectContextHandle &Context);
-    void ScheduleShieldExpiry();
-    void ExpireOwnedShields();
-    bool RemoveOwnedShieldInternal(FGuid Handle,bool bMaximumAlreadyRemoved);
+    float ExtraShieldCapacity() const;
+    void RefreshShieldCapacity();
+    void OnShieldRemoved(FGuid Id, float Remaining);
+    void ClearOwnedShields();
 
 protected:
     virtual void OnGiveAbility(FGameplayAbilitySpec& AbilitySpec) override;

@@ -2,6 +2,7 @@
 
 #include "GAS/Combat/MythicAttackActions.h"
 
+namespace MythicMassCombat { class FShieldGrants; }
 class AMythicCharacter_Player;
 class UMythicGA_AbilityWindow;
 class UMythicGA_Rune;
@@ -31,6 +32,7 @@ class FMythicSkillActions {
     TMap<TWeakObjectPtr<UAnimMontage>, bool> ToolMontages;
     UE::MassAbilities::FTimeline Expirations;
     TMap<UE::MassAbilities::FEffectHandle, TWeakObjectPtr<UMythicGA_Rune>> Runes;
+    TSharedPtr<MythicMassCombat::FShieldGrants> Shields;
     bool bDraining = false;
 
     int32 Define(const UMythicGA_AbilityWindow &Window);
@@ -45,6 +47,7 @@ class FMythicSkillActions {
 public:
     FMythicSkillActions();
     void Defer(FSimpleDelegate Callback) { Deferred.Add(MoveTemp(Callback)); }
+    TSharedPtr<MythicMassCombat::FShieldGrants> ShieldGrants(const UWorld &World, float Duration);
     void Advance(const UWorld &World);
     void AfterMovement();
     UAnimMontage *SwingMontage(const UAttackFragment &Attack);

@@ -685,11 +685,6 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Runes", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float FeatherfallCalloutFraction;
 
-    /** Capacity added by a temporary shield, in points. The grant supplies the amount and owns the expiry.
-     * The effect must raise MaxShield before the new points arrive. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Runes")
-    TSoftClassPtr<UGameplayEffect> RuneGuardMaxShieldEffect;
-
     /** Instant MythicFixedDamage effect for rune self-damage. The rune supplies a positive amount in health points. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Health Costs")
     TSoftClassPtr<UGameplayEffect> RuneSelfDamageEffect;

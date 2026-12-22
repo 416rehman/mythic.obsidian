@@ -1,6 +1,7 @@
 #include "Misc/AutomationTest.h"
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Tests/GAS/MythicModifierTrial.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -49,68 +50,103 @@ UGameplayEffect* AttributeEffect(FGameplayAttribute Attribute,float Amount,EGame
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityOwnedShieldSeparationTest,"Mythic.Combat.Abilities.OwnedShieldSeparation",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
 bool FAbilityOwnedShieldSeparationTest::RunTest(const FString&) {
-    FAbilityCombatFixture F;
-    for (const float Damage:{0.0f,35.0f}) {
-        auto* ASC=F.Combatant(); auto* Source=ASC->GetAvatarActor();
-        const FGuid Activation=FGuid::NewGuid();
-        const FGuid A=ASC->GrantOwnedShield(Source,Activation,TEXT("Bell"),40,6);
-        const auto BeforeB=ASC->GetActiveEffects(FGameplayEffectQuery());
-        const FGuid B=ASC->GrantOwnedShield(Source,Activation,TEXT("Rune"),30,10);
-        TestTrue(TEXT("both source contributions are granted"),A.IsValid() && B.IsValid());
-        FActiveGameplayEffectHandle MaximumB;
-        for (auto Handle:ASC->GetActiveEffects(FGameplayEffectQuery())) if (!BeforeB.Contains(Handle)) MaximumB=Handle;
-        if (!TestTrue(TEXT("second contribution has its own maximum effect"),MaximumB.IsValid())) return false;
-        if (Damage>0) {
-            auto Context = ASC->MakeEffectContext();
-            FMythicGameplayEffectContext::ExtractEffectContext(Context)->SetShieldAbsorbed(Damage);
-            UMythicAttributeSet_Defense::SeedShield(*ASC, 70 - Damage, Context);
+    const auto Exercise = [](FAutomationTestBase &Test, MythicEffectStudy::FCohort &Group,
+                             const UMythicItemizationDataRegistrySubsystem &) {
+        auto &F = Group.Fixture;
+        for (const float Damage:{0.0f,35.0f}) {
+            auto* ASC=F.Combatant(); auto* Source=ASC->GetAvatarActor();
+            const FGuid Activation=FGuid::NewGuid();
+            const auto Before = ASC->GetActiveEffects(FGameplayEffectQuery());
+            const FGuid A=ASC->GrantOwnedShield(Source,Activation,TEXT("Bell"),40,6);
+            const FGuid B=ASC->GrantOwnedShield(Source,Activation,TEXT("Rune"),30,10);
+            Test.TestTrue(TEXT("both source contributions are granted"),A.IsValid() && B.IsValid());
+            Test.TestTrue(TEXT("neither grant allocates a GAS effect"), Before == ASC->GetActiveEffects(FGameplayEffectQuery()));
+            Test.TestEqual(TEXT("the permanent maximum is unchanged"), ASC->GetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute()), 0.f);
+            if (Damage>0) {
+                auto Context = ASC->MakeEffectContext();
+                FMythicGameplayEffectContext::ExtractEffectContext(Context)->SetShieldAbsorbed(Damage);
+                UMythicAttributeSet_Defense::SeedShield(*ASC, 70 - Damage, Context);
+            }
+            Test.TestTrue(TEXT("the second source can withdraw independently"), ASC->RemoveOwnedShield(B));
+            Test.TestFalse(TEXT("a withdrawn grant cannot be paid twice"), ASC->RemoveOwnedShield(B));
+            Test.TestEqual(TEXT("external removal leaves the other source's exact residual"),ASC->GetOwnedShieldRemaining(A),40-Damage);
+            Test.TestEqual(TEXT("external removal does not subtract its cap loss twice"),ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(),40-Damage);
+            Test.TestEqual(TEXT("removed source has no residual"),ASC->GetOwnedShieldRemaining(B),0.0f);
+            ASC->GrantOwnedShield(Source,Activation,TEXT("Bell"),0,6);
+            Test.TestEqual(TEXT("a zero replacement removes this pulse's previous shield"),ASC->GetOwnedShieldRemaining(A),0.0f);
+            Test.TestEqual(TEXT("zero replacement leaves no owned shield"),ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(),0.0f);
         }
-        ASC->RemoveActiveGameplayEffect(MaximumB);
-        TestEqual(TEXT("external removal leaves the other source's exact residual"),ASC->GetOwnedShieldRemaining(A),40-Damage);
-        TestEqual(TEXT("external removal does not subtract its cap loss twice"),ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(),40-Damage);
-        TestEqual(TEXT("removed source has no residual"),ASC->GetOwnedShieldRemaining(B),0.0f);
-        ASC->GrantOwnedShield(Source,Activation,TEXT("Bell"),0,6);
-        TestEqual(TEXT("a zero replacement removes this pulse's previous shield"),ASC->GetOwnedShieldRemaining(A),0.0f);
-        TestEqual(TEXT("zero replacement leaves no owned shield"),ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(),0.0f);
-    }
-    auto* ASC=F.Combatant();
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(),1000);
-    UMythicAttributeSet_Defense::SeedShield(*ASC, 10);
-    ASC->ApplyGameplayEffectToSelf(AttributeEffect(UMythicAttributeSet_Defense::GetShieldChangeAttribute(), 2,
-        EGameplayEffectDurationType::Instant, EGameplayModOp::Multiplicitive), 1, ASC->MakeEffectContext());
-    TestEqual(TEXT("A multiplier scales the existing points once"), ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(), 20.f);
-    const auto Shield=ASC->GrantOwnedShield(ASC->GetAvatarActor(),FGuid::NewGuid(),TEXT("Dawn"),20,4);
-    TestEqual(TEXT("grant amounts use evaluated shield units"),ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(),40.0f);
-    ASC->RemoveOwnedShield(Shield);
-    TestEqual(TEXT("removal preserves the unrelated multiplied shield"),ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(),20.0f);
+        auto* ASC=F.Combatant();
+        ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(),1000);
+        UMythicAttributeSet_Defense::SeedShield(*ASC, 10);
+        ASC->ApplyGameplayEffectToSelf(AttributeEffect(UMythicAttributeSet_Defense::GetShieldChangeAttribute(), 2,
+            EGameplayEffectDurationType::Instant, EGameplayModOp::Multiplicitive), 1, ASC->MakeEffectContext());
+        Test.TestEqual(TEXT("A multiplier scales the existing points once"), ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(), 20.f);
+        const auto Shield=ASC->GrantOwnedShield(ASC->GetAvatarActor(),FGuid::NewGuid(),TEXT("Dawn"),20,4);
+        Test.TestEqual(TEXT("grant amounts use evaluated shield units"),ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(),40.0f);
+        ASC->RemoveOwnedShield(Shield);
+        Test.TestEqual(TEXT("removal preserves the unrelated multiplied shield"),ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(),20.0f);
+
+        const auto Maximum = UMythicAttributeSet_Defense::GetMaxShieldAttribute();
+        const auto Penalty = ASC->ApplyGameplayEffectToSelf(AttributeEffect(Maximum, -1050.f, EGameplayEffectDurationType::Infinite),
+            1.f, ASC->MakeEffectContext());
+        const FGuid Partial = ASC->GrantOwnedShield(ASC->GetAvatarActor(), FGuid::NewGuid(), TEXT("Dawn"), 100.f, 4.f);
+        Test.TestEqual(TEXT("a negative modifier leaves room for half the grant"), ASC->GetOwnedShieldRemaining(Partial), 50.f);
+        ASC->RemoveActiveGameplayEffect(Penalty);
+        Test.TestEqual(TEXT("recovering capacity does not refill the grant"), ASC->GetTotalOwnedShield(), 50.f);
+        Test.TestEqual(TEXT("the grant still contributes its full maximum"), ASC->GetNumericAttribute(Maximum), 1100.f);
+        ASC->RemoveOwnedShield(Partial);
+        Test.TestEqual(TEXT("the original maximum returns"), ASC->GetNumericAttribute(Maximum), 1000.f);
+        return true;
+    };
+    ADD_LATENT_AUTOMATION_COMMAND(MythicEffectStudy::FStatStudy(*this, Exercise));
     return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityShieldHitReceiptTest,"Mythic.Combat.Abilities.ShieldHitReceipt",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
 bool FAbilityShieldHitReceiptTest::RunTest(const FString&) {
-    FAbilityCombatFixture F; auto* Source=F.Combatant(); auto* Target=F.Combatant();
-    Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(),10);
-    const auto A=Target->GrantOwnedShield(Source->GetAvatarActor(),FGuid::NewGuid(),TEXT("Bell"),1000,6);
-    const auto B=Target->GrantOwnedShield(Target->GetAvatarActor(),FGuid::NewGuid(),TEXT("Rune"),1000,10);
-    int32 Receipts=0; float Absorbed=0;
-    Target->OnOwnedShieldAbsorbed.AddLambda([&](FGuid Id,float Amount,const FGameplayEffectContextHandle&) {
-        ++Receipts; Absorbed+=Amount;
-        TestEqual(TEXT("the earliest-expiring owner receives the absorption"),Id,A);
-        TestEqual(TEXT("health is settled before a shield reaction"),Target->GetSet<UMythicAttributeSet_Life>()->GetHealth(),100.0f);
-        Target->RemoveOwnedShield(A); // Reentrant expiry/conversion may mutate the ledger during publication.
-    });
-    auto* GE=NewObject<UGameplayEffect>(); GE->DurationPolicy=EGameplayEffectDurationType::Instant;
-    GE->Executions.AddDefaulted_GetRef().CalculationClass=UMythicDamageApplication::StaticClass();
-    auto Context=Source->MakeEffectContext();
-    FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin=GAS_HIT_DIRECTWEAPON;
-    Source->ApplyGameplayEffectToTarget(GE,Target,1,Context);
-    TestTrue(TEXT("a canonical hit produces an actual absorption receipt"),Absorbed>0);
-    TestEqual(TEXT("one hit publishes one source receipt"),Receipts,1);
-    TestEqual(TEXT("reentrant removal cannot spend another shield"),Target->GetOwnedShieldRemaining(B),1000.0f);
-    TestEqual(TEXT("the other shield stays intact"),Target->GetSet<UMythicAttributeSet_Defense>()->GetShield(),1000.0f);
-    Target->PublishOwnedShieldDamage(Context);
-    TestEqual(TEXT("the same context cannot publish its receipt twice"),Receipts,1);
-    Target->OnOwnedShieldAbsorbed.Clear();
+    const auto Exercise = [](FAutomationTestBase &Test, MythicEffectStudy::FCohort &Group,
+                             const UMythicItemizationDataRegistrySubsystem &) {
+        auto &F = Group.Fixture;
+        auto *Source = F.Combatant();
+        auto *Target = F.Combatant();
+        Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(),10);
+        const auto A=Target->GrantOwnedShield(Source->GetAvatarActor(),FGuid::NewGuid(),TEXT("Bell"),1000,6);
+        const auto B=Target->GrantOwnedShield(Target->GetAvatarActor(),FGuid::NewGuid(),TEXT("Rune"),1000,10);
+        int32 Receipts=0; float Absorbed=0;
+        Target->OnOwnedShieldAbsorbed.AddLambda([&](FGuid Id,float Amount,const FGameplayEffectContextHandle&) {
+            ++Receipts; Absorbed+=Amount;
+            Test.TestEqual(TEXT("the earliest-expiring owner receives the absorption"),Id,A);
+            Test.TestEqual(TEXT("health is settled before a shield reaction"),Target->GetSet<UMythicAttributeSet_Life>()->GetHealth(),100.0f);
+            Target->RemoveOwnedShield(A);
+        });
+        auto* GE=NewObject<UGameplayEffect>(); GE->DurationPolicy=EGameplayEffectDurationType::Instant;
+        GE->Executions.AddDefaulted_GetRef().CalculationClass=UMythicDamageApplication::StaticClass();
+        auto Context=Source->MakeEffectContext();
+        FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin=GAS_HIT_DIRECTWEAPON;
+        Source->ApplyGameplayEffectToTarget(GE,Target,1,Context);
+        Test.TestTrue(TEXT("a canonical hit produces an actual absorption receipt"),Absorbed>0);
+        Test.TestEqual(TEXT("one hit publishes one source receipt"),Receipts,1);
+        Test.TestEqual(TEXT("reentrant removal cannot spend another shield"),Target->GetOwnedShieldRemaining(B),1000.0f);
+        Test.TestEqual(TEXT("the other shield stays intact"),Target->GetSet<UMythicAttributeSet_Defense>()->GetShield(),1000.0f);
+        Target->PublishOwnedShieldDamage(Context);
+        Test.TestEqual(TEXT("the same context cannot publish its receipt twice"),Receipts,1);
+        Target->OnOwnedShieldAbsorbed.Clear();
+
+        int32 Withdrawn = 0;
+        Target->OnOwnedShieldRemoved.AddLambda([&](FGuid Id) {
+            ++Withdrawn;
+            Test.TestEqual(TEXT("only the second grant remains at avatar change"), Id, B);
+            const auto Retry = Target->GrantOwnedShield(Source->GetAvatarActor(), FGuid::NewGuid(), TEXT("Bell"), 1.f, 1.f);
+            Test.TestFalse(TEXT("a callback cannot put a new shield on the departing avatar"), Retry.IsValid());
+        });
+        Target->InitAbilityActorInfo(Target->GetOwner(), nullptr);
+        Target->OnOwnedShieldRemoved.Clear();
+        Test.TestEqual(TEXT("avatar change withdrew the remaining grant once"), Withdrawn, 1);
+        Test.TestEqual(TEXT("no shield passes to the next avatar"), Target->GetTotalOwnedShield(), 0.f);
+        return true;
+    };
+    ADD_LATENT_AUTOMATION_COMMAND(MythicEffectStudy::FStatStudy(*this, Exercise));
     return true;
 }
 

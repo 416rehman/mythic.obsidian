@@ -8,6 +8,9 @@
 #include "GAS/Abilities/MythicGA_Rune.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicMassCombat.h"
+#include "GAS/Combat/MythicShieldGrants.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "Stats/MythicStatDefinition.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
@@ -196,6 +199,22 @@ void FMythicSkillActions::Stop(UMythicGA_Rune &Rune) {
     Rune.Expiry = {};
 }
 
+TSharedPtr<MythicMassCombat::FShieldGrants> FMythicSkillActions::ShieldGrants(const UWorld &World, float Duration) {
+    if (!Shields) {
+        const auto *Game = World.GetGameInstance();
+        const auto *Registry = Game ? Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>() : nullptr;
+        if (!Registry) return {};
+        const auto Maximum = UMythicAttributeSet_Defense::GetMaxShieldAttribute();
+        const auto *Balance = Registry->GetStatRegistry().FindBalance(Maximum);
+        const auto *Capacity = Registry->FindStat(Maximum);
+        auto Grants = MakeShared<MythicMassCombat::FShieldGrants>();
+        if (!Balance || !Capacity || !Grants->Compile(Balance->StatTag, Capacity->StatTag, Duration)) return {};
+        Shields = MoveTemp(Grants);
+    }
+    Shields->Advance(PlayTime(World));
+    return Shields;
+}
+
 void FMythicSkillActions::Advance(const UWorld &World) {
     if (!Deferred.IsEmpty()) {
         // A callback may queue another payment. That payment belongs to the next step.
@@ -204,6 +223,7 @@ void FMythicSkillActions::Advance(const UWorld &World) {
         Ready.Reset();
     }
     const auto Through = PlayTime(World);
+    if (Shields) Shields->Advance(Through);
     UE::MassAbilities::FDue Due;
     while (Expirations.PopDue(Through, Due)) {
         TWeakObjectPtr<UMythicGA_Rune> Listener;

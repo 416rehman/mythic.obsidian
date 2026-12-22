@@ -118,6 +118,7 @@ void UMythicAbilitySystemComponent::StartVitalRates(UMythicLifeComponent &Owner)
 
 void UMythicAbilitySystemComponent::StopVitalRates(const UMythicLifeComponent &Owner) {
     if (VitalOwner.Get() != &Owner) return;
+    ClearOwnedShields();
     auto *Bound = VitalOwner.Get();
     BoundStats.Reset();
     for (UAttributeSet *Base : GetSpawnedAttributes()) {

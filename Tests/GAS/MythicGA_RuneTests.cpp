@@ -40,6 +40,7 @@
 #include "Tests/Combat/MythicTestEffects.h"
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+#include "Tests/GAS/MythicModifierTrial.h"
 #include "System/MythicAssetManager.h"
 #include "GAS/Abilities/MythicSkillActions.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -361,95 +362,78 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneGuardTest::RunTest(const FString &Parameters) {
-    FMythicRuneAbilityTestFixture Fixture;
-    const bool bReady = BuildRuneAbilityTestWorld(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
+    const auto Exercise = [](FAutomationTestBase &Test, MythicEffectStudy::FCohort &Group,
+                             const UMythicItemizationDataRegistrySubsystem &) {
+        auto &Fixture = Group.Fixture;
+        AMythicDamageTestPlayer *Guarded = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
+        AMythicDamageTestPlayer *Reversed = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
+        if (!Test.TestNotNull(TEXT("the guarded pawn spawned"), Guarded) || !Test.TestNotNull(TEXT("the reversed-order pawn spawned"), Reversed)) {
+            return false;
         }
+        for (AMythicDamageTestPlayer *Pawn : {Guarded, Reversed}) {
+            Pawn->AbilitySystem->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 100.0f);
+            UMythicAttributeSet_Defense::SeedShield(*Pawn->AbilitySystem, 50.0f);
+        }
+        UMythicAbilitySystemComponent *ASC = Guarded->AbilitySystem;
+        if (!Test.TestEqual(TEXT("the guarded pawn starts with a 50 of 100 shield"), RuneAbilityTestShield(ASC), 50.0f)) {
+            return false;
+        }
+
+        UMythicRuneTestSeamAbility *Rune = UMythicRuneTestSeamAbility::Equip(ASC);
+        if (!Test.TestNotNull(TEXT("the rune is worn"), Rune)) {
+            return false;
+        }
+        Test.TestFalse(TEXT("a fresh rune holds no guard"), Rune->IsRuneGuardActive());
+
+        Rune->BeginRuneGuard(1000.0f, 1.0f);
+        Test.TestTrue(TEXT("the guard is active"), Rune->IsRuneGuardActive());
+        Test.TestEqual(TEXT("MaxShield rose by the guard"), RuneAbilityTestMaxShield(ASC), 1100.0f);
+        Test.TestEqual(TEXT("Shield rose by the whole guard on top of what it had"), RuneAbilityTestShield(ASC), 1050.0f);
+
+        UMythicAttributeSet_Defense::SeedShield(*Reversed->AbilitySystem, 1050.f);
+        ApplyRuneAbilityTestGuardEffect(Reversed->AbilitySystem, UMythicRuneTestGuardMaxShieldEffect::StaticClass(), 1000.0f, 1.0f);
+        Test.TestEqual(TEXT("A late capacity increase leaves the old limit in place"), RuneAbilityTestShield(Reversed->AbilitySystem), 100.f);
+
+        UMythicAbilitySystemComponent *Attacker = Reversed->AbilitySystem;
+        Attacker->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Reversed));
+        Attacker->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 200.0f);
+        FGameplayEffectContextHandle HitContext = Attacker->MakeEffectContext();
+        FMythicGameplayEffectContext::ExtractEffectContext(HitContext)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
+        const FGameplayEffectSpecHandle Attack = Attacker->MakeOutgoingSpec(UMythicGE_WeaponDamageApplication::StaticClass(), 1.0f, HitContext);
+        if (!Test.TestTrue(TEXT("the attacking pawn can create a weapon damage effect"), Attack.IsValid())) {
+            return false;
+        }
+        Attacker->ApplyGameplayEffectSpecToTarget(*Attack.Data, ASC);
+        Test.TestTrue(TEXT("the guard absorbed the hit"), RuneAbilityTestShield(ASC) < 1050.0f);
+
+        Rune->EndRuneGuard();
+        Test.TestFalse(TEXT("EndRuneGuard clears the guard"), Rune->IsRuneGuardActive());
+        Test.TestEqual(TEXT("the rune heard the guard end once"), Rune->GuardEndedCount, 1);
+        Test.TestEqual(TEXT("MaxShield is back to its own"), RuneAbilityTestMaxShield(ASC), 100.0f);
+        Test.TestEqual(TEXT("Shield is back to what the owner had before the guard"), RuneAbilityTestShield(ASC), 50.0f);
+
+        Rune->EndRuneGuard();
+        Test.TestEqual(TEXT("ending a guard that is not there says nothing"), Rune->GuardEndedCount, 1);
+
+        Rune->BeginRuneGuard(1000.0f, 1.0f);
+        Test.TestTrue(TEXT("a second guard starts"), Rune->IsRuneGuardActive());
+        AdvanceRuneAbilityTestWorld(Fixture.World, 0.4f);
+        Test.TestTrue(TEXT("the guard holds inside its duration"), Rune->IsRuneGuardActive());
+        AdvanceRuneAbilityTestWorld(Fixture.World, 1.0f);
+        Test.TestFalse(TEXT("the guard ended when its duration ran out"), Rune->IsRuneGuardActive());
+        Test.TestEqual(TEXT("the rune heard the expiry"), Rune->GuardEndedCount, 2);
+        Test.TestEqual(TEXT("expiry handed MaxShield back"), RuneAbilityTestMaxShield(ASC), 100.0f);
+        Test.TestEqual(TEXT("expiry handed the pre-guard Shield back"), RuneAbilityTestShield(ASC), 50.0f);
+
+        Rune->BeginRuneGuard(1000.0f, 5.0f);
+        Rune->Detach();
+        Test.TestEqual(TEXT("unequip restores MaxShield"), RuneAbilityTestMaxShield(ASC), 100.0f);
+        Test.TestEqual(TEXT("unequip restores the pre-guard Shield"), RuneAbilityTestShield(ASC), 50.0f);
+        Test.TestEqual(TEXT("and raises no guard-ended event"), Rune->GuardEndedCount, 2);
+
+        return true;
     };
-    if (!bReady) {
-        return false;
-    }
-
-    UMythicCombatSettings *Settings = GetMutableDefault<UMythicCombatSettings>();
-    TGuardValue<TSoftClassPtr<UGameplayEffect>> MaxShieldEffect(Settings->RuneGuardMaxShieldEffect,
-                                                                TSoftClassPtr<UGameplayEffect>(UMythicRuneTestGuardMaxShieldEffect::StaticClass()));
-
-    AMythicDamageTestPlayer *Guarded = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
-    AMythicDamageTestPlayer *Reversed = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
-    if (!TestNotNull(TEXT("the guarded pawn spawned"), Guarded) || !TestNotNull(TEXT("the reversed-order pawn spawned"), Reversed)) {
-        return false;
-    }
-    for (AMythicDamageTestPlayer *Pawn : {Guarded, Reversed}) {
-        Pawn->AbilitySystem->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 100.0f);
-        UMythicAttributeSet_Defense::SeedShield(*Pawn->AbilitySystem, 50.0f);
-    }
-    UMythicAbilitySystemComponent *ASC = Guarded->AbilitySystem;
-    if (!TestEqual(TEXT("the guarded pawn starts with a 50 of 100 shield"), RuneAbilityTestShield(ASC), 50.0f)) {
-        return false;
-    }
-
-    UMythicRuneTestSeamAbility *Rune = UMythicRuneTestSeamAbility::Equip(ASC);
-    if (!TestNotNull(TEXT("the rune is worn"), Rune)) {
-        return false;
-    }
-    TestFalse(TEXT("a fresh rune holds no guard"), Rune->IsRuneGuardActive());
-
-    // A guard ten times the ceiling: only the ceiling rising first lets the whole add land.
-    Rune->BeginRuneGuard(1000.0f, 1.0f);
-    TestTrue(TEXT("the guard is active"), Rune->IsRuneGuardActive());
-    TestEqual(TEXT("MaxShield rose by the guard"), RuneAbilityTestMaxShield(ASC), 1100.0f);
-    TestEqual(TEXT("Shield rose by the whole guard on top of what it had"), RuneAbilityTestShield(ASC), 1050.0f);
-
-    // Granting points first would discard everything above the old maximum.
-    UMythicAttributeSet_Defense::SeedShield(*Reversed->AbilitySystem, 1050.f);
-    ApplyRuneAbilityTestGuardEffect(Reversed->AbilitySystem, UMythicRuneTestGuardMaxShieldEffect::StaticClass(), 1000.0f, 1.0f);
-    TestEqual(TEXT("A late capacity increase leaves the old limit in place"), RuneAbilityTestShield(Reversed->AbilitySystem), 100.f);
-
-    // A hit the guard absorbed must not come out of the Shield the owner had before it.
-    UMythicAbilitySystemComponent *Attacker = Reversed->AbilitySystem;
-    Attacker->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Reversed));
-    Attacker->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 200.0f);
-    FGameplayEffectContextHandle HitContext = Attacker->MakeEffectContext();
-    FMythicGameplayEffectContext::ExtractEffectContext(HitContext)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
-    const FGameplayEffectSpecHandle Attack = Attacker->MakeOutgoingSpec(UMythicGE_WeaponDamageApplication::StaticClass(), 1.0f, HitContext);
-    if (!TestTrue(TEXT("the attacking pawn can create a weapon damage effect"), Attack.IsValid())) {
-        return false;
-    }
-    Attacker->ApplyGameplayEffectSpecToTarget(*Attack.Data, ASC);
-    TestTrue(TEXT("the guard absorbed the hit"), RuneAbilityTestShield(ASC) < 1050.0f);
-
-    Rune->EndRuneGuard();
-    TestFalse(TEXT("EndRuneGuard clears the guard"), Rune->IsRuneGuardActive());
-    TestEqual(TEXT("the rune heard the guard end once"), Rune->GuardEndedCount, 1);
-    TestEqual(TEXT("MaxShield is back to its own"), RuneAbilityTestMaxShield(ASC), 100.0f);
-    TestEqual(TEXT("Shield is back to what the owner had before the guard"), RuneAbilityTestShield(ASC), 50.0f);
-
-    // A second EndRuneGuard has nothing to end.
-    Rune->EndRuneGuard();
-    TestEqual(TEXT("ending a guard that is not there says nothing"), Rune->GuardEndedCount, 1);
-
-    // Expiry ends the guard the same way, from the effect's own clock.
-    Rune->BeginRuneGuard(1000.0f, 1.0f);
-    TestTrue(TEXT("a second guard starts"), Rune->IsRuneGuardActive());
-    AdvanceRuneAbilityTestWorld(Fixture.World, 0.4f);
-    TestTrue(TEXT("the guard holds inside its duration"), Rune->IsRuneGuardActive());
-    AdvanceRuneAbilityTestWorld(Fixture.World, 1.0f);
-    TestFalse(TEXT("the guard ended when its duration ran out"), Rune->IsRuneGuardActive());
-    TestEqual(TEXT("the rune heard the expiry"), Rune->GuardEndedCount, 2);
-    TestEqual(TEXT("expiry handed MaxShield back"), RuneAbilityTestMaxShield(ASC), 100.0f);
-    TestEqual(TEXT("expiry handed the pre-guard Shield back"), RuneAbilityTestShield(ASC), 50.0f);
-
-    // Unsocketing with a guard up hands the Shield back without a word: the rune has already been told it is leaving.
-    Rune->BeginRuneGuard(1000.0f, 5.0f);
-    Rune->Detach();
-    TestEqual(TEXT("unequip restores MaxShield"), RuneAbilityTestMaxShield(ASC), 100.0f);
-    TestEqual(TEXT("unequip restores the pre-guard Shield"), RuneAbilityTestShield(ASC), 50.0f);
-    TestEqual(TEXT("and raises no guard-ended event"), Rune->GuardEndedCount, 2);
-
-    AddInfo(FString::Printf(TEXT("guards begun: 3, ended by verb: 1, by expiry: 1, by unequip: 1; reversed-order shield %.0f"),
-                            RuneAbilityTestShield(Reversed->AbilitySystem)));
+    ADD_LATENT_AUTOMATION_COMMAND(MythicEffectStudy::FStatStudy(*this, Exercise));
     return true;
 }
 
@@ -831,46 +815,49 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRuneGuardDebtTest, "Mythic.GAS.Rune.Guar
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneGuardDebtTest::RunTest(const FString &) {
-    FMythicRuneAbilityTestFixture Fixture;
-    ON_SCOPE_EXIT { if (Fixture.GameInstance) DestroyOwnedAbilityTestWorld(Fixture.GameInstance); };
-    if (!BuildRuneAbilityTestWorld(*this, Fixture)) return false;
-    auto *Ember = FindRuneAbilityTestDefinition(TEXT("Rune_LastEmber"));
-    auto *Player = RuneWearer(*Fixture.World, {Ember});
-    if (!Player) return false;
-    auto *Avatar = InitializeAbilityTestAvatar(Player);
-    if (!Avatar || !InitializeLandingWorld(Fixture.World)) return false;
-    auto *System = Player->GetMythicAbilitySystemComponent();
-    System->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 1000.f);
-    UMythicAttributeSet_Life::SeedHealth(*System, 100.f);
-    System->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 0.f);
-    UMythicAttributeSet_Defense::SeedShield(*System, 0.f);
-    auto *Runes = Player->GetRuneComponent();
-    Runes->ServerEquipRune(0, Ember);
-    auto *Rune = Runes->GetActiveRune(0);
-    if (!TestNotNull(TEXT("Last Ember is worn"), Rune)) return false;
-    ApplyRuneAbilityTestDamage(System, 1.f);
-    if (!TestTrue(TEXT("A wound at low health lights Last Ember"), Rune->IsRuneGuardActive())) return false;
+    const auto Exercise = [](FAutomationTestBase &Test, MythicEffectStudy::FCohort &Group,
+                             const UMythicItemizationDataRegistrySubsystem &) {
+        auto &Fixture = Group.Fixture;
+        auto *Ember = FindRuneAbilityTestDefinition(TEXT("Rune_LastEmber"));
+        auto *Player = RuneWearer(*Fixture.World, {Ember});
+        if (!Player) return false;
+        auto *Avatar = InitializeAbilityTestAvatar(Player);
+        if (!Avatar || !InitializeLandingWorld(Fixture.World)) return false;
+        auto *System = Player->GetMythicAbilitySystemComponent();
+        System->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 1000.f);
+        UMythicAttributeSet_Life::SeedHealth(*System, 100.f);
+        System->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 0.f);
+        UMythicAttributeSet_Defense::SeedShield(*System, 0.f);
+        auto *Runes = Player->GetRuneComponent();
+        Runes->ServerEquipRune(0, Ember);
+        auto *Rune = Runes->GetActiveRune(0);
+        if (!Test.TestNotNull(TEXT("Last Ember is worn"), Rune)) return false;
+        ApplyRuneAbilityTestDamage(System, 1.f);
+        if (!Test.TestTrue(TEXT("A wound at low health lights Last Ember"), Rune->IsRuneGuardActive())) return false;
 
-    const float Protected = RuneAbilityTestShield(System);
-    const float Before = RuneAbilityTestHealthOf(System);
-    Rune->DealRuneSelfDamage(2.f, {});
-    TestEqual(TEXT("A direct health cost is paid immediately"), RuneAbilityTestHealthOf(System), Before - 2.f);
-    TestEqual(TEXT("The guard did not pay the health cost"), RuneAbilityTestShield(System), Protected);
+        const float Protected = RuneAbilityTestShield(System);
+        const float Before = RuneAbilityTestHealthOf(System);
+        Rune->DealRuneSelfDamage(2.f, {});
+        Test.TestEqual(TEXT("A direct health cost is paid immediately"), RuneAbilityTestHealthOf(System), Before - 2.f);
+        Test.TestEqual(TEXT("The guard did not pay the health cost"), RuneAbilityTestShield(System), Protected);
 
-    const FGuid Other = System->GrantOwnedShield(Player, FGuid::NewGuid(), TEXT("Other"), 5.f, 1.f);
-    if (!TestTrue(TEXT("A second shield expires first"), Other.IsValid())) return false;
-    UMythicDamageApplication::ApplyLanding(*Avatar, 1800.f);
-    TestEqual(TEXT("The shorter shield spent its five points"), System->GetOwnedShieldRemaining(Other), 0.f);
-    const float Deferred = Protected - RuneAbilityTestShield(System);
-    if (!TestTrue(TEXT("The rune absorbed the rest of the fall"), Deferred > 0.f)) return false;
-    TestEqual(TEXT("The fall left health intact"), RuneAbilityTestHealthOf(System), Before - 2.f);
+        const FGuid Other = System->GrantOwnedShield(Avatar, FGuid::NewGuid(), TEXT("Other"), 5.f, 1.f);
+        if (!Test.TestTrue(TEXT("A second shield expires first"), Other.IsValid())) return false;
+        UMythicDamageApplication::ApplyLanding(*Avatar, 1800.f);
+        Test.TestEqual(TEXT("The shorter shield spent its five points"), System->GetOwnedShieldRemaining(Other), 0.f);
+        const float Deferred = Protected - RuneAbilityTestShield(System);
+        if (!Test.TestTrue(TEXT("The rune absorbed the rest of the fall"), Deferred > 0.f)) return false;
+        Test.TestEqual(TEXT("The fall left health intact"), RuneAbilityTestHealthOf(System), Before - 2.f);
 
-    Rune->EndRuneGuard();
-    TestEqual(TEXT("Only the amount this guard paid becomes debt"), RuneAbilityTestHealthOf(System), Before - 2.f - Deferred, .01f);
-    TestFalse(TEXT("Paying the debt cannot start a second guard"), Rune->IsRuneGuardActive());
-    TestEqual(TEXT("The character keeps no extra shield"), RuneAbilityTestShield(System), 0.f);
-    return TestTrue(TEXT("The rune enters cooldown after the payment"),
-        Rune->IsRuneOnCooldown() && Runes->GetRuneHudState(0) == EMythicRuneHudState::Cooldown);
+        Rune->EndRuneGuard();
+        Test.TestEqual(TEXT("Only the amount this guard paid becomes debt"), RuneAbilityTestHealthOf(System), Before - 2.f - Deferred, .01f);
+        Test.TestFalse(TEXT("Paying the debt cannot start a second guard"), Rune->IsRuneGuardActive());
+        Test.TestEqual(TEXT("The character keeps no extra shield"), RuneAbilityTestShield(System), 0.f);
+        return Test.TestTrue(TEXT("The rune enters cooldown after the payment"),
+            Rune->IsRuneOnCooldown() && Runes->GetRuneHudState(0) == EMythicRuneHudState::Cooldown);
+    };
+    ADD_LATENT_AUTOMATION_COMMAND(MythicEffectStudy::FStatStudy(*this, Exercise));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRuneCommitmentTest, "Mythic.GAS.Rune.CommittedSocket",

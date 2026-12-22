@@ -17,6 +17,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GameplayEffectAggregator.h"
+#include "MassAbilityStatSnapshot.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -120,6 +121,27 @@ FMythicAttributeLimits UMythicAttributeSet_Defense::GetFixedLimits(const FGamepl
         return {TEXT("non-negative")};
     }
     return {};
+}
+
+bool UMythicAttributeSet_Defense::ProjectShieldCapacity(UAbilitySystemComponent &System, float Extra, float &Out) {
+    const auto Rule = CaptureCombatStat(System, GetMaxShieldAttribute());
+    if (!Rule) return false;
+    // Capacity joins the base before any percentage, override or minimum is applied.
+    const float Base = Rule->GetBase() + Extra;
+    float Value;
+    if (!Rule->Evaluate({}, {}, Value, &Base)) return false;
+    Out = FMath::Max(0.f, Value);
+    return true;
+}
+
+void UMythicAttributeSet_Defense::PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) {
+    Super::PreAttributeChange(Attribute, NewValue);
+    // Stat previews can evaluate an attribute set without a character.
+    if (Attribute != GetMaxShieldAttribute() || !Cast<AActor>(GetOuter())) return;
+    if (auto *System = Cast<UMythicAbilitySystemComponent>(GetOwningAbilitySystemComponent())) {
+        const float Extra = System->ExtraShieldCapacity();
+        if (Extra > 0.f) ensure(ProjectShieldCapacity(*System, Extra, NewValue));
+    }
 }
 
 void UMythicAttributeSet_Defense::PostAttributeChange(const FGameplayAttribute& Attribute,float OldValue,float NewValue) {

@@ -1,10 +1,11 @@
 #include "MythicAbilitySystemComponent.h"
 #include "AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "MythicGameplayEffectContext.h"
-#include "MythicTags_GAS.h"
-#include "Settings/MythicCombatSettings.h"
-#include "TimerManager.h"
-#include "Algo/BinarySearch.h"
+#include "AttributeSets/Shared/MythicLifeComponent.h"
+#include "Abilities/MythicSkillActions.h"
+#include "Combat/MythicMassCombat.h"
+#include "Combat/MythicShieldGrants.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "GameplayPrediction.h"
 
 namespace {
@@ -69,108 +70,105 @@ bool UMythicAbilitySystemComponent::RemoveAbilityGameplayCue(int32 ReplicationId
     InvokeGameplayCueEvent(Removed.GameplayCueTag,EGameplayCueEvent::Removed,Removed.Parameters);
     ForceReplication(); return true;
 }
-FGuid UMythicAbilitySystemComponent::GrantOwnedShield(UObject *Source, FGuid ActivationId, FName Key, float Amount, float Duration) {
-    auto *Defense = const_cast<UMythicAttributeSet_Defense *>(GetSet<UMythicAttributeSet_Defense>());
-    if (!Defense || !IsOwnerActorAuthoritative() || !IsValid(Source) || !ActivationId.IsValid() || Key.IsNone()
-        || !FMath::IsFinite(Amount) || Amount < 0 || !FMath::IsFinite(Duration) || Duration <= 0 || !GetWorld()) return {};
 
-    if (!OwnedShields.IsEmpty() && OwnedShields[0].Expiry <= GetWorld()->GetTimeSeconds()) ExpireOwnedShields();
-    const auto *Previous = OwnedShields.FindByPredicate([&](const FOwnedShield &Entry) {
-        return Entry.Source == Source && Entry.ActivationId == ActivationId && Entry.LocalKey == Key;
-    });
-    if (Previous) RemoveOwnedShield(Previous->Handle);
+namespace {
+UE::MassAbilities::FParticipant ShieldParticipant(const AActor *Actor) {
+    if (const auto *Life = UMythicLifeComponent::FindHealthComponent(Actor)) {
+        const auto Id = MythicMassCombat::Participant(Life->GetMassEntity());
+        if (Id.IsValid()) return Id;
+    }
+#if WITH_DEV_AUTOMATION_TESTS
+    // Isolated ability fixtures can have no Mass world.
+    if (Actor && Actor->GetWorld() && !Actor->GetWorld()->HasBegunPlay()) return {Actor->GetUniqueID() + 1, MAX_uint32};
+#endif
+    return {};
+}
+}
+
+FGuid UMythicAbilitySystemComponent::GrantOwnedShield(const AActor *Source, FGuid ActivationId, FName Key, float Amount, float Duration) {
+    auto *Defense = const_cast<UMythicAttributeSet_Defense *>(GetSet<UMythicAttributeSet_Defense>());
+    auto *World = GetWorld();
+    if (!Defense || !IsOwnerActorAuthoritative() || !IsValid(Source) || !ActivationId.IsValid() || Key.IsNone()
+        || !FMath::IsFinite(Amount) || Amount < 0.f || !FMath::IsFinite(Duration) || Duration <= 0.f
+        || !World || Source->GetWorld() != World) return {};
+
+    const auto Target = ShieldParticipant(GetAvatarActor());
+    const auto Supplier = ShieldParticipant(Source);
+    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    if (!Target.IsValid() || !Supplier.IsValid() || !Clock) return {};
+    const auto Grants = Clock->SkillActions()->ShieldGrants(*World, Duration);
+    if (!Grants) return {};
+    if (ShieldTarget != Target) ClearOwnedShields();
+    ShieldTarget = Target;
+    ShieldGrants = Grants;
+    const FGuid Previous = Grants->Find(Target, Supplier, ActivationId, Key);
+    if (Previous.IsValid()) Grants->Remove(Target, Previous);
     if (Amount == 0.f) return {};
 
-    const auto &MaximumEffect = UMythicCombatSettings::Get().RuneGuardMaxShieldEffect;
-    auto *MaximumClass = MaximumEffect.Get();
-    if (!MaximumClass) MaximumClass = MaximumEffect.LoadSynchronous();
-    if (!MaximumClass) return {};
-    auto Spec = MakeOutgoingSpec(MaximumClass, 1, MakeEffectContext());
-    if (!Spec.IsValid()) return {};
-    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Amount);
-    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_DURATION, Duration);
-    // Only the grant expires. A separate timeout for capacity could remove protection twice.
-    Spec.Data->SetDuration(UGameplayEffect::INFINITE_DURATION, true);
-    const auto Maximum = ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
-    if (!Maximum.IsValid()) return {};
-
     const float Before = Defense->GetShield();
-    const float Added = Defense->SetShield(Before + Amount) ? Defense->GetShield() - Before : 0.f;
-    if (Added <= 0.f) {
-        RemoveActiveGameplayEffect(Maximum);
+    float Maximum;
+    if (!Defense->ProjectShieldCapacity(*this, Grants->ExtraCapacity(Target) + Amount, Maximum)) return {};
+    const float Added = FMath::Min(Amount, Maximum - Before);
+    const FGuid Id = Grants->Grant(Target, Supplier, ActivationId, Key, Amount, Added, Duration,
+        MythicMassCombat::FShieldGrants::FRemoved::CreateUObject(this, &ThisClass::OnShieldRemoved));
+    if (!Id.IsValid()) return {};
+    RefreshShieldCapacity();
+    if (!Defense->SetShield(Before + Added)) {
+        Grants->Remove(Target, Id);
         return {};
     }
-    const double Expires = double(GetWorld()->GetTimeSeconds()) + Duration;
-    const FOwnedShield Entry{FGuid::NewGuid(), Source, ActivationId, Key, Added, Expires, Maximum};
-    // Equal deadlines spend the oldest grant first.
-    const int32 Index = Algo::UpperBoundBy(OwnedShields, Expires, &FOwnedShield::Expiry);
-    OwnedShields.Insert(Entry, Index);
-    if (auto *Removed = OnGameplayEffectRemoved_InfoDelegate(Maximum)) {
-        Removed->AddWeakLambda(this, [this, Id = Entry.Handle](const FGameplayEffectRemovalInfo &) {
-            RemoveOwnedShieldInternal(Id, true);
-        });
+    return Id;
+}
+
+void UMythicAbilitySystemComponent::RefreshShieldCapacity() {
+    // Re-evaluate the replicated maximum without changing the character's permanent base.
+    const auto Attribute = UMythicAttributeSet_Defense::GetMaxShieldAttribute();
+    SetNumericAttributeBase(Attribute, GetNumericAttributeBase(Attribute));
+}
+
+float UMythicAbilitySystemComponent::ExtraShieldCapacity() const {
+    const auto Grants = ShieldGrants.Pin();
+    return Grants ? Grants->ExtraCapacity(ShieldTarget) : 0.f;
+}
+
+void UMythicAbilitySystemComponent::OnShieldRemoved(FGuid Id, float Remaining) {
+    if (Remaining > 0.f) {
+        if (auto *Defense = const_cast<UMythicAttributeSet_Defense *>(GetSet<UMythicAttributeSet_Defense>())) {
+            Defense->SetShield(Defense->GetShield() - Remaining);
+        }
     }
-    if (Index == 0) ScheduleShieldExpiry();
-    return Entry.Handle;
+    RefreshShieldCapacity();
+    OnOwnedShieldRemoved.Broadcast(Id);
+}
+
+void UMythicAbilitySystemComponent::ClearOwnedShields() {
+    if (const auto Grants = ShieldGrants.Pin()) Grants->Clear(ShieldTarget);
+    ShieldGrants.Reset();
+    ShieldTarget = {};
 }
 
 bool UMythicAbilitySystemComponent::RemoveOwnedShield(FGuid Handle) {
-    return RemoveOwnedShieldInternal(Handle, false);
-}
-
-bool UMythicAbilitySystemComponent::RemoveOwnedShieldInternal(FGuid Handle, bool bMaximumAlreadyRemoved) {
-    if (!IsOwnerActorAuthoritative()) return false;
-    const int32 Index = OwnedShields.IndexOfByPredicate([Handle](const auto &S) { return S.Handle == Handle; });
-    if (Index == INDEX_NONE) return false;
-    const FOwnedShield Removed = OwnedShields[Index];
-    OwnedShields.RemoveAt(Index, 1, EAllowShrinking::No);
-    if (Removed.Remaining > 0.f) {
-        if (auto *Defense = const_cast<UMythicAttributeSet_Defense *>(GetSet<UMythicAttributeSet_Defense>())) {
-            Defense->SetShield(Defense->GetShield() - Removed.Remaining);
-        }
-    }
-    if (!bMaximumAlreadyRemoved) RemoveActiveGameplayEffect(Removed.MaximumEffect);
-    if (Index == 0) ScheduleShieldExpiry();
-    OnOwnedShieldRemoved.Broadcast(Handle);
-    return true;
+    const auto Grants = ShieldGrants.Pin();
+    return Grants && IsOwnerActorAuthoritative() && Grants->Remove(ShieldTarget, Handle);
 }
 
 float UMythicAbilitySystemComponent::GetOwnedShieldRemaining(FGuid Handle) const {
-    const auto *Entry = OwnedShields.FindByPredicate([Handle](const auto &S) { return S.Handle == Handle; });
-    return Entry ? Entry->Remaining : 0.f;
+    const auto Grants = ShieldGrants.Pin();
+    return Grants ? Grants->Remaining(ShieldTarget, Handle) : 0.f;
 }
 
 float UMythicAbilitySystemComponent::GetTotalOwnedShield() const {
-    float Total = 0.f;
-    for (const auto &Entry : OwnedShields) Total += Entry.Remaining;
-    return Total;
+    const auto Grants = ShieldGrants.Pin();
+    return Grants ? Grants->Total(ShieldTarget) : 0.f;
 }
 
 void UMythicAbilitySystemComponent::SettleShieldLoss(float Before, float After, const FGameplayEffectContextHandle &Context) {
-    if (OwnedShields.IsEmpty() || !IsOwnerActorAuthoritative() || Before <= After) return;
+    const auto Grants = ShieldGrants.Pin();
+    if (!Grants || !IsOwnerActorAuthoritative()) return;
     auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Context);
-    const bool bDamage = Hit && Hit->GetShieldAbsorbed() > 0.f;
-    float Loss = Before - After;
-    if (!bDamage) {
-        // GAS can lower the maximum before notifying us which grant it removed.
-        float Total = 0.f;
-        for (auto &Entry : OwnedShields) {
-            if (Loss > 0.f && !GetActiveGameplayEffect(Entry.MaximumEffect)) {
-                const float Clamped = FMath::Min(Loss, Entry.Remaining);
-                Entry.Remaining -= Clamped;
-                Loss -= Clamped;
-            }
-            Total += Entry.Remaining;
-        }
-        Loss = Total - After;
-    }
-    for (auto &Entry : OwnedShields) {
-        if (Loss <= 0.f) break;
-        const float Spent = FMath::Min(Loss, Entry.Remaining);
-        Entry.Remaining -= Spent;
-        Loss -= Spent;
-        if (bDamage && Spent > 0.f) Hit->OwnedShieldAbsorption.Add({Entry.Handle, Spent});
-    }
+    Grants->Settle(ShieldTarget, Before, After, Hit && Hit->GetShieldAbsorbed() > 0.f, [Hit](FGuid Id, float Spent) {
+        Hit->OwnedShieldAbsorption.Add({Id, Spent});
+    });
 }
 
 void UMythicAbilitySystemComponent::PublishOwnedShieldDamage(const FGameplayEffectContextHandle& Context) {
@@ -179,23 +177,4 @@ void UMythicAbilitySystemComponent::PublishOwnedShieldDamage(const FGameplayEffe
         Mythic->OwnedShieldAbsorption.Reset();
         for (const auto& Receipt:Receipts) OnOwnedShieldAbsorbed.Broadcast(Receipt.Handle,Receipt.Amount,Context);
     }
-}
-void UMythicAbilitySystemComponent::ScheduleShieldExpiry() {
-    if (!GetWorld()) return;
-    GetWorld()->GetTimerManager().ClearTimer(OwnedShieldTimer);
-    if (OwnedShields.IsEmpty()) return;
-    const double Remaining = OwnedShields[0].Expiry - GetWorld()->GetTimeSeconds();
-    GetWorld()->GetTimerManager().SetTimer(OwnedShieldTimer, this, &ThisClass::ExpireOwnedShields,
-        FMath::Max(UE_SMALL_NUMBER, static_cast<float>(Remaining)), false);
-}
-void UMythicAbilitySystemComponent::ExpireOwnedShields() {
-    if (!GetWorld()) return;
-    const double Now = GetWorld()->GetTimeSeconds();
-    TArray<FGuid, TInlineAllocator<4>> Expired;
-    for (const auto &Entry : OwnedShields) {
-        if (!Entry.Source.IsValid() || Entry.Expiry <= Now) Expired.Add(Entry.Handle);
-    }
-    for (FGuid Id : Expired) RemoveOwnedShield(Id);
-    // Timer delay is a float and can round down before the first deadline.
-    if (!OwnedShields.IsEmpty() && OwnedShields[0].Expiry > Now) ScheduleShieldExpiry();
 }

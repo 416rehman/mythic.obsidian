@@ -19,6 +19,7 @@ class MYTHIC_API UMythicAttributeSet_Defense : public UMythicAttributeSet {
     friend class UMythicDamageApplication;
     friend struct FMythicCondition;
 public:
+    virtual void PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) override;
     virtual void PostAttributeChange(const FGameplayAttribute& Attribute,float OldValue,float NewValue) override;
     bool TryAdmitHardCrowdControl(FGameplayTag Status,AActor* Instigator,AActor* Causer);
 
@@ -97,6 +98,7 @@ protected:
     friend class UMythicAbilitySystemComponent;
     friend class UMythicLifeComponent;
     TWeakObjectPtr<UMythicLifeComponent> BoundLife;
+    static bool ProjectShieldCapacity(UAbilitySystemComponent &System, float Extra, float &Out);
     bool SetShield(float Value, const FGameplayEffectContextHandle &Context = {});
     bool ApplyShieldChange(float Before, float After, const FGameplayEffectContextHandle &Context);
 #if WITH_DEV_AUTOMATION_TESTS

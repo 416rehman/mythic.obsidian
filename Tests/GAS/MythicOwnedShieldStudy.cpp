@@ -3,6 +3,8 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
 #include "Misc/CommandLine.h"
+#include "GAS/Abilities/MythicSkillActions.h"
+#include "Tests/GAS/MythicGA_RuneTestTypes.h"
 #include "Misc/Parse.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Tests/GAS/MythicAbilityStudyTimings.h"
@@ -57,7 +59,6 @@ struct FComparison {
     TArray<FModifierInput> Inputs;
     TArray<FEffectSpend> Paid;
     TStrongObjectPtr<UGameplayEffect> Fixed;
-    TStrongObjectPtr<UClass> CapacityEffect;
     float Health = GetDefault<FLife>()->GetMaxHealth();
     float Reserve = Health / 8.f;
     float Duration = 1.f;
@@ -80,9 +81,7 @@ struct FComparison {
         const auto *Stat = Registry.FindStat(FDefense::GetMaxShieldAttribute());
         TArray<FMassAbilityParameter> Layout;
         TArray<FMassEffectSpec> Rules;
-        CapacityEffect.Reset(Settings.RuneGuardMaxShieldEffect.LoadSynchronous());
-        if (!Effect || !Stat || !CapacityEffect.IsValid()
-            || !FImpactExecution::Describe(Registry, Layout, Rules, Error)) return false;
+        if (!Effect || !Stat || !FImpactExecution::Describe(Registry, Layout, Rules, Error)) return false;
         Fixed.Reset(Effect->GetDefaultObject<UGameplayEffect>());
         Shield = Layout[FBalance::Shield].Key;
         Layout[FBalance::Health].Base = Health;
@@ -219,7 +218,7 @@ struct FComparison {
         const float Before = Reserve + Row.Strength[Short] + Row.Strength[Long];
         const float After = Row.ShieldLeft / (I % 4 < 2 ? 8.f : 2.f);
         auto *ASC = Row.ASC;
-        auto Spec = ASC->MakeOutgoingSpec(CapacityEffect.Get(), 1.f, ASC->MakeEffectContext());
+        auto Spec = ASC->MakeOutgoingSpec(UMythicRuneTestGuardMaxShieldEffect::StaticClass(), 1.f, ASC->MakeEffectContext());
         if (!Spec.IsValid()) return false;
         Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, After - Before);
         Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_DURATION, Duration);
@@ -464,8 +463,9 @@ public:
             return false;
         }
 
-        // Unreal advances timers only once per frame.
-        StepClock(*Group.Fixture.World, Comparison.Duration * .75f);
+        auto &World = *Group.Fixture.World;
+        StepClock(World, Comparison.Duration * .75f);
+        World.GetSubsystem<UMythicClockSubsystem>()->SkillActions()->Advance(World);
         if (!Test.TestTrue(TEXT("Expire the shorter grant before removing the other"), Withdraw(true))) return true;
         NativeTimes.Report(Test, TEXT("OwnedShieldGAS"), Count);
         MassTimes.Report(Test, TEXT("OwnedShieldMass"), Count);
