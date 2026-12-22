@@ -267,8 +267,9 @@ private:
     UPROPERTY(Transient)
     TArray<FMythicMappedSurvivalStatus> SurvivalEffects;
     TArray<FMythicStatusProc> OnHit;
-    enum class EPulseStorage : uint8 { GameplayEffect, Mass };
-    TMap<FObjectKey, EPulseStorage> DirectPulses;
+    enum class EStatusDelivery : uint8 { Engine, DirectPulse, TimedPulse, TimedTags };
+    TMap<FObjectKey, EStatusDelivery> StatusDelivery;
+    static EStatusDelivery Classify(const UGameplayEffect &Effect);
     static bool ObservesApplication(const UAbilitySystemComponent &Target, const UAbilitySystemComponent *Source);
     TSharedPtr<FMythicVitalSchedule> StatusClock(UMythicAbilitySystemComponent &System, const FGameplayEffectSpec &Spec) const;
 

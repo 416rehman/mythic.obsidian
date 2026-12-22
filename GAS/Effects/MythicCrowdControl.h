@@ -26,12 +26,16 @@ struct FMythicControlMagnitudes {
         return bBonus ? 1.f + Value : 1.f - FMath::Min(Value, MaxReduction);
     }
 
-    void Add(float Magnitude) {
+    void AddFactor(float Scale) {
         bMatched = true;
-        if (Magnitude >= 0.f) {
+        if (Scale >= 0.f) {
             bAuthored = true;
-            Combined *= Factor(Magnitude);
+            Combined *= Scale;
         }
+    }
+
+    void Add(float Magnitude) {
+        AddFactor(Magnitude >= 0.f ? Factor(Magnitude) : -1.f);
     }
 
     float Resolve(float Fallback) const {

@@ -28,6 +28,7 @@
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -105,7 +106,7 @@ void UMythicStatusRegistry::Deinitialize() {
     }
     SurvivalEffects.Reset();
     StatusByType.Reset();
-    DirectPulses.Reset();
+    StatusDelivery.Reset();
     OnHit.Reset();
     for (auto &Definition : StatusByMeter) Definition = nullptr;
     Library = nullptr;
@@ -196,17 +197,38 @@ namespace {
 bool IsDamagePulse(const UGameplayEffect &Effect) {
     return Effect.Executions.Num() == 1 && Effect.Executions[0].CalculationClass == UMythicStatusDamage::StaticClass();
 }
-
-bool CanPayDirectly(const UGameplayEffect &Effect, FMassEffectSpec &Grant) {
-    if (!IsDamagePulse(Effect) || !Effect.Modifiers.IsEmpty() || !Effect.GameplayCues.IsEmpty()) return false;
-    const auto &Execution = Effect.Executions[0];
-    return Execution.CalculationModifiers.IsEmpty() && Execution.ConditionalGameplayEffects.IsEmpty()
-        && Execution.PassedInTags.IsEmpty() && MythicEffectTranslation::ReadTagGrant(Effect, Grant);
 }
+
+UMythicStatusRegistry::EStatusDelivery UMythicStatusRegistry::Classify(const UGameplayEffect &Effect) {
+    if (!Effect.Modifiers.IsEmpty() || !Effect.GameplayCues.IsEmpty()) return EStatusDelivery::Engine;
+    const bool bPulse = IsDamagePulse(Effect);
+    if (bPulse) {
+        const auto &Execution = Effect.Executions[0];
+        if (!Execution.CalculationModifiers.IsEmpty() || !Execution.ConditionalGameplayEffects.IsEmpty()
+            || !Execution.PassedInTags.IsEmpty()) return EStatusDelivery::Engine;
+    } else if (!Effect.Executions.IsEmpty() || Effect.Period.GetValueAtLevel(1.f) != UGameplayEffect::NO_PERIOD) {
+        return EStatusDelivery::Engine;
+    }
+    FMassEffectSpec Grant;
+    if (!MythicEffectTranslation::ReadTagGrant(Effect, Grant)) return EStatusDelivery::Engine;
+    float MaxDuration = 0.f;
+    const auto Stacking = Effect.GetStackingType();
+    const bool bGrouped = Stacking == EGameplayEffectStackingType::AggregateBySource
+        || (!bPulse && Stacking == EGameplayEffectStackingType::AggregateByTarget);
+    const bool bTimed = bGrouped && Effect.DurationPolicy == EGameplayEffectDurationType::HasDuration
+        && Effect.GetStackExpirationPolicy() == EGameplayEffectStackingExpirationPolicy::ClearEntireStack
+        && Effect.GetClass()->GetSuperClass() == UGameplayEffect::StaticClass()
+        && Effect.OverflowEffects.IsEmpty() && Effect.GetBlockedAbilityTags().IsEmpty()
+        && Grant.Ongoing.IsEmpty() && Grant.RemoveWhen.IsEmpty()
+        && Effect.MaxDurationMagnitude.GetMagnitudeCalculationType() == EGameplayEffectMagnitudeCalculation::ScalableFloat
+        && Effect.MaxDurationMagnitude.GetStaticMagnitudeIfPossible(1.f, MaxDuration) && MaxDuration <= 0.f;
+    if (bPulse) return bTimed ? EStatusDelivery::TimedPulse : EStatusDelivery::DirectPulse;
+    return bTimed ? EStatusDelivery::TimedTags : EStatusDelivery::Engine;
 }
 
 bool UMythicStatusRegistry::PaysDamageDirectly(const UGameplayEffect *Effect) const {
-    return DirectPulses.Contains(FObjectKey(Effect));
+    const auto Delivery = StatusDelivery.FindRef(FObjectKey(Effect));
+    return Delivery == EStatusDelivery::TimedPulse || Delivery == EStatusDelivery::DirectPulse;
 }
 
 void UMythicStatusRegistry::BuildIndex() {
@@ -270,17 +292,7 @@ void UMythicStatusRegistry::BuildIndex() {
         }
         StatusByType.Add(Definition->StatusType, Definition);
         const auto *Effect = Definition->EffectToApply.GetDefaultObject();
-        FMassEffectSpec Grant;
-        if (Effect && CanPayDirectly(*Effect, Grant)) {
-            float MaxDuration = 0.f;
-            const bool bNative = Effect->GetStackingType() == EGameplayEffectStackingType::AggregateBySource
-                && Effect->GetClass()->GetSuperClass() == UGameplayEffect::StaticClass()
-                && Effect->OverflowEffects.IsEmpty() && Effect->GetBlockedAbilityTags().IsEmpty()
-                && Grant.Ongoing.IsEmpty() && Grant.RemoveWhen.IsEmpty()
-                && Effect->MaxDurationMagnitude.GetMagnitudeCalculationType() == EGameplayEffectMagnitudeCalculation::ScalableFloat
-                && Effect->MaxDurationMagnitude.GetStaticMagnitudeIfPossible(1.f, MaxDuration) && MaxDuration <= 0.f;
-            DirectPulses.Add(FObjectKey(Effect), bNative ? EPulseStorage::Mass : EPulseStorage::GameplayEffect);
-        }
+        if (Effect) StatusDelivery.Add(FObjectKey(Effect), Classify(*Effect));
         const FSoftObjectPath IconPath = Definition->Icon.ToSoftObjectPath();
         if (IconPath.IsValid()) {
             PresentationPaths.AddUnique(IconPath);
@@ -517,6 +529,9 @@ float CombineControlMagnitudes(const UAbilitySystemComponent *ASC, const FGamepl
     }
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     FMythicControlMagnitudes Magnitudes{bBonus, Settings->MaxControlReduction, Settings->MinControlMultiplier};
+    if (const auto *Life = UMythicLifeComponent::FindHealthComponent(ASC->GetAvatarActor())) {
+        Life->ReadTimedControl(StateTag, Magnitudes);
+    }
     for (const FActiveGameplayEffect &Effect : &ASC->GetActiveGameplayEffects()) {
         const FGameplayEffectSpec &Spec = Effect.Spec;
         // GAS owning-tag queries include both asset and granted tags, including runtime additions.
@@ -784,8 +799,9 @@ bool UMythicStatusRegistry::ApplyFromMass(AActor &Target, const MythicMassCombat
 
 TSharedPtr<FMythicVitalSchedule> UMythicStatusRegistry::StatusClock(UMythicAbilitySystemComponent &System,
         const FGameplayEffectSpec &Spec) const {
-    if (DirectPulses.FindRef(FObjectKey(Spec.Def.Get())) != EPulseStorage::Mass || !Spec.DynamicGrantedTags.IsEmpty()
-        || !Spec.GetDynamicAssetTags().IsEmpty()) return {};
+    const auto Delivery = StatusDelivery.FindRef(FObjectKey(Spec.Def.Get()));
+    if ((Delivery != EStatusDelivery::TimedPulse && Delivery != EStatusDelivery::TimedTags)
+        || !Spec.DynamicGrantedTags.IsEmpty() || !Spec.GetDynamicAssetTags().IsEmpty()) return {};
     return FMythicVitalSchedule::ForStatus(System, true);
 }
 
@@ -895,7 +911,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     auto *StatusTarget = Cast<UMythicAbilitySystemComponent>(TargetASC);
     TSharedPtr<FMythicVitalSchedule> Native;
     FGameplayEffectSpecHandle Active;
-    if (StatusTarget && Period > 0.f && !Definition->bHardCrowdControl && !bExposure && TargetWorld && TargetWorld->GetGameInstance()) {
+    if (StatusTarget && !bExposure && TargetWorld && TargetWorld->GetGameInstance()) {
         const auto *Registry = TargetWorld->GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
         if (Registry) Native = Registry->StatusClock(*StatusTarget, *Spec.Data);
         if (Native) {
@@ -996,25 +1012,28 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         NotifyTarget();
         return true;
     }
-    if (Native) {
-        TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_StorePlayerStatus);
-        if (!Native->ApplyStatus(*StatusTarget, Spec, Lifetime.GetValue(), FTimespan::FromSeconds(Period))) return false;
-    } else {
+    const auto Store = [&] {
+        if (Native) {
+            TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_StorePlayerStatus);
+            return Native->ApplyStatus(*StatusTarget, Spec, Lifetime.GetValue(), FTimespan::FromSeconds(Period));
+        }
         if (StatusTarget && PreviousHandle.IsValid()) StatusTarget->OnStatusGroupWillRefresh.Broadcast(PreviousHandle);
         const auto Handle = !SourceASC || SourceASC == TargetASC
             ? TargetASC->ApplyGameplayEffectSpecToSelf(*Spec.Data)
             : SourceASC->ApplyGameplayEffectSpecToTarget(*Spec.Data, TargetASC);
-        if (!Handle.IsValid()) {
-            if (Defense) {
-                if (PreviousControl) Defense->CcHardTrackStates.Add(Definition->StatusType, PreviousControl.GetValue());
-                else Defense->CcHardTrackStates.Remove(Definition->StatusType);
-            }
-            return false;
-        }
-        // GAS skips aggregator updates when stack count stays at the cap, even if exposure severity changed.
+        if (!Handle.IsValid()) return false;
+        // A severity refresh can change the value without changing the number of stacks.
         if (bRefreshedExposureLevel) TargetASC->UpdateActiveGameplayEffectSetByCallerMagnitudes(Handle, {});
         if (Replaced.IsValid() && Replaced != Handle) TargetASC->RemoveActiveGameplayEffect(Replaced);
         if (StatusTarget) StatusTarget->TrackStatusPulse(Handle, Period, NextPulse);
+        return true;
+    };
+    if (!Store()) {
+        if (Defense) {
+            if (PreviousControl) Defense->CcHardTrackStates.Add(Definition->StatusType, PreviousControl.GetValue());
+            else Defense->CcHardTrackStates.Remove(Definition->StatusType);
+        }
+        return false;
     }
     NotifyTarget();
     TeachStatusIfNew(TargetASC, Definition);

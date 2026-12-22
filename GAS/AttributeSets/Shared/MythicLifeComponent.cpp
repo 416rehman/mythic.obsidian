@@ -15,6 +15,8 @@
 #include "Mythic.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
+#include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicHealthBands.h"
@@ -180,14 +182,7 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
     if (const UCharacterMovementComponent *Move = Owner->FindComponentByClass<UCharacterMovementComponent>()) {
         BaseWalkSpeed = Move->MaxWalkSpeed;
     }
-    const FGameplayTag SprintTag = GAS_STATE_SPRINTING;
-    const FGameplayTag MovementAffectingTags[] = {GAS_DEBUFF_STUNNED, GAS_DEBUFF_FROZEN, GAS_DEBUFF_SLOWED, GAS_BUFF_HASTE, SprintTag, GAS_STATE_EXHAUSTED};
-    for (const FGameplayTag &MoveTag : MovementAffectingTags) {
-        if (MoveTag.IsValid()) {
-            AbilitySystemComponent->RegisterGameplayTagEvent(MoveTag, EGameplayTagEventType::NewOrRemoved).AddUObject(
-                this, &ThisClass::HandleCrowdControlTagChanged);
-        }
-    }
+    BindMovementTags(true);
 
     AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(
         UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute()).AddUObject(
@@ -230,10 +225,10 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
     ReevaluateCrowdControl();
 }
 
-void UMythicLifeComponent::CancelVitalEffects(bool bIncludeDamage) {
+void UMythicLifeComponent::CancelVitalEffects(bool bIncludeStatuses) {
     if (!PlayerValuesEntity.IsSet()) return;
     if (auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
-        Living->CancelVitalEffects(PlayerValuesEntity, bIncludeDamage);
+        Living->CancelVitalEffects(PlayerValuesEntity, bIncludeStatuses);
     }
 }
 
@@ -259,15 +254,7 @@ void UMythicLifeComponent::UninitializeFromAbilitySystem() {
         }
     }
 
-    if (AbilitySystemComponent) {
-        const FGameplayTag SprintTag = GAS_STATE_SPRINTING;
-        const FGameplayTag MovementAffectingTags[] = {GAS_DEBUFF_STUNNED, GAS_DEBUFF_FROZEN, GAS_DEBUFF_SLOWED, GAS_BUFF_HASTE, SprintTag, GAS_STATE_EXHAUSTED};
-        for (const FGameplayTag &MoveTag : MovementAffectingTags) {
-            if (MoveTag.IsValid()) {
-                AbilitySystemComponent->RegisterGameplayTagEvent(MoveTag, EGameplayTagEventType::NewOrRemoved).RemoveAll(this);
-            }
-        }
-    }
+    if (AbilitySystemComponent) BindMovementTags(false);
 
     if (LifeSet && LifeSet->HealthBody.Get() == this) LifeSet->HealthBody.Reset();
 
@@ -948,6 +935,17 @@ void UMythicLifeComponent::CaptureLethalKillContext(const FMythicDamageInput *In
     }
 }
 
+void UMythicLifeComponent::BindMovementTags(bool bBind) {
+    const FGameplayTag Tags[] = {GAS_DEBUFF_STUNNED, GAS_DEBUFF_FROZEN, GAS_DEBUFF_SLOWED,
+        GAS_BUFF_HASTE, GAS_STATE_SPRINTING, GAS_STATE_EXHAUSTED};
+    for (const auto Tag : Tags) {
+        const auto Change = Tag == GAS_DEBUFF_SLOWED ? EGameplayTagEventType::AnyCountChange : EGameplayTagEventType::NewOrRemoved;
+        auto &Event = AbilitySystemComponent->RegisterGameplayTagEvent(Tag, Change);
+        if (bBind) Event.AddUObject(this, &ThisClass::HandleCrowdControlTagChanged);
+        else Event.RemoveAll(this);
+    }
+}
+
 void UMythicLifeComponent::HandleCrowdControlTagChanged(const FGameplayTag Tag, int32 NewCount) {
     if (NewCount > 0 && (Tag == GAS_DEBUFF_STUNNED || Tag == GAS_DEBUFF_FROZEN)) {
         if (auto *Player = Cast<AMythicCharacter_Player>(GetOwner())) Player->InterruptWeapon();
@@ -1143,16 +1141,52 @@ const FMythicStatusMeters &UMythicLifeComponent::GetStatusMeters() const {
     return Meters;
 }
 
-void UMythicLifeComponent::ChangeTimedTags(const FGameplayTagContainer &Tags, int32 Delta) {
+void UMythicLifeComponent::ReadTimedControl(FGameplayTag StateTag, FMythicControlMagnitudes &Out) const {
+    for (const auto &Entry : TimedTags) {
+        if (Entry.Tag.MatchesTag(StateTag)) Out.AddFactor(Out.bBonus ? Entry.Bonus : Entry.Reduction);
+    }
+}
+
+void UMythicLifeComponent::ChangeTimedTags(const FGameplayTagContainer &Tags, int32 Delta,
+        const FMythicVitalSchedule &Schedule, const FGameplayEffectSpec *Spec) {
+    const auto *Amount = Spec ? Spec->SetByCallerTagMagnitudes.Find(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE) : nullptr;
     for (const auto Tag : Tags) {
-        const int32 Index = TimedTags.IndexOfByKey(Tag);
+        int32 Index = TimedTags.IndexOfByKey(Tag);
         if (Index == INDEX_NONE) {
             check(Delta > 0);
-            TimedTags.Add({Tag, Delta});
-        } else if ((TimedTags[Index].Sources += Delta) == 0) {
-            TimedTags.RemoveAtSwap(Index, 1, EAllowShrinking::No);
+            Index = TimedTags.Add({Tag});
         }
+        auto &Entry = TimedTags[Index];
+        Entry.Sources += Delta;
+        if (!Entry.Sources) {
+            TimedTags.RemoveAtSwap(Index, 1, EAllowShrinking::No);
+            continue;
+        }
+        if (!Amount && Entry.Reduction < 0.f) continue;
+        const auto &Settings = *GetDefault<UMythicCombatSettings>();
+        FMythicControlMagnitudes Reduction{false, Settings.MaxControlReduction, Settings.MinControlMultiplier};
+        FMythicControlMagnitudes Bonus{true, Settings.MaxControlReduction, Settings.MinControlMultiplier};
+        if (Delta > 0) {
+            Reduction.AddFactor(Entry.Reduction);
+            Bonus.AddFactor(Entry.Bonus);
+            if (Amount) {
+                Reduction.Add(*Amount);
+                Bonus.Add(*Amount);
+            }
+        } else if (AbilitySystemComponent) {
+            // A zero factor cannot be divided out. Fold the remaining groups in application order.
+            Schedule.VisitStatuses(*AbilitySystemComponent, [&](const FMythicTimedStatus &Group) {
+                const auto &Active = *Group.Spec.Data;
+                if (Group.bInhibited || !Active.Def->GetGrantedTags().HasTagExact(Tag)) return;
+                const float Strength = Active.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, false, -1.f);
+                Reduction.Add(Strength);
+                Bonus.Add(Strength);
+            });
+        }
+        Entry.Reduction = Reduction.bAuthored ? Reduction.Combined : -1.f;
+        Entry.Bonus = Bonus.bAuthored ? Bonus.Combined : -1.f;
     }
+    if (!Delta && Tags.HasTag(GAS_DEBUFF_SLOWED)) ReevaluateCrowdControl();
 }
 
 void UMythicLifeComponent::OnRep_TimedTags() {
@@ -1175,10 +1209,11 @@ void UMythicLifeComponent::SyncTimedTags(TConstArrayView<FMythicTimedTag> Desire
     for (const auto &Entry : Desired) {
         auto *Applied = AppliedTimedTags.FindByKey(Entry.Tag);
         const int32 Added = Entry.Sources - (Applied ? Applied->Sources : 0);
-        if (Added <= 0) continue;
-        if (Applied) Applied->Sources = Entry.Sources;
+        const bool bRefresh = Applied && !Added && Applied->Reduction != Entry.Reduction && Entry.Tag.MatchesTag(GAS_DEBUFF_SLOWED);
+        if (Applied) *Applied = Entry;
         else AppliedTimedTags.Add(Entry);
-        System->AddLooseGameplayTag(Entry.Tag, Added);
+        if (Added > 0) System->AddLooseGameplayTag(Entry.Tag, Added);
+        else if (bRefresh) ReevaluateCrowdControl();
         if (AbilitySystemComponent != System) return;
     }
 }

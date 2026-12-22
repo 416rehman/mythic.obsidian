@@ -184,7 +184,7 @@ bool UMythicStatusRegistry::ResumeGroup(UMythicAbilitySystemComponent &ASC, cons
     if (Group.Control.IsSet()) Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, Group.Control.GetValue());
 
     // A fresh application would reroll, consume reactions and reteach the status.
-    if (Period > 0.f && !Group.bInhibited && !ObservesApplication(ASC, SourceASC)) {
+    if (!Group.bInhibited && !ObservesApplication(ASC, SourceASC)) {
         if (auto Native = StatusClock(ASC, Spec)) {
             Spec.CaptureAttributeDataFromTarget(&ASC);
             const FGameplayEffectSpecHandle Payload(new FGameplayEffectSpec(MoveTemp(Spec)));

@@ -1277,11 +1277,12 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     const auto &Empty = FGameplayTagContainer::EmptyContainer;
     const auto Read = [](const FGameplayAttribute &, const FGameplayTagContainer &) { return 1.f; };
     constexpr float Duration = 5.f;
-    const auto Apply = [&](const FMythicEntityId &Id, uint32 Index) {
+    const auto ApplyStatus = [&](const UMythicStatusEffectDefinition &Definition, const FMythicEntityId &Id, uint32 Index) {
         MythicMassCombat::FAttack Source{Id, FVector::ZeroVector, Empty, Empty, Empty, GAS_HIT_TALENT, Read};
         const MythicCombat::FHitRollKey Key{Id.GetAuthorityGuid(), Index};
-        return UMythicStatusRegistry::ApplyFromMass(*Fixture.Pawn, Source, Poison->StatusType, Duration, Key, 0.f);
+        return UMythicStatusRegistry::ApplyFromMass(*Fixture.Pawn, Source, Definition.StatusType, Duration, Key, 0.f);
     };
+    const auto Apply = [&](const FMythicEntityId &Id, uint32 Index) { return ApplyStatus(*Poison, Id, Index); };
     TArray<FMythicEntityId> Sources;
     const auto OnStatus = ASC->GenericGameplayEventCallbacks.FindOrAdd(TAG_Event_ApplyStatus).AddLambda(
         [&](const FGameplayEventData *Payload) {
@@ -1303,12 +1304,12 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     const auto Store = FMythicVitalSchedule::ForStatus(*ASC);
     if (!Test.TestTrue(TEXT("Poison lives on the player's Mass generation without an active GAS effect"),
         Store && ASC->GetActiveEffects(Query).IsEmpty() && ASC->HasMatchingGameplayTag(Poison->GrantedStateTag))) return false;
-    const auto ReadPoison = [&](const FMythicEntityId &Applier) {
+    const auto ReadStatus = [&](const UMythicStatusEffectDefinition &Definition, const FMythicEntityId &Applier) {
         FMythicTimedStatus Match;
         Store->VisitStatuses(*ASC, [&](const FMythicTimedStatus &Status) {
             const auto &Spec = *Status.Spec.Data;
             const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
-            if (!Context || Context->GetSourceObject() != Poison || Context->StatusSource != Applier) return;
+            if (!Context || Context->GetSourceObject() != &Definition || Context->StatusSource != Applier) return;
             Test.TestTrue(TEXT("A source has exactly one group with no borrowed component"),
                 !Match.Handle.IsValid() && !Context->GetOriginalInstigatorAbilitySystemComponent()
                 && Store->FindStack(*ASC, Spec).Data == Status.Spec.Data);
@@ -1316,6 +1317,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
         });
         return Match;
     };
+    const auto ReadPoison = [&](const FMythicEntityId &Id) { return ReadStatus(*Poison, Id); };
     const auto BanditPoison = ReadPoison(Bandit.Id);
     const auto OtherPoison = ReadPoison(First.Id);
     if (!Test.TestTrue(TEXT("Only the reapplying source adds a stack"),
@@ -1358,6 +1360,40 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     if (!Test.TestTrue(TEXT("A single cleanse by tag releases both sources and the last tag"),
         !ASC->HasMatchingGameplayTag(Poison->GrantedStateTag) && ASC->GetActiveEffects(Query).IsEmpty()
         && !ReadPoison(First.Id).Handle.IsValid())) return false;
+
+    const auto *Slow = Statuses->FindStatusByMeter(EMythicStatusMeter::Slow);
+    const auto *Weaken = Statuses->FindStatusByMeter(EMythicStatusMeter::Weaken);
+    const auto *Movement = Fixture.Pawn->GetCharacterMovement();
+    if (!Slow || !Weaken || !Movement) return false;
+    const auto Speed = Movement->MaxWalkSpeed;
+    const auto CheckSpeed = [&] {
+        FGameplayEffectQuery Active;
+        Active.EffectDefinition = Slow->EffectToApply;
+        const float Factor = Statuses->GetControlReductionMultiplier(ASC, Slow->GrantedStateTag, 0.f);
+        return Test.TestTrue(TEXT("Walking speed follows the remaining Slow groups without an engine effect"),
+            ASC->GetActiveEffects(Active).IsEmpty() && FMath::IsNearlyEqual(Movement->MaxWalkSpeed, Speed * Factor, UE_KINDA_SMALL_NUMBER));
+    };
+    if (!ApplyStatus(*Slow, Bandit.Id, 4) || !CheckSpeed()) return false;
+    const auto OneSlow = Movement->MaxWalkSpeed;
+    if (!ApplyStatus(*Slow, First.Id, 2) || !CheckSpeed()) return false;
+    const auto BothSlow = Movement->MaxWalkSpeed;
+    if (!ApplyStatus(*Slow, First.Id, 3) || !CheckSpeed()) return false;
+    const auto Slowed = ReadStatus(*Slow, First.Id);
+    if (!Test.TestTrue(TEXT("The second attacker slows the player independently and can refresh its own group"),
+            Slowed.Handle.IsValid() && Slowed.Spec.Data->GetStackCount() == 2 && OneSlow < Speed && BothSlow < OneSlow)
+        || !Store->RemoveStatus(*ASC, Slowed.Handle) || !CheckSpeed()
+        || !Test.TestEqual(TEXT("Cleansing one attacker preserves the first Slow"), Movement->MaxWalkSpeed, OneSlow)) return false;
+    Statuses->RemoveGrantedStatuses(*ASC, Slow->GrantedStateTag);
+    if (!CheckSpeed() || !Test.TestEqual(TEXT("Normal movement resumes"), Movement->MaxWalkSpeed, Speed)) return false;
+
+    if (!ApplyStatus(*Weaken, Bandit.Id, 5)) return false;
+    const auto OneWeak = ReadStatus(*Weaken, Bandit.Id);
+    if (!ApplyStatus(*Weaken, First.Id, 4)) return false;
+    const auto BothWeak = ReadStatus(*Weaken, First.Id);
+    if (!Test.TestTrue(TEXT("Target-wide control keeps one group and remembers the latest attacker"),
+        BothWeak.Handle.IsValid() && BothWeak.Handle == OneWeak.Handle && BothWeak.Spec.Data->GetStackCount() == 2
+        && ASC->GetGameplayTagCount(Weaken->GrantedStateTag) == 1 && Store->RemoveStatus(*ASC, BothWeak.Handle)
+        && !ASC->HasMatchingGameplayTag(Weaken->GrantedStateTag))) return false;
 
     auto *Presentation = Fixture.Pawn->FindComponentByClass<UMythicEntityPresentationComponent>();
     auto *Life = UMythicLifeComponent::FindHealthComponent(Fixture.Pawn);

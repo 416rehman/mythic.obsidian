@@ -21,6 +21,8 @@
 #include "MythicLifeComponent.generated.h"
 
 class UMythicAbilitySystemComponent;
+class FMythicVitalSchedule;
+struct FMythicControlMagnitudes;
 struct FMythicPlayerValuesFragment;
 class APawn;
 class AMythicCorpse;
@@ -45,6 +47,13 @@ struct FMythicTimedTag {
 
     UPROPERTY()
     int32 Sources = 0;
+
+    // Sending the products keeps owner traffic independent of the number of attackers.
+    UPROPERTY()
+    float Reduction = -1.f;
+
+    UPROPERTY()
+    float Bonus = -1.f;
 
     bool operator==(FGameplayTag Other) const { return Tag == Other; }
 };
@@ -338,6 +347,8 @@ public:
 
     static float EffectiveCooldownReduction(const UAbilitySystemComponent *System);
 
+    void ReadTimedControl(FGameplayTag StateTag, FMythicControlMagnitudes &Out) const;
+
     static float ComputeRegenTarget(float Cur, float Max, float Rate, float DeltaSeconds);
 
     static float ComputeStaminaAfterSprintTick(float Cur, float DrainPerSecond, float DeltaSeconds);
@@ -378,7 +389,7 @@ protected:
     friend class UMythicPlayerRegistrySubsystem;
     friend class FMythicVitalSchedule;
     friend class UMythicDamageApplication;
-    void CancelVitalEffects(bool bIncludeDamage = true);
+    void CancelVitalEffects(bool bIncludeStatuses = true);
     FMythicStrainSample DetachedStrain;
     FMythicStrainSample &EditStrain();
     FMassEntityHandle PlayerValuesEntity;
@@ -415,7 +426,9 @@ protected:
     TArray<FMythicTimedTag> TimedTags;
 
     TArray<FMythicTimedTag> AppliedTimedTags;
-    void ChangeTimedTags(const FGameplayTagContainer &Tags, int32 Delta);
+    void ChangeTimedTags(const FGameplayTagContainer &Tags, int32 Delta, const FMythicVitalSchedule &Schedule,
+        const FGameplayEffectSpec *Spec);
+    void BindMovementTags(bool bBind);
     void SyncTimedTags(TConstArrayView<FMythicTimedTag> Desired);
 
     UFUNCTION()

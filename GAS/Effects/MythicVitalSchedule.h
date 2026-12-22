@@ -47,7 +47,7 @@ class FMythicVitalSchedule : public TSharedFromThis<FMythicVitalSchedule> {
         FGameplayEffectContextHandle Context;
         FGameplayTagContainer SourceTags;
         TWeakObjectPtr<UMythicAbilitySystemComponent> Recipient;
-        FGameplayEffectSpecHandle Damage;
+        FGameplayEffectSpecHandle Status;
     };
 
     struct FSource {
@@ -76,7 +76,8 @@ class FMythicVitalSchedule : public TSharedFromThis<FMythicVitalSchedule> {
     void Wake();
     void Schedule();
     void Execute(const UE::MassAbilities::FActiveEffect &Active);
-    static void GrantTags(UMythicLifeComponent &Life, UMythicAbilitySystemComponent &System, const UGameplayEffect &Effect);
+    void ChangeTags(UMythicLifeComponent &Life, UMythicAbilitySystemComponent &System, const UGameplayEffect &Effect,
+        int32 Delta, const FGameplayEffectSpec *Spec = nullptr) const;
     void Release(const UE::MassAbilities::FActiveEffect &Active);
     void Remove(FHandle Handle);
 
@@ -92,7 +93,7 @@ public:
     bool ReadStatus(const UAbilitySystemComponent &System, FHandle Handle, FMythicTimedStatus &Out) const;
     bool RemoveStatus(const UAbilitySystemComponent &System, FHandle Handle);
     bool HasDueStatus(const UAbilitySystemComponent &System, FTimespan Through) const;
-    void Cancel(FMassEntityHandle Entity, bool bIncludeDamage);
+    void Cancel(FMassEntityHandle Entity, bool bIncludeStatuses);
     void Drain();
     void Stop();
 };
