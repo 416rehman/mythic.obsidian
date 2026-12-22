@@ -177,11 +177,6 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
     }
     ResetKillContextCapture();
 
-    auto &Events = InASC->GenericGameplayEventCallbacks;
-    Events.FindOrAdd(GAS_EVENT_DEATH).AddUObject(this, &ThisClass::HandleDeathEvent);
-    Events.FindOrAdd(GAS_EVENT_DMG_DELIVERED).AddUObject(this, &ThisClass::HandleLifeGain, UMythicAttributeSet_Defense::GetLifePerHitAttribute());
-    Events.FindOrAdd(GAS_EVENT_KILL).AddUObject(this, &ThisClass::HandleLifeGain, UMythicAttributeSet_Defense::GetLifePerKillAttribute());
-
     if (const UCharacterMovementComponent *Move = Owner->FindComponentByClass<UCharacterMovementComponent>()) {
         BaseWalkSpeed = Move->MaxWalkSpeed;
     }
@@ -263,10 +258,6 @@ void UMythicLifeComponent::UninitializeFromAbilitySystem() {
     }
 
     if (AbilitySystemComponent) {
-        const FGameplayTag Events[]{GAS_EVENT_DEATH, GAS_EVENT_DMG_DELIVERED, GAS_EVENT_KILL};
-        for (const FGameplayTag Event : Events) {
-            if (auto *Listeners = AbilitySystemComponent->GenericGameplayEventCallbacks.Find(Event)) Listeners->RemoveAll(this);
-        }
         const FGameplayTag SprintTag = GAS_STATE_SPRINTING;
         const FGameplayTag MovementAffectingTags[] = {GAS_DEBUFF_STUNNED, GAS_DEBUFF_FROZEN, GAS_DEBUFF_SLOWED, GAS_BUFF_HASTE, SprintTag, GAS_STATE_EXHAUSTED};
         for (const FGameplayTag &MoveTag : MovementAffectingTags) {
@@ -292,23 +283,17 @@ void UMythicLifeComponent::UninitializeFromAbilitySystem() {
     AbilitySystemComponent = nullptr;
 }
 
-void UMythicLifeComponent::HandleDeathEvent(const FGameplayEventData *Payload) {
-    if (!AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative()) {
-        return;
-    }
-    if (AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DEAD)) {
-        return;
-    }
-    if (IsPracticeTarget()) {
-        ServerSetHealthFraction(1.f);
-        return;
-    }
-    // Second gate for a listener that claimed the death on GAS.Event.Death rather than PreDeath.
-    if (LifeSet && LifeSet->ConsumeDeathHandled()) {
-        return;
-    }
-    AActor *Killer = Payload ? const_cast<AActor *>(Payload->Instigator.Get()) : nullptr;
+void UMythicLifeComponent::RecoverFromStrike(float Amount) {
+    if (Amount <= 0.f || IsDead()) return;
+    const float Current = GetHealth();
+    const float Next = FMythicLifeRules::HealthAfterGain(Current, GetMaxHealth(), Amount);
+    if (Next > Current) CommitHealth(Next);
+}
 
+void UMythicLifeComponent::ResolveLethalDamage(AActor *Killer) {
+    if (!LifeSet || !AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative() || IsDead()) return;
+    // A reaction may have saved the victim while the lethal hit was being reported.
+    if (LifeSet->ConsumeDeathHandled() || GetHealth() > 0.f) return;
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     const auto *Origin = Settings ? Settings->DamageOrigins.Find(LethalOrigin) : nullptr;
     const bool bDownEnabled = Settings && Settings->bCoopDownStateEnabled && (!Origin || Origin->bAllowDown);
@@ -1017,14 +1002,6 @@ void UMythicLifeComponent::ReevaluateCrowdControl() {
     const float Scale = MovementScale(SpeedMultiplier, Slow, bHasted, bSprinting);
     if (Move) Move->MaxWalkSpeed = BaseWalkSpeed * Scale;
     FMythicLifeRules::ApplyMovementScale(GetWorld(), BoundMassEntity, BoundEntityId, Scale);
-}
-
-void UMythicLifeComponent::HandleLifeGain(const FGameplayEventData *, FGameplayAttribute Attribute) {
-    if (!LifeSet || !AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative()
-        || AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DEAD)) return;
-    const float Current = LifeSet->GetHealth();
-    const float Next = FMythicLifeRules::HealthAfterGain(Current, LifeSet->GetMaxHealth(), AbilitySystemComponent->GetNumericAttribute(Attribute));
-    if (Next > Current) CommitHealth(Next);
 }
 
 void UMythicLifeComponent::SetSprintExhausted(bool bExhausted) {

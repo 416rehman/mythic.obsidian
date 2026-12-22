@@ -145,6 +145,22 @@ void UMythicAbilitySystemComponent::SetTagRelationshipMapping(UMythicAbilityTagR
     OnAbilityProjectionChanged.Broadcast();
 }
 
+bool UMythicAbilitySystemComponent::ObservesEvent(const UAbilitySystemComponent &Source, FGameplayTag Event) {
+    // Other classes can override HandleGameplayEvent and consume a hit without registering a listener.
+    const auto *System = ExactCast<UMythicAbilitySystemComponent>(&Source);
+    if (!System) return true;
+    if (const auto *Exact = Source.GenericGameplayEventCallbacks.Find(Event); Exact && Exact->IsBound()) return true;
+    for (const auto &Filter : System->GameplayEventTagContainerDelegates) {
+        if ((Filter.Key.IsEmpty() || Event.MatchesAny(Filter.Key)) && Filter.Value.IsBound()) return true;
+    }
+    if (!System->GameplayEventTriggeredAbilities.IsEmpty()) {
+        for (auto Tag = Event; Tag.IsValid(); Tag = Tag.RequestDirectParent()) {
+            if (System->GameplayEventTriggeredAbilities.Contains(Tag)) return true;
+        }
+    }
+    return false;
+}
+
 bool UMythicAbilitySystemComponent::CanAcceptAbilityInput() const {
     if (bAbilityInputSuppressed || HasMatchingGameplayTag(GAS_INPUT_BLOCKED)) return false;
     const auto* Controller=AbilityActorInfo.IsValid() ? Cast<AMythicPlayerController>(AbilityActorInfo->PlayerController.Get()) : nullptr;

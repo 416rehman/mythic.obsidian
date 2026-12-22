@@ -509,6 +509,7 @@ struct FProfile {
     }
 
     bool Evaluate(FCombatant &Row, bool bInitialize = true) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicMassCombatEvaluate);
         auto &Out = Row.State;
         if (Out.Needs.StatusMask & ~Supported) return false;
         auto &Values = Row.Attributes;
@@ -543,6 +544,7 @@ struct FProfile {
     }
 
     bool Forecast(FCombatant &Row) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicMassCombatForecast);
         const auto &Initial = Row.State;
         auto &Recovery = Row.State.Recovery;
         Recovery.Changes.Reset();
@@ -721,6 +723,7 @@ void RefreshNeeds(FMythicMetabolism &Needs) {
 
 bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, double Now, FCombatant &Row,
         const FTransform *Ongoing, FPulse *Pulse) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicMassCombatRead);
     const FMassEntityView View(Manager, Subject.Entity);
     const auto &Identity = View.GetFragmentData<FMythicIdentityFragment>();
     const auto *Origin = MythicNpcSpawner::ResolveOrigin(Living, Identity);
@@ -1486,6 +1489,7 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
         Write(Manager, Target);
         return true;
     }
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicMassCombatResolve);
     const auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Target.Key.Entity);
     const MythicCombat::FMassVictim Victim{Target.Key.Id, Target.Key.Entity, Target.Transform.GetLocation(),
         Identity.GetFaction(), Identity.GetRoleTag(), Target.Tags.HasTag(TAG_NPC_HUNTABLE), Target.bPractice};
@@ -1499,6 +1503,7 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
     FMythicStrikeResult Impact;
     FReceipt Periodic;
     if (Attack) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicMassCombatStrike);
         const auto ReadTarget = [&](const FGameplayAttribute &Attribute) { return Target.Read(Attribute); };
         const FMythicStrikeStats To{Target.Tags, ReadTarget};
         const FMythicWeaponStrike Strike{*Attack, To, Key, Hit, Target.Key.Id, Target.Transform, Defender.Shield.Value,

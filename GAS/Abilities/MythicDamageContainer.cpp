@@ -7,6 +7,7 @@
 #include "Mythic.h"
 #include "GameplayAbilitySpec.h"
 #include "GameplayCue_Types.h"
+#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
@@ -49,9 +50,7 @@ void FMythicMassDamageSource::Refresh(const FGameplayEffectContextHandle &Contex
 
 int32 MythicCombat::DispatchCombatEvent(UAbilitySystemComponent &Source, FGameplayEventData &Event,
         const FMythicStrikeTarget *Target) {
-    const bool bPreHit = Event.EventTag == GAS_EVENT_DMG_PRE;
-    const auto *Listeners = bPreHit && Target ? Source.GenericGameplayEventCallbacks.Find(Event.EventTag) : nullptr;
-    if (Target && (!bPreHit || (Listeners && Listeners->IsBound()))) {
+    if (Target) {
         auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle);
         auto *World = Source.GetWorld();
         auto *Living = World ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
@@ -366,6 +365,7 @@ TArray<FActiveGameplayEffectHandle> FMythicDamageAction::Apply(const FMythicDama
 
     const auto SendEvent = [&](AActor *Primary, const FGameplayAbilityTargetDataHandle &Targets, FGameplayTag Tag,
                                const FMythicStrikeTarget *MassTarget = nullptr) {
+        if (!UMythicAbilitySystemComponent::ObservesEvent(System, Tag)) return;
         FGameplayEventData Event;
         Event.Instigator = Avatar;
         Event.Target = Primary;

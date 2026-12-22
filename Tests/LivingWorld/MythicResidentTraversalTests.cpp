@@ -366,10 +366,7 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     Spawner->Destroy();
     TestTrue(TEXT("Unloading the source leaves the resident in the world"), Manager.IsEntityActive(Second.Entity)
         && Registry->Owns(Id) && Living->TryRetireEntityIdentity(Id) == EMythicEntityRetirementResult::RetainedByDurableReference);
-    FGameplayEventData Death;
-    Death.EventTag = GAS_EVENT_DEATH;
-    Death.Target = Rebound;
-    Rebound->Abilities().HandleGameplayEvent(Death.EventTag, &Death);
+    Rebound->Health().HandleWorldBoundary(*Rebound);
     Manager.FlushCommands();
     const auto* State = Registry->Find(Key);
     TestTrue(TEXT("Combat closes the final life even while the source is unloaded"),

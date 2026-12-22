@@ -686,6 +686,19 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
             && Participant->Forward.Equals(Pose.GetUnitAxis(EAxis::X)) && Participant->Location.Equals(Pose.GetLocation())
             && Event->TargetTags == Participant->Tags;
     });
+    int32 PreHits = 0;
+    FGuid Interrupt;
+    const FGameplayTagContainer DamageEvents(GAS_EVENT_DMG_PRE.GetTag().RequestDirectParent());
+    const auto BeforeHit = ASC->AddGameplayEventTagContainerDelegate(DamageEvents,
+        FGameplayEventTagMulticastDelegate::FDelegate::CreateLambda([&](FGameplayTag Tag, const FGameplayEventData *Event) {
+            if (Tag != GAS_EVENT_DMG_PRE || !Event) return;
+            const auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
+            if (Hit && Hit->MassParticipant && Hit->MassParticipant->Entity == Target.Entity && Hit->MassTarget == Target.Id
+                && Event->TargetTags == Hit->MassParticipant->Tags && Event->TargetData.Num() == 1) {
+                ++PreHits;
+                if (Interrupt.IsValid() && Hit->ActionGroupId == Interrupt) Window->EndAbilityAction(Interrupt);
+            }
+        }));
     int32 Delivered = 0;
     FName Action;
     auto &Events = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED);
@@ -704,11 +717,17 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
     Fixture.World->GetSubsystem<UMassSimulationSubsystem>()->ResumeSimulation();
     ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_SKILL_BEGIN).Remove(OnBegin);
     ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_DELIVERED).Remove(Listener);
+    Test.TestEqual(TEXT("A listener for the damage family sees the chosen NPC before impact"), PreHits, 1);
+    const auto After = Fixture.Read(Target.Entity);
+    Interrupt = Window->BeginAbilityAction(Action);
+    const auto Cancelled = Window->ApplyActionToRecipient(Window->GetWindowRecipient(), Interrupt);
+    ASC->RemoveGameplayEventTagContainerDelegate(DamageEvents, BeforeHit);
+    Test.TestTrue(TEXT("A pre-hit reaction that ends the action prevents its damage"),
+        Interrupt.IsValid() && PreHits == 2 && !Cancelled.bAccepted && Fixture.Read(Target.Entity).Health.Value == After.Health.Value);
     const auto *Stored = FMythicGameplayEffectContext::ExtractEffectContext(Opening);
     if (!Test.TestTrue(TEXT("One paid cast exposes the wounded bandit only during its opening event"),
         Openings == 1 && bSelected && Stored && !Stored->MassParticipant && Window->IsWindowAuthority()
         && Vitals->GetCurrentStamina() < Stamina && Skills->GetCooldownRemaining(Skills->GetSkillInSlot(0)) > 0.f)) return false;
-    const auto After = Fixture.Read(Target.Entity);
     Test.AddInfo(FString::Printf(TEXT("Equipped Winterbite %s on Mass %.2f -> %.2f, events %d, borrowed %d"),
         *Action.ToString(), Before.Health.Value, After.Health.Value, Delivered, Fixture.Living->FindHusk(Target.Entity) != nullptr));
     auto *Talent = LoadObject<UTalentDefinition>(nullptr,
@@ -894,6 +913,7 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
     for (const auto &Spec : ASC->GetActivatableAbilities()) {
         Test.TestNull(TEXT("The equipped weapon has no GAS attack to call"), Cast<UAttackFragment>(Spec.SourceObject.Get()));
     }
+    FGameplayEventData Report;
     const auto Swing = [&](const FMythicStrikeTarget &Target, const FMythicCondition &Before) {
         const auto *Sample = Samples[0];
         FMythicCombatCapsule Bounds;
@@ -915,7 +935,10 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
             if (Context && !Context->GetAbility() && Context->GetSourceObject() == Attack
                 && Context->DamageOrigin == GAS_HIT_DIRECTWEAPON && Context->MassParticipant && Context->MassParticipant->Entity == Target.Entity
                 && Context->MassTarget == Target.Id && Context->HitRolls.IsValid()
-                && Context->HitRolls == Context->SourceRolls && Context->ResolvedDamage.bAccepted) ++Delivered;
+                && Context->HitRolls == Context->SourceRolls && Context->ResolvedDamage.bAccepted) {
+                ++Delivered;
+                Report = *Event;
+            }
         });
         const int32 Fresh = Durability ? Durability->GetCurrentDurability() : 0;
         const FMythicMassContact Contact{Target, Hit.ToHitResult(Origin)};
@@ -943,7 +966,10 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
     if (!Swing(First, Wounded)) return false;
     Test.AddInfo(FString::Printf(TEXT("Player recovery %.3f, hit roll %.3f, kill roll %.3f"),
         Life->GetHealth() - BeforeHit, Fixture.PerHit, Fixture.PerKill));
-    if (!Test.TestEqual(TEXT("One confirmed contact pays the player once"), Life->GetHealth(), BeforeHit + Fixture.PerHit, UE_KINDA_SMALL_NUMBER)
+    const float Recovered = Life->GetHealth();
+    if (!Test.TestEqual(TEXT("One confirmed contact pays the player once"), Recovered, BeforeHit + Fixture.PerHit, UE_KINDA_SMALL_NUMBER)) return false;
+    ASC->HandleGameplayEvent(Report.EventTag, &Report);
+    if (!Test.TestEqual(TEXT("Replaying the delivery notice cannot heal twice"), Life->GetHealth(), Recovered, 0.f)
         || !ExerciseMassAreaSkill(Test, Fixture, Hunter, First)) return false;
 
     auto &Manager = *Fixture.Manager;

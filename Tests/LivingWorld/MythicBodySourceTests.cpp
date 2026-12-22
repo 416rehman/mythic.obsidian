@@ -8,6 +8,7 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Combat/MythicMassCombat.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
@@ -426,10 +427,7 @@ private:
             if (!Body) return false;
             IMythicInteractable::Execute_OnPrimaryInteract(&Stall, &Pawn);
             Test.TestTrue(TEXT("A fresh order could be placed"), Stall.Server_IsOpener(&Visitor));
-            FGameplayEventData Death;
-            Death.EventTag = GAS_EVENT_DEATH;
-            Death.Target = Body;
-            Body->Abilities().HandleGameplayEvent(Death.EventTag, &Death);
+            Body->Health().HandleWorldBoundary(*Body);
             Stage = EStage::Death;
             Waiting = TEXT("the merchant's death");
             return false;

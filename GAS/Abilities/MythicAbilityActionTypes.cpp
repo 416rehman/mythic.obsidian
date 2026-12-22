@@ -1,5 +1,6 @@
 #include "MythicAbilityActionTypes.h"
 #include "GameplayEffect.h"
+#include "GameplayEffectAggregator.h"
 #include "AbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
@@ -99,6 +100,33 @@ struct FMythicAbilityActionSource::FCaptureSet {
         }
     }
 };
+
+void FMythicAbilityActionSource::FinishCapture() {
+    if (!Captured) return;
+
+    // Inactive modifiers still matter. A later target can meet a requirement the first one missed.
+    TMap<EGameplayModEvaluationChannel, const TArray<FAggregatorMod> *> Channels;
+    const auto NeedsTarget = [&](const FGameplayEffectAttributeCaptureSpec &Spec) {
+        Channels.Reset();
+        if (!Spec.AttemptGatherAttributeMods({}, Channels)) return true;
+        for (const auto &Channel : Channels) {
+            for (int32 Op = 0; Op < EGameplayModOp::Max; ++Op) {
+                for (const auto &Mod : Channel.Value[Op]) {
+                    if (Mod.TargetTagReqs && !Mod.TargetTagReqs->IsEmpty()) return true;
+                }
+            }
+        }
+        return false;
+    };
+    for (auto It = Captured->Specs.CreateIterator(); It; ++It) {
+        if (!NeedsTarget(It.Value())) It.RemoveCurrent();
+    }
+    if (Captured->Specs.IsEmpty()) {
+        Captured->Specs.Empty();
+        Captured->Definitions.Empty();
+        Captured.Reset();
+    }
+}
 
 const FGameplayEffectAttributeCaptureSpec *FMythicAbilityActionSource::FindCapture(const FGameplayAttribute &Attribute) const {
     return Captured ? Captured->Specs.Find(Attribute) : nullptr;

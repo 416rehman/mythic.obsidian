@@ -341,9 +341,8 @@ protected:
 
     void ReevaluateCrowdControl();
 
-    void HandleLifeGain(const FGameplayEventData *Payload, FGameplayAttribute Attribute);
-
-    void HandleDeathEvent(const struct FGameplayEventData *Payload);
+    void RecoverFromStrike(float Amount);
+    void ResolveLethalDamage(AActor *Killer);
     friend struct FMythicDeathRecord;
     friend struct FMythicCondition;
     void StartDeath(AActor *Killer);

@@ -93,6 +93,8 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FMythicAbilityUtilityMovementEvent,const FMy
 /** Server-only immutable source snapshot; no equipment rescan or private source-array replication per hit. */
 struct FMythicAbilityActionSource {
     void CaptureAdditionalAttributes(UAbilitySystemComponent &ASC);
+    /** After every action has its fixed values, keep only rules that depend on the recipient. */
+    void FinishCapture();
     const FGameplayEffectAttributeCaptureSpec *FindCapture(const FGameplayAttribute &Attribute) const;
     void CaptureSourceAttributes(const UAbilitySystemComponent *ASC,
                                  TConstArrayView<FGameplayEffectAttributeCaptureDefinition> Definitions);

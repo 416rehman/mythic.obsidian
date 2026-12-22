@@ -677,6 +677,9 @@ bool FAbilityActionSnapshotTest::RunTest(const FString&) {
     const FMythicAbilityActionSource Sibling = *Sealed;
     TestTrue(TEXT("profiles share the frozen GAS spec"), Sibling.FindCapture(Power)
         && Sibling.FindCapture(Power) == Sealed->FindCapture(Power));
+    Sealed->FinishCapture();
+    TestTrue(TEXT("Fixed stats need no capture on either action"),
+        !Sibling.FindCapture(Power) && !Sealed->FindCapture(Power) && Sibling.Stats.Contains(Power));
     auto Action=MakeShared<FMythicAbilityActionSnapshot>(); Action->Source=Sealed; Action->ActionId=TEXT("TestAction"); Action->RolledDamage=100;
     auto MakeContext=[&]() {
         auto Handle=Source->MakeEffectContext(); auto* C=FMythicGameplayEffectContext::ExtractEffectContext(Handle);
@@ -922,6 +925,10 @@ bool FAbilityActionRecipientConditionsTest::RunTest(const FString&) {
     GetDefault<UMythicDamageCalculation>()->CaptureActionAttributes(Source,*Sealed);
     auto Snapshot=MakeShared<FMythicAbilityActionSnapshot>(); Snapshot->Source=Sealed; Snapshot->RolledDamage=100;
     Snapshot->Facets.AddTag(Ranged);
+    Sealed->FinishCapture();
+    TestTrue(TEXT("Only target requirements keep a live calculation"),
+        Sealed->FindCapture(Outgoing) && Sealed->FindCapture(Burn.Attribute)
+        && !Sealed->FindCapture(UMythicAttributeSet_Offense::GetPowerAttribute()));
     const auto Procs = UMythicStatusRegistry::OnHitFor(Source);
     const auto *BurnProc = Procs.FindByPredicate([&](const auto &Row) {
         return Row.Chance.AttributeToCapture == Burn.Attribute;

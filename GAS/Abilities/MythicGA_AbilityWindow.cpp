@@ -439,7 +439,8 @@ void UMythicGA_AbilityWindow::BeginAuthorityWindow() {
 void UMythicGA_AbilityWindow::BeginSequence() { if (IsWindowAuthority() && !bEnding && !bSequenceStarted) { bSequenceStarted=true; StartTime=GetWorld()->GetTimeSeconds(); OnWindowStarted(); } }
 void UMythicGA_AbilityWindow::PublishLifecycleEvent(FGameplayTag EventTag) {
     if (!IsWindowAuthority()) return;
-    auto* ASC=SourceSystem();
+    auto *ASC = SourceSystem();
+    if (!ASC || !UMythicAbilitySystemComponent::ObservesEvent(*ASC, EventTag)) return;
     FMythicAbilityQuery Query=LifecycleTargetQuery; Query.bParty=false; Query.MaxTargets=1;
     const FVector CasterLocation=WindowAvatar->GetActorLocation();
     FMythicAbilityRecipient Focus = IntentTarget;

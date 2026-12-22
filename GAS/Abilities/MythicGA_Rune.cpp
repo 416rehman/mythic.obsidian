@@ -67,7 +67,10 @@ void UMythicGA_Rune::ActivateAbility(const FGameplayAbilitySpecHandle Handle, co
     const FGameplayTag Listened[] = {GAS_EVENT_DEATH_PRE, GAS_EVENT_DMG_PRE, GAS_EVENT_DMG_DELIVERED, GAS_EVENT_DMG_RECEIVED,
                                      GAS_EVENT_KILL, GAS_EVENT_MOVED, GAS_EVENT_ITEM_ACQUIRED, GAS_EVENT_ITEM_USED,
                                      GAS_EVENT_CURRENCY_SPENT, GAS_EVENT_HARVEST_STRUCK};
+    const bool bReadsHit = GetClass()->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneOutgoingHit))
+        || GetClass()->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneEvent));
     for (const FGameplayTag &EventTag : Listened) {
+        if (EventTag == GAS_EVENT_DMG_PRE && !bReadsHit) continue;
         const FDelegateHandle Bound = ASC->GenericGameplayEventCallbacks.FindOrAdd(EventTag).AddUObject(
             this, &UMythicGA_Rune::HandleRuneGameplayEvent, EventTag);
         BoundEvents.Add(EventTag, Bound);

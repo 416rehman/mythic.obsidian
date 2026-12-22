@@ -346,6 +346,7 @@ bool FMythicRuneSurvivesCancelAllTest::RunTest(const FString &Parameters) {
     if (!TestTrue(TEXT("the rune's death seam is bound before the cancel"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_DEATH_PRE))) {
         return false;
     }
+    TestFalse(TEXT("A rune without hit logic needs no pre-hit snapshot"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_DMG_PRE));
     TestTrue(TEXT("the rune listens to Item.Acquired"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_ITEM_ACQUIRED));
     TestTrue(TEXT("the rune listens to Item.Used"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_ITEM_USED));
     TestTrue(TEXT("the rune listens to Currency.Spent"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_CURRENCY_SPENT));

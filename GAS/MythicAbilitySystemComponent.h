@@ -73,6 +73,7 @@ public:
     /** Local projection invalidation after avatar, grant/removal or input suppression changes. No replicated loadout. */
     FSimpleMulticastDelegate OnAbilityProjectionChanged;
     bool CanAcceptAbilityInput() const;
+    static bool ObservesEvent(const UAbilitySystemComponent &Source, FGameplayTag Event);
     UPROPERTY()
     TObjectPtr<UMythicAbilityTagRelationshipMapping> AbilityTagRelationshipMapping;
 

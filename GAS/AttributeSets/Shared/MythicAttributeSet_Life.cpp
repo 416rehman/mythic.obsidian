@@ -198,6 +198,7 @@ bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallba
             if (Mod.Attribute == GetHealthChangeAttribute() && GetHealth() > 0.f && Instigator && SourceASC && Victim
                 && SourceASC != ASC && SourceASC->GetAvatarActor() && SourceASC->GetAvatarActor() != Victim
                 && Data.EffectSpec.GetPeriod() <= 0.f && !bInHealthLossPreHook
+                && UMythicAbilitySystemComponent::ObservesEvent(*SourceASC, GAS_EVENT_DMG_PRE)
                 && (!Context || (!Context->bDamagePreDispatched && Context->DamageOrigin != GAS_HIT_PERIODIC))) {
                 const auto *Presentation = Victim->FindComponentByClass<UMythicEntityPresentationComponent>();
                 const auto Instance = Presentation ? Presentation->GetPresentationInstance() : FMythicEntityPresentationInstance();
@@ -207,7 +208,7 @@ bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallba
                     if (Context) Origin.Emplace(Context->DamageOrigin, ResolveHealthLossOrigin(Context->DamageOrigin, 0.f));
                     FGameplayEventData Event;
                     BuildDamageEventPayload(Data, Instigator, Victim, GAS_EVENT_DMG_PRE, 0.f, Event);
-                    DispatchHit(*SourceASC, Event, nullptr);
+                    SourceASC->HandleGameplayEvent(Event.EventTag, &Event);
                 }
                 if (GetHealth() <= 0.f || !IsValid(Victim) || ASC->GetAvatarActor() != Victim
                     || (Presentation && (!IsValid(Presentation) || Presentation->GetPresentationInstance() != Instance))
@@ -256,6 +257,16 @@ FGameplayTag ResolveRunePresentationTag(const FMythicGameplayEffectContext *Myth
 }
 
 void UMythicAttributeSet_Life::DispatchHit(UAbilitySystemComponent &Source, FGameplayEventData &Event, const FMythicTerminalKill *Kill) {
+    // Only the settled hit can award health. Replaying its notification cannot spend it again.
+    auto *Avatar = Source.GetAvatarActor();
+    auto *Life = UMythicLifeComponent::FindHealthComponent(Avatar);
+    if (Life && Life->AbilitySystemComponent == &Source && Source.IsOwnerActorAuthoritative()) {
+        if (const auto *Defense = Source.GetSet<UMythicAttributeSet_Defense>()) {
+            Life->RecoverFromStrike(Kill ? Defense->GetLifePerKill() : Defense->GetLifePerHit());
+        }
+    }
+    if (!IsValid(&Source) || Source.GetAvatarActor() != Avatar
+        || !UMythicAbilitySystemComponent::ObservesEvent(Source, Event.EventTag)) return;
     if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle); Kill && Context) {
         TGuardValue<const FMythicTerminalKill *> KillScope(Context->TerminalKill, Kill);
         TGuardValue<const FGameplayEventData *> EventScope(Context->TerminalKillEvent, &Event);
@@ -577,7 +588,7 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
                 Event.EventTag = GAS_EVENT_DMG_DELIVERED;
                 Event.Target = Victim;
                 Event.EventMagnitude = TotalDealt;
-                InstigatorASC->HandleGameplayEvent(Event.EventTag, &Event);
+                DispatchHit(*InstigatorASC, Event, nullptr);
             }
             NotifyOwner(GAS_EVENT_DMG_RECEIVED, TotalDealt);
         }
@@ -607,7 +618,11 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
         return;
     }
     NotifyOwner(GAS_EVENT_DEATH, LethalMagnitude);
-    if (bVictimHasLife && !ASC->HasMatchingGameplayTag(GAS_STATE_DEAD)) {
+    if (bVictimHasLife && IsValid(Life) && HealthBody.Get() == Life && IsValid(ASC)
+        && ASC->GetAvatarActor() == Victim && TerminalKill.IsSameVictim(Victim)) {
+        Life->ResolveLethalDamage(Instigator);
+    }
+    if (bVictimHasLife && (!IsValid(Life) || !Life->IsDead())) {
         if (MythicCtx) MythicCtx->ResolvedDamage.bKilled = false;
         return;
     }

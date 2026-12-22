@@ -93,6 +93,7 @@ bool UMythicGA_AbilityWindow::CaptureActionSource() {
         }
         ActionSources.Add(Profile.Key, MoveTemp(PerAction));
     }
+    Source->FinishCapture();
     return true;
 }
 
@@ -250,17 +251,25 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
     ON_SCOPE_EXIT { if (Serial == ActivationId && !bCleaned) CurrentReactions = Previous; };
     FHitResult Hit(Target, nullptr, Point, FVector::UpVector);
     MythicCombat::SetImpactPath(Hit, Origin);
-    Context->AddHitResult(Hit,true);
-    FGameplayEventData Pre;
-    Pre.EventTag=GAS_EVENT_DMG_PRE; Pre.Instigator=WindowAvatar.Get(); Pre.Target=Target; Pre.ContextHandle=Occurrence;
-    Pre.InstigatorTags=Context->ActionFacets; Pre.InstigatorTags.AddTag(GAS_ABILITY_TYPE_SKILL);
-    auto* TargetData=new FGameplayAbilityTargetData_SingleTargetHit(Hit); Pre.TargetData.Add(TargetData);
-    Context->bDamagePreDispatched = true;
-    MythicCombat::DispatchCombatEvent(*SourceASC, Pre, Target ? nullptr : &Row);
     const auto StillValid = [&]() {
         return Group->Activation == ActivationId && IsWindowAuthority() && ActionGroups.Contains(ActionHandle) && ValidTarget();
     };
-    if (!StillValid()) return Empty;
+    Context->bDamagePreDispatched = true;
+    const bool bObserved = UMythicAbilitySystemComponent::ObservesEvent(*SourceASC, GAS_EVENT_DMG_PRE);
+    if (Target || bObserved) Context->AddHitResult(Hit, true);
+    if (bObserved) {
+        FGameplayEventData Pre;
+        Pre.EventTag = GAS_EVENT_DMG_PRE;
+        Pre.Instigator = Avatar;
+        Pre.Target = Target;
+        Pre.ContextHandle = Occurrence;
+        Pre.InstigatorTags = Context->ActionFacets;
+        Pre.InstigatorTags.AddTag(GAS_ABILITY_TYPE_SKILL);
+        Pre.TargetData.Add(new FGameplayAbilityTargetData_SingleTargetHit(Hit));
+        MythicCombat::DispatchCombatEvent(*SourceASC, Pre, Target ? nullptr : &Row);
+        // A trigger can cancel the cast, move the target or close the line of sight.
+        if (!StillValid()) return Empty;
+    }
     if (Target) {
         auto *TargetASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target);
         if (!TargetASC) return Empty;
