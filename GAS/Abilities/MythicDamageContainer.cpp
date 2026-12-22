@@ -8,6 +8,7 @@
 #include "GameplayAbilitySpec.h"
 #include "GameplayCue_Types.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
@@ -73,6 +74,7 @@ void WithMassSource(const FMythicEntityId &Attacker, UAbilitySystemComponent &AS
     const auto *Snapshot = Context.ActionSnapshot.Get();
     const auto *Source = Snapshot ? Snapshot->Source.Get() : nullptr;
     if (Snapshot && !Source) return;
+    const auto Stats = Source ? nullptr : UMythicAbilitySystemComponent::PlayerStats(ASC);
     FGameplayTagContainer Scratch;
     if (!Damage && !Source) {
         ASC.GetOwnedGameplayTags(Scratch);
@@ -83,6 +85,7 @@ void WithMassSource(const FMythicEntityId &Attacker, UAbilitySystemComponent &AS
     const auto Read = [&](const FGameplayAttribute &Attribute, const FGameplayTagContainer &TargetTags) {
         float Value = 0.f;
         if (Source) return Source->EvaluateStat(Attribute, Tags, &TargetTags, Value) ? Value : 0.f;
+        if (Stats) return Stats->Read(Attribute, Tags, TargetTags, Value, Context.HitBases.Get()) ? Value : 0.f;
         return Context.ReadSource(ASC, Attribute, Tags, TargetTags, Value) ? Value : 0.f;
     };
     const auto &Weapon = Damage && !Source ? Damage->DynamicTags : FGameplayTagContainer::EmptyContainer;

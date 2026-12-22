@@ -32,7 +32,11 @@
 #include "UObject/StrongObjectPtr.h"
 
 #include "GameModes/MythicGameMode.h"
+#include "GAS/Abilities/MythicAbilityActionTypes.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Combat/MythicCombatStats.h"
+#include "GAS/MythicAbilitySystemComponent.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
@@ -576,6 +580,24 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
                       Vitals && Values && Values->Stamina.Maximum > 0.f && Values->Stamina == Vitals->GetStaminaSample())) {
             return;
         }
+        auto &System = *State->GetAbilitySystemComponent();
+        const auto Stats = Values->CombatStats;
+        const auto Key = UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute();
+        FMythicAbilityActionSource Launched;
+        float Initial = 0.f;
+        if (!TestTrue(TEXT("the skill takes its rules from the possessed player's Mass entity"),
+                      Stats && Stats == UMythicAbilitySystemComponent::PlayerStats(System)
+                      && Stats->Read(Key, {}, {}, Initial) && Launched.CaptureCombatStats(*Stats))) return;
+        const float Base = System.GetNumericAttributeBase(Key);
+        System.SetNumericAttributeBase(Key, Base + .25f);
+        float Current = 0.f;
+        TestTrue(TEXT("the next contact sees the new base without registering the player again"),
+                 Stats->Read(Key, {}, {}, Current) && Current != Initial && Current == System.GetNumericAttribute(Key));
+        float Saved = 0.f;
+        TestTrue(TEXT("the launched skill retains its original rules across a stat change"),
+                 Launched.EvaluateStat(Key, {}, nullptr, Saved) && Saved == Initial);
+        System.SetNumericAttributeBase(Key, Base);
+
         const float Before = Vitals->GetCurrentStamina();
         float Paid = 0.f;
         if (!TestTrue(TEXT("the possessed player can spend stamina"), Vitals->PayStamina(Before * 0.5f, Paid) && Paid > 0.f)) {
@@ -623,6 +645,9 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("leaving Mass keeps the original strain and recovery time"), Vitals->ReadEncounterStrain(Later), Expected);
         TestFalse(TEXT("the retired generation leaves Mass"), Manager.IsEntityValid(Entity));
         TestFalse(TEXT("the retired generation leaves the grid"), InGrid());
+        TestFalse(TEXT("the retired player can no longer publish changes"), UMythicAbilitySystemComponent::PlayerStats(System).IsValid());
+        TestTrue(TEXT("the launched skill retains its original rules after the player leaves"),
+                 Launched.EvaluateStat(Key, {}, nullptr, Saved) && Saved == Initial);
     }, Registry));
     return true;
 }

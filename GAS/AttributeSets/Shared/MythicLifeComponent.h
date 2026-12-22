@@ -394,6 +394,7 @@ protected:
     FMythicStrainSample &EditStrain();
     FMassEntityHandle PlayerValuesEntity;
     FMythicPlayerValuesFragment *FindPlayerValues() const;
+    void SetPlayerStats(FMythicPlayerValuesFragment *Values);
     bool CommitHealth(float Value, const FGameplayEffectContextHandle &Context = {});
     void PublishHealth(const FMassAbilityResourceSample &Sample, const FGameplayEffectContextHandle &Context = {});
     void NotifyHealth(const FMassAbilityResourceSample &Previous, const FGameplayEffectContextHandle &Context);

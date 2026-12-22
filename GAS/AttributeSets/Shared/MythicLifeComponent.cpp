@@ -1033,6 +1033,11 @@ FMythicPlayerValuesFragment *UMythicLifeComponent::FindPlayerValues() const {
     return Manager.IsEntityActive(PlayerValuesEntity) ? Manager.GetFragmentDataPtr<FMythicPlayerValuesFragment>(PlayerValuesEntity) : nullptr;
 }
 
+void UMythicLifeComponent::SetPlayerStats(FMythicPlayerValuesFragment *Values) {
+    auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent);
+    if (System && System->VitalOwner.Get() == this) System->SetPlayerStats(Values);
+}
+
 FMythicStrainSample &UMythicLifeComponent::EditStrain() {
     if (auto *Values = FindPlayerValues()) return Values->Strain;
     return DetachedStrain;

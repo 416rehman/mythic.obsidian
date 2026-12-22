@@ -4,9 +4,8 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
-#include "GAS/MythicStatContribution.h"
+#include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/MythicTags_GAS.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Combat/MythicImpactGeometry.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "MassEntitySubsystem.h"
@@ -15,7 +14,6 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/Executions/MythicCombatIncident.h"
-#include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "Progression/Skills/MythicSkillComponent.h"
@@ -46,28 +44,15 @@ bool UMythicGA_AbilityWindow::CaptureActionSource() {
         bHasOffensiveWork|=Profile.Value.Work==EMythicAbilityActionWork::Offensive;
     }
     if (bHasOffensiveWork) {
-    GetDefault<UMythicDamageCalculation>()->CaptureActionAttributes(ASC,*Source);
-    GetDefault<UMythicDamageApplication>()->CaptureActionAttributes(ASC,*Source);
-    const auto* Settings=GetDefault<UMythicCombatSettings>();
-    for (const auto& Contribution:Settings->StatContributions.Contributions) {
-        const auto& Attribute=Contribution.SourceStat;
-        if (!Attribute.IsValid() || Source->Stats.Contains(Attribute)) continue;
-        const float Value=ASC->HasAttributeSetForAttribute(Attribute) ? ASC->GetNumericAttribute(Attribute) : 0;
-        Source->Stats.Add(Attribute,FMath::IsFinite(Value) ? Value : 0);
-    }
-    auto CaptureStatusStat=[&](const FGameplayAttribute& Attribute) {
-        if (!Attribute.IsValid() || Source->Stats.Contains(Attribute) || !ASC->HasAttributeSetForAttribute(Attribute)) return;
-        const float Value=ASC->GetNumericAttribute(Attribute); Source->Stats.Add(Attribute,FMath::IsFinite(Value) ? Value : 0);
-    };
-    CaptureStatusStat(UMythicAttributeSet_Offense::GetStatusThresholdReductionAttribute());
-    if (const auto* GI=GetWorld()->GetGameInstance()) if (const auto* Registry=GI->GetSubsystem<UMythicStatusRegistry>()) {
-        for (const auto* Status:Registry->GetAllStatuses()) if (Status) {
-            CaptureStatusStat(Status->BonusDamageAttribute); CaptureStatusStat(Status->DurationMultiplierAttribute); CaptureStatusStat(Status->ControlMagnitudeAttribute);
-        }
-    }
-    Source->ControlDamageMultiplier=UMythicStatusRegistry::GetControlReductionMultiplier(ASC,GAS_DEBUFF_WEAKENED,Settings->WeakenedDamagePenalty);
+        auto Stats = UMythicAbilitySystemComponent::PlayerStats(*ASC);
+        if (!Stats) Stats = UMythicAbilitySystemComponent::BuildCombatStats(*ASC);
+        if (!Source->CaptureCombatStats(*Stats)) return false;
+        const auto *Settings = GetDefault<UMythicCombatSettings>();
+        Source->ControlDamageMultiplier = UMythicStatusRegistry::GetControlReductionMultiplier(
+            ASC, GAS_DEBUFF_WEAKENED, Settings->WeakenedDamagePenalty);
     }
     for (const auto& Profile:ActionProfiles) for (const auto& Attribute:Profile.Value.SourceAttributes) {
+        if (Source->Stats.Contains(Attribute)) continue;
         if (!ASC->HasAttributeSetForAttribute(Attribute)) return false;
         const float Value=ASC->GetNumericAttribute(Attribute);
         if (!FMath::IsFinite(Value)) return false;

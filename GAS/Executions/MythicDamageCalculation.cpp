@@ -1,7 +1,8 @@
 
 
 #include "MythicDamageCalculation.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/Combat/MythicCombatStats.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
 #include "Mythic.h"
@@ -126,9 +127,12 @@ bool UMythicDamageCalculation::ResolveLiveSource(UAbilitySystemComponent &Source
     }
     const auto &SourceTags = SpecSourceTags.IsEmpty() ? OwnedTags : CombinedSourceTags;
     const auto Procs = UMythicStatusRegistry::OnHitFor(&Source);
+    const auto Stats = UMythicAbilitySystemComponent::PlayerStats(Source);
     ResolveCapturedAttributes(Context, Procs, [&](const FGameplayEffectAttributeCaptureDefinition &Capture) {
         float Chance = 0.f;
-        Context.ReadSource(Source, Capture.AttributeToCapture, SourceTags, OwnedTags, Chance);
+        const auto &Key = Capture.AttributeToCapture;
+        if (Stats) Stats->Read(Key, SourceTags, OwnedTags, Chance, Context.HitBases.Get());
+        else Context.ReadSource(Source, Key, SourceTags, OwnedTags, Chance);
         return Chance;
     });
     return true;

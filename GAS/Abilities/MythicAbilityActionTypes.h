@@ -93,6 +93,7 @@ namespace UE::MassAbilities { class FStatSnapshot; }
 
 /** One immutable source per action. Sibling actions share the conditional rules. */
 struct FMythicAbilityActionSource {
+    bool CaptureCombatStats(const struct FMythicCombatStats &Player);
     void CaptureAdditionalAttributes(UAbilitySystemComponent &ASC);
     /** After every action has its fixed values, keep only rules that depend on the recipient. */
     void FinishCapture();

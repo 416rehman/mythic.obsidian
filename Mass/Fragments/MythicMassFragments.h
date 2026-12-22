@@ -16,6 +16,7 @@
 
 class UMythicTerritoryGrid;
 struct FTransformFragment;
+struct FMythicCombatStats;
 
 /** A player stays in the obstacle grid without joining the NPC condition processors. */
 USTRUCT()
@@ -28,6 +29,10 @@ struct MYTHIC_API FMythicPlayerValuesFragment : public FMassFragment {
     FMythicStatusMeters Meters;
     FMythicSurvivalValues Survival;
     FMythicStrainSample Strain;
+    TSharedPtr<FMythicCombatStats> CombatStats;
+};
+template<> struct TMassFragmentTraits<FMythicPlayerValuesFragment> {
+    enum { AuthorAcceptsItsNotTriviallyCopyable = true };
 };
 
 USTRUCT()

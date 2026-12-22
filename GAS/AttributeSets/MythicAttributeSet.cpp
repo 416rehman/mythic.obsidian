@@ -1,6 +1,7 @@
 #include "MythicAttributeSet.h"
 #include "AbilitySystemComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/MythicEffectProjection.h"
 #include "GameplayEffectAggregator.h"
 #include "MassAbilityStatSnapshot.h"
@@ -159,6 +160,9 @@ float UMythicAttributeSet::ClampCurrentValue(
 TSharedPtr<const UE::MassAbilities::FStatSnapshot> UMythicAttributeSet::CaptureCombatStat(
         UAbilitySystemComponent &System, const FGameplayAttribute &Attribute) {
     if (!Attribute.IsValid()) return {};
+    if (const auto Stats = UMythicAbilitySystemComponent::PlayerStats(System)) {
+        if (const auto *Rule = Stats->Find(Attribute)) return *Rule;
+    }
     const UMythicAttributeSet *Owner = nullptr;
     const UClass *Type = Attribute.GetAttributeSetClass();
     for (const UAttributeSet *Set : System.GetSpawnedAttributes()) {
@@ -172,8 +176,15 @@ TSharedPtr<const UE::MassAbilities::FStatSnapshot> UMythicAttributeSet::CaptureC
     if (bReuse) {
         if (const auto *Saved = Owner->CombatStats.Find(Attribute)) return *Saved;
     }
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ImportStat);
     if (!Owner && !System.HasAttributeSetForAttribute(Attribute)) return {};
+    auto Result = ImportCombatStat(System, Attribute);
+    if (bReuse && Result) Owner->CombatStats.Add(Attribute, Result);
+    return Result;
+}
+
+TSharedPtr<const UE::MassAbilities::FStatSnapshot> UMythicAttributeSet::ImportCombatStat(
+        UAbilitySystemComponent &System, const FGameplayAttribute &Attribute) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ImportStat);
     // Gathering updates qualification flags. Use a temporary copy so a nested cast cannot change an outer hit.
     FGameplayEffectAttributeCaptureSpec Spec(FGameplayEffectAttributeCaptureDefinition(
         Attribute, EGameplayEffectAttributeCaptureSource::Source, true));
@@ -198,7 +209,6 @@ TSharedPtr<const UE::MassAbilities::FStatSnapshot> UMythicAttributeSet::CaptureC
             }
         }
     }
-    if (bReuse) Owner->CombatStats.Add(Attribute, Result);
     return Result;
 }
 
@@ -213,6 +223,12 @@ void UMythicAttributeSet::PreAttributeChange(
     Super::PreAttributeChange(Attribute, NewValue);
     // A conditional modifier can change without changing the owner's displayed number.
     CombatStats.Remove(Attribute);
+    if (auto *System = VitalOwner.Get()) {
+        const auto Stats = System->BoundStats.Pin();
+        if (auto *Entry = Stats ? Stats->Values.Find(Attribute) : nullptr) {
+            Entry->Rule = ImportCombatStat(*System, Attribute);
+        }
+    }
 
     NewValue = ClampCurrentValue(Attribute, NewValue, nullptr);
 }

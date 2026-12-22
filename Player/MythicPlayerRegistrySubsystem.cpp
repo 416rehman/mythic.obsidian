@@ -177,6 +177,7 @@ void UMythicPlayerRegistrySubsystem::RegisterPlayerEntity(const FMythicEntityPre
         Values.Meters = Life->Meters;
         Values.Survival = Life->Survival;
         Values.Strain = Life->DetachedStrain;
+        Life->SetPlayerStats(&Values);
     }
     const FMassEntityHandle Entity = Builder.Commit();
     if (Life) Life->PlayerValuesEntity = Entity;
@@ -191,6 +192,7 @@ void UMythicPlayerRegistrySubsystem::UnregisterPlayerEntity(const FMythicEntityP
     const FMassEntityHandle Entity = Player.Entity;
     if (auto *Life = UMythicLifeComponent::FindHealthComponent(Player.Pawn.Get()); Life && Life->PlayerValuesEntity == Entity) {
         if (const auto *Values = Life->FindPlayerValues()) Life->DetachedStrain = Values->Strain;
+        Life->SetPlayerStats(nullptr);
         Life->PlayerValuesEntity = {};
     }
     if (auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) Living->CancelVitalEffects(Entity);

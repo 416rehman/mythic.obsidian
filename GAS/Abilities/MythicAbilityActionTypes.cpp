@@ -7,6 +7,7 @@
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
+#include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/MythicTags_GAS.h"
 #include "MassAbilityStatSnapshot.h"
 #include "Settings/MythicCombatSettings.h"
@@ -87,6 +88,19 @@ struct FMythicAbilityActionSource::FCaptureSet {
     TMap<FGameplayAttribute, TSharedPtr<const UE::MassAbilities::FStatSnapshot>> Values;
     bool bComplete = true;
 };
+
+bool FMythicAbilityActionSource::CaptureCombatStats(const FMythicCombatStats &Player) {
+    Captured = MakeShared<FCaptureSet>();
+    Captured->Values.Reserve(Player.Values.Num());
+    Stats.Reserve(Player.Values.Num());
+    for (const auto &[Key, Entry] : Player.Values) {
+        if (!Entry.bSource) continue;
+        if (!Entry.Rule) return false;
+        Captured->Values.Add(Key, Entry.Rule);
+        Stats.Add(Key, 0.f);
+    }
+    return true;
+}
 
 void FMythicAbilityActionSource::FinishCapture() {
     if (!Captured || !Captured->bComplete) return;

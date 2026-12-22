@@ -126,6 +126,8 @@ protected:
 
 private:
     friend class FMythicArchAttributeMetadataTest;
+    static TSharedPtr<const UE::MassAbilities::FStatSnapshot> ImportCombatStat(
+        UAbilitySystemComponent &System, const FGameplayAttribute &Attribute);
     mutable TMap<FGameplayAttribute, TSharedPtr<const UE::MassAbilities::FStatSnapshot>> CombatStats;
 
     static float SanitizeFloor(float Floor);

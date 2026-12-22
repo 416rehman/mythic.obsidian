@@ -20,6 +20,8 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FMythicOwnedShieldRemoved, FGuid);
 class UMythicLifeComponent;
 class UMythicStatusEffectDefinition;
 struct FMythicAttributeBreakdown;
+struct FMythicCombatStats;
+struct FMythicPlayerValuesFragment;
 struct FMythicStatusSpill;
 struct FMythicEntityId;
 struct FMythicNpcCombat;
@@ -45,6 +47,8 @@ public:
 
     virtual void AbilitySpecInputPressed(FGameplayAbilitySpec& Spec) override;
     virtual void AbilitySpecInputReleased(FGameplayAbilitySpec& Spec) override;
+    static TSharedPtr<const FMythicCombatStats> PlayerStats(const UAbilitySystemComponent &System);
+    static TSharedPtr<FMythicCombatStats> BuildCombatStats(UAbilitySystemComponent &System);
     void StartVitalRates(UMythicLifeComponent &Owner);
     void StopVitalRates(const UMythicLifeComponent &Owner);
     void SetSprintMovement(bool bMoving);
@@ -190,6 +194,8 @@ private:
         FVitalGauge(FMassAbilityResourceSample Sample, float NewRate) : Balance(Sample), Rate(NewRate), bSet(true) {}
     };
     TWeakObjectPtr<UMythicLifeComponent> VitalOwner;
+    TWeakPtr<FMythicCombatStats> BoundStats;
+    void SetPlayerStats(FMythicPlayerValuesFragment *Values);
     TWeakObjectPtr<class UMythicSurvivalComponent> PlayerSurvival;
     friend class UMythicSurvivalComponent;
     friend class UMythicAttributeSet_Survival;

@@ -18,6 +18,7 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "GAS/Combat/MythicImpactGeometry.h"
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
@@ -782,6 +783,7 @@ bool UMythicDamageApplication::ExecuteMassStrike(UAbilitySystemComponent &Target
     const auto &World = *Avatar->GetWorld();
     const auto Allowed = [&] { return FMythicHarmScope::Allows(Input.Context, &World, Attack.Id, Id); };
     if (!Allowed()) return false;
+    const auto Stats = Params ? nullptr : UMythicAbilitySystemComponent::PlayerStats(Target);
     const auto Read = [&](const FGameplayAttribute &Key) {
         float Value = 0.f;
         if (Params) {
@@ -790,6 +792,8 @@ bool UMythicDamageApplication::ExecuteMassStrike(UAbilitySystemComponent &Target
             Evaluation.TargetTags = &Input.TargetTags;
             const FGameplayEffectAttributeCaptureDefinition Capture(Key, EGameplayEffectAttributeCaptureSource::Target, false);
             if (Params->AttemptCalculateCapturedAttributeMagnitude(Capture, Evaluation, Value)) return Value;
+        } else if (Stats) {
+            if (Stats->Read(Key, Input.SourceTags, Input.TargetTags, Value)) return Value;
         } else if (UMythicAttributeSet::ReadCombatStat(Target, Key, Input.SourceTags, Input.TargetTags, Value)) {
             return Value;
         }
