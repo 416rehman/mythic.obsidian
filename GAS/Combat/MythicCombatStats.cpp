@@ -1,10 +1,125 @@
 #include "GAS/Combat/MythicCombatStats.h"
 
+#include "Algo/IsSorted.h"
 #include "GameplayEffect.h"
+#include "Mythic/Mythic.h"
+
+using namespace UE::MassAbilities;
+
+namespace {
+static_assert(int32(EModifierOp::AddBase) == EGameplayModOp::AddBase);
+static_assert(int32(EModifierOp::MultiplyAdditive) == EGameplayModOp::MultiplyAdditive);
+static_assert(int32(EModifierOp::DivideAdditive) == EGameplayModOp::DivideAdditive);
+static_assert(int32(EModifierOp::Override) == EGameplayModOp::Override);
+static_assert(int32(EModifierOp::MultiplyCompound) == EGameplayModOp::MultiplyCompound);
+static_assert(int32(EModifierOp::AddFinal) == EGameplayModOp::AddFinal);
+
+bool RunsBefore(const FMythicPermanentStat &Left, const FMythicPermanentStat &Right) {
+    if (Left.Layer != Right.Layer) return Left.Layer < Right.Layer;
+    if (Left.SourceGuid != Right.SourceGuid) return Left.SourceGuid < Right.SourceGuid;
+    return Left.ModifierOp.GetValue() < Right.ModifierOp.GetValue();
+}
+}
+
+bool FMythicPermanentStat::Compose(float Start, TConstArrayView<FMythicPermanentStat> Rows, float &Out) {
+    FModifierChannel Channel;
+    const auto Add = [&](const auto &Row) { return Channel.Add(EModifierOp(Row.ModifierOp.GetValue()), Row.Magnitude); };
+    if (Algo::IsSorted(Rows, RunsBefore)) {
+        for (const auto &Row : Rows) if (!Add(Row)) return false;
+    } else {
+        TArray<FMythicPermanentStat> Ordered(Rows);
+        Ordered.Sort(RunsBefore);
+        for (const auto &Row : Ordered) if (!Add(Row)) return false;
+    }
+    return Channel.Evaluate(Start, Out);
+}
+
+bool FMythicCombatStats::Compose(const FGameplayAttribute &Attribute, TConstArrayView<FMythicPermanentStat> Rows,
+        FLimit Limit, FBase &Base) const {
+    FModifierChannel Rewards, Gear;
+    for (const auto &Row : Rows) {
+        if (Row.Attribute != Attribute) continue;
+        auto &Layer = Row.Layer == EMythicPermanentStatLayer::Progression ? Rewards : Gear;
+        if (!Layer.Add(EModifierOp(Row.ModifierOp.GetValue()), Row.Magnitude)) return false;
+    }
+    if (!Rewards.Evaluate(Base.Start, Base.BeforeGear) || !Gear.Evaluate(Base.BeforeGear, Base.WithGear)) return false;
+    Base.WithGear = Limit(Attribute, Base.WithGear);
+    return true;
+}
+
+bool FMythicCombatStats::SetPermanent(TArray<FMythicPermanentStat> &&Rows, FLimit Limit, TArray<FGameplayAttribute> &Changed,
+        FString &Error) {
+    TSet<FGuid> Sources;
+    TSet<FGameplayAttribute> Touched;
+    for (const auto &Row : Rows) {
+        bool bDuplicate = false;
+        Sources.Add(Row.SourceGuid, &bDuplicate);
+        if (!Row.SourceGuid.IsValid() || bDuplicate || !Values.Contains(Row.Attribute)
+            || Row.ModifierOp.GetValue() >= EGameplayModOp::Max || !FMath::IsFinite(Row.Magnitude)) {
+            Error = FString::Printf(TEXT("Source %s cannot change %s by %g%s."), *Row.SourceGuid.ToString(), *Row.Attribute.GetName(),
+                Row.Magnitude, bDuplicate ? TEXT(" because it is listed twice") : TEXT(""));
+            return false;
+        }
+        Touched.Add(Row.Attribute);
+    }
+    for (const auto &Row : Permanent) Touched.Add(Row.Attribute);
+    Rows.Sort(RunsBefore);
+
+    TMap<FGameplayAttribute, FBase> Next;
+    for (const auto &Attribute : Touched) {
+        auto &Base = Next.Add(Attribute, Values.FindChecked(Attribute));
+        if (!Compose(Attribute, Rows, Limit, Base)) {
+            Error = FString::Printf(TEXT("The rewards and gear on %s add up to an invalid number."), *Attribute.GetName());
+            return false;
+        }
+    }
+    for (const auto &[Attribute, Base] : Next) {
+        FBase &Current = Values.FindChecked(Attribute);
+        if (Current.WithGear != Base.WithGear) Changed.Add(Attribute);
+        Current = Base;
+    }
+    Permanent = MoveTemp(Rows);
+    return true;
+}
+
+bool FMythicCombatStats::SetStart(const FGameplayAttribute &Attribute, float Value, FLimit Limit) {
+    FBase &Current = Values.FindOrAdd(Attribute);
+    FBase Next{Limit(Attribute, Value)};
+    if (!Compose(Attribute, Permanent, Limit, Next)) return false;
+    Current = Next;
+    return true;
+}
+
+float FMythicCombatStats::AcceptBase(const FGameplayAttribute &Attribute, float Value) {
+    FBase &Current = Values.FindOrAdd(Attribute);
+    if (Value == Current.WithGear) return Value;
+    if (!FMath::IsFinite(Value) || HasPermanent(Attribute)) {
+        UE_LOG(Myth, Warning, TEXT("%s stays at %g. Rewards or gear control it, so %g was not stored."),
+            *Attribute.GetName(), Current.WithGear, Value);
+        return Current.WithGear;
+    }
+    Current = {Value, Value, Value};
+    return Value;
+}
+
+void FMythicCombatStats::VisitPermanent(TFunctionRef<void(const FGameplayAttribute &, const FBase &)> Visit) const {
+    TSet<FGameplayAttribute> Touched;
+    for (const auto &Row : Permanent) Touched.Add(Row.Attribute);
+    for (const auto &[Attribute, Entry] : Values) if (Touched.Contains(Attribute)) Visit(Attribute, Entry);
+}
+
+bool FMythicCombatStats::AddTerms(const FGameplayAttribute &Attribute, FStatSnapshot &Rule) const {
+    for (const auto &Row : Derived) {
+        if (DerivedKeys[Row.Slot] == Attribute && Row.Amount && !Rule.Add(0, Row.Op, *Row.Amount)) return false;
+    }
+    for (const auto &Mod : Modifiers) {
+        if (Mod.Attribute == Attribute && !Rule.Add(0, Mod.Op, Mod.Magnitude)) return false;
+    }
+    return true;
+}
 
 bool FMythicCombatStats::SetModifiers(UE::MassAbilities::FEffectHandle Source, const UGameplayEffect &Effect,
         TConstArrayView<float> Amounts, int32 Stacks) {
-    using namespace UE::MassAbilities;
     TArray<FModifier, TInlineAllocator<4>> Next;
     if (Stacks > 0) {
         check(Amounts.Num() == Effect.Modifiers.Num());

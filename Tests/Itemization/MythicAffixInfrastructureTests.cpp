@@ -35,7 +35,7 @@ struct FMythicAffixApplicationTestAccessor {
 
     static void SetAbilitySystem(UMythicAffixApplicationComponent &Application,
                                  UMythicAbilitySystemComponent &AbilitySystem) {
-        Application.AbilitySystemComponent = &AbilitySystem;
+        Application.AttachTo(AbilitySystem);
     }
 
     static bool Transition(UMythicAffixApplicationComponent &Application,
@@ -401,7 +401,13 @@ bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
     auto* Game=NewObject<UGameInstance>(GEngine); Game->InitializeStandalone(); ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
     auto* Actor=Game->GetWorld()->SpawnActor<AActor>(); auto* ASC=NewObject<UMythicAbilitySystemComponent>(Actor);
     Actor->AddInstanceComponent(ASC); ASC->RegisterComponent(); ASC->InitAbilityActorInfo(Actor,Actor);
-    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Actor)); ASC->SetNumericAttributeBase(Power,103);
+    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Actor)); ASC->SetNumericAttributeBase(Power,100);
+    const auto Equipment = MakeShared<FMythicEquippedAffixes>();
+    Equipment->Conditional = Snapshot;
+    ASC->SetWornGear(Equipment);
+    FString Refusal;
+    if (!TestTrue(TEXT("the character wears the item"), ASC->SetPermanentStats(
+            {{FGuid(1, 0, 0, 0), Power, EGameplayModOp::AddBase, 3.f}}, Refusal))) return false;
     auto* Effect=NewObject<UGameplayEffect>(); Effect->DurationPolicy=EGameplayEffectDurationType::Infinite;
     auto& Mod=Effect->Modifiers.AddDefaulted_GetRef(); Mod.Attribute=Power; Mod.ModifierOp=EGameplayModOp::Multiplicitive;
     Mod.ModifierMagnitude=FGameplayEffectModifierMagnitude(FScalableFloat(2));
@@ -413,11 +419,7 @@ bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
     TestTrue(TEXT("The action evaluates its ranged base without mutation"),FMythicAbilityActionSource::CaptureStat(ASC,Power,{},RangedBases,RangedValue));
     TestEqual(TEXT("temporary multiplication applies above melee equipment"),MeleeValue,210.0f);
     TestEqual(TEXT("temporary multiplication applies above ranged equipment"),RangedValue,218.0f);
-    const auto Equipment = MakeShared<FMythicEquippedAffixes>();
-    Equipment->Conditional = Snapshot;
-    Equipment->AppliedBases.Add(Power, 103.f);
-    const auto Stats = UMythicAbilitySystemComponent::BuildCombatStats(*ASC);
-    Stats->Equipment = Equipment;
+    const auto Stats = UMythicAbilitySystemComponent::PlayerStats(*ASC);
     if (!TestTrue(TEXT("the worn item has a permanent winner"),
             FMythicActionAffixSnapshot::SelectPermanent(Snapshot.Candidates, Equipment->ActiveRollGuids))) return false;
     TMap<FGameplayAttribute, float> Bases;
@@ -433,10 +435,14 @@ bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
     Equipment->Conditional.Candidates.Remove(FGuid(2, 0, 0, 0));
     CheckAction(TEXT("removing the melee roll restores the underlying bonus"), Sweep, 206.f);
     CheckAction(TEXT("removing one roll preserves the ranged bonus"), Ranged.GetSingleTagContainer(), RangedValue);
-    Equipment->AppliedBases.Reset();
+    const int32 Settled = Changes;
     Equipment->ActiveRollGuids.Reset();
     Equipment->Conditional.Candidates.Remove(FGuid(1, 0, 0, 0));
-    CheckAction(TEXT("an action-only item uses the current base before the multiplier"), Ranged.GetSingleTagContainer(), 224.f);
+    TestTrue(TEXT("the permanent roll comes off"), ASC->SetPermanentStats({}, Refusal));
+    CheckAction(TEXT("an action-only item uses the current base before the multiplier"), Ranged.GetSingleTagContainer(), RangedValue);
+    TestTrue(TEXT("the permanent roll goes back on"), ASC->SetPermanentStats(
+        {{FGuid(1, 0, 0, 0), Power, EGameplayModOp::AddBase, 3.f}}, Refusal));
+    Changes = Settled;
     FMythicGameplayEffectContext Swing;
     Swing.HitBases = MakeShared<TMap<FGameplayAttribute, float>>(MeleeBases);
     float Value = 0.f;

@@ -160,6 +160,8 @@ const TCHAR* BreakdownBaseOrigin(const EMythicAttributeBaseOrigin Origin) {
         return TEXT("set default");
     case EMythicAttributeBaseOrigin::State:
         return TEXT("state");
+    case EMythicAttributeBaseOrigin::Character:
+        return TEXT("with rewards and gear");
     default:
         return TEXT("not explained");
     }
@@ -468,6 +470,10 @@ FString DescribeBreakdownSummary(const FMythicAttributeBreakdown& Breakdown, con
 
 void AppendBreakdownLines(const FMythicAttributeBreakdown& Breakdown, const float LiveValue, TArray<FString>& OutLines) {
     OutLines.Add(TEXT("-- ") + BreakdownAttributeLabel(Breakdown.Attribute));
+    if (Breakdown.BaseOrigin == EMythicAttributeBaseOrigin::Character) {
+        OutLines.Add(FString::Printf(TEXT("  %-10s %10s"), TEXT("start"), *BreakdownNumber(Breakdown.Start)));
+        OutLines.Add(FString::Printf(TEXT("  %-10s %10s  before gear"), TEXT("rewards"), *BreakdownNumber(Breakdown.BeforeGear)));
+    }
     OutLines.Add(FString::Printf(TEXT("  %-10s %10s  %s"), TEXT("base"), *BreakdownNumber(Breakdown.Base),
                                  BreakdownBaseOrigin(Breakdown.BaseOrigin)));
 

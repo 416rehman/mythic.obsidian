@@ -1,9 +1,12 @@
 #include "GAS/MythicEffectProjection.h"
 
+#include "Algo/BinarySearch.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Executions/MythicMMC_PrimaryFromLevel.h"
 #include "GAS/Executions/MythicMMC_StatContribution.h"
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicTags_GAS.h"
@@ -13,6 +16,7 @@
 #include "GameplayEffectComponents/TargetTagsGameplayEffectComponent.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "MassAbilities/ModifierPlan.h"
+#include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Stats/MythicStatRegistry.h"
@@ -228,11 +232,7 @@ bool ReadTagGrant(const UGameplayEffect& Effect, FMassEffectSpec& Buff) {
     return false;
 }
 
-FText UnsupportedBehavior(const UGameplayEffect& Effect, FMassEffectSpec* Grant, bool bHandlesCues) {
-    if (!Effect.GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint)
-        || Effect.GetClass()->GetSuperClass() != UGameplayEffect::StaticClass()) {
-        return LOCTEXT("Parent", "Review the parent effect for inherited gameplay before converting.");
-    }
+FText UnsupportedParts(const UGameplayEffect& Effect, FMassEffectSpec* Grant, bool bHandlesCues) {
     if (!Effect.Executions.IsEmpty()) return LOCTEXT("Execution", "Port the execution calculations and their captures first.");
     if (!bHandlesCues && !Effect.GameplayCues.IsEmpty()) return LOCTEXT("Cue", "Review cue tags and magnitudes with the presentation bindings.");
     if (Grant ? !ReadTagGrant(Effect, *Grant) : Effect.FindComponent<UGameplayEffectComponent>() != nullptr) {
@@ -243,6 +243,27 @@ FText UnsupportedBehavior(const UGameplayEffect& Effect, FMassEffectSpec* Grant,
         return LOCTEXT("Blocked", "Review asset tags and blocked abilities.");
     }
     return {};
+}
+
+FText UnsupportedBehavior(const UGameplayEffect& Effect, FMassEffectSpec* Grant, bool bHandlesCues) {
+    if (!Effect.GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint)
+        || Effect.GetClass()->GetSuperClass() != UGameplayEffect::StaticClass()) {
+        return LOCTEXT("Parent", "Review the parent effect for inherited gameplay before converting.");
+    }
+    return UnsupportedParts(Effect, Grant, bHandlesCues);
+}
+
+FText UnsupportedStart(const UGameplayEffect& Effect) {
+    if (Effect.GetClass()->GetSuperClass() != UGameplayEffect::StaticClass()) {
+        return LOCTEXT("StartParent", "Create it as a direct child of Gameplay Effect.");
+    }
+    if ((Effect.DurationPolicy != EGameplayEffectDurationType::Instant && Effect.DurationPolicy != EGameplayEffectDurationType::Infinite)
+        || Effect.Period.GetValueAtLevel(1.f) != 0.f || Effect.GetStackingType() != EGameplayEffectStackingType::None) {
+        return LOCTEXT("StartTime", "Use an instant effect for starting values or an infinite one for derived stats, without a period or stacking.");
+    }
+    const auto Error = UnsupportedParts(Effect, nullptr, false);
+    if (Error.IsEmpty()) return {};
+    return LOCTEXT("StartParts", "Remove its tags, cues, executions and components. A default effect can only change stats.");
 }
 
 FText UnsupportedModifier(const FGameplayModifierInfo& Mod) {
@@ -372,14 +393,36 @@ bool Contribution(float& Factor, TConstArrayView<float> Args, TConstArrayView<fl
     return true;
 }
 
-bool BindContribution(const FGameplayModifierInfo& Mod, TArray<FGameplayAttribute>& Keys, UE::MassAbilities::FModifierCalculation& Out) {
+/** The first half of Params holds the XP where each level begins. The second half holds what each level adds. */
+bool LevelGrowth(float& Amount, TConstArrayView<float> Args, TConstArrayView<float> Params) {
+    const int32 Levels = Params.Num() / 2;
+    Amount = Params[Levels + FMath::Max(0, Algo::UpperBound(Params.Left(Levels), Args[0]) - 1)];
+    return true;
+}
+
+bool BindGrowth(const FGameplayModifierInfo& Mod, const UMythicMMC_PrimaryFromLevel& Growth, TArray<FGameplayAttribute>& Keys,
+                UE::MassAbilities::FModifierCalculation& Out) {
+    const auto& Xp = UMythicAttributeSet_Proficiencies::GetCombatProficiencyAttribute();
+    const auto* Combat = UProficiencyDefinition::FindByProgressAttribute(Xp);
+    if (!Combat || Mod.ModifierOp != EGameplayModOp::AddBase) return false;
+    const int32 Levels = FMath::Max(1, Combat->MaxLevel);
+    Out.Compute = LevelGrowth;
+    Out.Reads = {Keys.AddUnique(Xp)};
+    Out.Parameters.Reserve(Levels * 2);
+    for (int32 Level = 1; Level <= Levels; ++Level) Out.Parameters.Add(UProficiencyDefinition::CalcCumulativeXPForLevel(Level, Combat));
+    for (int32 Level = 1; Level <= Levels; ++Level) Out.Parameters.Add(Growth.GrowthAtLevel(Level));
+    return true;
+}
+
+bool BindCalculation(const FGameplayModifierInfo& Mod, TArray<FGameplayAttribute>& Keys, UE::MassAbilities::FModifierCalculation& Out) {
     const auto Class = Mod.ModifierMagnitude.GetCustomMagnitudeCalculationClass();
-    const auto* Derived = Class ? Cast<UMythicMMC_StatContribution>(Class->GetDefaultObject()) : nullptr;
-    if (!Derived || Mod.ModifierOp != EGameplayModOp::MultiplyAdditive || Derived->GetTargetAttribute() != Mod.Attribute
-        || Class->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UGameplayModMagnitudeCalculation, CalculateBaseMagnitude))) return false;
+    if (!Class || Class->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UGameplayModMagnitudeCalculation, CalculateBaseMagnitude))) return false;
     FCustomCalculationBasedFloat Plain;
     Plain.CalculationClassMagnitude = Class;
     if (!(Mod.ModifierMagnitude == FGameplayEffectModifierMagnitude(Plain))) return false;
+    if (const auto* Growth = Cast<UMythicMMC_PrimaryFromLevel>(Class->GetDefaultObject())) return BindGrowth(Mod, *Growth, Keys, Out);
+    const auto* Derived = Cast<UMythicMMC_StatContribution>(Class->GetDefaultObject());
+    if (!Derived || Mod.ModifierOp != EGameplayModOp::MultiplyAdditive || Derived->GetTargetAttribute() != Mod.Attribute) return false;
     const auto& Captures = Derived->GetAttributeCaptureDefinitions();
     const auto& Rows = GetDefault<UMythicCombatSettings>()->StatContributions.Contributions;
     UE::MassAbilities::FModifierCalculation Calc;

@@ -10,6 +10,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
+#include "GAS/Combat/MythicStartingStats.h"
 #include "World/Survival/MythicSurvivalComponent.h"
 #include "MythicFactionStandingComponent.h"
 #include "Narrative/MythicNarrativeStateComponent.h"
@@ -34,6 +35,7 @@
 #include "MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerController.h"
 #include "Engine/World.h"
+#include "Misc/DataValidation.h"
 #include "Net/UnrealNetwork.h"
 
 AMythicPlayerState::AMythicPlayerState() {
@@ -214,26 +216,23 @@ void AMythicPlayerState::BeginPlay() {
             }
         }
 
-        for (TSubclassOf<UGameplayEffect> Effect : DefaultGameplayEffects) {
-            if (Effect) {
-                FGameplayEffectContextHandle EffectContext = this->MythicAbilitySystemComponent->MakeEffectContext();
-                FGameplayEffectSpecHandle SpecHandle = this->MythicAbilitySystemComponent->MakeOutgoingSpec(Effect, 1, EffectContext);
-                const FActiveGameplayEffectHandle Applied = this->MythicAbilitySystemComponent->ApplyGameplayEffectSpecToSelf(*SpecHandle.Data.Get());
-
-                const bool bInstant = Effect->GetDefaultObject<UGameplayEffect>()->DurationPolicy == EGameplayEffectDurationType::Instant;
-                if (bInstant || Applied.IsValid()) {
-                    UE_LOG(LogTemp, Log, TEXT("Applied default gameplay effect %s to %s"), *Effect->GetName(), *GetOwner()->GetName());
-                }
-                else {
-                    UE_LOG(LogTemp, Warning, TEXT("Failed to apply default gameplay effect %s to %s"), *Effect->GetName(), *GetOwner()->GetName());
-                }
-            }
-            else {
-                UE_LOG(LogTemp, Warning, TEXT("Default gameplay effect is null"));
-            }
-        }
+        MythicAbilitySystemComponent->SetStartingStats(DefaultGameplayEffects);
     }
 }
+
+#if WITH_EDITOR
+EDataValidationResult AMythicPlayerState::IsDataValid(FDataValidationContext &Context) const {
+    auto Result = Super::IsDataValid(Context);
+    TArray<FGameplayAttribute> Read;
+    TArray<FText> Problems;
+    FMythicStartingStats().Read(DefaultGameplayEffects, Read, Problems);
+    for (const auto &Problem : Problems) {
+        Context.AddError(Problem);
+        Result = EDataValidationResult::Invalid;
+    }
+    return Result;
+}
+#endif
 
 void AMythicPlayerState::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     if (HasAuthority() && GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>())

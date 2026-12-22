@@ -95,6 +95,8 @@ public:
      * passes none, so a clamp on that hot path builds no name.
      */
     float ClampCurrentValue(const FGameplayAttribute &Attribute, float Evaluated, FName *OutReason) const;
+    /** The base this stat can hold. */
+    float ClampBase(const FGameplayAttribute &Attribute, float Value) const;
 
     virtual FMythicAttributeLimits GetFixedLimits(const FGameplayAttribute &Attribute) const { return {}; }
     const FMythicBoundedAttributePair *FindBoundedPairByMaximum(const FGameplayAttribute &Attribute) const;
@@ -114,6 +116,8 @@ protected:
     void VitalChanged(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum = {});
     friend class UMythicAbilitySystemComponent;
     TWeakObjectPtr<class UMythicAbilitySystemComponent> VitalOwner;
+    /** Holds the character's stat record. These attributes only show what it works out. */
+    TWeakObjectPtr<class UMythicAbilitySystemComponent> StatOwner;
 
     /** Returns this concrete set's bounded pairs. Derived sets must use generated typed attribute accessors. */
     virtual TConstArrayView<FMythicBoundedAttributePair> GetBoundedAttributePairs() const;

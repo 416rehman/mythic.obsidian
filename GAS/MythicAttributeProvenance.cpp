@@ -84,6 +84,17 @@ int32 FindProvenanceModifierIndex(const UGameplayEffect &Definition, const FAggr
 void AppendProvenanceHeldTerms(const FMythicProvenanceEffectIndex &Index, const FGameplayAttribute &Attribute,
                                TArray<FMythicAttributeTerm> &OutTerms) {
     if (!Index.Stats) return;
+    for (const auto &Row : Index.Stats->GetDerived()) {
+        if (!Row.Amount || Row.Effect->Modifiers[Row.Modifier].Attribute != Attribute) continue;
+        FMythicAttributeTerm &Term = OutTerms.AddDefaulted_GetRef();
+        Term.Op = EGameplayModOp::Type(Row.Op);
+        Term.Magnitude = Term.PerStackMagnitude = *Row.Amount;
+        Term.StackCount = 1;
+        Term.bQualified = true;
+        Term.Definition = Row.Effect;
+        Term.ModifierIndex = Row.Modifier;
+        Term.Level = 1.0f;
+    }
     UE::MassAbilities::FEffectHandle Previous;
     int32 ModifierIndex = 0;
     for (const auto &Mod : Index.Stats->GetModifiers()) {
@@ -180,6 +191,12 @@ void ReadProvenanceAttribute(UMythicAbilitySystemComponent &AbilitySystem, const
     const FGameplayAttributeData *Data = Attribute.GetGameplayAttributeData(&Set);
     Out.Base = Data ? Data->GetBaseValue() : Attribute.GetNumericValue(&Set);
     Out.BaseOrigin = ReadProvenanceBaseOrigin(Set, Attribute, Out.Base);
+    const auto *Record = Index.Stats ? Index.Stats->FindBase(Attribute) : nullptr;
+    if (Record && Out.BaseOrigin == EMythicAttributeBaseOrigin::Unexplained) {
+        Out.BaseOrigin = EMythicAttributeBaseOrigin::Character;
+        Out.Start = Record->Start;
+        Out.BeforeGear = Record->BeforeGear;
+    }
     Out.Evaluated = Out.Base;
 
     AppendProvenanceHeldTerms(Index, Attribute, Out.Terms);
@@ -214,7 +231,8 @@ void ReadProvenanceAttribute(UMythicAbilitySystemComponent &AbilitySystem, const
 bool IsProvenanceModified(const FMythicAttributeBreakdown &Breakdown) {
     return !Breakdown.Terms.IsEmpty()
         || Breakdown.Stored != Breakdown.Evaluated
-        || Breakdown.BaseOrigin == EMythicAttributeBaseOrigin::Unexplained;
+        || Breakdown.BaseOrigin == EMythicAttributeBaseOrigin::Unexplained
+        || Breakdown.BaseOrigin == EMythicAttributeBaseOrigin::Character;
 }
 
 AActor *FindBreakdownSubject(UWorld &World, const FString &Who) {

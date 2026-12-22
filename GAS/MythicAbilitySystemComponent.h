@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "AbilitySystemComponent.h"
 #include "MythicAbilityTagRelationshipMapping.h"
 #include "Abilities/MythicGameplayAbility.h"
@@ -24,6 +24,8 @@ class UMythicLifeComponent;
 class UMythicStatusEffectDefinition;
 struct FMythicAttributeBreakdown;
 struct FMythicCombatStats;
+struct FMythicEquippedAffixes;
+struct FMythicPermanentStat;
 struct FMythicPlayerValuesFragment;
 struct FMythicStatusSpill;
 struct FMythicEntityId;
@@ -52,6 +54,14 @@ public:
     virtual void AbilitySpecInputReleased(FGameplayAbilitySpec& Spec) override;
     static TSharedPtr<const FMythicCombatStats> PlayerStats(const UAbilitySystemComponent &System);
     static TSharedPtr<FMythicCombatStats> BuildCombatStats(UAbilitySystemComponent &System);
+    /** The bases here are right even while the engine still has updates to apply. Read rules through PlayerStats. */
+    const FMythicCombatStats *GetStatRecord() const { return Stats.Get(); }
+    /** Set the starting values and derived stats these effects describe. An entry that cannot run is logged and skipped. */
+    void SetStartingStats(TConstArrayView<TSubclassOf<UGameplayEffect>> Effects);
+    /** Replace every reward and worn roll at once. An error leaves the old ones in place. */
+    bool SetPermanentStats(TArray<FMythicPermanentStat> &&Rows, FString &Error);
+    /** Actions choose conditional bonuses from this gear, and refuse to start while it is not ready. */
+    void SetWornGear(const TSharedPtr<const FMythicEquippedAffixes> &Gear);
     void StartVitalRates(UMythicLifeComponent &Owner);
     void StopVitalRates(const UMythicLifeComponent &Owner);
     void SetSprintMovement(bool bMoving);
@@ -197,12 +207,18 @@ private:
         FVitalGauge(FMassAbilityResourceSample Sample, float NewRate) : Balance(Sample), Rate(NewRate), bSet(true) {}
     };
     TWeakObjectPtr<UMythicLifeComponent> VitalOwner;
-    TWeakPtr<FMythicCombatStats> BoundStats;
+    /** Set on the server for a player, and for an NPC that wears gear. */
+    TSharedPtr<FMythicCombatStats> Stats;
+    bool bOnMass = false;
+    FMythicCombatStats &OwnStats();
+    float LimitBase(const FGameplayAttribute &Attribute, float Value) const;
     void SetPlayerStats(FMythicPlayerValuesFragment *Values);
+    /** Work out the derived stats that read this one, or all of them. */
+    void RefreshDerivedStats(const FGameplayAttribute *Changed = nullptr);
     /** Change what a live effect adds to this player's stats. Zero stacks removes it. */
     void SetEffectModifiers(UE::MassAbilities::FEffectHandle Source, const UGameplayEffect &Effect,
         TConstArrayView<float> Amounts, int32 Stacks);
-    /** Publish a stat again after its rule changed on Mass. The permanent base stays as it was. */
+    /** Publish a stat again after its record changed. */
     void RefreshStat(const FGameplayAttribute &Attribute);
     TWeakObjectPtr<class UMythicSurvivalComponent> PlayerSurvival;
     friend class UMythicSurvivalComponent;

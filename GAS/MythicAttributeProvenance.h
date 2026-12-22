@@ -20,7 +20,10 @@ enum class EMythicAttributeBaseOrigin : uint8 {
     State,
 
     /** The base differs from the set default and nothing on record explains it. */
-    Unexplained
+    Unexplained,
+
+    /** The server holds the base with the character: a starting value, then rewards, then worn gear. */
+    Character
 };
 
 /** One modifier of one active effect on one attribute. */
@@ -101,6 +104,14 @@ struct MYTHIC_API FMythicAttributeBreakdown {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     EMythicAttributeBaseOrigin BaseOrigin = EMythicAttributeBaseOrigin::Unexplained;
 
+    /** What the character began with. Read it when the base belongs to the character. */
+    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
+    float Start = 0.0f;
+
+    /** Start with rewards added, before worn gear. */
+    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
+    float BeforeGear = 0.0f;
+
     /** Base with every counting term applied, by the same aggregator evaluation GAS runs. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     float Evaluated = 0.0f;
@@ -113,7 +124,7 @@ struct MYTHIC_API FMythicAttributeBreakdown {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     FName ClampReason;
 
-    /** Effects held on Mass, then engine effects by channel, operation and order, then the modifiers of inhibited effects. */
+    /** Derived stats and effects held on Mass, then engine effects by channel, operation and order, then the modifiers of inhibited effects. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     TArray<FMythicAttributeTerm> Terms;
 };

@@ -128,7 +128,12 @@ struct MYTHIC_API FMythicNpcBody {
     UPROPERTY(EditDefaultsOnly, Category = "Combat", meta = (Categories = "Codex.Bestiary"))
     FGameplayTag Bestiary;
 
-    /** Apply these effects in order when compiling the shared Mass attributes for this kind. */
+    /**
+     * This kind's starting stats and the stats that follow from others, read in order.
+     * An instant effect overrides stats with fixed starting values, in each stat's own unit. An infinite effect keeps a
+     * stat in step with others. Level, tier, assignment and worn gear are added on top.
+     * Raising a value here makes every NPC of this kind stronger in every fight, seen or not.
+     */
     UPROPERTY(EditDefaultsOnly, Category = "Combat")
     TArray<TSubclassOf<UGameplayEffect>> Effects;
 

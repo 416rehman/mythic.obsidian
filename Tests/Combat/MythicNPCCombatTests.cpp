@@ -2636,7 +2636,7 @@ bool FMythicSurvivalCombatTest::RunTest(const FString &) {
     if (!Saved.Capture(*ASC) || !TestTrue(TEXT("the saved condition retains the two upcoming changes to recovery"),
         Saved.Recovery.Changes.Num() >= 2 && Saved.Recovery.Changes[0].At > 0. && Saved.Recovery.Changes[1].At < Elapsed)) return false;
     Fixture.Pawn->GetEntityPresentationComponent_Implementation()->AuthorityDeactivateEmbodiment();
-    if (!TestTrue(TEXT("leaving Mass ends the effect"), !UMythicAbilitySystemComponent::PlayerStats(*ASC)
+    if (!TestTrue(TEXT("leaving Mass ends the effect"), UMythicAbilitySystemComponent::PlayerStats(*ASC)->GetModifiers().IsEmpty()
         && Offense->GetAttackSpeed() == Speed && Count(Values.SurvivalWellFedEffect) == 0)) return false;
     Fixture.Controller->UnPossess();
     Fixture.Controller->Possess(Fixture.Pawn);

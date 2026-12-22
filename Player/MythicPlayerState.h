@@ -59,7 +59,12 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System|Affixes")
     TObjectPtr<UMythicAffixApplicationComponent> AffixApplicationComponent;
 
-    // Default Gameplay Effects - Can also be used to initialize attributes.
+    /**
+     * The player's starting stats and the stats that follow from others, read in order when they join.
+     * An instant effect overrides stats with fixed starting values, in each stat's own unit. An infinite effect keeps a
+     * stat in step with level or with other stats. Rewards, worn gear and timed effects are added on top.
+     * Raising a value here raises it for every player, new and existing. Damage, survival and the stat sheet all read the result.
+     */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Effects")
     TArray<TSubclassOf<UGameplayEffect>> DefaultGameplayEffects;
 
@@ -339,6 +344,9 @@ public:
 
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;
+#endif
 
     void SetPersistentCharacterId(const FString &InCharacterId);
 

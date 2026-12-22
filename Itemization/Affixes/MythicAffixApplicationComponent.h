@@ -3,15 +3,14 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "GameplayEffectTypes.h"
+#include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/Combat/MythicWornOutcomes.h"
-#include "Itemization/Affixes/MythicPermanentStatLedger.h"
 #include "Itemization/Affixes/MythicAffixTypes.h"
 #include "Stats/MythicStatTypes.h"
 #include "MythicAffixApplicationComponent.generated.h"
 
 class UAbilitySystemComponent;
 class UMythicAbilitySystemComponent;
-struct FMythicCombatStats;
 class UMythicItemInstance;
 class UMythicInventoryComponent;
 class UMythicItemizationDataRegistrySubsystem;
@@ -117,13 +116,11 @@ private:
 struct MYTHIC_API FMythicEquippedAffixes {
     TSet<FGuid> ActiveRollGuids;
     FMythicActionAffixSnapshot Conditional;
-    TMap<FGameplayAttribute, float> AppliedBases;
     bool bQuarantined = false;
     bool bReconciling = false;
     bool bEnumerating = false;
-    bool bBasesValid = true;
 
-    bool IsReady() const { return bBasesValid && !bQuarantined && !bReconciling && !bEnumerating; }
+    bool IsReady() const { return !bQuarantined && !bReconciling && !bEnumerating; }
 };
 
 /** Typed, source-addressed permanent progression/reward modifier staged for one atomic ledger transaction. */
@@ -142,11 +139,10 @@ class MYTHIC_API UMythicAffixApplicationComponent : public UActorComponent {
 public:
     UMythicAffixApplicationComponent();
     bool CaptureActionAffixState(FMythicActionAffixSnapshot& Out) const;
-    TSharedRef<const FMythicEquippedAffixes> GetEquippedAffixes() const { return Equipped; }
     static bool ResolveHitBases(UAbilitySystemComponent &System, const FGameplayTagContainer &Action,
         const FGameplayTagContainer &Ability, TSharedPtr<const TMap<FGameplayAttribute, float>> &Out);
 
-    /** Adds an entire source batch in one ledger transition; failure restores every previously written GAS base. */
+    /** Adds an entire source batch in one ledger transition. A failure changes nothing. */
     bool ApplySnapshotsTransactional(UMythicItemInstance *SourceItem,
                                      TConstArrayView<FRolledAffix> Snapshots);
     /** Removes an exact source batch in one ledger transition, or leaves the prior ledger intact. */
@@ -174,7 +170,7 @@ public:
     /**
      * Reconciles the complete authoritative equipment set as though the supplied slot values were already present.
      * The inventory must publish those values only after this returns true. Deferred/invalid closure leaves the
-     * complete previous ledger and every previously composed base value untouched.
+     * complete previous ledger and every stat untouched.
      */
     bool ReconcileEquipmentMutationTransactional(
         TConstArrayView<FMythicAffixEquipmentSlotOverride> SlotOverrides);
@@ -241,6 +237,9 @@ private:
 
     bool HasServerAuthority() const;
     bool ResolveAbilitySystem();
+    void AttachTo(UMythicAbilitySystemComponent &Next);
+    /** Leave the character with no reward, worn roll or gear from here. */
+    void Detach();
     void BindRegistryReadiness();
     void UnbindRegistryReadiness();
     void HandleRegistryReadinessChanged(EMythicItemizationReadiness NewReadiness);
@@ -264,22 +263,22 @@ private:
     bool ValidateCandidate(FMythicAppliedAffixState &Candidate) const;
     bool ResolveCandidateContributions(
         const FMythicAppliedAffixState &Candidate,
-        TArray<FMythicPermanentStatContribution> &OutContributions,
+        FMythicPermanentStat &OutContribution,
         FString *OutFailureReason = nullptr) const;
     bool BuildDesiredPermanentContributions(
         const TMap<FGuid, FMythicAppliedAffixState> &Candidates,
         const TSet<FGuid> &ActiveRolls,
-        const TMap<FGuid, FMythicPermanentStatContribution> &PermanentSources,
-        TArray<FMythicPermanentStatContribution> &OutContributions,
+        const TMap<FGuid, FMythicPermanentStat> &PermanentSources,
+        TArray<FMythicPermanentStat> &OutContributions,
         FString *OutFailureReason = nullptr) const;
     bool ResolvePermanentStatSource(
         const FMythicPermanentStatSourceSpec &Spec,
-        FMythicPermanentStatContribution &OutContribution) const;
+        FMythicPermanentStat &OutContribution) const;
     bool ComputeDesiredActiveRolls(TMap<FGuid, FMythicAppliedAffixState> &Candidates,
                                    TSet<FGuid> &OutActiveRolls) const;
-    bool TransitionLedgerTransactional(TMap<FGuid, FMythicAppliedAffixState> &&DesiredLedger,
-                                       bool bForceFullRecompose = false);
-    void QuarantineLedgerAfterRestoreFailure(TMap<FGuid, FMythicAppliedAffixState> &&FailedLedger);
+    bool TransitionLedgerTransactional(TMap<FGuid, FMythicAppliedAffixState> &&DesiredLedger);
+    /** Take every reward and worn roll off the character's stats. */
+    void ClearPermanentStats();
     void QuarantineApplicationAfterSemanticReconciliationFailure(uint64 SemanticRevision);
     FMythicWornOutcomes WornOutcomes;
     void DetachImpactRules();
@@ -291,21 +290,16 @@ private:
     UFUNCTION()
     void OnRep_PermanentStatLayer();
 
-    bool CaptureNonEquipmentBases(TMap<FGameplayAttribute, float> &Bases, TMap<FGameplayAttribute, float> *Applied) const;
-
     static bool SnapshotsEquivalent(const FRolledAffix &A, const FRolledAffix &B);
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicAbilitySystemComponent> AbilitySystemComponent;
 
-    /** Non-replicated authoritative composition state used to publish GAS bases and the owner-only layer split. */
-    FMythicPermanentStatLedger PermanentStatLedger;
-
     UPROPERTY(Transient, ReplicatedUsing = OnRep_PermanentStatLayer)
     TArray<FMythicReplicatedPermanentStatLayer> PermanentStatLayer;
 
     FOnMythicPermanentStatLayerChanged PermanentStatLayerChanged;
-    TMap<FGuid, FMythicPermanentStatContribution> PermanentStatSources;
+    TMap<FGuid, FMythicPermanentStat> PermanentStatSources;
     TMap<FGuid, FMythicAppliedAffixState> Ledger;
     TMultiMap<FGuid, FGuid> RollGuidsBySourceItem;
     TMultiMap<FGameplayTag, FGuid> RollGuidsByStackingGroup;

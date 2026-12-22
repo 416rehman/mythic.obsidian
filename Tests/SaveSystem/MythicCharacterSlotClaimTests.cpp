@@ -590,7 +590,7 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
                       Stats && Stats == UMythicAbilitySystemComponent::PlayerStats(System)
                       && Stats->Read(Key, {}, {}, Initial) && Launched.CaptureCombatStats(*Stats))) return;
         TestTrue(TEXT("possession uses the inventory's committed gear on Mass"),
-                 Stats->Equipment && Stats->Equipment.Get() == &State->GetAffixApplicationComponent()->GetEquippedAffixes().Get());
+                 Stats->Equipment && Stats->Equipment->IsReady());
         const float Base = System.GetNumericAttributeBase(Key);
         System.SetNumericAttributeBase(Key, Base + .25f);
         float Current = 0.f;
@@ -648,7 +648,8 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("leaving Mass keeps the original strain and recovery time"), Vitals->ReadEncounterStrain(Later), Expected);
         TestFalse(TEXT("the retired generation leaves Mass"), Manager.IsEntityValid(Entity));
         TestFalse(TEXT("the retired generation leaves the grid"), InGrid());
-        TestFalse(TEXT("the retired player can no longer publish changes"), UMythicAbilitySystemComponent::PlayerStats(System).IsValid());
+        TestTrue(TEXT("the character keeps their stats between bodies"), Stats == UMythicAbilitySystemComponent::PlayerStats(System)
+            && System.GetNumericAttributeBase(Key) == Base);
         TestTrue(TEXT("the launched skill retains its original rules after the player leaves"),
                  Launched.EvaluateStat(Key, {}, nullptr, Saved) && Saved == Initial);
     }, Registry));

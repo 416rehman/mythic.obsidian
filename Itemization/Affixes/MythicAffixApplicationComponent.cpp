@@ -57,16 +57,7 @@ struct UMythicAffixApplicationComponent::FEquippedSources {
 
 void UMythicAffixApplicationComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     UnbindRegistryReadiness();
-    if (HasServerAuthority() && AbilitySystemComponent) {
-        DetachImpactRules();
-        FMythicPermanentStatReconcileResult ClearResult;
-        if (!PermanentStatLedger.ClearTransactional(*AbilitySystemComponent, ClearResult)) {
-            UE_LOG(Myth, Error,
-                   TEXT("Permanent affix stat cleanup failed during EndPlay on %s: %s"),
-                   *GetNameSafe(GetOwner()), *ClearResult.Error);
-        }
-    }
-    PermanentStatLedger.Abandon();
+    if (HasServerAuthority() && AbilitySystemComponent) Detach();
     Ledger.Reset();
     PendingSemanticDataRevision = 0;
     RebuildIndexes();
@@ -89,23 +80,26 @@ bool UMythicAffixApplicationComponent::ResolveAbilitySystem() {
         return false;
     }
 
-    if (AbilitySystemComponent && AbilitySystemComponent != Resolved) {
-        UMythicAbilitySystemComponent *Previous = AbilitySystemComponent;
-        FMythicPermanentStatReconcileResult ClearResult;
-        if (!PermanentStatLedger.ClearTransactional(*Previous, ClearResult)) {
-            QuarantineApplication();
-            UE_LOG(Myth, Error,
-                   TEXT("Could not detach permanent affix stats from the previous ASC on %s: %s"),
-                   *GetNameSafe(GetOwner()), *ClearResult.Error);
-            return false;
-        }
-
-        DetachImpactRules();
-        PermanentStatLedger.Abandon();
-        PublishPermanentStatLayer();
-    }
-    AbilitySystemComponent = Resolved;
+    AttachTo(*Resolved);
     return true;
+}
+
+void UMythicAffixApplicationComponent::AttachTo(UMythicAbilitySystemComponent &Next) {
+    if (AbilitySystemComponent == &Next) return;
+    if (!HasServerAuthority()) {
+        AbilitySystemComponent = &Next;
+        return;
+    }
+    if (AbilitySystemComponent) Detach();
+    AbilitySystemComponent = &Next;
+    Next.SetWornGear(Equipped);
+    PublishPermanentStatLayer();
+}
+
+void UMythicAffixApplicationComponent::Detach() {
+    DetachImpactRules();
+    ClearPermanentStats();
+    AbilitySystemComponent->SetWornGear(nullptr);
 }
 
 void UMythicAffixApplicationComponent::BindRegistryReadiness() {
@@ -373,25 +367,7 @@ void UMythicAffixApplicationComponent::NotifyAbilitySystemActorInfoChanged(
     if (!HasServerAuthority() || !InAbilitySystemComponent) {
         return;
     }
-    if (AbilitySystemComponent && AbilitySystemComponent != InAbilitySystemComponent) {
-        UMythicAbilitySystemComponent *Previous = AbilitySystemComponent;
-        FMythicPermanentStatReconcileResult ClearResult;
-        if (!PermanentStatLedger.ClearTransactional(*Previous, ClearResult)) {
-            QuarantineApplication();
-            UE_LOG(Myth, Error,
-                   TEXT("ASC recreation could not restore external stat bases on %s: %s"),
-                   *GetNameSafe(GetOwner()), *ClearResult.Error);
-            return;
-        }
-
-        DetachImpactRules();
-        PermanentStatLedger.Abandon();
-        PublishPermanentStatLayer();
-        AbilitySystemComponent = InAbilitySystemComponent;
-    }
-    else {
-        AbilitySystemComponent = InAbilitySystemComponent;
-    }
+    AttachTo(*InAbilitySystemComponent);
     BindRegistryReadiness();
     RequestAuthoritativeReconciliation();
 }
@@ -826,9 +802,8 @@ bool FMythicAppliedAffixState::Resolve(const UMythicItemizationDataRegistrySubsy
 
 bool UMythicAffixApplicationComponent::ResolveCandidateContributions(
     const FMythicAppliedAffixState &Candidate,
-    TArray<FMythicPermanentStatContribution> &OutContributions,
+    FMythicPermanentStat &OutContribution,
     FString *OutFailureReason) const {
-    OutContributions.Reset();
     auto Fail = [OutFailureReason](const FString &Reason) {
         if (OutFailureReason) {
             *OutFailureReason = Reason;
@@ -862,19 +837,14 @@ bool UMythicAffixApplicationComponent::ResolveCandidateContributions(
         return Fail(TEXT("Rolled magnitude is invalid for the current Affix Definition's operation."));
     }
 
-    FMythicPermanentStatContribution &Contribution = OutContributions.AddDefaulted_GetRef();
-    Contribution.SourceGuid = Candidate.RollGuid;
-    Contribution.Attribute = Stat->Attribute;
-    Contribution.ModifierOp = Definition->ModifierOp;
-    Contribution.Magnitude = Candidate.Snapshot.Magnitude;
-    Contribution.Layer = EMythicPermanentStatContributionLayer::Equipment;
-
+    OutContribution = {Candidate.RollGuid, Stat->Attribute, Definition->ModifierOp, Candidate.Snapshot.Magnitude,
+        EMythicPermanentStatLayer::Equipment};
     return true;
 }
 
 bool UMythicAffixApplicationComponent::ResolvePermanentStatSource(
     const FMythicPermanentStatSourceSpec &Spec,
-    FMythicPermanentStatContribution &OutContribution) const {
+    FMythicPermanentStat &OutContribution) const {
     const UGameInstance *GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
     const UMythicItemizationDataRegistrySubsystem *Registry = GameInstance
         ? GameInstance->GetSubsystem<UMythicItemizationDataRegistrySubsystem>() : nullptr;
@@ -893,49 +863,27 @@ bool UMythicAffixApplicationComponent::ResolvePermanentStatSource(
         return false;
     }
 
-    OutContribution.SourceGuid = Spec.SourceGuid;
-    OutContribution.Attribute = RegisteredStat->Attribute;
-    OutContribution.ModifierOp = Spec.ModifierOp;
-    OutContribution.Magnitude = Spec.Magnitude;
-    OutContribution.Layer = EMythicPermanentStatContributionLayer::Progression;
+    OutContribution = {Spec.SourceGuid, RegisteredStat->Attribute, Spec.ModifierOp, Spec.Magnitude,
+        EMythicPermanentStatLayer::Progression};
     return true;
 }
 
 bool UMythicAffixApplicationComponent::BuildDesiredPermanentContributions(
     const TMap<FGuid, FMythicAppliedAffixState> &Candidates,
     const TSet<FGuid> &ActiveRolls,
-    const TMap<FGuid, FMythicPermanentStatContribution> &PermanentSources,
-    TArray<FMythicPermanentStatContribution> &OutContributions,
+    const TMap<FGuid, FMythicPermanentStat> &PermanentSources,
+    TArray<FMythicPermanentStat> &OutContributions,
     FString *OutFailureReason) const {
-    OutContributions.Reset();
-    TArray<FGuid> OrderedRolls = ActiveRolls.Array();
-    OrderedRolls.Sort();
-    for (const FGuid RollGuid : OrderedRolls) {
+    OutContributions.Reset(ActiveRolls.Num() + PermanentSources.Num());
+    for (const FGuid &RollGuid : ActiveRolls) {
         const FMythicAppliedAffixState *Candidate = Candidates.Find(RollGuid);
         if (!Candidate) {
             if (OutFailureReason) *OutFailureReason = TEXT("Stacking winner is absent from the candidate ledger.");
             return false;
         }
-        TArray<FMythicPermanentStatContribution> CandidateContributions;
-        if (!ResolveCandidateContributions(*Candidate, CandidateContributions, OutFailureReason)) {
-            return false;
-        }
-        OutContributions.Append(MoveTemp(CandidateContributions));
+        if (!ResolveCandidateContributions(*Candidate, OutContributions.AddDefaulted_GetRef(), OutFailureReason)) return false;
     }
-    TArray<FGuid> OrderedPermanentSources;
-    PermanentSources.GetKeys(OrderedPermanentSources);
-    OrderedPermanentSources.Sort();
-    for (const FGuid SourceGuid : OrderedPermanentSources) {
-        const FMythicPermanentStatContribution *Contribution = PermanentSources.Find(SourceGuid);
-        if (!Contribution || Contribution->SourceGuid != SourceGuid
-            || Contribution->Layer != EMythicPermanentStatContributionLayer::Progression) {
-            if (OutFailureReason) {
-                *OutFailureReason = TEXT("Permanent progression/reward source map is internally inconsistent.");
-            }
-            return false;
-        }
-        OutContributions.Add(*Contribution);
-    }
+    for (const auto &[SourceGuid, Reward] : PermanentSources) OutContributions.Add(Reward);
     return true;
 }
 
@@ -1008,8 +956,7 @@ bool FMythicActionAffixSnapshot::ComputeStackingWinners(
 }
 
 bool UMythicAffixApplicationComponent::TransitionLedgerTransactional(
-    TMap<FGuid, FMythicAppliedAffixState> &&DesiredLedger,
-    const bool bForceFullRecompose) {
+    TMap<FGuid, FMythicAppliedAffixState> &&DesiredLedger) {
     if (Equipped->bReconciling || !HasServerAuthority() || !ResolveAbilitySystem()) {
         return false;
     }
@@ -1026,7 +973,7 @@ bool UMythicAffixApplicationComponent::TransitionLedgerTransactional(
         Desired.State = bShouldBeActive ? EMythicAffixApplyResult::Active : EMythicAffixApplyResult::Suppressed;
     }
 
-    TArray<FMythicPermanentStatContribution> DesiredContributions;
+    TArray<FMythicPermanentStat> DesiredContributions;
     FString ResolutionFailure;
     if (!BuildDesiredPermanentContributions(
             DesiredLedger, DesiredActiveRolls, PermanentStatSources,
@@ -1037,8 +984,8 @@ bool UMythicAffixApplicationComponent::TransitionLedgerTransactional(
     }
 
 #if WITH_DEV_AUTOMATION_TESTS
-    bool bRemovesPermanentSource = bForceFullRecompose;
-    bool bAddsPermanentSource = bForceFullRecompose;
+    bool bRemovesPermanentSource = false;
+    bool bAddsPermanentSource = false;
     for (const TPair<FGuid, FMythicAppliedAffixState> &CurrentPair : Ledger) {
         if (CurrentPair.Value.State != EMythicAffixApplyResult::Active) continue;
         const FMythicAppliedAffixState *Desired = DesiredLedger.Find(CurrentPair.Key);
@@ -1063,21 +1010,11 @@ bool UMythicAffixApplicationComponent::TransitionLedgerTransactional(
     if (bAddsPermanentSource && ConsumeTestFailure(TestApplyFailureCountdown)) {
         return false;
     }
-#else
-    (void)bForceFullRecompose;
 #endif
 
-    FMythicPermanentStatReconcileResult ReconcileResult;
-    if (!PermanentStatLedger.ReconcileTransactional(
-            *AbilitySystemComponent, DesiredContributions, ReconcileResult)) {
-        UE_LOG(Myth, Error, TEXT("Permanent affix stat transaction failed on %s: %s"),
-               *GetNameSafe(GetOwner()), *ReconcileResult.Error);
-        if (!ReconcileResult.bRollbackSucceeded) {
-            QuarantineLedgerAfterRestoreFailure(MoveTemp(DesiredLedger));
-            ensureAlwaysMsgf(false,
-                TEXT("Permanent affix stat rollback failed on %s; application quarantined"),
-                *GetNameSafe(GetOwner()));
-        }
+    FString Error;
+    if (!AbilitySystemComponent->SetPermanentStats(MoveTemp(DesiredContributions), Error)) {
+        UE_LOG(Myth, Error, TEXT("Gear cannot change the stats of %s: %s"), *GetNameSafe(GetOwner()), *Error);
         return false;
     }
     Ledger = MoveTemp(DesiredLedger);
@@ -1135,7 +1072,7 @@ bool UMythicAffixApplicationComponent::ReplacePermanentStatSourceSetTransactiona
         Owned.Add(SourceGuid);
     }
 
-    TMap<FGuid, FMythicPermanentStatContribution> StagedSources = PermanentStatSources;
+    TMap<FGuid, FMythicPermanentStat> StagedSources = PermanentStatSources;
     for (const FGuid SourceGuid : Owned) {
         StagedSources.Remove(SourceGuid);
     }
@@ -1145,7 +1082,7 @@ bool UMythicAffixApplicationComponent::ReplacePermanentStatSourceSetTransactiona
             || StagedSources.Contains(Spec.SourceGuid)) {
             return false;
         }
-        FMythicPermanentStatContribution Contribution;
+        FMythicPermanentStat Contribution;
         if (!ResolvePermanentStatSource(Spec, Contribution)) {
             return false;
         }
@@ -1153,7 +1090,7 @@ bool UMythicAffixApplicationComponent::ReplacePermanentStatSourceSetTransactiona
         StagedSources.Add(Spec.SourceGuid, MoveTemp(Contribution));
     }
 
-    TArray<FMythicPermanentStatContribution> DesiredContributions;
+    TArray<FMythicPermanentStat> DesiredContributions;
     FString ResolutionFailure;
     if (!BuildDesiredPermanentContributions(
             Ledger, Equipped->ActiveRollGuids, StagedSources, DesiredContributions, &ResolutionFailure)) {
@@ -1163,14 +1100,9 @@ bool UMythicAffixApplicationComponent::ReplacePermanentStatSourceSetTransactiona
     }
 
     TGuardValue<bool> ReconciliationGuard(Equipped->bReconciling, true);
-    FMythicPermanentStatReconcileResult Result;
-    if (!PermanentStatLedger.ReconcileTransactional(
-            *AbilitySystemComponent, DesiredContributions, Result)) {
-        if (!Result.bRollbackSucceeded) {
-            QuarantineApplication();
-        }
-        UE_LOG(Myth, Error, TEXT("Permanent stat source transaction failed on %s: %s"),
-               *GetNameSafe(GetOwner()), *Result.Error);
+    FString Error;
+    if (!AbilitySystemComponent->SetPermanentStats(MoveTemp(DesiredContributions), Error)) {
+        UE_LOG(Myth, Error, TEXT("Rewards cannot change the stats of %s: %s"), *GetNameSafe(GetOwner()), *Error);
         return false;
     }
 
@@ -1180,25 +1112,14 @@ bool UMythicAffixApplicationComponent::ReplacePermanentStatSourceSetTransactiona
 }
 
 void UMythicAffixApplicationComponent::PublishPermanentStatLayer() {
-    TArray<FMythicPermanentStatLayerSnapshot> LedgerSnapshots;
-    PermanentStatLedger.GetLayerSnapshots(LedgerSnapshots);
-
     TArray<FMythicReplicatedPermanentStatLayer> NewLayer;
-    NewLayer.Reserve(LedgerSnapshots.Num());
-    for (const FMythicPermanentStatLayerSnapshot &Snapshot : LedgerSnapshots) {
-        FMythicReplicatedPermanentStatLayer &Entry = NewLayer.AddDefaulted_GetRef();
-        Entry.Attribute = Snapshot.Attribute;
-        Entry.NonEquipmentBaseValue = Snapshot.NonEquipmentBase;
-        Entry.EquipmentBaseValue = Snapshot.EquipmentBase;
+    if (const auto *Stats = AbilitySystemComponent ? AbilitySystemComponent->GetStatRecord() : nullptr) {
+        Stats->VisitPermanent([&](const FGameplayAttribute &Attribute, const FMythicCombatStats::FBase &Base) {
+            NewLayer.Add({Attribute, Base.BeforeGear, Base.WithGear});
+        });
     }
-    const bool bChanged = PermanentStatLayer != NewLayer;
-    if (bChanged) PermanentStatLayer = MoveTemp(NewLayer);
-    // Changing an action-only affix can leave every permanent stat untouched.
-    if (!Equipped->Conditional.Candidates.IsEmpty()) {
-        Equipped->AppliedBases.Reset();
-        Equipped->bBasesValid = CaptureNonEquipmentBases(Equipped->Conditional.NonEquipmentBases, &Equipped->AppliedBases);
-    }
-    if (!bChanged) return;
+    if (PermanentStatLayer == NewLayer) return;
+    PermanentStatLayer = MoveTemp(NewLayer);
     PermanentStatLayerChanged.Broadcast();
     if (AActor *Owner = GetOwner()) {
         Owner->ForceNetUpdate();
@@ -1223,22 +1144,9 @@ bool UMythicAffixApplicationComponent::ConsumeTestFailure(int32 &Countdown) {
 }
 #endif
 
-void UMythicAffixApplicationComponent::QuarantineLedgerAfterRestoreFailure(
-    TMap<FGuid, FMythicAppliedAffixState> &&FailedLedger) {
-    FatalQuarantinedSourceItemGuids.Reset();
-    for (TPair<FGuid, FMythicAppliedAffixState> &Pair : FailedLedger) {
-        Pair.Value.State = EMythicAffixApplyResult::Suppressed;
-        if (Pair.Value.SourceItemGuid.IsValid()) {
-            FatalQuarantinedSourceItemGuids.Add(Pair.Value.SourceItemGuid);
-        }
-    }
-
-    Ledger = MoveTemp(FailedLedger);
-    QuarantineApplication();
-    RebuildIndexes();
-    UE_LOG(Myth, Error,
-           TEXT("Affix application ledger on %s quarantined %d source item(s) after permanent-base rollback failure"),
-           *GetNameSafe(GetOwner()), FatalQuarantinedSourceItemGuids.Num());
+void UMythicAffixApplicationComponent::ClearPermanentStats() {
+    FString Error;
+    verifyf(AbilitySystemComponent->SetPermanentStats({}, Error), TEXT("%s"), *Error);
 }
 
 void UMythicAffixApplicationComponent::QuarantineApplicationAfterSemanticReconciliationFailure(
@@ -1251,28 +1159,13 @@ void UMythicAffixApplicationComponent::QuarantineApplicationAfterSemanticReconci
         }
     }
 
-    bool bPermanentLayerCleared = PermanentStatLedger.IsEmpty();
-    FMythicPermanentStatReconcileResult ClearResult;
-    if (!bPermanentLayerCleared && IsValid(AbilitySystemComponent)) {
-        bPermanentLayerCleared = PermanentStatLedger.ClearTransactional(
-            *AbilitySystemComponent, ClearResult);
-    }
-    else if (!bPermanentLayerCleared) {
-        ClearResult.Error = TEXT("The authoritative Ability System Component is unavailable.");
-    }
-    if (bPermanentLayerCleared) {
-        PermanentStatLedger.Abandon();
-    }
-
+    if (AbilitySystemComponent) ClearPermanentStats();
     QuarantineApplication();
     RebuildIndexes();
     PublishPermanentStatLayer();
     UE_LOG(Myth, Error,
-           TEXT("Affix application on %s quarantined %d source item(s) because semantic revision %llu could not reconcile; permanent layer cleared: %s%s%s"),
-           *GetNameSafe(GetOwner()), FatalQuarantinedSourceItemGuids.Num(),
-           SemanticRevision, bPermanentLayerCleared ? TEXT("yes") : TEXT("no"),
-           ClearResult.Error.IsEmpty() ? TEXT("") : TEXT("; "),
-           *ClearResult.Error);
+           TEXT("Affix application on %s quarantined %d source item(s) because semantic revision %llu could not reconcile"),
+           *GetNameSafe(GetOwner()), FatalQuarantinedSourceItemGuids.Num(), SemanticRevision);
 }
 
 void UMythicAffixApplicationComponent::DetachImpactRules() {
@@ -1318,8 +1211,6 @@ void UMythicAffixApplicationComponent::RebuildIndexes() {
         }
     }
     Equipped->Conditional = {};
-    Equipped->AppliedBases.Reset();
-    Equipped->bBasesValid = true;
     if (bHasActionRolls) Equipped->Conditional.CaptureCandidates(Ledger);
 }
 
@@ -1354,33 +1245,13 @@ double FMythicActionAffixSnapshot::GetNormalizedContributionDelta(
     }
 }
 
-bool UMythicAffixApplicationComponent::CaptureNonEquipmentBases(TMap<FGameplayAttribute, float> &Bases,
-        TMap<FGameplayAttribute, float> *Applied) const {
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ReadEquipmentBases);
-    Bases.Reset();
-    if (!HasServerAuthority() || !AbilitySystemComponent || Equipped->bQuarantined) return false;
+bool UMythicAffixApplicationComponent::CaptureActionAffixState(FMythicActionAffixSnapshot &Out) const {
+    Out = {};
+    const auto *Stats = AbilitySystemComponent ? AbilitySystemComponent->GetStatRecord() : nullptr;
+    if (!Stats || !Equipped->IsReady()) return false;
     for (const auto &Pair : Ledger) {
         const auto &Attribute = Pair.Value.TargetAttribute;
-        if (Bases.Contains(Attribute)) continue;
-        if (!Attribute.IsValid() || !AbilitySystemComponent->HasAttributeSetForAttribute(Attribute)) return false;
-        const float Actual = AbilitySystemComponent->GetNumericAttributeBase(Attribute);
-        if (!FMath::IsFinite(Actual)) return false;
-        float BeforeGear = Actual;
-        float WithGear = 0.f;
-        if (GetPermanentStatLayerValues(Attribute, BeforeGear, WithGear)) {
-            if (!FMythicPermanentStatLedger::BaseValuesEqual(Actual, WithGear)) return false;
-            if (Applied) Applied->Add(Attribute, WithGear);
-        }
-        if (!FMath::IsFinite(BeforeGear)) return false;
-        Bases.Add(Attribute, BeforeGear);
-    }
-    return true;
-}
-
-bool UMythicAffixApplicationComponent::CaptureActionAffixState(FMythicActionAffixSnapshot &Out) const {
-    if (!Equipped->IsReady() || !CaptureNonEquipmentBases(Out.NonEquipmentBases, nullptr)) {
-        Out = {};
-        return false;
+        Out.NonEquipmentBases.Add(Attribute, Stats->FindBase(Attribute)->BeforeGear);
     }
     Out.CaptureCandidates(Ledger);
     return true;
@@ -1413,24 +1284,14 @@ bool FMythicActionAffixSnapshot::Resolve(const FGameplayTagContainer &Action, co
     if (Winners.Num() == Active.Num() && Winners.Includes(Active)) return true;
 
     TMap<FGameplayAttribute, float> BeforeGear;
-    for (const auto &[Key, Base] : NonEquipmentBases) {
-        const auto *Rule = Live->Find(Key);
-        if (!Rule) continue;
-        if (!*Rule) return false;
-        const float Current = (*Rule)->GetBase();
-        if (const float *Applied = Gear->AppliedBases.Find(Key)) {
-            if (!FMythicPermanentStatLedger::BaseValuesEqual(Current, *Applied)) return false;
-        } else if (Base != Current) {
-            // A stat with only conditional rolls can change between equipment transactions.
-            if (BeforeGear.IsEmpty()) BeforeGear = NonEquipmentBases;
-            BeforeGear.FindChecked(Key) = Current;
-        }
+    for (const auto &Pair : Candidates) {
+        const auto *Base = Live->FindBase(Pair.Value.TargetAttribute);
+        if (!Base) return false;
+        BeforeGear.Add(Pair.Value.TargetAttribute, Base->BeforeGear);
     }
-    const auto &Bases = BeforeGear.IsEmpty() ? NonEquipmentBases : BeforeGear;
-    if (!Compose(Candidates, Bases, Winners, Out)) return false;
+    if (!Compose(Candidates, BeforeGear, Winners, Out)) return false;
     for (auto It = Out.CreateIterator(); It; ++It) {
-        const auto *Rule = Live->Find(It.Key());
-        if (!Rule || It.Value() == (*Rule)->GetBase()) It.RemoveCurrent();
+        if (It.Value() == Live->FindBase(It.Key())->WithGear) It.RemoveCurrent();
     }
     return true;
 }
@@ -1460,22 +1321,18 @@ bool FMythicActionAffixSnapshot::Compose(const TSet<FGuid> &Winners, TMap<FGamep
 bool FMythicActionAffixSnapshot::Compose(const TMap<FGuid, FMythicAppliedAffixState> &Rolls,
         const TMap<FGameplayAttribute, float> &Bases, const TSet<FGuid> &Winners, TMap<FGameplayAttribute, float> &OutBases) {
     OutBases.Reset();
-    TMap<FGameplayAttribute, TArray<FMythicPermanentStatContribution>> Contributions;
+    TMap<FGameplayAttribute, TArray<FMythicPermanentStat>> Contributions;
     for (const auto &Winner : Winners) {
         const auto &Candidate = Rolls.FindChecked(Winner);
         if (!Candidate.TargetAttribute.IsValid() || !Bases.Contains(Candidate.TargetAttribute)) return false;
-        FMythicPermanentStatContribution Contribution;
-        Contribution.SourceGuid = Candidate.RollGuid;
-        Contribution.Attribute = Candidate.TargetAttribute;
-        Contribution.ModifierOp = Candidate.ModifierOp;
-        Contribution.Magnitude = Candidate.Magnitude;
-        Contributions.FindOrAdd(Candidate.TargetAttribute).Add(Contribution);
+        Contributions.FindOrAdd(Candidate.TargetAttribute).Add(
+            {Candidate.RollGuid, Candidate.TargetAttribute, Candidate.ModifierOp, Candidate.Magnitude});
     }
-    const TArray<FMythicPermanentStatContribution> Empty;
+    const TArray<FMythicPermanentStat> Empty;
     for (const auto &Base : Bases) {
         float Resolved = 0.f;
         const auto *Rows = Contributions.Find(Base.Key);
-        if (!FMythicPermanentStatLedger::Compose(Base.Value, Rows ? *Rows : Empty, Resolved)) {
+        if (!FMythicPermanentStat::Compose(Base.Value, Rows ? *Rows : Empty, Resolved)) {
             OutBases.Reset();
             return false;
         }

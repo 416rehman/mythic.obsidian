@@ -107,8 +107,8 @@ UMythicLifeComponent *FMythicVitalSchedule::StatusBody(const UAbilitySystemCompo
 }
 
 UMythicLifeComponent *FMythicVitalSchedule::PresentBody(const UMythicAbilitySystemComponent &System) {
-    // A corpse stays on Mass for a while, but its stats are already unbound.
-    return System.BoundStats.IsValid() ? StatusBody(System) : nullptr;
+    // A corpse stays on Mass for a while after its player has left it.
+    return System.bOnMass ? StatusBody(System) : nullptr;
 }
 
 TSharedPtr<FMythicVitalSchedule> FMythicVitalSchedule::ForStatus(const UAbilitySystemComponent &System, bool bCreate) {

@@ -28,6 +28,7 @@
 #include "GAS/Combat/MythicCombatDispatchTrace.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GAS/Combat/MythicStartingStats.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Effects/MythicEnemyScaling.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
@@ -380,30 +381,18 @@ struct FProfile {
         Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
         if (!Registry) return false;
         Effects.Append(Classes.GetData(), Classes.Num());
-        TMap<FGameplayAttribute, float> Bases;
+        FMythicStartingStats Start;
+        TArray<FText> Problems;
+        Start.Read(Effects, Keys, Problems);
+        if (!Problems.IsEmpty()) {
+            Error = FText::Join(FText::FromString(TEXT("\n")), Problems).ToString();
+            return false;
+        }
         TArray<FModifierRule> Rules;
         TArray<FModifierCalculation> Calculations;
-        for (const auto Class : Effects) {
-            const auto *Effect = Class.GetDefaultObject();
-            if (!Effect || !UnsupportedBehavior(*Effect).IsEmpty() || Effect->Period.GetValueAtLevel(1.f) != 0.f
-                || Effect->GetStackingType() != EGameplayEffectStackingType::None) return false;
-            const bool bBase = Effect->DurationPolicy == EGameplayEffectDurationType::Instant;
-            if (!bBase && Effect->DurationPolicy != EGameplayEffectDurationType::Infinite) return false;
-            const auto Id = FGuid::NewDeterministicGuid(Effect->GetPathName());
-            for (int32 I = 0; I < Effect->Modifiers.Num(); ++I) {
-                const auto &Mod = Effect->Modifiers[I];
-                if (!UnsupportedModifier(Mod).IsEmpty()) return false;
-                const int32 Slot = Keys.AddUnique(Mod.Attribute);
-                if (bBase) {
-                    float Base = 0.f;
-                    if (Mod.ModifierOp != EGameplayModOp::Override || Bases.Contains(Mod.Attribute)
-                        || !Mod.ModifierMagnitude.GetStaticMagnitudeIfPossible(1.f, Base) || !FMath::IsFinite(Base)) return false;
-                    Bases.Add(Mod.Attribute, Base);
-                } else {
-                    if (!BindContribution(Mod, Keys, Calculations.AddDefaulted_GetRef())) return false;
-                    Rules.Add({Id, I, Slot, INDEX_NONE, 0, 0, EModifierOp::MultiplyAdditive, Calculations.Num() - 1});
-                }
-            }
+        for (auto &Row : Start.Derived) {
+            Rules.Add({FGuid::NewDeterministicGuid(Row.Effect->GetPathName()), Row.Modifier, Row.Slot, INDEX_NONE, 0, 0, Row.Op, Calculations.Num()});
+            Calculations.Add(MoveTemp(Row.Calculation));
         }
         const auto *Scale = GetDefault<UMythicGE_CombatScaling>();
         const auto Source = FGuid::NewDeterministicGuid(Scale->GetPathName());
@@ -486,7 +475,7 @@ struct FProfile {
             const FGameplayAttribute Key = Keys[I];
             if (!Key.IsValid() || !Key.GetAttributeSetClass()->IsChildOf(UMythicAttributeSet::StaticClass())
                 || Key.GetAttributeSetClass()->IsChildOf(UMythicAttributeSet_Survival::StaticClass())) return false;
-            const auto *Base = Bases.Find(Key);
+            const auto *Base = Start.Bases.Find(Key);
             const float Default = Base ? *Base : Key.GetNumericValueChecked(Key.GetAttributeSetClass()->GetDefaultObject<UAttributeSet>());
             if (!FMath::IsFinite(Default)) return false;
             Defaults.Add({Default, Default});

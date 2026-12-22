@@ -8,7 +8,7 @@
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "Itemization/Affixes/MythicPermanentStatLedger.h"
+#include "GAS/Combat/MythicCombatStats.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Affixes/MythicTags_Affixes.h"
 #include "Itemization/MythicTags_Inventory.h"
@@ -33,7 +33,7 @@ bool ComposeItemLocalAttackAttribute(
         return false;
     }
 
-    TArray<FMythicPermanentStatContribution> Contributions;
+    TArray<FMythicPermanentStat> Rolls;
     for (const FAffixDisplayData &DisplayData : DisplayAffixes) {
         if (DisplayData.ViewData.ApplicationScope != EMythicAffixApplicationScope::Permanent) continue;
         const UMythicStatDefinition *EntryStat = Registry.FindStat(DisplayData.StatTag);
@@ -47,17 +47,10 @@ bool ComposeItemLocalAttackAttribute(
         }
 
         const FMythicAffixValueViewData &Value = DisplayData.ViewData.Values[0];
-        FMythicPermanentStatContribution &Contribution = Contributions.AddDefaulted_GetRef();
-        Contribution.SourceGuid = DisplayData.ViewData.RollGuid;
-        Contribution.Attribute = Attribute;
-        Contribution.ModifierOp = Value.ModifierOp;
-        Contribution.Magnitude = Value.RawValue;
-        Contribution.Layer = EMythicPermanentStatContributionLayer::Equipment;
+        Rolls.Add({DisplayData.ViewData.RollGuid, Attribute, Value.ModifierOp, Value.RawValue});
     }
 
-    return !Contributions.IsEmpty()
-        && FMythicPermanentStatLedger::Compose(
-            StatDefinition.NeutralValue, Contributions, OutValue);
+    return !Rolls.IsEmpty() && FMythicPermanentStat::Compose(StatDefinition.NeutralValue, Rolls, OutValue);
 }
 
 // The projected DPS reads the same authored bounds the combat path clamps the montage to, so a displayed

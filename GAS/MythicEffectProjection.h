@@ -29,6 +29,8 @@ const FMythicBoundedAttributePair* BindLimits(const FGameplayAttribute& Attribut
 bool ReadTagGrant(const UGameplayEffect& Effect, FMassEffectSpec& Buff);
 FText UnsupportedBehavior(const UGameplayEffect& Effect, FMassEffectSpec* Grant = nullptr, bool bHandlesCues = false);
 FText UnsupportedModifier(const FGameplayModifierInfo& Mod);
+/** Why this effect cannot give a character starting or derived stats. Empty when it can. */
+FText UnsupportedStart(const UGameplayEffect& Effect);
 
 bool ReadAmount(const FGameplayEffectModifierMagnitude& Magnitude, float Level, FSuppliedAmounts Supplied, float& Out);
 /** One stack of every modifier, in authored order. */
@@ -42,7 +44,8 @@ FText UnsupportedNeed(const UGameplayEffect& Effect);
 /** Why a rune, hazard, ally bonus or item cannot hold this effect on a player. Empty when it can.
  *  A source that ends the effect itself needs its own copy, so its effect cannot stack. */
 MYTHIC_API FText UnsupportedHold(const UGameplayEffect& Effect, bool bOwnCopy);
-bool BindContribution(const FGameplayModifierInfo& Mod, TArray<FGameplayAttribute>& Keys, UE::MassAbilities::FModifierCalculation& Out);
+/** Turn a stat contribution or level growth calculation into one that reads plain values. Adds the stats it reads to Keys. */
+bool BindCalculation(const FGameplayModifierInfo& Mod, TArray<FGameplayAttribute>& Keys, UE::MassAbilities::FModifierCalculation& Out);
 }
 
 #if WITH_EDITOR || WITH_DEV_AUTOMATION_TESTS

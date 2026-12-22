@@ -41,7 +41,7 @@
 #include "Settings/MythicValuesSettings.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Tests/Combat/MythicSessionRulesTestGameState.h"
-#include "UObject/UnrealType.h"
+#include "Tests/GAS/MythicStatTestSupport.h"
 
 namespace MythicHitsToKillBand {
 const TCHAR *const ImplicitDamagePath =
@@ -101,68 +101,9 @@ struct FFamilyReadings {
     FBandReading TypicalDropSlowest{0.0f};
 };
 
-TArray<TSubclassOf<UGameplayEffect>> ReadEffectClasses(const UObject *Owner, const FName PropertyName) {
-    TArray<TSubclassOf<UGameplayEffect>> Effects;
-    const FProperty *Property = Owner ? Owner->GetClass()->FindPropertyByName(PropertyName) : nullptr;
-    if (const FArrayProperty *List = CastField<FArrayProperty>(Property)) {
-        if (const FClassProperty *Entry = CastField<FClassProperty>(List->Inner)) {
-            FScriptArrayHelper_InContainer Array(List, Owner);
-            for (int32 Index = 0; Index < Array.Num(); ++Index) {
-                Effects.Add(Cast<UClass>(Entry->GetObjectPropertyValue(Array.GetRawPtr(Index))));
-            }
-        }
-    }
-    else if (const FClassProperty *Single = CastField<FClassProperty>(Property)) {
-        Effects.Add(Cast<UClass>(Single->GetObjectPropertyValue_InContainer(Owner)));
-    }
-    return Effects;
-}
-
 bool IsInstant(const TSubclassOf<UGameplayEffect> &Effect) {
     const UGameplayEffect *Definition = Effect.GetDefaultObject();
     return Definition && Definition->DurationPolicy == EGameplayEffectDurationType::Instant;
-}
-
-/** A bare actor whose ability system holds the attribute sets OwnerClass builds, so its shipped effects land as in game. */
-UAbilitySystemComponent *MakeAbilitySystemLike(UWorld &World, const UClass &OwnerClass) {
-    AActor *Actor = World.SpawnActor<AActor>();
-    if (!Actor) {
-        return nullptr;
-    }
-    UMythicAbilitySystemComponent *AbilitySystem = NewObject<UMythicAbilitySystemComponent>(Actor);
-    AbilitySystem->RegisterComponent();
-    TArray<UObject *> Subobjects;
-    OwnerClass.GetDefaultObject()->GetDefaultSubobjects(Subobjects);
-    for (UObject *Subobject : Subobjects) {
-        if (Subobject->IsA<UAttributeSet>()) {
-            AbilitySystem->AddAttributeSetSubobject(
-                NewObject<UAttributeSet>(Actor, Subobject->GetClass(), NAME_None, RF_NoFlags, Subobject));
-        }
-    }
-    AbilitySystem->InitAbilityActorInfo(Actor, Actor);
-    return AbilitySystem;
-}
-
-/** Applies an owner's default effects in the given order at level 1, as every owner of default effects does. */
-bool ApplyDefaultEffects(FAutomationTestBase &Test, const FString &Owner, UAbilitySystemComponent &AbilitySystem,
-                         TConstArrayView<TSubclassOf<UGameplayEffect>> Effects) {
-    for (const TSubclassOf<UGameplayEffect> &Effect : Effects) {
-        const UGameplayEffect *Definition = Effect.GetDefaultObject();
-        if (!Definition) {
-            Test.AddError(FString::Printf(TEXT("%s lists a default effect that does not load"), *Owner));
-            return false;
-        }
-        const FGameplayEffectSpecHandle Spec =
-            AbilitySystem.MakeOutgoingSpec(Effect, 1.0f, AbilitySystem.MakeEffectContext());
-        const FActiveGameplayEffectHandle Applied =
-            Spec.IsValid() ? AbilitySystem.ApplyGameplayEffectSpecToSelf(*Spec.Data.Get()) : FActiveGameplayEffectHandle();
-        if (!Spec.IsValid()
-            || (Definition->DurationPolicy != EGameplayEffectDurationType::Instant && !Applied.IsValid())) {
-            Test.AddError(FString::Printf(TEXT("%s could not apply its default effect %s"), *Owner, *Effect->GetName()));
-            return false;
-        }
-    }
-    return true;
 }
 
 /**
@@ -261,6 +202,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
  */
 bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
     using namespace MythicHitsToKillBand;
+    using namespace MythicStatTest;
     if (!TestNotNull(TEXT("engine is available"), GEngine)) {
         return false;
     }
@@ -348,15 +290,15 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
     const TArray<TSubclassOf<UGameplayEffect>> PlayerEffects =
         ReadEffectClasses(PlayerState, TEXT("DefaultGameplayEffects"));
     UAbilitySystemComponent *WorldTier = MakeAbilitySystemLike(*World, *GameStateClass);
-    UAbilitySystemComponent *Player = MakeAbilitySystemLike(*World, *PlayerStateClass);
+    UMythicAbilitySystemComponent *Player = MakeAbilitySystemLike(*World, *PlayerStateClass);
     if (!TestFalse(TEXT("the game state names its world-tier effect"), WorldEffects.IsEmpty())
         || !TestFalse(TEXT("the player state lists its default effects"), PlayerEffects.IsEmpty())
         || !TestNotNull(TEXT("the world-tier ability system exists"), WorldTier)
         || !TestNotNull(TEXT("the player ability system exists"), Player)
-        || !ApplyDefaultEffects(*this, TEXT("World tier 1"), *WorldTier, WorldEffects)
-        || !ApplyDefaultEffects(*this, TEXT("The player"), *Player, PlayerEffects)) {
+        || !ApplyDefaultEffects(*this, TEXT("World tier 1"), *WorldTier, WorldEffects)) {
         return false;
     }
+    Player->SetStartingStats(PlayerEffects);
     const float WorldItemLevelBase = WorldTier->GetNumericAttribute(UWorldTierAttributes::GetItemLevelBaseAttribute());
     const float SoloWorldHealth = static_cast<float>(FMythicEnemyScaling::ComputeStatMultiplier(
         1, 0.0f, 0.0f,
