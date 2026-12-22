@@ -16,7 +16,6 @@
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
-#include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Combat/MythicMassCombat.h"
@@ -153,7 +152,7 @@ void MythicCombat::ApplySkillStatus(const UObject &Action, AActor *Instigator, A
     const auto Key = FMythicHarmScope::StatusHit(Action, Instigator, Target);
     const FHitRolls Rolls(Key);
     if (!RollSucceeds(Chance, Rolls.Roll(ERollLane::SkillStatus))) return;
-    const float Survives = SurviveChanceFromResistance(UMythicGA_Triggered::GetStatusResistance(Target, Status));
+    const float Survives = SurviveChanceFromResistance(UMythicStatusRegistry::GetStatusResistance(Target, Status));
     if (!RollSucceeds(Survives, Rolls.Roll(ERollLane::ResistSkillStatus))) return;
     FMythicHarmScope::Bind(Action, Context);
     UMythicStatusRegistry::ApplyStatusToActorWithContext(Target, Status, Instigator, Duration, Context, nullptr, Key);

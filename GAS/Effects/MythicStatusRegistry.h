@@ -106,6 +106,7 @@ public:
      */
     static UAbilitySystemComponent *ResolveStatusEffectSourceASC(AActor *Instigator, UAbilitySystemComponent *TargetASC);
 
+    static float GetStatusResistance(const AActor *Target, FGameplayTag Status);
     static bool ApplyFromMass(AActor &Target, const MythicMassCombat::FAttack &Source, FGameplayTag Status, float Duration,
                               const MythicCombat::FHitRollKey &Key, float ResistRoll);
 

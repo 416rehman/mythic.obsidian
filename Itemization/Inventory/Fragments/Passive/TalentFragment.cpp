@@ -148,7 +148,7 @@ void UTalentFragment::OnTalentEvent(const FGameplayEventData *Payload, FGameplay
         // A reaction can break or remove its own item during dispatch.
         const int32 Index = Listener.Index;
         const auto State = Listener.State;
-        State->Dispatch(Rules, *ASC, Payload, Event, IsBound, Listener.Definition.Get());
+        State->Dispatch(*Listener.Definition.Get(), *ASC, Payload, Event, IsBound);
         if (!IsBound()) return;
         if (State->IsDirty() && State->Save(TalentRuntimeReplicatedData.RolledTalents[Index])) State->Saved();
     }

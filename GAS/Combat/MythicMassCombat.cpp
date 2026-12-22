@@ -1354,8 +1354,7 @@ bool FCombat::ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, co
 }
 
 namespace {
-void React(UMythicLivingWorldSubsystem &Living, FMassEntityManager &Manager, FCombatant &Owner,
-        const FMythicTriggerEvent &Event, FGuid Activation) {
+void React(FCombatant &Owner, const FMythicTriggerEvent &Event, FGuid Activation) {
     const auto &Empty = FGameplayTagContainer::EmptyContainer;
     const auto ReadStat = [&](const FGameplayAttribute &Attribute, const FGameplayTagContainer &) { return Owner.Read(Attribute); };
     FAttack Source{Owner.Key.Id, Event.Owner.Contact.ImpactPoint, Event.Owner.Tags, Empty, Empty, GAS_HIT_TALENT, ReadStat};
@@ -1366,22 +1365,7 @@ void React(UMythicLivingWorldSubsystem &Living, FMassEntityManager &Manager, FCo
         for (int32 Index = 0; Index < Definition->Triggers.Num(); ++Index) {
             const auto &Rule = Definition->Triggers[Index];
             if (Rule.TriggerEvent != Event.Tag) continue;
-            const auto Apply = [&](FMythicCombatQueryHit &Contact, float ResistRoll, uint32 Branch, float Duration,
-                    const FMythicReactionPath &Path) {
-                Source.Branch = Branch;
-                Source.Reactions = Path;
-                auto *Actor = Contact.Actor.Get();
-                if (Contact.Kind == EMythicCombatQueryHitKind::MassEntity) {
-                    Actor = Living.FindHusk(Contact.MassEntity);
-                    if (!Actor) {
-                        return Living.MassCombat().ApplyStatus(Manager, Source, {Contact.MassEntity, Contact.EntityId},
-                            Rule.StatusToApply, Duration, Event.Key, ResistRoll);
-                    }
-                    if (MythicCombat::FIncidents::Identify(*Actor) != Contact.EntityId) return false;
-                }
-                return Actor && UMythicStatusRegistry::ApplyFromMass(*Actor, Source, Rule.StatusToApply, Duration, Event.Key, ResistRoll);
-            };
-            Talent.State.Fire(Index, Rule, Event, Apply);
+            Talent.State.Trigger(Index, *Definition, Event, Source, [&] { return !Talent.bBroken; });
         }
     }
 }
@@ -1414,7 +1398,7 @@ void FCombat::ReportStatusKill(const FStatusKill &Kill, const FMythicTriggerPart
         auto Tags = GAS_HIT_PERIODIC.GetTag().GetSingleTagContainer();
         Tags.AddTag(Kill.Status);
         const FMythicTriggerEvent Event{World, GAS_EVENT_KILL, Tags, From, Victim, Kill.Key, Kill.Branch, true, Kill.Reactions};
-        React(Living, Manager, Killer, Event, Kill.Activation);
+        React(Killer, Event, Kill.Activation);
     }
 }
 
@@ -1478,10 +1462,10 @@ void FCombat::CommitHit(FMassEntityManager &Manager, FCombatant *Body, FCombatan
     const auto Notify = [&](FCombatant &Owner, const FMythicTriggerParty &From, const FMythicTriggerParty &To,
             FGameplayTag Damaged, FGameplayTag Killed) {
         FMythicTriggerEvent Event{*Living.GetWorld(), Damaged, HitTags, From, To, Key, Branch, Pulse != nullptr, Reactions};
-        React(Living, Manager, Owner, Event, Activation);
+        React(Owner, Event, Activation);
         if (bLethal) {
             Event.Tag = Killed;
-            React(Living, Manager, Owner, Event, Activation);
+            React(Owner, Event, Activation);
         }
     };
     if (bDelivered) Notify(*Body, Attacker, Victim, GAS_EVENT_DMG_DELIVERED, GAS_EVENT_KILL);

@@ -10,7 +10,7 @@
 #include "GameFramework/Actor.h"
 #include "Progression/Runes/MythicRuneDefinition.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
-#include "GAS/Abilities/MythicGA_Triggered.h"
+#include "Tests/Combat/MythicTestEffects.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -83,7 +83,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicProvenanceSourceRulesTest::RunTest(const FString &Parameters) {
-    const UGameplayAbility *Talent = GetDefault<UMythicGA_Triggered>();
+    const UGameplayAbility *Talent = GetDefault<UMythicTestTriggeredAbility>();
     const UGameplayAbility *Skill = GetDefault<UMythicGA_Skill>();
     const UObject *Helmet = GetDefault<UTalentFragment>();
     const UObject *Weapon = GetDefault<UAttackFragment>();
@@ -149,9 +149,9 @@ bool FMythicProvenanceAbilityOriginTest::RunTest(const FString &Parameters) {
     ASC->InitAbilityActorInfo(Owner, Owner);
     UTalentFragment *Helmet = NewObject<UTalentFragment>(Owner);
     const FGameplayAbilitySpecHandle TalentHandle =
-        ASC->GiveAbility(FGameplayAbilitySpec(UMythicGA_Triggered::StaticClass(), 1, INDEX_NONE, Helmet));
+        ASC->GiveAbility(FGameplayAbilitySpec(UMythicTestTriggeredAbility::StaticClass(), 1, INDEX_NONE, Helmet));
     const FGameplayAbilitySpecHandle OtherHandle =
-        ASC->GiveAbility(FGameplayAbilitySpec(UMythicGA_Triggered::StaticClass(), 1, INDEX_NONE, Owner));
+        ASC->GiveAbility(FGameplayAbilitySpec(UMythicTestTriggeredAbility::StaticClass(), 1, INDEX_NONE, Owner));
 
     const auto MakeAbilityContext = [ASC](const FGameplayAbilitySpecHandle Handle) {
         const FGameplayAbilitySpec *Spec = ASC->FindAbilitySpecFromHandle(Handle);
@@ -177,7 +177,7 @@ bool FMythicProvenanceAbilityOriginTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("The guard's own attack is a weapon hit"),
              MythicEffectOrigin::Classify(Attack, NPC) == GAS_HIT_DIRECTWEAPON);
     TestTrue(TEXT("another ability sourced from the NPC is not"),
-             MythicEffectOrigin::Classify(GetDefault<UMythicGA_Triggered>(), NPC) == FGameplayTag{});
+             MythicEffectOrigin::Classify(GetDefault<UMythicTestTriggeredAbility>(), NPC) == FGameplayTag{});
     return true;
 }
 
@@ -190,7 +190,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicProvenanceContextNetSerializeTest::RunTest(const FString &Parameters) {
     TStrongObjectPtr<UIrisObjectReferencePackageMap> Map(NewObject<UIrisObjectReferencePackageMap>());
     // Class defaults are stable for networking, so every reference below takes the same path a shipped asset does.
-    const UGameplayAbility *Talent = GetDefault<UMythicGA_Triggered>();
+    const UGameplayAbility *Talent = GetDefault<UMythicTestTriggeredAbility>();
     const UGameplayAbility *Skill = GetDefault<UMythicGA_Skill>();
     const UObject *Helmet = GetDefault<UTalentFragment>();
     const UObject *Weapon = GetDefault<UAttackFragment>();

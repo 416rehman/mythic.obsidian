@@ -79,7 +79,7 @@ struct FMythicHealthBandRules {
         }
     }
 
-    // Health as a 0..1 fraction. Anything with no maximum reads as unhurt, matching UMythicGA_Triggered::GetHealthFraction.
+    // An object without a health pool must not count as wounded.
     static float FractionOf(float Health, float MaxHealth) {
         if (MaxHealth <= 0.0f) {
             return 1.0f;

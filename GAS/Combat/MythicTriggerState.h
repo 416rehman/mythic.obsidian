@@ -5,13 +5,13 @@
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "MassAbilities/Grants.h"
 
+namespace MythicMassCombat { struct FAttack; }
 struct FMythicTriggerSpec;
 struct FTalentSpec;
 struct FMythicTalentProgress;
 class UTalentDefinition;
 struct FGameplayEventData;
 class UAbilitySystemComponent;
-class UMythicGA_Triggered;
 
 struct FMythicTriggerParty {
     FMythicCombatQueryHit Contact;
@@ -36,7 +36,6 @@ struct FMythicTriggerEvent {
     uint32 Branch;
     bool bPeriodic;
     const FMythicReactionPath &Reactions;
-    const UMythicGA_Triggered *Ability = nullptr;
 };
 
 struct FMythicTriggerRoll {
@@ -50,9 +49,10 @@ struct FMythicTriggerState {
     bool Bind(TConstArrayView<FMythicTriggerSpec> Rules, const FString &Path, TFunctionRef<float(FGameplayTag, float)> Value,
         FGuid Item = {}, TConstArrayView<FMythicTalentProgress> Progress = {});
     bool Save(FTalentSpec &Talent) const;
-    void Dispatch(TConstArrayView<FMythicTriggerSpec> Rules, UAbilitySystemComponent &Source,
-        const FGameplayEventData *Payload, FGameplayTag EventTag, TFunctionRef<bool()> IsBound,
-        const UTalentDefinition *Talent, const UMythicGA_Triggered *Instance = nullptr);
+    void Dispatch(const UTalentDefinition &Talent, UAbilitySystemComponent &Source, const FGameplayEventData *Payload,
+        FGameplayTag EventTag, TFunctionRef<bool()> IsBound);
+    bool Trigger(int32 Index, const UTalentDefinition &Talent, const FMythicTriggerEvent &Event,
+        MythicMassCombat::FAttack &Source, TFunctionRef<bool()> IsBound);
     bool Fire(int32 Index, const FMythicTriggerSpec &Rule,
         const FMythicTriggerEvent &Event, TFunctionRef<bool(FMythicCombatQueryHit &, float, uint32, float, const FMythicReactionPath &)> Apply);
     bool IsDirty() const { return bDirty; }

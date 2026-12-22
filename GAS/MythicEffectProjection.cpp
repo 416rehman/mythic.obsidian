@@ -60,9 +60,9 @@ bool FMythicReactionProjection::ReadRolls(const FAbilityDefinition& Grant, const
 
 bool FMythicReactionProjection::Translate(const FMythicTriggerSpec& Rule, FText& Error) {
     const auto& Gate = Rule.Condition;
-    if (Rule.EffectToApply || !Rule.StatusToApply.IsValid() || Gate.RequiredFacing > EMythicTriggerFacing::Flank
+    if (!Rule.CanApplyToMass() || Gate.RequiredFacing > EMythicTriggerFacing::Flank
         || (Rule.Target != EMythicTriggerTarget::Self && Rule.Target != EMythicTriggerTarget::Other)) {
-        Error = LOCTEXT("StatusOnly", "Choose a single status response, a valid facing option and no additional Gameplay Effect.");
+        Error = LOCTEXT("StatusOnly", "Choose an event, a status and a valid facing option.");
         return false;
     }
     if (Gate.SourceHealthMin < 0.f || Gate.SourceHealthMax > 1.f || Gate.TargetHealthMin < 0.f || Gate.TargetHealthMax > 1.f
@@ -86,7 +86,6 @@ bool FMythicReactionProjection::Translate(const FMythicTriggerSpec& Rule, FText&
     };
     auto& Spec = Next.Reaction;
     if (!Value(Spec.Chance, Rule.ChanceParameter, Rule.Chance)
-        || !Value(Spec.Magnitude, Rule.MagnitudeParameter, Rule.Magnitude)
         || !Value(Spec.Duration, Rule.DurationParameter, Rule.Duration)
         || !Value(Spec.Targeting.Radius, Rule.RadiusParameter, Rule.Radius)) {
         Error = LOCTEXT("Defaults", "Use finite nonnegative amounts and one default per parameter. Keep health fraction separate.");

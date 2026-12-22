@@ -19,6 +19,7 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Tests/GAS/MythicChainStudy.h"
 #include "Tests/GAS/MythicGrantStudy.h"
+#include "Tests/Combat/MythicTestEffects.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -382,9 +383,9 @@ struct FChain {
             const auto &Rule = Def->Triggers[0];
             if (Rule.TriggerEvent != GAS_EVENT_KILL || Rule.Target != EMythicTriggerTarget::Other
                 || Rule.Radius <= 0.f || Rule.Chance != 1.f || Rule.InternalCooldown > 0.f
-                || Rule.EveryNthEvent > 1 || Rule.EffectToApply || !Rule.StatusToApply.IsValid()
+                || Rule.EveryNthEvent > 1 || !Rule.CanApplyToMass()
                 || Rule.Condition.RequiredFacing != EMythicTriggerFacing::Any
-                || !UMythicGA_Triggered::PassesCondition(Rule.Condition, {}, {}, {}, {}, 1.f, 0.f)) return false;
+                || !Rule.Condition.Matches({}, {}, {}, {}, 1.f, 0.f)) return false;
             const auto *Kind = Registry->FindStatus(Rule.StatusToApply);
             const auto *GE = Kind ? Kind->EffectToApply.GetDefaultObject() : nullptr;
             if (!GE || GE->Period.GetValueAtLevel(1.f) <= 0.f || Kind->DamagePerTick.Min <= 0.f
@@ -1015,7 +1016,7 @@ struct FTrial : FChain {
         Anchor->RegisterComponent();
         Actor->SetActorLocation(Bodies[FirstVictim].Center);
         const auto Stats = Capture(Sender);
-        const auto Handle = Sender->GiveAbility(FGameplayAbilitySpec(UMythicGA_Triggered::StaticClass(), 1, INDEX_NONE, Talent));
+        const auto Handle = Sender->GiveAbility(FGameplayAbilitySpec(UMythicTestTriggeredAbility::StaticClass(), 1, INDEX_NONE, Talent));
         const auto *Ability = Sender->FindAbilitySpecFromHandle(Handle);
         if (!Test.TestTrue(TEXT("The GAS comparison uses the shipped rule"), Ability && Ability->IsActive())) return false;
         const auto Victim = Group.Subjects[FirstVictim];

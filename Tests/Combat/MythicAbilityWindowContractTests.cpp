@@ -32,6 +32,7 @@
 #include "Rewards/LootScaling.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Tests/Combat/MythicTestEffects.h"
+#include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Combat/MythicAbilityWindowTestProbe.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
@@ -619,15 +620,15 @@ bool FAbilityTalentDurationTest::RunTest(const FString&) {
     auto* ASC=Player->GetMythicAbilitySystemComponent();
     const auto* Slow=LoadObject<UMythicStatusEffectDefinition>(nullptr,TEXT("/Game/Mythic/GAS/Statuses/DA_Status_Slow.DA_Status_Slow"));
     if (!TestNotNull(TEXT("canonical slow is authored"),Slow)) return false;
-    const auto Handle=ASC->GiveAbility(FGameplayAbilitySpec(UMythicTestTriggeredAbility::StaticClass(),1,INDEX_NONE,Player));
-    auto* Spec=ASC->FindAbilitySpecFromHandle(Handle);
-    auto* Talent=Spec ? Cast<UMythicGA_Triggered>(Spec->GetPrimaryInstance()):nullptr;
-    if (!TestNotNull(TEXT("talent has an instanced event listener"),Talent)) return false;
-    auto& Clause = Talent->Triggers[0];
-    Clause.EffectToApply = nullptr;
+    auto *Talent = NewObject<UTalentDefinition>(Player);
+    auto &Clause = Talent->Triggers.AddDefaulted_GetRef();
+    Clause.TriggerEvent = GAS_EVENT_KILL;
+    Clause.Target = EMythicTriggerTarget::Self;
     Clause.StatusToApply = Slow->StatusType;
     Clause.Duration = 1.25f;
-    if (!TestTrue(TEXT("A status-only trigger activates"), ASC->TryActivateAbility(Handle))) return false;
+    const auto Handle = ASC->GiveAbility(FGameplayAbilitySpec(UMythicTestTriggeredAbility::StaticClass(), 1, INDEX_NONE, Talent));
+    const auto *Spec = ASC->FindAbilitySpecFromHandle(Handle);
+    if (!TestTrue(TEXT("A status talent activates"), Spec && Spec->IsActive())) return false;
     FGameplayEventData Event; Event.EventTag=GAS_EVENT_KILL; Event.Instigator=Player;
     Event.ContextHandle=ASC->MakeEffectContext();
     auto* Parent=FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle);

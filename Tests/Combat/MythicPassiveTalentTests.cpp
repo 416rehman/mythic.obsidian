@@ -8,7 +8,6 @@
 #include "GameplayEffect.h"
 #include "ScalableFloat.h"
 
-#include "GAS/Abilities/MythicGA_Passive.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
@@ -20,11 +19,6 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicPassiveTalentTest::RunTest(const FString &Parameters) {
-    TestFalse(TEXT("a clause with no effect is inert"), UMythicGA_Passive::HasPayload(FMythicPassiveClause()));
-    FMythicPassiveClause Payload;
-    Payload.EffectToApply = UMythicTestPassiveEffect::StaticClass();
-    TestTrue(TEXT("a clause with an effect is not"), UMythicGA_Passive::HasPayload(Payload));
-
     if (!TestNotNull(TEXT("engine is available"), GEngine)) {
         return false;
     }
@@ -55,13 +49,17 @@ bool FMythicPassiveTalentTest::RunTest(const FString &Parameters) {
     }
     ASC->TryActivateAbility(Handle);
 
-    // Nothing rolled a value, so the clause's own magnitude is what has to reach the attribute.
     TestEqual(TEXT("a granted passive raises the attribute by its fallback magnitude"),
               ASC->GetNumericAttribute(Outgoing), Base + 0.4f);
 
-    // Unequipping the item that granted it has to take the bonus with it.
     ASC->ClearAbility(Handle);
     TestEqual(TEXT("clearing the ability retracts the bonus"), ASC->GetNumericAttribute(Outgoing), Base);
 
+    Spec.SetByCallerTagMagnitudes.Add(GAS_STATE_HEALTH_CRITICAL, 0.7f);
+    const auto Rolled = ASC->GiveAbility(Spec);
+    ASC->TryActivateAbility(Rolled);
+    TestEqual(TEXT("A roll overrides the fallback"), ASC->GetNumericAttribute(Outgoing), Base + 0.7f);
+    ASC->ClearAbility(Rolled);
+    TestEqual(TEXT("The rolled bonus is also removable"), ASC->GetNumericAttribute(Outgoing), Base);
     return true;
 }

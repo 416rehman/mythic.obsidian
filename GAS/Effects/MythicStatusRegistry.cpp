@@ -716,6 +716,21 @@ bool UMythicStatusRegistry::ApplyWorldExposure(UAbilitySystemComponent &Target, 
     return ApplyStatusEffect(&Target, Definition, nullptr, &Causer, Duration, {}, nullptr, {}, Severity);
 }
 
+namespace {
+float ReadStatusResistance(const UAbilitySystemComponent &ASC, const UMythicStatusEffectDefinition &Definition) {
+    const auto &Attribute = Definition.ResistanceAttribute;
+    return Attribute.IsValid() && ASC.HasAttributeSetForAttribute(Attribute) ? ASC.GetNumericAttribute(Attribute) : 0.f;
+}
+}
+
+float UMythicStatusRegistry::GetStatusResistance(const AActor *Target, FGameplayTag Status) {
+    const auto *Game = Target ? Target->GetGameInstance() : nullptr;
+    const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
+    const auto *Definition = Registry ? Registry->FindStatus(Status) : nullptr;
+    const auto *ASC = Definition ? UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target) : nullptr;
+    return ASC ? ReadStatusResistance(*ASC, *Definition) : 0.f;
+}
+
 bool UMythicStatusRegistry::ApplyFromMass(AActor &Target, const MythicMassCombat::FAttack &Source, FGameplayTag Status,
         float Duration, const MythicCombat::FHitRollKey &Key, float ResistRoll) {
     if (!Target.HasAuthority() || !Source.Id.IsValid() || !Key.IsValid()) return false;
@@ -724,9 +739,7 @@ bool UMythicStatusRegistry::ApplyFromMass(AActor &Target, const MythicMassCombat
     const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
     const auto *Definition = Registry ? Registry->FindStatus(Status) : nullptr;
     if (!ASC || !Definition) return false;
-    const auto &Attribute = Definition->ResistanceAttribute;
-    const float Resistance = Attribute.IsValid() && ASC->HasAttributeSetForAttribute(Attribute)
-        ? ASC->GetNumericAttribute(Attribute) : 0.f;
+    const float Resistance = ReadStatusResistance(*ASC, *Definition);
     if (!MythicCombat::RollSucceeds(MythicCombat::SurviveChanceFromResistance(Resistance), ResistRoll)) return false;
     return ApplyStatusEffect(ASC, Definition, nullptr, nullptr, Duration, {}, nullptr, Key, 0.f, &Source);
 }

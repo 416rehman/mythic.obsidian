@@ -195,7 +195,6 @@ struct FExpectedTalent {
     float OtherHealth;
     bool bSelf;
     int32 Interval;
-    float Magnitude;
     float Duration;
     float Radius;
     int32 MaxTargets;
@@ -206,7 +205,6 @@ struct FExpectedTalent {
         Status = Rule.StatusToApply;
         bSelf = Rule.Target == EMythicTriggerTarget::Self;
         Interval = FMath::Max<int32>(1, Rule.EveryNthEvent);
-        Magnitude = Copy.Resolve(Rule.MagnitudeParameter, Rule.Magnitude);
         Duration = Copy.Resolve(Rule.DurationParameter, Rule.Duration);
         Radius = Copy.Resolve(Rule.RadiusParameter, Rule.Radius);
         MaxTargets = Rule.MaxTargets;
@@ -423,7 +421,7 @@ struct FTalentTransfer {
                         if (Reply.Grant.Id != Case.Listener) return true;
                         ++Received;
                         bMatches &= Reply.Grant.Owner == Owner && Reply.Target == (Case.bSelf ? Owner : Other)
-                            && Reply.Tag == Case.Status && Reply.Magnitude == Case.Magnitude && Reply.Duration == Case.Duration
+                            && Reply.Tag == Case.Status && Reply.Magnitude == 0.f && Reply.Duration == Case.Duration
                             && Reply.Targets.Radius == Case.Radius && Reply.Targets.MaxTargets == Case.MaxTargets;
                         return true;
                     }, nullptr, nullptr, {&Case.Measurements});

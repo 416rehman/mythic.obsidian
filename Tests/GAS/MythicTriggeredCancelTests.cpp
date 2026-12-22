@@ -6,7 +6,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 
-#include "GAS/Abilities/MythicGA_Triggered.h"
+#include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
@@ -59,7 +59,12 @@ bool FMythicTriggeredSurvivesCancelAllTest::RunTest(const FString &Parameters) {
     // trigger ability surviving proves nothing.
     FGameplayAbilitySpec ControlSpec(UMythicTestPassiveAbility::StaticClass(), 1, INDEX_NONE, Actor);
     const FGameplayAbilitySpecHandle ControlHandle = ASC->GiveAbility(ControlSpec);
-    FGameplayAbilitySpec TriggeredSpec(UMythicTestTriggeredAbility::StaticClass(), 1, INDEX_NONE, Actor);
+    auto *Talent = NewObject<UTalentDefinition>(Actor);
+    auto &Rule = Talent->Triggers.AddDefaulted_GetRef();
+    Rule.TriggerEvent = GAS_EVENT_KILL;
+    Rule.Target = EMythicTriggerTarget::Self;
+    Rule.StatusToApply = FGameplayTag::RequestGameplayTag(TEXT("Status.Type.Burn"));
+    FGameplayAbilitySpec TriggeredSpec(UMythicTestTriggeredAbility::StaticClass(), 1, INDEX_NONE, Talent);
     const FGameplayAbilitySpecHandle TriggeredHandle = ASC->GiveAbility(TriggeredSpec);
     if (!TestTrue(TEXT("both abilities were granted"), ControlHandle.IsValid() && TriggeredHandle.IsValid())) {
         return false;
@@ -86,7 +91,6 @@ bool FMythicTriggeredSurvivesCancelAllTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("The trigger ability stays active through cancellation"), bListening);
     TestTrue(TEXT("its event callback is still bound after CancelAllAbilities"), IsTriggeredEventBound(ASC, GAS_EVENT_KILL));
 
-    // Refusing cancellation must not refuse removal, or a rune could never leave its socket.
     ASC->ClearAbility(TriggeredHandle);
     TestNull(TEXT("clearing the ability still removes it"), ASC->FindAbilitySpecFromHandle(TriggeredHandle));
     TestFalse(TEXT("and unbinds its event"), IsTriggeredEventBound(ASC, GAS_EVENT_KILL));

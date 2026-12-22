@@ -1,17 +1,49 @@
 #include "GAS/Combat/MythicTriggerState.h"
 
 #include "Engine/World.h"
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "AbilitySystemGlobals.h"
 #include "AbilitySystemComponent.h"
-#include "GameplayEffect.h"
-#include "GAS/Abilities/MythicGA_Triggered.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Executions/MythicCombatIncident.h"
+#include "GAS/Feedback/MythicTags_FeedbackCues.h"
+#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTags_GAS.h"
+#include "GAS/Combat/MythicMassCombat.h"
+#include "MassEntitySubsystem.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "GAS/Combat/MythicTriggerSpec.h"
+#include "GAS/Combat/MythicImpactGeometry.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/MythicHealthBands.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 
-bool FMythicTriggerSpec::CanApplyToMass() const {
-    return TriggerEvent.IsValid() && StatusToApply.IsValid() && !EffectToApply;
+bool FMythicTriggerCondition::Matches(const FGameplayTagContainer &WorldTags, const FGameplayTagContainer &EventTags,
+        const FGameplayTagContainer &SourceTags, const FGameplayTagContainer &TargetTags,
+        float SourceHealth, float TargetHealth) const {
+    return SourceHealth >= SourceHealthMin && SourceHealth <= SourceHealthMax
+        && TargetHealth >= TargetHealthMin && TargetHealth <= TargetHealthMax
+        && (!RequiredWorldTag.IsValid() || WorldTags.HasTag(RequiredWorldTag))
+        && (!RequiredEventTag.IsValid() || EventTags.HasTag(RequiredEventTag))
+        && (SourceQuery.IsEmpty() || SourceQuery.Matches(SourceTags))
+        && (TargetQuery.IsEmpty() || TargetQuery.Matches(TargetTags));
+}
+
+EMythicTriggerFacing FMythicTriggerCondition::ResolveFacing(const FVector &OtherForward, const FVector &OtherToOwner, float Threshold) {
+    const auto Facing = MythicCombat::OtherFacingOwner(OtherForward, OtherToOwner);
+    if (!Facing.IsSet()) return EMythicTriggerFacing::Any;
+    const float Dot = Facing.GetValue();
+    const float Bound = FMath::Clamp(Threshold, 0.0f, 1.0f);
+    if (Dot >= Bound) {
+        return EMythicTriggerFacing::Front;
+    }
+    if (Dot <= -Bound) {
+        return EMythicTriggerFacing::Behind;
+    }
+    return EMythicTriggerFacing::Flank;
 }
 
 const FMythicTriggerParty *FMythicTriggerParty::ResolveTarget(const FMythicTriggerSpec &Rule,
@@ -25,8 +57,12 @@ void FMythicTriggerParty::ReadActor(AActor &Actor) {
     Contact.EntityId = UMythicCombatRelationshipLibrary::ResolveEntityId(&Actor);
     Contact.ImpactPoint = Actor.GetActorLocation();
     Forward = Actor.GetActorForwardVector();
-    Health = UMythicGA_Triggered::GetHealthFraction(&Actor);
-    if (auto *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(&Actor)) ASC->GetOwnedGameplayTags(Tags);
+    const auto *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(&Actor);
+    if (!ASC) return;
+    ASC->GetOwnedGameplayTags(Tags);
+    if (const auto *Life = ASC->GetSet<UMythicAttributeSet_Life>()) {
+        Health = FMythicHealthBandRules::FractionOf(Life->GetHealth(), Life->GetMaxHealth());
+    }
 }
 
 bool FMythicTriggerState::Bind(const UTalentDefinition &Definition, FGuid Item, const FTalentSpec &Talent) {
@@ -45,7 +81,7 @@ bool FMythicTriggerState::Bind(TConstArrayView<FMythicTriggerSpec> Rules, const 
     for (const auto &Rule : Rules) {
         const auto Index = Listeners.Num();
         const auto Event = Rule.TriggerEvent;
-        if (!Event.IsValid() || Rule.MaxTargets < 0 || !UMythicGA_Triggered::HasPayload(Rule)) return false;
+        if (!Event.IsValid() || Rule.MaxTargets < 0) return false;
         const auto Handle = Grants.Give(Event);
         if (!Handle.IsValid()) return false;
         const float Seconds = Value(Rule.DurationParameter, Rule.Duration);
@@ -70,6 +106,98 @@ bool FMythicTriggerState::Save(FTalentSpec &Talent) const {
     return true;
 }
 
+void FMythicTriggerParty::ReadOther(const FGameplayEventData &Event) {
+    if (auto *Target = const_cast<AActor *>(Event.Target.Get())) {
+        // A player's damage event can name the player state. Aim at the body that made this hit.
+        if (Target == Event.ContextHandle.GetOriginalInstigator()) {
+            const auto *Source = Event.ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
+            if (Source && Source->GetOwnerActor() == Target) Target = Source->GetAvatarActor();
+        }
+        if (IsValid(Target)) ReadActor(*Target);
+    } else if (const auto *Incoming = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle)) {
+        if (Incoming->MassParticipant) Incoming->MassParticipant->Describe(Incoming->MassTarget, *this);
+    }
+}
+
+void FMythicTriggerState::Dispatch(const UTalentDefinition &Talent, UAbilitySystemComponent &SourceASC,
+        const FGameplayEventData *Payload, FGameplayTag EventTag, TFunctionRef<bool()> IsBound) {
+    const auto *Incoming = Payload ? FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle) : nullptr;
+    const FGuid Activation = Incoming ? Incoming->SourceActivationId : FGuid();
+    const auto Reactions = Incoming ? Incoming->GetReactions() : FMythicReactionPath{};
+    const bool bPeriodic = Incoming && Incoming->DamageOrigin == GAS_HIT_PERIODIC;
+    auto EventKey = Incoming ? Incoming->EventRolls() : MythicCombat::FHitRollKey{};
+    auto *Owner = SourceASC.GetAvatarActor();
+    if (!IsValid(Owner) || !Owner->HasAuthority()) return;
+    auto *World = Owner->GetWorld();
+    if (!World) return;
+    FMythicTriggerParty Wearer, Other;
+    Wearer.ReadActor(*Owner);
+    if (Payload) Other.ReadOther(*Payload);
+    const auto &Empty = FGameplayTagContainer::EmptyContainer;
+    const auto &Tags = Payload ? Payload->InstigatorTags : Empty;
+    const auto Read = [&SourceASC](const FGameplayAttribute &Attribute, const FGameplayTagContainer &) {
+        return Attribute.IsValid() && SourceASC.HasAttributeSetForAttribute(Attribute)
+            ? SourceASC.GetNumericAttribute(Attribute) : 0.f;
+    };
+    MythicMassCombat::FAttack Source{Wearer.Contact.EntityId, Wearer.Contact.ImpactPoint, Wearer.Tags, Empty, Empty, GAS_HIT_TALENT, Read};
+    Source.Activation = Activation;
+    const auto ParentBranch = Incoming ? Incoming->RollBranch : 0u;
+    const auto Active = [&] { return IsBound() && SourceASC.GetAvatarActor() == Owner; };
+    for (int32 Index = 0; Index < Talent.Triggers.Num() && Active(); ++Index) {
+        if (Talent.Triggers[Index].TriggerEvent != EventTag) continue;
+        if (!EventKey.IsValid()) EventKey = MythicCombat::ReserveHit(nullptr, Owner);
+        const FMythicTriggerEvent Event{*World, EventTag, Tags, Wearer, Other, EventKey, ParentBranch, bPeriodic, Reactions};
+        if (Trigger(Index, Talent, Event, Source, Active) && Active()) {
+            UMythicStatusRegistry::PlayStatusCue(&SourceASC, TAG_GameplayCue_Affix_Proc);
+        }
+    }
+}
+
+bool FMythicTriggerState::Trigger(int32 Index, const UTalentDefinition &Talent, const FMythicTriggerEvent &Event,
+        MythicMassCombat::FAttack &Source, TFunctionRef<bool()> IsBound) {
+    const auto &Rule = Talent.Triggers[Index];
+    const auto Apply = [&](FMythicCombatQueryHit &Hit, float ResistRoll, uint32 ChildBranch, float Duration,
+            const FMythicReactionPath &Path) {
+        if (!IsBound()) return false;
+        Source.Branch = ChildBranch;
+        Source.Reactions = Path;
+        auto *Recipient = Hit.Actor.Get();
+        if (Hit.Kind == EMythicCombatQueryHitKind::MassEntity) {
+            auto *Living = Event.World.GetSubsystem<UMythicLivingWorldSubsystem>();
+            if (!Living) return false;
+            Recipient = Living->FindHusk(Hit.MassEntity);
+            if (!Recipient) {
+                auto *Mass = Event.World.GetSubsystem<UMassEntitySubsystem>();
+                return Mass && Living->MassCombat().ApplyStatus(Mass->GetMutableEntityManager(), Source,
+                    {Hit.MassEntity, Hit.EntityId}, Rule.StatusToApply, Duration, Event.Key, ResistRoll);
+            }
+            if (MythicCombat::FIncidents::Identify(*Recipient) != Hit.EntityId) return false;
+        }
+        if (!Recipient) return false;
+        if (Event.Owner.Contact.Kind == EMythicCombatQueryHitKind::MassEntity) {
+            return UMythicStatusRegistry::ApplyFromMass(*Recipient, Source, Rule.StatusToApply, Duration, Event.Key, ResistRoll);
+        }
+        auto *Owner = Event.Owner.Contact.Actor.Get();
+        auto *ASC = Owner ? UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Owner) : nullptr;
+        if (!ASC) return false;
+        const auto Resistance = UMythicStatusRegistry::GetStatusResistance(Recipient, Rule.StatusToApply);
+        if (!MythicCombat::RollSucceeds(MythicCombat::SurviveChanceFromResistance(Resistance), ResistRoll)) return false;
+        // A talent inherits the cause of a hit, never the hit's direct damage.
+        auto Context = ASC->MakeEffectContext();
+        Context.AddInstigator(Owner, Owner);
+        Context.AddSourceObject(&Talent);
+        auto *Child = FMythicGameplayEffectContext::ExtractEffectContext(Context);
+        if (!Child) return false;
+        Child->DamageOrigin = GAS_HIT_TALENT;
+        Child->SetReactions(Path);
+        Child->SourceActivationId = Source.Activation;
+        Child->SourceRolls = Event.Key;
+        Child->RollBranch = ChildBranch;
+        return UMythicStatusRegistry::ApplyStatusToActorWithContext(Recipient, Rule.StatusToApply, Owner, Duration, Context);
+    };
+    return Fire(Index, Rule, Event, Apply);
+}
+
 bool FMythicTriggerState::Fire(int32 Index, const FMythicTriggerSpec &Rule,
         const FMythicTriggerEvent &Event, TFunctionRef<bool(FMythicCombatQueryHit &, float, uint32, float, const FMythicReactionPath &)> Apply) {
     using namespace UE::MassAbilities;
@@ -86,15 +214,15 @@ bool FMythicTriggerState::Fire(int32 Index, const FMythicTriggerSpec &Rule,
     const auto &Gate = Rule.Condition;
     if (Gate.RequiredFacing != EMythicTriggerFacing::Any) {
         if (!Other.IsPresent()) return false;
-        const auto Facing = UMythicGA_Triggered::ResolveFacing(Other.Forward,
+        const auto Facing = FMythicTriggerCondition::ResolveFacing(Other.Forward,
             Owner.Contact.ImpactPoint - Other.Contact.ImpactPoint, Gate.FacingThreshold);
-        if (!UMythicGA_Triggered::PassesFacing(Gate.RequiredFacing, Facing)) return false;
+        if (!FMythicTriggerCondition::PassesFacing(Gate.RequiredFacing, Facing)) return false;
     }
     FGameplayTagContainer WorldTags;
     if (Gate.RequiredWorldTag.IsValid()) {
         if (const auto *Env = Event.World.GetSubsystem<UMythicEnvironmentSubsystem>()) Env->AppendWorldTags(WorldTags);
     }
-    if (!UMythicGA_Triggered::PassesCondition(Gate, WorldTags, Event.Facets, Owner.Tags, Origin->Tags, Owner.Health, Origin->Health)) return false;
+    if (!Gate.Matches(WorldTags, Event.Facets, Owner.Tags, Origin->Tags, Owner.Health, Origin->Health)) return false;
 
     const auto Clause = [&](uint64 Count) {
         const uint32 Seed = HashCombine(HashCombine(Branch, Event.Branch), static_cast<uint32>(Index));
@@ -119,7 +247,6 @@ bool FMythicTriggerState::Fire(int32 Index, const FMythicTriggerSpec &Rule,
         FMythicCombatQueryFilter Filter;
         Filter.SourceActor = Owner.Contact.Actor.Get();
         Filter.SourceEntityId = Owner.Contact.EntityId;
-        Filter.HarmAction = Event.Ability;
         Filter.bFilterByHarm = true;
         Filter.bRequireAbilityTarget = true;
         Filter.MaxResults = Rule.MaxTargets;

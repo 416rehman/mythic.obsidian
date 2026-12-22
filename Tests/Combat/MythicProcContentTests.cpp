@@ -52,7 +52,6 @@ bool FMythicProcContentTest::RunTest(const FString &Parameters) {
             // A missing roll would silently use the rule's default.
             for (const TPair<FGameplayTag, const TCHAR *> &Param : {
                      TPair<FGameplayTag, const TCHAR *>(Spec.ChanceParameter, TEXT("chance")),
-                     TPair<FGameplayTag, const TCHAR *>(Spec.MagnitudeParameter, TEXT("magnitude")),
                      TPair<FGameplayTag, const TCHAR *>(Spec.DurationParameter, TEXT("duration")),
                      TPair<FGameplayTag, const TCHAR *>(Spec.RadiusParameter, TEXT("radius"))}) {
                 if (Param.Key.IsValid()) {

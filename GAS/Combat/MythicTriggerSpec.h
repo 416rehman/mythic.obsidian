@@ -4,8 +4,6 @@
 #include "GameplayTagContainer.h"
 #include "MythicTriggerSpec.generated.h"
 
-class UGameplayEffect;
-
 UENUM(BlueprintType)
 enum class EMythicTriggerFacing : uint8 {
     /** No facing requirement. */
@@ -70,6 +68,15 @@ struct MYTHIC_API FMythicTriggerCondition {
     /** Maximum share of the selected target's health, from 0 to 1. Lower it to require more damage. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Condition", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float TargetHealthMax = 1.0f;
+
+    bool Matches(const FGameplayTagContainer &WorldTags, const FGameplayTagContainer &EventTags,
+        const FGameplayTagContainer &SourceTags, const FGameplayTagContainer &TargetTags,
+        float SourceHealth, float TargetHealth) const;
+
+    static EMythicTriggerFacing ResolveFacing(const FVector &OtherForward, const FVector &OtherToOwner, float Threshold);
+    static bool PassesFacing(EMythicTriggerFacing Required, EMythicTriggerFacing Actual) {
+        return Required == EMythicTriggerFacing::Any || Required == Actual;
+    }
 };
 
 /** A reaction to one event. Each item copy tracks its own count and cooldown. */
@@ -92,16 +99,6 @@ struct MYTHIC_API FMythicTriggerSpec {
     /** The status to apply to each qualifying recipient. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Trigger", meta = (Categories = "Status.Type"))
     FGameplayTag StatusToApply;
-
-    // Only the GAS comparison can apply a separate effect.
-    UPROPERTY()
-    TSubclassOf<UGameplayEffect> EffectToApply;
-
-    UPROPERTY()
-    FGameplayTag MagnitudeParameter;
-
-    UPROPERTY()
-    float Magnitude = 0.0f;
 
     /** Use the item's roll for this tag as the duration in seconds. Leave empty to use Duration. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Trigger")
@@ -139,5 +136,5 @@ struct MYTHIC_API FMythicTriggerSpec {
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Trigger", meta = (ClampMin = "0"))
     int32 EveryNthEvent = 0;
 
-    bool CanApplyToMass() const;
+    bool CanApplyToMass() const { return TriggerEvent.IsValid() && StatusToApply.IsValid(); }
 };

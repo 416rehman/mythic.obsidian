@@ -2,7 +2,6 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
-#include "GAS/Abilities/MythicGA_Triggered.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 
 class UMassAbilityProfile;

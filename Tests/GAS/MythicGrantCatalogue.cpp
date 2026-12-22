@@ -16,6 +16,8 @@
 #include "Settings/MythicCombatSettings.h"
 #include "System/MythicAssetManager.h"
 #include "Tests/GAS/MythicGrantStudy.h"
+#include "Tests/Combat/MythicTestEffects.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
 namespace MythicGrantStudy {
@@ -254,7 +256,7 @@ struct FCatalogue {
                         bMatches = Response.Grant.Handle == Reaction.Grant.Handle && Response.Tag == Rule.StatusToApply
                             && Response.Target == (bSelf ? Reaction.Grant.Owner : Partner) && Response.Duration == Rule.Duration
                             && Response.Targets.Radius == Rule.Radius && Response.Targets.MaxTargets == Rule.MaxTargets
-                            && Response.Magnitude == Rule.Magnitude;
+                            && Response.Magnitude == 0.f;
                         const auto Clause = Branch(Response.Count);
                         const auto Resist = Rolls.Branch(Clause).Branch(0).Roll(MythicCombat::ERollLane::ResistTrigger);
                         if (!MythicCombat::RollSucceeds(MythicCombat::SurviveChanceFromResistance(Attempt.Resistance), Resist)
@@ -311,9 +313,9 @@ struct FCatalogue {
                     const auto Check = [&](const FVector *Position) {
                         if (!Hit.Evaluate(*Kit, Owner, Other, {}, Origin, Body, &Path, nullptr, nullptr, Position)
                             || !Hit.Intent(GAS_HIT_CRITICAL).bEnabled) return false;
-                        const auto Actual = Position ? UMythicGA_Triggered::ResolveFacing(Forward, *Position - Body.GetLocation(), Limit)
+                        const auto Actual = Position ? FMythicTriggerCondition::ResolveFacing(Forward, *Position - Body.GetLocation(), Limit)
                             : EArc::Any;
-                        const bool bExpected = UMythicGA_Triggered::PassesFacing(Arc, Actual);
+                        const bool bExpected = FMythicTriggerCondition::PassesFacing(Arc, Actual);
                         const FReactionEvent Event{Owner, Other, Rule.TriggerEvent, uint64(++Events), FTimespan::Zero()};
                         const auto Result = Active.Deliver(Event, {}, 1.f, 1.f, [](uint64) { return 0.f; },
                             [&](const FReactionResponse &Reply) { return Reply.Target == (Recipient == ETarget::Self ? Owner : Other); },
@@ -385,7 +387,7 @@ struct FCatalogue {
                 Test.AddError(FString::Printf(TEXT("%s · %s"), *Talent.Definition->GetName(), *Error.ToString()));
                 return false;
             }
-            FGameplayAbilitySpec Reference(UMythicGA_Triggered::StaticClass(), 1, INDEX_NONE, Talent.Definition);
+            FGameplayAbilitySpec Reference(UMythicTestTriggeredAbility::StaticClass(), 1, INDEX_NONE, Talent.Definition);
             for (const auto &Roll : Spec.RolledAttributes) Reference.SetByCallerTagMagnitudes.Add(Roll.Tag, Roll.Value);
             Copy->Handle = Sender.GiveAbility(Reference);
             Copy->Grant = Active.Runtime.Give(Owner, FGuid(bHigh ? 2 : 1, 0, 0, 0), Active.Definition, &Inputs);
@@ -408,12 +410,12 @@ struct FCatalogue {
                 [&](const FReactionResponse &Reply) {
                     auto &Copy = Reply.Grant.Handle == High.Grant.Handle ? High : Low;
                     const auto *Spec = Sender.FindAbilitySpecFromHandle(Copy.Handle);
-                    const auto *Native = Spec ? Cast<UMythicGA_Triggered>(Spec->GetPrimaryInstance()) : nullptr;
+                    const auto *Native = Spec ? Cast<UMythicTestTriggeredAbility>(Spec->GetPrimaryInstance()) : nullptr;
                     ++Copy.Responses;
                     bMatches &= Native && Spec->IsActive() && Copy.Grant.Handle == Reply.Grant.Handle
                         && Reply.Grant.Owner == Owner && Reply.Target == (bSelf ? Owner : Other)
                         && Reply.Tag == Rule.StatusToApply && Reply.Count == Sequence
-                        && Reply.Magnitude == Native->ResolveRolledValue(Rule.MagnitudeParameter, Rule.Magnitude)
+                        && Reply.Magnitude == 0.f
                         && Reply.Duration == Native->ResolveRolledValue(Rule.DurationParameter, Rule.Duration)
                         && Reply.Targets.Radius == Native->ResolveRolledValue(Rule.RadiusParameter, Rule.Radius)
                         && Reply.Targets.MaxTargets == Rule.MaxTargets;
@@ -457,7 +459,7 @@ struct FCatalogue {
                 ++Rolled;
             }
             if (!Row.Measurements.IsEmpty()) Other->GetOwnerActor()->SetActorRotation(Row.Orientation);
-            const auto Given = Sender->GiveAbility(FGameplayAbilitySpec(UMythicGA_Triggered::StaticClass(), 1, INDEX_NONE,
+            const auto Given = Sender->GiveAbility(FGameplayAbilitySpec(UMythicTestTriggeredAbility::StaticClass(), 1, INDEX_NONE,
                 Talent.Definition));
             const auto *Spec = Sender->FindAbilitySpecFromHandle(Given);
             if (!Test.TestTrue(*Talent.Definition->GetName(), Spec && Spec->IsActive())) return false;
@@ -495,7 +497,7 @@ struct FCatalogue {
                 if (Groups.Num() != int32(bApplied) || Applications - Before != Groups.Num()) {
                     Test.AddError(FString::Printf(TEXT("GrantCatalogue talent=%s sample=%u outcome=%d groups=%d events=%d chance=%g resist=%g"),
                         *Talent.Definition->GetName(), Attempt.Key.HitIndex, int32(Attempt.Result), Groups.Num(),
-                        Applications - Before, Rule.Chance, UMythicGA_Triggered::GetStatusResistance(Other->GetOwnerActor(), Rule.StatusToApply)));
+                        Applications - Before, Rule.Chance, UMythicStatusRegistry::GetStatusResistance(Other->GetOwnerActor(), Rule.StatusToApply)));
                     return false;
                 }
                 if (!bApplied) continue;

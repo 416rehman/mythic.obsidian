@@ -9,6 +9,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/Combat/MythicImpactRules.h"
 #include "GAS/Executions/MythicCombatRoll.h"
+#include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameplayEffect.h"
@@ -23,7 +24,8 @@
 #include "MassAbilityReactionRuntime.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
-#include "Tests/Combat/MythicTestEffects.h"
+#include "GAS/Combat/MythicTriggerSpec.h"
+#include "GAS/Combat/MythicTriggerState.h"
 #include "Tests/GAS/MythicModifierTrial.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
@@ -153,8 +155,14 @@ struct FDelivery {
     UE::MassAbilities::FReactionCause Parent;
 };
 
+struct FLineageGrant : FMythicTriggerSpec {
+    TSubclassOf<UGameplayEffect> EffectToApply;
+    FGameplayTag MagnitudeParameter = GAS_SETBYCALLER_GENERIC;
+    float Magnitude = 0.f;
+};
+
 bool ReplayRing(FAutomationTestBase& Test, FCohort& Group, const UMythicItemizationDataRegistrySubsystem& Stats,
-    TConstArrayView<FMythicTriggerSpec> Grants, FGuid Incident) {
+    TConstArrayView<FLineageGrant> Grants, FGuid Incident) {
     using namespace UE::MassAbilities;
     if (!Group.Create(Grants.Num(), 0) || !Group.CheckRecipients(Test)) return false;
     const auto& First = Grants[0];
@@ -831,24 +839,24 @@ bool CompareLineage(FAutomationTestBase& Test, FCohort& Group, const UMythicItem
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyHops="), Length);
     if (Length <= 0 || Definition.Modifiers.Num() != 1) return false;
     TArray<UMythicAbilitySystemComponent*> Listeners;
-    TArray<FMythicTriggerSpec> Grants;
+    TArray<FLineageGrant> Grants;
+    TArray<TUniquePtr<FMythicTriggerState>> Rules;
     const auto Attribute = Definition.Modifiers[0].Attribute;
     for (int32 Index = 0; Index < Length; ++Index) {
         auto* Player = Fixture.World->SpawnActor<AMythicPlayerState>();
         InitializeAbilityTestPlayer(Player);
         auto* ASC = Player->GetMythicAbilitySystemComponent();
-        const auto Handle = ASC->GiveAbility(FGameplayAbilitySpec(UMythicTestTriggeredAbility::StaticClass(), 1, INDEX_NONE, Player));
-        auto* Spec = ASC->FindAbilitySpecFromHandle(Handle);
-        auto* Talent = Spec ? Cast<UMythicTestTriggeredAbility>(Spec->GetPrimaryInstance()) : nullptr;
-        if (!Talent || Spec->IsActive()) return false;
-        auto& Clause = Talent->Triggers[0];
+        auto &Clause = Grants.AddDefaulted_GetRef();
+        Clause.TriggerEvent = GAS_EVENT_KILL;
+        Clause.Target = EMythicTriggerTarget::Self;
         Clause.EffectToApply = Buff;
-        Clause.MagnitudeParameter = GAS_SETBYCALLER_GENERIC;
         Clause.Magnitude = Index + 1;
         Clause.DurationParameter = GAS_SETBYCALLER_DURATION;
         Clause.Duration = 60.f;
-        if (!ASC->TryActivateAbility(Handle)) return false;
-        Grants.Add(Clause);
+        auto &State = Rules.Add_GetRef(MakeUnique<FMythicTriggerState>());
+        const FMythicTriggerSpec &Rule = Clause;
+        if (!State->Bind(MakeArrayView(&Rule, 1), Buff->GetPathName(),
+                [](FGameplayTag, float Amount) { return Amount; }, FGuid::NewGuid())) return false;
         Listeners.Add(ASC);
     }
     FGameplayEffectContextHandle Parent = Listeners[0]->MakeEffectContext();
@@ -867,12 +875,29 @@ bool CompareLineage(FAutomationTestBase& Test, FCohort& Group, const UMythicItem
                 Next = Spec.GetContext();
                 ++Applications;
             });
-        FGameplayEventData Event;
-        Event.ContextHandle = Parent;
-        Event.EventTag = Grants[Index].TriggerEvent;
-        Event.Instigator = ASC->GetOwnerActor();
+        const auto &Grant = Grants[Index];
+        const auto *Prior = FMythicGameplayEffectContext::ExtractEffectContext(Parent);
+        if (!Prior) return false;
+        auto *Owner = ASC->GetAvatarActor();
+        FMythicTriggerParty Wearer, Other;
+        Wearer.ReadActor(*Owner);
+        const auto &Empty = FGameplayTagContainer::EmptyContainer;
+        const FMythicTriggerEvent Event{*Fixture.World, Grant.TriggerEvent, Empty, Wearer, Other,
+            MythicCombat::ReserveHit(nullptr, Owner), Prior->RollBranch, false, Prior->GetReactions()};
         const float Before = ASC->GetNumericAttribute(Attribute);
-        ASC->HandleGameplayEvent(Event.EventTag, &Event);
+        Rules[Index]->Fire(0, Grant, Event, [&](FMythicCombatQueryHit &Hit, float, uint32 Branch, float Duration,
+                const FMythicReactionPath &Path) {
+            if (Hit.Actor.Get() != Owner) return false;
+            auto Context = ASC->MakeEffectContext();
+            auto *Effect = FMythicGameplayEffectContext::ExtractEffectContext(Context);
+            Effect->SourceActivationId = Prior->SourceActivationId;
+            Effect->RollBranch = Branch;
+            Effect->SetReactions(Path);
+            auto Spec = ASC->MakeOutgoingSpec(Buff, 1.f, Context);
+            Spec.Data->SetSetByCallerMagnitude(Grant.MagnitudeParameter, Grant.Magnitude);
+            Spec.Data->SetSetByCallerMagnitude(Grant.DurationParameter, Duration);
+            return ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data).WasSuccessfullyApplied();
+        });
         ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Hook);
         if (Step == Length) {
             if (!Test.TestEqual(TEXT("Returning to the first grant closes the loop"), Applications, 0)) return false;
