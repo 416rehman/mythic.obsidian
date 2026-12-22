@@ -2924,9 +2924,7 @@ void UMythicNameplateDirector::GatherStatuses(
         Candidate.AuthoredPriority = FMath::Clamp(
             Definition->WorldPresentationPriority, -1000, 1000);
         Candidate.StableTieBreak = StableOrder++;
-        Candidate.StackCount = Definition->bShowStackCount
-            ? static_cast<int32>(Status.StackCount)
-            : 0;
+        Candidate.StackCount = Definition->bShowStackCount ? Status.StackCount : 0;
         Candidate.ServerEndTimeSeconds =
             Definition->bShowRemainingDuration
             ? Status.ServerEndTimeSeconds : 0.0;

@@ -85,6 +85,7 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusGroupReservation.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
@@ -1299,29 +1300,65 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     if (!Test.TestTrue(TEXT("Each player status event identifies the NPC that applied that stack"),
         bApplied && Sources == TArray<FMythicEntityId>{Bandit.Id, First.Id, Bandit.Id})) return false;
     const auto Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Poison->GrantedStateTag.GetSingleTagContainer());
-    const auto Groups = ASC->GetActiveEffects(Query);
-    if (!Test.TestEqual(TEXT("Each source keeps one stack group"), Groups.Num(), 2)) return false;
-    for (const auto Handle : Groups) {
-        const auto *Effect = ASC->GetActiveGameplayEffect(Handle);
-        const auto *Context = Effect ? FMythicGameplayEffectContext::ExtractEffectContext(Effect->Spec.GetContext()) : nullptr;
-        if (!Test.TestTrue(TEXT("Only the reapplying source adds a stack"), Context
-            && ASC->FindSourceStatus(*Poison, Context->StatusSource) == Effect
-            && !Context->GetOriginalInstigatorAbilitySystemComponent()
-            && ((Context->StatusSource == Bandit.Id && Effect->Spec.GetStackCount() == 2)
-                || (Context->StatusSource == First.Id && Effect->Spec.GetStackCount() == 1)))) return false;
-    }
-    const auto *BanditPoison = ASC->FindSourceStatus(*Poison, Bandit.Id);
-    const auto *OtherPoison = ASC->FindSourceStatus(*Poison, First.Id);
-    if (!BanditPoison || !OtherPoison) return false;
-    const auto Survivor = OtherPoison->Handle;
-    ASC->RemoveActiveGameplayEffect(BanditPoison->Handle);
+    const auto Store = FMythicVitalSchedule::ForStatus(*ASC);
+    if (!Test.TestTrue(TEXT("Poison lives on the player's Mass generation without an active GAS effect"),
+        Store && ASC->GetActiveEffects(Query).IsEmpty() && ASC->HasMatchingGameplayTag(Poison->GrantedStateTag))) return false;
+    const auto ReadPoison = [&](const FMythicEntityId &Applier) {
+        FMythicTimedStatus Match;
+        Store->VisitStatuses(*ASC, [&](const FMythicTimedStatus &Status) {
+            const auto &Spec = *Status.Spec.Data;
+            const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
+            if (!Context || Context->GetSourceObject() != Poison || Context->StatusSource != Applier) return;
+            Test.TestTrue(TEXT("A source has exactly one group with no borrowed component"),
+                !Match.Handle.IsValid() && !Context->GetOriginalInstigatorAbilitySystemComponent()
+                && Store->FindStack(*ASC, Spec).Data == Status.Spec.Data);
+            Match = Status;
+        });
+        return Match;
+    };
+    const auto BanditPoison = ReadPoison(Bandit.Id);
+    const auto OtherPoison = ReadPoison(First.Id);
+    if (!Test.TestTrue(TEXT("Only the reapplying source adds a stack"),
+        BanditPoison.Handle.IsValid() && OtherPoison.Handle.IsValid()
+        && BanditPoison.Spec.Data->GetStackCount() == 2 && OtherPoison.Spec.Data->GetStackCount() == 1)) return false;
     if (!Test.TestTrue(TEXT("Cleansing one attacker leaves the other poison active"),
-            !ASC->FindSourceStatus(*Poison, Bandit.Id) && ASC->FindSourceStatus(*Poison, First.Id) == ASC->GetActiveGameplayEffect(Survivor))
+        Store->RemoveStatus(*ASC, BanditPoison.Handle) && !ReadPoison(Bandit.Id).Handle.IsValid()
+        && ReadPoison(First.Id).Handle == OtherPoison.Handle && ASC->GetGameplayTagCount(Poison->GrantedStateTag) == 1)
         || !Apply(Bandit.Id, 3)) return false;
-    BanditPoison = ASC->FindSourceStatus(*Poison, Bandit.Id);
-    OtherPoison = ASC->FindSourceStatus(*Poison, First.Id);
+    const auto Fresh = ReadPoison(Bandit.Id);
     if (!Test.TestTrue(TEXT("Reapplying after a cleanse starts fresh and preserves the other attacker"),
-            BanditPoison && BanditPoison->Spec.GetStackCount() == 1 && OtherPoison && OtherPoison->Handle == Survivor)) return false;
+        Fresh.Handle.IsValid() && Fresh.Handle != BanditPoison.Handle && Fresh.Spec.Data->GetStackCount() == 1
+        && ReadPoison(First.Id).Handle == OtherPoison.Handle)) return false;
+
+    TArray<FMythicStatusSpill> SavedGroups;
+    if (!Statuses->CaptureGroups(*ASC, Clock->GetWorldTime(), SavedGroups)) return false;
+    const auto *SavedPoison = SavedGroups.FindByPredicate([&](const auto &Row) {
+        return Row.Status == Poison->StatusType && Row.Source == Bandit.Id;
+    });
+    if (!SavedPoison || !Store->RemoveStatus(*ASC, Fresh.Handle)
+        || !Statuses->ResumeGroup(*ASC, *SavedPoison, SavedPoison->Remaining, SavedPoison->FirstPulse)) return false;
+    const auto ResumedPoison = ReadPoison(Bandit.Id);
+    if (!Test.TestTrue(TEXT("Resuming one NPC's poison keeps both clocks and cannot revive an old handle"),
+        ResumedPoison.Handle.IsValid() && ResumedPoison.Handle != Fresh.Handle && !Store->RemoveStatus(*ASC, Fresh.Handle)
+        && ResumedPoison.Phase.NextPulse == Fresh.Phase.NextPulse && ResumedPoison.Phase.Ends == Fresh.Phase.Ends
+        && ReadPoison(First.Id).Handle == OtherPoison.Handle && ASC->GetActiveEffects(Query).IsEmpty())) return false;
+    int32 Observed = 0;
+    const auto Observer = ASC->OnGameplayEffectAppliedDelegateToSelf.AddLambda(
+        [&](UAbilitySystemComponent *, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
+            if (Spec.GetContext().GetSourceObject() == Poison) ++Observed;
+        });
+    const bool bObserved = Store->RemoveStatus(*ASC, ResumedPoison.Handle)
+        && Statuses->ResumeGroup(*ASC, *SavedPoison, SavedPoison->Remaining, SavedPoison->FirstPulse);
+    ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Observer);
+    if (!Test.TestTrue(TEXT("A restore preserves an effect listener and leaves the other source on Mass"),
+        bObserved && Observed == 1 && ASC->GetActiveEffects(Query).Num() == 1
+        && ASC->GetGameplayTagCount(Poison->GrantedStateTag) == 2
+        && !ReadPoison(Bandit.Id).Handle.IsValid() && ReadPoison(First.Id).Handle == OtherPoison.Handle)) return false;
+    UMythicStatusRegistry::RemoveGrantedStatuses(*ASC, Poison->GrantedStateTag);
+    if (!Test.TestTrue(TEXT("A single cleanse by tag releases both sources and the last tag"),
+        !ASC->HasMatchingGameplayTag(Poison->GrantedStateTag) && ASC->GetActiveEffects(Query).IsEmpty()
+        && !ReadPoison(First.Id).Handle.IsValid())) return false;
+
     auto *Presentation = Fixture.Pawn->FindComponentByClass<UMythicEntityPresentationComponent>();
     auto *Life = UMythicLifeComponent::FindHealthComponent(Fixture.Pawn);
     if (!Presentation || !Life) return false;

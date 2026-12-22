@@ -6,9 +6,11 @@
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/AttributeSets/Shared/MythicStatusMeter.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameplayEffect.h"
@@ -19,7 +21,11 @@
 #include "World/Entity/MythicEntityPresentationTags.h"
 
 namespace {
-constexpr int32 MaxPublicStatusesPerSubject = 8;
+struct FPublicStatus {
+    const UMythicStatusEffectDefinition *Definition;
+    double Remaining = 0.;
+    int32 Stacks = 1;
+};
 
 int32 StatusCategoryRank(const EMythicStatusPresentationCategory Category) {
     switch (Category) {
@@ -418,7 +424,7 @@ void UMythicEntityPresentationComponent::AuthorityBindAbilitySystem(
         FDelegateHandle Handle = InAbilitySystem
                                      ->RegisterGameplayTagEvent(
                                          Definition->GrantedStateTag,
-                                         EGameplayTagEventType::NewOrRemoved)
+                                         EGameplayTagEventType::AnyCountChange)
                                      .AddUObject(
                                          this,
                                          &ThisClass::HandleStatusTagChanged);
@@ -573,7 +579,7 @@ void UMythicEntityPresentationComponent::UnbindAbilitySystem() {
              StatusTagDelegateHandles) {
             AbilitySystem
                 ->RegisterGameplayTagEvent(Pair.Key,
-                                           EGameplayTagEventType::NewOrRemoved)
+                                           EGameplayTagEventType::AnyCountChange)
                 .Remove(Pair.Value);
         }
         if (ActiveGameplayEffectAddedDelegateHandle.IsValid()) {
@@ -826,7 +832,7 @@ void UMythicEntityPresentationComponent::AuthorityRefreshPublicStatuses() {
     UMythicStatusRegistry *StatusRegistry =
         GameInstance ? GameInstance->GetSubsystem<UMythicStatusRegistry>() : nullptr;
 
-    TArray<UMythicStatusEffectDefinition *> Selected;
+    TArray<FPublicStatus, TInlineAllocator<FMythicStatusMeters::Count>> Selected;
     if (AbilitySystem && StatusRegistry) {
         for (UMythicStatusEffectDefinition *Definition :
              StatusRegistry->GetAllStatuses()) {
@@ -835,13 +841,14 @@ void UMythicEntityPresentationComponent::AuthorityRefreshPublicStatuses() {
                 && Definition->WorldVisibility !=
                        EMythicStatusWorldVisibility::Hidden
                 && AbilitySystem->GetTagCount(Definition->GrantedStateTag) > 0) {
-                Selected.Add(Definition);
+                Selected.Add(FPublicStatus{Definition});
             }
         }
     }
 
-    Selected.Sort([](const UMythicStatusEffectDefinition &Left,
-                     const UMythicStatusEffectDefinition &Right) {
+    Selected.Sort([](const FPublicStatus &A, const FPublicStatus &B) {
+        const auto &Left = *A.Definition;
+        const auto &Right = *B.Definition;
         const int32 LeftRank = StatusCategoryRank(Left.PresentationCategory);
         const int32 RightRank = StatusCategoryRank(Right.PresentationCategory);
         if (LeftRank != RightRank) {
@@ -854,47 +861,35 @@ void UMythicEntityPresentationComponent::AuthorityRefreshPublicStatuses() {
         return Left.StatusType.GetTagName().LexicalLess(
             Right.StatusType.GetTagName());
     });
-    if (Selected.Num() > MaxPublicStatusesPerSubject) {
-        Selected.SetNum(MaxPublicStatusesPerSubject, EAllowShrinking::No);
-    }
-
-    TSet<FGameplayTag> SelectedTags;
     bool bChanged = false;
     const double ServerNow = GetAuthoritativeServerTimeSeconds(GetWorld());
-    const float EffectWorldTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
-    const auto *Clocked = Cast<UMythicAbilitySystemComponent>(AbilitySystem);
-
-    for (const UMythicStatusEffectDefinition *Definition : Selected) {
-        SelectedTags.Add(Definition->StatusType);
-        double ServerEndTime = 0.0;
-        int32 StackCount = 0;
-
-        const FGameplayEffectQuery Query =
-            FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(
-                FGameplayTagContainer(Definition->GrantedStateTag));
-        for (const FActiveGameplayEffectHandle &Handle :
-             AbilitySystem->GetActiveEffects(Query)) {
-            const FActiveGameplayEffect *Active =
-                AbilitySystem->GetActiveGameplayEffect(Handle);
-            if (!Active || Active->bIsInhibited || Active->IsPendingRemove) {
-                continue;
+    if (!Selected.IsEmpty()) {
+        const auto At = FTimespan::FromSeconds(UMythicClockSubsystem::Now(*GetWorld()));
+        const float WorldNow = GetWorld()->GetTimeSeconds();
+        const auto *Clocked = Cast<UMythicAbilitySystemComponent>(AbilitySystem);
+        const auto Include = [&](const FGameplayEffectSpec &Spec, double Remaining) {
+            for (auto &Row : Selected) {
+                const auto Tag = Row.Definition->GrantedStateTag;
+                if (!Spec.Def->GetGrantedTags().HasTag(Tag) && !Spec.DynamicGrantedTags.HasTag(Tag)) continue;
+                if (FMath::IsFinite(Remaining) && Remaining > Row.Remaining) Row.Remaining = Remaining;
+                Row.Stacks = FMath::Max(Row.Stacks, Spec.GetStackCount());
             }
-            const float Remaining = Clocked ? Clocked->ReadStatusRemaining(*Active, EffectWorldTime)
-                                            : Active->GetTimeRemaining(EffectWorldTime);
-            if (FMath::IsFinite(Remaining) && Remaining > 0.0f) {
-                ServerEndTime = FMath::Max(ServerEndTime,
-                                           ServerNow + Remaining);
-            }
-            StackCount = FMath::Max(StackCount, Active->Spec.GetStackCount());
+        };
+        if (const auto Native = FMythicVitalSchedule::ForStatus(*AbilitySystem)) {
+            Native->VisitStatuses(*AbilitySystem, [&](const FMythicTimedStatus &Status) {
+                if (!Status.bInhibited) Include(*Status.Spec.Data, Status.Remaining(At));
+            });
         }
+        for (const FActiveGameplayEffect &Effect : &AbilitySystem->GetActiveGameplayEffects()) {
+            if (Effect.bIsInhibited || Effect.IsPendingRemove || !Effect.Spec.Def) continue;
+            Include(Effect.Spec, Clocked ? Clocked->ReadStatusRemaining(Effect, WorldNow) : Effect.GetTimeRemaining(WorldNow));
+        }
+    }
 
-        if (!Definition->bShowRemainingDuration) {
-            ServerEndTime = 0.0;
-        }
-        const uint8 PublicStackCount = Definition->bShowStackCount
-                                          ? static_cast<uint8>(FMath::Clamp(
-                                                StackCount, 1, 255))
-                                          : 0;
+    for (const auto &Row : Selected) {
+        const auto *Definition = Row.Definition;
+        const double ServerEndTime = Definition->bShowRemainingDuration && Row.Remaining > 0. ? ServerNow + Row.Remaining : 0.;
+        const int32 PublicStackCount = Definition->bShowStackCount ? Row.Stacks : 0;
 
         FMythicPublicStatusPresentationItem *Existing =
             PublicStatuses.Items.FindByPredicate(
@@ -935,8 +930,8 @@ void UMythicEntityPresentationComponent::AuthorityRefreshPublicStatuses() {
     }
 
     const int32 Removed = PublicStatuses.Items.RemoveAll(
-        [&SelectedTags](const FMythicPublicStatusPresentationItem &Item) {
-            return !SelectedTags.Contains(Item.StatusType);
+        [&Selected](const FMythicPublicStatusPresentationItem &Item) {
+            return !Selected.ContainsByPredicate([&](const FPublicStatus &Row) { return Row.Definition->StatusType == Item.StatusType; });
         });
     if (Removed > 0) {
         PublicStatuses.MarkArrayDirty();

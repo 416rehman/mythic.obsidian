@@ -1134,9 +1134,10 @@ struct FApplication {
         });
         auto *Previous = Index == INDEX_NONE ? nullptr : &Groups[Index];
         const int32 Count = Previous ? Previous->Stacks : 0;
-        const bool bFull = Policy.Limit > 0 && Count >= Policy.Limit;
-        if (bFull && Policy.Overflow != EOverflow::Clamp) {
-            if (Policy.Overflow == EOverflow::Clear) {
+        int32 Stacks;
+        const auto Result = Policy.Stack(Count, 1, Stacks);
+        if (Result != EApplyResult::Accepted) {
+            if (Result == EApplyResult::Cleared) {
                 Groups.RemoveAt(Index, 1, EAllowShrinking::No);
                 Target.RebuildStatusTags();
             }
@@ -1168,7 +1169,7 @@ struct FApplication {
         Group.Activation = Source ? Source->Activation : FGuid{};
         Group.Branch = Values.Branch;
         Group.Reactions = Source ? Source->Reactions : FMythicReactionPath{};
-        Group.Stacks = bFull ? Count : Count + 1;
+        Group.Stacks = Stacks;
         Group.Damage = Values.Damage;
         Group.Control = Values.Control;
         Group.Remaining = Values.Duration;

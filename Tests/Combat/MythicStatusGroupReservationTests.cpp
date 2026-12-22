@@ -36,8 +36,14 @@ bool FMythicStatusGroupReservationTest::RunTest(const FString&) {
     auto Apply=[&](UMythicStatusEffectDefinition* Definition,AActor* Source,float Seconds) {
         return UMythicStatusRegistry::ApplyStatusEffect(ASC,Definition,Source,Source,Seconds);
     };
+    TArray<FActiveGameplayEffectHandle> Observed;
+    const auto Applied = ASC->OnGameplayEffectAppliedDelegateToSelf.AddLambda(
+        [&](UAbilitySystemComponent *, const FGameplayEffectSpec &, FActiveGameplayEffectHandle Handle) {
+            Observed.AddUnique(Handle);
+        });
+    ON_SCOPE_EXIT { ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Applied); };
     auto Find=[&](const UMythicStatusEffectDefinition* Definition,const AActor* Source) {
-        for (const auto Handle:ASC->GetActiveEffects(FGameplayEffectQuery{})) {
+        for (const auto Handle : Observed) {
             const auto* Effect=ASC->GetActiveGameplayEffect(Handle);
             if (Effect && Effect->Spec.GetContext().GetSourceObject()==Definition && Effect->Spec.GetContext().GetInstigator()==Source) return Handle;
         }
@@ -67,15 +73,20 @@ bool FMythicStatusGroupReservationTest::RunTest(const FString&) {
     auto First=FMythicStatusGroupReservation::Reserve(ASC,Priority);
     auto Rival=FMythicStatusGroupReservation::Reserve(ASC,Priority);
     if (!TestTrue(TEXT("two observers may reserve the same current group"),First.IsValid() && Rival.IsValid())) return false;
+    bool bRemovedA = false;
     FMythicStatusGroupRemoval Reentrant,ReentrantRival;
     const auto Reentry=ASC->OnAnyGameplayEffectRemovedDelegate().AddLambda([&](const FActiveGameplayEffect& Removed) {
-        if (Removed.Handle==HandleA) { Reentrant=First->Consume(); ReentrantRival=Rival->Consume(); }
+        if (Removed.Handle != HandleA) return;
+        bRemovedA = true;
+        Reentrant = First->Consume();
+        ReentrantRival = Rival->Consume();
     });
     const auto Receipt=First->Consume();
     ASC->OnAnyGameplayEffectRemovedDelegate().Remove(Reentry);
     TestTrue(TEXT("one exact removal receipt is returned"),Receipt.bRemoved && Receipt.ReceiptId.IsValid());
     TestEqual(TEXT("all three source A members are reported"),Receipt.StackCount,3);
     TestEqual(TEXT("exact aggregate survives into descriptive receipt"),Receipt.DamagePerTick,DamageA);
+    TestTrue(TEXT("The GAS listener sees the exact group leave"), bRemovedA);
     TestFalse(TEXT("reentry cannot consume twice"),Reentrant.bRemoved);
     TestFalse(TEXT("another lease cannot consume while GAS removal callbacks run"),ReentrantRival.bRemoved);
     TestFalse(TEXT("repeat cannot replay a receipt"),First->Consume().bRemoved);

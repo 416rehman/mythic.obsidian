@@ -221,6 +221,7 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
     }
     if (!Owner->HasAuthority()) {
         NotifyHealth({}, {});
+        OnRep_TimedTags();
         OnRep_Meters();
     }
     OnMaxHealthChanged.Broadcast(LifeSet->GetMaxHealth(), 0.f, {});
@@ -229,15 +230,16 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
     ReevaluateCrowdControl();
 }
 
-void UMythicLifeComponent::CancelVitalEffects() {
+void UMythicLifeComponent::CancelVitalEffects(bool bIncludeDamage) {
     if (!PlayerValuesEntity.IsSet()) return;
     if (auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
-        Living->CancelVitalEffects(PlayerValuesEntity);
+        Living->CancelVitalEffects(PlayerValuesEntity, bIncludeDamage);
     }
 }
 
 void UMythicLifeComponent::UninitializeFromAbilitySystem() {
     CancelVitalEffects();
+    if (!AppliedTimedTags.IsEmpty()) SyncTimedTags({});
     if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StopVitalRates(*this);
     ClearGameplayTags();
 
@@ -410,7 +412,7 @@ void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
     }
     AActor *Owner = GetOwner();
     LifeState.Phase = EMythicLifePhase::Downed;
-    CancelVitalEffects();
+    CancelVitalEffects(false);
     LifeState.DownedBy = LethalSource.IsValid() ? LethalSource : MythicCurrency::ResolveEntityId(Killer);
     DownedKillerActor = Killer;
     CancelReviveChannel();
@@ -703,6 +705,7 @@ void UMythicLifeComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> 
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Stamina, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Shield, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Meters, COND_OwnerOnly);
+    DOREPLIFETIME_CONDITION(UMythicLifeComponent, TimedTags, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Survival, COND_OwnerOnly);
 }
 
@@ -1138,6 +1141,46 @@ void UMythicLifeComponent::PublishShield(const FMassAbilityResourceSample &Sampl
 const FMythicStatusMeters &UMythicLifeComponent::GetStatusMeters() const {
     if (const auto *Values = FindPlayerValues()) return Values->Meters;
     return Meters;
+}
+
+void UMythicLifeComponent::ChangeTimedTags(const FGameplayTagContainer &Tags, int32 Delta) {
+    for (const auto Tag : Tags) {
+        const int32 Index = TimedTags.IndexOfByKey(Tag);
+        if (Index == INDEX_NONE) {
+            check(Delta > 0);
+            TimedTags.Add({Tag, Delta});
+        } else if ((TimedTags[Index].Sources += Delta) == 0) {
+            TimedTags.RemoveAtSwap(Index, 1, EAllowShrinking::No);
+        }
+    }
+}
+
+void UMythicLifeComponent::OnRep_TimedTags() {
+    SyncTimedTags(TimedTags);
+}
+
+void UMythicLifeComponent::SyncTimedTags(TConstArrayView<FMythicTimedTag> Desired) {
+    auto *System = AbilitySystemComponent.Get();
+    if (!System) return;
+    for (int32 I = AppliedTimedTags.Num() - 1; I >= 0; --I) {
+        const auto Previous = AppliedTimedTags[I];
+        const auto *New = Desired.FindByKey(Previous.Tag);
+        const int32 Remaining = New ? New->Sources : 0;
+        if (Remaining >= Previous.Sources) continue;
+        if (Remaining) AppliedTimedTags[I].Sources = Remaining;
+        else AppliedTimedTags.RemoveAtSwap(I, 1, EAllowShrinking::No);
+        System->RemoveLooseGameplayTag(Previous.Tag, Previous.Sources - Remaining);
+        if (AbilitySystemComponent != System) return;
+    }
+    for (const auto &Entry : Desired) {
+        auto *Applied = AppliedTimedTags.FindByKey(Entry.Tag);
+        const int32 Added = Entry.Sources - (Applied ? Applied->Sources : 0);
+        if (Added <= 0) continue;
+        if (Applied) Applied->Sources = Entry.Sources;
+        else AppliedTimedTags.Add(Entry);
+        System->AddLooseGameplayTag(Entry.Tag, Added);
+        if (AbilitySystemComponent != System) return;
+    }
 }
 
 void UMythicLifeComponent::PublishMeters(const FMythicStatusMeters &Sample) {

@@ -6,15 +6,14 @@
 #include "GameFramework/GameStateBase.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 
 namespace {
-bool IsCapturedStatus(const FActiveGameplayEffect &Effect) {
-    if (Effect.IsPendingRemove) return false;
-    const auto &Spec = Effect.Spec;
+bool IsCapturedStatus(const FGameplayEffectSpec &Spec) {
     const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
     const auto *Definition = Context ? Context->GetStatusDefinition() : nullptr;
     return Definition && Context->DamageOrigin == GAS_HIT_PERIODIC && Context->GetSourceObject() == Definition
@@ -33,19 +32,41 @@ void UMythicStatusRegistry::RefreshSource(const FGameplayEffectSpec &Spec, const
     Context->AddInstigator(Resolved, Resolved);
 }
 
-bool UMythicStatusRegistry::ClearCapturedGroups(UMythicAbilitySystemComponent &ASC) {
-    if (!ASC.IsOwnerActorAuthoritative()) return false;
-    // Removal can synchronously mutate the GAS container. Keep handles, and leave gear, perks and passive grants intact.
-    TArray<FActiveGameplayEffectHandle, TInlineAllocator<FMythicStatusMeters::Count>> Previous;
-    for (const FActiveGameplayEffect &Effect : &ASC.GetActiveGameplayEffects()) {
-        if (IsCapturedStatus(Effect)) Previous.Add(Effect.Handle);
+bool UMythicStatusRegistry::RemoveMatching(UAbilitySystemComponent &System,
+        TFunctionRef<bool(const FGameplayEffectSpec &)> Matches) {
+    if (!System.IsOwnerActorAuthoritative()) return false;
+    // Removal can grant another effect or change the avatar. Only claim the original set.
+    const TWeakObjectPtr<AActor> Avatar = System.GetAvatarActor();
+    const auto Current = [&] { return IsValid(&System) && Avatar.IsValid() && System.GetAvatarActor() == Avatar.Get(); };
+    TArray<FActiveGameplayEffectHandle, TInlineAllocator<FMythicStatusMeters::Count>> Applied;
+    for (const FActiveGameplayEffect &Effect : &System.GetActiveGameplayEffects()) {
+        if (!Effect.IsPendingRemove && Effect.Spec.Def && Matches(Effect.Spec)) Applied.Add(Effect.Handle);
     }
-    const TWeakObjectPtr<AActor> Avatar = ASC.GetAvatarActor();
-    for (const auto Handle : Previous) {
-        if (ASC.GetActiveGameplayEffect(Handle) && !ASC.RemoveActiveGameplayEffect(Handle)) return false;
-        if (!IsValid(&ASC) || !Avatar.IsValid() || ASC.GetAvatarActor() != Avatar.Get()) return false;
+    if (const auto Native = FMythicVitalSchedule::ForStatus(System)) {
+        TArray<UE::MassAbilities::FEffectHandle, TInlineAllocator<FMythicStatusMeters::Count>> Groups;
+        Native->VisitStatuses(System, [&](const FMythicTimedStatus &Status) {
+            if (Matches(*Status.Spec.Data)) Groups.Add(Status.Handle);
+        });
+        for (const auto Handle : Groups) {
+            Native->RemoveStatus(System, Handle);
+            if (!Current()) return false;
+        }
+    }
+    for (const auto Handle : Applied) {
+        if (System.GetActiveGameplayEffect(Handle) && !System.RemoveActiveGameplayEffect(Handle)) return false;
+        if (!Current()) return false;
     }
     return true;
+}
+
+void UMythicStatusRegistry::RemoveGrantedStatuses(UAbilitySystemComponent &System, FGameplayTag Tag) {
+    RemoveMatching(System, [Tag](const FGameplayEffectSpec &Spec) {
+        return Spec.Def->GetGrantedTags().HasTag(Tag) || Spec.DynamicGrantedTags.HasTag(Tag);
+    });
+}
+
+bool UMythicStatusRegistry::ClearCapturedGroups(UMythicAbilitySystemComponent &ASC) {
+    return RemoveMatching(ASC, IsCapturedStatus);
 }
 
 bool UMythicStatusRegistry::CaptureGroups(const UMythicAbilitySystemComponent &ASC, double Now, TArray<FMythicStatusSpill> &Groups) {
@@ -53,16 +74,10 @@ bool UMythicStatusRegistry::CaptureGroups(const UMythicAbilitySystemComponent &A
     if (!ASC.IsOwnerActorAuthoritative() || !ASC.GetWorld()) return false;
     const float ServerSeconds = ASC.GetWorld()->GetTimeSeconds();
     TArray<uint64, TInlineAllocator<FMythicStatusMeters::Count>> Order;
-    for (const FActiveGameplayEffect &Effect : &ASC.GetActiveGameplayEffects()) {
-        if (!IsCapturedStatus(Effect)) continue;
-        const auto &Spec = Effect.Spec;
+    const auto Capture = [&](const FGameplayEffectSpec &Spec, FMythicStatusSpill &Group, uint64 Applied, bool bInhibited) {
+        if (Group.Remaining <= 0.) return true;
         const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
         const auto *Definition = Context->GetStatusDefinition();
-        FMythicStatusSpill Group;
-        Group.Remaining = Effect.GetTimeRemaining(ServerSeconds);
-        uint64 Applied = 0;
-        if (!ASC.CaptureStatusPhase(Effect.Handle, Now, Group, &Applied)) return false;
-        if (!(Group.Remaining > 0.)) continue;
         Group.PulseOrder = Order.Add(Applied);
         Group.Source = Context->StatusSource;
         if (!Group.Source.IsValid()) {
@@ -82,10 +97,37 @@ bool UMythicStatusRegistry::CaptureGroups(const UMythicAbilitySystemComponent &A
         Group.Level = Spec.GetLevel();
         Group.Damage = Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
         if (const auto *Control = Spec.SetByCallerTagMagnitudes.Find(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE)) Group.Control = *Control;
-        Group.bInhibited = Effect.bIsInhibited;
+        Group.bInhibited = bInhibited;
         if (Group.Damage > 0.f && Group.Period > 0.
             && !UMythicDamageApplication::CaptureStatusDefense(Spec, ASC, Group)) return false;
         Groups.Add(MoveTemp(Group));
+        return true;
+    };
+    if (const auto Native = FMythicVitalSchedule::ForStatus(ASC)) {
+        const auto At = FTimespan::FromSeconds(Now);
+        bool bValid = true;
+        Native->VisitStatuses(ASC, [&](const FMythicTimedStatus &Active) {
+            if (!bValid) return;
+            const auto &Phase = Active.Phase;
+            if (!Active.bInhibited && Phase.NextPulse <= Phase.Ends && Phase.NextPulse <= At) {
+                bValid = false;
+                return;
+            }
+            FMythicStatusSpill Group;
+            Group.Remaining = Active.Remaining(At);
+            Group.Period = Phase.Period.GetTotalSeconds();
+            Group.FirstPulse = FMath::Clamp((Phase.NextPulse - At).GetTotalSeconds(), 0., Group.Period);
+            bValid = Capture(*Active.Spec.Data, Group, Active.Handle.ApplicationOrder(), Active.bInhibited);
+        });
+        if (!bValid) return false;
+    }
+    for (const FActiveGameplayEffect &Effect : &ASC.GetActiveGameplayEffects()) {
+        if (Effect.IsPendingRemove || !IsCapturedStatus(Effect.Spec)) continue;
+        FMythicStatusSpill Group;
+        Group.Remaining = Effect.GetTimeRemaining(ServerSeconds);
+        uint64 Applied = 0;
+        if (!ASC.CaptureStatusPhase(Effect.Handle, Now, Group, &Applied)
+            || !Capture(Effect.Spec, Group, Applied, Effect.bIsInhibited)) return false;
     }
     // GAS can swap entries on removal. A simultaneous lethal pulse must still credit the original source.
     if (Groups.Num() > 1) {
@@ -102,7 +144,7 @@ bool UMythicStatusRegistry::ResumeGroup(UMythicAbilitySystemComponent &ASC, cons
     const auto *Definition = FindStatus(Group.Status);
     const UGameplayEffect *Effect = Definition ? Definition->EffectToApply.GetDefaultObject() : nullptr;
     auto *World = ASC.GetWorld();
-    // A pulse coincident with expiry still executes once before GAS removes its group.
+    // A pulse that coincides with expiry still runs once.
     const bool bExpiresNow = Remaining == 0. && Group.Period > 0. && Delay == 0.;
     if (bExpiresNow) Remaining = Group.Remaining;
     if (!Effect || !World || !ASC.IsOwnerActorAuthoritative() || !Group.Rolls.IsValid() || Group.Stacks <= 0
@@ -141,7 +183,15 @@ bool UMythicStatusRegistry::ResumeGroup(UMythicAbilitySystemComponent &ASC, cons
     if (Group.Damage > 0.f) Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, Group.Damage);
     if (Group.Control.IsSet()) Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, Group.Control.GetValue());
 
-    // Resume an existing group directly in GAS. A fresh application would reroll, consume reactions and reteach it.
+    // A fresh application would reroll, consume reactions and reteach the status.
+    if (Period > 0.f && !Group.bInhibited && !ObservesApplication(ASC, SourceASC)) {
+        if (auto Native = StatusClock(ASC, Spec)) {
+            Spec.CaptureAttributeDataFromTarget(&ASC);
+            const FGameplayEffectSpecHandle Payload(new FGameplayEffectSpec(MoveTemp(Spec)));
+            return Native->ApplyStatus(ASC, Payload, FTimespan::FromSeconds(bExpiresNow ? 0. : Remaining),
+                FTimespan::FromSeconds(Period), FTimespan::FromSeconds(Delay));
+        }
+    }
     auto Applied = SourceASC && SourceASC != &ASC ? SourceASC->ApplyGameplayEffectSpecToTarget(Spec, &ASC)
                                                 : ASC.ApplyGameplayEffectSpecToSelf(Spec);
     if (!Applied.IsValid()) return false;

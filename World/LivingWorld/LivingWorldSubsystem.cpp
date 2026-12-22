@@ -347,8 +347,8 @@ TSharedRef<FMythicVitalSchedule> UMythicLivingWorldSubsystem::VitalEffects() {
     return VitalSchedule.ToSharedRef();
 }
 
-void UMythicLivingWorldSubsystem::CancelVitalEffects(FMassEntityHandle Entity) {
-    if (VitalSchedule) VitalSchedule.ToSharedRef()->Cancel(Entity);
+void UMythicLivingWorldSubsystem::CancelVitalEffects(FMassEntityHandle Entity, bool bIncludeDamage) {
+    if (VitalSchedule) VitalSchedule.ToSharedRef()->Cancel(Entity, bIncludeDamage);
 }
 
 void UMythicLivingWorldSubsystem::ResetVitalEffects() {

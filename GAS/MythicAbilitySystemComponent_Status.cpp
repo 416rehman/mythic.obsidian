@@ -8,6 +8,7 @@
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "MassAbilities/Timeline.h"
@@ -15,31 +16,15 @@
 #include "World/Clock/MythicClockSubsystem.h"
 
 struct UMythicAbilitySystemComponent::FStatusSchedule {
-    struct FSource {
-        FMythicEntityId Entity;
-        FObjectKey Local;
-        FObjectKey Definition;
-
-        FSource() = default;
-        FSource(const FMythicEntityId &Id, const AActor *Actor, const UObject *Status)
-            : Entity(Id), Local(Id.IsValid() ? nullptr : Actor), Definition(Status) {}
-
-        bool operator==(const FSource &) const = default;
-        friend uint32 GetTypeHash(const FSource &Key) {
-            const uint32 Owner = Key.Entity.IsValid() ? GetTypeHash(Key.Entity) : GetTypeHash(Key.Local);
-            return HashCombineFast(Owner, GetTypeHash(Key.Definition));
-        }
-    };
-
     struct FBinding {
         UE::MassAbilities::FEffectHandle Time;
-        FSource Source;
+        FMythicStatusKey Source;
         double Period;
     };
 
     UE::MassAbilities::FTimeline Timeline;
     TSparseMap<FActiveGameplayEffectHandle, FBinding> Groups;
-    TMap<FSource, FActiveGameplayEffectHandle> BySource;
+    TMap<FMythicStatusKey, FActiveGameplayEffectHandle> BySource;
     bool bDraining = false;
 
     void Forget(FActiveGameplayEffectHandle Handle) {
@@ -141,6 +126,13 @@ void UMythicAbilitySystemComponent::ArmStatusDeadline() {
     }
 }
 
+bool UMythicAbilitySystemComponent::HasDueStatus(double Now) const {
+    const auto Through = FTimespan::FromSeconds(Now);
+    if (StatusDeadlineHandle && StatusDeadline <= Through) return true;
+    const auto Native = FMythicVitalSchedule::ForStatus(*this);
+    return Native && Native->HasDueStatus(*this, Through);
+}
+
 bool UMythicAbilitySystemComponent::IsStatusPulseDue() const {
     const auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld());
     return Clock && IsOwnerActorAuthoritative() && !IsConditionTransitionActive()
@@ -150,9 +142,23 @@ bool UMythicAbilitySystemComponent::IsStatusPulseDue() const {
 bool UMythicAbilitySystemComponent::ExecuteDueStatusPulses() {
     if (!IsStatusPulseDue()) return false;
     auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
-    Clock->Cancel(StatusDeadlineHandle);
-    ProcessStatusPulses();
+    if (auto Native = FMythicVitalSchedule::ForStatus(*this)) Native->Drain();
+    if (IsValid(this) && IsValid(Clock) && StatusDeadlineHandle && StatusDeadline <= FTimespan::FromSeconds(Clock->GetWorldTime())) {
+        Clock->Cancel(StatusDeadlineHandle);
+        ProcessStatusPulses();
+    }
     return true;
+}
+
+void UMythicAbilitySystemComponent::PayStatusDamage(FGameplayEffectSpec &Spec) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_DirectStatusPayment);
+    TGuardValue<bool> Applying(bApplyingCondition, true);
+    FScopeCurrentGameplayEffectBeingApplied ApplyingEffect(&Spec, this);
+    Spec.ModifiedAttributes.Reset();
+    auto &Tags = Spec.CapturedTargetTags.GetActorTags();
+    Tags.Reset();
+    GetOwnedGameplayTags(Tags);
+    UMythicDamageApplication::ExecuteTargetDamage(Spec, this, GAS_SETBYCALLER_STATUS_DAMAGE, nullptr);
 }
 
 void UMythicAbilitySystemComponent::ProcessStatusPulses() {
@@ -185,15 +191,9 @@ void UMythicAbilitySystemComponent::ProcessStatusPulses() {
                     || (Source && Source->OnPeriodicGameplayEffectExecuteDelegateOnTarget.IsBound())) {
                     ExecutePeriodicEffect(Handle);
                 } else {
-                    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_DirectStatusPayment);
-                    // A damage listener can remove this very effect while the payment still uses its context.
+                    // A listener can consume the group during payment.
                     FScopedActiveGameplayEffectLock Lock(ActiveGameplayEffects);
-                    FScopeCurrentGameplayEffectBeingApplied ApplyingEffect(&Spec, this);
-                    Spec.ModifiedAttributes.Reset();
-                    auto &Tags = Spec.CapturedTargetTags.GetActorTags();
-                    Tags.Reset();
-                    GetOwnedGameplayTags(Tags);
-                    UMythicDamageApplication::ExecuteTargetDamage(Spec, this, GAS_SETBYCALLER_STATUS_DAMAGE, nullptr);
+                    PayStatusDamage(Spec);
                 }
             } else {
                 Schedule.Forget(Handle);

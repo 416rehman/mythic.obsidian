@@ -36,6 +36,19 @@ enum class EMythicMovementGrace : uint8 { Began, Interrupted };
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnMythicMovementGrace, EMythicMovementGrace);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnMythicFallDepthSampled, float /*Metres*/);
 
+USTRUCT()
+struct FMythicTimedTag {
+    GENERATED_BODY()
+
+    UPROPERTY()
+    FGameplayTag Tag;
+
+    UPROPERTY()
+    int32 Sources = 0;
+
+    bool operator==(FGameplayTag Other) const { return Tag == Other; }
+};
+
 UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
 class MYTHIC_API UMythicLifeComponent : public UGameFrameworkComponent {
     GENERATED_BODY()
@@ -364,7 +377,7 @@ protected:
 
     friend class UMythicPlayerRegistrySubsystem;
     friend class FMythicVitalSchedule;
-    void CancelVitalEffects();
+    void CancelVitalEffects(bool bIncludeDamage = true);
     FMythicStrainSample DetachedStrain;
     FMythicStrainSample &EditStrain();
     FMassEntityHandle PlayerValuesEntity;
@@ -395,6 +408,17 @@ protected:
 
     UFUNCTION()
     void OnRep_Meters();
+
+    // The owner already receives tags from replicated gameplay effects. Only send the Mass contribution here.
+    UPROPERTY(ReplicatedUsing=OnRep_TimedTags)
+    TArray<FMythicTimedTag> TimedTags;
+
+    TArray<FMythicTimedTag> AppliedTimedTags;
+    void ChangeTimedTags(const FGameplayTagContainer &Tags, int32 Delta);
+    void SyncTimedTags(TConstArrayView<FMythicTimedTag> Desired);
+
+    UFUNCTION()
+    void OnRep_TimedTags();
 
     void PublishSurvival(const FMythicSurvivalValues &Sample);
     UPROPERTY(ReplicatedUsing=OnRep_OwnerVitals)

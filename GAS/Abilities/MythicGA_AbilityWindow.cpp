@@ -867,8 +867,9 @@ void UMythicGA_AbilityWindow::CleanseAbilityStatuses(AActor* Target,FGameplayTag
     TSet<TSubclassOf<UGameplayEffect>> Classes;
     for (const auto& Tag:Allowlist) if (const auto* Definition=Registry->FindStatus(Tag))
         if (Definition->EffectToApply && (Tag==AbilityParameter(TEXT("Status.Type.Burn")) || Tag==AbilityParameter(TEXT("Status.Type.Bleed")) || Tag==AbilityParameter(TEXT("Status.Type.Poison")))) Classes.Add(Definition->EffectToApply);
-    const auto Handles=ASC->GetActiveEffects(FGameplayEffectQuery());
-    for (const auto& Handle:Handles) if (const auto* Active=ASC->GetActiveGameplayEffect(Handle)) if (Classes.Contains(Active->Spec.Def->GetClass())) ASC->RemoveActiveGameplayEffect(Handle);
+    UMythicStatusRegistry::RemoveMatching(*ASC, [&](const FGameplayEffectSpec &Spec) {
+        return Classes.Contains(Spec.Def->GetClass());
+    });
 }
 bool UMythicGA_AbilityWindow::ListenToActor(AActor* Actor,FGameplayTag Event,FName Name) {
     if (!CheckTargetIncarnation(Actor)) return false;

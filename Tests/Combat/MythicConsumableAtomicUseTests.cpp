@@ -494,10 +494,18 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     if (!Life->CommitNeeds(Hungry) || !PutUseItem(Inventory, AppleDefinition, 0, 1)) return false;
     TestEqual(TEXT("A fresh recovery can start"), Eat(), EMythicInventoryActionResult::Succeeded);
     const int32 AtDetach = Pulses;
-    ASC->AddLooseGameplayTag(GAS_BUFF_HEALING, 1, EGameplayTagReplicationState::CountToOwner);
+    const auto Other = ASC->MakeOutgoingSpec(Repeat->GameplayEffectClass, Repeat->EffectLevel, ASC->MakeEffectContext());
+    if (!Other.IsValid()) return false;
+    Other.Data->SetSetByCallerMagnitude(Recovery->DurationMagnitude.GetSetByCallerFloat().DataTag, float(Duration));
+    Other.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Pulse);
+    const auto Independent = ASC->ApplyGameplayEffectSpecToSelf(*Other.Data);
+    if (!TestTrue(TEXT("Engine and Mass recovery can share the same tag"),
+        Independent.IsValid() && ASC->GetTagCount(GAS_BUFF_HEALING) == 2)) return false;
     Life->UninitializeFromAbilitySystem();
-    TestEqual(TEXT("Detaching leaves a different healing source intact"), ASC->GetTagCount(GAS_BUFF_HEALING), 1);
-    ASC->RemoveLooseGameplayTag(GAS_BUFF_HEALING, 1, EGameplayTagReplicationState::CountToOwner);
+    TestTrue(TEXT("Detaching leaves the independent grant intact"),
+        ASC->GetTagCount(GAS_BUFF_HEALING) == 1 && ASC->GetActiveGameplayEffect(Independent));
+    TestTrue(TEXT("Releasing that grant removes the last tag"),
+        ASC->RemoveActiveGameplayEffect(Independent) && !ASC->HasMatchingGameplayTag(GAS_BUFF_HEALING));
     Advance(CombatEnd + Duration);
     TestEqual(TEXT("Detaching cancels every remaining payment"), Pulses, AtDetach);
     return true;

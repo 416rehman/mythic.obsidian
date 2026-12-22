@@ -836,7 +836,7 @@ void UMythicCheatManager::MythStatus(const FString &StatusName, int32 bOn) {
 
     if (bOn == 0) {
         if (Definition->GrantedStateTag.IsValid()) {
-            ASC->RemoveActiveEffectsWithGrantedTags(FGameplayTagContainer(Definition->GrantedStateTag));
+            UMythicStatusRegistry::RemoveGrantedStatuses(*ASC, Definition->GrantedStateTag);
         }
         UE_LOG(Myth, Warning, TEXT(">>> %s removed"), *Cheat_StatusShortName(Definition));
         return;
@@ -870,7 +870,7 @@ void UMythicCheatManager::MythClearStatus() {
             continue;
         }
         if (Definition->GrantedStateTag.IsValid()) {
-            ASC->RemoveActiveEffectsWithGrantedTags(FGameplayTagContainer(Definition->GrantedStateTag));
+            UMythicStatusRegistry::RemoveGrantedStatuses(*ASC, Definition->GrantedStateTag);
             ASC->SetLooseGameplayTagCount(Definition->GrantedStateTag, 0);
         }
     }

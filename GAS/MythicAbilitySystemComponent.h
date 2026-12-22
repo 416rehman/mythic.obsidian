@@ -196,6 +196,8 @@ private:
     bool SeedNpcProficiencies(TConstArrayView<FRolledAttributeSpec> Rolls);
 
     friend class UMythicStatusRegistry;
+    friend class FMythicVitalSchedule;
+    void PayStatusDamage(FGameplayEffectSpec &Spec);
     bool bApplyingCondition = false;
 
     // Each status occupies one bit, even when its authored effect is absent.
@@ -231,7 +233,7 @@ private:
     TPimplPtr<FStatusSchedule> StatusSchedule;
     uint64 StatusDeadlineHandle = 0;
     FTimespan StatusDeadline;
-    bool HasDueStatus(double Now) const { return StatusDeadlineHandle && StatusDeadline <= FTimespan::FromSeconds(Now); }
+    bool HasDueStatus(double Now) const;
     void ArmStatusDeadline();
     void ProcessStatusPulses();
     void OnPulseRemoved(const FGameplayEffectRemovalInfo &Info, FActiveGameplayEffectHandle Handle);

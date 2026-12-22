@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameplayEffectTypes.h"
 #include "NativeGameplayTags.h"
+#include "MassAbilities/Timeline.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
 #include "MythicStatusGroupReservation.generated.h"
 
@@ -41,6 +42,7 @@ public:
     bool IsCurrent() const;
     void Release();
 private:
+    bool ReadCurrent(float &Remaining) const;
     void Invalidate() { ++Revision; }
     void OnRefresh(FActiveGameplayEffectHandle Refreshed) { if (Handle == Refreshed) Invalidate(); }
     void OnStackChanged(FActiveGameplayEffectHandle,int32,int32) { Invalidate(); }
@@ -54,6 +56,7 @@ private:
     FMythicEntityPresentationInstance Instance;
     TWeakObjectPtr<const UMythicStatusEffectDefinition> Definition;
     FActiveGameplayEffectHandle Handle;
+    UE::MassAbilities::FEffectHandle NativeHandle;
     FGameplayEffectContextHandle Context;
     float StartTime = 0;
     float Duration = 0;

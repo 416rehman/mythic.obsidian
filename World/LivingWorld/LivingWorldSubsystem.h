@@ -153,7 +153,8 @@ public:
 
     MythicMassCombat::FCombat &MassCombat();
     TSharedRef<FMythicVitalSchedule> VitalEffects();
-    void CancelVitalEffects(FMassEntityHandle Entity);
+    TSharedPtr<FMythicVitalSchedule> FindVitalEffects() const { return VitalSchedule; }
+    void CancelVitalEffects(FMassEntityHandle Entity, bool bIncludeDamage = true);
     void CancelNpcAttack(FMassEntityHandle Entity);
     bool HasCombatAction(FMassEntityHandle Entity) const;
 

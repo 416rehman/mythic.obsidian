@@ -23,6 +23,7 @@ MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITU
 class UGameplayEffect;
 class UAbilitySystemComponent;
 class UMythicAbilitySystemComponent;
+class FMythicVitalSchedule;
 struct FMythicCombatQueryHit;
 struct FMythicStatusReaction;
 struct FMythicStatusSpill;
@@ -176,6 +177,8 @@ public:
     static bool ApplyWorldExposure(UAbilitySystemComponent &Target, const UMythicStatusEffectDefinition *Definition,
                                    AActor &Causer, float Severity, float Duration);
 
+    static bool RemoveMatching(UAbilitySystemComponent &System, TFunctionRef<bool(const FGameplayEffectSpec &)> Matches);
+    static void RemoveGrantedStatuses(UAbilitySystemComponent &System, FGameplayTag Tag);
     static bool ClearCapturedGroups(UMythicAbilitySystemComponent &ASC);
     static bool CaptureGroups(const UMythicAbilitySystemComponent &ASC, double Now, TArray<FMythicStatusSpill> &Groups);
     bool ResumeGroup(UMythicAbilitySystemComponent &ASC, const FMythicStatusSpill &Group, double Remaining, double Delay) const;
@@ -264,7 +267,10 @@ private:
     UPROPERTY(Transient)
     TArray<FMythicMappedSurvivalStatus> SurvivalEffects;
     TArray<FMythicStatusProc> OnHit;
-    TSet<FObjectKey> DirectPulses;
+    enum class EPulseStorage : uint8 { GameplayEffect, Mass };
+    TMap<FObjectKey, EPulseStorage> DirectPulses;
+    static bool ObservesApplication(const UAbilitySystemComponent &Target, const UAbilitySystemComponent *Source);
+    TSharedPtr<FMythicVitalSchedule> StatusClock(UMythicAbilitySystemComponent &System, const FGameplayEffectSpec &Spec) const;
 
     static bool PrepareStatusPeriod(FGameplayEffectSpec &Spec, UAbilitySystemComponent &Target, float &Period);
 

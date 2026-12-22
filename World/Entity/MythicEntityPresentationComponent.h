@@ -14,7 +14,7 @@ struct FActiveGameplayEffect;
 struct FGameplayEffectSpec;
 struct FOnAttributeChangeData;
 
-/** Delegate tokens owned for one active GameplayEffect that can contribute to the bounded public status projection. */
+/** Listeners for one gameplay effect that can change a public status. */
 struct FMythicProjectedStatusEffectDelegateHandles {
     FDelegateHandle StackChanged;
     FDelegateHandle TimeChanged;
@@ -62,7 +62,7 @@ public:
         return ObservableFacts.GetItems();
     }
 
-    /** Returns a copy of bounded public status rows after dropping rows from any stale embodiment generation. */
+    /** Excludes status updates sent for a previous body. */
     UFUNCTION(BlueprintPure, Category = "Mythic|Entity Presentation")
     TArray<FMythicPublicStatusPresentationItem> GetPublicStatuses() const;
 
@@ -151,6 +151,7 @@ public:
 
     /** Publishes at most one final GAS-derived status/vitality snapshot after a nested authority batch completes. */
     void AuthorityEndAbilitySystemProjectionBatch();
+    void RequestAuthorityStatusRefresh();
 
     /** Authority-only private identity for persistence/domain systems; never expose or copy it into public replication. */
     const FMythicEntityId &GetAuthorityEntityId() const { return AuthorityEntityId; }
@@ -215,7 +216,6 @@ private:
         FActiveGameplayEffectHandle EffectHandle, bool bIsInhibited);
     void HandleStatusTagChanged(FGameplayTag StateTag, int32 NewCount);
     void HandleVitalityAttributeChanged(const FOnAttributeChangeData &ChangeData);
-    void RequestAuthorityStatusRefresh();
     void FlushQueuedAuthorityStatusRefresh();
     void AuthorityRefreshPublicStatuses();
     void AuthorityRefreshPublicVitality();

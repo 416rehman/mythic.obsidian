@@ -56,7 +56,7 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     int32 DamageEvents=0;
     const auto Listener=ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE).AddLambda([&](const FGameplayEventData*){++DamageEvents;});
     ON_SCOPE_EXIT { ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE).Remove(Listener); };
-    TestTrue(TEXT("solo self utility commits through GAS"),Skills->PressSkill(0) && Window->IsWindowAuthority());
+    TestTrue(TEXT("solo self utility commits through the skill window"),Skills->PressSkill(0) && Window->IsWindowAuthority());
     const auto FirstSource = Window->ActionSources.FindRef(TEXT("Escape"));
     if (!TestTrue(TEXT("utility skips offensive capture work"), FirstSource && FirstSource->Stats.IsEmpty())) {
         return false;
@@ -117,15 +117,18 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
         EscapeSource->EvaluationTags.HasAll(Utility.Facets) && !EscapeSource->EvaluationTags.HasAll(Shed.Facets)
         && ShedSource->EvaluationTags.HasAll(Shed.Facets) && !ShedSource->EvaluationTags.HasAll(Utility.Facets));
     const FGuid ShedHandle=Window->BeginAbilityAction(TEXT("Shed")),OldReservation=Probe->StatusReservation;
-    bool bObservedRemoval=false,bNestedActivation=false;
-    const auto Reentry=ASC->OnAnyGameplayEffectRemovedDelegate().AddLambda([&](const FActiveGameplayEffect& Removed) {
-        if (Removed.Spec.GetContext().GetSourceObject()!=Burn) return;
-        bObservedRemoval=true; Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
-        bNestedActivation=Skills->PressSkill(0);
+    int32 Removals = 0;
+    bool bNestedActivation = false;
+    const auto Reentry = ASC->RegisterGameplayTagEvent(Burn->GrantedStateTag).AddLambda([&](FGameplayTag, int32 Count) {
+        if (Count) return;
+        ++Removals;
+        Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
+        bNestedActivation = Skills->PressSkill(0);
     });
     const auto Removal=Window->ConsumeUtilityStatusGroup(ShedHandle,OldReservation);
-    ASC->OnAnyGameplayEffectRemovedDelegate().Remove(Reentry);
-    TestTrue(TEXT("real GAS removal callback executes exactly one successful operation"),bObservedRemoval && Removal.bRemoved && Removal.ActionGroupId==ShedHandle);
+    ASC->RegisterGameplayTagEvent(Burn->GrantedStateTag).Remove(Reentry);
+    TestTrue(TEXT("Removing Burn signals the last source exactly once during the action"),
+        Removals == 1 && Removal.bRemoved && Removal.ActionGroupId == ShedHandle);
     TestFalse(TEXT("same instance cannot reactivate inside removal callback"),bNestedActivation);
     TestFalse(TEXT("cancelled removal continuation cannot reuse old handles"),Window->ConsumeUtilityStatusGroup(ShedHandle,OldReservation).bRemoved);
     TestTrue(TEXT("fresh activation succeeds after native callback unwinds"),Skills->PressSkill(0) && Window->IsWindowAuthority());

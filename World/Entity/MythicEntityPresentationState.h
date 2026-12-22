@@ -126,7 +126,7 @@ struct MYTHIC_API FMythicPublicStatusPresentationItem : public FFastArraySeriali
     UPROPERTY(BlueprintReadOnly, Category = "Entity Presentation")
     FMythicPresentationHandle Subject;
 
-    /** Current nonzero embodiment generation; stale Minimal-GAS status rows are rejected when this differs. */
+    /** Reject a delayed status from a previous body. */
     UPROPERTY()
     uint32 EmbodimentGeneration = 0;
 
@@ -138,9 +138,9 @@ struct MYTHIC_API FMythicPublicStatusPresentationItem : public FFastArraySeriali
     UPROPERTY(BlueprintReadOnly, Category = "Entity Presentation")
     double ServerEndTimeSeconds = 0.0;
 
-    /** Bounded public stack count in [0,255]; zero means the definition hides stacks or no count is available. */
+    /** The largest active group. Zero hides the count. */
     UPROPERTY(BlueprintReadOnly, Category = "Entity Presentation")
-    uint8 StackCount = 0;
+    int32 StackCount = 0;
 
     /** Bounded authored/gameplay severity in [0,255]; zero means no severity variant is presented. */
     UPROPERTY(BlueprintReadOnly, Category = "Entity Presentation")
