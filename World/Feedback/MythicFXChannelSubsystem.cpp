@@ -2,6 +2,17 @@
 #include "GAS/Feedback/MythicFXChannelSubsystem.h"
 
 #include "Mythic/Mythic.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Camera/CameraShakeBase.h"
+#include "Engine/GameInstance.h"
+#include "GameFramework/ForceFeedbackEffect.h"
+#include "GameFramework/Pawn.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
+#include "Kismet/GameplayStatics.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
+#include "Player/MythicPlayerController.h"
+#include "Sound/SoundBase.h"
 #include "Settings/MythicReplicationSettings.h"
 
 #include "NiagaraDataChannel.h"
@@ -43,6 +54,61 @@ void UMythicFXChannelSubsystem::Deinitialize() {
     Pending.Reset();
     bFlushScheduled = false;
     Super::Deinitialize();
+}
+
+void UMythicFXChannelSubsystem::SendBurst(UWorld &World, FGameplayTag Cue, const FVector &Position,
+        const FMythicEntityId &Target, const FMythicEntityId &Source) {
+    if (!Cue.IsValid() || World.IsNetMode(NM_Client)) return;
+    const auto *Game = World.GetGameInstance();
+    const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
+    const auto *Burst = Registry ? Registry->FindBurst(Cue) : nullptr;
+    if (!Burst) return;
+    const auto Distance = Burst->ViewDistance > 0.f ? Burst->ViewDistance : UMythicReplicationSettings::Get().WorldFXCullDistance;
+    const double RangeSq = FMath::Square(FMath::Max(Distance, Burst->OuterRadius));
+    for (const auto &Viewer : FMythicMassViewers::Read(World).All()) {
+        if (Viewer.bLoading) continue;
+        const bool bTarget = Target.IsValid() && Viewer.Character == Target;
+        const bool bSource = Source.IsValid() && Viewer.Character == Source;
+        const bool bVibrate = bSource && Burst->bRumbleFromSource && !Burst->Rumble.IsNull();
+        if (!bTarget && !bVibrate && Distance > 0.f && FVector::DistSquared(Viewer.Eye, Position) > RangeSq) continue;
+        if (auto *PC = Cast<AMythicPlayerController>(Viewer.Controller.Get())) {
+            PC->QueueWorldCue({Cue, Position, bTarget, bSource});
+        }
+    }
+}
+
+void UMythicFXChannelSubsystem::PlayBursts(APlayerController &Viewer, TConstArrayView<FMythicWorldCue> Cues) {
+    if (!Viewer.IsLocalController()) return;
+    const auto *Game = Viewer.GetGameInstance();
+    const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
+    if (!Registry) return;
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_StatusBursts);
+    auto *World = Viewer.GetWorld();
+    for (const auto &Cue : Cues) {
+        const auto *Burst = Registry->FindBurst(Cue.Tag);
+        if (!Burst) continue;
+        if (auto *System = Burst->Particles.Get()) {
+            UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, System, Cue.Location, FRotator::ZeroRotator,
+                FVector::OneVector, true, true, ENCPoolMethod::AutoRelease);
+        }
+        if (auto *Sound = Burst->Sound.Get()) UGameplayStatics::PlaySoundAtLocation(World, Sound, Cue.Location);
+        if (Burst->bRumbleFromSource ? Cue.bSource : Cue.bTarget) {
+            if (auto *Rumble = Burst->Rumble.Get()) Viewer.ClientPlayForceFeedback(Rumble);
+        }
+        auto *Shake = Burst->Shake.Get();
+        if (!Shake || !Viewer.PlayerCameraManager || Burst->ShakeScale <= 0.f) continue;
+        float Scale = Cue.bTarget ? Burst->ShakeScale : 0.f;
+        if (Burst->OuterRadius > 0.f) {
+            const APawn *Pawn = Viewer.GetPawn();
+            if (!Pawn) continue;
+            const float Distance = FVector::Distance(Pawn->GetActorLocation(), Cue.Location);
+            if (Distance >= Burst->OuterRadius) continue;
+            const float Blend = Distance <= Burst->InnerRadius ? 1.f
+                : (Burst->OuterRadius - Distance) / (Burst->OuterRadius - Burst->InnerRadius);
+            Scale = Burst->ShakeScale * FMath::Pow(Blend, Burst->Falloff);
+        }
+        if (Scale > 0.f) Viewer.PlayerCameraManager->StartCameraShake(Shake, Scale);
+    }
 }
 
 void UMythicFXChannelSubsystem::ResolveChannel() {

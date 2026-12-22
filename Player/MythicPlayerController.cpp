@@ -31,6 +31,7 @@
 #include "Settings/MythicReplicationSettings.h"
 #include "Settings/MythicSessionSettings.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
+#include "GAS/Feedback/MythicFXChannelSubsystem.h"
 #include "GAS/Mounts/MythicTags_Mounts.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
@@ -3304,40 +3305,39 @@ void AMythicPlayerController::ClientShowDodge_Implementation() {
 }
 
 void AMythicPlayerController::QueueResolvedCombatText(const FMythicResolvedCombatTextEvent &Event) {
-    if (!HasAuthority()) {
-        return;
-    }
-
+    if (!HasAuthority()) return;
     PendingResolvedCombatText.Add(Event);
-    const int32 MaxBatchSize = FMath::Max(1, UMythicReplicationSettings::Get().MaxResolvedCombatTextBatchSize);
-    if (PendingResolvedCombatText.Num() >= MaxBatchSize) {
-        FlushResolvedCombatTextQueue();
-        return;
-    }
+    ScheduleCombatFeedback();
+}
 
-    if (!ResolvedCombatTextFlushTimer.IsValid()) {
-        ResolvedCombatTextFlushTimer = GetWorldTimerManager().SetTimerForNextTick(
-            this, &AMythicPlayerController::FlushResolvedCombatTextQueue);
+void AMythicPlayerController::QueueWorldCue(const FMythicWorldCue &Cue) {
+    if (!HasAuthority()) return;
+    PendingWorldCues.Add(Cue);
+    ScheduleCombatFeedback();
+}
+
+void AMythicPlayerController::ScheduleCombatFeedback() {
+    const int32 BatchSize = FMath::Max(1, UMythicReplicationSettings::Get().MaxCombatFeedbackBatchSize);
+    if (PendingResolvedCombatText.Num() + PendingWorldCues.Num() >= BatchSize) {
+        FlushCombatFeedback();
+    } else if (!CombatFeedbackTimer.IsValid()) {
+        CombatFeedbackTimer = GetWorldTimerManager().SetTimerForNextTick(this, &AMythicPlayerController::FlushCombatFeedback);
     }
 }
 
-void AMythicPlayerController::FlushResolvedCombatTextQueue() {
-    if (ResolvedCombatTextFlushTimer.IsValid()) {
-        GetWorldTimerManager().ClearTimer(ResolvedCombatTextFlushTimer);
-    }
-    ResolvedCombatTextFlushTimer.Invalidate();
-    if (PendingResolvedCombatText.IsEmpty()) {
-        return;
-    }
-
-    TArray<FMythicResolvedCombatTextEvent> Batch = MoveTemp(PendingResolvedCombatText);
+void AMythicPlayerController::FlushCombatFeedback() {
+    GetWorldTimerManager().ClearTimer(CombatFeedbackTimer);
+    if (PendingResolvedCombatText.IsEmpty() && PendingWorldCues.IsEmpty()) return;
+    ClientReceiveCombatFeedback(PendingResolvedCombatText, PendingWorldCues);
     PendingResolvedCombatText.Reset();
-    ClientReceiveResolvedCombatTextBatch(Batch);
+    PendingWorldCues.Reset();
 }
 
-void AMythicPlayerController::ClientReceiveResolvedCombatTextBatch_Implementation(
-    const TArray<FMythicResolvedCombatTextEvent> &Events) {
+void AMythicPlayerController::ClientReceiveCombatFeedback_Implementation(
+        const TArray<FMythicResolvedCombatTextEvent> &Events, const TArray<FMythicWorldCue> &Cues) {
     if (UWorld *World = GetWorld()) {
+        if (!Cues.IsEmpty()) UMythicFXChannelSubsystem::PlayBursts(*this, Cues);
+        if (Events.IsEmpty()) return;
         UMythicEntityAttentionSubsystem *Attention = GetLocalPlayer()
             ? GetLocalPlayer()->GetSubsystem<
                   UMythicEntityAttentionSubsystem>()

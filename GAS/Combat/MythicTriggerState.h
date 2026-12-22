@@ -22,6 +22,7 @@ struct FMythicTriggerParty {
     bool IsPresent() const { return Contact.Actor.IsValid() || Contact.MassEntity.IsSet(); }
     void ReadActor(AActor &Actor);
     void ReadOther(const FGameplayEventData &Event);
+    void ReadSource(UWorld &World, const FMythicEntityId &Id);
     static const FMythicTriggerParty *ResolveTarget(const FMythicTriggerSpec &Rule,
         const FMythicTriggerParty &Owner, const FMythicTriggerParty &Other);
 };
@@ -55,6 +56,9 @@ struct FMythicTriggerState {
         MythicMassCombat::FAttack &Source, TFunctionRef<bool()> IsBound);
     bool Fire(int32 Index, const FMythicTriggerSpec &Rule,
         const FMythicTriggerEvent &Event, TFunctionRef<bool(FMythicCombatQueryHit &, float, uint32, float, const FMythicReactionPath &)> Apply);
+    bool ListensFor(FGameplayTag Tag) const {
+        return Listeners.ContainsByPredicate([Tag](const auto &Listener) { return Listener.Event == Tag; });
+    }
     bool IsDirty() const { return bDirty; }
     void Saved() { bDirty = false; }
 

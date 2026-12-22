@@ -5,6 +5,10 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GameplayEffect.h"
+#include "Camera/CameraShakeBase.h"
+#include "GameFramework/ForceFeedbackEffect.h"
+#include "NiagaraSystem.h"
+#include "Sound/SoundBase.h"
 #include "GameplayEffectComponents/TargetTagsGameplayEffectComponent.h"
 #include "GameplayTagsManager.h"
 #include "Settings/MythicCombatSettings.h"
@@ -68,6 +72,24 @@ bool FMythicStatusLibraryTest::RunTest(const FString &Parameters) {
 
     const FString TypePrefix = TEXT("Status.Type.");
     const FString RunePrefix = TEXT("Status.Rune");
+    TSet<FGameplayTag> Referenced;
+    const auto CheckCue = [&](FGameplayTag Tag) {
+        if (!Tag.IsValid() || Referenced.Contains(Tag)) return;
+        Referenced.Add(Tag);
+        const auto *Burst = Library->Bursts.Find(Tag);
+        const FString Name = Tag.ToString();
+        if (!TestNotNull(*FString::Printf(TEXT("%s resolves a status burst"), *Name), Burst)) return;
+        TestTrue(*FString::Printf(TEXT("%s has a presentation"), *Name),
+            !Burst->Particles.IsNull() || !Burst->Sound.IsNull() || !Burst->Shake.IsNull() || !Burst->Rumble.IsNull());
+        TestTrue(*FString::Printf(TEXT("%s assets load"), *Name),
+            (Burst->Particles.IsNull() || Burst->Particles.LoadSynchronous())
+            && (Burst->Sound.IsNull() || Burst->Sound.LoadSynchronous())
+            && (Burst->Shake.IsNull() || Burst->Shake.LoadSynchronous())
+            && (Burst->Rumble.IsNull() || Burst->Rumble.LoadSynchronous()));
+        TestTrue(*FString::Printf(TEXT("%s has valid falloff and distances"), *Name),
+            Burst->InnerRadius >= 0.f && Burst->OuterRadius >= Burst->InnerRadius
+            && Burst->ShakeScale >= 0.f && Burst->Falloff >= 0.f && Burst->ViewDistance >= 0.f);
+    };
     TSet<FGameplayTag> SeenTypes;
     TSet<EMythicStatusMeter> CoveredBuildups;
     int32 DebuffsChecked = 0;
@@ -130,7 +152,9 @@ bool FMythicStatusLibraryTest::RunTest(const FString &Parameters) {
             }
         }
 
+        CheckCue(Definition->OnsetCueTag);
         for (const FMythicStatusReaction &Reaction : Definition->Reactions) {
+            CheckCue(Reaction.ReactionCueTag);
             TestTrue(*FString::Printf(TEXT("%s reaction has a RequiredTargetTag"), *Label), Reaction.RequiredTargetTag.IsValid());
         }
 
@@ -140,6 +164,7 @@ bool FMythicStatusLibraryTest::RunTest(const FString &Parameters) {
         }
     }
     TestEqual(TEXT("every saved buildup meter has a definition"), CoveredBuildups.Num(), FMythicStatusMeters::Count);
+    TestEqual(TEXT("Every status burst can play from a shipped status"), Referenced.Num(), Library->Bursts.Num());
 
     // An exemption that swallowed the debuffs would report the same clean bill as one that matched nothing.
     AddInfo(FString::Printf(TEXT("%d debuffs checked, %d rune buffs exempt"), DebuffsChecked, RuneBuffsExempt));

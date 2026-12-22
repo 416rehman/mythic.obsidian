@@ -161,23 +161,34 @@ bool FMythicStatusSuppressionTest::RunTest(const FString &Parameters) {
                  Immune->GetSet<UMythicAttributeSet_Defense>()->ReadBuildup(Stun->Meter) < Threshold * 2.0f);
     }
 
-    // A reaction that suppresses the status must actually stop it landing: Burn onto a poisoned target detonates
-    // instead of igniting. Authored in DA_Status_Burn, so this fails if the reaction is mis-authored.
-    {
-        UMythicAbilitySystemComponent *Poisoned = MakeTarget();
-        Poisoned->AddLooseGameplayTag(FGameplayTag::RequestGameplayTag(FName("Status.State.Poisoned"), false));
-        PushBuildup(Poisoned, Burn->Meter, UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f) * 2.0f);
+    auto *Poisoned = MakeTarget();
+    const auto *Poison = Registry->FindStatusByMeter(EMythicStatusMeter::Poison);
+    if (!TestNotNull(TEXT("Poison resolves"), Poison)) return false;
+    const float Threshold = UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.f);
+    PushBuildup(Poisoned, Poison->Meter, Threshold);
+    const auto *Reaction = Burn->SelectReaction(Poisoned->GetOwnedGameplayTags());
+    if (!TestTrue(TEXT("The shipped poison grants the tag that burn reacts with"),
+            Reaction && Reaction->ReactionEventTag.IsValid() && Reaction->bConsumeExistingStatus
+            && Reaction->bSuppressStatusApplication)) return false;
 
-        TestFalse(TEXT("the poison reaction suppresses the burn instead of applying it"),
-                  Poisoned->HasMatchingGameplayTag(GAS_DEBUFF_BURNING));
-    }
+    TArray<FGameplayTag> Notices;
+    const auto Capture = [&](const FGameplayEventData *Event) {
+        if (Event && Event->InstigatorTags.HasTagExact(Burn->StatusType)) Notices.Add(Event->EventTag);
+    };
+    auto &Listeners = Poisoned->GenericGameplayEventCallbacks;
+    const auto React = Listeners.FindOrAdd(Reaction->ReactionEventTag).AddLambda(Capture);
+    const auto Apply = Listeners.FindOrAdd(TAG_Event_ApplyStatus).AddLambda(Capture);
+    PushBuildup(Poisoned, Burn->Meter, Threshold);
+    TestTrue(TEXT("Only the reaction fires, spending poison without granting burn"),
+        Notices == TArray<FGameplayTag>{Reaction->ReactionEventTag}
+        && !Poisoned->HasMatchingGameplayTag(Poison->GrantedStateTag) && !Poisoned->HasMatchingGameplayTag(Burn->GrantedStateTag));
 
-    // Without the reaction present, the same push must apply normally, or the test above would pass for any reason.
-    {
-        UMythicAbilitySystemComponent *Plain = MakeTarget();
-        PushBuildup(Plain, Burn->Meter, UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f) * 2.0f);
-        TestTrue(TEXT("without the reaction the burn lands"), Plain->HasMatchingGameplayTag(GAS_DEBUFF_BURNING));
-    }
+    PushBuildup(Poisoned, Burn->Meter, Threshold);
+    Listeners.FindChecked(Reaction->ReactionEventTag).Remove(React);
+    Listeners.FindChecked(TAG_Event_ApplyStatus).Remove(Apply);
+    TestTrue(TEXT("The next burn lands and emits its application once"),
+        Notices == TArray<FGameplayTag>{Reaction->ReactionEventTag, TAG_Event_ApplyStatus}
+        && Poisoned->HasMatchingGameplayTag(Burn->GrantedStateTag));
 
     return true;
 }

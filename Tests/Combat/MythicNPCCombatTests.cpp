@@ -48,6 +48,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/Combat/MythicImpactRules.h"
 #include "GAS/Combat/MythicMassCombat.h"
+#include "GAS/Combat/MythicTriggerState.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationView.h"
@@ -83,6 +84,7 @@
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Effects/MythicStatusGroupReservation.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
@@ -1218,8 +1220,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
         const auto HitState = Fixture.Read(Entity);
         double At = Clock->GetWorldTime();
         for (const auto &Status : HitState.Statuses) {
-            if (!Status.bInhibited && (Status.GrantedState.MatchesTag(GAS_DEBUFF_STUNNED)
-                    || Status.GrantedState.MatchesTag(GAS_DEBUFF_FROZEN))) {
+            if (!Status.bInhibited && (Status.Grants(GAS_DEBUFF_STUNNED) || Status.Grants(GAS_DEBUFF_FROZEN))) {
                 At = FMath::Max(At, HitState.WrittenAt + Status.Remaining + FTimespan(1).GetTotalSeconds());
             }
         }
@@ -1280,8 +1281,23 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
         const MythicCombat::FHitRollKey Key{Id.GetAuthorityGuid(), Index};
         return UMythicStatusRegistry::ApplyFromMass(*Fixture.Pawn, Source, Poison->StatusType, Duration, Key, 0.f);
     };
-    if (!Test.TestTrue(TEXT("Two Mass sources can affect the player"), Apply(Bandit.Id, 1) && Apply(First.Id, 1)
-        && Apply(Bandit.Id, 2))) return false;
+    TArray<FMythicEntityId> Sources;
+    const auto OnStatus = ASC->GenericGameplayEventCallbacks.FindOrAdd(TAG_Event_ApplyStatus).AddLambda(
+        [&](const FGameplayEventData *Payload) {
+            if (!Payload || !Payload->InstigatorTags.HasTagExact(Poison->StatusType)) return;
+            FMythicTriggerParty Party;
+            Party.ReadOther(*Payload);
+            if (Party.Contact.MassEntity.IsSet() && !Party.Contact.Actor.IsValid()) Sources.Add(Party.Contact.EntityId);
+        });
+    const bool bStarted = Apply(Bandit.Id, 1);
+    auto Choice = FMythicStatusGroupReservation::Reserve(ASC, {Poison});
+    const bool bOther = Apply(First.Id, 1) && Choice && Choice->IsCurrent();
+    const bool bApplied = bStarted && bOther && Apply(Bandit.Id, 2);
+    ASC->GenericGameplayEventCallbacks.FindChecked(TAG_Event_ApplyStatus).Remove(OnStatus);
+    if (!Test.TestTrue(TEXT("Another NPC's poison leaves the selected group removable"), bOther)
+        || !Test.TestTrue(TEXT("Refreshing the selected group invalidates the old cleanse"), bApplied && !Choice->Consume().bRemoved)) return false;
+    if (!Test.TestTrue(TEXT("Each player status event identifies the NPC that applied that stack"),
+        bApplied && Sources == TArray<FMythicEntityId>{Bandit.Id, First.Id, Bandit.Id})) return false;
     const auto Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Poison->GrantedStateTag.GetSingleTagContainer());
     const auto Groups = ASC->GetActiveEffects(Query);
     if (!Test.TestEqual(TEXT("Each source keeps one stack group"), Groups.Num(), 2)) return false;

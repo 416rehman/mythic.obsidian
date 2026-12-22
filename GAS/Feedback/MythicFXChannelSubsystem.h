@@ -5,6 +5,9 @@
 #include "MythicFXChannelSubsystem.generated.h"
 
 class UNiagaraDataChannelAsset;
+struct FGameplayTag;
+struct FMythicEntityId;
+struct FMythicWorldCue;
 
 UENUM(BlueprintType)
 enum class EMythicFXKind : uint8 {
@@ -39,6 +42,10 @@ class MYTHIC_API UMythicFXChannelSubsystem : public UWorldSubsystem {
 
 public:
     static UMythicFXChannelSubsystem *Get(const UObject *WorldContextObject);
+
+    static void SendBurst(UWorld &World, FGameplayTag Cue, const FVector &Position, const FMythicEntityId &Target,
+        const FMythicEntityId &Source);
+    static void PlayBursts(APlayerController &Viewer, TConstArrayView<FMythicWorldCue> Cues);
 
     // Queue one effect for this frame's batch. Safe to call from anywhere, any number of times per frame — that is the
     // point. Returns false when the effect was dropped (no channel configured, or culled as unviewable), so a caller

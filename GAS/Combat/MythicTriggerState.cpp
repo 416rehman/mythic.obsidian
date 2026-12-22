@@ -4,6 +4,7 @@
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "AbilitySystemGlobals.h"
 #include "AbilitySystemComponent.h"
+#include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
@@ -11,6 +12,7 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "MassEntitySubsystem.h"
+#include "MassEntityView.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "GAS/Combat/MythicTriggerSpec.h"
 #include "GAS/Combat/MythicImpactGeometry.h"
@@ -19,6 +21,7 @@
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 
 bool FMythicTriggerCondition::Matches(const FGameplayTagContainer &WorldTags, const FGameplayTagContainer &EventTags,
@@ -106,16 +109,38 @@ bool FMythicTriggerState::Save(FTalentSpec &Talent) const {
     return true;
 }
 
+void FMythicTriggerParty::ReadSource(UWorld &World, const FMythicEntityId &Id) {
+    if (!Id.IsValid()) return;
+    if (auto *Actor = MythicCombat::FIncidents::ResolveSource(World, Id)) {
+        ReadActor(*Actor);
+        return;
+    }
+    const auto Row = MythicCurrency::ResolveNpc(World, Id);
+    if (!Row.IsSet()) return;
+    auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Mass = World.GetSubsystem<UMassEntitySubsystem>();
+    MythicMassCombat::FEventTarget Participant;
+    if (Living && Mass && Living->MassCombat().Describe(Mass->GetMutableEntityManager(), {Row.GetEntity(), Id}, Participant)) {
+        Participant.Describe(Id, *this);
+    }
+}
+
 void FMythicTriggerParty::ReadOther(const FGameplayEventData &Event) {
+    const auto *Incoming = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle);
     if (auto *Target = const_cast<AActor *>(Event.Target.Get())) {
+        // A status event names its recipient as Target. The other participant is the one who applied it.
+        if (Incoming && Event.OptionalObject && Event.OptionalObject.Get() == Incoming->GetStatusDefinition()) {
+            if (IsValid(Target) && Target->GetWorld()) ReadSource(*Target->GetWorld(), Incoming->StatusSource);
+            return;
+        }
         // A player's damage event can name the player state. Aim at the body that made this hit.
         if (Target == Event.ContextHandle.GetOriginalInstigator()) {
             const auto *Source = Event.ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
             if (Source && Source->GetOwnerActor() == Target) Target = Source->GetAvatarActor();
         }
         if (IsValid(Target)) ReadActor(*Target);
-    } else if (const auto *Incoming = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle)) {
-        if (Incoming->MassParticipant) Incoming->MassParticipant->Describe(Incoming->MassTarget, *this);
+    } else if (Incoming && Incoming->MassParticipant) {
+        Incoming->MassParticipant->Describe(Incoming->MassTarget, *this);
     }
 }
 

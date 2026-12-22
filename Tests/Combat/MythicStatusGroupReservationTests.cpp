@@ -44,7 +44,12 @@ bool FMythicStatusGroupReservationTest::RunTest(const FString&) {
         return FActiveGameplayEffectHandle{};
     };
     auto Clear=[&]() { ASC->RemoveActiveEffects(FGameplayEffectQuery{}); };
-    const TArray<const UMythicStatusEffectDefinition*> Priority={Burn,Poison,Weaken};
+    TArray<const UMythicStatusEffectDefinition*> Priority = {Burn, Poison, Weaken};
+    for (const auto *Status : Registry->GetAllStatuses()) {
+        if (!Priority.ContainsByPredicate([Status](const auto *Entry) { return Entry->StatusType == Status->StatusType; })) {
+            Priority.Add(Status);
+        }
+    }
     TestFalse(TEXT("no affliction creates no reservation"),FMythicStatusGroupReservation::Reserve(ASC,Priority).IsValid());
 
     for (const float Roll:{7.0f,19.0f,31.0f}) {

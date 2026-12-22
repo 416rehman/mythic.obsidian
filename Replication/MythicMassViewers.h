@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Mass/EntityHandle.h"
 #include "MassLODSubsystem.h"
+#include "World/Entity/MythicEntityId.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 
@@ -17,6 +18,7 @@ struct MYTHIC_API FMythicMassViewer {
     TWeakObjectPtr<AActor> ViewTarget;
     TWeakObjectPtr<APawn> Pawn;
     FMythicEntityPresentationInstance Instance;
+    FMythicEntityId Character;
     FMassEntityHandle Entity;
     FVector Location = FVector::ZeroVector;
     FVector Eye = FVector::ZeroVector;

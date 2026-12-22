@@ -76,6 +76,7 @@ void FMythicMassViewers::Capture(const UWorld &World, const UMythicPlayerRegistr
             const auto *Player = Cast<AMythicCharacter_Player>(Pawn);
             if (const auto *Component = Player ? Player->GetEntityPresentationComponent_Implementation() : nullptr) {
                 Row.Instance = Component->GetPresentationInstance();
+                Row.Character = Component->GetAuthorityEntityId();
                 Row.Entity = Players.FindPlayerEntity(Row.Instance);
             }
             // A streamed world can be ready before the owner agrees on a walkable floor.

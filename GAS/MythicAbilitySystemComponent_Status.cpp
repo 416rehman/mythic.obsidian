@@ -15,7 +15,21 @@
 #include "World/Clock/MythicClockSubsystem.h"
 
 struct UMythicAbilitySystemComponent::FStatusSchedule {
-    using FSource = TPair<FMythicEntityId, FObjectKey>;
+    struct FSource {
+        FMythicEntityId Entity;
+        FObjectKey Local;
+        FObjectKey Definition;
+
+        FSource() = default;
+        FSource(const FMythicEntityId &Id, const AActor *Actor, const UObject *Status)
+            : Entity(Id), Local(Id.IsValid() ? nullptr : Actor), Definition(Status) {}
+
+        bool operator==(const FSource &) const = default;
+        friend uint32 GetTypeHash(const FSource &Key) {
+            const uint32 Owner = Key.Entity.IsValid() ? GetTypeHash(Key.Entity) : GetTypeHash(Key.Local);
+            return HashCombineFast(Owner, GetTypeHash(Key.Definition));
+        }
+    };
 
     struct FBinding {
         UE::MassAbilities::FEffectHandle Time;
@@ -32,14 +46,14 @@ struct UMythicAbilitySystemComponent::FStatusSchedule {
         FBinding Group;
         if (!Groups.RemoveAndCopyValue(Handle, Group)) return;
         Timeline.Cancel(Group.Time);
-        if (Group.Source.Key.IsValid() && BySource.FindRef(Group.Source) == Handle) BySource.Remove(Group.Source);
+        if (Group.Source.Definition != FObjectKey{} && BySource.FindRef(Group.Source) == Handle) BySource.Remove(Group.Source);
     }
 };
 
 const FActiveGameplayEffect *UMythicAbilitySystemComponent::FindSourceStatus(
-        const UMythicStatusEffectDefinition &Definition, const FMythicEntityId &Source) const {
-    if (!StatusSchedule) return nullptr;
-    const auto *Handle = StatusSchedule->BySource.Find({Source, FObjectKey(&Definition)});
+        const UMythicStatusEffectDefinition &Definition, const FMythicEntityId &Source, const AActor *LocalSource) const {
+    if (!StatusSchedule || (!Source.IsValid() && !LocalSource)) return nullptr;
+    const auto *Handle = StatusSchedule->BySource.Find({Source, LocalSource, &Definition});
     return Handle ? GetActiveGameplayEffect(*Handle) : nullptr;
 }
 
@@ -68,8 +82,8 @@ void UMythicAbilitySystemComponent::TrackStatusPulse(FActiveGameplayEffectHandle
         Binding.Period = Period;
         if (Effect->Spec.Def->GetStackingType() == EGameplayEffectStackingType::AggregateBySource) {
             const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Effect->Spec.GetContext());
-            if (Context && Context->StatusSource.IsValid()) {
-                Binding.Source = {Context->StatusSource, FObjectKey(Effect->Spec.GetContext().GetSourceObject())};
+            if (Context && (Context->StatusSource.IsValid() || Context->GetOriginalInstigator())) {
+                Binding.Source = {Context->StatusSource, Context->GetOriginalInstigator(), Context->GetSourceObject()};
                 Schedule.BySource.Add(Binding.Source, Handle);
             }
         }
@@ -81,12 +95,14 @@ void UMythicAbilitySystemComponent::TrackStatusPulse(FActiveGameplayEffectHandle
     ArmStatusDeadline();
 }
 
-float UMythicAbilitySystemComponent::ReadStatusRemaining(const FActiveGameplayEffect &Effect, float GameTime) const {
+float UMythicAbilitySystemComponent::ReadStatusRemaining(const FActiveGameplayEffect &Effect, float GameTime, uint64 *Order) const {
     const auto *Binding = StatusSchedule ? StatusSchedule->Groups.Find(Effect.Handle) : nullptr;
     UE::MassAbilities::FEffectPhase Phase;
     if (Binding && GetWorld() && StatusSchedule->Timeline.Read(Binding->Time, Phase)) {
+        if (Order) *Order = Binding->Time.ApplicationOrder();
         return static_cast<float>(FMath::Max(0., Phase.Ends.GetTotalSeconds() - UMythicClockSubsystem::Now(*GetWorld())));
     }
+    if (Order) *Order = GetTypeHash(Effect.Handle);
     return Effect.GetTimeRemaining(GameTime);
 }
 

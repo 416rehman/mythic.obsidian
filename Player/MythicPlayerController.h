@@ -642,15 +642,12 @@ public:
     UFUNCTION(Client, Unreliable, Category = "Combat")
     void ClientShowCombatCallout(const FText &Text, FLinearColor Color, float Lifetime);
 
-    /** Adds one resolved result to this owning player's server-side, next-frame combat-text batch. */
     void QueueResolvedCombatText(const FMythicResolvedCombatTextEvent &Event);
+    void QueueWorldCue(const FMythicWorldCue &Cue);
 
-    /**
-     * Delivers a bounded batch of server-resolved combat numbers to this owning client. Unreliable is deliberate:
-     * combat text is transient presentation and must never back-pressure authoritative combat during an ARPG burst.
-     */
+    // Only presentation can be lost. Damage, effects and rewards are already committed.
     UFUNCTION(Client, Unreliable, Category = "Combat")
-    void ClientReceiveResolvedCombatTextBatch(const TArray<FMythicResolvedCombatTextEvent> &Events);
+    void ClientReceiveCombatFeedback(const TArray<FMythicResolvedCombatTextEvent> &Events, const TArray<FMythicWorldCue> &Cues);
 
     UFUNCTION(Client, Reliable, Category = "Combat")
     void ClientNotifyExhausted(bool bExhausted);
@@ -855,14 +852,13 @@ private:
     /** Highest positive authority feedback sequence already presented by this controller; zero accepts first state. */
     int64 LastPresentedHarvestFeedbackSequence = 0;
 
-    /** Flushes the pending combat-text batch at most once per server frame, or immediately when the batch is full. */
-    void FlushResolvedCombatTextQueue();
+    void ScheduleCombatFeedback();
+    void FlushCombatFeedback();
 
-    /** Resolved presentation events waiting for the next unreliable owner RPC. */
     UPROPERTY(Transient)
     TArray<FMythicResolvedCombatTextEvent> PendingResolvedCombatText;
-
-    FTimerHandle ResolvedCombatTextFlushTimer;
+    TArray<FMythicWorldCue> PendingWorldCues;
+    FTimerHandle CombatFeedbackTimer;
 
     bool CanUseOpenContainer(const AMythicStorageContainer *Container) const;
     bool CanPlayerAccessInventory(UMythicInventoryComponent *Inventory) const;

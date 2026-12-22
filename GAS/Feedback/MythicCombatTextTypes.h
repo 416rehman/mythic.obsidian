@@ -1,10 +1,28 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/NetSerialization.h"
 #include "GameplayTagContainer.h"
 #include "MythicCombatTextTypes.generated.h"
 
 class UMythicStatusEffectDefinition;
+
+USTRUCT()
+struct MYTHIC_API FMythicWorldCue {
+    GENERATED_BODY()
+
+    UPROPERTY()
+    FGameplayTag Tag;
+
+    UPROPERTY()
+    FVector_NetQuantize10 Location = FVector::ZeroVector;
+
+    UPROPERTY()
+    bool bTarget = false;
+
+    UPROPERTY()
+    bool bSource = false;
+};
 
 /**
  * Why a resolved combat-text event exists. This is presentation metadata only: it must never be used to drive

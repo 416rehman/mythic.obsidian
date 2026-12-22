@@ -24,6 +24,7 @@ class UGameplayEffect;
 class UAbilitySystemComponent;
 class UMythicAbilitySystemComponent;
 struct FMythicCombatQueryHit;
+struct FMythicStatusReaction;
 struct FMythicStatusSpill;
 struct FMythicStrikeStats;
 namespace MythicMassCombat { struct FAttack; }
@@ -41,6 +42,56 @@ struct FMythicStatusProc {
     uint32 RollId = 0;
 };
 
+class UNiagaraSystem;
+class USoundBase;
+class UCameraShakeBase;
+class UForceFeedbackEffect;
+
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicStatusBurst {
+    GENERATED_BODY()
+
+    /** One-shot Niagara system at contact. Leave empty for audio and controller feedback only. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status")
+    TSoftObjectPtr<UNiagaraSystem> Particles;
+
+    /** Sound at contact. Leave empty for a silent status. Its attenuation asset controls audibility. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status")
+    TSoftObjectPtr<USoundBase> Sound;
+
+    /** Camera shake on the affected player, or on nearby players when Outer Radius is positive. Leave empty for none. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera")
+    TSoftClassPtr<UCameraShakeBase> Shake;
+
+    /** Strength before the player's accessibility setting. Zero disables shake and one uses the authored strength. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "0"))
+    float ShakeScale = 1.f;
+
+    /** Full shake radius in cm, from zero to Outer Radius. Raising this puts more viewers inside the strongest area. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "0", Units = "cm"))
+    float InnerRadius = 0.f;
+
+    /** End of shake in cm. Zero limits shake to the affected player. Raise it for larger area impacts. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "0", Units = "cm"))
+    float OuterRadius = 0.f;
+
+    /** Fade between the two radii. Zero holds full strength and one fades linearly. Higher values fade faster. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "0"))
+    float Falloff = 1.f;
+
+    /** Vibration for the affected player's controller. Leave empty to skip vibration. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Controller")
+    TSoftObjectPtr<UForceFeedbackEffect> Rumble;
+
+    /** Send vibration to the player who caused the status instead of the player receiving it. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Controller")
+    bool bRumbleFromSource = false;
+
+    /** Visibility range in cm. Zero uses the world's FX distance. Raising this sends the burst to more viewers. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status", meta = (ClampMin = "0", Units = "cm"))
+    float ViewDistance = 0.f;
+};
+
 UCLASS(BlueprintType)
 class MYTHIC_API UMythicStatusEffectLibrary : public UMythicDataAsset {
     GENERATED_BODY()
@@ -49,6 +100,10 @@ public:
     /** Every canonical status definition the game can apply and expose to UI or tools. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status")
     TArray<TObjectPtr<UMythicStatusEffectDefinition>> Statuses;
+
+    /** World feedback keyed by the onset or reaction cue on each status. Several statuses may share one burst. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status", meta = (Categories = "GameplayCue"))
+    TMap<FGameplayTag, FMythicStatusBurst> Bursts;
 };
 
 /** Loaded once for players and NPCs. The two rate contributions come from the same effect that GAS applies. */
@@ -101,11 +156,7 @@ public:
                                               const FGameplayEffectContextHandle &SourceContext, const UMythicGameplayAbility *Ability = nullptr,
                                               const MythicCombat::FHitRollKey &RollKey = {});
 
-    /**
-     * Resolves the ASC that owns an applied status stack. Player/NPC sources retain their gameplay ASC; an ASC-less
-     * actor receives a lightweight, server-only source ASC so distinct hazards keep independent rolls, caps, and
-     * attribution. Only truly actor-less world damage shares the GameState ASC. The defender is never substituted.
-     */
+    /** Reuse an existing source component. Only a world effect with no instigator can use the game state's component. */
     static UAbilitySystemComponent *ResolveStatusEffectSourceASC(AActor *Instigator, UAbilitySystemComponent *TargetASC);
 
     static float GetStatusResistance(const AActor *Target, FGameplayTag Status);
@@ -136,7 +187,11 @@ public:
 
     static void RefreshSource(const FGameplayEffectSpec &Spec, const UWorld &World);
 
-    // Plays a cue on the target through the Mythic ASC multicast path. No-op for an unset tag.
+    static void VisitStatusEvents(const UMythicStatusEffectDefinition &Status, const FMythicStatusReaction *Reaction,
+        TFunctionRef<void(FGameplayTag Event, FGameplayTag Cue, float Magnitude)> Emit);
+
+    const FMythicStatusBurst *FindBurst(FGameplayTag Tag) const { return Library ? Library->Bursts.Find(Tag) : nullptr; }
+
     static void PlayStatusCue(UAbilitySystemComponent *TargetASC, const FGameplayTag &CueTag);
 
     /**
@@ -224,6 +279,5 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UMythicStatusEffectDefinition> StatusByMeter[static_cast<int32>(EMythicStatusMeter::None)] = {};
 
-    /** Bounded game-instance residency handle for the canonical status icon set used by all HUD surfaces. */
-    TSharedPtr<FStreamableHandle> StatusIconResidency;
+    TSharedPtr<FStreamableHandle> StatusPresentation;
 };

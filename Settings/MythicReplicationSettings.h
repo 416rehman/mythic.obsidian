@@ -50,9 +50,9 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Viewers", meta = (ClampMin = "0"))
     float MaximumViewAspect;
 
-    /** Maximum resolved combat-text events queued per player controller before flushing immediately over the unreliable client RPC, at least one. Raise to fold larger area hits into one RPC or lower to flush feedback earlier. */
+    /** Combat numbers and world cues per packet, at least one. A larger batch uses fewer sends. Filling a packet flushes it immediately and leaves room for more feedback that frame. */
     UPROPERTY(Config, EditAnywhere, Category = "Combat Feedback", meta = (ClampMin = "1"))
-    int32 MaxResolvedCombatTextBatchSize = 32;
+    int32 MaxCombatFeedbackBatchSize = 32;
 
     /** Niagara Data Channel written by UMythicFXChannelSubsystem to batch queued world hit and item effects. Leave unset to keep individual per-effect cues active without channel batching. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "World FX")

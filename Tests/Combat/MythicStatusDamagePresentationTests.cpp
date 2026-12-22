@@ -258,15 +258,12 @@ bool FMythicStatusDamageSourceASCTest::RunTest(const FString &Parameters) {
 
     TestTrue(TEXT("a status spec uses the instigator ASC when one exists"),
              UMythicStatusRegistry::ResolveStatusEffectSourceASC(Instigator, TargetASC) == InstigatorASC);
-    UAbilitySystemComponent *HazardAASC = UMythicStatusRegistry::ResolveStatusEffectSourceASC(HazardA, TargetASC);
-    UAbilitySystemComponent *HazardBASC = UMythicStatusRegistry::ResolveStatusEffectSourceASC(HazardB, TargetASC);
-    TestNotNull(TEXT("an ASC-less hazard receives a transient stacking identity"), HazardAASC);
-    TestTrue(TEXT("the same hazard deterministically reuses its stacking identity"),
-             UMythicStatusRegistry::ResolveStatusEffectSourceASC(HazardA, TargetASC) == HazardAASC);
-    TestTrue(TEXT("distinct ASC-less hazards never share rolls or a stack cap"),
-             HazardAASC && HazardBASC && HazardAASC != HazardBASC);
-    TestTrue(TEXT("a hazard's stacking identity is owned by that exact actor"),
-             HazardAASC && HazardAASC->GetOwnerActor() == HazardA);
+    TestNull(TEXT("A physical hazard never borrows the world component"),
+             UMythicStatusRegistry::ResolveStatusEffectSourceASC(HazardA, TargetASC));
+    TestNull(TEXT("Resolving an unowned hazard never creates a component"),
+             HazardA->FindComponentByClass<UAbilitySystemComponent>());
+    TestNull(TEXT("A second physical hazard also stays component free"),
+             UMythicStatusRegistry::ResolveStatusEffectSourceASC(HazardB, TargetASC));
     TestTrue(TEXT("a truly actor-less world status uses the GameState ASC rather than defender captures"),
              UMythicStatusRegistry::ResolveStatusEffectSourceASC(nullptr, TargetASC) == EnvironmentASC);
     TestTrue(TEXT("the environmental stacking bucket is never the target ASC"),
@@ -518,14 +515,13 @@ bool FMythicStatusDamageEnvironmentalProvenanceTest::RunTest(const FString &Para
     }
 
     const FGameplayEffectContextHandle &Context = ActiveBurn->Spec.GetEffectContext();
-    UAbilitySystemComponent *HazardASC = Context.GetOriginalInstigatorAbilitySystemComponent();
     const float FirstHazardAggregate = ActiveBurn->Spec.GetSetByCallerMagnitude(
         GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.0f);
     TestEqual(TEXT("environmental Burn respects the authored cap"), ActiveBurn->Spec.GetStackCount(), 3);
     TestTrue(TEXT("the physical hazard remains the gameplay instigator for exact attribution"),
              Context.GetOriginalInstigator() == Hazard);
-    TestTrue(TEXT("environmental stacking is owned by the hazard's transient source ASC"),
-             HazardASC && HazardASC->GetOwnerActor() == Hazard && HazardASC != EnvironmentASC);
+    TestNull(TEXT("Burn does not borrow an ability component"), Context.GetOriginalInstigatorAbilitySystemComponent());
+    TestNull(TEXT("Burn never adds a component to the hazard"), Hazard->FindComponentByClass<UAbilitySystemComponent>());
     TestTrue(TEXT("the physical hazard remains exact typed attribution"), Context.GetEffectCauser() == Hazard);
     TestTrue(TEXT("the canonical Burn definition remains the SourceObject"), Context.GetSourceObject() == Burn);
 
@@ -562,13 +558,27 @@ bool FMythicStatusDamageEnvironmentalProvenanceTest::RunTest(const FString &Para
                   FirstHazardBurn->Spec.GetSetByCallerMagnitude(
                       GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.0f),
                   FirstHazardAggregate);
-        TestTrue(TEXT("the second hazard retains its own source ASC"),
-                 SecondHazardBurn->Spec.GetEffectContext().GetOriginalInstigatorAbilitySystemComponent() != HazardASC);
+        TestNull(TEXT("The second hazard also applies Burn without a component"),
+            SecondHazardBurn->Spec.GetEffectContext().GetOriginalInstigatorAbilitySystemComponent());
+        TestNull(TEXT("The second hazard remains unchanged"), SecondHazard->FindComponentByClass<UAbilitySystemComponent>());
     }
+
+    TArray<FMythicStatusSpill> Groups;
+    if (!Registry->CaptureGroups(*TargetASC, UMythicClockSubsystem::Now(*World), Groups)
+        || !TestEqual(TEXT("Both hazard groups can leave the active simulation"), Groups.Num(), 2)
+        || !Registry->ClearCapturedGroups(*TargetASC)) return false;
+    for (const auto &Saved : Groups) {
+        if (!Registry->ResumeGroup(*TargetASC, Saved, Saved.Remaining, Saved.FirstPulse)) return false;
+    }
+    if (!Registry->ApplyStatusEffect(TargetASC, Burn, SecondHazard, SecondHazard)) return false;
+    const auto *Resumed = TargetASC->FindSourceStatus(*Burn, {}, SecondHazard);
+    const auto *Original = TargetASC->FindSourceStatus(*Burn, {}, Hazard);
+    TestTrue(TEXT("A returning hazard refreshes only its own Burn without acquiring a component"),
+        Resumed && Resumed->Spec.GetStackCount() == 2 && Original && Original->Spec.GetStackCount() == 3
+        && TargetASC->GetActiveEffects(Query).Num() == 2 && !SecondHazard->FindComponentByClass<UAbilitySystemComponent>());
 
     if (!Registry->ClearCapturedGroups(*TargetASC)
         || !Registry->ApplyStatusEffect(TargetASC, Burn, nullptr, nullptr)) return false;
-    TArray<FMythicStatusSpill> Groups;
     if (!Registry->CaptureGroups(*TargetASC, UMythicClockSubsystem::Now(*World), Groups)
         || !TestEqual(TEXT("one actorless group captured"), Groups.Num(), 1)) return false;
     const auto &Group = Groups[0];

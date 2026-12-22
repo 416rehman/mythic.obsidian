@@ -11,74 +11,66 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_GROUP_REMOVAL_PROTECTED,"Status.Policy
 
 namespace {
 bool Eligible(const FActiveGameplayEffect* Effect, const UMythicStatusEffectDefinition* Definition,
-              const UMythicAbilitySystemComponent &ASC, float Now, float &Remaining) {
+              const UMythicAbilitySystemComponent &ASC, float Now, float &Remaining, uint64 *Order = nullptr) {
     if (!Effect || !Definition || !Definition->bAllowSourceGroupRemoval || !Definition->EffectToApply || !Effect->Spec.Def
         || Effect->IsPendingRemove || Effect->bIsInhibited
         || Effect->Spec.Def != Definition->EffectToApply.GetDefaultObject()
         || Effect->Spec.GetContext().GetSourceObject()!=Definition
         || Effect->Spec.Def->GetStackingType()!=EGameplayEffectStackingType::AggregateBySource
         || Effect->Spec.GetStackCount()<1 || !FMath::IsFinite(Effect->GetDuration()) || Effect->GetDuration()<=0) return false;
-    Remaining = ASC.ReadStatusRemaining(*Effect, Now);
+    Remaining = ASC.ReadStatusRemaining(*Effect, Now, Order);
     if (!FMath::IsFinite(Remaining) || Remaining <= 0.f) return false;
-    FGameplayTagContainer Tags;
-    Effect->Spec.GetAllAssetTags(Tags);
-    return !Tags.HasTag(GAS_STATUS_GROUP_REMOVAL_PROTECTED);
+    return !Effect->Spec.Def->GetAssetTags().HasTag(GAS_STATUS_GROUP_REMOVAL_PROTECTED)
+        && !Effect->Spec.GetDynamicAssetTags().HasTag(GAS_STATUS_GROUP_REMOVAL_PROTECTED);
 }
 }
 
 TSharedPtr<FMythicStatusGroupReservation> FMythicStatusGroupReservation::Reserve(
     UMythicAbilitySystemComponent* InRecipient,const TArray<const UMythicStatusEffectDefinition*>& Priority) {
     if (!IsInGameThread() || !IsValid(InRecipient) || !InRecipient->IsOwnerActorAuthoritative()
-        || !IsValid(InRecipient->GetAvatarActor()) || !InRecipient->GetWorld() || Priority.IsEmpty() || Priority.Num()>8) return {};
+        || !IsValid(InRecipient->GetAvatarActor()) || !InRecipient->GetWorld() || Priority.IsEmpty()) return {};
     auto* InAvatar=InRecipient->GetAvatarActor();
     auto* InPresentation=InAvatar->FindComponentByClass<UMythicEntityPresentationComponent>();
     const auto InInstance=InPresentation ? InPresentation->GetPresentationInstance() : FMythicEntityPresentationInstance{};
     if (InPresentation && !InInstance.IsValid()) return {};
-    TArray<FActiveGameplayEffectHandle> Handles;
-    for (auto Effect=InRecipient->GetActiveGameplayEffects().CreateConstIterator(); Effect; ++Effect) {
-        if (Handles.Num()>=512) return {}; // Bound both allocation and traversal, before scanning excess effects.
-        Handles.Add(Effect->Handle);
-    }
-    const float Now=InRecipient->GetWorld()->GetTimeSeconds();
+    const float Now = InRecipient->GetWorld()->GetTimeSeconds();
     FActiveGameplayEffectHandle Selected;
-    const UMythicStatusEffectDefinition* SelectedDefinition=nullptr;
-    float Longest=0;
-    for (const auto* Candidate:Priority) {
+    int32 BestPriority = INDEX_NONE;
+    float Longest = 0.f;
+    uint64 Earliest = 0;
+    for (const FActiveGameplayEffect &Active : &InRecipient->GetActiveGameplayEffects()) {
+        const auto *Candidate = Cast<UMythicStatusEffectDefinition>(Active.Spec.GetContext().GetSourceObject());
         if (!Candidate || !Candidate->bAllowSourceGroupRemoval) continue;
-        for (const auto CandidateHandle:Handles) {
-            const auto* Effect=InRecipient->GetActiveGameplayEffect(CandidateHandle);
-            float Remaining;
-            if (!Eligible(Effect, Candidate, *InRecipient, Now, Remaining)) continue;
-            if (!Selected.IsValid() || Remaining>Longest
-                || (Remaining==Longest && GetTypeHash(CandidateHandle)<GetTypeHash(Selected))) {
-                Selected=CandidateHandle; SelectedDefinition=Candidate; Longest=Remaining;
-            }
-        }
-        if (Selected.IsValid()) break;
+        const int32 Rank = Priority.IndexOfByKey(Candidate);
+        if (Rank == INDEX_NONE || (Selected.IsValid() && Rank > BestPriority)) continue;
+        uint64 Order = 0;
+        float Remaining = 0.f;
+        if (!Eligible(&Active, Candidate, *InRecipient, Now, Remaining, &Order)) continue;
+        if (Rank == BestPriority && (Remaining < Longest || (Remaining == Longest && Order >= Earliest))) continue;
+        Selected = Active.Handle;
+        BestPriority = Rank;
+        Longest = Remaining;
+        Earliest = Order;
     }
+    if (!Selected.IsValid()) return {};
     const auto* Effect=InRecipient->GetActiveGameplayEffect(Selected);
     auto* Events=InRecipient->GetActiveEffectEventSet(Selected);
     if (!Effect || !Events) return {};
-    UMythicStatusRegistry::RefreshSource(Effect->Spec, *InRecipient->GetWorld());
     TSharedPtr<FMythicStatusGroupReservation> Result=MakeShared<FMythicStatusGroupReservation>();
     Result->Recipient=InRecipient; Result->Avatar=InAvatar; Result->Presentation=InPresentation;
     Result->bHadPresentation=InPresentation!=nullptr; Result->Instance=InInstance;
-    Result->Definition=SelectedDefinition; Result->Source=Effect->Spec.GetContext().GetOriginalInstigatorAbilitySystemComponent();
+    Result->Definition = Priority[BestPriority];
     Result->Handle=Selected; Result->Context=Effect->Spec.GetContext();
     Result->StartTime=Effect->StartWorldTime; Result->Duration=Effect->GetDuration(); Result->Stacks=Effect->Spec.GetStackCount();
     Result->Damage=Effect->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE,false,0);
     Result->Control=Effect->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE,false,0);
-    Result->Applying=InRecipient->OnStatusGroupWillApply.AddSP(Result.ToSharedRef(),&FMythicStatusGroupReservation::OnCanonicalApply);
+    Result->Refresh = InRecipient->OnStatusGroupWillRefresh.AddSP(Result.ToSharedRef(), &FMythicStatusGroupReservation::OnRefresh);
     Result->StackChanged=Events->OnStackChanged.AddSP(Result.ToSharedRef(),&FMythicStatusGroupReservation::OnStackChanged);
     Result->TimeChanged=Events->OnTimeChanged.AddSP(Result.ToSharedRef(),&FMythicStatusGroupReservation::OnTimeChanged);
     Result->Removed=Events->OnEffectRemoved.AddSP(Result.ToSharedRef(),&FMythicStatusGroupReservation::OnRemoved);
     Result->Inhibited=Events->OnInhibitionChanged.AddSP(Result.ToSharedRef(),&FMythicStatusGroupReservation::OnInhibited);
     if (InPresentation) Result->IncarnationEnded=InPresentation->OnPresentationDeactivated.AddSP(Result.ToSharedRef(),&FMythicStatusGroupReservation::OnIncarnationEnded);
     return Result;
-}
-
-void FMythicStatusGroupReservation::OnCanonicalApply(const UMythicStatusEffectDefinition* InDefinition,const UAbilitySystemComponent* InSource) {
-    if (Definition==InDefinition && Source==InSource) Invalidate();
 }
 
 bool FMythicStatusGroupReservation::IsCurrent() const {
@@ -90,8 +82,7 @@ bool FMythicStatusGroupReservation::IsCurrent() const {
     float Remaining;
     if (!Eligible(Effect, Definition.Get(), *ASC, ASC->GetWorld()->GetTimeSeconds(), Remaining)) return false;
     UMythicStatusRegistry::RefreshSource(Effect->Spec, *ASC->GetWorld());
-    return Effect->Spec.GetContext().GetOriginalInstigatorAbilitySystemComponent() == Source.Get()
-        && Effect->Spec.GetContext().Get()==Context.Get() && Effect->StartWorldTime==StartTime
+    return Effect->Spec.GetContext().Get()==Context.Get() && Effect->StartWorldTime==StartTime
         && Effect->GetDuration()==Duration && Effect->Spec.GetStackCount()==Stacks
         && Effect->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE,false,0)==Damage
         && Effect->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE,false,0)==Control;
@@ -115,7 +106,7 @@ void FMythicStatusGroupReservation::Release() {
     if (bReleased) return;
     bReleased=true;
     if (auto* ASC=Recipient.Get()) {
-        ASC->OnStatusGroupWillApply.Remove(Applying);
+        ASC->OnStatusGroupWillRefresh.Remove(Refresh);
         if (auto* Events=ASC->GetActiveEffectEventSet(Handle)) {
             Events->OnStackChanged.Remove(StackChanged); Events->OnTimeChanged.Remove(TimeChanged);
             Events->OnEffectRemoved.Remove(Removed); Events->OnInhibitionChanged.Remove(Inhibited);

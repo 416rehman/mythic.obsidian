@@ -65,10 +65,7 @@ struct FMythicGameplayEffectContext : public FGameplayEffectContext {
 
     static FMythicGameplayEffectContext *ExtractEffectContext(struct FGameplayEffectContextHandle Handle);
 
-    /**
-     * Pins the authoritative ASC used as this context's GAS source identity. This is the invariant fallback for a
-     * truly actor-less world status whose stack is owned by the GameState ASC; actor hazards own transient source ASCs.
-     */
+    /** The world may supply its existing component. An NPC or hazard can keep a source identity without one. */
     void SetInstigatorAbilitySystemComponentForStacking(UAbilitySystemComponent *SourceASC) {
         InstigatorAbilitySystemComponent = SourceASC;
     }

@@ -31,6 +31,7 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusRoll.h"
+#include "GAS/Feedback/MythicFXChannelSubsystem.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDeathRecord.h"
@@ -94,6 +95,17 @@ struct FPulse {
     FMythicDamagePayment Payment;
 };
 
+struct FStatusEvent {
+    FGameplayTag Tag;
+    FGameplayTag Status;
+    FGameplayTag Cue;
+    FMythicEntityId Source;
+    MythicCombat::FHitRollKey Key;
+    FGuid Activation;
+    uint32 Branch;
+    FMythicReactionPath Reactions;
+};
+
 struct FCombatant {
     FMythicCondition State;
     FMythicStrikeTarget Key;
@@ -104,6 +116,7 @@ struct FCombatant {
     int32 Tier = INDEX_NONE;
     FGameplayTagContainer Tags;
     FMythicStatusSpill::FStates StatusOnly;
+    TArray<FStatusEvent> StatusEvents;
     FGameplayTagContainer Passives;
     FProfile *Profile = nullptr;
     TSharedPtr<FMythicResidentGear> Gear;
@@ -114,7 +127,11 @@ struct FCombatant {
 
     float Read(const FGameplayAttribute &KeyToRead, float Fallback = 0.f) const;
 
-    bool HasTalents() const { return Gear && !Gear->Talents.IsEmpty(); }
+    bool ListensFor(FGameplayTag Tag) const {
+        return Gear && Tag.IsValid() && Gear->Talents.ContainsByPredicate([Tag](const auto &Talent) {
+            return !Talent.bBroken && Talent.State.ListensFor(Tag);
+        });
+    }
 
     void AddBodyTag(FGameplayTag Tag) {
         StatusOnly.RemoveSingleSwap(Tag, EAllowShrinking::No);
@@ -767,6 +784,7 @@ bool FCombat::Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subje
     Row.Scale = Spec.ScalingFor(*Living.GetWorld());
     Row.Tags.Reset();
     Row.StatusOnly.Reset();
+    Row.StatusEvents.Reset();
     const auto Owner = Participant(Subject.Entity);
     if (const auto Held = Actions.HeldItem(Owner); Held.IsValid()) {
         if (Row.Gear && Row.Gear->WeaponId == Held && Row.Gear->Defense.IsValid()) {
@@ -1063,6 +1081,22 @@ void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double
 }
 
 namespace {
+void React(FCombatant &Owner, const FMythicTriggerEvent &Event, FGuid Activation) {
+    const auto &Empty = FGameplayTagContainer::EmptyContainer;
+    const auto ReadStat = [&](const FGameplayAttribute &Attribute, const FGameplayTagContainer &) { return Owner.Read(Attribute); };
+    FAttack Source{Owner.Key.Id, Event.Owner.Contact.ImpactPoint, Event.Owner.Tags, Empty, Empty, GAS_HIT_TALENT, ReadStat};
+    Source.Activation = Activation;
+    for (auto &Talent : Owner.Gear->Talents) {
+        const auto *Definition = Talent.Definition.Get();
+        if (Talent.bBroken || !Definition) continue;
+        for (int32 Index = 0; Index < Definition->Triggers.Num(); ++Index) {
+            const auto &Rule = Definition->Triggers[Index];
+            if (Rule.TriggerEvent != Event.Tag) continue;
+            Talent.State.Trigger(Index, *Definition, Event, Source, [&] { return !Talent.bBroken; });
+        }
+    }
+}
+
 struct FApplication {
     UWorld &World;
     FCombatant &Target;
@@ -1070,6 +1104,17 @@ struct FApplication {
     const MythicCombat::FHitRollKey &Key;
     const UMythicStatusRegistry &Registry;
     const UMythicCombatSettings &Settings;
+
+    void Respond(const UMythicStatusEffectDefinition &Definition, const FMythicStatusReaction *Reaction, uint32 Branch) const {
+        if (Reaction && Reaction->bConsumeExistingStatus) Consume(Reaction->RequiredTargetTag);
+        UMythicStatusRegistry::VisitStatusEvents(Definition, Reaction, [&](FGameplayTag Event, FGameplayTag Cue, float) {
+            const bool bListens = Target.ListensFor(Event);
+            if (!bListens && !Cue.IsValid()) return;
+            Target.StatusEvents.Add({bListens ? Event : FGameplayTag{}, Definition.StatusType, Cue,
+                Source ? Source->Id : FMythicEntityId{}, Key, Source ? Source->Activation : FGuid{}, Branch,
+                Source && bListens ? Source->Reactions : FMythicReactionPath{}});
+        });
+    }
 
     void Consume(FGameplayTag State) const {
         const auto Removed = Target.State.Statuses.RemoveAll([State](const FMythicStatusSpill &Group) {
@@ -1107,7 +1152,7 @@ struct FApplication {
         if (!(Values.Duration > 0.f) || !FMath::IsFinite(Values.Duration)) return false;
         const auto *Reaction = Definition.SelectReaction(Target.Tags);
         if (Reaction && Reaction->bSuppressStatusApplication) {
-            if (Reaction->bConsumeExistingStatus) Consume(Reaction->RequiredTargetTag);
+            Respond(Definition, Reaction, Values.Branch);
             return true;
         }
         const double OldDuration = Previous ? Previous->Remaining : 0.;
@@ -1143,7 +1188,7 @@ struct FApplication {
             }
         }
         if (!Previous) Target.AddStatusTags(Group);
-        if (Reaction && Reaction->bConsumeExistingStatus) Consume(Reaction->RequiredTargetTag);
+        Respond(Definition, Reaction, Values.Branch);
         return true;
     }
 
@@ -1264,6 +1309,24 @@ void FCombat::Write(FMassEntityManager &Manager, FCombatant &Subject) {
     if (auto *Events = World.GetSubsystem<UMythicActionEventSubsystem>()) {
         Events->GetCombatLifeStates().Upsert(Subject.Key.Id, Row.Values.Life, Entity);
     }
+    if (Subject.StatusEvents.IsEmpty()) return;
+    const auto Bounds = FMythicCombatCapsule::ResolveForMassEntity(Manager, Entity, GetDefault<UMythicCombatSettings>()->CombatQuery);
+    // A talent can change either participant on the same call. Deliver its events after the hit is committed.
+    TOptional<FMythicTriggerParty> Wearer;
+    for (const auto &Status : Subject.StatusEvents) {
+        if (Status.Tag.IsValid()) {
+            if (!Wearer) Subject.Describe(Wearer.Emplace());
+            FMythicTriggerParty Other;
+            Other.ReadSource(World, Status.Source);
+            const FMythicTriggerEvent Event{World, Status.Tag, Status.Status.GetSingleTagContainer(), *Wearer, Other,
+                Status.Key, Status.Branch, true, Status.Reactions};
+            React(Subject, Event, Status.Activation);
+        }
+        if (Status.Cue.IsValid()) {
+            UMythicFXChannelSubsystem::SendBurst(World, Status.Cue, Bounds.Center, Subject.Key.Id, Status.Source);
+        }
+    }
+    Subject.StatusEvents.Reset();
 }
 
 FEffectHandle FCombat::Schedule(int32 Slot, double From, TConstArrayView<FMythicStatusSpill> Groups) {
@@ -1373,24 +1436,6 @@ bool FCombat::ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, co
     });
 }
 
-namespace {
-void React(FCombatant &Owner, const FMythicTriggerEvent &Event, FGuid Activation) {
-    const auto &Empty = FGameplayTagContainer::EmptyContainer;
-    const auto ReadStat = [&](const FGameplayAttribute &Attribute, const FGameplayTagContainer &) { return Owner.Read(Attribute); };
-    FAttack Source{Owner.Key.Id, Event.Owner.Contact.ImpactPoint, Event.Owner.Tags, Empty, Empty, GAS_HIT_TALENT, ReadStat};
-    Source.Activation = Activation;
-    for (auto &Talent : Owner.Gear->Talents) {
-        const auto *Definition = Talent.Definition.Get();
-        if (Talent.bBroken || !Definition) continue;
-        for (int32 Index = 0; Index < Definition->Triggers.Num(); ++Index) {
-            const auto &Rule = Definition->Triggers[Index];
-            if (Rule.TriggerEvent != Event.Tag) continue;
-            Talent.State.Trigger(Index, *Definition, Event, Source, [&] { return !Talent.bBroken; });
-        }
-    }
-}
-}
-
 void FCombat::ReportStatusKill(const FStatusKill &Kill, const FMythicTriggerParty &Victim) {
     if (!Kill.Source.IsValid() || Kill.Source == Victim.Contact.EntityId) return;
     auto &World = *Living.GetWorld();
@@ -1408,7 +1453,7 @@ void FCombat::ReportStatusKill(const FStatusKill &Kill, const FMythicTriggerPart
     const float Gain = Killer.Attributes[FProfile::LifePerKill].Current;
     const float Health = FMythicLifeRules::HealthAfterGain(State.Health.Value, State.MaxHealth, Gain);
     const bool bRestore = Health > State.Health.Value;
-    const bool bTrigger = Killer.HasTalents() && Kill.Key.IsValid();
+    const bool bTrigger = Kill.Key.IsValid() && Killer.ListensFor(GAS_EVENT_KILL);
     if (!bRestore && !bTrigger) return;
     State.Health.Value = Health;
     FMythicTriggerParty From;
@@ -1454,8 +1499,8 @@ void FCombat::HitPlayer(FMassEntityManager &Manager, AActor &Target, const FAtta
 void FCombat::CommitHit(FMassEntityManager &Manager, FCombatant *Body, FCombatant *Target, AActor *Other,
         const FAttack *Attack, const FPulse *Pulse, const FGameplayTagContainer &Intents,
         const MythicCombat::FHitRollKey &Key, bool bLethal) {
-    const bool bDelivered = Body && Body->HasTalents();
-    const bool bReceived = Target && Target->HasTalents();
+    const bool bDelivered = Body && (Body->ListensFor(GAS_EVENT_DMG_DELIVERED) || (bLethal && Body->ListensFor(GAS_EVENT_KILL)));
+    const bool bReceived = Target && (Target->ListensFor(GAS_EVENT_DMG_RECEIVED) || (bLethal && Target->ListensFor(GAS_EVENT_DEATH_POST)));
     FMythicTriggerParty Attacker, Victim;
     if (bDelivered || bReceived) {
         if (Body) Body->Describe(Attacker);

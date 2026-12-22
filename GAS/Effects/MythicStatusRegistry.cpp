@@ -15,6 +15,8 @@
 #include "Engine/GameInstance.h"
 #include "UObject/UnrealType.h"
 #include "Engine/StreamableManager.h"
+#include "NiagaraSystem.h"
+#include "GAS/Feedback/MythicFXChannelSubsystem.h"
 #include "Engine/World.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameplayEffect.h"
@@ -53,18 +55,21 @@ namespace {
 const FActiveGameplayEffect *FindActiveStatusStack(const UAbilitySystemComponent &TargetASC,
                                                   const UMythicStatusEffectDefinition *Definition,
                                                   const UGameplayEffect &EffectCDO,
-                                                  const UAbilitySystemComponent *SourceASC,
-                                                  const MythicMassCombat::FAttack *MassSource) {
+                                                  const FMythicGameplayEffectContext &Application) {
     const EGameplayEffectStackingType StackingType = EffectCDO.GetStackingType();
     if (StackingType == EGameplayEffectStackingType::None) {
         return nullptr;
     }
 
-    if (MassSource && StackingType == EGameplayEffectStackingType::AggregateBySource
+    const auto *SourceASC = Application.GetOriginalInstigatorAbilitySystemComponent();
+    const auto *LocalSource = Application.GetOriginalInstigator();
+    if (!SourceASC && StackingType == EGameplayEffectStackingType::AggregateBySource
         && EffectCDO.DurationPolicy == EGameplayEffectDurationType::HasDuration
         && EffectCDO.GetStackExpirationPolicy() == EGameplayEffectStackingExpirationPolicy::ClearEntireStack) {
         const auto *Target = Cast<UMythicAbilitySystemComponent>(&TargetASC);
-        if (Target && !Target->IsConditionTransitionActive()) return Target->FindSourceStatus(*Definition, MassSource->Id);
+        if (Target && !Target->IsConditionTransitionActive()) {
+            return Target->FindSourceStatus(*Definition, Application.StatusSource, LocalSource);
+        }
     }
 
     for (const FActiveGameplayEffect &Effect : &TargetASC.GetActiveGameplayEffects()) {
@@ -73,9 +78,10 @@ const FActiveGameplayEffect *FindActiveStatusStack(const UAbilitySystemComponent
         }
         if (StackingType != EGameplayEffectStackingType::AggregateBySource) return &Effect;
         const auto &Context = Effect.Spec.GetEffectContext();
-        if (MassSource) {
+        if (!SourceASC) {
             const auto *Applied = FMythicGameplayEffectContext::ExtractEffectContext(Context);
-            if (Applied && Applied->StatusSource == MassSource->Id) return &Effect;
+            if (!Applied || Applied->StatusSource != Application.StatusSource) continue;
+            if (Application.StatusSource.IsValid() || (LocalSource && Applied->GetOriginalInstigator() == LocalSource)) return &Effect;
         } else {
             if (const auto *World = TargetASC.GetWorld()) UMythicStatusRegistry::RefreshSource(Effect.Spec, *World);
             if (Context.GetOriginalInstigatorAbilitySystemComponent() == SourceASC) return &Effect;
@@ -92,9 +98,9 @@ void UMythicStatusRegistry::Initialize(
 }
 
 void UMythicStatusRegistry::Deinitialize() {
-    if (StatusIconResidency.IsValid()) {
-        StatusIconResidency->CancelHandle();
-        StatusIconResidency.Reset();
+    if (StatusPresentation.IsValid()) {
+        StatusPresentation->CancelHandle();
+        StatusPresentation.Reset();
     }
     SurvivalEffects.Reset();
     StatusByType.Reset();
@@ -225,10 +231,10 @@ void UMythicStatusRegistry::BuildIndex() {
         return;
     }
 
-    TArray<FSoftObjectPath> IconPaths;
+    TArray<FSoftObjectPath> PresentationPaths;
     StatusByType.Reserve(Library->Statuses.Num());
     OnHit.Reserve(Library->Statuses.Num());
-    IconPaths.Reserve(Library->Statuses.Num());
+    PresentationPaths.Reserve(Library->Statuses.Num());
     for (UMythicStatusEffectDefinition *Definition : Library->Statuses) {
         if (!Definition) {
             continue;
@@ -267,16 +273,35 @@ void UMythicStatusRegistry::BuildIndex() {
         if (Effect && CanPayDirectly(*Effect)) DirectPulses.Add(FObjectKey(Effect));
         const FSoftObjectPath IconPath = Definition->Icon.ToSoftObjectPath();
         if (IconPath.IsValid()) {
-            IconPaths.AddUnique(IconPath);
+            PresentationPaths.AddUnique(IconPath);
         }
     }
 
-    if (!IconPaths.IsEmpty()) {
-        StatusIconResidency =
+    if (const auto *World = GetWorld(); World && World->IsNetMode(NM_DedicatedServer)) return;
+    for (const auto &Pair : Library->Bursts) {
+        const auto &Burst = Pair.Value;
+        for (const auto &Path : {Burst.Particles.ToSoftObjectPath(), Burst.Sound.ToSoftObjectPath(),
+                Burst.Shake.ToSoftObjectPath(), Burst.Rumble.ToSoftObjectPath()}) {
+            if (Path.IsValid()) PresentationPaths.AddUnique(Path);
+        }
+    }
+    if (!PresentationPaths.IsEmpty()) {
+        FStreamableDelegateWithHandle Ready;
+#if WITH_EDITOR
+        // Editor builds otherwise compile deferred Niagara scripts on the first hit.
+        Ready.BindLambda([](TSharedPtr<FStreamableHandle> Handle) {
+            Handle->ForEachLoadedAsset([](UObject *Asset) {
+                if (auto *System = Cast<UNiagaraSystem>(Asset); System && System->NeedsRequestCompile()) {
+                    System->RequestCompile(false);
+                }
+            });
+        });
+#endif
+        StatusPresentation =
             UAssetManager::GetStreamableManager().RequestAsyncLoad(
-                MoveTemp(IconPaths), FStreamableDelegateWithHandle(),
+                MoveTemp(PresentationPaths), MoveTemp(Ready),
                 FStreamableManager::DefaultAsyncLoadPriority, false, false,
-                TEXT("Mythic canonical status UI icons"));
+                TEXT("Mythic status icons and bursts"));
     }
 }
 
@@ -301,6 +326,17 @@ TArray<UMythicStatusEffectDefinition *> UMythicStatusRegistry::GetAllStatuses() 
         }
     }
     return Out;
+}
+
+void UMythicStatusRegistry::VisitStatusEvents(const UMythicStatusEffectDefinition &Status, const FMythicStatusReaction *Reaction,
+        TFunctionRef<void(FGameplayTag, FGameplayTag, float)> Emit) {
+    if (Reaction) {
+        if (Reaction->ReactionEventTag.IsValid() || Reaction->ReactionCueTag.IsValid()) {
+            Emit(Reaction->ReactionEventTag, Reaction->ReactionCueTag, 0.f);
+        }
+        if (Reaction->bSuppressStatusApplication) return;
+    }
+    Emit(TAG_Event_ApplyStatus, Status.OnsetCueTag, 1.f);
 }
 
 void UMythicStatusRegistry::PlayStatusCue(UAbilitySystemComponent *TargetASC, const FGameplayTag &CueTag) {
@@ -560,37 +596,9 @@ float UMythicStatusRegistry::ResolveStackedControlMagnitude(
                         GetDefault<UMythicCombatSettings>()->MaxControlReduction);
 }
 
-UAbilitySystemComponent *UMythicStatusRegistry::ResolveStatusEffectSourceASC(AActor *Instigator,
-                                                                             UAbilitySystemComponent *TargetASC) {
-    if (UAbilitySystemComponent *InstigatorASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Instigator)) {
-        return InstigatorASC;
-    }
-
-    if (Instigator) {
-        // AggregateBySource keys stacks by ASC, not EffectCauser or SourceObject. Giving each ASC-less authored hazard
-        // a transient identity component is therefore the only way to keep two fires/traps from sharing rolls, caps,
-        // and tick attribution without inventing string IDs or duplicating GameplayEffect classes. It is server-only:
-        // the physical actor and exact status definition remain the replicated/presentation identities.
-        if (!Instigator->HasAuthority()) {
-            return nullptr;
-        }
-
-        static const FName StatusSourceASCName(TEXT("MythicStatusSourceASC"));
-        UAbilitySystemComponent *StatusSourceASC = NewObject<UAbilitySystemComponent>(
-            Instigator, StatusSourceASCName, RF_Transient);
-        if (!StatusSourceASC) {
-            return nullptr;
-        }
-        StatusSourceASC->SetIsReplicated(false);
-        Instigator->AddInstanceComponent(StatusSourceASC);
-        StatusSourceASC->RegisterComponent();
-        StatusSourceASC->InitAbilityActorInfo(Instigator, Instigator);
-        return StatusSourceASC;
-    }
-
-    const UWorld *World = TargetASC ? TargetASC->GetWorld() : nullptr;
-    AGameStateBase *GameState = World ? World->GetGameState() : nullptr;
-    return UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(GameState);
+UAbilitySystemComponent *UMythicStatusRegistry::ResolveStatusEffectSourceASC(AActor *Instigator, UAbilitySystemComponent *TargetASC) {
+    if (!Instigator && TargetASC && TargetASC->GetWorld()) Instigator = TargetASC->GetWorld()->GetGameState();
+    return Instigator ? UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Instigator) : nullptr;
 }
 
 bool UMythicStatusRegistry::PrepareStatusPeriod(FGameplayEffectSpec &Spec, UAbilitySystemComponent &Target, float &Period) {
@@ -791,17 +799,14 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
             : FMythicHarmScope::Allows(SourceContext, StatusSourceActor, TargetASC->GetAvatarActor());
         if (!bAllowed) return false;
     }
-    UAbilitySystemComponent *SourceASC = MassSource ? nullptr : ResolveStatusEffectSourceASC(StatusSourceActor, TargetASC);
-    if (!SourceASC && !MassSource) return false;
-
-    const bool bUsesActorlessWorldSource = !StatusSourceActor && !MassSource;
+    auto *TargetWorld = TargetASC->GetWorld();
+    if (StatusSourceActor && (!StatusSourceActor->HasAuthority() || StatusSourceActor->GetWorld() != TargetWorld)) return false;
+    auto *SourceASC = MassSource ? nullptr : ResolveStatusEffectSourceASC(StatusSourceActor, TargetASC);
     AActor *ContextInstigator = StatusSourceActor;
-    if (bUsesActorlessWorldSource) {
-        ContextInstigator = SourceASC->GetOwnerActor();
-        if (!ContextInstigator) {
-            const UWorld *World = TargetASC->GetWorld();
-            ContextInstigator = World ? World->GetGameState() : nullptr;
-        }
+    if (!StatusSourceActor && !MassSource) {
+        ContextInstigator = SourceASC ? SourceASC->GetOwnerActor() : nullptr;
+        if (!ContextInstigator && TargetWorld) ContextInstigator = TargetWorld->GetGameState();
+        if (!ContextInstigator) return false;
     }
     AActor *ContextCauser = Causer ? Causer : Instigator;
 
@@ -830,16 +835,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         Mythic->SourceRolls = MythicCombat::ReserveHit(StatusSourceActor, TargetASC->GetAvatarActor());
     }
     Context.AddInstigator(ContextInstigator, ContextCauser);
-    if (Context.GetOriginalInstigatorAbilitySystemComponent() != SourceASC) {
-        if (FMythicGameplayEffectContext *MythicContext =
-                FMythicGameplayEffectContext::ExtractEffectContext(Context)) {
-            MythicContext->SetInstigatorAbilitySystemComponentForStacking(SourceASC);
-        }
-    }
-    if (Context.GetOriginalInstigatorAbilitySystemComponent() != SourceASC) {
-        UE_LOG(Myth, Error, TEXT("StatusRegistry: failed to retain source ASC for %s"), *Definition->GetName());
-        return false;
-    }
+    Mythic->SetInstigatorAbilitySystemComponentForStacking(SourceASC);
     Context.AddSourceObject(Definition);
 
     // Burn/Bleed/etc booleans describe proc intent on the hit that built the status. A fresh periodic context must
@@ -862,7 +858,8 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
                *Definition->GetName(), *EffectCDO->GetName());
         return false;
     }
-    const FActiveGameplayEffect *ExistingStack = FindActiveStatusStack(*TargetASC, Definition, *EffectCDO, SourceASC, MassSource);
+    const FActiveGameplayEffect *ExistingStack = FindActiveStatusStack(*TargetASC, Definition, *EffectCDO, *Mythic);
+    const auto PreviousHandle = ExistingStack ? ExistingStack->Handle : FActiveGameplayEffectHandle{};
     const FGameplayEffectSpec *PreviousSpec = ExistingStack ? &ExistingStack->Spec : nullptr;
     const bool bRefreshedExposureLevel = bExposure && PreviousSpec && EffectCDO->GetStackLimitCount() > 0
         && PreviousSpec->GetStackCount() >= EffectCDO->GetStackLimitCount() && PreviousSpec->GetLevel() != ExposureLevel;
@@ -879,10 +876,10 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     auto *StatusTarget = Cast<UMythicAbilitySystemComponent>(TargetASC);
     FActiveGameplayEffectHandle Replaced;
     double NextPulse = Period;
-    // GAS requires a non-null source component to merge stacks. For a Mass source, replace only its own group.
-    if (MassSource && ExistingStack && EffectCDO->GetStackingType() == EGameplayEffectStackingType::AggregateBySource) {
+    // GAS cannot merge a stack without a source component. Replace just this source's group.
+    if (!SourceASC && ExistingStack && EffectCDO->GetStackingType() == EGameplayEffectStackingType::AggregateBySource) {
         using namespace UE::MassAbilities;
-        Replaced = ExistingStack->Handle;
+        Replaced = PreviousHandle;
         const auto Policy = MythicEffectTranslation::LifetimeOf(*EffectCDO);
         const int32 Count = PreviousSpec->GetStackCount();
         const bool bFull = Policy.Limit > 0 && Count >= Policy.Limit;
@@ -914,18 +911,35 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         if (!Defense->TryAdmitHardCrowdControl(Definition->StatusType,Instigator,Causer)) return false;
     }
     const auto *SelectedReaction = Definition->SelectReaction(TargetASC->GetOwnedGameplayTags());
-    const auto RunReaction=[&]() {
-        if (!SelectedReaction) return;
-        const auto& Reaction=*SelectedReaction;
-        if (Reaction.bConsumeExistingStatus) TargetASC->RemoveActiveEffectsWithGrantedTags(Reaction.RequiredTargetTag.GetSingleTagContainer());
-        if (Reaction.ReactionEventTag.IsValid()) {
-            FGameplayEventData Event; Event.EventTag=Reaction.ReactionEventTag; Event.Instigator=Instigator; Event.Target=TargetASC->GetAvatarActor(); Event.OptionalObject=Definition; Event.ContextHandle=Context;
-            TargetASC->HandleGameplayEvent(Event.EventTag,&Event);
+    auto *Recipient = TargetASC->GetAvatarActor();
+    const auto NotifyTarget = [&] {
+        if (SelectedReaction && SelectedReaction->bConsumeExistingStatus) {
+            TargetASC->RemoveActiveEffectsWithGrantedTags(SelectedReaction->RequiredTargetTag.GetSingleTagContainer());
         }
-        PlayStatusCue(TargetASC,Reaction.ReactionCueTag);
+        VisitStatusEvents(*Definition, SelectedReaction, [&](FGameplayTag Tag, FGameplayTag Cue, float Magnitude) {
+            if (!IsValid(Recipient) || TargetASC->GetAvatarActor() != Recipient) return;
+            auto *World = Recipient->GetWorld();
+            const auto Position = Recipient->GetActorLocation();
+            const auto Id = Cue.IsValid() ? MythicCombat::FIncidents::Identify(*Recipient) : FMythicEntityId{};
+            if (Tag.IsValid()) {
+                FGameplayEventData Event;
+                Event.EventTag = Tag;
+                Event.Instigator = Instigator;
+                Event.Target = Recipient;
+                Event.EventMagnitude = Magnitude;
+                Event.OptionalObject = Definition;
+                Event.ContextHandle = Context;
+                Event.InstigatorTags.AddTag(Definition->StatusType);
+                TargetASC->HandleGameplayEvent(Tag, &Event);
+            }
+            if (World && Cue.IsValid()) UMythicFXChannelSubsystem::SendBurst(*World, Cue, Position, Id, Mythic->StatusSource);
+        });
     };
-    if (SelectedReaction && SelectedReaction->bSuppressStatusApplication) { RunReaction(); return true; }
-    if (StatusTarget) StatusTarget->OnStatusGroupWillApply.Broadcast(Definition, SourceASC);
+    if (SelectedReaction && SelectedReaction->bSuppressStatusApplication) {
+        NotifyTarget();
+        return true;
+    }
+    if (StatusTarget && PreviousHandle.IsValid()) StatusTarget->OnStatusGroupWillRefresh.Broadcast(PreviousHandle);
     const FActiveGameplayEffectHandle AppliedHandle = !SourceASC || SourceASC == TargetASC
                                                           ? TargetASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get())
                                                           : SourceASC->ApplyGameplayEffectSpecToTarget(*Spec.Data.Get(), TargetASC);
@@ -942,11 +956,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     }
     if (Replaced.IsValid() && Replaced != AppliedHandle) TargetASC->RemoveActiveGameplayEffect(Replaced);
     if (StatusTarget) StatusTarget->TrackStatusPulse(AppliedHandle, Period, NextPulse);
-    RunReaction();
-    FGameplayEventData ApplyEvent; ApplyEvent.EventTag=TAG_Event_ApplyStatus; ApplyEvent.Instigator=Instigator;
-    ApplyEvent.Target=TargetASC->GetAvatarActor(); ApplyEvent.EventMagnitude=1; ApplyEvent.OptionalObject=Definition; ApplyEvent.ContextHandle=Context;
-    TargetASC->HandleGameplayEvent(ApplyEvent.EventTag,&ApplyEvent);
-    PlayStatusCue(TargetASC, Definition->OnsetCueTag);
+    NotifyTarget();
     TeachStatusIfNew(TargetASC, Definition);
     return true;
 }

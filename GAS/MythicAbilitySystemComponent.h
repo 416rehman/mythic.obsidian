@@ -34,7 +34,7 @@ struct FMythicMovementStart {
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicMovementStarted, const FMythicMovementStart &);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicAbilityMovement, UObject *, const FVector&);
-DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicStatusGroupWillApply, const UMythicStatusEffectDefinition*, const UAbilitySystemComponent*);
+DECLARE_MULTICAST_DELEGATE_OneParam(FMythicStatusGroupWillRefresh, FActiveGameplayEffectHandle);
 
 UCLASS(BlueprintType, Blueprintable)
 class MYTHIC_API UMythicAbilitySystemComponent : public UAbilitySystemComponent {
@@ -62,18 +62,19 @@ public:
     FMythicOwnedShieldRemoved OnOwnedShieldRemoved;
     FMythicMovementStarted OnAbilityMovementStarted;
     FMythicAbilityMovement OnAbilityMovementEnded;
-    /** Invalidates exact status reservations before canonical applications can invoke GAS callbacks. */
-    FMythicStatusGroupWillApply OnStatusGroupWillApply;
+    /** Fired before a refresh can run callbacks, even when the group is already full. */
+    FMythicStatusGroupWillRefresh OnStatusGroupWillRefresh;
     bool HasDueCondition(double Now) const {
         return (VitalDeadlineHandle && VitalDeadline <= Now) || HasDueStatus(Now);
     }
     void SettleDueCondition();
-    float ReadStatusRemaining(const FActiveGameplayEffect &Effect, float GameTime) const;
+    float ReadStatusRemaining(const FActiveGameplayEffect &Effect, float GameTime, uint64 *Order = nullptr) const;
     bool IsStatusPulseDue() const;
     bool ExecuteDueStatusPulses();
     void TrackStatusPulse(FActiveGameplayEffectHandle Handle, double Period, double FirstDelay, bool bExpiresNow = false);
     bool CaptureStatusPhase(FActiveGameplayEffectHandle Handle, double Now, FMythicStatusSpill &Group, uint64 *Order = nullptr) const;
-    const FActiveGameplayEffect *FindSourceStatus(const UMythicStatusEffectDefinition &Definition, const FMythicEntityId &Source) const;
+    const FActiveGameplayEffect *FindSourceStatus(const UMythicStatusEffectDefinition &Definition,
+        const FMythicEntityId &Source, const AActor *LocalSource = nullptr) const;
     /** Local projection invalidation after avatar, grant/removal or input suppression changes. No replicated loadout. */
     FSimpleMulticastDelegate OnAbilityProjectionChanged;
     bool CanAcceptAbilityInput() const;
