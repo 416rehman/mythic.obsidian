@@ -2,6 +2,7 @@
 
 #include "AbilitySystemComponent.h"
 #include "GAS/Effects/MythicVitalEffect.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
 #include "Engine/World.h"
 #include "UObject/Package.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -111,7 +112,10 @@ void UMythicGA_Rune::Attach(UMythicAbilitySystemComponent &System, UMythicRuneDe
         Skills = Owner->FindComponentByClass<UMythicSkillComponent>();
         if (Skills.IsValid()) WatchCooldown(Skills->GetSourceCooldown(FSoftObjectPath(Definition)));
     }
-    if (bRuneBound) OnRuneActivated();
+    if (bRuneBound) {
+        OnRuneActivated();
+        CatchUpOnStop();
+    }
 }
 
 void UMythicGA_Rune::Detach() {
@@ -335,6 +339,12 @@ void UMythicGA_Rune::BindAvatar(AActor *Avatar) {
     }
     BoundCharacter = Character;
     BoundLife = Life;
+    if (bRuneBound) CatchUpOnStop();
+}
+
+void UMythicGA_Rune::CatchUpOnStop() {
+    const auto *Life = BoundLife.Get();
+    if (Life && MovementGraceHandle.IsValid() && Life->GetSecondsStill() > 0.f) HandleMovementGrace(EMythicMovementGrace::Began);
 }
 
 void UMythicGA_Rune::UnbindAvatar() {
@@ -526,49 +536,49 @@ float UMythicGA_Rune::ImpactDropMetres(float ImpactSpeed) const {
 }
 
 bool UMythicGA_Rune::SetRuneBonus(TSubclassOf<UGameplayEffect> Bonus, float Magnitude, float DurationSeconds) {
-    if (!bRuneBound || !IsRuneAuthority() || !Bonus || !FMath::IsFinite(Magnitude) || !FMath::IsFinite(DurationSeconds)
-        || (DurationSeconds <= 0.f && DurationSeconds != FGameplayEffectConstants::INFINITE_DURATION)) return false;
-    const auto *Effect = Bonus.GetDefaultObject();
-    if (Effect->DurationPolicy == EGameplayEffectDurationType::Instant
-        || Effect->GetStackingType() != EGameplayEffectStackingType::None) return false;
     auto *System = WearerSystem.Get();
-    if (!System) return false;
-
+    if (!bRuneBound || !IsRuneAuthority() || !Bonus || !System) return false;
+    const auto Clock = FMythicVitalSchedule::ForPlayer(*System);
+    if (!Clock) return false;
+    TOptional<FMythicHeldEffect> Effect;
+    // Another socket can hold the same effect, and clearing this one must leave it alone.
+    if (const auto &Asset = *Bonus.GetDefaultObject(); Asset.GetStackingType() == EGameplayEffectStackingType::None) {
+        Effect = FMythicHeldEffect::Bind(Asset, Definition->EffectLevel, [&](FGameplayTag Tag) {
+            return Tag == GAS_SETBYCALLER_GENERIC ? &Magnitude : Tag == GAS_SETBYCALLER_DURATION ? &DurationSeconds : nullptr;
+        });
+    }
+    if (!Effect) {
+        UE_LOG(Myth, Warning, TEXT("%s cannot hold %s with magnitude %g for %g seconds. Validate the rune's Blueprint for the cause."),
+            *GetName(), *Bonus->GetName(), Magnitude, DurationSeconds);
+        return false;
+    }
     if (const auto *Handle = HeldBonuses.Find(Bonus)) {
         if (!Handle->IsValid()) return false;
-        const auto *Current = System->GetActiveGameplayEffect(*Handle);
-        if (Current && Current->Spec.GetDuration() == FGameplayEffectConstants::INFINITE_DURATION
-            && DurationSeconds == FGameplayEffectConstants::INFINITE_DURATION
-            && Current->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, false) == Magnitude) return true;
+        if (Clock->Matches(*Handle, *Effect)) return true;
     }
-
-    const auto Spec = System->MakeOutgoingSpec(Bonus, Definition->EffectLevel, RuneContext());
-    if (!Spec.IsValid()) return false;
-    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Magnitude);
-    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_DURATION, DurationSeconds);
+    Effect->Context = RuneContext();
     ClearRuneBonus(Bonus);
     if (!bRuneBound || HeldBonuses.Contains(Bonus)) return false;
 
     // Granting tags can synchronously clear the bonus or take the rune out of its socket.
     HeldBonuses.Add(Bonus);
-    const auto Applied = System->ApplyGameplayEffectSpecToSelf(*Spec.Data);
+    auto Held = Clock->Hold(*System, *Effect);
     auto *Slot = HeldBonuses.Find(Bonus);
     if (!Slot || Slot->IsValid()) {
-        if (Applied.IsValid()) System->RemoveActiveGameplayEffect(Applied);
+        FMythicVitalSchedule::Drop(GetWorld(), Held);
         return false;
     }
-    if (!Applied.IsValid()) {
+    if (!Held.IsValid()) {
         HeldBonuses.Remove(Bonus);
         return false;
     }
-    *Slot = Applied;
+    *Slot = Held;
     return true;
 }
 
 void UMythicGA_Rune::ClearRuneBonus(TSubclassOf<UGameplayEffect> Bonus) {
-    FActiveGameplayEffectHandle Handle;
-    if (!HeldBonuses.RemoveAndCopyValue(Bonus, Handle) || !Handle.IsValid()) return;
-    if (auto *System = WearerSystem.Get()) System->RemoveActiveGameplayEffect(Handle);
+    UE::MassAbilities::FEffectHandle Handle;
+    if (HeldBonuses.RemoveAndCopyValue(Bonus, Handle)) FMythicVitalSchedule::Drop(GetWorld(), Handle);
 }
 
 void UMythicGA_Rune::SetRuneHudState(EMythicRuneHudState State, float DurationSeconds, int32 Stacks) {

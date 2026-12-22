@@ -7,6 +7,7 @@
 #include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
@@ -32,29 +33,23 @@ TSharedPtr<const FMythicCombatStats> UMythicAbilitySystemComponent::PlayerStats(
 }
 
 void UMythicAbilitySystemComponent::SetPlayerStats(FMythicPlayerValuesFragment *Values) {
+    if (const auto Leaving = BoundStats.Pin()) Leaving->Modifiers.Reset();
     BoundStats.Reset();
-    if (!Values) {
-        DropSurvivalEffects();
-        return;
+    if (Values) {
+        Values->CombatStats = BuildCombatStats(*this);
+        BoundStats = Values->CombatStats;
+        FMythicVitalSchedule::Resume(*this);
+    } else {
+        FMythicVitalSchedule::Pause(*this);
     }
-
-    const auto Previous = Values->CombatStats;
-    Values->CombatStats = BuildCombatStats(*this);
-    BoundStats = Values->CombatStats;
-    if (!Previous || Previous->Modifiers.IsEmpty()) return;
-    // Effects belong to the character's record, so they outlast a new binding of its stats.
-    TArray<FGameplayAttribute> Changed;
-    for (const auto &Mod : Previous->Modifiers) Changed.AddUnique(Mod.Attribute);
-    Values->CombatStats->Modifiers = MoveTemp(Previous->Modifiers);
-    for (const auto &Attribute : Changed) RefreshStat(Attribute);
 }
 
 void UMythicAbilitySystemComponent::SetEffectModifiers(UE::MassAbilities::FEffectHandle Source, const UGameplayEffect &Effect,
-        float Level, int32 Stacks) {
+        TConstArrayView<float> Amounts, int32 Stacks) {
     if (Effect.Modifiers.IsEmpty()) return;
     const auto Stats = BoundStats.Pin();
     // A player can leave Mass before their effects end. The number still has to drop back.
-    if (Stats && !Stats->SetModifiers(Source, Effect, Level, Stacks)) return;
+    if (Stats && !Stats->SetModifiers(Source, Effect, Amounts, Stacks)) return;
     TArray<FGameplayAttribute, TInlineAllocator<4>> Changed;
     for (const auto &Mod : Effect.Modifiers) Changed.AddUnique(Mod.Attribute);
     for (const auto &Attribute : Changed) RefreshStat(Attribute);
@@ -145,11 +140,11 @@ void UMythicAbilitySystemComponent::StopVitalRates(const UMythicLifeComponent &O
     if (VitalOwner.Get() != &Owner) return;
     ClearOwnedShields();
     auto *Bound = VitalOwner.Get();
-    BoundStats.Reset();
     for (UAttributeSet *Base : GetSpawnedAttributes()) {
         if (auto *Set = Cast<UMythicAttributeSet>(Base)) Set->VitalOwner.Reset();
     }
     VitalOwner.Reset();
+    SetPlayerStats(nullptr);
     if (auto *Needs = PlayerSurvival.Get()) {
         PlayerSurvival.Reset();
         Needs->StopRates();

@@ -864,25 +864,24 @@ void UMythicEntityPresentationComponent::AuthorityRefreshPublicStatuses() {
     bool bChanged = false;
     const double ServerNow = GetAuthoritativeServerTimeSeconds(GetWorld());
     if (!Selected.IsEmpty()) {
-        const auto At = FTimespan::FromSeconds(UMythicClockSubsystem::Now(*GetWorld()));
         const float WorldNow = GetWorld()->GetTimeSeconds();
         const auto *Clocked = Cast<UMythicAbilitySystemComponent>(AbilitySystem);
-        const auto Include = [&](const FGameplayEffectSpec &Spec, double Remaining) {
+        const auto Include = [&](const UGameplayEffect &Effect, const FGameplayTagContainer *Extra, int32 Stacks, double Remaining) {
             for (auto &Row : Selected) {
                 const auto Tag = Row.Definition->GrantedStateTag;
-                if (!Spec.Def->GetGrantedTags().HasTag(Tag) && !Spec.DynamicGrantedTags.HasTag(Tag)) continue;
+                if (!Effect.GetGrantedTags().HasTag(Tag) && !(Extra && Extra->HasTag(Tag))) continue;
                 if (FMath::IsFinite(Remaining) && Remaining > Row.Remaining) Row.Remaining = Remaining;
-                Row.Stacks = FMath::Max(Row.Stacks, Spec.GetStackCount());
+                Row.Stacks = FMath::Max(Row.Stacks, Stacks);
             }
         };
         if (const auto Native = FMythicVitalSchedule::ForStatus(*AbilitySystem)) {
-            Native->VisitStatuses(*AbilitySystem, [&](const FMythicTimedStatus &Status) {
-                if (!Status.bInhibited) Include(*Status.Spec.Data, Status.Remaining(At));
+            Native->VisitEffects(*AbilitySystem, [&](const FMythicPlayerEffect &Effect) {
+                Include(*Effect.Definition, nullptr, Effect.Stacks, Effect.Remaining);
             });
         }
         for (const FActiveGameplayEffect &Effect : &AbilitySystem->GetActiveGameplayEffects()) {
             if (Effect.bIsInhibited || Effect.IsPendingRemove || !Effect.Spec.Def) continue;
-            Include(Effect.Spec, Clocked ? Clocked->ReadStatusRemaining(Effect, WorldNow) : Effect.GetTimeRemaining(WorldNow));
+            Include(*Effect.Spec.Def, &Effect.Spec.DynamicGrantedTags, Effect.Spec.GetStackCount(), Clocked ? Clocked->ReadStatusRemaining(Effect, WorldNow) : Effect.GetTimeRemaining(WorldNow));
         }
     }
 

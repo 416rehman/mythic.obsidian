@@ -6,6 +6,8 @@
 #include "AbilitySystemGlobals.h"
 #include "AbilitySystemComponent.h"
 #include "GAS/Effects/MythicVitalEffect.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
+#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -22,6 +24,7 @@ TSet<const UMythicItemInstance*> FrozenMutationItems;
 struct FConsumableApplication {
     const FConsumableEffectEntry &Entry;
     TOptional<FMythicVitalEffect> Grant;
+    TOptional<FMythicHeldEffect> Buff;
     FGameplayEffectSpecHandle Spec;
 
     explicit FConsumableApplication(const FConsumableEffectEntry &InEntry) : Entry(InEntry) {}
@@ -29,11 +32,18 @@ struct FConsumableApplication {
     bool Prepare(UAbilitySystemComponent &System, const UConsumableEffectFragment &Source) {
         const auto *Definition = Entry.GameplayEffectClass.GetDefaultObject();
         if (!Definition) return false;
-        Grant = FMythicVitalEffect::Bind(*Definition, Entry.EffectLevel,
-            [&](FGameplayTag Tag) { return Entry.FindMagnitude(Tag, Source.GetRolls()); });
+        const auto Supplied = [&](FGameplayTag Tag) { return Entry.FindMagnitude(Tag, Source.GetRolls()); };
+        Grant = FMythicVitalEffect::Bind(*Definition, Entry.EffectLevel, Supplied);
         if (Grant) return true;
         auto Context = System.MakeEffectContext();
         Context.AddSourceObject(&Source);
+        // The item is gone once used, so nothing could end an effect without a duration.
+        Buff = FMythicHeldEffect::Bind(*Definition, Entry.EffectLevel, Supplied);
+        if (Buff && !Buff->Duration.IsZero()) {
+            Buff->Context = Context;
+            return true;
+        }
+        Buff.Reset();
         return PrepareSpec(System, Source, Context);
     }
 
@@ -43,6 +53,7 @@ struct FConsumableApplication {
             return Amount > 0.f && Needs.Adjust(Now, {Amount}, After) && After.Nourishment > Needs.Nourishment.Read(Now);
         };
         if (Grant) return Fits(Grant->Food());
+        if (Buff) return false;
         const auto &Effect = *Spec.Data;
         if (Effect.Def->DurationPolicy != EGameplayEffectDurationType::Instant) return false;
         for (const auto &Mod : Effect.Def->Modifiers) {
@@ -55,6 +66,11 @@ struct FConsumableApplication {
     }
 
     bool Apply(UAbilitySystemComponent &System, const UConsumableEffectFragment &Source, const FGameplayTagContainer &Before) {
+        if (Buff) {
+            auto *Player = Cast<UMythicAbilitySystemComponent>(&System);
+            const auto Clock = Player ? FMythicVitalSchedule::ForPlayer(*Player) : nullptr;
+            return Clock && Clock->Hold(*Player, *Buff).IsValid();
+        }
         if (Grant) {
             auto Context = System.MakeEffectContext();
             Context.AddSourceObject(&Source);

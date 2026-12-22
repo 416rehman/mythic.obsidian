@@ -1,45 +1,20 @@
-
 #include "MythicCamaraderieComponent.h"
 
 #include "MythicCamaraderieCore.h"
-#include "MythicGE_Camaraderie.h"
 
-#include "Net/UnrealNetwork.h"
 #include "Engine/World.h"
 #include "GameFramework/GameStateBase.h"
-#include "GameFramework/PlayerState.h"
 #include "GameFramework/Pawn.h"
-
-#include "Player/MythicPlayerState.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicAbilitySystemComponent.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicTags_GAS.h"
 #include "GameplayEffect.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "Mythic.h"
+#include "Net/UnrealNetwork.h"
+#include "Player/MythicPlayerState.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicValuesSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
-
-UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Buff_Camaraderie, "Buff.Camaraderie", "Owning player is fighting near allies (co-op proximity synergy buff active)");
-
-
-const FName UMythicGE_Camaraderie::BonusMagnitudeName(TEXT("Camaraderie.Bonus"));
-
-UMythicGE_Camaraderie::UMythicGE_Camaraderie() {
-    DurationPolicy = EGameplayEffectDurationType::Infinite;
-
-    {
-        FGameplayModifierInfo Mod;
-        Mod.Attribute = UMythicAttributeSet_Offense::GetPowerAttribute();
-        Mod.ModifierOp = EGameplayModOp::Additive;
-        FSetByCallerFloat SBC;
-        SBC.DataName = BonusMagnitudeName;
-        Mod.ModifierMagnitude = FGameplayEffectModifierMagnitude(SBC);
-        Modifiers.Add(Mod);
-    }
-
-    GrantedBuffTags.AddTag(TAG_Buff_Camaraderie);
-}
-
 
 UMythicCamaraderieComponent::UMythicCamaraderieComponent() {
     PrimaryComponentTick.bCanEverTick = false;
@@ -53,118 +28,58 @@ void UMythicCamaraderieComponent::GetLifetimeReplicatedProps(TArray<FLifetimePro
 
 void UMythicCamaraderieComponent::BeginPlay() {
     Super::BeginPlay();
-
-    if (!GetOwner() || !GetOwner()->HasAuthority()) {
-        return;
-    }
-    const UMythicValuesSettings *Settings = GetDefault<UMythicValuesSettings>();
-    if (!Settings || !Settings->bCamaraderieEnabled) {
-        return;
-    }
-
-    CamaraderieRadiusSq = FMath::Square(static_cast<double>(FMath::Max(0.0f, Settings->CamaraderieRadius)));
-    MaxAllyStacks = FMath::Max(0, Settings->MaxAllyStacks);
-    PerAllyBonus = FMath::Max(0.0f, Settings->PerAllyBonus);
-
-    ResolvedEffectClass = Settings->CamaraderieEffect.IsNull()
-                              ? UMythicGE_Camaraderie::StaticClass()
-                              : Settings->CamaraderieEffect.LoadSynchronous();
-    if (!ResolvedEffectClass) {
-        ResolvedEffectClass = UMythicGE_Camaraderie::StaticClass();
-    }
-
-    if (const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>()) {
-        SampleCadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(
-            GetWorld(), ClockSettings->PlayerFeedbackCadenceId, TOptional<uint32>(GetTypeHash(GetOwner())),
-            FSimpleDelegate::CreateUObject(this, &UMythicCamaraderieComponent::Sample));
-    }
+    const auto &Settings = UMythicValuesSettings::Get();
+    if (!GetOwner() || !GetOwner()->HasAuthority() || !Settings.bCamaraderieEnabled) return;
+    Effect = Settings.CamaraderieEffect.LoadSynchronous();
+    if (!Effect) return;
+    SampleCadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(
+        GetWorld(), GetDefault<UMythicClockSettings>()->PlayerFeedbackCadenceId, TOptional<uint32>(GetTypeHash(GetOwner())),
+        FSimpleDelegate::CreateUObject(this, &UMythicCamaraderieComponent::Sample));
 }
 
 void UMythicCamaraderieComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     UMythicClockSubsystem::CancelHandle(GetWorld(), SampleCadenceHandle);
-    RemoveBuff();
-    LastAppliedStacks = 0;
-    HandleOwnerASC.Reset();
+    FMythicVitalSchedule::Drop(GetWorld(), Held);
     Super::EndPlay(EndPlayReason);
 }
 
 void UMythicCamaraderieComponent::Sample() {
-    AMythicPlayerState *SelfPS = GetOwner<AMythicPlayerState>();
-    if (!SelfPS || !SelfPS->HasAuthority()) {
-        return;
-    }
-    const APawn *SelfPawn = SelfPS->GetPawn();
-    if (!SelfPawn) {
-        return;
-    }
-    UAbilitySystemComponent *ASC = SelfPS->GetMythicAbilitySystemComponent();
-    if (!ASC) {
-        return;
-    }
+    const auto *Player = GetOwner<AMythicPlayerState>();
+    const auto *Pawn = Player ? Player->GetPawn() : nullptr;
+    auto *System = Player ? Cast<UMythicAbilitySystemComponent>(Player->GetMythicAbilitySystemComponent()) : nullptr;
+    const auto *Game = GetWorld()->GetGameState();
+    if (!Pawn || !System || !Game) return;
 
-    TArray<FVector, TInlineAllocator<8>> AllyLocs;
-    if (const AGameStateBase *GS = GetWorld() ? GetWorld()->GetGameState() : nullptr) {
-        for (const APlayerState *PS : GS->PlayerArray) {
-            if (!PS || PS == SelfPS) {
-                continue;
-            }
-            if (const APawn *Pawn = PS->GetPawn()) {
-                AllyLocs.Add(Pawn->GetActorLocation());
-            }
+    TArray<FVector, TInlineAllocator<8>> Allies;
+    for (const APlayerState *Other : Game->PlayerArray) {
+        const APawn *Ally = Other && Other != Player ? Other->GetPawn() : nullptr;
+        if (Ally) Allies.Add(Ally->GetActorLocation());
+    }
+    const auto &Settings = UMythicValuesSettings::Get();
+    const int32 Near = MythicCamaraderie::CountAlliesInRadius(Pawn->GetActorLocation(), Allies,
+        FMath::Square(static_cast<double>(Settings.CamaraderieRadius)), Settings.MaxAllyStacks);
+    if (Near == SampledAllies) return;
+    SampledAllies = Near;
+
+    FMythicVitalSchedule::Drop(GetWorld(), Held);
+    if (Near > 0) {
+        const float Bonus = MythicCamaraderie::EffectiveBonus(Near, Settings.PerAllyBonus);
+        auto Offer = FMythicHeldEffect::Bind(*Effect.GetDefaultObject(), 1.f,
+            [&](FGameplayTag Tag) { return Tag == GAS_SETBYCALLER_GENERIC ? &Bonus : nullptr; }, true);
+        const auto Clock = Offer ? FMythicVitalSchedule::ForPlayer(*System) : nullptr;
+        if (Clock) {
+            Offer->Context = System->MakeEffectContext();
+            Offer->Context.AddSourceObject(GetOwner());
+            Held = Clock->Hold(*System, *Offer);
+        } else if (!Offer) {
+            UE_LOG(Myth, Warning, TEXT("Camaraderie Effect %s cannot be held by a player. Run Validate Assets on the effect's settings."),
+                *Effect->GetName());
         }
     }
-
-    const int32 Stacks = MythicCamaraderie::CountAlliesInRadius(SelfPawn->GetActorLocation(), AllyLocs, CamaraderieRadiusSq, MaxAllyStacks);
-    const float Bonus = MythicCamaraderie::EffectiveBonus(Stacks, PerAllyBonus);
-    const int32 Desired = (Bonus > 0.0f) ? Stacks : 0;
-
-    UpdateBuff(ASC, Desired, Bonus);
-
-    if (CurrentStacks != Desired) {
-        CurrentStacks = Desired;
-        if (LastBroadcastStacks != CurrentStacks) {
-            LastBroadcastStacks = CurrentStacks;
-            OnCamaraderieChanged.Broadcast(CurrentStacks);
-        }
-    }
-}
-
-void UMythicCamaraderieComponent::UpdateBuff(UAbilitySystemComponent *ASC, int32 DesiredStacks, float EffectiveMagnitude) {
-    if (DesiredStacks == LastAppliedStacks) {
-        return;
-    }
-    if (HandleOwnerASC.Get() != ASC) {
-        ActiveBuffHandle.Invalidate();
-        HandleOwnerASC = ASC;
-    }
-
-    RemoveBuff();
-    if (DesiredStacks > 0 && ASC && ResolvedEffectClass && EffectiveMagnitude > 0.0f) {
-        FGameplayEffectContextHandle Ctx = ASC->MakeEffectContext();
-        Ctx.AddSourceObject(GetOwner());
-        const FGameplayEffectSpecHandle Spec = ASC->MakeOutgoingSpec(ResolvedEffectClass, 1.0f, Ctx);
-        if (Spec.IsValid() && Spec.Data.IsValid()) {
-            Spec.Data->SetSetByCallerMagnitude(UMythicGE_Camaraderie::BonusMagnitudeName, EffectiveMagnitude);
-            ActiveBuffHandle = ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
-            HandleOwnerASC = ASC;
-        }
-    }
-    LastAppliedStacks = DesiredStacks;
-}
-
-void UMythicCamaraderieComponent::RemoveBuff() {
-    if (UAbilitySystemComponent *ASC = HandleOwnerASC.Get()) {
-        if (ActiveBuffHandle.IsValid()) {
-            ASC->RemoveActiveGameplayEffect(ActiveBuffHandle);
-        }
-    }
-    ActiveBuffHandle.Invalidate();
-}
-
-void UMythicCamaraderieComponent::OnRep_Stacks() {
-    if (LastBroadcastStacks == CurrentStacks) {
-        return;
-    }
-    LastBroadcastStacks = CurrentStacks;
+    const int32 Active = Held.IsValid() ? Near : 0;
+    if (CurrentStacks == Active) return;
+    CurrentStacks = Active;
     OnCamaraderieChanged.Broadcast(CurrentStacks);
 }
+
+void UMythicCamaraderieComponent::OnRep_Stacks() { OnCamaraderieChanged.Broadcast(CurrentStacks); }

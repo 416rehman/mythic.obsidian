@@ -395,8 +395,8 @@ protected:
     FMassEntityHandle PlayerValuesEntity;
     FMythicPlayerValuesFragment *FindPlayerValues() const;
     void SetPlayerStats(FMythicPlayerValuesFragment *Values);
-    /** Hunger, thirst and temperature can already be acting on a character who joins Mass. */
-    void ResumeNeeds();
+    /** Put back what the character kept, once its new body is on Mass. */
+    void ResumeEffects();
     bool CommitHealth(float Value, const FGameplayEffectContextHandle &Context = {});
     void PublishHealth(const FMassAbilityResourceSample &Sample, const FGameplayEffectContextHandle &Context = {});
     void NotifyHealth(const FMassAbilityResourceSample &Previous, const FGameplayEffectContextHandle &Context);

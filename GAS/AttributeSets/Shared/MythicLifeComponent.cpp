@@ -1038,9 +1038,9 @@ void UMythicLifeComponent::SetPlayerStats(FMythicPlayerValuesFragment *Values) {
     if (System && System->VitalOwner.Get() == this) System->SetPlayerStats(Values);
 }
 
-void UMythicLifeComponent::ResumeNeeds() {
+void UMythicLifeComponent::ResumeEffects() {
     auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent);
-    if (System && System->VitalOwner.Get() == this && System->bSurvivalBound) System->RefreshSurvivalStates();
+    if (System && System->VitalOwner.Get() == this) FMythicVitalSchedule::Resume(*System);
 }
 
 FMythicStrainSample &UMythicLifeComponent::EditStrain() {
@@ -1557,7 +1557,7 @@ void UMythicLifeComponent::SampleMovement(const FVector &Location, const FVector
     }
 
     SecondsStill += FMath::Max(0.0f, Settings->MovementSampleIntervalSeconds);
-    if (bMovingTagActive && !bStillBeganRaised) {
+    if (!bStillBeganRaised) {
         bStillBeganRaised = true;
         OnMovementGrace.Broadcast(EMythicMovementGrace::Began);
     }

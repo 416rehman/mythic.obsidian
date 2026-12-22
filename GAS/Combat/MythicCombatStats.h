@@ -21,8 +21,9 @@ struct MYTHIC_API FMythicCombatStats {
         bool operator==(const FModifier &) const = default;
     };
 
-    /** Replace every change from one effect. Zero stacks removes them. Returns false when nothing changed. */
-    bool SetModifiers(UE::MassAbilities::FEffectHandle Source, const UGameplayEffect &Effect, float Level, int32 Stacks);
+    /** Replace every change from one effect. Amounts hold one stack of each modifier. Zero stacks removes them.
+     *  Returns false when nothing changed. */
+    bool SetModifiers(UE::MassAbilities::FEffectHandle Source, const UGameplayEffect &Effect, TConstArrayView<float> Amounts, int32 Stacks);
     bool Modifies(const FGameplayAttribute &Attribute) const {
         return Modifiers.ContainsByPredicate([&](const auto &Mod) { return Mod.Attribute == Attribute; });
     }

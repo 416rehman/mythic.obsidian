@@ -1585,7 +1585,7 @@ void UMythicLivingWorldSubsystem::BeginEntityIdentityRestoreBarrier() {
         return;
     }
 
-    ResetVitalEffects();
+    if (VitalSchedule) VitalSchedule.ToSharedRef()->CancelBodies();
     Combat.Reset();
 #if WITH_DEV_AUTOMATION_TESTS
     ResetHusks();

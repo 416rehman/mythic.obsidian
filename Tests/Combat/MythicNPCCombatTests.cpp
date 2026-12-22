@@ -22,6 +22,8 @@
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/EnvironmentController/MythicEnvironmentHazardComponent.h"
+#include "World/Feedback/MythicCamaraderieComponent.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include <limits>
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
@@ -89,6 +91,7 @@
 #include "GAS/Effects/MythicStatusGroupReservation.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicAttributeProvenance.h"
+#include "GAS/MythicEffectProjection.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
@@ -2764,7 +2767,7 @@ bool FMythicPlayerEffectStatsTest::RunTest(const FString &) {
     Mod.ModifierOp = EGameplayModOp::AddBase;
     Mod.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(-Read(Strength) / 2.f));
     const float Hale[] = {Read(Strength), Read(MaxHealth)};
-    auto Held = Schedule->Hold(*ASC, *Frailty);
+    auto Held = Schedule->Hold(*ASC, FMythicHeldEffect(*Frailty));
     TestEqual(TEXT("Strength drops by half"), Read(Strength), Hale[0] / 2.f);
     TestTrue(TEXT("Max Health derived from Strength follows it"), Read(MaxHealth) < Hale[1]);
     FMythicVitalSchedule::Drop(Fixture.World, Held);
@@ -2774,6 +2777,152 @@ bool FMythicPlayerEffectStatsTest::RunTest(const FString &) {
     Fixture.Pawn->GetEntityPresentationComponent_Implementation()->AuthorityDeactivateEmbodiment();
     TestEqual(TEXT("a player who leaves Mass leaves its changes behind"), Read(Power), Before[0]);
     return true;
+}
+
+namespace {
+TSubclassOf<UGameplayEffect> LoadHeldEffect(const TCHAR *Path) {
+    return LoadClass<UGameplayEffect>(nullptr, *FString::Printf(TEXT("/Game/Mythic/GAS/Effects/%s_C"), Path));
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicKeptEffectsTest, "Mythic.GAS.PlayerEffects.KeptAcrossBodies",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicKeptEffectsTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this) || !Fixture.SpawnPlayer()) return false;
+    auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    auto *ASC = Fixture.Player->GetMythicAbilitySystemComponent();
+    const auto Stride = LoadHeldEffect(TEXT("Runes/GE_Rune_WolfsStride.GE_Rune_WolfsStride"));
+    const auto NoRegen = LoadHeldEffect(TEXT("Runes/GE_Rune_RedTithe_NoRegen.GE_Rune_RedTithe_NoRegen"));
+    const auto Planted = LoadHeldEffect(TEXT("Runes/GE_Rune_Planted.GE_Rune_Planted"));
+    const auto Ember = LoadHeldEffect(TEXT("Runes/GE_Rune_Ember.GE_Rune_Ember"));
+    const auto Stamina = LoadHeldEffect(TEXT("Buffs/GE_Buff_StaminaCostReduction.GE_Buff_StaminaCostReduction"));
+    if (!TestTrue(TEXT("the shipped rune effects load"), Clock && Stride && NoRegen && Planted && Ember && Stamina)) return false;
+    Clock->SetPaused(true);
+    const auto &Critical = UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute();
+    const auto &Regen = UMythicAttributeSet_Defense::GetHealthRegenRateAttribute();
+    const auto Read = [&](const FGameplayAttribute &Attribute) { return ASC->GetNumericAttribute(Attribute); };
+    ASC->SetNumericAttributeBase(Regen, 5.f);
+    const float Before = Read(Critical);
+    const float Rested = Read(Regen);
+    constexpr float Gain = .25f;
+
+    auto *Rune = UMythicRuneTestSeamAbility::Equip(ASC);
+    if (!TestTrue(TEXT("a rune bonus is held on Mass"), Rune && Rune->SetRuneBonus(Stride, Gain) && CountHeldEffects(*ASC, Stride) == 1)) return false;
+    TestEqual(TEXT("the engine holds no copy"), CountEngineEffects(*ASC, Stride), 0);
+    TestEqual(TEXT("the stat gains what the rune asked for"), Read(Critical), Before + Gain);
+    TestTrue(TEXT("a larger amount replaces the first"), Rune->SetRuneBonus(Stride, Gain * 2.f) && CountHeldEffects(*ASC, Stride) == 1
+        && Read(Critical) == Before + Gain * 2.f);
+    TestTrue(TEXT("an effect with no set amount applies its own"), Rune->SetRuneBonus(NoRegen) && Read(Regen) == 0.f);
+    TestTrue(TEXT("an effect timed by its caller can also last until cleared"), Rune->SetRuneBonus(Stamina, .1f) && CountHeldEffects(*ASC, Stamina) == 1);
+
+    constexpr float Seconds = 30.f;
+    if (!TestTrue(TEXT("a timed bonus is held on Mass"), Rune->SetRuneBonus(Ember, 0.f, Seconds) && CountHeldEffects(*ASC, Ember) == 1)) return false;
+    auto *Display = Fixture.Pawn->GetEntityPresentationComponent_Implementation();
+    const auto *Badge = Fixture.Game->GetSubsystem<UMythicStatusRegistry>()->GetAllStatuses().FindByPredicate([&](const auto *Status) {
+        return Status && Status->GrantedStateTag.IsValid() && Ember.GetDefaultObject()->GetGrantedTags().HasTag(Status->GrantedStateTag);
+    });
+    if (!TestTrue(TEXT("the bonus has a status badge"), Display && Badge)) return false;
+    Fixture.World->Tick(LEVELTICK_All, 0.f);
+    const auto Shown = Display->GetPublicStatuses();
+    const auto *Item = Shown.FindByPredicate([&](const auto &Row) { return Row.StatusType == (*Badge)->StatusType; });
+    TestTrue(TEXT("the badge counts down the bonus"), Item && (!(*Badge)->bShowRemainingDuration
+        || FMath::IsNearlyEqual(Item->ServerEndTimeSeconds - Fixture.World->GetGameState()->GetServerWorldTimeSeconds(), double(Seconds), .5)));
+
+    // The character is away from Mass between bodies.
+    Display->AuthorityDeactivateEmbodiment();
+    TestEqual(TEXT("bonuses pause with the body"), Read(Critical), Before);
+    TestEqual(TEXT("so does an override"), Read(Regen), 5.f);
+    TestFalse(TEXT("its tags leave too"), ASC->HasAnyMatchingGameplayTags(Stride.GetDefaultObject()->GetGrantedTags()));
+    TestFalse(TEXT("a timed bonus needs a body"), Rune->SetRuneBonus(Ember, 0.f, Seconds));
+    TestTrue(TEXT("a lasting one can start and stop without a body"), Rune->SetRuneBonus(Planted, 10.f));
+    Rune->ClearRuneBonus(NoRegen);
+
+    auto *Next = Fixture.World->SpawnActor<AMythicCharacter_Player>();
+    if (!Next) return false;
+    Fixture.Controller->Possess(Next);
+    TestTrue(TEXT("the next body gets the same bonus"), ASC->GetAvatarActor() == Next && Read(Critical) == Before + Gain * 2.f
+        && CountHeldEffects(*ASC, Stride) == 1);
+    TestEqual(TEXT("one started between bodies applies"), CountHeldEffects(*ASC, Planted), 1);
+    TestTrue(TEXT("one cleared between bodies stays gone"), CountHeldEffects(*ASC, NoRegen) == 0 && Read(Regen) == Rested);
+    TestEqual(TEXT("the timed bonus ended with its body"), CountHeldEffects(*ASC, Ember), 0);
+
+    const double Saved = Clock->GetWorldTime();
+    Clock->Restore(Saved + Seconds * 2., true);
+    if (!Rune->SetRuneBonus(Ember, 0.f, Seconds)) return false;
+    Fixture.Living->VitalEffects()->CancelBodies();
+    TestTrue(TEXT("a restored world ends timed effects and keeps what the character owns"),
+        CountHeldEffects(*ASC, Ember) == 0 && Read(Critical) == Before + Gain * 2.f);
+    Clock->Restore(Saved, true);
+    TestTrue(TEXT("a timed effect starts from the older save's clock"), Rune->SetRuneBonus(Ember, 0.f, Seconds));
+    Clock->Restore(Saved + Seconds + 1.);
+    // World simulation steps due before then take several frames.
+    for (int32 Frame = 0; Frame < 200 && CountHeldEffects(*ASC, Ember); ++Frame) Fixture.World->Tick(LEVELTICK_All, 0.f);
+    TestEqual(TEXT("and still ends"), CountHeldEffects(*ASC, Ember), 0);
+
+    Rune->Detach();
+    TestTrue(TEXT("removing the rune ends every bonus"), Read(Critical) == Before && CountHeldEffects(*ASC, Stride) == 0
+        && CountHeldEffects(*ASC, Planted) == 0 && CountHeldEffects(*ASC, Stamina) == 0);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHeldSourcesTest, "Mythic.GAS.PlayerEffects.HazardsAndAllies",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicHeldSourcesTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this) || !Fixture.SpawnPlayer()) return false;
+    auto *ASC = Fixture.Player->GetMythicAbilitySystemComponent();
+    const auto NoRegen = LoadHeldEffect(TEXT("Runes/GE_Rune_RedTithe_NoRegen.GE_Rune_RedTithe_NoRegen"));
+    const auto Power = LoadHeldEffect(TEXT("Buffs/GE_Buff_Power.GE_Buff_Power"));
+    if (!NoRegen || !Power) return false;
+    const auto &Regen = UMythicAttributeSet_Defense::GetHealthRegenRateAttribute();
+    const auto &Strength = UMythicAttributeSet_Offense::GetPowerAttribute();
+    ASC->SetNumericAttributeBase(Regen, 5.f);
+    const float Rested = ASC->GetNumericAttribute(Regen);
+    TestFalse(TEXT("a hazard has no amount to give a Set By Caller effect"),
+        FMythicHeldEffect::Bind(*Power.GetDefaultObject(), 1.f, [](FGameplayTag) -> const float * { return nullptr; }, true).IsSet());
+
+    auto *Hazard = NewObject<UMythicEnvironmentHazardComponent>(Fixture.Controller);
+    auto &Rule = Hazard->Conditions.AddDefaulted_GetRef();
+    Rule.HazardEffect = NoRegen;
+    Rule.SuppressionTags.Add(GAS_BUFF_FORTIFY);
+    Fixture.Controller->DispatchBeginPlay();
+    Hazard->RegisterComponent();
+    TestTrue(TEXT("a hazard is held on Mass"), CountHeldEffects(*ASC, NoRegen) == 1 && !CountEngineEffects(*ASC, NoRegen)
+        && ASC->GetNumericAttribute(Regen) == 0.f);
+    ASC->AddLooseGameplayTag(GAS_BUFF_FORTIFY);
+    TestEqual(TEXT("protection ends it"), ASC->GetNumericAttribute(Regen), Rested);
+    ASC->RemoveLooseGameplayTag(GAS_BUFF_FORTIFY);
+    TestEqual(TEXT("losing protection brings it back"), ASC->GetNumericAttribute(Regen), 0.f);
+    Hazard->DestroyComponent();
+    TestTrue(TEXT("nothing outlives the hazard component"), ASC->GetNumericAttribute(Regen) == Rested && !CountHeldEffects(*ASC, NoRegen));
+
+    auto &Settings = *GetMutableDefault<UMythicValuesSettings>();
+    TGuardValue<TSoftClassPtr<UGameplayEffect>> Effect(Settings.CamaraderieEffect, TSoftClassPtr<UGameplayEffect>(Power.Get()));
+    TGuardValue<float> PerAlly(Settings.PerAllyBonus, 3.f);
+    TGuardValue<bool> Enabled(Settings.bCamaraderieEnabled, true);
+    const float Alone = ASC->GetNumericAttribute(Strength);
+    auto *Camaraderie = NewObject<UMythicCamaraderieComponent>(Fixture.Player);
+    Fixture.Player->DispatchBeginPlay();
+    Camaraderie->RegisterComponent();
+    const auto Self = std::exchange(Fixture.Player, nullptr);
+    const auto Seat = std::exchange(Fixture.Controller, nullptr);
+    const auto Body = std::exchange(Fixture.Pawn, nullptr);
+    if (!Fixture.SpawnPlayer()) return false;
+    auto *Friend = Fixture.Pawn;
+    const auto Wait = [&](int32 Allies) {
+        for (int32 I = 0; I < 200 && Camaraderie->GetCamaraderieStacks() != Allies; ++I) Fixture.World->Tick(LEVELTICK_All, .1f);
+        return Camaraderie->GetCamaraderieStacks() == Allies;
+    };
+    Friend->SetActorLocation(Body->GetActorLocation(), false, nullptr, ETeleportType::TeleportPhysics);
+    TestTrue(TEXT("a nearby ally grants the authored effect"), Wait(1) && CountHeldEffects(*ASC, Power) == 1 && !CountEngineEffects(*ASC, Power));
+    TestEqual(TEXT("each ally adds the configured amount"), ASC->GetNumericAttribute(Strength), Alone + 3.f);
+    Friend->SetActorLocation(Body->GetActorLocation() + FVector(Settings.CamaraderieRadius * 4.f, 0., 0.), false, nullptr, ETeleportType::TeleportPhysics);
+    TestTrue(TEXT("it ends when the ally leaves"), Wait(0) && ASC->GetNumericAttribute(Strength) == Alone);
+    Camaraderie->DestroyComponent();
+    return Self && Seat;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPackWoundTest, "Mythic.LivingWorld.Encounter.PackWound",

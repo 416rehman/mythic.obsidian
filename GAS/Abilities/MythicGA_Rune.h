@@ -94,7 +94,8 @@ public:
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
     void OnRuneStartedMoving();
 
-    // The first still sample after travel, before the grace decides the journey is over. Once per stop.
+    // The first still sample, before the grace decides the journey is over. Once per stop. A rune socketed during a stop
+    // hears it at once, and so does one whose wearer respawns standing still.
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
     void OnRuneStillBegan();
 
@@ -179,7 +180,13 @@ public:
     UFUNCTION(BlueprintPure, Category = "Mythic|Rune")
     float ImpactDropMetres(float ImpactSpeed) const;
 
-    /** Replaces this socket's copy of the bonus. For a caller timed bonus, use positive seconds or -1 until cleared. */
+    /**
+     * Give the wearer an effect's stat changes and tags, replacing this socket's copy of it.
+     * Magnitude is one stack of every modifier Set By Caller with SetByCaller.Generic, in the stat's own units.
+     * Duration Seconds applies to an effect timed by SetByCaller.Duration. Use -1 to keep it until cleared.
+     * A timed bonus ends with the wearer's body. One without a time returns after a respawn.
+     * Returns false when the effect cannot be held. Validate Assets names the setting to change.
+     */
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
     bool SetRuneBonus(TSubclassOf<UGameplayEffect> Bonus, float Magnitude = 0.f, float DurationSeconds = -1.f);
 
@@ -366,6 +373,8 @@ private:
     void HandleMovementModeChanged(EMovementMode PrevMovementMode, uint8 PreviousCustomMode);
 
     void BindAvatar(AActor *Avatar);
+    // A rune socketed while its wearer stands still has missed the start of that stop, so it is told here.
+    void CatchUpOnStop();
     void UnbindAvatar();
     void BindLootManager();
     void UnbindLootManager();
@@ -412,7 +421,7 @@ private:
     APlayerController *PendingLootController = nullptr;
 
     FGameplayTagContainer HeldStateTags;
-    TMap<TSubclassOf<UGameplayEffect>, FActiveGameplayEffectHandle> HeldBonuses;
+    TMap<TSubclassOf<UGameplayEffect>, UE::MassAbilities::FEffectHandle> HeldBonuses;
 
     TWeakObjectPtr<UMythicSkillComponent> Skills;
     UE::MassAbilities::FEffectHandle Expiry;

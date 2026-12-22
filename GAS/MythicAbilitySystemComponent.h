@@ -200,7 +200,8 @@ private:
     TWeakPtr<FMythicCombatStats> BoundStats;
     void SetPlayerStats(FMythicPlayerValuesFragment *Values);
     /** Change what a live effect adds to this player's stats. Zero stacks removes it. */
-    void SetEffectModifiers(UE::MassAbilities::FEffectHandle Source, const UGameplayEffect &Effect, float Level, int32 Stacks);
+    void SetEffectModifiers(UE::MassAbilities::FEffectHandle Source, const UGameplayEffect &Effect,
+        TConstArrayView<float> Amounts, int32 Stacks);
     /** Publish a stat again after its rule changed on Mass. The permanent base stays as it was. */
     void RefreshStat(const FGameplayAttribute &Attribute);
     TWeakObjectPtr<class UMythicSurvivalComponent> PlayerSurvival;
@@ -223,7 +224,6 @@ private:
     bool bChangingSurvival = false;
     bool RefreshSurvivalStates(TOptional<uint8> Previous = {});
     void ClearSurvivalStates();
-    void DropSurvivalEffects();
     double NextNeedBoundary() const;
     bool PlanRecovery(FMythicRecovery &Out, double From, double Until,
                       TConstArrayView<FMythicStatusSpill> TimedStatuses = {});

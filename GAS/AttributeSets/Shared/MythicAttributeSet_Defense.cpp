@@ -321,7 +321,7 @@ void UMythicAttributeSet_Defense::GrantControlImmunity(double Seconds) {
     FMythicVitalSchedule::Drop(GetWorld(), ControlImmunity);
     auto *System = Cast<UMythicAbilitySystemComponent>(GetOwningAbilitySystemComponent());
     const auto Clock = System && Seconds > 0. ? FMythicVitalSchedule::ForStatus(*System, true) : nullptr;
-    if (Clock) ControlImmunity = Clock->Hold(*System, *GetDefault<UMythicGE_CCImmune>(), FTimespan::FromSeconds(Seconds));
+    if (Clock) ControlImmunity = Clock->Hold(*System, FMythicHeldEffect(*GetDefault<UMythicGE_CCImmune>(), FTimespan::FromSeconds(Seconds)));
 }
 
 void UMythicAttributeSet_Defense::CaptureControl(FMythicRecovery &Recovery, double Now) const {

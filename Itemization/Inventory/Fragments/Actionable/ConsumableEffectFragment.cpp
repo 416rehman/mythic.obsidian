@@ -2,6 +2,8 @@
 
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
+#include "GAS/Effects/MythicVitalEffect.h"
+#include "GAS/MythicEffectProjection.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "UObject/UnrealType.h"
 
@@ -483,6 +485,19 @@ bool UConsumableEffectFragment::IsValidFragment(FText &OutErrorMessage) const {
     if (!ConsumableEffectConfig.IsValid()) {
         OutErrorMessage = NSLOCTEXT("Mythic", "ConsumableEffectPayload",
             "Add at least one effect. Each needs a class, a positive level, valid tags and finite values.");
+        return false;
+    }
+    const auto Supplied = [Any = 1.f](FGameplayTag) { return &Any; };
+    for (int32 I = 0; I < ConsumableEffectConfig.Effects.Num(); ++I) {
+        const auto &Entry = ConsumableEffectConfig.Effects[I];
+        const auto &Effect = *Entry.GameplayEffectClass.GetDefaultObject();
+        if (FMythicVitalEffect::Bind(Effect, Entry.EffectLevel, Supplied)) continue;
+        const auto Problem = Effect.DurationPolicy != EGameplayEffectDurationType::HasDuration
+            ? NSLOCTEXT("Mythic", "ConsumableEffectTime", "Give it a duration. Only healing or food can be instant.")
+            : MythicEffectTranslation::UnsupportedHold(Effect, false);
+        if (Problem.IsEmpty()) continue;
+        OutErrorMessage = FText::Format(NSLOCTEXT("Mythic", "ConsumableEffectProblem", "Effect {0} ({1}): {2}"), I,
+            FText::FromString(Entry.GameplayEffectClass->GetName()), Problem);
         return false;
     }
     return Super::IsValidFragment(OutErrorMessage);

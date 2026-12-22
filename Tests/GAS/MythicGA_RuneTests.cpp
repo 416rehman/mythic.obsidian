@@ -12,6 +12,7 @@
 #include "TimerManager.h"
 
 #include "GAS/Abilities/MythicGA_Rune.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/Abilities/MythicAbilityCost_Health.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
@@ -656,12 +657,6 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(RuneTest_Equipped, "Rune.Automation.Equipped");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(RuneTest_Ready, "Rune.Automation.Ready");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(RuneTest_Stamina, "Rune.Automation.Stamina");
 
-static AMythicDamageTestPlayer *SpawnRuneAttackTestPlayer(UWorld *World) {
-    auto *Pawn = AMythicDamageTestPlayer::Spawn(World, 100.f);
-    if (Pawn) Pawn->AbilitySystem->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Pawn));
-    return Pawn;
-}
-
 UMythicRuneDefinition *FindRuneAbilityTestDefinition(FName Name) {
     TArray<FAssetData> Assets;
     UMythicAssetManager::DefinitionRegistry().GetAssetsByClass(
@@ -679,6 +674,12 @@ static AMythicPlayerState *RuneWearer(UWorld &World, TConstArrayView<UMythicRune
         if (Definition->RequiredTag.IsValid()) System->AddLooseGameplayTag(Definition->RequiredTag);
     }
     return Player;
+}
+
+/** A whole player with a body on Mass, since that is where a rune's bonus is held. */
+static AMythicCharacter_Player *SpawnRuneBonusTestPlayer(UWorld *World) {
+    auto *Player = RuneWearer(*World, {});
+    return Player ? InitializeAbilityTestAvatar<AMythicPlayerController>(Player) : nullptr;
 }
 
 static UMythicGA_Rune *WornRune(AMythicPlayerState &Player, const UMythicRuneDefinition &Definition) {
@@ -965,10 +966,10 @@ bool FMythicRuneStillTest::RunTest(const FString &) {
     if (!World) return false;
     const int32 Held = UMythicPopulationSettings::Get().HuskPool.HuskLimit(World->GetNetMode());
     if (!Group.Create(1, Held)) return false;
-    auto *Pawn = SpawnRuneAttackTestPlayer(World);
+    auto *Pawn = SpawnRuneBonusTestPlayer(World);
     auto *Definition = FindRuneAbilityTestDefinition(TEXT("Rune_RootedStance"));
     if (!Pawn || !Pawn->GetCachedLife() || !Definition || !Definition->Ability) return false;
-    auto *ASC = Pawn->AbilitySystem.Get();
+    auto *ASC = Pawn->GetPlayerState<AMythicPlayerState>()->GetMythicAbilitySystemComponent();
     auto *Life = Pawn->GetCachedLife();
     const auto *Settings = GetDefault<UMythicCombatSettings>();
     const float Interval = Settings->MovementSampleIntervalSeconds;
@@ -1156,11 +1157,11 @@ bool FMythicRuneMotionTest::RunTest(const FString &) {
     if (!Group.Fixture.World) return false;
     const int32 Held = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Group.Fixture.World->GetNetMode());
     if (!TestTrue(TEXT("All NPC components are occupied"), Group.Create(2, Held))) return false;
-    auto *Pawn = SpawnRuneAttackTestPlayer(Group.Fixture.World);
+    auto *Pawn = SpawnRuneBonusTestPlayer(Group.Fixture.World);
     auto *Definition = FindRuneAbilityTestDefinition(TEXT("Rune_WolfsStride"));
     if (!TestTrue(TEXT("The character and the movement rune are available"),
             Pawn && Definition && Definition->Ability && Definition->Parameters.Num() == 1)) return false;
-    auto *ASC = Pawn->AbilitySystem.Get();
+    auto *ASC = Pawn->GetPlayerState<AMythicPlayerState>()->GetMythicAbilitySystemComponent();
     const auto Attribute = UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute();
     const float Base = ASC->GetNumericAttribute(Attribute);
     const float Gain = Definition->GetParameterMidpoint(Definition->Parameters.CreateConstIterator().Key(), 0.f);
@@ -1265,13 +1266,20 @@ bool FMythicRuneMotionTest::RunTest(const FString &) {
         ASC->AddLooseGameplayTag(GAS_STATE_MOVING);
         const auto Again = Give(3);
         if (!Again.IsValid() || !Take(Trigger) || !Check(true, false, false)) return false;
-        FGameplayEffectQuery Query;
-        Query.EffectSource = Definition;
-        const auto Buffs = ASC->GetActiveEffects(Query);
+        TArray<FMythicPlayerEffect> Buffs;
+        const auto Clock = FMythicVitalSchedule::ForStatus(*ASC);
+        const auto Collect = [&] {
+            Buffs.Reset();
+            Clock->VisitEffects(*ASC, [&](const FMythicPlayerEffect &Effect) {
+                if (Effect.Context.GetSourceObject() == Definition) Buffs.Add(Effect);
+            });
+        };
+        if (Clock) Collect();
         if (!TestEqual(TEXT("One movement bonus belongs to this rune"), Buffs.Num(), 1)) return false;
-        auto *BonusClass = ASC->GetActiveGameplayEffect(Buffs[0])->Spec.Def->GetClass();
-        if (!TestTrue(TEXT("Refreshing a continuous bonus leaves one copy"),
-                Worn->SetRuneBonus(BonusClass, Gain) && ASC->GetActiveGameplayEffect(Buffs[0])
+        const auto First = Buffs[0].Handle;
+        auto *BonusClass = Buffs[0].Definition->GetClass();
+        if (!TestTrue(TEXT("Refreshing a continuous bonus leaves the same copy"),
+                Worn->SetRuneBonus(BonusClass, Gain) && Clock->Holds(First)
                 && FMath::IsNearlyEqual(ASC->GetNumericAttribute(Attribute), Base + Gain))) return false;
         auto *Second = UMythicRuneTestSeamAbility::Equip(ASC);
         if (!Second || !Second->SetRuneBonus(BonusClass, Gain)) return false;
@@ -1279,7 +1287,7 @@ bool FMythicRuneMotionTest::RunTest(const FString &) {
                 FMath::IsNearlyEqual(ASC->GetNumericAttribute(Attribute), Base + Gain + Gain))) return false;
         Worn->Detach();
         if (!TestTrue(TEXT("Unequipping leaves the other source alone"),
-                !ASC->GetActiveGameplayEffect(Buffs[0]) && FMath::IsNearlyEqual(ASC->GetNumericAttribute(Attribute), Base + Gain))) return false;
+                !Clock->Holds(First) && FMath::IsNearlyEqual(ASC->GetNumericAttribute(Attribute), Base + Gain))) return false;
         Second->Detach();
         if (!Take(Skill) || !Check(false, false, false)) return false;
         ASC->RemoveLooseGameplayTag(GAS_STATE_MOVING);
@@ -1300,9 +1308,9 @@ bool FMythicRuneOutcomeTest::RunTest(const FString &) {
     const int32 Held = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Group.Fixture.World->GetNetMode());
     if (!TestTrue(TEXT("Reserve every combat component for other characters"), Group.Create(2, Held))) return false;
 
-    auto *Pawn = SpawnRuneAttackTestPlayer(Group.Fixture.World);
+    auto *Pawn = SpawnRuneBonusTestPlayer(Group.Fixture.World);
     if (!TestNotNull(TEXT("Reference character"), Pawn)) return false;
-    auto *ASC = Pawn->AbilitySystem.Get();
+    auto *ASC = Pawn->GetPlayerState<AMythicPlayerState>()->GetMythicAbilitySystemComponent();
     auto *Rune = UMythicRuneTestSeamAbility::Equip(ASC);
     if (!TestNotNull(TEXT("The reference rune is listening"), Rune)) return false;
     auto *Definition = FindRuneAbilityTestDefinition(TEXT("Rune_IronbarkPact"));
@@ -1681,6 +1689,15 @@ bool FMythicRuneAvatarSeamsTest::RunTest(const FString &Parameters) {
     TestFalse(TEXT("and to the fall depth"), Life->OnFallDepthSampled.IsBound());
     Move->SetMovementMode(MOVE_Falling);
     TestEqual(TEXT("an unequipped rune hears no fall"), Rune->FallBeganCount, 2);
+    Move->SetMovementMode(MOVE_Walking);
+
+    Life->SampleMovement(Pawn->GetActorLocation(), FVector::ZeroVector, false);
+    Rune = UMythicRuneTestSeamAbility::Equip(ASC);
+    if (!TestNotNull(TEXT("the rune goes back on"), Rune)) return false;
+    TestEqual(TEXT("a rune socketed while standing still hears that stop"), Rune->StillBeganCount, 1);
+    Life->SampleMovement(Pawn->GetActorLocation(), FVector::ZeroVector, false);
+    TestEqual(TEXT("and hears it once"), Rune->StillBeganCount, 1);
+    Rune->Detach();
 
     return true;
 }

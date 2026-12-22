@@ -122,7 +122,7 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FConsumableEffectEntry {
     GENERATED_BODY()
 
-    /** Effect applied to the user. Each entry runs in order when the item is used. */
+    /** Effect applied to the user. Each entry runs in order when the item is used. It can heal, feed, or change stats and grant tags for a set time. A timed effect ends early if the user dies. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Effect")
     TSubclassOf<UGameplayEffect> GameplayEffectClass;
 

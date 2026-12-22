@@ -2,17 +2,14 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
-#include "GameplayEffectTypes.h"
-#include "NativeGameplayTags.h"
+#include "MassAbilities/Timeline.h"
 #include "MythicCamaraderieComponent.generated.h"
 
-class UAbilitySystemComponent;
 class UGameplayEffect;
-
-UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Buff_Camaraderie);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FMythicOnCamaraderieChanged, int32, Stacks);
 
+/** Gives a player the authored ally effect while teammates are near. */
 UCLASS(ClassGroup = (Mythic), meta = (BlueprintSpawnableComponent))
 class MYTHIC_API UMythicCamaraderieComponent : public UActorComponent {
     GENERATED_BODY()
@@ -20,12 +17,10 @@ class MYTHIC_API UMythicCamaraderieComponent : public UActorComponent {
 public:
     UMythicCamaraderieComponent();
 
-    // ── Reads (server + owning client) ──
-    // The current ACTIVE camaraderie stacks (0 when the buff is not applied — including the inert PerAllyBonus=0 case).
+    /** Nearby allies counted by the live effect. Zero while no effect is active. */
     UFUNCTION(BlueprintPure, Category = "Coop|Camaraderie")
     int32 GetCamaraderieStacks() const { return CurrentStacks; }
 
-    // ── Events ──
     UPROPERTY(BlueprintAssignable, Category = "Coop|Camaraderie")
     FMythicOnCamaraderieChanged OnCamaraderieChanged;
 
@@ -35,9 +30,7 @@ protected:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
-    // Owning player's active camaraderie stack count. COND_OwnerOnly: private per-player feedback state on a PlayerState
-    // (net-relevant to EVERY client) — an unconditional rep would leak every player's ally proximity to all peers.
-    // Mirrors the RegionTracker/FactionStanding siblings. ReplicatedUsing so the owning client re-broadcasts the change.
+    // Only the owner receives it. PlayerState reaches every client, and the count reveals where allies are.
     UPROPERTY(ReplicatedUsing = OnRep_Stacks, BlueprintReadOnly, Category = "Coop|Camaraderie")
     int32 CurrentStacks = 0;
 
@@ -47,23 +40,10 @@ protected:
 private:
     void Sample();
 
-    void UpdateBuff(UAbilitySystemComponent *ASC, int32 DesiredStacks, float EffectiveMagnitude);
-
-    void RemoveBuff();
-
     uint64 SampleCadenceHandle = 0;
-
-    FActiveGameplayEffectHandle ActiveBuffHandle;
-    TWeakObjectPtr<UAbilitySystemComponent> HandleOwnerASC;
-
-    int32 LastAppliedStacks = 0;
+    UE::MassAbilities::FEffectHandle Held;
+    int32 SampledAllies = 0;
 
     UPROPERTY()
-    TSubclassOf<UGameplayEffect> ResolvedEffectClass;
-
-    double CamaraderieRadiusSq = 0.0;
-    int32 MaxAllyStacks = 0;
-    float PerAllyBonus = 0.0f;
-
-    int32 LastBroadcastStacks = 0;
+    TSubclassOf<UGameplayEffect> Effect;
 };

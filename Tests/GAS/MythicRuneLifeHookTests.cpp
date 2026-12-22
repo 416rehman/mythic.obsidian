@@ -380,37 +380,37 @@ bool FMythicRuneStillBeganEdgeTest::RunTest(const FString &Parameters) {
 
     AdvanceOneSample(*World, 0.0f);
     Stand(3);
-    TestEqual(TEXT("standing at spawn is not a stop: nothing has travelled yet"), StillBegan, 0);
+    TestEqual(TEXT("a body that spawns standing still begins its first stop once"), StillBegan, 1);
 
     Travel(3);
-    TestEqual(TEXT("travel raises no still edge"), StillBegan, 0);
+    TestEqual(TEXT("travel raises no still edge"), StillBegan, 1);
 
     Stand(1);
-    TestEqual(TEXT("the first still sample after travel opens the grace period"), StillBegan, 1);
+    TestEqual(TEXT("the first still sample after travel opens the grace period"), StillBegan, 2);
     TestTrue(TEXT("the edge fires while GAS.State.Moving still holds through the grace"), ASC->HasMatchingGameplayTag(GAS_STATE_MOVING));
     TestTrue(TEXT("the edge fires before the grace has elapsed"), Life->GetSecondsStill() < Grace);
 
     const int32 GraceSamples = FMath::CeilToInt(Grace / Interval) + 3;
     Stand(GraceSamples);
     TestFalse(TEXT("standing past the grace clears GAS.State.Moving"), ASC->HasMatchingGameplayTag(GAS_STATE_MOVING));
-    TestEqual(TEXT("the grace resolving does not raise a second edge"), StillBegan, 1);
+    TestEqual(TEXT("the grace resolving does not raise a second edge"), StillBegan, 2);
     Stand(3);
-    TestEqual(TEXT("standing on after the grace raises nothing"), StillBegan, 1);
+    TestEqual(TEXT("standing on after the grace raises nothing"), StillBegan, 2);
 
     // A stutter-step inside the grace is one journey but two stops: the rune hears every real halt.
     Travel(2);
     Stand(1);
-    TestEqual(TEXT("the second stop raises its own edge"), StillBegan, 2);
+    TestEqual(TEXT("the second stop raises its own edge"), StillBegan, 3);
     TestEqual(TEXT("Starting a new journey does not interrupt an earlier stop"), Resumed, 0);
     Travel(2);
     TestEqual(TEXT("Resuming during grace ends the short stop once"), Resumed, 1);
     TestTrue(TEXT("The same journey continues"), ASC->HasMatchingGameplayTag(GAS_STATE_MOVING));
     Stand(1);
-    TestEqual(TEXT("a halt inside the grace after travel resumed is a new stop"), StillBegan, 3);
+    TestEqual(TEXT("a halt inside the grace after travel resumed is a new stop"), StillBegan, 4);
     Stand(GraceSamples);
-    TestEqual(TEXT("the grace resolving still adds nothing"), StillBegan, 3);
+    TestEqual(TEXT("the grace resolving still adds nothing"), StillBegan, 4);
 
-    AddInfo(FString::Printf(TEXT("interval %.2fs, grace %.2fs, still edges %d for 3 stops"), Interval, Grace, StillBegan));
+    AddInfo(FString::Printf(TEXT("interval %.2fs, grace %.2fs, still edges %d for 4 stops"), Interval, Grace, StillBegan));
     return true;
 }
 

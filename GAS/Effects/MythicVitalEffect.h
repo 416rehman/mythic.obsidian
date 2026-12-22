@@ -13,7 +13,7 @@ struct FGameplayEffectSpec;
 /** Reads the final roll and the authored timing once at admission. */
 struct FMythicVitalEffect {
     static TOptional<FMythicVitalEffect> Bind(const UGameplayEffect &Effect, float Level,
-        TFunctionRef<const float *(FGameplayTag)> ReadAmount);
+        TFunctionRef<const float *(FGameplayTag)> Supplied);
     static TOptional<bool> TryApplySkill(UAbilitySystemComponent &Target, const FGameplayEffectSpec &Spec);
 
     float Food() const { return bHeal || IsTimed() ? 0.f : Amount; }

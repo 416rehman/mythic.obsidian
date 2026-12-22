@@ -256,6 +256,26 @@ FText UnsupportedModifier(const FGameplayModifierInfo& Mod) {
     return {};
 }
 
+bool ReadAmount(const FGameplayEffectModifierMagnitude& Magnitude, float Level, FSuppliedAmounts Supplied, float& Out) {
+    if (Magnitude.GetMagnitudeCalculationType() == EGameplayEffectMagnitudeCalculation::SetByCaller) {
+        const auto Tag = Magnitude.GetSetByCallerFloat().DataTag;
+        const auto* Value = Tag.IsValid() ? Supplied(Tag) : nullptr;
+        if (!Value) return false;
+        Out = *Value;
+    } else if (!Magnitude.GetStaticMagnitudeIfPossible(Level, Out)) {
+        return false;
+    }
+    return FMath::IsFinite(Out);
+}
+
+bool ReadAmounts(const UGameplayEffect& Effect, float Level, FSuppliedAmounts Supplied, TArray<float, TInlineAllocator<4>>& Out) {
+    Out.SetNumUninitialized(Effect.Modifiers.Num());
+    for (int32 I = 0; I < Out.Num(); ++I) {
+        if (!ReadAmount(Effect.Modifiers[I].ModifierMagnitude, Level, Supplied, Out[I])) return false;
+    }
+    return true;
+}
+
 FText UnsupportedAmount(const FGameplayModifierInfo& Mod) {
     const auto Error = UnsupportedModifier(Mod);
     if (!Error.IsEmpty()) return Error;
@@ -264,13 +284,11 @@ FText UnsupportedAmount(const FGameplayModifierInfo& Mod) {
         : LOCTEXT("Amount", "Set its magnitude to a Scalable Float with a number or a curve by level.");
 }
 
-FText UnsupportedAdditions(const UGameplayEffect& Effect) {
+FText UnsupportedModifiers(const UGameplayEffect& Effect, TFunctionRef<FText(const FGameplayModifierInfo&)> Check) {
     for (int32 I = 0; I < Effect.Modifiers.Num(); ++I) {
         const auto& Mod = Effect.Modifiers[I];
-        auto Error = UnsupportedAmount(Mod);
-        if (Error.IsEmpty() && Mod.ModifierOp != EGameplayModOp::AddBase) {
-            Error = LOCTEXT("Addition", "Set its operation to Add (Base), so recovery can be planned while the character is away.");
-        } else if (Error.IsEmpty() && Mod.Attribute.GetAttributeSetClass()->IsChildOf(UMythicAttributeSet_Survival::StaticClass())) {
+        auto Error = Check(Mod);
+        if (Error.IsEmpty() && Mod.Attribute.GetAttributeSetClass()->IsChildOf(UMythicAttributeSet_Survival::StaticClass())) {
             Error = LOCTEXT("Gauge", "Choose a stat other than food, water, warmth or wetness.");
         }
         if (!Error.IsEmpty()) {
@@ -278,6 +296,16 @@ FText UnsupportedAdditions(const UGameplayEffect& Effect) {
         }
     }
     return {};
+}
+
+FText UnsupportedAdditions(const UGameplayEffect& Effect) {
+    return UnsupportedModifiers(Effect, [](const FGameplayModifierInfo& Mod) {
+        auto Error = UnsupportedAmount(Mod);
+        if (Error.IsEmpty() && Mod.ModifierOp != EGameplayModOp::AddBase) {
+            Error = LOCTEXT("Addition", "Set its operation to Add (Base), so recovery can be planned while the character is away.");
+        }
+        return Error;
+    });
 }
 
 FText UnsupportedExposure(const UGameplayEffect& Effect) {
@@ -304,6 +332,33 @@ FText UnsupportedNeed(const UGameplayEffect& Effect) {
     }
     const auto Error = UnsupportedBehavior(Effect);
     return Error.IsEmpty() ? UnsupportedAdditions(Effect) : Error;
+}
+
+FText UnsupportedHold(const UGameplayEffect& Effect, bool bOwnCopy) {
+    if (Effect.DurationPolicy == EGameplayEffectDurationType::Instant || Effect.Period.GetValueAtLevel(1.f) != 0.f) {
+        return LOCTEXT("HoldTime", "Make it infinite or give it a duration, and clear its period.");
+    }
+    if (bOwnCopy && Effect.GetStackingType() != EGameplayEffectStackingType::None) {
+        return LOCTEXT("HoldStack", "Set stacking to None. Each source keeps its own copy and the copies add up.");
+    }
+    FMassEffectSpec Grant;
+    const auto Error = UnsupportedBehavior(Effect, Effect.GetGrantedTags().IsEmpty() ? nullptr : &Grant);
+    if (!Error.IsEmpty()) return Error;
+    if (!Grant.Target.IsEmpty() || !Grant.Ongoing.IsEmpty() || !Grant.RemoveWhen.IsEmpty()) {
+        return LOCTEXT("HoldTags", "Clear its tag requirements. Whoever grants it decides when it applies.");
+    }
+    const auto Reads = [](const FGameplayEffectModifierMagnitude& Magnitude) {
+        float Value;
+        return ReadAmount(Magnitude, 1.f, [Any = 0.f](FGameplayTag) { return &Any; }, Value);
+    };
+    if (Effect.DurationPolicy == EGameplayEffectDurationType::HasDuration && !Reads(Effect.DurationMagnitude)) {
+        return LOCTEXT("HoldLength", "Set its duration to a Scalable Float, or to Set By Caller with a data tag such as SetByCaller.Duration.");
+    }
+    return UnsupportedModifiers(Effect, [&](const FGameplayModifierInfo& Mod) {
+        const auto Problem = UnsupportedModifier(Mod);
+        if (!Problem.IsEmpty() || Reads(Mod.ModifierMagnitude)) return Problem;
+        return LOCTEXT("HoldAmount", "Set its magnitude to a Scalable Float, or to Set By Caller with a data tag such as SetByCaller.Generic.");
+    });
 }
 
 bool Contribution(float& Factor, TConstArrayView<float> Args, TConstArrayView<float> Params) {

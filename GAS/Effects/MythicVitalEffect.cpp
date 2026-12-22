@@ -9,7 +9,7 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 TOptional<FMythicVitalEffect> FMythicVitalEffect::Bind(const UGameplayEffect &Effect, float Level,
-        TFunctionRef<const float *(FGameplayTag)> ReadAmount) {
+        TFunctionRef<const float *(FGameplayTag)> Supplied) {
     const bool bTimed = Effect.DurationPolicy == EGameplayEffectDurationType::HasDuration;
     if (!bTimed && (Effect.DurationPolicy != EGameplayEffectDurationType::Instant
         || Effect.GetStackingType() != EGameplayEffectStackingType::None || !Effect.GetGrantedTags().IsEmpty())) return {};
@@ -20,15 +20,7 @@ TOptional<FMythicVitalEffect> FMythicVitalEffect::Bind(const UGameplayEffect &Ef
     if (Mod.ModifierOp != EGameplayModOp::AddBase || !MythicEffectTranslation::UnsupportedModifier(Mod).IsEmpty()) return {};
 
     const auto Read = [&](const FGameplayEffectModifierMagnitude &Magnitude, float &Value) {
-        if (Magnitude.GetMagnitudeCalculationType() == EGameplayEffectMagnitudeCalculation::SetByCaller) {
-            const auto Tag = Magnitude.GetSetByCallerFloat().DataTag;
-            const auto *Input = Tag.IsValid() ? ReadAmount(Tag) : nullptr;
-            if (!Input) return false;
-            Value = *Input;
-        } else if (!Magnitude.GetStaticMagnitudeIfPossible(Level, Value)) {
-            return false;
-        }
-        return FMath::IsFinite(Value) && Value > 0.f;
+        return MythicEffectTranslation::ReadAmount(Magnitude, Level, Supplied, Value) && Value > 0.f;
     };
 
     FMythicVitalEffect Result;

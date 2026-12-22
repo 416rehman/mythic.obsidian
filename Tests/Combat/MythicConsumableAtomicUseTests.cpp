@@ -2,6 +2,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Tests/Combat/MythicConsumableUseTestTypes.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/Effects/MythicVitalEffect.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -9,6 +10,7 @@
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"
+#include "Tests/GAS/MythicHeldEffects.h"
 #include "Itemization/Inventory/Fragments/Actionable/ConsumableEffectFragment.h"
 #include "Itemization/Inventory/Fragments/Actionable/ConsumableActionFragment.h"
 #include "Itemization/Cooking/MythicCookingRecipe.h"
@@ -335,6 +337,34 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     const float Pulse = *Amount;
     const double Start = Clock->GetWorldTime();
     Clock->Restore(Start, true);
+
+    const auto Buff = LoadClass<UGameplayEffect>(nullptr, TEXT("/Game/Mythic/GAS/Effects/Buffs/GE_Buff_Power.GE_Buff_Power_C"));
+    auto *TonicDefinition = MakeEffectUseDefinition(Game);
+    auto *Tonic = const_cast<UConsumableEffectFragment *>(UItemDefinition::GetFragment<UConsumableEffectFragment>(TonicDefinition));
+    if (!TestTrue(TEXT("a shipped timed buff loads"), Buff && Tonic)) return false;
+    auto &Dose = Tonic->ConsumableEffectConfig.Effects[0];
+    constexpr float Gain = 4.f, Lasts = 12.f;
+    Dose.GameplayEffectClass = Buff;
+    Dose.SetByCallerMagnitudes = {{GAS_SETBYCALLER_GENERIC, Gain}, {GAS_SETBYCALLER_DURATION, Lasts}};
+#if WITH_EDITOR
+    FText Problem;
+    TestTrue(TEXT("an item can carry a timed stat change"), Tonic->IsValidFragment(Problem));
+#endif
+    if (!Inventory->SetItemInSlot(2, nullptr) || !PutUseItem(Inventory, TonicDefinition, 2, 1)) return false;
+    const auto &PowerStat = UMythicAttributeSet_Offense::GetPowerAttribute();
+    const float Weak = ASC->GetNumericAttribute(PowerStat);
+    int32 Drunk = 0;
+    TestTrue(TEXT("drinking it is held on Mass"), Inventory->TryUseItemInSlot(LocateUse(Inventory, 2, EMythicItemUsePurpose::Utility), Drunk)
+        == EMythicInventoryActionResult::Succeeded && Drunk == 1 && CountHeldEffects(*ASC, Buff) == 1 && !CountEngineEffects(*ASC, Buff));
+    TestEqual(TEXT("the item supplies the amount"), ASC->GetNumericAttribute(PowerStat), Weak + Gain);
+    Clock->Restore(Start + Lasts + 1.);
+    World->Tick(LEVELTICK_All, 0.f);
+    TestTrue(TEXT("it wears off on time"), !CountHeldEffects(*ASC, Buff) && ASC->GetNumericAttribute(PowerStat) == Weak);
+    Clock->Restore(Start, true);
+#if WITH_EDITOR
+    Dose.GameplayEffectClass = LoadClass<UGameplayEffect>(nullptr, TEXT("/Game/Mythic/GAS/Effects/Runes/GE_Rune_WolfsStride.GE_Rune_WolfsStride_C"));
+    TestTrue(TEXT("an effect that never ends is refused by name"), !Tonic->IsValidFragment(Problem) && Problem.ToString().Contains(TEXT("GE_Rune_WolfsStride")));
+#endif
 
     float Meal = 0.f;
     for (const auto &Effect : AppleEffect->GetAllEffectDisplayData()) {

@@ -153,23 +153,23 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Hunting", meta = (ClampMin = "0", ClampMax = "1"))
     float PredationMealFraction;
 
-    /** Enable per-player camaraderie aura checks when allies are within CamaraderieRadius. Disable to prevent periodic proximity checks and keep the synergy inert. */
+    /** Give players the Camaraderie Effect while allies are near. Turn off to stop the distance checks for everyone. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camaraderie")
     bool bCamaraderieEnabled = true;
 
-    /** Maximum distance in centimetres between teammates to count toward camaraderie synergy stacks, zero or higher. Raise for wider party positioning or lower to require tighter grouping. */
+    /** How close an ally must be to count, in centimetres. Raise to let a party spread out, lower to make it stand together. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camaraderie", meta = (ClampMin = "0.0", Units = "cm"))
     float CamaraderieRadius = 1500.0f;
 
-    /** Maximum nearby allies counted toward camaraderie buff stacking, zero or higher. Set zero to suppress all stacking while keeping the component attached. */
+    /** The most allies that count at once. Raise to reward larger groups. Zero means no ally ever counts. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camaraderie", meta = (ClampMin = "0"))
     int32 MaxAllyStacks = 3;
 
-    /** Additive SetByCaller camaraderie magnitude granted per nearby ally, zero or higher. Zero keeps the aura inert so solo players never lose power relative to full parties. */
+    /** Amount per nearby ally sent to modifiers Set By Caller with SetByCaller.Generic, in the stat's own units. Leave at zero when the effect only grants tags or fixed amounts. Raising it makes a full party stronger than a solo player. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camaraderie", meta = (ClampMin = "0.0"))
     float PerAllyBonus = 0.0f;
 
-    /** Optional GameplayEffect class driven by SetByCaller camaraderie stacks on players when PerAllyBonus exceeds zero. Unset falls back to the native UMythicGE_Camaraderie definition. */
+    /** Effect a player keeps while at least one ally is near. Its duration is ignored. It ends when the last ally leaves. Leave empty for no ally effect. Validate Assets names any setting a player cannot hold. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camaraderie")
     TSoftClassPtr<UGameplayEffect> CamaraderieEffect;
 

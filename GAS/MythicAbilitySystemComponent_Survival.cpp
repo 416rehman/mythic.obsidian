@@ -29,10 +29,6 @@ void UMythicAbilitySystemComponent::ClearSurvivalStates() {
     if (!bSurvivalBound) return;
     bSurvivalBound = false;
     ActiveSurvivalMask = 0;
-    DropSurvivalEffects();
-}
-
-void UMythicAbilitySystemComponent::DropSurvivalEffects() {
     for (auto &Handle : SurvivalHandles) FMythicVitalSchedule::Drop(GetWorld(), Handle);
 }
 
@@ -56,8 +52,7 @@ bool UMythicAbilitySystemComponent::RefreshSurvivalStates(TOptional<uint8> Previ
     const auto *Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
     const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
     if (!Registry) return false;
-    // A state can begin before the character joins Mass. Its effect starts when they do.
-    const auto Schedule = FMythicVitalSchedule::ForStatus(*this, true);
+    const auto Schedule = FMythicVitalSchedule::ForPlayer(*this);
     TGuardValue<bool> Guard(bChangingSurvival, true);
     for (const auto &Row : Registry->GetSurvivalEffects()) {
         const bool bActive = (Mask & Row.Bit) != 0;
@@ -67,7 +62,7 @@ bool UMythicAbilitySystemComponent::RefreshSurvivalStates(TOptional<uint8> Previ
         } else if (const auto *Definition = Row.Effect.GetDefaultObject(); Definition && Schedule && !Schedule->Holds(Handle)
             // An independently granted effect belongs to its original source, including when the gauge recovers.
             && !HasSurvivalEffect(*this, Definition)) {
-            auto Held = Schedule->Hold(*this, *Definition);
+            auto Held = Schedule->Hold(*this, FMythicHeldEffect(*Definition));
             if (!Held.IsValid()) return false;
             if (!bSurvivalBound || VitalOwner.Get() != Owner) {
                 FMythicVitalSchedule::Drop(GetWorld(), Held);

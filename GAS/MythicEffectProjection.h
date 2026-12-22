@@ -10,6 +10,7 @@ struct FAbilityDefinition;
 struct FAbilityRollSpec;
 struct FMythicTriggerSpec;
 struct FGameplayAttribute;
+struct FGameplayEffectModifierMagnitude;
 struct FGameplayModifierInfo;
 struct FGameplayTagRequirements;
 struct FMythicBoundedAttributePair;
@@ -19,6 +20,9 @@ struct FValueRange;
 }
 
 namespace MythicEffectTranslation {
+/** The amount a source gives for a Set By Caller tag. Null when it has none. */
+using FSuppliedAmounts = TFunctionRef<const float*(FGameplayTag)>;
+
 FGameplayTagQuery RequirementQuery(const FGameplayTagRequirements& Rules);
 UE::MassAbilities::FEffectPolicy LifetimeOf(const UGameplayEffect& Effect);
 const FMythicBoundedAttributePair* BindLimits(const FGameplayAttribute& Attribute, UE::MassAbilities::FValueRange& Range);
@@ -26,12 +30,18 @@ bool ReadTagGrant(const UGameplayEffect& Effect, FMassEffectSpec& Buff);
 FText UnsupportedBehavior(const UGameplayEffect& Effect, FMassEffectSpec* Grant = nullptr, bool bHandlesCues = false);
 FText UnsupportedModifier(const FGameplayModifierInfo& Mod);
 
+bool ReadAmount(const FGameplayEffectModifierMagnitude& Magnitude, float Level, FSuppliedAmounts Supplied, float& Out);
+/** One stack of every modifier, in authored order. */
+bool ReadAmounts(const UGameplayEffect& Effect, float Level, FSuppliedAmounts Supplied, TArray<float, TInlineAllocator<4>>& Out);
 /** Why this change cannot be read from the effect's level alone. Empty when it can. */
 FText UnsupportedAmount(const FGameplayModifierInfo& Mod);
 /** Why a hazard cannot apply this effect to players and NPCs. Empty when it can. */
 FText UnsupportedExposure(const UGameplayEffect& Effect);
 /** Why hunger, thirst or temperature cannot hold this effect on players and NPCs. Empty when they can. */
 FText UnsupportedNeed(const UGameplayEffect& Effect);
+/** Why a rune, hazard, ally bonus or item cannot hold this effect on a player. Empty when it can.
+ *  A source that ends the effect itself needs its own copy, so its effect cannot stack. */
+MYTHIC_API FText UnsupportedHold(const UGameplayEffect& Effect, bool bOwnCopy);
 bool BindContribution(const FGameplayModifierInfo& Mod, TArray<FGameplayAttribute>& Keys, UE::MassAbilities::FModifierCalculation& Out);
 }
 
