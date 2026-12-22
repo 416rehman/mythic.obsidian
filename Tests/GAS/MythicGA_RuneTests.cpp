@@ -329,10 +329,10 @@ bool FMythicRuneSurvivesCancelAllTest::RunTest(const FString &Parameters) {
     if (!TestTrue(TEXT("the rune's death seam is bound before the cancel"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_DEATH_PRE))) {
         return false;
     }
-    TestFalse(TEXT("A rune without hit logic needs no pre-hit snapshot"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_DMG_PRE));
-    TestTrue(TEXT("the rune listens to Item.Acquired"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_ITEM_ACQUIRED));
-    TestTrue(TEXT("the rune listens to Item.Used"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_ITEM_USED));
-    TestTrue(TEXT("the rune listens to Currency.Spent"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_CURRENCY_SPENT));
+    for (const FGameplayTag Tag : {GAS_EVENT_DMG_PRE.GetTag(), GAS_EVENT_DMG_DELIVERED.GetTag(), GAS_EVENT_DMG_RECEIVED.GetTag(),
+            GAS_EVENT_ITEM_ACQUIRED.GetTag(), GAS_EVENT_ITEM_USED.GetTag(), GAS_EVENT_CURRENCY_SPENT.GetTag(), GAS_EVENT_MOVED.GetTag()}) {
+        TestFalse(FString::Printf(TEXT("A rune with no handler skips %s"), *Tag.ToString()), IsRuneAbilityTestEventBound(ASC, Tag));
+    }
     TestTrue(TEXT("the rune listens to Harvest.Struck"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_HARVEST_STRUCK));
     TestTrue(TEXT("the rune listens to ability activations"), ASC->AbilityActivatedCallbacks.IsBound());
     TestTrue(TEXT("the rune listens to ability ends"), ASC->OnAbilityEnded.IsBound());

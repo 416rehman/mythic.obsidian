@@ -185,7 +185,7 @@ void BindLifetime(const UGameplayEffect& Effect, FMassEffectSpec& Buff) {
 #endif
 
 namespace MythicEffectTranslation {
-FGameplayTagQuery TargetQuery(const FGameplayTagRequirements& Rules) {
+FGameplayTagQuery RequirementQuery(const FGameplayTagRequirements& Rules) {
     const auto Filter = Rules.ConvertTagFieldsToTagQuery();
     if (Filter.IsEmpty()) return Rules.TagQuery;
     if (Rules.TagQuery.IsEmpty()) return Filter;
@@ -217,9 +217,9 @@ bool ReadTagGrant(const UGameplayEffect& Effect, FMassEffectSpec& Buff) {
         }
         if (!bGrant || Effect.GetGrantedTags().IsEmpty()) return false;
         if (Requirements) {
-            Buff.Target = TargetQuery(Requirements->ApplicationTagRequirements);
-            Buff.Ongoing = TargetQuery(Requirements->OngoingTagRequirements);
-            Buff.RemoveWhen = TargetQuery(Requirements->RemovalTagRequirements);
+            Buff.Target = RequirementQuery(Requirements->ApplicationTagRequirements);
+            Buff.Ongoing = RequirementQuery(Requirements->OngoingTagRequirements);
+            Buff.RemoveWhen = RequirementQuery(Requirements->RemovalTagRequirements);
         }
         return true;
     }

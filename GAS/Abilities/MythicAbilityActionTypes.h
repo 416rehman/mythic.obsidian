@@ -1,7 +1,6 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Containers/StaticArray.h"
-#include "UObject/StrongObjectPtr.h"
 #include "AttributeSet.h"
 #include "GameplayEffect.h"
 #include "GameplayTagContainer.h"
@@ -90,12 +89,14 @@ struct FMythicAbilityMovementReceipt {
 };
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicAbilityUtilityMovementEvent,const FMythicAbilityMovementReceipt&);
 
-/** Server-only immutable source snapshot; no equipment rescan or private source-array replication per hit. */
+namespace UE::MassAbilities { class FStatSnapshot; }
+
+/** One immutable source per action. Sibling actions share the conditional rules. */
 struct FMythicAbilityActionSource {
     void CaptureAdditionalAttributes(UAbilitySystemComponent &ASC);
     /** After every action has its fixed values, keep only rules that depend on the recipient. */
     void FinishCapture();
-    const FGameplayEffectAttributeCaptureSpec *FindCapture(const FGameplayAttribute &Attribute) const;
+    const UE::MassAbilities::FStatSnapshot *FindCapture(const FGameplayAttribute &Attribute) const;
     void CaptureSourceAttributes(const UAbilitySystemComponent *ASC,
                                  TConstArrayView<FGameplayEffectAttributeCaptureDefinition> Definitions);
     static bool IsSupportedStat(const FGameplayAttribute& Attribute);

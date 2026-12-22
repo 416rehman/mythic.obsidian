@@ -676,7 +676,7 @@ bool FAbilityActionSnapshotTest::RunTest(const FString&) {
     GetDefault<UMythicDamageCalculation>()->CaptureActionAttributes(Source,*Sealed);
     const auto Power = UMythicAttributeSet_Offense::GetPowerAttribute();
     const FMythicAbilityActionSource Sibling = *Sealed;
-    TestTrue(TEXT("profiles share the frozen GAS spec"), Sibling.FindCapture(Power)
+    TestTrue(TEXT("profiles share the same stat rules"), Sibling.FindCapture(Power)
         && Sibling.FindCapture(Power) == Sealed->FindCapture(Power));
     Sealed->FinishCapture();
     TestTrue(TEXT("Fixed stats need no capture on either action"),
@@ -913,8 +913,9 @@ bool FAbilityActionRecipientConditionsTest::RunTest(const FString&) {
     const auto Outgoing=UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute();
     auto* Talent=AttributeEffect(Outgoing,.75f,EGameplayEffectDurationType::Infinite);
     Talent->Modifiers[0].SourceTags.RequireTags.AddTag(Ranged);
-    Talent->Modifiers[0].SourceTags.RequireTags.AddTag(GAS_ABILITY_TYPE_SKILL);
+    Talent->Modifiers[0].SourceTags.TagQuery = FGameplayTagQuery::MakeQuery_MatchTag(GAS_ABILITY_TYPE_SKILL);
     Talent->Modifiers[0].TargetTags.RequireTags.AddTag(GAS_STATE_HEALTH_CRITICAL);
+    Talent->Modifiers[0].TargetTags.IgnoreTags.AddTag(GAS_STATE_MOVING);
     const auto TalentHandle=Source->ApplyGameplayEffectToSelf(Talent,1,Source->MakeEffectContext());
     auto* ProcTalent=AttributeEffect(UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute(),.75f,EGameplayEffectDurationType::Infinite);
     ProcTalent->Modifiers[0].TargetTags.RequireTags.AddTag(GAS_STATE_HEALTH_CRITICAL);
@@ -927,7 +928,7 @@ bool FAbilityActionRecipientConditionsTest::RunTest(const FString&) {
     auto Snapshot=MakeShared<FMythicAbilityActionSnapshot>(); Snapshot->Source=Sealed; Snapshot->RolledDamage=100;
     Snapshot->Facets.AddTag(Ranged);
     Sealed->FinishCapture();
-    TestTrue(TEXT("Only target requirements keep a live calculation"),
+    TestTrue(TEXT("Only recipient rules need another calculation"),
         Sealed->FindCapture(Outgoing) && Sealed->FindCapture(Burn.Attribute)
         && !Sealed->FindCapture(UMythicAttributeSet_Offense::GetPowerAttribute()));
     const auto Procs = UMythicStatusRegistry::OnHitFor(Source);
@@ -952,7 +953,8 @@ bool FAbilityActionRecipientConditionsTest::RunTest(const FString&) {
     Talent=nullptr; ProcTalent=nullptr;
     TStrongObjectPtr<UGameInstance> KeepFixture(F.Game);
     CollectGarbage(RF_NoFlags);
-    TestTrue(TEXT("the saved cast retains conditional definitions after effect removal and garbage collection"),OriginalTalent.IsValid() && OriginalProc.IsValid());
+    TestFalse(TEXT("the saved cast does not keep the caster's effects alive after removal"),
+        OriginalTalent.IsValid() || OriginalProc.IsValid());
     auto* Hit=NewObject<UGameplayEffect>(); Hit->DurationPolicy=EGameplayEffectDurationType::Instant;
     Hit->Executions.AddDefaulted_GetRef().CalculationClass=UMythicDamageApplication::StaticClass();
     Target->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(),10000);
@@ -967,6 +969,14 @@ bool FAbilityActionRecipientConditionsTest::RunTest(const FString&) {
     TestEqual(TEXT("healthy recipient excludes the saved conditional talent"),Strike(),100.0f);
     Target->AddLooseGameplayTag(GAS_STATE_HEALTH_CRITICAL);
     TestEqual(TEXT("current recipient tags qualify the talent removed from the caster after capture"),Strike(),175.0f);
+    Target->AddLooseGameplayTag(GAS_STATE_MOVING);
+    TestEqual(TEXT("an excluded tag still vetoes a matching recipient"), Strike(), 100.f);
+    Target->RemoveLooseGameplayTag(GAS_STATE_MOVING);
+    float Value;
+    const auto &Tags = Target->GetOwnedGameplayTags();
+    TestTrue(TEXT("the cast needs both the ranged tag and the source query"),
+        Sealed->EvaluateStat(Outgoing, Snapshot->Facets, &Tags, Value) && Value == 1.f
+        && Sealed->EvaluateStat(Outgoing, FGameplayTagContainer(GAS_ABILITY_TYPE_SKILL), &Tags, Value) && Value == 1.f);
     Target->RemoveLooseGameplayTag(GAS_STATE_HEALTH_CRITICAL);
     TestEqual(TEXT("another healthy impact does not inherit previous recipient qualification"),Strike(),100.0f);
     FMythicGameplayEffectContext Intents; Intents.ActionSnapshot=Snapshot; Intents.SourceRolls=Key;

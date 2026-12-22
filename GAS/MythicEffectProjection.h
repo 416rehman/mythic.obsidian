@@ -11,6 +11,7 @@ struct FAbilityRollSpec;
 struct FMythicTriggerSpec;
 struct FGameplayAttribute;
 struct FGameplayModifierInfo;
+struct FGameplayTagRequirements;
 struct FMythicBoundedAttributePair;
 namespace UE::MassAbilities {
 struct FModifierCalculation;
@@ -18,6 +19,7 @@ struct FValueRange;
 }
 
 namespace MythicEffectTranslation {
+FGameplayTagQuery RequirementQuery(const FGameplayTagRequirements& Rules);
 UE::MassAbilities::FEffectPolicy LifetimeOf(const UGameplayEffect& Effect);
 const FMythicBoundedAttributePair* BindLimits(const FGameplayAttribute& Attribute, UE::MassAbilities::FValueRange& Range);
 bool ReadTagGrant(const UGameplayEffect& Effect, FMassEffectSpec& Buff);

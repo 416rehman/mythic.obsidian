@@ -42,6 +42,22 @@
 
 namespace {
 const FName RuneRowElementName(TEXT("RuneRow"));
+
+struct FRuneHandlers {
+    UClass &Type;
+    bool bNative;
+
+    explicit FRuneHandlers(UClass &InType) : Type(InType) {
+        const auto *Parent = &Type;
+        while (!Parent->HasAnyClassFlags(CLASS_Native)) Parent = Parent->GetSuperClass();
+        bNative = Parent != UMythicGA_Rune::StaticClass();
+    }
+
+    bool Script(FName Event) const { return Type.IsFunctionImplementedInScript(Event); }
+
+    // A native subclass can override a Notify method without a Blueprint graph.
+    bool Notify(FName Event) const { return bNative || Script(Event); }
+};
 }
 
 UWorld *UMythicGA_Rune::GetWorld() const {
@@ -55,25 +71,40 @@ void UMythicGA_Rune::Attach(UMythicAbilitySystemComponent &System, UMythicRuneDe
     Definition = &Rune;
     RuneComponent = Cast<UMythicRuneComponent>(GetOuter());
 
-    const FGameplayTag Listened[] = {GAS_EVENT_DEATH_PRE, GAS_EVENT_DMG_PRE, GAS_EVENT_DMG_DELIVERED, GAS_EVENT_DMG_RECEIVED,
-                                     GAS_EVENT_KILL, GAS_EVENT_MOVED, GAS_EVENT_ITEM_ACQUIRED, GAS_EVENT_ITEM_USED,
-                                     GAS_EVENT_CURRENCY_SPENT, GAS_EVENT_HARVEST_STRUCK};
-    const bool bReadsHit = GetClass()->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneOutgoingHit))
-        || GetClass()->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneEvent));
-    for (const FGameplayTag &EventTag : Listened) {
-        if (EventTag == GAS_EVENT_DMG_PRE && !bReadsHit) continue;
-        const FDelegateHandle Bound = System.GenericGameplayEventCallbacks.FindOrAdd(EventTag).AddUObject(
+    const FRuneHandlers Hooks(*GetClass());
+    const bool bGeneral = Hooks.Script(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneEvent));
+    const auto Listen = [&](FGameplayTag EventTag, bool bSpecific = false) {
+        if (!bGeneral && !bSpecific) return;
+        const auto Bound = System.GenericGameplayEventCallbacks.FindOrAdd(EventTag).AddUObject(
             this, &UMythicGA_Rune::HandleRuneGameplayEvent, EventTag);
         BoundEvents.Add(EventTag, Bound);
+    };
+    const bool bKill = Hooks.Notify(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneKill));
+    Listen(GAS_EVENT_DEATH_PRE, Hooks.Notify(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRunePreDeath)));
+    Listen(GAS_EVENT_DMG_PRE, Hooks.Script(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneOutgoingHit)));
+    Listen(GAS_EVENT_DMG_DELIVERED);
+    Listen(GAS_EVENT_DMG_RECEIVED);
+    Listen(GAS_EVENT_KILL, bKill);
+    Listen(GAS_EVENT_MOVED, Hooks.Script(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneDistance)));
+    Listen(GAS_EVENT_ITEM_ACQUIRED);
+    Listen(GAS_EVENT_ITEM_USED);
+    Listen(GAS_EVENT_CURRENCY_SPENT);
+    Listen(GAS_EVENT_HARVEST_STRUCK, bKill);
+
+    if (Hooks.Script(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneStartedMoving))
+        || Hooks.Script(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneStoppedMoving))) {
+        MovingTagHandle = System.RegisterGameplayTagEvent(GAS_STATE_MOVING, EGameplayTagEventType::NewOrRemoved)
+            .AddUObject(this, &UMythicGA_Rune::HandleMovingTagChanged);
     }
-    MovingTagHandle = System.RegisterGameplayTagEvent(GAS_STATE_MOVING, EGameplayTagEventType::NewOrRemoved)
-                          .AddUObject(this, &UMythicGA_Rune::HandleMovingTagChanged);
-    AbilityActivatedHandle = System.AbilityActivatedCallbacks.AddUObject(this, &UMythicGA_Rune::HandleAbilityActivated);
-    AbilityEndedHandle = System.OnAbilityEnded.AddUObject(this, &UMythicGA_Rune::HandleAbilityEnded);
-    System.OnAbilityMovementStarted.AddUObject(this, &UMythicGA_Rune::HandleMovementStarted);
-    System.OnAbilityMovementEnded.AddUObject(this, &UMythicGA_Rune::NotifyRuneSkillDashEnded);
+    if (Hooks.Notify(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneSkillDashStarted))
+        || Hooks.Notify(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneSkillDashEnded))) {
+        AbilityActivatedHandle = System.AbilityActivatedCallbacks.AddUObject(this, &UMythicGA_Rune::HandleAbilityActivated);
+        AbilityEndedHandle = System.OnAbilityEnded.AddUObject(this, &UMythicGA_Rune::HandleAbilityEnded);
+        System.OnAbilityMovementStarted.AddUObject(this, &UMythicGA_Rune::HandleMovementStarted);
+        System.OnAbilityMovementEnded.AddUObject(this, &UMythicGA_Rune::NotifyRuneSkillDashEnded);
+    }
     BindAvatar(System.GetAvatarActor());
-    BindLootManager();
+    if (Hooks.Notify(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRunePreLootRoll))) BindLootManager();
     bRuneBound = true;
 
     if (const auto *Owner = System.GetOwnerActor()) {
@@ -288,12 +319,18 @@ void UMythicGA_Rune::BindAvatar(AActor *Avatar) {
         return;
     }
     UnbindAvatar();
-    if (Character) {
+    const FRuneHandlers Hooks(*GetClass());
+    if (Character && Hooks.Notify(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneLanded))) {
         FallResolvedHandle = Character->OnFallDamageResolved.AddUObject(this, &UMythicGA_Rune::HandleFallDamageResolved);
+    }
+    if (Character && Hooks.Notify(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneFallBegan))) {
         Character->OnMythicMovementModeChange.AddUniqueDynamic(this, &UMythicGA_Rune::HandleMovementModeChanged);
     }
-    if (Life) {
+    if (Life && (Hooks.Notify(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneStillBegan))
+        || Hooks.Script(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneStartedMoving)))) {
         MovementGraceHandle = Life->OnMovementGrace.AddUObject(this, &UMythicGA_Rune::HandleMovementGrace);
+    }
+    if (Life && Hooks.Notify(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneFallDepth))) {
         FallDepthHandle = Life->OnFallDepthSampled.AddUObject(this, &UMythicGA_Rune::HandleFallDepthSampled);
     }
     BoundCharacter = Character;
