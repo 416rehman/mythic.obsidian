@@ -26,9 +26,9 @@ public:
                       ToolTip = "Radius in centimetres of the authoritative overlap sphere. Zero disables the notify."))
     float HitboxRadius = 100.0f;
 
-    /** Exact gameplay-event tag raised on the attacker's ASC; an empty tag disables the notify. */
+    /** The attack schedule uses this tag to mark a contact time. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hitbox",
-              meta = (ToolTip = "Exact gameplay-event tag raised on the attacker's ASC. Empty disables the notify."))
+              meta = (ToolTip = "Use GAS.Event.Hitbox to mark a contact in the swing. Other tags invalidate the section."))
     FGameplayTag SendToEventWithTag;
 
     /** Section limit across all samples. Zero keeps every distinct target. */
@@ -36,9 +36,6 @@ public:
               meta = (ClampMin = "0",
                       ToolTip = "Distinct targets for this swing, nearest first at each sample. Zero allows all contacts."))
     int32 MaxTargets = 0;
-
-    virtual void Notify(USkeletalMeshComponent *MeshComp, UAnimSequenceBase *Animation,
-                        const FAnimNotifyEventReference &EventReference) override;
 
     FMythicWeaponHitSample Sweep(const FTransform &Frame, const UMythicAnimNotify_SphereOverlap *Previous) const;
 

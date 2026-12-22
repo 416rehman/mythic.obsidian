@@ -115,6 +115,7 @@ void AMythicCharacter_Player::NotifyControllerChanged() {
             CameraInput.Reset();
         }
     }
+    if (!GetController()) InterruptSwing();
     Super::NotifyControllerChanged();
 }
 
@@ -190,6 +191,7 @@ void AMythicCharacter_Player::BeginPlay() {
 
 void AMythicCharacter_Player::EndPlay(
     const EEndPlayReason::Type EndPlayReason) {
+    InterruptSwing();
     UnbindPersistentEntityIdentity();
     if (LifeComponent && bBoundLifePresentation) {
         LifeComponent->OnDowned.RemoveDynamic(
@@ -213,6 +215,7 @@ void AMythicCharacter_Player::PossessedBy(AController *NewController) {
 }
 
 void AMythicCharacter_Player::UnPossessed() {
+    InterruptSwing();
     if (HasAuthority() && LifeComponent && LifeComponent->IsDead()) {
         UnbindPersistentEntityIdentity();
         if (EntityPresentationComponent) EntityPresentationComponent->AuthorityDeactivateEmbodiment();
@@ -240,6 +243,7 @@ void AMythicCharacter_Player::GetLifetimeReplicatedProps(TArray<FLifetimePropert
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
     DOREPLIFETIME(AMythicCharacter_Player, ASC_Ref);
+    DOREPLIFETIME(AMythicCharacter_Player, SwingPlayback);
 }
 
 void AMythicCharacter_Player::OnPrimaryInteract_Implementation(AActor *Interactor) {
@@ -482,6 +486,7 @@ void AMythicCharacter_Player::HandlePlayerDowned(AActor *DownedActor) {
     if (!HasAuthority() || DownedActor != this) {
         return;
     }
+    InterruptSwing();
     AdvanceContextActionRevision();
     if (EntityPresentationComponent) {
         EntityPresentationComponent->SetObservableFact(
@@ -506,6 +511,7 @@ void AMythicCharacter_Player::HandlePlayerDeath(AActor *DeadActor) {
     if (!HasAuthority() || DeadActor != this) {
         return;
     }
+    InterruptSwing();
     AdvanceContextActionRevision();
     if (EntityPresentationComponent) {
         EntityPresentationComponent->SetObservableFact(

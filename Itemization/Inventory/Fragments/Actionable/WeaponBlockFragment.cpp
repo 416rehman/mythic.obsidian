@@ -19,7 +19,7 @@ void UWeaponBlockFragment::OnItemActivated(UMythicItemInstance* Item) {
     // Persisted input tags never redefine the native secondary role.
     InputTag=INPUT_ACTION_ATTACK_ALT;
     if (const auto* Spec=NewASC->FindAbilitySpecFromHandle(GrantedHandle); Spec && Spec->SourceObject.Get()==this) return;
-    GrantedHandle=GrantItemAbility(NewASC,Item,UMythicWeaponDefenseAbility::StaticClass(),true);
+    GrantedHandle=GrantItemAbility(NewASC,Item,UMythicWeaponDefenseAbility::StaticClass());
 }
 void UWeaponBlockFragment::OnItemDeactivated(UMythicItemInstance* Item) {
     const auto Handle=GrantedHandle; auto* Old=GrantedASC.Get(); GrantedHandle={}; GrantedASC=nullptr;

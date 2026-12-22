@@ -10,9 +10,6 @@
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/Skills/MythicSkillComponent.h"
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
-#include "Input/MythicTags_Input.h"
-#include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "AI/NPCs/MythicNpcCombat.h"
@@ -155,26 +152,11 @@ bool UMythicAbilitySystemComponent::CanAcceptAbilityInput() const {
 }
 
 void UMythicAbilitySystemComponent::AbilityInputTagPressed(const FGameplayTag& InputTag) {
-    AbilityInputTagPressed(InputTag, {});
-}
-
-void UMythicAbilitySystemComponent::AbilityInputTagPressed(const FGameplayTag& InputTag, FGameplayAbilitySpecHandle ExactSpec) {
     if (!InputTag.IsValid() || !CanAcceptAbilityInput() || PressedInputOwners.Contains(InputTag)) return;
     auto& Owners=PressedInputOwners.Add(InputTag);
     ABILITYLIST_SCOPE_LOCK();
     for (const auto& Spec:ActivatableAbilities.Items) {
         if (!Spec.Ability || !Spec.GetDynamicSpecSourceTags().HasTagExact(InputTag)) {
-            continue;
-        }
-        if (ExactSpec.IsValid()) {
-            if (Spec.Handle == ExactSpec) {
-                Owners.Add(Spec.Handle);
-            }
-            continue;
-        }
-        if (InputTag == INPUT_ACTION_ATTACK && Cast<UMythicWeaponAttackAbility>(Spec.Ability)
-            && UMythicWeaponAttackAbility::ResolveAttackSourceDomain(Cast<UAttackFragment>(Spec.SourceObject.Get()))
-                == EMythicAttackSourceDomain::HarvestTool) {
             continue;
         }
         Owners.Add(Spec.Handle);
@@ -484,7 +466,8 @@ bool UMythicAbilitySystemComponent::IsActivationGroupBlocked(EMythicAbilityActiv
 
     case EMythicAbilityActivationGroup::Exclusive_Replaceable:
     case EMythicAbilityActivationGroup::Exclusive_Blocking:
-        bBlocked = (ActivationGroupCounts[static_cast<uint8>(EMythicAbilityActivationGroup::Exclusive_Blocking)] > 0);
+        bBlocked = ActivationGroupCounts[static_cast<uint8>(EMythicAbilityActivationGroup::Exclusive_Blocking)] > 0;
+        if (const auto *Player = Cast<AMythicCharacter_Player>(GetAvatarActor())) bBlocked |= Player->IsSwinging();
         break;
 
     default:

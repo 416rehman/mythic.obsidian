@@ -245,7 +245,7 @@ bool FMythicHarvestFixedWorkTest::RunTest(const FString &Parameters) {
 
     const FMythicHarvestRequest EmptyRequest;
     TestEqual(TEXT("request generation is explicit and fail-closed"), EmptyRequest.ExpectedGeneration, static_cast<uint32>(0));
-    TestFalse(TEXT("default attack-cycle provenance is invalid"), EmptyRequest.AttackCycleToken.IsValid());
+    TestFalse(TEXT("An empty request has no scheduled swing"), EmptyRequest.Action.Grant.IsValid());
 
     const FMythicHarvestResult EmptyResult;
     TestEqual(TEXT("default transaction outcome rejects"), EmptyResult.Outcome, EMythicHarvestOutcome::Rejected);

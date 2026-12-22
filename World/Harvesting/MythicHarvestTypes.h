@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/HitResult.h"
-#include "GameplayAbilitySpecHandle.h"
+#include "MassAbilityRuntime.h"
 #include "InstanceDataTypes.h"
 #include "MythicHarvestTypes.generated.h"
 
@@ -12,7 +12,6 @@ class UAttackFragment;
 class UMythicHarvestableDefinition;
 class UMythicHarvestToolTypeDefinition;
 class UMythicResourceISM;
-class UMythicWeaponAttackAbility;
 
 /** Result category produced by the authoritative harvesting transaction. */
 UENUM(BlueprintType)
@@ -244,26 +243,16 @@ private:
     bool bSideEffectsStarted = false;
 };
 
-/**
- * Server-issued identity for one committed attack activation. It is native-only: clients and Blueprint cannot mint
- * provenance, and a zero serial, invalid ability handle, or missing physical-item GUID is always invalid.
- */
-struct MYTHIC_API FMythicHarvestAttackCycleToken {
-    uint64 ServerSerial = 0;
-    FGameplayAbilitySpecHandle AbilitySpecHandle;
-    FGuid SourceItemGuid;
-
-    bool IsValid() const { return ServerSerial != 0 && AbilitySpecHandle.IsValid() && SourceItemGuid.IsValid(); }
-
-    bool operator==(const FMythicHarvestAttackCycleToken &Other) const {
-        return ServerSerial == Other.ServerSerial && AbilitySpecHandle == Other.AbilitySpecHandle && SourceItemGuid == Other.SourceItemGuid;
-    }
-
-    friend uint32 GetTypeHash(const FMythicHarvestAttackCycleToken &Token) {
-        uint32 Hash = GetTypeHash(Token.ServerSerial);
-        Hash = HashCombineFast(Hash, GetTypeHash(Token.AbilitySpecHandle));
-        return HashCombineFast(Hash, GetTypeHash(Token.SourceItemGuid));
-    }
+/** Save or restore closes all outstanding harvest rights, including swings that have yet to land. */
+struct FMythicHarvestAttackCycle {
+private:
+    friend struct FMythicWeaponSwing;
+    friend class UMythicHarvestWorldSubsystem;
+    UE::MassAbilities::FActionHandle Action;
+    FGuid SourceItem;
+    TSet<FMythicHarvestNodeId> ConsumedNodes;
+    uint64 Revision = 0;
+    double Expires = 0.0;
 };
 
 /**
@@ -273,9 +262,8 @@ struct MYTHIC_API FMythicHarvestAttackCycleToken {
 struct MYTHIC_API FMythicHarvestRequest {
     APawn *AuthorityAvatar = nullptr;
     AController *AuthorityController = nullptr;
-    UAttackFragment *SourceAttackFragment = nullptr;
-    UMythicWeaponAttackAbility *ActiveAttackAbility = nullptr;
-    FMythicHarvestAttackCycleToken AttackCycleToken;
+    const UAttackFragment *SourceAttackFragment = nullptr;
+    UE::MassAbilities::FActionHandle Action;
     UMythicResourceISM *TargetResource = nullptr;
     FPrimitiveInstanceId RuntimeInstanceId;
     uint32 ExpectedGeneration = 0;

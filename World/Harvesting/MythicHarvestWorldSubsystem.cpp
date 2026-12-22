@@ -2,10 +2,8 @@
 
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
-#include "Animation/AnimMontage.h"
 #include "Engine/World.h"
 #include "GameModes/GameState/MythicGameState.h"
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Replication/MythicMassViewers.h"
@@ -336,7 +334,7 @@ void UMythicHarvestWorldSubsystem::Deinitialize() {
     ClientNodeSourcesByNode.Reset();
     ClientPresentationNodesByProvider.Reset();
     ClientPresentationProviderByNode.Reset();
-    AttackCycles.Reset();
+    ++AttackRevision;
     AuthorityCells.Reset();
     RespawnQueue.Reset();
     NodesByProvider.Reset();
@@ -369,7 +367,6 @@ void UMythicHarvestWorldSubsystem::Tick(const float /*DeltaTime*/) {
     }
     const double ServerNow = World->GetTimeSeconds();
     TickRespawns(ServerNow);
-    PruneAttackCycles(ServerNow);
     TickRewardOutbox(ServerNow);
 }
 
@@ -755,7 +752,7 @@ bool UMythicHarvestWorldSubsystem::BeginSaveRestore(
     PreflightOutboxSnapshotSequence = 0;
     bHasPreflightSnapshotBinding = false;
     bWorldReady = false;
-    AttackCycles.Reset();
+    ++AttackRevision;
     OutDiagnosticCode = NAME_None;
     return true;
 }
@@ -813,7 +810,7 @@ bool UMythicHarvestWorldSubsystem::BeginSaveCapture(
 
     bSaveCaptureInProgress = true;
     bWorldReady = false;
-    AttackCycles.Reset();
+    ++AttackRevision;
     OutDiagnosticCode = NAME_None;
     return true;
 }
@@ -1276,7 +1273,7 @@ bool UMythicHarvestWorldSubsystem::RestoreSaveSnapshot(
     // resident are reset to their cooked available defaults; rows for streamed-out providers remain in Nodes as
     // identity-only staging records and are reconciled when RefreshResourceProvider supplies the new runtime id.
     bWorldReady = false;
-    AttackCycles.Reset();
+    ++AttackRevision;
     RespawnQueue.Reset();
     if (!ResetAuthorityReplicationStream(RotatedPresentationStream)) {
         OutDiagnosticCode = TEXT("HarvestPresentationStreamRotationFailed");
@@ -1487,66 +1484,20 @@ bool UMythicHarvestWorldSubsystem::IsNodeAvailableForLocalInput(const FMythicHar
         && (!State || State->State == EMythicHarvestNodeState::Available);
 }
 
-bool UMythicHarvestWorldSubsystem::BeginAttackCycle(
-    UMythicWeaponAttackAbility &Ability, const UAttackFragment &AttackFragment,
-    const UAnimMontage &PlayingMontage,
-    const FGameplayAbilitySpecHandle AbilitySpecHandle,
-    FMythicHarvestAttackCycleToken &OutToken) {
-    OutToken = FMythicHarvestAttackCycleToken();
-    UWorld *World = GetWorld();
-    UMythicItemInstance *Item = AttackFragment.GetOwningItemInstance();
-    UAbilitySystemComponent *ASC =
-        AttackFragment.GetOwningAbilitySystemComponent();
-    const FGameplayAbilitySpec *Spec =
-        ASC ? ASC->FindAbilitySpecFromHandle(AbilitySpecHandle) : nullptr;
-    const UMythicLootSettings *Settings =
-        GetDefault<UMythicLootSettings>();
-    const double PlayRate = static_cast<double>(
-        Ability.GetClampedAttackSpeedPlayRate());
-    const double CadenceTolerance = Settings
-        ? static_cast<double>(Settings->CadenceToleranceSeconds) : -1.0;
-    if (!bWorldReady || bHarvestTransactionInProgress || bShuttingDown
-        || !IsAuthorityWorld(World)
-        || !Ability.IsActive() || !Item || !Item->GetItemInstanceGuid().IsValid()
-        || !Spec || !Spec->IsActive() || Spec->SourceObject.Get() != &AttackFragment
-        || Spec->GetPrimaryInstance() != &Ability
-        || !FMath::IsFinite(PlayRate) || PlayRate <= 0.0
-        || !FMath::IsFinite(CadenceTolerance) || CadenceTolerance < 0.0) {
-        return false;
-    }
-
-    uint64 Serial = NextAttackCycleSerial++;
-    if (Serial == 0) {
-        Serial = NextAttackCycleSerial++;
-    }
-    OutToken.ServerSerial = Serial;
-    OutToken.AbilitySpecHandle = AbilitySpecHandle;
-    OutToken.SourceItemGuid = Item->GetItemInstanceGuid();
-
-    FAttackCycleState State;
-    State.Ability = &Ability;
-    State.AttackFragment = const_cast<UAttackFragment *>(&AttackFragment);
-    State.IssuedServerTime = World->GetTimeSeconds();
-    // The window follows the montage that is actually playing. Sizing it from the granting item's montage would
-    // expire a substituted tool swing mid-animation and reject its own contact.
-    if (!FMythicHarvestCadencePolicy::TryCalculateExpiry(
-            State.IssuedServerTime,
-            static_cast<double>(PlayingMontage.GetPlayLength()), PlayRate,
-            CadenceTolerance, State.ExpiresServerTime)) {
-        OutToken = FMythicHarvestAttackCycleToken();
-        return false;
-    }
-    AttackCycles.Add(OutToken, MoveTemp(State));
-    return true;
-}
-
-void UMythicHarvestWorldSubsystem::EndAttackCycle(
-    const FMythicHarvestAttackCycleToken &Token,
-    const UMythicWeaponAttackAbility *ExpectedAbility) {
-    if (FAttackCycleState *State = AttackCycles.Find(Token);
-        State && (!ExpectedAbility || State->Ability.Get() == ExpectedAbility)) {
-        AttackCycles.Remove(Token);
-    }
+void UMythicHarvestWorldSubsystem::BeginAttackCycle(FMythicHarvestAttackCycle &Cycle,
+        UE::MassAbilities::FActionHandle Action, const UAttackFragment &Attack, float Duration, float PlayRate) const {
+    Cycle.Action = {};
+    Cycle.ConsumedNodes.Reset();
+    const auto *World = GetWorld();
+    const auto *Item = Attack.GetOwningItemInstance();
+    if (!bWorldReady || bHarvestTransactionInProgress || bShuttingDown || !IsAuthorityWorld(World)
+        || !Item || !Item->GetItemInstanceGuid().IsValid() || !Item->CanApplyWornEffects()) return;
+    // A tool family can substitute a different section. Only the selected section sets the time limit.
+    if (!FMythicHarvestCadencePolicy::TryCalculateExpiry(World->GetTimeSeconds(), Duration, PlayRate,
+            GetDefault<UMythicLootSettings>()->CadenceToleranceSeconds, Cycle.Expires)) return;
+    Cycle.SourceItem = Item->GetItemInstanceGuid();
+    Cycle.Revision = AttackRevision;
+    Cycle.Action = Action;
 }
 
 FMythicHarvestResult UMythicHarvestWorldSubsystem::MakeRejectedResult(
@@ -1572,48 +1523,6 @@ uint64 UMythicHarvestWorldSubsystem::IssueServerSequence() {
         Issued = NextServerSequence++;
     }
     return Issued;
-}
-
-bool UMythicHarvestWorldSubsystem::ValidateAttackProvenance(
-    const FMythicHarvestRequest &Request, const FAttackCycleState &Cycle,
-    AMythicPlayerController *&OutController,
-    EMythicHarvestRejectReason &OutReason) const {
-    OutController = nullptr;
-    OutReason = EMythicHarvestRejectReason::InvalidSource;
-
-    APawn *Avatar = Request.AuthorityAvatar;
-    AMythicPlayerController *Controller =
-        Cast<AMythicPlayerController>(Request.AuthorityController);
-    UAttackFragment *AttackFragment = Request.SourceAttackFragment;
-    UMythicWeaponAttackAbility *Ability = Request.ActiveAttackAbility;
-    if (!Avatar || !Controller || Controller->GetPawn() != Avatar
-        || Avatar->GetController() != Controller || !AttackFragment || !Ability
-        || Cycle.Ability.Get() != Ability
-        || Cycle.AttackFragment.Get() != AttackFragment || !Ability->IsActive()) {
-        return false;
-    }
-
-    UMythicItemInstance *Item = AttackFragment->GetOwningItemInstance();
-    if (!Item || Item->GetInventoryOwner() != Controller
-        || Request.AttackCycleToken.SourceItemGuid
-            != Item->GetItemInstanceGuid()) {
-        return false;
-    }
-
-    UAbilitySystemComponent *ASC = Controller->GetAbilitySystemComponent();
-    const FGameplayAbilitySpec *Spec = ASC
-        ? ASC->FindAbilitySpecFromHandle(
-              Request.AttackCycleToken.AbilitySpecHandle)
-        : nullptr;
-    if (!Spec || !Spec->IsActive()
-        || Spec->SourceObject.Get() != AttackFragment
-        || Spec->GetPrimaryInstance() != Ability) {
-        return false;
-    }
-
-    OutController = Controller;
-    OutReason = EMythicHarvestRejectReason::None;
-    return true;
 }
 
 bool UMythicHarvestWorldSubsystem::ResolveEquippedHarvestTool(
@@ -1777,7 +1686,7 @@ UMythicHarvestWorldSubsystem::ResolveClaimIdentity(
 }
 
 FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
-    const FMythicHarvestRequest &Request) {
+    const FMythicHarvestRequest &Request, FMythicHarvestAttackCycle &Cycle) {
     UWorld *World = GetWorld();
     if (bHarvestTransactionInProgress) {
         return MakeRejectedResult(
@@ -1833,23 +1742,21 @@ FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
         return Reject(EMythicHarvestRejectReason::CadenceRejected);
     }
 
-    FAttackCycleState *Cycle = AttackCycles.Find(Request.AttackCycleToken);
-    if (!Cycle) {
+    auto *Controller = Cast<AMythicPlayerController>(Request.AuthorityController);
+    const auto *Avatar = Request.AuthorityAvatar;
+    const auto *Item = Request.SourceAttackFragment ? Request.SourceAttackFragment->GetOwningItemInstance() : nullptr;
+    if (!Request.Action.Grant.IsValid() || Cycle.Action != Request.Action || Cycle.Revision != AttackRevision
+        || !Controller || !Avatar || Controller->GetPawn() != Avatar || Avatar->GetController() != Controller
+        || !IsValid(Item) || Item->GetInventoryOwner() != Controller || !Item->CanApplyWornEffects()
+        || Item->GetItemInstanceGuid() != Cycle.SourceItem) {
         return Reject(EMythicHarvestRejectReason::InvalidSource);
     }
     const double ServerNow = World->GetTimeSeconds();
-    if (FMythicHarvestCadencePolicy::IsExpired(
-            ServerNow, Cycle->ExpiresServerTime)) {
-        AttackCycles.Remove(Request.AttackCycleToken);
+    if (FMythicHarvestCadencePolicy::IsExpired(ServerNow, Cycle.Expires)) {
         return Reject(EMythicHarvestRejectReason::CadenceRejected);
     }
 
-    AMythicPlayerController *Controller = nullptr;
-    EMythicHarvestRejectReason RejectReason =
-        EMythicHarvestRejectReason::InvalidSource;
-    if (!ValidateAttackProvenance(Request, *Cycle, Controller, RejectReason)) {
-        return Reject(RejectReason, Controller);
-    }
+    EMythicHarvestRejectReason RejectReason = EMythicHarvestRejectReason::InvalidSource;
 
     UMythicHarvestableDefinition *Definition = Node->Definition.Get();
     if (!Definition) {
@@ -1885,8 +1792,8 @@ FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
     if (!ValidateRangeAndLineOfSight(Request, *Node, RejectReason)) {
         return Reject(RejectReason, Controller);
     }
-    if (Cycle->ConsumedNodes.Contains(Node->NodeId)
-        || Cycle->ConsumedNodes.Num()
+    if (Cycle.ConsumedNodes.Contains(Node->NodeId)
+        || Cycle.ConsumedNodes.Num()
             >= FMath::Max(1, HarvestTool->MaxNodesPerCycle)) {
         return Reject(EMythicHarvestRejectReason::CadenceRejected, Controller);
     }
@@ -2042,7 +1949,7 @@ FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
         ServerNow + FMath::Max(0.001, static_cast<double>(
             Settings->SoftClaimDurationSeconds));
     Node->Contributors = MoveTemp(StagedContributors);
-    Cycle->ConsumedNodes.Add(Node->NodeId);
+    Cycle.ConsumedNodes.Add(Node->NodeId);
 
     FMythicHarvestResult Result;
     Result.Outcome = EMythicHarvestOutcome::Accepted;
@@ -2554,18 +2461,6 @@ void UMythicHarvestWorldSubsystem::ScheduleRespawn(
     Entry.Generation = Node.Generation;
     Entry.Revision = Node.Revision;
     RespawnQueue.HeapPush(MoveTemp(Entry));
-}
-
-void UMythicHarvestWorldSubsystem::PruneAttackCycles(
-    const double ServerNowSeconds) {
-    for (auto It = AttackCycles.CreateIterator(); It; ++It) {
-        const FAttackCycleState &Cycle = It.Value();
-        if (!Cycle.Ability.IsValid()
-            || FMythicHarvestCadencePolicy::IsExpired(
-                ServerNowSeconds, Cycle.ExpiresServerTime)) {
-            It.RemoveCurrent();
-        }
-    }
 }
 
 bool UMythicHarvestWorldSubsystem::HasActiveNodeMutation() const {

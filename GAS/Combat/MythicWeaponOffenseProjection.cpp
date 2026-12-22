@@ -169,7 +169,7 @@ bool ResolveActiveWeaponTypeTags(
     float *OutCadence) {
     if (OutCadence) *OutCadence = 0.f;
     const auto *Inventory = IInventoryProviderInterface::FindEquipment(AbilitySystem ? AbilitySystem->GetOwnerActor() : nullptr);
-    const auto *Attack = MythicWeaponAction::EquippedWeapon(Inventory);
+    const auto *Attack = MythicWeaponAction::EquippedAttack(Inventory, false);
     if (!ResolveWeaponTypeTags(Attack, OutWeaponTypeTags)) return false;
 
     if (OutCadence) {

@@ -119,7 +119,7 @@ bool FMythicTriggerState::Fire(int32 Index, const FMythicTriggerSpec &Rule,
         FMythicCombatQueryFilter Filter;
         Filter.SourceActor = Owner.Contact.Actor.Get();
         Filter.SourceEntityId = Owner.Contact.EntityId;
-        Filter.HarmScopeAbility = Event.Ability;
+        Filter.HarmAction = Event.Ability;
         Filter.bFilterByHarm = true;
         Filter.bRequireAbilityTarget = true;
         Filter.MaxResults = Rule.MaxTargets;

@@ -3,7 +3,6 @@
 #include "Misc/AutomationTest.h"
 
 #include "Engine/GameInstance.h"
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
@@ -71,11 +70,9 @@ void CheckWeaponSummary(FAutomationTestBase &Test, UGameInstance &Game) {
     const int32 Hand = FindSlot(*Inventory, *Axe, EMythicInventorySlotDomain::Equipment);
     if (!Test.TestTrue(TEXT("Equip both attacks on one item"), Primary && Axe->GetFragment<UWeaponSecondaryAttackFragment>()
         && Hand != INDEX_NONE && Inventory->TryTransferToSlot(Axe, Hand))) return;
-    TArray<FGameplayAbilitySpecHandle> Grants;
     for (const auto &Spec : ASC->GetActivatableAbilities()) {
-        if (Spec.Ability && Spec.Ability->IsA<UMythicWeaponAttackAbility>()) Grants.Add(Spec.Handle);
+        Test.TestNull(TEXT("An axe grants neither a primary nor a heavy GAS ability"), Cast<UAttackFragment>(Spec.SourceObject.Get()));
     }
-    for (const auto Handle : Grants) ASC->ClearAbility(Handle);
 
     const auto *Summary = GetDefault<UMythicBasicAttackDamageSummaryCalculation>();
     FGameplayTagContainer Tags;

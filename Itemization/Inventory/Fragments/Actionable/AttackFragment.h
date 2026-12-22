@@ -2,12 +2,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GameplayAbilitySpec.h"
 #include "Itemization/Inventory/Fragments/ActionableItemFragment.h"
 #include "AttackFragment.generated.h"
 
 class UAnimMontage;
-class UMythicAbilitySystemComponent;
 class UMythicAnimNotify_SphereOverlap;
 
 struct FAttackHitSample {
@@ -33,21 +31,6 @@ struct FAttackRuntimeContractCache {
     FText Error;
     TArray<FAttackRuntimeSectionDescriptor> Sections;
     TMap<FName, int32> SectionIndexByName;
-};
-
-/** Authority-only bookkeeping for the attack ability granted while this item is active. */
-USTRUCT()
-struct FAttackRuntimeServerOnlyData {
-    GENERATED_BODY()
-
-    /** Ability system that owns AbilityHandle; never replicated or persisted. */
-    UPROPERTY(Transient)
-    TObjectPtr<UMythicAbilitySystemComponent> ASC = nullptr;
-
-    /** Handle of the attack ability granted by this fragment while active. */
-    UPROPERTY(Transient)
-    FGameplayAbilitySpecHandle AbilityHandle;
-
 };
 
 /** Player input and Mass combat share this item's swing data. */
@@ -98,29 +81,13 @@ public:
     UPROPERTY(EditAnywhere, Category = "Attack|Presentation", meta = (ClampMin = "0.0", ClampMax = "2.0"))
     float DeathImpactScale = 1.0f;
 
-    /** Transient authority-only ability bookkeeping; never replicated, persisted, or exposed to Blueprint. */
-    UPROPERTY(Transient, DuplicateTransient)
-    FAttackRuntimeServerOnlyData AttackRuntimeServerOnlyData = FAttackRuntimeServerOnlyData();
-
 #if WITH_EDITOR
     virtual bool IsValidFragment(FText &OutErrorMessage) const override;
 #endif
 
-    virtual void OnItemActivated(UMythicItemInstance *ItemInstance) override;
-    virtual void OnItemDeactivated(UMythicItemInstance *ItemInstance) override;
-
     virtual bool CanBeStackedWith(const UItemFragment *Other) const override;
 
-    /** Returns whether activation must grant an attack ability rather than reuse the currently live handle. */
-    static bool ShouldGrantAttackAbility(bool bAbilityHandleValid) { return !bAbilityHandleValid; }
-
-    /** True: the equipped weapon is the only item that grants an attack, so its ability binds the attack input. */
-    static bool ShouldBindAbilityToGenericInput(const UMythicItemInstance *ItemInstance);
-
-    /**
-     * Returns true only when the montage has the canonical global playback scale of exactly 1.0. Weapon cadence
-     * has one owner: the GAS attack-speed play rate. Zero, non-finite, and any non-unit asset multiplier fail closed.
-     */
+    /** Each swing uses the character's attack speed. The source montage must play at unit scale. */
     static bool HasCanonicalMontageRateScale(const UAnimMontage *AttackMontage);
 
     /**
@@ -153,6 +120,10 @@ public:
         const UAnimMontage *AttackMontage, FName SectionName,
         TArray<const UMythicAnimNotify_SphereOverlap *> &OutNotifies,
         FText *OutError = nullptr);
+
+    /** A montage can visit the same notify more than once. Keep its precise offset on every visit. */
+    static bool BuildSectionSamples(const UAnimMontage *AttackMontage, FName SectionName,
+        TArray<FAttackHitSample> &Samples, FText *OutError);
 
     /** Builds or reuses the packaged-content attack descriptor; repeated activations are O(1). */
     bool ResolveRuntimeAttackContract(FText *OutError = nullptr) const;

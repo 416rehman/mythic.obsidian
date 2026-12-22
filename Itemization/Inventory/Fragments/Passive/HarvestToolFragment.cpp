@@ -79,7 +79,7 @@ bool UHarvestToolFragment::IsValidFragment(FText &OutErrorMessage) const {
     if (AttackFragmentCount != 1) {
         OutErrorMessage = NSLOCTEXT(
             "HarvestToolFragment", "ToolMissingAttackFragment",
-            "A harvest tool Item Definition requires exactly one Attack Fragment: the tool grants the harvesting swing itself.");
+            "A harvest tool needs exactly one Attack Fragment to define its swing.");
         return false;
     }
     if (!DurabilityFragment || DurabilityFragment->DurabilityConfig.MaxDurability <= 0) {

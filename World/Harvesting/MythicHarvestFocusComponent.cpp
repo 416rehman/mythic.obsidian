@@ -3,14 +3,14 @@
 #include "Engine/OverlapResult.h"
 
 #include "Components/WidgetComponent.h"
-#include "AbilitySystemComponent.h"
 #include "Mythic/Mythic.h"
 #include "World/Harvesting/MythicHarvestPromptWidget.h"
 #include "UI/Settings/MythicUserSettings.h"
 
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
+#include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
+#include "Itemization/InventoryProviderInterface.h"
 #include "Input/MythicControlsComponent.h"
 #include "InputAction.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
@@ -737,8 +737,7 @@ bool UMythicHarvestFocusComponent::TryAutoEquipForPrimaryPress(bool bExplicitAim
     return true;
 }
 
-FGameplayAbilitySpecHandle UMythicHarvestFocusComponent::TakeAutoEquippedHarvestAttack(
-    const UAbilitySystemComponent &ASC) {
+FGuid UMythicHarvestFocusComponent::TakeAutoEquippedHarvestTool() {
     if (!PendingHarvestEquip.IsSet()) {
         return {};
     }
@@ -763,19 +762,12 @@ FGameplayAbilitySpecHandle UMythicHarvestFocusComponent::TakeAutoEquippedHarvest
         Pending.InventoryRequestId = 0;
     }
 
-    // The move receipt and the newly granted ability spec can arrive in either order.
-    if (!CurrentFocus.bCanHarvest || SelectedToolItemGuid != Pending.ToolItemGuid) {
-        return {};
-    }
-    const FGameplayAbilitySpecHandle Handle =
-        UMythicWeaponAttackAbility::FindHarvestAttackSpec(ASC, Pending.ToolItemGuid);
-    const FGameplayAbilitySpec *Spec = Handle.IsValid() ? ASC.FindAbilitySpecFromHandle(Handle) : nullptr;
-    if (!Spec || !Spec->Ability || !ASC.AbilityActorInfo.IsValid()
-        || !Spec->Ability->CanActivateAbility(Handle, ASC.AbilityActorInfo.Get())) {
-        return {};
-    }
+    // The move receipt can arrive before the equipment slot.
+    const FGuid Tool = Pending.ToolItemGuid;
+    if (!CurrentFocus.bCanHarvest || SelectedToolItemGuid != Tool
+        || !MythicWeaponAction::EquippedAttack(IInventoryProviderInterface::FindEquipment(Controller), false, Tool)) return {};
     CancelAutoEquipHarvest();
-    return Handle;
+    return Tool;
 }
 
 void UMythicHarvestFocusComponent::CancelAutoEquipHarvest() {

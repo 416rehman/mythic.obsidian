@@ -7,6 +7,7 @@
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "Player/MythicCharacter.h"
+#include "Player/MythicCharacter_Player.h"
 #include "GameFramework/WorldSettings.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -961,6 +962,7 @@ void UMythicLifeComponent::CaptureLethalKillContext(const FGameplayEffectSpec *D
 
 void UMythicLifeComponent::HandleCrowdControlTagChanged(const FGameplayTag Tag, int32 NewCount) {
     if (NewCount > 0 && (Tag == GAS_DEBUFF_STUNNED || Tag == GAS_DEBUFF_FROZEN)) {
+        if (auto *Player = Cast<AMythicCharacter_Player>(GetOwner())) Player->InterruptSwing();
         if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent); System && System->IsOwnerActorAuthoritative()) {
             if (auto *State = Cast<AMythicPlayerState>(System->GetOwner())) State->GetSkillComponent()->CancelWindows(true);
         }

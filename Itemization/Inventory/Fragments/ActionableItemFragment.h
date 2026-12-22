@@ -12,7 +12,7 @@ class MYTHIC_API UActionableItemFragment : public UItemFragment {
     GENERATED_BODY()
 
 public:
-    /** Optional enhanced-input action tag for fragments that grant a GAS input ability while active. */
+    /** Input associated with this action while the item is worn. */
     UPROPERTY(ReplicatedUsing=OnRep_InputTag, EditAnywhere, SaveGame,
               meta = (ShowOnlyInnerProperties, Categories = "Input",
                       ToolTip = "Optional enhanced-input action tag. Leave unset for actions invoked directly by inventory or hotbar UI; input-bound fragments validate their own required tag."))
@@ -39,6 +39,5 @@ protected:
     FGameplayAbilitySpecHandle GrantItemAbility(
         class UMythicAbilitySystemComponent *ASC,
         UMythicItemInstance *ItemInstance,
-        TSubclassOf<class UMythicGameplayAbility> AbilityClass,
-        bool bBindInputTag = true);
+        TSubclassOf<class UMythicGameplayAbility> AbilityClass);
 };

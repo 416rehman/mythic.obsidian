@@ -5,7 +5,7 @@
 #include "GAS/Combat/MythicReactionPath.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/Executions/MythicMassImpact.h"
-#include "MassAbilityRuntime.h"
+#include "GAS/Combat/MythicAttackActions.h"
 #include "Templates/PimplPtr.h"
 
 struct FMassEntityManager;
@@ -96,7 +96,7 @@ struct FStrike {
     FActionHandle Handle;
     float Reach = 0.f;
     FGuid Weapon;
-    FName Section;
+    int32 Action = INDEX_NONE;
     int32 NextSample = 0;
 };
 
@@ -108,10 +108,7 @@ struct FKind {
 class FCombat {
     UMythicLivingWorldSubsystem &Living;
     FImpactExecution Impacts;
-    FMassAbilityProgram ActionProgram;
-    FActionRuntime Actions{ActionProgram};
-    FGameplayTag PlayRate;
-    TMap<TWeakObjectPtr<const UAttackFragment>, TArray<int32>> WeaponActions;
+    FAttackActions Actions;
     FTimeline Pulses;
     TArray<TPimplPtr<FProfile>> Profiles;
     TMap<FGameplayTag, FKind> Kinds;
@@ -126,7 +123,6 @@ class FCombat {
 
     bool Prepare();
     void PrepareEquipment(FMassEntityManager &Manager);
-    int32 BindWeapon(const UAttackFragment &Weapon, int32 Variant);
     bool CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, bool bAttack, FTransform *Ongoing = nullptr) const;
     bool Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, double Now, FCombatant &Row,
         const FTransform *Ongoing = nullptr, FPulse *Pulse = nullptr);

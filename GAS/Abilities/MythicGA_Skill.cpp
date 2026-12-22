@@ -364,7 +364,7 @@ void UMythicGA_Skill::GatherTargets(const FMythicSkillShape &Scaled, const FVect
     FMythicCombatQueryFilter Filter;
     Filter.SourceActor = Owner;
     Filter.SourceEntityId = UMythicCombatRelationshipLibrary::ResolveEntityId(Owner);
-    Filter.HarmScopeAbility = this;
+    Filter.HarmAction = this;
     Filter.bFilterByHarm = true;
     Filter.bRequireAbilityTarget = true;
 

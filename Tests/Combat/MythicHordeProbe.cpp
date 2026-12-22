@@ -7,14 +7,13 @@
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
+#include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameFramework/PlayerController.h"
-#include "Input/MythicTags_Input.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Mass/MythicNpcPresentation.h"
@@ -24,7 +23,7 @@
 #include "MassCommonFragments.h"
 #include "MassMovementFragments.h"
 #include "Mythic.h"
-#include "Player/MythicCharacter.h"
+#include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Replication/MythicNpcReplication.h"
@@ -466,20 +465,14 @@ void FMythicHordeProbe::Report() const {
 
 bool FMythicHordeProbe::ResolveCounter() {
     const auto* Player = Groups[0].Player.Get();
-    const auto* ASC = Player ? Player->GetAbilitySystemComponent() : nullptr;
-    if (!ASC) return false;
-    for (const auto& Spec : ASC->GetActivatableAbilities()) {
-        if (Spec.PendingRemove || !Spec.GetDynamicSpecSourceTags().HasTagExact(INPUT_ACTION_ATTACK)
-            || !Cast<UMythicWeaponAttackAbility>(Spec.Ability)) continue;
-        const auto* Fragment = Cast<UAttackFragment>(Spec.SourceObject.Get());
-        if (!Fragment || Fragment->IsSecondaryAttack()
-            || UMythicWeaponAttackAbility::ResolveAttackSourceDomain(Fragment) != EMythicAttackSourceDomain::Weapon) continue;
-        Attack = Spec.Handle;
-        AttackCycle = Fragment->GetRuntimeNominalAttackCycleDuration();
-        UE_LOG(Myth, Display, TEXT("MythicHordeQA primary=%s cycle=%.3f"), *GetNameSafe(Spec.Ability.Get()), AttackCycle);
-        return Attack.IsValid() && AttackCycle > 0.f;
-    }
-    return false;
+    const auto *PC = Player ? Cast<AMythicPlayerController>(Player->GetController()) : nullptr;
+    const auto *Fragment = PC ? MythicWeaponAction::EquippedAttack(PC->GetEquipmentInventory(), false) : nullptr;
+    if (!Fragment) return false;
+    const auto *Item = Fragment->GetOwningItemInstance();
+    Weapon = Item->GetItemInstanceGuid();
+    AttackCycle = Fragment->GetRuntimeNominalAttackCycleDuration();
+    UE_LOG(Myth, Display, TEXT("MythicHordeQA primary=%s cycle=%.3f"), *GetNameSafe(Item), AttackCycle);
+    return Weapon.IsValid() && AttackCycle > 0.f;
 }
 
 void FMythicHordeProbe::OnCounter(const FGameplayEventData* Event) {
@@ -500,13 +493,12 @@ void FMythicHordeProbe::OnCounter(const FGameplayEventData* Event) {
 }
 
 bool FMythicHordeProbe::Finish(double Now) {
-    if (!bCounter || !Attack.IsValid() || !Game.IsValid() || Groups.IsEmpty()) return true;
+    if (!bCounter || !Weapon.IsValid() || !Game.IsValid() || Groups.IsEmpty()) return true;
     auto& Group = Groups[0];
     if (!Group.KeepAlive()) return true;
-    auto* Player = Group.Player.Get();
-    auto* PC = Cast<AMythicPlayerController>(Player->GetController());
-    auto* ASC = Player->GetAbilitySystemComponent();
-    if (!PC || !ASC) return true;
+    auto *Player = Cast<AMythicCharacter_Player>(Group.Player.Get());
+    auto *PC = Player ? Cast<AMythicPlayerController>(Player->GetController()) : nullptr;
+    if (!PC) return true;
     if (LootVisibleUntil) return Now >= LootVisibleUntil;
     // The counterattack outlasts the timed sample. Without its order the cohort can switch to bystanders.
     RenewOrders(UMythicClockSubsystem::Now(*Game.Get()));
@@ -534,13 +526,7 @@ bool FMythicHordeProbe::Finish(double Now) {
         LootVisibleUntil = Now + EventRetentionSeconds;
         return false;
     }
-    if (Now >= NextContact) {
-        const auto* Granted = ASC->FindAbilitySpecFromHandle(Attack);
-        if (Granted && !Granted->IsActive()) {
-            ASC->TryActivateAbility(Attack);
-            NextContact = Now + AttackCycle;
-        }
-    }
+    if (Player->CanStartSwing()) Player->TryWeaponSwing(Weapon, false, {});
     return false;
 }
 #endif

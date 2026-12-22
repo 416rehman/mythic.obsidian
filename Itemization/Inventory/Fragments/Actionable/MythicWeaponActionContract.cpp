@@ -1,9 +1,8 @@
 #include "MythicWeaponActionContract.h"
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
+#include "Itemization/Inventory/Fragments/Passive/HarvestToolFragment.h"
 #include "AttackFragment.h"
 #include "WeaponBlockFragment.h"
 #include "WeaponSecondaryAttackFragment.h"
-#include "GameplayAbilitySpec.h"
 #include "Abilities/GameplayAbilityTypes.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerState.h"
@@ -35,11 +34,46 @@ bool ValidateDefinition(const UItemDefinition* Definition,FText* Error) {
         return Fail(TEXT("A weapon needs exactly one primary and at most one heavy OR held defense; non-weapons cannot grant a secondary"));
     return true;
 }
-bool MatchesDefinition(const UItemFragment* Fragment) {
+EMythicAttackSourceDomain ResolveAttackSourceDomain(
+    const UMythicItemInstance &Item) {
+    const bool bWeapon = Item.HasTypeTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
+    const bool bTool = Item.HasTypeTag(ITEMIZATION_TYPE_EQUIPMENT_TOOL);
+    if (bWeapon == bTool) {
+        return EMythicAttackSourceDomain::Invalid;
+    }
+    return bWeapon ? EMythicAttackSourceDomain::Weapon
+                   : EMythicAttackSourceDomain::HarvestTool;
+}
+
+const UMythicHarvestToolTypeDefinition *
+ResolveHarvestToolFamily(
+    const UAttackFragment *AttackFragment) {
+    UMythicItemInstance *ItemInstance = AttackFragment
+        ? AttackFragment->GetOwningItemInstance()
+        : nullptr;
+    const UHarvestToolFragment *HarvestTool =
+        UHarvestToolFragment::FindOnItem(ItemInstance);
+    return HarvestTool ? HarvestTool->ToolType.Get() : nullptr;
+}
+
+EMythicAttackSourceDomain ResolveAttackSourceDomain(
+    const UAttackFragment *AttackFragment) {
+    const UMythicItemInstance *ItemInstance = AttackFragment
+        ? AttackFragment->GetOwningItemInstance()
+        : nullptr;
+    if (!IsValid(ItemInstance)) {
+        return EMythicAttackSourceDomain::Invalid;
+    }
+    const auto Domain = ResolveAttackSourceDomain(*ItemInstance);
+    return AttackFragment->IsSecondaryAttack() && Domain!=EMythicAttackSourceDomain::Weapon
+        ? EMythicAttackSourceDomain::Invalid : Domain;
+}
+
+static bool Match(const UItemFragment *Fragment, const UItemFragment *&Template) {
     const auto* Item=Fragment?Fragment->GetOwningItemInstance():nullptr;
     const auto* Definition=IsValid(Item)?Item->GetItemDefinition():nullptr;
     if (!IsValid(Fragment) || !Item || !Item->ContainsFragment(Fragment) || !ValidateDefinition(Definition)) return false;
-    const UItemFragment* Template=nullptr; int32 Count=0;
+    int32 Count = 0;
     for (const auto& Entry:Definition->Fragments) if (Entry && Entry->GetClass()==Fragment->GetClass()) {Template=Entry; ++Count;}
     if (Count!=1) return false;
     int32 LiveCount=0;
@@ -64,19 +98,32 @@ bool MatchesDefinition(const UItemFragment* Fragment) {
     }
     return false;
 }
-const UAttackFragment *EquippedWeapon(const UMythicInventoryComponent *Inventory) {
-    if (!Inventory) return nullptr;
-    const UAttackFragment *Primary = nullptr;
+bool MatchesDefinition(const UItemFragment *Fragment) {
+    const UItemFragment *Template = nullptr;
+    return Match(Fragment, Template);
+}
+
+const UAttackFragment *EquippedAttack(const UMythicInventoryComponent *Inventory, bool bSecondary,
+        FGuid Tool, const UAttackFragment **OutDefinition) {
+    if (OutDefinition) *OutDefinition = nullptr;
+    if (!Inventory || (bSecondary && Tool.IsValid())) return nullptr;
+    const UMythicItemInstance *Source = nullptr;
     for (const auto &Slot : Inventory->GetAllSlots()) {
         const auto *Item = Slot.SlottedItemInstance.Get();
-        if (!Slot.AppliesEquipmentEffects() || !IsValid(Item)
-            || !Item->HasTypeTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON) || !Item->CanApplyWornEffects()) continue;
-
-        const auto *Attack = UAttackFragment::FindPrimaryOnItem(Item);
-        if (Primary || Item->HasTypeTag(ITEMIZATION_TYPE_EQUIPMENT_TOOL) || !MatchesDefinition(Attack)) return nullptr;
-        Primary = Attack;
+        if (!Slot.AppliesEquipmentEffects() || !IsValid(Item)) continue;
+        if (Tool.IsValid() ? Item->GetItemInstanceGuid() != Tool : !Item->HasTypeTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON)) continue;
+        if (!Item->CanApplyWornEffects()) continue;
+        if (Source) return nullptr;
+        Source = Item;
     }
-    return Primary;
+    if (!Source) return nullptr;
+    const UAttackFragment *Attack = bSecondary ? Source->GetFragment<UWeaponSecondaryAttackFragment>()
+        : UAttackFragment::FindPrimaryOnItem(Source);
+    const auto Domain = Tool.IsValid() ? EMythicAttackSourceDomain::HarvestTool : EMythicAttackSourceDomain::Weapon;
+    const UItemFragment *Template = nullptr;
+    if (ResolveAttackSourceDomain(Attack) != Domain || !Match(Attack, Template)) return nullptr;
+    if (OutDefinition) *OutDefinition = CastChecked<UAttackFragment>(Template);
+    return Attack;
 }
 
 bool IsEquippedSource(const UItemFragment* Fragment,const FGameplayAbilityActorInfo* Info) {

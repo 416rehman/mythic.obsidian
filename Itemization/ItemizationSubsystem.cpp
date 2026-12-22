@@ -4,6 +4,8 @@
 #include "Mythic.h"
 #include "Inventory/ItemDefinition.h"
 #include "Inventory/Fragments/Passive/CraftableFragment.h"
+#include "Inventory/Fragments/Passive/HarvestToolFragment.h"
+#include "World/Harvesting/MythicHarvestToolTypeDefinition.h"
 #include "Inventory/MythicItemFactorySubsystem.h"
 #include "System/MythicAssetManager.h"
 
@@ -54,6 +56,10 @@ void UItemizationSubsystem::OnAllItemDefsLoaded() {
         }
 
         CachedItemDefs.Add(ItemDef);
+        if (const auto *Tool = UHarvestToolFragment::FindOnDefinition(ItemDef); Tool && Tool->ToolType) {
+            const auto &Swing = Tool->ToolType->HarvestMontage;
+            if (!Swing.IsNull()) RequiredItemAssets.Add(Swing.ToSoftObjectPath());
+        }
 
         auto CraftableFragment = UCraftableFragment::GetCraftableFragmentFromDefinition(ItemDef);
         if (CraftableFragment) {
@@ -71,10 +77,10 @@ void UItemizationSubsystem::OnAllItemDefsLoaded() {
     BeginCreationClosurePrewarm();
 
     if (RequiredItemAssets.Num() > 0) {
-        UE_LOG(Myth, Log, TEXT("Loading %d additional crafting requirement assets"), RequiredItemAssets.Num());
+        UE_LOG(Myth, Log, TEXT("Loading %d additional tool and crafting assets"), RequiredItemAssets.Num());
 
         RequirementLoad = AssetManager.GetStreamableManager().RequestAsyncLoad(RequiredItemAssets.Array(),
-            FStreamableDelegate::CreateUObject(this, &UItemizationSubsystem::OnCraftingRequirementsLoaded));
+            FStreamableDelegate::CreateUObject(this, &UItemizationSubsystem::OnItemRequirementsLoaded));
     }
     else {
         ProcessCraftingRequirements();
@@ -158,8 +164,8 @@ void UItemizationSubsystem::OnCreationClosurePrewarmComplete(
     CreationClosuresPrewarmed.Broadcast(FailedCreationClosureCount == 0, FailedCreationClosureCount);
 }
 
-void UItemizationSubsystem::OnCraftingRequirementsLoaded() {
-    UE_LOG(Myth, Log, TEXT("Crafting requirement assets loaded"));
+void UItemizationSubsystem::OnItemRequirementsLoaded() {
+    UE_LOG(Myth, Log, TEXT("Tool and crafting assets loaded"));
     ProcessCraftingRequirements();
 }
 

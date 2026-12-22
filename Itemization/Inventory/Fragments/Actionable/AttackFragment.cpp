@@ -2,18 +2,11 @@
 
 #include "AttackFragment.h"
 #include "WeaponSecondaryAttackFragment.h"
-#include "MythicWeaponActionContract.h"
 
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimNotifyQueue.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
-#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-#include "GAS/Abilities/MythicNpcStrikeAbility.h"
-#endif
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
-#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
-#include "Itemization/Inventory/Fragments/Passive/HarvestToolFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Input/MythicTags_Input.h"
@@ -63,13 +56,6 @@ bool UAttackFragment::IsValidFragment(FText &OutErrorMessage) const {
 }
 #endif
 
-bool UAttackFragment::ShouldBindAbilityToGenericInput(
-    const UMythicItemInstance * /*ItemInstance*/) {
-    // A harvesting tool may not carry an Attack Fragment, so the equipped weapon is the only item that grants an
-    // attack. With nothing to disambiguate, its ability binds the attack input directly.
-    return true;
-}
-
 bool UAttackFragment::HasCanonicalMontageRateScale(
     const UAnimMontage *AttackMontage) {
     return AttackMontage
@@ -82,7 +68,7 @@ float UAttackFragment::GetNominalAttackCycleDuration(const UAnimMontage *AttackM
         return 0.0f;
     }
 
-    const int32 SectionCount = AttackMontage ? AttackMontage->GetNumSections() : 0;
+    const int32 SectionCount = AttackMontage->GetNumSections();
     if (SectionCount <= 0) {
         return 0.0f;
     }
@@ -116,7 +102,7 @@ bool UAttackFragment::IsAttackMontageContractValid(
         if (OutError) {
             *OutError = NSLOCTEXT(
                 "AttackFragment", "InvalidMontageRateScale",
-                "AttackFragment: AttackMontage global Rate Scale must be finite and exactly 1.0; GAS AttackSpeed exclusively owns weapon cadence");
+                "Set the attack montage Rate Scale to 1. The character controls attack speed.");
         }
         return false;
     }
@@ -196,9 +182,9 @@ bool UAttackFragment::IsCanonicalHitSampleUsable(
     return true;
 }
 
-namespace {
-bool BuildSectionSamples(const UAnimMontage *AttackMontage, FName SectionName,
+bool UAttackFragment::BuildSectionSamples(const UAnimMontage *AttackMontage, FName SectionName,
                          TArray<FAttackHitSample> &Samples, FText *OutError) {
+    Samples.Reset();
     const int32 SectionIndex = AttackMontage
         ? AttackMontage->GetSectionIndex(SectionName)
         : INDEX_NONE;
@@ -272,7 +258,6 @@ bool BuildSectionSamples(const UAnimMontage *AttackMontage, FName SectionName,
         return A.OffsetSeconds < B.OffsetSeconds;
     });
     return !Samples.IsEmpty();
-}
 }
 
 bool UAttackFragment::FindCanonicalHitNotifiesForSection(
@@ -437,58 +422,6 @@ bool UAttackFragment::GetRuntimeAuthorizedHitSamples(
     }
     return !OutSamples.IsEmpty();
 }
-
-void UAttackFragment::OnItemActivated(UMythicItemInstance *ItemInstance) {
-    Super::OnItemActivated(ItemInstance);
-    if (!MythicWeaponAction::MatchesDefinition(this)) return;
-    InputTag=GetCanonicalInputTag();
-
-    FAttackRuntimeServerOnlyData &Runtime = AttackRuntimeServerOnlyData;
-    UMythicAbilitySystemComponent *ASC = GetOwningAbilitySystemComponent();
-
-    // A fragment must never leave an ability on a former owner if inventory authority transfers it while active.
-    if (Runtime.ASC.Get() != ASC) {
-        if (Runtime.ASC && Runtime.AbilityHandle.IsValid()) {
-            Runtime.ASC->ClearAbility(Runtime.AbilityHandle);
-        }
-        Runtime.AbilityHandle = FGameplayAbilitySpecHandle();
-    }
-    Runtime.ASC = ASC;
-
-    if (!ASC) {
-        UE_LOG(Myth, Error, TEXT("UAttackFragment::OnItemActivated: ASC is null! Cannot grant ability."));
-        return;
-    }
-
-    if (!ShouldGrantAttackAbility(Runtime.AbilityHandle.IsValid())) return;
-#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-    // A comparison NPC already owns its turn through the test strike.
-    if (ASC->FindAbilitySpecFromClass(UMythicNpcStrikeAbility::StaticClass())) return;
-#endif
-    Runtime.AbilityHandle = GrantItemAbility(ASC, ItemInstance, UMythicWeaponAttackAbility::StaticClass(),
-        ShouldBindAbilityToGenericInput(ItemInstance));
-    if (!Runtime.AbilityHandle.IsValid()) {
-        UE_LOG(Myth, Error, TEXT("Failed to grant the attack on %s"), *GetNameSafe(ItemInstance));
-    }
-}
-
-void UAttackFragment::OnItemDeactivated(UMythicItemInstance *ItemInstance) {
-    Super::OnItemDeactivated(ItemInstance);
-
-    FAttackRuntimeServerOnlyData &Runtime = AttackRuntimeServerOnlyData;
-    UMythicAbilitySystemComponent *ASC = Runtime.ASC.Get();
-    if (ASC && Runtime.AbilityHandle.IsValid()) {
-        ASC->CancelAbilityHandle(Runtime.AbilityHandle);
-        ASC->ClearAbility(Runtime.AbilityHandle);
-    }
-    else if (!ASC && Runtime.AbilityHandle.IsValid()) {
-        UE_LOG(Myth, Warning, TEXT("  -> Attack ability handle was live without a cached ASC; clearing stale bookkeeping"));
-    }
-
-    Runtime.AbilityHandle = FGameplayAbilitySpecHandle();
-    Runtime.ASC = nullptr;
-}
-
 
 bool UAttackFragment::CanBeStackedWith(const UItemFragment *Other) const {
     auto OtherFragment = Cast<UAttackFragment>(Other);

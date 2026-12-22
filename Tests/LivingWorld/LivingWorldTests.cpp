@@ -1441,9 +1441,6 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicAttackActionOnlyContractTest::RunTest(const FString &Parameters) {
-    TestTrue(TEXT("fresh activation grants the attack ability"), UAttackFragment::ShouldGrantAttackAbility(false));
-    TestFalse(TEXT("a live ability is not granted twice"), UAttackFragment::ShouldGrantAttackAbility(true));
-
     const UClass *AttackClass = UAttackFragment::StaticClass();
     TestNull(TEXT("attack fragments have no legacy authored damage build data"),
              FindFProperty<FProperty>(AttackClass, TEXT("AttackBuildData")));
@@ -1460,15 +1457,8 @@ bool FMythicAttackActionOnlyContractTest::RunTest(const FString &Parameters) {
                   ConfigProperty->HasAnyPropertyFlags(CPF_SaveGame));
     }
 
-    const FProperty *ServerStateProperty = FindFProperty<FProperty>(AttackClass, TEXT("AttackRuntimeServerOnlyData"));
-    TestNotNull(TEXT("authority-only ability bookkeeping remains reflected for object lifetime tracking"), ServerStateProperty);
-    if (ServerStateProperty) {
-        TestTrue(TEXT("authority-only bookkeeping is transient"), ServerStateProperty->HasAnyPropertyFlags(CPF_Transient));
-        TestFalse(TEXT("authority-only bookkeeping is not replicated"), ServerStateProperty->HasAnyPropertyFlags(CPF_Net));
-        TestFalse(TEXT("authority-only bookkeeping is not persisted"), ServerStateProperty->HasAnyPropertyFlags(CPF_SaveGame));
-        TestFalse(TEXT("authority-only bookkeeping is not Blueprint-visible"),
-                  ServerStateProperty->HasAnyPropertyFlags(CPF_BlueprintVisible));
-    }
+    TestNull(TEXT("A worn attack needs no per-item ability state"),
+             FindFProperty<FProperty>(AttackClass, TEXT("AttackRuntimeServerOnlyData")));
 
     return true;
 }

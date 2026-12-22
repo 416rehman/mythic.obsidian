@@ -113,7 +113,7 @@ bool UMythicNpcStrikeAbility::Contact(const FAttackHitSample &Sample, const FAtt
         const auto Shape = Notify->Sweep(Frame, Previous ? Previous->Notify.Get() : nullptr);
         FMythicCombatQueryFilter Filter;
         Filter.SourceActor = Source;
-        Filter.HarmScopeAbility = this;
+        Filter.HarmAction = this;
         if (!Target.WeaponContact(*Source->GetWorld(), Shape, Filter, Contact)) return false;
     }
     if (!Contact.ResolveActor(*Source->GetWorld())) return false;

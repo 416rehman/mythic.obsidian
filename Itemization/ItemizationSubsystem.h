@@ -43,7 +43,7 @@ protected:
     void OnAllItemDefsLoaded();
     void BeginCreationClosurePrewarm();
     void OnCreationClosurePrewarmComplete(FPrimaryAssetId ItemDefinitionId, bool bSuccess);
-    void OnCraftingRequirementsLoaded();
+    void OnItemRequirementsLoaded();
     void ProcessCraftingRequirements();
     virtual void Deinitialize() override;
 

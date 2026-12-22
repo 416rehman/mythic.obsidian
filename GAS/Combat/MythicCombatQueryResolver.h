@@ -3,7 +3,6 @@
 #include "CoreMinimal.h"
 #include "CollisionQueryParams.h"
 #include "Engine/HitResult.h"
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "Mass/EntityHandle.h"
 #include "Templates/UniquePtr.h"
 #include "World/Entity/MythicEntityId.h"
@@ -12,7 +11,6 @@ class AActor;
 class UMassEntitySubsystem;
 class UMassNavigationSubsystem;
 class UMythicActionEventSubsystem;
-class UMythicGameplayAbility;
 class UPrimitiveComponent;
 class UWorld;
 struct FAgentRadiusFragment;
@@ -104,7 +102,7 @@ struct MYTHIC_API FMythicCombatQueryHit {
 struct MYTHIC_API FMythicCombatQueryFilter {
     const AActor *SourceActor = nullptr;
     FMythicEntityId SourceEntityId;
-    const UMythicGameplayAbility *HarmScopeAbility = nullptr;
+    const UObject *HarmAction = nullptr;
     FCollisionObjectQueryParams ObjectQueryParams = FCollisionObjectQueryParams(ECC_Pawn);
     bool bIncludeMassEntities = true;
     bool bIncludeActors = true;
@@ -130,7 +128,6 @@ struct MYTHIC_API FMythicWeaponHitSample {
     FVector SweepEndLocalOffset = FVector::ZeroVector;
     float Radius = 0.0f;
     int32 MaxTargets = 0;
-    EMythicAttackSourceDomain SourceDomain = EMythicAttackSourceDomain::Weapon;
 };
 
 /**

@@ -7,7 +7,7 @@
 #include "GameFramework/Actor.h"
 #include "Misc/ScopeExit.h"
 
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
+#include "GAS/Combat/MythicWeaponSwing.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "World/Harvesting/MythicHarvestTypes.h"
@@ -68,11 +68,11 @@ bool FMythicHarvestStruckPayloadTest::RunTest(const FString &Parameters) {
     FGameplayEventData Event;
 
     TestFalse(TEXT("a rejected contact builds no event"),
-              UMythicWeaponAttackAbility::MakeHarvestStruckEvent(
+              MythicWeaponAction::MakeHarvestStruckEvent(
                   MakeHarvestStruckResult(EMythicHarvestOutcome::Rejected, 0.0), Striker, Resource, Event));
 
     TestTrue(TEXT("an accepted contact builds the event"),
-             UMythicWeaponAttackAbility::MakeHarvestStruckEvent(
+             MythicWeaponAction::MakeHarvestStruckEvent(
                  MakeHarvestStruckResult(EMythicHarvestOutcome::Accepted, 2.5), Striker, Resource, Event));
     TestTrue(TEXT("the event is Harvest.Struck"), Event.EventTag == GAS_EVENT_HARVEST_STRUCK);
     TestTrue(TEXT("the striker is the instigator"), Event.Instigator.Get() == Striker);
@@ -82,7 +82,7 @@ bool FMythicHarvestStruckPayloadTest::RunTest(const FString &Parameters) {
               Event.InstigatorTags.HasTagExact(HARVEST_FELLED));
 
     TestTrue(TEXT("a felling contact builds the event"),
-             UMythicWeaponAttackAbility::MakeHarvestStruckEvent(
+             MythicWeaponAction::MakeHarvestStruckEvent(
                  MakeHarvestStruckResult(EMythicHarvestOutcome::Completed, 1.0), Striker, Resource, Event));
     TestTrue(TEXT("the felling strike carries Harvest.Felled"), Event.InstigatorTags.HasTagExact(HARVEST_FELLED));
     TestTrue(TEXT("a felling strike is still Harvest.Struck"), Event.EventTag == GAS_EVENT_HARVEST_STRUCK);
@@ -121,12 +121,12 @@ bool FMythicHarvestStruckReachesStrikerTest::RunTest(const FString &Parameters) 
         });
 
     TestFalse(TEXT("a rejected contact raises nothing"),
-              UMythicWeaponAttackAbility::RaiseHarvestStruck(
+              MythicWeaponAction::RaiseHarvestStruck(
                   ASC, Fixture.Striker, Fixture.Resource, MakeHarvestStruckResult(EMythicHarvestOutcome::Rejected, 0.0)));
     TestEqual(TEXT("the striker heard nothing for the rejected contact"), Raised, 0);
 
     TestTrue(TEXT("an accepted contact raises Harvest.Struck"),
-             UMythicWeaponAttackAbility::RaiseHarvestStruck(
+             MythicWeaponAction::RaiseHarvestStruck(
                  ASC, Fixture.Striker, Fixture.Resource, MakeHarvestStruckResult(EMythicHarvestOutcome::Accepted, 3.0)));
     TestEqual(TEXT("the striker heard the accepted contact once"), Raised, 1);
     TestTrue(TEXT("the striker sees the resource actor as the target"), Seen.Target.Get() == Fixture.Resource);
@@ -135,14 +135,14 @@ bool FMythicHarvestStruckReachesStrikerTest::RunTest(const FString &Parameters) 
     TestFalse(TEXT("a standing node is not reported felled"), Seen.InstigatorTags.HasTagExact(HARVEST_FELLED));
 
     TestTrue(TEXT("a felling contact raises Harvest.Struck"),
-             UMythicWeaponAttackAbility::RaiseHarvestStruck(
+             MythicWeaponAction::RaiseHarvestStruck(
                  ASC, Fixture.Striker, Fixture.Resource, MakeHarvestStruckResult(EMythicHarvestOutcome::Completed, 1.0)));
     TestEqual(TEXT("the striker heard the felling contact"), Raised, 2);
     TestTrue(TEXT("the felling contact carries Harvest.Felled"), Seen.InstigatorTags.HasTagExact(HARVEST_FELLED));
     TestTrue(TEXT("the felled node is still the target"), Seen.Target.Get() == Fixture.Resource);
 
     TestFalse(TEXT("no ability system means nothing to raise on"),
-              UMythicWeaponAttackAbility::RaiseHarvestStruck(
+              MythicWeaponAction::RaiseHarvestStruck(
                   nullptr, Fixture.Striker, Fixture.Resource, MakeHarvestStruckResult(EMythicHarvestOutcome::Accepted, 1.0)));
     TestEqual(TEXT("a missing ability system raised nothing"), Raised, 2);
 

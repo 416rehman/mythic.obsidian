@@ -1,7 +1,6 @@
 #include "MythicAbilityInputTestAbility.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "GAS/MythicAbilitySystemComponent.h"
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "Input/MythicTags_Input.h"
 #include "Input/MythicControlsComponent.h"
 #include "Engine/Engine.h"
@@ -105,18 +104,6 @@ bool FPrimaryAttackRoutingTest::RunTest(const FString &) {
         UMythicControlsComponent::ShouldRoutePrimaryToHarvest(false, true, true, false));
     TestTrue(TEXT("Nearby intentional resource focus works out of combat"),
         UMythicControlsComponent::ShouldRoutePrimaryToHarvest(false, false, false, true));
-
-    FInputFixture Fixture;
-    const FGameplayTag Tag = INPUT_ACTION_ATTACK;
-    const FGameplayAbilitySpecHandle Other = Fixture.Give(Tag);
-    const FGameplayAbilitySpecHandle Chosen = Fixture.Give(Tag);
-    Fixture.ASC->AbilityInputTagPressed(Tag, Chosen);
-    Fixture.ASC->ProcessAbilityInput(.016f, false);
-    Fixture.ASC->AbilityInputTagReleased(Tag);
-    Fixture.ASC->ProcessAbilityInput(.016f, false);
-    TestEqual(TEXT("Only the chosen ability owns the press and release"), Fixture.Instance(Chosen)->Trace.Num(), 2);
-    TestTrue(TEXT("The chosen ability received the release"), Fixture.Instance(Chosen)->Trace.Contains(TEXT("Release")));
-    TestEqual(TEXT("Other tagged abilities received neither edge"), Fixture.Instance(Other)->Trace.Num(), 0);
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityHeldRetryCancelTest,"Mythic.Combat.AbilityInput.HeldRetryCancellation",EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -144,13 +131,12 @@ bool FAbilityReleasedPreviewCancelTest::RunTest(const FString&) {
     TestEqual(TEXT("flush adds cancellation, no synthetic release"),A->Trace.Num(),3);
     return true;
 }
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponHeldInputCycleTest,"Mythic.Combat.AbilityInput.WeaponHoldRepeatAndRelease",EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-bool FWeaponHeldInputCycleTest::RunTest(const FString&) {
-    // Drive the real input dispatcher with the weapon's canonical policy and a controllable attack cycle.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHeldInputCycleTest,"Mythic.Combat.AbilityInput.HeldAbilityRepeatAndRelease",EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FHeldInputCycleTest::RunTest(const FString&) {
     TGuardValue<EMythicAbilityActivationPolicy> Policy(
         GetMutableDefault<UMythicAbilityInputTestAbility>()->ActivationPolicy,
-        GetDefault<UMythicWeaponAttackAbility>()->GetActivationPolicy());
-    FInputFixture F; const auto Tag=INPUT_ACTION_ATTACK.GetTag(); const auto H=F.Give(Tag); auto* A=F.Instance(H);
+        EMythicAbilityActivationPolicy::WhileInputActive);
+    FInputFixture F; const auto Tag=INPUT_ACTION_ATTACK_ALT.GetTag(); const auto H=F.Give(Tag); auto* A=F.Instance(H);
     auto FinishCycle=[&]() { A->FinishCycle(); };
     F.ASC->AbilityInputTagPressed(Tag); F.ASC->ProcessAbilityInput(.016f,false);
     for (int32 Cycle=1;Cycle<=3;++Cycle) {
@@ -171,12 +157,12 @@ bool FWeaponHeldInputCycleTest::RunTest(const FString&) {
     TestEqual(TEXT("a quick tap attacks only once"),A->Trace.Num(),TappedCount);
     return true;
 }
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponHeldInputInterruptionTest,"Mythic.Combat.AbilityInput.WeaponHoldInterruption",EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-bool FWeaponHeldInputInterruptionTest::RunTest(const FString&) {
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHeldInputInterruptionTest,"Mythic.Combat.AbilityInput.HeldAbilityInterruption",EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FHeldInputInterruptionTest::RunTest(const FString&) {
     TGuardValue<EMythicAbilityActivationPolicy> Policy(
         GetMutableDefault<UMythicAbilityInputTestAbility>()->ActivationPolicy,
-        GetDefault<UMythicWeaponAttackAbility>()->GetActivationPolicy());
-    FInputFixture F; const auto Tag=INPUT_ACTION_ATTACK.GetTag(); const auto H=F.Give(Tag); auto* A=F.Instance(H);
+        EMythicAbilityActivationPolicy::WhileInputActive);
+    FInputFixture F; const auto Tag=INPUT_ACTION_ATTACK_ALT.GetTag(); const auto H=F.Give(Tag); auto* A=F.Instance(H);
     A->bAllowActivation=false;
     F.ASC->AbilityInputTagPressed(Tag); F.ASC->ProcessAbilityInput(.016f,false);
     TestEqual(TEXT("blocked attacks do not start"),A->Trace.Num(),0);

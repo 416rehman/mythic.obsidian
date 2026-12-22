@@ -7,7 +7,6 @@
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicAbilityIntentTargetData.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
-#include "GAS/Abilities/MythicHarvestAttackTargetData.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "AI/Mounts/MythicRiddenPawn.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -137,8 +136,6 @@ bool FMythicIrisConfigInvariantTest::RunTest(const FString&) {
     };
     TestTrue(TEXT("SupportsStructNetSerializerList includes MythicAbilityIntentTargetData"),
         HasSupportedStruct(TEXT("MythicAbilityIntentTargetData")));
-    TestTrue(TEXT("SupportsStructNetSerializerList includes MythicHarvestAttackTargetData"),
-        HasSupportedStruct(TEXT("MythicHarvestAttackTargetData")));
     TestTrue(TEXT("SupportsStructNetSerializerList includes MythicPresentationHandle"),
         HasSupportedStruct(TEXT("MythicPresentationHandle")));
     TestTrue(TEXT("SupportsStructNetSerializerList includes MythicEntityPresentationInstance"),
@@ -258,17 +255,16 @@ bool FMythicIrisHarvestFilterParityTest::RunTest(const FString&) {
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicIrisNineNetSerializeAuditTest,
-    "Mythic.Replication.Iris.NineNetSerializeAudit",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicIrisNetSerializeAuditTest,
+    "Mythic.Replication.Iris.NetSerializeAudit",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicIrisNineNetSerializeAuditTest::RunTest(const FString&) {
+bool FMythicIrisNetSerializeAuditTest::RunTest(const FString&) {
     auto CheckStruct = [this](const UScriptStruct* Struct, const TCHAR* Name) {
         const UScriptStruct::ICppStructOps* Ops = Struct ? Struct->GetCppStructOps() : nullptr;
         TestTrue(Name, Struct && Ops && Ops->HasNetSerializer());
     };
     CheckStruct(FMythicAbilityIntentTargetData::StaticStruct(), TEXT("FMythicAbilityIntentTargetData WithNetSerializer"));
-    CheckStruct(FMythicHarvestAttackTargetData::StaticStruct(), TEXT("FMythicHarvestAttackTargetData WithNetSerializer"));
     CheckStruct(FRolledAffix::StaticStruct(), TEXT("FRolledAffix WithNetSerializer"));
     CheckStruct(FMythicReplicatedSocketItem::StaticStruct(), TEXT("FMythicReplicatedSocketItem WithNetSerializer"));
     CheckStruct(FMythicEntityId::StaticStruct(), TEXT("FMythicEntityId WithNetSerializer"));

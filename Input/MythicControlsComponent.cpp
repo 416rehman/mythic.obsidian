@@ -14,7 +14,9 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
+#include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
+#include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
+#include "Player/MythicCharacter_Player.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -260,6 +262,7 @@ void UMythicControlsComponent::DispatchPress(EMythicControl C) {
         }
         return;
     }
+    if (C == EMythicControl::Secondary && BeginWeaponInput(true)) return;
     if (auto *ASC = AbilitySystem()) {
         if (C == EMythicControl::Primary) {
             DispatchPrimaryAttack(*ASC);
@@ -294,6 +297,38 @@ void UMythicControlsComponent::DispatchPress(EMythicControl C) {
     case EMythicControl::SystemMenu: if (auto* HUD=PC->FindLocalHUDLayout()) HUD->HandleEscapeAction(); break;
     default:break;
     }
+}
+
+bool UMythicControlsComponent::BeginWeaponInput(bool bHeavy, FGuid Tool) {
+    auto *PC = Player();
+    auto *Pawn = PC ? PC->GetPawn<AMythicCharacter_Player>() : nullptr;
+    if (!Pawn) return false;
+    const auto *Attack = MythicWeaponAction::EquippedAttack(PC->GetEquipmentInventory(), bHeavy, Tool);
+    if (!Attack) return false;
+    auto &Held = bHeavy ? HeldHeavy : HeldPrimary;
+    Held = Attack->GetOwningItemInstance()->GetItemInstanceGuid();
+    if (Pawn->CanStartSwing() && !Pawn->TryWeaponSwing(Held, bHeavy, Tool.IsValid() ? PrimaryHarvestNode.GetGuid() : FGuid{}))
+        Held.Invalidate();
+    return true;
+}
+
+void UMythicControlsComponent::RepeatWeaponInput(AMythicPlayerController &PC) {
+    auto *Pawn = PC.GetPawn<AMythicCharacter_Player>();
+    if (!Pawn || !Pawn->CanStartSwing() || PC.IsGameplayAbilityInputBlocked()) return;
+    const bool bHeavy = HeldHeavy.IsValid();
+    auto &Held = bHeavy ? HeldHeavy : HeldPrimary;
+    FGuid Node;
+    if (!bHeavy && PrimaryHarvestNode.IsValid()) {
+        FGuid Tool;
+        auto *Focus = PC.HarvestFocusComponent.Get();
+        if (!Focus || Focus->GetReadyHarvestTarget(Tool, bExplicitPrimaryHarvestAim) != PrimaryHarvestNode || Tool != Held) {
+            Held.Invalidate();
+            return;
+        }
+        Node = PrimaryHarvestNode.GetGuid();
+    }
+    // A held button cannot transfer to a replacement weapon.
+    if (!Pawn->TryWeaponSwing(Held, bHeavy, Node)) Held.Invalidate();
 }
 
 bool UMythicControlsComponent::ShouldRoutePrimaryToHarvest(
@@ -348,13 +383,8 @@ void UMythicControlsComponent::DispatchPrimaryAttack(UMythicAbilitySystemCompone
                 FGuid ToolGuid;
                 bExplicitPrimaryHarvestAim = bExactResource;
                 PrimaryHarvestNode = Focus->GetReadyHarvestTarget(ToolGuid, bExactResource);
-                const FGameplayAbilitySpecHandle Harvest = UMythicWeaponAttackAbility::FindHarvestAttackSpec(ASC, ToolGuid);
-                const FGameplayAbilitySpec *Spec = Harvest.IsValid() ? ASC.FindAbilitySpecFromHandle(Harvest) : nullptr;
-                if (PrimaryHarvestNode.IsValid() && Spec && Spec->Ability && ASC.AbilityActorInfo.IsValid()
-                    && (Spec->IsActive() || Spec->Ability->CanActivateAbility(Harvest, ASC.AbilityActorInfo.Get()))) {
+                if (PrimaryHarvestNode.IsValid() && BeginWeaponInput(false, ToolGuid)) {
                     LastPrimaryInputRoute = TEXT("Harvest");
-                    HeldAbilitySystems.Add(EMythicControl::Primary, &ASC);
-                    ASC.AbilityInputTagPressed(INPUT_ACTION_ATTACK, Harvest);
                     return;
                 }
                 if (Focus->TryAutoEquipForPrimaryPress(bExactResource)) {
@@ -370,10 +400,11 @@ void UMythicControlsComponent::DispatchPrimaryAttack(UMythicAbilitySystemCompone
     }
 
     LastPrimaryInputRoute = bCombatTarget ? TEXT("CombatTarget") : bRecentCombat ? TEXT("RecentCombat") : TEXT("Weapon");
-    HeldAbilitySystems.Add(EMythicControl::Primary, &ASC);
-    ASC.AbilityInputTagPressed(INPUT_ACTION_ATTACK);
+    BeginWeaponInput(false);
 }
 void UMythicControlsComponent::DispatchRelease(EMythicControl C,bool bCanceled) {
+    if (C == EMythicControl::Primary) HeldPrimary.Invalidate();
+    if (C == EMythicControl::Secondary) HeldHeavy.Invalidate();
     if (C==EMythicControl::Crouch) {
         auto* Character=HeldCrouchCharacter.Get(); HeldCrouchCharacter.Reset();
         if (Character && (!Character->GetController() || Character->GetController()==Player())) Character->UnCrouch();
@@ -416,6 +447,8 @@ void UMythicControlsComponent::CancelHeldInput() {
     if (auto* PC=Player(); PC && PC->HarvestFocusComponent) {
         PC->HarvestFocusComponent->CancelAutoEquipHarvest();
     }
+    HeldPrimary.Invalidate();
+    HeldHeavy.Invalidate();
     PrimaryHarvestNode = {};
     bExplicitPrimaryHarvestAim = false;
     const auto Old=MoveTemp(Presses); Presses.Reset(); HeldActions.Reset();
@@ -446,20 +479,14 @@ void UMythicControlsComponent::AdvanceInput(float DeltaSeconds) {
         return;
     }
     if (Placement.IsActive()) Placement.Update(*PC);
-    if (ASC && PC->HarvestFocusComponent) {
-        const FGameplayAbilitySpecHandle Harvest = PC->HarvestFocusComponent->TakeAutoEquippedHarvestAttack(*ASC);
-        if (Harvest.IsValid()) {
+    if (PC->HarvestFocusComponent) {
+        const FGuid Tool = PC->HarvestFocusComponent->TakeAutoEquippedHarvestTool();
+        if (Tool.IsValid() && BeginWeaponInput(false, Tool)) {
             LastPrimaryInputRoute = TEXT("Harvest");
-            if (HeldActions.FindRef(EMythicControl::Primary)>0) {
-                HeldAbilitySystems.Add(EMythicControl::Primary,ASC);
-                ASC->AbilityInputTagPressed(INPUT_ACTION_ATTACK, Harvest);
-            }
-            else {
-                ASC->AbilityInputSpecPressed(Harvest);
-                ASC->AbilityInputSpecReleased(Harvest);
-            }
+            if (HeldActions.FindRef(EMythicControl::Primary) == 0) HeldPrimary.Invalidate();
         }
     }
+    if (HeldPrimary.IsValid() || HeldHeavy.IsValid()) RepeatWeaponInput(*PC);
     if (InteractionHoldSeconds > 0.0f && PC->IsGameplayAbilityInputBlocked()) {
         CancelInteraction();
     }

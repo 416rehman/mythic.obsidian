@@ -7,7 +7,6 @@
 #include "MythicHarvestFocusComponent.generated.h"
 
 class AMythicPlayerController;
-class UAbilitySystemComponent;
 class UDurabilityFragment;
 class UHarvestToolFragment;
 class UInputAction;
@@ -18,7 +17,6 @@ class UMythicItemInstance;
 class UMythicResourceISM;
 class UWidgetComponent;
 class UMythicHarvestPromptWidget;
-struct FGameplayAbilitySpecHandle;
 
 /** Local presentation result of matching the focused definition against exact live inventory fragments. */
 UENUM(BlueprintType)
@@ -166,7 +164,7 @@ public:
     const FMythicHarvestNodeId &GetFocusedHarvestNode() const { return FocusedNodeId; }
     bool TryAutoEquipForPrimaryPress(bool bExplicitAim);
     void PlayUnavailablePrimaryFeedback();
-    FGameplayAbilitySpecHandle TakeAutoEquippedHarvestAttack(const UAbilitySystemComponent &ASC);
+    FGuid TakeAutoEquippedHarvestTool();
     void CancelAutoEquipHarvest();
 
     /**

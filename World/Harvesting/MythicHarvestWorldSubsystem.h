@@ -14,18 +14,16 @@ class AMythicHarvestReplicationCell;
 class AMythicGameState;
 class AMythicPlayerController;
 class APawn;
-class UAnimMontage;
 class UAttackFragment;
 class UMythicHarvestableDefinition;
 class UMythicHarvestToolTypeDefinition;
 class UMythicResourceISM;
-class UMythicWeaponAttackAbility;
 struct FMythicHarvestRewardOutboxSaveV1;
 
 /**
  * Sole authoritative owner of harvest-node work, lifecycle, claims, progression commits, and spatial replication.
- * Resource ISMs are identity/presentation providers only; attack abilities submit exact server provenance and never
- * mutate nodes directly. On clients this subsystem only reconciles replicated presentation by stable node identity.
+ * The server checks each swing before changing a node. Clients match the result to the correct instance
+ * by stable node identity, even when streaming changes its component index.
  */
 UCLASS()
 class MYTHIC_API UMythicHarvestWorldSubsystem final : public UTickableWorldSubsystem {
@@ -73,25 +71,6 @@ public:
                                   FHitResult &OutHit, uint32 &OutGeneration) const;
 
     bool IsNodeAvailableForLocalInput(const FMythicHarvestNodeId &NodeId) const;
-
-    /**
-     * Issues opaque authority provenance for one already-committed attack activation. The token is scoped to the
-     * exact ability instance, spec handle, source fragment, and physical item GUID until EndAttackCycle. PlayingMontage
-     * is the montage this activation actually started, which is not the granting fragment's montage when a harvesting
-     * tool substitutes its family swing.
-     */
-    bool BeginAttackCycle(UMythicWeaponAttackAbility &Ability,
-                          const UAttackFragment &AttackFragment,
-                          const UAnimMontage &PlayingMontage,
-                          FGameplayAbilitySpecHandle AbilitySpecHandle,
-                          FMythicHarvestAttackCycleToken &OutToken);
-
-    /** Invalidates one attack-cycle token and releases all cadence/dedup state owned by it. */
-    void EndAttackCycle(const FMythicHarvestAttackCycleToken &Token,
-                        const UMythicWeaponAttackAbility *ExpectedAbility);
-
-    /** Executes one complete server-side validate/compute/commit/feedback harvest transaction. */
-    FMythicHarvestResult TryApplyHarvest(const FMythicHarvestRequest &Request);
 
     /** Registers a runtime spatial cell so client deltas can be reconciled against streamed ISM providers. */
     void RegisterReplicationCell(AMythicHarvestReplicationCell &Cell);
@@ -153,6 +132,10 @@ public:
 
 private:
     friend class AMythicGameState;
+    friend struct FMythicWeaponSwing;
+    void BeginAttackCycle(FMythicHarvestAttackCycle &Cycle, UE::MassAbilities::FActionHandle Action,
+                          const UAttackFragment &Attack, float Duration, float PlayRate) const;
+    FMythicHarvestResult TryApplyHarvest(const FMythicHarvestRequest &Request, FMythicHarvestAttackCycle &Cycle);
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FMythicHarvestClientPresentationRegistryTest;
     friend class FMythicHarvestExplicitAvailableReplicationTest;
@@ -191,14 +174,6 @@ private:
             if (RespawnServerDeadline != Other.RespawnServerDeadline) return RespawnServerDeadline < Other.RespawnServerDeadline;
             return NodeId.GetGuid() < Other.NodeId.GetGuid();
         }
-    };
-
-    struct FAttackCycleState {
-        TWeakObjectPtr<UMythicWeaponAttackAbility> Ability;
-        TWeakObjectPtr<const UAttackFragment> AttackFragment;
-        TSet<FMythicHarvestNodeId> ConsumedNodes;
-        double IssuedServerTime = 0.0;
-        double ExpiresServerTime = 0.0;
     };
 
     /** Monotonic client presentation high-water retained only while at least one live cell source owns the node. */
@@ -252,10 +227,6 @@ private:
     FMythicHarvestResult MakeRejectedResult(
         EMythicHarvestRejectReason Reason, const FRuntimeNode *Node,
         const FMythicHarvestRequest &Request);
-    bool ValidateAttackProvenance(const FMythicHarvestRequest &Request,
-                                  const FAttackCycleState &Cycle,
-                                  AMythicPlayerController *&OutController,
-                                  EMythicHarvestRejectReason &OutReason) const;
     /**
      * Answers whether this player has one gear-slotted tool of the node's required family. The tool is passive gear:
      * it is never wielded, never named by the client, and only this server scan may select the item that wears.
@@ -314,7 +285,6 @@ private:
     void DiscardPreflightCreatedReplicationCells();
     void TickRespawns(double ServerNowSeconds);
     void ScheduleRespawn(const FRuntimeNode &Node);
-    void PruneAttackCycles(double ServerNowSeconds);
     void TickRewardOutbox(double ServerNowSeconds);
     bool HasActiveNodeMutation() const;
     FMythicHarvestClaimIdentity ResolveClaimIdentity(
@@ -356,7 +326,6 @@ private:
     UPROPERTY(Transient)
     TSet<TObjectPtr<UMythicHarvestableDefinition>> LoadedDefinitionClosure;
 
-    TMap<FMythicHarvestAttackCycleToken, FAttackCycleState> AttackCycles;
     TArray<FRespawnQueueEntry> RespawnQueue;
     TMap<FIntPoint, TWeakObjectPtr<AMythicHarvestReplicationCell>> AuthorityCells;
     /** Empty cells created by preflight and recoverably removable until the validated snapshot is applied. */
@@ -371,7 +340,7 @@ private:
     /** Effective presentation snapshots selected from active per-cell sources at the monotonic high-water. */
     TMap<FMythicHarvestNodeId, FMythicHarvestReplicatedNodeItem> ClientNodeState;
     TMap<FFeedbackThrottleKey, double> LastRejectedFeedbackTime;
-    uint64 NextAttackCycleSerial = 1;
+    uint64 AttackRevision = 1;
     uint64 NextServerSequence = 1;
     double NextRewardOutboxRetryServerTime = 0.0;
     FMythicHarvestPresentationStreamToken AuthorityPresentationStream;

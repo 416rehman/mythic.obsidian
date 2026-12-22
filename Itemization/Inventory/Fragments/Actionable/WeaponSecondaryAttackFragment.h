@@ -1,7 +1,7 @@
 #pragma once
 #include "AttackFragment.h"
 #include "WeaponSecondaryAttackFragment.generated.h"
-/** Separate exact source/config/cache; the existing canonical weapon GA owns every heavy hit and montage. */
+/** This swing has its own montage and scales the weapon's damage and speed. */
 UCLASS(BlueprintType,Blueprintable,EditInlineNew,DefaultToInstanced)
 class MYTHIC_API UWeaponSecondaryAttackFragment : public UAttackFragment {
     GENERATED_BODY()

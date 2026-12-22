@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "MythicCharacter.h"
+#include "GAS/Combat/MythicWeaponSwing.h"
 #include "Interaction/IMythicInteractable.h"
 #include "Interaction/ContextActions/MythicContextActionProvider.h"
 #include "World/Entity/IMythicPresentableEntity.h"
@@ -28,6 +29,21 @@ class AMythicCharacter_Player : public AMythicCharacter,
     UPROPERTY(Replicated)
     class UAbilitySystemComponent *ASC_Ref;
 
+    friend struct FMythicWeaponSwing;
+    friend class FMythicSkillActions;
+    FMythicWeaponSwing Swing;
+
+    UPROPERTY(ReplicatedUsing=OnRep_SwingPlayback)
+    FMythicSwingPlayback SwingPlayback;
+
+    UFUNCTION()
+    void OnRep_SwingPlayback();
+    UFUNCTION(Server, Reliable)
+    void ServerStartSwing(uint32 Press, FGuid Item, bool bHeavy, FGuid Node);
+    UFUNCTION(Client, Reliable)
+    void ClientRejectSwing(uint32 Press, uint32 LastPress, double ReadyAt);
+    void OnSwingEquipmentChanged();
+
     // Consumes death/health events, runs regen, and drives respawn for this pawn (owns no attributes; the
     // player's ASC + attribute sets live on the PlayerState).
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Mythic", meta = (AllowPrivateAccess = true))
@@ -49,6 +65,10 @@ public:
     virtual void InitializeASC() override;
     void NotifyAbilitySystemActorInfo(UAbilitySystemComponent *InASC);
     virtual void PreInitializeComponents() override;
+    bool IsSwinging() const { return Swing.IsActive(); }
+    bool CanStartSwing() const;
+    bool TryWeaponSwing(FGuid Item, bool bHeavy, FGuid Node);
+    void InterruptSwing() { Swing.Finish(*this, true); }
     void ActivatePlayerCamera(APlayerController* PC, UInputComponent* Input);
     virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
     virtual void PawnClientRestart() override;

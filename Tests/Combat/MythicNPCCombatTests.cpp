@@ -30,7 +30,6 @@
 #include "GAS/Abilities/MythicNpcStrikeAbility.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
@@ -456,8 +455,9 @@ bool ExerciseHuskStrike(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixture
     const auto *Strike = Grant ? Cast<UMythicNpcStrikeAbility>(Grant->GetPrimaryInstance()) : nullptr;
     if (!Test.TestNotNull(TEXT("the host owns its permanent strike"), Strike)) return false;
 
-    Test.TestNull(TEXT("equipping cannot grant a second path around the slot"),
-        Husk->Abilities().FindAbilitySpecFromClass(UMythicWeaponAttackAbility::StaticClass()));
+    for (const auto &Spec : Husk->Abilities().GetActivatableAbilities()) {
+        Test.TestNull(TEXT("The comparison NPC has no separate weapon ability"), Cast<UAttackFragment>(Spec.SourceObject.Get()));
+    }
     const auto *Montage = Weapon->AttackConfig.AttackMontage.Get();
     TArray<FName> Sections;
     if (!Montage || !Weapon->GetRuntimeAttackSectionNames(Sections)) return false;
@@ -889,13 +889,9 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
     if (!Test.TestTrue(TEXT("The live weapon has an authored hit window"),
         Attack && Attack->GetRuntimeAttackSectionNames(Sections) && !Sections.IsEmpty()
         && Attack->GetRuntimeAuthorizedHitSamples(Sections[0], Samples) && !Samples.IsEmpty())) return false;
-    TArray<FGameplayAbilitySpecHandle> WeaponGrants;
     for (const auto &Spec : ASC->GetActivatableAbilities()) {
-        if (Spec.Ability && Spec.Ability->IsA<UMythicWeaponAttackAbility>()) WeaponGrants.Add(Spec.Handle);
+        Test.TestNull(TEXT("The equipped weapon has no GAS attack to call"), Cast<UAttackFragment>(Spec.SourceObject.Get()));
     }
-    for (const auto Grant : WeaponGrants) ASC->ClearAbility(Grant);
-    if (!Test.TestNull(TEXT("The equipped weapon has no GAS attack to call"),
-        ASC->FindAbilitySpecFromClass(UMythicWeaponAttackAbility::StaticClass()))) return false;
     const auto Swing = [&](const FMythicStrikeTarget &Target, const FMythicCondition &Before) {
         const auto *Sample = Samples[0];
         FMythicCombatCapsule Bounds;

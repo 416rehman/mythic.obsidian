@@ -63,8 +63,6 @@ public:
     bool IsCameraAdjustmentOpen() const { return bCameraAdjustment; }
     UFUNCTION(BlueprintPure, Category = "Controls")
     FName GetLastPrimaryInputRoute() const { return LastPrimaryInputRoute; }
-    const FMythicHarvestNodeId &GetPrimaryHarvestNode() const { return PrimaryHarvestNode; }
-    bool HasExplicitPrimaryHarvestAim() const { return bExplicitPrimaryHarvestAim; }
     static bool ShouldRoutePrimaryToHarvest(bool bCombatTarget, bool bRecentCombat, bool bExactResource, bool bFocusedResource);
     bool BeginPlacement(UMythicInventoryComponent& From, int32 Slot);
     FKey GetEffectiveKey(EMythicControl Control, bool bGamepad) const;
@@ -108,6 +106,8 @@ private:
     UMythicAbilitySystemComponent* AbilitySystem() const;
     void DispatchPress(EMythicControl Control);
     void DispatchPrimaryAttack(UMythicAbilitySystemComponent &ASC);
+    bool BeginWeaponInput(bool bHeavy, FGuid Tool = {});
+    void RepeatWeaponInput(AMythicPlayerController &PC);
     void DispatchRelease(EMythicControl Control, bool bCanceled);
     void AdvanceHoldActions();
     void StartWheel(FKey OpenerKey);
@@ -133,6 +133,8 @@ private:
     TMap<EMythicControl,int32> HeldActions;
     TWeakObjectPtr<class UMythicSkillComponent> HeldSkills;
     TMap<EMythicControl,TWeakObjectPtr<UMythicAbilitySystemComponent>> HeldAbilitySystems;
+    FGuid HeldPrimary;
+    FGuid HeldHeavy;
     FMythicHarvestNodeId PrimaryHarvestNode;
     FName LastPrimaryInputRoute;
     bool bExplicitPrimaryHarvestAim = false;

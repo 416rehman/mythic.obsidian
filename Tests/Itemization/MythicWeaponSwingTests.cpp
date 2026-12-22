@@ -5,8 +5,22 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
-#include "GAS/MythicTags_GAS.h"
+#include "Animation/AnimMontage.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "GAS/Abilities/MythicDamageContainer.h"
+#include "GAS/Combat/MythicAttackActions.h"
+#include "GAS/Combat/MythicMassCombat.h"
+#include "GAS/Combat/MythicSwingContacts.h"
+#include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
+#include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
+#include "Itemization/Inventory/Fragments/Actionable/WeaponSecondaryAttackFragment.h"
+#include "Itemization/ItemizationSubsystem.h"
+#include "MassCommonFragments.h"
+#include "MassEntityManager.h"
+#include "MassEntitySubsystem.h"
+#include "Misc/ScopeExit.h"
+#include "Tests/Itemization/MythicNpcEquipmentFixture.h"
 #include "GameFramework/Actor.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
@@ -21,7 +35,7 @@
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicWeaponAttackTypedConfigTest,
-    "Mythic.Itemization.WeaponAttackAbility.TypedLiveConfiguration",
+    "Mythic.Itemization.WeaponSwing.TypedLiveConfiguration",
     EAutomationTestFlags_ApplicationContextMask
         | EAutomationTestFlags::ProductFilter)
 
@@ -56,175 +70,92 @@ bool FMythicWeaponAttackTypedConfigTest::RunTest(const FString &Parameters) {
                  MontageProperty->HasAnyPropertyFlags(CPF_BlueprintReadOnly));
     }
 
-    const UMythicWeaponAttackAbility *AbilityCDO =
-        GetDefault<UMythicWeaponAttackAbility>();
-    TestEqual(TEXT("weapon attacks are locally predicted"),
-              AbilityCDO->GetNetExecutionPolicy(),
-              EGameplayAbilityNetExecutionPolicy::LocalPredicted);
-    TestEqual(TEXT("the server exclusively owns attack termination"),
-              AbilityCDO->GetNetSecurityPolicy(),
-              EGameplayAbilityNetSecurityPolicy::ServerOnlyTermination);
-    TestEqual(TEXT("one reusable instance owns each active attack"),
-              AbilityCDO->GetInstancingPolicy(),
-              EGameplayAbilityInstancingPolicy::InstancedPerActor);
-    TestEqual(TEXT("weapon attacks repeat while their bound input remains held"),
-              AbilityCDO->GetActivationPolicy(),
-              EMythicAbilityActivationPolicy::WhileInputActive);
-    TestEqual(TEXT("weapon attacks preserve the complete authored recovery cycle"),
-              AbilityCDO->GetActivationGroup(),
-              EMythicAbilityActivationGroup::Exclusive_Blocking);
-
-    const FBoolProperty *RetriggerProperty = FindFProperty<FBoolProperty>(
-        UGameplayAbility::StaticClass(), TEXT("bRetriggerInstancedAbility"));
-    const FBoolProperty *RemoteCancelProperty = FindFProperty<FBoolProperty>(
-        UGameplayAbility::StaticClass(),
-        TEXT("bServerRespectsRemoteAbilityCancellation"));
-    TestNotNull(TEXT("retrigger policy remains reflected"), RetriggerProperty);
-    TestNotNull(TEXT("remote cancellation policy remains reflected"),
-                RemoteCancelProperty);
-    if (RetriggerProperty) {
-        TestFalse(TEXT("input spam cannot restart an active section"),
-                  RetriggerProperty->GetPropertyValue_InContainer(AbilityCDO));
-    }
-    if (RemoteCancelProperty) {
-        TestFalse(TEXT("a client cannot release-to-cancel server cadence"),
-                  RemoteCancelProperty->GetPropertyValue_InContainer(AbilityCDO));
-    }
-    const FArrayProperty *TriggerArrayProperty = FindFProperty<FArrayProperty>(
-        UGameplayAbility::StaticClass(), TEXT("AbilityTriggers"));
-    TestNotNull(TEXT("ability trigger policy remains reflected"),
-                TriggerArrayProperty);
-    if (TriggerArrayProperty) {
-        const FScriptArrayHelper_InContainer TriggerArray(TriggerArrayProperty,
-                                                           AbilityCDO);
-        TestEqual(TEXT("external begin/end events cannot bypass input cadence"),
-                  TriggerArray.Num(), 0);
-    }
-
-    const FClassProperty *CostEffectProperty = FindFProperty<FClassProperty>(
-        UGameplayAbility::StaticClass(), TEXT("CostGameplayEffectClass"));
-    const FClassProperty *CooldownEffectProperty = FindFProperty<FClassProperty>(
-        UGameplayAbility::StaticClass(), TEXT("CooldownGameplayEffectClass"));
-    const FArrayProperty *AdditionalCostsProperty = FindFProperty<FArrayProperty>(
-        UMythicGameplayAbility::StaticClass(), TEXT("AdditionalCosts"));
-    const FIntProperty *MaxChargesProperty = FindFProperty<FIntProperty>(
-        UMythicGameplayAbility::StaticClass(), TEXT("MaxCharges"));
-    const FFloatProperty *RechargeSecondsProperty = FindFProperty<FFloatProperty>(
-        UMythicGameplayAbility::StaticClass(), TEXT("RechargeSeconds"));
-    const FStructProperty *CooldownCategoryProperty = FindFProperty<FStructProperty>(
-        UMythicGameplayAbility::StaticClass(), TEXT("CooldownCategoryTag"));
-
-    TestNotNull(TEXT("engine cost configuration remains reflected"),
-                CostEffectProperty);
-    TestNotNull(TEXT("engine cooldown configuration remains reflected"),
-                CooldownEffectProperty);
-    TestNotNull(TEXT("Mythic additional costs remain reflected"),
-                AdditionalCostsProperty);
-    TestNotNull(TEXT("Mythic charge count remains reflected"),
-                MaxChargesProperty);
-    TestNotNull(TEXT("Mythic recharge time remains reflected"),
-                RechargeSecondsProperty);
-    TestNotNull(TEXT("Mythic shared cooldown category remains reflected"),
-                CooldownCategoryProperty);
-
-    if (CostEffectProperty) {
-        TestNull(TEXT("weapon attacks cannot author a gameplay-effect cost"),
-                 CostEffectProperty->GetPropertyValue_InContainer(AbilityCDO));
-    }
-    if (CooldownEffectProperty) {
-        TestNull(TEXT("montage cadence cannot acquire a second GE cooldown"),
-                 CooldownEffectProperty->GetPropertyValue_InContainer(AbilityCDO));
-    }
-    if (AdditionalCostsProperty) {
-        const FScriptArrayHelper_InContainer AdditionalCosts(
-            AdditionalCostsProperty, AbilityCDO);
-        TestEqual(TEXT("weapon attacks cannot author hidden additional costs"),
-                  AdditionalCosts.Num(), 0);
-    }
-    if (MaxChargesProperty) {
-        TestEqual(TEXT("weapon attacks cannot acquire a second charge cadence"),
-                  MaxChargesProperty->GetPropertyValue_InContainer(AbilityCDO),
-                  1);
-    }
-    if (RechargeSecondsProperty) {
-        TestEqual(TEXT("weapon attacks cannot acquire a recharge timer"),
-                  RechargeSecondsProperty->GetPropertyValue_InContainer(
-                      AbilityCDO),
-                  0.0f);
-    }
-    if (CooldownCategoryProperty) {
-        const FGameplayTag *CooldownCategory =
-            CooldownCategoryProperty->ContainerPtrToValuePtr<FGameplayTag>(
-                AbilityCDO);
-        TestTrue(TEXT("weapon attacks cannot gate a shared cooldown category"),
-                 CooldownCategory && !CooldownCategory->IsValid());
-    }
-
-    TestNull(TEXT("native cost lookup is permanently disabled"),
-             AbilityCDO->GetCostGameplayEffect());
-    TestNull(TEXT("native cooldown lookup is permanently disabled"),
-             AbilityCDO->GetCooldownGameplayEffect());
-    TestTrue(TEXT("native cost checks cannot introduce a second attack gate"),
-             AbilityCDO->CheckCost(FGameplayAbilitySpecHandle(), nullptr));
-    TestTrue(TEXT("native cooldown checks cannot introduce a second attack gate"),
-             AbilityCDO->CheckCooldown(FGameplayAbilitySpecHandle(), nullptr));
-    TestFalse(TEXT("input-only weapon attacks never opt into event activation"),
-              AbilityCDO->ShouldAbilityRespondToEvent(nullptr, nullptr));
-
-    TestFalse(TEXT("The player can use the native class directly"),
-        UMythicWeaponAttackAbility::StaticClass()->HasAnyClassFlags(CLASS_Abstract));
-    static_assert(std::is_final_v<UMythicWeaponAttackAbility>);
     return true;
+}
+
+namespace {
+void CheckWeaponTimeline(FAutomationTestBase &Test, UGameInstance &Game) {
+    using namespace UE::MassAbilities;
+    auto *Items = Game.GetSubsystem<UItemizationSubsystem>();
+    auto *Stats = Game.GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
+    auto *Mass = Game.GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+    if (!Test.TestTrue(TEXT("The catalog and Mass are available"), Items && Stats && Mass)) return;
+    auto &Manager = Mass->GetMutableEntityManager();
+    const UScriptStruct *Types[]{FTransformFragment::StaticStruct()};
+    const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Types)));
+    ON_SCOPE_EXIT { Manager.DestroyEntity(Entity); };
+    const auto Owner = MythicMassCombat::Participant(Entity);
+
+    MythicMassCombat::FAttackActions Schedule;
+    FText Error;
+    if (!Test.TestTrue(TEXT("Attack Speed controls the timeline"), Schedule.Prepare(*Stats, Error))) return;
+    FTimespan Now = FTimespan::Zero();
+    uint64 Sequence = 0;
+    bool bPrimary = false, bHeavy = false;
+    for (const auto *Item : Items->GetItemDefinitions()) {
+        if (!Item) continue;
+        for (const auto &Fragment : Item->Fragments) {
+            const auto *Attack = Cast<UAttackFragment>(Fragment);
+            if (!Attack) continue;
+            const auto *Montage = Attack->AttackConfig.AttackMontage.Get();
+            const auto *Heavy = Cast<UWeaponSecondaryAttackFragment>(Attack);
+            if (!Test.TestNotNull(*Item->GetName(), Montage)) return;
+            const float Rate = Heavy ? Heavy->AttackRateMultiplier : 1.f;
+            for (int32 Section = 0; Section < Montage->GetNumSections(); ++Section) {
+                const int32 Action = Schedule.BindWeapon(*Attack, *Montage, Section);
+                if (!Test.TestTrue(TEXT("Binding a section again reuses its timing"),
+                    Action != INDEX_NONE && Schedule.BindWeapon(*Attack, *Montage, Section) == Action)) return;
+                const auto *Expected = Attack->GetRuntimeSection(Montage->GetSectionName(Section));
+                FActionHandle Handle;
+                if (!Test.TestTrue(TEXT("The Mass entity starts a swing without a pawn"),
+                    Expected && Schedule.Start(Owner, {}, Action, ++Sequence, Rate, Handle))) return;
+                FTimespan Duration;
+                FMassAbilityAmount::ReadTime(Expected->DurationSeconds / double(Rate), Duration);
+                int32 Sample = 0;
+                bool bComplete = false;
+                FActionEvent Event;
+                while (Schedule.Runtime.Poll(Now + Duration, Event)) {
+                    if (!Test.TestTrue(TEXT("Only the current swing delivers events"),
+                        Event.Handle == Handle && Event.Source == Owner && !bComplete)) return;
+                    if (Event.Stage == EActionStage::Signal) {
+                        if (!Test.TestTrue(TEXT("An extra signal cannot create a hit"), Expected->AuthorizedHitSamples.IsValidIndex(Sample))) return;
+                        const auto &Point = Expected->AuthorizedHitSamples[Sample];
+                        FTimespan Offset;
+                        FMassAbilityAmount::ReadTime(Point.OffsetSeconds / double(Rate), Offset);
+                        Test.TestTrue(TEXT("Each authored contact fires at its scaled time"),
+                            Event.Time == Now + Offset && Schedule.Sample(Action, Sample) == Point.Notify.Get());
+                        ++Sample;
+                    }
+                    if (Event.Stage == EActionStage::Completed) bComplete = Event.Time == Now + Duration;
+                }
+                Test.TestTrue(TEXT("Recovery ends after the last sample"),
+                    bComplete && Sample == Expected->AuthorizedHitSamples.Num() && Sample > 0);
+                Test.TestTrue(TEXT("Release the grant once"), Schedule.Runtime.Revoke(Handle.Grant)
+                    && !Schedule.Runtime.Revoke(Handle.Grant));
+                Now += Duration;
+                bPrimary |= !Heavy;
+                bHeavy |= Heavy != nullptr;
+            }
+        }
+    }
+    Test.TestTrue(TEXT("The catalog exercised primary and heavy swings"), bPrimary && bHeavy);
+    Test.AddInfo(FString::Printf(TEXT("Mass ran %llu weapon and tool sections"), Sequence));
+}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicWeaponAttackSequenceTest,
-    "Mythic.Itemization.WeaponAttackAbility.AuthorizedSequence",
-    EAutomationTestFlags_ApplicationContextMask
-        | EAutomationTestFlags::ProductFilter)
+    "Mythic.Itemization.WeaponSwing.AuthoredTiming",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicWeaponAttackSequenceTest::RunTest(
-    const FString &Parameters) {
-    UMythicAnimNotify_SphereOverlap *ExpectedNotify =
-        NewObject<UMythicAnimNotify_SphereOverlap>(GetTransientPackage());
-    UMythicAnimNotify_SphereOverlap *ForeignNotify =
-        NewObject<UMythicAnimNotify_SphereOverlap>(GetTransientPackage());
-    const UObject *ExpectedActivation =
-        NewObject<UAttackFragment>(GetTransientPackage());
-    const UObject *ForeignActivation =
-        NewObject<UAttackFragment>(GetTransientPackage());
-    auto* NextNotify = NewObject<UMythicAnimNotify_SphereOverlap>(GetTransientPackage());
-    TArray<const UMythicAnimNotify_SphereOverlap *> AuthorizedSamples{ExpectedNotify, NextNotify};
-    FGameplayEventData Event;
-    Event.EventTag = GAS_EVENT_HITBOX;
-    Event.OptionalObject = ForeignNotify;
-    Event.OptionalObject2 = ExpectedActivation;
-
-    int32 LastSample = INDEX_NONE;
-    auto Advance = [&] {
-        return UMythicWeaponAttackAbility::TryConsumeExpectedHitEvent(AuthorizedSamples, ExpectedActivation, Event, LastSample);
-    };
-    TestFalse(TEXT("foreign same-tag traffic is ignored"), Advance());
-    Event.OptionalObject = ExpectedNotify;
-    Event.OptionalObject2 = ForeignActivation;
-    TestFalse(TEXT("another activation cannot consume a sample"), Advance());
-    TestEqual(TEXT("foreign traffic cannot advance the swing"), LastSample, INDEX_NONE);
-    Event.OptionalObject2 = ExpectedActivation;
-    TestTrue(TEXT("first contact"), Advance());
-    TestFalse(TEXT("the same contact cannot replay"), Advance());
-    Event.OptionalObject = NextNotify;
-    TestTrue(TEXT("a later sample can reach another target"), Advance());
-    Event.OptionalObject = ExpectedNotify;
-    TestFalse(TEXT("an earlier sample cannot replay"), Advance());
-    LastSample = INDEX_NONE;
-    Event.OptionalObject = NextNotify;
-    TestTrue(TEXT("a later sample can rescue an empty start"), Advance());
+bool FMythicWeaponAttackSequenceTest::RunTest(const FString &) {
+    ADD_LATENT_AUTOMATION_COMMAND(MythicNpcPossessionTests::FWaitForCatalog(*this, CheckWeaponTimeline));
     return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicWeaponAttackSourceDomainTest,
-    "Mythic.Itemization.WeaponAttackAbility.ExactSourceAndTargetDomains",
+    "Mythic.Itemization.WeaponSwing.ExactSourceAndTargetDomains",
     EAutomationTestFlags_ApplicationContextMask
         | EAutomationTestFlags::ProductFilter)
 
@@ -243,27 +174,27 @@ bool FMythicWeaponAttackSourceDomainTest::RunTest(
     UAttackFragment *AttackFragment = NewObject<UAttackFragment>(Item);
     AttackFragment->SetOwnerItemInstance(Item);
 
-    TestEqual(TEXT("a weapon child tag resolves from the granting item"),
-              UMythicWeaponAttackAbility::ResolveAttackSourceDomain(
+    TestEqual(TEXT("a weapon child tag resolves from the equipped item"),
+              MythicWeaponAction::ResolveAttackSourceDomain(
                   AttackFragment),
               EDomain::Weapon);
 
     Definition->ItemType = ITEMIZATION_TYPE_EQUIPMENT_TOOL_PICKAXE;
     TestEqual(TEXT("a tool resolves as its own harvest source, so a weaponless player can still work a node"),
-              UMythicWeaponAttackAbility::ResolveAttackSourceDomain(
+              MythicWeaponAction::ResolveAttackSourceDomain(
                   AttackFragment),
               EDomain::HarvestTool);
 
     Item->AddTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON_SWORD);
     TestEqual(TEXT("an item claiming both source domains is rejected"),
-              UMythicWeaponAttackAbility::ResolveAttackSourceDomain(
+              MythicWeaponAction::ResolveAttackSourceDomain(
                   AttackFragment),
               EDomain::Invalid);
     Item->RemoveTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON_SWORD);
 
     Definition->ItemType = ITEMIZATION_TYPE_EQUIPMENT_GEAR_HEAD;
     TestEqual(TEXT("a non-attack item domain is rejected"),
-              UMythicWeaponAttackAbility::ResolveAttackSourceDomain(AttackFragment),
+              MythicWeaponAction::ResolveAttackSourceDomain(AttackFragment),
               EDomain::Invalid);
 
     const FGameplayTag Root = ITEMIZATION_TYPE_EQUIPMENT_WEAPON;
@@ -297,44 +228,44 @@ bool FMythicWeaponAttackSourceDomainTest::RunTest(
     CheckSealedType(Sealed);
     Item->RemoveTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON_AXE);
     TestEqual(TEXT("a fragment without live item provenance is rejected"),
-              UMythicWeaponAttackAbility::ResolveAttackSourceDomain(
+              MythicWeaponAction::ResolveAttackSourceDomain(
                   NewObject<UAttackFragment>(GetTransientPackage())),
               EDomain::Invalid);
 
-    TestTrue(TEXT("weapons accept a living ASC target"),
-             UMythicWeaponAttackAbility::IsTargetAllowedForSourceDomain(
-                 EDomain::Weapon, true, false));
+    TestTrue(TEXT("weapons accept a living target"),
+             MythicWeaponAction::IsTargetAllowedForSourceDomain(
+                 EDomain::Weapon, true, false, false));
     TestTrue(TEXT("the weapon is the only attacker, so it reaches a destructible-only target"),
-             UMythicWeaponAttackAbility::IsTargetAllowedForSourceDomain(
-                 EDomain::Weapon, false, true));
+             MythicWeaponAction::IsTargetAllowedForSourceDomain(
+                 EDomain::Weapon, false, true, false));
     TestTrue(TEXT("weapons preserve a harvestable contact for Requires Tool feedback"),
-             UMythicWeaponAttackAbility::IsTargetAllowedForSourceDomain(
+             MythicWeaponAction::IsTargetAllowedForSourceDomain(
                  EDomain::Weapon, false, true, true));
     TestTrue(TEXT("a target that is both living and destructible still accepts the weapon"),
-             UMythicWeaponAttackAbility::IsTargetAllowedForSourceDomain(
-                 EDomain::Weapon, true, true));
+             MythicWeaponAction::IsTargetAllowedForSourceDomain(
+                 EDomain::Weapon, true, true, false));
     TestFalse(TEXT("an ambiguous source can never accept a target"),
-              UMythicWeaponAttackAbility::IsTargetAllowedForSourceDomain(
-                  EDomain::Invalid, true, true));
+              MythicWeaponAction::IsTargetAllowedForSourceDomain(
+                  EDomain::Invalid, true, true, false));
 
     TestTrue(TEXT("a tool reaches a harvestable node"),
-             UMythicWeaponAttackAbility::IsTargetAllowedForSourceDomain(
+             MythicWeaponAction::IsTargetAllowedForSourceDomain(
                  EDomain::HarvestTool, false, false, true));
     TestFalse(TEXT("a tool can never reach a living target"),
-              UMythicWeaponAttackAbility::IsTargetAllowedForSourceDomain(
+              MythicWeaponAction::IsTargetAllowedForSourceDomain(
                   EDomain::HarvestTool, true, false, false));
     TestFalse(TEXT("a tool can never reach a plain destructible"),
-              UMythicWeaponAttackAbility::IsTargetAllowedForSourceDomain(
+              MythicWeaponAction::IsTargetAllowedForSourceDomain(
                   EDomain::HarvestTool, false, true, false));
     TestFalse(TEXT("a tool contacting a living target beside a node is still refused the kill"),
-              UMythicWeaponAttackAbility::IsTargetAllowedForSourceDomain(
+              MythicWeaponAction::IsTargetAllowedForSourceDomain(
                   EDomain::HarvestTool, true, true, false));
     return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicWeaponAttackRuntimeQueryGuardTest,
-    "Mythic.Itemization.WeaponAttackAbility.RuntimeQueryFailsClosed",
+    "Mythic.Itemization.WeaponSwing.RuntimeQueryFailsClosed",
     EAutomationTestFlags_ApplicationContextMask
         | EAutomationTestFlags::ProductFilter)
 
@@ -368,7 +299,7 @@ bool FMythicWeaponAttackRuntimeQueryGuardTest::RunTest(
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicWeaponAttackTargetNormalizationTest,
-    "Mythic.Itemization.WeaponAttackAbility.TargetsAreCanonical",
+    "Mythic.Itemization.WeaponSwing.TargetsAreCanonical",
     EAutomationTestFlags_ApplicationContextMask
         | EAutomationTestFlags::ProductFilter)
 
@@ -381,7 +312,7 @@ bool FMythicWeaponAttackTargetNormalizationTest::RunTest(
     TArray<FHitResult> Hits;
     Hits.Emplace(Target, nullptr, FVector(1.0, 0.0, 0.0), FVector::ForwardVector);
     Hits.Emplace(Target, nullptr, FVector(2.0, 0.0, 0.0), FVector::ForwardVector);
-    TestFalse(TEXT("The source cannot strike itself"), UMythicWeaponAttackAbility::IsHitAllowed(
+    TestFalse(TEXT("The source cannot strike itself"), MythicWeaponAction::IsHitAllowed(
         FHitResult(Avatar, nullptr, FVector::ZeroVector, FVector::ForwardVector), EMythicAttackSourceDomain::Weapon, Avatar));
     Hits.AddDefaulted();
     Hits.Emplace(SecondTarget, nullptr, FVector(3.0, 0.0, 0.0),
@@ -418,7 +349,7 @@ bool FMythicWeaponAttackTargetNormalizationTest::RunTest(
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicWeaponAttackInstanceIdentityTest,
-    "Mythic.Itemization.WeaponAttackAbility.DestructibleInstanceIdentity",
+    "Mythic.Itemization.WeaponSwing.DestructibleInstanceIdentity",
     EAutomationTestFlags_ApplicationContextMask
         | EAutomationTestFlags::ProductFilter)
 
@@ -468,35 +399,12 @@ bool FMythicWeaponAttackInstanceIdentityTest::RunTest(
     }
 
     AActor *OrdinaryActor = NewObject<AActor>(GetTransientPackage());
-    TArray<FHitResult> DestructibleFilterCandidates{
-        MakeResourceHit(FirstISM, 7, 1.0),
-        FHitResult(OrdinaryActor, nullptr, FVector::ZeroVector,
-                   FVector::ForwardVector)};
-    UMythicWeaponAttackAbility::FilterTargetHitsForSourceDomain(
-        DestructibleFilterCandidates, EMythicAttackSourceDomain::Weapon, Avatar);
-    TestEqual(TEXT("the runtime filter retains the destructible contact"),
-              DestructibleFilterCandidates.Num(), 1);
-    if (DestructibleFilterCandidates.Num() == 1) {
-        TestEqual(TEXT("the exact ISM hit survives domain filtering"),
-                  DestructibleFilterCandidates[0].GetComponent(),
-                  static_cast<UPrimitiveComponent *>(FirstISM));
-        TestEqual(TEXT("the exact resource instance survives domain filtering"),
-                  DestructibleFilterCandidates[0].Item, 7);
-    }
-
-    TArray<FHitResult> WeaponCandidates{
-        MakeResourceHit(FirstISM, 8, 1.0),
-        FHitResult(OrdinaryActor, nullptr, FVector::ZeroVector,
-                   FVector::ForwardVector)};
-    UMythicWeaponAttackAbility::FilterTargetHitsForSourceDomain(
-        WeaponCandidates, EMythicAttackSourceDomain::Weapon, Avatar);
-    TestEqual(TEXT("a weapon retains the exact harvestable contact for rejection feedback"),
-              WeaponCandidates.Num(), 1);
-    if (WeaponCandidates.Num() == 1) {
-        TestEqual(TEXT("weapon rejection routing preserves the resource instance"),
-                  WeaponCandidates[0].Item, 8);
-    }
-
+    const auto ResourceHit = MakeResourceHit(FirstISM, 7, 1.0);
+    TestTrue(TEXT("A weapon can reach a resource for harvest feedback"),
+        MythicWeaponAction::IsHitAllowed(ResourceHit, EMythicAttackSourceDomain::Weapon, Avatar));
+    TestFalse(TEXT("An ordinary actor cannot become a damage target"),
+        MythicWeaponAction::IsHitAllowed(FHitResult(OrdinaryActor, nullptr, FVector::ZeroVector, FVector::ForwardVector),
+            EMythicAttackSourceDomain::Weapon, Avatar));
     TestTrue(TEXT("The exact node on the second component was recorded"),
         Nodes.Contains(FMythicSwingTarget::FromHit(MakeResourceHit(SecondISM, 4, 9.0))));
     TestFalse(TEXT("A hit on another component cannot claim a new node"),
@@ -506,7 +414,7 @@ bool FMythicWeaponAttackInstanceIdentityTest::RunTest(
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicWeaponAttackUnrelatedProxyTest,
-    "Mythic.Itemization.WeaponAttackAbility.UnrelatedDestructibleProxyRejected",
+    "Mythic.Itemization.WeaponSwing.UnrelatedDestructibleProxyRejected",
     EAutomationTestFlags_ApplicationContextMask
         | EAutomationTestFlags::ProductFilter)
 
@@ -533,11 +441,8 @@ bool FMythicWeaponAttackUnrelatedProxyTest::RunTest(
               FMythicDestructibleTargetIdentity::Resolve(UnrelatedProxyHit)
                   .IsValid());
 
-    TArray<FHitResult> DomainCandidates{UnrelatedProxyHit};
-    UMythicWeaponAttackAbility::FilterTargetHitsForSourceDomain(
-        DomainCandidates, EMythicAttackSourceDomain::Weapon, Avatar);
-    TestTrue(TEXT("a sibling destructible cannot authorize an unrelated proxy hit"),
-             DomainCandidates.IsEmpty());
+    TestFalse(TEXT("A sibling destructible cannot authorize a proxy hit"),
+        MythicWeaponAction::IsHitAllowed(UnrelatedProxyHit, EMythicAttackSourceDomain::Weapon, Avatar));
 
     const auto Node = FMythicSwingTarget::FromHit(ExactDestructibleHit);
     const auto Proxy = FMythicSwingTarget::FromHit(UnrelatedProxyHit);
@@ -548,7 +453,7 @@ bool FMythicWeaponAttackUnrelatedProxyTest::RunTest(
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicWeaponAttackActorDestructibleIdentityTest,
-    "Mythic.Itemization.WeaponAttackAbility.ActorDestructibleIgnoresHitItem",
+    "Mythic.Itemization.WeaponSwing.ActorDestructibleIgnoresHitItem",
     EAutomationTestFlags_ApplicationContextMask
         | EAutomationTestFlags::ProductFilter)
 
@@ -579,10 +484,8 @@ bool FMythicWeaponAttackActorDestructibleIdentityTest::RunTest(
 
     TArray<FHitResult> ActorHits{
         MakeActorHit(3, 1.0), MakeActorHit(47, 2.0)};
-    UMythicWeaponAttackAbility::FilterTargetHitsForSourceDomain(
-        ActorHits, EMythicAttackSourceDomain::Weapon, Avatar);
-    TestEqual(TEXT("actor-backed destructible hits are valid tool targets"),
-              ActorHits.Num(), 2);
+    TestTrue(TEXT("A weapon can strike an actor-backed destructible"),
+        MythicWeaponAction::IsHitAllowed(ActorHits[0], EMythicAttackSourceDomain::Weapon, Avatar));
     FMythicSwingContacts Contacts;
     Contacts.TakeNew(ActorHits, 0);
     TestEqual(TEXT("Hit.Item cannot split one actor-backed destructible"),
@@ -599,7 +502,7 @@ bool FMythicWeaponAttackActorDestructibleIdentityTest::RunTest(
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicDamageContainerExactDestructibleRoutingTest,
-    "Mythic.Itemization.WeaponAttackAbility.DamageContainerExactDestructibleRouting",
+    "Mythic.Itemization.WeaponSwing.DamageContainerExactDestructibleRouting",
     EAutomationTestFlags_ApplicationContextMask
         | EAutomationTestFlags::ProductFilter)
 
@@ -714,7 +617,7 @@ bool FMythicDamageContainerExactDestructibleRoutingTest::RunTest(
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicWeaponMeleeChannelsTest,
-    "Mythic.Itemization.WeaponAttackAbility.MeleeChannels",
+    "Mythic.Itemization.WeaponSwing.MeleeChannels",
     EAutomationTestFlags_ApplicationContextMask
         | EAutomationTestFlags::ProductFilter)
 

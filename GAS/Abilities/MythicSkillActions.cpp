@@ -1,5 +1,7 @@
 #include "MythicSkillActions.h"
 
+#include "Animation/AnimMontage.h"
+#include "Engine/GameInstance.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
@@ -8,8 +10,27 @@
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
+#include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
+#include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
+#include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
+#include "Player/MythicCharacter_Player.h"
+#include "World/Harvesting/MythicHarvestToolTypeDefinition.h"
+#include "World/Entity/MythicEntityPresentationComponent.h"
 
 namespace {
+UE::MassAbilities::FParticipant PlayerSource(const APawn &Avatar, uint32 Generation) {
+    using UE::MassAbilities::FParticipant;
+    if (Avatar.HasAuthority()) {
+        const auto *Life = UMythicLifeComponent::FindHealthComponent(&Avatar);
+        return Life ? MythicMassCombat::Participant(Life->GetMassEntity()) : FParticipant{};
+    }
+    // Local seat and body identify a prediction until the player changes pawns.
+    const auto *Controller = Cast<APlayerController>(Avatar.GetController());
+    const auto *Player = Controller ? Controller->GetLocalPlayer() : nullptr;
+    const int32 Seat = Player ? Player->GetIndexInGameInstance() : INDEX_NONE;
+    return Seat != INDEX_NONE && Generation ? FParticipant{uint32(Seat) + 1, Generation} : FParticipant{};
+}
+
 FTimespan PlayTime(const UWorld &World) {
     return FTimespan::FromSeconds(World.GetTimeSeconds());
 }
@@ -37,16 +58,74 @@ int32 FMythicSkillActions::Define(const UMythicGA_AbilityWindow &Window) {
 FMythicSkillActions::FParticipant FMythicSkillActions::Source(const UMythicGA_AbilityWindow &Window) {
     const auto *Avatar = Window.CurrentPawn();
     if (!Avatar || Window.WindowAvatar.Get() != Avatar) return {};
-    if (Window.IsAuthority()) {
-        const auto *Life = UMythicLifeComponent::FindHealthComponent(Avatar);
-        return Life ? MythicMassCombat::Participant(Life->GetMassEntity()) : FParticipant{};
-    }
-    // Only the owner predicts. Its local seat and current body identify this preview in the client world.
-    const auto *Controller = Cast<APlayerController>(Avatar->GetController());
-    const auto *Player = Controller ? Controller->GetLocalPlayer() : nullptr;
     const auto *Body = Window.RetainedActors.Find(Avatar);
-    const int32 Seat = Player ? Player->GetIndexInGameInstance() : INDEX_NONE;
-    return Seat != INDEX_NONE && Body ? FParticipant{uint32(Seat) + 1, Body->Instance.EmbodimentGeneration} : FParticipant{};
+    return PlayerSource(*Avatar, Body ? Body->Instance.EmbodimentGeneration : 0);
+}
+
+FMythicSkillActions::FParticipant FMythicSkillActions::SwingSource(const AMythicCharacter_Player &Player) {
+    const auto *Body = Player.EntityPresentationComponent.Get();
+    return PlayerSource(Player, !Player.HasAuthority() && Body ? Body->GetPresentationInstance().EmbodimentGeneration : 0);
+}
+
+UAnimMontage *FMythicSkillActions::SwingMontage(const UAttackFragment &Attack) {
+    const auto *Family = MythicWeaponAction::ResolveHarvestToolFamily(&Attack);
+    if (auto *Tool = Family ? Family->HarvestMontage.Get() : nullptr) {
+        const bool *Valid = ToolMontages.Find(Tool);
+        if (!Valid) Valid = &ToolMontages.Add(Tool, UAttackFragment::IsAttackMontageContractValid(Tool));
+        if (*Valid) return Tool;
+    }
+    return Attack.AttackConfig.AttackMontage;
+}
+
+bool FMythicSkillActions::StartSwing(AMythicCharacter_Player &Player, const UAttackFragment &Definition,
+        const FMythicSwingPlayback &Playback) {
+    const auto Owner = SwingSource(Player);
+    auto *Game = Player.GetGameInstance();
+    const auto *Registry = Game ? Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>() : nullptr;
+    FText Error;
+    if (!Owner.IsValid() || !Registry || !Attacks.Prepare(*Registry, Error)) return false;
+    auto &Swing = Player.Swing;
+    Swing.Action = Attacks.BindWeapon(Definition, *Playback.Montage, Playback.Section);
+    if (Swing.Action == INDEX_NONE) return false;
+
+    QueueSwings(PlayTime(*Player.GetWorld()));
+    if (!Attacks.Start(Owner, {}, Swing.Action, Playback.Press, Playback.Rate, Swing.Handle)) return false;
+    Swings.Add(Swing.Handle, &Player);
+    return true;
+}
+
+void FMythicSkillActions::StopSwing(FHandle Handle) {
+    if (Swings.Remove(Handle)) Attacks.Runtime.Revoke(Handle.Grant, EMassGrantRemoval::Cancel);
+}
+
+void FMythicSkillActions::QueueSwings(FTimespan Through) {
+    using namespace UE::MassAbilities;
+    FActionEvent Event;
+    while (Attacks.Runtime.Poll(Through, Event)) {
+        if (Event.Stage == EActionStage::Signal || Event.Stage == EActionStage::Completed || Event.Stage == EActionStage::Cancelled)
+            PendingSwings.Add(FSwingEvent{Event.Handle, Event.Source, Event.Stage});
+    }
+}
+
+void FMythicSkillActions::DeliverSwing(FSwingEvent Event) {
+    using namespace UE::MassAbilities;
+    auto *Player = Swings.FindRef(Event.Handle).Get();
+    if (!Player || Player->Swing.Handle != Event.Handle) {
+        StopSwing(Event.Handle);
+        return;
+    }
+    auto &Swing = Player->Swing;
+    if (Event.Stage == EActionStage::Cancelled || SwingSource(*Player) != Event.Source) {
+        Player->InterruptSwing();
+    } else if (Event.Stage == EActionStage::Completed) {
+        Swing.Finish(*Player, false);
+    } else if (Player->HasAuthority()) {
+        const int32 Index = Swing.NextSample++;
+        const auto *Sample = Attacks.Sample(Swing.Action, Index);
+        const auto *Previous = Attacks.Sample(Swing.Action, Index - 1);
+        if ((!Sample || !Swing.HasSource(*Player) || !Swing.Contact(*Player, *Sample, Previous))
+            && Swing.Handle == Event.Handle) Player->InterruptSwing();
+    }
 }
 
 bool FMythicSkillActions::Start(UMythicGA_AbilityWindow &Window) {
@@ -116,6 +195,7 @@ void FMythicSkillActions::Advance(const UWorld &World) {
         Rune->HandleCooldownEnded();
     }
     if (Actions.NextDeadline() <= Through) Drain(Through);
+    if (Attacks.Runtime.NextDeadline() <= Through) QueueSwings(Through);
 }
 
 void FMythicSkillActions::Drain(FTimespan Through) {
@@ -156,4 +236,8 @@ void FMythicSkillActions::AfterMovement() {
         else Window->AdvanceMotion();
     }
     MotionChecks.Reset();
+
+    // A contact can start another action. Read each event by value after both bodies have moved.
+    for (int32 Index = 0; Index < PendingSwings.Num(); ++Index) DeliverSwing(PendingSwings[Index]);
+    PendingSwings.Reset();
 }

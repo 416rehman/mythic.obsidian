@@ -11,10 +11,9 @@ bool UActionableItemFragment::CanBeStackedWith(const UItemFragment *Other) const
 FGameplayAbilitySpecHandle UActionableItemFragment::GrantItemAbility(
     UMythicAbilitySystemComponent *ASC,
     UMythicItemInstance *ItemInstance,
-    TSubclassOf<UMythicGameplayAbility> AbilityClass,
-    const bool bBindInputTag) {
+    TSubclassOf<UMythicGameplayAbility> AbilityClass) {
     if (!ASC || !ItemInstance || !AbilityClass || GetOwningItemInstance() != ItemInstance) return {};
     FGameplayAbilitySpec Spec(AbilityClass, 1, INDEX_NONE, this);
-    if (bBindInputTag && InputTag.IsValid()) Spec.GetDynamicSpecSourceTags().AddTag(InputTag);
+    if (InputTag.IsValid()) Spec.GetDynamicSpecSourceTags().AddTag(InputTag);
     return ASC->GiveAbility(Spec);
 }

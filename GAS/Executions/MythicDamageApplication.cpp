@@ -20,7 +20,7 @@
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "GAS/Combat/MythicImpactGeometry.h"
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
+#include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
 #include "AI/MythicTags_AI.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "GameModes/MythicCheatManager.h"
@@ -563,7 +563,7 @@ bool UMythicDamageApplication::ValidateWeapon(const UObject *Source, const FGame
     const auto *Attack = Cast<UAttackFragment>(Source);
     if (!Attack) return !Tags.HasTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
     bSecondary = Attack->IsSecondaryAttack();
-    switch (UMythicWeaponAttackAbility::ResolveAttackSourceDomain(Attack)) {
+    switch (MythicWeaponAction::ResolveAttackSourceDomain(Attack)) {
     case EMythicAttackSourceDomain::Weapon: {
         // A pre-hit effect can change the item after the attack's weapon tags were captured.
         const auto *Item = Attack->GetOwningItemInstance();

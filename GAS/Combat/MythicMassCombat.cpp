@@ -615,11 +615,7 @@ bool FCombat::Prepare() {
         bRejected = true;
         return false;
     }
-    const auto *Speed = Registry->FindStat(FOffense::GetAttackSpeedAttribute());
-    if (!Speed) return false;
-    PlayRate = Speed->StatTag;
-    const FMassAbilityParameter Timing[]{{PlayRate, 1.f}};
-    if (!ActionProgram.Compile(Timing, {}, Error)) {
+    if (!Actions.Prepare(*Registry, Error)) {
         UE_LOG(Myth, Error, TEXT("Cannot compile attack timing. %s"), *Error.ToString());
         bRejected = true;
         return false;
@@ -652,7 +648,7 @@ bool FCombat::Prepare() {
         Spec.Windup.Fixed = Body.Windup;
         Spec.Duration.Fixed = FMath::Max(Body.StrikeDuration() - Body.Windup,
             GetDefault<UMythicCombatSettings>()->NpcStrikeMinRecoverySeconds);
-        Binding.Strike = Actions.Define(Spec, Error);
+        Binding.Strike = Actions.Runtime.Define(Spec, Error);
         if (Binding.Strike == INDEX_NONE) {
             UE_LOG(Myth, Error, TEXT("Cannot compile attack for %s. %s"), *Tag.ToString(), *Error.ToString());
         }
@@ -662,33 +658,6 @@ bool FCombat::Prepare() {
     Defending = MakePimpl<FCombatant>();
     bReady = true;
     return true;
-}
-
-int32 FCombat::BindWeapon(const UAttackFragment &Weapon, int32 Variant) {
-    const auto *Montage = Weapon.AttackConfig.AttackMontage.Get();
-    if (!Montage || Variant < 0 || Variant >= Montage->GetNumSections()) return INDEX_NONE;
-    auto &Variants = WeaponActions.FindOrAdd(&Weapon);
-    if (Variants.IsEmpty()) Variants.Init(INDEX_NONE, Montage->GetNumSections());
-    if (!Variants.IsValidIndex(Variant)) return INDEX_NONE;
-    auto &Index = Variants[Variant];
-    if (Index != INDEX_NONE) return Index;
-    const auto *Section = Weapon.GetRuntimeSection(Montage->GetSectionName(Variant));
-    if (!Section || Section->AuthorizedHitSamples.IsEmpty()) return INDEX_NONE;
-    FMassAbilityActionSpec Spec;
-    Weapon.AppendActionFacets(Spec.Tags);
-    Spec.PlayRate.Value = PlayRate;
-    Spec.Duration.Fixed = Section->DurationSeconds;
-    for (const auto &Sample : Section->AuthorizedHitSamples) {
-        const auto *Notify = Sample.Notify.Get();
-        if (!Notify) return INDEX_NONE;
-        auto &Task = Spec.Tasks.AddDefaulted_GetRef();
-        Task.Delay.Fixed = Sample.OffsetSeconds;
-        Task.Event = Notify->SendToEventWithTag;
-    }
-    FText Error;
-    Index = Actions.Define(Spec, Error);
-    if (Index == INDEX_NONE) UE_LOG(Myth, Error, TEXT("Cannot compile %s. %s"), *Montage->GetName(), *Error.ToString());
-    return Index;
 }
 
 bool FCombat::CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, bool bAttack, FTransform *Ongoing) const {
@@ -913,20 +882,13 @@ bool FCombat::Start(FMassEntityManager &Manager, FMassEntityHandle Entity, const
         FRandomStream Choice(HashCombine(GetTypeHash(Gear.WeaponId), GetTypeHash(Sequence + 1)));
         Variant = Choice.RandHelper(Montage->GetNumSections());
         Strike.Weapon = Gear.WeaponId;
-        Strike.Section = Montage->GetSectionName(Variant);
-        Action = BindWeapon(*Weapon, Variant);
+        Action = Actions.BindWeapon(*Weapon, *Montage, Variant);
         if (Action == INDEX_NONE || !Attacking->Profile->ApplyAction(*Attacking, Gear.WeaponTags)) return false;
         Rate = GetDefault<UMythicCombatSettings>()->AttackPlayRate(Attacking->Read(FOffense::GetAttackSpeedAttribute()));
         Duration = Montage->GetSectionLength(Variant) / Rate;
     }
-    const auto Grant = Actions.Give(Source, Action);
-    if (!Grant.IsValid()) return false;
-    FModifierValue Timing[]{{Rate, Rate}};
-    const FActionRequest Request{Source, Participant(Victim.Entity), Grant, ++Sequence};
-    if (Actions.Request(Request, {Timing, {}}, {}, Strike.Handle) != EActionResult::Accepted) {
-        Actions.Revoke(Grant);
-        return false;
-    }
+    Strike.Action = Action;
+    if (!Actions.Start(Source, Participant(Victim.Entity), Action, ++Sequence, Rate, Strike.Handle)) return false;
     Strikes.Add(Source, Strike);
     MythicMassRowEvents::RecordForEntity(World, Entity, EMythicMassRowEventKind::Swing, static_cast<uint8>(Variant), Duration);
     return true;
@@ -934,7 +896,7 @@ bool FCombat::Start(FMassEntityManager &Manager, FMassEntityHandle Entity, const
 
 void FCombat::Cancel(FMassEntityHandle Entity) {
     FStrike Strike;
-    if (Strikes.RemoveAndCopyValue(Participant(Entity), Strike)) Actions.Revoke(Strike.Handle.Grant);
+    if (Strikes.RemoveAndCopyValue(Participant(Entity), Strike)) Actions.Runtime.Revoke(Strike.Handle.Grant);
 }
 
 void FCombat::PrepareEquipment(FMassEntityManager &Manager) {
@@ -957,7 +919,7 @@ void FCombat::Advance(FMassEntityManager &Manager, UMythicCognitiveBrainSubsyste
     AdvancePulses(Manager, Now);
     const auto Through = FTimespan::FromSeconds(Now);
     FActionEvent Event;
-    while (Actions.Poll(Through, Event)) {
+    while (Actions.Runtime.Poll(Through, Event)) {
         auto *Active = Strikes.Find(Event.Source);
         if (!Active || Active->Handle != Event.Handle || Participant(Active->Victim.Entity) != Event.Target) continue;
         const auto Strike = *Active;
@@ -1001,13 +963,9 @@ void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double
     } else {
         const auto *Resident = Living.GetPersistentNPCRegistry()->FindNpcInventory(Strike.Attacker.Id);
         const auto Gear = Resident ? Resident->Gear : nullptr;
-        if (!Gear || Gear->WeaponId != Strike.Weapon) return;
-        const auto *Weapon = Gear->Weapon.Get();
-        const auto *Section = Weapon ? Weapon->GetRuntimeSection(Strike.Section) : nullptr;
-        if (!Section || !Section->AuthorizedHitSamples.IsValidIndex(Strike.NextSample)) return;
-        const auto &Samples = Section->AuthorizedHitSamples;
-        const auto *Notify = Samples[Strike.NextSample].Notify.Get();
-        const auto *Previous = Strike.NextSample > 0 ? Samples[Strike.NextSample - 1].Notify.Get() : nullptr;
+        if (!Gear || !Gear->Weapon.IsValid() || Gear->WeaponId != Strike.Weapon) return;
+        const auto *Notify = Actions.Sample(Strike.Action, Strike.NextSample);
+        const auto *Previous = Actions.Sample(Strike.Action, Strike.NextSample - 1);
         if (!Notify || !FMythicCombatQueryResolver::HasLineOfSight(World, Frame.GetLocation(), Bounds.Center, nullptr, Player)) return;
         FMythicCombatQueryFilter Filter;
         Filter.SourceEntityId = Strike.Attacker.Id;

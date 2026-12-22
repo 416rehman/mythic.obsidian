@@ -8,7 +8,6 @@
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "GAS/Combat/MythicImpactGeometry.h"
@@ -329,16 +328,16 @@ bool PassesHarmAndLOSFields(const UWorld &World, const FQueryServices &Services,
                             const bool bCheckLOS) {
     if (Filter.bFilterByHarm && Kind != EMythicCombatQueryHitKind::Resource) {
         if (SourceId.IsValid() && TargetEntityId.IsValid()) {
-            const bool bAdmitted = Filter.HarmScopeAbility
-                ? FMythicHarmScope::Admit(*Filter.HarmScopeAbility, &World, SourceId, TargetEntityId)
+            const bool bAdmitted = Filter.HarmAction
+                ? FMythicHarmScope::Admit(*Filter.HarmAction, &World, SourceId, TargetEntityId)
                 : UMythicCombatRelationshipLibrary::CanHarm(&World, SourceId, TargetEntityId);
             if (!bAdmitted) {
                 return false;
             }
         }
         else if (TargetActor) {
-            const bool bAdmitted = Filter.HarmScopeAbility
-                ? FMythicHarmScope::Admit(*Filter.HarmScopeAbility, Filter.SourceActor, TargetActor)
+            const bool bAdmitted = Filter.HarmAction
+                ? FMythicHarmScope::Admit(*Filter.HarmAction, Filter.SourceActor, TargetActor)
                 : UMythicCombatRelationshipLibrary::CanHarm(Filter.SourceActor, TargetActor);
             if (!bAdmitted) {
                 return false;

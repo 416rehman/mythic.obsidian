@@ -142,7 +142,6 @@ public:
                               FGameplayAbilityTargetDataHandle &OutTargetDataHandle);
 
     void AbilityInputTagPressed(const FGameplayTag &InputTag);
-    void AbilityInputTagPressed(const FGameplayTag &InputTag, FGameplayAbilitySpecHandle ExactSpec);
     void AbilityInputTagReleased(const FGameplayTag &InputTag);
     void AbilityInputTagCanceled(const FGameplayTag &InputTag);
     void AbilityInputSpecCanceled(FGameplayAbilitySpecHandle SpecHandle);

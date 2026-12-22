@@ -2,7 +2,6 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 #include "CoreMinimal.h"
-#include "GameplayAbilitySpecHandle.h"
 #include "GameplayTagContainer.h"
 #include "Mass/EntityHandle.h"
 #include "World/Entity/MythicEntityId.h"
@@ -53,9 +52,8 @@ private:
     int32 WarmupHeals = 0;
     double OrderAt = 0.;
     double FinishBy = 0.;
-    double NextContact = 0.;
     float AttackCycle = 0.f;
-    FGameplayAbilitySpecHandle Attack;
+    FGuid Weapon;
     TMap<FMythicEntityId, int32> Contacts;
 
     TMap<FMythicEntityPresentationInstance, TArray<FDrawSpan, TInlineAllocator<1>>> Draws;
