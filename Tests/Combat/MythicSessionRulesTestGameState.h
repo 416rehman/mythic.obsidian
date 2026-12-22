@@ -7,6 +7,7 @@
 #include "GameFramework/GameModeBase.h"
 #include "GameMapsSettings.h"
 #include "GameModes/GameState/MythicGameState.h"
+#include "Misc/App.h"
 #include "Settings/MythicSessionSettings.h"
 
 namespace MythicSessionFixture {
@@ -28,6 +29,20 @@ inline AMythicGameState *Install(UWorld *World) {
     auto *State = World->SpawnActor<AMythicGameState>(StateClass, FTransform::Identity);
     return World->GetGameState() == State ? State : nullptr;
 }
+
+/** On a networked host the server clock keeps moving after the world finishes its tick. */
+struct FNetworkFrame {
+    explicit FNetworkFrame(AMythicGameState &State) : Host(State.bUseAuthorityFrameTime, true), FrameStart(FApp::GetCurrentTime()) {
+        // A long test would otherwise sit at the frame limit, where the clock stops.
+        FApp::SetCurrentTime(FPlatformTime::Seconds());
+    }
+    ~FNetworkFrame() { FApp::SetCurrentTime(FrameStart); }
+    UE_NONCOPYABLE(FNetworkFrame);
+
+private:
+    TGuardValue<bool> Host;
+    double FrameStart;
+};
 
 inline bool SetRule(UWorld *World, const FGameplayTag &Rule, float Value) {
     auto *State = World ? World->GetGameState<AMythicGameState>() : nullptr;

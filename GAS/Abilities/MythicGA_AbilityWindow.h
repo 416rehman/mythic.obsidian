@@ -14,6 +14,7 @@ class UMythicAbilityCost;
 class UMythicAbilitySystemComponent;
 class UMythicSkillComponent;
 class UMythicSkillDefinition;
+namespace MythicMassCombat { class FShieldGrants; }
 struct FMythicAbilityIntentTargetData;
 struct FMythicAbilityPayment;
 class ACharacter;
@@ -147,6 +148,9 @@ public:
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") void ApplyAbilityPayload(AActor* Target,FName PayloadRow,float Scalar = 1);
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") FMythicAbilityHealResult ApplyAbilityHeal(AActor* Target,float Amount);
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") FGuid GrantOwnedShield(AActor* Target,FName Key,float Amount,float ShieldDuration);
+    /** Give party members and companions a ward. Reusing the key on this recipient replaces this cast's grant. */
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Window")
+    FGuid GrantShieldToRecipient(const FMythicAbilityRecipient &Recipient, FName Key, float Amount, float ShieldDuration);
     UFUNCTION(BlueprintPure,Category="Window") float GetOwnedShieldRemaining(FGuid Handle) const;
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") void RemoveOwnedShield(FGuid Handle);
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") void CleanseAbilityStatuses(AActor* Target,FGameplayTagContainer Allowlist);
@@ -250,10 +254,14 @@ private:
     void PublishLifecycleEvent(FGameplayTag EventTag);
     void DispatchReaction(FName Name, FMythicAbilitySignal &Signal, const FMythicGameplayEffectContext *Context,
         FName Event, const FMythicTerminalKill *TerminalKill = nullptr);
+    void ExtendReaction(FName Name, FMythicAbilitySignal &Signal, const FMythicEntityId &Owner,
+        const FMythicEntityId &Other, FName Event, const FMythicTerminalKill *TerminalKill = nullptr);
     void DispatchSignal(FName Name,FMythicAbilitySignal Signal,const FMythicTerminalKill* TerminalKill=nullptr);
     void CleanupWindow();
     void HandleActorEvent(const FGameplayEventData* Event,TWeakObjectPtr<AActor> Actor,FName Name);
-    void HandleShieldAbsorption(FGuid Handle,float Amount,const FGameplayEffectContextHandle& Context);
+    void HandleShieldAbsorption(FGuid Handle, float Amount, const FGameplayEffectContextHandle &Context);
+    void CreditShield(FGuid Handle, float Amount, const FMythicEntityId &Source, FGameplayTag OriginTag,
+        const FMythicReactionPath &Reactions);
     void HandleLootCredit(const FMythicLootCreditContext& Credit,FLootTierBonus& Bonus);
     void SampleMovement();
     TWeakObjectPtr<AActor> WindowAvatar;
@@ -336,8 +344,12 @@ private:
         FName Name;
     };
     TArray<FListener> Listeners;
-    struct FShield { TWeakObjectPtr<UMythicAbilitySystemComponent> ASC; FGuid Handle; };
-    TArray<FShield> Shields;
+    struct FShield {
+        UE::MassAbilities::FParticipant Owner;
+        FMythicAbilityRecipient Recipient;
+    };
+    TWeakPtr<MythicMassCombat::FShieldGrants> ShieldPool;
+    TMap<FGuid, FShield> Shields;
     TMap<TWeakObjectPtr<UMythicAbilitySystemComponent>,FDelegateHandle> ShieldListeners;
     struct FCue { TWeakObjectPtr<UMythicAbilitySystemComponent> ASC; FGameplayTag Tag; int32 ReplicationId=INDEX_NONE; };
     TArray<FCue> Cues;

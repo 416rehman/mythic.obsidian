@@ -84,6 +84,8 @@ struct FMythicAbilitySignal {
     UPROPERTY(BlueprintReadOnly) FGameplayTag Origin;
     UPROPERTY(BlueprintReadOnly) int32 Generation = 0;
     UPROPERTY(BlueprintReadOnly) FGuid ActivationId;
+    /** The protected party member, even when there is no actor to put in Target. */
+    UPROPERTY(BlueprintReadOnly) FMythicAbilityRecipient ShieldRecipient;
     UPROPERTY(BlueprintReadOnly) FGuid ShieldHandle;
     UPROPERTY(BlueprintReadOnly) FGuid Receipt;
 };

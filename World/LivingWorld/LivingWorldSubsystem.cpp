@@ -760,6 +760,7 @@ bool UMythicLivingWorldSubsystem::GatherConditions(FMythicConditionCheckpoint &O
                     return;
                 }
                 static_cast<FMythicConditionValues &>(Saved) = Row.Values;
+                if (Combat) Combat->KeepPermanentShield(Entity, Saved);
                 Saved.Subject = Id;
                 if (Row.StatusSpill != INDEX_NONE) {
                     bComplete = BodyStatusSpills.IsValidIndex(Row.StatusSpill) && BodyStatusSpills[Row.StatusSpill].Entity == Entity;
@@ -841,6 +842,7 @@ void UMythicLivingWorldSubsystem::DetachBodyCondition(FMassEntityHandle Entity, 
     if (bKeep) {
         auto &Saved = DetachedConditions.Add(Id);
         static_cast<FMythicConditionValues &>(Saved) = Row.Values;
+        if (Combat) Combat->KeepPermanentShield(Entity, Saved);
         if (bSpilled) {
             auto &Spill = BodyStatusSpills[Row.StatusSpill];
             Saved.Statuses = MoveTemp(Spill.Groups);
@@ -852,6 +854,7 @@ void UMythicLivingWorldSubsystem::DetachBodyCondition(FMassEntityHandle Entity, 
         if (bKeep) Pending->Entity = {};
         else CancelConditionDeadline(Id);
     }
+    if (Combat) Combat->ClearShields(Entity);
     if (bSpilled) FreeBodyStatusSpill(Entity, Row.StatusSpill);
 }
 

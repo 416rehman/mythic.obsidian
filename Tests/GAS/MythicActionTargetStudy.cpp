@@ -21,6 +21,7 @@
 #include "Settings/MythicCombatSettings.h"
 #include "Tests/Combat/MythicAbilityTravelFixture.h"
 #include "Tests/Combat/MythicAbilityWindowTestFixture.h"
+#include "Tests/Combat/MythicSessionRulesTestGameState.h"
 #include "Tests/GAS/MythicAbilityStudyTimings.h"
 #include "Tests/GAS/MythicModifierTrial.h"
 #include "Tests/Itemization/MythicTestItemCatalog.h"
@@ -85,6 +86,8 @@ UMythicGA_AbilityWindow *Activate(FAutomationTestBase &Test, AMythicPlayerState 
 
 struct FSearch {
     FCohort &Group;
+    AMythicPlayerState &Player;
+    UMythicPartySubsystem &Parties;
     FVector Center;
     float Radius;
     FGameplayTag Status;
@@ -222,6 +225,44 @@ struct FSearch {
         return Test.TestEqual(TEXT("Each step prepares the configured number of guards"), Ready, Steps * Budget);
     }
 
+    FGuid GrantWard(FAutomationTestBase &Test, UMythicGA_AbilityWindow &Window, FName ActionId,
+                    const FMythicAbilityRecipient &Ally, FMythicCondition &Reserve) const {
+        if (!Test.TestTrue(TEXT("Recruit the guard"), Parties.AddCompanion(Player.GetCanonicalPlayerKey(), Ally.Id))) return {};
+        FMythicAbilityQuery Query;
+        Query.Radius = Radius;
+        Query.bParty = true;
+        Query.bRequireLOS = false;
+        const auto Found = Window.QueryAbilityRecipients(Query, Center, FVector::ZeroVector);
+        const auto *Target = Found.FindByPredicate([&](const auto &Candidate) { return Candidate.Id == Ally.Id; });
+        if (!Test.TestTrue(TEXT("Party search returns the guard without an actor"),
+                Target && Target->IsMass() && !Target->Actor.IsValid())) return {};
+        const float Duration = GetDefault<UMythicLifeComponent>()->CombatTagDuration;
+        const float Amount = Window.GetAbilityMaxHealth(Window.GetWindowAvatar());
+        if (!Test.TestTrue(TEXT("The caster can supply a ward"), Amount > 0.f && Duration > 0.f)) return {};
+        auto *State = Group.Fixture.World->GetGameState<AMythicGameState>();
+        if (!Test.TestNotNull(TEXT("The server clock has a game state"), State)) return {};
+        const auto First = Window.GrantShieldToRecipient(*Target, ActionId, Amount, Duration);
+        if (!Test.TestTrue(TEXT("Grant the first ward"), First.IsValid())) return {};
+        FGuid Grant;
+        {
+            const MythicSessionFixture::FNetworkFrame Networked(*State);
+            Grant = Window.GrantShieldToRecipient(*Target, ActionId, Amount, Duration);
+        }
+        if (!Test.TestTrue(TEXT("Recasting replaces the ward"), Grant.IsValid() && First != Grant)
+            || !Test.TestEqual(TEXT("The first grant retired"), Window.GetOwnedShieldRemaining(First), 0.f)
+            || !Group.Living->ReadBodyCondition(Ally.Entity, Ally.Id, Reserve)) return {};
+        const float Shield = Reserve.Shield.Value;
+        const float Limit = Reserve.MaxShield;
+        Group.Living->MassCombat().KeepPermanentShield(Ally.Entity, Reserve);
+        if (!Test.TestTrue(TEXT("Saved limit excludes the ward"), Limit > Reserve.MaxShield)
+            || !Test.TestEqual(TEXT("Saved balance excludes the ward"),
+                Shield - Reserve.Shield.Value, Window.GetOwnedShieldRemaining(Grant), KINDA_SMALL_NUMBER)
+            || !Test.TestTrue(TEXT("Dismiss the guard"), Parties.RemoveCompanionFromAnyParty(Ally.Id))
+            || !Test.TestFalse(TEXT("Cannot refresh a ward on a hostile guard"),
+                Window.GrantShieldToRecipient(*Target, ActionId, Amount, Duration).IsValid())) return {};
+        return Grant;
+    }
+
     bool ExpectDamage(FAutomationTestBase &Test, UMythicGA_AbilityWindow &Window, FName ActionId,
                       TConstArrayView<FMythicAbilityRecipient> Targets) const {
         if (!PrepareGuards(Test, Targets)) return false;
@@ -232,9 +273,16 @@ struct FSearch {
         const FGuid Cast = Window.GetWindowActivationId();
         int32 Hurt = 0, Dodged = 0, Shielded = 0, Applied = 0;
         double ApplySeconds = 0.;
-        FMythicCondition Before, After;
+        FMythicCondition Before, After, Reserve;
         for (int32 I = 0; I < Targets.Num(); ++I) {
             const auto &Target = Targets[I];
+            FGuid Grant;
+            float Given = 0.f;
+            if (Shielded == 0) {
+                Grant = GrantWard(Test, Window, ActionId, Target, Reserve);
+                if (!Test.TestTrue(TEXT("Protect the companion before the attack"), Grant.IsValid())) return false;
+                Given = Window.GetOwnedShieldRemaining(Grant);
+            }
             if (!Group.Living->ReadBodyCondition(Target.Entity, Target.Id, Before)) return false;
             const double Begin = FPlatformTime::Seconds();
             const auto Hit = Window.ApplyActionToRecipient(Target, Action);
@@ -243,6 +291,19 @@ struct FSearch {
                 || !Group.Living->ReadBodyCondition(Target.Entity, Target.Id, After)) {
                 Test.AddError(FString::Printf(TEXT("Expected one accepted hit on recipient %d, first accepted %d"), I, Hit.bAccepted));
                 return false;
+            }
+            if (Grant.IsValid()) {
+                const float Remaining = Window.GetOwnedShieldRemaining(Grant);
+                Window.RemoveOwnedShield(Grant);
+                if (!Group.Living->ReadBodyCondition(Target.Entity, Target.Id, After)
+                    || !Test.TestEqual(TEXT("Withdrawing the ward preserves the reserve"), After.Shield.Value, Reserve.Shield.Value, KINDA_SMALL_NUMBER)
+                    || !Test.TestEqual(TEXT("Withdrawing the ward restores the limit"), After.MaxShield, Reserve.MaxShield)
+                    || !Test.TestEqual(TEXT("Hit and ward agree on the cost"), Remaining + Hit.ShieldAbsorbed, Given, KINDA_SMALL_NUMBER)) return false;
+                if (!Hit.bDodged) {
+                    Test.AddInfo(FString::Printf(TEXT("Party ward granted=%g absorbed=%g remaining=%g held=%d"), Given, Hit.ShieldAbsorbed, Remaining, Held));
+                    if (!Test.TestTrue(TEXT("The ward pays before health"),
+                        Hit.ShieldAbsorbed > 0.f && (Hit.HealthLost == 0.f || Remaining == 0.f))) return false;
+                }
             }
             const float Start = Before.IsSet() ? Before.Health.Value : After.MaxHealth;
             if (!FMath::IsNearlyEqual(Start - After.Health.Value, Hit.HealthLost, KINDA_SMALL_NUMBER)) {
@@ -259,7 +320,7 @@ struct FSearch {
                 }
                 ++Applied;
             }
-            Hurt += Hit.HealthLost > 0.f;
+            Hurt += Hit.HealthLost > 0.f && Hit.ShieldAbsorbed == 0.f;
             Dodged += Hit.bDodged;
             Shielded += Hit.ShieldAbsorbed > 0.f;
         }
@@ -273,9 +334,10 @@ struct FSearch {
                 Archived += !Row->InventorySnapshot.IsEmpty();
             }
         }
-        Test.AddInfo(FString::Printf(TEXT("Ability hits=%d health loss=%d dodges=%d shields=%d held=%d apply_ms=%.3f equipped=%d archives=%d %s=%d"),
+        Test.AddInfo(FString::Printf(TEXT("Ability hits=%d health only=%d dodges=%d shields=%d held=%d apply_ms=%.3f equipped=%d archives=%d %s=%d"),
             Targets.Num(), Hurt, Dodged, Shielded, Held, ApplySeconds * 1000., Equipped, Archived, *Status.ToString(), Applied));
-        return Test.TestTrue(TEXT("The attack changes Mass health"), Hurt > 0)
+        return Test.TestTrue(TEXT("A hit spends the companion ward"), Shielded > 0)
+            && Test.TestEqual(TEXT("Every other hit reaches health or misses"), Hurt + Shielded + Dodged, Targets.Num())
             && Test.TestTrue(TEXT("The cast leaves its status on Mass recipients"), Applied > 0)
             && Test.TestEqual(TEXT("Every guard uses its equipment"), Equipped, Targets.Num())
             && Test.TestEqual(TEXT("Hitting a fresh guard never writes a save archive"), Archived, 0)
@@ -356,7 +418,7 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group) {
     if (!Test.TestNotNull(TEXT("Open a learned skill"), Window)) return false;
     ON_SCOPE_EXIT { Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled); };
 
-    FSearch Search{Group, Avatar->GetActorLocation(), Bounds.Radius.Max, Status};
+    FSearch Search{Group, *Player, *Parties, Avatar->GetActorLocation(), Bounds.Radius.Max, Status};
     const int32 Held = bPlayerBusy ? Config.HusksPerPlayer : Slots - Available;
     if (!Test.TestTrue(TEXT("Place guards in range and other NPCs outside"), Search.Place(Faction, Count, Held))) return false;
     if (bPlayerBusy) {

@@ -47,6 +47,7 @@ class FMythicSkillActions {
 public:
     FMythicSkillActions();
     void Defer(FSimpleDelegate Callback) { Deferred.Add(MoveTemp(Callback)); }
+    TSharedPtr<MythicMassCombat::FShieldGrants> ActiveShields() const { return Shields; }
     TSharedPtr<MythicMassCombat::FShieldGrants> ShieldGrants(const UWorld &World, float Duration);
     void Advance(const UWorld &World);
     void AfterMovement();

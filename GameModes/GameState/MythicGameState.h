@@ -24,6 +24,10 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE(FMythicOnPOIsChanged);
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FMythicSessionRuleChangedNative, FGameplayTag /*Rule*/, float /*OldValue*/, float /*NewValue*/);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FMythicSessionRuleChanged, FGameplayTag, Rule, float, NewValue);
 
+#if WITH_DEV_AUTOMATION_TESTS
+namespace MythicSessionFixture { struct FNetworkFrame; }
+#endif
+
 UCLASS(Config = Game, Abstract, Blueprintable, BlueprintType)
 class MYTHIC_API AMythicGameState : public AGameStateBase, public IAbilitySystemInterface {
     GENERATED_BODY()
@@ -32,6 +36,7 @@ class MYTHIC_API AMythicGameState : public AGameStateBase, public IAbilitySystem
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FMythicClockServerTimeFilterTest;
     friend class FMythicHarvestPresentationStreamRestoreTest;
+    friend struct MythicSessionFixture::FNetworkFrame;
 #endif
 
     /**

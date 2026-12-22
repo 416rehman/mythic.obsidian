@@ -6,7 +6,6 @@
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
 #include "GAS/Abilities/MythicGA_Rune.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Combat/MythicShieldGrants.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
@@ -23,10 +22,7 @@
 namespace {
 UE::MassAbilities::FParticipant PlayerSource(const APawn &Avatar, uint32 Generation) {
     using UE::MassAbilities::FParticipant;
-    if (Avatar.HasAuthority()) {
-        const auto *Life = UMythicLifeComponent::FindHealthComponent(&Avatar);
-        return Life ? MythicMassCombat::Participant(Life->GetMassEntity()) : FParticipant{};
-    }
+    if (Avatar.HasAuthority()) return MythicMassCombat::Participant(&Avatar);
     // Local seat and body identify a prediction until the player changes pawns.
     const auto *Controller = Cast<APlayerController>(Avatar.GetController());
     const auto *Player = Controller ? Controller->GetLocalPlayer() : nullptr;

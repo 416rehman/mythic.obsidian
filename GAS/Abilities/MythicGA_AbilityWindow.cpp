@@ -13,6 +13,9 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicStrikeTarget.h"
+#include "GAS/Combat/MythicMassCombat.h"
+#include "GAS/Combat/MythicShieldGrants.h"
+#include "GAS/Executions/MythicCombatIncident.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassEntitySubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -565,6 +568,11 @@ void UMythicGA_AbilityWindow::DispatchReaction(FName Name, FMythicAbilitySignal 
     }
     Signal.bHasReactionLineage = Context != nullptr;
     Signal.Reactions = Context ? Context->GetReactions() : CurrentReactions;
+    ExtendReaction(Name, Signal, Owner, Other, Event, TerminalKill);
+}
+
+void UMythicGA_AbilityWindow::ExtendReaction(FName Name, FMythicAbilitySignal &Signal, const FMythicEntityId &Owner,
+        const FMythicEntityId &Other, FName Event, const FMythicTerminalKill *TerminalKill) {
     Signal.Generation = Signal.Reactions.Num();
     if (!Signal.Reactions.TryAppend({Owner, Other, {ActivationId, Name}, Event})) return;
     DispatchSignal(Name, MoveTemp(Signal), TerminalKill);
@@ -838,18 +846,64 @@ FMythicAbilityHealResult UMythicGA_AbilityWindow::ApplyAbilityHeal(AActor* Targe
     const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.Data->GetContext());
     return Context ? Context->ResolvedHealing : FMythicAbilityHealResult();
 }
-FGuid UMythicGA_AbilityWindow::GrantOwnedShield(AActor* Target,FName Key,float Amount,float ShieldDuration) {
-    if (!IsWindowAuthority() || !IsValidAbilityTarget(Target,true,false)) return {};
-    auto* ASC=Cast<UMythicAbilitySystemComponent>(AbilityASC(Target)); if (!ASC) return {};
-    const FGuid Handle=ASC->GrantOwnedShield(GetWindowAvatar(), ActivationId, Key, Amount, ShieldDuration);
-    if (Handle.IsValid()) {
-        Shields.Add({ASC,Handle});
-        if (!ShieldListeners.Contains(ASC)) ShieldListeners.Add(ASC,ASC->OnOwnedShieldAbsorbed.AddUObject(this,&ThisClass::HandleShieldAbsorption));
+FGuid UMythicGA_AbilityWindow::GrantOwnedShield(AActor *Target, FName Key, float Amount, float ShieldDuration) {
+    return GrantShieldToRecipient(FMythicAbilityRecipient(Target), Key, Amount, ShieldDuration);
+}
+
+FGuid UMythicGA_AbilityWindow::GrantShieldToRecipient(const FMythicAbilityRecipient &Recipient, FName Key, float Amount,
+                                                    float ShieldDuration) {
+    AActor *Actor;
+    FVector Point;
+    if (!IsWindowAuthority() || !ValidateRecipient(Recipient, true, false, Actor, Point)) return {};
+    auto &World = *GetWorld();
+    auto *Clock = World.GetSubsystem<UMythicClockSubsystem>();
+    if (!Clock) return {};
+    const auto Serial = ActivationId;
+    const auto Owner = Actor ? MythicMassCombat::Participant(Actor) : MythicMassCombat::Participant(Recipient.Entity);
+    if (!Owner.IsValid()) return {};
+    FGuid Handle;
+    if (Actor) {
+        auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilityASC(Actor));
+        if (!ASC) return {};
+        Handle = ASC->GrantOwnedShield(GetWindowAvatar(), Serial, Key, Amount, ShieldDuration);
+        if (Handle.IsValid() && IsWindowAuthority() && Serial == ActivationId && !ShieldListeners.Contains(ASC)) {
+            ShieldListeners.Add(ASC, ASC->OnOwnedShieldAbsorbed.AddUObject(this, &ThisClass::HandleShieldAbsorption));
+        }
+    } else {
+        auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+        auto *Mass = World.GetSubsystem<UMassEntitySubsystem>();
+        if (!Living || !Mass) return {};
+        auto Notify = MythicMassCombat::FShieldPayment::CreateWeakLambda(this, [this](FGuid Id, float Paid, const auto &Attack) {
+            CreditShield(Id, Paid, Attack.Id, Attack.Origin, Attack.Reactions);
+        });
+        Handle = Living->MassCombat().GrantShield(Mass->GetMutableEntityManager(), {Recipient.Entity, Recipient.Id},
+            MythicMassCombat::Participant(GetWindowAvatar()), Serial, Key, Amount, ShieldDuration, MoveTemp(Notify));
     }
+    if (!Handle.IsValid()) return {};
+    const auto Pool = Clock->SkillActions()->ActiveShields();
+    if (!Pool) return {};
+    if (!IsWindowAuthority() || ActivationId != Serial) {
+        Pool->Remove(Owner, Handle);
+        return {};
+    }
+    ShieldPool = Pool;
+    Shields.Add(Handle, FShield{Owner, Recipient});
     return Handle;
 }
-float UMythicGA_AbilityWindow::GetOwnedShieldRemaining(FGuid Handle) const { for (const auto& Shield:Shields) if (Shield.Handle==Handle && Shield.ASC.IsValid()) return Shield.ASC->GetOwnedShieldRemaining(Handle); return 0; }
-void UMythicGA_AbilityWindow::RemoveOwnedShield(FGuid Handle) { if (IsWindowAuthority()) for (const auto& Shield:Shields) if (Shield.Handle==Handle && Shield.ASC.IsValid()) { Shield.ASC->RemoveOwnedShield(Handle); break; } }
+
+float UMythicGA_AbilityWindow::GetOwnedShieldRemaining(FGuid Handle) const {
+    const auto *Grant = Shields.Find(Handle);
+    const auto Pool = ShieldPool.Pin();
+    return Pool && Grant ? Pool->Remaining(Grant->Owner, Handle) : 0.f;
+}
+
+void UMythicGA_AbilityWindow::RemoveOwnedShield(FGuid Handle) {
+    if (!IsWindowAuthority()) return;
+    FShield Grant;
+    if (!Shields.RemoveAndCopyValue(Handle, Grant)) return;
+    if (const auto Pool = ShieldPool.Pin()) Pool->Remove(Grant.Owner, Handle);
+}
+
 bool UMythicGA_AbilityWindow::HasAbilityStatus(AActor* Target,FGameplayTag Status) const {
     if (!CheckTargetIncarnation(Target)) return false;
     const auto* Registry=AbilityStatuses(this); const auto* Definition=Registry ? Registry->FindStatus(Status) : nullptr;
@@ -944,24 +998,34 @@ void UMythicGA_AbilityWindow::HandleActorEvent(const FGameplayEventData* Event,T
         Event->EventTag == GAS_EVENT_DMG_PRE ? Event->ContextHandle : FGameplayEffectContextHandle());
     DispatchReaction(Name, Signal, Context, Event->EventTag.GetTagName(), Kill);
 }
-void UMythicGA_AbilityWindow::HandleShieldAbsorption(FGuid Handle,float Amount,const FGameplayEffectContextHandle& Context) {
-    const auto* Owned=Shields.FindByPredicate([Handle](const auto& S){ return S.Handle==Handle; });
-    auto* SourceASC=Context.GetOriginalInstigatorAbilitySystemComponent();
-    const auto* Mythic=FMythicGameplayEffectContext::ExtractEffectContext(Context);
-    AActor* Target=Owned && Owned->ASC.IsValid() ? Owned->ASC->GetAvatarActor() : nullptr;
-    AActor* Source=SourceASC ? SourceASC->GetAvatarActor() : nullptr;
-    if (!Owned || !Mythic || Mythic->DamageOrigin==GAS_HIT_PERIODIC || !UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Source, Target)) return;
+void UMythicGA_AbilityWindow::HandleShieldAbsorption(FGuid Handle, float Amount, const FGameplayEffectContextHandle &Context) {
+    const auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Context);
+    if (!Hit) return;
+    const auto *System = Context.GetOriginalInstigatorAbilitySystemComponent();
+    const auto Source = Hit->StatusSource.IsValid() ? Hit->StatusSource
+        : UMythicCombatRelationshipLibrary::ResolveEntityId(System ? System->GetAvatarActor() : nullptr);
+    CreditShield(Handle, Amount, Source, Hit->DamageOrigin, Hit->GetReactions());
+}
+
+void UMythicGA_AbilityWindow::CreditShield(FGuid Handle, float Amount, const FMythicEntityId &Source, FGameplayTag OriginTag,
+                                          const FMythicReactionPath &Reactions) {
+    const auto *Grant = Shields.Find(Handle);
+    if (!Grant || OriginTag == GAS_HIT_PERIODIC || !IsWindowAuthority()
+        || !UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(GetWorld(), Source, Grant->Recipient.Id)) return;
     FMythicAbilitySignal Signal;
-    Signal.Actor = Target;
-    Signal.Source = Source;
-    Signal.Target = Target;
+    Signal.ShieldRecipient = Grant->Recipient;
+    Signal.Actor = Signal.Target = Grant->Recipient.Actor.Get();
+    Signal.TargetId = Grant->Recipient.Id;
+    Signal.Source = MythicCombat::FIncidents::ResolveSource(*GetWorld(), Source);
     Signal.ShieldHandle = Handle;
     Signal.Magnitude = Amount;
-    Signal.Origin = Mythic->DamageOrigin;
-    Signal.bDirectWeapon = Mythic->DamageOrigin == GAS_HIT_DIRECTWEAPON && Mythic->ReactionGeneration == 0;
+    Signal.Origin = OriginTag;
+    Signal.bDirectWeapon = OriginTag == GAS_HIT_DIRECTWEAPON && Reactions.Num() == 0;
+    Signal.Reactions = Reactions;
     const FName Name = GAS_SIGNAL_SHIELD_ABSORBED.GetTag().GetTagName();
-    DispatchReaction(Name, Signal, Mythic, Name);
+    ExtendReaction(Name, Signal, Signal.TargetId, Source, Name);
 }
+
 bool UMythicGA_AbilityWindow::ModifyAbilityOutgoingHit(float Multiplier) {
     auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(CurrentOutgoingContext);
     if (!IsWindowAuthority() || !Context || Context->DamageOrigin!=GAS_HIT_DIRECTWEAPON || Context->ReactionGeneration>0 || !FMath::IsFinite(Multiplier)) return false;
@@ -1114,7 +1178,10 @@ void UMythicGA_AbilityWindow::CleanupWindow() {
         else if (auto* Delegate=ASC->GenericGameplayEventCallbacks.Find(Listener.Tag)) Delegate->Remove(Listener.Handle);
     }
     for (const auto& Listener:ShieldListeners) if (auto* ASC=Listener.Key.Get()) ASC->OnOwnedShieldAbsorbed.Remove(Listener.Value);
-    for (const auto& Shield:Shields) if (auto* ASC=Shield.ASC.Get()) ASC->RemoveOwnedShield(Shield.Handle);
+    if (const auto Pool = ShieldPool.Pin()) {
+        for (const auto &Pair : Shields) Pool->Remove(Pair.Value.Owner, Pair.Key);
+    }
+    ShieldPool.Reset();
     for (const auto& Effect:Effects) if (auto* ASC=Effect.ASC.Get()) ASC->RemoveActiveGameplayEffect(Effect.Handle);
     for (const auto& Cue:Cues) if (auto* ASC=Cue.ASC.Get()) ASC->RemoveAbilityGameplayCue(Cue.ReplicationId);
     for (const auto& Pair:RetainedActors) if (auto* Presentation=Pair.Value.Presentation.Get()) Presentation->OnPresentationDeactivated.Remove(Pair.Value.Deactivated);

@@ -25,6 +25,8 @@ inline FParticipant Participant(FMassEntityHandle Entity) {
     return Entity.IsSet() ? FParticipant{uint32(Entity.Index) + 1, uint32(Entity.SerialNumber)} : FParticipant{};
 }
 
+FParticipant Participant(const AActor *Actor);
+class FShieldGrants;
 struct FProfile;
 struct FCombatant;
 struct FPulse;
@@ -56,6 +58,8 @@ struct FAttack {
     FMythicReactionPath Reactions;
     const FAction *Action = nullptr;
 };
+
+DECLARE_DELEGATE_ThreeParams(FShieldPayment, FGuid, float, const FAttack &);
 
 struct FEventTarget {
     FMassEntityHandle Entity;
@@ -115,6 +119,9 @@ class FCombat {
     TArray<TPimplPtr<FProfile>> Profiles;
     TMap<FGameplayTag, FKind> Kinds;
     TMap<FParticipant, FStrike> Strikes;
+    TSharedPtr<FShieldGrants> Shields;
+    TMap<FParticipant, float> PermanentShieldLimits;
+    TMap<FGuid, FShieldPayment> ShieldPayments;
     TRingBuffer<FMassEntityHandle> PendingEquipment;
     TPimplPtr<FCombatant> Attacking;
     TPimplPtr<FCombatant> Defending;
@@ -127,7 +134,10 @@ class FCombat {
     void PrepareEquipment(FMassEntityManager &Manager);
     bool CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, bool bAttack, FTransform *Ongoing = nullptr) const;
     bool Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, double Now, FCombatant &Row,
-        const FTransform *Ongoing = nullptr, FPulse *Pulse = nullptr);
+        const FTransform *Ongoing = nullptr, FPulse *Pulse = nullptr, float Withdrawn = 0.f);
+    /** A due pulse or a retired ward can store a later time than its caller read, so this reads the clock itself. */
+    bool Read(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, FCombatant &Row);
+    void OnShieldRemoved(FGuid Id, float Remaining, const FMythicStrikeTarget &Target);
     void AdvancePulses(FMassEntityManager &Manager, double Now);
     void Contact(FMassEntityManager &Manager, const FStrike &Strike, double Now);
     void Write(FMassEntityManager &Manager, FCombatant &Subject);
@@ -149,6 +159,10 @@ public:
     MythicCombat::FHitRollKey Reserve(FMassEntityManager &Manager, const FMythicEntityId &Source, const FMythicStrikeTarget &Target);
     void Receive(FMassEntityManager &Manager, const FAttack &Source, const FMythicMassContact &Hit,
         const MythicCombat::FHitRollKey &Reserved, FReceipt &Receipt);
+    FGuid GrantShield(FMassEntityManager &Manager, const FMythicStrikeTarget &Target, FParticipant Source,
+        FGuid Activation, FName Key, float Amount, float Duration, FShieldPayment Payment);
+    void KeepPermanentShield(FMassEntityHandle Entity, FMythicConditionValues &Saved) const;
+    void ClearShields(FMassEntityHandle Entity);
     bool ApplyExposure(FMassEntityManager &Manager, const FMythicStrikeTarget &Target,
         const UMythicStatusEffectDefinition &Definition, float Severity, float Duration);
     bool ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, const FMythicStrikeTarget &Target,

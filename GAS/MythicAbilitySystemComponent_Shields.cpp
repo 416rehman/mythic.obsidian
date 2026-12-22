@@ -1,7 +1,6 @@
 #include "MythicAbilitySystemComponent.h"
 #include "AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "MythicGameplayEffectContext.h"
-#include "AttributeSets/Shared/MythicLifeComponent.h"
 #include "Abilities/MythicSkillActions.h"
 #include "Combat/MythicMassCombat.h"
 #include "Combat/MythicShieldGrants.h"
@@ -71,20 +70,6 @@ bool UMythicAbilitySystemComponent::RemoveAbilityGameplayCue(int32 ReplicationId
     ForceReplication(); return true;
 }
 
-namespace {
-UE::MassAbilities::FParticipant ShieldParticipant(const AActor *Actor) {
-    if (const auto *Life = UMythicLifeComponent::FindHealthComponent(Actor)) {
-        const auto Id = MythicMassCombat::Participant(Life->GetMassEntity());
-        if (Id.IsValid()) return Id;
-    }
-#if WITH_DEV_AUTOMATION_TESTS
-    // Isolated ability fixtures can have no Mass world.
-    if (Actor && Actor->GetWorld() && !Actor->GetWorld()->HasBegunPlay()) return {Actor->GetUniqueID() + 1, MAX_uint32};
-#endif
-    return {};
-}
-}
-
 FGuid UMythicAbilitySystemComponent::GrantOwnedShield(const AActor *Source, FGuid ActivationId, FName Key, float Amount, float Duration) {
     auto *Defense = const_cast<UMythicAttributeSet_Defense *>(GetSet<UMythicAttributeSet_Defense>());
     auto *World = GetWorld();
@@ -92,8 +77,8 @@ FGuid UMythicAbilitySystemComponent::GrantOwnedShield(const AActor *Source, FGui
         || !FMath::IsFinite(Amount) || Amount < 0.f || !FMath::IsFinite(Duration) || Duration <= 0.f
         || !World || Source->GetWorld() != World) return {};
 
-    const auto Target = ShieldParticipant(GetAvatarActor());
-    const auto Supplier = ShieldParticipant(Source);
+    const auto Target = MythicMassCombat::Participant(GetAvatarActor());
+    const auto Supplier = MythicMassCombat::Participant(Source);
     auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
     if (!Target.IsValid() || !Supplier.IsValid() || !Clock) return {};
     const auto Grants = Clock->SkillActions()->ShieldGrants(*World, Duration);
