@@ -3,12 +3,13 @@
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
 
 #include "AbilitySystemComponent.h"
-#include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicStatDiminishing.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
+#include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/InventoryProviderInterface.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Settings/MythicCombatSettings.h"
 
@@ -165,47 +166,17 @@ bool ResolveWeaponTypeTags(
 bool ResolveActiveWeaponTypeTags(
     const UAbilitySystemComponent *AbilitySystem,
     FGameplayTagContainer &OutWeaponTypeTags,
-    float *OutBestCanonicalWeaponCadence) {
-    OutWeaponTypeTags.Reset();
-    if (OutBestCanonicalWeaponCadence) {
-        *OutBestCanonicalWeaponCadence = 0.0f;
-    }
-    if (!AbilitySystem) {
-        return false;
-    }
+    float *OutCadence) {
+    if (OutCadence) *OutCadence = 0.f;
+    const auto *Inventory = IInventoryProviderInterface::FindEquipment(AbilitySystem ? AbilitySystem->GetOwnerActor() : nullptr);
+    const auto *Attack = MythicWeaponAction::EquippedWeapon(Inventory);
+    if (!ResolveWeaponTypeTags(Attack, OutWeaponTypeTags)) return false;
 
-    const UAttackFragment *ResolvedWeapon = nullptr;
-    bool bAmbiguousWeapon = false;
-    for (const FGameplayAbilitySpec &Spec : AbilitySystem->GetActivatableAbilities()) {
-        if (Spec.PendingRemove || !Cast<UMythicWeaponAttackAbility>(Spec.Ability)) {
-            continue;
-        }
-        const UAttackFragment *AttackFragment = Cast<UAttackFragment>(Spec.SourceObject.Get());
-        if (!AttackFragment
-            || UMythicWeaponAttackAbility::ResolveAttackSourceDomain(AttackFragment)
-                != EMythicAttackSourceDomain::Weapon) {
-            continue;
-        }
-        if (OutBestCanonicalWeaponCadence) {
-            const float CycleSeconds = AttackFragment->GetRuntimeNominalAttackCycleDuration();
-            if (FMath::IsFinite(CycleSeconds) && CycleSeconds > UE_SMALL_NUMBER) {
-                *OutBestCanonicalWeaponCadence = FMath::Max(
-                    *OutBestCanonicalWeaponCadence, 1.0f / CycleSeconds);
-            }
-        }
-        if (ResolvedWeapon && ResolvedWeapon != AttackFragment) {
-            bAmbiguousWeapon = true;
-        }
-        else {
-            ResolvedWeapon = AttackFragment;
-        }
+    if (OutCadence) {
+        const float Seconds = Attack->GetRuntimeNominalAttackCycleDuration();
+        if (FMath::IsFinite(Seconds) && Seconds > UE_SMALL_NUMBER) *OutCadence = 1.f / Seconds;
     }
-
-    if (bAmbiguousWeapon) {
-        OutWeaponTypeTags.Reset();
-        return false;
-    }
-    return ResolveWeaponTypeTags(ResolvedWeapon, OutWeaponTypeTags);
+    return true;
 }
 
 bool BuildWeaponDamageProjection(

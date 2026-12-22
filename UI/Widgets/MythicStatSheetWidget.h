@@ -185,7 +185,7 @@ private:
     void ReorderIfShapeChanged(const TArray<int32> &NewShape);
     void ApplyLine(FMythicStatRowWidgets &Row, const struct FMythicStatLine &Line);
 
-    void BuildSummaryCardPool();
+    void EnsureSummaryCards(int32 Count);
     void BuildTooltipPool();
     void ApplySummaries();
     void ApplyContributionTooltip(FMythicStatRowWidgets &Row, const struct FMythicStatLine &Line);

@@ -15,6 +15,8 @@
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Components/PanelWidget.h"
+#include "Components/ScaleBox.h"
+#include "Components/ScaleBoxSlot.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Components/TextBlock.h"
 #include "CommonTextBlock.h"
@@ -31,7 +33,6 @@ namespace {
 constexpr float ValueColumnWidth = 84.0f;
 constexpr float BonusColumnWidth = 64.0f;
 
-constexpr int32 SummaryCardPoolSize = 6;
 constexpr int32 PrimaryTooltipPoolSize = 4;
 constexpr int32 TooltipLinePoolSize = 6;
 constexpr float SummaryIconSize = 28.0f;
@@ -82,7 +83,6 @@ void UMythicStatSheetWidget::NativeConstruct() {
             Row.Backing->SetVisibility(ESlateVisibility::Collapsed);
         }
     }
-    BuildSummaryCardPool();
     BuildTooltipPool();
 
     if (!bCollapseInitialized) {
@@ -437,25 +437,28 @@ void UMythicStatSheetWidget::ApplyContributionTooltip(FMythicStatRowWidgets &Row
     Row.Backing->SetToolTip(Tip.Plate);
 }
 
-void UMythicStatSheetWidget::BuildSummaryCardPool() {
-    if (!SummaryCards || !WidgetTree || CardPool.Num() >= SummaryCardPoolSize) {
-        return;
-    }
-    CardPool.Reserve(SummaryCardPoolSize);
-    for (int32 i = CardPool.Num(); i < SummaryCardPoolSize; ++i) {
+void UMythicStatSheetWidget::EnsureSummaryCards(int32 Count) {
+    if (!WidgetTree || CardPool.Num() >= Count) return;
+    CardPool.Reserve(Count);
+    for (int32 i = CardPool.Num(); i < Count; ++i) {
         FMythicSummaryCardWidgets Card;
         Card.Plate = WidgetTree->ConstructWidget<UBorder>();
         Card.Plate->SetBrush(Sheet_NoDrawBrush());
         Card.Plate->SetPadding(FMargin(0.0f, 8.0f));
         Card.Plate->SetVisibility(ESlateVisibility::Collapsed);
 
-        UVerticalBox *Column = WidgetTree->ConstructWidget<UVerticalBox>();
-        Card.Plate->SetContent(Column);
+        auto *Fit = WidgetTree->ConstructWidget<UScaleBox>();
+        Fit->SetStretch(EStretch::ScaleToFit);
+        Fit->SetStretchDirection(EStretchDirection::DownOnly);
+        Card.Plate->SetContent(Fit);
 
-        UHorizontalBox *ValueRow = WidgetTree->ConstructWidget<UHorizontalBox>();
-        if (UVerticalBoxSlot *RowSlot = Cast<UVerticalBoxSlot>(Column->AddChild(ValueRow))) {
-            RowSlot->SetHorizontalAlignment(HAlign_Left);
-        }
+        auto *Column = WidgetTree->ConstructWidget<UVerticalBox>();
+        auto *ContentSlot = CastChecked<UScaleBoxSlot>(Fit->AddChild(Column));
+        ContentSlot->SetHorizontalAlignment(HAlign_Left);
+        ContentSlot->SetVerticalAlignment(VAlign_Center);
+
+        auto *ValueRow = WidgetTree->ConstructWidget<UHorizontalBox>();
+        Column->AddChildToVerticalBox(ValueRow)->SetHorizontalAlignment(HAlign_Left);
 
         Card.Icon = WidgetTree->ConstructWidget<UImage>();
         Card.Icon->SetVisibility(ESlateVisibility::Collapsed);
@@ -543,6 +546,7 @@ void UMythicStatSheetWidget::ApplySummaries() {
     }
     static const TArray<FMythicStatSummaryLine> NoSummaries;
     const TArray<FMythicStatSummaryLine> &Summaries = ViewModel ? ViewModel->GetSummaries() : NoSummaries;
+    EnsureSummaryCards(Summaries.Num());
     SummaryCards->SetVisibility(Summaries.Num() > 0 ? ESlateVisibility::SelfHitTestInvisible
                                                     : ESlateVisibility::Collapsed);
     for (int32 i = 0; i < CardPool.Num(); ++i) {

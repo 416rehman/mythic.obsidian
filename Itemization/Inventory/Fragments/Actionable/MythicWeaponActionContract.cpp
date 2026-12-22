@@ -13,7 +13,6 @@
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
-#include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/InventoryProviderInterface.h"
 namespace MythicWeaponAction {
 bool ValidateDefinition(const UItemDefinition* Definition,FText* Error) {
@@ -65,13 +64,25 @@ bool MatchesDefinition(const UItemFragment* Fragment) {
     }
     return false;
 }
+const UAttackFragment *EquippedWeapon(const UMythicInventoryComponent *Inventory) {
+    if (!Inventory) return nullptr;
+    const UAttackFragment *Primary = nullptr;
+    for (const auto &Slot : Inventory->GetAllSlots()) {
+        const auto *Item = Slot.SlottedItemInstance.Get();
+        if (!Slot.AppliesEquipmentEffects() || !IsValid(Item)
+            || !Item->HasTypeTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON) || !Item->CanApplyWornEffects()) continue;
+
+        const auto *Attack = UAttackFragment::FindPrimaryOnItem(Item);
+        if (Primary || Item->HasTypeTag(ITEMIZATION_TYPE_EQUIPMENT_TOOL) || !MatchesDefinition(Attack)) return nullptr;
+        Primary = Attack;
+    }
+    return Primary;
+}
+
 bool IsEquippedSource(const UItemFragment* Fragment,const FGameplayAbilityActorInfo* Info) {
     if (!Info || !MatchesDefinition(Fragment)) return false;
     const auto* Item=Fragment->GetOwningItemInstance(); auto* Inventory=Item->GetInventoryComponent();
-    if (!Inventory) return false;
-    const auto& Slots=Inventory->GetAllSlots(); const int32 Slot=Item->GetSlot();
-    if (!Slots.IsValidIndex(Slot) || !Slots[Slot].AppliesEquipmentEffects() || Slots[Slot].SlottedItemInstance.Get()!=Item) return false;
-    if (const auto* Durability=Item->GetFragment<UDurabilityFragment>(); Durability && Durability->IsBroken()) return false;
+    if (!Item->CanApplyWornEffects()) return false;
     AActor* Candidates[]={Info->OwnerActor.Get(),Info->AvatarActor.Get(),Info->PlayerController.Get()};
     for (AActor* Candidate:Candidates) {
         const auto* Provider=Cast<IInventoryProviderInterface>(Candidate);

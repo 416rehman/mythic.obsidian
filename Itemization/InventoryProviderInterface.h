@@ -32,6 +32,11 @@ class IInventoryProviderInterface {
     /** The inventory that supplies this combatant's worn effects. Storage providers have none. */
     virtual UMythicInventoryComponent *GetEquipmentInventory() const { return nullptr; }
 
+    static UMythicInventoryComponent *FindEquipment(const UObject *Owner) {
+        const auto *Provider = Cast<IInventoryProviderInterface>(Owner);
+        return Provider ? Provider->GetEquipmentInventory() : nullptr;
+    }
+
     virtual UAbilitySystemComponent *GetSchematicsASC() const = 0;
 
     virtual UMythicInventoryComponent *GetInventoryForItemType(const FGameplayTag &ItemType) const;

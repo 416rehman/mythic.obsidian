@@ -2,23 +2,23 @@
 
 #include "Misc/AutomationTest.h"
 
-#include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
-#include "Engine/World.h"
-#include "GameFramework/Actor.h"
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/Combat/MythicWeaponOffenseProjection.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicStatSummary.h"
-#include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
+#include "Itemization/Inventory/Fragments/Actionable/WeaponSecondaryAttackFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Inventory/MythicInventoryComponent.h"
+#include "Itemization/Inventory/MythicItemFactorySubsystem.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/MythicTags_Inventory.h"
-#include "Itemization/Storage/MythicStorageContainer.h"
-#include "Misc/ScopeExit.h"
+#include "Player/MythicPlayerState.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Tests/Itemization/MythicNpcEquipmentFixture.h"
 #include "Tests/UI/MythicStatSummaryTestTypes.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
 
@@ -45,69 +45,69 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     "Mythic.UI.BasicAttackDamageSummary",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
+namespace {
+void CheckWeaponSummary(FAutomationTestBase &Test, UGameInstance &Game) {
+    using namespace MythicNpcPossessionTests;
+    using Offense = UMythicAttributeSet_Offense;
+    auto *Player = CreateWearer(Test, Game.GetWorld());
+    if (!Player) return;
+    auto *ASC = Player->GetMythicAbilitySystemComponent();
+    auto *Inventory = Player->GetEquipmentInventory();
+    auto *Factory = Game.GetSubsystem<UMythicItemFactorySubsystem>();
+    FMythicCreateItemRequest Request;
+    Request.OwningActor = Player->GetOwner();
+    for (auto *Item : Game.GetSubsystem<UItemizationSubsystem>()->GetItemDefinitions()) {
+        if (Item && Item->ItemType.MatchesTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON_AXE)
+            && UItemDefinition::GetFragment<UWeaponSecondaryAttackFragment>(Item)) {
+            Request.ItemDefinition = Item;
+            break;
+        }
+    }
+    if (!Test.TestTrue(TEXT("The catalog has an axe with a heavy swing"), Factory && Request.ItemDefinition)) return;
+    const auto Made = Factory->CreateItemReady(Request);
+    if (!Test.TestTrue(TEXT("The server issues the axe"), Made.IsSuccess())) return;
+    auto *Axe = Made.Item.Get();
+    const auto *Primary = UAttackFragment::FindPrimaryOnItem(Axe);
+    const int32 Hand = FindSlot(*Inventory, *Axe, EMythicInventorySlotDomain::Equipment);
+    if (!Test.TestTrue(TEXT("Equip both attacks on one item"), Primary && Axe->GetFragment<UWeaponSecondaryAttackFragment>()
+        && Hand != INDEX_NONE && Inventory->TryTransferToSlot(Axe, Hand))) return;
+    TArray<FGameplayAbilitySpecHandle> Grants;
+    for (const auto &Spec : ASC->GetActivatableAbilities()) {
+        if (Spec.Ability && Spec.Ability->IsA<UMythicWeaponAttackAbility>()) Grants.Add(Spec.Handle);
+    }
+    for (const auto Handle : Grants) ASC->ClearAbility(Handle);
+
+    const auto *Summary = GetDefault<UMythicBasicAttackDamageSummaryCalculation>();
+    FGameplayTagContainer Tags;
+    float Cadence = 0.f;
+    if (!Test.TestTrue(TEXT("The equipped axe sets the primary swing speed without a grant"),
+        MythicCombat::ResolveActiveWeaponTypeTags(ASC, Tags, &Cadence)
+        && Tags.HasTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON_AXE)
+        && FMath::IsNearlyEqual(Cadence * Primary->GetRuntimeNominalAttackCycleDuration(), 1.f))) return;
+
+    FMythicWeaponDamageProjection Expected;
+    if (!Test.TestTrue(TEXT("Combat can calculate this axe's damage"),
+        MythicCombat::ResolveWeaponDamageProjection(ASC->GetNumericAttribute(Offense::GetDamagePerHitAttribute()),
+            Tags, [ASC](const FGameplayAttribute &Stat) { return ASC->GetNumericAttribute(Stat); }, Expected))) return;
+    float Minimum = 0.f, Maximum = 0.f;
+    Test.TestTrue(TEXT("Damage on the sheet includes the same Power and axe bonus as combat"),
+        Summary->CalculateRange(ASC, Minimum, Maximum) && Minimum > 0.f && Maximum > Minimum
+        && Minimum == Expected.EffectiveMinimumDamage && Maximum == Expected.EffectiveMaximumDamage);
+    const auto Pressure = ASC->GetCachedAuthorityPressureSnapshot(Player, Player);
+    Test.TestTrue(TEXT("The summary and NPC threat assessment use the same midpoint"),
+        FMath::IsNearlyEqual(Summary->Calculate(ASC), (Minimum + Maximum) * 0.5f)
+        && Pressure.ExpectedDamagePerHit == Expected.EffectiveAverageDamage);
+
+    const int32 Bag = FindSlot(*Inventory, *Axe, EMythicInventorySlotDomain::Carried);
+    if (!Test.TestTrue(TEXT("Stow the axe"), Bag != INDEX_NONE && Inventory->TryTransferToSlot(Axe, Bag))) return;
+    Test.TestTrue(TEXT("Stowing clears the displayed range and cached threat"),
+        !Summary->CalculateRange(ASC, Minimum, Maximum) && Minimum == 0.f && Maximum == 0.f
+        && ASC->GetCachedAuthorityPressureSnapshot(Player, Player).ExpectedDamagePerHit == 0.f);
+}
+}
+
 bool FMythicBasicAttackDamageSummaryTest::RunTest(const FString &Parameters) {
-    UGameInstance *GameInstance = NewObject<UGameInstance>(GEngine);
-    GameInstance->InitializeStandalone();
-    ON_SCOPE_EXIT {
-        GameInstance->Shutdown();
-    };
-    UWorld *World = GameInstance->GetWorld();
-    if (!TestNotNull(TEXT("standalone world exists"), World)) {
-        return false;
-    }
-
-    AActor *Owner = World->SpawnActor<AActor>();
-    if (!TestNotNull(TEXT("authoritative fixture owner exists"), Owner)) {
-        return false;
-    }
-    UMythicAbilitySystemComponent *AbilitySystem =
-        NewObject<UMythicAbilitySystemComponent>(Owner);
-    AbilitySystem->RegisterComponent();
-    AbilitySystem->InitAbilityActorInfo(Owner, Owner);
-    AbilitySystem->AddAttributeSetSubobject(
-        NewObject<UMythicAttributeSet_Offense>(Owner));
-    AbilitySystem->SetNumericAttributeBase(
-        UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 4.0f);
-    AbilitySystem->SetNumericAttributeBase(
-        UMythicAttributeSet_Offense::GetPowerAttribute(), 59.0f);
-    AbilitySystem->SetNumericAttributeBase(
-        UMythicAttributeSet_Offense::GetBonusAxeDamageAttribute(), 0.73648f);
-
-    AMythicStorageContainer *ItemOwner =
-        NewObject<AMythicStorageContainer>(GetTransientPackage());
-    UItemDefinition *WeaponDefinition = NewObject<UItemDefinition>(ItemOwner);
-    WeaponDefinition->StackSizeMax = 1;
-    WeaponDefinition->ItemType = ITEMIZATION_TYPE_EQUIPMENT_WEAPON_AXE;
-    UMythicItemInstance *Weapon = NewObject<UMythicItemInstance>(ItemOwner);
-    Weapon->SetOwner(ItemOwner);
-    Weapon->InitializeFixtureForTests(WeaponDefinition, 1, 1);
-    UAttackFragment *AttackFragment = NewObject<UAttackFragment>(Weapon);
-    AttackFragment->SetOwnerItemInstance(Weapon);
-    const FGameplayAbilitySpecHandle WeaponHandle = AbilitySystem->GiveAbility(
-        FGameplayAbilitySpec(
-            UMythicWeaponAttackAbility::StaticClass(),
-            1,
-            INDEX_NONE,
-            AttackFragment));
-    TestTrue(TEXT("the fixture owns one canonical weapon source"), WeaponHandle.IsValid());
-
-    UMythicStatSummaryDefinition *Definition =
-        NewObject<UMythicStatSummaryDefinition>(GetTransientPackage());
-    Definition->CalculationClass =
-        UMythicBasicAttackDamageSummaryCalculation::StaticClass();
-
-    float Minimum = 0.0f;
-    float Maximum = 0.0f;
-    TestTrue(TEXT("the native summary supplies a character-effective range"),
-             Definition->ComputeRange(AbilitySystem, Minimum, Maximum));
-    TestTrue(TEXT("the summary includes Power and the exact axe bonus in its fourteen-to-twenty-one source band"),
-             Minimum > 14.0f && Minimum < 14.1f
-             && Maximum > 21.0f && Maximum < 21.1f);
-    TestTrue(TEXT("the scalar summary remains the expected midpoint for sorting and telemetry"),
-             FMath::IsNearlyEqual(
-                 Definition->Compute(AbilitySystem),
-                 (Minimum + Maximum) * 0.5f,
-                 UE_KINDA_SMALL_NUMBER));
+    ADD_LATENT_AUTOMATION_COMMAND(MythicNpcPossessionTests::FWaitForCatalog(*this, CheckWeaponSummary));
     return true;
 }
 #endif

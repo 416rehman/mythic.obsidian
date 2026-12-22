@@ -1675,6 +1675,7 @@ EMythicInventoryActionResult UMythicInventoryComponent::TryPickupWorldItem(
 }
 
 void UMythicInventoryComponent::PublishSlotLayout(int32 OldSize, int32 FirstNewSlot) {
+    OnEquipmentChanged.Broadcast();
     SetupLocalViewModel();
     if (Slots.Num() != OldSize) {
         OnInventorySizeChanged.Broadcast(Slots.Num(), OldSize);
@@ -1686,6 +1687,11 @@ void UMythicInventoryComponent::PublishSlotLayout(int32 OldSize, int32 FirstNewS
 }
 
 void UMythicInventoryComponent::HandleSlotsChanged(TConstArrayView<int32> ChangedIndices) {
+    if (!Slots.bLayoutChanged && ChangedIndices.ContainsByPredicate([this](int32 Index) {
+        return Slots.IsValidIndex(Index)
+            && (Slots.Items[Index].AppliesEquipmentEffects() || Slots.Items[Index].bClientLastKnownEquipmentEffects);
+    })) OnEquipmentChanged.Broadcast();
+
     for (int32 idx : ChangedIndices) {
         if (Slots.IsValidIndex(idx)) {
             Slots.Items[idx].ClientUpdateActiveState(this);
@@ -1880,6 +1886,8 @@ int32 UMythicInventoryComponent::SpendCurrency(int32 Amount) {
 
 void UMythicInventoryComponent::NotifyItemInstanceUpdated(const int32 SlotIndex,
                                                            const bool bReconcileAffixes) {
+    const bool bWorn = Slots.IsValidIndex(SlotIndex) && Slots.Items[SlotIndex].AppliesEquipmentEffects();
+    if (bWorn) OnEquipmentChanged.Broadcast();
     if (IsValid(ViewModel)) {
         ViewModel->RefreshSlotFromInventory(this, SlotIndex);
     }
@@ -1889,9 +1897,7 @@ void UMythicInventoryComponent::NotifyItemInstanceUpdated(const int32 SlotIndex,
     // Equipment, restore, socket, crafting and durability mutations all converge here after their authoritative
     // item state is committed. Reconcile the complete equipped snapshot set so cross-item stacking/conflicts cannot
     // depend on fragment callback order and reconnect/load never relies on a stale incremental ledger.
-    if (bReconcileAffixes && GetOwner() && GetOwner()->HasAuthority()
-        && Slots.Items.IsValidIndex(SlotIndex)
-        && Slots.Items[SlotIndex].AppliesEquipmentEffects()) {
+    if (bReconcileAffixes && bWorn && GetOwner() && GetOwner()->HasAuthority()) {
         ReconcileEquippedAffixes();
     }
 }

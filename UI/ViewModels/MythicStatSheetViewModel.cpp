@@ -16,6 +16,7 @@
 #include "GAS/MythicStatSummary.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
+#include "Itemization/InventoryProviderInterface.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Stats/MythicStatCategoryDefinition.h"
 #include "Stats/MythicStatDefinition.h"
@@ -122,6 +123,8 @@ void UMythicStatSheetViewModel::Shutdown() {
             Application->OnPermanentStatLayerChanged().Remove(PermanentStatLayerChangedHandle);
         }
     }
+    if (auto *Inventory = EquipmentInventory.Get()) Inventory->OnEquipmentChanged.RemoveAll(this);
+    EquipmentInventory.Reset();
     PermanentStatLayerChangedHandle.Reset();
     AffixApplication.Reset();
     if (auto *System = Cast<UMythicAbilitySystemComponent>(ASC.Get())) System->OnVitalRateChanged.RemoveAll(this);
@@ -145,6 +148,10 @@ void UMythicStatSheetViewModel::BindPermanentStatLayer(UAbilitySystemComponent *
     }
     if (auto *System = Cast<UMythicAbilitySystemComponent>(InASC)) {
         System->OnVitalRateChanged.AddUObject(this, &ThisClass::ScheduleRebuild);
+    }
+    if (auto *Inventory = IInventoryProviderInterface::FindEquipment(InASC->GetOwnerActor())) {
+        EquipmentInventory = Inventory;
+        Inventory->OnEquipmentChanged.AddUObject(this, &ThisClass::ScheduleRebuild);
     }
     UMythicAffixApplicationComponent *Application = nullptr;
     if (AActor *Owner = InASC->GetOwnerActor()) {
@@ -435,7 +442,7 @@ void UMythicStatSheetViewModel::Rebuild() {
             float RangeMaximum = 0.0f;
             if (Definition->ComputeRange(AbilitySystem, RangeMinimum, RangeMaximum)) {
                 Card.Value = FText::Format(
-                    NSLOCTEXT("MythicStats", "SummaryRange", "{0} - {1}"),
+                    NSLOCTEXT("MythicStats", "SummaryRange", "{0}–{1}"),
                     MythicStatDisplay::FormatValue(RangeMinimum, Definition->Format),
                     MythicStatDisplay::FormatValue(RangeMaximum, Definition->Format));
             }

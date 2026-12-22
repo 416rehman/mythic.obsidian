@@ -6,6 +6,7 @@
 #include "MythicTags_GAS.h"
 #include "System/MythicAssetManager.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
+#include "Itemization/InventoryProviderInterface.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/Skills/MythicSkillComponent.h"
@@ -91,6 +92,14 @@ void UMythicAbilitySystemComponent::InitAbilityActorInfo(AActor *InOwnerActor, A
         for (FGuid Handle : Handles) RemoveOwnedShield(Handle);
     }
     Super::InitAbilityActorInfo(InOwnerActor, InAvatarActor);
+
+    auto *Equipment = InOwnerActor && InOwnerActor->HasAuthority()
+        ? IInventoryProviderInterface::FindEquipment(InOwnerActor) : nullptr;
+    if (PressureEquipment.Get() != Equipment) {
+        if (auto *Old = PressureEquipment.Get()) Old->OnEquipmentChanged.RemoveAll(this);
+        PressureEquipment = Equipment;
+        if (Equipment) Equipment->OnEquipmentChanged.AddUObject(this, &ThisClass::InvalidatePressureSnapshot);
+    }
 
     ReconcileAllBoundedAttributes();
     InvalidatePressureSnapshot();

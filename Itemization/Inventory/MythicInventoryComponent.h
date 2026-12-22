@@ -377,6 +377,9 @@ public:
     // Whole-bag consumers need the final layout, even when multiple slots change together.
     FSimpleMulticastDelegate OnInventoryContentsChanged;
 
+    /** Worn items can change weapon type or timing without changing a stat. */
+    FSimpleMulticastDelegate OnEquipmentChanged;
+
     /** Broadcast after the inventory gains or loses addressable slots. */
     UPROPERTY(BlueprintAssignable, Category = "Slots")
     FOnInventorySizeChanged OnInventorySizeChanged;

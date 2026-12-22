@@ -10,6 +10,7 @@
 #include "MythicAbilitySystemComponent.generated.h"
 
 class AGameStateBase;
+class UMythicInventoryComponent;
 class UWorld;
 
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FMythicOwnedShieldAbsorbed, FGuid, float, const FGameplayEffectContextHandle&);
@@ -287,6 +288,7 @@ protected:
         bool bIsPlayerControlled = false;
         bool bValid = false;
     };
+    TWeakObjectPtr<UMythicInventoryComponent> PressureEquipment;
     mutable FMythicCachedPressureSnapshot CachedPressureSnapshot;
 
     bool bAbilityInputSuppressed = false;

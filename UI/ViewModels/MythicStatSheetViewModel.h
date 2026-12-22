@@ -12,6 +12,7 @@ class UAbilitySystemComponent;
 class UMythicItemizationDataRegistrySubsystem;
 class UMythicAffixApplicationComponent;
 class UMythicAttributeSet;
+class UMythicInventoryComponent;
 class UMythicStatSummaryLibrary;
 
 /** Ordered Blueprint-facing stat-sheet section built from one canonical category definition. */
@@ -116,6 +117,7 @@ private:
 
     TWeakObjectPtr<UAbilitySystemComponent> ASC;
     TWeakObjectPtr<UMythicAffixApplicationComponent> AffixApplication;
+    TWeakObjectPtr<UMythicInventoryComponent> EquipmentInventory;
     FDelegateHandle PermanentStatLayerChangedHandle;
 
     UPROPERTY()
