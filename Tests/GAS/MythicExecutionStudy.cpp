@@ -4,7 +4,6 @@
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/Effects/MythicRestoreCondition.h"
 #include "GameplayEffectAggregator.h"
 #include "MassAbilities/Execution.h"
 #include "Settings/MythicCombatSettings.h"
@@ -45,41 +44,6 @@ bool CompareOperations(FAutomationTestBase &Test) {
 }
 
 struct FCondition {
-    TArray<FGameplayAttribute> Keys;
-    TArray<FModifierValue> Values;
-    FModifierPlan Plan;
-    FModifierWorkspace Work;
-    FExecutionWorkspace Execution;
-    TArray<FExecutedModifier> Writes;
-
-    bool Compile(const UAbilitySystemComponent &ASC) {
-        Keys.Append(UMythicRestoreAttributes::WritableAttributes());
-        for (const auto &Key : Keys) Values.Add({ASC.GetNumericAttributeBase(Key)});
-        FString Error;
-        return Plan.Compile(Keys.Num(), {}, Error) && Plan.Evaluate(Values, {}, Work);
-    }
-
-    bool Check(FAutomationTestBase &Test, const UAbilitySystemComponent &ASC) {
-        if (!Execution.Apply(Plan, Values, {}, Work, Writes, 1, [&](int32 Slot, float &) { return Keys.IsValidIndex(Slot); })) return false;
-        for (int32 I = 0; I < Keys.Num(); ++I) {
-            if (!Test.TestEqual(Keys[I].GetName() + TEXT(" base"), Values[I].Base, ASC.GetNumericAttributeBase(Keys[I]))
-                || !Test.TestEqual(Keys[I].GetName(), Values[I].Current, ASC.GetNumericAttribute(Keys[I]))) return false;
-        }
-        return true;
-    }
-
-    bool Restore(FAutomationTestBase &Test, UAbilitySystemComponent &ASC) {
-        auto Spec = ASC.MakeOutgoingSpec(UMythicGE_RestoreCondition::StaticClass(), 1.f, ASC.MakeEffectContext());
-        if (!Spec.IsValid()) return false;
-        Writes.Reset();
-        for (int32 I = 0; I < Keys.Num(); ++I) {
-            const float Value = .5f * (I + 1);
-            Spec.Data->SetSetByCallerMagnitude(Keys[I].GetUProperty()->GetFName(), Value);
-            Writes.Add({I, EModifierOp::Override, Value});
-        }
-        return ASC.ApplyGameplayEffectSpecToSelf(*Spec.Data).WasSuccessfullyApplied() && Check(Test, ASC);
-    }
-
     bool Eat(FAutomationTestBase &Test, UAbilitySystemComponent &ASC) {
         const float Capacity = ASC.GetSet<UMythicAttributeSet_Survival>()->GetMaxNourishment();
         const float Portion = FMythicMetabolism::PredationMeal(Capacity);
@@ -132,8 +96,6 @@ bool FMythicExecutionStudy::RunTest(const FString &) {
 
     MythicExecutionStudy::FCondition Condition;
     return TestTrue(TEXT("Stack arithmetic"), MythicExecutionStudy::CompareOperations(*this))
-        && TestTrue(TEXT("Restorable attributes"), Condition.Compile(*ASC))
-        && TestTrue(TEXT("Full condition"), Condition.Restore(*this, *ASC))
         && TestTrue(TEXT("Meal uses current maximum"), Condition.Eat(*this, *ASC))
         && TestTrue(TEXT("Buildup through a hitch"), Condition.CheckDecay(*this));
 }

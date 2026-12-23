@@ -949,7 +949,7 @@ bool FMythicRunePassageTest::RunTest(const FString &) {
     TestEqual(TEXT("Repeating the end cannot charge again"), Life->GetCurrentStamina(), Before - Charged * 2.f);
     AddInfo(FString::Printf(TEXT("Threadneedle stamina=%g paid=%g refunded=%g missed=%g"),
         Before, Charged, Charged, Before - Life->GetCurrentStamina()));
-    return TestNull(TEXT("The guard needed no ability actor"), Group.Living->FindHusk(Guard));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRuneStillTest, "Mythic.GAS.MassExperiment.RuneStill",
@@ -960,8 +960,7 @@ bool FMythicRuneStillTest::RunTest(const FString &) {
     MythicEffectStudy::FCohort Group;
     auto *World = Group.Fixture.World;
     if (!World) return false;
-    const int32 Held = UMythicPopulationSettings::Get().HuskPool.HuskLimit(World->GetNetMode());
-    if (!Group.Create(1, Held)) return false;
+    if (!Group.Create(1)) return false;
     auto *Pawn = SpawnRuneBonusTestPlayer(World);
     auto *Definition = FindRuneAbilityTestDefinition(TEXT("Rune_RootedStance"));
     if (!Pawn || !Pawn->GetCachedLife() || !Definition || !Definition->Ability) return false;
@@ -1137,10 +1136,10 @@ bool FMythicRuneStillTest::RunTest(const FString &) {
         Reference->Detach();
         if (!Take(Source) || !Check(0.f, false) || Actions.NumActive() || Actions.NumTimers()) return false;
     }
-    AddInfo(FString::Printf(TEXT("RuneStill delay=%g range=%g saving=%g applications=%d occupied=%d"),
-        Delay, Bonus, Saving, Applications, Held));
-    return TestTrue(TEXT("Three completed waits per owner with no component available"),
-        Applications == 6 && Group.Living->NumActiveHusks() == Held && Group.Matches(0));
+    AddInfo(FString::Printf(TEXT("RuneStill delay=%g range=%g saving=%g applications=%d"),
+        Delay, Bonus, Saving, Applications));
+    return TestTrue(TEXT("Three completed waits per owner"),
+        Applications == 6 && Group.Matches(0));
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRuneMotionTest, "Mythic.GAS.MassExperiment.RuneMotion",
@@ -1151,8 +1150,7 @@ bool FMythicRuneMotionTest::RunTest(const FString &) {
     using namespace MythicCombat;
     MythicEffectStudy::FCohort Group;
     if (!Group.Fixture.World) return false;
-    const int32 Held = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Group.Fixture.World->GetNetMode());
-    if (!TestTrue(TEXT("All NPC components are occupied"), Group.Create(2, Held))) return false;
+    if (!TestTrue(TEXT("Two NPCs"), Group.Create(2))) return false;
     auto *Pawn = SpawnRuneBonusTestPlayer(Group.Fixture.World);
     auto *Definition = FindRuneAbilityTestDefinition(TEXT("Rune_WolfsStride"));
     if (!TestTrue(TEXT("The character and the movement rune are available"),
@@ -1289,9 +1287,9 @@ bool FMythicRuneMotionTest::RunTest(const FString &) {
         ASC->RemoveLooseGameplayTag(GAS_STATE_MOVING);
         if (!Take(Again)) return false;
     }
-    AddInfo(FString::Printf(TEXT("RuneMotion checks=%d base=%g gain=%g occupied=%d"), Checks, Base, Gain, Held));
-    return TestTrue(TEXT("Both NPC identities remain independent of the pool"),
-        Group.Living->NumActiveHusks() == Held && Group.Matches(0) && Group.Matches(1));
+    AddInfo(FString::Printf(TEXT("RuneMotion checks=%d base=%g gain=%g"), Checks, Base, Gain));
+    return TestTrue(TEXT("Both NPCs keep their identities"),
+        Group.Matches(0) && Group.Matches(1));
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRuneOutcomeTest, "Mythic.GAS.MassExperiment.RuneOutcomes",
@@ -1301,8 +1299,7 @@ bool FMythicRuneOutcomeTest::RunTest(const FString &) {
     using namespace UE::MassAbilities;
     MythicEffectStudy::FCohort Group;
     if (!Group.Fixture.World) return false;
-    const int32 Held = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Group.Fixture.World->GetNetMode());
-    if (!TestTrue(TEXT("Reserve every combat component for other characters"), Group.Create(2, Held))) return false;
+    if (!TestTrue(TEXT("Two NPCs"), Group.Create(2))) return false;
 
     auto *Pawn = SpawnRuneBonusTestPlayer(Group.Fixture.World);
     if (!TestNotNull(TEXT("Reference character"), Pawn)) return false;
@@ -1443,10 +1440,10 @@ bool FMythicRuneOutcomeTest::RunTest(const FString &) {
             || !Check(GAS_EVENT_HARVEST_STRUCK, true, false, false)
             || !Check(GAS_EVENT_KILL, false, true, false)) return false;
     }
-    AddInfo(FString::Printf(TEXT("RuneOutcomes events=%llu credits=%d bounties=%d strikes=%d occupied=%d"),
-        Sequence, Credits, Bounties, Strikes, Held));
-    return TestTrue(TEXT("No combat component was borrowed and native rune counts agree"),
-        Credits == Rune->KillCount && Group.Living->NumActiveHusks() == Held && Group.Matches(0) && Group.Matches(1));
+    AddInfo(FString::Printf(TEXT("RuneOutcomes events=%llu credits=%d bounties=%d strikes=%d"),
+        Sequence, Credits, Bounties, Strikes));
+    return TestTrue(TEXT("Native rune counts agree"),
+        Credits == Rune->KillCount && Group.Matches(0) && Group.Matches(1));
 }
 #endif
 

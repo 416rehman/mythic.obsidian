@@ -352,7 +352,7 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
             Living.MassCombat().QueueEquipment(Entity);
         }
         if (const auto* Origin = MythicNpcSpawner::ResolveOrigin(Living, Identity)) {
-            const auto Scale = FMythicNpcCombat::ResolveScaling(*World, Identity.GetEntityId(), Origin->CombatLevel,
+            const auto Scale = FMythicNpcCombatSpec::ResolveScaling(*World, Identity.GetEntityId(), Origin->CombatLevel,
                 Kind->ResolveTier(Job), Body.PartyHealth, Body.PartyDamage, true);
             auto* Base = Baselines.Find(Kind);
             if (!Base) Base = &Baselines.Add(Kind, FMythicCombatPresentationProjectionRules::EstimateStartingPressure(World, Body.Effects));

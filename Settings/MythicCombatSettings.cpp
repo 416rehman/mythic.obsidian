@@ -7,7 +7,6 @@
 #include "GAS/MythicAbilityTagRelationshipMapping.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
-#include "GameModes/Attributes/WorldAttributes.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -222,11 +221,8 @@ int32 ResolveCombatLevelAt(const UWorld *World, const FVector &Location) {
 
     if (World) {
         if (const AMythicGameState *GS = World->GetGameState<AMythicGameState>()) {
-            if (const UWorldTierAttributes *WTA = GS->WorldTierAttributes) {
-                // ItemLevelBase is the world tier's floor for dropped gear; combatants stand on the same
-                // floor so a higher world raises the fight and the reward together.
-                Level += FMath::Max(0, FMath::RoundToInt(WTA->GetItemLevelBase()) - 1);
-            }
+            // Combatants stand on the same floor as dropped gear so a higher world raises the fight and the reward together.
+            Level += GS->GetWorldTierRates().ItemLevel - 1;
         }
     }
     return Level;

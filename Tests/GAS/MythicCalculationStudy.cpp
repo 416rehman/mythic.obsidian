@@ -168,11 +168,11 @@ struct FTrial {
         return true;
     }
 
-    bool Initialize(FAutomationTestBase &Test, int32 Count, int32 Held) {
+    bool Initialize(FAutomationTestBase &Test, int32 Count) {
         const double Start = FPlatformTime::Seconds();
         if (!Layout.Compile(Test) || Count > MAX_int32 / Layout.Keys.Num()) return false;
         const double CompileMs = (FPlatformTime::Seconds() - Start) * 1000.;
-        if (!Test.TestTrue(TEXT("Create Mass subjects"), Group.Create(Count, Held)) || !Group.CheckRecipients(Test)) return false;
+        if (!Test.TestTrue(TEXT("Create Mass subjects"), Group.Create(Count)) || !Group.CheckRecipients(Test)) return false;
         const float Max = UProficiencyDefinition::CalcCumulativeXPForLevel(Layout.Combat->MaxLevel, Layout.Combat);
         Storage.SetNum(Count * Layout.Keys.Num());
         for (int32 Index = 0; Index < Count; ++Index) {
@@ -196,8 +196,8 @@ struct FTrial {
             if (!Growth.Last().IsValid() || !Derived.Last().IsValid() || !Layout.Plan.Evaluate(Row, Layout.Inputs, Work)
                 || !Check(Test, Index)) return false;
         }
-        Test.AddInfo(FString::Printf(TEXT("CalcStudy recipients=%d held=%d levels=%d slots=%d rules=%d compile_ms=%.5f plan_bytes=%llu data_bytes=%llu workspace_bytes=%llu"),
-            Count, Held, Layout.Combat->MaxLevel, Layout.Keys.Num(), Layout.Inputs.Num(), CompileMs, Layout.Plan.GetAllocatedSize(),
+        Test.AddInfo(FString::Printf(TEXT("CalcStudy recipients=%d levels=%d slots=%d rules=%d compile_ms=%.5f plan_bytes=%llu data_bytes=%llu workspace_bytes=%llu"),
+            Count, Layout.Combat->MaxLevel, Layout.Keys.Num(), Layout.Inputs.Num(), CompileMs, Layout.Plan.GetAllocatedSize(),
             Storage.GetAllocatedSize() + Layout.Inputs.GetAllocatedSize(), Work.GetAllocatedSize()));
         return true;
     }
@@ -319,18 +319,16 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCalculationStudy, "Mythic.GAS.MassExperi
 bool FMythicCalculationStudy::RunTest(const FString &) {
     MythicCalculationStudy::FTrial Trial;
     if (!Trial.Group.Fixture.World) return false;
-    const int32 Slots = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Trial.Group.Fixture.World->GetNetMode());
-    int32 Count = FMath::Max(2, Slots + 1), Repeats = 1, Available = 0;
+    int32 Count = MythicEffectStudy::DefaultRecipients, Repeats = 1;
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRecipients="), Count);
-    FParse::Value(FCommandLine::Get(), TEXT("MythicStudyAvailable="), Available);
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRepeats="), Repeats);
-    if (Count < 2 || Count > MAX_int32 - Slots || Repeats < 1 || Available < 0 || Available > Slots) return false;
-    if (!TestTrue(TEXT("Create reference effects and compiled attributes"), Trial.Initialize(*this, Count, Slots - Available))
+    if (Count < 2 || Repeats < 1) return false;
+    if (!TestTrue(TEXT("Create reference effects and compiled attributes"), Trial.Initialize(*this, Count))
         || !TestTrue(TEXT("Compare live and snapshot reads"), Trial.Captures(*this))
         || !TestTrue(TEXT("Edit Strength across all subjects"), Trial.Measure(*this, Repeats))
         || !TestTrue(TEXT("Revoke each independent effect"), Trial.Remove(*this))) return false;
     AddInfo(FString::Printf(TEXT("CalcStudy checks=%lld"), Trial.Checks));
-    return TestEqual(TEXT("Mass evaluation acquired no husks"), Trial.Group.Living->NumActiveHusks(), Slots - Available);
+    return true;
 }
 
 #endif

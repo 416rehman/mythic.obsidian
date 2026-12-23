@@ -47,11 +47,9 @@ private:
     struct FParticipant {
         const AMythicPlayerState *Player = nullptr;
         FMythicEntityId Identity;
-        uint64 HuskActivation = 0;
         uint32 KeyRevision = 0;
         int32 SessionId = 0;
         bool bPlayerPawn = false;
-        bool StillBound(const AActor *Actor) const;
         bool Read(const AActor *Actor);
         bool Read(const UWorld *World, const FMythicEntityId &InIdentity);
         bool operator==(const FParticipant &Other) const;

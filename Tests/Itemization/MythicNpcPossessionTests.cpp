@@ -5,7 +5,6 @@
 #include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "EngineUtils.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/Combat/MythicMassCombat.h"
@@ -33,6 +32,7 @@
 #include "Itemization/Inventory/MythicItemRoll.h"
 #include "Itemization/Inventory/MythicResidentGear.h"
 #include "Itemization/ItemizationSubsystem.h"
+#include "Itemization/MythicLootSettings.h"
 #include "Itemization/Loot/MythicWorldItem.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Mass/MythicMassSignals.h"
@@ -43,11 +43,33 @@
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "Subsystem/SaveSystem/World/SavedWorldActor.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
+
+bool FMythicResidentInventoryEdit::Apply(UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id,
+        TFunctionRef<bool(TArrayView<FMythicInventorySlotEntry>)> Edit) {
+    auto &Registry = *Living.GetPersistentNPCRegistry();
+    const auto *Profile = UMythicLootSettings::Get().NpcInventory.Get();
+    if (!Profile || !Registry.FlushEquipment(Id, true)) return false;
+    auto *Record = Registry.FindMutableNpcInventory(Id);
+    if (!Record) return false;
+    TArray<FMythicInventorySlotEntry> Layout;
+    FMythicInventorySlotEntry::VisitProfile(*Profile, [&](const auto &Slot) { Layout.Add(Slot); });
+    FSerializedInventoryData Data;
+    TArray<FMythicInventoryRestoreSlot> Staged;
+    if (!Record->InventorySnapshot.IsEmpty()) {
+        if (!Data.ReadResident(Record->InventorySnapshot, Id) || !Data.StageItems(Layout, Registry, Staged)) return false;
+        for (const auto &Row : Staged) Layout[Row.TargetIndex].SlottedItemInstance = Row.Item.Get();
+    }
+    TArray<uint8> Snapshot;
+    if (!Edit(Layout) || !Data.WriteResident(Layout, Id, Snapshot)) return false;
+    Record->InventorySnapshot = MoveTemp(Snapshot);
+    return true;
+}
 
 namespace MythicNpcPossessionTests {
 AMythicPlayerState *CreateWearer(FAutomationTestBase &Test, UWorld *World) {
@@ -182,11 +204,19 @@ bool FGuard::Spawn(UMythicLivingWorldSubsystem &Living, const FVector &Location)
     return true;
 }
 
-UMythicInventoryComponent *FGuard::Admit(UMythicLivingWorldSubsystem &Living, const FVector &Location) {
-    if (!Spawn(Living, Location)) return nullptr;
-    Actor = MythicTestIdentity::BorrowForEffect(Living, Entity);
-    if (!Actor) return nullptr;
-    return Actor->GetEquipmentInventory();
+bool FGuard::Carry(UMythicLivingWorldSubsystem &Living, UMythicItemInstance &Item) const {
+    const auto Id = NpcRow.Identity.GetEntityId();
+    auto &Manager = Living.GetWorld()->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+    // A temporary guard has no belongings until a fight asks for its kit.
+    if (!Living.MassCombat().CanReceive(Manager, {Entity, Id})) return false;
+    const bool bStored = FMythicResidentInventoryEdit::Apply(Living, Id, [&](auto Layout) {
+        for (auto &Slot : Layout) Slot.SlottedItemInstance = nullptr;
+        auto *Slot = Layout.FindByPredicate([&](const auto &Row) { return Row.IsEmptyPickupSlot() && Row.AcceptsType(Item); });
+        if (Slot) Slot->SlottedItemInstance = &Item;
+        return Slot != nullptr;
+    });
+    if (bStored) Item.Destroy();
+    return bStored;
 }
 
 bool FGuard::Die(UMythicLivingWorldSubsystem &Living, FGuid Incident) const {
@@ -289,34 +319,32 @@ bool RunAuthority(UWorld &World, APlayerController &Observer) {
 
     const FVector Location = Player->GetPawn()->GetActorLocation();
     FGuard Guard;
-    auto *Source = Guard.Admit(*Living, Location);
-    if (!Source) return false;
-    Source->InitializeSlots();
+    if (!Guard.Spawn(*Living, Location)) return false;
     UMythicItemInstance *Gift = CreateGift(*Game, *Player);
-    UMythicItemInstance *Batch[] = {Gift};
-    if (!Gift || !Source->TryInsertItemsIntoEmptyCarriedSlots(Batch)) return false;
+    if (!Gift) return false;
     const FGuid ItemId = Gift->GetItemInstanceGuid();
     const FString Expected = Proof(*Gift);
     const auto Id = Guard.NpcRow.Identity.GetEntityId();
     const FGuid Incident = FGuid::NewGuid();
-    if (Expected.IsEmpty() || !Guard.Die(*Living, Incident)) return false;
+    const auto *Kind = Living->FindKind(Guard.NpcRow.Identity.GetKindTag());
+    if (Expected.IsEmpty() || !Kind || !Guard.Carry(*Living, *Gift) || !Guard.Die(*Living, Incident)) return false;
 
+    const FTransform Pose(Location);
     FActorSpawnParameters Params;
     Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    auto *Body = World.SpawnActor<AMythicCorpse>(AMythicCorpse::StaticClass(), Guard.Actor->GetActorTransform(), Params);
+    auto *Body = World.SpawnActor<AMythicCorpse>(AMythicCorpse::StaticClass(), Pose, Params);
     if (!Body) return false;
     FMythicCorpseIdentity Identity;
     Identity.SourceEntityId = Id;
     Identity.DeathIncidentId = Incident;
     Identity.RoleTag = Guard.NpcRow.Identity.GetRoleTag();
-    Body->ServerInitializeFromDeath(Identity, Identity.SourceTier, Guard.Actor->GetActorTransform());
-    const bool bCaptured = Body->ServerCaptureBody(*Guard.Actor);
+    Body->ServerInitializeFromDeath(Identity, Identity.SourceTier, Pose);
+    const bool bCaptured = Body->ServerCaptureBody(Guard.Entity, *Kind, false, FVector::ZeroVector, {});
     if (!Body->GetContainerInventory()->TryResetSlots()) return false;
-    if (!Living->SettleNpcPossessions(Id, Incident, Location, Source, bCaptured ? Body : nullptr)
-        || !Registry->HasPendingPossessions(Id, Incident) || Source->GetNumSlots()) return false;
+    if (!Living->SettleNpcPossessions(Id, Incident, Location, bCaptured ? Body : nullptr)
+        || !Registry->HasPendingPossessions(Id, Incident)) return false;
     Body->ServerPublishLoot();
-    if (!Registry->HasPendingPossessions(Id, Incident) || !Body->Destroy()
-        || !MythicTestIdentity::ReleaseEffectHost(*Living, Guard.Entity)) return false;
+    if (!Registry->HasPendingPossessions(Id, Incident) || !Body->Destroy()) return false;
     UE_LOG(Myth, Display, TEXT("MythicPossessionQA escrow captured=%d"), bCaptured);
 
     Living->RetryNpcPossessions();
@@ -398,7 +426,7 @@ bool RecoverIssuedGear(FAutomationTestBase &Test, UMythicLivingWorldSubsystem &L
     const FMythicStrikeTarget Target{Guard.Entity, Id};
     if (!Living.MassCombat().CanReceive(Manager, Target)) return false;
     const auto *Record = Registry.FindNpcInventory(Id);
-    if (!Record || !Record->Gear || !Record->InventorySnapshot.IsEmpty() || Living.FindHusk(Guard.Entity)) return false;
+    if (!Record || !Record->Gear || !Record->InventorySnapshot.IsEmpty()) return false;
     const auto Weapon = Record->Gear->WeaponId;
     Record->Gear->Wear(true, GetDefault<UMythicCombatSettings>()->WeaponWearPerHit);
     if (!Registry.CommitEquipment(Id, true) || Record->Gear || !Record->InventorySnapshot.IsEmpty()
@@ -410,7 +438,7 @@ bool RecoverIssuedGear(FAutomationTestBase &Test, UMythicLivingWorldSubsystem &L
     }
     const auto Incident = FGuid::NewGuid();
     if (!Expected.Contains(Weapon) || !Guard.Die(Living, Incident)
-        || !Living.SettleNpcPossessions(Id, Incident, Location, nullptr, nullptr)
+        || !Living.SettleNpcPossessions(Id, Incident, Location, nullptr)
         || !Checkpoint(Registry)) return false;
     Test.AddInfo(FString::Printf(TEXT("Items carried through a Mass death and checkpoint: %d"), Expected.Num()));
     while (!Expected.IsEmpty()) {
@@ -442,14 +470,15 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
     auto *Destination = Player->GetInventoryComponent();
     const FVector Location = Pawn->GetActorLocation();
     FGuard First;
-    auto *Source = First.Admit(*Living, Location);
-    if (!Test.TestTrue(TEXT("Mass guard has a real inventory and starting kit"), Source && Source->GetNumSlots()
-        && Source->GetAllSlots().ContainsByPredicate([](const auto &Slot) { return Slot.SlottedItemInstance != nullptr; }))) return;
-    Source->InitializeSlots();
+    if (!Test.TestTrue(TEXT("a guard enters the world"), First.Spawn(*Living, Location))) return;
+    const auto Victim = First.NpcRow.Identity.GetEntityId();
+    auto &Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+    // The kit is rolled when a fight first needs it.
+    const bool bReady = Living->MassCombat().CanReceive(Manager, {First.Entity, Victim});
+    const auto *Belongings = Registry->FindNpcInventory(Victim);
+    if (!Test.TestTrue(TEXT("the guard has a starting kit"), bReady && Belongings && Belongings->Gear && !Belongings->Possessions.IsEmpty())) return;
     auto *Gift = CreateGift(Game, *Player);
-    UMythicItemInstance *Gifts[] = {Gift};
-    if (!Test.TestTrue(TEXT("real affixed, socketed gear fits the guard's inventory"),
-        Destination && Destination->InventoryProfile && Gift && Source->TryInsertItemsIntoEmptyCarriedSlots(Gifts))) return;
+    if (!Test.TestTrue(TEXT("a real affixed, socketed item exists"), Destination && Destination->InventoryProfile && Gift)) return;
     const auto Guid = Gift->GetItemInstanceGuid();
     const auto Roll = Gift->GetFragment<UAffixesFragment>()->GetAffixSnapshots().Items[0].Affix.RollGuid;
     const auto *Socket = Gift->GetFragment<USocketsFragment>()->GetSocketState(0);
@@ -459,23 +488,17 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
     const auto *Durability = Gift->GetFragment<UDurabilityFragment>();
     const int32 Wear = Durability->GetCurrentDurability();
     Test.TestTrue(TEXT("the item paid real wear"), Wear < Durability->GetMaxDurability());
+    if (!Test.TestTrue(TEXT("the item fits the guard's inventory"), First.Carry(*Living, *Gift))) return;
 
     const FGuid Incident = FGuid::NewGuid();
-    const auto Victim = First.NpcRow.Identity.GetEntityId();
     if (!Test.TestTrue(TEXT("the same guard has a terminal identity and Mass tag"), First.Die(*Living, Incident))) return;
-    Registry->DiscardTemporaryNpcInventory(Victim);
-    Test.TestFalse(TEXT("a different inventory cannot claim this death"),
-        Living->SettleNpcPossessions(Victim, Incident, Location, Destination, nullptr));
-    Test.TestFalse(TEXT("pooling cannot destroy unrecorded live items"), First.Actor->GetEquipment().Archive());
     if (!Test.TestTrue(TEXT("missing body retains the exact items"),
-        Living->SettleNpcPossessions(Victim, Incident, Location, Source, nullptr) && !Source->GetNumSlots()
+        Living->SettleNpcPossessions(Victim, Incident, Location, nullptr)
         && Registry->HasPendingPossessions(Victim, Incident))) return;
     Test.TestFalse(TEXT("repeating the same death cannot admit a second delivery"),
-        Living->SettleNpcPossessions(Victim, Incident, Location, Source, nullptr));
-    if (!Test.TestTrue(TEXT("the body returns to the normal pool"),
-        MythicTestIdentity::ReleaseEffectHost(*Living, First.Entity))) return;
+        Living->SettleNpcPossessions(Victim, Incident, Location, nullptr));
     Test.TestFalse(TEXT("a second death cannot overwrite escrow"),
-        Living->SettleNpcPossessions(Victim, FGuid::NewGuid(), Location, nullptr, nullptr));
+        Living->SettleNpcPossessions(Victim, FGuid::NewGuid(), Location, nullptr));
     if (!Test.TestTrue(TEXT("reloading discarded the temporary profile and retained only the pending receipt"),
         Checkpoint(*Registry) && !Registry->FindNpcInventory(Victim) && Registry->HasPendingPossessions(Victim, Incident))) return;
 
@@ -521,24 +544,16 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
 
     const FGuid OtherIncident = FGuid::NewGuid();
     FGuard Second;
-    Source = Second.Admit(*Living, Location);
-    if (!Test.TestTrue(TEXT("next Mass guard receives a clean inventory"), Source
-        && !Source->GetAllSlots().ContainsByPredicate([&](const auto &Slot) {
-            return Slot.SlottedItemInstance && Slot.SlottedItemInstance->GetItemInstanceGuid() == Guid;
-        }))) return;
-    Test.TestTrue(TEXT("the same GAS husk is reused"), Second.Actor == First.Actor);
+    if (!Test.TestTrue(TEXT("another guard receives the same physical gift"), Second.Spawn(*Living, Location)
+        && Second.Carry(*Living, *Recovered))) return;
     const auto Other = Second.NpcRow.Identity.GetEntityId();
-    Source->InitializeSlots();
-    UMythicItemInstance *Transferred[] = {Recovered};
-    if (!Test.TestTrue(TEXT("the next resident now owns the same physical gift"),
-        Source->TryInsertItemsIntoEmptyCarriedSlots(Transferred, true))) return;
-    if (!Test.TestTrue(TEXT("an archived resident can die after the live profile has retired"),
-        MythicTestIdentity::ReleaseEffectHost(*Living, Second.Entity) && Second.Die(*Living, OtherIncident)
-        && Living->SettleNpcPossessions(Other, OtherIncident, Location, nullptr, nullptr)
+    MythicNpcSpawner::ReleaseAgents(Manager, MakeArrayView(&Second.Entity, 1));
+    if (!Test.TestTrue(TEXT("a guard nobody is near can die"), Second.Die(*Living, OtherIncident)
+        && Living->SettleNpcPossessions(Other, OtherIncident, Location, nullptr)
         && Checkpoint(*Registry))) return;
     Living->RetryNpcPossessions();
     Drop = FindDrop(*World, Count);
-    Test.TestTrue(TEXT("the archived snapshot wins over the initial resident kit"),
+    Test.TestTrue(TEXT("the saved belongings win over the starting kit"),
         Count == 1 && Drop && Drop->ItemInstance && Drop->ItemInstance->GetItemInstanceGuid() == Guid
         && Destination->TryPickupWorldItem(Drop, false) == EMythicInventoryActionResult::Succeeded
         && !Registry->HasPendingPossessions(Other, OtherIncident));

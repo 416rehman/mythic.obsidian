@@ -109,7 +109,7 @@ void FMythicSwingContacts::Collect(AActor &Attacker, const UObject &Action, cons
                     continue;
                 }
             }
-            if (!bResource && !Hit.ResolveActor(World)) continue;
+            if (!bResource && !Hit.Actor.IsValid()) continue;
             auto Result = Hit.ToHitResult(Origin);
             if (!MythicWeaponAction::IsHitAllowed(Result, EMythicAttackSourceDomain::Weapon, &Attacker)) continue;
             const auto Key = FMythicSwingTarget::FromHit(Result);

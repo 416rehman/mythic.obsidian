@@ -17,14 +17,11 @@ struct FMythicHordeProbe {
     int32 Seed = 0;
     FGameplayTag Kind;
     bool bCounter = false;
-    bool bSustainAttackers = false;
     bool bSeparate = false;
 
     bool IsEngaged() const { return PeakEngaged > 0; }
     void WarmUp(const AMythicCharacter& Player);
     bool Spawn(UWorld& World, TConstArrayView<APlayerController*> Players);
-    void NoteDamage(FMassEntityHandle Entity) { if (bSustainAttackers) Injured.Add(Entity); }
-    void RefillInjured();
     bool Sample(bool bMeasuring);
     void Observe(UWorld& World);
     void Report() const;
@@ -36,10 +33,8 @@ private:
         TWeakObjectPtr<AMythicCharacter> Player;
         FMythicEntityId Target;
         TSet<FMassEntityHandle> Attackers;
-        TMap<FMassEntityHandle, double> PendingUntil;
         int32 PlayerId = 0;
         int32 Heals = 0;
-        int32 AttackerHeals = 0;
         bool KeepAlive();
     };
     struct FDrawSpan {
@@ -47,7 +42,6 @@ private:
         int32 Last;
     };
     TWeakObjectPtr<UWorld> Game;
-    TSet<FMassEntityHandle> Injured;
     TArray<FGroup> Groups;
     int32 WarmupHeals = 0;
     double OrderAt = 0.;

@@ -146,14 +146,9 @@ struct FCatalogue {
     bool Start(FAutomationTestBase &Test) {
         auto *World = Group.Fixture.World;
         if (!World) return false;
-        const int32 Pin = UMythicPopulationSettings::Get().HuskPool.HuskLimit(World->GetNetMode());
         const auto Talents = FTalent::Load();
         Series.Reserve(Talents.Num());
-        float Clearance = 0.f;
-        for (const auto &Talent : Talents) {
-            for (const auto &Rule : Talent.Definition->Triggers) Clearance = FMath::Max(Clearance, Rule.Radius);
-        }
-        if (!Test.TestTrue(TEXT("Pinned Mass cohort"), Group.Create(2, Pin, true, Clearance)) || !Group.CheckRecipients(Test)) return false;
+        if (!Test.TestTrue(TEXT("Mass cohort"), Group.Create(2, true)) || !Group.CheckRecipients(Test)) return false;
         World->SetShouldTick(false);
         Clock = World->GetSubsystem<UMythicClockSubsystem>();
         auto *Registry = Group.Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
@@ -271,7 +266,7 @@ struct FCatalogue {
             if (!Active->Runtime.Revoke(Active->Grant) || !Test.TestTrue(*Talent.Definition->GetName(), Applied > 0)) return false;
         }
         return !Series.IsEmpty() && CompareFacing(Test, Series[0].Talent)
-            && World->GetActorCount() == Actors && Group.Living->NumActiveHusks() == Pin
+            && World->GetActorCount() == Actors
             && Group.Matches(0) && Group.Matches(1);
     }
 

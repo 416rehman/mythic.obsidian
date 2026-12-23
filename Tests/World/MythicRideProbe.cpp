@@ -2,7 +2,6 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 #include "AI/Mounts/MythicRiddenPawn.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Camera/CameraComponent.h"
@@ -12,7 +11,7 @@
 #include "EngineUtils.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
-#include "GAS/Executions/MythicDamageApplication.h"
+#include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/Mounts/MythicTags_Mounts.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -21,6 +20,7 @@
 #include "Interaction/MythicInteractionComponent.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicCombatContactProxySubsystem.h"
+#include "Mass/MythicMassSignals.h"
 #include "Mass/MythicNpcPresentation.h"
 #include "Mass/Processors/MythicNpcFightProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
@@ -159,10 +159,9 @@ bool FMythicRideProbe::Poll(UWorld& World, double Duration, double Now) {
         }
     }
     if (Seat && Rides == 2 && !bLethal && Now >= PhaseStart + Duration) {
-        if (auto* Hit = Living->ClaimHit(Animal, Identity)) {
-            bLethal = true;
-            UMythicDamageApplication::ApplyWorldBoundary(*Hit, Hit->Health().GetMaxHealth());
-        }
+        const auto& Subject = Mass.GetFragmentDataChecked<FMythicIdentityFragment>(Animal);
+        bLethal = FMythicDeathRecord(Identity, Subject.GetFaction(), Subject.GetRoleTag(), Subject.Cell, false).Publish(*Living)
+            && MythicMass::MarkDead(World, Animal, Identity);
     }
     if (Seat || !bOccupied || Controller->GetPawn() != Player.Get()) return false;
     bOccupied = false;

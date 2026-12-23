@@ -2,12 +2,11 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AbilitySystemInterface.h"
 #include "ModularGameState.h"
 #include "Containers/ArrayView.h"
 #include "GameplayTagContainer.h"
-#include "GAS/MythicAbilitySystemComponent.h"
 #include "GameModes/GameState/MythicSessionRuleValues.h"
+#include "GameModes/GameState/MythicWorldTier.h"
 #include "World/Harvesting/MythicHarvestReplicationTypes.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "MythicGameState.generated.h"
@@ -16,7 +15,6 @@ class AMythicLivingWorldReplicator;
 class AMythicPOIReplicator;
 class URewardManager;
 class UMythicHarvestWorldSubsystem;
-class UWorldTierAttributes;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FMythicOnLivingWorldProxiesChanged);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FMythicOnPOIsChanged);
@@ -29,7 +27,7 @@ namespace MythicSessionFixture { struct FNetworkFrame; }
 #endif
 
 UCLASS(Config = Game, Abstract, Blueprintable, BlueprintType)
-class MYTHIC_API AMythicGameState : public AGameStateBase, public IAbilitySystemInterface {
+class MYTHIC_API AMythicGameState : public AGameStateBase {
     GENERATED_BODY()
 
     friend class UMythicHarvestWorldSubsystem;
@@ -74,20 +72,15 @@ class MYTHIC_API AMythicGameState : public AGameStateBase, public IAbilitySystem
     void OnRep_ClockAnchor();
 
 protected:
-    /** GameState-owned replicated ASC for world-wide effects and cues; null is invalid after initialization. */
-    UPROPERTY(Replicated, VisibleAnywhere, Category = "Mythic")
-    TObjectPtr<UMythicAbilitySystemComponent> AbilitySystemComponent;
+    /** How each world tier changes enemies and rewards. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic | World Tier")
+    FMythicWorldTierCurves WorldTierCurves;
 
-    /** Authored world-tier initialization effect; an unset class disables tier attribute initialization. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic")
-    TSubclassOf<UGameplayEffect> WorldTierAttributesInitializationEffect;
+    FMythicWorldTierRates WorldTierRates;
 
-    /**
-     * Runtime handle for the authority-owned world-tier initialization effect; Blueprint may inspect it read-only,
-     * an invalid handle means no tier effect is active, and the value has no units.
-     */
-    UPROPERTY(BlueprintReadOnly)
-    FActiveGameplayEffectHandle ActiveWorldTierInitEffectHandle;
+    UFUNCTION()
+    void OnRep_WorldTier();
+
 public:
     /** Fires after a complete public world update arrives or the projection changes worlds. */
     UPROPERTY(BlueprintAssignable, Category = "Living World")
@@ -146,18 +139,11 @@ public:
     FCurveTableRowHandle MythicLootChanceCurveRowHandle;
 
     /**
-     * GameState-owned world attribute set; Blueprint may inspect its replicated/read-only values, null is invalid
-     * after component initialization, and individual attributes define their own units.
+     * The world tier a new world starts at, from 1 to Max World Tier. A higher tier uses later columns of World Tier
+     * Curves, so enemies and rewards both change. The server raises it as players advance.
      */
-    UPROPERTY(BlueprintReadOnly)
-    UWorldTierAttributes *WorldTierAttributes;
-
-    /**
-     * Current authority-owned world tier; Blueprint may inspect but not mutate it directly, values are clamped to
-     * [1, MaxWorldTier], and units are discrete progression tiers.
-     */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic")
-    uint8 WorldTier;
+    UPROPERTY(ReplicatedUsing = OnRep_WorldTier, EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic")
+    uint8 WorldTier = 1;
 
     /**
      * Authored upper bound for WorldTier; Blueprint may inspect it read-only, values below one are invalid content,
@@ -175,6 +161,9 @@ public:
 
     void SetWorldTier(uint8 NewWorldTier);
 
+    const FMythicWorldTierRates &GetWorldTierRates() const { return WorldTierRates; }
+    const FMythicWorldTierCurves &GetWorldTierCurves() const { return WorldTierCurves; }
+
     static uint8 ComputeAdvancedWorldTier(uint8 CurrentTier, uint8 MaxTier) {
         return FMath::Min<uint8>(static_cast<uint8>(CurrentTier + 1), MaxTier);
     }
@@ -182,8 +171,8 @@ public:
     static uint8 ComputeHighestTier(uint8 PrevHighest, uint8 NewTier) { return FMath::Max(PrevHighest, NewTier); }
 
     /**
-     * Advances the authority world tier once, clamped at MaxWorldTier, updates HighestWorldTier, and reapplies the
-     * tier attribute effect. Non-authority calls are rejected; the function has no return value or units.
+     * Advances the authority world tier once, clamped at MaxWorldTier, updates HighestWorldTier, and rereads the
+     * World Tier Curves. Non-authority calls are rejected; the function has no return value or units.
      */
     UFUNCTION(BlueprintCallable, Category = "Mythic")
     void AdvanceWorldTier();
@@ -204,14 +193,9 @@ public:
     virtual void AddPlayerState(APlayerState *PlayerState) override;
     virtual void RemovePlayerState(APlayerState *PlayerState) override;
 
-    virtual UAbilitySystemComponent *GetAbilitySystemComponent() const override;
-
-    /**
-     * Returns the GameState-owned ability system used for world-wide effects; Blueprint receives read-only access,
-     * null is invalid after component initialization, and the result has no units.
-     */
-    UFUNCTION(BlueprintCallable, Category = "Mythic")
-    UMythicAbilitySystemComponent *GetMythicAbilitySystemComponent() const { return AbilitySystemComponent; }
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;
+#endif
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 

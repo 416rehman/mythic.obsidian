@@ -5,7 +5,6 @@
 
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "Replication/MythicNpcReplication.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "CollisionQueryParams.h"
@@ -461,33 +460,20 @@ const TCHAR* MythicLivingWorldInspection::TopicName(EMythicInspectionTopic Topic
     return Names[static_cast<int32>(Topic)];
 }
 
-FMythicDebugEntity MythicLivingWorldInspection::FromActor(AActor* Actor, const FMassEntityManager& Mass) {
+FMythicDebugEntity MythicLivingWorldInspection::FromActor(AActor* Actor) {
     FMythicDebugEntity Result;
-    if (!IsValid(Actor)) {
-        return Result;
-    }
+    if (!IsValid(Actor)) return Result;
     Result.Actor = Actor;
     Result.Id = ReadId(*Actor);
-    if (const auto* Host = Cast<AMythicNpcHusk>(Actor)) Result.Mass = Host->GetMassSource();
-    const auto* Identity = Fragment<FMythicIdentityFragment>(Mass, Result.Mass);
-    if (!Identity || !Result.Id.IsValid() || Identity->GetEntityId() != Result.Id) {
-        Result.Mass.Reset();
-    }
     return Result;
 }
 
-FMythicDebugEntity MythicLivingWorldInspection::Resolve(const FMythicDebugEntity& Target, const FMassEntityManager& Mass,
-    const UMythicLivingWorldSubsystem& LW) {
+FMythicDebugEntity MythicLivingWorldInspection::Resolve(const FMythicDebugEntity& Target, const FMassEntityManager& Mass) {
     FMythicDebugEntity Result = Target;
     const auto* Identity = Fragment<FMythicIdentityFragment>(Mass, Target.Mass);
-    if (Identity && Identity->GetEntityId() == Target.Id) {
-        Result.Actor = LW.FindHusk(Target.Mass);
-    } else {
-        Result.Mass.Reset();
-        if (AActor* Actor = Target.Actor.Get(); Actor && ReadId(*Actor) != Target.Id) {
-            Result.Actor.Reset();
-        }
-    }
+    if (Identity && Identity->GetEntityId() == Target.Id) return Result;
+    Result.Mass.Reset();
+    if (AActor* Actor = Target.Actor.Get(); Actor && ReadId(*Actor) != Target.Id) Result.Actor.Reset();
     return Result;
 }
 

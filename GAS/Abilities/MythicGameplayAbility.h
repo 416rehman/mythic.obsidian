@@ -40,7 +40,6 @@ class MYTHIC_API UMythicGameplayAbility : public UGameplayAbility {
     GENERATED_BODY()
 
     mutable float StaminaPaid = 0.f;
-    mutable TOptional<bool> bHasGrantHooks;
     mutable FGameplayTagContainer CachedContextTags;
     mutable FGameplayAbilitySpecHandle CachedContextSpecHandle;
     mutable FObjectKey CachedContextSourceObject;
@@ -54,7 +53,6 @@ public:
     float ResolveRolledValue(const FGameplayTag &Parameter, float Fallback) const;
 
     UMythicGameplayAbility(const FObjectInitializer &ObjectInitializer = FObjectInitializer::Get());
-    bool CanRemainGrantedWhilePooled() const;
     void TryActivateAbilityOnSpawn(const FGameplayAbilityActorInfo *ActorInfo, const FGameplayAbilitySpec &Spec) const;
 
     virtual void OnAvatarSet(const FGameplayAbilityActorInfo *ActorInfo, const FGameplayAbilitySpec &Spec) override;

@@ -1,11 +1,12 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "Algo/Reverse.h"
 #include "GameplayEffectAggregator.h"
 #include "GameModes/MythicCheatManager.h"
+#include "GAS/Abilities/MythicAbilityActionTypes.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -24,21 +25,19 @@
 #include "MassAbilityLoadout.h"
 #include "MassAbilityReactionCheckpoint.h"
 #include "MassAbilitySet.h"
-#include "MassCommonFragments.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "GameModes/MythicTags_Session.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Tests/GAS/MythicAbilityStudyTimings.h"
-#include "Tests/GAS/MythicEffectStudy.h"
+#include "Tests/Combat/MythicSessionRulesTestGameState.h"
 #include "Tests/GAS/MythicPaymentStudy.h"
 #include "Tests/Itemization/MythicNpcEquipmentFixture.h"
-#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Player/MythicPlayerState.h"
 #include "UObject/StrongObjectPtr.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include <limits>
 
 namespace MythicEquipmentStudy {
@@ -171,20 +170,6 @@ bool Compare(const FMythicActionAffixSnapshot &Snapshot, TMap<FGameplayAttribute
 bool Stow(UMythicInventoryComponent &Inventory, UMythicItemInstance &Item) {
     const int32 Pack = FindSlot(Inventory, Item, EMythicInventorySlotDomain::Carried);
     return Pack != INDEX_NONE && Inventory.TryTransferToSlot(&Item, Pack);
-}
-
-int32 Listeners(UAbilitySystemComponent &ASC, const UTalentFragment *Source = nullptr) {
-    if (Source) return Source->CountListeners(ASC);
-    const auto *Husk = Cast<AMythicNpcHusk>(ASC.GetOwnerActor());
-    auto *Inventory = Husk ? Husk->GetEquipmentInventory() : nullptr;
-    if (!Inventory) return 0;
-    int32 Count = 0;
-    for (int32 Slot = 0; Slot < Inventory->GetNumSlots(); ++Slot) {
-        const auto *Item = Inventory->GetItem(Slot);
-        const auto *Talents = Item ? Item->GetFragment<UTalentFragment>() : nullptr;
-        if (Talents) Count += Talents->CountListeners(ASC);
-    }
-    return Count;
 }
 
 struct FExpectedTalent {
@@ -477,14 +462,13 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
     auto *Player = CreateWearer(Test, World);
     if (!Player) return;
     auto *Inventory = Player->GetEquipmentInventory();
-    auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto *PlayerAffixes = Player->GetAffixApplicationComponent();
+    auto *Buyer = CreateWearer(Test, World);
+    if (!Buyer) return;
+    auto *Other = Buyer->GetEquipmentInventory();
+    auto *BuyerAffixes = Buyer->GetAffixApplicationComponent();
     auto *Gear = CreateGift(Game, *Player->GetOwner(), RollSeed);
-    FGuard Guard;
-    auto *Other = Guard.Admit(*Living, FVector::ZeroVector);
-    if (!Test.TestNotNull(TEXT("Resident equipment"), Other)) return;
-    auto *NpcAffixes = Guard.Actor->FindComponentByClass<UMythicAffixApplicationComponent>();
-    if (!Test.TestTrue(TEXT("Rolled gear with a socketed gem and prior wear"), Gear && NpcAffixes)) return;
+    if (!Test.TestNotNull(TEXT("Rolled gear with a socketed gem and prior wear"), Gear)) return;
     const auto Id = Gear->GetItemInstanceGuid();
     const auto ItemRoll = Gear->GetFragment<UAffixesFragment>()->GetAffixSnapshots().Items[0].Affix.RollGuid;
     const auto GemRoll = Gear->GetFragment<USocketsFragment>()->GetSocketState(0)->SocketedAffixSnapshots[0].RollGuid;
@@ -496,9 +480,6 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
     const int32 From = FindSlot(*Inventory, *Gear, EMythicInventorySlotDomain::Equipment);
     const int32 To = FindSlot(*Other, *Gear, EMythicInventorySlotDomain::Equipment);
     if (!Test.TestTrue(TEXT("Both profiles accept the same gear"), From != INDEX_NONE && To != INDEX_NONE)) return;
-    if (auto *Worn = Other->GetItem(To)) {
-        if (!Test.TestTrue(TEXT("Stow the resident's previous item"), Stow(*Other, *Worn))) return;
-    }
     FMythicActionAffixSnapshot First, Second, Removed, Stowed;
     TMap<FGameplayAttribute, float> Initial, AfterTransfer, Replay;
     if (!Test.TestTrue(TEXT("Player equips both rolls through inventory"),
@@ -526,10 +507,10 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
         break;
     }
     if (!Test.TestTrue(TEXT("The transfer exercises a permanent bonus"), bCheckedBase)) return;
-    const int32 Active = Listeners(PlayerASC, Talents);
+    const int32 Active = Talents->CountListeners(PlayerASC);
     if (!Test.TestTrue(TEXT("The worn item grants passive listeners"), Active > 0)) return;
-    const FParticipant Human{1, uint32(Player->GetUniqueID())};
-    const auto Npc = MythicEffectStudy::Participant(Guard.Entity);
+    const FParticipant Seller{1, uint32(Player->GetUniqueID())};
+    const FParticipant Owner{2, uint32(Buyer->GetUniqueID())};
     FTalentTransfer Trial;
     FText Error;
     if (!Trial.Capture(*Gear, *Talents, PlayerASC, Error)) {
@@ -538,20 +519,17 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
     }
     if (!Test.TestEqual(TEXT("All worn talents were captured"), Trial.Expected.Num(), Active)) return;
     UMythicItemInstance *Transfer[] = {Gear};
-    if (!Test.TestTrue(TEXT("Transfer the physical item to the resident's pack"),
+    auto &BuyerASC = *Buyer->GetMythicAbilitySystemComponent();
+    if (!Test.TestTrue(TEXT("Transfer the physical item to the buyer's pack"),
         Other->TryInsertItemsIntoEmptyCarriedSlots(Transfer, true) && Gear->GetInventoryComponent() == Other)) return;
-    if (!Test.TestTrue(TEXT("The carried item responds for neither owner"),
-        !Gear->CanApplyWornEffects() && !Listeners(PlayerASC, Talents) && !Listeners(Guard.Actor->Abilities(), Talents))) return;
-    auto &ResidentASC = Guard.Actor->Abilities();
-    const int32 OtherListeners = Listeners(ResidentASC);
-    if (!Test.TestTrue(TEXT("Resident equips the transferred gear"), Other->TryTransferToSlot(Gear, To))) return;
-    const auto &Manager = World->GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
-    const auto Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Guard.Entity).GetEntityId().GetAuthorityGuid();
-    if (!Test.TestTrue(TEXT("Only the resident wears the original item"),
-        Gear->CanApplyWornEffects() && Gear->GetItemInstanceGuid() == Trial.Item && !Listeners(PlayerASC, Talents))) return;
-    if (!Test.TestEqual(TEXT("The resident gains the same listeners"), Listeners(ResidentASC, Talents), Active)) return;
-    if (!Test.TestTrue(TEXT("Resident captures both original rolls"),
-        NpcAffixes->CaptureActionAffixState(Second) && ContainsBoth(Second))) return;
+    if (!Test.TestTrue(TEXT("The carried item responds for neither owner"), !Gear->CanApplyWornEffects()
+        && !Talents->CountListeners(PlayerASC) && !Talents->CountListeners(BuyerASC))) return;
+    if (!Test.TestTrue(TEXT("The buyer equips the transferred gear"), Other->TryTransferToSlot(Gear, To))) return;
+    if (!Test.TestTrue(TEXT("Only the buyer wears the original item"), Gear->CanApplyWornEffects()
+        && Gear->GetItemInstanceGuid() == Trial.Item && !Talents->CountListeners(PlayerASC))) return;
+    if (!Test.TestEqual(TEXT("The buyer gains the same listeners"), Talents->CountListeners(BuyerASC), Active)) return;
+    if (!Test.TestTrue(TEXT("The buyer captures both original rolls"),
+        BuyerAffixes->CaptureActionAffixState(Second) && ContainsBoth(Second))) return;
     if (!Test.TestTrue(TEXT("New actions drop both of the previous owner's rolls"),
         PlayerAffixes->CaptureActionAffixState(Removed) && !Removed.Candidates.Contains(ItemRoll) && !Removed.Candidates.Contains(GemRoll))) return;
     Test.TestTrue(TEXT("the same player record releases the item and gem when ownership changes"),
@@ -559,50 +537,26 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
         && !Stats->Equipment->Conditional.Candidates.Contains(ItemRoll) && !Stats->Equipment->Conditional.Candidates.Contains(GemRoll));
     Test.TestTrue(TEXT("The first action retains its own bases and rolls"),
         Compare(First, Replay, &Test) && Replay.OrderIndependentCompareEqual(Initial));
-    if (!Test.TestTrue(TEXT("Resident agrees with native aggregation"), Compare(Second, AfterTransfer))) return;
-    if (!Test.TestTrue(TEXT("Worn talents can leave the borrowed ability actor"),
-            MythicTestIdentity::ReleaseEffectHost(*Living, Guard.Entity) && !Living->FindHusk(Guard.Entity))) return;
-    Guard.Actor = MythicTestIdentity::BorrowForEffect(*Living, Guard.Entity);
-    if (!Test.TestNotNull(TEXT("The same NPC returns"), Guard.Actor)) return;
-    Other = Guard.Actor->GetEquipmentInventory();
-    NpcAffixes = Guard.Actor->FindComponentByClass<UMythicAffixApplicationComponent>();
-    Gear = Other ? Other->GetItem(To) : nullptr;
-    if (!Test.TestTrue(TEXT("The same item returns in its equipment slot"),
-            Gear && Gear->GetItemInstanceGuid() == Trial.Item && Gear->CanApplyWornEffects())) return;
-    Talents = Gear->GetFragment<UTalentFragment>();
-    auto &Returned = Guard.Actor->Abilities();
-    if (!Test.TestTrue(TEXT("Each talent returns exactly once"),
-            Talents && Listeners(Returned, Talents) == Active && Listeners(Returned) == Active + OtherListeners)) return;
-    FMythicActionAffixSnapshot Restored;
-    if (!Test.TestTrue(TEXT("The item and gem keep both rolls"),
-            NpcAffixes && NpcAffixes->CaptureActionAffixState(Restored) && ContainsBoth(Restored)
-            && Compare(Restored, Replay) && Replay.OrderIndependentCompareEqual(AfterTransfer))) return;
+    if (!Test.TestTrue(TEXT("The buyer agrees with native aggregation"), Compare(Second, AfterTransfer))) return;
     if (!Test.TestTrue(TEXT("Stow the transferred gear"), Stow(*Other, *Gear))) return;
-    if (!Test.TestTrue(TEXT("Stowing the item removes both rolls from the resident"),
-        !Gear->CanApplyWornEffects() && NpcAffixes->CaptureActionAffixState(Stowed)
+    if (!Test.TestTrue(TEXT("Stowing the item removes both rolls from the buyer"),
+        !Gear->CanApplyWornEffects() && BuyerAffixes->CaptureActionAffixState(Stowed)
         && !Stowed.Candidates.Contains(ItemRoll) && !Stowed.Candidates.Contains(GemRoll))) return;
-    Test.TestEqual(TEXT("The resident loses the item's listeners"), Listeners(Returned, Talents), 0);
-    Test.TestEqual(TEXT("Unrelated talents keep listening"), Listeners(Returned), OtherListeners);
-    if (!Test.TestTrue(TEXT("Returning the actor leaves unrelated gear equipped"),
-        MythicTestIdentity::ReleaseEffectHost(*Living, Guard.Entity))) return;
-    const int32 Held = Living->NumActiveHusks();
-    if (!Trial.Record(Human, First, Removed) || !Trial.Record(Npc, Second, Stowed) || !Trial.Prepare(Error)) {
+    Test.TestEqual(TEXT("The buyer loses the item's listeners"), Talents->CountListeners(BuyerASC), 0);
+    if (!Trial.Record(Seller, First, Removed) || !Trial.Record(Owner, Second, Stowed) || !Trial.Prepare(Error)) {
         Test.AddError(FString::Printf(TEXT("Could not bind both wearers' stats and talent rolls. %s"), *Error.ToString()));
         return;
     }
-    if (!Test.TestTrue(TEXT("Compare both sets of stats and rolled talents without borrowing a component"),
-        Trial.Wear(Human, Npc) && Trial.Stow(Human, Npc) && Trial.Send(Npc, Human, false)
-        && Trial.Wear(Npc, Human) && Trial.Save(Npc, Identity, Error) && Trial.Send(Human, Npc, false)
-        && Trial.Stow(Npc, Human) && !Living->FindHusk(Guard.Entity) && Living->NumActiveHusks() == Held)) return;
-    if (!Test.TestTrue(TEXT("Replay the saved worn configuration after the real item was stowed and the component returned"),
-        Manager.IsEntityActive(Guard.Entity) && !Living->FindHusk(Guard.Entity)
-        && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Guard.Entity).GetEntityId().GetAuthorityGuid() == Identity
-        && Trial.Replay(Npc, Human, Error) && Trial.Replies == 3 * Active
-        && !Living->FindHusk(Guard.Entity) && Living->NumActiveHusks() == Held)) return;
-    Test.TestTrue(TEXT("No host is needed to finish the second action"),
+    if (!Test.TestTrue(TEXT("Compare both sets of stats and rolled talents without a component"),
+        Trial.Wear(Seller, Owner) && Trial.Stow(Seller, Owner) && Trial.Send(Owner, Seller, false)
+        && Trial.Wear(Owner, Seller) && Trial.Save(Owner, Buyer->GetPersistentEntityId().GetAuthorityGuid(), Error)
+        && Trial.Send(Seller, Owner, false) && Trial.Stow(Owner, Seller))) return;
+    if (!Test.TestTrue(TEXT("Replay the saved worn configuration after the real item was stowed"),
+        Trial.Replay(Owner, Seller, Error) && Trial.Replies == 3 * Active)) return;
+    Test.TestTrue(TEXT("The second action keeps its own rolls"),
         Compare(Second, Replay) && Replay.OrderIndependentCompareEqual(AfterTransfer));
-    Test.AddInfo(FString::Printf(TEXT("EquipmentStudy seed=%llu player=%d resident=%d values=%d/%d listeners=%d independent=%d replies=%d named=%d"),
-        RollSeed, First.Candidates.Num(), Second.Candidates.Num(), Initial.Num(), AfterTransfer.Num(), Active, OtherListeners, Trial.Replies, Trial.Magnitudes.Num()));
+    Test.AddInfo(FString::Printf(TEXT("EquipmentStudy seed=%llu seller=%d buyer=%d values=%d/%d listeners=%d replies=%d named=%d"),
+        RollSeed, First.Candidates.Num(), Second.Candidates.Num(), Initial.Num(), AfterTransfer.Num(), Active, Trial.Replies, Trial.Magnitudes.Num()));
 }
 
 void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
@@ -613,20 +567,24 @@ void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
     auto *Player = CreateWearer(Test, World);
     if (!Player) return;
     auto *Inventory = Player->GetEquipmentInventory();
-    auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto *Mode = IConsoleManager::Get().FindConsoleVariable(TEXT("Mythic.Abilities.Equipment"));
     const auto &Items = UMythicCombatSettings::Get().ImpactEquipment;
     if (!Test.TestTrue(TEXT("Configured equipment rules"), Mode && !Items.IsEmpty())) return;
     const int32 Previous = Mode->GetInt();
     ON_SCOPE_EXIT { Mode->SetWithCurrentPriority(Previous); };
-    auto *Avatar = World->SpawnActor<AMythicCharacter_Player>(FVector(12000., -18000., 500.), FRotator::ZeroRotator);
-    if (!Test.TestNotNull(TEXT("Player avatar"), Avatar)) return;
-    Player->GetPlayerController()->Possess(Avatar);
-    if (!Test.TestTrue(TEXT("Player owns this avatar"), Player->GetMythicAbilitySystemComponent()->GetAvatarActor() == Avatar)) return;
-
-    FGuard Guard;
-    auto *Other = Guard.Admit(*Living, Avatar->GetActorLocation() + Avatar->GetActorForwardVector() * 100.);
-    if (!Test.TestNotNull(TEXT("Resident inventory"), Other)) return;
+    auto *Opponent = CreateWearer(Test, World);
+    if (!Opponent || !Test.TestTrue(TEXT("Players may fight each other"),
+        MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 1))) return;
+    auto *Other = Opponent->GetEquipmentInventory();
+    const auto Embody = [&](AMythicPlayerState &Owner, const FVector &Location) {
+        auto *Body = World->SpawnActor<AMythicCharacter_Player>(Location, FRotator::ZeroRotator);
+        if (Body) Owner.GetPlayerController()->Possess(Body);
+        return Body && Owner.GetMythicAbilitySystemComponent()->GetAvatarActor() == Body ? Body : nullptr;
+    };
+    const FVector Arena(12000., -18000., 500.);
+    auto *Avatar = Embody(*Player, Arena);
+    auto *Target = Embody(*Opponent, Arena + FVector::ForwardVector * 100.);
+    if (!Test.TestTrue(TEXT("Both players own their bodies"), Avatar && Target)) return;
     FMythicCreateItemRequest Request;
     Request.OwningActor = Player->GetOwner();
     Request.ServerSeed = RollSeed;
@@ -635,16 +593,12 @@ void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
     if (!Test.TestTrue(TEXT("Create the configured item"), Made.IsSuccess())) return;
     auto *Gear = Made.Item.Get();
     auto &Human = *Player->GetMythicAbilitySystemComponent();
-    auto &Resident = Guard.Actor->Abilities();
-    const auto &Manager = World->GetSubsystemChecked<UMassEntitySubsystem>()->GetEntityManager();
-    const auto Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Guard.Entity).GetTransform();
+    auto &Rival = *Opponent->GetMythicAbilitySystemComponent();
+    const auto Pose = Target->GetActorTransform();
     const int32 First = FindSlot(*Inventory, *Gear, EMythicInventorySlotDomain::Equipment);
     const int32 Second = FindSlot(*Other, *Gear, EMythicInventorySlotDomain::Equipment);
     if (!Test.TestTrue(TEXT("Both can wield the item"), First != INDEX_NONE && Second != INDEX_NONE)) return;
-    if (auto *Old = Other->GetItem(Second)) {
-        if (!Test.TestTrue(TEXT("Put the previous weapon away"), Stow(*Other, *Old))) return;
-    }
-    for (auto *ASC : {&Human, &Resident}) {
+    for (auto *ASC : {&Human, &Rival}) {
         Defense::SeedShield(*ASC, 0.f);
         UMythicAttributeSet_Life::SeedHealth(*ASC, ASC->GetNumericAttribute(Life::GetMaxHealthAttribute()));
     }
@@ -699,45 +653,34 @@ void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
     const auto Natural = GAS_HIT_NATURALATTACK.GetTag();
     Mode->SetWithCurrentPriority(0);
     if (!Test.TestTrue(TEXT("Equip the player through inventory"), Inventory->TryTransferToSlot(Gear, First))) return;
-    const float Plain = Attack(TEXT("Disabled"), Human, Resident, Pose, Weapon, Rear, false);
+    const float Plain = Attack(TEXT("Disabled"), Human, Rival, Pose, Weapon, Rear, false);
     Mode->SetWithCurrentPriority(2);
-    const float Extra = Attack(TEXT("Player from behind"), Human, Resident, Pose, Weapon, Rear, true);
+    const float Extra = Attack(TEXT("Player from behind"), Human, Rival, Pose, Weapon, Rear, true);
     Test.TestTrue(TEXT("Critical increases the actual loss"), Extra > Plain);
-    Attack(TEXT("Player head on"), Human, Resident, Pose, Weapon, -Rear, false);
-    Attack(TEXT("Player at the side"), Human, Resident, Pose, Weapon, FVector::RightVector, false);
-    Attack(TEXT("Explicit veto"), Human, Resident, Pose, Weapon, Rear, false, true);
-    Attack(TEXT("Other attack"), Human, Resident, Pose, Natural, Rear, true);
-    Attack(TEXT("Skill"), Human, Resident, Pose, GAS_HIT_SKILL, Rear, true);
-    Attack(TEXT("Secondary effect"), Human, Resident, Pose, GAS_HIT_TALENT, Rear, false);
+    Attack(TEXT("Player head on"), Human, Rival, Pose, Weapon, -Rear, false);
+    Attack(TEXT("Player at the side"), Human, Rival, Pose, Weapon, FVector::RightVector, false);
+    Attack(TEXT("Explicit veto"), Human, Rival, Pose, Weapon, Rear, false, true);
+    Attack(TEXT("Other attack"), Human, Rival, Pose, Natural, Rear, true);
+    Attack(TEXT("Skill"), Human, Rival, Pose, GAS_HIT_SKILL, Rear, true);
+    Attack(TEXT("Secondary effect"), Human, Rival, Pose, GAS_HIT_TALENT, Rear, false);
     UMythicItemInstance *Transfer[] = {Gear};
-    if (!Test.TestTrue(TEXT("Transfer to the resident's pack"), Other->TryInsertItemsIntoEmptyCarriedSlots(Transfer, true))) return;
-    Attack(TEXT("Previous wearer"), Human, Resident, Pose, Weapon, Rear, false);
+    if (!Test.TestTrue(TEXT("Transfer to the opponent's pack"), Other->TryInsertItemsIntoEmptyCarriedSlots(Transfer, true))) return;
+    Attack(TEXT("Previous wearer"), Human, Rival, Pose, Weapon, Rear, false);
     const auto PlayerPose = Avatar->GetActorTransform();
-    const float Carried = Attack(TEXT("Carried"), Resident, Human, PlayerPose, Natural, Rear, false);
-    if (!Test.TestTrue(TEXT("Resident equips the same item"), Other->TryTransferToSlot(Gear, Second))) return;
-    const float Worn = Attack(TEXT("Resident from behind"), Resident, Human, PlayerPose, Natural, Rear, true);
-    Test.TestTrue(TEXT("Resident delivers more damage"), Worn > Carried);
-    Attack(TEXT("Resident head on"), Resident, Human, PlayerPose, Natural, -Rear, false);
-    Attack(TEXT("Resident weapon"), Resident, Human, PlayerPose, Weapon, Rear, true);
-    if (!Test.TestTrue(TEXT("Stow the resident's weapon"), Stow(*Other, *Gear))) return;
-    Attack(TEXT("Put away"), Resident, Human, PlayerPose, Natural, Rear, false);
-    if (!Test.TestTrue(TEXT("Equip before releasing the resident's inventory"),
+    const float Carried = Attack(TEXT("Carried"), Rival, Human, PlayerPose, Natural, Rear, false);
+    if (!Test.TestTrue(TEXT("The opponent equips the same item"), Other->TryTransferToSlot(Gear, Second))) return;
+    const float Worn = Attack(TEXT("Opponent from behind"), Rival, Human, PlayerPose, Natural, Rear, true);
+    Test.TestTrue(TEXT("The opponent delivers more damage"), Worn > Carried);
+    Attack(TEXT("Opponent head on"), Rival, Human, PlayerPose, Natural, -Rear, false);
+    Attack(TEXT("Opponent weapon"), Rival, Human, PlayerPose, Weapon, Rear, true);
+    if (!Test.TestTrue(TEXT("Stow the opponent's weapon"), Stow(*Other, *Gear))) return;
+    Attack(TEXT("Put away"), Rival, Human, PlayerPose, Natural, Rear, false);
+    if (!Test.TestTrue(TEXT("Equip before emptying the opponent's inventory"),
         Other->TryTransferToSlot(Gear, Second))) return;
-    Attack(TEXT("Re-equipped"), Resident, Human, PlayerPose, Natural, Rear, true);
-    if (!Test.TestTrue(TEXT("Reset the resident's inventory"), Other->TryResetSlots())) return;
-    Attack(TEXT("Inventory removed"), Resident, Human, PlayerPose, Natural, Rear, false);
-    if (!Test.TestTrue(TEXT("Release the resident after unequipping"),
-        MythicTestIdentity::ReleaseEffectHost(*Living, Guard.Entity) && !Living->FindHusk(Guard.Entity))) return;
-
-    FGuard Next;
-    auto *Pack = Next.Admit(*Living, Pose.GetLocation() + Avatar->GetActorForwardVector() * 100.);
-    if (!Test.TestTrue(TEXT("Reuse the component for a different resident"),
-        Pack && Next.Actor == Guard.Actor && Next.Entity != Guard.Entity)) return;
-    if (auto *Old = Pack->GetItem(Second)) {
-        if (!Test.TestTrue(TEXT("Stow the new resident's own weapon"), Stow(*Pack, *Old))) return;
-    }
-    Attack(TEXT("Next resident"), Next.Actor->Abilities(), Human, PlayerPose, Natural, Rear, false);
-    Test.AddInfo(FString::Printf(TEXT("EquippedImpacts item=%s strikes=%u player=%.3f/%.3f resident=%.3f/%.3f"),
+    Attack(TEXT("Re-equipped"), Rival, Human, PlayerPose, Natural, Rear, true);
+    if (!Test.TestTrue(TEXT("Reset the opponent's inventory"), Other->TryResetSlots())) return;
+    Attack(TEXT("Inventory removed"), Rival, Human, PlayerPose, Natural, Rear, false);
+    Test.AddInfo(FString::Printf(TEXT("EquippedImpacts item=%s strikes=%u player=%.3f/%.3f opponent=%.3f/%.3f"),
         *GetNameSafe(Request.ItemDefinition.Get()), Strikes, Plain, Extra, Carried, Worn));
 }
 }

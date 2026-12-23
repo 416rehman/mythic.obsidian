@@ -200,8 +200,7 @@ struct FImpactTrial {
         if (!Test.TestTrue(TEXT("Authored fixed execution"), Fixed && Fixed->Executions.ContainsByPredicate([](const auto &Rule) {
             return Rule.CalculationClass.Get() == UMythicFixedDamage::StaticClass();
         }))) return false;
-        const int32 Held = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Group.Fixture.World->GetNetMode());
-        if (!Group.Create(Cases.Num() + 1, Held)) return false;
+        if (!Group.Create(Cases.Num() + 1)) return false;
         auto *Clock = Group.Fixture.World->GetSubsystem<UMythicClockSubsystem>();
         if (!Clock) return false;
         Clock->SetPaused(true);

@@ -52,7 +52,7 @@ bool FMythicCompanionRoutesTest::RunTest(const FString &) {
             Origin + FVector((i + 1) * Spacing, 0., 0.));
         if (!Entity.IsSet()) return false;
         const auto Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
-        if (!TestTrue(TEXT("a visible NPC joins without a host"), !Living->FindHusk(Entity) && Parties->AddCompanion(Key, Id))) return false;
+        if (!TestTrue(TEXT("a visible NPC joins"), Parties->AddCompanion(Key, Id))) return false;
         TestFalse(TEXT("duplicate recruitment refused"), Parties->AddCompanion(Key, Id));
         Ids.Add(Id);
         Original.Add(Entity);

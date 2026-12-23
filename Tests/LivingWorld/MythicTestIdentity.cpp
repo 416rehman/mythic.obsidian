@@ -83,31 +83,5 @@ FMassEntityHandle SpawnThinkingGuard(UMythicLivingWorldSubsystem& Living, FMythi
     return Entity;
 }
 
-AMythicNpcHusk* SpawnCombatant(UMythicLivingWorldSubsystem& Living, FGameplayTag Role, FMythicFactionId Faction,
-                                TOptional<FVector> Position) {
-    const auto Entity = SpawnNpc(Living, Role, Faction, Position);
-    if (!Entity.IsSet()) return nullptr;
-    const auto& Manager = Living.GetWorld()->GetSubsystemChecked<UMassEntitySubsystem>()->GetEntityManager();
-    return Living.ClaimHit(Entity, Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId());
-}
-
-AMythicNpcHusk* BorrowForEffect(UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity) {
-    auto& World = *Living.GetWorld();
-    auto& Manager = World.GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
-    if (!Manager.IsEntityActive(Entity)) return nullptr;
-    const auto Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
-    const auto Now = UMythicClockSubsystem::Now(World);
-    if (!Living.RequestHusk(Entity, Id, Now)) return nullptr;
-    Living.ServiceHusks(Manager, Now);
-    return Living.FindHusk(Entity);
-}
-
-bool ReleaseEffectHost(UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity) {
-    auto& World = *Living.GetWorld();
-    auto& Manager = World.GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
-    Living.CancelHuskRequest(Entity);
-    Living.ServiceHusks(Manager, UMythicClockSubsystem::Now(World));
-    return !Living.HasHuskDemand(Entity);
-}
 }
 #endif

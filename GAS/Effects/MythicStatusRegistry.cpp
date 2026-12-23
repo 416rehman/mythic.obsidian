@@ -34,7 +34,6 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicDamageApplication.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "MassEntitySubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -623,8 +622,7 @@ float UMythicStatusRegistry::ResolveStackedControlMagnitude(
                         GetDefault<UMythicCombatSettings>()->MaxControlReduction);
 }
 
-UAbilitySystemComponent *UMythicStatusRegistry::ResolveStatusEffectSourceASC(AActor *Instigator, UAbilitySystemComponent *TargetASC) {
-    if (!Instigator && TargetASC && TargetASC->GetWorld()) Instigator = TargetASC->GetWorld()->GetGameState();
+UAbilitySystemComponent *UMythicStatusRegistry::ResolveStatusEffectSourceASC(AActor *Instigator) {
     return Instigator ? UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Instigator) : nullptr;
 }
 
@@ -748,19 +746,13 @@ bool UMythicStatusRegistry::ApplyWorldExposure(const FMythicCombatQueryHit &Targ
         const UMythicStatusEffectDefinition *Definition, AActor &Causer, float Severity, float Duration) {
     auto *World = Causer.GetWorld();
     if (!World || !Causer.HasAuthority() || !Definition || !Definition->bWorldExposure) return false;
-    AActor *Actor = Target.Actor.Get();
     if (Target.Kind == EMythicCombatQueryHitKind::MassEntity) {
         auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
         auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
-        if (!Living || !Mass) return false;
-        auto *Body = Living->FindHusk(Target.MassEntity);
-        if (!Body) {
-            return Living->MassCombat().ApplyExposure(Mass->GetMutableEntityManager(),
-                {Target.MassEntity, Target.EntityId}, *Definition, Severity, Duration);
-        }
-        if (Body->GetEntityId() != Target.EntityId) return false;
-        Actor = Body;
+        return Living && Mass && Living->MassCombat().ApplyExposure(Mass->GetMutableEntityManager(),
+            {Target.MassEntity, Target.EntityId}, *Definition, Severity, Duration);
     }
+    AActor *Actor = Target.Actor.Get();
     auto *ASC = Actor ? UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Actor) : nullptr;
     return ASC && ApplyWorldExposure(*ASC, Definition, Causer, Severity, Duration);
 }
@@ -856,11 +848,10 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     }
     auto *TargetWorld = TargetASC->GetWorld();
     if (StatusSourceActor && (!StatusSourceActor->HasAuthority() || StatusSourceActor->GetWorld() != TargetWorld)) return false;
-    auto *SourceASC = MassSource ? nullptr : ResolveStatusEffectSourceASC(StatusSourceActor, TargetASC);
+    auto *SourceASC = MassSource ? nullptr : ResolveStatusEffectSourceASC(StatusSourceActor);
     AActor *ContextInstigator = StatusSourceActor;
     if (!StatusSourceActor && !MassSource) {
-        ContextInstigator = SourceASC ? SourceASC->GetOwnerActor() : nullptr;
-        if (!ContextInstigator && TargetWorld) ContextInstigator = TargetWorld->GetGameState();
+        ContextInstigator = TargetWorld ? TargetWorld->GetGameState() : nullptr;
         if (!ContextInstigator) return false;
     }
     AActor *ContextCauser = Causer ? Causer : Instigator;
@@ -893,10 +884,8 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     Mythic->SetInstigatorAbilitySystemComponentForStacking(SourceASC);
     Context.AddSourceObject(Definition);
 
-    const FGameplayEffectSpecHandle Spec = SourceASC
-        ? SourceASC->MakeOutgoingSpec(Definition->EffectToApply, bExposure ? ExposureLevel : 1.f, Context)
-        : FGameplayEffectSpecHandle(new FGameplayEffectSpec(Definition->EffectToApply.GetDefaultObject(), Context, 1.f));
-    if (!Spec.IsValid()) return false;
+    const FGameplayEffectSpecHandle Spec(new FGameplayEffectSpec(Definition->EffectToApply.GetDefaultObject(), Context,
+        bExposure ? ExposureLevel : 1.f));
     if (MassSource) Spec.Data->CapturedSourceTags.GetActorTags() = MassSource->Tags;
 
     const UGameplayEffect *EffectCDO = Spec.Data->Def.Get();

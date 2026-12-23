@@ -2,7 +2,6 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GameFramework/WorldSettings.h"
@@ -26,6 +25,9 @@
 #include "Misc/AutomationTest.h"
 
 namespace MythicEffectStudy {
+// Larger than any one fight, so a cost paid per recipient shows in the timings.
+inline constexpr int32 DefaultRecipients = 401;
+
 inline void UseStudyClock(UWorld& World, float MaxStep) {
     World.SetShouldTick(false);
     World.GetWorldSettings()->MaxUndilatedFrameTime = MaxStep;
@@ -92,9 +94,6 @@ struct FCohort : FMassSubjects {
         return true;
     }
 
-    bool HoldOthers(int32 First) const;
-    bool ReleaseOthers(int32 First) const;
-
     bool Start() {
         auto* World = Fixture.World;
         if (!World || !World->SetGameMode(FURL())) return false;
@@ -106,7 +105,7 @@ struct FCohort : FMassSubjects {
         return true;
     }
 
-    bool Create(int32 Count, int32 Held, bool bSameKind = false, float Clearance = 0.f, TArray<FPlacement>* SaveSites = nullptr) {
+    bool Create(int32 Count, bool bSameKind = false, TArray<FPlacement>* SaveSites = nullptr) {
         if (!Start()) return false;
         const auto* Clock = SaveSites ? Fixture.World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
         if (SaveSites && !Clock) return false;
@@ -126,21 +125,16 @@ struct FCohort : FMassSubjects {
         Radius = Spacing * Width;
         TArray<FMythicNpcSpawn> Population;
         TArray<MythicNpcSpawner::FAgentSite> Sites;
-        const int32 Total = Count + Held;
-        Population.Reserve(Total);
-        Sites.Reserve(Total);
-        if (SaveSites) SaveSites->Reset(Total);
-        for (int32 Index = 0; Index < Total; ++Index) {
+        Population.Reserve(Count);
+        Sites.Reserve(Count);
+        if (SaveSites) SaveSites->Reset(Count);
+        for (int32 Index = 0; Index < Count; ++Index) {
             const auto& Kind = *Kinds[bSameKind ? 0 : Index % Kinds.Num()];
             FMythicNpcSpawnRequest Request;
             Request.Purpose = EMythicNpcPurpose::Ecology;
             Request.Seed = Index + 1;
             Request.Kind = Kind.KindTag;
             Request.Location = FVector(Index % Width - Offset, Index / Width - Offset, 0.) * Spacing;
-            if (Index >= Count) {
-                const int32 Other = Index - Count;
-                Request.Location = FVector(Other % Width, Other / Width, 0.) * Spacing + FVector::ForwardVector * (Radius * 2. + Clearance);
-            }
             Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
             if (Kind.Habitat == EMythicNpcHabitat::Domestic) Request.LivestockRadius = UMythicPopulationSettings::Get().PenRadius;
             auto& Spawn = Population.AddDefaulted_GetRef();
@@ -158,9 +152,6 @@ struct FCohort : FMassSubjects {
         Subjects.Reserve(Count);
         for (int32 Index = 0; Index < Count; ++Index) {
             Subjects.Add({Sites[Index].Entity, Population[Index].Identity.GetEntityId(), float(Index + 1)});
-        }
-        for (int32 Index = Count; Index < Total; ++Index) {
-            if (!Living->ClaimHit(Sites[Index].Entity, Population[Index].Identity.GetEntityId())) return false;
         }
         Ledger.SetNum(Count);
         return true;
@@ -181,22 +172,6 @@ struct FCohort : FMassSubjects {
             }
         }
         return true;
-    }
-
-    bool Pin(FAutomationTestBase& Test, int32 Slots) {
-        const int32 Held = Living->NumActiveHusks();
-        const int32 Available = Slots - Held;
-        const double Start = FPlatformTime::Seconds();
-        int32 Served = 0;
-        for (const auto& Subject : Subjects) {
-            const auto* Lease = Living->ClaimHit(Subject.Entity, Subject.Id);
-            if (Lease && Lease->GetEntityId() == Subject.Id) ++Served;
-        }
-        Test.AddInfo(FString::Printf(TEXT("EffectStudy control=simultaneous_contacts held=%d available=%d requested=%d served=%d blocked=%d elapsed_ms=%.4f"),
-            Held, Available, Subjects.Num(), Served, Subjects.Num() - Served, (FPlatformTime::Seconds() - Start) * 1000.));
-        return Test.TestEqual(TEXT("Same frame claims use available slots"), Served, FMath::Min(Subjects.Num(), Available))
-            && Test.TestEqual(TEXT("Pinned identities still hold their slots"), Living->NumActiveHusks(), Held + Served)
-            && CheckRecipients(Test);
     }
 
     void Provision(const FGameplayAttribute& Attribute) {

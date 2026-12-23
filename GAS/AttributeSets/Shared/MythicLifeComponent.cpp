@@ -45,7 +45,6 @@
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "Net/UnrealNetwork.h"
-#include "World/Death/MythicCorpse.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -97,8 +96,6 @@ UMythicLifeComponent::UMythicLifeComponent(const FObjectInitializer &ObjectIniti
 
     AbilitySystemComponent = nullptr;
     LifeSet = nullptr;
-
-    CorpseClass = AMythicCorpse::StaticClass();
 }
 
 void UMythicLifeComponent::OnUnregister() {
@@ -300,30 +297,12 @@ bool UMythicLifeComponent::IsOwnerRevivablePlayer() const {
     return OwnerPawn && OwnerPawn->IsPlayerControlled();
 }
 
-void UMythicLifeComponent::BindEntityIdentity(const FMythicEntityId &InEntityId, FMassEntityHandle InMassEntity,
-                                              bool bInRevivable, bool bInPracticeTarget) {
+void UMythicLifeComponent::BindEntityIdentity(const FMythicEntityId &InEntityId, FMassEntityHandle InMassEntity) {
     BoundEntityId = InEntityId;
-    bPracticeTarget = bInPracticeTarget;
     if (InMassEntity.IsSet()) {
         BoundMassEntity = InMassEntity;
     }
-    LifeState.bRevivable = bInRevivable || IsOwnerRevivablePlayer();
-    SyncLifeState();
-}
-
-void UMythicLifeComponent::ClearEntityBinding() {
-    check(!IsInitialized());
-    BoundEntityId.Reset();
-    BoundMassEntity = {};
-    Meters = {};
-    bPracticeTarget = false;
-    LifeState = {};
-    DownedKillerActor = nullptr;
-    ResetKillContextCapture();
-}
-
-void UMythicLifeComponent::SetRevivable(bool bInRevivable) {
-    LifeState.bRevivable = bInRevivable || IsOwnerRevivablePlayer();
+    LifeState.bRevivable = IsOwnerRevivablePlayer();
     SyncLifeState();
 }
 
@@ -805,11 +784,11 @@ void UMythicLifeComponent::RestoreAfterDeath() {
     SyncLifeState();
 }
 
-AActor *UMythicLifeComponent::ResolveFallSource() const {
+FMythicEntityId UMythicLifeComponent::ResolveFallSource() const {
     auto *Victim = GetOwner();
-    if (!LastStrike.Incident.IsValid() || !Victim || !Victim->GetWorld()) return nullptr;
+    if (!LastStrike.Incident.IsValid() || !Victim || !Victim->GetWorld()) return {};
     auto *Actions = Victim->GetWorld()->GetSubsystem<UMythicActionEventSubsystem>();
-    return Actions ? Actions->GetCombatIncidents().FallSource(*Victim, LastStrike) : nullptr;
+    return Actions ? Actions->GetCombatIncidents().FallSource(*Victim, LastStrike) : FMythicEntityId{};
 }
 
 void UMythicLifeComponent::RememberGround(const FVector &Location) {
@@ -856,15 +835,9 @@ void UMythicLifeComponent::ResetLethalCause() {
     LethalCauseTags.Reset();
     bLethalCritical = false;
     LethalOverkillFraction = 0.0f;
-    LethalBodyImpact = {};
 }
 
-namespace {
-constexpr float LethalHitContactToleranceCm = 25.f;
-}
-
-void UMythicLifeComponent::CaptureLethalKillContext(const FMythicDamageInput *Input, float DamageMagnitude, float OldValue,
-    bool bCanTransferImpact) {
+void UMythicLifeComponent::CaptureLethalKillContext(const FMythicDamageInput *Input, float DamageMagnitude, float OldValue) {
     ResetLethalCause();
     if (!Input) return;
     const auto &ContextHandle = Input->Context;
@@ -873,7 +846,7 @@ void UMythicLifeComponent::CaptureLethalKillContext(const FMythicDamageInput *In
         const auto &Paid = MythicCtx->ResolvedDamage;
         LethalOrigin = Paid.Origin;
         LethalStatus = Paid.Status;
-        if (Paid.bPeriodic || MythicCtx->MassSource) LethalSource = MythicCtx->StatusSource;
+        LethalSource = MythicCtx->StatusSource;
         bLethalCritical = !Paid.bPeriodic && MythicCtx->IsCriticalHit();
         const auto *Status = MythicCtx->GetStatusDefinition();
         const auto State = Status && Status->StatusType == LethalStatus ? Status->GrantedStateTag : FGameplayTag{};
@@ -882,55 +855,6 @@ void UMythicLifeComponent::CaptureLethalKillContext(const FMythicDamageInput *In
     }
     const float MaxHealth = FMath::Max(1.0f, GetMaxHealth());
     LethalOverkillFraction = FMath::Max(0.0f, (DamageMagnitude - FMath::Max(0.0f, OldValue)) / MaxHealth);
-
-    const AActor *Victim = GetOwner();
-    if (!bCanTransferImpact || !Victim || !AbilitySystemComponent || UMythicCombatRelationshipLibrary::IsPlayerPawn(Victim)
-        || Input->Period > 0.f
-        || (MythicCtx && MythicCtx->DamageOrigin == GAS_HIT_PERIODIC)) {
-        return;
-    }
-    const UAbilitySystemComponent *SourceASC = ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
-    const AActor *Attacker = SourceASC ? SourceASC->GetAvatarActor() : ContextHandle.GetOriginalInstigator();
-    const AActor *Causer = ContextHandle.GetEffectCauser();
-    const AActor *Source = Causer && Causer != Victim && Causer->GetWorld() == Victim->GetWorld() && !Causer->IsA<AController>()
-        ? Causer : Attacker;
-    FVector Center = FVector::ZeroVector;
-    FMythicLifeRules::ResolveEntityLocation(Victim->GetWorld(), GetMassEntity(), Victim, Center);
-    FVector SourceLocation = FVector::ZeroVector;
-    if (Source && Source != Victim && Source->GetWorld() == Victim->GetWorld()
-        && FMythicLifeRules::ResolveEntityLocation(Source->GetWorld(), FMythicLifeRules::ResolveMassEntity(Source->GetWorld(), Source),
-                                                   Source, SourceLocation)) {
-        LethalBodyImpact.Direction = (Center - SourceLocation).GetSafeNormal();
-        if (!LethalBodyImpact.Direction.ContainsNaN() && !LethalBodyImpact.Direction.IsNearlyZero()) {
-            LethalBodyImpact.Source = EMythicCorpseImpactSource::AttackerBearing;
-        }
-    }
-    if (const FHitResult *Hit = ContextHandle.GetHitResult(); Hit && Hit->GetActor() == Victim && Hit->GetComponent()
-        && !Hit->ImpactPoint.ContainsNaN()) {
-        const UCapsuleComponent *Capsule = Victim->FindComponentByClass<UCapsuleComponent>();
-        if (Capsule) {
-            const float Radius = Capsule->GetScaledCapsuleRadius();
-            const float HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
-            const FVector Offset = Hit->ImpactPoint - Center;
-            if (Offset.Size2D() <= Radius + LethalHitContactToleranceCm && FMath::Abs(Offset.Z) <= HalfHeight + LethalHitContactToleranceCm) {
-                LethalBodyImpact.Contact.X = FVector::DotProduct(Offset, Victim->GetActorRightVector()) / FMath::Max(1.f, Radius);
-                LethalBodyImpact.Contact.Y = Offset.Z / FMath::Max(1.f, HalfHeight);
-                if (LethalBodyImpact.Source != EMythicCorpseImpactSource::None) {
-                    LethalBodyImpact.Source = EMythicCorpseImpactSource::HitContact;
-                }
-            }
-        }
-        const FVector Travel = (Hit->TraceEnd - Hit->TraceStart).GetSafeNormal();
-        if (!Travel.ContainsNaN() && !Travel.IsNearlyZero()) {
-            LethalBodyImpact.Direction = Travel;
-            LethalBodyImpact.Source = EMythicCorpseImpactSource::HitContact;
-        }
-    }
-    LethalBodyImpact.DamageFraction = FMath::Max(0.f, DamageMagnitude / MaxHealth);
-    LethalBodyImpact.bCritical = bLethalCritical;
-    if (const UAttackFragment *Attack = Cast<UAttackFragment>(ContextHandle.GetSourceObject())) {
-        LethalBodyImpact.WeaponImpactScale = Attack->GetDeathImpactScale();
-    }
 }
 
 void UMythicLifeComponent::BindMovementTags(bool bBind) {

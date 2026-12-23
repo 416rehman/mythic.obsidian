@@ -1,194 +1,137 @@
-#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
+
 #if WITH_DEV_AUTOMATION_TESTS
-#include "Tests/Combat/MythicAbilityWindowTestFixture.h"
-#include "Tests/Itemization/MythicTestItemCatalog.h"
-#include "Tests/Progression/MythicAbilityWorldFixture.h"
-#include "Engine/Engine.h"
+#include "AI/Party/PartySubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "EngineUtils.h"
-#include "MassEntitySubsystem.h"
-#include "MassEntityManager.h"
-#include "AI/NPCs/MythicNpcHusk.h"
-#include "Mass/MythicNpcAgent.h"
-#include "Replication/MythicNpcReplication.h"
-#include "AI/Party/PartySubsystem.h"
+#include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/LivingWorldReplication.h"
-#include "World/Entity/MythicEntityPresentationRegistry.h"
-#include "Player/MythicFactionStandingComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "UObject/ObjectKey.h"
+#include "Mass/MythicNpcAgent.h"
+#include "MassEntityManager.h"
 #include "Misc/ScopeExit.h"
+#include "Player/MythicFactionStandingComponent.h"
+#include "Replication/MythicNpcReplication.h"
+#include "Settings/MythicCombatSettings.h"
+#include "Tests/Combat/MythicAbilityWindowTestFixture.h"
+#include "Tests/Combat/MythicMassHit.h"
+#include "Tests/Combat/MythicNpcTestWorld.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
+#include "World/Entity/MythicEntityPresentationRegistry.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityMassRecipientRecycleTest,"Mythic.Combat.Abilities.MassRecipientRecycle",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
-bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
-    const int32 OriginalContexts = GEngine->GetWorldContexts().Num();
-    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
-    Game->InitializeStandalone();
-    UWorld* World = Game->GetWorld();
-    bool bQueued = false;
-    ON_SCOPE_EXIT { if (!bQueued) DestroyOwnedAbilityTestWorld(Game.Get()); };
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityMassRecipientRecycleTest, "Mythic.Combat.Abilities.MassRecipientRecycle",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-    // A dedicated process reports server mode even for a world without a net driver.
-    const ENetMode ExpectedMode = IsRunningDedicatedServer() ? NM_DedicatedServer : NM_Standalone;
-    if (!TestTrue(TEXT("fixture owns a separate authoritative game world"),
-            World && World->WorldType == EWorldType::Game && World->GetGameInstance() == Game.Get()
-            && !World->GetNetDriver() && World->GetNetMode() == ExpectedMode
-            && GEngine->GetWorldContexts().Num() == OriginalContexts + 1)) return false;
-    const TActorIterator<AMythicLivingWorldReplicator> EarlyReplicator(World);
-    if (!TestFalse(TEXT("the temporary world has no LivingWorld replicator"), static_cast<bool>(EarlyReplicator))) return false;
-    if (!TestTrue(TEXT("the gameplay world establishes authority"),World->SetGameMode(FURL()))) return false;
-    World->InitializeActorsForPlay(FURL());
-    int32 Replicators = 0;
-    for (TActorIterator<AMythicLivingWorldReplicator> It(World); It; ++It) {
-        if (!TestTrue(TEXT("the replicator has a dynamic network identity"),
-            !It->bNetLoadOnClient && !It->IsNetStartupActor() && !It->IsNameStableForNetworking())) return false;
-        ++Replicators;
-    }
-    if (!TestEqual(TEXT("one LivingWorld replicator belongs to the authoritative world"),Replicators,1)) return false;
-    auto Verify = [this, Game, World] {
-        auto* LWS=World->GetSubsystem<UMythicLivingWorldSubsystem>();
-        auto* Mass=World->GetSubsystem<UMassEntitySubsystem>();
-        auto* PresentationRegistry=World->GetSubsystem<UMythicEntityPresentationRegistry>();
-        auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
-        if (!TestTrue(TEXT("authority registries exist"), LWS && Mass && Views && PresentationRegistry && LWS->GetFactionDatabase())) return false;
-        const auto Faction = MythicTestIdentity::CivicFaction(*LWS);
-        if (!TestTrue(TEXT("the world has a civic faction"), Faction.IsValid())) return false;
-        auto* Player=World->SpawnActor<AMythicPlayerState>(); InitializeAbilityTestPlayer(Player); auto* Avatar=InitializeAbilityTestAvatar(Player);
-        if (!TestNotNull(TEXT("production player avatar initializes"),Avatar)) return false;
+bool FAbilityMassRecipientRecycleTest::RunTest(const FString &) {
+    return RunNpcTest(*this, [this](FAutomationTestBase &, FMythicNpcTestWorld &Fixture) {
+        auto &World = *Fixture.World;
+        auto &Living = *Fixture.Living;
+        auto &Manager = *Fixture.Manager;
+        auto *Presentation = World.GetSubsystem<UMythicEntityPresentationRegistry>();
+        auto *Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+        auto *Parties = World.GetSubsystem<UMythicPartySubsystem>();
+        const auto Faction = MythicTestIdentity::CivicFaction(Living);
+        if (!TestTrue(TEXT("the authority has people, parties and a civic faction"),
+            Presentation && Views && Parties && Faction.IsValid())) return false;
+        auto *Player = World.SpawnActor<AMythicPlayerState>();
+        InitializeAbilityTestPlayer(Player);
+        auto *Avatar = InitializeAbilityTestAvatar(Player);
+        if (!TestNotNull(TEXT("the player has a body"), Avatar)) return false;
         Player->GetFactionStanding()->SetStanding(Faction, Player->GetFactionStanding()->GetHostileThreshold());
-        auto* ASC=Player->GetMythicAbilitySystemComponent(); auto* Skills=Player->GetSkillComponent();
-        if (!FillAbilityTestStamina(*ASC, 100.f)) return false;
-        auto* A=MakeAbilityWindowTestDefinition(Game.Get(),FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.CinderLash")));
-        auto* B=MakeAbilityWindowTestDefinition(Game.Get(),FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.ObsidianMaw")));
-        RegisterAbilityTestDefinition(Skills,A,true,false); RegisterAbilityTestDefinition(Skills,B,true,false); Skills->GrantSlot();
-        Skills->ServerEquipSkill(0,A); Skills->ServerEquipSkill(1,B);
-    auto *WindowA = Skills->GetWindow(0);
-    auto *WindowB = Skills->GetWindow(1);
-    if (!TestTrue(TEXT("both skills are equipped"), WindowA && WindowB)) return false;
-        if (!TestTrue(TEXT("both probes are production windows"),WindowA && WindowB)) return false;
-        auto& Manager=Mass->GetMutableEntityManager();
+        if (!FillAbilityTestStamina(*Player->GetMythicAbilitySystemComponent(), 100.f)) return false;
+        auto *Skills = Player->GetSkillComponent();
+        UMythicSkillDefinition *Definitions[] = {
+            MakeAbilityWindowTestDefinition(Fixture.Game.Get(), FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.CinderLash"))),
+            MakeAbilityWindowTestDefinition(Fixture.Game.Get(), FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.ObsidianMaw")))};
+        Skills->GrantSlot();
+        for (int32 Slot = 0; Slot < UE_ARRAY_COUNT(Definitions); ++Slot) {
+            RegisterAbilityTestDefinition(Skills, Definitions[Slot], true, false);
+            Skills->ServerEquipSkill(Slot, Definitions[Slot]);
+        }
+        auto *Earlier = Skills->GetWindow(0);
+        auto *Later = Skills->GetWindow(1);
+        if (!TestTrue(TEXT("both skills are equipped"), Earlier && Later)) return false;
+        ON_SCOPE_EXIT {
+            for (auto *Window : {Earlier, Later}) {
+                if (Window->IsWindowAuthority()) Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
+            }
+        };
+
         const auto Spawn = [&] {
-            return MythicTestIdentity::SpawnNpc(*LWS, MythicTestIdentity::GuardRole(), Faction,
+            const auto Entity = MythicTestIdentity::SpawnNpc(Living, MythicTestIdentity::GuardRole(), Faction,
                 Avatar->GetActorLocation() + Avatar->GetActorForwardVector() * 400.);
+            Fixture.Entities.Add(Entity);
+            return Entity;
         };
-        const auto Retire = [&](FMassEntityHandle Entity) {
-            if (!Manager.IsEntityActive(Entity)) return;
-            MythicTestIdentity::ReleaseEffectHost(*LWS, Entity);
-            MythicNpcSpawner::ReleaseAgents(Manager, MakeArrayView(&Entity, 1));
-            Manager.DestroyEntity(Entity);
-            if (LWS->HasHuskDemand(Entity)) MythicTestIdentity::ReleaseEffectHost(*LWS, Entity);
+        const auto Recipient = [&](FMassEntityHandle Entity) {
+            FMythicAbilityRecipient Result;
+            Result.Entity = Entity;
+            Result.Id = MythicMassHit::Subject(Living, Entity).Id;
+            return Result;
         };
-        const auto CheckBinding = [&](FMassEntityHandle Entity, const AMythicNpcHusk* Host) {
-            const auto* View = Views->Find(Entity);
-            FMythicEntityId Id;
-            return View && Host && Host->GetMassSource() == Entity && Host->GetActivation()
-                && Views->Resolve(View->Frame.Instance) == Entity && PresentationRegistry->ResolveAuthorityEntity(View->Frame.Instance, Id)
-                && Host->GetEntityId() == Id && LWS->FindHusk(Entity) == Host;
+        const auto IsPublished = [&](FMassEntityHandle Entity, const FMythicEntityId &Id) {
+            const auto *View = Views->Find(Entity);
+            FMythicEntityId Resolved;
+            return View && Views->Resolve(View->Frame.Instance) == Entity
+                && Presentation->ResolveAuthorityEntity(View->Frame.Instance, Resolved) && Resolved == Id;
         };
-        FMassEntityHandle EA, EB;
-        const auto CleanupEntities=[&]() {
-            if (WindowA->IsWindowAuthority()) WindowA->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
-            if (WindowB->IsWindowAuthority()) WindowB->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
-            Retire(EA);
-            Retire(EB);
-        };
-        bool bCleaned=false; ON_SCOPE_EXIT { if (!bCleaned) CleanupEntities(); };
-        if (!TestTrue(TEXT("first action activates through real GAS"), Skills->PressSkill(0) && WindowA->IsWindowAuthority())) return false;
-        EA = Spawn();
-        auto* OriginalActor = MythicTestIdentity::BorrowForEffect(*LWS, EA);
-        if (!TestTrue(TEXT("the guard was placed in Mass"), Manager.IsEntityActive(EA))
-            || !TestNotNull(TEXT("the guard can borrow a test actor"), OriginalActor)
-            || !TestTrue(TEXT("the first host matches the published Mass identity"), CheckBinding(EA, OriginalActor))) return false;
-        const FObjectKey OriginalKey(OriginalActor);
-        const auto OldIdentity = OriginalActor->GetEntityId();
-        const auto OldInstance = Views->Find(EA)->Frame.Instance;
-        const auto OldActivation = OriginalActor->GetActivation();
-        if (!TestTrue(TEXT("retain the first recipient"), WindowA->TryVisitAbilityTarget(TEXT("RecycleProbe"), OriginalActor, 1))) return false;
-        const FGuid H1=WindowA->BeginAbilityAction(TEXT("Probe")); if (!TestTrue(TEXT("first unspent action exists"),H1.IsValid())) return false;
-        const FGuid ActivationA=WindowA->GetWindowActivationId();
-        auto *Parties = World->GetSubsystem<UMythicPartySubsystem>();
-        if (!TestNotNull(TEXT("the authority party registry exists"), Parties)) return false;
+        if (!TestTrue(TEXT("the first skill is cast"), Skills->PressSkill(0) && Earlier->IsWindowAuthority())) return false;
+        const auto First = Recipient(Spawn());
+        if (!TestTrue(TEXT("clients can see the first guard"), IsPublished(First.Entity, First.Id))) return false;
+        const auto Instance = Views->Find(First.Entity)->Frame.Instance;
+        const FGuid Unspent = Earlier->BeginAbilityAction(TEXT("Probe"));
+        const FGuid Activation = Earlier->GetWindowActivationId();
+        if (!TestTrue(TEXT("the first skill holds an unspent hit"), Unspent.IsValid())) return false;
+
+        const auto Attacker = UMythicCombatRelationshipLibrary::ResolveEntityId(Avatar);
         TOptional<FMythicHarmScope> Harm;
-        Harm.Emplace(*WindowA, Avatar);
-        TestTrue(TEXT("an independent NPC can be hit"), FMythicHarmScope::Admit(*WindowA, Avatar, OriginalActor));
-        TestTrue(TEXT("a second check for this host reuses the decision"),
-            FMythicHarmScope::Admit(*WindowA, Avatar, OriginalActor) && Harm->ResolutionCount == 1 && Harm->ReuseCount == 1);
-        TestTrue(TEXT("the real Mass identity joins the party"), Parties->AddCompanion(Player->GetCanonicalPlayerKey(), OldIdentity));
-        TestFalse(TEXT("recruitment invalidates the previous verdict"), FMythicHarmScope::Admit(*WindowA, Avatar, OriginalActor));
-        TestTrue(TEXT("the companion departs through the owner index"), Parties->RemoveCompanionFromAnyParty(OldIdentity));
-        TestTrue(TEXT("departure restores ordinary harm"), FMythicHarmScope::Admit(*WindowA, Avatar, OriginalActor));
-        const int32 BeforeReuse = Harm->ResolutionCount;
-        if (!TestTrue(TEXT("the host returns to the pool"), MythicTestIdentity::ReleaseEffectHost(*LWS, EA))) return false;
-        TestTrue(TEXT("the parked host has no life or identity binding"),
-            !LWS->FindHusk(EA) && !OriginalActor->GetMassSource().IsSet() && !OriginalActor->GetEntityId().IsValid() && !OriginalActor->GetActivation());
-        TestTrue(TEXT("the visible person outlives the host lease"), Views->Resolve(OldInstance) == EA);
-        Retire(EA);
+        Harm.Emplace(*Earlier, Avatar);
+        const auto CanHarm = [&](const FMythicEntityId &Target) { return FMythicHarmScope::Admit(*Earlier, &World, Attacker, Target); };
+        TestTrue(TEXT("an independent NPC can be hit"), CanHarm(First.Id));
+        TestTrue(TEXT("a second check reuses the decision"), CanHarm(First.Id) && Harm->ResolutionCount == 1 && Harm->ReuseCount == 1);
+        TestTrue(TEXT("the guard joins the party"), Parties->AddCompanion(Player->GetCanonicalPlayerKey(), First.Id));
+        TestFalse(TEXT("recruitment invalidates the previous verdict"), CanHarm(First.Id));
+        TestTrue(TEXT("the companion leaves the party"), Parties->RemoveCompanionFromAnyParty(First.Id));
+        TestTrue(TEXT("departure restores ordinary harm"), CanHarm(First.Id));
+        const int32 Decided = Harm->ResolutionCount;
+
+        MythicNpcSpawner::ReleaseAgents(Manager, MakeArrayView(&First.Entity, 1));
+        Manager.DestroyEntity(First.Entity);
         FMythicEntityId Resolved;
-        TestFalse(TEXT("the retired incarnation leaves the authority registry"), PresentationRegistry->ResolveAuthorityEntity(OldInstance, Resolved));
-        TestFalse(TEXT("the retired incarnation leaves the view index"), Views->Resolve(OldInstance).IsSet());
-        EB = Spawn();
-        auto* Reused = MythicTestIdentity::BorrowForEffect(*LWS, EB);
-        if (!TestTrue(TEXT("the second host matches its new Mass identity"), CheckBinding(EB, Reused))) return false;
-        if (!TestTrue(TEXT("the exact same host now serves a different person"), Reused == OriginalActor && FObjectKey(Reused) == OriginalKey
-            && Reused->GetActivation() != OldActivation && Reused->GetEntityId() != OldIdentity && EA != EB)) return false;
-        const auto NewInstance = Views->Find(EB)->Frame.Instance;
-        TestTrue(TEXT("a new recipient gets a fresh incarnation"), NewInstance != OldInstance);
-        TestNull(TEXT("the new person has no previous party binding"), Parties->FindLeaderKey(Reused->GetEntityId()));
-        TestTrue(TEXT("the new person receives a fresh verdict"), FMythicHarmScope::Admit(*WindowA, Avatar, Reused));
-        TestEqual(TEXT("body reuse costs one required re-resolution"), Harm->ResolutionCount, BeforeReuse + 1);
+        TestFalse(TEXT("nobody can look up the guard who left"),
+            Presentation->ResolveAuthorityEntity(Instance, Resolved) || Views->Resolve(Instance).IsSet());
+        const auto Second = Recipient(Spawn());
+        if (!TestTrue(TEXT("clients can see the second guard"), IsPublished(Second.Entity, Second.Id))) return false;
+        TestTrue(TEXT("a different person stands in the same place"), Second.Id != First.Id && Second.Entity != First.Entity
+            && Views->Find(Second.Entity)->Frame.Instance != Instance);
+        TestNull(TEXT("the second guard has no party"), Parties->FindLeaderKey(Second.Id));
+        TestTrue(TEXT("the second guard receives a fresh verdict"), CanHarm(Second.Id) && Harm->ResolutionCount == Decided + 1);
         Harm.Reset();
-        if (!TestTrue(TEXT("fresh action activates with its own cooldown identity"), Skills->PressSkill(1) && WindowB->IsWindowAuthority())) return false;
-        const FGuid H2=WindowB->BeginAbilityAction(TEXT("Probe")); if (!TestTrue(TEXT("fresh unspent action exists"),H2.IsValid())) return false;
-        const auto OldGroup = WindowA->ActionGroups.FindRef(H1);
-        if (!TestTrue(TEXT("the original activation and action are still live and unspent"),
-            WindowA->IsWindowAuthority() && WindowA->GetWindowActivationId() == ActivationA && OldGroup
-            && OldGroup->Activation == ActivationA
-            && OldGroup->ClaimedTargets.Num() == 1 && OldGroup->ClaimedTargets[0].IsEmpty())) return false;
-        const auto Group = WindowB->ActionGroups.FindRef(H2);
-        if (!TestTrue(TEXT("An offensive group can hit Mass before any actor needs an effect"),
-            Group && Group->Damage.Effect && !Group->ActorApplication.IsValid())) return false;
-        TestTrue(TEXT("a fresh action passes the other target gates"), WindowB->IsValidAbilityTarget(Reused, false, true));
-        auto* TargetASC=Reused->GetAbilitySystemComponent();
-        // This fixture destroys its world before an async impact cue can finish loading.
-        TargetASC->bSuppressGameplayCues = true;
-        TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(),0);
-        const auto Health=[&]() { return TargetASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(); };
-        const auto Shield=[&]() { return TargetASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(); };
-        const float HealthBefore = Health(), ShieldBefore = Shield();
-        const auto Stale = WindowA->ApplyAbilityAction(Reused, H1);
-        TestTrue(TEXT("a stale action cannot damage the second recipient"),
-            !Stale.bAccepted && Stale.HealthLost == 0 && Stale.ShieldAbsorbed == 0 && Health() == HealthBefore && Shield() == ShieldBefore);
-        const auto Fresh = WindowB->ApplyAbilityAction(Reused, H2);
-        TestTrue(TEXT("Only the accepted actor contact needs an application effect"),
-            !OldGroup->ActorApplication.IsValid() && Group->ActorApplication.IsValid()
-            && *Group->ActorApplication.Data->CapturedSourceTags.GetAggregatedTags() == *Group->Damage.Tags.GetAggregatedTags());
-        TestTrue(TEXT("a fresh activation settles damage on the second NPC"),
-            Fresh.bAccepted && Fresh.HealthLost + Fresh.ShieldAbsorbed > 0 && Health() > 0
-            && FMath::IsNearlyEqual(HealthBefore - Health(), Fresh.HealthLost)
-            && FMath::IsNearlyEqual(ShieldBefore - Shield(), Fresh.ShieldAbsorbed));
-        CleanupEntities(); bCleaned=true;
-        TestFalse(TEXT("both Mass rows have retired"), Manager.IsEntityValid(EA) || Manager.IsEntityValid(EB));
-        TestFalse(TEXT("no active leases remain"), LWS->FindHusk(EA) || LWS->FindHusk(EB));
-        TestFalse(TEXT("both incarnations have retired"), Views->Resolve(OldInstance).IsSet() || Views->Resolve(NewInstance).IsSet());
-        TestFalse(TEXT("both activations ended"), WindowA->IsActive() || WindowB->IsActive());
-        return true;
-    };
-    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Game, World, OriginalContexts,
-            Verify = MoveTemp(Verify), Equipment = FMythicTestItemCatalog()] {
-        if (!Equipment.RunWhenReady(*this, *Game, [&] {
-            TestTrue(TEXT("the reused actor responds only to a fresh action"), Verify());
-        })) return false;
-        DestroyOwnedAbilityTestWorld(Game.Get());
-        TestNull(TEXT("the temporary world is gone"), GEngine->GetWorldContextFromWorld(World));
-        TestEqual(TEXT("world contexts restored"), GEngine->GetWorldContexts().Num(), OriginalContexts);
-        return true;
-    }));
-    bQueued = true;
-    return true;
+
+        if (!TestTrue(TEXT("the second skill is cast"), Skills->PressSkill(1) && Later->IsWindowAuthority())) return false;
+        const FGuid Fresh = Later->BeginAbilityAction(TEXT("Probe"));
+        const auto Held = Earlier->ActionGroups.FindRef(Unspent);
+        if (!TestTrue(TEXT("the first skill's hit is still live and unspent"), Earlier->IsWindowAuthority()
+            && Earlier->GetWindowActivationId() == Activation && Held && Held->Activation == Activation
+            && Held->ClaimedTargets.Num() == 1 && Held->ClaimedTargets[0].IsEmpty())) return false;
+        TestTrue(TEXT("the second guard is a valid target"), Later->IsValidRecipient(Second, false, true));
+
+        TGuardValue<float> NoDodge(GetMutableDefault<UMythicCombatSettings>()->MaxDodgeChance, 0.f);
+        const auto Before = Fixture.Read(Second.Entity);
+        const auto Missed = Earlier->ApplyActionToRecipient(First, Unspent);
+        TestTrue(TEXT("a hit held for the first guard cannot reach the second"), !Missed.bAccepted
+            && Missed.HealthLost == 0.f && Missed.ShieldAbsorbed == 0.f && Held->ClaimedTargets[0].IsEmpty()
+            && Fixture.Read(Second.Entity).Health.Value == Before.Health.Value);
+        const auto Hit = Later->ApplyActionToRecipient(Second, Fresh);
+        const auto After = Fixture.Read(Second.Entity);
+        TestTrue(TEXT("the second skill damages the second guard"), Hit.bAccepted && Hit.HealthLost + Hit.ShieldAbsorbed > 0.f
+            && After.Health.Value > 0.f);
+        TestEqual(TEXT("an unhurt guard loses the reported health"), After.MaxHealth - After.Health.Value, Hit.HealthLost, .01f);
+        TestEqual(TEXT("the guard loses the reported shield"), Before.Shield.Value - After.Shield.Value, Hit.ShieldAbsorbed, .01f);
+        const auto Repeated = Later->ApplyActionToRecipient(Second, Fresh);
+        return TestTrue(TEXT("one hit cannot reach the same guard twice"), !Repeated.bAccepted
+            && Fixture.Read(Second.Entity).Health.Value == After.Health.Value);
+    });
 }
 #endif

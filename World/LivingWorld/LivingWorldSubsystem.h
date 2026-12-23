@@ -27,13 +27,8 @@ enum class EMythicEntityRetirementResult : uint8 {
     Retired,
 };
 
-#if WITH_DEV_AUTOMATION_TESTS
-enum class EMythicHuskDemand : uint8 { Hit, Effect };
-#endif
-
 class FMythicVitalSchedule;
 namespace MythicMassCombat { class FCombat; }
-class AMythicNpcHusk;
 struct FMassEntityManager;
 class AMythicPlayerState;
 struct FMassEntityView;
@@ -134,7 +129,6 @@ public:
     const UMythicNpcKindDefinition* FindKind(FMythicKindId Id) const { return Kinds->Find(Id); }
     const MythicNpcSpawner::FRoleCatalog& GetRoleCatalog() const { return MythicNpcSpawner::GetRoles(); }
     const FMythicKindRelations &GetKindRelations() const { return Kinds->KindRelations; }
-    bool RecordPredation(AMythicNpcHusk& Predator, const FMythicEntityId& Expected, FGameplayTag Prey);
     bool ReadNpcNeeds(FMassEntityHandle Entity, const FMythicEntityId &Expected, float &Hunger, float &Thirst) const;
     bool CanRespond(const FMassEntityView& View, const FMythicEntityId& Expected, double Now) const;
     bool ReadNpcNeeds(const FMassEntityView &View, const FMythicEntityId &Expected, double Now, float &Hunger, float &Thirst) const;
@@ -158,25 +152,6 @@ public:
     void CancelNpcAttack(FMassEntityHandle Entity);
     bool HasCombatAction(FMassEntityHandle Entity) const;
 
-    AMythicNpcHusk *FindHusk(FMassEntityHandle Entity) const {
-#if WITH_DEV_AUTOMATION_TESTS
-        if (const auto *Lease = ActiveHusks.Find(Entity)) return Lease->Body.Get();
-#endif
-        return nullptr;
-    }
-#if WITH_DEV_AUTOMATION_TESTS
-    AMythicNpcHusk *ClaimHit(FMassEntityHandle Entity, const FMythicEntityId &Expected);
-    bool RequestHusk(FMassEntityHandle Entity, const FMythicEntityId &Expected, double Until);
-    void CancelHuskRequest(FMassEntityHandle Entity) {
-        if (auto *Lease = ActiveHusks.Find(Entity)) Lease->Until = -1.;
-    }
-    void ServiceHusks(FMassEntityManager &Manager, double Now);
-    bool HasHuskDemand(FMassEntityHandle Entity) const { return ActiveHusks.Contains(Entity); }
-    int32 NumActiveHusks() const { return ActiveHusks.Num(); }
-    int32 NumHusks() const { return ActiveHusks.Num() + IdleHusks.Num(); }
-    void RefreshCombatScaling();
-#endif
-
     bool SubmitWorldEvent(FMythicWorldEvent &Event, float *OutWitnessRadius = nullptr, const FMythicDeathImpact *Death = nullptr,
                           const FMythicWitnessClaim *Claim = nullptr);
 
@@ -195,9 +170,7 @@ public:
     void EnqueuePlayerResourceDelta(FMythicFactionId FactionId, EMythicResourceType Axis, float Delta);
 
     bool RegisterResident(const FMythicEntityId &EntityId, FMythicResidentRecord Resident);
-    bool SettleNpcPossessions(FMythicEntityId Id, FGuid Incident, FVector Location,
-                              UMythicInventoryComponent *Source, AMythicCorpse *Body);
-    bool ReleaseNpcPossessions(FMythicEntityId Id, UMythicInventoryComponent &Source);
+    bool SettleNpcPossessions(FMythicEntityId Id, FGuid Incident, FVector Location, AMythicCorpse *Body);
     bool TransferNpcPossessionsToCorpse(AMythicCorpse &Body);
     bool CollectNpcPossession(AMythicWorldItem &Drop, UMythicInventoryComponent &Destination);
     void RetryNpcPossessions();
@@ -260,9 +233,8 @@ private:
     friend struct FMythicWorldClockFixture;
     friend class FMythicPatrolAuthorizationClockTest;
     friend class FMythicSameKindContactTest;
-    friend class FMythicCombatTagDeadlineTest;
     friend class FMythicPlayerDeathClosesTest;
-    friend class FMythicEntityLifeKeyedTest;
+    friend struct FMythicNpcTestWorld;
     friend struct FMythicWeatherFixture;
     friend struct FMythicDeathFixture;
 #endif
@@ -302,7 +274,6 @@ private:
     bool CompleteEntityIdentityRestoreBarrier();
 
     bool LoadSpawnCatalog();
-    bool RetireNpcPossessions(const FMythicEntityId &Id, UMythicInventoryComponent &Source);
 
     void OnSimCommitted(bool bSimulated, uint64 Run);
 
@@ -329,35 +300,6 @@ private:
     void ResolveBodyPulse(FMassEntityManager &Manager, const UE::MassAbilities::FDue &Due, double Now);
     bool FreeBodyStatusSpill(FMassEntityHandle Entity, int32 Slot);
 
-#if WITH_DEV_AUTOMATION_TESTS
-    struct FHuskRequest {
-        FMythicEntityId Expected;
-        double DistanceSquared = 0.;
-        FMassViewerHandle Viewer;
-        EMythicHuskDemand Priority = EMythicHuskDemand::Effect;
-    };
-    struct FHuskLease {
-        TWeakObjectPtr<AMythicNpcHusk> Body;
-        double Until = 0.;
-        double DistanceSquared = 0.;
-        FMassViewerHandle Viewer;
-        uint64 HitFrame = 0;
-    };
-    TMap<FMassEntityHandle, FHuskLease> ActiveHusks;
-    TMap<FMassViewerHandle, int32> ViewerHusks;
-    TArray<TWeakObjectPtr<AMythicNpcHusk>> IdleHusks;
-    TArray<FMassEntityHandle> RetiringHusks;
-    TArray<FMassEntityHandle> MotionHusks;
-    double LastHuskMotion = -1.;
-    bool bChangingHusks = false;
-    bool CompleteConditionTransfer(FMassEntityHandle Entity, const FMythicEntityId &Id);
-    void ResetHusks();
-    AMythicNpcHusk *TakeHusk(const UMythicNpcKindDefinition &Profile, bool bUnarmed);
-    AMythicNpcHusk *AdmitHusk(FMassEntityHandle Entity, const FHuskRequest &Request);
-    void UnchargeHusk(FMassViewerHandle Viewer);
-    bool MakeHuskRoom(const FHuskRequest &Request);
-    bool ReleaseHusk(FMassEntityHandle Entity, bool bDiscard = false);
-#endif
     bool IsRestorableSubject(const FMythicEntityId &Subject) const;
     bool GatherConditions(FMythicConditionCheckpoint &Out, FString &Failure) const;
     void StoreBodyCondition(FMassEntityHandle Entity, FMythicConditionFragment &Row, FMythicCondition &&Saved, bool bLive = false);

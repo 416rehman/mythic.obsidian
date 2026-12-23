@@ -168,13 +168,12 @@ struct FNative {
 bool Compare(FAutomationTestBase &Test, FCohort &Group, const UMythicItemizationDataRegistrySubsystem &Registry) {
     const auto &Settings = UMythicCombatSettings::Get();
     const float Fraction = Settings.DefaultHealthCostFraction;
-    const int32 Held = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Group.Fixture.World->GetNetMode());
-    int32 Count = Held + 1;
+    int32 Count = DefaultRecipients;
     int32 Repeats = 3;
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRecipients="), Count);
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRepeats="), Repeats);
     if (Count < 1 || Count > MAX_int32 / Width || Repeats < 1 || !(Fraction > 0.f)
-        || !Group.Create(Count, Held) || !Group.Pin(Test, Held)) return false;
+        || !Group.Create(Count) || !Group.CheckRecipients(Test)) return false;
     auto *Clock = Group.Fixture.World->GetSubsystem<UMythicClockSubsystem>();
     if (!Clock) return false;
     Clock->SetPaused(true);
@@ -236,7 +235,7 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group, const UMythicItemization
                 const auto &Account = Accounts[I];
                 const float Left = bNative ? Player.Owners[I]->GetSet<UMythicAttributeSet_Defense>()->GetShield()
                     : Batch.Rows(I).Values[Shield].Current;
-                if (!Group.Matches(I) || Group.Living->FindHusk(Group.Subjects[I].Entity)
+                if (!Group.Matches(I)
                     || Results[I] != Account.Expected || Left != Account.Max) {
                     Test.AddError(FString::Printf(TEXT("Health cost mismatch. Native %d pass %d subject %d, expected %.6f/%.6f, got %.6f/%.6f, shield %.6f"),
                         bNative, Pass, I, Account.Expected.Remaining[0], Account.Expected.Remaining[1],
@@ -251,10 +250,10 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group, const UMythicItemization
     }
     NativeTimes.Report(Test, TEXT("HealthPaymentPlayer"), Count);
     ActionTimes.Report(Test, TEXT("HealthPaymentActions"), Count);
-    Test.AddInfo(FString::Printf(TEXT("HealthCostStudy subjects=%d held=%d paid=%lld rejected=%lld commit_refusals=%lld work_bytes=%llu rows_bytes=%llu"),
-        Count, Held, Paid, Unaffordable, RefusedAtCommit, Bytes, Batch.Values.GetAllocatedSize() + Batch.Inputs.GetAllocatedSize() + Batch.Grants.GetAllocatedSize()));
+    Test.AddInfo(FString::Printf(TEXT("HealthCostStudy subjects=%d paid=%lld rejected=%lld commit_refusals=%lld work_bytes=%llu rows_bytes=%llu"),
+        Count, Paid, Unaffordable, RefusedAtCommit, Bytes, Batch.Values.GetAllocatedSize() + Batch.Inputs.GetAllocatedSize() + Batch.Grants.GetAllocatedSize()));
     if (Count >= 3 && Fraction * Attempts < 1.f && (!Paid || !Unaffordable || !RefusedAtCommit)) return false;
-    return Group.Living->NumActiveHusks() == Held && Paid + Unaffordable + RefusedAtCommit == int64(Count) * Attempts * Repeats;
+    return Paid + Unaffordable + RefusedAtCommit == int64(Count) * Attempts * Repeats;
 }
 }
 

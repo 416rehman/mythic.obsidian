@@ -1,7 +1,6 @@
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 
 #include "AbilitySystemGlobals.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PrimitiveComponent.h"
@@ -413,8 +412,8 @@ void CombineHitData(FMythicCombatQueryHit &Existing, const FMythicCombatQueryHit
     }
     if (!Existing.Actor.IsValid() && Candidate.Actor.IsValid()) {
         Existing.Actor = Candidate.Actor;
-        // A pawn and its spatial record are one target. Only a borrowed NPC actor can change owners between hits.
-        if (Existing.Kind == EMythicCombatQueryHitKind::MassEntity && !Candidate.Actor->IsA<AMythicNpcHusk>()) {
+        // A pawn and its spatial record are one target.
+        if (Existing.Kind == EMythicCombatQueryHitKind::MassEntity) {
             Existing.Kind = EMythicCombatQueryHitKind::Actor;
         }
     }
@@ -1498,16 +1497,6 @@ FMythicCombatCapsule FMythicCombatCapsule::ResolveForMassEntity(const FMassEntit
 
 void FMythicWeaponHitSample::OrderAndCapHits(TArray<FMythicCombatQueryHit>& Hits, const FVector& Origin, int32 Limit) {
     FinalizeOutHits<IsNearerImpact>(Origin, Limit, Hits);
-}
-
-AActor *FMythicCombatQueryHit::ResolveActor(const UWorld &World) {
-    auto *Current = Actor.Get();
-    if (!MassEntity.IsSet() || (Current && !Current->IsA<AMythicNpcHusk>())) return Current;
-    const auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
-    auto *Body = Living && EntityId.IsValid() ? Living->FindHusk(MassEntity) : nullptr;
-    if (Body && (Body->GetEntityId() != EntityId || Body->Health().IsDead())) Body = nullptr;
-    Actor = Body;
-    return Body;
 }
 
 FHitResult FMythicCombatQueryHit::ToHitResult(const FVector &Origin) const {

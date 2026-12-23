@@ -27,9 +27,6 @@ inline bool InitializeLandingWorld(UWorld *World) {
         if (!State) return false;
         World->SetGameState(State);
     }
-    auto *ASC = State->GetAbilitySystemComponent();
-    if (!ASC) return false;
-    ASC->InitAbilityActorInfo(State, nullptr);
     return true;
 }
 

@@ -46,10 +46,10 @@ public:
         EMythicActionCategory Category, AActor *Source);
     FIncidentOutcome CloseDeath(const FMythicEntityId &Source, const FMassVictim &Victim);
     FHitRollKey Reserve(AActor *Source, AActor &Target, const FMythicEntityId &SourceId = {});
-    void Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll, float HealthLost, bool bLethal,
+    void Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll, float HealthLost,
                 FStrikeReceipt *Strike = nullptr, EMythicActionCategory ActionCategory = EMythicActionCategory::Melee,
                 const FMythicEntityId &SourceId = {});
-    AActor *FallSource(AActor &Victim, const FStrikeReceipt &Strike) const;
+    FMythicEntityId FallSource(AActor &Victim, const FStrikeReceipt &Strike) const;
     static AActor *ResolveSource(const UWorld &World, const FMythicEntityId &Id);
     FIncidentOutcome CloseDeath(AActor *Killer, AActor &Victim, const FMythicEntityId &SourceId);
     bool IsActive(const FGuid& Incident) const { return Active.Contains(Incident); }
@@ -108,7 +108,7 @@ private:
     FIncidentOutcome CloseDeath(const FKey &Key, const FParticipant &Dead);
     void RecordImpact(FGuid Id, const FMythicEntityId &Victim, FMythicFactionId Faction, AActor *Source,
         float HealthLost, EMythicActionCategory Category, FStrikeReceipt *Strike);
-    void ReviewAssault(FGuid Id, AActor *Source, AActor *Victim, FGameplayTag Role, bool bHuntable, bool bLethal);
+    void ReviewAssault(FGuid Id, AActor *Source, FGameplayTag Role, bool bHuntable, bool bLethal);
     void Bind(UWorld &World);
     FGuid Touch(const FKey &Key, double Now);
     void Settle(FGuid Id);

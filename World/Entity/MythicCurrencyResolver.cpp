@@ -1,6 +1,5 @@
 #include "World/Entity/MythicCurrencyResolver.h"
 
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
@@ -108,7 +107,6 @@ FMythicEntityId ResolveEntityId(const AActor *Actor) {
             }
         }
     }
-    if (const auto *Npc = Cast<AMythicNpcHusk>(Actor)) return Npc->GetEntityId();
     if (const UMythicEntityPresentationComponent *Presentation = Actor->FindComponentByClass<UMythicEntityPresentationComponent>()) {
         const FMythicEntityId AuthorityId = Presentation->GetAuthorityEntityId();
         if (AuthorityId.IsValid()) {
@@ -205,11 +203,6 @@ FMythicFactionId ResolveActorFaction(const AActor *Actor, const UMythicFactionDa
     }
 
     const UWorld *World = Actor->GetWorld();
-    if (const auto *Husk = Cast<AMythicNpcHusk>(Actor); World && Husk) {
-        const auto Id = Husk->GetEntityId();
-        return ReadNpcFaction(*World, Id, MatchNpc(*World, Husk->GetMassSource(), Id));
-    }
-
     if (const AMythicVendor *Vendor = Cast<AMythicVendor>(Actor)) {
         if (Vendor->GetVendorFaction().IsValid()) {
             return Vendor->GetVendorFaction();

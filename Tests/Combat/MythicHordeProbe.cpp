@@ -2,7 +2,6 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "AbilitySystemComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
@@ -30,7 +29,6 @@
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicDecisionSettings.h"
 #include "Settings/MythicIdentitySettings.h"
-#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -208,9 +206,9 @@ bool FMythicHordeProbe::Spawn(UWorld& World, TConstArrayView<APlayerController*>
 }
 
 namespace {
-bool SustainParticipant(UMythicLifeComponent& Life, int32& Heals, float Threshold = 0.5f) {
+bool SustainParticipant(UMythicLifeComponent& Life, int32& Heals) {
     if (Life.IsDead() || Life.IsDowned()) return false;
-    if (Life.GetHealthNormalized() < Threshold) {
+    if (Life.GetHealthNormalized() < .5f) {
         Life.ServerSetHealthFraction(1.f);
         ++Heals;
     }
@@ -225,22 +223,6 @@ void FMythicHordeProbe::WarmUp(const AMythicCharacter& Player) {
 bool FMythicHordeProbe::FGroup::KeepAlive() {
     auto* Life = Player.IsValid() ? UMythicLifeComponent::FindHealthComponent(Player.Get()) : nullptr;
     return Life && SustainParticipant(*Life, Heals);
-}
-
-void FMythicHordeProbe::RefillInjured() {
-    // A hit lease may expire before the next benchmark sample.
-    if (Injured.IsEmpty()) return;
-    const auto* Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(Game.Get());
-    for (const auto Entity : Injured) {
-        auto* Body = Living ? Living->FindHusk(Entity) : nullptr;
-        if (!Body) continue;
-        for (auto& Group : Groups) {
-            if (!Group.Attackers.Contains(Entity)) continue;
-            SustainParticipant(Body->Health(), Group.AttackerHeals, 1.f);
-            break;
-        }
-    }
-    Injured.Reset();
 }
 
 void FMythicHordeProbe::RenewOrders(double Now) {
@@ -263,10 +245,7 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
     auto& Living = *World.GetSubsystem<UMythicLivingWorldSubsystem>();
     auto& Manager = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
     const auto& Slots = World.GetSubsystem<UMythicCognitiveBrainSubsystem>()->GetEngagements();
-    const auto& Pool = UMythicPopulationSettings::Get().HuskPool;
     const double Now = UMythicClockSubsystem::Now(World);
-    const auto* Cadence = GetDefault<UMythicClockSettings>()->NpcCombatCadence();
-    if (!Cadence) return false;
     RenewOrders(Now);
     const int32 FullBodies = MythicTestIdentity::CountNpcPawns(World);
     bool bReady = true;
@@ -276,10 +255,8 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
         auto* Presentation = Pawn ? Pawn->FindComponentByClass<UMythicEntityPresentationComponent>() : nullptr;
         const FMythicStrikeTarget Opponent(Presentation
             ? FMythicEntityInstanceHandle(Presentation->GetPresentationInstance(), Presentation) : FMythicEntityInstanceHandle());
-        int32 MassStrikes = 0;
-        int32 Engaged = 0, Moving = 0, Leases = 0, Held = 0, Striking = 0;
+        int32 Engaged = 0, Moving = 0, Held = 0, Striking = 0;
         int32 Close = 0, Waiting = 0, Missing = 0, Dead = 0;
-        int32 Demand = 0, Served = 0, Overdue = 0;
         for (const auto Entity : Group.Attackers) {
             if (!Manager.IsEntityActive(Entity)) {
                 ++Missing;
@@ -299,23 +276,9 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
             if (bReserved) ++Held;
             const auto& Location = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation();
             if (Pawn && FVector::DistSquaredXY(Location, Pawn->GetActorLocation()) <= FMath::Square(Fight->Reach)) ++Close;
-            const bool bMass = Living.MassCombat().IsStriking(Entity, Identity.GetEntityId(), Opponent);
-            if (bMass) ++MassStrikes;
-            const auto* Body = Living.FindHusk(Entity);
-            // A lease can linger after an attack. Only a current reservation is waiting for a turn.
-            const bool bRequested = bReserved && Living.HasHuskDemand(Entity);
-            if (bRequested) ++Demand;
-            if (bRequested && !Body) {
-                const double Deadline = Group.PendingUntil.FindOrAdd(Entity, Now + Cadence->IntervalSeconds);
-                if (Now >= Deadline) ++Overdue;
-            } else {
-                Group.PendingUntil.Remove(Entity);
-            }
-            if (Body) {
-                if (bRequested) ++Served;
-                ++Leases;
-                if (Body->HasStrikeSlot(Pawn)) ++Striking;
-            } else if (bReserved && !bMass) {
+            if (Living.MassCombat().IsStriking(Entity, Identity.GetEntityId(), Opponent)) {
+                ++Striking;
+            } else if (bReserved) {
                 ++Waiting;
             }
         }
@@ -326,11 +289,9 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
         const bool bWithin = Counts.Melee <= Limits.Melee && Counts.Flank <= Limits.Flank && Counts.Ranged <= Limits.Ranged;
         bReady &= Engaged == PerPlayer && bAlive && FullBodies == 0;
         UE_LOG(Myth, Display, TEXT("MythicHordeQA sample=%d player=%d alive=%d engaged=%d moving=%d pawns=%d ")
-            TEXT("leases=%d budget=%d held=%d cap=%d strikes=%d mass_strikes=%d pool=%d limit=%d restores=%d ")
-            TEXT("roles=%d waiting=%d close=%d demand=%d served=%d overdue=%d restored_npcs=%d missing=%d dead=%d"),
-            bMeasuring, Group.PlayerId, bAlive, Engaged, Moving, FullBodies, Leases, Pool.HusksPerPlayer, Held, Cap,
-            Striking + MassStrikes, MassStrikes, Living.NumHusks(), Pool.HuskLimit(World.GetNetMode()), Group.Heals, bWithin, Waiting, Close, Demand,
-            Served, Overdue, Group.AttackerHeals, Missing, Dead);
+            TEXT("held=%d cap=%d strikes=%d restores=%d roles=%d waiting=%d close=%d missing=%d dead=%d"),
+            bMeasuring, Group.PlayerId, bAlive, Engaged, Moving, FullBodies, Held, Cap,
+            Striking, Group.Heals, bWithin, Waiting, Close, Missing, Dead);
     }
     return bReady;
 }
@@ -479,17 +440,11 @@ void FMythicHordeProbe::OnCounter(const FGameplayEventData* Event) {
     const auto* Context = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
     if (!Context || Context->DamageOrigin != GAS_HIT_DIRECTWEAPON || !Context->ResolvedDamage.bAccepted
         || Context->ResolvedDamage.bDodged || Event->EventMagnitude <= 0.f) return;
-    const auto* Target = Cast<AMythicNpcHusk>(Event->Target.Get());
     const auto* Row = Context->MassParticipant;
-    if (!Target && !Row) return;
-    const auto Entity = Target ? Target->GetMassSource() : Row->Entity;
-    if (!Groups[0].Attackers.Contains(Entity)) return;
-    const int32 Hits = ++Contacts.FindOrAdd(Target ? Target->GetEntityId() : Context->MassTarget);
-    const float Health = Target
-        ? Target->Health().GetHealth() / FMath::Max(1.f, Target->Health().GetMaxHealth())
-        : Row->HealthFraction;
+    if (!Row || !Groups[0].Attackers.Contains(Row->Entity)) return;
+    const int32 Hits = ++Contacts.FindOrAdd(Context->MassTarget);
     UE_LOG(Myth, Display, TEXT("MythicHordeQA counter contacts=%d damage=%.3f health_fraction=%.3f"),
-        Hits, Event->EventMagnitude, Health);
+        Hits, Event->EventMagnitude, Row->HealthFraction);
 }
 
 bool FMythicHordeProbe::Finish(double Now) {
@@ -503,7 +458,6 @@ bool FMythicHordeProbe::Finish(double Now) {
     // The counterattack outlasts the timed sample. Without its order the cohort can switch to bystanders.
     RenewOrders(UMythicClockSubsystem::Now(*Game.Get()));
     if (!FinishBy) {
-        bSustainAttackers = false;
         FinishBy = Now + GetDefault<UMythicCombatSettings>()->HitsToKillTarget.Max * FMath::Max(AttackCycle, EventRetentionSeconds);
     }
     if (Now >= FinishBy) {

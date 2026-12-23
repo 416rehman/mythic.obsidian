@@ -1,8 +1,6 @@
 
 
 #include "MythicGameplayAbility.h"
-#include "AI/NPCs/MythicNpcHusk.h"
-#include "AI/NPCs/MythicNpcCombat.h"
 #include "GAS/Combat/MythicStrikeTarget.h"
 #include "MythicGA_Skill.h"
 #include "Progression/Skills/MythicSkillComponent.h"
@@ -68,21 +66,6 @@ UMythicGameplayAbility::UMythicGameplayAbility(const FObjectInitializer &ObjectI
     ActivationGroup = EMythicAbilityActivationGroup::Independent;
 }
 
-bool UMythicGameplayAbility::CanRemainGrantedWhilePooled() const {
-    // Strike slots block event triggers while parked. Owned-tag triggers and charges carry occupant state.
-    if (IsActive() || bIsAbilityEnding || FMythicHarmScope::Find(*this) || AreChargesEnabled()
-        || ActivationPolicy == EMythicAbilityActivationPolicy::OnSpawn) return false;
-    if (!bHasGrantHooks.IsSet()) {
-        const auto *Type = GetClass();
-        bHasGrantHooks = AbilityTriggers.ContainsByPredicate([](const FAbilityTriggerData &Trigger) {
-            return Trigger.TriggerSource != EGameplayAbilityTriggerSource::GameplayEvent;
-        }) || Type->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UMythicGameplayAbility, K2_OnAbilityAdded))
-            || Type->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UMythicGameplayAbility, K2_OnAbilityRemoved))
-            || Type->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UMythicGameplayAbility, K2_OnAvatarSet));
-    }
-    return !bHasGrantHooks.GetValue();
-}
-
 void UMythicGameplayAbility::TryActivateAbilityOnSpawn(const FGameplayAbilityActorInfo *ActorInfo, const FGameplayAbilitySpec &Spec) const {
     if (ActorInfo && !Spec.IsActive() && (ActivationPolicy == EMythicAbilityActivationPolicy::OnSpawn)) {
         UAbilitySystemComponent *ASC = ActorInfo->AbilitySystemComponent.Get();
@@ -129,11 +112,6 @@ FMythicDamageContainerSpec UMythicGameplayAbility::PrepareDamage(
     auto Handle = MakeEffectContext(CurrentSpecHandle, Info);
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
     if (!Context) return {};
-    if (GetCurrentSourceObject() == Info->AvatarActor.Get() && Context->DamageOrigin != GAS_HIT_NATURALATTACK) {
-        if (const auto *Weapon = FMythicNpcCombat::AttackWeapon(GetCurrentSourceObject(), GetClass())) {
-            Handle.AddSourceObject(Weapon);
-        }
-    }
     if (!Context->ActionSnapshot && !Cast<UAttackFragment>(Handle.GetSourceObject())) {
         if (const auto *Skill = Cast<UMythicGA_Skill>(this)) Context->ActionFacets.AppendTags(Skill->GetSkillClassification());
     }
@@ -184,9 +162,7 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
     const bool bConnected = !TargetActors.IsEmpty() || !HitResults.IsEmpty() || !MassContacts.IsEmpty();
     if (!bConnected) return AllEffects;
     if (bApplySourceWear) {
-        auto *Source = GetCurrentSourceObject();
-        const auto *Fragment = Source == CurrentActorInfo->AvatarActor.Get()
-            ? FMythicNpcCombat::AttackWeapon(Source, GetClass()) : Cast<UItemFragment>(Source);
+        const auto *Fragment = Cast<UItemFragment>(GetCurrentSourceObject());
         if (!FMythicDamageAction::TryWear(Fragment, GetDefault<UMythicCombatSettings>()->WeaponWearPerHit)) return {};
     }
 
@@ -255,7 +231,6 @@ bool UMythicGameplayAbility::CanActivateAbility(const FGameplayAbilitySpecHandle
         return false;
     }
 
-    if (const auto *Husk = Cast<AMythicNpcHusk>(ActorInfo->AvatarActor.Get()); Husk && !Husk->AllowsAbility(Handle)) return false;
     if (!Super::CanActivateAbility(Handle, ActorInfo, SourceTags, TargetTags, OptionalRelevantTags)) {
         return false;
     }

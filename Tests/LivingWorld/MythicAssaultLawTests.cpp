@@ -137,7 +137,7 @@ bool FMythicMassFocusTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("a published guard can be inspected"), Combat && Views && Registry
         && Registry->FindAuthorityInstance(Server.Issuer, Subject))) return false;
     const auto Row = MythicCurrency::ResolveNpc(*Server.World, Server.Issuer);
-    if (!TestTrue(TEXT("the guard is active without a host"), Row.IsSet() && !Server.Living->FindHusk(Row.GetEntity()))) return false;
+    if (!TestTrue(TEXT("the guard is active"), Row.IsSet())) return false;
 
     using FRules = FMythicCombatPresentationProjectionRules;
     FMythicCombatPresentationProjectionPolicy Policy;
@@ -166,7 +166,6 @@ bool FMythicMassFocusTest::RunTest(const FString &) {
     TestTrue(TEXT("focusing the guard delivers the same rank and level to the viewer"),
         Visible && Visible->bCombatCapable && Visible->PresentedCombatRank == Committed.PresentedCombatRank
         && Visible->bHasExactCombatLevel && Visible->ExactCombatLevel == Committed.SubjectCombatLevel);
-    TestNull(TEXT("inspection never reserves a host"), Server.Living->FindHusk(Row.GetEntity()));
 
     const auto &Fight = Row.GetFragmentData<FMythicNpcFightFragment>();
     TestEqual(TEXT("focus reads the guard's starting pressure directly from Mass"),
@@ -197,7 +196,7 @@ bool FMythicMassConversationTest::RunTest(const FString &) {
         if (!TestTrue(TEXT("a guard has a public identity and a dialogue owner"),
             Dialogue && Grants && Registry && Registry->FindAuthorityInstance(Server.Issuer, Subject))) return false;
         const auto Row = MythicCurrency::ResolveNpc(*Server.World, Server.Issuer);
-        if (!TestTrue(TEXT("no combat host is needed to speak"), Row.IsSet() && !Server.Living->FindHusk(Row.GetEntity()))) return false;
+        if (!TestTrue(TEXT("the guard can speak"), Row.IsSet())) return false;
         const auto *Kind = Server.Living->FindKind(Row.GetFragmentData<FMythicIdentityFragment>().GetKindTag());
         const auto *Talk = Kind ? Kind->TalkAction.Get() : nullptr;
         if (!TestNotNull(TEXT("the guard's kind offers Talk"), Talk)) return false;

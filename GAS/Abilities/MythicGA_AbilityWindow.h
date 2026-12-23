@@ -239,7 +239,6 @@ private:
         TWeakObjectPtr<UMythicEntityPresentationComponent> Presentation;
         FMythicEntityPresentationInstance Instance;
         FDelegateHandle Deactivated;
-        uint64 Activation = 0;
     };
     mutable TMap<TWeakObjectPtr<AActor>,FRetainedActor> RetainedActors;
     mutable TSet<TWeakObjectPtr<AActor>> InvalidatedActors;
@@ -323,10 +322,9 @@ private:
     struct FVisitedTarget {
         TWeakObjectPtr<AActor> Actor;
         FMythicEntityPresentationInstance Instance;
-        uint64 Activation = 0;
         bool operator==(const FVisitedTarget& Other) const = default;
         friend uint32 GetTypeHash(const FVisitedTarget& Target) {
-            return HashCombineFast(HashCombineFast(GetTypeHash(Target.Actor), GetTypeHash(Target.Instance)), GetTypeHash(Target.Activation));
+            return HashCombineFast(GetTypeHash(Target.Actor), GetTypeHash(Target.Instance));
         }
     };
 #if WITH_DEV_AUTOMATION_TESTS

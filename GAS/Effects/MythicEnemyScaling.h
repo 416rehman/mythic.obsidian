@@ -35,8 +35,8 @@ struct MYTHIC_API FMythicTierScaling {
 struct MYTHIC_API FMythicEnemyScaling {
     /**
       * Party size and world tier are independent axes, so they compose multiplicatively. World tier arrives as the
-      * already-evaluated EnemyHealth/EnemyDamage multiplier from UWorldTierAttributes rather than a per-NPC linear
-      * term, so a gameplay effect can push it and one curve decides the whole tier ladder.
+      * already-evaluated EnemyHealth/EnemyDamage multiplier from the world tier rather than a per-NPC linear
+      * term, so one curve decides the whole tier ladder.
       */
     static FVector2D ComputeStatMultiplier(int32 PartySize, float PerExtraMemberHealth, float PerExtraMemberDamage,
                                            float WorldHealthMultiplier, float WorldDamageMultiplier);

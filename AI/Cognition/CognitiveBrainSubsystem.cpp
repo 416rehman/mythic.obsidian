@@ -3,7 +3,6 @@
 #include "Replication/MythicMassViewers.h"
 #include "Mass/MythicPopulationAdmission.h"
 #include "Settings/MythicPopulationSettings.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Mass/Processors/BeliefPropagationProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
@@ -571,7 +570,6 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
             [Rows, &Rules, Now, Hysteresis, Despair](int32 Index) { Rows[Index].Choose(Now, Hysteresis, Rules, Despair); });
     }
 
-    // Publish the full decision batch before any GAS callback can change an entity or return a host.
     for (int32 Index = 0; Index < Work.Rows.Num(); ++Index) {
         auto &Mind = Manager.GetFragmentDataChecked<FMythicSocialFragment>(Work.Recipients[Index].Entity);
         auto &Row = Work.Rows[Index];
@@ -579,13 +577,6 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
         Mind.Emotions = Row.Emotions;
         Row.Beliefs = {};
     }
-#if WITH_DEV_AUTOMATION_TESTS
-    for (int32 Index = 0; Index < Work.Rows.Num(); ++Index) {
-        const auto &Recipient = Work.Recipients[Index];
-        auto *Host = Living->FindHusk(Recipient.Entity);
-        if (Host && Host->GetEntityId() == Recipient.Id) Host->SetEmotions(Work.Rows[Index].Emotions);
-    }
-#endif
 }
 
 #if WITH_DEV_AUTOMATION_TESTS

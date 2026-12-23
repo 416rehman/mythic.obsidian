@@ -252,8 +252,8 @@ struct FTrial {
     FGameplayTag Stamina;
     TArray<FReference> References;
 
-    bool Load(FAutomationTestBase &Test, int32 Count, int32 Held) {
-        if (!Group.Create(Count, Held) || !Group.CheckRecipients(Test)) return false;
+    bool Load(FAutomationTestBase &Test, int32 Count) {
+        if (!Group.Create(Count) || !Group.CheckRecipients(Test)) return false;
         if (!Test.TestNotNull(TEXT("Install the session rules"), MythicSessionFixture::Install(Live.World))) return false;
         Player = Live.World->SpawnActor<AMythicPlayerState>();
         if (!Test.TestNotNull(TEXT("Player"), Player.Get())) return false;
@@ -893,7 +893,6 @@ struct FComparison {
     SIZE_T Bytes = 0;
     int32 Pass = 0;
     bool bWithdraw = false;
-    int32 Held = 0;
     int32 Next = INDEX_NONE;
     uint64 LastFrame = MAX_uint64;
 
@@ -907,7 +906,6 @@ struct FComparison {
 
     bool Prepare(FAutomationTestBase &Test, FTrial &Trial) {
         const int32 Count = Trial.Group.Subjects.Num();
-        Held = Trial.Group.Living->NumActiveHusks();
         if (!Native.World->AreActorsInitialized()) Native.World->InitializeActorsForPlay(FURL());
         Events.Reserve(Count * 5);
         Progress.Reserve(Count);
@@ -977,8 +975,8 @@ struct FComparison {
             const auto *Ability = ASC->FindAbilitySpecFromHandle(Row.Spec)->GetPrimaryInstance();
             if (Ability->CheckCost(Row.Spec, ASC->AbilityActorInfo.Get(), nullptr) != (Row.Rule->Paid == 0.f)) return false;
         }
-        Test.AddInfo(FString::Printf(TEXT("WindowStudy setup=%d held=%d mass_ms=%.5f gas_ms=%.5f gas_bytes=%lld deadlines=%d reserved_timers=%lld"),
-            Count, Held, MassSetup * 1000., GasSetup * 1000., Delta, Deadlines.Num(), WakeCount));
+        Test.AddInfo(FString::Printf(TEXT("WindowStudy setup=%d mass_ms=%.5f gas_ms=%.5f gas_bytes=%lld deadlines=%d reserved_timers=%lld"),
+            Count, MassSetup * 1000., GasSetup * 1000., Delta, Deadlines.Num(), WakeCount));
         MythicEffectStudy::UseStudyClock(*Native.World, float(Deadlines.Last().GetTotalSeconds()) + KINDA_SMALL_NUMBER);
         return true;
     }
@@ -1018,11 +1016,10 @@ struct FComparison {
             } else if (Trial.Runtime.IsBound(Grants[I]) != bExpectGrant) return false;
             WorstDrift = FMath::Max(WorstDrift, Item.Drift);
         }
-        if (Trial.Group.Living->NumActiveHusks() != Held) return false;
         if (bWithdraw) return true;
         Checked += Events.Num();
-        Test.AddInfo(FString::Printf(TEXT("WindowStudy method=%s pass=%d casts=%d events=%d held=%d commit_ms=%.5f drain_ms=%.5f total_ms=%.5f worst_frame_ms=%.5f drift_ms=%.5f"),
-            bNative ? TEXT("GAS") : TEXT("Mass"), Pass, Casters.Num(), Events.Num(), Held, Commit * 1000., Drain * 1000.,
+        Test.AddInfo(FString::Printf(TEXT("WindowStudy method=%s pass=%d casts=%d events=%d commit_ms=%.5f drain_ms=%.5f total_ms=%.5f worst_frame_ms=%.5f drift_ms=%.5f"),
+            bNative ? TEXT("GAS") : TEXT("Mass"), Pass, Casters.Num(), Events.Num(), Commit * 1000., Drain * 1000.,
             (Commit + Drain) * 1000., WorstFrame * 1000., WorstDrift.GetTotalMilliseconds()));
         return true;
     }
@@ -1309,16 +1306,14 @@ public:
             return !Test.TestTrue(TEXT("Activate identical grants with every native component available"),
                 Comparison->Prepare(Test, Trial) && Comparison->Begin(Test, Trial));
         }
-        const int32 Slots = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Trial.Group.Fixture.World->GetNetMode());
-        int32 Count = Slots + 1, Available = 0;
+        int32 Count = MythicEffectStudy::DefaultRecipients;
         FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRecipients="), Count);
-        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyAvailable="), Available);
         FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRepeats="), Repeats);
-        if (Count < 1 || Count > MAX_int32 / 5 || Available < 0 || Available > Slots || Repeats < 1) {
-            Test.AddError(TEXT("Invalid activation study size, availability or repeat count."));
+        if (Count < 1 || Count > MAX_int32 / 5 || Repeats < 1) {
+            Test.AddError(TEXT("Invalid activation study size or repeat count."));
             return true;
         }
-        return !Test.TestTrue(TEXT("Load the equipped GAS catalogue"), Trial.Load(Test, Count, Slots - Available));
+        return !Test.TestTrue(TEXT("Load the equipped GAS catalogue"), Trial.Load(Test, Count));
     }
 };
 }

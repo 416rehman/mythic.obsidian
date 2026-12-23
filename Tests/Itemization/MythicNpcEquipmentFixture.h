@@ -5,11 +5,17 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 
-class AMythicNpcHusk;
 class AMythicPlayerState;
 enum class EMythicInventorySlotDomain : uint8;
 class UMythicInventoryComponent;
 class UMythicItemInstance;
+struct FMythicInventorySlotEntry;
+
+/** Rewrites what an NPC owns, as a saved game would hold it. */
+struct FMythicResidentInventoryEdit {
+    static bool Apply(UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id,
+        TFunctionRef<bool(TArrayView<FMythicInventorySlotEntry>)> Edit);
+};
 
 namespace MythicNpcPossessionTests {
 
@@ -21,10 +27,10 @@ UMythicItemInstance *CreateGift(UGameInstance &Game, AActor &Owner, uint64 Seed 
 struct FGuard {
     FMythicNpcSpawn NpcRow;
     FMassEntityHandle Entity;
-    AMythicNpcHusk *Actor = nullptr;
 
     bool Spawn(UMythicLivingWorldSubsystem &Living, const FVector &Location);
-    UMythicInventoryComponent *Admit(UMythicLivingWorldSubsystem &Living, const FVector &Location);
+    /** The item becomes the guard's only belonging and leaves its previous owner. */
+    bool Carry(UMythicLivingWorldSubsystem &Living, UMythicItemInstance &Item) const;
     bool Die(UMythicLivingWorldSubsystem &Living, FGuid Incident) const;
 };
 

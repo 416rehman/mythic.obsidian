@@ -13,8 +13,12 @@
 #include "MassNavigationFragments.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicMassCombat.h"
+#include "Tests/Combat/MythicMassHit.h"
+#include "Tests/Itemization/MythicNpcEquipmentFixture.h"
 #include "Tests/Itemization/MythicTestItemCatalog.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
+#include "Settings/MythicCombatSettings.h"
 #include "MassEntityView.h"
 #include "Knowledge/MythicCodexComponent.h"
 #include "Knowledge/MythicTags_Knowledge.h"
@@ -56,7 +60,6 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "Components/StaticMeshComponent.h"
 #include "MassCommonFragments.h"
 #include "Replication/MythicNpcReplication.h"
@@ -64,12 +67,12 @@
 #include "Settings/MythicIdentitySettings.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
-#include "AbilitySystemComponent.h"
-#include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicTags_GAS.h"
-#include "GAS/MythicAbilitySystemComponent.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
+
+struct FMythicDesignerSpawnerTestAccess {
+    static void Evaluate(AMythicDesignerSpawner& Spawner) { Spawner.TickEvaluate(); }
+};
 
 namespace {
 struct FResidentViewWorld {
@@ -83,10 +86,9 @@ struct FResidentViewWorld {
         return World;
     }
 
-    AMythicPlayerController* Observer(const FVector& At, const FVector& Facing) const {
-        auto* World = Game->GetWorld();
-        auto* Viewer = World->SpawnActor<AMythicPlayerController>(World->GetAuthGameMode()->PlayerControllerClass);
-        auto* Pawn = World->SpawnActor<ACharacter>(At, (Facing - At).Rotation());
+    static AMythicPlayerController* Observer(UWorld& World, const FVector& At, const FVector& Facing) {
+        auto* Viewer = World.SpawnActor<AMythicPlayerController>(World.GetAuthGameMode()->PlayerControllerClass);
+        auto* Pawn = World.SpawnActor<ACharacter>(At, (Facing - At).Rotation());
         if (!Viewer || !Pawn) return nullptr;
         Viewer->Possess(Pawn);
         Viewer->SetControlRotation((Facing - Pawn->GetPawnViewLocation()).Rotation());
@@ -251,10 +253,7 @@ bool FMythicTravelerArrivalTest::RunTest(const FString&) {
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicDesignerRestoreTest, "Mythic.LivingWorld.DesignerSpawner.RestoreLivingIdentity",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicDesignerRestoreTest::RunTest(const FString&) {
+static bool CheckDesignerResident(FAutomationTestBase& Test, UGameInstance& Game) {
     {
         TArray<uint8> StaleBytes;
         FMemoryWriter Writer(StaleBytes);
@@ -262,11 +261,11 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
         Writer << Version << Count;
         FMemoryReader Reader(StaleBytes);
         NewObject<UMythicDesignerSpawnerRegistry>()->Serialize(Reader);
-        TestTrue(TEXT("A designer spawner save of another version is refused"), Reader.IsError());
+        Test.TestTrue(TEXT("A designer spawner save of another version is refused"), Reader.IsError());
     }
-    FResidentViewWorld Fixture;
-    auto* World = Fixture.Start();
-    if (!World) return false;
+    auto* World = Game.GetWorld();
+    if (!World || !World->SetGameMode(FURL())) return false;
+    World->InitializeActorsForPlay(FURL());
     auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Registry = Living->GetDesignerSpawnerRegistry();
     auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
@@ -277,9 +276,9 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     Spawner->ResidentRole = MythicTestIdentity::CivilianRole();
     Spawner->Faction = FGameplayTag::RequestGameplayTag(TEXT("Faction.AzrianRepublic"));
     Spawner->FinishSpawning(Spawn);
-    TestTrue(TEXT("The source keeps its authored capsule centre"), Spawner->GetActorTransform().Equals(Spawn));
-    Spawner->TickEvaluate();
-    if (!TestEqual(TEXT("The source created one resident"), Spawner->GetLiveCount(), 1)) return false;
+    Test.TestTrue(TEXT("The source keeps its authored capsule centre"), Spawner->GetActorTransform().Equals(Spawn));
+    FMythicDesignerSpawnerTestAccess::Evaluate(*Spawner);
+    if (!Test.TestEqual(TEXT("The source created one resident"), Spawner->GetLiveCount(), 1)) return false;
     const auto First = Registry->Find(Key)->Alive[0];
     const auto Id = First.EntityId;
     auto* Records = Living->GetPersistentNPCRegistry();
@@ -290,7 +289,7 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     Living->GetRoleKind()->Body.SetDimensions(Placement);
     const FVector Lift = FVector::UpVector * (Placement.CapsuleHalfHeight + UMythicIdentitySettings::Get().GroundClearance);
     const FVector Feet = Spawn.GetLocation() - Lift;
-    TestTrue(TEXT("The designer's resident has a real schedule, a faction and a role"),
+    Test.TestTrue(TEXT("The designer's resident has a real schedule, a faction and a role"),
         Resident && Record && Record->Provenance == EMythicEntityIdentityProvenance::DesignerSpawner
         && Resident->RoleTag == Spawner->ResidentRole && Resident->Faction.IsValid() && Resident->HomeCell == Cell
         && Manager.GetFragmentDataChecked<FMythicScheduleFragment>(First.Entity).HomeCell == Cell
@@ -303,28 +302,27 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
         const auto Original = Identity.Cell;
         Identity.Cell = Grid.WorldToCell(Feet + FVector::ForwardVector * Grid.GetCellSize());
         UMythicDesignerSpawnerRegistry::FCheckpoint Away;
-        if (!TestTrue(TEXT("The inactive resident moved outside its starting cell"),
+        if (!Test.TestTrue(TEXT("The inactive resident moved outside its starting cell"),
                 Identity.Cell != Original && Registry->CaptureCheckpoint(Away))) return false;
         const auto& Saved = Away.BySpawner.FindChecked(Key).Alive[0];
-        TestEqual(TEXT("The save follows the current cell"), Saved.Placement.GetLocation(), Grid.CellToWorld(Identity.Cell));
+        Test.TestEqual(TEXT("The save follows the current cell"), Saved.Placement.GetLocation(), Grid.CellToWorld(Identity.Cell));
         Identity.Cell = Original;
     }
     MythicNpcSpawner::ActivateAgents(Manager, *Living, {{First.Entity, Feet}});
-    auto* Host = Living->ClaimHit(First.Entity, Id);
-    if (!TestNotNull(TEXT("A real hit leases GAS to the designer's resident"), Host)) return false;
-    TestTrue(TEXT("The resident carries its kind's testimony capability"), Host->Abilities().HasMatchingGameplayTag(TAG_NPC_WITNESS));
+    MythicMassCombat::FEventTarget Subject;
+    if (!Test.TestTrue(TEXT("The designer's resident can be hit"),
+        Living->MassCombat().Describe(Manager, {First.Entity, Id}, Subject))) return false;
+    Test.TestTrue(TEXT("The resident carries its kind's testimony capability"), Subject.Tags.HasTag(TAG_NPC_WITNESS));
     auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
-    TestTrue(TEXT("Combat and presentation share the resident without an NPC pawn"),
-        Host->GetMassSource() == First.Entity && Host->GetEntityId() == Id && Views->Find(First.Entity)
-        && MythicTestIdentity::CountNpcPawns(*World) == 0);
-    if (!Views->Find(First.Entity)) return false;
+    if (!Test.TestTrue(TEXT("The resident is shown without an NPC pawn"),
+        Views->Find(First.Entity) && MythicTestIdentity::CountNpcPawns(*World) == 0)) return false;
     const auto PreviousInstance = Views->Find(First.Entity)->Frame.Instance;
-    TestTrue(TEXT("A public presentation resolves the active Mass entity"), Views->Resolve(PreviousInstance) == First.Entity);
+    Test.TestTrue(TEXT("A public presentation resolves the active Mass entity"), Views->Resolve(PreviousInstance) == First.Entity);
     FMythicCondition Wound;
-    if (!Wound.Capture(Host->Abilities())) return false;
-    Wound.Health.Value /= 2.f;
-    Wound.Needs.Hydration.Value /= 2.f;
-    if (!Wound.Restore(Host->Abilities())) return false;
+    if (!Test.TestTrue(TEXT("A hit wounds the resident"),
+        MythicMassHit::NpcHitsNpc(*Living, First.Entity, First.Entity, 1.f).Lost > 0.f)) return false;
+    Manager.GetFragmentDataChecked<FMythicConditionFragment>(First.Entity).Values.Needs.Hydration.Value /= 2.f;
+    if (!Living->ReadBodyCondition(First.Entity, Id, Wound)) return false;
 
     const FVector Moved = Feet + FVector(320., -144., 0.);
     Manager.GetFragmentDataChecked<FTransformFragment>(First.Entity).GetMutableTransform().SetLocation(Moved);
@@ -337,40 +335,49 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     Roof->SetCollisionProfileName(TEXT("BlockAll"));
     Roof->RegisterComponent();
     Spawner->bUseExactPlacedTransform = false;
-    TestEqual(TEXT("The outdoor spawn search would reject the resident's new indoor location"),
+    Test.TestEqual(TEXT("The outdoor spawn search would reject the resident's new indoor location"),
         MythicPlacement::CheckSpawn(World, Placement, Moved + Lift), EMythicSpawnPlacementResult::Protected);
 
     TArray<uint8> Bytes;
     FMemoryWriter Writer(Bytes);
     Living->SaveLivingWorld(Writer);
-    if (!TestFalse(TEXT("The full world save succeeded"), Writer.IsError())) return false;
+    if (!Test.TestFalse(TEXT("The full world save succeeded"), Writer.IsError())) return false;
     FMemoryReader Reader(Bytes);
     Living->LoadLivingWorld(Reader);
-    if (!TestTrue(TEXT("The timeline change removed the old row and its public instance"),
+    if (!Test.TestTrue(TEXT("The timeline change removed the old row and its public instance"),
         !Reader.IsError() && !Manager.IsEntityValid(First.Entity) && !Views->Find(First.Entity)
         && !Views->Resolve(PreviousInstance).IsSet() && !FMythicEntityPresentationView(World, PreviousInstance).IsValid())) return false;
-    Spawner->TickEvaluate();
-    if (!TestEqual(TEXT("The max-once spawner restored one resident"), Spawner->GetLiveCount(), 1)) return false;
+    FMythicDesignerSpawnerTestAccess::Evaluate(*Spawner);
+    if (!Test.TestEqual(TEXT("The max-once spawner restored one resident"), Spawner->GetLiveCount(), 1)) return false;
     const auto Second = Registry->Find(Key)->Alive[0];
-    if (!TestTrue(TEXT("An existing indoor resident keeps the same identity, location and spawn count"),
+    if (!Test.TestTrue(TEXT("An existing indoor resident keeps the same identity, location and spawn count"),
         Registry->Find(Key)->SpawnsEver == 1 && Second.EntityId == Id && Manager.IsEntityValid(Second.Entity)
         && Second.Placement.GetLocation().Equals(Moved, 1.) && Records->FindResident(Id))) return false;
 
     MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Second.Entity, Second.Placement.GetLocation()}});
-    auto* Rebound = Living->ClaimHit(Second.Entity, Id);
-    if (!TestNotNull(TEXT("The restored resident accepts a hit"), Rebound)) return false;
     FMythicCondition Restored;
-    if (!Restored.Capture(Rebound->Abilities())) return false;
-    TestEqual(TEXT("The wound survived"), Restored.Health.Value, Wound.Health.Value, UE_KINDA_SMALL_NUMBER);
-    TestEqual(TEXT("Hydration survived"), Restored.Needs.Hydration.Value, Wound.Needs.Hydration.Value, UE_KINDA_SMALL_NUMBER);
+    if (!Living->ReadBodyCondition(Second.Entity, Id, Restored)) return false;
+    Test.TestEqual(TEXT("The wound survived"), Restored.Health.Value, Wound.Health.Value, UE_KINDA_SMALL_NUMBER);
+    Test.TestEqual(TEXT("Hydration survived"), Restored.Needs.Hydration.Value, Wound.Needs.Hydration.Value, UE_KINDA_SMALL_NUMBER);
     Spawner->Destroy();
-    TestTrue(TEXT("Unloading the source leaves the resident in the world"), Manager.IsEntityActive(Second.Entity)
+    Test.TestTrue(TEXT("Unloading the source leaves the resident in the world"), Manager.IsEntityActive(Second.Entity)
         && Registry->Owns(Id) && Living->TryRetireEntityIdentity(Id) == EMythicEntityRetirementResult::RetainedByDurableReference);
-    Rebound->Health().HandleWorldBoundary(*Rebound);
+    Test.TestTrue(TEXT("The restored resident can be killed"),
+        MythicMassHit::NpcHitsNpc(*Living, Second.Entity, Second.Entity, Restored.MaxHealth * 100.f).bKilled);
     Manager.FlushCommands();
     const auto* State = Registry->Find(Key);
-    TestTrue(TEXT("Combat closes the final life even while the source is unloaded"),
+    Test.TestTrue(TEXT("Combat closes the final life even while the source is unloaded"),
         !Registry->Owns(Id) && Records->IsPermaDead(Id) && State && State->Alive.IsEmpty() && State->bPermaDead && State->SpawnsEver == 1);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicDesignerRestoreTest, "Mythic.LivingWorld.DesignerSpawner.RestoreLivingIdentity",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicDesignerRestoreTest::RunTest(const FString&) {
+    ADD_LATENT_AUTOMATION_COMMAND(MythicNpcPossessionTests::FWaitForCatalog(*this, [](FAutomationTestBase& Test, UGameInstance& Game) {
+        Test.TestTrue(TEXT("Every step with the resident ran"), CheckDesignerResident(Test, Game));
+    }));
     return true;
 }
 
@@ -409,8 +416,7 @@ bool FMythicAmbientKindsTest::RunTest(const FString&) {
         const auto& Record = Population[i];
         TestTrue(Record.Identity.GetKindTag().ToString() + TEXT(" publishes its appearance before any fight"),
             View && View->Frame.Instance.IsValid() && View->Frame.KindId == Record.Habitat.KindId
-            && !View->Frame.PublicIdentity.IsNone() && !View->Frame.Motion.bHasSlot
-            && !Living->FindHusk(Entity));
+            && !View->Frame.PublicIdentity.IsNone() && !View->Frame.Motion.bHasSlot);
         const auto* Kind = Living->FindKind(Record.Habitat.KindId);
         TestTrue(TEXT("The published page matches the kind"), View && Kind && View->BestiaryPage == Kind->Body.Bestiary);
     }
@@ -420,11 +426,11 @@ bool FMythicAmbientKindsTest::RunTest(const FString&) {
     const auto Instance = First->Frame.Instance;
     const FMythicEntityPresentationView Subject(World, Instance);
     const auto Key = Subject.GetBestiaryPage();
-    if (!TestTrue(TEXT("The server can resolve a page without allocating a combat host"), Key.IsValid())) return false;
+    if (!TestTrue(TEXT("The server can resolve a page from the public frame"), Key.IsValid())) return false;
     const auto Center = Subject.GetInteractionWorldLocation();
     const auto Offset = FVector::RightVector * 180.;
     for (const bool bFacing : {false, true}) {
-        auto* Viewer = Fixture.Observer(Center - Offset, bFacing ? Center : Center - Offset * 2.);
+        auto* Viewer = FResidentViewWorld::Observer(*World, Center - Offset, bFacing ? Center : Center - Offset * 2.);
         auto* Player = Viewer ? Viewer->GetPlayerState<AMythicPlayerState>() : nullptr;
         auto* Codex = Player ? Player->GetCodexComponent() : nullptr;
         if (!TestNotNull(TEXT("Private discovery ledger"), Codex)) return false;
@@ -438,8 +444,7 @@ bool FMythicAmbientKindsTest::RunTest(const FString&) {
         Viewer->ServerRequestContextActionOfferRefresh(Instance);
         TestEqual(FString::Printf(TEXT("Sighted only while looking at the NPC (facing %d, dot %.3f)"), bFacing, FacingDot),
             Codex->GetBestiaryTier(Key), bFacing ? EMythicCodexTier::Sighted : EMythicCodexTier::Unknown);
-        TestTrue(TEXT("A sighting leases no combat host and adds no kills"),
-            !Living->FindHusk(Entities[0]) && Codex->GetKillCount(Key) == 0);
+        TestEqual(TEXT("A sighting adds no kills"), Codex->GetKillCount(Key), 0);
         if (Codex->GetBestiaryTier(Key) == EMythicCodexTier::Sighted) Codex->ServerRegisterEncounter(Key);
         if (!World->IsNetMode(NM_DedicatedServer)) {
             TestEqual(TEXT("A first sighting reaches only its viewer once"), Notices->NoticeCount, bFacing ? 1 : 0);
@@ -614,8 +619,6 @@ bool FMythicSameKindContactTest::RunTest(const FString&) {
         UpdateGrid();
         const auto& First = Pair[0].Identity.GetEntityId();
         const auto& Second = Pair[1].Identity.GetEntityId();
-        auto* Warm = Living->ClaimHit(Herd[0], First);
-        if (!TestTrue(TEXT("One warm and one cold individual"), Warm && !Living->FindHusk(Herd[1]))) return false;
         FMythicCombatQueryFilter Filter;
         Filter.bIncludeActors = false;
         Filter.bFilterByHarm = true;
@@ -627,12 +630,8 @@ bool FMythicSameKindContactTest::RunTest(const FString&) {
             FMythicCombatQueryResolver::QuerySphere(*World, Center, Shape.Radius, Filter, Contacts);
             auto* Contact = Contacts.FindByPredicate([Entity](const auto& Hit) { return Hit.MassEntity == Entity; });
             if (!TestTrue(TEXT("The identity is in the combat grid"), Contact && Contact->EntityId == Expected)) return false;
-            if (auto* Actor = Contact->ResolveActor(*World)) {
-                return TestTrue(TEXT("Only the test's bound goat resolves to an actor"),
-                    Actor == Warm && Entity == Herd[0] && Contact->ToHitResult(Center).GetActor() == Warm);
-            }
-            return TestTrue(TEXT("A goat can receive the contact on its own Mass identity"),
-                Living->MassCombat().CanReceive(Manager, {Entity, Expected}) && !Living->FindHusk(Entity));
+            return TestTrue(TEXT("A goat can receive the contact on its own identity"),
+                Living->MassCombat().CanReceive(Manager, {Entity, Expected}));
         };
         if (!CheckContact(Herd[0], First) || !CheckContact(Herd[1], Second)) return false;
         TestFalse(TEXT("A stale identity cannot receive the other goat's hit"), Living->MassCombat().CanReceive(Manager, {Herd[1], First}));
@@ -640,23 +639,30 @@ bool FMythicSameKindContactTest::RunTest(const FString&) {
         UpdateGrid();
         if (!CheckContact(Herd[1], Second)) return false;
 
-        const auto Attribute = UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute();
         const auto& A = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Herd[0]);
         const auto& B = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Herd[1]);
         const float Own = A.TopSpeed();
         const float Other = B.TopSpeed();
-        for (const float Scale : {1.35f, .025f, 0.f, 1.f}) {
-            Warm->Abilities().SetNumericAttributeBase(Attribute, Scale);
-            TestTrue(TEXT("Only the modified individual changes stride"), FMath::IsNearlyEqual(A.TopSpeed(), Own * Scale, .01f)
-                && B.TopSpeed() == Other);
-        }
+        const float Longest = GetDefault<UMythicCombatSettings>()->MaxStatusDurationSeconds;
+        const auto* Slow = World->GetGameInstance()->GetSubsystem<UMythicStatusRegistry>()->FindStatusByMeter(EMythicStatusMeter::Slow);
+        if (!TestTrue(TEXT("One goat is slowed"), Slow
+            && MythicMassHit::NpcGivesNpcStatus(*Living, Herd[0], Herd[0], Slow->StatusType, Longest))) return false;
+        TestTrue(TEXT("Only the slowed goat changes stride"), A.TopSpeed() < Own && B.TopSpeed() == Other);
+        auto* Clock = World->GetSubsystem<UMythicClockSubsystem>();
+        const double Later = Clock->GetWorldTime() + Longest;
+        Clock->Restore(Later);
+        Living->RefreshAgentMovement(Herd[0], Manager.GetFragmentDataChecked<FMythicConditionFragment>(Herd[0]), Later);
+        TestEqual(TEXT("The goat recovers its stride"), A.TopSpeed(), Own, .01f);
 
         FMythicCondition Wound;
-        if (!Wound.Capture(Warm->Abilities()) || !Living->ReleaseHusk(Herd[0], true)) return false;
+        if (!Living->ReadBodyCondition(Herd[0], First, Wound)) return false;
         Wound.WrittenAt = UMythicClockSubsystem::Now(*World) - 4.;
         Wound.Health = {.45f * Wound.MaxHealth, .05f * Wound.MaxHealth};
         Wound.Recovery.Changes = {{2., 0.f, 0.f}};
         auto& Row = Manager.GetFragmentDataChecked<FMythicConditionFragment>(Herd[0]);
+        // The goat already has a list of upcoming hunger changes.
+        Living->FreeBodyStatusSpill(Herd[0], Row.StatusSpill);
+        Row.StatusSpill = INDEX_NONE;
         Living->StoreBodyCondition(Herd[0], Row, MoveTemp(Wound));
         auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
         Views->SetVitality(Herd[0], .45f);
@@ -665,12 +671,11 @@ bool FMythicSameKindContactTest::RunTest(const FString&) {
         UE::Mass::FProcessingContext Context(Manager.AsShared(), .25f);
         UE::Mass::Executor::Run(*Decision, Context);
         const auto* Recovered = Views->Find(Herd[0]);
-        TestTrue(TEXT("The bubble shows recovery stopping after two seconds without leasing GAS"),
-            Recovered && !Living->FindHusk(Herd[0]) && FMath::Abs(Recovered->Frame.Vitality / 255.f - .55f) < 1.f / 255.f);
+        TestTrue(TEXT("The bubble shows recovery stopping after two seconds"),
+            Recovered && FMath::Abs(Recovered->Frame.Vitality / 255.f - .55f) < 1.f / 255.f);
 
         UpdateGrid();
         return CheckContact(Herd[0], First) && CheckContact(Herd[1], Second)
-            && TestEqual(TEXT("Checking both goats adds no actors"), Living->NumHusks(), 1)
             && TestEqual(TEXT("Neither goat has a pawn"), MythicTestIdentity::CountNpcPawns(*World), 0);
     };
     ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, CheckContacts, Catalog = FMythicTestItemCatalog()] {
@@ -712,11 +717,11 @@ bool FMythicHarvestBatches::RunTest(const FString&) {
     Identity.SourceEntityId = Row.Identity.GetEntityId();
     Identity.SourceKind = Request.Kind;
     Identity.DeathIncidentId = FGuid::NewGuid();
-    auto* Host = Living->ClaimHit(Group[0], Identity.SourceEntityId);
     auto* Body = World->SpawnActor<AMythicCorpse>();
-    if (!Host || !Body) return false;
+    if (!Body) return false;
     Body->ServerInitializeFromDeath(Identity, 1, FTransform(Request.Location));
-    if (!TestTrue(TEXT("The Mass body supplies a harvestable corpse"), Body->ServerCaptureBody(*Host))) return false;
+    if (!TestTrue(TEXT("The Mass body supplies a harvestable corpse"),
+        Body->ServerCaptureBody(Group[0], *Kind, false, FVector::ZeroVector, {}))) return false;
     auto* Inventory = Body->GetContainerInventory();
     if (!Inventory->GetNumSlots()) Inventory->InitializeSlots();
     const int32 Slots = Inventory->CountEmptyPickupSlots(Inventory->GetNumSlots());
@@ -726,7 +731,7 @@ bool FMythicHarvestBatches::RunTest(const FString&) {
     Yield.Quantity = Slots * Stack + 1;
     Yield.LevelsPerUnit = 0;
     Body->ServerInitializeHarvest({Yield});
-    auto* Hunter = Fixture.Observer(Request.Location - FVector::ForwardVector * 150., Request.Location);
+    auto* Hunter = FResidentViewWorld::Observer(*World, Request.Location - FVector::ForwardVector * 150., Request.Location);
     if (!Hunter) return false;
     FMythicInteractionData Prompt;
     if (!TestTrue(TEXT("The player gets a Skin action"), IMythicInteractable::Execute_GetInteractionData(Body, Hunter->GetPawn(), Prompt))) return false;
@@ -823,8 +828,7 @@ static bool StartPredation(FAutomationTestBase& Test, const TSharedPtr<FResident
     const auto Hunter = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Wolf).GetEntityId();
     float Hunger = 0.f;
     float Thirst = 0.f;
-    if (!Test.TestTrue(TEXT("Prey has metabolism before combat"), !Living->FindHusk(Prey)
-        && Living->ReadNpcNeeds(Prey, Id, Hunger, Thirst))) return false;
+    if (!Test.TestTrue(TEXT("Prey has metabolism before combat"), Living->ReadNpcNeeds(Prey, Id, Hunger, Thirst))) return false;
     const auto& HunterFight = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Wolf);
     if (!Test.TestTrue(TEXT("The hunter has combat pressure before its first hit"), HunterFight.StartingPressure > 0.f)) return false;
     const auto Needs = FMythicMetabolism::Initial(Hunter, true);
@@ -860,9 +864,9 @@ static bool StartPredation(FAutomationTestBase& Test, const TSharedPtr<FResident
     }
     Decide();
     if (!Test.TestTrue(TEXT("The hungry wolf begins its swing on Mass"),
-        Combat.IsStriking(Wolf, Hunter, Target) && !Living->FindHusk(Wolf) && !Living->FindHusk(Prey))) {
-        Test.AddError(FString::Printf(TEXT("Hunter reaction %d, reach %.1f, hunger %.2f, temperament %.2f, prey leased %d"),
-            int32(HunterFight.Reaction), HunterFight.Reach, Hunger, HunterFight.Temperament, Living->FindHusk(Prey) != nullptr));
+        Combat.IsStriking(Wolf, Hunter, Target))) {
+        Test.AddError(FString::Printf(TEXT("Hunter reaction %d, reach %.1f, hunger %.2f, temperament %.2f"),
+            int32(HunterFight.Reaction), HunterFight.Reach, Hunger, HunterFight.Temperament));
         return false;
     }
 
@@ -898,7 +902,6 @@ static bool StartPredation(FAutomationTestBase& Test, const TSharedPtr<FResident
         const bool bHit = bKilled || (Living->ReadBodyCondition(Prey, Id, Wound) && Wound.StrikesTaken > 0 && Wound.Health.Value < Wound.MaxHealth);
         if ((bWild ? !bHit : !Stock->Members(Site).IsEmpty()) && Clock->GetWorldTime() < Until) return false;
         Test.TestTrue(TEXT("The wolf damaged its prey"), bHit);
-        Test.TestEqual(TEXT("The hunt needed no ability actor"), Living->NumHusks(), 0);
         Test.TestEqual(TEXT("Predation needs no NPC pawn"), MythicTestIdentity::CountNpcPawns(*World), 0);
         const auto& Row = Manager.GetFragmentDataChecked<FMythicConditionFragment>(Wolf);
         const auto Vitals = Living->ReadBodyVitals(Wolf, Row, Clock->GetWorldTime());
@@ -906,8 +909,8 @@ static bool StartPredation(FAutomationTestBase& Test, const TSharedPtr<FResident
             Row.Values.Subject == Hunter && Vitals.EffectivePressure > 0.f);
         float Remaining, Water;
         if (!Test.TestTrue(TEXT("The hunter keeps its metabolism"), Living->ReadNpcNeeds(Wolf, Hunter, Remaining, Water))) return true;
-        Test.AddInfo(FString::Printf(TEXT("Mass predation %s, prey %.2f/%.2f, killed %d, hunger %.3f to %.3f, ability actors %d"),
-            bWild ? TEXT("wild") : TEXT("pen"), Wound.Health.Value, Wound.MaxHealth, bKilled, Hunger, Remaining, Living->NumHusks()));
+        Test.AddInfo(FString::Printf(TEXT("Mass predation %s, prey %.2f/%.2f, killed %d, hunger %.3f to %.3f"),
+            bWild ? TEXT("wild") : TEXT("pen"), Wound.Health.Value, Wound.MaxHealth, bKilled, Hunger, Remaining));
         if (!bWild) {
             Test.TestTrue(TEXT("Predation retires the identity and frees its space"), Stock->Members(Site).IsEmpty()
                 && !Stock->Find(Id).IsSet() && Living->GetPersistentNPCRegistry()->IsPermaDead(Id));
@@ -931,13 +934,10 @@ bool FMythicPenPredationTest::RunTest(const FString& Parameters) {
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPracticeTargetTest, "Mythic.LivingWorld.DesignerSpawner.PracticeTarget",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicPracticeTargetTest::RunTest(const FString&) {
-    FResidentViewWorld Fixture;
-    auto* World = Fixture.Start();
-    if (!World) return false;
+static bool CheckPracticeTarget(FAutomationTestBase& Test, UGameInstance& Game) {
+    auto* World = Game.GetWorld();
+    if (!World || !World->SetGameMode(FURL())) return false;
+    World->InitializeActorsForPlay(FURL());
     auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Registry = Living->GetDesignerSpawnerRegistry();
     auto* Records = Living->GetPersistentNPCRegistry();
@@ -952,100 +952,110 @@ bool FMythicPracticeTargetTest::RunTest(const FString&) {
     Post->Assignment = MythicTestIdentity::TrainingAssignment();
     Post->AuthoredWorldIdentityGuid = FGuid::NewGuid();
     Post->FinishSpawning(Spawn);
-    Post->TickEvaluate();
-    if (!TestEqual(TEXT("An exact catalog placement supplies its own role"), Post->GetLiveCount(), 1)) return false;
+    FMythicDesignerSpawnerTestAccess::Evaluate(*Post);
+    if (!Test.TestEqual(TEXT("An exact catalog placement supplies its own role"), Post->GetLiveCount(), 1)) return false;
     const auto Practice = Registry->Find(PracticeKey)->Alive[0];
     const auto* Target = Records->FindResident(Practice.EntityId);
     const auto* Spawned = Records->FindIdentityRecord(Practice.EntityId);
-    TestTrue(TEXT("The training target keeps its assignment without an employer or inventory"),
+    Test.TestTrue(TEXT("The training target keeps its assignment without an employer or inventory"),
         Target && !Target->Faction.IsValid() && Target->Possessions.IsEmpty() && Practice.bStationary
         && Spawned && Spawned->Origin.Assignment == Post->Assignment
         && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Practice.Entity).GetAssignment() == Post->Assignment);
     MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Practice.Entity, Practice.Placement.GetLocation()}});
     const auto* Shown = Views->Find(Practice.Entity);
-    if (!TestTrue(TEXT("A mounted post needs no outfit or skeletal draw"), Shown && Shown->Frame.IsStationary()
+    if (!Test.TestTrue(TEXT("A mounted post needs no outfit or skeletal draw"), Shown && Shown->Frame.IsStationary()
         && Shown->Frame.Outfit.Parts.IsEmpty() && Shown->Frame.Cover().IsValid())) return false;
     const auto Instance = Shown->Frame.Instance;
     const FMythicEntityPresentationView Projection(World, Instance);
-    TestTrue(TEXT("A posted target publishes only its public cover and a head anchor"),
+    Test.TestTrue(TEXT("A posted target publishes only its public cover and a head anchor"),
         Projection.IsValid() && !Projection.GetOwner() && Projection.GetPublicIdentitySnapshot().IsActive()
         && Projection.GetPublicIdentitySnapshot().PublicKindTag == MythicEntityPresentationTags::EntityKindConstruct
         && Projection.GetPresentationAnchorWorldLocation().Z > Practice.Placement.GetLocation().Z);
-    TestFalse(TEXT("Reading a practice post teaches no living kind"), Projection.GetBestiaryPage().IsValid());
-    auto* Viewer = Fixture.Observer(Spawn.GetLocation() - FVector::ForwardVector * Placement.CapsuleHalfHeight * 2.,
+    Test.TestFalse(TEXT("Reading a practice post teaches no living kind"), Projection.GetBestiaryPage().IsValid());
+    auto* Viewer = FResidentViewWorld::Observer(*World, Spawn.GetLocation() - FVector::ForwardVector * Placement.CapsuleHalfHeight * 2.,
         Projection.GetInteractionWorldLocation());
     if (!Viewer) return false;
     auto* Player = Viewer->GetPlayerState<AMythicPlayerState>();
     auto* Grants = Player ? Player->GetEntityActionGrantComponent() : nullptr;
-    if (!TestNotNull(TEXT("The viewer owns an action ledger"), Grants)) return false;
-    const TStrongObjectPtr<UMythicCurrencyWalletNoticeListener> Notices(NewObject<UMythicCurrencyWalletNoticeListener>(Fixture.Game.Get()));
+    if (!Test.TestNotNull(TEXT("The viewer owns an action ledger"), Grants)) return false;
+    const TStrongObjectPtr<UMythicCurrencyWalletNoticeListener> Notices(NewObject<UMythicCurrencyWalletNoticeListener>(&Game));
     Notices->Bind(Viewer);
     Viewer->ServerRequestContextActionOfferRefresh(Instance);
     TArray<FMythicReplicatedContextActionGrant> Actions;
     Grants->GatherCurrentActionGrantsForSubject(Instance, Actions);
-    if (!TestTrue(TEXT("A nearby player can read the post without borrowing a combat body"),
-        Actions.Num() == 1 && Actions[0].ActionTag == FGameplayTag::RequestGameplayTag(TEXT("Context.Action.NPC.Read"))
-        && !Living->FindHusk(Practice.Entity))) return false;
+    if (!Test.TestTrue(TEXT("A nearby player can read the post"),
+        Actions.Num() == 1 && Actions[0].ActionTag == FGameplayTag::RequestGameplayTag(TEXT("Context.Action.NPC.Read")))) return false;
     const auto& Action = Actions[0];
     Viewer->ServerExecuteContextAction(Instance, Action.ActionTag, Action.OfferRevision);
     FMythicReplicatedContextActionGrant Current;
-    TestFalse(TEXT("Reading consumes the exact grant"), Grants->FindActionGrant(Instance, Action.ActionTag, Current)
+    Test.TestFalse(TEXT("Reading consumes the exact grant"), Grants->FindActionGrant(Instance, Action.ActionTag, Current)
         && Current.OfferRevision == Action.OfferRevision);
     if (!World->IsNetMode(NM_DedicatedServer)) {
-        TestEqual(TEXT("The instructions reach the owner"), Notices->NoticeCount, 1);
-        TestTrue(TEXT("The owner sees the instructions"), Notices->LastNotice.Kind == EMythicNoticeKind::Dialogue
+        Test.TestEqual(TEXT("The instructions reach the owner"), Notices->NoticeCount, 1);
+        Test.TestTrue(TEXT("The owner sees the instructions"), Notices->LastNotice.Kind == EMythicNoticeKind::Dialogue
             && !Notices->LastNotice.Text.IsEmpty());
     }
     Viewer->ServerExecuteContextAction(Instance, Action.ActionTag, Action.OfferRevision);
     if (!World->IsNetMode(NM_DedicatedServer)) {
-        TestTrue(TEXT("Replaying the same grant is rejected"), Notices->NoticeCount == 2 && Notices->LastNotice.Kind == EMythicNoticeKind::Warning);
+        Test.TestTrue(TEXT("Replaying the same grant is rejected"), Notices->NoticeCount == 2 && Notices->LastNotice.Kind == EMythicNoticeKind::Warning);
     }
     Viewer->ServerRequestContextActionOfferRefresh({});
-    auto* Body = Living->ClaimHit(Practice.Entity, Practice.EntityId);
-    if (!TestNotNull(TEXT("Practice uses the same combat pool"), Body)) return false;
-    TestTrue(TEXT("A practice post has no page, hunting credit or testimony"),
-        !Body->Abilities().HasMatchingGameplayTag(CODEX_BESTIARY_ROOT)
-        && !Body->Abilities().HasMatchingGameplayTag(TAG_NPC_HUNTABLE)
-        && !Body->Abilities().HasMatchingGameplayTag(TAG_NPC_WITNESS));
-    auto* Life = UMythicLifeComponent::FindHealthComponent(Body);
-    if (!TestTrue(TEXT("Practice is a property of the active lease"), Life && Life->IsPracticeTarget() && Life->GetMaxHealth() > 0.f)) return false;
-    UMythicDamageApplication::ApplyWorldBoundary(*Body, Life->GetMaxHealth() * .5f);
-    TestTrue(TEXT("Damage is visible before depletion"), Life->GetHealth() > 0.f && Life->GetHealth() < Life->GetMaxHealth());
+    MythicMassCombat::FEventTarget Body;
+    if (!Test.TestTrue(TEXT("A practice post can be hit"),
+        Living->MassCombat().Describe(Manager, {Practice.Entity, Practice.EntityId}, Body))) return false;
+    Test.TestTrue(TEXT("A practice post has no page, hunting credit or testimony"), !Body.Tags.HasTag(CODEX_BESTIARY_ROOT)
+        && !Body.Tags.HasTag(TAG_NPC_HUNTABLE) && !Body.Tags.HasTag(TAG_NPC_WITNESS));
+    FMythicCondition Life;
+    Test.TestTrue(TEXT("Damage is visible before depletion"),
+        MythicMassHit::NpcHitsNpc(*Living, Practice.Entity, Practice.Entity, 1.f).Lost > 0.f
+        && Living->ReadBodyCondition(Practice.Entity, Practice.EntityId, Life)
+        && Life.Health.Value > 0.f && Life.Health.Value < Life.MaxHealth);
+    // One point of damage is less than one step of the published health fraction.
+    MythicMassHit::NpcHitsNpc(*Living, Practice.Entity, Practice.Entity, Life.MaxHealth / 2.f);
     const auto Wounded = FMythicEntityPresentationView(World, Instance).GetPublicVitalitySnapshot();
-    TestTrue(TEXT("Injury publishes fractional vitality tied to the same instance"), Wounded.IsCurrentFor(Instance)
-        && Wounded.HealthFractionQuantized > 0 && Wounded.HealthFractionQuantized < MAX_uint8);
+    Test.TestTrue(TEXT("The published health belongs to the same instance"), Wounded.IsCurrentFor(Instance));
+    Test.TestTrue(TEXT("Injury publishes fractional vitality"), Wounded.HealthFractionQuantized > 0 && Wounded.HealthFractionQuantized < MAX_uint8);
     for (int32 Attempt = 0; Attempt < 2; ++Attempt) {
-        UMythicDamageApplication::ApplyWorldBoundary(*Body, Life->GetMaxHealth());
+        const bool bKilled = MythicMassHit::NpcHitsNpc(*Living, Practice.Entity, Practice.Entity, Life.MaxHealth * 100.f).bKilled;
         Manager.FlushCommands();
-        if (!TestTrue(TEXT("A depleted target stays alive on the same lease and refills"),
-            Registry->Owns(Practice.EntityId) && !Records->IsPermaDead(Practice.EntityId)
-            && Manager.IsEntityActive(Practice.Entity) && !Life->IsDead() && Life->GetHealth() == Life->GetMaxHealth()
+        if (!Test.TestTrue(TEXT("A depleted target stays alive and refills"), !bKilled
+            && Living->ReadBodyCondition(Practice.Entity, Practice.EntityId, Life)
+            && Registry->Owns(Practice.EntityId) && !Records->IsPermaDead(Practice.EntityId)
+            && Manager.IsEntityActive(Practice.Entity) && Life.Health.Value == Life.MaxHealth
             && Registry->Find(PracticeKey)->SpawnsEver == 1
             && FMythicEntityPresentationView(World, Instance).GetPublicHealthFraction() == 1.f)) return false;
     }
     TArray<uint8> Bytes;
     FMemoryWriter Writer(Bytes);
     Living->SaveLivingWorld(Writer);
-    if (!TestFalse(TEXT("The target's identity and health can be saved"), Writer.IsError())) return false;
+    if (!Test.TestFalse(TEXT("The target's identity and health can be saved"), Writer.IsError())) return false;
     FMemoryReader Reader(Bytes);
     Living->LoadLivingWorld(Reader);
     const auto* State = Registry->Find(PracticeKey);
-    if (!TestTrue(TEXT("The target returns once"), !Reader.IsError() && State && State->Alive.Num() == 1
+    if (!Test.TestTrue(TEXT("The target returns once"), !Reader.IsError() && State && State->Alive.Num() == 1
         && State->SpawnsEver == 1 && State->Alive[0].EntityId == Practice.EntityId)) return false;
     const auto& Restored = State->Alive[0];
     const auto* Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Restored.Entity);
-    if (!TestTrue(TEXT("The restored Mass identity keeps the exact post"), Identity && Identity->GetAssignment() == Post->Assignment
+    if (!Test.TestTrue(TEXT("The restored Mass identity keeps the exact post"), Identity && Identity->GetAssignment() == Post->Assignment
         && Restored.bStationary)) return false;
     MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Restored.Entity, Restored.Placement.GetLocation()}});
-    auto* Rebound = Living->ClaimHit(Restored.Entity, Practice.EntityId);
-    if (!TestNotNull(TEXT("The restored target accepts another hit"), Rebound)) return false;
-    const auto* ReboundLife = UMythicLifeComponent::FindHealthComponent(Rebound);
-    if (!TestTrue(TEXT("The restored combat lease belongs to the practice post"), ReboundLife && ReboundLife->IsPracticeTarget()
-        && Rebound->Abilities().HasMatchingGameplayTag(Post->Assignment))) return false;
-    UMythicDamageApplication::ApplyWorldBoundary(*Rebound, ReboundLife->GetMaxHealth());
+    if (!Test.TestTrue(TEXT("The restored post is still the practice target"),
+        Living->MassCombat().Describe(Manager, {Restored.Entity, Practice.EntityId}, Body)
+        && Body.Tags.HasTag(Post->Assignment))) return false;
+    const bool bKilled = MythicMassHit::NpcHitsNpc(*Living, Restored.Entity, Restored.Entity, Life.MaxHealth * 100.f).bKilled;
     Manager.FlushCommands();
-    TestTrue(TEXT("Practice still refills after loading"), !ReboundLife->IsDead()
-        && ReboundLife->GetHealth() == ReboundLife->GetMaxHealth() && !Records->IsPermaDead(Practice.EntityId));
+    Test.TestTrue(TEXT("Practice still refills after loading"), !bKilled && !Records->IsPermaDead(Practice.EntityId)
+        && Living->ReadBodyCondition(Restored.Entity, Practice.EntityId, Life) && Life.Health.Value == Life.MaxHealth);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPracticeTargetTest, "Mythic.LivingWorld.DesignerSpawner.PracticeTarget",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicPracticeTargetTest::RunTest(const FString&) {
+    ADD_LATENT_AUTOMATION_COMMAND(MythicNpcPossessionTests::FWaitForCatalog(*this, [](FAutomationTestBase& Test, UGameInstance& Game) {
+        Test.TestTrue(TEXT("Every step with the practice post ran"), CheckPracticeTarget(Test, Game));
+    }));
     return true;
 }
 #endif

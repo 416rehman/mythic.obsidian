@@ -3,7 +3,6 @@
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemInterface.h"
 #include "AI/MythicTags_AI.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -41,7 +40,6 @@ float ReadCombatAttribute(const UAbilitySystemComponent *AbilitySystem,
 
 bool IsCombatCapable(const AActor *Actor,
                      const UAbilitySystemComponent *AbilitySystem) {
-    if (const auto *Husk = Cast<AMythicNpcHusk>(Actor)) return Husk->GetAttackClass() != nullptr;
     if (const APawn *Pawn = Cast<APawn>(Actor);
         Pawn && Pawn->IsPlayerControlled()) {
         return true;
@@ -185,8 +183,7 @@ FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshotUncached
     FGameplayTagContainer Tags;
     float Cadence = 0.f;
     const bool bWeapon = MythicCombat::ResolveActiveWeaponTypeTags(AbilitySystem, Tags, &Cadence);
-    const bool bNaturalAttack = Cast<AMythicNpcHusk>(Actor) != nullptr;
-    return ProjectPressure(WorldContext, IsCombatCapable(Actor, AbilitySystem), bWeapon || bNaturalAttack, Tags, Cadence,
+    return ProjectPressure(WorldContext, IsCombatCapable(Actor, AbilitySystem), bWeapon, Tags, Cadence,
         [AbilitySystem](const FGameplayAttribute& Attribute, float Fallback = 0.f) {
             return ReadCombatAttribute(AbilitySystem, Attribute, Fallback);
         });

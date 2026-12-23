@@ -87,8 +87,7 @@ public:
     void CompleteLivingWorldRestore();
 
 private:
-    friend class FMythicDesignerRestoreTest;
-    friend class FMythicPracticeTargetTest;
+    friend struct FMythicDesignerSpawnerTestAccess;
 
     UMythicLivingWorldSubsystem* GetLWS() const;
     const FMythicDesignerSpawnerState* GetState() const;

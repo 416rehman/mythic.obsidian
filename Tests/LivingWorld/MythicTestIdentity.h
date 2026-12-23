@@ -3,7 +3,6 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 
-class AMythicNpcHusk;
 class UMythicLivingWorldSubsystem;
 class UWorld;
 
@@ -14,10 +13,6 @@ int32 CountNpcPawns(const UWorld& World);
     FMassEntityHandle SpawnNpc(UMythicLivingWorldSubsystem& Living, FGameplayTag Role, FMythicFactionId Faction,
                               TOptional<FVector> Position = {});
 FMassEntityHandle SpawnThinkingGuard(UMythicLivingWorldSubsystem& Living, FMythicFactionId Faction);
-    AMythicNpcHusk* SpawnCombatant(UMythicLivingWorldSubsystem& Living, FGameplayTag Role, FMythicFactionId Faction,
-                                  TOptional<FVector> Position = {});
-    AMythicNpcHusk* BorrowForEffect(UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity);
-    bool ReleaseEffectHost(UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity);
 
     inline FGameplayTag WildHunter() {
         const auto& Catalog = MythicNpcSpawner::GetKinds();

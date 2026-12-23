@@ -157,8 +157,8 @@ public:
                                               const FGameplayEffectContextHandle &SourceContext, const UMythicGameplayAbility *Ability = nullptr,
                                               const MythicCombat::FHitRollKey &RollKey = {});
 
-    /** Reuse an existing source component. Only a world effect with no instigator can use the game state's component. */
-    static UAbilitySystemComponent *ResolveStatusEffectSourceASC(AActor *Instigator, UAbilitySystemComponent *TargetASC);
+    /** Null for a hazard or the world itself, which own no component. */
+    static UAbilitySystemComponent *ResolveStatusEffectSourceASC(AActor *Instigator);
 
     static float GetStatusResistance(const AActor *Target, FGameplayTag Status);
     static bool ApplyFromMass(AActor &Target, const MythicMassCombat::FAttack &Source, FGameplayTag Status, float Duration,

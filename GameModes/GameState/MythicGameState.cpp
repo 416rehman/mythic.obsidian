@@ -1,7 +1,5 @@
 #include "MythicGameState.h"
 #include "Mythic.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "GameModes/Attributes/WorldAttributes.h"
 #include "Misc/App.h"
 #include "Net/UnrealNetwork.h"
 #include "Net/Core/PushModel/PushModel.h"
@@ -27,22 +25,14 @@ AMythicGameState::AMythicGameState(const FObjectInitializer &ObjectInitializer) 
     ServerWorldTimeSecondsUpdateFrequency = 0.0f;
 
     bReplicateUsingRegisteredSubObjectList = true;
-
-    AbilitySystemComponent = ObjectInitializer.CreateDefaultSubobject<UMythicAbilitySystemComponent>(this, TEXT("AbilitySystemComponent"));
-    AbilitySystemComponent->SetIsReplicated(true);
-    AbilitySystemComponent->SetReplicationMode(EGameplayEffectReplicationMode::Mixed);
-
-    WorldTierAttributes = CreateDefaultSubobject<UWorldTierAttributes>(TEXT("WorldTierAttributes"));
 }
 
 void AMythicGameState::PostInitializeComponents() {
     Super::PostInitializeComponents();
 
-    check(AbilitySystemComponent);
-    AbilitySystemComponent->InitAbilityActorInfo(this, nullptr);
+    SetWorldTier(WorldTier);
     if (HasAuthority()) {
         // Slot installation may replace these defaults before the first actor begins play.
-        SetWorldTier(WorldTier);
         SeedSessionRules();
     }
 }
@@ -181,30 +171,17 @@ void AMythicGameState::ApplyReceivedServerTime() {
 }
 
 void AMythicGameState::SetWorldTier(uint8 NewWorldTier) {
-    NewWorldTier = FMath::Clamp(NewWorldTier, 1, MaxWorldTier);
-
-    if (ActiveWorldTierInitEffectHandle.IsValid()) {
-        AbilitySystemComponent->RemoveActiveGameplayEffect(ActiveWorldTierInitEffectHandle);
-        ActiveWorldTierInitEffectHandle.Invalidate();
-    }
-
-    WorldTier = NewWorldTier;
+    WorldTier = FMath::Clamp<uint8>(NewWorldTier, 1, MaxWorldTier);
+    MARK_PROPERTY_DIRTY_FROM_NAME(AMythicGameState, WorldTier, this);
+    WorldTierRates = WorldTierCurves.At(WorldTier);
     if (HasAuthority() && HighestWorldTier < WorldTier) {
         HighestWorldTier = ComputeHighestTier(HighestWorldTier, WorldTier);
         MARK_PROPERTY_DIRTY_FROM_NAME(AMythicGameState, HighestWorldTier, this);
     }
+}
 
-    if (!WorldTierAttributesInitializationEffect) return;
-    FGameplayEffectContextHandle EffectContext = AbilitySystemComponent->MakeEffectContext();
-    EffectContext.AddSourceObject(this);
-    FGameplayEffectSpecHandle SpecHandle = AbilitySystemComponent->MakeOutgoingSpec(WorldTierAttributesInitializationEffect, NewWorldTier, EffectContext);
-    if (SpecHandle.IsValid()) {
-        ActiveWorldTierInitEffectHandle = AbilitySystemComponent->ApplyGameplayEffectSpecToSelf(*SpecHandle.Data.Get());
-        UE_LOG(Myth, Log, TEXT("Initialized World Tier Attributes for World Tier %d"), NewWorldTier);
-    }
-    else {
-        UE_LOG(Myth, Error, TEXT("Failed to create SpecHandle for WorldTierAttributesInitializationEffect in Game State"));
-    }
+void AMythicGameState::OnRep_WorldTier() {
+    WorldTierRates = WorldTierCurves.At(WorldTier);
 }
 
 void AMythicGameState::AdvanceWorldTier() {
@@ -224,9 +201,6 @@ void AMythicGameState::AddPlayerState(APlayerState *PlayerState) {
         if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
             Clock->SleepRosterChanged();
         }
-#if WITH_DEV_AUTOMATION_TESTS
-        if (auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) Living->RefreshCombatScaling();
-#endif
     }
 }
 
@@ -236,9 +210,6 @@ void AMythicGameState::RemovePlayerState(APlayerState *PlayerState) {
         if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
             Clock->SleepRosterChanged();
         }
-#if WITH_DEV_AUTOMATION_TESTS
-        if (auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) Living->RefreshCombatScaling();
-#endif
     }
 }
 
@@ -270,23 +241,24 @@ void AMythicGameState::BeginPlay() {
         }
     }
 
-    if (!HasAuthority()) SetWorldTier(WorldTier);
-
     if (ArmorMitigationCurveRowHandle.IsNull()) {
         UE_LOG(Myth, Error, TEXT("MythicGameState: ArmorMitigationCurveRowHandle is unset - Armor will provide no mitigation."));
     }
 }
 
-UAbilitySystemComponent *AMythicGameState::GetAbilitySystemComponent() const {
-    return this->AbilitySystemComponent;
+#if WITH_EDITOR
+EDataValidationResult AMythicGameState::IsDataValid(FDataValidationContext &Context) const {
+    const auto Inherited = Super::IsDataValid(Context);
+    return WorldTierCurves.Validate(Context, MaxWorldTier) ? Inherited : EDataValidationResult::Invalid;
 }
+#endif
 
 void AMythicGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
     FDoRepLifetimeParams Push;
     Push.bIsPushBased = true;
-    DOREPLIFETIME_WITH_PARAMS_FAST(AMythicGameState, AbilitySystemComponent, Push);
+    DOREPLIFETIME_WITH_PARAMS_FAST(AMythicGameState, WorldTier, Push);
     DOREPLIFETIME_WITH_PARAMS_FAST(AMythicGameState, HighestWorldTier, Push);
     DOREPLIFETIME_WITH_PARAMS_FAST(AMythicGameState, ClockAnchor, Push);
     DOREPLIFETIME_WITH_PARAMS_FAST(AMythicGameState, SessionRules, Push);

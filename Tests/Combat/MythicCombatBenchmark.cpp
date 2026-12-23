@@ -1,6 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "AbilitySystemComponent.h"
 #include "Containers/Ticker.h"
 #include "Engine/Engine.h"
@@ -55,7 +54,6 @@
 namespace MythicCombatQA {
 
 static bool bTraceArrivals = false;
-static TWeakPtr<FMythicHordeProbe> ActiveHorde;
 
 static bool IsTestAgent(const UWorld *World, FMassEntityHandle Entity, const FMythicEntityId &Id) {
     const auto *Mass = UWorld::GetSubsystem<UMassEntitySubsystem>(World);
@@ -68,20 +66,6 @@ static bool IsTestAgent(const UWorld *World, FMassEntityHandle Entity, const FMy
 void RecordLife(const UAbilitySystemComponent *ASC, const TCHAR *Event, const AActor *Source,
                 const FMythicDamageInput *Input, float HealthBefore, float HealthPaid,
                 float ShieldPaid, bool bOutOfHealth, bool bDirect) {
-    if (auto Horde = ActiveHorde.Pin(); Horde && Input && ASC && HealthPaid > 0.f) {
-        const auto *Victim = Cast<AMythicNpcHusk>(ASC->GetAvatarActor());
-        if (!Victim || !IsTestAgent(Victim->GetWorld(), Victim->GetMassSource(), Victim->GetEntityId())) return;
-        if (!bOutOfHealth) {
-            Horde->NoteDamage(Victim->GetMassSource());
-        } else {
-            const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Input->Context);
-            const auto *Killer = Cast<AMythicNpcHusk>(Source);
-            UE_LOG(Myth, Display, TEXT("MythicHordeQA lethal agent=%llu source=%s other=%llu effect=%s health_before=%f max=%f attempted=%f paid=%f"),
-                uint64(Victim->GetMassSource().AsNumber()), *GetNameSafe(Source), Killer ? uint64(Killer->GetMassSource().AsNumber()) : 0,
-                *GetNameSafe(Input->Definition), HealthBefore, Victim->Health().GetMaxHealth(),
-                Context ? Context->ResolvedDamage.Attempted : 0.f, HealthPaid);
-        }
-    }
     if (!bTraceArrivals || !ASC || !ASC->IsOwnerActorAuthoritative()) return;
     const auto *State = Cast<AMythicPlayerState>(ASC->GetOwnerActor());
     const auto *Pawn = Cast<APawn>(ASC->GetAvatarActor());
@@ -118,8 +102,6 @@ void RecordLife(const UAbilitySystemComponent *ASC, const TCHAR *Event, const AA
 
 struct FReceipts {
     TSet<FMassEntityHandle> Sources;
-    int32 HuskHits = 0;
-    int32 MassHits = 0;
     int32 Hits = 0;
     double HealthLost = 0;
     double ShieldAbsorbed = 0;
@@ -242,18 +224,11 @@ struct FWorkload : TSharedFromThis<FWorkload> {
 
         // Ambient wildlife can strike the same player during the measurement.
         FReceipts &Result = Receipts.FindChecked(PlayerId);
-        if (const auto *Source = Context->MassSource) {
-            const auto *From = Context->MassParticipant;
-            if (!From || Context->MassTarget != Source->Id || !IsTestAgent(CensusWorld.Get(), From->Entity, Source->Id)) return;
-            Result.Sources.Add(From->Entity);
-            ++Result.MassHits;
-        } else {
-            const auto *ASC = Event->ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
-            const auto *Body = ASC ? Cast<AMythicNpcHusk>(ASC->GetAvatarActor()) : nullptr;
-            if (!Body || !IsTestAgent(CensusWorld.Get(), Body->GetMassSource(), Body->GetEntityId())) return;
-            Result.Sources.Add(Body->GetMassSource());
-            ++Result.HuskHits;
-        }
+        const auto *Source = Context->MassSource;
+        const auto *From = Context->MassParticipant;
+        if (!Source || !From || Context->MassTarget != Source->Id
+            || !IsTestAgent(CensusWorld.Get(), From->Entity, Source->Id)) return;
+        Result.Sources.Add(From->Entity);
         ++Result.Hits;
         Result.HealthLost += Context->ResolvedDamage.HealthLost;
         Result.ShieldAbsorbed += Context->ResolvedDamage.ShieldAbsorbed;
@@ -459,9 +434,9 @@ struct FWorkload : TSharedFromThis<FWorkload> {
             UE_LOG(Myth, Display, TEXT("MythicCombatQA sample_end ticks=%lld"), FDateTime::UtcNow().GetTicks());
             bEnding = true;
             for (const auto &Entry : Receipts) {
-                UE_LOG(Myth, Display, TEXT("MythicCombatQA player=%d hits=%d health=%.6f shield=%.6f husk=%d distinct=%d mass=%d"),
+                UE_LOG(Myth, Display, TEXT("MythicCombatQA player=%d hits=%d health=%.6f shield=%.6f distinct=%d"),
                        Entry.Key, Entry.Value.Hits, Entry.Value.HealthLost, Entry.Value.ShieldAbsorbed,
-                       Entry.Value.HuskHits, Entry.Value.Sources.Num(), Entry.Value.MassHits);
+                       Entry.Value.Sources.Num());
             }
         }
         if (bEnding && (!Horde || Horde->Finish(Now))) {
@@ -505,7 +480,6 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
         Horde.PerPlayer = Count;
         Horde.bSeparate = FParse::Param(Args, TEXT("MythicHordeQASeparate"));
         Horde.bCounter = FParse::Param(Args, TEXT("MythicHordeQACounter"));
-        Horde.bSustainAttackers = FParse::Param(Args, TEXT("MythicHordeQASustain"));
         if (!Horde.Kind.IsValid() || !Workload->IsCombat() || !Workload->Spawn.IsEmpty()
             || Count <= 0
             || !FParse::Value(Args, TEXT("MythicHordeQASeed="), Horde.Seed)) {
@@ -522,12 +496,6 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
     }
     if (Workload->Ride && !Workload->ExpectedPlayers) {
         FCoreDelegates::OnEndFrame.AddSP(Workload, &FWorkload::SampleRide);
-    }
-    if (Workload->ExpectedPlayers > 0 && Workload->Horde) {
-        ActiveHorde = Workload->Horde;
-        if (Workload->Horde->bSustainAttackers) {
-            FCoreDelegates::OnEndFrame.AddSP(Workload->Horde.ToSharedRef(), &FMythicHordeProbe::RefillInjured);
-        }
     }
     bTraceArrivals = Workload->ExpectedPlayers > 0 && !Workload->IsCombat();
     FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Workload](float Delta) {

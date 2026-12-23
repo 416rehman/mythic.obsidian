@@ -275,8 +275,6 @@ bool FMythicEmptyTownTest::RunTest(const FString&) {
     const auto& Living = *World->GetSubsystemChecked<UMythicLivingWorldSubsystem>();
     if (!TestTrue(TEXT("Startup completed without viewers"), Living.IsSystemActive())) return false;
     TestFalse(TEXT("Starting the simulation parks no pawns"), bool(TActorIterator<APawn>(World)));
-    TestEqual(TEXT("No authority leases before demand"), Living.NumActiveHusks(), 0);
-    TestEqual(TEXT("Startup creates no NPC ability actors"), Living.NumHusks(), 0);
     return true;
 }
 
@@ -364,7 +362,6 @@ bool FMythicHydrationProgressTest::RunTest(const FString&) {
         TestTrue(TEXT("The resident keeps its schedule"), Manager.DoesEntityHaveElement<FMythicScheduleFragment>(Entity));
     }
     TestFalse(TEXT("No pawn was needed"), bool(TActorIterator<APawn>(World)));
-    TestEqual(TEXT("No ability host was needed"), Living.NumActiveHusks(), 0);
     return true;
 }
 
@@ -394,7 +391,7 @@ bool FMythicArrivalSightTest::RunTest(const FString&) {
     MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Entity, Request.Location}});
     const auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity);
     auto& Fight = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Entity);
-    if (!TestTrue(TEXT("The guard can engage without a lease"), Fight.Reach > 0.f && !Living->FindHusk(Entity))) return false;
+    if (!TestTrue(TEXT("The guard can engage"), Fight.Reach > 0.f)) return false;
     const auto Eye = Request.Location + FVector::UpVector * Shape.CenterHeightOffset;
     const auto Center = Eye + FVector::ForwardVector * Policy.Join.Minimum;
     double Proximity = 0.;
@@ -419,7 +416,6 @@ bool FMythicArrivalSightTest::RunTest(const FString&) {
     TestTrue(TEXT("Solid cover allows the site but nearby danger still lowers its score"), IsSafe({}) && Proximity > 0.);
     Wall->Destroy();
     TestFalse(TEXT("Removing cover exposes the same site on retry"), IsSafe({}));
-    TestFalse(TEXT("Scouting neither borrows nor requests a host"), Living->FindHusk(Entity) || Living->HasHuskDemand(Entity));
     return true;
 }
 
@@ -484,7 +480,6 @@ bool FCheckPlayerAdmission::Update() {
     UE::Mass::Executor::Run(*Processor, Context);
 
     Test->TestEqual(TEXT("Fights spawn no NPC pawns"), MythicTestIdentity::CountNpcPawns(*World), 0);
-    Test->TestEqual(TEXT("An attack order creates no ability actors"), Living->NumHusks(), 0);
     int32 Reserved = 0;
     for (int32 i = 0; i < Entities.Num(); ++i) {
         const auto Entity = Entities[i];
@@ -492,11 +487,10 @@ bool FCheckPlayerAdmission::Update() {
         const auto* Controller = Fixture->Viewers[i / AttackersPerViewer];
         const auto& Target = Controller->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId();
         if (!Test->TestTrue(TEXT("Both attackers and supporters keep their target on Mass"),
-            Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Entity).Opponent == Target && !Living->HasHuskDemand(Entity))) return true;
+            Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Entity).Opponent == Target)) return true;
         Reserved += Slots.Holds(Id, Target);
     }
-    Test->AddInfo(FString::Printf(TEXT("Mass approach %d agents, %d reservations, %d ability actors"),
-        Entities.Num(), Reserved, Living->NumHusks()));
+    Test->AddInfo(FString::Printf(TEXT("Mass approach %d agents, %d reservations"), Entities.Num(), Reserved));
     for (const auto* Controller : Fixture->Viewers) {
         const auto& Target = Controller->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId();
         const auto Counts = Slots.Occupied(Target);

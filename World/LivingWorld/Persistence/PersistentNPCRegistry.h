@@ -97,7 +97,6 @@ struct FMythicPendingPossessions {
     FName Map;
     FVector Location = FVector::ZeroVector;
     TArray<FMythicPossessionLine> Lines;
-    TWeakObjectPtr<UMythicInventoryComponent> Source;
     TWeakObjectPtr<AMythicCorpse> Body;
     TWeakObjectPtr<AMythicWorldItem> Drop;
     int32 OrderIndex = INDEX_NONE;
@@ -160,10 +159,8 @@ public:
     bool AddResident(const FMythicEntityId &EntityId, const FMythicResidentRecord &Resident);
     const FMythicResidentRecord *FindResident(const FMythicEntityId &EntityId) const;
     const FMythicResidentRecord *FindNpcInventory(const FMythicEntityId &EntityId) const;
-    void DiscardTemporaryNpcInventory(const FMythicEntityId &EntityId);
     bool CommitEquipment(const FMythicEntityId &Id, bool bRelease = false);
     bool FlushEquipment(const FMythicEntityId &Id, bool bRelease = false);
-    bool StoreResidentInventory(const FMythicEntityId &EntityId, TArray<uint8> Snapshot);
     TConstArrayView<FMythicEntityId> FindResidentsAtHome(const FMythicCellCoord &Cell) const;
     int32 GetResidentCount() const { return Residents.Num() - DeceasedResidentCount; }
     void UpdateResidentCell(const FMythicEntityId &EntityId, const FMythicCellCoord &Cell);
@@ -242,6 +239,7 @@ public:
     void InstallCheckpoint(UMythicPersistentNPCRegistry &Pending);
 
 private:
+    void DiscardTemporaryNpcInventory(const FMythicEntityId &EntityId);
     static bool IsValidProvenance(EMythicEntityIdentityProvenance Provenance);
     bool RegisterIdentity(const FMythicEntityId &EntityId, uint32 NameSeed,
                           EMythicEntityIdentityProvenance Provenance);
@@ -285,4 +283,7 @@ private:
 
     friend class UMythicLivingWorldSubsystem;
     friend struct FMythicResidentGear;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend struct FMythicResidentInventoryEdit;
+#endif
 };

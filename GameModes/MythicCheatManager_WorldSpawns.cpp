@@ -54,7 +54,6 @@ void PrintNpcSpawnCatalog(const UMythicLivingWorldSubsystem &LivingWorld) {
     struct FCounts {
         int32 Active = 0;
         int32 Drawn = 0;
-        int32 WithAbilitySystem = 0;
     };
     TMap<FMythicKindId, FCounts> Counts;
     const auto* World = LivingWorld.GetWorld();
@@ -66,14 +65,13 @@ void PrintNpcSpawnCatalog(const UMythicLivingWorldSubsystem &LivingWorld) {
             auto& Row = Counts.FindOrAdd(Frame.KindId);
             ++Row.Active;
             Row.Drawn += Visuals && Visuals->IsDrawn(Frame.Instance);
-            Row.WithAbilitySystem += LivingWorld.FindHusk(Entity) != nullptr;
         }
     }
     for (const auto& Definition : LivingWorld.GetKindDefinitions()) {
         const auto& Profile = Definition->Profile;
         const auto Row = Counts.FindRef(LivingWorld.GetKindRelations().Find(Profile.KindTag));
-        UE_LOG(Myth, Display, TEXT("  kind=%s (%s) active=%d drawn=%d gas=%d"), *Profile.KindTag.ToString(),
-            *Profile.DisplayName.ToString(), Row.Active, Row.Drawn, Row.WithAbilitySystem);
+        UE_LOG(Myth, Display, TEXT("  kind=%s (%s) active=%d drawn=%d"), *Profile.KindTag.ToString(),
+            *Profile.DisplayName.ToString(), Row.Active, Row.Drawn);
     }
 }
 
@@ -113,7 +111,7 @@ void InspectAgents(UWorld& World, const UMythicLivingWorldSubsystem& Living, con
             FCollisionQueryParams(SCENE_QUERY_STAT(MythicInspectFloor), true));
         UE_LOG(Myth, Display, TEXT("Agent id=%s kind=%s role=%s position=%.1f,%.1f,%.1f distance=%.1f radius=%.1f ")
             TEXT("clearance=%.1f floor=%d normal=%.3f offset=%.1f grid=%d hit=%d speed=%d gait=%.1f ")
-            TEXT("moving=%d queue=%d escape=%d hold=%d mood=%d opponent=%s turn=%.3f hp=%d gas=%d"),
+            TEXT("moving=%d queue=%d escape=%d hold=%d mood=%d opponent=%s turn=%.3f hp=%d"),
             *Identity.GetEntityId().ToDebugString(), *Identity.GetKindTag().ToString(), *Identity.GetRoleTag().ToString(),
             Feet.X, Feet.Y, Feet.Z, FVector::Distance(Center, Viewer.GetActorLocation()), Shape.Radius,
             bFloor ? Feet.Z - Floor.ImpactPoint.Z : 0., bFloor, Agent.Floor.Normal.Z,
@@ -121,7 +119,7 @@ void InspectAgents(UWorld& World, const UMythicLivingWorldSubsystem& Living, con
             Row.HasTag<FMassInNavigationObstacleGridTag>(), bContact, Frame.Motion.Speed, Agent.TopSpeed(),
             Row.GetFragmentData<FMythicNpcAnimationFragment>().bMoving, Agent.bQueued || Agent.Request != 0,
             Agent.bEscaping, Agent.bHold, static_cast<int32>(Fight->Reaction), *Fight->Opponent.ToDebugString(), Fight->LastStrikeTurn,
-            Frame.Vitality, Living.FindHusk(Entity) != nullptr);
+            Frame.Vitality);
     }
 }
 

@@ -146,7 +146,6 @@ bool FMythicAgentReplicationTest::RunTest(const FString&) {
         return Entry.ClassName == BubbleClass && Entry.bEnableDeltaCompression;
     }));
 #endif
-    TestTrue(TEXT("A viewer can receive the entire close fight"), Params.LODMaxCountPerViewer[EMassLOD::High] >= Settings.HuskPool.HusksPerPlayer);
     for (int32 Level = EMassLOD::High; Level < EMassLOD::Off; ++Level) {
         TestTrue(TEXT("Detail falls with distance"), Params.LODDistance[Level + 1] > Params.LODDistance[Level]
             && Params.UpdateInterval[Level] > 0.f && Params.UpdateInterval[Level + 1] >= Params.UpdateInterval[Level]);

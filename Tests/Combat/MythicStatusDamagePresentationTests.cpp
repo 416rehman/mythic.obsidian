@@ -239,17 +239,13 @@ bool FMythicStatusDamageSourceASCTest::RunTest(const FString &Parameters) {
     if (EnvironmentSource) {
         World->SetGameState(EnvironmentSource);
     }
-    UAbilitySystemComponent *EnvironmentASC = EnvironmentSource
-                                                   ? EnvironmentSource->GetAbilitySystemComponent()
-                                                   : nullptr;
 
     if (!TestNotNull(TEXT("the typed instigator spawns"), Instigator)
         || !TestNotNull(TEXT("the typed instigator owns an ASC"), InstigatorASC)
         || !TestNotNull(TEXT("the target ASC exists"), TargetASC)
         || !TestNotNull(TEXT("the first ASC-less hazard exists"), HazardA)
         || !TestNotNull(TEXT("the second ASC-less hazard exists"), HazardB)
-        || !TestNotNull(TEXT("the authoritative environmental source exists"), EnvironmentSource)
-        || !TestNotNull(TEXT("the environmental source owns an ASC"), EnvironmentASC)) {
+        || !TestNotNull(TEXT("the authoritative environmental source exists"), EnvironmentSource)) {
         return false;
     }
 
@@ -257,19 +253,15 @@ bool FMythicStatusDamageSourceASCTest::RunTest(const FString &Parameters) {
     TargetASC->InitAbilityActorInfo(Target, Target);
 
     TestTrue(TEXT("a status spec uses the instigator ASC when one exists"),
-             UMythicStatusRegistry::ResolveStatusEffectSourceASC(Instigator, TargetASC) == InstigatorASC);
+             UMythicStatusRegistry::ResolveStatusEffectSourceASC(Instigator) == InstigatorASC);
     TestNull(TEXT("A physical hazard never borrows the world component"),
-             UMythicStatusRegistry::ResolveStatusEffectSourceASC(HazardA, TargetASC));
+             UMythicStatusRegistry::ResolveStatusEffectSourceASC(HazardA));
     TestNull(TEXT("Resolving an unowned hazard never creates a component"),
              HazardA->FindComponentByClass<UAbilitySystemComponent>());
     TestNull(TEXT("A second physical hazard also stays component free"),
-             UMythicStatusRegistry::ResolveStatusEffectSourceASC(HazardB, TargetASC));
-    TestTrue(TEXT("a truly actor-less world status uses the GameState ASC rather than defender captures"),
-             UMythicStatusRegistry::ResolveStatusEffectSourceASC(nullptr, TargetASC) == EnvironmentASC);
-    TestTrue(TEXT("the environmental stacking bucket is never the target ASC"),
-             EnvironmentASC != TargetASC);
-    TestNull(TEXT("no instigator ASC and no target ASC resolves null"),
-             UMythicStatusRegistry::ResolveStatusEffectSourceASC(nullptr, nullptr));
+             UMythicStatusRegistry::ResolveStatusEffectSourceASC(HazardB));
+    TestNull(TEXT("the world applies a status without an ability component"),
+             UMythicStatusRegistry::ResolveStatusEffectSourceASC(EnvironmentSource));
     return true;
 }
 
@@ -471,9 +463,6 @@ bool FMythicStatusDamageEnvironmentalProvenanceTest::RunTest(const FString &Para
     if (World && EnvironmentSource) {
         World->SetGameState(EnvironmentSource);
     }
-    UAbilitySystemComponent *EnvironmentASC = EnvironmentSource
-                                                   ? EnvironmentSource->GetAbilitySystemComponent()
-                                                   : nullptr;
     UMythicStatusEffectDefinition *Burn = Registry
                                               ? Registry->FindStatus(FGameplayTag::RequestGameplayTag(
                                                     FName(TEXT("Status.Type.Burn")), false))
@@ -485,7 +474,6 @@ bool FMythicStatusDamageEnvironmentalProvenanceTest::RunTest(const FString &Para
     if (!TestNotNull(TEXT("the standalone world exists"), World)
         || !TestNotNull(TEXT("the status registry exists"), Registry)
         || !TestNotNull(TEXT("the environmental source exists"), EnvironmentSource)
-        || !TestNotNull(TEXT("the environmental source ASC exists"), EnvironmentASC)
         || !TestNotNull(TEXT("Burn resolves"), Burn)
         || !TestNotNull(TEXT("the ASC-less hazard exists"), Hazard)
         || !TestNotNull(TEXT("the second ASC-less hazard exists"), SecondHazard)
@@ -590,8 +578,9 @@ bool FMythicStatusDamageEnvironmentalProvenanceTest::RunTest(const FString &Para
     const auto *Effect = TargetASC->GetActiveGameplayEffect(Restored[0]);
     if (!Effect) return false;
     const auto &RestoredContext = Effect->Spec.GetEffectContext();
-    TestTrue(TEXT("world source uses the same GameState ASC"),
-             RestoredContext.GetOriginalInstigatorAbilitySystemComponent() == EnvironmentASC);
+    TestTrue(TEXT("the world still owns the burn after it resumes"),
+             RestoredContext.GetOriginalInstigator() == EnvironmentSource
+             && !RestoredContext.GetOriginalInstigatorAbilitySystemComponent());
     TestNull(TEXT("the world is never presented as a physical causer"), RestoredContext.GetEffectCauser());
     return true;
 }

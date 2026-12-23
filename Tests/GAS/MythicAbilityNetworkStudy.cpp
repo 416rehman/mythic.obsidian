@@ -48,34 +48,6 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogAbilityStudy, Log, All);
 
-bool MythicEffectStudy::FCohort::HoldOthers(int32 First) const {
-    const double Now = UMythicClockSubsystem::Now(*Fixture.World);
-    const auto Others = TConstArrayView<FSubject>(Subjects).Slice(First, Subjects.Num() - First);
-    // These effects occupy server slots without borrowing from the player choosing a target.
-    for (const auto &Other : Others) {
-        if (!Living->RequestHusk(Other.Entity, Other.Id, Now)) return false;
-    }
-    Living->ServiceHusks(*Manager, Now);
-    for (const auto &Other : Others) {
-        auto *Body = Living->FindHusk(Other.Entity);
-        if (!Body || Body->GetEntityId() != Other.Id) return false;
-        Body->KeepForStudy(true);
-    }
-    return Living->NumActiveHusks() == Others.Num();
-}
-
-bool MythicEffectStudy::FCohort::ReleaseOthers(int32 First) const {
-    const auto Others = TConstArrayView<FSubject>(Subjects).Slice(First, Subjects.Num() - First);
-    for (const auto &Other : Others) {
-        auto *Body = Living->FindHusk(Other.Entity);
-        if (!Body || Body->GetEntityId() != Other.Id) return false;
-        Body->KeepForStudy(false);
-        Living->CancelHuskRequest(Other.Entity);
-    }
-    Living->ServiceHusks(*Manager, UMythicClockSubsystem::Now(*Fixture.World));
-    return !Others.ContainsByPredicate([this](const FSubject &Other) { return Living->HasHuskDemand(Other.Entity); });
-}
-
 namespace MythicAbilityStudy {
 using namespace UE::MassAbilities;
 using namespace UE::MassAbilities::Sync;
@@ -114,7 +86,7 @@ constexpr int64 Complete = 5;
 constexpr int64 Priming = 6;
 
 enum class EVariant : uint32 { Standard, Heavy, Exhaust };
-enum class EHosts { Mass, Pool, Resident, Private, Full };
+enum class EHosts { Mass, Private, Full };
 enum class EPayments { Mass, Gas, Verify };
 
 FSubject Row(int32 Index, uint32 Generation = 1) {
@@ -187,8 +159,6 @@ struct FScenario {
         bReconnect = FParse::Param(Args, TEXT("MythicStudyReturn"));
         FParse::Value(Args, TEXT("MythicStudyArrivalWindowMs="), ArrivalWindowMs);
         if (ArrivalWindowMs < 0 || ArrivalWindowMs >= Duration * 1000.) return false;
-        if (FParse::Param(Args, TEXT("MythicStudyPool"))) Hosts = EHosts::Pool;
-        if (FParse::Param(Args, TEXT("MythicStudyResident"))) Hosts = EHosts::Resident;
         if (FParse::Param(Args, TEXT("MythicStudyPrivate"))) Hosts = EHosts::Private;
         if (FParse::Param(Args, TEXT("MythicStudyFull"))) Hosts = EHosts::Full;
         bContacts = FParse::Param(Args, TEXT("MythicStudyContacts"));
@@ -251,12 +221,8 @@ struct FScenario {
         return bDistant ? FRegion{Count / 2, Count} : FRegion{0, Count / 2};
     }
 
-    bool IsReference() const { return Hosts == EHosts::Full || Hosts == EHosts::Private; }
-
     const TCHAR *HostName() const {
         switch (Hosts) {
-        case EHosts::Pool: return TEXT("pool");
-        case EHosts::Resident: return TEXT("resident");
         case EHosts::Private: return TEXT("private");
         case EHosts::Full: return TEXT("full");
         default: return TEXT("mass");
@@ -1115,18 +1081,13 @@ struct FContactStudy {
 };
 
 struct FNativeTarget {
-    TWeakObjectPtr<AMythicNpcHusk> Body;
     TWeakObjectPtr<AMythicAbilityNetworkReference> Reference;
-    uint64 Activation = 0;
     FActiveGameplayEffectHandle Effect;
     float Base = 0.f;
 
-    UMythicAbilitySystemComponent *Resolve(const FRecord &Record) const {
-        if (auto *Actor = Reference.Get()) return Actor->ASC;
-        auto *Owner = Body.Get();
-        if (!Owner || !Activation || Owner->GetActivation() != Activation
-            || Owner->GetMassSource() != Record.Entity || Owner->GetEntityId() != Record.Id) return nullptr;
-        return &Owner->Abilities();
+    UMythicAbilitySystemComponent *Resolve() const {
+        auto *Actor = Reference.Get();
+        return Actor ? Actor->ASC : nullptr;
     }
 };
 
@@ -1186,13 +1147,11 @@ struct FReferenceGroups {
 struct FNativeHosts {
     FReferenceGroups Views;
     TWeakObjectPtr<UAbilitySystemComponent> Player;
-    TOptional<TGuardValue<FMythicHuskPoolConfig>> StudyCapacity;
     TArray<FNativeTarget> Targets;
     TArray<FHostChange> Changes;
     int32 Claimed = 0;
     int32 Observed = 0;
     int64 MaxDrift = 0;
-    bool bShortfall = false;
 
     bool Prepare(UMythicLivingWorldSubsystem &Living, const APlayerController &Driver, const FScenario &Setup,
                  TConstArrayView<FRecord> Records) {
@@ -1200,71 +1159,34 @@ struct FNativeHosts {
         if (!State) return false;
         Player = State->GetAbilitySystemComponent();
         if (!Player.IsValid()) return false;
-        const bool bReference = Setup.IsReference();
         const bool bFull = Setup.Hosts == EHosts::Full;
-        const bool bResident = Setup.Hosts == EHosts::Resident;
         if (bFull && Setup.bSplit && !Views.Start(*Living.GetWorld())) return false;
-        if (bResident) {
-            auto &Config = GetMutableDefault<UMythicPopulationSettings>()->HuskPool;
-            auto Capacity = Config;
-            Capacity.HostHuskLimit += Records.Num();
-            Capacity.ServerHuskLimit += Records.Num();
-            Capacity.HusksPerPlayer += Records.Num();
-            StudyCapacity.Emplace(Config, Capacity);
-        }
         Targets.SetNum(Records.Num());
         Changes.Reserve(Records.Num());
-        int32 FirstMissing = INDEX_NONE;
         for (int32 I = 0; I < Records.Num(); ++I) {
-            const auto &Record = Records[I];
             auto &Slot = Targets[I];
-            if (bReference) {
-                auto *Owner = Living.GetWorld()->SpawnActor<AMythicAbilityNetworkReference>();
-                if (!Owner) return false;
-                Owner->Index = I;
-                // Only the bonus is public. Seed a nonzero private base to catch replication to observers.
-                Owner->ASC->SetNumericAttributeBase(Setup.Effect().Modifiers[0].Attribute, Setup.Magnitude);
-                if (bFull) {
-                    Owner->SetReplicates(true);
-                    if (Setup.bSplit && !Views.Add(*Owner, Setup.Region(false).Contains(I) ? 0 : 1)) return false;
-                }
-                Slot.Reference = Owner;
-            } else {
-                auto *Body = Living.ClaimHit(Record.Entity, Record.Id);
-                if (!Body) {
-                    if (FirstMissing == INDEX_NONE) FirstMissing = I;
-                    continue;
-                }
-                Slot.Body = Body;
-                Slot.Activation = Body->GetActivation();
-                if (bResident) Body->KeepForStudy(true);
+            auto *Owner = Living.GetWorld()->SpawnActor<AMythicAbilityNetworkReference>();
+            if (!Owner) return false;
+            Owner->Index = I;
+            // Only the bonus is public. Seed a nonzero private base to catch replication to observers.
+            Owner->ASC->SetNumericAttributeBase(Setup.Effect().Modifiers[0].Attribute, Setup.Magnitude);
+            if (bFull) {
+                Owner->SetReplicates(true);
+                if (Setup.bSplit && !Views.Add(*Owner, Setup.Region(false).Contains(I) ? 0 : 1)) return false;
             }
-            const auto *ASC = Slot.Resolve(Record);
-            if (!ASC || ASC->GetOwner()->GetIsReplicated() != bFull || (!bReference && ASC->GetIsReplicated())) return false;
+            Slot.Reference = Owner;
+            const auto *ASC = Slot.Resolve();
+            if (!ASC || ASC->GetOwner()->GetIsReplicated() != bFull) return false;
             Slot.Base = ASC->GetNumericAttribute(Setup.Effect().Modifiers[0].Attribute);
-            if (bReference && Slot.Base != Setup.Magnitude) return false;
+            if (Slot.Base != Setup.Magnitude) return false;
             ++Claimed;
-        }
-        if (FirstMissing != INDEX_NONE) {
-            const auto &Manager = Living.GetWorld()->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
-            const auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Records[FirstMissing].Entity);
-            UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy first_missing=%d kind=%s role=%s"),
-                FirstMissing, *Identity.GetKindTag().ToString(), *Identity.GetRoleTag().ToString());
-            bShortfall = Setup.Hosts == EHosts::Pool;
-            return false;
-        }
-        if (Setup.Hosts == EHosts::Pool) {
-            const double Until = UMythicClockSubsystem::Now(*Living.GetWorld()) + Setup.Duration * (Setup.Limit + 1);
-            for (const auto &Record : Records) {
-                if (!Living.RequestHusk(Record.Entity, Record.Id, Until)) return false;
-            }
         }
         return true;
     }
 
     bool Apply(const FScenario &Setup, TArrayView<FRecord> Records, const FCastSource &Source, FGameplayEffectSpec &Spec) {
         TRACE_CPUPROFILER_EVENT_SCOPE(MassAbility_GASApply);
-        auto *Origin = Source.Subject == Caster ? Player.Get() : Targets[0].Resolve(Records[0]);
+        auto *Origin = Source.Subject == Caster ? Player.Get() : Targets[0].Resolve();
         if (!Origin) return false;
         auto Context = Origin->MakeEffectContext();
         auto *Credit = FMythicGameplayEffectContext::ExtractEffectContext(Context);
@@ -1276,7 +1198,7 @@ struct FNativeHosts {
             auto &Slot = Targets[I];
             auto &Record = Records[I];
             if (Record.bUnavailable) continue;
-            auto *ASC = Slot.Resolve(Record);
+            auto *ASC = Slot.Resolve();
             if (!ASC) return false;
             if (Setup.Seed) Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Setup.Amount(I));
             const auto Handle = Origin->ApplyGameplayEffectSpecToTarget(Spec, ASC);
@@ -1302,18 +1224,12 @@ struct FNativeHosts {
                       const FActiveGameplayEffect &Effect, bool bPremature = false) {
         const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Effect.Spec.GetEffectContext());
         const auto &Slot = Targets[Index];
-        auto *Body = Slot.Body.Get();
         const auto *Reference = Slot.Reference.Get();
         const auto *World = ASC.GetWorld();
-        // Park clears readiness before GAS reports removals. The original lease and effect must still match.
-        const bool bParking = Body && bPremature && !After && Body->IsParkingForStudy(Slot.Activation);
-        const bool bOwner = Body ? &Body->Abilities() == &ASC && (bParking || Slot.Activation == Body->GetActivation())
-                                 : Reference && Reference->ASC.Get() == &ASC;
-        if (!World || !Context || Slot.Effect != Effect.Handle || !bOwner) {
+        if (!World || !Context || Slot.Effect != Effect.Handle || !Reference || Reference->ASC.Get() != &ASC) {
             UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy changed source or recipient at row=%d"), Index);
             return;
         }
-        if (bParking) UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy parking_row=%d stacks=%d"), Index, Before);
         Changes.Add({Index, Before, After, FTimespan::FromSeconds(World->GetTimeSeconds()).GetTicks(),
                      Context->StatusSource, bPremature});
     }
@@ -1322,7 +1238,7 @@ struct FNativeHosts {
         for (int32 I = 0; I < Targets.Num(); ++I) {
             if (Records[I].bUnavailable) continue;
             const auto &Slot = Targets[I];
-            auto *ASC = Slot.Resolve(Records[I]);
+            auto *ASC = Slot.Resolve();
             auto *Events = ASC ? ASC->GetActiveEffectEventSet(Slot.Effect) : nullptr;
             if (!Events) return false;
             Events->OnStackChanged.AddLambda([this, I, ASC](FActiveGameplayEffectHandle Handle, int32 Current, int32 Previous) {
@@ -1341,7 +1257,7 @@ struct FNativeHosts {
 
     bool Read(const FScenario &Setup, const FHostChange &Change, int64 Deadline, FRecord &Record) {
         const auto &Slot = Targets[Change.Index];
-        auto *ASC = Slot.Resolve(Record);
+        auto *ASC = Slot.Resolve();
         if (!ASC || Change.Credit != Record.Credit || Change.Before != Record.Stacks
             || Setup.NextCount(Record.Stacks) != Change.After) return false;
         const auto *Effect = ASC->GetActiveGameplayEffect(Slot.Effect);
@@ -1354,30 +1270,7 @@ struct FNativeHosts {
         return true;
     }
 
-    void CheckRetention(TConstArrayView<FRecord> Records, const UMythicPersistentNPCRegistry &Registry) const {
-        if (!StudyCapacity) return;
-        int32 Living = 0;
-        for (int32 I = 0; I < Records.Num(); ++I) {
-            const auto &Record = Records[I];
-            if (Record.bUnavailable || Registry.IsPermaDead(Record.Id)) continue;
-            if (!Targets[I].Resolve(Record)) {
-                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy lost resident host at row=%d"), I);
-                return;
-            }
-            ++Living;
-        }
-        UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy retained=%d terminal=%d"), Living, Records.Num() - Living);
-    }
-
-    void Release() {
-        Views.Release();
-        if (!StudyCapacity) return;
-        StudyCapacity.Reset();
-        for (const auto &Slot : Targets) {
-            auto *Body = Slot.Body.Get();
-            if (Body && Body->GetActivation() == Slot.Activation) Body->KeepForStudy(false);
-        }
-    }
+    void Release() { Views.Release(); }
 };
 
 struct FRun {
@@ -1483,8 +1376,6 @@ struct FRun {
             UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy separation_cm=%.0f radius_cm=%.0f"),
                 FVector::Dist2D(Centers[0], Centers[1]), double(UMythicPopulationSettings::Get().MaxDistance));
         }
-        int32 WithoutHost = 0;
-        for (const auto &Record : Recipients) WithoutHost += !Living->FindHusk(Record.Entity);
         Fabric = Living->GetCausalFabric();
         Registry = Living->GetPersistentNPCRegistry();
         if (!Fabric.IsValid() || !Registry.IsValid()) return false;
@@ -1498,7 +1389,6 @@ struct FRun {
             Contacts.Rows.SetNum(Recipients.Num());
             Contacts.Ranges.SetNum(Setup.ContactParts);
         }
-        const int32 Initial = Living->NumActiveHusks();
         const auto Memory = FResidentMemory::Read();
         const double Begin = FPlatformTime::Seconds();
         bool bReady;
@@ -1529,14 +1419,10 @@ struct FRun {
         }
         const double Ms = (FPlatformTime::Seconds() - Begin) * 1000.;
         const int32 Missing = Setup.Hosts == EHosts::Mass ? 0 : Setup.Count - Native.Claimed;
-        UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy hosts=%s claimed=%d missing=%d active_before=%d active_after=%d startup_ms=%.4f %s"),
-            Setup.HostName(), Native.Claimed, Missing, Initial, Living->NumActiveHusks(), Ms, *FResidentMemory::Read().Delta(Memory));
+        UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy hosts=%s claimed=%d missing=%d startup_ms=%.4f %s"),
+            Setup.HostName(), Native.Claimed, Missing, Ms, *FResidentMemory::Read().Delta(Memory));
         if (!bReady) {
-            if (Native.bShortfall) {
-                UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy admission_failed"));
-            } else {
-                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy unavailable before payment"));
-            }
+            UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy unavailable before payment"));
             return false;
         }
         auto *Signals = World->GetSubsystem<UMassSignalSubsystem>();
@@ -1553,8 +1439,8 @@ struct FRun {
                 }
             });
         CSV_EVENT_GLOBAL(TEXT("MassAbilitySelected"));
-        UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy selected=%d without_host=%d nearby=%d viewers=%d bubble=%d"),
-            Recipients.Num(), WithoutHost, Nearby, Peers.Num(), Setup.bBubble);
+        UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy selected=%d nearby=%d viewers=%d bubble=%d"),
+            Recipients.Num(), Nearby, Peers.Num(), Setup.bBubble);
         return true;
     }
 
@@ -1646,7 +1532,7 @@ struct FRun {
     bool CancelEffect(int32 Index, const FRecord &Record) {
         if (Setup.Hosts != EHosts::Mass) {
             const auto &Slot = Native.Targets[Index];
-            auto *ASC = Slot.Resolve(Record);
+            auto *ASC = Slot.Resolve();
             return ASC && ASC->RemoveActiveGameplayEffect(Slot.Effect);
         }
         FEffectDelivery Removal;
@@ -1922,12 +1808,7 @@ struct FRun {
         auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
         const auto &Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
         const MythicEffectStudy::FSubject Ending{Source.Entity, Source.Id};
-        if (!Living || !Ending.PublishDeath(*Living, Manager, FGuid::NewGuid())) return false;
-        if (Setup.Hosts == EHosts::Resident || Setup.Hosts == EHosts::Pool) {
-            if (auto *Body = Living->FindHusk(Source.Entity)) Body->KeepForStudy(false);
-            Living->CancelHuskRequest(Source.Entity);
-        }
-        return true;
+        return Living && Ending.PublishDeath(*Living, Manager, FGuid::NewGuid());
     }
 
     // Mass signals arrive before the World Record commits. Both can describe the same death.
@@ -2039,7 +1920,6 @@ struct FRun {
             }
             UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy same_character=%d previous_cell=%d current_cell=%d"),
                 Previous != nullptr, Previous ? Previous->Index() : INDEX_NONE, Peer->Region.Index());
-            Native.CheckRetention(Recipients, *Registry);
             Begin(*Peer);
         }
     }
@@ -2084,7 +1964,6 @@ struct FRun {
             if (Setup.Hosts != EHosts::Mass) {
                 UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy native_changes=%d max_timer_drift_ms=%.4f"),
                     Native.Observed, FTimespan(Native.MaxDrift).GetTotalMilliseconds());
-                Native.CheckRetention(Recipients, *Registry);
             }
             UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy bubble_samples=%lld handled=%lld tracked=%lld"),
                 BubbleSamples, Visited, Retained);
@@ -2142,7 +2021,7 @@ struct FRun {
                 }
             }
         }
-        if (Stage || Native.bShortfall || Peers.Num() < Setup.Viewers || !Player.Id.IsValid()) return;
+        if (Stage || Peers.Num() < Setup.Viewers || !Player.Id.IsValid()) return;
         for (const auto &Peer : Peers) {
             if (!Peer->Link->IsConnected()) return;
         }
@@ -2472,8 +2351,7 @@ struct FObserver {
         if (!bCaster && (Data.Read(Budget) || Data.Read(StaminaAccount))) return false;
         auto *World = Link->GetWorld();
         if (Frame.bSnapshot && World->IsNetMode(NM_Client)) {
-            if (TActorIterator<AMythicNpcHusk>{World}
-                || (Setup.Hosts != EHosts::Full && TActorIterator<AMythicAbilityNetworkReference>{World})) {
+            if (Setup.Hosts != EHosts::Full && TActorIterator<AMythicAbilityNetworkReference>{World}) {
                 UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy replicated a private host"));
                 return false;
             }

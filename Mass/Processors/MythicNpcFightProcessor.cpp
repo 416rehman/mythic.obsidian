@@ -1,7 +1,6 @@
 #include "Mass/Processors/MythicNpcFightProcessor.h"
 
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Async/ParallelFor.h"
 #include "Debug/MythicLivingWorldDecisionHistory.h"
@@ -330,7 +329,6 @@ FMythicEncounterCondition ReadReadiness(const UMythicLivingWorldSubsystem& Livin
     const FMythicConditionFragment& Row, const FMythicEntityId& Id, const FMythicNpcFightFragment& Fight,
     double Now, const FMythicEncounterTuning& Tuning, UMythicNpcReplicationSubsystem* Publish) {
     const float Exponent = Tuning.Utility.CapabilityExponent;
-    if (const auto* Body = Living.FindHusk(Entity)) return MythicEncounter::ReadCondition(*Body, &Living, Exponent, Tuning);
     FMythicEncounterVitals Vitals;
     Vitals.EffectivePressure = Fight.StartingPressure;
     if (!Row.Values.Life.IsAlive()) return {0.f, 0.f, 0.f, 0.f};
@@ -731,9 +729,6 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
     const double Now = UMythicClockSubsystem::Now(World);
     auto &Combat = Living->MassCombat();
     Combat.Advance(Manager, *Brain, Now);
-#if WITH_DEV_AUTOMATION_TESTS
-    if (Living->NumActiveHusks()) Living->ServiceHusks(Manager, Now);
-#endif
     if (!UMythicClockSubsystem::TryStepCadence(&World, GetDefault<UMythicClockSettings>()->NpcCombatCadenceId, LastDecision)) return;
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcDecision);
     auto& Targets = *Neighbours;

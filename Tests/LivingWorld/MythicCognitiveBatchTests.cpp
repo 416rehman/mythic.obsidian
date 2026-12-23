@@ -5,9 +5,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "AbilitySystemComponent.h"
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommandBuffer.h"
@@ -112,7 +110,6 @@ bool FMythicCognitiveBatchFixture::CheckDecisions(FAutomationTestBase &Test, UWo
         if (!Test.TestTrue(TEXT("Every Mass guard chose an intention and read the committed attack"),
             Mind(Entity).Intention.IsActive(Clock->GetWorldTime()) && Diary && Diary->LastObservedRecord == Record)) return false;
     }
-    Test.TestEqual(TEXT("Decisions require no GAS hosts"), Living->NumActiveHusks(), 0);
     Test.TestEqual(TEXT("Decisions require no NPC pawns"), MythicTestIdentity::CountNpcPawns(*World), 0);
     const auto Confidence = [&] {
         const auto* Diary = Recall(First);
@@ -126,13 +123,8 @@ bool FMythicCognitiveBatchFixture::CheckDecisions(FAutomationTestBase &Test, UWo
     if (!Test.TestTrue(TEXT("The first guard remembers the attack"), Initial > 0.f)) return false;
     const FMythicStrikeTarget Target(First, Manager.GetFragmentDataChecked<FMythicIdentityFragment>(First).GetEntityId());
     MythicMassCombat::FEventTarget Current;
-    if (!Test.TestTrue(TEXT("Abilities see the guard's fear directly on Mass"),
-        Living->MassCombat().Describe(Manager, Target, Current)
-        && Current.Tags.HasTagExact(TAG_LIVINGWORLD_EMOTION_FEAR) && !Living->FindHusk(First))) return false;
-    auto* Host = MythicTestIdentity::BorrowForEffect(*Living, First);
-    if (!Test.TestNotNull(TEXT("A live effect can attach to a thinking guard"), Host)) return false;
-    auto* ASC = Host->GetAbilitySystemComponent();
-    Test.TestEqual(TEXT("The new host reflects existing fear"), ASC->GetTagCount(TAG_LIVINGWORLD_EMOTION_FEAR), 1);
+    if (!Test.TestTrue(TEXT("Abilities see the guard's fear"), Living->MassCombat().Describe(Manager, Target, Current)
+        && Current.Tags.HasTagExact(TAG_LIVINGWORLD_EMOTION_FEAR))) return false;
     const double Start = Clock->GetWorldTime();
     for (int32 Step = 1; Step <= 2; ++Step) {
         const double Elapsed = Step * Decision.Cognition.CognitiveThinkIntervalMin;
@@ -143,22 +135,13 @@ bool FMythicCognitiveBatchFixture::CheckDecisions(FAutomationTestBase &Test, UWo
         const float Expected = UMythicCognitiveBrainSubsystem::DecayBeliefConfidence(Initial, Memory.BeliefConfidenceDecayRate, Elapsed);
         Test.TestEqual(TEXT("repeated alarms cannot refresh old evidence"), Confidence(), Expected, UE_KINDA_SMALL_NUMBER);
     }
-    Test.TestEqual(TEXT("repeated threat does not stack fear tags"), ASC->GetTagCount(TAG_LIVINGWORLD_EMOTION_FEAR), 1);
-    ASC->AddLooseGameplayTag(TAG_LIVINGWORLD_EMOTION_FEAR);
     auto& Pressure = Manager.GetFragmentDataChecked<FMythicPsychodynamicFragment>(First);
     Pressure.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] = 0.f;
     Mind(First).NextDecision = Clock->GetWorldTime();
     Batch->RunDue(0.f);
-    Test.TestEqual(TEXT("calming down preserves independently granted fear"), ASC->GetTagCount(TAG_LIVINGWORLD_EMOTION_FEAR), 1);
-    ASC->RemoveLooseGameplayTag(TAG_LIVINGWORLD_EMOTION_FEAR);
-    Test.TestEqual(TEXT("the decision has withdrawn its fear contribution"), ASC->GetTagCount(TAG_LIVINGWORLD_EMOTION_FEAR), 0);
-    if (!Test.TestTrue(TEXT("Passive gear allows the comparison actor to return"),
-        MythicTestIdentity::ReleaseEffectHost(*Living, First))) return false;
-    Test.TestFalse(TEXT("Equipment left no active talent behind"),
-        ASC->GetActivatableAbilities().ContainsByPredicate([](const FGameplayAbilitySpec &Spec) { return Spec.IsActive(); }));
-    Test.TestTrue(TEXT("Returning the actor keeps the guard's memory"), Confidence() > 0.f);
-    Test.TestTrue(TEXT("Returning the actor keeps the guard's intention"), Mind(First).Intention.IsActive(Clock->GetWorldTime()));
-    Test.TestTrue(TEXT("Calming down removes fear from Mass"),
+    Test.TestTrue(TEXT("A calmer guard keeps its memory and intention"),
+        Confidence() > 0.f && Mind(First).Intention.IsActive(Clock->GetWorldTime()));
+    Test.TestTrue(TEXT("Calming down removes the fear"),
         Living->MassCombat().Describe(Manager, Target, Current) && !Current.Tags.HasTagExact(TAG_LIVINGWORLD_EMOTION_FEAR));
     Manager.Defer().PushCommand<FMassCommandRemoveElements<FMythicHydratedTag, FMythicPsychodynamicFragment,
         FMythicPersonalityFragment, FMythicSocialFragment>>(First);

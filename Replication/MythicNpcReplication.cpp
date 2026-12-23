@@ -1,7 +1,6 @@
 #include "Replication/MythicNpcReplication.h"
 
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/NetConnection.h"
 #include "GameFramework/PlayerController.h"
@@ -47,12 +46,10 @@ uint16 CentimetersPerSecond(double Speed) {
     return static_cast<uint16>(FMath::Clamp(FMath::RoundToInt(Speed), 0, static_cast<int32>(MAX_uint16)));
 }
 
-bool ResolveOutfit(const AMythicNpcHusk* Body, const FMassEntityView& Row,
-    FMythicAppearancePublicState& Outfit) {
+bool ResolveOutfit(const FMassEntityView& Row, FMythicAppearancePublicState& Outfit) {
     const auto& Identity = Row.GetFragmentData<FMythicIdentityFragment>();
-    if (Body) return Body->GetEquipment().ResolveOutfit(Identity, Body->GetAttackClass() != nullptr, Outfit);
     const bool bArmed = Row.GetFragmentData<FMythicNpcFightFragment>().Reach > 0.f;
-    return FMythicNpcEquipment{}.ResolveOutfit(Identity, bArmed, Outfit);
+    return FMythicNpcEquipment::BuildOutfit(Identity, bArmed, {}, Outfit);
 }
 
 void ReadMotion(FMythicNpcView& View, const FTransformFragment& Pose, const FMassVelocityFragment& Velocity,
@@ -648,14 +645,7 @@ bool UMythicNpcReplicationSubsystem::PublishSite(FMassEntityHandle Entity, FMyth
 void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity) {
     const auto Row = FMassEntityView::TryMakeView(Manager, Entity);
     if (!Row.IsSet()) return;
-    const auto* Body = Living.FindHusk(Entity);
-    if (auto* Active = Views.Find(Entity)) {
-        if (!Active->Frame.IsStationary() && Active->Frame.Rig == EMythicNpcRig::Modular && Body && Body->GetEquipmentInventory()) {
-            FMythicAppearancePublicState Equipped;
-            if (ResolveOutfit(Body, Row, Equipped)) SetOutfit(Entity, MoveTemp(Equipped));
-        }
-        return;
-    }
+    if (Views.Contains(Entity)) return;
     const auto* Agent = Row.GetFragmentDataPtr<FMythicNpcAgentFragment>();
     if (!Agent) return;
     const auto& Identity = Row.GetFragmentData<FMythicIdentityFragment>();
@@ -682,7 +672,7 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
         View.MeshOffset = FTransform::Identity;
     } else if (Frame.Rig == EMythicNpcRig::SingleMesh) {
         Frame.Coat = Animation.Coat;
-    } else if (!ResolveOutfit(Body, Row, Frame.Outfit)) {
+    } else if (!ResolveOutfit(Row, Frame.Outfit)) {
         return;
     }
     Frame.ContactRadius = FMath::Clamp(FMath::RoundToInt(Shape.Radius), 1, int32(MAX_uint16));
@@ -696,9 +686,7 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
     if (!Frame.Instance.IsValid()) return;
     ReadMotion(View, Row.GetFragmentData<FTransformFragment>(), Row.GetFragmentData<FMassVelocityFragment>(), *Agent);
     Index(Entity, Views.Add(Entity, MoveTemp(View)));
-    if (Body) {
-        SetVitality(Entity, Body->Health().GetHealthNormalized());
-    } else if (const auto* Condition = Row.GetFragmentDataPtr<FMythicConditionFragment>();
+    if (const auto* Condition = Row.GetFragmentDataPtr<FMythicConditionFragment>();
         Condition && Condition->Values.MaxHealth > UE_SMALL_NUMBER && Condition->Values.Subject == Identity.GetEntityId()) {
         SetVitality(Entity, Living.ReadBodyVitals(Entity, *Condition, UMythicClockSubsystem::Now(*GetWorld())).HealthFraction);
     }

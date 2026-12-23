@@ -2,7 +2,6 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "AI/Mounts/MythicRiddenPawn.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Player/MythicCharacter_Player.h"
@@ -59,9 +58,6 @@ bool FMythicNoNpcPawnsTest::RunTest(const FString&) {
     const auto* Player = AMythicCharacter_Player::StaticClass();
     const auto* Mount = AMythicRiddenPawn::StaticClass();
     TestTrue(TEXT("The shared player base stays abstract"), AMythicCharacter::StaticClass()->HasAnyClassFlags(CLASS_Abstract));
-    const auto* Host = GetDefault<AMythicNpcHusk>();
-    TestFalse(TEXT("A GAS host has no pawn, collision, replication or tick"),
-        Host->IsA<APawn>() || Host->GetActorEnableCollision() || Host->GetIsReplicated() || Host->PrimaryActorTick.bCanEverTick);
 
     for (TObjectIterator<UClass> It; It; ++It) {
         const UClass* Class = *It;

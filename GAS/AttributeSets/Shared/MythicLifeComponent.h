@@ -15,7 +15,6 @@
 #include "Rewards/LootReward.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "World/Entity/MythicEntityId.h"
-#include "World/Death/MythicCorpseTypes.h"
 #include "GAS/Abilities/MythicAbilityWindowTypes.h"
 #include "Player/MythicRegistryInterface.h"
 #include "MythicLifeComponent.generated.h"
@@ -24,7 +23,6 @@ class UMythicAbilitySystemComponent;
 class FMythicVitalSchedule;
 struct FMythicPlayerValuesFragment;
 class APawn;
-class AMythicCorpse;
 struct FMythicDeathRecord;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FMythicHealthChanged, float, New, float, Old,
@@ -81,14 +79,10 @@ public:
 
     /** Accepted strikes against this life, used when grading its remains. */
     int32 GetStrikeCount() const { return StrikesTaken; }
-    AActor *ResolveFallSource() const;
+    FMythicEntityId ResolveFallSource() const;
     void RememberGround(const FVector &Location);
     void HandleWorldBoundary(AActor &Body);
-    void BindEntityIdentity(const FMythicEntityId &InEntityId, FMassEntityHandle InMassEntity = {},
-                            bool bInRevivable = false, bool bInPracticeTarget = false);
-    bool IsPracticeTarget() const { return bPracticeTarget; }
-    void ClearEntityBinding();
-    void SetRevivable(bool bInRevivable);
+    void BindEntityIdentity(const FMythicEntityId &InEntityId, FMassEntityHandle InMassEntity = {});
     void SampleMovement(const FVector &Location, const FVector &Velocity, bool bFalling);
     void NotifyMovementModeChanged(bool bFalling, float WorldZ);
     FMythicEntityId GetBoundEntityId() const { return BoundEntityId; }
@@ -156,15 +150,8 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|Health")
     FLootTableOverride LootDrop;
 
-    // SERVER (Death keystone): on a lootable NPC death, spawn this corpse actor at the death transform and route the
-    // rolled loot INTO its searchable, decaying inventory instead of ejecting loose world items. Defaults to the C++
-    // AMythicCorpse (runs unauthored); assign a BP subclass for ragdoll/skeletal visuals + a loot InventoryProfile.
-    // If unset or the spawn fails, loot falls back to loose world items exactly as before.
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|Health")
-    TSubclassOf<AMythicCorpse> CorpseClass;
-
-    // SERVER: re-enable the movement + collision that StartDeath disabled, so a revived / pooled-and-reused
-    // owner can move again. Mirror of StartDeath's disable (kept colocated as the single source of truth).
+    // SERVER: re-enable the movement + collision that StartDeath disabled, so a revived owner can move
+    // again. Mirror of StartDeath's disable (kept colocated as the single source of truth).
     UFUNCTION(BlueprintCallable, Category = "Mythic|Health")
     void RestoreAfterDeath();
 
@@ -431,7 +418,6 @@ protected:
 
     FMythicEntityId BoundEntityId;
     FMassEntityHandle BoundMassEntity;
-    bool bPracticeTarget = false;
     FMythicEntityLifeState LifeState;
 
     /** Sent to everyone nearby, so their aim skips a player who is down or dead. */
@@ -449,8 +435,7 @@ protected:
     friend class FMythicClientBoundedAttributeTest;
 #endif
     void ResetKillContextCapture();
-    void CaptureLethalKillContext(const FMythicDamageInput *Input, float DamageMagnitude, float OldValue, bool bCanTransferImpact);
-    FMythicLethalBodyImpact LethalBodyImpact;
+    void CaptureLethalKillContext(const FMythicDamageInput *Input, float DamageMagnitude, float OldValue);
     int32 StrikesTaken = 0;
     MythicCombat::FStrikeReceipt LastStrike;
     TOptional<FVector> LastGround;

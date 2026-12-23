@@ -137,8 +137,8 @@ namespace MythicLivingWorldInspection {
     FBox2D PlaceWorldLabel(const FVector2D& Anchor, const FVector2D& Size, const FBox2D& View,
         TConstArrayView<FBox2D> Occupied);
     const TCHAR* TopicName(EMythicInspectionTopic Topic);
-    FMythicDebugEntity FromActor(AActor* Actor, const FMassEntityManager& Mass);
-    FMythicDebugEntity Resolve(const FMythicDebugEntity& Target, const FMassEntityManager& Mass, const UMythicLivingWorldSubsystem& LW);
+    FMythicDebugEntity FromActor(AActor* Actor);
+    FMythicDebugEntity Resolve(const FMythicDebugEntity& Target, const FMassEntityManager& Mass);
     int32 FindAimedMarker(const FVector& Origin, const FVector& Forward, TConstArrayView<FMythicDebugPickMarker> Markers,
         double MaxDepth);
     void FindOverlappingEntities(const FMythicDebugPickMarker& Selected, TConstArrayView<FMythicDebugPickMarker> Markers,

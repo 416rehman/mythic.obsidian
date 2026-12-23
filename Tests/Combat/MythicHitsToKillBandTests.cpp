@@ -5,7 +5,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AI/MythicTags_AI.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -15,7 +14,6 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/GameModeBase.h"
-#include "GameModes/Attributes/WorldAttributes.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameplayEffect.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
@@ -285,25 +283,17 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    const TArray<TSubclassOf<UGameplayEffect>> WorldEffects =
-        ReadEffectClasses(GameState, TEXT("WorldTierAttributesInitializationEffect"));
     const TArray<TSubclassOf<UGameplayEffect>> PlayerEffects =
         ReadEffectClasses(PlayerState, TEXT("DefaultGameplayEffects"));
-    UAbilitySystemComponent *WorldTier = MakeAbilitySystemLike(*World, *GameStateClass);
     UMythicAbilitySystemComponent *Player = MakeAbilitySystemLike(*World, *PlayerStateClass);
-    if (!TestFalse(TEXT("the game state names its world-tier effect"), WorldEffects.IsEmpty())
-        || !TestFalse(TEXT("the player state lists its default effects"), PlayerEffects.IsEmpty())
-        || !TestNotNull(TEXT("the world-tier ability system exists"), WorldTier)
-        || !TestNotNull(TEXT("the player ability system exists"), Player)
-        || !ApplyDefaultEffects(*this, TEXT("World tier 1"), *WorldTier, WorldEffects)) {
+    if (!TestFalse(TEXT("the player state lists its default effects"), PlayerEffects.IsEmpty())
+        || !TestNotNull(TEXT("the player ability system exists"), Player)) {
         return false;
     }
     Player->SetStartingStats(PlayerEffects);
-    const float WorldItemLevelBase = WorldTier->GetNumericAttribute(UWorldTierAttributes::GetItemLevelBaseAttribute());
+    const auto WorldTier = GameState->GetWorldTierCurves().At(1);
     const float SoloWorldHealth = static_cast<float>(FMythicEnemyScaling::ComputeStatMultiplier(
-        1, 0.0f, 0.0f,
-        WorldTier->GetNumericAttribute(UWorldTierAttributes::GetEnemyHealthMultiplierAttribute()),
-        WorldTier->GetNumericAttribute(UWorldTierAttributes::GetEnemyDamageMultiplierAttribute())).X);
+        1, 0.0f, 0.0f, WorldTier.EnemyHealth, WorldTier.EnemyDamage).X);
 
     // UProficiencyComponent seeds the track's capacity when it binds; combat XP is what levels the player.
     Player->SetNumericAttributeBase(
@@ -315,7 +305,7 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
     for (const auto &Row : Settings->CombatantLevelByDangerTier) {
         TopDangerLevel = FMath::Max(TopDangerLevel, Row.Value);
     }
-    const int32 TopLevel = TopDangerLevel + FMath::Max(0, FMath::RoundToInt(WorldItemLevelBase) - 1);
+    const int32 TopLevel = TopDangerLevel + WorldTier.ItemLevel - 1;
 
     TArray<FCombatant> Combatants;
     const auto& Kinds = MythicNpcSpawner::GetKinds();
@@ -331,7 +321,7 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
         FCombatant &Combatant = Combatants.AddDefaulted_GetRef();
         Combatant.Name = Kind->Profile.KindTag.ToString();
         Combatant.Tier = AI_TIER_NORMAL;
-        Combatant.AbilitySystem = MakeAbilitySystemLike(*World, *AMythicNpcHusk::StaticClass());
+        Combatant.AbilitySystem = MakeAbilitySystemLike(*World, *PlayerStateClass);
         TArray<TSubclassOf<UGameplayEffect>> EnemyEffects = Body.Effects;
         EnemyEffects.StableSort([](const TSubclassOf<UGameplayEffect> &Left, const TSubclassOf<UGameplayEffect> &Right) {
             return IsInstant(Left) && !IsInstant(Right);
@@ -422,7 +412,7 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
 
         // The kill's own level floors the drop, as UMythicLifeComponent does, so the weapon matches the fight.
         const int32 ItemLevel =
-            FMath::Max(FMythicEnemyScaling::ComputeDropItemLevel(WorldItemLevelBase, AI_TIER_NORMAL), Level);
+            FMath::Max(FMythicEnemyScaling::ComputeDropItemLevel(WorldTier.ItemLevel, AI_TIER_NORMAL), Level);
         TArray<TArray<FTierHit>> FamilyHits;
         for (const FFamilyLadder &Ladder : Ladders) {
             TArray<FTierHit> &Hits = FamilyHits.AddDefaulted_GetRef();

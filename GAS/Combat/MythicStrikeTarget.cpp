@@ -1,6 +1,5 @@
 #include "GAS/Combat/MythicStrikeTarget.h"
 
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "GameFramework/Character.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
@@ -59,10 +58,4 @@ bool FMythicStrikeTarget::NaturalContact(const FTransform& Frame, const FMythicC
     return FVector::DotProduct(Frame.GetRotation().GetForwardVector(), Direction)
             > GetDefault<UMythicCombatSettings>()->NpcStrikeMinFacingDot
         && FMythicCombatCapsule::IntersectSphere(Start, Reach, Target, Hit.ImpactPoint, Hit.ImpactNormal, Hit.Distance);
-}
-
-bool FMythicStrikeTarget::Matches(const AActor* Victim) const {
-    if (!Entity.IsSet()) return Victim && GetActor() == Victim;
-    const auto* Body = Cast<AMythicNpcHusk>(Victim);
-    return Body && Body->GetMassSource() == Entity && Body->GetEntityId() == Id && !Body->Health().IsDead();
 }

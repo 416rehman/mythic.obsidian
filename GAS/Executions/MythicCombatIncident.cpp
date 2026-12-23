@@ -1,6 +1,5 @@
 #include "GAS/Executions/MythicCombatIncident.h"
 
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
@@ -9,7 +8,9 @@
 #include "AbilitySystemComponent.h"
 #include "Engine/World.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "MassCommonFragments.h"
 #include "MassEntitySubsystem.h"
+#include "MassEntityView.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Settings/MythicCombatSettings.h"
@@ -155,20 +156,22 @@ AActor *FIncidents::ResolveSource(const UWorld &World, const FMythicEntityId &Id
     return IsValid(Actor) && Actor->GetWorld() == &World && !Actor->IsActorBeingDestroyed() ? Actor : nullptr;
 }
 
-AActor *FIncidents::FallSource(AActor &Victim, const FStrikeReceipt &Strike) const {
+FMythicEntityId FIncidents::FallSource(AActor &Victim, const FStrikeReceipt &Strike) const {
     const auto *Time = Clock.Get();
-    if (!Time || !Victim.HasAuthority() || Victim.GetWorld() != Time->GetWorld()) return nullptr;
+    if (!Time || !Victim.HasAuthority() || Victim.GetWorld() != Time->GetWorld()) return {};
     const double Age = Time->GetWorldTime() - Strike.AcceptedAt;
-    if (!FMath::IsWithin(Age, 0., FMath::Min(Window, GetDefault<UMythicCombatSettings>()->FallCreditSeconds))) return nullptr;
+    if (!FMath::IsWithin(Age, 0., FMath::Min(Window, GetDefault<UMythicCombatSettings>()->FallCreditSeconds))) return {};
     const auto *Row = Active.Find(Strike.Incident);
-    if (!Row || !Row->Hits || !Row->Key.Source.Id.IsValid()) return nullptr;
-    auto *Source = ResolveSource(*Victim.GetWorld(), Row->Key.Source.Id);
-    if (!Source || Source == &Victim || UMythicCombatRelationshipLibrary::IsAbilityPartyMember(Source, &Victim)
-        || !UMythicCombatRelationshipLibrary::CanHarm(Source, &Victim)) return nullptr;
+    if (!Row || !Row->Hits || !Row->Key.Source.Id.IsValid()) return {};
+    const auto *World = Victim.GetWorld();
+    const auto &Source = Row->Key.Source.Id;
+    const auto Subject = Identify(Victim);
+    if (UMythicCombatRelationshipLibrary::IsAbilityPartyMember(World, Source, Subject)
+        || !UMythicCombatRelationshipLibrary::CanHarm(World, Source, Subject)) return {};
     return Source;
 }
 
-void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll, float HealthLost, bool bLethal,
+void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll, float HealthLost,
                        FStrikeReceipt *Strike, EMythicActionCategory ActionCategory, const FMythicEntityId &SourceId) {
     if (Source == &Victim || !Victim.HasAuthority() || !(HealthLost > 0.f)) return;
     UWorld &World = *Victim.GetWorld();
@@ -183,23 +186,14 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
     const auto *Living = LivingWorld.Get();
     const auto Faction = MythicCurrency::ResolveActorFaction(&Victim, Living ? Living->GetFactionDatabase() : nullptr);
     RecordImpact(Id, Participant(&Victim).Id, Faction, Source, HealthLost, ActionCategory, Strike);
-    auto *Npc = Cast<AMythicNpcHusk>(&Victim);
-    auto *Threats = World.GetSubsystem<UMythicPublicThreatSubsystem>();
-    const auto *Player = CombatPlayer(Source);
-    if (!Player) {
-        if (auto *Attacker = Cast<AMythicNpcHusk>(Source)) {
-            if (Npc && Threats) Threats->RecordHarm(Attacker->GetEntityId(), Npc->GetEntityId());
-            if (CombatPlayer(&Victim)) {
-                // Retaliation cannot turn the player who opened a fight into a defender.
-                const auto Reverse = Touch(KeyFor(&Victim, *Attacker), Row->LastContact);
-                if (!Active.FindChecked(Reverse).Hits) Reviews.FindOrAdd(Reverse).bNpcInitiated = true;
-            }
-        }
-        return;
-    }
-    if (!Npc || Npc->Health().IsPracticeTarget()) return;
-    const auto *Asc = Npc->GetAbilitySystemComponent();
-    ReviewAssault(Id, Source, Npc, Npc->GetRoleTag(), UMythicTagComponent::Has(Asc, TAG_NPC_HUNTABLE), bLethal);
+    if (!CombatPlayer(&Victim)) return;
+    const auto Contact = Active.FindChecked(Id);
+    const auto Attacker = MythicCurrency::ResolveNpc(World, Contact.Key.Source.Id);
+    if (!Attacker.IsSet()) return;
+    // Retaliation cannot turn the player who opened a fight into a defender.
+    const auto Reverse = Touch(KeyFor(Contact.Key.Victim, Contact.Key.Source,
+        Attacker.GetFragmentData<FTransformFragment>().GetTransform().GetLocation(), Attacker.GetEntity()), Contact.LastContact);
+    if (!Active.FindChecked(Reverse).Hits) Reviews.FindOrAdd(Reverse).bNpcInitiated = true;
 }
 
 void FIncidents::RecordImpact(FGuid Id, const FMythicEntityId &Victim, FMythicFactionId Faction, AActor *Source,
@@ -209,8 +203,9 @@ void FIncidents::RecordImpact(FGuid Id, const FMythicEntityId &Victim, FMythicFa
     const auto *Living = LivingWorld.Get();
     const auto *FactionDB = Living ? Living->GetFactionDatabase() : nullptr;
     Row->Subject = Row->Key.Victim.Group ? Victim : Row->Key.Victim.Id;
-    Row->SourceFaction = Source ? MythicCurrency::ResolveActorFaction(Source, FactionDB)
-                                : MythicCurrency::ResolveNpcFaction(World, Row->Key.Source.Id);
+    const auto &SourceId = Row->Key.Source.Id;
+    Row->SourceFaction = SourceId.GetDomain() == EMythicEntityDomain::LivingWorld ? MythicCurrency::ResolveNpcFaction(World, SourceId)
+                                                                               : MythicCurrency::ResolveActorFaction(Source, FactionDB);
     Row->TargetFaction = Faction;
     ++Row->Hits;
     Row->Damage += HealthLost;
@@ -228,13 +223,13 @@ void FIncidents::Accept(const FHitRollKey &Roll, const FMassVictim &Victim, floa
     RecordImpact(Roll.IncidentId, Victim.Id, Victim.Faction, Source, HealthLost, Category, nullptr);
     if (Victim.bPractice) return;
     if (Source) {
-        ReviewAssault(Roll.IncidentId, Source, nullptr, Victim.Role, Victim.bHuntable, bLethal);
+        ReviewAssault(Roll.IncidentId, Source, Victim.Role, Victim.bHuntable, bLethal);
     } else if (auto *Threats = Clock->GetWorld()->GetSubsystem<UMythicPublicThreatSubsystem>()) {
         Threats->RecordHarm(Row->Key.Source.Id, Victim.Id);
     }
 }
 
-void FIncidents::ReviewAssault(FGuid Id, AActor *Source, AActor *Victim, FGameplayTag Role, bool bHuntable, bool bLethal) {
+void FIncidents::ReviewAssault(FGuid Id, AActor *Source, FGameplayTag Role, bool bHuntable, bool bLethal) {
     const auto *Player = CombatPlayer(Source);
     if (!Player) return;
     UWorld &World = *Clock->GetWorld();
@@ -270,7 +265,6 @@ void FIncidents::ReviewAssault(FGuid Id, AActor *Source, AActor *Victim, FGamepl
 
     FMythicActionEvent Attack;
     Attack.Perpetrator = Source;
-    Attack.Victim = Victim;
     Attack.PerpPlayerKey = *Key;
     Attack.VictimFactionOverride = Input.TargetFaction;
     Attack.CrimeJurisdictionOverride = Input.TerritorialFaction;

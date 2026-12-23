@@ -9,7 +9,6 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Engine/World.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Processors/WitnessPerceptionProcessor.h"
 #include "MassCommonFragments.h"
@@ -90,7 +89,6 @@ bool FMythicGuardDispatchSpatialTest::RunTest(const FString&) {
         const auto* Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Guards[Index]);
         if (!TestNotNull(TEXT("Guard has Mass combat state"), Fight)) return false;
         TestEqual(TEXT("Only the nearby guards receive the order"), Fight->bOrdered && Fight->Focus == Target, Index < Nearby);
-        TestNull(TEXT("An order needs no GAS host"), Living->FindHusk(Guards[Index]));
     }
 
     FMythicActionEvent Attack;

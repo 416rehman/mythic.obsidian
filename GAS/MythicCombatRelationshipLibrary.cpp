@@ -4,7 +4,6 @@
 #include "AbilitySystemGlobals.h"
 #include "GenericTeamAgentInterface.h"
 #include "AI/Mounts/MythicRiddenPawn.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Engine/HitResult.h"
 #include "Engine/World.h"
@@ -357,8 +356,7 @@ MythicCombat::FHitRollKey FMythicHarmScope::ClaimHit(const FGameplayEffectContex
 
 MythicCombat::FHitRollKey FMythicHarmScope::StatusHit(const UObject &Action, AActor *Source, AActor *Target) {
     if (const auto *Scope = Find(Action)) {
-        if (const auto *Verdict = Scope->Verdicts.Find(Target); Verdict && Verdict->LastHit.IsValid()
-            && Scope->Instigator.StillBound(Source) && Verdict->Target.StillBound(Target)) {
+        if (const auto *Verdict = Scope->Verdicts.Find(Target); Verdict && Verdict->LastHit.IsValid()) {
             return Verdict->LastHit;
         }
     }
@@ -370,19 +368,8 @@ MythicCombat::FHitRollKey FMythicHarmScope::StatusHit(const FMythicEntityId &Tar
     return Verdict ? Verdict->LastHit : MythicCombat::FHitRollKey{};
 }
 
-bool FMythicHarmScope::FParticipant::StillBound(const AActor *Actor) const {
-    if (!HuskActivation) return true;
-    const auto *Husk = Cast<AMythicNpcHusk>(Actor);
-    return Husk && Husk->GetActivation() == HuskActivation && Husk->GetEntityId() == Identity;
-}
-
 bool FMythicHarmScope::FParticipant::Read(const AActor *Actor) {
     if (!IsValid(Actor) || !Actor->HasAuthority()) return false;
-    if (const auto *Husk = Cast<AMythicNpcHusk>(Actor)) {
-        Identity = Husk->GetEntityId();
-        HuskActivation = Husk->GetActivation();
-        return HuskActivation && Identity.IsValid();
-    }
     if (!Actor->IsA<APawn>() || Actor->IsA<AMythicRiddenPawn>()) return false;
     Player = ResolvePlayer(Actor);
     if (Player) {
@@ -415,7 +402,7 @@ bool FMythicHarmScope::FParticipant::Read(const UWorld *QueryWorld, const FMythi
 
 bool FMythicHarmScope::FParticipant::operator==(const FParticipant &Other) const {
     return Player == Other.Player && Identity == Other.Identity && KeyRevision == Other.KeyRevision
-        && SessionId == Other.SessionId && bPlayerPawn == Other.bPlayerPawn && HuskActivation == Other.HuskActivation;
+        && SessionId == Other.SessionId && bPlayerPawn == Other.bPlayerPawn;
 }
 
 void FMythicHarmScope::RefreshFor(const FParticipant &CurrentSource) {

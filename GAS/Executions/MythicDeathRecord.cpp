@@ -7,7 +7,6 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Mass/MythicMassSignals.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 
@@ -22,7 +21,6 @@
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerState.h"
 #include "GAS/Effects/MythicEnemyScaling.h"
-#include "GameModes/Attributes/WorldAttributes.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Engine/World.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
@@ -164,11 +162,9 @@ void FMythicDeathRecord::CollectCredit(UWorld &World, AController *Controller, f
 struct FMythicDeathRecord::FVictim {
     UMythicLifeComponent *Life;
     AActor *Owner;
-    AMythicNpcHusk *Npc;
     const FMythicMassDeath *Mass;
     const FGameplayTagContainer &Tags;
     const FLootTableOverride &Loot;
-    const FMythicLethalBodyImpact &Impact;
     FMythicEntityId Source;
     float Experience;
     float CreditRange;
@@ -190,8 +186,7 @@ void FMythicDeathRecord::AwardCredit(UWorld &World, const FVictim &Victim, FGame
 
     // Until the world tier is ready, the victim's own combat level still floors the drop.
     const auto *State = World.GetGameState<AMythicGameState>();
-    const auto *Attributes = State ? State->WorldTierAttributes : nullptr;
-    const float Base = Attributes ? FMath::Max(1.f, Attributes->GetItemLevelBase()) : 1.f;
+    const float Base = State ? State->GetWorldTierRates().ItemLevel : 1.f;
     const int32 DropLevel = FMath::Max(FMythicEnemyScaling::ComputeDropItemLevel(Base, Tier), Victim.Level);
     for (const auto &Recipient : Credited) {
         auto *Player = Recipient.Player.Get();
@@ -265,30 +260,23 @@ void FMythicDeathRecord::NotifyMemory(UWorld *World, const FMythicCorpseIdentity
     }
 }
 
-void FMythicDeathRecord::CaptureCorpse(UWorld &World, const FVictim &Victim,
+void FMythicDeathRecord::CaptureCorpse(UWorld &World, const FMythicMassDeath &Death,
         const FMythicCorpseIdentity &Identity, UMythicLivingWorldSubsystem *LivingWorld) {
-    const auto *Kind = Victim.Mass ? &Victim.Mass->Kind : Victim.Npc->GetProfile();
-    if (!Kind) return;
-    const auto Configured = Victim.Life ? Victim.Life->CorpseClass : Kind->Body.Corpse;
+    const auto Configured = Death.Kind.Body.Corpse;
     const auto SpawnClass = Configured ? Configured : TSubclassOf<AMythicCorpse>(AMythicCorpse::StaticClass());
     FActorSpawnParameters Params;
     Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     auto *Body = World.SpawnActor<AMythicCorpse>(SpawnClass, Pose, Params);
     if (Body) {
         Body->ServerInitializeFromDeath(Identity, Identity.SourceTier, Pose);
-        const bool bTrained = Victim.Mass ? Victim.Mass->bTrained : Victim.Npc->GetAttackClass() != nullptr;
-        if (!Body->ServerCaptureBody(Entity, *Kind, bTrained, Velocity, Victim.Impact, Victim.Npc)) {
+        if (!Body->ServerCaptureBody(Entity, Death.Kind, Death.bTrained, Velocity, Death.Impact)) {
             Body->Destroy();
             Body = nullptr;
         } else {
-            Body->ServerInitializeHarvest(Kind->Profile.HarvestYields);
+            Body->ServerInitializeHarvest(Death.Kind.Profile.HarvestYields);
         }
     }
-    if (LivingWorld) {
-        auto *Inventory = Victim.Npc ? Victim.Npc->GetEquipmentInventory() : nullptr;
-        LivingWorld->SettleNpcPossessions(VictimId, IncidentId, Pose.GetLocation(), Inventory, Body);
-    }
-
+    if (LivingWorld) LivingWorld->SettleNpcPossessions(VictimId, IncidentId, Pose.GetLocation(), Body);
     Corpse = Body;
     if (Body) Body->ServerPublishLoot();
 }
@@ -313,7 +301,6 @@ void FMythicDeathRecord::Resolve(UMythicLifeComponent &Life, AActor *Killer) {
     FMythicDeathRecord Death;
     auto *Owner = Life.GetOwner();
     auto *World = Owner->GetWorld();
-    auto *Npc = Cast<AMythicNpcHusk>(Owner);
     Death.Pose = Owner->GetActorTransform();
     Death.Origin = Life.LethalOrigin;
     Death.Status = Life.LethalStatus;
@@ -323,8 +310,8 @@ void FMythicDeathRecord::Resolve(UMythicLifeComponent &Life, AActor *Killer) {
     Death.KillContext.HitsTaken = Life.GetStrikeCount();
     Death.FindVictim(Life, *Owner, World->GetSubsystem<UMythicLivingWorldSubsystem>());
     const FGameplayTagContainer Tags = UMythicTagComponent::Read(Life.AbilitySystemComponent);
-    Death.Settle(World, {&Life, Owner, Npc, nullptr, Tags, Life.LootDrop, Life.LethalBodyImpact, Life.LethalSource,
-        Life.XPReward, Life.SharedKillCreditRange, Npc ? Npc->GetCombatLevel() : 1}, Killer);
+    Death.Settle(World, {&Life, Owner, nullptr, Tags, Life.LootDrop, Life.LethalSource,
+        Life.XPReward, Life.SharedKillCreditRange, 1}, Killer);
 }
 
 bool FMythicDeathRecord::ResolveMass(UWorld &World, const FMythicMassDeath &Death, AActor *Killer) {
@@ -343,14 +330,12 @@ bool FMythicDeathRecord::ResolveMass(UWorld &World, const FMythicMassDeath &Deat
     if (const auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>()) {
         if (const auto *Grid = Living->GetTerritoryGrid()) Cell = Grid->WorldToCell(Death.Subject.Location);
     }
-    return Settle(&World, {nullptr, nullptr, nullptr, &Death, Death.Tags, Death.Kind.Body.Loot, Death.Impact, Death.Source,
+    return Settle(&World, {nullptr, nullptr, &Death, Death.Tags, Death.Kind.Body.Loot, Death.Source,
         Death.Experience, Death.Kind.Body.CreditRange, Death.Level}, Killer);
 }
 
 bool FMythicDeathRecord::Settle(UWorld *World, const FVictim &Victim, AActor *Killer) {
     auto *Owner = Victim.Owner;
-    auto *VictimNpc = Victim.Npc;
-    const bool bNpc = VictimNpc || Victim.Mass;
     const bool bVictimIsPlayer = Owner && UMythicCombatRelationshipLibrary::IsPlayerPawn(Owner);
     auto *LivingWorld = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     WorldTime = UMythicClockSubsystem::Now(*World);
@@ -358,7 +343,6 @@ bool FMythicDeathRecord::Settle(UWorld *World, const FVictim &Victim, AActor *Ki
     const bool bNonPlayerEntity = !bVictimIsPlayer && VictimId.IsValid() && VictimId.GetDomain() == EMythicEntityDomain::LivingWorld;
 
     const auto &SourceId = Victim.Source;
-    // A leased host may already belong to someone else.
     if (Killer && SourceId.IsValid() && MythicCombat::FIncidents::Identify(*Killer) != SourceId) Killer = nullptr;
     APawn *KillerPawn = nullptr;
     AController *KillerController = nullptr;
@@ -388,12 +372,12 @@ bool FMythicDeathRecord::Settle(UWorld *World, const FVictim &Victim, AActor *Ki
         if (ViolenceDisposition == EMythicViolenceDisposition::None || ViolenceDisposition == EMythicViolenceDisposition::Unattributed) {
             ViolenceDisposition = MythicCombat::ClassifyNpcViolence(!bNonPlayerEntity || bHunted || bOutlaw, Outcome.bNpcInitiated);
         }
-        if (Threats && bNpc && KillerPawn) {
+        if (Threats && Victim.Mass && KillerPawn) {
             const bool bStartedFight = !Outcome.bNpcInitiated && !Outcome.bPublicThreatPrecededAttack;
             Threats->ResolveKilledThreat(VictimId, Pose.GetLocation(), *KillerPawn, KillerKey, bStartedFight);
         }
     }
-    if (Threats && bNpc) Threats->ClearPublicThreat(VictimId);
+    if (Threats && Victim.Mass) Threats->ClearPublicThreat(VictimId);
 
     FMythicActionEvent KillAction;
     KillAction.Perpetrator = Source;
@@ -464,13 +448,8 @@ bool FMythicDeathRecord::Settle(UWorld *World, const FVictim &Victim, AActor *Ki
     if (bNonPlayerEntity) {
         if (auto *Party = World->GetSubsystem<UMythicPartySubsystem>()) Party->RemoveCompanionFromAnyParty(VictimId);
     }
-    if (bRecorded && bKilledByOther) {
-        auto* Predator = Cast<AMythicNpcHusk>(Source);
-        if (Predator && VictimNpc) LivingWorld->RecordPredation(*Predator, KillerId, VictimNpc->GetKind());
-    }
-
-    if (bNpc) {
-        CaptureCorpse(*World, Victim, CorpseIdentity, bRecorded ? LivingWorld : nullptr);
+    if (Victim.Mass) {
+        CaptureCorpse(*World, *Victim.Mass, CorpseIdentity, bRecorded ? LivingWorld : nullptr);
     }
     if (bNonPlayerEntity) NotifyMemory(World, CorpseIdentity, KillerPS, KillerController, bKilledByOther ? Killer : nullptr);
     AwardCredit(*World, Victim, EnemyTierTag, CorpseIdentity.SourceTier, !bNonPlayerEntity || bHunted || bOutlaw);

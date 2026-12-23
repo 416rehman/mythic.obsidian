@@ -2,8 +2,6 @@
 
 #include "Settings/MythicPersistenceSettings.h"
 #include "Settings/MythicPopulationSettings.h"
-#include "Itemization/InventoryProviderInterface.h"
-#include "World/Entity/MythicCurrencyResolver.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/GameStateBase.h"
@@ -59,24 +57,6 @@ void DiscardStagedPossession(UMythicItemInstance *Item) {
 FName PossessionMap(const UWorld &World) {
     return FName(*UGameplayStatics::GetCurrentLevelName(&World, true));
 }
-
-bool CapturePossessions(UMythicInventoryComponent &Source, FMythicPendingPossessions &Pending) {
-    const auto &Limits = UMythicPersistenceSettings::Get();
-    TArray<FMythicPossessionLine> Lines;
-    int64 Total = 0;
-    for (const auto &Slot : Source.GetAllSlots()) {
-        auto *Item = Slot.SlottedItemInstance.Get();
-        if (!Slot.bCanPlayerTake || !Item) continue;
-        auto &Line = Lines.AddDefaulted_GetRef();
-        if (!IsValid(Item) || Item->GetInventoryComponent() != &Source || !Line.Item.Capture(*Item)) return false;
-        Line.Authored.Definition = FSoftObjectPath(Item->GetItemDefinition());
-        Total += Line.Item.ByteData.Num();
-        if (Total > Limits.MaxInventoryBytes || Lines.Num() > Limits.MaxInventorySlots) return false;
-    }
-    Pending.Lines = MoveTemp(Lines);
-    return true;
-}
-
 }
 
 bool FMythicPossessionLine::Stage(UWorld &World, const FMythicEntityId &Id, int32 Index,
@@ -98,51 +78,27 @@ bool FMythicPossessionLine::Stage(UWorld &World, const FMythicEntityId &Id, int3
 }
 
 bool UMythicLivingWorldSubsystem::SettleNpcPossessions(
-    FMythicEntityId Id, FGuid Incident, FVector Location, UMythicInventoryComponent *Source, AMythicCorpse *Body) {
+    FMythicEntityId Id, FGuid Incident, FVector Location, AMythicCorpse *Body) {
     check(IsInGameThread());
     UWorld *World = GetWorld();
     auto *Registry = PersistentNPCRegistry.Get();
     if (!World || World->GetNetMode() == NM_Client || !Incident.IsValid() || Location.ContainsNaN()
         || !Registry || !Registry->IsPermaDead(Id) || Registry->DeliveringPossessions.Contains(Id)
         || Registry->PendingPossessions.Contains(Id)) return false;
-    if (Source) {
-        const auto *Owner = IsValid(Source) ? Source->GetOwner() : nullptr;
-        const auto *Provider = Cast<IInventoryProviderInterface>(Owner);
-        if (!Provider || !Owner->HasAuthority() || Owner->GetWorld() != World || MythicCurrency::ResolveEntityId(Owner) != Id
-            || Provider->GetEquipmentInventory() != Source) return false;
-    }
-    // A temporary kit row can retire independently. The exact source still belongs to the dying identity.
     if (!Registry->CommitEquipment(Id)) return false;
     const auto *Record = Registry->FindNpcInventory(Id);
-    if ((!Record && !Source) || (Record && Record->bPossessionsClaimed)) return false;
+    if (!Record || Record->bPossessionsClaimed) return false;
 
     Registry->DeliveringPossessions.Add(Id);
     ON_SCOPE_EXIT { Registry->DeliveringPossessions.Remove(Id); };
     if (!IsValid(Body) || Body->GetWorld() != World || Body->GetSourceEntityId() != Id
         || Body->GetDeathIncidentId() != Incident || !Body->CanReceivePossessions()) Body = nullptr;
 
-    if (Source && Body) {
-        TArray<UMythicItemInstance *, TInlineAllocator<16>> Items;
-        for (const auto &Slot : Source->GetAllSlots()) {
-            if (Slot.bCanPlayerTake && Slot.SlottedItemInstance) Items.Add(Slot.SlottedItemInstance);
-        }
-        auto *Destination = Body->GetContainerInventory();
-        if (Items.IsEmpty() || Destination->TryInsertItemsIntoEmptyCarriedSlots(Items, true)) {
-            Registry->CompletePossessions(Id);
-            return true;
-        }
-    }
-
     auto &Pending = Registry->AddPossessions(Id);
     Pending.Incident = Incident;
     Pending.Map = PossessionMap(*World);
     Pending.Location = Location;
     Pending.Body = Body;
-    // The live slots supersede the previous checkpoint, even when every slot was emptied.
-    if (Source) {
-        Pending.Source = Source;
-        return RetireNpcPossessions(Id, *Source);
-    }
     auto *Resident = Registry->FindMutableNpcInventory(Id);
     if (!Resident) return false;
     Resident->Gear.Reset();
@@ -174,36 +130,6 @@ bool UMythicLivingWorldSubsystem::SettleNpcPossessions(
     return true;
 }
 
-bool UMythicLivingWorldSubsystem::ReleaseNpcPossessions(FMythicEntityId Id, UMythicInventoryComponent &Source) {
-    check(IsInGameThread());
-    auto *Registry = PersistentNPCRegistry.Get();
-    if (!Registry || !Registry->IsPermaDead(Id) || Registry->DeliveringPossessions.Contains(Id)) return false;
-    auto *Pending = Registry->FindPossessions(Id);
-    if (!Pending || !Pending->Source.IsValid()) {
-        return !Source.GetAllSlots().ContainsByPredicate([](const FMythicInventorySlotEntry &Slot) {
-            return Slot.bCanPlayerTake && Slot.SlottedItemInstance;
-        });
-    }
-    if (Pending->Source.Get() != &Source || !Source.GetOwner() || !Source.GetOwner()->HasAuthority()) return false;
-    Registry->DeliveringPossessions.Add(Id);
-    ON_SCOPE_EXIT { Registry->DeliveringPossessions.Remove(Id); };
-    return RetireNpcPossessions(Id, Source);
-}
-
-bool UMythicLivingWorldSubsystem::RetireNpcPossessions(const FMythicEntityId &Id, UMythicInventoryComponent &Source) {
-    auto *Registry = PersistentNPCRegistry.Get();
-    auto *Pending = Registry->FindPossessions(Id);
-    if (!CapturePossessions(Source, *Pending)) return false;
-    if (auto *Row = Registry->FindMutableNpcInventory(Id)) {
-        Row->InventorySnapshot.Empty();
-        Row->Possessions.Empty();
-    }
-    if (!Source.TryResetSlots()) return false;
-    Pending->Source.Reset();
-    if (Pending->Lines.IsEmpty()) Registry->CompletePossessions(Id);
-    return true;
-}
-
 bool UMythicLivingWorldSubsystem::TransferNpcPossessionsToCorpse(AMythicCorpse &Body) {
     check(IsInGameThread());
     const FMythicEntityId Id = Body.GetSourceEntityId();
@@ -211,7 +137,7 @@ bool UMythicLivingWorldSubsystem::TransferNpcPossessionsToCorpse(AMythicCorpse &
     auto *Registry = PersistentNPCRegistry.Get();
     auto *Pending = Registry ? Registry->FindPossessions(Id) : nullptr;
     if (!Pending || !World || World->GetNetMode() == NM_Client || Registry->DeliveringPossessions.Contains(Id)
-        || Pending->Source.IsValid() || Pending->Drop.IsValid()
+        || Pending->Drop.IsValid()
         || Pending->Incident != Body.GetDeathIncidentId() || Body.GetWorld() != World || !Body.CanReceivePossessions()
         || (Pending->Body.IsValid() && Pending->Body.Get() != &Body) || Pending->Map != PossessionMap(*World)) return false;
 
@@ -284,10 +210,6 @@ void UMythicLivingWorldSubsystem::RetryNpcPossessions() {
         const FMythicEntityId Id = Registry->PossessionOrder[Cursor++];
         auto *Pending = Registry->FindPossessions(Id);
         if (Registry->DeliveringPossessions.Contains(Id) || Pending->Map != Map) continue;
-        if (auto *Source = Pending->Source.Get()) {
-            ReleaseNpcPossessions(Id, *Source);
-            continue;
-        }
         const bool bObserved = Observed.Contains(TerritoryGrid->WorldToCell(Pending->Location));
         if (auto *Drop = Pending->Drop.Get()) {
             if (!bObserved) Drop->Destroy();

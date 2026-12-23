@@ -67,17 +67,15 @@ struct FTrial {
     int64 Overrides = 0;
 
     bool Load(FAutomationTestBase &Test, int32 &Repeats, int32 Extra = 0) {
-        const int32 Slots = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Group.Fixture.World->GetNetMode());
-        int32 Count = Slots + 1, Available = 0;
+        int32 Count = MythicEffectStudy::DefaultRecipients;
         FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRecipients="), Count);
-        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyAvailable="), Available);
         FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRepeats="), Repeats);
-        if (Count < 1 || Count > MAX_int32 - Slots - Extra || Available < 0 || Available > Slots || Repeats < 1) return false;
-        return Initialize(Test, Count + Extra, Slots - Available);
+        if (Count < 1 || Count > MAX_int32 - Extra || Repeats < 1) return false;
+        return Initialize(Test, Count + Extra);
     }
 
-    bool Initialize(FAutomationTestBase &Test, int32 Count, int32 Held) {
-        if (!Group.Create(Count, Held) || !Group.CheckRecipients(Test)) return false;
+    bool Initialize(FAutomationTestBase &Test, int32 Count) {
+        if (!Group.Create(Count) || !Group.CheckRecipients(Test)) return false;
         const auto *Registry = Group.Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
         if (!Registry) return false;
         Procs = Registry->GetOnHit();
@@ -112,8 +110,8 @@ struct FTrial {
                 || !DirectSpecs.AddDefaulted_GetRef().Prepare(*ASC, Class)) return false;
             Keys.Add({FGuid::NewDeterministicGuid(Path, I + 1), 0});
         }
-        Test.AddInfo(FString::Printf(TEXT("IntentStudy recipients=%d held=%d slots=%d plan_bytes=%llu rows_bytes=%llu workspace_bytes=%llu"),
-            Count, Held, Types.Num(), Plan.GetAllocatedSize(), Values.GetAllocatedSize() + Results.GetAllocatedSize()
+        Test.AddInfo(FString::Printf(TEXT("IntentStudy recipients=%d slots=%d plan_bytes=%llu rows_bytes=%llu workspace_bytes=%llu"),
+            Count, Types.Num(), Plan.GetAllocatedSize(), Values.GetAllocatedSize() + Results.GetAllocatedSize()
             + Keys.GetAllocatedSize(), Arguments.GetAllocatedSize()));
         return true;
     }
@@ -451,7 +449,6 @@ struct FSweep : FTrial {
     bool RunSweeps(FAutomationTestBase &Test, int32 Repeats) {
         using MythicAbilityStudy::FTimings;
         const int32 Count = Keys.Num() - 1;
-        const int32 Held = Group.Living->NumActiveHusks();
         int32 Parts = 4;
         FParse::Value(FCommandLine::Get(), TEXT("MythicStudyPartitions="), Parts);
         if (Parts < 1) return false;
@@ -504,11 +501,10 @@ struct FSweep : FTrial {
         for (const auto &Part : Ranges) {
             Scratch += Part.Contact.Measurements.GetAllocatedSize() + Part.Contact.Decisions.All().GetAllocatedSize();
         }
-        Test.AddInfo(FString::Printf(TEXT("SweepStudy contacts=%lld outcomes=%d checks=%lld rear=%lld blocked=%lld protected=%lld held=%d bytes=%llu parts=%d scratch=%llu output=%llu"),
-            int64(Count) * Repeats, Types.Num(), Checks, Rear, Blocked, Protected, Held, Bytes, Ranges.Num(),
+        Test.AddInfo(FString::Printf(TEXT("SweepStudy contacts=%lld outcomes=%d checks=%lld rear=%lld blocked=%lld protected=%lld bytes=%llu parts=%d scratch=%llu output=%llu"),
+            int64(Count) * Repeats, Types.Num(), Checks, Rear, Blocked, Protected, Bytes, Ranges.Num(),
             uint64(Scratch), uint64(ParallelResults.GetAllocatedSize())));
-        return Test.TestEqual(TEXT("All recipients and outcomes checked"), Checks, int64(Count) * Repeats * Types.Num())
-            && Test.TestEqual(TEXT("Pool occupancy stayed fixed"), Group.Living->NumActiveHusks(), Held);
+        return Test.TestEqual(TEXT("All recipients and outcomes checked"), Checks, int64(Count) * Repeats * Types.Num());
     }
 };
 }
@@ -534,8 +530,7 @@ bool FMythicEventBatch::RunTest(const FString &) {
     int32 Count = 64;
     FParse::Value(FCommandLine::Get(), TEXT("AbilityEventCount="), Count);
     FCohort Group;
-    const int32 Held = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Group.Fixture.World->GetNetMode());
-    if (Count < 1 || Count >= MAX_int32 - Held || !Group.Create(Count + 1, Held) || !Group.CheckRecipients(*this)) return false;
+    if (Count < 1 || Count == MAX_int32 || !Group.Create(Count + 1) || !Group.CheckRecipients(*this)) return false;
     const auto &From = Group.Manager->GetFragmentDataChecked<FTransformFragment>(Group.Subjects[Count].Entity).GetTransform();
     const FVector Origin = From.GetLocation();
     TArray<FEventSample> Inputs;
@@ -564,8 +559,7 @@ bool FMythicEventBatch::RunTest(const FString &) {
     };
     const auto Processing = Group.Manager->NewProcessingScope();
     return TestTrue(TEXT("Prepared values and live Mass lookups agree"),
-            UE::MassAbilities::Tests::MeasureEvents(*this, Participant(Group, Count), Inputs, Read))
-        && TestEqual(TEXT("No new component needed"), Group.Living->NumActiveHusks(), Held);
+            UE::MassAbilities::Tests::MeasureEvents(*this, Participant(Group, Count), Inputs, Read));
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicOutcomeSweep, "Mythic.GAS.MassExperiment.OutcomeSweep",

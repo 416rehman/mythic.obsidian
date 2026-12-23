@@ -379,7 +379,7 @@ int32 FMythicAreaAction::Apply(const FMythicDamageAction &Strike, FGameplayEffec
                 continue;
             }
         }
-        if (Hit.ResolveActor(*World)) Hits.Add(Hit.ToHitResult(Origin));
+        if (Hit.Actor.IsValid()) Hits.Add(Hit.ToHitResult(Origin));
     }
     const int32 Count = Hits.Num() + MassHits.Num();
     if (!Count) return 0;

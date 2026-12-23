@@ -77,7 +77,10 @@ public:
                       ToolTip = "Live definition-authored attack configuration. Save data rehydrates this from the current Item Definition."))
     FAttackConfig AttackConfig = FAttackConfig();
 
-    /** Authored multiplier for the killing blow's body impulse. Read on the server at death. */
+    /**
+     * How hard this weapon throws a body it kills, from 0 to 2. 1 is normal. Raise it so a heavy weapon knocks bodies
+     * further, or lower it so a light one drops them in place. It changes only the corpse, never damage.
+     */
     UPROPERTY(EditAnywhere, Category = "Attack|Presentation", meta = (ClampMin = "0.0", ClampMax = "2.0"))
     float DeathImpactScale = 1.0f;
 

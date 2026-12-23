@@ -7,7 +7,6 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicTagComponent.h"
 #include "GameModes/GameState/MythicGameState.h"
-#include "GameModes/Attributes/WorldAttributes.h"
 #include "Engine/World.h"
 #include "MythicAttributeSet_Utility.h"
 #include "Player/MythicPlayerController.h"
@@ -140,10 +139,7 @@ float UMythicAttributeSet_Proficiencies::ScaleProficiencyXpGain(
     {
         if (const AMythicGameState* GS = World->GetGameState<AMythicGameState>())
         {
-            if (const UWorldTierAttributes* WTA = GS->WorldTierAttributes)
-            {
-                WorldTierXpMultiplier = WTA->GetExperienceGainMultiplier();
-            }
+            WorldTierXpMultiplier = GS->GetWorldTierRates().Experience;
         }
     }
 

@@ -22,7 +22,6 @@ class USphereComponent;
 class UInventoryProfile;
 class UMythicCorpseConfig;
 class AMythicPlayerController;
-class AMythicNpcHusk;
 class UMythicNpcKindDefinition;
 struct FMassEntityHandle;
 class USkeletalMesh;
@@ -110,10 +109,8 @@ public:
 
     void ServerInitializeFromDeath(const FMythicCorpseIdentity &Identity, int32 Tier, const FTransform &DeathTransform,
                                    UMythicInventoryComponent *ContentsToAbsorb = nullptr);
-    bool ServerCaptureBody(const AMythicNpcHusk &Source, const FVector &DeathVelocity = FVector::ZeroVector,
-        const FMythicLethalBodyImpact &Impact = {});
     bool ServerCaptureBody(FMassEntityHandle Entity, const UMythicNpcKindDefinition &Kind, bool bTrained,
-        const FVector &DeathVelocity, const FMythicLethalBodyImpact &Impact, const AMythicNpcHusk *Gear = nullptr);
+        const FVector &DeathVelocity, const FMythicLethalBodyImpact &Impact);
     const FMythicCorpseMotion* GetDeathMotion() const { return BodyParts.IsEmpty() ? nullptr : &BodyParts[0].DeathMotion; }
     void ServerInitializeHarvest(TConstArrayView<FMythicNpcHarvestYield> Yields);
     void ServerPublishLoot(bool bAdmitPossessions = true);
@@ -166,7 +163,7 @@ public:
     void ServerBurnCorpse();
 
     // SERVER: mark the corpse looted — clears its decomposition-hazard signal (a picked-over body stops drawing the
-    // sim's attention) while leaving the emptied husk in the world. The loot-completion flow calls this.
+    // sim's attention) while leaving the emptied body in the world. The loot-completion flow calls this.
     UFUNCTION(BlueprintCallable, Category = "Corpse")
     void ServerNotifyLooted();
 

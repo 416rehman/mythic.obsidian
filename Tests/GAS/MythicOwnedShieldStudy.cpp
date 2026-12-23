@@ -357,8 +357,7 @@ class FShieldComparison final : public IAutomationLatentCommand {
     FStatCohort Group;
     FComparison Comparison;
     MythicAbilityStudy::FTimings NativeTimes, MassTimes;
-    int32 Held = 0;
-    int32 Count = 0;
+    int32 Count = DefaultRecipients;
     int32 Repeats = 3;
     int32 Pass = 0;
     int64 Receipts = 0;
@@ -370,12 +369,10 @@ class FShieldComparison final : public IAutomationLatentCommand {
     uint64 LastFrame = 0;
 
     bool Start(const UMythicItemizationDataRegistrySubsystem &Registry) {
-        Held = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Group.Fixture.World->GetNetMode());
-        Count = FMath::Max(Held + 1, 2);
         FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRecipients="), Count);
         FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRepeats="), Repeats);
         if (Count < 2 || Count > MAX_int32 / (Capacity + 1) || Repeats < 1
-            || !Group.Create(Count, Held) || !Group.Pin(Test, Held)) return false;
+            || !Group.Create(Count) || !Group.CheckRecipients(Test)) return false;
         auto *Clock = Group.Fixture.World->GetSubsystem<UMythicClockSubsystem>();
         if (!Clock) return false;
         Clock->SetPaused(true);
@@ -413,7 +410,7 @@ class FShieldComparison final : public IAutomationLatentCommand {
             }
         }
         for (int32 I = 0; I < Count; ++I) {
-            if (Group.Matches(I) && !Group.Living->FindHusk(Group.Subjects[I].Entity) && Comparison.Settled(I, Receipts, Wounded)) continue;
+            if (Group.Matches(I) && Comparison.Settled(I, Receipts, Wounded)) continue;
             const auto &Row = Comparison.Subjects[I];
             Test.AddError(FString::Printf(TEXT("Shield mismatch for %d on pass %d, hit %.4f, paid GAS %.4f/%.4f Mass %.4f/%.4f, left GAS %.4f Mass %.4f"),
                 I, Pass, Row.Gas.Amount, Row.Gas.Paid[Short], Row.Gas.Paid[Long], Row.Mass.Paid[Short], Row.Mass.Paid[Long],
@@ -469,10 +466,9 @@ public:
         if (!Test.TestTrue(TEXT("Expire the shorter grant before removing the other"), Withdraw(true))) return true;
         NativeTimes.Report(Test, TEXT("OwnedShieldGAS"), Count);
         MassTimes.Report(Test, TEXT("OwnedShieldMass"), Count);
-        Test.AddInfo(FString::Printf(TEXT("OwnedShieldStudy subjects=%d held=%d hits=%lld receipts=%lld wounded=%lld expired=%d limited=%lld trimmed=%lld both=%lld work_bytes=%llu rows_bytes=%llu"),
-            Count, Held, int64(Repeats) * Count, Receipts, Wounded, Count, Limited, LostGrants, LostBoth, Bytes, Comparison.Values.GetAllocatedSize() + Comparison.Inputs.GetAllocatedSize()));
+        Test.AddInfo(FString::Printf(TEXT("OwnedShieldStudy subjects=%d hits=%lld receipts=%lld wounded=%lld expired=%d limited=%lld trimmed=%lld both=%lld work_bytes=%llu rows_bytes=%llu"),
+            Count, int64(Repeats) * Count, Receipts, Wounded, Count, Limited, LostGrants, LostBoth, Bytes, Comparison.Values.GetAllocatedSize() + Comparison.Inputs.GetAllocatedSize()));
         Test.TestTrue(TEXT("Each contributor can protect the same recipient and pay once"), Comparison.ProtectOne(Test));
-        Test.TestEqual(TEXT("All temporary actors still belong to unrelated NPCs"), Group.Living->NumActiveHusks(), Held);
         if (Count >= 5) {
             Test.TestTrue(TEXT("Both suppliers paid and some hits reached health"), Wounded && Receipts > int64(Repeats) * Count);
             Test.TestTrue(TEXT("Lowering capacity removed ordinary and borrowed shield"), Limited && LostBoth);

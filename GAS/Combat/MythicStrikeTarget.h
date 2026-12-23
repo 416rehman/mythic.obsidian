@@ -22,7 +22,6 @@ struct MYTHIC_API FMythicStrikeTarget {
     bool IsSet() const { return Id.IsValid() && (Entity.IsSet() || Presentation.IsValid()); }
     AActor* GetActor() const;
     bool Resolve(const UWorld& World, FMythicCombatCapsule& Out) const;
-    bool Matches(const AActor* Victim) const;
     bool WeaponContact(const UWorld &World, const FMythicWeaponHitSample &Shape, FMythicCombatQueryFilter Filter,
         FMythicCombatQueryHit &Out) const;
     static bool NaturalContact(const FTransform& Frame, const FMythicCombatCapsule& Target, float Reach, FMythicCombatQueryHit& Hit);

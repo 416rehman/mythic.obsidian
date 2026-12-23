@@ -1,0 +1,60 @@
+#pragma once
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "GAS/AttributeSets/Shared/MythicCondition.h"
+#include "Mass/EntityHandle.h"
+#include "Misc/AutomationTest.h"
+#include "UObject/StrongObjectPtr.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+
+class AMythicCharacter_Player;
+class AMythicCorpse;
+class AMythicPlayerController;
+class AMythicPlayerState;
+class UGameInstance;
+class UMythicLivingWorldSubsystem;
+class UMythicStatusEffectDefinition;
+class UWorld;
+enum class EMythicStatusMeter : uint8;
+struct FMassEntityManager;
+
+/** A game world with a live NPC population and, on request, one player. */
+struct FMythicNpcTestWorld {
+    TStrongObjectPtr<UGameInstance> Game;
+    UWorld *World = nullptr;
+    UMythicLivingWorldSubsystem *Living = nullptr;
+    FMassEntityManager *Manager = nullptr;
+    TArray<FMassEntityHandle> Entities;
+
+    AMythicPlayerState *Player = nullptr;
+    AMythicPlayerController *Controller = nullptr;
+    AMythicCharacter_Player *Pawn = nullptr;
+
+    FMythicNpcTestWorld();
+    ~FMythicNpcTestWorld();
+
+    bool Open(FAutomationTestBase &Test);
+
+    /** An NPC stored without a body, as if nobody were near. */
+    FMassEntityHandle Create(FGameplayTag Role, EMythicEntityIdentityProvenance Provenance = EMythicEntityIdentityProvenance::Runtime,
+        FMythicEntityId Existing = {});
+    void Activate(FMassEntityHandle Entity, const FVector &Location = FVector::ZeroVector);
+    FMassEntityHandle Place(FGameplayTag Role, EMythicEntityIdentityProvenance Provenance = EMythicEntityIdentityProvenance::Runtime,
+        const FVector &Location = FVector::ZeroVector);
+
+    /** A player who can carry and wear items. */
+    bool SpawnWearer(FAutomationTestBase &Test);
+    bool SpawnPlayer();
+
+    /** Moves the clock and settles combat only. */
+    void AdvanceTo(double Time);
+    /** Moves the clock, then ticks the whole world until every scheduled job inside that time has run. */
+    void Step(double Seconds);
+    FMythicCondition Read(FMassEntityHandle Entity) const;
+    const AMythicCorpse *FindCorpse(const FMythicEntityId &Subject) const;
+    const UMythicStatusEffectDefinition *FindStatus(EMythicStatusMeter Meter) const;
+};
+
+/** Opens a world, waits for the item data NPCs need before they can be hit, then runs the exercise. */
+bool RunNpcTest(FAutomationTestBase &Test, TFunction<bool(FAutomationTestBase &, FMythicNpcTestWorld &)> Exercise);
+#endif

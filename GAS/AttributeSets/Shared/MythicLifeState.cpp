@@ -1,7 +1,6 @@
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 
 #include "AI/Mounts/MythicRiddenPawn.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/MovementComponent.h"
@@ -110,7 +109,6 @@ FMassEntityHandle FMythicLifeRules::ResolveMassEntity(const UWorld *World, const
     if (!Actor) {
         return {};
     }
-    if (const auto *Husk = Cast<AMythicNpcHusk>(Actor)) return Husk->GetMassSource();
     if (World) {
         if (const UMythicEntityPresentationComponent *Presentation = Actor->FindComponentByClass<UMythicEntityPresentationComponent>()) {
             if (const UMythicPlayerRegistrySubsystem *Players = World->GetSubsystem<UMythicPlayerRegistrySubsystem>()) {

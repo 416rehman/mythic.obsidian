@@ -252,24 +252,6 @@ struct MYTHIC_API FMythicNpcSignificanceConfig {
     bool bHydrateNearbyNpcs = true;
 };
 
-/** Reproduce the original actor budgets in combat comparison tests. */
-USTRUCT()
-struct MYTHIC_API FMythicHuskPoolConfig {
-    GENERATED_BODY()
-
-    UPROPERTY()
-    int32 HusksPerPlayer = 0;
-    UPROPERTY()
-    int32 HostHuskLimit = 0;
-    UPROPERTY()
-    int32 ServerHuskLimit = 0;
-
-    int32 HuskLimit(ENetMode Mode) const {
-        if (Mode == NM_Client) return 0;
-        return Mode == NM_DedicatedServer ? ServerHuskLimit : HostHuskLimit;
-    }
-};
-
 /** Settlement catchment and admission work per pass. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicPopulationSpawnerConfig {
@@ -616,10 +598,6 @@ public:
     /** Significance scoring weights, hysteresis, and tier promotion bounds for Mass NPC admission and embodiment cycles. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Significance")
     FMythicNpcSignificanceConfig Significance;
-
-    /** GAS comparison tests only. Each limit is an actor count of at least one. Raising it increases test memory use. */
-    UPROPERTY(Config)
-    FMythicHuskPoolConfig HuskPool;
 
     /** Settlement catchment and work per pass. Settlement density and faction population determine demand. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Population Spawner")

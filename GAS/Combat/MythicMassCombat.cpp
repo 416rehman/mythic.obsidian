@@ -5,7 +5,6 @@
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "AI/MythicTags_AI.h"
 #include "AI/NPCs/MythicNPCData.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "Animation/AnimMontage.h"
 #include "AI/NPCs/MythicNpcCombat.h"
 #include "AI/NpcAffixes/MythicNpcAffixPool.h"
@@ -312,7 +311,6 @@ struct FProfile {
     }
 
     bool BindPassive(const FMythicNpcAffixDef &Def, TArray<FModifierRule> &Rules) {
-        if (Def.GrantedAbility) return false;
         if (!Def.GrantedGE) return true;
         const auto &Effect = *Def.GrantedGE.GetDefaultObject();
         FMassEffectSpec Grant;
@@ -709,8 +707,7 @@ bool FCombat::Prepare() {
 }
 
 bool FCombat::CanUse(FMassEntityManager &Manager, const FMythicStrikeTarget &Subject, bool bAttack, FTransform *Ongoing) const {
-    if (!Subject.Entity.IsSet() || !Subject.Id.IsValid() || !Manager.IsEntityActive(Subject.Entity)
-        || Living.FindHusk(Subject.Entity)) return false;
+    if (!Subject.Entity.IsSet() || !Subject.Id.IsValid() || !Manager.IsEntityActive(Subject.Entity)) return false;
     const FMassEntityView View(Manager, Subject.Entity);
     const auto *Identity = View.GetFragmentDataPtr<FMythicIdentityFragment>();
     const auto *Condition = View.GetFragmentDataPtr<FMythicConditionFragment>();
@@ -1080,6 +1077,7 @@ void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double
     const auto Origin = bArmed ? GAS_HIT_DIRECTWEAPON.GetTag() : GAS_HIT_NATURALATTACK.GetTag();
     FAttack Attack{Body.Key.Id, Body.Transform.GetLocation(), Body.Tags, WeaponTags, Facets, Origin, ReadStat};
     Attack.Control = Body.Control(GAS_DEBUFF_WEAKENED, false, GetDefault<UMythicCombatSettings>()->WeakenedDamagePenalty);
+    if (const auto *Weapon = bArmed ? Body.Gear->Weapon.Get() : nullptr) Attack.DeathImpact = Weapon->GetDeathImpactScale();
     const auto Hit = Touch.ToHitResult(Frame.GetLocation());
     if (Player) {
         HitPlayer(Manager, *Player, Attack, Hit, Now);
@@ -1777,6 +1775,14 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
         if (Attack) {
             Motion.Direction = (Victim.Location - Attack->Location).GetSafeNormal();
             Motion.Source = EMythicCorpseImpactSource::AttackerBearing;
+            Motion.WeaponImpactScale = Attack->DeathImpact;
+            const auto *Shape = Manager.GetFragmentDataPtr<FMythicCombatCapsuleFragment>(Target.Key.Entity);
+            if (Shape && Hit.bBlockingHit) {
+                const FVector Offset = Hit.ImpactPoint - Shape->CenterAt(Victim.Location);
+                Motion.Contact.X = FVector::DotProduct(Offset, Target.Transform.GetUnitAxis(EAxis::Y)) / FMath::Max(1.f, Shape->Radius);
+                Motion.Contact.Y = Offset.Z / FMath::Max(1.f, Shape->HalfHeight);
+                Motion.Source = EMythicCorpseImpactSource::HitContact;
+            }
         }
         Motion.DamageFraction = Impact.Payment.Health() / Maximum;
         Motion.bCritical = Impact.bCritical;

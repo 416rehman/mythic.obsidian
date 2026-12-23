@@ -157,7 +157,7 @@ bool UMythicStatusRegistry::ResumeGroup(UMythicAbilitySystemComponent &ASC, cons
     AActor *Source = bSelf ? Target : Group.Source.IsValid() ? MythicCombat::FIncidents::ResolveSource(*World, Group.Source)
         : Group.bWorldSource ? World->GetGameState() : Cast<AActor>(Group.LocalSource.ResolveObjectPtr());
     if (Source && Source->GetWorld() != World) Source = nullptr;
-    auto *SourceASC = Source ? ResolveStatusEffectSourceASC(Source, &ASC) : nullptr;
+    auto *SourceASC = ResolveStatusEffectSourceASC(Source);
     FGameplayEffectContextHandle Handle = SourceASC ? SourceASC->MakeEffectContext()
         : FGameplayEffectContextHandle(UAbilitySystemGlobals::Get().AllocGameplayEffectContext());
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);

@@ -208,18 +208,6 @@ bool UMythicPersistentNPCRegistry::FlushEquipment(const FMythicEntityId &Id, boo
     return true;
 }
 
-bool UMythicPersistentNPCRegistry::StoreResidentInventory(const FMythicEntityId &EntityId, TArray<uint8> Snapshot) {
-    const auto &Limits = UMythicPersistenceSettings::Get();
-    FMythicResidentRecord *Resident = FindMutableNpcInventory(EntityId);
-    if (!Resident || IsPermaDead(EntityId) || Snapshot.IsEmpty() || Snapshot.Num() > Limits.MaxResidentInventoryBytes) {
-        return false;
-    }
-    Resident->Gear.Reset();
-    for (auto &Entry : Resident->Possessions) Entry.Issued.Reset();
-    Resident->InventorySnapshot = MoveTemp(Snapshot);
-    return true;
-}
-
 TConstArrayView<FMythicEntityId> UMythicPersistentNPCRegistry::FindResidentsAtHome(const FMythicCellCoord &Cell) const {
     const TArray<FMythicEntityId> *Found = ResidentsByHome.Find(Cell);
     return Found ? TConstArrayView<FMythicEntityId>(*Found) : TConstArrayView<FMythicEntityId>();
@@ -463,7 +451,6 @@ bool UMythicPersistentNPCRegistry::SerializePossessions(FArchive &Ar) {
         Id.SerializeAuthority(Ar);
         if (!IsPermaDead(Id) || (Ar.IsLoading() && PendingPossessions.Contains(Id))) return false;
         auto &Pending = Ar.IsLoading() ? AddPossessions(Id) : *FindPossessions(Id);
-        if (Pending.Source.IsValid()) return false;
         int32 NumLines = Pending.Lines.Num();
         Ar << Pending.Incident << Pending.Map << Pending.Location << NumLines;
         if (Ar.IsError() || !Pending.Incident.IsValid() || Pending.Map.IsNone() || Pending.Location.ContainsNaN()

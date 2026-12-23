@@ -970,28 +970,20 @@ struct FTrial : FChain {
 
     FCohort &Native;
     UMythicClockSubsystem *Clock = nullptr;
-    int32 Held = 0;
 
     explicit FTrial(FCohort &InGroup) : FChain(InGroup, InGroup.Fixture.World), Native(InGroup) {}
 
     bool Start(FAutomationTestBase &Test, TArray<FCohort::FPlacement> *SaveSites = nullptr) {
         if (!World || !LoadTalent()) return false;
-        const int32 Slots = UMythicPopulationSettings::Get().HuskPool.HuskLimit(World->GetNetMode());
         int32 Count = Grant.Rule.MaxTargets + 1;
-        int32 Available = 0;
         FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRecipients="), Count);
-        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyAvailable="), Available);
-        if (Available < 0 || Available > Slots || Count <= 0 || Count > MAX_int32 - Slots - 2) return false;
-        Held = Slots - Available;
-        float Clearance = Grant.Rule.Radius;
-        FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRadius="), Clearance);
-        if (!FMath::IsFinite(Clearance) || Clearance <= 0.f) return false;
-        if (!Native.Create(Count + 2, Held, true, FMath::Max(Grant.Rule.Radius, Clearance), SaveSites) || !Native.CheckRecipients(Test)) return false;
+        if (Count <= 0 || Count > MAX_int32 - 2) return false;
+        if (!Native.Create(Count + 2, true, SaveSites) || !Native.CheckRecipients(Test)) return false;
         World->SetShouldTick(false);
         Clock = World->GetSubsystem<UMythicClockSubsystem>();
         if (!Clock) return false;
         Clock->SetPaused(true);
-        return BindSubjects() && Native.Living->NumActiveHusks() == Held;
+        return BindSubjects();
     }
 
     bool Apply(UMythicAbilitySystemComponent &Sender, UMythicAbilitySystemComponent &Target,
@@ -1076,7 +1068,6 @@ struct FTrial : FChain {
         int32 Applied = 0;
         for (int32 Index : Selected) {
             const auto &Subject = Group.Subjects[Index];
-            if (!Test.TestNull(TEXT("No recipient lease"), Native.Living->FindHusk(Subject.Entity))) return false;
             FMythicStatusSpill Row;
             Row.Source = Owner;
             FGameplayEffectSpec Spec;
@@ -1088,9 +1079,9 @@ struct FTrial : FChain {
             if (Result.LethalGroup != INDEX_NONE || !FMath::IsNearlyEqual(Result.Health, Row.Damage)) return false;
             ++Applied;
         }
-        Test.AddInfo(FString::Printf(TEXT("GrantStudy talent=%s held=%d detached=%d deaths=%d asc_events=%d eligible=%d projected=%d"),
-            *Talent->GetName(), Held, bDetach, Deaths, Events, Wanted.Num(), Applied));
-        return Test.TestEqual(TEXT("Projection without borrowing"), Native.Living->NumActiveHusks(), Held);
+        Test.AddInfo(FString::Printf(TEXT("GrantStudy talent=%s detached=%d deaths=%d asc_events=%d eligible=%d projected=%d"),
+            *Talent->GetName(), bDetach, Deaths, Events, Wanted.Num(), Applied));
+        return true;
     }
 
     bool Project(FAutomationTestBase &Test, FHistory &Trace, const TSharedRef<FMythicAbilityActionSource> &Stats,
@@ -1284,7 +1275,7 @@ struct FTrial : FChain {
             if (!Member || Member->Id != Entry.Id || !Record) return Failed(I, TEXT("Home lost its occupant"));
             if (Record->IsPermaDead()) {
                 if (I >= Bodies.Num() || Group.Manager->IsEntityValid(Group.Subjects[I].Entity)) {
-                    return Failed(I, TEXT("A death kept its old handle or claimed a spectator"));
+                    return Failed(I, TEXT("A death kept its old handle"));
                 }
                 Group.Subjects[I].Entity = {};
                 // Mass participants start at two. Keep the old life only for attributing its descendants.
@@ -1301,10 +1292,7 @@ struct FTrial : FChain {
             const auto Entity = Sites[Slot].Entity;
             const auto Id = Population[Slot].Identity.GetEntityId();
             const int32 *Index = Indices.Find(Id);
-            if (!Index) {
-                if (!Native.Living->ClaimHit(Entity, Id)) return Failed(Slot, TEXT("Cannot pin the spectator's component"));
-                continue;
-            }
+            if (!Index) return Failed(Slot, TEXT("The habitat returned a stranger"));
             auto &Subject = Group.Subjects[*Index];
             if (Group.Manager->IsEntityValid(Subject.Entity) || Subject.Id != Id) return Failed(*Index, TEXT("Stale handle or identity"));
             Subject.Entity = Entity;
@@ -1316,7 +1304,7 @@ struct FTrial : FChain {
             Body = Loaded;
             Identities[*Index].Subject = Participant(Group, *Index);
         }
-        return Native.Living->NumActiveHusks() == Held && Group.Matches(Source);
+        return Group.Matches(Source);
     }
 
     bool Transfer(FArchive &Archive, FSequence &Run, FHistory &Trace, FText &Error) {
@@ -1507,11 +1495,7 @@ struct FTrial : FChain {
             } else if (!Test.TestTrue(TEXT("Publish before selecting the next recipients"),
                     Advance(Run, Actual, FTimespan::MaxValue()))) return false;
             Pulses += Timed.Pulses;
-            if (!Test.TestEqual(TEXT("The chain spawned no actors"), World->GetActorCount(), Actors)
-                || !Test.TestEqual(TEXT("The chain borrowed no components"), Living.NumActiveHusks(), Held)) return false;
-            for (const auto &Subject : Group.Subjects) {
-                if (Subject.Entity.IsSet() && Living.FindHusk(Subject.Entity)) return false;
-            }
+            if (!Test.TestEqual(TEXT("The chain spawned no actors"), World->GetActorCount(), Actors)) return false;
             if (Pass == 0 && !Test.TestFalse(TEXT("A second report cannot trigger the death again"),
                     First.PublishDeath(Living, *Group.Manager, Incident.IncidentId, Grant.Owner))) return false;
             if (bSaveMidway) {
@@ -1524,8 +1508,8 @@ struct FTrial : FChain {
         if (!Matches(Test, Expected, Actual)
             || !Test.TestEqual(TEXT("One execution per death"), Pulses, Expected.Deaths.Num())
             || !RoundTrip(Expected, Size, SaveMs, LoadMs)) return false;
-        Test.AddInfo(FString::Printf(TEXT("WorldChain held=%d deaths=%d waves=%d applications=%d publish_ms=%.4f worst_wave_ms=%.4f save_ms=%.4f load_ms=%.4f bytes=%d"),
-            Held, Actual.Deaths.Num(), Actual.Waves, Actual.Applications.Num(), Publication * 1000., Actual.WorstMs,
+        Test.AddInfo(FString::Printf(TEXT("WorldChain deaths=%d waves=%d applications=%d publish_ms=%.4f worst_wave_ms=%.4f save_ms=%.4f load_ms=%.4f bytes=%d"),
+            Actual.Deaths.Num(), Actual.Waves, Actual.Applications.Num(), Publication * 1000., Actual.WorstMs,
             SaveMs, LoadMs, Size));
         return true;
     }
@@ -1587,11 +1571,9 @@ struct FTrial : FChain {
             }
         }
         if (!Test.TestEqual(TEXT("No actors added"), World->GetActorCount(), Actors)) return false;
-        if (Native.Living->NumActiveHusks() != Held) return false;
-        for (const auto &Subject : Group.Subjects) if (Native.Living->FindHusk(Subject.Entity)) return false;
         if (!Execute(Test, Oracle, Trace)) return false;
-        Test.AddInfo(FString::Printf(TEXT("GrantStudy talent=%s held=%d candidates=%d limit=%d radius=%g waves=%d peak=%d applications=%d secondary=%d"),
-            *Talent->GetName(), Held, Bodies.Num() - 2, Grant.Rule.MaxTargets, Grant.Rule.Radius, Trace.Waves,
+        Test.AddInfo(FString::Printf(TEXT("GrantStudy talent=%s candidates=%d limit=%d radius=%g waves=%d peak=%d applications=%d secondary=%d"),
+            *Talent->GetName(), Bodies.Num() - 2, Grant.Rule.MaxTargets, Grant.Rule.Radius, Trace.Waves,
             Trace.Peak, Trace.Applications.Num(), Trace.Deaths.Num() - 1));
         return true;
     }

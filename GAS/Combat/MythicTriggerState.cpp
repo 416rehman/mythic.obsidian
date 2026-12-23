@@ -1,7 +1,6 @@
 #include "GAS/Combat/MythicTriggerState.h"
 
 #include "Engine/World.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "AbilitySystemGlobals.h"
 #include "AbilitySystemComponent.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
@@ -187,18 +186,13 @@ bool FMythicTriggerState::Trigger(int32 Index, const UTalentDefinition &Talent, 
         if (!IsBound()) return false;
         Source.Branch = ChildBranch;
         Source.Reactions = Path;
-        auto *Recipient = Hit.Actor.Get();
         if (Hit.Kind == EMythicCombatQueryHitKind::MassEntity) {
             auto *Living = Event.World.GetSubsystem<UMythicLivingWorldSubsystem>();
-            if (!Living) return false;
-            Recipient = Living->FindHusk(Hit.MassEntity);
-            if (!Recipient) {
-                auto *Mass = Event.World.GetSubsystem<UMassEntitySubsystem>();
-                return Mass && Living->MassCombat().ApplyStatus(Mass->GetMutableEntityManager(), Source,
-                    {Hit.MassEntity, Hit.EntityId}, Rule.StatusToApply, Duration, Event.Key, ResistRoll);
-            }
-            if (MythicCombat::FIncidents::Identify(*Recipient) != Hit.EntityId) return false;
+            auto *Mass = Event.World.GetSubsystem<UMassEntitySubsystem>();
+            return Living && Mass && Living->MassCombat().ApplyStatus(Mass->GetMutableEntityManager(), Source,
+                {Hit.MassEntity, Hit.EntityId}, Rule.StatusToApply, Duration, Event.Key, ResistRoll);
         }
+        auto *Recipient = Hit.Actor.Get();
         if (!Recipient) return false;
         if (Event.Owner.Contact.Kind == EMythicCombatQueryHitKind::MassEntity) {
             return UMythicStatusRegistry::ApplyFromMass(*Recipient, Source, Rule.StatusToApply, Duration, Event.Key, ResistRoll);

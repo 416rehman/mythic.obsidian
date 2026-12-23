@@ -52,6 +52,8 @@ struct FAttack {
     bool bSecondary = false;
     float Bonus = 1.f;
     float Control = 1.f;
+    /** How hard the weapon throws a body it kills. */
+    float DeathImpact = 1.f;
     const FGameplayTagContainer *Intents = nullptr;
     const FGameplayTagContainer *Overrides = nullptr;
     FGuid Activation;

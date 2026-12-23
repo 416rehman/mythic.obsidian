@@ -76,7 +76,6 @@
 #include "Itemization/Storage/MythicStorageContainer.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Input/MythicControlsComponent.h"
-#include "GameModes/Attributes/WorldAttributes.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 #include "UI/MythicDamageNumberSubsystem.h"
 #include "Engine/LocalPlayer.h"
@@ -568,7 +567,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::OnInspectView() {
     }
     FHitResult Hit;
     World->LineTraceSingleByChannel(Hit, Origin, Origin + Reach * Direction, ECC_Visibility, Query);
-    FMythicDebugEntity Subject = MythicLivingWorldInspection::FromActor(Hit.GetActor(), Mass);
+    FMythicDebugEntity Subject = MythicLivingWorldInspection::FromActor(Hit.GetActor());
     Subject.HitComponent = Hit.GetComponent();
     Subject.HitItem = Hit.Item;
     const bool bForeground = Subject.Id.IsValid() || (Hit.GetComponent() && Hit.GetComponent()->GetCollisionObjectType() != ECC_WorldStatic);
@@ -582,7 +581,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::OnInspectView() {
         MythicLivingWorldInspection::FindOverlappingEntities(Marker, PickMarkers, Nearby);
         if (Marker.Entity.IsSet()) {
             NearbyIndex = 0;
-            Subject = MythicLivingWorldInspection::Resolve(Marker.Entity, Mass, *LW);
+            Subject = MythicLivingWorldInspection::Resolve(Marker.Entity, Mass);
         } else {
             Subject = {};
             PinnedRecord = Marker;
@@ -869,7 +868,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectInspector(APlayerContro
     const bool bPinned = Pinned.IsSet();
     FMythicDebugEntity Target;
     if (bPinned) {
-        Target = Resolve(Pinned, Mass, LW);
+        Target = Resolve(Pinned, Mass);
         const auto* Registry = LW.GetPersistentNPCRegistry();
         if (!Target.Actor.IsValid() && LastBodyLocation.IsSet() && LastTarget.Id == Pinned.Id && Pinned.Id.IsValid()
             && Registry && Registry->IsPermaDead(Pinned.Id)) {
@@ -878,7 +877,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectInspector(APlayerContro
                 Corpses->GetCorpsesNear(LastBodyLocation.GetValue(), 1500.f, Candidates);
                 for (AMythicCorpse* Corpse : Candidates) {
                     if (IsValid(Corpse) && Corpse->GetSourceEntityId() == Pinned.Id) {
-                        Pinned = FromActor(Corpse, Mass);
+                        Pinned = FromActor(Corpse);
                         Target = Pinned;
                         break;
                     }
@@ -1020,7 +1019,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     if (!bShowInspector || bShowHelp) {
         UpdateDecisionWatch(*World);
         if (Pinned.IsSet()) {
-            ObserveTier(MythicLivingWorldInspection::Resolve(Pinned, EM, *LW), *OwnerPC, EM, *LW);
+            ObserveTier(MythicLivingWorldInspection::Resolve(Pinned, EM), *OwnerPC, EM, *LW);
         }
     }
     if (bShowHelp) {
@@ -1096,7 +1095,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
 
     Header += TEXT("{cyan}Simulation\n");
     const FMythicEntityId InspectedId = Pinned.IsSet() ? Pinned.Id
-        : MythicLivingWorldInspection::FromActor(DebugActor, EM).Id;
+        : MythicLivingWorldInspection::FromActor(DebugActor).Id;
     const UMythicActionEventSubsystem *ActionEvents = World->GetSubsystem<UMythicActionEventSubsystem>();
     const UMythicPublicThreatSubsystem *PublicThreats = World->GetSubsystem<UMythicPublicThreatSubsystem>();
     Header += FString::Printf(TEXT("{white}System: %s   "), LW->IsSystemActive() ? TEXT("{green}ACTIVE{white}") : TEXT("{red}inactive{white}"));
@@ -2387,13 +2386,10 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         Detail += TEXT("{cyan}World state{white}\n");
         if (const AMythicGameState *MGS = World->GetGameState<AMythicGameState>()) {
             Detail += FString::Printf(TEXT("{white}World Tier {yellow}%d{white}/{grey}%d{white}\n"), MGS->WorldTier, MGS->MaxWorldTier);
-            if (const UWorldTierAttributes *WTA = MGS->WorldTierAttributes) {
-                Detail += FString::Printf(
-                    TEXT("  {white}Mult: gold {yellow}%.2f{white} xp {yellow}%.2f{white} legend {yellow}%.2f{white} mythic {yellow}%.2f{white} | enemyHP {yellow}%.2f{white} enemyDmg {yellow}%.2f{white}\n"),
-                    WTA->GetGoldDropRateMultiplier(), WTA->GetExperienceGainMultiplier(),
-                    WTA->GetLegendaryDropRateMultiplier(), WTA->GetMythicDropRateMultiplier(),
-                    WTA->GetEnemyHealthMultiplier(), WTA->GetEnemyDamageMultiplier());
-            }
+            const auto &Rates = MGS->GetWorldTierRates();
+            Detail += FString::Printf(
+                TEXT("  {white}Mult: gold {yellow}%.2f{white} xp {yellow}%.2f{white} legend {yellow}%.2f{white} mythic {yellow}%.2f{white} | enemyHP {yellow}%.2f{white} enemyDmg {yellow}%.2f{white} | item level {yellow}%d{white}\n"),
+                Rates.Gold, Rates.Experience, Rates.LegendaryDrops, Rates.MythicDrops, Rates.EnemyHealth, Rates.EnemyDamage, Rates.ItemLevel);
             int32 Providers = 0;
             int32 Available = 0;
             int32 Unavailable = 0;

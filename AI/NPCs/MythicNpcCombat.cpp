@@ -3,19 +3,8 @@
 #include "AI/MythicTags_AI.h"
 #include "AI/NpcAffixes/MythicNpcAffixPool.h"
 #include "AI/NpcAffixes/MythicNpcAffixTypes.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/NPCs/MythicNPCData.h"
-#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Effects/MythicEnemyScaling.h"
-#include "GAS/MythicAbilitySystemComponent.h"
-#include "GameModes/Attributes/WorldAttributes.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Settings/MythicCombatSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -38,25 +27,10 @@ float LevelFactor(const FMythicEntityId& Id, int32 CombatLevel, const FCurveTabl
 float PositiveMultiplier(float Value) {
     return FMath::IsFinite(Value) && Value > 0.f ? Value : 1.f;
 }
-
-bool ApplyBaseline(UAbilitySystemComponent &ASC, const FMythicNpcCombatSpec &Spec, bool bInstant) {
-    for (const auto &Class : Spec.Effects) {
-        const UGameplayEffect *Effect = Class.GetDefaultObject();
-        if (!Effect) return false;
-        if ((Effect->DurationPolicy == EGameplayEffectDurationType::Instant) != bInstant) continue;
-        FGameplayEffectContextHandle Context = ASC.MakeEffectContext();
-        Context.AddSourceObject(ASC.GetAvatarActor());
-        const auto Outgoing = ASC.MakeOutgoingSpec(Class, 1.f, Context);
-        if (!Outgoing.IsValid()) return false;
-        const auto Applied = ASC.ApplyGameplayEffectSpecToSelf(*Outgoing.Data.Get());
-        if (!bInstant && !Applied.IsValid()) return false;
-    }
-    return true;
-}
 }
 
 FMythicTierScaling FMythicNpcCombatSpec::ScalingFor(const UWorld& World) const {
-    return FMythicNpcCombat::ResolveScaling(World, Id, Data.CombatLevel, Tier, PartyHealth, PartyDamage, bTrained);
+    return ResolveScaling(World, Id, Data.CombatLevel, Tier, PartyHealth, PartyDamage, bTrained);
 }
 
 TArray<FGameplayTag> FMythicNpcCombatSpec::SelectAffixes(const UWorld &World, const FVector &Location) const {
@@ -74,118 +48,12 @@ TArray<FGameplayTag> FMythicNpcCombatSpec::SelectAffixes(const UWorld &World, co
     return FMythicNpcAffixSelector::Select(Rank, Danger, Budget, Pool, Stream);
 }
 
-UClass *FMythicNpcCombat::AttackClass(const UObject *Source) {
-    const auto *Husk = Cast<AMythicNpcHusk>(Source);
-    return Husk ? Husk->GetAttackClass() : nullptr;
-}
-
-const UAttackFragment *FMythicNpcCombat::AttackWeapon(const UObject *Source, const UClass *Ability) {
-    const auto *Husk = Cast<AMythicNpcHusk>(Source);
-    return Husk && Ability && Husk->GetAttackClass() == Ability ? Husk->GetResidentWeapon() : nullptr;
-}
-
-void FMythicNpcCombat::Prime(UAbilitySystemComponent &ASC, float Reward) {
-    BaseXP = Reward;
-    if (IsPrimed()) return;
-    TArray<FGameplayAttribute> Attributes;
-    ASC.GetAllAttributes(Attributes);
-    Bases.Reserve(Attributes.Num());
-    for (const auto &Attribute : Attributes) {
-        if (!Attribute.IsValid() || !ASC.HasAttributeSetForAttribute(Attribute)) continue;
-        const float Base = ASC.GetNumericAttributeBase(Attribute);
-        if (FMath::IsFinite(Base)) Bases.Emplace(Attribute, Base);
-    }
-}
-
-void FMythicNpcCombat::ResetGrants(UAbilitySystemComponent &ASC, TSubclassOf<UMythicGameplayAbility> Skill) {
-    const auto &Specs = ASC.GetActivatableAbilities();
-    FGameplayAbilitySpec *Grant = Attack.IsValid() ? ASC.FindAbilitySpecFromHandle(Attack) : nullptr;
-    const auto *Instance = Grant ? Cast<UMythicGameplayAbility>(Grant->GetPrimaryInstance()) : nullptr;
-    if (!Instance || Grant->Ability != Skill.GetDefaultObject() || Grant->SourceObject.Get() != ASC.GetAvatarActor()
-        || Grant->IsActive() || Grant->PendingRemove || Grant->RemoveAfterActivation || Grant->bActivateOnce
-        || Grant->Level != 1 || Grant->InputID != INDEX_NONE || !Grant->GetDynamicSpecSourceTags().IsEmpty()
-        || !Grant->SetByCallerTagMagnitudes.IsEmpty() || !Instance->CanRemainGrantedWhilePooled()) {
-        Attack = {};
-        if (!Specs.IsEmpty()) ASC.ClearAllAbilities();
-        return;
-    }
-    Grant->InputPressed = false;
-    if (Specs.Num() > 1) {
-        FScopedAbilityListLock Scope(ASC);
-        for (const auto &Other : Specs) {
-            if (Other.Handle != Attack) ASC.ClearAbility(Other.Handle);
-        }
-    }
-}
-
-bool FMythicNpcCombat::PrepareAttack(UAbilitySystemComponent &ASC, TSubclassOf<UMythicGameplayAbility> Skill) {
-    if (Attack.IsValid()) {
-        const auto *Existing = ASC.FindAbilitySpecFromHandle(Attack);
-        if (Existing && Existing->Ability == Skill.GetDefaultObject()) return true;
-        if (Existing) ASC.ClearAbility(Attack);
-        Attack = {};
-    }
-    if (!Skill) return true;
-    Attack = ASC.GiveAbility(FGameplayAbilitySpec(Skill.GetDefaultObject(), 1, INDEX_NONE, ASC.GetAvatarActor()));
-    return Attack.IsValid();
-}
-
-void FMythicNpcCombat::Reset(UAbilitySystemComponent &ASC, TSubclassOf<UMythicGameplayAbility> Skill) {
-    bReady = false;
-    auto *Values = CastChecked<UMythicAbilitySystemComponent>(&ASC);
-    Values->ClearAbilityInput();
-    ASC.CancelAllAbilities();
-    FMythicNpcAffixGranter::Remove(&ASC, Grants);
-    ASC.RemoveActiveEffects(FGameplayEffectQuery());
-    ResetGrants(ASC, Skill);
-    ASC.RemoveAllGameplayCues();
-    FGameplayTagContainer Owned;
-    ASC.GetOwnedGameplayTags(Owned);
-    for (const auto &Tag : Owned) ASC.SetLooseGameplayTagCount(Tag, 0);
-    Scaling.Invalidate();
-    Values->ResetNpcBases(Bases);
-}
-
-bool FMythicNpcCombat::Initialize(UAbilitySystemComponent &ASC, UMythicLifeComponent &Life,
-                                   UMythicAttributeSet_Life &Vitals, const FMythicNpcCombatSpec &Spec) {
-    AActor *Avatar = ASC.GetAvatarActor();
-    if (!Avatar || !Avatar->HasAuthority() || !IsPrimed() || !ASC.GetSet<UMythicAttributeSet_Life>()
-        || !ASC.GetSet<UMythicAttributeSet_Defense>() || !ASC.GetSet<UMythicAttributeSet_Offense>()
-        || !ASC.GetSet<UMythicAttributeSet_Survival>() || !ASC.GetSet<UMythicAttributeSet_Utility>()) return false;
-
-    const auto* Job = Spec.Job;
-    if (Spec.Data.Assignment.IsValid() && !Job) return false;
-    // Derived effects must see the rolled proficiencies on top of the instant baseline.
-    if (!ApplyBaseline(ASC, Spec, true)) return false;
-    if (Job && !CastChecked<UMythicAbilitySystemComponent>(&ASC)->SeedNpcProficiencies(Job->Proficiencies)) return false;
-    if (!ApplyBaseline(ASC, Spec, false)) return false;
-    if (!PrepareAttack(ASC, AttackClass(Avatar))) return false;
-    Refresh(ASC, Life, Spec);
-    if (!Scaling.IsValid()) return false;
-    for (const FGameplayTag &Tag : {Spec.Kind, Spec.Tier, Spec.Bestiary}) {
-        if (Tag.IsValid() && !ASC.HasMatchingGameplayTag(Tag)) ASC.AddLooseGameplayTag(Tag);
-    }
-    if (Job) ASC.AddLooseGameplayTags(Job->Traits);
-    else if (const auto* Definition = MythicNpcSpawner::GetKinds().Find(Spec.Kind)) ASC.AddLooseGameplayTags(Definition->Traits);
-    const auto Selected = Spec.SelectAffixes(*Avatar->GetWorld(), Avatar->GetActorLocation());
-    if (!Selected.IsEmpty()) Grants = FMythicNpcAffixGranter::Grant(&ASC, Selected, Spec.Affixes);
-
-    const float Maximum = Life.GetMaxHealth();
-    if (!FMath::IsFinite(Maximum) || Maximum <= 0.f) return false;
-    Vitals.ResetForRespawn();
-    Life.RestoreAfterDeath();
-    const float Health = Life.GetHealth();
-    bReady = FMath::IsFinite(Health) && Health > 0.f && FMath::IsNearlyEqual(Health, Maximum);
-    return bReady;
-}
-
-FMythicTierScaling FMythicNpcCombat::ResolveScaling(const UWorld& World, const FMythicEntityId& Id, int32 CombatLevel,
+FMythicTierScaling FMythicNpcCombatSpec::ResolveScaling(const UWorld& World, const FMythicEntityId& Id, int32 CombatLevel,
     FGameplayTag TierTag, float PartyHealth, float PartyDamage, bool bTrained) {
     const auto *Game = World.GetGameState<AMythicGameState>();
-    const auto *TierValues = Game ? Game->WorldTierAttributes : nullptr;
+    const auto WorldTier = Game ? Game->GetWorldTierRates() : FMythicWorldTierRates();
     const FVector2D Party = FMythicEnemyScaling::ComputeStatMultiplier(Game ? Game->PlayerArray.Num() : 1,
-        PartyHealth, PartyDamage, TierValues ? TierValues->GetEnemyHealthMultiplier() : 1.f,
-        TierValues ? TierValues->GetEnemyDamageMultiplier() : 1.f);
+        PartyHealth, PartyDamage, WorldTier.EnemyHealth, WorldTier.EnemyDamage);
     auto Tier = FMythicEnemyScaling::GetTierScaling(TierTag);
     float MaxScale = Party.X * Tier.HealthMult;
     float DamageScale = Party.Y * Tier.DamageMult;
@@ -200,23 +68,4 @@ FMythicTierScaling FMythicNpcCombat::ResolveScaling(const UWorld& World, const F
     Tier.HealthMult = PositiveMultiplier(MaxScale);
     Tier.DamageMult = PositiveMultiplier(DamageScale);
     return Tier;
-}
-
-void FMythicNpcCombat::Refresh(UAbilitySystemComponent &ASC, UMythicLifeComponent &Life, const FMythicNpcCombatSpec &Spec) {
-    const float Fraction = bReady ? Life.GetHealthNormalized() : 0.f;
-    const auto Tier = Spec.ScalingFor(*ASC.GetWorld());
-    if (Scaling.IsValid()) {
-        ASC.RemoveActiveGameplayEffect(Scaling);
-        Scaling.Invalidate();
-    }
-    auto Context = ASC.MakeEffectContext();
-    Context.AddSourceObject(ASC.GetAvatarActor());
-    auto Effect = ASC.MakeOutgoingSpec(UMythicGE_CombatScaling::StaticClass(), 1.f, Context);
-    if (!Effect.IsValid()) return;
-    Effect.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_SCALING_HEALTH, Tier.HealthMult);
-    Effect.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_SCALING_DAMAGE, Tier.DamageMult);
-    Scaling = ASC.ApplyGameplayEffectSpecToSelf(*Effect.Data.Get());
-    if (!Scaling.IsValid()) return;
-    if (bReady && !Life.IsDead()) Life.ServerSetHealthFraction(Fraction);
-    Life.XPReward = BaseXP * Tier.XpMult;
 }

@@ -3,7 +3,7 @@
 #include "GameModes/GameState/MythicGameState.h"
 #include "MythicStatusDamagePresentationTestTypes.generated.h"
 
-/** Concrete automation-test fixture for the production abstract GameState and its world-owned ASC. */
+/** The production game state is abstract, so a test world needs a concrete one. */
 UCLASS()
 class AMythicStatusDamageTestGameState : public AMythicGameState {
     GENERATED_BODY()

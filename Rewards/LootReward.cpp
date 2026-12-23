@@ -10,7 +10,6 @@
 #include "Itemization/MythicLootSettings.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GameModes/Attributes/WorldAttributes.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -59,8 +58,7 @@ bool ULootReward::Give(FRewardContext &Context) const {
     auto GameState = PlayerController->GetWorld()->GetGameState<AMythicGameState>();
     checkf(GameState, TEXT("LootReward::Give - GameState is null"));
 
-    auto WorldTierAttributes = GameState->WorldTierAttributes;
-    checkf(GameState->WorldTierAttributes, TEXT("LootReward::Give - WorldTierAttributes is null"));
+    const auto &WorldTier = GameState->GetWorldTierRates();
 
     auto LevelFound = false;
     auto PlayerLevel = UMythicAttributeSet_Proficiencies::GetLevel(ASC, LevelFound);
@@ -77,9 +75,9 @@ bool ULootReward::Give(FRewardContext &Context) const {
     const float CommonRate = GameState->CommonLootChanceCurveRowHandle.Eval(PlayerLevel, "") * GlobalDropMult;
     const float RareRate = GameState->RareLootChanceCurveRowHandle.Eval(PlayerLevel, "") * GlobalDropMult;
     const float EpicRate = GameState->EpicLootChanceCurveRowHandle.Eval(PlayerLevel, "") * GlobalDropMult;
-    const float LegendaryRate = GameState->LegendaryLootChanceCurveRowHandle.Eval(PlayerLevel, "") * WorldTierAttributes->GetLegendaryDropRateMultiplier() * GlobalDropMult;
-    const float MythicRate = GameState->MythicLootChanceCurveRowHandle.Eval(PlayerLevel, "") * WorldTierAttributes->GetMythicDropRateMultiplier() * GlobalDropMult;
-    const float GoldMult = WorldTierAttributes->GetGoldDropRateMultiplier();
+    const float LegendaryRate = GameState->LegendaryLootChanceCurveRowHandle.Eval(PlayerLevel, "") * WorldTier.LegendaryDrops * GlobalDropMult;
+    const float MythicRate = GameState->MythicLootChanceCurveRowHandle.Eval(PlayerLevel, "") * WorldTier.MythicDrops * GlobalDropMult;
+    const float GoldMult = WorldTier.Gold;
 
     UE_LOG(Myth, Log, TEXT("LootReward::Give - Rarities for Level %d = Common: %f, Rare: %f, Epic: %f, Legendary: %f, Mythic: %f"), PlayerLevel, CommonRate,
            RareRate, EpicRate, LegendaryRate, MythicRate);

@@ -5,8 +5,6 @@
 #include "Abilities/GameplayAbility.h"
 #include "AbilitySystemComponent.h"
 #include "GameplayEffectExecutionCalculation.h"
-#include "AI/NPCs/MythicNpcCombat.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "Progression/Runes/MythicRuneDefinition.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
@@ -33,11 +31,7 @@ FMythicTerminalKill FMythicTerminalKill::Capture(AActor *Source, AActor *Victim)
     if (Victim) {
         Kill.Location = Victim->GetActorLocation();
         Kill.VictimId = UMythicCombatRelationshipLibrary::ResolveEntityId(Victim);
-        if (const auto *Npc = Cast<AMythicNpcHusk>(Victim)) {
-            Kill.Activation = Npc->GetActivation();
-            Kill.NpcFaction = MythicCurrency::ResolveActorFactionTag(Npc);
-            Kill.NpcRole = Npc->GetRoleTag();
-        } else if (auto *Presentation = Victim->FindComponentByClass<UMythicEntityPresentationComponent>()) {
+        if (auto *Presentation = Victim->FindComponentByClass<UMythicEntityPresentationComponent>()) {
             Kill.Presentation = Presentation;
             Kill.Instance = Presentation->GetPresentationInstance();
         }
@@ -49,9 +43,6 @@ FMythicTerminalKill FMythicTerminalKill::Capture(AActor *Source, AActor *Victim)
 bool FMythicTerminalKill::IsSameVictim(const AActor *Target) const {
     if (!IsValid(Target) || Victim.Get() != Target) {
         return false;
-    }
-    if (const auto *Npc = Cast<AMythicNpcHusk>(Target)) {
-        return Activation && Activation == Npc->GetActivation();
     }
     const auto *Current = Target->FindComponentByClass<UMythicEntityPresentationComponent>();
     if (!Current) {
@@ -195,9 +186,6 @@ FGameplayTag MythicEffectOrigin::Classify(const UGameplayAbility *Ability, const
         return GAS_HIT_RUNE;
     }
     if (const UAttackFragment *Attack = Cast<UAttackFragment>(Source); Attack && Attack->GetOwningItemInstance()) {
-        return GAS_HIT_DIRECTWEAPON;
-    }
-    if (Ability && FMythicNpcCombat::AttackClass(Source) == Ability->GetClass()) {
         return GAS_HIT_DIRECTWEAPON;
     }
     if (Source && Source->IsA<UTalentFragment>()) {

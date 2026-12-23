@@ -164,7 +164,7 @@ struct FLineageGrant : FMythicTriggerSpec {
 bool ReplayRing(FAutomationTestBase& Test, FCohort& Group, const UMythicItemizationDataRegistrySubsystem& Stats,
     TConstArrayView<FLineageGrant> Grants, FGuid Incident) {
     using namespace UE::MassAbilities;
-    if (!Group.Create(Grants.Num(), 0) || !Group.CheckRecipients(Test)) return false;
+    if (!Group.Create(Grants.Num()) || !Group.CheckRecipients(Test)) return false;
     const auto& First = Grants[0];
     const auto& Buff = *First.EffectToApply.GetDefaultObject();
     const FModifierTrial Trial{Buff, Buff.Modifiers[0], First.Magnitude, First.Duration, true};
@@ -231,12 +231,11 @@ bool ReplayRing(FAutomationTestBase& Test, FCohort& Group, const UMythicItemizat
         if (!Test.TestTrue(TEXT("Independent facts reach each identity once"), Receipt.Stacks == Causes
             && Receipt.Current == Group.Subjects[Index].Base + Causes * Grants[Index].Magnitude)) return false;
     }
-    Test.AddInfo(FString::Printf(TEXT("EffectStudy method=ring grants=%d facts=%d applied=%d suppressed_replays=%d hosts=%d reaction_bytes=%llu"),
-        Grants.Num(), Causes, Applied, Replays, Group.Living->NumActiveHusks(), uint64(Bytes)));
+    Test.AddInfo(FString::Printf(TEXT("EffectStudy method=ring grants=%d facts=%d applied=%d suppressed_replays=%d reaction_bytes=%llu"),
+        Grants.Num(), Causes, Applied, Replays, uint64(Bytes)));
     return Test.TestEqual(TEXT("One replay per fact on return"), Replays, Causes)
         && Test.TestEqual(TEXT("Each admission produced an effect"), Applied, Batch.NumEvents())
-        && Test.TestEqual(TEXT("Preallocated reaction storage"), Batch.GetAllocatedSize() + Runtime.GetWorkingSize(), Bytes)
-        && Test.TestEqual(TEXT("No host used to evaluate the ring"), Group.Living->NumActiveHusks(), 0);
+        && Test.TestEqual(TEXT("Preallocated reaction storage"), Batch.GetAllocatedSize() + Runtime.GetWorkingSize(), Bytes);
 }
 
 struct FTrackedTrial {
@@ -375,7 +374,7 @@ class FStackExpiryStudy final : public IAutomationLatentCommand {
     bool Start(const UMythicItemizationDataRegistrySubsystem& Stats) {
         using namespace UE::MassAbilities;
         auto* Class = LoadClass<UGameplayEffect>(nullptr, PowerStack);
-        if (!Class || !Group.Create(3, 0)) return false;
+        if (!Class || !Group.Create(3)) return false;
         const auto& Def = *Class->GetDefaultObject<UGameplayEffect>();
         Limit = Def.GetStackLimitCount();
         if (!HasSharedModifier(Def) || Limit <= 0 || !Def.bFactorInStackCount
@@ -460,7 +459,6 @@ public:
         }
         if (!Test.TestTrue(FString::Printf(TEXT("Power, count, deadline and source at interval %d"), Step), Matches())) return true;
         if (Step++ < Limit) return false;
-        Test.TestEqual(TEXT("No Mass host acquired"), Group.Living->NumActiveHusks(), 0);
         Test.AddInfo(FString::Printf(TEXT("EffectStudy method=decay stages=%d applications=%d"), Step, Limit + 1));
         return true;
     }
@@ -499,7 +497,7 @@ class FPeriodicStudy final : public IAutomationLatentCommand {
     bool bAttributed = true;
 
     bool Start(const UMythicItemizationDataRegistrySubsystem& Registry) {
-        if (!Group.Create(3, 0)) return false;
+        if (!Group.Create(3)) return false;
         auto* Class = LoadClass<UGameplayEffect>(nullptr, PeriodicHeal);
         if (!Class) return false;
         Effect = Class->GetDefaultObject<UGameplayEffect>();
@@ -608,7 +606,6 @@ public:
         if (bPassed && ++Frame < UE_ARRAY_COUNT(Steps)) return false;
         Reference->OnPeriodicGameplayEffectExecuteDelegateOnSelf.Remove(Listener);
         if (bPassed) {
-            Test.TestEqual(TEXT("No Mass host acquired"), Group.Living->NumActiveHusks(), 0);
             Test.AddInfo(FString::Printf(TEXT("EffectStudy method=periodic steps=%d pulses=%d health=%g immediate=%d"),
                 Frame, Count, Candidate.Health(), Effect->bExecutePeriodicEffectOnApplication));
         }
@@ -654,8 +651,8 @@ struct FRecipientTrial {
             }
         }
         Reserved = GetWorkingSize();
-        Test.AddInfo(FString::Printf(TEXT("EffectStudy partitions=%d prepared=%d working_bytes=%llu setup_ms=%.5f held=%d"),
-            Parts.Num(), bValidateAhead, uint64(Reserved), (FPlatformTime::Seconds() - Begin) * 1000., Group.Living->NumActiveHusks()));
+        Test.AddInfo(FString::Printf(TEXT("EffectStudy partitions=%d prepared=%d working_bytes=%llu setup_ms=%.5f"),
+            Parts.Num(), bValidateAhead, uint64(Reserved), (FPlatformTime::Seconds() - Begin) * 1000.));
         return true;
     }
 
@@ -706,7 +703,7 @@ TOptional<FModifierTrial> LoadStackTrial(FAutomationTestBase& Test) {
 
 bool CheckWorkerIdentities(FAutomationTestBase& Test, FCohort& Group, const UMythicItemizationDataRegistrySubsystem& Registry) {
     const auto Trial = LoadStackTrial(Test);
-    if (!Trial || !Group.Create(2, 0)) return false;
+    if (!Trial || !Group.Create(2)) return false;
     auto& Pending = Group.Subjects[0];
     const auto Before = Pending;
     const auto Original = Participant(Group, 0);
@@ -742,20 +739,15 @@ bool CompareStacks(FAutomationTestBase& Test, FCohort& Group, const UMythicItemi
     enum class EMethod { GAS, Batch, Aggregator, Tracked, Sustained, Workers, Combined, Count };
     constexpr int32 Methods = static_cast<int32>(EMethod::Count);
     if (!Test.TestNotNull(TEXT("Test world"), Group.Fixture.World)) return false;
-    const int32 Slots = UMythicPopulationSettings::Get().HuskPool.HuskLimit(Group.Fixture.World->GetNetMode());
-    int32 Count = Slots + 1;
+    int32 Count = DefaultRecipients;
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRecipients="), Count);
-    int32 Available = Slots;
-    FParse::Value(FCommandLine::Get(), TEXT("MythicStudyAvailable="), Available);
     int32 Repeats = 1;
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRepeats="), Repeats);
-    if (Available < 0 || Available > Slots || Repeats <= 0 || Count <= 0 || Count > MAX_int32 - Slots) return false;
+    if (Repeats <= 0 || Count <= 0) return false;
     const auto Loaded = LoadStackTrial(Test);
     if (!Loaded) return false;
     const auto& Trial = Loaded.GetValue();
-    if (!Test.TestTrue(TEXT("Spawn Mass recipients and unrelated holders"), Group.Create(Count, Slots - Available))
-        || !Test.TestEqual(TEXT("Requested occupancy"), Group.Living->NumActiveHusks(), Slots - Available)
-        || !Group.CheckRecipients(Test) || !Group.Pin(Test, Slots)) return false;
+    if (!Test.TestTrue(TEXT("Spawn Mass recipients"), Group.Create(Count)) || !Group.CheckRecipients(Test)) return false;
     auto* Source = Group.Fixture.Combatant();
     const uint64 Before = FPlatformMemory::GetStats().UsedPhysical;
     const double Start = FPlatformTime::Seconds();
@@ -1199,7 +1191,7 @@ class FTrial final : public IAutomationLatentCommand {
 
     bool Start() {
         TArray<UClass*> Classes;
-        if (!ReadEffectCatalogue(Classes) || !Group.Create(3, 0)) return false;
+        if (!ReadEffectCatalogue(Classes) || !Group.Create(3)) return false;
         for (int32 I = 0; I < Group.Subjects.Num(); ++I) Group.Components.Add(Group.Fixture.Combatant());
         TArray<const UGameplayEffect*> Effects;
         TArray<FMythicTagProjection> Imports;

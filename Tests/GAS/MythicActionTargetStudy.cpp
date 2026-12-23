@@ -98,9 +98,9 @@ struct FSearch {
     FTargetSelection Selection;
     TArray<int32> Accepted;
 
-    bool Place(FMythicFactionId Faction, int32 Count, int32 Held) {
+    bool Place(FMythicFactionId Faction, int32 Count) {
         const int32 Width = FMath::CeilToInt(FMath::Sqrt(double(Count)));
-        const int32 Total = Count + Held + 1;
+        const int32 Total = Count + 1;
         TArray<FMythicNpcSpawn> Population;
         TArray<MythicNpcSpawner::FAgentSite> Sites;
         Population.Reserve(Total);
@@ -119,14 +119,14 @@ struct FSearch {
             }
             // Distinct, increasing distances give an expected order independent of grid iteration.
             const double Angle = UE_DOUBLE_TWO_PI * (I % Width) / Width;
-            const double Distance = Radius * (I < Count ? FMath::Sqrt((I + 1.) / (Count + 1.)) : 2. + double(I - Count) / Total);
+            const double Distance = Radius * (I < Count ? FMath::Sqrt((I + 1.) / (Count + 1.)) : 2.);
             Request.Location = Center + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.) * Distance;
             Request.Cell = Group.Living->GetTerritoryGrid()->WorldToCell(Request.Location);
             if (!MythicNpcSpawner::PrepareSpawn(*Group.Living, Request, Population.AddDefaulted_GetRef())) return false;
             Sites.Add({{}, Request.Location});
         }
         if (!Group.Activate(Population, Sites)) return false;
-        Group.Subjects.Reserve(Count + Held);
+        Group.Subjects.Reserve(Count);
         Rows.Reserve(Count);
         Identities.Reserve(Count);
         for (int32 I = 0; I < Total; ++I) {
@@ -137,10 +137,8 @@ struct FSearch {
                 continue;
             }
             Group.Subjects.Add({Entity, Id});
-            if (I < Count) {
-                Rows.Add(Entity, I);
-                Identities.Add({Participant(Entity), Id.GetAuthorityGuid()});
-            }
+            Rows.Add(Entity, I);
+            Identities.Add({Participant(Entity), Id.GetAuthorityGuid()});
         }
         Selection.Reserve(Count, Count);
         Accepted.Reserve(Count);
@@ -178,13 +176,11 @@ struct FSearch {
     bool Expect(FAutomationTestBase &Test, const FSeeker &Owner, int32 Limit, int32 First, int32 Repeats) {
         const int32 Count = Identities.Num();
         const int32 Expected = FMath::Min(Count - First, Limit ? Limit : Count);
-        const int32 Held = Group.Living->NumActiveHusks();
         MythicAbilityStudy::FTimings Timing;
         Timing.Milliseconds.Reserve(Repeats);
         for (int32 Iteration = 0; Iteration < Repeats; ++Iteration) {
             if (!Timing.Sample([&] { return Select(Owner, Limit); })
-                || !Test.TestEqual(TEXT("Eligible identities"), Accepted.Num(), Expected)
-                || !Test.TestEqual(TEXT("Search acquires no bodies"), Group.Living->NumActiveHusks(), Held)) return false;
+                || !Test.TestEqual(TEXT("Eligible identities"), Accepted.Num(), Expected)) return false;
             for (int32 I = 0; I < Expected; ++I) {
                 if (Accepted[I] != I + First) {
                     Test.AddError(FString::Printf(TEXT("Expected target %d at place %d, got %d"), I + First, I, Accepted[I]));
@@ -192,8 +188,8 @@ struct FSearch {
                 }
             }
         }
-        const auto Label = FString::Printf(TEXT("ActionTargets source=%s limit=%d excluded=%d selected=%d held=%d scratch=%llu"),
-            Owner.Id == Opponent.Id ? TEXT("npc") : TEXT("player"), Limit, First, Expected, Held, uint64(Selection.GetWorkingSize()));
+        const auto Label = FString::Printf(TEXT("ActionTargets source=%s limit=%d excluded=%d selected=%d scratch=%llu"),
+            Owner.Id == Opponent.Id ? TEXT("npc") : TEXT("player"), Limit, First, Expected, uint64(Selection.GetWorkingSize()));
         Timing.Report(Test, *Label, Count);
         return true;
     }
@@ -269,7 +265,6 @@ struct FSearch {
         const auto Action = Window.BeginAbilityAction(ActionId);
         if (!Test.TestTrue(TEXT("Open the damage action"), Action.IsValid())) return false;
         ON_SCOPE_EXIT { Window.EndAbilityAction(Action); };
-        const int32 Held = Group.Living->NumActiveHusks();
         const FGuid Cast = Window.GetWindowActivationId();
         int32 Hurt = 0, Dodged = 0, Shielded = 0, Applied = 0;
         double ApplySeconds = 0.;
@@ -300,7 +295,7 @@ struct FSearch {
                     || !Test.TestEqual(TEXT("Withdrawing the ward restores the limit"), After.MaxShield, Reserve.MaxShield)
                     || !Test.TestEqual(TEXT("Hit and ward agree on the cost"), Remaining + Hit.ShieldAbsorbed, Given, KINDA_SMALL_NUMBER)) return false;
                 if (!Hit.bDodged) {
-                    Test.AddInfo(FString::Printf(TEXT("Party ward granted=%g absorbed=%g remaining=%g held=%d"), Given, Hit.ShieldAbsorbed, Remaining, Held));
+                    Test.AddInfo(FString::Printf(TEXT("Party ward granted=%g absorbed=%g remaining=%g"), Given, Hit.ShieldAbsorbed, Remaining));
                     if (!Test.TestTrue(TEXT("The ward pays before health"),
                         Hit.ShieldAbsorbed > 0.f && (Hit.HealthLost == 0.f || Remaining == 0.f))) return false;
                 }
@@ -334,20 +329,18 @@ struct FSearch {
                 Archived += !Row->InventorySnapshot.IsEmpty();
             }
         }
-        Test.AddInfo(FString::Printf(TEXT("Ability hits=%d health only=%d dodges=%d shields=%d held=%d apply_ms=%.3f equipped=%d archives=%d %s=%d"),
-            Targets.Num(), Hurt, Dodged, Shielded, Held, ApplySeconds * 1000., Equipped, Archived, *Status.ToString(), Applied));
+        Test.AddInfo(FString::Printf(TEXT("Ability hits=%d health only=%d dodges=%d shields=%d apply_ms=%.3f equipped=%d archives=%d %s=%d"),
+            Targets.Num(), Hurt, Dodged, Shielded, ApplySeconds * 1000., Equipped, Archived, *Status.ToString(), Applied));
         return Test.TestTrue(TEXT("A hit spends the companion ward"), Shielded > 0)
             && Test.TestEqual(TEXT("Every other hit reaches health or misses"), Hurt + Shielded + Dodged, Targets.Num())
             && Test.TestTrue(TEXT("The cast leaves its status on Mass recipients"), Applied > 0)
             && Test.TestEqual(TEXT("Every guard uses its equipment"), Equipped, Targets.Num())
-            && Test.TestEqual(TEXT("Hitting a fresh guard never writes a save archive"), Archived, 0)
-            && Test.TestEqual(TEXT("The attack borrows no ability actor"), Group.Living->NumActiveHusks(), Held);
+            && Test.TestEqual(TEXT("Hitting a fresh guard never writes a save archive"), Archived, 0);
     }
 
     bool ExpectSkill(FAutomationTestBase &Test, UMythicGA_AbilityWindow &Window, FName ActionId, int32 Limit, int32 Repeats) const {
         const int32 Count = Identities.Num();
         const int32 Expected = Limit ? FMath::Min(Count, Limit) : Count;
-        const int32 Held = Group.Living->NumActiveHusks();
         FMythicAbilityQuery Query;
         Query.Radius = Radius;
         Query.MaxTargets = Limit;
@@ -360,8 +353,7 @@ struct FSearch {
                 Targets = Window.QueryAbilityRecipients(Query, Center, FVector::ZeroVector);
                 return true;
             });
-            if (!Test.TestEqual(TEXT("The skill reaches every ranked target"), Targets.Num(), Expected)
-                || !Test.TestEqual(TEXT("The skill borrows no ability actor"), Group.Living->NumActiveHusks(), Held)) return false;
+            if (!Test.TestEqual(TEXT("The skill reaches every ranked target"), Targets.Num(), Expected)) return false;
             for (int32 I = 0; I < Targets.Num(); ++I) {
                 const auto &Subject = Group.Subjects[I];
                 if (Targets[I].Entity != Subject.Entity || Targets[I].Id != Subject.Id) {
@@ -370,7 +362,7 @@ struct FSearch {
                 }
             }
         }
-        const auto Label = FString::Printf(TEXT("ActionTargets source=skill limit=%d selected=%d held=%d"), Limit, Expected, Held);
+        const auto Label = FString::Printf(TEXT("ActionTargets source=skill limit=%d selected=%d"), Limit, Expected);
         Timing.Report(Test, *Label, Count);
         return Limit != 0 || ExpectDamage(Test, Window, ActionId, Targets);
     }
@@ -380,23 +372,10 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group) {
     auto *World = Group.Fixture.World;
     if (!World) return false;
     const auto &Bounds = GetDefault<UMythicCombatSettings>()->AbilityQueries;
-    auto &Config = GetMutableDefault<UMythicPopulationSettings>()->HuskPool;
-    const int32 Normal = Config.HuskLimit(World->GetNetMode());
-    int32 Count = Normal + 1, Available = Normal, Repeats = 1;
+    int32 Count = MythicEffectStudy::DefaultRecipients, Repeats = 1;
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRecipients="), Count);
-    FParse::Value(FCommandLine::Get(), TEXT("MythicStudyAvailable="), Available);
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRepeats="), Repeats);
-    const bool bPlayerBusy = FParse::Param(FCommandLine::Get(), TEXT("MythicStudyPlayerBusy"));
-    if (bPlayerBusy && (Available != 0 || Config.HusksPerPlayer >= Normal || Config.HusksPerPlayer <= 0)) return false;
-    const int32 Slots = FMath::Max(Normal, Available);
-    if (Count <= 0 || Count > MAX_int32 - Slots - 1 || Available < 0 || Repeats <= 0) return false;
-    TOptional<TGuardValue<FMythicHuskPoolConfig>> Expanded;
-    if (Available > Normal) {
-        if (Available != Count) return false;
-        auto Capacity = Config;
-        Capacity.HostHuskLimit = Capacity.ServerHuskLimit = Capacity.HusksPerPlayer = Count;
-        Expanded.Emplace(Config, Capacity);
-    }
+    if (Count <= 0 || Count == MAX_int32 || Repeats <= 0) return false;
     if (!Group.Start()) return false;
     auto *Mode = World->GetAuthGameMode();
     const auto Faction = MythicTestIdentity::CivicFaction(*Group.Living);
@@ -419,16 +398,7 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group) {
     ON_SCOPE_EXIT { Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled); };
 
     FSearch Search{Group, *Player, *Parties, Avatar->GetActorLocation(), Bounds.Radius.Max, Status};
-    const int32 Held = bPlayerBusy ? Config.HusksPerPlayer : Slots - Available;
-    if (!Test.TestTrue(TEXT("Place guards in range and other NPCs outside"), Search.Place(Faction, Count, Held))) return false;
-    if (bPlayerBusy) {
-        if (!Test.TestEqual(TEXT("One viewer for hit claims"), FMythicMassViewers::Read(*World).All().Num(), 1)) return false;
-        for (int32 I = Count; I < Group.Subjects.Num(); ++I) {
-            const auto &Other = Group.Subjects[I];
-            if (!Group.Living->ClaimHit(Other.Entity, Other.Id)) return false;
-        }
-        if (!Test.TestEqual(TEXT("Only the player's share is busy"), Group.Living->NumActiveHusks(), Held)) return false;
-    } else if (!Test.TestTrue(TEXT("Reserve unrelated slots without charging the player"), Group.HoldOthers(Count))) return false;
+    if (!Test.TestTrue(TEXT("Place guards in range and an enemy outside"), Search.Place(Faction, Count))) return false;
     if (!Test.TestTrue(TEXT("NPC sees the patrol as hostile"),
             UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(World, Search.Opponent.Id, Group.Subjects[0].Id))) return false;
     MythicAbilityStudy::FTimings Capture;
@@ -452,7 +422,7 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group) {
     for (const int32 Limit : Limits) {
         if (!Test.TestTrue(TEXT("Compare current skill recipients"), Search.ExpectSkill(Test, *Window, ActionId, Limit, Repeats))) return false;
     }
-    return bPlayerBusy || Group.ReleaseOthers(Count);
+    return true;
 }
 
 class FCompareActions final : public IAutomationLatentCommand {

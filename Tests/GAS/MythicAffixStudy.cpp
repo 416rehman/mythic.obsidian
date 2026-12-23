@@ -2,7 +2,6 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
-#include "AI/NpcAffixes/MythicNpcAffixGranter.h"
 #include "AI/NpcAffixes/MythicNpcAffixPool.h"
 #include "Algo/Reverse.h"
 #include "Async/ParallelFor.h"
@@ -26,7 +25,7 @@ struct FOwner {
 };
 
 struct FCopy {
-    FMythicNpcAffixGrantHandles Native;
+    FActiveGameplayEffectHandle Native;
     FGrantHandle Player, Resident;
 };
 
@@ -101,7 +100,7 @@ struct FTrial {
         int32 Empty = 0;
         const auto& Definitions = UMythicNpcAffixPool::Resolve(&Pool);
         for (const auto& Def : Definitions) {
-            if (Def.GrantedAbility || !Def.AffixTag.IsValid()) return false;
+            if (!Def.AffixTag.IsValid()) return false;
             if (!Def.GrantedGE) {
                 ++Empty;
                 continue;
@@ -205,20 +204,19 @@ struct FTrial {
         return Handle;
     }
 
-    FMythicNpcAffixGrantHandles Grant(UMythicAbilitySystemComponent* ASC, int32 Index) const {
-        const auto& Tag = Sources[Index].Definition->AffixTag;
-        return FMythicNpcAffixGranter::Grant(ASC, MakeArrayView(&Tag, 1), &Pool);
+    FActiveGameplayEffectHandle Grant(UMythicAbilitySystemComponent& ASC, int32 Index) const {
+        return ASC.ApplyGameplayEffectToSelf(Sources[Index].Definition->GrantedGE.GetDefaultObject(), 1.f, ASC.MakeEffectContext());
     }
 
     bool Apply(int32 Index, FCopy& Out) {
-        Out.Native = Grant(&Reference, Index);
+        Out.Native = Grant(Reference, Index);
         Out.Player = Give(Player, Index);
-        return Out.Native.EffectHandles.Num() == 1 && Out.Player.IsValid();
+        return Out.Native.WasSuccessfullyApplied() && Out.Player.IsValid();
     }
 
     bool Remove(FCopy& Copy) {
-        FMythicNpcAffixGranter::Remove(&Reference, Copy.Native);
-        return Layout->Revoke(Copy.Player, Player.Subject, Player.Rows(), Work)
+        return Reference.RemoveActiveGameplayEffect(Copy.Native)
+            && Layout->Revoke(Copy.Player, Player.Subject, Player.Rows(), Work)
             && Layout->Revoke(Copy.Resident, Resident.Subject, Resident.Rows(), Work);
     }
 
@@ -271,7 +269,7 @@ struct FBatch {
     FCohort& Group;
     FAbilityCombatFixture Native;
     TArray<FStep> Steps;
-    TArray<FMythicNpcAffixGrantHandles> Grants;
+    TArray<FActiveGameplayEffectHandle> Grants;
     FProjection Serial, Workers;
     int64 Comparisons = 0;
 
@@ -295,7 +293,6 @@ struct FBatch {
                 }
                 ASC->SetNumericAttributeBase(Attribute, Trial.Player.Values[Stat].Base);
             }
-            if (Group.Living->FindHusk(Group.Subjects[I].Entity)) return false;
         }
         return Compare(-1);
     }
@@ -305,14 +302,12 @@ struct FBatch {
             if (!Group.Matches(I)) return false;
             const auto& Step = Steps[I];
             const int32 Changed = Step.Changed(Phase);
-            auto* ASC = Group.Components[I];
+            auto& ASC = *Group.Components[I];
             if (Phase < 2) {
                 auto& Grant = Grants[2 * I + Changed];
                 Grant = Trial.Grant(ASC, Step.Slot[Changed]);
-                if (Grant.EffectHandles.Num() != 1) return false;
-            } else {
-                FMythicNpcAffixGranter::Remove(ASC, Grants[2 * I + Changed]);
-            }
+                if (!Grant.WasSuccessfullyApplied()) return false;
+            } else if (!ASC.RemoveActiveGameplayEffect(Grants[2 * I + Changed])) return false;
         }
         return true;
     }
@@ -400,12 +395,11 @@ bool Compare(FAutomationTestBase& Test, FCohort& Group, const UMythicItemization
     auto* World = Group.Fixture.World;
     const auto* Pool = LoadObject<UMythicNpcAffixPool>(nullptr, AffixPool);
     if (!World || !Pool) return false;
-    const int32 Slots = UMythicPopulationSettings::Get().HuskPool.HuskLimit(World->GetNetMode());
-    int32 Count = Slots + 1, Passes = 3, Partitions = 4;
+    int32 Count = DefaultRecipients, Passes = 3, Partitions = 4;
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRecipients="), Count);
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyRepeats="), Passes);
     FParse::Value(FCommandLine::Get(), TEXT("MythicStudyPartitions="), Partitions);
-    if (Count < 1 || Count > MAX_int32 - Slots || Passes < 1 || Partitions < 1 || !Group.Create(Count, Slots)) return false;
+    if (Count < 1 || Passes < 1 || Partitions < 1 || !Group.Create(Count)) return false;
     auto* Player = World->SpawnActor<AMythicPlayerState>();
     if (!Player) return false;
     InitializeAbilityTestPlayer(Player, false);
@@ -420,9 +414,7 @@ bool Compare(FAutomationTestBase& Test, FCohort& Group, const UMythicItemization
         if (!Batch.Measure(Pass)) return false;
     }
     return Test.TestTrue(TEXT("Same resident generation"), Group.Matches(0))
-        && Test.TestNull(TEXT("Affix composition needs no resident ASC"), Group.Living->FindHusk(Group.Subjects[0].Entity))
-        && Test.TestEqual(TEXT("Unchanged number of actors"), World->GetActorCount(), Actors)
-        && Test.TestEqual(TEXT("Other residents keep their leases"), Group.Living->NumActiveHusks(), Slots);
+        && Test.TestEqual(TEXT("Unchanged number of actors"), World->GetActorCount(), Actors);
 }
 }
 

@@ -97,6 +97,7 @@ void WithMassSource(const FMythicEntityId &Attacker, UAbilitySystemComponent &AS
     Attack.Activation = Context.SourceActivationId;
     Attack.Branch = Context.RollBranch;
     Attack.Reactions = Context.GetReactions();
+    if (const auto *Wielded = Cast<UAttackFragment>(Context.GetSourceObject())) Attack.DeathImpact = Wielded->GetDeathImpactScale();
     if (Source) {
         const MythicMassCombat::FAction Action{Source->StateTags, Context.SourceRolls, Snapshot->RolledDamage,
             Context.ActionShare, Snapshot->bScaleWithPrimaryStats,

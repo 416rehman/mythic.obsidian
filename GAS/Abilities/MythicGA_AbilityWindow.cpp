@@ -1,6 +1,5 @@
 #include "MythicGA_AbilityWindow.h"
 #include "GAS/Effects/MythicVitalEffect.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "Input/MythicCombatUtilityComponent.h"
 #include "MythicAbilityIntentTargetData.h"
 #include "AbilitySystemGlobals.h"
@@ -120,16 +119,8 @@ bool UMythicGA_AbilityWindow::IsWindowAuthority() const {
 }
 bool UMythicGA_AbilityWindow::CheckTargetIncarnation(AActor* Actor,bool bRetain) const {
     if (!IsValid(Actor) || InvalidatedActors.Contains(Actor)) return false;
-    const auto* Husk = Cast<AMythicNpcHusk>(Actor);
     if (const auto* Retained = RetainedActors.Find(Actor)) {
-        if (Husk) return Retained->Activation != 0 && Retained->Activation == Husk->GetActivation();
         return Retained->Presentation.IsValid() && Retained->Presentation->RepresentsInstance(Retained->Instance);
-    }
-    if (Husk) {
-        if (!Husk->GetActivation()) return false;
-        if (!bRetain) return true;
-        RetainedActors.Add(Actor).Activation = Husk->GetActivation();
-        return true;
     }
     auto* Presentation=Actor->FindComponentByClass<UMythicEntityPresentationComponent>();
     if (!Presentation) return true;
@@ -610,8 +601,7 @@ bool UMythicGA_AbilityWindow::TryVisitAbilityTarget(FName Key,AActor* Target,int
     if (!bTerminalVisit && !CheckTargetIncarnation(Target)) return false;
     const FRetainedActor* Retained = RetainedActors.Find(Target);
     const FVisitedTarget Visit{Target, bTerminalVisit ? CurrentTerminalKill->Instance
-        : Retained ? Retained->Instance : FMythicEntityPresentationInstance(),
-        bTerminalVisit ? CurrentTerminalKill->Activation : Retained ? Retained->Activation : 0};
+        : Retained ? Retained->Instance : FMythicEntityPresentationInstance()};
     auto& Set=Visited.FindOrAdd(Key);
     if ((Maximum > 0 && Set.Num() >= Maximum) || Set.Contains(Visit)) return false;
     Set.Add(Visit); return true;
@@ -646,10 +636,7 @@ FMythicAbilityRecipient::FMythicAbilityRecipient(AActor *Target)
 
 FMythicAbilityRecipient::FMythicAbilityRecipient(const FMythicCombatQueryHit &Hit)
     : Actor(Hit.Actor), Id(Hit.EntityId) {
-    if (Hit.MassEntity.IsSet() && (!Actor.IsValid() || Actor->IsA<AMythicNpcHusk>())) {
-        Entity = Hit.MassEntity;
-        Actor.Reset();
-    }
+    if (!Actor.IsValid()) Entity = Hit.MassEntity;
 }
 
 bool FMythicAbilityRecipient::Precedes(const FMythicAbilityRecipient &Other) const {
@@ -665,15 +652,10 @@ bool UMythicGA_AbilityWindow::ResolveRecipient(const FMythicAbilityRecipient &Ta
     if (!World) return false;
     Actor = Target.Actor.Get();
     if (Target.IsMass()) {
-        auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
         FMythicCombatCapsule Capsule;
-        if (!Living || !FMythicStrikeTarget(Target.Entity, Target.Id).Resolve(*World, Capsule)) return false;
-        // Only read a body that already owns the state. Looking at an NPC never requests one.
-        Actor = Living->FindHusk(Target.Entity);
-        if (!Actor) {
-            Point = Capsule.Center;
-            return true;
-        }
+        if (!FMythicStrikeTarget(Target.Entity, Target.Id).Resolve(*World, Capsule)) return false;
+        Point = Capsule.Center;
+        return true;
     }
     if (!CheckTargetIncarnation(Actor, bRetain) || Actor->GetWorld() != World || Actor->IsActorBeingDestroyed()
         || (Target.Id.IsValid() && UMythicCombatRelationshipLibrary::ResolveEntityId(Actor) != Target.Id)) return false;
@@ -973,7 +955,7 @@ void UMythicGA_AbilityWindow::HandleActorEvent(const FGameplayEventData* Event,T
         if (Signal.Target) {
             const FRetainedActor *Retained = RetainedActors.Find(Signal.Target.Get());
             if (!Kill->IsSameVictim(Signal.Target) || (Kill->Presentation.IsValid() && !Kill->Instance.IsValid())
-                || (Retained && (Retained->Instance != Kill->Instance || Retained->Activation != Kill->Activation))) return;
+                || (Retained && Retained->Instance != Kill->Instance)) return;
         } else if (!Signal.TargetId.IsValid() || Kill->VictimId != Signal.TargetId || !Kill->Victim.IsExplicitlyNull()) {
             return;
         }

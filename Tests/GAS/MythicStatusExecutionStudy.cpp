@@ -35,8 +35,8 @@ struct FStatusReplay {
     int32 Consumed = 0;
     int32 Suppressed = 0;
 
-    bool Start(bool bBorrow = false) {
-        if (!Group.Create(3, 0, bBorrow)) return false;
+    bool Start() {
+        if (!Group.Create(3)) return false;
         Group.Fixture.World->SetShouldTick(false);
         Clock = Group.Fixture.World->GetSubsystem<UMythicClockSubsystem>();
         auto *Registry = Group.Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
@@ -53,14 +53,7 @@ struct FStatusReplay {
         }
         Kinds.Sort([](const auto &A, const auto &B) { return A.StatusType.ToString() < B.StatusType.ToString(); });
         if (Kinds.IsEmpty()) return false;
-        if (bBorrow) {
-            const auto &Sender = Group.Subjects[0];
-            auto *Husk = Group.Living->ClaimHit(Sender.Entity, Sender.Id);
-            if (!Husk) return false;
-            Sources.Add(&Husk->Abilities());
-        } else {
-            Sources = {Reference(Group, 0), Reference(Group, 1)};
-        }
+        Sources = {Reference(Group, 0), Reference(Group, 1)};
         Target = Reference(Group, 2);
         Expected.Subject = Group.Subjects[2].Id;
         Expected.WrittenAt = Clock->GetWorldTime();
@@ -201,7 +194,6 @@ struct FStatusReplay {
     }
 
     bool Finish(FAutomationTestBase &Test, bool bRemoveSource) {
-        const bool bReused = Group.Living->FindHusk(Group.Subjects[1].Entity) != nullptr;
         const auto &Row = Expected.Statuses[0];
         const auto Deadline = Expected.LethalDeadline();
         if (!Deadline) return false;
@@ -224,15 +216,15 @@ struct FStatusReplay {
         if (!Target->ExecuteDueStatusPulses()) return false;
         Clock->Restore(Expected.WrittenAt + Row.Remaining + Row.Period, false);
         Target->ExecuteDueStatusPulses();
-        Test.AddInfo(FString::Printf(TEXT("EffectStudy method=fatal detached=%d reused=%d deaths=%d credit=%d events=%d victim=%d status=%d drift=%g hosts=%d"),
-            bRemoveSource, bReused, Deaths, Result.KillerId == Row.Source, Kills, Result.VictimId == Expected.Subject,
-            Result.Status == Row.Status, Result.WorldTime - *Deadline, Group.Living->NumActiveHusks()));
+        Test.AddInfo(FString::Printf(TEXT("EffectStudy method=fatal detached=%d deaths=%d credit=%d events=%d victim=%d status=%d drift=%g"),
+            bRemoveSource, Deaths, Result.KillerId == Row.Source, Kills, Result.VictimId == Expected.Subject,
+            Result.Status == Row.Status, Result.WorldTime - *Deadline));
         return Test.TestEqual(TEXT("One death"), Deaths, 1)
             && Test.TestEqual(TEXT("Status cause"), Result.Status, Row.Status)
             && Test.TestTrue(TEXT("Authoritative victim"), Result.VictimId == Expected.Subject)
             && Test.TestTrue(TEXT("Authoritative source"), Result.KillerId == Row.Source)
             && Test.TestEqual(TEXT("Deadline"), Result.WorldTime, *Deadline, UE_DOUBLE_KINDA_SMALL_NUMBER)
-            && Test.TestEqual(TEXT("Kill event delivered to a live source"), Kills, bRemoveSource || bReused ? 0 : 1);
+            && Test.TestEqual(TEXT("Kill event delivered to a live source"), Kills, bRemoveSource ? 0 : 1);
     }
 
     bool Exercise(FAutomationTestBase &Test) {
@@ -312,11 +304,9 @@ struct FStatusReplay {
         FGameplayTagContainer Expired;
         for (const auto &Spec : Specs) Spec.GetAllGrantedTags(Expired);
         if (!Test.TestFalse(TEXT("All status tags expired"), Target->HasAnyMatchingGameplayTags(Expired))) return false;
-        Test.AddInfo(FString::Printf(TEXT("EffectStudy method=status kinds=%d grants=%d reactions=%d consumed=%d suppressed=%d groups=%d pulses=%d detached=%d hosts=%d"),
-            Kinds.Num(), Grants, Reactions, Consumed, Suppressed, Expected.Statuses.Num(), Delivered, Detached,
-            Group.Living->NumActiveHusks()));
-        return Test.TestTrue(TEXT("Damage retained attribution after its source left"), Detached > 0)
-            && Test.TestEqual(TEXT("Mass comparison acquired no host"), Group.Living->NumActiveHusks(), 0);
+        Test.AddInfo(FString::Printf(TEXT("EffectStudy method=status kinds=%d grants=%d reactions=%d consumed=%d suppressed=%d groups=%d pulses=%d detached=%d"),
+            Kinds.Num(), Grants, Reactions, Consumed, Suppressed, Expected.Statuses.Num(), Delivered, Detached));
+        return Test.TestTrue(TEXT("Damage retained attribution after its source left"), Detached > 0);
     }
 };
 }
@@ -340,29 +330,6 @@ bool FMythicMassStatusCredit::RunTest(const FString &) {
         bPassed &= TestTrue(TEXT("Compare lethal outcome"), Trial.Start() && Trial.Arm(*this) && Trial.Finish(*this, bRemove));
     }
     return bPassed;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassStatusReuse, "Mythic.Arch.GAS.SourceOutlivesLease",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicMassStatusReuse::RunTest(const FString &) {
-    auto Trial = MakeShared<MythicStatusStudy::FStatusReplay>();
-    if (!TestTrue(TEXT("Source leases a host and applies a status"), Trial->Start(true) && Trial->Arm(*this))) return false;
-    Trial->Group.Living->CancelHuskRequest(Trial->Group.Subjects[0].Entity);
-    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Trial, Claimed = GFrameCounter] {
-        if (GFrameCounter == Claimed) return false;
-        auto &Group = Trial->Group;
-        Group.Living->ServiceHusks(*Group.Manager, Trial->Clock->GetWorldTime());
-        if (!TestNull(TEXT("Original host released"), Group.Living->FindHusk(Group.Subjects[0].Entity))) return true;
-        const auto &Borrower = Group.Subjects[1];
-        auto *Reused = Group.Living->ClaimHit(Borrower.Entity, Borrower.Id);
-        if (!TestTrue(TEXT("Same ASC now belongs to someone else"), Reused && &Reused->Abilities() == Trial->Sources[0]
-            && Reused->GetEntityId() == Borrower.Id)) return true;
-        TestTrue(TEXT("Delayed kill belongs to the original source"), Trial->Finish(*this, false));
-        TestNull(TEXT("Credit did not claim a host"), Group.Living->FindHusk(Group.Subjects[0].Entity));
-        return true;
-    }));
-    return true;
 }
 
 #endif

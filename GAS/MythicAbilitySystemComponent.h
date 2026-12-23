@@ -30,7 +30,6 @@ struct FMythicPermanentStat;
 struct FMythicPlayerValuesFragment;
 struct FMythicStatusSpill;
 struct FMythicEntityId;
-struct FMythicNpcCombat;
 struct FMythicRecovery;
 struct FMythicNeedLevels;
 
@@ -239,9 +238,6 @@ private:
     friend class UMythicSurvivalComponent;
     friend class UMythicAttributeSet_Survival;
     friend struct FMythicCondition;
-    friend struct FMythicNpcCombat;
-    void ResetNpcBases(TConstArrayView<TPair<FGameplayAttribute, float>> Bases);
-    bool SeedNpcProficiencies(TConstArrayView<FRolledAttributeSpec> Rolls);
 
     friend class UMythicStatusRegistry;
     friend class FMythicVitalSchedule;
@@ -316,7 +312,6 @@ protected:
         TWeakObjectPtr<const AActor> Actor;
         TWeakObjectPtr<const UWorld> World;
         TWeakObjectPtr<const AGameStateBase> GameState;
-        const UClass *NpcAttackAbilityClass = nullptr;
         int32 SpawnedAttributeCount = INDEX_NONE;
         float WeaponDamageMaximumMultiplier = 0.0f;
         float CombatRatingFallbackAttacksPerSecond = 0.0f;

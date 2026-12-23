@@ -1,17 +1,14 @@
-#include "GAS/Effects/MythicRestoreCondition.h"
+#include "GAS/AttributeSets/Shared/MythicCondition.h"
 
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "Player/MythicPlayerState.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "Settings/MythicValuesSettings.h"
 #include "World/Survival/SurvivalCore.h"
 #include "World/Entity/MythicCurrencyResolver.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Effects/MythicCrowdControl.h"
@@ -25,37 +22,12 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 
-#include UE_INLINE_GENERATED_CPP_BY_NAME(MythicRestoreCondition)
-
 namespace {
 FMythicEntityId ConditionSubject(const UMythicAbilitySystemComponent &ASC) {
     // PlayerState keeps the same authority ASC across a respawn and while the departing pawn is unpossessed.
     if (const auto *Player = Cast<AMythicPlayerState>(ASC.GetOwner())) return Player->GetPersistentEntityId();
     return MythicCurrency::ResolveEntityId(ASC.GetAvatarActor());
 }
-}
-
-UMythicGE_RestoreCondition::UMythicGE_RestoreCondition() {
-    DurationPolicy = EGameplayEffectDurationType::Instant;
-    Executions.AddDefaulted_GetRef().CalculationClass = UMythicRestoreAttributes::StaticClass();
-}
-
-TConstArrayView<FGameplayAttribute> UMythicRestoreAttributes::WritableAttributes() {
-    static const FGameplayAttribute Keys[] = {
-        UMythicAttributeSet_Survival::GetNourishmentDecayRateAttribute(),
-        UMythicAttributeSet_Survival::GetHydrationDecayRateAttribute()
-    };
-    return Keys;
-}
-
-void UMythicRestoreAttributes::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
-                                                       FGameplayEffectCustomExecutionOutput &Output) const {
-    const auto &Spec = Params.GetOwningSpec();
-    for (const auto &Attribute : WritableAttributes()) {
-        if (const float *Value = Spec.SetByCallerNameMagnitudes.Find(Attribute.GetUProperty()->GetFName())) {
-            Output.AddOutputModifier(FGameplayModifierEvaluatedData(Attribute, EGameplayModOp::Override, *Value));
-        }
-    }
 }
 
 FMythicMovementProjection FMythicConditionValues::ProjectMovement(TConstArrayView<FMythicStatusSpill> Groups, double Now) const {
@@ -170,29 +142,15 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
     if (!World || !ASC.IsOwnerActorAuthoritative() || !LifeSet || !Defense || !Utility || !Survival
         || !Subject.IsValid() || Subject != ConditionSubject(ASC) || (!IsSet() && !Statuses.IsEmpty())) return false;
 
-    const bool bPlayer = Subject.GetDomain() == EMythicEntityDomain::PlayerCharacter;
-    if (bPlayer && (!UMythicStatusRegistry::ClearCapturedGroups(ASC) || ConditionSubject(ASC) != Subject)) return false;
+    if (!UMythicStatusRegistry::ClearCapturedGroups(ASC) || ConditionSubject(ASC) != Subject) return false;
     const double Now = UMythicClockSubsystem::Now(*World);
     const FMythicStatusProjection Projection(*this, FMath::Max(0., Now - WrittenAt));
     const double Elapsed = Projection.Elapsed;
     auto *Game = World->GetGameInstance();
-    const auto *Husk = Cast<AMythicNpcHusk>(ASC.GetAvatarActor());
-    const auto *Living = Husk ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
-    const auto Initial = bPlayer ? FMythicMetabolism{} :
-        FMythicMetabolism::Initial(Subject, Living && Living->GetKindRelations().Hunts(Living->GetKindRelations().Find(Husk->GetKind())));
-    const auto &Metabolism = IsSet() || bPlayer ? Needs : Initial;
-    // Players keep the rates granted by their own equipment and progression. Only a pooled NPC needs its initial bases.
-    if (!bPlayer) {
-        auto Spec = ASC.MakeOutgoingSpec(UMythicGE_RestoreCondition::StaticClass(), 1.f, ASC.MakeEffectContext());
-        if (!Spec.IsValid()) return false;
-        Spec.Data->SetSetByCallerMagnitude(Survival->GetNourishmentDecayRateAttribute().GetUProperty()->GetFName(), -Initial.Nourishment.PerSecond);
-        Spec.Data->SetSetByCallerMagnitude(Survival->GetHydrationDecayRateAttribute().GetUProperty()->GetFName(), -Initial.Hydration.PerSecond);
-        if (!ASC.ApplyGameplayEffectSpecToSelf(*Spec.Data).WasSuccessfullyApplied() || ConditionSubject(ASC) != Subject) return false;
-    }
     auto *Body = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor());
-    if (!Body || !Body->CommitNeeds({Metabolism.Nourishment.Read(Elapsed, Survival->GetMaxNourishment()),
-                                     Metabolism.Hydration.Read(Elapsed, Survival->GetMaxHydration()),
-                                     Metabolism.Warmth, Metabolism.Wetness}) || ConditionSubject(ASC) != Subject) return false;
+    if (!Body || !Body->CommitNeeds({Needs.Nourishment.Read(Elapsed, Survival->GetMaxNourishment()),
+                                     Needs.Hydration.Read(Elapsed, Survival->GetMaxHydration()),
+                                     Needs.Warmth, Needs.Wetness}) || ConditionSubject(ASC) != Subject) return false;
     FMythicStatusMeters Meters;
     if (IsSet()) {
         const float Decay = GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond;
@@ -204,9 +162,7 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
     }
     Body->PublishMeters(Meters);
     if (ConditionSubject(ASC) != Subject) return false;
-    const uint8 PreviousMask = IsSet() || bPlayer ? Needs.StatusMask
-        : FSurvivalThresholds().InitialFoodState(Initial.Nourishment.Value, Initial.MaxNourishment);
-    if (!ASC.RefreshSurvivalStates(PreviousMask) || ConditionSubject(ASC) != Subject) return false;
+    if (!ASC.RefreshSurvivalStates(Needs.StatusMask) || ConditionSubject(ASC) != Subject) return false;
     if (IsSet()) {
         // Equipment on return cannot raise the recovery ceiling for time spent away.
         const float Recovered = Recovery.Read(Stamina, Elapsed, MaxStamina, &FMythicRecovery::FChange::Stamina);

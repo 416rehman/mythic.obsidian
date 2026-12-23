@@ -3,7 +3,6 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/MythicTags_AI.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -24,6 +23,8 @@
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
+#include "Tests/Combat/MythicMassHit.h"
+#include "Tests/Combat/MythicNpcTestWorld.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -33,7 +34,6 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
-#include <cmath>
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicDamageOriginTest, "Mythic.Combat.Origins.RowsHonoured",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -77,136 +77,72 @@ bool FMythicDamageOriginTest::RunTest(const FString &) {
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicDamageOriginConsumersTest, "Mythic.Combat.Origins.ConsumersHonourWeights",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
 namespace {
-bool CheckDamageConsumers(FAutomationTestBase &Test, UWorld *World) {
-    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
-    auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
-    if (!Mass || !Living || !Living->IsSystemActive()) return false;
-    const auto Faction = MythicTestIdentity::CivicFaction(*Living);
-    const auto Enemy = Living->GetFactionDatabase()->FindFactionId(Living->GetRoleCatalog().EnemyFaction);
-    const auto Attacker = [&] { return MythicTestIdentity::SpawnCombatant(*Living, MythicTestIdentity::BanditRole(), Enemy); };
-    auto* Victim = MythicTestIdentity::SpawnCombatant(*Living, MythicTestIdentity::GuardRole(), Faction);
-    auto* PeriodicAttacker = Attacker();
-    auto* DirectAttacker = Attacker();
-    auto* EnvAttacker = Attacker();
-    if (!Test.TestTrue(TEXT("The population admitted four combatants"),
-        Victim && PeriodicAttacker && DirectAttacker && EnvAttacker)) return false;
-    auto* VictimASC = Victim->GetAbilitySystemComponent();
-    const auto Fight = [&]() -> const FMythicNpcFightFragment& {
-        return Mass->GetEntityManager().GetFragmentDataChecked<FMythicNpcFightFragment>(Victim->GetMassSource());
-    };
-
-    UGameplayEffect *FixedHit = NewObject<UGameplayEffect>();
-    FixedHit->DurationPolicy = EGameplayEffectDurationType::Instant;
-    FixedHit->Executions.AddDefaulted_GetRef().CalculationClass = UMythicFixedDamage::StaticClass();
-
-    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
-    auto *Registry = World->GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Poison = Registry ? Registry->FindStatusByMeter(EMythicStatusMeter::Poison) : nullptr;
-    const double Period = (Poison && Poison->EffectToApply) ? Poison->EffectToApply.GetDefaultObject()->Period.GetValueAtLevel(1.f) : 0.;
-    if (!Test.TestTrue(TEXT("periodic poison status ready for consumer weight test"), Clock && Poison && Period > 0.)) return false;
-    Clock->SetPaused(true);
-    const double Start = Clock->GetWorldTime();
-    UMythicAttributeSet_Defense::SeedShield(*VictimASC, 0.f);
-
-    const float HitDamage = 10.f;
-    const auto ApplyTypedHit = [&](AMythicNpcHusk *Source, FGameplayTag Origin) {
-        auto *SourceASC = Source->GetAbilitySystemComponent();
-        auto Context = SourceASC->MakeEffectContext();
-        FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin = Origin;
-        FGameplayEffectSpec Spec(FixedHit, Context, 1.f);
-        Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, HitDamage);
-        SourceASC->ApplyGameplayEffectSpecToTarget(Spec, VictimASC);
-    };
-
+bool ExerciseDamageConsumers(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
+    auto &Living = *Fixture.Living;
+    auto &Manager = *Fixture.Manager;
+    const auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    const auto *Poison = Fixture.FindStatus(EMythicStatusMeter::Poison);
     const auto &Origins = GetDefault<UMythicCombatSettings>()->DamageOrigins;
     const auto *DirectRule = Origins.Find(GAS_HIT_DIRECTWEAPON);
     const auto *PeriodicRule = Origins.Find(GAS_HIT_PERIODIC);
-    if (!Test.TestTrue(TEXT("shipped DirectWeapon and Periodic rules exist"), DirectRule && PeriodicRule)) return false;
+    if (!Test.TestTrue(TEXT("poison and the direct and periodic rules ship with the game"),
+        Clock && Poison && DirectRule && PeriodicRule)) return false;
+    const auto Victim = Fixture.Place(MythicTestIdentity::GuardRole());
+    const auto Poisoner = Fixture.Place(MythicTestIdentity::BanditRole());
+    const auto Hazard = Fixture.Place(MythicTestIdentity::BanditRole());
+    const auto Brawler = Fixture.Place(MythicTestIdentity::BanditRole());
+    const auto &Fight = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Victim);
+    auto &Values = Manager.GetFragmentDataChecked<FMythicConditionFragment>(Victim).Values;
+    TGuardValue<float> NoDodge(GetMutableDefault<UMythicCombatSettings>()->MaxDodgeChance, 0.f);
 
-    const auto *Life = VictimASC->GetSet<UMythicAttributeSet_Life>();
-    // Recovery during the interval can hide part of the wound.
-    float PeriodicHealthLost = 0.f;
-    int32 Wounds = 0;
-    {
-        const auto Listener = Life->OnHealthSampleChanged.AddLambda([&](float Before, float After) {
-            if (After >= Before) return;
-            PeriodicHealthLost = Before - After;
-            ++Wounds;
-        });
-        ON_SCOPE_EXIT { Life->OnHealthSampleChanged.Remove(Listener); };
-        if (!Test.TestTrue(TEXT("periodic poison status applied"),
-                Registry->ApplyStatusEffect(VictimASC, Poison, PeriodicAttacker, PeriodicAttacker))) return false;
-        Clock->Restore(Start + Period);
-        World->Tick(LEVELTICK_All, 0.f);
-        Clock->SetPaused(true);
-    }
-    Test.TestEqual(TEXT("one poison tick wounds the victim once"), Wounds, 1);
-    for (const FActiveGameplayEffectHandle Handle : VictimASC->GetActiveEffects(
-             FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Poison->GrantedStateTag.GetSingleTagContainer()))) {
-        VictimASC->RemoveActiveGameplayEffect(Handle);
-    }
-    const float PeriodicStrain = Living->ReadRecentEncounterStrain(*Victim);
-    Test.TestTrue(TEXT("periodic poison tick dealt health damage"), PeriodicHealthLost > 0.f);
-    Test.TestTrue(TEXT("periodic hit feeds LivingWorld encounter strain according to EncounterStrainWeight"), PeriodicStrain > 0.f);
-    const auto CheckThreat = [&](const FMythicDamageOriginRules& Rule, float Lost) {
+    if (!Test.TestTrue(TEXT("the guard is poisoned"), MythicMassHit::NpcGivesNpcStatus(Living, Poisoner, Victim, Poison->StatusType,
+        GetDefault<UMythicCombatSettings>()->MaxStatusDurationSeconds))) return false;
+    // Without recovery the whole wound stays visible at the pulse.
+    Values.Health = {Values.MaxHealth / 2.f, 0.f};
+    Values.Shield = {};
+    const auto Applied = Fixture.Read(Victim);
+    if (!Test.TestEqual(TEXT("one poison group"), Applied.Statuses.Num(), 1)) return false;
+    Fixture.AdvanceTo(Applied.WrittenAt + Applied.Statuses[0].FirstPulse + .001);
+    const float PoisonLost = Applied.Health.Value - Values.Health.Value;
+    const float PoisonStrain = Values.Strain;
+    Test.TestTrue(TEXT("a poison tick takes health"), PoisonLost > 0.f);
+    Test.TestTrue(TEXT("a poison tick adds encounter strain"), PoisonStrain > 0.f);
+    const auto CheckThreat = [&](const FMythicDamageOriginRules &Rule, float Lost) {
         const float Duration = MythicEncounter::GetTuning().Assessment.StruckMemorySeconds * Rule.DamageSenseWeight;
         if (!Test.TestTrue(TEXT("A remembered hit has a positive duration"), Duration > 0.f)) return;
-        const double Now = Clock->GetWorldTime();
         const float Strength = Lost * Rule.ThreatWeight;
-        Test.TestEqual(TEXT("The damage sense sets the memory deadline"), Fight().RememberUntil, Now + Duration);
-        Test.TestEqual(TEXT("Threat decays at the authored rate"), Fight().ThreatDecay, Strength / Duration, 0.f);
-        // Reconstructing strength from a float decay rate can round by one representable step.
-        const float Step = std::nextafter(Strength, TNumericLimits<float>::Max()) - Strength;
-        Test.TestEqual(TEXT("Threat matches the weighted health loss"), Fight().ThreatAt(Now), Strength, Step);
+        Test.TestEqual(TEXT("The damage sense sets the memory deadline"), Fight.RememberUntil, Values.WrittenAt + Duration);
+        Test.TestEqual(TEXT("Threat decays at the authored rate"), Fight.ThreatDecay, Strength / Duration, UE_KINDA_SMALL_NUMBER);
+        Test.TestEqual(TEXT("Threat matches the weighted health loss"), Fight.ThreatAt(Values.WrittenAt), Strength, UE_KINDA_SMALL_NUMBER);
     };
-    CheckThreat(*PeriodicRule, PeriodicHealthLost);
-    const auto PoisonFocus = Fight().Focus;
-    const float PeriodicThreat = Fight().ThreatAt(Clock->GetWorldTime());
-    Test.TestTrue(TEXT("Poison remembers its source"), PoisonFocus == PeriodicAttacker->GetEntityId());
+    CheckThreat(*PeriodicRule, PoisonLost);
+    const double Now = Clock->GetWorldTime();
+    const float PoisonThreat = Fight.ThreatAt(Now);
+    const auto PoisonerId = MythicMassHit::Subject(Living, Poisoner).Id;
+    Test.TestTrue(TEXT("Poison remembers its source"), Fight.Focus == PoisonerId);
 
-    const float HealthBeforeEnv = Life->GetHealth();
-    ApplyTypedHit(EnvAttacker, GAS_HIT_ENVIRONMENT);
-    const float EnvHealthLost = HealthBeforeEnv - Life->GetHealth();
-    const float EnvStrain = Living->ReadRecentEncounterStrain(*Victim);
-    Test.TestTrue(TEXT("environment hit dealt health damage"), EnvHealthLost > 0.f);
-    Test.TestEqual(TEXT("environmental damage leaves existing strain unchanged"), EnvStrain, PeriodicStrain);
-    Test.TestTrue(TEXT("Environmental damage does not divert attention"), Fight().Focus == PoisonFocus
-        && Fight().ThreatAt(Clock->GetWorldTime()) == PeriodicThreat);
+    const float StrainBefore = Living.ReadBodyVitals(Victim, Manager.GetFragmentDataChecked<FMythicConditionFragment>(Victim), Now).Strain;
+    const auto Scald = MythicMassHit::NpcHitsNpc(Living, Hazard, Victim, 10.f, GAS_HIT_ENVIRONMENT);
+    Test.TestTrue(TEXT("environment hit takes health"), Scald.Lost > 0.f);
+    Test.TestEqual(TEXT("environmental damage leaves existing strain unchanged"), Values.Strain, StrainBefore, UE_KINDA_SMALL_NUMBER);
+    Test.TestTrue(TEXT("Environmental damage does not divert attention"),
+        Fight.Focus == PoisonerId && Fight.ThreatAt(Now) == PoisonThreat);
 
-    const float HealthBeforeDirect = Life->GetHealth();
-    ApplyTypedHit(DirectAttacker, GAS_HIT_DIRECTWEAPON);
-    const float DirectHealthLost = HealthBeforeDirect - Life->GetHealth();
-    Test.TestTrue(TEXT("direct hit dealt health damage"), DirectHealthLost > 0.f);
-
-    CheckThreat(*DirectRule, DirectHealthLost);
-    Test.TestTrue(TEXT("The stronger blow wins the victim's attention"),
-        DirectHealthLost * DirectRule->ThreatWeight > PeriodicThreat && Fight().Focus == DirectAttacker->GetEntityId());
-    Test.TestEqual(TEXT("An expired wound holds no threat"), Fight().ThreatAt(Fight().RememberUntil), 0.f);
-    return true;
+    const auto Blow = MythicMassHit::NpcHitsNpc(Living, Brawler, Victim, 100.f);
+    if (!Test.TestTrue(TEXT("direct hit takes health without killing"), Blow.Lost > 0.f && !Blow.bKilled)) return false;
+    CheckThreat(*DirectRule, Blow.Lost);
+    Test.TestTrue(TEXT("The stronger blow wins the victim's attention"), Blow.Lost * DirectRule->ThreatWeight > PoisonThreat
+        && Fight.Focus == MythicMassHit::Subject(Living, Brawler).Id);
+    return Test.TestEqual(TEXT("An expired wound holds no threat"), Fight.ThreatAt(Fight.RememberUntil), 0.f);
 }
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicDamageOriginConsumersTest, "Mythic.Combat.Origins.ConsumersHonourWeights",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicDamageOriginConsumersTest::RunTest(const FString &) {
-    TStrongObjectPtr<UGameInstance> Game{NewObject<UGameInstance>(GEngine)};
-    Game->InitializeStandalone();
-    UWorld *World = Game->GetWorld();
-    if (!World || !World->SetGameMode(FURL())) {
-        if (World) DestroyOwnedAbilityTestWorld(Game.Get());
-        return false;
-    }
-    World->InitializeActorsForPlay(FURL());
-    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Game, World, Catalog = FMythicTestItemCatalog()] {
-        if (!Catalog.RunWhenReady(*this, *Game, [&] {
-            TestTrue(TEXT("damage feeds strain and threat"), CheckDamageConsumers(*this, World));
-        })) return false;
-        DestroyOwnedAbilityTestWorld(Game.Get());
-        return true;
-    }));
-    return true;
+    return RunNpcTest(*this, ExerciseDamageConsumers);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicActionCategoryAndWitnessTest, "Mythic.Combat.ActionCategory.AuthoredAndWitnessed",

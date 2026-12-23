@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_SERVER
 #include "Misc/AutomationTest.h"
 
+#include "Tests/Combat/MythicMassHit.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "PrimaryGameLayout.h"
 #include "Widgets/CommonActivatableWidgetContainer.h"
@@ -12,7 +13,6 @@
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
-#include "AI/NPCs/MythicNpcHusk.h"
 #include "Engine/Engine.h"
 #include "EngineUtils.h"
 #include "Engine/World.h"
@@ -120,7 +120,7 @@ private:
             Waiting = TEXT("a Mass practice target");
             for (const auto& [Entity, View] : Views->GetViews()) {
                 const auto& Frame = View.Frame;
-                if (Frame.Presentation != EMythicMassPresentation::Target || Living.FindHusk(Entity) || !Frame.Vitality) continue;
+                if (Frame.Presentation != EMythicMassPresentation::Target || !Frame.Vitality) continue;
                 const auto Facing = Player.GetControlRotation().GetNormalized();
                 const FRotator Yaw(0., Facing.Yaw, 0.);
                 const float Reach = Frame.ContactRadius + Pawn.GetSimpleCollisionRadius() + 15.f;
@@ -141,7 +141,6 @@ private:
         const auto* View = Views->Find(Entity);
         if (!Test.TestNotNull(TEXT("The same target remains in the bubble"), View)) return true;
         if (!bClicked) {
-            if (!Test.TestNull(TEXT("The target starts without GAS"), Living.FindHusk(Entity))) return true;
             // A short click can deliver both edges before the next input pass.
             Input->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftMouseButton, IE_Pressed, 1.f, 1));
             Input->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftMouseButton, IE_Released, 0.f, 1));
@@ -153,7 +152,6 @@ private:
         Test.AddInfo(FString::Printf(TEXT("Practice target %s, route %s, public health %u to %u"),
             *Target.ToDebugString(), *Controls->GetLastPrimaryInputRoute().ToString(), Before, View->Frame.Vitality));
         Test.TestTrue(TEXT("The placed Mass target took damage from the mapped swing"), View->Frame.Vitality < Before);
-        Test.TestNull(TEXT("A mapped weapon hit never borrows an actor"), Living.FindHusk(Entity));
         return true;
     }
 };
@@ -423,11 +421,12 @@ private:
             Test.TestTrue(TEXT("Same resident and stock after reopening"), Stall.GetKeeperEntityId() == Merchant
                 && Stock->GetItem(Slot) && Stock->GetItem(Slot)->GetStacks() == Quantity);
             Waiting = TEXT("the merchant to be in reach");
-            auto* Body = Living.ClaimHit(Registry->FindEntity(Merchant), Merchant);
-            if (!Body) return false;
+            const auto Keeper = Registry->FindEntity(Merchant);
+            if (!Living.MassCombat().CanReceive(World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager(),
+                {Keeper, Merchant})) return false;
             IMythicInteractable::Execute_OnPrimaryInteract(&Stall, &Pawn);
             Test.TestTrue(TEXT("A fresh order could be placed"), Stall.Server_IsOpener(&Visitor));
-            Body->Health().HandleWorldBoundary(*Body);
+            Test.TestTrue(TEXT("The merchant can be killed"), MythicMassHit::NpcHitsNpc(Living, Keeper, Keeper, UE_BIG_NUMBER).bKilled);
             Stage = EStage::Death;
             Waiting = TEXT("the merchant's death");
             return false;
@@ -530,8 +529,7 @@ private:
             auto& Combat = Living->MassCombat();
             if (!Combat.IsStriking(Member, Id, FMythicStrikeTarget(Instance))) return false;
             MythicMassCombat::FEventTarget Attacker;
-            Test.TestTrue(TEXT("The attacking raider needs neither an ability actor nor a pawn"), !Living->FindHusk(Member)
-                && Views->Find(Member) && MythicTestIdentity::CountNpcPawns(World) == 0);
+            Test.TestTrue(TEXT("The attacking raider needs no pawn"), Views->Find(Member) && MythicTestIdentity::CountNpcPawns(World) == 0);
             const auto* Registry = Living->GetPersistentNPCRegistry();
             const auto* Inventory = Registry->FindNpcInventory(Id);
             Test.TestTrue(TEXT("The dispatched raider carries its own equipment outside the settlement population"),
@@ -543,7 +541,7 @@ private:
             Test.TestTrue(TEXT("The Mass attacker carries the assignment, tier and bestiary page"), Job
                 && Combat.Describe(Manager, {Member, Id}, Attacker) && Attacker.Entity == Member && Attacker.Tags.HasAll(Job->Traits)
                 && Attacker.Tags.HasTag(Job->Tier) && Attacker.Tags.HasTag(Job->Bestiary));
-            Test.AddInfo(FString::Printf(TEXT("Raid attack %s, ability actors %d"), *Id.ToDebugString(), Living->NumHusks()));
+            Test.AddInfo(FString::Printf(TEXT("Raid attack %s"), *Id.ToDebugString()));
             Controller = Cast<APlayerController>(Target->GetController());
             if (!Test.TestTrue(TEXT("The target is a possessed player"), Controller.IsValid())) return Finish();
             Controller->UnPossess();
@@ -553,7 +551,6 @@ private:
         if (Director->CountPursuers(Raid.RaidAssignment) || Living->HasCombatAction(Member) || Views->Find(Member)
             || (Manager.IsEntityActive(Member) && Manager.DoesEntityHaveElement<FMythicEncounterEntityTag>(Member))) return false;
         Test.TestFalse(TEXT("The player lost a pursuer without killing it"), Living->GetPersistentNPCRegistry()->IsPermaDead(Id));
-        Test.TestNull(TEXT("No server actor remains"), Living->FindHusk(Member));
         if (!Manager.IsEntityActive(Member)) {
             Test.TestNull(TEXT("Retirement released the raider's equipment"), Living->GetPersistentNPCRegistry()->FindNpcInventory(Id));
         }

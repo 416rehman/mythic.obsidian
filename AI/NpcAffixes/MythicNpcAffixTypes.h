@@ -8,7 +8,6 @@
 #include "MythicNpcAffixTypes.generated.h"
 
 class UGameplayEffect;
-class UMythicGameplayAbility;
 
 USTRUCT(BlueprintType)
 struct FMythicNpcAffixDef {
@@ -21,10 +20,6 @@ struct FMythicNpcAffixDef {
     /** Optional effect applied to the bearer until the affix is removed. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Affix")
     TSubclassOf<UGameplayEffect> GrantedGE;
-
-    /** Optional ability granted and activated when the affix takes effect. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Affix")
-    TSubclassOf<UMythicGameplayAbility> GrantedAbility;
 
     /** Points spent per selection, at least one. A higher cost leaves less room for other affixes. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Affix", meta = (ClampMin = "1"))

@@ -338,20 +338,20 @@ FGameplayEffectContextHandle ApplyImpact(AActor &Body, FGameplayTag Origin, floa
     const auto *World = Body.GetWorld();
     if (!Target || !World || !Body.HasAuthority() || !FMath::IsFinite(Input) || Input <= 0.f) return {};
     const auto *Life = UMythicLifeComponent::FindHealthComponent(&Body);
-    auto *Attacker = Life ? Life->ResolveFallSource() : nullptr;
-    AActor *Source = Attacker ? Attacker : World->GetGameState();
-    auto *Sender = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Source);
-    auto *Effect = GetDefault<UMythicCombatSettings>()->FallDamageEffect.Get();
-    if (!Sender || !Effect) return {};
-    auto Handle = Sender->MakeEffectContext();
-    Handle.AddInstigator(Source, nullptr);
+    const auto Attacker = Life ? Life->ResolveFallSource() : FMythicEntityId{};
+    AActor *Source = MythicCombat::FIncidents::ResolveSource(*World, Attacker);
+    if (!Source) Source = World->GetGameState();
+    const TSubclassOf<UGameplayEffect> Effect = GetDefault<UMythicCombatSettings>()->FallDamageEffect.Get();
+    if (!Effect) return {};
+    FGameplayEffectContextHandle Handle(UAbilitySystemGlobals::Get().AllocGameplayEffectContext());
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
     if (!Context) return {};
+    Handle.AddInstigator(Source, nullptr);
     Context->DamageOrigin = Origin;
-    const auto Spec = Sender->MakeOutgoingSpec(Effect, 1.f, Handle);
-    if (!Spec.IsValid()) return {};
-    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Input);
-    Sender->ApplyGameplayEffectSpecToTarget(*Spec.Data, Target);
+    Context->StatusSource = Attacker;
+    FGameplayEffectSpec Spec(Effect.GetDefaultObject(), Handle, 1.f);
+    Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Input);
+    UMythicDamageApplication::ExecuteTargetDamage(Spec, Target, GAS_SETBYCALLER_GENERIC, nullptr);
     return Handle;
 }
 }

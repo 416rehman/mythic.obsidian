@@ -464,7 +464,7 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
         UMythicEventComponent::Send(*ASC, Event);
     };
     const auto RecordAcceptedDamage = [this, ASC, Input](float PreviousHealth, float DamageMagnitude,
-        float HealthLost, bool bLethal, bool bPeriodic, bool bDirectChange, AActor *Source, AActor *Victim,
+        float HealthLost, bool bLethal, bool bPeriodic, AActor *Source, AActor *Victim,
         const FMythicGameplayEffectContext *Context, UMythicLifeComponent *VictimLife, bool bCountStrike,
         float ViolenceWeight, float StrainWeight, EMythicActionCategory ActionCategory) {
         if (!ASC || !ASC->IsOwnerActorAuthoritative() || HealthLost <= 0.0f) {
@@ -473,14 +473,15 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
         if (VictimLife) {
             if (bCountStrike && VictimLife->StrikesTaken < MAX_int32) ++VictimLife->StrikesTaken;
             if (bLethal) {
-                VictimLife->CaptureLethalKillContext(Input, DamageMagnitude, PreviousHealth, !bDirectChange);
+                VictimLife->CaptureLethalKillContext(Input, DamageMagnitude, PreviousHealth);
             }
             if (Victim && Source != Victim) {
                 if (ViolenceWeight > 0.f) {
                     if (auto *Actions = Victim->GetWorld()->GetSubsystem<UMythicActionEventSubsystem>()) {
+                        const auto SourceId = Context ? Context->StatusSource : FMythicEntityId{};
+                        const bool bCreditsFall = bCountStrike && !bLethal && (Source || SourceId.IsValid());
                         Actions->GetCombatIncidents().Accept(Source, *Victim, Context && !bPeriodic ? Context->HitRolls : MythicCombat::FHitRollKey{},
-                            HealthLost * ViolenceWeight, bLethal, bCountStrike && Source && !bLethal ? &VictimLife->LastStrike : nullptr,
-                            ActionCategory, Context && (bPeriodic || Context->MassSource) ? Context->StatusSource : FMythicEntityId{});
+                            HealthLost * ViolenceWeight, bCreditsFall ? &VictimLife->LastStrike : nullptr, ActionCategory, SourceId);
                     }
                 }
                 if (StrainWeight > 0.f && Context && Context->MassSource) {
@@ -499,12 +500,9 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
     FMythicGameplayEffectContext *MythicCtx = FMythicGameplayEffectContext::ExtractEffectContext(EffectContext);
     AActor *Victim = ASC ? ASC->GetAvatarActor() : nullptr;
     auto *Life = UMythicLifeComponent::FindHealthComponent(Victim);
-    const bool bPractice = Life && Life->IsPracticeTarget();
     const bool bLethalHit = ComputeOutOfHealthLatch(GetHealth()) && !bOutOfHealth;
     const float LethalMagnitude = bDirectHealth ? AppliedHealthDamage : DamageDone;
-    if (bLethalHit && bPractice && bAuthoritative) {
-        Life->ServerSetHealthFraction(1.f);
-    } else if (bLethalHit && !bInDeathPreHook && bAuthoritative) {
+    if (bLethalHit && !bInDeathPreHook && bAuthoritative) {
         TGuardValue<bool> ReentryGuard(bInDeathPreHook, true);
         NotifyOwner(GAS_EVENT_DEATH_PRE, LethalMagnitude);
     }
@@ -556,10 +554,8 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
     MythicCombatQA::RecordLife(ASC, TEXT("settled"), Source, Input, HealthBeforeDamage,
                                AppliedHealthDamage, ShieldAbsorbed, bKilledThisApplication, bDirectHealth);
 #endif
-    if (!bPractice) {
-        RecordAcceptedDamage(HealthBeforeDamage, DamageDone, AppliedHealthDamage, bKilledThisApplication, bPeriodic,
-            bDirectHealth, Source, Victim, MythicCtx, Life, bCountStrike, ViolenceWeight, StrainWeight, ActionCategory);
-    }
+    RecordAcceptedDamage(HealthBeforeDamage, DamageDone, AppliedHealthDamage, bKilledThisApplication, bPeriodic,
+        Source, Victim, MythicCtx, Life, bCountStrike, ViolenceWeight, StrainWeight, ActionCategory);
     if (!bDirectHealth) {
         if (auto* MythicASC = Cast<UMythicAbilitySystemComponent>(ASC)) MythicASC->PublishOwnedShieldDamage(EffectContext);
     }

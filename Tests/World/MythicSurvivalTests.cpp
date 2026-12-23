@@ -6,7 +6,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/Effects/MythicRestoreCondition.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "Misc/ScopeExit.h"
 #include "Tests/GAS/MythicHeldEffects.h"
@@ -56,16 +55,11 @@ bool FMythicSurvivalRatesTest::RunTest(const FString &) {
     auto *Body = UMythicLifeComponent::FindHealthComponent(ASC->GetAvatarActor());
     if (!Body) return false;
     TestEqual(TEXT("a read keeps the initial Mass sample intact"), Body->GetSurvivalValues().Nourishment.Value, Start);
-    const auto Supply = [](FGameplayEffectSpec &Spec, const FGameplayAttribute &Gauge, float Value) {
-        Spec.SetSetByCallerMagnitude(Gauge.GetUProperty()->GetFName(), Value);
-    };
-    FGameplayEffectSpec Half(GetDefault<UMythicGE_RestoreCondition>(), ASC->MakeEffectContext(), 1.f);
-    Supply(Half, Set->GetNourishmentDecayRateAttribute(), Rate / 2.f);
-    if (!ASC->ApplyGameplayEffectSpecToSelf(Half).WasSuccessfullyApplied()) return false;
+    ASC->SetNumericAttributeBase(Set->GetNourishmentDecayRateAttribute(), Rate / 2.f);
     const float Mid = Set->GetNourishment();
     Elapse(Step);
     TestEqual(TEXT("changing the rate settles only the old segment"), Mid, Start - Rate * Step, UE_KINDA_SMALL_NUMBER);
-    TestEqual(TEXT("a GE halving the drain halves subsequent hunger"), Set->GetNourishment(), Mid - Rate * Step / 2.f, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("halving the drain halves subsequent hunger"), Set->GetNourishment(), Mid - Rate * Step / 2.f, UE_KINDA_SMALL_NUMBER);
 
     auto Meal = Set->GetLevels();
     Meal.Nourishment = Thresholds.WellFedExit * Set->GetMaxNourishment() + Set->GetNourishmentDecayRate() * Step;

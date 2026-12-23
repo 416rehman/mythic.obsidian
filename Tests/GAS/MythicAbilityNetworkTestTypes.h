@@ -8,7 +8,7 @@
 #include "Net/UnrealNetwork.h"
 #include "MythicAbilityNetworkTestTypes.generated.h"
 
-/** The full replication control needs its own owner. A live NPC husk must stay server-only. */
+/** The full replication control needs its own owner. */
 UCLASS(NotBlueprintable, Hidden, Transient, NotPlaceable)
 class AMythicAbilityNetworkReference final : public AActor, public IAbilitySystemInterface {
     GENERATED_BODY()

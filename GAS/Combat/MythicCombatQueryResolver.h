@@ -95,7 +95,6 @@ struct MYTHIC_API FMythicCombatQueryHit {
     bool bBlockingHit = true;
 
     /** Looking up an existing recipient must not turn a Mass hit into a request for an actor. */
-    AActor *ResolveActor(const UWorld &World);
     FHitResult ToHitResult(const FVector &Origin) const;
 };
 
