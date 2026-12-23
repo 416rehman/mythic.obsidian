@@ -415,6 +415,8 @@ private:
 
     FGameplayTagContainer HeldStateTags;
     TMap<TSubclassOf<UGameplayEffect>, UE::MassAbilities::FEffectHandle> HeldBonuses;
+    /** Take back a timed bonus that a save restored, so asking for it again replaces it. */
+    void ReclaimBonus(TSubclassOf<UGameplayEffect> Bonus);
 
     TWeakObjectPtr<UMythicSkillComponent> Skills;
     UE::MassAbilities::FEffectHandle Expiry;

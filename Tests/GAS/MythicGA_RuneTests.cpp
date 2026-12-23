@@ -134,8 +134,8 @@ AMythicPlayerController *SpawnRuneAbilityTestController(UWorld *World, AMythicDa
 }
 }
 
-UMythicRuneTestSeamAbility *UMythicRuneTestSeamAbility::Equip(UMythicCombatComponent *System) {
-    return Cast<UMythicRuneTestSeamAbility>(EquipTestRune(System, StaticClass()));
+UMythicRuneTestSeamAbility *UMythicRuneTestSeamAbility::Equip(UMythicCombatComponent *System, UMythicRuneDefinition *Definition) {
+    return Cast<UMythicRuneTestSeamAbility>(EquipTestRune(System, StaticClass(), Definition));
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(

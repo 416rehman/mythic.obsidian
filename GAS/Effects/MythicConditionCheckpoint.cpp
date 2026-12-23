@@ -3,6 +3,7 @@
 #include "GameplayEffect.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "Mythic.h"
 
 namespace {
 enum EConditionFlags : uint8 {
@@ -51,6 +52,23 @@ bool SerializeReactionPath(FArchive &Ar, FMythicReactionPath &Path) {
     return true;
 }
 
+bool SerializeSourceTags(FArchive &Ar, FGameplayTagContainer &Tags) {
+    int32 Count = Tags.Num();
+    Ar << Count;
+    if (!ConditionCountFits(Ar, Count, sizeof(int32))) return false;
+    if (Ar.IsLoading()) {
+        for (int32 Index = 0; Index < Count; ++Index) {
+            FGameplayTag Tag;
+            Ar << Tag;
+            if (Ar.IsError() || !Tag.IsValid() || Tags.HasTagExact(Tag)) return false;
+            Tags.AddTag(Tag);
+        }
+    } else {
+        for (auto Tag : Tags) Ar << Tag;
+    }
+    return !Ar.IsError();
+}
+
 bool SerializeStatusGroup(FArchive &Ar, FMythicStatusSpill &Group) {
     Ar << Group.Status << Group.GrantedState << Group.Incoming << Group.ArmorMitigation;
     if (!SerializeConditionId(Ar, Group.Source)) return false;
@@ -60,20 +78,21 @@ bool SerializeStatusGroup(FArchive &Ar, FMythicStatusSpill &Group) {
        << Group.FirstPulse << Group.bWorldSource << Group.bInhibited;
 
     if ((Flags & HasReactionPath) && !SerializeReactionPath(Ar, Group.Reactions)) return false;
-    int32 Count = Group.SourceTags.Num();
-    Ar << Count;
-    if (!ConditionCountFits(Ar, Count, sizeof(int32))) return false;
-    if (Ar.IsLoading()) {
-        for (int32 Index = 0; Index < Count; ++Index) {
-            FGameplayTag Tag;
-            Ar << Tag;
-            if (Ar.IsError() || !Tag.IsValid() || Group.SourceTags.HasTagExact(Tag)) return false;
-            Group.SourceTags.AddTag(Tag);
-        }
-    } else {
-        for (auto Tag : Group.SourceTags) Ar << Tag;
-    }
-    return !Ar.IsError();
+    return SerializeSourceTags(Ar, Group.SourceTags);
+}
+
+bool SerializeRunningEffect(FArchive &Ar, FMythicRunningEffect &Effect) {
+    uint8 Flags = Effect.Reactions.Num() ? HasReactionPath : 0;
+    int32 Count = Effect.Amounts.Num();
+    Effect.Definition.SerializePath(Ar);
+    Effect.Origin.SerializePath(Ar);
+    Ar << Effect.DamageOrigin << Effect.Level << Effect.Stacks << Effect.Duration
+       << Effect.Remaining << Effect.Period << Effect.UntilPulse << Flags << Count;
+    if (!ConditionCountFits(Ar, Count, sizeof(float))) return false;
+    if (Ar.IsLoading()) Effect.Amounts.SetNumUninitialized(Count);
+    for (float &Amount : Effect.Amounts) Ar << Amount;
+    if ((Flags & HasReactionPath) && !SerializeReactionPath(Ar, Effect.Reactions)) return false;
+    return SerializeSourceTags(Ar, Effect.SourceTags);
 }
 
 bool SerializeCondition(FArchive &Ar, FMythicCondition &Row) {
@@ -134,6 +153,13 @@ bool SerializeCondition(FArchive &Ar, FMythicCondition &Row) {
     for (int32 Index = 0; Index < Groups; ++Index) {
         auto &Group = Ar.IsLoading() ? Row.Statuses.AddDefaulted_GetRef() : Row.Statuses[Index];
         if (!SerializeStatusGroup(Ar, Group)) return false;
+    }
+    int32 Running = Row.Running.Num();
+    Ar << Running;
+    if (!ConditionCountFits(Ar, Running, 4 * sizeof(FTimespan))) return false;
+    for (int32 Index = 0; Index < Running; ++Index) {
+        auto &Effect = Ar.IsLoading() ? Row.Running.AddDefaulted_GetRef() : Row.Running[Index];
+        if (!SerializeRunningEffect(Ar, Effect)) return false;
     }
     return true;
 }
@@ -200,7 +226,7 @@ bool FMythicConditionCheckpoint::Prepare(FMythicCondition &Row, const UMythicSta
         || !FMath::IsFinite(Row.Needs.MaxNourishment) || Row.Needs.MaxNourishment < Row.Needs.Nourishment.Value
         || !FMath::IsFinite(Row.Needs.MaxHydration) || Row.Needs.MaxHydration < Row.Needs.Hydration.Value
         || !FMath::IsFinite(Row.Needs.Warmth) || !FMath::IsFinite(Row.Needs.Wetness) || !FMath::IsFinite(Row.Strain)
-        || (!Row.IsSet() && (!Row.Statuses.IsEmpty() || !Row.Recovery.IsEmpty()))) return false;
+        || (!Row.IsSet() && (!Row.Statuses.IsEmpty() || !Row.Running.IsEmpty() || !Row.Recovery.IsEmpty()))) return false;
     const auto &History = Row.Recovery;
     if (!FMath::IsFinite(History.ImmuneUntil) || (History.ImmuneUntil != 0. && History.ImmuneUntil <= Row.WrittenAt)) return false;
     TSet<FGameplayTag> Seen;
@@ -241,5 +267,18 @@ bool FMythicConditionCheckpoint::Prepare(FMythicCondition &Row, const UMythicSta
             || !FMath::IsWithinInclusive(Group.FirstPulse, 0., Group.Period)) return false;
         Group.GrantedTags = Effect->GetGrantedTags().GetGameplayTagArray();
     }
+    for (const auto &Effect : Row.Running) {
+        if (!FMath::IsFinite(Effect.Level) || Effect.Level <= 0.f || Effect.Stacks <= 0
+            || Effect.Duration <= FTimespan::Zero() || Effect.Remaining <= FTimespan::Zero() || Effect.Period < FTimespan::Zero()
+            || Effect.UntilPulse < FTimespan::Zero() || Effect.UntilPulse > Effect.Period
+            || Effect.Amounts.ContainsByPredicate([](float Amount) { return !FMath::IsFinite(Amount); })) return false;
+    }
+    // A patch can remove a potion or change what it does. That must not cost anyone the world.
+    Row.Running.RemoveAll([&Row](FMythicRunningEffect &Effect) {
+        if (Effect.Load()) return false;
+        UE_LOG(Myth, Warning, TEXT("%s loses %s. The effect is gone or has changed since the save."),
+            *Row.Subject.ToDebugString(), *Effect.Definition.ToString());
+        return true;
+    });
     return true;
 }

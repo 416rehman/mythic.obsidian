@@ -165,6 +165,7 @@ void UMythicCheatManager::MythHelp() {
     UE_LOG(Myth, Warning, TEXT("  MythListSkills                     - Level, ceiling and practice per skill"));
     UE_LOG(Myth, Warning, TEXT("  MythPracticeSkill <Name> [Count]   - Use a skill Count times, the real levelling route"));
     UE_LOG(Myth, Warning, TEXT("  MythLevelSkill <Name> [Levels]     - Hand over levels without the practice"));
+    UE_LOG(Myth, Warning, TEXT("  MythEquipSkill <Name> [Slot]       - Put a skill on the bar; -1 = first empty slot"));
     UE_LOG(Myth, Warning, TEXT(""));
     UE_LOG(Myth, Warning, TEXT("--- RUNES AND DEEDS (server/standalone only) ---"));
     UE_LOG(Myth, Warning, TEXT("  MythListRunes                      - Name, deed, earned, worn socket, HUD state, timer, rolls"));
@@ -685,6 +686,27 @@ void UMythicCheatManager::MythLevelSkill(const FString &SkillName, int32 Levels)
     Skills->GrantSkillLevel(Skill, FMath::Max(Levels, 1));
     UE_LOG(Myth, Warning, TEXT(">>> %s: level %d/%d, %d points to spend"), *Skill->GetName(), Skills->GetSkillLevel(Skill),
            Skills->GetMaxSkillLevel(Skill), Skills->GetAvailablePoints(Skill));
+}
+
+void UMythicCheatManager::MythEquipSkill(const FString &SkillName, int32 Slot) {
+    UMythicSkillComponent *Skills = Cheat_AuthoritativeSkills(GetOuterAPlayerController());
+    UMythicSkillDefinition *Skill = Skills ? Cheat_FindSkill(SkillName) : nullptr;
+    if (!Skill) {
+        return;
+    }
+    for (int32 Index = 0; Slot < 0 && Index < Skills->MaxSlots; Index++) {
+        if (!Skills->GetSkillInSlot(Index)) {
+            Slot = Index;
+        }
+    }
+    Skills->LearnSkill(Skill);
+    const EMythicAbilityResult Answer = Skills->Preflight(EMythicAbilityAction::Equip, Slot, Skill, NAME_None, false);
+    if (Answer != EMythicAbilityResult::Success) {
+        UE_LOG(Myth, Error, TEXT(">>> %s refused for slot %d: %s"), *Skill->GetName(), Slot, *UEnum::GetValueAsString(Answer));
+        return;
+    }
+    Skills->ServerEquipSkill(Slot, Skill);
+    UE_LOG(Myth, Log, TEXT(">>> %s goes in slot %d"), *Skill->GetName(), Slot);
 }
 
 void UMythicCheatManager::MythClearInventory() {

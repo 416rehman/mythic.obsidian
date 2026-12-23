@@ -113,7 +113,7 @@ public:
     FMythicMovementStarted OnAbilityMovementStarted;
     FMythicAbilityMovement OnAbilityMovementEnded;
     bool HasDueCondition(double Now) const {
-        return (VitalDeadlineHandle && VitalDeadline <= Now) || HasDueStatus(Now);
+        return (VitalDeadlineHandle && VitalDeadline <= Now) || HasDueEffect(Now);
     }
     void SettleDueCondition();
     bool IsStatusPulseDue() const;
@@ -274,7 +274,7 @@ private:
     void ArmVitalDeadline();
     void CommitVitalCrossings();
 
-    bool HasDueStatus(double Now) const;
+    bool HasDueEffect(double Now) const;
 
 private:
     TWeakPtr<MythicMassCombat::FShieldGrants> ShieldGrants;

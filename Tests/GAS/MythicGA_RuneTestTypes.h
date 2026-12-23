@@ -96,7 +96,7 @@ class UMythicRuneTestSeamAbility : public UMythicGA_Rune {
     GENERATED_BODY()
 
 public:
-    static UMythicRuneTestSeamAbility *Equip(UMythicCombatComponent *System);
+    static UMythicRuneTestSeamAbility *Equip(UMythicCombatComponent *System, UMythicRuneDefinition *Definition = nullptr);
 
     int32 KillCount = 0;
     int32 LandedCount = 0;

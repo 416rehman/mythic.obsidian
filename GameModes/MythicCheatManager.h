@@ -154,6 +154,10 @@ public:
     UFUNCTION(Exec)
     void MythLevelSkill(const FString &SkillName, int32 Levels = 1);
 
+    // Slot -1 takes the first empty one. Teaches the skill first if the character has not earned it.
+    UFUNCTION(Exec)
+    void MythEquipSkill(const FString &SkillName, int32 Slot = -1);
+
     UFUNCTION(Exec)
     void MythClearInventory();
 

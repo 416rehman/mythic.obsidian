@@ -1,8 +1,10 @@
 #include "MythicVitalSchedule.h"
 
 #include "Algo/Compare.h"
+#include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicMassCombat.h"
+#include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Effects/MythicVitalEffect.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicEffectProjection.h"
@@ -50,8 +52,10 @@ FMythicStatusKey::FMythicStatusKey(const FMythicEntityId &Id, const AActor *Acto
 
 int32 FMythicVitalSchedule::Define(const UGameplayEffect &Definition, int32 Captures, bool bUntilDropped) {
     if (const auto *Index = Indices.Find({&Definition, bUntilDropped})) return *Index;
-    const auto Policy = bUntilDropped ? UE::MassAbilities::FEffectPolicy{UE::MassAbilities::ELifetime::Infinite}
+    auto Policy = bUntilDropped ? UE::MassAbilities::FEffectPolicy{}
         : MythicEffectTranslation::LifetimeOf(Definition);
+    // Whoever starts it decides how long it lasts. A skill can put a time on an effect that has none.
+    Policy.Lifetime = bUntilDropped ? UE::MassAbilities::ELifetime::Infinite : UE::MassAbilities::ELifetime::Timed;
     const int32 Index = Effects.Define(Policy, Captures);
     if (Index != INDEX_NONE) {
         Indices.Add({&Definition, bUntilDropped}, Index);
@@ -86,7 +90,7 @@ bool FMythicVitalSchedule::Apply(UMythicLifeComponent &Life, UMythicCombatCompon
         return false;
     }
 
-    Deliveries.Add(Event.Effect.Handle, FDelivery{&Life, Context, SourceTags, &System, {}});
+    Deliveries.Add(Event.Effect.Handle, FDelivery{&Life, Context, SourceTags, &System, {}, Grant.Level});
     if (Event.Change == EEffectChange::Applied) ChangeTags(System, *Grant.Definition, 1);
     Drain();
     return true;
@@ -113,6 +117,10 @@ TSharedPtr<FMythicVitalSchedule> FMythicVitalSchedule::ForStatus(const UMythicCo
 TSharedPtr<FMythicVitalSchedule> FMythicVitalSchedule::ForPlayer(const UMythicCombatComponent &System) {
     auto *Living = System.IsOwnerActorAuthoritative() ? UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(System.GetWorld()) : nullptr;
     return Living ? Living->VitalEffects().ToSharedPtr() : nullptr;
+}
+
+FTimespan FMythicVitalSchedule::Now() const {
+    return FTimespan(FMath::RoundToInt64(Clock.GetWorldTime() * ETimespan::TicksPerSecond));
 }
 
 FMythicStatusKey FMythicVitalSchedule::CharacterKey(const UMythicCombatComponent &System) {
@@ -200,11 +208,13 @@ bool FMythicVitalSchedule::RemoveStatus(const UMythicCombatComponent &System, FH
     return true;
 }
 
-bool FMythicVitalSchedule::HasDueStatus(const UMythicCombatComponent &System, FTimespan Through) const {
-    if (Effects.NextDeadline() > Through) return false;
+bool FMythicVitalSchedule::HasDueEffect(const UMythicCombatComponent &System, FTimespan Through) const {
+    const auto *Life = StatusBody(System);
+    if (!Life || Effects.NextDeadline() > Through) return false;
     bool bDue = false;
-    VisitStatuses(System, [&](const auto &Status) {
-        bDue |= Status.Phase.Ends <= Through || Status.Phase.NextPulse <= Through;
+    Effects.Visit(MythicMassCombat::Participant(Life->PlayerValuesEntity), [&](const auto &Active) {
+        UE::MassAbilities::FEffectPhase Phase;
+        bDue |= Effects.Read(Active.Handle, Phase) && (Phase.Ends <= Through || Phase.NextPulse <= Through);
     });
     return bDue;
 }
@@ -365,6 +375,125 @@ void FMythicVitalSchedule::VisitEffects(const UMythicCombatComponent &System,
     Effects.Visit(FindSource(CharacterKey(System)), Describe);
 }
 
+bool FMythicVitalSchedule::CaptureRunning(const UMythicCombatComponent &System, TArray<FMythicRunningEffect> &Out) const {
+    const auto *Life = StatusBody(System);
+    if (!Life) return true;
+    const auto At = Now();
+    bool bValid = true;
+    Effects.Visit(MythicMassCombat::Participant(Life->PlayerValuesEntity), [&](const UE::MassAbilities::FActiveEffect &Active) {
+        const auto &Delivery = Deliveries.FindChecked(Active.Handle);
+        const auto *Effect = Definitions[Active.Spec.Definition].Get();
+        // The control rules store this window themselves.
+        if (Delivery.Status.IsValid() || Effect == GetDefault<UMythicGE_CCImmune>()) return;
+        UE::MassAbilities::FEffectPhase Phase;
+        Effects.Read(Active.Handle, Phase);
+        bValid &= Phase.NextPulse > FMath::Min(Phase.Ends, At);
+        if (!bValid || Phase.Ends <= At) return;
+        auto &Saved = Out.AddDefaulted_GetRef();
+        Saved.Definition = FSoftObjectPath(Effect->GetClass());
+        Saved.Effect.Reset(Effect);
+        if (const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Delivery.Context)) {
+            const auto *Source = Context->GetSourceObject();
+            if (Source && Source->IsAsset()) {
+                Saved.Origin = FSoftObjectPath(Source);
+                Saved.Source.Reset(Source);
+            }
+            Saved.DamageOrigin = Context->DamageOrigin;
+            Saved.Reactions = Context->GetReactions();
+        }
+        Saved.SourceTags = Delivery.SourceTags;
+        Saved.Amounts = Effects.Captures(Active.Handle);
+        Saved.Level = Delivery.Level;
+        Saved.Stacks = Active.Spec.Stacks;
+        Saved.Duration = Active.Spec.Duration;
+        Saved.Remaining = Phase.Ends - At;
+        Saved.Period = Active.Spec.Period;
+        if (!Saved.Period.IsZero()) Saved.UntilPulse = Phase.NextPulse - At;
+    });
+    return bValid;
+}
+
+void FMythicVitalSchedule::ClearRunning(const UMythicCombatComponent &System) {
+    if (const auto *Life = StatusBody(System)) {
+        RemoveFrom(Life->PlayerValuesEntity, [](const auto &, const FDelivery &Delivery) { return !Delivery.Status.IsValid(); });
+    }
+}
+
+bool FMythicVitalSchedule::CanContinue(const FMythicRunningEffect &Saved) {
+    const auto *Effect = Saved.Effect.Get();
+    if (!Effect || (Effect->GetStackLimitCount() > 0 && Saved.Stacks > Effect->GetStackLimitCount())) return false;
+    if (Saved.Period.IsZero()) {
+        return Saved.Amounts.Num() == Effect->Modifiers.Num() && MythicEffectTranslation::UnsupportedHold(*Effect, false).IsEmpty();
+    }
+    const auto Pulse = Saved.Amounts.Num() == CaptureCount
+        ? FMythicVitalEffect::Bind(*Effect, Saved.Level, [&](FGameplayTag) { return &Saved.Amounts[Strength]; })
+        : TOptional<FMythicVitalEffect>();
+    return Pulse && Pulse->IsTimed();
+}
+
+bool FMythicVitalSchedule::Continue(UMythicCombatComponent &System, const FMythicRunningEffect &Saved, FTimespan Away) {
+    using namespace UE::MassAbilities;
+    if (!CanContinue(Saved)) return false;
+    Drain();
+    auto *Life = IsValid(&System) ? StatusBody(System) : nullptr;
+    if (bStopped || !Life || Life->IsDead() || !Life->FindPlayerValues()) return false;
+
+    auto Context = System.MakeEffectContext();
+    Context.AddSourceObject(Saved.Source.Get());
+    if (auto *Details = FMythicGameplayEffectContext::ExtractEffectContext(Context)) {
+        Details->DamageOrigin = Saved.DamageOrigin;
+        Details->SetReactions(Saved.Reactions);
+    }
+    const FDelivery Delivery{Life, Context, Saved.SourceTags, &System, {}, Saved.Level};
+    const auto Self = MythicMassCombat::Participant(Life->PlayerValuesEntity);
+    const FEffectSpec Spec{Define(*Saved.Effect, Saved.Amounts.Num()), Self, Self, 0, Saved.Duration, Saved.Period, Saved.Stacks};
+
+    const auto Through = FMath::Min(Away, Saved.Remaining);
+    const int64 Missed = Saved.Period.IsZero() || Through < Saved.UntilPulse ? 0
+        : 1 + (Through - Saved.UntilPulse).GetTicks() / Saved.Period.GetTicks();
+    if (Away < Saved.Remaining) {
+        const auto UntilPulse = Saved.Period.IsZero() ? FTimespan::Zero() : Saved.UntilPulse + FTimespan(Saved.Period.GetTicks() * Missed) - Away;
+        const auto Handle = Effects.Resume(Spec, Saved.Remaining - Away, UntilPulse, {}, Saved.Amounts);
+        if (!Handle.IsValid()) return false;
+        Deliveries.Add(Handle, Delivery);
+        Show(Handle);
+        Schedule();
+    }
+    // Showing it can take the player out of play.
+    if (Missed && StatusBody(System) == Life && !Life->IsDead() && !Life->IsDowned()) Pay(Spec, Saved.Amounts, Delivery, Missed);
+    return true;
+}
+
+UE::MassAbilities::FEffectHandle FMythicVitalSchedule::FindTimed(const UMythicCombatComponent &System,
+        const UGameplayEffect &Effect, const UObject &From) const {
+    FHandle Found;
+    if (const auto *Life = StatusBody(System)) {
+        Effects.Visit(MythicMassCombat::Participant(Life->PlayerValuesEntity), [&](const auto &Active) {
+            const bool bSame = Definitions[Active.Spec.Definition].Get() == &Effect;
+            if (bSame && Deliveries.FindChecked(Active.Handle).Context.GetSourceObject() == &From) Found = Active.Handle;
+        });
+    }
+    return Found;
+}
+
+void FMythicVitalSchedule::DropTimed(const UMythicCombatComponent &System, const UObject &From) {
+    if (const auto *Life = StatusBody(System)) {
+        RemoveFrom(Life->PlayerValuesEntity, [&From](const auto &Active, const FDelivery &Delivery) {
+            return Active.Spec.Period.IsZero() && Delivery.Context.GetSourceObject() == &From;
+        });
+    }
+}
+
+void FMythicVitalSchedule::Pay(const UE::MassAbilities::FEffectSpec &Spec, TConstArrayView<float> Amounts,
+        const FDelivery &Delivery, int64 Pulses) {
+    FMythicVitalEffect Pulse;
+    Pulse.Definition = Definitions[Spec.Definition].Get();
+    Pulse.bHeal = Pulse.Definition->Modifiers[0].Attribute == UMythicAttributeSet_Life::GetHealingAttribute();
+    Pulse.Amount = Stacked(*Pulse.Definition, Amounts[Strength], Spec.Stacks) * Pulses;
+    Pulse.Level = Amounts[Rank];
+    Pulse.Deliver(Delivery.Recipient.Get(), Delivery.Body.Get(), Delivery.Context, Delivery.SourceTags);
+}
+
 void FMythicVitalSchedule::Execute(const UE::MassAbilities::FActiveEffect &Active) {
     const auto &Delivery = Deliveries.FindChecked(Active.Handle);
     auto *Life = Delivery.Body.Get();
@@ -382,13 +511,8 @@ void FMythicVitalSchedule::Execute(const UE::MassAbilities::FActiveEffect &Activ
         System->PayStatusDamage(*Payload.Data);
         return;
     }
-    const auto Values = Effects.Captures(Active.Handle);
-    FMythicVitalEffect Pulse;
-    Pulse.Definition = Definitions[Active.Spec.Definition].Get();
-    Pulse.bHeal = Pulse.Definition->Modifiers[0].Attribute == UMythicAttributeSet_Life::GetHealingAttribute();
-    Pulse.Amount = Stacked(*Pulse.Definition, Values[Strength], Active.Spec.Stacks);
-    Pulse.Level = Values[Rank];
-    Pulse.Deliver(System, Life, Delivery.Context, Delivery.SourceTags);
+    const float Amounts[CaptureCount] = {Effects.Captures(Active.Handle)[Strength], Effects.Captures(Active.Handle)[Rank]};
+    Pay(Active.Spec, Amounts, FDelivery(Delivery));
 }
 
 void FMythicVitalSchedule::ChangeTags(const UMythicCombatComponent &System, const UGameplayEffect &Effect, int32 Delta,
@@ -437,14 +561,20 @@ void FMythicVitalSchedule::Remove(FHandle Handle) {
     if (Effects.Remove(Handle, Event)) Release(Event.Effect);
 }
 
-void FMythicVitalSchedule::Cancel(FMassEntityHandle Entity, bool bEverything) {
+void FMythicVitalSchedule::RemoveFrom(FMassEntityHandle Entity,
+        TFunctionRef<bool(const UE::MassAbilities::FActiveEffect &, const FDelivery &)> Matches) {
     TArray<FHandle, TInlineAllocator<4>> Pending;
     Effects.Visit(MythicMassCombat::Participant(Entity), [&](const auto &Active) {
-        const bool bRecovery = !Active.Spec.Period.IsZero() && !Deliveries.FindChecked(Active.Handle).Status.IsValid();
-        if (bEverything || bRecovery) Pending.Add(Active.Handle);
+        if (Matches(Active, Deliveries.FindChecked(Active.Handle))) Pending.Add(Active.Handle);
     });
     for (const auto Handle : Pending) Remove(Handle);
     Schedule();
+}
+
+void FMythicVitalSchedule::Cancel(FMassEntityHandle Entity, bool bEverything) {
+    RemoveFrom(Entity, [bEverything](const auto &Active, const FDelivery &Delivery) {
+        return bEverything || (!Active.Spec.Period.IsZero() && !Delivery.Status.IsValid());
+    });
 }
 
 void FMythicVitalSchedule::CancelBodies() {
@@ -470,7 +600,7 @@ void FMythicVitalSchedule::Drain() {
     {
         TGuardValue<bool> Guard(bAdvancing, true);
         // A nested application during catch-up belongs to the pulse that triggered it.
-        const FTimespan Through(FMath::RoundToInt64(Clock.GetWorldTime() * ETimespan::TicksPerSecond));
+        const auto Through = Now();
         if (Through < Effects.GetTime()) Effects.Rewind(Through);
         UE::MassAbilities::FEffectEvent Event;
         while (Effects.Poll(Through, Event)) {

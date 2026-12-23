@@ -9,15 +9,15 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
-bool UMythicCombatComponent::HasDueStatus(double Now) const {
+bool UMythicCombatComponent::HasDueEffect(double Now) const {
     const auto Clock = FMythicVitalSchedule::ForStatus(*this);
-    return Clock && Clock->HasDueStatus(*this, FTimespan::FromSeconds(Now));
+    return Clock && Clock->HasDueEffect(*this, FTimespan::FromSeconds(Now));
 }
 
 bool UMythicCombatComponent::IsStatusPulseDue() const {
     const auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld());
     return Clock && IsOwnerActorAuthoritative() && !IsConditionTransitionActive()
-        && HasDueStatus(Clock->GetWorldTime());
+        && HasDueEffect(Clock->GetWorldTime());
 }
 
 bool UMythicCombatComponent::ExecuteDueStatusPulses() {

@@ -13,7 +13,9 @@
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicTags_GAS.h"
+#include "Mythic.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -60,6 +62,13 @@ FMythicMovementProjection FMythicConditionValues::ProjectMovement(TConstArrayVie
     return {Scale, bHasted ? FMath::Min(NextSlow, HastedUntil) : NextSlow};
 }
 
+bool FMythicRunningEffect::Load() {
+    const auto *Class = FSoftClassPath(Definition.ToString()).TryLoadClass<UGameplayEffect>();
+    Effect.Reset(Class ? Class->GetDefaultObject<UGameplayEffect>() : nullptr);
+    Source.Reset(Origin.TryLoad());
+    return FMythicVitalSchedule::CanContinue(*this);
+}
+
 bool FMythicCondition::Capture(UMythicCombatComponent &ASC, FName *OutFailure) {
     if (OutFailure) *OutFailure = NAME_None;
     const auto Reject = [OutFailure](const TCHAR *Reason) {
@@ -98,6 +107,7 @@ bool FMythicCondition::Capture(UMythicCombatComponent &ASC, FName *OutFailure) {
         Stamina = {};
         MaxHealth = MaxShield = MaxStamina = 0.f;
         Statuses.Reset();
+        Running.Reset();
         Recovery = {};
         return true;
     }
@@ -119,6 +129,10 @@ bool FMythicCondition::Capture(UMythicCombatComponent &ASC, FName *OutFailure) {
         Buildups[Index] = Meters.Read(static_cast<EMythicStatusMeter>(Index), WrittenAt);
     }
     if (!UMythicStatusRegistry::CaptureGroups(ASC, WrittenAt, Statuses)) return Reject(TEXT("StatusPhaseUnavailable"));
+    Running.Reset();
+    if (const auto Clock = FMythicVitalSchedule::ForStatus(ASC); Clock && !Clock->CaptureRunning(ASC, Running)) {
+        return Reject(TEXT("EffectPulsePending"));
+    }
     Recovery.Changes.Reset();
     Defense->CaptureControl(Recovery, WrittenAt);
     // A full gauge with no future damage stays full regardless of its regeneration rate.
@@ -139,12 +153,29 @@ bool FMythicCondition::Restore(UMythicCombatComponent &ASC) const {
     const auto *Utility = ASC.GetSet<UMythicAttributeSet_Utility>();
     const auto *Survival = ASC.GetSet<UMythicAttributeSet_Survival>();
     if (!World || !ASC.IsOwnerActorAuthoritative() || !LifeSet || !Defense || !Utility || !Survival
-        || !Subject.IsValid() || Subject != ConditionSubject(ASC) || (!IsSet() && !Statuses.IsEmpty())) return false;
+        || !Subject.IsValid() || Subject != ConditionSubject(ASC)
+        || (!IsSet() && (!Statuses.IsEmpty() || !Running.IsEmpty()))) return false;
 
     if (!UMythicStatusRegistry::ClearCapturedGroups(ASC) || ConditionSubject(ASC) != Subject) return false;
     const double Now = UMythicClockSubsystem::Now(*World);
     const FMythicStatusProjection Projection(*this, FMath::Max(0., Now - WrittenAt));
     const double Elapsed = Projection.Elapsed;
+    const auto Clock = FMythicVitalSchedule::ForStatus(ASC, !Running.IsEmpty());
+    if (!Clock && !Running.IsEmpty()) return false;
+    if (Clock) Clock->ClearRunning(ASC);
+    if (ConditionSubject(ASC) != Subject) return false;
+    const auto ContinueEffects = [&](bool bPeriodic) {
+        for (const auto &Saved : Running) {
+            if (Saved.Period.IsZero() == bPeriodic) continue;
+            if (!Clock->Continue(ASC, Saved, FTimespan::FromSeconds(Elapsed))) {
+                UE_LOG(Myth, Warning, TEXT("%s returned without %s."), *Subject.ToDebugString(), *Saved.Definition.ToString());
+            }
+            if (ConditionSubject(ASC) != Subject) return false;
+        }
+        return true;
+    };
+    // A buff can raise the most health, food or stamina a character can hold.
+    if (!ContinueEffects(false)) return false;
     auto *Game = World->GetGameInstance();
     auto *Body = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor());
     if (!Body || !Body->CommitNeeds({Needs.Nourishment.Read(Elapsed, Survival->GetMaxNourishment()),
@@ -175,6 +206,7 @@ bool FMythicCondition::Restore(UMythicCombatComponent &ASC) const {
     Body->RestoreLifeState(Life, Now);
     auto *MutableDefense = const_cast<UMythicAttributeSet_Defense *>(Defense);
     if (!MutableDefense->RestoreControl(Recovery, Now) || ConditionSubject(ASC) != Subject) return false;
+    if (!ContinueEffects(true)) return false;
     if (Statuses.IsEmpty()) return true;
     const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
     if (!Registry) return false;

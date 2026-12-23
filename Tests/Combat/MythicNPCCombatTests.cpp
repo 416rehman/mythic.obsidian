@@ -88,6 +88,7 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusGroupReservation.h"
+#include "GAS/Effects/MythicVitalEffect.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicAttributeProvenance.h"
 #include "GAS/MythicEffectProjection.h"
@@ -2900,6 +2901,144 @@ bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
         && Saved.Period == Restored.Period && Saved.Control == Restored.Control);
     if (!Living->RestorePlayerCondition(*Player) || !After.Capture(*ASC)) return false;
     TestEqual(TEXT("a repeated possession cannot duplicate the group"), After.Statuses.Num(), 1);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRunningEffectsSaveTest, "Mythic.Persistence.World.RunningEffects",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicRunningEffectsSaveTest::RunTest(const FString &) {
+    FMythicNpcTestWorld Fixture;
+    if (!Fixture.Open(*this) || !Fixture.SpawnPlayer()) return false;
+    auto *Living = Fixture.Living;
+    auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    auto *ASC = Fixture.Player->GetCombatComponent();
+    auto *Life = UMythicLifeComponent::FindHealthComponent(Fixture.Pawn);
+    const auto Buff = LoadHeldEffect(TEXT("Buffs/GE_Buff_StaminaCostReduction.GE_Buff_StaminaCostReduction"));
+    const auto Ember = LoadHeldEffect(TEXT("Runes/GE_Rune_Ember.GE_Rune_Ember"));
+    const auto Mending = LoadHeldEffect(TEXT("GE_PeriodicHeal.GE_PeriodicHeal"));
+    auto *Definition = LoadObject<UMythicRuneDefinition>(nullptr, TEXT("/Game/Mythic/Progression/Runes/Rune_WolfsStride.Rune_WolfsStride"));
+    if (!TestTrue(TEXT("the shipped effects load"), Clock && ASC && Life && Buff && Ember && Mending && Definition)) return false;
+    Clock->SetPaused(true);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetHealthRegenRateAttribute(), 0.f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 1000.f);
+    const auto &Discount = Buff.GetDefaultObject()->Modifiers[0].Attribute;
+    const float Plain = ASC->GetNumericAttribute(Discount);
+    constexpr float Amount = .1f;
+    constexpr float Gain = 10.f;
+    constexpr float Seconds = 30.f;
+    const auto Supply = [&](const float &Strength) {
+        return [&](FGameplayTag Tag) { return Tag == GAS_SETBYCALLER_GENERIC ? &Strength : Tag == GAS_SETBYCALLER_DURATION ? &Seconds : nullptr; };
+    };
+    const auto Schedule = Living->VitalEffects();
+    const auto EndsIn = [&](const TSubclassOf<UGameplayEffect> &Effect) {
+        double Left = 0.;
+        Schedule->VisitEffects(*ASC, [&](const FMythicPlayerEffect &Held) {
+            if (Held.Definition == Effect.GetDefaultObject()) Left = Held.Remaining;
+        });
+        return Left;
+    };
+
+    auto *Rune = UMythicRuneTestSeamAbility::Equip(ASC, Definition);
+    auto Held = FMythicHeldEffect::Bind(*Buff.GetDefaultObject(), 1.f, Supply(Amount));
+    const auto Heal = FMythicVitalEffect::Bind(*Mending.GetDefaultObject(), 1.f, Supply(Gain));
+    Life->ServerSetHealthFraction(.1f);
+    if (!TestTrue(TEXT("a potion, a heal and a rune bonus start"), Held && Heal && Heal->IsTimed() && Rune
+            && Schedule->Hold(*ASC, *Held).IsValid()
+            && Heal->TryApply(*ASC, ASC->MakeEffectContext(), {}) && Rune->SetRuneBonus(Ember, 0.f, Seconds))) return false;
+    const float Period = Mending.GetDefaultObject()->Period.GetValueAtLevel(1.f);
+    const auto Wait = [&](double For) {
+        Clock->Restore(Clock->GetWorldTime() + For, true);
+        Schedule->Drain();
+    };
+    Wait(Period * 1.5);
+
+    FMythicCondition Before;
+    if (!Before.Capture(*ASC) || !TestEqual(TEXT("all three are stored"), Before.Running.Num(), 3)) return false;
+    const auto SaveAndLoad = [&] {
+        if (!Living->DetachPlayerCondition(*Fixture.Player)) return false;
+        TArray<uint8> Bytes;
+        FMemoryWriter Writer(Bytes);
+        Living->SaveLivingWorld(Writer);
+        Rune->Detach();
+        Schedule->CancelBodies();
+        FName Diagnostic;
+        const auto Frame = Writer.IsError() ? nullptr : Living->PrepareLivingWorld(Bytes, Diagnostic);
+        if (!Frame || !Living->InstallLivingWorld(*Frame)) return false;
+        Clock->SetPaused(true);
+        return Living->RestorePlayerCondition(*Fixture.Player);
+    };
+    FMythicCondition After;
+    if (!TestTrue(TEXT("the world saves and loads"), SaveAndLoad()) || !After.Capture(*ASC)
+        || !TestEqual(TEXT("all three come back once"), After.Running.Num(), 3)) return false;
+    for (const auto &Saved : Before.Running) {
+        const auto *Restored = After.Running.FindByPredicate([&](const auto &Row) { return Row.Definition == Saved.Definition; });
+        TestTrue(FString::Printf(TEXT("%s keeps its time, strength and source"), *Saved.Definition.GetAssetName()), Restored
+            && Restored->Remaining == Saved.Remaining && Restored->UntilPulse == Saved.UntilPulse && Restored->Duration == Saved.Duration
+            && Restored->Amounts == Saved.Amounts && Restored->Level == Saved.Level && Restored->Stacks == Saved.Stacks
+            && Restored->Origin == Saved.Origin && Restored->DamageOrigin == Saved.DamageOrigin);
+    }
+    TestEqual(TEXT("the buff still changes its stat"), ASC->GetNumericAttribute(Discount), Plain + Amount, UE_KINDA_SMALL_NUMBER);
+    TestTrue(TEXT("its tags are back"), UMythicTagComponent::Read(ASC).HasAll(Buff.GetDefaultObject()->GetGrantedTags()));
+
+    Rune = UMythicRuneTestSeamAbility::Equip(ASC, Definition);
+    if (!Rune) return false;
+    TestTrue(TEXT("the rune replaces the bonus it left in the save"),
+        Rune->SetRuneBonus(Ember, 0.f, Seconds * 2.f) && CountHeldEffects(*ASC, Ember) == 1 && EndsIn(Ember) > Seconds);
+
+    // The rune bonus regenerates health on top of the heal.
+    const float Tick = Period * ASC->GetNumericAttribute(UMythicAttributeSet_Defense::GetHealthRegenRateAttribute());
+    const float Health = Life->GetHealth();
+    Wait(Period);
+    TestEqual(TEXT("the heal goes on at the same pace"), Life->GetHealth(), Health + Gain + Tick, UE_KINDA_SMALL_NUMBER);
+
+    const auto Leave = [&](double For) {
+        if (!Living->DetachPlayerCondition(*Fixture.Player)) return false;
+        Schedule->CancelBodies();
+        Clock->Restore(Clock->GetWorldTime() + For, true);
+        return Living->RestorePlayerCondition(*Fixture.Player);
+    };
+    // The world keeps running while the player is away.
+    const double BuffLeft = EndsIn(Buff);
+    const float Paused = Life->GetHealth();
+    if (!TestTrue(TEXT("the player returns later"), Leave(Period * 2.))) return false;
+    TestEqual(TEXT("the buff ran on meanwhile"), EndsIn(Buff), BuffLeft - Period * 2., .001);
+    TestEqual(TEXT("both missed heals arrive"), Life->GetHealth(), Paused + (Gain + Tick) * 2.f, UE_KINDA_SMALL_NUMBER);
+    TestTrue(TEXT("a rune still worn also replaces its bonus"), Rune->SetRuneBonus(Ember, 0.f, Seconds * 2.f) && CountHeldEffects(*ASC, Ember) == 1);
+    if (!Leave(0.) || !TestEqual(TEXT("a quick return changes nothing"), CountHeldEffects(*ASC, Ember), 1)) return false;
+    Rune->Detach();
+    TestEqual(TEXT("taking the rune off ends the bonus a save brought back"), CountHeldEffects(*ASC, Ember), 0);
+
+    const int32 Unpaid = FMath::CeilToInt32(EndsIn(Mending) / Period);
+    FMythicCondition Left;
+    if (!Left.Capture(*ASC)) return false;
+    auto Unhealed = Left;
+    Unhealed.Running.Reset();
+    Clock->Restore(Clock->GetWorldTime() + Seconds * 2., true);
+    if (!Unhealed.Restore(*ASC)) return false;
+    const float Rested = Life->GetHealth();
+    if (!Left.Restore(*ASC)) return false;
+    TestTrue(TEXT("everything is over after a long absence"), CountHeldEffects(*ASC, Buff) == 0 && CountHeldEffects(*ASC, Mending) == 0
+        && FMath::IsNearlyEqual(ASC->GetNumericAttribute(Discount), Plain));
+    TestEqual(TEXT("the rest of the heal was not lost"), Life->GetHealth(), Rested + Gain * Unpaid, .01f);
+
+    const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    auto Broken = Before;
+    Broken.Running[0].Amounts[0] = std::numeric_limits<float>::quiet_NaN();
+    TestFalse(TEXT("a broken amount cannot enter the world"), FMythicConditionCheckpoint::Prepare(Broken, Registry, Before.WrittenAt));
+    auto Patched = Before;
+    Patched.Running[0].Amounts.Add(1.f);
+    AddExpectedMessage(TEXT("The effect is gone or has changed since the save"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+    TestTrue(TEXT("an effect that changed in a patch is dropped alone"),
+        FMythicConditionCheckpoint::Prepare(Patched, Registry, Before.WrittenAt) && Patched.Running.Num() == 2);
+
+    const auto Endless = LoadHeldEffect(TEXT("Runes/GE_Rune_RedTithe_NoRegen.GE_Rune_RedTithe_NoRegen"));
+    auto Timed = Endless ? FMythicHeldEffect::Bind(*Endless.GetDefaultObject(), 1.f, Supply(Amount)) : TOptional<FMythicHeldEffect>();
+    if (!TestTrue(TEXT("an effect without a duration loads"), Timed && Timed->Duration.IsZero())) return false;
+    Timed->Duration = FTimespan::FromSeconds(Seconds);
+    TestTrue(TEXT("a skill can put a time on it"), Schedule->Hold(*ASC, *Timed).IsValid());
+    Wait(Seconds + 1.);
+    TestEqual(TEXT("and it ends on time"), CountHeldEffects(*ASC, Endless), 0);
     return true;
 }
 

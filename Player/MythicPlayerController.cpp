@@ -26,6 +26,7 @@
 #include "Player/MythicLocalPlayer.h"
 #include "TimerManager.h"
 #include "GameModes/MythicCheatManager.h"
+#include "GameModes/MythicGameMode.h"
 #include "GameModes/MythicTags_Session.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Settings/MythicReplicationSettings.h"
@@ -493,6 +494,12 @@ void AMythicPlayerController::PawnLeavingGame() {
     if (auto* Seat = GetPawn<AMythicRiddenPawn>()) Seat->ReleaseRider();
     if (RetiringSeat.IsValid()) RetiringSeat->Destroy();
     Super::PawnLeavingGame();
+}
+
+void AMythicPlayerController::Destroyed() {
+    // The engine destroys the body before Logout. The body holds where the player stood, their health and statuses.
+    if (auto *Mode = GetWorld()->GetAuthGameMode<AMythicGameMode>()) Mode->PutAwayCharacter(*this);
+    Super::Destroyed();
 }
 
 void AMythicPlayerController::OnPossess(APawn *InPawn) {

@@ -24,6 +24,8 @@ public:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     virtual void Logout(AController *Exiting) override;
+    /** Saves a leaving player's character and frees it for the next login. Call while the player still has a body. */
+    void PutAwayCharacter(const APlayerController &Leaving);
     virtual void OnPostLogin(AController *NewPlayer) override;
     void FinishGuestLogin(AMythicPlayerController *Player, const FMythicGuestProof &Proof);
     virtual void RestartPlayer(AController *NewPlayer) override;

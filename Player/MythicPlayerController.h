@@ -473,6 +473,7 @@ public:
     void RetireSeat(AMythicRiddenPawn& Seat);
     virtual void ServerAcknowledgePossession_Implementation(APawn* Confirmed) override;
     virtual void PawnLeavingGame() override;
+    virtual void Destroyed() override;
 
     UFUNCTION(Server, Reliable)
     void ServerCallMount();

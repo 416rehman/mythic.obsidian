@@ -9,8 +9,11 @@
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "UObject/ObjectKey.h"
+#include "UObject/SoftObjectPath.h"
+#include "UObject/StrongObjectPtr.h"
 #include "World/Entity/MythicEntityId.h"
 
+class UGameplayEffect;
 class UMythicCombatComponent;
 class UMythicStatusRegistry;
 struct FMythicMappedSurvivalStatus;
@@ -112,6 +115,29 @@ struct FMythicStatusSpill {
     }
 };
 
+/** A buff, a heal or a meal still working on a player. Statuses and repeat-control immunity are stored on their own. */
+struct FMythicRunningEffect {
+    FSoftObjectPath Definition;
+    /** The skill or rune asset behind it. Empty for an item that was used up. */
+    FSoftObjectPath Origin;
+    /** Keeps both assets in memory while their player is away. */
+    TStrongObjectPtr<const UGameplayEffect> Effect;
+    TStrongObjectPtr<const UObject> Source;
+    FGameplayTag DamageOrigin;
+    FGameplayTagContainer SourceTags;
+    FMythicReactionPath Reactions;
+    TArray<float> Amounts;
+    float Level = 1.f;
+    int32 Stacks = 1;
+    FTimespan Duration;
+    FTimespan Remaining;
+    FTimespan Period;
+    FTimespan UntilPulse;
+
+    /** Find the saved assets. False when the effect is gone or no longer fits the stored amounts. */
+    bool Load();
+};
+
 struct FMythicMovementProjection {
     float Scale;
     double NextChange = MAX_dbl;
@@ -142,6 +168,7 @@ struct MYTHIC_API FMythicConditionValues {
 /** Transient GAS input or output. The Mass row holds only fixed-width values and its spill slot. */
 struct MYTHIC_API FMythicCondition : FMythicConditionValues {
     TArray<FMythicStatusSpill> Statuses;
+    TArray<FMythicRunningEffect> Running;
     FMythicRecovery Recovery;
     /** Clock instant of the first lethal pulse, or unset if the target survives all existing effects. */
     TOptional<double> LethalDeadline() const;

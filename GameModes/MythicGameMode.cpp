@@ -131,11 +131,6 @@ void AMythicGameMode::Logout(AController *Exiting) {
     WaitingForWorld.RemoveSwap(Exiting);
     if (HasAuthority() && GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>())
         Parties->UnregisterController(Cast<AMythicPlayerController>(Exiting));
-    if (HasAuthority() && Exiting) {
-        if (auto *PS = Exiting->GetPlayerState<AMythicPlayerState>()) {
-            if (auto *Skills = PS->GetSkillComponent()) Skills->CancelWindows();
-        }
-    }
     ConsumeGuestChallenge(Exiting);
     CancelPlacement(Exiting);
 
@@ -145,23 +140,20 @@ void AMythicGameMode::Logout(AController *Exiting) {
         }
     }
 
-    if (HasAuthority()) {
-        if (APlayerController *PC = Cast<APlayerController>(Exiting)) {
-            if (PC->PlayerState) {
-                if (UMythicSaveGameSubsystem *SaveSys = GetSaveSubsystem()) {
-                    // A player whose load failed has nothing of its own to save. One whose character a newer login took
-                    // writes it here a last time, and that login loads it once this write lands.
-                    const FString Slot = SaveSys->ResolveCharacterSlotForPlayer(PC->PlayerState);
-                    if (SaveSys->IsCharacterLoadedBy(Slot, PC->PlayerState)) {
-                        SaveSys->SaveCharacter(PC->PlayerState, Slot);
-                    }
-                    SaveSys->ReleaseCharacter(Slot, PC->PlayerState);
-                }
-            }
-        }
-    }
-
     Super::Logout(Exiting);
+}
+
+void AMythicGameMode::PutAwayCharacter(const APlayerController &Leaving) {
+    auto *State = Leaving.GetPlayerState<AMythicPlayerState>();
+    if (!HasAuthority() || !State) return;
+    if (auto *Skills = State->GetSkillComponent()) Skills->CancelWindows();
+    auto *Saves = GetSaveSubsystem();
+    if (!Saves) return;
+    // A player whose load failed has nothing of its own to save. One whose character a newer login took
+    // writes it here a last time, and that login loads it once this write lands.
+    const FString Slot = Saves->ResolveCharacterSlotForPlayer(State);
+    if (Saves->IsCharacterLoadedBy(Slot, State)) Saves->SaveCharacter(State, Slot);
+    Saves->ReleaseCharacter(Slot, State);
 }
 
 bool AMythicGameMode::ResolveSessionAdmin(bool bLocalController, ENetMode NetMode, const FString &NetId,
@@ -288,7 +280,7 @@ void AMythicGameMode::LoadLoginCharacter(AController *NewPlayer, const FString &
     }
     if (UMythicSaveGameSubsystem *SaveSys = GetSaveSubsystem()) {
         // Newest login wins, so a connection that dropped without the server noticing cannot lock its account out
-        // until it times out. The earlier connection keeps the character until its Logout writes it, and the load
+        // until it times out. The earlier connection keeps the character until it leaves and is saved, and the load
         // below waits for that write. It is removed now rather than next tick, so it plays on as briefly as possible.
         if (const AMythicPlayerState *Earlier = SaveSys->TakeCharacterFromEarlierLogin(Slot, NewPlayer->PlayerState)) {
             APlayerController *EarlierController = Earlier->GetPlayerController();

@@ -133,7 +133,11 @@ void UMythicGA_Rune::Detach() {
     UnbindAll();
     if (IsRuneGuardActive()) FinishRuneGuard(false, false);
     while (!HeldBonuses.IsEmpty()) ClearRuneBonus(HeldBonuses.CreateConstIterator().Key());
-    if (auto *ASC = WearerSystem.Get()) UMythicTagComponent::Remove(*ASC, HeldStateTags);
+    if (auto *ASC = WearerSystem.Get()) {
+        // A save can bring back a timed bonus that this rune never touched again.
+        if (const auto Clock = FMythicVitalSchedule::ForStatus(*ASC); Clock && Definition) Clock->DropTimed(*ASC, *Definition);
+        UMythicTagComponent::Remove(*ASC, HeldStateTags);
+    }
     HeldStateTags.Reset();
     WearerSystem.Reset();
     RuneComponent.Reset();
@@ -523,6 +527,7 @@ bool UMythicGA_Rune::SetRuneBonus(TSubclassOf<UGameplayEffect> Bonus, float Magn
             *GetName(), *Bonus->GetName(), Magnitude, DurationSeconds);
         return false;
     }
+    ReclaimBonus(Bonus);
     if (const auto *Handle = HeldBonuses.Find(Bonus)) {
         if (!Handle->IsValid()) return false;
         if (Clock->Matches(*Handle, *Effect)) return true;
@@ -547,7 +552,17 @@ bool UMythicGA_Rune::SetRuneBonus(TSubclassOf<UGameplayEffect> Bonus, float Magn
     return true;
 }
 
+void UMythicGA_Rune::ReclaimBonus(TSubclassOf<UGameplayEffect> Bonus) {
+    const auto *System = WearerSystem.Get();
+    const auto Clock = System && Definition && Bonus ? FMythicVitalSchedule::ForStatus(*System) : nullptr;
+    const auto *Handle = HeldBonuses.Find(Bonus);
+    if (!Clock || (Handle && (!Handle->IsValid() || Clock->Holds(*Handle)))) return;
+    const auto Restored = Clock->FindTimed(*System, *Bonus.GetDefaultObject(), *Definition);
+    if (Restored.IsValid()) HeldBonuses.Add(Bonus, Restored);
+}
+
 void UMythicGA_Rune::ClearRuneBonus(TSubclassOf<UGameplayEffect> Bonus) {
+    ReclaimBonus(Bonus);
     UE::MassAbilities::FEffectHandle Handle;
     if (HeldBonuses.RemoveAndCopyValue(Bonus, Handle)) FMythicVitalSchedule::Drop(GetWorld(), Handle);
 }

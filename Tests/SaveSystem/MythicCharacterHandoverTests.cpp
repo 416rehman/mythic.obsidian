@@ -6,6 +6,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
+#include "GameFramework/GameModeBase.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
@@ -13,12 +14,17 @@
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "Settings/MythicSessionSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "UObject/StrongObjectPtr.h"
 
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Subsystem/SaveSystem/Character/CharacterData.h"
 #include "Subsystem/SaveSystem/MythicSaveGame.h"
+#include "Tests/Combat/MythicNpcTestWorld.h"
+#include "Tests/Itemization/MythicTestItemCatalog.h"
 #include "Tests/SaveSystem/MythicSlotFrameFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Entity/MythicEntityId.h"
@@ -136,6 +142,52 @@ bool HandOverToNewerLogin(FAutomationTestBase &Test, UMythicSaveGameSubsystem &S
                          SaveSystem.TakeCharacterFromEarlierLogin(Slot, Logins.Newer) == Logins.Earlier)
         && Test.TestTrue(TEXT("the newer login's load is accepted"),
                          SaveSystem.RequestCharacterLoad(Logins.Newer, Slot, TrackLoad(NewerLoad)));
+}
+
+/** Signs a new connection in to Slot. The body follows once the character has loaded, as it does for a real login. */
+bool SignIn(FMythicNpcTestWorld &Fixture, const FString &Slot) {
+    Fixture.Player = Fixture.World->SpawnActor<AMythicPlayerState>();
+    // The starting items need the bag slots authored on the Blueprint.
+    Fixture.Controller = Fixture.World->SpawnActor<AMythicPlayerController>(Fixture.World->GetAuthGameMode()->PlayerControllerClass);
+    if (!Fixture.Player || !Fixture.Controller) return false;
+    Fixture.Controller->PlayerState = Fixture.Player;
+    Fixture.Player->SetOwner(Fixture.Controller);
+    return Fixture.Game->GetSubsystem<UMythicSaveGameSubsystem>()->RequestCharacterLoad(Fixture.Player, Slot, {});
+}
+
+UMythicLifeComponent *EnterBody(FMythicNpcTestWorld &Fixture) {
+    Fixture.Pawn = Fixture.World->SpawnActor<AMythicCharacter_Player>();
+    if (!Fixture.Pawn) return nullptr;
+    Fixture.Controller->Possess(Fixture.Pawn);
+    return Fixture.Pawn->FindComponentByClass<UMythicLifeComponent>();
+}
+
+/** Wounds and moves the player, drops the connection, then signs in again. */
+void LeaveAndReturn(FAutomationTestBase &Test, const TSharedRef<FMythicNpcTestWorld> &Fixture, const FString &Slot) {
+    const FVector Stood(1200., -800., 300.);
+    const TSharedRef<float> Wounded = MakeShared<float>(0.f);
+    ADD_LATENT_AUTOMATION_COMMAND(FWhenCharacterIO(&Test, Fixture->Game.Get(), [&Test, Fixture, Stood, Wounded]() {
+        auto *Life = EnterBody(*Fixture);
+        if (!Test.TestNotNull(TEXT("the player has a body"), Life)) return;
+        Life->ServerSetHealthFraction(.5f);
+        *Wounded = Life->GetHealth();
+        Test.TestTrue(TEXT("the player is wounded"), *Wounded > 0.f && *Wounded < Life->GetMaxHealth());
+        Fixture->Pawn->SetActorLocation(Stood);
+        Fixture->Controller->Destroy();
+    }));
+    ADD_LATENT_AUTOMATION_COMMAND(FWhenCharacterIO(&Test, Fixture->Game.Get(), [&Test, Fixture, Slot, Stood]() {
+        const UMythicSaveGame *OnDisk = FMythicSlotFrameFixture::Read(Slot);
+        Test.TestTrue(TEXT("the character remembers where it stood"), OnDisk && OnDisk->CharacterData.bHasSavedTransform
+            && OnDisk->CharacterData.SavedTransform.GetLocation().Equals(Stood, 1.));
+        Test.TestTrue(TEXT("the player signs in again"), SignIn(*Fixture, Slot));
+    }));
+    ADD_LATENT_AUTOMATION_COMMAND(FWhenCharacterIO(&Test, Fixture->Game.Get(), [&Test, Fixture, Slot, Wounded]() {
+        const auto *Life = EnterBody(*Fixture);
+        if (Test.TestNotNull(TEXT("the returning player has a body"), Life)) {
+            Test.TestEqual(TEXT("leaving heals nothing"), Life->GetHealth(), *Wounded);
+        }
+        Fixture->Game->GetSubsystem<UMythicSaveGameSubsystem>()->DeleteCharacter(Slot);
+    }));
 }
 
 /** Deletes the test's character slots and tears its world down. */
@@ -297,6 +349,28 @@ bool FMythicCharacterQueuedSaveOutlivesPlayerTest::RunTest(const FString &Parame
                  OnDisk && OnDisk->CharacterData.bStartingLoadoutPending && OnDisk->CharacterData.Inventories.IsEmpty());
     }));
     ADD_LATENT_AUTOMATION_COMMAND(FEndCharacterTest(Game, {Slot}));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicCharacterLeavingKeepsBodyTest,
+    "Mythic.SaveSystem.CharacterSlot.LeavingKeepsBody",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicCharacterLeavingKeepsBodyTest::RunTest(const FString &Parameters) {
+    using namespace MythicCharacterHandoverTestsPrivate;
+    const auto Fixture = MakeShared<FMythicNpcTestWorld>();
+    if (!Fixture->Open(*this)) return false;
+    Fixture->World->GetSubsystem<UMythicClockSubsystem>()->SetPaused(true);
+    auto *Saves = Fixture->Game->GetSubsystem<UMythicSaveGameSubsystem>();
+    const FString Slot = UMythicSaveGameSubsystem::ResolveAccountCharacterSlot(TEXT("AutomationLeaving"));
+    Saves->DeleteCharacter(Slot);
+    Saves->CreateNewCharacter(FString(), FString(), false, Slot);
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, Slot, Catalog = FMythicTestItemCatalog()] {
+        return Catalog.RunWhenReady(*this, *Fixture->Game, [&] {
+            if (TestTrue(TEXT("the character starts loading"), SignIn(*Fixture, Slot))) LeaveAndReturn(*this, Fixture, Slot);
+        });
+    }));
     return true;
 }
 
