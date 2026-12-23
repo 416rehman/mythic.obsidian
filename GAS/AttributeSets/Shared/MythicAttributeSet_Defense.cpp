@@ -25,6 +25,7 @@
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "AI/MythicTags_AI.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTagComponent.h"
 #include "Mass/MythicMassRowEvents.h"
 
 namespace {
@@ -32,7 +33,7 @@ namespace {
         if (!ASC) {
             return -1;
         }
-        for (const FGameplayTag &T : ASC->GetOwnedGameplayTags()) {
+        for (const FGameplayTag &T : UMythicTagComponent::Read(ASC)) {
             const int32 TierInt = GetAITierInt(T);
             if (TierInt > 0) {
                 return TierInt;
@@ -208,11 +209,11 @@ void UMythicAttributeSet_Defense::ReceiveBuildups(UAbilitySystemComponent &Targe
 void UMythicAttributeSet_Defense::ReceiveBuildup(EMythicStatusMeter Meter, float Amount, const FGameplayEffectContextHandle &Handle) {
     auto *TargetASC = GetOwningAbilitySystemComponent();
     if (!TargetASC || !TargetASC->IsOwnerActorAuthoritative() || !(Amount > 0.f) || Meter >= EMythicStatusMeter::None
-        || TargetASC->HasMatchingGameplayTag(GAS_STATE_DOWNED) || TargetASC->HasMatchingGameplayTag(GAS_STATE_DEAD)) return;
+        || UMythicTagComponent::Has(TargetASC, GAS_STATE_DOWNED) || UMythicTagComponent::Has(TargetASC, GAS_STATE_DEAD)) return;
     const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
     const bool bPoise = Meter == EMythicStatusMeter::Stagger;
     if (bPoise && (!Context || !Context->ResolvedDamage.bCanStagger || Context->ResolvedDamage.bKilled
-        || bBreakingPoise || TargetASC->HasMatchingGameplayTag(GAS_BUFF_POISE_GRACE))) return;
+        || bBreakingPoise || UMythicTagComponent::Has(TargetASC, GAS_BUFF_POISE_GRACE))) return;
 
     const auto *World = TargetASC->GetWorld();
     const auto *Game = World ? World->GetGameInstance() : nullptr;
@@ -228,7 +229,7 @@ void UMythicAttributeSet_Defense::ReceiveBuildup(EMythicStatusMeter Meter, float
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ResolvePoise);
         const auto *Life = BoundLife.Get();
         const float Strain = Life ? Life->ReadEncounterStrain(Now) : 0.f;
-        Threshold = Rules.Threshold(GetPoise(), GetStrength(), GetArmor(), Strain, TargetASC->GetOwnedGameplayTags());
+        Threshold = Rules.Threshold(GetPoise(), GetStrength(), GetArmor(), Strain, UMythicTagComponent::Read(TargetASC));
     } else {
         // Resistance already gates the proc. Only the attacker's threshold bonus applies here.
         float Reduction = 0.f;
@@ -241,7 +242,7 @@ void UMythicAttributeSet_Defense::ReceiveBuildup(EMythicStatusMeter Meter, float
         Threshold = ComputeBuildupThreshold(Reduction);
     }
     const bool bHardCC = Definition->bHardCrowdControl;
-    const bool bImmune = bHardCC && TargetASC->HasMatchingGameplayTag(GAS_IMMUNE_HARDCC);
+    const bool bImmune = bHardCC && UMythicTagComponent::Has(TargetASC, GAS_IMMUNE_HARDCC);
     float EffectiveThreshold = Threshold;
     if (bHardCC && !bImmune) {
         const auto Trigger = FMythicCrowdControlRules::ResolveCcTrigger(
@@ -282,7 +283,7 @@ void UMythicAttributeSet_Defense::ReceiveBuildup(EMythicStatusMeter Meter, float
         if (!Grace || !Definition->bHardCrowdControl || !Context) return;
         const auto *Pawn = Cast<APawn>(TargetASC->GetAvatarActor());
         bBuckle = GetDefault<UMythicDecisionSettings>()->Utility.BucklesOnBreak(
-            Pawn && !Pawn->IsPlayerControlled(), TargetASC->HasMatchingGameplayTag(GAS_STATE_EXHAUSTED),
+            Pawn && !Pawn->IsPlayerControlled(), UMythicTagComponent::Has(TargetASC, GAS_STATE_EXHAUSTED),
             Context->ResolvedDamage.Force, EffectiveThreshold, Rules.HeavyBand);
         Duration = bBuckle ? Rules.HeavySeconds : Rules.BriefSeconds;
         // Admit recovery first. A full spill budget must never leave an unprotected break.
@@ -301,7 +302,7 @@ void UMythicAttributeSet_Defense::ReceiveBuildup(EMythicStatusMeter Meter, float
 bool UMythicAttributeSet_Defense::TryAdmitHardCrowdControl(FGameplayTag Status) {
     auto *ASC = GetOwningAbilitySystemComponent();
     if (!ASC || !ASC->IsOwnerActorAuthoritative() || !GetWorld()) return false;
-    if (!ASC->HasMatchingGameplayTag(GAS_IMMUNE_HARDCC)) {
+    if (!UMythicTagComponent::Has(ASC, GAS_IMMUNE_HARDCC)) {
         const auto Config = ControlRules(ASC);
         const auto Trigger = FMythicCrowdControlRules::ResolveCcTrigger(CcHardTrackStates.FindRef(Status),
             Config, UMythicClockSubsystem::Now(*GetWorld()));

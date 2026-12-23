@@ -14,6 +14,7 @@
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/MythicStatDiminishing.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicTagComponent.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Mass/Fragments/MythicMassFragments.h"
@@ -236,7 +237,7 @@ FMythicEntityCombatPresentationAuthorityRequest FMythicCombatPresentationProject
     if (auto *Actor = Subject.GetOwner()) {
         if (Actor == Viewer || Actor->GetWorld() != Viewer->GetWorld() || !Actor->HasAuthority()) return Request;
         const auto *Abilities = ResolveAbilitySystem(Actor);
-        if (!Abilities || !Abilities->HasMatchingGameplayTag(GAS_STATE_INCOMBAT)) return Request;
+        if (!UMythicTagComponent::Has(Abilities, GAS_STATE_INCOMBAT)) return Request;
         const auto Snapshot = BuildAuthorityPressureSnapshot(Actor, Actor, Abilities);
         if (!Snapshot.bCombatCapable) return Request;
         Inputs.SubjectEffectivePressure = ComputeEffectivePressure(Snapshot);

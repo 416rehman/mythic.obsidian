@@ -27,6 +27,7 @@
 #include "UObject/UObjectIterator.h"
 #include "GameFramework/PlayerState.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicTagComponent.h"
 #include "TimerManager.h"
 #include "UI/Settings/MythicUserSettings.h"
 #include "UI/Nameplate/MythicNameplateLayer.h"
@@ -108,7 +109,7 @@ void UMythicHUDLayout::NativeDestruct() {
     if (const APlayerController *PC = GetOwningPlayer()) {
         if (APlayerState *PS = PC->PlayerState) {
             if (UAbilitySystemComponent *ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PS)) {
-                ASC->RegisterGameplayTagEvent(GAS_STATE_INCOMBAT, EGameplayTagEventType::NewOrRemoved).RemoveAll(this);
+                UMythicTagComponent::OnHeld(*ASC, GAS_STATE_INCOMBAT).RemoveAll(this);
             }
         }
     }
@@ -183,8 +184,8 @@ void UMythicHUDLayout::BindCombatState() {
         return;
     }
 
-    bInCombat = ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT);
-    ASC->RegisterGameplayTagEvent(GAS_STATE_INCOMBAT, EGameplayTagEventType::NewOrRemoved)
+    bInCombat = UMythicTagComponent::Has(ASC, GAS_STATE_INCOMBAT);
+    UMythicTagComponent::OnHeld(*ASC, GAS_STATE_INCOMBAT)
        .AddUObject(this, &UMythicHUDLayout::HandleCombatTagChanged);
     ApplyRules();
 }

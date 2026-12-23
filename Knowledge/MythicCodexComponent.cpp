@@ -10,6 +10,7 @@
 #include "GameFramework/PlayerState.h"
 #include "Player/MythicPlayerController.h"
 #include "UI/HUD/MythicHudNotice.h"
+#include "GAS/MythicTagComponent.h"
 
 UMythicCodexComponent::UMythicCodexComponent() {
     PrimaryComponentTick.bCanEverTick = false;
@@ -67,8 +68,7 @@ void UMythicCodexComponent::AdvanceBestiary(FGameplayTag Key, bool bKill) {
 void UMythicCodexComponent::SetMastery(const UMythicBestiaryEntry &Page, bool bFull) const {
     const auto *Provider = Cast<IAbilitySystemInterface>(GetOwner());
     if (auto *ASC = Provider ? Provider->GetAbilitySystemComponent() : nullptr) {
-        const FGameplayTag Tag = Page.MasteryTag();
-        if (Tag.IsValid()) ASC->SetLooseGameplayTagCount(Tag, bFull ? 1 : 0);
+        UMythicTagComponent::Set(*ASC, Page.MasteryTag(), bFull);
     }
 }
 

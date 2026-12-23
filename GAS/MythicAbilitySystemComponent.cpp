@@ -8,6 +8,7 @@
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
+#include "GAS/MythicTagComponent.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/Runes/MythicRuneComponent.h"
 #include "Progression/Skills/MythicSkillComponent.h"
@@ -24,6 +25,7 @@
 #include "TimerManager.h"
 #include "AbilitySystemGlobals.h"
 #include "GameplayCueManager.h"
+#include "GameplayCueSet.h"
 
 namespace {
 bool IsValidActivationGroup(const EMythicAbilityActivationGroup Group) {
@@ -152,7 +154,7 @@ bool UMythicAbilitySystemComponent::ObservesEvent(const UAbilitySystemComponent 
 }
 
 bool UMythicAbilitySystemComponent::CanAcceptAbilityInput() const {
-    if (bAbilityInputSuppressed || HasMatchingGameplayTag(GAS_INPUT_BLOCKED)) return false;
+    if (bAbilityInputSuppressed || UMythicTagComponent::Has(this, GAS_INPUT_BLOCKED)) return false;
     const auto* Controller=AbilityActorInfo.IsValid() ? Cast<AMythicPlayerController>(AbilityActorInfo->PlayerController.Get()) : nullptr;
     return !Controller || !Controller->IsGameplayAbilityInputBlocked();
 }
@@ -301,6 +303,11 @@ void UMythicAbilitySystemComponent::ClearAbilityInput() {
         if (auto* Spec=FindAbilitySpecFromHandle(Handle)) Spec->InputPressed=false;
         CancelActiveAbilityInput(Handle);
     }
+}
+
+void UMythicAbilitySystemComponent::OnTagUpdated(const FGameplayTag &Tag, bool TagExists) {
+    Super::OnTagUpdated(Tag, TagExists);
+    if (CharacterTags && IsOwnerActorAuthoritative() && !Tag.MatchesTag(UGameplayCueSet::BaseGameplayCueTag())) CharacterTags->ReadEngine(Tag);
 }
 
 void UMythicAbilitySystemComponent::OnGiveAbility(FGameplayAbilitySpec& Spec) {

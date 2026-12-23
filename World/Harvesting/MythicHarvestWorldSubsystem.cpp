@@ -6,6 +6,7 @@
 #include "GameModes/GameState/MythicGameState.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicTagComponent.h"
 #include "Replication/MythicMassViewers.h"
 #include "GameFramework/Pawn.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
@@ -2371,7 +2372,7 @@ bool UMythicHarvestWorldSubsystem::IsRespawnVisibleToLivingPlayer(
         const auto *Pawn = Viewer.Pawn.Get();
         if (!Pawn) continue;
         const auto *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Pawn);
-        if (!ASC || !ASC->HasMatchingGameplayTag(GAS_STATE_DEAD)) return true;
+        if (!UMythicTagComponent::Has(ASC, GAS_STATE_DEAD)) return true;
     }
     return false;
 }

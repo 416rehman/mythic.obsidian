@@ -27,6 +27,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "GAS/MythicTagComponent.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicPlayerController.h"
@@ -277,13 +278,14 @@ bool UMythicGA_AbilityWindow::MeetsRequirements(const UAbilitySystemComponent &S
     const auto *Avatar = CurrentPawn();
     const auto *Life = UMythicLifeComponent::FindHealthComponent(Avatar);
     if (!Life || Life->IsDead() || Life->IsDowned() || System.GetAvatarActor() != Avatar
-        || System.HasMatchingGameplayTag(GAS_INPUT_BLOCKED) || System.HasMatchingGameplayTag(GAS_DEBUFF_STUNNED)
-        || System.HasMatchingGameplayTag(GAS_DEBUFF_FROZEN)) return false;
+        || UMythicTagComponent::Has(&System, GAS_INPUT_BLOCKED) || UMythicTagComponent::Has(&System, GAS_DEBUFF_STUNNED)
+        || UMythicTagComponent::Has(&System, GAS_DEBUFF_FROZEN)) return false;
     const auto &Tags = IsActive() ? Classification : GetSkillComponent()->GetEffectiveClassification(Skill);
     if (System.AreAbilityTagsBlocked(Tags)) return false;
     FGameplayTagContainer Required, Blocked;
     ResolveActivationTags(System, Tags, Required, Blocked);
-    return System.HasAllMatchingGameplayTags(Required) && !System.HasAnyMatchingGameplayTags(Blocked);
+    const auto &States = UMythicTagComponent::Read(&System);
+    return States.HasAll(Required) && !States.HasAny(Blocked);
 }
 
 bool UMythicGA_AbilityWindow::QuoteCosts(FMythicAbilityPayment &Price, FGameplayTagContainer *Failure) const {
@@ -464,7 +466,7 @@ void UMythicGA_AbilityWindow::PublishLifecycleEvent(FGameplayTag EventTag) {
     if (ResolveRecipient(Focus, Body, Point)) {
         Event.Target = Body;
         if (Body) {
-            if (auto *TargetASC = AbilityASC(Body)) TargetASC->GetOwnedGameplayTags(Event.TargetTags);
+            if (auto *TargetASC = AbilityASC(Body)) Event.TargetTags = UMythicTagComponent::Read(TargetASC);
         } else if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle)) {
             Context->MassTarget = Focus.Id;
             FHitResult Hit;
@@ -907,7 +909,7 @@ void UMythicGA_AbilityWindow::RemoveOwnedShield(FGuid Handle) {
 bool UMythicGA_AbilityWindow::HasAbilityStatus(AActor* Target,FGameplayTag Status) const {
     if (!CheckTargetIncarnation(Target)) return false;
     const auto* Registry=AbilityStatuses(this); const auto* Definition=Registry ? Registry->FindStatus(Status) : nullptr;
-    const auto* ASC=AbilityASC(Target); return ASC && ASC->HasMatchingGameplayTag(Definition ? Definition->GrantedStateTag : Status);
+    return UMythicTagComponent::Has(AbilityASC(Target), Definition ? Definition->GrantedStateTag : Status);
 }
 int32 UMythicGA_AbilityWindow::GetAbilityConditionMask(AActor* Target) const {
     return (HasAbilityStatus(Target,AbilityParameter(TEXT("Status.Type.Burn"))) ? 1:0)
@@ -940,7 +942,7 @@ bool UMythicGA_AbilityWindow::ListenToStatus(AActor* Actor,FGameplayTag Status,F
     if (!IsWindowAuthority() || !ASC || !Tag.IsValid() || Name.IsNone()) return false;
     for (const auto &Entry : Listeners) if (Entry.bStatus && Entry.ASC == ASC && Entry.Tag == Tag && Entry.Name == Name) return false;
     const FGuid Serial=ActivationId;
-    const FDelegateHandle Handle=ASC->RegisterGameplayTagEvent(Tag,EGameplayTagEventType::NewOrRemoved).AddWeakLambda(this,[this,Name,Actor=TWeakObjectPtr<AActor>(Actor),Serial](const FGameplayTag Changed,int32 Count) {
+    const FDelegateHandle Handle=UMythicTagComponent::OnHeld(*ASC, Tag).AddWeakLambda(this,[this,Name,Actor=TWeakObjectPtr<AActor>(Actor),Serial](const FGameplayTag Changed,int32 Count) {
         if (Serial!=ActivationId || !CheckTargetIncarnation(Actor.Get())) return;
         // A raw tag observation has no incoming effect context. Use Event.ApplyStatus for offensive reactions.
         FMythicAbilitySignal Signal;
@@ -1174,7 +1176,7 @@ void UMythicGA_AbilityWindow::CleanupWindow() {
         if (auto* Loot=GetWorld()->GetSubsystem<UMythicLootManagerSubsystem>()) Loot->OnAbilityLootCredit.Remove(LootListener);
     }
     for (const auto& Listener:Listeners) if (auto* ASC=Listener.ASC.Get()) {
-        if (Listener.bStatus) ASC->RegisterGameplayTagEvent(Listener.Tag,EGameplayTagEventType::NewOrRemoved).Remove(Listener.Handle);
+        if (Listener.bStatus) UMythicTagComponent::OnHeld(*ASC, Listener.Tag).Remove(Listener.Handle);
         else if (auto* Delegate=ASC->GenericGameplayEventCallbacks.Find(Listener.Tag)) Delegate->Remove(Listener.Handle);
     }
     for (const auto& Listener:ShieldListeners) if (auto* ASC=Listener.Key.Get()) ASC->OnOwnedShieldAbsorbed.Remove(Listener.Value);

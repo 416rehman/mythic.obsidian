@@ -6,6 +6,7 @@
 #include "GAS/Effects/MythicVitalEffect.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicEffectProjection.h"
+#include "GAS/MythicTagComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -96,7 +97,7 @@ TOptional<bool> FMythicVitalSchedule::Apply(UMythicLifeComponent &Life, UMythicA
     }
 
     Deliveries.Add(Event.Effect.Handle, FDelivery{&Life, Context, SourceTags, &System, {}});
-    if (Event.Change == EEffectChange::Applied) ChangeTags(Life, System, *Grant.Definition, 1);
+    if (Event.Change == EEffectChange::Applied) ChangeTags(System, *Grant.Definition, 1);
     Drain();
     return true;
 }
@@ -264,7 +265,7 @@ bool FMythicVitalSchedule::ApplyStatus(UMythicAbilitySystemComponent &System, co
         return false;
     }
     Deliveries.Add(Handle, FDelivery{Life, {}, {}, &System, Payload, Spec.GetLevel()});
-    ChangeTags(*Life, System, *Spec.Def, bNew ? 1 : 0, &Spec);
+    ChangeTags(System, *Spec.Def, bNew ? 1 : 0, &Spec);
     PublishModifiers(Handle);
     if (!bNew && IsValid(Life) && Life->GetOwner()) {
         if (auto *Display = Life->GetOwner()->FindComponentByClass<UMythicEntityPresentationComponent>()) {
@@ -402,12 +403,9 @@ void FMythicVitalSchedule::Execute(const UE::MassAbilities::FActiveEffect &Activ
     Pulse.Deliver(System, Life, Delivery.Context, Delivery.SourceTags);
 }
 
-void FMythicVitalSchedule::ChangeTags(UMythicLifeComponent &Life, UMythicAbilitySystemComponent &System,
-        const UGameplayEffect &Effect, int32 Delta, const FGameplayEffectSpec *Spec) const {
-    const auto &Tags = Effect.GetGrantedTags();
-    Life.ChangeTimedTags(Tags, Delta, *this, Spec);
-    if (Delta > 0) System.AddLooseGameplayTags(Tags, Delta, EGameplayTagReplicationState::SimulatedTagOnly);
-    else if (Delta < 0) System.RemoveLooseGameplayTags(Tags, -Delta, EGameplayTagReplicationState::SimulatedTagOnly);
+void FMythicVitalSchedule::ChangeTags(const UMythicAbilitySystemComponent &System, const UGameplayEffect &Effect, int32 Delta,
+        const FGameplayEffectSpec *Spec) const {
+    if (auto *Tags = UMythicTagComponent::Find(&System)) Tags->ChangeStatus(Effect.GetGrantedTags(), Delta, *this, Spec);
 }
 
 void FMythicVitalSchedule::PublishModifiers(FHandle Handle) {
@@ -422,10 +420,7 @@ void FMythicVitalSchedule::PublishModifiers(FHandle Handle) {
 void FMythicVitalSchedule::Show(FHandle Handle) {
     UE::MassAbilities::FEffectPhase Phase;
     const auto &Effect = *Definitions[Effects.Read(Handle, Phase)->Spec.Definition];
-    const auto &Delivery = Deliveries.FindChecked(Handle);
-    auto *Life = Delivery.Body.Get();
-    auto *System = Delivery.Recipient.Get();
-    if (Life && System) ChangeTags(*Life, *System, Effect, 1);
+    if (const auto *System = Deliveries.FindChecked(Handle).Recipient.Get()) ChangeTags(*System, Effect, 1);
     // A tag listener can end the effect or take the player out of play.
     PublishModifiers(Handle);
 }
@@ -435,8 +430,7 @@ void FMythicVitalSchedule::Hide(const UE::MassAbilities::FActiveEffect &Active, 
     if (!System) return;
     const auto &Effect = *Definitions[Active.Spec.Definition];
     if (Active.Spec.Period.IsZero()) System->SetEffectModifiers(Active.Handle, Effect, {}, 0);
-    if (auto *Life = Delivery.Body.Get()) ChangeTags(*Life, *System, Effect, -1, Delivery.Status.Data.Get());
-    else System->RemoveLooseGameplayTags(Effect.GetGrantedTags(), 1, EGameplayTagReplicationState::SimulatedTagOnly);
+    ChangeTags(*System, Effect, -1, Delivery.Status.Data.Get());
 }
 
 void FMythicVitalSchedule::Release(const UE::MassAbilities::FActiveEffect &Active) {

@@ -11,6 +11,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicTagComponent.h"
 #include "GameFramework/Actor.h"
 #include "Settings/MythicCombatSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -29,8 +30,8 @@ void UMythicPlayerStatusViewModel::InitializeForASC(UAbilitySystemComponent *InA
     bProjectingVitals = true;
     ProjectVitals();
 
-    SetInCombat(InASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
-    SetExhausted(InASC->HasMatchingGameplayTag(GAS_STATE_EXHAUSTED));
+    SetInCombat(UMythicTagComponent::Has(InASC, GAS_STATE_INCOMBAT));
+    SetExhausted(UMythicTagComponent::Has(InASC, GAS_STATE_EXHAUSTED));
 
     if (const auto *Life = InASC->GetSet<UMythicAttributeSet_Life>()) {
         Life->OnHealthSampleChanged.AddWeakLambda(this, [this](float Before, float After) {
@@ -44,7 +45,7 @@ void UMythicPlayerStatusViewModel::InitializeForASC(UAbilitySystemComponent *InA
     const FGameplayTag StatusTags[] = {GAS_STATE_INCOMBAT, GAS_STATE_EXHAUSTED};
     for (const FGameplayTag &Tag : StatusTags) {
         if (Tag.IsValid()) {
-            InASC->RegisterGameplayTagEvent(Tag, EGameplayTagEventType::NewOrRemoved).AddUObject(this, &UMythicPlayerStatusViewModel::HandleTagChanged);
+            UMythicTagComponent::OnHeld(*InASC, Tag).AddUObject(this, &UMythicPlayerStatusViewModel::HandleTagChanged);
         }
     }
 
@@ -145,13 +146,13 @@ void UMythicPlayerStatusViewModel::BuildStatusBadges(UAbilitySystemComponent *In
         Entry.Description = Definition->Description;
         Entry.Icon = Definition->Icon;
         Entry.DisplayColor = Definition->DisplayColor;
-        Entry.bActive = Definition->GrantedStateTag.IsValid() && InASC->GetOwnedGameplayTags().HasTagExact(Definition->GrantedStateTag);
+        Entry.bActive = Definition->GrantedStateTag.IsValid() && UMythicTagComponent::Read(InASC).HasTagExact(Definition->GrantedStateTag);
         Entry.Meter = Definition->Meter;
         StatusBadges.Add(Entry);
 
         if (Definition->GrantedStateTag.IsValid()) {
             BadgeBoundTags.Add(Definition->GrantedStateTag);
-            InASC->RegisterGameplayTagEvent(Definition->GrantedStateTag, EGameplayTagEventType::AnyCountChange)
+            UMythicTagComponent::OnSources(*InASC, Definition->GrantedStateTag)
                  .AddUObject(this, &UMythicPlayerStatusViewModel::HandleBadgeTagChanged);
         }
     }
@@ -217,7 +218,7 @@ void UMythicPlayerStatusViewModel::RefreshBuildups(bool bIncludeEmpty) {
 
 void UMythicPlayerStatusViewModel::HandleBadgeTagChanged(const FGameplayTag Tag, int32 NewCount) {
     // A child such as stagger also changes the stun count. Show only the conditions actually granted.
-    const bool bActive = NewCount > 0 && ASC.IsValid() && ASC->GetOwnedGameplayTags().HasTagExact(Tag);
+    const bool bActive = NewCount > 0 && UMythicTagComponent::Read(ASC.Get()).HasTagExact(Tag);
     bool bChanged = false;
     for (FMythicStatusBadgeEntry &Entry : StatusBadges) {
         if (Entry.GrantedStateTag == Tag && Entry.bActive != bActive) {
@@ -252,11 +253,11 @@ void UMythicPlayerStatusViewModel::Unbind() {
     const FGameplayTag StatusTags[] = {GAS_STATE_INCOMBAT, GAS_STATE_EXHAUSTED};
     for (const FGameplayTag &Tag : StatusTags) {
         if (Tag.IsValid()) {
-            A->RegisterGameplayTagEvent(Tag, EGameplayTagEventType::NewOrRemoved).RemoveAll(this);
+            UMythicTagComponent::OnHeld(*A, Tag).RemoveAll(this);
         }
     }
     for (const FGameplayTag &Tag : BadgeBoundTags) {
-        A->RegisterGameplayTagEvent(Tag, EGameplayTagEventType::AnyCountChange).RemoveAll(this);
+        UMythicTagComponent::OnSources(*A, Tag).RemoveAll(this);
     }
     if (const auto *Defense = A->GetSet<UMythicAttributeSet_Defense>()) Defense->OnBuildupChanged.RemoveAll(this);
     BadgeBoundTags.Reset();

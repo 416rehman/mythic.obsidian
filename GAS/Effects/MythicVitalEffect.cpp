@@ -6,6 +6,7 @@
 #include "GAS/MythicEffectProjection.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
+#include "GAS/MythicTagComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 TOptional<FMythicVitalEffect> FMythicVitalEffect::Bind(const UGameplayEffect &Effect, float Level,
@@ -82,7 +83,7 @@ bool FMythicVitalEffect::Deliver(UMythicAbilitySystemComponent *System, UMythicL
     FGameplayEventData Event;
     if (bHeal || !Definition->GameplayCues.IsEmpty()) {
         Event.InstigatorTags = SourceTags;
-        Event.TargetTags = System->GetOwnedGameplayTags();
+        Event.TargetTags = UMythicTagComponent::Read(System);
     }
     if (bHeal) {
         Event.ContextHandle = Context;

@@ -11,6 +11,7 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicTagComponent.h"
 #include "MassAbilityStatSnapshot.h"
 #include "World/Survival/MythicSurvivalComponent.h"
 #include "Settings/MythicValuesSettings.h"
@@ -37,7 +38,7 @@ bool UMythicAbilitySystemComponent::RefreshSurvivalStates(TOptional<uint8> Previ
     const auto *Set = GetSet<UMythicAttributeSet_Survival>();
     if (!Owner || !Set || !IsOwnerActorAuthoritative() || bChangingSurvival) return false;
     const auto &Values = UMythicValuesSettings::Get();
-    if (!FMythicSurvivalCore::IsSurvivalActive(Values.bSurvivalNeedsEnabled, true, HasMatchingGameplayTag(GAS_STATE_DEAD))) {
+    if (!FMythicSurvivalCore::IsSurvivalActive(Values.bSurvivalNeedsEnabled, true, UMythicTagComponent::Has(this, GAS_STATE_DEAD))) {
         ClearSurvivalStates();
         return true;
     }

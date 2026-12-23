@@ -43,6 +43,7 @@
 #include "Player/MythicPlayerState.h"
 #include "Settings/MythicValuesSettings.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/MythicTagComponent.h"
 #include "Knowledge/MythicTags_Knowledge.h"
 #include "World/Survival/SurvivalCore.h"
 
@@ -448,14 +449,14 @@ public:
             ASC = ResolvedASC ? ResolvedASC : UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Instigator);
             if (Source && Source->HitBases && ASC && Source->GetInstigatorAbilitySystemComponent() == ASC) {
                 Hit = Source;
-                Scratch = ASC->GetOwnedGameplayTags();
+                Scratch = UMythicTagComponent::Read(ASC);
                 Scratch.AppendTags(Source->ActionFacets);
             }
         }
         if (Snapshot || Hit) {
             if (const auto *Trace = Context.GetHitResult()) {
                 if (const auto *Target = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Trace->GetActor())) {
-                    TargetTags = &Target->GetOwnedGameplayTags();
+                    TargetTags = &UMythicTagComponent::Read(Target);
                 }
             }
         }
@@ -531,9 +532,7 @@ float CombineControlMagnitudes(const UAbilitySystemComponent *ASC, const FGamepl
     }
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     FMythicControlMagnitudes Magnitudes{bBonus, Settings->MaxControlReduction, Settings->MinControlMultiplier};
-    if (const auto *Life = UMythicLifeComponent::FindHealthComponent(ASC->GetAvatarActor())) {
-        Life->ReadTimedControl(StateTag, Magnitudes);
-    }
+    if (const auto *Tags = UMythicTagComponent::Find(ASC)) Tags->ReadControl(StateTag, Magnitudes);
     for (const FActiveGameplayEffect &Effect : &ASC->GetActiveGameplayEffects()) {
         const FGameplayEffectSpec &Spec = Effect.Spec;
         // GAS owning-tag queries include both asset and granted tags, including runtime additions.
@@ -932,7 +931,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     const bool bRefreshedExposureLevel = bExposure && PreviousSpec && EffectCDO->GetStackLimitCount() > 0
         && PreviousSpec->GetStackCount() >= EffectCDO->GetStackLimitCount() && PreviousSpec->GetLevel() != ExposureLevel;
     if (MassSource) {
-        const auto &Tags = TargetASC->GetOwnedGameplayTags();
+        const auto &Tags = UMythicTagComponent::Read(TargetASC);
         const auto Read = [&](const FGameplayAttribute &Key) { return MassSource->Read(Key, Tags); };
         const FMythicStrikeStats Stats{MassSource->Tags, Read};
         if (!ComposeMagnitudes(*Spec.Data, PreviousSpec, SourceContext, DurationOverride, nullptr, &Stats)) return false;
@@ -985,7 +984,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         if (const auto* Previous=Defense->CcHardTrackStates.Find(Definition->StatusType)) PreviousControl=*Previous;
         if (!Defense->TryAdmitHardCrowdControl(Definition->StatusType)) return false;
     }
-    const auto *SelectedReaction = Definition->SelectReaction(TargetASC->GetOwnedGameplayTags());
+    const auto *SelectedReaction = Definition->SelectReaction(UMythicTagComponent::Read(TargetASC));
     auto *Recipient = TargetASC->GetAvatarActor();
     const auto NotifyTarget = [&] {
         if (SelectedReaction && SelectedReaction->bConsumeExistingStatus) {

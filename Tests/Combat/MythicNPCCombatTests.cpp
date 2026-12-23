@@ -97,6 +97,7 @@
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicStatComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicCombatSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -1390,9 +1391,9 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
             Slowed.Handle.IsValid() && Slowed.Spec.Data->GetStackCount() == 2 && OneSlow < Speed && BothSlow < OneSlow)
         || !Store->RemoveStatus(*ASC, Slowed.Handle) || !CheckSpeed()
         || !Test.TestEqual(TEXT("Cleansing one attacker preserves the first Slow"), Movement->MaxWalkSpeed, OneSlow)) return false;
-    UMythicLifeComponent::SetReplicatedStateTag(ASC, GAS_STATE_DOWNED, true);
+    UMythicTagComponent::Set(*ASC, GAS_STATE_DOWNED, true);
     Statuses->RemoveGrantedStatuses(*ASC, Slow->GrantedStateTag);
-    UMythicLifeComponent::SetReplicatedStateTag(ASC, GAS_STATE_DOWNED, false);
+    UMythicTagComponent::Set(*ASC, GAS_STATE_DOWNED, false);
     if (!CheckSpeed() || !Test.TestEqual(TEXT("A Slow that ends while the player is down does not outlast it"), Movement->MaxWalkSpeed, Speed)) return false;
 
     if (!ApplyStatus(*Weaken, Bandit.Id, 5)) return false;

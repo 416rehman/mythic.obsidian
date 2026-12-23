@@ -6,6 +6,7 @@
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "System/MythicAssetManager.h"
+#include "GAS/MythicTagComponent.h"
 
 void UConversionSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
@@ -124,10 +125,7 @@ UConversionRecipe *UConversionSubsystem::FindMatchingRecipe(const FGameplayTagCo
                                                             const TArray<UMythicItemInstance *> &Inputs,
                                                             const UAbilitySystemComponent *InstigatorASC,
                                                             const TArray<UConversionRecipe *> *RestrictTo) const {
-    FGameplayTagContainer InstigatorTags;
-    if (InstigatorASC) {
-        InstigatorASC->GetOwnedGameplayTags(InstigatorTags);
-    }
+    const auto &InstigatorTags = UMythicTagComponent::Read(InstigatorASC);
 
     UConversionRecipe *Best = nullptr;
 

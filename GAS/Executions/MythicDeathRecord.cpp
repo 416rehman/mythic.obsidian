@@ -52,6 +52,7 @@
 #include "Knowledge/MythicCodexTypes.h"
 #include "Knowledge/MythicCodexComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTagComponent.h"
 #include "World/LivingWorld/Pressure/MythicRegionalPressureSubsystem.h"
 #include "World/LivingWorld/EmergentQuests/MythicApexHuntRules.h"
 #include "World/LivingWorld/Threats/MythicPublicThreatSubsystem.h"
@@ -321,8 +322,7 @@ void FMythicDeathRecord::Resolve(UMythicLifeComponent &Life, AActor *Killer) {
     Death.KillContext.OverkillFraction = Life.LethalOverkillFraction;
     Death.KillContext.HitsTaken = Life.GetStrikeCount();
     Death.FindVictim(Life, *Owner, World->GetSubsystem<UMythicLivingWorldSubsystem>());
-    FGameplayTagContainer Tags;
-    Life.AbilitySystemComponent->GetOwnedGameplayTags(Tags);
+    const FGameplayTagContainer Tags = UMythicTagComponent::Read(Life.AbilitySystemComponent);
     Death.Settle(World, {&Life, Owner, Npc, nullptr, Tags, Life.LootDrop, Life.LethalBodyImpact, Life.LethalSource,
         Life.XPReward, Life.SharedKillCreditRange, Npc ? Npc->GetCombatLevel() : 1}, Killer);
 }

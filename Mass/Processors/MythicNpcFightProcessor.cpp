@@ -10,6 +10,7 @@
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicMassCombat.h"
+#include "GAS/MythicTagComponent.h"
 #include "GameFramework/Pawn.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Processors/MythicNpcPathProcessor.h"
@@ -598,7 +599,7 @@ struct FMythicNpcArrivalQuery::FSurvey {
         Nearby.Reset(Tuning.Utility.PackSupportRadius, *Player.GetWorld());
         if (const auto* ASC = Cast<UMythicAbilitySystemComponent>(Player.GetAbilitySystemComponent())) {
             FMythicEncounterVitals Vitals;
-            Arrival.bShowsFire = ASC->HasAnyMatchingGameplayTags(UMythicDecisionSettings::Get().FireSignals);
+            Arrival.bShowsFire = UMythicTagComponent::Read(ASC).HasAny(UMythicDecisionSettings::Get().FireSignals);
             Vitals.EffectivePressure = ASC->GetCachedEffectivePressure(&Player, &Player);
             Arrival.Strength = MythicEncounter::MakeCondition(Vitals, Tuning.Utility.CapabilityExponent, Tuning).Strength;
         }

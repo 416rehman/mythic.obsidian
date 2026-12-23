@@ -25,12 +25,14 @@
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/MythicTagComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/GameStateBase.h"
 #include "Player/MythicPlayerController.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Engine/GameInstance.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
@@ -389,6 +391,11 @@ FMythicAbilityDamageResult UMythicAttributeSet_Life::ReportMassHit(UAbilitySyste
         Kill.Source = Avatar;
         Kill.VictimId = Contact.Target.Id;
         Kill.Location = Receipt.Location;
+        {
+            // Kill listeners can change factions, so stop reading them before the kill is announced.
+            const UMythicFactionDatabase::FReadScope Factions(*Avatar->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()->GetFactionDatabase());
+            if (const auto *Faction = Factions.Find(Receipt.Faction)) Kill.NpcFaction = Faction->FactionTag;
+        }
         Kill.NpcRole = Receipt.Role;
         Kill.bHostile = Receipt.bHostile;
         DispatchHit(Source, &Kill, [&]() -> FGameplayEventData * {
@@ -738,8 +745,8 @@ void UMythicAttributeSet_Life::ResetForRespawn() {
     if (UAbilitySystemComponent *ASC = GetOwningAbilitySystemComponent()) {
         if (ASC->IsOwnerActorAuthoritative()) {
             if (auto *Body = HealthBody.Get()) Body->EditStrain() = {};
-            UMythicLifeComponent::SetReplicatedStateTag(ASC, GAS_STATE_DYING, false);
-            UMythicLifeComponent::SetReplicatedStateTag(ASC, GAS_STATE_DEAD, false);
+            UMythicTagComponent::Set(*ASC, GAS_STATE_DYING, false);
+            UMythicTagComponent::Set(*ASC, GAS_STATE_DEAD, false);
 
             if (const UMythicAttributeSet_Defense *DefenseConst = ASC->GetSet<UMythicAttributeSet_Defense>()) {
                 const_cast<UMythicAttributeSet_Defense *>(DefenseConst)->ResetCcAndBuildupState();
@@ -768,12 +775,12 @@ void UMythicAttributeSet_Life::RefreshOutOfHealthLatch() {
 
 bool UMythicAttributeSet_Life::ConsumeDeathHandled() {
     UAbilitySystemComponent *ASC = GetOwningAbilitySystemComponent();
-    if (!ASC || !ASC->IsOwnerActorAuthoritative() || !ASC->HasMatchingGameplayTag(GAS_PIPELINE_DEATH_HANDLED)) {
+    if (!ASC || !ASC->IsOwnerActorAuthoritative() || !UMythicTagComponent::Has(ASC, GAS_PIPELINE_DEATH_HANDLED)) {
         return false;
     }
     SetHealth(FMath::Max(GetHealth(), 1.0f));
     RefreshOutOfHealthLatch();
-    UMythicLifeComponent::SetReplicatedStateTag(ASC, GAS_PIPELINE_DEATH_HANDLED, false);
+    UMythicTagComponent::Set(*ASC, GAS_PIPELINE_DEATH_HANDLED, false);
     return true;
 }
 

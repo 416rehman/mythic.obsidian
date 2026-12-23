@@ -35,6 +35,7 @@
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "UI/HUD/MythicHudNotice.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "GAS/MythicTagComponent.h"
 
 TRACE_DECLARE_INT_COUNTER(MythicArmorWearVisited, TEXT("Mythic/Combat/ArmorWearVisited"));
 TRACE_DECLARE_INT_COUNTER(MythicArmorBreakBatches, TEXT("Mythic/Combat/ArmorBreakBatches"));
@@ -304,10 +305,7 @@ bool UMythicInventoryComponent::CanSlotAcceptItem(
     if (bFromPlayer && Slot.AppliesEquipmentEffects()) {
         if (const UItemDefinition *Def = ItemInstance->GetItemDefinition()) {
             if (Def->RequiredEquipTag.IsValid()) {
-                FGameplayTagContainer OwnerTags;
-                if (UAbilitySystemComponent *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(GetOwner())) {
-                    ASC->GetOwnedGameplayTags(OwnerTags);
-                }
+                const auto &OwnerTags = UMythicTagComponent::Read(UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(GetOwner()));
                 if (!MeetsEquipRequirement(Def->RequiredEquipTag, OwnerTags)) {
                     return false;
                 }

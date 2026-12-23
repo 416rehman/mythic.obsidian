@@ -6,6 +6,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicDecisionSettings.h"
 #include "World/LivingWorld/Factions/MythicKindRelations.h"
@@ -40,7 +41,7 @@ FMythicEncounterCondition MythicEncounter::ReadCondition(const AActor &Actor, co
     FMythicEncounterVitals Vitals;
     Vitals.HealthFraction = Life->GetHealthNormalized();
     Vitals.StaminaFraction = Stamina.Maximum > 0.f ? Stamina.Read(UMythicClockSubsystem::Now(*Actor.GetWorld())) / Stamina.Maximum : 1.f;
-    Vitals.bShowsFire = ASC && ASC->HasAnyMatchingGameplayTags(UMythicDecisionSettings::Get().FireSignals);
+    Vitals.bShowsFire = UMythicTagComponent::Read(ASC).HasAny(UMythicDecisionSettings::Get().FireSignals);
     Vitals.Strain = LivingWorld ? LivingWorld->ReadRecentEncounterStrain(Actor) : 0.f;
     if (const UMythicAbilitySystemComponent *MythicASC = Cast<UMythicAbilitySystemComponent>(ASC)) {
         Vitals.EffectivePressure = MythicASC->GetCachedEffectivePressure(&Actor, &Actor);

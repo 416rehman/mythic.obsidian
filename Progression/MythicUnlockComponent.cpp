@@ -21,6 +21,7 @@
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/PlayerController.h"
 #include "Net/UnrealNetwork.h"
+#include "GAS/MythicTagComponent.h"
 
 namespace {
     FGameplayTag RuleKey(const UMythicUnlockRule &Rule) {
@@ -267,9 +268,7 @@ void UMythicUnlockComponent::EnsureSchematicTagOnASC(const FGameplayTag &Schemat
     }
     const IInventoryProviderInterface *Provider = Cast<IInventoryProviderInterface>(GetOwner());
     UAbilitySystemComponent *ASC = Provider ? Provider->GetSchematicsASC() : nullptr;
-    if (ASC && !ASC->HasMatchingGameplayTag(SchematicTag)) {
-        ASC->AddLooseGameplayTag(SchematicTag, 1, EGameplayTagReplicationState::CountToOwner);
-    }
+    if (ASC) UMythicTagComponent::Set(*ASC, SchematicTag, true);
 }
 
 bool UMythicUnlockComponent::ServerLearnRecipe(FGameplayTag SchematicTag) {

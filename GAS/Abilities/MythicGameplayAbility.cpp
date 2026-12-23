@@ -44,6 +44,7 @@
 #include "GenericTeamAgentInterface.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "GAS/Combat/MythicCombatDispatchTrace.h"
+#include "GAS/MythicTagComponent.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicGameplayAbility)
 
@@ -371,10 +372,10 @@ void UMythicGameplayAbility::SetCategoryBlock(bool bBlocked) {
         return;
     }
     if (bBlocked) {
-        ASC->AddLooseGameplayTag(CooldownCategoryTag, 1, EGameplayTagReplicationState::CountToOwner);
+        UMythicTagComponent::Add(*ASC, FGameplayTagContainer(CooldownCategoryTag));
     }
     else {
-        ASC->RemoveLooseGameplayTag(CooldownCategoryTag, 1, EGameplayTagReplicationState::CountToOwner);
+        UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(CooldownCategoryTag));
     }
 }
 
@@ -538,10 +539,7 @@ bool UMythicGameplayAbility::DoesAbilitySatisfyTagRequirements(const UAbilitySys
     ResolveActivationTags(MythicASC ? MythicASC->AbilityTagRelationshipMapping.Get() : nullptr, AllRequiredTags, AllBlockedTags);
 
     if (AllBlockedTags.Num() || AllRequiredTags.Num()) {
-        static FGameplayTagContainer AbilitySystemComponentTags;
-
-        AbilitySystemComponentTags.Reset();
-        AbilitySystemComponent.GetOwnedGameplayTags(AbilitySystemComponentTags);
+        const auto &AbilitySystemComponentTags = UMythicTagComponent::Read(&AbilitySystemComponent);
 
         if (AbilitySystemComponentTags.HasAny(AllBlockedTags)) {
             if (OptionalRelevantTags && AbilitySystemComponentTags.HasTag(GAS_STATE_DEAD)) {

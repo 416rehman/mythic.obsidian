@@ -16,7 +16,6 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
-#include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicHealthBands.h"
@@ -51,6 +50,7 @@
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicStatComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
@@ -217,7 +217,6 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
     }
     if (!Owner->HasAuthority()) {
         NotifyHealth({}, {});
-        OnRep_TimedTags();
         OnRep_Meters();
     }
     RefreshHealthBands();
@@ -234,7 +233,6 @@ void UMythicLifeComponent::CancelVitalEffects(bool bIncludeStatuses) {
 
 void UMythicLifeComponent::UninitializeFromAbilitySystem() {
     CancelVitalEffects();
-    if (!AppliedTimedTags.IsEmpty()) SyncTimedTags({});
     if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StopVitalRates(*this);
     ClearGameplayTags();
 
@@ -350,10 +348,10 @@ void UMythicLifeComponent::RestoreLifeState(const FMythicEntityLifeState &InStat
     }
     UMythicClockSubsystem::CancelHandle(GetWorld(), CombatTagDeadlineHandle);
     if (AbilitySystemComponent && AbilitySystemComponent->IsOwnerActorAuthoritative()) {
-        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DOWNED, LifeState.IsDowned());
-        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DEAD, LifeState.IsDead());
+        UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DOWNED, LifeState.IsDowned());
+        UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DEAD, LifeState.IsDead());
         if (LifeState.InCombatUntil > WorldTime) {
-            SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_INCOMBAT, true);
+            UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_INCOMBAT, true);
             if (UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr) {
                 CombatTagDeadlineHandle = Clock->ScheduleAt(
                     LifeState.InCombatUntil,
@@ -370,6 +368,7 @@ void UMythicLifeComponent::SyncLifeState() {
     if (!World || !Owner || !Owner->HasAuthority()) {
         return;
     }
+    LifePhase = LifeState.Phase;
     const FMythicEntityId EntityId = GetEntityId();
     if (!EntityId.IsValid()) {
         return;
@@ -378,6 +377,10 @@ void UMythicLifeComponent::SyncLifeState() {
         Actions->GetCombatLifeStates().Upsert(EntityId, LifeState, GetMassEntity(), this, AbilitySystemComponent.Get(), Owner);
         Actions->GetCombatLifeStates().SyncToMassFragment(*World, EntityId);
     }
+}
+
+void UMythicLifeComponent::OnRep_LifePhase() {
+    LifeState.Phase = LifePhase;
 }
 
 AActor *UMythicLifeComponent::ResolveDownedKiller() const {
@@ -404,7 +407,7 @@ void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
     DownedKillerActor = Killer;
     CancelReviveChannel();
 
-    SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DOWNED, true);
+    UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DOWNED, true);
     if (auto *State = Cast<AMythicPlayerState>(AbilitySystemComponent->GetOwner())) State->GetSkillComponent()->CancelWindows();
     AbilitySystemComponent->CancelAllAbilities();
 
@@ -465,7 +468,7 @@ void UMythicLifeComponent::FinishDownedDeath() {
     AActor *Killer = ResolveDownedKiller();
     UMythicClockSubsystem::CancelHandle(GetWorld(), BleedOutDeadlineHandle);
     LifeState.BleedOutAt = 0.0;
-    if (AbilitySystemComponent) SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DOWNED, false);
+    if (AbilitySystemComponent) UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DOWNED, false);
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
     MythicCombatQA::RecordLife(AbilitySystemComponent.Get(), TEXT("bleedout"), Killer);
 #endif
@@ -484,7 +487,7 @@ void UMythicLifeComponent::LeaveDownedState() {
     LifeState.BleedOutAt = 0.0;
     DownedKillerActor = nullptr;
     if (AbilitySystemComponent) {
-        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DOWNED, false);
+        UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DOWNED, false);
     }
 
     if (UCharacterMovementComponent *Move = GetOwner() ? GetOwner()->FindComponentByClass<UCharacterMovementComponent>() : nullptr) {
@@ -581,7 +584,7 @@ bool UMythicLifeComponent::ShouldInterruptReviveOnDamage(float ReviverHealthNow,
 }
 
 bool UMythicLifeComponent::IsDead() const {
-    return LifeState.IsDead() || (AbilitySystemComponent && AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DEAD));
+    return LifeState.IsDead() || UMythicTagComponent::Has(AbilitySystemComponent, GAS_STATE_DEAD);
 }
 
 float UMythicLifeComponent::GetReviveProgress01() const {
@@ -689,21 +692,15 @@ void UMythicLifeComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> 
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME(UMythicLifeComponent, ReviveProgressSeconds);
     DOREPLIFETIME(UMythicLifeComponent, HealthSample);
+    DOREPLIFETIME(UMythicLifeComponent, LifePhase);
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Stamina, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Shield, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Meters, COND_OwnerOnly);
-    DOREPLIFETIME_CONDITION(UMythicLifeComponent, TimedTags, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Survival, COND_OwnerOnly);
 }
 
 bool UMythicLifeComponent::IsEligibleForSharedKillCredit(bool bIsKiller, float DistSqToVictim, float RangeSq) {
     return FMythicLifeRules::IsEligibleForSharedKillCredit(bIsKiller, DistSqToVictim, RangeSq);
-}
-
-void UMythicLifeComponent::SetReplicatedStateTag(UAbilitySystemComponent *ASC, const FGameplayTag &Tag, bool bActive) {
-    if (ASC && Tag.IsValid()) {
-        ASC->SetLooseGameplayTagCount(Tag, bActive ? 1 : 0, EGameplayTagReplicationState::CountToOwner);
-    }
 }
 
 bool UMythicLifeComponent::IsKillCreditedToOther(const AActor *Victim, const AActor *Killer, const APawn *KillerPawn) {
@@ -727,8 +724,8 @@ void UMythicLifeComponent::CommitDeathState(AActor *Owner) {
     CancelVitalEffects();
     UMythicClockSubsystem::CancelHandle(GetWorld(), BleedOutDeadlineHandle);
     UMythicClockSubsystem::CancelHandle(GetWorld(), MovementSampleDeadlineHandle);
-    SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DYING, true);
-    SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DEAD, true);
+    UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DYING, true);
+    UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DEAD, true);
     if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StopVitalRates(*this);
     if (auto *State = Cast<AMythicPlayerState>(AbilitySystemComponent->GetOwner())) State->GetSkillComponent()->CancelWindows();
     AbilitySystemComponent->CancelAllAbilities();
@@ -787,9 +784,9 @@ void UMythicLifeComponent::RestoreAfterDeath() {
     LifeState.BleedOutAt = 0.0;
     DownedKillerActor = nullptr;
     if (AbilitySystemComponent && AbilitySystemComponent->IsOwnerActorAuthoritative()) {
-        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DYING, false);
-        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DEAD, false);
-        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DOWNED, false);
+        UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DYING, false);
+        UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DEAD, false);
+        UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DOWNED, false);
     }
     if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StartVitalRates(*this);
     if (AActor *Owner = GetOwner()) {
@@ -939,8 +936,8 @@ void UMythicLifeComponent::BindMovementTags(bool bBind) {
     const FGameplayTag Tags[] = {GAS_STATE_DEAD, GAS_STATE_DOWNED, GAS_DEBUFF_STUNNED, GAS_DEBUFF_FROZEN, GAS_DEBUFF_SLOWED,
         GAS_BUFF_HASTE, GAS_STATE_SPRINTING, GAS_STATE_EXHAUSTED};
     for (const auto Tag : Tags) {
-        const auto Change = Tag == GAS_DEBUFF_SLOWED ? EGameplayTagEventType::AnyCountChange : EGameplayTagEventType::NewOrRemoved;
-        auto &Event = AbilitySystemComponent->RegisterGameplayTagEvent(Tag, Change);
+        auto &Event = Tag == GAS_DEBUFF_SLOWED ? UMythicTagComponent::OnSources(*AbilitySystemComponent, Tag)
+            : UMythicTagComponent::OnHeld(*AbilitySystemComponent, Tag);
         if (bBind) Event.AddUObject(this, &ThisClass::HandleCrowdControlTagChanged);
         else Event.RemoveAll(this);
     }
@@ -972,13 +969,14 @@ float UMythicLifeComponent::MovementScale(float Multiplier, float Slow, bool bHa
 }
 
 void UMythicLifeComponent::ReevaluateCrowdControl() {
-    if (!AbilitySystemComponent) return;
     const auto *Owner = GetOwner();
-    auto *Move = Owner ? Owner->FindComponentByClass<UCharacterMovementComponent>() : nullptr;
-    const bool bCannotAct = AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DEAD)
-        || AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DOWNED)
-        || AbilitySystemComponent->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED)
-        || AbilitySystemComponent->HasMatchingGameplayTag(GAS_DEBUFF_FROZEN);
+    // The server sends how other players' characters move.
+    if (!AbilitySystemComponent || !Owner || Owner->GetLocalRole() == ROLE_SimulatedProxy) return;
+    auto *Move = Owner->FindComponentByClass<UCharacterMovementComponent>();
+    const bool bCannotAct = UMythicTagComponent::Has(AbilitySystemComponent, GAS_STATE_DEAD)
+        || UMythicTagComponent::Has(AbilitySystemComponent, GAS_STATE_DOWNED)
+        || UMythicTagComponent::Has(AbilitySystemComponent, GAS_DEBUFF_STUNNED)
+        || UMythicTagComponent::Has(AbilitySystemComponent, GAS_DEBUFF_FROZEN);
     if (bCannotAct) {
         if (Move && Move->MovementMode != MOVE_None) {
             Move->StopMovementImmediately();
@@ -988,12 +986,11 @@ void UMythicLifeComponent::ReevaluateCrowdControl() {
         return;
     }
     if (Move && Move->MovementMode == MOVE_None) Move->SetMovementMode(MOVE_Walking);
-    const bool bHasted = AbilitySystemComponent->HasMatchingGameplayTag(GAS_BUFF_HASTE);
-    const float Slow = AbilitySystemComponent->HasMatchingGameplayTag(GAS_DEBUFF_SLOWED)
+    const bool bHasted = UMythicTagComponent::Has(AbilitySystemComponent, GAS_BUFF_HASTE);
+    const float Slow = UMythicTagComponent::Has(AbilitySystemComponent, GAS_DEBUFF_SLOWED)
         ? UMythicStatusRegistry::GetControlReductionMultiplier(AbilitySystemComponent, GAS_DEBUFF_SLOWED, 1.f - SlowMultiplier) : 1.f;
-    const FGameplayTag SprintTag = GAS_STATE_SPRINTING;
-    const bool bSprinting = SprintTag.IsValid() && AbilitySystemComponent->HasMatchingGameplayTag(SprintTag)
-        && !AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_EXHAUSTED);
+    const bool bSprinting = UMythicTagComponent::Has(AbilitySystemComponent, GAS_STATE_SPRINTING)
+        && !UMythicTagComponent::Has(AbilitySystemComponent, GAS_STATE_EXHAUSTED);
 
     const float SpeedMultiplier = UMythicStatComponent::Read(AbilitySystemComponent,
         UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute(), 1.f);
@@ -1003,7 +1000,7 @@ void UMythicLifeComponent::ReevaluateCrowdControl() {
 }
 
 void UMythicLifeComponent::SetSprintExhausted(bool bExhausted) {
-    SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_EXHAUSTED, bExhausted);
+    UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_EXHAUSTED, bExhausted);
     ReevaluateCrowdControl();
     if (const auto *Pawn = Cast<APawn>(GetOwner())) {
         if (auto *PC = Cast<AMythicPlayerController>(Pawn->GetController())) PC->ClientNotifyExhausted(bExhausted);
@@ -1148,83 +1145,6 @@ const FMythicStatusMeters &UMythicLifeComponent::GetStatusMeters() const {
     return Meters;
 }
 
-void UMythicLifeComponent::ReadTimedControl(FGameplayTag StateTag, FMythicControlMagnitudes &Out) const {
-    for (const auto &Entry : TimedTags) {
-        if (Entry.Tag.MatchesTag(StateTag)) Out.AddFactor(Out.bBonus ? Entry.Bonus : Entry.Reduction);
-    }
-}
-
-void UMythicLifeComponent::ChangeTimedTags(const FGameplayTagContainer &Tags, int32 Delta,
-        const FMythicVitalSchedule &Schedule, const FGameplayEffectSpec *Spec) {
-    const auto *Amount = Spec ? Spec->SetByCallerTagMagnitudes.Find(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE) : nullptr;
-    for (const auto Tag : Tags) {
-        int32 Index = TimedTags.IndexOfByKey(Tag);
-        if (Index == INDEX_NONE) {
-            check(Delta > 0);
-            Index = TimedTags.Add({Tag});
-        }
-        auto &Entry = TimedTags[Index];
-        Entry.Sources += Delta;
-        if (!Entry.Sources) {
-            TimedTags.RemoveAtSwap(Index, 1, EAllowShrinking::No);
-            continue;
-        }
-        if (!Amount && Entry.Reduction < 0.f) continue;
-        const auto &Settings = *GetDefault<UMythicCombatSettings>();
-        FMythicControlMagnitudes Reduction{false, Settings.MaxControlReduction, Settings.MinControlMultiplier};
-        FMythicControlMagnitudes Bonus{true, Settings.MaxControlReduction, Settings.MinControlMultiplier};
-        if (Delta > 0) {
-            Reduction.AddFactor(Entry.Reduction);
-            Bonus.AddFactor(Entry.Bonus);
-            if (Amount) {
-                Reduction.Add(*Amount);
-                Bonus.Add(*Amount);
-            }
-        } else if (AbilitySystemComponent) {
-            // A zero factor cannot be divided out. Fold the remaining groups in application order.
-            Schedule.VisitStatuses(*AbilitySystemComponent, [&](const FMythicTimedStatus &Group) {
-                const auto &Active = *Group.Spec.Data;
-                if (Group.bInhibited || !Active.Def->GetGrantedTags().HasTagExact(Tag)) return;
-                const float Strength = Active.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, false, -1.f);
-                Reduction.Add(Strength);
-                Bonus.Add(Strength);
-            });
-        }
-        Entry.Reduction = Reduction.bAuthored ? Reduction.Combined : -1.f;
-        Entry.Bonus = Bonus.bAuthored ? Bonus.Combined : -1.f;
-    }
-    if (!Delta && Tags.HasTag(GAS_DEBUFF_SLOWED)) ReevaluateCrowdControl();
-}
-
-void UMythicLifeComponent::OnRep_TimedTags() {
-    SyncTimedTags(TimedTags);
-}
-
-void UMythicLifeComponent::SyncTimedTags(TConstArrayView<FMythicTimedTag> Desired) {
-    auto *System = AbilitySystemComponent.Get();
-    if (!System) return;
-    for (int32 I = AppliedTimedTags.Num() - 1; I >= 0; --I) {
-        const auto Previous = AppliedTimedTags[I];
-        const auto *New = Desired.FindByKey(Previous.Tag);
-        const int32 Remaining = New ? New->Sources : 0;
-        if (Remaining >= Previous.Sources) continue;
-        if (Remaining) AppliedTimedTags[I].Sources = Remaining;
-        else AppliedTimedTags.RemoveAtSwap(I, 1, EAllowShrinking::No);
-        System->RemoveLooseGameplayTag(Previous.Tag, Previous.Sources - Remaining);
-        if (AbilitySystemComponent != System) return;
-    }
-    for (const auto &Entry : Desired) {
-        auto *Applied = AppliedTimedTags.FindByKey(Entry.Tag);
-        const int32 Added = Entry.Sources - (Applied ? Applied->Sources : 0);
-        const bool bRefresh = Applied && !Added && Applied->Reduction != Entry.Reduction && Entry.Tag.MatchesTag(GAS_DEBUFF_SLOWED);
-        if (Applied) *Applied = Entry;
-        else AppliedTimedTags.Add(Entry);
-        if (Added > 0) System->AddLooseGameplayTag(Entry.Tag, Added);
-        else if (bRefresh) ReevaluateCrowdControl();
-        if (AbilitySystemComponent != System) return;
-    }
-}
-
 void UMythicLifeComponent::PublishMeters(const FMythicStatusMeters &Sample) {
     if (auto *Values = FindPlayerValues()) Values->Meters = Sample;
     Meters = Sample;
@@ -1275,7 +1195,7 @@ bool UMythicLifeComponent::TrySpendHealth(float Fraction, const UObject *Ability
     Context->ResolvedDamage.Attempted = Cost;
     Event.Instigator = Event.ContextHandle.GetOriginalInstigator();
     Event.Target = GetOwner();
-    Event.InstigatorTags = Event.TargetTags = System->GetOwnedGameplayTags();
+    Event.InstigatorTags = Event.TargetTags = UMythicTagComponent::Read(System);
     UMythicAttributeSet_Life::AppendHitTags(Event.ContextHandle, Event.InstigatorTags);
 
     SkillPayment->PaidFrom = Before;
@@ -1404,11 +1324,11 @@ bool UMythicLifeComponent::AdjustStamina(float Delta) {
 
 void UMythicLifeComponent::ClearGameplayTags() const {
     if (AbilitySystemComponent && AbilitySystemComponent->IsOwnerActorAuthoritative()) {
-        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DYING, false);
-        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DEAD, false);
-        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_EXHAUSTED, false);
-        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_INCOMBAT, false);
-        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_MOVING, false);
+        UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DYING, false);
+        UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DEAD, false);
+        UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_EXHAUSTED, false);
+        UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_INCOMBAT, false);
+        UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_MOVING, false);
     }
 }
 
@@ -1535,7 +1455,7 @@ void UMythicLifeComponent::SampleMovement(const FVector &Location, const FVector
     const float Threshold = FMath::Max(0.0f, Settings->MovingSpeedThresholdCmPerSec);
     const bool bTravelling = Velocity.SizeSquared2D() > FMath::Square(Threshold);
     if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) {
-        ASC->SetSprintMovement(bTravelling && ASC->HasMatchingGameplayTag(GAS_STATE_SPRINTING));
+        ASC->SetSprintMovement(bTravelling && UMythicTagComponent::Has(ASC, GAS_STATE_SPRINTING));
     }
     if (bTravelling) {
         const float Step = static_cast<float>(Delta.Size());
@@ -1545,7 +1465,7 @@ void UMythicLifeComponent::SampleMovement(const FVector &Location, const FVector
         DistanceSinceStill += Step;
         if (!bMovingTagActive) {
             bMovingTagActive = true;
-            SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_MOVING, true);
+            UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_MOVING, true);
         } else if (bResumed) {
             OnMovementGrace.Broadcast(EMythicMovementGrace::Interrupted);
         }
@@ -1561,7 +1481,7 @@ void UMythicLifeComponent::SampleMovement(const FVector &Location, const FVector
     if (bMovingTagActive && SecondsStill + KINDA_SMALL_NUMBER >= Settings->StillGraceSeconds) {
         bMovingTagActive = false;
         DistanceSinceStill = 0.0f;
-        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_MOVING, false);
+        UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_MOVING, false);
     }
 }
 
@@ -1569,9 +1489,7 @@ void UMythicLifeComponent::MarkInCombat() {
     if (!AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative()) {
         return;
     }
-    if (!AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_INCOMBAT)) {
-        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_INCOMBAT, true);
-    }
+    UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_INCOMBAT, true);
     auto *Clock = CombatTagDuration > 0.f ? UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld()) : nullptr;
     const double Until = Clock ? Clock->GetWorldTime() + CombatTagDuration : 0.;
     // An area attack can hit many targets at the same Clock instant.
@@ -1588,7 +1506,7 @@ void UMythicLifeComponent::ClearInCombat() {
     UMythicClockSubsystem::CancelHandle(GetWorld(), CombatTagDeadlineHandle);
     LifeState.InCombatUntil = 0.0;
     if (AbilitySystemComponent && AbilitySystemComponent->IsOwnerActorAuthoritative()) {
-        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_INCOMBAT, false);
+        UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_INCOMBAT, false);
     }
     SyncLifeState();
 }
@@ -1611,7 +1529,7 @@ void UMythicLifeComponent::RefreshHealthBands(float Current) const {
 
     for (const FMythicHealthBand &Band : Settings->HealthBands.Bands) {
         if (Band.Tag.IsValid()) {
-            SetReplicatedStateTag(AbilitySystemComponent, Band.Tag, Active.HasTagExact(Band.Tag));
+            UMythicTagComponent::Set(*AbilitySystemComponent, Band.Tag, Active.HasTagExact(Band.Tag));
         }
     }
 }

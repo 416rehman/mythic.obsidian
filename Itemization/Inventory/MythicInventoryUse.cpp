@@ -10,6 +10,7 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
+#include "GAS/MythicTagComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Player/MythicPlayerController.h"
 #include "Misc/ScopeExit.h"
@@ -246,7 +247,7 @@ EMythicInventoryActionResult UMythicInventoryComponent::TryUseItemInSlot(const F
     bool bAccepted = false;
     bool bConsumeOne = Use.Effect != nullptr;
     if (Use.Effect) {
-        const FGameplayTagContainer Before = ASC->GetOwnedGameplayTags();
+        const FGameplayTagContainer Before = UMythicTagComponent::Read(ASC);
         for (auto &App : Applications) {
             if (!IsLiveUseRecipient(Owner, ASC, Avatar, Life)) break;
             bAccepted |= App.Apply(*ASC, *Use.Effect, Before);

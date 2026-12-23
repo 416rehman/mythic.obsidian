@@ -21,6 +21,7 @@
 #include "Engine/World.h"
 #include "TimerManager.h"
 #include "Net/UnrealNetwork.h"
+#include "GAS/MythicTagComponent.h"
 
 UMythicStatLedgerComponent::UMythicStatLedgerComponent() {
     PrimaryComponentTick.bCanEverTick = false;
@@ -214,9 +215,7 @@ void UMythicStatLedgerComponent::HandleKillEvent(const FGameplayEventData *Paylo
     bool bBoss = Payload->TargetTags.HasTag(AI_TIER_BOSS);
     if (!bBoss) {
         if (const AActor *Victim = Payload->Target.Get()) {
-            if (const UAbilitySystemComponent *VictimASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Victim)) {
-                bBoss = VictimASC->HasMatchingGameplayTag(AI_TIER_BOSS);
-            }
+            bBoss = UMythicTagComponent::Has(UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Victim), AI_TIER_BOSS);
         }
     }
     if (bBoss) {

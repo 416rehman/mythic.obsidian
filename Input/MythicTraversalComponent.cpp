@@ -13,6 +13,7 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "MassAbilityProfile.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/Skills/MythicSkillComponent.h"
@@ -137,8 +138,8 @@ bool UMythicTraversalComponent::IsMovementAllowed(const ACharacter* Character) {
     const auto* Move=Character->GetCharacterMovement();
     return ASC && ASC->GetAvatarActor()==Character && Life && Life->IsInitialized()
         && (Move->IsMovingOnGround() || Move->IsFalling())
-        && !ASC->HasMatchingGameplayTag(GAS_STATE_DEAD) && !ASC->HasMatchingGameplayTag(GAS_STATE_DYING)
-        && !ASC->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED) && !ASC->HasMatchingGameplayTag(GAS_DEBUFF_FROZEN);
+        && !UMythicTagComponent::Has(ASC, GAS_STATE_DEAD) && !UMythicTagComponent::Has(ASC, GAS_STATE_DYING)
+        && !UMythicTagComponent::Has(ASC, GAS_DEBUFF_STUNNED) && !UMythicTagComponent::Has(ASC, GAS_DEBUFF_FROZEN);
 }
 bool UMythicTraversalComponent::CaptureDirections(ACharacter* Character,FVector& Aim,FVector& Movement) {
     Aim=Movement=FVector::ZeroVector;

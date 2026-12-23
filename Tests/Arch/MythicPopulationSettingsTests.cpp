@@ -26,6 +26,8 @@ bool FMythicPopulationSettingsTest::RunTest(const FString &) {
     GetDerivedClasses(UDeveloperSettings::StaticClass(), Sections, true);
     for (TFieldIterator<FProperty> It(Owner); It; ++It) {
         if (It->GetOwnerStruct() != Owner) continue;
+        // Only comparison tests read the husk limits, so designers do not see them.
+        if (It->GetFName() == GET_MEMBER_NAME_CHECKED(UMythicPopulationSettings, HuskPool)) continue;
         const FString Key = It->GetName();
         FString Authored;
         TestTrue(*FString::Printf(TEXT("%s is authored in Population"), *Key), It->HasAllPropertyFlags(CPF_Edit | CPF_Config)

@@ -26,6 +26,7 @@
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicTagComponent.h"
 #include "MassEntitySubsystem.h"
 #include "Settings/MythicCombatSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -77,7 +78,7 @@ void WithMassSource(const FMythicEntityId &Attacker, UAbilitySystemComponent &AS
     const auto Stats = Source ? nullptr : UMythicAbilitySystemComponent::PlayerStats(ASC);
     FGameplayTagContainer Scratch;
     if (!Damage && !Source) {
-        ASC.GetOwnedGameplayTags(Scratch);
+        Scratch = UMythicTagComponent::Read(&ASC);
         Scratch.AppendTags(Context.ActionFacets);
     }
     const auto &Tags = Source ? Source->GetEvaluationTags(Context.ActionFacets, Scratch)

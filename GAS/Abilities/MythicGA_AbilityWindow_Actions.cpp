@@ -16,6 +16,7 @@
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
+#include "GAS/MythicTagComponent.h"
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Engine/GameInstance.h"
@@ -35,7 +36,7 @@ bool UMythicGA_AbilityWindow::CaptureActionSource() {
         || WindowAvatar.Get()!=CurrentPawn() || !CheckTargetIncarnation(WindowAvatar.Get())) return false;
     auto* ASC=SourceSystem();
     auto Source=MakeShared<FMythicAbilityActionSource>();
-    ASC->GetOwnedGameplayTags(Source->StateTags);
+    Source->StateTags = UMythicTagComponent::Read(ASC);
     Source->AbilityFacets=Classification;
     bool bHasOffensiveWork=false;
     for (const auto& Profile:ActionProfiles) {

@@ -84,6 +84,7 @@
 #include "MassExecutionContext.h"
 #include "MassCommandBuffer.h"
 #include "GameFramework/Pawn.h"
+#include "GAS/MythicTagComponent.h"
 
 namespace {
 UMythicClockSubsystem *AuthorityClock(APlayerController *Player) {
@@ -866,7 +867,7 @@ void UMythicCheatManager::MythClearStatus() {
         }
         if (Definition->GrantedStateTag.IsValid()) {
             UMythicStatusRegistry::RemoveGrantedStatuses(*ASC, Definition->GrantedStateTag);
-            ASC->SetLooseGameplayTagCount(Definition->GrantedStateTag, 0);
+            UMythicTagComponent::Set(*ASC, Definition->GrantedStateTag, false);
         }
     }
     if (auto *Defense = const_cast<UMythicAttributeSet_Defense *>(ASC->GetSet<UMythicAttributeSet_Defense>())) {
@@ -937,7 +938,7 @@ void UMythicCheatManager::MythStatusList() {
         }
         const float Buildup = Defense && Definition->Meter < EMythicStatusMeter::None ? Defense->ReadBuildup(Definition->Meter) : -1.0f;
         const float Resist = UMythicStatComponent::Read(ASC, Definition->ResistanceAttribute);
-        const bool bActive = Definition->GrantedStateTag.IsValid() && ASC->HasMatchingGameplayTag(Definition->GrantedStateTag);
+        const bool bActive = Definition->GrantedStateTag.IsValid() && UMythicTagComponent::Has(ASC, Definition->GrantedStateTag);
         UE_LOG(Myth, Warning, TEXT("    %-10s %-24s %8.1f %10.1f %7.2f %s"), *Cheat_StatusShortName(Definition),
                *Definition->GrantedStateTag.ToString(), Buildup, UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f),
                Resist, bActive ? TEXT("yes") : TEXT("no"));

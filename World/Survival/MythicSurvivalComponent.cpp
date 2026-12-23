@@ -16,6 +16,7 @@
 #include "Player/MythicPlayerState.h"
 #include "Knowledge/MythicCodexComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/MythicTagComponent.h"
 
 namespace {
 TConstArrayView<FGameplayTag> ExposureTags() {
@@ -37,7 +38,7 @@ void UMythicSurvivalComponent::StartRates(UMythicAbilitySystemComponent &ASC) {
     if (!GetOwner() || !GetOwner()->HasAuthority() || ASC.GetOwnerActor() != GetOwner() || HandlesOwnerASC.IsValid()) return;
     HandlesOwnerASC = &ASC;
     for (const auto &Tag : ExposureTags()) {
-        ASC.RegisterGameplayTagEvent(Tag).AddUObject(this, &ThisClass::OnExposureTag);
+        UMythicTagComponent::OnHeld(ASC, Tag).AddUObject(this, &ThisClass::OnExposureTag);
     }
     if (auto *View = UWorld::GetSubsystem<UMythicWeatherViewSubsystem>(GetWorld())) {
         View->OnWeatherChanged.AddUObject(this, &ThisClass::RefreshExposure);
@@ -51,7 +52,7 @@ void UMythicSurvivalComponent::StopRates() {
     if (auto *View = UWorld::GetSubsystem<UMythicWeatherViewSubsystem>(GetWorld())) {
         View->OnWeatherChanged.RemoveAll(this);
     }
-    for (const auto &Tag : ExposureTags()) ASC->RegisterGameplayTagEvent(Tag).RemoveAll(this);
+    for (const auto &Tag : ExposureTags()) UMythicTagComponent::OnHeld(*ASC, Tag).RemoveAll(this);
     ASC->ClearSurvivalStates();
     HandlesOwnerASC.Reset();
 }
@@ -74,14 +75,14 @@ void UMythicSurvivalComponent::RefreshExposure() {
 
 FMythicExposureFlow UMythicSurvivalComponent::EvaluateExposure(float Warmth, float Wetness, float MaxWarmth, float MaxWetness) const {
     const auto *ASC = HandlesOwnerASC.Get();
-    if (!ASC || ASC->HasMatchingGameplayTag(GAS_STATE_DEAD)) return {};
+    if (!ASC || UMythicTagComponent::Has(ASC, GAS_STATE_DEAD)) return {};
     bool bCold = false, bWet = false;
     if (auto *View = UWorld::GetSubsystem<UMythicWeatherViewSubsystem>(GetWorld())) {
         ClassifyWeather(View->GetWeather().Tag, bCold, bWet);
     }
     const FWarmthWetnessRates Rates(UMythicValuesSettings::Get(), MaxWarmth, MaxWetness);
-    return FMythicSurvivalCore::Exposure(ASC->HasMatchingGameplayTag(TAG_Status_Warm),
-        ASC->HasMatchingGameplayTag(TAG_Status_Sheltered), bCold, bWet, Warmth, Wetness, Rates);
+    return FMythicSurvivalCore::Exposure(UMythicTagComponent::Has(ASC, TAG_Status_Warm),
+        UMythicTagComponent::Has(ASC, TAG_Status_Sheltered), bCold, bWet, Warmth, Wetness, Rates);
 }
 
 void UMythicSurvivalComponent::ScheduleExposure(const FMythicSurvivalValues &Sample) {

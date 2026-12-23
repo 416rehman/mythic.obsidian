@@ -198,6 +198,7 @@ public:
 private:
     friend class UMythicAttributeSet;
     friend class UMythicLifeComponent;
+    friend class UMythicTagComponent;
     struct FVitalGauge {
         FMassAbilityResourceSample Balance;
         float Rate = 0.f;
@@ -209,6 +210,10 @@ private:
     TWeakObjectPtr<UMythicLifeComponent> VitalOwner;
     /** Set on the server for a player, and for an NPC that wears gear. */
     TSharedPtr<FMythicCombatStats> Stats;
+    /** Null for a character that keeps its states here. */
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicTagComponent> CharacterTags;
+    int32 CountTag(const FGameplayTag &Tag) const { return GameplayTagCountContainer.GetExplicitTagCount(Tag); }
     bool bOnMass = false;
     FMythicCombatStats &OwnStats();
     float LimitBase(const FGameplayAttribute &Attribute, float Value) const;
@@ -284,6 +289,7 @@ private:
     void ClearOwnedShields();
 
 protected:
+    virtual void OnTagUpdated(const FGameplayTag &Tag, bool TagExists) override;
     virtual void OnGiveAbility(FGameplayAbilitySpec& AbilitySpec) override;
     virtual void OnRemoveAbility(FGameplayAbilitySpec& AbilitySpec) override;
     UFUNCTION(Server, Reliable)

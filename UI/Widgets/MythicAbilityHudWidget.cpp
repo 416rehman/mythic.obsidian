@@ -21,6 +21,7 @@
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/MythicTagComponent.h"
 #include "Input/MythicInputConfig.h"
 #include "Input/MythicControlsComponent.h"
 #include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
@@ -144,7 +145,7 @@ bool UMythicAbilityHudWidget::BindToLocalPlayer() {
         Unbind(); ASC=NewASC; Skills=NewSkills; BindController(PC);
         NewSkills->OnSkillsChanged.AddUniqueDynamic(this,&ThisClass::QueueRefresh);
         NewSkills->OnCooldownChanged().AddUObject(this, &ThisClass::QueueRefresh);
-        TagsChanged=NewASC->RegisterGenericGameplayTagEvent().AddUObject(this,&ThisClass::HandleTagChanged);
+        TagsChanged=UMythicTagComponent::OnAny(*NewASC).AddUObject(this,&ThisClass::HandleTagChanged);
         NewASC->OnVitalRateChanged.AddUObject(this, &ThisClass::QueueRefresh);
         ProjectionChanged=NewASC->OnAbilityProjectionChanged.AddUObject(this,&ThisClass::QueueRefresh);
         if (auto *Stats = UMythicStatComponent::Find(NewASC)) Stats->OnStatChanged.AddUObject(this, &ThisClass::HandleStatChanged);
@@ -181,7 +182,7 @@ void UMythicAbilityHudWidget::Unbind() {
     }
     if (auto* Component=ASC.Get()) {
         Component->OnVitalRateChanged.RemoveAll(this);
-        Component->RegisterGenericGameplayTagEvent().Remove(TagsChanged); Component->OnAbilityProjectionChanged.Remove(ProjectionChanged);
+        UMythicTagComponent::OnAny(*Component).Remove(TagsChanged); Component->OnAbilityProjectionChanged.Remove(ProjectionChanged);
         if (auto *Stats = UMythicStatComponent::Find(Component)) Stats->OnStatChanged.RemoveAll(this);
     }
     ASC.Reset(); Skills.Reset(); BoundController.Reset();
@@ -238,11 +239,11 @@ void UMythicAbilityHudWidget::RefreshSecondary(bool bAcceptsInput) {
     }
     const auto *System = ASC.Get();
     if (!bAcceptsInput || !Equipment.IsValid() || Secondary == ESecondary::None || CameraAdjustmentHint->IsVisible()
-        || System->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED) || System->HasMatchingGameplayTag(GAS_DEBUFF_FROZEN)) {
+        || UMythicTagComponent::Has(System, GAS_DEBUFF_STUNNED) || UMythicTagComponent::Has(System, GAS_DEBUFF_FROZEN)) {
         SecondaryHint->SetVisibility(ESlateVisibility::Collapsed);
         return;
     }
-    const bool bGuarding = Secondary == ESecondary::Guard && System->HasMatchingGameplayTag(GAS_STATE_GUARDING);
+    const bool bGuarding = Secondary == ESecondary::Guard && UMythicTagComponent::Has(System, GAS_STATE_GUARDING);
     const auto &Style = FMythicUIStyle::Get();
     const FText Caption = Secondary == ESecondary::Heavy ? NSLOCTEXT("Mythic", "HeavyAttackHint", "Heavy attack")
         : bGuarding ? NSLOCTEXT("Mythic", "GuardingHint", "Guarding") : NSLOCTEXT("Mythic", "HoldToGuardHint", "Hold to guard");

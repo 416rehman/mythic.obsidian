@@ -7,6 +7,7 @@
 #include "GAS/Executions/MythicMassImpact.h"
 #include "GAS/Combat/MythicAttackActions.h"
 #include "Templates/PimplPtr.h"
+#include "World/LivingWorld/LivingWorldTypes.h"
 
 struct FMassEntityManager;
 struct FGameplayAttribute;
@@ -73,6 +74,7 @@ struct FEventTarget {
 
 struct FReceipt : FEventTarget {
     MythicCombat::FHitRollKey Key;
+    FMythicFactionId Faction;
     FGameplayTag Role;
     FGameplayTagContainer Intents;
     float Attempted = 0.f;

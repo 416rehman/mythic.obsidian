@@ -5,6 +5,7 @@
 #include "AbilitySystemInterface.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/Controller.h"
+#include "GAS/MythicTagComponent.h"
 
 UMythicWarmthAuraComponent::UMythicWarmthAuraComponent() {
     PrimaryComponentTick.bCanEverTick = false;
@@ -30,7 +31,7 @@ void UMythicWarmthAuraComponent::BeginPlay() {
     GetOverlappingActors(Overlapping, APawn::StaticClass());
     for (AActor *Actor : Overlapping) {
         if (UAbilitySystemComponent *ASC = ResolvePlayerASC(Actor)) {
-            ASC->AddLooseGameplayTag(TAG_Status_Warm);
+            UMythicTagComponent::Add(*ASC, FGameplayTagContainer(TAG_Status_Warm));
             WarmedASCs.Add(ASC);
         }
     }
@@ -39,7 +40,7 @@ void UMythicWarmthAuraComponent::BeginPlay() {
 void UMythicWarmthAuraComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     for (const TWeakObjectPtr<UAbilitySystemComponent> &WeakASC : WarmedASCs) {
         if (UAbilitySystemComponent *ASC = WeakASC.Get()) {
-            ASC->RemoveLooseGameplayTag(TAG_Status_Warm);
+            UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(TAG_Status_Warm));
         }
     }
     WarmedASCs.Reset();
@@ -59,7 +60,7 @@ void UMythicWarmthAuraComponent::OnAuraBeginOverlap(UPrimitiveComponent *, AActo
     if (!ASC || WarmedASCs.Contains(ASC)) {
         return;
     }
-    ASC->AddLooseGameplayTag(TAG_Status_Warm);
+    UMythicTagComponent::Add(*ASC, FGameplayTagContainer(TAG_Status_Warm));
     WarmedASCs.Add(ASC);
 }
 
@@ -69,7 +70,7 @@ void UMythicWarmthAuraComponent::OnAuraEndOverlap(UPrimitiveComponent *, AActor 
     if (!ASC || !WarmedASCs.Contains(ASC)) {
         return;
     }
-    ASC->RemoveLooseGameplayTag(TAG_Status_Warm);
+    UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(TAG_Status_Warm));
     WarmedASCs.Remove(ASC);
 }
 

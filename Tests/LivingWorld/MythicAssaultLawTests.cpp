@@ -5,14 +5,16 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
-#include "AI/NPCs/MythicNpcHusk.h"
+#include "GAS/Abilities/MythicAbilityActionTypes.h"
+#include "GAS/Abilities/MythicDamageContainer.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Combat/MythicMassCombat.h"
+#include "GAS/Combat/MythicStrikeTarget.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicCombatSettings.h"
@@ -42,6 +44,7 @@
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
+#include "Tests/Itemization/MythicTestItemCatalog.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
@@ -435,43 +438,56 @@ bool FMythicAssaultLawContextTest::RunTest(const FString &) {
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassPatrolKillTest, "Mythic.LivingWorld.FactionLaw.PatrolKill",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicMassPatrolKillTest::RunTest(const FString &) {
-    FAssaultLawFixture Server;
-    if (!Server.Open(*this, true)) return false;
+namespace {
+void KillPatrolTargets(FAutomationTestBase &Test, FAssaultLawFixture &Server) {
     auto *Journal = Server.Player->GetQuestJournal();
     auto *Source = Server.Player->GetAbilitySystemComponent();
-    if (!TestTrue(TEXT("the player's abilities belong to the possessed avatar"),
+    if (!Test.TestTrue(TEXT("the player's abilities belong to the possessed avatar"),
         Source && Source->GetAvatarActor() == Server.Player->GetPawn())
-        || !TestTrue(TEXT("the issuer can offer the patrol"), Journal->StartQuestFromDialogue(Server.Patrol, Server.Issuer))) return false;
+        || !Test.TestTrue(TEXT("the issuer can offer the patrol"), Journal->StartQuestFromDialogue(Server.Patrol, Server.Issuer))) return;
 
-    const float LastHit = GetDefault<UMythicCombatSettings>()->MinChipDamage;
-    Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), LastHit);
+    // One hit must kill at any level and armor.
+    constexpr float LethalDamage = 1e6f;
+    Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), LethalDamage);
+    TGuardValue<float> NoDodge(GetMutableDefault<UMythicCombatSettings>()->MaxDodgeChance, 0.f);
+    auto &Manager = Server.World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+    const auto Attacker = UMythicCombatRelationshipLibrary::ResolveEntityId(Server.Player->GetPawn());
 
     const auto Defeat = [&](FGameplayTag Role) {
         const auto Id = Server.Resident(Server.Opponent, Role);
         const auto Row = MythicCurrency::ResolveNpc(*Server.World, Id);
-        auto *Victim = Row.IsSet() ? Server.Living->ClaimHit(Row.GetEntity(), Id) : nullptr;
-        if (!TestTrue(TEXT("target holds the requested assignment"), Victim && Victim->GetRoleTag() == Role)) return false;
+        if (!Test.TestTrue(TEXT("target holds the requested assignment"),
+            Row.IsSet() && Row.GetFragmentData<FMythicIdentityFragment>().GetRoleTag() == Role)) return false;
         auto Context = Source->MakeEffectContext();
         FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
-        const auto Hit = Source->MakeOutgoingSpec(MythicWeaponDamage::GetApplicationEffectClass(), 1.f, Context);
-        if (!Hit.IsValid()) return false;
-        UMythicAttributeSet_Life::SeedHealth(Victim->Abilities(), LastHit);
-        Source->ApplyGameplayEffectSpecToTarget(*Hit.Data, &Victim->Abilities());
-        return TestEqual(TEXT("a lethal strike consumes the last health"), Victim->Abilities().GetSet<UMythicAttributeSet_Life>()->GetHealth(), 0.f)
-            && TestTrue(TEXT("the Mass target dies"), Victim->Health().IsDead());
+        FMythicMassDamageSource Damage;
+        if (!Damage.Capture(MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject(), Context, {})) return false;
+        FMythicAbilityDamageResult Outcome;
+        MythicCombat::ApplyMassContact(Server.Living->MassCombat(), Manager, {{Row.GetEntity(), Id}}, Attacker, {},
+            *Source, Context, Damage, &Outcome);
+        return Test.TestTrue(TEXT("one strike kills the Mass target"), Outcome.bAccepted && Outcome.bKilled);
     };
 
-    if (!Defeat(MythicTestIdentity::GuardRole())) return false;
-    TestEqual(TEXT("an opponent with a different role gives no credit"),
+    if (!Defeat(MythicTestIdentity::GuardRole())) return;
+    Test.TestEqual(TEXT("an opponent with a different role gives no credit"),
         Journal->GetQuestState(Server.Patrol), EMythicQuestState::Active);
-    if (!Defeat(Server.Patrol->FactionAuthorization.TargetRole)) return false;
-    TestEqual(TEXT("the assigned opponent completes the patrol"),
+    if (!Defeat(Server.Patrol->FactionAuthorization.TargetRole)) return;
+    Test.TestEqual(TEXT("the assigned opponent completes the patrol"),
         Journal->GetQuestState(Server.Patrol), EMythicQuestState::Completed);
-    TestFalse(TEXT("completion revokes temporary authority"), Server.Law->HasQuestAuthorization(Server.Player, *Server.Patrol));
+    Test.TestFalse(TEXT("completion revokes temporary authority"), Server.Law->HasQuestAuthorization(Server.Player, *Server.Patrol));
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassPatrolKillTest, "Mythic.LivingWorld.FactionLaw.PatrolKill",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicMassPatrolKillTest::RunTest(const FString &) {
+    const auto Server = MakeShared<FAssaultLawFixture>();
+    if (!Server->Open(*this, true)) return false;
+    // NPCs cannot be hit until the item data they fight with has loaded.
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Server, Catalog = FMythicTestItemCatalog()] {
+        return Catalog.RunWhenReady(*this, *Server->Game, [&] { KillPatrolTargets(*this, *Server); });
+    }));
     return true;
 }
 

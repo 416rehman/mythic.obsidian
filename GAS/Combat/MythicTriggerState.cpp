@@ -19,6 +19,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/MythicHealthBands.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
+#include "GAS/MythicTagComponent.h"
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicCurrencyResolver.h"
@@ -62,7 +63,7 @@ void FMythicTriggerParty::ReadActor(AActor &Actor) {
     Forward = Actor.GetActorForwardVector();
     const auto *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(&Actor);
     if (!ASC) return;
-    ASC->GetOwnedGameplayTags(Tags);
+    Tags = UMythicTagComponent::Read(ASC);
     if (const auto *Life = ASC->GetSet<UMythicAttributeSet_Life>()) {
         Health = FMythicHealthBandRules::FractionOf(Life->GetHealth(), Life->GetMaxHealth());
     }

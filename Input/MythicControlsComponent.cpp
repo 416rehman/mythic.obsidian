@@ -19,6 +19,7 @@
 #include "Itemization/Inventory/Fragments/Actionable/WeaponBlockFragment.h"
 #include "Player/MythicCharacter_Player.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Player/MythicPlayerController.h"
@@ -367,7 +368,7 @@ void UMythicControlsComponent::DispatchPrimaryAttack(UMythicAbilitySystemCompone
 
     const UMythicCombatUtilityComponent *Combat = PC->FindComponentByClass<UMythicCombatUtilityComponent>();
     bool bCombatTarget = Combat && Combat->GetVisibleLockedInstance().IsValid();
-    const bool bRecentCombat = ASC.HasMatchingGameplayTag(GAS_STATE_INCOMBAT);
+    const bool bRecentCombat = UMythicTagComponent::Has(&ASC, GAS_STATE_INCOMBAT);
     if (!bCombatTarget && Focus) {
         FVector Origin;
         FVector Direction;
@@ -495,7 +496,7 @@ FVector UMythicControlsComponent::GetMovementIntent() const {
 void UMythicControlsComponent::AdvanceInput(float DeltaSeconds) {
     auto* PC=Player(); if (!PC) return;
     auto* ASC=AbilitySystem();
-    if (!PC->GetPawn() || (ASC && (ASC->HasMatchingGameplayTag(GAS_STATE_DEAD) || ASC->HasMatchingGameplayTag(GAS_STATE_DOWNED)))) {
+    if (!PC->GetPawn() || (ASC && (UMythicTagComponent::Has(ASC, GAS_STATE_DEAD) || UMythicTagComponent::Has(ASC, GAS_STATE_DOWNED)))) {
         Placement.Cancel();
         if (!Presses.IsEmpty() || IsGameplayWheelOpen() || bCameraAdjustment || InteractionHoldSeconds > 0.0f) { CancelHeldInput(); CloseWheel(false); }
         return;
@@ -546,8 +547,8 @@ bool UMythicControlsComponent::IsWheelOpenCurrent(const FMythicWheelOpenToken& T
     const auto* Press=Presses.Find(Token.Key);
     return bInitialized && !bClosingWheel && Token.InputEpoch==InputEpoch && IsWheel(Token.Control)
         && PC && PC->IsLocalController() && Token.Pawn.IsValid() && PC->GetPawn()==Token.Pawn.Get()
-        && Token.Pawn->GetController()==PC && ASC && !ASC->HasMatchingGameplayTag(GAS_STATE_DEAD)
-        && !ASC->HasMatchingGameplayTag(GAS_STATE_DOWNED) && Press && Press->bWheelOpened
+        && Token.Pawn->GetController()==PC && ASC && !UMythicTagComponent::Has(ASC, GAS_STATE_DEAD)
+        && !UMythicTagComponent::Has(ASC, GAS_STATE_DOWNED) && Press && Press->bWheelOpened
         && Press->Control==Token.Control && Press->StartedAt==Token.StartedAt
         && HeldActions.FindRef(Token.Control)>0 && !SuppressedKeys.Contains(Token.Key);
 }

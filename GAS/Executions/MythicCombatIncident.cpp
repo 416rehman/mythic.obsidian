@@ -5,6 +5,7 @@
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "AbilitySystemComponent.h"
 #include "Engine/World.h"
 #include "Mass/Fragments/MythicMassFragments.h"
@@ -198,7 +199,7 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
     }
     if (!Npc || Npc->Health().IsPracticeTarget()) return;
     const auto *Asc = Npc->GetAbilitySystemComponent();
-    ReviewAssault(Id, Source, Npc, Npc->GetRoleTag(), Asc && Asc->HasMatchingGameplayTag(TAG_NPC_HUNTABLE), bLethal);
+    ReviewAssault(Id, Source, Npc, Npc->GetRoleTag(), UMythicTagComponent::Has(Asc, TAG_NPC_HUNTABLE), bLethal);
 }
 
 void FIncidents::RecordImpact(FGuid Id, const FMythicEntityId &Victim, FMythicFactionId Faction, AActor *Source,

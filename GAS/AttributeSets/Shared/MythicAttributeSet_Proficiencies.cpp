@@ -5,6 +5,7 @@
 #include "Settings/MythicValuesSettings.h"
 #include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicTagComponent.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameModes/Attributes/WorldAttributes.h"
 #include "Engine/World.h"
@@ -129,7 +130,7 @@ float UMythicAttributeSet_Proficiencies::ScaleProficiencyXpGain(
     }
 
     float EnlightenBonus = 0.0f;
-    if (ASC->HasMatchingGameplayTag(GAS_BUFF_ENLIGHTEN))
+    if (UMythicTagComponent::Has(ASC, GAS_BUFF_ENLIGHTEN))
     {
         EnlightenBonus = GetDefault<UMythicCombatSettings>()->EnlightenProficiencyBonus;
     }

@@ -25,6 +25,7 @@
 #include "World/Gathering/MythicYieldQuality.h"
 #include "Itemization/MythicTags_Conversion.h"
 #include "GAS/Executions/MythicCombatRoll.h"
+#include "GAS/MythicTagComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
@@ -1113,9 +1114,7 @@ bool UConversionStationComponent::EvaluateEligibility(const UConversionRecipe *R
 
     FGameplayTagContainer Owned;
     if (IInventoryProviderInterface *Prov = Cast<IInventoryProviderInterface>(const_cast<AActor *>(Interactor))) {
-        if (UAbilitySystemComponent *ASC = Prov->GetSchematicsASC()) {
-            ASC->GetOwnedGameplayTags(Owned);
-        }
+        Owned = UMythicTagComponent::Read(Prov->GetSchematicsASC());
     }
 
     if (!StationUseRequirement.IsEmpty() && !StationUseRequirement.Matches(Owned)) {
@@ -1156,10 +1155,7 @@ void UConversionStationComponent::Server_RegisterInstigator(AController *Control
         return;
     }
 
-    FGameplayTagContainer Owned;
-    if (UAbilitySystemComponent *ASC = Cast<IInventoryProviderInterface>(Controller)->GetSchematicsASC()) {
-        ASC->GetOwnedGameplayTags(Owned);
-    }
+    const auto &Owned = UMythicTagComponent::Read(Cast<IInventoryProviderInterface>(Controller)->GetSchematicsASC());
     if (!StationUseRequirement.IsEmpty() && !StationUseRequirement.Matches(Owned)) {
         return;
     }
@@ -1213,10 +1209,7 @@ void UConversionStationComponent::Server_RequestStart(AController *Controller, F
         }
     }
 
-    FGameplayTagContainer Owned;
-    if (UAbilitySystemComponent *ASC = Cast<IInventoryProviderInterface>(Controller)->GetSchematicsASC()) {
-        ASC->GetOwnedGameplayTags(Owned);
-    }
+    const auto &Owned = UMythicTagComponent::Read(Cast<IInventoryProviderInterface>(Controller)->GetSchematicsASC());
     if (!StationUseRequirement.IsEmpty() && !StationUseRequirement.Matches(Owned)) {
         return;
     }

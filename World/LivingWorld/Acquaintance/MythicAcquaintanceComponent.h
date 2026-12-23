@@ -38,8 +38,6 @@ public:
 
     float ServerRecordInteraction(const FMythicEntityId &EntityId, FGameplayTag Faction, EMythicNpcInteraction Interaction);
 
-    float ServerRecordInteractionForActor(const AActor *Npc, FGameplayTag Faction, EMythicNpcInteraction Interaction);
-
     void RestoreRelations(const TArray<FMythicNpcRelation> &InRelations);
 
 

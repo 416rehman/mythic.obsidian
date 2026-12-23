@@ -300,7 +300,9 @@ void UObjectiveTracker::HandleGameplayEvent(const FGameplayEventData *Payload) {
         if (Prog.Definition->RequiredTargetFaction.IsValid() || Prog.Definition->RequiredTargetRole.IsValid()) {
             const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle);
             const auto *Kill = Context ? Context->GetTerminalKill(*Payload) : nullptr;
-            if (!Kill || !Kill->Activation || !Kill->IsSameVictim(Payload->Target.Get())
+            // An NPC on Mass has no actor, so its kill names no event target.
+            const bool bOnMass = Kill && Kill->Victim.IsExplicitlyNull();
+            if (!Kill || (!bOnMass && !Kill->IsSameVictim(Payload->Target.Get()))
                 || !BoundASC || !Kill->Source.IsValid() || Kill->Source.Get() != BoundASC->GetAvatarActor()
                 || (Prog.Definition->RequiredTargetFaction.IsValid() && Prog.Definition->RequiredTargetFaction != Kill->NpcFaction)
                 || (Prog.Definition->RequiredTargetRole.IsValid() && Prog.Definition->RequiredTargetRole != Kill->NpcRole)) {

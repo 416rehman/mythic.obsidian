@@ -1714,6 +1714,7 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
     Defender.Life.InCombatUntil = CombatEnd;
     if (bLethal) {
         if (Receipt) {
+            Receipt->Faction = Victim.Faction;
             Receipt->Role = Victim.Role;
             Receipt->bHostile = UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(&World, SourceId, Target.Key.Id);
         }

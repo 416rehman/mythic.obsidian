@@ -27,6 +27,7 @@ class UMythicFactionStandingComponent;
 class UMythicNarrativeStateComponent;
 class UMythicQuestJournalComponent;
 class UMythicStatComponent;
+class UMythicTagComponent;
 class UMythicStatLedgerComponent;
 class UMythicAchievementComponent;
 class UMythicUnlockComponent;
@@ -56,6 +57,10 @@ protected:
     /** What the player's stats are right now. Menus, the HUD and abilities read it, and only this player receives it. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
     TObjectPtr<UMythicStatComponent> Stats;
+
+    /** The states the player is in, such as Dead, In Combat or Slowed. Only this player receives it. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
+    TObjectPtr<UMythicTagComponent> CharacterTags;
 
     /** Authoritative permanent equipment-affix composer and cross-item stacking owner. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System|Affixes")

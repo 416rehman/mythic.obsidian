@@ -15,6 +15,7 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Player/MythicPlayerController.h"
+#include "GAS/MythicTagComponent.h"
 
 namespace {
     UTexture2D *LoadIcon(const TSoftObjectPtr<UTexture2D> &Ref) {
@@ -367,10 +368,7 @@ void UConversionStationVM::RebuildRecipes() {
     TArray<UConversionRecipe *> Found;
     Subsystem->GetRecipesForStation(Component->GetStationTags(), ASC, Found);
 
-    FGameplayTagContainer InteractorOwned;
-    if (ASC) {
-        ASC->GetOwnedGameplayTags(InteractorOwned);
-    }
+    const auto &InteractorOwned = UMythicTagComponent::Read(ASC);
 
     bool bAnyFuel = false;
     TArray<UMythicItemInstance *> Owned;

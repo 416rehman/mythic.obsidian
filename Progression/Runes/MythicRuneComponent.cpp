@@ -5,6 +5,7 @@
 
 #include "GAS/Abilities/MythicGA_Rune.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "AbilitySystemInterface.h"
 #include "MassAbilityCooldown.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -307,8 +308,7 @@ bool UMythicRuneComponent::IsRuneUnlocked(const UMythicRuneDefinition *Rune) con
             }
         }
     }
-    const UAbilitySystemComponent *ASC = ResolveASC();
-    return ASC && ASC->HasMatchingGameplayTag(Rune->RequiredTag);
+    return UMythicTagComponent::Has(ResolveASC(), Rune->RequiredTag);
 }
 
 UMythicRuneDefinition *UMythicRuneComponent::GetRuneInSlot(int32 SlotIndex) const {

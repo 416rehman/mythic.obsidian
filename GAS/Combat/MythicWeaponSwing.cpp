@@ -15,6 +15,7 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicTagComponent.h"
 #include "Input/MythicTraversalComponent.h"
 #include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
 #include "Itemization/Inventory/Fragments/Actionable/WeaponBlockFragment.h"
@@ -57,7 +58,7 @@ UMythicAbilitySystemComponent *AMythicCharacter_Player::WeaponInputSystem() cons
     if (!GetController() || GetController()->GetPawn() != this || !CanStartSwing()
         || LifeComponent->IsDead() || LifeComponent->IsDowned() || !System
         || System->GetAvatarActor() != this || !System->CanAcceptAbilityInput()
-        || System->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED) || System->HasMatchingGameplayTag(GAS_DEBUFF_FROZEN)
+        || UMythicTagComponent::Has(System, GAS_DEBUFF_STUNNED) || UMythicTagComponent::Has(System, GAS_DEBUFF_FROZEN)
         || System->IsActivationGroupBlocked(EMythicAbilityActivationGroup::Exclusive_Blocking)) return nullptr;
     return System;
 }
@@ -91,7 +92,7 @@ void AMythicCharacter_Player::ServerSetWeaponDefense_Implementation(FGuid Item) 
     for (const auto &Tag : Granted) {
         if (Defense.Owner != Defender || Defense.Item != Item) break;
         Defense.Granted.AddTag(Tag);
-        System->AddLooseGameplayTag(Tag, 1, EGameplayTagReplicationState::CountToOwner);
+        UMythicTagComponent::Add(*System, FGameplayTagContainer(Tag));
     }
 }
 
@@ -109,7 +110,7 @@ void AMythicCharacter_Player::StopDefense(bool bInterrupted) {
     if (auto *Equipment = Previous.Equipment.Get()) Equipment->OnEquipmentChanged.Remove(Previous.EquipmentChanged);
     if (auto Actions = Previous.Schedule.Pin()) Actions->StopDefense(Previous.Owner, bInterrupted);
     if (auto *System = Previous.Recipient.Get()) {
-        System->RemoveLooseGameplayTags(Previous.Granted, 1, EGameplayTagReplicationState::CountToOwner);
+        UMythicTagComponent::Remove(*System, Previous.Granted);
     }
 }
 

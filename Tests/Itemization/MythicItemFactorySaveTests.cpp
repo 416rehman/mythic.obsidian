@@ -198,7 +198,7 @@ bool FMythicItemFragmentFrameFailureTest::RunTest(const FString &Parameters) {
 
     const TArray<uint8> MissingClass = BuildOneFragmentFrame(
         Valid, FrameOffset, TEXT("/Script/Mythic.DefinitelyMissingFragment"), {});
-    AddExpectedError(TEXT("Missing framed item fragment class /Script/Mythic.DefinitelyMissingFragment"),
+    AddExpectedError(TEXT("Invalid saved item fragment class /Script/Mythic.DefinitelyMissingFragment"),
                      EAutomationExpectedErrorFlags::Contains, 1);
     TestTrue(TEXT("missing fragment class rejects the whole item"),
              CompleteItemLoadHasError(MissingClass, Owner));

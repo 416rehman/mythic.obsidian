@@ -55,6 +55,7 @@
 #include "Proficiency/ProficiencyComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
+#include "GAS/MythicTagComponent.h"
 #include "Proficiency/ProficiencyDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
 #include "Objectives/MythicObjectiveEvents.h"
@@ -3420,10 +3421,7 @@ void AMythicPlayerController::ServerFastTravel_Implementation(int32 SettlementId
         return;
     }
 
-    bool bBlocked = false;
-    if (const UAbilitySystemComponent *ASC = GetAbilitySystemComponent()) {
-        bBlocked = ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT);
-    }
+    const bool bBlocked = UMythicTagComponent::Has(GetAbilitySystemComponent(), GAS_STATE_INCOMBAT);
     const bool bOverloaded = IsOverloadedForFastTravel();
 
     const bool bBetweenOk =
@@ -3483,11 +3481,9 @@ void AMythicPlayerController::ServerFastTravelToPOI_Implementation(int32 POIId) 
         return;
     }
 
-    if (const UAbilitySystemComponent *ASC = GetAbilitySystemComponent()) {
-        if (ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT)) {
-            ClientNotifyFastTravelRefused(NSLOCTEXT("Mythic", "TravelInCombat", "Not while you are being hunted."));
-            return;
-        }
+    if (UMythicTagComponent::Has(GetAbilitySystemComponent(), GAS_STATE_INCOMBAT)) {
+        ClientNotifyFastTravelRefused(NSLOCTEXT("Mythic", "TravelInCombat", "Not while you are being hunted."));
+        return;
     }
     if (IsOverloadedForFastTravel()) {
         ClientNotifyFastTravelRefused(NSLOCTEXT("Mythic", "TravelOverloaded", "Too heavily laden to travel. Drop something, or walk."));
@@ -3665,7 +3661,7 @@ void AMythicPlayerController::PostProcessInput(const float DeltaTime, const bool
 bool AMythicPlayerController::IsGameplayAbilityInputBlocked() const {
     if (!bAbilityApplicationActive || (GetWorld() && GetWorld()->IsPaused())) return true;
     const auto* ASC=GetAbilitySystemComponent();
-    if (!GetPawn() || !ASC || ASC->HasMatchingGameplayTag(GAS_STATE_DEAD) || ASC->HasMatchingGameplayTag(GAS_STATE_DOWNED)) return true;
+    if (!GetPawn() || !ASC || UMythicTagComponent::Has(ASC, GAS_STATE_DEAD) || UMythicTagComponent::Has(ASC, GAS_STATE_DOWNED)) return true;
     if (ControlsComponent && (ControlsComponent->IsGameplayWheelOpen() || ControlsComponent->IsCameraAdjustmentOpen())) return true;
     const auto* LocalPlayer=GetLocalPlayer();
     const auto* Router=LocalPlayer ? LocalPlayer->GetSubsystem<UCommonUIActionRouterBase>() : nullptr;

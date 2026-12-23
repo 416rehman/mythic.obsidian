@@ -19,6 +19,7 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicAttributeProvenance.h"
 #include "GAS/MythicStatComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/InventoryProviderInterface.h"
@@ -729,10 +730,8 @@ FString MythicLivingWorldInspection::ReadTopic(EMythicInspectionTopic Topic, con
                         MythicAttributeProvenance::ReadTimeRemaining(*Effect, WorldTime), Effect->bIsInhibited);
                 }
             }
-            FGameplayTagContainer Tags;
-            ASC->GetOwnedGameplayTags(Tags);
-            for (const FGameplayTag& Tag : Tags) {
-                AddLine(Text, FString::Printf(TEXT("Tag %s x%d"), *Tag.ToString(), ASC->GetTagCount(Tag)));
+            for (const FGameplayTag& Tag : UMythicTagComponent::Read(ASC)) {
+                AddLine(Text, FString::Printf(TEXT("Tag %s x%d"), *Tag.ToString(), UMythicTagComponent::Count(*ASC, Tag)));
             }
         }
         if (Text.IsEmpty()) {

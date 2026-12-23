@@ -114,8 +114,8 @@ class FMythicVitalSchedule : public TSharedFromThis<FMythicVitalSchedule> {
     void Wake();
     void Schedule();
     void Execute(const UE::MassAbilities::FActiveEffect &Active);
-    void ChangeTags(UMythicLifeComponent &Life, UMythicAbilitySystemComponent &System, const UGameplayEffect &Effect,
-        int32 Delta, const FGameplayEffectSpec *Spec = nullptr) const;
+    void ChangeTags(const UMythicAbilitySystemComponent &System, const UGameplayEffect &Effect, int32 Delta,
+        const FGameplayEffectSpec *Spec = nullptr) const;
     void PublishModifiers(FHandle Handle);
     void Show(FHandle Handle);
     void Hide(const UE::MassAbilities::FActiveEffect &Active, const FDelivery &Delivery);

@@ -7,6 +7,7 @@
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicEffectProjection.h"
+#include "GAS/MythicTagComponent.h"
 #include "GameplayEffect.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -94,8 +95,7 @@ void UMythicEnvironmentHazardComponent::ReevaluateAllOnce() {
     if (SuppressionBoundASC.Get() != ASC) DropHazards();
     RebindSuppressionTags(ASC);
 
-    FGameplayTagContainer OwnedTags;
-    ASC->GetOwnedGameplayTags(OwnedTags);
+    const FGameplayTagContainer OwnedTags = UMythicTagComponent::Read(ASC);
     const UMythicWeatherViewSubsystem *Simulation = LivingWorld.Get();
     const FGameplayTag LiveWeather = Simulation ? Simulation->GetWeather().Tag : FGameplayTag();
     const EDayTime DayPhase = Clock->GetDayPhase();
@@ -206,7 +206,7 @@ void UMythicEnvironmentHazardComponent::RebindSuppressionTags(UAbilitySystemComp
     for (const FEnvironmentHazardCondition &Condition : Conditions) {
         for (const FGameplayTag &Tag : Condition.SuppressionTags) {
             if (Tag.IsValid() && !BoundSuppressionTags.Contains(Tag)) {
-                ASC->RegisterGameplayTagEvent(Tag, EGameplayTagEventType::NewOrRemoved)
+                UMythicTagComponent::OnHeld(*ASC, Tag)
                    .AddUObject(this, &UMythicEnvironmentHazardComponent::OnSuppressionTagChanged);
                 BoundSuppressionTags.Add(Tag);
             }
@@ -218,7 +218,7 @@ void UMythicEnvironmentHazardComponent::RebindSuppressionTags(UAbilitySystemComp
 void UMythicEnvironmentHazardComponent::UnbindSuppressionTags() {
     if (UAbilitySystemComponent *ASC = SuppressionBoundASC.Get()) {
         for (const FGameplayTag &Tag : BoundSuppressionTags) {
-            ASC->RegisterGameplayTagEvent(Tag, EGameplayTagEventType::NewOrRemoved).RemoveAll(this);
+            UMythicTagComponent::OnHeld(*ASC, Tag).RemoveAll(this);
         }
     }
     BoundSuppressionTags.Reset();

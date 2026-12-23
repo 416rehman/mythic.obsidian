@@ -19,6 +19,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicTagComponent.h"
 #include "Player/MythicPlayerState.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicValuesSettings.h"
@@ -214,7 +215,7 @@ void UMythicAbilitySystemComponent::StartVitalRates(UMythicLifeComponent &Owner)
         }
     }
     SetPlayerStats(Owner.FindPlayerValues());
-    if (HasMatchingGameplayTag(GAS_STATE_SPRINTING) && Owner.GetOwner()) {
+    if (UMythicTagComponent::Has(this, GAS_STATE_SPRINTING) && Owner.GetOwner()) {
         const float Threshold = GetDefault<UMythicCombatSettings>()->MovingSpeedThresholdCmPerSec;
         bMovingForSprint = Owner.GetOwner()->GetVelocity().SizeSquared2D() > FMath::Square(Threshold);
     }
@@ -361,7 +362,7 @@ void UMythicAbilitySystemComponent::RefreshVital(EMythicVital Vital, bool bSampl
     } else if (Vital == EMythicVital::Stamina && Balance.Maximum > 0.f) {
         const auto &Settings = UMythicValuesSettings::Get();
         if (Settings.bStaminaGatedSprint) {
-            const bool bExhausted = HasMatchingGameplayTag(GAS_STATE_EXHAUSTED);
+            const bool bExhausted = UMythicTagComponent::Has(this, GAS_STATE_EXHAUSTED);
             const bool bCanSprint = bMovingForSprint && Rate > 0.f && Settings.SprintStaminaDrainPerSecond > 0.f;
             const bool bRest = bExhausted
                 ? !Owner->ShouldRecoverFromExhaustion(Balance.Value, Balance.Maximum, Settings.SprintRecoverStaminaFraction)

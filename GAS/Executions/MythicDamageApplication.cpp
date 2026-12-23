@@ -49,6 +49,7 @@
 #include "GAS/MythicStatDiminishing.h"
 #include "GAS/Executions/MythicDamageCompose.h"
 #include "GAS/MythicWeatherCombatRules.h"
+#include "GAS/MythicTagComponent.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 
 TRACE_DECLARE_INT_COUNTER(MythicCombatAccepted, TEXT("Mythic/Combat/Accepted"));
@@ -238,7 +239,7 @@ void PrepareImpact(UAbilitySystemComponent &Target, FMythicGameplayEffectContext
     Context.OwnedShieldAbsorption.Reset();
     Context.SetShieldAbsorbed(ToShield);
     if (!Origin.bCanStagger || (ToShield <= 0.f && ToHealth <= 0.f) || !Target.IsOwnerActorAuthoritative()
-        || Target.HasMatchingGameplayTag(GAS_BUFF_POISE_GRACE)) return;
+        || UMythicTagComponent::Has(&Target, GAS_BUFF_POISE_GRACE)) return;
     const float Force = ImpactForce.IsSet() ? ImpactForce.GetValue()
         : ResolveBlow(Poise, Target, Context, ToShield + ToHealth, Weapon, bSecondary);
     Context.ResolvedDamage.Force = Force;
@@ -308,7 +309,7 @@ FRecipientDefense EvaluateRecipientDefense(const FGameplayEffectSpec &Spec, UAbi
                                      const FMythicDamageOriginRules &Origin, bool bIncludeShield) {
     const auto &Stats = MythicDamageApplicationStatics();
     const auto &SourceTags = *Spec.CapturedSourceTags.GetAggregatedTags();
-    const auto &TargetTags = Target.GetOwnedGameplayTags();
+    const auto &TargetTags = UMythicTagComponent::Read(&Target);
     const auto Read = [&](const FGameplayEffectAttributeCaptureDefinition &Capture, float Fallback) {
         float Value;
         return UMythicAttributeSet::ReadCombatStat(Target, Capture.AttributeToCapture, SourceTags, TargetTags, Value) ? Value : Fallback;
@@ -396,7 +397,7 @@ bool UMythicDamageApplication::ExecuteTargetDamage(const FGameplayEffectSpec &Sp
     const auto *Origin = Settings.DamageOrigins.Find(Context->DamageOrigin);
     if (!Origin) return false;
     const FMythicTargetDamageRules Recipient{*Origin};
-    const auto &Tags = Target->GetOwnedGameplayTags();
+    const auto &Tags = UMythicTagComponent::Read(Target);
     float Aggregate = Spec.GetSetByCallerMagnitude(Magnitude, false, 0.f);
     if (Context->DamageOrigin == GAS_HIT_FALL) {
         auto *Body = Cast<AMythicCharacter>(Target->GetAvatarActor());
@@ -725,7 +726,7 @@ bool UMythicDamageApplication::ApplyFromMass(AActor &Target, const MythicMassCom
         FGameplayTagContainer SourceTags = Attack.Tags;
         SourceTags.AppendTags(Attack.Facets);
         SourceTags.AppendTags(Attack.Weapon);
-        FGameplayTagContainer TargetTags = System->GetOwnedGameplayTags();
+        FGameplayTagContainer TargetTags = UMythicTagComponent::Read(System);
         const FMythicDamageInput Input{Handle, SourceTags, TargetTags, Effect};
         if (!ExecuteMassStrike(*System, Input, *Context, nullptr)) return false;
         const auto &Damage = Context->ResolvedDamage;

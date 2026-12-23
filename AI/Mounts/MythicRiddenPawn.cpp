@@ -11,6 +11,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Mounts/MythicTags_Mounts.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicTagComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Mass/MythicNpcPresentation.h"
 #include "Net/UnrealNetwork.h"
@@ -36,13 +37,13 @@ void AMythicRiddenPawn::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 
 bool AMythicRiddenPawn::CanRide(const AMythicCharacter_Player& Rider, FText* Reason) {
     const auto* ASC = Rider.GetAbilitySystemComponent();
-    if (!ASC || ASC->HasMatchingGameplayTag(TAG_GAS_State_Mounted)
-        || ASC->HasMatchingGameplayTag(GAS_STATE_DOWNED) || ASC->HasMatchingGameplayTag(GAS_STATE_DEAD)
-        || ASC->HasMatchingGameplayTag(GAS_STATE_DYING)) {
+    if (!ASC || UMythicTagComponent::Has(ASC, TAG_GAS_State_Mounted)
+        || UMythicTagComponent::Has(ASC, GAS_STATE_DOWNED) || UMythicTagComponent::Has(ASC, GAS_STATE_DEAD)
+        || UMythicTagComponent::Has(ASC, GAS_STATE_DYING)) {
         if (Reason) *Reason = NSLOCTEXT("Mount", "RiderUnavailable", "You can't ride right now.");
         return false;
     }
-    if (ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT)) {
+    if (UMythicTagComponent::Has(ASC, GAS_STATE_INCOMBAT)) {
         if (Reason) *Reason = NSLOCTEXT("Mount", "RiderFighting", "Leave combat before calling your mount.");
         return false;
     }
@@ -64,10 +65,10 @@ bool AMythicRiddenPawn::Enter(FMassEntityHandle Entity, const FMythicOccupiedSea
     if (!HasAuthority() || !PC || !CanRide(*Rider)) return false;
     Animal = Entity;
     Seat = Occupied;
-    Rider->GetAbilitySystemComponent()->AddLooseGameplayTag(TAG_GAS_State_Mounted, 1, EGameplayTagReplicationState::CountToOwner);
+    UMythicTagComponent::Set(*Rider->GetAbilitySystemComponent(), TAG_GAS_State_Mounted, true);
     PC->Possess(this);
     if (PC->GetPawn() != this) {
-        Rider->GetAbilitySystemComponent()->RemoveLooseGameplayTag(TAG_GAS_State_Mounted, 1, EGameplayTagReplicationState::CountToOwner);
+        UMythicTagComponent::Set(*Rider->GetAbilitySystemComponent(), TAG_GAS_State_Mounted, false);
         return false;
     }
 
@@ -216,9 +217,7 @@ void AMythicRiddenPawn::Leave(bool bForced) {
     Rider->SetActorLocationAndRotation(Landing, Pose.GetRotation(), false, nullptr, ETeleportType::TeleportPhysics);
     Rider->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
     if (PC) PC->Possess(Rider);
-    if (auto* ASC = Rider->GetAbilitySystemComponent()) {
-        ASC->RemoveLooseGameplayTag(TAG_GAS_State_Mounted, 1, EGameplayTagReplicationState::CountToOwner);
-    }
+    if (auto* ASC = Rider->GetAbilitySystemComponent()) UMythicTagComponent::Set(*ASC, TAG_GAS_State_Mounted, false);
     Rider->ForceNetUpdate();
     ClearSeat();
     if (!PC || !PC->GetNetConnection() || PC->GetPawn() != Rider) {

@@ -10,6 +10,7 @@
 #include "GameFramework/Pawn.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Player/MythicPlayerController.h"
+#include "GAS/MythicTagComponent.h"
 
 AMythicConversionStation::AMythicConversionStation() {
     PrimaryActorTick.bCanEverTick = false;
@@ -78,9 +79,7 @@ bool AMythicConversionStation::GetInteractionData_Implementation(AActor *Interac
     if (ConversionComponent && !ConversionComponent->GetStationUseRequirement().IsEmpty()) {
         FGameplayTagContainer Owned;
         if (IInventoryProviderInterface *Prov = Cast<IInventoryProviderInterface>(ResolveController(Interactor))) {
-            if (UAbilitySystemComponent *ASC = Prov->GetSchematicsASC()) {
-                ASC->GetOwnedGameplayTags(Owned);
-            }
+            Owned = UMythicTagComponent::Read(Prov->GetSchematicsASC());
         }
         if (!ConversionComponent->GetStationUseRequirement().Matches(Owned)) {
             return false;

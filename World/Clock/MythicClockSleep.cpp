@@ -4,6 +4,7 @@
 #include "Engine/World.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicTagComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerController.h"
@@ -36,7 +37,7 @@ bool MaySleep(const AMythicPlayerState &Player) {
         && IsValid(Controller) && Controller->PlayerState == &Player && IsValid(Avatar)
         && Controller->GetPawn() == Avatar && Avatar->GetCharacterMovement()->IsMovingOnGround()
         && Avatar->GetVelocity().IsNearlyZero() && IsValid(ASC) && ASC->GetAvatarActor() == Avatar
-        && !ASC->HasAnyMatchingGameplayTags(SleepBlockers());
+        && !UMythicTagComponent::Read(ASC).HasAny(SleepBlockers());
 }
 }
 
@@ -54,7 +55,7 @@ bool UMythicClockSubsystem::SleepUntil(AMythicPlayerState &Player, int32 WakeHou
     }
 
     auto *ASC = Player.GetMythicAbilitySystemComponent();
-    if (ASC->HasMatchingGameplayTag(TAG_Status_Sleeping)) return false;
+    if (UMythicTagComponent::Has(ASC, TAG_Status_Sleeping)) return false;
     FPlayerThreat Threat{Player.GetPersistentEntityId()};
     UMythicCognitiveBrainSubsystem::CheckPlayerThreats(*GetWorld(), MakeArrayView(&Threat, 1));
     if (Threat.bKnownToHostiles) return false;
@@ -67,10 +68,10 @@ bool UMythicClockSubsystem::SleepUntil(AMythicPlayerState &Player, int32 WakeHou
     Sleepers.Add(FSleeper{&Player, Until});
     Player.OnPawnSet.AddUniqueDynamic(this, &ThisClass::OnSleeperPawnChanged);
     for (FGameplayTag Tag : SleepBlockers()) {
-        ASC->RegisterGameplayTagEvent(Tag, EGameplayTagEventType::NewOrRemoved)
+        UMythicTagComponent::OnHeld(*ASC, Tag)
             .AddUObject(this, &ThisClass::OnSleepBlocked, TWeakObjectPtr<AMythicPlayerState>(&Player));
     }
-    ASC->AddLooseGameplayTag(TAG_Status_Sleeping, 1, EGameplayTagReplicationState::CountToOwner);
+    UMythicTagComponent::Set(*ASC, TAG_Status_Sleeping, true);
     SleepRosterChanged();
     return true;
 }
@@ -82,9 +83,9 @@ void UMythicClockSubsystem::RemoveSleeper(int32 Index) {
     Player->OnPawnSet.RemoveDynamic(this, &ThisClass::OnSleeperPawnChanged);
     if (auto *ASC = Player->GetMythicAbilitySystemComponent()) {
         for (FGameplayTag Tag : SleepBlockers()) {
-            ASC->RegisterGameplayTagEvent(Tag, EGameplayTagEventType::NewOrRemoved).RemoveAll(this);
+            UMythicTagComponent::OnHeld(*ASC, Tag).RemoveAll(this);
         }
-        ASC->RemoveLooseGameplayTag(TAG_Status_Sleeping, 1, EGameplayTagReplicationState::CountToOwner);
+        UMythicTagComponent::Set(*ASC, TAG_Status_Sleeping, false);
     }
 }
 

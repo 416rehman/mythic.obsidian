@@ -9,6 +9,7 @@
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicTagComponent.h"
 #include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
 #include "MassEntitySubsystem.h"
 #include "Resources/MythicResourceISM.h"
@@ -22,7 +23,7 @@ bool HasLivingAbilitySystem(const AActor *HitActor) {
         ? UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(HitActor)
         : nullptr;
     return IsValid(AbilitySystem)
-        && !AbilitySystem->HasMatchingGameplayTag(GAS_STATE_DEAD);
+        && !UMythicTagComponent::Has(AbilitySystem, GAS_STATE_DEAD);
 }
 }
 

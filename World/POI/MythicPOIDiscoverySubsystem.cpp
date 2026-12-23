@@ -6,6 +6,7 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
+#include "GAS/MythicTagComponent.h"
 
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemInterface.h"
@@ -110,9 +111,7 @@ void UMythicPOIDiscoverySubsystem::ServerFastTravelToPOI(APawn *TravelingPawn, i
 
     bool bBlocked = false;
     if (const IAbilitySystemInterface *ASI = Cast<IAbilitySystemInterface>(TravelingPawn->GetController())) {
-        if (const UAbilitySystemComponent *ASC = ASI->GetAbilitySystemComponent()) {
-            bBlocked = ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT);
-        }
+        bBlocked = UMythicTagComponent::Has(ASI->GetAbilitySystemComponent(), GAS_STATE_INCOMBAT);
     }
 
     const int32 SourcePOI = ResolveCurrentPOI(TravelingPawn->GetActorLocation());

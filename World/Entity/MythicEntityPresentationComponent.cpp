@@ -11,6 +11,7 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
+#include "GAS/MythicTagComponent.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameplayEffect.h"
@@ -421,13 +422,8 @@ void UMythicEntityPresentationComponent::AuthorityBindAbilitySystem(
 
         ProjectedStatusStateTags.AddTag(Definition->GrantedStateTag);
 
-        FDelegateHandle Handle = InAbilitySystem
-                                     ->RegisterGameplayTagEvent(
-                                         Definition->GrantedStateTag,
-                                         EGameplayTagEventType::AnyCountChange)
-                                     .AddUObject(
-                                         this,
-                                         &ThisClass::HandleStatusTagChanged);
+        const FDelegateHandle Handle = UMythicTagComponent::OnSources(*InAbilitySystem, Definition->GrantedStateTag)
+            .AddUObject(this, &ThisClass::HandleStatusTagChanged);
         StatusTagDelegateHandles.Add(Definition->GrantedStateTag, Handle);
     }
 
@@ -577,10 +573,7 @@ void UMythicEntityPresentationComponent::UnbindAbilitySystem() {
         }
         for (const TPair<FGameplayTag, FDelegateHandle> &Pair :
              StatusTagDelegateHandles) {
-            AbilitySystem
-                ->RegisterGameplayTagEvent(Pair.Key,
-                                           EGameplayTagEventType::AnyCountChange)
-                .Remove(Pair.Value);
+            UMythicTagComponent::OnSources(*AbilitySystem, Pair.Key).Remove(Pair.Value);
         }
         if (ActiveGameplayEffectAddedDelegateHandle.IsValid()) {
             AbilitySystem->OnActiveGameplayEffectAddedDelegateToSelf.Remove(
@@ -840,7 +833,7 @@ void UMythicEntityPresentationComponent::AuthorityRefreshPublicStatuses() {
                 && Definition->GrantedStateTag.IsValid()
                 && Definition->WorldVisibility !=
                        EMythicStatusWorldVisibility::Hidden
-                && AbilitySystem->GetTagCount(Definition->GrantedStateTag) > 0) {
+                && UMythicTagComponent::Has(AbilitySystem, Definition->GrantedStateTag)) {
                 Selected.Add(FPublicStatus{Definition});
             }
         }

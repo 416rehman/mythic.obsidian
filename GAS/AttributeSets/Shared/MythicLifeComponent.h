@@ -22,7 +22,6 @@
 
 class UMythicAbilitySystemComponent;
 class FMythicVitalSchedule;
-struct FMythicControlMagnitudes;
 struct FMythicPlayerValuesFragment;
 class APawn;
 class AMythicCorpse;
@@ -37,26 +36,6 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FMythicNativeLifeEvent, AActor *);
 enum class EMythicMovementGrace : uint8 { Began, Interrupted };
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnMythicMovementGrace, EMythicMovementGrace);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnMythicFallDepthSampled, float /*Metres*/);
-
-USTRUCT()
-struct FMythicTimedTag {
-    GENERATED_BODY()
-
-    UPROPERTY()
-    FGameplayTag Tag;
-
-    UPROPERTY()
-    int32 Sources = 0;
-
-    // Sending the products keeps owner traffic independent of the number of attackers.
-    UPROPERTY()
-    float Reduction = -1.f;
-
-    UPROPERTY()
-    float Bonus = -1.f;
-
-    bool operator==(FGameplayTag Other) const { return Tag == Other; }
-};
 
 UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
 class MYTHIC_API UMythicLifeComponent : public UGameFrameworkComponent {
@@ -193,13 +172,6 @@ public:
 
     static bool IsKillCreditedToOther(const AActor *Victim, const AActor *Killer, const APawn *KillerPawn);
 
-    /**
-     * SERVER: sets or clears one of the owner state tags a client reads — dead, dying, downed, exhausted,
-     * in combat. Every such write goes through here because the engine default for a loose tag is
-     * "do not replicate", so a call site that spells the write out by hand leaves every client blind.
-     */
-    static void SetReplicatedStateTag(UAbilitySystemComponent *ASC, const FGameplayTag &Tag, bool bActive);
-
     // True while the owner is in the co-op downed state (incapacitated, bleeding out, revivable).
     UFUNCTION(BlueprintPure, Category = "Mythic|Health")
     bool IsDowned() const { return LifeState.IsDowned(); }
@@ -332,8 +304,6 @@ public:
 
     static float EffectiveCooldownReduction(const UAbilitySystemComponent *System);
 
-    void ReadTimedControl(FGameplayTag StateTag, FMythicControlMagnitudes &Out) const;
-
     static float ComputeRegenTarget(float Cur, float Max, float Rate, float DeltaSeconds);
 
     static float ComputeStaminaAfterSprintTick(float Cur, float DrainPerSecond, float DeltaSeconds);
@@ -409,18 +379,7 @@ protected:
     UFUNCTION()
     void OnRep_Meters();
 
-    // The owner already receives tags from replicated gameplay effects. Only send the Mass contribution here.
-    UPROPERTY(ReplicatedUsing=OnRep_TimedTags)
-    TArray<FMythicTimedTag> TimedTags;
-
-    TArray<FMythicTimedTag> AppliedTimedTags;
-    void ChangeTimedTags(const FGameplayTagContainer &Tags, int32 Delta, const FMythicVitalSchedule &Schedule,
-        const FGameplayEffectSpec *Spec);
     void BindMovementTags(bool bBind);
-    void SyncTimedTags(TConstArrayView<FMythicTimedTag> Desired);
-
-    UFUNCTION()
-    void OnRep_TimedTags();
 
     void PublishSurvival(const FMythicSurvivalValues &Sample);
     UPROPERTY(ReplicatedUsing=OnRep_OwnerVitals)
@@ -474,6 +433,14 @@ protected:
     FMassEntityHandle BoundMassEntity;
     bool bPracticeTarget = false;
     FMythicEntityLifeState LifeState;
+
+    /** Sent to everyone nearby, so their aim skips a player who is down or dead. */
+    UPROPERTY(ReplicatedUsing=OnRep_LifePhase)
+    EMythicLifePhase LifePhase = EMythicLifePhase::Alive;
+
+    UFUNCTION()
+    void OnRep_LifePhase();
+
     TWeakObjectPtr<AActor> DownedKillerActor;
 
     friend class UMythicAttributeSet_Life;

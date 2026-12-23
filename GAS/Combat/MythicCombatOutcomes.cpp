@@ -4,6 +4,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTagComponent.h"
 #include "GameFramework/Pawn.h"
 #include "HAL/IConsoleManager.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -200,8 +201,8 @@ void FMythicCombatOutcomes::Apply(UAbilitySystemComponent &Attacker, UAbilitySys
     const auto *Victim = Recipient.GetAvatarActor();
     FTransform Start, End;
     if (!Sender || !Victim || !ReadPose(*Sender, Start) || !ReadPose(*Victim, End)) return;
-    const FMythicImpactSide From{UMythicCombatRelationshipLibrary::ResolveEntityId(Sender), Attacker.GetOwnedGameplayTags()};
-    const FMythicImpactSide To{UMythicCombatRelationshipLibrary::ResolveEntityId(Victim), Recipient.GetOwnedGameplayTags()};
+    const FMythicImpactSide From{UMythicCombatRelationshipLibrary::ResolveEntityId(Sender), UMythicTagComponent::Read(&Attacker)};
+    const FMythicImpactSide To{UMythicCombatRelationshipLibrary::ResolveEntityId(Victim), UMythicTagComponent::Read(&Recipient)};
     Rules->Decide(*Recipient.GetWorld(), From, To, Start.GetLocation(), End, Hit.GetHitResult(),
         Hit.ActionFacets, Hit.DamageOrigin, Hit.HitIntents, &Hit.IntentOverrides);
 }

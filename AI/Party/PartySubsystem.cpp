@@ -15,6 +15,7 @@
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "Player/MythicPlayerController.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
+#include "GAS/MythicTagComponent.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -138,8 +139,7 @@ EMythicPartyOffer UMythicPartySubsystem::GetOffer(const AMythicPlayerState &Lead
         return EMythicPartyOffer::Standing;
     }
     if (Post && !Post->TagsRequiredToRecruit.IsEmpty()) {
-        FGameplayTagContainer Owned;
-        if (const auto *Abilities = Leader.GetAbilitySystemComponent()) Abilities->GetOwnedGameplayTags(Owned);
+        const auto &Owned = UMythicTagComponent::Read(Leader.GetAbilitySystemComponent());
         if (!FMythicRecruitRules::MeetsTagGate(Owned, Post->TagsRequiredToRecruit)) return EMythicPartyOffer::NeedsTags;
     }
     return EMythicPartyOffer::Invite;

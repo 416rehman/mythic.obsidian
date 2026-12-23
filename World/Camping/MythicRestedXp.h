@@ -4,10 +4,11 @@
 #include "AbilitySystemComponent.h"
 #include "GameplayEffect.h"
 #include "World/Camping/MythicTags_Camping.h"
+#include "GAS/MythicTagComponent.h"
 
 namespace MythicCampsite {
 inline float ReadRestedXpMultiplier(const UAbilitySystemComponent *ASC) {
-    if (!ASC || !ASC->HasMatchingGameplayTag(TAG_Status_Rested)) {
+    if (!UMythicTagComponent::Has(ASC, TAG_Status_Rested)) {
         return 1.0f;
     }
     const FGameplayEffectQuery Query =

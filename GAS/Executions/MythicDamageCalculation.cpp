@@ -12,6 +12,7 @@
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicCombatRoll.h"
+#include "GAS/MythicTagComponent.h"
 #include "Settings/MythicCombatSettings.h"
 
 namespace {
@@ -103,7 +104,7 @@ bool UMythicDamageCalculation::TryResolveSource(UAbilitySystemComponent &Source,
     const auto &Execution = Spec.Def->Executions[0];
     FGameplayEffectCustomExecutionParameters Params(Spec, Execution.CalculationModifiers, &Source,
                                                      Execution.PassedInTags, Source.GetPredictionKeyForNewAction());
-    ResolveIntents(Params, &Source.GetOwnedGameplayTags());
+    ResolveIntents(Params, &UMythicTagComponent::Read(&Source));
     return true;
 }
 
@@ -119,7 +120,7 @@ bool UMythicDamageCalculation::ResolveLiveSource(UAbilitySystemComponent &Source
         Context.SourceRolls = MythicCombat::ReserveHit(Source.GetAvatarActor(), nullptr);
     }
 
-    const FGameplayTagContainer &OwnedTags = Source.GetOwnedGameplayTags();
+    const FGameplayTagContainer &OwnedTags = UMythicTagComponent::Read(&Source);
     FGameplayTagContainer CombinedSourceTags;
     if (!SpecSourceTags.IsEmpty()) {
         CombinedSourceTags = OwnedTags;

@@ -36,6 +36,7 @@
 #include "Components/VerticalBoxSlot.h"
 #include "Components/Border.h"
 #include "Components/ScrollBox.h"
+#include "GAS/MythicTagComponent.h"
 
 namespace {
 constexpr int32 SleepHoursPerDay = ETimespan::TicksPerDay / ETimespan::TicksPerHour;
@@ -197,7 +198,7 @@ void UMythicGameplayWheel::OpenFor(UMythicControlsComponent* Owner,const FMythic
         if (Clock && Player && Player->GetMythicAbilitySystemComponent()) {
             FirstWakeHour=Clock->NextLightHour();
             // Keep the sector's action stable until release, even if we cross dawn or wake in the meantime.
-            bGetUp=Player->GetMythicAbilitySystemComponent()->HasMatchingGameplayTag(TAG_Status_Sleeping);
+            bGetUp=UMythicTagComponent::Has(Player->GetMythicAbilitySystemComponent(), TAG_Status_Sleeping);
             if (bGetUp) Page=HealingPages();
         }
     }

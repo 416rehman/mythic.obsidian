@@ -25,6 +25,7 @@
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicTagComponent.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
@@ -95,7 +96,7 @@ void UMythicGA_Rune::Attach(UMythicAbilitySystemComponent &System, UMythicRuneDe
 
     if (Hooks.Script(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneStartedMoving))
         || Hooks.Script(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneStoppedMoving))) {
-        MovingTagHandle = System.RegisterGameplayTagEvent(GAS_STATE_MOVING, EGameplayTagEventType::NewOrRemoved)
+        MovingTagHandle = UMythicTagComponent::OnHeld(System, GAS_STATE_MOVING)
             .AddUObject(this, &UMythicGA_Rune::HandleMovingTagChanged);
     }
     if (Hooks.Notify(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneSkillDashStarted))
@@ -130,11 +131,7 @@ void UMythicGA_Rune::Detach() {
     UnbindAll();
     if (IsRuneGuardActive()) FinishRuneGuard(false, false);
     while (!HeldBonuses.IsEmpty()) ClearRuneBonus(HeldBonuses.CreateConstIterator().Key());
-    if (auto *ASC = WearerSystem.Get()) {
-        for (const FGameplayTag &Held : HeldStateTags) {
-            UMythicLifeComponent::SetReplicatedStateTag(ASC, Held, false);
-        }
-    }
+    if (auto *ASC = WearerSystem.Get()) UMythicTagComponent::Remove(*ASC, HeldStateTags);
     HeldStateTags.Reset();
     WearerSystem.Reset();
     RuneComponent.Reset();
@@ -214,8 +211,7 @@ void UMythicGA_Rune::HandleRuneGameplayEvent(const FGameplayEventData *Payload, 
         NotifyRuneKill(Data);
     }
     else if (EventTag == GAS_EVENT_HARVEST_STRUCK.GetTag() && Data.InstigatorTags.HasTag(HARVEST_FELLED)) {
-        const UAbilitySystemComponent *ASC = WearerSystem.Get();
-        if (ASC && ASC->HasMatchingGameplayTag(RUNE_RULE_FELLEDISKILL)) {
+        if (UMythicTagComponent::Has(WearerSystem.Get(), RUNE_RULE_FELLEDISKILL)) {
             NotifyRuneKill(Data);
         }
     }
@@ -226,9 +222,9 @@ void UMythicGA_Rune::WatchRuneState(FGameplayTag State) {
     if (!bRuneBound || !State.IsValid() || !IsRuneAuthority()) return;
     auto *System = WearerSystem.Get();
     if (!System || StateWatches.ContainsByPredicate([State](const auto &Watch) { return Watch.Key == State; })) return;
-    auto &Changed = System->RegisterGameplayTagEvent(State, EGameplayTagEventType::NewOrRemoved);
+    auto &Changed = UMythicTagComponent::OnHeld(*System, State);
     StateWatches.Emplace(State, Changed.AddUObject(this, &UMythicGA_Rune::HandleRuneState));
-    HandleRuneState(State, System->GetTagCount(State));
+    HandleRuneState(State, UMythicTagComponent::Has(System, State) ? 1 : 0);
 }
 
 void UMythicGA_Rune::HandleRuneState(FGameplayTag State, int32 Count) {
@@ -390,10 +386,10 @@ void UMythicGA_Rune::UnbindAll() {
             }
         }
         for (const auto &Watch : StateWatches) {
-            ASC->UnregisterGameplayTagEvent(Watch.Value, Watch.Key, EGameplayTagEventType::NewOrRemoved);
+            UMythicTagComponent::OnHeld(*ASC, Watch.Key).Remove(Watch.Value);
         }
         if (MovingTagHandle.IsValid()) {
-            ASC->UnregisterGameplayTagEvent(MovingTagHandle, GAS_STATE_MOVING, EGameplayTagEventType::NewOrRemoved);
+            UMythicTagComponent::OnHeld(*ASC, GAS_STATE_MOVING).Remove(MovingTagHandle);
         }
         ASC->AbilityActivatedCallbacks.Remove(AbilityActivatedHandle);
         ASC->OnAbilityEnded.Remove(AbilityEndedHandle);
@@ -458,12 +454,11 @@ bool UMythicGA_Rune::PreventDeath(float RestoreHealthFraction) {
     if (!ASC || !IsRuneAuthority()) {
         return false;
     }
-    // The pipeline removes one count of the tag when it honours it. A second count would silently save the next
-    // death too, so a death another rune already handled is left to that rune.
-    if (ASC->HasMatchingGameplayTag(GAS_PIPELINE_DEATH_HANDLED)) {
+    // A death another rune already handled is left to that rune.
+    if (UMythicTagComponent::Has(ASC, GAS_PIPELINE_DEATH_HANDLED)) {
         return false;
     }
-    ASC->AddLooseGameplayTag(GAS_PIPELINE_DEATH_HANDLED);
+    UMythicTagComponent::Set(*ASC, GAS_PIPELINE_DEATH_HANDLED, true);
 
     if (UMythicLifeComponent *Life = BoundLife.Get()) {
         Life->ServerSetHealthFraction(RestoreHealthFraction);
@@ -504,8 +499,7 @@ float UMythicGA_Rune::ReadRolled(FGameplayTag Parameter, float Fallback) const {
 }
 
 bool UMythicGA_Rune::WearerHasState(FGameplayTag State) const {
-    const auto *System = WearerSystem.Get();
-    return System && System->HasMatchingGameplayTag(State);
+    return UMythicTagComponent::Has(WearerSystem.Get(), State);
 }
 
 float UMythicGA_Rune::ReadRuneStat(const UMythicStatDefinition *Stat) const {
@@ -783,12 +777,15 @@ void UMythicGA_Rune::SetRuneStateTag(FGameplayTag Tag, bool bOn) {
     if (!ASC || !Tag.IsValid() || !IsRuneAuthority()) {
         return;
     }
-    UMythicLifeComponent::SetReplicatedStateTag(ASC, Tag, bOn);
+    // Another rune can hold the same state, so this one only ends its own share.
+    if (bOn == HeldStateTags.HasTagExact(Tag)) return;
     if (bOn) {
         HeldStateTags.AddTag(Tag);
+        UMythicTagComponent::Add(*ASC, FGameplayTagContainer(Tag));
     }
     else {
         HeldStateTags.RemoveTag(Tag);
+        UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(Tag));
     }
 }
 

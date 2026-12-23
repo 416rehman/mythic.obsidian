@@ -14,6 +14,7 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "Itemization/Affixes/MythicAffixDefinition.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Affixes/MythicTags_Affixes.h"
@@ -1264,7 +1265,7 @@ bool UMythicAffixApplicationComponent::ResolveHitBases(UAbilitySystemComponent &
         Stats = UMythicAbilitySystemComponent::BuildCombatStats(System);
     }
     TMap<FGameplayAttribute, float> Bases;
-    if (!Stats->ResolveEquipment(Action, Ability, System.GetOwnedGameplayTags(), Bases)) return false;
+    if (!Stats->ResolveEquipment(Action, Ability, UMythicTagComponent::Read(&System), Bases)) return false;
     if (!Bases.IsEmpty()) Out = MakeShared<TMap<FGameplayAttribute, float>>(MoveTemp(Bases));
     return true;
 }

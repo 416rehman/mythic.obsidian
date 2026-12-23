@@ -26,6 +26,7 @@
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Mounts/MythicTags_Mounts.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicTagComponent.h"
 
 namespace {
 const FName ModularBodyTag(TEXT("Mythic.Character.Body"));
@@ -450,7 +451,7 @@ void AMythicCharacter::PossessedBy(AController *NewController) {
 
     const auto* ASC = GetAbilitySystemComponent();
     if (Cast<APlayerController>(NewController) && GetWorld()->GetWorldPartition()
-        && !(ASC && ASC->HasMatchingGameplayTag(TAG_GAS_State_Mounted))) {
+        && !UMythicTagComponent::Has(ASC, TAG_GAS_State_Mounted)) {
         BeginSpawnGrounding();
     }
     InitializeASC();

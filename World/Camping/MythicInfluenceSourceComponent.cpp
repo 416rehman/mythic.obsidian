@@ -9,6 +9,7 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/Controller.h"
 #include "Engine/World.h"
+#include "GAS/MythicTagComponent.h"
 
 TArray<TWeakObjectPtr<UMythicInfluenceSourceComponent>> UMythicInfluenceSourceComponent::GLiveSources;
 
@@ -43,7 +44,7 @@ void UMythicInfluenceSourceComponent::BeginPlay() {
     for (AActor *Actor : Overlapping) {
         if (UAbilitySystemComponent *ASC = ResolveQualifyingASC(Actor)) {
             if (!GrantedASCs.Contains(ASC)) {
-                ASC->AddLooseGameplayTag(GrantedStatusTag);
+                UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GrantedStatusTag));
                 GrantedASCs.Add(ASC);
             }
         }
@@ -53,7 +54,7 @@ void UMythicInfluenceSourceComponent::BeginPlay() {
 void UMythicInfluenceSourceComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     for (const TWeakObjectPtr<UAbilitySystemComponent> &WeakASC : GrantedASCs) {
         if (UAbilitySystemComponent *ASC = WeakASC.Get()) {
-            ASC->RemoveLooseGameplayTag(GrantedStatusTag);
+            UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(GrantedStatusTag));
         }
     }
     GrantedASCs.Reset();
@@ -74,7 +75,7 @@ void UMythicInfluenceSourceComponent::OnInfluenceBeginOverlap(UPrimitiveComponen
     if (!ASC || GrantedASCs.Contains(ASC)) {
         return;
     }
-    ASC->AddLooseGameplayTag(GrantedStatusTag);
+    UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GrantedStatusTag));
     GrantedASCs.Add(ASC);
 }
 
@@ -84,7 +85,7 @@ void UMythicInfluenceSourceComponent::OnInfluenceEndOverlap(UPrimitiveComponent 
     if (!ASC || !GrantedASCs.Contains(ASC)) {
         return;
     }
-    ASC->RemoveLooseGameplayTag(GrantedStatusTag);
+    UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(GrantedStatusTag));
     GrantedASCs.Remove(ASC);
 }
 

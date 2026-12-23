@@ -4,6 +4,7 @@
 #include "GameplayAbilitySpec.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 
 bool UConsumableActionFragment::ExecuteReservedInventoryAction(UMythicItemInstance *ItemInstance, bool &bConsumeOne) {
@@ -41,11 +42,11 @@ bool UConsumableActionFragment::ExecuteReservedInventoryAction(UMythicItemInstan
         }
     }
     if (!Action.TagsToAdd.IsEmpty()) {
-        ASC->AddLooseGameplayTags(Action.TagsToAdd, 1, EGameplayTagReplicationState::TagAndCountToAll);
+        UMythicTagComponent::Add(*ASC, Action.TagsToAdd);
         bAccepted = true;
     }
-    if (!Action.TagsToRemove.IsEmpty() && ASC->HasAnyMatchingGameplayTags(Action.TagsToRemove)) {
-        ASC->RemoveLooseGameplayTags(Action.TagsToRemove, 1, EGameplayTagReplicationState::TagAndCountToAll);
+    if (!Action.TagsToRemove.IsEmpty() && UMythicTagComponent::Read(ASC).HasAny(Action.TagsToRemove)) {
+        UMythicTagComponent::Remove(*ASC, Action.TagsToRemove);
         bAccepted = true;
     }
     if (Action.EventTag.IsValid()) {

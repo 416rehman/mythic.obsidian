@@ -22,6 +22,7 @@
 #include "HAL/IConsoleManager.h"
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
+#include "GAS/MythicTagComponent.h"
 
 UMythicMenuShell::UMythicMenuShell(const FObjectInitializer &ObjectInitializer)
     : Super(ObjectInitializer) {
@@ -192,7 +193,7 @@ bool UMythicMenuShell::IsPageUnlocked(const FMythicMenuPage &Page) const {
     if (APlayerState *PS = PC->PlayerState) {
         ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PS);
     }
-    return ASC && ASC->HasMatchingGameplayTag(Page.RequiredUnlockTag);
+    return UMythicTagComponent::Has(ASC, Page.RequiredUnlockTag);
 }
 
 void UMythicMenuShell::NativeOnActivated() {

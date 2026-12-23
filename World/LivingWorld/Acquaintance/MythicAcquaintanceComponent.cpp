@@ -44,12 +44,6 @@ float UMythicAcquaintanceComponent::ServerRecordInteraction(const FMythicEntityI
     return Change.Warmth;
 }
 
-float UMythicAcquaintanceComponent::ServerRecordInteractionForActor(const AActor *Npc, FGameplayTag Faction,
-                                                                    EMythicNpcInteraction Interaction) {
-    const FMythicEntityId EntityId = MythicCurrency::ResolveEntityId(Npc);
-    return EntityId.IsValid() ? ServerRecordInteraction(EntityId, Faction, Interaction) : 0.0f;
-}
-
 void UMythicAcquaintanceComponent::RestoreRelations(const TArray<FMythicNpcRelation> &InRelations) {
     const AActor *Owner = GetOwner();
     if (!Owner || !Owner->HasAuthority()) return;

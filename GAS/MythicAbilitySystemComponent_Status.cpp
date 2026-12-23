@@ -11,6 +11,7 @@
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTagComponent.h"
 #include "MassAbilities/Timeline.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -155,9 +156,7 @@ void UMythicAbilitySystemComponent::PayStatusDamage(FGameplayEffectSpec &Spec) {
     TGuardValue<bool> Applying(bApplyingCondition, true);
     FScopeCurrentGameplayEffectBeingApplied ApplyingEffect(&Spec, this);
     Spec.ModifiedAttributes.Reset();
-    auto &Tags = Spec.CapturedTargetTags.GetActorTags();
-    Tags.Reset();
-    GetOwnedGameplayTags(Tags);
+    Spec.CapturedTargetTags.GetActorTags() = UMythicTagComponent::Read(this);
     UMythicDamageApplication::ExecuteTargetDamage(Spec, this, GAS_SETBYCALLER_STATUS_DAMAGE, nullptr);
 }
 

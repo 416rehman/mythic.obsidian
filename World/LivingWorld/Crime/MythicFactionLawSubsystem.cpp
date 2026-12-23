@@ -20,6 +20,7 @@
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "GAS/MythicTagComponent.h"
 
 namespace {
 bool HasMilitaryRole(FGameplayTag Role) {
@@ -82,7 +83,7 @@ int32 VisitActorFacts(const UWorld &World, const AMythicPlayerState *Player, boo
         }
     }
     if (const UAbilitySystemComponent *Abilities = Player->GetAbilitySystemComponent()) {
-        const FGameplayTagContainer &Owned = Abilities->GetOwnedGameplayTags();
+        const FGameplayTagContainer &Owned = UMythicTagComponent::Read(Abilities);
         if (Owned.HasTag(TAG_Law_ActorRole)) {
             for (const FGameplayTag Tag : Owned) {
                 if (Tag.MatchesTag(TAG_Law_ActorRole)) {

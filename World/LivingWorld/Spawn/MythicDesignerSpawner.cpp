@@ -16,6 +16,7 @@
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
+#include "GAS/MythicTagComponent.h"
 
 AMythicDesignerSpawner::AMythicDesignerSpawner() {
     PrimaryActorTick.bCanEverTick = false;
@@ -142,7 +143,7 @@ bool AMythicDesignerSpawner::AnyPlayerSatisfiesPlayerGate() const {
         if (!Pawn || FVector::DistSquared(Viewer.Location, MyLoc) > RangeSq) continue;
         if (bTagGate) {
             const auto *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Pawn);
-            if (!ASC || !ASC->HasAllMatchingGameplayTags(Conditions.RequiredPlayerTags)) continue;
+            if (!ASC || !UMythicTagComponent::Read(ASC).HasAll(Conditions.RequiredPlayerTags)) continue;
         }
         return true;
     }
