@@ -3,10 +3,10 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/MythicEffectProjection.h"
+#include "GAS/MythicStatComponent.h"
 #include "GameplayEffect.h"
 #include "GameplayEffectAggregator.h"
 #include "MassAbilityStatSnapshot.h"
-#include "Net/UnrealNetwork.h"
 #include "UObject/UnrealType.h"
 
 namespace {
@@ -39,16 +39,6 @@ void UMythicAttributeSet::VitalChanged(EMythicVital Vital, bool bSample, TOption
 
 void UMythicAttributeSet::GetAttributes(TArray<FGameplayAttribute> &OutAttributes) const {
     this->GetAttributesFromSetClass(this->GetClass(), OutAttributes);
-}
-
-void UMythicAttributeSet::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
-    // Every DOREPLIFETIME in a derived set registers by FProperty::RepIndex, which the engine assigns lazily and
-    // only from the replication path. A caller that reads lifetime props without going near that path - the
-    // Gameplay Debugger does exactly this - finds every index still at 0, so the whole set collapses into one
-    // entry, silently when the conditions agree and as an assert when they do not (#148).
-    GetClass()->SetUpRuntimeReplicationData();
-
-    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 }
 
 TConstArrayView<FMythicBoundedAttributePair>
@@ -173,7 +163,7 @@ TSharedPtr<const UE::MassAbilities::FStatSnapshot> UMythicAttributeSet::CaptureC
     if (!System.IsOwnerActorAuthoritative()) {
         // The server sends the finished number without the changes behind it.
         if (!System.HasAttributeSetForAttribute(Attribute)) return {};
-        return MakeShared<UE::MassAbilities::FStatSnapshot>(System.GetNumericAttribute(Attribute));
+        return MakeShared<UE::MassAbilities::FStatSnapshot>(UMythicStatComponent::Read(&System, Attribute));
     }
     if (const auto Stats = UMythicAbilitySystemComponent::PlayerStats(System)) {
         if (const auto *Rule = Stats->Find(Attribute)) return *Rule;
@@ -244,13 +234,6 @@ void UMythicAttributeSet::PreAttributeChange(
     Super::PreAttributeChange(Attribute, NewValue);
     // A conditional modifier can change without changing the owner's displayed number.
     CombatStats.Remove(Attribute);
-    // Stat previews can evaluate an attribute set without a character.
-    const auto *Owner = Cast<AActor>(GetOuter()) ? GetOwningAbilitySystemComponent() : nullptr;
-    if (Owner && !Owner->IsOwnerActorAuthoritative()) {
-        // The server's changes live on Mass, so a client cannot rebuild the number from its own effects.
-        NewValue = Attribute.GetNumericValue(this);
-        return;
-    }
     if (auto *System = StatOwner.Get()) {
         auto &Entry = System->Stats->Values.FindOrAdd(Attribute);
         Entry.Rule = ImportCombatStat(*System, Attribute);
@@ -258,18 +241,6 @@ void UMythicAttributeSet::PreAttributeChange(
     }
 
     NewValue = ClampCurrentValue(Attribute, NewValue, nullptr);
-}
-
-void UMythicAttributeSet::PublishReplicated(const FGameplayAttribute &Attribute, const FGameplayAttributeData &New,
-        const FGameplayAttributeData &Old) {
-    FOnAttributeChangeData Change;
-    Change.Attribute = Attribute;
-    Change.OldValue = Old.GetCurrentValue();
-    Change.NewValue = New.GetCurrentValue();
-    OnAttributeChanged.Broadcast(Attribute, Change.OldValue, Change.NewValue);
-    if (auto *System = GetOwningAbilitySystemComponent()) {
-        System->GetGameplayAttributeValueChangeDelegate(Attribute).Broadcast(Change);
-    }
 }
 
 float UMythicAttributeSet::ClampBaseValue(const FMythicBoundedAttributePair &Pair, float Value, float EffectiveMaximum) {
@@ -285,6 +256,12 @@ void UMythicAttributeSet::PreAttributeBaseChange(
     Super::PreAttributeBaseChange(Attribute, NewValue);
     NewValue = ClampBase(Attribute, NewValue);
     if (const auto *System = StatOwner.Get()) NewValue = System->Stats->AcceptBase(Attribute, NewValue);
+}
+
+float UMythicAttributeSet::GetHighestValue(const FGameplayAttribute &Attribute) {
+    const auto *Class = Attribute.GetAttributeSetClass();
+    const auto *Set = Class ? Cast<UMythicAttributeSet>(Class->GetDefaultObject()) : nullptr;
+    return Set ? Set->GetFixedLimits(Attribute).Maximum : MAX_flt;
 }
 
 float UMythicAttributeSet::ClampBase(const FGameplayAttribute &Attribute, float Value) const {
@@ -312,7 +289,7 @@ void UMythicAttributeSet::ReconcileBoundedAttribute(
 
     UAbilitySystemComponent *AbilitySystem =
         GetOwningAbilitySystemComponent();
-    // The server's clamped value arrives in the same bunch as the maximum.
+    // Only the server works out stats.
     if (AbilitySystem && !AbilitySystem->IsOwnerActorAuthoritative()) return;
 
     const float CurrentFloor = SanitizeFloor(Pair.CurrentFloor);
@@ -376,6 +353,8 @@ void UMythicAttributeSet::InitFromMetaDataTable(
 
 void UMythicAttributeSet::PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) {
     Super::PostAttributeChange(Attribute, OldValue, NewValue);
+    // Everything below can tell a listener that reads this stat.
+    if (const auto *System = StatOwner.Get()) System->PublishStat(Attribute, NewValue);
 
     if (!bReconcilingBoundedAttributes) {
         if (const FMythicBoundedAttributePair *Pair =

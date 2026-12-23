@@ -3,7 +3,6 @@
 #include "World/Clock/MythicClockSubsystem.h"
 
 #include "GameplayEffectExtension.h"
-#include "Net/UnrealNetwork.h"
 #include "GameFramework/Pawn.h"
 #include "Player/MythicPlayerController.h"
 #include "NativeGameplayTags.h"
@@ -352,125 +351,6 @@ bool UMythicAttributeSet_Defense::RestoreControl(const FMythicRecovery &Recovery
     }
     GrantControlImmunity(Recovery.ImmuneUntil - Now);
     return true;
-}
-
-void UMythicAttributeSet_Defense::OnRep_Armor(const FGameplayAttributeData &OldArmor) {
-    PublishReplicated(GetArmorAttribute(), Armor, OldArmor);
-}
-
-void UMythicAttributeSet_Defense::OnRep_Strength(const FGameplayAttributeData &OldStrength) {
-    PublishReplicated(GetStrengthAttribute(), Strength, OldStrength);
-}
-
-void UMythicAttributeSet_Defense::OnRep_DodgeChance(const FGameplayAttributeData &OldDodgeChance) {
-    PublishReplicated(GetDodgeChanceAttribute(), DodgeChance, OldDodgeChance);
-}
-
-void UMythicAttributeSet_Defense::OnRep_BurnResistance(const FGameplayAttributeData &OldBurnResistance) {
-    PublishReplicated(GetBurnResistanceAttribute(), BurnResistance, OldBurnResistance);
-}
-
-void UMythicAttributeSet_Defense::OnRep_BleedResistance(const FGameplayAttributeData &OldBleedResistance) {
-    PublishReplicated(GetBleedResistanceAttribute(), BleedResistance, OldBleedResistance);
-}
-
-void UMythicAttributeSet_Defense::OnRep_PoisonResistance(const FGameplayAttributeData &OldPoisonResistance) {
-    PublishReplicated(GetPoisonResistanceAttribute(), PoisonResistance, OldPoisonResistance);
-}
-
-void UMythicAttributeSet_Defense::OnRep_SlowResistance(const FGameplayAttributeData &OldSlowResistance) {
-    PublishReplicated(GetSlowResistanceAttribute(), SlowResistance, OldSlowResistance);
-}
-
-void UMythicAttributeSet_Defense::OnRep_FreezeResistance(const FGameplayAttributeData &OldFreezeResistance) {
-    PublishReplicated(GetFreezeResistanceAttribute(), FreezeResistance, OldFreezeResistance);
-}
-
-void UMythicAttributeSet_Defense::OnRep_StunResistance(const FGameplayAttributeData &OldStunResistance) {
-    PublishReplicated(GetStunResistanceAttribute(), StunResistance, OldStunResistance);
-}
-
-void UMythicAttributeSet_Defense::OnRep_WeakenResistance(const FGameplayAttributeData &OldWeakenResistance) {
-    PublishReplicated(GetWeakenResistanceAttribute(), WeakenResistance, OldWeakenResistance);
-}
-
-void UMythicAttributeSet_Defense::OnRep_TerrifyResistance(const FGameplayAttributeData &OldTerrifyResistance) {
-    PublishReplicated(GetTerrifyResistanceAttribute(), TerrifyResistance, OldTerrifyResistance);
-}
-
-void UMythicAttributeSet_Defense::OnRep_Poise(const FGameplayAttributeData &OldPoise) {
-    PublishReplicated(GetPoiseAttribute(), Poise, OldPoise);
-}
-
-void UMythicAttributeSet_Defense::OnRep_BleedBuildup(const FGameplayAttributeData &OldBleedBuildup) {
-    PublishReplicated(GetBleedBuildupAttribute(), BleedBuildup, OldBleedBuildup);
-}
-
-void UMythicAttributeSet_Defense::OnRep_PoisonBuildup(const FGameplayAttributeData &OldPoisonBuildup) {
-    PublishReplicated(GetPoisonBuildupAttribute(), PoisonBuildup, OldPoisonBuildup);
-}
-
-void UMythicAttributeSet_Defense::OnRep_DecreasedDamageFromEnemiesUnderStatusEffects(
-    const FGameplayAttributeData &OldDecreasedDamageFromEnemiesUnderStatusEffects) {
-    PublishReplicated(GetDecreasedDamageFromEnemiesUnderStatusEffectsAttribute(), DecreasedDamageFromEnemiesUnderStatusEffects, OldDecreasedDamageFromEnemiesUnderStatusEffects);
-}
-
-void UMythicAttributeSet_Defense::OnRep_HealthRegenRate(const FGameplayAttributeData &OldHealthRegenRate) {
-    PublishReplicated(GetHealthRegenRateAttribute(), HealthRegenRate, OldHealthRegenRate);
-}
-
-void UMythicAttributeSet_Defense::OnRep_MaxShield(const FGameplayAttributeData &OldMaxShield) {
-    PublishReplicated(GetMaxShieldAttribute(), MaxShield, OldMaxShield);
-}
-
-void UMythicAttributeSet_Defense::OnRep_ShieldRegenRate(const FGameplayAttributeData &OldShieldRegenRate) {
-    PublishReplicated(GetShieldRegenRateAttribute(), ShieldRegenRate, OldShieldRegenRate);
-}
-
-void UMythicAttributeSet_Defense::OnRep_LifePerHit(const FGameplayAttributeData &OldLifePerHit) {
-    PublishReplicated(GetLifePerHitAttribute(), LifePerHit, OldLifePerHit);
-}
-
-void UMythicAttributeSet_Defense::OnRep_LifePerKill(const FGameplayAttributeData &OldLifePerKill) {
-    PublishReplicated(GetLifePerKillAttribute(), LifePerKill, OldLifePerKill);
-}
-
-void UMythicAttributeSet_Defense::OnRep_IncomingDamageMultiplier(const FGameplayAttributeData &OldIncomingDamageMultiplier) {
-    PublishReplicated(GetIncomingDamageMultiplierAttribute(), IncomingDamageMultiplier, OldIncomingDamageMultiplier);
-}
-
-void UMythicAttributeSet_Defense::OnRep_FallDamageTaken(const FGameplayAttributeData &OldFallDamageTaken) {
-    PublishReplicated(GetFallDamageTakenAttribute(), FallDamageTaken, OldFallDamageTaken);
-}
-
-void UMythicAttributeSet_Defense::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
-    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, Armor, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, Strength, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, DodgeChance, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, BurnResistance, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, BleedResistance, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, PoisonResistance, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, SlowResistance, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, FreezeResistance, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, StunResistance, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, WeakenResistance, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, TerrifyResistance, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, Poise, COND_OwnerOnly, REPNOTIFY_Always);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, BleedBuildup, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, PoisonBuildup, COND_OwnerOnly, REPNOTIFY_Always);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, DecreasedDamageFromEnemiesUnderStatusEffects, COND_OwnerOnly,
-                                   REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, HealthRegenRate, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, MaxShield, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, ShieldRegenRate, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, LifePerHit, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, LifePerKill, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, IncomingDamageMultiplier, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, FallDamageTaken, COND_OwnerOnly, REPNOTIFY_Always);
 }
 
 float UMythicAttributeSet_Defense::ComputeBuildupThreshold(float ThresholdReduction) {

@@ -1,6 +1,5 @@
 #include "MythicAttributeSet_Survival.h"
 
-#include "Net/UnrealNetwork.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GameplayEffectExtension.h"
@@ -112,26 +111,4 @@ void UMythicAttributeSet_Survival::PostAttributeChange(const FGameplayAttribute 
     if (!System || Attribute == GetNourishmentChangeAttribute() || System->bApplyingCondition) return;
     const bool bExposure = Attribute == GetMaxWarmthAttribute() || Attribute == GetMaxWetnessAttribute();
     System->UpdateNeeds(GetLevels(), !bExposure, bExposure);
-}
-
-void UMythicAttributeSet_Survival::OnRep_MaxNourishment(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetMaxNourishmentAttribute(), MaxNourishment, OldValue);
-}
-void UMythicAttributeSet_Survival::OnRep_MaxHydration(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetMaxHydrationAttribute(), MaxHydration, OldValue);
-}
-void UMythicAttributeSet_Survival::OnRep_MaxWarmth(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetMaxWarmthAttribute(), MaxWarmth, OldValue);
-}
-void UMythicAttributeSet_Survival::OnRep_MaxWetness(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetMaxWetnessAttribute(), MaxWetness, OldValue);
-}
-
-void UMythicAttributeSet_Survival::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
-    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Survival, MaxNourishment, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Survival, MaxHydration, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Survival, MaxWarmth, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Survival, MaxWetness, COND_OwnerOnly, REPNOTIFY_Always);
 }

@@ -28,7 +28,6 @@
 #include "Player/MythicPlayerController.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
-#include "AbilitySystemGlobals.h"
 #include "ViewModels/ConversionViewModels.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/MythicStatLedgerComponent.h"
@@ -594,25 +593,11 @@ float UConversionStationComponent::ComputeCraftingXpReward(float BaseXpPerCraft,
 }
 
 int32 UConversionStationComponent::ResolveCrafterProficiencyLevel(AController *Crafter, UProficiencyDefinition *ProfDef) {
-    if (!Crafter || !ProfDef) {
-        return 0;
-    }
-    const AMythicPlayerController *PC = Cast<AMythicPlayerController>(Crafter);
-    UProficiencyComponent *ProfComp = PC ? const_cast<UProficiencyComponent *>(PC->GetProficiencyComponent()) : nullptr;
-    if (!ProfComp) {
-        return 0;
-    }
-    for (const FProficiency &Prof : ProfComp->Proficiencies) {
-        if (Prof.Definition == ProfDef) {
-            UAbilitySystemComponent *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Crafter);
-            if (!ASC) {
-                return 0;
-            }
-            const float CurrentXP = ASC->GetNumericAttribute(ProfDef->GetProgressAttribute());
-            return UProficiencyDefinition::CalcLevelAtXP(CurrentXP, ProfDef);
-        }
-    }
-    return 0;
+    const auto *PC = Cast<AMythicPlayerController>(Crafter);
+    const auto *Proficiencies = PC ? PC->GetProficiencyComponent() : nullptr;
+    int32 Level = 0;
+    if (Proficiencies) Proficiencies->TryGetLevelForDefinition(ProfDef, Level);
+    return Level;
 }
 
 int32 UConversionStationComponent::ComputeProductLevel(const FConversionProduct &P, const FConversionJobEntry &Job) const {

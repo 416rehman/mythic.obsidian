@@ -34,12 +34,12 @@ void UMythicPlayerStatusViewModel::InitializeForASC(UAbilitySystemComponent *InA
 
     if (const auto *Life = InASC->GetSet<UMythicAttributeSet_Life>()) {
         Life->OnHealthSampleChanged.AddWeakLambda(this, [this](float Before, float After) {
+            if (const auto *Component = ASC.Get()) MaxHealthV = Component->GetSet<UMythicAttributeSet_Life>()->GetHealthSample().Maximum;
             CurHealth = After;
             SetHealthPercent(MaxHealthV > 0.f ? FMath::Clamp(After / MaxHealthV, 0.f, 1.f) : 0.f);
             if (After < Before) OnHealthDamaged.Broadcast((Before - After) / FMath::Max(1.f, MaxHealthV), HealthPercent);
         });
     }
-    InASC->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetMaxHealthAttribute()).AddUObject(this, &UMythicPlayerStatusViewModel::HandleAttributeChanged);
 
     const FGameplayTag StatusTags[] = {GAS_STATE_INCOMBAT, GAS_STATE_EXHAUSTED};
     for (const FGameplayTag &Tag : StatusTags) {
@@ -230,14 +230,6 @@ void UMythicPlayerStatusViewModel::HandleBadgeTagChanged(const FGameplayTag Tag,
     }
 }
 
-void UMythicPlayerStatusViewModel::HandleAttributeChanged(const FOnAttributeChangeData &Data) {
-    const FGameplayAttribute &A = Data.Attribute;
-    if (A == UMythicAttributeSet_Life::GetMaxHealthAttribute()) {
-        MaxHealthV = Data.NewValue;
-        SetHealthPercent(MaxHealthV > 0.0f ? FMath::Clamp(CurHealth / MaxHealthV, 0.0f, 1.0f) : 0.0f);
-    }
-}
-
 void UMythicPlayerStatusViewModel::HandleTagChanged(const FGameplayTag Tag, int32 NewCount) {
     const bool bOn = NewCount > 0;
     if (Tag == GAS_STATE_INCOMBAT) {
@@ -256,7 +248,6 @@ void UMythicPlayerStatusViewModel::Unbind() {
     }
     if (auto *MythicASC = Cast<UMythicAbilitySystemComponent>(A)) MythicASC->OnVitalRateChanged.RemoveAll(this);
     if (const auto *Life = A->GetSet<UMythicAttributeSet_Life>()) Life->OnHealthSampleChanged.RemoveAll(this);
-    A->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetMaxHealthAttribute()).RemoveAll(this);
 
     const FGameplayTag StatusTags[] = {GAS_STATE_INCOMBAT, GAS_STATE_EXHAUSTED};
     for (const FGameplayTag &Tag : StatusTags) {

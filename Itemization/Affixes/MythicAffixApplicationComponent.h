@@ -24,32 +24,6 @@ enum class EMythicAffixApplyResult : uint8 {
     Failed
 };
 
-/** Owner-visible split between non-equipment permanent stats and the composed equipment layer. */
-USTRUCT(BlueprintType)
-struct MYTHIC_API FMythicReplicatedPermanentStatLayer {
-    GENERATED_BODY()
-
-    /** Gameplay Ability System attribute whose permanent layers are described by this entry. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
-    FGameplayAttribute Attribute;
-
-    /** Base after source-addressed progression/reward modifiers, before equipment affixes. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
-    float NonEquipmentBaseValue = 0.0f;
-
-    /** GAS base after all active permanent equipment affixes have been composed. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
-    float EquipmentBaseValue = 0.0f;
-
-    bool operator==(const FMythicReplicatedPermanentStatLayer &Other) const {
-        return Attribute == Other.Attribute
-            && NonEquipmentBaseValue == Other.NonEquipmentBaseValue
-            && EquipmentBaseValue == Other.EquipmentBaseValue;
-    }
-};
-
-DECLARE_MULTICAST_DELEGATE(FOnMythicPermanentStatLayerChanged);
-
 struct FMythicAffixApplicationCandidate {
     TWeakObjectPtr<UMythicItemInstance> SourceItem;
     FRolledAffix Snapshot;
@@ -191,15 +165,6 @@ public:
     int32 GetSuppressedCandidateCount() const { return SuppressedRollGuids.Num(); }
 
     /**
-     * Returns the authoritative/replicated permanent layers for an attribute. False means equipment does not
-     * currently modify that attribute, so the caller may use the live GAS base for both outputs.
-     */
-    UFUNCTION(BlueprintPure, Category = "Mythic|Stats")
-    bool GetPermanentStatLayerValues(FGameplayAttribute Attribute,
-                                     float &OutNonEquipmentBaseValue,
-                                     float &OutEquipmentBaseValue) const;
-
-    /**
      * Upserts one idempotent permanent progression/reward source and recomposes active equipment atomically. Source
      * Guid is an operational identity, while the typed Stat Definition remains the sole stat/attribute reference.
      */
@@ -219,14 +184,9 @@ public:
         TConstArrayView<FGuid> OwnedSourceGuids,
         TConstArrayView<FMythicPermanentStatSourceSpec> DesiredSources);
 
-    FOnMythicPermanentStatLayerChanged &OnPermanentStatLayerChanged() {
-        return PermanentStatLayerChanged;
-    }
-
 protected:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
-    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
 private:
     enum class EAuthoritativeCollectionResult : uint8 {
@@ -285,20 +245,12 @@ private:
     void QuarantineApplication();
     void ClearApplicationQuarantine();
     void RebuildIndexes();
-    void PublishPermanentStatLayer();
-
-    UFUNCTION()
-    void OnRep_PermanentStatLayer();
 
     static bool SnapshotsEquivalent(const FRolledAffix &A, const FRolledAffix &B);
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicAbilitySystemComponent> AbilitySystemComponent;
 
-    UPROPERTY(Transient, ReplicatedUsing = OnRep_PermanentStatLayer)
-    TArray<FMythicReplicatedPermanentStatLayer> PermanentStatLayer;
-
-    FOnMythicPermanentStatLayerChanged PermanentStatLayerChanged;
     TMap<FGuid, FMythicPermanentStat> PermanentStatSources;
     TMap<FGuid, FMythicAppliedAffixState> Ledger;
     TMultiMap<FGuid, FGuid> RollGuidsBySourceItem;

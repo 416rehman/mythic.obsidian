@@ -8,6 +8,7 @@
 #include "Engine/World.h"
 #include "Mythic.h"
 #include "GameFramework/PlayerController.h"
+#include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Itemization/Affixes/MythicAffixTypes.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
@@ -130,6 +131,14 @@ EDataValidationResult UAttributeReward::IsDataValid(FDataValidationContext &Cont
              && FMath::IsNearlyZero(Magnitude)) {
         Error(NSLOCTEXT("MythicAttributeReward", "ZeroMultiplicativeMagnitude",
                         "Multiplicative and divisive permanent rewards require a non-zero magnitude."));
+    }
+    else if (Definition && Operation == EGameplayModOp::AddBase
+             && Magnitude > UMythicAttributeSet::GetHighestValue(Definition->Attribute)) {
+        Error(FText::Format(
+            NSLOCTEXT("MythicAttributeReward", "MagnitudeTooHigh",
+                      "Magnitude adds {0} to {1}, which goes no higher than {2}. Enter a fraction, such as 0.5 for 50%."),
+            FText::AsNumber(Magnitude), Definition->DisplayName,
+            FText::AsNumber(UMythicAttributeSet::GetHighestValue(Definition->Attribute))));
     }
 
     return Result;

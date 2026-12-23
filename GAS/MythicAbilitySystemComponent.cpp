@@ -23,32 +23,23 @@
 #include "Settings/MythicCombatSettings.h"
 #include "TimerManager.h"
 #include "AbilitySystemGlobals.h"
-#include "Algo/AllOf.h"
 #include "GameplayCueManager.h"
-#include "Net/UnrealNetwork.h"
 
 namespace {
 bool IsValidActivationGroup(const EMythicAbilityActivationGroup Group) {
     return static_cast<uint8>(Group) < static_cast<uint8>(EMythicAbilityActivationGroup::MAX);
 }
 
-bool ReplicatesOnlyToOwner(const UAttributeSet &Set) {
-    static TMap<TObjectKey<UClass>, bool> OwnerOnlyByClass;
-    if (const bool *Known = OwnerOnlyByClass.Find(Set.GetClass())) {
-        return *Known;
-    }
-    TArray<FLifetimeProperty> Properties;
-    Set.GetLifetimeReplicatedProps(Properties);
-    const bool bOwnerOnly = !Properties.IsEmpty() && Algo::AllOf(Properties, [](const FLifetimeProperty &Property) {
-        return Property.Condition == COND_OwnerOnly;
-    });
-    return OwnerOnlyByClass.Add(Set.GetClass(), bOwnerOnly);
+bool SendsValues(const UAttributeSet &Set) {
+    auto *Type = Set.GetClass();
+    Type->SetUpRuntimeReplicationData();
+    return !Type->ClassReps.IsEmpty();
 }
 }
 
 UMythicAbilitySystemComponent::UMythicAbilitySystemComponent(const FObjectInitializer &ObjectInitializer)
     : Super(ObjectInitializer) {
-    // Only the registered list carries a net condition per set, and it works for legacy owners and Iris alike.
+    // A set with nothing to send can only be left out of the registered list.
     bReplicateUsingRegisteredSubObjectList = true;
 }
 
@@ -74,12 +65,9 @@ void UMythicAbilitySystemComponent::BeginPlay() {
 
 void UMythicAbilitySystemComponent::ReadyForReplication() {
     Super::ReadyForReplication();
-    // Every client already holds a name-stable set, so only its owner needs the values. An AI body has no owner.
+    // A client creates name-stable sets by itself, and a player's stats arrive through the stat component.
     for (UAttributeSet *Set : GetSpawnedAttributes()) {
-        if (IsValid(Set) && Set->IsNameStableForNetworking() && ReplicatesOnlyToOwner(*Set)) {
-            RemoveReplicatedSubObject(Set);
-            AddReplicatedSubObject(Set, COND_OwnerOnly);
-        }
+        if (IsValid(Set) && Set->IsNameStableForNetworking() && !SendsValues(*Set)) RemoveReplicatedSubObject(Set);
     }
 }
 

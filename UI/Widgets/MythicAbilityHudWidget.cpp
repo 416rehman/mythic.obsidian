@@ -16,9 +16,9 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "Input/MythicInputConfig.h"
@@ -147,9 +147,7 @@ bool UMythicAbilityHudWidget::BindToLocalPlayer() {
         TagsChanged=NewASC->RegisterGenericGameplayTagEvent().AddUObject(this,&ThisClass::HandleTagChanged);
         NewASC->OnVitalRateChanged.AddUObject(this, &ThisClass::QueueRefresh);
         ProjectionChanged=NewASC->OnAbilityProjectionChanged.AddUObject(this,&ThisClass::QueueRefresh);
-        for (const auto Attribute:{UMythicAttributeSet_Life::GetMaxHealthAttribute(),
-            UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute()})
-            AttributeListeners.Emplace(Attribute,NewASC->GetGameplayAttributeValueChangeDelegate(Attribute).AddUObject(this,&ThisClass::HandleAttributeChanged));
+        if (auto *Stats = UMythicStatComponent::Find(NewASC)) Stats->OnStatChanged.AddUObject(this, &ThisClass::HandleStatChanged);
     }
     auto *Controller = Cast<AMythicPlayerController>(PC);
     auto *Inventory = Controller ? Controller->GetEquipmentInventory() : nullptr;
@@ -184,9 +182,9 @@ void UMythicAbilityHudWidget::Unbind() {
     if (auto* Component=ASC.Get()) {
         Component->OnVitalRateChanged.RemoveAll(this);
         Component->RegisterGenericGameplayTagEvent().Remove(TagsChanged); Component->OnAbilityProjectionChanged.Remove(ProjectionChanged);
-        for (const auto& Pair:AttributeListeners) Component->GetGameplayAttributeValueChangeDelegate(Pair.Key).Remove(Pair.Value);
+        if (auto *Stats = UMythicStatComponent::Find(Component)) Stats->OnStatChanged.RemoveAll(this);
     }
-    AttributeListeners.Reset(); ASC.Reset(); Skills.Reset(); BoundController.Reset();
+    ASC.Reset(); Skills.Reset(); BoundController.Reset();
     if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(CooldownTimer);
     for (auto& Cell:Cells) {
         ++Cell.IconRevision; if (Cell.IconLoad) Cell.IconLoad->CancelHandle(); Cell.IconLoad.Reset(); Cell.IconPath.Reset();
@@ -254,7 +252,9 @@ void UMythicAbilityHudWidget::RefreshSecondary(bool bAcceptsInput) {
 void UMythicAbilityHudWidget::HandleOwnerChanged() { if (!BindToLocalPlayer()) RetryBinding(); QueueRefresh(); }
 void UMythicAbilityHudWidget::HandlePawnChanged(APawn*,APawn*) { HandleOwnerChanged(); }
 void UMythicAbilityHudWidget::HandleTagChanged(FGameplayTag,int32) { QueueRefresh(); }
-void UMythicAbilityHudWidget::HandleAttributeChanged(const FOnAttributeChangeData&) { QueueRefresh(); }
+void UMythicAbilityHudWidget::HandleStatChanged(const FGameplayAttribute &Stat, float Before, float After) {
+    if (Stat == UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute()) QueueRefresh();
+}
 void UMythicAbilityHudWidget::RefreshIcon(int32 Index,const FSoftObjectPath& Path) {
     auto& Cell=Cells[Index]; if (Cell.IconPath==Path) return;
     Cell.IconPath=Path; const uint32 Revision=++Cell.IconRevision;

@@ -21,8 +21,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
  * therefore sees one class-wide index of 0: the set folds into a single entry when its conditions agree, and
  * asserts inside FLifetimeProperty::operator== when they do not. The Gameplay Debugger is such a caller (#148).
  *
- * This test deliberately does not force the setup itself. That is the whole point - it fails if the guard in
- * UMythicAttributeSet::GetLifetimeReplicatedProps is ever removed.
+ * This test deliberately does not force the setup itself. That is the whole point - it fails if the setup call in
+ * UWorldTierAttributes::GetLifetimeReplicatedProps is ever removed.
  */
 bool FMythicAttributeReplicationIndexTest::RunTest(const FString &Parameters) {
     TArray<UClass *> SetClasses;
@@ -71,7 +71,7 @@ bool FMythicAttributeReplicationIndexTest::RunTest(const FString &Parameters) {
     }
 
     // A sweep that checked nothing would report the same clean bill of health as one that checked everything.
-    TestTrue(TEXT("the sweep found sets with replicated attributes"), Checked > 3);
+    TestTrue(TEXT("the sweep found sets with replicated attributes"), Checked > 0);
     AddInfo(FString::Printf(TEXT("%d attribute set classes, %d with replicated attributes; %d had no replication data set up on entry"),
                             SetClasses.Num(), Checked, LazyOnEntry));
 

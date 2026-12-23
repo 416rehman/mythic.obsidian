@@ -10,6 +10,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicStatComponent.h"
 #include "Internationalization/StringTableRegistry.h"
 #include "NativeGameplayTags.h"
 #include "ScalableFloat.h"
@@ -226,6 +227,8 @@ bool FMythicStatSheetReadsGASAggregatesTest::RunTest(const FString& Parameters) 
     ASC->InitAbilityActorInfo(Owner, Owner);
     ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(Owner));
     ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Owner));
+    NewObject<UMythicStatComponent>(Owner)->RegisterComponent();
+    ASC->SetStartingStats({});
 
     const FGameplayAttribute MaxHealthAttribute = UMythicAttributeSet_Life::GetMaxHealthAttribute();
     const FGameplayAttribute ArmorAttribute = UMythicAttributeSet_Defense::GetArmorAttribute();

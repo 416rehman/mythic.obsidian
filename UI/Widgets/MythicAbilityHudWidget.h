@@ -18,7 +18,6 @@ class UMythicSkillComponent;
 class UMythicSkillDefinition;
 class UMythicAbilitySystemComponent;
 struct FStreamableHandle;
-struct FOnAttributeChangeData;
 
 USTRUCT()
 struct FMythicAbilityHudCell {
@@ -66,7 +65,7 @@ private:
     double CostDeadline = 0.;
     void RefreshIcon(int32 Index,const FSoftObjectPath& Path);
     void HandleTagChanged(FGameplayTag,int32);
-    void HandleAttributeChanged(const FOnAttributeChangeData&);
+    void HandleStatChanged(const FGameplayAttribute &Stat, float Before, float After);
     UPROPERTY(Transient) TArray<FMythicAbilityHudCell> Cells;
     UPROPERTY(Transient) FSlateBrush SlotPlate;
     UPROPERTY(Transient) FSlateBrush LockedPlate;
@@ -85,7 +84,6 @@ private:
     enum class ESecondary : uint8 { None, Heavy, Guard };
     ESecondary Secondary = ESecondary::None;
     bool bEquipmentChanged = false;
-    TArray<TPair<FGameplayAttribute,FDelegateHandle>> AttributeListeners;
     FTimerHandle BindRetry,RefreshTimer,CooldownTimer;
     int32 BindAttempts=0;
     bool bConstructed=false;

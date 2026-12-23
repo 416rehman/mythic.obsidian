@@ -34,6 +34,7 @@
 #include "GAS/Feedback/MythicFXChannelSubsystem.h"
 #include "GAS/Mounts/MythicTags_Mounts.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
 
@@ -52,10 +53,7 @@
 #include "Itemization/Inventory/MythicLootFilter.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Proficiency/ProficiencyComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
 #include "Proficiency/ProficiencyDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
@@ -1249,13 +1247,8 @@ float AMythicPlayerController::GetPlayerLevelProgress() const {
         return 0.0f;
     }
 
-    const UMythicAttributeSet_Proficiencies *ProfSet = ASC->GetSet<UMythicAttributeSet_Proficiencies>();
-    if (!ProfSet) {
-        return 0.0f;
-    }
-
-    float Current = ProfSet->GetOverallXp();
-    float MaxVal = ProfSet->GetOverallXpMax();
+    const float Current = UMythicStatComponent::Read(ASC, UMythicAttributeSet_Proficiencies::GetOverallXpAttribute());
+    const float MaxVal = UMythicStatComponent::Read(ASC, UMythicAttributeSet_Proficiencies::GetOverallXpMaxAttribute());
     if (MaxVal <= 0.0f) {
         return 0.0f;
     }
@@ -1282,47 +1275,6 @@ TArray<FProficiencySummary> AMythicPlayerController::GetProficiencySummaries() c
 
     return Summaries;
 }
-
-FPlayerStatsSummary AMythicPlayerController::GetPlayerStats() const {
-    FPlayerStatsSummary Stats;
-    UAbilitySystemComponent *ASC = GetAbilitySystemComponent();
-    if (!ASC) {
-        return Stats;
-    }
-
-    if (const UMythicAttributeSet_Offense *OffSet = ASC->GetSet<UMythicAttributeSet_Offense>()) {
-        Stats.Power = OffSet->GetPower();
-        Stats.DamagePerHit = OffSet->GetDamagePerHit();
-        Stats.AttackSpeed = OffSet->GetAttackSpeed();
-        Stats.CritChance = OffSet->GetCriticalHitChance();
-        Stats.CritDamage = OffSet->GetCriticalHitDamage();
-    }
-
-    if (const UMythicAttributeSet_Defense *DefSet = ASC->GetSet<UMythicAttributeSet_Defense>()) {
-        Stats.Armor = DefSet->GetArmor();
-        Stats.DodgeChance = DefSet->GetDodgeChance();
-        Stats.MaxShield = DefSet->GetMaxShield();
-        Stats.ShieldRegenRate = DefSet->GetShieldRegenRate();
-        Stats.HealthRegenRate = DefSet->GetHealthRegenRate();
-    }
-
-    if (const UMythicAttributeSet_Life *LifeSet = ASC->GetSet<UMythicAttributeSet_Life>()) {
-        Stats.MaxHealth = LifeSet->GetMaxHealth();
-    }
-
-    if (const UMythicAttributeSet_Utility *UtilSet = ASC->GetSet<UMythicAttributeSet_Utility>()) {
-        Stats.MaxStamina = UtilSet->GetMaxStamina();
-        Stats.StaminaRegenRate = UtilSet->GetStaminaRegenRate();
-        Stats.CooldownReduction = UtilSet->GetCooldownReduction();
-        Stats.ProficiencyXPBonus = UtilSet->GetProficiencyXPBonus();
-        Stats.MovementSpeedMultiplier = UtilSet->GetMovementSpeedMultiplier();
-    }
-
-    Stats.PlayerLevel = GetPlayerLevel();
-
-    return Stats;
-}
-
 
 bool AMythicPlayerController::ServerOpenConversionStation_Validate(AMythicConversionStation *Station) { return Station != nullptr; }
 

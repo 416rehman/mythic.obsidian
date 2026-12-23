@@ -157,23 +157,10 @@ float AMythicVendor::ComputeTradingXpReward(float XpPerCoin, int32 Coins, int32 
 }
 
 int32 AMythicVendor::ResolveTraderLevel(AMythicPlayerController *Trader) const {
-    if (!TradingProficiency || !Trader) {
-        return 0;
-    }
-    const UProficiencyComponent *Prof = Trader->GetProficiencyComponent();
-    if (!Prof) {
-        return 0;
-    }
-    for (const FProficiency &P : Prof->Proficiencies) {
-        if (P.Definition == TradingProficiency) {
-            if (const UAbilitySystemComponent *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Trader)) {
-                const float CurrentXP = ASC->GetNumericAttribute(TradingProficiency->GetProgressAttribute());
-                return UProficiencyDefinition::CalcLevelAtXP(CurrentXP, TradingProficiency);
-            }
-            break;
-        }
-    }
-    return 0;
+    const auto *Proficiencies = Trader ? Trader->GetProficiencyComponent() : nullptr;
+    int32 Level = 0;
+    if (Proficiencies) Proficiencies->TryGetLevelForDefinition(TradingProficiency, Level);
+    return Level;
 }
 
 void AMythicVendor::RecordTrade(AMythicPlayerController *Trader, int32 Coins) {

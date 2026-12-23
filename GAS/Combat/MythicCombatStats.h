@@ -69,8 +69,6 @@ struct MYTHIC_API FMythicCombatStats {
     bool HasPermanent(const FGameplayAttribute &Attribute) const {
         return Permanent.ContainsByPredicate([&](const auto &Row) { return Row.Attribute == Attribute; });
     }
-    /** Stats changed by rewards or gear, in an order that does not depend on which gear is worn. */
-    void VisitPermanent(TFunctionRef<void(const FGameplayAttribute &, const FBase &)> Visit) const;
 
     bool Read(const FGameplayAttribute &Attribute, const FGameplayTagContainer &Source, const FGameplayTagContainer &Target,
               float &Out, const TMap<FGameplayAttribute, float> *Bases = nullptr) const {

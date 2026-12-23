@@ -26,6 +26,7 @@ class UMythicSurvivalComponent;
 class UMythicFactionStandingComponent;
 class UMythicNarrativeStateComponent;
 class UMythicQuestJournalComponent;
+class UMythicStatComponent;
 class UMythicStatLedgerComponent;
 class UMythicAchievementComponent;
 class UMythicUnlockComponent;
@@ -52,10 +53,11 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Replicated, Category = "Ability System")
     TObjectPtr<UMythicAbilitySystemComponent> MythicAbilitySystemComponent;
 
-    /**
-     * Authoritative permanent equipment-affix composer and cross-item stacking owner. Clients receive GAS values
-     * plus the owner-only base/equipment split required by the data-driven stat sheet.
-     */
+    /** What the player's stats are right now. Menus, the HUD and abilities read it, and only this player receives it. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
+    TObjectPtr<UMythicStatComponent> Stats;
+
+    /** Authoritative permanent equipment-affix composer and cross-item stacking owner. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System|Affixes")
     TObjectPtr<UMythicAffixApplicationComponent> AffixApplicationComponent;
 
@@ -69,29 +71,28 @@ protected:
     TArray<TSubclassOf<UGameplayEffect>> DefaultGameplayEffects;
 
     // Life attributes
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Replicated, Category = "Ability System", Replicated)
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
     UMythicAttributeSet_Life *LifeAttributes;
 
     // Offense attributes
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Replicated, Category = "Ability System", Replicated)
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
     UMythicAttributeSet_Offense *OffenseAttributes;
 
     // Defense attributes
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Replicated, Category = "Ability System", Replicated)
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
     UMythicAttributeSet_Defense *DefenseAttributes;
 
     // Utility attributes
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Replicated, Category = "Ability System", Replicated)
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
     UMythicAttributeSet_Utility *UtilityAttributes;
 
 
     // Proficiency attributes
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Replicated, Category = "Ability System", Replicated)
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
     UMythicAttributeSet_Proficiencies *ProficiencyAttributes;
 
-    // Survival attributes (Nourishment/Hydration/Warmth/Wetness). Auto-registered on the ASC like the other sets;
-    // replicated COND_OwnerOnly (only the owning player needs their own survival needs — co-op perf-safe).
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Replicated, Category = "Ability System")
+    // Survival attributes (Nourishment/Hydration/Warmth/Wetness). Auto-registered on the ASC like the other sets.
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
     UMythicAttributeSet_Survival *SurvivalAttributes;
 
     // Per-player survival-needs driver (server-authoritative; ONE repeating timer, no Tick). Reads the existing weather/

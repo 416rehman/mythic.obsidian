@@ -16,19 +16,19 @@ protected:
     FGameplayAttributeData NourishmentChange;
 
     /** Maximum nourishment capacity. */
-    UPROPERTY(BlueprintReadOnly, Category = "Survival", ReplicatedUsing = OnRep_MaxNourishment)
+    UPROPERTY(BlueprintReadOnly, Category = "Survival")
     FGameplayAttributeData MaxNourishment;
 
     /** Maximum hydration capacity. */
-    UPROPERTY(BlueprintReadOnly, Category = "Survival", ReplicatedUsing = OnRep_MaxHydration)
+    UPROPERTY(BlueprintReadOnly, Category = "Survival")
     FGameplayAttributeData MaxHydration;
 
     /** Maximum warmth gauge capacity. */
-    UPROPERTY(BlueprintReadOnly, Category = "Survival", ReplicatedUsing = OnRep_MaxWarmth)
+    UPROPERTY(BlueprintReadOnly, Category = "Survival")
     FGameplayAttributeData MaxWarmth;
 
     /** Maximum wetness gauge capacity. */
-    UPROPERTY(BlueprintReadOnly, Category = "Survival", ReplicatedUsing = OnRep_MaxWetness)
+    UPROPERTY(BlueprintReadOnly, Category = "Survival")
     FGameplayAttributeData MaxWetness;
 
     /** Food points lost per world second, including modifiers from active effects. */
@@ -70,15 +70,4 @@ public:
     float GetWetness() const { return GetLevels().Wetness; }
     float GetHunger() const { return GetMaxNourishment() > 0.f ? 1.f - GetNourishment() / GetMaxNourishment() : 0.f; }
     float GetThirst() const { return GetMaxHydration() > 0.f ? 1.f - GetHydration() / GetMaxHydration() : 0.f; }
-
-    UFUNCTION()
-    virtual void OnRep_MaxNourishment(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_MaxHydration(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_MaxWarmth(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_MaxWetness(const FGameplayAttributeData &OldValue);
-
-    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 };

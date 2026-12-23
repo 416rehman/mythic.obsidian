@@ -10,8 +10,6 @@
 
 class UAbilitySystemComponent;
 class UMythicItemizationDataRegistrySubsystem;
-class UMythicAffixApplicationComponent;
-class UMythicAttributeSet;
 class UMythicInventoryComponent;
 class UMythicStatSummaryLibrary;
 
@@ -37,7 +35,7 @@ struct MYTHIC_API FMythicStatSection {
     TArray<FMythicStatLine> Lines;
 };
 
-/** MVVM projection that builds the complete data-driven stat sheet from live GAS and semantic asset data. */
+/** Builds the complete stat sheet from the character's current stats and the stat assets. */
 UCLASS(BlueprintType)
 class MYTHIC_API UMythicStatSheetViewModel : public UMVVMViewModelBase {
     GENERATED_BODY()
@@ -54,7 +52,7 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Stats")
     void Shutdown();
 
-    /** Forces an immediate snapshot rebuild for changes that did not emit a Gameplay Ability System attribute event. */
+    /** Rebuilds the sheet now instead of waiting for a stat to change. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Stats")
     void Refresh();
 
@@ -100,13 +98,9 @@ public:
     virtual void BeginDestroy() override;
 
 private:
-    UFUNCTION()
-    void HandleAttributeChanged(const FGameplayAttribute &Attribute, float OldValue, float NewValue);
-
     void ScheduleRebuild();
     void Rebuild();
-    void BindPermanentStatLayer(UAbilitySystemComponent *InASC);
-    void HandlePermanentStatLayerChanged();
+    void BindCharacter(UAbilitySystemComponent &Character);
     void HandleSemanticDataChanged(uint64 SemanticRevision);
 
     void SetSections(TArray<FMythicStatSection> &&In);
@@ -116,9 +110,7 @@ private:
     const UMythicStatSummaryLibrary *ResolveSummaryLibrary();
 
     TWeakObjectPtr<UAbilitySystemComponent> ASC;
-    TWeakObjectPtr<UMythicAffixApplicationComponent> AffixApplication;
     TWeakObjectPtr<UMythicInventoryComponent> EquipmentInventory;
-    FDelegateHandle PermanentStatLayerChangedHandle;
 
     UPROPERTY()
     TObjectPtr<const UMythicStatSummaryLibrary> SummaryLibrary;
@@ -130,9 +122,6 @@ private:
     TWeakObjectPtr<UMythicItemizationDataRegistrySubsystem> RegistrySubsystem;
     FDelegateHandle RegistryReadinessHandle;
     FDelegateHandle RegistrySemanticDataChangedHandle;
-
-    UPROPERTY()
-    TArray<TWeakObjectPtr<UMythicAttributeSet>> BoundSets;
 
     bool bRebuildScheduled = false;
 };

@@ -18,6 +18,7 @@
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicAttributeProvenance.h"
+#include "GAS/MythicStatComponent.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/InventoryProviderInterface.h"
@@ -114,7 +115,7 @@ void AppendAttributeBreakdowns(FString& Text, UAbilitySystemComponent& ASC) {
     });
     AddLine(Text, FString::Printf(TEXT("Modified (%d)"), Modified.Num()));
     for (const FMythicAttributeBreakdown& Breakdown : Modified) {
-        AddLine(Text, TEXT("  ") + MythicStatDisplay::DescribeBreakdownSummary(Breakdown, ASC.GetNumericAttribute(Breakdown.Attribute)));
+        AddLine(Text, TEXT("  ") + MythicStatDisplay::DescribeBreakdownSummary(Breakdown, UMythicStatComponent::Read(&ASC, Breakdown.Attribute)));
     }
 
     TArray<FGameplayAttribute> Attributes;
@@ -123,7 +124,7 @@ void AppendAttributeBreakdowns(FString& Text, UAbilitySystemComponent& ASC) {
     TArray<FString> Unchanged;
     for (const FGameplayAttribute& Attribute : Attributes) {
         if (!Modified.ContainsByPredicate([&Attribute](const FMythicAttributeBreakdown& Breakdown) { return Breakdown.Attribute == Attribute; })) {
-            Unchanged.Add(FString::Printf(TEXT("%s=%s"), *Attribute.GetName(), *FString::SanitizeFloat(ASC.GetNumericAttribute(Attribute))));
+            Unchanged.Add(FString::Printf(TEXT("%s=%s"), *Attribute.GetName(), *FString::SanitizeFloat(UMythicStatComponent::Read(&ASC, Attribute))));
         }
     }
     AddLine(Text, FString::Printf(TEXT("Unchanged (%d)"), Unchanged.Num()));
@@ -135,7 +136,7 @@ void AppendAttributeBreakdowns(FString& Text, UAbilitySystemComponent& ASC) {
     TArray<FString> Lines;
     for (const FMythicAttributeBreakdown& Breakdown : Modified) {
         Lines.Reset();
-        MythicStatDisplay::AppendBreakdownLines(Breakdown, ASC.GetNumericAttribute(Breakdown.Attribute), Lines);
+        MythicStatDisplay::AppendBreakdownLines(Breakdown, UMythicStatComponent::Read(&ASC, Breakdown.Attribute), Lines);
         for (FString& Line : Lines) {
             AddLine(Text, MoveTemp(Line));
         }

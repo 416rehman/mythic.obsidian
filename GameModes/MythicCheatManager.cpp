@@ -8,7 +8,6 @@
 #include "Mythic/World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "Settings/MythicClockSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "Mythic/Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Mythic/Itemization/Inventory/MythicInventoryComponent.h"
 #include "Mythic/Itemization/Inventory/MythicItemInstance.h"
 #include "Mythic/Itemization/Inventory/ItemDefinition.h"
@@ -30,6 +29,8 @@
 #include "Mythic/Player/Proficiency/ProficiencyComponent.h"
 #include "Mythic/Player/Proficiency/ProficiencyDefinition.h"
 #include "Mythic/GAS/MythicAbilitySystemComponent.h"
+#include "Mythic/GAS/Combat/MythicCombatStats.h"
+#include "Mythic/GAS/MythicStatComponent.h"
 #include "Mythic/GAS/MythicTags_GAS.h"
 #include "Mythic/GAS/Effects/MythicStatusRegistry.h"
 #include "Mythic/GAS/Effects/MythicStatusEffectDefinition.h"
@@ -744,16 +745,10 @@ void UMythicCheatManager::MythListAttributes() {
 
         UE_LOG(Myth, Warning, TEXT("  [%s]"), *AttrSet->GetClass()->GetName());
 
-        for (TFieldIterator<FProperty> PropIt(AttrSet->GetClass()); PropIt; ++PropIt) {
-            FProperty *Property = *PropIt;
-            if (FStructProperty *StructProp = CastField<FStructProperty>(Property)) {
-                if (StructProp->Struct == FGameplayAttributeData::StaticStruct()) {
-                    const FGameplayAttributeData *AttrData = StructProp->ContainerPtrToValuePtr<FGameplayAttributeData>(AttrSet);
-                    if (AttrData) {
-                        UE_LOG(Myth, Warning, TEXT("    %s: %.2f"), *Property->GetName(), AttrData->GetCurrentValue());
-                    }
-                }
-            }
+        TArray<FGameplayAttribute> Attributes;
+        AttrSet->GetAttributes(Attributes);
+        for (const auto &Attribute : Attributes) {
+            UE_LOG(Myth, Warning, TEXT("    %s: %.2f"), *Attribute.GetName(), UMythicStatComponent::Read(ASC, Attribute));
         }
     }
 }
@@ -771,11 +766,11 @@ bool Cheat_ChangeStat(UAbilitySystemComponent &ASC, const FGameplayAttribute &At
         UE_LOG(Myth, Warning, TEXT(">>> Set a finite value on the server or in standalone play."));
         return false;
     }
-    const auto *Affixes = Player->GetAffixApplicationComponent();
-    float BeforeGear, WithGear;
-    if (Affixes && Affixes->GetPermanentStatLayerValues(Attribute, BeforeGear, WithGear)) {
+    const auto *Record = Player->GetMythicAbilitySystemComponent()->GetStatRecord();
+    if (Record && Record->HasPermanent(Attribute)) {
+        const auto *Base = Record->FindBase(Attribute);
         UE_LOG(Myth, Warning, TEXT(">>> %s is controlled by equipment or progression. Change the source instead. Base %g, equipped %g."),
-            *Attribute.GetName(), BeforeGear, WithGear);
+            *Attribute.GetName(), Base->BeforeGear, Base->WithGear);
         return false;
     }
     // Status thresholds and reactions run only after an effect executes.
@@ -941,9 +936,7 @@ void UMythicCheatManager::MythStatusList() {
             continue;
         }
         const float Buildup = Defense && Definition->Meter < EMythicStatusMeter::None ? Defense->ReadBuildup(Definition->Meter) : -1.0f;
-        const float Resist = ASC->HasAttributeSetForAttribute(Definition->ResistanceAttribute)
-                                 ? ASC->GetNumericAttribute(Definition->ResistanceAttribute)
-                                 : 0.0f;
+        const float Resist = UMythicStatComponent::Read(ASC, Definition->ResistanceAttribute);
         const bool bActive = Definition->GrantedStateTag.IsValid() && ASC->HasMatchingGameplayTag(Definition->GrantedStateTag);
         UE_LOG(Myth, Warning, TEXT("    %-10s %-24s %8.1f %10.1f %7.2f %s"), *Cheat_StatusShortName(Definition),
                *Definition->GrantedStateTag.ToString(), Buildup, UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f),
@@ -1010,14 +1003,7 @@ void UMythicCheatManager::MythListProficiencies() {
     for (const FProficiency &Prof : ProfComp->Proficiencies) {
         FString Name = Prof.Definition ? Prof.Definition->GetName() : TEXT("Unknown");
 
-        float CurrentProgress = 0.0f;
-        const FGameplayAttribute ProgressAttribute = Prof.GetProgressAttribute();
-        if (ASC && ProgressAttribute.IsValid()) {
-            bool bFound = false;
-            CurrentProgress = ASC->GetGameplayAttributeValue(ProgressAttribute, bFound);
-        }
-
-        UE_LOG(Myth, Warning, TEXT("    - %s: %.0f progress"), *Name, CurrentProgress);
+        UE_LOG(Myth, Warning, TEXT("    - %s: %.0f progress"), *Name, UMythicStatComponent::Read(ASC, Prof.GetProgressAttribute()));
     }
 }
 

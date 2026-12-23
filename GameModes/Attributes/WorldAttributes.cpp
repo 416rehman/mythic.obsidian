@@ -35,6 +35,10 @@ void UWorldTierAttributes::OnRep_ItemLevelBase(const FGameplayAttributeData &Old
 }
 
 void UWorldTierAttributes::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
+    // Every DOREPLIFETIME registers by FProperty::RepIndex, which the engine assigns lazily and only from the
+    // replication path. The Gameplay Debugger reads lifetime props without going near it, finds every index still
+    // at 0, and collapses the whole set into one entry.
+    GetClass()->SetUpRuntimeReplicationData();
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
     DOREPLIFETIME_CONDITION_NOTIFY(UWorldTierAttributes, GoldDropRateMultiplier, COND_None, REPNOTIFY_Always);

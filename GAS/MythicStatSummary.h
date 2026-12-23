@@ -14,16 +14,16 @@ class UTexture2D;
  * A summarized value — one headline number computed from the stats that feed it, the way Diablo's Damage / Toughness
  * / Recovery answer "how strong am I" without reading forty rows. It is a calculation result: nothing writes it, it
  * has no write path, and it is recomputed on read. Combat-critical summaries use native calculations shared with
- * gameplay; presentation-only summaries may use Blueprint subclasses. Calculations run on the class default object
- * and therefore must remain
- * pure — read the ASC, return a number, touch no member state.
+ * gameplay; presentation-only summaries may use Blueprint subclasses. Calculations run on the class default object,
+ * so they must read stats, return a number and keep nothing. Read stats with Get Stat: an ability system only knows
+ * them on the server.
  */
 UCLASS(Blueprintable, Abstract)
 class MYTHIC_API UMythicStatSummaryCalculation : public UObject {
     GENERATED_BODY()
 
 public:
-    /** Computes the current headline value from the supplied Ability System Component without mutating state. */
+    /** Works out the headline number for this character. Read each stat with Get Stat. */
     UFUNCTION(BlueprintNativeEvent, BlueprintPure, Category = "Mythic|Stats")
     float Calculate(const UAbilitySystemComponent *ASC) const;
     virtual float Calculate_Implementation(const UAbilitySystemComponent *ASC) const { return 0.0f; }
@@ -77,7 +77,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Summary")
     TSoftObjectPtr<UTexture2D> Icon;
 
-    /** Pure native or Blueprint calculation class that defines how this headline value is derived from GAS. */
+    /** Pure native or Blueprint calculation class that defines how this headline value is derived from the character's stats. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Summary")
     TSubclassOf<UMythicStatSummaryCalculation> CalculationClass;
 

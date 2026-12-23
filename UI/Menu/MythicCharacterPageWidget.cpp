@@ -70,6 +70,7 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
+#include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Input/MythicControlsComponent.h"
@@ -244,10 +245,8 @@ void UMythicCharacterPageWidget::RefreshHeader() {
     if (const APlayerState *PS = PC->PlayerState) {
         if (const UAbilitySystemComponent *ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(
                 const_cast<APlayerState *>(PS))) {
-            if (const UMythicAttributeSet_Proficiencies *ProfSet = ASC->GetSet<UMythicAttributeSet_Proficiencies>()) {
-                Current = ProfSet->GetOverallXp();
-                Max = ProfSet->GetOverallXpMax();
-            }
+            Current = UMythicStatComponent::Read(ASC, UMythicAttributeSet_Proficiencies::GetOverallXpAttribute());
+            Max = UMythicStatComponent::Read(ASC, UMythicAttributeSet_Proficiencies::GetOverallXpMaxAttribute());
         }
     }
 

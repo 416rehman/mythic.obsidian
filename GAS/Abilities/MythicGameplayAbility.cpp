@@ -30,6 +30,7 @@
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicStatComponent.h"
 #include "GameplayEffect.h"
 #include "Engine/World.h"
 #include "Engine/OverlapResult.h"
@@ -617,9 +618,8 @@ AMythicPlayerController *UMythicGameplayAbility::GetMythicPlayerControllerFromAc
 }
 
 float UMythicGameplayAbility::GetClampedAttackSpeedPlayRate() const {
-    const auto *System = GetAbilitySystemComponentFromActorInfo();
-    const auto *Offense = System ? System->GetSet<UMythicAttributeSet_Offense>() : nullptr;
-    return GetDefault<UMythicCombatSettings>()->AttackPlayRate(Offense ? Offense->GetAttackSpeed() : 0.f);
+    return GetDefault<UMythicCombatSettings>()->AttackPlayRate(UMythicStatComponent::Read(
+        GetAbilitySystemComponentFromActorInfo(), UMythicAttributeSet_Offense::GetAttackSpeedAttribute()));
 }
 
 FName UMythicGameplayAbility::SelectAttackMontageSection(

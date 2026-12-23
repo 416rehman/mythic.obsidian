@@ -5,8 +5,6 @@
 #include "MythicFarmingRewardUtil.h"
 #include "MythicCropRegistry.h"
 #include "MythicTags_Farming.h"
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemGlobals.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -622,26 +620,11 @@ AMythicCorpse *AMythicFarmPlot::FindNearbyCorpse() const {
 }
 
 int32 AMythicFarmPlot::ResolveProficiencyLevel(AActor *Interactor, const UProficiencyDefinition *Proficiency) {
-    if (!Proficiency) {
-        return 0;
-    }
-    AController *Controller = ResolveController(Interactor);
-    const AMythicPlayerController *PC = Cast<AMythicPlayerController>(Controller);
-    UProficiencyComponent *ProfComp = PC ? const_cast<UProficiencyComponent *>(PC->GetProficiencyComponent()) : nullptr;
-    if (!ProfComp) {
-        return 0;
-    }
-    for (const FProficiency &Prof : ProfComp->Proficiencies) {
-        if (Prof.Definition == Proficiency) {
-            UAbilitySystemComponent *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Controller);
-            if (!ASC) {
-                return 0;
-            }
-            const float CurrentXP = ASC->GetNumericAttribute(Proficiency->GetProgressAttribute());
-            return UProficiencyDefinition::CalcLevelAtXP(CurrentXP, Proficiency);
-        }
-    }
-    return 0;
+    const auto *PC = Cast<AMythicPlayerController>(ResolveController(Interactor));
+    const auto *Proficiencies = PC ? PC->GetProficiencyComponent() : nullptr;
+    int32 Level = 0;
+    if (Proficiencies) Proficiencies->TryGetLevelForDefinition(Proficiency, Level);
+    return Level;
 }
 
 int32 AMythicFarmPlot::ResolveFarmingLevel(AActor *Interactor, UMythicCropDefinition *Crop) const {

@@ -132,23 +132,8 @@ public:
      */
     void RefreshHealthBands() const;
 
-    void TriggerMaxHealthChange(const FOnAttributeChangeData &OnAttributeChangeData) const {
-        if (OnMaxHealthChanged.IsBound()) {
-            FGameplayEffectContextHandle Context = FGameplayEffectContextHandle();
-            if (auto ModData = OnAttributeChangeData.GEModData) {
-                Context = ModData->EffectSpec.GetEffectContext();
-            }
-
-            OnMaxHealthChanged.Broadcast(OnAttributeChangeData.NewValue, OnAttributeChangeData.OldValue, Context);
-        }
-        RefreshHealthBands();
-    }
-
     UPROPERTY(BlueprintAssignable, Blueprintable)
     FMythicHealthChanged OnHealthChanged;
-
-    UPROPERTY(BlueprintAssignable, Blueprintable)
-    FMythicHealthChanged OnMaxHealthChanged;
 
     // SERVER: broadcast once when the owner dies. NPCs bind this to return to pool / drop loot.
     UPROPERTY(BlueprintAssignable, Category = "Mythic|Health")
@@ -361,7 +346,7 @@ protected:
 
     void HandleCrowdControlTagChanged(const FGameplayTag Tag, int32 NewCount);
 
-    void HandleMovementAttributeChanged(const FOnAttributeChangeData &ChangeData);
+    void HandleStatChanged(const FGameplayAttribute &Stat, float Before, float After);
 
     void ReevaluateCrowdControl();
 

@@ -4,6 +4,7 @@
 
 #include "AbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicStatComponent.h"
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicStatDiminishing.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
@@ -195,13 +196,9 @@ bool BuildWeaponDamageProjection(
         return false;
     }
     return ResolveWeaponDamageProjection(
-        AbilitySystem->GetNumericAttribute(DamageAttribute),
+        UMythicStatComponent::Read(AbilitySystem, DamageAttribute),
         WeaponTypeTags,
-        [AbilitySystem](const FGameplayAttribute &Attribute) -> float {
-            return Attribute.IsValid()
-                && AbilitySystem->HasAttributeSetForAttribute(Attribute)
-                ? AbilitySystem->GetNumericAttribute(Attribute) : 0.0f;
-        },
+        [AbilitySystem](const FGameplayAttribute &Attribute) { return UMythicStatComponent::Read(AbilitySystem, Attribute); },
         OutProjection);
 }
 }

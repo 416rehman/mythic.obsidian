@@ -11,6 +11,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/Combat/MythicStartingStats.h"
+#include "GAS/MythicStatComponent.h"
 #include "World/Survival/MythicSurvivalComponent.h"
 #include "MythicFactionStandingComponent.h"
 #include "Narrative/MythicNarrativeStateComponent.h"
@@ -45,6 +46,8 @@ AMythicPlayerState::AMythicPlayerState() {
     MythicAbilitySystemComponent->SetIsReplicated(true);
     MythicAbilitySystemComponent->SetReplicationMode(EGameplayEffectReplicationMode::Mixed);
     UE_LOG(LogTemp, Verbose, TEXT("MythicAbilitySystemComponent %s created"), *MythicAbilitySystemComponent->GetName());
+
+    Stats = CreateDefaultSubobject<UMythicStatComponent>(TEXT("Stats"));
 
     AffixApplicationComponent =
         CreateDefaultSubobject<UMythicAffixApplicationComponent>(TEXT("AffixApplicationComponent"));
@@ -132,12 +135,6 @@ void AMythicPlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &O
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
     DOREPLIFETIME(AMythicPlayerState, MythicAbilitySystemComponent);
-    DOREPLIFETIME(AMythicPlayerState, LifeAttributes);
-    DOREPLIFETIME(AMythicPlayerState, OffenseAttributes);
-    DOREPLIFETIME(AMythicPlayerState, DefenseAttributes);
-    DOREPLIFETIME(AMythicPlayerState, UtilityAttributes);
-    DOREPLIFETIME(AMythicPlayerState, ProficiencyAttributes);
-    DOREPLIFETIME(AMythicPlayerState, SurvivalAttributes);
     DOREPLIFETIME_CONDITION(AMythicPlayerState, PersistentCharacterId, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(AMythicPlayerState, bSessionAdmin, COND_OwnerOnly);
 }

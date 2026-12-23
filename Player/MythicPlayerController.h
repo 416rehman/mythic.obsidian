@@ -60,79 +60,6 @@ class UMythicHUDLayout;
 class UMythicControlsComponent;
 
 USTRUCT(BlueprintType)
-struct FPlayerStatsSummary {
-    GENERATED_BODY()
-
-    /** Offensive power used by the player's damage calculations. */
-    UPROPERTY(BlueprintReadOnly, Category = "Player Stats")
-    float Power = 0.0f;
-
-    /** Base damage dealt by one ordinary hit. */
-    UPROPERTY(BlueprintReadOnly, Category = "Player Stats")
-    float DamagePerHit = 0.0f;
-
-    /** Attack-speed bonus fraction over normal cadence; zero means normal speed. */
-    UPROPERTY(BlueprintReadOnly, Category = "Player Stats")
-    float AttackSpeed = 0.0f;
-
-    /** Critical-hit chance expressed as a fraction. */
-    UPROPERTY(BlueprintReadOnly, Category = "Player Stats")
-    float CritChance = 0.0f;
-
-    /** Critical-hit damage bonus fraction before configured diminishing returns. */
-    UPROPERTY(BlueprintReadOnly, Category = "Player Stats")
-    float CritDamage = 0.0f;
-
-    /** Armor used to mitigate incoming damage. */
-    UPROPERTY(BlueprintReadOnly, Category = "Player Stats")
-    float Armor = 0.0f;
-
-    /** Dodge chance expressed as a fraction. */
-    UPROPERTY(BlueprintReadOnly, Category = "Player Stats")
-    float DodgeChance = 0.0f;
-
-    /** Maximum energy-shield capacity. */
-    UPROPERTY(BlueprintReadOnly, Category = "Player Stats")
-    float MaxShield = 0.0f;
-
-    /** Energy shield restored per second. */
-    UPROPERTY(BlueprintReadOnly, Category = "Player Stats")
-    float ShieldRegenRate = 0.0f;
-
-    /** Health restored per second. */
-    UPROPERTY(BlueprintReadOnly, Category = "Player Stats")
-    float HealthRegenRate = 0.0f;
-
-    /** Maximum health capacity. */
-    UPROPERTY(BlueprintReadOnly, Category = "Player Stats")
-    float MaxHealth = 0.0f;
-
-    /** Maximum stamina capacity. */
-    UPROPERTY(BlueprintReadOnly, Category = "Player Stats")
-    float MaxStamina = 0.0f;
-
-    /** Stamina restored per second. */
-    UPROPERTY(BlueprintReadOnly, Category = "Player Stats")
-    float StaminaRegenRate = 0.0f;
-
-    /** Cooldown reduction expressed as a fraction. */
-    UPROPERTY(BlueprintReadOnly, Category = "Player Stats")
-    float CooldownReduction = 0.0f;
-
-    /** Additive proficiency-XP bonus fraction; zero grants no bonus. */
-    UPROPERTY(BlueprintReadOnly, Category = "Player Stats")
-    float ProficiencyXPBonus = 0.0f;
-
-    /** Movement-speed multiplier, where 1.0 is the base speed. */
-    UPROPERTY(BlueprintReadOnly, Category = "Player Stats")
-    float MovementSpeedMultiplier = 1.0f;
-
-    /** Canonical player level derived from proficiency progression. */
-    UPROPERTY(BlueprintReadOnly, Category = "Player Stats")
-    int32 PlayerLevel = 0;
-};
-
-USTRUCT(BlueprintType)
 struct FMythicPendingDeploy {
     GENERATED_BODY()
 
@@ -290,10 +217,6 @@ public:
     /** Returns data-driven summaries of every player proficiency for UI presentation. */
     UFUNCTION(BlueprintCallable, Category = "Progression")
     TArray<FProficiencySummary> GetProficiencySummaries() const;
-
-    /** Returns a snapshot of combat-relevant player attributes. */
-    UFUNCTION(BlueprintCallable, Category = "Progression")
-    FPlayerStatsSummary GetPlayerStats() const;
 
     UFUNCTION(Server, Reliable, WithValidation, Category = "Conversion")
     void ServerOpenConversionStation(AMythicConversionStation *Station);

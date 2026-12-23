@@ -516,8 +516,9 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
     bool bCheckedBase = false;
     for (const auto &Entry : Initial) {
         const auto &Attribute = Entry.Key;
-        float BeforeGear, WithGear;
-        if (!PlayerAffixes->GetPermanentStatLayerValues(Attribute, BeforeGear, WithGear)) continue;
+        const auto *Record = PlayerASC.GetStatRecord();
+        if (!Record->HasPermanent(Attribute)) continue;
+        const float WithGear = Record->FindBase(Attribute)->WithGear;
         auto *Commands = NewObject<UMythicCheatManager>(Player->GetPlayerController());
         Test.AddExpectedMessagePlain(Attribute.GetName() + TEXT(" is controlled by equipment or progression"), ELogVerbosity::Warning);
         Commands->MythSetAttribute(Attribute.GetName(), WithGear == 0.f ? 1.f : 0.f);

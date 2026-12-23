@@ -26,7 +26,7 @@ public:
 
 protected:
     // Reduces incoming damage from same level or lower enemies - Increased by leveling up (i.e level 1 = 1, level 2 = 2, etc.)
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_Armor)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData Armor;
 
     /**
@@ -37,59 +37,58 @@ protected:
      * every combatant. Which set an attribute sits in is plumbing; what makes it read as PRIMARY in the UI is
      * its stat rule category, not its home.
      */
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_Strength)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData Strength;
     // Chance to dodge incoming attack - cancels the attack
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_DodgeChance)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData DodgeChance;
     // Reduces chance to be burnt - Health reduced over time
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_BurnResistance)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData BurnResistance;
     // Reduces chance to bleed - Health reduced over time
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_BleedResistance)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData BleedResistance;
     // Reduces chance to be poisoned - Health reduced over time
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_PoisonResistance)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData PoisonResistance;
     // Reduces chance to be slowed - Movement speed reduced
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_SlowResistance)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData SlowResistance;
     // Reduces chance to be frozen - Cannot move or attack
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_FreezeResistance)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData FreezeResistance;
     // Reduces chance to be stunned - Cannot move or attack
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_StunResistance)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData StunResistance;
     // Reduces chance to be weakened - Deals less damage
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_WeakenResistance)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData WeakenResistance;
     // Reduces chance to be terrified - Takes more damage
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_TerrifyResistance)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData TerrifyResistance;
 
     /** Base stance in points before equipment and condition adjust a blow. */
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_Poise)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData Poise;
 
     /** Armor multiplier for bleed points added by a new hit. */
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_BleedBuildup)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData BleedBuildup;
 
     /** Armor multiplier for poison points added by a new hit. */
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_PoisonBuildup)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData PoisonBuildup;
 
     // Reduces incoming damage from enemies under status effects
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_DecreasedDamageFromEnemiesUnderStatusEffects)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData DecreasedDamageFromEnemiesUnderStatusEffects;
 
-    // Health Regen Rate is the rate at which life.health regenerates per second.
-    // Life is its own AttributeSet due to its common use.
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_HealthRegenRate)
+    /** Health restored each second, in points: 2 restores 120 a minute. 0 restores none. Recovery on the character page counts it. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData HealthRegenRate;
 
     // Max Shield is the maximum amount of shield a player can have. Shield is a secondary health bar that absorbs damage before health is affected.
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_MaxShield)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData MaxShield;
 
     /** Instant adjustments use shield points. Temporary protection keeps its own source and expiry. */
@@ -108,23 +107,23 @@ protected:
 #endif
 
     // Shield Regen Rate is the rate at which shield regenerates per second.
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_ShieldRegenRate)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData ShieldRegenRate;
 
     // LifePerHit is the amount of life that is restored when dealing damage.
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_LifePerHit)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData LifePerHit;
 
     // LifePerKill is the amount of life that is restored when killing an enemy.
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_LifePerKill)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData LifePerKill;
 
     // incoming damage multiplier
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_IncomingDamageMultiplier)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData IncomingDamageMultiplier;
 
     // Multiplies a landing's fall damage before it is applied: 1 is plain, 0 is immune.
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_FallDamageTaken)
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData FallDamageTaken;
 
 public:
@@ -179,54 +178,6 @@ public:
     const FMythicStatusMeters *GetMeters() const;
     void ClearBuildups();
     void ResetCcAndBuildupState();
-
-    UFUNCTION()
-    virtual void OnRep_Armor(const FGameplayAttributeData &OldArmor);
-    UFUNCTION()
-    virtual void OnRep_Strength(const FGameplayAttributeData &OldStrength);
-    UFUNCTION()
-    virtual void OnRep_DodgeChance(const FGameplayAttributeData &OldDodgeChance);
-    UFUNCTION()
-    virtual void OnRep_BurnResistance(const FGameplayAttributeData &OldBurnResistance);
-    UFUNCTION()
-    virtual void OnRep_BleedResistance(const FGameplayAttributeData &OldBleedResistance);
-    UFUNCTION()
-    virtual void OnRep_PoisonResistance(const FGameplayAttributeData &OldPoisonResistance);
-    UFUNCTION()
-    virtual void OnRep_SlowResistance(const FGameplayAttributeData &OldSlowResistance);
-    UFUNCTION()
-    virtual void OnRep_FreezeResistance(const FGameplayAttributeData &OldFreezeResistance);
-    UFUNCTION()
-    virtual void OnRep_StunResistance(const FGameplayAttributeData &OldStunResistance);
-    UFUNCTION()
-    virtual void OnRep_WeakenResistance(const FGameplayAttributeData &OldWeakenResistance);
-    UFUNCTION()
-    virtual void OnRep_TerrifyResistance(const FGameplayAttributeData &OldTerrifyResistance);
-    UFUNCTION()
-    virtual void OnRep_Poise(const FGameplayAttributeData &OldPoise);
-    UFUNCTION()
-    virtual void OnRep_BleedBuildup(const FGameplayAttributeData &OldBleedBuildup);
-    UFUNCTION()
-    virtual void OnRep_PoisonBuildup(const FGameplayAttributeData &OldPoisonBuildup);
-    UFUNCTION()
-    virtual void OnRep_DecreasedDamageFromEnemiesUnderStatusEffects(const FGameplayAttributeData &OldDecreasedDamageFromEnemiesUnderStatusEffects);
-    UFUNCTION()
-    virtual void OnRep_HealthRegenRate(const FGameplayAttributeData &OldHealthRegenRate);
-    UFUNCTION()
-    virtual void OnRep_MaxShield(const FGameplayAttributeData &OldMaxShield);
-    UFUNCTION()
-    virtual void OnRep_ShieldRegenRate(const FGameplayAttributeData &OldShieldRegenRate);
-    UFUNCTION()
-    virtual void OnRep_LifePerHit(const FGameplayAttributeData &OldLifePerHit);
-    UFUNCTION()
-    virtual void OnRep_LifePerKill(const FGameplayAttributeData &OldLifePerKill);
-    UFUNCTION()
-    virtual void OnRep_IncomingDamageMultiplier(const FGameplayAttributeData &OldIncomingDamageMultiplier);
-    UFUNCTION()
-    virtual void OnRep_FallDamageTaken(const FGameplayAttributeData &OldFallDamageTaken);
-
-    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
-
 
     virtual FMythicAttributeLimits GetFixedLimits(const FGameplayAttribute &Attribute) const override;
 

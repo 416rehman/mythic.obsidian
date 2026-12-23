@@ -32,8 +32,8 @@ class MYTHIC_API UMythicAttributeSet_Life : public UMythicAttributeSet {
     GENERATED_BODY()
 
 protected:
-    /** Maximum health replicated to clients and available to Blueprint UI bindings. */
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_MaxHealth)
+    /** The most health this character can hold, in points. */
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData MaxHealth;
 
     /** A direct adjustment bypasses shield and strike rewards. Each execution consumes the modifier immediately. */
@@ -41,11 +41,11 @@ protected:
     FGameplayAttributeData HealthChange;
 
     /** Non-replicated damage meta attribute converted into a negative Health delta after combat resolution. */
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
+    UPROPERTY(Transient, BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData Damage;
 
     /** Non-replicated healing meta attribute converted into a positive Health delta after resolution. */
-    UPROPERTY(BlueprintReadOnly, Category = "Attributes")
+    UPROPERTY(Transient, BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData Healing;
 
     friend class UMythicLifeComponent;
@@ -86,10 +86,6 @@ public:
     virtual void PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) override;
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, Damage);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, Healing);
-
-    UFUNCTION()
-    virtual void OnRep_MaxHealth(const FGameplayAttributeData &OldMaxHealth);
-    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
     virtual bool PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) override;
     // Tags describing the hit itself, beyond the source's own. Read from the Mythic effect context, which is

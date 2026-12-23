@@ -8,6 +8,7 @@
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
 #include "GAS/Abilities/MythicSkillActions.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicStatComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicStrikeTarget.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
@@ -179,8 +180,8 @@ bool FMythicWeaponSwing::Start(AMythicCharacter_Player &Player, FGuid Item, bool
     FRandomStream Stream(HashCombineFast(GetTypeHash(Item), Playback.Press));
     Playback.Section = Stream.RandHelper(Playback.Montage->GetNumSections());
     Playback.Started = UMythicClockSubsystem::ServerSeconds(World);
-    const auto *Offense = System->GetSet<UMythicAttributeSet_Offense>();
-    Playback.Rate = GetDefault<UMythicCombatSettings>()->AttackPlayRate(Offense ? Offense->GetAttackSpeed() : 0.f);
+    Playback.Rate = GetDefault<UMythicCombatSettings>()->AttackPlayRate(
+        UMythicStatComponent::Read(System, UMythicAttributeSet_Offense::GetAttackSpeedAttribute()));
     if (const auto *Heavy = Cast<UWeaponSecondaryAttackFragment>(Definition)) Playback.Rate *= Heavy->AttackRateMultiplier;
     if (!Actions->StartSwing(Player, *Definition, Playback)) return false;
 

@@ -13,6 +13,7 @@
 #include "GameFramework/RootMotionSource.h"
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicStatComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
@@ -134,8 +135,8 @@ float UMythicGA_Skill::ScaleStatusChance(float Authored, float ModifierDelta) {
 }
 
 float UMythicGA_Skill::GetSkillDurationBonus() const {
-    const UMythicAttributeSet_Offense *Offense = GetOffenseSet();
-    return Offense ? Offense->GetSkillDurationBonus() : 0.0f;
+    return UMythicStatComponent::Read(GetAbilitySystemComponentFromActorInfo(),
+        UMythicAttributeSet_Offense::GetSkillDurationBonusAttribute());
 }
 
 FVector UMythicGA_Skill::ComputeMovementDestination(const FVector &Start, const FVector &Forward, float Distance) {
@@ -144,11 +145,6 @@ FVector UMythicGA_Skill::ComputeMovementDestination(const FVector &Start, const 
         return Start;
     }
     return Start + Direction * FMath::Max(0.0f, Distance);
-}
-
-const UMythicAttributeSet_Offense *UMythicGA_Skill::GetOffenseSet() const {
-    const UAbilitySystemComponent *ASC = GetAbilitySystemComponentFromActorInfo();
-    return ASC ? ASC->GetSet<UMythicAttributeSet_Offense>() : nullptr;
 }
 
 UMythicSkillDefinition *UMythicGA_Skill::GetSkillDefinition() const {
@@ -186,9 +182,9 @@ FMythicSkillShape UMythicGA_Skill::ResolveShape() const {
     FMythicSkillShape Resolved = Shape;
 
     const FMythicSkillModifierTotals Totals = GetModifierTotals();
-    const UMythicAttributeSet_Offense *Offense = GetOffenseSet();
-    const float RadiusBonus = Offense ? Offense->GetSkillRadiusBonus() : 0.0f;
-    const float CountBonus = Offense ? Offense->GetSkillTargetCountBonus() : 0.0f;
+    const auto *System = GetAbilitySystemComponentFromActorInfo();
+    const float RadiusBonus = UMythicStatComponent::Read(System, UMythicAttributeSet_Offense::GetSkillRadiusBonusAttribute());
+    const float CountBonus = UMythicStatComponent::Read(System, UMythicAttributeSet_Offense::GetSkillTargetCountBonusAttribute());
 
     Resolved.Radius = ScaleRadius(Shape.Radius, RadiusBonus, Totals.RadiusDelta);
     // A single-target skill is one target by definition, whatever the asset typed in MaxTargets. Count gear and a

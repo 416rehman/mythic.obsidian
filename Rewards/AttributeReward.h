@@ -30,7 +30,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attribute Reward")
     TEnumAsByte<EGameplayModOp::Type> Modifier = EGameplayModOp::Additive;
 
-    /** Finite operand used by the selected arithmetic operation. */
+    /** Amount this reward adds, in the stat's own unit: points for Armor or Max Health, a fraction for a chance or percentage. 0.03 on Critical Hit Chance adds 3%. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attribute Reward")
     float Magnitude = 1.0f;
 

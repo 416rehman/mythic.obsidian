@@ -14,6 +14,7 @@
 #include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicStatComponent.h"
 #include "HAL/IConsoleManager.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
 
@@ -266,7 +267,7 @@ AActor *FindBreakdownSubject(UWorld &World, const FString &Who) {
 
 void LogBreakdown(const UAbilitySystemComponent &AbilitySystem, const FMythicAttributeBreakdown &Breakdown) {
     TArray<FString> Lines;
-    MythicStatDisplay::AppendBreakdownLines(Breakdown, AbilitySystem.GetNumericAttribute(Breakdown.Attribute), Lines);
+    MythicStatDisplay::AppendBreakdownLines(Breakdown, UMythicStatComponent::Read(&AbilitySystem, Breakdown.Attribute), Lines);
     for (const FString &Line : Lines) {
         UE_LOG(LogTemp, Log, TEXT("%s"), *Line);
     }

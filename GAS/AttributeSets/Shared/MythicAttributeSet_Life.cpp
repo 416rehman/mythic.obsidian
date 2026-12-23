@@ -27,7 +27,6 @@
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "Engine/World.h"
 #include "GameFramework/GameStateBase.h"
-#include "Net/UnrealNetwork.h"
 #include "Player/MythicPlayerController.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
@@ -138,16 +137,6 @@ TConstArrayView<FGameplayAttribute>
 UMythicAttributeSet_Life::GetStateAttributes() const {
     static const FGameplayAttribute Attributes[] = {GetDamageAttribute(), GetHealingAttribute(), GetHealthChangeAttribute()};
     return Attributes;
-}
-
-void UMythicAttributeSet_Life::OnRep_MaxHealth(const FGameplayAttributeData &OldMaxHealth) {
-    PublishReplicated(GetMaxHealthAttribute(), MaxHealth, OldMaxHealth);
-}
-
-void UMythicAttributeSet_Life::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
-    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Life, MaxHealth, COND_None, REPNOTIFY_Always);
 }
 
 namespace {

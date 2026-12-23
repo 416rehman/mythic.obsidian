@@ -100,7 +100,7 @@ public:
     TObjectPtr<UMythicAbilityTagRelationshipMapping> AbilityTagRelationshipMapping;
 
     virtual void BeginPlay() override;
-    /** Registers default-subobject attribute sets whose every property is owner-only with COND_OwnerOnly. */
+    /** Leaves attribute sets that have nothing to send out of replication. */
     virtual void ReadyForReplication() override;
 
     /** Rebuild persistent equipment-affix handles after possession, avatar swaps and reconnect actor-info setup. */
@@ -220,6 +220,8 @@ private:
         TConstArrayView<float> Amounts, int32 Stacks);
     /** Publish a stat again after its record changed. */
     void RefreshStat(const FGameplayAttribute &Attribute);
+    /** Show a player's stat to the screens and abilities that read it, on the server and for the player who owns it. */
+    void PublishStat(const FGameplayAttribute &Attribute, float Value) const;
     TWeakObjectPtr<class UMythicSurvivalComponent> PlayerSurvival;
     friend class UMythicSurvivalComponent;
     friend class UMythicAttributeSet_Survival;

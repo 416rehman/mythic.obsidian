@@ -3,7 +3,7 @@
 #include "Mythic.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicValuesSettings.h"
-#include "Net/UnrealNetwork.h"
+#include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameModes/Attributes/WorldAttributes.h"
@@ -64,154 +64,6 @@ UMythicAttributeSet_Proficiencies::GetStateAttributes() const {
         GetOverallXpMaxAttribute()
     };
     return Attributes;
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_CombatProficiency(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetCombatProficiencyAttribute(), CombatProficiency, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_CombatProficiencyMax(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetCombatProficiencyMaxAttribute(), CombatProficiencyMax, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_WoodcuttingProficiency(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetWoodcuttingProficiencyAttribute(), WoodcuttingProficiency, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_WoodcuttingProficiencyMax(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetWoodcuttingProficiencyMaxAttribute(), WoodcuttingProficiencyMax, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_ConstructionProficiency(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetConstructionProficiencyAttribute(), ConstructionProficiency, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_ConstructionProficiencyMax(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetConstructionProficiencyMaxAttribute(), ConstructionProficiencyMax, OldValue);
-}
-
-
-void UMythicAttributeSet_Proficiencies::OnRep_TradingProficiency(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetTradingProficiencyAttribute(), TradingProficiency, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_TradingProficiencyMax(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetTradingProficiencyMaxAttribute(), TradingProficiencyMax, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_HuntingProficiency(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetHuntingProficiencyAttribute(), HuntingProficiency, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_HuntingProficiencyMax(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetHuntingProficiencyMaxAttribute(), HuntingProficiencyMax, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_CraftingProficiency(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetCraftingProficiencyAttribute(), CraftingProficiency, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_CraftingProficiencyMax(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetCraftingProficiencyMaxAttribute(), CraftingProficiencyMax, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_AlchemyProficiency(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetAlchemyProficiencyAttribute(), AlchemyProficiency, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_AlchemyProficiencyMax(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetAlchemyProficiencyMaxAttribute(), AlchemyProficiencyMax, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_CookingProficiency(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetCookingProficiencyAttribute(), CookingProficiency, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_CookingProficiencyMax(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetCookingProficiencyMaxAttribute(), CookingProficiencyMax, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_MiningProficiency(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetMiningProficiencyAttribute(), MiningProficiency, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_MiningProficiencyMax(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetMiningProficiencyMaxAttribute(), MiningProficiencyMax, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_FarmingProficiency(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetFarmingProficiencyAttribute(), FarmingProficiency, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_FarmingProficiencyMax(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetFarmingProficiencyMaxAttribute(), FarmingProficiencyMax, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_FishingProficiency(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetFishingProficiencyAttribute(), FishingProficiency, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_FishingProficiencyMax(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetFishingProficiencyMaxAttribute(), FishingProficiencyMax, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_HarvestingProficiency(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetHarvestingProficiencyAttribute(), HarvestingProficiency, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_HarvestingProficiencyMax(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetHarvestingProficiencyMaxAttribute(), HarvestingProficiencyMax, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_OverallXp(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetOverallXpAttribute(), OverallXp, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::OnRep_OverallXpMax(const FGameplayAttributeData &OldValue) {
-    PublishReplicated(GetOverallXpMaxAttribute(), OverallXpMax, OldValue);
-}
-
-void UMythicAttributeSet_Proficiencies::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
-    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, CombatProficiency, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, CombatProficiencyMax, COND_OwnerOnly, REPNOTIFY_Always);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, WoodcuttingProficiency, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, WoodcuttingProficiencyMax, COND_OwnerOnly, REPNOTIFY_Always);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, MiningProficiency, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, MiningProficiencyMax, COND_OwnerOnly, REPNOTIFY_Always);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, ConstructionProficiency, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, ConstructionProficiencyMax, COND_OwnerOnly, REPNOTIFY_Always);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, TradingProficiency, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, TradingProficiencyMax, COND_OwnerOnly, REPNOTIFY_Always);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, HuntingProficiency, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, HuntingProficiencyMax, COND_OwnerOnly, REPNOTIFY_Always);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, FishingProficiency, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, FishingProficiencyMax, COND_OwnerOnly, REPNOTIFY_Always);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, FarmingProficiency, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, FarmingProficiencyMax, COND_OwnerOnly, REPNOTIFY_Always);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, HarvestingProficiency, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, HarvestingProficiencyMax, COND_OwnerOnly, REPNOTIFY_Always);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, CraftingProficiency, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, CraftingProficiencyMax, COND_OwnerOnly, REPNOTIFY_Always);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, AlchemyProficiency, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, AlchemyProficiencyMax, COND_OwnerOnly, REPNOTIFY_Always);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, CookingProficiency, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, CookingProficiencyMax, COND_OwnerOnly, REPNOTIFY_Always);
-
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, OverallXp, COND_OwnerOnly, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Proficiencies, OverallXpMax, COND_OwnerOnly, REPNOTIFY_Always);
 }
 
 void UMythicAttributeSet_Proficiencies::PreAttributeBaseChange(const FGameplayAttribute &Attribute, float &NewValue) const {
@@ -320,20 +172,13 @@ void UMythicAttributeSet_Proficiencies::PostAttributeChange(const FGameplayAttri
 }
 
 int32 UMythicAttributeSet_Proficiencies::GetLevel(const UAbilitySystemComponent *ASC, bool &found) {
-    found = false;
-    auto CurrentXp = ASC->GetGameplayAttributeValue(GetOverallXpAttribute(), found);
+    found = ASC->HasAttributeSetForAttribute(GetOverallXpAttribute());
     if (!found) {
         UE_LOG(Myth, Error, TEXT("Unable to find OverallXp attribute in ASC"));
         return 0;
     }
-
-    auto MaxXp = ASC->GetGameplayAttributeValue(GetOverallXpMaxAttribute(), found);
-    if (!found) {
-        UE_LOG(Myth, Error, TEXT("Unable to find OverallXpMax attribute in ASC"));
-        return 0;
-    }
-
-    return LevelFromXp(CurrentXp, MaxXp);
+    return LevelFromXp(UMythicStatComponent::Read(ASC, GetOverallXpAttribute()),
+                       UMythicStatComponent::Read(ASC, GetOverallXpMaxAttribute()));
 }
 
 int32 UMythicAttributeSet_Proficiencies::LevelFromXp(const float CurrentXp, const float MaxXp) {

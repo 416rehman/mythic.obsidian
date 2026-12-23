@@ -340,18 +340,15 @@ bool FMythicClientBoundedAttributeTest::RunTest(const FString &Parameters) {
     Vitals->RegisterComponent();
     Vitals->InitializeWithAbilitySystem(AbilitySystem);
 
-    const auto &Maximum = UMythicAttributeSet_Life::GetMaxHealthAttribute();
     const auto Previous = Vitals->GetHealthSample();
     const float Raised = Previous.Maximum * 2.f;
     Owner->SetRole(ROLE_AutonomousProxy);
     AbilitySystem->CacheIsNetSimulated();
-    // The refill can arrive before the equipment that raised the maximum.
+    // The refill can arrive before the stats that raised the maximum.
     Vitals->HealthSample = {0., Raised, 0.f, Raised};
     Vitals->OnRep_HealthSample(Previous);
     TestEqual(TEXT("The old capacity cannot clip a server refill"), Life->GetHealth(), Raised);
-    TestEqual(TEXT("The client has the matching capacity"), Vitals->GetHealthSample().Maximum, Raised);
-    AbilitySystem->SetNumericAttributeBase(Maximum, Raised);
-    TestEqual(TEXT("Late capacity updates leave health alone"), Life->GetHealth(), Raised);
+    TestEqual(TEXT("The client has the matching capacity"), Vitals->GetMaxHealth(), Raised);
     Vitals->ServerSetHealthFraction(0.f);
     TestEqual(TEXT("A client cannot replace server health"), Vitals->GetHealth(), Raised);
     Vitals->UninitializeFromAbilitySystem();

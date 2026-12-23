@@ -10,6 +10,7 @@
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
+#include "GAS/MythicStatComponent.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mythic.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
@@ -82,6 +83,7 @@ FMythicCombatStats &UMythicAbilitySystemComponent::OwnStats() {
         }
         for (const auto &Attribute : Attributes) {
             Stats->Values.FindChecked(Attribute).Rule = UMythicAttributeSet::ImportCombatStat(*this, Attribute);
+            PublishStat(Attribute, GetNumericAttribute(Attribute));
         }
     }
     return *Stats;
@@ -175,6 +177,12 @@ void UMythicAbilitySystemComponent::RefreshStat(const FGameplayAttribute &Attrib
     if (!HasAttributeSetForAttribute(Attribute)) return;
     const auto *Base = Stats ? Stats->FindBase(Attribute) : nullptr;
     SetNumericAttributeBase(Attribute, Base ? Base->WithGear : GetNumericAttributeBase(Attribute));
+}
+
+void UMythicAbilitySystemComponent::PublishStat(const FGameplayAttribute &Attribute, float Value) const {
+    auto *Player = UMythicStatComponent::Find(this);
+    const auto *Base = Player ? Stats->FindBase(Attribute) : nullptr;
+    if (Base) Player->Publish(Attribute, {Value, Base->BeforeGear, Base->WithGear});
 }
 
 TSharedPtr<FMythicCombatStats> UMythicAbilitySystemComponent::BuildCombatStats(UAbilitySystemComponent &System) {

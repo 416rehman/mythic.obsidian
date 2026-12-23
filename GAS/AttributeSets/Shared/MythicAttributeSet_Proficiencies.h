@@ -12,94 +12,94 @@ class MYTHIC_API UMythicAttributeSet_Proficiencies : public UMythicAttributeSet 
 
 protected:
     /** Lifetime Combat XP earned from fighting and defeating enemies. */
-    UPROPERTY(BlueprintReadOnly, Category = "Combat Proficiency", ReplicatedUsing = OnRep_CombatProficiency)
+    UPROPERTY(BlueprintReadOnly, Category = "Combat Proficiency")
     FGameplayAttributeData CombatProficiency;
     /** Maximum cumulative Combat XP, paired with CombatProficiency by its Stat Definition. */
-    UPROPERTY(BlueprintReadOnly, Category = "Combat Proficiency", ReplicatedUsing = OnRep_CombatProficiencyMax)
+    UPROPERTY(BlueprintReadOnly, Category = "Combat Proficiency")
     FGameplayAttributeData CombatProficiencyMax;
 
     /** Lifetime Woodcutting XP earned from felling and processing trees. */
-    UPROPERTY(BlueprintReadOnly, Category = "Woodcutting Proficiency", ReplicatedUsing = OnRep_WoodcuttingProficiency)
+    UPROPERTY(BlueprintReadOnly, Category = "Woodcutting Proficiency")
     FGameplayAttributeData WoodcuttingProficiency;
     /** Maximum cumulative Woodcutting XP, paired by its Stat Definition. */
-    UPROPERTY(BlueprintReadOnly, Category = "Woodcutting Proficiency", ReplicatedUsing = OnRep_WoodcuttingProficiencyMax)
+    UPROPERTY(BlueprintReadOnly, Category = "Woodcutting Proficiency")
     FGameplayAttributeData WoodcuttingProficiencyMax;
 
     /** Lifetime Mining XP earned from digging and extracting ore. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mining Proficiency", ReplicatedUsing = OnRep_MiningProficiency)
+    UPROPERTY(BlueprintReadOnly, Category = "Mining Proficiency")
     FGameplayAttributeData MiningProficiency;
     /** Maximum cumulative Mining XP, paired by its Stat Definition. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mining Proficiency", ReplicatedUsing = OnRep_MiningProficiencyMax)
+    UPROPERTY(BlueprintReadOnly, Category = "Mining Proficiency")
     FGameplayAttributeData MiningProficiencyMax;
 
     /** Lifetime Construction XP earned from building and repairing structures. */
-    UPROPERTY(BlueprintReadOnly, Category = "Construction Proficiency", ReplicatedUsing = OnRep_ConstructionProficiency)
+    UPROPERTY(BlueprintReadOnly, Category = "Construction Proficiency")
     FGameplayAttributeData ConstructionProficiency;
     /** Maximum cumulative Construction XP, paired by its Stat Definition. */
-    UPROPERTY(BlueprintReadOnly, Category = "Construction Proficiency", ReplicatedUsing = OnRep_ConstructionProficiencyMax)
+    UPROPERTY(BlueprintReadOnly, Category = "Construction Proficiency")
     FGameplayAttributeData ConstructionProficiencyMax;
 
     /** Lifetime Trading XP earned from commerce and market activity. */
-    UPROPERTY(BlueprintReadOnly, Category = "Trading Proficiency", ReplicatedUsing = OnRep_TradingProficiency)
+    UPROPERTY(BlueprintReadOnly, Category = "Trading Proficiency")
     FGameplayAttributeData TradingProficiency;
     /** Maximum cumulative Trading XP, paired by its Stat Definition. */
-    UPROPERTY(BlueprintReadOnly, Category = "Trading Proficiency", ReplicatedUsing = OnRep_TradingProficiencyMax)
+    UPROPERTY(BlueprintReadOnly, Category = "Trading Proficiency")
     FGameplayAttributeData TradingProficiencyMax;
 
     /** Lifetime Hunting XP earned from tracking and defeating wildlife. */
-    UPROPERTY(BlueprintReadOnly, Category = "Hunting Proficiency", ReplicatedUsing = OnRep_HuntingProficiency)
+    UPROPERTY(BlueprintReadOnly, Category = "Hunting Proficiency")
     FGameplayAttributeData HuntingProficiency;
     /** Maximum cumulative Hunting XP, paired by its Stat Definition. */
-    UPROPERTY(BlueprintReadOnly, Category = "Hunting Proficiency", ReplicatedUsing = OnRep_HuntingProficiencyMax)
+    UPROPERTY(BlueprintReadOnly, Category = "Hunting Proficiency")
     FGameplayAttributeData HuntingProficiencyMax;
 
     /** Lifetime Fishing XP earned from catching fish. */
-    UPROPERTY(BlueprintReadOnly, Category = "Fishing Proficiency", ReplicatedUsing = OnRep_FishingProficiency)
+    UPROPERTY(BlueprintReadOnly, Category = "Fishing Proficiency")
     FGameplayAttributeData FishingProficiency;
     /** Maximum cumulative Fishing XP, paired by its Stat Definition. */
-    UPROPERTY(BlueprintReadOnly, Category = "Fishing Proficiency", ReplicatedUsing = OnRep_FishingProficiencyMax)
+    UPROPERTY(BlueprintReadOnly, Category = "Fishing Proficiency")
     FGameplayAttributeData FishingProficiencyMax;
 
     /** Lifetime Farming XP earned from planting and tending crops. */
-    UPROPERTY(BlueprintReadOnly, Category = "Farming Proficiency", ReplicatedUsing = OnRep_FarmingProficiency)
+    UPROPERTY(BlueprintReadOnly, Category = "Farming Proficiency")
     FGameplayAttributeData FarmingProficiency;
     /** Maximum cumulative Farming XP, paired by its Stat Definition. */
-    UPROPERTY(BlueprintReadOnly, Category = "Farming Proficiency", ReplicatedUsing = OnRep_FarmingProficiencyMax)
+    UPROPERTY(BlueprintReadOnly, Category = "Farming Proficiency")
     FGameplayAttributeData FarmingProficiencyMax;
 
     /** Lifetime Harvesting XP earned from gathering crops and wild plants. */
-    UPROPERTY(BlueprintReadOnly, Category = "Harvesting Proficiency", ReplicatedUsing = OnRep_HarvestingProficiency)
+    UPROPERTY(BlueprintReadOnly, Category = "Harvesting Proficiency")
     FGameplayAttributeData HarvestingProficiency;
     /** Maximum cumulative Harvesting XP, paired by its Stat Definition. */
-    UPROPERTY(BlueprintReadOnly, Category = "Harvesting Proficiency", ReplicatedUsing = OnRep_HarvestingProficiencyMax)
+    UPROPERTY(BlueprintReadOnly, Category = "Harvesting Proficiency")
     FGameplayAttributeData HarvestingProficiencyMax;
 
     /** Lifetime Crafting XP earned from creating items. */
-    UPROPERTY(BlueprintReadOnly, Category = "Crafting Proficiency", ReplicatedUsing = OnRep_CraftingProficiency)
+    UPROPERTY(BlueprintReadOnly, Category = "Crafting Proficiency")
     FGameplayAttributeData CraftingProficiency;
     /** Maximum cumulative Crafting XP, paired by its Stat Definition. */
-    UPROPERTY(BlueprintReadOnly, Category = "Crafting Proficiency", ReplicatedUsing = OnRep_CraftingProficiencyMax)
+    UPROPERTY(BlueprintReadOnly, Category = "Crafting Proficiency")
     FGameplayAttributeData CraftingProficiencyMax;
 
     /** Lifetime Alchemy XP earned from creating potions, poisons, and reagents. */
-    UPROPERTY(BlueprintReadOnly, Category = "Alchemy Proficiency", ReplicatedUsing = OnRep_AlchemyProficiency)
+    UPROPERTY(BlueprintReadOnly, Category = "Alchemy Proficiency")
     FGameplayAttributeData AlchemyProficiency;
     /** Maximum cumulative Alchemy XP, paired by its Stat Definition. */
-    UPROPERTY(BlueprintReadOnly, Category = "Alchemy Proficiency", ReplicatedUsing = OnRep_AlchemyProficiencyMax)
+    UPROPERTY(BlueprintReadOnly, Category = "Alchemy Proficiency")
     FGameplayAttributeData AlchemyProficiencyMax;
 
     /** Lifetime Cooking XP earned from preparing food. */
-    UPROPERTY(BlueprintReadOnly, Category = "Cooking Proficiency", ReplicatedUsing = OnRep_CookingProficiency)
+    UPROPERTY(BlueprintReadOnly, Category = "Cooking Proficiency")
     FGameplayAttributeData CookingProficiency;
     /** Maximum cumulative Cooking XP, paired by its Stat Definition. */
-    UPROPERTY(BlueprintReadOnly, Category = "Cooking Proficiency", ReplicatedUsing = OnRep_CookingProficiencyMax)
+    UPROPERTY(BlueprintReadOnly, Category = "Cooking Proficiency")
     FGameplayAttributeData CookingProficiencyMax;
 
     /** Weighted overall XP derived from every configured proficiency track. */
-    UPROPERTY(BlueprintReadOnly, Category = "Overall Xp", ReplicatedUsing = OnRep_OverallXp)
+    UPROPERTY(BlueprintReadOnly, Category = "Overall Xp")
     FGameplayAttributeData OverallXp;
     /** Weighted account-wide XP capacity derived from every proficiency capacity Stat Definition. */
-    UPROPERTY(BlueprintReadOnly, Category = "Overall Xp", ReplicatedUsing = OnRep_OverallXpMax)
+    UPROPERTY(BlueprintReadOnly, Category = "Overall Xp")
     FGameplayAttributeData OverallXpMax;
 
     virtual TConstArrayView<FMythicBoundedAttributePair> GetBoundedAttributePairs() const override;
@@ -163,72 +163,6 @@ public:
     const float LOW_SKILL_MULTIPLIER = 0.05f;
 
 public:
-    UFUNCTION()
-    virtual void OnRep_CombatProficiency(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_CombatProficiencyMax(const FGameplayAttributeData &OldValue);
-
-    UFUNCTION()
-    virtual void OnRep_WoodcuttingProficiency(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_WoodcuttingProficiencyMax(const FGameplayAttributeData &OldValue);
-
-    UFUNCTION()
-    virtual void OnRep_MiningProficiency(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_MiningProficiencyMax(const FGameplayAttributeData &OldValue);
-
-    UFUNCTION()
-    virtual void OnRep_ConstructionProficiency(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_ConstructionProficiencyMax(const FGameplayAttributeData &OldValue);
-
-    UFUNCTION()
-    virtual void OnRep_TradingProficiency(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_TradingProficiencyMax(const FGameplayAttributeData &OldValue);
-
-    UFUNCTION()
-    virtual void OnRep_HuntingProficiency(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_HuntingProficiencyMax(const FGameplayAttributeData &OldValue);
-
-    UFUNCTION()
-    virtual void OnRep_FishingProficiency(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_FishingProficiencyMax(const FGameplayAttributeData &OldValue);
-
-    UFUNCTION()
-    virtual void OnRep_FarmingProficiency(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_FarmingProficiencyMax(const FGameplayAttributeData &OldValue);
-
-    UFUNCTION()
-    virtual void OnRep_HarvestingProficiency(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_HarvestingProficiencyMax(const FGameplayAttributeData &OldValue);
-
-    UFUNCTION()
-    virtual void OnRep_CraftingProficiency(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_CraftingProficiencyMax(const FGameplayAttributeData &OldValue);
-
-    UFUNCTION()
-    virtual void OnRep_AlchemyProficiency(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_AlchemyProficiencyMax(const FGameplayAttributeData &OldValue);
-
-    UFUNCTION()
-    virtual void OnRep_CookingProficiency(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_CookingProficiencyMax(const FGameplayAttributeData &OldValue);
-
-    UFUNCTION()
-    virtual void OnRep_OverallXp(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_OverallXpMax(const FGameplayAttributeData &OldValue);
-
-    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
     virtual void PreAttributeBaseChange(const FGameplayAttribute &Attribute, float &NewValue) const override;
 

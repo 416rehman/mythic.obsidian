@@ -75,7 +75,7 @@ bool FMythicCombatStats::SetPermanent(TArray<FMythicPermanentStat> &&Rows, FLimi
     }
     for (const auto &[Attribute, Base] : Next) {
         FBase &Current = Values.FindChecked(Attribute);
-        if (Current.WithGear != Base.WithGear) Changed.Add(Attribute);
+        if (Current.WithGear != Base.WithGear || Current.BeforeGear != Base.BeforeGear) Changed.Add(Attribute);
         Current = Base;
     }
     Permanent = MoveTemp(Rows);
@@ -100,12 +100,6 @@ float FMythicCombatStats::AcceptBase(const FGameplayAttribute &Attribute, float 
     }
     Current = {Value, Value, Value};
     return Value;
-}
-
-void FMythicCombatStats::VisitPermanent(TFunctionRef<void(const FGameplayAttribute &, const FBase &)> Visit) const {
-    TSet<FGameplayAttribute> Touched;
-    for (const auto &Row : Permanent) Touched.Add(Row.Attribute);
-    for (const auto &[Attribute, Entry] : Values) if (Touched.Contains(Attribute)) Visit(Attribute, Entry);
 }
 
 bool FMythicCombatStats::AddTerms(const FGameplayAttribute &Attribute, FStatSnapshot &Rule) const {

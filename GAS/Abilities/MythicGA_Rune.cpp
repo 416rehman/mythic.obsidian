@@ -14,6 +14,7 @@
 #include "GAS/Abilities/MythicSkillActions.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicStatComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
@@ -508,9 +509,7 @@ bool UMythicGA_Rune::WearerHasState(FGameplayTag State) const {
 }
 
 float UMythicGA_Rune::ReadRuneStat(const UMythicStatDefinition *Stat) const {
-    const auto *System = WearerSystem.Get();
-    return System && Stat && Stat->Attribute.IsValid() && System->HasAttributeSetForAttribute(Stat->Attribute)
-        ? System->GetNumericAttribute(Stat->Attribute) : 0.f;
+    return Stat ? UMythicStatComponent::Read(WearerSystem.Get(), Stat->Attribute) : 0.f;
 }
 
 float UMythicGA_Rune::GetWearerHealthFraction() const {
@@ -846,8 +845,8 @@ void UMythicGA_Rune::CreditRuneTravel(float Metres) {
 float UMythicGA_Rune::RuneRadius(float Metres) const {
     const auto *System = WearerSystem.Get();
     if (!System || !FMath::IsFinite(Metres) || Metres < 0.f) return 0.f;
-    const auto *Offense = System->GetSet<UMythicAttributeSet_Offense>();
-    return UMythicGA_Skill::ScaleRadius(Metres * 100.f, Offense ? Offense->GetSkillRadiusBonus() : 0.f);
+    return UMythicGA_Skill::ScaleRadius(Metres * 100.f,
+        UMythicStatComponent::Read(System, UMythicAttributeSet_Offense::GetSkillRadiusBonusAttribute()));
 }
 
 bool UMythicGA_Rune::PassedEnemy(FVector Start, FVector End, float RadiusMetres) const {
@@ -940,9 +939,8 @@ float UMythicGA_Rune::GetSkillStaminaCost(UObject *Action) const {
         if (Stamina && !Raw.Add(Stamina->AtLevel(Skill->GetAbilityLevel()))) return 0.f;
     }
     if (Raw.Total() == 0.f) return 0.f;
-    const auto *ASC = WearerSystem.Get();
-    const auto *Utility = ASC ? ASC->GetSet<UMythicAttributeSet_Utility>() : nullptr;
-    return FMythicLifeRules::EffectiveStaminaCost(Raw.Total(), Utility ? Utility->GetStaminaCostReduction() : 0.f);
+    return FMythicLifeRules::EffectiveStaminaCost(Raw.Total(),
+        UMythicStatComponent::Read(WearerSystem.Get(), UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute()));
 }
 
 void UMythicGA_Rune::DeferToNextTick(FMythicRuneDeferredDelegate Callback) {

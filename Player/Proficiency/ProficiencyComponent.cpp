@@ -10,6 +10,7 @@
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Engine/GameInstance.h"
@@ -633,13 +634,7 @@ FProficiencySummary UProficiencyComponent::GetSummary(int32 Index) const {
     Summary.Description = Prof.Definition->Description;
     Summary.Icon = Prof.Definition->Icon;
 
-    const FGameplayAttribute ProgressAttribute = Prof.GetProgressAttribute();
-    if (ASC && ProgressAttribute.IsValid()
-        && ASC->HasAttributeSetForAttribute(ProgressAttribute)) {
-        Summary.CurrentXP = ASC->GetNumericAttributeBase(ProgressAttribute);
-    } else {
-        Summary.CurrentXP = Prof.SavedXP;
-    }
+    Summary.CurrentXP = UMythicStatComponent::Read(ASC, Prof.GetProgressAttribute(), Prof.SavedXP);
 
     Summary.Level = UProficiencyDefinition::CalcLevelAtXP(Summary.CurrentXP, Prof.Definition);
 
@@ -689,12 +684,7 @@ bool UProficiencyComponent::TryGetLevelForDefinition(
         return false;
     }
 
-    float CurrentXP = Match->SavedXP;
-    const FGameplayAttribute ProgressAttribute = Match->GetProgressAttribute();
-    if (ASC && ProgressAttribute.IsValid()
-        && ASC->HasAttributeSetForAttribute(ProgressAttribute)) {
-        CurrentXP = ASC->GetNumericAttributeBase(ProgressAttribute);
-    }
+    const float CurrentXP = UMythicStatComponent::Read(ASC, Match->GetProgressAttribute(), Match->SavedXP);
     if (!FMath::IsFinite(CurrentXP) || CurrentXP < 0.0f) {
         return false;
     }

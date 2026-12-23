@@ -6,16 +6,16 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicStatComponent.h"
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicStatSummary.h"
-#include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
+#include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Stats/MythicStatCategoryDefinition.h"
@@ -30,14 +30,7 @@ void UMythicStatSheetViewModel::InitializeForASC(UAbilitySystemComponent* InASC)
 
     Shutdown();
     ASC = InASC;
-    BindPermanentStatLayer(InASC);
-
-    for (UAttributeSet* Set : InASC->GetSpawnedAttributes()) {
-        if (UMythicAttributeSet* MythicSet = Cast<UMythicAttributeSet>(Set)) {
-            MythicSet->OnAttributeChanged.AddDynamic(this, &UMythicStatSheetViewModel::HandleAttributeChanged);
-            BoundSets.Add(MythicSet);
-        }
-    }
+    BindCharacter(*InASC);
 
     if (UWorld* World = InASC->GetWorld()) {
         if (UGameInstance* GameInstance = World->GetGameInstance()) {
@@ -89,23 +82,12 @@ void UMythicStatSheetViewModel::InitializeForASCWithRegistry(
     Shutdown();
     ASC = InASC;
     StatRegistry = &InRegistry;
-    BindPermanentStatLayer(InASC);
-    for (UAttributeSet* Set : InASC->GetSpawnedAttributes()) {
-        if (UMythicAttributeSet* MythicSet = Cast<UMythicAttributeSet>(Set)) {
-            MythicSet->OnAttributeChanged.AddDynamic(this, &UMythicStatSheetViewModel::HandleAttributeChanged);
-            BoundSets.Add(MythicSet);
-        }
-    }
+    BindCharacter(*InASC);
     Rebuild();
 }
 
 void UMythicStatSheetViewModel::Shutdown() {
-    for (const TWeakObjectPtr<UMythicAttributeSet>& WeakSet : BoundSets) {
-        if (UMythicAttributeSet* Set = WeakSet.Get()) {
-            Set->OnAttributeChanged.RemoveDynamic(this, &UMythicStatSheetViewModel::HandleAttributeChanged);
-        }
-    }
-    BoundSets.Reset();
+    if (auto *Stats = UMythicStatComponent::Find(ASC.Get())) Stats->OnStatChanged.RemoveAll(this);
 
     if (UMythicItemizationDataRegistrySubsystem* Registry = RegistrySubsystem.Get()) {
         if (RegistryReadinessHandle.IsValid()) {
@@ -118,15 +100,8 @@ void UMythicStatSheetViewModel::Shutdown() {
     RegistryReadinessHandle.Reset();
     RegistrySemanticDataChangedHandle.Reset();
     RegistrySubsystem.Reset();
-    if (UMythicAffixApplicationComponent *Application = AffixApplication.Get()) {
-        if (PermanentStatLayerChangedHandle.IsValid()) {
-            Application->OnPermanentStatLayerChanged().Remove(PermanentStatLayerChangedHandle);
-        }
-    }
     if (auto *Inventory = EquipmentInventory.Get()) Inventory->OnEquipmentChanged.RemoveAll(this);
     EquipmentInventory.Reset();
-    PermanentStatLayerChangedHandle.Reset();
-    AffixApplication.Reset();
     if (auto *System = Cast<UMythicAbilitySystemComponent>(ASC.Get())) System->OnVitalRateChanged.RemoveAll(this);
     StatRegistry = nullptr;
     ASC = nullptr;
@@ -138,40 +113,17 @@ void UMythicStatSheetViewModel::BeginDestroy() {
     Super::BeginDestroy();
 }
 
-void UMythicStatSheetViewModel::HandleAttributeChanged(const FGameplayAttribute&, float, float) {
-    ScheduleRebuild();
-}
-
-void UMythicStatSheetViewModel::BindPermanentStatLayer(UAbilitySystemComponent *InASC) {
-    if (!InASC) {
-        return;
+void UMythicStatSheetViewModel::BindCharacter(UAbilitySystemComponent &Character) {
+    if (auto *Stats = UMythicStatComponent::Find(&Character)) {
+        Stats->OnStatChanged.AddWeakLambda(this, [this](const FGameplayAttribute &, float, float) { ScheduleRebuild(); });
     }
-    if (auto *System = Cast<UMythicAbilitySystemComponent>(InASC)) {
+    if (auto *System = Cast<UMythicAbilitySystemComponent>(&Character)) {
         System->OnVitalRateChanged.AddUObject(this, &ThisClass::ScheduleRebuild);
     }
-    if (auto *Inventory = IInventoryProviderInterface::FindEquipment(InASC->GetOwnerActor())) {
+    if (auto *Inventory = IInventoryProviderInterface::FindEquipment(Character.GetOwnerActor())) {
         EquipmentInventory = Inventory;
         Inventory->OnEquipmentChanged.AddUObject(this, &ThisClass::ScheduleRebuild);
     }
-    UMythicAffixApplicationComponent *Application = nullptr;
-    if (AActor *Owner = InASC->GetOwnerActor()) {
-        Application = Owner->FindComponentByClass<UMythicAffixApplicationComponent>();
-    }
-    if (!Application) {
-        if (AActor *Avatar = InASC->GetAvatarActor()) {
-            Application = Avatar->FindComponentByClass<UMythicAffixApplicationComponent>();
-        }
-    }
-    if (!Application) {
-        return;
-    }
-    AffixApplication = Application;
-    PermanentStatLayerChangedHandle = Application->OnPermanentStatLayerChanged().AddUObject(
-        this, &ThisClass::HandlePermanentStatLayerChanged);
-}
-
-void UMythicStatSheetViewModel::HandlePermanentStatLayerChanged() {
-    ScheduleRebuild();
 }
 
 void UMythicStatSheetViewModel::HandleSemanticDataChanged(
@@ -225,7 +177,7 @@ TArray<FMythicStatContributionLine> UMythicStatSheetViewModel::GetContributionsF
         return Out;
     }
 
-    const float StatValue = AbilitySystem->GetNumericAttribute(Stat);
+    const float StatValue = UMythicStatComponent::Read(AbilitySystem, Stat);
     for (const FMythicStatContribution& Row : Settings->StatContributions.Contributions) {
         if (Row.SourceStat != Stat || !FMythicStatContributionRules::IsRowLive(Row)) {
             continue;
@@ -259,7 +211,7 @@ void UMythicStatSheetViewModel::Rebuild() {
         return;
     }
 
-    const auto *Application = AffixApplication.Get();
+    const auto *Stats = UMythicStatComponent::Find(AbilitySystem);
     const auto ReadValues = [&](const UMythicStatDefinition &Stat, float &Base, float &Equipment, float &Current) {
         if (Stat.IsResourceBalance()) {
             const auto *Capacity = StatRegistry->FindStat(Stat.PairedStat.GetPrimaryAssetId());
@@ -283,10 +235,11 @@ void UMythicStatSheetViewModel::Rebuild() {
             } else return false;
             return true;
         }
-        if (!AbilitySystem->HasAttributeSetForAttribute(Stat.Attribute)) return false;
-        Base = Equipment = AbilitySystem->GetNumericAttributeBase(Stat.Attribute);
-        if (Application) Application->GetPermanentStatLayerValues(Stat.Attribute, Base, Equipment);
-        Current = AbilitySystem->GetNumericAttribute(Stat.Attribute);
+        const auto *Found = Stats ? Stats->Find(Stat.Attribute) : nullptr;
+        if (!Found) return false;
+        Base = Found->BeforeGear;
+        Equipment = Found->WithGear;
+        Current = Found->Value;
         return true;
     };
     TArray<const UMythicStatCategoryDefinition*> Categories;

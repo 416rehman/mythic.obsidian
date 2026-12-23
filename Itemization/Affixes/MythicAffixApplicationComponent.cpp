@@ -26,20 +26,12 @@
 #include "Itemization/InventoryProviderInterface.h"
 #include "MassAbilitySelection.h"
 #include "Mythic/Mythic.h"
-#include "Net/UnrealNetwork.h"
 #include "Stats/MythicStatDefinition.h"
 
 #include <limits>
 
 UMythicAffixApplicationComponent::UMythicAffixApplicationComponent() {
     PrimaryComponentTick.bCanEverTick = false;
-    SetIsReplicatedByDefault(true);
-}
-
-void UMythicAffixApplicationComponent::GetLifetimeReplicatedProps(
-    TArray<FLifetimeProperty> &OutLifetimeProps) const {
-    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-    DOREPLIFETIME_CONDITION(ThisClass, PermanentStatLayer, COND_OwnerOnly);
 }
 
 void UMythicAffixApplicationComponent::BeginPlay() {
@@ -93,7 +85,6 @@ void UMythicAffixApplicationComponent::AttachTo(UMythicAbilitySystemComponent &N
     if (AbilitySystemComponent) Detach();
     AbilitySystemComponent = &Next;
     Next.SetWornGear(Equipped);
-    PublishPermanentStatLayer();
 }
 
 void UMythicAffixApplicationComponent::Detach() {
@@ -1020,22 +1011,7 @@ bool UMythicAffixApplicationComponent::TransitionLedgerTransactional(
     Ledger = MoveTemp(DesiredLedger);
     ClearApplicationQuarantine();
     RebuildIndexes();
-    PublishPermanentStatLayer();
     return true;
-}
-
-bool UMythicAffixApplicationComponent::GetPermanentStatLayerValues(
-    const FGameplayAttribute Attribute,
-    float &OutNonEquipmentBaseValue,
-    float &OutEquipmentBaseValue) const {
-    for (const FMythicReplicatedPermanentStatLayer &Entry : PermanentStatLayer) {
-        if (Entry.Attribute == Attribute) {
-            OutNonEquipmentBaseValue = Entry.NonEquipmentBaseValue;
-            OutEquipmentBaseValue = Entry.EquipmentBaseValue;
-            return true;
-        }
-    }
-    return false;
 }
 
 bool UMythicAffixApplicationComponent::SetPermanentStatSourceTransactional(
@@ -1107,27 +1083,7 @@ bool UMythicAffixApplicationComponent::ReplacePermanentStatSourceSetTransactiona
     }
 
     PermanentStatSources = MoveTemp(StagedSources);
-    PublishPermanentStatLayer();
     return true;
-}
-
-void UMythicAffixApplicationComponent::PublishPermanentStatLayer() {
-    TArray<FMythicReplicatedPermanentStatLayer> NewLayer;
-    if (const auto *Stats = AbilitySystemComponent ? AbilitySystemComponent->GetStatRecord() : nullptr) {
-        Stats->VisitPermanent([&](const FGameplayAttribute &Attribute, const FMythicCombatStats::FBase &Base) {
-            NewLayer.Add({Attribute, Base.BeforeGear, Base.WithGear});
-        });
-    }
-    if (PermanentStatLayer == NewLayer) return;
-    PermanentStatLayer = MoveTemp(NewLayer);
-    PermanentStatLayerChanged.Broadcast();
-    if (AActor *Owner = GetOwner()) {
-        Owner->ForceNetUpdate();
-    }
-}
-
-void UMythicAffixApplicationComponent::OnRep_PermanentStatLayer() {
-    PermanentStatLayerChanged.Broadcast();
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -1162,7 +1118,6 @@ void UMythicAffixApplicationComponent::QuarantineApplicationAfterSemanticReconci
     if (AbilitySystemComponent) ClearPermanentStats();
     QuarantineApplication();
     RebuildIndexes();
-    PublishPermanentStatLayer();
     UE_LOG(Myth, Error,
            TEXT("Affix application on %s quarantined %d source item(s) because semantic revision %llu could not reconcile"),
            *GetNameSafe(GetOwner()), FatalQuarantinedSourceItemGuids.Num(), SemanticRevision);

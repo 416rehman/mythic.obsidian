@@ -11,157 +11,256 @@ class MYTHIC_API UMythicAttributeSet_Offense : public UMythicAttributeSet {
     GENERATED_BODY()
 
 protected:
-    // Increased by items and leveling up - affects damage dealt
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_Power)
+    /**
+     * The main damage stat, in whole points. The stat contributions in the combat settings set how much each point
+     * adds to hits and to damage over time.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData Power;
 
-    // Minimum Damage per Hit
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_DamagePerHit)
+    /**
+     * Damage each hit starts from, in points, before skill, weapon and critical bonuses. Raise it to strengthen attacks
+     * and every skill that uses weapon damage.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData DamagePerHit;
 
-    // Attack Speed
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_AttackSpeed)
+    /**
+     * Speed added to the normal attack rate, as a fraction: 0 is normal, 0.2 swings 20% faster. The whole swing speeds
+     * up, so hits land sooner. The combat settings hold the slowest and fastest rate.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData AttackSpeed;
 
-    // Critical hit chance increases the chance of dealing critical hits
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_CriticalHitChance)
+    /**
+     * Chance that a hit is critical, from 0 (never) to 1 (always). Raise it for more critical hits. Skills, weapons
+     * and critical hit talents all read it.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData CriticalHitChance;
 
-    // Critical hit damage increases the damage dealt by critical hits
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_CriticalHitDamage)
+    /**
+     * Extra damage a critical hit deals, as a fraction: 0.5 adds 50%, 0 adds nothing. It only matters when Critical
+     * Hit Chance succeeds.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData CriticalHitDamage;
 
-    // Increases the chance of applying burn status effect
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_ApplyBurnOnHitChance)
+    /**
+     * Chance that a hit adds burn buildup, from 0 (never) to 1 (every hit). Raise it so burn lands after fewer hits.
+     * The target's resistance still applies.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData ApplyBurnOnHitChance;
 
-    // Increases the chance of applying bleed status effect
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_ApplyBleedOnHitChance)
+    /**
+     * Chance that a hit adds bleed buildup, from 0 (never) to 1 (every hit). Raise it so bleed lands after fewer hits.
+     * The target's resistance still applies.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData ApplyBleedOnHitChance;
 
-    // Increases the chance of applying poison status effect
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_ApplyPoisonOnHitChance)
+    /**
+     * Chance that a hit adds poison buildup, from 0 (never) to 1 (every hit). Raise it so poison lands after fewer
+     * hits. The target's resistance still applies.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData ApplyPoisonOnHitChance;
 
-    // Increases the chance of applying slow status effect
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_ApplySlowOnHitChance)
+    /**
+     * Chance that a hit adds slow buildup, from 0 (never) to 1 (every hit). Raise it so slow lands after fewer hits.
+     * The target's resistance still applies.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData ApplySlowOnHitChance;
 
-    // Increases the chance of applying freeze status effect
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_ApplyFreezeOnHitChance)
+    /**
+     * Chance that a hit adds freeze buildup, from 0 (never) to 1 (every hit). Raise it so freeze lands after fewer
+     * hits. The target's resistance still applies.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData ApplyFreezeOnHitChance;
 
-    // Increases the chance of applying stun status effect
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_ApplyStunOnHitChance)
+    /**
+     * Chance that a hit adds stun buildup, from 0 (never) to 1 (every hit). Raise it so stun lands after fewer hits.
+     * The target's resistance still applies.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData ApplyStunOnHitChance;
 
-    // Increases the chance of applying WEAKEN status effect
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_ApplyWeakenOnHitChance)
+    /**
+     * Chance that a hit adds weaken buildup, from 0 (never) to 1 (every hit). Raise it so weaken lands after fewer
+     * hits. The target's resistance still applies.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData ApplyWeakenOnHitChance;
 
-    // Increases the chance of applying TERRIFY status effect
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_ApplyTerrifyOnHitChance)
+    /**
+     * Chance that a hit adds terrify buildup, from 0 (never) to 1 (every hit). Raise it so terrify lands after fewer
+     * hits. The target's resistance still applies.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData ApplyTerrifyOnHitChance;
 
-    // Strengthens applied control statuses (slow, weaken, terrify) - the applier stat their rolled magnitude scales by
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_ControlPotency)
+    /**
+     * Strengthens the slow, weaken and terrify this character applies, as a fraction: 0.2 makes them 20% stronger, 0
+     * leaves them as the status asset sets them.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData ControlPotency;
 
-    // Increase damage from skills - If a skill was used to deal damage, this attribute increases the damage dealt
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_BonusSkillDamage)
+    /**
+     * Extra damage from skills, as a fraction: 0.25 adds 25%. Basic attacks ignore it. High totals give less and less,
+     * as set in the combat settings.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData BonusSkillDamage;
 
     /**
      * Fraction of a target's buildup threshold this attacker removes, so statuses land sooner. The matching axis
      * to a defender's resistance, which had no attacking counterpart.
      */
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_StatusThresholdReduction)
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData StatusThresholdReduction;
 
-    // Increase damage from swords - If a sword was used to deal damage, this attribute increases the damage dealt
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_BonusSwordDamage)
+    /**
+     * Extra damage when the hit comes from a sword, as a fraction: 0.25 adds 25%. High totals give less and less, as
+     * set in the combat settings.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData BonusSwordDamage;
 
-    // Increase damage from axes - If an axe was used to deal damage, this attribute increases the damage dealt
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_BonusAxeDamage)
+    /**
+     * Extra damage when the hit comes from an axe, as a fraction: 0.25 adds 25%. High totals give less and less, as
+     * set in the combat settings.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData BonusAxeDamage;
 
-    // Increase damage from daggers - If a dagger was used to deal damage, this attribute increases the damage dealt
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_BonusDaggerDamage)
+    /**
+     * Extra damage when the hit comes from a dagger, as a fraction: 0.25 adds 25%. High totals give less and less, as
+     * set in the combat settings.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData BonusDaggerDamage;
 
-    // Increase damage from Sickles - If a sickle was used to deal damage, this attribute increases the damage dealt
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_BonusSickleDamage)
+    /**
+     * Extra damage when the hit comes from a sickle, as a fraction: 0.25 adds 25%. High totals give less and less, as
+     * set in the combat settings.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData BonusSickleDamage;
 
-    // Increase damage from spears
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_BonusSpearDamage)
+    /**
+     * Extra damage when the hit comes from a spear, as a fraction: 0.25 adds 25%. High totals give less and less, as
+     * set in the combat settings.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData BonusSpearDamage;
 
-    // Increase damage from hammers
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_BonusHammerDamage)
+    /**
+     * Extra damage when the hit comes from a hammer, as a fraction: 0.25 adds 25%. High totals give less and less, as
+     * set in the combat settings.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData BonusHammerDamage;
 
-    // Increase damage to enemies under status effects
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_IncreasedDamageToEnemiesUnderStatusEffects)
+    /**
+     * Extra damage to a target that has a status effect, as a fraction: 0.25 adds 25%. Raise it to reward applying a
+     * status before the big hit.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData IncreasedDamageToEnemiesUnderStatusEffects;
 
-    // increase damage to all superior enemies (Elites, Champions, Bosses)
-    // - Minions: Lots of them, low health, low damage - i.e goblins, zombies - default pack size 5-10. Used for player to feel powerful
-    // - Elites: Lead the minions, adding complexity and requiring players to prioritize targets - each elite will have a pack of minions. Used to break up flat difficulty curve
-    // - Champions: Stronger than elites, used to provide a challenge to the player - each champion will have 1-3 elites (elites will have their own pack of minions). Used for pacing.
-    // - Bosses: The strongest enemies in the game, requiring the player to use all their skills to defeat them - Solo 1v1 encounters. I.e a mercenary sent to kill the player
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_BonusDamageToSuperiorEnemies)
+    /** Extra damage to elites, champions and bosses, as a fraction: 0.25 adds 25%. Common enemies ignore it. */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData BonusDamageToSuperiorEnemies;
 
-    // outgoing damage multiplier
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_OutgoingDamageMultiplier)
+    /** Multiplies all damage this character deals: 1 is normal, 0.8 is 20% less. Hunger and similar penalties lower it. */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData OutgoingDamageMultiplier;
 
-    // Scales how much status buildup each landed proc applies. 1.0 is normal; 2.0 reaches the threshold in half
-    // the hits. This is what a status build stacks to make its status land sooner.
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_StatusBuildupMultiplier)
+    /**
+     * Multiplies the buildup each hit adds toward a status: 1 is normal, 2 reaches the status in half the hits. This
+     * is what a status build stacks.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData StatusBuildupMultiplier;
 
-    /**
-     * Per-status scaling of what a status does once it lands, as opposed to how fast it lands. 1.0 is the authored
-     * band untouched; gear adds fractions on top, so 1.35 reads as +35% on the sheet.
-     *
-     * These are per status rather than one global stat because a poison build and a fire build should not be the
-     * same build. Only the three damage-over-time statuses carry a damage band, so only they get a damage stat -
-     * a FreezeDamageMultiplier would be a stat with nothing to multiply.
-     */
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_BurnBonusDamage)
+    // One stat per status, so a poison build and a fire build differ. Only burn, bleed and poison deal damage.
+
+    /** Extra damage from the burn this character applies, as a fraction: 0.35 adds 35%, 0 leaves the status asset's damage alone. */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData BurnBonusDamage;
 
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_BleedBonusDamage)
+    /**
+     * Extra damage from the bleed this character applies, as a fraction: 0.35 adds 35%, 0 leaves the status asset's
+     * damage alone.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData BleedBonusDamage;
 
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_PoisonBonusDamage)
+    /**
+     * Extra damage from the poison this character applies, as a fraction: 0.35 adds 35%, 0 leaves the status asset's
+     * damage alone.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData PoisonBonusDamage;
 
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_BurnDurationMultiplier)
+    /**
+     * Multiplies how long the burn this character applies lasts: 1 is the time set in the status asset, 1.5 is 50%
+     * longer. High totals give less and less.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData BurnDurationMultiplier;
 
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_BleedDurationMultiplier)
+    /**
+     * Multiplies how long the bleed this character applies lasts: 1 is the time set in the status asset, 1.5 is 50%
+     * longer. High totals give less and less.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData BleedDurationMultiplier;
 
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_PoisonDurationMultiplier)
+    /**
+     * Multiplies how long the poison this character applies lasts: 1 is the time set in the status asset, 1.5 is 50%
+     * longer. High totals give less and less.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData PoisonDurationMultiplier;
 
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_SlowDurationMultiplier)
+    /**
+     * Multiplies how long the slow this character applies lasts: 1 is the time set in the status asset, 1.5 is 50%
+     * longer. High totals give less and less.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData SlowDurationMultiplier;
 
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_FreezeDurationMultiplier)
+    /**
+     * Multiplies how long the freeze this character applies lasts: 1 is the time set in the status asset, 1.5 is 50%
+     * longer. High totals give less and less.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData FreezeDurationMultiplier;
 
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_StunDurationMultiplier)
+    /**
+     * Multiplies how long the stun this character applies lasts: 1 is the time set in the status asset, 1.5 is 50%
+     * longer. High totals give less and less.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData StunDurationMultiplier;
 
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_WeakenDurationMultiplier)
+    /**
+     * Multiplies how long the weaken this character applies lasts: 1 is the time set in the status asset, 1.5 is 50%
+     * longer. High totals give less and less.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData WeakenDurationMultiplier;
 
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_TerrifyDurationMultiplier)
+    /**
+     * Multiplies how long the terrify this character applies lasts: 1 is the time set in the status asset, 1.5 is 50%
+     * longer. High totals give less and less.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData TerrifyDurationMultiplier;
 
     /**
@@ -176,18 +275,23 @@ protected:
      * GAS.Ability.Type.Skill inside the damage execution, so a second one would double-dip.
      */
 
-    // Centimetres added to a skill's authored shape radius.
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_SkillRadiusBonus)
+    /**
+     * Centimetres added to the radius of this character's skills: 50 turns a 400 cm skill into 450 cm. It also widens
+     * rune effects that have a radius.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData SkillRadiusBonus;
 
-    // Extra targets a skill's shape query may take beyond its authored MaxTargets.
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_SkillTargetCountBonus)
+    /**
+     * Extra targets each skill can hit on top of the number set in the skill. It changes nothing on a skill with no
+     * target limit.
+     */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData SkillTargetCountBonus;
 
-    // Seconds added to a skill's authored duration.
-    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_SkillDurationBonus)
+    /** Seconds added to how long this character's skills last. */
+    UPROPERTY(Category = "Offense", EditAnywhere, BlueprintReadWrite)
     FGameplayAttributeData SkillDurationBonus;
-
 
 public:
     UMythicAttributeSet_Offense();
@@ -241,103 +345,4 @@ public:
 
     // True for the per-status scaling stats, which share one clamp: never negative, or gear would cure on hit.
     static bool IsStatusScalingAttribute(const FGameplayAttribute &Attribute);
-
-    UFUNCTION()
-    virtual void OnRep_Power(const FGameplayAttributeData &OldPower);
-    UFUNCTION()
-    virtual void OnRep_DamagePerHit(const FGameplayAttributeData &OldDamagePerHit);
-    UFUNCTION()
-    virtual void OnRep_AttackSpeed(const FGameplayAttributeData &OldAttackSpeed);
-    UFUNCTION()
-    virtual void OnRep_CriticalHitChance(const FGameplayAttributeData &OldCriticalHitChance);
-    UFUNCTION()
-    virtual void OnRep_CriticalHitDamage(const FGameplayAttributeData &OldCriticalHitDamage);
-    UFUNCTION()
-    virtual void OnRep_ApplyBurnOnHitChance(const FGameplayAttributeData &OldApplyBurnOnHitChance);
-    UFUNCTION()
-    virtual void OnRep_ApplyBleedOnHitChance(const FGameplayAttributeData &OldApplyBleedOnHitChance);
-    UFUNCTION()
-    virtual void OnRep_ApplyPoisonOnHitChance(const FGameplayAttributeData &OldApplyPoisonOnHitChance);
-    UFUNCTION()
-    virtual void OnRep_ApplySlowOnHitChance(const FGameplayAttributeData &OldApplySlowOnHitChance);
-    UFUNCTION()
-    virtual void OnRep_ApplyFreezeOnHitChance(const FGameplayAttributeData &OldApplyFreezeOnHitChance);
-    UFUNCTION()
-    virtual void OnRep_ApplyStunOnHitChance(const FGameplayAttributeData &OldApplyStunOnHitChance);
-    UFUNCTION()
-    virtual void OnRep_ApplyWeakenOnHitChance(const FGameplayAttributeData &OldApplyWeakenOnHitChance);
-    UFUNCTION()
-    virtual void OnRep_ApplyTerrifyOnHitChance(const FGameplayAttributeData &OldApplyTerrifyOnHitChance);
-    UFUNCTION()
-    virtual void OnRep_ControlPotency(const FGameplayAttributeData &OldControlPotency);
-    UFUNCTION()
-    virtual void OnRep_BonusSkillDamage(const FGameplayAttributeData &OldBonusSkillDamage);
-
-    UFUNCTION()
-    virtual void OnRep_StatusThresholdReduction(const FGameplayAttributeData &OldStatusThresholdReduction);
-    UFUNCTION()
-    virtual void OnRep_BonusSwordDamage(const FGameplayAttributeData &OldBonusSwordDamage);
-    UFUNCTION()
-    virtual void OnRep_BonusAxeDamage(const FGameplayAttributeData &OldBonusAxeDamage);
-    UFUNCTION()
-    virtual void OnRep_BonusDaggerDamage(const FGameplayAttributeData &OldBonusDaggerDamage);
-    UFUNCTION()
-    virtual void OnRep_BonusSickleDamage(const FGameplayAttributeData &OldBonusSickleDamage);
-    UFUNCTION()
-    virtual void OnRep_BonusSpearDamage(const FGameplayAttributeData &OldBonusSpearDamage);
-    UFUNCTION()
-    virtual void OnRep_BonusHammerDamage(const FGameplayAttributeData &OldBonusHammerDamage);
-    UFUNCTION()
-    virtual void OnRep_IncreasedDamageToEnemiesUnderStatusEffects(const FGameplayAttributeData &OldIncreasedDamageToEnemiesUnderStatusEffects);
-    UFUNCTION()
-    virtual void OnRep_BonusDamageToSuperiorEnemies(const FGameplayAttributeData &OldBonusDamageToSuperiorEnemies);
-    UFUNCTION()
-    virtual void OnRep_OutgoingDamageMultiplier(const FGameplayAttributeData &OldOutgoingDamageMultiplier);
-
-    UFUNCTION()
-    virtual void OnRep_StatusBuildupMultiplier(const FGameplayAttributeData &OldStatusBuildupMultiplier);
-
-    UFUNCTION()
-    virtual void OnRep_BurnBonusDamage(const FGameplayAttributeData &OldBurnBonusDamage);
-
-    UFUNCTION()
-    virtual void OnRep_BleedBonusDamage(const FGameplayAttributeData &OldBleedBonusDamage);
-
-    UFUNCTION()
-    virtual void OnRep_PoisonBonusDamage(const FGameplayAttributeData &OldPoisonBonusDamage);
-
-    UFUNCTION()
-    virtual void OnRep_BurnDurationMultiplier(const FGameplayAttributeData &OldBurnDurationMultiplier);
-
-    UFUNCTION()
-    virtual void OnRep_BleedDurationMultiplier(const FGameplayAttributeData &OldBleedDurationMultiplier);
-
-    UFUNCTION()
-    virtual void OnRep_PoisonDurationMultiplier(const FGameplayAttributeData &OldPoisonDurationMultiplier);
-
-    UFUNCTION()
-    virtual void OnRep_SlowDurationMultiplier(const FGameplayAttributeData &OldSlowDurationMultiplier);
-
-    UFUNCTION()
-    virtual void OnRep_FreezeDurationMultiplier(const FGameplayAttributeData &OldFreezeDurationMultiplier);
-
-    UFUNCTION()
-    virtual void OnRep_StunDurationMultiplier(const FGameplayAttributeData &OldStunDurationMultiplier);
-
-    UFUNCTION()
-    virtual void OnRep_WeakenDurationMultiplier(const FGameplayAttributeData &OldWeakenDurationMultiplier);
-
-    UFUNCTION()
-    virtual void OnRep_TerrifyDurationMultiplier(const FGameplayAttributeData &OldTerrifyDurationMultiplier);
-
-    UFUNCTION()
-    virtual void OnRep_SkillRadiusBonus(const FGameplayAttributeData &OldSkillRadiusBonus);
-
-    UFUNCTION()
-    virtual void OnRep_SkillTargetCountBonus(const FGameplayAttributeData &OldSkillTargetCountBonus);
-
-    UFUNCTION()
-    virtual void OnRep_SkillDurationBonus(const FGameplayAttributeData &OldSkillDurationBonus);
-
-    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 };

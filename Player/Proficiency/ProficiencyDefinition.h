@@ -26,7 +26,10 @@ struct FAttributeGoal {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attribute Goal")
     FMythicStatDefinitionHandle TargetStat;
 
-    /** Total authored operand distributed across generated rewards by the end of this proficiency track. */
+    /**
+     * Total this track adds to the stat by its last level, shared evenly between its rewards. Use the stat's own unit: points
+     * for Armor or Max Health, a fraction for a chance or percentage. 0.5 on Critical Hit Chance adds 50%.
+     */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attribute Goal")
     float Goal = 0.0f;
 

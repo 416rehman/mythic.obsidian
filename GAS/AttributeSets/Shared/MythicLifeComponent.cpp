@@ -50,6 +50,7 @@
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicStatComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
@@ -63,9 +64,9 @@ struct FStaminaPayment {
 };
 
 bool QuoteStamina(const UMythicLifeComponent &Life, const UAbilitySystemComponent *System, float Cost, FStaminaPayment &Payment) {
-    const auto *Utility = System ? System->GetSet<UMythicAttributeSet_Utility>() : nullptr;
-    if (!Utility) return false;
-    const float Price = FMythicLifeRules::EffectiveStaminaCost(Cost, Utility->GetStaminaCostReduction());
+    if (!System || !System->GetSet<UMythicAttributeSet_Utility>()) return false;
+    const float Reduction = UMythicStatComponent::Read(System, UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute());
+    const float Price = FMythicLifeRules::EffectiveStaminaCost(Cost, Reduction);
     const float Before = Life.GetCurrentStamina();
     Payment.After = Before;
     if (Price == MAX_flt || !FMassAbilityCost::TrySpend(Price, Payment.After)) return false;
@@ -184,13 +185,15 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
     }
     BindMovementTags(true);
 
-    AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(
-        UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute()).AddUObject(
-        this, &ThisClass::HandleMovementAttributeChanged);
+    if (auto *Stats = UMythicStatComponent::Find(AbilitySystemComponent)) {
+        Stats->OnStatChanged.AddUObject(this, &ThisClass::HandleStatChanged);
+    } else {
+        AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(
+            UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute()).AddWeakLambda(
+            this, [this](const FOnAttributeChangeData &) { ReevaluateCrowdControl(); });
+    }
 
     StartMovementSampling();
-
-    const auto &MaxHealthAttr = UMythicAttributeSet_Life::GetMaxHealthAttribute();
 
     if (Owner->HasAuthority()) {
         LifeSet->ResetForRespawn();
@@ -208,8 +211,6 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
         SyncLifeState();
     }
 
-    AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(MaxHealthAttr).AddUObject(this, &ThisClass::TriggerMaxHealthChange);
-
     if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) {
         if (Owner->HasAuthority()) ASC->StartVitalRates(*this);
         else OnRep_OwnerVitals();
@@ -219,7 +220,6 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
         OnRep_TimedTags();
         OnRep_Meters();
     }
-    OnMaxHealthChanged.Broadcast(LifeSet->GetMaxHealth(), 0.f, {});
     RefreshHealthBands();
 
     ReevaluateCrowdControl();
@@ -263,9 +263,9 @@ void UMythicLifeComponent::UninitializeFromAbilitySystem() {
                 Defense && Defense->BoundLife.Get() == this) Defense->BoundLife.Reset();
         if (auto *Set = const_cast<UMythicAttributeSet_Survival *>(AbilitySystemComponent->GetSet<UMythicAttributeSet_Survival>());
             Set && Set->Body.Get() == this) Set->Body.Reset();
+        if (auto *Stats = UMythicStatComponent::Find(AbilitySystemComponent)) Stats->OnStatChanged.RemoveAll(this);
         AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(
             UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute()).RemoveAll(this);
-        AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetMaxHealthAttribute()).RemoveAll(this);
     }
 
     LifeSet = nullptr;
@@ -936,7 +936,7 @@ void UMythicLifeComponent::CaptureLethalKillContext(const FMythicDamageInput *In
 }
 
 void UMythicLifeComponent::BindMovementTags(bool bBind) {
-    const FGameplayTag Tags[] = {GAS_DEBUFF_STUNNED, GAS_DEBUFF_FROZEN, GAS_DEBUFF_SLOWED,
+    const FGameplayTag Tags[] = {GAS_STATE_DEAD, GAS_STATE_DOWNED, GAS_DEBUFF_STUNNED, GAS_DEBUFF_FROZEN, GAS_DEBUFF_SLOWED,
         GAS_BUFF_HASTE, GAS_STATE_SPRINTING, GAS_STATE_EXHAUSTED};
     for (const auto Tag : Tags) {
         const auto Change = Tag == GAS_DEBUFF_SLOWED ? EGameplayTagEventType::AnyCountChange : EGameplayTagEventType::NewOrRemoved;
@@ -963,8 +963,8 @@ void UMythicLifeComponent::HandleCrowdControlTagChanged(const FGameplayTag Tag, 
     ReevaluateCrowdControl();
 }
 
-void UMythicLifeComponent::HandleMovementAttributeChanged(const FOnAttributeChangeData &ChangeData) {
-    ReevaluateCrowdControl();
+void UMythicLifeComponent::HandleStatChanged(const FGameplayAttribute &Stat, float Before, float After) {
+    if (Stat == UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute()) ReevaluateCrowdControl();
 }
 
 float UMythicLifeComponent::MovementScale(float Multiplier, float Slow, bool bHasted, bool bSprinting) const {
@@ -995,11 +995,8 @@ void UMythicLifeComponent::ReevaluateCrowdControl() {
     const bool bSprinting = SprintTag.IsValid() && AbilitySystemComponent->HasMatchingGameplayTag(SprintTag)
         && !AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_EXHAUSTED);
 
-    float SpeedMultiplier = 1.0f;
-    if (const UMythicAttributeSet_Utility *SpeedUtil = AbilitySystemComponent->GetSet<UMythicAttributeSet_Utility>()) {
-        SpeedMultiplier = SpeedUtil->GetMovementSpeedMultiplier();
-    }
-
+    const float SpeedMultiplier = UMythicStatComponent::Read(AbilitySystemComponent,
+        UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute(), 1.f);
     const float Scale = MovementScale(SpeedMultiplier, Slow, bHasted, bSprinting);
     if (Move) Move->MaxWalkSpeed = BaseWalkSpeed * Scale;
     FMythicLifeRules::ApplyMovementScale(GetWorld(), BoundMassEntity, BoundEntityId, Scale);
@@ -1068,7 +1065,7 @@ float UMythicLifeComponent::GetHealth() const {
 }
 
 float UMythicLifeComponent::GetMaxHealth() const {
-    if (!LifeSet || (HealthSample.Maximum > 0.f && !GetOwner()->HasAuthority())) return HealthSample.Maximum;
+    if (!LifeSet || !GetOwner()->HasAuthority()) return HealthSample.Maximum;
     return LifeSet->GetMaxHealth();
 }
 
@@ -1365,17 +1362,17 @@ bool UMythicLifeComponent::CanSpendStamina(float Cost) const {
 }
 
 double UMythicLifeComponent::SecondsUntilStaminaCostChanges(float Cost) const {
-    const auto *Utility = AbilitySystemComponent ? AbilitySystemComponent->GetSet<UMythicAttributeSet_Utility>() : nullptr;
-    if (!Utility) return 0.;
-    const float Required = FMythicLifeRules::EffectiveStaminaCost(Cost, Utility->GetStaminaCostReduction());
+    if (!AbilitySystemComponent || !AbilitySystemComponent->GetSet<UMythicAttributeSet_Utility>()) return 0.;
+    const float Reduction = UMythicStatComponent::Read(AbilitySystemComponent,
+        UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute());
+    const float Required = FMythicLifeRules::EffectiveStaminaCost(Cost, Reduction);
     return GetStaminaSample().SecondsUntilAffordabilityChanges(UMythicClockSubsystem::Now(*GetWorld()), Required);
 }
 
 float UMythicLifeComponent::EffectiveCooldownReduction(const UAbilitySystemComponent *System) {
-    const auto *Utility = System ? System->GetSet<UMythicAttributeSet_Utility>() : nullptr;
-    if (!Utility) return 0.f;
-    const float Ceiling = FMath::Clamp(Utility->GetMaxCooldownReduction(), 0.f, 1.f);
-    return FMath::Clamp(Utility->GetCooldownReduction(), 0.f, Ceiling);
+    const float Limit = UMythicStatComponent::Read(System, UMythicAttributeSet_Utility::GetMaxCooldownReductionAttribute());
+    const float Reduction = UMythicStatComponent::Read(System, UMythicAttributeSet_Utility::GetCooldownReductionAttribute());
+    return FMath::Clamp(Reduction, 0.f, FMath::Clamp(Limit, 0.f, 1.f));
 }
 
 bool UMythicLifeComponent::TrySpendStamina(float Cost) {

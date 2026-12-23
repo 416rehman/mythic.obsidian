@@ -96,6 +96,7 @@
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicCombatSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -1389,8 +1390,10 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
             Slowed.Handle.IsValid() && Slowed.Spec.Data->GetStackCount() == 2 && OneSlow < Speed && BothSlow < OneSlow)
         || !Store->RemoveStatus(*ASC, Slowed.Handle) || !CheckSpeed()
         || !Test.TestEqual(TEXT("Cleansing one attacker preserves the first Slow"), Movement->MaxWalkSpeed, OneSlow)) return false;
+    UMythicLifeComponent::SetReplicatedStateTag(ASC, GAS_STATE_DOWNED, true);
     Statuses->RemoveGrantedStatuses(*ASC, Slow->GrantedStateTag);
-    if (!CheckSpeed() || !Test.TestEqual(TEXT("Normal movement resumes"), Movement->MaxWalkSpeed, Speed)) return false;
+    UMythicLifeComponent::SetReplicatedStateTag(ASC, GAS_STATE_DOWNED, false);
+    if (!CheckSpeed() || !Test.TestEqual(TEXT("A Slow that ends while the player is down does not outlast it"), Movement->MaxWalkSpeed, Speed)) return false;
 
     if (!ApplyStatus(*Weaken, Bandit.Id, 5)) return false;
     const auto OneWeak = ReadStatus(*Weaken, Bandit.Id);
@@ -2736,12 +2739,11 @@ bool FMythicPlayerEffectStatsTest::RunTest(const FString &) {
     TestEqual(TEXT("new gear stacks with the penalty"), Read(Power), Before[0] + 1.f + Drain, UE_KINDA_SMALL_NUMBER);
     ASC->SetNumericAttributeBase(Power, Before[0]);
 
-    // The number a client shows is the server's. The client holds no effect to work it out from.
+    // A client holds no effect to work the number out from, so its screens read the one the server sent.
     const float Sick = Read(Power);
+    TestEqual(TEXT("the player is sent the number with the penalty"), UMythicStatComponent::Read(ASC, Power), Sick);
     Fixture.Player->SetRole(ROLE_AutonomousProxy);
     ASC->CacheIsNetSimulated();
-    ASC->SetNumericAttributeBase(Power, Before[0]);
-    TestEqual(TEXT("a client keeps the server's number"), Read(Power), Sick);
     TestTrue(TEXT("a client's breakdown shows that number"), ASC->ReadAttribute(Power, Breakdown) && Breakdown.Stored == Sick);
     Fixture.Player->SetRole(ROLE_Authority);
     ASC->CacheIsNetSimulated();
@@ -2820,7 +2822,8 @@ bool FMythicKeptEffectsTest::RunTest(const FString &) {
     constexpr float Seconds = 30.f;
     if (!TestTrue(TEXT("a timed bonus is held on Mass"), Rune->SetRuneBonus(Ember, 0.f, Seconds) && CountHeldEffects(*ASC, Ember) == 1)) return false;
     auto *Display = Fixture.Pawn->GetEntityPresentationComponent_Implementation();
-    const auto *Badge = Fixture.Game->GetSubsystem<UMythicStatusRegistry>()->GetAllStatuses().FindByPredicate([&](const auto *Status) {
+    const auto Statuses = Fixture.Game->GetSubsystem<UMythicStatusRegistry>()->GetAllStatuses();
+    const auto *Badge = Statuses.FindByPredicate([&](const auto *Status) {
         return Status && Status->GrantedStateTag.IsValid() && Ember.GetDefaultObject()->GetGrantedTags().HasTag(Status->GrantedStateTag);
     });
     if (!TestTrue(TEXT("the bonus has a status badge"), Display && Badge)) return false;

@@ -10,50 +10,50 @@ class MYTHIC_API UMythicAttributeSet_Utility : public UMythicAttributeSet {
 
 protected:
     /** Resolve scales with player level and is the primary stat MaxStamina derives from. */
-    UPROPERTY(BlueprintReadOnly, Category="Utility", ReplicatedUsing=OnRep_Resolve)
+    UPROPERTY(BlueprintReadOnly, Category="Utility")
     FGameplayAttributeData Resolve;
 
     /** Maximum stamina available to combat, traversal, and other stamina-consuming actions. */
-    UPROPERTY(BlueprintReadOnly, Category="Utility", ReplicatedUsing=OnRep_MaxStamina)
+    UPROPERTY(BlueprintReadOnly, Category="Utility")
     FGameplayAttributeData MaxStamina;
 
     /** Stamina restored per second while regeneration is permitted. */
-    UPROPERTY(BlueprintReadOnly, Category="Utility", ReplicatedUsing=OnRep_StaminaRegenRate)
+    UPROPERTY(BlueprintReadOnly, Category="Utility")
     FGameplayAttributeData StaminaRegenRate;
 
     /** Fractional stamina-cost reduction where 0.25 means twenty-five percent. */
-    UPROPERTY(BlueprintReadOnly, Category="Utility", ReplicatedUsing=OnRep_StaminaCostReduction)
+    UPROPERTY(BlueprintReadOnly, Category="Utility")
     FGameplayAttributeData StaminaCostReduction;
 
     /** Fractional cooldown reduction applied to eligible abilities. */
-    UPROPERTY(BlueprintReadOnly, Category="Utility", ReplicatedUsing=OnRep_CooldownReduction)
+    UPROPERTY(BlueprintReadOnly, Category="Utility")
     FGameplayAttributeData CooldownReduction;
 
     /** Runtime cap for CooldownReduction; defaults to 0.60. */
-    UPROPERTY(BlueprintReadOnly, Category="Utility", ReplicatedUsing=OnRep_MaxCooldownReduction)
+    UPROPERTY(BlueprintReadOnly, Category="Utility")
     FGameplayAttributeData MaxCooldownReduction;
 
     /** Fractional bonus applied to proficiency XP earned from eligible sources. */
-    UPROPERTY(BlueprintReadOnly, Category="Utility", ReplicatedUsing=OnRep_ProficiencyXPBonus)
+    UPROPERTY(BlueprintReadOnly, Category="Utility")
     FGameplayAttributeData ProficiencyXPBonus;
 
     /** Canonical movement scalar: 1.0 is authored speed and 2.0 is double speed. */
-    UPROPERTY(BlueprintReadOnly, Category = "Utility", ReplicatedUsing = OnRep_MovementSpeedMultiplier)
+    UPROPERTY(BlueprintReadOnly, Category = "Utility")
     FGameplayAttributeData MovementSpeedMultiplier;
 
     /** Multiplier used only for item-rarity reward selection; 1.0 is the authored baseline. */
-    UPROPERTY(BlueprintReadOnly, Category = "Utility", ReplicatedUsing = OnRep_ItemRarityFind)
+    UPROPERTY(BlueprintReadOnly, Category = "Utility")
     FGameplayAttributeData ItemRarityFind;
 
     /** Multiplier used only for item-quantity reward selection; 1.0 is the authored baseline. */
-    UPROPERTY(BlueprintReadOnly, Category = "Utility", ReplicatedUsing = OnRep_ItemQuantityFind)
+    UPROPERTY(BlueprintReadOnly, Category = "Utility")
     FGameplayAttributeData ItemQuantityFind;
 
     /**
      * Multiplies authoritative harvesting work after exact-tool validation; 1.0 is baseline.
      * This is a normal data-driven Utility stat and never selects a tool, node, reward, or proficiency.
      */
-    UPROPERTY(BlueprintReadOnly, Category = "Utility", ReplicatedUsing = OnRep_HarvestWorkMultiplier)
+    UPROPERTY(BlueprintReadOnly, Category = "Utility")
     FGameplayAttributeData HarvestWorkMultiplier;
 
     virtual TConstArrayView<FMythicBoundedAttributePair> GetBoundedAttributePairs() const override;
@@ -77,29 +77,4 @@ public:
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Utility, ItemRarityFind)
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Utility, ItemQuantityFind)
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Utility, HarvestWorkMultiplier)
-
-    UFUNCTION()
-    virtual void OnRep_Resolve(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_MaxStamina(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_StaminaRegenRate(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_StaminaCostReduction(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_CooldownReduction(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_MaxCooldownReduction(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_ProficiencyXPBonus(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_MovementSpeedMultiplier(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_ItemRarityFind(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_ItemQuantityFind(const FGameplayAttributeData &OldValue);
-    UFUNCTION()
-    virtual void OnRep_HarvestWorkMultiplier(const FGameplayAttributeData &OldValue);
-
-    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 };

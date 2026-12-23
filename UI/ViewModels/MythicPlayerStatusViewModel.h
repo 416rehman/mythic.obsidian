@@ -13,7 +13,6 @@
 class UAbilitySystemComponent;
 class UMythicStatusEffectDefinition;
 class UTexture2D;
-struct FOnAttributeChangeData;
 
 /** One row per registered condition keeps the display order stable while points rise and fall. */
 USTRUCT(BlueprintType)
@@ -175,7 +174,6 @@ public:
     virtual void BeginDestroy() override;
 
 private:
-    void HandleAttributeChanged(const FOnAttributeChangeData &Data);
     void HandleTagChanged(const FGameplayTag Tag, int32 NewCount);
 
     void BuildStatusBadges(UAbilitySystemComponent *InASC);

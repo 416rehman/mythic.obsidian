@@ -4,6 +4,7 @@
 #include "AbilitySystemGlobals.h"
 #include "GAS/Effects/MythicVitalEffect.h"
 #include "GAS/MythicEffectProjection.h"
+#include "GAS/MythicStatComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "UObject/UnrealType.h"
 
@@ -81,13 +82,11 @@ FText FMythicEffectModifierDisplayData::GetMagnitudeText(UAbilitySystemComponent
         return GetMagnitudeText();
     }
 
-    bool bFound = false;
-    float AttrValue = ASC->GetGameplayAttributeValue(BackingAttribute, bFound);
-    if (!bFound) {
+    if (!ASC->HasAttributeSetForAttribute(BackingAttribute)) {
         return GetMagnitudeText();
     }
 
-    float CalculatedMag = BackingCoefficient * AttrValue;
+    float CalculatedMag = BackingCoefficient * UMythicStatComponent::Read(ASC, BackingAttribute);
     FString Sign = CalculatedMag >= 0 ? TEXT("+") : TEXT("");
 
     FText ContextText = FText::GetEmpty();
@@ -153,13 +152,11 @@ FText FMythicEffectDurationDisplayData::GetFormattedText(UAbilitySystemComponent
         return GetFormattedText();
     }
 
-    bool bFound = false;
-    float AttrValue = ASC->GetGameplayAttributeValue(DurationBackingAttribute, bFound);
-    if (!bFound) {
+    if (!ASC->HasAttributeSetForAttribute(DurationBackingAttribute)) {
         return GetFormattedText();
     }
 
-    float CalcDuration = DurationBackingCoefficient * AttrValue;
+    float CalcDuration = DurationBackingCoefficient * UMythicStatComponent::Read(ASC, DurationBackingAttribute);
 
     FText ContextText = FText::GetEmpty();
     if (bShowContext) {

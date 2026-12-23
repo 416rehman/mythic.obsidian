@@ -280,7 +280,6 @@ protected:
     void OnSkillFinished();
 
 protected:
-    const class UMythicAttributeSet_Offense *GetOffenseSet() const;
 
     float GetSkillDurationBonus() const;
 

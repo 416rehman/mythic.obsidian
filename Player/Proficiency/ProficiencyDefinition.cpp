@@ -1,6 +1,7 @@
 ﻿#include "ProficiencyDefinition.h"
 #include "Mythic.h"
 #include "ProficiencyComponent.h"
+#include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "Rewards/AttributeReward.h"
 #include "Itemization/Affixes/MythicAffixTypes.h"
 #include "Stats/MythicStatDefinition.h"
@@ -228,6 +229,14 @@ EDataValidationResult UProficiencyDefinition::IsDataValid(FDataValidationContext
                 NSLOCTEXT("MythicProficiencyDefinition", "ZeroMultiplicativeGoal",
                           "Attribute Goal {0} requires a non-zero value for its multiplicative or divisive operation."),
                 FText::AsNumber(GoalIndex)));
+        }
+        else if (Definition && Operation == EGameplayModOp::AddBase
+                 && Goal.Goal > UMythicAttributeSet::GetHighestValue(Definition->Attribute)) {
+            Error(FText::Format(
+                NSLOCTEXT("MythicProficiencyDefinition", "GoalTooHigh",
+                          "Attribute Goal {0} adds {1} to {2}, which goes no higher than {3}. Enter a fraction, such as 0.5 for 50%."),
+                FText::AsNumber(GoalIndex), FText::AsNumber(Goal.Goal), Definition->DisplayName,
+                FText::AsNumber(UMythicAttributeSet::GetHighestValue(Definition->Attribute))));
         }
     }
 

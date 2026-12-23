@@ -99,6 +99,8 @@ public:
     float ClampBase(const FGameplayAttribute &Attribute, float Value) const;
 
     virtual FMythicAttributeLimits GetFixedLimits(const FGameplayAttribute &Attribute) const { return {}; }
+    /** Highest value any character can have, such as 1 for a chance. MAX_flt when nothing limits the stat. */
+    static float GetHighestValue(const FGameplayAttribute &Attribute);
     const FMythicBoundedAttributePair *FindBoundedPairByMaximum(const FGameplayAttribute &Attribute) const;
     const FMythicBoundedAttributePair *FindBoundedPairByCurrent(const FGameplayAttribute &Attribute) const;
     static float ClampBaseValue(const FMythicBoundedAttributePair &Pair, float Value, float EffectiveMaximum);
@@ -109,8 +111,6 @@ public:
     virtual void PreAttributeBaseChange(const FGameplayAttribute &Attribute, float &NewValue) const override;
 
     virtual void PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) override;
-
-    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
 protected:
     void VitalChanged(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum = {});
@@ -124,9 +124,6 @@ protected:
 
     /** State attributes beyond the Current side of each bounded pair, which is always state. */
     virtual TConstArrayView<FGameplayAttribute> GetStateAttributes() const;
-
-    /** A client shows the server's number. Call from each stat's replication callback. */
-    void PublishReplicated(const FGameplayAttribute &Attribute, const FGameplayAttributeData &New, const FGameplayAttributeData &Old);
 
     /** Returns Clamped. Writes Reason to OutReason, if given, when Clamped differs from Value. */
     static float ApplyClampRule(float Value, float Clamped, const TCHAR *Reason, FName *OutReason);
