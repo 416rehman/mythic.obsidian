@@ -21,6 +21,7 @@
 #include "Engine/World.h"
 #include "TimerManager.h"
 #include "Net/UnrealNetwork.h"
+#include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 
 UMythicStatLedgerComponent::UMythicStatLedgerComponent() {
@@ -146,14 +147,10 @@ void UMythicStatLedgerComponent::BeginPlay() {
 void UMythicStatLedgerComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     if (UAbilitySystemComponent *ASC = ResolveASC()) {
         if (KillEventHandle.IsValid()) {
-            if (FGameplayEventMulticastDelegate *Del = ASC->GenericGameplayEventCallbacks.Find(GAS_EVENT_KILL)) {
-                Del->Remove(KillEventHandle);
-            }
+            UMythicEventComponent::On(*ASC, GAS_EVENT_KILL).Remove(KillEventHandle);
         }
         if (DeathEventHandle.IsValid()) {
-            if (FGameplayEventMulticastDelegate *Del = ASC->GenericGameplayEventCallbacks.Find(GAS_EVENT_DEATH)) {
-                Del->Remove(DeathEventHandle);
-            }
+            UMythicEventComponent::On(*ASC, GAS_EVENT_DEATH).Remove(DeathEventHandle);
         }
     }
     UnbindInventoryDelegates();
@@ -176,11 +173,11 @@ void UMythicStatLedgerComponent::BindGameplayEvents() {
     if (!ASC) {
         return;
     }
-    KillEventHandle = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL).AddUObject(
+    KillEventHandle = UMythicEventComponent::On(*ASC, GAS_EVENT_KILL).AddUObject(
         this, &UMythicStatLedgerComponent::HandleKillEvent);
-    DeathEventHandle = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH).AddUObject(
+    DeathEventHandle = UMythicEventComponent::On(*ASC, GAS_EVENT_DEATH).AddUObject(
         this, &UMythicStatLedgerComponent::HandleDeathEvent);
-    ItemAcquiredEventHandle = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_ITEM_ACQUIRED).AddUObject(
+    ItemAcquiredEventHandle = UMythicEventComponent::On(*ASC, GAS_EVENT_ITEM_ACQUIRED).AddUObject(
         this, &UMythicStatLedgerComponent::HandleItemAcquiredEvent);
 }
 

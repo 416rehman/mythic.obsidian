@@ -2,6 +2,7 @@
 
 #include "ProficiencyComponent.h"
 #include "AbilitySystemComponent.h"
+#include "AbilitySystemGlobals.h"
 #include "AbilitySystemInterface.h"
 #include "Mythic.h"
 #include "ProficiencyDefinition.h"
@@ -20,6 +21,7 @@
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Stats/MythicStatDefinition.h"
 #include "UObject/UObjectGlobals.h"
+#include "GAS/MythicEventComponent.h"
 
 namespace {
 enum class EProficiencyRewardSourceKind : uint8 {
@@ -133,16 +135,14 @@ void FProficiency::GenerateTrack() {
 
     const int GoalRewardSplitCount = FMath::Max(1, MaxLevel / NumGoals);
 
-    const int MilestoneInterval = MaxLevel / NumKeyMilestones;
     int milestones_added = 0;
 
     for (int32 i = MaxLevel - 1; i >= 0; --i) {
         if (milestones_added < NumKeyMilestones) {
-            const int milestone_level = MaxLevel - 1 - (milestones_added * MilestoneInterval);
+            const int32 AuthoredMilestoneIndex =
+                NumKeyMilestones - milestones_added - 1;
 
-            if (i == milestone_level) {
-                const int32 AuthoredMilestoneIndex =
-                    NumKeyMilestones - milestones_added - 1;
+            if (i == this->Definition->GetMilestoneLevel(AuthoredMilestoneIndex) - 1) {
                 const FMilestone &AuthoredMilestone =
                     this->Definition->KeyMilestones[AuthoredMilestoneIndex];
                 if (!MaterializeProficiencyMilestone(
@@ -569,7 +569,7 @@ bool UProficiencyComponent::TryGrantProficiencyXPWithContext(
             Payload.InstigatorTags.AddTag(Definition->TrackTag);
         }
         Payload.InstigatorTags.AppendTags(ContextTags);
-        ASC->HandleGameplayEvent(GAS_EVENT_PROFICIENCY_GAINED, &Payload);
+        UMythicEventComponent::Send(*ASC, Payload);
     }
     return true;
 }
@@ -618,6 +618,12 @@ float UProficiencyComponent::ComputeXpAfterDeathPenalty(float CurrentXP, float P
     return FMath::Max(LevelFloorXP, AfterPenalty);
 }
 
+float UProficiencyComponent::ReadXP(const FProficiency &Proficiency) const {
+    // The owning client never restores the component, so its ASC member stays empty there.
+    const auto *System = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(GetOwner());
+    return UMythicStatComponent::Read(System, Proficiency.GetProgressAttribute(), Proficiency.SavedXP);
+}
+
 FProficiencySummary UProficiencyComponent::GetSummary(int32 Index) const {
     FProficiencySummary Summary;
     if (!Proficiencies.IsValidIndex(Index)) {
@@ -634,7 +640,7 @@ FProficiencySummary UProficiencyComponent::GetSummary(int32 Index) const {
     Summary.Description = Prof.Definition->Description;
     Summary.Icon = Prof.Definition->Icon;
 
-    Summary.CurrentXP = UMythicStatComponent::Read(ASC, Prof.GetProgressAttribute(), Prof.SavedXP);
+    Summary.CurrentXP = ReadXP(Prof);
 
     Summary.Level = UProficiencyDefinition::CalcLevelAtXP(Summary.CurrentXP, Prof.Definition);
 
@@ -652,10 +658,12 @@ FProficiencySummary UProficiencyComponent::GetSummary(int32 Index) const {
         }
     }
 
-    for (int32 i = Summary.Level; i < Prof.Track.Num(); ++i) {
-        if (!Prof.Track[i].Name.IsEmpty()) {
-            Summary.NextMilestoneName = Prof.Track[i].Name;
-            Summary.NextMilestoneLevel = i + 1;
+    const auto &Milestones = Prof.Definition->KeyMilestones;
+    for (int32 i = 0; i < Milestones.Num(); ++i) {
+        const int32 Level = Prof.Definition->GetMilestoneLevel(i);
+        if (Level > Summary.Level && !Milestones[i].Name.IsEmpty()) {
+            Summary.NextMilestoneName = Milestones[i].Name;
+            Summary.NextMilestoneLevel = Level;
             break;
         }
     }
@@ -684,7 +692,7 @@ bool UProficiencyComponent::TryGetLevelForDefinition(
         return false;
     }
 
-    const float CurrentXP = UMythicStatComponent::Read(ASC, Match->GetProgressAttribute(), Match->SavedXP);
+    const float CurrentXP = ReadXP(*Match);
     if (!FMath::IsFinite(CurrentXP) || CurrentXP < 0.0f) {
         return false;
     }

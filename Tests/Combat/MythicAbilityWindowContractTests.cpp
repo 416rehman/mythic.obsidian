@@ -1,5 +1,6 @@
 #include "Misc/AutomationTest.h"
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
+#include "GAS/MythicEventComponent.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Tests/GAS/MythicHeldEffects.h"
 #include "Tests/GAS/MythicModifierTrial.h"
@@ -157,7 +158,7 @@ bool FAbilityHealReceiptTest::RunTest(const FString&) {
     UMythicAttributeSet_Life::SeedHealth(*ASC, 90);
     auto* Heal=AttributeEffect(UMythicAttributeSet_Life::GetHealingAttribute(),50);
     int32 Calls=0;
-    ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).AddLambda([&](const FGameplayEventData*) {
+    UMythicEventComponent::On(*ASC, GAS_EVENT_HEAL_RECEIVED).AddLambda([&](const FGameplayEventData*) {
         if (++Calls==1) {
             UMythicAttributeSet_Life::SeedHealth(*ASC, 10);
             ASC->ApplyGameplayEffectToSelf(Heal,1,ASC->MakeEffectContext());
@@ -168,7 +169,7 @@ bool FAbilityHealReceiptTest::RunTest(const FString&) {
     TestEqual(TEXT("the original heal records its own actual gain"),Receipt->ResolvedHealing.Gained,10.0f);
     TestEqual(TEXT("overheal belongs only to that resolved application"),Receipt->ResolvedHealing.Unused,40.0f);
     TestEqual(TEXT("nested healing really ran after the first heal"),ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(),60.0f);
-    ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).Clear();
+    UMythicEventComponent::On(*ASC, GAS_EVENT_HEAL_RECEIVED).Clear();
     return true;
 }
 
@@ -553,7 +554,7 @@ bool FMythicTargetContextTest::RunTest(const FString &) {
     for (auto *Target : {Fixture.Combatant(), Fixture.Combatant()}) {
         AActor *Actor = Target->GetAvatarActor();
         Hits.Emplace(Actor, nullptr, Actor->GetActorLocation(), FVector::UpVector);
-        Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda([&, Actor](const FGameplayEventData *Event) {
+        UMythicEventComponent::On(*Target, GAS_EVENT_DMG_RECEIVED).AddLambda([&, Actor](const FGameplayEventData *Event) {
             const FHitResult *Hit = Event->ContextHandle.GetHitResult();
             TestTrue(TEXT("each recipient gets its own hit"), Hit && Hit->GetActor() == Actor);
             Received.Add(Event->ContextHandle);
@@ -580,11 +581,11 @@ bool FMythicTargetContextTest::RunTest(const FString &) {
             return Effect.Def != GetDefault<UMythicGE_WeaponDamageCalculation>();
         }));
     int32 Emitted = 0;
-    auto &Pre = Source->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE);
+    auto &Pre = UMythicEventComponent::On(*Source, GAS_EVENT_DMG_PRE);
     const auto BeforeHit = Pre.AddLambda([&](const FGameplayEventData *) { ++Emitted; });
     const int32 PriorHits = Received.Num();
     const auto Blocked = Ability->ApplyDamageContainerSpec(Spec);
-    Source->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_PRE).Remove(BeforeHit);
+    UMythicEventComponent::On(*Source, GAS_EVENT_DMG_PRE).Remove(BeforeHit);
     TestEqual(TEXT("a blocked calculation emits no pre-hit event"), Emitted, 0);
     TestEqual(TEXT("a blocked calculation stops every target"), Received.Num(), PriorHits);
     TestTrue(TEXT("an immunity query can still deny the source calculation"),
@@ -604,7 +605,7 @@ bool FAbilityDirectControlTest::RunTest(const FString&) {
     if (!TestNotNull(TEXT("canonical stun is authored"),Stun)) return false;
     const auto Config=FMythicCrowdControlRules::ConfigForTier(GetDefault<UMythicCombatSettings>()->CcEscalationByTier,-1);
     int32 ApplyEvents=0;
-    ASC->GenericGameplayEventCallbacks.FindOrAdd(FGameplayTag::RequestGameplayTag(TEXT("Event.ApplyStatus"))).AddLambda([&](const FGameplayEventData*){++ApplyEvents;});
+    UMythicEventComponent::On(*ASC, FGameplayTag::RequestGameplayTag(TEXT("Event.ApplyStatus"))).AddLambda([&](const FGameplayEventData*){++ApplyEvents;});
     TestFalse(TEXT("actorless status without a world source is rejected"),UMythicStatusRegistry::ApplyStatusEffect(ASC,Stun,nullptr,nullptr,1));
     TestEqual(TEXT("failed status does not advertise an application"),ApplyEvents,0);
     for (int32 i=1;i<Config.ImmunityTriggerCount;++i) {
@@ -622,7 +623,7 @@ bool FAbilityDirectControlTest::RunTest(const FString&) {
     TestEqual(TEXT("only successful applications publish ApplyStatus"),ApplyEvents,Config.ImmunityTriggerCount-1);
     auto* NoDefense=F.Combatant(false);
     TestFalse(TEXT("missing control policy fails closed"),UMythicStatusRegistry::ApplyStatusEffect(NoDefense,Stun,Source->GetAvatarActor(),nullptr,1));
-    ASC->GenericGameplayEventCallbacks.FindOrAdd(FGameplayTag::RequestGameplayTag(TEXT("Event.ApplyStatus"))).Clear();
+    UMythicEventComponent::On(*ASC, FGameplayTag::RequestGameplayTag(TEXT("Event.ApplyStatus"))).Clear();
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityCueOwnershipTest,"Mythic.Combat.Abilities.SharedRecipientCueOwnership",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
@@ -682,7 +683,7 @@ bool FAbilityTalentDurationTest::RunTest(const FString&) {
     Parent->ActionFacets.AddTag(FGameplayTag::RequestGameplayTag(TEXT("Ability.Action.Reach.Ranged")));
     int32 AppliedStatuses=0;
     const auto StatusEvent=FGameplayTag::RequestGameplayTag(TEXT("Event.ApplyStatus"));
-    const auto Listener=ASC->GenericGameplayEventCallbacks.FindOrAdd(StatusEvent).AddLambda([&](const FGameplayEventData* Applied) {
+    const auto Listener=UMythicEventComponent::On(*ASC, StatusEvent).AddLambda([&](const FGameplayEventData* Applied) {
         ++AppliedStatuses;
         const auto* Child=FMythicGameplayEffectContext::ExtractEffectContext(Applied->ContextHandle);
         AppliedContext = Applied->ContextHandle;
@@ -690,19 +691,19 @@ bool FAbilityTalentDurationTest::RunTest(const FString&) {
             && Child->SourceActivationId == Parent->SourceActivationId && Child->GetReactions().Num() == 1);
         TestTrue(TEXT("periodic status owns its payload without inheriting parent action damage or facets"),Child && Child->DamageOrigin==GAS_HIT_PERIODIC && !Child->ActionSnapshot && Child->ActionId.IsNone() && Child->ActionFacets.IsEmpty());
     });
-    ON_SCOPE_EXIT { ASC->GenericGameplayEventCallbacks.FindOrAdd(StatusEvent).Remove(Listener); };
-    ASC->HandleGameplayEvent(GAS_EVENT_KILL,&Event);
+    ON_SCOPE_EXIT { UMythicEventComponent::On(*ASC, StatusEvent).Remove(Listener); };
+    UMythicEventComponent::Send(*ASC, Event);
     const auto Times=ASC->GetActiveEffectsTimeRemaining(FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Slow->GrantedStateTag.GetSingleTagContainer()));
     TestTrue(TEXT("a real talent event applies its authored duration instead of the status default"),
         Times.ContainsByPredicate([](float Seconds){return Seconds>1.2f && Seconds<=1.251f;}));
     TestEqual(TEXT("status-only talent emitted exactly one admitted application"),AppliedStatuses,1);
     ASC->RemoveActiveEffectsWithGrantedTags(Slow->GrantedStateTag.GetSingleTagContainer());
     Event.ContextHandle = AppliedContext;
-    ASC->HandleGameplayEvent(GAS_EVENT_KILL, &Event);
+    UMythicEventComponent::Send(*ASC, Event);
     TestEqual(TEXT("The status cannot trigger its own grant again"), AppliedStatuses, 1);
     TestFalse(TEXT("The cycle cannot reapply slow"), ASC->HasMatchingGameplayTag(Slow->GrantedStateTag));
     Event.ContextHandle = Root;
-    ASC->HandleGameplayEvent(GAS_EVENT_KILL, &Event);
+    UMythicEventComponent::Send(*ASC, Event);
     TestEqual(TEXT("A separate hit still triggers the same grant"), AppliedStatuses, 2);
     ASC->ClearAbility(Handle);
     return true;
@@ -744,7 +745,7 @@ bool FAbilityActionSnapshotTest::RunTest(const FString&) {
     TestEqual(TEXT("the remaining action damage reaches health"),C->ResolvedDamage.HealthLost,20.0f);
     Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(),1);
     UMythicAttributeSet_Life::SeedHealth(*Target, 10);
-    auto DeathPre=Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH_PRE).AddLambda([&](const FGameplayEventData*) {
+    auto DeathPre=UMythicEventComponent::On(*Target, GAS_EVENT_DEATH_PRE).AddLambda([&](const FGameplayEventData*) {
         Target->ApplyGameplayEffectToSelf(AttributeEffect(UMythicAttributeSet_Life::GetHealingAttribute(),1),1,Target->MakeEffectContext());
     });
     auto Second=MakeContext(); Source->ApplyGameplayEffectToTarget(GE,Target,1,Second);
@@ -753,7 +754,7 @@ bool FAbilityActionSnapshotTest::RunTest(const FString&) {
     TestEqual(TEXT("overkill records actual health loss before the separate death-pre heal"),D->ResolvedDamage.HealthLost,10.0f);
     TestFalse(TEXT("death prevention is not reported as a kill"),D->ResolvedDamage.bKilled);
     TestEqual(TEXT("death-pre heal remains real health"),Target->GetSet<UMythicAttributeSet_Life>()->GetHealth(),1.0f);
-    Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH_PRE).Remove(DeathPre);
+    UMythicEventComponent::On(*Target, GAS_EVENT_DEATH_PRE).Remove(DeathPre);
     UMythicAttributeSet_Life::SeedHealth(*Target, 10);
     bool bHealed=false; float NestedGain=0;
     auto &HealthEvents = Target->GetSet<UMythicAttributeSet_Life>()->OnHealthSampleChanged;
@@ -812,8 +813,8 @@ bool FAbilityNestedKillTest::RunTest(const FString&) {
     };
     UMythicAttributeSet_Life::SeedHealth(*Target, 10);
     int32 Deaths=0,Kills=0; bool Nested=false; auto Child=MakeContext(10);
-    const auto D=Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH).AddLambda([&](const FGameplayEventData*){++Deaths;});
-    const auto K=Source->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL).AddLambda([&](const FGameplayEventData*){++Kills;});
+    const auto D=UMythicEventComponent::On(*Target, GAS_EVENT_DEATH).AddLambda([&](const FGameplayEventData*){++Deaths;});
+    const auto K=UMythicEventComponent::On(*Source, GAS_EVENT_KILL).AddLambda([&](const FGameplayEventData*){++Kills;});
     auto &HealthEvents = Target->GetSet<UMythicAttributeSet_Life>()->OnHealthSampleChanged;
     const auto H = HealthEvents.AddLambda([&](float, float After) {
         if (Nested || After!=5) return;
@@ -821,8 +822,8 @@ bool FAbilityNestedKillTest::RunTest(const FString&) {
     });
     auto Parent=MakeContext(5); Source->ApplyGameplayEffectToTarget(GE,Target,1,Parent);
     HealthEvents.Remove(H);
-    Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH).Remove(D);
-    Source->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL).Remove(K);
+    UMythicEventComponent::On(*Target, GAS_EVENT_DEATH).Remove(D);
+    UMythicEventComponent::On(*Source, GAS_EVENT_KILL).Remove(K);
     const auto* A=FMythicGameplayEffectContext::ExtractEffectContext(Parent); const auto* B=FMythicGameplayEffectContext::ExtractEffectContext(Child);
     TestTrue(TEXT("a separate lethal child hit ran inside the health change"),Nested);
     TestEqual(TEXT("parent owns only its actual health loss"),A->ResolvedDamage.HealthLost,5.0f);
@@ -879,25 +880,25 @@ bool FAbilityDirectHealthSettlementTest::RunTest(const FString&) {
     int32 Pre = 0, Delivered = 0, Received = 0, PreDeath = 0, Death = 0, Kills = 0;
     TOptional<FMythicTerminalKill> Receipt;
     FGameplayEventData CopiedKillEvent;
-    Source->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE).AddLambda([&](const FGameplayEventData *Event) {
+    UMythicEventComponent::On(*Source, GAS_EVENT_DMG_PRE).AddLambda([&](const FGameplayEventData *Event) {
         ++Pre;
         if (const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle)) {
             TestTrue(TEXT("raw health writes never advertise a weapon pre-hit"), Context->DamageOrigin != GAS_HIT_DIRECTWEAPON);
         }
     });
-    Source->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).AddLambda([&](const FGameplayEventData *) { ++Delivered; });
-    Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda([&](const FGameplayEventData *Event) {
+    UMythicEventComponent::On(*Source, GAS_EVENT_DMG_DELIVERED).AddLambda([&](const FGameplayEventData *) { ++Delivered; });
+    UMythicEventComponent::On(*Target, GAS_EVENT_DMG_RECEIVED).AddLambda([&](const FGameplayEventData *Event) {
         ++Received;
         const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
         TestTrue(TEXT("received is backed by accepted health loss"), Context && Context->ResolvedDamage.bAccepted
             && FMath::IsNearlyEqual(Context->ResolvedDamage.HealthLost, Event->EventMagnitude));
     });
-    Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH_PRE).AddLambda([&](const FGameplayEventData *) { ++PreDeath; });
-    Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH).AddLambda([&](const FGameplayEventData *) {
+    UMythicEventComponent::On(*Target, GAS_EVENT_DEATH_PRE).AddLambda([&](const FGameplayEventData *) { ++PreDeath; });
+    UMythicEventComponent::On(*Target, GAS_EVENT_DEATH).AddLambda([&](const FGameplayEventData *) {
         ++Death;
         Presentation->AuthorityDeactivateEmbodiment();
     });
-    Source->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL).AddLambda([&](const FGameplayEventData *Event) {
+    UMythicEventComponent::On(*Source, GAS_EVENT_KILL).AddLambda([&](const FGameplayEventData *Event) {
         ++Kills;
         CopiedKillEvent = *Event;
         const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);

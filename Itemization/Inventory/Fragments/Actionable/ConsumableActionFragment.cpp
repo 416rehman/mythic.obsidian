@@ -4,6 +4,7 @@
 #include "GameplayAbilitySpec.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 
@@ -54,7 +55,7 @@ bool UConsumableActionFragment::ExecuteReservedInventoryAction(UMythicItemInstan
         Payload.EventTag = Action.EventTag;
         Payload.Instigator = Owner;
         Payload.OptionalObject = this;
-        bAccepted |= ASC->HandleGameplayEvent(Payload.EventTag, &Payload) > 0;
+        bAccepted |= UMythicEventComponent::Send(*ASC, Payload) > 0;
     }
     bConsumeOne = bAccepted && !bRetainForGrant;
     return bAccepted;

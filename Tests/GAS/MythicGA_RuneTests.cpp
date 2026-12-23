@@ -40,6 +40,7 @@
 #include "Settings/MythicCombatSettings.h"
 #include "Tests/Combat/MythicTestEffects.h"
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"
+#include "GAS/MythicEventComponent.h"
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 #include "Tests/GAS/MythicModifierTrial.h"
 #include "System/MythicAssetManager.h"
@@ -104,11 +105,6 @@ UMythicGA_Rune *EquipTestRune(UMythicAbilitySystemComponent *System, TSubclassOf
 bool IsRuneAbilityTestSpecActive(const UAbilitySystemComponent *ASC, const FGameplayAbilitySpecHandle Handle) {
     const FGameplayAbilitySpec *Spec = ASC->FindAbilitySpecFromHandle(Handle);
     return Spec && Spec->IsActive();
-}
-
-bool IsRuneAbilityTestEventBound(const UAbilitySystemComponent *ASC, const FGameplayTag Event) {
-    const FGameplayEventMulticastDelegate *Delegate = ASC->GenericGameplayEventCallbacks.Find(Event);
-    return Delegate && Delegate->IsBound();
 }
 
 void ApplyRuneAbilityTestDamage(UAbilitySystemComponent *ASC, float Amount) {
@@ -328,14 +324,14 @@ bool FMythicRuneSurvivesCancelAllTest::RunTest(const FString &Parameters) {
         return false;
     }
     TestEqual(TEXT("Only the control adds a GAS ability"), ASC->GetActivatableAbilities().Num(), 1);
-    if (!TestTrue(TEXT("the rune's death seam is bound before the cancel"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_DEATH_PRE))) {
+    if (!TestTrue(TEXT("the rune's death seam is bound before the cancel"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_DEATH_PRE))) {
         return false;
     }
     for (const FGameplayTag Tag : {GAS_EVENT_DMG_PRE.GetTag(), GAS_EVENT_DMG_DELIVERED.GetTag(), GAS_EVENT_DMG_RECEIVED.GetTag(),
             GAS_EVENT_ITEM_ACQUIRED.GetTag(), GAS_EVENT_ITEM_USED.GetTag(), GAS_EVENT_CURRENCY_SPENT.GetTag(), GAS_EVENT_MOVED.GetTag()}) {
-        TestFalse(FString::Printf(TEXT("A rune with no handler skips %s"), *Tag.ToString()), IsRuneAbilityTestEventBound(ASC, Tag));
+        TestFalse(FString::Printf(TEXT("A rune with no handler skips %s"), *Tag.ToString()), UMythicEventComponent::IsHeard(*ASC, Tag));
     }
-    TestTrue(TEXT("the rune listens to Harvest.Struck"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_HARVEST_STRUCK));
+    TestTrue(TEXT("the rune listens to Harvest.Struck"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_HARVEST_STRUCK));
     TestTrue(TEXT("the rune listens to ability activations"), ASC->AbilityActivatedCallbacks.IsBound());
     TestTrue(TEXT("the rune listens to ability ends"), ASC->OnAbilityEnded.IsBound());
 
@@ -344,14 +340,14 @@ bool FMythicRuneSurvivesCancelAllTest::RunTest(const FString &Parameters) {
 
     TestFalse(TEXT("CancelAllAbilities ended the control passive, so the sweep really ran"), IsRuneAbilityTestSpecActive(ASC, ControlHandle));
     TestTrue(TEXT("the rune is still active after CancelAllAbilities"), Rune->IsWorn());
-    TestTrue(TEXT("its death seam is still bound"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_DEATH_PRE));
-    TestTrue(TEXT("and so is its kill seam"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_KILL));
+    TestTrue(TEXT("its death seam is still bound"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_DEATH_PRE));
+    TestTrue(TEXT("and so is its kill seam"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_KILL));
 
     Rune->Detach();
     TestFalse(TEXT("the removed rune has stopped"), Rune->IsWorn());
-    TestFalse(TEXT("and unbinds its death seam"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_DEATH_PRE));
-    TestFalse(TEXT("and its kill seam"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_KILL));
-    TestFalse(TEXT("and its harvest seam"), IsRuneAbilityTestEventBound(ASC, GAS_EVENT_HARVEST_STRUCK));
+    TestFalse(TEXT("and unbinds its death seam"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_DEATH_PRE));
+    TestFalse(TEXT("and its kill seam"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_KILL));
+    TestFalse(TEXT("and its harvest seam"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_HARVEST_STRUCK));
     TestFalse(TEXT("and its ability activation seam"), ASC->AbilityActivatedCallbacks.IsBound());
     TestFalse(TEXT("and its ability end seam"), ASC->OnAbilityEnded.IsBound());
     return true;
@@ -474,7 +470,7 @@ bool FMythicRuneSelfDamageAndHealTest::RunTest(const FString &Parameters) {
     bool bReceivedHitTag = false;
     bool bReceivedOwnHit = false;
     bool bSelf = false;
-    ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda(
+    UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).AddLambda(
         [&Received, &ReceivedMagnitude, &bReceivedHitTag, &bReceivedOwnHit, &bSelf, Rune](const FGameplayEventData *Payload) {
             const auto *Context = Payload ? FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle) : nullptr;
             bSelf = Context && Context->DamageOrigin == GAS_HIT_SELF;
@@ -549,7 +545,7 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
         [&](UAbilitySystemComponent *, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
             if (Spec.Def && Spec.Def->GetClass() == Settings->RuneSelfDamageEffect.Get()) ++SelfEffects;
         });
-    auto &Received = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED);
+    auto &Received = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED);
     int32 Charges = 0;
     const auto OnCharge = Received.AddLambda([&](const FGameplayEventData *Event) {
         const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
@@ -560,7 +556,7 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
     });
     ON_SCOPE_EXIT {
         ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Effect);
-        ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).Remove(OnCharge);
+        UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).Remove(OnCharge);
     };
     if (!TestTrue(TEXT("the authority pays the price"), Price.Pay(Paid))) return false;
     if (!TestTrue(TEXT("Pay from the same actorless balance"), Spend())) return false;
@@ -626,24 +622,24 @@ bool FMythicRuneKillRoutingTest::RunTest(const FString &Parameters) {
     FGameplayEventData Kill;
     Kill.EventTag = GAS_EVENT_KILL;
 
-    ASC->HandleGameplayEvent(GAS_EVENT_HARVEST_STRUCK, &Felled);
+    UMythicEventComponent::Send(*ASC, Felled);
     TestEqual(TEXT("a felled node is not a kill while the rule is not held"), Rune->KillCount, 0);
 
     ASC->AddLooseGameplayTag(RUNE_RULE_FELLEDISKILL);
-    ASC->HandleGameplayEvent(GAS_EVENT_HARVEST_STRUCK, &Felled);
+    UMythicEventComponent::Send(*ASC, Felled);
     TestEqual(TEXT("a felled node is a kill while Rune.Rule.FelledIsKill is held"), Rune->KillCount, 1);
 
-    ASC->HandleGameplayEvent(GAS_EVENT_HARVEST_STRUCK, &Struck);
+    UMythicEventComponent::Send(*ASC, Struck);
     TestEqual(TEXT("a strike that felled nothing is never a kill"), Rune->KillCount, 1);
 
-    ASC->HandleGameplayEvent(GAS_EVENT_KILL, &Kill);
+    UMythicEventComponent::Send(*ASC, Kill);
     TestEqual(TEXT("GAS.Event.Kill is always a kill"), Rune->KillCount, 2);
 
     ASC->RemoveLooseGameplayTag(RUNE_RULE_FELLEDISKILL);
-    ASC->HandleGameplayEvent(GAS_EVENT_HARVEST_STRUCK, &Felled);
+    UMythicEventComponent::Send(*ASC, Felled);
     TestEqual(TEXT("releasing the rule stops felled nodes counting"), Rune->KillCount, 2);
 
-    ASC->HandleGameplayEvent(GAS_EVENT_KILL, &Kill);
+    UMythicEventComponent::Send(*ASC, Kill);
     TestEqual(TEXT("and leaves real kills alone"), Rune->KillCount, 3);
 
     AddInfo(FString::Printf(TEXT("events sent: 6, kills routed: %d"), Rune->KillCount));
@@ -1376,7 +1372,7 @@ bool FMythicRuneOutcomeTest::RunTest(const FString &) {
             Payload.EventTag = Type;
             if (bFelled) Payload.InstigatorTags.AddTag(HARVEST_FELLED);
             const int32 Before = Rune->KillCount;
-            ASC->HandleGameplayEvent(Type, &Payload);
+            UMythicEventComponent::Send(*ASC, Payload);
             if (!TestEqual(TEXT("Native rune credit"), Rune->KillCount - Before, int32(bKill))) return false;
 
             FMassAbilityContext Context;

@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "GAS/MythicEventComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
@@ -49,7 +50,7 @@ struct FDamageNotice {
     float Absorbed = 0.f;
 
     FDelegateHandle Listen(UAbilitySystemComponent &ASC, FGameplayTag Tag) {
-        return ASC.GenericGameplayEventCallbacks.FindOrAdd(Tag).AddLambda([this, Tag](const FGameplayEventData *Data) {
+        return UMythicEventComponent::On(ASC, Tag).AddLambda([this, Tag](const FGameplayEventData *Data) {
             ++Count;
             if (!Data || Data->EventTag != Tag) return;
             if (const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Data->ContextHandle)) {
@@ -333,8 +334,8 @@ struct FImpactTrial {
         const auto Sent = Delivered.Listen(*Source, GAS_EVENT_DMG_DELIVERED);
         const auto Taken = Received.Listen(*ASC, GAS_EVENT_DMG_RECEIVED);
         const bool bApplied = Source->ApplyGameplayEffectSpecToTarget(Spec, ASC).WasSuccessfullyApplied();
-        Source->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_DELIVERED).Remove(Sent);
-        ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_RECEIVED).Remove(Taken);
+        UMythicEventComponent::On(*Source, GAS_EVENT_DMG_DELIVERED).Remove(Sent);
+        UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).Remove(Taken);
         if (!bApplied) return false;
 
         if (!Test.TestEqual(TEXT("GAS applies the reference result"), Hit->IsCriticalHit(), bExpected)

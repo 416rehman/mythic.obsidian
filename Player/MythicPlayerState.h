@@ -26,6 +26,7 @@ class UMythicSurvivalComponent;
 class UMythicFactionStandingComponent;
 class UMythicNarrativeStateComponent;
 class UMythicQuestJournalComponent;
+class UMythicEventComponent;
 class UMythicStatComponent;
 class UMythicTagComponent;
 class UMythicStatLedgerComponent;
@@ -61,6 +62,10 @@ protected:
     /** The states the player is in, such as Dead, In Combat or Slowed. Only this player receives it. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
     TObjectPtr<UMythicTagComponent> CharacterTags;
+
+    /** Tells the player's runes, talents, quests and progress records what happens to them, such as a hit or a kill. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
+    TObjectPtr<UMythicEventComponent> CharacterEvents;
 
     /** Authoritative permanent equipment-affix composer and cross-item stacking owner. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System|Affixes")

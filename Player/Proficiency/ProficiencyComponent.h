@@ -179,5 +179,7 @@ protected:
 
     void ReapplyRewardsForLevel(FProficiency &Proficiency, int32 TargetLevel);
 
+    float ReadXP(const FProficiency &Proficiency) const;
+
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 };

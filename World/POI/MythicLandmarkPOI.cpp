@@ -18,6 +18,7 @@
 #include "GameFramework/Controller.h"
 #include "GameFramework/PlayerController.h"
 #include "Engine/World.h"
+#include "GAS/MythicEventComponent.h"
 
 AMythicLandmarkPOI::AMythicLandmarkPOI() {
     PrimaryActorTick.bCanEverTick = false;
@@ -99,7 +100,7 @@ void AMythicLandmarkPOI::OnDiscoverySphereBeginOverlap(UPrimitiveComponent *, AA
             Payload.Target = ASC->GetAvatarActor();
             Payload.TargetTags.AddTag(POITag);
             Payload.EventMagnitude = 1.0f;
-            ASC->HandleGameplayEvent(GAS_EVENT_REACHED_LOCATION, &Payload);
+            UMythicEventComponent::Send(*ASC, Payload);
         }
     }
 

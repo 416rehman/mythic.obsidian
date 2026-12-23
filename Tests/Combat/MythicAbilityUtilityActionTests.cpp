@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "GAS/MythicEventComponent.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Tests/Combat/MythicAbilityWindowTestFixture.h"
 #include "Tests/Combat/MythicUtilityWindowTestProbe.h"
@@ -54,8 +55,8 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
         TestEqual(TEXT("quarantined utility grants no practice"),Skills->GetSkillUses(Definition),0);
     }
     int32 DamageEvents=0;
-    const auto Listener=ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE).AddLambda([&](const FGameplayEventData*){++DamageEvents;});
-    ON_SCOPE_EXIT { ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE).Remove(Listener); };
+    const auto Listener=UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_PRE).AddLambda([&](const FGameplayEventData*){++DamageEvents;});
+    ON_SCOPE_EXIT { UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_PRE).Remove(Listener); };
     TestTrue(TEXT("solo self utility commits through the skill window"),Skills->PressSkill(0) && Window->IsWindowAuthority());
     const auto FirstSource = Window->ActionSources.FindRef(TEXT("Escape"));
     if (!TestTrue(TEXT("utility skips offensive capture work"), FirstSource && FirstSource->Stats.IsEmpty())) {

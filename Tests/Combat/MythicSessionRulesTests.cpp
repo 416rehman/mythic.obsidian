@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "GAS/MythicEventComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -442,7 +443,7 @@ bool FMythicCombatRollReplayTest::RunTest(const FString &) {
     auto Swing = Ability->MakeDamageContainerSpec(Weapon);
     Ability->AddTargetsToDamageContainerSpec(Swing, {}, {First.Avatar, Second.Avatar, First.Avatar});
     TArray<FHitRollKey> Receipts;
-    auto &Callbacks = Source.ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED);
+    auto &Callbacks = UMythicEventComponent::On(*Source.ASC, GAS_EVENT_DMG_DELIVERED);
     const auto Listener = Callbacks.AddLambda([&](const FGameplayEventData *Event) {
         const auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
         if (Hit) {
@@ -452,7 +453,7 @@ bool FMythicCombatRollReplayTest::RunTest(const FString &) {
         }
     });
     Ability->ApplyDamageContainerSpec(Swing);
-    Source.ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).Remove(Listener);
+    UMythicEventComponent::On(*Source.ASC, GAS_EVENT_DMG_DELIVERED).Remove(Listener);
     const auto *Owner = FMythicGameplayEffectContext::ExtractEffectContext(Swing.EffectContextHandle);
     if (!TestEqual(TEXT("GAS applies all three actor occurrences"), Receipts.Num(), 3)
         || !TestTrue(TEXT("owner calculation used the first admitted target"), Owner && Owner->SourceRolls == Receipts[0]
@@ -573,7 +574,7 @@ bool FMythicHarmScopeTest::RunTest(const FString &Parameters) {
     Ability->AddTargetsToDamageContainerSpec(Delayed, {}, {B.Avatar});
     bool bJoined = false;
     int32 PreEvents = 0;
-    auto &Callbacks = A.ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE);
+    auto &Callbacks = UMythicEventComponent::On(*A.ASC, GAS_EVENT_DMG_PRE);
     const auto Listener = Callbacks.AddLambda([&](const FGameplayEventData *Event) {
         if (Event && Event->Target == B.Avatar) {
             ++PreEvents;
@@ -590,7 +591,7 @@ bool FMythicHarmScopeTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("the roster replacement forces a fresh relation"), Dispatch.ResolutionCount, 2);
     }
     TestFalse(TEXT("the delayed hit also observes the roster"), HealthDropped(B.ASC, [&] { Ability->ApplyDamageContainerSpec(Delayed); }));
-    A.ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE).Remove(Listener);
+    UMythicEventComponent::On(*A.ASC, GAS_EVENT_DMG_PRE).Remove(Listener);
     TestEqual(TEXT("a delayed spec cannot name the refused target in another pre-hit event"), PreEvents, 1);
     return true;
 }
@@ -665,7 +666,7 @@ bool FMythicSessionRulesPvPOffBlocksEveryPathTest::RunTest(const FString &Parame
     // Dmg.Pre fires before the execution's gate, so an unfiltered hit must never name a refused player in the event.
     Paths.Add({TEXT("ApplyDamageContainer Dmg.Pre"), [&] {
         int32 EventsNamingB = 0;
-        const FDelegateHandle Listener = A.ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE).AddLambda(
+        const FDelegateHandle Listener = UMythicEventComponent::On(*A.ASC, GAS_EVENT_DMG_PRE).AddLambda(
             [&](const FGameplayEventData *Payload) {
                 if (Payload && Payload->Target == B.Avatar) {
                     ++EventsNamingB;
@@ -676,7 +677,7 @@ bool FMythicSessionRulesPvPOffBlocksEveryPathTest::RunTest(const FString &Parame
         const bool bDropped = HealthDropped(B.ASC, [&] {
             Ability->ApplyDamageContainer(WeaponContainer, TArray<FHitResult>{Hit}, TArray<AActor *>());
         });
-        A.ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE).Remove(Listener);
+        UMythicEventComponent::On(*A.ASC, GAS_EVENT_DMG_PRE).Remove(Listener);
         TestEqual(TEXT("ApplyDamageContainer: the hit lands exactly when Dmg.Pre named the target"), bDropped, EventsNamingB > 0);
         return EventsNamingB > 0;
     }});

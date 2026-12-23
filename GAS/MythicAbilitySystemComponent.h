@@ -20,6 +20,7 @@ class UWorld;
 
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FMythicOwnedShieldAbsorbed, FGuid, float, const FGameplayEffectContextHandle&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicOwnedShieldRemoved, FGuid);
+class UMythicEventComponent;
 class UMythicLifeComponent;
 class UMythicStatusEffectDefinition;
 struct FMythicAttributeBreakdown;
@@ -50,6 +51,8 @@ class MYTHIC_API UMythicAbilitySystemComponent : public UAbilitySystemComponent 
 public:
     UMythicAbilitySystemComponent(const FObjectInitializer &ObjectInitializer = FObjectInitializer::Get());
 
+    /** The engine starts the abilities that wait for the event, then every other listener hears it. */
+    virtual int32 HandleGameplayEvent(FGameplayTag EventTag, const FGameplayEventData *Payload) override;
     virtual void AbilitySpecInputPressed(FGameplayAbilitySpec& Spec) override;
     virtual void AbilitySpecInputReleased(FGameplayAbilitySpec& Spec) override;
     static TSharedPtr<const FMythicCombatStats> PlayerStats(const UAbilitySystemComponent &System);
@@ -95,7 +98,6 @@ public:
     /** Local projection invalidation after avatar, grant/removal or input suppression changes. No replicated loadout. */
     FSimpleMulticastDelegate OnAbilityProjectionChanged;
     bool CanAcceptAbilityInput() const;
-    static bool ObservesEvent(const UAbilitySystemComponent &Source, FGameplayTag Event);
     UPROPERTY()
     TObjectPtr<UMythicAbilityTagRelationshipMapping> AbilityTagRelationshipMapping;
 
@@ -199,6 +201,7 @@ private:
     friend class UMythicAttributeSet;
     friend class UMythicLifeComponent;
     friend class UMythicTagComponent;
+    friend class UMythicEventComponent;
     struct FVitalGauge {
         FMassAbilityResourceSample Balance;
         float Rate = 0.f;
@@ -213,6 +216,11 @@ private:
     /** Null for a character that keeps its states here. */
     UPROPERTY(Transient)
     TObjectPtr<UMythicTagComponent> CharacterTags;
+    /** Null for a character whose listeners are kept here. */
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicEventComponent> CharacterEvents;
+    /** True when an ability the engine runs waits for this event. */
+    static bool ObservesEvent(const UAbilitySystemComponent &Source, FGameplayTag Event);
     int32 CountTag(const FGameplayTag &Tag) const { return GameplayTagCountContainer.GetExplicitTagCount(Tag); }
     bool bOnMass = false;
     FMythicCombatStats &OwnStats();

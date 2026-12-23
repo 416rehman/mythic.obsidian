@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "GAS/MythicEventComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
@@ -86,13 +87,13 @@ struct FStatusReplay {
         TMap<FGameplayTag, FDelegateHandle> Listeners;
         const auto Observe = [&](FGameplayTag Tag) {
             if (!Tag.IsValid() || Listeners.Contains(Tag)) return;
-            Listeners.Add(Tag, Target->GenericGameplayEventCallbacks.FindOrAdd(Tag).AddLambda(
+            Listeners.Add(Tag, UMythicEventComponent::On(*Target, Tag).AddLambda(
                 [&](const FGameplayEventData *Event) { Received.Add(Event->EventTag); }));
         };
         Observe(TAG_Event_ApplyStatus);
         for (const auto &Rule : Status.Reactions) Observe(Rule.ReactionEventTag);
         ON_SCOPE_EXIT {
-            for (const auto &Pair : Listeners) Target->GenericGameplayEventCallbacks.FindChecked(Pair.Key).Remove(Pair.Value);
+            for (const auto &Pair : Listeners) UMythicEventComponent::On(*Target, Pair.Key).Remove(Pair.Value);
         };
         if (!UMythicStatusRegistry::ApplyStatusEffect(Target, &Status, Actor, Actor, Duration, Input)) return false;
         TArray<FGameplayTag> Events;
@@ -212,11 +213,11 @@ struct FStatusReplay {
             Result = Death;
             ++Deaths;
         });
-        auto &Events = Sources[0]->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL);
+        auto &Events = UMythicEventComponent::On(*Sources[0], GAS_EVENT_KILL);
         const auto Killed = Events.AddLambda([&](const FGameplayEventData *) { ++Kills; });
         ON_SCOPE_EXIT {
             Life->OnDeathResolved.Remove(Died);
-            if (IsValid(Sources[0])) Sources[0]->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL).Remove(Killed);
+            if (IsValid(Sources[0])) UMythicEventComponent::On(*Sources[0], GAS_EVENT_KILL).Remove(Killed);
         };
         if (bRemoveSource && !Sources[0]->GetOwnerActor()->Destroy()) return false;
         Clock->Restore(*Deadline, false);

@@ -6,6 +6,7 @@
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/MythicLootSettings.h"
 #include "System/MythicAssetManager.h"
+#include "GAS/MythicEventComponent.h"
 
 #if WITH_EDITOR
 bool UTalentFragment::IsValidFragment(FText &OutErrorMessage) const {
@@ -131,7 +132,7 @@ void UTalentFragment::StopListening() {
     Listeners.Reset();
     if (ASC) {
         for (const auto &[Event, Handle] : Events) {
-            if (auto *Delegate = ASC->GenericGameplayEventCallbacks.Find(Event)) Delegate->Remove(Handle);
+            UMythicEventComponent::On(*ASC, Event).Remove(Handle);
         }
     }
     Events.Reset();
@@ -180,7 +181,7 @@ void UTalentFragment::Listen(UAbilitySystemComponent &Owner, FGuid ItemId) {
         for (const auto &Rule : Definition->Triggers) {
             const auto Tag = Rule.TriggerEvent;
             if (!Events.Contains(Tag)) {
-                Events.Add(Tag, Owner.GenericGameplayEventCallbacks.FindOrAdd(Tag).AddUObject(
+                Events.Add(Tag, UMythicEventComponent::On(Owner, Tag).AddUObject(
                     this, &UTalentFragment::OnTalentEvent, Tag, Version));
             }
         }

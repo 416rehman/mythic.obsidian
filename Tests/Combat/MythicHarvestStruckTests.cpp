@@ -11,6 +11,7 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "World/Harvesting/MythicHarvestTypes.h"
+#include "GAS/MythicEventComponent.h"
 
 namespace {
 
@@ -112,7 +113,7 @@ bool FMythicHarvestStruckReachesStrikerTest::RunTest(const FString &Parameters) 
 
     int32 Raised = 0;
     FGameplayEventData Seen;
-    ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HARVEST_STRUCK).AddLambda(
+    UMythicEventComponent::On(*ASC, GAS_EVENT_HARVEST_STRUCK).AddLambda(
         [&Raised, &Seen](const FGameplayEventData *Payload) {
             ++Raised;
             if (Payload) {

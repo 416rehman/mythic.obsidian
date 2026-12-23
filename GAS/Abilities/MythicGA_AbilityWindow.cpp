@@ -27,6 +27,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Player/MythicPlayerState.h"
@@ -445,7 +446,7 @@ void UMythicGA_AbilityWindow::BeginSequence() { if (IsWindowAuthority() && !bEnd
 void UMythicGA_AbilityWindow::PublishLifecycleEvent(FGameplayTag EventTag) {
     if (!IsWindowAuthority()) return;
     auto *ASC = SourceSystem();
-    if (!ASC || !UMythicAbilitySystemComponent::ObservesEvent(*ASC, EventTag)) return;
+    if (!ASC || !UMythicEventComponent::IsHeard(*ASC, EventTag)) return;
     FMythicAbilityQuery Query=LifecycleTargetQuery; Query.bParty=false; Query.MaxTargets=1;
     const FVector CasterLocation=WindowAvatar->GetActorLocation();
     FMythicAbilityRecipient Focus = IntentTarget;
@@ -477,7 +478,7 @@ void UMythicGA_AbilityWindow::PublishLifecycleEvent(FGameplayTag EventTag) {
             return;
         }
     }
-    ASC->HandleGameplayEvent(EventTag, &Event);
+    UMythicEventComponent::Send(*ASC, Event);
 }
 bool UMythicGA_AbilityWindow::ScheduleSignal(FName Name, float Delay) {
     const auto Timeline = Schedule.Pin();
@@ -932,7 +933,7 @@ bool UMythicGA_AbilityWindow::ListenToActor(AActor* Actor,FGameplayTag Event,FNa
     auto* ASC=AbilityASC(Actor);
     if (!IsWindowAuthority() || !ASC || !Event.IsValid() || Name.IsNone()) return false;
     for (const auto& Existing:Listeners) if (!Existing.bStatus && Existing.ASC==ASC && Existing.Tag==Event) return false;
-    const FDelegateHandle Handle=ASC->GenericGameplayEventCallbacks.FindOrAdd(Event).AddUObject(this,&ThisClass::HandleActorEvent,TWeakObjectPtr<AActor>(Actor),Name);
+    const FDelegateHandle Handle=UMythicEventComponent::On(*ASC, Event).AddUObject(this,&ThisClass::HandleActorEvent,TWeakObjectPtr<AActor>(Actor),Name);
     Listeners.Add({ASC,Event,Handle,false,Name}); return true;
 }
 bool UMythicGA_AbilityWindow::ListenToStatus(AActor* Actor,FGameplayTag Status,FName Name) {
@@ -1177,7 +1178,7 @@ void UMythicGA_AbilityWindow::CleanupWindow() {
     }
     for (const auto& Listener:Listeners) if (auto* ASC=Listener.ASC.Get()) {
         if (Listener.bStatus) UMythicTagComponent::OnHeld(*ASC, Listener.Tag).Remove(Listener.Handle);
-        else if (auto* Delegate=ASC->GenericGameplayEventCallbacks.Find(Listener.Tag)) Delegate->Remove(Listener.Handle);
+        else UMythicEventComponent::On(*ASC, Listener.Tag).Remove(Listener.Handle);
     }
     for (const auto& Listener:ShieldListeners) if (auto* ASC=Listener.Key.Get()) ASC->OnOwnedShieldAbsorbed.Remove(Listener.Value);
     if (const auto Pool = ShieldPool.Pin()) {

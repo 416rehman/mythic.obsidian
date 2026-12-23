@@ -8,6 +8,7 @@
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
+#include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/Runes/MythicRuneComponent.h"
@@ -135,6 +136,12 @@ void UMythicAbilitySystemComponent::NotifyAbilityEnded(
 void UMythicAbilitySystemComponent::SetTagRelationshipMapping(UMythicAbilityTagRelationshipMapping *NewMapping) {
     AbilityTagRelationshipMapping = NewMapping;
     OnAbilityProjectionChanged.Broadcast();
+}
+
+int32 UMythicAbilitySystemComponent::HandleGameplayEvent(FGameplayTag EventTag, const FGameplayEventData *Payload) {
+    const int32 Started = Super::HandleGameplayEvent(EventTag, Payload);
+    if (CharacterEvents) CharacterEvents->Tell(EventTag, Payload);
+    return Started;
 }
 
 bool UMythicAbilitySystemComponent::ObservesEvent(const UAbilitySystemComponent &Source, FGameplayTag Event) {

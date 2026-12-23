@@ -9,6 +9,7 @@
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Tests/Combat/MythicTestEffects.h"
 
@@ -17,11 +18,6 @@ namespace {
 bool IsTriggeredSpecActive(const UAbilitySystemComponent *ASC, const FGameplayAbilitySpecHandle Handle) {
     const FGameplayAbilitySpec *Spec = ASC->FindAbilitySpecFromHandle(Handle);
     return Spec && Spec->IsActive();
-}
-
-bool IsTriggeredEventBound(const UAbilitySystemComponent *ASC, const FGameplayTag Event) {
-    const FGameplayEventMulticastDelegate *Delegate = ASC->GenericGameplayEventCallbacks.Find(Event);
-    return Delegate && Delegate->IsBound();
 }
 
 }
@@ -78,7 +74,7 @@ bool FMythicTriggeredSurvivesCancelAllTest::RunTest(const FString &Parameters) {
     if (!TestTrue(TEXT("the trigger ability is active before the cancel"), IsTriggeredSpecActive(ASC, TriggeredHandle))) {
         return false;
     }
-    if (!TestTrue(TEXT("its event is bound before the cancel"), IsTriggeredEventBound(ASC, GAS_EVENT_KILL))) {
+    if (!TestTrue(TEXT("its event is bound before the cancel"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_KILL))) {
         return false;
     }
 
@@ -89,11 +85,11 @@ bool FMythicTriggeredSurvivesCancelAllTest::RunTest(const FString &Parameters) {
     const bool bListening = IsTriggeredSpecActive(ASC, TriggeredHandle);
     TestTrue(TEXT("CancelAllAbilities ended the control passive"), bCancelled);
     TestTrue(TEXT("The trigger ability stays active through cancellation"), bListening);
-    TestTrue(TEXT("its event callback is still bound after CancelAllAbilities"), IsTriggeredEventBound(ASC, GAS_EVENT_KILL));
+    TestTrue(TEXT("its event callback is still bound after CancelAllAbilities"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_KILL));
 
     ASC->ClearAbility(TriggeredHandle);
     TestNull(TEXT("clearing the ability still removes it"), ASC->FindAbilitySpecFromHandle(TriggeredHandle));
-    TestFalse(TEXT("and unbinds its event"), IsTriggeredEventBound(ASC, GAS_EVENT_KILL));
+    TestFalse(TEXT("and unbinds its event"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_KILL));
 
     AddInfo(FString::Printf(TEXT("Control cancelled %d, trigger survived %d"), bCancelled, bListening));
     return true;

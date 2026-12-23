@@ -55,6 +55,7 @@
 #include "Proficiency/ProficiencyComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
+#include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "Proficiency/ProficiencyDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
@@ -1866,7 +1867,7 @@ bool AMythicPlayerController::TryChargeCurrency(int32 Amount) {
         Payload.Instigator = GetPawn();
         Payload.Target = ASC->GetAvatarActor();
         Payload.EventMagnitude = static_cast<float>(Charged);
-        ASC->HandleGameplayEvent(GAS_EVENT_CURRENCY_SPENT, &Payload);
+        UMythicEventComponent::Send(*ASC, Payload);
     }
 
     FMythicHudNotice Notice;
@@ -3175,7 +3176,7 @@ void AMythicPlayerController::NotifyItemAcquired(const UItemDefinition *ItemDef,
     Payload.OptionalObject = ItemDef;
     MythicStampItemIdentity(Payload, ItemDef);
     Payload.EventMagnitude = static_cast<float>(Quantity);
-    ASC->HandleGameplayEvent(GAS_EVENT_ITEM_ACQUIRED, &Payload);
+    UMythicEventComponent::Send(*ASC, Payload);
 }
 
 void AMythicPlayerController::NotifyItemUsed(const UItemDefinition *ItemDef, int32 Quantity) {
@@ -3192,7 +3193,7 @@ void AMythicPlayerController::NotifyItemUsed(const UItemDefinition *ItemDef, int
     Payload.OptionalObject = ItemDef;
     MythicStampItemIdentity(Payload, ItemDef);
     Payload.EventMagnitude = static_cast<float>(Quantity);
-    ASC->HandleGameplayEvent(GAS_EVENT_ITEM_USED, &Payload);
+    UMythicEventComponent::Send(*ASC, Payload);
 }
 
 void AMythicPlayerController::NotifyItemEquipped(const UItemDefinition *ItemDef) {
@@ -3209,7 +3210,7 @@ void AMythicPlayerController::NotifyItemEquipped(const UItemDefinition *ItemDef)
     Payload.OptionalObject = ItemDef;
     MythicStampItemIdentity(Payload, ItemDef);
     Payload.EventMagnitude = 1.0f;
-    ASC->HandleGameplayEvent(GAS_EVENT_ITEM_EQUIPPED, &Payload);
+    UMythicEventComponent::Send(*ASC, Payload);
 }
 
 void AMythicPlayerController::NotifyTalkedToNPC(const FGameplayTag &NpcTag) {
@@ -3224,7 +3225,7 @@ void AMythicPlayerController::NotifyTalkedToNPC(const FGameplayTag &NpcTag) {
     Payload.Target = ASC->GetAvatarActor();
     Payload.TargetTags.AddTag(NpcTag);
     Payload.EventMagnitude = 1.0f;
-    ASC->HandleGameplayEvent(GAS_EVENT_TALKED_TO_NPC, &Payload);
+    UMythicEventComponent::Send(*ASC, Payload);
 }
 
 void AMythicPlayerController::ClientShowShieldBroken_Implementation() {

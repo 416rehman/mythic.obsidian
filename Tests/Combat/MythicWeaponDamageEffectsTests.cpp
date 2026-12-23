@@ -20,6 +20,7 @@
 #include "GAS/MythicTags_GAS.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Misc/ScopeExit.h"
+#include "GAS/MythicEventComponent.h"
 
 namespace {
 bool TestExactExecution(FAutomationTestBase &Test, const UGameplayEffect *Effect,
@@ -302,7 +303,7 @@ bool FMythicWeaponDamageDirectTargetDispatchTest::RunTest(
 
     int32 DeliveredCount = 0;
     float DeliveredMagnitudeSum = 0.0f;
-    AttackerASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).AddLambda(
+    UMythicEventComponent::On(*AttackerASC, GAS_EVENT_DMG_DELIVERED).AddLambda(
         [&](const FGameplayEventData *Payload) {
             if (Payload) {
                 ++DeliveredCount;
@@ -313,7 +314,7 @@ bool FMythicWeaponDamageDirectTargetDispatchTest::RunTest(
     int32 ReceivedACount = 0;
     int32 ReceivedAItem = INDEX_NONE;
     float ReceivedAMagnitude = 0.0f;
-    VictimAASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda(
+    UMythicEventComponent::On(*VictimAASC, GAS_EVENT_DMG_RECEIVED).AddLambda(
         [&](const FGameplayEventData *Payload) {
             if (Payload) {
                 ++ReceivedACount;
@@ -327,7 +328,7 @@ bool FMythicWeaponDamageDirectTargetDispatchTest::RunTest(
     int32 ReceivedBCount = 0;
     int32 ReceivedBItem = INDEX_NONE;
     float ReceivedBMagnitude = 0.0f;
-    VictimBASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda(
+    UMythicEventComponent::On(*VictimBASC, GAS_EVENT_DMG_RECEIVED).AddLambda(
         [&](const FGameplayEventData *Payload) {
             if (Payload) {
                 ++ReceivedBCount;

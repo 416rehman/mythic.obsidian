@@ -53,6 +53,15 @@ public:
         Test->TestEqual(TEXT("repeat mature replay cannot duplicate learned rows"),Skills->GetSkillProgress().Num(),3);
         for (const auto& Row:Before) Test->TestTrue(*FString::Printf(TEXT("repeat replay preserves permanent base %s"),*Row.Key.GetName()),FMath::IsNearlyEqual(Row.Value,ASC->GetNumericAttributeBase(Row.Key)));
         Test->TestTrue(TEXT("repeat replay cannot grant selected ability specs"),ASC->GetActivatableAbilities().IsEmpty());
+        const auto Server=Component->GetSummary(0);
+        Test->TestFalse(TEXT("a level 15 fighter still has a milestone ahead"),Server.NextMilestoneName.IsEmpty());
+        // Only the server restores this component. An owning client has the roster and the stats, nothing else.
+        Component->ASC=nullptr; Component->Proficiencies={Track};
+        const auto Client=Component->GetSummary(0);
+        Test->TestEqual(TEXT("the owning client reads the same level"),Client.Level,Server.Level);
+        Test->TestEqual(TEXT("the owning client reads the same XP"),Client.CurrentXP,Server.CurrentXP);
+        Test->TestEqual(TEXT("the owning client names the same next milestone"),Client.NextMilestoneName.ToString(),Server.NextMilestoneName.ToString());
+        Test->TestEqual(TEXT("the owning client places it at the same level"),Client.NextMilestoneLevel,Server.NextMilestoneLevel);
         DestroyOwnedAbilityTestWorld(Game.Get()); return true;
     }
 };

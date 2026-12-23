@@ -24,6 +24,7 @@
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/EnvironmentController/MythicEnvironmentHazardComponent.h"
 #include "World/Feedback/MythicCamaraderieComponent.h"
+#include "GAS/MythicEventComponent.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include <limits>
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
@@ -691,7 +692,7 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
     int32 Openings = 0;
     FGameplayEffectContextHandle Opening;
     bool bSelected = false;
-    const auto OnBegin = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FGameplayEventData *Event) {
+    const auto OnBegin = UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FGameplayEventData *Event) {
         ++Openings;
         Opening = Event->ContextHandle;
         const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Opening);
@@ -718,7 +719,7 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
     FName Action;
     FGameplayTagContainer DeliveredTags;
     FMythicCondition AtImpact;
-    auto &Events = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED);
+    auto &Events = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_DELIVERED);
     const auto Listener = Events.AddLambda([&](const FGameplayEventData *Event) {
         const auto *Hit = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
         if (!Hit || !Hit->MassParticipant || Hit->MassTarget != Target.Id || !Hit->ActionSnapshot
@@ -734,8 +735,8 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
     const float Stamina = Vitals->GetCurrentStamina();
     Fixture.World->Tick(LEVELTICK_All, Window->WindupSeconds + .001f);
     Fixture.World->GetSubsystem<UMassSimulationSubsystem>()->ResumeSimulation();
-    ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_SKILL_BEGIN).Remove(OnBegin);
-    ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_DELIVERED).Remove(Listener);
+    UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_BEGIN).Remove(OnBegin);
+    UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_DELIVERED).Remove(Listener);
     Test.TestEqual(TEXT("A listener for the damage family sees the chosen NPC before impact"), PreHits, 1);
     const auto After = Fixture.Read(Target.Entity);
     Test.TestEqual(TEXT("The damage event sees the paid hit"), AtImpact.Health.Value, After.Health.Value);
@@ -818,7 +819,7 @@ bool ExerciseMassAreaSkill(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixt
     const auto Caster = UMythicCombatRelationshipLibrary::ResolveEntityId(Fixture.Pawn);
     TArray<FMythicEntityId> Order;
     TArray<MythicCombat::FHitRollKey> Keys;
-    auto &Events = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED);
+    auto &Events = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_DELIVERED);
     const auto Listener = Events.AddLambda([&](const FGameplayEventData *Event) {
         const auto *Hit = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
         if (!Hit || !Hit->MassParticipant || Hit->DamageOrigin != GAS_HIT_SKILL) return;
@@ -960,7 +961,7 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
             Contacts.Accept(Key, Sample->MaxTargets, false) && !Contacts.Accept(Key, Sample->MaxTargets, false))) return false;
 
         int32 Delivered = 0;
-        auto &Callbacks = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED);
+        auto &Callbacks = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_DELIVERED);
         const auto Listener = Callbacks.AddLambda([&](const FGameplayEventData *Event) {
             const auto *Context = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
             if (Context && !Context->GetAbility() && Context->GetSourceObject() == Attack
@@ -975,7 +976,7 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
         const FMythicMassContact Contact{Target, Hit.ToHitResult(Origin)};
         bool bWearPaid = false;
         const bool Accepted = MythicWeaponDamage::ApplyHits(*Attack, *ASC, *Attack, {}, MakeArrayView(&Contact, 1), bWearPaid);
-        ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).Remove(Listener);
+        UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_DELIVERED).Remove(Listener);
         if (!Test.TestTrue(TEXT("The equipped item pays for a swing without a granted ability"), Accepted && bWearPaid)) return false;
         const auto Paid = Fixture.Read(Target.Entity);
         const int32 Wear = Durability ? Fresh - Durability->GetCurrentDurability() : 0;
@@ -999,7 +1000,7 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
         Life->GetHealth() - BeforeHit, Fixture.PerHit, Fixture.PerKill));
     const float Recovered = Life->GetHealth();
     if (!Test.TestEqual(TEXT("One confirmed contact pays the player once"), Recovered, BeforeHit + Fixture.PerHit, UE_KINDA_SMALL_NUMBER)) return false;
-    ASC->HandleGameplayEvent(Report.EventTag, &Report);
+    UMythicEventComponent::Send(*ASC, Report);
     if (!Test.TestEqual(TEXT("Replaying the delivery notice cannot heal twice"), Life->GetHealth(), Recovered, 0.f)
         || !ExerciseMassAreaSkill(Test, Fixture, Hunter, First)) return false;
 
@@ -1128,7 +1129,7 @@ bool ExerciseLandingRune(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixtur
     auto *ASC = Player.GetMythicAbilitySystemComponent();
     int32 Hits = 0;
     MythicCombat::FHitRollKey Roll;
-    const auto Listener = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).AddLambda(
+    const auto Listener = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_DELIVERED).AddLambda(
         [&](const FGameplayEventData *Event) {
             const auto *Hit = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
             if (!Hit || Hit->DamageOrigin != GAS_HIT_RUNE || Hit->GetSourceObject() != Rune) return;
@@ -1144,7 +1145,7 @@ bool ExerciseLandingRune(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixtur
     Land(Metres * .5f);
     Test.TestEqual(TEXT("A short drop cannot trigger the rune"), Hits, 0);
     Land(Metres + 1.f);
-    ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_DELIVERED).Remove(Listener);
+    UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_DELIVERED).Remove(Listener);
     const auto After = Fixture.Read(Enemy);
     MythicMassCombat::FEventTarget Struck, Protected;
     if (!Combat.Describe(Manager, Target, Struck) || !Combat.Describe(Manager, Ally, Protected)) return false;
@@ -1292,7 +1293,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     };
     const auto Apply = [&](const FMythicEntityId &Id, uint32 Index) { return ApplyStatus(*Poison, Id, Index); };
     TArray<FMythicEntityId> Sources;
-    const auto OnStatus = ASC->GenericGameplayEventCallbacks.FindOrAdd(TAG_Event_ApplyStatus).AddLambda(
+    const auto OnStatus = UMythicEventComponent::On(*ASC, TAG_Event_ApplyStatus).AddLambda(
         [&](const FGameplayEventData *Payload) {
             if (!Payload || !Payload->InstigatorTags.HasTagExact(Poison->StatusType)) return;
             FMythicTriggerParty Party;
@@ -1303,7 +1304,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     auto Choice = FMythicStatusGroupReservation::Reserve(ASC, {Poison});
     const bool bOther = Apply(First.Id, 1) && Choice && Choice->IsCurrent();
     const bool bApplied = bStarted && bOther && Apply(Bandit.Id, 2);
-    ASC->GenericGameplayEventCallbacks.FindChecked(TAG_Event_ApplyStatus).Remove(OnStatus);
+    UMythicEventComponent::On(*ASC, TAG_Event_ApplyStatus).Remove(OnStatus);
     if (!Test.TestTrue(TEXT("Another NPC's poison leaves the selected group removable"), bOther)
         || !Test.TestTrue(TEXT("Refreshing the selected group invalidates the old cleanse"), bApplied && !Choice->Consume().bRemoved)) return false;
     if (!Test.TestTrue(TEXT("Each player status event identifies the NPC that applied that stack"),
@@ -1416,7 +1417,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     const float Health = Life->GetHealth();
     int32 Received = 0;
     FGameplayEffectContextHandle Receipt;
-    auto &Events = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED);
+    auto &Events = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED);
     const auto Listener = Events.AddLambda([&](const FGameplayEventData *Event) {
         if (!Event) return;
         const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
@@ -1432,7 +1433,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
         }
     });
     const bool bResolved = Strike(PlayerTarget);
-    ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_RECEIVED).Remove(Listener);
+    UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).Remove(Listener);
     const auto *After = FMythicGameplayEffectContext::ExtractEffectContext(Receipt);
     Test.AddInfo(FString::Printf(TEXT("Mass weapon against player %.2f -> %.2f, events %d, source actor %d"),
         Health, Life->GetHealth(), Received, Living.FindHusk(Entity) != nullptr));
@@ -1454,7 +1455,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     Test.TestTrue(TEXT("The last source ends the guard"), State() == EMythicRuneHudState::Hidden);
     const float Guarded = Life->GetHealth();
     int32 Replies = 0;
-    const auto Reply = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).AddLambda(
+    const auto Reply = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_DELIVERED).AddLambda(
         [&](const FGameplayEventData *Event) {
             const auto *Hit = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
             if (Hit && Hit->DamageOrigin == GAS_HIT_RUNE && Hit->GetSourceObject() == Counter && Hit->MassTarget == Bandit.Id
@@ -1466,7 +1467,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     ASC->AddLooseGameplayTag(GAS_BUFF_FORTIFY);
     const bool bBlocked = Strike(PlayerTarget);
     ASC->RemoveLooseGameplayTag(GAS_BUFF_FORTIFY);
-    ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_DELIVERED).Remove(Reply);
+    UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_DELIVERED).Remove(Reply);
     Runes->ServerUnequipRune(0);
     Test.AddInfo(FString::Printf(TEXT("Riposte responses %d, counter loss %.2f, player %.2f -> %.2f"), Replies, CounterLoss, Guarded, Life->GetHealth()));
     if (!Test.TestTrue(TEXT("The parry protects the wearer and hits the same Mass attacker once"),
@@ -2431,12 +2432,12 @@ bool FMythicFallCreditsShoverTest::RunTest(const FString &) {
     const auto &Second = Settings.FallCurve[1];
     const float Impact = FMath::Lerp(First.Speed, Second.Speed, 0.5f);
     TWeakObjectPtr<const AActor> Credited;
-    const auto Handle = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda(
+    const auto Handle = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).AddLambda(
         [&Credited](const FGameplayEventData *Event) {
             if (Event && Event->InstigatorTags.HasTagExact(GAS_HIT_FALL)) Credited = Event->Instigator.Get();
         });
     ON_SCOPE_EXIT {
-        if (auto *Events = ASC->GenericGameplayEventCallbacks.Find(GAS_EVENT_DMG_RECEIVED)) Events->Remove(Handle);
+        UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).Remove(Handle);
     };
     const int32 Strikes = Body->GetStrikeCount();
     const float Before = Body->GetHealth();
@@ -2510,11 +2511,11 @@ bool FMythicConditionHandoffTest::RunTest(const FString &) {
             if (Spec.Def && Spec.Def->IsA<UMythicGE_RestoreCondition>()) ++Commits;
         });
     int32 Hits = 0;
-    const auto HitHandle = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda(
+    const auto HitHandle = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).AddLambda(
         [&Hits](const FGameplayEventData *) { ++Hits; });
     ON_SCOPE_EXIT {
         ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Handle);
-        if (auto *Events = ASC->GenericGameplayEventCallbacks.Find(GAS_EVENT_DMG_RECEIVED)) Events->Remove(HitHandle);
+        UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).Remove(HitHandle);
     };
     auto* Restored = Fixture.Host(Fighter);
     if (!TestTrue(TEXT("The same host restores the fighter in one transaction"),
@@ -3250,10 +3251,10 @@ bool FMythicStatusHandoffTest::RunTest(const FString &) {
     const double Elapsed = Period;
     Clock->Restore(Saved.WrittenAt + Elapsed, true);
     int32 Onsets = 0;
-    const auto OnApply = ASC->GenericGameplayEventCallbacks.FindOrAdd(TAG_Event_ApplyStatus).AddLambda(
+    const auto OnApply = UMythicEventComponent::On(*ASC, TAG_Event_ApplyStatus).AddLambda(
         [&Onsets](const FGameplayEventData *) { ++Onsets; });
     ON_SCOPE_EXIT {
-        if (auto *Events = ASC->GenericGameplayEventCallbacks.Find(TAG_Event_ApplyStatus)) Events->Remove(OnApply);
+        UMythicEventComponent::On(*ASC, TAG_Event_ApplyStatus).Remove(OnApply);
     };
     auto* Restored = Fixture.Host(Fighter, EMythicHuskDemand::Hit);
     if (!Restored || Restored->GetAbilitySystemComponent() != ASC) return false;

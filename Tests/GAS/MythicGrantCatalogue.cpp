@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "GAS/MythicEventComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
@@ -447,9 +448,9 @@ struct FCatalogue {
         int32 Total = 0;
         int32 Applications = 0;
         int32 Rolled = 0, Checked = 0;
-        const auto Listener = Other->GenericGameplayEventCallbacks.FindOrAdd(TAG_Event_ApplyStatus).AddLambda(
+        const auto Listener = UMythicEventComponent::On(*Other, TAG_Event_ApplyStatus).AddLambda(
             [&](const FGameplayEventData *) { ++Applications; });
-        ON_SCOPE_EXIT { Other->GenericGameplayEventCallbacks.FindOrAdd(TAG_Event_ApplyStatus).Remove(Listener); };
+        ON_SCOPE_EXIT { UMythicEventComponent::On(*Other, TAG_Event_ApplyStatus).Remove(Listener); };
 
         for (const auto &Row : Series) {
             const auto &Talent = Row.Talent;
@@ -487,7 +488,7 @@ struct FCatalogue {
                 Parent->RollBranch = Attempt.Parent;
                 if (Attempt.bPeriodic) Parent->DamageOrigin = GAS_HIT_PERIODIC;
                 const int32 Before = Applications;
-                Sender->HandleGameplayEvent(Event.EventTag, &Event);
+                UMythicEventComponent::Send(*Sender, Event);
                 if (Attempt.bImmune) Other->RemoveLooseGameplayTag(GAS_IMMUNE_HARDCC);
                 if (Attempt.bTags) GateTarget->RemoveLooseGameplayTags(Row.Tags);
                 if (!Test.TestTrue(TEXT("Capture live groups"), UMythicStatusRegistry::CaptureGroups(*Other, Clock->GetWorldTime(), Groups))) return false;

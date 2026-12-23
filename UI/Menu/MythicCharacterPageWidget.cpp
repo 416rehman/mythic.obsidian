@@ -71,7 +71,6 @@
 #include "GameFramework/PlayerState.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
 #include "GAS/MythicStatComponent.h"
-#include "GAS/MythicTags_GAS.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Input/MythicControlsComponent.h"
 #include "Player/MythicPlayerController.h"
@@ -176,17 +175,12 @@ void UMythicCharacterPageWidget::BindProgression() {
     if (!PC) {
         return;
     }
-    UAbilitySystemComponent *ASC = nullptr;
-    if (APlayerState *PS = PC->PlayerState) {
-        ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PS);
-    }
-    if (!ASC) {
+    auto *Stats = UMythicStatComponent::Find(UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PC->PlayerState));
+    if (!Stats) {
         return;
     }
 
-    ProgressionEventHandle = ASC->AddGameplayEventTagContainerDelegate(
-        FGameplayTagContainer(GAS_EVENT_PROFICIENCY_GAINED),
-        FGameplayEventTagMulticastDelegate::FDelegate::CreateUObject(this, &UMythicCharacterPageWidget::HandleProficiencyEvent));
+    Stats->OnStatChanged.AddUObject(this, &ThisClass::HandleStatChanged);
     bProgressionBound = true;
 }
 
@@ -195,19 +189,15 @@ void UMythicCharacterPageWidget::UnbindProgression() {
         return;
     }
     if (const APlayerController *PC = GetOwningPlayer()) {
-        if (APlayerState *PS = PC->PlayerState) {
-            if (UAbilitySystemComponent *ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PS)) {
-                ASC->RemoveGameplayEventTagContainerDelegate(FGameplayTagContainer(GAS_EVENT_PROFICIENCY_GAINED),
-                                                             ProgressionEventHandle);
-            }
+        if (auto *Stats = UMythicStatComponent::Find(UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PC->PlayerState))) {
+            Stats->OnStatChanged.RemoveAll(this);
         }
     }
-    ProgressionEventHandle.Reset();
     bProgressionBound = false;
 }
 
-void UMythicCharacterPageWidget::HandleProficiencyEvent(FGameplayTag Tag, const FGameplayEventData *Payload) {
-    RefreshHeader();
+void UMythicCharacterPageWidget::HandleStatChanged(const FGameplayAttribute &Stat, float, float) {
+    if (Stat.GetAttributeSetClass() == UMythicAttributeSet_Proficiencies::StaticClass()) RefreshHeader();
 }
 
 void UMythicCharacterPageWidget::RefreshHeader() {

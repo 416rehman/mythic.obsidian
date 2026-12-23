@@ -76,6 +76,11 @@ FGameplayAttribute UProficiencyDefinition::GetProgressCapacityAttribute() const 
     return Capacity ? Capacity->Attribute : FGameplayAttribute();
 }
 
+int32 UProficiencyDefinition::GetMilestoneLevel(int32 KeyMilestone) const {
+    const int32 Later = KeyMilestones.Num() - 1 - KeyMilestone;
+    return MaxLevel - Later * (MaxLevel / KeyMilestones.Num());
+}
+
 float UProficiencyDefinition::CalcXPCostForLevelUp(int32 Level, const UProficiencyDefinition *Def) {
     if (!Def) {
         UE_LOG(Myth, Error, TEXT("ProficiencyDefinition::CalcXPCostForLevelUp: Def is null."));

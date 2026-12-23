@@ -50,6 +50,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "GAS/MythicEventComponent.h"
 
 namespace MythicCombatQA {
 
@@ -399,10 +400,10 @@ struct FWorkload : TSharedFromThis<FWorkload> {
         for (APlayerController *PC : Players) {
             auto *State = PC->GetPlayerState<AMythicPlayerState>();
             Receipts.Add(State->GetPlayerId());
-            State->GetAbilitySystemComponent()->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED)
+            UMythicEventComponent::On(*State->GetAbilitySystemComponent(), GAS_EVENT_DMG_RECEIVED)
                 .AddSP(AsShared(), &FWorkload::OnDamage, State->GetPlayerId());
             if (Horde && Horde->bCounter) {
-                State->GetAbilitySystemComponent()->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED)
+                UMythicEventComponent::On(*State->GetAbilitySystemComponent(), GAS_EVENT_DMG_DELIVERED)
                     .AddSPLambda(this, [this](const FGameplayEventData* Event) { Horde->OnCounter(Event); });
             }
         }

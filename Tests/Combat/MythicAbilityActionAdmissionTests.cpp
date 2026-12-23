@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "GAS/MythicEventComponent.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Tests/Combat/MythicAbilityWindowTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
@@ -25,8 +26,8 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
     auto *Window = Skills->GetWindow(0);
     if (!TestNotNull(TEXT("native probe retains the production window implementation"),Window)) return false;
     int32 Begins=0;
-    const auto Begin=ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FGameplayEventData*) { ++Begins; });
-    ON_SCOPE_EXIT { ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_SKILL_BEGIN).Remove(Begin); };
+    const auto Begin=UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FGameplayEventData*) { ++Begins; });
+    ON_SCOPE_EXIT { UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_BEGIN).Remove(Begin); };
     for (const bool bQuarantined:{false,true}) {
         TGuardValue<bool> Reconcile(Affixes->Equipped->bReconciling,!bQuarantined);
         TGuardValue<bool> Quarantine(Affixes->Equipped->bQuarantined,bQuarantined);
@@ -88,7 +89,7 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
     const float Expected = Vitals->GetHealth() - Vitals->GetMaxHealth() * HealthCost->MaxHealthFraction;
     if (!TestTrue(TEXT("the test price must leave the caster alive"), Expected > 0.f && Expected < Vitals->GetHealth())) return false;
     int32 Payments = 0;
-    const auto OnDamage = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda([&](const FGameplayEventData *Event) {
+    const auto OnDamage = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).AddLambda([&](const FGameplayEventData *Event) {
         if (!Event->InstigatorTags.HasTagExact(GAS_HIT_SELF)) return;
         ++Payments;
         TestTrue(TEXT("health cost names the equipped definition"), Event->ContextHandle.GetSourceObject() == Definition);
@@ -108,7 +109,7 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
     });
     ON_SCOPE_EXIT {
         Skills->OnCooldownChanged().Remove(OnCooldown);
-        ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).Remove(OnDamage);
+        UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).Remove(OnDamage);
         ASC->OnVitalRateChanged.Remove(OnStamina);
     };
     TestTrue(TEXT("the skill starts with both prices funded"), Skills->PressSkill(0));

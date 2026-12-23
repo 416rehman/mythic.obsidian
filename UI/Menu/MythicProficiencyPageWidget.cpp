@@ -4,7 +4,6 @@
 
 #include <initializer_list>
 
-#include "AbilitySystemComponent.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "Blueprint/WidgetTree.h"
 #include "Mythic.h"
@@ -27,7 +26,8 @@
 #include "UI/MythicUIKit.h"
 #include "UI/MythicUIStyle.h"
 #include "GameFramework/PlayerState.h"
-#include "GAS/MythicTags_GAS.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
+#include "GAS/MythicStatComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
@@ -114,16 +114,11 @@ void UMythicProficiencyPageWidget::Bind() {
     if (!PC) {
         return;
     }
-    UAbilitySystemComponent *ASC = nullptr;
-    if (APlayerState *PS = PC->PlayerState) {
-        ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PS);
-    }
-    if (!ASC) {
+    auto *Stats = UMythicStatComponent::Find(UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PC->PlayerState));
+    if (!Stats) {
         return;
     }
-    EventHandle = ASC->AddGameplayEventTagContainerDelegate(
-        FGameplayTagContainer(GAS_EVENT_PROFICIENCY_GAINED),
-        FGameplayEventTagMulticastDelegate::FDelegate::CreateUObject(this, &UMythicProficiencyPageWidget::HandleProficiencyEvent));
+    Stats->OnStatChanged.AddUObject(this, &ThisClass::HandleStatChanged);
     bBound = true;
 }
 
@@ -132,18 +127,15 @@ void UMythicProficiencyPageWidget::Unbind() {
         return;
     }
     if (const APlayerController *PC = GetOwningPlayer()) {
-        if (APlayerState *PS = PC->PlayerState) {
-            if (UAbilitySystemComponent *ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PS)) {
-                ASC->RemoveGameplayEventTagContainerDelegate(FGameplayTagContainer(GAS_EVENT_PROFICIENCY_GAINED), EventHandle);
-            }
+        if (auto *Stats = UMythicStatComponent::Find(UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PC->PlayerState))) {
+            Stats->OnStatChanged.RemoveAll(this);
         }
     }
-    EventHandle.Reset();
     bBound = false;
 }
 
-void UMythicProficiencyPageWidget::HandleProficiencyEvent(FGameplayTag Tag, const FGameplayEventData *Payload) {
-    Refresh();
+void UMythicProficiencyPageWidget::HandleStatChanged(const FGameplayAttribute &Stat, float, float) {
+    if (Stat.GetAttributeSetClass() == UMythicAttributeSet_Proficiencies::StaticClass()) Refresh();
 }
 
 FMythicProficiencyRow &UMythicProficiencyPageWidget::GetOrCreateRow(int32 Index) {

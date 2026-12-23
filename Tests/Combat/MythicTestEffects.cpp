@@ -3,6 +3,7 @@
 #include "AbilitySystemComponent.h"
 #include "GAS/Combat/MythicTriggerState.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
+#include "GAS/MythicEventComponent.h"
 
 UMythicTestPassiveAbility::UMythicTestPassiveAbility() {
     ActivationPolicy = EMythicAbilityActivationPolicy::OnSpawn;
@@ -47,7 +48,7 @@ void UMythicTestTriggeredAbility::ActivateAbility(FGameplayAbilitySpecHandle Han
     for (const auto &Rule : Talent->Triggers) {
         const auto Tag = Rule.TriggerEvent;
         if (Bound.Contains(Tag)) continue;
-        Bound.Add(Tag, ASC->GenericGameplayEventCallbacks.FindOrAdd(Tag).AddUObject(this, &ThisClass::OnEvent, Tag));
+        Bound.Add(Tag, UMythicEventComponent::On(*ASC, Tag).AddUObject(this, &ThisClass::OnEvent, Tag));
     }
     SetCanBeCanceled(false);
 }
@@ -63,7 +64,7 @@ void UMythicTestTriggeredAbility::EndAbility(FGameplayAbilitySpecHandle Handle, 
         FGameplayAbilityActivationInfo Activation, bool bReplicate, bool bCancelled) {
     if (auto *ASC = Info->AbilitySystemComponent.Get()) {
         for (const auto &[Tag, Listener] : Bound) {
-            if (auto *Events = ASC->GenericGameplayEventCallbacks.Find(Tag)) Events->Remove(Listener);
+            UMythicEventComponent::On(*ASC, Tag).Remove(Listener);
         }
     }
     Bound.Reset();

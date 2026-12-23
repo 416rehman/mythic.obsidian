@@ -6,6 +6,7 @@
 #include "GAS/MythicTags_GAS.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Net/UnrealNetwork.h"
+#include "GAS/MythicEventComponent.h"
 
 
 AMythicResource::AMythicResource() {
@@ -105,7 +106,7 @@ void AMythicResource::BeginPlay() {
                 }
             }
 
-            this->AbilitySystemComponent->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddUObject(this, &AMythicResource::HandleDamageReceived);
+            UMythicEventComponent::On(*AbilitySystemComponent, GAS_EVENT_DMG_RECEIVED).AddUObject(this, &AMythicResource::HandleDamageReceived);
         }
         else {
             UE_LOG(LogTemp, Verbose, TEXT("Not server, not initializing default abilities and effects"));

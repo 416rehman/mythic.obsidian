@@ -12,6 +12,7 @@
 #include "GAS/Combat/MythicImpactGeometry.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Combat/MythicTriggerState.h"
+#include "GAS/MythicEventComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 #include "Tests/Combat/MythicCombatAttribution.h"
@@ -190,7 +191,7 @@ bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallba
             if (Mod.Attribute == GetHealthChangeAttribute() && GetHealth() > 0.f && Instigator && SourceASC && Victim
                 && SourceASC != ASC && SourceASC->GetAvatarActor() && SourceASC->GetAvatarActor() != Victim
                 && Data.EffectSpec.GetPeriod() <= 0.f && !bInHealthLossPreHook
-                && UMythicAbilitySystemComponent::ObservesEvent(*SourceASC, GAS_EVENT_DMG_PRE)
+                && UMythicEventComponent::IsHeard(*SourceASC, GAS_EVENT_DMG_PRE)
                 && (!Context || (!Context->bDamagePreDispatched && Context->DamageOrigin != GAS_HIT_PERIODIC))) {
                 const auto *Presentation = Victim->FindComponentByClass<UMythicEntityPresentationComponent>();
                 const auto Instance = Presentation ? Presentation->GetPresentationInstance() : FMythicEntityPresentationInstance();
@@ -200,7 +201,7 @@ bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallba
                     if (Context) Origin.Emplace(Context->DamageOrigin, ResolveHealthLossOrigin(Context->DamageOrigin, 0.f));
                     FGameplayEventData Event;
                     BuildDamageEventPayload(FMythicDamageInput::From(Data.EffectSpec), Instigator, Victim, GAS_EVENT_DMG_PRE, 0.f, Event);
-                    SourceASC->HandleGameplayEvent(Event.EventTag, &Event);
+                    UMythicEventComponent::Send(*SourceASC, Event);
                 }
                 if (GetHealth() <= 0.f || !IsValid(Victim) || ASC->GetAvatarActor() != Victim
                     || (Presentation && (!IsValid(Presentation) || Presentation->GetPresentationInstance() != Instance))
@@ -260,17 +261,17 @@ void UMythicAttributeSet_Life::DispatchHit(UAbilitySystemComponent &Source, cons
     }
     const FGameplayTag Tag = Kill ? GAS_EVENT_KILL : GAS_EVENT_DMG_DELIVERED;
     if (!IsValid(&Source) || Source.GetAvatarActor() != Avatar
-        || !UMythicAbilitySystemComponent::ObservesEvent(Source, Tag)) return;
+        || !UMythicEventComponent::IsHeard(Source, Tag)) return;
     auto *Event = MakeEvent();
     if (!Event) return;
     Event->EventTag = Tag;
     if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle); Kill && Context) {
         TGuardValue<const FMythicTerminalKill *> KillScope(Context->TerminalKill, Kill);
         TGuardValue<const FGameplayEventData *> EventScope(Context->TerminalKillEvent, Event);
-        Source.HandleGameplayEvent(Tag, Event);
+        UMythicEventComponent::Send(Source, *Event);
         return;
     }
-    Source.HandleGameplayEvent(Tag, Event);
+    UMythicEventComponent::Send(Source, *Event);
 }
 
 void UMythicAttributeSet_Life::ReportMassPulse(AActor &Source, const FMythicStrikeTarget &Target,
@@ -426,11 +427,11 @@ void UMythicAttributeSet_Life::ReceiveHealing(FGameplayEventData &Event) {
 
     // Use the captured recipient. A callback can replace the avatar before the next notification.
     if (!IsValid(Owner) || Owner->GetAvatarActor() != Victim) return;
-    if (IsValid(Sender)) Sender->HandleGameplayEvent(GAS_EVENT_HEAL_DELIVERED, &Event);
+    if (IsValid(Sender)) UMythicEventComponent::Send(*Sender, Event);
     if (!IsValid(Owner) || Owner->GetAvatarActor() != Victim) return;
     Event.EventTag = GAS_EVENT_HEAL_RECEIVED;
     Event.Target = Instigator;
-    Owner->HandleGameplayEvent(Event.EventTag, &Event);
+    UMythicEventComponent::Send(*Owner, Event);
 
     if (!IsValid(Owner) || !Owner->IsOwnerActorAuthoritative() || Owner->GetAvatarActor() != Victim
         || !IsValid(Instigator) || !IsValid(Source) || !IsValid(Victim) || Source == Victim
@@ -460,7 +461,7 @@ void UMythicAttributeSet_Life::SettleDamage(FGameplayEventData &Event, float Hea
         Event.EventTag = Tag;
         Event.EventMagnitude = Amount;
         Event.Target = Instigator;
-        ASC->HandleGameplayEvent(Tag, &Event);
+        UMythicEventComponent::Send(*ASC, Event);
     };
     const auto RecordAcceptedDamage = [this, ASC, Input](float PreviousHealth, float DamageMagnitude,
         float HealthLost, bool bLethal, bool bPeriodic, bool bDirectChange, AActor *Source, AActor *Victim,

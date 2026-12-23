@@ -14,6 +14,7 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTags_GAS.h"
 
 namespace {
@@ -175,17 +176,16 @@ bool FMythicStatusSuppressionTest::RunTest(const FString &Parameters) {
     const auto Capture = [&](const FGameplayEventData *Event) {
         if (Event && Event->InstigatorTags.HasTagExact(Burn->StatusType)) Notices.Add(Event->EventTag);
     };
-    auto &Listeners = Poisoned->GenericGameplayEventCallbacks;
-    const auto React = Listeners.FindOrAdd(Reaction->ReactionEventTag).AddLambda(Capture);
-    const auto Apply = Listeners.FindOrAdd(TAG_Event_ApplyStatus).AddLambda(Capture);
+    const auto React = UMythicEventComponent::On(*Poisoned, Reaction->ReactionEventTag).AddLambda(Capture);
+    const auto Apply = UMythicEventComponent::On(*Poisoned, TAG_Event_ApplyStatus).AddLambda(Capture);
     PushBuildup(Poisoned, Burn->Meter, Threshold);
     TestTrue(TEXT("Only the reaction fires, spending poison without granting burn"),
         Notices == TArray<FGameplayTag>{Reaction->ReactionEventTag}
         && !Poisoned->HasMatchingGameplayTag(Poison->GrantedStateTag) && !Poisoned->HasMatchingGameplayTag(Burn->GrantedStateTag));
 
     PushBuildup(Poisoned, Burn->Meter, Threshold);
-    Listeners.FindChecked(Reaction->ReactionEventTag).Remove(React);
-    Listeners.FindChecked(TAG_Event_ApplyStatus).Remove(Apply);
+    UMythicEventComponent::On(*Poisoned, Reaction->ReactionEventTag).Remove(React);
+    UMythicEventComponent::On(*Poisoned, TAG_Event_ApplyStatus).Remove(Apply);
     TestTrue(TEXT("The next burn lands and emits its application once"),
         Notices == TArray<FGameplayTag>{Reaction->ReactionEventTag, TAG_Event_ApplyStatus}
         && Poisoned->HasMatchingGameplayTag(Burn->GrantedStateTag));

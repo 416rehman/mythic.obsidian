@@ -26,6 +26,7 @@
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "MassEntitySubsystem.h"
 #include "Settings/MythicCombatSettings.h"
@@ -60,10 +61,10 @@ int32 MythicCombat::DispatchCombatEvent(UAbilitySystemComponent &Source, FGamepl
         if (Context && Mass && Living->MassCombat().Describe(Mass->GetMutableEntityManager(), *Target, Participant)) {
             TGuardValue<const MythicMassCombat::FEventTarget *> Scope(Context->MassParticipant, &Participant);
             Event.TargetTags = Participant.Tags;
-            return Source.HandleGameplayEvent(Event.EventTag, &Event);
+            return UMythicEventComponent::Send(Source, Event);
         }
     }
-    return Source.HandleGameplayEvent(Event.EventTag, &Event);
+    return UMythicEventComponent::Send(Source, Event);
 }
 
 namespace {
@@ -352,7 +353,7 @@ TArray<FActiveGameplayEffectHandle> FMythicDamageAction::Apply(const FMythicDama
 
     const auto SendEvent = [&](AActor *Primary, const FGameplayAbilityTargetDataHandle &Targets, FGameplayTag Tag,
                                const FMythicStrikeTarget *MassTarget = nullptr) {
-        if (!UMythicAbilitySystemComponent::ObservesEvent(System, Tag)) return;
+        if (!UMythicEventComponent::IsHeard(System, Tag)) return;
         FGameplayEventData Event;
         Event.Instigator = Avatar;
         Event.Target = Primary;

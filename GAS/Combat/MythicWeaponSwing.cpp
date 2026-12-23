@@ -15,6 +15,7 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "Input/MythicTraversalComponent.h"
 #include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
@@ -372,6 +373,6 @@ bool MythicWeaponAction::RaiseHarvestStruck(
         || !MakeHarvestStruckEvent(Result, Striker, ResourceActor, Event)) {
         return false;
     }
-    StrikerAbilitySystem->HandleGameplayEvent(GAS_EVENT_HARVEST_STRUCK, &Event);
+    UMythicEventComponent::Send(*StrikerAbilitySystem, Event);
     return true;
 }

@@ -48,7 +48,7 @@ class UTexture2D;
 class UUserWidget;
 class UVerticalBox;
 class UWidget;
-struct FGameplayEventData;
+struct FGameplayAttribute;
 struct FAnalogInputEvent;
 struct FGeometry;
 struct FPointerEvent;
@@ -499,12 +499,11 @@ private:
 
     void BindProgression();
     void UnbindProgression();
-    void HandleProficiencyEvent(FGameplayTag Tag, const FGameplayEventData *Payload);
+    void HandleStatChanged(const FGameplayAttribute &Stat, float Before, float After);
 
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInstanceDynamic> XpBarMID;
 
-    FDelegateHandle ProgressionEventHandle;
     bool bProgressionBound = false;
 
     int32 LastShownLevel = MIN_int32;

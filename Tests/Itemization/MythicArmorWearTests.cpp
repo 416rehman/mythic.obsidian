@@ -1,5 +1,6 @@
 #include "Misc/AutomationTest.h"
 #include "Tests/Itemization/MythicTestItemCatalog.h"
+#include "GAS/MythicEventComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "GameFramework/GameModeBase.h"
@@ -168,7 +169,7 @@ void CheckPeriodicWear(FAutomationTestBase &Test, AMythicPlayerState &Player, TC
     if (!Test.TestTrue(TEXT("a world status applies"), Registry->ApplyStatusEffect(ASC, Poison, nullptr, nullptr))) return;
 
     FMythicAbilityDamageResult Hit;
-    auto &Received = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED);
+    auto &Received = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED);
     const auto Listener = Received.AddLambda([&Hit](const FGameplayEventData *Payload) {
         const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle);
         if (Context) Hit = Context->ResolvedDamage;
@@ -176,7 +177,7 @@ void CheckPeriodicWear(FAutomationTestBase &Test, AMythicPlayerState &Player, TC
     const double Period = Poison->EffectToApply.GetDefaultObject()->Period.GetValueAtLevel(1.f);
     Clock->Restore(Clock->GetWorldTime() + Period);
     World->Tick(LEVELTICK_All, 0.f);
-    ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_RECEIVED).Remove(Listener);
+    UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).Remove(Listener);
     Test.TestTrue(TEXT("the settled tick keeps its status and cannot stagger"),
         Hit.Origin == GAS_HIT_PERIODIC && Hit.Status == Poison->StatusType && Hit.bPeriodic && !Hit.bCanStagger
         && Hit.HealthLost + Hit.ShieldAbsorbed > 0.f);

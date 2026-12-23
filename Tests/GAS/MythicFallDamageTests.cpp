@@ -17,6 +17,7 @@
 #include "Tests/GAS/MythicFallDamageTestTypes.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "GAS/MythicEventComponent.h"
 
 namespace {
 
@@ -92,7 +93,7 @@ struct FMythicFallDamageReceivedRecord {
 };
 
 FDelegateHandle BindFallDamageReceived(AMythicDamageTestPlayer *Pawn, FMythicFallDamageReceivedRecord &Record) {
-    return Pawn->AbilitySystem->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda(
+    return UMythicEventComponent::On(*Pawn->AbilitySystem, GAS_EVENT_DMG_RECEIVED).AddLambda(
         [&Record](const FGameplayEventData *Payload) {
             Record.Count++;
             if (!Payload) {

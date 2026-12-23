@@ -50,6 +50,7 @@
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicStatComponent.h"
+#include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
@@ -451,7 +452,7 @@ void UMythicLifeComponent::HandleBleedOutDeadline() {
         PrePayload.EventTag = GAS_EVENT_DEATH_PRE;
         PrePayload.Instigator = Killer;
         PrePayload.Target = GetOwner();
-        AbilitySystemComponent->HandleGameplayEvent(GAS_EVENT_DEATH_PRE, &PrePayload);
+        UMythicEventComponent::Send(*AbilitySystemComponent, PrePayload);
         if (LifeSet->ConsumeDeathHandled()) {
             LeaveDownedState();
             CancelReviveChannel();
@@ -774,7 +775,7 @@ void UMythicLifeComponent::FinishDeath(AActor *Owner, AActor *Killer, UAbilitySy
         PostPayload.EventTag = GAS_EVENT_DEATH_POST;
         PostPayload.Instigator = Killer;
         PostPayload.Target = Owner;
-        ASC->HandleGameplayEvent(GAS_EVENT_DEATH_POST, &PostPayload);
+        UMythicEventComponent::Send(*ASC, PostPayload);
     }
 }
 
@@ -1402,7 +1403,7 @@ void UMythicLifeComponent::RaiseMovedEvent(const float Centimetres) const {
     Payload.Instigator = GetOwner();
     Payload.Target = GetOwner();
     Payload.EventMagnitude = Centimetres;
-    AbilitySystemComponent->HandleGameplayEvent(GAS_EVENT_MOVED, &Payload);
+    UMythicEventComponent::Send(*AbilitySystemComponent, Payload);
 }
 
 void UMythicLifeComponent::AddDistanceSinceStill(const float Centimetres) {

@@ -7,6 +7,7 @@
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicEventComponent.h"
 
 AMythicLocationObjectiveVolume::AMythicLocationObjectiveVolume() {
     PrimaryActorTick.bCanEverTick = false;
@@ -58,5 +59,5 @@ void AMythicLocationObjectiveVolume::OnVolumeBeginOverlap(UPrimitiveComponent *,
     Payload.Target = ASC->GetAvatarActor();
     Payload.TargetTags.AddTag(LocationTag);
     Payload.EventMagnitude = 1.0f;
-    ASC->HandleGameplayEvent(GAS_EVENT_REACHED_LOCATION, &Payload);
+    UMythicEventComponent::Send(*ASC, Payload);
 }

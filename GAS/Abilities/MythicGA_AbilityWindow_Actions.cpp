@@ -16,6 +16,7 @@
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
+#include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "Settings/MythicCombatSettings.h"
@@ -222,7 +223,7 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
     auto *Mass = Living ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
     const FMythicStrikeTarget Row(Recipient.Entity, Recipient.Id);
     if (!Target && (!Mass || !Group->Damage.Effect)) return Empty;
-    const bool bObserved = UMythicAbilitySystemComponent::ObservesEvent(*SourceASC, GAS_EVENT_DMG_PRE);
+    const bool bObserved = UMythicEventComponent::IsHeard(*SourceASC, GAS_EVENT_DMG_PRE);
     const auto *CastSource = FMythicGameplayEffectContext::ExtractEffectContext(Group->Context);
     if (!CastSource) return Empty;
     const float Share = Group->Profile.Shares[ShareIndex];

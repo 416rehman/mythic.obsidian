@@ -14,6 +14,7 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicEventComponent.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicShieldOnHitTest,
@@ -57,7 +58,7 @@ bool FMythicShieldOnHitTest::RunTest(const FString &Parameters) {
 
     int32 ReceivedCount = 0;
     float ReceivedMagnitude = 0.0f;
-    TargetASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda(
+    UMythicEventComponent::On(*TargetASC, GAS_EVENT_DMG_RECEIVED).AddLambda(
         [&ReceivedCount, &ReceivedMagnitude](const FGameplayEventData *Payload) {
             ++ReceivedCount;
             ReceivedMagnitude = Payload ? Payload->EventMagnitude : 0.0f;

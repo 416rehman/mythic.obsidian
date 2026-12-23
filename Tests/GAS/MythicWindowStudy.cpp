@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "GAS/MythicEventComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
@@ -285,7 +286,7 @@ struct FTrial {
         }
 
         for (const auto &Tag : {GAS_EVENT_SKILL_BEGIN.GetTag(), GAS_EVENT_SKILL_END.GetTag()})
-            ASC->GenericGameplayEventCallbacks.FindOrAdd(Tag).AddSP(Lifecycle, &FLifecycle::Observe);
+            UMythicEventComponent::On(*ASC, Tag).AddSP(Lifecycle, &FLifecycle::Observe);
         return !Player->GetSkillComponent()->GetCatalog()->GetDefinitions().IsEmpty();
     }
 
@@ -707,8 +708,9 @@ bool CheckEventTasks(const FTrial &Trial, const FNativeCast &Row) {
         const auto Send = [&](FGameplayTag Input, float Amount) {
             const int32 Before = Receiver->Fires;
             FGameplayEventData Payload;
+            Payload.EventTag = Input;
             Payload.EventMagnitude = Amount;
-            Row.ASC->HandleGameplayEvent(Input, &Payload);
+            UMythicEventComponent::Send(*Row.ASC, Payload);
             const bool bMatched = Actions.Signal(Row.Source, Cast, ++Sequence, Input, Amount);
             if (Receiver->Fires != Before + int32(bMatched)) return false;
             if (bMatched && (!Actions.Poll(Now, Event) || Event.Stage != EActionStage::Signal

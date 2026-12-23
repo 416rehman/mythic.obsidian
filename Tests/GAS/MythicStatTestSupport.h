@@ -4,6 +4,7 @@
 
 #include "Engine/World.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicEventComponent.h"
 #include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "GameFramework/Actor.h"
@@ -29,7 +30,7 @@ inline TArray<TSubclassOf<UGameplayEffect>> ReadEffectClasses(const UObject *Own
     return Effects;
 }
 
-/** A bare actor with the attribute sets, stat and tag components OwnerClass builds, so its shipped effects land as in game. */
+/** A bare actor with the attribute sets, stat, tag and event components OwnerClass builds, so its shipped effects land as in game. */
 inline UMythicAbilitySystemComponent *MakeAbilitySystemLike(UWorld &World, const UClass &OwnerClass) {
     AActor *Actor = World.SpawnActor<AActor>();
     if (!Actor) {
@@ -47,6 +48,8 @@ inline UMythicAbilitySystemComponent *MakeAbilitySystemLike(UWorld &World, const
             NewObject<UMythicStatComponent>(Actor)->RegisterComponent();
         } else if (Subobject->IsA<UMythicTagComponent>()) {
             NewObject<UMythicTagComponent>(Actor)->RegisterComponent();
+        } else if (Subobject->IsA<UMythicEventComponent>()) {
+            NewObject<UMythicEventComponent>(Actor)->RegisterComponent();
         }
     }
     AbilitySystem->InitAbilityActorInfo(Actor, Actor);

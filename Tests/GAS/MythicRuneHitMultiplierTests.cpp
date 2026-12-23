@@ -19,6 +19,7 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicCombatSettings.h"
+#include "GAS/MythicEventComponent.h"
 
 namespace {
 
@@ -74,12 +75,12 @@ bool BuildHitFixture(FAutomationTestBase &Test, FMythicHitFixture &Out) {
 float DealHit(FMythicHitFixture &Fixture, const FGameplayEffectContextHandle &Context) {
     float Received = 0.0f;
     const FDelegateHandle Handle =
-        Fixture.TargetASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda(
+        UMythicEventComponent::On(*Fixture.TargetASC, GAS_EVENT_DMG_RECEIVED).AddLambda(
             [&Received](const FGameplayEventData *Payload) {
                 Received = Payload ? Payload->EventMagnitude : 0.0f;
             });
     Fixture.SourceASC->ApplyGameplayEffectToTarget(Fixture.Damage, Fixture.TargetASC, 1.0f, Context);
-    Fixture.TargetASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).Remove(Handle);
+    UMythicEventComponent::On(*Fixture.TargetASC, GAS_EVENT_DMG_RECEIVED).Remove(Handle);
     return Received;
 }
 

@@ -1,5 +1,6 @@
 #include "Misc/AutomationTest.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "GAS/MythicEventComponent.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -107,14 +108,14 @@ bool FAbilityLifecycleTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("the real avatar can pay stamina"),Life->CanSpendStamina(10))) return false;
     TestTrue(TEXT("GAS actor info points at the possessed avatar"),ASC->GetAvatarActor()==Avatar && Avatar->GetPlayerState()==Player);
     int32 Begins=0,Ends=0; FGuid BegunActivation;
-    auto Begin=ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FGameplayEventData* Event) {
+    auto Begin=UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FGameplayEventData* Event) {
         ++Begins;
         const auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
         TestTrue(TEXT("skill lifecycle carries its source and activation identity"),Context && Context->DamageOrigin==GAS_HIT_SKILL && Context->SourceActivationId.IsValid());
         if (Context) BegunActivation=Context->SourceActivationId;
         TestNull(TEXT("a solo cast cannot target its caster for Other talents"),Event->Target.Get());
     });
-    auto End=ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_SKILL_END).AddLambda([&](const FGameplayEventData* Event) {
+    auto End=UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_END).AddLambda([&](const FGameplayEventData* Event) {
         ++Ends;
         const auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
         TestTrue(TEXT("finish event belongs to the committed cast"),Context && Context->SourceActivationId==BegunActivation);
@@ -133,8 +134,8 @@ bool FAbilityLifecycleTest::RunTest(const FString&) {
     }
     TestEqual(TEXT("each committed cast publishes one begin"),Begins,2);
     TestEqual(TEXT("cancellation does not publish a finish reward"),Ends,1);
-    ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_SKILL_BEGIN).Remove(Begin);
-    ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_SKILL_END).Remove(End);
+    UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_BEGIN).Remove(Begin);
+    UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_END).Remove(End);
     return true;
 }
 #endif

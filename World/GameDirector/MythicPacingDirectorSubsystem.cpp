@@ -16,6 +16,7 @@
 #include "GameFramework/PlayerState.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "GameFramework/Pawn.h"
+#include "GAS/MythicEventComponent.h"
 
 void UMythicPacingDirectorSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
@@ -94,7 +95,7 @@ FMythicDirectorInputs UMythicPacingDirectorSubsystem::GatherInputs(double Now, f
                 Member.PreviousHealth = Health;
                 Member.Downed = Life->OnDownedNative.AddUObject(this, &ThisClass::HandlePlayerDowned);
                 if (ASC) {
-                    Member.Kill = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL)
+                    Member.Kill = UMythicEventComponent::On(*ASC, GAS_EVENT_KILL)
                         .AddUObject(this, &ThisClass::HandleKillEvent);
                 }
             }
@@ -130,7 +131,7 @@ FMythicDirectorInputs UMythicPacingDirectorSubsystem::GatherInputs(double Now, f
 void UMythicPacingDirectorSubsystem::FMember::Unbind() {
     if (auto *Component = Life.Get()) Component->OnDownedNative.Remove(Downed);
     if (auto *AbilitySystem = ASC.Get()) {
-        if (auto *Event = AbilitySystem->GenericGameplayEventCallbacks.Find(GAS_EVENT_KILL)) Event->Remove(Kill);
+        UMythicEventComponent::On(*AbilitySystem, GAS_EVENT_KILL).Remove(Kill);
     }
     Downed.Reset();
     Kill.Reset();

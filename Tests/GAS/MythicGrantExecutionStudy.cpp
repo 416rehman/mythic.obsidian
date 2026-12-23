@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "GAS/MythicEventComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
@@ -1032,13 +1033,13 @@ struct FTrial : FChain {
             Other = Death.VictimId;
             When = Death.WorldTime;
         });
-        const auto Killed = Sender->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL).AddLambda(
+        const auto Killed = UMythicEventComponent::On(*Sender, GAS_EVENT_KILL).AddLambda(
             [&](const FGameplayEventData *Event) {
                 if (Event && Event->Target.Get() == Actor) ++Events;
             });
         ON_SCOPE_EXIT {
             Life->OnDeathResolved.Remove(Died);
-            if (IsValid(Sender)) Sender->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL).Remove(Killed);
+            if (IsValid(Sender)) UMythicEventComponent::On(*Sender, GAS_EVENT_KILL).Remove(Killed);
         };
         const double Deadline = Clock->GetWorldTime() + Interval();
         UMythicAttributeSet_Life::SeedHealth(*Root, StartingHealth());
@@ -1138,9 +1139,9 @@ struct FTrial : FChain {
         int32 Events = 0;
         int32 Pulses = 0;
         bool bMatched = true;
-        const auto Killed = Sender->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL).AddLambda(
+        const auto Killed = UMythicEventComponent::On(*Sender, GAS_EVENT_KILL).AddLambda(
             [&](const FGameplayEventData *) { ++Events; });
-        ON_SCOPE_EXIT { Sender->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL).Remove(Killed); };
+        ON_SCOPE_EXIT { UMythicEventComponent::On(*Sender, GAS_EVENT_KILL).Remove(Killed); };
         int32 Applied = 0;
         for (int32 Index = 0; Index < Oracle.Deaths.Num(); ++Index) {
             const auto &Death = Oracle.Deaths[Index];

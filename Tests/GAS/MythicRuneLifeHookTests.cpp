@@ -19,6 +19,7 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicCombatSettings.h"
+#include "GAS/MythicEventComponent.h"
 
 namespace {
 
@@ -140,11 +141,11 @@ bool FMythicRuneDeathPreClaimSurvivesTest::RunTest(const FString &Parameters) {
     Life->OnDeathNative.AddLambda([&Deaths](AActor *) { ++Deaths; });
     int32 PreCalls = 0;
     int32 PostCalls = 0;
-    ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH_POST).AddLambda(
+    UMythicEventComponent::On(*ASC, GAS_EVENT_DEATH_POST).AddLambda(
         [&PostCalls](const FGameplayEventData *) { ++PostCalls; });
 
     // What a cheat-death rune does inside Death.Pre: claim the death and put health back.
-    const FDelegateHandle Claim = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH_PRE).AddLambda(
+    const FDelegateHandle Claim = UMythicEventComponent::On(*ASC, GAS_EVENT_DEATH_PRE).AddLambda(
         [ASC, Life, &PreCalls](const FGameplayEventData *) {
             ++PreCalls;
             ASC->AddLooseGameplayTag(GAS_PIPELINE_DEATH_HANDLED);
@@ -177,7 +178,7 @@ bool FMythicRuneDeathPreClaimSurvivesTest::RunTest(const FString &Parameters) {
               ASC->HasMatchingGameplayTag(GAS_PIPELINE_DEATH_HANDLED));
 
     // The claim only means something if the same hit kills without it.
-    ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH_PRE).Remove(Claim);
+    UMythicEventComponent::On(*ASC, GAS_EVENT_DEATH_PRE).Remove(Claim);
     ApplyLifeHookTestDamage(ASC, MaxHealth * 5.0f);
     TestEqual(TEXT("without a listener the lethal hit empties health"), Life->GetHealth(), 0.0f);
     TestTrue(TEXT("without a listener GAS.State.Dead is set"), ASC->HasMatchingGameplayTag(GAS_STATE_DEAD));
@@ -211,7 +212,7 @@ bool FMythicRuneDeathHandledClearedTest::RunTest(const FString &Parameters) {
     Life->OnDeathNative.AddLambda([&Deaths](AActor *) { ++Deaths; });
 
     // A claim that restores nothing still has to leave the pawn alive: the pipeline owes it the one-point floor.
-    const FDelegateHandle Claim = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH_PRE).AddLambda(
+    const FDelegateHandle Claim = UMythicEventComponent::On(*ASC, GAS_EVENT_DEATH_PRE).AddLambda(
         [ASC](const FGameplayEventData *) { ASC->AddLooseGameplayTag(GAS_PIPELINE_DEATH_HANDLED); });
 
     const float MaxHealth = Life->GetMaxHealth();
@@ -222,7 +223,7 @@ bool FMythicRuneDeathHandledClearedTest::RunTest(const FString &Parameters) {
     TestFalse(TEXT("the Handled tag is consumed by the pipeline"), ASC->HasMatchingGameplayTag(GAS_PIPELINE_DEATH_HANDLED));
 
     // The tag does not linger: a second lethal hit with nobody listening is a real death.
-    ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH_PRE).Remove(Claim);
+    UMythicEventComponent::On(*ASC, GAS_EVENT_DEATH_PRE).Remove(Claim);
     ApplyLifeHookTestDamage(ASC, MaxHealth * 5.0f);
     TestEqual(TEXT("the second lethal hit empties health"), Life->GetHealth(), 0.0f);
     TestTrue(TEXT("the second lethal hit sets GAS.State.Dead"), ASC->HasMatchingGameplayTag(GAS_STATE_DEAD));
@@ -264,7 +265,7 @@ bool FMythicRuneMovementSignalTest::RunTest(const FString &Parameters) {
 
     float MovedTotal = 0.0f;
     int32 MovedRaises = 0;
-    ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_MOVED).AddLambda(
+    UMythicEventComponent::On(*ASC, GAS_EVENT_MOVED).AddLambda(
         [&MovedTotal, &MovedRaises](const FGameplayEventData *Payload) {
             ++MovedRaises;
             MovedTotal += Payload ? Payload->EventMagnitude : 0.0f;
@@ -535,7 +536,7 @@ bool FMythicRuneCreditedTravelTest::RunTest(const FString &Parameters) {
 
     int32 MovedRaises = 0;
     float LastMoved = 0.0f;
-    ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_MOVED).AddLambda(
+    UMythicEventComponent::On(*ASC, GAS_EVENT_MOVED).AddLambda(
         [&MovedRaises, &LastMoved](const FGameplayEventData *Payload) {
             ++MovedRaises;
             LastMoved = Payload ? Payload->EventMagnitude : 0.0f;

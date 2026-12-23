@@ -139,6 +139,9 @@ public:
     /** Returns the GAS attribute owned by Progress Stat's paired capacity definition. */
     FGameplayAttribute GetProgressCapacityAttribute() const;
 
+    /** Returns the level that earns a key milestone. They are spread evenly and the last one lands on the maximum level. */
+    int32 GetMilestoneLevel(int32 KeyMilestone) const;
+
     /** Returns the XP cost to advance from Level to Level + 1 using the definition's progression curve. */
     UFUNCTION(BlueprintCallable, Category = "Proficiency Track")
     static float CalcXPCostForLevelUp(int32 Level, const UProficiencyDefinition *ProficiencyDefinition);

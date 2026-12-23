@@ -25,6 +25,7 @@
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
@@ -78,7 +79,7 @@ void UMythicGA_Rune::Attach(UMythicAbilitySystemComponent &System, UMythicRuneDe
     const bool bGeneral = Hooks.Script(GET_FUNCTION_NAME_CHECKED(UMythicGA_Rune, OnRuneEvent));
     const auto Listen = [&](FGameplayTag EventTag, bool bSpecific = false) {
         if (!bGeneral && !bSpecific) return;
-        const auto Bound = System.GenericGameplayEventCallbacks.FindOrAdd(EventTag).AddUObject(
+        const auto Bound = UMythicEventComponent::On(System, EventTag).AddUObject(
             this, &UMythicGA_Rune::HandleRuneGameplayEvent, EventTag);
         BoundEvents.Add(EventTag, Bound);
     };
@@ -381,9 +382,7 @@ void UMythicGA_Rune::UnbindLootManager() {
 void UMythicGA_Rune::UnbindAll() {
     if (auto *ASC = WearerSystem.Get()) {
         for (const TPair<FGameplayTag, FDelegateHandle> &Bound : BoundEvents) {
-            if (FGameplayEventMulticastDelegate *Delegate = ASC->GenericGameplayEventCallbacks.Find(Bound.Key)) {
-                Delegate->Remove(Bound.Value);
-            }
+            UMythicEventComponent::On(*ASC, Bound.Key).Remove(Bound.Value);
         }
         for (const auto &Watch : StateWatches) {
             UMythicTagComponent::OnHeld(*ASC, Watch.Key).Remove(Watch.Value);

@@ -12,6 +12,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/Combat/MythicStartingStats.h"
 #include "GAS/MythicStatComponent.h"
+#include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "World/Survival/MythicSurvivalComponent.h"
 #include "MythicFactionStandingComponent.h"
@@ -50,6 +51,7 @@ AMythicPlayerState::AMythicPlayerState() {
 
     Stats = CreateDefaultSubobject<UMythicStatComponent>(TEXT("Stats"));
     CharacterTags = CreateDefaultSubobject<UMythicTagComponent>(TEXT("CharacterTags"));
+    CharacterEvents = CreateDefaultSubobject<UMythicEventComponent>(TEXT("CharacterEvents"));
 
     AffixApplicationComponent =
         CreateDefaultSubobject<UMythicAffixApplicationComponent>(TEXT("AffixApplicationComponent"));

@@ -21,6 +21,7 @@
 #include "Net/UnrealNetwork.h"
 #include "Narrative/MythicQuestJournalComponent.h"
 #include "Narrative/MythicQuestDefinition.h"
+#include "GAS/MythicEventComponent.h"
 
 namespace {
 FText QuestTitleForTask(const APlayerController *PC, const UObjectiveDefinition *Task) {
@@ -66,7 +67,7 @@ void UObjectiveTracker::EnsureSubscribedToTag(const FGameplayTag &Tag) {
     if (!BoundASC || !Tag.IsValid() || BoundEventHandles.Contains(Tag)) {
         return;
     }
-    const FDelegateHandle Handle = BoundASC->GenericGameplayEventCallbacks.FindOrAdd(Tag).AddUObject(
+    const FDelegateHandle Handle = UMythicEventComponent::On(*BoundASC, Tag).AddUObject(
         this, &UObjectiveTracker::HandleGameplayEvent);
     BoundEventHandles.Add(Tag, Handle);
 }
@@ -75,7 +76,7 @@ void UObjectiveTracker::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     if (BoundASC) {
         for (const TPair<FGameplayTag, FDelegateHandle> &Pair : BoundEventHandles) {
             if (Pair.Value.IsValid()) {
-                BoundASC->GenericGameplayEventCallbacks.FindOrAdd(Pair.Key).Remove(Pair.Value);
+                UMythicEventComponent::On(*BoundASC, Pair.Key).Remove(Pair.Value);
             }
         }
     }
@@ -745,7 +746,7 @@ void UObjectiveTracker::AbandonTrackedObjective(uint32 TrackingId, bool bPlayerA
     if (!bTagStillUsed && BoundASC) {
         FDelegateHandle *Handle = BoundEventHandles.Find(Tag);
         if (Handle && Handle->IsValid()) {
-            BoundASC->GenericGameplayEventCallbacks.FindOrAdd(Tag).Remove(*Handle);
+            UMythicEventComponent::On(*BoundASC, Tag).Remove(*Handle);
         }
         BoundEventHandles.Remove(Tag);
     }

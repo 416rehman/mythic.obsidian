@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "GAS/MythicEventComponent.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Tests/Combat/MythicConsumableUseTestTypes.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
@@ -119,7 +120,7 @@ bool FMythicConsumableAtomicUseTest::RunTest(const FString&) {
     TestEqual(TEXT("all-rejected health remains"),Life->GetHealth(),50.f);
 
     int32 HealCallbacks=0;
-    const auto Delegate=ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).AddLambda([&](const FGameplayEventData*) {
+    const auto Delegate=UMythicEventComponent::On(*ASC, GAS_EVENT_HEAL_RECEIVED).AddLambda([&](const FGameplayEventData*) {
         ++HealCallbacks;
         TestTrue(TEXT("real heal callback sees frozen owner"),UMythicInventoryComponent::IsOwnerMutationFrozen(Owner));
         TestTrue(TEXT("real heal callback sees exact item reservation"),UMythicInventoryComponent::IsItemMutationFrozen(Item));
@@ -138,7 +139,7 @@ bool FMythicConsumableAtomicUseTest::RunTest(const FString&) {
         TestEqual(TEXT("nested use reports zero units"),NestedConsumed,0);
         TestTrue(TEXT("save cannot observe an unresolved use"),SaveUseItemHasError(Item));
     });
-    ON_SCOPE_EXIT { ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).Remove(Delegate); };
+    ON_SCOPE_EXIT { UMythicEventComponent::On(*ASC, GAS_EVENT_HEAL_RECEIVED).Remove(Delegate); };
     Result=Inventory->TryUseItemInSlot(LocateUse(Inventory,0,EMythicItemUsePurpose::Healing),Consumed);
     TestEqual(TEXT("accepted canonical instant GE succeeds"),Result,EMythicInventoryActionResult::Succeeded);
     TestEqual(TEXT("accepted instant GE consumes exactly one"),Consumed,1);
@@ -185,7 +186,7 @@ bool FMythicConsumableAtomicUseTest::RunTest(const FString&) {
         TestFalse(TEXT("consumed source no longer occupies inventory replication list"),Owner->IsActorComponentReplicatedSubObjectRegistered(Inventory,Object));
     }
     TestFalse(TEXT("final settlement releases owner"),UMythicInventoryComponent::IsOwnerUseInProgress(Owner));
-    ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).Remove(Delegate);
+    UMythicEventComponent::On(*ASC, GAS_EVENT_HEAL_RECEIVED).Remove(Delegate);
 
     auto* HealingOnly=PutUseItem(Inventory,MakeEffectUseDefinition(Game,false),1,1);
     if (!TestNotNull(TEXT("healing-only source placed"),HealingOnly)) return false;
@@ -197,11 +198,11 @@ bool FMythicConsumableAtomicUseTest::RunTest(const FString&) {
     if (!TestNotNull(TEXT("two-effect source placed"),Multi)) return false;
     UMythicAttributeSet_Life::SeedHealth(*ASC, 50);
     int32 MultiCallbacks=0;
-    const auto LossDelegate=ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).AddLambda([&](const FGameplayEventData*) {
+    const auto LossDelegate=UMythicEventComponent::On(*ASC, GAS_EVENT_HEAL_RECEIVED).AddLambda([&](const FGameplayEventData*) {
         ++MultiCallbacks; ASC->InitAbilityActorInfo(Player,Player);
     });
     Result=Inventory->TryUseItemInSlot(LocateUse(Inventory,2,EMythicItemUsePurpose::Healing),Consumed);
-    ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).Remove(LossDelegate);
+    UMythicEventComponent::On(*ASC, GAS_EVENT_HEAL_RECEIVED).Remove(LossDelegate);
     ASC->InitAbilityActorInfo(Player,Avatar);
     TestEqual(TEXT("earlier accepted effect still settles after avatar loss"),Result,EMythicInventoryActionResult::Succeeded);
     TestEqual(TEXT("earlier accepted effect charges one unit"),Consumed,1);
@@ -442,7 +443,7 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
         [&](const FOnAttributeChangeData &) { ++HealingWrites; });
     FMythicAbilityHealResult Receipt;
     int32 Received = 0;
-    const auto Capture = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).AddLambda(
+    const auto Capture = UMythicEventComponent::On(*ASC, GAS_EVENT_HEAL_RECEIVED).AddLambda(
         [&](const FGameplayEventData *Event) {
             ++Received;
             TestTrue(TEXT("The event identifies the actual item"), Event->ContextHandle.GetSourceObject() == PotionEffect);
@@ -452,7 +453,7 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
         });
     const auto Accepted = Drink();
     ASC->GetGameplayAttributeValueChangeDelegate(HealInput).Remove(Monitor);
-    ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).Remove(Capture);
+    UMythicEventComponent::On(*ASC, GAS_EVENT_HEAL_RECEIVED).Remove(Capture);
     TestEqual(TEXT("Shipped draught succeeds"), Accepted, EMythicInventoryActionResult::Succeeded);
     TestEqual(TEXT("The instant heal never writes the GAS input"), HealingWrites, 0);
     TestEqual(TEXT("One notification reaches the player"), Received, 1);
@@ -495,14 +496,14 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
 
     int32 Pulses = 0;
     float Restored = 0.f;
-    const auto Observe = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).AddLambda(
+    const auto Observe = UMythicEventComponent::On(*ASC, GAS_EVENT_HEAL_RECEIVED).AddLambda(
         [&](const FGameplayEventData *Event) {
             if (Event && Event->OptionalObject == Recovery) {
                 ++Pulses;
                 Restored += Event->EventMagnitude;
             }
         });
-    ON_SCOPE_EXIT { ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_HEAL_RECEIVED).Remove(Observe); };
+    ON_SCOPE_EXIT { UMythicEventComponent::On(*ASC, GAS_EVENT_HEAL_RECEIVED).Remove(Observe); };
     const auto Advance = [&](double At) {
         Clock->Restore(At);
         World->Tick(LEVELTICK_All, 0.f);

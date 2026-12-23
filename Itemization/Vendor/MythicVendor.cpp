@@ -33,6 +33,7 @@
 #include "World/Trading/MythicTradeContractTypes.h"
 #include "Itemization/MythicLootSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
+#include "GAS/MythicEventComponent.h"
 
 namespace {
     int32 SumPlayerCurrency(AMythicPlayerController *Player) {
@@ -604,7 +605,7 @@ FMythicTradePlan AMythicVendor::Server_ExecuteDelivery(AMythicPlayerController *
         Payload.Target = ASC->GetAvatarActor();
         Payload.TargetTags.AddTag(Def->ItemType);
         Payload.EventMagnitude = static_cast<float>(Units);
-        ASC->HandleGameplayEvent(GAS_EVENT_DELIVER, &Payload);
+        UMythicEventComponent::Send(*ASC, Payload);
     }
 
     FMythicTradePlan Plan;

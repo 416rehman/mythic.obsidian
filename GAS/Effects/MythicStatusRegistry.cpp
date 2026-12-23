@@ -43,6 +43,7 @@
 #include "Player/MythicPlayerState.h"
 #include "Settings/MythicValuesSettings.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "Knowledge/MythicTags_Knowledge.h"
 #include "World/Survival/SurvivalCore.h"
@@ -1004,7 +1005,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
                 Event.OptionalObject = Definition;
                 Event.ContextHandle = Context;
                 Event.InstigatorTags.AddTag(Definition->StatusType);
-                TargetASC->HandleGameplayEvent(Tag, &Event);
+                UMythicEventComponent::Send(*TargetASC, Event);
             }
             if (World && Cue.IsValid()) UMythicFXChannelSubsystem::SendBurst(*World, Cue, Position, Id, Mythic->StatusSource);
         });

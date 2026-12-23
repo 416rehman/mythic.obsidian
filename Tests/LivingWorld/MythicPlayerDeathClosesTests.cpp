@@ -2,6 +2,7 @@
 #include "Tests/Itemization/MythicTestItemCatalog.h"
 #include "Misc/AutomationTest.h"
 #include "Engine/World.h"
+#include "GAS/MythicEventComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -78,7 +79,7 @@ struct FPlayerDeathScenario final : IAutomationLatentCommand {
     ~FPlayerDeathScenario() override {
         if (Life) {
             Life->OnDeathResolved.Remove(After);
-            Player->GetMythicAbilitySystemComponent()->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH_PRE).Remove(Before);
+            UMythicEventComponent::On(*Player->GetMythicAbilitySystemComponent(), GAS_EVENT_DEATH_PRE).Remove(Before);
         }
         DestroyOwnedAbilityTestWorld(Game.Get());
     }
@@ -225,7 +226,7 @@ bool CheckPlayerIncident(FAutomationTestBase &Test, const TSharedRef<FPlayerDeat
     auto *Ability = Spec ? Cast<UMythicGameplayAbility>(Spec->GetPrimaryInstance()) : nullptr;
     if (!Test.TestNotNull(TEXT("the guard has a real damage ability"), Ability)) return false;
 
-    S.Before = Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH_PRE).AddLambda(
+    S.Before = UMythicEventComponent::On(*Target, GAS_EVENT_DEATH_PRE).AddLambda(
         [&Test, &S](const FGameplayEventData*) {
             const auto& MassManager = S.Game->GetWorld()->GetSubsystemChecked<UMassEntitySubsystem>()->GetEntityManager();
             for (auto& Guard : S.Guards) {
