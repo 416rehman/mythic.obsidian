@@ -21,7 +21,7 @@
 #include "WorldPartition/WorldPartitionSubsystem.h"
 #include "Input/MythicInputComponent.h"
 #include "Input/MythicInputConfig.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Mounts/MythicTags_Mounts.h"
@@ -449,7 +449,7 @@ void AMythicCharacter::BeginPlay() {
 void AMythicCharacter::PossessedBy(AController *NewController) {
     Super::PossessedBy(NewController);
 
-    const auto* ASC = GetAbilitySystemComponent();
+    const auto* ASC = GetCombatComponent();
     if (Cast<APlayerController>(NewController) && GetWorld()->GetWorldPartition()
         && !UMythicTagComponent::Has(ASC, TAG_GAS_State_Mounted)) {
         BeginSpawnGrounding();
@@ -521,7 +521,7 @@ void AMythicCharacter::SetupPlayerInputComponent(UInputComponent *PlayerInputCom
     }
 
     if (BoundAbilityInputComponent.IsValid()) BoundAbilityInputComponent->RemoveBinds(AbilityInputBindHandles);
-    if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) ASC->ClearAbilityInput();
+    if (auto* ASC=GetCombatComponent()) ASC->ClearAbilityInput();
     BoundAbilityInputComponent=MythicIC;
     if (const auto* PC=Cast<AMythicPlayerController>(GetController()); !PC || !PC->ControlsComponent)
         MythicIC->BindAbilityActions(InputConfig, this, &ThisClass::Input_AbilityInputTagPressed, &ThisClass::Input_AbilityInputTagReleased, &ThisClass::Input_AbilityInputTagCanceled, AbilityInputBindHandles);
@@ -532,25 +532,19 @@ void AMythicCharacter::SetupPlayerInputComponent(UInputComponent *PlayerInputCom
 void AMythicCharacter::Input_AbilityInputTagCanceled(FGameplayTag InputTag) {
     if (const int32 Slot = UMythicSkillComponent::SlotForInput(InputTag); Slot != INDEX_NONE) {
         if (auto *State = GetPlayerState<AMythicPlayerState>()) State->GetSkillComponent()->ReleaseSkill(Slot, true);
-        return;
     }
-    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) ASC->AbilityInputTagCanceled(InputTag);
 }
 
 void AMythicCharacter::Input_AbilityInputTagPressed(FGameplayTag InputTag) {
     if (const int32 Slot = UMythicSkillComponent::SlotForInput(InputTag); Slot != INDEX_NONE) {
         if (auto *State = GetPlayerState<AMythicPlayerState>()) State->GetSkillComponent()->QueueSkill(Slot);
-        return;
     }
-    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) ASC->AbilityInputTagPressed(InputTag);
 }
 
 void AMythicCharacter::Input_AbilityInputTagReleased(FGameplayTag InputTag) {
     if (const int32 Slot = UMythicSkillComponent::SlotForInput(InputTag); Slot != INDEX_NONE) {
         if (auto *State = GetPlayerState<AMythicPlayerState>()) State->GetSkillComponent()->ReleaseSkill(Slot, false);
-        return;
     }
-    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) ASC->AbilityInputTagReleased(InputTag);
 }
 
 void AMythicCharacter::PostInitializeComponents() {
@@ -558,10 +552,6 @@ void AMythicCharacter::PostInitializeComponents() {
 
     CachedInventory = FindComponentByClass<UMythicInventoryComponent>();
     CachedLife = FindComponentByClass<UMythicLifeComponent>();
-}
-
-UAbilitySystemComponent* AMythicCharacter::GetCachedASC() const {
-    return GetAbilitySystemComponent();
 }
 
 UMythicInventoryComponent* AMythicCharacter::GetCachedInventory() const {

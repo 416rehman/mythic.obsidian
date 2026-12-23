@@ -174,7 +174,7 @@ bool FMythicLifeRules::ResolveEntityLocation(const UWorld *World, FMassEntityHan
 
 namespace MythicCombat {
 void FLifeStore::Upsert(const FMythicEntityId &EntityId, const FMythicEntityLifeState &State, FMassEntityHandle MassEntity,
-                        UMythicLifeComponent *Component, UAbilitySystemComponent *ASC, AActor *Actor) {
+                        UMythicLifeComponent *Component, UMythicCombatComponent *ASC, AActor *Actor) {
     if (!EntityId.IsValid()) {
         return;
     }

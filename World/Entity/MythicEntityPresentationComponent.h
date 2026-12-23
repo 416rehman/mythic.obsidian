@@ -8,18 +8,9 @@
 #include "World/Entity/MythicEntityPresentationTypes.h"
 #include "MythicEntityPresentationComponent.generated.h"
 
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 class USceneComponent;
-struct FActiveGameplayEffect;
-struct FGameplayEffectSpec;
 struct FOnAttributeChangeData;
-
-/** Listeners for one gameplay effect that can change a public status. */
-struct FMythicProjectedStatusEffectDelegateHandles {
-    FDelegateHandle StackChanged;
-    FDelegateHandle TimeChanged;
-    FDelegateHandle InhibitionChanged;
-};
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicEntityPresentationRevision, uint64);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicEntityPresentationLifecycle,
@@ -144,7 +135,7 @@ public:
      * Binds the canonical authority GAS status adapter and rebuilds public rows. Null unbinds safely. This never makes
      * private attributes, effect sources, or hidden status definitions public.
      */
-    void AuthorityBindAbilitySystem(UAbilitySystemComponent *InAbilitySystem);
+    void AuthorityBindAbilitySystem(UMythicCombatComponent *InAbilitySystem);
 
     /** Defers GAS-derived public status and vitality publication until the matching authority batch ends. */
     void AuthorityBeginAbilitySystemProjectionBatch();
@@ -178,7 +169,6 @@ public:
     FMythicEntityPresentationRevision OnPresentationRevision;
 
 private:
-    friend struct FMythicEntityPresentationComponentTestAccess;
 
     UFUNCTION()
     void OnRep_PublicIdentity(FMythicPublicIdentitySnapshot PreviousIdentity);
@@ -191,29 +181,6 @@ private:
     void PublishLocalRevision();
     void ClearPresentationState(bool bMarkReplicationDirty);
     void UnbindAbilitySystem();
-    bool BindProjectedStatusEffectDelegates(
-        UAbilitySystemComponent &AbilitySystem,
-        FActiveGameplayEffectHandle EffectHandle,
-        const FGameplayEffectSpec &EffectSpec);
-    static bool GameplayEffectGrantsProjectedStatus(
-        const FGameplayEffectSpec &EffectSpec,
-        const FGameplayTagContainer &ProjectedStateTags);
-    void BindExistingProjectedStatusEffects(
-        UAbilitySystemComponent &AbilitySystem);
-    void HandleActiveGameplayEffectAdded(
-        UAbilitySystemComponent *TargetAbilitySystem,
-        const FGameplayEffectSpec &EffectSpec,
-        FActiveGameplayEffectHandle EffectHandle);
-    void HandleActiveGameplayEffectRemoved(
-        const FActiveGameplayEffect &RemovedEffect);
-    void HandleStatusEffectStackChanged(
-        FActiveGameplayEffectHandle EffectHandle, int32 NewCount,
-        int32 PreviousCount);
-    void HandleStatusEffectTimeChanged(
-        FActiveGameplayEffectHandle EffectHandle, float NewStartTime,
-        float NewDuration);
-    void HandleStatusEffectInhibitionChanged(
-        FActiveGameplayEffectHandle EffectHandle, bool bIsInhibited);
     void HandleStatusTagChanged(FGameplayTag StateTag, int32 NewCount);
     void HandleVitalityAttributeChanged(const FOnAttributeChangeData &ChangeData);
     void FlushQueuedAuthorityStatusRefresh();
@@ -253,14 +220,8 @@ private:
     // Private authority-only state: no reflection means it cannot accidentally replicate to clients or Blueprint.
     FMythicEntityId AuthorityEntityId;
     FGameplayTag AuthorityKind;
-    TWeakObjectPtr<UAbilitySystemComponent> BoundAbilitySystem;
-    FGameplayTagContainer ProjectedStatusStateTags;
+    TWeakObjectPtr<UMythicCombatComponent> BoundAbilitySystem;
     TMap<FGameplayTag, FDelegateHandle> StatusTagDelegateHandles;
-    TMap<FActiveGameplayEffectHandle,
-         FMythicProjectedStatusEffectDelegateHandles>
-        StatusEffectDelegateHandles;
-    FDelegateHandle ActiveGameplayEffectAddedDelegateHandle;
-    FDelegateHandle ActiveGameplayEffectRemovedDelegateHandle;
     FDelegateHandle HealthSampleHandle;
     FDelegateHandle MaximumHealthAttributeDelegateHandle;
     FDelegateHandle HealthRateDelegateHandle;

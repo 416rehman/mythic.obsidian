@@ -2,7 +2,6 @@
 #include "World/Fishing/MythicTags_Fishing.h"
 
 UE_DEFINE_GAMEPLAY_TAG(TAG_FieldActivity_Fishing, "FieldActivity.Fishing");
-UE_DEFINE_GAMEPLAY_TAG(TAG_FieldActivity_Drink, "FieldActivity.Drink");
 UE_DEFINE_GAMEPLAY_TAG(TAG_Surface_Water, "Surface.Water");
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_FieldActivity_Fishing_Input_Hook, "FieldActivity.Fishing.Input.Hook",

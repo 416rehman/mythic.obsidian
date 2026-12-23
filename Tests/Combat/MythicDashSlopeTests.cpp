@@ -9,7 +9,7 @@
 #include "Input/MythicTags_Input.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/Character.h"
@@ -82,7 +82,7 @@ public:
           Deadline(FPlatformTime::Seconds()+15.0) {}
     virtual ~FDashSlopeCompletionCommand() override {
         if (IsValid(Avatar.Get())) {
-            if (auto* ASC=Cast<UMythicAbilitySystemComponent>(Avatar->GetAbilitySystemComponent()); ASC && EndedHandle.IsValid()) ASC->OnAbilityMovementEnded.Remove(EndedHandle);
+            if (auto* ASC=Avatar->GetCombatComponent(); ASC && EndedHandle.IsValid()) ASC->OnAbilityMovementEnded.Remove(EndedHandle);
             if (auto* Traversal=Avatar->FindComponentByClass<UMythicTraversalComponent>()) Traversal->CancelTraversal();
         }
         if (Game.IsValid()) DestroyOwnedAbilityTestWorld(Game.Get());
@@ -95,7 +95,7 @@ public:
         auto* World=Game->GetWorld();
         auto* Traversal=Avatar->FindComponentByClass<UMythicTraversalComponent>();
         auto* Move=Avatar->GetCharacterMovement();
-        auto* ASC=Cast<UMythicAbilitySystemComponent>(Avatar->GetAbilitySystemComponent());
+        auto* ASC=Avatar->GetCombatComponent();
         if (!Traversal || !Move || !ASC) { Test->AddError(TEXT("dash lost its production owner")); return true; }
         if (!bStarted) {
             Start=Previous=Avatar->GetActorLocation(); FacingYaw=Avatar->GetActorRotation().Yaw;
@@ -124,7 +124,6 @@ public:
             Test->TestEqual(TEXT("One accepted dash charges stamina once"), Avatar->GetCachedLife()->GetCurrentStamina(), Before - Price);
             Test->TestEqual(TEXT("The rune sees one accepted press"), Rune->DashStartedCount, 1);
             Test->TestEqual(TEXT("The rune reads the discounted payment"), Rune->LastDashCost, Before - Avatar->GetCachedLife()->GetCurrentStamina());
-            Test->TestFalse(TEXT("The cooldown never grants a GAS tag"), ASC->HasMatchingGameplayTag(Group));
             const double Duration = Skills->GetCooldown(Group).GetDuration().GetTotalSeconds();
             Test->TestTrue(TEXT("Dash uses the same cooldown reduction as a skill"),
                 FMath::IsNearlyEqual(Duration, double(Settings.DashCooldown * (1.f - Reduction)), UE_KINDA_SMALL_NUMBER));

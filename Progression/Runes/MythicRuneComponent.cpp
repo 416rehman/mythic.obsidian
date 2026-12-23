@@ -4,9 +4,8 @@
 #include "MythicRuneDefinition.h"
 
 #include "GAS/Abilities/MythicGA_Rune.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTagComponent.h"
-#include "AbilitySystemInterface.h"
 #include "MassAbilityCooldown.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "GameFramework/GameStateBase.h"
@@ -52,9 +51,8 @@ void UMythicRuneComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     Super::EndPlay(EndPlayReason);
 }
 
-UMythicAbilitySystemComponent *UMythicRuneComponent::ResolveASC() const {
-    const auto *Owner = Cast<IAbilitySystemInterface>(GetOwner());
-    return Owner ? Cast<UMythicAbilitySystemComponent>(Owner->GetAbilitySystemComponent()) : nullptr;
+UMythicCombatComponent *UMythicRuneComponent::ResolveASC() const {
+    return UMythicCombatComponent::Find(GetOwner());
 }
 
 void UMythicRuneComponent::SizeSlots() {
@@ -270,7 +268,7 @@ void UMythicRuneComponent::ClearSlot(int32 SlotIndex) {
     }
 }
 
-bool UMythicRuneComponent::FillSlot(int32 SlotIndex, UMythicRuneDefinition &Rune, UMythicAbilitySystemComponent &System) {
+bool UMythicRuneComponent::FillSlot(int32 SlotIndex, UMythicRuneDefinition &Rune, UMythicCombatComponent &System) {
     // The Blueprint can read the socket and publish a badge during its first callback.
     const bool bRolled = EnsureRuneRolled(&Rune);
     auto *Active = NewObject<UMythicGA_Rune>(this, Rune.Ability, NAME_None, RF_Transient);

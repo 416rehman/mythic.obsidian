@@ -195,10 +195,10 @@ void UMythicGameplayWheel::OpenFor(UMythicControlsComponent* Owner,const FMythic
     if (Opener==EMythicControl::Heal && GetOwningPlayer()) {
         const auto* Player=GetOwningPlayer()->GetPlayerState<AMythicPlayerState>();
         const auto* Clock=GetWorld()->GetSubsystem<UMythicClockSubsystem>();
-        if (Clock && Player && Player->GetMythicAbilitySystemComponent()) {
+        if (Clock && Player && Player->GetCombatComponent()) {
             FirstWakeHour=Clock->NextLightHour();
             // Keep the sector's action stable until release, even if we cross dawn or wake in the meantime.
-            bGetUp=UMythicTagComponent::Has(Player->GetMythicAbilitySystemComponent(), TAG_Status_Sleeping);
+            bGetUp=UMythicTagComponent::Has(Player->GetCombatComponent(), TAG_Status_Sleeping);
             if (bGetUp) Page=HealingPages();
         }
     }

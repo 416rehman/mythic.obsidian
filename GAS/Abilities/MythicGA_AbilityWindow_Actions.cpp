@@ -1,7 +1,7 @@
 #include "MythicGA_AbilityWindow.h"
-#include "AbilitySystemGlobals.h"
+#include "Abilities/GameplayAbilityTargetTypes.h"
+#include "GAS/MythicCombatComponent.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
-#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/Combat/MythicCombatStats.h"
@@ -45,8 +45,7 @@ bool UMythicGA_AbilityWindow::CaptureActionSource() {
         if (!Profile.Value.Validate(Errors)) return false;
         bHasOffensiveWork|=Profile.Value.Work==EMythicAbilityActionWork::Offensive;
     }
-    auto Stats = UMythicAbilitySystemComponent::PlayerStats(*ASC);
-    if (!Stats) Stats = UMythicAbilitySystemComponent::BuildCombatStats(*ASC);
+    const auto Stats = ASC->GetStats();
     if (bHasOffensiveWork) {
         if (!Source->CaptureCombatStats(*Stats)) return false;
         const auto *Settings = GetDefault<UMythicCombatSettings>();
@@ -130,27 +129,16 @@ FGuid UMythicGA_AbilityWindow::BeginAbilityAction(FName ActionId) {
 bool UMythicGA_AbilityWindow::PrepareDamage(FActionGroup &Group) const {
     auto *ASC = SourceSystem();
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Group.Context);
-    const auto &Damage = Group.Profile.Damage;
-    if (!ASC || !Context || !Damage.DamageApplicationEffect || !Damage.DamageCalculationEffect) return false;
-    Group.Level = CastLevel;
+    if (!ASC || !Context) return false;
     FGameplayTagContainer WorkTags = Context->ActionFacets;
     WorkTags.AddTag(GAS_ABILITY_TYPE_SKILL);
-    const auto MakeWork = [&](TSubclassOf<UGameplayEffect> Effect) {
-        auto Spec = ASC->MakeOutgoingSpec(Effect, Group.Level, Group.Context);
-        if (Spec.IsValid()) Spec.Data->AppendDynamicAssetTags(WorkTags);
-        return Spec;
-    };
-    if (!Group.Damage.Capture(Damage.DamageApplicationEffect.GetDefaultObject(), Group.Context, WorkTags)) {
-        Group.ActorApplication = MakeWork(Damage.DamageApplicationEffect);
-        if (!Group.ActorApplication.IsValid()) return false;
-    }
-    if (Context->ActionSnapshot && UMythicDamageCalculation::CanResolveSourceDirectly(*ASC, Damage.DamageCalculationEffect.GetDefaultObject())) {
+    if (!Group.Damage.Capture(Group.Profile.Damage.DamageApplicationEffect.GetDefaultObject(), *ASC, MoveTemp(WorkTags))) return false;
+    if (Context->ActionSnapshot) {
         UMythicDamageCalculation::ResolveActionIntents(*Context, nullptr, UMythicStatusRegistry::OnHitFor(ASC));
-        return true;
+    } else {
+        UMythicDamageCalculation::ResolveLiveSource(*ASC, *Context, Group.Damage.Tags.GetSpecTags());
     }
-    const auto Calculation = MakeWork(Damage.DamageCalculationEffect);
-    return Calculation.IsValid() && (UMythicDamageCalculation::TryResolveSource(*ASC, Calculation)
-        || ASC->ApplyGameplayEffectSpecToSelf(*Calculation.Data).WasSuccessfullyApplied());
+    return true;
 }
 
 void UMythicGA_AbilityWindow::ApplyAbilityPayload(AActor *Target, FName Row, float Scalar) {
@@ -222,7 +210,7 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
     auto *Living = Recipient.IsMass() ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
     auto *Mass = Living ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
     const FMythicStrikeTarget Row(Recipient.Entity, Recipient.Id);
-    if (!Target && (!Mass || !Group->Damage.Effect)) return Empty;
+    if (!Target && !Mass) return Empty;
     const bool bObserved = UMythicEventComponent::IsHeard(*SourceASC, GAS_EVENT_DMG_PRE);
     const auto *CastSource = FMythicGameplayEffectContext::ExtractEffectContext(Group->Context);
     if (!CastSource) return Empty;
@@ -279,18 +267,7 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
         if (!StillValid()) return Empty;
     }
     if (Target) {
-        auto *TargetASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target);
-        if (!TargetASC) return Empty;
-        auto &Application = Group->ActorApplication;
-        if (!Application.IsValid()) {
-            Application = SourceASC->MakeOutgoingSpec(Group->Profile.Damage.DamageApplicationEffect, Group->Level, Group->Context);
-            if (!Application.IsValid()) return Empty;
-            Application.Data->AppendDynamicAssetTags(Group->Damage.DynamicTags);
-            // The first actor can arrive after earlier Mass hits have changed the cast's owner.
-            Application.Data->CapturedSourceTags = Group->Damage.Tags;
-        }
-        FGameplayEffectSpec Spec(*Application.Data, Occurrence);
-        SourceASC->ApplyGameplayEffectSpecToTarget(Spec, TargetASC);
+        MythicCombat::ApplyActorContact(*SourceASC, *Target, Occurrence, Group->Damage);
     } else {
         FMythicAbilityDamageResult Outcome;
         const auto Key = MythicCombat::ApplyMassContact(Living->MassCombat(), Mass->GetMutableEntityManager(), {Row, Hit},
@@ -302,7 +279,7 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyActionToRecipient(
     const auto Result = Context->ResolvedDamage;
     const auto &OnHit = Group->Damage.SkillStatus;
     if (!Result.bAccepted || Result.bDodged || Result.bKilled || OnHit.Definition.IsExplicitlyNull() || !StillValid()) return Result;
-    auto *TargetASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target);
+    auto *TargetASC = UMythicCombatComponent::Find(Target);
     if (!TargetASC) return Result;
     const auto ReadSource = [&](const FGameplayAttribute &Attribute) {
         float Value = 1.f;

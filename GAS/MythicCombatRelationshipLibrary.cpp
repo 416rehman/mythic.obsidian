@@ -1,7 +1,6 @@
 #include "GAS/MythicCombatRelationshipLibrary.h"
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemGlobals.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GenericTeamAgentInterface.h"
 #include "AI/Mounts/MythicRiddenPawn.h"
 #include "AI/Party/PartySubsystem.h"
@@ -36,8 +35,8 @@ thread_local uint64 NextHarmSequence = 0;
  * unpossesses the rider's character while it stays the ASC avatar), so this is the owner the instigator walk misses.
  */
 const AMythicPlayerState *ResolveAbilitySystemOwnerState(const AActor *Actor) {
-    const UAbilitySystemComponent *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Actor);
-    return ASC ? Cast<AMythicPlayerState>(ASC->GetOwnerActor()) : nullptr;
+    const UMythicCombatComponent *ASC = UMythicCombatComponent::Find(Actor);
+    return ASC ? Cast<AMythicPlayerState>(ASC->GetOwner()) : nullptr;
 }
 
 const AMythicPlayerState *ResolvePlayer(const AActor *Actor) {
@@ -266,8 +265,7 @@ FMythicHarmScope *FMythicHarmScope::Pending(const UObject &Action) {
 void FMythicHarmScope::Bind(const UObject &Action, const FGameplayEffectContextHandle &Handle) {
     if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle)) {
         const auto *Scope = Find(Action);
-        const auto *Ability = Handle.GetAbilityInstance_NotReplicated();
-        Context->HarmSequence = Scope && (!Ability || Ability == &Action) ? Scope->Sequence : 0;
+        Context->HarmSequence = Scope ? Scope->Sequence : 0;
     }
 }
 
@@ -339,7 +337,7 @@ MythicCombat::FHitRollKey FMythicHarmScope::ClaimHit(const FGameplayEffectContex
     if (!Scope) {
         return MythicCombat::ReserveHit(Source, Target);
     }
-    // GAS expands actor arrays inside one target-data entry. Only the first occurrence owns the swing's reservation.
+    // A swing can list one actor twice. Only the first contact owns its reservation.
     MythicCombat::FHitRollKey Key;
     if (Target && Scope->PendingTarget == Target) {
         Scope->PendingTarget.Reset();

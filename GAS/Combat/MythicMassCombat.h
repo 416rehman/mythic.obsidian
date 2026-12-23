@@ -50,6 +50,8 @@ struct FAttack {
     FGameplayTag Origin;
     TFunctionRef<float(const FGameplayAttribute &, const FGameplayTagContainer &)> Read;
     bool bSecondary = false;
+    /** A developer cheat: any wound empties the target's shield and health. */
+    bool bOneShot = false;
     float Bonus = 1.f;
     float Control = 1.f;
     /** How hard the weapon throws a body it kills. */

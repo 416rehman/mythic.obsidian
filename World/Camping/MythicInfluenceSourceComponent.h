@@ -5,7 +5,7 @@
 #include "GameplayTagContainer.h"
 #include "MythicInfluenceSourceComponent.generated.h"
 
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 
 struct FMythicInfluenceHit {
     TWeakObjectPtr<const class UMythicInfluenceSourceComponent> Source;
@@ -65,9 +65,9 @@ protected:
                                int32 OtherBodyIndex);
 
 private:
-    UAbilitySystemComponent *ResolveQualifyingASC(AActor *Actor) const;
+    UMythicCombatComponent *ResolveQualifyingASC(AActor *Actor) const;
 
-    TSet<TWeakObjectPtr<UAbilitySystemComponent>> GrantedASCs;
+    TSet<TWeakObjectPtr<UMythicCombatComponent>> GrantedASCs;
 
     static TArray<TWeakObjectPtr<UMythicInfluenceSourceComponent>> GLiveSources;
 };

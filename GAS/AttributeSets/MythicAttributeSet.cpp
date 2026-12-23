@@ -1,11 +1,9 @@
 #include "MythicAttributeSet.h"
-#include "AbilitySystemComponent.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/MythicEffectProjection.h"
 #include "GAS/MythicStatComponent.h"
 #include "GameplayEffect.h"
-#include "GameplayEffectAggregator.h"
 #include "MassAbilityStatSnapshot.h"
 #include "UObject/UnrealType.h"
 
@@ -22,19 +20,14 @@ FGameplayAttributeData *ResolveAttributeData(
         : nullptr;
 }
 
-/** Capturing a stat makes the engine track it, so look for an effect that changes it first. */
-bool HasEngineModifier(const UAbilitySystemComponent &System, const FGameplayAttribute &Attribute) {
-    for (const auto &Effect : &System.GetActiveGameplayEffects()) {
-        if (!Effect.Spec.Def || Effect.Spec.GetPeriod() > UGameplayEffect::NO_PERIOD) continue;
-        if (Effect.Spec.Def->Modifiers.ContainsByPredicate([&](const auto &Mod) { return Mod.Attribute == Attribute; })) return true;
-    }
-    return false;
-}
-
 } // namespace
 
 void UMythicAttributeSet::VitalChanged(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum) {
-    if (auto *ASC = VitalOwner.Get()) ASC->RefreshVital(Vital, bSample, PreviousMaximum);
+    if (auto *System = Combat.Get()) System->RefreshVital(Vital, bSample, PreviousMaximum);
+}
+
+void UMythicAttributeSet::WriteBase(const FGameplayAttribute &Attribute, float Value) {
+    if (ensureMsgf(Combat.IsValid(), TEXT("%s belongs to no character"), *GetName())) Combat->SetNumericAttributeBase(Attribute, Value);
 }
 
 void UMythicAttributeSet::GetAttributes(TArray<FGameplayAttribute> &OutAttributes) const {
@@ -158,72 +151,17 @@ float UMythicAttributeSet::ClampCurrentValue(
 }
 
 TSharedPtr<const UE::MassAbilities::FStatSnapshot> UMythicAttributeSet::CaptureCombatStat(
-        UAbilitySystemComponent &System, const FGameplayAttribute &Attribute) {
-    if (!Attribute.IsValid()) return {};
-    if (!System.IsOwnerActorAuthoritative()) {
-        // The server sends the finished number without the changes behind it.
-        if (!System.HasAttributeSetForAttribute(Attribute)) return {};
-        return MakeShared<UE::MassAbilities::FStatSnapshot>(UMythicStatComponent::Read(&System, Attribute));
+        UMythicCombatComponent &System, const FGameplayAttribute &Attribute) {
+    if (const auto Stats = System.GetStats()) {
+        const auto *Rule = Stats->Find(Attribute);
+        return Rule ? *Rule : nullptr;
     }
-    if (const auto Stats = UMythicAbilitySystemComponent::PlayerStats(System)) {
-        if (const auto *Rule = Stats->Find(Attribute)) return *Rule;
-    }
-    const UMythicAttributeSet *Owner = nullptr;
-    const UClass *Type = Attribute.GetAttributeSetClass();
-    for (const UAttributeSet *Set : System.GetSpawnedAttributes()) {
-        if (Set && Set->IsA(Type)) {
-            Owner = Cast<UMythicAttributeSet>(Set);
-            break;
-        }
-    }
-    // Batch updates can change a rule before Unreal broadcasts the new attribute value.
-    const bool bReuse = Owner && !FScopedAggregatorOnDirtyBatch::GlobalBatchCount;
-    if (bReuse) {
-        if (const auto *Saved = Owner->CombatStats.Find(Attribute)) return *Saved;
-    }
-    if (!Owner && !System.HasAttributeSetForAttribute(Attribute)) return {};
-    auto Result = ImportCombatStat(System, Attribute);
-    if (bReuse && Result) Owner->CombatStats.Add(Attribute, Result);
-    return Result;
+    // The server sends the finished number without the changes behind it.
+    if (!System.HasAttributeSetForAttribute(Attribute)) return {};
+    return MakeShared<UE::MassAbilities::FStatSnapshot>(UMythicStatComponent::Read(&System, Attribute));
 }
 
-TSharedPtr<const UE::MassAbilities::FStatSnapshot> UMythicAttributeSet::ImportCombatStat(
-        UAbilitySystemComponent &System, const FGameplayAttribute &Attribute) {
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ImportStat);
-    const auto *Character = Cast<UMythicAbilitySystemComponent>(&System);
-    const auto *Stats = Character ? Character->Stats.Get() : nullptr;
-    const auto *Own = Stats ? Stats->FindBase(Attribute) : nullptr;
-    const float Base = Own ? Own->WithGear : System.GetNumericAttributeBase(Attribute);
-    if (!FMath::IsFinite(Base)) return {};
-    auto Result = MakeShared<UE::MassAbilities::FStatSnapshot>(Base);
-    if (Stats && !Stats->AddTerms(Attribute, *Result)) return {};
-    if (!HasEngineModifier(System, Attribute)) return Result;
-
-    // Gathering updates qualification flags. Use a temporary copy so a nested cast cannot change an outer hit.
-    FGameplayEffectAttributeCaptureSpec Spec(FGameplayEffectAttributeCaptureDefinition(
-        Attribute, EGameplayEffectAttributeCaptureSource::Source, true));
-    System.CaptureAttributeForGameplayEffect(Spec);
-    TMap<EGameplayModEvaluationChannel, const TArray<FAggregatorMod> *> Channels;
-    if (!Spec.AttemptGatherAttributeMods({}, Channels)) return {};
-
-    const auto Condition = [](const FGameplayTagRequirements *Rules) {
-        return Rules && !Rules->IsEmpty() ? MythicEffectTranslation::RequirementQuery(*Rules) : FGameplayTagQuery{};
-    };
-    Channels.KeySort([](auto A, auto B) { return A < B; });
-    for (const auto &Channel : Channels) {
-        for (int32 Op = 0; Op < EGameplayModOp::Max; ++Op) {
-            for (const auto &Mod : Channel.Value[Op]) {
-                // A recipient can satisfy a rule that was inactive on the caster.
-                if (Mod.IsPredicted) continue;
-                if (!Result->Add(uint8(Channel.Key), UE::MassAbilities::EModifierOp(Op), Mod.EvaluatedMagnitude,
-                        Condition(Mod.SourceTagReqs), Condition(Mod.TargetTagReqs))) return {};
-            }
-        }
-    }
-    return Result;
-}
-
-bool UMythicAttributeSet::ReadCombatStat(UAbilitySystemComponent &System, const FGameplayAttribute &Attribute,
+bool UMythicAttributeSet::ReadCombatStat(UMythicCombatComponent &System, const FGameplayAttribute &Attribute,
         const FGameplayTagContainer &Source, const FGameplayTagContainer &Target, float &Out, const float *Base) {
     const auto Rules = CaptureCombatStat(System, Attribute);
     return Rules && Rules->Evaluate(Source, Target, Out, Base);
@@ -232,12 +170,8 @@ bool UMythicAttributeSet::ReadCombatStat(UAbilitySystemComponent &System, const 
 void UMythicAttributeSet::PreAttributeChange(
     const FGameplayAttribute &Attribute, float &NewValue) {
     Super::PreAttributeChange(Attribute, NewValue);
-    // A conditional modifier can change without changing the owner's displayed number.
-    CombatStats.Remove(Attribute);
-    if (auto *System = StatOwner.Get()) {
-        auto &Entry = System->Stats->Values.FindOrAdd(Attribute);
-        Entry.Rule = ImportCombatStat(*System, Attribute);
-        if (Entry.Rule) Entry.Rule->Evaluate({}, {}, NewValue);
+    if (const auto *System = Combat.Get(); System && System->Stats) {
+        if (const auto &Rule = System->Stats->Compile(Attribute)) Rule->Evaluate({}, {}, NewValue);
     }
 
     NewValue = ClampCurrentValue(Attribute, NewValue, nullptr);
@@ -255,7 +189,7 @@ void UMythicAttributeSet::PreAttributeBaseChange(
     const FGameplayAttribute &Attribute, float &NewValue) const {
     Super::PreAttributeBaseChange(Attribute, NewValue);
     NewValue = ClampBase(Attribute, NewValue);
-    if (const auto *System = StatOwner.Get()) NewValue = System->Stats->AcceptBase(Attribute, NewValue);
+    if (const auto *System = Combat.Get(); System && System->Stats) NewValue = System->Stats->AcceptBase(Attribute, NewValue);
 }
 
 float UMythicAttributeSet::GetHighestValue(const FGameplayAttribute &Attribute) {
@@ -287,8 +221,7 @@ void UMythicAttributeSet::ReconcileBoundedAttribute(
         return;
     }
 
-    UAbilitySystemComponent *AbilitySystem =
-        GetOwningAbilitySystemComponent();
+    auto *AbilitySystem = Combat.Get();
     // Only the server works out stats.
     if (AbilitySystem && !AbilitySystem->IsOwnerActorAuthoritative()) return;
 
@@ -307,7 +240,7 @@ void UMythicAttributeSet::ReconcileBoundedAttribute(
     }
 
     if (AbilitySystem) {
-        // Reapply the base so GAS evaluates active modifiers against the new maximum.
+        // Write the base again so live effects are counted against the new maximum.
         const float Base = AbilitySystem->GetNumericAttributeBase(Pair.CurrentAttribute);
         AbilitySystem->SetNumericAttributeBase(Pair.CurrentAttribute, ClampBaseValue(Pair, Base, Maximum));
     }
@@ -346,15 +279,15 @@ void UMythicAttributeSet::ReconcileAllBoundedAttributes() {
 
 void UMythicAttributeSet::InitFromMetaDataTable(
     const UDataTable *DataTable) {
-    CombatStats.Reset();
     Super::InitFromMetaDataTable(DataTable);
     ReconcileAllBoundedAttributes();
 }
 
 void UMythicAttributeSet::PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) {
     Super::PostAttributeChange(Attribute, OldValue, NewValue);
+    auto *System = Combat.Get();
     // Everything below can tell a listener that reads this stat.
-    if (const auto *System = StatOwner.Get()) System->PublishStat(Attribute, NewValue);
+    if (System && System->Stats) System->PublishStat(Attribute, NewValue);
 
     if (!bReconcilingBoundedAttributes) {
         if (const FMythicBoundedAttributePair *Pair =
@@ -365,11 +298,7 @@ void UMythicAttributeSet::PostAttributeChange(const FGameplayAttribute &Attribut
         }
     }
 
-    if (const UMythicAbilitySystemComponent *MythicASC =
-            Cast<UMythicAbilitySystemComponent>(GetOwningAbilitySystemComponent())) {
-        MythicASC->NotifyAttributeChangedForPressure(Attribute);
-    }
-
-    this->OnAttributeChanged.Broadcast(Attribute, OldValue, NewValue);
-    if (auto *System = StatOwner.Get()) System->RefreshDerivedStats(&Attribute);
+    if (!System) return;
+    System->NotifyAttributeChangedForPressure(Attribute);
+    if (System->Stats) System->RefreshDerivedStats(&Attribute);
 }

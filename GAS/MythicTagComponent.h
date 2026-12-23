@@ -6,8 +6,7 @@
 #include "MythicTagComponent.generated.h"
 
 class FMythicVitalSchedule;
-class UAbilitySystemComponent;
-class UMythicAbilitySystemComponent;
+class UMythicCombatComponent;
 struct FMythicControlMagnitudes;
 
 /** One state a character is in, such as Dead, In Combat or Slowed. */
@@ -31,9 +30,6 @@ struct MYTHIC_API FMythicHeldTag {
     UPROPERTY()
     float Bonus = -1.f;
 
-    /** The sources that are effects or abilities the engine still runs. Only the server counts them. */
-    int32 FromEngine = 0;
-
     bool operator==(const FGameplayTag &Other) const { return Tag == Other; }
     bool operator==(const FMythicHeldTag &) const = default;
 };
@@ -49,10 +45,11 @@ class MYTHIC_API UMythicTagComponent : public UActorComponent {
 public:
     UMythicTagComponent();
 
-    static UMythicTagComponent *Find(const UAbilitySystemComponent *Character);
-    static const FGameplayTagContainer &Read(const UAbilitySystemComponent *Character);
-    static bool Has(const UAbilitySystemComponent *Character, const FGameplayTag &Tag) { return Read(Character).HasTag(Tag); }
-    static int32 Count(const UAbilitySystemComponent &Character, const FGameplayTag &Tag);
+    static UMythicTagComponent *Find(const UMythicCombatComponent *Character);
+    static UMythicTagComponent &Get(const UMythicCombatComponent &Character);
+    static const FGameplayTagContainer &Read(const UMythicCombatComponent *Character);
+    static bool Has(const UMythicCombatComponent *Character, const FGameplayTag &Tag) { return Read(Character).HasTag(Tag); }
+    static int32 Count(const UMythicCombatComponent &Character, const FGameplayTag &Tag);
 
     /**
      * True while the character is in this state, such as GAS.State.InCombat or GAS.Debuff.Slowed. A parent tag is true while
@@ -60,20 +57,20 @@ public:
      * characters. Use it in animation, menus and checks before an action.
      */
     UFUNCTION(BlueprintPure, Category = "Mythic|State", meta = (DisplayName = "Has State"))
-    static bool HasState(const UAbilitySystemComponent *Character, FGameplayTag State) { return Has(Character, State); }
+    static bool HasState(const UMythicCombatComponent *Character, FGameplayTag State) { return Has(Character, State); }
 
     /** Server only. Each Add needs its own Remove. */
-    static void Add(UAbilitySystemComponent &Character, const FGameplayTagContainer &Added);
-    static void Remove(UAbilitySystemComponent &Character, const FGameplayTagContainer &Removed);
+    static void Add(UMythicCombatComponent &Character, const FGameplayTagContainer &Added);
+    static void Remove(UMythicCombatComponent &Character, const FGameplayTagContainer &Removed);
     /** Server only. Holds the tag once, or ends it whatever holds it. */
-    static void Set(UAbilitySystemComponent &Character, const FGameplayTag &Tag, bool bHeld);
+    static void Set(UMythicCombatComponent &Character, const FGameplayTag &Tag, bool bHeld);
 
     /** The first source of the tag or one of its children arrived, or the last one left. */
-    static FOnGameplayEffectTagCountChanged &OnHeld(UAbilitySystemComponent &Character, const FGameplayTag &Tag);
+    static FOnGameplayEffectTagCountChanged &OnHeld(UMythicCombatComponent &Character, const FGameplayTag &Tag);
     /** A source of the tag or one of its children arrived or left, or their strength changed. */
-    static FOnGameplayEffectTagCountChanged &OnSources(UAbilitySystemComponent &Character, const FGameplayTag &Tag);
+    static FOnGameplayEffectTagCountChanged &OnSources(UMythicCombatComponent &Character, const FGameplayTag &Tag);
     /** Any tag was gained or lost. */
-    static FOnGameplayEffectTagCountChanged &OnAny(UAbilitySystemComponent &Character);
+    static FOnGameplayEffectTagCountChanged &OnAny(UMythicCombatComponent &Character);
 
     void ReadControl(const FGameplayTag &State, FMythicControlMagnitudes &Out) const;
 
@@ -82,7 +79,7 @@ public:
 
 private:
     friend class FMythicVitalSchedule;
-    friend class UMythicAbilitySystemComponent;
+    friend class UMythicCombatComponent;
 
     struct FWatch {
         FOnGameplayEffectTagCountChanged Held;
@@ -107,10 +104,6 @@ private:
     void ChangeStatus(const FGameplayTagContainer &Granted, int32 Delta, const FMythicVitalSchedule &Schedule,
         const FGameplayEffectSpec *Spec);
     void SetHeld(const FGameplayTag &Tag, bool bHeld);
-    /** An effect or ability the engine runs gave this tag or took it away. */
-    void ReadEngine(const FGameplayTag &Tag);
-    /** The engine's own ability checks still read the ability component. */
-    void CopyToEngine(TConstArrayView<FChange> Changes);
     void Queue(TConstArrayView<FChange> Changes);
     void Notify();
 
@@ -121,7 +114,7 @@ private:
     TArray<FMythicHeldTag> Held;
 
     UPROPERTY(Transient)
-    TObjectPtr<UMythicAbilitySystemComponent> System;
+    TObjectPtr<UMythicCombatComponent> System;
 
     FGameplayTagContainer Tags;
     TMap<FGameplayTag, TSharedPtr<FWatch>> Watches;

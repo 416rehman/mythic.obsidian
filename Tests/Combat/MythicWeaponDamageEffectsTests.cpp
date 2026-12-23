@@ -1,13 +1,10 @@
 #include "Misc/AutomationTest.h"
 
-#include <limits>
-
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GAS/Abilities/MythicDamageContainer.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -15,12 +12,14 @@
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
-#include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Misc/ScopeExit.h"
 #include "GAS/MythicEventComponent.h"
+#include "Tests/Combat/MythicMassHit.h"
+#include "Tests/Combat/MythicTestBody.h"
 
 namespace {
 bool TestExactExecution(FAutomationTestBase &Test, const UGameplayEffect *Effect,
@@ -110,34 +109,6 @@ bool FMythicWeaponDamageEffectsContractTest::RunTest(const FString &Parameters) 
              MythicWeaponDamage::GetApplicationEffectClass().Get()
                   == UMythicGE_WeaponDamageApplication::StaticClass());
 
-    FGameplayEffectCustomExecutionOutput AbortedOutput;
-    TestFalse(TEXT("a fresh execution output permits automatic effect cues"),
-              AbortedOutput.AreGameplayCuesHandledManually());
-    UMythicDamageApplication::MarkDamageExecutionAborted(AbortedOutput);
-    TestTrue(TEXT("an aborted damage execution suppresses automatic Damage.Hit"),
-             AbortedOutput.AreGameplayCuesHandledManually());
-
-    FGameplayEffectCustomExecutionOutput ZeroMultiplierOutput;
-    const float ZeroMultiplierDamage = 25.0f * 0.0f * 1.0f;
-    TestTrue(TEXT("a zero damage multiplier enters the null-damage cue branch"),
-             UMythicDamageApplication::HandleResolvedDamageCuePolicy(
-                 ZeroMultiplierDamage, ZeroMultiplierOutput));
-    TestTrue(TEXT("multiplier immunity suppresses automatic Damage.Hit"),
-             ZeroMultiplierOutput.AreGameplayCuesHandledManually());
-
-    FGameplayEffectCustomExecutionOutput PositiveDamageOutput;
-    TestFalse(TEXT("positive resolved damage keeps the automatic Damage.Hit cue"),
-              UMythicDamageApplication::HandleResolvedDamageCuePolicy(
-                  25.0f, PositiveDamageOutput));
-    TestFalse(TEXT("positive damage does not mark cues handled manually"),
-              PositiveDamageOutput.AreGameplayCuesHandledManually());
-
-    FGameplayEffectCustomExecutionOutput InvalidDamageOutput;
-    TestTrue(TEXT("non-finite resolved damage also fails the cue branch closed"),
-             UMythicDamageApplication::HandleResolvedDamageCuePolicy(
-                 std::numeric_limits<float>::quiet_NaN(), InvalidDamageOutput));
-    TestTrue(TEXT("invalid combat math cannot emit automatic Damage.Hit"),
-             InvalidDamageOutput.AreGameplayCuesHandledManually());
     return true;
 }
 
@@ -163,87 +134,22 @@ bool FMythicWeaponDamageSourceProvenanceTest::RunTest(
     }
 
     AActor *Owner = World->SpawnActor<AActor>();
-    UMythicAbilitySystemComponent *ASC =
-        NewObject<UMythicAbilitySystemComponent>(Owner);
-    ASC->RegisterComponent();
-    ASC->InitAbilityActorInfo(Owner, Owner);
+    UMythicCombatComponent *ASC = FMythicTestBody::Give(*Owner);
 
-    UAttackFragment *ExactSource = NewObject<UAttackFragment>(Owner);
-    const FGameplayAbilitySpecHandle Handle = ASC->GiveAbility(
-        FGameplayAbilitySpec(UMythicGameplayAbility::StaticClass(), 1,
-                             INDEX_NONE, ExactSource));
-    if (!TestTrue(TEXT("provenance test ability is granted"),
-                  Handle.IsValid())) {
-        return false;
-    }
-    if (!TestTrue(TEXT("provenance test ability activates"),
-                  ASC->TryActivateAbility(Handle))) {
-        return false;
-    }
-    FGameplayAbilitySpec *Granted = ASC->FindAbilitySpecFromHandle(Handle);
-    UMythicGameplayAbility *Ability = Granted
-        ? Cast<UMythicGameplayAbility>(Granted->GetPrimaryInstance())
-        : nullptr;
-    if (!TestNotNull(TEXT("provenance test ability is instanced"), Ability)) {
-        return false;
-    }
-
-    const FMythicDamageContainerSpec Spec = Ability->MakeDamageContainerSpec(
-        MythicWeaponDamage::MakeDamageContainer());
-    TestTrue(TEXT("damage context is valid"), Spec.EffectContextHandle.IsValid());
-    TestTrue(TEXT("damage context records the exact local ability instance"),
-             Spec.EffectContextHandle.GetAbilityInstance_NotReplicated()
-                 == Ability);
-    TestTrue(TEXT("damage context records the stable ability CDO"),
-             Spec.EffectContextHandle.GetAbility()
-                 == Ability->GetClass()->GetDefaultObject<UGameplayAbility>());
-    TestTrue(TEXT("damage context records the exact granting fragment"),
-             Spec.EffectContextHandle.GetSourceObject() == ExactSource);
-    TestTrue(TEXT("damage context records the owning actor as instigator"),
-             Spec.EffectContextHandle.GetInstigator() == Owner);
-    TestTrue(TEXT("damage context records the avatar as effect causer"),
-             Spec.EffectContextHandle.GetEffectCauser() == Owner);
-
-    if (TestTrue(TEXT("calculation spec was created"),
-                 Spec.DamageCalculationEffectSpec.IsValid())) {
-        TestTrue(TEXT("calculation spec preserves the granting fragment"),
-                 Spec.DamageCalculationEffectSpec.Data->GetContext()
-                         .GetSourceObject()
-                     == ExactSource);
-    }
-    if (TestTrue(TEXT("application spec was created"),
-                 Spec.DamageApplicationEffectSpec.IsValid())) {
-        TestTrue(TEXT("application spec preserves the granting fragment"),
-                 Spec.DamageApplicationEffectSpec.Data->GetContext()
-                         .GetSourceObject()
-                     == ExactSource);
-    }
-
-    struct FDirect : UMythicGameplayAbility {
-        static FMythicDamageContainerSpec ForMass(UMythicGameplayAbility &Active) {
-            return (Active.*(&FDirect::PrepareDamage))(MythicWeaponDamage::MakeDamageContainer(), INDEX_NONE, EDamageDispatch::MassOnly);
-        }
-    };
-    const auto Mass = FDirect::ForMass(*Ability);
-    TestTrue(TEXT("Mass contact keeps the exact weapon without constructing a target effect"),
-        !Mass.DamageApplicationEffectSpec.IsValid() && Mass.MassApplication == GetDefault<UMythicGE_WeaponDamageApplication>()
-        && Mass.EffectContextHandle.GetSourceObject() == ExactSource);
-    if (Spec.DamageApplicationEffectSpec.IsValid()) {
-        auto &Application = *Spec.DamageApplicationEffectSpec.Data;
-        FMythicMassDamageSource Source;
-        TestTrue(TEXT("Mass uses the same source and attack tags as a stored effect"),
-            Source.Capture(Mass.MassApplication, Mass.EffectContextHandle, Application.GetDynamicAssetTags())
-            && *Source.Tags.GetAggregatedTags() == *Application.CapturedSourceTags.GetAggregatedTags());
-        ASC->AddLooseGameplayTag(GAS_DEBUFF_WEAKENED);
-        Source.Refresh(Mass.EffectContextHandle);
-        Application.RecaptureSourceActorTags();
-        TestTrue(TEXT("A pre-hit change reaches the next contact"),
-            Source.Tags.GetAggregatedTags()->HasTagExact(GAS_DEBUFF_WEAKENED)
-            && *Source.Tags.GetAggregatedTags() == *Application.CapturedSourceTags.GetAggregatedTags());
-        ASC->RemoveLooseGameplayTag(GAS_DEBUFF_WEAKENED);
-    }
-
-    ASC->ClearAbility(Handle);
+    const auto *Application = GetDefault<UMythicGE_WeaponDamageApplication>();
+    FMythicMassDamageSource Source;
+    TestTrue(TEXT("a contact reads the weapon's own tags and those of its attack"),
+             Source.Capture(Application, *ASC, FGameplayTagContainer(GAS_ABILITY_TYPE_SKILL)) && Source.Effect == Application
+                 && Source.Tags.GetAggregatedTags()->HasAllExact(Application->GetAssetTags())
+                 && Source.Tags.GetAggregatedTags()->HasTagExact(GAS_ABILITY_TYPE_SKILL)
+                 && !Source.Tags.GetAggregatedTags()->HasTagExact(GAS_DEBUFF_WEAKENED));
+    UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_DEBUFF_WEAKENED));
+    Source.Refresh(*ASC);
+    TestTrue(TEXT("a change before the hit reaches the next contact"),
+             Source.Tags.GetAggregatedTags()->HasTagExact(GAS_DEBUFF_WEAKENED));
+    UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(GAS_DEBUFF_WEAKENED));
+    TestFalse(TEXT("an effect that is not weapon damage cannot be used"),
+              Source.Capture(GetDefault<UMythicGE_WeaponDamageCalculation>(), *ASC, {}));
     return true;
 }
 
@@ -270,36 +176,18 @@ bool FMythicWeaponDamageDirectTargetDispatchTest::RunTest(
 
     auto SpawnCombatActor = [&](const float DamagePerHit, const float MaxHealth) {
         AActor *Actor = World->SpawnActor<AActor>();
-        UMythicAbilitySystemComponent *ASC = NewObject<UMythicAbilitySystemComponent>(Actor);
-        Actor->AddInstanceComponent(ASC);
-        ASC->RegisterComponent();
-        ASC->InitAbilityActorInfo(Actor, Actor);
-        ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(Actor));
-        ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Actor));
-        ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Actor));
+        UMythicCombatComponent *ASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense, UMythicAttributeSet_Offense>(*Actor);
         ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), MaxHealth);
         UMythicAttributeSet_Life::SeedHealth(*ASC, MaxHealth);
         ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), DamagePerHit);
         ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute(), 1.0f);
         ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(), 1.0f);
-        return TPair<AActor *, UMythicAbilitySystemComponent *>(Actor, ASC);
+        return TPair<AActor *, UMythicCombatComponent *>(Actor, ASC);
     };
 
     const auto [Attacker, AttackerASC] = SpawnCombatActor(40.0f, 100.0f);
     const auto [VictimA, VictimAASC] = SpawnCombatActor(0.0f, 200.0f);
     const auto [VictimB, VictimBASC] = SpawnCombatActor(0.0f, 200.0f);
-
-    const FGameplayAbilitySpecHandle Handle = AttackerASC->GiveAbility(
-        FGameplayAbilitySpec(UMythicGameplayAbility::StaticClass(), 1, INDEX_NONE, nullptr));
-    if (!TestTrue(TEXT("dispatch ability granted"), Handle.IsValid())
-        || !TestTrue(TEXT("dispatch ability activated"), AttackerASC->TryActivateAbility(Handle))) {
-        return false;
-    }
-    FGameplayAbilitySpec *Granted = AttackerASC->FindAbilitySpecFromHandle(Handle);
-    UMythicGameplayAbility *Ability = Granted ? Cast<UMythicGameplayAbility>(Granted->GetPrimaryInstance()) : nullptr;
-    if (!TestNotNull(TEXT("dispatch ability instance resolves"), Ability)) {
-        return false;
-    }
 
     int32 DeliveredCount = 0;
     float DeliveredMagnitudeSum = 0.0f;
@@ -344,15 +232,8 @@ bool FMythicWeaponDamageDirectTargetDispatchTest::RunTest(
     FHitResult HitB(VictimB, nullptr, FVector(20.0, 0.0, 0.0), FVector::BackwardVector);
     HitB.Item = 11;
 
-    struct FMythicGameplayAbilityDispatchAccessor final : public UMythicGameplayAbility {
-        using UMythicGameplayAbility::ApplyDamageContainerNative;
-    };
-    (Ability->*(&FMythicGameplayAbilityDispatchAccessor::ApplyDamageContainerNative))(
-        MythicWeaponDamage::MakeDamageContainer(),
-        TArray<FHitResult>{HitA, HitB},
-        TArray<AActor *>(),
-        -1,
-        false, {});
+    FMythicDamageAction{*Attacker, *AttackerASC, FGameplayTagContainer::EmptyContainer}.Apply(
+        MythicWeaponDamage::MakeDamageContainer(), MythicMassHit::MakeWeaponContext(*AttackerASC), {HitA, HitB}, {});
 
     const float DealtA = 200.0f - VictimAASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
     const float DealtB = 200.0f - VictimBASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
@@ -369,7 +250,5 @@ bool FMythicWeaponDamageDirectTargetDispatchTest::RunTest(
              FMath::IsNearlyEqual(ReceivedBMagnitude, DealtB, 0.01f));
     TestTrue(TEXT("DMG_DELIVERED magnitudes match shared hit payload sum"),
              FMath::IsNearlyEqual(DeliveredMagnitudeSum, ReceivedAMagnitude + ReceivedBMagnitude, 0.01f));
-
-    AttackerASC->ClearAbility(Handle);
     return true;
 }

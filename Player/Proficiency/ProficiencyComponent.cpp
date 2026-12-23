@@ -1,9 +1,7 @@
 
 
 #include "ProficiencyComponent.h"
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemGlobals.h"
-#include "AbilitySystemInterface.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Mythic.h"
 #include "ProficiencyDefinition.h"
 #include "Net/UnrealNetwork.h"
@@ -345,10 +343,8 @@ void UProficiencyComponent::ApplyLoadedProficiencies() {
         return;
     }
 
-    IAbilitySystemInterface *OwnerASI = Cast<IAbilitySystemInterface>(Owner);
-    checkf(OwnerASI, TEXT("The parent actor of the ProficiencyComponent must implement IAbilitySystemInterface"));
-    ASC = OwnerASI->GetAbilitySystemComponent();
-    checkf(ASC, TEXT("The parent actor of the ProficiencyComponent returned a null AbilitySystemComponent"));
+    ASC = UMythicCombatComponent::Find(Owner);
+    checkf(ASC, TEXT("%s has proficiencies and no combat component"), *GetNameSafe(Owner));
 
     UGameInstance *GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
     UMythicItemizationDataRegistrySubsystem *Registry = GameInstance
@@ -374,7 +370,7 @@ void UProficiencyComponent::ApplyLoadedProficiencies() {
     }
 
     UMythicAffixApplicationComponent *Application = nullptr;
-    if (AActor *OwnerActor = ASC->GetOwnerActor()) {
+    if (AActor *OwnerActor = ASC->GetOwner()) {
         Application = OwnerActor->FindComponentByClass<UMythicAffixApplicationComponent>();
     }
     if (!Application) {
@@ -620,7 +616,7 @@ float UProficiencyComponent::ComputeXpAfterDeathPenalty(float CurrentXP, float P
 
 float UProficiencyComponent::ReadXP(const FProficiency &Proficiency) const {
     // The owning client never restores the component, so its ASC member stays empty there.
-    const auto *System = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(GetOwner());
+    const auto *System = UMythicCombatComponent::Find(GetOwner());
     return UMythicStatComponent::Read(System, Proficiency.GetProgressAttribute(), Proficiency.SavedXP);
 }
 

@@ -53,8 +53,8 @@ struct MYTHIC_API FMythicEffectModifierDisplayData {
     FText GetMagnitudeText() const;
     FText GetFormattedText() const;
     FText GetRichText() const;
-    FText GetMagnitudeText(UAbilitySystemComponent *ASC, bool bShowContext = false) const;
-    FText GetRichText(UAbilitySystemComponent *ASC, bool bShowContext = false) const;
+    FText GetMagnitudeText(UMythicCombatComponent *ASC, bool bShowContext = false) const;
+    FText GetRichText(UMythicCombatComponent *ASC, bool bShowContext = false) const;
 };
 
 USTRUCT(BlueprintType)
@@ -82,8 +82,8 @@ struct MYTHIC_API FMythicEffectDurationDisplayData {
     bool IsPeriodic() const { return Period > 0.0f && DurationType != EGameplayEffectDurationType::Instant; }
     FText GetFormattedText() const;
     FText GetRichText() const;
-    FText GetFormattedText(UAbilitySystemComponent *ASC, bool bShowContext = false) const;
-    FText GetRichText(UAbilitySystemComponent *ASC, bool bShowContext = false) const;
+    FText GetFormattedText(UMythicCombatComponent *ASC, bool bShowContext = false) const;
+    FText GetRichText(UMythicCombatComponent *ASC, bool bShowContext = false) const;
 };
 
 USTRUCT(BlueprintType)
@@ -115,7 +115,7 @@ struct MYTHIC_API FMythicEffectDisplayData {
     FMythicEffectStackingDisplayData Stacking;
 
     FText GetRichText() const;
-    FText GetRichText(UAbilitySystemComponent *ASC, bool bShowContext = false) const;
+    FText GetRichText(UMythicCombatComponent *ASC, bool bShowContext = false) const;
 };
 
 USTRUCT(BlueprintType)

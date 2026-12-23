@@ -9,8 +9,7 @@
 #include "MythicEnvironmentHazardComponent.generated.h"
 
 class UGameplayEffect;
-class UAbilitySystemComponent;
-class UMythicAbilitySystemComponent;
+class UMythicCombatComponent;
 class UMythicWeatherViewSubsystem;
 
 USTRUCT(BlueprintType)
@@ -87,13 +86,13 @@ private:
     void ReevaluateAllOnce();
     static bool EvaluateCondition(const FEnvironmentHazardCondition &Condition, const FGameplayTagContainer &PlayerOwnedTags,
                                   FGameplayTag LiveWeather, EDayTime LiveDayTime, ESeason LiveSeason);
-    UMythicAbilitySystemComponent *ResolvePlayerASC() const;
+    UMythicCombatComponent *ResolvePlayerASC() const;
     void DropHazards();
 
     bool bReevaluating = false;
     bool bReevaluatePending = false;
 
-    void RebindSuppressionTags(UAbilitySystemComponent *ASC);
+    void RebindSuppressionTags(UMythicCombatComponent *ASC);
     void UnbindSuppressionTags();
 
     void NotifyHazard(const FEnvironmentHazardCondition &Condition, bool bOnset) const;
@@ -103,7 +102,7 @@ private:
 
     TSet<int32> NotifiedConditions;
 
-    TWeakObjectPtr<UAbilitySystemComponent> SuppressionBoundASC;
+    TWeakObjectPtr<UMythicCombatComponent> SuppressionBoundASC;
 
     TArray<FGameplayTag> BoundSuppressionTags;
 

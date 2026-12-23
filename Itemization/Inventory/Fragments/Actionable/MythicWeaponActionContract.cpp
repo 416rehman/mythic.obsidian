@@ -3,7 +3,6 @@
 #include "AttackFragment.h"
 #include "WeaponBlockFragment.h"
 #include "WeaponSecondaryAttackFragment.h"
-#include "Abilities/GameplayAbilityTypes.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/PlayerController.h"
@@ -140,17 +139,10 @@ const UAttackFragment *EquippedAttack(const UMythicInventoryComponent *Inventory
     return Attack;
 }
 
-bool IsEquippedSource(const UItemFragment* Fragment,const FGameplayAbilityActorInfo* Info) {
-    if (!Info || !MatchesDefinition(Fragment)) return false;
-    const auto* Item=Fragment->GetOwningItemInstance(); auto* Inventory=Item->GetInventoryComponent();
-    if (!Item->CanApplyWornEffects()) return false;
-    AActor* Candidates[]={Info->OwnerActor.Get(),Info->AvatarActor.Get(),Info->PlayerController.Get()};
-    for (AActor* Candidate:Candidates) {
-        const auto* Provider=Cast<IInventoryProviderInterface>(Candidate);
-        if (!Provider) if (const auto* Pawn=Cast<APawn>(Candidate)) Provider=Cast<IInventoryProviderInterface>(Pawn->GetController());
-        if (!Provider) if (const auto* State=Cast<APlayerState>(Candidate)) Provider=Cast<IInventoryProviderInterface>(State->GetPlayerController());
-        if (Provider && Provider->GetInventoryView().Contains(Inventory)) return true;
-    }
-    return false;
+bool IsEquippedSource(const UItemFragment *Fragment, const UMythicCombatComponent &Character) {
+    if (!MatchesDefinition(Fragment)) return false;
+    const auto *Item = Fragment->GetOwningItemInstance();
+    const auto *Inventory = Item->GetInventoryComponent();
+    return Inventory && Item->CanApplyWornEffects() && Inventory == IInventoryProviderInterface::FindEquipment(Character.GetOwner());
 }
 }

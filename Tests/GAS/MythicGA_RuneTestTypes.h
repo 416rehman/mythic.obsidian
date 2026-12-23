@@ -4,7 +4,6 @@
 #include "GameFramework/PlayerController.h"
 #include "GameplayEffect.h"
 #include "ScalableFloat.h"
-#include "GAS/Abilities/MythicAbilityCost_Stamina.h"
 #include "GAS/Abilities/MythicGA_Rune.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
@@ -97,7 +96,7 @@ class UMythicRuneTestSeamAbility : public UMythicGA_Rune {
     GENERATED_BODY()
 
 public:
-    static UMythicRuneTestSeamAbility *Equip(UMythicAbilitySystemComponent *System);
+    static UMythicRuneTestSeamAbility *Equip(UMythicCombatComponent *System);
 
     int32 KillCount = 0;
     int32 LandedCount = 0;
@@ -175,40 +174,6 @@ public:
         DurationPolicy = EGameplayEffectDurationType::Instant;
         MythicRuneTestEffects::AddSetByCallerModifier(this, UMythicAttributeSet_Life::GetHealingAttribute());
     }
-};
-
-/** Changes maximum shield independently of any ward, for capacity and payment tests. */
-UCLASS(NotBlueprintable, Hidden)
-class UMythicRuneTestGuardMaxShieldEffect : public UGameplayEffect {
-    GENERATED_BODY()
-
-public:
-    UMythicRuneTestGuardMaxShieldEffect() {
-        MythicRuneTestEffects::SetSetByCallerDuration(this);
-        MythicRuneTestEffects::AddSetByCallerModifier(this, UMythicAttributeSet_Defense::GetMaxShieldAttribute());
-    }
-};
-
-/** A skill that moves the caster and costs the default stamina, the way GA_Skill_Evade does. Test-only. */
-UCLASS(NotBlueprintable, Hidden)
-class UMythicRuneTestDashSkill : public UMythicGA_Skill {
-    GENERATED_BODY()
-
-public:
-    UMythicRuneTestDashSkill() {
-        Movement = EMythicSkillMovement::Dash;
-        MovementDistance = 300.0f;
-        AdditionalCosts.Add(CreateDefaultSubobject<UMythicAbilityCost_Stamina>(TEXT("StaminaCost")));
-    }
-};
-
-/** A skill that stays put, so the dash seams can be shown to ignore it. Test-only. */
-UCLASS(NotBlueprintable, Hidden)
-class UMythicRuneTestStandSkill : public UMythicGA_Skill {
-    GENERATED_BODY()
-
-public:
-    UMythicRuneTestStandSkill() { Movement = EMythicSkillMovement::None; }
 };
 
 /** Something a deferred rune delegate can land on. Test-only. */

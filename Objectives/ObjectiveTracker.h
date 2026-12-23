@@ -9,7 +9,7 @@
 #include "ObjectiveTracker.generated.h"
 
 class UObjectiveDefinition;
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 class UMythicNarrativeStateComponent;
 class UMythicHarvestableDefinition;
 struct FGameplayEventData;
@@ -332,7 +332,7 @@ private:
     uint32 NextTrackingId = 0;
 
     UPROPERTY()
-    UAbilitySystemComponent *BoundASC = nullptr;
+    UMythicCombatComponent *BoundASC = nullptr;
 
     void EnsureSubscribedToTag(const FGameplayTag &Tag);
 

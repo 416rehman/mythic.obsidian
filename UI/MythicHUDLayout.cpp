@@ -21,8 +21,7 @@
 #include "Widgets/SViewport.h"
 #include "NativeGameplayTags.h"
 #include "UI/Menu/MythicMenuShell.h"
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemBlueprintLibrary.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "UObject/UObjectIterator.h"
 #include "GameFramework/PlayerState.h"
@@ -108,7 +107,7 @@ void UMythicHUDLayout::NativeDestruct() {
     }
     if (const APlayerController *PC = GetOwningPlayer()) {
         if (APlayerState *PS = PC->PlayerState) {
-            if (UAbilitySystemComponent *ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PS)) {
+            if (UMythicCombatComponent *ASC = UMythicCombatComponent::Find(PS)) {
                 UMythicTagComponent::OnHeld(*ASC, GAS_STATE_INCOMBAT).RemoveAll(this);
             }
         }
@@ -170,9 +169,9 @@ void UMythicHUDLayout::BindCombatState() {
     constexpr int32 MaxCombatBindAttempts = 20;
 
     const APlayerController *PC = GetOwningPlayer();
-    UAbilitySystemComponent *ASC = nullptr;
+    UMythicCombatComponent *ASC = nullptr;
     if (PC && PC->PlayerState) {
-        ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PC->PlayerState);
+        ASC = UMythicCombatComponent::Find(PC->PlayerState);
     }
 
     if (!ASC) {

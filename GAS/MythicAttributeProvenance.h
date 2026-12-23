@@ -1,14 +1,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "ActiveGameplayEffectHandle.h"
 #include "AttributeSet.h"
 #include "GameplayEffectTypes.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "MythicAttributeProvenance.generated.h"
 
 class UGameplayEffect;
-struct FActiveGameplayEffect;
 
 /** Where an attribute's base value comes from. */
 UENUM(BlueprintType)
@@ -34,10 +32,6 @@ struct MYTHIC_API FMythicAttributeTerm {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     TEnumAsByte<EGameplayModOp::Type> Op = EGameplayModOp::AddBase;
 
-    /** Channels evaluate in ascending order; each takes the previous channel's result as its base. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
-    uint8 Channel = 0;
-
     /** What the character's stat rule applies, stacks included. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     float Magnitude = 0.0f;
@@ -49,28 +43,13 @@ struct MYTHIC_API FMythicAttributeTerm {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     int32 StackCount = 0;
 
-    /** False when the effect is inhibited, the modifier's tag requirements fail, or an Override wins its channel. */
+    /** False when an Override replaces it. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     bool bCounts = false;
 
-    /** The modifier's tag requirements pass. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
-    bool bQualified = false;
-
-    /** Applied by local prediction and not yet confirmed by the server. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
-    bool bPredicted = false;
-
-    /** The effect is active but switched off by its ongoing tag requirements. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
-    bool bInhibited = false;
-
-    /** The Override that sets its channel's result. */
+    /** The Override that sets the result. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     bool bOverrideWinner = false;
-
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
-    FActiveGameplayEffectHandle Handle;
 
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     TObjectPtr<const UGameplayEffect> Definition;
@@ -112,7 +91,7 @@ struct MYTHIC_API FMythicAttributeBreakdown {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     float BeforeGear = 0.0f;
 
-    /** Base with every counting term applied, by the same aggregator evaluation GAS runs. */
+    /** Base with every counting term applied, by the rule combat reads. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     float Evaluated = 0.0f;
 
@@ -124,7 +103,7 @@ struct MYTHIC_API FMythicAttributeBreakdown {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     FName ClampReason;
 
-    /** Derived stats and effects held on Mass, then engine effects by channel, operation and order, then the modifiers of inhibited effects. */
+    /** Derived stats, then held effects in the order they were applied. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     TArray<FMythicAttributeTerm> Terms;
 };
@@ -138,11 +117,3 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Stats")
     static bool ReadAttribute(AActor *Actor, FGameplayAttribute Attribute, FMythicAttributeBreakdown &OutBreakdown);
 };
-
-namespace MythicAttributeProvenance {
-    /**
-     * Seconds an active effect has left, or -1 when it is infinite. A finite effect stays listed past its duration
-     * until its removal runs or replicates, and reads 0 for that window rather than a negative that means infinite.
-     */
-    MYTHIC_API float ReadTimeRemaining(const FActiveGameplayEffect &Effect, float WorldTime);
-}

@@ -1,8 +1,7 @@
 #include "GAS/Combat/MythicTriggerState.h"
 
 #include "Engine/World.h"
-#include "AbilitySystemGlobals.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicCombatIncident.h"
@@ -60,7 +59,7 @@ void FMythicTriggerParty::ReadActor(AActor &Actor) {
     Contact.EntityId = UMythicCombatRelationshipLibrary::ResolveEntityId(&Actor);
     Contact.ImpactPoint = Actor.GetActorLocation();
     Forward = Actor.GetActorForwardVector();
-    const auto *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(&Actor);
+    const auto *ASC = UMythicCombatComponent::Find(&Actor);
     if (!ASC) return;
     Tags = UMythicTagComponent::Read(ASC);
     if (const auto *Life = ASC->GetSet<UMythicAttributeSet_Life>()) {
@@ -135,8 +134,8 @@ void FMythicTriggerParty::ReadOther(const FGameplayEventData &Event) {
         }
         // A player's damage event can name the player state. Aim at the body that made this hit.
         if (Target == Event.ContextHandle.GetOriginalInstigator()) {
-            const auto *Source = Event.ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
-            if (Source && Source->GetOwnerActor() == Target) Target = Source->GetAvatarActor();
+            const auto *Source = FMythicGameplayEffectContext::FindSource(Event.ContextHandle);
+            if (Source && Source->GetOwner() == Target) Target = Source->GetAvatarActor();
         }
         if (IsValid(Target)) ReadActor(*Target);
     } else if (Incoming && Incoming->MassParticipant) {
@@ -144,7 +143,7 @@ void FMythicTriggerParty::ReadOther(const FGameplayEventData &Event) {
     }
 }
 
-void FMythicTriggerState::Dispatch(const UTalentDefinition &Talent, UAbilitySystemComponent &SourceASC,
+void FMythicTriggerState::Dispatch(const UTalentDefinition &Talent, UMythicCombatComponent &SourceASC,
         const FGameplayEventData *Payload, FGameplayTag EventTag, TFunctionRef<bool()> IsBound) {
     const auto *Incoming = Payload ? FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle) : nullptr;
     const FGuid Activation = Incoming ? Incoming->SourceActivationId : FGuid();
@@ -198,7 +197,7 @@ bool FMythicTriggerState::Trigger(int32 Index, const UTalentDefinition &Talent, 
             return UMythicStatusRegistry::ApplyFromMass(*Recipient, Source, Rule.StatusToApply, Duration, Event.Key, ResistRoll);
         }
         auto *Owner = Event.Owner.Contact.Actor.Get();
-        auto *ASC = Owner ? UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Owner) : nullptr;
+        auto *ASC = Owner ? UMythicCombatComponent::Find(Owner) : nullptr;
         if (!ASC) return false;
         const auto Resistance = UMythicStatusRegistry::GetStatusResistance(Recipient, Rule.StatusToApply);
         if (!MythicCombat::RollSucceeds(MythicCombat::SurviveChanceFromResistance(Resistance), ResistRoll)) return false;

@@ -6,7 +6,6 @@
 #include "GAS/AttributeSets/Shared/MythicStatusMeter.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Executions/MythicCombatRoll.h"
-#include "MythicAbilitySourceInterface.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "Abilities/MythicAbilityWindowTypes.h"
 #include "Abilities/MythicAbilityActionTypes.h"
@@ -23,10 +22,9 @@ class FArchive;
 class UObject;
 class UPhysicalMaterial;
 class UMythicAttributeSet_Life;
-class UGameplayAbility;
+class UMythicCombatComponent;
 class UMythicStatusEffectDefinition;
 struct FGameplayEventData;
-struct FGameplayEffectCustomExecutionParameters;
 namespace MythicMassCombat { struct FAttack; struct FEventTarget; }
 
 struct FMythicTerminalKill {
@@ -59,19 +57,14 @@ struct FMythicGameplayEffectContext : public FGameplayEffectContext {
     FMythicGameplayEffectContext()
         : FGameplayEffectContext() {}
 
-    FMythicGameplayEffectContext(AActor *InInstigator, AActor *InEffectCauser)
-        : FGameplayEffectContext(InInstigator, InEffectCauser) {}
-
     static FMythicGameplayEffectContext *ExtractEffectContext(struct FGameplayEffectContextHandle Handle);
 
-    /** The world may supply its existing component. An NPC or hazard can keep a source identity without one. */
-    void SetInstigatorAbilitySystemComponentForStacking(UAbilitySystemComponent *SourceASC) {
-        InstigatorAbilitySystemComponent = SourceASC;
-    }
+    /** The player who caused this. Null for an NPC or a hazard. */
+    UMythicCombatComponent *GetSource() const { return Character.Get(); }
+    static UMythicCombatComponent *FindSource(const FGameplayEffectContextHandle &Handle);
+    virtual void AddInstigator(AActor *InInstigator, AActor *InEffectCauser) override;
+    virtual void GetOwnedGameplayTags(FGameplayTagContainer &ActorTags, FGameplayTagContainer &SpecTags) const override;
 
-    void SetAbilitySource(const IMythicAbilitySourceInterface *InObject, float InSourceLevel);
-
-    const IMythicAbilitySourceInterface *GetAbilitySource() const;
     const UPhysicalMaterial *GetPhysicalMaterial() const;
 
     UPROPERTY() FGameplayTagContainer HitIntents;
@@ -113,9 +106,7 @@ struct FMythicGameplayEffectContext : public FGameplayEffectContext {
 
     // A sweep shares its equipment bases. Each target still evaluates its own conditional modifiers.
     TSharedPtr<const TMap<FGameplayAttribute, float>> HitBases;
-    bool Evaluate(const FGameplayEffectCustomExecutionParameters &Execution, const FGameplayEffectAttributeCaptureDefinition &Capture,
-        const FAggregatorEvaluateParameters &Evaluation, float &Value) const;
-    bool ReadSource(UAbilitySystemComponent &Source, const FGameplayAttribute &Attribute,
+    bool ReadSource(UMythicCombatComponent &Source, const FGameplayAttribute &Attribute,
         const FGameplayTagContainer &SourceTags, const FGameplayTagContainer &TargetTags, float &Value) const;
 
     // Authority only. A pooled causer's address can represent a different NPC on the next pulse.
@@ -181,15 +172,14 @@ public:
 
     /**
      * Records the event this effect answers and the trigger clause that fired, as a 1-based index into this
-     * context's ability Triggers (0 for none). Call after the ability and source object are set: a cause from the
-     * same source stores nothing more, so only a cross-source cause pays for two object references.
+     * context's talent Triggers (0 for none). Call after the source object is set: a cause from the same source
+     * stores nothing more, so only a cross-source cause pays for an object reference.
      */
     void SetCause(const FGameplayEffectContext &Cause, uint8 InTriggerClause);
     bool HasCause() const { return bHasCause; }
     FGameplayTag GetCauseOrigin() const { return CauseOrigin; }
     uint8 GetTriggerClause() const { return TriggerClause; }
     bool IsCauseSameSource() const { return bCauseSameSource; }
-    const UGameplayAbility *GetCauseAbility() const;
     const UObject *GetCauseSourceObject() const;
 
     // The status this effect belongs to. It sits apart from the source object so a status keeps the source that
@@ -210,10 +200,7 @@ protected:
     UPROPERTY()
     bool bCauseSameSource = false;
 
-    // Empty for a same-source cause; the getters then answer with this context's own ability and source object.
-    UPROPERTY()
-    TWeakObjectPtr<const UGameplayAbility> CauseAbility;
-
+    // Empty for a same-source cause; the getter then answers with this context's own source object.
     UPROPERTY()
     TWeakObjectPtr<const UObject> CauseSourceObject;
 
@@ -242,13 +229,8 @@ public:
 
     virtual bool NetSerialize(FArchive &Ar, class UPackageMap *Map, bool &bOutSuccess) override;
 
-protected:
-    UPROPERTY()
-    TWeakObjectPtr<const UObject> AbilitySourceObject;
-
 private:
-    const float *FindHitBase(const FGameplayEffectAttributeCaptureDefinition &Capture) const;
-
+    TWeakObjectPtr<UMythicCombatComponent> Character;
     friend class UMythicAttributeSet_Life;
     friend struct FMythicGameplayEffectContextIrisWire;
     // Only the depth is public. The path contains private identities and gear.
@@ -266,11 +248,8 @@ struct TStructOpsTypeTraits<FMythicGameplayEffectContext> : TStructOpsTypeTraits
 };
 
 namespace MythicEffectOrigin {
-/**
- * The one rule for which kind of source an effect comes from. Ability may be an instance or its CDO: only its class
- * is read, so both give the same answer.
- */
-MYTHIC_API FGameplayTag Classify(const UGameplayAbility *Ability, const UObject *Source);
+/** Whether an effect comes from a skill, a rune, an equipped weapon or a talent. Empty when it is none of them. */
+MYTHIC_API FGameplayTag Classify(const UObject *Source);
 }
 
 UCLASS()

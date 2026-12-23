@@ -5,7 +5,6 @@
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Simulation/MythicWeatherSimulation.h"
 #include "Mass/MythicNpcAgent.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/Combat/MythicMassCombat.h"
@@ -13,7 +12,7 @@
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
@@ -389,8 +388,8 @@ AMythicPlayerState *LoadedConditionPlayer(const UMythicSaveGameSubsystem *Saves,
 bool UMythicLivingWorldSubsystem::DetachPlayerCondition(const AMythicPlayerState &Player) {
     if (!Player.HasAuthority() || Player.GetWorld() != SimulationWorld.Get()) return false;
     const auto Id = Player.GetPersistentEntityId();
-    auto *ASC = Player.GetMythicAbilitySystemComponent();
-    if (!Id.IsValid() || !ASC || ASC->GetOwnerActor() != &Player || DetachedConditions.BySubject.Contains(Id)) return false;
+    auto *ASC = Player.GetCombatComponent();
+    if (!Id.IsValid() || !ASC || ASC->GetOwner() != &Player || DetachedConditions.BySubject.Contains(Id)) return false;
     ASC->SettleDueCondition();
     FMythicCondition Saved;
     Saved.Subject = Id;
@@ -403,11 +402,11 @@ bool UMythicLivingWorldSubsystem::RestorePlayerCondition(AMythicPlayerState &Pla
     const auto Id = Player.GetPersistentEntityId();
     if (!DetachedConditions.BySubject.Contains(Id)) return true;
     if (!Player.HasAuthority() || Player.GetWorld() != SimulationWorld.Get()) return false;
-    auto *ASC = Player.GetMythicAbilitySystemComponent();
+    auto *ASC = Player.GetCombatComponent();
     const auto *Avatar = ASC ? ASC->GetAvatarActor() : nullptr;
-    // GAS uses the PlayerState itself as the avatar until possession.
+    // The player state stands in for the body until they have one.
     if (!Avatar || Avatar == &Player) return true;
-    if (ASC->GetOwnerActor() != &Player || Avatar != Player.GetPawn()) return false;
+    if (ASC->GetOwner() != &Player || Avatar != Player.GetPawn()) return false;
     FMythicCondition Saved;
     if (!DetachedConditions.Take(Id, Saved)) return false;
     if (Saved.Restore(*ASC)) return true;
@@ -422,15 +421,15 @@ void UMythicLivingWorldSubsystem::SettleCheckpointConditions() {
     const double Now = UMythicClockSubsystem::Now(*World);
     const auto *Saves = World->GetGameInstance()->GetSubsystem<UMythicSaveGameSubsystem>();
     // GAS can retire a body or trigger a drop. Finish the scan before dispatching any callbacks.
-    TArray<TWeakObjectPtr<UMythicAbilitySystemComponent>> Due;
-    const auto Collect = [&](UMythicAbilitySystemComponent *ASC) {
+    TArray<TWeakObjectPtr<UMythicCombatComponent>> Due;
+    const auto Collect = [&](UMythicCombatComponent *ASC) {
         if (ASC && ASC->HasDueCondition(Now)) Due.Add(ASC);
     };
     for (auto It = World->GetPlayerControllerIterator(); It; ++It) {
         auto *Controller = It->Get();
         const auto *Player = Controller ? LoadedConditionPlayer(Saves, Controller->PlayerState) : nullptr;
         if (Player && !DetachedConditions.BySubject.Contains(Player->GetPersistentEntityId())) {
-            Collect(Player->GetMythicAbilitySystemComponent());
+            Collect(Player->GetCombatComponent());
         }
     }
     for (const auto &Entry : Due) {
@@ -450,7 +449,7 @@ bool UMythicLivingWorldSubsystem::GatherConditions(FMythicConditionCheckpoint &O
         Failure = FString::Printf(TEXT("Conditions %s %s"), *Id.ToDebugString(), Reason);
         return false;
     };
-    const auto Capture = [&](const FMythicEntityId &Id, FMythicCondition &Saved, UMythicAbilitySystemComponent *ASC) {
+    const auto Capture = [&](const FMythicEntityId &Id, FMythicCondition &Saved, UMythicCombatComponent *ASC) {
         if (!ASC) return Reject(Id, TEXT("NoLiveBody"));
         FName Reason;
         return Saved.Capture(*ASC, &Reason) || Reject(Id, *Reason.ToString());
@@ -468,8 +467,8 @@ bool UMythicLivingWorldSubsystem::GatherConditions(FMythicConditionCheckpoint &O
         if (!Player) continue;
         const auto Id = Player->GetPersistentEntityId();
         if (DetachedConditions.BySubject.Contains(Id)) continue;
-        auto *ASC = Player->GetMythicAbilitySystemComponent();
-        if (!ASC || ASC->GetOwnerActor() != Player) continue;
+        auto *ASC = Player->GetCombatComponent();
+        if (!ASC || ASC->GetOwner() != Player) continue;
         if (Out.BySubject.Contains(Id)) return Reject(Id, TEXT("DuplicatePlayer"));
         if (!Capture(Id, Out.Add(Id), ASC)) return false;
     }
@@ -1511,7 +1510,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             auto *Knowledge = Player ? Player->GetEntityViewerKnowledgeComponent() : nullptr;
             if (!Knowledge) continue;
             if (Conditions.BySubject.Contains(Player->GetPersistentEntityId())) {
-                const auto *ASC = Player->GetMythicAbilitySystemComponent();
+                const auto *ASC = Player->GetCombatComponent();
                 if (!ASC || ASC->IsConditionTransitionActive()
                     || (ASC->GetAvatarActor() && ASC->GetAvatarActor() != Player->GetPawn())) return false;
             }

@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "MythicAttributeSet_Proficiencies.generated.h"
 
@@ -166,19 +166,16 @@ public:
 
     virtual void PreAttributeBaseChange(const FGameplayAttribute &Attribute, float &NewValue) const override;
 
-    /**
-     * The multiplier a gain of XP is worth once everything that scales it is folded together. Rested multiplies
-     * rather than adds, because it is a state the player earned away from the work rather than a stat they carry.
-     */
-    static float ComposeXpMultipliers(float ProficiencyXpBonus, float EnlightenBonus, float RestedMultiplier);
+    /** What an XP gain is multiplied by. The bonuses add up, and together they never turn a gain into a loss. */
+    static float ComposeXpMultipliers(float ProficiencyXpBonus, float EnlightenBonus);
 
-    float ScaleProficiencyXpGain(float BaseXp, const UAbilitySystemComponent *ASC) const;
+    float ScaleProficiencyXpGain(float BaseXp, const UMythicCombatComponent *ASC) const;
 
     static float ApplyWorldTierXpMultiplier(float ScaledXp, float WorldTierMultiplier);
 
     virtual void PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) override;
 
-    static int32 GetLevel(const UAbilitySystemComponent* ASC, bool& found);
+    static int32 GetLevel(const UMythicCombatComponent* ASC, bool& found);
 
     /** The one XP-to-level formula, shared by GetLevel and every magnitude calculation that captures XP. */
     static int32 LevelFromXp(float CurrentXp, float MaxXp);

@@ -1,7 +1,6 @@
 #include "World/Entity/MythicEntityPresentationComponent.h"
 
-#include "AbilitySystemComponent.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -370,7 +369,7 @@ void UMythicEntityPresentationComponent::ClearObservableFact(
 }
 
 void UMythicEntityPresentationComponent::AuthorityBindAbilitySystem(
-    UAbilitySystemComponent *InAbilitySystem) {
+    UMythicCombatComponent *InAbilitySystem) {
     AActor *Owner = GetOwner();
     if (!Owner || !Owner->HasAuthority()) {
         return;
@@ -420,20 +419,10 @@ void UMythicEntityPresentationComponent::AuthorityBindAbilitySystem(
             continue;
         }
 
-        ProjectedStatusStateTags.AddTag(Definition->GrantedStateTag);
-
         const FDelegateHandle Handle = UMythicTagComponent::OnSources(*InAbilitySystem, Definition->GrantedStateTag)
             .AddUObject(this, &ThisClass::HandleStatusTagChanged);
         StatusTagDelegateHandles.Add(Definition->GrantedStateTag, Handle);
     }
-
-    ActiveGameplayEffectAddedDelegateHandle =
-        InAbilitySystem->OnActiveGameplayEffectAddedDelegateToSelf.AddUObject(
-            this, &ThisClass::HandleActiveGameplayEffectAdded);
-    ActiveGameplayEffectRemovedDelegateHandle =
-        InAbilitySystem->OnAnyGameplayEffectRemovedDelegate().AddUObject(
-            this, &ThisClass::HandleActiveGameplayEffectRemoved);
-    BindExistingProjectedStatusEffects(*InAbilitySystem);
 
     if (PublicIdentity.IsActive()) {
         AuthorityRefreshPublicStatuses();
@@ -558,7 +547,7 @@ void UMythicEntityPresentationComponent::UnbindAbilitySystem() {
     AbilitySystemProjectionBatchDepth = 0;
     bStatusProjectionDirty = false;
     bVitalityProjectionDirty = false;
-    if (UAbilitySystemComponent *AbilitySystem = BoundAbilitySystem.Get()) {
+    if (UMythicCombatComponent *AbilitySystem = BoundAbilitySystem.Get()) {
         if (const auto *Life = AbilitySystem->GetSet<UMythicAttributeSet_Life>()) {
             Life->OnHealthSampleChanged.Remove(HealthSampleHandle);
         }
@@ -575,144 +564,12 @@ void UMythicEntityPresentationComponent::UnbindAbilitySystem() {
              StatusTagDelegateHandles) {
             UMythicTagComponent::OnSources(*AbilitySystem, Pair.Key).Remove(Pair.Value);
         }
-        if (ActiveGameplayEffectAddedDelegateHandle.IsValid()) {
-            AbilitySystem->OnActiveGameplayEffectAddedDelegateToSelf.Remove(
-                ActiveGameplayEffectAddedDelegateHandle);
-        }
-        if (ActiveGameplayEffectRemovedDelegateHandle.IsValid()) {
-            AbilitySystem->OnAnyGameplayEffectRemovedDelegate().Remove(
-                ActiveGameplayEffectRemovedDelegateHandle);
-        }
-        for (const TPair<FActiveGameplayEffectHandle,
-                         FMythicProjectedStatusEffectDelegateHandles> &Pair :
-             StatusEffectDelegateHandles) {
-            if (FOnActiveGameplayEffectStackChange *Delegate =
-                    AbilitySystem->OnGameplayEffectStackChangeDelegate(
-                        Pair.Key);
-                Delegate && Pair.Value.StackChanged.IsValid()) {
-                Delegate->Remove(Pair.Value.StackChanged);
-            }
-            if (FOnActiveGameplayEffectTimeChange *Delegate =
-                    AbilitySystem->OnGameplayEffectTimeChangeDelegate(Pair.Key);
-                Delegate && Pair.Value.TimeChanged.IsValid()) {
-                Delegate->Remove(Pair.Value.TimeChanged);
-            }
-            if (FOnActiveGameplayEffectInhibitionChanged *Delegate =
-                    AbilitySystem->OnGameplayEffectInhibitionChangedDelegate(
-                        Pair.Key);
-                Delegate && Pair.Value.InhibitionChanged.IsValid()) {
-                Delegate->Remove(Pair.Value.InhibitionChanged);
-            }
-        }
     }
     HealthSampleHandle.Reset();
     MaximumHealthAttributeDelegateHandle.Reset();
     HealthRateDelegateHandle.Reset();
-    ActiveGameplayEffectAddedDelegateHandle.Reset();
-    ActiveGameplayEffectRemovedDelegateHandle.Reset();
-    ProjectedStatusStateTags.Reset();
     StatusTagDelegateHandles.Reset();
-    StatusEffectDelegateHandles.Reset();
     BoundAbilitySystem.Reset();
-}
-
-bool UMythicEntityPresentationComponent::BindProjectedStatusEffectDelegates(
-    UAbilitySystemComponent &AbilitySystem,
-    const FActiveGameplayEffectHandle EffectHandle,
-    const FGameplayEffectSpec &EffectSpec) {
-    if (!EffectHandle.IsValid()
-        || StatusEffectDelegateHandles.Contains(EffectHandle)
-        || !GameplayEffectGrantsProjectedStatus(
-            EffectSpec, ProjectedStatusStateTags)) {
-        return false;
-    }
-
-    FMythicProjectedStatusEffectDelegateHandles Handles;
-    if (FOnActiveGameplayEffectStackChange *Delegate =
-            AbilitySystem.OnGameplayEffectStackChangeDelegate(EffectHandle)) {
-        Handles.StackChanged = Delegate->AddUObject(
-            this, &ThisClass::HandleStatusEffectStackChanged);
-    }
-    if (FOnActiveGameplayEffectTimeChange *Delegate =
-            AbilitySystem.OnGameplayEffectTimeChangeDelegate(EffectHandle)) {
-        Handles.TimeChanged = Delegate->AddUObject(
-            this, &ThisClass::HandleStatusEffectTimeChanged);
-    }
-    if (FOnActiveGameplayEffectInhibitionChanged *Delegate =
-            AbilitySystem.OnGameplayEffectInhibitionChangedDelegate(
-                EffectHandle)) {
-        Handles.InhibitionChanged = Delegate->AddUObject(
-            this, &ThisClass::HandleStatusEffectInhibitionChanged);
-    }
-    StatusEffectDelegateHandles.Add(EffectHandle, Handles);
-    return true;
-}
-
-bool UMythicEntityPresentationComponent::GameplayEffectGrantsProjectedStatus(
-    const FGameplayEffectSpec &EffectSpec,
-    const FGameplayTagContainer &ProjectedStateTags) {
-    if (ProjectedStateTags.IsEmpty()) {
-        return false;
-    }
-    FGameplayTagContainer GrantedTags;
-    EffectSpec.GetAllGrantedTags(GrantedTags);
-    return GrantedTags.HasAny(ProjectedStateTags);
-}
-
-void UMythicEntityPresentationComponent::BindExistingProjectedStatusEffects(
-    UAbilitySystemComponent &AbilitySystem) {
-    for (const FActiveGameplayEffectHandle EffectHandle :
-         AbilitySystem.GetActiveEffects(FGameplayEffectQuery())) {
-        if (const FActiveGameplayEffect *ActiveEffect =
-                AbilitySystem.GetActiveGameplayEffect(EffectHandle)) {
-            BindProjectedStatusEffectDelegates(
-                AbilitySystem, EffectHandle, ActiveEffect->Spec);
-        }
-    }
-}
-
-void UMythicEntityPresentationComponent::HandleActiveGameplayEffectAdded(
-    UAbilitySystemComponent *TargetAbilitySystem,
-    const FGameplayEffectSpec &EffectSpec,
-    const FActiveGameplayEffectHandle EffectHandle) {
-    UAbilitySystemComponent *AbilitySystem = BoundAbilitySystem.Get();
-    if (!AbilitySystem || TargetAbilitySystem != AbilitySystem) {
-        return;
-    }
-    if (BindProjectedStatusEffectDelegates(
-            *AbilitySystem, EffectHandle, EffectSpec)) {
-        RequestAuthorityStatusRefresh();
-    }
-}
-
-void UMythicEntityPresentationComponent::HandleActiveGameplayEffectRemoved(
-    const FActiveGameplayEffect &RemovedEffect) {
-    if (StatusEffectDelegateHandles.Remove(RemovedEffect.Handle) > 0) {
-        RequestAuthorityStatusRefresh();
-    }
-}
-
-void UMythicEntityPresentationComponent::HandleStatusEffectStackChanged(
-    const FActiveGameplayEffectHandle EffectHandle, int32 /*NewCount*/,
-    int32 /*PreviousCount*/) {
-    if (StatusEffectDelegateHandles.Contains(EffectHandle)) {
-        RequestAuthorityStatusRefresh();
-    }
-}
-
-void UMythicEntityPresentationComponent::HandleStatusEffectTimeChanged(
-    const FActiveGameplayEffectHandle EffectHandle, float /*NewStartTime*/,
-    float /*NewDuration*/) {
-    if (StatusEffectDelegateHandles.Contains(EffectHandle)) {
-        RequestAuthorityStatusRefresh();
-    }
-}
-
-void UMythicEntityPresentationComponent::HandleStatusEffectInhibitionChanged(
-    const FActiveGameplayEffectHandle EffectHandle, bool /*bIsInhibited*/) {
-    if (StatusEffectDelegateHandles.Contains(EffectHandle)) {
-        RequestAuthorityStatusRefresh();
-    }
 }
 
 void UMythicEntityPresentationComponent::HandleStatusTagChanged(
@@ -761,7 +618,7 @@ void UMythicEntityPresentationComponent::AuthorityRefreshPublicVitality() {
     FMythicPublicVitalitySnapshot Next;
 
     if (Owner && Owner->HasAuthority() && PublicIdentity.Instance.IsValid()) {
-        if (const UAbilitySystemComponent *AbilitySystem =
+        if (const UMythicCombatComponent *AbilitySystem =
                 BoundAbilitySystem.Get()) {
             const auto *Life = AbilitySystem->GetSet<UMythicAttributeSet_Life>();
             const float MaximumHealth = Life ? Life->GetMaxHealth() : 0.f;
@@ -820,7 +677,7 @@ void UMythicEntityPresentationComponent::AuthorityRefreshPublicStatuses() {
         return;
     }
 
-    UAbilitySystemComponent *AbilitySystem = BoundAbilitySystem.Get();
+    UMythicCombatComponent *AbilitySystem = BoundAbilitySystem.Get();
     UGameInstance *GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
     UMythicStatusRegistry *StatusRegistry =
         GameInstance ? GameInstance->GetSubsystem<UMythicStatusRegistry>() : nullptr;
@@ -856,26 +713,14 @@ void UMythicEntityPresentationComponent::AuthorityRefreshPublicStatuses() {
     });
     bool bChanged = false;
     const double ServerNow = GetAuthoritativeServerTimeSeconds(GetWorld());
-    if (!Selected.IsEmpty()) {
-        const float WorldNow = GetWorld()->GetTimeSeconds();
-        const auto *Clocked = Cast<UMythicAbilitySystemComponent>(AbilitySystem);
-        const auto Include = [&](const UGameplayEffect &Effect, const FGameplayTagContainer *Extra, int32 Stacks, double Remaining) {
+    if (const auto Clock = Selected.IsEmpty() ? nullptr : FMythicVitalSchedule::ForStatus(*AbilitySystem)) {
+        Clock->VisitEffects(*AbilitySystem, [&](const FMythicPlayerEffect &Effect) {
             for (auto &Row : Selected) {
-                const auto Tag = Row.Definition->GrantedStateTag;
-                if (!Effect.GetGrantedTags().HasTag(Tag) && !(Extra && Extra->HasTag(Tag))) continue;
-                if (FMath::IsFinite(Remaining) && Remaining > Row.Remaining) Row.Remaining = Remaining;
-                Row.Stacks = FMath::Max(Row.Stacks, Stacks);
+                if (!Effect.Definition->GetGrantedTags().HasTag(Row.Definition->GrantedStateTag)) continue;
+                Row.Remaining = FMath::Max(Row.Remaining, Effect.Remaining);
+                Row.Stacks = FMath::Max(Row.Stacks, Effect.Stacks);
             }
-        };
-        if (const auto Native = FMythicVitalSchedule::ForStatus(*AbilitySystem)) {
-            Native->VisitEffects(*AbilitySystem, [&](const FMythicPlayerEffect &Effect) {
-                Include(*Effect.Definition, nullptr, Effect.Stacks, Effect.Remaining);
-            });
-        }
-        for (const FActiveGameplayEffect &Effect : &AbilitySystem->GetActiveGameplayEffects()) {
-            if (Effect.bIsInhibited || Effect.IsPendingRemove || !Effect.Spec.Def) continue;
-            Include(*Effect.Spec.Def, &Effect.Spec.DynamicGrantedTags, Effect.Spec.GetStackCount(), Clocked ? Clocked->ReadStatusRemaining(Effect, WorldNow) : Effect.GetTimeRemaining(WorldNow));
-        }
+        });
     }
 
     for (const auto &Row : Selected) {

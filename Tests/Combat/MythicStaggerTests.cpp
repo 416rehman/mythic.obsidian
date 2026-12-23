@@ -2,11 +2,12 @@
 
 #include "Misc/AutomationTest.h"
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
+#include "Tests/Combat/MythicMassHit.h"
+#include "Tests/Combat/MythicTestBody.h"
 #include "GAS/Effects/MythicCrowdControl.h"
-#include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicCombatSettings.h"
 
@@ -48,47 +49,35 @@ bool FMythicStaggerKeepsStun::RunTest(const FString &) {
         auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
         if (!Hit) return false;
         Hit->DamageOrigin = GAS_HIT_NATURALATTACK;
-        const auto Spec = Source->MakeOutgoingSpec(MythicWeaponDamage::GetApplicationEffectClass(), 1.f, Handle);
-        if (!Spec.IsValid()) return false;
         const float Before = Target->GetSet<UMythicAttributeSet_Life>()->GetHealth();
-        Source->ApplyGameplayEffectSpecToTarget(*Spec.Data, Target);
+        MythicMassHit::ActorHitsActor(*Source, *Target->GetAvatarActor(), Handle);
         return Target->GetSet<UMythicAttributeSet_Life>()->GetHealth() < Before;
     };
-    auto Expire = [&](const UMythicStatusEffectDefinition *Definition) {
-        FGameplayEffectQuery Query;
-        Query.EffectDefinition = Definition->EffectToApply;
-        const auto Handles = Target->GetActiveEffects(Query);
-        if (Handles.Num() != 1) return false;
-        const auto *Active = Target->GetActiveGameplayEffect(Handles[0]);
-        if (!Active || Active->GetDuration() <= 0.f) return false;
-        // GAS rechecks expiry while changing start time. Defer deletion through its duration notification.
-        FScopedActiveGameplayEffectLock Lock(const_cast<FActiveGameplayEffectsContainer &>(Target->GetActiveGameplayEffects()));
-        Target->ModifyActiveEffectStartTime(Handles[0], -Active->GetDuration() - Combat->MinStatusDurationSeconds);
-        return true;
-    };
+    FMythicTestBody::Join(*Target);
     auto *Actor = Source->GetAvatarActor();
     if (!TestTrue(TEXT("a real Stun lands before the blow"), Registry->ApplyStatusEffect(Target, Stun, Actor, Actor,
-        Combat->MaxStatusDurationSeconds) && Target->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED))) return false;
+        Combat->MaxStatusDurationSeconds) && UMythicTagComponent::Has(Target, GAS_DEBUFF_STUNNED))) return false;
     if (!TestTrue(TEXT("a paid heavy hit breaks stance independently"), Strike()
-        && Target->HasMatchingGameplayTag(GAS_DEBUFF_STAGGER) && Target->HasMatchingGameplayTag(GAS_BUFF_POISE_GRACE))) return false;
-    if (!TestTrue(TEXT("stagger expires"), Expire(Stagger))) return false;
-    TestFalse(TEXT("only stagger has ended"), Target->HasMatchingGameplayTag(GAS_DEBUFF_STAGGER));
-    TestTrue(TEXT("real stun is still active"), Target->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED));
+        && UMythicTagComponent::Has(Target, GAS_DEBUFF_STAGGER) && UMythicTagComponent::Has(Target, GAS_BUFF_POISE_GRACE))) return false;
+    if (!TestTrue(TEXT("stagger expires"), FMythicTestBody::Expire(*Target, *Stagger))) return false;
+    TestFalse(TEXT("only stagger has ended"), UMythicTagComponent::Has(Target, GAS_DEBUFF_STAGGER));
+    TestTrue(TEXT("real stun is still active"), UMythicTagComponent::Has(Target, GAS_DEBUFF_STUNNED));
     for (int32 Index = 0; Index < Swarm; ++Index) {
         if (!TestTrue(TEXT("every hit pays damage without chaining another break"), Strike()
-            && !Target->HasMatchingGameplayTag(GAS_DEBUFF_STAGGER))) return false;
+            && !UMythicTagComponent::Has(Target, GAS_DEBUFF_STAGGER))) return false;
     }
     TestEqual(TEXT("grace banks no hidden force"), Target->GetSet<Defense>()->ReadBuildup(EMythicStatusMeter::Stagger), 0.f);
-    if (!TestTrue(TEXT("the independent effects expire"), Expire(Stun) && Expire(Grace))) return false;
-    TestFalse(TEXT("control releases at the real stun's end"), Target->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED));
-    Target->AddLooseGameplayTag(GAS_IMMUNE_HARDCC);
+    if (!TestTrue(TEXT("the independent effects expire"),
+        FMythicTestBody::Expire(*Target, *Grace) && FMythicTestBody::Expire(*Target, *Stun))) return false;
+    TestFalse(TEXT("control releases at the real stun's end"), UMythicTagComponent::Has(Target, GAS_DEBUFF_STUNNED));
+    UMythicTagComponent::Add(*Target, FGameplayTagContainer(GAS_IMMUNE_HARDCC));
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), Combat->MinChipDamage);
     TestTrue(TEXT("an immune target still loses poise"), Strike()
         && Target->GetSet<Defense>()->ReadBuildup(EMythicStatusMeter::Stagger) > 0.f);
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), Heavy);
     TestTrue(TEXT("immune break pays force and never staggers"), Strike()
         && Target->GetSet<Defense>()->ReadBuildup(EMythicStatusMeter::Stagger) == 0.f
-        && !Target->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED));
+        && !UMythicTagComponent::Has(Target, GAS_DEBUFF_STUNNED));
     return true;
 }
 

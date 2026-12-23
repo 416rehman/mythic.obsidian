@@ -1,8 +1,7 @@
 #include "SavedProficiency.h"
 #include "Mythic/Player/Proficiency/ProficiencyComponent.h"
 #include "Mythic/Player/Proficiency/ProficiencyDefinition.h"
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemInterface.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Mythic/Mythic.h"
 
 bool FSerializedProficiencyHelper::Serialize(
@@ -12,13 +11,7 @@ bool FSerializedProficiencyHelper::Serialize(
         return false;
     }
 
-    UAbilitySystemComponent *ASC = nullptr;
-    if (AActor *Owner = Component->GetOwner()) {
-        if (IAbilitySystemInterface *ASCInterface = Cast<IAbilitySystemInterface>(Owner)) {
-            ASC = ASCInterface->GetAbilitySystemComponent();
-        }
-    }
-
+    UMythicCombatComponent *ASC = UMythicCombatComponent::Find(Component->GetOwner());
     if (!ASC) {
         UE_LOG(MythSaveLoad, Error,
                TEXT("SavedProficiency::Serialize - authoritative ASC is unavailable."));

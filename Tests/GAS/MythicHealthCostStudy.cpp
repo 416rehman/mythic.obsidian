@@ -4,6 +4,7 @@
 
 #include "GAS/Abilities/MythicAbilityCost_Health.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "MassAbilityRuntime.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -131,7 +132,7 @@ struct FPayments {
 };
 
 struct FNative {
-    TArray<UAbilitySystemComponent *> Owners;
+    TArray<UMythicCombatComponent *> Owners;
     UMythicAbilityCost_Health *Payment = nullptr;
 
     void Initialize(FCohort &Group) {
@@ -139,7 +140,7 @@ struct FNative {
         Owners.SetNum(Group.Subjects.Num());
         for (int32 I = 0; I < Owners.Num(); ++I) {
             auto *ASC = Reference(Group, I);
-            ASC->AddLooseGameplayTag(GAS_BUFF_INVINCIBLE);
+            UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_BUFF_INVINCIBLE));
             Owners[I] = ASC;
         }
     }

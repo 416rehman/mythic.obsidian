@@ -17,7 +17,6 @@ class MYTHIC_API UMythicGE_WeaponDamageCalculation final : public UGameplayEffec
 
 public:
     UMythicGE_WeaponDamageCalculation();
-    bool IsIntentOnly() const;
 };
 
 /**
@@ -37,7 +36,7 @@ public:
 class UAttackFragment;
 
 namespace MythicWeaponDamage {
-MYTHIC_API bool ApplyHits(const UObject &Action, UAbilitySystemComponent &System, const UAttackFragment &Attack,
+MYTHIC_API bool ApplyHits(const UObject &Action, UMythicCombatComponent &System, const UAttackFragment &Attack,
     const TArray<FHitResult> &Hits, TConstArrayView<FMythicMassContact> MassHits, bool &bWearPaid);
 MYTHIC_API TSubclassOf<UGameplayEffect> GetCalculationEffectClass();
 MYTHIC_API TSubclassOf<UGameplayEffect> GetApplicationEffectClass();

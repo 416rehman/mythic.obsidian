@@ -14,9 +14,8 @@
 class AMythicCharacter;
 class AMythicPlayerController;
 class APlayerController;
-class UGameplayAbility;
 class UGameplayEffect;
-class UMythicAbilitySystemComponent;
+class UMythicCombatComponent;
 class UMythicLifeComponent;
 enum class EMythicMovementGrace : uint8;
 class UMythicLootManagerSubsystem;
@@ -24,7 +23,6 @@ class UMythicRuneDefinition;
 class UMythicSkillComponent;
 class UMythicStatDefinition;
 class UMythicStatLedgerComponent;
-struct FAbilityEndedData;
 struct FMythicEntityId;
 struct FMythicMovementStart;
 struct FLootTierBonus;
@@ -38,7 +36,7 @@ class MYTHIC_API UMythicGA_Rune : public UObject {
 
 public:
     virtual UWorld *GetWorld() const override;
-    void Attach(UMythicAbilitySystemComponent &System, UMythicRuneDefinition &Rune);
+    void Attach(UMythicCombatComponent &System, UMythicRuneDefinition &Rune);
     void Detach();
     bool IsWorn() const { return bRuneBound; }
 
@@ -365,8 +363,6 @@ private:
     const FMythicMovementStart *MovementStart = nullptr;
     TOptional<FObjectKey> MovingSkill;
     void HandleMovementStarted(const FMythicMovementStart &Event);
-    void HandleAbilityActivated(UGameplayAbility *Ability);
-    void HandleAbilityEnded(const FAbilityEndedData &Data);
     void HandlePreLootRoll(APlayerController *CreditedTo, FLootTierBonus &Bonus);
 
     UFUNCTION()
@@ -386,7 +382,6 @@ private:
     // The bonus the running loot roll is holding, or null with a warning naming the verb that asked too late.
     FLootTierBonus *ResolvePendingLootBonus(const TCHAR *Verb);
 
-    void ApplyRuneEffect(const TSoftClassPtr<UGameplayEffect> &EffectClass, float Magnitude, FGameplayTag HitTag);
     void FinishRuneGuard(bool bAlreadyRemoved, bool bNotify);
     void ExecuteRuneCue(FGameplayTag CueTag, const FVector &Location, bool bOwnerOnly);
     void WatchCooldown(const struct FMassAbilityCooldown &Timer);
@@ -398,7 +393,7 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UMythicRuneDefinition> Definition;
 
-    TWeakObjectPtr<UMythicAbilitySystemComponent> WearerSystem;
+    TWeakObjectPtr<UMythicCombatComponent> WearerSystem;
     TWeakObjectPtr<UMythicRuneComponent> RuneComponent;
     TWeakObjectPtr<AMythicCharacter> BoundCharacter;
     TWeakObjectPtr<UMythicLifeComponent> BoundLife;
@@ -406,8 +401,6 @@ private:
     TMap<FGameplayTag, FDelegateHandle> BoundEvents;
     FDelegateHandle MovingTagHandle;
     TArray<TPair<FGameplayTag, FDelegateHandle>, TInlineAllocator<1>> StateWatches;
-    FDelegateHandle AbilityActivatedHandle;
-    FDelegateHandle AbilityEndedHandle;
     FDelegateHandle FallResolvedHandle;
     FDelegateHandle MovementGraceHandle;
     FDelegateHandle FallDepthHandle;

@@ -4,12 +4,11 @@
 #include "SurvivalTags.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Settings/MythicValuesSettings.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
 #include "GAS/MythicTags_GAS.h"
-#include "AbilitySystemComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerState.h"
 #include "Player/MythicPlayerController.h"
@@ -34,8 +33,8 @@ void UMythicSurvivalComponent::ClassifyWeather(const FGameplayTag &WeatherTag, b
     bOutWet = bOutCold || FMythicWeatherState::MatchesWeather(WeatherTag, Environment_Weather_Rain);
 }
 
-void UMythicSurvivalComponent::StartRates(UMythicAbilitySystemComponent &ASC) {
-    if (!GetOwner() || !GetOwner()->HasAuthority() || ASC.GetOwnerActor() != GetOwner() || HandlesOwnerASC.IsValid()) return;
+void UMythicSurvivalComponent::StartRates(UMythicCombatComponent &ASC) {
+    if (!GetOwner() || !GetOwner()->HasAuthority() || ASC.GetOwner() != GetOwner() || HandlesOwnerASC.IsValid()) return;
     HandlesOwnerASC = &ASC;
     for (const auto &Tag : ExposureTags()) {
         UMythicTagComponent::OnHeld(ASC, Tag).AddUObject(this, &ThisClass::OnExposureTag);

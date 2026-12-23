@@ -11,8 +11,7 @@
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
 #include "AI/Party/PartySubsystem.h"
-#include "AbilitySystemGlobals.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
@@ -164,7 +163,7 @@ bool UMythicCombatUtilityComponent::HasSight(const AMythicPlayerController* View
 bool UMythicCombatUtilityComponent::IsAuthorityHostile(AActor* Target) const {
     const auto* PC=Controller(); APawn* Source=PC ? PC->GetPawn() : nullptr;
     if (!PC || !PC->HasAuthority() || !Source || Target==Source) return false;
-    auto* ASC=UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target);
+    auto* ASC=UMythicCombatComponent::Find(Target);
     auto* Life=UMythicLifeComponent::FindHealthComponent(Target);
     const auto* Vitals=ASC ? ASC->GetSet<UMythicAttributeSet_Life>() : nullptr;
     if (!ASC || ASC->GetAvatarActor()!=Target || !Life || !Life->IsInitialized() || Life->IsDead() || Life->IsDowned()

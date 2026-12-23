@@ -1,15 +1,14 @@
 
 #include "Misc/AutomationTest.h"
-#include "Tests/Progression/MythicAbilityTestFixture.h"
-#include "Tests/Combat/MythicAbilityWindowTestProbe.h"
+#include "Tests/Combat/MythicAbilityWindowTestFixture.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
 
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GameplayAbilitySpec.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/Skills/MythicSkillComponent.h"
@@ -19,13 +18,11 @@
 
 namespace {
 
-// The fold reads the caster's skill component through the ability's actor info and its definition off the granted
-// spec, so nothing short of a real owner carrying both can exercise it. The player state is that owner in the game.
 struct FMythicSkillModifierFixture {
     UGameInstance *GameInstance = nullptr;
     AMythicPlayerState *PlayerState = nullptr;
     UMythicSkillComponent *Skills = nullptr;
-    UMythicAbilitySystemComponent *ASC = nullptr;
+    UMythicCombatComponent *ASC = nullptr;
     UMythicSkillDefinition *Definition = nullptr;
     UMythicGA_Skill *Ability = nullptr;
 };
@@ -51,54 +48,14 @@ bool BuildModifierFixture(FAutomationTestBase &Test, FMythicSkillModifierFixture
     if (!Test.TestNotNull(TEXT("the player state spawned"), Out.PlayerState)) {
         return false;
     }
-    if (!Test.TestTrue(TEXT("the owner holds authority"), Out.PlayerState->HasAuthority())) {
-        return false;
-    }
-    Out.Skills = Out.PlayerState->GetSkillComponent();
-    if (!Test.TestNotNull(TEXT("the player state owns a skill component"), Out.Skills)) {
-        return false;
-    }
-    Out.ASC = Out.PlayerState->GetMythicAbilitySystemComponent();
-    if (!Test.TestNotNull(TEXT("the player state owns an ability system"), Out.ASC)) {
-        return false;
-    }
-    if (!Out.Skills->IsRegistered()) {
-        Out.Skills->RegisterComponent();
-    }
-    if (!Out.ASC->IsRegistered()) {
-        Out.ASC->RegisterComponent();
-    }
-    Out.ASC->InitAbilityActorInfo(Out.PlayerState, Out.PlayerState);
     InitializeAbilityTestPlayer(Out.PlayerState);
-
-    // A standalone world never initialises actor components, so the ability system never runs the pass that adopts
-    // the player state's own attribute sets. The set has to be handed to it by name or every bonus reads as zero.
-    if (!Out.ASC->GetSet<UMythicAttributeSet_Offense>()) {
-        Out.ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Out.PlayerState));
-    }
-
-    Out.Definition = NewObject<UMythicSkillDefinition>();
-    Out.Definition->RuntimeAbility = UMythicAbilityWindowTestProbe::StaticClass();
+    if (!Test.TestNotNull(TEXT("the player has a body"), InitializeAbilityTestAvatar(Out.PlayerState))) return false;
+    Out.Skills = Out.PlayerState->GetSkillComponent();
+    Out.ASC = Out.PlayerState->GetCombatComponent();
+    Out.Definition = MakeAbilityWindowTestDefinition(Out.PlayerState, {});
     Out.Definition->Modifiers = Modifiers;
-    RegisterAbilityTestDefinition(Out.Skills,Out.Definition);
-
-    // The definition is the spec's source object, which is the only thread from a fired skill back to the authored
-    // modifiers it was granted from.
-    const FGameplayAbilitySpec Spec(UMythicGA_Skill::StaticClass(), 1, INDEX_NONE, Out.Definition);
-    const FGameplayAbilitySpecHandle Handle = Out.ASC->GiveAbility(Spec);
-    if (!Test.TestTrue(TEXT("the skill was granted"), Handle.IsValid())) {
-        return false;
-    }
-    const FGameplayAbilitySpec *Granted = Out.ASC->FindAbilitySpecFromHandle(Handle);
-    if (!Test.TestNotNull(TEXT("the granted spec is found"), Granted)) {
-        return false;
-    }
-    Out.Ability = Cast<UMythicGA_Skill>(Granted->GetPrimaryInstance());
-    if (!Test.TestNotNull(TEXT("the skill is instanced per actor, so it has an owner to read its build off"), Out.Ability)) {
-        return false;
-    }
-    return Test.TestNotNull(TEXT("the owner carries the offense attributes the fold sits beside"),
-                            Out.ASC->GetSet<UMythicAttributeSet_Offense>());
+    Out.Ability = EquipAbilityTestWindow<UMythicGA_Skill>(*Out.PlayerState, *Out.Definition);
+    return Test.TestNotNull(TEXT("the skill is equipped"), Out.Ability);
 }
 
 // Capacity is one by default, so a build is proved one modifier at a time: switch on, read, switch off, and the
@@ -225,7 +182,7 @@ bool FMythicSkillModifierResolvedShapeTest::RunTest(const FString &Parameters) {
     const bool bReady = BuildModifierFixture(*this, Fixture, Modifiers);
     ON_SCOPE_EXIT {
         if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
+            DestroyOwnedAbilityTestWorld(Fixture.GameInstance);
         }
     };
     if (!bReady) {
@@ -253,7 +210,7 @@ bool FMythicSkillModifierResolvedShapeTest::RunTest(const FString &Parameters) {
         return false;
     }
     TestEqual(TEXT("and the authored cap"), Ability->ResolveShape().MaxTargets, 2);
-    TestEqual(TEXT("and the authored duration"), Ability->ResolveSelfEffectDuration(), 6.0f);
+    TestEqual(TEXT("and the authored duration"), Ability->ResolveSelfEffectDuration(Ability->SelfEffectDuration), 6.0f);
     TestEqual(TEXT("and the authored distance"), Ability->ResolveMovementDistance(), 500.0f);
     TestEqual(TEXT("and the authored chance"), Ability->ResolveStatusChance(), 0.5f);
     TestEqual(TEXT("and inflicts the authored status"), Ability->ResolveStatusToApply(), Burn);
@@ -265,7 +222,7 @@ bool FMythicSkillModifierResolvedShapeTest::RunTest(const FString &Parameters) {
         Moved += TestEqual(TEXT("a radius delta widens the query"), Ability->ResolveShape().Radius, 550.0f) ? 1 : 0;
         // Each delta owns one quantifier. Crossed wiring would show up nowhere else.
         TestEqual(TEXT("and leaves the cap alone"), Ability->ResolveShape().MaxTargets, 2);
-        TestEqual(TEXT("and the duration alone"), Ability->ResolveSelfEffectDuration(), 6.0f);
+        TestEqual(TEXT("and the duration alone"), Ability->ResolveSelfEffectDuration(Ability->SelfEffectDuration), 6.0f);
         // Switching off has to give the reach back, or a build could never be changed.
         TestTrue(TEXT("the radius modifier switches off"), ToggleModifier(Skills, Skill, 0, false));
         TestEqual(TEXT("and the query narrows back to the authored reach"), Ability->ResolveShape().Radius, 400.0f);
@@ -279,10 +236,10 @@ bool FMythicSkillModifierResolvedShapeTest::RunTest(const FString &Parameters) {
     }
 
     if (TestTrue(TEXT("the duration modifier switches on"), ToggleModifier(Skills, Skill, 2, true))) {
-        Moved += TestEqual(TEXT("a duration delta lengthens the stance"), Ability->ResolveSelfEffectDuration(), 9.0f) ? 1 : 0;
+        Moved += TestEqual(TEXT("a duration delta lengthens the stance"), Ability->ResolveSelfEffectDuration(Ability->SelfEffectDuration), 9.0f) ? 1 : 0;
         TestEqual(TEXT("and leaves the radius alone"), Ability->ResolveShape().Radius, 400.0f);
         TestTrue(TEXT("the duration modifier switches off"), ToggleModifier(Skills, Skill, 2, false));
-        TestEqual(TEXT("and the stance shortens back"), Ability->ResolveSelfEffectDuration(), 6.0f);
+        TestEqual(TEXT("and the stance shortens back"), Ability->ResolveSelfEffectDuration(Ability->SelfEffectDuration), 6.0f);
     }
 
     if (TestTrue(TEXT("the movement modifier switches on"), ToggleModifier(Skills, Skill, 3, true))) {
@@ -325,7 +282,7 @@ bool FMythicSkillModifierResolvedShapeTest::RunTest(const FString &Parameters) {
     if (TestTrue(TEXT("the cursed modifier switches on"), ToggleModifier(Skills, Skill, 0, true))) {
         TestEqual(TEXT("a crushing radius delta shrinks the skill rather than inverting it"), Ability->ResolveShape().Radius, 0.0f);
         TestEqual(TEXT("a crushing count delta never falls below a single target"), Ability->ResolveShape().MaxTargets, 1);
-        const float Cut = Ability->ResolveSelfEffectDuration();
+        const float Cut = Ability->ResolveSelfEffectDuration(Ability->SelfEffectDuration);
         TestEqual(TEXT("a crushing duration delta leaves a sliver, never a zero that means instant"),
                   Cut, UMythicGA_Skill::MinScaledDuration);
         TestTrue(TEXT("and that sliver is shorter than the stance it cut down"), Cut < 6.0f);
@@ -343,7 +300,7 @@ bool FMythicSkillModifierResolvedShapeTest::RunTest(const FString &Parameters) {
     Skills->ServerSetModifierActive(Skill, 0, false);
 
     if (TestTrue(TEXT("the duration modifier switches on against the sentinel"), ToggleModifier(Skills, Skill, 2, true))) {
-        TestEqual(TEXT("a duration modifier leaves the authored-0 sentinel alone"), Ability->ResolveSelfEffectDuration(), 0.0f);
+        TestEqual(TEXT("a duration modifier leaves an authored zero alone"), Ability->ResolveSelfEffectDuration(Ability->SelfEffectDuration), 0.0f);
         TestTrue(TEXT("it switches off again"), ToggleModifier(Skills, Skill, 2, false));
     }
     if (TestTrue(TEXT("the movement modifier switches on against the sentinel"), ToggleModifier(Skills, Skill, 3, true))) {
@@ -382,7 +339,7 @@ bool FMythicSkillModifierAttributeStackingTest::RunTest(const FString &Parameter
     const bool bReady = BuildModifierFixture(*this, Fixture, Modifiers);
     ON_SCOPE_EXIT {
         if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
+            DestroyOwnedAbilityTestWorld(Fixture.GameInstance);
         }
     };
     if (!bReady) {
@@ -391,7 +348,7 @@ bool FMythicSkillModifierAttributeStackingTest::RunTest(const FString &Parameter
     UMythicSkillComponent *Skills = Fixture.Skills;
     UMythicSkillDefinition *Skill = Fixture.Definition;
     UMythicGA_Skill *Ability = Fixture.Ability;
-    UMythicAbilitySystemComponent *ASC = Fixture.ASC;
+    UMythicCombatComponent *ASC = Fixture.ASC;
 
     const FGameplayAttribute RadiusBonus = UMythicAttributeSet_Offense::GetSkillRadiusBonusAttribute();
     const FGameplayAttribute CountBonus = UMythicAttributeSet_Offense::GetSkillTargetCountBonusAttribute();
@@ -408,7 +365,7 @@ bool FMythicSkillModifierAttributeStackingTest::RunTest(const FString &Parameter
 
     const float BareRadius = Ability->ResolveShape().Radius;
     const int32 BareCount = Ability->ResolveShape().MaxTargets;
-    const float BareDuration = Ability->ResolveSelfEffectDuration();
+    const float BareDuration = Ability->ResolveSelfEffectDuration(Ability->SelfEffectDuration);
     if (!TestEqual(TEXT("bare: the authored radius"), BareRadius, 400.0f)) {
         return false;
     }
@@ -421,7 +378,7 @@ bool FMythicSkillModifierAttributeStackingTest::RunTest(const FString &Parameter
     }
     const float ModifierRadius = Ability->ResolveShape().Radius;
     const int32 ModifierCount = Ability->ResolveShape().MaxTargets;
-    const float ModifierDuration = Ability->ResolveSelfEffectDuration();
+    const float ModifierDuration = Ability->ResolveSelfEffectDuration(Ability->SelfEffectDuration);
     TestEqual(TEXT("the modifier alone adds its radius"), ModifierRadius, 550.0f);
     TestEqual(TEXT("the modifier alone adds its targets"), ModifierCount, 4);
     TestEqual(TEXT("the modifier alone adds its seconds"), ModifierDuration, 9.0f);
@@ -433,7 +390,7 @@ bool FMythicSkillModifierAttributeStackingTest::RunTest(const FString &Parameter
     ASC->SetNumericAttributeBase(DurationBonus, 2.0f);
     const float GearRadius = Ability->ResolveShape().Radius;
     const int32 GearCount = Ability->ResolveShape().MaxTargets;
-    const float GearDuration = Ability->ResolveSelfEffectDuration();
+    const float GearDuration = Ability->ResolveSelfEffectDuration(Ability->SelfEffectDuration);
     TestEqual(TEXT("the gear alone adds its radius"), GearRadius, 450.0f);
     TestEqual(TEXT("the gear alone adds its targets"), GearCount, 5);
     TestEqual(TEXT("the gear alone adds its seconds"), GearDuration, 8.0f);
@@ -444,7 +401,7 @@ bool FMythicSkillModifierAttributeStackingTest::RunTest(const FString &Parameter
     }
     const float BothRadius = Ability->ResolveShape().Radius;
     const int32 BothCount = Ability->ResolveShape().MaxTargets;
-    const float BothDuration = Ability->ResolveSelfEffectDuration();
+    const float BothDuration = Ability->ResolveSelfEffectDuration(Ability->SelfEffectDuration);
 
     int32 Stacked = 0;
     const int32 Quantifiers = 3;

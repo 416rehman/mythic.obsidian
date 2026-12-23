@@ -33,7 +33,7 @@
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "GAS/Feedback/MythicFXChannelSubsystem.h"
 #include "GAS/Mounts/MythicTags_Mounts.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
@@ -110,7 +110,6 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
-#include "AbilitySystemGlobals.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventTypes.h"
 #include "World/LivingWorld/Morality/MoralSignature.h"
@@ -434,9 +433,9 @@ AMythicPlayerController::AMythicPlayerController() {
 }
 
 
-UAbilitySystemComponent *AMythicPlayerController::GetAbilitySystemComponent() const {
+UMythicCombatComponent *AMythicPlayerController::GetCombatComponent() const {
     auto PS = GetPlayerState<AMythicPlayerState>();
-    return PS ? PS->GetAbilitySystemComponent() : nullptr;
+    return PS ? PS->GetCombatComponent() : nullptr;
 }
 
 TArray<UMythicInventoryComponent *> AMythicPlayerController::GetAllInventoryComponents() const {
@@ -448,8 +447,8 @@ TConstArrayView<UMythicInventoryComponent *> AMythicPlayerController::GetInvento
     return {&InventoryComponent, InventoryComponent ? 1 : 0};
 }
 
-UAbilitySystemComponent *AMythicPlayerController::GetSchematicsASC() const {
-    return this->GetAbilitySystemComponent();
+UMythicCombatComponent *AMythicPlayerController::GetSchematicsASC() const {
+    return this->GetCombatComponent();
 }
 
 UMythicInventoryComponent *AMythicPlayerController::GetInventoryForItemType(const FGameplayTag &ItemType) const {
@@ -469,7 +468,7 @@ void AMythicPlayerController::ServerCallMount_Implementation() {
         ClientRaiseHudNotice(Notice);
         return;
     }
-    if (auto* ASC = Cast<UMythicAbilitySystemComponent>(Rider->GetAbilitySystemComponent())) {
+    if (auto* ASC = Rider->GetCombatComponent()) {
         FGameplayCueParameters Params;
         Params.Instigator = Rider;
         Params.Location = Rider->GetActorLocation();
@@ -519,7 +518,7 @@ void AMythicPlayerController::OnPossess(APawn *InPawn) {
 void AMythicPlayerController::OnUnPossess() {
     if (HasAuthority()) if (auto* Utility=FindComponentByClass<UMythicCombatUtilityComponent>()) Utility->AuthorityEndUtilitySession();
     ON_SCOPE_EXIT { OnLocalGameplayOwnerChanged.Broadcast(); };
-    if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) ASC->ClearAbilityInput();
+    if (auto* ASC=GetCombatComponent()) ASC->ClearAbilityInput();
     if (UMythicPlayerRegistrySubsystem *Registry = GetWorld() ? GetWorld()->GetSubsystem<UMythicPlayerRegistrySubsystem>() : nullptr) {
         Registry->UnregisterObject(this);
     }
@@ -881,7 +880,7 @@ void AMythicPlayerController::AuthorityRefreshFocusedCombatPresentation() {
     }
 
     auto Request = FMythicCombatPresentationProjectionRules::BuildAuthorityRequest(
-        Presentation, GetPawn(), GetAbilitySystemComponent(), CombatPresentationProjectionPolicy);
+        Presentation, GetPawn(), GetCombatComponent(), CombatPresentationProjectionPolicy);
     CombatPresentationSourceRevision =
         FMythicCombatPresentationProjectionRules::AdvanceNonzeroRevision(
             CombatPresentationSourceRevision);
@@ -1233,7 +1232,7 @@ UProficiencyComponent *AMythicPlayerController::GetProficiencyComponent() const 
 }
 
 int32 AMythicPlayerController::GetPlayerLevel() const {
-    UAbilitySystemComponent *ASC = GetAbilitySystemComponent();
+    UMythicCombatComponent *ASC = GetCombatComponent();
     if (!ASC) {
         return 1;
     }
@@ -1244,7 +1243,7 @@ int32 AMythicPlayerController::GetPlayerLevel() const {
 }
 
 float AMythicPlayerController::GetPlayerLevelProgress() const {
-    UAbilitySystemComponent *ASC = GetAbilitySystemComponent();
+    UMythicCombatComponent *ASC = GetCombatComponent();
     if (!ASC) {
         return 0.0f;
     }
@@ -1861,7 +1860,7 @@ bool AMythicPlayerController::TryChargeCurrency(int32 Amount) {
         return false;
     }
 
-    if (UAbilitySystemComponent *ASC = GetAbilitySystemComponent()) {
+    if (UMythicCombatComponent *ASC = GetCombatComponent()) {
         FGameplayEventData Payload;
         Payload.EventTag = GAS_EVENT_CURRENCY_SPENT;
         Payload.Instigator = GetPawn();
@@ -3165,7 +3164,7 @@ void AMythicPlayerController::NotifyItemAcquired(const UItemDefinition *ItemDef,
     if (!ItemDef || Quantity <= 0) {
         return;
     }
-    UAbilitySystemComponent *ASC = GetAbilitySystemComponent();
+    UMythicCombatComponent *ASC = GetCombatComponent();
     if (!ASC || !ASC->IsOwnerActorAuthoritative()) {
         return;
     }
@@ -3180,7 +3179,7 @@ void AMythicPlayerController::NotifyItemAcquired(const UItemDefinition *ItemDef,
 }
 
 void AMythicPlayerController::NotifyItemUsed(const UItemDefinition *ItemDef, int32 Quantity) {
-    UAbilitySystemComponent *ASC = GetAbilitySystemComponent();
+    UMythicCombatComponent *ASC = GetCombatComponent();
     const bool bServerAuth = ASC && ASC->IsOwnerActorAuthoritative();
     const bool bValidPayload = ItemDef && ItemDef->ItemType.IsValid();
     if (!MythicObjectiveEvents::ShouldEmitObjectiveEvent(bServerAuth, bValidPayload) || Quantity <= 0) {
@@ -3197,7 +3196,7 @@ void AMythicPlayerController::NotifyItemUsed(const UItemDefinition *ItemDef, int
 }
 
 void AMythicPlayerController::NotifyItemEquipped(const UItemDefinition *ItemDef) {
-    UAbilitySystemComponent *ASC = GetAbilitySystemComponent();
+    UMythicCombatComponent *ASC = GetCombatComponent();
     const bool bServerAuth = ASC && ASC->IsOwnerActorAuthoritative();
     const bool bValidPayload = ItemDef && ItemDef->ItemType.IsValid();
     if (!MythicObjectiveEvents::ShouldEmitObjectiveEvent(bServerAuth, bValidPayload)) {
@@ -3214,7 +3213,7 @@ void AMythicPlayerController::NotifyItemEquipped(const UItemDefinition *ItemDef)
 }
 
 void AMythicPlayerController::NotifyTalkedToNPC(const FGameplayTag &NpcTag) {
-    UAbilitySystemComponent *ASC = GetAbilitySystemComponent();
+    UMythicCombatComponent *ASC = GetCombatComponent();
     const bool bServerAuth = ASC && ASC->IsOwnerActorAuthoritative();
     if (!MythicObjectiveEvents::ShouldEmitObjectiveEvent(bServerAuth, NpcTag.IsValid())) {
         return;
@@ -3422,7 +3421,7 @@ void AMythicPlayerController::ServerFastTravel_Implementation(int32 SettlementId
         return;
     }
 
-    const bool bBlocked = UMythicTagComponent::Has(GetAbilitySystemComponent(), GAS_STATE_INCOMBAT);
+    const bool bBlocked = UMythicTagComponent::Has(GetCombatComponent(), GAS_STATE_INCOMBAT);
     const bool bOverloaded = IsOverloadedForFastTravel();
 
     const bool bBetweenOk =
@@ -3482,7 +3481,7 @@ void AMythicPlayerController::ServerFastTravelToPOI_Implementation(int32 POIId) 
         return;
     }
 
-    if (UMythicTagComponent::Has(GetAbilitySystemComponent(), GAS_STATE_INCOMBAT)) {
+    if (UMythicTagComponent::Has(GetCombatComponent(), GAS_STATE_INCOMBAT)) {
         ClientNotifyFastTravelRefused(NSLOCTEXT("Mythic", "TravelInCombat", "Not while you are being hunted."));
         return;
     }
@@ -3527,7 +3526,7 @@ void AMythicPlayerController::ClientNotifyStatusLearned_Implementation(const FTe
 
 void AMythicPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     if (RetiringSeat.IsValid()) RetiringSeat->Destroy();
-    if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) ASC->ClearAbilityInput();
+    if (auto* ASC=GetCombatComponent()) ASC->ClearAbilityInput();
     if (const auto* LocalPlayer=GetLocalPlayer()) if (auto* Router=LocalPlayer->GetSubsystem<UCommonUIActionRouterBase>()) Router->OnActiveInputModeChanged().Remove(AbilityInputModeHandle);
     if (FSlateApplication::IsInitialized()) FSlateApplication::Get().OnApplicationActivationStateChanged().Remove(AbilityApplicationHandle);
     AbilityInputModeHandle.Reset(); AbilityApplicationHandle.Reset();
@@ -3645,13 +3644,11 @@ void AMythicPlayerController::SetupInputComponent() {
 void AMythicPlayerController::PostProcessInput(const float DeltaTime, const bool bGamePaused) {
     if (ControlsComponent) ControlsComponent->AdvanceInput(DeltaTime);
     if (AbilityIntentComponent) AbilityIntentComponent->AdvanceReticle(DeltaTime);
-    const bool bBlocked = IsGameplayAbilityInputBlocked();
-    if (auto *State = GetPlayerState<AMythicPlayerState>()) {
-        if (auto *Skills = State->GetSkillComponent()) Skills->ProcessSkillInput(bGamePaused || bBlocked);
-    }
-    if (UMythicAbilitySystemComponent *MythicASC = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) {
-        MythicASC->SetAbilityInputSuppressed(bBlocked);
-        MythicASC->ProcessAbilityInput(DeltaTime, bGamePaused);
+    if (auto *MythicASC = GetCombatComponent()) {
+        MythicASC->SetAbilityInputSuppressed(IsGameplayAbilityInputBlocked());
+        if (auto *State = GetPlayerState<AMythicPlayerState>()) {
+            if (auto *Skills = State->GetSkillComponent()) Skills->ProcessSkillInput(bGamePaused || !MythicASC->CanAcceptAbilityInput());
+        }
     }
 
     // Optional camera presentation runs after this frame's normal ability intent has been sampled.
@@ -3661,7 +3658,7 @@ void AMythicPlayerController::PostProcessInput(const float DeltaTime, const bool
 
 bool AMythicPlayerController::IsGameplayAbilityInputBlocked() const {
     if (!bAbilityApplicationActive || (GetWorld() && GetWorld()->IsPaused())) return true;
-    const auto* ASC=GetAbilitySystemComponent();
+    const auto* ASC=GetCombatComponent();
     if (!GetPawn() || !ASC || UMythicTagComponent::Has(ASC, GAS_STATE_DEAD) || UMythicTagComponent::Has(ASC, GAS_STATE_DOWNED)) return true;
     if (ControlsComponent && (ControlsComponent->IsGameplayWheelOpen() || ControlsComponent->IsCameraAdjustmentOpen())) return true;
     const auto* LocalPlayer=GetLocalPlayer();
@@ -3673,14 +3670,14 @@ void AMythicPlayerController::ReleaseHeldGameplayInput() {
     if (ControlsComponent && !ControlsComponent->IsGameplayWheelOpen() && !ControlsComponent->IsClosingForTraversalInput()) ControlsComponent->CancelHeldInput();
     if (auto* Navigation=FindComponentByClass<UMythicNavigationComponent>()) Navigation->CancelDestinationCommand();
     if (AbilityIntentComponent) AbilityIntentComponent->ResetHeldInput();
-    if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) ASC->ClearAbilityInput();
+    if (auto* ASC=GetCombatComponent()) ASC->ClearAbilityInput();
 }
 
 void AMythicPlayerController::HandleAbilityInputModeChanged(ECommonInputMode Mode) {
     if (ControlsComponent && IsGameplayAbilityInputBlocked() && !ControlsComponent->IsGameplayWheelOpen() && !ControlsComponent->IsClosingForTraversalInput()) ControlsComponent->CancelHeldInput();
     if (IsGameplayAbilityInputBlocked()) if (auto* Navigation=FindComponentByClass<UMythicNavigationComponent>()) Navigation->CancelDestinationCommand();
     if (AbilityIntentComponent) AbilityIntentComponent->ResetHeldInput();
-    if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) ASC->SetAbilityInputSuppressed(IsGameplayAbilityInputBlocked());
+    if (auto* ASC=GetCombatComponent()) ASC->SetAbilityInputSuppressed(IsGameplayAbilityInputBlocked());
 }
 
 void AMythicPlayerController::HandleAbilityApplicationActivation(bool bActive) {
@@ -3688,5 +3685,5 @@ void AMythicPlayerController::HandleAbilityApplicationActivation(bool bActive) {
     if (!bActive && ControlsComponent) { ControlsComponent->CancelHeldInput(); ControlsComponent->CloseWheel(false); }
     if (!bActive) if (auto* Navigation=FindComponentByClass<UMythicNavigationComponent>()) Navigation->CancelDestinationCommand();
     if (AbilityIntentComponent) AbilityIntentComponent->ResetHeldInput();
-    if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) ASC->SetAbilityInputSuppressed(IsGameplayAbilityInputBlocked());
+    if (auto* ASC=GetCombatComponent()) ASC->SetAbilityInputSuppressed(IsGameplayAbilityInputBlocked());
 }

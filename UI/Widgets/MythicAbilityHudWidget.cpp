@@ -15,7 +15,7 @@
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
@@ -131,7 +131,7 @@ void UMythicAbilityHudWidget::RetryBinding() {
 bool UMythicAbilityHudWidget::BindToLocalPlayer() {
     auto* PC=GetOwningPlayer();
     auto* PS=PC && PC->IsLocalController() ? PC->GetPlayerState<AMythicPlayerState>() : nullptr;
-    auto* NewASC=PS ? PS->GetMythicAbilitySystemComponent() : nullptr;
+    auto* NewASC=PS ? PS->GetCombatComponent() : nullptr;
     auto* NewSkills=PS ? PS->GetSkillComponent() : nullptr;
     if (!bConstructed) return false;
     if (!PC || !PC->GetLocalPlayer() || !NewASC || !NewSkills) {
@@ -275,7 +275,7 @@ void UMythicAbilityHudWidget::Refresh() {
     if (!bConstructed || !GetWorld()) return;
     auto* Component=ASC.Get(); auto* OwnerSkills=Skills.Get();
     const auto* PS=GetOwningPlayer() ? GetOwningPlayer()->GetPlayerState<AMythicPlayerState>() : nullptr;
-    if (!Component || !OwnerSkills || !PS || PS->GetMythicAbilitySystemComponent()!=Component || PS->GetSkillComponent()!=OwnerSkills) {
+    if (!Component || !OwnerSkills || !PS || PS->GetCombatComponent()!=Component || PS->GetSkillComponent()!=OwnerSkills) {
         if (!BindToLocalPlayer()) RetryBinding(); return;
     }
     const FTimespan Now = FTimespan::FromSeconds(UMythicClockSubsystem::ServerSeconds(*GetWorld()));

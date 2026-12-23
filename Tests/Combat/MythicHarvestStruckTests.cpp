@@ -6,9 +6,10 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Misc/ScopeExit.h"
+#include "Tests/Combat/MythicTestBody.h"
 
 #include "GAS/Combat/MythicWeaponSwing.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "World/Harvesting/MythicHarvestTypes.h"
 #include "GAS/MythicEventComponent.h"
@@ -31,7 +32,7 @@ struct FMythicHarvestStruckFixture {
     UWorld *World = nullptr;
     AActor *Striker = nullptr;
     AActor *Resource = nullptr;
-    UMythicAbilitySystemComponent *ASC = nullptr;
+    UMythicCombatComponent *ASC = nullptr;
 };
 
 bool BuildHarvestStruckFixture(FAutomationTestBase &Test, FMythicHarvestStruckFixture &Out) {
@@ -50,9 +51,7 @@ bool BuildHarvestStruckFixture(FAutomationTestBase &Test, FMythicHarvestStruckFi
         || !Test.TestNotNull(TEXT("the resource actor spawned"), Out.Resource)) {
         return false;
     }
-    Out.ASC = NewObject<UMythicAbilitySystemComponent>(Out.Striker);
-    Out.ASC->RegisterComponent();
-    Out.ASC->InitAbilityActorInfo(Out.Striker, Out.Striker);
+    Out.ASC = FMythicTestBody::Give(*Out.Striker);
     return Test.TestTrue(TEXT("the ability system answers as authority"), Out.ASC->IsOwnerActorAuthoritative());
 }
 
@@ -109,7 +108,7 @@ bool FMythicHarvestStruckReachesStrikerTest::RunTest(const FString &Parameters) 
     if (!bReady) {
         return false;
     }
-    UMythicAbilitySystemComponent *ASC = Fixture.ASC;
+    UMythicCombatComponent *ASC = Fixture.ASC;
 
     int32 Raised = 0;
     FGameplayEventData Seen;

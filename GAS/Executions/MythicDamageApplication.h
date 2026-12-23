@@ -18,7 +18,7 @@ struct FMythicDamagePayment {
     float Health() const { return Total - Shield; }
 };
 
-/** A synchronous view of a hit. Mass and engine effects supply the same facts to health and death. */
+/** A synchronous view of a hit. Every hit and status pulse supplies the same facts to health and death. */
 struct FMythicDamageInput {
     FGameplayEffectContextHandle Context;
     const FGameplayTagContainer &SourceTags;
@@ -54,6 +54,7 @@ struct FMythicStrikeResult {
     float Force = 0.f;
     bool bCritical = false;
     bool bDodged = false;
+    bool bResisted = false;
     FGameplayTagContainer Intents;
     TArray<FMythicBuildup, TInlineAllocator<FMythicStatusMeters::Count>> Buildups;
 };
@@ -88,19 +89,21 @@ class MYTHIC_API UMythicDamageApplication : public UGameplayEffectExecutionCalcu
     GENERATED_BODY()
 public:
     UMythicDamageApplication();
-    void CaptureActionAttributes(const UAbilitySystemComponent* ASC,struct FMythicAbilityActionSource& Out) const;
+    void CaptureActionAttributes(const UMythicCombatComponent* ASC,struct FMythicAbilityActionSource& Out) const;
     bool IsSourceAttribute(const FGameplayAttribute& Attribute) const;
 
     static bool ValidateWeapon(const UObject *Source, const FGameplayTagContainer &Tags, bool &bSecondary);
     static bool ResolveMassStrike(const UWorld &World, const FMythicWeaponStrike &Strike, FMythicStrikeResult &Result);
     static bool ApplyFromMass(AActor &Target, const MythicMassCombat::FAttack &Attack, const FHitResult &Hit,
         const MythicMassCombat::FReceipt &Attacker, MythicMassCombat::FReceipt &Out);
+    /** Handle carries this contact's own context. Returns false when the target refused the hit. */
+    static bool Strike(UMythicCombatComponent &Target, const MythicMassCombat::FAttack &Attack,
+        const FGameplayEffectContextHandle &Handle, const UGameplayEffect &Effect);
     static void ApplyLanding(class AMythicCharacter &Body, float Speed);
     static void ApplyWorldBoundary(AActor &Body, float Health);
-    static bool CaptureStatusDefense(const FGameplayEffectSpec &Spec, UAbilitySystemComponent &Target,
+    static bool CaptureStatusDefense(const FGameplayEffectSpec &Spec, UMythicCombatComponent &Target,
                                      FMythicStatusSpill &Group);
-    static bool ExecuteTargetDamage(const FGameplayEffectSpec &Spec, UAbilitySystemComponent *Target,
-        FGameplayTag Magnitude, FGameplayEffectCustomExecutionOutput *Output);
+    static bool ExecuteTargetDamage(const FGameplayEffectSpec &Spec, UMythicCombatComponent *Target, FGameplayTag Magnitude);
     static float ApplySkillDamageBonus(float Damage, bool bIsSkillHit, float BonusSkillDamage);
 
     // Buildup one landed proc contributes. Never negative: a hit must never drain the meter it is filling.
@@ -110,27 +113,9 @@ public:
     // otherwise immunity through IncomingDamageMultiplier cannot be expressed.
     static float ApplyChipFloor(float Damage, float MinChipDamage);
 
-    /** Suppresses Gameplay Cues owned by an application effect when damage is rejected before landing. */
-    static void MarkDamageExecutionAborted(
-        FGameplayEffectCustomExecutionOutput &OutExecutionOutput);
-
-    /**
-     * Applies the native Damage.Hit cue policy to a fully composed pre-mitigation damage value. Zero, negative, or
-     * non-finite damage suppresses the application GE's automatic hit cue; positive damage leaves it enabled.
-     * Returns true when the resolved hit carries no damage. Status buildup may still be processed by the caller.
-     */
-    static bool HandleResolvedDamageCuePolicy(
-        float ResolvedDamage,
-        FGameplayEffectCustomExecutionOutput &OutExecutionOutput);
-
-protected:
-    virtual void Execute_Implementation(const FGameplayEffectCustomExecutionParameters& ExecutionParams, FGameplayEffectCustomExecutionOutput& OutExecutionOutput) const override;
-
 private:
-    static bool DeliverDamage(UAbilitySystemComponent &Target, const FMythicDamageInput &Input, float Shield,
+    static bool DeliverDamage(UMythicCombatComponent &Target, const FMythicDamageInput &Input, float Shield,
         const FMythicDamagePayment &Payment, TFunctionRef<bool()> StillAllowed);
-    static bool ExecuteMassStrike(UAbilitySystemComponent &Target, const FMythicDamageInput &Input,
-        FMythicGameplayEffectContext &Context, FGameplayEffectCustomExecutionOutput *Output);
     TArray<FGameplayEffectAttributeCaptureDefinition> IncreasedComposeCaptures;
     TArray<FGameplayEffectAttributeCaptureDefinition> MoreComposeCaptures;
 };
@@ -141,18 +126,10 @@ class MYTHIC_API UMythicFixedDamage : public UGameplayEffectExecutionCalculation
     GENERATED_BODY()
 public:
     UMythicFixedDamage();
-
-protected:
-    virtual void Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
-                                        FGameplayEffectCustomExecutionOutput &Output) const override;
 };
 
 /** The Clock supplies the status aggregate and its original source. */
 UCLASS()
 class MYTHIC_API UMythicStatusDamage : public UMythicFixedDamage {
     GENERATED_BODY()
-
-protected:
-    virtual void Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
-                                        FGameplayEffectCustomExecutionOutput &Output) const override;
 };

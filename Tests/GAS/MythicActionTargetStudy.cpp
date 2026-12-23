@@ -39,7 +39,7 @@ struct FSeeker {
 };
 
 UMythicGA_AbilityWindow *Activate(FAutomationTestBase &Test, AMythicPlayerState &Player, FName &ActionId, FGameplayTag &Status) {
-    auto *ASC = Player.GetMythicAbilitySystemComponent();
+    auto *ASC = Player.GetCombatComponent();
     auto *Skills = Player.GetSkillComponent();
     ASC->SetTagRelationshipMapping(GetDefault<UMythicCombatSettings>()->DefaultAbilityTagRelationshipMapping.LoadSynchronous());
     // Keep the shipped damage rule, but let the test choose the number of recipients independently of aiming.

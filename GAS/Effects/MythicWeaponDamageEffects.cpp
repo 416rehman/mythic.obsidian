@@ -1,10 +1,9 @@
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GameplayEffectComponent.h"
 #include "GAS/Combat/MythicCombatDispatchTrace.h"
 #include "GAS/Combat/MythicStrikeTarget.h"
-#include "GAS/MythicAbilitySourceInterface.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
@@ -35,14 +34,6 @@ void ConfigureExactInstantExecution(UGameplayEffect &Effect) {
 UMythicGE_WeaponDamageCalculation::UMythicGE_WeaponDamageCalculation() {
     ConfigureExactInstantExecution<UMythicDamageCalculation>(*this);
     GameplayCues.Reset();
-}
-
-bool UMythicGE_WeaponDamageCalculation::IsIntentOnly() const {
-    return DurationPolicy == EGameplayEffectDurationType::Instant && Modifiers.IsEmpty() && GameplayCues.IsEmpty()
-        && GEComponents.IsEmpty() && GetGrantedTags().IsEmpty() && GetBlockedAbilityTags().IsEmpty()
-        && Executions.Num() == 1 && Executions[0].CalculationClass == UMythicDamageCalculation::StaticClass()
-        && Executions[0].ConditionalGameplayEffects.IsEmpty() && Executions[0].CalculationModifiers.IsEmpty()
-        && Executions[0].PassedInTags.IsEmpty();
 }
 
 UMythicGE_WeaponDamageApplication::UMythicGE_WeaponDamageApplication() {
@@ -78,7 +69,7 @@ FMythicDamageContainer MythicWeaponDamage::MakeDamageContainer() {
     return Container;
 }
 
-bool MythicWeaponDamage::ApplyHits(const UObject &Action, UAbilitySystemComponent &System, const UAttackFragment &Attack,
+bool MythicWeaponDamage::ApplyHits(const UObject &Action, UMythicCombatComponent &System, const UAttackFragment &Attack,
         const TArray<FHitResult> &Hits, TConstArrayView<FMythicMassContact> MassHits, bool &bWearPaid) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ApplyDamageContainer);
 #if WITH_DEV_AUTOMATION_TESTS && UE_MEMORY_TAGS_TRACE_ENABLED && UE_TRACE_ENABLED
@@ -86,15 +77,14 @@ bool MythicWeaponDamage::ApplyHits(const UObject &Action, UAbilitySystemComponen
 #endif
     auto *Avatar = System.GetAvatarActor();
     if (!IsValid(Avatar) || !Avatar->HasAuthority() || (Hits.IsEmpty() && MassHits.IsEmpty())
-        || !MythicWeaponAction::IsEquippedSource(&Attack, System.AbilityActorInfo.Get())) return false;
+        || !MythicWeaponAction::IsEquippedSource(&Attack, System)) return false;
     const auto *Item = Attack.GetOwningItemInstance();
     if (!Item->HasTypeTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON) || Item->HasTypeTag(ITEMIZATION_TYPE_EQUIPMENT_TOOL)) return false;
     auto Handle = System.MakeEffectContext();
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
     if (!Context) return false;
     Context->AddSourceObject(&Attack);
-    Context->SetAbilitySource(Cast<IMythicAbilitySourceInterface>(&Attack), 0.f);
-    Context->DamageOrigin = MythicEffectOrigin::Classify(nullptr, &Attack);
+    Context->DamageOrigin = MythicEffectOrigin::Classify(&Attack);
     if (const auto *Heavy = Cast<UWeaponSecondaryAttackFragment>(&Attack)) {
         Context->SetBonusDamageMultiplier(Heavy->DamageMultiplier);
     }
@@ -110,10 +100,6 @@ bool MythicWeaponDamage::ApplyHits(const UObject &Action, UAbilitySystemComponen
     FGameplayTagContainer Tags;
     Item->AppendTypeTags(Tags, ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
     const FMythicDamageAction Damage{Action, System, Tags};
-    using EDispatch = FMythicDamageAction::EDispatch;
-    auto Spec = Damage.Prepare(MakeDamageContainer(), Handle, Handle.GetAbilityLevel(),
-        Hits.IsEmpty() ? EDispatch::MassOnly : EDispatch::Immediate);
-    Spec.AddTargets(Hits, {}, &Action, Avatar);
-    Damage.Apply(Spec, MassHits);
+    Damage.Apply(MakeDamageContainer(), Handle, Hits, MassHits);
     return true;
 }

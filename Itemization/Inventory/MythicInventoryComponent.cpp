@@ -23,8 +23,7 @@
 #include "ItemDefinition.h"
 #include "Mythic/Player/MythicPlayerController.h"
 #include "Mythic/Player/MythicCharacter.h"
-#include "AbilitySystemGlobals.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
@@ -305,7 +304,7 @@ bool UMythicInventoryComponent::CanSlotAcceptItem(
     if (bFromPlayer && Slot.AppliesEquipmentEffects()) {
         if (const UItemDefinition *Def = ItemInstance->GetItemDefinition()) {
             if (Def->RequiredEquipTag.IsValid()) {
-                const auto &OwnerTags = UMythicTagComponent::Read(UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(GetOwner()));
+                const auto &OwnerTags = UMythicTagComponent::Read(UMythicCombatComponent::Find(GetOwner()));
                 if (!MeetsEquipRequirement(Def->RequiredEquipTag, OwnerTags)) {
                     return false;
                 }

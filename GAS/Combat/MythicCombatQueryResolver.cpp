@@ -1,6 +1,6 @@
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 
-#include "AbilitySystemGlobals.h"
+#include "GAS/MythicCombatComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PrimitiveComponent.h"
@@ -367,7 +367,7 @@ bool PassesPhysicsCandidateFilter(const UWorld &World, const FQueryServices &Ser
     }
     if (Filter.bRequireAbilityTarget && Candidate.Kind != EMythicCombatQueryHitKind::MassEntity
         && (Candidate.Kind == EMythicCombatQueryHitKind::Resource || !Candidate.Actor.IsValid()
-            || !UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Candidate.Actor.Get()))) return false;
+            || !UMythicCombatComponent::Find(Candidate.Actor.Get()))) return false;
     if (!PassesConeFilter(Filter, QueryOrigin, ConeTargetLocation)) {
         return false;
     }

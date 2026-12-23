@@ -3,8 +3,7 @@
 
 #if WITH_GAMEPLAY_DEBUGGER
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemGlobals.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Replication/MythicNpcReplication.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "CollisionQueryParams.h"
@@ -15,7 +14,6 @@
 #include "GameFramework/PlayerController.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
-#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicAttributeProvenance.h"
 #include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTagComponent.h"
@@ -23,7 +21,10 @@
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "GameplayTagsManager.h"
+#include "GAS/Abilities/MythicGA_AbilityWindow.h"
 #include "Mass/MythicNpcAgent.h"
+#include "Progression/Runes/MythicRuneComponent.h"
+#include "Progression/Skills/MythicSkillComponent.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassEntityView.h"
@@ -102,14 +103,9 @@ void AddLine(FString& Text, FString Row) {
     Text += TEXT("\n");
 }
 
-void AppendAttributeBreakdowns(FString& Text, UAbilitySystemComponent& ASC) {
-    auto* MythicASC = Cast<UMythicAbilitySystemComponent>(&ASC);
-    if (!MythicASC) {
-        AddLine(Text, TEXT("No Mythic ability system, so no breakdown."));
-        return;
-    }
+void AppendAttributeBreakdowns(FString& Text, UMythicCombatComponent& ASC) {
     TArray<FMythicAttributeBreakdown> Modified;
-    MythicASC->ReadModifiedAttributes(Modified);
+    ASC.ReadModifiedAttributes(Modified);
     Modified.Sort([](const FMythicAttributeBreakdown& A, const FMythicAttributeBreakdown& B) {
         return A.Attribute.GetName() < B.Attribute.GetName();
     });
@@ -684,37 +680,36 @@ FString MythicLivingWorldInspection::ReadTopic(EMythicInspectionTopic Topic, con
     case EMythicInspectionTopic::Attributes:
     case EMythicInspectionTopic::Abilities:
     case EMythicInspectionTopic::Effects: {
-        UAbilitySystemComponent* ASC = Actor ? UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Actor, true) : nullptr;
+        UMythicCombatComponent* ASC = UMythicCombatComponent::Find(Actor);
         if (!ASC) {
-            AddLine(Text, TEXT("No live ability system for this subject."));
+            AddLine(Text, TEXT("This subject has no combat component. An NPC keeps its combat numbers on Mass."));
             break;
         }
         if (Topic == EMythicInspectionTopic::Attributes) {
             AppendAttributeBreakdowns(Text, *ASC);
         } else if (Topic == EMythicInspectionTopic::Abilities) {
-            for (const FGameplayAbilitySpec& Spec : ASC->GetActivatableAbilities()) {
-                AddLine(Text, FString::Printf(TEXT("%s | level %d | active %s | source %s"), *GetNameSafe(Spec.Ability),
-                    Spec.Level, YesNo(Spec.IsActive()), *GetNameSafe(Spec.SourceObject.Get())));
+            const auto* Skills = ASC->GetOwner()->FindComponentByClass<UMythicSkillComponent>();
+            for (int32 Slot = 0; Skills && Slot < UMythicSkillComponent::SlotCount; ++Slot) {
+                const auto* Window = Skills->GetWindow(Slot);
+                if (!Window) continue;
+                const auto* Skill = Window->GetSkillDefinition();
+                AddLine(Text, FString::Printf(TEXT("Skill %s | level %d | active %s | ready in %.1f s"), *GetNameSafe(Skill),
+                    Skills->GetSkillLevel(Skill), YesNo(Window->IsActive()), Skills->GetCooldownRemaining(Skill)));
+            }
+            if (const auto* Runes = ASC->GetOwner()->FindComponentByClass<UMythicRuneComponent>()) {
+                for (const auto& Rune : Runes->GetEquippedRunes()) {
+                    if (!Rune.IsNull()) AddLine(Text, FString::Printf(TEXT("Rune %s"), *Rune.GetAssetName()));
+                }
             }
         } else {
-            const auto AddEffect = [&Text](const UGameplayEffect* Effect, const FGameplayEffectContextHandle& Context, int32 Stacks,
-                                           float Remaining, bool bInhibited) {
-                const FString Source = MythicStatDisplay::DescribeEffectSource(Context);
-                AddLine(Text, FString::Printf(TEXT("Effect %s | stacks %d | %s%s%s%s"), *MythicStatDisplay::DescribeEffectName(Effect), Stacks,
-                    *MythicStatDisplay::DescribeTimeRemaining(Remaining, Remaining), Source.IsEmpty() ? TEXT("") : TEXT(" | source "), *Source,
-                    bInhibited ? TEXT(" | inhibited") : TEXT("")));
-            };
             if (const auto Clock = FMythicVitalSchedule::ForStatus(*ASC)) {
                 Clock->VisitEffects(*ASC, [&](const FMythicPlayerEffect& Effect) {
-                    AddEffect(Effect.Definition, Effect.Context, Effect.Stacks, static_cast<float>(Effect.Remaining), false);
+                    const FString Source = MythicStatDisplay::DescribeEffectSource(Effect.Context);
+                    const float Remaining = static_cast<float>(Effect.Remaining);
+                    AddLine(Text, FString::Printf(TEXT("Effect %s | stacks %d | %s%s%s"), *MythicStatDisplay::DescribeEffectName(Effect.Definition),
+                        Effect.Stacks, *MythicStatDisplay::DescribeTimeRemaining(Remaining, Remaining),
+                        Source.IsEmpty() ? TEXT("") : TEXT(" | source "), *Source));
                 });
-            }
-            const float WorldTime = ASC->GetActiveGameplayEffects().GetWorldTime();
-            for (const FActiveGameplayEffectHandle Handle : ASC->GetActiveEffects(FGameplayEffectQuery{})) {
-                if (const FActiveGameplayEffect* Effect = ASC->GetActiveGameplayEffect(Handle)) {
-                    AddEffect(Effect->Spec.Def, Effect->Spec.GetContext(), Effect->Spec.GetStackCount(),
-                        MythicAttributeProvenance::ReadTimeRemaining(*Effect, WorldTime), Effect->bIsInhibited);
-                }
             }
             for (const FGameplayTag& Tag : UMythicTagComponent::Read(ASC)) {
                 AddLine(Text, FString::Printf(TEXT("Tag %s x%d"), *Tag.ToString(), UMythicTagComponent::Count(*ASC, Tag)));

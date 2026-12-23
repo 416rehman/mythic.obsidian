@@ -5,30 +5,28 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameplayEffect.h"
-#include "GameplayEffectComponents/TargetTagsGameplayEffectComponent.h"
 
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
+#include "Tests/Combat/MythicTestBody.h"
 
 namespace {
-// A minimal infinite effect that grants a state tag and optionally carries a rolled control magnitude, standing in
-// for a real GE_Status_* so the helper can be exercised without the whole buildup pipeline.
-void ApplyControlLike(UAbilitySystemComponent *ASC, const FGameplayTag &StateTag, bool bSetMagnitude, float Magnitude) {
-    UGameplayEffect *GE = NewObject<UGameplayEffect>(GetTransientPackage());
-    GE->DurationPolicy = EGameplayEffectDurationType::Infinite;
+constexpr float StatusSeconds = 60.0f;
 
-    UTargetTagsGameplayEffectComponent &TagComp = GE->FindOrAddComponent<UTargetTagsGameplayEffectComponent>();
-    FInheritedTagContainer Container;
-    Container.AddTag(StateTag);
-    TagComp.SetAndApplyTargetTagChanges(Container);
-
-    FGameplayEffectSpec Spec(GE, ASC->MakeEffectContext(), 1.0f);
-    if (bSetMagnitude) {
-        Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, Magnitude);
-    }
-    ASC->ApplyGameplayEffectSpecToSelf(Spec);
+// The shipped status effect with a chosen strength. Each application comes from its own source, so they all stay.
+bool ApplyControl(UMythicCombatComponent &Target, const UMythicStatusEffectDefinition &Status, TOptional<float> Magnitude) {
+    auto Handle = Target.MakeEffectContext();
+    Handle.AddSourceObject(NewObject<UGameplayEffect>());
+    const FGameplayEffectSpecHandle Spec(new FGameplayEffectSpec(Status.EffectToApply.GetDefaultObject(), Handle));
+    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DURATION, StatusSeconds);
+    Spec.Data->SetDuration(StatusSeconds, true);
+    if (Magnitude) Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, *Magnitude);
+    return FMythicVitalSchedule::ForStatus(Target, true)->ApplyStatus(Target, Spec, FTimespan::FromSeconds(StatusSeconds), {});
 }
 }
 
@@ -54,50 +52,55 @@ bool FMythicControlMagnitudeTest::RunTest(const FString &Parameters) {
     // A target with no ability system, and no control status, is untouched.
     TestEqual(TEXT("no ability system is unscaled"), Reg::GetControlReductionMultiplier(nullptr, GAS_DEBUFF_SLOWED, 0.5f), 1.0f);
 
-    AActor *Target = World->SpawnActor<AActor>();
-    UMythicAbilitySystemComponent *ASC = NewObject<UMythicAbilitySystemComponent>(Target);
-    ASC->RegisterComponent();
-    ASC->InitAbilityActorInfo(Target, Target);
+    const auto MakeBody = [World]() -> UMythicCombatComponent & {
+        AActor *Actor = World->SpawnActor<AActor>();
+        auto *ASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Actor);
+        FMythicTestBody::Join(*ASC);
+        return *ASC;
+    };
+    const auto *Registry = GameInstance->GetSubsystem<UMythicStatusRegistry>();
+    const auto Find = [&](const FGameplayTag &State) -> const UMythicStatusEffectDefinition * {
+        for (const auto *Status : Registry->GetAllStatuses()) if (Status->GrantedStateTag == State) return Status;
+        return nullptr;
+    };
+    const auto *Slow = Find(GAS_DEBUFF_SLOWED);
+    const auto *Terrify = Find(GAS_DEBUFF_TERRIFIED);
+    const auto *Weaken = Find(GAS_DEBUFF_WEAKENED);
+    if (!TestTrue(TEXT("the shipped control statuses load"), Slow && Terrify && Weaken)) {
+        return false;
+    }
 
+    auto &Target = MakeBody();
     TestEqual(TEXT("no active slow leaves movement unscaled"),
-              Reg::GetControlReductionMultiplier(ASC, GAS_DEBUFF_SLOWED, 0.5f), 1.0f);
+              Reg::GetControlReductionMultiplier(&Target, GAS_DEBUFF_SLOWED, 0.5f), 1.0f);
 
-    // One authored slow of 0.5 leaves half speed.
-    ApplyControlLike(ASC, GAS_DEBUFF_SLOWED, true, 0.5f);
+    TestTrue(TEXT("a slow lands"), ApplyControl(Target, *Slow, 0.5f));
     TestTrue(TEXT("a single 50% slow leaves half speed"),
-             FMath::IsNearlyEqual(Reg::GetControlReductionMultiplier(ASC, GAS_DEBUFF_SLOWED, 0.0f), 0.5f, 0.01f));
+             FMath::IsNearlyEqual(Reg::GetControlReductionMultiplier(&Target, GAS_DEBUFF_SLOWED, 0.0f), 0.5f, 0.01f));
 
     // A second stacks multiplicatively rather than summing to a full stop: 0.5 * 0.5 = 0.25.
-    ApplyControlLike(ASC, GAS_DEBUFF_SLOWED, true, 0.5f);
-    const float Stacked = Reg::GetControlReductionMultiplier(ASC, GAS_DEBUFF_SLOWED, 0.0f);
+    TestTrue(TEXT("a second source's slow lands"), ApplyControl(Target, *Slow, 0.5f));
+    const float Stacked = Reg::GetControlReductionMultiplier(&Target, GAS_DEBUFF_SLOWED, 0.0f);
     TestTrue(*FString::Printf(TEXT("two 50%% slows stack multiplicatively to ~0.25, got %.3f"), Stacked),
              FMath::IsNearlyEqual(Stacked, 0.25f, 0.01f));
     TestTrue(TEXT("a stacked slow never reaches a full stop"), Stacked >= 0.05f);
 
     // Even an extreme stack floors above zero.
     for (int32 i = 0; i < 6; ++i) {
-        ApplyControlLike(ASC, GAS_DEBUFF_SLOWED, true, 0.9f);
+        TestTrue(TEXT("another deep slow lands"), ApplyControl(Target, *Slow, 0.9f));
     }
     TestTrue(TEXT("a deep slow stack still leaves a sliver of movement"),
-             Reg::GetControlReductionMultiplier(ASC, GAS_DEBUFF_SLOWED, 0.0f) >= 0.05f);
+             Reg::GetControlReductionMultiplier(&Target, GAS_DEBUFF_SLOWED, 0.0f) >= 0.05f);
 
-    // A terrify bonus stacks upward.
-    AActor *Victim = World->SpawnActor<AActor>();
-    UMythicAbilitySystemComponent *VictimASC = NewObject<UMythicAbilitySystemComponent>(Victim);
-    VictimASC->RegisterComponent();
-    VictimASC->InitAbilityActorInfo(Victim, Victim);
-    ApplyControlLike(VictimASC, GAS_DEBUFF_TERRIFIED, true, 0.3f);
+    auto &Victim = MakeBody();
+    TestTrue(TEXT("a terrify lands"), ApplyControl(Victim, *Terrify, 0.3f));
     TestTrue(TEXT("a 30% terrify raises incoming damage to 1.3x"),
-             FMath::IsNearlyEqual(Reg::GetControlBonusMultiplier(VictimASC, GAS_DEBUFF_TERRIFIED, 0.0f), 1.3f, 0.01f));
+             FMath::IsNearlyEqual(Reg::GetControlBonusMultiplier(&Victim, GAS_DEBUFF_TERRIFIED, 0.0f), 1.3f, 0.01f));
 
-    // A control status with no authored band falls back to the pre-band constant, applied once.
-    AActor *Weakened = World->SpawnActor<AActor>();
-    UMythicAbilitySystemComponent *WeakASC = NewObject<UMythicAbilitySystemComponent>(Weakened);
-    WeakASC->RegisterComponent();
-    WeakASC->InitAbilityActorInfo(Weakened, Weakened);
-    ApplyControlLike(WeakASC, GAS_DEBUFF_WEAKENED, false, 0.0f);
-    TestTrue(TEXT("an unbanded weaken uses the fallback constant"),
-             FMath::IsNearlyEqual(Reg::GetControlReductionMultiplier(WeakASC, GAS_DEBUFF_WEAKENED, 0.25f), 0.75f, 0.01f));
+    auto &Weakened = MakeBody();
+    TestTrue(TEXT("a weaken lands"), ApplyControl(Weakened, *Weaken, {}));
+    TestTrue(TEXT("a weaken without a rolled strength uses the setting"),
+             FMath::IsNearlyEqual(Reg::GetControlReductionMultiplier(&Weakened, GAS_DEBUFF_WEAKENED, 0.25f), 0.75f, 0.01f));
 
     return true;
 }
@@ -120,10 +123,7 @@ bool FMythicControlPotencyTest::RunTest(const FString &Parameters) {
     ON_SCOPE_EXIT { GameInstance->Shutdown(); };
 
     AActor *Applier = World->SpawnActor<AActor>();
-    UMythicAbilitySystemComponent *ASC = NewObject<UMythicAbilitySystemComponent>(Applier);
-    ASC->RegisterComponent();
-    ASC->InitAbilityActorInfo(Applier, Applier);
-    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Applier));
+    UMythicCombatComponent *ASC = FMythicTestBody::Give<UMythicAttributeSet_Offense>(*Applier);
 
     const FGameplayAttribute Potency = UMythicAttributeSet_Offense::GetControlPotencyAttribute();
 

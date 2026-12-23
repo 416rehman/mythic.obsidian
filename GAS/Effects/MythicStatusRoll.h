@@ -4,7 +4,7 @@
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "MassAbilities/Magnitudes.h"
 
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 class FMythicStatusApplierStats;
 struct FMythicStrikeStats;
 struct FGameplayAttribute;
@@ -44,7 +44,7 @@ struct FMythicStatusRoll {
 private:
     friend class UMythicStatusRegistry;
     FMythicStatusRoll(const UMythicStatusEffectDefinition &Definition, const FGameplayEffectContextHandle &SourceContext,
-                      float DurationOverride, int32 StackLimit, int32 Stacks, const AActor *Instigator, const UAbilitySystemComponent *Source);
+                      float DurationOverride, int32 StackLimit, int32 Stacks, const AActor *Instigator, const UMythicCombatComponent *Source);
 
     FMythicStatusRoll(const UMythicStatusEffectDefinition &Definition, const FMythicStatusApplierStats &Applier,
                       float DurationOverride, int32 StackLimit, int32 Stacks);

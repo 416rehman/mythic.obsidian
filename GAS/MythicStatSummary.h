@@ -7,7 +7,7 @@
 #include "Templates/SubclassOf.h"
 #include "MythicStatSummary.generated.h"
 
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 class UTexture2D;
 
 /**
@@ -25,11 +25,11 @@ class MYTHIC_API UMythicStatSummaryCalculation : public UObject {
 public:
     /** Works out the headline number for this character. Read each stat with Get Stat. */
     UFUNCTION(BlueprintNativeEvent, BlueprintPure, Category = "Mythic|Stats")
-    float Calculate(const UAbilitySystemComponent *ASC) const;
-    virtual float Calculate_Implementation(const UAbilitySystemComponent *ASC) const { return 0.0f; }
+    float Calculate(const UMythicCombatComponent *ASC) const;
+    virtual float Calculate_Implementation(const UMythicCombatComponent *ASC) const { return 0.0f; }
 
     /** Native optional range projection; scalar summaries leave this false and use Calculate. */
-    virtual bool CalculateRange(const UAbilitySystemComponent *ASC,
+    virtual bool CalculateRange(const UMythicCombatComponent *ASC,
                                 float &OutMinimum,
                                 float &OutMaximum) const {
         OutMinimum = 0.0f;
@@ -49,8 +49,8 @@ class MYTHIC_API UMythicBasicAttackDamageSummaryCalculation final
     GENERATED_BODY()
 
 public:
-    virtual float Calculate_Implementation(const UAbilitySystemComponent *ASC) const override;
-    virtual bool CalculateRange(const UAbilitySystemComponent *ASC,
+    virtual float Calculate_Implementation(const UMythicCombatComponent *ASC) const override;
+    virtual bool CalculateRange(const UMythicCombatComponent *ASC,
                                 float &OutMinimum,
                                 float &OutMaximum) const override;
 };
@@ -89,10 +89,10 @@ public:
 
     /** Computes this summary on demand; returns zero when no calculation class is authored. */
     UFUNCTION(BlueprintPure, Category = "Summary")
-    float Compute(const UAbilitySystemComponent *ASC) const;
+    float Compute(const UMythicCombatComponent *ASC) const;
 
     /** Resolves an optional minimum-to-maximum display band from the authored calculation class. */
-    bool ComputeRange(const UAbilitySystemComponent *ASC,
+    bool ComputeRange(const UMythicCombatComponent *ASC,
                       float &OutMinimum,
                       float &OutMaximum) const;
 };

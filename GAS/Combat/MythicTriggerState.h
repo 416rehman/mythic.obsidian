@@ -12,7 +12,7 @@ struct FTalentSpec;
 struct FMythicTalentProgress;
 class UTalentDefinition;
 struct FGameplayEventData;
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 
 struct FMythicTriggerParty {
     FMythicCombatQueryHit Contact;
@@ -51,7 +51,7 @@ struct FMythicTriggerState {
     bool Bind(TConstArrayView<FMythicTriggerSpec> Rules, const FString &Path, TFunctionRef<float(FGameplayTag, float)> Value,
         FGuid Item = {}, TConstArrayView<FMythicTalentProgress> Progress = {});
     bool Save(FTalentSpec &Talent) const;
-    void Dispatch(const UTalentDefinition &Talent, UAbilitySystemComponent &Source, const FGameplayEventData *Payload,
+    void Dispatch(const UTalentDefinition &Talent, UMythicCombatComponent &Source, const FGameplayEventData *Payload,
         FGameplayTag EventTag, TFunctionRef<bool()> IsBound);
     bool Trigger(int32 Index, const UTalentDefinition &Talent, const FMythicTriggerEvent &Event,
         MythicMassCombat::FAttack &Source, TFunctionRef<bool()> IsBound);

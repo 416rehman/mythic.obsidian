@@ -5,7 +5,7 @@
 #include "Abilities/GameplayAbility.h"
 #include "Abilities/Tasks/AbilityTask.h"
 #include "AbilitySystemBlueprintLibrary.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Components/RichTextBlockImageDecorator.h"
 #include "Engine/Blueprint.h"
@@ -266,7 +266,7 @@ bool FMythicRuneContentTest::RunTest(const FString &Parameters) {
                 if (Class->IsChildOf(UAbilityTask::StaticClass())) {
                     AddError(FString::Printf(TEXT("%s depends on the GAS task %s"), *Ability->GetName(), *Class->GetName()));
                 }
-                if (Call && (Class->IsChildOf(UAbilitySystemComponent::StaticClass()) || Class == UAbilitySystemBlueprintLibrary::StaticClass()
+                if (Call && (Class->IsChildOf(UMythicCombatComponent::StaticClass()) || Class == UAbilitySystemBlueprintLibrary::StaticClass()
                     || Class->IsChildOf(UGameplayAbility::StaticClass()))) {
                     AddError(FString::Printf(TEXT("%s calls %s directly"), *Ability->GetName(), *Call->GetPathName()));
                 }

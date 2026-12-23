@@ -6,8 +6,7 @@
 
 class AMythicCharacter_Player;
 class FMythicSkillActions;
-class UAbilitySystemComponent;
-class UMythicAbilitySystemComponent;
+class UMythicCombatComponent;
 class UAnimMontage;
 class UMythicInventoryComponent;
 struct FGameplayEventData;
@@ -38,7 +37,7 @@ struct FMythicWeaponDefense {
     FGuid Item;
     TWeakPtr<FMythicSkillActions> Schedule;
     TWeakObjectPtr<UMythicInventoryComponent> Equipment;
-    TWeakObjectPtr<UMythicAbilitySystemComponent> Recipient;
+    TWeakObjectPtr<UMythicCombatComponent> Recipient;
     FDelegateHandle EquipmentChanged;
     FGameplayTagContainer Granted;
 };
@@ -81,5 +80,5 @@ struct FMythicWeaponSwing {
 
 namespace MythicWeaponAction {
     bool MakeHarvestStruckEvent(const FMythicHarvestResult &Result, AActor *Striker, AActor *Resource, FGameplayEventData &Event);
-    bool RaiseHarvestStruck(UAbilitySystemComponent *System, AActor *Striker, AActor *Resource, const FMythicHarvestResult &Result);
+    bool RaiseHarvestStruck(UMythicCombatComponent *System, AActor *Striker, AActor *Resource, const FMythicHarvestResult &Result);
 }

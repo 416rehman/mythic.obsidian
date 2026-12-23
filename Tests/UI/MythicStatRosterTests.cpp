@@ -117,9 +117,8 @@ bool FMythicStatRosterTest::RunTest(const FString& Parameters) {
                       Balance && Balance->IsResourceBalance() && !Balance->bCanBeAffixTarget
                           && Registry.FindStat(Balance->StatTag) == Balance)) return false;
     }
-    for (const auto &Adjustment : {UMythicAttributeSet_Life::GetHealthChangeAttribute(),
-                                   UMythicAttributeSet_Survival::GetNourishmentChangeAttribute(),
-                                   UMythicAttributeSet_Defense::GetShieldChangeAttribute()}) {
+    for (const auto &Adjustment : {UMythicAttributeSet_Life::GetHealingAttribute(),
+                                   UMythicAttributeSet_Survival::GetNourishmentChangeAttribute()}) {
         const auto *Field = Adjustment.GetUProperty();
         TestTrue(TEXT("a direct adjustment cannot become a second saved balance"),
                  Field && Field->HasAnyPropertyFlags(CPF_Transient) && !Field->HasAnyPropertyFlags(CPF_Net));

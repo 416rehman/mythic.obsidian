@@ -1,11 +1,9 @@
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemInterface.h"
+#include "GAS/MythicCombatComponent.h"
 #include "AI/MythicTags_AI.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
-#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -30,7 +28,7 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
 namespace {
-float ReadCombatAttribute(const UAbilitySystemComponent *AbilitySystem,
+float ReadCombatAttribute(const UMythicCombatComponent *AbilitySystem,
                           const FGameplayAttribute &Attribute,
                           const float Fallback = 0.0f) {
     return AbilitySystem && Attribute.IsValid()
@@ -39,7 +37,7 @@ float ReadCombatAttribute(const UAbilitySystemComponent *AbilitySystem,
 }
 
 bool IsCombatCapable(const AActor *Actor,
-                     const UAbilitySystemComponent *AbilitySystem) {
+                     const UMythicCombatComponent *AbilitySystem) {
     if (const APawn *Pawn = Cast<APawn>(Actor);
         Pawn && Pawn->IsPlayerControlled()) {
         return true;
@@ -56,14 +54,6 @@ bool IsCombatCapable(const AActor *Actor,
             AbilitySystem,
             UMythicAttributeSet_Offense::GetDamagePerHitAttribute()) > 0.0f;
 }
-}
-
-UAbilitySystemComponent *
-FMythicCombatPresentationProjectionRules::ResolveAbilitySystem(AActor *Actor) {
-    const IAbilitySystemInterface *AbilitySystemOwner =
-        Cast<IAbilitySystemInterface>(Actor);
-    return AbilitySystemOwner
-        ? AbilitySystemOwner->GetAbilitySystemComponent() : nullptr;
 }
 
 EMythicPresentedCombatRank
@@ -89,11 +79,8 @@ FMythicCombatPresentationProjectionRules::PresentedRank(FGameplayTag EnemyTier) 
 FMythicCombatPressureSnapshot
 FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshot(
     const UObject *WorldContext, const AActor *Actor,
-    const UAbilitySystemComponent *AbilitySystem) {
-    if (const UMythicAbilitySystemComponent *MythicASC =
-            Cast<UMythicAbilitySystemComponent>(AbilitySystem)) {
-        return MythicASC->GetCachedAuthorityPressureSnapshot(WorldContext, Actor);
-    }
+    const UMythicCombatComponent *AbilitySystem) {
+    if (AbilitySystem) return AbilitySystem->GetCachedAuthorityPressureSnapshot(WorldContext, Actor);
     return BuildAuthorityPressureSnapshotUncached(WorldContext, Actor, AbilitySystem);
 }
 
@@ -178,7 +165,7 @@ double FMythicCombatPresentationProjectionRules::NaturalPressure(const UObject* 
 FMythicCombatPressureSnapshot
 FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshotUncached(
     const UObject *WorldContext, const AActor *Actor,
-    const UAbilitySystemComponent *AbilitySystem) {
+    const UMythicCombatComponent *AbilitySystem) {
     if (!AbilitySystem) return {};
     FGameplayTagContainer Tags;
     float Cadence = 0.f;
@@ -226,14 +213,14 @@ bool ReadCommittedNpc(UWorld &World, FMythicEntityCombatPresentationAuthorityReq
 
 FMythicEntityCombatPresentationAuthorityRequest FMythicCombatPresentationProjectionRules::BuildAuthorityRequest(
     const FMythicEntityPresentationView &Subject, const APawn *Viewer,
-    const UAbilitySystemComponent *ViewerAbilities, const FMythicCombatPresentationProjectionPolicy &Policy) {
+    const UMythicCombatComponent *ViewerAbilities, const FMythicCombatPresentationProjectionPolicy &Policy) {
     FMythicEntityCombatPresentationAuthorityRequest Request;
     if (!IsValid(Viewer) || !Viewer->HasAuthority() || !Viewer->GetWorld() || !Subject.IsValid()) return Request;
     Request.Subject = Subject.GetPresentationInstance();
     auto &Inputs = Request.AssessmentInputs;
     if (auto *Actor = Subject.GetOwner()) {
         if (Actor == Viewer || Actor->GetWorld() != Viewer->GetWorld() || !Actor->HasAuthority()) return Request;
-        const auto *Abilities = ResolveAbilitySystem(Actor);
+        const auto *Abilities = UMythicCombatComponent::Find(Actor);
         if (!UMythicTagComponent::Has(Abilities, GAS_STATE_INCOMBAT)) return Request;
         const auto Snapshot = BuildAuthorityPressureSnapshot(Actor, Actor, Abilities);
         if (!Snapshot.bCombatCapable) return Request;

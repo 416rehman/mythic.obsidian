@@ -6,9 +6,9 @@
 #include "GAS/Abilities/MythicAbilityActionTypes.h"
 #include "GAS/Combat/MythicImpactRules.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTagComponent.h"
 #include "MassAbilities/Captures.h"
 #include "MassAbilitySet.h"
 #include "MassCommonFragments.h"
@@ -26,6 +26,8 @@ namespace MythicIntentStudy {
 using namespace UE::MassAbilities;
 using namespace MythicCombat;
 
+constexpr TCHAR StudyName[] = TEXT("Mythic.GAS.MassExperiment.Intents");
+
 const FTransformFragment *FindPose(const MythicEffectStudy::FMassSubjects &Group, const MythicEffectStudy::FSubject &Subject) {
     const auto View = FMassEntityView::TryMakeView(*Group.Manager, Subject.Entity);
     if (!View.IsValid()) return nullptr;
@@ -34,27 +36,12 @@ const FTransformFragment *FindPose(const MythicEffectStudy::FMassSubjects &Group
     return View.GetFragmentDataPtr<FTransformFragment>();
 }
 
-struct FGasAction {
-    FGameplayEffectSpecHandle Spec;
-    FMythicGameplayEffectContext *Context = nullptr;
-
-    bool Prepare(UAbilitySystemComponent &ASC, TSubclassOf<UGameplayEffect> Class) {
-        Spec = ASC.MakeOutgoingSpec(Class, 1.f, ASC.MakeEffectContext());
-        if (!Spec.IsValid()) return false;
-        Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.Data->GetContext());
-        return Context != nullptr;
-    }
-};
-
 struct FTrial {
-    enum EPath { Apply, Direct, Live, Batch, PathCount };
+    enum EPath { Live, Batch, PathCount };
     MythicEffectStudy::FCohort Group;
     TConstArrayView<FMythicStatusProc> Procs;
     const float SoftCap = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
-    TArray<FGasAction> Applied;
-    TArray<FGasAction> DirectSpecs;
     TArray<FMythicGameplayEffectContext> LiveContexts;
-    const UGameplayEffect *Effect = nullptr;
     TArray<FGameplayAttribute> Attributes;
     TArray<FGameplayTag> Types;
     TArray<FModifierValue> Values;
@@ -93,11 +80,7 @@ struct FTrial {
         Arguments.SetNum(Types.Num());
         Results.SetNum(Count * Types.Num());
         Values.Reserve(Results.Num());
-        const auto Class = MythicWeaponDamage::GetCalculationEffectClass();
-        if (!Class) return false;
         LiveContexts.SetNum(Count);
-        Effect = Class.GetDefaultObject();
-        const FString Path = Class->GetPathName();
         for (int32 I = 0; I < Count; ++I) {
             auto *ASC = Group.Fixture.Combatant();
             Group.Components.Add(ASC);
@@ -106,9 +89,7 @@ struct FTrial {
                 ASC->SetNumericAttributeBase(Attributes[Slot], Raw);
                 Values.Add({Raw, Raw});
             }
-            if (!Applied.AddDefaulted_GetRef().Prepare(*ASC, Class)
-                || !DirectSpecs.AddDefaulted_GetRef().Prepare(*ASC, Class)) return false;
-            Keys.Add({FGuid::NewDeterministicGuid(Path, I + 1), 0});
+            Keys.Add({FGuid::NewDeterministicGuid(StudyName, I + 1), 0});
         }
         Test.AddInfo(FString::Printf(TEXT("IntentStudy recipients=%d slots=%d plan_bytes=%llu rows_bytes=%llu workspace_bytes=%llu"),
             Count, Types.Num(), Plan.GetAllocatedSize(), Values.GetAllocatedSize() + Results.GetAllocatedSize()
@@ -121,11 +102,10 @@ struct FTrial {
             Keys[I].HitIndex = Pass;
             const int32 Forced = (int64(I) + Pass) % (Types.Num() + 1);
             const bool bEnable = (I / (Types.Num() + 1) % 2) != (Pass % 2);
-            for (auto *Context : {Applied[I].Context, DirectSpecs[I].Context, &LiveContexts[I]}) {
-                Context->SourceRolls = Keys[I];
-                Context->IntentOverrides.Reset();
-                if (Types.IsValidIndex(Forced)) Context->SetIntent(Types[Forced], bEnable);
-            }
+            auto &Context = LiveContexts[I];
+            Context.SourceRolls = Keys[I];
+            Context.IntentOverrides.Reset();
+            if (Types.IsValidIndex(Forced)) Context.SetIntent(Types[Forced], bEnable);
             for (int32 Slot = 0; Slot < Types.Num(); ++Slot) {
                 auto &Intent = Results[I * Types.Num() + Slot];
                 Intent.bOverridden = Forced == Slot;
@@ -148,11 +128,8 @@ struct FTrial {
     }
 
     bool Compare(FAutomationTestBase &Test, int32 I, int32 Pass) {
-        const auto &Context = *Applied[I].Context;
-        const auto &DirectContext = *DirectSpecs[I].Context;
-        const auto &LiveContext = LiveContexts[I];
-        if (!Group.Matches(I) || Context.SourceRolls != Keys[I]
-            || DirectContext.SourceRolls != Keys[I] || LiveContext.SourceRolls != Keys[I]) return false;
+        const auto &Context = LiveContexts[I];
+        if (!Group.Matches(I) || Context.SourceRolls != Keys[I]) return false;
         const FHitRolls Stream(Keys[I]);
         for (int32 Slot = 0; Slot < Types.Num(); ++Slot) {
             const int32 Index = I * Types.Num() + Slot;
@@ -162,13 +139,10 @@ struct FTrial {
             const bool bForced = (int64(I) + Pass) % (Types.Num() + 1) == Slot;
             const bool bExpected = bForced ? (I / (Types.Num() + 1) % 2) != (Pass % 2)
                 : RollSucceeds(DiminishProbability(Values[Index].Current, SoftCap), Sample);
-            const bool bNative = Context.HasIntent(Types[Slot]);
-            const bool bDirect = DirectContext.HasIntent(Types[Slot]);
-            const bool bLive = LiveContext.HasIntent(Types[Slot]);
-            const bool bMatches = bNative == bExpected && bLive == bExpected && bDirect == bExpected;
-            if (!bMatches || Intent.bOverridden != bForced || Intent.bEnabled != bExpected) {
-                Test.AddError(FString::Printf(TEXT("Source %d hit %d %s expected %d GAS %d direct %d live %d compiled %d"),
-                    I, Pass, *Types[Slot].ToString(), bExpected, bNative, bDirect, bLive, Intent.bEnabled));
+            const bool bLive = Context.HasIntent(Types[Slot]);
+            if (bLive != bExpected || Intent.bOverridden != bForced || Intent.bEnabled != bExpected) {
+                Test.AddError(FString::Printf(TEXT("Source %d hit %d %s expected %d live %d compiled %d"),
+                    I, Pass, *Types[Slot].ToString(), bExpected, bLive, Intent.bEnabled));
                 return false;
             }
             if (bForced) ++Overrides;
@@ -180,18 +154,17 @@ struct FTrial {
         return true;
     }
 
-    bool CheckMissingStats(FAutomationTestBase &Test) {
-        auto *Source = Group.Fixture.Combatant();
-        Source->RemoveAllSpawnedAttributes();
+    bool CheckNoChance(FAutomationTestBase &Test) {
+        auto *Source = FMythicTestBody::Give<UMythicAttributeSet_Offense>(*Group.Fixture.World->SpawnActor<AActor>());
         FMythicGameplayEffectContext Context;
         Context.SourceRolls = Keys[0];
         for (const auto Type : Types) Context.SetCalculatedIntent(Type, true);
-        if (!UMythicDamageCalculation::ResolveLiveSource(*Source, Context, {}, Effect)
-            || !Test.TestTrue(TEXT("No attribute sets means no rolled successes"), Context.HitIntents.IsEmpty())) return false;
+        UMythicDamageCalculation::ResolveLiveSource(*Source, Context, {});
+        if (!Test.TestTrue(TEXT("A stat at zero never succeeds"), Context.HitIntents.IsEmpty())) return false;
         Context.SetIntent(Types[0], true);
         Context.SetIntent(Types[1], false);
-        return UMythicDamageCalculation::ResolveLiveSource(*Source, Context, {}, Effect)
-            && Test.TestEqual(TEXT("A guarantee still applies"), Context.HitIntents.Num(), 1)
+        UMythicDamageCalculation::ResolveLiveSource(*Source, Context, {});
+        return Test.TestEqual(TEXT("A guarantee still applies"), Context.HitIntents.Num(), 1)
             && Test.TestTrue(TEXT("Only the guaranteed result remains"), Context.HasIntent(Types[0]))
             && Test.TestTrue(TEXT("Prevention is still explicit"), Context.IntentOverrides.HasTagExact(Types[1]));
     }
@@ -205,30 +178,20 @@ struct FTrial {
                 const int32 Path = (Pass % PathCount + Run) % PathCount;
                 const double Start = FPlatformTime::Seconds();
                 for (int32 I = 0; I < Count; ++I) {
-                    switch (Path) {
-                        case Apply:
-                            if (!Group.Components[I]->ApplyGameplayEffectSpecToSelf(*Applied[I].Spec.Data).WasSuccessfullyApplied()) return false;
-                            break;
-                        case Direct:
-                            if (!UMythicDamageCalculation::TryResolveSource(*Group.Components[I], DirectSpecs[I].Spec)) return false;
-                            break;
-                        case Live:
-                            if (!UMythicDamageCalculation::ResolveLiveSource(*Group.Components[I], LiveContexts[I], {}, Effect)) return false;
-                            break;
-                        case Batch: {
-                            const int32 Index = Pass % 2 ? Count - 1 - I : I;
-                            if (!Resolve(Index, Index)) return false;
-                            break;
-                        }
+                    if (Path == Live) {
+                        UMythicDamageCalculation::ResolveLiveSource(*Group.Components[I], LiveContexts[I], {});
+                        continue;
                     }
+                    const int32 Index = Pass % 2 ? Count - 1 - I : I;
+                    if (!Resolve(Index, Index)) return false;
                 }
                 Ms[Path] = (FPlatformTime::Seconds() - Start) * 1000.;
             }
             for (int32 I = 0; I < Count; ++I) {
                 if (!Compare(Test, I, Pass)) return false;
             }
-            Test.AddInfo(FString::Printf(TEXT("IntentStudy pass=%d visits=%d gas_ms=%.5f direct_ms=%.5f live_ms=%.5f batch_ms=%.5f"),
-                Pass, Results.Num(), Ms[Apply], Ms[Direct], Ms[Live], Ms[Batch]));
+            Test.AddInfo(FString::Printf(TEXT("IntentStudy pass=%d visits=%d live_ms=%.5f batch_ms=%.5f"),
+                Pass, Results.Num(), Ms[Live], Ms[Batch]));
         }
         Test.AddInfo(FString::Printf(TEXT("IntentStudy checks=%lld rolls=%lld hits=%lld overrides=%lld"),
             Rolls + Overrides, Rolls, Hits, Overrides));
@@ -324,11 +287,10 @@ struct FSweep : FTrial {
 
     bool ReadAction(int32 From) {
         const auto &ASC = *Group.Components[From];
-        if (!UMythicDamageCalculation::CanResolveSourceDirectly(ASC, Effect)) return false;
         FMythicAbilityActionSource Snapshot;
         GetDefault<UMythicDamageCalculation>()->CaptureActionAttributes(&ASC, Snapshot);
         // ResolveLiveSource evaluates this self-applied calculation against the source's own tags on both sides.
-        const auto &Tags = ASC.GetOwnedGameplayTags();
+        const auto &Tags = UMythicTagComponent::Read(&ASC);
         for (int32 Slot = 0; Slot < Attributes.Num(); ++Slot) {
             if (!Snapshot.EvaluateStat(Attributes[Slot], Tags, &Tags, Arguments[Slot])) return false;
         }
@@ -380,7 +342,7 @@ struct FSweep : FTrial {
                     Context.SourceRolls = Keys[I];
                     Context.IntentOverrides.Reset();
                     for (const auto &[Type, Choice] : Contact.Decisions.All()) Context.SetIntent(Type, Choice.Guaranteed());
-                    if (!UMythicDamageCalculation::ResolveLiveSource(*Group.Components[From], Context, {}, Effect)) return;
+                    UMythicDamageCalculation::ResolveLiveSource(*Group.Components[From], Context, {});
                 } else if (Path != GearOnly) {
                     auto Out = MakeArrayView(Output).Slice(I * Types.Num(), Types.Num());
                     for (int32 J = 0; J < Types.Num(); ++J) Out[J] = Contact.Intent(Types[J]);
@@ -458,7 +420,6 @@ struct FSweep : FTrial {
         ParallelResults.SetNum(Results.Num());
         ActionResults.SetNum(Results.Num());
         FTimings Times[NumPaths];
-        const auto Path = Effect->GetPathName();
         SIZE_T Bytes = 0;
         for (int32 Pass = 0; Pass < Repeats; ++Pass) {
             if (Pass == 1) {
@@ -470,7 +431,7 @@ struct FSweep : FTrial {
             const auto Rune = Kit->Give(Source, RuneId, {}, Work);
             const auto Blade = bEquipped ? Kit->Give(Source, BladeId, {}, Work) : FGrantHandle{};
             if (!Rune.IsValid() || bEquipped != Blade.IsValid()) return false;
-            const auto Incident = FGuid::NewDeterministicGuid(Path, Pass + 1);
+            const auto Incident = FGuid::NewDeterministicGuid(StudyName, Pass + 1);
             for (int32 I = 0; I < Keys.Num(); ++I) Keys[I] = {Incident, uint32(I)};
             for (int32 Offset = 0; Offset < NumPaths; ++Offset) {
                 const auto Index = ESweep((Pass % NumPaths + Offset) % NumPaths);
@@ -517,7 +478,7 @@ bool FMythicIntentStudy::RunTest(const FString &) {
     int32 Repeats = 2;
     return TestTrue(TEXT("Load the authored source calculation"), Trial.Load(*this, Repeats))
         && TestTrue(TEXT("Resolve the same intents from Mass attributes"), Trial.Run(*this, Repeats))
-        && Trial.CheckMissingStats(*this);
+        && Trial.CheckNoChance(*this);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicEventBatch, "Mythic.GAS.MassExperiment.EventBatch",

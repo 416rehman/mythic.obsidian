@@ -14,7 +14,7 @@ bool FMythicAchievementRestoreTest::RunTest(const FString&) {
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
     auto* Skill=MakeAbilityWindowTestDefinition(Game,FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.ObsidianMaw")));
     Skill->Acquisition=EMythicAbilityAcquisition::RewardOnly;
-    auto* Reward=NewObject<UMythicAchievementRestoreTestReward>(Game); Reward->SkillDefinition=Skill; Reward->Activate=false;
+    auto* Reward=NewObject<UMythicAchievementRestoreTestReward>(Game); Reward->SkillDefinition=Skill;
     auto* Deed=NewObject<UMythicAchievementDefinition>(Game);
     Deed->AchievementTag=FGameplayTag::RequestGameplayTag(TEXT("Achievement.Ability.StoneSentence"));
     auto& Requirement=Deed->Condition.StatRequirements.AddDefaulted_GetRef();

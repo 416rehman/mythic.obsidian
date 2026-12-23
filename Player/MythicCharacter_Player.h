@@ -27,7 +27,7 @@ class AMythicCharacter_Player : public AMythicCharacter,
     TOptional<FRotator> RigRotation;
 
     UPROPERTY(Replicated)
-    class UAbilitySystemComponent *ASC_Ref;
+    class UMythicCombatComponent *Combat;
 
     friend struct FMythicWeaponSwing;
     friend class FMythicSkillActions;
@@ -45,7 +45,7 @@ class AMythicCharacter_Player : public AMythicCharacter,
     void ClientRejectSwing(uint32 Press, uint32 LastPress, double ReadyAt);
     void OnSwingEquipmentChanged();
     void OnDefenseEquipmentChanged();
-    UMythicAbilitySystemComponent *WeaponInputSystem() const;
+    UMythicCombatComponent *WeaponInputSystem() const;
 
     // Consumes death/health events, runs regen, and drives respawn for this pawn (owns no attributes; the
     // player's ASC + attribute sets live on the PlayerState).
@@ -64,9 +64,9 @@ public:
     UPROPERTY(VisibleAnywhere,BlueprintReadOnly,Category="Traversal")
     TObjectPtr<class UMythicTraversalComponent> TraversalComponent;
 
-    virtual UAbilitySystemComponent *GetAbilitySystemComponent() const override;
+    virtual UMythicCombatComponent *GetCombatComponent() const override;
     virtual void InitializeASC() override;
-    void NotifyAbilitySystemActorInfo(UAbilitySystemComponent *InASC);
+    void NotifyAvatarSet(UMythicCombatComponent *InASC);
     virtual void PreInitializeComponents() override;
     bool IsSwinging() const { return Swing.IsActive(); }
     bool CanStartSwing() const;

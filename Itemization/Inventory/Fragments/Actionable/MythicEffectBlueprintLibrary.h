@@ -12,15 +12,15 @@ class MYTHIC_API UMythicEffectBlueprintLibrary : public UBlueprintFunctionLibrar
 public:
     // Generate rich text for the full effect, optionally calculating values using the ASC
     UFUNCTION(BlueprintPure, Category = "Mythic|Effect", meta = (DisplayName = "Get Rich Text (Full Effect)"))
-    static FText GetEffectRichText(const FMythicEffectDisplayData &Data, UAbilitySystemComponent *ASC = nullptr, bool bShowContext = false);
+    static FText GetEffectRichText(const FMythicEffectDisplayData &Data, UMythicCombatComponent *ASC = nullptr, bool bShowContext = false);
 
     // Generate rich text for a single modifier
     UFUNCTION(BlueprintPure, Category = "Mythic|Effect", meta = (DisplayName = "Get Rich Text (Modifier)"))
-    static FText GetModifierRichText(const FMythicEffectModifierDisplayData &Data, UAbilitySystemComponent *ASC = nullptr, bool bShowContext = false);
+    static FText GetModifierRichText(const FMythicEffectModifierDisplayData &Data, UMythicCombatComponent *ASC = nullptr, bool bShowContext = false);
 
     // Generate rich text for duration
     UFUNCTION(BlueprintPure, Category = "Mythic|Effect", meta = (DisplayName = "Get Rich Text (Duration)"))
-    static FText GetDurationRichText(const FMythicEffectDurationDisplayData &Data, UAbilitySystemComponent *ASC = nullptr, bool bShowContext = false);
+    static FText GetDurationRichText(const FMythicEffectDurationDisplayData &Data, UMythicCombatComponent *ASC = nullptr, bool bShowContext = false);
 
     // Generate rich text for stacking
     UFUNCTION(BlueprintPure, Category = "Mythic|Effect", meta = (DisplayName = "Get Rich Text (Stacking)"))

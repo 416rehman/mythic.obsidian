@@ -8,7 +8,7 @@
 #include "UObject/UObjectIterator.h"
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
@@ -60,7 +60,7 @@ AMythicPlayerController *SpawnPreLootRollPlayer(FAutomationTestBase &Test, UWorl
         return nullptr;
     }
     PC->PlayerState = PS;
-    UMythicAbilitySystemComponent *ASC = PS->GetMythicAbilitySystemComponent();
+    UMythicCombatComponent *ASC = PS->GetCombatComponent();
     if (!Test.TestNotNull(TEXT("the player state owns an ability system"), ASC)) {
         return nullptr;
     }
@@ -71,7 +71,7 @@ AMythicPlayerController *SpawnPreLootRollPlayer(FAutomationTestBase &Test, UWorl
     if (!ASC->HasBeenInitialized()) {
         ASC->InitializeComponent();
     }
-    ASC->InitAbilityActorInfo(PS, PS);
+    ASC->SetAvatar(PS);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetItemRarityFindAttribute(), 0.0f);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetItemQuantityFindAttribute(), 0.0f);
     return PC;

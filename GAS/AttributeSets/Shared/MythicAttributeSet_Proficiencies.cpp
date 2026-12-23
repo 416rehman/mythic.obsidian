@@ -13,7 +13,6 @@
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "GameFramework/PlayerState.h"
-#include "World/Camping/MythicRestedXp.h"
 
 TConstArrayView<FMythicBoundedAttributePair>
 UMythicAttributeSet_Proficiencies::GetBoundedAttributePairs() const {
@@ -70,10 +69,10 @@ void UMythicAttributeSet_Proficiencies::PreAttributeBaseChange(const FGameplayAt
     if (FindBoundedPairByCurrent(Attribute)
         && Attribute != GetOverallXpAttribute()) {
         bool bRestoring = false;
-        const UAbilitySystemComponent *ASC = GetOwningAbilitySystemComponent();
+        const UMythicCombatComponent *ASC = GetCombatComponent();
         if (ASC) {
             AMythicPlayerController *MythicPC = nullptr;
-            if (AActor *OwnerActor = ASC->GetOwnerActor()) {
+            if (AActor *OwnerActor = ASC->GetOwner()) {
                 if (APawn *Pawn = Cast<APawn>(OwnerActor)) {
                     MythicPC = Cast<AMythicPlayerController>(Pawn->GetController());
                 }
@@ -98,7 +97,7 @@ void UMythicAttributeSet_Proficiencies::PreAttributeBaseChange(const FGameplayAt
             const float Delta = NewValue - OldValue;
 
             const float ScaledDelta = ScaleProficiencyXpGain(
-                Delta, GetOwningAbilitySystemComponent());
+                Delta, GetCombatComponent());
             NewValue = OldValue + ScaledDelta;
         }
     }
@@ -108,14 +107,13 @@ void UMythicAttributeSet_Proficiencies::PreAttributeBaseChange(const FGameplayAt
     Super::PreAttributeBaseChange(Attribute, NewValue);
 }
 
-float UMythicAttributeSet_Proficiencies::ComposeXpMultipliers(float ProficiencyXpBonus, float EnlightenBonus, float RestedMultiplier) {
-    const float Additive = 1.0f + ProficiencyXpBonus + EnlightenBonus;
-    return FMath::Max(0.0f, Additive) * FMath::Max(0.0f, RestedMultiplier);
+float UMythicAttributeSet_Proficiencies::ComposeXpMultipliers(float ProficiencyXpBonus, float EnlightenBonus) {
+    return FMath::Max(0.0f, 1.0f + ProficiencyXpBonus + EnlightenBonus);
 }
 
 float UMythicAttributeSet_Proficiencies::ScaleProficiencyXpGain(
     float BaseXp,
-    const UAbilitySystemComponent* ASC) const
+    const UMythicCombatComponent* ASC) const
 {
     if (BaseXp <= 0.0f || !ASC)
     {
@@ -143,11 +141,7 @@ float UMythicAttributeSet_Proficiencies::ScaleProficiencyXpGain(
         }
     }
 
-    // Rested lives here rather than at one caller, so every kind of work is worth more while rested instead of
-    // only the kinds that happen to pay out through a reward asset.
-    const float Multiplier = ComposeXpMultipliers(ProficiencyBonus, EnlightenBonus,
-                                                  MythicCampsite::ReadRestedXpMultiplier(ASC));
-    return ApplyWorldTierXpMultiplier(BaseXp * Multiplier, WorldTierXpMultiplier);
+    return ApplyWorldTierXpMultiplier(BaseXp * ComposeXpMultipliers(ProficiencyBonus, EnlightenBonus), WorldTierXpMultiplier);
 }
 
 float UMythicAttributeSet_Proficiencies::ApplyWorldTierXpMultiplier(float ScaledXp, float WorldTierMultiplier)
@@ -168,7 +162,7 @@ void UMythicAttributeSet_Proficiencies::PostAttributeChange(const FGameplayAttri
     }
 }
 
-int32 UMythicAttributeSet_Proficiencies::GetLevel(const UAbilitySystemComponent *ASC, bool &found) {
+int32 UMythicAttributeSet_Proficiencies::GetLevel(const UMythicCombatComponent *ASC, bool &found) {
     found = ASC->HasAttributeSetForAttribute(GetOverallXpAttribute());
     if (!found) {
         UE_LOG(Myth, Error, TEXT("Unable to find OverallXp attribute in ASC"));

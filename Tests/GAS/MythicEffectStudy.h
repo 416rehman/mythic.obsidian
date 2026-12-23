@@ -79,9 +79,7 @@ struct FCohort : FMassSubjects {
     };
 
     FAbilityCombatFixture Fixture;
-    TArray<UMythicAbilitySystemComponent*> Components;
-    TArray<FActiveGameplayEffectHandle> Handles;
-    TArray<FReceipt> Ledger;
+    TArray<UMythicCombatComponent*> Components;
 
     UMythicLivingWorldSubsystem* Living = nullptr;
     float Radius = 0.f;
@@ -153,7 +151,6 @@ struct FCohort : FMassSubjects {
         for (int32 Index = 0; Index < Count; ++Index) {
             Subjects.Add({Sites[Index].Entity, Population[Index].Identity.GetEntityId(), float(Index + 1)});
         }
-        Ledger.SetNum(Count);
         return true;
     }
 
@@ -172,16 +169,6 @@ struct FCohort : FMassSubjects {
             }
         }
         return true;
-    }
-
-    void Provision(const FGameplayAttribute& Attribute) {
-        Components.Reserve(Subjects.Num());
-        Handles.SetNum(Subjects.Num());
-        for (const FSubject& Subject : Subjects) {
-            auto* ASC = Fixture.Combatant();
-            ASC->SetNumericAttributeBase(Attribute, Subject.Base);
-            Components.Add(ASC);
-        }
     }
 };
 

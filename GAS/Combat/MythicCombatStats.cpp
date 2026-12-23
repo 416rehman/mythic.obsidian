@@ -102,14 +102,20 @@ float FMythicCombatStats::AcceptBase(const FGameplayAttribute &Attribute, float 
     return Value;
 }
 
-bool FMythicCombatStats::AddTerms(const FGameplayAttribute &Attribute, FStatSnapshot &Rule) const {
+const FMythicCombatStats::FRule &FMythicCombatStats::Compile(const FGameplayAttribute &Attribute) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_CompileStat);
+    auto &Entry = Values.FindChecked(Attribute);
+    Entry.Rule.Reset();
+    if (!FMath::IsFinite(Entry.WithGear)) return Entry.Rule;
+    auto Rule = MakeShared<FStatSnapshot>(Entry.WithGear);
     for (const auto &Row : Derived) {
-        if (DerivedKeys[Row.Slot] == Attribute && Row.Amount && !Rule.Add(0, Row.Op, *Row.Amount)) return false;
+        if (DerivedKeys[Row.Slot] == Attribute && Row.Amount && !Rule->Add(0, Row.Op, *Row.Amount)) return Entry.Rule;
     }
     for (const auto &Mod : Modifiers) {
-        if (Mod.Attribute == Attribute && !Rule.Add(0, Mod.Op, Mod.Magnitude)) return false;
+        if (Mod.Attribute == Attribute && !Rule->Add(0, Mod.Op, Mod.Magnitude)) return Entry.Rule;
     }
-    return true;
+    Entry.Rule = Rule;
+    return Entry.Rule;
 }
 
 bool FMythicCombatStats::SetModifiers(UE::MassAbilities::FEffectHandle Source, const UGameplayEffect &Effect,

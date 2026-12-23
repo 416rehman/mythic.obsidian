@@ -6,7 +6,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/Runes/MythicRuneComponent.h"
@@ -25,7 +25,7 @@ struct FMythicRuneHudFixture {
     UGameInstance *GameInstance = nullptr;
     AMythicPlayerState *PlayerState = nullptr;
     UMythicRuneComponent *Runes = nullptr;
-    UMythicAbilitySystemComponent *ASC = nullptr;
+    UMythicCombatComponent *ASC = nullptr;
     UWorld *World = nullptr;
 };
 
@@ -52,7 +52,7 @@ bool BuildRuneHudFixture(FAutomationTestBase &Test, FMythicRuneHudFixture &Out) 
     if (!Test.TestNotNull(TEXT("the player state owns a rune component"), Out.Runes)) {
         return false;
     }
-    Out.ASC = Out.PlayerState->GetMythicAbilitySystemComponent();
+    Out.ASC = Out.PlayerState->GetCombatComponent();
     if (!Test.TestNotNull(TEXT("the player state owns an ability system"), Out.ASC)) {
         return false;
     }
@@ -62,7 +62,7 @@ bool BuildRuneHudFixture(FAutomationTestBase &Test, FMythicRuneHudFixture &Out) 
     if (!Out.ASC->IsRegistered()) {
         Out.ASC->RegisterComponent();
     }
-    Out.ASC->InitAbilityActorInfo(Out.PlayerState, Out.PlayerState);
+    Out.ASC->SetAvatar(Out.PlayerState);
     return Test.TestTrue(TEXT("the ability system answers as authority"), Out.ASC->IsOwnerActorAuthoritative());
 }
 

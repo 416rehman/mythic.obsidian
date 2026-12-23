@@ -6,7 +6,7 @@
 #include "GameplayTagContainer.h"
 #include "MythicSurvivalComponent.generated.h"
 
-class UMythicAbilitySystemComponent;
+class UMythicCombatComponent;
 struct FMythicExposureFlow;
 struct FMythicSurvivalValues;
 struct FMythicMappedSurvivalStatus;
@@ -24,8 +24,8 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
-    friend class UMythicAbilitySystemComponent;
-    void StartRates(UMythicAbilitySystemComponent &ASC);
+    friend class UMythicCombatComponent;
+    void StartRates(UMythicCombatComponent &ASC);
     void StopRates();
     void OnExposureTag(FGameplayTag Tag, int32 Count);
     void RefreshExposure();
@@ -34,5 +34,5 @@ private:
     void NotifyStatus(const FMythicMappedSurvivalStatus &Status, bool bOnset) const;
 
     double ExposureAt = 0.;
-    TWeakObjectPtr<UMythicAbilitySystemComponent> HandlesOwnerASC;
+    TWeakObjectPtr<UMythicCombatComponent> HandlesOwnerASC;
 };

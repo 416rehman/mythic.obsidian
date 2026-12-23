@@ -6,10 +6,11 @@
 #include "GAS/Combat/MythicTriggerSpec.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Combat/MythicTriggerState.h"
+#include "Tests/Combat/MythicAbilityCombatFixture.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicTriggeredProcTest,
-    "Mythic.Combat.TriggeredProc",
+    "Mythic.Combat.TriggeredProc.Rules",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicTriggeredProcTest::RunTest(const FString &Parameters) {
@@ -179,5 +180,50 @@ bool FMythicTriggeredProcTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("A rule with an event and status applies to a player or NPC"), Rule.CanApplyToMass());
     Rule.TriggerEvent = {};
     TestFalse(TEXT("A status needs an event to listen for"), Rule.CanApplyToMass());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicTriggerLoopTest, "Mythic.Combat.TriggeredProc.StopsAtItsStart",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+/** Three wearers whose talents each set off the next. The chain ends when it returns to the first. */
+bool FMythicTriggerLoopTest::RunTest(const FString &) {
+    FAbilityCombatFixture Fixture;
+    FMythicTriggerSpec Rule;
+    Rule.TriggerEvent = GAS_EVENT_KILL;
+    Rule.Target = EMythicTriggerTarget::Self;
+    struct FWearer {
+        FMythicTriggerParty Party;
+        FMythicTriggerState Talent;
+    };
+    TArray<TUniquePtr<FWearer>> Wearers;
+    for (int32 I = 0; I < 3; ++I) {
+        auto &Wearer = *Wearers.Add_GetRef(MakeUnique<FWearer>());
+        Wearer.Party.ReadActor(*Fixture.Combatant()->GetOwner());
+        if (!TestTrue(TEXT("the talent binds"), Wearer.Talent.Bind(MakeArrayView(&Rule, 1), TEXT("Loop"),
+                [](FGameplayTag, float Amount) { return Amount; }, FGuid::NewGuid()))) return false;
+    }
+
+    const FMythicTriggerParty Nobody;
+    const auto &NoFacets = FGameplayTagContainer::EmptyContainer;
+    FMythicReactionPath Path;
+    for (int32 Step = 0; Step <= Wearers.Num(); ++Step) {
+        auto &Wearer = *Wearers[Step % Wearers.Num()];
+        const FMythicTriggerEvent Kill{*Fixture.World, GAS_EVENT_KILL, NoFacets, Wearer.Party, Nobody,
+            MythicCombat::ReserveHit(nullptr, Wearer.Party.Contact.Actor.Get()), 0, false, Path};
+        int32 Applied = 0;
+        FMythicReactionPath Next;
+        Wearer.Talent.Fire(0, Rule, Kill, [&](FMythicCombatQueryHit &Hit, float, uint32, float, const FMythicReactionPath &Child) {
+            TestTrue(TEXT("the talent lands on its wearer"), Hit.Actor == Wearer.Party.Contact.Actor);
+            Next = Child;
+            ++Applied;
+            return true;
+        });
+        const bool bReturned = Step == Wearers.Num();
+        TestEqual(TEXT("each talent fires once in a chain"), Applied, bReturned ? 0 : 1);
+        if (bReturned) break;
+        TestEqual(TEXT("the chain remembers every talent it passed"), Next.Num(), Step + 1);
+        Path = Next;
+    }
     return true;
 }

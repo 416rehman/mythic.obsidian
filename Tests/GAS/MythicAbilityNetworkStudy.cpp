@@ -4,14 +4,10 @@
 #include "Engine/NetConnection.h"
 #include "EngineUtils.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicImpactRules.h"
+#include "GAS/Executions/MythicDamageApplication.h"
 #include "Settings/MythicCombatSettings.h"
-#include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
-#include "Iris/ReplicationSystem/Filtering/NetObjectFilter.h"
-#include "Iris/ReplicationSystem/NetObjectGroupHandle.h"
-#include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicMassSignals.h"
@@ -27,15 +23,12 @@
 #include "Misc/Crc.h"
 #include "Misc/DelayedAutoRegister.h"
 #include "Misc/Parse.h"
-#include "Net/Iris/ReplicationSystem/EngineReplicationBridge.h"
-#include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
 #include "Player/MythicPlayerState.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "Replication/MythicMassViewers.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Stats/MythicStatDefinition.h"
-#include "Tests/GAS/MythicAbilityNetworkTestTypes.h"
 #include "Tests/GAS/MythicChainStudy.h"
 #include "Tests/GAS/MythicEffectStudy.h"
 #include "Tests/GAS/MythicModifierTrial.h"
@@ -53,6 +46,7 @@ using namespace UE::MassAbilities;
 using namespace UE::MassAbilities::Sync;
 
 constexpr uint32 Schema = 9;
+constexpr auto PowerStack = TEXT("/Game/Mythic/GAS/Effects/Buffs/GE_Buff_Power_Stacking.GE_Buff_Power_Stacking_C");
 constexpr FSubject Caster{1, 1};
 constexpr FSubject Viewer{2, 1};
 constexpr uint32 FirstRecipient = Viewer.Number + 1;
@@ -72,7 +66,6 @@ constexpr FAddress StaminaAccount{Caster, StaminaField};
 constexpr uint32 CastAction = 1;
 constexpr uint32 Check = 2;
 constexpr uint32 Finish = 3;
-constexpr uint32 Prepared = 4;
 constexpr uint32 Applied = 1;
 constexpr uint32 Faded = 2;
 constexpr uint32 Died = 3;
@@ -83,11 +76,8 @@ constexpr int64 Active = 2;
 constexpr int64 Expired = 3;
 constexpr int64 Replaced = 4;
 constexpr int64 Complete = 5;
-constexpr int64 Priming = 6;
 
 enum class EVariant : uint32 { Standard, Heavy, Exhaust };
-enum class EHosts { Mass, Private, Full };
-enum class EPayments { Mass, Gas, Verify };
 
 FSubject Row(int32 Index, uint32 Generation = 1) {
     return {FirstRecipient + uint32(Index), Generation};
@@ -136,8 +126,6 @@ struct FScenario {
     bool bSplit = false;
     bool bReconnect = false;
     int32 ArrivalWindowMs = 0;
-    EHosts Hosts = EHosts::Mass;
-    EPayments Payments = EPayments::Mass;
     bool bLoseStack = false;
     TStrongObjectPtr<UClass> Buff;
     int32 Limit = 0;
@@ -159,26 +147,16 @@ struct FScenario {
         bReconnect = FParse::Param(Args, TEXT("MythicStudyReturn"));
         FParse::Value(Args, TEXT("MythicStudyArrivalWindowMs="), ArrivalWindowMs);
         if (ArrivalWindowMs < 0 || ArrivalWindowMs >= Duration * 1000.) return false;
-        if (FParse::Param(Args, TEXT("MythicStudyPrivate"))) Hosts = EHosts::Private;
-        if (FParse::Param(Args, TEXT("MythicStudyFull"))) Hosts = EHosts::Full;
         bContacts = FParse::Param(Args, TEXT("MythicStudyContacts"));
         bVerifyContacts = FParse::Param(Args, TEXT("MythicVerifyContacts"));
         FParse::Value(Args, TEXT("MythicStudyContactParts="), ContactParts);
         if (ContactParts < 1 || (bVerifyContacts && ContactParts == 1)
-            || (ContactParts > 1 && (!bContacts || Hosts != EHosts::Mass || ContactParts > Count))) return false;
+            || (ContactParts > 1 && (!bContacts || ContactParts > Count))) return false;
         FParse::Value(Args, TEXT("MythicStudyPlayerShare="), PlayerShare);
         FParse::Value(Args, TEXT("MythicStudyNpcShare="), NpcShare);
         if (!FMath::IsFinite(PlayerShare) || !FMath::IsFinite(NpcShare) || Share(true) <= 0.f || Share(false) <= 0.f) return false;
         bImpacts = FParse::Param(Args, TEXT("MythicStudyImpacts"));
-        FString Method;
-        if (FParse::Value(Args, TEXT("MythicStudyPayments="), Method)) {
-            if (!bImpacts) return false;
-            if (Method == TEXT("gas")) Payments = EPayments::Gas;
-            else if (Method == TEXT("verify")) Payments = EPayments::Verify;
-            else if (Method != TEXT("mass")) return false;
-        }
-        if (Payments != EPayments::Mass && Count == MAX_int32) return false;
-        if (bImpacts && (!bContacts || Hosts != EHosts::Mass
+        if (bImpacts && (!bContacts
             || !FParse::Value(Args, TEXT("MythicStudyDamage="), BaseDamage) || !FMath::IsFinite(BaseDamage) || BaseDamage <= 0.f
             || !FParse::Value(Args, TEXT("MythicStudyHealth="), StartingHealth) || !FMath::IsFinite(StartingHealth) || StartingHealth <= 0.f
             || !FParse::Value(Args, TEXT("MythicStudyShield="), StartingShield) || !FMath::IsFinite(StartingShield) || StartingShield < 0.f)) return false;
@@ -199,8 +177,8 @@ struct FScenario {
             || !FParse::Value(Args, TEXT("MythicStudyFollowDamage="), FollowPower) || !FMath::IsFinite(FollowPower) || FollowPower <= 0.f)) return false;
         if (bFollowPercent) FollowPower /= 100.f;
         bChain = FParse::Param(Args, TEXT("MythicStudyChain"));
-        if (bChain && (Hosts != EHosts::Mass || Region(false).Num() < 3)) return false;
-        Buff.Reset(LoadClass<UGameplayEffect>(nullptr, MythicEffectStudy::PowerStack));
+        if (bChain && Region(false).Num() < 3) return false;
+        Buff.Reset(LoadClass<UGameplayEffect>(nullptr, PowerStack));
         if (!Buff.IsValid() || !MythicEffectStudy::HasSharedModifier(Effect())) return false;
         Limit = Effect().GetStackLimitCount();
         const auto Expiry = Effect().GetStackExpirationPolicy();
@@ -219,14 +197,6 @@ struct FScenario {
     FRegion Region(bool bDistant) const {
         if (!bSplit) return {0, Count};
         return bDistant ? FRegion{Count / 2, Count} : FRegion{0, Count / 2};
-    }
-
-    const TCHAR *HostName() const {
-        switch (Hosts) {
-        case EHosts::Private: return TEXT("private");
-        case EHosts::Full: return TEXT("full");
-        default: return TEXT("mass");
-        }
     }
 
     int32 NextCount(int32 Stacks) const { return bLoseStack ? Stacks - 1 : 0; }
@@ -348,7 +318,6 @@ struct FPeer {
     FChainEvents ChainEvents;
     bool bCaster = false;
     bool bChecked = false;
-    bool bPrepared = false;
     uint64 FinalRevision = 0;
     bool bReported = false;
 
@@ -619,88 +588,18 @@ struct FImpactTotal {
     }
 };
 
-struct FNativePayments {
-    using FLife = UMythicAttributeSet_Life;
-    using FDefense = UMythicAttributeSet_Defense;
-
-    TStrongObjectPtr<UClass> Fixed;
-    TArray<TWeakObjectPtr<UMythicAbilitySystemComponent>> Accounts;
-
-    bool Initialize(UWorld &World, const FScenario &Setup, const UMythicCombatSettings &Settings) {
-        Fixed.Reset(Settings.FallDamageEffect.LoadSynchronous());
-        if (!Fixed.IsValid() || !Fixed->GetDefaultObject<UGameplayEffect>()->Executions.ContainsByPredicate([](const auto &Rule) {
-            return Rule.CalculationClass.Get() == UMythicFixedDamage::StaticClass();
-        })) return false;
-        FActorSpawnParameters Params;
-        // Once GAS is ready for replication, adding attributes registers them even if replication is later disabled.
-        Params.CustomPreSpawnInitialization = [](AActor *Spawned) {
-            CastChecked<AMythicAbilityNetworkReference>(Spawned)->ASC->SetIsReplicated(false);
-        };
-        Accounts.Reserve(Setup.Count + 1);
-        for (int32 I = 0; I <= Setup.Count; ++I) {
-            auto *Owner = World.SpawnActor<AMythicAbilityNetworkReference>(Params);
-            if (!Owner || Owner->GetIsReplicated()) return false;
-            Owner->Index = I;
-            auto *ASC = Owner->ASC.Get();
-            if (ASC->GetIsReplicated() || ASC->IsReadyForReplication()) return false;
-            ASC->bSuppressGameplayCues = true;
-            ASC->AddAttributeSetSubobject(NewObject<FLife>(Owner));
-            ASC->AddAttributeSetSubobject(NewObject<FDefense>(Owner));
-            // Binding the real identity here would overwrite that NPC's combat state in the live registry.
-            auto *Life = NewObject<UMythicLifeComponent>(Owner);
-            Life->SetIsReplicated(false);
-            Owner->AddInstanceComponent(Life);
-            Life->RegisterComponent();
-            Life->InitializeWithAbilitySystem(ASC);
-            if (!Life->IsInitialized()) return false;
-            ASC->SetNumericAttributeBase(FLife::GetMaxHealthAttribute(), Setup.StartingHealth);
-            UMythicAttributeSet_Life::SeedHealth(*ASC, Setup.StartingHealth);
-            ASC->SetNumericAttributeBase(FDefense::GetMaxShieldAttribute(), Setup.StartingShield);
-            UMythicAttributeSet_Defense::SeedShield(*ASC, Setup.StartingShield);
-            ASC->SetNumericAttributeBase(FDefense::GetArmorAttribute(), 0.f);
-            ASC->SetNumericAttributeBase(FDefense::GetIncomingDamageMultiplierAttribute(), 1.f);
-            if (ASC->GetIsReplicated() || ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth() != Setup.StartingHealth
-                || ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield() != Setup.StartingShield) return false;
-            Accounts.Add(ASC);
-        }
-        return true;
-    }
-
-    bool Pay(MythicPaymentStudy::FBalance &Balance, const FCastSource &Source, int32 Index, float Amount) const {
-        auto *Sender = Source.Subject == Caster ? Accounts.Last().Get() : Accounts[0].Get();
-        auto *Target = Accounts[Index].Get();
-        if (!Sender || !Target || Sender == Target || (Source.Subject != Caster && Source.Subject != Row(0))) return false;
-        auto Context = Sender->MakeEffectContext();
-        auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Context);
-        if (!Hit) return false;
-        Hit->DamageOrigin = GAS_HIT_SKILL;
-        FGameplayEffectSpec Spec(Fixed->GetDefaultObject<UGameplayEffect>(), Context, 1.f);
-        Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Amount);
-        if (!Sender->ApplyGameplayEffectSpecToTarget(Spec, Target).WasSuccessfullyApplied() || !Hit->ResolvedDamage.bAccepted) return false;
-        const float Life = Target->GetSet<UMythicAttributeSet_Life>()->GetHealth();
-        const float Guard = Target->GetSet<UMythicAttributeSet_Defense>()->GetShield();
-        if (!FMath::IsNearlyEqual(Hit->ResolvedDamage.HealthLost, Balance.GetHealth() - Life, UE_KINDA_SMALL_NUMBER)
-            || !FMath::IsNearlyEqual(Hit->ResolvedDamage.ShieldAbsorbed, Balance.GetShield() - Guard, UE_KINDA_SMALL_NUMBER)) return false;
-        Balance.Values[MythicPaymentStudy::FBalance::Shield] = {Guard, Guard};
-        Balance.Values[MythicPaymentStudy::FBalance::Health] = {Life, Life};
-        return true;
-    }
-};
-
 // The network trial owns isolated balances. Live combat and the death ledger remain authoritative for the actual NPC.
 struct FImpactBatch {
     using FBalance = MythicPaymentStudy::FBalance;
     MythicPaymentStudy::FImpactExecution Execution;
-    TUniquePtr<FNativePayments> Gas;
     TArray<FBalance> Balances;
-    TArray<FBalance> Compared;
     FString Directions;
     uint64 Incident = 0;
     const FMythicDamageOriginRules *Origin = nullptr;
     float Critical = 0.f;
     float Minimum = 0.f;
 
-    bool Initialize(UWorld &World, const FScenario &Setup, const UMythicItemizationDataRegistrySubsystem &Stats, FText &Error) {
+    bool Initialize(const FScenario &Setup, const UMythicItemizationDataRegistrySubsystem &Stats, FText &Error) {
         const auto &Settings = *GetDefault<UMythicCombatSettings>();
         Origin = Settings.DamageOrigins.Find(GAS_HIT_SKILL);
         Critical = Execution.Multiplier(Settings);
@@ -715,11 +614,7 @@ struct FImpactBatch {
         Start.Values[FBalance::Health] = {Setup.StartingHealth, Setup.StartingHealth};
         Balances.Init(Start, Setup.Count);
         Directions = FString::ChrN(Setup.Count, TEXT('-'));
-        if (Setup.Payments != EPayments::Gas && !Execution.Compile(Stats, Error)) return false;
-        if (Setup.Payments == EPayments::Mass) return true;
-        if (Setup.Payments == EPayments::Verify) Compared = Balances;
-        Gas = MakeUnique<FNativePayments>();
-        return Gas->Initialize(World, Setup, Settings);
+        return Execution.Compile(Stats, Error);
     }
 
     bool Apply(int32 Index, const FCastSource &Source, float Damage, FMythicImpactRules &Contact,
@@ -732,21 +627,7 @@ struct FImpactBatch {
         const auto Payment = Rules.Settle(Rules.Scale(Damage, 1.f, 1.f), 0.f, Minimum, Guard);
         if (!FMath::IsFinite(Damage) || Payment.Total <= 0.f || Life <= 0.f) return false;
         ++Incident;
-        const bool bCompare = !Compared.IsEmpty();
-        auto &Result = bCompare ? Compared[Index] : Balance;
-        const auto PayGas = [&] {
-            TRACE_CPUPROFILER_EVENT_SCOPE_CONDITIONAL(MassAbility_CheckGas, bCompare);
-            return Gas->Pay(Balance, Source, Index, Damage);
-        };
-        const auto PayMass = [&] {
-            TRACE_CPUPROFILER_EVENT_SCOPE_CONDITIONAL(MassAbility_CheckMass, bCompare);
-            return Execution.Pay(Result, Source.Subject, Row(Index), Incident, Origin->bShield, Payment.Total);
-        };
-        if (bCompare) {
-            // Alternate first use of the same hit data to share any cache advantage.
-            const bool bPaid = Incident % 2 ? PayGas() && PayMass() : PayMass() && PayGas();
-            if (!bPaid || Result.GetHealth() != Balance.GetHealth() || Result.GetShield() != Balance.GetShield()) return false;
-        } else if (!(Gas ? PayGas() : PayMass())) return false;
+        if (!Execution.Pay(Balance, Source.Subject, Row(Index), Incident, Origin->bShield, Payment.Total)) return false;
         if (!FMath::IsNearlyEqual(Balance.GetShield(), Guard - Payment.Shield, UE_KINDA_SMALL_NUMBER)
                 || !FMath::IsNearlyEqual(Balance.GetHealth(), FMath::Max(0.f, Life - Payment.Health()), UE_KINDA_SMALL_NUMBER)) return false;
         Contact.RecordPayment(Life, Balance.GetHealth(), Payment.Shield);
@@ -1049,9 +930,7 @@ struct FContactStudy {
         UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy contacts=%d player=%d protected=%d talent=%d rear=%d nearby=%d distant=%d"),
             Tested, bPlayer, bProtected, bTalent, Rear, Nearby, Distant);
         if (Impacts) {
-            const auto Paid = Impacts->Incident - PaidBefore;
-            UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy impact_payments=%llu gas_accounts=%d checked_payments=%llu"),
-                Paid, Impacts->Gas ? Impacts->Gas->Accounts.Num() : 0, Impacts->Compared.IsEmpty() ? 0ull : Paid);
+            UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy impact_payments=%llu"), Impacts->Incident - PaidBefore);
             UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy directions=%s"), *Impacts->Directions);
             UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy impacts=%d absorbed=%.9f injury=%.9f multiplier=%.9f"),
                 Tested, Absorbed, Injury, Impacts->Critical);
@@ -1078,199 +957,6 @@ struct FContactStudy {
             Lives.Report(*Peer.Link, true);
         }
     }
-};
-
-struct FNativeTarget {
-    TWeakObjectPtr<AMythicAbilityNetworkReference> Reference;
-    FActiveGameplayEffectHandle Effect;
-    float Base = 0.f;
-
-    UMythicAbilitySystemComponent *Resolve() const {
-        auto *Actor = Reference.Get();
-        return Actor ? Actor->ASC : nullptr;
-    }
-};
-
-struct FHostChange {
-    int32 Index;
-    int32 Before;
-    int32 After;
-    int64 At;
-    FMythicEntityId Credit;
-    bool bPremature;
-};
-
-struct FReferenceGroups {
-    TWeakObjectPtr<UReplicationSystem> System;
-    UE::Net::FNetObjectGroupHandle Groups[2];
-
-    bool Start(UWorld &World) {
-        auto *Replication = UE::Net::FReplicationSystemUtil::GetReplicationSystem(&World);
-        if (!Replication || !Replication->IsServer()) return false;
-        System = Replication;
-        for (int32 I = 0; I < int32(UE_ARRAY_COUNT(Groups)); ++I) {
-            Groups[I] = Replication->CreateGroup(FName(*FString::Printf(TEXT("AbilityTestCell_%d"), I)));
-            if (!Groups[I].IsValid() || !Replication->AddExclusionFilterGroup(Groups[I])) return false;
-        }
-        return true;
-    }
-
-    bool Add(AActor &Owner, int32 Index) const {
-        auto *Bridge = UE::Net::FReplicationSystemUtil::GetEngineReplicationBridge(Owner.GetWorld());
-        if (!Bridge) return false;
-        const auto Handle = Bridge->GetReplicatedRefHandle(&Owner);
-        if (!Handle.IsValid()) return false;
-        System->AddToGroup(Groups[Index], Handle);
-        return true;
-    }
-
-    bool Allow(const FPeer &Peer) const {
-        if (!System.IsValid() || Peer.Player->IsLocalController()) return true;
-        const auto *Connection = Peer.Player->GetNetConnection();
-        if (!Connection || !Connection->GetConnectionHandle().IsValid()) return false;
-        const uint32 Id = Connection->GetConnectionHandle().GetParentConnectionId();
-        // A returning connection can reuse a slot. Allow just its current cell before replication resumes.
-        for (int32 I = 0; I < int32(UE_ARRAY_COUNT(Groups)); ++I) {
-            System->SetGroupFilterStatus(Groups[I], Id,
-                I == Peer.Region.Index() ? UE::Net::ENetFilterStatus::Allow : UE::Net::ENetFilterStatus::Disallow);
-        }
-        return true;
-    }
-
-    void Release() {
-        if (!System.IsValid()) return;
-        for (auto Handle : Groups) if (System->IsValidGroup(Handle)) System->DestroyGroup(Handle);
-        System.Reset();
-    }
-};
-
-struct FNativeHosts {
-    FReferenceGroups Views;
-    TWeakObjectPtr<UAbilitySystemComponent> Player;
-    TArray<FNativeTarget> Targets;
-    TArray<FHostChange> Changes;
-    int32 Claimed = 0;
-    int32 Observed = 0;
-    int64 MaxDrift = 0;
-
-    bool Prepare(UMythicLivingWorldSubsystem &Living, const APlayerController &Driver, const FScenario &Setup,
-                 TConstArrayView<FRecord> Records) {
-        const auto *State = Driver.GetPlayerState<AMythicPlayerState>();
-        if (!State) return false;
-        Player = State->GetAbilitySystemComponent();
-        if (!Player.IsValid()) return false;
-        const bool bFull = Setup.Hosts == EHosts::Full;
-        if (bFull && Setup.bSplit && !Views.Start(*Living.GetWorld())) return false;
-        Targets.SetNum(Records.Num());
-        Changes.Reserve(Records.Num());
-        for (int32 I = 0; I < Records.Num(); ++I) {
-            auto &Slot = Targets[I];
-            auto *Owner = Living.GetWorld()->SpawnActor<AMythicAbilityNetworkReference>();
-            if (!Owner) return false;
-            Owner->Index = I;
-            // Only the bonus is public. Seed a nonzero private base to catch replication to observers.
-            Owner->ASC->SetNumericAttributeBase(Setup.Effect().Modifiers[0].Attribute, Setup.Magnitude);
-            if (bFull) {
-                Owner->SetReplicates(true);
-                if (Setup.bSplit && !Views.Add(*Owner, Setup.Region(false).Contains(I) ? 0 : 1)) return false;
-            }
-            Slot.Reference = Owner;
-            const auto *ASC = Slot.Resolve();
-            if (!ASC || ASC->GetOwner()->GetIsReplicated() != bFull) return false;
-            Slot.Base = ASC->GetNumericAttribute(Setup.Effect().Modifiers[0].Attribute);
-            if (Slot.Base != Setup.Magnitude) return false;
-            ++Claimed;
-        }
-        return true;
-    }
-
-    bool Apply(const FScenario &Setup, TArrayView<FRecord> Records, const FCastSource &Source, FGameplayEffectSpec &Spec) {
-        TRACE_CPUPROFILER_EVENT_SCOPE(MassAbility_GASApply);
-        auto *Origin = Source.Subject == Caster ? Player.Get() : Targets[0].Resolve();
-        if (!Origin) return false;
-        auto Context = Origin->MakeEffectContext();
-        auto *Credit = FMythicGameplayEffectContext::ExtractEffectContext(Context);
-        if (!Credit) return false;
-        Credit->StatusSource = Source.Id;
-        Spec.SetContext(Context);
-        const auto &Attribute = Setup.Effect().Modifiers[0].Attribute;
-        for (int32 I = 0; I < Records.Num(); ++I) {
-            auto &Slot = Targets[I];
-            auto &Record = Records[I];
-            if (Record.bUnavailable) continue;
-            auto *ASC = Slot.Resolve();
-            if (!ASC) return false;
-            if (Setup.Seed) Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Setup.Amount(I));
-            const auto Handle = Origin->ApplyGameplayEffectSpecToTarget(Spec, ASC);
-            const auto *ActiveEffect = ASC->GetActiveGameplayEffect(Handle);
-            if (!ActiveEffect || (Record.Stacks && Slot.Effect != Handle)) return false;
-            const auto &AppliedSpec = ActiveEffect->Spec;
-            const auto *Actual = FMythicGameplayEffectContext::ExtractEffectContext(AppliedSpec.GetEffectContext());
-            if (!Actual || Actual->StatusSource != Source.Id || AppliedSpec.GetStackCount() != FMath::Min(Record.Stacks + 1, Setup.Limit)) return false;
-            Slot.Effect = Handle;
-            Record.Credit = Actual->StatusSource;
-            Record.Stacks = AppliedSpec.GetStackCount();
-            Record.Bonus = AppliedSpec.GetModifierMagnitude(0);
-            const float Current = ASC->GetNumericAttribute(Attribute);
-            if (!FMath::IsNearlyEqual(Current, Slot.Base + Record.Bonus)) {
-                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy wrong GAS value target=%d base=%.6f bonus=%.6f current=%.6f"), I, Slot.Base, Record.Bonus, Current);
-                return false;
-            }
-        }
-        return true;
-    }
-
-    void RecordChange(const UAbilitySystemComponent &ASC, int32 Index, int32 Before, int32 After,
-                      const FActiveGameplayEffect &Effect, bool bPremature = false) {
-        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Effect.Spec.GetEffectContext());
-        const auto &Slot = Targets[Index];
-        const auto *Reference = Slot.Reference.Get();
-        const auto *World = ASC.GetWorld();
-        if (!World || !Context || Slot.Effect != Effect.Handle || !Reference || Reference->ASC.Get() != &ASC) {
-            UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy changed source or recipient at row=%d"), Index);
-            return;
-        }
-        Changes.Add({Index, Before, After, FTimespan::FromSeconds(World->GetTimeSeconds()).GetTicks(),
-                     Context->StatusSource, bPremature});
-    }
-
-    bool Observe(TConstArrayView<FRecord> Records) {
-        for (int32 I = 0; I < Targets.Num(); ++I) {
-            if (Records[I].bUnavailable) continue;
-            const auto &Slot = Targets[I];
-            auto *ASC = Slot.Resolve();
-            auto *Events = ASC ? ASC->GetActiveEffectEventSet(Slot.Effect) : nullptr;
-            if (!Events) return false;
-            Events->OnStackChanged.AddLambda([this, I, ASC](FActiveGameplayEffectHandle Handle, int32 Current, int32 Previous) {
-                const auto *Effect = ASC->GetActiveGameplayEffect(Handle);
-                if (Effect) RecordChange(*ASC, I, Previous, Current, *Effect);
-                else UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy missing active effect at stack change"));
-            });
-            Events->OnEffectRemoved.AddLambda([this, I, ASC](const FGameplayEffectRemovalInfo &Info) {
-                if (Info.ActiveEffect && !Info.bPredictionRejected) {
-                    RecordChange(*ASC, I, Info.StackCount, 0, *Info.ActiveEffect, Info.bPrematureRemoval);
-                } else UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy missing confirmed effect at row %d"), I);
-            });
-        }
-        return true;
-    }
-
-    bool Read(const FScenario &Setup, const FHostChange &Change, int64 Deadline, FRecord &Record) {
-        const auto &Slot = Targets[Change.Index];
-        auto *ASC = Slot.Resolve();
-        if (!ASC || Change.Credit != Record.Credit || Change.Before != Record.Stacks
-            || Setup.NextCount(Record.Stacks) != Change.After) return false;
-        const auto *Effect = ASC->GetActiveGameplayEffect(Slot.Effect);
-        if ((Effect ? Effect->Spec.GetStackCount() : 0) != Change.After) return false;
-        Record.Bonus = Effect ? Effect->Spec.GetModifierMagnitude(0) : 0.f;
-        const float Current = ASC->GetNumericAttribute(Setup.Effect().Modifiers[0].Attribute);
-        if (!FMath::IsNearlyEqual(Current, Slot.Base + Record.Bonus)) return false;
-        ++Observed;
-        MaxDrift = FMath::Max(MaxDrift, FMath::Abs(Change.At - Deadline));
-        return true;
-    }
-
-    void Release() { Views.Release(); }
 };
 
 struct FRun {
@@ -1303,7 +989,6 @@ struct FRun {
     FCasts Casts;
     FContactStudy Contacts;
     MythicEffectStudy::FSustainedTrial Effects;
-    FNativeHosts Native;
     MythicGrantStudy::FIslandChain Chain;
     TArray<FChainResult> ChainResults;
     bool bChainFinished = false;
@@ -1391,38 +1076,30 @@ struct FRun {
         }
         const auto Memory = FResidentMemory::Read();
         const double Begin = FPlatformTime::Seconds();
-        bool bReady;
-        if (Setup.Hosts == EHosts::Mass) {
-            FText Error;
-            bReady = Stats && Effects.Initialize(Error, *Stats, Setup.Trial(), Setup.Count, Setup.Count, [](int32) { return 0.f; });
-            if (bReady && Setup.bImpacts) {
-                Contacts.Impacts = MakeUnique<FImpactBatch>();
-                bReady = Contacts.Impacts->Initialize(*World.Get(), Setup, *Stats, Error);
-                if (bReady && Setup.bFollowUps) {
-                    Contacts.FollowUps = MakeUnique<FFollowUps>();
-                    Contacts.FollowUps->Batch.Reserve(Recipients.Num(), Recipients.Num(), 1);
-                    Contacts.FollowUps->Results.Reserve(1);
-                }
+        FText Error;
+        bool bReady = Stats && Effects.Initialize(Error, *Stats, Setup.Trial(), Setup.Count, Setup.Count, [](int32) { return 0.f; });
+        if (bReady && Setup.bImpacts) {
+            Contacts.Impacts = MakeUnique<FImpactBatch>();
+            bReady = Contacts.Impacts->Initialize(Setup, *Stats, Error);
+            if (bReady && Setup.bFollowUps) {
+                Contacts.FollowUps = MakeUnique<FFollowUps>();
+                Contacts.FollowUps->Batch.Reserve(Recipients.Num(), Recipients.Num(), 1);
+                Contacts.FollowUps->Results.Reserve(1);
             }
-            if (bReady && Setup.bChain) {
-                MythicEffectStudy::FMassSubjects Roster;
-                Roster.Manager = &World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
-                const int32 Count = Setup.Region(false).Num();
-                Roster.Subjects.Reserve(Count);
-                for (int32 I = 0; I < Count; ++I) Roster.Subjects.Add({Recipients[I].Entity, Recipients[I].Id});
-                ChainResults.SetNum(Count);
-                bReady = Chain.Prepare(*World.Get(), MoveTemp(Roster), Error);
-            }
-            if (!bReady) UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy cannot bind Mass effects. %s"), *Error.ToString());
-        } else {
-            bReady = Native.Prepare(*Living, Driver, Setup, Recipients);
+        }
+        if (bReady && Setup.bChain) {
+            MythicEffectStudy::FMassSubjects Roster;
+            Roster.Manager = &World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+            const int32 Count = Setup.Region(false).Num();
+            Roster.Subjects.Reserve(Count);
+            for (int32 I = 0; I < Count; ++I) Roster.Subjects.Add({Recipients[I].Entity, Recipients[I].Id});
+            ChainResults.SetNum(Count);
+            bReady = Chain.Prepare(*World.Get(), MoveTemp(Roster), Error);
         }
         const double Ms = (FPlatformTime::Seconds() - Begin) * 1000.;
-        const int32 Missing = Setup.Hosts == EHosts::Mass ? 0 : Setup.Count - Native.Claimed;
-        UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy hosts=%s claimed=%d missing=%d startup_ms=%.4f %s"),
-            Setup.HostName(), Native.Claimed, Missing, Ms, *FResidentMemory::Read().Delta(Memory));
+        UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy startup_ms=%.4f %s"), Ms, *FResidentMemory::Read().Delta(Memory));
         if (!bReady) {
-            UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy unavailable before payment"));
+            UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy cannot bind Mass effects. %s"), *Error.ToString());
             return false;
         }
         auto *Signals = World->GetSubsystem<UMassSignalSubsystem>();
@@ -1454,10 +1131,6 @@ struct FRun {
     }
 
     void Begin(FPeer &Peer) const {
-        if (!Native.Views.Allow(Peer)) {
-            UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy failed to allow replication"));
-            return;
-        }
         Peer.Traffic.Begin(*Peer.Link);
         auto &Server = Peer.Stream();
         if (Setup.bSplit) {
@@ -1498,7 +1171,6 @@ struct FRun {
                     Server.Publish({Subject, ImpactShield}, FPlatformMath::AsUInt(Balance.GetShield()), EAudience::Public);
                 }
             }
-            if (Setup.Hosts == EHosts::Full) continue;
             Server.Publish({Subject, Power}, FPlatformMath::AsUInt(Record.Bonus), EAudience::Public);
             Server.Publish({Subject, Layers}, Record.Stacks, EAudience::Public);
         }
@@ -1530,11 +1202,6 @@ struct FRun {
     }
 
     bool CancelEffect(int32 Index, const FRecord &Record) {
-        if (Setup.Hosts != EHosts::Mass) {
-            const auto &Slot = Native.Targets[Index];
-            auto *ASC = Slot.Resolve();
-            return ASC && ASC->RemoveActiveGameplayEffect(Slot.Effect);
-        }
         FEffectDelivery Removal;
         auto &Value = Effects.Rows[Index];
         if (!Effects.Runtime.Remove(Value.Handle) || !Effects.Runtime.Poll(Effects.Runtime.GetTime(), Removal)) return false;
@@ -1590,7 +1257,7 @@ struct FRun {
 
     bool Activate(FCastSource &Source, int32 Cost, int64 Received) {
         TRACE_CPUPROFILER_EVENT_SCOPE(MassAbility_Cast);
-        if ((Setup.Hosts == EHosts::Mass && Effects.Runtime.GetTime().GetTicks() != Received)
+        if (Effects.Runtime.GetTime().GetTicks() != Received
             || Casts.Loadout->Actions.GetTime().GetTicks() != Received) return false;
         const FActionRequest Input{Source.Subject, Caster, Source.Sets.Command, ++Source.Attempts};
         int32 Forecast = Source.Points;
@@ -1606,17 +1273,10 @@ struct FRun {
                 Origin = Contacts.Rows[ById.FindChecked(Source.Id)].Body.GetLocation();
             }
         }
-        TOptional<FGameplayEffectSpec> Spec;
-        if (Setup.Hosts != EHosts::Mass) {
-            Spec.Emplace(Setup.Trial().MakeSpec({}));
-            float Duration;
-            if (!Spec->AttemptCalculateDurationFromDef(Duration) || Duration != Setup.Duration) return false;
-        }
         if (!Casts.Pay(Input, Source.Sets, Source.Points, Cost, false) || Forecast != Source.Points) return false;
         ++Source.Casts;
         if (Setup.bContacts && !Contacts.Strike(Setup, Casts, Source, Origin, Recipients)) return false;
-        const bool bApplied = Spec ? Native.Apply(Setup, Recipients, Source, *Spec) : ApplyRows(Source);
-        if (!bApplied) {
+        if (!ApplyRows(Source)) {
             UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy incomplete application after payment"));
             return false;
         }
@@ -1639,14 +1299,6 @@ struct FRun {
         const FSubject Self = Peer.bCaster ? Caster : Viewer;
         if (!Peer.Current() || Input.Instigator != Self || Input.Target != Caster) return false;
         auto &Server = Peer.Stream();
-        if (Input.Action == Prepared && Stage == Priming && !Peer.bPrepared) {
-            Peer.bPrepared = true;
-            if (!Peers.ContainsByPredicate([](const auto &Test) { return !Test->bPrepared; })) {
-                Stage = Ready;
-                PublishAll();
-            }
-            return true;
-        }
         if (Input.Action == Check && Stage == Expired && !Peer.bChecked) {
             if (Setup.bContacts) Contacts.Report(Peer);
             if (Setup.bChain) {
@@ -1699,10 +1351,6 @@ struct FRun {
                     return false;
                 }
             }
-            if (Setup.Hosts != EHosts::Mass && !Native.Observe(Recipients)) {
-                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy failed to observe native stack changes"));
-                return false;
-            }
             ActiveStacks = Setup.Limit;
             Stage = Active;
         }
@@ -1735,33 +1383,6 @@ struct FRun {
         for (const auto &Peer : Peers) {
             if (Peer->Current() && Peer->Region.Contains(Index)) Peer->Stream().Emit(Cue, EAudience::Public);
         }
-    }
-
-    int32 ReadChanges() {
-        if (Native.Changes.IsEmpty()) return 0;
-        TRACE_CPUPROFILER_EVENT_SCOPE(MassAbility_GASRead);
-        // GAS timer callbacks can arrive in heap order. Match equal deadlines by original application order.
-        Native.Changes.Sort([](const FHostChange &A, const FHostChange &B) {
-            if (A.After != B.After) return A.After > B.After;
-            return A.Index < B.Index;
-        });
-        for (const auto &Change : Native.Changes) {
-            auto &Record = Recipients[Change.Index];
-            const int64 Deadline = Setup.Deadline(LastCast, Change.After);
-            if (Change.bPremature && Stage == Active && Record.Stacks && Change.Before == Record.Stacks
-                && Change.Credit == Npc.Id && Registry->IsPermaDead(Record.Id)) {
-                ReportChange(Change.Index, 0, Change.At, true);
-                continue;
-            }
-            if (Change.bPremature || Stage != Active || Record.Credit != Npc.Id || !Native.Read(Setup, Change, Deadline, Record)) {
-                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy invalid native expiry row=%d stacks=%d"), Change.Index, Change.After);
-                return 0;
-            }
-            ReportChange(Change.Index, Change.After, Deadline);
-        }
-        const int32 Count = Native.Changes.Num();
-        Native.Changes.Reset();
-        return Count;
     }
 
     int32 PollChanges(FTimespan Time) {
@@ -1841,13 +1462,11 @@ struct FRun {
                 UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy failed to remove the effect on death at row=%d"), Index);
                 continue;
             }
-            if (Setup.Hosts == EHosts::Mass) {
-                ReportChange(Index, 0, Through, true);
-                ++Changed;
-            }
+            ReportChange(Index, 0, Through, true);
+            ++Changed;
         }
         DeathRows.Reset();
-        return Changed + ReadChanges();
+        return Changed;
     }
 
     void AdvanceChain(int64 Through) {
@@ -1926,12 +1545,7 @@ struct FRun {
 
     void AdvanceEffects(int64 Through) {
         const FTimespan Time(Through);
-        FActionEvent Late;
-        if (Setup.Hosts != EHosts::Mass && Casts.Loadout->Actions.Poll(Time, Late)) {
-            UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy unexpected delayed action"));
-            return;
-        }
-        int32 Changed = Setup.Hosts == EHosts::Mass ? PollChanges(Time) : ReadChanges();
+        int32 Changed = PollChanges(Time);
         if (Stage == Active) Changed += ReadDeaths(Through);
         if (!Changed) return;
         if (Setup.bSourceDeath && SentStacks == Setup.Limit && ActiveStacks != SentStacks && !bSourceRemoved) {
@@ -1941,7 +1555,6 @@ struct FRun {
                 UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy could not record source death"));
                 return;
             }
-            Changed += ReadChanges();
             Changed += ReadDeaths(Through);
             if (!bSourceRemoved) {
                 UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy source removal missed its death frame"));
@@ -1960,10 +1573,6 @@ struct FRun {
         if (Stage == Expired) {
             if (Setup.bSourceDeath && !bSourceRemoved) {
                 UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy missed source death"));
-            }
-            if (Setup.Hosts != EHosts::Mass) {
-                UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy native_changes=%d max_timer_drift_ms=%.4f"),
-                    Native.Observed, FTimespan(Native.MaxDrift).GetTotalMilliseconds());
             }
             UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy bubble_samples=%lld handled=%lld tracked=%lld"),
                 BubbleSamples, Visited, Retained);
@@ -2030,7 +1639,7 @@ struct FRun {
         NextSearch = Time + Setup.Duration;
         for (const auto &Peer : Peers) {
             if (Peer->bCaster && Select(*Peer->Player)) {
-                Stage = Setup.Hosts == EHosts::Full ? Priming : Ready;
+                Stage = Ready;
                 for (const auto &Other : Peers) Begin(*Other);
                 return;
             }
@@ -2038,85 +1647,8 @@ struct FRun {
     }
 };
 
-struct FReferenceView {
-    TArray<TWeakObjectPtr<AMythicAbilityNetworkReference>> Owners;
-    int32 Pending = INDEX_NONE;
-    int32 Next = 0;
-    int32 Observed = INDEX_NONE;
-
-    bool Ready(UWorld &World, FRegion Region) {
-        if (Owners.Num() == Region.End) return true;
-        Observed = INDEX_NONE;
-        Owners.SetNum(Region.End);
-        int32 Found = 0;
-        for (TActorIterator<AMythicAbilityNetworkReference> It(&World); It; ++It) {
-            if (!Region.Contains(It->Index)) {
-                if (!World.IsNetMode(NM_Client)) continue;
-                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy replicated a hidden reference owner at row=%d"), It->Index);
-                return false;
-            }
-            if (Owners[It->Index].IsValid()) {
-                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy duplicate reference row=%d"), It->Index);
-                return false;
-            }
-            Owners[It->Index] = *It;
-            ++Found;
-        }
-        if (Found == Region.Num()) return true;
-        Owners.Reset();
-        return false;
-    }
-
-    bool Received(const FScenario &Setup, FRegion Region, TConstArrayView<int32> Remaining) {
-        Next = FMath::Max(Region.First, Next);
-        for (; Next < Owners.Num(); ++Next) {
-            const auto *Actor = Owners[Next].Get();
-            if (!Actor || Actor->Index != Next) {
-                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy reference lost at row=%d"), Next);
-                return false;
-            }
-            const bool bRemote = !Actor->HasAuthority();
-            if (bRemote && Actor->ASC->GetNumericAttributeBase(Setup.Effect().Modifiers[0].Attribute) != 0.f) {
-                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy exposed private Power base at row=%d"), Next);
-                return false;
-            }
-            const FGameplayEffectSpec *Spec = nullptr;
-            for (const auto &Effect : &Actor->ASC->GetActiveGameplayEffects()) {
-                if (Spec || Effect.Spec.Def != &Setup.Effect()) {
-                    UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy unexpected replicated effect at row=%d"), Next);
-                    return false;
-                }
-                Spec = &Effect.Spec;
-            }
-            const int32 Expected = Remaining.IsEmpty() ? 0 : Remaining[Next];
-            Observed = Spec ? Spec->GetStackCount() : 0;
-            if (Observed != Expected) return false;
-            if (!Spec) continue;
-            if (Spec->GetModifierMagnitude(0) != Setup.Amount(Next) * Expected) {
-                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy wrong replicated amount at row=%d"), Next);
-                return false;
-            }
-            const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec->GetEffectContext());
-            if (bRemote && Region.First && Context &&
-                (Cast<AMythicAbilityNetworkReference>(Context->GetInstigator()) ||
-                 Cast<AMythicAbilityNetworkReference>(Context->GetEffectCauser()))) {
-                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy exposed the distant caster at row=%d"), Next);
-                return false;
-            }
-            if (bRemote && Context && Context->StatusSource.IsValid()) {
-                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy exposed private source at row=%d"), Next);
-                return false;
-            }
-        }
-        Next = 0;
-        return true;
-    }
-};
-
 struct FObserver {
-    FReferenceView References;
     FRegion Region;
-    bool bPreparing = false;
     FCasts Forecasts;
     FBindings PreviewSets;
     TWeakObjectPtr<UMassAbilityLink> Link;
@@ -2329,19 +1861,6 @@ struct FObserver {
         return Link->Submit({Self, Caster, Check});
     }
 
-    void PollReference(UWorld &World, const FScenario &Setup) {
-        if (!bPreparing && References.Pending == INDEX_NONE) return;
-        if (!References.Ready(World, Region)) return;
-        if (bPreparing) {
-            bPreparing = false;
-            const auto Self = Link->Replica().Confirmed().Access(Caster) == EAccess::Controlled ? Caster : Viewer;
-            if (!Link->Submit({Self, Caster, Prepared})) UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy reference handshake failed"));
-        } else if (References.Received(Setup, Region, Remaining)) {
-            References.Pending = INDEX_NONE;
-            if (!FinishSample()) UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy reference completion failed"));
-        }
-    }
-
     bool Inspect(const FUpdate &Frame, const FScenario &Setup) {
         const auto &State = Link->Replica();
         const auto &Data = State.Confirmed();
@@ -2349,13 +1868,6 @@ struct FObserver {
         const bool bCaster = Data.Access(Caster) == EAccess::Controlled;
         const auto Self = bCaster ? Caster : Viewer;
         if (!bCaster && (Data.Read(Budget) || Data.Read(StaminaAccount))) return false;
-        auto *World = Link->GetWorld();
-        if (Frame.bSnapshot && World->IsNetMode(NM_Client)) {
-            if (Setup.Hosts != EHosts::Full && TActorIterator<AMythicAbilityNetworkReference>{World}) {
-                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy replicated a private host"));
-                return false;
-            }
-        }
         if (!Stage) return true;
         const int64 Cell = Data.Read(CellIndex).Get(Setup.bSplit ? -1 : 0);
         if (Cell < 0 || Cell > int64(Setup.bSplit) || (bCaster && Cell)) return false;
@@ -2370,10 +1882,6 @@ struct FObserver {
             for (int32 I = Hidden.First; I < Hidden.End; ++I) {
                 if (Data.Access(Row(I)) != EAccess::Hidden) return false;
             }
-        }
-        if (Stage == Priming) {
-            bPreparing = References.Owners.IsEmpty();
-            return Setup.Hosts == EHosts::Full && !bStarted;
         }
         if (Stage == Ready && !bStarted) {
             bStarted = true;
@@ -2454,10 +1962,6 @@ struct FObserver {
             for (int32 I = Region.First; I < Region.End; ++I) {
                 const int32 LayersExpected = bStarted ? Remaining[I] : 0;
                 if (LayersExpected && LayersExpected != ActiveStacks) return false;
-                if (Setup.Hosts == EHosts::Full) {
-                    if (Data.Read({Row(I), Power}) || Data.Read({Row(I), Layers})) return false;
-                    continue;
-                }
                 if (Presented[I] != LayersExpected) return false;
                 const uint32 PowerExpected = FPlatformMath::AsUInt(Setup.Amount(I) * LayersExpected);
                 if (Data.Read({Row(I), Power}) != PowerExpected || Data.Read({Row(I), Layers}) != LayersExpected) return false;
@@ -2475,15 +1979,7 @@ struct FObserver {
                     SeenStacks = 0;
                 }
             }
-            if (Setup.Hosts != EHosts::Full) return FinishSample(Setup.bChain && !bChainVerified);
-            if (References.Pending != INDEX_NONE && References.Pending != ActiveStacks) {
-                UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy missed replicated layer=%d row=%d observed=%d"),
-                    References.Pending, References.Next, References.Observed);
-                return false;
-            }
-            References.Next = 0;
-            References.Pending = ActiveStacks;
-            return true;
+            return FinishSample(Setup.bChain && !bChainVerified);
         }
         const auto Replacement = Row(Region.First, 2);
         if (Data.Access(Row(Region.First)) != EAccess::Hidden || Data.Read({Replacement, Power})
@@ -2498,11 +1994,6 @@ struct FObserver {
         }
         const int32 ExpectedSnapshots = bJoinedActive && Setup.ArrivalWindowMs ? 3 : 2;
         if (Stage != Complete || bFinished || State.NumPending() || Link->Received().Snapshots != ExpectedSnapshots) return false;
-        if (Setup.bSplit && Setup.Hosts == EHosts::Full && World->IsNetMode(NM_Client)) {
-            for (TActorIterator<AMythicAbilityNetworkReference> It(World); It; ++It) {
-                if (!Region.Contains(It->Index)) return false;
-            }
-        }
         if (bContactsVerified != Setup.bContacts) return false;
         if (LoopStarts != LoopEnds || Presented.ContainsByPredicate([](int32 Value) { return Value != 0; })) return false;
         UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy started_loops=%d stopped_loops=%d"), LoopStarts, LoopEnds);
@@ -2590,10 +2081,7 @@ struct FSession {
     void Tick(UWorld *World) {
         if (!World || World->WorldType != EWorldType::Game || !World->HasBegunPlay()
             || World->IsNetMode(NM_Standalone) || !World->GetMapName().Contains(TEXT("IslandMap_WP"))) return;
-        if (Observer.Link.IsValid()) {
-            Observer.Traffic.SampleParts(false, *Observer.Link);
-            Observer.PollReference(*World, Trial.Setup);
-        }
+        if (Observer.Link.IsValid()) Observer.Traffic.SampleParts(false, *Observer.Link);
         if (World->IsNetMode(NM_Client) && Observer.Link.IsValid()) return;
         if (Trial.Setup.bRelay && !Relay.IsValid()) {
             Relay = UMassAbilityRelay::FindOrCreate(*World);
@@ -2629,9 +2117,6 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
         UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy invalid parameters or missing Power effect"));
         return;
     }
-    FWorldDelegates::OnWorldCleanup.AddLambda([Session](UWorld *World, bool, bool) {
-        if (Session->Trial.World.Get() == World) Session->Trial.Native.Release();
-    });
     FWorldDelegates::OnWorldPostActorTick.AddLambda([Session](UWorld *World, ELevelTick, float) {
         Session->Tick(World);
     });

@@ -6,7 +6,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicStatSummary.h"
 #include "Itemization/Inventory/Fragments/Actionable/WeaponSecondaryAttackFragment.h"
@@ -50,7 +50,7 @@ void CheckWeaponSummary(FAutomationTestBase &Test, UGameInstance &Game) {
     using Offense = UMythicAttributeSet_Offense;
     auto *Player = CreateWearer(Test, Game.GetWorld());
     if (!Player) return;
-    auto *ASC = Player->GetMythicAbilitySystemComponent();
+    auto *ASC = Player->GetCombatComponent();
     auto *Inventory = Player->GetEquipmentInventory();
     auto *Factory = Game.GetSubsystem<UMythicItemFactorySubsystem>();
     FMythicCreateItemRequest Request;
@@ -70,9 +70,6 @@ void CheckWeaponSummary(FAutomationTestBase &Test, UGameInstance &Game) {
     const int32 Hand = FindSlot(*Inventory, *Axe, EMythicInventorySlotDomain::Equipment);
     if (!Test.TestTrue(TEXT("Equip both attacks on one item"), Primary && Axe->GetFragment<UWeaponSecondaryAttackFragment>()
         && Hand != INDEX_NONE && Inventory->TryTransferToSlot(Axe, Hand))) return;
-    for (const auto &Spec : ASC->GetActivatableAbilities()) {
-        Test.TestNull(TEXT("An axe grants neither a primary nor a heavy GAS ability"), Cast<UAttackFragment>(Spec.SourceObject.Get()));
-    }
 
     const auto *Summary = GetDefault<UMythicBasicAttackDamageSummaryCalculation>();
     FGameplayTagContainer Tags;

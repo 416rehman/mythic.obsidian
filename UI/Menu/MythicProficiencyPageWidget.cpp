@@ -4,7 +4,7 @@
 
 #include <initializer_list>
 
-#include "AbilitySystemBlueprintLibrary.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Blueprint/WidgetTree.h"
 #include "Mythic.h"
 #include "Components/HorizontalBox.h"
@@ -114,7 +114,7 @@ void UMythicProficiencyPageWidget::Bind() {
     if (!PC) {
         return;
     }
-    auto *Stats = UMythicStatComponent::Find(UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PC->PlayerState));
+    auto *Stats = UMythicStatComponent::Find(UMythicCombatComponent::Find(PC->PlayerState));
     if (!Stats) {
         return;
     }
@@ -127,7 +127,7 @@ void UMythicProficiencyPageWidget::Unbind() {
         return;
     }
     if (const APlayerController *PC = GetOwningPlayer()) {
-        if (auto *Stats = UMythicStatComponent::Find(UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PC->PlayerState))) {
+        if (auto *Stats = UMythicStatComponent::Find(UMythicCombatComponent::Find(PC->PlayerState))) {
             Stats->OnStatChanged.RemoveAll(this);
         }
     }

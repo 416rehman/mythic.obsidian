@@ -14,7 +14,7 @@
 #include "GameFramework/Pawn.h"
 #include "TimerManager.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Kismet/GameplayStatics.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"

@@ -6,7 +6,7 @@
 #include "MythicStatCounterTypes.h"
 #include "MythicStatLedgerComponent.generated.h"
 
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 class UMythicInventoryComponent;
 struct FGameplayEventData;
 
@@ -80,7 +80,7 @@ protected:
 private:
     int64 ApplyAndMarkDirty(FMythicStatCounterArray &Array, const FGameplayTag &Tag, int64 Delta);
 
-    UAbilitySystemComponent *ResolveASC() const;
+    UMythicCombatComponent *ResolveASC() const;
 
     TConstArrayView<UMythicInventoryComponent *> GetOwnerInventories() const;
     int32 ComputeTotalCurrency() const;

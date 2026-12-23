@@ -1657,6 +1657,10 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
         const FMythicWeaponStrike Strike{*Attack, To, Key, Hit, Target.Key.Id, Target.Transform, Defender.Shield.Value,
             Target.Control(GAS_DEBUFF_TERRIFIED, true, GetDefault<UMythicCombatSettings>()->TerrifiedDamageBonus)};
         if (!UMythicDamageApplication::ResolveMassStrike(World, Strike, Impact)) return false;
+        if (Attack->bOneShot && Impact.Payment.Total > 0.f) {
+            Impact.Payment = {Defender.Shield.Value + Defender.Health.Value, Defender.Shield.Value};
+            Impact.Attempted = FMath::Max(Impact.Attempted, Impact.Payment.Total);
+        }
     } else {
         Impact.Attempted = Pulse->Group.Damage;
         Impact.Payment = Pulse->Payment;

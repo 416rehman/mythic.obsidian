@@ -2,7 +2,6 @@
 
 #include "UI/ViewModels/MythicStatDisplay.h"
 
-#include "Abilities/GameplayAbility.h"
 #include "Engine/AssetManager.h"
 #include "GameplayEffect.h"
 #include "GameplayModMagnitudeCalculation.h"
@@ -142,12 +141,6 @@ FString BreakdownMagnitude(const EGameplayModOp::Type Op, const float Magnitude)
 }
 
 const TCHAR* BreakdownTermState(const FMythicAttributeTerm& Term) {
-    if (Term.bInhibited) {
-        return TEXT("off: inhibited");
-    }
-    if (!Term.bQualified) {
-        return TEXT("off: tag requirements");
-    }
     if (Term.bOverrideWinner) {
         return TEXT("wins");
     }
@@ -171,17 +164,12 @@ bool IsSameBreakdownGroup(const FMythicAttributeTerm& A, const FMythicAttributeT
     return A.Definition == B.Definition
         && A.ModifierIndex == B.ModifierIndex
         && A.Op == B.Op
-        && A.Channel == B.Channel
-        && A.Context.GetAbility() == B.Context.GetAbility()
         && A.Context.GetSourceObject() == B.Context.GetSourceObject()
         && A.PerStackMagnitude == B.PerStackMagnitude
         && A.StackCount == B.StackCount
         && A.Magnitude == B.Magnitude
         && A.bCounts == B.bCounts
-        && A.bQualified == B.bQualified
-        && A.bInhibited == B.bInhibited
         && A.bOverrideWinner == B.bOverrideWinner
-        && A.bPredicted == B.bPredicted
         && (A.TimeRemaining < 0.0f) == (B.TimeRemaining < 0.0f);
 }
 
@@ -210,9 +198,6 @@ FString BreakdownGroupLine(const TCHAR* Label, const FMythicAttributeTerm& Term,
     Line += TEXT(" | ") + MythicStatDisplay::DescribeTimeRemaining(Group.MinTimeRemaining, Group.MaxTimeRemaining);
     if (const TCHAR* State = BreakdownTermState(Term)) {
         Line += FString::Printf(TEXT(" [%s]"), State);
-    }
-    if (Term.bPredicted) {
-        Line += TEXT(" [predicted]");
     }
     return Line;
 }
@@ -381,7 +366,6 @@ FString DescribeEffectName(const UGameplayEffect* Definition) {
 }
 
 FString DescribeEffectSource(const FGameplayEffectContextHandle& Context) {
-    const UGameplayAbility* Ability = Context.GetAbility();
     const UObject* Source = Context.GetSourceObject();
     const UItemFragment* Fragment = Cast<UItemFragment>(Source);
     const UMythicItemInstance* Item = Fragment ? Fragment->GetOwningItemInstance() : Cast<UMythicItemInstance>(Source);
@@ -390,15 +374,7 @@ FString DescribeEffectSource(const FGameplayEffectContextHandle& Context) {
         const FString Name = Talent->Name.IsEmpty() ? BreakdownObjectName(Talent) : Talent->Name.ToString();
         return FString::Printf(TEXT("talent %s"), *Name);
     }
-    if (Item) {
-        return Ability ? FString::Printf(TEXT("%s on %s"), *BreakdownObjectName(Ability), *BreakdownItemName(Item))
-                       : BreakdownItemName(Item);
-    }
-    if (Ability) {
-        return Source ? FString::Printf(TEXT("%s from %s"), *BreakdownObjectName(Ability), *BreakdownObjectName(Source))
-                      : BreakdownObjectName(Ability);
-    }
-    return BreakdownObjectName(Source);
+    return Item ? BreakdownItemName(Item) : BreakdownObjectName(Source);
 }
 
 FString DescribeModifierFactor(const UGameplayEffect* Definition, const int32 ModifierIndex) {
@@ -479,22 +455,10 @@ void AppendBreakdownLines(const FMythicAttributeBreakdown& Breakdown, const floa
 
     TArray<FMythicAttributeTermGroup> Groups;
     GroupAttributeTerms(Breakdown.Terms, Groups);
-    TArray<uint8> Channels;
-    for (const FMythicAttributeTerm& Term : Breakdown.Terms) {
-        Channels.AddUnique(Term.Channel);
-    }
-    Channels.Sort();
-    for (const uint8 Channel : Channels) {
-        if (Channels.Num() > 1) {
-            OutLines.Add(FString::Printf(TEXT("  channel %d"), Channel));
-        }
-        for (const FBreakdownOpLabel& Row : BreakdownEngineOrder) {
-            for (const FMythicAttributeTermGroup& Group : Groups) {
-                const FMythicAttributeTerm& Term = Breakdown.Terms[Group.First];
-                if (Term.Channel == Channel && Term.Op == Row.Op) {
-                    OutLines.Add(BreakdownGroupLine(Row.Label, Term, Group));
-                }
-            }
+    for (const FBreakdownOpLabel& Row : BreakdownEngineOrder) {
+        for (const FMythicAttributeTermGroup& Group : Groups) {
+            const FMythicAttributeTerm& Term = Breakdown.Terms[Group.First];
+            if (Term.Op == Row.Op) OutLines.Add(BreakdownGroupLine(Row.Label, Term, Group));
         }
     }
 

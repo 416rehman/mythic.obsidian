@@ -8,9 +8,7 @@
 #include "Mythic/GAS/MythicTags_GAS.h"
 #include "Mythic/AI/MythicTags_AI.h"
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemInterface.h"
-#include "AbilitySystemGlobals.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Abilities/GameplayAbilityTypes.h"
 
 #include "Mythic/Itemization/InventoryProviderInterface.h"
@@ -145,7 +143,7 @@ void UMythicStatLedgerComponent::BeginPlay() {
 }
 
 void UMythicStatLedgerComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
-    if (UAbilitySystemComponent *ASC = ResolveASC()) {
+    if (UMythicCombatComponent *ASC = ResolveASC()) {
         if (KillEventHandle.IsValid()) {
             UMythicEventComponent::On(*ASC, GAS_EVENT_KILL).Remove(KillEventHandle);
         }
@@ -161,15 +159,12 @@ void UMythicStatLedgerComponent::EndPlay(const EEndPlayReason::Type EndPlayReaso
     Super::EndPlay(EndPlayReason);
 }
 
-UAbilitySystemComponent *UMythicStatLedgerComponent::ResolveASC() const {
-    if (const IAbilitySystemInterface *ASI = Cast<IAbilitySystemInterface>(GetOwner())) {
-        return ASI->GetAbilitySystemComponent();
-    }
-    return nullptr;
+UMythicCombatComponent *UMythicStatLedgerComponent::ResolveASC() const {
+    return UMythicCombatComponent::Find(GetOwner());
 }
 
 void UMythicStatLedgerComponent::BindGameplayEvents() {
-    UAbilitySystemComponent *ASC = ResolveASC();
+    UMythicCombatComponent *ASC = ResolveASC();
     if (!ASC) {
         return;
     }
@@ -212,7 +207,7 @@ void UMythicStatLedgerComponent::HandleKillEvent(const FGameplayEventData *Paylo
     bool bBoss = Payload->TargetTags.HasTag(AI_TIER_BOSS);
     if (!bBoss) {
         if (const AActor *Victim = Payload->Target.Get()) {
-            bBoss = UMythicTagComponent::Has(UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Victim), AI_TIER_BOSS);
+            bBoss = UMythicTagComponent::Has(UMythicCombatComponent::Find(Victim), AI_TIER_BOSS);
         }
     }
     if (bBoss) {

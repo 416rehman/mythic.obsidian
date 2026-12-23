@@ -1,7 +1,7 @@
 
 #pragma once
 
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "World/Survival/MythicSurvivalValues.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "MythicAttributeSet_Survival.generated.h"
@@ -11,7 +11,7 @@ class MYTHIC_API UMythicAttributeSet_Survival : public UMythicAttributeSet {
     GENERATED_BODY()
 
 protected:
-    /** Instant nourishment in points. Stored food belongs to the recipient. */
+    /** The name an effect uses to feed, in nourishment points. It holds no value. */
     UPROPERTY(Transient)
     FGameplayAttributeData NourishmentChange;
 
@@ -39,14 +39,12 @@ protected:
     UPROPERTY(BlueprintReadOnly, Category = "Survival")
     FGameplayAttributeData HydrationDecayRate;
 
-    friend class UMythicAbilitySystemComponent;
+    friend class UMythicCombatComponent;
     friend class UMythicLifeComponent;
     TWeakObjectPtr<class UMythicLifeComponent> Body;
     TOptional<FMythicNeedLevels> PausedLevels;
 
     virtual void PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) override;
-    virtual bool PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) override;
-    virtual void PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) override;
 
 public:
     UMythicAttributeSet_Survival();

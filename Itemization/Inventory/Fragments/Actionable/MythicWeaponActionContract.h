@@ -5,8 +5,8 @@ class UItemDefinition;
 class UMythicInventoryComponent;
 class UMythicItemInstance;
 class UMythicHarvestToolTypeDefinition;
+class UMythicCombatComponent;
 class UItemFragment;
-struct FGameplayAbilityActorInfo;
 enum class EMythicAttackSourceDomain : uint8 { Invalid, Weapon, HarvestTool };
 
 namespace MythicWeaponAction {
@@ -19,5 +19,5 @@ namespace MythicWeaponAction {
     /** The editor and the server enforce the same primary and secondary roles. */
     MYTHIC_API bool ValidateDefinition(const UItemDefinition* Definition,FText* Error=nullptr);
     MYTHIC_API bool MatchesDefinition(const UItemFragment* Fragment);
-    MYTHIC_API bool IsEquippedSource(const UItemFragment* Fragment,const FGameplayAbilityActorInfo* Info);
+    MYTHIC_API bool IsEquippedSource(const UItemFragment *Fragment, const UMythicCombatComponent &Character);
 }

@@ -19,7 +19,10 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GameplayEffect.h"
+#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTagComponent.h"
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
+#include "Tests/Combat/MythicTestBody.h"
 #include "GameplayTagContainer.h"
 #include "GameplayTagsManager.h"
 #include "Interfaces/IPluginManager.h"
@@ -596,6 +599,32 @@ bool FMythicArchRequiredTagsTest::RunTest(const FString &Parameters) {
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArchTestNamesTest, "Mythic.Arch.Tests.Selectable",
+                                 EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+/** Unreal shows a name that other tests extend as a folder, so the test behind that name can never be selected or run. */
+bool FMythicArchTestNamesTest::RunTest(const FString &) {
+    TArray<FAutomationTestInfo> Tests;
+    FAutomationTestFramework::Get().GetValidTestNames(Tests);
+    TSet<FString> Folders;
+    for (const auto &Test : Tests) {
+        FString Path = Test.GetFullTestPath();
+        int32 Dot;
+        while (Path.FindLastChar(TEXT('.'), Dot)) {
+            Path.LeftInline(Dot);
+            Folders.Add(Path);
+        }
+    }
+    if (!TestTrue(TEXT("Unreal lists the project's tests"), Folders.Contains(TEXT("Mythic.Arch.Tests")))) return false;
+    for (const auto &Test : Tests) {
+        const FString &Path = Test.GetFullTestPath();
+        if ((Path.StartsWith(TEXT("Mythic.")) || Path.StartsWith(TEXT("MassAbilities."))) && Folders.Contains(Path)) {
+            AddError(FString::Printf(TEXT("%s never runs because other tests extend its name. Give it a last part of its own."), *Path));
+        }
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArchUniqueIdsTest, "Mythic.Arch.Data.UniqueIds",
                                  EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
@@ -700,13 +729,14 @@ bool FMythicSlowSourcesTest::RunTest(const FString &) {
         return false;
     }
     TestFalse(TEXT("Mortal Molt cannot consume Slow"), Slow->bAllowSourceGroupRemoval);
-    if (!TestFalse(TEXT("GAS must apply the combined rolls only once"), Slow->EffectToApply.GetDefaultObject()->bFactorInStackCount)) {
+    if (!TestFalse(TEXT("the combined rolls apply only once"), Slow->EffectToApply.GetDefaultObject()->bFactorInStackCount)) {
         return false;
     }
     auto *Target = Fixture.Combatant();
+    FMythicTestBody::Join(*Target);
     auto *First = Fixture.Combatant();
     auto *Second = Fixture.Combatant();
-    const auto Apply = [&](const UAbilitySystemComponent &Source) {
+    const auto Apply = [&](const UMythicCombatComponent &Source) {
         auto *Actor = Source.GetAvatarActor();
         return UMythicStatusRegistry::ApplyStatusEffect(Target, Slow, Actor, Actor);
     };
@@ -714,29 +744,25 @@ bool FMythicSlowSourcesTest::RunTest(const FString &) {
         return false;
     }
 
-    FActiveGameplayEffectHandle FirstGroup;
-    FActiveGameplayEffectHandle SecondGroup;
-    for (const auto &Effect : &Target->GetActiveGameplayEffects()) {
-        if (Effect.Spec.GetEffectContext().GetSourceObject() != Slow) {
-            continue;
+    const auto Stacks = [&](const UMythicCombatComponent *Source) {
+        for (const auto &Active : FMythicTestBody::FindStatuses(*Target, *Slow)) {
+            const auto &Spec = *Active.Spec.Data;
+            if (FMythicGameplayEffectContext::FindSource(Spec.GetContext()) == Source) return Spec.GetStackCount();
         }
-        const auto *Source = Effect.Spec.GetEffectContext().GetOriginalInstigatorAbilitySystemComponent();
-        if (Source == First) {
-            FirstGroup = Effect.Handle;
-            TestEqual(TEXT("the first applier owns both rolls"), Effect.Spec.GetStackCount(), 2);
-        } else if (Source == Second) {
-            SecondGroup = Effect.Handle;
-            TestEqual(TEXT("the other applier keeps its own roll"), Effect.Spec.GetStackCount(), 1);
-        }
-    }
-    if (!TestTrue(TEXT("Slow groups are keyed by source ASC"), FirstGroup.IsValid() && SecondGroup.IsValid())) {
-        return false;
-    }
-    Target->RemoveActiveGameplayEffect(FirstGroup);
-    TestNotNull(TEXT("clearing one source preserves the other"), Target->GetActiveGameplayEffect(SecondGroup));
-    TestTrue(TEXT("Slow remains until the last source expires"), Target->HasMatchingGameplayTag(Slow->GrantedStateTag));
-    Target->RemoveActiveGameplayEffect(SecondGroup);
-    TestFalse(TEXT("the last removal releases control"), Target->HasMatchingGameplayTag(Slow->GrantedStateTag));
+        return 0;
+    };
+    const auto Clear = [&](const UMythicCombatComponent *Source) {
+        UMythicStatusRegistry::RemoveMatching(*Target, [Source](const FGameplayEffectSpec &Spec) {
+            return FMythicGameplayEffectContext::FindSource(Spec.GetContext()) == Source;
+        });
+    };
+    TestEqual(TEXT("the first applier owns both rolls"), Stacks(First), 2);
+    TestEqual(TEXT("the other applier keeps its own roll"), Stacks(Second), 1);
+    Clear(First);
+    TestTrue(TEXT("clearing one source preserves the other"), Stacks(First) == 0 && Stacks(Second) == 1);
+    TestTrue(TEXT("Slow remains until the last source expires"), UMythicTagComponent::Has(Target, Slow->GrantedStateTag));
+    Clear(Second);
+    TestFalse(TEXT("the last removal releases control"), UMythicTagComponent::Has(Target, Slow->GrantedStateTag));
     return true;
 }
 

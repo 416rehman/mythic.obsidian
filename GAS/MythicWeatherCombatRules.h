@@ -42,8 +42,6 @@ struct FMythicWeatherCombatConfig {
     bool IsConfigured() const { return Mods.Num() > 0; }
 };
 
-struct FMythicGameplayEffectContext;
-
 struct FMythicWeatherCombatRules {
     struct FResult {
         float Multiplier = 1.f;
@@ -51,5 +49,5 @@ struct FMythicWeatherCombatRules {
     };
 
     static MYTHIC_API FResult Resolve(TConstArrayView<FMythicWeatherDamageMod> Mods, FGameplayTag Weather,
-                                      const FGameplayTagContainer *Tags, const FMythicGameplayEffectContext *Intents = nullptr);
+                                      const FGameplayTagContainer *Tags, const FGameplayTagContainer *Intents = nullptr);
 };

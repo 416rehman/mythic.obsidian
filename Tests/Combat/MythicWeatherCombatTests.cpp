@@ -184,11 +184,11 @@ bool FMythicWeatherIntentParity::RunTest(const FString &) {
             Hit.SetIntent(Intents[Index].Type, true);
             Combined.AddTag(Intents[Index].Type);
         }
-        const auto Group = FMythicWeatherCombatRules::Resolve(MakeArrayView(&Broad, 1), Environment_Weather_Rain, nullptr, &Hit);
+        const auto Group = FMythicWeatherCombatRules::Resolve(MakeArrayView(&Broad, 1), Environment_Weather_Rain, nullptr, &Hit.HitIntents);
         if (!TestEqual(TEXT("an intent matches its parent without any source tags"), Group.StatusBonus.IsValid(), Mask != 0)) return false;
         for (const auto &Row : Mods) {
             const auto CombinedResult = FMythicWeatherCombatRules::Resolve(Mods, Row.WeatherTag, &Combined);
-            const auto Borrowed = FMythicWeatherCombatRules::Resolve(Mods, Row.WeatherTag, &Facets, &Hit);
+            const auto Borrowed = FMythicWeatherCombatRules::Resolve(Mods, Row.WeatherTag, &Facets, &Hit.HitIntents);
             if (!TestEqual(TEXT("borrowed facets and rolls keep the multiplier"), Borrowed.Multiplier, CombinedResult.Multiplier)
                 || !TestEqual(TEXT("the same status wins in table order"), Borrowed.StatusBonus, CombinedResult.StatusBonus)) return false;
         }

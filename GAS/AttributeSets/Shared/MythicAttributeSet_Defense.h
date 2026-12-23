@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "MassAbilityResourceSample.h"
 #include "MassAbilities/Timeline.h"
@@ -91,14 +91,10 @@ protected:
     UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData MaxShield;
 
-    /** Instant adjustments use shield points. Temporary protection keeps its own source and expiry. */
-    UPROPERTY(Transient)
-    FGameplayAttributeData ShieldChange;
-
-    friend class UMythicAbilitySystemComponent;
+    friend class UMythicCombatComponent;
     friend class UMythicLifeComponent;
     TWeakObjectPtr<UMythicLifeComponent> BoundLife;
-    static bool ProjectShieldCapacity(UAbilitySystemComponent &System, float Extra, float &Out);
+    static bool ProjectShieldCapacity(UMythicCombatComponent &System, float Extra, float &Out);
     bool SetShield(float Value, const FGameplayEffectContextHandle &Context = {});
     bool ApplyShieldChange(float Before, float After, const FGameplayEffectContextHandle &Context);
 #if WITH_DEV_AUTOMATION_TESTS
@@ -146,11 +142,10 @@ public:
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, DecreasedDamageFromEnemiesUnderStatusEffects);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, HealthRegenRate);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, MaxShield);
-    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, ShieldChange);
     FMassAbilityResourceSample GetShieldSample() const;
     float GetShield() const;
 #if WITH_DEV_AUTOMATION_TESTS
-    static void SeedShield(UAbilitySystemComponent &System, float Value, const FGameplayEffectContextHandle &Context = {});
+    static void SeedShield(UMythicCombatComponent &System, float Value, const FGameplayEffectContextHandle &Context = {});
 #endif
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, ShieldRegenRate);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, LifePerHit);
@@ -164,7 +159,7 @@ public:
     UFUNCTION(BlueprintPure, Category = "Buildup")
     float ReadBuildup(EMythicStatusMeter Meter) const;
     void ReceiveBuildup(EMythicStatusMeter Meter, float Amount, const FGameplayEffectContextHandle &Handle);
-    static void ReceiveBuildups(UAbilitySystemComponent &Target, TConstArrayView<FMythicBuildup> Gains,
+    static void ReceiveBuildups(UMythicCombatComponent &Target, TConstArrayView<FMythicBuildup> Gains,
                                 const FGameplayEffectContextHandle &Handle);
     mutable FSimpleMulticastDelegate OnBuildupChanged;
 
@@ -181,11 +176,8 @@ public:
 
     virtual FMythicAttributeLimits GetFixedLimits(const FGameplayAttribute &Attribute) const override;
 
-    virtual bool PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) override;
-    virtual void PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) override;
 
 protected:
-    virtual TConstArrayView<FGameplayAttribute> GetStateAttributes() const override;
 
 private:
     bool bBreakingPoise = false;

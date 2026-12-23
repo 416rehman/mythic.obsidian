@@ -5,6 +5,7 @@
 #include "GAS/MythicTags_GAS.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "Input/MythicControlsComponent.h"
 #include "Input/MythicTags_Input.h"
 #include "Itemization/Inventory/Fragments/Actionable/ConsumableEffectFragment.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
@@ -33,7 +34,7 @@ bool FMythicFourSkillGrantRestore::RunTest(const FString&) {
     auto* Player=Instance->GetWorld()->SpawnActor<AMythicPlayerState>();
     if (!TestNotNull(TEXT("real authority skill owner"),Player)) return false;
     InitializeAbilityTestPlayer(Player);
-    auto* Skills=Player->GetSkillComponent(); auto* ASC=Player->GetMythicAbilitySystemComponent();
+    auto* Skills=Player->GetSkillComponent();
     const FGameplayTag Keys[]={INPUT_ACTION_SKILL_Q,INPUT_ACTION_SKILL_E,INPUT_ACTION_SKILL_R,INPUT_ACTION_SKILL_T};
     TArray<TSoftObjectPtr<UMythicSkillDefinition>> Saved;
     for (int32 Index=0;Index<4;++Index) {
@@ -53,8 +54,6 @@ bool FMythicFourSkillGrantRestore::RunTest(const FString&) {
             TestTrue(TEXT("the input addresses the equipped skill"), Window && Window->GetSkillDefinition() == Saved[Index].Get());
             for (int32 Other = 0; Other < UE_ARRAY_COUNT(Keys); ++Other)
                 TestEqual(TEXT("only the matching key resolves the slot"), Skills->SlotForInput(Keys[Other]) == Index, Index == Other);
-            TestFalse(TEXT("equipping never grants a GAS ability"), ASC->GetActivatableAbilities().ContainsByPredicate(
-                [&](const FGameplayAbilitySpec &Spec) { return Spec.SourceObject.Get() == Saved[Index].Get(); }));
         }
     };
     Verify();
@@ -63,6 +62,20 @@ bool FMythicFourSkillGrantRestore::RunTest(const FString&) {
     Skills->RestoreSkills(Saved); Skills->SetRestoring(false); Verify();
     Skills->RestoreSkills(Saved); Skills->SetRestoring(false); Verify();
     Skills->GrantSlot(); TestEqual(TEXT("legacy reward cannot grow a fifth slot"),Skills->GetUnlockedSlots(),4);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrimaryAttackRoutingTest, "Mythic.Controls.PrimaryAttackRouting",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FPrimaryAttackRoutingTest::RunTest(const FString &) {
+    TestFalse(TEXT("A combat target wins even with direct resource aim"),
+        UMythicControlsComponent::ShouldRoutePrimaryToHarvest(true, false, true, true));
+    TestFalse(TEXT("Recent combat defeats broad resource focus"),
+        UMythicControlsComponent::ShouldRoutePrimaryToHarvest(false, true, false, true));
+    TestTrue(TEXT("Direct resource aim is deliberate even after recent combat"),
+        UMythicControlsComponent::ShouldRoutePrimaryToHarvest(false, true, true, false));
+    TestTrue(TEXT("Nearby intentional resource focus works out of combat"),
+        UMythicControlsComponent::ShouldRoutePrimaryToHarvest(false, false, false, true));
     return true;
 }
 

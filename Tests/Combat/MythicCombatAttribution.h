@@ -5,13 +5,13 @@
 #include "CoreMinimal.h"
 
 class AActor;
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 struct FMythicDamageInput;
 
 namespace MythicCombatQA {
-void RecordLife(const UAbilitySystemComponent *ASC, const TCHAR *Event, const AActor *Source,
+void RecordLife(const UMythicCombatComponent *ASC, const TCHAR *Event, const AActor *Source,
                 const FMythicDamageInput *Input = nullptr, float HealthBefore = 0.f,
-                float HealthPaid = 0.f, float ShieldPaid = 0.f, bool bOutOfHealth = false, bool bDirect = false);
+                float HealthPaid = 0.f, float ShieldPaid = 0.f, bool bOutOfHealth = false);
 }
 
 #endif

@@ -4,6 +4,8 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/MythicCombatComponent.h"
+#include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicStatContribution.h"
 #include "Mythic.h"
 #include "Settings/MythicCombatSettings.h"
@@ -46,7 +48,7 @@ float UMythicMMC_StatContribution::CalculateBaseMagnitude_Implementation(const F
     }
 
     // The captures above recalculate this effect when a stat changes. The amount comes from the character's own rule.
-    auto *Owner = Spec.GetContext().GetInstigatorAbilitySystemComponent();
+    auto *Owner = FMythicGameplayEffectContext::FindSource(Spec.GetContext());
     const auto Read = [&](const FGameplayAttribute &Attribute) {
         float Value = 0.f;
         if (Owner) {

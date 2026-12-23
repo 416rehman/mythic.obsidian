@@ -144,7 +144,7 @@ bool FMythicCrimeStandingTest::RunTest(const FString&) {
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicCrimeIncidentTest,
-    "Mythic.LivingWorld.CrimeIncident",
+    "Mythic.LivingWorld.CrimeIncident.OneReport",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicCrimeIncidentTest::RunTest(const FString &Parameters) {

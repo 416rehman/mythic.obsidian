@@ -17,7 +17,7 @@
 #include "Mythic/Itemization/InventoryProviderInterface.h"
 #include "Mythic/Itemization/MythicTags_Conversion.h"
 
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/PlayerController.h"
 #include "Net/UnrealNetwork.h"
@@ -267,7 +267,7 @@ void UMythicUnlockComponent::EnsureSchematicTagOnASC(const FGameplayTag &Schemat
         return;
     }
     const IInventoryProviderInterface *Provider = Cast<IInventoryProviderInterface>(GetOwner());
-    UAbilitySystemComponent *ASC = Provider ? Provider->GetSchematicsASC() : nullptr;
+    UMythicCombatComponent *ASC = Provider ? Provider->GetSchematicsASC() : nullptr;
     if (ASC) UMythicTagComponent::Set(*ASC, SchematicTag, true);
 }
 

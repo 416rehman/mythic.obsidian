@@ -7,12 +7,9 @@
 #include "Progression/MythicTags_MetaProgression.h"
 #include "World/POI/MythicPOIDiscoveryRules.h"
 #include "World/POI/MythicTags_POI.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "GAS/MythicTags_GAS.h"
-#include "AbilitySystemBlueprintLibrary.h"
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemInterface.h"
 #include "Components/SphereComponent.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/Controller.h"
@@ -89,11 +86,7 @@ void AMythicLandmarkPOI::OnDiscoverySphereBeginOverlap(UPrimitiveComponent *, AA
 
         // The same event, on the same ASC, with the same payload shape MythicLocationObjectiveVolume raises, so a
         // rune or talent keyed on ReachedLocation cannot tell a landmark from an objective.
-        UAbilitySystemComponent *ASC = nullptr;
-        if (const IAbilitySystemInterface *ASI = Cast<IAbilitySystemInterface>(Discoverer)) {
-            ASC = ASI->GetAbilitySystemComponent();
-        }
-        if (ASC) {
+        if (UMythicCombatComponent *ASC = UMythicCombatComponent::Find(Discoverer)) {
             FGameplayEventData Payload;
             Payload.EventTag = GAS_EVENT_REACHED_LOCATION;
             Payload.Instigator = Pawn;
@@ -104,8 +97,8 @@ void AMythicLandmarkPOI::OnDiscoverySphereBeginOverlap(UPrimitiveComponent *, AA
         }
     }
 
-    if (UMythicAbilitySystemComponent *DiscovererASC =
-            Cast<UMythicAbilitySystemComponent>(UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(OtherActor))) {
+    if (UMythicCombatComponent *DiscovererASC =
+            UMythicCombatComponent::Find(OtherActor)) {
         FGameplayCueParameters CueParams;
         CueParams.Location = GetActorLocation();
         CueParams.Instigator = OtherActor;

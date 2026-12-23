@@ -13,7 +13,7 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 #include "Mythic.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
@@ -37,7 +37,6 @@
 #include "Player/MythicPlayerController.h"
 #include "MythicAttributeSet_Life.h"
 #include "Settings/MythicValuesSettings.h"
-#include "AbilitySystemGlobals.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/Skills/MythicSkillComponent.h"
@@ -63,7 +62,7 @@ struct FStaminaPayment {
     float Spent = 0.f;
 };
 
-bool QuoteStamina(const UMythicLifeComponent &Life, const UAbilitySystemComponent *System, float Cost, FStaminaPayment &Payment) {
+bool QuoteStamina(const UMythicLifeComponent &Life, const UMythicCombatComponent *System, float Cost, FStaminaPayment &Payment) {
     if (!System || !System->GetSet<UMythicAttributeSet_Utility>()) return false;
     const float Reduction = UMythicStatComponent::Read(System, UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute());
     const float Price = FMythicLifeRules::EffectiveStaminaCost(Cost, Reduction);
@@ -78,7 +77,7 @@ float ReadActorHealth(const AActor &Actor, const float Fallback) {
     if (const UMythicLifeComponent *Life = UMythicLifeComponent::FindHealthComponent(&Actor)) {
         return Life->GetHealth();
     }
-    if (const UAbilitySystemComponent *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(&Actor)) {
+    if (const UMythicCombatComponent *ASC = UMythicCombatComponent::Find(&Actor)) {
         if (const UMythicAttributeSet_Life *LifeSet = ASC->GetSet<UMythicAttributeSet_Life>()) {
             return LifeSet->GetHealth();
         }
@@ -104,7 +103,7 @@ void UMythicLifeComponent::OnUnregister() {
     Super::OnUnregister();
 }
 
-void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *InASC) {
+void UMythicLifeComponent::InitializeWithAbilitySystem(UMythicCombatComponent *InASC) {
     AActor *Owner = GetOwner();
     check(Owner);
 
@@ -209,7 +208,7 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
         SyncLifeState();
     }
 
-    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) {
+    if (auto *ASC = AbilitySystemComponent.Get()) {
         if (Owner->HasAuthority()) ASC->StartVitalRates(*this);
         else OnRep_OwnerVitals();
     }
@@ -231,7 +230,7 @@ void UMythicLifeComponent::CancelVitalEffects(bool bIncludeStatuses) {
 
 void UMythicLifeComponent::UninitializeFromAbilitySystem() {
     CancelVitalEffects();
-    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StopVitalRates(*this);
+    if (auto *ASC = AbilitySystemComponent.Get()) ASC->StopVitalRates(*this);
     ClearGameplayTags();
 
     UMythicClockSubsystem::CancelHandle(GetWorld(), CombatTagDeadlineHandle);
@@ -389,7 +388,6 @@ void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
 
     UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DOWNED, true);
     if (auto *State = Cast<AMythicPlayerState>(AbilitySystemComponent->GetOwner())) State->GetSkillComponent()->CancelWindows();
-    AbilitySystemComponent->CancelAllAbilities();
 
     if (UCharacterMovementComponent *Move = Owner ? Owner->FindComponentByClass<UCharacterMovementComponent>() : nullptr) {
         Move->StopMovementImmediately();
@@ -706,9 +704,8 @@ void UMythicLifeComponent::CommitDeathState(AActor *Owner) {
     UMythicClockSubsystem::CancelHandle(GetWorld(), MovementSampleDeadlineHandle);
     UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DYING, true);
     UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DEAD, true);
-    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StopVitalRates(*this);
+    if (auto *ASC = AbilitySystemComponent.Get()) ASC->StopVitalRates(*this);
     if (auto *State = Cast<AMythicPlayerState>(AbilitySystemComponent->GetOwner())) State->GetSkillComponent()->CancelWindows();
-    AbilitySystemComponent->CancelAllAbilities();
 
     LifeState.Phase = EMythicLifePhase::Dead;
     LifeState.DownedBy.Reset();
@@ -729,7 +726,7 @@ void UMythicLifeComponent::CommitDeathState(AActor *Owner) {
     }
 }
 
-void UMythicLifeComponent::FinishDeath(AActor *Owner, AActor *Killer, UAbilitySystemComponent *ASC) {
+void UMythicLifeComponent::FinishDeath(AActor *Owner, AActor *Killer, UMythicCombatComponent *ASC) {
     if (const APawn *Pawn = Cast<APawn>(Owner)) {
         if (AController *Controller = Pawn->GetController()) {
             if (Controller->IsPlayerController()) {
@@ -768,7 +765,7 @@ void UMythicLifeComponent::RestoreAfterDeath() {
         UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DEAD, false);
         UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DOWNED, false);
     }
-    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StartVitalRates(*this);
+    if (auto *ASC = AbilitySystemComponent.Get()) ASC->StartVitalRates(*this);
     if (AActor *Owner = GetOwner()) {
         if (UCharacterMovementComponent *Move = Owner->FindComponentByClass<UCharacterMovementComponent>()) {
             Move->SetMovementMode(MOVE_Walking);
@@ -871,12 +868,12 @@ void UMythicLifeComponent::BindMovementTags(bool bBind) {
 void UMythicLifeComponent::HandleCrowdControlTagChanged(const FGameplayTag Tag, int32 NewCount) {
     if (NewCount > 0 && (Tag == GAS_DEBUFF_STUNNED || Tag == GAS_DEBUFF_FROZEN)) {
         if (auto *Player = Cast<AMythicCharacter_Player>(GetOwner())) Player->InterruptWeapon();
-        if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent); System && System->IsOwnerActorAuthoritative()) {
+        if (auto *System = AbilitySystemComponent.Get(); System && System->IsOwnerActorAuthoritative()) {
             if (auto *State = Cast<AMythicPlayerState>(System->GetOwner())) State->GetSkillComponent()->CancelWindows(true);
         }
     }
     if (Tag == GAS_STATE_SPRINTING && AbilitySystemComponent && AbilitySystemComponent->IsOwnerActorAuthoritative()) {
-        if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) {
+        if (auto *ASC = AbilitySystemComponent.Get()) {
             const float Threshold = GetDefault<UMythicCombatSettings>()->MovingSpeedThresholdCmPerSec;
             const FVector Velocity = FMythicLifeRules::ResolveEntityVelocity(GetWorld(), GetMassEntity(), GetOwner());
             ASC->SetSprintMovement(NewCount > 0 && Velocity.SizeSquared2D() > FMath::Square(Threshold));
@@ -953,12 +950,12 @@ FMythicPlayerValuesFragment *UMythicLifeComponent::FindPlayerValues() const {
 }
 
 void UMythicLifeComponent::SetPlayerStats(FMythicPlayerValuesFragment *Values) {
-    auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent);
+    auto *System = AbilitySystemComponent.Get();
     if (System && System->VitalOwner.Get() == this) System->SetPlayerStats(Values);
 }
 
 void UMythicLifeComponent::ResumeEffects() {
-    auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent);
+    auto *System = AbilitySystemComponent.Get();
     if (System && System->VitalOwner.Get() == this) FMythicVitalSchedule::Resume(*System);
 }
 
@@ -998,7 +995,7 @@ float UMythicLifeComponent::GetHealthNormalized() const {
 
 bool UMythicLifeComponent::CommitHealth(float Value, const FGameplayEffectContextHandle &Context) {
     if (!LifeSet || !AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative() || !FMath::IsFinite(Value)) return false;
-    auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent);
+    auto *System = AbilitySystemComponent.Get();
     if (System && System->VitalOwner.Get() == this) {
         System->RefreshVital(EMythicVital::Health, true, {}, Value, Context);
     } else {
@@ -1033,7 +1030,7 @@ void UMythicLifeComponent::NotifyHealth(const FMassAbilityResourceSample &Previo
     RefreshHealthBands(After);
     if (LifeSet) LifeSet->OnHealthSampleChanged.Broadcast(Before, After);
     if (Before != After) OnHealthChanged.Broadcast(After, Before, Context);
-    if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) System->OnVitalRateChanged.Broadcast();
+    if (auto *System = AbilitySystemComponent.Get()) System->OnVitalRateChanged.Broadcast();
 }
 
 FMassAbilityResourceSample UMythicLifeComponent::GetShieldSample() const {
@@ -1043,7 +1040,7 @@ FMassAbilityResourceSample UMythicLifeComponent::GetShieldSample() const {
 
 bool UMythicLifeComponent::CommitShield(float Value, const FGameplayEffectContextHandle &Context) {
     if (!AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative() || !FMath::IsFinite(Value)) return false;
-    if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent); System && System->VitalOwner.Get() == this) {
+    if (auto *System = AbilitySystemComponent.Get(); System && System->VitalOwner.Get() == this) {
         System->RefreshVital(EMythicVital::Shield, true, {}, Value, Context);
     } else {
         const auto *Defense = AbilitySystemComponent->GetSet<UMythicAttributeSet_Defense>();
@@ -1059,7 +1056,7 @@ void UMythicLifeComponent::PublishShield(const FMassAbilityResourceSample &Sampl
     if (Shield == Sample) return;
     const float Before = Shield.PerSecond == 0.f ? Shield.Value : Shield.Read(UMythicClockSubsystem::Now(*GetWorld()));
     Shield = Sample;
-    if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) {
+    if (auto *System = AbilitySystemComponent.Get()) {
         if (Before > Sample.Value) System->SettleShieldLoss(Before, Sample.Value, Context);
         System->OnVitalRateChanged.Broadcast();
     }
@@ -1113,8 +1110,7 @@ bool UMythicLifeComponent::TrySpendHealth(float Fraction, const UObject *Ability
     auto &Event = SkillPayment->HealthEvent.Emplace();
     Event.ContextHandle = MoveTemp(Handle);
     Event.EventMagnitude = Cost;
-    if (const auto *GameplayAbility = Cast<UGameplayAbility>(Ability)) Event.ContextHandle.SetAbility(GameplayAbility);
-    else if (Ability) Event.ContextHandle.AddSourceObject(Ability);
+    if (Ability) Event.ContextHandle.AddSourceObject(Ability);
     Context->DamageOrigin = GAS_HIT_SELF;
     Context->ResolvedDamage.bAccepted = true;
     Context->ResolvedDamage.Attempted = Cost;
@@ -1138,7 +1134,7 @@ bool UMythicLifeComponent::ReceiveHealing(FGameplayEventData &Event) {
 }
 
 bool UMythicLifeComponent::AdjustNeeds(const FMythicNeedLevels &Change) {
-    auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent);
+    auto *System = AbilitySystemComponent.Get();
     if (!System || !System->IsOwnerActorAuthoritative() || System->VitalOwner.Get() != this) return false;
     System->SettleDueCondition();
     FMythicNeedLevels Levels;
@@ -1147,7 +1143,7 @@ bool UMythicLifeComponent::AdjustNeeds(const FMythicNeedLevels &Change) {
 }
 
 bool UMythicLifeComponent::CommitNeeds(const FMythicNeedLevels &Levels) {
-    auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent);
+    auto *System = AbilitySystemComponent.Get();
     if (!System || !System->IsOwnerActorAuthoritative() || System->VitalOwner.Get() != this) return false;
     return System->UpdateNeeds(Levels, true, true);
 }
@@ -1163,7 +1159,7 @@ float UMythicLifeComponent::GetCurrentStamina() const {
 }
 
 void UMythicLifeComponent::OnRep_OwnerVitals() {
-    if (auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) System->OnVitalRateChanged.Broadcast();
+    if (auto *System = AbilitySystemComponent.Get()) System->OnVitalRateChanged.Broadcast();
 }
 
 UMythicLifeComponent::FScopedSkillPayment::FScopedSkillPayment(UMythicLifeComponent &Owner)
@@ -1178,12 +1174,12 @@ UMythicLifeComponent::FScopedSkillPayment::~FScopedSkillPayment() {
         return;
     }
     auto &Event = HealthEvent.GetValue();
-    auto *System = Event.ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
+    auto *System = FMythicGameplayEffectContext::FindSource(Event.ContextHandle);
     auto *Recipient = Life.LifeSet.Get();
     if (!Recipient || !System || System != Life.AbilitySystemComponent || System->GetAvatarActor() != Event.Target) return;
     Life.NotifyHealth(HealthBefore, Event.ContextHandle);
     if (Life.LifeSet == Recipient && System->GetAvatarActor() == Event.Target) {
-        Recipient->SettleDamage(Event, PaidFrom, Event.EventMagnitude, HealthLost, false, nullptr);
+        Recipient->SettleDamage(Event, PaidFrom, Event.EventMagnitude, HealthLost, nullptr);
     }
 }
 
@@ -1195,7 +1191,7 @@ void UMythicLifeComponent::PublishStamina(const FMassAbilityResourceSample &Samp
 }
 
 bool UMythicLifeComponent::CommitStamina(float Value) {
-    auto *System = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent);
+    auto *System = AbilitySystemComponent.Get();
     if (!System || !System->IsOwnerActorAuthoritative() || System->VitalOwner.Get() != this || !FMath::IsFinite(Value)) return false;
     System->RefreshVital(EMythicVital::Stamina, true, {}, Value);
     return true;
@@ -1214,7 +1210,7 @@ double UMythicLifeComponent::SecondsUntilStaminaCostChanges(float Cost) const {
     return GetStaminaSample().SecondsUntilAffordabilityChanges(UMythicClockSubsystem::Now(*GetWorld()), Required);
 }
 
-float UMythicLifeComponent::EffectiveCooldownReduction(const UAbilitySystemComponent *System) {
+float UMythicLifeComponent::EffectiveCooldownReduction(const UMythicCombatComponent *System) {
     const float Limit = UMythicStatComponent::Read(System, UMythicAttributeSet_Utility::GetMaxCooldownReductionAttribute());
     const float Reduction = UMythicStatComponent::Read(System, UMythicAttributeSet_Utility::GetCooldownReductionAttribute());
     return FMath::Clamp(Reduction, 0.f, FMath::Clamp(Limit, 0.f, 1.f));
@@ -1379,7 +1375,7 @@ void UMythicLifeComponent::SampleMovement(const FVector &Location, const FVector
 
     const float Threshold = FMath::Max(0.0f, Settings->MovingSpeedThresholdCmPerSec);
     const bool bTravelling = Velocity.SizeSquared2D() > FMath::Square(Threshold);
-    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) {
+    if (auto *ASC = AbilitySystemComponent.Get()) {
         ASC->SetSprintMovement(bTravelling && UMythicTagComponent::Has(ASC, GAS_STATE_SPRINTING));
     }
     if (bTravelling) {

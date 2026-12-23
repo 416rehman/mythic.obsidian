@@ -1,6 +1,6 @@
 
 #pragma once
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "MythicAttributeSet_Utility.generated.h"
 

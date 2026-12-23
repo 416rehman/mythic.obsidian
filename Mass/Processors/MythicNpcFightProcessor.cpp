@@ -5,7 +5,7 @@
 #include "Async/ParallelFor.h"
 #include "Debug/MythicLivingWorldDecisionHistory.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicMassCombat.h"
@@ -595,7 +595,7 @@ struct FMythicNpcArrivalQuery::FSurvey {
         Arrival.Velocity = FVector::ZeroVector;
         const auto& Tuning = MythicEncounter::GetTuning();
         Nearby.Reset(Tuning.Utility.PackSupportRadius, *Player.GetWorld());
-        if (const auto* ASC = Cast<UMythicAbilitySystemComponent>(Player.GetAbilitySystemComponent())) {
+        if (const auto* ASC = Player.GetCombatComponent()) {
             FMythicEncounterVitals Vitals;
             Arrival.bShowsFire = UMythicTagComponent::Read(ASC).HasAny(UMythicDecisionSettings::Get().FireSignals);
             Vitals.EffectivePressure = ASC->GetCachedEffectivePressure(&Player, &Player);

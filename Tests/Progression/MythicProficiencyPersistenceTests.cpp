@@ -7,7 +7,7 @@
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
@@ -76,17 +76,16 @@ bool FMythicTypedProficiencySaveTest::RunTest(const FString &Parameters) {
     if (!TestNotNull(TEXT("authoritative player state spawned"), PlayerState)) {
         return false;
     }
-    UMythicAbilitySystemComponent *AbilitySystem =
-        PlayerState->GetMythicAbilitySystemComponent();
+    UMythicCombatComponent *AbilitySystem =
+        PlayerState->GetCombatComponent();
     if (!TestNotNull(TEXT("player state owns an ability system"), AbilitySystem)) {
         return false;
     }
     if (!AbilitySystem->IsRegistered()) {
         AbilitySystem->RegisterComponent();
     }
-    AbilitySystem->InitAbilityActorInfo(PlayerState, PlayerState);
-    AbilitySystem->AddAttributeSetSubobject(
-        NewObject<UMythicAttributeSet_Proficiencies>(PlayerState));
+    AbilitySystem->SetAvatar(PlayerState);
+    AbilitySystem->AddSet(*NewObject<UMythicAttributeSet_Proficiencies>(PlayerState));
 
     UProficiencyComponent *Component = NewObject<UProficiencyComponent>(PlayerState);
     PlayerState->AddInstanceComponent(Component);

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GAS/MythicCombatComponent.h"
 #include "AbilitySystemGlobals.h"
 #include "MythicAbilitySystemGlobals.generated.h"
 

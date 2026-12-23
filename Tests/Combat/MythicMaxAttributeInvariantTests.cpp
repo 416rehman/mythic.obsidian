@@ -14,7 +14,8 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
+#include "Tests/Combat/MythicTestBody.h"
 
 #include <limits>
 
@@ -61,23 +62,8 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
         return false;
     }
 
-    UMythicAbilitySystemComponent *AbilitySystem =
-        NewObject<UMythicAbilitySystemComponent>(Owner);
-    if (!TestNotNull(TEXT("ability system was created"), AbilitySystem)) {
-        return false;
-    }
-    AbilitySystem->RegisterComponent();
-    AbilitySystem->AddAttributeSetSubobject(
-        NewObject<UMythicAttributeSet_Life>(Owner));
-    AbilitySystem->AddAttributeSetSubobject(
-        NewObject<UMythicAttributeSet_Defense>(Owner));
-    AbilitySystem->AddAttributeSetSubobject(
-        NewObject<UMythicAttributeSet_Utility>(Owner));
-    AbilitySystem->AddAttributeSetSubobject(
-        NewObject<UMythicAttributeSet_Survival>(Owner));
-    AbilitySystem->AddAttributeSetSubobject(
-        NewObject<UMythicAttributeSet_Proficiencies>(Owner));
-    AbilitySystem->InitAbilityActorInfo(Owner, Owner);
+    auto *AbilitySystem = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense, UMythicAttributeSet_Utility,
+        UMythicAttributeSet_Survival, UMythicAttributeSet_Proficiencies>(*Owner);
 
     const TArray<FMaxInvariantCase> Cases = {
         {TEXT("CooldownReduction"),
@@ -326,15 +312,9 @@ bool FMythicClientBoundedAttributeTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    UMythicAbilitySystemComponent *AbilitySystem =
-        NewObject<UMythicAbilitySystemComponent>(Owner);
-    AbilitySystem->SetIsReplicated(true);
-    AbilitySystem->RegisterComponent();
-    auto *Life = NewObject<UMythicAttributeSet_Life>(Owner);
-    AbilitySystem->AddAttributeSetSubobject(Life);
-    AbilitySystem->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Owner));
-    AbilitySystem->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Utility>(Owner));
-    AbilitySystem->InitAbilityActorInfo(Owner, Owner);
+    auto *AbilitySystem =
+        FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense, UMythicAttributeSet_Utility>(*Owner);
+    const auto *Life = AbilitySystem->GetSet<UMythicAttributeSet_Life>();
     auto *Vitals = NewObject<UMythicLifeComponent>(Owner);
     Owner->AddInstanceComponent(Vitals);
     Vitals->RegisterComponent();
@@ -343,7 +323,6 @@ bool FMythicClientBoundedAttributeTest::RunTest(const FString &Parameters) {
     const auto Previous = Vitals->GetHealthSample();
     const float Raised = Previous.Maximum * 2.f;
     Owner->SetRole(ROLE_AutonomousProxy);
-    AbilitySystem->CacheIsNetSimulated();
     // The refill can arrive before the stats that raised the maximum.
     Vitals->HealthSample = {0., Raised, 0.f, Raised};
     Vitals->OnRep_HealthSample(Previous);

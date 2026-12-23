@@ -1,6 +1,6 @@
 #include "AI/Mounts/MythicRiddenPawn.h"
 
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/BlendSpace.h"
@@ -36,7 +36,7 @@ void AMythicRiddenPawn::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 }
 
 bool AMythicRiddenPawn::CanRide(const AMythicCharacter_Player& Rider, FText* Reason) {
-    const auto* ASC = Rider.GetAbilitySystemComponent();
+    const auto* ASC = Rider.GetCombatComponent();
     if (!ASC || UMythicTagComponent::Has(ASC, TAG_GAS_State_Mounted)
         || UMythicTagComponent::Has(ASC, GAS_STATE_DOWNED) || UMythicTagComponent::Has(ASC, GAS_STATE_DEAD)
         || UMythicTagComponent::Has(ASC, GAS_STATE_DYING)) {
@@ -65,10 +65,10 @@ bool AMythicRiddenPawn::Enter(FMassEntityHandle Entity, const FMythicOccupiedSea
     if (!HasAuthority() || !PC || !CanRide(*Rider)) return false;
     Animal = Entity;
     Seat = Occupied;
-    UMythicTagComponent::Set(*Rider->GetAbilitySystemComponent(), TAG_GAS_State_Mounted, true);
+    UMythicTagComponent::Set(*Rider->GetCombatComponent(), TAG_GAS_State_Mounted, true);
     PC->Possess(this);
     if (PC->GetPawn() != this) {
-        UMythicTagComponent::Set(*Rider->GetAbilitySystemComponent(), TAG_GAS_State_Mounted, false);
+        UMythicTagComponent::Set(*Rider->GetCombatComponent(), TAG_GAS_State_Mounted, false);
         return false;
     }
 
@@ -217,7 +217,7 @@ void AMythicRiddenPawn::Leave(bool bForced) {
     Rider->SetActorLocationAndRotation(Landing, Pose.GetRotation(), false, nullptr, ETeleportType::TeleportPhysics);
     Rider->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
     if (PC) PC->Possess(Rider);
-    if (auto* ASC = Rider->GetAbilitySystemComponent()) UMythicTagComponent::Set(*ASC, TAG_GAS_State_Mounted, false);
+    if (auto* ASC = Rider->GetCombatComponent()) UMythicTagComponent::Set(*ASC, TAG_GAS_State_Mounted, false);
     Rider->ForceNetUpdate();
     ClearSeat();
     if (!PC || !PC->GetNetConnection() || PC->GetPawn() != Rider) {

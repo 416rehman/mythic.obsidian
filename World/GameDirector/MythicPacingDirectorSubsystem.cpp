@@ -6,8 +6,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicTags_GAS.h"
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemGlobals.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GameplayEffectTypes.h"
 
 #include "Engine/World.h"
@@ -78,7 +77,7 @@ FMythicDirectorInputs UMythicPacingDirectorSubsystem::GatherInputs(double Now, f
             if (!IsValid(Pawn)) continue;
             auto *Life = UMythicLifeComponent::FindHealthComponent(Pawn);
             if (!IsValid(Life)) continue;
-            auto *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Pawn);
+            auto *ASC = UMythicCombatComponent::Find(Pawn);
 
             // The usual roster stays in order. Only a join, departure or respawn searches the remaining slots.
             int32 Index = PartyCount;

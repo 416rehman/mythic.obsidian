@@ -16,15 +16,15 @@
 #include "GameFramework/GameModeBase.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameplayEffect.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
+#include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
 #include "GAS/Effects/MythicEnemyScaling.h"
 #include "GAS/Executions/MythicCombatRoll.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicStatDiminishing.h"
 #include "Itemization/Affixes/MythicAffixCompiler.h"
 #include "Itemization/Affixes/MythicAffixDefinition.h"
@@ -84,7 +84,7 @@ struct FTierHit {
 struct FCombatant {
     FString Name;
     FGameplayTag Tier;
-    UAbilitySystemComponent *AbilitySystem = nullptr;
+    UMythicCombatComponent *AbilitySystem = nullptr;
 };
 
 struct FBandReading {
@@ -285,7 +285,7 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
 
     const TArray<TSubclassOf<UGameplayEffect>> PlayerEffects =
         ReadEffectClasses(PlayerState, TEXT("DefaultGameplayEffects"));
-    UMythicAbilitySystemComponent *Player = MakeAbilitySystemLike(*World, *PlayerStateClass);
+    UMythicCombatComponent *Player = MakeAbilitySystemLike(*World, *PlayerStateClass);
     if (!TestFalse(TEXT("the player state lists its default effects"), PlayerEffects.IsEmpty())
         || !TestNotNull(TEXT("the player ability system exists"), Player)) {
         return false;
@@ -322,14 +322,7 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
         Combatant.Name = Kind->Profile.KindTag.ToString();
         Combatant.Tier = AI_TIER_NORMAL;
         Combatant.AbilitySystem = MakeAbilitySystemLike(*World, *PlayerStateClass);
-        TArray<TSubclassOf<UGameplayEffect>> EnemyEffects = Body.Effects;
-        EnemyEffects.StableSort([](const TSubclassOf<UGameplayEffect> &Left, const TSubclassOf<UGameplayEffect> &Right) {
-            return IsInstant(Left) && !IsInstant(Right);
-        });
-        if (!TestNotNull(*FString::Printf(TEXT("%s ability system exists"), *Combatant.Name), Combatant.AbilitySystem)
-            || !ApplyDefaultEffects(*this, Combatant.Name, *Combatant.AbilitySystem, EnemyEffects)) {
-            return false;
-        }
+        Combatant.AbilitySystem->SetStartingStats(Body.Effects);
     }
     if (!TestFalse(TEXT("The project ships normal-tier combatants to measure"), Combatants.IsEmpty())) return false;
     FString CombatantNames;
@@ -340,34 +333,14 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
         TEXT("Measured %d normal-tier combatants (%s) at levels 1-%d with %d weapon families; the player's combat level stops at %d."),
         Combatants.Num(), *CombatantNames, TopLevel, Ladders.Num(), CombatTrack->MaxLevel));
 
-    // Equipping a weapon lands its implicit roll on the target stat as one lasting modifier.
-    UGameplayEffect *RollEffect = NewObject<UGameplayEffect>(GetTransientPackage());
-    RollEffect->DurationPolicy = EGameplayEffectDurationType::Infinite;
-    FGameplayModifierInfo RollModifier;
-    RollModifier.Attribute = ImplicitStat->Attribute;
-    RollModifier.ModifierOp = Implicit->ModifierOp;
-    FSetByCallerFloat RollMagnitude;
-    RollMagnitude.DataName = RollMagnitudeName;
-    RollModifier.ModifierMagnitude = FGameplayEffectModifierMagnitude(RollMagnitude);
-    RollEffect->Modifiers.Add(RollModifier);
-
     const auto ReadPlayer = [Player](const FGameplayAttribute &Attribute) -> float {
         return Attribute.IsValid() && Player->HasAttributeSetForAttribute(Attribute)
             ? Player->GetNumericAttribute(Attribute)
             : 0.0f;
     };
-    const auto ScaledMaxHealth = [](UAbilitySystemComponent &Foe, const float HealthMultiplier) {
-        const FGameplayEffectSpecHandle Spec =
-            Foe.MakeOutgoingSpec(UMythicGE_CombatScaling::StaticClass(), 1.0f, Foe.MakeEffectContext());
-        if (!Spec.IsValid()) {
-            return 0.0f;
-        }
-        Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_SCALING_HEALTH, HealthMultiplier);
-        Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_SCALING_DAMAGE, 1.0f);
-        const FActiveGameplayEffectHandle Scaled = Foe.ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
-        const float MaxHealth = Foe.GetNumericAttribute(UMythicAttributeSet_Life::GetMaxHealthAttribute());
-        Foe.RemoveActiveGameplayEffect(Scaled);
-        return Scaled.IsValid() ? MaxHealth : 0.0f;
+    // The world's scaling multiplies the finished maximum.
+    const auto ScaledMaxHealth = [](const UMythicCombatComponent &Foe, float HealthMultiplier) {
+        return Foe.GetNumericAttribute(UMythicAttributeSet_Life::GetMaxHealthAttribute()) * HealthMultiplier;
     };
 
     TArray<FFamilyReadings> Readings;
@@ -396,14 +369,13 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
             FMath::Max(0.0f, ReadPlayer(UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute()));
 
         const auto HitWith = [&](const FWeaponFamily &Family, const float Roll, float &OutDamage) {
-            FGameplayEffectSpec Spec(RollEffect, Player->MakeEffectContext(), 1.0f);
-            Spec.SetSetByCallerMagnitude(RollMagnitudeName, Roll);
-            const FActiveGameplayEffectHandle Equipped = Player->ApplyGameplayEffectSpecToSelf(Spec);
+            FString Refusal;
             FMythicWeaponDamageProjection Projection;
-            const bool bProjected = Equipped.IsValid()
+            TArray<FMythicPermanentStat> Worn;
+            Worn.Add({FGuid(1, 0, 0, 0), ImplicitStat->Attribute, Implicit->ModifierOp, Roll});
+            const bool bProjected = Player->SetPermanentStats(MoveTemp(Worn), Refusal)
                 && MythicCombat::ResolveWeaponDamageProjection(
                     Player->GetNumericAttribute(DamagePerHit), FGameplayTagContainer(Family.Tag), ReadPlayer, Projection);
-            Player->RemoveActiveGameplayEffect(Equipped);
             OutDamage = Projection.EffectiveAverageDamage * Outgoing * CriticalScale;
             return TestTrue(*FString::Printf(TEXT("level %d: a %s roll of %.0f projects a hit that does damage"),
                                              Level, Family.Name, Roll),
@@ -449,7 +421,7 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
                                                               static_cast<float>(Level),
                                                               Settings->CombatantHealthTailGrowth);
         for (const FCombatant &Combatant : Combatants) {
-            UAbilitySystemComponent &Foe = *Combatant.AbilitySystem;
+            UMythicCombatComponent &Foe = *Combatant.AbilitySystem;
             // ApplyCombatScaling places each entity at a stable percentile between the two level curves.
             const float Scaling = SoloWorldHealth * FMythicEnemyScaling::GetTierScaling(Combatant.Tier).HealthMult;
             const float WeakestHealth = ScaledMaxHealth(Foe, Scaling * FMath::Min(LevelLow, LevelHigh));

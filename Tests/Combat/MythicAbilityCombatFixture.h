@@ -5,7 +5,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "Tests/Combat/MythicTestBody.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 
 struct FAbilityCombatFixture {
@@ -21,18 +21,11 @@ struct FAbilityCombatFixture {
         DestroyOwnedAbilityTestWorld(Game);
     }
 
-    UMythicAbilitySystemComponent *Combatant(bool bDefense = true) {
-        auto *Actor = World->SpawnActor<AActor>();
-        auto *ASC = NewObject<UMythicAbilitySystemComponent>(Actor);
-        Actor->AddInstanceComponent(ASC);
-        ASC->RegisterComponent();
-        ASC->InitAbilityActorInfo(Actor, Actor);
-        ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(Actor));
-        ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Actor));
-        if (bDefense) {
-            ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Actor));
-        }
-        return ASC;
+    UMythicCombatComponent *Combatant(bool bDefense = true) {
+        auto &Actor = *World->SpawnActor<AActor>();
+        auto *Combat = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Offense>(Actor);
+        if (bDefense) Combat->AddSet(*NewObject<UMythicAttributeSet_Defense>(&Actor));
+        return Combat;
     }
 };
 

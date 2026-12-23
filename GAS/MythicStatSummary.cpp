@@ -1,17 +1,17 @@
 #include "GAS/MythicStatSummary.h"
 
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
 
 float UMythicBasicAttackDamageSummaryCalculation::Calculate_Implementation(
-    const UAbilitySystemComponent *ASC) const {
+    const UMythicCombatComponent *ASC) const {
     FMythicWeaponDamageProjection Projection;
     return MythicCombat::BuildWeaponDamageProjection(ASC, Projection)
         ? Projection.EffectiveAverageDamage : 0.0f;
 }
 
 bool UMythicBasicAttackDamageSummaryCalculation::CalculateRange(
-    const UAbilitySystemComponent *ASC,
+    const UMythicCombatComponent *ASC,
     float &OutMinimum,
     float &OutMaximum) const {
     OutMinimum = 0.0f;
@@ -26,7 +26,7 @@ bool UMythicBasicAttackDamageSummaryCalculation::CalculateRange(
     return true;
 }
 
-float UMythicStatSummaryDefinition::Compute(const UAbilitySystemComponent *ASC) const {
+float UMythicStatSummaryDefinition::Compute(const UMythicCombatComponent *ASC) const {
     if (!CalculationClass) {
         return 0.0f;
     }
@@ -37,7 +37,7 @@ float UMythicStatSummaryDefinition::Compute(const UAbilitySystemComponent *ASC) 
 }
 
 bool UMythicStatSummaryDefinition::ComputeRange(
-    const UAbilitySystemComponent *ASC,
+    const UMythicCombatComponent *ASC,
     float &OutMinimum,
     float &OutMaximum) const {
     OutMinimum = 0.0f;

@@ -1,23 +1,24 @@
 
 #include "MythicGA_Skill.h"
 
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "MassEntitySubsystem.h"
-#include "Abilities/Tasks/AbilityTask_ApplyRootMotionMoveToForce.h"
-#include "Abilities/Tasks/AbilityTask_PlayMontageAndWait.h"
-#include "Abilities/Tasks/AbilityTask_WaitGameplayEvent.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
-#include "GameFramework/Pawn.h"
-#include "GameFramework/PlayerState.h"
-#include "GameFramework/RootMotionSource.h"
+#if WITH_EDITOR
+#include "Misc/DataValidation.h"
+#endif
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/MythicStatComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicMassCombat.h"
+#include "GAS/Effects/MythicVitalEffect.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
+#include "GAS/MythicEffectProjection.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTagComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
@@ -120,9 +121,7 @@ int32 UMythicGA_Skill::ScaleTargetCount(int32 Authored, float Bonus, int32 Modif
 }
 
 float UMythicGA_Skill::ScaleDuration(float Authored, float Bonus, float ModifierDelta) {
-    // Floors at a tick rather than 0. A reduction big enough to zero the duration must still read as "very short";
-    // returning 0 would mean "instant" to GAS and "leave it alone" to the caller, both of which are longer, not
-    // shorter, than what the stat asked for.
+    // A reduction as long as the effect still leaves a very short one. Zero would mean it has no duration at all.
     return Authored > 0.0f ? FMath::Max(MinScaledDuration, Authored + ModifierDelta + Bonus) : 0.0f;
 }
 
@@ -134,39 +133,12 @@ float UMythicGA_Skill::ScaleStatusChance(float Authored, float ModifierDelta) {
     return MythicCombat::ClampProbability(Authored + ModifierDelta);
 }
 
-float UMythicGA_Skill::GetSkillDurationBonus() const {
-    return UMythicStatComponent::Read(GetAbilitySystemComponentFromActorInfo(),
-        UMythicAttributeSet_Offense::GetSkillDurationBonusAttribute());
-}
-
 FVector UMythicGA_Skill::ComputeMovementDestination(const FVector &Start, const FVector &Forward, float Distance) {
     FVector Direction = Forward;
     if (!Direction.Normalize()) {
         return Start;
     }
     return Start + Direction * FMath::Max(0.0f, Distance);
-}
-
-UMythicSkillDefinition *UMythicGA_Skill::GetSkillDefinition() const {
-    return Cast<UMythicSkillDefinition>(GetCurrentSourceObject());
-}
-
-UMythicSkillComponent *UMythicGA_Skill::GetSkillComponent() const {
-    const FGameplayAbilityActorInfo *Info = GetCurrentActorInfo();
-    if (!Info) {
-        return nullptr;
-    }
-
-    // The component sits beside the ASC on the player state. Asking the avatar's own state as well keeps the fold
-    // working wherever the ASC lives, rather than going quietly inert if it ever moves onto the pawn.
-    if (const AActor *Owner = Info->OwnerActor.Get()) {
-        if (UMythicSkillComponent *Found = Owner->FindComponentByClass<UMythicSkillComponent>()) {
-            return Found;
-        }
-    }
-    const APawn *Avatar = Cast<APawn>(Info->AvatarActor.Get());
-    const APlayerState *PlayerState = Avatar ? Avatar->GetPlayerState() : nullptr;
-    return PlayerState ? PlayerState->FindComponentByClass<UMythicSkillComponent>() : nullptr;
 }
 
 FMythicSkillModifierTotals UMythicGA_Skill::GetModifierTotals() const {
@@ -182,7 +154,7 @@ FMythicSkillShape UMythicGA_Skill::ResolveShape() const {
     FMythicSkillShape Resolved = Shape;
 
     const FMythicSkillModifierTotals Totals = GetModifierTotals();
-    const auto *System = GetAbilitySystemComponentFromActorInfo();
+    const auto *System = SourceSystem();
     const float RadiusBonus = UMythicStatComponent::Read(System, UMythicAttributeSet_Offense::GetSkillRadiusBonusAttribute());
     const float CountBonus = UMythicStatComponent::Read(System, UMythicAttributeSet_Offense::GetSkillTargetCountBonusAttribute());
 
@@ -195,8 +167,10 @@ FMythicSkillShape UMythicGA_Skill::ResolveShape() const {
     return Resolved;
 }
 
-float UMythicGA_Skill::ResolveSelfEffectDuration() const {
-    return ScaleDuration(SelfEffectDuration, GetSkillDurationBonus(), GetModifierTotals().DurationDelta);
+float UMythicGA_Skill::ResolveSelfEffectDuration(float Authored) const {
+    return ScaleDuration(Authored,
+        UMythicStatComponent::Read(SourceSystem(), UMythicAttributeSet_Offense::GetSkillDurationBonusAttribute()),
+        GetModifierTotals().DurationDelta);
 }
 
 float UMythicGA_Skill::ResolveMovementDistance() const {
@@ -212,123 +186,107 @@ float UMythicGA_Skill::ResolveStatusChance() const {
     return ScaleStatusChance(StatusChance, GetModifierTotals().StatusChanceDelta);
 }
 
-void UMythicGA_Skill::ActivateAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
-                                      const FGameplayAbilityActivationInfo ActivationInfo, const FGameplayEventData *TriggerEventData) {
-    auto *Definition = GetSkillDefinition();
-    auto *Skills = Definition ? GetSkillComponent() : nullptr;
-    Classification = Skills ? Skills->GetEffectiveClassification(Definition)
-        : Definition ? Definition->ClassificationTags : FGameplayTagContainer{};
-    Super::ActivateAbility(Handle, ActorInfo, ActivationInfo, TriggerEventData);
-
-    if (!CommitAbility(Handle, ActorInfo, ActivationInfo)) {
-        EndAbility(Handle, ActorInfo, ActivationInfo, true, true);
-        return;
-    }
-
-    // One cast is one use, so it is counted here and not in ExecutePayload: a montage carrying three impact notifies
-    // runs the payload three times, and a skill that finds nobody has still been practised. Authority mode only, so
-    // the predicting client counts nothing there is no way to take back.
-    if (Skills && HasAuthority(&ActivationInfo)) {
-        Skills->RecordSkillUse(Definition);
-    }
-
-    UAbilityTask_ApplyRootMotionMoveToForce *Dash = StartMovement();
-    const bool bOutlivesActivation = (Montage != nullptr) || (Dash != nullptr);
-
-    // An impact event with nothing to outlive the activation could never arrive, because the ability would have
-    // ended first. Such a skill hits early rather than never.
-    if (ImpactEventTag.IsValid() && bOutlivesActivation) {
-        UAbilityTask_WaitGameplayEvent *Impact = UAbilityTask_WaitGameplayEvent::WaitGameplayEvent(this, ImpactEventTag, nullptr, false, true);
-        Impact->EventReceived.AddDynamic(this, &UMythicGA_Skill::OnImpact);
-        Impact->ReadyForActivation();
-    }
-    else {
-        ExecutePayload();
-    }
-
-    if (Montage) {
-        UAbilityTask_PlayMontageAndWait *Play = UAbilityTask_PlayMontageAndWait::CreatePlayMontageAndWaitProxy(
-            this, NAME_None, Montage, GetClampedAttackSpeedPlayRate());
-        // Not OnBlendOut: it fires as the blend starts, and ending there stops the montage mid-blend.
-        Play->OnCompleted.AddDynamic(this, &UMythicGA_Skill::OnSkillFinished);
-        Play->OnInterrupted.AddDynamic(this, &UMythicGA_Skill::OnSkillFinished);
-        Play->OnCancelled.AddDynamic(this, &UMythicGA_Skill::OnSkillFinished);
-        Play->ReadyForActivation();
-        return;
-    }
-
-    // Ending the ability tears its tasks down, so a dash with no montage has to outlive the activation itself.
-    if (Dash) {
-        Dash->OnTimedOut.AddDynamic(this, &UMythicGA_Skill::OnSkillFinished);
-        Dash->OnTimedOutAndDestinationReached.AddDynamic(this, &UMythicGA_Skill::OnSkillFinished);
-        return;
-    }
-
-    EndAbility(Handle, ActorInfo, ActivationInfo, true, false);
-}
-
-void UMythicGA_Skill::OnImpact(FGameplayEventData Payload) {
-    ExecutePayload();
-}
-
-void UMythicGA_Skill::OnSkillFinished() {
-    EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, false);
-}
-
-UAbilityTask_ApplyRootMotionMoveToForce *UMythicGA_Skill::StartMovement() {
-    ACharacter *Character = Cast<ACharacter>(GetAvatarActorFromActorInfo());
-    const float Distance = ResolveMovementDistance();
-    if (!Character || Movement == EMythicSkillMovement::None || Distance <= 0.0f) {
-        return nullptr;
-    }
-
-    const FVector Destination = ComputeMovementDestination(Character->GetActorLocation(), Character->GetActorForwardVector(), Distance);
-
-    if (Movement == EMythicSkillMovement::Teleport) {
-        // No prediction on a blink: a client that guesses a destination the server refuses snaps back through
-        // whatever it blinked past. The dash below is predicted because the movement component replays it.
-        if (HasAuthority(&CurrentActivationInfo)) {
-            Character->TeleportTo(Destination, Character->GetActorRotation());
-        }
-        return nullptr;
-    }
-
-    UAbilityTask_ApplyRootMotionMoveToForce *Dash = UAbilityTask_ApplyRootMotionMoveToForce::ApplyRootMotionMoveToForce(
-        this, FName("SkillDash"), Destination, FMath::Max(0.01f, MovementDuration), false, MOVE_Walking, false, nullptr,
-        ERootMotionFinishVelocityMode::ClampVelocity, FVector::ZeroVector, 0.0f);
-    if (Dash) {
-        Dash->ReadyForActivation();
-    }
-    return Dash;
-}
-
-void UMythicGA_Skill::ExecutePayload() {
-    // The server decides every outcome. It also has to: a payload run from a task callback is outside the
-    // activation's prediction window, so a predicted copy of it would never be rolled back.
-    if (!HasAuthority(&CurrentActivationInfo)) {
-        return;
-    }
-
-    AActor *Owner = GetAvatarActorFromActorInfo();
-    if (!Owner) {
-        return;
-    }
-
+void UMythicGA_Skill::OnWindowStarted_Implementation() {
+    const bool bDashing = StartMovement();
     ApplySelfEffect();
-
-    auto *System = GetAbilitySystemComponentFromActorInfo();
-    if (!System || System->GetAvatarActor() != Owner || !CurrentSpecHandle.IsValid()) return;
-    auto Source = MakeEffectContext(CurrentSpecHandle, CurrentActorInfo);
-    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Source);
-    if (!Context) return;
-    Context->ActionFacets.AppendTags(Classification);
-    FGameplayTagContainer Scratch;
-    const auto Strike = DamageAction(*System, Scratch);
-    const FMythicAreaAction Area{ResolveShape(), HasDamage() ? &Damage : nullptr, ResolveStatusToApply(), ResolveStatusChance()};
-    Area.Apply(Strike, Source, GetAbilityLevel());
+    HitTargets();
+    if (!bDashing) EndAbilityWindow(EMythicAbilityWindowEnd::Completed);
 }
 
-int32 FMythicAreaAction::Apply(const FMythicDamageAction &Strike, FGameplayEffectContextHandle Source, int32 Level) const {
+void UMythicGA_Skill::OnPredictedWindowStarted_Implementation() {
+    // The server decides where a blink lands. A client that guessed wrong would snap back through what it passed.
+    if (Movement == EMythicSkillMovement::Dash) StartDash();
+}
+
+void UMythicGA_Skill::OnWindowSignal_Implementation(FName Name, const FMythicAbilitySignal &Signal) {
+    if (Name == UEnum::GetValueAsName(EMythicSkillMovement::Dash)) EndAbilityWindow(EMythicAbilityWindowEnd::Completed);
+}
+
+bool UMythicGA_Skill::StartMovement() {
+    if (Movement == EMythicSkillMovement::Dash) return StartDash();
+    if (Movement == EMythicSkillMovement::Teleport) Teleport();
+    return false;
+}
+
+bool UMythicGA_Skill::StartDash() {
+    const auto *Caster = GetWindowAvatar();
+    const float Distance = ResolveMovementDistance();
+    return Caster && Distance > 0.f && StartAbilityMovement(
+        ComputeMovementDestination(Caster->GetActorLocation(), Caster->GetActorForwardVector(), Distance), MovementDuration,
+        UEnum::GetValueAsName(Movement));
+}
+
+void UMythicGA_Skill::Teleport() {
+    auto *Caster = GetWindowAvatar();
+    auto *System = SourceSystem();
+    const float Distance = ResolveMovementDistance();
+    if (!Caster || !System || !(Distance > 0.f)) return;
+    const FVector Start = Caster->GetActorLocation();
+    System->OnAbilityMovementStarted.Broadcast({this, Start, GetStaminaPaid()});
+    if (!IsWindowAuthority()) return;
+    Caster->TeleportTo(ComputeMovementDestination(Start, Caster->GetActorForwardVector(), Distance), Caster->GetActorRotation());
+    System->OnAbilityMovementEnded.Broadcast(this, Caster->GetActorLocation());
+}
+
+#if WITH_EDITOR
+EDataValidationResult UMythicGA_Skill::IsDataValid(FDataValidationContext &Context) const {
+    auto Result = Super::IsDataValid(Context);
+    const auto Report = [&](const FText &Problem) {
+        Context.AddError(Problem);
+        Result = EDataValidationResult::Invalid;
+    };
+    if (HasDamage() && !MythicWeaponDamage::CanApplyToMass(Damage.DamageApplicationEffect.GetDefaultObject())) {
+        Report(FText::Format(NSLOCTEXT("Mythic", "SkillDamageEffect", "Damage: set Damage Application Effect to {0}. NPCs cannot take this one."),
+            FText::FromString(MythicWeaponDamage::GetApplicationEffectClass()->GetName())));
+    }
+    if (!SelfEffect || FMythicVitalEffect::Bind(*SelfEffect.GetDefaultObject(), 1.f, MythicEffectTranslation::NothingSupplied)) return Result;
+    const auto &Effect = *SelfEffect.GetDefaultObject();
+    const auto Buff = FMythicHeldEffect::Bind(Effect, 1.f, MythicEffectTranslation::NothingSupplied);
+    if (!Buff) {
+        const auto Problem = MythicEffectTranslation::UnsupportedHold(Effect, false);
+        Report(FText::Format(NSLOCTEXT("Mythic", "SkillSelfEffect", "Self Effect ({0}): {1}"), FText::FromString(SelfEffect->GetName()),
+            !Problem.IsEmpty() ? Problem : NSLOCTEXT("Mythic", "SkillSelfAmount", "Set its amounts in the effect. A skill does not supply them.")));
+    } else if (Buff->Duration.IsZero() && SelfEffectDuration <= 0.f) {
+        Report(NSLOCTEXT("Mythic", "SkillSelfDuration", "Set Self Effect Duration. Nothing else ends this buff."));
+    }
+    return Result;
+}
+#endif
+
+void UMythicGA_Skill::ApplySelfEffect() {
+    auto *System = IsWindowAuthority() && SelfEffect ? SourceSystem() : nullptr;
+    if (!System) return;
+    const auto &Effect = *SelfEffect.GetDefaultObject();
+    if (const auto Grant = FMythicVitalEffect::Bind(Effect, CastLevel, MythicEffectTranslation::NothingSupplied)) {
+        const FGameplayTagContainer Tags = UMythicTagComponent::Read(System);
+        Grant->TryApply(*System, MakeEffectContext(), Tags);
+        return;
+    }
+    auto Buff = FMythicHeldEffect::Bind(Effect, CastLevel, MythicEffectTranslation::NothingSupplied);
+    const auto Clock = FMythicVitalSchedule::ForPlayer(*System);
+    if (!Buff || !Clock) return;
+    const float Authored = SelfEffectDuration > 0.f ? SelfEffectDuration : float(Buff->Duration.GetTotalSeconds());
+    Buff->Duration = FTimespan::FromSeconds(ResolveSelfEffectDuration(Authored));
+    // Nothing but its own duration ends a buff once the skill is over.
+    if (Buff->Duration.IsZero()) return;
+    Buff->Context = MakeEffectContext();
+    Clock->Hold(*System, *Buff);
+}
+
+void UMythicGA_Skill::HitTargets() {
+    auto *System = IsWindowAuthority() ? SourceSystem() : nullptr;
+    const auto Source = MakeEffectContext();
+    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Source);
+    if (!System || !Context) return;
+    Context->ActionFacets = Classification;
+    FGameplayTagContainer Tags = Classification;
+    Tags.AddTag(GAS_ABILITY_TYPE_SKILL);
+    const FMythicDamageAction Strike{*this, *System, Tags};
+    const FMythicAreaAction Area{ResolveShape(), HasDamage() ? &Damage : nullptr, ResolveStatusToApply(), ResolveStatusChance()};
+    Area.Apply(Strike, Source);
+}
+
+int32 FMythicAreaAction::Apply(const FMythicDamageAction &Strike, FGameplayEffectContextHandle Source) const {
     auto *Owner = Strike.System.GetAvatarActor();
     auto *World = IsValid(Owner) ? Owner->GetWorld() : nullptr;
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Source);
@@ -364,9 +322,7 @@ int32 FMythicAreaAction::Apply(const FMythicDamageAction &Strike, FGameplayEffec
     FMythicSkillTargeting::SelectTargets(Scaled, Origin, Forward, Points, Selected);
     if (Selected.IsEmpty()) return 0;
 
-    const bool bDirect = Filter.SourceEntityId.IsValid()
-        && (!Damage || MythicWeaponDamage::CanApplyToMass(Damage->DamageApplicationEffect.GetDefaultObject()));
-    auto *Living = bDirect ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    auto *Living = Filter.SourceEntityId.IsValid() ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
     auto *Mass = Living ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
     TArray<FHitResult> Hits;
     TArray<FMythicMassContact> MassHits;
@@ -384,11 +340,7 @@ int32 FMythicAreaAction::Apply(const FMythicDamageAction &Strike, FGameplayEffec
     const int32 Count = Hits.Num() + MassHits.Num();
     if (!Count) return 0;
     if (Damage) {
-        using EDispatch = FMythicDamageAction::EDispatch;
-        auto Spec = Strike.Prepare(*Damage, Source, Level, Hits.IsEmpty() ? EDispatch::MassOnly : EDispatch::Immediate);
-        Spec.AddTargets(Hits, {}, &Strike.Action, Owner);
-        const auto Results = Strike.Apply(Spec, MassHits);
-        if (Results.IsEmpty() || !Results[0].WasSuccessfullyApplied()) return 0;
+        if (!Strike.Apply(*Damage, Source, Hits, MassHits)) return 0;
     } else if (!Status.IsValid() || !FMythicDamageAction::ResolveHitEquipment(*Context, Strike.System, Strike.AssetTags)) {
         return 0;
     }
@@ -417,24 +369,4 @@ int32 FMythicAreaAction::Apply(const FMythicDamageAction &Strike, FGameplayEffec
     };
     FMythicMassContact::VisitInOrder(Hits.Num(), MassHits, ApplyActor, ApplyMass);
     return Count;
-}
-
-void UMythicGA_Skill::ApplySelfEffect() {
-    if (!SelfEffect) {
-        return;
-    }
-
-    const FGameplayEffectSpecHandle SpecHandle = MakeOutgoingGameplayEffectSpec(SelfEffect, GetAbilityLevel());
-    if (!SpecHandle.IsValid() || !SpecHandle.Data.IsValid()) {
-        return;
-    }
-
-    // An authored 0 means "whatever the effect says", so the base to add gear to is the spec's own duration, not
-    // zero. Reading it back is what keeps a +2s bonus from replacing a 15s stance with a 2s one.
-    const float Authored = SelfEffectDuration > 0.0f ? SelfEffectDuration : SpecHandle.Data->GetDuration();
-    if (Authored > 0.0f) {
-        SpecHandle.Data->SetDuration(ScaleDuration(Authored, GetSkillDurationBonus(), GetModifierTotals().DurationDelta), true);
-    }
-
-    K2_ApplyGameplayEffectSpecToOwner(SpecHandle);
 }

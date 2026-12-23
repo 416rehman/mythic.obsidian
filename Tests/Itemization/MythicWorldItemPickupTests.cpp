@@ -23,7 +23,7 @@
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicWorldItemPickupTest,
-    "Mythic.Itemization.WorldItemPickup",
+    "Mythic.Itemization.WorldItemPickup.AutoPickup",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicWorldItemPickupTest::RunTest(const FString &Parameters) {
@@ -64,8 +64,8 @@ bool FMythicWorldItemPickupAuthorityRangeTest::RunTest(const FString &) {
         || !TestNotNull(TEXT("world drop spawned"), Drop)) {
         return false;
     }
-    const UAbilitySystemComponent *DropAbilitySystem =
-        FMythicCombatPresentationProjectionRules::ResolveAbilitySystem(Drop);
+    const UMythicCombatComponent *DropAbilitySystem =
+        UMythicCombatComponent::Find(Drop);
     TestNull(TEXT("a world drop has no ability system"), DropAbilitySystem);
 
     Controller->Possess(Pawn);
@@ -90,7 +90,7 @@ bool FMythicWorldItemPickupAuthorityRangeTest::RunTest(const FString &) {
     const FMythicEntityPresentationView DropView(World, DropSubject);
     if (!TestTrue(TEXT("the public item resolves to the drop"), DropView.GetOwner() == Drop)) return false;
     const auto Read = FMythicCombatPresentationProjectionRules::BuildAuthorityRequest(
-        DropView, Pawn, Controller->GetAbilitySystemComponent(), {});
+        DropView, Pawn, Controller->GetCombatComponent(), {});
     TestEqual(TEXT("focusing a world drop has no combat level"), Read.SubjectCombatLevel, 0);
     TestFalse(TEXT("a public item has no combat assessment"), Read.AssessmentInputs.bAssessmentPermitted);
 

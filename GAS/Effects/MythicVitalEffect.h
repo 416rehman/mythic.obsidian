@@ -4,8 +4,7 @@
 #include "GameplayTagContainer.h"
 
 class UMythicLifeComponent;
-class UMythicAbilitySystemComponent;
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 class UGameplayEffect;
 struct FGameplayEffectContextHandle;
 struct FGameplayEffectSpec;
@@ -14,19 +13,21 @@ struct FGameplayEffectSpec;
 struct FMythicVitalEffect {
     static TOptional<FMythicVitalEffect> Bind(const UGameplayEffect &Effect, float Level,
         TFunctionRef<const float *(FGameplayTag)> Supplied);
-    static TOptional<bool> TryApplySkill(UAbilitySystemComponent &Target, const FGameplayEffectSpec &Spec);
+    /** Heals or feeds by an amount a skill or rune worked out. False when the effect does neither, or the target cannot take it. */
+    static bool Give(UMythicCombatComponent &Target, const UGameplayEffect &Effect, float Level, float Amount,
+        const FGameplayEffectContextHandle &Context, const FGameplayTagContainer &SourceTags);
 
     float Food() const { return bHeal || IsTimed() ? 0.f : Amount; }
     bool IsTimed() const { return !Period.IsZero(); }
 
-    // Unset means a query or an observer needs Unreal's full effect lifecycle. False is a final rejection.
-    TOptional<bool> TryApply(UAbilitySystemComponent &Target, const FGameplayEffectContextHandle &Context,
-        const FGameplayTagContainer &SourceTags, const FGameplayEffectSpec *QuerySpec = nullptr) const;
+    /** Over time, only a character on Mass can take it, and only from themselves. */
+    bool TryApply(UMythicCombatComponent &Target, const FGameplayEffectContextHandle &Context,
+        const FGameplayTagContainer &SourceTags) const;
 
 private:
     friend class FMythicVitalSchedule;
     FMythicVitalEffect() = default;
-    bool Deliver(UMythicAbilitySystemComponent *System, UMythicLifeComponent *Life,
+    bool Deliver(UMythicCombatComponent *System, UMythicLifeComponent *Life,
         FGameplayEffectContextHandle Context, const FGameplayTagContainer &SourceTags) const;
 
     FTimespan Duration = FTimespan::Zero();

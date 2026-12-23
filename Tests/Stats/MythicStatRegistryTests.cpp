@@ -9,7 +9,7 @@
 #include "GameplayEffect.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicStatComponent.h"
 #include "Internationalization/StringTableRegistry.h"
 #include "NativeGameplayTags.h"
@@ -17,6 +17,7 @@
 #include "Stats/MythicStatCategoryDefinition.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Stats/MythicStatRegistry.h"
+#include "Tests/Combat/MythicTestBody.h"
 #include "UI/ViewModels/MythicStatSheetViewModel.h"
 
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_StatRegistryTestCategory, "Stat.Category.RegistryTest");
@@ -222,13 +223,8 @@ bool FMythicStatSheetReadsGASAggregatesTest::RunTest(const FString& Parameters) 
     }
 
     AActor* Owner = World->SpawnActor<AActor>();
-    UMythicAbilitySystemComponent* ASC = NewObject<UMythicAbilitySystemComponent>(Owner);
-    ASC->RegisterComponent();
-    ASC->InitAbilityActorInfo(Owner, Owner);
-    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(Owner));
-    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Owner));
-    NewObject<UMythicStatComponent>(Owner)->RegisterComponent();
-    ASC->SetStartingStats({});
+    UMythicCombatComponent* ASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Owner);
+    FMythicTestBody::Join(*ASC);
 
     const FGameplayAttribute MaxHealthAttribute = UMythicAttributeSet_Life::GetMaxHealthAttribute();
     const FGameplayAttribute ArmorAttribute = UMythicAttributeSet_Defense::GetArmorAttribute();
@@ -236,21 +232,8 @@ bool FMythicStatSheetReadsGASAggregatesTest::RunTest(const FString& Parameters) 
     ASC->SetNumericAttributeBase(MaxHealthAttribute, 100.0f);
     ASC->SetNumericAttributeBase(ArmorAttribute, 10.0f);
 
-    UGameplayEffect* Effect = NewObject<UGameplayEffect>(GetTransientPackage(), TEXT("GE_StatSheetAggregateTest"));
-    Effect->DurationPolicy = EGameplayEffectDurationType::Infinite;
-    FGameplayModifierInfo Modifier;
-    Modifier.Attribute = ArmorAttribute;
-    Modifier.ModifierOp = EGameplayModOp::Additive;
-    Modifier.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(5.0f));
-    Effect->Modifiers.Add(Modifier);
-    FGameplayModifierInfo CapacityModifier;
-    CapacityModifier.Attribute = MaxHealthAttribute;
-    CapacityModifier.ModifierOp = EGameplayModOp::AddBase;
-    CapacityModifier.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(25.0f));
-    Effect->Modifiers.Add(CapacityModifier);
-    const FActiveGameplayEffectHandle EffectHandle =
-        ASC->ApplyGameplayEffectToSelf(Effect, 1.0f, ASC->MakeEffectContext());
-    TestTrue(TEXT("the focused fixture has a live aggregated modifier"), EffectHandle.IsValid());
+    FMythicTestBody::ChangeStat(*ASC, ArmorAttribute, 5.0f);
+    FMythicTestBody::ChangeStat(*ASC, MaxHealthAttribute, 25.0f);
 
     FScopedStatTestStringTable Texts;
     UMythicStatCategoryDefinition* Category = MakeCategory(Texts);

@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "XPReward.generated.h"
 
@@ -42,7 +42,7 @@ public:
         return Reward->Give(Context);
     }
 
-    static float CalculateXP(UAbilitySystemComponent *AbilitySystemComponent, UProficiencyDefinition *Proficiency, int32 TargetLvl, float OverlevelBonus,
+    static float CalculateXP(UMythicCombatComponent *AbilitySystemComponent, UProficiencyDefinition *Proficiency, int32 TargetLvl, float OverlevelBonus,
                              float PercentageOfActionXPtoGive);
 
     virtual FText GetPreviewText() const override;

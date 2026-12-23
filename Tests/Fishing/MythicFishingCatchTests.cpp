@@ -20,7 +20,7 @@ bool FMythicFishingCatchTest::RunTest(const FString &Parameters) {
     using namespace MythicFishing;
 
     const FGameplayTag TagTool = TAG_FieldActivity_Fishing;
-    const FGameplayTag TagBait = TAG_FieldActivity_Drink;
+    const FGameplayTag TagBait = TAG_FieldActivity_Fishing_Input_Hook;
     const FGameplayTag TagLoc = TAG_Surface_Water;
 
     {

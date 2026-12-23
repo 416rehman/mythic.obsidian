@@ -20,14 +20,6 @@ struct FMythicAbilityTagRelationship
     UPROPERTY(EditAnywhere, Category = Ability)
     FGameplayTag AbilityTag;
 
-    /** The other ability tags that will be blocked by any ability using this tag */
-    UPROPERTY(EditAnywhere, Category = Ability)
-    FGameplayTagContainer AbilityTagsToBlock;
-
-    /** The other ability tags that will be canceled by any ability using this tag */
-    UPROPERTY(EditAnywhere, Category = Ability)
-    FGameplayTagContainer AbilityTagsToCancel;
-
     /** If an ability has the tag, this is implicitly added to the activation required tags of the ability */
     UPROPERTY(EditAnywhere, Category = Ability)
     FGameplayTagContainer ActivationRequiredTags;
@@ -49,9 +41,5 @@ private:
     TArray<FMythicAbilityTagRelationship> AbilityTagRelationships;
 
 public:
-    void GetAbilityTagsToBlockAndCancel(const FGameplayTagContainer& AbilityTags, FGameplayTagContainer* OutTagsToBlock, FGameplayTagContainer* OutTagsToCancel) const;
-
     void GetRequiredAndBlockedActivationTags(const FGameplayTagContainer& AbilityTags, FGameplayTagContainer* OutActivationRequired, FGameplayTagContainer* OutActivationBlocked) const;
-
-    bool IsAbilityCancelledByTag(const FGameplayTagContainer& AbilityTags, const FGameplayTag& ActionTag) const;
 };

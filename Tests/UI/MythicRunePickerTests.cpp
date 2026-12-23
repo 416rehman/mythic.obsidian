@@ -3,7 +3,8 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/Runes/MythicRuneComponent.h"
@@ -24,7 +25,7 @@ struct FMythicRunePickerFixture {
     UGameInstance *GameInstance = nullptr;
     AMythicPlayerState *PlayerState = nullptr;
     UMythicRuneComponent *Runes = nullptr;
-    UMythicAbilitySystemComponent *ASC = nullptr;
+    UMythicCombatComponent *ASC = nullptr;
 };
 
 bool BuildPickerFixture(FAutomationTestBase &Test, FMythicRunePickerFixture &Out) {
@@ -42,7 +43,7 @@ bool BuildPickerFixture(FAutomationTestBase &Test, FMythicRunePickerFixture &Out
         return false;
     }
     Out.Runes = Out.PlayerState->GetRuneComponent();
-    Out.ASC = Out.PlayerState->GetMythicAbilitySystemComponent();
+    Out.ASC = Out.PlayerState->GetCombatComponent();
     if (!Test.TestNotNull(TEXT("the player state owns a rune component"), Out.Runes)
         || !Test.TestNotNull(TEXT("the player state owns an ability system"), Out.ASC)) {
         return false;
@@ -53,7 +54,7 @@ bool BuildPickerFixture(FAutomationTestBase &Test, FMythicRunePickerFixture &Out
     if (!Out.ASC->IsRegistered()) {
         Out.ASC->RegisterComponent();
     }
-    Out.ASC->InitAbilityActorInfo(Out.PlayerState, Out.PlayerState);
+    Out.ASC->SetAvatar(Out.PlayerState);
     return true;
 }
 
@@ -136,7 +137,7 @@ bool FMythicRunePickerFocusTest::RunTest(const FString &Parameters) {
     for (int32 i = 0; i < CellCount && !Earned; ++i) {
         const UMythicRuneDefinition *Rune = Picker->GetCellRune(i);
         if (Rune && Rune->RequiredTag.IsValid() && Rune->HasPayload()) {
-            Fixture.ASC->AddLooseGameplayTag(Rune->RequiredTag);
+            UMythicTagComponent::Add(*Fixture.ASC, FGameplayTagContainer(Rune->RequiredTag));
             Earned = Rune;
         }
     }

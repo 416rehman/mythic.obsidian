@@ -1,5 +1,7 @@
 #include "Misc/AutomationTest.h"
+#include "Tests/Combat/MythicTestBody.h"
 #include "GAS/MythicEventComponent.h"
+#include "GAS/MythicTagComponent.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Tests/Combat/MythicAbilityWindowTestFixture.h"
 #include "Tests/Combat/MythicUtilityWindowTestProbe.h"
@@ -20,7 +22,7 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     auto* Player=Game->GetWorld()->SpawnActor<AMythicPlayerState>(); InitializeAbilityTestPlayer(Player);
     auto* Avatar=InitializeAbilityTestAvatar(Player);
     if (!TestNotNull(TEXT("production local avatar initializes"),Avatar)) return false;
-    auto* ASC=Player->GetMythicAbilitySystemComponent(); auto* Skills=Player->GetSkillComponent();
+    auto* ASC=Player->GetCombatComponent(); auto* Skills=Player->GetSkillComponent();
     auto* Definition=MakeAbilityWindowTestDefinition(Game,FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.CinderLash")));
     Definition->RuntimeAbility=UMythicUtilityWindowTestProbe::StaticClass();
     Definition->ReusePolicy=EMythicAbilityReusePolicy::NoTimedCooldown;
@@ -62,13 +64,10 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("utility skips offensive capture work"), FirstSource && FirstSource->Stats.IsEmpty())) {
         return false;
     }
-    const auto BeforeEffects=ASC->GetActiveEffects(FGameplayEffectQuery()).Num();
     const FGuid Handle=Window->BeginAbilityAction(TEXT("Escape"));
     TestTrue(TEXT("one utility group is admitted"),Handle.IsValid());
-    TestEqual(TEXT("utility builds no outgoing or calculation GE"),ASC->GetActiveEffects(FGameplayEffectQuery()).Num(),BeforeEffects);
     const auto *Group = Window->ActionGroups.Find(Handle);
-    TestTrue(TEXT("Utility prepares neither Mass damage nor an actor effect"),
-        Group && !(*Group)->Damage.Effect && !(*Group)->ActorApplication.IsValid());
+    TestTrue(TEXT("Utility prepares no damage"), Group && !(*Group)->Damage.Effect);
     float Value=0;
     Definition->Actions[0].Parameters[0].Value=500;
     TestTrue(TEXT("parameter remains frozen despite authoring object mutation"),Window->TryGetUtilityActionParameter(Handle,TEXT("Distance"),Value) && Value==320);
@@ -82,15 +81,12 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     const auto Attribute=UMythicAttributeSet_Offense::GetStatusBuildupMultiplierAttribute();
     Definition->Actions[0].SourceAttributes={Attribute};
     ASC->SetNumericAttributeBase(Attribute,2.0f);
-    auto* Effect=NewObject<UGameplayEffect>(); Effect->DurationPolicy=EGameplayEffectDurationType::Infinite;
-    auto& Modifier=Effect->Modifiers.AddDefaulted_GetRef(); Modifier.Attribute=Attribute;
-    Modifier.ModifierOp=EGameplayModOp::Additive; Modifier.ModifierMagnitude=FGameplayEffectModifierMagnitude(FScalableFloat(3));
-    const auto Active=ASC->ApplyGameplayEffectToSelf(Effect,1,ASC->MakeEffectContext());
+    auto Bonus=FMythicTestBody::ChangeStat(*ASC,Attribute,3);
     TestTrue(TEXT("declared source-stat utility commits"),Skills->PressSkill(0) && Window->IsWindowAuthority());
     TestTrue(TEXT("reactivation captures a fresh source without changing the previous snapshot"),
         Window->ActionSources.FindRef(TEXT("Escape")) != FirstSource && FirstSource->Stats.IsEmpty());
     const FGuid Captured=Window->BeginAbilityAction(TEXT("Escape"));
-    ASC->RemoveActiveGameplayEffect(Active); ASC->SetNumericAttributeBase(Attribute,20.0f);
+    FMythicVitalSchedule::Drop(Game->GetWorld(),Bonus); ASC->SetNumericAttributeBase(Attribute,20.0f);
     TestTrue(TEXT("declared source stat survives effect removal and live base changes"),Window->TryReadUtilityActionSourceAttribute(Captured,Attribute,Value) && FMath::IsNearlyEqual(Value,5.0f));
     TestFalse(TEXT("undeclared source attribute cannot fall back to live stats"),Window->TryReadUtilityActionSourceAttribute(Captured,UMythicAttributeSet_Utility::GetStaminaRegenRateAttribute(),Value));
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
@@ -120,14 +116,14 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     const FGuid ShedHandle=Window->BeginAbilityAction(TEXT("Shed")),OldReservation=Probe->StatusReservation;
     int32 Removals = 0;
     bool bNestedActivation = false;
-    const auto Reentry = ASC->RegisterGameplayTagEvent(Burn->GrantedStateTag).AddLambda([&](FGameplayTag, int32 Count) {
+    const auto Reentry = UMythicTagComponent::OnHeld(*ASC, Burn->GrantedStateTag).AddLambda([&](FGameplayTag, int32 Count) {
         if (Count) return;
         ++Removals;
         Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
         bNestedActivation = Skills->PressSkill(0);
     });
     const auto Removal=Window->ConsumeUtilityStatusGroup(ShedHandle,OldReservation);
-    ASC->RegisterGameplayTagEvent(Burn->GrantedStateTag).Remove(Reentry);
+    UMythicTagComponent::OnHeld(*ASC, Burn->GrantedStateTag).Remove(Reentry);
     TestTrue(TEXT("Removing Burn signals the last source exactly once during the action"),
         Removals == 1 && Removal.bRemoved && Removal.ActionGroupId == ShedHandle);
     TestFalse(TEXT("same instance cannot reactivate inside removal callback"),bNestedActivation);

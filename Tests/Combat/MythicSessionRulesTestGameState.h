@@ -22,7 +22,7 @@ inline AMythicGameState *Install(UWorld *World) {
     UClass *StateClass = Mode ? Mode->GameStateClass.Get() : nullptr;
     if (!StateClass || !StateClass->IsChildOf(AMythicGameState::StaticClass())) return nullptr;
 
-    // PostInitializeComponents installs the GameState and applies its authored world-tier effect.
+    // PostInitializeComponents installs the GameState.
     // RPCs also need initialized actors, even in a standalone world without BeginPlay.
     if (!World->AreActorsInitialized()) World->InitializeActorsForPlay(FURL());
     if (!World->AreActorsInitialized()) return nullptr;

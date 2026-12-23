@@ -24,7 +24,7 @@ struct FMythicAbilityPayment {
     FGameplayTag StaminaFailure;
     TArray<FMythicItemCharge, TInlineAllocator<1>> Items;
 
-    bool Collect(TConstArrayView<TObjectPtr<UMythicAbilityCost>> Costs, bool bIncludeHitCosts, FGameplayTagContainer *Failure = nullptr);
+    bool Collect(TConstArrayView<TObjectPtr<UMythicAbilityCost>> Costs, FGameplayTagContainer *Failure = nullptr);
     bool AddItem(const UItemDefinition *Definition, const UMythicItemInstance *Stack, float Quantity, FGameplayTag Failure);
     bool CanPay(FGameplayTagContainer *Failure = nullptr) const;
     bool Pay(float &StaminaPaid) const;
@@ -42,11 +42,4 @@ class UMythicAbilityCost : public UObject {
 public:
     virtual bool AddTo(FMythicAbilityPayment &Price) const
         PURE_VIRTUAL(UMythicAbilityCost::AddTo, return false;);
-
-    bool ShouldOnlyApplyCostOnHit() const { return bOnlyApplyCostOnHit; }
-
-protected:
-    /** If true, this cost should only be applied if this ability hits successfully */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Costs)
-    bool bOnlyApplyCostOnHit = false;
 };

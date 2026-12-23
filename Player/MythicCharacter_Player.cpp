@@ -5,7 +5,7 @@
 #include "Settings/MythicIdentitySettings.h"
 #include "Character/Appearance/MythicAppearanceRenderer.h"
 #include "Input/MythicTraversalComponent.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 
 #include "MythicPlayerState.h"
 #include "Mythic.h"
@@ -129,29 +129,13 @@ void AMythicCharacter_Player::InitializeASC() {
             State = Ctrl->GetPlayerState<AMythicPlayerState>();
         }
     }
-    UAbilitySystemComponent *ResolvedASC = State ? State->GetAbilitySystemComponent() : nullptr;
-    if (!ResolvedASC) {
-        if (const auto *Interface = Cast<IAbilitySystemInterface>(GetController())) {
-            ResolvedASC = Interface->GetAbilitySystemComponent();
-        }
-    }
-    if (!ResolvedASC && ASC_Ref && ASC_Ref->GetAvatarActor() == this) {
-        ResolvedASC = ASC_Ref;
-    }
-    if (!State && ResolvedASC) {
-        State = Cast<AMythicPlayerState>(ResolvedASC->GetOwnerActor());
-    }
-    AActor *OwnerActor = State ? static_cast<AActor *>(State) : (ResolvedASC ? ResolvedASC->GetOwnerActor() : nullptr);
-    if (!OwnerActor || !ResolvedASC || !ResolvedASC->HasBeenInitialized()) return;
-    ASC_Ref = ResolvedASC;
-    const bool bMatchesActorInfo = ASC_Ref->AbilityActorInfo.IsValid()
-        && ASC_Ref->GetOwnerActor() == OwnerActor
-        && ASC_Ref->GetAvatarActor() == this
-        && ASC_Ref->AbilityActorInfo->PlayerController.Get() == Cast<APlayerController>(GetController());
-    if (HasAuthority() || !bMatchesActorInfo) {
-        ASC_Ref->InitAbilityActorInfo(OwnerActor, this);
-    }
-    if (LifeComponent && !LifeComponent->IsInitialized()) LifeComponent->InitializeWithAbilitySystem(ASC_Ref);
+    // Another player's component can reach a client before that player's state does.
+    auto *Found = State ? State->GetCombatComponent() : Combat && Combat->GetAvatarActor() == this ? Combat : nullptr;
+    if (!Found || !Found->HasBeenInitialized()) return;
+    Combat = Found;
+    if (!State) State = Cast<AMythicPlayerState>(Combat->GetOwner());
+    if (HasAuthority() || Combat->GetAvatarActor() != this) Combat->SetAvatar(this);
+    if (LifeComponent && !LifeComponent->IsInitialized()) LifeComponent->InitializeWithAbilitySystem(Combat);
     if (HasAuthority()) {
         // Saved effects resume on the character's Mass record, so the record comes first.
         TryActivateEntityPresentation();
@@ -161,14 +145,14 @@ void AMythicCharacter_Player::InitializeASC() {
             auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
             if (Living && !Living->RestorePlayerCondition(*State)) return;
         }
-        if (EntityPresentationComponent) EntityPresentationComponent->AuthorityBindAbilitySystem(ASC_Ref);
+        if (EntityPresentationComponent) EntityPresentationComponent->AuthorityBindAbilitySystem(Combat);
     }
-    if (TraversalComponent) TraversalComponent->InitializeAbilitySystem(Cast<UMythicAbilitySystemComponent>(ASC_Ref));
+    if (TraversalComponent) TraversalComponent->InitializeAbilitySystem(Combat);
 }
 
-void AMythicCharacter_Player::NotifyAbilitySystemActorInfo(UAbilitySystemComponent *InASC) {
+void AMythicCharacter_Player::NotifyAvatarSet(UMythicCombatComponent *InASC) {
     if (!InASC || InASC->GetAvatarActor() != this) return;
-    if (!ASC_Ref || ASC_Ref->GetAvatarActor() != this) ASC_Ref = InASC;
+    if (!Combat || Combat->GetAvatarActor() != this) Combat = InASC;
     InitializeASC();
 }
 
@@ -222,7 +206,7 @@ void AMythicCharacter_Player::UnPossessed() {
         UnbindPersistentEntityIdentity();
         if (EntityPresentationComponent) EntityPresentationComponent->AuthorityDeactivateEmbodiment();
         LifeComponent->UninitializeFromAbilitySystem();
-        ASC_Ref = nullptr;
+        Combat = nullptr;
         SetActorHiddenInGame(true);
         SetActorEnableCollision(false);
     }
@@ -237,14 +221,14 @@ void AMythicCharacter_Player::OnRep_PlayerState() {
     }
 }
 
-UAbilitySystemComponent *AMythicCharacter_Player::GetAbilitySystemComponent() const {
-    return this->ASC_Ref;
+UMythicCombatComponent *AMythicCharacter_Player::GetCombatComponent() const {
+    return Combat;
 }
 
 void AMythicCharacter_Player::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
-    DOREPLIFETIME(AMythicCharacter_Player, ASC_Ref);
+    DOREPLIFETIME(AMythicCharacter_Player, Combat);
     DOREPLIFETIME(AMythicCharacter_Player, SwingPlayback);
 }
 
@@ -408,7 +392,7 @@ void AMythicCharacter_Player::TryActivateEntityPresentation() {
     if (EntityPresentationComponent->GetAuthorityEntityId() == EntityId
         && EntityPresentationComponent->GetPublicIdentitySnapshot().IsActive()) {
         EntityPresentationComponent->AuthorityBindAbilitySystem(
-            GetAbilitySystemComponent());
+            GetCombatComponent());
         return;
     }
 
@@ -420,7 +404,7 @@ void AMythicCharacter_Player::TryActivateEntityPresentation() {
         return;
     }
     EntityPresentationComponent->AuthorityBindAbilitySystem(
-        GetAbilitySystemComponent());
+        GetCombatComponent());
     if (!EntityPresentationComponent->AuthorityActivateEmbodiment()) {
         EntityPresentationComponent->AuthorityDeactivateEmbodiment();
         return;

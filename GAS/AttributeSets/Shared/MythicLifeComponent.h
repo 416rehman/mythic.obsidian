@@ -2,8 +2,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Abilities/GameplayAbilityTypes.h"
 #include "Engine/EngineTypes.h"
-#include "GameplayEffectExtension.h"
 #include "World/Survival/MythicSurvivalValues.h"
 #include "MassAbilityResourceSample.h"
 #include "MythicStatusMeter.h"
@@ -19,7 +19,7 @@
 #include "Player/MythicRegistryInterface.h"
 #include "MythicLifeComponent.generated.h"
 
-class UMythicAbilitySystemComponent;
+class UMythicCombatComponent;
 class FMythicVitalSchedule;
 struct FMythicPlayerValuesFragment;
 class APawn;
@@ -56,7 +56,7 @@ public:
 
     // Initialize the component using an ability system component.
     UFUNCTION(BlueprintCallable, Category = "Mythic|Health")
-    void InitializeWithAbilitySystem(UAbilitySystemComponent *InASC);
+    void InitializeWithAbilitySystem(UMythicCombatComponent *InASC);
 
     // True once InitializeWithAbilitySystem has run. Used to avoid re-init on repeated InitializeASC calls.
     UFUNCTION(BlueprintPure, Category = "Mythic|Health")
@@ -289,7 +289,7 @@ public:
     bool CanSpendStamina(float Cost) const;
     double SecondsUntilStaminaCostChanges(float Cost) const;
 
-    static float EffectiveCooldownReduction(const UAbilitySystemComponent *System);
+    static float EffectiveCooldownReduction(const UMythicCombatComponent *System);
 
     static float ComputeRegenTarget(float Cur, float Max, float Rate, float DeltaSeconds);
 
@@ -313,7 +313,7 @@ protected:
     friend struct FMythicCondition;
     void StartDeath(AActor *Killer);
     void CommitDeathState(AActor *Owner);
-    void FinishDeath(AActor *Owner, AActor *Killer, UAbilitySystemComponent *ASC);
+    void FinishDeath(AActor *Owner, AActor *Killer, UMythicCombatComponent *ASC);
     FGameplayTag LethalOrigin;
     FGameplayTag LethalStatus;
     FMythicEntityId LethalSource;
@@ -325,7 +325,7 @@ protected:
 
     bool IsOwnerRevivablePlayer() const;
 
-    friend class UMythicAbilitySystemComponent;
+    friend class UMythicCombatComponent;
     void SetSprintExhausted(bool bExhausted);
 
     friend class UMythicPlayerRegistrySubsystem;
@@ -405,7 +405,7 @@ protected:
 
 protected:
     UPROPERTY()
-    TObjectPtr<UAbilitySystemComponent> AbilitySystemComponent;
+    TObjectPtr<UMythicCombatComponent> AbilitySystemComponent;
 
     UPROPERTY()
     TObjectPtr<UMythicAttributeSet_Life> LifeSet;
@@ -431,6 +431,7 @@ protected:
 
     friend class UMythicAttributeSet_Life;
 #if WITH_AUTOMATION_WORKER
+    friend struct FMythicTestBody;
     friend class FMythicViolenceDamageTest;
     friend class FMythicClientBoundedAttributeTest;
 #endif

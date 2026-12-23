@@ -6,10 +6,13 @@
 #include "GameModes/GameState/MythicGameState.h"
 #include "GAS/Combat/MythicImpactRules.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
+#include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicStatDiminishing.h"
+#include "GAS/MythicTagComponent.h"
 #include "MassAbilitySet.h"
 #include "MassCommonFragments.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Tests/Combat/MythicMassHit.h"
 #include "Tests/GAS/MythicModifierTrial.h"
 #include "Tests/GAS/MythicPaymentStudy.h"
 #include "Tests/GAS/MythicStatusStudy.h"
@@ -49,7 +52,7 @@ struct FDamageNotice {
     float Lost = 0.f;
     float Absorbed = 0.f;
 
-    FDelegateHandle Listen(UAbilitySystemComponent &ASC, FGameplayTag Tag) {
+    FDelegateHandle Listen(UMythicCombatComponent &ASC, FGameplayTag Tag) {
         return UMythicEventComponent::On(ASC, Tag).AddLambda([this, Tag](const FGameplayEventData *Data) {
             ++Count;
             if (!Data || Data->EventTag != Tag) return;
@@ -86,7 +89,7 @@ struct FImpactTrial {
     FMassAbilityWorkspace Work;
     TMap<FGameplayTag, float> Amounts;
     FConversionResult Converted;
-    UMythicAbilitySystemComponent *Source = nullptr;
+    UMythicCombatComponent *Source = nullptr;
     const UMythicCombatSettings &Settings = *GetDefault<UMythicCombatSettings>();
     const UGameplayEffect *Fixed = nullptr;
     const AMythicGameState *State = nullptr;
@@ -274,7 +277,7 @@ struct FImpactTrial {
         ASC->SetNumericAttributeBase(FDefense::GetArmorAttribute(), Case.Armor);
         ASC->SetNumericAttributeBase(FDefense::GetIncomingDamageMultiplierAttribute(), Case.Incoming);
         ASC->SetNumericAttributeBase(FDefense::GetDodgeChanceAttribute(), Case.Dodge);
-        if (Case.bInvincible) ASC->AddLooseGameplayTag(GAS_BUFF_INVINCIBLE);
+        if (Case.bInvincible) UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_BUFF_INVINCIBLE));
 
         if (Case.bOverkill) UMythicAttributeSet_Life::SeedHealth(*ASC, Case.Amount / 4.f);
         FBalance Balance;
@@ -332,13 +335,13 @@ struct FImpactTrial {
         FDamageNotice Delivered, Received;
         const auto Sent = Delivered.Listen(*Source, GAS_EVENT_DMG_DELIVERED);
         const auto Taken = Received.Listen(*ASC, GAS_EVENT_DMG_RECEIVED);
-        const bool bApplied = Source->ApplyGameplayEffectSpecToTarget(Spec, ASC).WasSuccessfullyApplied();
+        if (Case.bFixed) UMythicDamageApplication::ExecuteTargetDamage(Spec, ASC, GAS_SETBYCALLER_GENERIC);
+        else MythicMassHit::ActorHitsActor(*Source, *ASC->GetAvatarActor(), Handle);
         UMythicEventComponent::On(*Source, GAS_EVENT_DMG_DELIVERED).Remove(Sent);
         UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).Remove(Taken);
-        if (!bApplied) return false;
 
-        if (!Test.TestEqual(TEXT("GAS applies the reference result"), Hit->IsCriticalHit(), bExpected)
-            || !Test.TestEqual(TEXT("The actorless decision agrees with GAS"), Critical.bEnabled, Hit->IsCriticalHit())) return false;
+        if (!Test.TestEqual(TEXT("The live hit has the expected critical"), Hit->IsCriticalHit(), bExpected)
+            || !Test.TestEqual(TEXT("The actorless decision agrees with the live hit"), Critical.bEnabled, Hit->IsCriticalHit())) return false;
         const float Attempted = Rules.Scale(Damage, Case.Incoming, 1.f);
         const bool bBlocked = Rules.Blocks(Case.bInvincible);
         const bool bDodge = !Case.bFixed && !bBlocked && MythicCombat::RollSucceeds(

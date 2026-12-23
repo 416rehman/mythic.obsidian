@@ -3,7 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
-#include "AbilitySystemInterface.h"
+#include "GAS/MythicCombatComponent.h"
 #include "AttributeSet.h"
 #include "GameplayEffectTypes.h"
 #include "Components/ActorComponent.h"
@@ -101,7 +101,7 @@ public:
     TArray<FProficiency> Proficiencies;
 
     UPROPERTY()
-    TObjectPtr<UAbilitySystemComponent> ASC;
+    TObjectPtr<UMythicCombatComponent> ASC;
 
     /**
      * Authority-only restore of the complete authored roster after canonical Stat Definitions are ready. The call

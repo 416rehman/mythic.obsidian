@@ -199,6 +199,9 @@ public:
         });
     }
 
+    /** Its rune applies this one and ends it, so nothing else puts it on a character. */
+    bool IsHeldByRune() const;
+
     /** Player-facing localized name shown on badges, combat teaching, and tooltips. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Presentation")
     FText DisplayName;

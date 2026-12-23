@@ -3,8 +3,7 @@
 #include "MythicCharacterPageWidget.h"
 
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemBlueprintLibrary.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
 #include "Components/HorizontalBox.h"
@@ -175,7 +174,7 @@ void UMythicCharacterPageWidget::BindProgression() {
     if (!PC) {
         return;
     }
-    auto *Stats = UMythicStatComponent::Find(UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PC->PlayerState));
+    auto *Stats = UMythicStatComponent::Find(UMythicCombatComponent::Find(PC->PlayerState));
     if (!Stats) {
         return;
     }
@@ -189,7 +188,7 @@ void UMythicCharacterPageWidget::UnbindProgression() {
         return;
     }
     if (const APlayerController *PC = GetOwningPlayer()) {
-        if (auto *Stats = UMythicStatComponent::Find(UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PC->PlayerState))) {
+        if (auto *Stats = UMythicStatComponent::Find(UMythicCombatComponent::Find(PC->PlayerState))) {
             Stats->OnStatChanged.RemoveAll(this);
         }
     }
@@ -233,7 +232,7 @@ void UMythicCharacterPageWidget::RefreshHeader() {
     float Current = 0.0f;
     float Max = 0.0f;
     if (const APlayerState *PS = PC->PlayerState) {
-        if (const UAbilitySystemComponent *ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(
+        if (const UMythicCombatComponent *ASC = UMythicCombatComponent::Find(
                 const_cast<APlayerState *>(PS))) {
             Current = UMythicStatComponent::Read(ASC, UMythicAttributeSet_Proficiencies::GetOverallXpAttribute());
             Max = UMythicStatComponent::Read(ASC, UMythicAttributeSet_Proficiencies::GetOverallXpMaxAttribute());

@@ -3,10 +3,13 @@
 #include "GAS/Effects/MythicStatusGroupReservation.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "GAS/MythicTagComponent.h"
+#include "Tests/Combat/MythicTestBody.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "GameplayEffect.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Misc/ScopeExit.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusGroupReservationTest,"Mythic.Combat.StatusGroupReservation",
@@ -17,7 +20,7 @@ bool FMythicStatusGroupReservationTest::RunTest(const FString&) {
     auto* World=Game->GetWorld();
     auto* Player=World->SpawnActor<AMythicPlayerState>(); InitializeAbilityTestPlayer(Player);
     auto* Avatar=InitializeAbilityTestAvatar(Player);
-    auto* ASC=Player->GetMythicAbilitySystemComponent();
+    auto* ASC=Player->GetCombatComponent();
     auto* Registry=Game->GetSubsystem<UMythicStatusRegistry>();
     if (!TestNotNull(TEXT("production recipient initializes"),Avatar) || !TestNotNull(TEXT("canonical registry initializes"),Registry)) return false;
     auto CopyStatus=[&](const TCHAR* Name) {
@@ -36,20 +39,18 @@ bool FMythicStatusGroupReservationTest::RunTest(const FString&) {
     auto Apply=[&](UMythicStatusEffectDefinition* Definition,AActor* Source,float Seconds) {
         return UMythicStatusRegistry::ApplyStatusEffect(ASC,Definition,Source,Source,Seconds);
     };
-    TArray<FActiveGameplayEffectHandle> Observed;
-    const auto Applied = ASC->OnGameplayEffectAppliedDelegateToSelf.AddLambda(
-        [&](UAbilitySystemComponent *, const FGameplayEffectSpec &, FActiveGameplayEffectHandle Handle) {
-            Observed.AddUnique(Handle);
-        });
-    ON_SCOPE_EXIT { ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Applied); };
-    auto Find=[&](const UMythicStatusEffectDefinition* Definition,const AActor* Source) {
-        for (const auto Handle : Observed) {
-            const auto* Effect=ASC->GetActiveGameplayEffect(Handle);
-            if (Effect && Effect->Spec.GetContext().GetSourceObject()==Definition && Effect->Spec.GetContext().GetInstigator()==Source) return Handle;
+    const auto Find = [&](const UMythicStatusEffectDefinition &Definition, const AActor *Source) -> TOptional<FMythicTimedStatus> {
+        for (const auto &Active : FMythicTestBody::FindStatuses(*ASC, Definition)) {
+            if (Active.Spec.Data->GetContext().GetInstigator() == Source) return Active;
         }
-        return FActiveGameplayEffectHandle{};
+        return {};
     };
-    auto Clear=[&]() { ASC->RemoveActiveEffects(FGameplayEffectQuery{}); };
+    const auto SecondsLeft = [World](const FMythicTimedStatus &Status) {
+        return Status.Remaining(FTimespan::FromSeconds(UMythicClockSubsystem::Now(*World)));
+    };
+    const auto Damage = [](const FGameplayEffectSpec &Spec) {
+        return Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
+    };
     TArray<const UMythicStatusEffectDefinition*> Priority = {Burn, Poison, Weaken};
     for (const auto *Status : Registry->GetAllStatuses()) {
         if (!Priority.ContainsByPredicate([Status](const auto *Entry) { return Entry->StatusType == Status->StatusType; })) {
@@ -63,42 +64,38 @@ bool FMythicStatusGroupReservationTest::RunTest(const FString&) {
         TestTrue(TEXT("uneven source A Burn applies"),Apply(Burn,SourceA,12));
     }
     TestTrue(TEXT("independent source B Burn applies"),Apply(Burn,SourceB,4));
-    const auto HandleA=Find(Burn,SourceA),HandleB=Find(Burn,SourceB);
-    const auto* A=ASC->GetActiveGameplayEffect(HandleA);
-    const auto* B=ASC->GetActiveGameplayEffect(HandleB);
-    if (!TestNotNull(TEXT("source A group exists"),A) || !TestNotNull(TEXT("source B group exists"),B)) return false;
-    const float DamageA=A->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE,false,0);
-    const FGameplayEffectSpec SpecB=B->Spec;
-    const float StartB=B->StartWorldTime;
+    const auto A = Find(*Burn, SourceA), B = Find(*Burn, SourceB);
+    if (!TestTrue(TEXT("each source has its own group"), A && B)) return false;
+    const float DamageA = Damage(*A->Spec.Data);
+    const FGameplayEffectSpec SpecB = *B->Spec.Data;
+    const double RemainingB = SecondsLeft(*B);
     auto First=FMythicStatusGroupReservation::Reserve(ASC,Priority);
     auto Rival=FMythicStatusGroupReservation::Reserve(ASC,Priority);
     if (!TestTrue(TEXT("two observers may reserve the same current group"),First.IsValid() && Rival.IsValid())) return false;
     bool bRemovedA = false;
     FMythicStatusGroupRemoval Reentrant,ReentrantRival;
-    const auto Reentry=ASC->OnAnyGameplayEffectRemovedDelegate().AddLambda([&](const FActiveGameplayEffect& Removed) {
-        if (Removed.Handle != HandleA) return;
-        bRemovedA = true;
+    const auto Reentry = UMythicTagComponent::OnSources(*ASC, Burn->GrantedStateTag).AddLambda([&](FGameplayTag, int32) {
+        bRemovedA = !Find(*Burn, SourceA);
         Reentrant = First->Consume();
         ReentrantRival = Rival->Consume();
     });
     const auto Receipt=First->Consume();
-    ASC->OnAnyGameplayEffectRemovedDelegate().Remove(Reentry);
+    UMythicTagComponent::OnSources(*ASC, Burn->GrantedStateTag).Remove(Reentry);
     TestTrue(TEXT("one exact removal receipt is returned"),Receipt.bRemoved && Receipt.ReceiptId.IsValid());
     TestEqual(TEXT("all three source A members are reported"),Receipt.StackCount,3);
     TestEqual(TEXT("exact aggregate survives into descriptive receipt"),Receipt.DamagePerTick,DamageA);
-    TestTrue(TEXT("The GAS listener sees the exact group leave"), bRemovedA);
+    TestTrue(TEXT("A listener sees the exact group leave"), bRemovedA);
     TestFalse(TEXT("reentry cannot consume twice"),Reentrant.bRemoved);
-    TestFalse(TEXT("another lease cannot consume while GAS removal callbacks run"),ReentrantRival.bRemoved);
+    TestFalse(TEXT("another reservation cannot consume while listeners run"),ReentrantRival.bRemoved);
     TestFalse(TEXT("repeat cannot replay a receipt"),First->Consume().bRemoved);
     TestFalse(TEXT("rival reservation cannot remove another source"),Rival->Consume().bRemoved);
-    TestNull(TEXT("source A exact handle was removed"),ASC->GetActiveGameplayEffect(HandleA));
-    B=ASC->GetActiveGameplayEffect(HandleB);
-    if (!TestNotNull(TEXT("source B exact handle remains"),B)) return false;
-    TestTrue(TEXT("source B context remains identical"),B->Spec.GetContext().Get()==SpecB.GetContext().Get());
-    TestEqual(TEXT("source B duration unchanged"),B->GetDuration(),SpecB.GetDuration());
-    TestEqual(TEXT("source B start time unchanged"),B->StartWorldTime,StartB);
-    TestEqual(TEXT("source B stack count unchanged"),B->Spec.GetStackCount(),SpecB.GetStackCount());
-    TestEqual(TEXT("source B magnitude unchanged"),B->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE,false,0),SpecB.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE,false,0));
+    TestFalse(TEXT("source A's group was removed"), Find(*Burn, SourceA).IsSet());
+    const auto Kept = Find(*Burn, SourceB);
+    if (!TestTrue(TEXT("source B's own group remains"), Kept && Kept->Handle == B->Handle)) return false;
+    TestTrue(TEXT("source B context remains identical"), Kept->Spec.Data->GetContext().Get() == SpecB.GetContext().Get());
+    TestEqual(TEXT("source B keeps its time"), SecondsLeft(*Kept), RemainingB, static_cast<double>(UE_KINDA_SMALL_NUMBER));
+    TestEqual(TEXT("source B stack count unchanged"), Kept->Spec.Data->GetStackCount(), SpecB.GetStackCount());
+    TestEqual(TEXT("source B magnitude unchanged"), Damage(*Kept->Spec.Data), Damage(SpecB));
 
     for (int32 Index=0;Index<3;++Index) TestTrue(TEXT("restore capped A group"),Apply(Burn,SourceA,12));
     auto Capped=FMythicStatusGroupReservation::Reserve(ASC,Priority);
@@ -111,13 +108,13 @@ bool FMythicStatusGroupReservationTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("valid group reserves before source death"),SourceDies.IsValid())) return false;
     SourceA->Destroy();
     TestTrue(TEXT("old recipient-owned affliction remains removable after source destruction"),SourceDies->Consume().bRemoved);
-    TestNotNull(TEXT("other source remains after source destruction removal"),ASC->GetActiveGameplayEffect(HandleB));
+    TestTrue(TEXT("other source remains after source destruction removal"), Find(*Burn, SourceB).IsSet());
 
     TestTrue(TEXT("longer Poison applies alongside shorter Burn"),Apply(Poison,SourceB,20));
     auto Ordered=FMythicStatusGroupReservation::Reserve(ASC,Priority);
     if (!TestTrue(TEXT("ordered group reserves"),Ordered.IsValid())) return false;
     TestTrue(TEXT("family priority wins before cross-family duration"),Ordered->Consume().Definition==Burn);
-    Clear();
+    FMythicTestBody::ClearStatuses(*ASC);
 
     TestTrue(TEXT("source B Poison applies"),Apply(Poison,SourceB,5));
     Poison->bAllowSourceGroupRemoval=false;
@@ -125,35 +122,27 @@ bool FMythicStatusGroupReservationTest::RunTest(const FString&) {
     Poison->bAllowSourceGroupRemoval=true;
     auto External=FMythicStatusGroupReservation::Reserve(ASC,Priority);
     if (!TestTrue(TEXT("explicitly permitted source-isolated Poison reserves"),External.IsValid())) return false;
-    Clear();
+    FMythicTestBody::ClearStatuses(*ASC);
     TestFalse(TEXT("external cleanse invalidates the reservation"),External->Consume().bRemoved);
 
     auto* SourceC=World->SpawnActor<AActor>();
     TestTrue(TEXT("Weaken applies from the first source"),Apply(Weaken,SourceB,5));
-    const auto Shared=Find(Weaken,SourceB);
-    const auto* Group=ASC->GetActiveGameplayEffect(Shared);
-    if (!TestNotNull(TEXT("the shared control group exists"),Group)) return false;
-    TestTrue(TEXT("Weaken groups by target"),Group->Spec.Def->GetStackingType()==EGameplayEffectStackingType::AggregateByTarget);
+    const auto Shared = Find(*Weaken, SourceB);
+    if (!TestTrue(TEXT("Weaken groups by target"), Shared
+        && Shared->Spec.Data->Def->GetStackingType() == EGameplayEffectStackingType::AggregateByTarget)) return false;
     TestTrue(TEXT("the second source refreshes Weaken"),Apply(Weaken,SourceC,12));
-    TestEqual(TEXT("both appliers share one handle"),Find(Weaken,SourceC),Shared);
+    const auto Refreshed = Find(*Weaken, SourceC);
+    TestTrue(TEXT("both appliers share one group"), Refreshed && Refreshed->Handle == Shared->Handle);
     TestFalse(TEXT("opt-in cannot isolate a shared effect"),FMythicStatusGroupReservation::Reserve(ASC,Priority).IsValid());
-    TestNotNull(TEXT("both contributions survive rejection"),ASC->GetActiveGameplayEffect(Shared));
-    Clear();
-    TestTrue(TEXT("finite Poison for protection check applies"),Apply(Poison,SourceB,5));
-    const auto* Protectable=ASC->GetActiveGameplayEffect(Find(Poison,SourceB));
-    if (!TestNotNull(TEXT("protectable source group exists"),Protectable)) return false;
-    FGameplayEffectSpec ProtectedSpec=Protectable->Spec;
-    ProtectedSpec.AppendDynamicAssetTags(GAS_STATUS_GROUP_REMOVAL_PROTECTED.GetTag().GetSingleTagContainer());
-    Clear();
-    TestTrue(TEXT("explicitly protected finite group applies"),ASC->ApplyGameplayEffectSpecToSelf(ProtectedSpec).IsValid());
-    TestFalse(TEXT("effect protection overrides definition permission"),FMythicStatusGroupReservation::Reserve(ASC,Priority).IsValid());
-    Clear();
-    TestTrue(TEXT("short-lived group applies"),Apply(Poison,SourceB,0.02f));
+    const auto Rejected = Find(*Weaken, SourceC);
+    TestTrue(TEXT("the shared group survives rejection"), Rejected && Rejected->Handle == Shared->Handle);
+    FMythicTestBody::ClearStatuses(*ASC);
+    TestTrue(TEXT("a timed group applies"),Apply(Poison,SourceB,5));
     auto Expiring=FMythicStatusGroupReservation::Reserve(ASC,Priority);
     if (!TestTrue(TEXT("unexpired finite group reserves"),Expiring.IsValid())) return false;
-    World->Tick(LEVELTICK_All,0.1f);
+    TestTrue(TEXT("the group runs out"), FMythicTestBody::Expire(*ASC, *Poison));
     TestFalse(TEXT("natural expiry cannot produce a later removal receipt"),Expiring->Consume().bRemoved);
-    Clear();
+    FMythicTestBody::ClearStatuses(*ASC);
 
     TestTrue(TEXT("final Poison applies"),Apply(Poison,SourceB,5));
     auto Incarnation=FMythicStatusGroupReservation::Reserve(ASC,Priority);
@@ -161,8 +150,7 @@ bool FMythicStatusGroupReservationTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("recipient lease and real presentation exist"),Incarnation.IsValid() && Presentation)) return false;
     Presentation->AuthorityDeactivateEmbodiment();
     TestFalse(TEXT("recipient incarnation loss invalidates removal"),Incarnation->Consume().bRemoved);
-    TestTrue(TEXT("invalidated consume does not change the recipient status store"),Find(Poison,SourceB).IsValid());
-    Clear();
+    TestFalse(TEXT("a body that leaves play takes its statuses with it"),Find(*Poison, SourceB).IsSet());
     return true;
 }
 #endif

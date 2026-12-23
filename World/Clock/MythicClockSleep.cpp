@@ -2,7 +2,7 @@
 
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "Engine/World.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicTagComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -32,7 +32,7 @@ const FGameplayTagContainer &SleepBlockers() {
 bool MaySleep(const AMythicPlayerState &Player) {
     const auto *Controller = Player.GetPlayerController();
     const auto *Avatar = Cast<AMythicCharacter_Player>(Player.GetPawn());
-    const auto *ASC = Player.GetMythicAbilitySystemComponent();
+    const auto *ASC = Player.GetCombatComponent();
     return ParticipatesInSleep(&Player) && Player.GetPersistentEntityId().IsValid()
         && IsValid(Controller) && Controller->PlayerState == &Player && IsValid(Avatar)
         && Controller->GetPawn() == Avatar && Avatar->GetCharacterMovement()->IsMovingOnGround()
@@ -54,7 +54,7 @@ bool UMythicClockSubsystem::SleepUntil(AMythicPlayerState &Player, int32 WakeHou
         return false;
     }
 
-    auto *ASC = Player.GetMythicAbilitySystemComponent();
+    auto *ASC = Player.GetCombatComponent();
     if (UMythicTagComponent::Has(ASC, TAG_Status_Sleeping)) return false;
     FPlayerThreat Threat{Player.GetPersistentEntityId()};
     UMythicCognitiveBrainSubsystem::CheckPlayerThreats(*GetWorld(), MakeArrayView(&Threat, 1));
@@ -81,7 +81,7 @@ void UMythicClockSubsystem::RemoveSleeper(int32 Index) {
     Sleepers.RemoveAtSwap(Index, EAllowShrinking::No);
     if (!Player) return;
     Player->OnPawnSet.RemoveDynamic(this, &ThisClass::OnSleeperPawnChanged);
-    if (auto *ASC = Player->GetMythicAbilitySystemComponent()) {
+    if (auto *ASC = Player->GetCombatComponent()) {
         for (FGameplayTag Tag : SleepBlockers()) {
             UMythicTagComponent::OnHeld(*ASC, Tag).RemoveAll(this);
         }

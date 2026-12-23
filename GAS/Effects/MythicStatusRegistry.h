@@ -21,15 +21,13 @@ MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_SETBYCALLER_STATUS_DURATION);
 MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE);
 
 class UGameplayEffect;
-class UAbilitySystemComponent;
-class UMythicAbilitySystemComponent;
+class UMythicCombatComponent;
 class FMythicVitalSchedule;
 struct FMythicCombatQueryHit;
 struct FMythicStatusReaction;
 struct FMythicStatusSpill;
 struct FMythicStrikeStats;
 namespace MythicMassCombat { struct FAttack; }
-class UMythicGameplayAbility;
 class UMythicStatusEffectDefinition;
 struct FStreamableHandle;
 enum class EMythicStatusControlOperation : uint8;
@@ -131,7 +129,7 @@ public:
     virtual void Deinitialize() override;
     TConstArrayView<FMythicMappedSurvivalStatus> GetSurvivalEffects() const { return SurvivalEffects; }
     TConstArrayView<FMythicStatusProc> GetOnHit() const { EnsureIndexed(); return OnHit; }
-    static TConstArrayView<FMythicStatusProc> OnHitFor(const UAbilitySystemComponent *ASC);
+    static TConstArrayView<FMythicStatusProc> OnHitFor(const UMythicCombatComponent *ASC);
     static void AppendCaptures(TArray<FGameplayEffectAttributeCaptureDefinition> &Out,
                                EGameplayEffectAttributeCaptureSource Side);
     static TConstArrayView<FGameplayAttribute> ProcAttributes(EGameplayEffectAttributeCaptureSource Side);
@@ -142,7 +140,6 @@ public:
     UMythicStatusEffectDefinition *FindStatus(FGameplayTag StatusType) const;
 
     UMythicStatusEffectDefinition *FindStatusByMeter(EMythicStatusMeter Meter) const;
-    bool PaysDamageDirectly(const UGameplayEffect *Effect) const;
 
     /** Returns every canonical authored status for deterministic UI and tooling enumeration. */
     UFUNCTION(BlueprintPure, Category = "Status")
@@ -154,34 +151,30 @@ public:
 
     /** Native reactive producers retain activation/depth without changing the existing Blueprint call surface. */
     static bool ApplyStatusToActorWithContext(AActor *Target, FGameplayTag StatusType, AActor *Instigator, float DurationOverride,
-                                              const FGameplayEffectContextHandle &SourceContext, const UMythicGameplayAbility *Ability = nullptr,
+                                              const FGameplayEffectContextHandle &SourceContext,
                                               const MythicCombat::FHitRollKey &RollKey = {});
-
-    /** Null for a hazard or the world itself, which own no component. */
-    static UAbilitySystemComponent *ResolveStatusEffectSourceASC(AActor *Instigator);
 
     static float GetStatusResistance(const AActor *Target, FGameplayTag Status);
     static bool ApplyFromMass(AActor &Target, const MythicMassCombat::FAttack &Source, FGameplayTag Status, float Duration,
                               const MythicCombat::FHitRollKey &Key, float ResistRoll);
 
     /** Applies an already-resolved status to an ASC. Returns false when the status has no effect authored. */
-    static bool ApplyStatusEffect(UAbilitySystemComponent *TargetASC, const UMythicStatusEffectDefinition *Definition, AActor *Instigator,
+    static bool ApplyStatusEffect(UMythicCombatComponent *TargetASC, const UMythicStatusEffectDefinition *Definition, AActor *Instigator,
                                   AActor *Causer, float DurationOverride = 0, const FGameplayEffectContextHandle &SourceContext = {},
-                                  const UMythicGameplayAbility *Ability = nullptr,
                                   const MythicCombat::FHitRollKey &RollKey = {}, float ExposureLevel = 0.f,
                                   const MythicMassCombat::FAttack *MassSource = nullptr);
 
     static bool ApplyWorldExposure(const FMythicCombatQueryHit &Target, const UMythicStatusEffectDefinition *Definition,
                                    AActor &Causer, float Severity, float Duration);
 
-    static bool ApplyWorldExposure(UAbilitySystemComponent &Target, const UMythicStatusEffectDefinition *Definition,
+    static bool ApplyWorldExposure(UMythicCombatComponent &Target, const UMythicStatusEffectDefinition *Definition,
                                    AActor &Causer, float Severity, float Duration);
 
-    static bool RemoveMatching(UAbilitySystemComponent &System, TFunctionRef<bool(const FGameplayEffectSpec &)> Matches);
-    static void RemoveGrantedStatuses(UAbilitySystemComponent &System, FGameplayTag Tag);
-    static bool ClearCapturedGroups(UMythicAbilitySystemComponent &ASC);
-    static bool CaptureGroups(UMythicAbilitySystemComponent &ASC, double Now, TArray<FMythicStatusSpill> &Groups);
-    bool ResumeGroup(UMythicAbilitySystemComponent &ASC, const FMythicStatusSpill &Group, double Remaining, double Delay) const;
+    static bool RemoveMatching(UMythicCombatComponent &System, TFunctionRef<bool(const FGameplayEffectSpec &)> Matches);
+    static void RemoveGrantedStatuses(UMythicCombatComponent &System, FGameplayTag Tag);
+    static bool ClearCapturedGroups(UMythicCombatComponent &ASC);
+    static bool CaptureGroups(UMythicCombatComponent &ASC, double Now, TArray<FMythicStatusSpill> &Groups);
+    bool ResumeGroup(UMythicCombatComponent &ASC, const FMythicStatusSpill &Group, double Remaining, double Delay) const;
 
     /** A captured action can supply the stats after the source actor leaves. */
     static bool ComposeMagnitudes(FGameplayEffectSpec &Spec, const FGameplayEffectSpec *Previous,
@@ -195,7 +188,7 @@ public:
 
     const FMythicStatusBurst *FindBurst(FGameplayTag Tag) const { return Library ? Library->Bursts.Find(Tag) : nullptr; }
 
-    static void PlayStatusCue(UAbilitySystemComponent *TargetASC, const FGameplayTag &CueTag);
+    static void PlayStatusCue(UMythicCombatComponent *TargetASC, const FGameplayTag &CueTag);
 
     /**
       * Whether this application is the one that should teach the player what the status is. True only for a player
@@ -224,13 +217,13 @@ public:
     static float ResolveApplierPowerMultiplier(const AActor *Instigator, const FGameplayEffectContextHandle& SourceContext = {});
 
     /**
-     * The combined strength of every active control-status handle of one kind on a target. Each handle carries the
+     * The combined strength of every active control status of one kind on a target. Each one carries the
      * exact multiplicative aggregate snapshotted from all of its application rolls. Reductions (Slow, Weaken) are
      * floored so they can never reach a full stop; bonuses (Terrify) multiply upward. When no authored aggregate is
      * present, the pre-band constant is used once. Returns 1.0 when the target carries no status of this kind.
      */
-    static float GetControlReductionMultiplier(const UAbilitySystemComponent *TargetASC, FGameplayTag StateTag, float FallbackMagnitude);
-    static float GetControlBonusMultiplier(const UAbilitySystemComponent *TargetASC, FGameplayTag StateTag, float FallbackMagnitude);
+    static float GetControlReductionMultiplier(const UMythicCombatComponent *TargetASC, FGameplayTag StateTag, float FallbackMagnitude);
+    static float GetControlBonusMultiplier(const UMythicCombatComponent *TargetASC, FGameplayTag StateTag, float FallbackMagnitude);
 
     // Shared by both: the applier's raw stat value, or a sentinel when there is no stat to read.
     static bool TryReadApplierStat(const AActor *Instigator, const FGameplayAttribute &Attribute, float &OutRaw, const FGameplayEffectContextHandle& SourceContext = {});
@@ -267,13 +260,8 @@ private:
     UPROPERTY(Transient)
     TArray<FMythicMappedSurvivalStatus> SurvivalEffects;
     TArray<FMythicStatusProc> OnHit;
-    enum class EStatusDelivery : uint8 { Engine, DirectPulse, TimedPulse, TimedTags };
-    TMap<FObjectKey, EStatusDelivery> StatusDelivery;
-    static EStatusDelivery Classify(const UGameplayEffect &Effect);
-    static bool ObservesApplication(const UAbilitySystemComponent &Target, const UAbilitySystemComponent *Source);
-    TSharedPtr<FMythicVitalSchedule> StatusClock(UMythicAbilitySystemComponent &System, const FGameplayEffectSpec &Spec) const;
-
-    static bool PrepareStatusPeriod(FGameplayEffectSpec &Spec, UAbilitySystemComponent &Target, float &Period);
+    /** Every effect a status can put on a player, with the tags they need to receive it. */
+    TMap<FObjectKey, FGameplayTagQuery> Recipients;
 
     bool bIndexed = false;
 

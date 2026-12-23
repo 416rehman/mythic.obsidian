@@ -1,9 +1,11 @@
 #include "MythicVitalEffect.h"
 
+#include "Abilities/GameplayAbilityTypes.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicEffectProjection.h"
+#include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicTagComponent.h"
@@ -46,38 +48,23 @@ TOptional<FMythicVitalEffect> FMythicVitalEffect::Bind(const UGameplayEffect &Ef
     return Result;
 }
 
-TOptional<bool> FMythicVitalEffect::TryApplySkill(UAbilitySystemComponent &Target, const FGameplayEffectSpec &Spec) {
-    // Read the final spec so a Blueprint or equipped item can change the offer.
-    if (!Spec.Def || Spec.GetStackCount() != 1 || !Spec.DynamicGrantedTags.IsEmpty()
-        || !Spec.GetDynamicAssetTags().IsEmpty() || !Spec.CapturedTargetTags.GetSpecTags().IsEmpty()) return {};
-    const auto Grant = Bind(*Spec.Def, Spec.GetLevel(), [&](FGameplayTag Tag) { return Spec.SetByCallerTagMagnitudes.Find(Tag); });
-    FTimespan Period, Duration;
-    if (!Grant || !FMassAbilityAmount::ReadTime(Spec.GetPeriod(), Period) || Period != Grant->Period
-        || !FMassAbilityAmount::ReadTime(Spec.GetDuration(), Duration) || Duration != Grant->Duration) return {};
-    return Grant->TryApply(Target, Spec.GetContext(), *Spec.CapturedSourceTags.GetAggregatedTags(), &Spec);
+bool FMythicVitalEffect::Give(UMythicCombatComponent &Target, const UGameplayEffect &Effect, float Level, float Amount,
+        const FGameplayEffectContextHandle &Context, const FGameplayTagContainer &SourceTags) {
+    const auto Grant = Bind(Effect, Level, [&](FGameplayTag Tag) { return Tag == GAS_SETBYCALLER_GENERIC ? &Amount : nullptr; });
+    return Grant && Grant->TryApply(Target, Context, SourceTags);
 }
 
-TOptional<bool> FMythicVitalEffect::TryApply(UAbilitySystemComponent &Target, const FGameplayEffectContextHandle &Context,
-        const FGameplayTagContainer &SourceTags, const FGameplayEffectSpec *QuerySpec) const {
-    auto *Sender = Context.GetOriginalInstigatorAbilitySystemComponent();
-    auto *System = Cast<UMythicAbilitySystemComponent>(&Target);
-    if (!System || !System->IsOwnerActorAuthoritative() || !IsValid(Sender)
-        || (!System->GameplayEffectApplicationQueries.IsEmpty() && (!IsTimed() || !QuerySpec))
-        || System->OnGameplayEffectAppliedDelegateToSelf.IsBound()
-        || Sender->OnGameplayEffectAppliedDelegateToTarget.IsBound()) return {};
-    auto *Life = UMythicLifeComponent::FindHealthComponent(System->GetAvatarActor());
-    if (!IsValid(Life) || !Life->IsInitialized()) return {};
-    if (!IsTimed()) return Deliver(System, Life, Context, SourceTags);
-
-    if (System != Sender || System->OnPeriodicGameplayEffectExecuteDelegateOnSelf.IsBound()
-        || Sender->OnPeriodicGameplayEffectExecuteDelegateOnTarget.IsBound()
-        || System->GetGameplayEffectCount(Definition->GetClass(), nullptr, false)) return {};
+bool FMythicVitalEffect::TryApply(UMythicCombatComponent &Target, const FGameplayEffectContextHandle &Context,
+        const FGameplayTagContainer &SourceTags) const {
+    auto *Life = Target.IsOwnerActorAuthoritative() ? UMythicLifeComponent::FindHealthComponent(Target.GetAvatarActor()) : nullptr;
+    if (!IsValid(Life) || !Life->IsInitialized()) return false;
+    if (!IsTimed()) return Deliver(&Target, Life, Context, SourceTags);
     auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(Life->GetWorld());
-    if (!Living) return {};
-    return Living->VitalEffects()->Apply(*Life, *System, *this, Context, SourceTags, QuerySpec);
+    return Living && FMythicGameplayEffectContext::FindSource(Context) == &Target
+        && Living->VitalEffects()->Apply(*Life, Target, *this, Context, SourceTags);
 }
 
-bool FMythicVitalEffect::Deliver(UMythicAbilitySystemComponent *System, UMythicLifeComponent *Life,
+bool FMythicVitalEffect::Deliver(UMythicCombatComponent *System, UMythicLifeComponent *Life,
         FGameplayEffectContextHandle Context, const FGameplayTagContainer &SourceTags) const {
     auto *Avatar = System->GetAvatarActor();
     FGameplayEventData Event;

@@ -8,7 +8,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/MythicTags_Inventory.h"
@@ -195,7 +195,7 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, FMythicWorldClockFixture 
     if (!Test.TestNotNull(TEXT("the authority has a player"), Player)) return false;
     InitializeAbilityTestPlayer(Player);
     if (!Test.TestNotNull(TEXT("the player has a body"), InitializeAbilityTestAvatar(Player))) return false;
-    auto &Attacker = *Player->GetMythicAbilitySystemComponent();
+    auto &Attacker = *Player->GetCombatComponent();
     const auto PlayerId = Player->GetPersistentEntityId();
     const auto &Manager = Server.World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
     const auto Guard = MythicTestIdentity::SpawnNpc(*Server.Living, MythicTestIdentity::GuardRole(), Server.Target);

@@ -5,7 +5,7 @@
 #include "World/Entity/MythicEntityId.h"
 
 class AActor;
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 class UMythicLifeComponent;
 class UWorld;
 
@@ -74,12 +74,12 @@ public:
         FMythicEntityLifeState State;
         FMassEntityHandle MassEntity;
         TWeakObjectPtr<UMythicLifeComponent> BoundComponent;
-        TWeakObjectPtr<UAbilitySystemComponent> BoundASC;
+        TWeakObjectPtr<UMythicCombatComponent> BoundASC;
         TWeakObjectPtr<AActor> BoundActor;
     };
 
     void Upsert(const FMythicEntityId &EntityId, const FMythicEntityLifeState &State, FMassEntityHandle MassEntity = {},
-                UMythicLifeComponent *Component = nullptr, UAbilitySystemComponent *ASC = nullptr, AActor *Actor = nullptr);
+                UMythicLifeComponent *Component = nullptr, UMythicCombatComponent *ASC = nullptr, AActor *Actor = nullptr);
     void UpdateState(const FMythicEntityId &EntityId, const FMythicEntityLifeState &State);
     void UnbindComponent(const FMythicEntityId &EntityId, const UMythicLifeComponent *Component);
 

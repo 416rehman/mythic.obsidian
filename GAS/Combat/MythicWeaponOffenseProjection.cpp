@@ -2,7 +2,7 @@
 
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
 
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/MythicStatComponent.h"
 #include "GAS/MythicStatContribution.h"
@@ -165,11 +165,11 @@ bool ResolveWeaponTypeTags(
 }
 
 bool ResolveActiveWeaponTypeTags(
-    const UAbilitySystemComponent *AbilitySystem,
+    const UMythicCombatComponent *AbilitySystem,
     FGameplayTagContainer &OutWeaponTypeTags,
     float *OutCadence) {
     if (OutCadence) *OutCadence = 0.f;
-    const auto *Inventory = IInventoryProviderInterface::FindEquipment(AbilitySystem ? AbilitySystem->GetOwnerActor() : nullptr);
+    const auto *Inventory = IInventoryProviderInterface::FindEquipment(AbilitySystem ? AbilitySystem->GetOwner() : nullptr);
     const auto *Attack = MythicWeaponAction::EquippedAttack(Inventory, false);
     if (!ResolveWeaponTypeTags(Attack, OutWeaponTypeTags)) return false;
 
@@ -181,7 +181,7 @@ bool ResolveActiveWeaponTypeTags(
 }
 
 bool BuildWeaponDamageProjection(
-    const UAbilitySystemComponent *AbilitySystem,
+    const UMythicCombatComponent *AbilitySystem,
     FMythicWeaponDamageProjection &OutProjection) {
     OutProjection = FMythicWeaponDamageProjection();
     const FGameplayAttribute &DamageAttribute =

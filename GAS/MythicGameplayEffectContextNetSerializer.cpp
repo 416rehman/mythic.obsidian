@@ -45,10 +45,6 @@ void FMythicGameplayEffectContextIrisWire::CaptureFrom(
         OutWire.TriggerClause = FMath::Min<uint8>(Source.GetTriggerClause(), FMythicGameplayEffectContext::MaxTriggerClause);
         OutWire.bCauseSameSource = Source.IsCauseSameSource();
         if (!OutWire.bCauseSameSource) {
-            const UGameplayAbility *Ability = Source.GetCauseAbility();
-            if (CanReplicateObject(Ability)) {
-                OutWire.CauseAbility = const_cast<UGameplayAbility *>(Ability);
-            }
             const UObject *SourceObject = Source.GetCauseSourceObject();
             if (CanReplicateObject(SourceObject)) {
                 OutWire.CauseSourceObject = const_cast<UObject *>(SourceObject);
@@ -94,10 +90,8 @@ void FMythicGameplayEffectContextIrisWire::ApplyTo(
         OutTarget.TriggerClause = FMath::Min<uint8>(Wire.TriggerClause, FMythicGameplayEffectContext::MaxTriggerClause);
         OutTarget.bCauseSameSource = Wire.bCauseSameSource;
         if (!Wire.bCauseSameSource) {
-            OutTarget.CauseAbility = Wire.CauseAbility.Get();
             OutTarget.CauseSourceObject = Wire.CauseSourceObject.Get();
         } else {
-            OutTarget.CauseAbility.Reset();
             OutTarget.CauseSourceObject.Reset();
         }
     } else {
@@ -105,7 +99,6 @@ void FMythicGameplayEffectContextIrisWire::ApplyTo(
         OutTarget.CauseOrigin = FGameplayTag{};
         OutTarget.TriggerClause = 0;
         OutTarget.bCauseSameSource = false;
-        OutTarget.CauseAbility.Reset();
         OutTarget.CauseSourceObject.Reset();
     }
 

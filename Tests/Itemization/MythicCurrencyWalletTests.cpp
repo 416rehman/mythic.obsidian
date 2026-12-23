@@ -7,7 +7,7 @@
 #include "Engine/EngineBaseTypes.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Itemization/Inventory/InventoryProfile.h"
 #include "Itemization/Inventory/InventorySlotDefinition.h"
@@ -30,7 +30,7 @@ struct FMythicWalletFixture {
     UGameInstance *GameInstance = nullptr;
     AMythicCurrencyWalletTestController *Controller = nullptr;
     AMythicPlayerState *PlayerState = nullptr;
-    UMythicAbilitySystemComponent *ASC = nullptr;
+    UMythicCombatComponent *ASC = nullptr;
     UItemDefinition *Coin = nullptr;
     // A dynamic delegate holds only a weak reference, so an unrooted listener is dropped by any GC between the
     // bind and the broadcast and the notice silently reaches nobody. Keep it alive for the whole fixture.
@@ -84,16 +84,16 @@ bool BuildWalletFixture(FAutomationTestBase &Test, FMythicWalletFixture &Out) {
         FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid()));
     Out.Controller->SetPlayerState(Out.PlayerState);
 
-    Out.ASC = Out.PlayerState->GetMythicAbilitySystemComponent();
+    Out.ASC = Out.PlayerState->GetCombatComponent();
     if (!Test.TestNotNull(TEXT("the player state owns an ability system"), Out.ASC)) {
         return false;
     }
     if (!Out.ASC->IsRegistered()) {
         Out.ASC->RegisterComponent();
     }
-    Out.ASC->InitAbilityActorInfo(Out.PlayerState, Out.PlayerState);
+    Out.ASC->SetAvatar(Out.PlayerState);
     if (!Test.TestTrue(TEXT("the controller reaches the player state's ability system"),
-                       Out.Controller->GetAbilitySystemComponent() == Out.ASC)) {
+                       Out.Controller->GetCombatComponent() == Out.ASC)) {
         return false;
     }
 

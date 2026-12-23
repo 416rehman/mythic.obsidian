@@ -1,6 +1,6 @@
 #include "ConversionSubsystem.h"
 
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "ConversionRecipe.h"
 #include "Mythic.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -111,7 +111,7 @@ UConversionRecipe *UConversionSubsystem::GetRecipeById(FGameplayTag RecipeId) co
 }
 
 void UConversionSubsystem::GetRecipesForStation(const FGameplayTagContainer &StationTags,
-                                                const UAbilitySystemComponent *InstigatorASC,
+                                                const UMythicCombatComponent *InstigatorASC,
                                                 TArray<UConversionRecipe *> &OutRecipes) const {
     OutRecipes.Reset();
     for (const TObjectPtr<UConversionRecipe> &Recipe : CachedRecipes) {
@@ -123,7 +123,7 @@ void UConversionSubsystem::GetRecipesForStation(const FGameplayTagContainer &Sta
 
 UConversionRecipe *UConversionSubsystem::FindMatchingRecipe(const FGameplayTagContainer &StationTags,
                                                             const TArray<UMythicItemInstance *> &Inputs,
-                                                            const UAbilitySystemComponent *InstigatorASC,
+                                                            const UMythicCombatComponent *InstigatorASC,
                                                             const TArray<UConversionRecipe *> *RestrictTo) const {
     const auto &InstigatorTags = UMythicTagComponent::Read(InstigatorASC);
 

@@ -12,7 +12,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicStrikeTarget.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicEventComponent.h"
@@ -54,13 +54,12 @@ bool CheckHarvestTarget(const APawn &Pawn, UMythicItemInstance &Item, const UMyt
 }
 }
 
-UMythicAbilitySystemComponent *AMythicCharacter_Player::WeaponInputSystem() const {
-    auto *System = Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent());
+UMythicCombatComponent *AMythicCharacter_Player::WeaponInputSystem() const {
+    auto *System = GetCombatComponent();
     if (!GetController() || GetController()->GetPawn() != this || !CanStartSwing()
         || LifeComponent->IsDead() || LifeComponent->IsDowned() || !System
         || System->GetAvatarActor() != this || !System->CanAcceptAbilityInput()
-        || UMythicTagComponent::Has(System, GAS_DEBUFF_STUNNED) || UMythicTagComponent::Has(System, GAS_DEBUFF_FROZEN)
-        || System->IsActivationGroupBlocked(EMythicAbilityActivationGroup::Exclusive_Blocking)) return nullptr;
+        || UMythicTagComponent::Has(System, GAS_DEBUFF_STUNNED) || UMythicTagComponent::Has(System, GAS_DEBUFF_FROZEN)) return nullptr;
     return System;
 }
 
@@ -88,7 +87,6 @@ void AMythicCharacter_Player::ServerSetWeaponDefense_Implementation(FGuid Item) 
     Defense.Recipient = System;
     Defense.EquipmentChanged = Equipment->OnEquipmentChanged.AddUObject(this, &ThisClass::OnDefenseEquipmentChanged);
     if (TraversalComponent) TraversalComponent->CancelDash();
-    System->CancelActivationGroupAbilities(EMythicAbilityActivationGroup::Exclusive_Replaceable, nullptr, false);
     // Each tag can trigger an unequip. Remove only counts that have reached the player.
     for (const auto &Tag : Granted) {
         if (Defense.Owner != Defender || Defense.Item != Item) break;
@@ -206,7 +204,6 @@ bool FMythicWeaponSwing::Start(AMythicCharacter_Player &Player, FGuid Item, bool
     const auto Started = Handle;
     Player.StopDefense(true);
     if (Player.TraversalComponent) Player.TraversalComponent->CancelDash();
-    System->CancelActivationGroupAbilities(EMythicAbilityActivationGroup::Exclusive_Replaceable, nullptr, false);
     if (Handle == Started) Play(Player, Playback);
     return true;
 }
@@ -299,7 +296,7 @@ void FMythicWeaponSwing::Play(AMythicCharacter_Player &Player, const FMythicSwin
 bool FMythicWeaponSwing::Contact(AMythicCharacter_Player &Player, const UMythicAnimNotify_SphereOverlap &Sample,
         const UMythicAnimNotify_SphereOverlap *Previous) {
     const auto *Source = Attack.Get();
-    auto *System = Player.GetAbilitySystemComponent();
+    auto *System = Player.GetCombatComponent();
     if (!Source || !System || System->GetAvatarActor() != &Player) return false;
     const auto Current = Handle;
     const FMythicHarmScope Harm(*Source, &Player);
@@ -366,7 +363,7 @@ bool MythicWeaponAction::MakeHarvestStruckEvent(
 }
 
 bool MythicWeaponAction::RaiseHarvestStruck(
-    UAbilitySystemComponent *StrikerAbilitySystem, AActor *Striker,
+    UMythicCombatComponent *StrikerAbilitySystem, AActor *Striker,
     AActor *ResourceActor, const FMythicHarvestResult &Result) {
     FGameplayEventData Event;
     if (!StrikerAbilitySystem

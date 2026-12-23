@@ -2,7 +2,7 @@
 
 #include "UI/ViewModels/MythicStatSheetViewModel.h"
 
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -10,7 +10,6 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicStatComponent.h"
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicStatSummary.h"
@@ -23,7 +22,7 @@
 #include "System/MythicAssetManager.h"
 #include "TimerManager.h"
 
-void UMythicStatSheetViewModel::InitializeForASC(UAbilitySystemComponent* InASC) {
+void UMythicStatSheetViewModel::InitializeForASC(UMythicCombatComponent* InASC) {
     if (!InASC) {
         return;
     }
@@ -73,7 +72,7 @@ void UMythicStatSheetViewModel::InitializeForASC(UAbilitySystemComponent* InASC)
 }
 
 void UMythicStatSheetViewModel::InitializeForASCWithRegistry(
-    UAbilitySystemComponent* InASC,
+    UMythicCombatComponent* InASC,
     const FMythicStatRegistry& InRegistry) {
     if (!InASC) {
         return;
@@ -102,7 +101,7 @@ void UMythicStatSheetViewModel::Shutdown() {
     RegistrySubsystem.Reset();
     if (auto *Inventory = EquipmentInventory.Get()) Inventory->OnEquipmentChanged.RemoveAll(this);
     EquipmentInventory.Reset();
-    if (auto *System = Cast<UMythicAbilitySystemComponent>(ASC.Get())) System->OnVitalRateChanged.RemoveAll(this);
+    if (auto *System = ASC.Get()) System->OnVitalRateChanged.RemoveAll(this);
     StatRegistry = nullptr;
     ASC = nullptr;
     bRebuildScheduled = false;
@@ -113,14 +112,12 @@ void UMythicStatSheetViewModel::BeginDestroy() {
     Super::BeginDestroy();
 }
 
-void UMythicStatSheetViewModel::BindCharacter(UAbilitySystemComponent &Character) {
+void UMythicStatSheetViewModel::BindCharacter(UMythicCombatComponent &Character) {
     if (auto *Stats = UMythicStatComponent::Find(&Character)) {
         Stats->OnStatChanged.AddWeakLambda(this, [this](const FGameplayAttribute &, float, float) { ScheduleRebuild(); });
     }
-    if (auto *System = Cast<UMythicAbilitySystemComponent>(&Character)) {
-        System->OnVitalRateChanged.AddUObject(this, &ThisClass::ScheduleRebuild);
-    }
-    if (auto *Inventory = IInventoryProviderInterface::FindEquipment(Character.GetOwnerActor())) {
+    Character.OnVitalRateChanged.AddUObject(this, &ThisClass::ScheduleRebuild);
+    if (auto *Inventory = IInventoryProviderInterface::FindEquipment(Character.GetOwner())) {
         EquipmentInventory = Inventory;
         Inventory->OnEquipmentChanged.AddUObject(this, &ThisClass::ScheduleRebuild);
     }
@@ -148,7 +145,7 @@ void UMythicStatSheetViewModel::ScheduleRebuild() {
     }
 
     UWorld* World = nullptr;
-    if (const UAbilitySystemComponent* AbilitySystem = ASC.Get()) {
+    if (const UMythicCombatComponent* AbilitySystem = ASC.Get()) {
         if (const AActor* Owner = AbilitySystem->GetOwner()) {
             World = Owner->GetWorld();
         }
@@ -171,7 +168,7 @@ void UMythicStatSheetViewModel::Refresh() {
 TArray<FMythicStatContributionLine> UMythicStatSheetViewModel::GetContributionsFor(FGameplayAttribute Stat) const {
     TArray<FMythicStatContributionLine> Out;
 
-    const UAbilitySystemComponent* AbilitySystem = ASC.Get();
+    const UMythicCombatComponent* AbilitySystem = ASC.Get();
     const UMythicCombatSettings* Settings = GetDefault<UMythicCombatSettings>();
     if (!AbilitySystem || !Settings || !Stat.IsValid() || !StatRegistry || !StatRegistry->IsBuilt()) {
         return Out;
@@ -203,7 +200,7 @@ TArray<FMythicStatContributionLine> UMythicStatSheetViewModel::GetContributionsF
 void UMythicStatSheetViewModel::Rebuild() {
     bRebuildScheduled = false;
 
-    UAbilitySystemComponent* AbilitySystem = ASC.Get();
+    UMythicCombatComponent* AbilitySystem = ASC.Get();
     if (!AbilitySystem || !StatRegistry || !StatRegistry->IsBuilt()) {
         SetSections({});
         SetSummaries({});

@@ -8,7 +8,7 @@
 
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicPlayerController.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
@@ -133,7 +133,7 @@ void UMythicRegionTrackerComponent::Sample() {
     BroadcastIfChanged(bServerSeed);
 
     if (bDangerIncreased) {
-        if (UMythicAbilitySystemComponent *MythicASC = PS->GetMythicAbilitySystemComponent()) {
+        if (UMythicCombatComponent *MythicASC = PS->GetCombatComponent()) {
             FGameplayCueParameters CueParams;
             CueParams.Location = PawnLoc;
             CueParams.Instigator = PS->GetPawn();

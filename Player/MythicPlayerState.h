@@ -1,8 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AbilitySystemInterface.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GameFramework/PlayerState.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "World/Entity/MythicEntityId.h"
@@ -47,13 +46,13 @@ class UMythicEntityActionGrantComponent;
 class UMythicEntityCombatPresentationComponent;
 class UMythicEntityViewerKnowledgeComponent; // Owner-private presentation knowledge boundary.
 UCLASS()
-class MYTHIC_API AMythicPlayerState : public APlayerState, public IAbilitySystemInterface, public IInventoryProviderInterface {
+class MYTHIC_API AMythicPlayerState : public APlayerState, public IInventoryProviderInterface {
     GENERATED_BODY()
 
 protected:
-    /** Authoritative player Ability System Component that owns attributes, abilities, effects, and gameplay tags. */
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Replicated, Category = "Ability System")
-    TObjectPtr<UMythicAbilitySystemComponent> MythicAbilitySystemComponent;
+    /** The player's stats, health, stamina and shields, and the effects on them. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
+    TObjectPtr<UMythicCombatComponent> Combat;
 
     /** What the player's stats are right now. Menus, the HUD and abilities read it, and only this player receives it. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
@@ -253,8 +252,7 @@ public:
     UFUNCTION(Server, Reliable)
     void ServerWakeUp();
 
-    virtual UAbilitySystemComponent *GetAbilitySystemComponent() const override;
-    UMythicAbilitySystemComponent *GetMythicAbilitySystemComponent() const;
+    UMythicCombatComponent *GetCombatComponent() const { return Combat; }
 
     /** Returns the authoritative component that owns persistent item-affix effects and stacking winners. */
     UFUNCTION(BlueprintPure, Category = "Ability System|Affixes")
@@ -404,7 +402,7 @@ public:
 
     virtual TConstArrayView<UMythicInventoryComponent *> GetInventoryView() const override;
     virtual UMythicInventoryComponent *GetEquipmentInventory() const override;
-    virtual UAbilitySystemComponent *GetSchematicsASC() const override;
+    virtual UMythicCombatComponent *GetSchematicsASC() const override;
     virtual UMythicInventoryComponent *GetInventoryForItemType(const FGameplayTag &ItemType) const override;
 
 private:

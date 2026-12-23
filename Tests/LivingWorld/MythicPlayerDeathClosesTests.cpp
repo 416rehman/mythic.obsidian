@@ -7,7 +7,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Mass/MythicNpcAgent.h"
 #include "World/LivingWorld/Crime/MythicCrimeConsequenceSubsystem.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
@@ -74,7 +74,7 @@ struct FPlayerDeathScenario final : IAutomationLatentCommand {
     ~FPlayerDeathScenario() override {
         if (Life) {
             Life->OnDeathResolved.Remove(After);
-            UMythicEventComponent::On(*Player->GetMythicAbilitySystemComponent(), GAS_EVENT_DEATH_PRE).Remove(Before);
+            UMythicEventComponent::On(*Player->GetCombatComponent(), GAS_EVENT_DEATH_PRE).Remove(Before);
         }
         DestroyOwnedAbilityTestWorld(Game.Get());
     }
@@ -152,7 +152,7 @@ bool CheckPlayerIncident(FAutomationTestBase &Test, const TSharedRef<FPlayerDeat
     S.Life = UMythicLifeComponent::FindHealthComponent(S.Avatar);
     auto *Standing = S.Player->GetFactionStanding();
     auto *Contacts = S.Player->GetAcquaintanceComponent();
-    auto *Target = S.Player->GetMythicAbilitySystemComponent();
+    auto *Target = S.Player->GetCombatComponent();
     if (!Test.TestTrue(TEXT("the player has life, faction and memory"), Target && S.Life && Standing && Contacts)) return false;
     Standing->ServerAdjustStanding(S.Faction, Standing->GetHostileThreshold() - Standing->GetStanding(S.Faction));
     S.Standing = Standing->GetStanding(S.Faction);

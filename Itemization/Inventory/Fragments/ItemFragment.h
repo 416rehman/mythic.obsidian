@@ -1,11 +1,11 @@
 ﻿#pragma once
-#include "AbilitySystemGlobals.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Engine/DataTable.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Logging/MessageLog.h"
 #include "Mythic/Utility/MythicReplicatedObject.h"
-#include "Mythic/GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #if WITH_EDITOR
 #include "Framework/Notifications/NotificationManager.h"
 #include "Widgets/Notifications/SNotificationList.h"
@@ -86,9 +86,9 @@ public:
     UFUNCTION(BlueprintPure, Category = "Item Fragment")
     UMythicInventoryComponent *GetOwningInventoryComponent() const;
 
-    /** Returns the Mythic ASC associated with the fragment's owning actor, or null when no owner has one. */
+    /** Returns the combat component of the player who holds the item, or null when nobody does. */
     UFUNCTION(BlueprintPure, Category = "Item Fragment")
-    UMythicAbilitySystemComponent *GetOwningAbilitySystemComponent() const;
+    UMythicCombatComponent *GetCombatComponent() const;
 
     virtual bool CanBeStackedWith(const UItemFragment *Other) const { return true; }
 
@@ -133,13 +133,12 @@ inline UMythicInventoryComponent *UItemFragment::GetOwningInventoryComponent() c
     return owningItemInstance->GetInventoryComponent();
 }
 
-inline UMythicAbilitySystemComponent *UItemFragment::GetOwningAbilitySystemComponent() const {
+inline UMythicCombatComponent *UItemFragment::GetCombatComponent() const {
     auto Owner = GetOwningActor();
     if (!Owner) {
-        UE_LOG(Myth, Error, TEXT("UItemFragment::GetOwningAbilitySystemComponent: Fragment has no owning inventory component."));
+        UE_LOG(Myth, Error, TEXT("UItemFragment::GetCombatComponent: Fragment has no owning inventory component."));
         return nullptr;
     }
 
-    auto ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Owner);
-    return Cast<UMythicAbilitySystemComponent>(ASC);
+    return UMythicCombatComponent::Find(Owner);
 }

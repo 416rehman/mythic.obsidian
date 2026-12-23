@@ -4,7 +4,7 @@
 
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicAbilityActionTypes.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerState.h"
@@ -23,7 +23,7 @@ bool ExerciseViolence(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     const auto *Actions = Fixture.World->GetSubsystem<UMythicActionEventSubsystem>();
     const auto Faction = MythicTestIdentity::CivicFaction(Living);
     if (!Actions || !Fixture.SpawnPlayer()) return false;
-    auto &Player = *Fixture.Player->GetMythicAbilitySystemComponent();
+    auto &Player = *Fixture.Player->GetCombatComponent();
     FMassEntityHandle People[3];
     for (auto &Person : People) {
         Person = MythicTestIdentity::SpawnNpc(Living, MythicTestIdentity::CivilianRole(), Faction);

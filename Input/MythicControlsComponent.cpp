@@ -11,7 +11,7 @@
 #include "InputTriggers.h"
 #include "PlayerMappableKeySettings.h"
 #include "UserSettings/EnhancedInputUserSettings.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
@@ -65,7 +65,7 @@ float GetContextInteractionFillDuration(const float HoldSeconds, const FGameplay
 
 UMythicControlsComponent::UMythicControlsComponent() { PrimaryComponentTick.bCanEverTick=false; }
 AMythicPlayerController* UMythicControlsComponent::Player() const { return Cast<AMythicPlayerController>(GetOwner()); }
-UMythicAbilitySystemComponent* UMythicControlsComponent::AbilitySystem() const { auto* PC=Player(); return PC ? Cast<UMythicAbilitySystemComponent>(PC->GetAbilitySystemComponent()):nullptr; }
+UMythicCombatComponent* UMythicControlsComponent::AbilitySystem() const { auto* PC=Player(); return PC ? PC->GetCombatComponent():nullptr; }
 void UMythicControlsComponent::BeginPlay() {
     Super::BeginPlay();
     if (auto* PC=Player()) PC->OnPossessedPawnChanged.AddDynamic(this,&ThisClass::HandlePawnChanged);
@@ -268,17 +268,9 @@ void UMythicControlsComponent::DispatchPress(EMythicControl C) {
         BeginWeaponInput(true);
         return;
     }
-    if (auto *ASC = AbilitySystem()) {
-        if (C == EMythicControl::Primary) {
-            DispatchPrimaryAttack(*ASC);
-            return;
-        }
-        const FGameplayTag Tag = GetAbilityInputTag(C);
-        if (Tag.IsValid()) {
-            HeldAbilitySystems.Add(C, ASC);
-            ASC->AbilityInputTagPressed(Tag);
-            return;
-        }
+    if (C == EMythicControl::Primary) {
+        if (auto *ASC = AbilitySystem()) DispatchPrimaryAttack(*ASC);
+        return;
     }
     auto* Character=Cast<ACharacter>(PC->GetPawn());
     auto* Traversal=Character ? Character->FindComponentByClass<UMythicTraversalComponent>():nullptr;
@@ -353,7 +345,7 @@ bool UMythicControlsComponent::ShouldRoutePrimaryToHarvest(
     return !bCombatTarget && (bExactResource || (!bRecentCombat && bFocusedResource));
 }
 
-void UMythicControlsComponent::DispatchPrimaryAttack(UMythicAbilitySystemComponent &ASC) {
+void UMythicControlsComponent::DispatchPrimaryAttack(UMythicCombatComponent &ASC) {
     AMythicPlayerController *PC = Player();
     const APawn *Pawn = PC->GetPawn();
     if (!Pawn || !GetWorld()) {
@@ -438,15 +430,8 @@ void UMythicControlsComponent::DispatchRelease(EMythicControl C,bool bCanceled) 
         if (bCanceled && Traversal) Traversal->CancelDash();
         return;
     }
-    const auto Tag=GetAbilityInputTag(C);
     if (IsSkill(C)) {
-        if (auto *Skills = HeldSkills.Get()) Skills->ReleaseSkill(UMythicSkillComponent::SlotForInput(Tag), bCanceled);
-        return;
-    }
-    if (Tag.IsValid()) {
-        TWeakObjectPtr<UMythicAbilitySystemComponent> Captured;
-        HeldAbilitySystems.RemoveAndCopyValue(C,Captured);
-        if (auto* ASC=Captured.Get()) { if (bCanceled) ASC->AbilityInputTagCanceled(Tag); else ASC->AbilityInputTagReleased(Tag); }
+        if (auto *Skills = HeldSkills.Get()) Skills->ReleaseSkill(UMythicSkillComponent::SlotForInput(GetAbilityInputTag(C)), bCanceled);
         return;
     }
     auto* PC=Player();
@@ -593,7 +578,7 @@ void UMythicControlsComponent::CloseWheel(bool bCommit) {
 bool UMythicControlsComponent::CloseOverlayForTraversal(FKey Key) {
     const TWeakObjectPtr<AMythicPlayerController> Owner=Player();
     const TWeakObjectPtr<APawn> Pawn=Owner.IsValid() ? Owner->GetPawn():nullptr;
-    const TWeakObjectPtr<UMythicAbilitySystemComponent> ASC=AbilitySystem();
+    const TWeakObjectPtr<UMythicCombatComponent> ASC=AbilitySystem();
     const bool bCloseWheel=IsGameplayWheelOpen();
     // CloseWheel(false) owns exactly one epoch advance. Any additional explicit cancellation wins.
     const uint64 ExpectedEpoch=InputEpoch+(bCloseWheel ? 1:0);
@@ -610,7 +595,7 @@ bool UMythicControlsComponent::CloseOverlayForTraversal(FKey Key) {
             && !bCameraAdjustment && !IsGameplayWheelOpen() && !Owner->IsGameplayAbilityInputBlocked();
     };
     // The previous input frame cached the overlay's suppression. Refresh its actual
-    // controller-owned gate before the same physical press reaches GAS, then validate
+    // controller-owned gate before the same physical press reaches a skill, then validate
     // again: projection observers may cancel input, replace the pawn, or open another UI.
     if (IsCurrent()) ASC->SetAbilityInputSuppressed(Owner->IsGameplayAbilityInputBlocked());
     const bool bCurrent=IsCurrent();

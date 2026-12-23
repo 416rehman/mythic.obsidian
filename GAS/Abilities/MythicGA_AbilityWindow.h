@@ -11,7 +11,7 @@
 #include "MythicGA_AbilityWindow.generated.h"
 
 class UMythicAbilityCost;
-class UMythicAbilitySystemComponent;
+class UMythicCombatComponent;
 class UMythicSkillComponent;
 class UMythicSkillDefinition;
 namespace MythicMassCombat { class FShieldGrants; }
@@ -42,7 +42,7 @@ public:
     UMythicSkillComponent *GetSkillComponent() const;
     UMythicSkillDefinition *GetSkillDefinition() const { return Skill; }
     bool CanStart(double *SecondsUntilCostChanges = nullptr, FGameplayTagContainer *Failure = nullptr) const;
-    void ResolveActivationTags(const UAbilitySystemComponent &System, const FGameplayTagContainer &Tags,
+    void ResolveActivationTags(const UMythicCombatComponent &System, const FGameplayTagContainer &Tags,
         FGameplayTagContainer &Required, FGameplayTagContainer &Blocked) const;
     bool IsActive() const { return !bCleaned; }
     float GetStaminaPaid() const { return StaminaPaid; }
@@ -63,7 +63,7 @@ public:
     UPROPERTY(EditDefaultsOnly, Category="Window|Requirements")
     FGameplayTagContainer ActivationBlockedTags;
 
-    float ResolveCooldownSeconds(float BaseSeconds,const UAbilitySystemComponent* ASC) const;
+    float ResolveCooldownSeconds(float BaseSeconds,const UMythicCombatComponent* ASC) const;
     /** Active seconds after windup, greater than zero. Raising this lets the sequence and its reactions run longer. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Window", meta=(Units="s"))
     float Duration = 30.f;
@@ -102,9 +102,9 @@ public:
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") FGameplayTag CastCue;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") FMythicAbilityQuery LifecycleTargetQuery;
 
-    UFUNCTION(BlueprintImplementableEvent,Category="Window") void OnWindowStarted();
-    UFUNCTION(BlueprintImplementableEvent,BlueprintCosmetic,Category="Window") void OnPredictedWindowStarted();
-    UFUNCTION(BlueprintImplementableEvent,Category="Window") void OnWindowSignal(FName Name,const FMythicAbilitySignal& Signal);
+    UFUNCTION(BlueprintNativeEvent, Category="Window") void OnWindowStarted();
+    UFUNCTION(BlueprintNativeEvent, BlueprintCosmetic, Category="Window") void OnPredictedWindowStarted();
+    UFUNCTION(BlueprintNativeEvent, Category="Window") void OnWindowSignal(FName Name, const FMythicAbilitySignal &Signal);
     UFUNCTION(BlueprintImplementableEvent,Category="Window") void OnWindowEnding(EMythicAbilityWindowEnd Reason);
     UFUNCTION(BlueprintNativeEvent,Category="Window") bool ValidateAbilityIntent();
     UFUNCTION(BlueprintPure,Category="Window") bool ValidateAbilityGroundPoint(FVector Point,FVector& GroundPoint) const;
@@ -180,7 +180,14 @@ public:
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") bool ListenToStatus(AActor* Actor,FGameplayTag Status,FName SignalName);
     UFUNCTION(BlueprintCallable,Category="Window") bool StartAbilityMovement(FVector Destination,float MovementSeconds,FName SignalName);
     UFUNCTION(BlueprintCallable,Category="Window") bool StartAbilityPathMovement(const TArray<FVector>& Points,float MovementSeconds,FName SignalName);
-    UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") FActiveGameplayEffectHandle ApplyTrackedAbilityEffect(AActor* Target,TSubclassOf<UGameplayEffect> EffectClass,float EffectDuration,FName RemovedSignal);
+    /**
+     * Mark a target and play a looping cue on it. The mark ends after Seconds, when Remove Mark takes it away, or when
+     * this skill's window closes. The window hears Ended Signal unless its own end took the mark away.
+     */
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Window", meta=(Categories="GameplayCue"))
+    FGuid MarkTarget(AActor *Target, FGameplayTag Cue, float Seconds, FName EndedSignal);
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Window")
+    void RemoveMark(FGuid Mark);
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") void PlayAbilityCue(FGameplayTag Tag,FVector Location,bool bPersistent,AActor* Target = nullptr);
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") void RemoveAbilityCue(FGameplayTag Tag,AActor* Target = nullptr);
     UFUNCTION(BlueprintCallable,BlueprintAuthorityOnly,Category="Window") bool ModifyAbilityOutgoingHit(float Multiplier);
@@ -190,7 +197,16 @@ public:
     bool IsAwaitingCommit() const { return !bCleaned && !bEnding && !bCommitted; }
 protected:
     virtual bool ValidateAbilityIntent_Implementation();
+    virtual void OnWindowStarted_Implementation() {}
+    virtual void OnPredictedWindowStarted_Implementation() {}
+    virtual void OnWindowSignal_Implementation(FName Name, const FMythicAbilitySignal &Signal) {}
     void AbortCast();
+    UMythicCombatComponent *SourceSystem() const;
+    FGameplayEffectContextHandle MakeEffectContext() const;
+
+    FGameplayTagContainer Classification;
+    int32 CastLevel = 0;
+
 private:
     friend class UMythicSkillComponent;
     friend class FMythicSkillActions;
@@ -200,17 +216,13 @@ private:
     uint32 Binding = 0;
     uint32 LastPress = 0;
     uint32 ActivePress = 0;
-    int32 CastLevel = 0;
     float StaminaPaid = 0.f;
 
     APawn *CurrentPawn() const;
-    UAbilitySystemComponent *SourceSystem() const;
     bool IsAuthority() const;
     bool IsEquipped() const;
-    bool MeetsRequirements(const UAbilitySystemComponent &System) const;
+    bool MeetsRequirements(const UMythicCombatComponent &System) const;
     bool QuoteCosts(FMythicAbilityPayment &Price, FGameplayTagContainer *Failure = nullptr) const;
-    FGameplayEffectContextHandle MakeEffectContext() const;
-    FGameplayEffectSpecHandle MakeEffect(TSubclassOf<UGameplayEffect> Effect) const;
     bool CaptureIntent(FMythicAbilityIntentTargetData &Intent) const;
     bool StartCast(uint32 Press, const FMythicAbilityIntentTargetData *RemoteIntent);
     void InterruptInput();
@@ -292,8 +304,6 @@ private:
         FGuid Activation;
         FMythicAbilityActionProfile Profile;
         FMythicMassDamageSource Damage;
-        FGameplayEffectSpecHandle ActorApplication;
-        int32 Level = INDEX_NONE;
         FGameplayEffectContextHandle Context;
         TArray<TSet<FMythicAbilityRecipient>> ClaimedTargets;
     };
@@ -317,7 +327,6 @@ private:
     TOptional<FMythicAbilityMovementReceipt> PendingUtilityMovement;
     int32 UtilityCallbackDepth=0;
     FGameplayTagContainer Flags;
-    FGameplayTagContainer Classification;
     TMap<FName,int32> RemainingBudgets;
     struct FVisitedTarget {
         TWeakObjectPtr<AActor> Actor;
@@ -328,17 +337,19 @@ private:
         }
     };
 #if WITH_DEV_AUTOMATION_TESTS
-    friend class FAbilityDirectHealthSettlementTest;
+    friend class FAbilityKillReceiptTest;
 #endif
     TMap<FName,TSet<FVisitedTarget>> Visited;
     const FMythicTerminalKill* CurrentTerminalKill=nullptr;
     struct FDeferredSignal {
         FName Name;
         FMythicAbilitySignal Context;
+        /** Set when this step ends a mark. */
+        FGuid Mark;
     };
     TSparseArray<FDeferredSignal> DeferredSignals;
     struct FListener {
-        TWeakObjectPtr<UAbilitySystemComponent> ASC;
+        TWeakObjectPtr<UMythicCombatComponent> ASC;
         FGameplayTag Tag;
         FDelegateHandle Handle;
         bool bStatus = false;
@@ -351,8 +362,8 @@ private:
     };
     TWeakPtr<MythicMassCombat::FShieldGrants> ShieldPool;
     TMap<FGuid, FShield> Shields;
-    TMap<TWeakObjectPtr<UMythicAbilitySystemComponent>,FDelegateHandle> ShieldListeners;
-    struct FCue { TWeakObjectPtr<UMythicAbilitySystemComponent> ASC; FGameplayTag Tag; int32 ReplicationId=INDEX_NONE; };
+    TMap<TWeakObjectPtr<UMythicCombatComponent>,FDelegateHandle> ShieldListeners;
+    struct FCue { TWeakObjectPtr<UMythicCombatComponent> ASC; FGameplayTag Tag; int32 ReplicationId=INDEX_NONE; };
     TArray<FCue> Cues;
     FDelegateHandle LootListener;
     TSet<FGuid> LootReceipts;
@@ -363,8 +374,13 @@ private:
     uint16 MotionId = 0;
     FName MovementSignal;
     FMythicAbilitySignal MovementLineage;
-    struct FTrackedEffect { TWeakObjectPtr<UAbilitySystemComponent> ASC; FActiveGameplayEffectHandle Handle; };
-    TArray<FTrackedEffect> Effects;
+    struct FMark {
+        TWeakObjectPtr<AActor> Target;
+        FGameplayTag Cue;
+        FName EndedSignal;
+        FMythicAbilitySignal Ended;
+    };
+    TMap<FGuid, FMark> Marks;
     TArray<FVector> MovementPath;
     double PathSpeed = 0.;
     int32 MovementPoint = 0;

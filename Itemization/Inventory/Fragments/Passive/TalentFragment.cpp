@@ -1,7 +1,6 @@
 
 #include "TalentFragment.h"
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemGlobals.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Combat/MythicTriggerState.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/MythicLootSettings.h"
@@ -115,7 +114,7 @@ void UTalentFragment::RefreshWornTalents() {
     if (Item) ReconcileTalents(Item->CanApplyWornEffects());
 }
 
-int32 UTalentFragment::CountListeners(const UAbilitySystemComponent &Owner) const {
+int32 UTalentFragment::CountListeners(const UMythicCombatComponent &Owner) const {
     return ListeningTo.Get() == &Owner ? Listeners.Num() : 0;
 }
 
@@ -155,7 +154,7 @@ void UTalentFragment::OnTalentEvent(const FGameplayEventData *Payload, FGameplay
     }
 }
 
-void UTalentFragment::Listen(UAbilitySystemComponent &Owner, FGuid ItemId) {
+void UTalentFragment::Listen(UMythicCombatComponent &Owner, FGuid ItemId) {
     if (bLoadingDefinitions) return;
     if (ListeningTo.Get() != &Owner) {
         StopListening();
@@ -204,7 +203,7 @@ void UTalentFragment::ReconcileTalents(bool bWorn) {
     auto *Item = GetOwningItemInstance();
     auto *Owner = Item ? Item->GetInventoryOwner() : nullptr;
     if (!Owner || !Owner->HasAuthority()) return;
-    if (auto *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Owner)) {
+    if (auto *ASC = UMythicCombatComponent::Find(Owner)) {
         Listen(*ASC, Item->GetItemInstanceGuid());
     }
 }

@@ -1,8 +1,7 @@
 
 #include "MythicLocationObjectiveVolume.h"
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemInterface.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Components/BoxComponent.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
@@ -40,10 +39,7 @@ void AMythicLocationObjectiveVolume::OnVolumeBeginOverlap(UPrimitiveComponent *,
 
     const APawn *Pawn = Cast<APawn>(OtherActor);
     AController *Controller = Pawn ? Pawn->GetController() : nullptr;
-    UAbilitySystemComponent *ASC = nullptr;
-    if (const IAbilitySystemInterface *ASI = Cast<IAbilitySystemInterface>(Controller)) {
-        ASC = ASI->GetAbilitySystemComponent();
-    }
+    UMythicCombatComponent *ASC = UMythicCombatComponent::Find(Controller);
 
     const bool bServerAuthoritativeForPlayer = ASC && ASC->IsOwnerActorAuthoritative();
     const bool bAlreadyFired = Controller && FiredControllers.Contains(Controller);

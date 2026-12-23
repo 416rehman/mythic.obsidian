@@ -10,5 +10,5 @@ class UMythicStatSummaryCalculation_Fixed : public UMythicStatSummaryCalculation
     GENERATED_BODY()
 
 public:
-    virtual float Calculate_Implementation(const UAbilitySystemComponent *ASC) const override { return 1234.5f; }
+    virtual float Calculate_Implementation(const UMythicCombatComponent *ASC) const override { return 1234.5f; }
 };

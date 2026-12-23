@@ -10,7 +10,7 @@
 #include "Progression/Runes/MythicRuneComponent.h"
 #include "MythicPlayerStatusViewModel.generated.h"
 
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 class UMythicStatusEffectDefinition;
 class UTexture2D;
 
@@ -88,7 +88,7 @@ class MYTHIC_API UMythicPlayerStatusViewModel : public UMVVMViewModelBase {
 public:
     // Bind to the local player's ASC: seed current values, then subscribe to change events (event-driven, no tick).
     UFUNCTION(BlueprintCallable, Category = "Mythic|HUD")
-    void InitializeForASC(UAbilitySystemComponent *InASC);
+    void InitializeForASC(UMythicCombatComponent *InASC);
 
     // Health just dropped — (amount lost as a fraction 0..1, new health fraction). Drives the view's chip animation.
     UPROPERTY(BlueprintAssignable, Category = "Mythic|HUD")
@@ -176,7 +176,7 @@ public:
 private:
     void HandleTagChanged(const FGameplayTag Tag, int32 NewCount);
 
-    void BuildStatusBadges(UAbilitySystemComponent *InASC);
+    void BuildStatusBadges(UMythicCombatComponent *InASC);
     void HandleBadgeTagChanged(const FGameplayTag Tag, int32 NewCount);
     void RefreshBuildups(bool bIncludeEmpty);
     void HandleVitalRateChanged();
@@ -191,7 +191,7 @@ private:
     void RebuildRuneBadges();
     void UnbindRunes();
 
-    TWeakObjectPtr<UAbilitySystemComponent> ASC;
+    TWeakObjectPtr<UMythicCombatComponent> ASC;
     TWeakObjectPtr<UMythicRuneComponent> Runes;
 
     float CurHealth = 0.0f, MaxHealthV = 1.0f;

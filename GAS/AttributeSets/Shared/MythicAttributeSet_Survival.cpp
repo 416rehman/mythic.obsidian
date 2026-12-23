@@ -2,8 +2,7 @@
 
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GameplayEffectExtension.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Settings/MythicValuesSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
@@ -90,24 +89,9 @@ float FMythicMetabolism::Hunger(double Elapsed) const {
 float FMythicMetabolism::Thirst(double Elapsed) const {
     return MaxHydration > 0.f ? 1.f - Hydration.Read(Elapsed, MaxHydration) / MaxHydration : 0.f;
 }
-bool UMythicAttributeSet_Survival::PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) {
-    if (!Super::PreGameplayEffectExecute(Data)) return false;
-    const auto &Mod = Data.EvaluatedData;
-    if (Mod.Attribute != GetNourishmentChangeAttribute()) return true;
-    return Data.Target.IsOwnerActorAuthoritative() && Body.IsValid() && FMath::IsFinite(Mod.Magnitude)
-        && Mod.ModifierOp == EGameplayModOp::Additive;
-}
-
-void UMythicAttributeSet_Survival::PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) {
-    Super::PostGameplayEffectExecute(Data);
-    if (Data.EvaluatedData.Attribute != GetNourishmentChangeAttribute()) return;
-    SetNourishmentChange(0.f);
-    if (auto *Owner = Body.Get()) Owner->AdjustNeeds({Data.EvaluatedData.Magnitude});
-}
-
 void UMythicAttributeSet_Survival::PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) {
     Super::PostAttributeChange(Attribute, OldValue, NewValue);
-    auto *System = VitalOwner.Get();
+    auto *System = Combat.Get();
     if (!System || Attribute == GetNourishmentChangeAttribute() || System->bApplyingCondition) return;
     const bool bExposure = Attribute == GetMaxWarmthAttribute() || Attribute == GetMaxWetnessAttribute();
     System->UpdateNeeds(GetLevels(), !bExposure, bExposure);

@@ -4,8 +4,7 @@
 #include "World/Camping/MythicTags_Camping.h"
 #include "World/Farming/MythicTags_Farming.h"
 #include "World/Survival/SurvivalTags.h"
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemInterface.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/Controller.h"
 #include "Engine/World.h"
@@ -42,7 +41,7 @@ void UMythicInfluenceSourceComponent::BeginPlay() {
     TArray<AActor *> Overlapping;
     GetOverlappingActors(Overlapping, APawn::StaticClass());
     for (AActor *Actor : Overlapping) {
-        if (UAbilitySystemComponent *ASC = ResolveQualifyingASC(Actor)) {
+        if (UMythicCombatComponent *ASC = ResolveQualifyingASC(Actor)) {
             if (!GrantedASCs.Contains(ASC)) {
                 UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GrantedStatusTag));
                 GrantedASCs.Add(ASC);
@@ -52,8 +51,8 @@ void UMythicInfluenceSourceComponent::BeginPlay() {
 }
 
 void UMythicInfluenceSourceComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
-    for (const TWeakObjectPtr<UAbilitySystemComponent> &WeakASC : GrantedASCs) {
-        if (UAbilitySystemComponent *ASC = WeakASC.Get()) {
+    for (const TWeakObjectPtr<UMythicCombatComponent> &WeakASC : GrantedASCs) {
+        if (UMythicCombatComponent *ASC = WeakASC.Get()) {
             UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(GrantedStatusTag));
         }
     }
@@ -71,7 +70,7 @@ void UMythicInfluenceSourceComponent::EndPlay(const EEndPlayReason::Type EndPlay
 void UMythicInfluenceSourceComponent::OnInfluenceBeginOverlap(UPrimitiveComponent *, AActor *OtherActor,
                                                               UPrimitiveComponent *, int32,
                                                               bool, const FHitResult &) {
-    UAbilitySystemComponent *ASC = ResolveQualifyingASC(OtherActor);
+    UMythicCombatComponent *ASC = ResolveQualifyingASC(OtherActor);
     if (!ASC || GrantedASCs.Contains(ASC)) {
         return;
     }
@@ -81,7 +80,7 @@ void UMythicInfluenceSourceComponent::OnInfluenceBeginOverlap(UPrimitiveComponen
 
 void UMythicInfluenceSourceComponent::OnInfluenceEndOverlap(UPrimitiveComponent *, AActor *OtherActor,
                                                             UPrimitiveComponent *, int32) {
-    UAbilitySystemComponent *ASC = ResolveQualifyingASC(OtherActor);
+    UMythicCombatComponent *ASC = ResolveQualifyingASC(OtherActor);
     if (!ASC || !GrantedASCs.Contains(ASC)) {
         return;
     }
@@ -89,7 +88,7 @@ void UMythicInfluenceSourceComponent::OnInfluenceEndOverlap(UPrimitiveComponent 
     GrantedASCs.Remove(ASC);
 }
 
-UAbilitySystemComponent *UMythicInfluenceSourceComponent::ResolveQualifyingASC(AActor *Actor) const {
+UMythicCombatComponent *UMythicInfluenceSourceComponent::ResolveQualifyingASC(AActor *Actor) const {
     const APawn *Pawn = Cast<APawn>(Actor);
     if (!Pawn) {
         return nullptr;
@@ -97,18 +96,8 @@ UAbilitySystemComponent *UMythicInfluenceSourceComponent::ResolveQualifyingASC(A
     if (RequiredActorClass && !Actor->IsA(RequiredActorClass)) {
         return nullptr;
     }
-    if (const IAbilitySystemInterface *ASI = Cast<IAbilitySystemInterface>(Pawn->GetController())) {
-        if (UAbilitySystemComponent *ASC = ASI->GetAbilitySystemComponent()) {
-            return ASC;
-        }
-    }
-    if (bAffectPlayersOnly) {
-        return nullptr;
-    }
-    if (const IAbilitySystemInterface *PawnASI = Cast<IAbilitySystemInterface>(Actor)) {
-        return PawnASI->GetAbilitySystemComponent();
-    }
-    return nullptr;
+    auto *ASC = UMythicCombatComponent::Find(Pawn->GetController());
+    return ASC || bAffectPlayersOnly ? ASC : UMythicCombatComponent::Find(Actor);
 }
 
 

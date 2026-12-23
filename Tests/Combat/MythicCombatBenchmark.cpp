@@ -1,6 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Containers/Ticker.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -15,6 +15,7 @@
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
@@ -63,11 +64,11 @@ static bool IsTestAgent(const UWorld *World, FMassEntityHandle Entity, const FMy
     return Identity && Identity->GetEntityId() == Id && View.HasTag<FMythicDebugNpcTag>();
 }
 
-void RecordLife(const UAbilitySystemComponent *ASC, const TCHAR *Event, const AActor *Source,
+void RecordLife(const UMythicCombatComponent *ASC, const TCHAR *Event, const AActor *Source,
                 const FMythicDamageInput *Input, float HealthBefore, float HealthPaid,
-                float ShieldPaid, bool bOutOfHealth, bool bDirect) {
+                float ShieldPaid, bool bOutOfHealth) {
     if (!bTraceArrivals || !ASC || !ASC->IsOwnerActorAuthoritative()) return;
-    const auto *State = Cast<AMythicPlayerState>(ASC->GetOwnerActor());
+    const auto *State = Cast<AMythicPlayerState>(ASC->GetOwner());
     const auto *Pawn = Cast<APawn>(ASC->GetAvatarActor());
     const auto *World = ASC->GetWorld();
     if (!State || !Pawn || !World || World->IsNetMode(NM_Client)) return;
@@ -81,21 +82,21 @@ void RecordLife(const UAbilitySystemComponent *ASC, const TCHAR *Event, const AA
     const float Shield = Defense ? Defense->GetShield() : 0.f;
     const FVector Position = Pawn->GetActorLocation();
     UE_LOG(Myth, Display, TEXT("MythicCombatQA life player=%d pawn=%s event=%s owns=%d clock=%.6f game=%.6f ")
-        TEXT("source=%s instigator=%s causer=%s effect=%s origin=%s status=%s periodic=%d direct=%d accepted=%d ")
+        TEXT("source=%s instigator=%s causer=%s effect=%s origin=%s status=%s periodic=%d accepted=%d ")
         TEXT("attempted=%.6f health_before=%.6f health_paid=%.6f health=%.6f max_health=%.6f shield_paid=%.6f shield=%.6f ")
         TEXT("out_of_health=%d downed=%d dead=%d invincible=%d needs=%d food=%.6f water=%.6f warmth=%.6f wetness=%.6f ")
         TEXT("x=%.3f y=%.3f z=%.3f vz=%.3f"),
         State->GetPlayerId(), *Pawn->GetName(), Event,
-        State->GetAbilitySystemComponent() == ASC && Pawn->GetPlayerState() == State,
+        State->GetCombatComponent() == ASC && Pawn->GetPlayerState() == State,
         UMythicClockSubsystem::Now(*World), World->GetTimeSeconds(), *GetNameSafe(Source),
         *GetNameSafe(Input ? Input->Context.GetOriginalInstigator() : nullptr),
         *GetNameSafe(Input ? Input->Context.GetEffectCauser() : nullptr),
         *GetNameSafe(Input ? Input->Definition : nullptr),
         Paid ? *Paid->Origin.ToString() : TEXT("None"), Paid ? *Paid->Status.ToString() : TEXT("None"),
-        Paid && Paid->bPeriodic, bDirect, Paid && Paid->bAccepted, Paid ? Paid->Attempted : 0.f,
+        Paid && Paid->bPeriodic, Paid && Paid->bAccepted, Paid ? Paid->Attempted : 0.f,
         Input ? HealthBefore : Health, HealthPaid, Health, Life ? Life->GetMaxHealth() : 0.f, ShieldPaid, Shield,
-        bOutOfHealth, ASC->HasMatchingGameplayTag(GAS_STATE_DOWNED), ASC->HasMatchingGameplayTag(GAS_STATE_DEAD),
-        ASC->HasMatchingGameplayTag(GAS_BUFF_INVINCIBLE), Needs != nullptr, Needs ? Needs->GetNourishment() : 0.f,
+        bOutOfHealth, UMythicTagComponent::Has(ASC, GAS_STATE_DOWNED), UMythicTagComponent::Has(ASC, GAS_STATE_DEAD),
+        UMythicTagComponent::Has(ASC, GAS_BUFF_INVINCIBLE), Needs != nullptr, Needs ? Needs->GetNourishment() : 0.f,
         Needs ? Needs->GetHydration() : 0.f, Needs ? Needs->GetWarmth() : 0.f, Needs ? Needs->GetWetness() : 0.f,
         Position.X, Position.Y, Position.Z, Pawn->GetVelocity().Z);
 }
@@ -122,13 +123,13 @@ struct FPlacementProbe {
         bCooperative = true;
     }
 
-    bool Observe(const AMythicPlayerState& State, const APawn& Pawn, const UAbilitySystemComponent& ASC) {
+    bool Observe(const AMythicPlayerState& State, const APawn& Pawn, const UMythicCombatComponent& ASC) {
         if (!FirstBody) {
             FirstBody = FObjectKey(&Pawn);
             UE_LOG(Myth, Display, TEXT("MythicCombatQA ready player=%d"), State.GetPlayerId());
             return false;
         }
-        if (*FirstBody == FObjectKey(&Pawn) || ASC.HasMatchingGameplayTag(GAS_STATE_DEAD)
+        if (*FirstBody == FObjectKey(&Pawn) || UMythicTagComponent::Has(&ASC, GAS_STATE_DEAD)
             || ASC.GetSet<UMythicAttributeSet_Life>()->GetHealth() <= 0.f) return false;
         UE_LOG(Myth, Display, TEXT("MythicPlacementQA owner player=%d alive"), State.GetPlayerId());
         FirstBody = FObjectKey(&Pawn);
@@ -140,10 +141,10 @@ struct FPlacementProbe {
     bool Poll(UWorld& World, APlayerController& Player) {
         auto& State = *Player.GetPlayerState<AMythicPlayerState>();
         auto& Body = *CastChecked<AMythicCharacter>(Player.GetPawn());
-        auto& ASC = *State.GetAbilitySystemComponent();
+        auto& ASC = *State.GetCombatComponent();
         const float Health = ASC.GetSet<UMythicAttributeSet_Life>()->GetHealth();
         if (!FirstBody) {
-            if (Health <= 0.f || ASC.HasMatchingGameplayTag(GAS_BUFF_INVINCIBLE)) return false;
+            if (Health <= 0.f || UMythicTagComponent::Has(&ASC, GAS_BUFF_INVINCIBLE)) return false;
             FirstBody = FObjectKey(&Body);
             Origin = Body.GetActorLocation();
             if (!bRoseFromBoundary) {
@@ -164,7 +165,7 @@ struct FPlacementProbe {
         const double Distance = FVector::Dist2D(Origin, Body.GetActorLocation());
         const bool bPassed = !IsValid(FirstBody->ResolveObjectPtr())
             && State.GetPersistentEntityId() == Subject && Subject.IsValid()
-            && Health > 0.f && !ASC.HasMatchingGameplayTag(GAS_STATE_DEAD) && !ASC.HasMatchingGameplayTag(GAS_STATE_DOWNED)
+            && Health > 0.f && !UMythicTagComponent::Has(&ASC, GAS_STATE_DEAD) && !UMythicTagComponent::Has(&ASC, GAS_STATE_DOWNED)
             && Distance >= Band.Minimum && Distance <= Band.Maximum;
         UE_LOG(Myth, Display, TEXT("MythicPlacementQA dedicated=%d player=%d distance=%.3f passed=%d"),
             World.IsNetMode(NM_DedicatedServer), State.GetPlayerId(), Distance, bPassed);
@@ -267,7 +268,7 @@ struct FWorkload : TSharedFromThis<FWorkload> {
         for (auto It = World.GetPlayerControllerIterator(); It; ++It) {
             APlayerController *PC = It->Get();
             auto *State = PC ? PC->GetPlayerState<AMythicPlayerState>() : nullptr;
-            auto *ASC = State ? State->GetAbilitySystemComponent() : nullptr;
+            auto *ASC = State ? State->GetCombatComponent() : nullptr;
             const auto *Pawn = ASC ? Cast<AMythicCharacter>(PC->GetPawn()) : nullptr;
             FVector PendingAnchor;
             if (!Pawn || ASC->GetAvatarActor() != Pawn || Pawn->GetPendingSpawnGroundingAnchor(PendingAnchor)) {
@@ -375,10 +376,10 @@ struct FWorkload : TSharedFromThis<FWorkload> {
         for (APlayerController *PC : Players) {
             auto *State = PC->GetPlayerState<AMythicPlayerState>();
             Receipts.Add(State->GetPlayerId());
-            UMythicEventComponent::On(*State->GetAbilitySystemComponent(), GAS_EVENT_DMG_RECEIVED)
+            UMythicEventComponent::On(*State->GetCombatComponent(), GAS_EVENT_DMG_RECEIVED)
                 .AddSP(AsShared(), &FWorkload::OnDamage, State->GetPlayerId());
             if (Horde && Horde->bCounter) {
-                UMythicEventComponent::On(*State->GetAbilitySystemComponent(), GAS_EVENT_DMG_DELIVERED)
+                UMythicEventComponent::On(*State->GetCombatComponent(), GAS_EVENT_DMG_DELIVERED)
                     .AddSPLambda(this, [this](const FGameplayEventData* Event) { Horde->OnCounter(Event); });
             }
         }

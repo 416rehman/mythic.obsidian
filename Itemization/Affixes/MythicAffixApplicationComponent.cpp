@@ -5,15 +5,13 @@
 #include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 
-#include "AbilitySystemInterface.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
-#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "Itemization/Affixes/MythicAffixDefinition.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
@@ -62,10 +60,7 @@ bool UMythicAffixApplicationComponent::HasServerAuthority() const {
 }
 
 bool UMythicAffixApplicationComponent::ResolveAbilitySystem() {
-    UMythicAbilitySystemComponent *Resolved = nullptr;
-    if (IAbilitySystemInterface *AbilityOwner = Cast<IAbilitySystemInterface>(GetOwner())) {
-        Resolved = Cast<UMythicAbilitySystemComponent>(AbilityOwner->GetAbilitySystemComponent());
-    }
+    UMythicCombatComponent *Resolved = UMythicCombatComponent::Find(GetOwner());
     if (!Resolved) {
         Resolved = AbilitySystemComponent;
     }
@@ -77,7 +72,7 @@ bool UMythicAffixApplicationComponent::ResolveAbilitySystem() {
     return true;
 }
 
-void UMythicAffixApplicationComponent::AttachTo(UMythicAbilitySystemComponent &Next) {
+void UMythicAffixApplicationComponent::AttachTo(UMythicCombatComponent &Next) {
     if (AbilitySystemComponent == &Next) return;
     if (!HasServerAuthority()) {
         AbilitySystemComponent = &Next;
@@ -354,8 +349,8 @@ void UMythicAffixApplicationComponent::RequestAuthoritativeReconciliation() {
     ReconcileFromAuthoritativeSnapshots();
 }
 
-void UMythicAffixApplicationComponent::NotifyAbilitySystemActorInfoChanged(
-    UMythicAbilitySystemComponent *InAbilitySystemComponent) {
+void UMythicAffixApplicationComponent::NotifyAvatarSet(
+    UMythicCombatComponent *InAbilitySystemComponent) {
     if (!HasServerAuthority() || !InAbilitySystemComponent) {
         return;
     }
@@ -1203,7 +1198,7 @@ double FMythicActionAffixSnapshot::GetNormalizedContributionDelta(
 
 bool UMythicAffixApplicationComponent::CaptureActionAffixState(FMythicActionAffixSnapshot &Out) const {
     Out = {};
-    const auto *Stats = AbilitySystemComponent ? AbilitySystemComponent->GetStatRecord() : nullptr;
+    const auto Stats = AbilitySystemComponent ? AbilitySystemComponent->GetStats() : nullptr;
     if (!Stats || !Equipped->IsReady()) return false;
     for (const auto &Pair : Ledger) {
         const auto &Attribute = Pair.Value.TargetAttribute;
@@ -1252,20 +1247,11 @@ bool FMythicActionAffixSnapshot::Resolve(const FGameplayTagContainer &Action, co
     return true;
 }
 
-bool UMythicAffixApplicationComponent::ResolveHitBases(UAbilitySystemComponent &System, const FGameplayTagContainer &Action,
+bool UMythicAffixApplicationComponent::ResolveHitBases(UMythicCombatComponent &System, const FGameplayTagContainer &Action,
         const FGameplayTagContainer &Ability, TSharedPtr<const TMap<FGameplayAttribute, float>> &Out) {
     Out.Reset();
-    auto Stats = UMythicAbilitySystemComponent::PlayerStats(System);
-    if (!Stats) {
-        const auto *Owner = System.GetOwner();
-        const auto *Affixes = Owner ? Owner->FindComponentByClass<UMythicAffixApplicationComponent>() : nullptr;
-        if (!Affixes) return true;
-        if (!Affixes->Equipped->IsReady()) return false;
-        if (Affixes->Equipped->Conditional.Candidates.IsEmpty()) return true;
-        Stats = UMythicAbilitySystemComponent::BuildCombatStats(System);
-    }
     TMap<FGameplayAttribute, float> Bases;
-    if (!Stats->ResolveEquipment(Action, Ability, UMythicTagComponent::Read(&System), Bases)) return false;
+    if (!System.GetStats()->ResolveEquipment(Action, Ability, UMythicTagComponent::Read(&System), Bases)) return false;
     if (!Bases.IsEmpty()) Out = MakeShared<TMap<FGameplayAttribute, float>>(MoveTemp(Bases));
     return true;
 }

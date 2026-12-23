@@ -2,18 +2,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "GameplayEffect.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
-
-struct FMythicEntityPresentationComponentTestAccess {
-    static bool GrantsProjectedStatus(
-        const FGameplayEffectSpec &EffectSpec,
-        const FGameplayTagContainer &ProjectedStateTags) {
-        return UMythicEntityPresentationComponent::
-            GameplayEffectGrantsProjectedStatus(
-                EffectSpec, ProjectedStateTags);
-    }
-};
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicEntityPublicVitalityQuantizationTest,
@@ -48,45 +37,6 @@ bool FMythicEntityPublicVitalityQuantizationTest::RunTest(
     FMythicPublicVitalitySnapshot Snapshot;
     TestFalse(TEXT("an unbound snapshot never presents vitality"),
               Snapshot.IsCurrentFor(FMythicEntityPresentationInstance()));
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicEntityProjectedStatusEffectClassificationTest,
-    "Mythic.World.Entity.Presentation.ProjectedStatusEffectClassification",
-    EAutomationTestFlags_ApplicationContextMask
-        | EAutomationTestFlags::ProductFilter)
-
-bool FMythicEntityProjectedStatusEffectClassificationTest::RunTest(
-    const FString &Parameters) {
-    const FGameplayTag Burning = FGameplayTag::RequestGameplayTag(
-        FName(TEXT("GAS.Debuff.Burning")), false);
-    const FGameplayTag Bleeding = FGameplayTag::RequestGameplayTag(
-        FName(TEXT("GAS.Debuff.Bleeding")), false);
-    if (!TestTrue(TEXT("canonical projected state tags are registered"),
-                  Burning.IsValid() && Bleeding.IsValid())) {
-        return false;
-    }
-
-    FGameplayTagContainer ProjectedStateTags(Burning);
-    FGameplayEffectSpec BurnSpec;
-    BurnSpec.DynamicGrantedTags.AddTag(Burning);
-    TestTrue(
-        TEXT("a GameplayEffect granting a projected status is tracked"),
-        FMythicEntityPresentationComponentTestAccess::GrantsProjectedStatus(
-            BurnSpec, ProjectedStateTags));
-
-    FGameplayEffectSpec BleedSpec;
-    BleedSpec.DynamicGrantedTags.AddTag(Bleeding);
-    TestFalse(
-        TEXT("an unrelated GameplayEffect does not receive three change delegates"),
-        FMythicEntityPresentationComponentTestAccess::GrantsProjectedStatus(
-            BleedSpec, ProjectedStateTags));
-
-    TestFalse(
-        TEXT("an empty public-status registry fails closed"),
-        FMythicEntityPresentationComponentTestAccess::GrantsProjectedStatus(
-            BurnSpec, FGameplayTagContainer()));
     return true;
 }
 

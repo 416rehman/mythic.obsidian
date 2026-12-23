@@ -2,16 +2,14 @@
 
 #include "CoreMinimal.h"
 #include "GameplayEffectTypes.h"
-#include "NativeGameplayTags.h"
 #include "MassAbilities/Timeline.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
 #include "MythicStatusGroupReservation.generated.h"
 
-class UMythicAbilitySystemComponent;
+class UMythicCombatComponent;
 class UMythicStatusEffectDefinition;
 class UMythicEntityPresentationComponent;
-
-MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_STATUS_GROUP_REMOVAL_PROTECTED);
+struct FMythicTimedStatus;
 
 /** Facts from a removed aggregate, not an entitlement to reapply damage or heal. */
 USTRUCT(BlueprintType)
@@ -35,36 +33,24 @@ struct MYTHIC_API FMythicStatusGroupRemoval {
 /** A cleanse must remove the same group that was selected before the skill committed. */
 class MYTHIC_API FMythicStatusGroupReservation : public TSharedFromThis<FMythicStatusGroupReservation> {
 public:
-    static TSharedPtr<FMythicStatusGroupReservation> Reserve(UMythicAbilitySystemComponent* Recipient,
+    static TSharedPtr<FMythicStatusGroupReservation> Reserve(UMythicCombatComponent* Recipient,
         const TArray<const UMythicStatusEffectDefinition*>& Priority);
     ~FMythicStatusGroupReservation();
     FMythicStatusGroupRemoval Consume();
     bool IsCurrent() const;
     void Release();
 private:
-    bool ReadCurrent(float &Remaining) const;
-    void Invalidate() { ++Revision; }
-    void OnRefresh(FActiveGameplayEffectHandle Refreshed) { if (Handle == Refreshed) Invalidate(); }
-    void OnStackChanged(FActiveGameplayEffectHandle,int32,int32) { Invalidate(); }
-    void OnTimeChanged(FActiveGameplayEffectHandle,float,float) { Invalidate(); }
-    void OnRemoved(const FGameplayEffectRemovalInfo&) { Invalidate(); }
-    void OnInhibited(FActiveGameplayEffectHandle,bool) { Invalidate(); }
-    void OnIncarnationEnded(UMythicEntityPresentationComponent&,const FMythicEntityPresentationInstance&) { Invalidate(); }
-    TWeakObjectPtr<UMythicAbilitySystemComponent> Recipient;
+    bool ReadCurrent(FMythicTimedStatus &Out) const;
+    void OnIncarnationEnded(UMythicEntityPresentationComponent&,const FMythicEntityPresentationInstance&) { bAvatarLeft = true; }
+    TWeakObjectPtr<UMythicCombatComponent> Recipient;
     TWeakObjectPtr<AActor> Avatar;
     TWeakObjectPtr<UMythicEntityPresentationComponent> Presentation;
     FMythicEntityPresentationInstance Instance;
     TWeakObjectPtr<const UMythicStatusEffectDefinition> Definition;
-    FActiveGameplayEffectHandle Handle;
-    UE::MassAbilities::FEffectHandle NativeHandle;
+    UE::MassAbilities::FEffectHandle Handle;
     FGameplayEffectContextHandle Context;
-    float StartTime = 0;
-    float Duration = 0;
-    float Damage = 0;
-    float Control = 0;
-    int32 Stacks = 0;
-    uint64 Revision = 1;
+    bool bAvatarLeft = false;
     bool bReleased = false;
     bool bHadPresentation = false;
-    FDelegateHandle Refresh, StackChanged, TimeChanged, Removed, Inhibited, IncarnationEnded;
+    FDelegateHandle IncarnationEnded;
 };

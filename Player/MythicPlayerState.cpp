@@ -44,11 +44,7 @@
 AMythicPlayerState::AMythicPlayerState() {
     bReplicateUsingRegisteredSubObjectList = true;
     AppearanceComponent=CreateDefaultSubobject<UMythicAppearanceComponent>(TEXT("AppearanceComponent"));
-    MythicAbilitySystemComponent = CreateDefaultSubobject<UMythicAbilitySystemComponent>(TEXT("MythicAbilitySystemComponent"));
-    MythicAbilitySystemComponent->SetIsReplicated(true);
-    MythicAbilitySystemComponent->SetReplicationMode(EGameplayEffectReplicationMode::Mixed);
-    UE_LOG(LogTemp, Verbose, TEXT("MythicAbilitySystemComponent %s created"), *MythicAbilitySystemComponent->GetName());
-
+    Combat = CreateDefaultSubobject<UMythicCombatComponent>(TEXT("Combat"));
     Stats = CreateDefaultSubobject<UMythicStatComponent>(TEXT("Stats"));
     CharacterTags = CreateDefaultSubobject<UMythicTagComponent>(TEXT("CharacterTags"));
     CharacterEvents = CreateDefaultSubobject<UMythicEventComponent>(TEXT("CharacterEvents"));
@@ -127,18 +123,9 @@ void AMythicPlayerState::ServerWakeUp_Implementation() {
     }
 }
 
-UAbilitySystemComponent *AMythicPlayerState::GetAbilitySystemComponent() const {
-    return MythicAbilitySystemComponent;
-}
-
-UMythicAbilitySystemComponent *AMythicPlayerState::GetMythicAbilitySystemComponent() const {
-    return MythicAbilitySystemComponent;
-}
-
 void AMythicPlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
-    DOREPLIFETIME(AMythicPlayerState, MythicAbilitySystemComponent);
     DOREPLIFETIME_CONDITION(AMythicPlayerState, PersistentCharacterId, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(AMythicPlayerState, bSessionAdmin, COND_OwnerOnly);
 }
@@ -217,7 +204,7 @@ void AMythicPlayerState::BeginPlay() {
             }
         }
 
-        MythicAbilitySystemComponent->SetStartingStats(DefaultGameplayEffects);
+        Combat->SetStartingStats(DefaultGameplayEffects);
     }
 }
 
@@ -261,7 +248,7 @@ UMythicInventoryComponent *AMythicPlayerState::GetEquipmentInventory() const {
     return Provider ? Provider->GetEquipmentInventory() : nullptr;
 }
 
-UAbilitySystemComponent *AMythicPlayerState::GetSchematicsASC() const {
+UMythicCombatComponent *AMythicPlayerState::GetSchematicsASC() const {
     if (APlayerController *PC = GetPlayerController()) {
         if (IInventoryProviderInterface *InvProvider = Cast<IInventoryProviderInterface>(PC)) {
             return InvProvider->GetSchematicsASC();

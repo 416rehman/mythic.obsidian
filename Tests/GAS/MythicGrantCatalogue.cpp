@@ -1,5 +1,6 @@
 #include "Misc/AutomationTest.h"
 #include "GAS/MythicEventComponent.h"
+#include "GAS/MythicTagComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
@@ -17,7 +18,7 @@
 #include "Settings/MythicCombatSettings.h"
 #include "System/MythicAssetManager.h"
 #include "Tests/GAS/MythicGrantStudy.h"
-#include "Tests/Combat/MythicTestEffects.h"
+#include "Tests/Combat/MythicTestTalent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
@@ -331,9 +332,9 @@ struct FCatalogue {
         return Passed > 0 && Passed < Events;
     }
 
-    UMythicAbilitySystemComponent *MakeReference(int32 Index) {
+    UMythicCombatComponent *MakeReference(int32 Index) {
         auto *ASC = Reference(Group, Index);
-        auto *Actor = ASC->GetOwnerActor();
+        auto *Actor = ASC->GetOwner();
         const auto Body = FMythicCombatCapsule::ResolveForMassEntity(*Group.Manager, Group.Subjects[Index].Entity,
             GetDefault<UMythicCombatSettings>()->CombatQuery);
         auto *Shape = NewObject<UCapsuleComponent>(Actor);
@@ -349,7 +350,7 @@ struct FCatalogue {
         return ASC;
     }
 
-    bool CompareCopies(FAutomationTestBase &Test, UMythicAbilitySystemComponent &Sender, const FSeries &Row, int32 &Checked) {
+    bool CompareCopies(FAutomationTestBase &Test, UMythicCombatComponent &Sender, const FSeries &Row, int32 &Checked) {
         using namespace UE::MassAbilities;
         const auto &Talent = Row.Talent;
         const auto &Source = Talent.Definition->AbilityDef;
@@ -363,14 +364,11 @@ struct FCatalogue {
             return false;
         }
         struct FCopy {
-            FGameplayAbilitySpecHandle Handle;
+            TUniquePtr<FMythicTestTalent> Worn;
             FReactionGrant Grant;
             int32 Responses = 0;
         };
         FCopy Low, High;
-        ON_SCOPE_EXIT {
-            for (auto *Copy : {&Low, &High}) if (Copy->Handle.IsValid()) Sender.ClearAbility(Copy->Handle);
-        };
         for (auto *Copy : {&High, &Low}) {
             const bool bHigh = Copy == &High;
             FTalentSpec Spec;
@@ -383,11 +381,11 @@ struct FCatalogue {
                 Test.AddError(FString::Printf(TEXT("%s · %s"), *Talent.Definition->GetName(), *Error.ToString()));
                 return false;
             }
-            FGameplayAbilitySpec Reference(UMythicTestTriggeredAbility::StaticClass(), 1, INDEX_NONE, Talent.Definition);
-            for (const auto &Roll : Spec.RolledAttributes) Reference.SetByCallerTagMagnitudes.Add(Roll.Tag, Roll.Value);
-            Copy->Handle = Sender.GiveAbility(Reference);
+            TMap<FGameplayTag, float> Rolls;
+            for (const auto &Roll : Spec.RolledAttributes) Rolls.Add(Roll.Tag, Roll.Value);
+            Copy->Worn = MakeUnique<FMythicTestTalent>(Sender, *Talent.Definition, MoveTemp(Rolls));
             Copy->Grant = Active.Runtime.Give(Owner, FGuid(bHigh ? 2 : 1, 0, 0, 0), Active.Definition, &Inputs);
-            if (!Copy->Handle.IsValid() || !Copy->Grant.Handle.IsValid()) return false;
+            if (!Copy->Worn->IsWorn() || !Copy->Grant.Handle.IsValid()) return false;
         }
         const auto &Gate = Rule.Condition;
         const bool bSelf = Rule.Target == EMythicTriggerTarget::Self;
@@ -405,15 +403,14 @@ struct FCatalogue {
                 Health(Gate.TargetHealthMin, Gate.TargetHealthMax, true), [](uint64) { return 0.f; },
                 [&](const FReactionResponse &Reply) {
                     auto &Copy = Reply.Grant.Handle == High.Grant.Handle ? High : Low;
-                    const auto *Spec = Sender.FindAbilitySpecFromHandle(Copy.Handle);
-                    const auto *Native = Spec ? Cast<UMythicTestTriggeredAbility>(Spec->GetPrimaryInstance()) : nullptr;
+                    const auto *Worn = Copy.Worn.Get();
                     ++Copy.Responses;
-                    bMatches &= Native && Spec->IsActive() && Copy.Grant.Handle == Reply.Grant.Handle
+                    bMatches &= Worn && Copy.Grant.Handle == Reply.Grant.Handle
                         && Reply.Grant.Owner == Owner && Reply.Target == (bSelf ? Owner : Other)
                         && Reply.Tag == Rule.StatusToApply && Reply.Count == Sequence
                         && Reply.Magnitude == 0.f
-                        && Reply.Duration == Native->ResolveRolledValue(Rule.DurationParameter, Rule.Duration)
-                        && Reply.Targets.Radius == Native->ResolveRolledValue(Rule.RadiusParameter, Rule.Radius)
+                        && Reply.Duration == Worn->Resolve(Rule.DurationParameter, Rule.Duration)
+                        && Reply.Targets.Radius == Worn->Resolve(Rule.RadiusParameter, Rule.Radius)
                         && Reply.Targets.MaxTargets == Rule.MaxTargets;
                     ++Checked;
                     return true;
@@ -426,8 +423,7 @@ struct FCatalogue {
         if (Low.Responses != 1 || High.Responses != 1) return false;
         for (int32 I = 1; I < Interval; ++I) if (!Send()) return false;
         if (!Active.Runtime.Revoke(Low.Grant)) return false;
-        Sender.ClearAbility(Low.Handle);
-        Low.Handle = {};
+        Low.Worn.Reset();
         return Send() && High.Responses == 2 && Low.Responses == 1 && Active.Runtime.Revoke(High.Grant)
             && Group.Matches(0) && Group.Matches(1);
     }
@@ -435,7 +431,7 @@ struct FCatalogue {
     bool Compare(FAutomationTestBase &Test) {
         auto *Sender = MakeReference(0);
         auto *Other = MakeReference(1);
-        const auto SetHealth = [](UMythicAbilitySystemComponent &ASC, float Fraction) {
+        const auto SetHealth = [](UMythicCombatComponent &ASC, float Fraction) {
             UMythicAttributeSet_Life::SeedHealth(ASC, ASC.GetNumericAttribute(FLife::GetMaxHealthAttribute()) * Fraction);
         };
         TArray<FMythicStatusSpill> Groups;
@@ -454,11 +450,9 @@ struct FCatalogue {
                 if (!Test.TestTrue(*Talent.Definition->GetName(), CompareCopies(Test, *Sender, Row, Checked))) return false;
                 ++Rolled;
             }
-            if (!Row.Measurements.IsEmpty()) Other->GetOwnerActor()->SetActorRotation(Row.Orientation);
-            const auto Given = Sender->GiveAbility(FGameplayAbilitySpec(UMythicTestTriggeredAbility::StaticClass(), 1, INDEX_NONE,
-                Talent.Definition));
-            const auto *Spec = Sender->FindAbilitySpecFromHandle(Given);
-            if (!Test.TestTrue(*Talent.Definition->GetName(), Spec && Spec->IsActive())) return false;
+            if (!Row.Measurements.IsEmpty()) Other->GetOwner()->SetActorRotation(Row.Orientation);
+            const FMythicTestTalent Worn(*Sender, *Talent.Definition);
+            if (!Test.TestTrue(*Talent.Definition->GetName(), Worn.IsWorn())) return false;
             const auto &Resist = Row.Status->ResistanceAttribute;
             auto *GateTarget = Rule.Target == EMythicTriggerTarget::Self ? Sender : Other;
             int32 Landed = 0;
@@ -468,13 +462,13 @@ struct FCatalogue {
                 SetHealth(*Sender, Attempt.SourceHealth);
                 SetHealth(*Other, Attempt.TargetHealth);
                 if (Resist.IsValid()) Other->SetNumericAttributeBase(Resist, Attempt.Resistance);
-                if (Attempt.bTags) GateTarget->AddLooseGameplayTags(Row.Tags);
-                if (Attempt.bImmune) Other->AddLooseGameplayTag(GAS_IMMUNE_HARDCC);
+                if (Attempt.bTags) UMythicTagComponent::Add(*GateTarget, Row.Tags);
+                if (Attempt.bImmune) UMythicTagComponent::Add(*Other, FGameplayTagContainer(GAS_IMMUNE_HARDCC));
 
                 FGameplayEventData Event;
                 Event.EventTag = Rule.TriggerEvent;
-                Event.Instigator = Sender->GetOwnerActor();
-                Event.Target = Other->GetOwnerActor();
+                Event.Instigator = Sender->GetOwner();
+                Event.Target = Other->GetOwner();
                 Event.ContextHandle = Sender->MakeEffectContext();
                 auto *Parent = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle);
                 if (!Parent) return false;
@@ -484,8 +478,8 @@ struct FCatalogue {
                 if (Attempt.bPeriodic) Parent->DamageOrigin = GAS_HIT_PERIODIC;
                 const int32 Before = Applications;
                 UMythicEventComponent::Send(*Sender, Event);
-                if (Attempt.bImmune) Other->RemoveLooseGameplayTag(GAS_IMMUNE_HARDCC);
-                if (Attempt.bTags) GateTarget->RemoveLooseGameplayTags(Row.Tags);
+                if (Attempt.bImmune) UMythicTagComponent::Remove(*Other, FGameplayTagContainer(GAS_IMMUNE_HARDCC));
+                if (Attempt.bTags) UMythicTagComponent::Remove(*GateTarget, Row.Tags);
                 if (!Test.TestTrue(TEXT("Capture live groups"), UMythicStatusRegistry::CaptureGroups(*Other, Clock->GetWorldTime(), Groups))) return false;
                 const bool bApplied = Attempt.Result == EDelivery::Applied;
                 ++Total;
@@ -493,7 +487,7 @@ struct FCatalogue {
                 if (Groups.Num() != int32(bApplied) || Applications - Before != Groups.Num()) {
                     Test.AddError(FString::Printf(TEXT("GrantCatalogue talent=%s sample=%u outcome=%d groups=%d events=%d chance=%g resist=%g"),
                         *Talent.Definition->GetName(), Attempt.Key.HitIndex, int32(Attempt.Result), Groups.Num(),
-                        Applications - Before, Rule.Chance, UMythicStatusRegistry::GetStatusResistance(Other->GetOwnerActor(), Rule.StatusToApply)));
+                        Applications - Before, Rule.Chance, UMythicStatusRegistry::GetStatusResistance(Other->GetOwner(), Rule.StatusToApply)));
                     return false;
                 }
                 if (!bApplied) continue;
@@ -512,8 +506,6 @@ struct FCatalogue {
                 }
                 if (!UMythicStatusRegistry::ClearCapturedGroups(*Other)) return false;
             }
-            Sender->ClearAbility(Given);
-            if (Sender->FindAbilitySpecFromHandle(Given)) return false;
             Test.AddInfo(FString::Printf(TEXT("GrantCatalogue talent=%s attempts=%d applied=%d"),
                 *Talent.Definition->GetName(), Row.Attempts.Num(), Landed));
         }

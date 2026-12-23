@@ -6,10 +6,9 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicAbilityIntentTargetData.h"
-#include "GAS/Abilities/MythicGA_Skill.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "AI/Mounts/MythicRiddenPawn.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicGameplayEffectContextNetSerializer.h"
 #include "GAS/MythicTags_GAS.h"
@@ -166,8 +165,8 @@ bool FMythicIrisRegisteredSubObjectListsTest::RunTest(const FString&) {
     CheckActorCdo(AMythicPlayerGravestone::StaticClass(), TEXT("AMythicPlayerGravestone uses registered subobject list"));
     CheckActorCdo(AMythicHarvestReplicationCell::StaticClass(), TEXT("AMythicHarvestReplicationCell uses registered subobject list"));
 
-    const auto* ASC = GetDefault<UMythicAbilitySystemComponent>();
-    TestTrue(TEXT("UMythicAbilitySystemComponent uses registered subobject list"),
+    const auto* ASC = GetDefault<UMythicCombatComponent>();
+    TestTrue(TEXT("UMythicCombatComponent uses registered subobject list"),
         ASC && ASC->IsUsingRegisteredSubObjectList());
     const auto* Inv = GetDefault<UMythicInventoryComponent>();
     TestTrue(TEXT("UMythicInventoryComponent uses registered subobject list"),
@@ -380,7 +379,6 @@ bool FMythicIrisEffectContextNetSerializerTest::RunTest(const FString&) {
     TestTrue(TEXT("Wire descriptor exposes object references"), WireDescriptor->HasObjectReference());
 #endif
 
-    const UGameplayAbility* SkillCDO = GetDefault<UMythicGA_Skill>();
     const UMythicStatusEffectDefinition* StatusCDO = GetDefault<UMythicStatusEffectDefinition>();
     UObject* TransientObj = NewObject<UMythicHarvestCellNetObjectFilterConfig>(GetTransientPackage());
 
@@ -400,7 +398,6 @@ bool FMythicIrisEffectContextNetSerializerTest::RunTest(const FString&) {
     Source.ActionFacets.AddTag(GAS_HIT_SKILL);
 
     FGameplayEffectContext Cause;
-    Cause.SetAbility(SkillCDO);
     Cause.AddSourceObject(TransientObj);
     Source.SetCause(Cause, 3);
 
@@ -438,7 +435,6 @@ bool FMythicIrisEffectContextNetSerializerTest::RunTest(const FString&) {
     TestTrue(TEXT("ActionOccurrenceId survives"), Target.ActionOccurrenceId == Source.ActionOccurrenceId);
     TestTrue(TEXT("ActionFacets survive"), Target.ActionFacets == Source.ActionFacets);
     TestTrue(TEXT("Cause fields survive"), Target.HasCause() && !Target.IsCauseSameSource() && Target.GetTriggerClause() == 3);
-    TestTrue(TEXT("Networkable CauseAbility survives"), Target.GetCauseAbility() == SkillCDO);
     TestNull(TEXT("Non-networkable CauseSourceObject is stripped"), Target.GetCauseSourceObject());
     TestFalse(TEXT("Authority StatusSource resets"), Target.StatusSource.IsValid());
     TestFalse(TEXT("Authority SourceRolls reset"), Target.SourceRolls.IsValid());

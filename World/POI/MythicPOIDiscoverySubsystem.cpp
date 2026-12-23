@@ -4,12 +4,10 @@
 #include "Player/FastTravel/MythicFastTravelRules.h"
 #include "World/POI/MythicPOIDiscoveryRules.h"
 #include "GAS/MythicTags_GAS.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "GAS/MythicTagComponent.h"
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemInterface.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/Controller.h"
 #include "Engine/World.h"
@@ -109,10 +107,8 @@ void UMythicPOIDiscoverySubsystem::ServerFastTravelToPOI(APawn *TravelingPawn, i
         return;
     }
 
-    bool bBlocked = false;
-    if (const IAbilitySystemInterface *ASI = Cast<IAbilitySystemInterface>(TravelingPawn->GetController())) {
-        bBlocked = UMythicTagComponent::Has(ASI->GetAbilitySystemComponent(), GAS_STATE_INCOMBAT);
-    }
+    UMythicCombatComponent *TravelerASC = UMythicCombatComponent::Find(TravelingPawn->GetController());
+    const bool bBlocked = UMythicTagComponent::Has(TravelerASC, GAS_STATE_INCOMBAT);
 
     const int32 SourcePOI = ResolveCurrentPOI(TravelingPawn->GetActorLocation());
 
@@ -125,10 +121,6 @@ void UMythicPOIDiscoverySubsystem::ServerFastTravelToPOI(APawn *TravelingPawn, i
         return;
     }
 
-    UMythicAbilitySystemComponent *TravelerASC = nullptr;
-    if (IAbilitySystemInterface *ASI = Cast<IAbilitySystemInterface>(TravelingPawn->GetController())) {
-        TravelerASC = Cast<UMythicAbilitySystemComponent>(ASI->GetAbilitySystemComponent());
-    }
     if (TravelerASC) {
         FGameplayCueParameters DepartParams;
         DepartParams.Location = TravelingPawn->GetActorLocation();

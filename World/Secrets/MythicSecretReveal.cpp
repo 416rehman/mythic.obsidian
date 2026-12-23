@@ -8,7 +8,7 @@
 #include "Narrative/MythicNarrativeStateComponent.h"
 #include "Knowledge/MythicCodexComponent.h"
 #include "Progression/MythicStatLedgerComponent.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
 
@@ -44,7 +44,7 @@ bool FMythicSecretReveal::TryRevealSecret(APlayerController *PC, const FMythicSe
         Ledger->RecordStat(TAG_Stat_Secrets_Found, 1);
     }
 
-    if (UMythicAbilitySystemComponent *ASC = PS->GetMythicAbilitySystemComponent()) {
+    if (UMythicCombatComponent *ASC = PS->GetCombatComponent()) {
         FGameplayCueParameters CueParams;
         CueParams.Location = RevealLocation.IsZero() && PC->GetPawn() ? PC->GetPawn()->GetActorLocation() : RevealLocation;
         CueParams.Instigator = PC->GetPawn();

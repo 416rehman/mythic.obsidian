@@ -26,7 +26,7 @@ public:
         }
         auto* Player=Game->GetWorld()->SpawnActor<AMythicPlayerState>(); InitializeAbilityTestPlayer(Player,false);
         auto* PC=Game->GetWorld()->SpawnActor<AMythicPlayerController>(); PC->PlayerState=Player; Player->SetOwner(PC);
-        auto* Skills=Player->GetSkillComponent(); auto* ASC=Player->GetMythicAbilitySystemComponent();
+        auto* Skills=Player->GetSkillComponent(); auto* ASC=Player->GetCombatComponent();
         auto* Component=PC->GetProficiencyComponent();
         auto* Combat=LoadObject<UProficiencyDefinition>(nullptr,TEXT("/Game/Mythic/Proficiencies/Combat_Proficiency.Combat_Proficiency"));
         if (!Test->TestNotNull(TEXT("published Combat provider loads"),Combat)) { DestroyOwnedAbilityTestWorld(Game.Get()); return true; }
@@ -45,14 +45,18 @@ public:
             Test->TestTrue(*FString::Printf(TEXT("mature milestone replay recovers %s without a prior progress row"),Identity),Definition && Skills->IsSkillUnlocked(Definition));
         }
         Test->TestEqual(TEXT("milestone replay creates exactly three learned rows"),Skills->GetSkillProgress().Num(),3);
-        Test->TestTrue(TEXT("learning does not auto-equip or activate abilities"),ASC->GetActivatableAbilities().IsEmpty());
+        const auto HasEquipped=[Skills] {
+            for (int32 Slot=0;Slot<UMythicSkillComponent::SlotCount;++Slot) if (Skills->GetWindow(Slot)) return true;
+            return false;
+        };
+        Test->TestFalse(TEXT("learning equips nothing"),HasEquipped());
         TArray<FGameplayAttribute> Attributes; ASC->GetAllAttributes(Attributes);
         TMap<FGameplayAttribute,float> Before;
         for (const auto& Attribute:Attributes) Before.Add(Attribute,ASC->GetNumericAttributeBase(Attribute));
         Component->ApplyLoadedProficiencies();
         Test->TestEqual(TEXT("repeat mature replay cannot duplicate learned rows"),Skills->GetSkillProgress().Num(),3);
         for (const auto& Row:Before) Test->TestTrue(*FString::Printf(TEXT("repeat replay preserves permanent base %s"),*Row.Key.GetName()),FMath::IsNearlyEqual(Row.Value,ASC->GetNumericAttributeBase(Row.Key)));
-        Test->TestTrue(TEXT("repeat replay cannot grant selected ability specs"),ASC->GetActivatableAbilities().IsEmpty());
+        Test->TestFalse(TEXT("a repeated replay equips nothing"),HasEquipped());
         const auto Server=Component->GetSummary(0);
         Test->TestFalse(TEXT("a level 15 fighter still has a milestone ahead"),Server.NextMilestoneName.IsEmpty());
         // Only the server restores this component. An owning client has the roster and the stats, nothing else.

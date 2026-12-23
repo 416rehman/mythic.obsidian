@@ -22,6 +22,8 @@ struct FValueRange;
 namespace MythicEffectTranslation {
 /** The amount a source gives for a Set By Caller tag. Null when it has none. */
 using FSuppliedAmounts = TFunctionRef<const float*(FGameplayTag)>;
+/** For an effect that carries all its amounts itself. */
+inline const float* NothingSupplied(FGameplayTag) { return nullptr; }
 
 FGameplayTagQuery RequirementQuery(const FGameplayTagRequirements& Rules);
 UE::MassAbilities::FEffectPolicy LifetimeOf(const UGameplayEffect& Effect);
@@ -37,6 +39,10 @@ bool ReadAmount(const FGameplayEffectModifierMagnitude& Magnitude, float Level, 
 bool ReadAmounts(const UGameplayEffect& Effect, float Level, FSuppliedAmounts Supplied, TArray<float, TInlineAllocator<4>>& Out);
 /** Why this change cannot be read from the effect's level alone. Empty when it can. */
 FText UnsupportedAmount(const FGameplayModifierInfo& Mod);
+/** Whether each pulse pays the status's damage. */
+bool PaysStatusDamage(const UGameplayEffect& Effect);
+/** Why a status cannot put this effect on a player. Empty when it can, with the tags they need to receive it. */
+FText UnsupportedStatus(const UGameplayEffect& Effect, FGameplayTagQuery& Recipients);
 /** Why a hazard cannot apply this effect to players and NPCs. Empty when it can. */
 FText UnsupportedExposure(const UGameplayEffect& Effect);
 /** Why hunger, thirst or temperature cannot hold this effect on players and NPCs. Empty when they can. */

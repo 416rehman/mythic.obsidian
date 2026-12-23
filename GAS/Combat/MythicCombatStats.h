@@ -78,7 +78,7 @@ struct MYTHIC_API FMythicCombatStats {
 
 private:
     friend class UMythicAttributeSet;
-    friend class UMythicAbilitySystemComponent;
+    friend class UMythicCombatComponent;
     friend struct FMythicAbilityActionSource;
     using FLimit = TFunctionRef<float(const FGameplayAttribute &, float)>;
     struct FEntry : FBase {
@@ -94,7 +94,8 @@ private:
     bool SetStart(const FGameplayAttribute &Attribute, float Value, FLimit Limit);
     /** The base to store when something writes one directly. Rewards and gear keep control of the stats they change. */
     float AcceptBase(const FGameplayAttribute &Attribute, float Value);
-    bool AddTerms(const FGameplayAttribute &Attribute, UE::MassAbilities::FStatSnapshot &Rule) const;
+    /** Work out the stat's rule from its base, the derived stats and the live effects. Null when they add up to an invalid number. */
+    const FRule &Compile(const FGameplayAttribute &Attribute);
 
     TArray<FMythicPermanentStat> Permanent;
     /** Slots in Derived point at these stats. */

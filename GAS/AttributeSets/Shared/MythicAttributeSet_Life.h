@@ -2,13 +2,14 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "MassAbilityResourceSample.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "MythicAttributeSet_Life.generated.h"
 
 class UMythicLifeComponent;
 class UMythicStatusEffectDefinition;
+struct FGameplayEventData;
 struct FMythicTerminalKill;
 struct FMythicAbilityDamageResult;
 struct FMythicDamageInput;
@@ -36,15 +37,7 @@ protected:
     UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData MaxHealth;
 
-    /** A direct adjustment bypasses shield and strike rewards. Each execution consumes the modifier immediately. */
-    UPROPERTY(Transient)
-    FGameplayAttributeData HealthChange;
-
-    /** Non-replicated damage meta attribute converted into a negative Health delta after combat resolution. */
-    UPROPERTY(Transient, BlueprintReadOnly, Category = "Attributes")
-    FGameplayAttributeData Damage;
-
-    /** Non-replicated healing meta attribute converted into a positive Health delta after resolution. */
+    /** The name an effect uses to heal, in health points. It holds no value. */
     UPROPERTY(Transient, BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData Healing;
 
@@ -57,14 +50,12 @@ protected:
     void SetHealth(float Value, const FGameplayEffectContextHandle &Context = {});
     void ReceiveHealing(FGameplayEventData &Event);
     void ReceiveDamage(const FMythicDamageInput &Input, float RawDamage);
-    void ReportDamage(const FMythicDamageInput &Input, float Before, float Amount, float Applied, bool bDirectHealth);
     void SettleDamage(FGameplayEventData &Event, float HealthBeforeDamage, float DamageDone, float AppliedHealthDamage,
-                      bool bDirectHealth, const FMythicDamageInput *Input);
+                      const FMythicDamageInput *Input);
 
     bool bOutOfHealth = false;
 
     bool bInDeathPreHook = false;
-    bool bInHealthLossPreHook = false;
 
     virtual FMythicAttributeLimits GetFixedLimits(const FGameplayAttribute &Attribute) const override;
 
@@ -74,33 +65,28 @@ public:
     UMythicAttributeSet_Life();
 
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, MaxHealth);
-    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, HealthChange);
 
     float GetHealth() const;
     FMassAbilityResourceSample GetHealthSample() const;
     mutable FMythicHealthSampleChanged OnHealthSampleChanged;
 
 #if WITH_DEV_AUTOMATION_TESTS
-    static void SeedHealth(UAbilitySystemComponent &System, float Value);
+    static void SeedHealth(UMythicCombatComponent &System, float Value);
 #endif
     virtual void PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) override;
-    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, Damage);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, Healing);
 
-    virtual bool PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) override;
     // Tags describing the hit itself, beyond the source's own. Read from the Mythic effect context, which is
     // where the damage execution records what the hit turned out to be.
     static void AppendHitTags(const FGameplayEffectContextHandle &Context, FGameplayTagContainer &OutTags);
 
     static void ReportMassPulse(AActor &Source, const FMythicStrikeTarget &Target,
         const MythicMassCombat::FReceipt &Receipt, const FMythicStatusSpill &Pulse);
-    static FMythicAbilityDamageResult ReportMassHit(UAbilitySystemComponent &Source, const FGameplayEffectContextHandle &Origin, const FMythicMassDamageSource *Direct,
+    static FMythicAbilityDamageResult ReportMassHit(UMythicCombatComponent &Source, const FGameplayEffectContextHandle &Origin, const FMythicMassDamageSource *Direct,
         const FMythicMassContact &Contact, const MythicMassCombat::FReceipt &Receipt, const FMythicStatusSpill *Pulse = nullptr);
 
-    virtual void PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) override;
-
 private:
-    static void DispatchHit(UAbilitySystemComponent &Source, const FMythicTerminalKill *Kill,
+    static void DispatchHit(UMythicCombatComponent &Source, const FMythicTerminalKill *Kill,
         TFunctionRef<FGameplayEventData *()> MakeEvent);
 
 public:
@@ -135,9 +121,6 @@ public:
     bool IsDead() const { return bOutOfHealth; }
 
     void ResetForRespawn();
-
-    /** Whether an evaluated modifier can only lower a pool sitting at Current. Override and multiply ops hide harm behind a positive magnitude. */
-    static bool ModifierLowersPool(const FGameplayModifierEvaluatedData &Mod, float Current);
 
     /** A restore or revive can return health outside normal hit settlement. */
     void RefreshOutOfHealthLatch();

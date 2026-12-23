@@ -16,7 +16,7 @@ class UCommonTextBlock;
 class UMaterialInstanceDynamic;
 class UMythicSkillComponent;
 class UMythicSkillDefinition;
-class UMythicAbilitySystemComponent;
+class UMythicCombatComponent;
 struct FStreamableHandle;
 
 USTRUCT()
@@ -70,7 +70,7 @@ private:
     UPROPERTY(Transient) FSlateBrush SlotPlate;
     UPROPERTY(Transient) FSlateBrush LockedPlate;
     TWeakObjectPtr<UMythicSkillComponent> Skills;
-    TWeakObjectPtr<UMythicAbilitySystemComponent> ASC;
+    TWeakObjectPtr<UMythicCombatComponent> ASC;
     TWeakObjectPtr<APlayerController> BoundController;
     FDelegateHandle TagsChanged,ProjectionChanged;
     FDelegateHandle OwnerChanged;

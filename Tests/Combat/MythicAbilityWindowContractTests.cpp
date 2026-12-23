@@ -2,13 +2,12 @@
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
 #include "GAS/MythicEventComponent.h"
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Tests/GAS/MythicGA_RuneTestTypes.h"
 #include "Tests/GAS/MythicHeldEffects.h"
 #include "Tests/GAS/MythicModifierTrial.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GameplayEffect.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -21,20 +20,24 @@
 #include "Serialization/BitReader.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "GAS/Effects/MythicVitalEffect.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "UI/ViewModels/MythicPlayerStatusViewModel.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Misc/ScopeExit.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Rewards/LootScaling.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Tests/Combat/MythicTestEffects.h"
+#include "Tests/Combat/MythicMassHit.h"
+#include "Tests/Combat/MythicTestBody.h"
+#include "Tests/Combat/MythicTestTalent.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Combat/MythicAbilityWindowTestProbe.h"
@@ -42,11 +45,8 @@
 #include "World/Entity/MythicEntityPresentationTags.h"
 
 namespace {
-UGameplayEffect* AttributeEffect(FGameplayAttribute Attribute,float Amount,EGameplayEffectDurationType Duration=EGameplayEffectDurationType::Instant,EGameplayModOp::Type Op=EGameplayModOp::Additive) {
-    auto* GE=NewObject<UGameplayEffect>(); GE->DurationPolicy=Duration;
-    auto& Modifier=GE->Modifiers.AddDefaulted_GetRef(); Modifier.Attribute=Attribute;
-    Modifier.ModifierOp=Op; Modifier.ModifierMagnitude=FGameplayEffectModifierMagnitude(FScalableFloat(Amount));
-    return GE;
+bool GiveHeal(UMythicCombatComponent &Target, float Amount, const FGameplayEffectContextHandle &Context) {
+    return FMythicVitalEffect::Give(Target, *GetDefault<UMythicRuneTestHealMetaEffect>(), 1.f, Amount, Context, {});
 }
 }
 
@@ -58,11 +58,9 @@ bool FAbilityOwnedShieldSeparationTest::RunTest(const FString&) {
         for (const float Damage:{0.0f,35.0f}) {
             auto* ASC=F.Combatant(); auto* Source=ASC->GetAvatarActor();
             const FGuid Activation=FGuid::NewGuid();
-            const auto Before = ASC->GetActiveEffects(FGameplayEffectQuery());
             const FGuid A=ASC->GrantOwnedShield(Source,Activation,TEXT("Bell"),40,6);
             const FGuid B=ASC->GrantOwnedShield(Source,Activation,TEXT("Rune"),30,10);
             Test.TestTrue(TEXT("both source contributions are granted"),A.IsValid() && B.IsValid());
-            Test.TestTrue(TEXT("neither grant allocates a GAS effect"), Before == ASC->GetActiveEffects(FGameplayEffectQuery()));
             Test.TestEqual(TEXT("the permanent maximum is unchanged"), ASC->GetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute()), 0.f);
             if (Damage>0) {
                 auto Context = ASC->MakeEffectContext();
@@ -80,21 +78,18 @@ bool FAbilityOwnedShieldSeparationTest::RunTest(const FString&) {
         }
         auto* ASC=F.Combatant();
         ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(),1000);
-        UMythicAttributeSet_Defense::SeedShield(*ASC, 10);
-        ASC->ApplyGameplayEffectToSelf(AttributeEffect(UMythicAttributeSet_Defense::GetShieldChangeAttribute(), 2,
-            EGameplayEffectDurationType::Instant, EGameplayModOp::Multiplicitive), 1, ASC->MakeEffectContext());
-        Test.TestEqual(TEXT("A multiplier scales the existing points once"), ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(), 20.f);
+        UMythicAttributeSet_Defense::SeedShield(*ASC, 20);
         const auto Shield=ASC->GrantOwnedShield(ASC->GetAvatarActor(),FGuid::NewGuid(),TEXT("Dawn"),20,4);
-        Test.TestEqual(TEXT("grant amounts use evaluated shield units"),ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(),40.0f);
+        Test.TestEqual(TEXT("a grant adds to the shield already there"),ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(),40.0f);
         ASC->RemoveOwnedShield(Shield);
-        Test.TestEqual(TEXT("removal preserves the unrelated multiplied shield"),ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(),20.0f);
+        Test.TestEqual(TEXT("removal leaves the earlier shield"),ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(),20.0f);
 
         const auto Maximum = UMythicAttributeSet_Defense::GetMaxShieldAttribute();
-        const auto Penalty = ASC->ApplyGameplayEffectToSelf(AttributeEffect(Maximum, -1050.f, EGameplayEffectDurationType::Infinite),
-            1.f, ASC->MakeEffectContext());
+        FMythicTestBody::Join(*ASC);
+        auto Penalty = FMythicTestBody::ChangeStat(*ASC, Maximum, -1050.f);
         const FGuid Partial = ASC->GrantOwnedShield(ASC->GetAvatarActor(), FGuid::NewGuid(), TEXT("Dawn"), 100.f, 4.f);
         Test.TestEqual(TEXT("a negative modifier leaves room for half the grant"), ASC->GetOwnedShieldRemaining(Partial), 50.f);
-        ASC->RemoveActiveGameplayEffect(Penalty);
+        FMythicVitalSchedule::Drop(F.World, Penalty);
         Test.TestEqual(TEXT("recovering capacity does not refill the grant"), ASC->GetTotalOwnedShield(), 50.f);
         Test.TestEqual(TEXT("the grant still contributes its full maximum"), ASC->GetNumericAttribute(Maximum), 1100.f);
         ASC->RemoveOwnedShield(Partial);
@@ -122,11 +117,9 @@ bool FAbilityShieldHitReceiptTest::RunTest(const FString&) {
             Test.TestEqual(TEXT("health is settled before a shield reaction"),Target->GetSet<UMythicAttributeSet_Life>()->GetHealth(),100.0f);
             Target->RemoveOwnedShield(A);
         });
-        auto* GE=NewObject<UGameplayEffect>(); GE->DurationPolicy=EGameplayEffectDurationType::Instant;
-        GE->Executions.AddDefaulted_GetRef().CalculationClass=UMythicDamageApplication::StaticClass();
         auto Context=Source->MakeEffectContext();
         FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin=GAS_HIT_DIRECTWEAPON;
-        Source->ApplyGameplayEffectToTarget(GE,Target,1,Context);
+        Test.TestTrue(TEXT("the weapon hit lands"),MythicMassHit::ActorHitsActor(*Source,*Target->GetAvatarActor(),Context));
         Test.TestTrue(TEXT("a canonical hit produces an actual absorption receipt"),Absorbed>0);
         Test.TestEqual(TEXT("one hit publishes one source receipt"),Receipts,1);
         Test.TestEqual(TEXT("reentrant removal cannot spend another shield"),Target->GetOwnedShieldRemaining(B),1000.0f);
@@ -142,7 +135,7 @@ bool FAbilityShieldHitReceiptTest::RunTest(const FString&) {
             const auto Retry = Target->GrantOwnedShield(Source->GetAvatarActor(), FGuid::NewGuid(), TEXT("Bell"), 1.f, 1.f);
             Test.TestFalse(TEXT("a callback cannot put a new shield on the departing avatar"), Retry.IsValid());
         });
-        Target->InitAbilityActorInfo(Target->GetOwner(), nullptr);
+        Target->SetAvatar(nullptr);
         Target->OnOwnedShieldRemoved.Clear();
         Test.TestEqual(TEXT("avatar change withdrew the remaining grant once"), Withdrawn, 1);
         Test.TestEqual(TEXT("no shield passes to the next avatar"), Target->GetTotalOwnedShield(), 0.f);
@@ -155,16 +148,17 @@ bool FAbilityShieldHitReceiptTest::RunTest(const FString&) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityHealReceiptTest,"Mythic.Combat.Abilities.HealReceiptReentrancy",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
 bool FAbilityHealReceiptTest::RunTest(const FString&) {
     FAbilityCombatFixture F; auto* ASC=F.Combatant();
+    FMythicTestBody::Join(*ASC);
     UMythicAttributeSet_Life::SeedHealth(*ASC, 90);
-    auto* Heal=AttributeEffect(UMythicAttributeSet_Life::GetHealingAttribute(),50);
+    const auto Heal=[&](const FGameplayEffectContextHandle& Context) { return GiveHeal(*ASC,50,Context); };
     int32 Calls=0;
     UMythicEventComponent::On(*ASC, GAS_EVENT_HEAL_RECEIVED).AddLambda([&](const FGameplayEventData*) {
         if (++Calls==1) {
             UMythicAttributeSet_Life::SeedHealth(*ASC, 10);
-            ASC->ApplyGameplayEffectToSelf(Heal,1,ASC->MakeEffectContext());
+            TestTrue(TEXT("a heal can start inside another"),Heal(ASC->MakeEffectContext()));
         }
     });
-    auto Context=ASC->MakeEffectContext(); ASC->ApplyGameplayEffectToSelf(Heal,1,Context);
+    auto Context=ASC->MakeEffectContext(); TestTrue(TEXT("the heal lands"),Heal(Context));
     const auto* Receipt=FMythicGameplayEffectContext::ExtractEffectContext(Context);
     TestEqual(TEXT("the original heal records its own actual gain"),Receipt->ResolvedHealing.Gained,10.0f);
     TestEqual(TEXT("overheal belongs only to that resolved application"),Receipt->ResolvedHealing.Unused,40.0f);
@@ -221,8 +215,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusAttributeTest, "Mythic.Combat.Attr
                                  EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 bool FMythicStatusAttributeTest::RunTest(const FString &) {
     FAbilityCombatFixture Fixture;
-    UMythicAbilitySystemComponent *ASC = Fixture.Combatant();
-    ASC->SetIsReplicated(true);
+    UMythicCombatComponent *ASC = Fixture.Combatant();
     auto *Defense = const_cast<UMythicAttributeSet_Defense *>(ASC->GetSet<UMythicAttributeSet_Defense>());
     const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
     if (!TestNotNull(TEXT("defense is registered"), Defense) || !TestNotNull(TEXT("status registry exists"), Registry)) {
@@ -265,14 +258,12 @@ bool FMythicStatusAttributeTest::RunTest(const FString &) {
     }
     TestEqual(TEXT("all meters except force take ordinary buildup"), Meters.Num(), FMythicStatusMeters::Count - 1);
     ASC->GetOwner()->SetRole(ROLE_AutonomousProxy);
-    ASC->CacheIsNetSimulated();
     Defense->ResetCcAndBuildupState();
     for (const auto Meter : Meters) {
         Defense->ReceiveBuildup(Meter, Amount, ASC->MakeEffectContext());
         TestEqual(TEXT("clients cannot clear or add points"), Defense->ReadBuildup(Meter), Amount);
     }
     ASC->GetOwner()->SetRole(ROLE_Authority);
-    ASC->CacheIsNetSimulated();
     Clock->Restore(Clock->GetWorldTime() + Amount / (2. * Rate), true);
     for (const auto Meter : Meters) {
         TestEqual(TEXT("meters decay on the world clock"), Defense->ReadBuildup(Meter), Amount / 2.f, UE_KINDA_SMALL_NUMBER);
@@ -303,15 +294,15 @@ bool FMythicIncomingBuildupTest::RunTest(const FString &) {
         TestEqual(TEXT("a naked target takes full buildup"), ASC->GetNumericAttribute(Stat), 1.f);
         float MassPoints = 0.f;
         for (float Scale : {.8f, .65f}) {
-            auto *Armor = AttributeEffect(Stat, Scale, EGameplayEffectDurationType::Infinite, EGameplayModOp::MultiplyCompound);
-            const auto Equipped = ASC->ApplyGameplayEffectToSelf(Armor, 1.f, ASC->MakeEffectContext());
-            if (!TestTrue(TEXT("armor is equipped"), Equipped.IsValid())) return false;
+            FString Refusal;
+            if (!TestTrue(TEXT("armor is equipped"), ASC->SetPermanentStats(
+                    {{FGuid(1, 0, 0, 0), Stat, EGameplayModOp::MultiplyCompound, Scale}}, Refusal))) return false;
             TestEqual(TEXT("equipping leaves earlier hits untouched"), Defense->ReadBuildup(Meter), MassPoints);
             Defense->ReceiveBuildup(Meter, Hit, ASC->MakeEffectContext());
             const float Expected = MassPoints + Hit * Scale;
             FMythicStatusMeters::Accumulate(MassPoints, Hit, Scale, Threshold, false);
             TestEqual(TEXT("the shared rule scales only the new hit"), MassPoints, Expected, UE_KINDA_SMALL_NUMBER);
-            ASC->RemoveActiveGameplayEffect(Equipped);
+            if (!TestTrue(TEXT("armor comes off"), ASC->SetPermanentStats({}, Refusal))) return false;
             TestEqual(TEXT("taking armor off leaves the same scaled points"), Defense->ReadBuildup(Meter), Expected, UE_KINDA_SMALL_NUMBER);
         }
     }
@@ -339,15 +330,10 @@ bool FMythicLazyRateTest::RunTest(const FString &) {
     const auto Apply = [&](EMythicStatusMeter Meter, float Gain) {
         Defense->ReceiveBuildup(Meter, Gain, ASC->MakeEffectContext());
     };
-    int32 Commits = 0;
-    const auto Handle = ASC->OnGameplayEffectAppliedDelegateToSelf.AddLambda(
-        [&Commits](UAbilitySystemComponent *, const FGameplayEffectSpec &, FActiveGameplayEffectHandle) { ++Commits; });
-    ON_SCOPE_EXIT { ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Handle); };
-
     Clock->SetPaused(true);
     const double Start = Clock->GetWorldTime();
     const double Window = static_cast<double>(Amount) / Rate;
-    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Utility>(ASC->GetOwnerActor()));
+    ASC->AddSet(*NewObject<UMythicAttributeSet_Utility>(ASC->GetOwner()));
     TStrongObjectPtr<UMythicPlayerStatusViewModel> HUD(NewObject<UMythicPlayerStatusViewModel>());
     HUD->InitializeForASC(ASC);
     Apply(Poison, Amount);
@@ -365,7 +351,6 @@ bool FMythicLazyRateTest::RunTest(const FString &) {
     Apply(Poison, Amount / 2.f);
     Apply(Burn, Amount);
     TestEqual(TEXT("the next hit settles elapsed decay"), Defense->ReadBuildup(Poison), Amount, UE_KINDA_SMALL_NUMBER);
-    TestTrue(TEXT("no periodic or active GE performs the work"), ASC->GetActiveEffects(FGameplayEffectQuery()).IsEmpty());
     const auto Advance = [&](double Time) {
         Clock->Restore(Time, true);
         Fixture.World->Tick(LEVELTICK_All, 0.f);
@@ -377,7 +362,6 @@ bool FMythicLazyRateTest::RunTest(const FString &) {
     TestEqual(TEXT("burn reaches zero"), Defense->ReadBuildup(Burn), 0.f);
     TestFalse(TEXT("the HUD stops projecting settled channels"), HUD->ProjectBuildups());
     Advance(Clock->GetWorldTime() + Window);
-    TestEqual(TEXT("neither buildup nor expiry applies an effect"), Commits, 0);
 
     const auto *Stun = Registry->FindStatusByMeter(EMythicStatusMeter::Stun);
     const auto *Stagger = Registry->FindStatusByMeter(EMythicStatusMeter::Stagger);
@@ -387,14 +371,14 @@ bool FMythicLazyRateTest::RunTest(const FString &) {
             return Entry.bActive && Entry.GrantedStateTag == Tag;
         });
     };
-    ASC->AddLooseGameplayTag(Stagger->GrantedStateTag);
+    UMythicTagComponent::Add(*ASC, FGameplayTagContainer(Stagger->GrantedStateTag));
     TestTrue(TEXT("stagger lights its own badge"), IsLit(Stagger->GrantedStateTag));
     TestFalse(TEXT("stagger alone leaves stun dark"), IsLit(Stun->GrantedStateTag));
-    ASC->AddLooseGameplayTag(Stun->GrantedStateTag);
+    UMythicTagComponent::Add(*ASC, FGameplayTagContainer(Stun->GrantedStateTag));
     TestTrue(TEXT("a separate stun lights both"), IsLit(Stun->GrantedStateTag) && IsLit(Stagger->GrantedStateTag));
-    ASC->RemoveLooseGameplayTag(Stun->GrantedStateTag);
+    UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(Stun->GrantedStateTag));
     TestFalse(TEXT("stun can expire while stagger is still active"), IsLit(Stun->GrantedStateTag));
-    ASC->RemoveLooseGameplayTag(Stagger->GrantedStateTag);
+    UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(Stagger->GrantedStateTag));
     TestFalse(TEXT("the last badge clears"), IsLit(Stagger->GrantedStateTag));
     return true;
 }
@@ -410,6 +394,7 @@ bool FMythicStatusReadTest::RunTest(const FString &) {
     }
     const auto *Settings = GetDefault<UMythicCombatSettings>();
     auto *Target = Fixture.Combatant();
+    FMythicTestBody::Join(*Target);
     const auto Read = [&] {
         return UMythicStatusRegistry::GetControlReductionMultiplier(Target, Slow->GrantedStateTag, Settings->MaxControlReduction);
     };
@@ -421,45 +406,16 @@ bool FMythicStatusReadTest::RunTest(const FString &) {
             return false;
         }
     }
-    const auto Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Slow->GrantedStateTag.GetSingleTagContainer());
-    const auto Handles = Target->GetActiveEffects(Query);
-    if (!TestEqual(TEXT("two appliers retain distinct effects"), Handles.Num(), 2)) {
-        return false;
-    }
+    const auto Active = FMythicTestBody::FindStatuses(*Target, *Slow);
+    if (!TestEqual(TEXT("two appliers keep separate stacks"), Active.Num(), 2)) return false;
+    const auto Now = FTimespan::FromSeconds(UMythicClockSubsystem::Now(*Fixture.World));
     float Expected = 1.0f;
-    for (const auto Handle : Handles) {
-        const auto *Effect = Target->GetActiveGameplayEffect(Handle);
-        if (!TestNotNull(TEXT("the live effect resolves"), Effect)) {
-            return false;
-        }
-        TestEqual(TEXT("the authored duration cap applies"), Effect->GetDuration(), Settings->MaxStatusDurationSeconds);
-        const float Magnitude = Effect->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE);
+    for (const auto &Stack : Active) {
+        TestEqual(TEXT("the authored duration cap applies"), float(Stack.Remaining(Now)), Settings->MaxStatusDurationSeconds, .01f);
+        const float Magnitude = Stack.Spec.Data->GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE);
         Expected *= 1.0f - FMath::Min(Settings->MaxControlReduction, Magnitude);
     }
     TestEqual(TEXT("independent source groups multiply once each"), Read(), FMath::Max(Settings->MinControlMultiplier, Expected));
-    int32 Reads = 0;
-    if (FParse::Value(FCommandLine::Get(), TEXT("MythicStatusReads="), Reads) && Reads > 0) {
-        const auto Measure = [&](const TCHAR *Label, auto ReadFactor) {
-            double Total = 0.0;
-            const uint64 Start = FPlatformTime::Cycles64();
-            for (int32 Index = 0; Index < Reads; ++Index) {
-                Total += ReadFactor();
-            }
-            const double Milliseconds = FPlatformTime::ToMilliseconds64(FPlatformTime::Cycles64() - Start);
-            AddInfo(FString::Printf(TEXT("%s, %d Slow reads in %.4f ms"), Label, Reads, Milliseconds));
-            return Total;
-        };
-        const double Queried = Measure(TEXT("GAS owning-tag query and handle lookups"), [&] {
-            float Product = 1.0f;
-            for (const auto Handle : Target->GetActiveEffects(Query)) {
-                const auto *Effect = Target->GetActiveGameplayEffect(Handle);
-                const float Value = Effect->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE);
-                Product *= 1.0f - FMath::Min(Settings->MaxControlReduction, Value);
-            }
-            return FMath::Max(Settings->MinControlMultiplier, Product);
-        });
-        TestEqual(TEXT("both paths read the same combined control"), Measure(TEXT("status registry"), Read), Queried);
-    }
     return true;
 }
 
@@ -469,17 +425,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicLiveIntentTest, "Mythic.Combat.WeaponDam
 bool FMythicLiveIntentTest::RunTest(const FString &) {
     FAbilityCombatFixture Fixture;
     auto *Source = Fixture.Combatant();
-    const auto Class = MythicWeaponDamage::GetCalculationEffectClass();
-    auto Direct = Source->MakeOutgoingSpec(Class, 1, Source->MakeEffectContext());
-    auto Applied = Source->MakeOutgoingSpec(Class, 1, Source->MakeEffectContext());
-    if (!TestTrue(TEXT("both native calculation specs exist"), Direct.IsValid() && Applied.IsValid())) {
-        return false;
-    }
-    auto *Result = FMythicGameplayEffectContext::ExtractEffectContext(Direct.Data->GetContext());
-    auto *Reference = FMythicGameplayEffectContext::ExtractEffectContext(Applied.Data->GetContext());
-    if (!TestNotNull(TEXT("direct context"), Result) || !TestNotNull(TEXT("applied context"), Reference)) {
-        return false;
-    }
+    const auto Handle = Source->MakeEffectContext();
+    auto *Result = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
+    if (!TestNotNull(TEXT("hit context"), Result)) return false;
     const float Chance = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
     if (!TestTrue(TEXT("the shipped soft cap permits procs"), Chance > 0.f)) {
         return false;
@@ -502,32 +450,20 @@ bool FMythicLiveIntentTest::RunTest(const FString &) {
     }
 
     const auto &Attribute = UMythicAttributeSet_Offense::GetApplyBurnOnHitChanceAttribute();
-    auto *Talent = AttributeEffect(Attribute, Chance, EGameplayEffectDurationType::Infinite);
-    Talent->Modifiers[0].SourceTags.RequireTags.AddTag(GAS_ABILITY_TYPE_SKILL);
-    Talent->Modifiers[0].TargetTags.RequireTags.AddTag(GAS_STATE_HEALTH_CRITICAL);
-    const auto Handle = Source->ApplyGameplayEffectToSelf(Talent, 1, Source->MakeEffectContext());
-    const auto Compare = [&](const TCHAR *Label, bool bExpected) {
-        Result->SourceRolls = Reference->SourceRolls = Key;
+    const auto Check = [&](const TCHAR *Label, bool bExpected) {
+        Result->SourceRolls = Key;
         Result->SetCalculatedIntent(BurnProc->Type, false);
-        Reference->SetCalculatedIntent(BurnProc->Type, false);
-        TestTrue(TEXT("pure source pass uses the existing captures"), UMythicDamageCalculation::TryResolveSource(*Source, Direct));
-        TestTrue(TEXT("instant reference calculation executes"), Source->ApplyGameplayEffectSpecToSelf(*Applied.Data).WasSuccessfullyApplied());
+        UMythicDamageCalculation::ResolveLiveSource(*Source, *Result, FGameplayTagContainer(GAS_ABILITY_TYPE_SKILL));
         TestEqual(Label, Result->HasIntent(BurnProc->Type), bExpected);
-        TestEqual(TEXT("source roll agrees with full GAS application"), Result->HasIntent(BurnProc->Type), Reference->HasIntent(BurnProc->Type));
-        TestTrue(TEXT("neither path redraws the reserved roll"), Result->SourceRolls == Key && Reference->SourceRolls == Key);
+        TestTrue(TEXT("the reserved roll is never redrawn"), Result->SourceRolls == Key);
     };
-    Source->AddLooseGameplayTag(GAS_STATE_HEALTH_CRITICAL);
-    Compare(TEXT("a missing spec facet suppresses the proc"), false);
-    Direct.Data->CapturedSourceTags.GetSpecTags().AddTag(GAS_ABILITY_TYPE_SKILL);
-    Applied.Data->CapturedSourceTags.GetSpecTags().AddTag(GAS_ABILITY_TYPE_SKILL);
-    Compare(TEXT("an equipped talent added after capture applies"), true);
-    Source->RemoveLooseGameplayTag(GAS_STATE_HEALTH_CRITICAL);
-    Compare(TEXT("the current self tags qualify the target half of a modifier"), false);
-    Source->RemoveActiveGameplayEffect(Handle);
-    Direct.Data->DynamicGrantedTags.AddTag(GAS_STATE_HEALTH_CRITICAL);
-    TestFalse(TEXT("a spec with granted tags stays with the ASC"), UMythicDamageCalculation::TryResolveSource(*Source, Direct));
-    TestFalse(TEXT("a target application never runs as an intent calculation"),
-              UMythicDamageCalculation::CanResolveSourceDirectly(*Source, MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject()));
+    FString Refusal;
+    Check(TEXT("an attacker without the chance never burns"), false);
+    if (!TestTrue(TEXT("the attacker gains the chance"), Source->SetPermanentStats(
+            {{FGuid(1, 0, 0, 0), Attribute, EGameplayModOp::AddBase, Chance}}, Refusal))) return false;
+    Check(TEXT("the next contact burns with the attacker's live chance"), true);
+    if (!TestTrue(TEXT("the attacker loses the chance"), Source->SetPermanentStats({}, Refusal))) return false;
+    Check(TEXT("the contact after that no longer burns"), false);
     return true;
 }
 
@@ -536,19 +472,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicTargetContextTest, "Mythic.Combat.Weapon
 bool FMythicTargetContextTest::RunTest(const FString &) {
     FAbilityCombatFixture Fixture;
     auto *Source = Fixture.Combatant();
-    const auto AbilityHandle = Source->GiveAbility(FGameplayAbilitySpec(UMythicGameplayAbility::StaticClass()));
-    if (!TestTrue(TEXT("damage ability activates"), Source->TryActivateAbility(AbilityHandle))) {
-        return false;
-    }
-    auto *Granted = Source->FindAbilitySpecFromHandle(AbilityHandle);
-    auto *Ability = Granted ? Cast<UMythicGameplayAbility>(Granted->GetPrimaryInstance()) : nullptr;
-    if (!TestNotNull(TEXT("damage ability is instanced"), Ability)) {
-        return false;
-    }
-    const auto *Settings = GetDefault<UMythicCombatSettings>();
-    Source->ApplyGameplayEffectToSelf(AttributeEffect(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), Settings->MinChipDamage),
-                                      1.0f, Source->MakeEffectContext());
-    auto Spec = Ability->MakeDamageContainerSpec(MythicWeaponDamage::MakeDamageContainer());
+    Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), GetDefault<UMythicCombatSettings>()->MinChipDamage);
     TArray<FHitResult> Hits;
     TArray<FGameplayEffectContextHandle> Received;
     for (auto *Target : {Fixture.Combatant(), Fixture.Combatant()}) {
@@ -560,38 +484,19 @@ bool FMythicTargetContextTest::RunTest(const FString &) {
             Received.Add(Event->ContextHandle);
         });
     }
-    Ability->AddTargetsToDamageContainerSpec(Spec, Hits, {});
-    const auto Effects = Ability->ApplyDamageContainerSpec(Spec);
-    TestTrue(TEXT("the calculation still returns a completed instant handle"),
-             Effects.Num() == Hits.Num() + 1 && Effects[0].WasSuccessfullyApplied() && !Effects[0].IsValid());
-    TestNull(TEXT("the shared context remains free of target data"), Spec.EffectContextHandle.GetHitResult());
+    int32 Announced = 0;
+    UMythicEventComponent::On(*Source, GAS_EVENT_DMG_PRE).AddLambda([&](const FGameplayEventData *) { ++Announced; });
+    const FMythicDamageAction Strike{*Source, *Source, FGameplayTagContainer::EmptyContainer};
+    const auto Handle = Source->MakeEffectContext();
+    FMythicGameplayEffectContext::ExtractEffectContext(Handle)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
+    TestTrue(TEXT("the swing lands"), Strike.Apply(MythicWeaponDamage::MakeDamageContainer(), Handle, Hits, {}));
+    TestEqual(TEXT("one swing announces itself once"), Announced, 1);
+    TestNull(TEXT("the shared context keeps no target's hit"), Handle.GetHitResult());
     if (TestEqual(TEXT("one damage event per target"), Received.Num(), Hits.Num())) {
         TestTrue(TEXT("settlement contexts are independent"), Received[0].Get() != Received[1].Get());
     }
-    int32 Applied = 0;
-    const auto Listener = Source->OnGameplayEffectAppliedDelegateToSelf.AddLambda(
-        [&](UAbilitySystemComponent *, const FGameplayEffectSpec &Effect, FActiveGameplayEffectHandle) {
-            Applied += Effect.Def == GetDefault<UMythicGE_WeaponDamageCalculation>();
-        });
-    Ability->ApplyDamageContainerSpec(Spec);
-    TestEqual(TEXT("observed calculations still notify the ASC"), Applied, 1);
-    Source->OnGameplayEffectAppliedDelegateToSelf.Remove(Listener);
-    Source->GameplayEffectApplicationQueries.Add(FGameplayEffectApplicationQuery::CreateLambda(
-        [](const FActiveGameplayEffectsContainer &, const FGameplayEffectSpec &Effect) {
-            return Effect.Def != GetDefault<UMythicGE_WeaponDamageCalculation>();
-        }));
-    int32 Emitted = 0;
-    auto &Pre = UMythicEventComponent::On(*Source, GAS_EVENT_DMG_PRE);
-    const auto BeforeHit = Pre.AddLambda([&](const FGameplayEventData *) { ++Emitted; });
-    const int32 PriorHits = Received.Num();
-    const auto Blocked = Ability->ApplyDamageContainerSpec(Spec);
-    UMythicEventComponent::On(*Source, GAS_EVENT_DMG_PRE).Remove(BeforeHit);
-    TestEqual(TEXT("a blocked calculation emits no pre-hit event"), Emitted, 0);
-    TestEqual(TEXT("a blocked calculation stops every target"), Received.Num(), PriorHits);
-    TestTrue(TEXT("an immunity query can still deny the source calculation"),
-             Blocked.Num() == 1 && !Blocked[0].WasSuccessfullyApplied());
-    Source->GameplayEffectApplicationQueries.Pop();
-    Source->ClearAbility(AbilityHandle);
+    TestFalse(TEXT("a swing at nothing does nothing"), Strike.Apply(MythicWeaponDamage::MakeDamageContainer(), Handle, {}, {}));
+    TestEqual(TEXT("and announces nothing"), Announced, 1);
     return true;
 }
 
@@ -600,7 +505,7 @@ bool FAbilityDirectControlTest::RunTest(const FString&) {
     FAbilityCombatFixture F; auto* Source=F.Combatant();
     auto* Player=F.World->SpawnActor<AMythicPlayerState>(); InitializeAbilityTestPlayer(Player);
     if (!TestNotNull(TEXT("a possessed player receives the control"),InitializeAbilityTestAvatar(Player))) return false;
-    auto* ASC=Player->GetMythicAbilitySystemComponent();
+    auto* ASC=Player->GetCombatComponent();
     const auto* Stun=LoadObject<UMythicStatusEffectDefinition>(nullptr,TEXT("/Game/Mythic/GAS/Statuses/DA_Status_Stun.DA_Status_Stun"));
     if (!TestNotNull(TEXT("canonical stun is authored"),Stun)) return false;
     const auto Config=FMythicCrowdControlRules::ConfigForTier(GetDefault<UMythicCombatSettings>()->CcEscalationByTier,-1);
@@ -618,7 +523,7 @@ bool FAbilityDirectControlTest::RunTest(const FString&) {
         Clock->RemoveStatus(*ASC,Held.Handle);
     }
     TestFalse(TEXT("the immunity-triggering application does not stun"),UMythicStatusRegistry::ApplyStatusEffect(ASC,Stun,Source->GetAvatarActor(),nullptr,1));
-    TestTrue(TEXT("direct ability control grants canonical immunity"),ASC->HasMatchingGameplayTag(GAS_IMMUNE_HARDCC));
+    TestTrue(TEXT("direct ability control grants control immunity"),UMythicTagComponent::Has(ASC, GAS_IMMUNE_HARDCC));
     TestFalse(TEXT("immunity blocks the next direct application"),UMythicStatusRegistry::ApplyStatusEffect(ASC,Stun,Source->GetAvatarActor(),nullptr,1));
     TestEqual(TEXT("only successful applications publish ApplyStatus"),ApplyEvents,Config.ImmunityTriggerCount-1);
     auto* NoDefense=F.Combatant(false);
@@ -643,25 +548,24 @@ bool FAbilityCueOwnershipTest::RunTest(const FString&) {
     FMythicGameplayEffectContext::ExtractEffectContext(Second.EffectContext)->SourceActivationId=FGuid::NewGuid();
     const int32 FirstId=Target->AddAbilityGameplayCue(Tag,First),SecondId=Target->AddAbilityGameplayCue(Tag,Second);
     TestTrue(TEXT("two allied casters retain distinct cue entries"),FirstId!=INDEX_NONE && SecondId!=INDEX_NONE && FirstId!=SecondId);
-    TestEqual(TEXT("both cues are represented in GAS"),Target->GetTagCount(Tag),2);
     TestEqual(TEXT("repeating the same activation does not add a cue"),Target->AddAbilityGameplayCue(Tag,First),FirstId);
     auto* Window=NewObject<UMythicAbilityWindowTestProbe>(Target->GetOwner());
     Window->bCleaned=false; Window->Cues.Add({Target,Tag,FirstId});
     Window->InvalidatedActors.Add(Target->GetAvatarActor());
     Window->CleanupWindow();
-    TestEqual(TEXT("the second caster's cue remains"),Target->GetTagCount(Tag),1);
     TestFalse(TEXT("duplicate cleanup cannot remove another caster's cue"),Target->RemoveAbilityGameplayCue(FirstId));
-    Target->InitAbilityActorInfo(Target->GetOwner(),F.World->SpawnActor<AActor>());
+    Target->SetAvatar(F.World->SpawnActor<AActor>());
     TestFalse(TEXT("avatar replacement cannot resurrect a removed source cue"),Target->RemoveAbilityGameplayCue(FirstId));
     TestTrue(TEXT("second caster can independently end its cue"),Target->RemoveAbilityGameplayCue(SecondId));
-    TestEqual(TEXT("all owned cue state is released"),Target->GetTagCount(Tag),0);
+    TestFalse(TEXT("an ended cue cannot end twice"),Target->RemoveAbilityGameplayCue(SecondId));
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityTalentDurationTest,"Mythic.Combat.Abilities.TalentStatusDuration",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
 bool FAbilityTalentDurationTest::RunTest(const FString&) {
     FAbilityCombatFixture F;
     auto* Player=F.World->SpawnActor<AMythicPlayerState>(); InitializeAbilityTestPlayer(Player);
-    auto* ASC=Player->GetMythicAbilitySystemComponent();
+    if (!TestNotNull(TEXT("the player has a body on Mass"),InitializeAbilityTestAvatar(Player))) return false;
+    auto* ASC=Player->GetCombatComponent();
     const auto* Slow=LoadObject<UMythicStatusEffectDefinition>(nullptr,TEXT("/Game/Mythic/GAS/Statuses/DA_Status_Slow.DA_Status_Slow"));
     if (!TestNotNull(TEXT("canonical slow is authored"),Slow)) return false;
     auto *Talent = NewObject<UTalentDefinition>(Player);
@@ -670,9 +574,8 @@ bool FAbilityTalentDurationTest::RunTest(const FString&) {
     Clause.Target = EMythicTriggerTarget::Self;
     Clause.StatusToApply = Slow->StatusType;
     Clause.Duration = 1.25f;
-    const auto Handle = ASC->GiveAbility(FGameplayAbilitySpec(UMythicTestTriggeredAbility::StaticClass(), 1, INDEX_NONE, Talent));
-    const auto *Spec = ASC->FindAbilitySpecFromHandle(Handle);
-    if (!TestTrue(TEXT("A status talent activates"), Spec && Spec->IsActive())) return false;
+    const FMythicTestTalent Worn(*ASC, *Talent);
+    if (!TestTrue(TEXT("The player wears a talent that applies a status"), Worn.IsWorn())) return false;
     FGameplayEventData Event; Event.EventTag=GAS_EVENT_KILL; Event.Instigator=Player;
     Event.ContextHandle=ASC->MakeEffectContext();
     auto* Parent=FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle);
@@ -693,27 +596,26 @@ bool FAbilityTalentDurationTest::RunTest(const FString&) {
     });
     ON_SCOPE_EXIT { UMythicEventComponent::On(*ASC, StatusEvent).Remove(Listener); };
     UMythicEventComponent::Send(*ASC, Event);
-    const auto Times=ASC->GetActiveEffectsTimeRemaining(FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Slow->GrantedStateTag.GetSingleTagContainer()));
+    const auto Active=FMythicTestBody::FindStatuses(*ASC,*Slow);
+    const auto Now=FTimespan::FromSeconds(UMythicClockSubsystem::Now(*F.World));
     TestTrue(TEXT("a real talent event applies its authored duration instead of the status default"),
-        Times.ContainsByPredicate([](float Seconds){return Seconds>1.2f && Seconds<=1.251f;}));
+        Active.Num()==1 && Active[0].Remaining(Now)>1.2 && Active[0].Remaining(Now)<=1.251);
     TestEqual(TEXT("status-only talent emitted exactly one admitted application"),AppliedStatuses,1);
-    ASC->RemoveActiveEffectsWithGrantedTags(Slow->GrantedStateTag.GetSingleTagContainer());
+    TestTrue(TEXT("the slow runs out"),FMythicTestBody::Expire(*ASC,*Slow));
     Event.ContextHandle = AppliedContext;
     UMythicEventComponent::Send(*ASC, Event);
     TestEqual(TEXT("The status cannot trigger its own grant again"), AppliedStatuses, 1);
-    TestFalse(TEXT("The cycle cannot reapply slow"), ASC->HasMatchingGameplayTag(Slow->GrantedStateTag));
+    TestFalse(TEXT("The cycle cannot reapply slow"), UMythicTagComponent::Has(ASC, Slow->GrantedStateTag));
     Event.ContextHandle = Root;
     UMythicEventComponent::Send(*ASC, Event);
     TestEqual(TEXT("A separate hit still triggers the same grant"), AppliedStatuses, 2);
-    ASC->ClearAbility(Handle);
     return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityActionSnapshotTest,"Mythic.Combat.Abilities.ActionSnapshotAndSettlement",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
 bool FAbilityActionSnapshotTest::RunTest(const FString&) {
     FAbilityCombatFixture F; auto* Source=F.Combatant(); auto* Target=F.Combatant();
-    auto* GE=NewObject<UGameplayEffect>(); GE->DurationPolicy=EGameplayEffectDurationType::Instant;
-    GE->Executions.AddDefaulted_GetRef().CalculationClass=UMythicDamageApplication::StaticClass();
+    FMythicTestBody::Join(*Target);
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute(),1);
     auto Sealed=MakeShared<FMythicAbilityActionSource>();
     GetDefault<UMythicDamageApplication>()->CaptureActionAttributes(Source,*Sealed);
@@ -726,6 +628,12 @@ bool FAbilityActionSnapshotTest::RunTest(const FString&) {
     TestTrue(TEXT("Fixed stats need no capture on either action"),
         !Sibling.FindCapture(Power) && !Sealed->FindCapture(Power) && Sibling.Stats.Contains(Power));
     auto Action=MakeShared<FMythicAbilityActionSnapshot>(); Action->Source=Sealed; Action->ActionId=TEXT("TestAction"); Action->RolledDamage=100;
+    const auto Strike=[&](const FGameplayEffectContextHandle& Hit) {
+        TestTrue(TEXT("the action lands"),MythicMassHit::ActorHitsActor(*Source,*Target->GetAvatarActor(),Hit));
+    };
+    const auto HealOne=[&](const FGameplayEffectContextHandle& Context) {
+        TestTrue(TEXT("the heal lands"),GiveHeal(*Target,1,Context));
+    };
     auto MakeContext=[&]() {
         auto Handle=Source->MakeEffectContext(); auto* C=FMythicGameplayEffectContext::ExtractEffectContext(Handle);
         C->ActionSnapshot=Action; C->ActionId=Action->ActionId; C->ActionGroupId=FGuid::NewGuid(); C->ActionOccurrenceId=FGuid::NewGuid();
@@ -737,7 +645,7 @@ bool FAbilityActionSnapshotTest::RunTest(const FString&) {
     Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(),.5f);
     Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(),100);
     UMythicAttributeSet_Defense::SeedShield(*Target, 30);
-    auto First=MakeContext(); Source->ApplyGameplayEffectToTarget(GE,Target,1,First);
+    auto First=MakeContext(); Strike(First);
     const auto* C=FMythicGameplayEffectContext::ExtractEffectContext(First);
     TestTrue(TEXT("authored action is accepted"),C->ResolvedDamage.bAccepted);
     TestEqual(TEXT("weapon and postcommit offensive gear do not replace sealed action damage"),C->ResolvedDamage.Attempted,50.0f);
@@ -746,9 +654,9 @@ bool FAbilityActionSnapshotTest::RunTest(const FString&) {
     Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(),1);
     UMythicAttributeSet_Life::SeedHealth(*Target, 10);
     auto DeathPre=UMythicEventComponent::On(*Target, GAS_EVENT_DEATH_PRE).AddLambda([&](const FGameplayEventData*) {
-        Target->ApplyGameplayEffectToSelf(AttributeEffect(UMythicAttributeSet_Life::GetHealingAttribute(),1),1,Target->MakeEffectContext());
+        HealOne(Target->MakeEffectContext());
     });
-    auto Second=MakeContext(); Source->ApplyGameplayEffectToTarget(GE,Target,1,Second);
+    auto Second=MakeContext(); Strike(Second);
     const auto* D=FMythicGameplayEffectContext::ExtractEffectContext(Second);
     TestEqual(TEXT("recipient mitigation is read at impact"),D->ResolvedDamage.Attempted,100.0f);
     TestEqual(TEXT("overkill records actual health loss before the separate death-pre heal"),D->ResolvedDamage.HealthLost,10.0f);
@@ -761,10 +669,10 @@ bool FAbilityActionSnapshotTest::RunTest(const FString&) {
     const auto OnHealth = HealthEvents.AddLambda([&](float, float After) {
         if (bHealed || After>0) return;
         bHealed=true; auto HealingContext=Target->MakeEffectContext();
-        Target->ApplyGameplayEffectToSelf(AttributeEffect(UMythicAttributeSet_Life::GetHealingAttribute(),1),1,HealingContext);
+        HealOne(HealingContext);
         NestedGain=FMythicGameplayEffectContext::ExtractEffectContext(HealingContext)->ResolvedHealing.Gained;
     });
-    auto Third=MakeContext(); Source->ApplyGameplayEffectToTarget(GE,Target,1,Third);
+    auto Third=MakeContext(); Strike(Third);
     HealthEvents.Remove(OnHealth);
     const auto* E=FMythicGameplayEffectContext::ExtractEffectContext(Third);
     TestTrue(TEXT("health-change reentry was exercised"),bHealed);
@@ -803,13 +711,14 @@ bool FAbilityActionContextTest::RunTest(const FString&) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityNestedKillTest,"Mythic.Combat.Abilities.NestedKillOwnership",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
 bool FAbilityNestedKillTest::RunTest(const FString&) {
     FAbilityCombatFixture F; auto* Source=F.Combatant(); auto* Target=F.Combatant();
-    auto* GE=NewObject<UGameplayEffect>(); GE->DurationPolicy=EGameplayEffectDurationType::Instant;
-    GE->Executions.AddDefaulted_GetRef().CalculationClass=UMythicDamageApplication::StaticClass();
     auto Sealed=MakeShared<FMythicAbilityActionSource>(); GetDefault<UMythicDamageApplication>()->CaptureActionAttributes(Source,*Sealed);
     const auto MakeContext=[&](float Amount) {
         auto Handle=Source->MakeEffectContext(); auto* C=FMythicGameplayEffectContext::ExtractEffectContext(Handle);
         auto Snapshot=MakeShared<FMythicAbilityActionSnapshot>(); Snapshot->Source=Sealed; Snapshot->RolledDamage=Amount;
-        C->ActionSnapshot=Snapshot; return Handle;
+        C->ActionSnapshot=Snapshot; C->DamageOrigin=GAS_HIT_SKILL; return Handle;
+    };
+    const auto Strike=[&](const FGameplayEffectContextHandle& Hit) {
+        return MythicMassHit::ActorHitsActor(*Source,*Target->GetAvatarActor(),Hit);
     };
     UMythicAttributeSet_Life::SeedHealth(*Target, 10);
     int32 Deaths=0,Kills=0; bool Nested=false; auto Child=MakeContext(10);
@@ -818,9 +727,9 @@ bool FAbilityNestedKillTest::RunTest(const FString&) {
     auto &HealthEvents = Target->GetSet<UMythicAttributeSet_Life>()->OnHealthSampleChanged;
     const auto H = HealthEvents.AddLambda([&](float, float After) {
         if (Nested || After!=5) return;
-        Nested=true; Source->ApplyGameplayEffectToTarget(GE,Target,1,Child);
+        Nested=Strike(Child);
     });
-    auto Parent=MakeContext(5); Source->ApplyGameplayEffectToTarget(GE,Target,1,Parent);
+    auto Parent=MakeContext(5); TestTrue(TEXT("the first hit lands"),Strike(Parent));
     HealthEvents.Remove(H);
     UMythicEventComponent::On(*Target, GAS_EVENT_DEATH).Remove(D);
     UMythicEventComponent::On(*Source, GAS_EVENT_KILL).Remove(K);
@@ -835,13 +744,13 @@ bool FAbilityNestedKillTest::RunTest(const FString&) {
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityDirectHealthSettlementTest, "Mythic.Combat.Abilities.DirectHealthEventSettlement",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityKillReceiptTest, "Mythic.Combat.Abilities.KillReceipts",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FAbilityDirectHealthSettlementTest::RunTest(const FString&) {
+bool FAbilityKillReceiptTest::RunTest(const FString&) {
     FAbilityCombatFixture Fixture;
-    UMythicAbilitySystemComponent *Source = Fixture.Combatant();
-    UMythicAbilitySystemComponent *Target = Fixture.Combatant();
+    UMythicCombatComponent *Source = Fixture.Combatant();
+    UMythicCombatComponent *Target = Fixture.Combatant();
     AActor *Victim = Target->GetAvatarActor();
     auto *Presentation = NewObject<UMythicEntityPresentationComponent>(Victim);
     Victim->AddInstanceComponent(Presentation);
@@ -858,40 +767,36 @@ bool FAbilityDirectHealthSettlementTest::RunTest(const FString&) {
     FGameplayEffectContextHandle Hit = Source->MakeEffectContext();
     FGameplayEffectContextHandle Parent = Source->MakeEffectContext();
     FGameplayEffectContextHandle Child = Source->MakeEffectContext();
-    FGameplayEffectContextHandle Periodic = Source->MakeEffectContext();
     FGameplayEffectContextHandle Lethal = Source->MakeEffectContext();
-    auto *HitContext = FMythicGameplayEffectContext::ExtractEffectContext(Hit);
     auto *ParentContext = FMythicGameplayEffectContext::ExtractEffectContext(Parent);
     auto *ChildContext = FMythicGameplayEffectContext::ExtractEffectContext(Child);
-    auto *PeriodicContext = FMythicGameplayEffectContext::ExtractEffectContext(Periodic);
     auto *LethalContext = FMythicGameplayEffectContext::ExtractEffectContext(Lethal);
-    if (!HitContext || !ParentContext || !ChildContext || !PeriodicContext || !LethalContext) {
+    if (!ParentContext || !ChildContext || !LethalContext) {
         AddError(TEXT("the project GAS context factory is required"));
         return false;
     }
-    HitContext->DamageOrigin = GAS_HIT_DIRECTWEAPON;
-    ParentContext->bDamagePreDispatched = true;
-    PeriodicContext->DamageOrigin = GAS_HIT_PERIODIC;
-    const auto Apply = [&](const FGameplayEffectContextHandle &Context, float Amount) {
-        UGameplayEffect *Effect = AttributeEffect(UMythicAttributeSet_Life::GetHealthChangeAttribute(), -Amount);
-        Source->ApplyGameplayEffectToTarget(Effect, Target, 1.f, Context);
+    auto Sealed = MakeShared<FMythicAbilityActionSource>();
+    GetDefault<UMythicDamageApplication>()->CaptureActionAttributes(Source, *Sealed);
+    const auto Apply = [&](const FGameplayEffectContextHandle &Handle, float Amount) {
+        auto Snapshot = MakeShared<FMythicAbilityActionSnapshot>();
+        Snapshot->Source = Sealed;
+        Snapshot->RolledDamage = Amount;
+        auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
+        Context->ActionSnapshot = Snapshot;
+        Context->DamageOrigin = GAS_HIT_SKILL;
+        MythicMassHit::ActorHitsActor(*Source, *Victim, Handle);
     };
 
-    int32 Pre = 0, Delivered = 0, Received = 0, PreDeath = 0, Death = 0, Kills = 0;
+    int32 Delivered = 0, Received = 0, PreDeath = 0, Death = 0, Kills = 0;
     TOptional<FMythicTerminalKill> Receipt;
     FGameplayEventData CopiedKillEvent;
-    UMythicEventComponent::On(*Source, GAS_EVENT_DMG_PRE).AddLambda([&](const FGameplayEventData *Event) {
-        ++Pre;
-        if (const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle)) {
-            TestTrue(TEXT("raw health writes never advertise a weapon pre-hit"), Context->DamageOrigin != GAS_HIT_DIRECTWEAPON);
-        }
-    });
     UMythicEventComponent::On(*Source, GAS_EVENT_DMG_DELIVERED).AddLambda([&](const FGameplayEventData *) { ++Delivered; });
     UMythicEventComponent::On(*Target, GAS_EVENT_DMG_RECEIVED).AddLambda([&](const FGameplayEventData *Event) {
         ++Received;
         const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
+        // The event reports the whole blow. A lethal one can only take the health that is left.
         TestTrue(TEXT("received is backed by accepted health loss"), Context && Context->ResolvedDamage.bAccepted
-            && FMath::IsNearlyEqual(Context->ResolvedDamage.HealthLost, Event->EventMagnitude));
+            && Context->ResolvedDamage.HealthLost > 0.f && Context->ResolvedDamage.HealthLost <= Event->EventMagnitude);
     });
     UMythicEventComponent::On(*Target, GAS_EVENT_DEATH_PRE).AddLambda([&](const FGameplayEventData *) { ++PreDeath; });
     UMythicEventComponent::On(*Target, GAS_EVENT_DEATH).AddLambda([&](const FGameplayEventData *) {
@@ -928,16 +833,14 @@ bool FAbilityDirectHealthSettlementTest::RunTest(const FString&) {
     HealthEvents.Remove(Nested);
     TestEqual(TEXT("parent owns its seven points despite nested work"), ParentContext->ResolvedDamage.HealthLost, 7.f);
     TestEqual(TEXT("child owns its eight points"), ChildContext->ResolvedDamage.HealthLost, 8.f);
-    Apply(Periodic, 3.f);
     Apply(Lethal, 200.f);
 
-    TestEqual(TEXT("external direct Pre fires once unless already dispatched or periodic"), Pre, 3);
-    TestEqual(TEXT("four external nonperiodic hits deliver"), Delivered, 4);
-    TestEqual(TEXT("all five accepted losses are received"), Received, 5);
+    TestEqual(TEXT("each hit is delivered once"), Delivered, 4);
+    TestEqual(TEXT("each loss is received once"), Received, 4);
     TestEqual(TEXT("one PreDeath"), PreDeath, 1);
     TestEqual(TEXT("one Death"), Death, 1);
     TestEqual(TEXT("one Kill"), Kills, 1);
-    TestTrue(TEXT("lethal direct Health write owns the kill"), LethalContext->ResolvedDamage.bKilled);
+    TestTrue(TEXT("the last hit owns the kill"), LethalContext->ResolvedDamage.bKilled);
     TestNull(TEXT("the terminal receipt expires on return"), LethalContext->GetTerminalKill(CopiedKillEvent));
     TestTrue(TEXT("the same actor can prepare a new pooled incarnation"), Prepare() && Presentation->AuthorityActivateEmbodiment());
     TestTrue(TEXT("an old terminal receipt rejects the pooled actor's new incarnation"), Receipt && !Receipt->IsSameVictim(Victim));
@@ -950,46 +853,34 @@ bool FAbilityDirectHealthSettlementTest::RunTest(const FString&) {
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityActionRecipientConditionsTest,"Mythic.Combat.Abilities.ActionRecipientConditions",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
-bool FAbilityActionRecipientConditionsTest::RunTest(const FString&) {
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilitySavedCastTest,"Mythic.Combat.Abilities.SavedCastKeepsStats",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
+bool FAbilitySavedCastTest::RunTest(const FString&) {
     FAbilityCombatFixture F; auto* Source=F.Combatant(); auto* Target=F.Combatant();
     const auto Ranged=FGameplayTag::RequestGameplayTag(TEXT("Ability.Action.Reach.Ranged"));
     const auto Outgoing=UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute();
-    FGameplayTagContainer LiveTags(Ranged);
-    LiveTags.AddTag(GAS_ABILITY_TYPE_SKILL);
-    const FGameplayTagContainer Wounded(GAS_STATE_HEALTH_CRITICAL);
+    const auto Burn=UMythicAttributeSet_Offense::GetApplyBurnOnHitChanceAttribute();
+    auto Snapshot=MakeShared<FMythicAbilityActionSnapshot>(); Snapshot->RolledDamage=100;
+    Snapshot->Facets.AddTag(Ranged);
     FMythicGameplayEffectContext Live;
     const auto CheckLive = [&](const TCHAR *Label, float Expected) {
         float Current;
-        TestTrue(Label, Live.ReadSource(*Source, Outgoing, LiveTags, Wounded, Current) && Current == Expected);
+        TestTrue(Label, Live.ReadSource(*Source, Outgoing, Snapshot->Facets, {}, Current) && Current == Expected);
     };
     CheckLive(TEXT("The first contact sees the unmodified base"), 1.f);
-    auto* Talent=AttributeEffect(Outgoing,.75f,EGameplayEffectDurationType::Infinite);
-    Talent->Modifiers[0].SourceTags.RequireTags.AddTag(Ranged);
-    Talent->Modifiers[0].SourceTags.TagQuery = FGameplayTagQuery::MakeQuery_MatchTag(GAS_ABILITY_TYPE_SKILL);
-    Talent->Modifiers[0].TargetTags.RequireTags.AddTag(GAS_STATE_HEALTH_CRITICAL);
-    Talent->Modifiers[0].TargetTags.IgnoreTags.AddTag(GAS_STATE_MOVING);
-    const auto TalentHandle=Source->ApplyGameplayEffectToSelf(Talent,1,Source->MakeEffectContext());
-    auto* ProcTalent=AttributeEffect(UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute(),.75f,EGameplayEffectDurationType::Infinite);
-    ProcTalent->Modifiers[0].TargetTags.RequireTags.AddTag(GAS_STATE_HEALTH_CRITICAL);
-    auto& Burn=ProcTalent->Modifiers.AddDefaulted_GetRef(); Burn=ProcTalent->Modifiers[0];
-    Burn.Attribute=UMythicAttributeSet_Offense::GetApplyBurnOnHitChanceAttribute();
-    const auto ProcHandle=Source->ApplyGameplayEffectToSelf(ProcTalent,1,Source->MakeEffectContext());
-    auto Sealed=MakeShared<FMythicAbilityActionSource>(); Source->GetOwnedGameplayTags(Sealed->StateTags);
+    FString Refusal;
+    if (!TestTrue(TEXT("the caster wears the bonuses"), Source->SetPermanentStats({
+            {FGuid(1, 0, 0, 0), Outgoing, EGameplayModOp::AddBase, .75f},
+            {FGuid(2, 0, 0, 0), UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute(), EGameplayModOp::AddBase, .75f},
+            {FGuid(3, 0, 0, 0), Burn, EGameplayModOp::AddBase, .75f}}, Refusal))) return false;
+    auto Sealed=MakeShared<FMythicAbilityActionSource>(); Sealed->StateTags = UMythicTagComponent::Read(Source);
     GetDefault<UMythicDamageApplication>()->CaptureActionAttributes(Source,*Sealed);
     GetDefault<UMythicDamageCalculation>()->CaptureActionAttributes(Source,*Sealed);
-    auto Snapshot=MakeShared<FMythicAbilityActionSnapshot>(); Snapshot->Source=Sealed; Snapshot->RolledDamage=100;
-    Snapshot->Facets.AddTag(Ranged);
+    Snapshot->Source=Sealed;
     Sealed->FinishCapture();
-    CheckLive(TEXT("A conditional bonus changes the next contact even when the owner's displayed stat stays the same"), 1.75f);
-    TestTrue(TEXT("A new contact can reuse the rules saved by the action"),
-        UMythicAttributeSet::CaptureCombatStat(*Source, Outgoing).Get() == Sealed->FindCapture(Outgoing));
-    TestTrue(TEXT("Only recipient rules need another calculation"),
-        Sealed->FindCapture(Outgoing) && Sealed->FindCapture(Burn.Attribute)
-        && !Sealed->FindCapture(UMythicAttributeSet_Offense::GetPowerAttribute()));
+    CheckLive(TEXT("The next contact gains the bonus"), 1.75f);
     const auto Procs = UMythicStatusRegistry::OnHitFor(Source);
     const auto *BurnProc = Procs.FindByPredicate([&](const auto &Row) {
-        return Row.Chance.AttributeToCapture == Burn.Attribute;
+        return Row.Chance.AttributeToCapture == Burn;
     });
     if (!TestNotNull(TEXT("the sealed Burn roll is registered"), BurnProc)) return false;
     auto Key = MythicCombat::ReserveHit(Source->GetAvatarActor(), nullptr);
@@ -1001,57 +892,29 @@ bool FAbilityActionRecipientConditionsTest::RunTest(const FString&) {
             && MythicCombat::RollSucceeds(Bound, Rolls.Branch(BurnProc->RollId).Roll(MythicCombat::ERollLane::StatusProc));
     };
     while (!Qualifies() && Key.HitIndex < MAX_uint8) ++Key.HitIndex;
-    if (!TestTrue(TEXT("the reserved group can qualify both conditional modifiers"), Qualifies())) return false;
-    // Changing the caster after commitment cannot change the saved cast, including its conditional modifiers.
-    Source->RemoveActiveGameplayEffect(TalentHandle); Source->RemoveActiveGameplayEffect(ProcHandle);
-    CheckLive(TEXT("The live contact loses the bonus when the grant ends"), 1.f);
+    if (!TestTrue(TEXT("one reserved roll qualifies for both chances"), Qualifies())) return false;
+    if (!TestTrue(TEXT("the caster takes the bonuses off"), Source->SetPermanentStats({}, Refusal))) return false;
+    CheckLive(TEXT("The live contact loses the bonus"), 1.f);
     Source->SetNumericAttributeBase(Outgoing,50);
     CheckLive(TEXT("A subsequent contact reads the changed base"), 50.f);
-    const TWeakObjectPtr<UGameplayEffect> OriginalTalent=Talent,OriginalProc=ProcTalent;
-    Talent=nullptr; ProcTalent=nullptr;
-    TStrongObjectPtr<UGameInstance> KeepFixture(F.Game);
-    CollectGarbage(RF_NoFlags);
-    TestFalse(TEXT("the saved cast does not keep the caster's effects alive after removal"),
-        OriginalTalent.IsValid() || OriginalProc.IsValid());
-    auto* Hit=NewObject<UGameplayEffect>(); Hit->DurationPolicy=EGameplayEffectDurationType::Instant;
-    Hit->Executions.AddDefaulted_GetRef().CalculationClass=UMythicDamageApplication::StaticClass();
     Target->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(),10000);
     UMythicAttributeSet_Life::SeedHealth(*Target, 10000);
     const auto Strike=[&]() {
         auto Context=Source->MakeEffectContext(); auto* C=FMythicGameplayEffectContext::ExtractEffectContext(Context);
         C->ActionSnapshot=Snapshot; C->ActionFacets=Snapshot->Facets; C->DamageOrigin=GAS_HIT_SKILL;
-        C->SetCriticalHit(false); C->SetIntent(BurnProc->Type, false); // Isolate the target-qualified outgoing modifier below.
-        Source->ApplyGameplayEffectToTarget(Hit,Target,1,Context);
+        C->SetCriticalHit(false); C->SetIntent(BurnProc->Type, false);
+        MythicMassHit::ActorHitsActor(*Source,*Target->GetAvatarActor(),Context);
         return C->ResolvedDamage.HealthLost;
     };
-    TestEqual(TEXT("healthy recipient excludes the saved conditional talent"),Strike(),100.0f);
-    Target->AddLooseGameplayTag(GAS_STATE_HEALTH_CRITICAL);
-    TestEqual(TEXT("current recipient tags qualify the talent removed from the caster after capture"),Strike(),175.0f);
-    Target->AddLooseGameplayTag(GAS_STATE_MOVING);
-    TestEqual(TEXT("an excluded tag still vetoes a matching recipient"), Strike(), 100.f);
-    Target->RemoveLooseGameplayTag(GAS_STATE_MOVING);
-    float Value;
-    const auto &Tags = Target->GetOwnedGameplayTags();
-    TestTrue(TEXT("the cast needs both the ranged tag and the source query"),
-        Sealed->EvaluateStat(Outgoing, Snapshot->Facets, &Tags, Value) && Value == 1.f
-        && Sealed->EvaluateStat(Outgoing, FGameplayTagContainer(GAS_ABILITY_TYPE_SKILL), &Tags, Value) && Value == 1.f);
-    Target->RemoveLooseGameplayTag(GAS_STATE_HEALTH_CRITICAL);
-    TestEqual(TEXT("another healthy impact does not inherit previous recipient qualification"),Strike(),100.0f);
+    TestEqual(TEXT("the saved cast keeps the bonus its caster has since lost"),Strike(),175.0f);
     FMythicGameplayEffectContext Intents; Intents.ActionSnapshot=Snapshot; Intents.SourceRolls=Key;
-    FGameplayTagContainer Healthy,Critical(GAS_STATE_HEALTH_CRITICAL);
-    UMythicDamageCalculation::ResolveActionIntents(Intents, &Healthy, Procs);
-    TestFalse(TEXT("healthy recipient does not qualify the saved critical chance"),Intents.IsCriticalHit());
-    TestFalse(TEXT("healthy recipient does not qualify the saved burn chance"),Intents.HasIntent(BurnProc->Type));
-    UMythicDamageCalculation::ResolveActionIntents(Intents, &Critical, Procs);
-    TestTrue(TEXT("the fixed group roll qualifies against a critical recipient"),Intents.IsCriticalHit() && Intents.HasIntent(BurnProc->Type));
-    UMythicDamageCalculation::ResolveActionIntents(Intents, &Healthy, Procs);
-    TestFalse(TEXT("calculated proc decisions do not become overrides for the next recipient"),Intents.IsCriticalHit() || Intents.HasIntent(BurnProc->Type));
+    const FGameplayTagContainer Nobody;
+    UMythicDamageCalculation::ResolveActionIntents(Intents, &Nobody, Procs);
+    TestTrue(TEXT("the saved chances still qualify"),Intents.IsCriticalHit() && Intents.HasIntent(BurnProc->Type));
     Intents.SetCriticalHit(true); Intents.SetIntent(BurnProc->Type, false);
-    UMythicDamageCalculation::ResolveActionIntents(Intents, &Critical, Procs);
+    UMythicDamageCalculation::ResolveActionIntents(Intents, &Nobody, Procs);
     TestTrue(TEXT("a rune's explicit critical override is preserved"),Intents.IsCriticalHit());
     TestFalse(TEXT("an explicit proc veto is preserved"),Intents.HasIntent(BurnProc->Type));
-    UMythicDamageCalculation::ResolveActionIntents(Intents, &Healthy, Procs);
-    TestTrue(TEXT("guaranteed critical hit is independent of target-conditioned random chance"),Intents.IsCriticalHit());
     return true;
 }
 #endif

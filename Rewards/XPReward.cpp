@@ -2,8 +2,7 @@
 
 #include "XPReward.h"
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemGlobals.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
@@ -12,7 +11,7 @@ bool UXPReward::Give(FRewardContext &Context) const {
     FXPRewardContext *XPContext = static_cast<FXPRewardContext *>(&Context);
     checkf(XPContext, TEXT("XPContext is null"));
 
-    UAbilitySystemComponent *AbilitySystemComponent = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Context.PlayerController);
+    UMythicCombatComponent *AbilitySystemComponent = UMythicCombatComponent::Find(Context.PlayerController);
     checkf(AbilitySystemComponent, TEXT("AbilitySystemComponent is null"));
 
     auto Proficiency = this->ProficiencyDef;
@@ -42,7 +41,7 @@ bool UXPReward::Give(FRewardContext &Context) const {
     return true;
 }
 
-float UXPReward::CalculateXP(UAbilitySystemComponent *AbilitySystemComponent, UProficiencyDefinition *Proficiency, int32 TargetLvl, float OverlevelBonus,
+float UXPReward::CalculateXP(UMythicCombatComponent *AbilitySystemComponent, UProficiencyDefinition *Proficiency, int32 TargetLvl, float OverlevelBonus,
                              float PercentageOfActionXPtoGive) {
     auto PreScaledXP = Proficiency->BaseXPPerAction * PercentageOfActionXPtoGive;
 

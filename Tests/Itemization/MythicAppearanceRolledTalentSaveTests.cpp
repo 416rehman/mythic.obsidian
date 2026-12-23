@@ -91,7 +91,7 @@ bool FMythicSavedRolledTalentTextTest::RunTest(const FString&) {
 }
 
 
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Itemization/Affixes/MythicAffixDefinition.h"
@@ -112,11 +112,11 @@ bool FMythicSavedEquippedSocketReadyTest::RunTest(const FString&) {
     auto* PS=Game->GetWorld()->SpawnActor<AMythicPlayerState>();
     if (!TestTrue(TEXT("real authority PC and PS"),PC && PS)) return false;
     PC->PlayerState=PS; PS->SetOwner(PC);
-    auto* ASC=PS->GetMythicAbilitySystemComponent();
+    auto* ASC=PS->GetCombatComponent();
     if (!TestNotNull(TEXT("production player ASC"),ASC)) return false;
     if (!ASC->IsRegistered()) ASC->RegisterComponent();
     if (!ASC->HasBeenInitialized()) ASC->InitializeComponent();
-    ASC->InitAbilityActorInfo(PS,PS);
+    ASC->SetAvatar(PS);
     auto* Application=PS->FindComponentByClass<UMythicAffixApplicationComponent>();
     if (!TestNotNull(TEXT("production equipment affix application"),Application)) return false;
     if (!Application->UActorComponent::IsRegistered()) Application->RegisterComponent();

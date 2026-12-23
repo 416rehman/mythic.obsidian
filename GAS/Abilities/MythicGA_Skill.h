@@ -3,13 +3,9 @@
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
+#include "GAS/Abilities/MythicGA_AbilityWindow.h"
 #include "Progression/Skills/MythicSkillDefinition.h"
 #include "MythicGA_Skill.generated.h"
-
-class UAbilityTask_ApplyRootMotionMoveToForce;
-class UAnimMontage;
-class UMythicSkillComponent;
 
 UENUM(BlueprintType, meta = (ScriptName = "MythicSkillShapeType"))
 enum class EMythicSkillShape : uint8 {
@@ -100,7 +96,7 @@ struct MYTHIC_API FMythicAreaAction {
     float Duration = 0.f;
     bool bEnemiesOnly = false;
 
-    int32 Apply(const FMythicDamageAction &Strike, FGameplayEffectContextHandle Source, int32 Level) const;
+    int32 Apply(const FMythicDamageAction &Strike, FGameplayEffectContextHandle Source) const;
 };
 
 /**
@@ -138,91 +134,64 @@ struct MYTHIC_API FMythicSkillModifierTotals {
 };
 
 /**
- * Active skill. One class backs all sixteen: what a skill does is the shape it queries, the damage container it
- * applies, the status it inflicts and the way it moves you, all authored on a Blueprint child that carries no
- * graph.
+ * A skill made of settings alone: the shape it queries, the damage and status it deals to what it finds, what it does
+ * to the caster and how it moves them. A Blueprint child needs no graph.
  *
- * Three quantifiers take a bonus attribute off the caster - Radius, MaxTargets and the self-effect duration - so
- * gear moves what a skill does without the skill being re-authored. The modifiers the caster has bought on this
- * skill move those three as well, and movement distance, status chance and which status lands with them. A modifier
- * folds in beside the attribute, never instead of it: authored, then the modifiers, then the attribute, then the
- * clamp. Shape angle and forward offset are authored-only; neither an attribute nor a modifier reaches them yet.
- *
- * Damage is deliberately not scaled here. BonusSkillDamage is applied inside the damage execution to any hit tagged
- * GAS.Ability.Type.Skill, which this ability marks its own damage with, so scaling the container here would pay the
- * stat twice.
- *
- * A skill levels by being cast. One committed activation is one use, recorded on the authority copy only, and the
- * skill component decides what that use is worth. Nothing a client sends raises a level.
+ * Gear moves the radius, the target count and how long the self effect lasts. The modifiers bought on the skill move
+ * those three, the movement distance, the status chance and which status lands. Both add to the authored number.
  */
 UCLASS()
-class MYTHIC_API UMythicGA_Skill : public UMythicGameplayAbility {
+class MYTHIC_API UMythicGA_Skill : public UMythicGA_AbilityWindow {
     GENERATED_BODY()
 
 public:
+    UMythicGA_Skill() { bRequiresCameraAim = false; }
+
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(class FDataValidationContext &Context) const override;
+#endif
+
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill")
     FMythicSkillShape Shape;
 
-    // Leave both effects unset for a skill that deals no damage at all - a stance, a blink, a pure control skill.
+    /** Damage dealt to every target. Leave both effects unset for a skill that deals none, such as a stance or a blink. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill")
     FMythicDamageContainer Damage;
 
-    // Status.Type.* the registry answers to - NOT the GAS.Debuff.* state the status grants once it lands.
+    /** The status each target can receive. Leave empty for none. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill", meta = (Categories = "Status.Type"))
     FGameplayTag StatusToApply;
 
-    // Rolled per target, then again against that target's resistance to the status, as a weapon proc is.
+    /** Chance from zero to one that the status lands on each target. Their resistance is rolled after it. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float StatusChance = 1.0f;
 
-    // Applied to the caster on activation: a guard, a stance, a buff. The one payload no shape query can express.
+    /** Healing, food or a timed buff the caster receives. Validate Assets explains an effect the caster cannot take. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill")
     TSubclassOf<UGameplayEffect> SelfEffect;
 
-    // Seconds SelfEffect lasts, before SkillDurationBonus. 0 keeps whatever duration the effect authors itself.
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill", meta = (ClampMin = "0.0"))
+    /** Seconds a buff in Self Effect lasts, before gear and modifiers. Zero uses the effect's own duration. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill", meta = (ClampMin = "0.0", Units = "s"))
     float SelfEffectDuration = 0.0f;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill|Movement")
     EMythicSkillMovement Movement = EMythicSkillMovement::None;
 
-    // Centimetres travelled, forward. 0 means the skill does not move you however Movement is set.
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill|Movement", meta = (ClampMin = "0.0"))
+    /** Distance travelled forward, in centimetres. Zero keeps the caster in place whatever Movement says. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill|Movement", meta = (ClampMin = "0.0", Units = "cm"))
     float MovementDistance = 0.0f;
 
-    // Seconds a Dash takes to cover MovementDistance. Ignored by Teleport, which is instant.
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill|Movement", meta = (ClampMin = "0.01"))
+    /** Seconds a Dash takes to cover its distance. A Teleport is instant. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill|Movement", meta = (ClampMin = "0.01", Units = "s"))
     float MovementDuration = 0.2f;
 
-    // Played at the caster's attack speed. The skill lasts as long as it does.
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill")
-    TObjectPtr<UAnimMontage> Montage;
-
-    /**
-     * Event the payload waits for, so the hit lands on the frame the animation says it does rather than on the
-     * frame the key was pressed. A montage raises it - UMythicAnimNotify_SphereOverlap already sends one.
-     * Unset means the payload runs the moment the skill starts.
-     *
-     * Every occurrence runs the payload again, so a montage carrying three notifies is a three-hit skill and
-     * each hit queries the shape where the caster is standing at that moment.
-     */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill")
-    FGameplayTag ImpactEventTag;
-
-    virtual void ActivateAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
-                                 const FGameplayAbilityActivationInfo ActivationInfo, const FGameplayEventData *TriggerEventData) override;
-
-    // What the caster's active modifiers on this skill add up to. Empty for a caster with no skill component.
+    // What the caster's active modifiers on this skill add up to.
     UFUNCTION(BlueprintPure, Category = "Mythic|Skill")
     FMythicSkillModifierTotals GetModifierTotals() const;
 
-    // The authored shape with the active modifiers and the caster's bonus attributes folded in. What the query uses.
+    // The authored shape with the active modifiers and the caster's gear folded in. What the query uses.
     UFUNCTION(BlueprintPure, Category = "Mythic|Skill")
     FMythicSkillShape ResolveShape() const;
-
-    // SelfEffectDuration with the active modifiers and SkillDurationBonus folded in.
-    UFUNCTION(BlueprintPure, Category = "Mythic|Skill")
-    float ResolveSelfEffectDuration() const;
 
     // MovementDistance with the active modifiers folded in. No attribute moves it yet.
     UFUNCTION(BlueprintPure, Category = "Mythic|Skill")
@@ -235,6 +204,9 @@ public:
     // StatusChance with the active modifiers folded in. No attribute moves it yet.
     UFUNCTION(BlueprintPure, Category = "Mythic|Skill")
     float ResolveStatusChance() const;
+
+    /** Seconds a self effect authored to last this long stays on the caster, after gear and modifiers. */
+    float ResolveSelfEffectDuration(float Authored) const;
 
     // Never negative: a cursed radius shrinks a skill, it does not turn it inside out.
     static float ScaleRadius(float Authored, float Bonus, float ModifierDelta = 0.0f);
@@ -254,38 +226,24 @@ public:
     // Stays a probability: stacked chance modifiers can reach certainty, never pass it.
     static float ScaleStatusChance(float Authored, float ModifierDelta);
 
-    /** Shortest a scaled duration may become. Zero would read as "instant" to GAS. */
+    /** Shortest a scaled duration may become. Zero would mean the effect has no duration. */
     static constexpr float MinScaledDuration = 0.1f;
 
     // Where a Dash or a Teleport aims. They differ in how they travel, not in where they land.
     static FVector ComputeMovementDestination(const FVector &Start, const FVector &Forward, float Distance);
 
     bool HasDamage() const { return Damage.DamageCalculationEffect != nullptr || Damage.DamageApplicationEffect != nullptr; }
-    const FGameplayTagContainer &GetSkillClassification() const { return Classification; }
 
 protected:
-    FGameplayTagContainer Classification;
+    virtual void OnWindowStarted_Implementation() override;
+    virtual void OnPredictedWindowStarted_Implementation() override;
+    virtual void OnWindowSignal_Implementation(FName Name, const FMythicAbilitySignal &Signal) override;
 
-    // Authority only. Self effect, then damage and status on everything the shape took.
-    void ExecutePayload();
+private:
+    /** True while a Dash carries the caster. */
+    bool StartMovement();
+    bool StartDash();
+    void Teleport();
     void ApplySelfEffect();
-
-    // Returns the dash task when one was started, so the caller knows what the skill is waiting on.
-    UAbilityTask_ApplyRootMotionMoveToForce *StartMovement();
-
-    UFUNCTION()
-    void OnImpact(FGameplayEventData Payload);
-
-    UFUNCTION()
-    void OnSkillFinished();
-
-protected:
-
-    float GetSkillDurationBonus() const;
-
-    // The definition this ability was granted from. It is the spec's source object, so a skill fired from a slot
-    // knows which set of authored modifiers is its own.
-    UMythicSkillDefinition *GetSkillDefinition() const;
-
-    UMythicSkillComponent *GetSkillComponent() const;
+    void HitTargets();
 };

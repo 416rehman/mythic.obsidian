@@ -2,8 +2,7 @@
 
 #include "MythicMenuShell.h"
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemBlueprintLibrary.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Animation/WidgetAnimation.h"
 #include "CommonActivatableWidgetSwitcher.h"
 #include "CommonTabListWidgetBase.h"
@@ -189,9 +188,9 @@ bool UMythicMenuShell::IsPageUnlocked(const FMythicMenuPage &Page) const {
     if (!PC) {
         return false;
     }
-    UAbilitySystemComponent *ASC = nullptr;
+    UMythicCombatComponent *ASC = nullptr;
     if (APlayerState *PS = PC->PlayerState) {
-        ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PS);
+        ASC = UMythicCombatComponent::Find(PS);
     }
     return UMythicTagComponent::Has(ASC, Page.RequiredUnlockTag);
 }

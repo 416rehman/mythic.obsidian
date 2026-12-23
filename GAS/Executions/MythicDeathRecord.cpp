@@ -11,7 +11,7 @@
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 
 #include "Mythic.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameFramework/Character.h"

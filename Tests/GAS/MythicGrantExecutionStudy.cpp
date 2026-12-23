@@ -20,7 +20,7 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Tests/GAS/MythicChainStudy.h"
 #include "Tests/GAS/MythicGrantStudy.h"
-#include "Tests/Combat/MythicTestEffects.h"
+#include "Tests/Combat/MythicTestTalent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -986,7 +986,7 @@ struct FTrial : FChain {
         return BindSubjects();
     }
 
-    bool Apply(UMythicAbilitySystemComponent &Sender, UMythicAbilitySystemComponent &Target,
+    bool Apply(UMythicCombatComponent &Sender, UMythicCombatComponent &Target,
                const FKey &Key, uint32 RollBranch) const {
         auto Input = Sender.MakeEffectContext();
         auto *Parent = FMythicGameplayEffectContext::ExtractEffectContext(Input);
@@ -994,7 +994,7 @@ struct FTrial : FChain {
         Parent->SourceRolls = Key;
         Parent->SourceActivationId = Key.IncidentId;
         Parent->RollBranch = RollBranch;
-        auto *Actor = Sender.GetOwnerActor();
+        auto *Actor = Sender.GetOwner();
         return UMythicStatusRegistry::ApplyStatusEffect(&Target, Status, Actor, Actor, Grant.Rule.Duration, Input);
     }
 
@@ -1002,16 +1002,15 @@ struct FTrial : FChain {
         if (!Grant.Bind(Test) || !Grant.Reaction.Give(Group, Source, Incident.IncidentId, 1)) return false;
         auto *Sender = Reference(Native, Source);
         auto *Root = Reference(Native, FirstVictim);
-        auto *Actor = Root->GetOwnerActor();
+        auto *Actor = Root->GetOwner();
         auto *Anchor = NewObject<USceneComponent>(Actor);
         Actor->SetRootComponent(Anchor);
         Actor->AddInstanceComponent(Anchor);
         Anchor->RegisterComponent();
         Actor->SetActorLocation(Bodies[FirstVictim].Center);
         const auto Stats = Capture(Sender);
-        const auto Handle = Sender->GiveAbility(FGameplayAbilitySpec(UMythicTestTriggeredAbility::StaticClass(), 1, INDEX_NONE, Talent));
-        const auto *Ability = Sender->FindAbilitySpecFromHandle(Handle);
-        if (!Test.TestTrue(TEXT("The GAS comparison uses the shipped rule"), Ability && Ability->IsActive())) return false;
+        const FMythicTestTalent Worn(*Sender, *Talent);
+        if (!Test.TestTrue(TEXT("The live comparison uses the shipped rule"), Worn.IsWorn())) return false;
         const auto Victim = Group.Subjects[FirstVictim];
         auto *Life = Actor->FindComponentByClass<UMythicLifeComponent>();
         int32 Deaths = 0;
@@ -1037,7 +1036,7 @@ struct FTrial : FChain {
         UMythicAttributeSet_Life::SeedHealth(*Root, StartingHealth());
         UMythicAttributeSet_Defense::SeedShield(*Root, 0.f);
         if (!Apply(*Sender, *Root, Incident, 0)) return false;
-        if (bDetach && !Sender->GetOwnerActor()->Destroy()) return false;
+        if (bDetach && !Sender->GetOwner()->Destroy()) return false;
         Clock->Restore(Deadline, false);
         if (!Root->ExecuteDueStatusPulses() || !Test.TestEqual(TEXT("Single terminal fact"), Deaths, 1)
             || !Test.TestEqual(TEXT("GAS kill event"), Events, bDetach ? 0 : 1)
@@ -1134,37 +1133,49 @@ struct FTrial : FChain {
             [&](const FGameplayEventData *) { ++Events; });
         ON_SCOPE_EXIT { UMythicEventComponent::On(*Sender, GAS_EVENT_KILL).Remove(Killed); };
         int32 Applied = 0;
-        for (int32 Index = 0; Index < Oracle.Deaths.Num(); ++Index) {
-            const auto &Death = Oracle.Deaths[Index];
-            if (!Index || Death.Time != Oracle.Deaths[Index - 1].Time) Clock->Restore(Start + Death.Time, false);
-            auto *Target = Native.Components[Death.Subject];
-            const auto &Row = Trace.Groups[Death.Subject];
-            const auto &Id = Group.Subjects[Death.Subject].Id;
-            auto *Life = Target->GetOwnerActor()->FindComponentByClass<UMythicLifeComponent>();
-            const auto Listener = Life->OnDeathResolved.AddLambda([&](const FMythicDeathRecord &Record) {
-                ++Terminal;
-                bMatched &= Record.KillerId == Row.Source && Record.VictimId == Id && Record.Status == Row.Status
-                    && FMath::IsNearlyEqual(Record.WorldTime, Start + Row.FirstPulse, UE_DOUBLE_KINDA_SMALL_NUMBER);
-            });
-            const auto Periodic = Target->OnPeriodicGameplayEffectExecuteDelegateOnSelf.AddLambda(
-                [&](UAbilitySystemComponent *, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
+        struct FWatch {
+            UMythicCombatComponent *Target;
+            UMythicLifeComponent *Life;
+            FDelegateHandle Death;
+            FDelegateHandle Pulse;
+        };
+        for (int32 First = 0; First < Oracle.Deaths.Num();) {
+            const double Time = Oracle.Deaths[First].Time;
+            Clock->Restore(Start + Time, false);
+            // One drain settles every pulse that is due at this moment.
+            TArray<FWatch> Wave;
+            for (int32 Index = First; Oracle.Deaths.IsValidIndex(Index) && Oracle.Deaths[Index].Time == Time; ++Index) {
+                const int32 Subject = Oracle.Deaths[Index].Subject;
+                const auto &Row = Trace.Groups[Subject];
+                const auto &Id = Group.Subjects[Subject].Id;
+                auto *Target = Native.Components[Subject];
+                auto *Life = Target->GetOwner()->FindComponentByClass<UMythicLifeComponent>();
+                const auto Active = FMythicTestBody::FindStatuses(*Target, *Status);
+                bMatched &= Active.Num() == 1 && Active[0].Spec.Data->GetStackCount() == Row.Stacks && FMath::IsNearlyEqual(
+                    Active[0].Spec.Data->GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f), Row.Damage);
+                Wave.Add({Target, Life, Life->OnDeathResolved.AddLambda([&](const FMythicDeathRecord &Record) {
+                    ++Terminal;
+                    bMatched &= Record.KillerId == Row.Source && Record.VictimId == Id && Record.Status == Row.Status
+                        && FMath::IsNearlyEqual(Record.WorldTime, Start + Row.FirstPulse, UE_DOUBLE_KINDA_SMALL_NUMBER);
+                }), UMythicEventComponent::On(*Target, GAS_EVENT_DMG_RECEIVED).AddLambda([&](const FGameplayEventData *Pulse) {
                     ++Pulses;
-                    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
+                    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Pulse->ContextHandle);
                     bMatched &= Context && Context->StatusSource == Row.Source && Context->SourceActivationId == Row.Activation
-                        && Context->SourceRolls == Row.Rolls && Context->RollBranch == Row.Branch && Context->ResolvedDamage.bAccepted
-                        && Spec.GetStackCount() == Row.Stacks && FMath::IsNearlyEqual(
-                            Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f), Row.Damage);
-                });
-            const bool bExecuted = Target->ExecuteDueStatusPulses();
-            Life->OnDeathResolved.Remove(Listener);
-            Target->OnPeriodicGameplayEffectExecuteDelegateOnSelf.Remove(Periodic);
-            if (!bExecuted || !bMatched || Terminal != Pulses || Terminal != Events) {
-                Test.AddError(FString::Printf(TEXT("GrantStudy at=%g subject=%d executed=%d match=%d deaths=%d pulses=%d events=%d"),
-                    Death.Time, Death.Subject, bExecuted, bMatched, Terminal, Pulses, Events));
+                        && Context->SourceRolls == Row.Rolls && Context->RollBranch == Row.Branch && Context->ResolvedDamage.bAccepted;
+                })});
+            }
+            const bool bExecuted = Wave[0].Target->ExecuteDueStatusPulses();
+            for (const auto &Watch : Wave) {
+                Watch.Life->OnDeathResolved.Remove(Watch.Death);
+                UMythicEventComponent::On(*Watch.Target, GAS_EVENT_DMG_RECEIVED).Remove(Watch.Pulse);
+            }
+            First += Wave.Num();
+            if (!bExecuted || !bMatched || Terminal != First || Pulses != First || Events != First) {
+                Test.AddError(FString::Printf(TEXT("GrantStudy at=%g executed=%d match=%d expected=%d deaths=%d pulses=%d events=%d"),
+                    Time, bExecuted, bMatched, First, Terminal, Pulses, Events));
                 return false;
             }
-            if (Oracle.Deaths.IsValidIndex(Index + 1) && Oracle.Deaths[Index + 1].Time == Death.Time) continue;
-            while (Oracle.Applications.IsValidIndex(Applied) && Oracle.Applications[Applied].Time == Death.Time) {
+            while (Oracle.Applications.IsValidIndex(Applied) && Oracle.Applications[Applied].Time == Time) {
                 const auto &Hit = Oracle.Applications[Applied++];
                 if (!Apply(*Sender, *Native.Components[Hit.Recipient], Cause(Hit), Branch(Hit))) return false;
             }

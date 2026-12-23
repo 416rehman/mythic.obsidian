@@ -5,7 +5,7 @@
 #include "Components/SphereComponent.h"
 #include "MythicWarmthAuraComponent.generated.h"
 
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 
 UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
 class MYTHIC_API UMythicWarmthAuraComponent : public USphereComponent {
@@ -31,7 +31,7 @@ protected:
                           int32 OtherBodyIndex);
 
 private:
-    static UAbilitySystemComponent *ResolvePlayerASC(AActor *Actor);
+    static UMythicCombatComponent *ResolvePlayerASC(AActor *Actor);
 
-    TSet<TWeakObjectPtr<UAbilitySystemComponent>> WarmedASCs;
+    TSet<TWeakObjectPtr<UMythicCombatComponent>> WarmedASCs;
 };

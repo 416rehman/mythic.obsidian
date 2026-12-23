@@ -2,7 +2,7 @@
 
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Net/Core/PushModel/PushModel.h"
 #include "Net/UnrealNetwork.h"
@@ -14,54 +14,51 @@ UMythicTagComponent::UMythicTagComponent() {
 
 void UMythicTagComponent::OnRegister() {
     Super::OnRegister();
-    System = GetOwner()->FindComponentByClass<UMythicAbilitySystemComponent>();
+    System = GetOwner()->FindComponentByClass<UMythicCombatComponent>();
     if (System) System->CharacterTags = this;
 }
 
-UMythicTagComponent *UMythicTagComponent::Find(const UAbilitySystemComponent *Character) {
-    const auto *Abilities = Cast<UMythicAbilitySystemComponent>(Character);
-    return Abilities ? Abilities->CharacterTags : nullptr;
+UMythicTagComponent *UMythicTagComponent::Find(const UMythicCombatComponent *Character) {
+    return Character ? Character->CharacterTags : nullptr;
 }
 
-const FGameplayTagContainer &UMythicTagComponent::Read(const UAbilitySystemComponent *Character) {
-    if (const auto *Component = Find(Character)) return Component->Tags;
-    return Character ? Character->GetOwnedGameplayTags() : FGameplayTagContainer::EmptyContainer;
+UMythicTagComponent &UMythicTagComponent::Get(const UMythicCombatComponent &Character) {
+    checkf(Character.CharacterTags, TEXT("%s needs a tag component beside its combat component"), *GetNameSafe(Character.GetOwner()));
+    return *Character.CharacterTags;
 }
 
-int32 UMythicTagComponent::Count(const UAbilitySystemComponent &Character, const FGameplayTag &Tag) {
+const FGameplayTagContainer &UMythicTagComponent::Read(const UMythicCombatComponent *Character) {
+    const auto *Component = Find(Character);
+    return Component ? Component->Tags : FGameplayTagContainer::EmptyContainer;
+}
+
+int32 UMythicTagComponent::Count(const UMythicCombatComponent &Character, const FGameplayTag &Tag) {
     const auto *Component = Find(&Character);
-    return Component ? Component->CountSources(Tag) : Character.GetTagCount(Tag);
+    return Component ? Component->CountSources(Tag) : 0;
 }
 
-void UMythicTagComponent::Add(UAbilitySystemComponent &Character, const FGameplayTagContainer &Added) {
-    if (auto *Component = Find(&Character)) Component->ChangeAll(Added, 1);
-    else Character.AddLooseGameplayTags(Added);
+void UMythicTagComponent::Add(UMythicCombatComponent &Character, const FGameplayTagContainer &Added) {
+    Get(Character).ChangeAll(Added, 1);
 }
 
-void UMythicTagComponent::Remove(UAbilitySystemComponent &Character, const FGameplayTagContainer &Removed) {
-    if (auto *Component = Find(&Character)) Component->ChangeAll(Removed, -1);
-    else Character.RemoveLooseGameplayTags(Removed);
+void UMythicTagComponent::Remove(UMythicCombatComponent &Character, const FGameplayTagContainer &Removed) {
+    Get(Character).ChangeAll(Removed, -1);
 }
 
-void UMythicTagComponent::Set(UAbilitySystemComponent &Character, const FGameplayTag &Tag, bool bHeld) {
-    if (!Tag.IsValid()) return;
-    if (auto *Component = Find(&Character)) Component->SetHeld(Tag, bHeld);
-    else Character.SetLooseGameplayTagCount(Tag, bHeld ? 1 : 0);
+void UMythicTagComponent::Set(UMythicCombatComponent &Character, const FGameplayTag &Tag, bool bHeld) {
+    if (Tag.IsValid()) Get(Character).SetHeld(Tag, bHeld);
 }
 
-FOnGameplayEffectTagCountChanged &UMythicTagComponent::OnHeld(UAbilitySystemComponent &Character, const FGameplayTag &Tag) {
-    if (auto *Component = Find(&Character)) return Component->Watch(Tag).Held;
-    return Character.RegisterGameplayTagEvent(Tag, EGameplayTagEventType::NewOrRemoved);
+FOnGameplayEffectTagCountChanged &UMythicTagComponent::OnHeld(UMythicCombatComponent &Character, const FGameplayTag &Tag) {
+    return Get(Character).Watch(Tag).Held;
 }
 
-FOnGameplayEffectTagCountChanged &UMythicTagComponent::OnSources(UAbilitySystemComponent &Character, const FGameplayTag &Tag) {
-    if (auto *Component = Find(&Character)) return Component->Watch(Tag).Sources;
-    return Character.RegisterGameplayTagEvent(Tag, EGameplayTagEventType::AnyCountChange);
+FOnGameplayEffectTagCountChanged &UMythicTagComponent::OnSources(UMythicCombatComponent &Character, const FGameplayTag &Tag) {
+    return Get(Character).Watch(Tag).Sources;
 }
 
-FOnGameplayEffectTagCountChanged &UMythicTagComponent::OnAny(UAbilitySystemComponent &Character) {
-    if (auto *Component = Find(&Character)) return Component->AnyHeld;
-    return Character.RegisterGenericGameplayTagEvent();
+FOnGameplayEffectTagCountChanged &UMythicTagComponent::OnAny(UMythicCombatComponent &Character) {
+    return Get(Character).AnyHeld;
 }
 
 UMythicTagComponent::FWatch &UMythicTagComponent::Watch(const FGameplayTag &Tag) {
@@ -106,7 +103,6 @@ void UMythicTagComponent::ChangeAll(const FGameplayTagContainer &Changed, int32 
         if (const auto Made = Change(Tag, Delta); Made.Delta) Changes.Add(Made);
     }
     Queue(Changes);
-    CopyToEngine(Changes);
     Notify();
 }
 
@@ -132,7 +128,7 @@ void UMythicTagComponent::ChangeStatus(const FGameplayTagContainer &Granted, int
             // A zero factor cannot be divided out. Fold the remaining groups in application order.
             Schedule.VisitStatuses(*System, [&](const FMythicTimedStatus &Group) {
                 const auto &Active = *Group.Spec.Data;
-                if (Group.bInhibited || !Active.Def->GetGrantedTags().HasTagExact(Tag)) return;
+                if (!Active.Def->GetGrantedTags().HasTagExact(Tag)) return;
                 const float Strength = Active.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, false, -1.f);
                 Reduction.Add(Strength);
                 Bonus.Add(Strength);
@@ -143,40 +139,17 @@ void UMythicTagComponent::ChangeStatus(const FGameplayTagContainer &Granted, int
         MARK_PROPERTY_DIRTY_FROM_NAME(UMythicTagComponent, Held, this);
     }
     Queue(Changes);
-    CopyToEngine(Changes);
     Notify();
 }
 
 void UMythicTagComponent::SetHeld(const FGameplayTag &Tag, bool bHeld) {
-    auto *Entry = Held.FindByKey(Tag);
-    const int32 Before = Entry ? Entry->Sources : 0;
-    if (Before == (bHeld ? 1 : 0) && (!Entry || !Entry->FromEngine)) return;
-    if (Entry) Entry->FromEngine = 0;
-    const auto Changed = Change(Tag, (bHeld ? 1 : 0) - Before);
-    Queue(MakeArrayView(&Changed, 1));
-    System->SetLooseGameplayTagCount(Tag, bHeld ? 1 : 0);
-    Notify();
-}
-
-void UMythicTagComponent::ReadEngine(const FGameplayTag &Tag) {
     const auto *Entry = Held.FindByKey(Tag);
-    const int32 Known = Entry ? Entry->FromEngine : 0;
-    const int32 Copied = Entry ? Entry->Sources - Known : 0;
-    const int32 Current = FMath::Max(0, System->CountTag(Tag) - Copied);
-    if (Current == Known) return;
-    const auto Changed = Change(Tag, Current - Known);
-    if (auto *Kept = Held.FindByKey(Tag)) Kept->FromEngine = Current;
+    const int32 Before = Entry ? Entry->Sources : 0;
+    const int32 Next = bHeld ? 1 : 0;
+    if (Before == Next) return;
+    const auto Changed = Change(Tag, Next - Before);
     Queue(MakeArrayView(&Changed, 1));
     Notify();
-}
-
-void UMythicTagComponent::CopyToEngine(TConstArrayView<FChange> Changes) {
-    for (const auto &Changed : Changes) {
-        if (Changed.Delta > 0) System->AddLooseGameplayTag(Changed.Tag, Changed.Delta);
-        else if (Changed.Delta < 0) System->RemoveLooseGameplayTag(Changed.Tag, -Changed.Delta);
-        // The engine reports only the first and last source, so it can have changed unseen while this tag was held.
-        if (Changed.Delta && GetOwner()->HasAuthority()) ReadEngine(Changed.Tag);
-    }
 }
 
 void UMythicTagComponent::Queue(TConstArrayView<FChange> Changes) {
@@ -227,7 +200,6 @@ void UMythicTagComponent::OnRep_Held(const TArray<FMythicHeldTag> &Previous) {
         if (!Old || *Old != Entry) Changes.Add({Entry.Tag, Entry.Sources - (Old ? Old->Sources : 0)});
     }
     Queue(Changes);
-    CopyToEngine(Changes);
     Notify();
 }
 

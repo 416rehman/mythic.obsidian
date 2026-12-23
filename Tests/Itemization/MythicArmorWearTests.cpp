@@ -94,7 +94,7 @@ void MeasureArmorWear(FAutomationTestBase &Test, AMythicPlayerState &Player,
         Scan[Median], Scan[Tail], Indexed[Median], Indexed[Tail]));
 }
 
-void CheckWornTalents(FAutomationTestBase &Test, UAbilitySystemComponent &ASC,
+void CheckWornTalents(FAutomationTestBase &Test, UMythicCombatComponent &ASC,
                       TConstArrayView<UDurabilityFragment *> Gear, bool bGranted) {
     int32 Rolled = 0;
     for (auto *Piece : Gear) {
@@ -102,11 +102,6 @@ void CheckWornTalents(FAutomationTestBase &Test, UAbilitySystemComponent &ASC,
         if (!Source) continue;
         const auto &Talents = Source->TalentRuntimeReplicatedData.RolledTalents;
         Rolled += Talents.Num();
-        int32 Grants = 0;
-        for (const auto &Spec : ASC.GetActivatableAbilities()) {
-            if (Spec.SourceObject.Get() == Source) ++Grants;
-        }
-        Test.TestEqual(TEXT("Item talents need no GAS abilities"), Grants, 0);
         Test.TestEqual(TEXT("The item listens only while wearable"), Source->CountListeners(ASC), bGranted ? Talents.Num() : 0);
     }
     Test.TestTrue(TEXT("profile exercises real rolled talents"), Rolled > 0);
@@ -154,7 +149,7 @@ void CheckBrokenSockets(FAutomationTestBase &Test, UGameInstance &Game,
 void CheckPeriodicWear(FAutomationTestBase &Test, AMythicPlayerState &Player, TConstArrayView<UDurabilityFragment *> Gear) {
     auto *World = Player.GetWorld();
     auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
-    auto *ASC = Player.GetMythicAbilitySystemComponent();
+    auto *ASC = Player.GetCombatComponent();
     auto *Life = UMythicLifeComponent::FindHealthComponent(ASC->GetAvatarActor());
     auto *Registry = World->GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
     const auto *Poison = Registry ? Registry->FindStatusByMeter(EMythicStatusMeter::Poison) : nullptr;
@@ -340,7 +335,7 @@ void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game, bool bPer
     }
     if (!Test.TestEqual(TEXT("every worn gear piece restored"), Gear.Num(), Armor.Num())) return;
     Test.TestFalse(TEXT("the shipped armour rolls have active GAS contributions"), ActiveRolls.IsEmpty());
-    auto &ASC = *Player->GetMythicAbilitySystemComponent();
+    auto &ASC = *Player->GetCombatComponent();
     CheckWornTalents(Test, ASC, Gear, true);
     Inventory->ServerApplyArmorWear();
     for (auto *Piece : Gear) Test.TestTrue(TEXT("one hit breaks all remaining pieces"), Piece->IsBroken());

@@ -3,12 +3,12 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "AI/MythicTags_AI.h"
+#include "Tests/Combat/MythicTestBody.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
@@ -17,7 +17,6 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
-#include "GAS/MythicAbilitySystemComponent.h"
 #include "GameFramework/Actor.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerState.h"
@@ -479,23 +478,13 @@ bool FMythicPressureSnapshotCacheInvalidationTest::RunTest(
     };
     UWorld *World = GameInstance->GetWorld();
     AActor *Combatant = World ? World->SpawnActor<AActor>() : nullptr;
-    UMythicAbilitySystemComponent *ASC = Combatant
-        ? NewObject<UMythicAbilitySystemComponent>(Combatant)
-        : nullptr;
-    if (!World || !Combatant || !ASC) {
+    if (!Combatant) {
         AddError(TEXT("pressure cache fixture failed to allocate"));
         return false;
     }
 
-    Combatant->AddInstanceComponent(ASC);
-    ASC->RegisterComponent();
-    ASC->InitAbilityActorInfo(Combatant, Combatant);
-    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(Combatant));
-    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Combatant));
-    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Combatant));
-    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Utility>(Combatant));
-    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Survival>(Combatant));
-
+    auto *ASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense, UMythicAttributeSet_Offense,
+        UMythicAttributeSet_Utility, UMythicAttributeSet_Survival>(*Combatant);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 500.0f);
     UMythicAttributeSet_Life::SeedHealth(*ASC, 500.0f);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 40.0f);
@@ -563,17 +552,6 @@ bool FMythicPressureSnapshotCacheInvalidationTest::RunTest(
     TestFalse(TEXT("DodgeChance change invalidates the pressure cache"),
               ASC->IsPressureSnapshotCacheValid());
     AssertMatchesUncached(TEXT("after DodgeChance change"));
-
-    const FGameplayAbilitySpecHandle AbilityHandle = ASC->GiveAbility(
-        FGameplayAbilitySpec(UMythicGameplayAbility::StaticClass(), 1, INDEX_NONE, Combatant));
-    TestFalse(TEXT("granting an ability invalidates the pressure cache"),
-              ASC->IsPressureSnapshotCacheValid());
-    AssertMatchesUncached(TEXT("after GiveAbility"));
-
-    ASC->ClearAbility(AbilityHandle);
-    TestFalse(TEXT("clearing an ability invalidates the pressure cache"),
-              ASC->IsPressureSnapshotCacheValid());
-    AssertMatchesUncached(TEXT("after ClearAbility"));
     return true;
 }
 

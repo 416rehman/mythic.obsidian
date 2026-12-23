@@ -3,7 +3,6 @@
 #include "NativeGameplayTags.h"
 
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_FieldActivity_Fishing);
-UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_FieldActivity_Drink);
 
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Surface_Water);
 

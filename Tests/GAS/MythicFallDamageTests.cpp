@@ -11,8 +11,9 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Effects/MythicCrowdControl.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Tests/GAS/MythicFallDamageTestTypes.h"
 #include "Settings/MythicCombatSettings.h"
@@ -273,8 +274,8 @@ bool FMythicFallDamageImmuneTagReportsComputedTest::RunTest(const FString &Param
     BindFallDamageResolved(Pawn, Resolved);
     BindFallDamageReceived(Pawn, Received);
 
-    Pawn->AbilitySystem->AddLooseGameplayTag(GAS_IMMUNE_FALLDAMAGE);
-    if (!TestTrue(TEXT("the immunity tag is on the pawn"), Pawn->AbilitySystem->HasMatchingGameplayTag(GAS_IMMUNE_FALLDAMAGE))) {
+    UMythicTagComponent::Add(*Pawn->AbilitySystem, FGameplayTagContainer(GAS_IMMUNE_FALLDAMAGE));
+    if (!TestTrue(TEXT("the immunity tag is on the pawn"), UMythicTagComponent::Has(Pawn->AbilitySystem, GAS_IMMUNE_FALLDAMAGE))) {
         return false;
     }
     LandFallDamagePawn(Pawn, Impact);
@@ -289,7 +290,7 @@ bool FMythicFallDamageImmuneTagReportsComputedTest::RunTest(const FString &Param
     TestEqual(TEXT("and saw the plain damage"), Pawn->LastHookDamage, Expected, 0.01f);
 
     // Releasing the tag hands the rule back: the identical landing now lands.
-    Pawn->AbilitySystem->RemoveLooseGameplayTag(GAS_IMMUNE_FALLDAMAGE);
+    UMythicTagComponent::Remove(*Pawn->AbilitySystem, FGameplayTagContainer(GAS_IMMUNE_FALLDAMAGE));
     LandFallDamagePawn(Pawn, Impact);
 
     TestEqual(TEXT("the second landing resolved"), Resolved.Count, 2);
@@ -351,8 +352,6 @@ bool FMythicFallDamagePlainLandingDamageMetaTest::RunTest(const FString &Paramet
     TestFalse(TEXT("and was applied"), Resolved.bPrevented);
     TestEqual(TEXT("at the plain damage"), Resolved.Damage, Expected, 0.01f);
     TestEqual(TEXT("the pawn lost exactly the resolved damage"), FallDamageHealthOf(Pawn), FallDamagePawnMaxHealth - Expected, 0.01f);
-    TestEqual(TEXT("the Damage meta attribute was consumed"),
-              Pawn->AbilitySystem->GetNumericAttribute(UMythicAttributeSet_Life::GetDamageAttribute()), 0.0f);
 
     // The damage pipeline heard it as a hit, so Dmg.Received, Death.Pre and combat text all get their turn.
     if (!TestEqual(TEXT("Dmg.Received fired once"), Received.Count, 1)) {

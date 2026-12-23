@@ -4,7 +4,8 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/MythicAchievementComponent.h"
@@ -22,7 +23,7 @@ struct FMythicRuneFixture {
     UGameInstance *GameInstance = nullptr;
     AMythicPlayerState *PlayerState = nullptr;
     UMythicRuneComponent *Runes = nullptr;
-    UMythicAbilitySystemComponent *ASC = nullptr;
+    UMythicCombatComponent *ASC = nullptr;
 };
 
 bool BuildRuneFixture(FAutomationTestBase &Test, FMythicRuneFixture &Out) {
@@ -49,7 +50,7 @@ bool BuildRuneFixture(FAutomationTestBase &Test, FMythicRuneFixture &Out) {
     if (!Test.TestNotNull(TEXT("the player state owns a rune component"), Out.Runes)) {
         return false;
     }
-    Out.ASC = Out.PlayerState->GetMythicAbilitySystemComponent();
+    Out.ASC = Out.PlayerState->GetCombatComponent();
     if (!Test.TestNotNull(TEXT("the player state owns an ability system"), Out.ASC)) {
         return false;
     }
@@ -59,7 +60,7 @@ bool BuildRuneFixture(FAutomationTestBase &Test, FMythicRuneFixture &Out) {
     if (!Out.ASC->IsRegistered()) {
         Out.ASC->RegisterComponent();
     }
-    Out.ASC->InitAbilityActorInfo(Out.PlayerState, Out.PlayerState);
+    Out.ASC->SetAvatar(Out.PlayerState);
     return Test.TestTrue(TEXT("the ability system answers as authority"), Out.ASC->IsOwnerActorAuthoritative());
 }
 
@@ -216,7 +217,7 @@ bool FMythicRuneUnlockGatingTest::RunTest(const FString &Parameters) {
     UMythicRuneComponent *Runes = Fixture.Runes;
 
     // #45 says the deed may be recorded anywhere, so the ASC's own tags count as proof.
-    Fixture.ASC->AddLooseGameplayTag(EarnedDeed);
+    UMythicTagComponent::Add(*Fixture.ASC, FGameplayTagContainer(EarnedDeed));
 
     UMythicRuneDefinition *Deeded = MakeRune(EarnedDeed);
     UMythicRuneDefinition *Locked = MakeRune(UnearnedDeed);
@@ -275,7 +276,7 @@ bool FMythicRuneAchievementDeedTest::RunTest(const FString &Parameters) {
 
     // The achievement ledger is the only place this deed is written. If the rune gate cannot read that ledger it
     // has nowhere else to find the tag, so the whole Achievement.* content set stays locked forever.
-    TestFalse(TEXT("the ability system does not hold the deed"), Fixture.ASC->HasMatchingGameplayTag(EarnedDeed));
+    TestFalse(TEXT("the player's tags do not hold the deed"), UMythicTagComponent::Has(Fixture.ASC, EarnedDeed));
 
     UMythicRuneDefinition *Deeded = MakeRune(EarnedDeed);
     UMythicRuneDefinition *Locked = MakeRune(UnearnedDeed);
@@ -489,9 +490,7 @@ bool FMythicRuneAbilityLifetimeTest::RunTest(const FString &Parameters) {
     UMythicRuneDefinition *First = MakeRune(FGameplayTag());
     UMythicRuneDefinition *Second = MakeRune(FGameplayTag());
 
-    const int32 Before = Fixture.ASC->GetActivatableAbilities().Num();
     Runes->ServerEquipRune(0, First);
-    TestEqual(TEXT("Equipping a rune adds no GAS ability"), Fixture.ASC->GetActivatableAbilities().Num(), Before);
     if (!TestEqual(TEXT("wearing a rune starts it once"), CountWornRunes(*Fixture.Runes, First), 1)) {
         return false;
     }
@@ -610,7 +609,6 @@ bool FMythicRuneRestoreTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    const int32 Before = Fixture.ASC->GetActivatableAbilities().Num();
     Runes->RestoreRunes(Saved, Ceiling + 5);
 
     TestEqual(TEXT("a saved count above the ceiling is clamped to it"), RawUnlockedSlots(Runes), Ceiling);
@@ -626,7 +624,6 @@ bool FMythicRuneRestoreTest::RunTest(const FString &Parameters) {
     Reloaded.Add(Deeded);
     Runes->RestoreRunes(Reloaded, 2);
     TestTrue(TEXT("Restoring again stops the previous listener"), Restored && !Restored->IsWorn());
-    TestEqual(TEXT("Restoring sockets adds no GAS abilities"), Fixture.ASC->GetActivatableAbilities().Num(), Before);
 
     TestEqual(TEXT("a saved count below the ceiling is kept, not reset to one"), RawUnlockedSlots(Runes), 2);
     TestTrue(TEXT("the rune is worn once more"), Runes->GetRuneInSlot(0) == Deeded);

@@ -2,7 +2,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Progression/Skills/MythicAbilityCatalog.h"
 #include "Progression/Skills/MythicSkillComponent.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicCharacter_Player.h"
 #include "GameFramework/PlayerController.h"
@@ -36,13 +36,12 @@ struct FMythicAbilityCatalogTestAccess {
 inline void InitializeAbilityTestPlayer(AMythicPlayerState* Player,bool bResetCatalogue=true) {
     Player->AuthoritySetPersistentEntityId(FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter,FGuid::NewGuid()));
     Player->SetPersistentCharacterId(FGuid::NewGuid().ToString(EGuidFormats::Digits));
-    auto* ASC=Player->GetMythicAbilitySystemComponent();
+    auto* ASC=Player->GetCombatComponent();
     if (!ASC->IsRegistered()) ASC->RegisterComponent();
     TArray<UObject*> Subobjects;
     Player->GetDefaultSubobjects(Subobjects);
-    for (UObject* Subobject:Subobjects) if (auto* Set=Cast<UAttributeSet>(Subobject))
-        if (!ASC->GetSpawnedAttributes().Contains(Set)) ASC->AddAttributeSetSubobject(Set);
-    ASC->InitAbilityActorInfo(Player,Player);
+    for (UObject* Subobject:Subobjects) if (auto* Set=Cast<UMythicAttributeSet>(Subobject)) ASC->AddSet(*Set);
+    ASC->SetAvatar(Player);
     auto* Skills=Player->GetSkillComponent();
     if (bResetCatalogue) FMythicAbilityCatalogTestAccess::Reset(Skills->GetCatalog());
     Skills->RestoreSkills({}); Skills->SetRestoring(false);

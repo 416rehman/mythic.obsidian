@@ -3,10 +3,8 @@
 #include "GAS/Combat/MythicImpactRules.h"
 #include "GAS/Combat/MythicWornOutcomes.h"
 
-class UAbilitySystemComponent;
 class UItemDefinition;
 class UMythicCombatSettings;
-struct FMythicGameplayEffectContext;
 
 struct FMythicImpactSide {
     FMythicEntityId Id;
@@ -41,7 +39,6 @@ class FMythicCombatOutcomes : public TSharedFromThis<FMythicCombatOutcomes> {
 public:
     static TSharedPtr<FMythicCombatOutcomes> Compile(const UMythicCombatSettings &Settings, FText &Error);
     static FMythicCombatOutcomes *Find(const UWorld *World);
-    static void Apply(UAbilitySystemComponent &Attacker, UAbilitySystemComponent &Recipient, FMythicGameplayEffectContext &Hit);
     void Decide(const UWorld &World, FMythicImpactSide From, FMythicImpactSide To, const FVector &Start, const FTransform &End,
         const FHitResult *Trace, const FGameplayTagContainer &Facets, FGameplayTag Origin, FGameplayTagContainer &Intents,
         const FGameplayTagContainer *Fixed);

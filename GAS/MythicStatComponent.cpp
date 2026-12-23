@@ -1,6 +1,6 @@
 #include "GAS/MythicStatComponent.h"
 
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -44,18 +44,18 @@ UMythicStatComponent::UMythicStatComponent() {
     SetIsReplicatedByDefault(true);
 }
 
-UMythicStatComponent *UMythicStatComponent::Find(const UAbilitySystemComponent *Character) {
+UMythicStatComponent *UMythicStatComponent::Find(const UMythicCombatComponent *Character) {
     const auto *Owner = Character ? Character->GetOwner() : nullptr;
     return Owner ? Owner->FindComponentByClass<UMythicStatComponent>() : nullptr;
 }
 
-float UMythicStatComponent::Read(const UAbilitySystemComponent *Character, const FGameplayAttribute &Stat, float Missing) {
+float UMythicStatComponent::Read(const UMythicCombatComponent *Character, const FGameplayAttribute &Stat, float Missing) {
     const auto *Component = Find(Character);
     if (const auto *Found = Component ? Component->Find(Stat) : nullptr) return Found->Value;
     return Character && Character->HasAttributeSetForAttribute(Stat) ? Character->GetNumericAttribute(Stat) : Missing;
 }
 
-float UMythicStatComponent::GetStat(const UAbilitySystemComponent *Character, FGameplayAttribute Stat) {
+float UMythicStatComponent::GetStat(const UMythicCombatComponent *Character, FGameplayAttribute Stat) {
     return Read(Character, Stat);
 }
 

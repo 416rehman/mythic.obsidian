@@ -6,7 +6,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
@@ -22,7 +22,7 @@ AMythicPlayerState *SpawnAscTestPlayerState(UWorld *World) {
     }
     State->AuthoritySetPersistentEntityId(
         FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid()));
-    if (UAbilitySystemComponent *ASC = State->GetAbilitySystemComponent(); ASC && !ASC->IsRegistered()) {
+    if (UMythicCombatComponent *ASC = State->GetCombatComponent(); ASC && !ASC->IsRegistered()) {
         ASC->RegisterComponent();
     }
     return State;
@@ -67,8 +67,8 @@ bool FMythicPlayerAscInitReplicationOrderTest::RunTest(const FString &Parameters
         Pawn->SetPlayerState(State);
         Pawn->OnRep_PlayerState();
 
-        UAbilitySystemComponent *StateASC = State->GetAbilitySystemComponent();
-        TestTrue(TEXT("case 1 pawn ASC matches player state ASC"), Pawn->GetAbilitySystemComponent() == StateASC);
+        UMythicCombatComponent *StateASC = State->GetCombatComponent();
+        TestTrue(TEXT("case 1 pawn ASC matches player state ASC"), Pawn->GetCombatComponent() == StateASC);
         TestTrue(TEXT("case 1 ASC avatar points to pawn"), StateASC && StateASC->GetAvatarActor() == Pawn);
         TestTrue(TEXT("case 1 life initializes after pawn OnRep_PlayerState"), Life->IsInitialized());
         TestTrue(TEXT("case 1 life reports positive health"), Life->GetHealth() > 0.f);
@@ -96,14 +96,14 @@ bool FMythicPlayerAscInitReplicationOrderTest::RunTest(const FString &Parameters
         State->SetOwner(PC);
         PC->OnRep_PlayerState();
 
-        UAbilitySystemComponent *StateASC = State->GetAbilitySystemComponent();
-        TestTrue(TEXT("case 2 pawn ASC matches player state ASC"), Pawn->GetAbilitySystemComponent() == StateASC);
+        UMythicCombatComponent *StateASC = State->GetCombatComponent();
+        TestTrue(TEXT("case 2 pawn ASC matches player state ASC"), Pawn->GetCombatComponent() == StateASC);
         TestTrue(TEXT("case 2 ASC avatar points to pawn"), StateASC && StateASC->GetAvatarActor() == Pawn);
         TestTrue(TEXT("case 2 life initializes after controller OnRep_PlayerState"), Life->IsInitialized());
         TestTrue(TEXT("case 2 life reports positive health"), Life->GetHealth() > 0.f);
     }
 
-    // Case 3: Neither Pawn nor Controller has PlayerState yet when ASC::InitAbilityActorInfo arrives via OnRep_OwningActor.
+    // Case 3: Neither Pawn nor Controller has PlayerState yet when the combat component learns its body.
     {
         AMythicPlayerController *PC = World->SpawnActor<AMythicPlayerController>();
         AMythicPlayerState *State = SpawnAscTestPlayerState(World);
@@ -121,16 +121,16 @@ bool FMythicPlayerAscInitReplicationOrderTest::RunTest(const FString &Parameters
         }
         TestFalse(TEXT("case 3 life stays uninitialized before actor info arrives"), Life->IsInitialized());
 
-        UAbilitySystemComponent *StateASC = State->GetAbilitySystemComponent();
+        UMythicCombatComponent *StateASC = State->GetCombatComponent();
         if (!TestNotNull(TEXT("case 3 state ASC exists"), StateASC)) {
             return false;
         }
-        StateASC->InitAbilityActorInfo(State, Pawn);
-        Pawn->NotifyAbilitySystemActorInfo(StateASC);
+        StateASC->SetAvatar(Pawn);
+        Pawn->NotifyAvatarSet(StateASC);
 
-        TestTrue(TEXT("case 3 pawn ASC matches player state ASC"), Pawn->GetAbilitySystemComponent() == StateASC);
+        TestTrue(TEXT("case 3 pawn ASC matches player state ASC"), Pawn->GetCombatComponent() == StateASC);
         TestTrue(TEXT("case 3 ASC avatar points to pawn"), StateASC->GetAvatarActor() == Pawn);
-        TestTrue(TEXT("case 3 life initializes after NotifyAbilitySystemActorInfo"), Life->IsInitialized());
+        TestTrue(TEXT("case 3 life initializes after NotifyAvatarSet"), Life->IsInitialized());
         TestTrue(TEXT("case 3 life reports positive health"), Life->GetHealth() > 0.f);
     }
 

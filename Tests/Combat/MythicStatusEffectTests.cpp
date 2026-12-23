@@ -7,6 +7,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "Misc/DataValidation.h"
 #include "Settings/MythicCombatSettings.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -39,7 +40,7 @@ bool FMythicStatusEffectTest::RunTest(const FString &Parameters) {
         // A rune buff shares the library so the badge row can draw it, but the rune owns its lifetime and removes it
         // on the edge that ends it, so the inflicted-status timing rules below do not describe it. Same exemption as
         // Mythic.Combat.StatusRegistry, or the two audits disagree about the same asset.
-        const bool bRuneBuff = Definition->StatusType.ToString().StartsWith(TEXT("Status.Rune"))
+        const bool bRuneBuff = Definition->IsHeldByRune()
             || Definition->PresentationCategory == EMythicStatusPresentationCategory::Buff;
         bRuneBuff ? ++RuneBuffsExempt : ++InflictedChecked;
 
@@ -77,6 +78,10 @@ bool FMythicStatusEffectTest::RunTest(const FString &Parameters) {
             TestTrue(*FString::Printf(TEXT("%s grants %s"), *Label, *Definition->GrantedStateTag.ToString()),
                      TagComponent->GetConfiguredTargetTagChanges().CombinedTags.HasTagExact(Definition->GrantedStateTag));
         }
+#if WITH_EDITOR
+        FDataValidationContext Context;
+        TestNotEqual(*FString::Printf(TEXT("%s passes Validate Assets"), *Label), Definition->IsDataValid(Context), EDataValidationResult::Invalid);
+#endif
     }
 
     // An exemption that swallowed the inflicted statuses would report the same clean bill as one that matched nothing.

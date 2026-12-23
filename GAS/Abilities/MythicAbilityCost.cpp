@@ -8,10 +8,9 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicAbilityCost)
 
-bool FMythicAbilityPayment::Collect(TConstArrayView<TObjectPtr<UMythicAbilityCost>> Costs, bool bIncludeHitCosts,
-                                    FGameplayTagContainer *Failure) {
+bool FMythicAbilityPayment::Collect(TConstArrayView<TObjectPtr<UMythicAbilityCost>> Costs, FGameplayTagContainer *Failure) {
     for (const auto &Part : Costs) {
-        if (!Part || (!bIncludeHitCosts && Part->ShouldOnlyApplyCostOnHit())) continue;
+        if (!Part) continue;
         if (!Part->AddTo(*this)) {
             if (Failure) Failure->AddTag(NOTIFY_ABILITY_ACTIVATION_FAILED_COST);
             return false;

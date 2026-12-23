@@ -1,6 +1,6 @@
 #include "MythicAbilityActionTypes.h"
 #include "GameplayEffect.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "GAS/Executions/MythicDamageApplication.h"
@@ -124,7 +124,7 @@ const UE::MassAbilities::FStatSnapshot *FMythicAbilityActionSource::FindCapture(
     return nullptr;
 }
 
-void FMythicAbilityActionSource::Capture(UAbilitySystemComponent &ASC, const FGameplayAttribute &Attribute) {
+void FMythicAbilityActionSource::Capture(UMythicCombatComponent &ASC, const FGameplayAttribute &Attribute) {
     if (!Captured) Captured = MakeShared<FCaptureSet>();
     check(Captured.IsUnique());
     if (auto Value = UMythicAttributeSet::CaptureCombatStat(ASC, Attribute)) {
@@ -134,7 +134,7 @@ void FMythicAbilityActionSource::Capture(UAbilitySystemComponent &ASC, const FGa
     }
 }
 
-void FMythicAbilityActionSource::CaptureSourceAttributes(const UAbilitySystemComponent *ASC,
+void FMythicAbilityActionSource::CaptureSourceAttributes(const UMythicCombatComponent *ASC,
                                                        TConstArrayView<FGameplayEffectAttributeCaptureDefinition> Definitions) {
     if (!ASC) {
         return;
@@ -148,12 +148,12 @@ void FMythicAbilityActionSource::CaptureSourceAttributes(const UAbilitySystemCom
         const float Value = bPresent ? ASC->GetNumericAttribute(Attribute) : 0.0f;
         Stats.Add(Attribute, FMath::IsFinite(Value) ? Value : 0.0f);
         if (bPresent) {
-            Capture(*const_cast<UAbilitySystemComponent *>(ASC), Attribute);
+            Capture(*const_cast<UMythicCombatComponent *>(ASC), Attribute);
         }
     }
 }
 
-void FMythicAbilityActionSource::CaptureAdditionalAttributes(UAbilitySystemComponent &ASC) {
+void FMythicAbilityActionSource::CaptureAdditionalAttributes(UMythicCombatComponent &ASC) {
     if (Captured && Captured->Values.Num() == Stats.Num()) {
         return;
     }
@@ -164,7 +164,7 @@ void FMythicAbilityActionSource::CaptureAdditionalAttributes(UAbilitySystemCompo
     }
 }
 
-bool FMythicAbilityActionSource::CaptureStat(UAbilitySystemComponent *ASC, const FGameplayAttribute &Attribute,
+bool FMythicAbilityActionSource::CaptureStat(UMythicCombatComponent *ASC, const FGameplayAttribute &Attribute,
     const FGameplayTagContainer &SourceTags, const TMap<FGameplayAttribute, float> &ReplacementBases, float &Out) {
     Out = 0;
     return ASC && UMythicAttributeSet::ReadCombatStat(*ASC, Attribute, SourceTags,

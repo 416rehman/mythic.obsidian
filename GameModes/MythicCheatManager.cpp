@@ -28,7 +28,7 @@
 #include "Mythic/Progression/Skills/MythicSkillDefinition.h"
 #include "Mythic/Player/Proficiency/ProficiencyComponent.h"
 #include "Mythic/Player/Proficiency/ProficiencyDefinition.h"
-#include "Mythic/GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Mythic/GAS/Combat/MythicCombatStats.h"
 #include "Mythic/GAS/MythicStatComponent.h"
 #include "Mythic/GAS/MythicTags_GAS.h"
@@ -45,7 +45,9 @@
 #include "Mythic/Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Mythic/GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "Mythic/GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "Mythic/GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "Mythic/GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GameplayEffect.h"
 #include "ScalableFloat.h"
 #include "Mythic/Mythic.h"
@@ -729,21 +731,15 @@ void UMythicCheatManager::MythListAttributes() {
         return;
     }
 
-    UMythicAbilitySystemComponent *ASC = Cast<UMythicAbilitySystemComponent>(PS->GetAbilitySystemComponent());
+    UMythicCombatComponent *ASC = PS->GetCombatComponent();
     if (!ASC) {
         UE_LOG(Myth, Error, TEXT(">>> No ASC"));
         return;
     }
 
-    const TArray<UMythicAttributeSet *> &AttributeSets = ASC->GetAttributeSets();
-
     UE_LOG(Myth, Warning, TEXT(">>> Attributes:"));
 
-    for (const UMythicAttributeSet *AttrSet : AttributeSets) {
-        if (!AttrSet) {
-            continue;
-        }
-
+    for (const auto &AttrSet : ASC->GetAttributeSets()) {
         UE_LOG(Myth, Warning, TEXT("  [%s]"), *AttrSet->GetClass()->GetName());
 
         TArray<FGameplayAttribute> Attributes;
@@ -755,33 +751,31 @@ void UMythicCheatManager::MythListAttributes() {
 }
 
 namespace {
-UMythicAbilitySystemComponent *Cheat_PlayerASC(APlayerController *PC) {
+UMythicCombatComponent *Cheat_PlayerASC(APlayerController *PC) {
     AMythicPlayerState *PS = PC ? Cast<AMythicPlayerState>(PC->PlayerState) : nullptr;
-    return PS ? Cast<UMythicAbilitySystemComponent>(PS->GetAbilitySystemComponent()) : nullptr;
+    return PS ? PS->GetCombatComponent() : nullptr;
 }
 
-bool Cheat_ChangeStat(UAbilitySystemComponent &ASC, const FGameplayAttribute &Attribute, float Value,
-        EGameplayModOp::Type Operation = EGameplayModOp::Override) {
+bool Cheat_ChangeStat(UMythicCombatComponent &ASC, const FGameplayAttribute &Attribute, float Value) {
     const auto *Player = Cast<AMythicPlayerState>(ASC.GetOwner());
     if (!Player || !Player->HasAuthority() || !FMath::IsFinite(Value)) {
         UE_LOG(Myth, Warning, TEXT(">>> Set a finite value on the server or in standalone play."));
         return false;
     }
-    const auto *Record = Player->GetMythicAbilitySystemComponent()->GetStatRecord();
+    if (Attribute == UMythicAttributeSet_Life::GetHealingAttribute() || Attribute == UMythicAttributeSet_Survival::GetNourishmentChangeAttribute()) {
+        UE_LOG(Myth, Warning, TEXT(">>> %s is an amount an effect gives, not a stat."), *Attribute.GetName());
+        return false;
+    }
+    auto *System = Player->GetCombatComponent();
+    const auto Record = System->GetStats();
     if (Record && Record->HasPermanent(Attribute)) {
         const auto *Base = Record->FindBase(Attribute);
         UE_LOG(Myth, Warning, TEXT(">>> %s is controlled by equipment or progression. Change the source instead. Base %g, equipped %g."),
             *Attribute.GetName(), Base->BeforeGear, Base->WithGear);
         return false;
     }
-    // Status thresholds and reactions run only after an effect executes.
-    auto *Effect = NewObject<UGameplayEffect>();
-    Effect->DurationPolicy = EGameplayEffectDurationType::Instant;
-    auto &Modifier = Effect->Modifiers.AddDefaulted_GetRef();
-    Modifier.Attribute = Attribute;
-    Modifier.ModifierOp = Operation;
-    Modifier.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(Value));
-    return ASC.ApplyGameplayEffectToSelf(Effect, 1.f, ASC.MakeEffectContext()).WasSuccessfullyApplied();
+    System->SetOwnStat(Attribute, Value);
+    return true;
 }
 
 UMythicStatusRegistry *Cheat_StatusRegistry(const APlayerController *PC) {
@@ -820,7 +814,7 @@ UMythicStatusEffectDefinition *Cheat_FindStatus(const APlayerController *PC, con
 
 void UMythicCheatManager::MythStatus(const FString &StatusName, int32 bOn) {
     APlayerController *PC = GetOuterAPlayerController();
-    UMythicAbilitySystemComponent *ASC = Cheat_PlayerASC(PC);
+    UMythicCombatComponent *ASC = Cheat_PlayerASC(PC);
     if (!ASC) {
         UE_LOG(Myth, Error, TEXT(">>> No ASC"));
         return;
@@ -845,17 +839,17 @@ void UMythicCheatManager::MythStatus(const FString &StatusName, int32 bOn) {
     }
 
     if (UMythicStatusRegistry::ApplyStatusToActor(Pawn, Definition->StatusType, Pawn)) {
-        UE_LOG(Myth, Warning, TEXT(">>> %s applied directly. This skips buildup, immunity and diminishing returns - use MythBuildup for the real path"),
+        UE_LOG(Myth, Warning, TEXT(">>> %s applied directly. This skips buildup and diminishing returns - use MythBuildup for the real path"),
                *Cheat_StatusShortName(Definition));
     }
     else {
-        UE_LOG(Myth, Error, TEXT(">>> %s has no EffectToApply authored"), *Cheat_StatusShortName(Definition));
+        UE_LOG(Myth, Error, TEXT(">>> %s was refused. The character is immune, downed or dead, a rune holds this status, or Validate Assets reports a problem with it"), *Cheat_StatusShortName(Definition));
     }
 }
 
 void UMythicCheatManager::MythClearStatus() {
     APlayerController *PC = GetOuterAPlayerController();
-    UMythicAbilitySystemComponent *ASC = Cheat_PlayerASC(PC);
+    UMythicCombatComponent *ASC = Cheat_PlayerASC(PC);
     const UMythicStatusRegistry *Registry = Cheat_StatusRegistry(PC);
     if (!ASC || !Registry) {
         UE_LOG(Myth, Error, TEXT(">>> No ASC or status registry"));
@@ -878,7 +872,7 @@ void UMythicCheatManager::MythClearStatus() {
 
 void UMythicCheatManager::MythBuildup(const FString &StatusName, float Amount) {
     APlayerController *PC = GetOuterAPlayerController();
-    UMythicAbilitySystemComponent *ASC = Cheat_PlayerASC(PC);
+    UMythicCombatComponent *ASC = Cheat_PlayerASC(PC);
     if (!ASC) {
         UE_LOG(Myth, Error, TEXT(">>> No ASC"));
         return;
@@ -902,7 +896,7 @@ void UMythicCheatManager::MythBuildup(const FString &StatusName, float Amount) {
 
 void UMythicCheatManager::MythProcChance(const FString &StatusName, float Chance) {
     APlayerController *PC = GetOuterAPlayerController();
-    UMythicAbilitySystemComponent *ASC = Cheat_PlayerASC(PC);
+    UMythicCombatComponent *ASC = Cheat_PlayerASC(PC);
     if (!ASC) {
         UE_LOG(Myth, Error, TEXT(">>> No ASC"));
         return;
@@ -923,7 +917,7 @@ void UMythicCheatManager::MythProcChance(const FString &StatusName, float Chance
 
 void UMythicCheatManager::MythStatusList() {
     APlayerController *PC = GetOuterAPlayerController();
-    UMythicAbilitySystemComponent *ASC = Cheat_PlayerASC(PC);
+    UMythicCombatComponent *ASC = Cheat_PlayerASC(PC);
     const UMythicStatusRegistry *Registry = Cheat_StatusRegistry(PC);
     if (!ASC || !Registry) {
         UE_LOG(Myth, Error, TEXT(">>> No ASC or status registry"));
@@ -952,14 +946,8 @@ void UMythicCheatManager::MythSetAttribute(const FString &AttributeName, float V
         return;
     }
 
-    const TArray<UMythicAttributeSet *> &AttributeSets = ASC->GetAttributeSets();
-
     for (int32 Pass = 0; Pass < 2; ++Pass) {
-        for (const UMythicAttributeSet *AttrSet : AttributeSets) {
-            if (!AttrSet) {
-                continue;
-            }
-
+        for (const auto &AttrSet : ASC->GetAttributeSets()) {
             for (TFieldIterator<FProperty> PropIt(AttrSet->GetClass()); PropIt; ++PropIt) {
                 FProperty *Property = *PropIt;
                 const bool bMatch = (Pass == 0) ? Property->GetName().Equals(AttributeName, ESearchCase::IgnoreCase)
@@ -997,7 +985,7 @@ void UMythicCheatManager::MythListProficiencies() {
     }
 
     AMythicPlayerState *PS = Cast<AMythicPlayerState>(PC->PlayerState);
-    UAbilitySystemComponent *ASC = PS ? PS->GetAbilitySystemComponent() : nullptr;
+    UMythicCombatComponent *ASC = PS ? PS->GetCombatComponent() : nullptr;
 
     UE_LOG(Myth, Warning, TEXT(">>> Proficiencies (%d):"), ProfComp->Proficiencies.Num());
 
@@ -1029,7 +1017,7 @@ void UMythicCheatManager::MythGiveProficiency(const FString &ProficiencyName, fl
         return;
     }
 
-    UAbilitySystemComponent *ASC = PS->GetAbilitySystemComponent();
+    UMythicCombatComponent *ASC = PS->GetCombatComponent();
     if (!ASC) {
         UE_LOG(Myth, Error, TEXT(">>> No ASC"));
         return;
@@ -1044,9 +1032,8 @@ void UMythicCheatManager::MythGiveProficiency(const FString &ProficiencyName, fl
                 return;
             }
 
-            bool bFound = false;
-            float Current = ASC->GetGameplayAttributeValue(ProgressAttribute, bFound);
-            if (bFound) {
+            if (ASC->HasAttributeSetForAttribute(ProgressAttribute)) {
+                const float Current = ASC->GetNumericAttribute(ProgressAttribute);
                 float NewVal = Current + Amount;
                 if (!Cheat_ChangeStat(*ASC, ProgressAttribute, NewVal)) return;
                 UE_LOG(Myth, Warning, TEXT(">>> %s: %.0f -> %.0f (+%.0f)"), *Name, Current, NewVal, Amount);

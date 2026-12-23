@@ -52,7 +52,7 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     }
     Source->GetController()->SetControlRotation(FRotator::ZeroRotator);
     auto* Player=Source->GetPlayerState<AMythicPlayerState>();
-    auto* ASC=Player->GetMythicAbilitySystemComponent(); auto* Skills=Player->GetSkillComponent();
+    auto* ASC=Player->GetCombatComponent(); auto* Skills=Player->GetSkillComponent();
     auto *Vitals = FillAbilityTestStamina(*ASC, 100.f);
     if (!Vitals) return false;
     auto* Definition=MakeAbilityWindowTestDefinition(Game,FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.Winterbite")));
@@ -84,7 +84,7 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
              Tied.Num() == Ordered.Num() && Tied[0]->GetFName().LexicalLess(Tied[1]->GetFName()));
     Far->SetActorLocation(FarPosition);
 
-    auto *FarASC = Far->GetPlayerState<AMythicPlayerState>()->GetMythicAbilitySystemComponent();
+    auto *FarASC = Far->GetPlayerState<AMythicPlayerState>()->GetCombatComponent();
     const float Before = FarASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
     UMythicAttributeSet_Life::SeedHealth(*FarASC, Before * 0.5f);
     Query.bLowestHealthFirst = true;

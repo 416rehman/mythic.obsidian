@@ -1,4 +1,4 @@
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -17,23 +17,14 @@
 #include "Settings/MythicValuesSettings.h"
 #include "World/Survival/SurvivalCore.h"
 
-namespace {
-bool HasSurvivalEffect(const UAbilitySystemComponent &ASC, const UGameplayEffect *Definition) {
-    for (const FActiveGameplayEffect &Active : &ASC.GetActiveGameplayEffects()) {
-        if (Active.Spec.Def == Definition && !Active.IsPendingRemove) return true;
-    }
-    return false;
-}
-}
-
-void UMythicAbilitySystemComponent::ClearSurvivalStates() {
+void UMythicCombatComponent::ClearSurvivalStates() {
     if (!bSurvivalBound) return;
     bSurvivalBound = false;
     ActiveSurvivalMask = 0;
     for (auto &Handle : SurvivalHandles) FMythicVitalSchedule::Drop(GetWorld(), Handle);
 }
 
-bool UMythicAbilitySystemComponent::RefreshSurvivalStates(TOptional<uint8> Previous) {
+bool UMythicCombatComponent::RefreshSurvivalStates(TOptional<uint8> Previous) {
     auto *Owner = VitalOwner.Get();
     const auto *Set = GetSet<UMythicAttributeSet_Survival>();
     if (!Owner || !Set || !IsOwnerActorAuthoritative() || bChangingSurvival) return false;
@@ -60,9 +51,7 @@ bool UMythicAbilitySystemComponent::RefreshSurvivalStates(TOptional<uint8> Previ
         auto &Handle = SurvivalHandles[FMath::CountTrailingZeros(static_cast<uint32>(Row.Bit))];
         if (!bActive) {
             FMythicVitalSchedule::Drop(GetWorld(), Handle);
-        } else if (const auto *Definition = Row.Effect.GetDefaultObject(); Definition && Schedule && !Schedule->Holds(Handle)
-            // An independently granted effect belongs to its original source, including when the gauge recovers.
-            && !HasSurvivalEffect(*this, Definition)) {
+        } else if (const auto *Definition = Row.Effect.GetDefaultObject(); Definition && Schedule && !Schedule->Holds(Handle)) {
             auto Held = Schedule->Hold(*this, FMythicHeldEffect(*Definition));
             if (!Held.IsValid()) return false;
             if (!bSurvivalBound || VitalOwner.Get() != Owner) {
@@ -81,7 +70,7 @@ bool UMythicAbilitySystemComponent::RefreshSurvivalStates(TOptional<uint8> Previ
     return true;
 }
 
-double UMythicAbilitySystemComponent::NextNeedBoundary() const {
+double UMythicCombatComponent::NextNeedBoundary() const {
     const auto At = [this](EMythicVital Vital) {
         const double Due = VitalCrossing[static_cast<int32>(Vital)].At;
         return Due > 0. ? Due : MAX_dbl;
@@ -130,7 +119,7 @@ bool FMythicRecovery::AppendExposureChanges(const UMythicStatusRegistry &Registr
     return true;
 }
 
-bool UMythicAbilitySystemComponent::PlanRecovery(FMythicRecovery &Out, double From, double Until,
+bool UMythicCombatComponent::PlanRecovery(FMythicRecovery &Out, double From, double Until,
                                                TConstArrayView<FMythicStatusSpill> TimedStatuses) {
     Out.Changes.Reset();
     const bool bNeedsChange = bSurvivalBound && (bCommittingVitals || NextNeedBoundary() < Until);
@@ -146,7 +135,7 @@ bool UMythicAbilitySystemComponent::PlanRecovery(FMythicRecovery &Out, double Fr
                                : FMythicRecovery::FDrain{};
         };
         const auto CanChange = [this](const FMythicMappedSurvivalStatus &Row, bool bLeaving) {
-            if (!bLeaving) return !HasSurvivalEffect(*this, Row.Effect.GetDefaultObject());
+            if (!bLeaving) return true;
             const auto Clock = FMythicVitalSchedule::ForStatus(*this);
             return Clock && Clock->Holds(SurvivalHandles[FMath::CountTrailingZeros(static_cast<uint32>(Row.Bit))]);
         };
@@ -174,7 +163,7 @@ bool UMythicAbilitySystemComponent::PlanRecovery(FMythicRecovery &Out, double Fr
         && Evaluate(UMythicAttributeSet_Utility::GetStaminaRegenRateAttribute(), &FMythicRecovery::FChange::Stamina);
 }
 
-void UMythicAbilitySystemComponent::AdjustRecovery(TOptional<float> &HealthValue, TOptional<float> &StaminaValue, double From, double Until) {
+void UMythicCombatComponent::AdjustRecovery(TOptional<float> &HealthValue, TOptional<float> &StaminaValue, double From, double Until) {
     // A delayed wake can span several changes in hunger or thirst.
     const auto Health = ReadVital(EMythicVital::Health);
     const auto Stamina = ReadVital(EMythicVital::Stamina);

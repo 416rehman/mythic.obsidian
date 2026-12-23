@@ -1177,7 +1177,7 @@ TConstArrayView<UMythicInventoryComponent *> AMythicCorpse::GetInventoryView() c
     return {&ContainerInventory, ContainerInventory ? 1 : 0};
 }
 
-UAbilitySystemComponent *AMythicCorpse::GetSchematicsASC() const {
+UMythicCombatComponent *AMythicCorpse::GetSchematicsASC() const {
     return nullptr;
 }
 

@@ -2,6 +2,7 @@
 
 #include "MythicStatTextLibrary.h"
 
+#include "GameplayEffect.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "Stats/MythicStatDefinition.h"
 #include "UI/ViewModels/MythicEffectDescriber.h"

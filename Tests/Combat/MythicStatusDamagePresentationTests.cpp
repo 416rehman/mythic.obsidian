@@ -2,21 +2,23 @@
 
 #include <limits>
 
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameplayEffect.h"
 #include "GameplayTagsManager.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/Executions/MythicDamageApplication.h"
-#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTagComponent.h"
 #include "Tests/Combat/MythicStatusDamagePresentationTestTypes.h"
+#include "Tests/Combat/MythicTestBody.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Misc/ScopeExit.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -209,63 +211,6 @@ bool FMythicStatusDamageContextClassificationTest::RunTest(const FString &Parame
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicStatusDamageSourceASCTest,
-    "Mythic.Combat.StatusDamagePresentation.SourceASC",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicStatusDamageSourceASCTest::RunTest(const FString &Parameters) {
-    if (!TestNotNull(TEXT("engine is available"), GEngine)) {
-        return false;
-    }
-
-    UGameInstance *GameInstance = NewObject<UGameInstance>(GEngine);
-    GameInstance->InitializeStandalone();
-    ON_SCOPE_EXIT {
-        DestroyOwnedAbilityTestWorld(GameInstance);
-    };
-
-    UWorld *World = GameInstance->GetWorld();
-    if (!TestNotNull(TEXT("standalone world exists"), World)) {
-        return false;
-    }
-
-    AMythicPlayerState *Instigator = World->SpawnActor<AMythicPlayerState>();
-    UAbilitySystemComponent *InstigatorASC = Instigator ? Instigator->GetAbilitySystemComponent() : nullptr;
-    AActor *Target = World->SpawnActor<AActor>();
-    UAbilitySystemComponent *TargetASC = Target ? NewObject<UAbilitySystemComponent>(Target) : nullptr;
-    AActor *HazardA = World->SpawnActor<AActor>();
-    AActor *HazardB = World->SpawnActor<AActor>();
-    AMythicStatusDamageTestGameState *EnvironmentSource = World->SpawnActor<AMythicStatusDamageTestGameState>();
-    if (EnvironmentSource) {
-        World->SetGameState(EnvironmentSource);
-    }
-
-    if (!TestNotNull(TEXT("the typed instigator spawns"), Instigator)
-        || !TestNotNull(TEXT("the typed instigator owns an ASC"), InstigatorASC)
-        || !TestNotNull(TEXT("the target ASC exists"), TargetASC)
-        || !TestNotNull(TEXT("the first ASC-less hazard exists"), HazardA)
-        || !TestNotNull(TEXT("the second ASC-less hazard exists"), HazardB)
-        || !TestNotNull(TEXT("the authoritative environmental source exists"), EnvironmentSource)) {
-        return false;
-    }
-
-    TargetASC->RegisterComponent();
-    TargetASC->InitAbilityActorInfo(Target, Target);
-
-    TestTrue(TEXT("a status spec uses the instigator ASC when one exists"),
-             UMythicStatusRegistry::ResolveStatusEffectSourceASC(Instigator) == InstigatorASC);
-    TestNull(TEXT("A physical hazard never borrows the world component"),
-             UMythicStatusRegistry::ResolveStatusEffectSourceASC(HazardA));
-    TestNull(TEXT("Resolving an unowned hazard never creates a component"),
-             HazardA->FindComponentByClass<UAbilitySystemComponent>());
-    TestNull(TEXT("A second physical hazard also stays component free"),
-             UMythicStatusRegistry::ResolveStatusEffectSourceASC(HazardB));
-    TestNull(TEXT("the world applies a status without an ability component"),
-             UMythicStatusRegistry::ResolveStatusEffectSourceASC(EnvironmentSource));
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicStatusDamageApplicationProvenanceTest,
     "Mythic.Combat.StatusDamagePresentation.ApplicationProvenance",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -296,50 +241,36 @@ bool FMythicStatusDamageApplicationProvenanceTest::RunTest(const FString &Parame
 
     AMythicPlayerState *Source = World->SpawnActor<AMythicPlayerState>();
     AActor *Target = World->SpawnActor<AActor>();
-    UMythicAbilitySystemComponent *SourceASC = Source ? Source->GetMythicAbilitySystemComponent() : nullptr;
-    UMythicAbilitySystemComponent *TargetASC = Target ? NewObject<UMythicAbilitySystemComponent>(Target) : nullptr;
+    UMythicCombatComponent *SourceASC = Source ? Source->GetCombatComponent() : nullptr;
     if (!TestNotNull(TEXT("source actor spawns"), Source)
         || !TestNotNull(TEXT("source ASC exists"), SourceASC)
-        || !TestNotNull(TEXT("target actor spawns"), Target)
-        || !TestNotNull(TEXT("target ASC exists"), TargetASC)) {
+        || !TestNotNull(TEXT("target actor spawns"), Target)) {
         return false;
     }
 
-    SourceASC->InitAbilityActorInfo(Source, Source);
-    TargetASC->RegisterComponent();
-    TargetASC->InitAbilityActorInfo(Target, Target);
-    TargetASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(Target));
+    SourceASC->SetAvatar(Source);
+    auto *TargetASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Target);
+    FMythicTestBody::Join(*TargetASC);
 
     if (!TestTrue(TEXT("Burn applies through the source-owned outgoing spec"),
                   UMythicStatusRegistry::ApplyStatusEffect(TargetASC, Burn, Source, Source))) {
         return false;
     }
 
-    const FGameplayEffectQuery Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(
-        FGameplayTagContainer(Burn->GrantedStateTag));
-    const TArray<FActiveGameplayEffectHandle> ActiveHandles = TargetASC->GetActiveEffects(Query);
-    if (!TestEqual(TEXT("the target owns exactly one active Burn effect"), ActiveHandles.Num(), 1)) {
-        return false;
-    }
-
-    const FActiveGameplayEffect *ActiveBurn = TargetASC->GetActiveGameplayEffect(ActiveHandles[0]);
-    if (!TestNotNull(TEXT("the active Burn effect resolves"), ActiveBurn)) {
-        return false;
-    }
-
-    TestTrue(TEXT("one Clock wake covers a finite GAS duration and its periodic execution"),
-             ActiveBurn->GetDuration() > 0.f && ActiveBurn->GetPeriod() == UGameplayEffect::NO_PERIOD
-             && !ActiveBurn->PeriodHandle.IsValid() && !ActiveBurn->DurationHandle.IsValid());
-    const FGameplayEffectContextHandle &Context = ActiveBurn->Spec.GetEffectContext();
+    const auto First = FMythicTestBody::FindStatuses(*TargetASC, *Burn);
+    if (!TestEqual(TEXT("the target owns exactly one active Burn"), First.Num(), 1)) return false;
+    const FGameplayEffectSpec &ActiveBurn = *First[0].Spec.Data;
+    TestTrue(TEXT("the Burn ends and pulses until then"), ActiveBurn.GetDuration() > 0.f && !First[0].Phase.Period.IsZero());
+    const FGameplayEffectContextHandle &Context = ActiveBurn.GetEffectContext();
     TestTrue(TEXT("the applied spec retains the exact Burn definition as SourceObject"),
              Context.GetSourceObject() == Burn);
     TestTrue(TEXT("the applied spec retains the real source actor"),
              Context.GetOriginalInstigator() == Source);
     TestTrue(TEXT("the applied spec retains the source actor's ASC"),
-             Context.GetOriginalInstigatorAbilitySystemComponent() == SourceASC);
-    TestTrue(TEXT("the active periodic spec resolves back to the exact Burn definition"),
+             FMythicGameplayEffectContext::FindSource(Context) == SourceASC);
+    TestTrue(TEXT("each pulse resolves back to the exact Burn definition"),
              UMythicAttributeSet_Life::ResolvePeriodicStatusDefinition(
-                 ActiveBurn->Spec.GetPeriod(), Context) == Burn);
+                 ActiveBurn.GetPeriod(), Context) == Burn);
 
     const FMythicGameplayEffectContext *MythicContext =
         FMythicGameplayEffectContext::ExtractEffectContext(Context);
@@ -349,46 +280,31 @@ bool FMythicStatusDamageApplicationProvenanceTest::RunTest(const FString &Parame
         TestTrue(TEXT("a fresh status context inherits no proc intent"), MythicContext->HitIntents.IsEmpty());
     }
 
-    const float FirstAggregate = ActiveBurn->Spec.GetSetByCallerMagnitude(
-        GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.0f);
-    TestTrue(TEXT("the first Burn stack snapshots a positive aggregate tick"), FirstAggregate > 0.0f);
-
-    TestTrue(TEXT("a second Burn stack applies"),
-             UMythicStatusRegistry::ApplyStatusEffect(TargetASC, Burn, Source, Source));
-    const FActiveGameplayEffect *SecondBurn = TargetASC->GetActiveGameplayEffect(ActiveHandles[0]);
-    if (!TestNotNull(TEXT("the second Burn stack resolves"), SecondBurn)) {
-        return false;
-    }
-    const float SecondAggregate = SecondBurn->Spec.GetSetByCallerMagnitude(
-        GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.0f);
-    TestEqual(TEXT("the second application increments one source-owned stack"), SecondBurn->Spec.GetStackCount(), 2);
-    TestTrue(TEXT("the second roll adds to rather than rewrites aggregate tick damage"),
-             SecondAggregate > FirstAggregate);
-
-    TestTrue(TEXT("a third Burn stack applies"),
-             UMythicStatusRegistry::ApplyStatusEffect(TargetASC, Burn, Source, Source));
-    const FActiveGameplayEffect *ThirdBurn = TargetASC->GetActiveGameplayEffect(ActiveHandles[0]);
-    if (!TestNotNull(TEXT("the third Burn stack resolves"), ThirdBurn)) {
-        return false;
-    }
-    const float CappedAggregate = ThirdBurn->Spec.GetSetByCallerMagnitude(
-        GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.0f);
-    TestEqual(TEXT("the third application reaches the authored cap"), ThirdBurn->Spec.GetStackCount(), 3);
-    TestTrue(TEXT("the third roll remains represented in aggregate tick damage"),
-             CappedAggregate > SecondAggregate);
-
-    TestTrue(TEXT("a capped Burn reapplication can refresh its bundle"),
-             UMythicStatusRegistry::ApplyStatusEffect(TargetASC, Burn, Source, Source));
-    const FActiveGameplayEffect *RefreshedBurn = TargetASC->GetActiveGameplayEffect(ActiveHandles[0]);
-    if (!TestNotNull(TEXT("the refreshed capped Burn resolves"), RefreshedBurn)) {
-        return false;
-    }
-    TestEqual(TEXT("a capped reapplication cannot exceed the stack cap"), RefreshedBurn->Spec.GetStackCount(), 3);
-    TestEqual(TEXT("a capped reapplication preserves every prior stack roll"),
-              RefreshedBurn->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.0f),
-              CappedAggregate);
-    TestFalse(TEXT("refresh leaves no engine duration timer"), RefreshedBurn->DurationHandle.IsValid());
-    if (!TargetASC->RemoveActiveGameplayEffect(ActiveHandles[0])) return false;
+    struct FStack {
+        int32 Count = 0;
+        float Damage = 0.0f;
+    };
+    const auto ReadStack = [&] {
+        const auto Active = FMythicTestBody::FindStatuses(*TargetASC, *Burn);
+        if (!TestEqual(TEXT("one source keeps one Burn"), Active.Num(), 1)) return FStack{};
+        return FStack{Active[0].Spec.Data->GetStackCount(),
+            Active[0].Spec.Data->GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.0f)};
+    };
+    const auto Stack = [&] {
+        TestTrue(TEXT("another Burn applies"), UMythicStatusRegistry::ApplyStatusEffect(TargetASC, Burn, Source, Source));
+        return ReadStack();
+    };
+    const FStack One = ReadStack();
+    TestTrue(TEXT("the first Burn stack snapshots a positive tick"), One.Damage > 0.0f);
+    const FStack Two = Stack();
+    TestEqual(TEXT("the second application adds one stack"), Two.Count, 2);
+    TestTrue(TEXT("the second roll adds to the tick damage"), Two.Damage > One.Damage);
+    const FStack Three = Stack();
+    TestEqual(TEXT("the third application reaches the authored cap"), Three.Count, 3);
+    TestTrue(TEXT("the third roll adds to it too"), Three.Damage > Two.Damage);
+    const FStack Capped = Stack();
+    TestEqual(TEXT("a capped reapplication cannot exceed the stack cap"), Capped.Count, 3);
+    TestEqual(TEXT("and keeps every earlier roll"), Capped.Damage, Three.Damage);
 
     UMythicStatusEffectDefinition *Slow = Registry->FindStatus(
         FGameplayTag::RequestGameplayTag(FName(TEXT("Status.Type.Slow")), false));
@@ -424,19 +340,8 @@ bool FMythicStatusDamageApplicationProvenanceTest::RunTest(const FString &Parame
         TargetASC, Terrify->GrantedStateTag, 0.0f);
     TestTrue(TEXT("two independently rolled Terrify stacks are stronger than one"),
              SecondTerrifyFactor > FirstTerrifyFactor);
-    const auto Handles = TargetASC->GetActiveEffects(
-        FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Terrify->GrantedStateTag.GetSingleTagContainer()));
-    if (!TestEqual(TEXT("one timed control group"), Handles.Num(), 1)) return false;
-    const auto *Control = TargetASC->GetActiveGameplayEffect(Handles[0]);
-    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
-    if (!Clock || !Control || !TestFalse(TEXT("control expiry shares the Clock wake"), Control->DurationHandle.IsValid())) return false;
-    const float Remaining = TargetASC->ReadStatusRemaining(*Control, World->GetTimeSeconds());
-    Clock->Restore(Clock->GetWorldTime() + Remaining + Control->GetDuration(), true);
-    TestEqual(TEXT("the paused projection reached the boundary"),
-              TargetASC->ReadStatusRemaining(*Control, World->GetTimeSeconds()), 0.f, UE_KINDA_SMALL_NUMBER);
-    Clock->SetPaused(false);
-    TestTrue(TEXT("the authority drains the overdue group"), TargetASC->ExecuteDueStatusPulses());
-    TestNull(TEXT("a Clock wake retires the expired control group"), TargetASC->GetActiveGameplayEffect(Handles[0]));
+    TestTrue(TEXT("both rolls leave together when the group's time is up"), FMythicTestBody::Expire(*TargetASC, *Terrify)
+        && !UMythicTagComponent::Has(TargetASC, Terrify->GrantedStateTag));
     return true;
 }
 
@@ -470,86 +375,60 @@ bool FMythicStatusDamageEnvironmentalProvenanceTest::RunTest(const FString &Para
     AActor *Hazard = World ? World->SpawnActor<AActor>() : nullptr;
     AActor *SecondHazard = World ? World->SpawnActor<AActor>() : nullptr;
     AActor *Target = World ? World->SpawnActor<AActor>() : nullptr;
-    UMythicAbilitySystemComponent *TargetASC = Target ? NewObject<UMythicAbilitySystemComponent>(Target) : nullptr;
     if (!TestNotNull(TEXT("the standalone world exists"), World)
         || !TestNotNull(TEXT("the status registry exists"), Registry)
         || !TestNotNull(TEXT("the environmental source exists"), EnvironmentSource)
         || !TestNotNull(TEXT("Burn resolves"), Burn)
         || !TestNotNull(TEXT("the ASC-less hazard exists"), Hazard)
         || !TestNotNull(TEXT("the second ASC-less hazard exists"), SecondHazard)
-        || !TestNotNull(TEXT("the target exists"), Target)
-        || !TestNotNull(TEXT("the target ASC exists"), TargetASC)) {
+        || !TestNotNull(TEXT("the target exists"), Target)) {
         return false;
     }
 
-    TargetASC->RegisterComponent();
-    TargetASC->InitAbilityActorInfo(Target, Target);
-    TargetASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(Target));
+    auto *TargetASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Target);
+    FMythicTestBody::Join(*TargetASC);
 
     for (int32 ApplicationIndex = 0; ApplicationIndex < 4; ++ApplicationIndex) {
         TestTrue(*FString::Printf(TEXT("environmental Burn application %d succeeds"), ApplicationIndex + 1),
                  UMythicStatusRegistry::ApplyStatusEffect(TargetASC, Burn, Hazard, Hazard));
     }
 
-    const FGameplayEffectQuery Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(
-        FGameplayTagContainer(Burn->GrantedStateTag));
-    const TArray<FActiveGameplayEffectHandle> Handles = TargetASC->GetActiveEffects(Query);
-    if (!TestEqual(TEXT("applications from one hazard share one bounded source stack"), Handles.Num(), 1)) {
+    const auto Find = [&](const AActor *From) -> FGameplayEffectSpecHandle {
+        for (const auto &Active : FMythicTestBody::FindStatuses(*TargetASC, *Burn)) {
+            if (Active.Spec.Data->GetContext().GetOriginalInstigator() == From) return Active.Spec;
+        }
+        return {};
+    };
+    const auto Damage = [](const FGameplayEffectSpecHandle &Spec) {
+        return Spec.Data->GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.0f);
+    };
+    const auto CountBurns = [&] { return FMythicTestBody::FindStatuses(*TargetASC, *Burn).Num(); };
+    const auto FirstBurn = Find(Hazard);
+    if (!TestTrue(TEXT("applications from one hazard share one bounded source stack"), CountBurns() == 1 && FirstBurn.IsValid())) {
         return false;
     }
-    const FActiveGameplayEffect *ActiveBurn = TargetASC->GetActiveGameplayEffect(Handles[0]);
-    if (!TestNotNull(TEXT("the environmental Burn resolves"), ActiveBurn)) {
-        return false;
-    }
-
-    const FGameplayEffectContextHandle &Context = ActiveBurn->Spec.GetEffectContext();
-    const float FirstHazardAggregate = ActiveBurn->Spec.GetSetByCallerMagnitude(
-        GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.0f);
-    TestEqual(TEXT("environmental Burn respects the authored cap"), ActiveBurn->Spec.GetStackCount(), 3);
+    const FGameplayEffectContextHandle Context = FirstBurn.Data->GetEffectContext();
+    const float FirstHazardAggregate = Damage(FirstBurn);
+    TestEqual(TEXT("environmental Burn respects the authored cap"), FirstBurn.Data->GetStackCount(), 3);
     TestTrue(TEXT("the physical hazard remains the gameplay instigator for exact attribution"),
              Context.GetOriginalInstigator() == Hazard);
-    TestNull(TEXT("Burn does not borrow an ability component"), Context.GetOriginalInstigatorAbilitySystemComponent());
-    TestNull(TEXT("Burn never adds a component to the hazard"), Hazard->FindComponentByClass<UAbilitySystemComponent>());
+    TestNull(TEXT("Burn does not borrow a combat component"), FMythicGameplayEffectContext::FindSource(Context));
+    TestNull(TEXT("Burn never adds a component to the hazard"), Hazard->FindComponentByClass<UMythicCombatComponent>());
     TestTrue(TEXT("the physical hazard remains exact typed attribution"), Context.GetEffectCauser() == Hazard);
     TestTrue(TEXT("the canonical Burn definition remains the SourceObject"), Context.GetSourceObject() == Burn);
 
     TestTrue(TEXT("a second hazard can apply an independent Burn"),
              UMythicStatusRegistry::ApplyStatusEffect(TargetASC, Burn, SecondHazard, SecondHazard));
-    const TArray<FActiveGameplayEffectHandle> IndependentHandles = TargetASC->GetActiveEffects(Query);
-    if (!TestEqual(TEXT("distinct hazards own distinct Burn handles"), IndependentHandles.Num(), 2)) {
+    const auto FirstHazardBurn = Find(Hazard), SecondHazardBurn = Find(SecondHazard);
+    if (!TestTrue(TEXT("distinct hazards own distinct Burns"), CountBurns() == 2 && FirstHazardBurn.IsValid() && SecondHazardBurn.IsValid())) {
         return false;
     }
-
-    const FActiveGameplayEffect *FirstHazardBurn = nullptr;
-    const FActiveGameplayEffect *SecondHazardBurn = nullptr;
-    for (const FActiveGameplayEffectHandle &Handle : IndependentHandles) {
-        const FActiveGameplayEffect *Candidate = TargetASC->GetActiveGameplayEffect(Handle);
-        if (!Candidate) {
-            continue;
-        }
-        const AActor *CandidateInstigator = Candidate->Spec.GetEffectContext().GetOriginalInstigator();
-        if (CandidateInstigator == Hazard) {
-            FirstHazardBurn = Candidate;
-        }
-        else if (CandidateInstigator == SecondHazard) {
-            SecondHazardBurn = Candidate;
-        }
-    }
-    TestNotNull(TEXT("the original hazard's capped Burn remains present"), FirstHazardBurn);
-    TestNotNull(TEXT("the second hazard's independent Burn resolves"), SecondHazardBurn);
-    if (FirstHazardBurn && SecondHazardBurn) {
-        TestEqual(TEXT("a second hazard cannot rewrite the first hazard's stack count"),
-                  FirstHazardBurn->Spec.GetStackCount(), 3);
-        TestEqual(TEXT("a second hazard starts at one independent stack"),
-                  SecondHazardBurn->Spec.GetStackCount(), 1);
-        TestEqual(TEXT("a second hazard cannot rewrite the first hazard's aggregate tick"),
-                  FirstHazardBurn->Spec.GetSetByCallerMagnitude(
-                      GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.0f),
-                  FirstHazardAggregate);
-        TestNull(TEXT("The second hazard also applies Burn without a component"),
-            SecondHazardBurn->Spec.GetEffectContext().GetOriginalInstigatorAbilitySystemComponent());
-        TestNull(TEXT("The second hazard remains unchanged"), SecondHazard->FindComponentByClass<UAbilitySystemComponent>());
-    }
+    TestEqual(TEXT("a second hazard cannot rewrite the first hazard's stack count"), FirstHazardBurn.Data->GetStackCount(), 3);
+    TestEqual(TEXT("a second hazard starts at one independent stack"), SecondHazardBurn.Data->GetStackCount(), 1);
+    TestEqual(TEXT("a second hazard cannot rewrite the first hazard's tick damage"), Damage(FirstHazardBurn), FirstHazardAggregate);
+    TestNull(TEXT("The second hazard also applies Burn without a component"),
+        FMythicGameplayEffectContext::FindSource(SecondHazardBurn.Data->GetEffectContext()));
+    TestNull(TEXT("The second hazard remains unchanged"), SecondHazard->FindComponentByClass<UMythicCombatComponent>());
 
     TArray<FMythicStatusSpill> Groups;
     if (!Registry->CaptureGroups(*TargetASC, UMythicClockSubsystem::Now(*World), Groups)
@@ -559,11 +438,10 @@ bool FMythicStatusDamageEnvironmentalProvenanceTest::RunTest(const FString &Para
         if (!Registry->ResumeGroup(*TargetASC, Saved, Saved.Remaining, Saved.FirstPulse)) return false;
     }
     if (!Registry->ApplyStatusEffect(TargetASC, Burn, SecondHazard, SecondHazard)) return false;
-    const auto *Resumed = TargetASC->FindSourceStatus(*Burn, {}, SecondHazard);
-    const auto *Original = TargetASC->FindSourceStatus(*Burn, {}, Hazard);
+    const auto Resumed = Find(SecondHazard), Original = Find(Hazard);
     TestTrue(TEXT("A returning hazard refreshes only its own Burn without acquiring a component"),
-        Resumed && Resumed->Spec.GetStackCount() == 2 && Original && Original->Spec.GetStackCount() == 3
-        && TargetASC->GetActiveEffects(Query).Num() == 2 && !SecondHazard->FindComponentByClass<UAbilitySystemComponent>());
+        Resumed.IsValid() && Resumed.Data->GetStackCount() == 2 && Original.IsValid() && Original.Data->GetStackCount() == 3
+        && CountBurns() == 2 && !SecondHazard->FindComponentByClass<UMythicCombatComponent>());
 
     if (!Registry->ClearCapturedGroups(*TargetASC)
         || !Registry->ApplyStatusEffect(TargetASC, Burn, nullptr, nullptr)) return false;
@@ -573,14 +451,12 @@ bool FMythicStatusDamageEnvironmentalProvenanceTest::RunTest(const FString &Para
     if (!TestTrue(TEXT("the world owns the burn"), Group.bWorldSource && !Group.Source.IsValid())
         || !Registry->ClearCapturedGroups(*TargetASC)
         || !Registry->ResumeGroup(*TargetASC, Group, Group.Remaining, Group.FirstPulse)) return false;
-    const auto Restored = TargetASC->GetActiveEffects(Query);
+    const auto Restored = FMythicTestBody::FindStatuses(*TargetASC, *Burn);
     if (!TestEqual(TEXT("one actorless group resumed"), Restored.Num(), 1)) return false;
-    const auto *Effect = TargetASC->GetActiveGameplayEffect(Restored[0]);
-    if (!Effect) return false;
-    const auto &RestoredContext = Effect->Spec.GetEffectContext();
+    const auto &RestoredContext = Restored[0].Spec.Data->GetEffectContext();
     TestTrue(TEXT("the world still owns the burn after it resumes"),
              RestoredContext.GetOriginalInstigator() == EnvironmentSource
-             && !RestoredContext.GetOriginalInstigatorAbilitySystemComponent());
+             && !FMythicGameplayEffectContext::FindSource(RestoredContext));
     TestNull(TEXT("the world is never presented as a physical causer"), RestoredContext.GetEffectCauser());
     return true;
 }

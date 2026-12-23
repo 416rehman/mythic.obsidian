@@ -6,13 +6,14 @@
 #include "Tests/Combat/MythicAbilityTravelFixture.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/MythicTagComponent.h"
 #include "Misc/ScopeExit.h"
 
 namespace {
 class FUtilityTravelCommand final : public IAutomationLatentCommand {
 public:
     FUtilityTravelCommand(FAutomationTestBase* InTest,UGameInstance* InGame,AMythicCharacter_Player* InAvatar,
-        UMythicUtilityWindowTestProbe* InWindow,UMythicAbilitySystemComponent* InASC,FVector InStart)
+        UMythicUtilityWindowTestProbe* InWindow,UMythicCombatComponent* InASC,FVector InStart)
         : Test(InTest),Game(InGame),Avatar(InAvatar),Window(InWindow),ASC(InASC),Start(InStart),Deadline(FPlatformTime::Seconds()+15) {}
     virtual ~FUtilityTravelCommand() override {
         Window->OnUtilityMovementResolved.Clear();
@@ -43,7 +44,7 @@ public:
             const bool bCanActivate = Window->CanStart(nullptr, &FailureTags);
             const bool bActivated = Skills && Skills->PressSkill(0);
             if (!bActivated || !Window->IsWindowAuthority()) {
-                ASC->GetOwnedGameplayTags(OwnerTags);
+                OwnerTags = UMythicTagComponent::Read(ASC.Get());
                 TArray<FVector> Path;
                 const FVector Direction=Window->GetMovementIntentDirection(true).GetSafeNormal2D();
                 const bool bPath=Window->ValidateAbilityEscapePath(Direction,320,Path);
@@ -102,7 +103,7 @@ private:
     TStrongObjectPtr<UGameInstance> Game;
     TStrongObjectPtr<AMythicCharacter_Player> Avatar;
     TStrongObjectPtr<UMythicUtilityWindowTestProbe> Window;
-    TStrongObjectPtr<UMythicAbilitySystemComponent> ASC;
+    TStrongObjectPtr<UMythicCombatComponent> ASC;
     FVector Start;
     TWeakObjectPtr<AActor> Obstacle;
     TArray<FMythicAbilityMovementReceipt> Receipts;
@@ -128,7 +129,7 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("Travel world begins with a possessed character"),MythicAbilityTravel::Begin(*Avatar,1500))) return false;
     auto* Capsule=Avatar->GetCapsuleComponent(); auto* Move=Avatar->GetCharacterMovement();
     const FVector Start=Avatar->GetActorLocation();
-    auto* ASC=Player->GetMythicAbilitySystemComponent(); auto* Skills=Player->GetSkillComponent();
+    auto* ASC=Player->GetCombatComponent(); auto* Skills=Player->GetSkillComponent();
     auto *Vitals = FillAbilityTestStamina(*ASC, 200.f);
     if (!Vitals) return false;
     auto* Definition=MakeAbilityWindowTestDefinition(Game,FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.CinderLash")));

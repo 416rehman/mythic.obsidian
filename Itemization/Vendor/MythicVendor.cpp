@@ -17,8 +17,7 @@
 #include "Player/MythicFactionStandingComponent.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemGlobals.h"
+#include "GAS/MythicCombatComponent.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
@@ -598,7 +597,7 @@ FMythicTradePlan AMythicVendor::Server_ExecuteDelivery(AMythicPlayerController *
         LWS->EnqueuePlayerResourceDelta(VendorFaction, ReserveAxis, PerUnit * static_cast<float>(Units));
     }
 
-    if (UAbilitySystemComponent *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Deliverer)) {
+    if (UMythicCombatComponent *ASC = UMythicCombatComponent::Find(Deliverer)) {
         FGameplayEventData Payload;
         Payload.EventTag = GAS_EVENT_DELIVER;
         Payload.Instigator = Deliverer->GetPawn();

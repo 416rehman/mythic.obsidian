@@ -1,5 +1,6 @@
 #include "MythicAssetManager.h"
 
+#include "GAS/MythicCombatComponent.h"
 #include "AbilitySystemGlobals.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Mythic.h"

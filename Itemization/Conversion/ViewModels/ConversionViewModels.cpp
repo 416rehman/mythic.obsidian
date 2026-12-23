@@ -360,7 +360,7 @@ void UConversionStationVM::RebuildRecipes() {
         return;
     }
 
-    UAbilitySystemComponent *ASC = nullptr;
+    UMythicCombatComponent *ASC = nullptr;
     if (IInventoryProviderInterface *Prov = Cast<IInventoryProviderInterface>(InteractorController.Get())) {
         ASC = Prov->GetSchematicsASC();
     }

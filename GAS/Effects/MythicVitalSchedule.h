@@ -7,9 +7,9 @@
 #include "UObject/StrongObjectPtr.h"
 #include "World/Entity/MythicEntityId.h"
 
-class UAbilitySystemComponent;
+class UGameplayEffect;
+class UMythicCombatComponent;
 class UMythicClockSubsystem;
-class UMythicAbilitySystemComponent;
 class UMythicLifeComponent;
 struct FMythicVitalEffect;
 struct FMassEntityHandle;
@@ -33,7 +33,6 @@ struct FMythicTimedStatus {
     UE::MassAbilities::FEffectHandle Handle;
     FGameplayEffectSpecHandle Spec;
     UE::MassAbilities::FEffectPhase Phase;
-    bool bInhibited = false;
 
     double Remaining(FTimespan Now) const { return FMath::Max(0., (Phase.Ends - Now).GetTotalSeconds()); }
 };
@@ -76,7 +75,7 @@ class FMythicVitalSchedule : public TSharedFromThis<FMythicVitalSchedule> {
         TWeakObjectPtr<UMythicLifeComponent> Body;
         FGameplayEffectContextHandle Context;
         FGameplayTagContainer SourceTags;
-        TWeakObjectPtr<UMythicAbilitySystemComponent> Recipient;
+        TWeakObjectPtr<UMythicCombatComponent> Recipient;
         FGameplayEffectSpecHandle Status;
         float Level = 1.f;
         /** Belongs to the character, so it outlasts this body. */
@@ -103,18 +102,18 @@ class FMythicVitalSchedule : public TSharedFromThis<FMythicVitalSchedule> {
     bool bStopped = false;
 
     int32 Define(const UGameplayEffect &Definition, int32 Captures, bool bUntilDropped = false);
-    static UMythicLifeComponent *StatusBody(const UAbilitySystemComponent &System);
-    static UMythicLifeComponent *PresentBody(const UMythicAbilitySystemComponent &System);
-    static FMythicStatusKey CharacterKey(const UAbilitySystemComponent &System);
+    static UMythicLifeComponent *StatusBody(const UMythicCombatComponent &System);
+    static UMythicLifeComponent *PresentBody(const UMythicCombatComponent &System);
+    static FMythicStatusKey CharacterKey(const UMythicCombatComponent &System);
     UE::MassAbilities::FParticipant FindSource(const FMythicStatusKey &Key) const;
-    void SetPaused(UMythicAbilitySystemComponent &System, bool bPaused);
+    void SetPaused(UMythicCombatComponent &System, bool bPaused);
     UE::MassAbilities::FParticipant AcquireSource(const FMythicStatusKey &Key);
     void ReleaseSource(UE::MassAbilities::FParticipant From);
     bool Describe(FHandle Handle, FMythicTimedStatus &Out) const;
     void Wake();
     void Schedule();
     void Execute(const UE::MassAbilities::FActiveEffect &Active);
-    void ChangeTags(const UMythicAbilitySystemComponent &System, const UGameplayEffect &Effect, int32 Delta,
+    void ChangeTags(const UMythicCombatComponent &System, const UGameplayEffect &Effect, int32 Delta,
         const FGameplayEffectSpec *Spec = nullptr) const;
     void PublishModifiers(FHandle Handle);
     void Show(FHandle Handle);
@@ -124,32 +123,32 @@ class FMythicVitalSchedule : public TSharedFromThis<FMythicVitalSchedule> {
 
 public:
     explicit FMythicVitalSchedule(UMythicClockSubsystem &Time) : Clock(Time) {}
-    TOptional<bool> Apply(UMythicLifeComponent &Life, UMythicAbilitySystemComponent &System, const FMythicVitalEffect &Grant,
-        const FGameplayEffectContextHandle &Context, const FGameplayTagContainer &SourceTags, const FGameplayEffectSpec *QuerySpec);
+    bool Apply(UMythicLifeComponent &Life, UMythicCombatComponent &System, const FMythicVitalEffect &Grant,
+        const FGameplayEffectContextHandle &Context, const FGameplayTagContainer &SourceTags);
     /** Null unless the player has a body on Mass. */
-    static TSharedPtr<FMythicVitalSchedule> ForStatus(const UAbilitySystemComponent &System, bool bCreate = false);
+    static TSharedPtr<FMythicVitalSchedule> ForStatus(const UMythicCombatComponent &System, bool bCreate = false);
     /** A source can start an effect before the player joins Mass. */
-    static TSharedPtr<FMythicVitalSchedule> ForPlayer(const UAbilitySystemComponent &System);
-    FGameplayEffectSpecHandle FindStack(const UAbilitySystemComponent &System, const FGameplayEffectSpec &Spec) const;
-    bool ApplyStatus(UMythicAbilitySystemComponent &System, const FGameplayEffectSpecHandle &Spec, FTimespan Duration,
+    static TSharedPtr<FMythicVitalSchedule> ForPlayer(const UMythicCombatComponent &System);
+    FGameplayEffectSpecHandle FindStack(const UMythicCombatComponent &System, const FGameplayEffectSpec &Spec) const;
+    bool ApplyStatus(UMythicCombatComponent &System, const FGameplayEffectSpecHandle &Spec, FTimespan Duration,
         FTimespan Period, TOptional<FTimespan> UntilPulse = {});
-    void VisitStatuses(const UAbilitySystemComponent &System, TFunctionRef<void(const FMythicTimedStatus &)> Visit) const;
-    bool ReadStatus(const UAbilitySystemComponent &System, FHandle Handle, FMythicTimedStatus &Out) const;
-    bool RemoveStatus(const UAbilitySystemComponent &System, FHandle Handle);
-    bool HasDueStatus(const UAbilitySystemComponent &System, FTimespan Through) const;
+    void VisitStatuses(const UMythicCombatComponent &System, TFunctionRef<void(const FMythicTimedStatus &)> Visit) const;
+    bool ReadStatus(const UMythicCombatComponent &System, FHandle Handle, FMythicTimedStatus &Out) const;
+    bool RemoveStatus(const UMythicCombatComponent &System, FHandle Handle);
+    bool HasDueStatus(const UMythicCombatComponent &System, FTimespan Through) const;
     /** Keep an effect's tags and stat changes on a player. */
-    FHandle Hold(UMythicAbilitySystemComponent &System, const FMythicHeldEffect &Effect);
+    FHandle Hold(UMythicCombatComponent &System, const FMythicHeldEffect &Effect);
     bool Holds(FHandle Handle) const { return Deliveries.Contains(Handle); }
     /** Whether replacing it with this effect would change nothing. */
     bool Matches(FHandle Handle, const FMythicHeldEffect &Effect) const;
     /** Suspend what the character keeps, because their body died or left Mass. */
-    static void Pause(UMythicAbilitySystemComponent &System);
+    static void Pause(UMythicCombatComponent &System);
     /** Put it back once a body is on Mass again. Does nothing until then. */
-    static void Resume(UMythicAbilitySystemComponent &System);
+    static void Resume(UMythicCombatComponent &System);
     /** World time when it ends, or zero once it is gone. */
     double EndsAt(FHandle Handle) const;
     static void Drop(const UWorld *World, FHandle &Handle);
-    void VisitEffects(const UAbilitySystemComponent &System, TFunctionRef<void(const FMythicPlayerEffect &)> Visit) const;
+    void VisitEffects(const UMythicCombatComponent &System, TFunctionRef<void(const FMythicPlayerEffect &)> Visit) const;
     /** Without everything, only healing and food over time stop. */
     void Cancel(FMassEntityHandle Entity, bool bEverything);
     /** A restored world brings its own clock and conditions. What each character keeps is unaffected. */

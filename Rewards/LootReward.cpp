@@ -2,8 +2,7 @@
 
 #include "LootReward.h"
 
-#include "AbilitySystemGlobals.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Mythic.h"
 #include "Engine/World.h"
 #include "Rewards/LootScaling.h"
@@ -49,7 +48,7 @@ bool ULootReward::Give(FRewardContext &Context) const {
     auto PlayerController = LootContext->PlayerController;
     checkf(PlayerController, TEXT("LootReward::Give - PlayerController is null"));
 
-    auto ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Context.PlayerController);
+    auto ASC = UMythicCombatComponent::Find(Context.PlayerController);
     checkf(ASC, TEXT("AbilitySystemComponent is null"));
 
     auto MythicLootManager = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(PlayerController->GetWorld());
@@ -82,10 +81,8 @@ bool ULootReward::Give(FRewardContext &Context) const {
     UE_LOG(Myth, Log, TEXT("LootReward::Give - Rarities for Level %d = Common: %f, Rare: %f, Epic: %f, Legendary: %f, Mythic: %f"), PlayerLevel, CommonRate,
            RareRate, EpicRate, LegendaryRate, MythicRate);
 
-    bool bRarityFindFound = false;
-    bool bQuantityFindFound = false;
-    const float RarityFind = ASC->GetGameplayAttributeValue(UMythicAttributeSet_Utility::GetItemRarityFindAttribute(), bRarityFindFound);
-    const float QuantityFind = ASC->GetGameplayAttributeValue(UMythicAttributeSet_Utility::GetItemQuantityFindAttribute(), bQuantityFindFound);
+    const float RarityFind = ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetItemRarityFindAttribute());
+    const float QuantityFind = ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetItemQuantityFindAttribute());
     const FLootTierBonus TierBonus = PrepareLootRoll(MythicLootManager, PlayerController, LootContext->EnemyTierInt, QuantityFind,&LootContext->Credit);
 
     for (auto LootTable : OverridenLootSource.LootTables) {

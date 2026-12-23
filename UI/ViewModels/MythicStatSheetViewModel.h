@@ -8,7 +8,7 @@
 #include "Stats/MythicStatRegistry.h"
 #include "MythicStatSheetViewModel.generated.h"
 
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 class UMythicItemizationDataRegistrySubsystem;
 class UMythicInventoryComponent;
 class UMythicStatSummaryLibrary;
@@ -43,10 +43,10 @@ class MYTHIC_API UMythicStatSheetViewModel : public UMVVMViewModelBase {
 public:
     /** Binds to the local player's Ability System Component and builds the first snapshot; safe to call on every open. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Stats")
-    void InitializeForASC(UAbilitySystemComponent *InASC);
+    void InitializeForASC(UMythicCombatComponent *InASC);
 
     /** Deterministic C++/automation entry point over an already-built semantic registry. */
-    void InitializeForASCWithRegistry(UAbilitySystemComponent* InASC, const FMythicStatRegistry& InRegistry);
+    void InitializeForASCWithRegistry(UMythicCombatComponent* InASC, const FMythicStatRegistry& InRegistry);
 
     /** Releases all Ability System bindings; call when the sheet closes so a hidden panel has no update cost. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Stats")
@@ -100,7 +100,7 @@ public:
 private:
     void ScheduleRebuild();
     void Rebuild();
-    void BindCharacter(UAbilitySystemComponent &Character);
+    void BindCharacter(UMythicCombatComponent &Character);
     void HandleSemanticDataChanged(uint64 SemanticRevision);
 
     void SetSections(TArray<FMythicStatSection> &&In);
@@ -109,7 +109,7 @@ private:
 
     const UMythicStatSummaryLibrary *ResolveSummaryLibrary();
 
-    TWeakObjectPtr<UAbilitySystemComponent> ASC;
+    TWeakObjectPtr<UMythicCombatComponent> ASC;
     TWeakObjectPtr<UMythicInventoryComponent> EquipmentInventory;
 
     UPROPERTY()

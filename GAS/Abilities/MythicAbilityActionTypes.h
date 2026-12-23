@@ -94,15 +94,15 @@ namespace UE::MassAbilities { class FStatSnapshot; }
 /** One immutable source per action. Sibling actions share the conditional rules. */
 struct FMythicAbilityActionSource {
     bool CaptureCombatStats(const struct FMythicCombatStats &Player);
-    void CaptureAdditionalAttributes(UAbilitySystemComponent &ASC);
+    void CaptureAdditionalAttributes(UMythicCombatComponent &ASC);
     /** After every action has its fixed values, keep only rules that depend on the recipient. */
     void FinishCapture();
     const UE::MassAbilities::FStatSnapshot *FindCapture(const FGameplayAttribute &Attribute) const;
-    void CaptureSourceAttributes(const UAbilitySystemComponent *ASC,
+    void CaptureSourceAttributes(const UMythicCombatComponent *ASC,
                                  TConstArrayView<FGameplayEffectAttributeCaptureDefinition> Definitions);
     static bool IsSupportedStat(const FGameplayAttribute& Attribute);
     static bool CanModifyHit(const FGameplayAttribute &Attribute);
-    static bool CaptureStat(UAbilitySystemComponent* ASC,const FGameplayAttribute& Attribute,const FGameplayTagContainer& SourceTags,
+    static bool CaptureStat(UMythicCombatComponent* ASC,const FGameplayAttribute& Attribute,const FGameplayTagContainer& SourceTags,
         const TMap<FGameplayAttribute,float>& ReplacementBases,float& Out);
     TMap<FGameplayAttribute,float> Stats;
     TMap<FGameplayAttribute,float> EquipmentBases;
@@ -116,7 +116,7 @@ struct FMythicAbilityActionSource {
 private:
     struct FCaptureSet;
     TSharedPtr<FCaptureSet> Captured;
-    void Capture(UAbilitySystemComponent &ASC, const FGameplayAttribute &Attribute);
+    void Capture(UMythicCombatComponent &ASC, const FGameplayAttribute &Attribute);
 };
 
 struct FMythicAbilityActionSnapshot {

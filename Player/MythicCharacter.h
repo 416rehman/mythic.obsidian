@@ -3,7 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AbilitySystemInterface.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GameplayTagContainer.h"
 #include "GameplayEffectTypes.h"
 #include "GameFramework/Character.h"
@@ -84,7 +84,7 @@ struct FMythicArrivalProgress {
 };
 
 UCLASS(Abstract)
-class MYTHIC_API AMythicCharacter : public ACharacter, public IAbilitySystemInterface, public IMythicRegistryInterface {
+class MYTHIC_API AMythicCharacter : public ACharacter, public IMythicRegistryInterface {
     GENERATED_BODY()
 
 public:
@@ -104,9 +104,8 @@ public:
     UPROPERTY(BlueprintAssignable)
     FOnMovementModeChangeSignature OnMythicMovementModeChange;
 
-    virtual UAbilitySystemComponent *GetAbilitySystemComponent() const override { return nullptr; };
+    virtual UMythicCombatComponent *GetCombatComponent() const { return nullptr; }
 
-    virtual UAbilitySystemComponent* GetCachedASC() const override;
     virtual UMythicInventoryComponent* GetCachedInventory() const override;
     virtual UMythicLifeComponent* GetCachedLife() const override;
 
@@ -206,7 +205,7 @@ protected:
     UFUNCTION(NetMulticast,Unreliable)
     void MulticastAbilityCue(FGameplayTag Cue,FGameplayCueParameters Parameters);
     UPROPERTY()
-    UAbilitySystemComponent* CachedASC;
+    UMythicCombatComponent* CachedASC;
 
     UPROPERTY()
     UMythicInventoryComponent* CachedInventory;

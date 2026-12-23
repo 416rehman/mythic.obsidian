@@ -1,7 +1,6 @@
 #include "ConsumableEffectFragment.h"
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemGlobals.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Effects/MythicVitalEffect.h"
 #include "GAS/MythicEffectProjection.h"
 #include "GAS/MythicStatComponent.h"
@@ -77,7 +76,7 @@ FText FMythicEffectModifierDisplayData::GetRichText() const {
                                              *Tag, *GetMagnitudeText().ToString(), *GetAttributeDisplayName().ToString()));
 }
 
-FText FMythicEffectModifierDisplayData::GetMagnitudeText(UAbilitySystemComponent *ASC, bool bShowContext) const {
+FText FMythicEffectModifierDisplayData::GetMagnitudeText(UMythicCombatComponent *ASC, bool bShowContext) const {
     if (MagnitudeSource != EMythicMagnitudeSource::AttributeBased || !ASC) {
         return GetMagnitudeText();
     }
@@ -108,7 +107,7 @@ FText FMythicEffectModifierDisplayData::GetMagnitudeText(UAbilitySystemComponent
                          ContextText);
 }
 
-FText FMythicEffectModifierDisplayData::GetRichText(UAbilitySystemComponent *ASC, bool bShowContext) const {
+FText FMythicEffectModifierDisplayData::GetRichText(UMythicCombatComponent *ASC, bool bShowContext) const {
     FString Tag = bIsPositive ? TEXT("Pos") : TEXT("Neg");
     return FText::FromString(FString::Printf(TEXT("<%s>%s %s</>"),
                                              *Tag, *GetMagnitudeText(ASC, bShowContext).ToString(), *GetAttributeDisplayName().ToString()));
@@ -144,7 +143,7 @@ FText FMythicEffectDurationDisplayData::GetRichText() const {
     return Dur;
 }
 
-FText FMythicEffectDurationDisplayData::GetFormattedText(UAbilitySystemComponent *ASC, bool bShowContext) const {
+FText FMythicEffectDurationDisplayData::GetFormattedText(UMythicCombatComponent *ASC, bool bShowContext) const {
     if (DurationType != EGameplayEffectDurationType::HasDuration) {
         return GetFormattedText();
     }
@@ -175,7 +174,7 @@ FText FMythicEffectDurationDisplayData::GetFormattedText(UAbilitySystemComponent
                          ContextText);
 }
 
-FText FMythicEffectDurationDisplayData::GetRichText(UAbilitySystemComponent *ASC, bool bShowContext) const {
+FText FMythicEffectDurationDisplayData::GetRichText(UMythicCombatComponent *ASC, bool bShowContext) const {
     FText Dur = GetFormattedText(ASC, bShowContext);
     if (Dur.IsEmpty()) {
         return Dur;
@@ -225,7 +224,7 @@ FText FMythicEffectDisplayData::GetRichText() const {
     return FText::FromString(Result);
 }
 
-FText FMythicEffectDisplayData::GetRichText(UAbilitySystemComponent *ASC, bool bShowContext) const {
+FText FMythicEffectDisplayData::GetRichText(UMythicCombatComponent *ASC, bool bShowContext) const {
     TArray<FString> Parts;
 
     for (const auto &Mod : Modifiers) {
@@ -466,7 +465,7 @@ FText UConsumableEffectFragment::GetCombinedRichText() const {
     const auto *Config = GetDefinitionConfig();
     if (!Config) return FText::GetEmpty();
     auto *Owner = ParentItemInstance ? ParentItemInstance->GetInventoryOwner() : nullptr;
-    auto *ASC = Owner ? UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Owner) : nullptr;
+    auto *ASC = Owner ? UMythicCombatComponent::Find(Owner) : nullptr;
     TArray<FText> Lines;
     Lines.Reserve(Config->Effects.Num());
     for (const auto &Entry : Config->Effects) {

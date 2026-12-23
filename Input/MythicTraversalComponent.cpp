@@ -1,5 +1,5 @@
 #include "MythicTraversalComponent.h"
-#include "AbilitySystemGlobals.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Engine/World.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
@@ -9,12 +9,11 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/RootMotionSource.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
-#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "MassAbilityProfile.h"
+#include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -25,6 +24,11 @@
 #include "UObject/ConstructorHelpers.h"
 
 namespace {
+bool IsSwinging(const ACharacter &Character) {
+    const auto *Player = Cast<AMythicCharacter_Player>(&Character);
+    return Player && Player->IsSwinging();
+}
+
 bool SweepShape(ACharacter* C,const FCollisionShape& Shape,const FVector& From,const FVector& To,FHitResult& Hit) {
     auto* Capsule=C ? C->GetCapsuleComponent() : nullptr;
     auto* Move=C ? C->GetCharacterMovement() : nullptr;
@@ -122,7 +126,7 @@ UMythicTraversalComponent::UMythicTraversalComponent() {
     static ConstructorHelpers::FObjectFinder<UAnimMontage> High(TEXT("/Game/AdvancedLocomotionV4/Parkour/Anims/Mantle_2m_Montage_Default"));
     LowMantleMontage=Low.Object; HighMantleMontage=High.Object;
 }
-void UMythicTraversalComponent::InitializeAbilitySystem(UMythicAbilitySystemComponent* InASC) {
+void UMythicTraversalComponent::InitializeAbilitySystem(UMythicCombatComponent* InASC) {
     if (auto* Character=Cast<ACharacter>(GetOwner())) if (auto* Move=Character->GetCharacterMovement()) Move->GetNavAgentPropertiesRef().bCanCrouch=true;
     if (ASC!=InASC) {
         CancelTraversal();
@@ -133,7 +137,7 @@ void UMythicTraversalComponent::InitializeAbilitySystem(UMythicAbilitySystemComp
 }
 bool UMythicTraversalComponent::IsMovementAllowed(const ACharacter* Character) {
     if (!IsValid(Character) || !Character->GetController() || !Character->GetCharacterMovement()) return false;
-    auto* ASC=UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Character);
+    auto* ASC=UMythicCombatComponent::Find(Character);
     const auto* Life=Character->FindComponentByClass<UMythicLifeComponent>();
     const auto* Move=Character->GetCharacterMovement();
     return ASC && ASC->GetAvatarActor()==Character && Life && Life->IsInitialized()
@@ -307,7 +311,7 @@ bool UMythicTraversalComponent::BeginDash(uint32 Request, FVector Direction) {
     TGuardValue<bool> Starting(bStartingDash, true);
     auto *Character = Cast<ACharacter>(GetOwner());
     if (!Character || !ASC || ASC->GetAvatarActor() != Character || !ASC->CanAcceptAbilityInput()
-        || ASC->IsActivationGroupBlocked(EMythicAbilityActivationGroup::Exclusive_Replaceable)) return false;
+        || IsSwinging(*Character)) return false;
 
     auto *State = Character->GetPlayerState<AMythicPlayerState>();
     auto *Skills = State ? State->GetSkillComponent() : nullptr;
@@ -329,7 +333,6 @@ bool UMythicTraversalComponent::BeginDash(uint32 Request, FVector Direction) {
     MotionId = MoveTo(Move, TEXT("SystemDash"), Origin, Destination, Settings.DashDuration, EMythicTraversalMotion::Dash);
     if (!MotionId) return false;
     DashRequest = Request;
-    ASC->AbilityActivatedCallbacks.AddUObject(this, &ThisClass::OnAbilityStarted);
     float Paid = 0.f;
     if (Character->HasAuthority()) {
         if (!Life->PayStamina(Settings.DashStaminaCost, Paid)) {
@@ -344,7 +347,6 @@ bool UMythicTraversalComponent::BeginDash(uint32 Request, FVector Direction) {
 
     // Paying or interrupting another action can synchronously end this move.
     if (DashRequest == Request && Character->HasAuthority()) Skills->CancelWindows(true);
-    if (DashRequest == Request) ASC->CancelActivationGroupAbilities(EMythicAbilityActivationGroup::Exclusive_Replaceable, nullptr, false);
     if (DashRequest == Request) {
         SetComponentTickEnabled(true);
         if (Character->HasAuthority()) {
@@ -353,11 +355,6 @@ bool UMythicTraversalComponent::BeginDash(uint32 Request, FVector Direction) {
         }
     }
     return true;
-}
-
-void UMythicTraversalComponent::OnAbilityStarted(UGameplayAbility *Ability) {
-    const auto *Action = Cast<UMythicGameplayAbility>(Ability);
-    if (Action && Action->GetActivationGroup() != EMythicAbilityActivationGroup::Independent) FinishDash();
 }
 
 void UMythicTraversalComponent::ServerCancelDash_Implementation(uint32 Request) {
@@ -379,7 +376,6 @@ void UMythicTraversalComponent::FinishDash() {
         if (auto *Move = Character->GetCharacterMovement()) Move->RemoveRootMotionSourceByID(MotionId);
     }
     MotionId = 0;
-    if (ASC) ASC->AbilityActivatedCallbacks.RemoveAll(this);
     if (bDashAnnounced) {
         bDashAnnounced = false;
         if (ASC) ASC->OnAbilityMovementEnded.Broadcast(nullptr, GetOwner()->GetActorLocation());
@@ -418,7 +414,7 @@ void UMythicTraversalComponent::ServerRequestMantle_Implementation(uint32 Reques
     if (!AcceptRequest(Request)) return;
     FMythicMantleRoute Route;
     if (bEnding || bStartingDash || IsDashing() || IsMantling() || !IsPlanarInput(Aim) || !BuildMantleRoute(Character,Aim,Route)
-        || !ASC || ASC->IsActivationGroupBlocked(EMythicAbilityActivationGroup::Exclusive_Replaceable)) {ClientMantleRejected(Request); return;}
+        || !ASC || IsSwinging(*Character)) {ClientMantleRejected(Request); return;}
     const bool bHigh=Route.Height>110;
     const auto* Montage=bHigh?HighMantleMontage.Get():LowMantleMontage.Get();
     const float Duration=bHigh?HighMantleSeconds:LowMantleSeconds;

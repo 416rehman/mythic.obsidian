@@ -10,6 +10,7 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameplayEffect.h"
+#include "Tests/Combat/MythicTestBody.h"
 #include "Tests/GAS/MythicEffectStudy.h"
 
 namespace MythicStatusStudy {
@@ -18,19 +19,19 @@ using FLife = UMythicAttributeSet_Life;
 using FDefense = UMythicAttributeSet_Defense;
 using FOffense = UMythicAttributeSet_Offense;
 
-inline UMythicAbilitySystemComponent *Reference(FCohort &Group, int32 Subject) {
+inline UMythicCombatComponent *Reference(FCohort &Group, int32 Subject) {
     auto *ASC = Group.Fixture.Combatant();
-    auto *Actor = ASC->GetOwnerActor();
+    auto *Actor = ASC->GetOwner();
     auto *Life = NewObject<UMythicLifeComponent>(Actor);
     Actor->AddInstanceComponent(Life);
     Life->RegisterComponent();
     Life->BindEntityIdentity(Group.Subjects[Subject].Id);
     Life->InitializeWithAbilitySystem(ASC);
-    ASC->bSuppressGameplayCues = true;
+    FMythicTestBody::Join(*ASC);
     return ASC;
 }
 
-inline TSharedRef<FMythicAbilityActionSource> Capture(const UMythicAbilitySystemComponent *Sender) {
+inline TSharedRef<FMythicAbilityActionSource> Capture(const UMythicCombatComponent *Sender) {
     auto Data = MakeShared<FMythicAbilityActionSource>();
     const auto Read = [&](const FGameplayAttribute &Attribute) {
         Data->Stats.Add(Attribute, Sender ? Sender->GetNumericAttribute(Attribute)

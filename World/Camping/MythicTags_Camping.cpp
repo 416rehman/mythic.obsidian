@@ -4,10 +4,7 @@
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Status_Sleeping, "Status.Sleeping",
     "The authority accepted this player's request to sleep. Cleared on waking or leaving the world.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Status_Rested, "Status.Rested",
-                               "Rested after camping/sleeping: XP gain multiplied (read from the GE's SetByCaller magnitude by the XPReward hook).");
-UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Data_Camping_RestedXpMult, "Data.Camping.RestedXpMult",
-                               "SetByCaller channel on the Rested GE spec: the XP multiplier granted by the camp's comfort tier.");
-
+                               "The player has rested. The effect that grants it also carries its XP bonus.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_FieldActivity_Event_Rest, "FieldActivity.Event.Rest",
                                "GameplayEvent that starts the rest channel (UMythicGA_Rest) — requires being at a live camp.");
 

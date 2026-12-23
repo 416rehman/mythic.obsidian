@@ -1,5 +1,6 @@
 #include "Misc/AutomationTest.h"
 #include "GAS/MythicEventComponent.h"
+#include "GAS/MythicTagComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
@@ -22,9 +23,9 @@ struct FStatusReplay {
     static constexpr float Incoming = 1.25f;
     FCohort Group;
     UMythicClockSubsystem *Clock = nullptr;
-    UMythicAbilitySystemComponent *Target = nullptr;
+    UMythicCombatComponent *Target = nullptr;
     TArray<const UMythicStatusEffectDefinition *> Kinds;
-    TArray<UMythicAbilitySystemComponent *> Sources;
+    TArray<UMythicCombatComponent *> Sources;
     TArray<FGameplayEffectSpec> Specs;
     FMythicCondition Expected;
     TArray<FPulse> Scheduled;
@@ -67,10 +68,10 @@ struct FStatusReplay {
         return true;
     }
 
-    bool ApplyLive(FAutomationTestBase &Test, UMythicAbilitySystemComponent &Sender,
+    bool ApplyLive(FAutomationTestBase &Test, UMythicCombatComponent &Sender,
                    const UMythicStatusEffectDefinition &Status, float Duration, const MythicCombat::FHitRollKey &Key,
                    const FMythicStatusReaction *Reaction) {
-        auto *Actor = Sender.GetOwnerActor();
+        auto *Actor = Sender.GetOwner();
         auto Input = Sender.MakeEffectContext();
         auto *Origin = FMythicGameplayEffectContext::ExtractEffectContext(Input);
         if (!Origin) return false;
@@ -97,7 +98,7 @@ struct FStatusReplay {
             Test.AddError(FString::Printf(TEXT("%s (%s) grant %d received [%s] expected [%s] after [%s]"),
                 *Status.StatusType.ToString(), *Status.GrantedStateTag.ToString(), Grants,
                 *FString::JoinBy(Received, TEXT(", "), Name), *FString::JoinBy(Events, TEXT(", "), Name),
-                *Target->GetOwnedGameplayTags().ToStringSimple()));
+                *UMythicTagComponent::Read(Target).ToStringSimple()));
             return false;
         }
         return true;
@@ -163,7 +164,7 @@ struct FStatusReplay {
             if (!Test.TestNotNull(Row.Status.ToString(), Live)) return false;
             FGameplayTagContainer Granted;
             Specs[Row.PulseOrder].GetAllGrantedTags(Granted);
-            if (!Test.TestTrue(TEXT("All status tags applied"), Target->HasAllMatchingGameplayTags(Granted))) return false;
+            if (!Test.TestTrue(TEXT("All status tags applied"), UMythicTagComponent::Read(Target).HasAll(Granted))) return false;
             if (Live->Stacks != Row.Stacks || Live->Activation != Row.Activation || Live->Rolls != Row.Rolls
                 || Live->Branch != Row.Branch || Live->PulseOrder != Row.PulseOrder || Live->bInhibited
                 || !FMath::IsNearlyEqual(Live->Damage, Row.Damage) || !FMath::IsNearlyEqual(Live->Incoming, Row.Incoming)
@@ -190,14 +191,14 @@ struct FStatusReplay {
         const auto Deadline = Expected.LethalDeadline();
         if (!Deadline || !Test.TestEqual(TEXT("Second pulse kills"), *Deadline, Expected.WrittenAt + 2. * Period)) return false;
         Clock->Restore(Expected.WrittenAt + Period, true);
-        return Target->ExecuteDueStatusPulses() && !Target->HasMatchingGameplayTag(GAS_STATE_DEAD);
+        return Target->ExecuteDueStatusPulses() && !UMythicTagComponent::Has(Target, GAS_STATE_DEAD);
     }
 
     bool Finish(FAutomationTestBase &Test, bool bRemoveSource) {
         const auto &Row = Expected.Statuses[0];
         const auto Deadline = Expected.LethalDeadline();
         if (!Deadline) return false;
-        auto *Life = Target->GetOwnerActor()->FindComponentByClass<UMythicLifeComponent>();
+        auto *Life = Target->GetOwner()->FindComponentByClass<UMythicLifeComponent>();
         int32 Deaths = 0;
         int32 Kills = 0;
         FMythicDeathRecord Result;
@@ -211,7 +212,7 @@ struct FStatusReplay {
             Life->OnDeathResolved.Remove(Died);
             if (IsValid(Sources[0])) UMythicEventComponent::On(*Sources[0], GAS_EVENT_KILL).Remove(Killed);
         };
-        if (bRemoveSource && !Sources[0]->GetOwnerActor()->Destroy()) return false;
+        if (bRemoveSource && !Sources[0]->GetOwner()->Destroy()) return false;
         Clock->Restore(*Deadline, false);
         if (!Target->ExecuteDueStatusPulses()) return false;
         Clock->Restore(Expected.WrittenAt + Row.Remaining + Row.Period, false);
@@ -261,20 +262,20 @@ struct FStatusReplay {
         if (!Origin || !Payments.Compile() || !Payments.Initialize(Balance, Expected.Health.Value, Expected.Shield.Value)) return false;
         int32 Executed = 0;
         bool bOrdered = true;
-        const auto Hook = Target->OnPeriodicGameplayEffectExecuteDelegateOnSelf.AddLambda(
-            [&](UAbilitySystemComponent *, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
+        const auto Hook = UMythicEventComponent::On(*Target, GAS_EVENT_DMG_RECEIVED).AddLambda(
+            [&](const FGameplayEventData *Pulse) {
                 if (!Scheduled.IsValidIndex(Delivered)) {
                     bOrdered = false;
                     return;
                 }
                 const auto &Row = Expected.Statuses[Scheduled[Delivered++].Slot];
-                const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
+                const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Pulse->ContextHandle);
                 bOrdered &= Context && Context->StatusSource == Row.Source && Context->SourceActivationId == Row.Activation
                     && Context->GetStatusDefinition() && Context->GetStatusDefinition()->StatusType == Row.Status
                     && Context->ResolvedDamage.bAccepted && Context->SourceRolls == Row.Rolls;
                 if (Context && Row.Source == Group.Subjects[0].Id && !Context->GetOriginalInstigator()) ++Detached;
             });
-        ON_SCOPE_EXIT { Target->OnPeriodicGameplayEffectExecuteDelegateOnSelf.Remove(Hook); };
+        ON_SCOPE_EXIT { UMythicEventComponent::On(*Target, GAS_EVENT_DMG_RECEIVED).Remove(Hook); };
         const auto Advance = [&](double Delta) {
             Clock->Restore(Expected.WrittenAt + Delta, false);
             Target->ExecuteDueStatusPulses();
@@ -299,11 +300,11 @@ struct FStatusReplay {
                 && FMath::IsNearlyEqual(Shield, Projected.Shield, UE_KINDA_SMALL_NUMBER));
         };
         if (!Advance(First * 1.1)) return false;
-        if (!Test.TestTrue(TEXT("Retire source"), Sources[0]->GetOwnerActor()->Destroy())) return false;
+        if (!Test.TestTrue(TEXT("Retire source"), Sources[0]->GetOwner()->Destroy())) return false;
         if (!Advance(First * 3.1) || !Advance(End + First) || !Advance(End + First * 2.)) return false;
         FGameplayTagContainer Expired;
         for (const auto &Spec : Specs) Spec.GetAllGrantedTags(Expired);
-        if (!Test.TestFalse(TEXT("All status tags expired"), Target->HasAnyMatchingGameplayTags(Expired))) return false;
+        if (!Test.TestFalse(TEXT("All status tags expired"), UMythicTagComponent::Read(Target).HasAny(Expired))) return false;
         Test.AddInfo(FString::Printf(TEXT("EffectStudy method=status kinds=%d grants=%d reactions=%d consumed=%d suppressed=%d groups=%d pulses=%d detached=%d"),
             Kinds.Num(), Grants, Reactions, Consumed, Suppressed, Expected.Statuses.Num(), Delivered, Detached));
         return Test.TestTrue(TEXT("Damage retained attribution after its source left"), Detached > 0);

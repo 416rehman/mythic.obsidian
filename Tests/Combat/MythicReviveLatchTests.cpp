@@ -5,27 +5,11 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#include "GameplayEffect.h"
-#include "ScalableFloat.h"
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/MythicAbilitySystemComponent.h"
-
-namespace {
-void ApplyDamage(UAbilitySystemComponent *ASC, float Amount) {
-    UGameplayEffect *Effect = NewObject<UGameplayEffect>(GetTransientPackage(), FName(TEXT("Test_Damage")));
-    Effect->DurationPolicy = EGameplayEffectDurationType::Instant;
-
-    FGameplayModifierInfo Mod;
-    Mod.Attribute = UMythicAttributeSet_Life::GetDamageAttribute();
-    Mod.ModifierOp = EGameplayModOp::Additive;
-    Mod.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(Amount));
-    Effect->Modifiers.Add(Mod);
-
-    ASC->ApplyGameplayEffectToSelf(Effect, 1.0f, ASC->MakeEffectContext());
-}
-}
+#include "GAS/MythicCombatComponent.h"
+#include "Tests/Combat/MythicTestBody.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicReviveLatchTest,
@@ -48,35 +32,29 @@ bool FMythicReviveLatchTest::RunTest(const FString &Parameters) {
     };
 
     AActor *Target = World->SpawnActor<AActor>();
-    UMythicAbilitySystemComponent *ASC = NewObject<UMythicAbilitySystemComponent>(Target);
-    ASC->RegisterComponent();
-    ASC->InitAbilityActorInfo(Target, Target);
-    UMythicAttributeSet_Life *Life = NewObject<UMythicAttributeSet_Life>(Target);
-    ASC->AddAttributeSetSubobject(Life);
-    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Target));
+    auto *ASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Target);
+    const auto *Life = ASC->GetSet<UMythicAttributeSet_Life>();
 
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 100.0f);
     UMythicAttributeSet_Life::SeedHealth(*ASC, 100.0f);
 
-    ApplyDamage(ASC, 30.0f);
+    FMythicTestBody::Hurt(*ASC, 30.0f);
     TestEqual(TEXT("a normal hit takes health"), Life->GetHealth(), 70.0f);
 
     // Drop to zero: the latch is what stops a corpse from being hit again.
-    ApplyDamage(ASC, 200.0f);
+    FMythicTestBody::Hurt(*ASC, 200.0f);
     TestEqual(TEXT("lethal damage empties health"), Life->GetHealth(), 0.0f);
 
     UMythicAttributeSet_Life::SeedHealth(*ASC, 50.0f);
 
-    ApplyDamage(ASC, 20.0f);
+    FMythicTestBody::Hurt(*ASC, 20.0f);
     TestEqual(TEXT("a revived target can be damaged again"),
               Life->GetHealth(), 30.0f);
 
     // Restoring to zero must NOT clear the latch: that would make a corpse damageable.
-    ApplyDamage(ASC, 500.0f);
+    FMythicTestBody::Hurt(*ASC, 500.0f);
     UMythicAttributeSet_Life::SeedHealth(*ASC, 0.0f);
-    ApplyDamage(ASC, 10.0f);
-    TestEqual(TEXT("a target still at zero stays latched"),
-              Life->GetHealth(), 0.0f);
+    TestFalse(TEXT("a target still at zero stays latched"), FMythicTestBody::Hurt(*ASC, 10.0f));
 
     return true;
 }

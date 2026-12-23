@@ -10,7 +10,8 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "GAS/Executions/MythicDeathRecord.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -95,7 +96,7 @@ bool ExerciseNpcDeath(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
 bool ExerciseBodyImpact(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     auto &Living = *Fixture.Living;
     if (!Fixture.SpawnPlayer()) return false;
-    auto &Player = *Fixture.Player->GetMythicAbilitySystemComponent();
+    auto &Player = *Fixture.Player->GetCombatComponent();
     TGuardValue<float> NoDodge(GetMutableDefault<UMythicCombatSettings>()->MaxDodgeChance, 0.f);
     auto *Sword = NewObject<UItemDefinition>(Fixture.Controller);
     Sword->ItemType = ITEMIZATION_TYPE_EQUIPMENT_WEAPON_SWORD;
@@ -154,7 +155,7 @@ bool ExercisePlayerLife(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
         return false;
     }
     UMythicLifeComponent *VictimLife = UMythicLifeComponent::FindHealthComponent(VictimPawn);
-    UMythicAbilitySystemComponent *VictimASC = VictimPS->GetMythicAbilitySystemComponent();
+    UMythicCombatComponent *VictimASC = VictimPS->GetCombatComponent();
     if (!Test.TestTrue(TEXT("the victim has a life component and stats"), VictimLife && VictimASC)) {
         return false;
     }
@@ -179,13 +180,13 @@ bool ExercisePlayerLife(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
     VictimPawn->SetActorLocation(FVector(590.0f, 0.0f, 0.0f));
     Fixture.Step(Interval * 1.001);
     Test.TestTrue(TEXT("player movement sampling activates GAS.State.Moving on Clock"),
-             VictimASC->HasMatchingGameplayTag(GAS_STATE_MOVING));
+             UMythicTagComponent::Has(VictimASC, GAS_STATE_MOVING));
     Test.TestTrue(TEXT("player odometer accrues distance"), VictimLife->GetDistanceSinceStill() > 0.0f);
 
     // Heavy-hit Stagger on player.
     const float HeavyBlow = CombatSettings->BasePoise * CombatSettings->Poise.HeavyBand / CombatSettings->Poise.ForcePerPoint;
     Strike(HeavyBlow);
-    Test.TestTrue(TEXT("heavy hit staggers player"), VictimASC->HasMatchingGameplayTag(GAS_DEBUFF_STAGGER));
+    Test.TestTrue(TEXT("heavy hit staggers player"), UMythicTagComponent::Has(VictimASC, GAS_DEBUFF_STAGGER));
 
     // Down -> Clock-channeled revive -> bleed-out -> Death on player.
     Strike(MaxHealth * 5.0f);
@@ -207,7 +208,7 @@ bool ExercisePlayerLife(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
     Test.TestTrue(TEXT("player re-enters downed state"), VictimLife->IsDowned());
     Fixture.Step(CombatSettings->DownedBleedOutSeconds + 1.0);
     Test.TestTrue(TEXT("player dies after Clock bleed-out"), VictimLife->IsDead());
-    Test.TestTrue(TEXT("player ASC has GAS.State.Dead"), VictimASC->HasMatchingGameplayTag(GAS_STATE_DEAD));
+    Test.TestTrue(TEXT("player has GAS.State.Dead"), UMythicTagComponent::Has(VictimASC, GAS_STATE_DEAD));
     Test.TestEqual(TEXT("player bleed-out emits one DeathRecord"), PlayerDeaths, 1);
     Test.TestTrue(TEXT("the death record names the player and the guard who struck them down"),
         PlayerDeathRecord.VictimId == VictimPS->GetPersistentEntityId()

@@ -5,7 +5,7 @@
 #include "AttributeSet.h"
 #include "GameplayTagContainer.h"
 
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 class UAttackFragment;
 
 /**
@@ -55,12 +55,12 @@ MYTHIC_API bool ResolveWeaponTypeTags(
 
 /** Damage and cadence both describe the primary attack. A heavy swing belongs to the same weapon. */
 MYTHIC_API bool ResolveActiveWeaponTypeTags(
-    const UAbilitySystemComponent *AbilitySystem,
+    const UMythicCombatComponent *AbilitySystem,
     FGameplayTagContainer &OutWeaponTypeTags,
     float *OutCadence = nullptr);
 
 /** Builds the complete character-effective white-hit projection from one live ASC and its active weapon source. */
 MYTHIC_API bool BuildWeaponDamageProjection(
-    const UAbilitySystemComponent *AbilitySystem,
+    const UMythicCombatComponent *AbilitySystem,
     FMythicWeaponDamageProjection &OutProjection);
 }

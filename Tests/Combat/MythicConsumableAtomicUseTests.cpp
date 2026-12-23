@@ -8,6 +8,7 @@
 #include "GAS/Effects/MythicVitalEffect.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTagComponent.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"
@@ -90,7 +91,7 @@ bool FMythicConsumableAtomicUseTest::RunTest(const FString&) {
     auto* Avatar=World->SpawnActor<AMythicCharacter_Player>();
     if (!TestNotNull(TEXT("real possessed avatar"),Avatar)) return false;
     Owner->Possess(Avatar);
-    auto* ASC=Player->GetMythicAbilitySystemComponent(); auto* Life=UMythicLifeComponent::FindHealthComponent(Avatar);
+    auto* ASC=Player->GetCombatComponent(); auto* Life=UMythicLifeComponent::FindHealthComponent(Avatar);
     if (!TestTrue(TEXT("production possession initialized exact avatar life"),Life && Life->IsInitialized() && ASC->GetAvatarActor()==Avatar)) return false;
     auto* Inventory=Owner->GetInventoryView()[0]; MakeConsumableTestSlots(Inventory,true);
     auto* OtherOwner=World->SpawnActor<AMythicPlayerController>();
@@ -107,17 +108,21 @@ bool FMythicConsumableAtomicUseTest::RunTest(const FString&) {
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(),100);
     UMythicAttributeSet_Life::SeedHealth(*ASC, 50);
     const auto OriginalGuid=Item->GetItemInstanceGuid();
-    const auto QueryCount=ASC->GameplayEffectApplicationQueries.Num();
-    ASC->GameplayEffectApplicationQueries.Add(FGameplayEffectApplicationQuery::CreateLambda([](const FActiveGameplayEffectsContainer&,const FGameplayEffectSpec&){return false;}));
+    const auto Endless=LoadClass<UGameplayEffect>(nullptr,TEXT("/Game/Mythic/GAS/Effects/Runes/GE_Rune_WolfsStride.GE_Rune_WolfsStride_C"));
+    if (!TestNotNull(TEXT("an effect no item can give loads"),Endless)) return false;
+    auto &Heal=const_cast<UConsumableEffectFragment *>(UItemDefinition::GetFragment<UConsumableEffectFragment>(Definition))->ConsumableEffectConfig.Effects[0];
     int32 Consumed=-1;
-    auto Result=Inventory->TryUseItemInSlot(LocateUse(Inventory,0,EMythicItemUsePurpose::Healing),Consumed);
-    ASC->GameplayEffectApplicationQueries.SetNum(QueryCount);
-    TestEqual(TEXT("all-rejected GE returns no accepted transaction"),Result,EMythicInventoryActionResult::CommitFailed);
-    TestEqual(TEXT("all-rejected GE consumes zero"),Consumed,0);
-    TestTrue(TEXT("all-rejected exact pointer remains slotted"),Inventory->GetItem(0)==Item);
-    TestEqual(TEXT("all-rejected exact quantity remains"),Item->GetStacks(),2);
-    TestEqual(TEXT("all-rejected physical identity remains"),Item->GetItemInstanceGuid(),OriginalGuid);
-    TestEqual(TEXT("all-rejected health remains"),Life->GetHealth(),50.f);
+    EMythicInventoryActionResult Result;
+    {
+        TGuardValue<TSubclassOf<UGameplayEffect>> Unusable(Heal.GameplayEffectClass,Endless);
+        Result=Inventory->TryUseItemInSlot(LocateUse(Inventory,0,EMythicItemUsePurpose::Healing),Consumed);
+    }
+    TestEqual(TEXT("a refused effect returns no accepted transaction"),Result,EMythicInventoryActionResult::CommitFailed);
+    TestEqual(TEXT("a refused effect consumes zero"),Consumed,0);
+    TestTrue(TEXT("after a refusal the exact pointer remains slotted"),Inventory->GetItem(0)==Item);
+    TestEqual(TEXT("after a refusal the exact quantity remains"),Item->GetStacks(),2);
+    TestEqual(TEXT("after a refusal the physical identity remains"),Item->GetItemInstanceGuid(),OriginalGuid);
+    TestEqual(TEXT("after a refusal the health remains"),Life->GetHealth(),50.f);
 
     int32 HealCallbacks=0;
     const auto Delegate=UMythicEventComponent::On(*ASC, GAS_EVENT_HEAL_RECEIVED).AddLambda([&](const FGameplayEventData*) {
@@ -199,11 +204,11 @@ bool FMythicConsumableAtomicUseTest::RunTest(const FString&) {
     UMythicAttributeSet_Life::SeedHealth(*ASC, 50);
     int32 MultiCallbacks=0;
     const auto LossDelegate=UMythicEventComponent::On(*ASC, GAS_EVENT_HEAL_RECEIVED).AddLambda([&](const FGameplayEventData*) {
-        ++MultiCallbacks; ASC->InitAbilityActorInfo(Player,Player);
+        ++MultiCallbacks; ASC->SetAvatar(Player);
     });
     Result=Inventory->TryUseItemInSlot(LocateUse(Inventory,2,EMythicItemUsePurpose::Healing),Consumed);
     UMythicEventComponent::On(*ASC, GAS_EVENT_HEAL_RECEIVED).Remove(LossDelegate);
-    ASC->InitAbilityActorInfo(Player,Avatar);
+    ASC->SetAvatar(Avatar);
     TestEqual(TEXT("earlier accepted effect still settles after avatar loss"),Result,EMythicInventoryActionResult::Succeeded);
     TestEqual(TEXT("earlier accepted effect charges one unit"),Consumed,1);
     TestEqual(TEXT("second effect does not execute against changed avatar"),MultiCallbacks,1);
@@ -230,7 +235,7 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     auto* Avatar=World->SpawnActor<AMythicCharacter_Player>();
     if (!TestNotNull(TEXT("real possessed avatar"),Avatar)) return false;
     Owner->Possess(Avatar);
-    auto* ASC=Player->GetMythicAbilitySystemComponent();
+    auto* ASC=Player->GetCombatComponent();
     auto* Life=UMythicLifeComponent::FindHealthComponent(Avatar);
     if (!TestTrue(TEXT("actual actor-info/life initialized"),Life && Life->IsInitialized() && ASC->GetAvatarActor()==Avatar)) return false;
     const auto Inventories=Owner->GetInventoryView();
@@ -356,7 +361,7 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     const float Weak = ASC->GetNumericAttribute(PowerStat);
     int32 Drunk = 0;
     TestTrue(TEXT("drinking it is held on Mass"), Inventory->TryUseItemInSlot(LocateUse(Inventory, 2, EMythicItemUsePurpose::Utility), Drunk)
-        == EMythicInventoryActionResult::Succeeded && Drunk == 1 && CountHeldEffects(*ASC, Buff) == 1 && !CountEngineEffects(*ASC, Buff));
+        == EMythicInventoryActionResult::Succeeded && Drunk == 1 && CountHeldEffects(*ASC, Buff) == 1);
     TestEqual(TEXT("the item supplies the amount"), ASC->GetNumericAttribute(PowerStat), Weak + Gain);
     Clock->Restore(Start + Lasts + 1.);
     World->Tick(LEVELTICK_All, 0.f);
@@ -378,25 +383,17 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     auto Hungry = Survival->GetLevels();
     Hungry.Nourishment = 0.f;
     if (!Life->CommitNeeds(Hungry)) return false;
-    int32 FoodWrites = 0;
-    const auto FoodInput = UMythicAttributeSet_Survival::GetNourishmentChangeAttribute();
-    const auto FoodListener = ASC->GetGameplayAttributeValueChangeDelegate(FoodInput).AddLambda(
-        [&](const FOnAttributeChangeData &) { ++FoodWrites; });
     int32 Consumed=-1;
     TestEqual(TEXT("tagless shipped Apple really executes canonical use"),Inventory->TryUseItemInSlot(LocateUse(Inventory,0,EMythicItemUsePurpose::Healing),Consumed),EMythicInventoryActionResult::Succeeded);
-    ASC->GetGameplayAttributeValueChangeDelegate(FoodInput).Remove(FoodListener);
-    TestEqual(TEXT("The shipped meal never writes the GAS input"), FoodWrites, 0);
     TestEqual(TEXT("Apple accepts exactly one unit"),Consumed,1);
     TestNull(TEXT("final Apple unit clears its exact slot"),Inventory->GetItem(0));
     TestEqual(TEXT("the last meal leaves the heal count at zero"), EntryCount(true, AppleDefinition), 0);
     TestEqual(TEXT("the last meal leaves the utility count at zero"), EntryCount(false, AppleDefinition), 0);
     TestTrue(TEXT("Apple's canonical instant heal reaches real life"),Life->GetHealth()>50.f);
-    TestTrue(TEXT("The meal grants healing"), ASC->HasMatchingGameplayTag(GAS_BUFF_HEALING));
-    TestFalse(TEXT("Eating does not block travel"), ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
-    TestEqual(TEXT("No GAS timer owns recovery"), ASC->GetGameplayEffectCount(Repeat->GameplayEffectClass, nullptr, false), 0);
+    TestTrue(TEXT("The meal grants healing"), UMythicTagComponent::Has(ASC, GAS_BUFF_HEALING));
+    TestFalse(TEXT("Eating does not block travel"), UMythicTagComponent::Has(ASC, GAS_STATE_INCOMBAT));
     TestEqual(TEXT("the same apple supplies the displayed meal once"), Survival->GetNourishment(),
               FMath::Min(Meal, Survival->GetMaxNourishment()), UE_KINDA_SMALL_NUMBER);
-    TestEqual(TEXT("no second food balance survives the meal"), Survival->GetNourishmentChange(), 0.f);
     UMythicAttributeSet_Life::SeedHealth(*ASC, 100);
     if (!PutUseItem(Inventory, AppleDefinition, 0, 1)) return false;
     auto Full = Hungry;
@@ -408,17 +405,7 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     TestEqual(TEXT("full health and full food leave the meal alone"), Eat(), EMythicInventoryActionResult::NotUsable);
     TestEqual(TEXT("the unnecessary meal costs nothing"), Consumed, 0);
     if (!Life->CommitNeeds(Hungry)) return false;
-    int32 RecoveryQueries = 0;
-    ASC->GameplayEffectApplicationQueries.Add(FGameplayEffectApplicationQuery::CreateLambda(
-        [&](const FActiveGameplayEffectsContainer &, const FGameplayEffectSpec &Spec) {
-            if (Spec.Def == Recovery) ++RecoveryQueries;
-            return true;
-        }));
     TestEqual(TEXT("the heal key can feed a healthy player"), Eat(), EMythicInventoryActionResult::Succeeded);
-    ASC->GameplayEffectApplicationQueries.Pop();
-    TestEqual(TEXT("A new immunity check sees the second application exactly once"), RecoveryQueries, 1);
-    TestEqual(TEXT("The query cannot split the two meals across systems"),
-        ASC->GetGameplayEffectCount(Repeat->GameplayEffectClass, nullptr, false), 0);
     TestEqual(TEXT("eating at full health consumes one unit"), Consumed, 1);
     TestEqual(TEXT("the healthy player receives the same meal"), Survival->GetNourishment(),
               FMath::Min(Meal, Survival->GetMaxNourishment()), UE_KINDA_SMALL_NUMBER);
@@ -429,18 +416,6 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     const auto Drink = [&] {
         return Inventory->TryUseItemInSlot(LocateUse(Inventory, 1, EMythicItemUsePurpose::Healing), Consumed);
     };
-    ASC->GameplayEffectApplicationQueries.Add(FGameplayEffectApplicationQuery::CreateLambda(
-        [](const FActiveGameplayEffectsContainer &, const FGameplayEffectSpec &) { return false; }));
-    const auto Blocked = Drink();
-    ASC->GameplayEffectApplicationQueries.Pop();
-    TestEqual(TEXT("Immunity rejects the instant effect"), Blocked, EMythicInventoryActionResult::CommitFailed);
-    TestEqual(TEXT("Immunity preserves both doses"), Potion->GetStacks(), 2);
-    TestEqual(TEXT("Immunity preserves health"), Life->GetHealth(), 50.f);
-
-    int32 HealingWrites = 0;
-    const auto HealInput = UMythicAttributeSet_Life::GetHealingAttribute();
-    const auto Monitor = ASC->GetGameplayAttributeValueChangeDelegate(HealInput).AddLambda(
-        [&](const FOnAttributeChangeData &) { ++HealingWrites; });
     FMythicAbilityHealResult Receipt;
     int32 Received = 0;
     const auto Capture = UMythicEventComponent::On(*ASC, GAS_EVENT_HEAL_RECEIVED).AddLambda(
@@ -452,10 +427,8 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
             }
         });
     const auto Accepted = Drink();
-    ASC->GetGameplayAttributeValueChangeDelegate(HealInput).Remove(Monitor);
     UMythicEventComponent::On(*ASC, GAS_EVENT_HEAL_RECEIVED).Remove(Capture);
     TestEqual(TEXT("Shipped draught succeeds"), Accepted, EMythicInventoryActionResult::Succeeded);
-    TestEqual(TEXT("The instant heal never writes the GAS input"), HealingWrites, 0);
     TestEqual(TEXT("One notification reaches the player"), Received, 1);
     const auto Draught = PotionEffect->GetPrimaryEffectDisplayData();
     if (!TestEqual(TEXT("The draught has one amount"), Draught.Modifiers.Num(), 1)) return false;
@@ -486,12 +459,9 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     TestEqual(TEXT("the original stack survives unchanged"), Potion->GetStacks(), 1);
     TestEqual(TEXT("only the original remains on the wheel"), EntryCount(true, PotionDefinition), 1);
 
-    const auto Skill = ASC->MakeOutgoingSpec(PotionConfig->Effects[0].GameplayEffectClass, 1.f, ASC->MakeEffectContext());
-    if (!TestTrue(TEXT("The same heal can be authored on a skill"), Skill.IsValid())) return false;
-    Skill.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Shown);
     const float AfterBatch = Life->GetHealth();
-    TestTrue(TEXT("The skill resolves without applying a GAS effect"),
-        FMythicVitalEffect::TryApplySkill(*ASC, *Skill.Data).Get(false));
+    TestTrue(TEXT("A skill can give the same heal"), FMythicVitalEffect::Give(*ASC,
+        *PotionConfig->Effects[0].GameplayEffectClass.GetDefaultObject(), 1.f, Shown, ASC->MakeEffectContext(), {}));
     TestEqual(TEXT("The same offer produces the same gain"), Life->GetHealth() - AfterBatch, Shown, UE_KINDA_SMALL_NUMBER);
 
     int32 Pulses = 0;
@@ -516,27 +486,23 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     const int32 ExpectedPulses = FMath::FloorToInt(Duration / Period);
     TestEqual(TEXT("The last payment is due at expiry"), Pulses, ExpectedPulses);
     TestEqual(TEXT("Two meals share each payment"), Restored, ExpectedPulses * Pulse * 2.f);
-    TestFalse(TEXT("Recovery expires with its last payment"), ASC->HasMatchingGameplayTag(GAS_BUFF_HEALING));
-    TestTrue(TEXT("The hit still prevents travel"), ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
+    TestFalse(TEXT("Recovery expires with its last payment"), UMythicTagComponent::Has(ASC, GAS_BUFF_HEALING));
+    TestTrue(TEXT("The hit still prevents travel"), UMythicTagComponent::Has(ASC, GAS_STATE_INCOMBAT));
     Advance(CombatEnd);
-    TestFalse(TEXT("Only the hit deadline clears combat"), ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
+    TestFalse(TEXT("Only the hit deadline clears combat"), UMythicTagComponent::Has(ASC, GAS_STATE_INCOMBAT));
     TestEqual(TEXT("No orphaned payment follows expiry"), Pulses, ExpectedPulses);
 
     if (!Life->CommitNeeds(Hungry) || !PutUseItem(Inventory, AppleDefinition, 0, 1)) return false;
     TestEqual(TEXT("A fresh recovery can start"), Eat(), EMythicInventoryActionResult::Succeeded);
     const int32 AtDetach = Pulses;
-    const auto Other = ASC->MakeOutgoingSpec(Repeat->GameplayEffectClass, Repeat->EffectLevel, ASC->MakeEffectContext());
-    if (!Other.IsValid()) return false;
-    Other.Data->SetSetByCallerMagnitude(Recovery->DurationMagnitude.GetSetByCallerFloat().DataTag, float(Duration));
-    Other.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Pulse);
-    const auto Independent = ASC->ApplyGameplayEffectSpecToSelf(*Other.Data);
-    if (!TestTrue(TEXT("Engine and Mass recovery can share the same tag"),
-        Independent.IsValid() && ASC->GetTagCount(GAS_BUFF_HEALING) == 2)) return false;
+    const FGameplayTagContainer Healing(GAS_BUFF_HEALING);
+    UMythicTagComponent::Add(*ASC, Healing);
+    if (!TestEqual(TEXT("Something else can grant the same state"), UMythicTagComponent::Count(*ASC, GAS_BUFF_HEALING), 2)) return false;
     Life->UninitializeFromAbilitySystem();
     TestTrue(TEXT("Detaching leaves the independent grant intact"),
-        ASC->GetTagCount(GAS_BUFF_HEALING) == 1 && ASC->GetActiveGameplayEffect(Independent));
-    TestTrue(TEXT("Releasing that grant removes the last tag"),
-        ASC->RemoveActiveGameplayEffect(Independent) && !ASC->HasMatchingGameplayTag(GAS_BUFF_HEALING));
+        UMythicTagComponent::Count(*ASC, GAS_BUFF_HEALING) == 1);
+    UMythicTagComponent::Remove(*ASC, Healing);
+    TestFalse(TEXT("Releasing that grant removes the last tag"), UMythicTagComponent::Has(ASC, GAS_BUFF_HEALING));
     Advance(CombatEnd + Duration);
     TestEqual(TEXT("Detaching cancels every remaining payment"), Pulses, AtDetach);
     return true;

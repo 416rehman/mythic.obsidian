@@ -7,7 +7,7 @@
 
 class UConversionRecipe;
 class UMythicItemInstance;
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 
 UCLASS()
 class MYTHIC_API UConversionSubsystem : public UGameInstanceSubsystem {
@@ -44,11 +44,11 @@ public:
     // All recipes whose station gate is satisfied by StationTags (instigator gating is presentation; locked
     // recipes are still returned so the UI can show them greyed-out). InstigatorASC reserved for future use.
     UFUNCTION(BlueprintCallable, Category="Conversion")
-    void GetRecipesForStation(const FGameplayTagContainer &StationTags, const UAbilitySystemComponent *InstigatorASC,
+    void GetRecipesForStation(const FGameplayTagContainer &StationTags, const UMythicCombatComponent *InstigatorASC,
                               TArray<UConversionRecipe *> &OutRecipes) const;
 
     UConversionRecipe *FindMatchingRecipe(const FGameplayTagContainer &StationTags, const TArray<UMythicItemInstance *> &Inputs,
-                                          const UAbilitySystemComponent *InstigatorASC,
+                                          const UMythicCombatComponent *InstigatorASC,
                                           const TArray<UConversionRecipe *> *RestrictTo) const;
 
     const TArray<TObjectPtr<UConversionRecipe>> &GetAllRecipes() const { return CachedRecipes; }

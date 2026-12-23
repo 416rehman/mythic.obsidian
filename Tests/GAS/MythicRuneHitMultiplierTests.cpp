@@ -5,7 +5,6 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#include "GameplayEffect.h"
 #include "GameplayTagsManager.h"
 #include "Misc/ScopeExit.h"
 #include "Serialization/BitReader.h"
@@ -14,24 +13,23 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/Executions/MythicDamageApplication.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicCombatSettings.h"
 #include "GAS/MythicEventComponent.h"
+#include "Tests/Combat/MythicMassHit.h"
+#include "Tests/Combat/MythicTestBody.h"
 
 namespace {
 
 struct FMythicHitFixture {
     UGameInstance *GameInstance = nullptr;
-    UMythicAbilitySystemComponent *SourceASC = nullptr;
-    UMythicAbilitySystemComponent *TargetASC = nullptr;
-    UGameplayEffect *Damage = nullptr;
+    UMythicCombatComponent *SourceASC = nullptr;
+    UMythicCombatComponent *TargetASC = nullptr;
 };
 
-// Two bare actors and the real damage execution, so nothing sits between the context and the number the target
-// reports. Dodge and shield are pinned to zero: either would swallow a hit and make the ratio meaningless.
+// Dodge and shield stay at zero: either would swallow a hit and skew the ratio.
 bool BuildHitFixture(FAutomationTestBase &Test, FMythicHitFixture &Out) {
     if (!Test.TestNotNull(TEXT("engine is available"), GEngine)) {
         return false;
@@ -44,34 +42,21 @@ bool BuildHitFixture(FAutomationTestBase &Test, FMythicHitFixture &Out) {
     }
 
     AActor *Source = World->SpawnActor<AActor>();
-    Out.SourceASC = NewObject<UMythicAbilitySystemComponent>(Source);
-    Out.SourceASC->RegisterComponent();
-    Out.SourceASC->InitAbilityActorInfo(Source, Source);
-    Out.SourceASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Source));
+    Out.SourceASC = FMythicTestBody::Give<UMythicAttributeSet_Offense>(*Source);
     Out.SourceASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetPowerAttribute(), 1.0f);
     Out.SourceASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 10.0f);
 
     AActor *Target = World->SpawnActor<AActor>();
-    Out.TargetASC = NewObject<UMythicAbilitySystemComponent>(Target);
-    Out.TargetASC->RegisterComponent();
-    Out.TargetASC->InitAbilityActorInfo(Target, Target);
-    Out.TargetASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(Target));
-    Out.TargetASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Target));
+    Out.TargetASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Target);
     Out.TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 1000.0f);
     UMythicAttributeSet_Life::SeedHealth(*Out.TargetASC, 1000.0f);
     Out.TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 0.0f);
     UMythicAttributeSet_Defense::SeedShield(*Out.TargetASC, 0.0f);
     Out.TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(), 0.0f);
-
-    Out.Damage = NewObject<UGameplayEffect>(GetTransientPackage(), FName(TEXT("Test_RuneHitMultiplier")));
-    Out.Damage->DurationPolicy = EGameplayEffectDurationType::Instant;
-    FGameplayEffectExecutionDefinition ExecDef;
-    ExecDef.CalculationClass = UMythicDamageApplication::StaticClass();
-    Out.Damage->Executions.Add(ExecDef);
     return true;
 }
 
-// Lands one hit through the execution and returns the damage the target reported on Dmg.Received.
+// Lands one hit and returns the damage the target reported on Dmg.Received.
 float DealHit(FMythicHitFixture &Fixture, const FGameplayEffectContextHandle &Context) {
     float Received = 0.0f;
     const FDelegateHandle Handle =
@@ -79,7 +64,7 @@ float DealHit(FMythicHitFixture &Fixture, const FGameplayEffectContextHandle &Co
             [&Received](const FGameplayEventData *Payload) {
                 Received = Payload ? Payload->EventMagnitude : 0.0f;
             });
-    Fixture.SourceASC->ApplyGameplayEffectToTarget(Fixture.Damage, Fixture.TargetASC, 1.0f, Context);
+    MythicMassHit::ActorHitsActor(*Fixture.SourceASC, *Fixture.TargetASC->GetAvatarActor(), Context);
     UMythicEventComponent::On(*Fixture.TargetASC, GAS_EVENT_DMG_RECEIVED).Remove(Handle);
     return Received;
 }
@@ -125,7 +110,7 @@ bool FMythicRuneHitMultiplierExecutionTest::RunTest(const FString &Parameters) {
 
     FGameplayEffectContextHandle Plain = Fixture.SourceASC->MakeEffectContext();
     FGameplayEffectContextHandle Empowered = Fixture.SourceASC->MakeEffectContext();
-    if (!TestNotNull(TEXT("the effect context is a Mythic context - the execution aborts on anything else"),
+    if (!TestNotNull(TEXT("the hit carries a Mythic context"),
                      FMythicGameplayEffectContext::ExtractEffectContext(Plain))) {
         return false;
     }
@@ -133,7 +118,10 @@ bool FMythicRuneHitMultiplierExecutionTest::RunTest(const FString &Parameters) {
               UMythicGameplayEffectContextLibrary::GetBonusDamageMultiplier(Plain), 1.0f);
 
     // Through the Blueprint wrappers, handle by value: it shares the context, so the write has to land on the
-    // object the execution reads.
+    // object the strike reads.
+    for (const auto &Handle : {Plain, Empowered}) {
+        FMythicGameplayEffectContext::ExtractEffectContext(Handle)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
+    }
     UMythicGameplayEffectContextLibrary::SetBonusDamageMultiplier(Empowered, 6.0f);
     UMythicGameplayEffectContextLibrary::AddHitTag(Empowered, GAS_HIT_RUNE_FIRSTSTRIKE);
     TestEqual(TEXT("the by-value handle wrote through to the shared context"),
@@ -222,7 +210,7 @@ bool FMythicRuneHitContextDuplicateTest::RunTest(const FString &Parameters) {
     Original->AddHitTag(GAS_HIT_RUNE_FIRSTSTRIKE);
     const FGameplayEffectContextHandle Handle(Original);
 
-    // ApplyDamageContainerSpec duplicates the swing's context once per target. A rune that wrote into the shared
+    // An area action duplicates the swing's context once per target. A rune that wrote into the shared
     // context on Dmg.Pre has to reach every copy.
     const FGameplayEffectContextHandle CopyHandle = Handle.Duplicate();
     FMythicGameplayEffectContext *Copy = FMythicGameplayEffectContext::ExtractEffectContext(CopyHandle);

@@ -245,7 +245,7 @@ bool FMythicStatusRollableTest::RunTest(const FString &Parameters) {
         }
         const FString TagPath = Definition->StatusType.ToString();
         // A rune buff is granted by its rune, never rolled onto a weapon.
-        if (TagPath.StartsWith(TEXT("Status.Rune"))
+        if (Definition->IsHeldByRune()
             || Definition->PresentationCategory == EMythicStatusPresentationCategory::Buff) {
             ++RuneBuffsExempt;
             continue;

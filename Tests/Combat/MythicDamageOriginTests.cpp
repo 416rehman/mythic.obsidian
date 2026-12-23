@@ -7,13 +7,13 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GameplayEffect.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Effects/MythicVitalEffect.h"
 #include "GAS/Executions/MythicDamageApplication.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "MassEntityManager.h"
@@ -25,6 +25,8 @@
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
 #include "Tests/Combat/MythicMassHit.h"
 #include "Tests/Combat/MythicNpcTestWorld.h"
+#include "Tests/Combat/MythicTestBody.h"
+#include "Tests/GAS/MythicGA_RuneTestTypes.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -197,14 +199,9 @@ bool FMythicActionCategoryAndWitnessTest::RunTest(const FString &) {
     Patient->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 100.f);
     UMythicAttributeSet_Life::SeedHealth(*Patient, 50.f);
 
-    UGameplayEffect *Heal = NewObject<UGameplayEffect>();
-    Heal->DurationPolicy = EGameplayEffectDurationType::Instant;
-    auto &Mod = Heal->Modifiers.AddDefaulted_GetRef();
-    Mod.Attribute = UMythicAttributeSet_Life::GetHealingAttribute();
-    Mod.ModifierOp = EGameplayModOp::Additive;
-    Mod.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(25.f));
-
-    Healer->ApplyGameplayEffectToTarget(Heal, Patient, 1.f, Healer->MakeEffectContext());
+    FMythicTestBody::Join(*Patient);
+    if (!TestTrue(TEXT("one player heals another"), FMythicVitalEffect::Give(*Patient, *GetDefault<UMythicRuneTestHealMetaEffect>(),
+            1.f, 25.f, Healer->MakeEffectContext(), {}))) return false;
     const bool bQueuedHeal = Actions->GetPendingEvents().ContainsByPredicate([](const FMythicPendingActionEvent &Pending) {
         return Pending.WorldEvent.EventTag == TAG_LIVINGWORLD_ACTION_MERCY_TEND
             && Pending.WorldEvent.ActionCategory == EMythicActionCategory::Magic_Healing;

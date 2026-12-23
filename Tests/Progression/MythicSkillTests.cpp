@@ -7,7 +7,8 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/MythicAchievementComponent.h"
@@ -26,7 +27,7 @@ struct FMythicSkillFixture {
     UGameInstance *GameInstance = nullptr;
     AMythicPlayerState *PlayerState = nullptr;
     UMythicSkillComponent *Skills = nullptr;
-    UMythicAbilitySystemComponent *ASC = nullptr;
+    UMythicCombatComponent *ASC = nullptr;
 };
 
 bool BuildSkillFixture(FAutomationTestBase &Test, FMythicSkillFixture &Out) {
@@ -50,7 +51,7 @@ bool BuildSkillFixture(FAutomationTestBase &Test, FMythicSkillFixture &Out) {
     if (!Test.TestNotNull(TEXT("the player state owns a skill component"), Out.Skills)) {
         return false;
     }
-    Out.ASC = Out.PlayerState->GetMythicAbilitySystemComponent();
+    Out.ASC = Out.PlayerState->GetCombatComponent();
     if (!Test.TestNotNull(TEXT("the player state owns an ability system"), Out.ASC)) {
         return false;
     }
@@ -60,7 +61,7 @@ bool BuildSkillFixture(FAutomationTestBase &Test, FMythicSkillFixture &Out) {
     if (!Out.ASC->IsRegistered()) {
         Out.ASC->RegisterComponent();
     }
-    Out.ASC->InitAbilityActorInfo(Out.PlayerState, Out.PlayerState);
+    Out.ASC->SetAvatar(Out.PlayerState);
     InitializeAbilityTestPlayer(Out.PlayerState);
     return Test.TestTrue(TEXT("the ability system answers as authority"), Out.ASC->IsOwnerActorAuthoritative());
 }
@@ -271,7 +272,7 @@ bool FMythicSkillDeedGatingTest::RunTest(const FString &Parameters) {
     UMythicSkillComponent *Skills = Fixture.Skills;
 
     // Temporary GAS tags cannot establish durable ownership.
-    Fixture.ASC->AddLooseGameplayTag(EarnedDeed);
+    UMythicTagComponent::Add(*Fixture.ASC, FGameplayTagContainer(EarnedDeed));
 
     UMythicSkillDefinition *Deeded = MakeSkillDef(Skills,EarnedDeed);
     UMythicSkillDefinition *Locked = MakeSkillDef(Skills,UnearnedDeed);
@@ -339,7 +340,7 @@ bool FMythicSkillAchievementDeedTest::RunTest(const FString &Parameters) {
     // The achievement ledger is the only place this deed is written. If the skill gate cannot read that ledger it has
     // nowhere else to find the tag, so every Achievement.* skill stays locked forever — DA_Unlock_SkillSlot2's own
     // gate is Achievement.BossHunter, so this is the live case, not a hypothetical one.
-    TestFalse(TEXT("the ability system does not hold the deed"), Fixture.ASC->HasMatchingGameplayTag(EarnedDeed));
+    TestFalse(TEXT("the player's tags do not hold the deed"), UMythicTagComponent::Has(Fixture.ASC, EarnedDeed));
     if (const UMythicUnlockComponent *Unlocks = Fixture.PlayerState->GetUnlockComponent()) {
         TestFalse(TEXT("nor does the unlock ledger"), Unlocks->HasUnlockTag(EarnedDeed));
     }
@@ -393,7 +394,6 @@ bool FMythicSkillPayloadRequiredTest::RunTest(const FString &Parameters) {
     Skills->ServerEquipSkill(0, Carrying);
     TestTrue(TEXT("and it equips"), Skills->GetSkillInSlot(0) == Carrying);
     TestEqual(TEXT("equipping creates one runtime"), CountEquippedWindows(Skills), Before + 1);
-    TestTrue(TEXT("the player needs no GAS grant for the skill"), Fixture.ASC->GetActivatableAbilities().IsEmpty());
 
     return true;
 }

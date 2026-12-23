@@ -8,18 +8,18 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
-#include "GameplayEffect.h"
 #include "Misc/ScopeExit.h"
-#include "ScalableFloat.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicCombatSettings.h"
 #include "GAS/MythicEventComponent.h"
+#include "GAS/MythicTagComponent.h"
+#include "Tests/Combat/MythicTestBody.h"
 
 namespace {
 
@@ -28,8 +28,8 @@ struct FMythicLifeHookFixture {
     UGameInstance *GameInstance = nullptr;
     UWorld *World = nullptr;
     ACharacter *Pawn = nullptr;
-    UMythicAbilitySystemComponent *ASC = nullptr;
-    UMythicAttributeSet_Life *LifeSet = nullptr;
+    UMythicCombatComponent *ASC = nullptr;
+    const UMythicAttributeSet_Life *LifeSet = nullptr;
     UMythicLifeComponent *Life = nullptr;
 };
 
@@ -64,12 +64,8 @@ bool BuildLifeHookFixture(FAutomationTestBase &Test, FMythicLifeHookFixture &Out
         }
     }
 
-    Out.ASC = NewObject<UMythicAbilitySystemComponent>(Out.Pawn);
-    Out.ASC->RegisterComponent();
-    Out.ASC->InitAbilityActorInfo(Out.Pawn, Out.Pawn);
-    Out.LifeSet = NewObject<UMythicAttributeSet_Life>(Out.Pawn);
-    Out.ASC->AddAttributeSetSubobject(Out.LifeSet);
-    Out.ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Out.Pawn));
+    Out.ASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Out.Pawn);
+    Out.LifeSet = Out.ASC->GetSet<UMythicAttributeSet_Life>();
     if (!Test.TestTrue(TEXT("the ability system answers as authority"), Out.ASC->IsOwnerActorAuthoritative())) {
         return false;
     }
@@ -81,28 +77,6 @@ bool BuildLifeHookFixture(FAutomationTestBase &Test, FMythicLifeHookFixture &Out
         return false;
     }
     return Test.TestEqual(TEXT("the character starts at full health"), Out.Life->GetHealth(), Out.Life->GetMaxHealth());
-}
-
-void ApplyInstantModifier(UAbilitySystemComponent *ASC, const FGameplayAttribute &Attribute, const float Amount) {
-    UGameplayEffect *Effect = NewObject<UGameplayEffect>(GetTransientPackage());
-    Effect->DurationPolicy = EGameplayEffectDurationType::Instant;
-
-    FGameplayModifierInfo Mod;
-    Mod.Attribute = Attribute;
-    Mod.ModifierOp = EGameplayModOp::Additive;
-    Mod.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(Amount));
-    Effect->Modifiers.Add(Mod);
-
-    ASC->ApplyGameplayEffectToSelf(Effect, 1.0f, ASC->MakeEffectContext());
-}
-
-void ApplyLifeHookTestDamage(UAbilitySystemComponent *ASC, const float Amount) {
-    ApplyInstantModifier(ASC, UMythicAttributeSet_Life::GetDamageAttribute(), Amount);
-}
-
-// Fall damage and hazards write Health itself, skipping the Damage meta attribute.
-void ApplyDirectHealthLoss(UAbilitySystemComponent *ASC, const float Amount) {
-    ApplyInstantModifier(ASC, UMythicAttributeSet_Life::GetHealthChangeAttribute(), -Amount);
 }
 
 // Life movement sampling runs on Clock deadlines processed during UWorld pre-actor tick.
@@ -134,7 +108,7 @@ bool FMythicRuneDeathPreClaimSurvivesTest::RunTest(const FString &Parameters) {
     if (!bReady) {
         return false;
     }
-    UMythicAbilitySystemComponent *ASC = Fixture.ASC;
+    UMythicCombatComponent *ASC = Fixture.ASC;
     UMythicLifeComponent *Life = Fixture.Life;
 
     int32 Deaths = 0;
@@ -148,44 +122,34 @@ bool FMythicRuneDeathPreClaimSurvivesTest::RunTest(const FString &Parameters) {
     const FDelegateHandle Claim = UMythicEventComponent::On(*ASC, GAS_EVENT_DEATH_PRE).AddLambda(
         [ASC, Life, &PreCalls](const FGameplayEventData *) {
             ++PreCalls;
-            ASC->AddLooseGameplayTag(GAS_PIPELINE_DEATH_HANDLED);
+            UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_PIPELINE_DEATH_HANDLED));
             Life->ServerSetHealthFraction(0.5f);
         });
 
     const float MaxHealth = Life->GetMaxHealth();
-    ApplyLifeHookTestDamage(ASC, MaxHealth * 5.0f);
+    FMythicTestBody::Hurt(*ASC, MaxHealth * 5.0f);
     TestEqual(TEXT("Death.Pre fired once for the lethal damage hit"), PreCalls, 1);
-    TestEqual(TEXT("the claim restored health on the Damage path"), Life->GetHealth(), MaxHealth * 0.5f);
-    TestFalse(TEXT("GAS.State.Dead stays unset on the Damage path"), ASC->HasMatchingGameplayTag(GAS_STATE_DEAD));
-    TestFalse(TEXT("the death latch stays clear on the Damage path"), Fixture.LifeSet->IsDead());
-    TestEqual(TEXT("OnDeath did not broadcast on the Damage path"), Deaths, 0);
-    TestEqual(TEXT("Death.Post did not fire on the Damage path"), PostCalls, 0);
-    TestFalse(TEXT("the pipeline cleared the Handled tag after the Damage path"),
-              ASC->HasMatchingGameplayTag(GAS_PIPELINE_DEATH_HANDLED));
+    TestEqual(TEXT("the claim restored health"), Life->GetHealth(), MaxHealth * 0.5f);
+    TestFalse(TEXT("GAS.State.Dead stays unset"), UMythicTagComponent::Has(ASC, GAS_STATE_DEAD));
+    TestFalse(TEXT("the death latch stays clear"), Fixture.LifeSet->IsDead());
+    TestEqual(TEXT("OnDeath did not broadcast"), Deaths, 0);
+    TestEqual(TEXT("Death.Post did not fire"), PostCalls, 0);
+    TestFalse(TEXT("the pipeline cleared the Handled tag"),
+              UMythicTagComponent::Has(ASC, GAS_PIPELINE_DEATH_HANDLED));
 
     // A later ordinary hit must still land, or the claim left the latch set and made the pawn invulnerable.
-    ApplyLifeHookTestDamage(ASC, 20.0f);
+    FMythicTestBody::Hurt(*ASC, 20.0f);
     TestEqual(TEXT("an ordinary hit after the claim still takes health"), Life->GetHealth(), MaxHealth * 0.5f - 20.0f);
-
-    ApplyDirectHealthLoss(ASC, MaxHealth * 5.0f);
-    TestEqual(TEXT("Death.Pre fired for the direct Health loss too"), PreCalls, 2);
-    TestEqual(TEXT("the claim restored health on the direct Health path"), Life->GetHealth(), MaxHealth * 0.5f);
-    TestFalse(TEXT("GAS.State.Dead stays unset on the direct Health path"), ASC->HasMatchingGameplayTag(GAS_STATE_DEAD));
-    TestFalse(TEXT("the death latch stays clear on the direct Health path"), Fixture.LifeSet->IsDead());
-    TestEqual(TEXT("OnDeath did not broadcast on the direct Health path"), Deaths, 0);
-    TestEqual(TEXT("Death.Post did not fire on the direct Health path"), PostCalls, 0);
-    TestFalse(TEXT("the pipeline cleared the Handled tag after the direct Health path"),
-              ASC->HasMatchingGameplayTag(GAS_PIPELINE_DEATH_HANDLED));
 
     // The claim only means something if the same hit kills without it.
     UMythicEventComponent::On(*ASC, GAS_EVENT_DEATH_PRE).Remove(Claim);
-    ApplyLifeHookTestDamage(ASC, MaxHealth * 5.0f);
+    FMythicTestBody::Hurt(*ASC, MaxHealth * 5.0f);
     TestEqual(TEXT("without a listener the lethal hit empties health"), Life->GetHealth(), 0.0f);
-    TestTrue(TEXT("without a listener GAS.State.Dead is set"), ASC->HasMatchingGameplayTag(GAS_STATE_DEAD));
+    TestTrue(TEXT("without a listener GAS.State.Dead is set"), UMythicTagComponent::Has(ASC, GAS_STATE_DEAD));
     TestEqual(TEXT("without a listener OnDeath broadcasts once"), Deaths, 1);
     TestEqual(TEXT("Death.Post closes the pipeline"), PostCalls, 1);
 
-    AddInfo(FString::Printf(TEXT("Death.Pre sends: %d, deaths prevented: 2, real deaths: %d"), PreCalls, Deaths));
+    AddInfo(FString::Printf(TEXT("Death.Pre sends: %d, deaths prevented: 1, real deaths: %d"), PreCalls, Deaths));
     return true;
 }
 
@@ -205,7 +169,7 @@ bool FMythicRuneDeathHandledClearedTest::RunTest(const FString &Parameters) {
     if (!bReady) {
         return false;
     }
-    UMythicAbilitySystemComponent *ASC = Fixture.ASC;
+    UMythicCombatComponent *ASC = Fixture.ASC;
     UMythicLifeComponent *Life = Fixture.Life;
 
     int32 Deaths = 0;
@@ -213,20 +177,20 @@ bool FMythicRuneDeathHandledClearedTest::RunTest(const FString &Parameters) {
 
     // A claim that restores nothing still has to leave the pawn alive: the pipeline owes it the one-point floor.
     const FDelegateHandle Claim = UMythicEventComponent::On(*ASC, GAS_EVENT_DEATH_PRE).AddLambda(
-        [ASC](const FGameplayEventData *) { ASC->AddLooseGameplayTag(GAS_PIPELINE_DEATH_HANDLED); });
+        [ASC](const FGameplayEventData *) { UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_PIPELINE_DEATH_HANDLED)); });
 
     const float MaxHealth = Life->GetMaxHealth();
-    ApplyLifeHookTestDamage(ASC, MaxHealth * 5.0f);
+    FMythicTestBody::Hurt(*ASC, MaxHealth * 5.0f);
     TestEqual(TEXT("a bare claim leaves the pawn at the one-point floor"), Life->GetHealth(), 1.0f);
-    TestFalse(TEXT("a bare claim keeps the pawn alive"), ASC->HasMatchingGameplayTag(GAS_STATE_DEAD));
+    TestFalse(TEXT("a bare claim keeps the pawn alive"), UMythicTagComponent::Has(ASC, GAS_STATE_DEAD));
     TestEqual(TEXT("OnDeath did not broadcast"), Deaths, 0);
-    TestFalse(TEXT("the Handled tag is consumed by the pipeline"), ASC->HasMatchingGameplayTag(GAS_PIPELINE_DEATH_HANDLED));
+    TestFalse(TEXT("the Handled tag is consumed by the pipeline"), UMythicTagComponent::Has(ASC, GAS_PIPELINE_DEATH_HANDLED));
 
     // The tag does not linger: a second lethal hit with nobody listening is a real death.
     UMythicEventComponent::On(*ASC, GAS_EVENT_DEATH_PRE).Remove(Claim);
-    ApplyLifeHookTestDamage(ASC, MaxHealth * 5.0f);
+    FMythicTestBody::Hurt(*ASC, MaxHealth * 5.0f);
     TestEqual(TEXT("the second lethal hit empties health"), Life->GetHealth(), 0.0f);
-    TestTrue(TEXT("the second lethal hit sets GAS.State.Dead"), ASC->HasMatchingGameplayTag(GAS_STATE_DEAD));
+    TestTrue(TEXT("the second lethal hit sets GAS.State.Dead"), UMythicTagComponent::Has(ASC, GAS_STATE_DEAD));
     TestTrue(TEXT("the second lethal hit latches death"), Fixture.LifeSet->IsDead());
     TestEqual(TEXT("the second lethal hit broadcasts OnDeath once"), Deaths, 1);
 
@@ -251,7 +215,7 @@ bool FMythicRuneMovementSignalTest::RunTest(const FString &Parameters) {
     }
     UWorld *World = Fixture.World;
     ACharacter *Pawn = Fixture.Pawn;
-    UMythicAbilitySystemComponent *ASC = Fixture.ASC;
+    UMythicCombatComponent *ASC = Fixture.ASC;
     UMythicLifeComponent *Life = Fixture.Life;
 
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
@@ -276,7 +240,7 @@ bool FMythicRuneMovementSignalTest::RunTest(const FString &Parameters) {
 
     // Standing at spawn: the sampler records where the pawn is and says nothing.
     AdvanceOneSample(*World, Interval);
-    TestFalse(TEXT("a pawn that has not moved is not Moving"), ASC->HasMatchingGameplayTag(GAS_STATE_MOVING));
+    TestFalse(TEXT("a pawn that has not moved is not Moving"), UMythicTagComponent::Has(ASC, GAS_STATE_MOVING));
     TestEqual(TEXT("no distance before moving"), Life->GetDistanceSinceStill(), 0.0f);
     TestTrue(TEXT("still time accrues while standing"), Life->GetSecondsStill() > 0.0f);
 
@@ -288,7 +252,7 @@ bool FMythicRuneMovementSignalTest::RunTest(const FString &Parameters) {
         Pawn->SetActorLocation(Pawn->GetActorLocation() + FVector(StepCm, 0.0f, 0.0f));
         AdvanceOneSample(*World, Interval);
     }
-    TestTrue(TEXT("travel past the threshold sets GAS.State.Moving"), ASC->HasMatchingGameplayTag(GAS_STATE_MOVING));
+    TestTrue(TEXT("travel past the threshold sets GAS.State.Moving"), UMythicTagComponent::Has(ASC, GAS_STATE_MOVING));
     TestEqual(TEXT("GAS.Event.Moved fired once per travelling sample"), MovedRaises, Steps);
     TestEqual(TEXT("GAS.Event.Moved carried the centimetres accrued"), MovedTotal, StepCm * Steps, 0.01f);
     TestEqual(TEXT("the odometer holds the same distance"), Life->GetDistanceSinceStill(), StepCm * Steps, 0.01f);
@@ -297,7 +261,7 @@ bool FMythicRuneMovementSignalTest::RunTest(const FString &Parameters) {
     // A pause shorter than the grace is still one journey.
     Pawn->GetCharacterMovement()->Velocity = FVector::ZeroVector;
     AdvanceOneSample(*World, Interval);
-    TestTrue(TEXT("one still sample keeps GAS.State.Moving through the grace"), ASC->HasMatchingGameplayTag(GAS_STATE_MOVING));
+    TestTrue(TEXT("one still sample keeps GAS.State.Moving through the grace"), UMythicTagComponent::Has(ASC, GAS_STATE_MOVING));
     TestEqual(TEXT("a short pause keeps the odometer"), Life->GetDistanceSinceStill(), StepCm * Steps, 0.01f);
     TestTrue(TEXT("seconds still counts during the grace"), Life->GetSecondsStill() > 0.0f);
 
@@ -311,11 +275,11 @@ bool FMythicRuneMovementSignalTest::RunTest(const FString &Parameters) {
     Pawn->GetCharacterMovement()->Velocity = FVector::ZeroVector;
     const int32 MaxStillSamples = FMath::CeilToInt(Grace / Interval) + 3;
     int32 StillSamples = 0;
-    while (ASC->HasMatchingGameplayTag(GAS_STATE_MOVING) && StillSamples < MaxStillSamples) {
+    while (UMythicTagComponent::Has(ASC, GAS_STATE_MOVING) && StillSamples < MaxStillSamples) {
         AdvanceOneSample(*World, Interval);
         ++StillSamples;
     }
-    TestFalse(TEXT("standing past the grace clears GAS.State.Moving"), ASC->HasMatchingGameplayTag(GAS_STATE_MOVING));
+    TestFalse(TEXT("standing past the grace clears GAS.State.Moving"), UMythicTagComponent::Has(ASC, GAS_STATE_MOVING));
     TestTrue(TEXT("the tag did not clear before the grace elapsed"), StillSamples * Interval >= Grace - Interval * 0.5f);
     TestTrue(TEXT("the tag cleared on the first sample past the grace"), StillSamples * Interval <= Grace + Interval * 1.5f);
     TestEqual(TEXT("clearing the tag resets the odometer"), Life->GetDistanceSinceStill(), 0.0f);
@@ -344,7 +308,7 @@ bool FMythicRuneStillBeganEdgeTest::RunTest(const FString &Parameters) {
     }
     UWorld *World = Fixture.World;
     ACharacter *Pawn = Fixture.Pawn;
-    UMythicAbilitySystemComponent *ASC = Fixture.ASC;
+    UMythicCombatComponent *ASC = Fixture.ASC;
     UMythicLifeComponent *Life = Fixture.Life;
 
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
@@ -388,12 +352,12 @@ bool FMythicRuneStillBeganEdgeTest::RunTest(const FString &Parameters) {
 
     Stand(1);
     TestEqual(TEXT("the first still sample after travel opens the grace period"), StillBegan, 2);
-    TestTrue(TEXT("the edge fires while GAS.State.Moving still holds through the grace"), ASC->HasMatchingGameplayTag(GAS_STATE_MOVING));
+    TestTrue(TEXT("the edge fires while GAS.State.Moving still holds through the grace"), UMythicTagComponent::Has(ASC, GAS_STATE_MOVING));
     TestTrue(TEXT("the edge fires before the grace has elapsed"), Life->GetSecondsStill() < Grace);
 
     const int32 GraceSamples = FMath::CeilToInt(Grace / Interval) + 3;
     Stand(GraceSamples);
-    TestFalse(TEXT("standing past the grace clears GAS.State.Moving"), ASC->HasMatchingGameplayTag(GAS_STATE_MOVING));
+    TestFalse(TEXT("standing past the grace clears GAS.State.Moving"), UMythicTagComponent::Has(ASC, GAS_STATE_MOVING));
     TestEqual(TEXT("the grace resolving does not raise a second edge"), StillBegan, 2);
     Stand(3);
     TestEqual(TEXT("standing on after the grace raises nothing"), StillBegan, 2);
@@ -405,7 +369,7 @@ bool FMythicRuneStillBeganEdgeTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("Starting a new journey does not interrupt an earlier stop"), Resumed, 0);
     Travel(2);
     TestEqual(TEXT("Resuming during grace ends the short stop once"), Resumed, 1);
-    TestTrue(TEXT("The same journey continues"), ASC->HasMatchingGameplayTag(GAS_STATE_MOVING));
+    TestTrue(TEXT("The same journey continues"), UMythicTagComponent::Has(ASC, GAS_STATE_MOVING));
     Stand(1);
     TestEqual(TEXT("a halt inside the grace after travel resumed is a new stop"), StillBegan, 4);
     Stand(GraceSamples);
@@ -522,7 +486,7 @@ bool FMythicRuneCreditedTravelTest::RunTest(const FString &Parameters) {
     }
     UWorld *World = Fixture.World;
     ACharacter *Pawn = Fixture.Pawn;
-    UMythicAbilitySystemComponent *ASC = Fixture.ASC;
+    UMythicCombatComponent *ASC = Fixture.ASC;
     UMythicLifeComponent *Life = Fixture.Life;
 
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
@@ -550,7 +514,7 @@ bool FMythicRuneCreditedTravelTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("credited travel is visible to the next read"), Life->GetDistanceSinceStill(), CreditCm, 0.01f);
     TestEqual(TEXT("credited travel raises GAS.Event.Moved once"), MovedRaises, 1);
     TestEqual(TEXT("the raise carries the credited centimetres"), LastMoved, CreditCm, 0.01f);
-    TestFalse(TEXT("a credit is not a velocity: GAS.State.Moving stays off"), ASC->HasMatchingGameplayTag(GAS_STATE_MOVING));
+    TestFalse(TEXT("a credit is not a velocity: GAS.State.Moving stays off"), UMythicTagComponent::Has(ASC, GAS_STATE_MOVING));
 
     Life->AddDistanceSinceStill(-50.0f);
     Life->AddDistanceSinceStill(0.0f);
@@ -572,10 +536,10 @@ bool FMythicRuneCreditedTravelTest::RunTest(const FString &Parameters) {
     // The credit belongs to the journey and goes with it.
     Pawn->GetCharacterMovement()->Velocity = FVector::ZeroVector;
     const int32 MaxStillSamples = FMath::CeilToInt(Grace / Interval) + 3;
-    for (int32 Step = 0; Step < MaxStillSamples && ASC->HasMatchingGameplayTag(GAS_STATE_MOVING); ++Step) {
+    for (int32 Step = 0; Step < MaxStillSamples && UMythicTagComponent::Has(ASC, GAS_STATE_MOVING); ++Step) {
         AdvanceOneSample(*World, Interval);
     }
-    TestFalse(TEXT("standing past the grace clears GAS.State.Moving"), ASC->HasMatchingGameplayTag(GAS_STATE_MOVING));
+    TestFalse(TEXT("standing past the grace clears GAS.State.Moving"), UMythicTagComponent::Has(ASC, GAS_STATE_MOVING));
     TestEqual(TEXT("the grace resolving drops the credit with the odometer"), Life->GetDistanceSinceStill(), 0.0f);
 
     AddInfo(FString::Printf(TEXT("credits 2 x %.0f cm, sampled %.0f cm, moved raises %d"), CreditCm, StepCm, MovedRaises));

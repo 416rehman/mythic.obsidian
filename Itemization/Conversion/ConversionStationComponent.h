@@ -13,7 +13,7 @@ class UItemDefinition;
 class UConversionRecipe;
 class UConversionSubsystem;
 class AController;
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 class IInventoryProviderInterface;
 class UProficiencyDefinition;
 

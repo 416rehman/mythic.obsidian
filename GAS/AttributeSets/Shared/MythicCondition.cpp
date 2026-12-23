@@ -10,20 +10,19 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GameplayEffectExtension.h"
 #include "Settings/MythicCombatSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 
 namespace {
-FMythicEntityId ConditionSubject(const UMythicAbilitySystemComponent &ASC) {
+FMythicEntityId ConditionSubject(const UMythicCombatComponent &ASC) {
     // PlayerState keeps the same authority ASC across a respawn and while the departing pawn is unpossessed.
     if (const auto *Player = Cast<AMythicPlayerState>(ASC.GetOwner())) return Player->GetPersistentEntityId();
     return MythicCurrency::ResolveEntityId(ASC.GetAvatarActor());
@@ -61,7 +60,7 @@ FMythicMovementProjection FMythicConditionValues::ProjectMovement(TConstArrayVie
     return {Scale, bHasted ? FMath::Min(NextSlow, HastedUntil) : NextSlow};
 }
 
-bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFailure) {
+bool FMythicCondition::Capture(UMythicCombatComponent &ASC, FName *OutFailure) {
     if (OutFailure) *OutFailure = NAME_None;
     const auto Reject = [OutFailure](const TCHAR *Reason) {
         if (OutFailure) *OutFailure = FName(Reason);
@@ -131,7 +130,7 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFai
     return ASC.PlanRecovery(Recovery, WrittenAt, MAX_dbl, Statuses) || Reject(TEXT("InvalidRecovery"));
 }
 
-bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
+bool FMythicCondition::Restore(UMythicCombatComponent &ASC) const {
     if (ASC.IsConditionTransitionActive()) return false;
     TGuardValue<bool> Applying(ASC.bApplyingCondition, true);
     const auto *World = ASC.GetWorld();

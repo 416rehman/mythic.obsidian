@@ -5,7 +5,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicTagComponent.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Engine/World.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassCommonFragments.h"

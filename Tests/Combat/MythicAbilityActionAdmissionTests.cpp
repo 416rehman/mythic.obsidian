@@ -16,7 +16,7 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
     auto* Player=Game->GetWorld()->SpawnActor<AMythicPlayerState>(); InitializeAbilityTestPlayer(Player);
     if (!TestNotNull(TEXT("production player avatar initializes"),InitializeAbilityTestAvatar(Player))) return false;
-    auto* Skills=Player->GetSkillComponent(); auto* ASC=Player->GetMythicAbilitySystemComponent();
+    auto* Skills=Player->GetSkillComponent(); auto* ASC=Player->GetCombatComponent();
     auto* Affixes=Player->FindComponentByClass<UMythicAffixApplicationComponent>();
     if (!TestNotNull(TEXT("production player owns the equipment transaction component"),Affixes)) return false;
     auto *Vitals = FillAbilityTestStamina(*ASC, 100.f);
@@ -61,11 +61,6 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
     TestEqual(TEXT("the HUD waits for the entire price"), Delay,
               Vitals->SecondsUntilStaminaCostChanges(20.f));
     if (!Vitals->AdjustStamina(85.f)) return false;
-    int32 Commits = 0;
-    const auto OnCommit = ASC->AbilityCommittedCallbacks.AddLambda([&](UGameplayAbility *Ability) {
-        ++Commits;
-    });
-    ON_SCOPE_EXIT { ASC->AbilityCommittedCallbacks.Remove(OnCommit); };
     {
         TGuardValue<float> Windup(Window->WindupSeconds, 0.1f);
         TestTrue(TEXT("a funded skill can start its windup"), Skills->PressSkill(0));
@@ -80,7 +75,6 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
         TestEqual(TEXT("the other action leaves this skill ready"), Skills->GetCooldownRemaining(Definition), 0.f);
         TestEqual(TEXT("a failed payment earns no practice"), Skills->GetSkillUses(Definition), 0);
         TestEqual(TEXT("a failed payment never opens a hit window"), Begins, 0);
-        TestEqual(TEXT("a refused payment sends no commit event"), Commits, 0);
         if (!Vitals->AdjustStamina(100.f)) return false;
     }
     auto *HealthCost = NewObject<UMythicAbilityCost_Health>(Window);
@@ -116,7 +110,6 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
     TestEqual(TEXT("one health payment reaches runes"), Payments, 1);
     TestEqual(TEXT("the cooldown changes once"), CooldownChanges, 1);
     TestEqual(TEXT("stamina listeners hear one change"), StaminaChanges, 1);
-    TestEqual(TEXT("the skill never commits a second time through GAS"), Commits, 0);
     TestTrue(TEXT("healthy control commits through production window"),Window->IsWindowAuthority());
     TestEqual(TEXT("the cast pays the combined price once"), Vitals->GetCurrentStamina(), 80.f);
     TestTrue(TEXT("healthy control starts cooldown"),Skills->GetCooldownRemaining(Definition)>0);

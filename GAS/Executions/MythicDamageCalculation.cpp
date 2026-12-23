@@ -1,14 +1,12 @@
 
 
 #include "MythicDamageCalculation.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Combat/MythicCombatStats.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
-#include "Mythic.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicCombatRoll.h"
@@ -78,44 +76,14 @@ bool UMythicDamageCalculation::IsSourceAttribute(const FGameplayAttribute& Attri
     return RelevantAttributesToCapture.ContainsByPredicate([&](const auto& Capture) { return Capture.AttributeSource==EGameplayEffectAttributeCaptureSource::Source && Capture.AttributeToCapture==Attribute; });
 }
 
-void UMythicDamageCalculation::CaptureActionAttributes(const UAbilitySystemComponent* ASC,FMythicAbilityActionSource& Out) const {
+void UMythicDamageCalculation::CaptureActionAttributes(const UMythicCombatComponent* ASC,FMythicAbilityActionSource& Out) const {
     Out.CaptureSourceAttributes(ASC, RelevantAttributesToCapture);
 }
 
-bool UMythicDamageCalculation::CanResolveSourceDirectly(const UAbilitySystemComponent &Source,
-                                                         const UGameplayEffect *Calculation) {
-    // Authored effects, immunity queries and effect listeners need the ASC application lifecycle.
-    const auto *WeaponCalculation = GetDefault<UMythicGE_WeaponDamageCalculation>();
-    return Calculation == WeaponCalculation && WeaponCalculation->IsIntentOnly() && Source.IsOwnerActorAuthoritative()
-        && Source.GameplayEffectApplicationQueries.IsEmpty() && !Source.OnGameplayEffectAppliedDelegateToSelf.IsBound()
-        && !Source.OnGameplayEffectAppliedDelegateToTarget.IsBound();
-}
-
-bool UMythicDamageCalculation::TryResolveSource(UAbilitySystemComponent &Source,
-                                                 const FGameplayEffectSpecHandle &Calculation) {
-    if (!Calculation.IsValid() || !CanResolveSourceDirectly(Source, Calculation.Data->Def)) {
-        return false;
-    }
-    FGameplayEffectSpec &Spec = *Calculation.Data;
-    if (Spec.GetContext().GetInstigatorAbilitySystemComponent() != &Source || !Spec.DynamicGrantedTags.IsEmpty()
-        || !Spec.CapturedTargetTags.GetSpecTags().IsEmpty()) {
-        return false;
-    }
-    const auto &Execution = Spec.Def->Executions[0];
-    FGameplayEffectCustomExecutionParameters Params(Spec, Execution.CalculationModifiers, &Source,
-                                                     Execution.PassedInTags, Source.GetPredictionKeyForNewAction());
-    ResolveIntents(Params, &UMythicTagComponent::Read(&Source));
-    return true;
-}
-
-bool UMythicDamageCalculation::ResolveLiveSource(UAbilitySystemComponent &Source,
+void UMythicDamageCalculation::ResolveLiveSource(UMythicCombatComponent &Source,
                                                  FMythicGameplayEffectContext &Context,
-                                                 const FGameplayTagContainer &SpecSourceTags,
-                                                 const UGameplayEffect *Calculation) {
+                                                 const FGameplayTagContainer &SpecSourceTags) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_DamageCalculation);
-    if (!CanResolveSourceDirectly(Source, Calculation)) {
-        return false;
-    }
     if (!Context.SourceRolls.IsValid()) {
         Context.SourceRolls = MythicCombat::ReserveHit(Source.GetAvatarActor(), nullptr);
     }
@@ -128,50 +96,11 @@ bool UMythicDamageCalculation::ResolveLiveSource(UAbilitySystemComponent &Source
     }
     const auto &SourceTags = SpecSourceTags.IsEmpty() ? OwnedTags : CombinedSourceTags;
     const auto Procs = UMythicStatusRegistry::OnHitFor(&Source);
-    const auto Stats = UMythicAbilitySystemComponent::PlayerStats(Source);
+    const auto Stats = Source.GetStats();
     ResolveCapturedAttributes(Context, Procs, [&](const FGameplayEffectAttributeCaptureDefinition &Capture) {
         float Chance = 0.f;
         const auto &Key = Capture.AttributeToCapture;
-        if (Stats) Stats->Read(Key, SourceTags, OwnedTags, Chance, Context.HitBases.Get());
-        else Context.ReadSource(Source, Key, SourceTags, OwnedTags, Chance);
-        return Chance;
-    });
-    return true;
-}
-
-void UMythicDamageCalculation::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &ExecutionParams,
-                                                      FGameplayEffectCustomExecutionOutput &OutExecutionOutput) const {
-    Super::Execute_Implementation(ExecutionParams, OutExecutionOutput);
-    ResolveIntents(ExecutionParams, ExecutionParams.GetOwningSpec().CapturedTargetTags.GetAggregatedTags());
-}
-
-void UMythicDamageCalculation::ResolveIntents(const FGameplayEffectCustomExecutionParameters &ExecutionParams,
-                                               const FGameplayTagContainer *TargetTags) {
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_DamageCalculation);
-    UE_LOG(Myth, Verbose, TEXT("Calculating damage"));
-
-    auto Spec = ExecutionParams.GetOwningSpecForPreExecuteMod();
-    FMythicGameplayEffectContext *MythicContext = FMythicGameplayEffectContext::ExtractEffectContext(Spec->GetContext());
-    if (!MythicContext) {
-        UE_LOG(Myth, Error, TEXT("DamageCalculation:: non-Mythic/empty effect context - aborting"));
-        return;
-    }
-
-    auto *Source = ExecutionParams.GetSourceAbilitySystemComponent();
-    const auto Procs = UMythicStatusRegistry::OnHitFor(Source);
-    if (MythicContext->ActionSnapshot) {
-        ResolveActionIntents(*MythicContext, nullptr, Procs);
-        return;
-    }
-    if (!MythicContext->SourceRolls.IsValid()) {
-        MythicContext->SourceRolls = MythicCombat::ReserveHit(Source ? Source->GetAvatarActor() : nullptr, nullptr);
-    }
-    FAggregatorEvaluateParameters Evaluation;
-    Evaluation.SourceTags = Spec->CapturedSourceTags.GetAggregatedTags();
-    Evaluation.TargetTags = TargetTags;
-    ResolveCapturedAttributes(*MythicContext, Procs, [&](const auto &Capture) {
-        float Chance = 0.f;
-        MythicContext->Evaluate(ExecutionParams, Capture, Evaluation, Chance);
+        Stats->Read(Key, SourceTags, OwnedTags, Chance, Context.HitBases.Get());
         return Chance;
     });
 }

@@ -6,7 +6,7 @@
 #include "Engine/World.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
@@ -17,16 +17,14 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Progression/Runes/MythicRuneDefinition.h"
 
-void UMythicPlayerStatusViewModel::InitializeForASC(UAbilitySystemComponent *InASC) {
+void UMythicPlayerStatusViewModel::InitializeForASC(UMythicCombatComponent *InASC) {
     if (!InASC) {
         return;
     }
     Unbind();
     ASC = InASC;
 
-    if (auto *MythicASC = Cast<UMythicAbilitySystemComponent>(InASC)) {
-        MythicASC->OnVitalRateChanged.AddUObject(this, &ThisClass::HandleVitalRateChanged);
-    }
+    InASC->OnVitalRateChanged.AddUObject(this, &ThisClass::HandleVitalRateChanged);
     bProjectingVitals = true;
     ProjectVitals();
 
@@ -51,7 +49,7 @@ void UMythicPlayerStatusViewModel::InitializeForASC(UAbilitySystemComponent *InA
 
     BuildStatusBadges(InASC);
 
-    const AActor *OwnerActor = InASC->GetOwnerActor();
+    const AActor *OwnerActor = InASC->GetOwner();
     BindToRunes(OwnerActor ? OwnerActor->FindComponentByClass<UMythicRuneComponent>() : nullptr);
 }
 
@@ -114,7 +112,7 @@ bool UMythicPlayerStatusViewModel::ShouldShowStatus(const FMythicStatusBadgeEntr
     });
 }
 
-void UMythicPlayerStatusViewModel::BuildStatusBadges(UAbilitySystemComponent *InASC) {
+void UMythicPlayerStatusViewModel::BuildStatusBadges(UMythicCombatComponent *InASC) {
     StatusBadges.Reset();
     bProjectingBuildup = false;
     BadgeBoundTags.Reset();
@@ -243,11 +241,11 @@ void UMythicPlayerStatusViewModel::HandleTagChanged(const FGameplayTag Tag, int3
 
 void UMythicPlayerStatusViewModel::Unbind() {
     UnbindRunes();
-    UAbilitySystemComponent *A = ASC.Get();
+    UMythicCombatComponent *A = ASC.Get();
     if (!A) {
         return;
     }
-    if (auto *MythicASC = Cast<UMythicAbilitySystemComponent>(A)) MythicASC->OnVitalRateChanged.RemoveAll(this);
+    A->OnVitalRateChanged.RemoveAll(this);
     if (const auto *Life = A->GetSet<UMythicAttributeSet_Life>()) Life->OnHealthSampleChanged.RemoveAll(this);
 
     const FGameplayTag StatusTags[] = {GAS_STATE_INCOMBAT, GAS_STATE_EXHAUSTED};

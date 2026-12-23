@@ -1,5 +1,4 @@
 #pragma once
-#include "GameplayEffect.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
 #include "GAS/Abilities/MythicAbilityCost_Stamina.h"
 #include "MythicAbilityWindowTestProbe.generated.h"
@@ -17,15 +16,5 @@ protected:
     virtual bool ValidateAbilityIntent_Implementation() override {
         if (bCancelDuringValidation) AbortCast();
         return true;
-    }
-};
-
-UCLASS(NotBlueprintable, Transient, Hidden)
-class UMythicAbilityTestCooldown : public UGameplayEffect {
-    GENERATED_BODY()
-public:
-    UMythicAbilityTestCooldown() {
-        DurationPolicy=EGameplayEffectDurationType::HasDuration;
-        DurationMagnitude=FGameplayEffectModifierMagnitude(FScalableFloat(1));
     }
 };

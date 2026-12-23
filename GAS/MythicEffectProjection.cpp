@@ -6,6 +6,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicMMC_PrimaryFromLevel.h"
 #include "GAS/Executions/MythicMMC_StatContribution.h"
 #include "GAS/MythicStatContribution.h"
@@ -246,8 +247,7 @@ FText UnsupportedParts(const UGameplayEffect& Effect, FMassEffectSpec* Grant, bo
 }
 
 FText UnsupportedBehavior(const UGameplayEffect& Effect, FMassEffectSpec* Grant, bool bHandlesCues) {
-    if (!Effect.GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint)
-        || Effect.GetClass()->GetSuperClass() != UGameplayEffect::StaticClass()) {
+    if (Effect.GetClass()->GetSuperClass() != UGameplayEffect::StaticClass()) {
         return LOCTEXT("Parent", "Review the parent effect for inherited gameplay before converting.");
     }
     return UnsupportedParts(Effect, Grant, bHandlesCues);
@@ -327,6 +327,57 @@ FText UnsupportedAdditions(const UGameplayEffect& Effect) {
         }
         return Error;
     });
+}
+
+bool PaysStatusDamage(const UGameplayEffect& Effect) {
+    return Effect.Executions.Num() == 1 && Effect.Executions[0].CalculationClass == UMythicStatusDamage::StaticClass();
+}
+
+FText UnsupportedStatus(const UGameplayEffect& Effect, FGameplayTagQuery& Recipients) {
+    if (Effect.GetClass()->GetSuperClass() != UGameplayEffect::StaticClass()) {
+        return LOCTEXT("StatusParent", "Create it as a direct child of Gameplay Effect.");
+    }
+    if (Effect.DurationPolicy != EGameplayEffectDurationType::HasDuration || !(Effect.MaxDurationMagnitude == FGameplayEffectModifierMagnitude{})) {
+        return LOCTEXT("StatusTime", "Give it a duration and clear its maximum duration.");
+    }
+    const auto Stacking = Effect.GetStackingType();
+    const bool bBySource = Stacking == EGameplayEffectStackingType::AggregateBySource;
+    if ((!bBySource && Stacking != EGameplayEffectStackingType::AggregateByTarget)
+        || Effect.GetStackExpirationPolicy() != EGameplayEffectStackingExpirationPolicy::ClearEntireStack) {
+        return LOCTEXT("StatusStack", "Set stacking to Aggregate by Source or Aggregate by Target, and its expiration to Clear Entire Stack.");
+    }
+    if (bBySource && Effect.bFactorInStackCount) {
+        return LOCTEXT("StatusFactor", "Turn off Factor in Stack Count. The status already adds up what each application rolled.");
+    }
+    const bool bPulse = PaysStatusDamage(Effect);
+    if (bPulse != (Effect.Period.GetValueAtLevel(1.f) != UGameplayEffect::NO_PERIOD) || (!bPulse && !Effect.Executions.IsEmpty())) {
+        return LOCTEXT("StatusPulse", "For damage over time, set a period and one Mythic Status Damage execution. Otherwise clear both.");
+    }
+    if (bPulse) {
+        const auto& Execution = Effect.Executions[0];
+        if (!bBySource || !Effect.Modifiers.IsEmpty() || !Execution.CalculationModifiers.IsEmpty()
+            || !Execution.ConditionalGameplayEffects.IsEmpty() || !Execution.PassedInTags.IsEmpty()) {
+            return LOCTEXT("StatusPayment", "Damage over time stacks by source. Clear its modifiers and everything under the execution except the calculation.");
+        }
+        if (Effect.bExecutePeriodicEffectOnApplication
+            || Effect.StackPeriodResetPolicy != EGameplayEffectStackingPeriodPolicy::NeverReset
+            || Effect.PeriodicInhibitionPolicy != EGameplayEffectPeriodInhibitionRemovedPolicy::NeverReset) {
+            return LOCTEXT("StatusRhythm", "Turn off Execute Periodic Effect on Application, and set both period reset policies to Never Reset.");
+        }
+    }
+    if (!Effect.GameplayCues.IsEmpty()) return LOCTEXT("StatusCue", "Clear its cues. The status plays its own Onset Cue Tag.");
+    if (!Effect.OverflowEffects.IsEmpty() || !Effect.GetBlockedAbilityTags().IsEmpty()) {
+        return LOCTEXT("StatusExtras", "Clear its overflow effects and blocked ability tags.");
+    }
+    FMassEffectSpec Grant;
+    if (!ReadTagGrant(Effect, Grant)) {
+        return LOCTEXT("StatusTags", "Grant a state tag to the target. Only tag requirements may sit beside it.");
+    }
+    if (!Grant.Ongoing.IsEmpty() || !Grant.RemoveWhen.IsEmpty()) {
+        return LOCTEXT("StatusRules", "Clear its ongoing and removal tag requirements. A status lasts until its time is up or something removes it.");
+    }
+    Recipients = Grant.Target;
+    return UnsupportedModifiers(Effect, &UnsupportedAmount);
 }
 
 FText UnsupportedExposure(const UGameplayEffect& Effect) {

@@ -5,12 +5,10 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/Interface.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Inventory/MythicInventoryComponent.h"
 #include "Inventory/MythicItemInstance.h"
 #include "InventoryProviderInterface.generated.h"
-
-#define UE_API GAMEPLAYABILITIES_API
 
 
 UINTERFACE(MinimalAPI, Blueprintable)
@@ -37,7 +35,7 @@ class IInventoryProviderInterface {
         return Provider ? Provider->GetEquipmentInventory() : nullptr;
     }
 
-    virtual UAbilitySystemComponent *GetSchematicsASC() const = 0;
+    virtual UMythicCombatComponent *GetSchematicsASC() const = 0;
 
     virtual UMythicInventoryComponent *GetInventoryForItemType(const FGameplayTag &ItemType) const;
 
@@ -48,4 +46,3 @@ class IInventoryProviderInterface {
     virtual UMythicInventoryComponent *GetInventoryForWorldItem(const AMythicWorldItem *WorldItem) const;
 };
 
-#undef UE_API

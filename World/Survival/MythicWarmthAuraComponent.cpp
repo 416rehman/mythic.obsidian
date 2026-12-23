@@ -1,8 +1,7 @@
 #include "MythicWarmthAuraComponent.h"
 
 #include "SurvivalTags.h"
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemInterface.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/Controller.h"
 #include "GAS/MythicTagComponent.h"
@@ -30,7 +29,7 @@ void UMythicWarmthAuraComponent::BeginPlay() {
     TArray<AActor *> Overlapping;
     GetOverlappingActors(Overlapping, APawn::StaticClass());
     for (AActor *Actor : Overlapping) {
-        if (UAbilitySystemComponent *ASC = ResolvePlayerASC(Actor)) {
+        if (UMythicCombatComponent *ASC = ResolvePlayerASC(Actor)) {
             UMythicTagComponent::Add(*ASC, FGameplayTagContainer(TAG_Status_Warm));
             WarmedASCs.Add(ASC);
         }
@@ -38,8 +37,8 @@ void UMythicWarmthAuraComponent::BeginPlay() {
 }
 
 void UMythicWarmthAuraComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
-    for (const TWeakObjectPtr<UAbilitySystemComponent> &WeakASC : WarmedASCs) {
-        if (UAbilitySystemComponent *ASC = WeakASC.Get()) {
+    for (const TWeakObjectPtr<UMythicCombatComponent> &WeakASC : WarmedASCs) {
+        if (UMythicCombatComponent *ASC = WeakASC.Get()) {
             UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(TAG_Status_Warm));
         }
     }
@@ -56,7 +55,7 @@ void UMythicWarmthAuraComponent::EndPlay(const EEndPlayReason::Type EndPlayReaso
 void UMythicWarmthAuraComponent::OnAuraBeginOverlap(UPrimitiveComponent *, AActor *OtherActor,
                                                     UPrimitiveComponent *, int32,
                                                     bool, const FHitResult &) {
-    UAbilitySystemComponent *ASC = ResolvePlayerASC(OtherActor);
+    UMythicCombatComponent *ASC = ResolvePlayerASC(OtherActor);
     if (!ASC || WarmedASCs.Contains(ASC)) {
         return;
     }
@@ -66,7 +65,7 @@ void UMythicWarmthAuraComponent::OnAuraBeginOverlap(UPrimitiveComponent *, AActo
 
 void UMythicWarmthAuraComponent::OnAuraEndOverlap(UPrimitiveComponent *, AActor *OtherActor,
                                                   UPrimitiveComponent *, int32) {
-    UAbilitySystemComponent *ASC = ResolvePlayerASC(OtherActor);
+    UMythicCombatComponent *ASC = ResolvePlayerASC(OtherActor);
     if (!ASC || !WarmedASCs.Contains(ASC)) {
         return;
     }
@@ -74,16 +73,6 @@ void UMythicWarmthAuraComponent::OnAuraEndOverlap(UPrimitiveComponent *, AActor 
     WarmedASCs.Remove(ASC);
 }
 
-UAbilitySystemComponent *UMythicWarmthAuraComponent::ResolvePlayerASC(AActor *Actor) {
-    const APawn *Pawn = Cast<APawn>(Actor);
-    if (!Pawn) {
-        return nullptr;
-    }
-    if (const IAbilitySystemInterface *ASI = Cast<IAbilitySystemInterface>(Pawn->GetController())) {
-        return ASI->GetAbilitySystemComponent();
-    }
-    if (const IAbilitySystemInterface *PawnASI = Cast<IAbilitySystemInterface>(Actor)) {
-        return PawnASI->GetAbilitySystemComponent();
-    }
-    return nullptr;
+UMythicCombatComponent *UMythicWarmthAuraComponent::ResolvePlayerASC(AActor *Actor) {
+    return UMythicCombatComponent::Find(Cast<APawn>(Actor));
 }

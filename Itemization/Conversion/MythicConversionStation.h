@@ -21,7 +21,7 @@ class MYTHIC_API AMythicConversionStation : public AActor, public IMythicInterac
 public:
     AMythicConversionStation();
     virtual TConstArrayView<UMythicInventoryComponent *> GetInventoryView() const override;
-    virtual UAbilitySystemComponent *GetSchematicsASC() const override;
+    virtual UMythicCombatComponent *GetSchematicsASC() const override;
 
     virtual void OnPrimaryInteract_Implementation(AActor *Interactor) override;
     virtual void OnSecondaryInteract_Implementation(AActor *Interactor) override;

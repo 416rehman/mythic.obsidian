@@ -1,6 +1,6 @@
 #include "GAS/MythicAttributeProvenance.h"
 
-#include "AbilitySystemGlobals.h"
+#include "GAS/MythicCombatComponent.h"
 #include "CollisionQueryParams.h"
 #include "Engine/World.h"
 #include "EngineDefines.h"
@@ -8,12 +8,9 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "GameplayEffect.h"
-#include "GameplayEffectAggregator.h"
-#include "GameplayEffectAttributeCaptureDefinition.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
-#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicStatComponent.h"
 #include "HAL/IConsoleManager.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
@@ -22,64 +19,17 @@ namespace {
 
 // One pass over the active effects serves every attribute read in the same frame.
 struct FMythicProvenanceEffectIndex {
-    TMap<FActiveGameplayEffectHandle, const FActiveGameplayEffect *> ByHandle;
-    TArray<const FActiveGameplayEffect *> Inhibited;
-    TSet<FGameplayAttribute> Aggregated;
     TSharedPtr<const FMythicCombatStats> Stats;
     TMap<UE::MassAbilities::FEffectHandle, FMythicPlayerEffect> Held;
-    float WorldTime = 0.0f;
 };
 
-FMythicProvenanceEffectIndex BuildProvenanceEffectIndex(const UAbilitySystemComponent &AbilitySystem) {
+FMythicProvenanceEffectIndex BuildProvenanceEffectIndex(const UMythicCombatComponent &AbilitySystem) {
     FMythicProvenanceEffectIndex Index;
-    const UWorld *World = AbilitySystem.GetWorld();
-    Index.WorldTime = World ? World->GetTimeSeconds() : 0.0f;
-    for (const FActiveGameplayEffect &Effect : &AbilitySystem.GetActiveGameplayEffects()) {
-        Index.ByHandle.Add(Effect.Handle, &Effect);
-        const UGameplayEffect *Definition = Effect.Spec.Def;
-        // Periodic modifiers execute into the base; only the others live in the aggregator.
-        if (!Definition || Effect.Spec.GetPeriod() > UGameplayEffect::NO_PERIOD) {
-            continue;
-        }
-        if (Effect.bIsInhibited) {
-            Index.Inhibited.Add(&Effect);
-            continue;
-        }
-        for (const FGameplayModifierInfo &Modifier : Definition->Modifiers) {
-            Index.Aggregated.Add(Modifier.Attribute);
-        }
-    }
-    Index.Stats = UMythicAbilitySystemComponent::PlayerStats(AbilitySystem);
+    Index.Stats = AbilitySystem.GetStats();
     if (const auto Clock = FMythicVitalSchedule::ForStatus(AbilitySystem)) {
         Clock->VisitEffects(AbilitySystem, [&](const FMythicPlayerEffect &Effect) { Index.Held.Add(Effect.Handle, Effect); });
     }
     return Index;
-}
-
-void ReadProvenanceEffect(const FActiveGameplayEffect &Effect, const float WorldTime, FMythicAttributeTerm &Term) {
-    Term.Handle = Effect.Handle;
-    Term.Definition = Effect.Spec.Def;
-    Term.StackCount = Effect.Spec.GetStackCount();
-    Term.Level = Effect.Spec.GetLevel();
-    Term.TimeRemaining = MythicAttributeProvenance::ReadTimeRemaining(Effect, WorldTime);
-    Term.Context = Effect.Spec.GetContext();
-}
-
-void ReadProvenanceModifier(const FActiveGameplayEffect &Effect, const int32 ModifierIndex, FMythicAttributeTerm &Term) {
-    Term.ModifierIndex = ModifierIndex;
-    if (Effect.Spec.Modifiers.IsValidIndex(ModifierIndex)) {
-        Term.PerStackMagnitude = Effect.Spec.Modifiers[ModifierIndex].GetEvaluatedMagnitude();
-    }
-}
-
-int32 FindProvenanceModifierIndex(const UGameplayEffect &Definition, const FAggregatorMod &Mod) {
-    // The aggregator keeps a pointer to the modifier's own SourceTags, so the address names the modifier exactly.
-    for (int32 Index = 0; Index < Definition.Modifiers.Num(); ++Index) {
-        if (Mod.SourceTagReqs == &Definition.Modifiers[Index].SourceTags) {
-            return Index;
-        }
-    }
-    return INDEX_NONE;
 }
 
 void AppendProvenanceHeldTerms(const FMythicProvenanceEffectIndex &Index, const FGameplayAttribute &Attribute,
@@ -91,7 +41,6 @@ void AppendProvenanceHeldTerms(const FMythicProvenanceEffectIndex &Index, const 
         Term.Op = EGameplayModOp::Type(Row.Op);
         Term.Magnitude = Term.PerStackMagnitude = *Row.Amount;
         Term.StackCount = 1;
-        Term.bQualified = true;
         Term.Definition = Row.Effect;
         Term.ModifierIndex = Row.Modifier;
         Term.Level = 1.0f;
@@ -105,7 +54,6 @@ void AppendProvenanceHeldTerms(const FMythicProvenanceEffectIndex &Index, const 
         FMythicAttributeTerm &Term = OutTerms.AddDefaulted_GetRef();
         Term.Op = EGameplayModOp::Type(Mod.Op);
         Term.Magnitude = Mod.Magnitude;
-        Term.bQualified = true;
         Term.ModifierIndex = ModifierIndex;
         if (const auto *Effect = Index.Held.Find(Mod.Effect)) {
             Term.Definition = Effect->Definition;
@@ -118,58 +66,11 @@ void AppendProvenanceHeldTerms(const FMythicProvenanceEffectIndex &Index, const 
     }
 }
 
-// The first qualified Override in a channel returns before any other modifier.
-void SettleProvenanceOverrides(TArrayView<FMythicAttributeTerm> Terms) {
-    TMap<uint8, const FMythicAttributeTerm *> Winners;
-    for (auto &Term : Terms) {
-        if (Term.bQualified && Term.Op == EGameplayModOp::Override && !Winners.Contains(Term.Channel)) {
-            Winners.Add(Term.Channel, &Term);
-            Term.bOverrideWinner = true;
-        }
-    }
-    for (auto &Term : Terms) Term.bCounts = Term.bQualified && (Term.bOverrideWinner || !Winners.Contains(Term.Channel));
-}
-
-void AppendProvenanceChannelTerms(const FMythicProvenanceEffectIndex &Index, const EGameplayModEvaluationChannel Channel,
-                                  const TArray<FAggregatorMod> *ModsByOp, TArray<FMythicAttributeTerm> &OutTerms) {
-    for (int32 OpIndex = 0; OpIndex < EGameplayModOp::Max; ++OpIndex) {
-        for (const FAggregatorMod &Mod : ModsByOp[OpIndex]) {
-            FMythicAttributeTerm &Term = OutTerms.AddDefaulted_GetRef();
-            Term.Op = static_cast<EGameplayModOp::Type>(OpIndex);
-            Term.Channel = static_cast<uint8>(Channel);
-            Term.Magnitude = Mod.EvaluatedMagnitude;
-            Term.bQualified = Mod.Qualifies();
-            Term.bPredicted = Mod.IsPredicted;
-            Term.Handle = Mod.ActiveHandle;
-            const FActiveGameplayEffect *Effect = Index.ByHandle.FindRef(Mod.ActiveHandle);
-            if (Effect && Effect->Spec.Def) {
-                ReadProvenanceEffect(*Effect, Index.WorldTime, Term);
-                ReadProvenanceModifier(*Effect, FindProvenanceModifierIndex(*Effect->Spec.Def, Mod), Term);
-            }
-        }
-    }
-}
-
-void AppendProvenanceInhibitedTerms(const FMythicProvenanceEffectIndex &Index, const FGameplayAttribute &Attribute,
-                                    TArray<FMythicAttributeTerm> &OutTerms) {
-    for (const FActiveGameplayEffect *Effect : Index.Inhibited) {
-        const UGameplayEffect *Definition = Effect->Spec.Def;
-        for (int32 ModifierIndex = 0; ModifierIndex < Effect->Spec.Modifiers.Num(); ++ModifierIndex) {
-            if (!Definition->Modifiers.IsValidIndex(ModifierIndex)
-                || Definition->Modifiers[ModifierIndex].Attribute != Attribute) {
-                continue;
-            }
-            const FGameplayModifierInfo &Modifier = Definition->Modifiers[ModifierIndex];
-            FMythicAttributeTerm &Term = OutTerms.AddDefaulted_GetRef();
-            Term.Op = Modifier.ModifierOp;
-            Term.Channel = static_cast<uint8>(Modifier.EvaluationChannelSettings.GetEvaluationChannel());
-            Term.Magnitude = Effect->Spec.GetModifierMagnitude(ModifierIndex);
-            Term.bInhibited = true;
-            Term.bPredicted = Effect->PredictionKey.WasLocallyGenerated();
-            ReadProvenanceEffect(*Effect, Index.WorldTime, Term);
-            ReadProvenanceModifier(*Effect, ModifierIndex, Term);
-        }
-    }
+// The first Override replaces every other modifier.
+void SettleProvenanceOverrides(TArray<FMythicAttributeTerm> &Terms) {
+    auto *Winner = Terms.FindByPredicate([](const auto &Term) { return Term.Op == EGameplayModOp::Override; });
+    if (Winner) Winner->bOverrideWinner = true;
+    for (auto &Term : Terms) Term.bCounts = !Winner || &Term == Winner;
 }
 
 EMythicAttributeBaseOrigin ReadProvenanceBaseOrigin(const UMythicAttributeSet &Set, const FGameplayAttribute &Attribute,
@@ -183,7 +84,7 @@ EMythicAttributeBaseOrigin ReadProvenanceBaseOrigin(const UMythicAttributeSet &S
         : EMythicAttributeBaseOrigin::Unexplained;
 }
 
-void ReadProvenanceAttribute(UMythicAbilitySystemComponent &AbilitySystem, const FMythicProvenanceEffectIndex &Index,
+void ReadProvenanceAttribute(UMythicCombatComponent &AbilitySystem, const FMythicProvenanceEffectIndex &Index,
                              const UMythicAttributeSet &Set, const FGameplayAttribute &Attribute,
                              FMythicAttributeBreakdown &Out) {
     Out = FMythicAttributeBreakdown();
@@ -201,28 +102,8 @@ void ReadProvenanceAttribute(UMythicAbilitySystemComponent &AbilitySystem, const
     Out.Evaluated = Out.Base;
 
     AppendProvenanceHeldTerms(Index, Attribute, Out.Terms);
-    const bool bHeld = !Out.Terms.IsEmpty();
-    // Capturing creates an aggregator when none exists, so an attribute no active effect modifies stays base only.
-    if (Index.Aggregated.Contains(Attribute)) {
-        FGameplayEffectAttributeCaptureSpec Capture(FGameplayEffectAttributeCaptureDefinition(
-            Attribute, EGameplayEffectAttributeCaptureSource::Target, false));
-        AbilitySystem.CaptureAttributeForGameplayEffect(Capture);
-
-        // The parameters FActiveGameplayEffectsContainer::OnAttributeAggregatorDirty evaluates the live value with.
-        FAggregatorEvaluateParameters Parameters;
-        Parameters.IncludePredictiveMods = AbilitySystem.IsNetSimulating();
-        TMap<EGameplayModEvaluationChannel, const TArray<FAggregatorMod> *> ModsByChannel;
-        if (Capture.AttemptGatherAttributeMods(Parameters, ModsByChannel)) {
-            Capture.AttemptCalculateAttributeMagnitudeWithBase(Parameters, Out.Base, Out.Evaluated);
-            ModsByChannel.KeySort(TLess<EGameplayModEvaluationChannel>());
-            for (const TPair<EGameplayModEvaluationChannel, const TArray<FAggregatorMod> *> &Channel : ModsByChannel) {
-                AppendProvenanceChannelTerms(Index, Channel.Key, Channel.Value, Out.Terms);
-            }
-        }
-    }
     SettleProvenanceOverrides(Out.Terms);
-    if (bHeld) UMythicAttributeSet::ReadCombatStat(AbilitySystem, Attribute, {}, {}, Out.Evaluated);
-    AppendProvenanceInhibitedTerms(Index, Attribute, Out.Terms);
+    if (!Out.Terms.IsEmpty()) UMythicAttributeSet::ReadCombatStat(AbilitySystem, Attribute, {}, {}, Out.Evaluated);
 
     // The server does not send the changes it holds on Mass, so a client cannot add them up. It shows the number it received.
     Out.Stored = AbilitySystem.IsOwnerActorAuthoritative()
@@ -265,7 +146,7 @@ AActor *FindBreakdownSubject(UWorld &World, const FString &Who) {
     return nullptr;
 }
 
-void LogBreakdown(const UAbilitySystemComponent &AbilitySystem, const FMythicAttributeBreakdown &Breakdown) {
+void LogBreakdown(const UMythicCombatComponent &AbilitySystem, const FMythicAttributeBreakdown &Breakdown) {
     TArray<FString> Lines;
     MythicStatDisplay::AppendBreakdownLines(Breakdown, UMythicStatComponent::Read(&AbilitySystem, Breakdown.Attribute), Lines);
     for (const FString &Line : Lines) {
@@ -280,10 +161,9 @@ void MythicStatsBreakdown(const TArray<FString> &Args, UWorld *World) {
     }
     const FString Who = Args.Num() > 0 ? Args[0] : FString(TEXT("self"));
     AActor *Subject = FindBreakdownSubject(*World, Who);
-    UMythicAbilitySystemComponent *AbilitySystem = Cast<UMythicAbilitySystemComponent>(
-        UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Subject));
+    UMythicCombatComponent *AbilitySystem = UMythicCombatComponent::Find(Subject);
     if (!AbilitySystem) {
-        UE_LOG(LogTemp, Warning, TEXT("Mythic.Stats.Breakdown: '%s' resolves to %s, which has no Mythic ability system"),
+        UE_LOG(LogTemp, Warning, TEXT("Mythic.Stats.Breakdown: '%s' resolves to %s, which has no combat component"),
                *Who, *GetNameSafe(Subject));
         return;
     }
@@ -321,17 +201,9 @@ FAutoConsoleCommandWithWorldAndArgs GMythicStatsBreakdownCmd(
 
 } // namespace
 
-float MythicAttributeProvenance::ReadTimeRemaining(const FActiveGameplayEffect &Effect, const float WorldTime) {
-    if (Effect.GetDuration() == FGameplayEffectConstants::INFINITE_DURATION) return -1.f;
-    const auto *ASC = Cast<UMythicAbilitySystemComponent>(Effect.Handle.GetOwningAbilitySystemComponent());
-    return FMath::Max(0.f, ASC ? ASC->ReadStatusRemaining(Effect, WorldTime) : Effect.GetTimeRemaining(WorldTime));
-}
-
-bool UMythicAbilitySystemComponent::ReadAttribute(const FGameplayAttribute &Attribute,
+bool UMythicCombatComponent::ReadAttribute(const FGameplayAttribute &Attribute,
                                                   FMythicAttributeBreakdown &OutBreakdown) {
-    const UMythicAttributeSet *Set = Attribute.IsValid()
-        ? Cast<UMythicAttributeSet>(GetAttributeSet(Attribute.GetAttributeSetClass()))
-        : nullptr;
+    const auto *Set = FindSet(Attribute.GetAttributeSetClass());
     if (!Set) {
         OutBreakdown = FMythicAttributeBreakdown();
         return false;
@@ -340,15 +212,11 @@ bool UMythicAbilitySystemComponent::ReadAttribute(const FGameplayAttribute &Attr
     return true;
 }
 
-void UMythicAbilitySystemComponent::ReadModifiedAttributes(TArray<FMythicAttributeBreakdown> &OutBreakdowns) {
+void UMythicCombatComponent::ReadModifiedAttributes(TArray<FMythicAttributeBreakdown> &OutBreakdowns) {
     OutBreakdowns.Reset();
     const FMythicProvenanceEffectIndex Index = BuildProvenanceEffectIndex(*this);
     TArray<FGameplayAttribute> Attributes;
-    for (const UAttributeSet *Spawned : GetSpawnedAttributes()) {
-        const UMythicAttributeSet *Set = Cast<UMythicAttributeSet>(Spawned);
-        if (!Set) {
-            continue;
-        }
+    for (const auto &Set : Sets) {
         Attributes.Reset();
         Set->GetAttributes(Attributes);
         for (const FGameplayAttribute &Attribute : Attributes) {
@@ -364,7 +232,6 @@ void UMythicAbilitySystemComponent::ReadModifiedAttributes(TArray<FMythicAttribu
 bool UMythicAttributeReadLibrary::ReadAttribute(AActor *Actor, FGameplayAttribute Attribute,
                                                 FMythicAttributeBreakdown &OutBreakdown) {
     OutBreakdown = FMythicAttributeBreakdown();
-    UMythicAbilitySystemComponent *AbilitySystem = Cast<UMythicAbilitySystemComponent>(
-        UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Actor));
+    UMythicCombatComponent *AbilitySystem = UMythicCombatComponent::Find(Actor);
     return AbilitySystem && AbilitySystem->ReadAttribute(Attribute, OutBreakdown);
 }

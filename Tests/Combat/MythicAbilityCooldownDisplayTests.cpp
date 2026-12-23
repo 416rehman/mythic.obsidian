@@ -15,8 +15,6 @@ bool FAbilityCooldownDisplayTest::RunTest(const FString&) {
     auto* Definition=MakeAbilityWindowTestDefinition(Game,FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.CinderLash")));
     RegisterAbilityTestDefinition(Skills,Definition,true,false);
     if (!TestTrue(TEXT("A skill starts its own cooldown"), Skills->StartCooldown(Definition, 100.f))) return false;
-    TestFalse(TEXT("The cooldown never adds a GAS effect"),
-        Player->GetAbilitySystemComponent()->HasMatchingGameplayTag(Definition->CooldownTag));
 
     auto Saved = Skills->CaptureAbilityCooldowns();
     if (!TestEqual(TEXT("One deadline saved"), Saved.Num(), 1)) return false;

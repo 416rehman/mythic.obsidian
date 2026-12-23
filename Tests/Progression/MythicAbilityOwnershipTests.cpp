@@ -20,7 +20,7 @@ bool FAbilityCharacterOwnershipTest::RunTest(const FString&) {
     auto* Game=NewObject<UGameInstance>(GEngine); Game->InitializeStandalone();
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
     auto* World=Game->GetWorld(); auto* Player=World->SpawnActor<AMythicPlayerState>();
-    InitializeAbilityTestPlayer(Player); auto* Skills=Player->GetSkillComponent(); auto* ASC=Player->GetMythicAbilitySystemComponent();
+    InitializeAbilityTestPlayer(Player); auto* Skills=Player->GetSkillComponent();
     auto* Shipped=LoadObject<UMythicSkillDefinition>(nullptr,TEXT("/Game/Mythic/Progression/Abilities/DA_Ability_CinderLash.DA_Ability_CinderLash"));
     if (!TestNotNull(TEXT("the shipped definition supplies a real duration cooldown"),Shipped)) return false;
     const auto MakeDefinition=[&]() {
@@ -46,7 +46,7 @@ bool FAbilityCharacterOwnershipTest::RunTest(const FString&) {
     TestTrue(TEXT("the common reward path learns the ability"),Reward->Give(Context));
     TestTrue(TEXT("reward replay is idempotent"),Reward->Give(Context));
     TestEqual(TEXT("reward replay stores one learned row"),Skills->GetSkillProgress().Num(),1);
-    TestEqual(TEXT("learning does not grant an active skill spec"),ASC->GetActivatableAbilities().Num(),0);
+    TestNull(TEXT("learning does not equip a skill"),Skills->GetWindow(0));
     Skills->LearnSkill(B); Skills->LearnSkill(LearnedOnly); Skills->GrantSlot();
     Skills->ServerEquipSkill(0,A); Skills->ServerEquipSkill(1,B);
     TestTrue(TEXT("Q contains its selected ability"),Skills->GetSkillInSlot(0)==A);
@@ -64,7 +64,6 @@ bool FAbilityCharacterOwnershipTest::RunTest(const FString&) {
     Skills->ServerUnequipSkill(0);
     TestTrue(TEXT("unequipping does not erase cooldown"),Skills->GetCooldownRemaining(A)>=Before-.1f);
     Skills->ServerEquipSkill(0,A);
-    TestFalse(TEXT("Re-equipping never grants a cooldown through GAS"), ASC->HasMatchingGameplayTag(A->CooldownTag));
     TestTrue(TEXT("The original cooldown still blocks the skill"), Skills->GetCooldownRemaining(A) > 29);
     FSerializedCharacterData Saved;
     if (!TestTrue(TEXT("real character serialization succeeds"),FSerializedCharacterData::Serialize(Player,Saved))) return false;
@@ -84,7 +83,6 @@ bool FAbilityCharacterOwnershipTest::RunTest(const FString&) {
     TestTrue(TEXT("restored state is ready for requests"),Skills->IsReady());
     TestTrue(TEXT("replaying the same character save is safe"),FSerializedCharacterData::Deserialize(Player,Saved));
     TestTrue(TEXT("load replay equips exactly Q and E"), Skills->GetWindow(0) && Skills->GetWindow(1) && !Skills->GetWindow(2) && !Skills->GetWindow(3));
-    TestEqual(TEXT("restoring a skill never grants a GAS ability"), ASC->GetActivatableAbilities().Num(), 0);
     TestEqual(TEXT("load replay cannot duplicate ownership"),Skills->GetSkillProgress().Num(),3);
     FSerializedCharacterData RoundTrip;
     TestTrue(TEXT("the reconstructed character serializes again"),FSerializedCharacterData::Serialize(Player,RoundTrip));
@@ -98,7 +96,7 @@ bool FAbilityLifecycleTest::RunTest(const FString&) {
     auto* Player=Game->GetWorld()->SpawnActor<AMythicPlayerState>(); InitializeAbilityTestPlayer(Player);
     auto* Avatar=InitializeAbilityTestAvatar(Player);
     if (!TestNotNull(TEXT("a real gameplay avatar owns the native life component"),Avatar)) return false;
-    auto* Skills=Player->GetSkillComponent(); auto* ASC=Player->GetMythicAbilitySystemComponent();
+    auto* Skills=Player->GetSkillComponent(); auto* ASC=Player->GetCombatComponent();
     // Exercise production lifecycle without depending on a retired designer prototype's behavior.
     auto* Shipped=MakeAbilityWindowTestDefinition(GetTransientPackage(),FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.CinderLash")));
     if (!FillAbilityTestStamina(*ASC, 100.f)) return false;
@@ -106,7 +104,7 @@ bool FAbilityLifecycleTest::RunTest(const FString&) {
     if (!TestNotNull(TEXT("production actor initialization populates the cached life component"),Life)) return false;
     if (!TestTrue(TEXT("the real avatar life component is initialized"),Life->IsInitialized())) return false;
     if (!TestTrue(TEXT("the real avatar can pay stamina"),Life->CanSpendStamina(10))) return false;
-    TestTrue(TEXT("GAS actor info points at the possessed avatar"),ASC->GetAvatarActor()==Avatar && Avatar->GetPlayerState()==Player);
+    TestTrue(TEXT("the combat component points at the possessed avatar"),ASC->GetAvatarActor()==Avatar && Avatar->GetPlayerState()==Player);
     int32 Begins=0,Ends=0; FGuid BegunActivation;
     auto Begin=UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FGameplayEventData* Event) {
         ++Begins;

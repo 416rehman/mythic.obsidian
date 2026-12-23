@@ -2,7 +2,6 @@
 #include "MythicAttributeSet_Defense.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
-#include "GameplayEffectExtension.h"
 #include "GameFramework/Pawn.h"
 #include "Player/MythicPlayerController.h"
 #include "NativeGameplayTags.h"
@@ -14,14 +13,11 @@
 #include "Settings/MythicDecisionSettings.h"
 #include "GAS/MythicTags_GAS.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GameplayEffectAggregator.h"
 #include "MassAbilityStatSnapshot.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Effects/MythicCrowdControl.h"
-#include "GAS/MythicAbilitySystemComponent.h"
-#include "GAS/MythicCombatRelationshipLibrary.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "AI/MythicTags_AI.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -29,7 +25,7 @@
 #include "Mass/MythicMassRowEvents.h"
 
 namespace {
-    int32 ResolveTargetTierInt(const UAbilitySystemComponent *ASC) {
+    int32 ResolveTargetTierInt(const UMythicCombatComponent *ASC) {
         if (!ASC) {
             return -1;
         }
@@ -42,7 +38,7 @@ namespace {
         return -1;
     }
 
-    FMythicCcEscalationConfig ControlRules(const UAbilitySystemComponent *ASC) {
+    FMythicCcEscalationConfig ControlRules(const UMythicCombatComponent *ASC) {
         return FMythicCrowdControlRules::ConfigForTier(GetDefault<UMythicCombatSettings>()->CcEscalationByTier, ResolveTargetTierInt(ASC));
     }
 }
@@ -86,7 +82,7 @@ bool UMythicAttributeSet_Defense::SetShield(float Value, const FGameplayEffectCo
     const float Before = UnboundTestShield;
     UnboundTestShield = FMath::Clamp(Value, 0.f, GetMaxShield());
     if (Before > UnboundTestShield) {
-        if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetOwningAbilitySystemComponent())) {
+        if (auto *ASC = GetCombatComponent()) {
             ASC->SettleShieldLoss(Before, UnboundTestShield, Context);
         }
     }
@@ -97,17 +93,12 @@ bool UMythicAttributeSet_Defense::SetShield(float Value, const FGameplayEffectCo
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
-void UMythicAttributeSet_Defense::SeedShield(UAbilitySystemComponent &System, float Value, const FGameplayEffectContextHandle &Context) {
+void UMythicAttributeSet_Defense::SeedShield(UMythicCombatComponent &System, float Value, const FGameplayEffectContextHandle &Context) {
     auto *Defense = const_cast<UMythicAttributeSet_Defense *>(System.GetSet<UMythicAttributeSet_Defense>());
     check(Defense);
     Defense->SetShield(Value, Context);
 }
 #endif
-
-TConstArrayView<FGameplayAttribute> UMythicAttributeSet_Defense::GetStateAttributes() const {
-    static const FGameplayAttribute State[] = { GetShieldChangeAttribute() };
-    return State;
-}
 
 FMythicAttributeLimits UMythicAttributeSet_Defense::GetFixedLimits(const FGameplayAttribute &Attribute) const {
     if (Attribute == GetMaxShieldAttribute()) return {TEXT("non-negative"), 0.f, MAX_flt, true, 0.f};
@@ -124,7 +115,7 @@ FMythicAttributeLimits UMythicAttributeSet_Defense::GetFixedLimits(const FGamepl
     return {};
 }
 
-bool UMythicAttributeSet_Defense::ProjectShieldCapacity(UAbilitySystemComponent &System, float Extra, float &Out) {
+bool UMythicAttributeSet_Defense::ProjectShieldCapacity(UMythicCombatComponent &System, float Extra, float &Out) {
     const auto Rule = CaptureCombatStat(System, GetMaxShieldAttribute());
     if (!Rule) return false;
     // Capacity joins the base before any percentage, override or minimum is applied.
@@ -139,7 +130,7 @@ void UMythicAttributeSet_Defense::PreAttributeChange(const FGameplayAttribute &A
     Super::PreAttributeChange(Attribute, NewValue);
     // Stat previews can evaluate an attribute set without a character.
     if (Attribute != GetMaxShieldAttribute() || !Cast<AActor>(GetOuter())) return;
-    if (auto *System = Cast<UMythicAbilitySystemComponent>(GetOwningAbilitySystemComponent())) {
+    if (auto *System = GetCombatComponent()) {
         const float Extra = System->ExtraShieldCapacity();
         if (Extra > 0.f) ensure(ProjectShieldCapacity(*System, Extra, NewValue));
     }
@@ -157,32 +148,8 @@ void UMythicAttributeSet_Defense::PostAttributeChange(const FGameplayAttribute& 
     Super::PostAttributeChange(Attribute, OldValue, NewValue);
 }
 
-bool UMythicAttributeSet_Defense::PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) {
-    if (!Super::PreGameplayEffectExecute(Data)) {
-        return false;
-    }
-    auto &Modifier = Data.EvaluatedData;
-    if (Modifier.Attribute == GetShieldChangeAttribute()) {
-        if (!Data.Target.IsOwnerActorAuthoritative() || !FMath::IsFinite(Modifier.Magnitude)) return false;
-        return !UMythicAttributeSet_Life::ModifierLowersPool(Modifier, GetShield())
-            || FMythicHarmScope::Allows(Data.EffectSpec, Data.EffectSpec.GetContext().GetOriginalInstigator(), Data.Target.GetAvatarActor());
-    }
-    return true;
-}
-
-void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) {
-    Super::PostGameplayEffectExecute(Data);
-    const auto &Mod = Data.EvaluatedData;
-    if (Mod.Attribute == GetShieldChangeAttribute()) {
-        SetShieldChange(0.f);
-        const float Before = GetShield();
-        const float Result = FAggregator::StaticExecModOnBaseValue(Before, Mod.ModifierOp, Mod.Magnitude);
-        ApplyShieldChange(Before, Result, Data.EffectSpec.GetContext());
-    }
-}
-
 bool UMythicAttributeSet_Defense::ApplyShieldChange(float Before, float After, const FGameplayEffectContextHandle &Context) {
-    auto *Target = GetOwningAbilitySystemComponent();
+    auto *Target = GetCombatComponent();
     auto *Pawn = Target && Before > 0.f && After <= 0.f ? Cast<APawn>(Target->GetAvatarActor()) : nullptr;
     if (!SetShield(After, Context)) return false;
     if (IsValid(Pawn) && IsValid(Target) && Pawn == Target->GetAvatarActor()) {
@@ -191,7 +158,7 @@ bool UMythicAttributeSet_Defense::ApplyShieldChange(float Before, float After, c
     return true;
 }
 
-void UMythicAttributeSet_Defense::ReceiveBuildups(UAbilitySystemComponent &Target, TConstArrayView<FMythicBuildup> Gains,
+void UMythicAttributeSet_Defense::ReceiveBuildups(UMythicCombatComponent &Target, TConstArrayView<FMythicBuildup> Gains,
                                                  const FGameplayEffectContextHandle &Handle) {
     auto *Defense = const_cast<UMythicAttributeSet_Defense *>(Target.GetSet<UMythicAttributeSet_Defense>());
     if (!Defense || !Target.IsOwnerActorAuthoritative()) return;
@@ -207,7 +174,7 @@ void UMythicAttributeSet_Defense::ReceiveBuildups(UAbilitySystemComponent &Targe
 }
 
 void UMythicAttributeSet_Defense::ReceiveBuildup(EMythicStatusMeter Meter, float Amount, const FGameplayEffectContextHandle &Handle) {
-    auto *TargetASC = GetOwningAbilitySystemComponent();
+    auto *TargetASC = GetCombatComponent();
     if (!TargetASC || !TargetASC->IsOwnerActorAuthoritative() || !(Amount > 0.f) || Meter >= EMythicStatusMeter::None
         || UMythicTagComponent::Has(TargetASC, GAS_STATE_DOWNED) || UMythicTagComponent::Has(TargetASC, GAS_STATE_DEAD)) return;
     const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
@@ -236,7 +203,7 @@ void UMythicAttributeSet_Defense::ReceiveBuildup(EMythicStatusMeter Meter, float
         if (Context && (Context->MassSource || Context->HitBases || (Context->ActionSnapshot && Context->ActionSnapshot->Source))) {
             UMythicStatusRegistry::TryReadApplierStat(Handle.GetOriginalInstigator(),
                 UMythicAttributeSet_Offense::GetStatusThresholdReductionAttribute(), Reduction, Handle);
-        } else if (const auto *Source = Handle.GetInstigatorAbilitySystemComponent()) {
+        } else if (const auto *Source = FMythicGameplayEffectContext::FindSource(Handle)) {
             if (const auto *Offense = Source->GetSet<UMythicAttributeSet_Offense>()) Reduction = Offense->GetStatusThresholdReduction();
         }
         Threshold = ComputeBuildupThreshold(Reduction);
@@ -300,7 +267,7 @@ void UMythicAttributeSet_Defense::ReceiveBuildup(EMythicStatusMeter Meter, float
 }
 
 bool UMythicAttributeSet_Defense::TryAdmitHardCrowdControl(FGameplayTag Status) {
-    auto *ASC = GetOwningAbilitySystemComponent();
+    auto *ASC = GetCombatComponent();
     if (!ASC || !ASC->IsOwnerActorAuthoritative() || !GetWorld()) return false;
     if (!UMythicTagComponent::Has(ASC, GAS_IMMUNE_HARDCC)) {
         const auto Config = ControlRules(ASC);
@@ -319,7 +286,7 @@ bool UMythicAttributeSet_Defense::TryAdmitHardCrowdControl(FGameplayTag Status) 
 
 void UMythicAttributeSet_Defense::GrantControlImmunity(double Seconds) {
     FMythicVitalSchedule::Drop(GetWorld(), ControlImmunity);
-    auto *System = Cast<UMythicAbilitySystemComponent>(GetOwningAbilitySystemComponent());
+    auto *System = GetCombatComponent();
     const auto Clock = System && Seconds > 0. ? FMythicVitalSchedule::ForStatus(*System, true) : nullptr;
     if (Clock) ControlImmunity = Clock->Hold(*System, FMythicHeldEffect(*GetDefault<UMythicGE_CCImmune>(), FTimespan::FromSeconds(Seconds)));
 }
@@ -327,7 +294,7 @@ void UMythicAttributeSet_Defense::GrantControlImmunity(double Seconds) {
 void UMythicAttributeSet_Defense::CaptureControl(FMythicRecovery &Recovery, double Now) const {
     Recovery.Controls.Reset();
     Recovery.ImmuneUntil = 0.;
-    const auto *ASC = GetOwningAbilitySystemComponent();
+    const auto *ASC = GetCombatComponent();
     if (!ASC) return;
     if (!CcHardTrackStates.IsEmpty()) {
         const auto Config = ControlRules(ASC);
@@ -341,7 +308,7 @@ void UMythicAttributeSet_Defense::CaptureControl(FMythicRecovery &Recovery, doub
 }
 
 bool UMythicAttributeSet_Defense::RestoreControl(const FMythicRecovery &Recovery, double Now) {
-    auto *ASC = GetOwningAbilitySystemComponent();
+    auto *ASC = GetCombatComponent();
     if (!ASC) return false;
     CcHardTrackStates.Reset();
     if (!Recovery.Controls.IsEmpty()) {
@@ -392,12 +359,12 @@ float UMythicAttributeSet_Defense::ReadBuildup(EMythicStatusMeter Meter) const {
 }
 
 void UMythicAttributeSet_Defense::ClearBuildups() {
-    const auto *ASC = GetOwningAbilitySystemComponent();
+    const auto *ASC = GetCombatComponent();
     if (ASC && ASC->IsOwnerActorAuthoritative()) PublishMeters({});
 }
 
 void UMythicAttributeSet_Defense::ResetCcAndBuildupState() {
-    UAbilitySystemComponent *ASC = GetOwningAbilitySystemComponent();
+    UMythicCombatComponent *ASC = GetCombatComponent();
     if (!ASC || !ASC->IsOwnerActorAuthoritative()) {
         return;
     }

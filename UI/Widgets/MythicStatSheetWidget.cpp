@@ -5,8 +5,7 @@
 #include "UI/Widgets/MythicSectionHeader.h"
 #include "Components/VerticalBox.h"
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemBlueprintLibrary.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
 #include "Components/HorizontalBox.h"
@@ -137,13 +136,13 @@ void UMythicStatSheetWidget::BindIfVisible() {
     if (!PC) {
         return;
     }
-    UAbilitySystemComponent *ASC = nullptr;
+    UMythicCombatComponent *ASC = nullptr;
     if (APlayerState *PS = PC->PlayerState) {
-        ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PS);
+        ASC = UMythicCombatComponent::Find(PS);
     }
     if (!ASC) {
         if (APawn *Pawn = PC->GetPawn()) {
-            ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Pawn);
+            ASC = UMythicCombatComponent::Find(Pawn);
         }
     }
     if (!ASC) {

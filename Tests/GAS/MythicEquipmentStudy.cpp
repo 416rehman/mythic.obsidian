@@ -9,8 +9,7 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicCombatStats.h"
-#include "GAS/MythicAbilitySystemComponent.h"
-#include "GAS/Effects/MythicWeaponDamageEffects.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/MythicEffectProjection.h"
 #include "GAS/MythicTags_GAS.h"
@@ -32,6 +31,7 @@
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Tests/Combat/MythicMassHit.h"
 #include "Tests/GAS/MythicAbilityStudyTimings.h"
 #include "Tests/Combat/MythicSessionRulesTestGameState.h"
 #include "Tests/GAS/MythicPaymentStudy.h"
@@ -291,7 +291,7 @@ struct FTalentTransfer {
     uint64 Sequence = 0;
     int32 Replies = 0;
 
-    bool Capture(const UMythicItemInstance &Gear, const UTalentFragment &Talents, UAbilitySystemComponent &ASC, FText &Error) {
+    bool Capture(const UMythicItemInstance &Gear, const UTalentFragment &Talents, UMythicCombatComponent &ASC, FText &Error) {
         Item = Gear.GetItemInstanceGuid();
         const FAbilitySetSource Slot{Item, Set.Get()};
         if (!Item.IsValid() || !Gear.CanApplyWornEffects()) return false;
@@ -487,8 +487,8 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
     if (!Test.TestTrue(TEXT("Player agrees with native aggregation"), Compare(First, Initial))) return;
     const auto *Talents = Gear->GetFragment<UTalentFragment>();
     if (!Test.TestNotNull(TEXT("Rolled talent source"), Talents)) return;
-    auto &PlayerASC = *Player->GetMythicAbilitySystemComponent();
-    const auto Stats = UMythicAbilitySystemComponent::BuildCombatStats(PlayerASC);
+    auto &PlayerASC = *Player->GetCombatComponent();
+    const auto Stats = PlayerASC.GetStats();
     TSet<FGuid> Permanent;
     if (!Test.TestTrue(TEXT("the current player sees both the item and the gem when choosing permanent bonuses"),
             Stats->Equipment && Stats->Equipment->IsReady()
@@ -497,9 +497,8 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
     bool bCheckedBase = false;
     for (const auto &Entry : Initial) {
         const auto &Attribute = Entry.Key;
-        const auto *Record = PlayerASC.GetStatRecord();
-        if (!Record->HasPermanent(Attribute)) continue;
-        const float WithGear = Record->FindBase(Attribute)->WithGear;
+        if (!Stats->HasPermanent(Attribute)) continue;
+        const float WithGear = Stats->FindBase(Attribute)->WithGear;
         auto *Commands = NewObject<UMythicCheatManager>(Player->GetPlayerController());
         Test.AddExpectedMessagePlain(Attribute.GetName() + TEXT(" is controlled by equipment or progression"), ELogVerbosity::Warning);
         Commands->MythSetAttribute(Attribute.GetName(), WithGear == 0.f ? 1.f : 0.f);
@@ -519,7 +518,7 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
     }
     if (!Test.TestEqual(TEXT("All worn talents were captured"), Trial.Expected.Num(), Active)) return;
     UMythicItemInstance *Transfer[] = {Gear};
-    auto &BuyerASC = *Buyer->GetMythicAbilitySystemComponent();
+    auto &BuyerASC = *Buyer->GetCombatComponent();
     if (!Test.TestTrue(TEXT("Transfer the physical item to the buyer's pack"),
         Other->TryInsertItemsIntoEmptyCarriedSlots(Transfer, true) && Gear->GetInventoryComponent() == Other)) return;
     if (!Test.TestTrue(TEXT("The carried item responds for neither owner"), !Gear->CanApplyWornEffects()
@@ -579,7 +578,7 @@ void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
     const auto Embody = [&](AMythicPlayerState &Owner, const FVector &Location) {
         auto *Body = World->SpawnActor<AMythicCharacter_Player>(Location, FRotator::ZeroRotator);
         if (Body) Owner.GetPlayerController()->Possess(Body);
-        return Body && Owner.GetMythicAbilitySystemComponent()->GetAvatarActor() == Body ? Body : nullptr;
+        return Body && Owner.GetCombatComponent()->GetAvatarActor() == Body ? Body : nullptr;
     };
     const FVector Arena(12000., -18000., 500.);
     auto *Avatar = Embody(*Player, Arena);
@@ -592,8 +591,8 @@ void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
     const auto Made = Game.GetSubsystem<UMythicItemFactorySubsystem>()->CreateItemReady(Request);
     if (!Test.TestTrue(TEXT("Create the configured item"), Made.IsSuccess())) return;
     auto *Gear = Made.Item.Get();
-    auto &Human = *Player->GetMythicAbilitySystemComponent();
-    auto &Rival = *Opponent->GetMythicAbilitySystemComponent();
+    auto &Human = *Player->GetCombatComponent();
+    auto &Rival = *Opponent->GetCombatComponent();
     const auto Pose = Target->GetActorTransform();
     const int32 First = FindSlot(*Inventory, *Gear, EMythicInventorySlotDomain::Equipment);
     const int32 Second = FindSlot(*Other, *Gear, EMythicInventorySlotDomain::Equipment);
@@ -602,12 +601,10 @@ void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
         Defense::SeedShield(*ASC, 0.f);
         UMythicAttributeSet_Life::SeedHealth(*ASC, ASC->GetNumericAttribute(Life::GetMaxHealthAttribute()));
     }
-    const auto *Effect = MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject();
-    if (!Test.TestNotNull(TEXT("Weapon damage"), Effect)) return;
     const auto Incident = Gear->GetItemInstanceGuid();
     uint32 Strikes = 0;
     MythicCombat::FHitRollKey Roll{Incident};
-    const auto Attack = [&](const TCHAR *Label, UMythicAbilitySystemComponent &Source, UMythicAbilitySystemComponent &Target,
+    const auto Attack = [&](const TCHAR *Label, UMythicCombatComponent &Source, UMythicCombatComponent &Target,
             const FTransform &Victim, FGameplayTag Origin, const FVector &LocalTravel, bool bCritical, bool bVeto = false) {
         auto Handle = Source.MakeEffectContext();
         auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
@@ -640,10 +637,9 @@ void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
         Snapshot->RolledDamage = 2.f;
         Hit->ActionSnapshot = Snapshot;
         const float Before = Target.GetSet<UMythicAttributeSet_Life>()->GetHealth();
-        FGameplayEffectSpec Spec(Effect, Handle, 1.f);
-        const bool bApplied = Source.ApplyGameplayEffectSpecToTarget(Spec, &Target).WasSuccessfullyApplied();
+        const bool bStruck = MythicMassHit::ActorHitsActor(Source, *Target.GetAvatarActor(), Handle);
         const float Lost = Before - Target.GetSet<UMythicAttributeSet_Life>()->GetHealth();
-        Test.TestTrue(FString(Label) + TEXT(" takes health"), bApplied && Hit->ResolvedDamage.bAccepted && Lost > 0.f);
+        Test.TestTrue(FString(Label) + TEXT(" takes health"), bStruck && Hit->ResolvedDamage.bAccepted && Lost > 0.f);
         Test.TestEqual(FString(Label) + TEXT(" matches the receipt"), Hit->ResolvedDamage.HealthLost, Lost, UE_KINDA_SMALL_NUMBER);
         Test.TestEqual(Label, Hit->IsCriticalHit(), bCritical);
         return Lost;

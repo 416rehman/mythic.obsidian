@@ -1,7 +1,5 @@
 #pragma once
-#include "AbilitySystemComponent.h"
 #include "MythicAbilityTagRelationshipMapping.h"
-#include "Abilities/MythicGameplayAbility.h"
 #include "AttributeSets/MythicAttributeSet.h"
 #include "MassAbilityResourceSample.h"
 #include "MassAbilities/Participant.h"
@@ -10,8 +8,11 @@
 #include "Misc/Timespan.h"
 #include "Abilities/MythicAbilityWindowTypes.h"
 #include "Combat/MythicCombatPresentationProjection.h"
+#include "Components/ActorComponent.h"
 #include "Cues/MythicAbilityPoseRemnant.h"
-#include "MythicAbilitySystemComponent.generated.h"
+#include "Cues/MythicHeldCue.h"
+#include "GameplayEffectTypes.h"
+#include "MythicCombatComponent.generated.h"
 
 namespace MythicMassCombat { class FShieldGrants; }
 class AGameStateBase;
@@ -23,6 +24,7 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FMythicOwnedShieldRemoved, FGuid);
 class UMythicEventComponent;
 class UMythicLifeComponent;
 class UMythicStatusEffectDefinition;
+class UMythicTagComponent;
 struct FMythicAttributeBreakdown;
 struct FMythicCombatStats;
 struct FMythicEquippedAffixes;
@@ -41,25 +43,54 @@ struct FMythicMovementStart {
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicMovementStarted, const FMythicMovementStart &);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicAbilityMovement, UObject *, const FVector&);
-DECLARE_MULTICAST_DELEGATE_OneParam(FMythicStatusGroupWillRefresh, FActiveGameplayEffectHandle);
 
-UCLASS(BlueprintType, Blueprintable)
-class MYTHIC_API UMythicAbilitySystemComponent : public UAbilitySystemComponent {
+/**
+ * What a player fights with: their stats, health, stamina and shields, and the effects and cues on them. It lives on the
+ * player state, so it outlasts each body. The server works everything out and shares the numbers with the player's row on Mass.
+ */
+UCLASS(BlueprintType)
+class MYTHIC_API UMythicCombatComponent : public UActorComponent {
     GENERATED_BODY()
 
 public:
-    UMythicAbilitySystemComponent(const FObjectInitializer &ObjectInitializer = FObjectInitializer::Get());
+    UMythicCombatComponent();
 
-    /** The engine starts the abilities that wait for the event, then every other listener hears it. */
-    virtual int32 HandleGameplayEvent(FGameplayTag EventTag, const FGameplayEventData *Payload) override;
-    virtual void AbilitySpecInputPressed(FGameplayAbilitySpec& Spec) override;
-    virtual void AbilitySpecInputReleased(FGameplayAbilitySpec& Spec) override;
-    static TSharedPtr<const FMythicCombatStats> PlayerStats(const UAbilitySystemComponent &System);
-    static TSharedPtr<FMythicCombatStats> BuildCombatStats(UAbilitySystemComponent &System);
-    /** The bases here are right even while the engine still has updates to apply. Read rules through PlayerStats. */
-    const FMythicCombatStats *GetStatRecord() const { return Stats.Get(); }
+    /**
+     * The combat component of a player, given their body, controller or player state. Empty for everything else, such as an
+     * NPC, whose combat numbers live on Mass.
+     */
+    UFUNCTION(BlueprintPure, Category = "Mythic|Combat", meta = (DisplayName = "Get Combat Component", DefaultToSelf = "Actor"))
+    static UMythicCombatComponent *Find(const AActor *Actor);
+
+    /** The body the player controls now, or the owner itself before they have one. */
+    AActor *GetAvatarActor() const { return Avatar.Get(); }
+    /** Put the player in this body. Call it again when the same body gains a controller. */
+    void SetAvatar(AActor *Next);
+    bool IsOwnerActorAuthoritative() const { return GetOwner() && GetOwner()->HasAuthority(); }
+    /** A context that names this character as the source and its body as the cause. */
+    FGameplayEffectContextHandle MakeEffectContext() const;
+
+    TConstArrayView<TObjectPtr<UMythicAttributeSet>> GetAttributeSets() const { return Sets; }
+    void AddSet(UMythicAttributeSet &Set);
+    template <class T>
+    const T *GetSet() const { return static_cast<const T *>(FindSet(T::StaticClass())); }
+    bool HasAttributeSetForAttribute(const FGameplayAttribute &Attribute) const { return FindSet(Attribute.GetAttributeSetClass()) != nullptr; }
+    void GetAllAttributes(TArray<FGameplayAttribute> &Out) const;
+    /** The stat with every bonus counted. 0 when the character does not have it. */
+    float GetNumericAttribute(const FGameplayAttribute &Attribute) const;
+    float GetNumericAttributeBase(const FGameplayAttribute &Attribute) const;
+    /** Write a stat's base on the server. Limits, derived stats and everyone who reads the stat follow at once. */
+    void SetNumericAttributeBase(const FGameplayAttribute &Attribute, float Value);
+    FOnGameplayAttributeValueChange &GetGameplayAttributeValueChangeDelegate(const FGameplayAttribute &Attribute) {
+        return StatListeners.FindOrAdd(Attribute);
+    }
+
+    /** The server's record of every stat. Null on a client. */
+    TSharedPtr<const FMythicCombatStats> GetStats() const { return Stats; }
     /** Set the starting values and derived stats these effects describe. An entry that cannot run is logged and skipped. */
     void SetStartingStats(TConstArrayView<TSubclassOf<UGameplayEffect>> Effects);
+    /** Change what the character has before rewards and gear. A stat that a reward controls stays as it was. */
+    void SetOwnStat(const FGameplayAttribute &Attribute, float Value);
     /** Replace every reward and worn roll at once. An error leaves the old ones in place. */
     bool SetPermanentStats(TArray<FMythicPermanentStat> &&Rows, FString &Error);
     /** Actions choose conditional bonuses from this gear, and refuse to start while it is not ready. */
@@ -81,52 +112,30 @@ public:
     FMythicOwnedShieldRemoved OnOwnedShieldRemoved;
     FMythicMovementStarted OnAbilityMovementStarted;
     FMythicAbilityMovement OnAbilityMovementEnded;
-    /** Fired before a refresh can run callbacks, even when the group is already full. */
-    FMythicStatusGroupWillRefresh OnStatusGroupWillRefresh;
     bool HasDueCondition(double Now) const {
         return (VitalDeadlineHandle && VitalDeadline <= Now) || HasDueStatus(Now);
     }
     void SettleDueCondition();
-    float ReadStatusRemaining(const FActiveGameplayEffect &Effect, float GameTime, uint64 *Order = nullptr) const;
     bool IsStatusPulseDue() const;
     bool ExecuteDueStatusPulses();
-    void TrackStatusPulse(FActiveGameplayEffectHandle Handle, double Period, double FirstDelay, bool bExpiresNow = false);
-    bool CaptureStatusPhase(FActiveGameplayEffectHandle Handle, double Now, FMythicStatusSpill &Group, uint64 *Order = nullptr) const;
-    const FActiveGameplayEffect *FindSourceStatus(const UMythicStatusEffectDefinition &Definition,
-        const FMythicEntityId &Source, const AActor *LocalSource = nullptr) const;
     /** Local projection invalidation after avatar, grant/removal or input suppression changes. No replicated loadout. */
     FSimpleMulticastDelegate OnAbilityProjectionChanged;
     bool CanAcceptAbilityInput() const;
     UPROPERTY()
     TObjectPtr<UMythicAbilityTagRelationshipMapping> AbilityTagRelationshipMapping;
 
+    virtual void InitializeComponent() override;
     virtual void BeginPlay() override;
-    /** Leaves attribute sets that have nothing to send out of replication. */
-    virtual void ReadyForReplication() override;
-
-    /** Rebuild persistent equipment-affix handles after possession, avatar swaps and reconnect actor-info setup. */
-    virtual void InitAbilityActorInfo(AActor *InOwnerActor, AActor *InAvatarActor) override;
-
-    /** Registers an activated Mythic ability in its local activation group before activation callbacks run. */
-    virtual void NotifyAbilityActivated(FGameplayAbilitySpecHandle Handle, UGameplayAbility *Ability) override;
-
-    /** Unregisters an ended Mythic ability from its local activation group before end callbacks run. */
-    virtual void NotifyAbilityEnded(FGameplayAbilitySpecHandle Handle, UGameplayAbility *Ability,
-                                    bool bWasCancelled) override;
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
     void SetTagRelationshipMapping(UMythicAbilityTagRelationshipMapping *NewMapping);
-
-    /** Returns every Mythic attribute set currently registered to this ability-system component. */
-    UFUNCTION(BlueprintCallable, Category = MythicAbilitySystemComponent)
-    const TArray<UMythicAttributeSet *> &GetAttributeSets() const;
 
     /** Reconciles native Current/Maximum contracts after actor-info setup or bulk attribute initialization. */
     void ReconcileAllBoundedAttributes();
 
     /**
      * Reads how an attribute reaches its live value: base, every active modifier, then the attribute set's clamp.
-     * False when no Mythic attribute set on this component owns the attribute. Not const: when an effect names the
-     * attribute but no aggregator exists yet, GAS creates one to capture it.
+     * False when no Mythic attribute set on this component owns the attribute.
      */
     bool ReadAttribute(const FGameplayAttribute &Attribute, FMythicAttributeBreakdown &OutBreakdown);
 
@@ -151,33 +160,8 @@ public:
     /** Reads every attribute with a modifier, a clamp, or a base nothing explains, from one pass over the effects. */
     void ReadModifiedAttributes(TArray<FMythicAttributeBreakdown> &OutBreakdowns);
 
-    /** Active ability count for each activation group on this local authority or predicting client ASC. */
-    int32 ActivationGroupCounts[static_cast<uint8>(EMythicAbilityActivationGroup::MAX)] = {};
-
-    using TShouldCancelAbilityFunc = TFunctionRef<bool(const UMythicGameplayAbility *MythicAbility, FGameplayAbilitySpecHandle Handle)>;
-
-    bool IsActivationGroupBlocked(EMythicAbilityActivationGroup Group) const;
-    void AddAbilityToActivationGroup(EMythicAbilityActivationGroup Group, UMythicGameplayAbility *MythicAbility);
-    void RemoveAbilityFromActivationGroup(EMythicAbilityActivationGroup Group, UMythicGameplayAbility *MythicAbility);
-    void CancelActivationGroupAbilities(EMythicAbilityActivationGroup Group, UMythicGameplayAbility *IgnoreMythicAbility, bool bReplicateCancelAbility);
-    void CancelAbilitiesByFunc(TShouldCancelAbilityFunc ShouldCancelFunc, bool bReplicateCancelAbility);
-
-    void GetAbilityTargetData(const FGameplayAbilitySpecHandle AbilityHandle, FGameplayAbilityActivationInfo ActivationInfo,
-                              FGameplayAbilityTargetDataHandle &OutTargetDataHandle);
-
-    void AbilityInputTagPressed(const FGameplayTag &InputTag);
-    void AbilityInputTagReleased(const FGameplayTag &InputTag);
-    void AbilityInputTagCanceled(const FGameplayTag &InputTag);
-    void AbilityInputSpecCanceled(FGameplayAbilitySpecHandle SpecHandle);
     void SetAbilityInputSuppressed(bool bSuppressed);
 
-    /** Queues one already-authorized exact ability spec for the normal input processing lifecycle. */
-    void AbilityInputSpecPressed(FGameplayAbilitySpecHandle SpecHandle);
-
-    /** Queues release for one previously pressed exact ability spec without matching any dynamic input tags. */
-    void AbilityInputSpecReleased(FGameplayAbilitySpecHandle SpecHandle);
-
-    void ProcessAbilityInput(float DeltaTime, bool bGamePaused);
     void ClearAbilityInput();
 
     /** Executes a transient gameplay cue on every client through the authoritative unreliable multicast path. */
@@ -193,10 +177,31 @@ public:
     UFUNCTION(BlueprintCallable, Category = "GameplayCue")
     void ExecuteGameplayCueOwnerOnly(FGameplayTag CueTag, const FGameplayCueParameters &CueParams);
 
-    UFUNCTION(Client, Unreliable, Category = "GameplayCue")
-    void Client_ExecuteGameplayCue(FGameplayTag CueTag, FGameplayCueParameters Parameters);
+    /** Play a cue on this machine only. */
+    void PlayCue(const FGameplayTag &Cue, EGameplayCueEvent::Type Event, const FGameplayCueParameters &Parameters) const;
 
 private:
+    UFUNCTION(Client, Unreliable)
+    void ClientPlayCue(FGameplayTag Cue, const FGameplayCueParameters &Parameters);
+    UFUNCTION(NetMulticast, Unreliable)
+    void MulticastPlayCue(FGameplayTag Cue, EGameplayCueEvent::Type Event, const FGameplayCueParameters &Parameters);
+    UFUNCTION()
+    void OnRep_Avatar();
+    void BindAvatar();
+    UMythicAttributeSet *FindSet(const UClass *Type) const;
+
+    UPROPERTY(Transient, ReplicatedUsing = OnRep_Avatar)
+    TWeakObjectPtr<AActor> Avatar;
+
+    /** Cues that run until the action behind them ends. A player who arrives later sees them too. */
+    UPROPERTY(Transient, Replicated)
+    FMythicHeldCues HeldCues;
+
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UMythicAttributeSet>> Sets;
+
+    TMap<FGameplayAttribute, FOnGameplayAttributeValueChange> StatListeners;
+
     friend class UMythicAttributeSet;
     friend class UMythicLifeComponent;
     friend class UMythicTagComponent;
@@ -210,19 +215,15 @@ private:
         FVitalGauge(FMassAbilityResourceSample Sample, float NewRate) : Balance(Sample), Rate(NewRate), bSet(true) {}
     };
     TWeakObjectPtr<UMythicLifeComponent> VitalOwner;
-    /** Set on the server for a player, and for an NPC that wears gear. */
     TSharedPtr<FMythicCombatStats> Stats;
-    /** Null for a character that keeps its states here. */
     UPROPERTY(Transient)
     TObjectPtr<UMythicTagComponent> CharacterTags;
-    /** Null for a character whose listeners are kept here. */
     UPROPERTY(Transient)
     TObjectPtr<UMythicEventComponent> CharacterEvents;
-    /** True when an ability the engine runs waits for this event. */
-    static bool ObservesEvent(const UAbilitySystemComponent &Source, FGameplayTag Event);
-    int32 CountTag(const FGameplayTag &Tag) const { return GameplayTagCountContainer.GetExplicitTagCount(Tag); }
     bool bOnMass = false;
-    FMythicCombatStats &OwnStats();
+    void RecordStats(UMythicAttributeSet &Set);
+    /** Mark the stats an ability keeps from the moment it starts. */
+    void MarkCombatStats();
     float LimitBase(const FGameplayAttribute &Attribute, float Value) const;
     void SetPlayerStats(FMythicPlayerValuesFragment *Values);
     /** Work out the derived stats that read this one, or all of them. */
@@ -273,14 +274,7 @@ private:
     void ArmVitalDeadline();
     void CommitVitalCrossings();
 
-    struct FStatusSchedule;
-    TPimplPtr<FStatusSchedule> StatusSchedule;
-    uint64 StatusDeadlineHandle = 0;
-    FTimespan StatusDeadline;
     bool HasDueStatus(double Now) const;
-    void ArmStatusDeadline();
-    void ProcessStatusPulses();
-    void OnPulseRemoved(const FGameplayEffectRemovalInfo &Info, FActiveGameplayEffectHandle Handle);
 
 private:
     TWeakPtr<MythicMassCombat::FShieldGrants> ShieldGrants;
@@ -293,26 +287,13 @@ private:
     void ClearOwnedShields();
 
 protected:
-    virtual void OnTagUpdated(const FGameplayTag &Tag, bool TagExists) override;
-    virtual void OnGiveAbility(FGameplayAbilitySpec& AbilitySpec) override;
-    virtual void OnRemoveAbility(FGameplayAbilitySpec& AbilitySpec) override;
-    UFUNCTION(Server, Reliable)
-    void ServerAbilityInputCanceled(FGameplayAbilitySpecHandle SpecHandle, FPredictionKey ActivationKey);
-    void CancelActiveAbilityInput(FGameplayAbilitySpecHandle SpecHandle, const FPredictionKey* RequiredKey = nullptr);
-    struct FAbilityInputEdge { FGameplayAbilitySpecHandle Handle; bool bPressed = false; uint32 CancelEpoch = 0; };
-    TArray<FAbilityInputEdge> AbilityInputEdges;
-    TMap<FGameplayAbilitySpecHandle,uint32> InputCancelEpochs;
-    TArray<FGameplayAbilitySpecHandle> ProcessingInputOwners;
-    uint32 InputClearEpoch = 0;
-    TMap<FGameplayTag,TArray<FGameplayAbilitySpecHandle>> PressedInputOwners;
-    TArray<FGameplayAbilitySpecHandle> InputHeldSpecHandles;
     struct FMythicCachedPressureSnapshot {
         FMythicCombatPressureSnapshot Snapshot;
         double EffectivePressure = 0.0;
         TWeakObjectPtr<const AActor> Actor;
         TWeakObjectPtr<const UWorld> World;
         TWeakObjectPtr<const AGameStateBase> GameState;
-        int32 SpawnedAttributeCount = INDEX_NONE;
+        int32 SetCount = INDEX_NONE;
         float WeaponDamageMaximumMultiplier = 0.0f;
         float CombatRatingFallbackAttacksPerSecond = 0.0f;
         float MinAttackSpeedPlayRate = 0.0f;
@@ -330,7 +311,4 @@ protected:
     mutable FMythicCachedPressureSnapshot CachedPressureSnapshot;
 
     bool bAbilityInputSuppressed = false;
-    bool bProcessingAbilityInput = false;
-    bool bClearingAbilityInput = false;
-    bool bInputWasBlocked = false;
 };

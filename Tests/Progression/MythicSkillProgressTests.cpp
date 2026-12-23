@@ -433,7 +433,7 @@ bool FMythicSkillProgressRoundTripTest::RunTest(const FString &Parameters) {
     auto* RestoredPlayer=Fixture.GameInstance->GetWorld()->SpawnActor<AMythicPlayerState>();
     RestoredPlayer->AuthoritySetPersistentEntityId(Fixture.PlayerState->GetPersistentEntityId());
     RestoredPlayer->SetPersistentCharacterId(Fixture.PlayerState->GetPersistentCharacterId());
-    RestoredPlayer->GetMythicAbilitySystemComponent()->InitAbilityActorInfo(RestoredPlayer,RestoredPlayer);
+    RestoredPlayer->GetCombatComponent()->SetAvatar(RestoredPlayer);
     Skills=RestoredPlayer->GetSkillComponent();
     Skills->SetRestoring(true);
     Skills->RestoreSkillProgress(Data.SkillProgress,Data.SkillModifierCapacity);

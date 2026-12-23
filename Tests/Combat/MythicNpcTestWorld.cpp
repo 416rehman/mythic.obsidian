@@ -8,8 +8,9 @@
 #include "Engine/World.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
@@ -91,9 +92,9 @@ bool FMythicNpcTestWorld::SpawnWearer(FAutomationTestBase &Test) {
     if (!Pawn) return false;
     Controller->Possess(Pawn);
     Controller->SetPlayer(NewObject<ULocalPlayer>(GEngine));
-    auto *ASC = Player->GetMythicAbilitySystemComponent();
+    auto *ASC = Player->GetCombatComponent();
     return Test.TestTrue(TEXT("The character owns the equipped player's abilities"),
-        ASC && ASC->GetAvatarActor() == Pawn && Pawn->GetAbilitySystemComponent() == ASC);
+        ASC && ASC->GetAvatarActor() == Pawn && Pawn->GetCombatComponent() == ASC);
 }
 
 bool FMythicNpcTestWorld::SpawnPlayer() {

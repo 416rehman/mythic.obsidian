@@ -12,7 +12,7 @@ bool FAbilityRewardReadinessTest::RunTest(const FString&) {
     auto* Game=NewObject<UGameInstance>(GEngine); Game->InitializeStandalone();
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
     auto* Player=Game->GetWorld()->SpawnActor<AMythicPlayerState>(); InitializeAbilityTestPlayer(Player);
-    auto* Skills=Player->GetSkillComponent(); auto* ASC=Player->GetMythicAbilitySystemComponent();
+    auto* Skills=Player->GetSkillComponent();
     auto* PC=Game->GetWorld()->SpawnActor<APlayerController>(); PC->PlayerState=Player;
     auto* A=MakeAbilityWindowTestDefinition(Game,FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.CinderLash")));
     auto* B=MakeAbilityWindowTestDefinition(Game,FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.ObsidianMaw")));
@@ -38,9 +38,9 @@ bool FAbilityRewardReadinessTest::RunTest(const FString&) {
     TestEqual(TEXT("saving before readiness retains reward and restored progress without duplicate rows"),EarlySave.Num(),2);
     const auto* SavedB=EarlySave.FindByPredicate([&](const auto& Row) { return Row.Skill.Get()==B; });
     TestTrue(TEXT("nonzero practice and mastery survive pending restore export"),SavedB && SavedB->Uses==19 && SavedB->Level==2 && SavedB->bLearned);
-    TestTrue(TEXT("four sockets retain desired Q/E and empty R/T while no specs are granted"),
+    TestTrue(TEXT("four sockets retain desired Q/E and empty R/T while no skill is usable"),
         EarlySlots.Num()==4 && EarlySlots[0]==B && EarlySlots[1]==A
-        && EarlySlots[2].IsNull() && EarlySlots[3].IsNull() && ASC->GetActivatableAbilities().IsEmpty());
+        && EarlySlots[2].IsNull() && EarlySlots[3].IsNull() && !Skills->GetWindow(0) && !Skills->GetWindow(1));
     TestTrue(TEXT("cooldown debt remains exportable during loading"),EarlyDebt.Num()==1 && EarlyDebt[0].RemainingSeconds>19 && EarlyDebt[0].RemainingSeconds<=20);
     TestFalse(TEXT("pending state is not usable gameplay"),Skills->IsReady());
     // A second character restores exactly the data a save-and-exit would have written before readiness.
@@ -64,7 +64,6 @@ bool FAbilityRewardReadinessTest::RunTest(const FString&) {
     Catalog->OnReady.Broadcast();
     TestEqual(TEXT("duplicate readiness cannot duplicate progress"),Skills->GetSkillProgress().Num(),2);
     TestTrue(TEXT("a repeated notification keeps both bindings"), Skills->GetWindow(0) == Q && Skills->GetWindow(1) == E);
-    TestTrue(TEXT("no skill grant exists on the ability system"), ASC->GetActivatableAbilities().IsEmpty());
     TestTrue(TEXT("debt survives materialization"),Skills->GetCooldownRemaining(B)>0);
     return true;
 }

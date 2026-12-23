@@ -7,21 +7,9 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
-#include "GameplayEffectComponents/TargetTagsGameplayEffectComponent.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerState.h"
 #include "Tests/GAS/MythicStatTestSupport.h"
-
-namespace {
-FActiveGameplayEffectHandle ApplyEngineEffect(UAbilitySystemComponent &System, const FGameplayTag &Granted) {
-    auto *Effect = NewObject<UGameplayEffect>(GetTransientPackage());
-    Effect->DurationPolicy = EGameplayEffectDurationType::Infinite;
-    FInheritedTagContainer Tags;
-    Tags.AddTag(Granted);
-    Effect->FindOrAddComponent<UTargetTagsGameplayEffectComponent>().SetAndApplyTargetTagChanges(Tags);
-    return System.ApplyGameplayEffectSpecToSelf(FGameplayEffectSpec(Effect, System.MakeEffectContext(), 1.f));
-}
-}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCharacterTagsTest, "Mythic.GAS.CharacterTags.OwnedByPlayer",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -53,34 +41,21 @@ bool FMythicCharacterTagsTest::RunTest(const FString &) {
     FTags::Add(Player, One);
     TestTrue(TEXT("both holders count"), FTags::Has(&Player, Slowed) && FTags::Count(Player, Slowed) == 2);
     TestTrue(TEXT("a parent tag finds the state"), FTags::Has(&Player, Parent) && FTags::Count(Player, Parent) == 2);
-    TestTrue(TEXT("the engine's ability checks see it too"), Player.GetTagCount(Slowed) == 2);
     FTags::Remove(Player, One);
     TestTrue(TEXT("one holder leaving keeps the state"), FTags::Has(&Player, Slowed) && FTags::Count(Player, Slowed) == 1);
     FTags::Remove(Player, One);
     FTags::Remove(Player, One);
-    TestTrue(TEXT("the last holder ends it, and a spare removal does nothing"), !FTags::Has(&Player, Slowed) && !Player.GetTagCount(Slowed));
+    TestTrue(TEXT("the last holder ends it, and a spare removal does nothing"), !FTags::Has(&Player, Slowed) && !FTags::Count(Player, Slowed));
     TestTrue(TEXT("listeners hear the start and the end once"), Held == 2 && Parents == 2 && Any == 2);
     TestEqual(TEXT("a source listener hears every change"), Changes, 4);
-
-    // Abilities and effects the engine still runs give tags on their own.
-    const auto First = ApplyEngineEffect(Player, Slowed);
-    const auto Second = ApplyEngineEffect(Player, Slowed);
-    TestTrue(TEXT("an engine effect's tag is a state like any other"), FTags::Has(&Player, Slowed));
-    Player.RemoveActiveGameplayEffect(First);
-    TestTrue(TEXT("a second engine effect keeps it"), FTags::Has(&Player, Slowed));
-    FTags::Add(Player, One);
-    Player.RemoveActiveGameplayEffect(Second);
-    TestTrue(TEXT("a state outlives the engine effect when something else holds it"), FTags::Has(&Player, Slowed));
-    FTags::Remove(Player, One);
-    TestTrue(TEXT("nothing is left behind"), !FTags::Has(&Player, Slowed) && !FTags::Count(Player, Slowed) && !Player.GetTagCount(Slowed));
 
     FTags::Add(Player, One);
     FTags::Add(Player, One);
     FTags::Set(Player, Slowed, true);
     TestEqual(TEXT("Set holds a state once"), FTags::Count(Player, Slowed), 1);
-    ApplyEngineEffect(Player, Slowed);
+    FTags::Add(Player, One);
     FTags::Set(Player, Slowed, false);
-    TestTrue(TEXT("Set ends a state whatever holds it"), !FTags::Has(&Player, Slowed) && !Player.GetTagCount(Slowed));
+    TestTrue(TEXT("Set ends a state whatever holds it"), !FTags::Has(&Player, Slowed) && !FTags::Count(Player, Slowed));
 
     // A listener that changes a state must not leave the others with an old one.
     TArray<bool> Order;
@@ -131,12 +106,10 @@ bool FMythicCharacterTagsClientTest::RunTest(const FString &) {
     FTags::Set(Server, GAS_STATE_INCOMBAT, true);
     Receive();
     TestTrue(TEXT("the player reads the state the server set"), FTags::Has(&Client, GAS_STATE_INCOMBAT) && FTags::HasState(&Client, GAS_STATE_INCOMBAT));
-    TestEqual(TEXT("the engine's ability checks on the player's side see it too"), Client.GetTagCount(GAS_STATE_INCOMBAT), 1);
     FTags::Set(Server, GAS_STATE_INCOMBAT, false);
     FTags::Set(Server, GAS_STATE_DOWNED, true);
     Receive();
-    TestTrue(TEXT("one state replaces the other"), !FTags::Has(&Client, GAS_STATE_INCOMBAT) && FTags::Has(&Client, GAS_STATE_DOWNED)
-        && !Client.GetTagCount(GAS_STATE_INCOMBAT));
+    TestTrue(TEXT("one state replaces the other"), !FTags::Has(&Client, GAS_STATE_INCOMBAT) && FTags::Has(&Client, GAS_STATE_DOWNED));
     TestEqual(TEXT("each change is heard once"), Heard.Num(), 3);
     Receive();
     TestEqual(TEXT("an update that changes nothing is silent"), Heard.Num(), 3);

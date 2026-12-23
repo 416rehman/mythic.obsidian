@@ -15,6 +15,8 @@
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/Abilities/MythicAbilityCost_Health.h"
 #include "GAS/Executions/MythicDamageApplication.h"
+#include "Tests/Combat/MythicMassHit.h"
+#include "Tests/Combat/MythicTestBody.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Tests/GAS/MythicFallDamageTestTypes.h"
 #include "Tests/GAS/MythicPaymentStudy.h"
@@ -25,8 +27,9 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
@@ -38,7 +41,6 @@
 #include "Rewards/LootReward.h"
 #include "Rewards/LootScaling.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Tests/Combat/MythicTestEffects.h"
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"
 #include "GAS/MythicEventComponent.h"
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
@@ -78,19 +80,19 @@ bool BuildRuneAbilityTestWorld(FAutomationTestBase &Test, FMythicRuneAbilityTest
     return Test.TestNotNull(TEXT("standalone world exists"), Out.World);
 }
 
-float RuneAbilityTestHealthOf(const UAbilitySystemComponent *ASC) {
+float RuneAbilityTestHealthOf(const UMythicCombatComponent *ASC) {
     return ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
 }
 
-float RuneAbilityTestShield(const UAbilitySystemComponent *ASC) {
+float RuneAbilityTestShield(const UMythicCombatComponent *ASC) {
     return ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield();
 }
 
-float RuneAbilityTestMaxShield(const UAbilitySystemComponent *ASC) {
+float RuneAbilityTestMaxShield(const UMythicCombatComponent *ASC) {
     return ASC->GetNumericAttribute(UMythicAttributeSet_Defense::GetMaxShieldAttribute());
 }
 
-UMythicGA_Rune *EquipTestRune(UMythicAbilitySystemComponent *System, TSubclassOf<UMythicGA_Rune> Class,
+UMythicGA_Rune *EquipTestRune(UMythicCombatComponent *System, TSubclassOf<UMythicGA_Rune> Class,
                              UMythicRuneDefinition *Definition = nullptr) {
     if (!System || !Class) return nullptr;
     if (!Definition) {
@@ -100,24 +102,6 @@ UMythicGA_Rune *EquipTestRune(UMythicAbilitySystemComponent *System, TSubclassOf
     auto *Rune = NewObject<UMythicGA_Rune>(System, Class, NAME_None, RF_Transient);
     Rune->Attach(*System, *Definition);
     return Rune->IsWorn() ? Rune : nullptr;
-}
-
-bool IsRuneAbilityTestSpecActive(const UAbilitySystemComponent *ASC, const FGameplayAbilitySpecHandle Handle) {
-    const FGameplayAbilitySpec *Spec = ASC->FindAbilitySpecFromHandle(Handle);
-    return Spec && Spec->IsActive();
-}
-
-void ApplyRuneAbilityTestDamage(UAbilitySystemComponent *ASC, float Amount) {
-    UGameplayEffect *Effect = NewObject<UGameplayEffect>(GetTransientPackage(), FName(TEXT("RuneTest_Damage")));
-    Effect->DurationPolicy = EGameplayEffectDurationType::Instant;
-
-    FGameplayModifierInfo Mod;
-    Mod.Attribute = UMythicAttributeSet_Life::GetDamageAttribute();
-    Mod.ModifierOp = EGameplayModOp::Additive;
-    Mod.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(Amount));
-    Effect->Modifiers.Add(Mod);
-
-    ASC->ApplyGameplayEffectToSelf(Effect, 1.0f, ASC->MakeEffectContext());
 }
 
 // One automation test runs inside a single engine frame. World time only moves through UWorld::Tick, and the world
@@ -144,21 +128,13 @@ AMythicPlayerController *SpawnRuneAbilityTestController(UWorld *World, AMythicDa
     AMythicPlayerController *PC = World->SpawnActor<AMythicPlayerController>();
     if (PC && Pawn) {
         Pawn->Controller = PC;
-        Pawn->AbilitySystem->InitAbilityActorInfo(Pawn, Pawn);
+        Pawn->AbilitySystem->SetAvatar(Pawn);
     }
     return PC;
 }
-
-void ApplyRuneAbilityTestGuardEffect(UAbilitySystemComponent *ASC, TSubclassOf<UGameplayEffect> EffectClass, float Amount, float Seconds) {
-    const FGameplayEffectSpecHandle Spec = ASC->MakeOutgoingSpec(EffectClass, 1.0f, ASC->MakeEffectContext());
-    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Amount);
-    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_DURATION, Seconds);
-    ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
 }
 
-}
-
-UMythicRuneTestSeamAbility *UMythicRuneTestSeamAbility::Equip(UMythicAbilitySystemComponent *System) {
+UMythicRuneTestSeamAbility *UMythicRuneTestSeamAbility::Equip(UMythicCombatComponent *System) {
     return Cast<UMythicRuneTestSeamAbility>(EquipTestRune(System, StaticClass()));
 }
 
@@ -197,24 +173,24 @@ bool FMythicRunePreventDeathTest::RunTest(const FString &Parameters) {
     // Outside the lethal blow there is no death to prevent; the verb must say so and touch nothing.
     TestFalse(TEXT("PreventDeath outside OnRunePreDeath is refused"), Rune->PreventDeath(0.5f));
     TestEqual(TEXT("and leaves health alone"), RuneAbilityTestHealthOf(Saved->AbilitySystem), 100.0f);
-    TestFalse(TEXT("and leaves no handled tag behind"), Saved->AbilitySystem->HasMatchingGameplayTag(GAS_PIPELINE_DEATH_HANDLED));
+    TestFalse(TEXT("and leaves no handled tag behind"), UMythicTagComponent::Has(Saved->AbilitySystem, GAS_PIPELINE_DEATH_HANDLED));
 
-    ApplyRuneAbilityTestDamage(Saved->AbilitySystem, 500.0f);
-    ApplyRuneAbilityTestDamage(Control->AbilitySystem, 500.0f);
+    FMythicTestBody::Hurt(*Saved->AbilitySystem, 500.0f);
+    FMythicTestBody::Hurt(*Control->AbilitySystem, 500.0f);
 
     TestEqual(TEXT("the rune heard the lethal blow once"), Rune->PreDeathCount, 1);
     TestTrue(TEXT("PreventDeath inside OnRunePreDeath succeeded"), Rune->bLastPreventResult);
     TestEqual(TEXT("the owner stands at a quarter health"), RuneAbilityTestHealthOf(Saved->AbilitySystem), 25.0f);
-    TestFalse(TEXT("GAS.State.Dead was never set on the saved owner"), Saved->AbilitySystem->HasMatchingGameplayTag(GAS_STATE_DEAD));
-    TestFalse(TEXT("the pipeline consumed the handled tag"), Saved->AbilitySystem->HasMatchingGameplayTag(GAS_PIPELINE_DEATH_HANDLED));
+    TestFalse(TEXT("GAS.State.Dead was never set on the saved owner"), UMythicTagComponent::Has(Saved->AbilitySystem, GAS_STATE_DEAD));
+    TestFalse(TEXT("the pipeline consumed the handled tag"), UMythicTagComponent::Has(Saved->AbilitySystem, GAS_PIPELINE_DEATH_HANDLED));
     TestFalse(TEXT("the saved owner's life set is not latched dead"), Saved->LifeAttributes->IsDead());
 
     // The denominator: the same blow on the same pawn without the rune is a death.
     TestEqual(TEXT("the control pawn is at zero health"), RuneAbilityTestHealthOf(Control->AbilitySystem), 0.0f);
-    TestTrue(TEXT("the control pawn carries GAS.State.Dead"), Control->AbilitySystem->HasMatchingGameplayTag(GAS_STATE_DEAD));
+    TestTrue(TEXT("the control pawn carries GAS.State.Dead"), UMythicTagComponent::Has(Control->AbilitySystem, GAS_STATE_DEAD));
 
     // A saved owner is a live one: the next hit must still count.
-    ApplyRuneAbilityTestDamage(Saved->AbilitySystem, 10.0f);
+    FMythicTestBody::Hurt(*Saved->AbilitySystem, 10.0f);
     TestEqual(TEXT("a later hit still takes health"), RuneAbilityTestHealthOf(Saved->AbilitySystem), 15.0f);
 
     return true;
@@ -253,7 +229,7 @@ bool FMythicRuneFallDamageImmunityTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("the rune listens to the avatar's resolved landing"), Immune->OnFallDamageResolved.IsBound());
 
     Rune->SetRuneStateTag(GAS_IMMUNE_FALLDAMAGE, true);
-    if (!TestTrue(TEXT("the immunity tag is on the owner"), Immune->AbilitySystem->HasMatchingGameplayTag(GAS_IMMUNE_FALLDAMAGE))) {
+    if (!TestTrue(TEXT("the immunity tag is on the owner"), UMythicTagComponent::Has(Immune->AbilitySystem, GAS_IMMUNE_FALLDAMAGE))) {
         return false;
     }
 
@@ -279,18 +255,18 @@ bool FMythicRuneFallDamageImmunityTest::RunTest(const FString &Parameters) {
     // A rune leaving its socket must not leave its rule behind.
     Rune->SetRuneStateTag(GAS_IMMUNE_FALLDAMAGE, true);
     Rune->Detach();
-    TestFalse(TEXT("unequipping releases every tag the rune held"), Immune->AbilitySystem->HasMatchingGameplayTag(GAS_IMMUNE_FALLDAMAGE));
+    TestFalse(TEXT("unequipping releases every tag the rune held"), UMythicTagComponent::Has(Immune->AbilitySystem, GAS_IMMUNE_FALLDAMAGE));
     TestFalse(TEXT("and stops listening to the landing"), Immune->OnFallDamageResolved.IsBound());
 
     return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicRuneSurvivesCancelAllTest,
-    "Mythic.GAS.Rune.SurvivesCancelAll",
+    FMythicRuneListensWhileWornTest,
+    "Mythic.GAS.Rune.ListensWhileWorn",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicRuneSurvivesCancelAllTest::RunTest(const FString &Parameters) {
+bool FMythicRuneListensWhileWornTest::RunTest(const FString &Parameters) {
     FMythicRuneAbilityTestFixture Fixture;
     const bool bReady = BuildRuneAbilityTestWorld(*this, Fixture);
     ON_SCOPE_EXIT {
@@ -303,53 +279,27 @@ bool FMythicRuneSurvivesCancelAllTest::RunTest(const FString &Parameters) {
     }
 
     AActor *Actor = Fixture.World->SpawnActor<AActor>();
-    UMythicAbilitySystemComponent *ASC = NewObject<UMythicAbilitySystemComponent>(Actor);
-    ASC->RegisterComponent();
-    ASC->InitAbilityActorInfo(Actor, Actor);
-    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Actor));
+    UMythicCombatComponent *ASC = FMythicTestBody::Give<UMythicAttributeSet_Offense>(*Actor);
     if (!TestTrue(TEXT("the ability system answers as authority"), ASC->IsOwnerActorAuthoritative())) {
         return false;
     }
 
-    // The control keeps the engine's default cancelability. It has to fall, or the sweep never ran and the rune
-    // surviving proves nothing.
-    const FGameplayAbilitySpecHandle ControlHandle = ASC->GiveAbility(FGameplayAbilitySpec(UMythicTestPassiveAbility::StaticClass(), 1, INDEX_NONE, Actor));
     UMythicGA_Rune *Rune = EquipTestRune(ASC, UMythicRuneTestAbility::StaticClass());
-    if (!TestTrue(TEXT("the control and the rune are present"), ControlHandle.IsValid() && Rune != nullptr)) {
+    if (!TestNotNull(TEXT("the rune is worn"), Rune)) {
         return false;
     }
-    ASC->TryActivateAbility(ControlHandle);
-
-    if (!TestTrue(TEXT("the control passive is active before the cancel"), IsRuneAbilityTestSpecActive(ASC, ControlHandle))) {
-        return false;
-    }
-    TestEqual(TEXT("Only the control adds a GAS ability"), ASC->GetActivatableAbilities().Num(), 1);
-    if (!TestTrue(TEXT("the rune's death seam is bound before the cancel"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_DEATH_PRE))) {
-        return false;
-    }
+    TestTrue(TEXT("the rune listens for a death"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_DEATH_PRE));
+    TestTrue(TEXT("the rune listens for a kill"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_KILL));
     for (const FGameplayTag Tag : {GAS_EVENT_DMG_PRE.GetTag(), GAS_EVENT_DMG_DELIVERED.GetTag(), GAS_EVENT_DMG_RECEIVED.GetTag(),
             GAS_EVENT_ITEM_ACQUIRED.GetTag(), GAS_EVENT_ITEM_USED.GetTag(), GAS_EVENT_CURRENCY_SPENT.GetTag(), GAS_EVENT_MOVED.GetTag()}) {
         TestFalse(FString::Printf(TEXT("A rune with no handler skips %s"), *Tag.ToString()), UMythicEventComponent::IsHeard(*ASC, Tag));
     }
     TestTrue(TEXT("the rune listens to Harvest.Struck"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_HARVEST_STRUCK));
-    TestTrue(TEXT("the rune listens to ability activations"), ASC->AbilityActivatedCallbacks.IsBound());
-    TestTrue(TEXT("the rune listens to ability ends"), ASC->OnAbilityEnded.IsBound());
-
-    // What EnterDownedState and StartDeath both do.
-    ASC->CancelAllAbilities();
-
-    TestFalse(TEXT("CancelAllAbilities ended the control passive, so the sweep really ran"), IsRuneAbilityTestSpecActive(ASC, ControlHandle));
-    TestTrue(TEXT("the rune is still active after CancelAllAbilities"), Rune->IsWorn());
-    TestTrue(TEXT("its death seam is still bound"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_DEATH_PRE));
-    TestTrue(TEXT("and so is its kill seam"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_KILL));
-
     Rune->Detach();
     TestFalse(TEXT("the removed rune has stopped"), Rune->IsWorn());
     TestFalse(TEXT("and unbinds its death seam"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_DEATH_PRE));
     TestFalse(TEXT("and its kill seam"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_KILL));
     TestFalse(TEXT("and its harvest seam"), UMythicEventComponent::IsHeard(*ASC, GAS_EVENT_HARVEST_STRUCK));
-    TestFalse(TEXT("and its ability activation seam"), ASC->AbilityActivatedCallbacks.IsBound());
-    TestFalse(TEXT("and its ability end seam"), ASC->OnAbilityEnded.IsBound());
     return true;
 }
 
@@ -371,7 +321,7 @@ bool FMythicRuneGuardTest::RunTest(const FString &Parameters) {
             Pawn->AbilitySystem->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 100.0f);
             UMythicAttributeSet_Defense::SeedShield(*Pawn->AbilitySystem, 50.0f);
         }
-        UMythicAbilitySystemComponent *ASC = Guarded->AbilitySystem;
+        UMythicCombatComponent *ASC = Guarded->AbilitySystem;
         if (!Test.TestEqual(TEXT("the guarded pawn starts with a 50 of 100 shield"), RuneAbilityTestShield(ASC), 50.0f)) {
             return false;
         }
@@ -388,20 +338,16 @@ bool FMythicRuneGuardTest::RunTest(const FString &Parameters) {
         Test.TestEqual(TEXT("Shield rose by the whole guard on top of what it had"), RuneAbilityTestShield(ASC), 1050.0f);
 
         UMythicAttributeSet_Defense::SeedShield(*Reversed->AbilitySystem, 1050.f);
-        ApplyRuneAbilityTestGuardEffect(Reversed->AbilitySystem, UMythicRuneTestGuardMaxShieldEffect::StaticClass(), 1000.0f, 1.0f);
+        FString Refusal;
+        Test.TestTrue(TEXT("the reversed pawn wears a larger shield"), Reversed->AbilitySystem->SetPermanentStats(
+            {{FGuid(1, 0, 0, 0), UMythicAttributeSet_Defense::GetMaxShieldAttribute(), EGameplayModOp::AddBase, 1000.f}}, Refusal));
         Test.TestEqual(TEXT("A late capacity increase leaves the old limit in place"), RuneAbilityTestShield(Reversed->AbilitySystem), 100.f);
 
-        UMythicAbilitySystemComponent *Attacker = Reversed->AbilitySystem;
-        Attacker->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Reversed));
+        UMythicCombatComponent *Attacker = Reversed->AbilitySystem;
+        Attacker->AddSet(*NewObject<UMythicAttributeSet_Offense>(Reversed));
         Attacker->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 200.0f);
-        FGameplayEffectContextHandle HitContext = Attacker->MakeEffectContext();
-        FMythicGameplayEffectContext::ExtractEffectContext(HitContext)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
-        const FGameplayEffectSpecHandle Attack = Attacker->MakeOutgoingSpec(UMythicGE_WeaponDamageApplication::StaticClass(), 1.0f, HitContext);
-        if (!Test.TestTrue(TEXT("the attacking pawn can create a weapon damage effect"), Attack.IsValid())) {
-            return false;
-        }
-        Attacker->ApplyGameplayEffectSpecToTarget(*Attack.Data, ASC);
-        Test.TestTrue(TEXT("the guard absorbed the hit"), RuneAbilityTestShield(ASC) < 1050.0f);
+        Test.TestTrue(TEXT("the guard absorbed the hit"),
+            MythicMassHit::ActorHitsActor(*Attacker, *ASC->GetAvatarActor()) && RuneAbilityTestShield(ASC) < 1050.0f);
 
         Rune->EndRuneGuard();
         Test.TestFalse(TEXT("EndRuneGuard clears the guard"), Rune->IsRuneGuardActive());
@@ -459,7 +405,7 @@ bool FMythicRuneSelfDamageAndHealTest::RunTest(const FString &Parameters) {
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
         return false;
     }
-    UMythicAbilitySystemComponent *ASC = Pawn->AbilitySystem;
+    UMythicCombatComponent *ASC = Pawn->AbilitySystem;
     UMythicGA_Rune *Rune = EquipTestRune(ASC, UMythicRuneTestAbility::StaticClass());
     if (!TestNotNull(TEXT("the rune is worn"), Rune)) {
         return false;
@@ -523,7 +469,7 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
     const float Cost = Maximum * Settings->DefaultHealthCostFraction;
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), Maximum);
     UMythicAttributeSet_Defense::SeedShield(*ASC, Maximum);
-    ASC->AddLooseGameplayTag(GAS_BUFF_INVINCIBLE);
+    UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_BUFF_INVINCIBLE));
 
     MythicPaymentStudy::FBalance Balance;
     MythicPaymentStudy::FPayments Payments;
@@ -540,11 +486,6 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
     float Paid = 0.f;
     if (!TestTrue(TEXT("the current balance covers the price"), Payment->AddTo(Price) && Price.CanPay())) return false;
     const int32 Strikes = Pawn->GetCachedLife()->GetStrikeCount();
-    int32 SelfEffects = 0;
-    const auto Effect = ASC->OnGameplayEffectAppliedDelegateToSelf.AddLambda(
-        [&](UAbilitySystemComponent *, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
-            if (Spec.Def && Spec.Def->GetClass() == Settings->RuneSelfDamageEffect.Get()) ++SelfEffects;
-        });
     auto &Received = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED);
     int32 Charges = 0;
     const auto OnCharge = Received.AddLambda([&](const FGameplayEventData *Event) {
@@ -554,15 +495,11 @@ bool FMythicHealthPaymentTest::RunTest(const FString &) {
         TestEqual(TEXT("listeners see the price"), Event->EventMagnitude, Cost);
         ++Charges;
     });
-    ON_SCOPE_EXIT {
-        ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Effect);
-        UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).Remove(OnCharge);
-    };
+    ON_SCOPE_EXIT { UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).Remove(OnCharge); };
     if (!TestTrue(TEXT("the authority pays the price"), Price.Pay(Paid))) return false;
     if (!TestTrue(TEXT("Pay from the same actorless balance"), Spend())) return false;
     TestEqual(TEXT("both pay the same health"), Balance.GetHealth(), RuneAbilityTestHealthOf(ASC));
     TestEqual(TEXT("both keep the same shield"), Balance.GetShield(), RuneAbilityTestShield(ASC));
-    TestEqual(TEXT("the price does not apply a self-damage effect"), SelfEffects, 0);
     TestEqual(TEXT("one payment raises one damage event"), Charges, 1);
     TestEqual(TEXT("an invincible caster still pays once"), RuneAbilityTestHealthOf(ASC), Maximum - Cost);
     TestEqual(TEXT("shield cannot pay a health cost"), RuneAbilityTestShield(ASC), Maximum);
@@ -606,7 +543,7 @@ bool FMythicRuneKillRoutingTest::RunTest(const FString &Parameters) {
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
         return false;
     }
-    UMythicAbilitySystemComponent *ASC = Pawn->AbilitySystem;
+    UMythicCombatComponent *ASC = Pawn->AbilitySystem;
     UMythicRuneTestSeamAbility *Rune = UMythicRuneTestSeamAbility::Equip(ASC);
     if (!TestNotNull(TEXT("the rune is worn"), Rune)) {
         return false;
@@ -625,7 +562,7 @@ bool FMythicRuneKillRoutingTest::RunTest(const FString &Parameters) {
     UMythicEventComponent::Send(*ASC, Felled);
     TestEqual(TEXT("a felled node is not a kill while the rule is not held"), Rune->KillCount, 0);
 
-    ASC->AddLooseGameplayTag(RUNE_RULE_FELLEDISKILL);
+    UMythicTagComponent::Add(*ASC, FGameplayTagContainer(RUNE_RULE_FELLEDISKILL));
     UMythicEventComponent::Send(*ASC, Felled);
     TestEqual(TEXT("a felled node is a kill while Rune.Rule.FelledIsKill is held"), Rune->KillCount, 1);
 
@@ -635,7 +572,7 @@ bool FMythicRuneKillRoutingTest::RunTest(const FString &Parameters) {
     UMythicEventComponent::Send(*ASC, Kill);
     TestEqual(TEXT("GAS.Event.Kill is always a kill"), Rune->KillCount, 2);
 
-    ASC->RemoveLooseGameplayTag(RUNE_RULE_FELLEDISKILL);
+    UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(RUNE_RULE_FELLEDISKILL));
     UMythicEventComponent::Send(*ASC, Felled);
     TestEqual(TEXT("releasing the rule stops felled nodes counting"), Rune->KillCount, 2);
 
@@ -664,10 +601,10 @@ static AMythicPlayerState *RuneWearer(UWorld &World, TConstArrayView<UMythicRune
     auto *Player = World.SpawnActor<AMythicPlayerState>();
     if (!Player) return nullptr;
     InitializeAbilityTestPlayer(Player, false);
-    auto *System = Player->GetMythicAbilitySystemComponent();
+    auto *System = Player->GetCombatComponent();
     for (const auto *Definition : Definitions) {
         if (!Definition) return nullptr;
-        if (Definition->RequiredTag.IsValid()) System->AddLooseGameplayTag(Definition->RequiredTag);
+        if (Definition->RequiredTag.IsValid()) UMythicTagComponent::Add(*System, FGameplayTagContainer(Definition->RequiredTag));
     }
     return Player;
 }
@@ -785,7 +722,7 @@ bool FMythicRuneCooldownReductionTest::RunTest(const FString &) {
     auto *Definition = FindRuneAbilityTestDefinition(TEXT("Rune_LastEmber"));
     auto *Player = RuneWearer(*Fixture.World, {Definition});
     if (!Player) return false;
-    auto *ASC = Player->GetMythicAbilitySystemComponent();
+    auto *ASC = Player->GetCombatComponent();
     Player->GetRuneComponent()->ServerEquipRune(0, Definition);
     auto *Rune = WornRune(*Player, *Definition);
     if (!TestNotNull(TEXT("Last Ember is active"), Rune)) return false;
@@ -820,7 +757,7 @@ bool FMythicRuneGuardDebtTest::RunTest(const FString &) {
         if (!Player) return false;
         auto *Avatar = InitializeAbilityTestAvatar(Player);
         if (!Avatar || !InitializeLandingWorld(Fixture.World)) return false;
-        auto *System = Player->GetMythicAbilitySystemComponent();
+        auto *System = Player->GetCombatComponent();
         System->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 1000.f);
         UMythicAttributeSet_Life::SeedHealth(*System, 100.f);
         System->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 0.f);
@@ -829,7 +766,7 @@ bool FMythicRuneGuardDebtTest::RunTest(const FString &) {
         Runes->ServerEquipRune(0, Ember);
         auto *Rune = Runes->GetActiveRune(0);
         if (!Test.TestNotNull(TEXT("Last Ember is worn"), Rune)) return false;
-        ApplyRuneAbilityTestDamage(System, 1.f);
+        FMythicTestBody::Hurt(*System, 1.f);
         if (!Test.TestTrue(TEXT("A wound at low health lights Last Ember"), Rune->IsRuneGuardActive())) return false;
 
         const float Protected = RuneAbilityTestShield(System);
@@ -911,10 +848,10 @@ bool FMythicRunePassageTest::RunTest(const FString &) {
     auto *Avatar = InitializeAbilityTestAvatar(Player);
     auto *Life = UMythicLifeComponent::FindHealthComponent(Avatar);
     auto *Runes = Player->GetRuneComponent();
-    auto *ASC = Player->GetMythicAbilitySystemComponent();
+    auto *ASC = Player->GetCombatComponent();
     const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
     if (!Life || !Runes || !Utility) return false;
-    if (Definition->RequiredTag.IsValid()) ASC->AddLooseGameplayTag(Definition->RequiredTag);
+    if (Definition->RequiredTag.IsValid()) UMythicTagComponent::Add(*ASC, FGameplayTagContainer(Definition->RequiredTag));
     Runes->ServerEquipRune(0, Definition);
     if (!TestTrue(TEXT("Threadneedle is in the first socket"), Runes->GetRuneInSlot(0) == Definition)) return false;
 
@@ -964,7 +901,7 @@ bool FMythicRuneStillTest::RunTest(const FString &) {
     auto *Pawn = SpawnRuneBonusTestPlayer(World);
     auto *Definition = FindRuneAbilityTestDefinition(TEXT("Rune_RootedStance"));
     if (!Pawn || !Pawn->GetCachedLife() || !Definition || !Definition->Ability) return false;
-    auto *ASC = Pawn->GetPlayerState<AMythicPlayerState>()->GetMythicAbilitySystemComponent();
+    auto *ASC = Pawn->GetPlayerState<AMythicPlayerState>()->GetCombatComponent();
     auto *Life = Pawn->GetCachedLife();
     const auto *Settings = GetDefault<UMythicCombatSettings>();
     const float Interval = Settings->MovementSampleIntervalSeconds;
@@ -1074,7 +1011,7 @@ bool FMythicRuneStillTest::RunTest(const FString &) {
             return TestTrue(TEXT("The equipped rune increases reach only after an uninterrupted stop"),
                        FMath::IsNearlyEqual(NativeRadius, BaseRadius + (bActive ? Bonus : 0.f)))
                 && TestTrue(TEXT("Stun and freeze protection starts and ends with the reach bonus"),
-                       ASC->GetTagCount(GAS_IMMUNE_HARDCC) == int32(bActive)
+                       UMythicTagComponent::Count(*ASC, GAS_IMMUNE_HARDCC) == int32(bActive)
                        && Effects.CountTag(Owner, GAS_IMMUNE_HARDCC) == int32(bActive))
                 && TestTrue(TEXT("The stamina saving follows the same deadline"),
                        FMath::IsNearlyEqual(NativeDiscount, BaseDiscount + (bActive ? Saving : 0.f)))
@@ -1093,20 +1030,20 @@ bool FMythicRuneStillTest::RunTest(const FString &) {
         Move();
         if (!Stop() || !Check(Interval, false)) return false;
         Move();
-        if (!TestTrue(TEXT("The brief stop leaves the travelling tag in place"), ASC->HasMatchingGameplayTag(GAS_STATE_MOVING))
+        if (!TestTrue(TEXT("The brief stop leaves the travelling tag in place"), UMythicTagComponent::Has(ASC, GAS_STATE_MOVING))
             || !Actions.Signal(Owner, Cast, 1, GAS_STATE_MOVING) || !Check(Delay, false)) return false;
 
         if (!Stop() || !Check(Interval, false)) return false;
-        ASC->AddLooseGameplayTag(TAG_GAS_State_Mounted);
+        UMythicTagComponent::Add(*ASC, FGameplayTagContainer(TAG_GAS_State_Mounted));
         if (!Actions.Signal(Owner, Cast, 1, TAG_GAS_State_Mounted) || !Check(Delay, false)) return false;
-        ASC->RemoveLooseGameplayTag(TAG_GAS_State_Mounted);
+        UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(TAG_GAS_State_Mounted));
 
         Move();
         if (!Hold()) return false;
         Move();
         const auto Moving = Give(1);
         if (!Moving.IsValid() || !Check(0.f, false) || !Take(Moving) || !Hold()) return false;
-        ASC->AddLooseGameplayTag(TAG_GAS_State_Mounted);
+        UMythicTagComponent::Add(*ASC, FGameplayTagContainer(TAG_GAS_State_Mounted));
         const auto Mounted = Give(2);
         if (!Mounted.IsValid() || !Check(0.f, false)) return false;
         const auto StopWhileRiding = [&] {
@@ -1121,7 +1058,7 @@ bool FMythicRuneStillTest::RunTest(const FString &) {
         Source = Give(0);
         if (!Source.IsValid() || !TestTrue(TEXT("Equipping during a ride keeps the same requirement"), StopWhileRiding())
             || !Take(Mounted)) return false;
-        ASC->RemoveLooseGameplayTag(TAG_GAS_State_Mounted);
+        UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(TAG_GAS_State_Mounted));
 
         Move();
         if (!Stop() || !Check(Interval, false)) return false;
@@ -1155,7 +1092,7 @@ bool FMythicRuneMotionTest::RunTest(const FString &) {
     auto *Definition = FindRuneAbilityTestDefinition(TEXT("Rune_WolfsStride"));
     if (!TestTrue(TEXT("The character and the movement rune are available"),
             Pawn && Definition && Definition->Ability && Definition->Parameters.Num() == 1)) return false;
-    auto *ASC = Pawn->GetPlayerState<AMythicPlayerState>()->GetMythicAbilitySystemComponent();
+    auto *ASC = Pawn->GetPlayerState<AMythicPlayerState>()->GetCombatComponent();
     const auto Attribute = UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute();
     const float Base = ASC->GetNumericAttribute(Attribute);
     const float Gain = Definition->GetParameterMidpoint(Definition->Parameters.CreateConstIterator().Key(), 0.f);
@@ -1247,17 +1184,17 @@ bool FMythicRuneMotionTest::RunTest(const FString &) {
         const auto Trigger = Give(2);
         if (!Skill.IsValid() || !Gear.IsValid() || !Trigger.IsValid() || !Check(false, true, true)) return false;
 
-        ASC->AddLooseGameplayTag(GAS_STATE_MOVING);
+        UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_STATE_MOVING));
         const auto Running = Give(3);
         if (!Running.IsValid() || !Check(true, true, true) || !Take(Gear) || !Check(true, false, true)) return false;
-        ASC->AddLooseGameplayTag(TAG_GAS_State_Mounted);
+        UMythicTagComponent::Add(*ASC, FGameplayTagContainer(TAG_GAS_State_Mounted));
         const auto Mounted = Give(4);
         if (!Mounted.IsValid() || !Check(false, false, true)) return false;
-        ASC->RemoveLooseGameplayTag(GAS_STATE_MOVING);
-        ASC->RemoveLooseGameplayTag(TAG_GAS_State_Mounted);
+        UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(GAS_STATE_MOVING));
+        UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(TAG_GAS_State_Mounted));
         if (!Take(Running) || !Take(Mounted) || !Check(false, false, true)) return false;
 
-        ASC->AddLooseGameplayTag(GAS_STATE_MOVING);
+        UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_STATE_MOVING));
         const auto Again = Give(3);
         if (!Again.IsValid() || !Take(Trigger) || !Check(true, false, false)) return false;
         TArray<FMythicPlayerEffect> Buffs;
@@ -1284,7 +1221,7 @@ bool FMythicRuneMotionTest::RunTest(const FString &) {
                 !Clock->Holds(First) && FMath::IsNearlyEqual(ASC->GetNumericAttribute(Attribute), Base + Gain))) return false;
         Second->Detach();
         if (!Take(Skill) || !Check(false, false, false)) return false;
-        ASC->RemoveLooseGameplayTag(GAS_STATE_MOVING);
+        UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(GAS_STATE_MOVING));
         if (!Take(Again)) return false;
     }
     AddInfo(FString::Printf(TEXT("RuneMotion checks=%d base=%g gain=%g"), Checks, Base, Gain));
@@ -1303,7 +1240,7 @@ bool FMythicRuneOutcomeTest::RunTest(const FString &) {
 
     auto *Pawn = SpawnRuneBonusTestPlayer(Group.Fixture.World);
     if (!TestNotNull(TEXT("Reference character"), Pawn)) return false;
-    auto *ASC = Pawn->GetPlayerState<AMythicPlayerState>()->GetMythicAbilitySystemComponent();
+    auto *ASC = Pawn->GetPlayerState<AMythicPlayerState>()->GetCombatComponent();
     auto *Rune = UMythicRuneTestSeamAbility::Equip(ASC);
     if (!TestNotNull(TEXT("The reference rune is listening"), Rune)) return false;
     auto *Definition = FindRuneAbilityTestDefinition(TEXT("Rune_IronbarkPact"));
@@ -1408,7 +1345,7 @@ bool FMythicRuneOutcomeTest::RunTest(const FString &) {
         const float BaseWork = CurrentWork();
         auto *Reference = EquipTestRune(ASC, Definition->Ability, Definition);
         if (!TestTrue(TEXT("Equipping the real rune enables the native rule and work bonus"),
-                Reference && ASC->HasMatchingGameplayTag(RUNE_RULE_FELLEDISKILL) && CurrentWork() > BaseWork)) return false;
+                Reference && UMythicTagComponent::Has(ASC, RUNE_RULE_FELLEDISKILL) && CurrentWork() > BaseWork)) return false;
         const float EquippedWork = CurrentWork();
         const auto First = Equip(2);
         if (!TestTrue(TEXT("Equip one source"), First.IsValid())
@@ -1421,12 +1358,12 @@ bool FMythicRuneOutcomeTest::RunTest(const FString &) {
             || !Check(GAS_EVENT_HARVEST_STRUCK, true, true, true)
             || !TestTrue(TEXT("Remove one copy in each order"), Kit->Revoke(Owner == Player ? First : Second, Owner, {}, Work))
             || !Check(GAS_EVENT_KILL, false, true, false)) return false;
-        ASC->AddLooseGameplayTag(GAS_STATE_HEALTH_LOW);
+        UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_STATE_HEALTH_LOW));
         const auto Low = Equip(4);
-        if (!TestTrue(TEXT("Low health does not unequip the rule"), Low.IsValid() && ASC->HasMatchingGameplayTag(RUNE_RULE_FELLEDISKILL))
+        if (!TestTrue(TEXT("Low health does not unequip the rule"), Low.IsValid() && UMythicTagComponent::Has(ASC, RUNE_RULE_FELLEDISKILL))
             || !Check(GAS_EVENT_HARVEST_STRUCK, true, true, false)) return false;
         const float LowWork = CurrentWork();
-        ASC->RemoveLooseGameplayTag(GAS_STATE_HEALTH_LOW);
+        UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(GAS_STATE_HEALTH_LOW));
         if (!TestTrue(TEXT("Health recovers"), Kit->Revoke(Low, Owner, {}, Work))
             || !Check(GAS_EVENT_HARVEST_STRUCK, true, true, true)) return false;
         if (!TestEqual(TEXT("Low health suspends the native work bonus"), LowWork, BaseWork)
@@ -1436,7 +1373,7 @@ bool FMythicRuneOutcomeTest::RunTest(const FString &) {
         Reference->Detach();
         if (!TestTrue(TEXT("Removing the last source clears the rule and the work bonus"),
                 Kit->Revoke(Owner == Player ? Second : First, Owner, {}, Work)
-                && !ASC->HasMatchingGameplayTag(RUNE_RULE_FELLEDISKILL) && FMath::IsNearlyEqual(CurrentWork(), BaseWork))
+                && !UMythicTagComponent::Has(ASC, RUNE_RULE_FELLEDISKILL) && FMath::IsNearlyEqual(CurrentWork(), BaseWork))
             || !Check(GAS_EVENT_HARVEST_STRUCK, true, false, false)
             || !Check(GAS_EVENT_KILL, false, true, false)) return false;
     }
@@ -1468,7 +1405,7 @@ bool FMythicRuneReadRolledTest::RunTest(const FString &Parameters) {
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
         return false;
     }
-    UMythicAbilitySystemComponent *ASC = Pawn->AbilitySystem;
+    UMythicCombatComponent *ASC = Pawn->AbilitySystem;
 
     // Any registered tag serves as a parameter key; the rune's own tags are minted with the content.
     const FGameplayTag Known = GAS_STATE_HEALTH_CRITICAL;
@@ -1563,48 +1500,32 @@ bool FMythicRuneDashSeamsTest::RunTest(const FString &Parameters) {
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
         return false;
     }
-    UMythicAbilitySystemComponent *ASC = Pawn->AbilitySystem;
+    UMythicCombatComponent *ASC = Pawn->AbilitySystem;
     UMythicRuneTestSeamAbility *Rune = UMythicRuneTestSeamAbility::Equip(ASC);
     if (!TestNotNull(TEXT("the rune is worn"), Rune)) {
         return false;
     }
 
-    UMythicRuneTestDashSkill *Dash = NewObject<UMythicRuneTestDashSkill>(Pawn);
-    UMythicRuneTestStandSkill *Stand = NewObject<UMythicRuneTestStandSkill>(Pawn);
+    auto *Dash = NewObject<UMythicGA_Skill>(Pawn);
     const FVector Start = Pawn->GetActorLocation();
-
-    // The ASC raises these for every ability; the rune keeps only the ones that move the caster.
-    ASC->AbilityActivatedCallbacks.Broadcast(Stand);
-    TestEqual(TEXT("a skill that stays put is not a dash"), Rune->DashStartedCount, 0);
-
-    ASC->AbilityActivatedCallbacks.Broadcast(Dash);
-    TestEqual(TEXT("a moving skill starting is a dash start"), Rune->DashStartedCount, 1);
+    constexpr float Paid = 10.f;
+    ASC->OnAbilityMovementStarted.Broadcast({Dash, Start, Paid});
+    TestEqual(TEXT("a skill that moves its caster starts a dash"), Rune->DashStartedCount, 1);
     TestTrue(TEXT("with the skill that started"), Rune->LastDashSkill.Get() == Dash);
     TestTrue(TEXT("and where the avatar stood"), Rune->LastDashStart.Equals(Start, 0.01f));
+    TestEqual(TEXT("the rune reads what the dash cost"), Rune->LastDashCost, Paid);
 
     Pawn->SetActorLocation(Start + FVector(300.0f, 0.0f, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
-    ASC->OnAbilityEnded.Broadcast(FAbilityEndedData(Stand, FGameplayAbilitySpecHandle(), false, false));
-    TestEqual(TEXT("a still skill ending is not a dash end"), Rune->DashEndedCount, 0);
-
-    ASC->OnAbilityEnded.Broadcast(FAbilityEndedData(Dash, FGameplayAbilitySpecHandle(), false, false));
-    TestEqual(TEXT("the moving skill ending is a dash end"), Rune->DashEndedCount, 1);
+    ASC->OnAbilityMovementEnded.Broadcast(Dash, Pawn->GetActorLocation());
+    TestEqual(TEXT("the skill's movement ending ends the dash"), Rune->DashEndedCount, 1);
     TestTrue(TEXT("with where the avatar ended"), Rune->LastDashEnd.Equals(Pawn->GetActorLocation(), 0.01f));
-
-    // What the dash costs the owner: the authored ten, then half of it under half reduction.
-    TestEqual(TEXT("the dash costs its authored stamina"), Rune->GetSkillStaminaCost(Dash), 10.0f);
-    TestEqual(TEXT("a skill with no stamina cost costs nothing"), Rune->GetSkillStaminaCost(Stand), 0.0f);
     TestEqual(TEXT("no skill costs nothing"), Rune->GetSkillStaminaCost(nullptr), 0.0f);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute(), 0.5f);
-    TestEqual(TEXT("the owner's stamina-cost reduction is what the cost reads after"), Rune->GetSkillStaminaCost(Dash), 5.0f);
 
     Rune->Detach();
-    ASC->AbilityActivatedCallbacks.Broadcast(Dash);
-    ASC->OnAbilityEnded.Broadcast(FAbilityEndedData(Dash, FGameplayAbilitySpecHandle(), false, false));
+    ASC->OnAbilityMovementStarted.Broadcast({Dash, Start, Paid});
+    ASC->OnAbilityMovementEnded.Broadcast(Dash, Start);
     TestEqual(TEXT("an unequipped rune hears no dash start"), Rune->DashStartedCount, 1);
     TestEqual(TEXT("nor a dash end"), Rune->DashEndedCount, 1);
-
-    AddInfo(FString::Printf(TEXT("activations raised: 3, dash starts heard: %d; ends raised: 3, dash ends heard: %d"),
-                            Rune->DashStartedCount, Rune->DashEndedCount));
     return true;
 }
 
@@ -1629,7 +1550,7 @@ bool FMythicRuneAvatarSeamsTest::RunTest(const FString &Parameters) {
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
         return false;
     }
-    UMythicAbilitySystemComponent *ASC = Pawn->AbilitySystem;
+    UMythicCombatComponent *ASC = Pawn->AbilitySystem;
     UMythicLifeComponent *Life = Pawn->GetCachedLife();
     UMythicRuneTestSeamAbility *Rune = UMythicRuneTestSeamAbility::Equip(ASC);
     if (!TestNotNull(TEXT("the rune is worn"), Rune)) {

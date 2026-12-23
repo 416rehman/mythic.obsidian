@@ -9,8 +9,7 @@
 #include "Stats/MythicStatTypes.h"
 #include "MythicAffixApplicationComponent.generated.h"
 
-class UAbilitySystemComponent;
-class UMythicAbilitySystemComponent;
+class UMythicCombatComponent;
 class UMythicItemInstance;
 class UMythicInventoryComponent;
 class UMythicItemizationDataRegistrySubsystem;
@@ -113,7 +112,7 @@ class MYTHIC_API UMythicAffixApplicationComponent : public UActorComponent {
 public:
     UMythicAffixApplicationComponent();
     bool CaptureActionAffixState(FMythicActionAffixSnapshot& Out) const;
-    static bool ResolveHitBases(UAbilitySystemComponent &System, const FGameplayTagContainer &Action,
+    static bool ResolveHitBases(UMythicCombatComponent &System, const FGameplayTagContainer &Action,
         const FGameplayTagContainer &Ability, TSharedPtr<const TMap<FGameplayAttribute, float>> &Out);
 
     /** Adds an entire source batch in one ledger transition. A failure changes nothing. */
@@ -134,8 +133,8 @@ public:
      */
     void RequestAuthoritativeReconciliation();
 
-    /** Called by UMythicAbilitySystemComponent after InitAbilityActorInfo on authority. */
-    void NotifyAbilitySystemActorInfoChanged(UMythicAbilitySystemComponent *InAbilitySystemComponent);
+    /** The player took over a body. Server only. */
+    void NotifyAvatarSet(UMythicCombatComponent *InAbilitySystemComponent);
 
     // Replaces the complete registered set in one transaction. Equipment/load code can use this after enumerating
     // authoritative item snapshots, without exposing or mutating the internal ledger incrementally.
@@ -197,7 +196,7 @@ private:
 
     bool HasServerAuthority() const;
     bool ResolveAbilitySystem();
-    void AttachTo(UMythicAbilitySystemComponent &Next);
+    void AttachTo(UMythicCombatComponent &Next);
     /** Leave the character with no reward, worn roll or gear from here. */
     void Detach();
     void BindRegistryReadiness();
@@ -249,7 +248,7 @@ private:
     static bool SnapshotsEquivalent(const FRolledAffix &A, const FRolledAffix &B);
 
     UPROPERTY(Transient)
-    TObjectPtr<UMythicAbilitySystemComponent> AbilitySystemComponent;
+    TObjectPtr<UMythicCombatComponent> AbilitySystemComponent;
 
     TMap<FGuid, FMythicPermanentStat> PermanentStatSources;
     TMap<FGuid, FMythicAppliedAffixState> Ledger;

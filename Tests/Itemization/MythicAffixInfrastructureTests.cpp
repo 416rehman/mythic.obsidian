@@ -7,7 +7,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
@@ -27,6 +27,7 @@
 #include "Misc/ScopeExit.h"
 #include "Stats/MythicStatCategoryDefinition.h"
 #include "Stats/MythicStatDefinition.h"
+#include "Tests/Combat/MythicTestBody.h"
 
 struct FMythicAffixApplicationTestAccessor {
     static bool SnapshotsEquivalent(const FRolledAffix &A, const FRolledAffix &B) {
@@ -34,7 +35,7 @@ struct FMythicAffixApplicationTestAccessor {
     }
 
     static void SetAbilitySystem(UMythicAffixApplicationComponent &Application,
-                                 UMythicAbilitySystemComponent &AbilitySystem) {
+                                 UMythicCombatComponent &AbilitySystem) {
         Application.AttachTo(AbilitySystem);
     }
 
@@ -296,12 +297,7 @@ bool FMythicAffixPermanentApplicationRollbackTest::RunTest(const FString &Parame
                   Registry->PublishCoreSemanticAssetsForTests(Assets, Errors))) return false;
 
     AActor *Owner = World->SpawnActor<AActor>();
-    UMythicAbilitySystemComponent *AbilitySystem =
-        NewObject<UMythicAbilitySystemComponent>(Owner);
-    AbilitySystem->RegisterComponent();
-    AbilitySystem->InitAbilityActorInfo(Owner, Owner);
-    AbilitySystem->AddAttributeSetSubobject(
-        NewObject<UMythicAttributeSet_Defense>(Owner));
+    UMythicCombatComponent *AbilitySystem = FMythicTestBody::Give<UMythicAttributeSet_Defense>(*Owner);
     AbilitySystem->SetNumericAttributeBase(Stat->Attribute, 100.0f);
 
     UMythicAffixApplicationComponent *Application =
@@ -399,27 +395,22 @@ bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
     TestTrue(TEXT("source state is a separate query domain"),Snapshot.Resolve(Melee.GetSingleTagContainer(),WholeAbility,Fire.GetSingleTagContainer(),MeleeBases));
     TestEqual(TEXT("fire on the source cannot turn a contact action into fire"),MeleeBases.FindRef(Power),105.0f);
     auto* Game=NewObject<UGameInstance>(GEngine); Game->InitializeStandalone(); ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
-    auto* Actor=Game->GetWorld()->SpawnActor<AActor>(); auto* ASC=NewObject<UMythicAbilitySystemComponent>(Actor);
-    Actor->AddInstanceComponent(ASC); ASC->RegisterComponent(); ASC->InitAbilityActorInfo(Actor,Actor);
-    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Actor)); ASC->SetNumericAttributeBase(Power,100);
+    auto* Actor=Game->GetWorld()->SpawnActor<AActor>(); auto* ASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense, UMythicAttributeSet_Offense>(*Actor);
+    FMythicTestBody::Join(*ASC); ASC->SetNumericAttributeBase(Power,100);
     const auto Equipment = MakeShared<FMythicEquippedAffixes>();
     Equipment->Conditional = Snapshot;
     ASC->SetWornGear(Equipment);
     FString Refusal;
     if (!TestTrue(TEXT("the character wears the item"), ASC->SetPermanentStats(
             {{FGuid(1, 0, 0, 0), Power, EGameplayModOp::AddBase, 3.f}}, Refusal))) return false;
-    auto* Effect=NewObject<UGameplayEffect>(); Effect->DurationPolicy=EGameplayEffectDurationType::Infinite;
-    auto& Mod=Effect->Modifiers.AddDefaulted_GetRef(); Mod.Attribute=Power; Mod.ModifierOp=EGameplayModOp::Multiplicitive;
-    Mod.ModifierMagnitude=FGameplayEffectModifierMagnitude(FScalableFloat(2));
-    ASC->ApplyGameplayEffectToSelf(Effect,1,ASC->MakeEffectContext());
+    FMythicTestBody::ChangeStat(*ASC,Power,2,EGameplayModOp::Multiplicitive);
     int32 Changes=0; const auto Listener=ASC->GetGameplayAttributeValueChangeDelegate(Power).AddLambda([&](const FOnAttributeChangeData&){++Changes;});
-    const int32 EffectCount=ASC->GetActiveEffects(FGameplayEffectQuery()).Num();
     float MeleeValue=0,RangedValue=0;
     TestTrue(TEXT("The action evaluates its melee base without mutation"),FMythicAbilityActionSource::CaptureStat(ASC,Power,{},MeleeBases,MeleeValue));
     TestTrue(TEXT("The action evaluates its ranged base without mutation"),FMythicAbilityActionSource::CaptureStat(ASC,Power,{},RangedBases,RangedValue));
     TestEqual(TEXT("temporary multiplication applies above melee equipment"),MeleeValue,210.0f);
     TestEqual(TEXT("temporary multiplication applies above ranged equipment"),RangedValue,218.0f);
-    const auto Stats = UMythicAbilitySystemComponent::PlayerStats(*ASC);
+    const auto Stats = ASC->GetStats();
     if (!TestTrue(TEXT("the worn item has a permanent winner"),
             FMythicActionAffixSnapshot::SelectPermanent(Snapshot.Candidates, Equipment->ActiveRollGuids))) return false;
     TMap<FGameplayAttribute, float> Bases;
@@ -456,25 +447,7 @@ bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
     TestEqual(TEXT("live equipment base is untouched"),ASC->GetNumericAttributeBase(Power),103.0f);
     TestEqual(TEXT("live aggregate is untouched"),ASC->GetNumericAttribute(Power),206.0f);
     TestEqual(TEXT("snapshot evaluation emitted no attribute change"),Changes,0);
-    TestEqual(TEXT("snapshot evaluation added no gameplay effect"),ASC->GetActiveEffects(FGameplayEffectQuery()).Num(),EffectCount);
     ASC->GetGameplayAttributeValueChangeDelegate(Power).Remove(Listener);
-
-    auto *Bonus = NewObject<UGameplayEffect>();
-    Bonus->DurationPolicy = EGameplayEffectDurationType::Infinite;
-    auto &Conditional = Bonus->Modifiers.AddDefaulted_GetRef();
-    Conditional.Attribute = Power;
-    Conditional.ModifierOp = EGameplayModOp::AddBase;
-    Conditional.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(10.f));
-    Conditional.SourceTags.RequireTags.AddTag(Melee);
-    const auto Grant = ASC->ApplyGameplayEffectToSelf(Bonus, 1.f, ASC->MakeEffectContext());
-    TestEqual(TEXT("The melee bonus leaves the character sheet unchanged"), ASC->GetNumericAttribute(Power), 206.f);
-    TestTrue(TEXT("The next melee contact gains the new bonus before multiplication"),
-        Swing.ReadSource(*ASC, Power, Sweep, {}, Value) && Value == 226.f);
-    TestTrue(TEXT("An ineligible action still has only the ordinary multiplier"),
-        Swing.ReadSource(*ASC, Power, Ranged.GetSingleTagContainer(), {}, Value) && Value == 206.f);
-    ASC->RemoveActiveGameplayEffect(Grant);
-    TestTrue(TEXT("The next melee contact loses just the expired bonus"),
-        Swing.ReadSource(*ASC, Power, Sweep, {}, Value) && Value == 206.f);
     TestTrue(TEXT("power feeds authored action damage"),FMythicAbilityActionSource::IsSupportedStat(Power));
     TestFalse(TEXT("health/armor-only strength is not an action source stat"),FMythicAbilityActionSource::IsSupportedStat(UMythicAttributeSet_Defense::GetStrengthAttribute()));
     TestFalse(TEXT("weapon rolls cannot replace ability action damage"),FMythicAbilityActionSource::IsSupportedStat(UMythicAttributeSet_Offense::GetDamagePerHitAttribute()));

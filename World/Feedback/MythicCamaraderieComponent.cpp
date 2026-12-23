@@ -6,7 +6,7 @@
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/Pawn.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameplayEffect.h"
 #include "Mythic.h"
@@ -46,7 +46,7 @@ void UMythicCamaraderieComponent::EndPlay(const EEndPlayReason::Type EndPlayReas
 void UMythicCamaraderieComponent::Sample() {
     const auto *Player = GetOwner<AMythicPlayerState>();
     const auto *Pawn = Player ? Player->GetPawn() : nullptr;
-    auto *System = Player ? Cast<UMythicAbilitySystemComponent>(Player->GetMythicAbilitySystemComponent()) : nullptr;
+    auto *System = Player ? Player->GetCombatComponent() : nullptr;
     const auto *Game = GetWorld()->GetGameState();
     if (!Pawn || !System || !Game) return;
 

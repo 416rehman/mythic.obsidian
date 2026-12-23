@@ -2,8 +2,7 @@
 
 #include "Mythic.h"
 #include "Net/UnrealNetwork.h"
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemInterface.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Engine/GameInstance.h"
 #include "Knowledge/MythicBestiaryEntry.h"
 #include "Knowledge/MythicCodexRegistry.h"
@@ -66,8 +65,7 @@ void UMythicCodexComponent::AdvanceBestiary(FGameplayTag Key, bool bKill) {
 }
 
 void UMythicCodexComponent::SetMastery(const UMythicBestiaryEntry &Page, bool bFull) const {
-    const auto *Provider = Cast<IAbilitySystemInterface>(GetOwner());
-    if (auto *ASC = Provider ? Provider->GetAbilitySystemComponent() : nullptr) {
+    if (auto *ASC = UMythicCombatComponent::Find(GetOwner())) {
         UMythicTagComponent::Set(*ASC, Page.MasteryTag(), bFull);
     }
 }

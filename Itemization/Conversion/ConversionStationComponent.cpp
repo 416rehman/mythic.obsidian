@@ -1,6 +1,6 @@
 #include "ConversionStationComponent.h"
 
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "ConversionRecipe.h"
 #include "ConversionSubsystem.h"
 #include "Mythic.h"

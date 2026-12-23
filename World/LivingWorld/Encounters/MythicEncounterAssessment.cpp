@@ -1,11 +1,9 @@
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemGlobals.h"
+#include "GAS/MythicCombatComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
-#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicDecisionSettings.h"
@@ -36,15 +34,15 @@ FMythicEncounterCondition MythicEncounter::ReadCondition(const AActor &Actor, co
         return {0.0f, 0.0f, 0.0f, 0.0f};
     }
 
-    const UAbilitySystemComponent *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(&Actor);
+    const UMythicCombatComponent *ASC = UMythicCombatComponent::Find(&Actor);
     const auto Stamina = Life->GetStaminaSample();
     FMythicEncounterVitals Vitals;
     Vitals.HealthFraction = Life->GetHealthNormalized();
     Vitals.StaminaFraction = Stamina.Maximum > 0.f ? Stamina.Read(UMythicClockSubsystem::Now(*Actor.GetWorld())) / Stamina.Maximum : 1.f;
     Vitals.bShowsFire = UMythicTagComponent::Read(ASC).HasAny(UMythicDecisionSettings::Get().FireSignals);
     Vitals.Strain = LivingWorld ? LivingWorld->ReadRecentEncounterStrain(Actor) : 0.f;
-    if (const UMythicAbilitySystemComponent *MythicASC = Cast<UMythicAbilitySystemComponent>(ASC)) {
-        Vitals.EffectivePressure = MythicASC->GetCachedEffectivePressure(&Actor, &Actor);
+    if (ASC) {
+        Vitals.EffectivePressure = ASC->GetCachedEffectivePressure(&Actor, &Actor);
     }
     else {
         Vitals.EffectivePressure = FMythicCombatPresentationProjectionRules::ComputeEffectivePressure(

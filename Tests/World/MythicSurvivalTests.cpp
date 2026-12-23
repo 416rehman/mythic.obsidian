@@ -6,7 +6,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "Misc/ScopeExit.h"
 #include "Tests/GAS/MythicHeldEffects.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
@@ -32,7 +33,7 @@ bool FMythicSurvivalRatesTest::RunTest(const FString &) {
     Clock->SetPaused(true);
     InitializeAbilityTestPlayer(Player, false);
     if (!InitializeAbilityTestAvatar(Player)) return false;
-    auto *ASC = Player->GetMythicAbilitySystemComponent();
+    auto *ASC = Player->GetCombatComponent();
     const auto *Set = ASC->GetSet<UMythicAttributeSet_Survival>();
     const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
     const auto &Values = UMythicValuesSettings::Get();
@@ -42,7 +43,7 @@ bool FMythicSurvivalRatesTest::RunTest(const FString &) {
         && Set->GetNourishmentDecayRate() == Values.NourishmentDecayPerSecond && Set->GetHydrationDecayRate() == Values.HydrationDecayPerSecond)) return false;
 
     const auto Active = [&](const TSoftClassPtr<UGameplayEffect> &Effect) {
-        return CountHeldEffects(*ASC, Effect.Get()) == 1 && CountEngineEffects(*ASC, Effect.Get()) == 0;
+        return CountHeldEffects(*ASC, Effect.Get()) == 1;
     };
     if (!TestTrue(TEXT("full nourishment applies the shipped Well Fed effect"), Active(Values.SurvivalWellFedEffect))) return false;
     const float FedRegen = Utility->GetStaminaRegenRate();
@@ -93,12 +94,12 @@ bool FMythicSurvivalRatesTest::RunTest(const FString &) {
     TestFalse(TEXT("a bad wetness change rejects the entire drink"),
               Body->AdjustNeeds({0.f, Drink, 0.f, std::numeric_limits<float>::quiet_NaN()}));
     TestTrue(TEXT("failed drinking cannot grant water"), Body->GetSurvivalValues() == BeforeInvalid);
-    ASC->AddLooseGameplayTag(TAG_Status_Warm);
+    UMythicTagComponent::Add(*ASC, FGameplayTagContainer(TAG_Status_Warm));
     const float Warmth = Set->GetWarmth();
     Elapse(Step);
     const float Heated = FMath::Min(Warmth + Step * Values.WarmSourceWarmthPerSecond, Set->GetMaxWarmth());
     TestEqual(TEXT("the real heat tag changes the exposure segment"), Set->GetWarmth(), Heated, UE_KINDA_SMALL_NUMBER);
-    ASC->RemoveLooseGameplayTag(TAG_Status_Warm);
+    UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(TAG_Status_Warm));
     TestEqual(TEXT("leaving a warm source keeps accrued heat"), Set->GetWarmth(), Heated, UE_KINDA_SMALL_NUMBER);
     return true;
 }
@@ -106,7 +107,7 @@ bool FMythicSurvivalRatesTest::RunTest(const FString &) {
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicSurvivalTest,
-    "Mythic.World.Survival",
+    "Mythic.World.Survival.Thresholds",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSurvivalTest::RunTest(const FString &Parameters) {

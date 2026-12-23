@@ -16,7 +16,7 @@ class UEnhancedInputLocalPlayerSubsystem;
 class UEnhancedInputUserSettings;
 class UMythicGameplayWheel;
 class UMythicControlsPage;
-class UMythicAbilitySystemComponent;
+class UMythicCombatComponent;
 class UMythicInteractionComponent;
 class UMythicTraversalComponent;
 class UMythicNameplateDirector;
@@ -103,9 +103,9 @@ private:
     bool CloseOverlayForTraversal(FKey Key);
     FMythicPlacementPreview Placement;
     AMythicPlayerController* Player() const;
-    UMythicAbilitySystemComponent* AbilitySystem() const;
+    UMythicCombatComponent* AbilitySystem() const;
     void DispatchPress(EMythicControl Control);
-    void DispatchPrimaryAttack(UMythicAbilitySystemComponent &ASC);
+    void DispatchPrimaryAttack(UMythicCombatComponent &ASC);
     bool BeginWeaponInput(bool bSecondary, FGuid Tool = {});
     void RepeatWeaponInput(AMythicPlayerController &PC);
     void DispatchRelease(EMythicControl Control, bool bCanceled);
@@ -132,7 +132,6 @@ private:
     TMap<FKey,FMythicControlPress> Presses;
     TMap<EMythicControl,int32> HeldActions;
     TWeakObjectPtr<class UMythicSkillComponent> HeldSkills;
-    TMap<EMythicControl,TWeakObjectPtr<UMythicAbilitySystemComponent>> HeldAbilitySystems;
     FGuid HeldPrimary;
     FGuid HeldHeavy;
     TWeakObjectPtr<class AMythicCharacter_Player> HeldDefense;

@@ -1,11 +1,10 @@
 #pragma once
-#include "Abilities/GameplayAbilityTargetTypes.h"
 #include "GameplayEffectTypes.h"
 #include "GameplayTagContainer.h"
 #include "GAS/Effects/MythicStatusRoll.h"
 #include "MythicDamageContainer.generated.h"
 
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 class UGameplayEffect;
 class UItemFragment;
 struct FGameplayEventData;
@@ -23,23 +22,24 @@ struct FMythicMassDamageSource {
     FTagContainerAggregator Tags;
     FMythicSkillStatus SkillStatus;
 
-    bool Capture(const UGameplayEffect *Application, const FGameplayEffectContextHandle &Context,
-        FGameplayTagContainer ActionTags);
-    void Refresh(const FGameplayEffectContextHandle &Context);
+    bool Capture(const UGameplayEffect *Application, const UMythicCombatComponent &Attacker, FGameplayTagContainer ActionTags);
+    void Refresh(const UMythicCombatComponent &Attacker);
 };
 
 namespace MythicCombat {
 struct FHitRollKey;
-MYTHIC_API int32 DispatchCombatEvent(UAbilitySystemComponent &Source, FGameplayEventData &Event, const FMythicStrikeTarget *Target);
+MYTHIC_API void DispatchCombatEvent(UMythicCombatComponent &Source, FGameplayEventData &Event, const FMythicStrikeTarget *Target);
+MYTHIC_API bool ApplyActorContact(UMythicCombatComponent &ASC, AActor &Target, const FGameplayEffectContextHandle &Handle,
+    FMythicMassDamageSource &Damage);
 MYTHIC_API FHitRollKey ApplyMassContact(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
     const FMythicMassContact &Contact, const FMythicEntityId &Attacker, const FHitRollKey &Reserved,
-    UAbilitySystemComponent &ASC, const FGameplayEffectContextHandle &Handle, FMythicMassDamageSource &Damage,
+    UMythicCombatComponent &ASC, const FGameplayEffectContextHandle &Handle, FMythicMassDamageSource &Damage,
     FMythicAbilityDamageResult *Outcome = nullptr);
 MYTHIC_API void ApplySkillStatus(const UObject &Action, AActor *Instigator, AActor *Target, FGameplayTag Status,
     float Chance, float Duration, const FGameplayEffectContextHandle &Context);
 MYTHIC_API void ApplyMassStatus(MythicMassCombat::FCombat &Combat, FMassEntityManager &Manager,
     const FMythicStrikeTarget &Target, const FMythicEntityId &Attacker, const FHitRollKey &Key,
-    UAbilitySystemComponent &ASC, const FMythicGameplayEffectContext &Context, FGameplayTag Status, float Duration);
+    UMythicCombatComponent &ASC, const FMythicGameplayEffectContext &Context, FGameplayTag Status, float Duration);
 }
 
 /**
@@ -62,7 +62,6 @@ struct MYTHIC_API FMythicDestructibleTargetIdentity {
     static FMythicDestructibleTargetIdentity ResolveActor(const AActor *Actor);
 };
 
-
 USTRUCT(BlueprintType, Blueprintable)
 struct FMythicDamageContainer {
     GENERATED_BODY()
@@ -84,64 +83,16 @@ struct FMythicDamageContainer {
     TSubclassOf<UGameplayEffect> DamageApplicationEffect;
 };
 
-
-USTRUCT(BlueprintType, Blueprintable)
-struct FMythicDamageContainerSpec {
-    GENERATED_BODY()
-
-    FMythicDamageContainerSpec() {}
-
-    /** Effect context shared by the calculation and per-target application specs for this damage dispatch. */
-    UPROPERTY(BlueprintReadOnly, Category = GameplayEffectContainer,
-              meta = (ToolTip = "Effect context shared by every Gameplay Effect spec in this damage dispatch."))
-    FGameplayEffectContextHandle EffectContextHandle;
-
-    /** Canonical living-actor targets that receive the damage-application spec once each. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = GameplayEffectContainer,
-              meta = (ToolTip = "Canonical living-actor targets that receive the damage-application spec once each."))
-    FGameplayAbilityTargetDataHandle TargetsHandle;
-
-    /** Exact actor or component-instance hit data routed to destructible-world handling. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = GameplayEffectContainer,
-              meta = (ToolTip = "Exact destructible hits routed to world handling; component hits retain their component, instance Item, and geometry."))
-    FGameplayAbilityTargetDataHandle DestructibleTargetsHandle;
-
-    /** Source-side spec that calculates this hit from the attacker's captured GAS attributes. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = GameplayEffectContainer,
-              meta = (ToolTip = "Source-side spec that calculates this hit from the attacker's captured GAS attributes."))
-    FGameplayEffectSpecHandle DamageCalculationEffectSpec;
-
-    /** Per-target spec that consumes the calculated damage and emits target-side hit feedback. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = GameplayEffectContainer,
-              meta = (ToolTip = "Per-target spec that consumes the calculated damage and emits target-side hit feedback."))
-    FGameplayEffectSpecHandle DamageApplicationEffectSpec;
-
-    /** Deferred pure source-intent effect used when native hit dispatch resolves intents without allocating a spec. */
-    const UGameplayEffect *DeferredCalculationEffect = nullptr;
-    int32 DeferredCalculationLevel = INDEX_NONE;
-    const UGameplayEffect *MassApplication = nullptr;
-
-    /**
-     * Adds exact hit data and actor-only data without inferring destructible sibling components. Component-backed
-     * destructibles must arrive as FHitResult entries so their component, instance Item, and geometry survive.
-     */
-    void AddTargets(const TArray<FHitResult> &HitResults, const TArray<AActor *> &TargetActors,
-                    const UObject *Action = nullptr, const AActor *Attacker = nullptr);
-};
-
 struct MYTHIC_API FMythicDamageAction {
-    enum class EDispatch : uint8 { Stored, Immediate, MassOnly };
-
     const UObject &Action;
-    UAbilitySystemComponent &System;
+    UMythicCombatComponent &System;
     const FGameplayTagContainer &ContextTags;
     const FGameplayTagContainer &AssetTags = FGameplayTagContainer::EmptyContainer;
 
-    FMythicDamageContainerSpec Prepare(const FMythicDamageContainer &Container, FGameplayEffectContextHandle Handle,
-        int32 Level, EDispatch Dispatch) const;
-    TArray<FActiveGameplayEffectHandle> Apply(const FMythicDamageContainerSpec &Spec, TConstArrayView<FMythicMassContact> MassContacts,
-        TFunctionRef<bool(const FGameplayAbilityTargetData &)> CanApply = [](const auto &) { return true; }) const;
-    static bool ResolveHitEquipment(FMythicGameplayEffectContext &Context, UAbilitySystemComponent &System,
+    /** Strikes every contact in the order the attack met it. Returns false when it could not start. */
+    bool Apply(const FMythicDamageContainer &Container, const FGameplayEffectContextHandle &Handle,
+        TConstArrayView<FHitResult> Hits, TConstArrayView<FMythicMassContact> MassContacts) const;
+    static bool ResolveHitEquipment(FMythicGameplayEffectContext &Context, UMythicCombatComponent &System,
         const FGameplayTagContainer &AssetTags);
     static bool TryWear(const UItemFragment *Fragment, int32 Amount);
 };

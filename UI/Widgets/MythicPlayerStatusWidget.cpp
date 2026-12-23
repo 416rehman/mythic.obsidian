@@ -4,8 +4,7 @@
 
 #include "CommonTextBlock.h"
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemBlueprintLibrary.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
@@ -282,13 +281,13 @@ bool UMythicPlayerStatusWidget::BindToLocalPlayer() {
         return false;
     }
 
-    UAbilitySystemComponent *ASC = nullptr;
+    UMythicCombatComponent *ASC = nullptr;
     if (APlayerState *PS = PC->PlayerState) {
-        ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(PS);
+        ASC = UMythicCombatComponent::Find(PS);
     }
     if (!ASC) {
         if (APawn *Pawn = PC->GetPawn()) {
-            ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Pawn);
+            ASC = UMythicCombatComponent::Find(Pawn);
         }
     }
     if (!ASC) {

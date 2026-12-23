@@ -4,7 +4,7 @@
 #include "Components/ActorComponent.h"
 #include "MythicStatComponent.generated.h"
 
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 
 /** One stat as the server worked it out. */
 USTRUCT()
@@ -36,17 +36,17 @@ class MYTHIC_API UMythicStatComponent : public UActorComponent {
 public:
     UMythicStatComponent();
 
-    static UMythicStatComponent *Find(const UAbilitySystemComponent *Character);
+    static UMythicStatComponent *Find(const UMythicCombatComponent *Character);
 
     /** The character's stat with every bonus counted, or Missing when the character does not have it. */
-    static float Read(const UAbilitySystemComponent *Character, const FGameplayAttribute &Stat, float Missing = 0.f);
+    static float Read(const UMythicCombatComponent *Character, const FGameplayAttribute &Stat, float Missing = 0.f);
 
     /**
      * Reads a character's current stat with rewards, gear and temporary bonuses included. Works on the server and for the player
      * who owns the character. Returns 0 for a stat the character does not have. Use it in stat summaries, menus and ability costs.
      */
     UFUNCTION(BlueprintPure, Category = "Mythic|Stats", meta = (DisplayName = "Get Stat"))
-    static float GetStat(const UAbilitySystemComponent *Character, FGameplayAttribute Stat);
+    static float GetStat(const UMythicCombatComponent *Character, FGameplayAttribute Stat);
 
     /** Null until the server's numbers arrive, and for a stat no player has. */
     const FMythicStatValue *Find(const FGameplayAttribute &Stat) const;

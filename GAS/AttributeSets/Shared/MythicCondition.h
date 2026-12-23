@@ -11,7 +11,7 @@
 #include "UObject/ObjectKey.h"
 #include "World/Entity/MythicEntityId.h"
 
-class UMythicAbilitySystemComponent;
+class UMythicCombatComponent;
 class UMythicStatusRegistry;
 struct FMythicMappedSurvivalStatus;
 struct FMythicStatusSpill;
@@ -145,6 +145,6 @@ struct MYTHIC_API FMythicCondition : FMythicConditionValues {
     FMythicRecovery Recovery;
     /** Clock instant of the first lethal pulse, or unset if the target survives all existing effects. */
     TOptional<double> LethalDeadline() const;
-    bool Capture(UMythicAbilitySystemComponent &ASC, FName *OutFailure = nullptr);
-    bool Restore(UMythicAbilitySystemComponent &ASC) const;
+    bool Capture(UMythicCombatComponent &ASC, FName *OutFailure = nullptr);
+    bool Restore(UMythicCombatComponent &ASC) const;
 };

@@ -15,6 +15,7 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
 #include "Tests/Combat/MythicStatusDamagePresentationTestTypes.h"
+#include "Tests/Combat/MythicTestBody.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicCorpseHazardTest,
@@ -288,6 +289,7 @@ bool FMythicWorldExposureTest::RunTest(const FString &) {
     const auto &Power = UMythicAttributeSet_Offense::GetPowerAttribute();
     const auto &Regen = UMythicAttributeSet_Defense::GetHealthRegenRateAttribute();
     auto *Target = Fixture.Combatant();
+    FMythicTestBody::Join(*Target);
     for (const auto &Attribute : {Power, Regen}) {
         const auto *Mod = Effect->Modifiers.FindByPredicate([&](const auto &Row) { return Row.Attribute == Attribute; });
         float Initial = 0.f, Severe = 0.f;
@@ -307,14 +309,11 @@ bool FMythicWorldExposureTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("resampling refreshes the existing stack at the new severity"),
                   Registry->ApplyWorldExposure(*Target, Disease, *Corpse, Late, Duration)
                   && Target->GetNumericAttribute(Power) < EarlyPower && Target->GetNumericAttribute(Regen) < EarlyRegen)) return false;
-    FGameplayEffectQuery Query;
-    Query.EffectDefinition = Disease->EffectToApply;
-    const auto Handles = Target->GetActiveEffects(Query);
-    if (!TestEqual(TEXT("exactly one penalty"), Handles.Num(), 1)) return false;
-    const auto *Active = Target->GetActiveGameplayEffect(Handles[0]);
-    if (!TestTrue(TEXT("the world applied it and the corpse caused it"), Active
-        && Active->Spec.GetContext().GetOriginalInstigator() == State
-        && Active->Spec.GetContext().GetEffectCauser() == Corpse)) return false;
+    const auto Active = FMythicTestBody::FindStatuses(*Target, *Disease);
+    if (!TestEqual(TEXT("exactly one penalty"), Active.Num(), 1)) return false;
+    const auto &Context = Active[0].Spec.Data->GetContext();
+    if (!TestTrue(TEXT("the world applied it and the corpse caused it"),
+        Context.GetOriginalInstigator() == State && Context.GetEffectCauser() == Corpse)) return false;
 
     const float LatePower = Target->GetNumericAttribute(Power);
     const float LateRegen = Target->GetNumericAttribute(Regen);

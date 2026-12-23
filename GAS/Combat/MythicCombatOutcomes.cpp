@@ -1,10 +1,8 @@
 #include "GAS/Combat/MythicCombatOutcomes.h"
 
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
-#include "GAS/MythicGameplayEffectContext.h"
-#include "GAS/MythicTagComponent.h"
 #include "GameFramework/Pawn.h"
 #include "HAL/IConsoleManager.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -30,22 +28,6 @@ int32 PreviewMode() {
 #else
     return 0;
 #endif
-}
-
-bool ReadPose(const AActor &Body, FTransform &Pose) {
-    if (Body.IsA<APawn>()) {
-        Pose = Body.GetActorTransform();
-        return Pose.IsValid();
-    }
-    const UWorld *World = Body.GetWorld();
-    const auto Entity = FMythicLifeRules::ResolveMassEntity(World, &Body);
-    if (!Entity.IsSet()) return false;
-    const auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
-    if (!Mass || !Mass->GetEntityManager().IsEntityActive(Entity)) return false;
-    const auto *Transform = Mass->GetEntityManager().GetFragmentDataPtr<FTransformFragment>(Entity);
-    if (!Transform) return false;
-    Pose = Transform->GetTransform();
-    return Pose.IsValid();
 }
 }
 
@@ -190,19 +172,4 @@ void FMythicCombatOutcomes::Decide(const UWorld &World, FMythicImpactSide From, 
         }
     }
     Contact.Decisions.Apply(Intents);
-}
-
-void FMythicCombatOutcomes::Apply(UAbilitySystemComponent &Attacker, UAbilitySystemComponent &Recipient,
-        FMythicGameplayEffectContext &Hit) {
-    if (!Recipient.IsOwnerActorAuthoritative()) return;
-    auto *Rules = Find(Recipient.GetWorld());
-    if (!Rules || (!Rules->Shared.IsValid() && Rules->Wearers.IsEmpty())) return;
-    const auto *Sender = Attacker.GetAvatarActor();
-    const auto *Victim = Recipient.GetAvatarActor();
-    FTransform Start, End;
-    if (!Sender || !Victim || !ReadPose(*Sender, Start) || !ReadPose(*Victim, End)) return;
-    const FMythicImpactSide From{UMythicCombatRelationshipLibrary::ResolveEntityId(Sender), UMythicTagComponent::Read(&Attacker)};
-    const FMythicImpactSide To{UMythicCombatRelationshipLibrary::ResolveEntityId(Victim), UMythicTagComponent::Read(&Recipient)};
-    Rules->Decide(*Recipient.GetWorld(), From, To, Start.GetLocation(), End, Hit.GetHitResult(),
-        Hit.ActionFacets, Hit.DamageOrigin, Hit.HitIntents, &Hit.IntentOverrides);
 }

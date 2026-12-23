@@ -4,8 +4,6 @@
 #include "Itemization/Inventory/Fragments/ActionableItemFragment.h"
 #include "ConsumableActionFragment.generated.h"
 
-class UMythicGameplayAbility;
-
 USTRUCT(Blueprintable, BlueprintType)
 struct FConsumableActionConfig {
     GENERATED_BODY()
@@ -18,15 +16,7 @@ struct FConsumableActionConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tags")
     FGameplayTagContainer TagsToRemove;
 
-    /** Optional ability prepared by this item. The stack stays in the pack while it provides the ability. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Abilities")
-    TSubclassOf<UMythicGameplayAbility> GameplayAbility;
-
-    /** Remove the matching ability on use. Leave off to grant it. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Abilities")
-    bool RemoveAbility = false;
-
-    /** Event sent to the user's abilities on use. An empty tag sends no event. */
+    /** Event the user's runes and talents hear on use. The item is not used up when none of them waits for it. Leave empty to send none. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Gameplay Events")
     FGameplayTag EventTag;
 };

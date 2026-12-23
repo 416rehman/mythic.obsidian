@@ -1,7 +1,6 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Abilities/GameplayAbility.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "Iris/Serialization/NetSerializer.h"
@@ -32,7 +31,6 @@ struct MYTHIC_API FMythicGameplayEffectContextIrisWire {
     UPROPERTY() FGameplayTag CauseOrigin;
     UPROPERTY() uint8 TriggerClause = 0;
     UPROPERTY() bool bCauseSameSource = false;
-    UPROPERTY() TWeakObjectPtr<UGameplayAbility> CauseAbility;
     UPROPERTY() TWeakObjectPtr<UObject> CauseSourceObject;
 
     static void CaptureFrom(const FMythicGameplayEffectContext &Source, FMythicGameplayEffectContextIrisWire &OutWire);

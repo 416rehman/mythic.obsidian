@@ -2,12 +2,11 @@
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "GAS/MythicTags_GAS.h"
 
-#include "Abilities/GameplayAbility.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "GameplayEffectExecutionCalculation.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "Progression/Runes/MythicRuneDefinition.h"
-#include "GAS/Abilities/MythicGA_Skill.h"
 #include "Progression/Skills/MythicSkillDefinition.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
@@ -94,34 +93,26 @@ FMythicGameplayEffectContext *FMythicGameplayEffectContext::ExtractEffectContext
     return nullptr;
 }
 
-const float *FMythicGameplayEffectContext::FindHitBase(const FGameplayEffectAttributeCaptureDefinition &Capture) const {
-    return HitBases && Capture.AttributeSource == EGameplayEffectAttributeCaptureSource::Source
-        ? HitBases->Find(Capture.AttributeToCapture) : nullptr;
+UMythicCombatComponent *FMythicGameplayEffectContext::FindSource(const FGameplayEffectContextHandle &Handle) {
+    const auto *Context = ExtractEffectContext(Handle);
+    return Context ? Context->GetSource() : nullptr;
 }
 
-bool FMythicGameplayEffectContext::Evaluate(const FGameplayEffectCustomExecutionParameters &Execution,
-        const FGameplayEffectAttributeCaptureDefinition &Capture, const FAggregatorEvaluateParameters &Evaluation, float &Value) const {
-    const auto TagsOf = [](const FGameplayTagContainer *Tags) -> const FGameplayTagContainer & {
-        return Tags ? *Tags : FGameplayTagContainer::EmptyContainer;
-    };
-    auto *System = Capture.AttributeSource == EGameplayEffectAttributeCaptureSource::Source
-        ? Execution.GetSourceAbilitySystemComponent() : Execution.GetTargetAbilitySystemComponent();
-    return System && UMythicAttributeSet::ReadCombatStat(*System, Capture.AttributeToCapture,
-        TagsOf(Evaluation.SourceTags), TagsOf(Evaluation.TargetTags), Value, FindHitBase(Capture));
+void FMythicGameplayEffectContext::AddInstigator(AActor *InInstigator, AActor *InEffectCauser) {
+    Instigator = InInstigator;
+    bReplicateInstigator = CanActorReferenceBeReplicated(InInstigator);
+    SetEffectCauser(InEffectCauser);
+    Character = UMythicCombatComponent::Find(InInstigator);
 }
 
-bool FMythicGameplayEffectContext::ReadSource(UAbilitySystemComponent &Source, const FGameplayAttribute &Attribute,
+void FMythicGameplayEffectContext::GetOwnedGameplayTags(FGameplayTagContainer &ActorTags, FGameplayTagContainer &) const {
+    if (const auto *Source = GetSource()) ActorTags.AppendTags(UMythicTagComponent::Read(Source));
+}
+
+bool FMythicGameplayEffectContext::ReadSource(UMythicCombatComponent &Source, const FGameplayAttribute &Attribute,
         const FGameplayTagContainer &SourceTags, const FGameplayTagContainer &TargetTags, float &Value) const {
     return UMythicAttributeSet::ReadCombatStat(Source, Attribute, SourceTags, TargetTags, Value,
                                               HitBases ? HitBases->Find(Attribute) : nullptr);
-}
-
-void FMythicGameplayEffectContext::SetAbilitySource(const IMythicAbilitySourceInterface *InObject, float InSourceLevel) {
-    AbilitySourceObject = MakeWeakObjectPtr(Cast<const UObject>(InObject));
-}
-
-const IMythicAbilitySourceInterface *FMythicGameplayEffectContext::GetAbilitySource() const {
-    return Cast<IMythicAbilitySourceInterface>(AbilitySourceObject.Get());
 }
 
 const UPhysicalMaterial *FMythicGameplayEffectContext::GetPhysicalMaterial() const {
@@ -133,7 +124,7 @@ const UPhysicalMaterial *FMythicGameplayEffectContext::GetPhysicalMaterial() con
 
 bool FMythicGameplayEffectContext::IsSameSource(const FGameplayEffectContext &A, const FGameplayEffectContext &B) {
     const UObject *Source = A.GetSourceObject();
-    return Source && Source == B.GetSourceObject() && A.GetAbility() == B.GetAbility();
+    return Source && Source == B.GetSourceObject();
 }
 
 void FMythicGameplayEffectContext::SetCause(const FGameplayEffectContext &Cause, const uint8 InTriggerClause) {
@@ -146,21 +137,7 @@ void FMythicGameplayEffectContext::SetCause(const FGameplayEffectContext &Cause,
         TriggerClause = 0;
     }
     bCauseSameSource = IsSameSource(*this, Cause);
-    if (bCauseSameSource) {
-        CauseAbility.Reset();
-        CauseSourceObject.Reset();
-    }
-    else {
-        CauseAbility = Cause.GetAbility();
-        CauseSourceObject = Cause.GetSourceObject();
-    }
-}
-
-const UGameplayAbility *FMythicGameplayEffectContext::GetCauseAbility() const {
-    if (!bHasCause) {
-        return nullptr;
-    }
-    return bCauseSameSource ? GetAbility() : CauseAbility.Get();
+    CauseSourceObject = bCauseSameSource ? nullptr : Cause.GetSourceObject();
 }
 
 const UObject *FMythicGameplayEffectContext::GetCauseSourceObject() const {
@@ -178,8 +155,8 @@ void FMythicGameplayEffectContext::SetStatusDefinition(const UMythicStatusEffect
     StatusDefinition = InStatusDefinition;
 }
 
-FGameplayTag MythicEffectOrigin::Classify(const UGameplayAbility *Ability, const UObject *Source) {
-    if ((Source && Source->IsA<UMythicSkillDefinition>()) || (Ability && Ability->IsA<UMythicGA_Skill>())) {
+FGameplayTag MythicEffectOrigin::Classify(const UObject *Source) {
+    if (Source && Source->IsA<UMythicSkillDefinition>()) {
         return GAS_HIT_SKILL;
     }
     if (Source && Source->IsA<UMythicRuneDefinition>()) {
@@ -383,12 +360,6 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
         }
         Ar.SerializeBits(&TriggerClause, TriggerClauseNetBits);
         bCauseSameSource = SerializeFlag(Ar, bCauseSameSource);
-        if (!bCauseSameSource && SerializeFlag(Ar, CanReplicate(CauseAbility.Get()))) {
-            SerializeReference(Ar, CauseAbility);
-        }
-        else if (Ar.IsLoading()) {
-            CauseAbility.Reset();
-        }
         if (!bCauseSameSource && SerializeFlag(Ar, CanReplicate(CauseSourceObject.Get()))) {
             SerializeReference(Ar, CauseSourceObject);
         }
@@ -401,7 +372,6 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
         CauseOrigin = FGameplayTag{};
         TriggerClause = 0;
         bCauseSameSource = false;
-        CauseAbility.Reset();
         CauseSourceObject.Reset();
     }
     if (Ar.IsLoading()) {

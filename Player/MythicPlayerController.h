@@ -3,7 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AbilitySystemInterface.h"
+#include "GAS/MythicCombatComponent.h"
 #include "CommonPlayerController.h"
 #include "CommonInputModeTypes.h"
 #include "Itemization/InventoryProviderInterface.h"
@@ -81,7 +81,7 @@ struct FMythicPendingDeploy {
 };
 
 UCLASS(Config=Game)
-class AMythicPlayerController : public ACommonPlayerController, public IAbilitySystemInterface, public IInventoryProviderInterface {
+class AMythicPlayerController : public ACommonPlayerController, public IInventoryProviderInterface {
     GENERATED_BODY()
 
 protected:
@@ -139,7 +139,7 @@ public:
 
     AMythicPlayerController();
 
-    virtual UAbilitySystemComponent *GetAbilitySystemComponent() const override;
+    UMythicCombatComponent *GetCombatComponent() const;
 
     /** Returns every inventory currently controlled by this player in deterministic traversal order. */
     UFUNCTION(BlueprintCallable, Category = "Inventory")
@@ -150,7 +150,7 @@ public:
 
     /** Returns the ability-system component that owns this player's learned schematic state. */
     UFUNCTION(BlueprintCallable, Category = "Inventory")
-    virtual UAbilitySystemComponent *GetSchematicsASC() const override;
+    virtual UMythicCombatComponent *GetSchematicsASC() const override;
 
     /** Resolves the canonical inventory responsible for carrying the supplied item type. */
     UFUNCTION(BlueprintCallable, Category = "Inventory")

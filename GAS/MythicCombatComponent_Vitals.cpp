@@ -1,8 +1,7 @@
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GameplayEffectAggregator.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
@@ -27,16 +26,9 @@
 #include "World/Survival/MythicSurvivalComponent.h"
 #include "World/Survival/SurvivalCore.h"
 
-TSharedPtr<const FMythicCombatStats> UMythicAbilitySystemComponent::PlayerStats(const UAbilitySystemComponent &System) {
-    // An effect can start another action while Unreal still has pending attribute updates.
-    if (FScopedAggregatorOnDirtyBatch::GlobalBatchCount) return {};
-    if (const auto *Player = Cast<UMythicAbilitySystemComponent>(&System)) return Player->Stats;
-    return {};
-}
-
 namespace {
 /** Add the stats a hit reads from this character, and mark the ones it reads from the attacker. */
-void AddCombatStats(const UAbilitySystemComponent &System, TFunctionRef<void(const FGameplayAttribute &, bool)> Add) {
+void AddCombatStats(const UMythicCombatComponent &System, TFunctionRef<void(const FGameplayAttribute &, bool)> Add) {
     const auto Include = [&](const FGameplayAttribute &Key, bool bSource = true) {
         if (Key.IsValid() && System.HasAttributeSetForAttribute(Key)) Add(Key, bSource);
     };
@@ -67,36 +59,33 @@ void AddCombatStats(const UAbilitySystemComponent &System, TFunctionRef<void(con
 }
 }
 
-FMythicCombatStats &UMythicAbilitySystemComponent::OwnStats() {
-    check(IsOwnerActorAuthoritative());
+void UMythicCombatComponent::RecordStats(UMythicAttributeSet &Set) {
     if (!Stats) Stats = MakeShared<FMythicCombatStats>();
     TArray<FGameplayAttribute> Attributes;
-    for (UAttributeSet *Base : GetSpawnedAttributes()) {
-        auto *Set = Cast<UMythicAttributeSet>(Base);
-        if (!Set || Set->StatOwner.Get() == this) continue;
-        Set->StatOwner = this;
-        Set->CombatStats.Reset();
-        Attributes.Reset();
-        Set->GetAttributes(Attributes);
-        for (const auto &Attribute : Attributes) {
-            const float Value = GetNumericAttributeBase(Attribute);
-            Stats->Values.Add(Attribute, {{Value, Value, Value}});
-        }
-        for (const auto &Attribute : Attributes) {
-            Stats->Values.FindChecked(Attribute).Rule = UMythicAttributeSet::ImportCombatStat(*this, Attribute);
-            PublishStat(Attribute, GetNumericAttribute(Attribute));
-        }
+    Set.GetAttributes(Attributes);
+    for (const auto &Attribute : Attributes) {
+        const float Value = GetNumericAttributeBase(Attribute);
+        Stats->Values.Add(Attribute, {{Value, Value, Value}});
     }
-    return *Stats;
+    for (const auto &Attribute : Attributes) {
+        Stats->Compile(Attribute);
+        PublishStat(Attribute, GetNumericAttribute(Attribute));
+    }
+    MarkCombatStats();
 }
 
-float UMythicAbilitySystemComponent::LimitBase(const FGameplayAttribute &Attribute, float Value) const {
-    const auto *Set = Cast<UMythicAttributeSet>(GetAttributeSubobject(Attribute.GetAttributeSetClass()));
+void UMythicCombatComponent::MarkCombatStats() {
+    AddCombatStats(*this, [&](const FGameplayAttribute &Key, bool bSource) { Stats->Values.FindChecked(Key).bSource |= bSource; });
+}
+
+float UMythicCombatComponent::LimitBase(const FGameplayAttribute &Attribute, float Value) const {
+    const auto *Set = FindSet(Attribute.GetAttributeSetClass());
     return Set ? Set->ClampBase(Attribute, Value) : Value;
 }
 
-void UMythicAbilitySystemComponent::SetStartingStats(TConstArrayView<TSubclassOf<UGameplayEffect>> Effects) {
-    auto &Own = OwnStats();
+void UMythicCombatComponent::SetStartingStats(TConstArrayView<TSubclassOf<UGameplayEffect>> Effects) {
+    if (!ensure(Stats)) return;
+    auto &Own = *Stats;
     FMythicStartingStats Start;
     TArray<FText> Problems;
     Own.DerivedKeys.Reset();
@@ -115,8 +104,16 @@ void UMythicAbilitySystemComponent::SetStartingStats(TConstArrayView<TSubclassOf
     for (const auto &Problem : Problems) UE_LOG(Myth, Error, TEXT("%s: %s"), *GetNameSafe(GetOwner()), *Problem.ToString());
 }
 
-bool UMythicAbilitySystemComponent::SetPermanentStats(TArray<FMythicPermanentStat> &&Rows, FString &Error) {
-    auto &Own = OwnStats();
+void UMythicCombatComponent::SetOwnStat(const FGameplayAttribute &Attribute, float Value) {
+    SetNumericAttributeBase(Attribute, Value);
+}
+
+bool UMythicCombatComponent::SetPermanentStats(TArray<FMythicPermanentStat> &&Rows, FString &Error) {
+    if (!Stats) {
+        Error = FString::Printf(TEXT("%s has no stats for rewards and gear to change."), *GetNameSafe(GetOwner()));
+        return false;
+    }
+    auto &Own = *Stats;
     TArray<FGameplayAttribute> Changed;
     const auto Limit = [this](const FGameplayAttribute &Attribute, float Value) { return LimitBase(Attribute, Value); };
     if (!Own.SetPermanent(MoveTemp(Rows), Limit, Changed, Error)) return false;
@@ -124,11 +121,11 @@ bool UMythicAbilitySystemComponent::SetPermanentStats(TArray<FMythicPermanentSta
     return true;
 }
 
-void UMythicAbilitySystemComponent::SetWornGear(const TSharedPtr<const FMythicEquippedAffixes> &Gear) {
-    OwnStats().Equipment = Gear;
+void UMythicCombatComponent::SetWornGear(const TSharedPtr<const FMythicEquippedAffixes> &Gear) {
+    if (Stats) Stats->Equipment = Gear;
 }
 
-void UMythicAbilitySystemComponent::RefreshDerivedStats(const FGameplayAttribute *Changed) {
+void UMythicCombatComponent::RefreshDerivedStats(const FGameplayAttribute *Changed) {
     TArray<FGameplayAttribute, TInlineAllocator<4>> Moved;
     TArray<float, TInlineAllocator<4>> Arguments;
     const auto &Keys = Stats->DerivedKeys;
@@ -147,18 +144,17 @@ void UMythicAbilitySystemComponent::RefreshDerivedStats(const FGameplayAttribute
     for (const auto &Attribute : Moved) RefreshStat(Attribute);
 }
 
-void UMythicAbilitySystemComponent::SetPlayerStats(FMythicPlayerValuesFragment *Values) {
+void UMythicCombatComponent::SetPlayerStats(FMythicPlayerValuesFragment *Values) {
     bOnMass = Values != nullptr;
+    if (!Stats) return;
     if (Values) {
-        auto &Own = OwnStats();
         // Statuses can register after the last body arrived.
-        AddCombatStats(*this, [&](const FGameplayAttribute &Key, bool bSource) { Own.Values.FindOrAdd(Key).bSource |= bSource; });
+        MarkCombatStats();
         Values->CombatStats = Stats;
         FMythicVitalSchedule::Resume(*this);
         return;
     }
     FMythicVitalSchedule::Pause(*this);
-    if (!Stats) return;
     // The rest end with the body, and their numbers have to drop back now.
     TArray<FGameplayAttribute, TInlineAllocator<4>> Changed;
     for (const auto &Mod : Stats->Modifiers) Changed.AddUnique(Mod.Attribute);
@@ -166,54 +162,29 @@ void UMythicAbilitySystemComponent::SetPlayerStats(FMythicPlayerValuesFragment *
     for (const auto &Attribute : Changed) RefreshStat(Attribute);
 }
 
-void UMythicAbilitySystemComponent::SetEffectModifiers(UE::MassAbilities::FEffectHandle Source, const UGameplayEffect &Effect,
+void UMythicCombatComponent::SetEffectModifiers(UE::MassAbilities::FEffectHandle Source, const UGameplayEffect &Effect,
         TConstArrayView<float> Amounts, int32 Stacks) {
-    if (Effect.Modifiers.IsEmpty() || !OwnStats().SetModifiers(Source, Effect, Amounts, Stacks)) return;
+    if (Effect.Modifiers.IsEmpty() || !ensure(Stats) || !Stats->SetModifiers(Source, Effect, Amounts, Stacks)) return;
     TArray<FGameplayAttribute, TInlineAllocator<4>> Changed;
     for (const auto &Mod : Effect.Modifiers) Changed.AddUnique(Mod.Attribute);
     for (const auto &Attribute : Changed) RefreshStat(Attribute);
 }
 
-void UMythicAbilitySystemComponent::RefreshStat(const FGameplayAttribute &Attribute) {
-    if (!HasAttributeSetForAttribute(Attribute)) return;
-    const auto *Base = Stats ? Stats->FindBase(Attribute) : nullptr;
-    SetNumericAttributeBase(Attribute, Base ? Base->WithGear : GetNumericAttributeBase(Attribute));
+void UMythicCombatComponent::RefreshStat(const FGameplayAttribute &Attribute) {
+    if (!Stats) return;
+    if (const auto *Base = Stats->FindBase(Attribute)) SetNumericAttributeBase(Attribute, Base->WithGear);
 }
 
-void UMythicAbilitySystemComponent::PublishStat(const FGameplayAttribute &Attribute, float Value) const {
+void UMythicCombatComponent::PublishStat(const FGameplayAttribute &Attribute, float Value) const {
     auto *Player = UMythicStatComponent::Find(this);
     const auto *Base = Player ? Stats->FindBase(Attribute) : nullptr;
     if (Base) Player->Publish(Attribute, {Value, Base->BeforeGear, Base->WithGear});
 }
 
-TSharedPtr<FMythicCombatStats> UMythicAbilitySystemComponent::BuildCombatStats(UAbilitySystemComponent &System) {
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_BuildStats);
-    const auto *Character = Cast<UMythicAbilitySystemComponent>(&System);
-    const auto *Record = Character ? Character->GetStatRecord() : nullptr;
-    auto Built = Record ? MakeShared<FMythicCombatStats>(*Record) : MakeShared<FMythicCombatStats>();
-    AddCombatStats(System, [&](const FGameplayAttribute &Key, bool bSource) {
-        auto *Entry = Built->Values.Find(Key);
-        if (!Entry) {
-            const float Value = System.GetNumericAttributeBase(Key);
-            Entry = &Built->Values.Add(Key, {{Value, Value, Value}});
-        }
-        Entry->bSource |= bSource;
-    });
-    // The record can hold an older rule while the engine still has updates to apply.
-    for (auto &[Attribute, Entry] : Built->Values) Entry.Rule = UMythicAttributeSet::ImportCombatStat(System, Attribute);
-    return Built;
-}
-
-void UMythicAbilitySystemComponent::StartVitalRates(UMythicLifeComponent &Owner) {
+void UMythicCombatComponent::StartVitalRates(UMythicLifeComponent &Owner) {
     if (!IsOwnerActorAuthoritative() || VitalOwner.Get() == &Owner) return;
     if (const auto *Previous = VitalOwner.Get()) StopVitalRates(*Previous);
     VitalOwner = &Owner;
-    for (UAttributeSet *Base : GetSpawnedAttributes()) {
-        if (auto *Set = Cast<UMythicAttributeSet>(Base)) {
-            Set->CombatStats.Reset();
-            Set->VitalOwner = this;
-        }
-    }
     SetPlayerStats(Owner.FindPlayerValues());
     if (UMythicTagComponent::Has(this, GAS_STATE_SPRINTING) && Owner.GetOwner()) {
         const float Threshold = GetDefault<UMythicCombatSettings>()->MovingSpeedThresholdCmPerSec;
@@ -223,7 +194,7 @@ void UMythicAbilitySystemComponent::StartVitalRates(UMythicLifeComponent &Owner)
     if (GetSet<UMythicAttributeSet_Defense>()) RefreshVital(EMythicVital::Shield, true);
     if (GetSet<UMythicAttributeSet_Utility>()) RefreshVital(EMythicVital::Stamina, true);
     if (auto *Set = const_cast<UMythicAttributeSet_Survival *>(GetSet<UMythicAttributeSet_Survival>())) {
-        const auto *Player = Cast<AMythicPlayerState>(GetOwnerActor());
+        const auto *Player = Cast<AMythicPlayerState>(GetOwner());
         const auto &Values = UMythicValuesSettings::Get();
         if (Player && Player->GetSurvivalComponent() && Values.bSurvivalNeedsEnabled) {
             bSurvivalBound = true;
@@ -238,13 +209,10 @@ void UMythicAbilitySystemComponent::StartVitalRates(UMythicLifeComponent &Owner)
     }
 }
 
-void UMythicAbilitySystemComponent::StopVitalRates(const UMythicLifeComponent &Owner) {
+void UMythicCombatComponent::StopVitalRates(const UMythicLifeComponent &Owner) {
     if (VitalOwner.Get() != &Owner) return;
     ClearOwnedShields();
     auto *Bound = VitalOwner.Get();
-    for (UAttributeSet *Base : GetSpawnedAttributes()) {
-        if (auto *Set = Cast<UMythicAttributeSet>(Base)) Set->VitalOwner.Reset();
-    }
     VitalOwner.Reset();
     SetPlayerStats(nullptr);
     if (auto *Needs = PlayerSurvival.Get()) {
@@ -279,13 +247,13 @@ void UMythicAbilitySystemComponent::StopVitalRates(const UMythicLifeComponent &O
     }
 }
 
-void UMythicAbilitySystemComponent::SetSprintMovement(bool bMoving) {
+void UMythicCombatComponent::SetSprintMovement(bool bMoving) {
     if (bMoving == bMovingForSprint || !VitalOwner.IsValid() || !UMythicValuesSettings::Get().bStaminaGatedSprint) return;
     bMovingForSprint = bMoving;
     RefreshVital(EMythicVital::Stamina, false);
 }
 
-UMythicAbilitySystemComponent::FVitalGauge UMythicAbilitySystemComponent::ReadVital(EMythicVital Vital) const {
+UMythicCombatComponent::FVitalGauge UMythicCombatComponent::ReadVital(EMythicVital Vital) const {
     switch (Vital) {
     case EMythicVital::Health:
         if (const auto *Set = GetSet<UMythicAttributeSet_Life>()) {
@@ -324,7 +292,7 @@ UMythicAbilitySystemComponent::FVitalGauge UMythicAbilitySystemComponent::ReadVi
     return {};
 }
 
-bool UMythicAbilitySystemComponent::HasActiveVitalRates() const {
+bool UMythicCombatComponent::HasActiveVitalRates() const {
     const auto *Owner = VitalOwner.Get();
     if (Owner) {
         return Owner->GetHealthSample().PerSecond != 0.f || Owner->GetShieldSample().PerSecond != 0.f
@@ -334,7 +302,7 @@ bool UMythicAbilitySystemComponent::HasActiveVitalRates() const {
     return Defense && Defense->GetShieldSample().PerSecond != 0.f;
 }
 
-void UMythicAbilitySystemComponent::RefreshVital(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum,
+void UMythicCombatComponent::RefreshVital(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum,
                                                   TOptional<float> Replacement, const FGameplayEffectContextHandle &Context) {
     auto *Owner = VitalOwner.Get();
     if (!Owner || !IsOwnerActorAuthoritative()) return;
@@ -387,7 +355,7 @@ void UMythicAbilitySystemComponent::RefreshVital(EMythicVital Vital, bool bSampl
     else if (Vital == EMythicVital::Shield) Owner->PublishShield(Balance, Context);
 }
 
-void UMythicAbilitySystemComponent::ScheduleVital(EMythicVital Vital, FMassAbilityResourceSample &Balance, double Now,
+void UMythicCombatComponent::ScheduleVital(EMythicVital Vital, FMassAbilityResourceSample &Balance, double Now,
                                                    float Rate, float Target) {
     if ((Target - Balance.Value) * Rate <= 0.f || !FMath::IsFinite(Rate)) Rate = 0.f;
     auto &Crossing = VitalCrossing[static_cast<int32>(Vital)];
@@ -400,7 +368,7 @@ void UMythicAbilitySystemComponent::ScheduleVital(EMythicVital Vital, FMassAbili
     }
 }
 
-bool UMythicAbilitySystemComponent::UpdateNeeds(const FMythicNeedLevels &Levels, bool bMetabolism, bool bExposure) {
+bool UMythicCombatComponent::UpdateNeeds(const FMythicNeedLevels &Levels, bool bMetabolism, bool bExposure) {
     auto *Owner = VitalOwner.Get();
     const auto *Set = GetSet<UMythicAttributeSet_Survival>();
     if (!Owner || !Set || !IsOwnerActorAuthoritative() || !FMath::IsFinite(Levels.Nourishment)
@@ -436,7 +404,7 @@ bool UMythicAbilitySystemComponent::UpdateNeeds(const FMythicNeedLevels &Levels,
     return true;
 }
 
-void UMythicAbilitySystemComponent::ArmVitalDeadline() {
+void UMythicCombatComponent::ArmVitalDeadline() {
     double Due = PlayerSurvival.IsValid() ? PlayerSurvival->ExposureAt : 0.;
     for (const auto &Crossing : VitalCrossing) {
         if (Crossing.At > 0. && (Due == 0. || Crossing.At < Due)) Due = Crossing.At;
@@ -450,7 +418,7 @@ void UMythicAbilitySystemComponent::ArmVitalDeadline() {
     }
 }
 
-void UMythicAbilitySystemComponent::SettleDueCondition() {
+void UMythicCombatComponent::SettleDueCondition() {
     auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld());
     if (!Clock || !IsOwnerActorAuthoritative() || IsConditionTransitionActive()) return;
     // A save or departure can occur before Clock dispatches a boundary created by another callback.
@@ -461,10 +429,10 @@ void UMythicAbilitySystemComponent::SettleDueCondition() {
     if (IsValid(this)) ExecuteDueStatusPulses();
 }
 
-void UMythicAbilitySystemComponent::CommitVitalCrossings() {
+void UMythicCombatComponent::CommitVitalCrossings() {
     VitalDeadlineHandle = 0;
     if (!VitalOwner.IsValid() || !IsOwnerActorAuthoritative() || !GetWorld()) return;
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicASC_CommitVitalCrossings);
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_CommitVitalCrossings);
     const double Now = UMythicClockSubsystem::Now(*GetWorld());
     TOptional<float> Health, Shield, Stamina, Food, Water;
     double FirstNeed = Now;

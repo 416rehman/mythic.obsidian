@@ -1,7 +1,6 @@
 #include "GAS/Combat/MythicSwingContacts.h"
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemGlobals.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
 #include "GAS/Abilities/MythicDamageContainer.h"
@@ -19,8 +18,8 @@ DEFINE_LOG_CATEGORY_STATIC(LogMythicContact, Log, All);
 
 namespace {
 bool HasLivingAbilitySystem(const AActor *HitActor) {
-    const UAbilitySystemComponent *AbilitySystem = IsValid(HitActor)
-        ? UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(HitActor)
+    const UMythicCombatComponent *AbilitySystem = IsValid(HitActor)
+        ? UMythicCombatComponent::Find(HitActor)
         : nullptr;
     return IsValid(AbilitySystem)
         && !UMythicTagComponent::Has(AbilitySystem, GAS_STATE_DEAD);

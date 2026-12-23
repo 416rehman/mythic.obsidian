@@ -2,10 +2,11 @@
 
 #include "Misc/AutomationTest.h"
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
+#include "Tests/Combat/MythicMassHit.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/Executions/MythicCombatIncident.h"
+#include "GAS/Executions/MythicDamageCalculation.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "Settings/MythicCombatSettings.h"
 
@@ -54,18 +55,14 @@ bool FMythicStatusProcTest::RunTest(const FString &) {
             if (!Context) return false;
             Context->SourceRolls = Key;
             Context->HitRolls = Key;
-            Context->DamageOrigin = GAS_HIT_ENVIRONMENT;
-            const auto Calculate = Source->MakeOutgoingSpec(MythicWeaponDamage::GetCalculationEffectClass(), 1.f, Handle);
-            const auto Apply = Source->MakeOutgoingSpec(MythicWeaponDamage::GetApplicationEffectClass(), 1.f, Handle);
-            if (!Calculate.IsValid() || !Apply.IsValid()) return false;
-            Source->ApplyGameplayEffectSpecToSelf(*Calculate.Data);
-            if (!Context->HasIntent(Row.Type)) return false;
-            Source->ApplyGameplayEffectSpecToTarget(*Apply.Data, Target);
-            return Context->ResolvedDamage.bAccepted;
+            Context->DamageOrigin = GAS_HIT_DIRECTWEAPON;
+            UMythicDamageCalculation::ResolveLiveSource(*Source, *Context, {});
+            return Context->HasIntent(Row.Type) && MythicMassHit::ActorHitsActor(*Source, *Target->GetAvatarActor(), Handle)
+                && Context->ResolvedDamage.bAccepted;
         };
         if (!TestTrue(*FString::Printf(TEXT("%s can be resisted"), *Row.Type.ToString()), Strike(Combat->MaxStatusResistance)
             && Target->GetSet<UMythicAttributeSet_Defense>()->ReadBuildup(Row.Meter) == 0.f)) return false;
-        if (!TestTrue(*FString::Printf(TEXT("%s builds through GAS"), *Row.Type.ToString()), Strike(0.f)
+        if (!TestTrue(*FString::Printf(TEXT("%s builds up"), *Row.Type.ToString()), Strike(0.f)
             && Target->GetSet<UMythicAttributeSet_Defense>()->ReadBuildup(Row.Meter) > 0.f)) return false;
     }
     TestTrue(TEXT("every reflected capture is bound to a definition"), Captures.IsEmpty());

@@ -7,17 +7,19 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameplayEffect.h"
-#include "GameplayEffectComponents/TargetTagRequirementsGameplayEffectComponent.h"
 #include "Misc/ScopeExit.h"
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/Effects/MythicVitalSchedule.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicAttributeProvenance.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Player/MythicPlayerState.h"
+#include "Tests/Combat/MythicTestBody.h"
+#include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
 
@@ -52,24 +54,15 @@ FGameplayModifierInfo &AddProvenanceModifier(UGameplayEffect &Effect, const FGam
     return Modifier;
 }
 
-FActiveGameplayEffectHandle ApplyProvenanceEffect(UAbilitySystemComponent &AbilitySystem, const UGameplayEffect &Effect) {
-    const FGameplayEffectSpec Spec(&Effect, AbilitySystem.MakeEffectContext(), 1.0f);
-    return AbilitySystem.ApplyGameplayEffectSpecToSelf(Spec);
+UE::MassAbilities::FEffectHandle HoldProvenanceEffect(UMythicCombatComponent &AbilitySystem, const UGameplayEffect &Effect,
+                                                      const double Seconds = 0.0) {
+    return FMythicVitalSchedule::ForPlayer(AbilitySystem)->Hold(AbilitySystem, FMythicHeldEffect(Effect, FTimespan::FromSeconds(Seconds)));
 }
 
-int32 CountProvenanceTerms(const FMythicAttributeBreakdown &Breakdown, const FActiveGameplayEffectHandle Handle,
-                           const int32 ModifierIndex) {
-    int32 Count = 0;
-    for (const FMythicAttributeTerm &Term : Breakdown.Terms) {
-        Count += Term.Handle == Handle && Term.ModifierIndex == ModifierIndex ? 1 : 0;
-    }
-    return Count;
-}
-
-const FMythicAttributeTerm *FindProvenanceTerm(const FMythicAttributeBreakdown &Breakdown,
-                                               const FActiveGameplayEffectHandle Handle, const int32 ModifierIndex) {
-    return Breakdown.Terms.FindByPredicate([Handle, ModifierIndex](const FMythicAttributeTerm &Term) {
-        return Term.Handle == Handle && Term.ModifierIndex == ModifierIndex;
+const FMythicAttributeTerm *FindProvenanceTerm(const FMythicAttributeBreakdown &Breakdown, const UGameplayEffect *Effect,
+                                               const int32 ModifierIndex) {
+    return Breakdown.Terms.FindByPredicate([Effect, ModifierIndex](const FMythicAttributeTerm &Term) {
+        return Term.Definition == Effect && Term.ModifierIndex == ModifierIndex;
     });
 }
 
@@ -80,16 +73,13 @@ bool ContainsProvenanceAttribute(const TArray<FMythicAttributeBreakdown> &Breakd
 }
 
 FMythicAttributeTerm &AddFormatTerm(FMythicAttributeBreakdown &Breakdown, const UGameplayEffect *Definition,
-                                    const EGameplayModOp::Type Op, const uint8 Channel, const float Magnitude,
-                                    const float TimeRemaining) {
+                                    const EGameplayModOp::Type Op, const float Magnitude, const float TimeRemaining) {
     FMythicAttributeTerm &Term = Breakdown.Terms.AddDefaulted_GetRef();
     Term.Op = Op;
-    Term.Channel = Channel;
     Term.Magnitude = Magnitude;
     Term.PerStackMagnitude = Magnitude;
     Term.StackCount = 1;
     Term.bCounts = true;
-    Term.bQualified = true;
     Term.Definition = Definition;
     Term.ModifierIndex = 0;
     Term.TimeRemaining = TimeRemaining;
@@ -100,14 +90,18 @@ int32 FindProvenanceLine(const TArray<FString> &Lines, const FString &Needle) {
     return Lines.IndexOfByPredicate([&Needle](const FString &Line) { return Line.Contains(Needle); });
 }
 
-/** Every attribute stores what the reader evaluates, and every modifier of every active effect is exactly one term. */
-void ExpectProvenanceReproduces(FAutomationTestBase &Test, UMythicAbilitySystemComponent &AbilitySystem,
+/** Every attribute stores what the reader evaluates, and every modifier of every held effect is exactly one term. */
+void ExpectProvenanceReproduces(FAutomationTestBase &Test, UMythicCombatComponent &AbilitySystem,
                                 const TCHAR *Stage) {
+    TMap<const UGameplayEffect *, int32> Held;
+    FMythicVitalSchedule::ForPlayer(AbilitySystem)->VisitEffects(AbilitySystem, [&](const FMythicPlayerEffect &Effect) {
+        ++Held.FindOrAdd(Effect.Definition);
+    });
     TArray<FGameplayAttribute> Attributes;
     AbilitySystem.GetAllAttributes(Attributes);
-    TArray<FMythicAttributeBreakdown> Reads;
+    TMap<TPair<const UGameplayEffect *, int32>, int32> Listed;
     for (const FGameplayAttribute &Attribute : Attributes) {
-        FMythicAttributeBreakdown &Read = Reads.AddDefaulted_GetRef();
+        FMythicAttributeBreakdown Read;
         const FString What = FString::Printf(TEXT("%s: %s"), Stage, *Attribute.GetName());
         if (!Test.TestTrue(What + TEXT(" reads"), AbilitySystem.ReadAttribute(Attribute, Read))) {
             continue;
@@ -115,28 +109,15 @@ void ExpectProvenanceReproduces(FAutomationTestBase &Test, UMythicAbilitySystemC
         Test.TestTrue(What + TEXT(" stored is the live value bit for bit"),
                       ProvenanceBitEqual(Read.Stored, AbilitySystem.GetNumericAttribute(Attribute)));
         for (const FMythicAttributeTerm &Term : Read.Terms) {
-            Test.TestTrue(What + TEXT(" lists only modifiers of active effects"),
-                          Term.ModifierIndex != INDEX_NONE && AbilitySystem.GetActiveGameplayEffect(Term.Handle));
+            Test.TestTrue(What + TEXT(" names the effect behind each change"), Term.Definition && Term.ModifierIndex != INDEX_NONE);
+            ++Listed.FindOrAdd({Term.Definition, Term.ModifierIndex});
         }
     }
-
-    for (const FActiveGameplayEffect &Effect : &AbilitySystem.GetActiveGameplayEffects()) {
-        const UGameplayEffect *Definition = Effect.Spec.Def;
-        // Periodic modifiers execute into the base, so no aggregator ever holds them.
-        if (!Definition || Effect.Spec.GetPeriod() > UGameplayEffect::NO_PERIOD) {
-            continue;
-        }
+    for (const auto &[Definition, Copies] : Held) {
         for (int32 ModifierIndex = 0; ModifierIndex < Definition->Modifiers.Num(); ++ModifierIndex) {
-            if (!AbilitySystem.HasAttributeSetForAttribute(Definition->Modifiers[ModifierIndex].Attribute)) {
-                continue;
-            }
-            int32 Count = 0;
-            for (const FMythicAttributeBreakdown &Read : Reads) {
-                Count += CountProvenanceTerms(Read, Effect.Handle, ModifierIndex);
-            }
-            Test.TestEqual(FString::Printf(TEXT("%s: %s modifier %d appears exactly once"), Stage,
-                                           *GetNameSafe(Definition), ModifierIndex),
-                           Count, 1);
+            Test.TestEqual(FString::Printf(TEXT("%s: %s modifier %d appears once for each copy"), Stage,
+                                           *Definition->GetName(), ModifierIndex),
+                           Listed.FindRef({Definition, ModifierIndex}), Copies);
         }
     }
 }
@@ -173,35 +154,36 @@ bool FMythicAttributeProvenanceReproducesTest::RunTest(const FString &Parameters
 
     if (!TestTrue(TEXT("the world starts"), World->SetGameMode(FURL()))) return false;
     World->InitializeActorsForPlay(FURL());
-    const auto *Player = World->SpawnActor<AMythicPlayerState>();
-    auto *AbilitySystem = Player ? Player->GetMythicAbilitySystemComponent() : nullptr;
-    if (!TestNotNull(TEXT("The player has a live ability system"), AbilitySystem)) return false;
-    ExpectProvenanceReproduces(*this, *AbilitySystem, TEXT("player"));
+    auto *Player = World->SpawnActor<AMythicPlayerState>();
+    if (!TestNotNull(TEXT("the player spawns"), Player)) return false;
+    InitializeAbilityTestPlayer(Player);
+    if (!TestNotNull(TEXT("the player has a body"), InitializeAbilityTestAvatar(Player))) return false;
+    auto &AbilitySystem = *Player->GetCombatComponent();
+    ExpectProvenanceReproduces(*this, AbilitySystem, TEXT("player"));
 
-    // Two applications of the non-stacking buff are two effects, so each must read as its own timed term.
-    FActiveGameplayEffectHandle Buffs[2];
-    for (FActiveGameplayEffectHandle &Buff : Buffs) {
-        const FGameplayEffectSpecHandle Spec =
-            AbilitySystem->MakeOutgoingSpec(BuffClass, 1.0f, AbilitySystem->MakeEffectContext());
-        Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, 0.1f);
-        Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_DURATION, 5.0f);
-        Buff = AbilitySystem->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
-        TestTrue(TEXT("the crit buff applies"), Buff.IsValid());
+    constexpr float Chance = 0.1f;
+    constexpr float Seconds = 5.0f;
+    const auto &Buff = *BuffClass->GetDefaultObject<UGameplayEffect>();
+    const auto Held = FMythicHeldEffect::Bind(Buff, 1.0f, [&](FGameplayTag Tag) {
+        return Tag == GAS_SETBYCALLER_GENERIC ? &Chance : Tag == GAS_SETBYCALLER_DURATION ? &Seconds : nullptr;
+    });
+    if (!TestTrue(TEXT("a player can hold the crit buff"), Held.IsSet())) return false;
+    // The buff does not stack, so two applications are two effects and each reads as its own timed term.
+    for (int32 Copy = 0; Copy < 2; ++Copy) {
+        TestTrue(TEXT("the crit buff applies"), FMythicVitalSchedule::ForPlayer(AbilitySystem)->Hold(AbilitySystem, *Held).IsValid());
     }
     FMythicAttributeBreakdown CriticalRead;
     if (TestTrue(TEXT("CriticalHitChance reads"),
-                 AbilitySystem->ReadAttribute(UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute(),
-                                              CriticalRead))) {
-        for (const FActiveGameplayEffectHandle &Buff : Buffs) {
-            const FMythicAttributeTerm *Term = CriticalRead.Terms.FindByPredicate(
-                [&Buff](const FMythicAttributeTerm &Candidate) { return Candidate.Handle == Buff; });
-            if (TestNotNull(TEXT("each buff reads as its own term"), Term)) {
-                TestTrue(TEXT("a buff reads the time it has left"),
-                         Term->TimeRemaining > 0.0f && Term->TimeRemaining <= 5.0f);
-            }
+                 AbilitySystem.ReadAttribute(UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute(), CriticalRead))) {
+        int32 Copies = 0;
+        for (const FMythicAttributeTerm &Term : CriticalRead.Terms) {
+            if (Term.Definition != &Buff) continue;
+            ++Copies;
+            TestTrue(TEXT("a buff reads the time it has left"), Term.TimeRemaining > 0.0f && Term.TimeRemaining <= Seconds);
         }
+        TestEqual(TEXT("each buff reads as its own term"), Copies, 2);
     }
-    ExpectProvenanceReproduces(*this, *AbilitySystem, TEXT("buffed player"));
+    ExpectProvenanceReproduces(*this, AbilitySystem, TEXT("buffed player"));
     return true;
 }
 
@@ -226,11 +208,8 @@ bool FMythicAttributeProvenanceTermsTest::RunTest(const FString &Parameters) {
     if (!TestNotNull(TEXT("attribute owner spawned"), Owner)) {
         return false;
     }
-    UMythicAbilitySystemComponent *AbilitySystem = NewObject<UMythicAbilitySystemComponent>(Owner);
-    AbilitySystem->RegisterComponent();
-    AbilitySystem->InitAbilityActorInfo(Owner, Owner);
-    AbilitySystem->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Owner));
-    AbilitySystem->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Utility>(Owner));
+    UMythicCombatComponent *AbilitySystem = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense, UMythicAttributeSet_Utility>(*Owner);
+    FMythicTestBody::Join(*AbilitySystem);
 
     const FGameplayAttribute Armor = UMythicAttributeSet_Defense::GetArmorAttribute();
     const FGameplayAttribute Dodge = UMythicAttributeSet_Defense::GetDodgeChanceAttribute();
@@ -239,17 +218,15 @@ bool FMythicAttributeProvenanceTermsTest::RunTest(const FString &Parameters) {
     const FGameplayAttribute Cooldown = UMythicAttributeSet_Utility::GetCooldownReductionAttribute();
     AbilitySystem->SetNumericAttributeBase(Armor, 10.0f);
 
-    // Every op on one attribute. The last modifier requires a source tag the live evaluation never carries.
     UGameplayEffect *Ops = MakeProvenanceEffect();
     AddProvenanceModifier(*Ops, Armor, EGameplayModOp::AddBase, 5.0f);
     AddProvenanceModifier(*Ops, Armor, EGameplayModOp::MultiplyAdditive, 1.5f);
     AddProvenanceModifier(*Ops, Armor, EGameplayModOp::DivideAdditive, 2.0f);
     AddProvenanceModifier(*Ops, Armor, EGameplayModOp::MultiplyCompound, 1.25f);
     AddProvenanceModifier(*Ops, Armor, EGameplayModOp::AddFinal, 3.0f);
-    AddProvenanceModifier(*Ops, Armor, EGameplayModOp::AddBase, 100.0f).SourceTags.RequireTags.AddTag(GAS_STATE_DEAD);
-    constexpr int32 GatedOpsModifier = 5;
 
     UGameplayEffect *Stacked = MakeProvenanceEffect();
+    Stacked->DurationPolicy = EGameplayEffectDurationType::HasDuration;
     PRAGMA_DISABLE_DEPRECATION_WARNINGS
     Stacked->StackingType = EGameplayEffectStackingType::AggregateByTarget;
     PRAGMA_ENABLE_DEPRECATION_WARNINGS
@@ -260,26 +237,9 @@ bool FMythicAttributeProvenanceTermsTest::RunTest(const FString &Parameters) {
     AddProvenanceModifier(*Stacked, FallDamage, EGameplayModOp::MultiplyAdditive, 1.5f);
     constexpr int32 StackedMultiplierModifier = 1;
 
-    UGameplayEffect *Inhibited = MakeProvenanceEffect();
-    Inhibited->FindOrAddComponent<UTargetTagRequirementsGameplayEffectComponent>()
-        .OngoingTagRequirements.RequireTags.AddTag(GAS_STATE_DEAD);
-    AddProvenanceModifier(*Inhibited, Armor, EGameplayModOp::AddBase, 50.0f);
-
-    const FActiveGameplayEffectHandle OpsHandle = ApplyProvenanceEffect(*AbilitySystem, *Ops);
-    FActiveGameplayEffectHandle StackedHandle;
+    if (!TestTrue(TEXT("the effect with every op is held"), HoldProvenanceEffect(*AbilitySystem, *Ops).IsValid())) return false;
     for (int32 Application = 0; Application < 3; ++Application) {
-        StackedHandle = ApplyProvenanceEffect(*AbilitySystem, *Stacked);
-    }
-    const FActiveGameplayEffectHandle InhibitedHandle = ApplyProvenanceEffect(*AbilitySystem, *Inhibited);
-
-    const FActiveGameplayEffect *StackedEffect = AbilitySystem->GetActiveGameplayEffect(StackedHandle);
-    const FActiveGameplayEffect *InhibitedEffect = AbilitySystem->GetActiveGameplayEffect(InhibitedHandle);
-    if (!TestNotNull(TEXT("all-op effect is active"), AbilitySystem->GetActiveGameplayEffect(OpsHandle))
-        || !TestNotNull(TEXT("stacked effect is active"), StackedEffect)
-        || !TestNotNull(TEXT("inhibited effect is active"), InhibitedEffect)
-        || !TestEqual(TEXT("stacked effect holds three stacks"), StackedEffect->Spec.GetStackCount(), 3)
-        || !TestTrue(TEXT("tag-gated effect is inhibited"), InhibitedEffect->bIsInhibited)) {
-        return false;
+        if (!TestTrue(TEXT("another stack is held"), HoldProvenanceEffect(*AbilitySystem, *Stacked, 60.0).IsValid())) return false;
     }
 
     FMythicAttributeBreakdown ArmorRead;
@@ -289,95 +249,65 @@ bool FMythicAttributeProvenanceTermsTest::RunTest(const FString &Parameters) {
     const float ArmorLive = AbilitySystem->GetNumericAttribute(Armor);
     TestEqual(TEXT("live Armor applies every counting op with stacks folded"), ArmorLive, 22.6875f);
     TestTrue(TEXT("stored Armor is the live value bit for bit"), ProvenanceBitEqual(ArmorRead.Stored, ArmorLive));
-    TestEqual(TEXT("Armor base moved off the set default"), static_cast<int32>(ArmorRead.BaseOrigin),
-              static_cast<int32>(EMythicAttributeBaseOrigin::Unexplained));
+    TestEqual(TEXT("Armor's base belongs to the character"), static_cast<int32>(ArmorRead.BaseOrigin),
+              static_cast<int32>(EMythicAttributeBaseOrigin::Character));
 
     for (int32 ModifierIndex = 0; ModifierIndex < Ops->Modifiers.Num(); ++ModifierIndex) {
         const FString What = FString::Printf(TEXT("all-op modifier %d"), ModifierIndex);
-        TestEqual(What + TEXT(" appears exactly once"), CountProvenanceTerms(ArmorRead, OpsHandle, ModifierIndex), 1);
-        if (const FMythicAttributeTerm *Term = FindProvenanceTerm(ArmorRead, OpsHandle, ModifierIndex)) {
+        const FMythicAttributeTerm *Term = FindProvenanceTerm(ArmorRead, Ops, ModifierIndex);
+        if (TestNotNull(What + TEXT(" is listed"), Term)) {
             TestTrue(What + TEXT(" keeps its op"), Term->Op == Ops->Modifiers[ModifierIndex].ModifierOp);
             TestEqual(What + TEXT(" has one stack"), Term->StackCount, 1);
-            TestTrue(What + TEXT(" counts unless tag-gated"), Term->bCounts == (ModifierIndex != GatedOpsModifier));
+            TestTrue(What + TEXT(" counts"), Term->bCounts);
             TestEqual(What + TEXT(" reads as infinite"), Term->TimeRemaining, -1.0f);
         }
     }
-    if (const FMythicAttributeTerm *GatedTerm = FindProvenanceTerm(ArmorRead, OpsHandle, GatedOpsModifier)) {
-        TestFalse(TEXT("tag-gated modifier is unqualified"), GatedTerm->bQualified);
-    }
-
-    TestEqual(TEXT("stacked modifier appears exactly once"), CountProvenanceTerms(ArmorRead, StackedHandle, 0), 1);
-    if (const FMythicAttributeTerm *Term = FindProvenanceTerm(ArmorRead, StackedHandle, 0)) {
-        TestEqual(TEXT("stacked term reads its stack count from the effect"), Term->StackCount, 3);
-        TestEqual(TEXT("stacked term reads one stack's magnitude from the effect"), Term->PerStackMagnitude, 2.0f);
-        TestEqual(TEXT("stacked term carries the folded magnitude"), Term->Magnitude, 6.0f);
-        TestTrue(TEXT("stacked term counts"), Term->bCounts);
+    const FMythicAttributeTerm *StackedTerm = FindProvenanceTerm(ArmorRead, Stacked, 0);
+    if (TestNotNull(TEXT("the stacked modifier is listed"), StackedTerm)) {
+        TestEqual(TEXT("stacked term reads its stack count from the effect"), StackedTerm->StackCount, 3);
+        TestEqual(TEXT("stacked term reads one stack's magnitude from the effect"), StackedTerm->PerStackMagnitude, 2.0f);
+        TestEqual(TEXT("stacked term carries the folded magnitude"), StackedTerm->Magnitude, 6.0f);
+        TestTrue(TEXT("stacked term counts"), StackedTerm->bCounts);
     }
 
     FMythicAttributeBreakdown FallRead;
     if (TestTrue(TEXT("FallDamageTaken reads"), AbilitySystem->ReadAttribute(FallDamage, FallRead))) {
         TestEqual(TEXT("three 1.5 stacks fold into one 2.5 multiplier"), AbilitySystem->GetNumericAttribute(FallDamage),
                   2.5f);
-        TestEqual(TEXT("stacked multiplier appears exactly once"),
-                  CountProvenanceTerms(FallRead, StackedHandle, StackedMultiplierModifier), 1);
-        if (const FMythicAttributeTerm *Term = FindProvenanceTerm(FallRead, StackedHandle, StackedMultiplierModifier)) {
+        const FMythicAttributeTerm *Term = FindProvenanceTerm(FallRead, Stacked, StackedMultiplierModifier);
+        if (TestNotNull(TEXT("the stacked multiplier is listed"), Term)) {
             TestEqual(TEXT("stacked multiplier reads its stack count from the effect"), Term->StackCount, 3);
             TestEqual(TEXT("stacked multiplier reads one stack from the effect, not the folded value over stacks"),
                       Term->PerStackMagnitude, 1.5f);
-            TestEqual(TEXT("stacked multiplier carries the aggregator's fold, not one stack times stacks"),
+            TestEqual(TEXT("stacked multiplier carries the folded value, not one stack times stacks"),
                       Term->Magnitude, 2.5f);
         }
     }
 
-    TestEqual(TEXT("inhibited modifier appears exactly once"), CountProvenanceTerms(ArmorRead, InhibitedHandle, 0), 1);
-    if (const FMythicAttributeTerm *Term = FindProvenanceTerm(ArmorRead, InhibitedHandle, 0)) {
-        TestTrue(TEXT("inhibited term is marked inhibited"), Term->bInhibited);
-        TestFalse(TEXT("inhibited term does not count"), Term->bCounts);
-        TestEqual(TEXT("inhibited term shows what it would add"), Term->Magnitude, 50.0f);
-    }
-    TestEqual(TEXT("Armor lists no other term"), ArmorRead.Terms.Num(), Ops->Modifiers.Num() + 2);
+    TestEqual(TEXT("Armor lists no other term"), ArmorRead.Terms.Num(), Ops->Modifiers.Num() + 1);
 
-    // The world never ticks here, so the duration timer cannot remove the effect once its time has passed.
     UGameplayEffect *Timed = MakeProvenanceEffect();
     Timed->DurationPolicy = EGameplayEffectDurationType::HasDuration;
-    Timed->DurationMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(5.0f));
     AddProvenanceModifier(*Timed, Incoming, EGameplayModOp::AddBase, 0.5f);
-    const FActiveGameplayEffectHandle TimedHandle = ApplyProvenanceEffect(*AbilitySystem, *Timed);
+    HoldProvenanceEffect(*AbilitySystem, *Timed, 5.0);
     FMythicAttributeBreakdown TimedRead;
     if (TestTrue(TEXT("IncomingDamageMultiplier reads"), AbilitySystem->ReadAttribute(Incoming, TimedRead))) {
-        if (const FMythicAttributeTerm *Term = FindProvenanceTerm(TimedRead, TimedHandle, 0)) {
+        const FMythicAttributeTerm *Term = FindProvenanceTerm(TimedRead, Timed, 0);
+        if (TestNotNull(TEXT("the timed effect is listed"), Term)) {
             TestEqual(TEXT("a fresh timed effect reads its whole duration"), Term->TimeRemaining, 5.0f);
         }
     }
-    World->TimeSeconds += 7.0;
-    if (TestTrue(TEXT("IncomingDamageMultiplier reads past the duration"),
-                 AbilitySystem->ReadAttribute(Incoming, TimedRead))) {
-        const FMythicAttributeTerm *Term = FindProvenanceTerm(TimedRead, TimedHandle, 0);
-        if (TestNotNull(TEXT("an expired effect awaiting removal is still listed"), Term)) {
-            TestEqual(TEXT("an expired effect reads no time left, not infinite"), Term->TimeRemaining, 0.0f);
-        }
-        TArray<FString> Lines;
-        MythicStatDisplay::AppendBreakdownLines(TimedRead, AbilitySystem->GetNumericAttribute(Incoming), Lines);
-        TestEqual(TEXT("an expired effect never prints as permanent"), FindProvenanceLine(Lines, TEXT("permanent")),
-                  static_cast<int32>(INDEX_NONE));
-    }
-    World->TimeSeconds -= 7.0;
-    AbilitySystem->RemoveActiveGameplayEffect(TimedHandle);
+    FMythicTestBody::Advance(*World, 7.0);
+    TestTrue(TEXT("an effect whose time is up leaves the breakdown"),
+             AbilitySystem->ReadAttribute(Incoming, TimedRead) && TimedRead.Terms.IsEmpty());
 
-    // Applied first, the gated Override shows the winner is the first qualified Override, not the first listed.
-    UGameplayEffect *GatedOverride = MakeProvenanceEffect();
-    AddProvenanceModifier(*GatedOverride, Dodge, EGameplayModOp::Override, 0.9f)
-        .SourceTags.RequireTags.AddTag(GAS_STATE_DEAD);
     UGameplayEffect *FirstOverride = MakeProvenanceEffect();
     AddProvenanceModifier(*FirstOverride, Dodge, EGameplayModOp::Override, 1.5f);
     UGameplayEffect *SecondOverride = MakeProvenanceEffect();
     AddProvenanceModifier(*SecondOverride, Dodge, EGameplayModOp::Override, 0.25f);
     UGameplayEffect *DodgeAdd = MakeProvenanceEffect();
     AddProvenanceModifier(*DodgeAdd, Dodge, EGameplayModOp::AddBase, 0.1f);
-    const FActiveGameplayEffectHandle GatedHandle = ApplyProvenanceEffect(*AbilitySystem, *GatedOverride);
-    const FActiveGameplayEffectHandle FirstHandle = ApplyProvenanceEffect(*AbilitySystem, *FirstOverride);
-    const FActiveGameplayEffectHandle SecondHandle = ApplyProvenanceEffect(*AbilitySystem, *SecondOverride);
-    const FActiveGameplayEffectHandle AddHandle = ApplyProvenanceEffect(*AbilitySystem, *DodgeAdd);
+    for (const auto *Effect : {FirstOverride, SecondOverride, DodgeAdd}) HoldProvenanceEffect(*AbilitySystem, *Effect);
 
     FMythicAttributeBreakdown DodgeRead;
     if (!TestTrue(TEXT("DodgeChance reads"), AbilitySystem->ReadAttribute(Dodge, DodgeRead))) {
@@ -391,17 +321,13 @@ bool FMythicAttributeProvenanceTermsTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("DodgeChance base is the set default"), static_cast<int32>(DodgeRead.BaseOrigin),
               static_cast<int32>(EMythicAttributeBaseOrigin::SetDefault));
 
-    const FMythicAttributeTerm *Gated = FindProvenanceTerm(DodgeRead, GatedHandle, 0);
-    const FMythicAttributeTerm *First = FindProvenanceTerm(DodgeRead, FirstHandle, 0);
-    const FMythicAttributeTerm *Second = FindProvenanceTerm(DodgeRead, SecondHandle, 0);
-    const FMythicAttributeTerm *Add = FindProvenanceTerm(DodgeRead, AddHandle, 0);
-    if (TestNotNull(TEXT("gated Override is listed"), Gated) && TestNotNull(TEXT("first Override is listed"), First)
-        && TestNotNull(TEXT("second Override is listed"), Second) && TestNotNull(TEXT("flat add is listed"), Add)) {
-        TestTrue(TEXT("the first qualified Override wins"), First->bOverrideWinner && First->bCounts);
-        TestFalse(TEXT("the unqualified Override neither wins nor counts"), Gated->bOverrideWinner || Gated->bCounts);
-        TestTrue(TEXT("the later Override qualifies"), Second->bQualified);
+    const FMythicAttributeTerm *First = FindProvenanceTerm(DodgeRead, FirstOverride, 0);
+    const FMythicAttributeTerm *Second = FindProvenanceTerm(DodgeRead, SecondOverride, 0);
+    const FMythicAttributeTerm *Add = FindProvenanceTerm(DodgeRead, DodgeAdd, 0);
+    if (TestNotNull(TEXT("first Override is listed"), First) && TestNotNull(TEXT("second Override is listed"), Second)
+        && TestNotNull(TEXT("flat add is listed"), Add)) {
+        TestTrue(TEXT("the first Override wins"), First->bOverrideWinner && First->bCounts);
         TestFalse(TEXT("the later Override neither wins nor counts"), Second->bOverrideWinner || Second->bCounts);
-        TestTrue(TEXT("the flat add qualifies"), Add->bQualified);
         TestFalse(TEXT("the flat add does not count under a winning Override"), Add->bCounts);
     }
 
@@ -442,7 +368,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicAttributeProvenanceFormatTest::RunTest(const FString &Parameters) {
     const UGameplayEffect *Gear = MakeNamedProvenanceEffect(TEXT("ProvenanceFormatGear"));
-    const UGameplayEffect *Channeled = MakeNamedProvenanceEffect(TEXT("ProvenanceFormatChanneled"));
+    const UGameplayEffect *Final = MakeNamedProvenanceEffect(TEXT("ProvenanceFormatFinal"));
     const UGameplayEffect *Talent = MakeNamedProvenanceEffect(TEXT("ProvenanceFormatTalent"));
     const UGameplayEffect *Weapon = MakeNamedProvenanceEffect(TEXT("ProvenanceFormatWeapon"));
 
@@ -454,14 +380,14 @@ bool FMythicAttributeProvenanceFormatTest::RunTest(const FString &Parameters) {
     Breakdown.Stored = 1.0f;
     Breakdown.ClampReason = FName(TEXT("probability"));
 
-    // Listed against engine order and across channels, so the formatter has to sort the rows itself.
-    AddFormatTerm(Breakdown, Gear, EGameplayModOp::MultiplyCompound, 0, 1.25f, -1.0f);
-    AddFormatTerm(Breakdown, Channeled, EGameplayModOp::AddBase, 1, 0.5f, 0.0f);
+    // Listed against the order they apply in, so the formatter has to sort the rows itself.
+    AddFormatTerm(Breakdown, Final, EGameplayModOp::AddFinal, 0.5f, 0.0f);
+    AddFormatTerm(Breakdown, Gear, EGameplayModOp::MultiplyCompound, 1.25f, -1.0f);
     constexpr int32 TalentStacks = 20;
     for (int32 Stack = 0; Stack < TalentStacks; ++Stack) {
-        AddFormatTerm(Breakdown, Talent, EGameplayModOp::AddBase, 0, 0.1f, Stack % 2 ? 4.6f : 4.1f);
+        AddFormatTerm(Breakdown, Talent, EGameplayModOp::AddBase, 0.1f, Stack % 2 ? 4.6f : 4.1f);
     }
-    AddFormatTerm(Breakdown, Weapon, EGameplayModOp::AddBase, 0, 0.024f, -1.0f);
+    AddFormatTerm(Breakdown, Weapon, EGameplayModOp::AddBase, 0.024f, -1.0f);
 
     TArray<FMythicAttributeTermGroup> Groups;
     MythicStatDisplay::GroupAttributeTerms(Breakdown.Terms, Groups);
@@ -478,29 +404,24 @@ bool FMythicAttributeProvenanceFormatTest::RunTest(const FString &Parameters) {
 
     TArray<FString> Lines;
     MythicStatDisplay::AppendBreakdownLines(Breakdown, Breakdown.Stored, Lines);
-    TestEqual(TEXT("header, base, two channel rows, one line per group, evaluated and clamp"), Lines.Num(), 10);
-    const int32 FirstChannel = Lines.IndexOfByKey(FString(TEXT("  channel 0")));
-    const int32 SecondChannel = Lines.IndexOfByKey(FString(TEXT("  channel 1")));
+    TestEqual(TEXT("header, base, one line per group, evaluated and clamp"), Lines.Num(), 8);
     const int32 TalentLine = FindProvenanceLine(Lines, MythicStatDisplay::DescribeEffectName(Talent));
     const int32 WeaponLine = FindProvenanceLine(Lines, MythicStatDisplay::DescribeEffectName(Weapon));
     const int32 GearLine = FindProvenanceLine(Lines, MythicStatDisplay::DescribeEffectName(Gear));
-    const int32 ChanneledLine = FindProvenanceLine(Lines, MythicStatDisplay::DescribeEffectName(Channeled));
-    if (!TestTrue(TEXT("every channel and group has a line"),
-                  FirstChannel != INDEX_NONE && SecondChannel != INDEX_NONE && TalentLine != INDEX_NONE
-                      && WeaponLine != INDEX_NONE && GearLine != INDEX_NONE && ChanneledLine != INDEX_NONE)) {
+    const int32 FinalLine = FindProvenanceLine(Lines, MythicStatDisplay::DescribeEffectName(Final));
+    if (!TestTrue(TEXT("every group has a line"), TalentLine != INDEX_NONE && WeaponLine != INDEX_NONE
+                  && GearLine != INDEX_NONE && FinalLine != INDEX_NONE)) {
         return false;
     }
     TestTrue(TEXT("twenty talent stacks collapse into one counted line"), Lines[TalentLine].Contains(TEXT(" x20 ")));
     TestTrue(TEXT("the collapsed line spans its shortest to longest time left"),
              Lines[TalentLine].Contains(TEXT("4.1-4.6 s left")));
     TestTrue(TEXT("a permanent effect reads permanent"), Lines[WeaponLine].Contains(TEXT("permanent")));
-    TestTrue(TEXT("an expired effect reads no time left"), Lines[ChanneledLine].Contains(TEXT("0.0 s left")));
-    TestTrue(TEXT("the first channel opens before its terms"), FirstChannel < TalentLine && FirstChannel < WeaponLine);
+    TestTrue(TEXT("an expired effect reads no time left"), Lines[FinalLine].Contains(TEXT("0.0 s left")));
     TestTrue(TEXT("flat adds come before the more multiplier"), TalentLine < GearLine && WeaponLine < GearLine);
-    TestTrue(TEXT("the second channel follows every first-channel term"),
-             GearLine < SecondChannel && SecondChannel < ChanneledLine);
-    TestTrue(TEXT("the evaluated total follows the last channel"),
-             Lines.Num() > 1 && Lines[Lines.Num() - 2].Contains(TEXT("evaluated")) && ChanneledLine < Lines.Num() - 2);
+    TestTrue(TEXT("a final add comes after the multiplier"), GearLine < FinalLine);
+    TestTrue(TEXT("the evaluated total follows every term"),
+             Lines.Num() > 1 && Lines[Lines.Num() - 2].Contains(TEXT("evaluated")) && FinalLine < Lines.Num() - 2);
     TestTrue(TEXT("the clamp closes the breakdown"), Lines.Last().Contains(TEXT("probability")));
 
     const FString Summary = MythicStatDisplay::DescribeBreakdownSummary(Breakdown, Breakdown.Stored);

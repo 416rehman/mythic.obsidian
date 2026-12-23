@@ -3,8 +3,7 @@
 #include "Objectives/ObjectiveDefinition.h"
 #include "Mythic.h"
 #include "GAS/MythicTags_GAS.h"
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemInterface.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GameFramework/PlayerController.h"
 #include "Player/MythicPlayerController.h"
@@ -47,8 +46,7 @@ void UObjectiveTracker::BeginPlay() {
     if (!GetOwner() || !GetOwner()->HasAuthority()) {
         return;
     }
-    IAbilitySystemInterface *ASI = Cast<IAbilitySystemInterface>(GetOwner());
-    UAbilitySystemComponent *ASC = ASI ? ASI->GetAbilitySystemComponent() : nullptr;
+    UMythicCombatComponent *ASC = UMythicCombatComponent::Find(GetOwner());
     if (!ASC) {
         UE_LOG(Myth, Warning, TEXT("ObjectiveTracker: no ASC on %s at BeginPlay; kill objectives won't advance."),
                *GetNameSafe(GetOwner()));

@@ -1,9 +1,6 @@
 ﻿#include "ConsumableActionFragment.h"
 
-#include "AbilitySystemGlobals.h"
-#include "GameplayAbilitySpec.h"
-#include "GAS/Abilities/MythicGameplayAbility.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
@@ -15,33 +12,11 @@ bool UConsumableActionFragment::ExecuteReservedInventoryAction(UMythicItemInstan
     auto *Owner = ItemInstance->GetInventoryOwner();
     if (!Owner || !Owner->HasAuthority() || !ItemInstance->GetItemDefinition()) return false;
     const auto *Source = GetConsumableActionFragmentFromDefinition(ItemInstance->GetItemDefinition());
-    auto *ASC = Cast<UMythicAbilitySystemComponent>(UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Owner));
+    auto *ASC = UMythicCombatComponent::Find(Owner);
     if (!Source || !ASC) return false;
 
     const auto &Action = Source->ConsumableActionConfig;
     bool bAccepted = false;
-    bool bRetainForGrant = false;
-    if (Action.GameplayAbility) {
-        if (Action.RemoveAbility) {
-            if (const auto *Spec = ASC->FindAbilitySpecFromClass(Action.GameplayAbility)) {
-                ASC->ClearAbility(Spec->Handle);
-                bAccepted = true;
-            }
-        } else {
-            // The item stays in the pack. Preparing it again must keep the original grant.
-            const bool bGranted = ASC->GetActivatableAbilities().ContainsByPredicate([&](const FGameplayAbilitySpec &Spec) {
-                return !Spec.PendingRemove && !Spec.RemoveAfterActivation && Spec.Ability
-                    && Spec.Ability->GetClass() == Action.GameplayAbility.Get() && Spec.SourceObject.Get() == this;
-            });
-            if (!bGranted) {
-                FGameplayAbilitySpec Spec(Action.GameplayAbility, 1, INDEX_NONE, this);
-                if (InputTag.IsValid()) Spec.GetDynamicSpecSourceTags().AddTag(InputTag);
-                if (!ASC->GiveAbility(Spec).IsValid()) return false;
-            }
-            bRetainForGrant = true;
-            bAccepted = true;
-        }
-    }
     if (!Action.TagsToAdd.IsEmpty()) {
         UMythicTagComponent::Add(*ASC, Action.TagsToAdd);
         bAccepted = true;
@@ -50,13 +25,14 @@ bool UConsumableActionFragment::ExecuteReservedInventoryAction(UMythicItemInstan
         UMythicTagComponent::Remove(*ASC, Action.TagsToRemove);
         bAccepted = true;
     }
-    if (Action.EventTag.IsValid()) {
+    if (Action.EventTag.IsValid() && UMythicEventComponent::IsHeard(*ASC, Action.EventTag)) {
         FGameplayEventData Payload;
         Payload.EventTag = Action.EventTag;
         Payload.Instigator = Owner;
         Payload.OptionalObject = this;
-        bAccepted |= UMythicEventComponent::Send(*ASC, Payload) > 0;
+        UMythicEventComponent::Send(*ASC, Payload);
+        bAccepted = true;
     }
-    bConsumeOne = bAccepted && !bRetainForGrant;
+    bConsumeOne = bAccepted;
     return bAccepted;
 }

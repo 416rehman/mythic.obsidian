@@ -9,9 +9,10 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicCombatRoll.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicStatDiminishing.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Tests/Combat/MythicTestBody.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicStatDiminishingTest,
@@ -99,10 +100,7 @@ bool FMythicStatusApplierScaleTest::RunTest(const FString &Parameters) {
               UMythicStatusRegistry::ResolveApplierBonus(nullptr, BurnDamage), 1.0f);
 
     AActor *Applier = World->SpawnActor<AActor>();
-    UMythicAbilitySystemComponent *ASC = NewObject<UMythicAbilitySystemComponent>(Applier);
-    ASC->RegisterComponent();
-    ASC->InitAbilityActorInfo(Applier, Applier);
-    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Applier));
+    UMythicCombatComponent *ASC = FMythicTestBody::Give<UMythicAttributeSet_Offense>(*Applier);
 
     // A status that names no stat is authored-band-only, whatever the applier is wearing.
     TestEqual(TEXT("a status naming no stat scales by one"),

@@ -2,10 +2,8 @@
 
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemInterface.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
-#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicEffectProjection.h"
 #include "GAS/MythicTagComponent.h"
 #include "GameplayEffect.h"
@@ -194,7 +192,7 @@ void UMythicEnvironmentHazardComponent::OnSuppressionTagChanged(const FGameplayT
     ReevaluateAll();
 }
 
-void UMythicEnvironmentHazardComponent::RebindSuppressionTags(UAbilitySystemComponent *ASC) {
+void UMythicEnvironmentHazardComponent::RebindSuppressionTags(UMythicCombatComponent *ASC) {
     if (SuppressionBoundASC.Get() == ASC) {
         return;
     }
@@ -216,7 +214,7 @@ void UMythicEnvironmentHazardComponent::RebindSuppressionTags(UAbilitySystemComp
 }
 
 void UMythicEnvironmentHazardComponent::UnbindSuppressionTags() {
-    if (UAbilitySystemComponent *ASC = SuppressionBoundASC.Get()) {
+    if (UMythicCombatComponent *ASC = SuppressionBoundASC.Get()) {
         for (const FGameplayTag &Tag : BoundSuppressionTags) {
             UMythicTagComponent::OnHeld(*ASC, Tag).RemoveAll(this);
         }
@@ -225,9 +223,8 @@ void UMythicEnvironmentHazardComponent::UnbindSuppressionTags() {
     SuppressionBoundASC.Reset();
 }
 
-UMythicAbilitySystemComponent *UMythicEnvironmentHazardComponent::ResolvePlayerASC() const {
-    const auto *Player = Cast<IAbilitySystemInterface>(GetOwner());
-    return Player ? Cast<UMythicAbilitySystemComponent>(Player->GetAbilitySystemComponent()) : nullptr;
+UMythicCombatComponent *UMythicEnvironmentHazardComponent::ResolvePlayerASC() const {
+    return UMythicCombatComponent::Find(GetOwner());
 }
 
 #if WITH_EDITOR

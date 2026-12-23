@@ -3,13 +3,10 @@
 #include "ItemDefinition.h"
 #include "Fragments/Actionable/ConsumableEffectFragment.h"
 #include "Fragments/Actionable/ConsumableActionFragment.h"
-#include "AbilitySystemGlobals.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Effects/MythicVitalEffect.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
-#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/MythicTagComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Player/MythicPlayerController.h"
@@ -26,82 +23,44 @@ struct FConsumableApplication {
     const FConsumableEffectEntry &Entry;
     TOptional<FMythicVitalEffect> Grant;
     TOptional<FMythicHeldEffect> Buff;
-    FGameplayEffectSpecHandle Spec;
 
     explicit FConsumableApplication(const FConsumableEffectEntry &InEntry) : Entry(InEntry) {}
 
-    bool Prepare(UAbilitySystemComponent &System, const UConsumableEffectFragment &Source) {
+    bool Prepare(UMythicCombatComponent &System, const UConsumableEffectFragment &Source) {
         const auto *Definition = Entry.GameplayEffectClass.GetDefaultObject();
         if (!Definition) return false;
         const auto Supplied = [&](FGameplayTag Tag) { return Entry.FindMagnitude(Tag, Source.GetRolls()); };
         Grant = FMythicVitalEffect::Bind(*Definition, Entry.EffectLevel, Supplied);
         if (Grant) return true;
-        auto Context = System.MakeEffectContext();
-        Context.AddSourceObject(&Source);
-        // The item is gone once used, so nothing could end an effect without a duration.
         Buff = FMythicHeldEffect::Bind(*Definition, Entry.EffectLevel, Supplied);
-        if (Buff && !Buff->Duration.IsZero()) {
-            Buff->Context = Context;
-            return true;
-        }
-        Buff.Reset();
-        return PrepareSpec(System, Source, Context);
+        // The item is gone once used, so nothing could end an effect without a duration.
+        if (!Buff || Buff->Duration.IsZero()) return false;
+        Buff->Context = System.MakeEffectContext();
+        Buff->Context.AddSourceObject(&Source);
+        return true;
     }
 
     bool CanFeed(const FMythicSurvivalValues &Needs, double Now) const {
-        const auto Fits = [&](float Amount) {
-            FMythicNeedLevels After;
-            return Amount > 0.f && Needs.Adjust(Now, {Amount}, After) && After.Nourishment > Needs.Nourishment.Read(Now);
-        };
-        if (Grant) return Fits(Grant->Food());
-        if (Buff) return false;
-        const auto &Effect = *Spec.Data;
-        if (Effect.Def->DurationPolicy != EGameplayEffectDurationType::Instant) return false;
-        for (const auto &Mod : Effect.Def->Modifiers) {
-            if (Mod.Attribute != UMythicAttributeSet_Survival::GetNourishmentChangeAttribute()
-                || Mod.ModifierOp != EGameplayModOp::AddBase) continue;
-            float Amount = 0.f;
-            if (Mod.ModifierMagnitude.AttemptCalculateMagnitude(Effect, Amount, false) && Fits(Amount)) return true;
-        }
-        return false;
+        FMythicNeedLevels After;
+        const float Food = Grant ? Grant->Food() : 0.f;
+        return Food > 0.f && Needs.Adjust(Now, {Food}, After) && After.Nourishment > Needs.Nourishment.Read(Now);
     }
 
-    bool Apply(UAbilitySystemComponent &System, const UConsumableEffectFragment &Source, const FGameplayTagContainer &Before) {
+    bool Apply(UMythicCombatComponent &System, const UConsumableEffectFragment &Source, const FGameplayTagContainer &Before) {
         if (Buff) {
-            auto *Player = Cast<UMythicAbilitySystemComponent>(&System);
-            const auto Clock = Player ? FMythicVitalSchedule::ForPlayer(*Player) : nullptr;
-            return Clock && Clock->Hold(*Player, *Buff).IsValid();
+            const auto Clock = FMythicVitalSchedule::ForPlayer(System);
+            return Clock && Clock->Hold(System, *Buff).IsValid();
         }
-        if (Grant) {
-            auto Context = System.MakeEffectContext();
-            Context.AddSourceObject(&Source);
-            const auto BindQuery = [&] {
-                if (!PrepareSpec(System, Source, Context)) return false;
-                Spec.Data->CapturedSourceTags.GetActorTags() = Before;
-                return true;
-            };
-            if (Grant->IsTimed() && !System.GameplayEffectApplicationQueries.IsEmpty() && !BindQuery()) return false;
-            if (auto Result = Grant->TryApply(System, Context, Before, Spec.Data.Get())) return Result.GetValue();
-            if (!Spec.IsValid() && !BindQuery()) return false;
-        }
-        return System.ApplyGameplayEffectSpecToSelf(*Spec.Data).WasSuccessfullyApplied();
-    }
-
-private:
-    bool PrepareSpec(UAbilitySystemComponent &System, const UConsumableEffectFragment &Source,
-            const FGameplayEffectContextHandle &Context) {
-        Spec = System.MakeOutgoingSpec(Entry.GameplayEffectClass, Entry.EffectLevel, Context);
-        if (!Spec.IsValid()) return false;
-        for (const auto &Pair : Entry.SetByCallerMagnitudes) Spec.Data->SetSetByCallerMagnitude(Pair.Key, Pair.Value);
-        for (const auto &Roll : Source.GetRolls()) Spec.Data->SetSetByCallerMagnitude(Roll.Tag, Roll.Magnitude);
-        return true;
+        auto Context = System.MakeEffectContext();
+        Context.AddSourceObject(&Source);
+        return Grant->TryApply(System, Context, Before);
     }
 };
 
-bool IsLiveUseRecipient(AActor* Owner, UAbilitySystemComponent* ASC, AActor* Avatar, UMythicLifeComponent* Life) {
+bool IsLiveUseRecipient(AActor* Owner, UMythicCombatComponent* ASC, AActor* Avatar, UMythicLifeComponent* Life) {
     if (!IsValid(Owner) || !Owner->HasAuthority() || !IsValid(ASC) || !IsValid(Avatar) || !IsValid(Life)
-        || ASC->GetAvatarActor()!=Avatar || UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Owner)!=ASC
-        || UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Avatar)!=ASC
+        || ASC->GetAvatarActor()!=Avatar || UMythicCombatComponent::Find(Owner)!=ASC
+        || UMythicCombatComponent::Find(Avatar)!=ASC
         || UMythicLifeComponent::FindHealthComponent(Avatar)!=Life || !Life->IsInitialized()
         || Life->IsDead() || Life->IsDowned()) return false;
     if (const auto* PC=Cast<APlayerController>(Owner)) {
@@ -210,15 +169,15 @@ EMythicInventoryActionResult UMythicInventoryComponent::TryUseItemInSlot(const F
     if ((!Use.Effect && !Use.Action) || IsItemMutationFrozen(Item) || Item->GetOwningActor() != Owner) return EMythicInventoryActionResult::NotUsable;
     auto *Definition = Item->GetItemDefinition();
     if (static_cast<uint8>(Source.UsePurpose)>static_cast<uint8>(EMythicItemUsePurpose::Utility)) return EMythicInventoryActionResult::InvalidRequest;
-    auto* ASC=UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Owner);
+    auto* ASC=UMythicCombatComponent::Find(Owner);
     AActor* Avatar=ASC ? ASC->GetAvatarActor():nullptr;
     auto* Life=UMythicLifeComponent::FindHealthComponent(Avatar);
     if (!IsLiveUseRecipient(Owner,ASC,Avatar,Life)) return EMythicInventoryActionResult::NotUsable;
-    // Preserve referenced objects through arbitrary synchronous GAS callbacks; the owner reservation rejects saves.
+    // Listeners run during the use and can drop these objects. The owner reservation rejects saves.
     TStrongObjectPtr<UMythicInventoryComponent> KeepInventory(this);
     TStrongObjectPtr<UMythicItemInstance> KeepItem(Item);
     TStrongObjectPtr<UItemDefinition> KeepDefinition(Definition);
-    TStrongObjectPtr<UAbilitySystemComponent> KeepASC(ASC);
+    TStrongObjectPtr<UMythicCombatComponent> KeepASC(ASC);
     TStrongObjectPtr<AActor> KeepOwner(Owner), KeepAvatar(Avatar);
     TStrongObjectPtr<UMythicLifeComponent> KeepLife(Life);
     TArray<FConsumableApplication, TInlineAllocator<4>> Applications;

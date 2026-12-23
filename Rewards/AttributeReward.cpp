@@ -2,8 +2,7 @@
 
 #include "AttributeReward.h"
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemGlobals.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Mythic.h"
@@ -23,8 +22,8 @@ bool UAttributeReward::Give(FRewardContext &Context) const {
         return false;
     }
 
-    UAbilitySystemComponent *ASC =
-        UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(PlayerController);
+    UMythicCombatComponent *ASC =
+        UMythicCombatComponent::Find(PlayerController);
     if (!ASC || !ASC->IsOwnerActorAuthoritative()) {
         UE_LOG(Myth, Error, TEXT("Attribute reward could not resolve an authoritative Ability System Component."));
         return false;
@@ -49,7 +48,7 @@ bool UAttributeReward::Give(FRewardContext &Context) const {
     }
 
     UMythicAffixApplicationComponent *AffixApplication = nullptr;
-    if (AActor *OwnerActor = ASC->GetOwnerActor()) {
+    if (AActor *OwnerActor = ASC->GetOwner()) {
         AffixApplication = OwnerActor->FindComponentByClass<UMythicAffixApplicationComponent>();
     }
     if (!AffixApplication) {

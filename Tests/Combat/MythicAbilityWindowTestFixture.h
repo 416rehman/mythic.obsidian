@@ -5,7 +5,7 @@
 #include "Tests/Combat/MythicAbilityWindowTestProbe.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 
-inline UMythicLifeComponent *FillAbilityTestStamina(UMythicAbilitySystemComponent &System, float Maximum) {
+inline UMythicLifeComponent *FillAbilityTestStamina(UMythicCombatComponent &System, float Maximum) {
     auto *Life = UMythicLifeComponent::FindHealthComponent(System.GetAvatarActor());
     if (!Life) return nullptr;
     System.SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(), Maximum);
@@ -28,5 +28,15 @@ inline UMythicSkillDefinition* MakeAbilityWindowTestDefinition(UObject* Outer,FG
     Action.Damage.DamageCalculationEffect=LoadClass<UGameplayEffect>(nullptr,TEXT("/Game/Mythic/GAS/Damage/GE_CalculateDamage.GE_CalculateDamage_C"));
     Action.Damage.DamageApplicationEffect=LoadClass<UGameplayEffect>(nullptr,TEXT("/Game/Mythic/GAS/Damage/GE_ApplyDamage.GE_ApplyDamage_C"));
     return Definition;
+}
+
+/** Equips a skill that runs this class, as a player with a body would. Null when the skill component refuses it. */
+template <typename WindowType>
+WindowType *EquipAbilityTestWindow(AMythicPlayerState &Player, UMythicSkillDefinition &Definition, int32 Slot = 0) {
+    auto *Skills = Player.GetSkillComponent();
+    Definition.RuntimeAbility = WindowType::StaticClass();
+    RegisterAbilityTestDefinition(Skills, &Definition);
+    Skills->ServerEquipSkill(Slot, &Definition);
+    return Cast<WindowType>(Skills->GetWindow(Slot));
 }
 #endif

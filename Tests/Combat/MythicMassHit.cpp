@@ -1,12 +1,13 @@
 #include "Tests/Combat/MythicMassHit.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Abilities/MythicAbilityActionTypes.h"
 #include "GAS/Abilities/MythicDamageContainer.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
+#include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -72,7 +73,7 @@ MythicMassCombat::FReceipt NpcHitsPlayer(UMythicLivingWorldSubsystem &Living, FM
     return Receipt;
 }
 
-FMythicAbilityDamageResult PlayerHitsNpc(UMythicLivingWorldSubsystem &Living, UAbilitySystemComponent &Attacker,
+FMythicAbilityDamageResult PlayerHitsNpc(UMythicLivingWorldSubsystem &Living, UMythicCombatComponent &Attacker,
         FMassEntityHandle Victim, float Damage, bool bCritical, const UAttackFragment *Weapon, const FHitResult &Contact) {
     Attacker.SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), Damage);
     auto Context = Attacker.MakeEffectContext();
@@ -83,10 +84,33 @@ FMythicAbilityDamageResult PlayerHitsNpc(UMythicLivingWorldSubsystem &Living, UA
     FMythicMassDamageSource Source;
     FGameplayTagContainer WeaponTags;
     if (Weapon) Weapon->GetOwningItemInstance()->AppendTypeTags(WeaponTags, ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
-    if (!Source.Capture(MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject(), Context, WeaponTags)) return Outcome;
+    if (!Source.Capture(MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject(), Attacker, WeaponTags)) return Outcome;
     MythicCombat::ApplyMassContact(Living.MassCombat(), Entities(Living), {Subject(Living, Victim), Contact},
         UMythicCombatRelationshipLibrary::ResolveEntityId(Attacker.GetAvatarActor()), {}, Attacker, Context, Source, &Outcome);
     return Outcome;
+}
+
+FGameplayEffectContextHandle MakeWeaponContext(const UMythicCombatComponent &Attacker) {
+    auto Handle = Attacker.MakeEffectContext();
+    FMythicGameplayEffectContext::ExtractEffectContext(Handle)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
+    return Handle;
+}
+
+bool ActorHitsActor(UMythicCombatComponent &Attacker, AActor &Target, FGameplayEffectContextHandle Handle) {
+    if (!Handle.IsValid()) Handle = MakeWeaponContext(Attacker);
+    if (!Handle.GetHitResult()) {
+        FHitResult Contact;
+        Contact.HitObjectHandle = FActorInstanceHandle(&Target);
+        Contact.ImpactPoint = Contact.Location = Target.GetActorLocation();
+        Handle.AddHitResult(Contact);
+    }
+    // A real cast reserves its rolls before the contact.
+    if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle); Context->ActionSnapshot && !Context->SourceRolls.IsValid()) {
+        Context->SourceRolls = MythicCombat::ReserveHit(Attacker.GetAvatarActor(), &Target);
+    }
+    FMythicMassDamageSource Damage;
+    return Damage.Capture(MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject(), Attacker, {})
+        && MythicCombat::ApplyActorContact(Attacker, Target, Handle, Damage);
 }
 
 bool NpcGivesNpcStatus(UMythicLivingWorldSubsystem &Living, FMassEntityHandle Attacker, FMassEntityHandle Victim,

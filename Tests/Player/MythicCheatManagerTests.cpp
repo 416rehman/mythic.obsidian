@@ -6,15 +6,14 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
-#include "GameplayEffect.h"
 #include "Misc/ScopeExit.h"
-#include "ScalableFloat.h"
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GameModes/MythicCheatManager.h"
+#include "Tests/Combat/MythicTestBody.h"
 
 namespace {
 
@@ -24,8 +23,8 @@ struct FMythicCheatHealthFixture {
     UWorld *World = nullptr;
     APlayerController *Controller = nullptr;
     ACharacter *Pawn = nullptr;
-    UMythicAbilitySystemComponent *ASC = nullptr;
-    UMythicAttributeSet_Life *LifeSet = nullptr;
+    UMythicCombatComponent *ASC = nullptr;
+    const UMythicAttributeSet_Life *LifeSet = nullptr;
     UMythicLifeComponent *Life = nullptr;
     UMythicCheatManager *Cheats = nullptr;
 };
@@ -59,12 +58,8 @@ bool BuildCheatHealthFixture(FAutomationTestBase &Test, FMythicCheatHealthFixtur
         return false;
     }
 
-    Out.ASC = NewObject<UMythicAbilitySystemComponent>(Out.Pawn);
-    Out.ASC->RegisterComponent();
-    Out.ASC->InitAbilityActorInfo(Out.Pawn, Out.Pawn);
-    Out.LifeSet = NewObject<UMythicAttributeSet_Life>(Out.Pawn);
-    Out.ASC->AddAttributeSetSubobject(Out.LifeSet);
-    Out.ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Out.Pawn));
+    Out.ASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Out.Pawn);
+    Out.LifeSet = Out.ASC->GetSet<UMythicAttributeSet_Life>();
     if (!Test.TestTrue(TEXT("the ability system answers as authority"), Out.ASC->IsOwnerActorAuthoritative())) {
         return false;
     }
@@ -81,19 +76,6 @@ bool BuildCheatHealthFixture(FAutomationTestBase &Test, FMythicCheatHealthFixtur
         return false;
     }
     return Test.TestEqual(TEXT("the character starts at full health"), Out.Life->GetHealth(), Out.Life->GetMaxHealth());
-}
-
-void ApplyCheatTestDamage(UAbilitySystemComponent *ASC, const float Amount) {
-    UGameplayEffect *Effect = NewObject<UGameplayEffect>(GetTransientPackage());
-    Effect->DurationPolicy = EGameplayEffectDurationType::Instant;
-
-    FGameplayModifierInfo Mod;
-    Mod.Attribute = UMythicAttributeSet_Life::GetDamageAttribute();
-    Mod.ModifierOp = EGameplayModOp::Additive;
-    Mod.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(Amount));
-    Effect->Modifiers.Add(Mod);
-
-    ASC->ApplyGameplayEffectToSelf(Effect, 1.0f, ASC->MakeEffectContext());
 }
 
 }
@@ -139,7 +121,7 @@ bool FMythicCheatSetHealthTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("restoring to full refills health"), Life->GetHealth(), MaxHealth, KINDA_SMALL_NUMBER);
     TestFalse(TEXT("the death latch clears with the restore"), Fixture.LifeSet->IsDead());
 
-    ApplyCheatTestDamage(Fixture.ASC, 10.0f);
+    FMythicTestBody::Hurt(*Fixture.ASC, 10.0f);
     TestEqual(TEXT("an ordinary hit lands after the restore"), Life->GetHealth(), MaxHealth - 10.0f, KINDA_SMALL_NUMBER);
 
     AddInfo(FString::Printf(TEXT("max health %.1f; fraction, percent, over-100, negative and restore writes checked: 5"),

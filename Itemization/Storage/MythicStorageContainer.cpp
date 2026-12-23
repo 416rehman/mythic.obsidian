@@ -191,7 +191,7 @@ TConstArrayView<UMythicInventoryComponent *> AMythicStorageContainer::GetInvento
     return {&ContainerInventory, ContainerInventory ? 1 : 0};
 }
 
-UAbilitySystemComponent *AMythicStorageContainer::GetSchematicsASC() const {
+UMythicCombatComponent *AMythicStorageContainer::GetSchematicsASC() const {
     return nullptr;
 }
 

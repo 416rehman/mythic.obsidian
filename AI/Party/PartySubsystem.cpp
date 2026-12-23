@@ -1,6 +1,6 @@
 
 #include "AI/Party/PartySubsystem.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "AI/NPCs/MythicRecruitRules.h"
 #include "Player/MythicFactionStandingComponent.h"
 #include "Player/MythicPlayerState.h"
@@ -139,7 +139,7 @@ EMythicPartyOffer UMythicPartySubsystem::GetOffer(const AMythicPlayerState &Lead
         return EMythicPartyOffer::Standing;
     }
     if (Post && !Post->TagsRequiredToRecruit.IsEmpty()) {
-        const auto &Owned = UMythicTagComponent::Read(Leader.GetAbilitySystemComponent());
+        const auto &Owned = UMythicTagComponent::Read(Leader.GetCombatComponent());
         if (!FMythicRecruitRules::MeetsTagGate(Owned, Post->TagsRequiredToRecruit)) return EMythicPartyOffer::NeedsTags;
     }
     return EMythicPartyOffer::Invite;

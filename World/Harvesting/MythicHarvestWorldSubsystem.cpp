@@ -1,7 +1,6 @@
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemGlobals.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Engine/World.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
@@ -1799,7 +1798,7 @@ FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
         return Reject(EMythicHarvestRejectReason::CadenceRejected, Controller);
     }
 
-    UAbilitySystemComponent *ASC = Controller->GetAbilitySystemComponent();
+    UMythicCombatComponent *ASC = Controller->GetCombatComponent();
     const UMythicLootSettings *Settings =
         GetDefault<UMythicLootSettings>();
     if (!ASC || !Settings) {
@@ -2057,7 +2056,7 @@ bool UMythicHarvestWorldSubsystem::TryCaptureParticipantSnapshot(
         Controller.GetPlayerState<AMythicPlayerState>();
     UMythicPlayerRegistrySubsystem *Registry = World
         ? World->GetSubsystem<UMythicPlayerRegistrySubsystem>() : nullptr;
-    UAbilitySystemComponent *ASC = Controller.GetAbilitySystemComponent();
+    UMythicCombatComponent *ASC = Controller.GetCombatComponent();
     UProficiencyComponent *Proficiencies =
         Controller.GetProficiencyComponent();
     if (!World || !Controller.HasAuthority() || Controller.GetWorld() != World
@@ -2371,7 +2370,7 @@ bool UMythicHarvestWorldSubsystem::IsRespawnVisibleToLivingPlayer(
         if (FVector::DistSquared(Viewer.Location, NodeLocation) > RadiusSquared) continue;
         const auto *Pawn = Viewer.Pawn.Get();
         if (!Pawn) continue;
-        const auto *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Pawn);
+        const auto *ASC = UMythicCombatComponent::Find(Pawn);
         if (!UMythicTagComponent::Has(ASC, GAS_STATE_DEAD)) return true;
     }
     return false;

@@ -5,16 +5,15 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#include "GameplayEffect.h"
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/Executions/MythicDamageApplication.h"
-#include "GAS/MythicAbilitySystemComponent.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicEventComponent.h"
+#include "Tests/Combat/MythicMassHit.h"
+#include "Tests/Combat/MythicTestBody.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicShieldOnHitTest,
@@ -37,19 +36,12 @@ bool FMythicShieldOnHitTest::RunTest(const FString &Parameters) {
     };
 
     AActor *Source = World->SpawnActor<AActor>();
-    UMythicAbilitySystemComponent *SourceASC = NewObject<UMythicAbilitySystemComponent>(Source);
-    SourceASC->RegisterComponent();
-    SourceASC->InitAbilityActorInfo(Source, Source);
-    SourceASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Source));
+    UMythicCombatComponent *SourceASC = FMythicTestBody::Give<UMythicAttributeSet_Offense>(*Source);
     SourceASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetPowerAttribute(), 1.0f);
     SourceASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 10.0f);
 
     AActor *Target = World->SpawnActor<AActor>();
-    UMythicAbilitySystemComponent *TargetASC = NewObject<UMythicAbilitySystemComponent>(Target);
-    TargetASC->RegisterComponent();
-    TargetASC->InitAbilityActorInfo(Target, Target);
-    TargetASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(Target));
-    TargetASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Target));
+    UMythicCombatComponent *TargetASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Target);
     TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 100.0f);
     UMythicAttributeSet_Life::SeedHealth(*TargetASC, 100.0f);
     // Far more shield than the hit can possibly be, so nothing reaches health.
@@ -64,19 +56,7 @@ bool FMythicShieldOnHitTest::RunTest(const FString &Parameters) {
             ReceivedMagnitude = Payload ? Payload->EventMagnitude : 0.0f;
         });
 
-    UGameplayEffect *Damage = NewObject<UGameplayEffect>(GetTransientPackage(), FName(TEXT("Test_ShieldedHit")));
-    Damage->DurationPolicy = EGameplayEffectDurationType::Instant;
-    FGameplayEffectExecutionDefinition ExecDef;
-    ExecDef.CalculationClass = UMythicDamageApplication::StaticClass();
-    Damage->Executions.Add(ExecDef);
-
-    const FGameplayEffectContextHandle Context = SourceASC->MakeEffectContext();
-    if (!TestNotNull(TEXT("the effect context is a Mythic context — the execution aborts on anything else"),
-                     FMythicGameplayEffectContext::ExtractEffectContext(Context))) {
-        return false;
-    }
-
-    SourceASC->ApplyGameplayEffectToTarget(Damage, TargetASC, 1.0f, Context);
+    TestTrue(TEXT("the hit is accepted"), MythicMassHit::ActorHitsActor(*SourceASC, *Target));
 
     const float ShieldLeft = TargetASC->GetSet<UMythicAttributeSet_Defense>()->GetShield();
     const float HealthLeft = TargetASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
@@ -85,8 +65,7 @@ bool FMythicShieldOnHitTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("the shield absorbed the hit"), Absorbed > 0.0f);
     TestEqual(TEXT("no health was lost"), HealthLeft, 100.0f);
 
-    // The whole on-hit chain lives in the life set's Damage branch. If a fully absorbed hit skips it, the
-    // target never aggros and no on-hit effect of the attacker's build fires.
+    // Every on-hit effect of the attacker's build starts from this event, even when a shield took the whole hit.
     TestEqual(TEXT("a fully absorbed hit still reports damage received"), ReceivedCount, 1);
     TestEqual(TEXT("the reported magnitude is the damage the hit dealt, not the health it took"),
               ReceivedMagnitude, Absorbed, 0.01f);

@@ -9,13 +9,14 @@
 #include "GAS/Abilities/MythicDamageContainer.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Combat/MythicStrikeTarget.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Mass/MythicNpcAgent.h"
@@ -143,7 +144,7 @@ bool FMythicMassFocusTest::RunTest(const FString &) {
     FMythicCombatPresentationProjectionPolicy Policy;
     const auto Read = [&](APawn *Viewer) {
         return FRules::BuildAuthorityRequest(FMythicEntityPresentationView(Server.World, Subject),
-            Viewer, PC->GetAbilitySystemComponent(), Policy);
+            Viewer, PC->GetCombatComponent(), Policy);
     };
     TestFalse(TEXT("mere focus cannot reveal the guard's strength"), Read(Pawn).AssessmentInputs.bAssessmentPermitted);
     auto &Manager = Server.World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
@@ -332,14 +333,14 @@ bool FMythicAssaultLawContextTest::RunTest(const FString &) {
     TestTrue(TEXT("loss of public threat restores the local charge"),
              Judge() && Decision.Territory.CrimeKind == EMythicCrimeKind::Assault);
 
-    auto *ASC = Server.Player->GetAbilitySystemComponent();
-    ASC->AddLooseGameplayTag(MythicTestIdentity::GuardRole());
+    auto *ASC = Server.Player->GetCombatComponent();
+    UMythicTagComponent::Add(*ASC, FGameplayTagContainer(MythicTestIdentity::GuardRole()));
     TestFalse(TEXT("an unrelated GAS tag is not a law input"), Judge());
-    ASC->RemoveLooseGameplayTag(MythicTestIdentity::GuardRole());
+    UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(MythicTestIdentity::GuardRole()));
     const auto Role = FGameplayTag::RequestGameplayTag(TEXT("Law.Actor.Role"));
-    ASC->AddLooseGameplayTag(Role);
+    UMythicTagComponent::Add(*ASC, FGameplayTagContainer(Role));
     TestTrue(TEXT("a role granted by GAS reaches law"), Judge() && Decision.Territory.Facts.HasTagExact(Role) && !Judge());
-    ASC->RemoveLooseGameplayTag(Role);
+    UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(Role));
     TestTrue(TEXT("a removed role stops applying"), Judge() && !Decision.Territory.Facts.HasTagExact(Role));
     auto *Story = Server.Player->GetNarrativeState();
     const auto Found = FGameplayTag::RequestGameplayTag(TEXT("Story.Deserter.Found"));
@@ -440,7 +441,7 @@ bool FMythicAssaultLawContextTest::RunTest(const FString &) {
 namespace {
 void KillPatrolTargets(FAutomationTestBase &Test, FAssaultLawFixture &Server) {
     auto *Journal = Server.Player->GetQuestJournal();
-    auto *Source = Server.Player->GetAbilitySystemComponent();
+    auto *Source = Server.Player->GetCombatComponent();
     if (!Test.TestTrue(TEXT("the player's abilities belong to the possessed avatar"),
         Source && Source->GetAvatarActor() == Server.Player->GetPawn())
         || !Test.TestTrue(TEXT("the issuer can offer the patrol"), Journal->StartQuestFromDialogue(Server.Patrol, Server.Issuer))) return;
@@ -460,7 +461,7 @@ void KillPatrolTargets(FAutomationTestBase &Test, FAssaultLawFixture &Server) {
         auto Context = Source->MakeEffectContext();
         FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
         FMythicMassDamageSource Damage;
-        if (!Damage.Capture(MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject(), Context, {})) return false;
+        if (!Damage.Capture(MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject(), *Source, {})) return false;
         FMythicAbilityDamageResult Outcome;
         MythicCombat::ApplyMassContact(Server.Living->MassCombat(), Manager, {{Row.GetEntity(), Id}}, Attacker, {},
             *Source, Context, Damage, &Outcome);

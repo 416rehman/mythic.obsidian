@@ -64,7 +64,7 @@ bool FMythicControlsWheelMappingOwnership::RunTest(const FString&) {
     InitializeAbilityTestPlayer(State); PC->PlayerState=State; State->SetOwner(PC);
     auto* Pawn=World->SpawnActor<ACharacter>();
     if (!TestNotNull(TEXT("owned pawn"),Pawn)) return false;
-    PC->Possess(Pawn); State->GetMythicAbilitySystemComponent()->InitAbilityActorInfo(State,Pawn);
+    PC->Possess(Pawn); State->GetCombatComponent()->SetAvatar(Pawn);
     const auto Open=[&](FKey Key) {
         if (!TestTrue(TEXT("real opener press accepted"),Controls->HandleKey(Key,IE_Pressed))) return FMythicWheelOpenToken();
         return FMythicControlsWheelMappingTestAccess::AttachOpenedWheel(Controls,Key,Pawn);

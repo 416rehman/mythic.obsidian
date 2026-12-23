@@ -26,6 +26,7 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_BUFF, "GAS.Buff", "Beneficial conditions on a
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_BUFF_POISE_GRACE, "GAS.Buff.PoiseGrace", "A recovered stance resists another break.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_STAGGER, "Status.Type.Stagger", "Blows that break poise apply Stagger.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_POISE_GRACE, "Status.Type.PoiseGrace", "Breaking poise starts the recovery window.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_RUNE, "Status.Rune", "Conditions a rune holds on its wearer and ends itself.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_SLOWED, "GAS.Debuff.Slowed", "The entity is slowed and moves at a reduced speed");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_WEAKENED, "GAS.Debuff.Weakened", "The entity is weakened and deals reduced damage");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_FROZEN, "GAS.Debuff.Frozen", "The entity is frozen and cannot act");
@@ -102,8 +103,6 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_FALL, "GAS.Hit.Fall",
                                "Rides on fall damage so its number, Dmg.Received and PreDeath know the source");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_EVENT_DMG_RECEIVED, "GAS.Event.Dmg.Received", "Event called when owner receives damage from another entity");
 
-// PreDeath/PostDeath must never sit under GAS.Event.Death: HandleGameplayEvent walks parent tags when it looks for
-// event-triggered abilities, so a child tag would activate every ability triggered by the death event itself.
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_EVENT_DEATH_PRE, "GAS.Event.PreDeath",
                                "First event in the death pipeline, i.e. a talent could give owner 'GAS_PIPELINE_DEATH_HANDLED' tag");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_EVENT_DEATH, "GAS.Event.Death", "Event called when owner dies");

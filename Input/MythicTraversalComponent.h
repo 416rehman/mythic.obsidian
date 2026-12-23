@@ -7,8 +7,7 @@
 #include "MythicTraversalComponent.generated.h"
 
 class ACharacter;
-class UMythicAbilitySystemComponent;
-class UGameplayAbility;
+class UMythicCombatComponent;
 class UAnimMontage;
 class UPrimitiveComponent;
 class UCharacterMovementComponent;
@@ -29,7 +28,7 @@ class MYTHIC_API UMythicTraversalComponent : public UActorComponent {
     GENERATED_BODY()
 public:
     UMythicTraversalComponent();
-    void InitializeAbilitySystem(UMythicAbilitySystemComponent* InASC);
+    void InitializeAbilitySystem(UMythicCombatComponent* InASC);
     UFUNCTION(BlueprintCallable, Category="Traversal") void Jump();
     UFUNCTION(BlueprintCallable, Category="Traversal") void ReleaseJump();
     UFUNCTION(BlueprintCallable, Category="Traversal") void Dash();
@@ -60,7 +59,6 @@ private:
     UFUNCTION(Client, Reliable) void ClientDashRejected(uint32 Request);
     bool BeginDash(uint32 Request, FVector Direction);
     void FinishDash();
-    void OnAbilityStarted(UGameplayAbility *Ability);
     uint32 NewRequest();
     bool AcceptRequest(uint32 Request);
     UFUNCTION(Server,Reliable) void ServerRequestMantle(uint32 Request, FVector_NetQuantizeNormal Direction);
@@ -72,7 +70,7 @@ private:
     bool StartMantleLeg();
     void FinishMantle(bool bCancelled);
     bool ValidateActiveMantle() const;
-    UPROPERTY(Transient) TObjectPtr<UMythicAbilitySystemComponent> ASC;
+    UPROPERTY(Transient) TObjectPtr<UMythicCombatComponent> ASC;
     FMassAbilityCooldown PredictedCooldown;
     uint32 DashRequest = 0, PredictedRequest = 0;
     bool bStartingDash = false, bDashAnnounced = false;

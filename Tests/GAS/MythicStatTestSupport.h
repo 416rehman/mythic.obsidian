@@ -3,12 +3,13 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Engine/World.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicEventComponent.h"
 #include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "GameFramework/Actor.h"
 #include "GameplayEffect.h"
+#include "Tests/Combat/MythicTestBody.h"
 #include "Misc/AutomationTest.h"
 #include "UObject/UnrealType.h"
 
@@ -30,52 +31,18 @@ inline TArray<TSubclassOf<UGameplayEffect>> ReadEffectClasses(const UObject *Own
     return Effects;
 }
 
-/** A bare actor with the attribute sets, stat, tag and event components OwnerClass builds, so its shipped effects land as in game. */
-inline UMythicAbilitySystemComponent *MakeAbilitySystemLike(UWorld &World, const UClass &OwnerClass) {
-    AActor *Actor = World.SpawnActor<AActor>();
-    if (!Actor) {
-        return nullptr;
-    }
-    UMythicAbilitySystemComponent *AbilitySystem = NewObject<UMythicAbilitySystemComponent>(Actor);
-    AbilitySystem->RegisterComponent();
+/** A bare actor with the attribute sets OwnerClass builds, so its shipped effects land as in game. */
+inline UMythicCombatComponent *MakeAbilitySystemLike(UWorld &World, const UClass &OwnerClass) {
+    AActor &Actor = *World.SpawnActor<AActor>();
+    auto *Combat = FMythicTestBody::Give(Actor);
     TArray<UObject *> Subobjects;
     OwnerClass.GetDefaultObject()->GetDefaultSubobjects(Subobjects);
     for (UObject *Subobject : Subobjects) {
-        if (Subobject->IsA<UAttributeSet>()) {
-            AbilitySystem->AddAttributeSetSubobject(
-                NewObject<UAttributeSet>(Actor, Subobject->GetClass(), NAME_None, RF_NoFlags, Subobject));
-        } else if (Subobject->IsA<UMythicStatComponent>()) {
-            NewObject<UMythicStatComponent>(Actor)->RegisterComponent();
-        } else if (Subobject->IsA<UMythicTagComponent>()) {
-            NewObject<UMythicTagComponent>(Actor)->RegisterComponent();
-        } else if (Subobject->IsA<UMythicEventComponent>()) {
-            NewObject<UMythicEventComponent>(Actor)->RegisterComponent();
+        if (Subobject->IsA<UMythicAttributeSet>()) {
+            Combat->AddSet(*NewObject<UMythicAttributeSet>(&Actor, Subobject->GetClass(), NAME_None, RF_NoFlags, Subobject));
         }
     }
-    AbilitySystem->InitAbilityActorInfo(Actor, Actor);
-    return AbilitySystem;
-}
-
-/** Applies an owner's default effects in the given order at level 1, as every owner of default effects does. */
-inline bool ApplyDefaultEffects(FAutomationTestBase &Test, const FString &Owner, UAbilitySystemComponent &AbilitySystem,
-                         TConstArrayView<TSubclassOf<UGameplayEffect>> Effects) {
-    for (const TSubclassOf<UGameplayEffect> &Effect : Effects) {
-        const UGameplayEffect *Definition = Effect.GetDefaultObject();
-        if (!Definition) {
-            Test.AddError(FString::Printf(TEXT("%s lists a default effect that does not load"), *Owner));
-            return false;
-        }
-        const FGameplayEffectSpecHandle Spec =
-            AbilitySystem.MakeOutgoingSpec(Effect, 1.0f, AbilitySystem.MakeEffectContext());
-        const FActiveGameplayEffectHandle Applied =
-            Spec.IsValid() ? AbilitySystem.ApplyGameplayEffectSpecToSelf(*Spec.Data.Get()) : FActiveGameplayEffectHandle();
-        if (!Spec.IsValid()
-            || (Definition->DurationPolicy != EGameplayEffectDurationType::Instant && !Applied.IsValid())) {
-            Test.AddError(FString::Printf(TEXT("%s could not apply its default effect %s"), *Owner, *Effect->GetName()));
-            return false;
-        }
-    }
-    return true;
+    return Combat;
 }
 }
 

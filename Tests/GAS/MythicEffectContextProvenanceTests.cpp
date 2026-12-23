@@ -8,15 +8,12 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Progression/Runes/MythicRuneDefinition.h"
-#include "GAS/Abilities/MythicGA_Skill.h"
-#include "Tests/Combat/MythicTestEffects.h"
+#include "Progression/Skills/MythicSkillDefinition.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
-#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "Misc/ScopeExit.h"
-#include "Tests/Progression/MythicAbilityWorldFixture.h"
 
 #if UE_WITH_IRIS
 #include "Iris/Serialization/IrisObjectReferencePackageMap.h"
@@ -25,9 +22,8 @@
 
 namespace {
 
-FMythicGameplayEffectContext MakeSourcedContext(const UGameplayAbility *Ability, const UObject *Source, const FGameplayTag Origin) {
+FMythicGameplayEffectContext MakeSourcedContext(const UObject *Source, const FGameplayTag Origin) {
     FMythicGameplayEffectContext Context;
-    Context.SetAbility(Ability);
     Context.AddSourceObject(Source);
     Context.DamageOrigin = Origin;
     return Context;
@@ -81,93 +77,42 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicProvenanceSourceRulesTest::RunTest(const FString &Parameters) {
-    const UGameplayAbility *Talent = GetDefault<UMythicTestTriggeredAbility>();
-    const UGameplayAbility *Skill = GetDefault<UMythicGA_Skill>();
     const UObject *Helmet = GetDefault<UTalentFragment>();
     const UObject *Weapon = GetDefault<UAttackFragment>();
     const UMythicStatusEffectDefinition *Status = GetDefault<UMythicStatusEffectDefinition>();
 
     TestTrue(TEXT("an effect from a talent fragment is a talent's"),
-             MythicEffectOrigin::Classify(Talent, Helmet) == GAS_HIT_TALENT);
-    TestTrue(TEXT("a talent fragment names the origin even with no ability"),
-             MythicEffectOrigin::Classify(nullptr, Helmet) == GAS_HIT_TALENT);
-    TestTrue(TEXT("a skill ability is a skill"), MythicEffectOrigin::Classify(Skill, nullptr) == GAS_HIT_SKILL);
-    TestTrue(TEXT("a rune definition identifies the source without an ability"),
-             MythicEffectOrigin::Classify(nullptr, GetDefault<UMythicRuneDefinition>()) == GAS_HIT_RUNE);
+             MythicEffectOrigin::Classify(Helmet) == GAS_HIT_TALENT);
+    TestTrue(TEXT("a skill definition is a skill"), MythicEffectOrigin::Classify(GetDefault<UMythicSkillDefinition>()) == GAS_HIT_SKILL);
+    TestTrue(TEXT("a rune definition is a rune"),
+             MythicEffectOrigin::Classify(GetDefault<UMythicRuneDefinition>()) == GAS_HIT_RUNE);
     TestTrue(TEXT("an attack fragment outside any item is not a weapon hit"),
-             MythicEffectOrigin::Classify(Talent, Weapon) == FGameplayTag{});
+             MythicEffectOrigin::Classify(Weapon) == FGameplayTag{});
 
-    const FMythicGameplayEffectContext Own = MakeSourcedContext(Talent, Helmet, GAS_HIT_TALENT);
-    TestTrue(TEXT("the same ability on the same source is one source, whatever the origin"),
-             FMythicGameplayEffectContext::IsSameSource(Own, MakeSourcedContext(Talent, Helmet, FGameplayTag{})));
-    TestFalse(TEXT("the same talent on another item is another source"),
-              FMythicGameplayEffectContext::IsSameSource(Own, MakeSourcedContext(Talent, Weapon, GAS_HIT_TALENT)));
-    TestFalse(TEXT("another ability on the same item is another source"),
-              FMythicGameplayEffectContext::IsSameSource(Own, MakeSourcedContext(Skill, Helmet, GAS_HIT_TALENT)));
+    const FMythicGameplayEffectContext Own = MakeSourcedContext(Helmet, GAS_HIT_TALENT);
+    TestTrue(TEXT("the same item is one source, whatever the origin"),
+             FMythicGameplayEffectContext::IsSameSource(Own, MakeSourcedContext(Helmet, FGameplayTag{})));
+    TestFalse(TEXT("another item is another source"),
+              FMythicGameplayEffectContext::IsSameSource(Own, MakeSourcedContext(Weapon, GAS_HIT_TALENT)));
     TestFalse(TEXT("two unattributed effects are not one source"),
-              FMythicGameplayEffectContext::IsSameSource(MakeSourcedContext(Talent, nullptr, GAS_HIT_TALENT),
-                                                         MakeSourcedContext(Talent, nullptr, GAS_HIT_TALENT)));
+              FMythicGameplayEffectContext::IsSameSource(MakeSourcedContext(nullptr, GAS_HIT_TALENT),
+                                                         MakeSourcedContext(nullptr, GAS_HIT_TALENT)));
 
-    FMythicGameplayEffectContext StatusContext = MakeSourcedContext(Talent, Helmet, GAS_HIT_PERIODIC);
+    FMythicGameplayEffectContext StatusContext = MakeSourcedContext(Helmet, GAS_HIT_PERIODIC);
     StatusContext.SetStatusDefinition(Status);
     TestTrue(TEXT("a status names its definition"), StatusContext.GetStatusDefinition() == Status);
 
-    FMythicGameplayEffectContext Reaction = MakeSourcedContext(Talent, Helmet, GAS_HIT_TALENT);
+    FMythicGameplayEffectContext Reaction = MakeSourcedContext(Helmet, GAS_HIT_TALENT);
     TestFalse(TEXT("a fresh context has no cause"), Reaction.HasCause());
     Reaction.SetCause(StatusContext, 2);
-    TestTrue(TEXT("a cause from this ability and source is a same-source cause, whatever its origin"),
+    TestTrue(TEXT("a cause from this source is a same-source cause, whatever its origin"),
              Reaction.HasCause() && Reaction.IsCauseSameSource());
     TestTrue(TEXT("the cause keeps its origin and the firing clause"),
              Reaction.GetCauseOrigin() == GAS_HIT_PERIODIC && Reaction.GetTriggerClause() == 2);
 
-    Reaction.SetCause(MakeSourcedContext(Skill, Weapon, GAS_HIT_DIRECTWEAPON), 1);
+    Reaction.SetCause(MakeSourcedContext(Weapon, GAS_HIT_DIRECTWEAPON), 1);
     TestFalse(TEXT("a kill by another source is not this source"), Reaction.IsCauseSameSource());
-    TestTrue(TEXT("a cross-source cause names the other ability and source"),
-             Reaction.GetCauseAbility() == Skill && Reaction.GetCauseSourceObject() == Weapon);
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicProvenanceAbilityOriginTest,
-    "Mythic.Stats.Provenance.AbilityOrigin",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicProvenanceAbilityOriginTest::RunTest(const FString &Parameters) {
-    UGameInstance *Game = NewObject<UGameInstance>(GEngine);
-    Game->InitializeStandalone();
-    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
-    UWorld *World = Game->GetWorld();
-    if (!TestNotNull(TEXT("standalone world exists"), World)) {
-        return false;
-    }
-
-    AActor *Owner = World->SpawnActor<AActor>();
-    UMythicAbilitySystemComponent *ASC = NewObject<UMythicAbilitySystemComponent>(Owner);
-    ASC->RegisterComponent();
-    ASC->InitAbilityActorInfo(Owner, Owner);
-    UTalentFragment *Helmet = NewObject<UTalentFragment>(Owner);
-    const FGameplayAbilitySpecHandle TalentHandle =
-        ASC->GiveAbility(FGameplayAbilitySpec(UMythicTestTriggeredAbility::StaticClass(), 1, INDEX_NONE, Helmet));
-    const FGameplayAbilitySpecHandle OtherHandle =
-        ASC->GiveAbility(FGameplayAbilitySpec(UMythicTestTriggeredAbility::StaticClass(), 1, INDEX_NONE, Owner));
-
-    const auto MakeAbilityContext = [ASC](const FGameplayAbilitySpecHandle Handle) {
-        const FGameplayAbilitySpec *Spec = ASC->FindAbilitySpecFromHandle(Handle);
-        const UGameplayAbility *Instance = Spec ? Spec->GetPrimaryInstance() : nullptr;
-        return Instance ? Instance->MakeEffectContext(Handle, ASC->AbilityActorInfo.Get()) : FGameplayEffectContextHandle();
-    };
-    const FGameplayEffectContextHandle TalentContextHandle = MakeAbilityContext(TalentHandle);
-    const FGameplayEffectContextHandle OtherContextHandle = MakeAbilityContext(OtherHandle);
-    const FMythicGameplayEffectContext *TalentContext = FMythicGameplayEffectContext::ExtractEffectContext(TalentContextHandle);
-    const FMythicGameplayEffectContext *OtherContext = FMythicGameplayEffectContext::ExtractEffectContext(OtherContextHandle);
-    if (!TestNotNull(TEXT("a talent granted from its fragment builds its context"), TalentContext)
-        || !TestNotNull(TEXT("the same ability granted from its owner builds its context"), OtherContext)) {
-        return false;
-    }
-    TestTrue(TEXT("the talent's context names the fragment it was granted from"), TalentContext->GetSourceObject() == Helmet);
-    TestTrue(TEXT("an effect from a talent's ability is the talent's"), TalentContext->DamageOrigin == GAS_HIT_TALENT);
-    TestTrue(TEXT("the same ability granted from anything else is not a talent's"),
-             OtherContext->DamageOrigin == FGameplayTag{});
+    TestTrue(TEXT("a cross-source cause names the other source"), Reaction.GetCauseSourceObject() == Weapon);
     return true;
 }
 
@@ -180,8 +125,6 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicProvenanceContextNetSerializeTest::RunTest(const FString &Parameters) {
     TStrongObjectPtr<UIrisObjectReferencePackageMap> Map(NewObject<UIrisObjectReferencePackageMap>());
     // Class defaults are stable for networking, so every reference below takes the same path a shipped asset does.
-    const UGameplayAbility *Talent = GetDefault<UMythicTestTriggeredAbility>();
-    const UGameplayAbility *Skill = GetDefault<UMythicGA_Skill>();
     const UObject *Helmet = GetDefault<UTalentFragment>();
     const UObject *Weapon = GetDefault<UAttackFragment>();
     const UMythicStatusEffectDefinition *Status = GetDefault<UMythicStatusEffectDefinition>();
@@ -206,7 +149,7 @@ bool FMythicProvenanceContextNetSerializeTest::RunTest(const FString &Parameters
     TestTrue(TEXT("the activation id survives"), ActivatedLoaded.SourceActivationId == Activated.SourceActivationId);
     TestEqual(TEXT("a context without an activation id skips its 128 bits"), ActivatedBits - BareBits, int64(128));
 
-    const FMythicGameplayEffectContext Own = MakeSourcedContext(Talent, Helmet, GAS_HIT_TALENT);
+    const FMythicGameplayEffectContext Own = MakeSourcedContext(Helmet, GAS_HIT_TALENT);
     FMythicGameplayEffectContext SameSource = Own;
     SameSource.SetCause(Own, 2);
     FMythicGameplayEffectContext OwnLoaded;
@@ -217,18 +160,16 @@ bool FMythicProvenanceContextNetSerializeTest::RunTest(const FString &Parameters
         || !TestTrue(TEXT("a same-source cause round-trips"), RoundTripContext(Map.Get(), SameSource, SameLoaded, SameBits))) {
         return false;
     }
-    TestTrue(TEXT("the ability and source resolve through the package map"),
-             OwnLoaded.GetAbility() == Talent && OwnLoaded.GetSourceObject() == Helmet);
+    TestTrue(TEXT("the source resolves through the package map"), OwnLoaded.GetSourceObject() == Helmet);
     TestTrue(TEXT("the cause reads back as this source's"), SameLoaded.HasCause() && SameLoaded.IsCauseSameSource());
     TestTrue(TEXT("the cause origin and clause survive"),
              SameLoaded.GetCauseOrigin() == GAS_HIT_TALENT && SameLoaded.GetTriggerClause() == 2);
-    TestTrue(TEXT("a same-source cause answers with the context's own ability and source"),
-             SameLoaded.GetCauseAbility() == Talent && SameLoaded.GetCauseSourceObject() == Helmet);
+    TestTrue(TEXT("a same-source cause answers with the context's own source"), SameLoaded.GetCauseSourceObject() == Helmet);
     TestEqual(TEXT("a repeated source and tag take only the clause and two flags"),
               SameBits - OwnBits, int64(FMythicGameplayEffectContext::TriggerClauseNetBits + 2));
 
     FMythicGameplayEffectContext OtherOrigin = Own;
-    OtherOrigin.SetCause(MakeSourcedContext(Talent, Helmet, GAS_HIT_DIRECTWEAPON), 1);
+    OtherOrigin.SetCause(MakeSourcedContext(Helmet, GAS_HIT_DIRECTWEAPON), 1);
     FMythicGameplayEffectContext OtherLoaded;
     int64 OtherBits = 0;
     if (!TestTrue(TEXT("one source can have another hit origin"), RoundTripContext(Map.Get(), OtherOrigin, OtherLoaded, OtherBits))) {
@@ -239,7 +180,7 @@ bool FMythicProvenanceContextNetSerializeTest::RunTest(const FString &Parameters
     TestTrue(TEXT("the repeated origin saved the second tag"), OtherBits > SameBits);
 
     FMythicGameplayEffectContext CrossSource = Own;
-    CrossSource.SetCause(MakeSourcedContext(Skill, Weapon, GAS_HIT_DIRECTWEAPON), 1);
+    CrossSource.SetCause(MakeSourcedContext(Weapon, GAS_HIT_DIRECTWEAPON), 1);
     FMythicGameplayEffectContext CrossLoaded;
     int64 CrossBits = 0;
     if (!TestTrue(TEXT("a cross-source cause round-trips"), RoundTripContext(Map.Get(), CrossSource, CrossLoaded, CrossBits))) {
@@ -248,14 +189,12 @@ bool FMythicProvenanceContextNetSerializeTest::RunTest(const FString &Parameters
     TestFalse(TEXT("a cause from another source stays another source"), CrossLoaded.IsCauseSameSource());
     TestTrue(TEXT("the cross-source origin and clause survive"),
              CrossLoaded.GetCauseOrigin() == GAS_HIT_DIRECTWEAPON && CrossLoaded.GetTriggerClause() == 1);
-    TestTrue(TEXT("the other source's ability survives"), CrossLoaded.GetCauseAbility() == Skill);
     TestTrue(TEXT("the other source's object survives"), CrossLoaded.GetCauseSourceObject() == Weapon);
-    TestTrue(TEXT("the context keeps its own ability and source"),
-             CrossLoaded.GetAbility() == Talent && CrossLoaded.GetSourceObject() == Helmet);
-    // Each reference costs a presence bit and its index into the Iris exports, which packs into 8 bits below 128.
-    TestEqual(TEXT("a cross-source cause pays exactly for its two references"), CrossBits - OtherBits, int64(1 + 8 + 1 + 8));
+    TestTrue(TEXT("the context keeps its own source"), CrossLoaded.GetSourceObject() == Helmet);
+    // The reference costs a presence bit and its index into the Iris exports, which packs into 8 bits below 128.
+    TestEqual(TEXT("a cross-source cause pays exactly for its reference"), CrossBits - OtherBits, int64(1 + 8));
 
-    FMythicGameplayEffectContext StatusContext = MakeSourcedContext(Talent, Helmet, GAS_HIT_PERIODIC);
+    FMythicGameplayEffectContext StatusContext = MakeSourcedContext(Helmet, GAS_HIT_PERIODIC);
     StatusContext.SetStatusDefinition(Status);
     FMythicGameplayEffectContext StatusLoaded;
     int64 StatusBits = 0;
@@ -274,7 +213,7 @@ bool FMythicProvenanceContextNetSerializeTest::RunTest(const FString &Parameters
     if (const FMythicGameplayEffectContext *Copy = FMythicGameplayEffectContext::ExtractEffectContext(CopyHandle);
         TestNotNull(TEXT("the duplicate is a Mythic context"), Copy)) {
         TestTrue(TEXT("the duplicate keeps the cause"), Copy->HasCause() && !Copy->IsCauseSameSource()
-                 && Copy->GetCauseAbility() == Skill && Copy->GetCauseSourceObject() == Weapon && Copy->GetTriggerClause() == 1);
+                 && Copy->GetCauseSourceObject() == Weapon && Copy->GetTriggerClause() == 1);
         TestTrue(TEXT("the duplicate keeps the status"), Copy->GetStatusDefinition() == Status);
     }
 
@@ -282,7 +221,7 @@ bool FMythicProvenanceContextNetSerializeTest::RunTest(const FString &Parameters
     FContextWire EmptyWire;
     if (TestTrue(TEXT("an empty context writes"), WriteContext(Map.Get(), FMythicGameplayEffectContext(), EmptyWire))
         && TestTrue(TEXT("and reads into a filled destination"), ReadContext(Map.Get(), EmptyWire, Reused))) {
-        TestFalse(TEXT("a stale cause clears"), Reused.HasCause() || Reused.GetCauseAbility() || Reused.GetCauseSourceObject());
+        TestFalse(TEXT("a stale cause clears"), Reused.HasCause() || Reused.GetCauseSourceObject());
         TestFalse(TEXT("a stale status clears"), Reused.GetStatusDefinition() != nullptr);
         TestFalse(TEXT("a stale activation clears"), Reused.SourceActivationId.IsValid());
     }

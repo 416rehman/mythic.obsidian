@@ -1,5 +1,6 @@
 #include "MythicCharacter.h"
 #include "Engine/World.h"
+#include "GAS/MythicCombatComponent.h"
 #include "AbilitySystemGlobals.h"
 #include "GameplayCueManager.h"
 

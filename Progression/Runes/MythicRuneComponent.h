@@ -8,7 +8,7 @@
 #include "UObject/SoftObjectPtr.h"
 #include "MythicRuneComponent.generated.h"
 
-class UMythicAbilitySystemComponent;
+class UMythicCombatComponent;
 class UMythicRuneComponent;
 
 // What the owner's HUD draws for a worn rune. Hidden draws nothing and is the state of every socket by default.
@@ -264,12 +264,12 @@ protected:
 private:
     friend struct FMythicRuneHudStateArray;
 
-    UMythicAbilitySystemComponent *ResolveASC() const;
+    UMythicCombatComponent *ResolveASC() const;
 
     void SizeSlots();
 
     void ClearSlot(int32 SlotIndex);
-    bool FillSlot(int32 SlotIndex, UMythicRuneDefinition &Rune, UMythicAbilitySystemComponent &System);
+    bool FillSlot(int32 SlotIndex, UMythicRuneDefinition &Rune, UMythicCombatComponent &System);
 
     bool IsCommitted(int32 SlotIndex) const;
     void SetHudWindow(int32 SlotIndex, EMythicRuneHudState State, double Start, double End, uint8 Stacks);

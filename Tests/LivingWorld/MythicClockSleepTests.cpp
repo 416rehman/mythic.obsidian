@@ -4,6 +4,7 @@
 
 #include "Components/CapsuleComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/GameStateBase.h"
@@ -63,7 +64,7 @@ struct FMythicSleepFixture {
     }
 
     static bool Sleeping(const AMythicPlayerState &Player) {
-        return Player.GetMythicAbilitySystemComponent()->HasMatchingGameplayTag(TAG_Status_Sleeping);
+        return UMythicTagComponent::Has(Player.GetCombatComponent(), TAG_Status_Sleeping);
     }
 };
 }

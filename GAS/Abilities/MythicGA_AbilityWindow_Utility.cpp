@@ -1,5 +1,5 @@
 #include "MythicGA_AbilityWindow.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -55,7 +55,7 @@ FGuid UMythicGA_AbilityWindow::ReserveSelfStatusGroup(const TArray<FGameplayTag>
         || !CheckTargetIncarnation(WindowAvatar.Get()) || Priority.IsEmpty()) return {};
     const auto* GI=GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
     const auto* Registry=GI ? GI->GetSubsystem<UMythicStatusRegistry>() : nullptr;
-    auto* ASC=Cast<UMythicAbilitySystemComponent>(SourceSystem());
+    auto* ASC=SourceSystem();
     if (!Registry || !ASC) return {};
     TArray<const UMythicStatusEffectDefinition*> Definitions;
     for (const auto Tag:Priority) {
@@ -143,7 +143,7 @@ bool UMythicGA_AbilityWindow::PresentUtilityStatusRemnant(FGuid RemovalReceiptId
         || !ValidatePreparedUtilityEscape(EscapePreparation)) return false;
     const auto* Success=SuccessfulUtilityRemovals.Find(RemovalReceiptId);
     const auto* Prepared=PreparedUtilityEscapes.Find(EscapePreparation);
-    auto* ASC=Cast<UMythicAbilitySystemComponent>(SourceSystem());
+    auto* ASC=SourceSystem();
     auto* Presentation=WindowAvatar->FindComponentByClass<UMythicEntityPresentationComponent>();
     if (!Success || Success->Activation!=ActivationId || Success->Duration<=0 || !Prepared || !ASC
         || !Presentation || !Presentation->GetPresentationInstance().IsValid()) return false;
@@ -198,7 +198,7 @@ bool UMythicGA_AbilityWindow::StartPreparedUtilityEscape(FGuid ActionHandle,FGui
         FinishUtilityMovement(EMythicAbilityMovementOutcome::StartFailed);
         return false;
     }
-    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(SourceSystem())) {
+    if (auto *ASC = SourceSystem()) {
         ASC->OnAbilityMovementStarted.Broadcast({this, Receipt.Start, GetStaminaPaid()});
     }
     return Receipt.ActivationId == ActivationId && IsWindowAuthority() && !bEnding && MotionId && PendingUtilityMovement.IsSet();
@@ -212,7 +212,7 @@ void UMythicGA_AbilityWindow::FinishUtilityMovement(EMythicAbilityMovementOutcom
     StopMotion();
     if (WindowAvatar.IsValid()) Receipt.ActualEnd=WindowAvatar->GetActorLocation();
     Receipt.Outcome=Outcome;
-    if (bStarted) if (auto* ASC=Cast<UMythicAbilitySystemComponent>(SourceSystem())) ASC->OnAbilityMovementEnded.Broadcast(this,Receipt.ActualEnd);
+    if (bStarted) if (auto* ASC=SourceSystem()) ASC->OnAbilityMovementEnded.Broadcast(this,Receipt.ActualEnd);
     if (Receipt.ActivationId==ActivationId) {
         OnUtilityMovementResolved.Broadcast(Receipt);
         OnUtilityMovementFinished(Receipt);

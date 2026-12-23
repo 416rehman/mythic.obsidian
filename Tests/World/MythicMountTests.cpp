@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "AI/Mounts/MythicRiddenPawn.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -100,14 +101,14 @@ static bool ExerciseMounts(FAutomationTestBase& Test, UGameInstance& Game) {
         Test.TestEqual(TEXT("Only rendering worlds index the trained animal"), Discover(FVector::ZeroVector), bViewer);
         Rider->SetActorLocation(FVector(Step, 0., Capsule->GetScaledCapsuleHalfHeight()));
         Rider->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
-        auto* ASC = Rider->GetAbilitySystemComponent();
+        auto* ASC = Rider->GetCombatComponent();
         const auto Action = Definition->Riding.Action->ActionTag;
         const auto Revision = Manager.GetFragmentDataChecked<FMythicSaddleFragment>(Animal).Revision;
         FGameplayTag Failure;
         auto Mount = [&] { return Domestic->ExecuteContextAction_Implementation(PC, Subject, Action, Revision, Failure); };
-        ASC->AddLooseGameplayTag(GAS_STATE_INCOMBAT);
+        UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_STATE_INCOMBAT));
         Test.TestFalse(TEXT("Combat suspends mounting"), Mount());
-        ASC->RemoveLooseGameplayTag(GAS_STATE_INCOMBAT);
+        UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(GAS_STATE_INCOMBAT));
         // Domestic animals can be avoiding a nearby predator while standing at their tether.
         Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Animal).bEscaping = true;
         if (!Test.TestTrue(TEXT("Use the authored seat through the live action provider"), Mount())) return false;
@@ -117,7 +118,7 @@ static bool ExerciseMounts(FAutomationTestBase& Test, UGameInstance& Game) {
             Seat->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_Camera) == ECR_Overlap
             && Seat->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_Pawn) == ECR_Block);
         Test.TestTrue(TEXT("The rider remains the player avatar"), ASC->GetAvatarActor() == Rider
-            && ASC->HasMatchingGameplayTag(TAG_GAS_State_Mounted) && Rider->GetActorScale3D().Equals(FVector::OneVector));
+            && UMythicTagComponent::Has(ASC, TAG_GAS_State_Mounted) && Rider->GetActorScale3D().Equals(FVector::OneVector));
         Test.TestTrue(TEXT("Only the driver changes"), Views->Resolve(Subject) == Animal && Domestic->SelectedMount(Keeper) == Id
             && Manager.DoesEntityHaveElement<FMassCustomMovementTag>(Animal)
             && !Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Animal).bEscaping);
@@ -129,7 +130,7 @@ static bool ExerciseMounts(FAutomationTestBase& Test, UGameInstance& Game) {
         const auto Feet = Seat->GroundPose();
         Seat->ReleaseRider();
         Test.TestTrue(TEXT("Repossess without a replacement avatar"), PC->GetPawn() == Rider && !Rider->GetAttachParentActor()
-            && !ASC->HasMatchingGameplayTag(TAG_GAS_State_Mounted));
+            && !UMythicTagComponent::Has(ASC, TAG_GAS_State_Mounted));
         const auto& Floor = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Animal).Floor;
         Test.TestTrue(TEXT("The first ground probe starts at the dismount layer"), Floor.Contact.Equals(Feet.GetLocation())
             && Floor.NavigationZ == Feet.GetLocation().Z && !Floor.bPending);
@@ -158,9 +159,9 @@ static bool ExerciseMounts(FAutomationTestBase& Test, UGameInstance& Game) {
         Test.TestTrue(TEXT("The animal cannot abandon a fight"), !Call() && !Refusal.IsEmpty() && !Refusal.EqualTo(OutOfRange));
         const auto Fighting = Refusal;
         Route.bEngaged = false;
-        ASC->AddLooseGameplayTag(GAS_STATE_INCOMBAT);
+        UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_STATE_INCOMBAT));
         Test.TestTrue(TEXT("Combat prevents whistling as well as riding"), !Call() && !Refusal.IsEmpty() && !Refusal.EqualTo(Fighting));
-        ASC->RemoveLooseGameplayTag(GAS_STATE_INCOMBAT);
+        UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(GAS_STATE_INCOMBAT));
         auto* Statuses = Game.GetSubsystem<UMythicStatusRegistry>();
         const auto* Stun = Statuses->FindStatusByMeter(EMythicStatusMeter::Stun);
         const float Longest = GetDefault<UMythicCombatSettings>()->MaxStatusDurationSeconds;
@@ -206,7 +207,7 @@ static bool ExerciseMounts(FAutomationTestBase& Test, UGameInstance& Game) {
         Test.TestEqual(TEXT("Slow removal restores riding speed"), Movement->MaxWalkSpeed, Normal);
         Test.TestTrue(TEXT("An animal can die under its rider"), MythicMass::MarkDead(*World, Animal, Id));
         Test.TestTrue(TEXT("Losing the mount returns control and clears the selection"), PC->GetPawn() == Rider
-            && !ASC->HasMatchingGameplayTag(TAG_GAS_State_Mounted) && !Domestic->SelectedMount(Keeper).IsValid() && !Domestic->Owns(Id));
+            && !UMythicTagComponent::Has(ASC, TAG_GAS_State_Mounted) && !Domestic->SelectedMount(Keeper).IsValid() && !Domestic->Owns(Id));
         Test.TestTrue(TEXT("The same frame lingers for death and rejects later reactions"),
             !Views->Resolve(Subject).IsSet() && Views->Lingers(Animal)
             && !MythicMassRowEvents::RecordForEntity(*World, Animal, EMythicMassRowEventKind::Flinch));

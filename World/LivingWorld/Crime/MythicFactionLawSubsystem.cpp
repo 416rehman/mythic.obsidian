@@ -1,7 +1,7 @@
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassEntityView.h"
@@ -82,7 +82,7 @@ int32 VisitActorFacts(const UWorld &World, const AMythicPlayerState *Player, boo
             }
         }
     }
-    if (const UAbilitySystemComponent *Abilities = Player->GetAbilitySystemComponent()) {
+    if (const UMythicCombatComponent *Abilities = Player->GetCombatComponent()) {
         const FGameplayTagContainer &Owned = UMythicTagComponent::Read(Abilities);
         if (Owned.HasTag(TAG_Law_ActorRole)) {
             for (const FGameplayTag Tag : Owned) {

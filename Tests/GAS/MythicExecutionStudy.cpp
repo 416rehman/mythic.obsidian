@@ -44,7 +44,7 @@ bool CompareOperations(FAutomationTestBase &Test) {
 }
 
 struct FCondition {
-    bool Eat(FAutomationTestBase &Test, UAbilitySystemComponent &ASC) {
+    bool Eat(FAutomationTestBase &Test, UMythicCombatComponent &ASC) {
         const float Capacity = ASC.GetSet<UMythicAttributeSet_Survival>()->GetMaxNourishment();
         const float Portion = FMythicMetabolism::PredationMeal(Capacity);
         if (!(Portion > 0.f && Capacity > 0.f)) return false;
@@ -89,8 +89,8 @@ bool FMythicExecutionStudy::RunTest(const FString &) {
     if (!Clock) return false;
     Clock->SetPaused(true);
     auto *ASC = Fixture.Combatant();
-    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Utility>(ASC->GetOwnerActor()));
-    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Survival>(ASC->GetOwnerActor()));
+    ASC->AddSet(*NewObject<UMythicAttributeSet_Utility>(ASC->GetOwner()));
+    ASC->AddSet(*NewObject<UMythicAttributeSet_Survival>(ASC->GetOwner()));
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(),
         ASC->GetNumericAttribute(UMythicAttributeSet_Life::GetMaxHealthAttribute()));
 

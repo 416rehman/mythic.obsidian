@@ -10,7 +10,7 @@ bool FAbilityNoTimedCooldownTest::RunTest(const FString&) {
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
     auto* Player=Game->GetWorld()->SpawnActor<AMythicPlayerState>(); InitializeAbilityTestPlayer(Player);
     if (!TestNotNull(TEXT("real local avatar initializes"),InitializeAbilityTestAvatar(Player))) return false;
-    auto* Skills=Player->GetSkillComponent(); auto* ASC=Player->GetMythicAbilitySystemComponent();
+    auto* Skills=Player->GetSkillComponent(); auto* ASC=Player->GetCombatComponent();
     auto *Vitals = FillAbilityTestStamina(*ASC, 100.f);
     if (!Vitals) return false;
     auto* Definition=MakeAbilityWindowTestDefinition(Game,FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.CinderLash")));
@@ -60,7 +60,7 @@ bool FMythicSkillPressTest::RunTest(const FString &) {
     InitializeAbilityTestPlayer(Player);
     if (!InitializeAbilityTestAvatar(Player)) return false;
     auto *Skills = Player->GetSkillComponent();
-    auto *Vitals = FillAbilityTestStamina(*Player->GetMythicAbilitySystemComponent(), 100.f);
+    auto *Vitals = FillAbilityTestStamina(*Player->GetCombatComponent(), 100.f);
     if (!Vitals) return false;
     auto *Definition = MakeAbilityWindowTestDefinition(Game, {});
     Definition->ReusePolicy = EMythicAbilityReusePolicy::NoTimedCooldown;

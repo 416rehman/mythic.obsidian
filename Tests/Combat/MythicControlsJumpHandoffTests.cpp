@@ -9,6 +9,7 @@
 #include "Input/MythicTraversalComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "UI/Controls/MythicGameplayWheel.h"
+#include "GAS/MythicTagComponent.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Misc/ScopeExit.h"
@@ -46,7 +47,7 @@ bool FMythicControlsJumpHandoff::RunTest(const FString&) {
     FMythicControlsJumpHandoffTestAccess::Initialize(Controls,PC);
     InitializeAbilityTestPlayer(State);
     PC->PlayerState=State; State->SetOwner(PC); PC->SetPlayer(NewObject<ULocalPlayer>(GEngine));
-    auto* ASC=State->GetMythicAbilitySystemComponent();
+    auto* ASC=State->GetCombatComponent();
     const FKey Keys[]={EKeys::SpaceBar,EKeys::Gamepad_FaceButton_Bottom};
     const auto SpawnCharacter=[&]() -> ACharacter* {
         FActorSpawnParameters Params; Params.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -59,7 +60,7 @@ bool FMythicControlsJumpHandoff::RunTest(const FString&) {
         return Character;
     };
     const auto Possess=[&](ACharacter* Character) {
-        PC->Possess(Character); ASC->InitAbilityActorInfo(State,Character);
+        PC->Possess(Character); ASC->SetAvatar(Character);
     };
     const auto Open=[&](bool bWheel,TFunction<void()> DuringClose) {
         if (bWheel) {
@@ -145,10 +146,10 @@ bool FMythicControlsJumpHandoff::RunTest(const FString&) {
     }
     {
         auto* Character=SpawnCharacter(); if (!Character) return false;
-        Possess(Character); Open(true,[&]() { ASC->AddLooseGameplayTag(GAS_STATE_DEAD); });
+        Possess(Character); Open(true,[&]() { UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_STATE_DEAD)); });
         Controls->HandleKey(EKeys::SpaceBar,IE_Pressed);
         TestFalse(TEXT("death during close rejects traversal"),Character->bPressedJump);
-        ASC->RemoveLooseGameplayTag(GAS_STATE_DEAD);
+        UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(GAS_STATE_DEAD));
         Controls->HandleKey(EKeys::SpaceBar,IE_Pressed);
         TestFalse(TEXT("held dead-state key cannot become a fresh press"),Character->bPressedJump);
         Controls->HandleKey(EKeys::SpaceBar,IE_Released);
@@ -183,7 +184,7 @@ bool FMythicControlsJumpHandoff::RunTest(const FString&) {
         State = World->SpawnActor<AMythicPlayerState>();
         if (!State) return nullptr;
         InitializeAbilityTestPlayer(State);
-        ASC = State->GetMythicAbilitySystemComponent();
+        ASC = State->GetCombatComponent();
         PC->PlayerState = State;
         State->SetOwner(PC);
         // The other input fixtures are still standing at the origin.
@@ -213,11 +214,11 @@ bool FMythicControlsJumpHandoff::RunTest(const FString&) {
         if (!TestNotNull(TEXT("The next player owns traversal"), Traversal)) return false;
         Open(true, []() {});
         ASC->SetAbilityInputSuppressed(true);
-        ASC->AddLooseGameplayTag(GAS_INPUT_BLOCKED);
+        UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_INPUT_BLOCKED));
         Controls->HandleKey(EKeys::Gamepad_FaceButton_Right, IE_Pressed);
         TestFalse(TEXT("Closing the overlay respects a blocked input tag"), Traversal->IsDashing());
         Controls->HandleKey(EKeys::Gamepad_FaceButton_Right, IE_Released);
-        ASC->RemoveLooseGameplayTag(GAS_INPUT_BLOCKED);
+        UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(GAS_INPUT_BLOCKED));
         Controls->HandleKey(EKeys::Gamepad_FaceButton_Right, IE_Pressed);
         TestTrue(TEXT("A fresh press works after the block clears"), Traversal->IsDashing());
         Controls->CancelHeldInput();

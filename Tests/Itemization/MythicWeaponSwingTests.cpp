@@ -532,86 +532,17 @@ bool FMythicDamageContainerExactDestructibleRoutingTest::RunTest(
               ExactIdentity.InstanceIndex, 23);
     TestTrue(TEXT("component-backed destructibles are per-instance"),
              ExactIdentity.bPerInstance);
-    FMythicDamageContainerSpec ExactSpec;
-    ExactSpec.AddTargets(TArray<FHitResult>{ExactHit}, TArray<AActor *>());
-    TestEqual(TEXT("an exact component hit enters destructible dispatch"),
-              ExactSpec.DestructibleTargetsHandle.Num(), 1);
-    TestEqual(TEXT("an exact component hit never enters living dispatch"),
-              ExactSpec.TargetsHandle.Num(), 0);
-    const FGameplayAbilityTargetData *ExactTargetData =
-        ExactSpec.DestructibleTargetsHandle.Num() > 0
-            ? ExactSpec.DestructibleTargetsHandle.Get(0)
-            : nullptr;
-    const FHitResult *RoutedExactHit =
-        ExactTargetData ? ExactTargetData->GetHitResult() : nullptr;
-    if (TestNotNull(TEXT("destructible dispatch retains single-hit target data"),
-                    RoutedExactHit)) {
-        TestEqual(TEXT("destructible dispatch retains the exact component"),
-                  RoutedExactHit->GetComponent(),
-                  static_cast<UPrimitiveComponent *>(ExactDestructible));
-        TestEqual(TEXT("destructible dispatch retains the exact instance"),
-                  RoutedExactHit->Item, 23);
-        TestEqual(TEXT("destructible dispatch retains canonical geometry"),
-                  RoutedExactHit->ImpactPoint, FVector(11.0, 12.0, 13.0));
-    }
-
     FHitResult ProxyHit(
         ResourceOwner, UnrelatedProxy, FVector(21.0, 22.0, 23.0),
         FVector::ForwardVector);
     ProxyHit.Item = 23;
-    FMythicDamageContainerSpec ProxySpec;
-    ProxySpec.AddTargets(TArray<FHitResult>{ProxyHit}, TArray<AActor *>());
-    TestEqual(TEXT("a sibling destructible cannot hijack proxy dispatch"),
-              ProxySpec.DestructibleTargetsHandle.Num(), 0);
-    TestEqual(TEXT("an unrelated proxy remains ordinary hit target data"),
-              ProxySpec.TargetsHandle.Num(), 1);
-    const FGameplayAbilityTargetData *ProxyTargetData =
-        ProxySpec.TargetsHandle.Num() > 0
-            ? ProxySpec.TargetsHandle.Get(0)
-            : nullptr;
-    const FHitResult *RoutedProxyHit =
-        ProxyTargetData ? ProxyTargetData->GetHitResult() : nullptr;
-    if (TestNotNull(TEXT("ordinary dispatch also retains exact hit data"),
-                    RoutedProxyHit)) {
-        TestEqual(TEXT("ordinary dispatch retains the proxy component"),
-                  RoutedProxyHit->GetComponent(),
-                  static_cast<UPrimitiveComponent *>(UnrelatedProxy));
-        TestEqual(TEXT("ordinary dispatch retains the proxy Item payload"),
-                  RoutedProxyHit->Item, 23);
-    }
+    TestNull(TEXT("a sibling destructible cannot stand in for the part that was hit"),
+             FMythicDestructibleTargetIdentity::Resolve(ProxyHit).TargetObject);
 
-    AMythicWeaponAttackActorDestructibleTestFixture *ActorDestructible =
-        NewObject<AMythicWeaponAttackActorDestructibleTestFixture>(
-            GetTransientPackage());
-    FHitResult ActorHit(
-        ActorDestructible, nullptr, FVector(31.0, 32.0, 33.0),
-        FVector::ForwardVector);
-    ActorHit.Item = 41;
-    FMythicDamageContainerSpec ActorSpec;
-    ActorSpec.AddTargets(TArray<FHitResult>{ActorHit}, TArray<AActor *>());
-    TestEqual(TEXT("an actor implementation enters destructible dispatch"),
-              ActorSpec.DestructibleTargetsHandle.Num(), 1);
-    const FGameplayAbilityTargetData *ActorTargetData =
-        ActorSpec.DestructibleTargetsHandle.Num() > 0
-            ? ActorSpec.DestructibleTargetsHandle.Get(0)
-            : nullptr;
-    const FHitResult *RoutedActorHit =
-        ActorTargetData ? ActorTargetData->GetHitResult() : nullptr;
-    if (TestNotNull(TEXT("actor destructible retains its canonical hit"),
-                    RoutedActorHit)) {
-        TestEqual(TEXT("actor destructible hit payload is not rewritten"),
-                  RoutedActorHit->Item, 41);
-        TestEqual(TEXT("actor destructible geometry is not rewritten"),
-                  RoutedActorHit->ImpactPoint, FVector(31.0, 32.0, 33.0));
-    }
-
-    FMythicDamageContainerSpec ActorOnlySpec;
-    ActorOnlySpec.AddTargets(TArray<FHitResult>(),
-                             TArray<AActor *>{ResourceOwner});
-    TestEqual(TEXT("actor-only data cannot infer a component destructible"),
-              ActorOnlySpec.DestructibleTargetsHandle.Num(), 0);
-    TestEqual(TEXT("actor-only data retains its exact actor semantics"),
-              ActorOnlySpec.TargetsHandle.Num(), 1);
+    FHitResult OwnerHit(ResourceOwner, nullptr, FVector(31.0, 32.0, 33.0), FVector::ForwardVector);
+    OwnerHit.Item = 23;
+    TestNull(TEXT("a hit on the actor alone does not guess which part was meant"),
+             FMythicDestructibleTargetIdentity::Resolve(OwnerHit).TargetObject);
     return true;
 }
 

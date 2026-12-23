@@ -25,7 +25,7 @@
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPlayerStatRecordTest, "Mythic.GAS.PlayerStats.RecordOwnsBase",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-/** The shipped player effects run twice, through the engine and through the record. Both must give the same character. */
+/** The record works out a player from their shipped effects, level, rewards and gear, and shows them the same numbers. */
 bool FMythicPlayerStatRecordTest::RunTest(const FString &) {
     using namespace MythicStatTest;
     FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get().SearchAllAssets(true);
@@ -40,52 +40,49 @@ bool FMythicPlayerStatRecordTest::RunTest(const FString &) {
     Game->InitializeStandalone();
     ON_SCOPE_EXIT { Game->Shutdown(); };
     auto &World = *Game->GetWorld();
-    auto &Engine = *MakeAbilitySystemLike(World, *StateClass);
     auto &Player = *MakeAbilitySystemLike(World, *StateClass);
-    if (!TestFalse(TEXT("the player has default effects"), Effects.IsEmpty())
-        || !ApplyDefaultEffects(*this, TEXT("The engine's player"), Engine, Effects)) return false;
+    if (!TestFalse(TEXT("the player has default effects"), Effects.IsEmpty())) return false;
     Player.SetStartingStats(Effects);
-    TestTrue(TEXT("the engine holds no effect for it"), Player.GetActiveEffects(FGameplayEffectQuery()).IsEmpty());
-    const auto *Record = Player.GetStatRecord();
+    const auto Record = Player.GetStats();
     auto *Shown = UMythicStatComponent::Find(&Player);
-    if (!TestNotNull(TEXT("the player has a record"), Record) || !TestNotNull(TEXT("the player's stats can be read"), Shown)) return false;
 
     TArray<FGameplayAttribute> Attributes;
     Player.GetAllAttributes(Attributes);
-    const auto Compare = [&](const FString &When) {
+    const auto Strength = UMythicAttributeSet_Defense::GetStrengthAttribute();
+    const auto Health = UMythicAttributeSet_Life::GetMaxHealthAttribute();
+    const auto CheckShown = [&](const FString &When) {
         for (const auto &Attribute : Attributes) {
-            const float Expected = Engine.GetNumericAttribute(Attribute);
-            const float Actual = Player.GetNumericAttribute(Attribute);
-            float Rule = 0.f;
-            if (!FMath::IsNearlyEqual(Actual, Expected, UE_KINDA_SMALL_NUMBER * FMath::Max(1.f, FMath::Abs(Expected)))) {
-                AddError(FString::Printf(TEXT("%s: %s is %g, the engine gives %g"), *When, *Attribute.GetName(), Actual, Expected));
-            }
+            const float Live = Player.GetNumericAttribute(Attribute);
             const auto *Seen = Shown->Find(Attribute);
             const auto *Base = Record->FindBase(Attribute);
             if (Attribute.GetUProperty()->HasAnyPropertyFlags(CPF_Transient)) {
                 TestNull(When + TEXT(": the player is not sent ") + Attribute.GetName(), Seen);
-            } else if (!Seen || *Seen != FMythicStatValue{Actual, Base->BeforeGear, Base->WithGear}) {
+            } else if (!Seen || *Seen != FMythicStatValue{Live, Base->BeforeGear, Base->WithGear}) {
                 AddError(FString::Printf(TEXT("%s: the player is shown an outdated %s"), *When, *Attribute.GetName()));
             }
-            if (Attribute == UMythicAttributeSet_Life::GetMaxHealthAttribute()) {
-                TestTrue(When + TEXT(": a hit reads the number the player sees"), Record->Read(Attribute, {}, {}, Rule) && Rule == Actual);
-            }
         }
+        float Rule = 0.f;
+        TestTrue(When + TEXT(": a hit reads the number the player sees"),
+            Record->Read(Health, {}, {}, Rule) && Rule == Player.GetNumericAttribute(Health));
     };
+    Player.SetNumericAttributeBase(UMythicAttributeSet_Proficiencies::GetCombatProficiencyMaxAttribute(),
+        UProficiencyDefinition::CalcCumulativeXPForLevel(Combat->MaxLevel, Combat));
+    float StrengthBefore = 0.f, HealthBefore = 0.f;
     for (const int32 Level : {1, 2, Combat->MaxLevel / 2, Combat->MaxLevel}) {
-        const float Needed = UProficiencyDefinition::CalcCumulativeXPForLevel(Level, Combat);
-        for (auto *System : {&Engine, &Player}) {
-            System->SetNumericAttributeBase(Xp, 0.f);
-            System->SetNumericAttributeBase(Xp, Needed);
-        }
-        Compare(FString::Printf(TEXT("Level %d"), Level));
+        Player.SetNumericAttributeBase(Xp, 0.f);
+        Player.SetNumericAttributeBase(Xp, UProficiencyDefinition::CalcCumulativeXPForLevel(Level, Combat));
+        const FString When = FString::Printf(TEXT("Level %d"), Level);
+        CheckShown(When);
+        TestTrue(When + TEXT(": Strength grows"), Player.GetNumericAttribute(Strength) > StrengthBefore);
+        TestTrue(When + TEXT(": Max Health follows Strength"), Player.GetNumericAttribute(Health) > HealthBefore);
+        StrengthBefore = Player.GetNumericAttribute(Strength);
+        HealthBefore = Player.GetNumericAttribute(Health);
     }
+    TMap<FGameplayAttribute, float> WithoutGear;
+    for (const auto &Attribute : Attributes) WithoutGear.Add(Attribute, Player.GetNumericAttribute(Attribute));
 
-    const auto Strength = UMythicAttributeSet_Defense::GetStrengthAttribute();
-    const auto Health = UMythicAttributeSet_Life::GetMaxHealthAttribute();
     const auto *Base = Record->FindBase(Strength);
     const float Start = Base->Start;
-    const float Before[] = {Player.GetNumericAttribute(Strength), Player.GetNumericAttribute(Health)};
     const auto *List = FindFProperty<FArrayProperty>(UMythicStatComponent::StaticClass(), TEXT("Stats"));
     const auto Old = *List->ContainerPtrToValuePtr<TArray<FMythicStatValue>>(Shown);
     const FMythicPermanentStat Reward{FGuid(1, 0, 0, 0), Strength, EGameplayModOp::AddFinal, Start, EMythicPermanentStatLayer::Progression};
@@ -94,8 +91,8 @@ bool FMythicPlayerStatRecordTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("a reward and a worn roll join the record"), Player.SetPermanentStats({Roll, Reward}, Error))) return false;
     TestTrue(TEXT("the reward comes before the gear"), Base->Start == Start && Base->BeforeGear == Start * 2.f && Base->WithGear == Start * 3.f);
     TestEqual(TEXT("the attribute shows the base from the record"), Player.GetNumericAttributeBase(Strength), Base->WithGear);
-    TestEqual(TEXT("level growth stays on top"), Player.GetNumericAttribute(Strength), Before[0] + Start * 2.f, UE_KINDA_SMALL_NUMBER);
-    TestTrue(TEXT("Max Health follows the added Strength"), Player.GetNumericAttribute(Health) > Before[1]);
+    TestEqual(TEXT("level growth stays on top"), Player.GetNumericAttribute(Strength), StrengthBefore + Start * 2.f, UE_KINDA_SMALL_NUMBER);
+    TestTrue(TEXT("Max Health follows the added Strength"), Player.GetNumericAttribute(Health) > HealthBefore);
     TestTrue(TEXT("the player sees what the reward and the gear each add"),
         *Shown->Find(Strength) == FMythicStatValue{Player.GetNumericAttribute(Strength), Start * 2.f, Start * 3.f});
 
@@ -134,7 +131,10 @@ bool FMythicPlayerStatRecordTest::RunTest(const FString &) {
     TestTrue(TEXT("the error names the stat"), Error.Contains(Strength.GetName()));
     TestEqual(TEXT("a refused change keeps the old gear"), Base->WithGear, Start * 3.f);
     TestTrue(TEXT("the gear comes off"), Player.SetPermanentStats({}, Error));
-    Compare(TEXT("Without gear"));
+    CheckShown(TEXT("Without gear"));
+    for (const auto &[Attribute, Value] : WithoutGear) {
+        TestEqual(TEXT("taking the gear off restores ") + Attribute.GetName(), Player.GetNumericAttribute(Attribute), Value);
+    }
     return true;
 }
 

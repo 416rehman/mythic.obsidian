@@ -1,6 +1,6 @@
 #include "MythicConversionStation.h"
 
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "ConversionStationComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
@@ -45,7 +45,7 @@ TConstArrayView<UMythicInventoryComponent *> AMythicConversionStation::GetInvent
     return {&StationInventory, StationInventory ? 1 : 0};
 }
 
-UAbilitySystemComponent *AMythicConversionStation::GetSchematicsASC() const {
+UMythicCombatComponent *AMythicConversionStation::GetSchematicsASC() const {
     return nullptr;
 }
 

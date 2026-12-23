@@ -6,7 +6,7 @@
 #include "World/GameDirector/MythicDirectorPacing.h"
 #include "MythicPacingDirectorSubsystem.generated.h"
 
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 class UMythicLifeComponent;
 class UMythicClockSubsystem;
 struct FGameplayEventData;
@@ -37,7 +37,7 @@ private:
     struct FMember {
         TWeakObjectPtr<APawn> Pawn;
         TWeakObjectPtr<UMythicLifeComponent> Life;
-        TWeakObjectPtr<UAbilitySystemComponent> ASC;
+        TWeakObjectPtr<UMythicCombatComponent> ASC;
         FDelegateHandle Downed;
         FDelegateHandle Kill;
         float PreviousHealth = 0.f;

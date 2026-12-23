@@ -13,8 +13,10 @@
 #include "GameplayAbilitySpec.h"
 
 #include "GAS/Abilities/MythicGA_Skill.h"
+#include "Tests/Combat/MythicAbilityWindowTestFixture.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
 
 namespace {
 FMythicSkillShape MakeShape(const EMythicSkillShape Kind, const float Radius, const float AngleDegrees = 90.0f, const int32 MaxTargets = 0) {
@@ -270,7 +272,7 @@ bool FMythicSkillBonusScalingTest::RunTest(const FString &Parameters) {
              UMythicGA_Skill::ScaleDuration(6.0f, -10.0f) < 6.0f);
     // The 0 sentinel means "whatever the effect authors". Scaling it as if it were a real 6s stance is what turned
     // a 15s guard into a 2s one the moment the player equipped +2s.
-    TestEqual(TEXT("the authored-0 sentinel survives duration gear untouched"),
+    TestEqual(TEXT("duration gear leaves an authored zero alone"),
               UMythicGA_Skill::ScaleDuration(0.0f, 2.0f), 0.0f);
 
     TestEqual(TEXT("a dash lands MovementDistance ahead"),
@@ -292,35 +294,15 @@ bool FMythicSkillResolvedShapeTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    UGameInstance *GameInstance = NewObject<UGameInstance>(GEngine);
-    GameInstance->InitializeStandalone();
-    UWorld *World = GameInstance->GetWorld();
-    if (!TestNotNull(TEXT("standalone world exists"), World)) {
-        return false;
-    }
-    ON_SCOPE_EXIT {
-        GameInstance->Shutdown();
-    };
-
-    AActor *Caster = World->SpawnActor<AActor>();
-    UMythicAbilitySystemComponent *ASC = NewObject<UMythicAbilitySystemComponent>(Caster);
-    ASC->RegisterComponent();
-    ASC->InitAbilityActorInfo(Caster, Caster);
-    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Caster));
-
-    FGameplayAbilitySpec Spec(UMythicGA_Skill::StaticClass(), 1, INDEX_NONE, Caster);
-    const FGameplayAbilitySpecHandle Handle = ASC->GiveAbility(Spec);
-    if (!TestTrue(TEXT("the skill was granted"), Handle.IsValid())) {
-        return false;
-    }
-    const FGameplayAbilitySpec *Granted = ASC->FindAbilitySpecFromHandle(Handle);
-    if (!TestNotNull(TEXT("the granted spec is found"), Granted)) {
-        return false;
-    }
-    UMythicGA_Skill *Skill = Cast<UMythicGA_Skill>(Granted->GetPrimaryInstance());
-    if (!TestNotNull(TEXT("the skill is instanced per actor, so it has an owner to read stats off"), Skill)) {
-        return false;
-    }
+    auto *Game = NewObject<UGameInstance>(GEngine);
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
+    auto *Player = Game->GetWorld()->SpawnActor<AMythicPlayerState>();
+    InitializeAbilityTestPlayer(Player);
+    if (!TestNotNull(TEXT("the caster has a body"), InitializeAbilityTestAvatar(Player))) return false;
+    auto *ASC = Player->GetCombatComponent();
+    auto *Skill = EquipAbilityTestWindow<UMythicGA_Skill>(*Player, *MakeAbilityWindowTestDefinition(Player, {}));
+    if (!TestNotNull(TEXT("the skill is equipped"), Skill)) return false;
 
     const FGameplayAttribute RadiusBonus = UMythicAttributeSet_Offense::GetSkillRadiusBonusAttribute();
     const FGameplayAttribute CountBonus = UMythicAttributeSet_Offense::GetSkillTargetCountBonusAttribute();
@@ -333,13 +315,13 @@ bool FMythicSkillResolvedShapeTest::RunTest(const FString &Parameters) {
     // move every skill in the game before a single item existed.
     TestEqual(TEXT("no gear queries the authored radius"), Skill->ResolveShape().Radius, 400.0f);
     TestEqual(TEXT("no gear queries the authored cap"), Skill->ResolveShape().MaxTargets, 2);
-    TestEqual(TEXT("no gear keeps the authored duration"), Skill->ResolveSelfEffectDuration(), 6.0f);
+    TestEqual(TEXT("no gear keeps the authored duration"), Skill->ResolveSelfEffectDuration(Skill->SelfEffectDuration), 6.0f);
 
     ASC->SetNumericAttributeBase(RadiusBonus, 50.0f);
     TestEqual(TEXT("radius gear widens the query"), Skill->ResolveShape().Radius, 450.0f);
     // Each bonus moves one quantifier. Crossed wiring would show up nowhere else.
     TestEqual(TEXT("and leaves the cap alone"), Skill->ResolveShape().MaxTargets, 2);
-    TestEqual(TEXT("and the duration alone"), Skill->ResolveSelfEffectDuration(), 6.0f);
+    TestEqual(TEXT("and the duration alone"), Skill->ResolveSelfEffectDuration(Skill->SelfEffectDuration), 6.0f);
 
     ASC->SetNumericAttributeBase(RadiusBonus, -1000.0f);
     TestEqual(TEXT("cursed radius gear shrinks the skill rather than inverting it"), Skill->ResolveShape().Radius, 0.0f);
@@ -361,9 +343,9 @@ bool FMythicSkillResolvedShapeTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("and hits exactly one with no gear on"), Skill->ResolveShape().MaxTargets, 1);
 
     ASC->SetNumericAttributeBase(DurationBonus, 2.0f);
-    TestEqual(TEXT("duration gear lengthens the stance"), Skill->ResolveSelfEffectDuration(), 8.0f);
+    TestEqual(TEXT("duration gear lengthens the stance"), Skill->ResolveSelfEffectDuration(Skill->SelfEffectDuration), 8.0f);
     ASC->SetNumericAttributeBase(DurationBonus, -10.0f);
-    const float Cursed = Skill->ResolveSelfEffectDuration();
+    const float Cursed = Skill->ResolveSelfEffectDuration(Skill->SelfEffectDuration);
     TestTrue(TEXT("cursed duration gear cannot invert the stance"), Cursed > 0.0f);
     TestTrue(TEXT("but it does genuinely shorten it"), Cursed < 6.0f);
 

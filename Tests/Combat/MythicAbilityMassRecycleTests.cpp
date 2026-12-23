@@ -39,7 +39,7 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString &) {
         auto *Avatar = InitializeAbilityTestAvatar(Player);
         if (!TestNotNull(TEXT("the player has a body"), Avatar)) return false;
         Player->GetFactionStanding()->SetStanding(Faction, Player->GetFactionStanding()->GetHostileThreshold());
-        if (!FillAbilityTestStamina(*Player->GetMythicAbilitySystemComponent(), 100.f)) return false;
+        if (!FillAbilityTestStamina(*Player->GetCombatComponent(), 100.f)) return false;
         auto *Skills = Player->GetSkillComponent();
         UMythicSkillDefinition *Definitions[] = {
             MakeAbilityWindowTestDefinition(Fixture.Game.Get(), FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.CinderLash"))),

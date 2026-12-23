@@ -6,7 +6,10 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatComponent.h"
+#include "GAS/MythicEventComponent.h"
+#include "GAS/MythicStatComponent.h"
+#include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Progression/MythicStatLedgerComponent.h"
@@ -37,10 +40,13 @@ class AMythicDamageTestPlayer final : public AMythicCharacter_Player {
 
 public:
     AMythicDamageTestPlayer() {
-        AbilitySystem = CreateDefaultSubobject<UMythicAbilitySystemComponent>(TEXT("AbilitySystem"));
+        AbilitySystem = CreateDefaultSubobject<UMythicCombatComponent>(TEXT("AbilitySystem"));
         LifeAttributes = CreateDefaultSubobject<UMythicAttributeSet_Life>(TEXT("LifeAttributes"));
         DefenseAttributes = CreateDefaultSubobject<UMythicAttributeSet_Defense>(TEXT("DefenseAttributes"));
         UtilityAttributes = CreateDefaultSubobject<UMythicAttributeSet_Utility>(TEXT("UtilityAttributes"));
+        CreateDefaultSubobject<UMythicTagComponent>(TEXT("Tags"));
+        CreateDefaultSubobject<UMythicEventComponent>(TEXT("Events"));
+        CreateDefaultSubobject<UMythicStatComponent>(TEXT("Stats"));
         Ledger = CreateDefaultSubobject<UMythicStatLedgerComponent>(TEXT("Ledger"));
     }
 
@@ -53,11 +59,11 @@ public:
         Pawn->CachedLife = Pawn->FindComponentByClass<UMythicLifeComponent>();
         auto *ASC = Pawn->AbilitySystem.Get();
         if (!ASC->HasBeenInitialized()) ASC->InitializeComponent();
-        ASC->InitAbilityActorInfo(Pawn, Pawn);
+        ASC->SetAvatar(Pawn);
         ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), MaxHealth);
         UMythicAttributeSet_Life::SeedHealth(*ASC, MaxHealth);
         Pawn->LifeAttributes->RefreshOutOfHealthLatch();
-        Pawn->NotifyAbilitySystemActorInfo(ASC);
+        Pawn->NotifyAvatarSet(ASC);
         return Pawn;
     }
 
@@ -65,7 +71,7 @@ public:
     float LastHookDamage = 0.0f;
 
     UPROPERTY()
-    TObjectPtr<UMythicAbilitySystemComponent> AbilitySystem;
+    TObjectPtr<UMythicCombatComponent> AbilitySystem;
 
     UPROPERTY()
     TObjectPtr<UMythicAttributeSet_Life> LifeAttributes;

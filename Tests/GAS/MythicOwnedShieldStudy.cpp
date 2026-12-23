@@ -4,6 +4,7 @@
 
 #include "Misc/CommandLine.h"
 #include "GAS/Abilities/MythicSkillActions.h"
+#include "GAS/Executions/MythicDamageApplication.h"
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"
 #include "Misc/Parse.h"
 #include "Settings/MythicCombatSettings.h"
@@ -32,7 +33,7 @@ struct FHit {
 };
 
 struct FSubjectRow {
-    UMythicAbilitySystemComponent *ASC = nullptr;
+    UMythicCombatComponent *ASC = nullptr;
     FDelegateHandle Listener;
     FGuid Native[Grants];
     FEffectHandle Groups[Grants];
@@ -166,7 +167,7 @@ struct FComparison {
         Hit->DamageOrigin = GAS_HIT_SKILL;
         FGameplayEffectSpec Spec(Fixed.Get(), Context, 1.f);
         Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Row.Gas.Amount);
-        if (!Attacker->ApplyGameplayEffectSpecToTarget(Spec, Row.ASC).WasSuccessfullyApplied() || !Hit->ResolvedDamage.bAccepted) return false;
+        if (!UMythicDamageApplication::ExecuteTargetDamage(Spec, Row.ASC, GAS_SETBYCALLER_GENERIC) || !Hit->ResolvedDamage.bAccepted) return false;
         Row.Gas.Health = Row.ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
         Row.Gas.Shield = Row.ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield();
         return Row.bOrdered && Hit->ResolvedDamage.HealthLost == Health - Row.Gas.Health
@@ -218,12 +219,7 @@ struct FComparison {
         const float Before = Reserve + Row.Strength[Short] + Row.Strength[Long];
         const float After = Row.ShieldLeft / (I % 4 < 2 ? 8.f : 2.f);
         auto *ASC = Row.ASC;
-        auto Spec = ASC->MakeOutgoingSpec(UMythicRuneTestGuardMaxShieldEffect::StaticClass(), 1.f, ASC->MakeEffectContext());
-        if (!Spec.IsValid()) return false;
-        Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, After - Before);
-        Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_DURATION, Duration);
-        Spec.Data->SetDuration(UGameplayEffect::INFINITE_DURATION, true);
-        const auto Native = ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
+        auto Native = FMythicTestBody::ChangeStat(*ASC, FDefense::GetMaxShieldAttribute(), After - Before);
         const FEffectRequest Request{Restrict, Row.Target, Row.Target, Grants + 1, 1, After - Before};
         auto &Effects = Impact.Effects;
         FEffectHandle Limit;
@@ -250,8 +246,9 @@ struct FComparison {
             return ASC->GetNumericAttribute(FDefense::GetMaxShieldAttribute()) == Expected && Rows.Values[Capacity].Current == Expected
                 && ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield() == After && Rows.Values[FBalance::Shield].Current == After;
         };
-        return Receipts == Paid.Num() && Matches(After) && ASC->RemoveActiveGameplayEffect(Native)
-            && Effects.Remove(Limit) && ConsumeEvent(Effects.GetTime(), EEffectChange::Removed, Row.Target, Rows, Limit)
+        if (Receipts != Paid.Num() || !Matches(After)) return false;
+        FMythicVitalSchedule::Drop(ASC->GetWorld(), Native);
+        return Effects.Remove(Limit) && ConsumeEvent(Effects.GetTime(), EEffectChange::Removed, Row.Target, Rows, Limit)
             && Matches(Before) && Row.bOrdered && Row.Gas == Row.Mass;
     }
 

@@ -99,6 +99,10 @@ void ResolveObjects(const TArray<FSoftObjectPath> &Paths, TArray<UObject *> &Out
         if (UObject *Object = Path.ResolveObject()) Out.AddUnique(Object);
     }
 }
+
+void LogRejectedRules(const TArray<FText> &Errors) {
+    for (const FText &Error : Errors) UE_LOG(Myth, Error, TEXT("Itemization rules rejected: %s"), *Error.ToString());
+}
 }
 
 void UMythicItemizationDataRegistrySubsystem::Initialize(FSubsystemCollectionBase &Collection) {
@@ -252,8 +256,12 @@ void UMythicItemizationDataRegistrySubsystem::RequestSoftObjects(
                         Gate->Complete(false);
                         return;
                     }
-                    const bool bLoaded = !ObjectPaths.ContainsByPredicate(
-                        [](const FSoftObjectPath &Path) { return Path.ResolveObject() == nullptr; });
+                    bool bLoaded = true;
+                    for (const FSoftObjectPath &Path : ObjectPaths) {
+                        if (Path.ResolveObject()) continue;
+                        UE_LOG(Myth, Error, TEXT("Itemization: could not load %s"), *Path.ToString());
+                        bLoaded = false;
+                    }
                     Gate->Complete(bLoaded);
                 }));
     if (Handle.IsValid()) Transaction->Handles.AddUnique(Handle);
@@ -357,6 +365,7 @@ void UMythicItemizationDataRegistrySubsystem::BeginCoreSemanticDiscovery() {
     TArray<FSoftObjectPath> Paths;
     TArray<FText> Errors;
     if (!GatherAssetRegistryCandidates(Paths, Errors, true)) {
+        LogRejectedRules(Errors);
         CompleteCoreSemanticRequest(false);
         return;
     }
@@ -379,6 +388,7 @@ void UMythicItemizationDataRegistrySubsystem::BeginCoreSemanticDiscovery() {
                 WeakThis->SetReadiness(EMythicItemizationReadiness::CoreSemanticReady);
             }
             else {
+                LogRejectedRules(BuildErrors);
                 WeakThis->RestorePublishedState(MoveTemp(Previous));
             }
             WeakThis->CompleteCoreSemanticRequest(bSuccess);
@@ -505,6 +515,7 @@ void UMythicItemizationDataRegistrySubsystem::BeginActiveRulesetRequest() {
                                 WeakThis->SetReadiness(EMythicItemizationReadiness::ActiveRulesetReady);
                             }
                             else {
+                                LogRejectedRules(Errors);
                                 WeakThis->RestorePublishedState(MoveTemp(Previous));
                             }
                             WeakThis->CompleteActiveRulesetRequest(bSuccess);
@@ -587,6 +598,7 @@ void UMythicItemizationDataRegistrySubsystem::BeginProfileClosureRequest(
                         && WeakThis->CompileProfile(ProfileId, Errors);
                     if (bSuccess) WeakThis->CommitLoadTransaction(Transaction);
                     else {
+                        LogRejectedRules(Errors);
                         WeakThis->RestorePublishedState(MoveTemp(Previous));
                     }
                     WeakThis->CompleteProfileClosureRequest(ProfileId, bSuccess);
@@ -618,7 +630,9 @@ void UMythicItemizationDataRegistrySubsystem::RequestGrantClosureAsync(
             return;
         }
         TArray<FText> Errors;
-        Completion.ExecuteIfBound(WeakThis->CompileGrantClosures(Copy, Errors));
+        const bool bCompiled = WeakThis->CompileGrantClosures(Copy, Errors);
+        LogRejectedRules(Errors);
+        Completion.ExecuteIfBound(bCompiled);
     };
     if (IsCoreSemanticReady()) Compile();
     else RequestCoreSemanticDataAsync(FOnMythicItemizationDataReady::CreateLambda(

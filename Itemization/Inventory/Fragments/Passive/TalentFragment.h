@@ -8,7 +8,7 @@
 #include "TalentFragment.generated.h"
 
 class UMythicLootSettings;
-class UAbilitySystemComponent;
+class UMythicCombatComponent;
 struct FGameplayEventData;
 struct FMythicTriggerState;
 
@@ -151,7 +151,7 @@ public:
     }
 
     void RefreshWornTalents();
-    int32 CountListeners(const UAbilitySystemComponent &Owner) const;
+    int32 CountListeners(const UMythicCombatComponent &Owner) const;
     bool CanArchiveTalents() const;
 
     // Helper function to get the talent for a specific TalentDefinition
@@ -171,7 +171,7 @@ private:
     friend struct FMythicItemRoll;
     bool RollTalents(EItemRarity Rarity, const FGameplayTagContainer &TypeProbe, FRandomStream &Rng, TArray<FTalentSpec> &Out) const;
     void ReconcileTalents(bool bWorn);
-    void Listen(UAbilitySystemComponent &Owner, FGuid ItemId);
+    void Listen(UMythicCombatComponent &Owner, FGuid ItemId);
     void StopListening();
     void OnTalentEvent(const FGameplayEventData *Payload, FGameplayTag Event, uint64 Version);
 
@@ -182,7 +182,7 @@ private:
     };
     TArray<FListener> Listeners;
     TMap<FGameplayTag, FDelegateHandle> Events;
-    TWeakObjectPtr<UAbilitySystemComponent> ListeningTo;
+    TWeakObjectPtr<UMythicCombatComponent> ListeningTo;
     uint64 ListenerVersion = 0;
     bool bLoadingDefinitions = false;
 };

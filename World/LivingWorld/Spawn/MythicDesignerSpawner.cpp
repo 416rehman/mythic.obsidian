@@ -1,7 +1,6 @@
 #include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
 
-#include "AbilitySystemComponent.h"
-#include "AbilitySystemGlobals.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Components/SceneComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
@@ -142,7 +141,7 @@ bool AMythicDesignerSpawner::AnyPlayerSatisfiesPlayerGate() const {
         auto *Pawn = Viewer.Pawn.Get();
         if (!Pawn || FVector::DistSquared(Viewer.Location, MyLoc) > RangeSq) continue;
         if (bTagGate) {
-            const auto *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Pawn);
+            const auto *ASC = UMythicCombatComponent::Find(Pawn);
             if (!ASC || !UMythicTagComponent::Read(ASC).HasAll(Conditions.RequiredPlayerTags)) continue;
         }
         return true;
