@@ -16,8 +16,13 @@ class MYTHIC_API UMythicVendorMenuWidget : public UMythicContainerMenuWidget {
 
 protected:
     virtual void NativeOnInitialized() override;
-    virtual UWidget *NativeGetDesiredFocusTarget() const override;
     virtual void Refresh() override;
+    virtual FText GetAcceptLabel() const override;
+    virtual FText GetInteractLabel() const override;
+    virtual bool CanAccept() const override;
+    virtual bool CanInteract() const override;
+    virtual void Accept() override;
+    virtual void Interact() override;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UTextBlock> Txt_VendorName;

@@ -4,9 +4,6 @@
 #include "Components/ListView.h"
 #include "Components/TextBlock.h"
 #include "Engine/LocalPlayer.h"
-#include "ICommonInputModule.h"
-#include "Input/CommonUIInputTypes.h"
-#include "Input/MythicControlsComponent.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicInventoryActionTypes.h"
 #include "Itemization/Inventory/ViewModels/InventoryVM.h"
@@ -33,25 +30,7 @@ void CollectStacks(UMythicInventoryComponent *Inventory, TArray<UItemSlotVM *> &
     }
 }
 
-void SelectRow(UListView &List, const int32 Index) {
-    List.SetSelectedIndex(Index);
-    // Only a row with the focus is framed.
-    List.NavigateToIndex(Index);
-}
-
-void ShowStacks(UListView &List, UTextBlock &Empty, const TArray<UItemSlotVM *> &Stacks) {
-    const int32 Selected = List.GetIndexForItem(List.GetSelectedItem());
-    List.SetListItems(Stacks);
-    // An empty list can hold the focus, but the player cannot move into it.
-    List.SetVisibility(Stacks.IsEmpty() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Visible);
-    Empty.SetVisibility(Stacks.IsEmpty() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    if (Stacks.IsEmpty()) {
-        // An emptied list keeps the selection of a row that has left.
-        List.ClearSelection();
-    } else if (Selected != INDEX_NONE) {
-        // The selected row leaves with its stack. Keep the player's place in the list.
-        SelectRow(List, FMath::Min(Selected, Stacks.Num() - 1));
-    }
+void RedrawRows(const UListView &List) {
     // Slate only assigns new objects, so redraw the rows that stay.
     for (UUserWidget *Entry : List.GetDisplayedEntryWidgets()) {
         CastChecked<UMythicStorageRowWidget>(Entry)->ShowStack();
@@ -83,8 +62,7 @@ void UMythicStorageMenuWidget::NativeOnInitialized() {
     BagList->OnEntryWidgetGenerated().AddUObject(this, &ThisClass::LabelRow, false);
     ContainerList->OnItemClicked().AddUObject(this, &ThisClass::HandleItemClicked);
     BagList->OnItemClicked().AddUObject(this, &ThisClass::HandleItemClicked);
-    ContainerList->OnItemSelectionChanged().AddUObject(this, &ThisClass::HandleItemSelected, ContainerList.Get());
-    BagList->OnItemSelectionChanged().AddUObject(this, &ThisClass::HandleItemSelected, BagList.Get());
+    SetLists(*ContainerList, *BagList);
 }
 
 void UMythicStorageMenuWidget::NativeOnActivated() {
@@ -99,19 +77,6 @@ void UMythicStorageMenuWidget::NativeOnActivated() {
     Txt_Owner->SetColorAndOpacity(FMythicUIStyle::Get().Negative);
     Txt_Problem->SetColorAndOpacity(FMythicUIStyle::Get().Negative);
     Txt_Problem->SetText(FText::GetEmpty());
-    const auto Bind = [this](const UInputAction *Action, const FText &Label, void (ThisClass::*Press)()) {
-        if (!Action) return FUIActionBindingHandle();
-        FBindUIActionArgs Args(Action, true, FSimpleDelegate::CreateUObject(this, Press));
-        Args.OverrideDisplayName = Label;
-        Args.InputMode = ECommonInputMode::Menu;
-        return RegisterUIActionBinding(Args);
-    };
-    MoveBinding = Bind(ICommonInputModule::GetSettings().GetEnhancedInputClickAction(),
-        GetMoveLabel(CurrentList == ContainerList), &ThisClass::MoveSelected);
-    ShowMoveAction();
-    // The key that opened the container also empties it.
-    TakeAllBinding = Bind(Player->ControlsComponent->GetInputAction(EMythicControl::Interact),
-        IsTheft() ? LOCTEXT("StealAll", "Steal all") : LOCTEXT("TakeAll", "Take all"), &ThisClass::TakeAll);
 }
 
 void UMythicStorageMenuWidget::NativeOnDeactivated() {
@@ -121,19 +86,10 @@ void UMythicStorageMenuWidget::NativeOnDeactivated() {
             Coordinator->SetFeedbackShownInWindow(false);
         }
     }
-    MoveBinding.Unregister();
-    TakeAllBinding.Unregister();
-    ContainerList->ClearSelection();
-    BagList->ClearSelection();
-    CurrentList = nullptr;
     Moves.Reset();
     bTakeAllPressed = false;
     bAwaitingReceipt = false;
     Super::NativeOnDeactivated();
-}
-
-UWidget *UMythicStorageMenuWidget::NativeGetDesiredFocusTarget() const {
-    return CurrentList;
 }
 
 void UMythicStorageMenuWidget::Refresh() {
@@ -142,21 +98,15 @@ void UMythicStorageMenuWidget::Refresh() {
 
     TArray<UItemSlotVM *> Stacks;
     CollectStacks(GetContainer(), Stacks);
-    ShowStacks(*ContainerList, *Txt_ContainerEmpty, Stacks);
+    ShowRows(*ContainerList, *Txt_ContainerEmpty, Stacks);
+    RedrawRows(*ContainerList);
     Stacks.Reset();
     for (UMythicInventoryComponent *Inventory : GetPatron()->GetInventoryView()) {
         CollectStacks(Inventory, Stacks);
     }
-    ShowStacks(*BagList, *Txt_BagEmpty, Stacks);
-    if (!CurrentList) {
-        CurrentList = ContainerList->GetNumItems() ? ContainerList : BagList;
-    }
-    if (!CurrentList->GetNumItems()) {
-        CurrentList->SetFocus();
-    } else if (!CurrentList->GetSelectedItem()) {
-        SelectRow(*CurrentList, 0);
-    }
-    ShowMoveAction();
+    ShowRows(*BagList, *Txt_BagEmpty, Stacks);
+    RedrawRows(*BagList);
+    ShowSelection();
 }
 
 bool UMythicStorageMenuWidget::IsTheft() const {
@@ -179,9 +129,12 @@ FText UMythicStorageMenuWidget::GetMoveLabel(bool bInContainer) const {
     return IsTheft() ? LOCTEXT("Steal", "Steal") : LOCTEXT("Take", "Take");
 }
 
-void UMythicStorageMenuWidget::ShowMoveAction() {
-    MoveBinding.SetDisplayName(GetMoveLabel(CurrentList == ContainerList));
-    MoveBinding.SetDisplayInActionBar(CurrentList->GetNumItems() > 0);
+FText UMythicStorageMenuWidget::GetAcceptLabel() const {
+    return GetMoveLabel(!IsInBag());
+}
+
+FText UMythicStorageMenuWidget::GetInteractLabel() const {
+    return IsTheft() ? LOCTEXT("StealAll", "Steal all") : LOCTEXT("TakeAll", "Take all");
 }
 
 void UMythicStorageMenuWidget::LabelRow(UUserWidget &Entry, bool bInContainer) const {
@@ -195,19 +148,11 @@ void UMythicStorageMenuWidget::HandleItemClicked(UObject *Item) {
     }
 }
 
-void UMythicStorageMenuWidget::HandleItemSelected(UObject *Item, UListView *List) {
-    if (Item) {
-        CurrentList = List;
-        (List == ContainerList ? BagList : ContainerList)->ClearSelection();
-        ShowMoveAction();
-    }
+void UMythicStorageMenuWidget::Accept() {
+    HandleItemClicked(GetSelectedRow());
 }
 
-void UMythicStorageMenuWidget::MoveSelected() {
-    HandleItemClicked(CurrentList->GetSelectedItem());
-}
-
-void UMythicStorageMenuWidget::TakeAll() {
+void UMythicStorageMenuWidget::Interact() {
     bTakeAllPressed = true;
     SendNext();
 }

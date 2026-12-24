@@ -9,13 +9,12 @@
 #include "Itemization/Vendor/ViewModels/VendorViewModels.h"
 #include "Player/MythicPlayerController.h"
 
+#define LOCTEXT_NAMESPACE "Vendor"
+
 void UMythicVendorMenuWidget::NativeOnInitialized() {
     Super::NativeOnInitialized();
     ViewModel = UVendorMenuVM::CreateVendorMenuVM(this);
-}
-
-UWidget *UMythicVendorMenuWidget::NativeGetDesiredFocusTarget() const {
-    return StockList && StockList->GetNumItems() ? StockList.Get() : SellList.Get();
+    SetLists(*StockList, *SellList);
 }
 
 void UMythicVendorMenuWidget::Refresh() {
@@ -25,13 +24,8 @@ void UMythicVendorMenuWidget::Refresh() {
     Txt_Standing->SetText(ViewModel->GetStandingText());
     Txt_Standing->SetColorAndOpacity(ViewModel->GetStandingColor());
 
-    auto Present = [](UListView &List, UTextBlock &Empty, const auto &Lines) {
-        List.SetListItems(Lines);
-        List.SetVisibility(Lines.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
-        Empty.SetVisibility(Lines.IsEmpty() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    };
-    Present(*StockList, *Txt_StockEmpty, ViewModel->GetStockLines());
-    Present(*SellList, *Txt_SellEmpty, ViewModel->GetSellLines());
+    ShowRows(*StockList, *Txt_StockEmpty, ViewModel->GetStockLines());
+    ShowRows(*SellList, *Txt_SellEmpty, ViewModel->GetSellLines());
 
     // The VM reuses lines. Slate only assigns new objects, so update retained visible rows in place.
     for (UUserWidget *Entry : StockList->GetDisplayedEntryWidgets()) {
@@ -44,4 +38,45 @@ void UMythicVendorMenuWidget::Refresh() {
             Row->OnSellLineAssigned(Row->SellLine);
         }
     }
+    ShowSelection();
 }
+
+FText UMythicVendorMenuWidget::GetAcceptLabel() const {
+    return IsInBag() ? LOCTEXT("Sell", "Sell") : LOCTEXT("Buy", "Buy");
+}
+
+FText UMythicVendorMenuWidget::GetInteractLabel() const {
+    return IsInBag() ? LOCTEXT("SellAll", "Sell all") : LOCTEXT("BuyAll", "Buy all");
+}
+
+bool UMythicVendorMenuWidget::CanAccept() const {
+    // The server says why a purchase fails. It says nothing about goods this trader pays nothing for.
+    const auto *Own = Cast<UVendorSellLineVM>(GetSelectedRow());
+    return Super::CanAccept() && (!Own || Own->GetSellable());
+}
+
+bool UMythicVendorMenuWidget::CanInteract() const {
+    if (const auto *Goods = Cast<UVendorStockLineVM>(GetSelectedRow())) return Goods->GetBuyHasStack();
+    const auto *Own = Cast<UVendorSellLineVM>(GetSelectedRow());
+    return Own && Own->GetSellHasStack() && Own->GetCanSellAll();
+}
+
+void UMythicVendorMenuWidget::Accept() {
+    if (!CanAccept()) return;
+    if (auto *Goods = Cast<UVendorStockLineVM>(GetSelectedRow())) {
+        Goods->RequestBuy();
+    } else {
+        CastChecked<UVendorSellLineVM>(GetSelectedRow())->RequestSell();
+    }
+}
+
+void UMythicVendorMenuWidget::Interact() {
+    if (!CanInteract()) return;
+    if (auto *Goods = Cast<UVendorStockLineVM>(GetSelectedRow())) {
+        Goods->RequestBuyAll();
+    } else {
+        CastChecked<UVendorSellLineVM>(GetSelectedRow())->RequestSellAll();
+    }
+}
+
+#undef LOCTEXT_NAMESPACE

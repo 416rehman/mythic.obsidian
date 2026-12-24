@@ -3,6 +3,8 @@
 
 #include "Tests/Combat/MythicMassHit.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
+#include "ICommonInputModule.h"
+#include "Input/UIActionBinding.h"
 #include "PrimaryGameLayout.h"
 #include "Widgets/CommonActivatableWidgetContainer.h"
 #include "UI/Widgets/MythicVendorMenuWidget.h"
@@ -94,6 +96,16 @@ protected:
         auto* Layer = Layout ? Layout->GetLayerWidget(FGameplayTag::RequestGameplayTag(TEXT("UI.Layer.Menu"))) : nullptr;
         auto* Menu = Layer ? Cast<UMythicVendorMenuWidget>(Layer->GetActiveWidget()) : nullptr;
         return Menu && Menu->IsActivated() ? Menu : nullptr;
+    }
+
+    /** Presses the window's own Accept key, as the keyboard and the controller do. */
+    static bool PressAccept(const UMythicVendorMenuWidget& Window) {
+        const auto* Key = ICommonInputModule::GetSettings().GetEnhancedInputClickAction();
+        for (const auto& Handle : Window.GetActionBindings()) {
+            const auto Binding = FUIActionBinding::FindBinding(Handle);
+            if (Binding && Binding->InputAction == Key) return Binding->OnExecuteAction.ExecuteIfBound();
+        }
+        return false;
     }
 
     /** The stall in the loaded part of the village, or nothing yet. */
@@ -233,8 +245,17 @@ private:
             if (!Test.TestTrue(TEXT("The keeper can inspect the goods"), Listing != INDEX_NONE && Pocket != INDEX_NONE)) return true;
             Keeper.SubmitInventoryTransfer(Stock->LocateItem(Listing), &Bag);
             if (!Test.TestNull(TEXT("Opening a shop never permits a free transfer"), Bag.GetItem(Pocket))) return true;
+            const auto* Window = ActiveTradeMenu(Keeper);
+            if (!Window) return false;
+            const int32 Shown = Stock->GetAllSlots().IndexOfByPredicate([](const auto& Slot) { return Slot.SlottedItemInstance != nullptr; });
+            auto* First = Stock->GetItem(Shown)->GetItemDefinition();
+            const int32 Held = Bag.GetItemCount(First);
+            const int32 Left = Keeper.GetCarriedCurrency() - Stock->GetBuyPriceForSlot(Shown, 1, &Keeper);
+            if (!Test.TestTrue(TEXT("Accept buys one of the goods the window opens on"),
+                PressAccept(*Window) && Bag.GetItemCount(First) == Held + 1 && Keeper.GetCarriedCurrency() == Left)) return true;
             auto* Menu = UVendorMenuVM::CreateVendorMenuVM(&Keeper);
             auto Buy = [&](FName Name, int32 Count) {
+                if (First->GetFName() == Name) --Count;
                 Menu->RefreshFromVendor(Stock, &Keeper);
                 for (const auto& Line : Menu->GetStockLines()) {
                     const auto* Item = Stock->GetItem(Line->GetSlotIndex());
