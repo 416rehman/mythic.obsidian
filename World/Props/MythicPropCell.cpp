@@ -10,18 +10,16 @@ bool FMythicPropSpot::Burns(const UMythicClockSettings& Clock, double WorldTime)
 }
 
 #if WITH_EDITOR
-namespace {
-// Only what a designer can edit counts. Each light also carries an identifier of its own.
-bool HasSameSettings(const UObject& A, const UObject& B) {
+bool UMythicPropCell::HasSameSettings(const UObject& A, const UObject& B) {
     if (A.GetClass() != B.GetClass()) return false;
     for (TFieldIterator<FProperty> It(A.GetClass()); It; ++It) {
+        // Each light also carries an identifier of its own.
         if (!It->HasAnyPropertyFlags(CPF_Edit)) continue;
         for (int32 Index = 0; Index < It->ArrayDim; ++Index) {
             if (!It->Identical_InContainer(&A, &B, Index)) return false;
         }
     }
     return true;
-}
 }
 
 void UMythicPropCell::Take(USceneComponent& Part, const FMythicPropSpot& Spot) {

@@ -77,14 +77,18 @@ private:
     FText GetMoveLabel(bool bInContainer) const;
     void LabelRow(UUserWidget &Entry, bool bInContainer) const;
     void HandleItemClicked(UObject *Item);
-    void HandleItemSelected(UObject *Item, UListView *OtherList);
-    UListView &GetCurrentList() const;
+    void HandleItemSelected(UObject *Item, UListView *List);
+    void ShowMoveAction();
     void MoveSelected();
     void TakeAll();
     void SendNext();
 
     UFUNCTION()
     void HandleReceipt(const FMythicInventoryActionReceipt &Receipt);
+
+    /** The side the player is on. It stays when that side empties, so a repeated press never sends an item back. */
+    UPROPERTY(Transient)
+    TObjectPtr<UListView> CurrentList;
 
     /** Rows pressed and not yet answered, oldest first. The server answers one inventory request at a time. */
     UPROPERTY(Transient)

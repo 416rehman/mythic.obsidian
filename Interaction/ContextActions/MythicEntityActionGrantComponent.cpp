@@ -11,6 +11,7 @@
 #include "Replication/MythicNpcReplication.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
+#include "World/Sites/MythicWorldSites.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 
@@ -562,9 +563,10 @@ UObject *UMythicEntityActionGrantComponent::ResolveSubjectOwner(
     const auto Entity = Views->Resolve(Subject);
     if (!Entity.IsSet()) return nullptr;
     auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto* Site = Living && Living->GetSites() ? Living->GetSites()->Find(Id) : nullptr;
+    if (Site && Site->View == Entity) return Site->Provider.Get();
     auto* Population = Living ? Living->GetDomesticPopulation() : nullptr;
-    if (Population && (Id.GetDomain() == EMythicEntityDomain::Runtime
-        ? Population->Presentation(Id) == Entity : Population->Find(Id) == Entity)) return Population;
+    if (Population && Population->Find(Id) == Entity) return Population;
     return World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
 }
 

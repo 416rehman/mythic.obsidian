@@ -44,6 +44,7 @@
 #include "World/Entity/MythicEntityId.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
 #include "World/Harvesting/MythicHarvestReplicationCell.h"
+#include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/Morality/MoralSignature.h"
 #include "World/Trading/MythicPlayerStall.h"
 
@@ -158,6 +159,7 @@ bool FMythicIrisRegisteredSubObjectListsTest::RunTest(const FString&) {
     CheckActorCdo(AMythicCharacter_Player::StaticClass(), TEXT("AMythicCharacter_Player uses registered subobject list"));
     CheckActorCdo(AMythicRiddenPawn::StaticClass(), TEXT("AMythicRiddenPawn uses registered subobject list"));
     CheckActorCdo(AMythicWorldItem::StaticClass(), TEXT("AMythicWorldItem uses registered subobject list"));
+    CheckActorCdo(AMythicLivingWorldReplicator::StaticClass(), TEXT("AMythicLivingWorldReplicator uses registered subobject list"));
     CheckActorCdo(AMythicStorageContainer::StaticClass(), TEXT("AMythicStorageContainer uses registered subobject list"));
     CheckActorCdo(AMythicPlayerStall::StaticClass(), TEXT("AMythicPlayerStall uses registered subobject list"));
     CheckActorCdo(AMythicConversionStation::StaticClass(), TEXT("AMythicConversionStation uses registered subobject list"));

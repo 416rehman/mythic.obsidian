@@ -279,12 +279,10 @@ protected:
     float ContrabandPremium = 1.25f;
 
 private:
-    UPROPERTY(ReplicatedUsing = OnRep_Open)
+    UPROPERTY(Replicated)
     bool bOpen = false;
     FMythicEntityId Keeper;
 
-    UFUNCTION()
-    void OnRep_Open();
     void BindKeeper();
     void ApplyDuty(const struct FMythicPostDuty& Duty);
     void RecordTrade(AMythicPlayerController *Trader, int32 Coins);

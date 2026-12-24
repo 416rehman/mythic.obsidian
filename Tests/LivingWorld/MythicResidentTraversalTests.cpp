@@ -67,6 +67,7 @@
 #include "Settings/MythicIdentitySettings.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "World/Sites/MythicWorldSites.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 
@@ -471,6 +472,7 @@ bool FMythicPenRestoreTest::RunTest(const FString&) {
     if (!World) return false;
     auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Stock = Living->GetDomesticPopulation();
+    auto* Sites = Living->GetSites();
     const auto* Identities = Living->GetPersistentNPCRegistry();
     const auto& Policy = UMythicPopulationSettings::Get();
     const auto* Kind = Living->FindKind(FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Sheep")));
@@ -487,10 +489,10 @@ bool FMythicPenRestoreTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("Empty sites occupy land and count against their owner's allowance"),
         Site.IsValid() && Empty.IsValid() && Stock->CountSites(Keeper) == 2 && Stock->CountSites(Stranger) == 0
         && !Stock->Deploy(Stranger, Gate).IsValid())) return false;
-    const auto* First = Views->Find(Stock->Presentation(Site));
+    const auto* First = Views->Find(Sites->FindView(Site));
     if (!TestTrue(TEXT("A gate is stationary and has neither an NPC brain nor an actor"), First && First->Frame.IsSite()
-        && !Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Stock->Presentation(Site))
-        && !Manager.DoesEntityHaveElement<FMythicIdentityFragment>(Stock->Presentation(Site)))) return false;
+        && !Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Sites->FindView(Site))
+        && !Manager.DoesEntityHaveElement<FMythicIdentityFragment>(Sites->FindView(Site)))) return false;
     const auto Initial = First->Frame.Instance;
     const FMythicEntityPresentationView GateView(World, Initial);
     TestTrue(TEXT("The gate has a public label and no health or owner exposure"), GateView.GetPublicIdentitySnapshot().IsActive()
@@ -535,23 +537,23 @@ bool FMythicPenRestoreTest::RunTest(const FString&) {
         Agent.Anchor.Equals(Center) && Agent.RoamRadius <= Policy.PenRadius && Views->Find(Sheep) && MythicTestIdentity::CountNpcPawns(*World) == 0);
     const FVector Moved = Center + FVector::RightVector * Policy.PenRadius * .5;
     Manager.GetFragmentDataChecked<FTransformFragment>(Sheep).GetMutableTransform().SetLocation(Moved);
-    Stock->UpdateSites(Manager, {});
+    Sites->Update(Manager, {});
     TestTrue(TEXT("Leaving retires views and grants while the herd survives"), !Views->Resolve(Initial).IsSet()
-        && !Stock->Presentation(Site).IsSet() && !UMythicEntityActionGrantComponent::ResolveSubjectOwner(World, Initial)
+        && !Sites->FindView(Site).IsSet() && !UMythicEntityActionGrantComponent::ResolveSubjectOwner(World, Initial)
         && Stock->Find(Id) == Sheep);
     const FVector Near[] = {Center, Center};
-    Stock->UpdateSites(Manager, Near);
-    const auto Visible = Stock->Presentation(Site);
+    Sites->Update(Manager, Near);
+    const auto Visible = Sites->FindView(Site);
     if (!TestTrue(TEXT("Nearby viewers share one replacement"), Visible.IsSet() && Views->Find(Visible)
         && Views->Find(Visible)->Frame.Instance != Initial)) return false;
-    Stock->UpdateSites(Manager, Near);
-    TestTrue(TEXT("A stationary viewer does not churn the gate"), Visible == Stock->Presentation(Site));
+    Sites->Update(Manager, Near);
+    TestTrue(TEXT("A stationary viewer does not churn the gate"), Visible == Sites->FindView(Site));
 
     UMythicDomesticPopulation::FCheckpoint Broken;
     if (!Stock->CaptureCheckpoint(Broken)) return false;
     Broken.Sites[0].Owner = Id;
     TestTrue(TEXT("A malformed keeper cannot replace a live site"), !Stock->Prepare(Broken, *Identities, Now)
-        && Stock->Presentation(Site) == Visible && Manager.IsEntityActive(Sheep));
+        && Sites->FindView(Site) == Visible && Manager.IsEntityActive(Sheep));
     Broken.Sites[0].Owner = Keeper;
     Broken.Rows[0].Production.Stored[1] = -1;
     TestFalse(TEXT("Negative produce is rejected before installation"), Stock->Prepare(Broken, *Identities, Now));
@@ -580,8 +582,8 @@ bool FMythicPenRestoreTest::RunTest(const FString&) {
     UMythicHusbandryProcessor::Accrue(Elapsed, Kind->Husbandry, Feed.FedUntilTime + 1., Breeding);
     TestTrue(TEXT("Sleep earns only fed time and never exceeds storage"), Elapsed.Total() == Kind->Husbandry.MaxStoredUnitsPerHead
         && !UMythicHusbandryProcessor::Accrue(Elapsed, Kind->Husbandry, Feed.FedUntilTime + 2., Breeding));
-    Stock->UpdateSites(Manager, Near);
-    TestTrue(TEXT("Both sites become available after the restore"), Stock->Presentation(Site).IsSet() && Stock->Presentation(Empty).IsSet());
+    Sites->Update(Manager, Near);
+    TestTrue(TEXT("Both sites become available after the restore"), Sites->FindView(Site).IsSet() && Sites->FindView(Empty).IsSet());
     return true;
 }
 
@@ -873,7 +875,7 @@ static bool StartPredation(FAutomationTestBase& Test, const TSharedPtr<FResident
     if (bWild) {
         const auto& Escape = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Prey);
         const auto& Reaction = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Prey);
-        Test.TestFalse(TEXT("Wild predation needs no pen"), Stock->HasSites());
+        Test.TestTrue(TEXT("Wild predation needs no pen"), Living->GetSites()->IsEmpty());
         Test.TestTrue(TEXT("The prey can move"), Escape.RoamRadius > 0.f);
         Test.TestTrue(TEXT("The prey can perceive its surroundings"), Reaction.SightIndex != INDEX_NONE);
         Test.TestTrue(*FString::Printf(TEXT("The prey flees the approaching predator (reaction %d, route %s, roam %.1f)"),

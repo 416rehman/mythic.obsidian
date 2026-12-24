@@ -95,12 +95,9 @@ public:
     bool Overlaps(const FVector& Location, float Radius) const;
     int32 CountSites(const FMythicEntityId& Keeper) const { return OwnerCounts.FindRef(Keeper); }
     const FMythicPen* FindPen(const FMythicEntityId& Site) const;
-    FMassEntityHandle Presentation(const FMythicEntityId& Site) const;
     TConstArrayView<FMassEntityHandle> Members(const FMythicEntityId& Site) const;
     void RefreshPen(const FMythicEntityId& Site);
-    void UpdateSites(FMassEntityManager& Manager, TConstArrayView<FVector> Eyes);
-    void ReleaseSites(FMassEntityManager& Manager);
-    bool HasSites() const { return !Pens.IsEmpty(); }
+    void ReleaseSites();
 
     virtual void GatherContextActions_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
         TArray<FMythicContextActionOffer>& Offers) const override;
@@ -119,16 +116,14 @@ private:
     struct FSite {
         FMythicPen Pen;
         TArray<FMassEntityHandle> Herd;
-        FMassEntityHandle View;
         uint32 Revision = 1;
     };
 
     bool Ride(AMythicPlayerController& Controller, FMassEntityHandle Entity, const UMythicNpcKindDefinition& Kind);
     struct FVisit;
     bool ResolveVisit(AController* Viewer, FMythicEntityPresentationInstance Subject, FVisit& Visit) const;
-    void IndexSite(const FMythicPen& Pen);
-    void ShowSites(FMassEntityManager& Manager, TConstArrayView<FMythicEntityId> NewSites);
-    void HideSites(FMassEntityManager& Manager, TConstArrayView<FMassEntityHandle> Retiring);
+    void AddPen(const FMythicPen& Pen);
+    void RemovePen(const FMythicEntityId& Id);
     bool Collect(AMythicPlayerController& Controller, const FMythicPen& Pen);
     void Bind(FMassEntityManager& Manager, FMassEntityHandle Entity, const FEntry& Entry);
     void OnDeath(FName Signal, TConstArrayView<FMassEntityHandle> Dead);
@@ -139,9 +134,6 @@ private:
     TMultiMap<FMythicEntityId, FMythicEntityId> Mounts;
     TMap<FMythicEntityId, FSite> Pens;
     TMap<FMythicEntityId, int32> OwnerCounts;
-    TMultiMap<FIntPoint, FMythicEntityId> Sectors;
-    TSet<FIntPoint> VisibleSectors;
-    TSet<FIntPoint> NextSectors;
     bool bTending = false;
     FCheckpoint Restoring;
 };

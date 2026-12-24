@@ -36,6 +36,8 @@ FMythicEntityPresentationView::FMythicEntityPresentationView(UWorld* InWorld, FM
 bool FMythicEntityPresentationView::IsVisible() const {
     if (Component) return ::IsValid(Component->GetOwner()) && !Component->GetOwner()->IsHidden();
     if (!Npc) return false;
+    // The prop a site belongs to can bring its own mesh, so there may be nothing here to draw.
+    if (Npc->Frame.IsSite()) return true;
     const auto* Presentation = World->GetSubsystem<UMythicNpcPresentationSubsystem>();
     return Presentation && Presentation->IsDrawn(Npc->Frame.Instance);
 }

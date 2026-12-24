@@ -46,6 +46,9 @@ public:
     virtual bool NeedsLoadForServer() const override { return false; }
 
 #if WITH_EDITOR
+    /** Compares what a designer can edit. */
+    static bool HasSameSettings(const UObject& A, const UObject& B);
+
     /** Takes a detached component from its prop, or shares the settings of an equal one. */
     void Take(USceneComponent& Part, const FMythicPropSpot& Spot);
 #endif

@@ -25,6 +25,7 @@
 #include "World/Farming/MythicTags_Farming.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "World/Sites/MythicWorldSites.h"
 
 struct UMythicDomesticPopulation::FVisit {
     const FSite* Site = nullptr;
@@ -81,9 +82,10 @@ bool UMythicDomesticPopulation::ResolveVisit(AController* Viewer, FMythicEntityP
         return true;
     }
     const auto* Site = Pens.Find(Id);
-    if (!Site || !Site->View.IsSet() || Site->View != Views->Resolve(Subject) || Site->Pen.Owner != Player->GetPersistentEntityId()) return false;
+    const auto View = WorldOwner->GetSites()->FindView(Id);
+    if (!Site || !View.IsSet() || View != Views->Resolve(Subject) || Site->Pen.Owner != Player->GetPersistentEntityId()) return false;
     const auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
-    if (!Manager.IsEntityActive(Site->View)) return false;
+    if (!Manager.IsEntityActive(View)) return false;
     Visit.Site = Site;
     Visit.Revision = Site->Revision;
     const double Now = UMythicClockSubsystem::Now(*World);

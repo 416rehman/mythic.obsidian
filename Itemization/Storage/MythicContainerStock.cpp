@@ -1,6 +1,22 @@
 
 #include "MythicContainerStock.h"
 
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Inventory/MythicInventoryComponent.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/Loot/MythicLootManagerSubsystem.h"
+#include "Mythic.h"
+#include "Rewards/LootReward.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MythicContainerStock)
+
+double FMythicStockRules::GetNextDelivery(double Now, double Due, bool bEmpty) const {
+    if (Tables.IsEmpty() || RestockSeconds <= 0.f || (bOnlyWhenEmpty && !bEmpty)) return 0.;
+    return Due > 0. ? Due : Now + RestockSeconds;
+}
+
 namespace MythicContainerStock {
     void RollStock(TConstArrayView<FStockEntry> Entries, float TableDropChance, int32 MaxItems,
                    float DefaultChance, FRandomStream &Stream, TArray<FStockRoll> &OutRolls) {
@@ -39,5 +55,50 @@ namespace MythicContainerStock {
             }
             OutRolls.Add(Roll);
         }
+    }
+
+    int32 Fill(UMythicInventoryComponent &Container, const FMythicStockRules &Rules, uint32 Place, double WorldTime) {
+        const AActor *Host = Container.GetOwner();
+        auto *Loot = Host && Host->HasAuthority() ? Container.GetWorld()->GetSubsystem<UMythicLootManagerSubsystem>() : nullptr;
+        if (!Loot) return 0;
+
+        FRandomStream Stream(HashCombine(Place, GetTypeHash(WorldTime)));
+        int32 Added = 0;
+        TArray<FStockEntry> Entries;
+        TArray<FStockRoll> Rolls;
+        for (const UMythicLootTable *Table : Rules.Tables) {
+            if (!Table) continue;
+            Entries.Reset(Table->Entries.Num());
+            for (const FLootTableEntry &Row : Table->Entries) {
+                Entries.Add({Row.OverrideDropChance, Row.StackRange.Min, Row.StackRange.Max, Row.Item && Row.Item->StackSizeMax > 1});
+            }
+            RollStock(Entries, Table->DropChance, Table->MaxItems, Rules.DefaultRowChance, Stream, Rolls);
+
+            for (const FStockRoll &Roll : Rolls) {
+                UItemDefinition *Definition = Table->Entries[Roll.EntryIndex].Item;
+                if (!Definition) continue;
+                if (!Container.CanAcceptItemType(Definition->ItemType)) {
+                    UE_LOG(Myth, Warning, TEXT("%s cannot stock item type %s"), *GetNameSafe(Host), *Definition->ItemType.ToString());
+                    continue;
+                }
+                const int32 Missing = Rules.bOnlyWhenEmpty ? Roll.Quantity : Roll.Quantity - Container.GetItemCount(Definition);
+                if (Missing <= 0) continue;
+                UMythicItemInstance *Item = Loot->Create(Definition, Missing, nullptr, FMath::Max(1, Rules.ItemLevel));
+                if (!Item) continue;
+                const int32 Quantity = Item->GetStacks();
+                const int32 Inserted = Container.AddToAnySlot(Item);
+                if (Inserted > 0) {
+                    Container.NotifyOwnerItemAcquired(Definition, Inserted);
+                    ++Added;
+                }
+                if (Inserted < Quantity) {
+                    Item->Destroy();
+                    UE_LOG(Myth, Warning, TEXT("%s has no room for %s. Give it more slots or lower Max Items in %s."),
+                        *GetNameSafe(Host), *Definition->GetName(), *Table->GetName());
+                    return Added;
+                }
+            }
+        }
+        return Added;
     }
 }

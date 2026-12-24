@@ -18,6 +18,8 @@ AMythicLivingWorldReplicator::AMythicLivingWorldReplicator() {
     // Remote clients resolve this server-spawned actor through its dynamic NetGUID.
     bNetLoadOnClient = false;
     bAlwaysRelevant = true;
+    // Open containers live here, each sent only to the players who opened it.
+    bReplicateUsingRegisteredSubObjectList = true;
     PrimaryActorTick.bCanEverTick = false;
 }
 

@@ -8,6 +8,7 @@
 #include "Subsystem/SaveSystem/World/MythicSaveableActor.h"
 #include "MythicStorageContainer.generated.h"
 
+class UMythicContainerInventory;
 class UMythicInventoryComponent;
 class UStaticMeshComponent;
 class USceneComponent;
@@ -35,7 +36,7 @@ public:
     virtual void DeserializeCustomData(const TArray<uint8> &InCustomData) override;
 
     UFUNCTION(BlueprintCallable, Category = "Inventory")
-    UMythicInventoryComponent *GetContainerInventory() const { return ContainerInventory; }
+    UMythicContainerInventory *GetContainerInventory() const;
 
     /** True when no slot holds an item. Used by the restock gate; also useful to a Blueprint for open/empty visuals. */
     UFUNCTION(BlueprintPure, Category = "Storage")
@@ -55,15 +56,17 @@ public:
 
     virtual bool IsAvailable() const { return true; }
 
-    /** The container stopped being usable while open, such as a shop closing for the night. */
-    FSimpleMulticastDelegate OnClosed;
-
     bool Server_IsOpener(const AMythicPlayerController *PC) const;
-    void Server_RemoveOpener(AMythicPlayerController *PC);
+
+    /** Runs for the player who opened this container. Shows the storage window unless a Blueprint shows its own. */
+    UFUNCTION(BlueprintNativeEvent, Category = "Storage")
+    void OnContainerOpened(APlayerController *Interactor);
 
 protected:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+    static AMythicPlayerController *FindPlayer(AActor *Interactor);
 
     void StartStocking();
     void StopStocking();
@@ -113,22 +116,14 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
     FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Open", "Open")};
 
-    // Squared distance within which a player may open / move items. <= 0 disables the range gate.
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Storage")
+    /** Squared centimeters within which a player can open this container and move items. Past it, the window closes. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Storage", meta = (ClampMin = "1.0"))
     float ServerUseRangeSq = 250000.0f; // 500cm
-
-    /** Runs for the player who opened this container. Shows the storage window unless a Blueprint shows its own. */
-    UFUNCTION(BlueprintNativeEvent, Category = "Storage")
-    void OnContainerOpened(APlayerController *Interactor);
-
-    static class AController *ResolveController(AActor *Interactor);
 
 private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FMythicContainerStockPrewarmTest;
 #endif
-    TSet<TWeakObjectPtr<AMythicPlayerController>> Openers;
-
     FTimerHandle RestockTimer;
     FDelegateHandle InitialStockReady;
     bool bStockInitialized = false;

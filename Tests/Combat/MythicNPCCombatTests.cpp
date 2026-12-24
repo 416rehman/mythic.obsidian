@@ -7,6 +7,7 @@
 #include "Replication/MythicNpcReplication.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/GameStateBase.h"
 #include "GameFramework/WorldSettings.h"
 #include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "World/Death/MythicCorpse.h"

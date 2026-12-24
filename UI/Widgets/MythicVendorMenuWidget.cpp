@@ -4,6 +4,7 @@
 
 #include "Components/ListView.h"
 #include "Components/TextBlock.h"
+#include "Itemization/Storage/MythicContainerInventory.h"
 #include "Itemization/Vendor/MythicVendor.h"
 #include "Itemization/Vendor/ViewModels/VendorViewModels.h"
 #include "Player/MythicPlayerController.h"
@@ -18,7 +19,7 @@ UWidget *UMythicVendorMenuWidget::NativeGetDesiredFocusTarget() const {
 }
 
 void UMythicVendorMenuWidget::Refresh() {
-    ViewModel->RefreshFromVendor(CastChecked<AMythicVendor>(GetContainer()), GetPatron());
+    ViewModel->RefreshFromVendor(CastChecked<AMythicVendor>(GetContainer()->GetOwner()), GetPatron());
     Txt_VendorName->SetText(ViewModel->GetVendorName());
     Txt_Wallet->SetText(ViewModel->GetWalletText());
     Txt_Standing->SetText(ViewModel->GetStandingText());

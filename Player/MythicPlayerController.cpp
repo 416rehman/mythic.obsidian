@@ -46,7 +46,6 @@
 #include "Itemization/MythicTags_Conversion.h"
 #include "Itemization/Storage/MythicStorageContainer.h"
 #include "World/Death/MythicCorpse.h"
-#include "World/Ownership/MythicOwnership.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Trading/MythicPlayerStall.h"
 #include "Itemization/Vendor/MythicVendor.h"
@@ -524,6 +523,7 @@ void AMythicPlayerController::OnPossess(APawn *InPawn) {
 
 void AMythicPlayerController::OnUnPossess() {
     if (HasAuthority()) if (auto* Utility=FindComponentByClass<UMythicCombatUtilityComponent>()) Utility->AuthorityEndUtilitySession();
+    CloseContainer();
     ON_SCOPE_EXIT { OnLocalGameplayOwnerChanged.Broadcast(); };
     if (auto* ASC=GetCombatComponent()) ASC->ClearAbilityInput();
     if (UMythicPlayerRegistrySubsystem *Registry = GetWorld() ? GetWorld()->GetSubsystem<UMythicPlayerRegistrySubsystem>() : nullptr) {
@@ -1333,19 +1333,76 @@ void AMythicPlayerController::ServerConversionSetAutoRepeat_Implementation(AMyth
 }
 
 
-bool AMythicPlayerController::CanUseOpenContainer(const AMythicStorageContainer *Container) const {
-    return IsValid(Container) && Container->Server_IsOpener(this);
+void AMythicPlayerController::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    FDoRepLifetimeParams Params;
+    Params.bIsPushBased = true;
+    Params.Condition = COND_OwnerOnly;
+    DOREPLIFETIME_WITH_PARAMS_FAST(AMythicPlayerController, ContainerVisit, Params);
+}
+
+bool AMythicPlayerController::CanUseOpenContainer(const UMythicContainerInventory *Container) const {
+    return HasAuthority() && IsValid(Container) && ContainerVisit.Container == Container && Container->IsInReach(GetPawn());
+}
+
+bool AMythicPlayerController::OpenContainer(UMythicContainerInventory &Container) {
+    const APawn *Visitor = GetPawn();
+    if (!HasAuthority() || !Container.IsInReach(Visitor)) return false;
+    if (ContainerVisit.Container == &Container) return true;
+    CloseContainer();
+    ContainerVisit.Container = &Container;
+    ++ContainerVisit.Number;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AMythicPlayerController, ContainerVisit, this);
+    Container.Admit(*this);
+    VisitorBody = Visitor->GetRootComponent();
+    VisitorBody->TransformUpdated.AddUObject(this, &ThisClass::HandleVisitorMoved);
+    if (IsLocalController()) OnRep_ContainerVisit();
+    return true;
+}
+
+void AMythicPlayerController::CloseContainer() {
+    UMythicContainerInventory *Container = ContainerVisit.Container;
+    if (!HasAuthority() || !Container) return;
+    ContainerVisit.Container = nullptr;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AMythicPlayerController, ContainerVisit, this);
+    if (USceneComponent *Body = VisitorBody.Get()) Body->TransformUpdated.RemoveAll(this);
+    VisitorBody.Reset();
+    if (IsLocalController()) OnRep_ContainerVisit();
+    Container->Dismiss(*this);
+}
+
+void AMythicPlayerController::HandleVisitorMoved(USceneComponent *Body, EUpdateTransformFlags, ETeleportType) {
+    if (!ContainerVisit.Container || !ContainerVisit.Container->IsInReach(Body->GetOwner())) CloseContainer();
+}
+
+void AMythicPlayerController::OnRep_ContainerVisit() {
+    // The window that shows the last container leaves first.
+    OnContainerVisitChanged.Broadcast();
+    GetWorldTimerManager().ClearTimer(ContainerWindowTimer);
+    if (ContainerVisit.Container) {
+        // The goods and their owner arrive with the visit but are applied after it.
+        ContainerWindowTimer = GetWorldTimerManager().SetTimerForNextTick(this, &ThisClass::ShowOpenContainer);
+    }
+}
+
+void AMythicPlayerController::ShowOpenContainer() {
+    const UMythicContainerInventory *Container = ContainerVisit.Container;
+    if (!Container) return;
+    if (auto *Shop = Cast<AMythicStorageContainer>(Container->GetOwner())) {
+        Shop->OnContainerOpened(this);
+    } else if (UMythicHUDLayout *HUD = FindLocalHUDLayout()) {
+        HUD->OpenStorageMenu();
+    }
 }
 
 bool AMythicPlayerController::CanPlayerAccessInventory(UMythicInventoryComponent *Inventory) const {
     if (!IsValid(Inventory)) return false;
     if (IsPlayerOwnedInventory(Inventory)) return true;
-    const auto *Container = Cast<AMythicStorageContainer>(Inventory->GetOwner());
-    if (!CanUseOpenContainer(Container) || Container->GetContainerInventory() != Inventory) return false;
+    if (!CanUseOpenContainer(Cast<UMythicContainerInventory>(Inventory))) return false;
     // Buyers can inspect stock, but only a trade can transfer it.
-    if (Container->IsA<AMythicVendor>()) return false;
-    const auto *Stall = Cast<AMythicPlayerStall>(Container);
-    return !Stall || Stall->IsStallOwner(this);
+    if (Inventory->GetOwner()->IsA<AMythicVendor>()) return false;
+    const auto *Stall = Cast<AMythicPlayerStall>(Inventory->GetOwner());
+    return !Stall || (Stall->IsAvailable() && Stall->IsStallOwner(this));
 }
 
 bool AMythicPlayerController::IsPlayerOwnedInventory(
@@ -1878,10 +1935,8 @@ EMythicInventoryActionResult AMythicPlayerController::TransferItem(
 }
 
 void AMythicPlayerController::ReportTheftFrom(const UMythicInventoryComponent &Container) {
-    if (IsPlayerOwnedInventory(&Container)) return;
-    if (auto *Ownership = Container.GetOwner()->FindComponentByClass<UMythicOwnershipComponent>()) {
-        Ownership->TrySubmitTheft(GetPawn());
-    }
+    const auto *Goods = Cast<UMythicContainerInventory>(&Container);
+    if (Goods && GetPawn()) Goods->ReportTheft(*GetPawn());
 }
 
 int32 AMythicPlayerController::GetCarriedCurrency() const {
@@ -1987,7 +2042,7 @@ void AMythicPlayerController::ServerVendorBuy_Implementation(AMythicVendor *Vend
     if (!HasAuthority() || !Vendor) {
         return;
     }
-    if (!CanUseOpenContainer(Vendor)) {
+    if (!Vendor->Server_IsOpener(this)) {
         return;
     }
     const FMythicTradePlan Plan = Vendor->Server_ExecuteBuy(this, StockSlotIndex, Quantity);
@@ -2006,7 +2061,7 @@ void AMythicPlayerController::ServerVendorSell_Implementation(AMythicVendor *Ven
     if (!HasAuthority() || !Vendor || !PlayerInventory) {
         return;
     }
-    if (!CanUseOpenContainer(Vendor)) {
+    if (!Vendor->Server_IsOpener(this)) {
         return;
     }
     if (!GetInventoryView().Contains(PlayerInventory)) {
@@ -2026,7 +2081,7 @@ void AMythicPlayerController::ServerStallBuy_Implementation(AMythicPlayerStall *
     if (!HasAuthority() || !Stall) {
         return;
     }
-    if (!CanUseOpenContainer(Stall)) {
+    if (!Stall->Server_IsOpener(this)) {
         return;
     }
     const FMythicTradePlan Plan = Stall->Server_ExecuteStallPurchase(this, StallSlotIndex, Quantity);
@@ -2044,7 +2099,7 @@ void AMythicPlayerController::ServerVendorRepair_Implementation(AMythicVendor *V
     if (!HasAuthority() || !Vendor || !PlayerInventory) {
         return;
     }
-    if (!CanUseOpenContainer(Vendor)) {
+    if (!Vendor->Server_IsOpener(this)) {
         return;
     }
     if (!GetInventoryView().Contains(PlayerInventory)) {
@@ -2071,7 +2126,7 @@ void AMythicPlayerController::ServerVendorRepairAll_Implementation(AMythicVendor
     if (!HasAuthority() || !Vendor || !PlayerInventory) {
         return;
     }
-    if (!CanUseOpenContainer(Vendor)) {
+    if (!Vendor->Server_IsOpener(this)) {
         return;
     }
     if (!GetInventoryView().Contains(PlayerInventory)) {
@@ -2094,7 +2149,7 @@ void AMythicPlayerController::ServerBuyback_Implementation(AMythicVendor *Vendor
     if (!HasAuthority() || !Vendor) {
         return;
     }
-    if (!CanUseOpenContainer(Vendor)) {
+    if (!Vendor->Server_IsOpener(this)) {
         return;
     }
     const FMythicTradePlan Plan = Vendor->Server_ExecuteBuyback(this, BuybackIndex);
@@ -2128,7 +2183,7 @@ void AMythicPlayerController::ServerSellAllJunk_Implementation(AMythicVendor *Ve
     if (!HasAuthority() || !Vendor) {
         return;
     }
-    if (!CanUseOpenContainer(Vendor)) {
+    if (!Vendor->Server_IsOpener(this)) {
         return;
     }
 
@@ -2470,10 +2525,9 @@ void AMythicPlayerController::ClientNotifyDeployRejected_Implementation(const FT
     RaiseHudNotice(Notice);
 }
 
-void AMythicPlayerController::ServerCloseContainer_Implementation(AMythicStorageContainer *Container) {
-    if (IsValid(Container)) {
-        Container->Server_RemoveOpener(this);
-    }
+void AMythicPlayerController::ServerCloseContainer_Implementation(uint8 VisitNumber) {
+    // A window can close while the server already opens the next container.
+    if (VisitNumber == ContainerVisit.Number) CloseContainer();
 }
 
 void AMythicPlayerController::ServerInteractPrimary_Implementation(AActor *Interactable) {
@@ -3559,6 +3613,7 @@ void AMythicPlayerController::ClientNotifyStatusLearned_Implementation(const FTe
 }
 
 void AMythicPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason) {
+    CloseContainer();
     if (RetiringSeat.IsValid()) RetiringSeat->Destroy();
     if (auto* ASC=GetCombatComponent()) ASC->ClearAbilityInput();
     if (const auto* LocalPlayer=GetLocalPlayer()) if (auto* Router=LocalPlayer->GetSubsystem<UCommonUIActionRouterBase>()) Router->OnActiveInputModeChanged().Remove(AbilityInputModeHandle);

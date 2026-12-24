@@ -31,11 +31,7 @@ EDataValidationResult UMythicPropScheduleComponent::IsDataValid(FDataValidationC
     if (!(DelaySeconds.X >= 0. && DelaySeconds.Y >= DelaySeconds.X)) {
         Problems.Add(NSLOCTEXT("MythicProp", "Delay", "Delay Seconds needs a shortest wait of zero or more and a longest wait that is not below it."));
     }
-    // A component inside a Blueprint has no owner. Its class default object stands in for one.
-    const auto* Class = GetTypedOuter<UClass>();
-    if (const auto* Prop = GetOwner() ? GetOwner() : Class ? Cast<AActor>(Class->GetDefaultObject()) : nullptr) {
-        UMythicPropCellTransformer::FindProblems(*Prop, Problems);
-    }
+    UMythicPropCellTransformer::FindProblems(*this, Problems);
     for (const auto& Problem : Problems) Context.AddError(Problem);
     return CombineDataValidationResults(Super::IsDataValid(Context),
         Problems.IsEmpty() ? EDataValidationResult::Valid : EDataValidationResult::Invalid);

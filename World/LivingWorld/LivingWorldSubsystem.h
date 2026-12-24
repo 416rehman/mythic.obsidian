@@ -45,6 +45,8 @@ class AMythicSettlement;
 class UMythicPersistentNPCRegistry;
 class UMythicDesignerSpawnerRegistry;
 class UMythicDomesticPopulation;
+class UMythicWorldSites;
+class UMythicWorldStorage;
 class UMythicFactionDatabaseSettings;
 class UMythicTerritoryGridSettings;
 class UMythicSocialGraph;
@@ -102,6 +104,8 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Living World")
     UMythicDesignerSpawnerRegistry *GetDesignerSpawnerRegistry() const { return DesignerSpawnerRegistry; }
     UMythicDomesticPopulation *GetDomesticPopulation() const { return DomesticPopulation; }
+    UMythicWorldSites *GetSites() const { return Sites; }
+    UMythicWorldStorage *GetStorage() const { return Storage; }
 
     UMythicSocialGraph *GetSocialGraph() const { return SocialGraph; }
 
@@ -359,6 +363,12 @@ private:
 
     UPROPERTY()
     TObjectPtr<UMythicDomesticPopulation> DomesticPopulation;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicWorldSites> Sites;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicWorldStorage> Storage;
 
     UPROPERTY()
     TObjectPtr<UMythicSocialGraph> SocialGraph;

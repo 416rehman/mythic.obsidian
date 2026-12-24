@@ -304,8 +304,8 @@ void AMythicPlayerStall::ServerSetListedPriceMultiplier_Implementation(float New
 }
 
 void AMythicPlayerStall::OnSecondaryInteract_Implementation(AActor *Interactor) {
-    AController *Controller = ResolveController(Interactor);
-    if (!HasAuthority() || !Controller || !IsStallOwner(Controller)) {
+    AMythicPlayerController *PC = FindPlayer(Interactor);
+    if (!HasAuthority() || !PC || !IsStallOwner(PC)) {
         Super::OnSecondaryInteract_Implementation(Interactor);
         return;
     }
@@ -314,8 +314,7 @@ void AMythicPlayerStall::OnSecondaryInteract_Implementation(AActor *Interactor) 
         const UMythicLootSettings *Dev = GetDefault<UMythicLootSettings>();
         CurrencyDef = Dev ? Dev->GetCurrencyItemDefinition() : nullptr;
     }
-    AMythicPlayerController *PC = Cast<AMythicPlayerController>(Controller);
-    if (TillCoins <= 0 || !CurrencyDef || !PC) {
+    if (TillCoins <= 0 || !CurrencyDef) {
         return;
     }
     // Whatever could not be minted stays in the till instead of vanishing.

@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "GameplayTagContainer.h"
+#include "World/Entity/MythicEntityId.h"
 #include "MythicOwnership.generated.h"
 
 
@@ -29,7 +30,9 @@ namespace MythicTheftCrime {
 
     MYTHIC_API bool ShouldSubmitTheft(const FMythicOwnership &Ownership, const FGameplayTag &ThiefFactionTag, bool bEnabled);
 
-    MYTHIC_API bool TrySubmitTheft(AActor *Instigator, AActor *OwnedActor, const FMythicOwnership &Ownership);
+    /** SERVER: submits the crime of taking from a place. Witnesses must see Place, so keep it clear of the ground. */
+    MYTHIC_API bool TrySubmitTheft(AActor *Instigator, const FMythicOwnership &Ownership, const FVector &Place,
+                                   const FMythicEntityId &OwnedId, AActor *OwnedActor = nullptr);
 }
 
 

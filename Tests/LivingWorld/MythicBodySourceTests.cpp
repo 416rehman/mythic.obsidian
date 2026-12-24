@@ -53,6 +53,7 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "Itemization/Inventory/MythicResidentGear.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "World/Sites/MythicWorldSites.h"
 
 namespace {
 class FWaitForIslandPlayer : public IAutomationLatentCommand {
@@ -161,6 +162,7 @@ public:
     using FWaitForIslandPlayer::FWaitForIslandPlayer;
 
 private:
+    TWeakObjectPtr<AMythicVendor> OpenStall;
     bool bMoved = false;
     bool bBought = false;
     bool bQueued = false;
@@ -222,13 +224,18 @@ private:
                 Buy(TEXT("Wood"), 16) && Buy(TEXT("PlantFiber"), 6) && Buy(Writ.GetFName(), 2) && Buy(Oats.GetFName(), 3))) return true;
             Test.TestTrue(TEXT("Trade builds rapport with the merchant"), Relations->GetCurrentWarmth(Trader) > Warmth);
             Test.TestEqual(TEXT("Furniture has no rapport"), Relations->GetCurrentWarmth(Stall), 0.f);
+            OpenStall = Vendor;
+            bBought = true;
+        }
+        if (auto* Vendor = OpenStall.Get()) {
+            Waiting = TEXT("the shipped trade menu");
             auto* Panel = ActiveTradeMenu(Keeper);
-            if (!Test.TestNotNull(TEXT("Trade opens the shipped menu"), Panel)) return true;
+            if (!Panel) return false;
             IMythicInteractable::Execute_OnPrimaryInteract(Vendor, &Pawn);
             Test.TestTrue(TEXT("Repeated input keeps the same visit"), ActiveTradeMenu(Keeper) == Panel && Vendor->Server_IsOpener(&Keeper));
             Panel->DeactivateWidget();
             Test.TestFalse(TEXT("Closing removes stock access"), Vendor->Server_IsOpener(&Keeper));
-            bBought = true;
+            OpenStall.Reset();
         }
         Waiting = TEXT("the village workbench");
         for (TActorIterator<AMythicConversionStation> It(&World); It; ++It) {
@@ -318,7 +325,7 @@ private:
             !Bag->GetItem(Slot) && Stock->CaptureCheckpoint(Snapshot) && Snapshot.Sites.Num() == 1)) return true;
         const auto& Site = Snapshot.Sites[0];
         auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
-        const auto* View = Views->Find(Stock->Presentation(Site.Id));
+        const auto* View = Views->Find(World.GetSubsystem<UMythicLivingWorldSubsystem>()->GetSites()->FindView(Site.Id));
         if (!Test.TestTrue(TEXT("The keeper owns the visible gate at the preview pose"),
             Site.Owner == Owner && Site.Gate.GetLocation().Equals(Ground.ImpactPoint, 2.) && View && View->Frame.IsSite())) return true;
         const auto Subject = View->Frame.Instance;

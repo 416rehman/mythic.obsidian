@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
+#include "AI/Mounts/MythicRiddenPawn.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/LocalLightComponent.h"
 #include "Engine/Engine.h"
@@ -208,10 +209,8 @@ bool FMythicPropValidationTest::RunTest(const FString&) {
     UMythicPropCellTransformer::FindProblems(*LampClass->GetDefaultObject<AActor>(), Problems);
     for (const auto& Problem : Problems) AddError(Problem.ToString());
 
-    const auto* Chest = LoadClass<AActor>(nullptr, TEXT("/Game/Mythic/World/Containers/BP_StorageChest.BP_StorageChest_C"));
-    if (!TestNotNull(TEXT("the authored chest"), Chest)) return false;
     Problems.Reset();
-    UMythicPropCellTransformer::FindProblems(*Chest->GetDefaultObject<AActor>(), Problems);
+    UMythicPropCellTransformer::FindProblems(*GetDefault<AMythicRiddenPawn>(), Problems);
     TestFalse(TEXT("an object with its own code is not a prop"), Problems.IsEmpty());
 
     auto* Schedule = NewObject<UMythicPropScheduleComponent>();

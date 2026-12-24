@@ -52,6 +52,7 @@
 #include "MassAbilityLoadout.h"
 #include "MassAbilitySet.h"
 #include "MassAbilityStep.h"
+#include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/Combat/MythicImpactRules.h"
 #include "GAS/Mounts/MythicTags_Mounts.h"
 #include "NativeGameplayTags.h"

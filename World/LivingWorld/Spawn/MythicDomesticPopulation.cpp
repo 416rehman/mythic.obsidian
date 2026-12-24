@@ -14,13 +14,9 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
+#include "World/Sites/MythicWorldSites.h"
 
 namespace {
-FIntPoint Sector(const FVector& Position) {
-    const double Width = UMythicPopulationSettings::Get().MaxDistance;
-    return FIntPoint(FMath::FloorToInt(Position.X / Width), FMath::FloorToInt(Position.Y / Width));
-}
-
 bool ValidPen(const FMythicPen& Pen, const UMythicTerritoryGrid& Grid) {
     return Pen.Owner.GetDomain() == EMythicEntityDomain::PlayerCharacter
         && Pen.Id.GetDomain() == EMythicEntityDomain::Runtime && Pen.Gate.IsValid()
@@ -67,10 +63,22 @@ FVector FMythicPen::Center() const {
     return Gate.GetLocation() + Gate.GetRotation().GetForwardVector() * UMythicPopulationSettings::Get().PenRadius;
 }
 
-void UMythicDomesticPopulation::IndexSite(const FMythicPen& Pen) {
+void UMythicDomesticPopulation::AddPen(const FMythicPen& Pen) {
     Pens.Add(Pen.Id).Pen = Pen;
     ++OwnerCounts.FindOrAdd(Pen.Owner);
-    Sectors.Add(Sector(Pen.Gate.GetLocation()), Pen.Id);
+    const auto& Policy = UMythicPopulationSettings::Get();
+    FMythicWorldSite Site;
+    Site.Pose = Pen.Gate;
+    Site.Identity = UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(Policy.PenIdentity);
+    Site.AnchorHeight = Policy.GateHeight;
+    Site.Provider = this;
+    WorldOwner->GetSites()->Add(Pen.Id, MoveTemp(Site));
+}
+
+void UMythicDomesticPopulation::RemovePen(const FMythicEntityId& Id) {
+    const auto Pen = Pens.FindAndRemoveChecked(Id).Pen;
+    if (--OwnerCounts.FindChecked(Pen.Owner) == 0) OwnerCounts.Remove(Pen.Owner);
+    WorldOwner->GetSites()->Remove(Id);
 }
 
 FMythicEntityId UMythicDomesticPopulation::Deploy(const FMythicEntityId& Keeper, const FTransform& Gate) {
@@ -81,47 +89,32 @@ FMythicEntityId UMythicDomesticPopulation::Deploy(const FMythicEntityId& Keeper,
     const FMythicPen Pen{FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::Runtime, FGuid::NewGuid()), Keeper, Gate};
     if (!ValidPen(Pen, *WorldOwner->GetTerritoryGrid()) || Overlaps(Pen.Center(), Policy.PenRadius)) return {};
     auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
-    if (Manager.RequiresDeferredCommands() || !UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(Policy.PenIdentity).IsValid()) return {};
-    IndexSite(Pen);
-    const auto Cell = Sector(Gate.GetLocation());
-    TArray<FMythicEntityId> Arrivals;
-    if (VisibleSectors.Contains(Cell)) Arrivals.Add(Pen.Id);
-    else Sectors.MultiFind(Cell, Arrivals);
-    ShowSites(Manager, Arrivals);
-    if (!Presentation(Pen.Id).IsSet()) {
-        Sectors.RemoveSingle(Cell, Pen.Id);
-        Pens.Remove(Pen.Id);
-        if (--OwnerCounts.FindChecked(Keeper) == 0) OwnerCounts.Remove(Keeper);
+    if (Manager.RequiresDeferredCommands()) return {};
+    AddPen(Pen);
+    if (!WorldOwner->GetSites()->Show(Manager, Pen.Id)) {
+        RemovePen(Pen.Id);
         return {};
     }
-    VisibleSectors.Add(Cell);
     return Pen.Id;
 }
 
 bool UMythicDomesticPopulation::Overlaps(const FVector& Location, float Radius) const {
     if (Pens.IsEmpty()) return false;
-    const double Padding = UMythicPopulationSettings::Get().PenRadius;
-    const double Reach = Radius + Padding;
-    const auto Min = Sector(Location - FVector(Reach + Padding));
-    const auto Max = Sector(Location + FVector(Reach + Padding));
-    for (int32 X = Min.X; X <= Max.X; ++X) {
-        for (int32 Y = Min.Y; Y <= Max.Y; ++Y) {
-            for (auto It = Sectors.CreateConstKeyIterator({X, Y}); It; ++It) {
-                if (FVector::DistSquaredXY(Pens.FindChecked(It.Value()).Pen.Center(), Location) < FMath::Square(Reach)) return true;
-            }
-        }
-    }
-    return false;
+    const double PenRadius = UMythicPopulationSettings::Get().PenRadius;
+    const double Reach = Radius + PenRadius;
+    bool bOverlaps = false;
+    // A gate stands one radius from the center of its pen.
+    WorldOwner->GetSites()->VisitNear(Location, Reach + PenRadius, [&](const FMythicEntityId& Id, const FMythicWorldSite&) {
+        const auto* Site = Pens.Find(Id);
+        bOverlaps = Site && FVector::DistSquaredXY(Site->Pen.Center(), Location) < FMath::Square(Reach);
+        return !bOverlaps;
+    });
+    return bOverlaps;
 }
 
 const FMythicPen* UMythicDomesticPopulation::FindPen(const FMythicEntityId& Site) const {
     const auto* Record = Pens.Find(Site);
     return Record ? &Record->Pen : nullptr;
-}
-
-FMassEntityHandle UMythicDomesticPopulation::Presentation(const FMythicEntityId& Site) const {
-    const auto* Record = Pens.Find(Site);
-    return Record ? Record->View : FMassEntityHandle{};
 }
 
 TConstArrayView<FMassEntityHandle> UMythicDomesticPopulation::Members(const FMythicEntityId& Site) const {
@@ -133,77 +126,10 @@ void UMythicDomesticPopulation::RefreshPen(const FMythicEntityId& Site) {
     if (auto* Record = Pens.Find(Site)) ++Record->Revision;
 }
 
-void UMythicDomesticPopulation::ShowSites(FMassEntityManager& Manager, TConstArrayView<FMythicEntityId> NewSites) {
-    if (NewSites.IsEmpty()) return;
-    auto* Views = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
-    const auto& Policy = UMythicPopulationSettings::Get();
-    const auto Cover = UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(Policy.PenIdentity);
-    auto* Registry = GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>();
-    if (!Views || !Registry || !Cover.IsValid()) return;
-    TArray<FMassEntityHandle> Failed;
-    MythicNpcSpawner::CreateEntities(Manager, EMythicNpcTemplate::Site, NewSites.Num(), [&](TConstArrayView<FMassEntityHandle> Batch) {
-        for (int32 i = 0; i < Batch.Num(); ++i) {
-            auto& Record = Pens.FindChecked(NewSites[i]);
-            Record.View = Batch[i];
-            Manager.GetFragmentDataChecked<FTransformFragment>(Record.View).GetMutableTransform() = Record.Pen.Gate;
-            const auto Instance = Registry->AllocateAuthorityInstance(Record.Pen.Id);
-            if (!Views->PublishSite(Record.View, Instance, Record.Pen.Gate, Cover, Policy.GateHeight)) {
-                Registry->ReleaseAuthorityInstance(Instance);
-                Failed.Add(Record.View);
-                Record.View = {};
-            }
-        }
-    });
-    if (!Failed.IsEmpty()) Manager.BatchDestroyEntities(Failed);
-}
-
-void UMythicDomesticPopulation::HideSites(FMassEntityManager& Manager, TConstArrayView<FMassEntityHandle> Retiring) {
-    if (Retiring.IsEmpty()) return;
-    if (auto* Views = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>()) Views->Forget(Retiring);
-    Manager.BatchDestroyEntities(Retiring);
-}
-
-void UMythicDomesticPopulation::ReleaseSites(FMassEntityManager& Manager) {
-    TArray<FMassEntityHandle> Retiring;
-    for (auto& Pair : Pens) {
-        if (Pair.Value.View.IsSet()) Retiring.Add(Pair.Value.View);
-    }
-    HideSites(Manager, Retiring);
-    VisibleSectors.Reset();
-    Sectors.Reset();
-    OwnerCounts.Reset();
-    Pens.Reset();
-}
-
-void UMythicDomesticPopulation::UpdateSites(FMassEntityManager& Manager, TConstArrayView<FVector> Eyes) {
-    // Only sector crossings create or retire rows. The stock replication grid handles per-connection relevance.
-    auto& Next = NextSectors;
-    Next.Reset();
-    for (const FVector& Eye : Eyes) {
-        const auto Home = Sector(Eye);
-        for (int32 X = -1; X <= 1; ++X) {
-            for (int32 Y = -1; Y <= 1; ++Y) {
-                const auto Key = Home + FIntPoint(X, Y);
-                if (Sectors.Contains(Key)) Next.Add(Key);
-            }
-        }
-    }
-    TArray<FMassEntityHandle> Retiring;
-    for (const auto Key : VisibleSectors) {
-        if (Next.Contains(Key)) continue;
-        for (auto It = Sectors.CreateConstKeyIterator(Key); It; ++It) {
-            auto& Handle = Pens.FindChecked(It.Value()).View;
-            if (Handle.IsSet()) Retiring.Add(Handle);
-            Handle = {};
-        }
-    }
-    HideSites(Manager, Retiring);
-    TArray<FMythicEntityId> Arrivals;
-    for (const auto Key : Next) {
-        if (!VisibleSectors.Contains(Key)) Sectors.MultiFind(Key, Arrivals);
-    }
-    ShowSites(Manager, Arrivals);
-    Swap(VisibleSectors, Next);
+void UMythicDomesticPopulation::ReleaseSites() {
+    TArray<FMythicEntityId> Leaving;
+    Pens.GenerateKeyArray(Leaving);
+    for (const auto& Id : Leaving) RemovePen(Id);
 }
 
 void UMythicDomesticPopulation::Bind(FMassEntityManager& Manager, FMassEntityHandle Entity, const FEntry& Entry) {
@@ -471,7 +397,7 @@ bool UMythicDomesticPopulation::Prepare(FCheckpoint& Pending, const UMythicPersi
 void UMythicDomesticPopulation::InstallCheckpoint(FCheckpoint&& Pending) {
     Entities.Reset();
     Mounts.Reset();
-    for (const auto& Site : Pending.Sites) IndexSite(Site);
+    for (const auto& Site : Pending.Sites) AddPen(Site);
     Restoring = MoveTemp(Pending);
 }
 

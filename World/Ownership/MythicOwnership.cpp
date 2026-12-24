@@ -34,15 +34,10 @@ bool IsTheft(const FMythicOwnership &Ownership) {
     return ShouldSubmitTheft(Ownership, FGameplayTag(), GetDefault<UMythicRelationsAndLawSettings>()->bOwnershipCrimeEnabled);
 }
 
-bool TrySubmitTheft(AActor *Instigator, AActor *OwnedActor, const FMythicOwnership &Ownership) {
-    if (!Instigator || !OwnedActor) {
-        return false;
-    }
-    UWorld *World = OwnedActor->GetWorld();
-    if (!World) {
-        return false;
-    }
-    if (!OwnedActor->HasAuthority()) {
+bool TrySubmitTheft(AActor *Instigator, const FMythicOwnership &Ownership, const FVector &Place, const FMythicEntityId &OwnedId,
+                    AActor *OwnedActor) {
+    UWorld *World = Instigator ? Instigator->GetWorld() : nullptr;
+    if (!World || World->GetNetMode() == NM_Client) {
         return false;
     }
 
@@ -83,8 +78,8 @@ bool TrySubmitTheft(AActor *Instigator, AActor *OwnedActor, const FMythicOwnersh
     FMythicActionEvent Theft;
     Theft.Perpetrator = ThiefPawn ? ThiefPawn : Instigator;
     Theft.Victim = OwnedActor;
-    // An object's origin rests on the ground, where the terrain hides it from every witness.
-    if (const FBox Body = OwnedActor->GetComponentsBoundingBox(); Body.IsValid) Theft.IncidentLocation = Body.GetCenter();
+    Theft.SubjectEntityId = OwnedId;
+    Theft.IncidentLocation = Place;
     Theft.VictimFactionOverride = OwnerFactionId;
     Theft.ActionTag = TAG_LIVINGWORLD_ACTION_THEFT_STEAL;
     Theft.CategoryFlags = EMythicEventCategory::Crime;
@@ -101,7 +96,10 @@ UMythicOwnershipComponent::UMythicOwnershipComponent() {
 }
 
 bool UMythicOwnershipComponent::TrySubmitTheft(AActor *Instigator) {
-    return MythicTheftCrime::TrySubmitTheft(Instigator, GetOwner(), Ownership);
+    // An object's origin rests on the ground, where the terrain hides it from every witness.
+    const FBox Body = GetOwner()->GetComponentsBoundingBox();
+    const FVector Place = Body.IsValid ? Body.GetCenter() : GetOwner()->GetActorLocation();
+    return MythicTheftCrime::TrySubmitTheft(Instigator, Ownership, Place, {}, GetOwner());
 }
 
 void UMythicOwnershipComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {

@@ -4,17 +4,13 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
 #include "Mythic.h"
 #include "MythicContainerStock.h"
 #include "Itemization/ItemizationSubsystem.h"
-#include "Itemization/Inventory/ItemDefinition.h"
-#include "Itemization/Inventory/MythicInventoryComponent.h"
-#include "Itemization/Inventory/MythicItemInstance.h"
-#include "Itemization/Loot/MythicLootManagerSubsystem.h"
+#include "MythicContainerInventory.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Player/MythicPlayerController.h"
-#include "Rewards/LootReward.h"
 #include "TimerManager.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "Serialization/MemoryWriter.h"
@@ -34,13 +30,19 @@ AMythicStorageContainer::AMythicStorageContainer() {
     Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Mesh"));
     Mesh->SetupAttachment(SceneRoot);
 
-    ContainerInventory = CreateDefaultSubobject<UMythicInventoryComponent>(TEXT("ContainerInventory"));
+    ContainerInventory = CreateDefaultSubobject<UMythicContainerInventory>(TEXT("ContainerInventory"));
     ContainerInventory->SetIsReplicated(true);
 }
 
 void AMythicStorageContainer::BeginPlay() {
     Super::BeginPlay();
-    if (HasAuthority() && IsAvailable()) StartStocking();
+    if (!HasAuthority()) return;
+    UMythicContainerInventory::FPlace Place;
+    Place.Name = ContainerName;
+    Place.Location = GetActorLocation();
+    Place.Reach = FMath::Sqrt(ServerUseRangeSq);
+    GetContainerInventory()->Describe(Place);
+    if (IsAvailable()) StartStocking();
 }
 
 void AMythicStorageContainer::StartStocking() {
@@ -66,7 +68,7 @@ void AMythicStorageContainer::EndPlay(const EEndPlayReason::Type EndPlayReason) 
 
 void AMythicStorageContainer::StopStocking() {
     CancelPendingInitialStock();
-    Openers.Reset();
+    GetContainerInventory()->CloseForAll();
     GetWorldTimerManager().ClearTimer(RestockTimer);
 }
 
@@ -84,16 +86,12 @@ void AMythicStorageContainer::OnInitialStockReady(bool, int32) {
     ServerStock();
 }
 
+UMythicContainerInventory *AMythicStorageContainer::GetContainerInventory() const {
+    return CastChecked<UMythicContainerInventory>(ContainerInventory);
+}
+
 bool AMythicStorageContainer::IsEmpty() const {
-    if (!ContainerInventory) {
-        return true;
-    }
-    for (const FMythicInventorySlotEntry &Slot : ContainerInventory->GetAllSlots()) {
-        if (Slot.SlottedItemInstance) {
-            return false;
-        }
-    }
-    return true;
+    return GetContainerInventory()->IsEmpty();
 }
 
 void AMythicStorageContainer::ServerRestockTick() {
@@ -104,110 +102,38 @@ void AMythicStorageContainer::ServerRestockTick() {
 }
 
 int32 AMythicStorageContainer::ServerStock() {
-    if (!HasAuthority() || !IsAvailable() || StockTables.IsEmpty() || !ContainerInventory || InitialStockReady.IsValid()) {
+    if (!HasAuthority() || !IsAvailable() || StockTables.IsEmpty() || InitialStockReady.IsValid()) {
         return 0;
     }
-
-    UMythicLootManagerSubsystem *LootManager = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
-    if (!LootManager) {
-        UE_LOG(Myth, Warning, TEXT("%s: cannot stock — no loot manager subsystem (server-only)."), *GetName());
-        return 0;
-    }
-
     bStockInitialized = true;
-    FRandomStream Stream(FMath::Rand());
-
-    int32 Added = 0;
-    TArray<MythicContainerStock::FStockEntry> Flat;
-    TArray<MythicContainerStock::FStockRoll> Rolls;
-
-    for (const UMythicLootTable *Table : StockTables) {
-        if (!Table) {
-            continue;
-        }
-
-        Flat.Reset(Table->Entries.Num());
-        for (const FLootTableEntry &Entry : Table->Entries) {
-            MythicContainerStock::FStockEntry Out;
-            Out.OverrideDropChance = Entry.OverrideDropChance;
-            Out.StackMin = Entry.StackRange.Min;
-            Out.StackMax = Entry.StackRange.Max;
-            Out.bStackable = Entry.Item && Entry.Item->StackSizeMax > 1;
-            Flat.Add(Out);
-        }
-
-        MythicContainerStock::RollStock(Flat, Table->DropChance, Table->MaxItems, StockDefaultEntryChance, Stream, Rolls);
-
-        for (const MythicContainerStock::FStockRoll &Roll : Rolls) {
-            if (!Table->Entries.IsValidIndex(Roll.EntryIndex)) {
-                continue;
-            }
-            UItemDefinition *Def = Table->Entries[Roll.EntryIndex].Item;
-            if (!Def) {
-                continue;
-            }
-            UMythicInventoryComponent *Inventory = GetInventoryForItemDefinition(Def);
-            if (!Inventory) {
-                UE_LOG(Myth, Warning, TEXT("%s cannot stock item type %s"), *GetName(), *Def->ItemType.ToString());
-                continue;
-            }
-            const int32 Missing = bRestockOnlyWhenEmpty ? Roll.Quantity : Roll.Quantity - Inventory->GetItemCount(Def);
-            if (Missing <= 0) continue;
-            UMythicItemInstance *Item = LootManager->Create(Def, Missing, nullptr, FMath::Max(1, StockItemLevel));
-            if (!Item) {
-                continue;
-            }
-            const int32 Quantity = Item->GetStacks();
-            const int32 Inserted = Inventory->AddToAnySlot(Item);
-            if (Inserted > 0) {
-                Inventory->NotifyOwnerItemAcquired(Def, Inserted);
-                ++Added;
-            }
-            if (Inserted < Quantity) {
-                Item->Destroy();
-                UE_LOG(Myth, Warning,
-                       TEXT("%s: stock overflowed while adding %s — the container is full. Stopping this pass; give it "
-                            "more slots or lower the table's MaxItems."),
-                       *GetName(), *Def->GetName());
-                return Added;
-            }
-        }
-    }
-
-    UE_LOG(Myth, Verbose, TEXT("%s: stocked %d item stack(s) from %d table(s)."), *GetName(), Added, StockTables.Num());
-    return Added;
-}
-
-AController *AMythicStorageContainer::ResolveController(AActor *Interactor) {
-    if (AController *C = Cast<AController>(Interactor)) {
-        return C;
-    }
-    if (const APawn *P = Cast<APawn>(Interactor)) {
-        return P->GetController();
-    }
-    return nullptr;
+    FMythicStockRules Rules;
+    Rules.Tables = StockTables;
+    Rules.ItemLevel = StockItemLevel;
+    Rules.DefaultRowChance = StockDefaultEntryChance;
+    Rules.bOnlyWhenEmpty = bRestockOnlyWhenEmpty;
+    return MythicContainerStock::Fill(*ContainerInventory, Rules, GetTypeHash(GetPathName()), UMythicClockSubsystem::Now(*GetWorld()));
 }
 
 TConstArrayView<UMythicInventoryComponent *> AMythicStorageContainer::GetInventoryView() const {
-    return {&ContainerInventory, ContainerInventory ? 1 : 0};
+    return {&ContainerInventory, 1};
 }
 
 UMythicCombatComponent *AMythicStorageContainer::GetSchematicsASC() const {
     return nullptr;
 }
 
+AMythicPlayerController *AMythicStorageContainer::FindPlayer(AActor *Interactor) {
+    const auto *Pawn = Cast<APawn>(Interactor);
+    return Cast<AMythicPlayerController>(Pawn ? Pawn->GetController() : Interactor);
+}
+
 void AMythicStorageContainer::OnPrimaryInteract_Implementation(AActor *Interactor) {
-    AMythicPlayerController *PC = Cast<AMythicPlayerController>(ResolveController(Interactor));
-    if (!PC || !IsAvailable() || !IsActorInRange(PC->GetPawn())) return;
+    auto *PC = FindPlayer(Interactor);
+    if (!PC || !IsAvailable()) return;
     if (HasAuthority()) {
-        Openers.Add(PC);
+        PC->OpenContainer(*GetContainerInventory());
     } else {
         PC->ServerInteractPrimary(this);
-    }
-
-    if (PC->IsLocalController() && PC->ActiveContainer.Get() != this) {
-        PC->ActiveContainer = this;
-        OnContainerOpened(PC);
     }
 }
 
@@ -236,24 +162,11 @@ void AMythicStorageContainer::OnUnfocused_Implementation(AActor *Interactor) {
 }
 
 bool AMythicStorageContainer::IsActorInRange(const AActor *Actor) const {
-    if (ServerUseRangeSq <= 0.0f) {
-        return true;
-    }
-    if (!Actor) {
-        return false;
-    }
-    return FVector::DistSquared(Actor->GetActorLocation(), GetActorLocation()) <= ServerUseRangeSq;
+    return GetContainerInventory()->IsInReach(Actor);
 }
 
 bool AMythicStorageContainer::Server_IsOpener(const AMythicPlayerController *PC) const {
-    return HasAuthority() && PC && Openers.Contains(const_cast<AMythicPlayerController *>(PC))
-        && IsActorInRange(PC->GetPawn()) && IsAvailable();
-}
-
-void AMythicStorageContainer::Server_RemoveOpener(AMythicPlayerController *PC) {
-    if (PC) {
-        Openers.Remove(PC);
-    }
+    return PC && PC->CanUseOpenContainer(GetContainerInventory()) && IsAvailable();
 }
 
 void AMythicStorageContainer::SerializeCustomData(TArray<uint8> &OutCustomData) {

@@ -1,0 +1,185 @@
+#include "World/Sites/MythicWorldSites.h"
+
+#include "Engine/Level.h"
+#include "Engine/World.h"
+#include "MassCommonFragments.h"
+#include "MassEntitySubsystem.h"
+#include "Replication/MythicNpcReplication.h"
+#include "Settings/MythicPopulationSettings.h"
+#include "World/Entity/MythicEntityIdentityDefinition.h"
+#include "World/Entity/MythicEntityPresentationRegistry.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
+#include "World/Sites/MythicSiteComponent.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MythicWorldSites)
+
+namespace {
+FIntPoint Sector(const FVector& Position) {
+    const double Width = UMythicPopulationSettings::Get().MaxDistance;
+    return FIntPoint(FMath::FloorToInt(Position.X / Width), FMath::FloorToInt(Position.Y / Width));
+}
+
+const UMythicSiteCell* FindCell(ULevel* Level) {
+    return Cast<UMythicSiteCell>(Level->GetAssetUserDataOfClass(UMythicSiteCell::StaticClass()));
+}
+}
+
+void UMythicWorldSites::Start() {
+    FWorldDelegates::LevelAddedToWorld.AddUObject(this, &ThisClass::AddLevel);
+    FWorldDelegates::PreLevelRemovedFromWorld.AddUObject(this, &ThisClass::RemoveLevel);
+    auto* World = GetWorld();
+    for (auto* Level : World->GetLevels()) AddLevel(Level, World);
+}
+
+void UMythicWorldSites::Stop() {
+    FWorldDelegates::LevelAddedToWorld.RemoveAll(this);
+    FWorldDelegates::PreLevelRemovedFromWorld.RemoveAll(this);
+    Sites.Reset();
+    Sectors.Reset();
+    VisibleSectors.Reset();
+    GrownSectors.Reset();
+}
+
+void UMythicWorldSites::AddLevel(ULevel* Level, UWorld* World) {
+    if (World != GetWorld() || !Level) return;
+    const auto* Cell = FindCell(Level);
+    if (!Cell) return;
+    for (const auto& Source : Cell->Sources) {
+        for (const auto& Spot : Source.Spots) Add(*Source.Settings, Spot);
+    }
+}
+
+void UMythicWorldSites::RemoveLevel(ULevel* Level, UWorld* World) {
+    if (World != GetWorld() || !Level) return;
+    const auto* Cell = FindCell(Level);
+    if (!Cell) return;
+    for (const auto& Source : Cell->Sources) {
+        for (const auto& Spot : Source.Spots) Remove(MakeId(Spot.Id));
+    }
+}
+
+FMythicEntityId UMythicWorldSites::MakeId(const FGuid& Placement) {
+    return FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::AuthoredWorld, Placement);
+}
+
+bool UMythicWorldSites::Add(const UMythicSiteComponent& Settings, const FMythicSiteSpot& Spot) {
+    FMythicWorldSite Site;
+    Site.Pose = Spot.Pose;
+    Site.Identity = UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(Settings.Identity);
+    Site.AnchorHeight = Spot.AnchorHeight;
+    Site.Provider = Settings.FindProvider(*GetTypedOuter<UMythicLivingWorldSubsystem>());
+    Site.Settings = &Settings;
+    return Add(MakeId(Spot.Id), MoveTemp(Site));
+}
+
+bool UMythicWorldSites::Add(const FMythicEntityId& Id, FMythicWorldSite Site) {
+    if (!Id.IsValid() || !Site.Identity.IsValid() || !Site.Provider.IsValid() || Sites.Contains(Id)) return false;
+    const auto Cell = Sector(Site.Pose.GetLocation());
+    Sites.Add(Id, MoveTemp(Site));
+    Sectors.Add(Cell, Id);
+    GrownSectors.Add(Cell);
+    return true;
+}
+
+void UMythicWorldSites::Remove(const FMythicEntityId& Id) {
+    if (!Sites.Contains(Id)) return;
+    OnLeaving.Broadcast(Id);
+    const auto Site = Sites.FindAndRemoveChecked(Id);
+    Sectors.RemoveSingle(Sector(Site.Pose.GetLocation()), Id);
+    if (Site.View.IsSet()) {
+        Hide(GetWorld()->GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager(), {Site.View});
+    }
+}
+
+FMassEntityHandle UMythicWorldSites::FindView(const FMythicEntityId& Id) const {
+    const auto* Site = Sites.Find(Id);
+    return Site ? Site->View : FMassEntityHandle();
+}
+
+void UMythicWorldSites::VisitNear(const FVector& Location, double Reach,
+    TFunctionRef<bool(const FMythicEntityId&, const FMythicWorldSite&)> Visit) const {
+    const auto Min = Sector(Location - FVector(Reach));
+    const auto Max = Sector(Location + FVector(Reach));
+    for (int32 X = Min.X; X <= Max.X; ++X) {
+        for (int32 Y = Min.Y; Y <= Max.Y; ++Y) {
+            for (auto It = Sectors.CreateConstKeyIterator({X, Y}); It; ++It) {
+                const auto& Site = Sites.FindChecked(It.Value());
+                if (FVector::DistSquaredXY(Site.Pose.GetLocation(), Location) <= FMath::Square(Reach) && !Visit(It.Value(), Site)) return;
+            }
+        }
+    }
+}
+
+bool UMythicWorldSites::Show(FMassEntityManager& Manager, const FMythicEntityId& Id) {
+    const auto* Site = Sites.Find(Id);
+    if (!Site) return false;
+    // An update retires only what stands in a visible sector.
+    VisibleSectors.Add(Sector(Site->Pose.GetLocation()));
+    if (!Site->View.IsSet()) Show(Manager, MakeConstArrayView(&Id, 1));
+    return Site->View.IsSet();
+}
+
+void UMythicWorldSites::Show(FMassEntityManager& Manager, TConstArrayView<FMythicEntityId> Arrivals) {
+    if (Arrivals.IsEmpty()) return;
+    auto* Views = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    auto* Registry = GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>();
+    if (!Views || !Registry) return;
+    TArray<FMassEntityHandle> Failed;
+    MythicNpcSpawner::CreateEntities(Manager, EMythicNpcTemplate::Site, Arrivals.Num(), [&](TConstArrayView<FMassEntityHandle> Batch) {
+        for (int32 Index = 0; Index < Batch.Num(); ++Index) {
+            const auto& Id = Arrivals[Index];
+            auto& Site = Sites.FindChecked(Id);
+            Site.View = Batch[Index];
+            Manager.GetFragmentDataChecked<FTransformFragment>(Site.View).GetMutableTransform() = Site.Pose;
+            const auto Instance = Registry->AllocateAuthorityInstance(Id);
+            if (!Views->PublishSite(Site.View, Instance, Site.Pose, Site.Identity, Site.AnchorHeight)) {
+                Registry->ReleaseAuthorityInstance(Instance);
+                Failed.Add(Site.View);
+                Site.View = {};
+            }
+        }
+    });
+    if (!Failed.IsEmpty()) Manager.BatchDestroyEntities(Failed);
+}
+
+void UMythicWorldSites::Hide(FMassEntityManager& Manager, TConstArrayView<FMassEntityHandle> Retiring) {
+    if (Retiring.IsEmpty()) return;
+    if (auto* Views = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>()) Views->Forget(Retiring);
+    Manager.BatchDestroyEntities(Retiring);
+}
+
+void UMythicWorldSites::Update(FMassEntityManager& Manager, TConstArrayView<FVector> Eyes) {
+    // Only sector crossings create or retire rows. The stock replication grid handles per-connection relevance.
+    auto& Next = NextSectors;
+    Next.Reset();
+    for (const FVector& Eye : Eyes) {
+        const auto Home = Sector(Eye);
+        for (int32 X = -1; X <= 1; ++X) {
+            for (int32 Y = -1; Y <= 1; ++Y) {
+                const auto Key = Home + FIntPoint(X, Y);
+                if (Sectors.Contains(Key)) Next.Add(Key);
+            }
+        }
+    }
+    TArray<FMassEntityHandle> Retiring;
+    for (const auto Key : VisibleSectors) {
+        if (Next.Contains(Key)) continue;
+        for (auto It = Sectors.CreateConstKeyIterator(Key); It; ++It) {
+            auto& Handle = Sites.FindChecked(It.Value()).View;
+            if (Handle.IsSet()) Retiring.Add(Handle);
+            Handle = {};
+        }
+    }
+    Hide(Manager, Retiring);
+    TArray<FMythicEntityId> Arrivals;
+    for (const auto Key : Next) {
+        if (VisibleSectors.Contains(Key) && !GrownSectors.Contains(Key)) continue;
+        for (auto It = Sectors.CreateConstKeyIterator(Key); It; ++It) {
+            if (!Sites.FindChecked(It.Value()).View.IsSet()) Arrivals.Add(It.Value());
+        }
+    }
+    GrownSectors.Reset();
+    Show(Manager, Arrivals);
+    Swap(VisibleSectors, Next);
+}

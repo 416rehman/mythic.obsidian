@@ -8,6 +8,7 @@
 #include "CommonInputModeTypes.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
+#include "Itemization/Storage/MythicContainerInventory.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "AI/Party/MythicPartyTypes.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
@@ -231,7 +232,20 @@ public:
     void ServerConversionSetAutoRepeat(AMythicConversionStation *Station, bool bRepeat);
 
     UFUNCTION(Server, Reliable, Category = "Storage")
-    void ServerCloseContainer(AMythicStorageContainer *Container);
+    void ServerCloseContainer(uint8 VisitNumber);
+
+    /** SERVER: lets this player look into a container within reach. It closes when they walk away or lose their body. */
+    bool OpenContainer(UMythicContainerInventory &Container);
+    void CloseContainer();
+
+    UMythicContainerInventory *GetOpenContainer() const { return ContainerVisit.Container; }
+    uint8 GetContainerVisitNumber() const { return ContainerVisit.Number; }
+    bool CanUseOpenContainer(const UMythicContainerInventory *Container) const;
+
+    /** Raised on this player's machine when a container opens or closes. */
+    FSimpleMulticastDelegate OnContainerVisitChanged;
+
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
     /** The HUD drawn for this controller on its own machine; null on a server or before the HUD exists. */
     UMythicHUDLayout *FindLocalHUDLayout();
@@ -643,14 +657,6 @@ public:
     UFUNCTION(Client, Unreliable, Category = "Mythic|HUD")
     void ClientPokeHudElement(FName ElementName);
 
-    // ---- Open container / vendor ----
-    /**
-     * The container or vendor this player most recently opened, client-side. Set on the interact that opens it, so a
-     * trade or storage screen can bind to the right actor without the Blueprint having to hand it over.
-     */
-    UPROPERTY(BlueprintReadOnly, Transient, Category = "Mythic|Interaction")
-    TWeakObjectPtr<AActor> ActiveContainer;
-
     UFUNCTION(Client, Reliable, Category = "Itemization")
     void ClientNotifyTradeResult(EMythicTradeResult Result);
 
@@ -805,7 +811,19 @@ private:
     TArray<FMythicWorldCue> PendingWorldCues;
     FTimerHandle CombatFeedbackTimer;
 
-    bool CanUseOpenContainer(const AMythicStorageContainer *Container) const;
+    UFUNCTION()
+    void OnRep_ContainerVisit();
+
+    void ShowOpenContainer();
+
+    void HandleVisitorMoved(USceneComponent *Body, EUpdateTransformFlags Flags, ETeleportType Teleport);
+
+    UPROPERTY(ReplicatedUsing = OnRep_ContainerVisit)
+    FMythicContainerVisit ContainerVisit;
+
+    TWeakObjectPtr<USceneComponent> VisitorBody;
+    FTimerHandle ContainerWindowTimer;
+
     bool CanPlayerAccessInventory(UMythicInventoryComponent *Inventory) const;
     EMythicInventoryActionResult TransferItem(
         const FMythicInventorySourceLocator &Source, UMythicInventoryComponent *Target, int32 &OutMoved);

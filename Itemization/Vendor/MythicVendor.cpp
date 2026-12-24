@@ -62,7 +62,6 @@ void AMythicVendor::EndPlay(EEndPlayReason::Type Reason) {
         Living->OnPopulationReady.RemoveAll(this);
         if (auto* Registry = Living->GetDesignerSpawnerRegistry()) Registry->UnbindPost(Keeper);
     }
-    OnClosed.Broadcast();
     Super::EndPlay(Reason);
 }
 
@@ -92,14 +91,9 @@ void AMythicVendor::ApplyDuty(const FMythicPostDuty& Duty) {
             StartStocking();
         } else {
             StopStocking();
-            OnRep_Open();
         }
     }
     ForceNetUpdate();
-}
-
-void AMythicVendor::OnRep_Open() {
-    if (!bOpen) OnClosed.Broadcast();
 }
 
 bool AMythicVendor::IsAvailable() const {

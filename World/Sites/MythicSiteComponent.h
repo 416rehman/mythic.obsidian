@@ -1,0 +1,82 @@
+#pragma once
+
+#include "Components/ActorComponent.h"
+#include "Engine/AssetUserData.h"
+#include "MythicSiteComponent.generated.h"
+
+class UMythicEntityIdentityDefinition;
+class UMythicLivingWorldSubsystem;
+
+/** One placed copy of a site. */
+USTRUCT()
+struct MYTHIC_API FMythicSiteSpot {
+    GENERATED_BODY()
+
+    /** The placed copy's own identity. Saves refer to it. */
+    UPROPERTY()
+    FGuid Id;
+
+    UPROPERTY()
+    FTransform Pose;
+
+    /** Centimeters from the ground to the point players aim at. */
+    UPROPERTY()
+    uint16 AnchorHeight = 0;
+};
+
+/**
+ * Lets players act on a prop. In play a copy is one row in the world's list of sites and its meshes are shared, so a
+ * thousand copies add no actors. Copies in a map without streaming cells stay actors and use the same row.
+ */
+UCLASS(Abstract)
+class MYTHIC_API UMythicSiteComponent : public UActorComponent {
+    GENERATED_BODY()
+
+public:
+    /** The name, icon and kind players read when they look at it. Its Stationary Mesh stays empty, because the prop brings its own meshes. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Site")
+    TSoftObjectPtr<UMythicEntityIdentityDefinition> Identity;
+
+    /** The object that answers for the actions players can take here. */
+    virtual UObject* FindProvider(const UMythicLivingWorldSubsystem& Living) const PURE_VIRTUAL(UMythicSiteComponent::FindProvider, return nullptr;);
+
+    static FMythicSiteSpot MakeSpot(const AActor& Prop);
+
+    virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+
+protected:
+    /** Says what a designer still has to fill in. */
+    virtual void FindProblems(TArray<FText>& Problems) const;
+#endif
+};
+
+USTRUCT()
+struct FMythicSiteSource {
+    GENERATED_BODY()
+
+    /** Settings shared by every spot. This component never joins a world. */
+    UPROPERTY()
+    TObjectPtr<UMythicSiteComponent> Settings;
+
+    UPROPERTY()
+    TArray<FMythicSiteSpot> Spots;
+};
+
+/** The sites taken from the props in one streaming cell. */
+UCLASS()
+class MYTHIC_API UMythicSiteCell final : public UAssetUserData {
+    GENERATED_BODY()
+
+public:
+#if WITH_EDITOR
+    /** Takes the component from its prop, or shares the settings of an equal one. */
+    void Take(UMythicSiteComponent& Site, const FMythicSiteSpot& Spot);
+#endif
+
+    UPROPERTY()
+    TArray<FMythicSiteSource> Sources;
+};
