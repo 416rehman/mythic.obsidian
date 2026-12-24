@@ -12,6 +12,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/Level.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
@@ -42,6 +43,7 @@
 #include "UObject/UObjectHash.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/UnrealType.h"
+#include "World/Props/MythicPropCellTransformer.h"
 
 namespace MythicArchTests {
 
@@ -717,6 +719,73 @@ bool FMythicArchUniqueIdsTest::RunTest(const FString &Parameters) {
     Report.FailStaleEntries();
     return true;
 }
+
+#if WITH_EDITOR
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArchPlacedActorsTest, "Mythic.Arch.World.PlacedActors",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FMythicArchPlacedActorsTest::RunTest(const FString &) {
+    MythicArchTests::FReport Report(*this, TEXT("ARCH-TEST-PLACED-ACTOR"),
+        TEXT("An object placed on a shipped map keeps no actor in play unless arch/ownership.json allows its class"));
+    FString Error;
+    TSharedPtr<FJsonObject> Root;
+    const TSharedPtr<FJsonObject> *Allowed = nullptr;
+    if (!Report.LoadBaseline()) {
+        return false;
+    }
+    if (!FMythicArchBaseline::LoadJson(TEXT("ownership.json"), Root, Error)
+        || !Root->TryGetObjectField(TEXT("placed_actors"), Allowed)) {
+        AddError(Error.IsEmpty() ? TEXT("arch/ownership.json needs a placed_actors object.") : Error);
+        return false;
+    }
+
+    TArray<FString> Maps;
+    GConfig->GetArray(TEXT("/Script/UnrealEd.ProjectPackagingSettings"), TEXT("MapsToCook"), Maps, GGameIni);
+    IAssetRegistry &Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+    Registry.SearchAllAssets(true);
+    TMap<UClass *, int32> Placed;
+    for (const FString &Map : Maps) {
+        FString Package;
+        TArray<FAssetData> Actors;
+        FParse::Value(*Map, TEXT("FilePath="), Package);
+        Registry.GetAssetsByPath(*ULevel::GetExternalActorsPath(Package), Actors, true);
+        TestFalse(FString::Printf(TEXT("%s has placed actors"), *Package), Actors.IsEmpty());
+        for (const FAssetData &Actor : Actors) {
+            UClass *Class = Actor.GetClass(EResolveClass::Yes);
+            if (TestNotNull(FString::Printf(TEXT("the class of %s"), *Actor.PackageName.ToString()), Class)) {
+                ++Placed.FindOrAdd(Class);
+            }
+        }
+    }
+
+    TSet<FString> Used;
+    for (const auto &[Class, Count] : Placed) {
+        const FString Name = Class->GetPathName();
+        const auto *Default = Class->GetDefaultObject<AActor>();
+        if (Default->IsEditorOnly()) {
+            continue;
+        }
+        TArray<FText> Problems;
+        UMythicPropCellTransformer::FindProblems(*Default, Problems);
+        AddInfo(FString::Printf(TEXT("%d placed: %s%s"), Count, *Name, Problems.IsEmpty() ? TEXT(", shared") : TEXT("")));
+        if (Problems.IsEmpty()) {
+            continue;
+        }
+        if ((*Allowed)->HasField(Name)) {
+            Used.Add(Name);
+            continue;
+        }
+        Report.Fail(Name, FString::Printf(TEXT("%d placed. %s"), Count, *Problems[0].ToString()),
+                    TEXT("Build it from meshes, lights and effects as a prop, or give its state to the owner that keeps ")
+                    TEXT("records. Allow a class only when Unreal needs that actor."));
+    }
+    for (const auto &Pair : (*Allowed)->Values) {
+        TestTrue(FString::Printf(TEXT("%s in placed_actors is still placed"), *Pair.Key), Used.Contains(*Pair.Key));
+    }
+    Report.FailStaleEntries();
+    return true;
+}
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSlowSourcesTest, "Mythic.Arch.GAS.SlowSources",
                                  EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
