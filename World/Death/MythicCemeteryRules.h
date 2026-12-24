@@ -5,6 +5,9 @@
 #include "GameplayTagContainer.h"
 #include "MythicCemeteryRules.generated.h"
 
+class UMythicContextActionDefinition;
+class UMythicEntityIdentityDefinition;
+
 USTRUCT(BlueprintType)
 struct FMythicCemeteryConfig {
     GENERATED_BODY()
@@ -25,13 +28,26 @@ struct FMythicCemeteryConfig {
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cemetery|Layout", meta = (ClampMin = "1"))
     int32 GravesPerRow = 0;
 
-    /** Hard cap on materialized grave actors per settlement or wild Cemetery, at least one. Raise for longer campaign memorials or lower to bound save size and actor counts on the server. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cemetery|Layout", meta = (ClampMin = "1"))
-    int32 MaxGravesPerCemetery = 0;
-
     /** World offset in centimetres from a settlement origin where its Cemetery grid starts, placed beside towns. Change any axis to shift headstones away from settlement buildings and paths; unaligned wild deaths bury locally. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cemetery|Layout", meta = (Units = "cm"))
     FVector CemeteryAnchorOffset = FVector::ZeroVector;
+
+    /** The name of a grave and, as its Stationary Mesh, the headstone that stands on it. The base material needs Used with Instanced Static Meshes. */
+    UPROPERTY(EditAnywhere, Category = "Cemetery|Headstone")
+    TSoftObjectPtr<UMythicEntityIdentityDefinition> Stone;
+
+    /** The action that shows a player the epitaph. It sets the key, the range in centimeters and the line of sight. */
+    UPROPERTY(EditAnywhere, Category = "Cemetery|Headstone")
+    TSoftObjectPtr<UMythicContextActionDefinition> ReadAction;
+
+    /** What an epitaph calls the dead when nobody knew their name. It takes the place of {name} in the line. */
+    UPROPERTY(EditAnywhere, Category = "Cemetery|Headstone")
+    FText Nameless;
+
+#if WITH_EDITOR
+    /** Says what a designer still has to fill in. */
+    void FindProblems(TArray<FText>& Problems) const;
+#endif
 };
 
 struct FMythicCemeteryRules {

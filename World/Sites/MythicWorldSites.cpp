@@ -1,6 +1,7 @@
 #include "World/Sites/MythicWorldSites.h"
 
 #include "Engine/Level.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "MassCommonFragments.h"
 #include "MassEntitySubsystem.h"
@@ -58,6 +59,16 @@ void UMythicWorldSites::RemoveLevel(ULevel* Level, UWorld* World) {
     for (const auto& Source : Cell->Sources) {
         for (const auto& Spot : Source.Spots) Remove(MakeId(Spot.Id));
     }
+}
+
+FMythicWorldSite FMythicWorldSite::MakeStone(UMythicEntityIdentityDefinition& Identity, const FVector& Place, UObject& Provider) {
+    FMythicWorldSite Site;
+    Site.Pose = FTransform(Place);
+    Site.Identity = Identity.GetPrimaryAssetId();
+    const auto* Mesh = Identity.StationaryMesh.Get();
+    Site.Anchor = Place + FVector::UpVector * (Mesh ? Mesh->GetBoundingBox().Max.Z : 0.);
+    Site.Provider = &Provider;
+    return Site;
 }
 
 FMythicEntityId UMythicWorldSites::MakeId(const FGuid& Placement) {

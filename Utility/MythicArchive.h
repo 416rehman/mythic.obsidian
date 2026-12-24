@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Containers/Array.h"
+#include "GameplayTagContainer.h"
 #include "Serialization/Archive.h"
 
 namespace MythicArchive {
@@ -33,5 +34,23 @@ inline void VisitBytes(FArchive &Ar, TArray<uint8> &Bytes) {
     }
     if (Ar.IsLoading()) Bytes.SetNumUninitialized(Size);
     Ar.Serialize(Bytes.GetData(), Size);
+}
+
+/** Reads or writes a name as text. */
+inline void VisitName(FArchive &Ar, FName &Name) {
+    FString Text = Name.ToString();
+    Ar << Text;
+    if (Ar.IsError() || Text.Len() >= NAME_SIZE) {
+        Ar.SetError();
+        return;
+    }
+    Name = FName(*Text);
+}
+
+/** Reads or writes a tag. One that the game no longer has loads as none. */
+inline void VisitTag(FArchive &Ar, FGameplayTag &Tag) {
+    FName Name = Tag.GetTagName();
+    VisitName(Ar, Name);
+    if (Ar.IsLoading()) Tag = FGameplayTag::RequestGameplayTag(Name, false);
 }
 }

@@ -7,7 +7,6 @@
 #include "Subsystem/SaveSystem/MythicWorldSaveSubsystem.h"
 #include "UObject/UObjectHash.h"
 #include "World/Camping/MythicCampsiteSubsystem.h"
-#include "World/Death/MythicCemeterySubsystem.h"
 #include "World/Death/MythicCorpseHazardSubsystem.h"
 #include "World/Digging/MythicDiggingSubsystem.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
@@ -59,7 +58,6 @@ bool CheckWorldOwners(FAutomationTestBase &Test, UWorld &World, bool bExpected) 
     };
     Check(World.GetSubsystem<UMythicLivingWorldSubsystem>(), TEXT("simulation"));
     Check(World.GetSubsystem<UMythicWorldChronicleSubsystem>(), TEXT("Chronicle"));
-    Check(World.GetSubsystem<UMythicCemeterySubsystem>(), TEXT("cemeteries"));
     Check(World.GetSubsystem<UMythicPOIDiscoverySubsystem>(), TEXT("landmarks"));
     Check(World.GetSubsystem<UMythicEnvironmentSubsystem>(), TEXT("environment commands"));
     Check(World.GetSubsystem<UMythicDiggingSubsystem>(), TEXT("digging"));

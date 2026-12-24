@@ -103,10 +103,14 @@ bool FMythicCemeteryTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("no match + no wildcard → -1"),
                   FMythicEpitaph::SelectEpitaphTemplate(FarmerRole, FGameplayTag(), StrictOnly), -1);
 
+        Templates[1].BodyFormat = FText::FromString(TEXT("{name}, noble of {faction}."));
+        TestEqual(TEXT("A line that names a faction is passed over for somebody without one"),
+                  FMythicEpitaph::SelectEpitaphTemplate(NobleRole, FGameplayTag(), Templates), 0);
+
         FMythicEpitaphTemplate Full;
         Full.BodyFormat = FText::FromString(TEXT("Here lies {name}, {role} of {faction}, day {day}."));
-        const FString Composed = FMythicEpitaph::Compose(Full, FName(TEXT("Aldric")), NobleRole, GuardRole, 7).ToString();
-        TestEqual(TEXT("compose fills all tokens exactly"), Composed, FString(TEXT("Here lies Aldric, Noble of Guard, day 7.")));
+        const FString Composed = FMythicEpitaph::Compose(Full, TEXT("Aldric"), NobleRole, TEXT("the Watch"), 7).ToString();
+        TestEqual(TEXT("compose fills all tokens exactly"), Composed, FString(TEXT("Here lies Aldric, Noble of the Watch, day 7.")));
         TestFalse(TEXT("compose leaves no unfilled token"), Composed.Contains(TEXT("{")));
 
         TestEqual(TEXT("tag leaf of NPC.Role.Noble"), FMythicEpitaph::TagLeaf(NobleRole), FString(TEXT("Noble")));

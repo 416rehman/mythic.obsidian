@@ -17,7 +17,7 @@ struct FMythicEpitaphTemplate {
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Epitaph")
     FGameplayTag Faction;
 
-    /** Localizable inscription engraved onto Cemetery graves using optional {name}, {role}, {faction}, and {day} tokens supplied by the Clock. Editing the wording changes newly spawned headstones and persisted grave text without affecting simulation rules. */
+    /** Localizable inscription engraved onto Cemetery graves using optional {name}, {role}, {faction}, and {day} tokens supplied by the Clock. A line with {role} or {faction} is passed over for somebody who had none. Editing the wording changes newly spawned headstones and persisted grave text without affecting simulation rules. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Epitaph")
     FText BodyFormat;
 };
@@ -35,11 +35,11 @@ struct FMythicEpitaph {
         return Full;
     }
 
-    static FText Compose(const FMythicEpitaphTemplate &Template, FName Name, FGameplayTag Role, FGameplayTag Faction, int32 WorldDay) {
+    static FText Compose(const FMythicEpitaphTemplate &Template, const FString &Name, FGameplayTag Role, const FString &Faction, int32 WorldDay) {
         FString Result = Template.BodyFormat.ToString();
-        Result = Result.Replace(TEXT("{name}"), *Name.ToString(), ESearchCase::IgnoreCase);
+        Result = Result.Replace(TEXT("{name}"), *Name, ESearchCase::IgnoreCase);
         Result = Result.Replace(TEXT("{role}"), *TagLeaf(Role), ESearchCase::IgnoreCase);
-        Result = Result.Replace(TEXT("{faction}"), *TagLeaf(Faction), ESearchCase::IgnoreCase);
+        Result = Result.Replace(TEXT("{faction}"), *Faction, ESearchCase::IgnoreCase);
         Result = Result.Replace(TEXT("{day}"), *FString::FromInt(WorldDay), ESearchCase::IgnoreCase);
         return FText::FromString(Result);
     }
@@ -49,6 +49,10 @@ struct FMythicEpitaph {
         int32 BestScore = -1;
         for (int32 i = 0; i < Templates.Num(); ++i) {
             const FMythicEpitaphTemplate &T = Templates[i];
+            const FString &Wording = T.BodyFormat.ToString();
+            if ((!Role.IsValid() && Wording.Contains(TEXT("{role}"))) || (!Faction.IsValid() && Wording.Contains(TEXT("{faction}")))) {
+                continue;
+            }
 
             if (T.RoleTag.IsValid() && !(Role.IsValid() && Role.MatchesTag(T.RoleTag))) {
                 continue;

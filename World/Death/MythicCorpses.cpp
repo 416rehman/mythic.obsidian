@@ -27,6 +27,7 @@
 #include "World/Death/MythicCorpseContainer.h"
 #include "World/Death/MythicCorpseHazardSubsystem.h"
 #include "World/Death/MythicCorpseIdentity.h"
+#include "World/Death/MythicGraves.h"
 #include "World/Hunting/MythicTags_Hunting.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
@@ -43,23 +44,6 @@ const FMythicNpcHarvestYield* FindYield(const UMythicLivingWorldSubsystem& Livin
     return bLeft ? &Kind->Profile.HarvestYields[Record.Harvest.Row] : nullptr;
 }
 
-void VisitName(FArchive& Ar, FName& Name) {
-    auto Text = Name.ToString();
-    Ar << Text;
-    if (Ar.IsError() || Text.Len() >= NAME_SIZE) {
-        Ar.SetError();
-        return;
-    }
-    Name = FName(*Text);
-}
-
-/** A tag that the game no longer has loads as none. */
-void VisitTag(FArchive& Ar, FGameplayTag& Tag) {
-    auto Name = Tag.GetTagName();
-    VisitName(Ar, Name);
-    if (Ar.IsLoading()) Tag = FGameplayTag::RequestGameplayTag(Name, false);
-}
-
 void VisitKill(FArchive& Ar, FMythicKillContext& Kill) {
     uint8 bCritical = Kill.bCriticalKill;
     Ar << bCritical << Kill.OverkillFraction << Kill.HitsTaken;
@@ -67,7 +51,7 @@ void VisitKill(FArchive& Ar, FMythicKillContext& Kill) {
     Kill.bCriticalKill = bCritical != 0;
     TArray<FGameplayTag> Causes;
     Kill.CauseTags.GetGameplayTagArray(Causes);
-    MythicArchive::VisitRows(Ar, Causes, sizeof(int32), [&Ar](FGameplayTag& Cause) { VisitTag(Ar, Cause); });
+    MythicArchive::VisitRows(Ar, Causes, sizeof(int32), [&Ar](FGameplayTag& Cause) { MythicArchive::VisitTag(Ar, Cause); });
     if (Ar.IsLoading()) Kill.CauseTags = FGameplayTagContainer::CreateFromArray(Causes);
 }
 
@@ -87,16 +71,16 @@ void VisitHarvest(FArchive& Ar, FMythicSkinningProgress& Harvest, bool& bSkinned
 void VisitLook(FArchive& Ar, FMythicNpcFrame& Look) {
     auto Location = FVector(Look.Motion.Location);
     auto Rig = static_cast<uint8>(Look.Rig);
-    VisitName(Ar, Look.PublicIdentity);
+    MythicArchive::VisitName(Ar, Look.PublicIdentity);
     Ar << Location << Look.Motion.Yaw << Look.Motion.Pitch << Look.Motion.Roll << Look.AnchorHeight << Look.ContactRadius
         << Look.Scale << Rig << Look.Coat << Look.Phase;
-    VisitName(Ar, Look.Outfit.Frame);
+    MythicArchive::VisitName(Ar, Look.Outfit.Frame);
     // Every name is saved at least as its length.
     MythicArchive::VisitRows(Ar, Look.Outfit.Parts, 2 * sizeof(int32), [&Ar](FMythicAppearancePartState& Part) {
-        VisitName(Ar, Part.Part);
+        MythicArchive::VisitName(Ar, Part.Part);
         MythicArchive::VisitRows(Ar, Part.Colors, 2 * sizeof(int32), [&Ar](FMythicAppearanceColor& Color) {
-            VisitName(Ar, Color.Channel);
-            VisitName(Ar, Color.Palette);
+            MythicArchive::VisitName(Ar, Color.Channel);
+            MythicArchive::VisitName(Ar, Color.Palette);
         });
     });
     if (Ar.IsError() || Location.ContainsNaN() || Look.Scale.ContainsNaN() || !StaticEnum<EMythicNpcRig>()->IsValidEnumValue(Rig)
@@ -232,6 +216,7 @@ void UMythicCorpses::Remove(const FMythicEntityId& Id) {
     Living->GetStorage()->Close(Id);
     Living->GetStorage()->Forget(Id);
     Living->GetSites()->Remove(Id);
+    Living->GetGraves()->PlaceStone(Id);
 }
 
 const UMythicCorpses::FRecord* UMythicCorpses::Find(const FMythicEntityId& Id, const FGuid& Incident) const {
@@ -421,7 +406,7 @@ void UMythicCorpses::SerializeCheckpoint(FArchive& Ar, FCheckpoint& Pending) {
             Ar.SetError();
             return false;
         }
-        VisitTag(Ar, Record.Kind);
+        MythicArchive::VisitTag(Ar, Record.Kind);
         VisitKill(Ar, Record.KillContext);
         VisitHarvest(Ar, Record.Harvest, Record.bSkinned);
         auto Look = Record.Look ? *Record.Look : FMythicNpcFrame();
@@ -449,6 +434,8 @@ void UMythicCorpses::InstallCheckpoint(FCheckpoint&& Pending) {
     Stop();
     Records = MoveTemp(Pending.Records);
     for (auto It = Records.CreateIterator(); It; ++It) {
+        // Someone still lying here in the save may have a gravestone in the world it replaces.
+        Living->GetSites()->Remove(It.Key());
         auto& Record = It.Value();
         auto Look = *Record.Look;
         Look.KindId = Living->GetKindRelations().Find(Record.Kind);

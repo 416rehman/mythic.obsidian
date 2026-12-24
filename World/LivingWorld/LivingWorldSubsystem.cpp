@@ -45,6 +45,7 @@
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "Itemization/Loot/MythicWorldItems.h"
 #include "World/Death/MythicCorpses.h"
+#include "World/Death/MythicGraves.h"
 #include "World/Props/MythicPlacedProps.h"
 #include "World/Sites/MythicWorldSites.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
@@ -1135,6 +1136,8 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     WorldItems->Initialize(*this);
     Corpses = NewObject<UMythicCorpses>(this);
     Corpses->Initialize(*this);
+    Graves = NewObject<UMythicGraves>(this);
+    Graves->Initialize(*this);
     Vendors = NewObject<UMythicWorldVendors>(this);
     Vendors->Initialize(*this);
     DomesticPopulation = NewObject<UMythicDomesticPopulation>(this);
@@ -1455,7 +1458,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             && Visit(EId::Storage, Living.Storage.Get(), Containers)
             && Visit(EId::PlacedProps, Living.PlacedProps.Get(), Props)
             && Visit(EId::WorldItems, Living.WorldItems.Get(), LooseItems)
-            && Visit(EId::Corpses, Living.Corpses.Get(), Bodies);
+            && Visit(EId::Corpses, Living.Corpses.Get(), Bodies)
+            && Visit(EId::Graves, Living.Graves.Get(), Graves);
     }
 
     template <typename T, typename Storage>
@@ -1668,6 +1672,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     UMythicPlacedProps::FCheckpoint Props;
     UMythicWorldItems::FCheckpoint LooseItems;
     UMythicCorpses::FCheckpoint Bodies;
+    UMythicGraves::FCheckpoint Graves;
     const UMythicLivingWorldSubsystem &Living;
     const uint64 PreparedRun = Living.SimulationRun;
     FSimulationEpoch Epoch;

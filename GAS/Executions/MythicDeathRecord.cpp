@@ -27,6 +27,7 @@
 #include "Player/MythicPlayerController.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicDirectorSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerState.h"
@@ -34,9 +35,10 @@
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/Entity/MythicCurrencyResolver.h"
+#include "World/Death/MythicCemeteryRules.h"
 #include "World/Death/MythicCorpseIdentity.h"
 #include "World/Death/MythicCorpses.h"
-#include "World/Death/MythicCemeterySubsystem.h"
+#include "World/Death/MythicGraves.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "World/LivingWorld/Acquaintance/MythicAvengerSubsystem.h"
 #include "World/LivingWorld/Chronicle/MythicDossierComponent.h"
@@ -209,33 +211,31 @@ void FMythicDeathRecord::AwardCredit(UWorld &World, const FVictim &Victim, FGame
 
 void FMythicDeathRecord::NotifyMemory(UWorld *World, const FMythicCorpseIdentity &Identity,
     AMythicPlayerState *KillerPS, AController *Controller, AActor *Killer) const {
-    FMythicCemeteryDeathRecord Record;
-    Record.SourceNameHash = Identity.SourceNameHash;
-    const auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     const auto *Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
     const auto *Resident = Registry ? Registry->FindResident(VictimId) : nullptr;
-    if (Resident) Record.DisplayName = FText::FromString(Resident->Name);
-    Record.RoleTag = VictimRole;
-    Record.HomeCell = Resident ? Resident->HomeCell : Cell;
-    Record.DeathLocation = Pose.GetLocation();
-    Record.DeathTime = WorldTime;
-    Record.Faction = Identity.Faction;
-    Record.SourceTier = Identity.SourceTier;
-    Record.Significance = static_cast<float>(Identity.SourceTier);
+    const FString Name = Resident ? Resident->Name : FString();
+    const float Significance = static_cast<float>(Identity.SourceTier);
     auto *KillerPC = Cast<AMythicPlayerController>(Controller);
     const FMythicEntityId ResolvedKillerId = KillerId.IsValid() ? KillerId
         : (KillerPS ? KillerPS->GetPersistentEntityId()
                     : (Killer ? MythicCurrency::ResolveEntityId(Killer) : FMythicEntityId()));
     const uint32 KillerNameHash = MythicCurrency::EntityKeyHash(ResolvedKillerId);
-    Record.KillerNameHash = KillerNameHash;
 
-    if (UMythicCemeterySubsystem *Cemetery = World->GetSubsystem<UMythicCemeterySubsystem>()) {
-        Cemetery->NotifyDeath(Record);
+    if (Living && FMythicCemeteryRules::IsNotableDeath(VictimRole, Significance, GetDefault<UMythicWorldSimulationSettings>()->Cemetery)) {
+        UMythicGraves::FRecord Grave;
+        Grave.Name = Name;
+        Grave.Role = VictimRole;
+        Grave.Faction = Identity.Faction;
+        Grave.DiedAt = WorldTime;
+        const auto *Body = Living->GetCorpses()->Find(VictimId);
+        Grave.Place = Body ? Body->GetLocation() : Pose.GetLocation();
+        Living->GetGraves()->Bury(VictimId, MoveTemp(Grave), Resident ? Resident->HomeCell : Cell);
     }
 
     if (KillerPS) {
         if (UMythicAcquaintanceComponent *Acquaintance = KillerPS->GetAcquaintanceComponent()) {
-                Acquaintance->ServerRecordInteraction(Identity.SourceEntityId, Record.Faction, EMythicNpcInteraction::Killed);
+                Acquaintance->ServerRecordInteraction(Identity.SourceEntityId, Identity.Faction, EMythicNpcInteraction::Killed);
         }
     }
 
@@ -247,16 +247,16 @@ void FMythicDeathRecord::NotifyMemory(UWorld *World, const FMythicCorpseIdentity
             }
             if (UMythicDossierComponent *DossierComp = MythicPS->GetDossierComponent()) {
                 const bool bIsKiller = (MythicPS == KillerPS);
-                DossierComp->ServerRecordNpcDeath(Identity.SourceEntityId, KillerNameHash, Record.DisplayName,
-                                                   Record.Faction, Record.RoleTag, bIsKiller);
+                DossierComp->ServerRecordNpcDeath(Identity.SourceEntityId, KillerNameHash, FText::FromString(Name),
+                                                   Identity.Faction, VictimRole, bIsKiller);
             }
         }
     }
 
     if (KillerPC) {
         if (UMythicAvengerSubsystem *Avengers = World->GetSubsystem<UMythicAvengerSubsystem>()) {
-            Avengers->NotifyNpcKilledByPlayer(IncidentId, Record.SourceNameHash, Record.DisplayName, Record.RoleTag,
-                                              Record.Significance, VictimFaction, KillerPC);
+            Avengers->NotifyNpcKilledByPlayer(IncidentId, Identity.SourceNameHash, FText::FromString(Name), VictimRole,
+                                              Significance, VictimFaction, KillerPC);
         }
     }
 }

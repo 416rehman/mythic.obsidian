@@ -10,6 +10,7 @@
 struct FMassEntityManager;
 struct FMythicNpcFrame;
 struct FMythicSiteSpot;
+class UMythicEntityIdentityDefinition;
 class UMythicLivingWorldSubsystem;
 class UMythicSiteComponent;
 
@@ -37,6 +38,9 @@ struct MYTHIC_API FMythicWorldSite {
     TOptional<FMythicNpcFlightPath> Throw;
     /** Set while a viewer is near. */
     FMassEntityHandle View;
+
+    /** A site that shows the Stationary Mesh of its identity, with the prompt just above it. */
+    static FMythicWorldSite MakeStone(UMythicEntityIdentityDefinition& Identity, const FVector& Place, UObject& Provider);
 };
 
 /** Every site in the loaded part of the world, by place. Only sites near a viewer have a Mass row. */
