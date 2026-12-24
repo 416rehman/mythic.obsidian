@@ -14,9 +14,12 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GameplayEffect.h"
+#include "Mass/MythicNpcAgent.h"
+#include "MassEntityView.h"
 #include "Player/MythicFactionStandingComponent.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -59,10 +62,29 @@ const AMythicPlayerState *ResolvePlayerForEntity(const UWorld *World, const FMyt
     return Players ? Players->GetPlayerStateForEntity(EntityId) : nullptr;
 }
 
+/** Whether an NPC fights Side or its party, remembers a wound from them, or fights anyone while its kind attacks Side's kind. */
+bool IsFoe(const UWorld &World, const FMythicEntityId &Npc, const FMythicEntityId &Side) {
+    if (Npc.GetDomain() != EMythicEntityDomain::LivingWorld) return false;
+    const auto Row = MythicCurrency::ResolveNpc(World, Npc);
+    const auto *Fight = Row.IsValid() ? Row.GetFragmentDataPtr<FMythicNpcFightFragment>() : nullptr;
+    if (!Fight) return false;
+    const auto IsOnSide = [&](const FMythicEntityId &Foe) {
+        if (!Foe.IsValid()) return false;
+        const auto Relation = UMythicCombatRelationshipLibrary::Resolve(&World, Side, Foe);
+        return Relation != EMythicCombatRelation::NPC && Relation != EMythicCombatRelation::OtherPlayer;
+    };
+    if (IsOnSide(Fight->Opponent) || (Fight->RememberUntil > UMythicClockSubsystem::Now(World) && IsOnSide(Fight->Focus))) return true;
+    const auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+    if (!Living || !Fight->Opponent.IsValid()) return false;
+    // A wolf on a hunt is a danger to every person near it. A guard who fights a thief is not.
+    const auto &Kinds = Living->GetKindRelations();
+    const auto Instinct = Kinds.Get(Kinds.Find(MythicCurrency::ResolveKind(World, Npc)), Kinds.Find(MythicCurrency::ResolveKind(World, Side)));
+    return Instinct.Predation > 0.f || Instinct.Competition > 0.f;
+}
+
 ETeamAttitude::Type ResolveMassTeamAttitude(const UWorld &World, const FMythicEntityId &ObserverId, const FMythicEntityId &OtherId) {
-    // Wild animals can select an opponent without belonging to a political faction.
-    if (MythicCurrency::IsPursuing(World, ObserverId, OtherId) || MythicCurrency::IsPursuing(World, OtherId, ObserverId))
-        return ETeamAttitude::Hostile;
+    // A wolf or a deer belongs to no faction. A calm one is nobody's enemy.
+    if (IsFoe(World, ObserverId, OtherId) || IsFoe(World, OtherId, ObserverId)) return ETeamAttitude::Hostile;
     const auto *LivingWorld = World.GetSubsystem<UMythicLivingWorldSubsystem>();
     const auto *FactionDB = LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr;
     if (!FactionDB) {
@@ -164,6 +186,10 @@ bool AllowsLiveHarm(const UWorld *World, EMythicCombatRelation Relation) {
 
 bool AllowsLiveHarm(const AActor *Source, EMythicCombatRelation Relation) {
     return AllowsLiveHarm(Source ? Source->GetWorld() : nullptr, Relation);
+}
+
+bool SpillsOnto(const UWorld *World, EMythicCombatRelation Relation) {
+    return Relation != EMythicCombatRelation::Self && Relation != EMythicCombatRelation::NPC && AllowsLiveHarm(World, Relation);
 }
 }
 
@@ -578,6 +604,17 @@ bool UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(const UWorld *
             AMythicGameState::ResolveSessionRuleBool(World, SESSION_RULE_PVP));
     }
     return ResolveMassTeamAttitude(*World, SourceEntityId, TargetEntityId) == ETeamAttitude::Hostile;
+}
+
+bool UMythicCombatRelationshipLibrary::AreaReaches(const AActor *Source, const AActor *Target) {
+    return IsHostileForAbilityEffects(Source, Target)
+        || (Source && Target && SpillsOnto(Source->GetWorld(), Resolve(Source, Target)));
+}
+
+bool UMythicCombatRelationshipLibrary::AreaReaches(const UWorld *World, const FMythicEntityId &SourceEntityId,
+                                                   const FMythicEntityId &TargetEntityId) {
+    return IsHostileForAbilityEffects(World, SourceEntityId, TargetEntityId)
+        || SpillsOnto(World, Resolve(World, SourceEntityId, TargetEntityId));
 }
 
 void UMythicCombatRelationshipLibrary::RemoveRefusedTargets(TArray<FHitResult> &Hits, const AActor *Source) {

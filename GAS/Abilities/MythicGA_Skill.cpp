@@ -282,7 +282,8 @@ void UMythicGA_Skill::HitTargets() {
     FGameplayTagContainer Tags = Classification;
     Tags.AddTag(GAS_ABILITY_TYPE_SKILL);
     const FMythicDamageAction Strike{*this, *System, Tags};
-    const FMythicAreaAction Area{ResolveShape(), HasDamage() ? &Damage : nullptr, ResolveStatusToApply(), ResolveStatusChance()};
+    const FMythicAreaAction Area{ResolveShape(), HasDamage() ? &Damage : nullptr, ResolveStatusToApply(), ResolveStatusChance(),
+        0.f, AimedTarget.Id};
     Area.Apply(Strike, Source);
 }
 
@@ -299,18 +300,13 @@ int32 FMythicAreaAction::Apply(const FMythicDamageAction &Strike, FGameplayEffec
     Filter.SourceEntityId = UMythicCombatRelationshipLibrary::ResolveEntityId(Owner);
     Filter.HarmAction = &Strike.Action;
     Filter.bFilterByHarm = true;
+    Filter.bSpareBystanders = true;
+    Filter.AimedAt = AimedAt;
     Filter.bRequireAbilityTarget = true;
 
     TArray<FMythicCombatQueryHit> Found;
     FMythicCombatQueryResolver::QuerySphere(*World, Origin, Scaled.Radius, Filter, Found);
 
-    if (bEnemiesOnly) {
-        Found.RemoveAll([&](const FMythicCombatQueryHit &Hit) {
-            return Hit.Kind == EMythicCombatQueryHitKind::MassEntity
-                ? !UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(World, Filter.SourceEntityId, Hit.EntityId)
-                : !UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Owner, Hit.Actor.Get());
-        });
-    }
     TArray<FVector> Points;
     Points.Reserve(Found.Num());
     for (const auto &Hit : Found) {

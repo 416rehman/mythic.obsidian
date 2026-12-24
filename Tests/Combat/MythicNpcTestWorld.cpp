@@ -14,6 +14,9 @@
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
+#include "MassExecutor.h"
+#include "MassNavigationProcessors.h"
+#include "MassProcessingContext.h"
 #include "MassSimulationSubsystem.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
@@ -108,6 +111,14 @@ bool FMythicNpcTestWorld::SpawnPlayer() {
             EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid()))) return false;
     Controller->Possess(Pawn);
     return Pawn->GetController() == Controller;
+}
+
+void FMythicNpcTestWorld::IndexTargets() {
+    auto *Grid = NewObject<UMassNavigationObstacleGridProcessor>(World);
+    Grid->CallInitialize(World, Manager->AsShared());
+    UE::Mass::FProcessingContext Frame(Manager->AsShared(), World->GetDeltaSeconds());
+    UE::Mass::Executor::Run(*Grid, Frame);
+    Manager->FlushCommands();
 }
 
 void FMythicNpcTestWorld::AdvanceTo(double Time) {

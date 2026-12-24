@@ -67,9 +67,6 @@
 #include "MassEntityQuery.h"
 #include "Serialization/MemoryWriter.h"
 #include "MassExecutionContext.h"
-#include "MassExecutor.h"
-#include "MassNavigationProcessors.h"
-#include "MassProcessingContext.h"
 #include "Settings/MythicValuesSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Survival/SurvivalCore.h"
@@ -263,15 +260,6 @@ bool FMythicMovementEffectsTest::RunTest(const FString &) {
 }
 
 namespace {
-void IndexSkillTargets(FMythicNpcTestWorld &Fixture) {
-    auto &Manager = *Fixture.Manager;
-    auto *Grid = NewObject<UMassNavigationObstacleGridProcessor>(Fixture.World);
-    Grid->CallInitialize(Fixture.World, Manager.AsShared());
-    UE::Mass::FProcessingContext Frame(Manager.AsShared(), Fixture.World->GetDeltaSeconds());
-    UE::Mass::Executor::Run(*Grid, Frame);
-    Manager.FlushCommands();
-}
-
 struct FMassCombatWorld : FMythicNpcTestWorld {
     FMythicStrikeTarget First;
     FMythicStrikeTarget Bandit;
@@ -301,7 +289,7 @@ bool BeginEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture, co
     Fixture.Pawn->GetActorEyesViewPoint(Eye, Facing);
     Fixture.Pawn->AddActorWorldOffset(Bounds.Center - Eye - FVector(250, 0, 0));
     Fixture.Controller->SetControlRotation(FRotator::ZeroRotator);
-    IndexSkillTargets(Fixture);
+    Fixture.IndexTargets();
     const auto Source = UMythicCombatRelationshipLibrary::ResolveEntityId(Fixture.Pawn);
     Fixture.Manager->GetFragmentDataChecked<FMythicNpcFightFragment>(Target.Entity).Opponent = Source;
     if (!Test.TestTrue(TEXT("The bandit pursues the player"),
@@ -439,7 +427,7 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
 
 bool ExerciseMassAreaSkill(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture, const FMythicStrikeTarget &Near,
         const FMythicStrikeTarget &Far) {
-    IndexSkillTargets(Fixture);
+    Fixture.IndexTargets();
 
     auto *ASC = Fixture.Player->GetCombatComponent();
     auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
@@ -468,7 +456,14 @@ bool ExerciseMassAreaSkill(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixtu
     });
     const auto BeforeNear = Fixture.Read(Near.Entity);
     const auto BeforeFar = Fixture.Read(Far.Entity);
+    // Far remembers the player's weapon. Near has to join the fight for an area skill to reach it.
+    const auto OpponentOf = [&](const FMythicStrikeTarget &Target) -> FMythicEntityId & {
+        return Fixture.Manager->GetFragmentDataChecked<FMythicNpcFightFragment>(Target.Entity).Opponent;
+    };
+    const auto Earlier = OpponentOf(Near);
+    OpponentOf(Near) = Caster;
     const bool bActivated = Fixture.Player->GetSkillComponent()->PressSkill(Slot);
+    OpponentOf(Near) = Earlier;
     Events.Remove(Listener);
     Fixture.Player->GetSkillComponent()->ServerEquipSkill(Slot, nullptr);
     Test.AddInfo(FString::Printf(TEXT("Mass skill recipients %d"), Order.Num()));
@@ -748,7 +743,7 @@ bool ExerciseLandingRune(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture
     MythicMassCombat::FEventTarget Before, Safe;
     if (!Test.TestTrue(TEXT("The guards start alive and in reach"), Combat.Describe(Manager, Target, Before)
         && Combat.Describe(Manager, Ally, Safe) && Before.HealthFraction > 0.f && Safe.HealthFraction > 0.f)) return false;
-    IndexSkillTargets(Fixture);
+    Fixture.IndexTargets();
 
     auto *ASC = Player.GetCombatComponent();
     int32 Hits = 0;
@@ -845,7 +840,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     }
     auto &Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Rival).GetMutableTransform();
     Pose.AddToTranslation(Sender.Center + Offset / Variants.Num() - Recipient.Center);
-    IndexSkillTargets(Fixture);
+    Fixture.IndexTargets();
     auto &Combat = Living.MassCombat();
     float CounterLoss = 0.f;
     const auto Strike = [&](const FMythicStrikeTarget &Opponent, bool bFatal = false) {
@@ -1330,7 +1325,7 @@ bool FMythicMassExposureTest::RunTest(const FString &) {
             const auto Entity = Fixture->Create(MythicTestIdentity::BanditRole());
             Manager.AddTagToEntity(Entity, FMythicDebugNpcTag::StaticStruct());
             Fixture->Activate(Entity);
-            IndexSkillTargets(*Fixture);
+            Fixture->IndexTargets();
             const FMythicStrikeTarget Npc{Entity, Fixture->Read(Entity).Subject};
             auto *Strong = World.SpawnActor<AMythicCorpse>();
             auto *Weak = World.SpawnActor<AMythicCorpse>();

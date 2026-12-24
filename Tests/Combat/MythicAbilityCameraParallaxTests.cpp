@@ -3,7 +3,16 @@
 #include "Player/MythicAbilityIntentComponent.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Components/BoxComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GameFramework/Character.h"
+#include "Mass/MythicNpcPresentation.h"
 #include "Misc/ScopeExit.h"
+#include "Replication/MythicNpcReplication.h"
+#include "Tests/Combat/MythicNpcTestWorld.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAbilityCameraParallaxTest,"Mythic.Combat.Abilities.CameraParallax",
     EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
@@ -35,5 +44,42 @@ bool FMythicAbilityCameraParallaxTest::RunTest(const FString&) {
     TestFalse(TEXT("missing local range is rejected"),UMythicAbilityIntentComponent::ResolveCameraAim(World,Source,Eye,Camera,Ray,0,Direction));
     TestFalse(TEXT("camera beyond the fixed local distance limit is rejected"),UMythicAbilityIntentComponent::ResolveCameraAim(World,Source,Eye,Eye+FVector(11000,0,0),-FVector::ForwardVector,1200,Direction));
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAimAtBodyTest,"Mythic.Combat.Abilities.AimAtBody",
+    EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
+
+bool FMythicAimAtBodyTest::RunTest(const FString&) {
+    return RunNpcTest(*this, [](FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
+        auto& World = *Fixture.World;
+        const auto Entity = Fixture.Place(MythicTestIdentity::GuardRole());
+        auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+        auto* Screen = World.GetSubsystem<UMythicNpcPresentationSubsystem>();
+        if (!Views || !Screen) return false;
+        Views->Publish(*Fixture.Manager, *Fixture.Living, Entity);
+        const auto* View = Views->Find(Entity);
+        if (!Test.TestNotNull(TEXT("the guard is published"), View)) return false;
+        const auto Instance = View->Frame.Instance;
+        const auto Body = View->ContactAt(UMythicClockSubsystem::Now(World));
+        auto* Source = World.SpawnActor<AActor>();
+        const FVector Eye = Body.Center + FVector(-250, 0, 90), Camera = Eye + FVector(-350, 60, 90);
+        const FVector Ray = (Body.Center - Camera).GetSafeNormal();
+        const auto AimsAt = [&](const FVector& Point) {
+            FVector Direction;
+            return UMythicAbilityIntentComponent::ResolveCameraAim(&World, Source, Eye, Camera, Ray, 1200, Direction)
+                && Direction.Equals((Point - Eye).GetSafeNormal(), .001);
+        };
+        Test.TestFalse(TEXT("a body that is not on screen cannot be aimed at"), AimsAt(Body.Center));
+        Screen->Stationary.Add(Instance, {});
+        ON_SCOPE_EXIT { Screen->Stationary.Remove(Instance); };
+        Test.TestTrue(TEXT("the aim goes to the body under the crosshair"), AimsAt(Body.Center));
+
+        auto* Player = World.SpawnActor<ACharacter>();
+        Player->GetCapsuleComponent()->SetCollisionProfileName(UCollisionProfile::Pawn_ProfileName);
+        Player->SetActorLocation(FMath::Lerp(Eye, Body.Center, .5) - FVector::UpVector * 20.);
+        Test.TestTrue(TEXT("a nearer player is aimed at first"), AimsAt(Player->GetActorLocation()));
+        Player->SetActorLocation(Camera + Ray * 120.);
+        return Test.TestTrue(TEXT("someone behind the player does not draw the aim"), AimsAt(Body.Center));
+    });
 }
 #endif

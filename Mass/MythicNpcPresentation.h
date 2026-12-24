@@ -113,6 +113,7 @@ public:
 private:
     friend class UMythicNpcPresentationProcessor;
     friend class FMythicNpcVisualAdmissionTest;
+    friend class FMythicAimAtBodyTest;
 
     struct FCandidate {
         FMassEntityHandle Agent;

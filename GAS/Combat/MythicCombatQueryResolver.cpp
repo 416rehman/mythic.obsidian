@@ -344,6 +344,14 @@ bool PassesHarmAndLOSFields(const UWorld &World, const FQueryServices &Services,
         }
     }
 
+    if (Filter.bSpareBystanders && Kind != EMythicCombatQueryHitKind::Resource
+        && !(Filter.AimedAt.IsValid() && Filter.AimedAt == TargetEntityId)) {
+        const bool bReached = SourceId.IsValid() && TargetEntityId.IsValid()
+            ? UMythicCombatRelationshipLibrary::AreaReaches(&World, SourceId, TargetEntityId)
+            : UMythicCombatRelationshipLibrary::AreaReaches(Filter.SourceActor, TargetActor);
+        if (!bReached) return false;
+    }
+
     if (bCheckLOS && Filter.bRequireLineOfSight) {
         if (!HasLineOfSightInternal(World, Services.ProxyActor, Services.Settings.LineOfSightHeightOffsetCm, QueryOrigin,
                                     ImpactPoint, Filter.SourceActor, TargetActor, false)) {

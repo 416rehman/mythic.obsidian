@@ -120,9 +120,17 @@ public:
     static bool IsAbilityPartyMember(const AActor *Source, const AActor *Target);
     static bool IsAbilityPartyMember(const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
 
-    /** IsHostileTarget, except a party member never counts and a pair with an unowned side asks AI/faction attitude. */
+    /**
+     * IsHostileTarget, except a party member never counts and a pair with an unowned side asks AI/faction attitude. An NPC
+     * that is fighting either side's party, or still remembers a wound from it, counts whatever its faction. So does an NPC
+     * in any fight if its kind preys on or competes with the other side's kind.
+     */
     static bool IsHostileForAbilityEffects(const AActor *Source, const AActor *Target);
     static bool IsHostileForAbilityEffects(const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
+
+    /** Whether an area effect from Source hits Target: an enemy, or an ally while friendly fire is on. A neutral is spared. */
+    static bool AreaReaches(const AActor *Source, const AActor *Target);
+    static bool AreaReaches(const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
 
     /** Drops the targets Source may not harm, so targeting never names what application would refuse. */
     static void RemoveRefusedTargets(TArray<FHitResult> &Hits, const AActor *Source);

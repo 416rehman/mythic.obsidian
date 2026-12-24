@@ -204,8 +204,9 @@ bool UMythicGA_AbilityWindow::ResolveIntent() {
     Origin=Avatar->GetActorLocation(); IntentTarget=FMythicAbilityRecipient(Avatar);
     const auto Intent = ResolvedIntent;
     const float Range = ResolveIntentRange();
+    const float Reach = Intent==EMythicAbilityIntent::Party ? 0.f : FindAimedTarget(Range);
     if (Intent==EMythicAbilityIntent::Self) return true;
-    if (Intent==EMythicAbilityIntent::Hostile) return ResolveHostileIntent(Range);
+    if (Intent==EMythicAbilityIntent::Hostile) return ResolveHostileIntent(Range, Reach);
     if (Intent==EMythicAbilityIntent::Party) {
         const auto &Bounds = GetDefault<UMythicCombatSettings>()->AbilityQueries;
         FMythicAbilityQuery Query;
@@ -225,7 +226,11 @@ bool UMythicGA_AbilityWindow::ResolveIntent() {
     const FVector End=Eye+GetAimDirection()*Range;
     FCollisionQueryParams Params(SCENE_QUERY_STAT(AbilityIntent),false,Avatar); FHitResult Hit;
     const bool HitView=GetWorld()->LineTraceSingleByChannel(Hit,Eye,End,ECC_Visibility,Params);
-    const FVector Point=HitView ? Hit.ImpactPoint : End;
+    FVector Point=HitView ? Hit.ImpactPoint : End;
+    // The aim passes through a body. The spell belongs at its feet, not on the ground behind it.
+    AActor* Body;
+    FVector Stands;
+    if (ResolveRecipient(AimedTarget, Body, Stands, false)) Point=Stands;
     if (!GetWorld()->LineTraceSingleByChannel(Hit,Point+FVector(0,0,150),Point-FVector(0,0,1500),ECC_WorldStatic,Params)) return false;
     if (FVector::DistSquared(Avatar->GetActorLocation(),Hit.ImpactPoint)>FMath::Square(Range+200)) return false;
     Origin=Hit.ImpactPoint; IntentTarget = {}; return true;
@@ -346,7 +351,7 @@ bool UMythicGA_AbilityWindow::StartCast(uint32 Press, const FMythicAbilityIntent
     ActivationMovement = FVector(Intent.MovementDirection).GetSafeNormal2D();
     ActivationFacing = WindowAvatar->GetActorForwardVector().GetSafeNormal2D();
     Origin = WindowAvatar->GetActorLocation();
-    IntentTarget = {};
+    IntentTarget = AimedTarget = {};
     StartTime = GetWorld()->GetTimeSeconds();
     Visited.Reset();
     LootReceipts.Reset();
@@ -614,7 +619,9 @@ bool UMythicGA_AbilityWindow::EligibleActor(AActor *Target, bool bParty, float *
     const float Health = Vitals ? Vitals->GetHealth() : 0.f;
     if (!(Health > 0.f)) return false;
     if (!(bParty ? UMythicCombatRelationshipLibrary::IsAbilityPartyMember(Avatar, Target)
-                 : UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Avatar, Target))) return false;
+                 : UMythicCombatRelationshipLibrary::AreaReaches(Avatar, Target)
+                     || (AimedTarget == FMythicAbilityRecipient(Target)
+                         && UMythicCombatRelationshipLibrary::CanHarm(Avatar, Target)))) return false;
     if (OutHealthFraction) {
         const float Max = Vitals->GetMaxHealth();
         *OutHealthFraction = Max > 0.f ? Health / Max : 1.f;
@@ -692,7 +699,8 @@ bool UMythicGA_AbilityWindow::EligibleRecipient(const FMythicAbilityRecipient &T
     if (Health) *Health = State.MaxHealth > 0.f ? State.Health.Value / State.MaxHealth : 1.f;
     const auto Source = UMythicCombatRelationshipLibrary::ResolveEntityId(WindowAvatar.Get());
     return bParty ? UMythicCombatRelationshipLibrary::IsAbilityPartyMember(World, Source, Target.Id)
-                  : UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(World, Source, Target.Id);
+                  : UMythicCombatRelationshipLibrary::AreaReaches(World, Source, Target.Id)
+                      || (AimedTarget == Target && UMythicCombatRelationshipLibrary::CanHarm(World, Source, Target.Id));
 }
 
 bool UMythicGA_AbilityWindow::ValidateRecipient(const FMythicAbilityRecipient &Target, bool bParty, bool bRequireLOS,

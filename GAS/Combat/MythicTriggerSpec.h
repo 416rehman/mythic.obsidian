@@ -120,7 +120,10 @@ struct MYTHIC_API FMythicTriggerSpec {
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Trigger")
     FMythicTriggerCondition Condition;
 
-    /** Radius in centimetres around the selected target. Zero affects just that target. Increase it to reach more nearby characters. */
+    /**
+     * Radius in centimetres around the selected target. Zero affects just that target. Increase it to reach more nearby
+     * enemies. Neutral characters are spared unless this hit struck them. Allies are spared unless friendly fire is on.
+     */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Trigger", meta = (ClampMin = "0.0"))
     float Radius = 0.0f;
 

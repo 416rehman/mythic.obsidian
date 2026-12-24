@@ -90,7 +90,10 @@ public:
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") float IntentRange = 1200;
     /** Pure self utility can admit movement or defense even when no camera ray can converge. */
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") bool bRequiresCameraAim = true;
-    /** Half-angle for single hostile target assistance after the authority's exact aim ray misses. */
+    /**
+     * How far off the crosshair, in degrees, a single-target skill still finds an enemy NPC. Zero needs an exact hit. It
+     * never pulls toward a player or a neutral NPC. Those need the crosshair on their body.
+     */
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window",meta=(ClampMin="0",ClampMax="12")) float HostileAimAssistDegrees = 6;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") EMythicAbilityIntent InitialIntent = EMythicAbilityIntent::Self;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") TMap<FGameplayTag,EMythicAbilityIntent> IntentOverrides;
@@ -206,6 +209,8 @@ protected:
 
     FGameplayTagContainer Classification;
     int32 CastLevel = 0;
+    /** Whoever stands under the exact aim. The cast can strike them even when they are not an enemy. */
+    FMythicAbilityRecipient AimedTarget;
 
 private:
     friend class UMythicSkillComponent;
@@ -256,7 +261,8 @@ private:
     mutable TSet<TWeakObjectPtr<AActor>> InvalidatedActors;
     float ResolveIntentRange() const;
     bool ResolveIntent();
-    bool ResolveHostileIntent(float Range);
+    float FindAimedTarget(float Range);
+    bool ResolveHostileIntent(float Range, float Reach);
     void BeginAuthorityWindow();
     void BeginPredictedSequence();
     void ResolveSnapshot();

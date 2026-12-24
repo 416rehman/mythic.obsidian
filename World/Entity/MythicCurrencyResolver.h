@@ -26,10 +26,11 @@ MYTHIC_API AActor *ResolveActorForEntity(const UWorld *World, const FMythicEntit
 /** Returns the current Mass row only while its identity matches. Use it before the next composition change. */
 MYTHIC_API FMassEntityView ResolveNpc(const UWorld& World, const FMythicEntityId& Id);
 
-MYTHIC_API bool IsPursuing(const UWorld& World, const FMythicEntityId& Npc, const FMythicEntityId& Target);
-
 /** Current allegiance by stable id, including NPCs without a visible body. */
 MYTHIC_API FMythicFactionId ResolveNpcFaction(const UWorld &World, const FMythicEntityId &EntityId);
+
+/** The kind of a live NPC or a player, such as a wolf or a human. Empty for anything else. */
+MYTHIC_API FGameplayTag ResolveKind(const UWorld &World, const FMythicEntityId &EntityId);
 
 /** Derives a non-zero compact uint32 key from a typed FMythicEntityId for hashed relation/dossier/corpse fields. */
 MYTHIC_API uint32 EntityKeyHash(const FMythicEntityId &EntityId);

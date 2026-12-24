@@ -15,8 +15,11 @@
 #include "Engine/GameViewportClient.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GameFramework/Pawn.h"
+#include "Replication/MythicNpcReplication.h"
 #include "SceneView.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 UMythicAbilityIntentComponent::UMythicAbilityIntentComponent() { PrimaryComponentTick.bCanEverTick=false; }
 
@@ -229,7 +232,18 @@ bool UMythicAbilityIntentComponent::ResolveCameraAim(UWorld* World,AActor* Sourc
     if (Eye.ContainsNaN() || Ray.IsNearlyZero() || Offset>10000) return false;
     const FVector End=Camera+Ray*FMath::Min(13000.0,Offset+FMath::Clamp(MaxRange,1.0f,3000.0f));
     FCollisionQueryParams Params(SCENE_QUERY_STAT(AbilityCameraIntent),false,Source); FHitResult Hit;
-    const FVector Point=World->LineTraceSingleByChannel(Hit,Camera,End,ECC_Visibility,Params) ? Hit.ImpactPoint : End;
+    FVector Point=World->LineTraceSingleByChannel(Hit,Camera,End,ECC_Visibility,Params) ? Hit.ImpactPoint : End;
+    double Length=FVector::Distance(Camera,Point);
+    // Bodies do not block that trace. The camera looks past anyone standing behind the player.
+    const FVector Beside=Camera+Ray*FMath::Max(0.,FVector::DotProduct(Eye-Camera,Ray));
+    if (World->LineTraceSingleByObjectType(Hit,Beside,Point,FCollisionObjectQueryParams(ECC_Pawn),Params)) {
+        Length=FVector::Distance(Camera,Hit.ImpactPoint);
+        Point=Hit.GetActor()->GetTargetLocation(Source);
+    }
+    const auto* Npcs=World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    FMythicEntityPresentationInstance Body;
+    if (Npcs && Npcs->HasVisibleContact(Eye,Camera,Ray,Length,&Body))
+        Point=Npcs->Find(Npcs->Resolve(Body))->ContactAt(UMythicClockSubsystem::Now(*World)).Center;
     const FVector Delta=Point-Eye;
     // Geometry between the camera and the pawn must not reverse the requested direction.
     if (Delta.ContainsNaN() || Delta.IsNearlyZero() || FVector::DotProduct(Delta,Ray)<=0) return false;

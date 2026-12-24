@@ -872,7 +872,7 @@ int32 UMythicGA_Rune::StrikeRuneArea(const FMythicDamageContainer &Damage, float
     FMythicSkillShape Shape;
     Shape.Radius = RuneRadius(RadiusMetres);
     const FMythicDamageAction Strike{*this, *ASC, Definition->CategoryTags};
-    const FMythicAreaAction Area{Shape, &Damage, Status, 1.f, DurationSeconds, true};
+    const FMythicAreaAction Area{Shape, &Damage, Status, 1.f, DurationSeconds};
     return Area.Apply(Strike, MakeRuneStrike({}));
 }
 

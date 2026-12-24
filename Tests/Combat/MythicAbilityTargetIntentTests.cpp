@@ -116,8 +116,7 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     // Just outside the collision capsule but within the small authored assist cone.
     Far->SetActorLocation(Eye+FVector(800,70,0));
     Skills->PressSkill(0);
-    TestTrue(TEXT("small angular assistance admits a visible target"),Window->IsWindowAuthority() && Window->GetWindowTarget()==Far);
-    Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
+    TestFalse(TEXT("assistance never pulls toward a player"),Window->IsWindowAuthority());
     Far->SetActorLocation(Eye+FVector(800,300,0));
     Skills->PressSkill(0);
     TestFalse(TEXT("broad off-reticle cone no longer silently acquires a target"),Window->IsWindowAuthority());

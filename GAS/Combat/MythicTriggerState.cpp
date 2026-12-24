@@ -267,6 +267,8 @@ bool FMythicTriggerState::Fire(int32 Index, const FMythicTriggerSpec &Rule,
         Filter.SourceActor = Owner.Contact.Actor.Get();
         Filter.SourceEntityId = Owner.Contact.EntityId;
         Filter.bFilterByHarm = true;
+        Filter.bSpareBystanders = true;
+        Filter.AimedAt = Other.Contact.EntityId;
         Filter.bRequireAbilityTarget = true;
         Filter.MaxResults = Rule.MaxTargets;
         TArray<FMythicCombatQueryHit> Recipients;

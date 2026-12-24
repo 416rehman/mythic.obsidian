@@ -46,6 +46,8 @@ struct FMythicNpcTestWorld {
     bool SpawnWearer(FAutomationTestBase &Test);
     bool SpawnPlayer();
 
+    /** Lets skills and swings find NPCs where they stand now. */
+    void IndexTargets();
     /** Moves the clock and settles combat only. */
     void AdvanceTo(double Time);
     /** Moves the clock, then ticks the whole world until every scheduled job inside that time has run. */

@@ -3,17 +3,18 @@
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
 #include "Itemization/Vendor/MythicVendor.h"
 #include "Mass/Fragments/MythicMassFragments.h"
-#include "Mass/MythicNpcAgent.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
 #include "MassEntityView.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
 #include "Replication/MythicNpcReplication.h"
+#include "Settings/MythicIdentitySettings.h"
 #include "Subsystem/SaveSystem/World/MythicSaveableActor.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
@@ -172,16 +173,15 @@ FMassEntityView ResolveNpc(const UWorld& World, const FMythicEntityId& Id) {
     return {};
 }
 
-bool IsPursuing(const UWorld& World, const FMythicEntityId& Npc, const FMythicEntityId& Target) {
-    if (Npc.GetDomain() != EMythicEntityDomain::LivingWorld || !Target.IsValid()) return false;
-    const auto Row = ResolveNpc(World, Npc);
-    const auto* Fight = Row.IsValid() ? Row.GetFragmentDataPtr<FMythicNpcFightFragment>() : nullptr;
-    return Fight && Fight->Opponent == Target;
-}
-
 FMythicFactionId ResolveNpcFaction(const UWorld &World, const FMythicEntityId &EntityId) {
     if (!EntityId.IsValid()) return {};
     return ReadNpcFaction(World, EntityId, ResolveNpc(World, EntityId));
+}
+
+FGameplayTag ResolveKind(const UWorld &World, const FMythicEntityId &EntityId) {
+    const auto Row = ResolveNpc(World, EntityId);
+    if (Row.IsSet()) return Row.GetFragmentData<FMythicIdentityFragment>().GetKindTag();
+    return UMythicCombatRelationshipLibrary::IsPlayerEntity(&World, EntityId) ? UMythicIdentitySettings::Get().RoleKind : FGameplayTag{};
 }
 
 uint32 EntityKeyHash(const FMythicEntityId &EntityId) {

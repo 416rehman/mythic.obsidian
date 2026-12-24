@@ -94,7 +94,7 @@ struct MYTHIC_API FMythicAreaAction {
     FGameplayTag Status;
     float Chance;
     float Duration = 0.f;
-    bool bEnemiesOnly = false;
+    FMythicEntityId AimedAt;
 
     int32 Apply(const FMythicDamageAction &Strike, FGameplayEffectContextHandle Source) const;
 };

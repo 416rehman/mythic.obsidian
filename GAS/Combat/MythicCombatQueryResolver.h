@@ -109,6 +109,9 @@ struct MYTHIC_API FMythicCombatQueryFilter {
     bool bExcludeDead = true;
     bool bExcludeDowned = false;
     bool bFilterByHarm = false;
+    /** Spares neutrals and protected allies, except AimedAt. */
+    bool bSpareBystanders = false;
+    FMythicEntityId AimedAt;
     bool bRequireLineOfSight = false;
     bool bUseCone = false;
     bool bHorizontalCone = false;
