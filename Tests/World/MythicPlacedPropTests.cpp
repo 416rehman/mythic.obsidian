@@ -89,7 +89,7 @@ void CheckPlacedBench(FStorageStudy& Study) {
     const int32 Actors = World.GetActorCount();
     Study.Id = Placed.Place(Owner, *Item, Pose);
     const auto* Row = World.GetSubsystem<UMythicNpcReplicationSubsystem>()->Find(Sites.FindView(Study.Id));
-    if (!Test.TestTrue(TEXT("the bench stands as a row that names its item"), Study.Id.IsValid() && Row && Row->Frame.PlacedItem == Kind)) return;
+    if (!Test.TestTrue(TEXT("the bench stands as a row that names its item"), Study.Id.IsValid() && Row && Row->Frame.Item == Kind)) return;
     Test.TestEqual(TEXT("it adds no actor"), World.GetActorCount(), Actors);
     Test.TestTrue(TEXT("its owner answers for it"), Placed.CountOwned(Owner) == 1 && Placed.CountOwned(Study.Id) == 0);
     Test.TestTrue(TEXT("players aim at the same point as at a placed bench"), Sites.Find(Study.Id)->Anchor.Equals(Anchor, 0.01));

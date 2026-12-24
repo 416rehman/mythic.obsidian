@@ -81,6 +81,9 @@ public:
     UPROPERTY(BlueprintReadWrite, EditAnywhere, meta=(ShowOnlyInnerProperties, NoElementDuplicate), Instanced)
     TArray<TObjectPtr<UItemFragment>> Fragments;
 
+    /** The definition with this name. The game loads them all at startup, so null means there is none. */
+    static UItemDefinition *FindLoaded(FName Name);
+
     template <typename T>
     static const T *GetFragment(UItemDefinition *ItemDef) {
         for (auto frag : ItemDef->Fragments) {

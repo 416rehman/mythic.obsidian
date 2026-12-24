@@ -3,6 +3,7 @@
 
 #include "Engine/World.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "Itemization/Inventory/ItemDefinition.h"
 #include "Mass/MythicNpcPresentation.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Replication/MythicNpcReplication.h"
@@ -37,13 +38,21 @@ bool FMythicEntityPresentationView::IsVisible() const {
     if (Component) return ::IsValid(Component->GetOwner()) && !Component->GetOwner()->IsHidden();
     if (!Npc) return false;
     // The prop a site belongs to can bring its own mesh, so there may be nothing here to draw.
-    if (Npc->Frame.IsSite()) return true;
+    if (Npc->Frame.IsSite()) return World->GetSubsystem<UMythicNpcReplicationSubsystem>()->IsForLocalPlayers(*Npc);
     const auto* Presentation = World->GetSubsystem<UMythicNpcPresentationSubsystem>();
     return Presentation && Presentation->IsDrawn(Npc->Frame.Instance);
 }
 
 bool FMythicEntityPresentationView::IsNpcFighting() const {
     return Npc && Npc->Frame.Motion.bEngaged;
+}
+
+bool FMythicEntityPresentationView::IsSite() const {
+    return Npc && Npc->Frame.IsSite();
+}
+
+const UItemDefinition* FMythicEntityPresentationView::GetLooseItem() const {
+    return Npc && Npc->Frame.IsLooseItem() ? UItemDefinition::FindLoaded(Npc->Frame.Item) : nullptr;
 }
 
 AActor* FMythicEntityPresentationView::GetOwner() const {
@@ -76,7 +85,8 @@ FMythicPublicIdentitySnapshot FMythicEntityPresentationView::GetPublicIdentitySn
         Identity.Instance = Npc->Frame.Instance;
         Identity.bActive = true;
         Identity.PublicIdentityDefinitionId = Npc->Frame.Cover();
-        Identity.PublicKindTag = Npc->Frame.IsStationary() ? EntityKindConstruct : EntityKindNpc;
+        Identity.PublicKindTag = Npc->Frame.IsLooseItem() ? EntityKindWorldObject
+            : Npc->Frame.IsStationary() ? EntityKindConstruct : EntityKindNpc;
     }
     return Identity;
 }

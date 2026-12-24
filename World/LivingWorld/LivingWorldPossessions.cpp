@@ -12,7 +12,7 @@
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/MythicItemRoll.h"
-#include "Itemization/Loot/MythicLootManagerSubsystem.h"
+#include "Itemization/Loot/MythicWorldItems.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/ScopeExit.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -137,7 +137,7 @@ bool UMythicLivingWorldSubsystem::TransferNpcPossessionsToCorpse(AMythicCorpse &
     auto *Registry = PersistentNPCRegistry.Get();
     auto *Pending = Registry ? Registry->FindPossessions(Id) : nullptr;
     if (!Pending || !World || World->GetNetMode() == NM_Client || Registry->DeliveringPossessions.Contains(Id)
-        || Pending->Drop.IsValid()
+        || WorldItems->Find(Pending->Drop)
         || Pending->Incident != Body.GetDeathIncidentId() || Body.GetWorld() != World || !Body.CanReceivePossessions()
         || (Pending->Body.IsValid() && Pending->Body.Get() != &Body) || Pending->Map != PossessionMap(*World)) return false;
 
@@ -167,18 +167,17 @@ bool UMythicLivingWorldSubsystem::TransferNpcPossessionsToCorpse(AMythicCorpse &
     return true;
 }
 
-bool UMythicLivingWorldSubsystem::CollectNpcPossession(AMythicWorldItem &Drop, UMythicInventoryComponent &Destination) {
+bool UMythicLivingWorldSubsystem::CollectNpcPossession(const FMythicEntityId &Drop, UMythicItemInstance &Item,
+        UMythicInventoryComponent &Destination) {
     check(IsInGameThread());
-    const FMythicEntityId Id = Drop.PossessionVictim;
+    const auto *Record = WorldItems->Find(Drop);
+    const FMythicEntityId Id = Record ? Record->Victim : FMythicEntityId();
     auto *Registry = PersistentNPCRegistry.Get();
     auto *Pending = Registry ? Registry->FindPossessions(Id) : nullptr;
-    if (!Pending || Pending->Drop.Get() != &Drop || !Drop.HasAuthority() || Drop.GetNetMode() == NM_Client
-        || Drop.IsActorBeingDestroyed()
-        || Drop.GetWorld() != GetWorld() || Destination.GetWorld() != GetWorld() || !IsValid(Drop.ItemInstance)
-        || Drop.ItemInstance->GetOwningActor() != &Drop || Registry->DeliveringPossessions.Contains(Id)) return false;
+    if (!Pending || Pending->Drop != Drop || Destination.GetWorld() != GetWorld() || Registry->DeliveringPossessions.Contains(Id)) return false;
     Registry->DeliveringPossessions.Add(Id);
     ON_SCOPE_EXIT { Registry->DeliveringPossessions.Remove(Id); };
-    UMythicItemInstance *Batch[] = {Drop.ItemInstance};
+    UMythicItemInstance *Batch[] = {&Item};
     if (!Destination.TryInsertItemsIntoEmptyCarriedSlots(Batch)) return false;
     Pending->Drop.Reset();
     Pending->Lines.Pop(EAllowShrinking::No);
@@ -195,14 +194,12 @@ void UMythicLivingWorldSubsystem::RetryNpcPossessions() {
 
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicLivingWorld_RetryNpcPossessions);
     const FName Map = PossessionMap(*World);
-    auto *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
     TSet<FMythicCellCoord, DefaultKeyFuncs<FMythicCellCoord>, TInlineSetAllocator<4>> Observed;
     for (auto It = World->GetPlayerControllerIterator(); It; ++It) {
         const auto *Controller = It->Get();
         const auto *Pawn = Controller ? Controller->GetPawn().Get() : nullptr;
         if (IsValid(Pawn)) Observed.Add(TerritoryGrid->WorldToCell(Pawn->GetActorLocation()));
     }
-    bool bAtCapacity = !Loot;
     const int32 Budget = FMath::Min(UMythicPopulationSettings::Get().Spawner.MaxSpawnsPerTick, Registry->PossessionOrder.Num());
     for (int32 Work = 0; Work < Budget && !Registry->PossessionOrder.IsEmpty(); ++Work) {
         auto &Cursor = Registry->NextPossession;
@@ -211,8 +208,8 @@ void UMythicLivingWorldSubsystem::RetryNpcPossessions() {
         auto *Pending = Registry->FindPossessions(Id);
         if (Registry->DeliveringPossessions.Contains(Id) || Pending->Map != Map) continue;
         const bool bObserved = Observed.Contains(TerritoryGrid->WorldToCell(Pending->Location));
-        if (auto *Drop = Pending->Drop.Get()) {
-            if (!bObserved) Drop->Destroy();
+        if (WorldItems->Find(Pending->Drop)) {
+            if (!bObserved) WorldItems->Remove(Pending->Drop);
             continue;
         }
         if (!bObserved) continue;
@@ -226,16 +223,11 @@ void UMythicLivingWorldSubsystem::RetryNpcPossessions() {
             Pending->Body.Reset();
             continue;
         }
-        if (bAtCapacity) continue;
-        if (!Loot->HasWorldItemCapacity()) {
-            bAtCapacity = true;
-            continue;
-        }
         Registry->DeliveringPossessions.Add(Id);
         ON_SCOPE_EXIT { Registry->DeliveringPossessions.Remove(Id); };
         TStrongObjectPtr<UMythicItemInstance> Item;
         if (!Pending->Lines.Last().Stage(*World, Id, Pending->Lines.Num() - 1, Item)) continue;
-        Pending->Drop = Loot->Spawn(Item.Get(), Pending->Location, 0.f, nullptr, false, Id);
-        if (!Pending->Drop.IsValid()) DiscardStagedPossession(Item.Get());
+        Pending->Drop = WorldItems->Drop(*Item, Pending->Location, nullptr, false, Id);
+        DiscardStagedPossession(Item.Get());
     }
 }

@@ -78,6 +78,7 @@
 #include "Itemization/Inventory/Fragments/Passive/AffixesFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
+#include "Itemization/Loot/MythicWorldItemVisualSubsystem.h"
 #include "Itemization/Inventory/Fragments/Passive/PlaceableFragment.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/Props/MythicPlacedProps.h"
@@ -117,6 +118,7 @@
 #include "MassCommandBuffer.h"
 #include "MassCommands.h"
 #include "MassEntitySubsystem.h"
+#include "Replication/MythicNpcReplication.h"
 #include "UI/MythicUIStyle.h"
 #include "UObject/ObjectKey.h"
 
@@ -738,6 +740,9 @@ void AMythicPlayerController::HandleContextActionFocusChanged(
     const FMythicEntityPresentationInstance &NewSubject) {
     (void)PreviousSubject;
     RequestContextActionOfferRefresh(NewSubject);
+    const auto *Views = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    auto *Items = GetWorld()->GetSubsystem<UMythicWorldItemVisualSubsystem>();
+    if (Views && Items) Items->Highlight(Views->Resolve(NewSubject));
 }
 
 void AMythicPlayerController::RequestContextActionOfferRefresh(
@@ -1778,10 +1783,8 @@ void AMythicPlayerController::ServerRequestInventoryDropQuantity_Implementation(
         Receipt.Result = EMythicInventoryActionResult::UnauthorizedInventory;
     }
     else {
-        AMythicWorldItem *SpawnedWorldItem = nullptr;
         Receipt.Result = Source.Inventory->DropItemQuantity(
-            Source, Quantity, PlayerPawn->GetActorLocation(), 100.0f, this,
-            Receipt.QuantityProcessed, SpawnedWorldItem);
+            Source, Quantity, PlayerPawn->GetActorLocation(), this, Receipt.QuantityProcessed);
     }
     CompleteInventoryActionRequest(Receipt);
 }

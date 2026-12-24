@@ -1,19 +1,16 @@
 #pragma once
 
-#include "Mythic/Itemization/Loot/MythicWorldItem.h"
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "MythicLootCreditContext.h"
 #include "MythicLootManagerSubsystem.generated.h"
 
-class UMythicClockSubsystem;
 class APlayerController;
 class IInventoryProviderInterface;
 class UMythicItemInstance;
-class UMythicInventoryComponent;
 class UMythicLootTable;
 class UItemDefinition;
-class USoundBase;
 struct FLootTierBonus;
+enum class EMythicItemDelivery : uint8;
 
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnMythicPreLootRoll, APlayerController *, FLootTierBonus &);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnMythicAbilityLootCredit,const FMythicLootCreditContext&,FLootTierBonus&);
@@ -23,41 +20,9 @@ class MYTHIC_API UMythicLootManagerSubsystem : public UMythicAuthorityWorldSubsy
     GENERATED_BODY()
 
 protected:
-    /** Server-only resolved cache of the world-item class configured by UMythicLootSettings. */
-    UPROPERTY(Transient)
-    TSubclassOf<AMythicWorldItem> DefaultWorldItemClass;
-
     /** Server-only resolved cache of the global fallback loot table configured by UMythicLootSettings. */
     UPROPERTY(Transient)
     TObjectPtr<UMythicLootTable> GlobalLootTable;
-
-private:
-    friend class AMythicWorldItem;
-    friend struct FSerializedWorldActorHelper;
-
-    bool CanRestoreDrops(int32 Count) const;
-    AMythicWorldItem *SpawnForRestore(UClass *Class, const FTransform &Transform, const FActorSpawnParameters &Params);
-    void TrackDrop(AMythicWorldItem &Drop);
-    void WatchPrivateDrop(AMythicWorldItem &Drop);
-    void ReleaseDueDrops();
-    void ArmRelease(UMythicClockSubsystem &Clock, double When);
-
-    TSet<TWeakObjectPtr<AMythicWorldItem>> PrivateDrops;
-    TWeakObjectPtr<UMythicClockSubsystem> ReleaseClock;
-    uint64 ReleaseHandle = 0;
-    double ReleaseAt = 0;
-
-    UPROPERTY()
-    TArray<TWeakObjectPtr<AMythicWorldItem>> LiveWorldItems;
-
-    TMap<TWeakObjectPtr<APlayerController>, TWeakObjectPtr<USoundBase>> LastDismantleSounds;
-    uint32 DismantleSoundSequence = 0;
-    FTimerHandle WorldItemFXTimer;
-
-    void EnforceWorldItemBudget();
-    void RunWorldItemFXPass();
-
-    void UpdateWorldItemFXTimer();
 
 public:
     UMythicLootTable *GetGlobalLootTable() const { return GlobalLootTable; }
@@ -74,32 +39,18 @@ public:
     UMythicItemInstance *Create(UItemDefinition *item_def, int32 quantity_if_stackable, AController *TargetRecipient, int32 level);
 
     /**
-     * Creates an item and spawns it into the authoritative world. A recipient makes the drop owner-only; a null
-     * recipient assigns it to GameState for shared visibility. Non-stackable definitions always spawn one item.
+     * Creates an item and drops it on the ground beside location. With a recipient, only that player can see and
+     * take it at first. Returns false when nothing was dropped. Definitions that do not stack always
+     * drop one item.
      */
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Loot")
-    AMythicWorldItem *CreateAndSpawn(UItemDefinition *item_def, const FVector &location, AController *TargetRecipient, int32 level,
-                                     int32 quantity_if_stackable, float radius);
+    bool CreateAndSpawn(UItemDefinition *item_def, const FVector &location, AController *TargetRecipient, int32 level,
+                        int32 quantity_if_stackable);
 
-    /**
-     * Creates an item and gives it to an authoritative inventory, returning a spawned overflow drop when the inventory
-     * is full. A recipient makes overflow owner-only; a null recipient assigns it to GameState for shared visibility.
-     */
+    /** Creates an item and puts it into a pack. What does not fit is dropped beside its owner, for the recipient first. */
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Loot")
-    AMythicWorldItem *CreateAndGive(UItemDefinition* ItemDef, int32 QtyIfStackable,
-                                    TScriptInterface<IInventoryProviderInterface> InventoryProvider, AController* TargetRecipient, int32 Lvl = 0);
-
-    AMythicWorldItem *Spawn(UMythicItemInstance *item, const FVector &location, float radius,
-                           AController *TargetRecipient, bool bAllowAutoPickup = true,
-                           const FMythicEntityId &PossessionVictim = {});
-
-    bool HasWorldItemCapacity();
-    void UpdateRecipient(AController &Controller, bool bConnected);
-    virtual void Deinitialize() override;
-
-    /** Returns whether the server destroyed the world item for the requesting controller. */
-    bool DestroyWorldItem(AMythicWorldItem *WorldItem, AController *Controller);
-    void PlayDismantleSound(APlayerController &Controller, TConstArrayView<TObjectPtr<USoundBase>> Sounds);
+    EMythicItemDelivery CreateAndGive(UItemDefinition* ItemDef, int32 QtyIfStackable,
+                                      TScriptInterface<IInventoryProviderInterface> InventoryProvider, AController* TargetRecipient, int32 Lvl = 0);
 
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
 };

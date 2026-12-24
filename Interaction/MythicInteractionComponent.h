@@ -27,6 +27,7 @@ public:
 
     static int32 SelectFocusedInteractable(TConstArrayView<FMythicInteractCandidate> Candidates, float MinDot = -1.0f);
     static bool IsWithinInteractionRange(const APawn &Pawn, const AActor &Actor);
+    static bool IsWithinInteractionRange(const APawn &Pawn, const FVector &Place);
     static FVector ResolveActorPromptAnchor(const AActor &Actor, const USceneComponent &Attachment);
 
     bool StartFocusedInteract();

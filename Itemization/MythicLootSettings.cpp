@@ -2,7 +2,13 @@
 #include "Algo/Count.h"
 #include "Itemization/Inventory/Fragments/Passive/YieldQualityFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
+#include "NiagaraSystem.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
+#include "Sound/SoundAttenuation.h"
+#include "Sound/SoundBase.h"
+#include "World/Entity/MythicEntityIdentityDefinition.h"
+#include "World/Entity/MythicEntityPresentationTags.h"
 #include "World/Harvesting/MythicHarvestRewardEscrowTypes.h"
 #include "World/Harvesting/MythicHarvestSaveTypes.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -24,7 +30,18 @@ void UMythicLootSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths
     if (!DigSiteRegistry.IsNull()) OutPaths.Add(DigSiteRegistry.ToSoftObjectPath());
     if (!WorldItemPickupAction.IsNull()) OutPaths.Add(WorldItemPickupAction.ToSoftObjectPath());
     if (!WorldItemDismantleAction.IsNull()) OutPaths.Add(WorldItemDismantleAction.ToSoftObjectPath());
+    const auto Add = [&OutPaths](const FSoftObjectPath &Path) {
+        if (!Path.IsNull()) OutPaths.Add(Path);
+    };
+    Add(WorldItems.Identity.ToSoftObjectPath());
+    // The server names these in the message to the player who hears them.
+    Add(WorldItems.PickupSound.ToSoftObjectPath());
+    for (const auto &Sound : WorldItems.DismantleSounds) Add(Sound.ToSoftObjectPath());
     if (!IsRunningDedicatedServer()) {
+        Add(WorldItems.Glow.ToSoftObjectPath());
+        Add(WorldItems.LandingSound.ToSoftObjectPath());
+        Add(WorldItems.SoundAttenuation.ToSoftObjectPath());
+        for (const auto &Pair : WorldItems.Rarities) Add(Pair.Value.LandingSound.ToSoftObjectPath());
         if (!PromptWidgetClass.IsNull()) OutPaths.Add(PromptWidgetClass.ToSoftObjectPath());
         if (!BlockedPlacementMaterial.IsNull()) OutPaths.Add(BlockedPlacementMaterial.ToSoftObjectPath());
         if (!WorldItemFocusOverlayMaterial.IsNull()) OutPaths.Add(WorldItemFocusOverlayMaterial.ToSoftObjectPath());
@@ -215,6 +232,25 @@ bool UMythicLootSettings::ValidateHarvest(TArray<FText> &OutErrors) const {
     return OutErrors.Num() == InitialErrorCount;
 }
 
+bool UMythicLootSettings::ValidateWorldItems(TArray<FText> &OutErrors) const {
+    const int32 InitialErrorCount = OutErrors.Num();
+    const auto *Identity = WorldItems.Identity.LoadSynchronous();
+    if (!Identity || Identity->PublicKindTag != MythicEntityPresentationTags::EntityKindWorldObject) {
+        OutErrors.Add(LOCTEXT("BadItemIdentity", "World Items needs an Identity of the World Object kind, or nothing can be dropped."));
+    }
+    if (WorldItems.ThrowSeconds <= 0.f || WorldItems.WalkOverReach <= 0.f || WorldItems.PromptHeight <= 0.f || PrivateDropSeconds <= 0) {
+        OutErrors.Add(LOCTEXT("BadItemRanges", "World Items needs Throw Seconds, Walk Over Reach, Prompt Height and Private Drop Seconds above zero."));
+    }
+    if (GetDefault<UMythicClockSettings>()->CadenceInterval(WorldItems.WalkOverCadence) <= 0.) {
+        OutErrors.Add(FText::Format(LOCTEXT("BadItemCadence", "World Items uses the cadence {0}, which is not in the Clock settings."),
+            FText::FromName(WorldItems.WalkOverCadence)));
+    }
+    if (!WorldItemPickupAction.LoadSynchronous()) {
+        OutErrors.Add(LOCTEXT("MissingPickup", "Choose a World Item Pickup Action, or players cannot pick up items that wait for the key."));
+    }
+    return OutErrors.Num() == InitialErrorCount;
+}
+
 #if WITH_EDITOR
 EDataValidationResult UMythicLootSettings::IsDataValid(FDataValidationContext &Context) const {
     const EDataValidationResult ParentResult = Super::IsDataValid(Context);
@@ -226,6 +262,7 @@ EDataValidationResult UMythicLootSettings::IsDataValid(FDataValidationContext &C
             Errors.Add(LOCTEXT("BadLoadout", "Every starting item must resolve and fit in one stack."));
         }
     }
+    ValidateWorldItems(Errors);
     for (const FText &Error : Errors) {
         Context.AddError(Error);
     }

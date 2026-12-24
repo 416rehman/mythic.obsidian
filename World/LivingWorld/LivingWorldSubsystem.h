@@ -46,6 +46,7 @@ class UMythicPersistentNPCRegistry;
 class UMythicDesignerSpawnerRegistry;
 class UMythicDomesticPopulation;
 class UMythicPlacedProps;
+class UMythicWorldItems;
 class UMythicWorldSites;
 class UMythicWorldStorage;
 class UMythicWorldVendors;
@@ -54,7 +55,7 @@ class UMythicTerritoryGridSettings;
 class UMythicSocialGraph;
 class UMythicSchemeEngine;
 class AMythicCorpse;
-class AMythicWorldItem;
+class UMythicItemInstance;
 class UMythicInventoryComponent;
 struct FMythicResidentRecord;
 struct FMythicNpcProfile;
@@ -109,6 +110,7 @@ public:
     UMythicWorldSites *GetSites() const { return Sites; }
     UMythicWorldStorage *GetStorage() const { return Storage; }
     UMythicPlacedProps *GetPlacedProps() const { return PlacedProps; }
+    UMythicWorldItems *GetWorldItems() const { return WorldItems; }
     UMythicWorldVendors *GetVendors() const { return Vendors; }
 
     UMythicSocialGraph *GetSocialGraph() const { return SocialGraph; }
@@ -180,7 +182,8 @@ public:
     bool RegisterResident(const FMythicEntityId &EntityId, FMythicResidentRecord Resident);
     bool SettleNpcPossessions(FMythicEntityId Id, FGuid Incident, FVector Location, AMythicCorpse *Body);
     bool TransferNpcPossessionsToCorpse(AMythicCorpse &Body);
-    bool CollectNpcPossession(AMythicWorldItem &Drop, UMythicInventoryComponent &Destination);
+    /** Moves the one belonging of a dead NPC that lies on the ground into a pack, and settles it. */
+    bool CollectNpcPossession(const FMythicEntityId &Drop, UMythicItemInstance &Item, UMythicInventoryComponent &Destination);
     void RetryNpcPossessions();
 
     /**
@@ -376,6 +379,9 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicPlacedProps> PlacedProps;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicWorldItems> WorldItems;
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicWorldVendors> Vendors;

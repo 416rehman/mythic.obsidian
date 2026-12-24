@@ -248,6 +248,8 @@ private:
         FVector WorldAnchor = FVector::ZeroVector;
         double DistanceSquared = 0.0;
         int32 HarvestInstanceIndex = INDEX_NONE;
+        /** A chest, a stall or an item on the ground, which has no actor. */
+        bool bSite = false;
     };
 
     struct FInteractableMarkerVisibility {

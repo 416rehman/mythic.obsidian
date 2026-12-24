@@ -27,9 +27,10 @@
 #include "Interaction/MythicInteractionFocusRules.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
-#include "Itemization/Loot/MythicWorldItem.h"
+#include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
+#include "Replication/MythicNpcReplication.h"
 #include "Resources/MythicResourceISM.h"
 #include "Settings/MythicSessionSettings.h"
 #include "UnrealClient.h"
@@ -802,16 +803,7 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
     if (!Identity.IsActive() || Identity.Instance != Observation.Instance) {
         return false;
     }
-    if (const AMythicWorldItem *Item = Cast<AMythicWorldItem>(Subject.GetOwner())) {
-        const ULocalPlayer *LocalPlayer = GetLocalPlayer();
-        const APlayerController *Controller = LocalPlayer
-            ? LocalPlayer->GetPlayerController(GetTickableGameObjectWorld()) : nullptr;
-        const APawn *Pawn = Controller ? Controller->GetPawn().Get() : nullptr;
-        if ((!Observation.bFocused && !Observation.bInteractionTarget)
-            || !Pawn || !UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, *Item)) {
-            return false;
-        }
-    }
+    if (Subject.GetLooseItem() && !Observation.bFocused && !Observation.bInteractionTarget) return false;
 
     FMythicEntityKnowledgeView Knowledge;
     const bool bHasKnowledge = ViewerKnowledge.IsValid()
@@ -1936,13 +1928,7 @@ void UMythicNameplateDirector::ScanInteractableMarkers(APlayerController &Contro
             ? Presentation->GetPresentationInstance() : FMythicEntityPresentationInstance();
         USceneComponent *Attachment = Actor->GetRootComponent();
         bool bUsePresentationAnchor = false;
-        if (const AMythicWorldItem *Item = Cast<AMythicWorldItem>(Actor)) {
-            if (!Instance.IsValid() || !IsValid(Item->ItemInstance) || Item->ItemInstance->GetStacks() <= 0
-                || (Item->GetTargetRecipient() && Item->GetTargetRecipient() != &Controller)) {
-                continue;
-            }
-            bUsePresentationAnchor = true;
-        } else if (Instance.IsValid() && ActionGrants.IsValid()
+        if (Instance.IsValid() && ActionGrants.IsValid()
             && !ActionGrants->GetActionGrantsForSubject(Instance).IsEmpty()) {
             bUsePresentationAnchor = true;
         } else if (Actor->Implements<UMythicInteractable>() && !Actor->Implements<UMythicContextActionProvider>()) {
@@ -1975,6 +1961,23 @@ void UMythicNameplateDirector::ScanInteractableMarkers(APlayerController &Contro
             }
             Marker.WorldAnchor = Anchor;
             Marker.DistanceSquared = DistanceSquared;
+        }
+    }
+
+    if (const auto *Rows = World.GetSubsystem<UMythicNpcReplicationSubsystem>()) {
+        TArray<FMassEntityHandle> Nearby;
+        Rows->GatherNearby(Origin, MarkerRange, Nearby);
+        for (const auto Entity : Nearby) {
+            if (InteractableMarkerSources.Num() >= InteractableMarkerCandidateCapacity) break;
+            const auto Instance = Rows->Find(Entity)->Frame.Instance;
+            const FMythicEntityPresentationView Site(&World, Instance);
+            if (!Site.IsSite() || !Site.IsVisible()) continue;
+            FInteractableMarkerSource &Marker = InteractableMarkerSources.AddDefaulted_GetRef();
+            Marker.Key.Object = &World;
+            Marker.Key.Instance = Instance;
+            Marker.bSite = true;
+            Marker.WorldAnchor = Site.GetPresentationAnchorWorldLocation();
+            Marker.DistanceSquared = FVector::DistSquared(Origin, Marker.WorldAnchor);
         }
     }
 
@@ -2092,6 +2095,10 @@ void UMythicNameplateDirector::UpdateInteractableMarkers(UMythicNameplateLayer &
                 continue;
             }
             DistancePoint = Anchor - FVector(0.0, 0.0, HarvestSettings.PromptAnchorLiftCentimeters);
+        } else if (Marker.bSite) {
+            const FMythicEntityPresentationView Site(Pawn->GetWorld(), Marker.Key.Instance);
+            if (!Site.IsVisible() || Marker.Key.Instance == ContextTarget) continue;
+            DistancePoint = Anchor;
         } else {
             const AActor *Actor = Cast<AActor>(Marker.Key.Object.Get());
             if (!Actor || Actor->IsHidden() || Actor == PromptTarget
@@ -2436,11 +2443,8 @@ FText UMythicNameplateDirector::ResolveIdentity(
         return LOCTEXT("UnknownConstruct", "Construct");
     }
     if (PublicKind == EntityKindWorldObject) {
-        const AMythicWorldItem *WorldItem = Component ? Cast<AMythicWorldItem>(Component->GetOwner()) : nullptr;
-        if (const UItemDefinition *ItemDefinition = WorldItem && IsValid(WorldItem->ItemInstance)
-                ? WorldItem->ItemInstance->GetItemDefinition() : nullptr) {
-            return ItemDefinition->Name;
-        }
+        const FMythicEntityPresentationView Subject(GetTickableGameObjectWorld(), Identity.Instance);
+        if (const UItemDefinition *Item = Subject.GetLooseItem()) return Item->Name;
         return LOCTEXT("UnknownWorldObject", "Object");
     }
     return LOCTEXT("UnknownEntity", "Unknown");
@@ -2707,10 +2711,13 @@ void UMythicNameplateDirector::GatherActions(
     TArray<FMythicReplicatedContextActionGrant> CurrentGrants;
     CurrentGrants.Reserve(8);
     Grants->GatherCurrentActionGrantsForSubject(Subject.GetPresentationInstance(), CurrentGrants);
-    const AMythicWorldItem *WorldItem = Cast<AMythicWorldItem>(Subject.GetOwner());
+    const UItemDefinition *LooseItem = Subject.GetLooseItem();
     const ULocalPlayer *LocalPlayer = GetLocalPlayer();
-    const APlayerController *Controller = WorldItem && LocalPlayer
-        ? LocalPlayer->GetPlayerController(GetTickableGameObjectWorld()) : nullptr;
+    const auto *Player = LooseItem && LocalPlayer
+        ? Cast<AMythicPlayerController>(LocalPlayer->GetPlayerController(GetTickableGameObjectWorld())) : nullptr;
+    const auto *Pack = Player ? Player->GetInventoryForItemDefinition(LooseItem) : nullptr;
+    const auto *Pickup = GetDefault<UMythicLootSettings>()->WorldItemPickupAction.Get();
+    const bool bPackFull = Pack && Pack->GetNumSlots() > 0 && !Pack->HasRoomFor(*LooseItem);
     for (const FMythicReplicatedContextActionGrant &Grant : CurrentGrants) {
         UMythicContextActionDefinition *Definition =
             ResolveActionDefinition(Grant.ActionTag);
@@ -2728,8 +2735,7 @@ void UMythicNameplateDirector::GatherActions(
             Definition->CommonUIInputActionTag;
         const bool bServerAvailable =
             Grant.State == EMythicContextActionGrantState::Available;
-        const bool bInventoryFull = bServerAvailable && WorldItem
-            && WorldItem->IsPickupBlockedByCapacity(Controller, Grant.ActionTag);
+        const bool bInventoryFull = bServerAvailable && bPackFull && Definition == Pickup;
         Candidate.bAvailable = bServerAvailable && !bInventoryFull;
         Candidate.Projection.bAvailable = Candidate.bAvailable;
         if (bInventoryFull) {

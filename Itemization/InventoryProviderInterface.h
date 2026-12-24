@@ -42,7 +42,5 @@ class IInventoryProviderInterface {
     virtual UMythicInventoryComponent *GetInventoryForItemDefinition(const UItemDefinition *ItemDefinition) const;
 
     virtual UMythicInventoryComponent *GetInventoryForItemInstance(const UMythicItemInstance *ItemInstance) const;
-
-    virtual UMythicInventoryComponent *GetInventoryForWorldItem(const AMythicWorldItem *WorldItem) const;
 };
 

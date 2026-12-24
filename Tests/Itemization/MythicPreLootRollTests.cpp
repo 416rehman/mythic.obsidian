@@ -18,6 +18,7 @@
 #include "Rewards/LootReward.h"
 #include "Rewards/LootScaling.h"
 #include "Tests/Itemization/MythicPreLootRollTestTypes.h"
+#include "Tests/Itemization/MythicStorageStudy.h"
 
 namespace {
 
@@ -74,6 +75,9 @@ AMythicPlayerController *SpawnPreLootRollPlayer(FAutomationTestBase &Test, UWorl
     ASC->SetAvatar(PS);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetItemRarityFindAttribute(), 0.0f);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetItemQuantityFindAttribute(), 0.0f);
+    auto *Bag = PC->GetInventoryView()[0];
+    Bag->InventoryProfile = FStorageStudy::MakeSlots(*Bag, 32);
+    Bag->InitializeSlots();
     return PC;
 }
 
@@ -93,7 +97,7 @@ UMythicLootTable *MakePreLootRollTable(UObject *Outer, TArray<UItemDefinition *>
     return Table;
 }
 
-// Every drop the roll paid became an item instance of one of the table's definitions, whatever became of the actor.
+// Every drop the roll paid is an item in the player's pack.
 int32 CountPreLootRollItems(const TArray<UItemDefinition *> &Items) {
     int32 Count = 0;
     for (TObjectIterator<UMythicItemInstance> It; It; ++It) {
@@ -104,7 +108,7 @@ int32 CountPreLootRollItems(const TArray<UItemDefinition *> &Items) {
     return Count;
 }
 
-// What the life component does for one crediting controller of a slain enemy: a private reward at the corpse.
+// What the life component does for one crediting controller of a slain enemy: a private reward.
 void GivePreLootRollLoot(UObject *Outer, APlayerController *PC, const TArray<UMythicLootTable *> &Tables, const int32 EnemyTierInt) {
     ULootReward *Reward = NewObject<ULootReward>(Outer);
     Reward->OverridenLootSource.LootTables = Tables;
@@ -112,8 +116,7 @@ void GivePreLootRollLoot(UObject *Outer, APlayerController *PC, const TArray<UMy
     Reward->OverridenLootSource.bSkipGlobal = true;
     FLootRewardContext Ctx;
     Ctx.PlayerController = PC;
-    Ctx.PutInInventory = nullptr;
-    Ctx.SpawnLocation = FVector(0.0, 0.0, 200.0);
+    Ctx.PutInInventory = CastChecked<AMythicPlayerController>(PC)->GetInventoryView()[0];
     Ctx.EnemyTierInt = EnemyTierInt;
     Ctx.ItemLevel = 1;
     Reward->Give(Ctx);

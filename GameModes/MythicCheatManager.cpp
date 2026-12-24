@@ -15,6 +15,7 @@
 #include "Engine/StreamableManager.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Mythic/Itemization/Loot/MythicLootManagerSubsystem.h"
+#include "Mythic/Itemization/Loot/MythicWorldItems.h"
 #include "Mythic/Itemization/InventoryProviderInterface.h"
 #include "Mythic/System/MythicAssetManager.h"
 #include "Mythic/Player/MythicPlayerState.h"
@@ -434,11 +435,11 @@ void UMythicCheatManager::MythGiveItem(const FString &ItemName, int32 Count, int
     int32 Added = 0;
     while (Added < Count) {
         const int32 Quantity = UMythicItemInstance::ClampInitialStackQuantity(Count - Added, MatchedItem->StackSizeMax);
-        auto *Drop = LootManager->CreateAndGive(MatchedItem, Quantity, PC, PC, FMath::Max(1, ItemLevel));
+        const bool bDropped = LootManager->CreateAndGive(MatchedItem, Quantity, PC, PC, FMath::Max(1, ItemLevel)) == EMythicItemDelivery::Dropped;
         const int32 Delivered = Inventory->GetItemCount(MatchedItem) - Before;
-        if (Drop || Delivered <= Added) {
+        if (bDropped || Delivered <= Added) {
             UE_LOG(Myth, Warning, TEXT(">>> Added %d of %d x %s to inventory%s"), Delivered, Count,
-                   *MatchedItem->Name.ToString(), Drop ? TEXT(" (overflow dropped)") : TEXT(""));
+                   *MatchedItem->Name.ToString(), bDropped ? TEXT(" (overflow dropped)") : TEXT(""));
             return;
         }
         Added = Delivered;
@@ -461,10 +462,10 @@ void UMythicCheatManager::MythSpawnItem(const FString &ItemName, int32 Count, in
     }
 
     UGameInstance *GameInstance = Controller->GetGameInstance();
-    UMythicLootManagerSubsystem *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(Controller->GetWorld());
+    UMythicWorldItems *Items = UMythicWorldItems::Find(Controller->GetWorld());
     UMythicItemFactorySubsystem *Factory = GameInstance->GetSubsystem<UMythicItemFactorySubsystem>();
-    if (!Loot || !Factory) {
-        UE_LOG(Myth, Warning, TEXT(">>> World loot is unavailable"));
+    if (!Items || !Factory) {
+        UE_LOG(Myth, Warning, TEXT(">>> Items cannot be dropped in this world"));
         return;
     }
 
@@ -476,21 +477,16 @@ void UMythicCheatManager::MythSpawnItem(const FString &ItemName, int32 Count, in
     Request.Quantity = FMath::Max(1, Count);
     Request.ItemLevel = FMath::Max(1, ItemLevel);
     Factory->CreateItemAsync(Request, FOnMythicItemCreated::CreateLambda(
-        [LootRef = TWeakObjectPtr<UMythicLootManagerSubsystem>(Loot), WorldRef = TWeakObjectPtr<UWorld>(World),
+        [ItemsRef = TWeakObjectPtr<UMythicWorldItems>(Items),
          DefinitionRef = TStrongObjectPtr<UItemDefinition>(Definition), Location](FMythicCreateItemResult Result) {
-            UMythicLootManagerSubsystem *LootManager = LootRef.Get();
-            if (Result.IsSuccess() && LootManager && WorldRef.IsValid() && LootManager->GetWorld() == WorldRef.Get()) {
-                if (const AMythicWorldItem *Drop = LootManager->Spawn(Result.Item, Location, 40.0f, nullptr);
-                    IsValid(Drop) && Drop->ItemInstance == Result.Item) {
-                    UE_LOG(Myth, Warning, TEXT(">>> Spawned %d x %s in the world"),
-                           Result.Item->GetStacks(), *DefinitionRef->Name.ToString());
-                    return;
-                }
+            if (!Result.IsSuccess()) {
+                UE_LOG(Myth, Warning, TEXT(">>> Could not make %s"), *DefinitionRef->Name.ToString());
+                return;
             }
-            if (IsValid(Result.Item)) {
-                Result.Item->Destroy();
+            if (ItemsRef.IsValid() && ItemsRef->Drop(*Result.Item, Location, nullptr).IsValid()) {
+                UE_LOG(Myth, Warning, TEXT(">>> Dropped %d x %s"), Result.Item->GetStacks(), *DefinitionRef->Name.ToString());
             }
-            UE_LOG(Myth, Warning, TEXT(">>> Could not spawn %s"), *DefinitionRef->Name.ToString());
+            Result.Item->Destroy();
         }));
 }
 
@@ -585,10 +581,9 @@ void UMythicCheatManager::MythGiveRandomItems(const FString &CountText) {
                             && Owner->GetWorld() == OriginalWorld.Get()) {
                             UMythicInventoryComponent *Inventory = Owner->GetInventoryForItemInstance(Result.Item);
                             if (Inventory && !UMythicInventoryComponent::IsOwnerMutationFrozen(Inventory->GetOwner())) {
-                                const bool bDropped = Inventory->AddItem(Result.Item, Owner) != nullptr;
-                                bDelivered = bDropped || Result.Item->GetInventoryComponent() == Inventory
-                                    || Result.Item->GetStacks() == 0;
-                                Batch->Dropped += bDropped ? 1 : 0;
+                                const auto Delivery = Inventory->AddItem(Result.Item, Owner);
+                                bDelivered = Delivery != EMythicItemDelivery::Refused;
+                                Batch->Dropped += Delivery == EMythicItemDelivery::Dropped ? 1 : 0;
                             }
                         }
                         if (bDelivered) ++Batch->Granted;

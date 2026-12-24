@@ -50,7 +50,7 @@ struct FMythicNpcPoseUpdate {
 };
 
 UENUM()
-enum class EMythicMassPresentation : uint8 { Animated, Target, Site };
+enum class EMythicMassPresentation : uint8 { Animated, Target, Site, LooseItem };
 
 USTRUCT()
 struct FMythicNpcFrame {
@@ -74,15 +74,16 @@ struct FMythicNpcFrame {
     UPROPERTY() FMythicKindId KindId;
     UPROPERTY() uint8 Coat = 0;
     UPROPERTY() uint8 Phase = 0;
-    // Set for a site that a player put down. Its prop is built from this item, and other sites bring their own meshes.
-    UPROPERTY() FName PlacedItem;
+    // The item on the ground, or the one a player put down as a prop. Other sites bring their own meshes.
+    UPROPERTY() FName Item;
 
     FTransform Pose() const;
     bool Intersects(const FMythicMassViewer& Viewer, float Lead) const;
     bool CanDeferStride(const FMythicNpcFrame& Published, const FMythicMassViewer& Viewer, float Lead) const;
     FPrimaryAssetId Cover() const;
     bool IsStationary() const { return Presentation != EMythicMassPresentation::Animated; }
-    bool IsSite() const { return Presentation == EMythicMassPresentation::Site; }
+    bool IsLooseItem() const { return Presentation == EMythicMassPresentation::LooseItem; }
+    bool IsSite() const { return Presentation == EMythicMassPresentation::Site || IsLooseItem(); }
 };
 
 USTRUCT()
@@ -174,6 +175,7 @@ public:
     struct FSendFrame {
         const UMythicNpcReplicationSubsystem* Views = nullptr;
         const FMythicMassViewer* Eye = nullptr;
+        const AController* Viewer = nullptr;
         FVector Origin = FVector::ZeroVector;
         uint64 Frame = MAX_uint64;
         double Time = 0.;
@@ -308,6 +310,8 @@ struct FMythicNpcView {
     double DeathExpires = 0.;
     int32 Slot = INDEX_NONE;
     uint32 VitalityRevision = 1;
+    // Set while one player gets this row. Only the server knows it, and the site knows who.
+    bool bPrivate = false;
 
     bool ApplyPose(uint32 Stamp, const FMythicNpcPoseUpdate& Update, double Now);
     bool ApplySnapshot(const FMythicNpcFrame& Update, double Now);
@@ -364,6 +368,12 @@ public:
     void Receive(FMassEntityHandle Entity, const FMythicNpcFrame& Frame);
     /** The row stands on the ground below the point players aim at. */
     bool PublishSite(FMassEntityHandle Entity, FMythicEntityPresentationInstance Instance, const FMythicWorldSite& Site);
+    /** Lets everyone see a row that one player could see. */
+    void Reveal(FMassEntityHandle Entity);
+    /** False when the row is private to somebody else. */
+    bool IsFor(const FMythicNpcView& View, const AController* Viewer) const;
+    /** False for a private row of someone who plays on another machine. */
+    bool IsForLocalPlayers(const FMythicNpcView& View) const;
     void Publish(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity);
     static void ConfigureMotion(FMassEntityQuery& Query);
     void Update(FMassEntityQuery& Query, FMassExecutionContext& Context);
@@ -378,6 +388,7 @@ private:
     void MoveInGrid(FMassEntityHandle Entity, const FVector& From, const FVector& To);
     TOptional<THierarchicalHashGrid2D<1, 4, FMassEntityHandle>> LocalGrid;
     void Index(FMassEntityHandle Entity, FMythicNpcView& View);
+    void ShowItem(FMassEntityHandle Entity, const FMythicNpcView& View);
     void Withdraw(FMassEntityHandle Entity);
     TMap<FMythicEntityPresentationInstance, FMassEntityHandle> ByInstance;
     TArray<FMythicEntityPresentationInstance> Instances;

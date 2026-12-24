@@ -3,6 +3,7 @@
 
 #include "Mythic.h"
 #include "GameFramework/PlayerController.h"
+#include "Itemization/Inventory/MythicInventoryActionTypes.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Player/MythicPlayerController.h"
 
@@ -23,10 +24,8 @@ bool UItemReward::Give(FRewardContext &Context) const {
     APlayerController *TargetPlayer = ItemContext->bIsPrivate ? ItemContext->PlayerController : nullptr;
 
     if (ItemContext->InventoryProvider) {
-        auto WorldItem = MythicLootManager->CreateAndGive(ItemDef, this->Quantity, ItemContext->InventoryProvider, TargetPlayer, ItemContext->ItemLevel);
-        if (WorldItem) {
-            UE_LOG(Myth, Error, TEXT("RewardManager::RequestLootFromSource - No room in inventory so spawned the reward as world item instead"));
-        }
+        const auto Delivery = MythicLootManager->CreateAndGive(ItemDef, this->Quantity, ItemContext->InventoryProvider, TargetPlayer, ItemContext->ItemLevel);
+        if (Delivery == EMythicItemDelivery::Refused) return false;
         NotifyCelebration(ItemContext->PlayerController);
         return true;
     }
@@ -44,8 +43,7 @@ bool UItemReward::Give(FRewardContext &Context) const {
         SpawnLoc = Pawn->GetActorLocation();
     }
 
-    auto WorldItem = MythicLootManager->CreateAndSpawn(ItemDef, SpawnLoc, TargetPlayer, ItemLvl, this->Quantity, 100.0f);
-    const bool bGranted = WorldItem != nullptr;
+    const bool bGranted = MythicLootManager->CreateAndSpawn(ItemDef, SpawnLoc, TargetPlayer, ItemLvl, this->Quantity);
     if (bGranted) {
         NotifyCelebration(ItemContext->PlayerController);
     }

@@ -21,8 +21,7 @@ enum class EMythicFXKind : uint8 {
     Stun = 7,
     Reaction = 8,
     Heal = 9,
-    WorldItemGlow = 10,
-    Pickup = 11
+    Pickup = 10
 };
 
 USTRUCT()

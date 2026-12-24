@@ -22,7 +22,6 @@
 #include "Itemization/Affixes/MythicAffixTypes.h"
 #include "Itemization/Inventory/Fragments/Actionable/ConsumableEffectFragment.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
-#include "Itemization/Loot/MythicWorldItem.h"
 #include "Itemization/Sockets/MythicSocketTypes.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/ScopeExit.h"
@@ -154,7 +153,6 @@ bool FMythicIrisRegisteredSubObjectListsTest::RunTest(const FString&) {
     CheckActorCdo(AMythicCharacter::StaticClass(), TEXT("AMythicCharacter uses registered subobject list"));
     CheckActorCdo(AMythicCharacter_Player::StaticClass(), TEXT("AMythicCharacter_Player uses registered subobject list"));
     CheckActorCdo(AMythicRiddenPawn::StaticClass(), TEXT("AMythicRiddenPawn uses registered subobject list"));
-    CheckActorCdo(AMythicWorldItem::StaticClass(), TEXT("AMythicWorldItem uses registered subobject list"));
     CheckActorCdo(AMythicLivingWorldReplicator::StaticClass(), TEXT("AMythicLivingWorldReplicator uses registered subobject list"));
     CheckActorCdo(AMythicCorpse::StaticClass(), TEXT("AMythicCorpse uses registered subobject list"));
     CheckActorCdo(AMythicPlayerGravestone::StaticClass(), TEXT("AMythicPlayerGravestone uses registered subobject list"));

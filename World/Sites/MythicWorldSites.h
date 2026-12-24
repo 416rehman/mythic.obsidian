@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Mass/EntityHandle.h"
+#include "Mass/MythicNpcFlightPath.h"
 #include "UObject/PrimaryAssetId.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
@@ -21,8 +22,14 @@ struct MYTHIC_API FMythicWorldSite {
     TWeakObjectPtr<UObject> Provider;
     /** Null for a pen, which has no prop. */
     TWeakObjectPtr<const UMythicSiteComponent> Settings;
-    /** The item this was before a player put it down. None for a place that the level or the world brought. */
-    FName PlacedItem;
+    /** The item that lies here or that a player put down as a prop. None for a place that the level or the world brought. */
+    FName Item;
+    /** True for an item on the ground, which has a mesh but no collision. */
+    bool bLoose = false;
+    /** The one player who can see this. Invalid when everyone can. */
+    FMythicEntityId OnlyFor;
+    /** How a dropped item reached this place. */
+    TOptional<FMythicNpcFlightPath> Throw;
     /** Set while a viewer is near. */
     FMassEntityHandle View;
 };
@@ -48,11 +55,15 @@ public:
     bool Add(const UMythicSiteComponent& Settings, const FMythicSiteSpot& Spot);
     bool Add(const FMythicEntityId& Id, FMythicWorldSite Site);
     void Remove(const FMythicEntityId& Id);
+    /** Lets everyone see a site that one player could see. */
+    void Reveal(const FMythicEntityId& Id);
 
     const FMythicWorldSite* Find(const FMythicEntityId& Id) const { return Sites.Find(Id); }
     FMassEntityHandle FindView(const FMythicEntityId& Id) const;
     /** The site behind what a viewer sees, or null when it has left. */
     const FMythicWorldSite* Resolve(FMythicEntityPresentationInstance Subject, FMythicEntityId& Id) const;
+    /** Whether this player may see what stands there. */
+    bool IsFor(FMythicEntityPresentationInstance Subject, const AController* Viewer) const;
     bool IsEmpty() const { return Sites.IsEmpty(); }
 
     /** Visits the sites within Reach centimeters on the ground until Visit returns false. */

@@ -22,7 +22,6 @@ enum class ESortMode : uint8 {
 
 class UInventoryVM;
 class UMythicItemInstance;
-class AMythicWorldItem;
 class AMythicPlayerController;
 class UMythicAffixApplicationComponent;
 class UDurabilityFragment;
@@ -49,8 +48,6 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnActiveSlotChanged, int32, NewInd
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnSlotUpdated, int32, Slot);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnInventorySizeChanged, int32, NewSize, int32, OldSize);
-
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnItemDropped, int32, Slot, AMythicWorldItem*, WorldItem);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnViewModelCreated);
 
@@ -238,7 +235,8 @@ public:
         bool bFromPlayer = false,
         const UMythicItemInstance *IgnoredUniqueItem = nullptr) const;
 
-    bool HasRoomForPickup(UMythicItemInstance *Item) const;
+    /** Whether at least one unit fits, as far as the definition can tell. Stacks of a different quality can still refuse it. */
+    bool HasRoomFor(const UItemDefinition &Definition) const;
 
     static bool MeetsEquipRequirement(const FGameplayTag &RequiredTag, const FGameplayTagContainer &OwnerTags);
 
@@ -274,9 +272,9 @@ public:
         UMythicItemInstance *ItemInstance,
         TConstArrayView<FRolledAffix> ProposedSnapshots) const;
 
-    // Add to inventory. Will stack if possible, otherwise will add to any available slot, and if no room is available, will drop the item to the ground. Returns pointer to the dropped item.
+    // Add to inventory. Will stack if possible, otherwise will add to any available slot. What has no room is dropped on the ground, and the instance is then destroyed.
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly)
-    AMythicWorldItem *AddItem(UMythicItemInstance *ItemInstance, AController *TargetRecipient);
+    EMythicItemDelivery AddItem(UMythicItemInstance *ItemInstance, AController *TargetRecipient);
 
     // Add item to any available slot. Will stack if possible (if a full transfer occurs through stacking, the item instance will be destroyed).
     // Removes from owner's subobject list on success. Returns the amount of items that were added.
@@ -337,10 +335,10 @@ public:
         const FMythicInventorySourceLocator &Source,
         const FMythicInventoryTargetLocator &Target) const;
 
-    // Drops an item instance to the ground through a WorldItem. Returns true if the item was dropped.
-    // If TargetRecipient is provided, only they can interact with the item. Otherwise, all players can interact with the item.
+    // Drops an item on the ground and empties its slot. Returns true if the item was dropped.
+    // If TargetRecipient is provided, only they can see and take it at first. Otherwise, all players can.
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Slots")
-    bool DropItem(int32 SlotIndex, const FVector &location, float radius = 100.0f, AController *TargetRecipient = nullptr);
+    bool DropItem(int32 SlotIndex, const FVector &location, AController *TargetRecipient = nullptr);
 
     /**
      * Drops an identity-checked whole or partial stack. Partial drops clone the complete persistent item state, transfer
@@ -350,17 +348,8 @@ public:
         const FMythicInventorySourceLocator &Source,
         int32 Quantity,
         const FVector &Location,
-        float Radius,
         AController *TargetRecipient,
-        int32 &OutQuantityDropped,
-        AMythicWorldItem *&OutWorldItem);
-
-    UFUNCTION(BlueprintCallable, Server, Reliable, BlueprintAuthorityOnly, Category = "Slots")
-    void PickupItem(AMythicWorldItem *world_item);
-
-    /** Transfers a reachable world item on the server. Succeeds if at least one unit is collected. */
-    EMythicInventoryActionResult TryPickupWorldItem(AMythicWorldItem *WorldItem, bool bNotifyOnFullRejection);
-
+        int32 &OutQuantityDropped);
 
     // Adds new slots of the given definition to the inventory.
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Slots")
@@ -386,10 +375,6 @@ public:
     /** Broadcast after the inventory gains or loses addressable slots. */
     UPROPERTY(BlueprintAssignable, Category = "Slots")
     FOnInventorySizeChanged OnInventorySizeChanged;
-
-    /** Broadcast after an inventory item is successfully transferred into a world pickup. */
-    UPROPERTY(BlueprintAssignable, Category = "Slots")
-    FOnItemDropped OnItemDropped;
 
     /** Returns the local presentation model created for this inventory, or null before setup. */
     UFUNCTION(BlueprintPure, Category = "ViewModel")

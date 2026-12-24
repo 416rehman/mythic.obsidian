@@ -15,7 +15,6 @@
 #include "TimerManager.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicCombatComponent.h"
-#include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Kismet/GameplayStatics.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "Player/MythicCharacter.h"
@@ -133,12 +132,6 @@ void AMythicGameMode::Logout(AController *Exiting) {
         Parties->UnregisterController(Cast<AMythicPlayerController>(Exiting));
     ConsumeGuestChallenge(Exiting);
     CancelPlacement(Exiting);
-
-    if (HasAuthority() && Exiting && GetGameInstance()) {
-        if (auto *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld())) {
-            Loot->UpdateRecipient(*Exiting, false);
-        }
-    }
 
     Super::Logout(Exiting);
 }
@@ -309,9 +302,6 @@ void AMythicGameMode::LoadLoginCharacter(AController *NewPlayer, const FString &
                 // Identity arrives during deserialization. Possession must wait for inventory, grants and condition too.
                 Super::OnPostLogin(Player.Get());
                 if (!Player.IsValid() || !State.IsValid() || Player->PlayerState != State.Get() || State->IsOnlyASpectator()) return;
-                if (auto *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld())) {
-                    Loot->UpdateRecipient(*Player.Get(), true);
-                }
                 if (!Player->GetPawn()) Super::HandleStartingNewPlayer_Implementation(Player.Get());
             }));
     } else {

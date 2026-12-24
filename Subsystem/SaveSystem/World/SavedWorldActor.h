@@ -6,8 +6,6 @@
 #include "UObject/StrongObjectPtr.h"
 #include "SavedWorldActor.generated.h"
 
-class UMythicItemInstance;
-
 USTRUCT(BlueprintType)
 struct FSerializedWorldActorData {
     GENERATED_BODY()
@@ -80,13 +78,8 @@ private:
         const FSerializedWorldActorData *Record = nullptr;
         TWeakObjectPtr<AActor> Live;
         UClass *SpawnClass = nullptr;
-        TStrongObjectPtr<UMythicItemInstance> Item;
-        FMythicEntityId Recipient;
-        double PublicAt = 0;
-        bool bAutoPickup = false;
     };
 
-    static bool StageItem(FPreparedActor &Row, UObject &Outer, FName &Diagnostic);
     static bool Apply(FPreparedActor &Row, AActor &Target);
 
     TWeakObjectPtr<UWorld> PreparedWorld;

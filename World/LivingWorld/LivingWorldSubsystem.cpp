@@ -44,6 +44,7 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
+#include "Itemization/Loot/MythicWorldItems.h"
 #include "World/Props/MythicPlacedProps.h"
 #include "World/Sites/MythicWorldSites.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
@@ -169,6 +170,7 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
     if (!SimulationWorld.IsValid() && !SimThread) return;
     StopSimulation();
     if (Sites) Sites->Stop();
+    if (WorldItems) WorldItems->Stop();
     if (SettlementRegistry) {
         SettlementRegistry->DetachForTravel();
     }
@@ -1128,6 +1130,8 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     Storage->Initialize(*this);
     PlacedProps = NewObject<UMythicPlacedProps>(this);
     PlacedProps->Initialize(*this);
+    WorldItems = NewObject<UMythicWorldItems>(this);
+    WorldItems->Initialize(*this);
     Vendors = NewObject<UMythicWorldVendors>(this);
     Vendors->Initialize(*this);
     DomesticPopulation = NewObject<UMythicDomesticPopulation>(this);
@@ -1457,7 +1461,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             && Visit(EId::PlayerEconomy, &PlayerEconomy, PlayerEconomy)
             && Visit(EId::Conditions, &Conditions, Conditions)
             && Visit(EId::Storage, Living.Storage.Get(), Containers)
-            && Visit(EId::PlacedProps, Living.PlacedProps.Get(), Props);
+            && Visit(EId::PlacedProps, Living.PlacedProps.Get(), Props)
+            && Visit(EId::WorldItems, Living.WorldItems.Get(), LooseItems);
     }
 
     template <typename T, typename Storage>
@@ -1668,6 +1673,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     UMythicDomesticPopulation::FCheckpoint Domestic;
     UMythicWorldStorage::FCheckpoint Containers;
     UMythicPlacedProps::FCheckpoint Props;
+    UMythicWorldItems::FCheckpoint LooseItems;
     const UMythicLivingWorldSubsystem &Living;
     const uint64 PreparedRun = Living.SimulationRun;
     FSimulationEpoch Epoch;

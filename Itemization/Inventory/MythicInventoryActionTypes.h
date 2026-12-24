@@ -53,6 +53,15 @@ enum class EMythicInventoryActionResult : uint8 {
     CommitFailed,
 };
 
+/** Where goods given to a player ended up. */
+UENUM(BlueprintType)
+enum class EMythicItemDelivery : uint8 {
+    Refused,
+    Stored,
+    /** At least a part lies on the ground, because the pack was full. */
+    Dropped,
+};
+
 /** Whether a receipt describes first-time execution, rejection, or replay of a cached request. */
 UENUM(BlueprintType)
 enum class EMythicInventoryReceiptDisposition : uint8 {

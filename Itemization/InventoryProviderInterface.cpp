@@ -2,7 +2,6 @@
 
 #include "GameplayTagContainer.h"
 #include "Inventory/MythicInventoryComponent.h"
-#include "Loot/MythicWorldItem.h"
 
 UInventoryProviderInterface::UInventoryProviderInterface(const FObjectInitializer &ObjectInitializer)
     : Super(ObjectInitializer) {}
@@ -29,16 +28,6 @@ UMythicInventoryComponent *IInventoryProviderInterface::GetInventoryForItemDefin
 UMythicInventoryComponent *IInventoryProviderInterface::GetInventoryForItemInstance(const UMythicItemInstance *ItemInstance) const {
     if (ItemInstance) {
         return GetInventoryForItemDefinition(ItemInstance->GetItemDefinition());
-    }
-    return nullptr;
-}
-
-UMythicInventoryComponent *IInventoryProviderInterface::GetInventoryForWorldItem(const AMythicWorldItem *WorldItem) const {
-    if (WorldItem) {
-        auto ItemInstance = WorldItem->ItemInstance;
-        if (ItemInstance) {
-            return GetInventoryForItemInstance(ItemInstance);
-        }
     }
     return nullptr;
 }

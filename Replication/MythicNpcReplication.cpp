@@ -5,6 +5,7 @@
 #include "Engine/NetConnection.h"
 #include "GameFramework/PlayerController.h"
 #include "Itemization/Inventory/MythicNpcEquipment.h"
+#include "Itemization/Loot/MythicWorldItemVisualSubsystem.h"
 #include "Mass/MythicNpcPresentation.h"
 #include "Replication/MythicMassViewers.h"
 #include "Mass/MythicNpcAgent.h"
@@ -298,6 +299,7 @@ const AMythicNpcBubble::FSendFrame& AMythicNpcBubble::PrepareSend(UWorld& World)
     SendFrame.Time = Now;
     SendFrame.Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
     SendFrame.Eye = Viewer ? FMythicMassViewers::Read(World).Find(*Controller) : nullptr;
+    SendFrame.Viewer = Controller;
     SendFrame.Origin = Viewer ? Viewer->GetActorLocation() : FVector::ZeroVector;
     SendFrame.bHasViewer = Viewer != nullptr;
     SendFrame.Lead = Settings.PreparationLookaheadSeconds + Settings.Presentation.RefreshIntervalSeconds;
@@ -367,7 +369,7 @@ void UMythicNpcReplicator::ProcessClientReplication(FMassExecutionContext& Conte
         const EMassLOD::Type LOD = Levels[It].LOD;
         const auto Entity = Context.GetEntity(It);
         const auto* View = Client.Views && LOD < EMassLOD::Off ? Client.Views->Find(Entity) : nullptr;
-        if (!View) {
+        if (!View || !Client.Views->IsFor(*View, Client.Viewer)) {
             if (Data.Handle.IsValid()) {
                 Bubble.RemoveAgent(Data.Handle);
                 Data.Invalidate();
@@ -505,8 +507,36 @@ void UMythicNpcReplicationSubsystem::Index(FMassEntityHandle Entity, FMythicNpcV
     ByInstance.Add(View.Frame.Instance, Entity);
     const auto& At = View.Frame.Motion.Location;
     if (LocalGrid) LocalGrid->Add(Entity, FBox(At, At));
-    auto* Props = View.Frame.PlacedItem.IsNone() ? nullptr : GetWorld()->GetSubsystem<UMythicPropSubsystem>();
-    if (Props) Props->Show(Entity, View.Frame.PlacedItem, View.Frame.Pose());
+    if (!View.Frame.Item.IsNone()) ShowItem(Entity, View);
+}
+
+void UMythicNpcReplicationSubsystem::ShowItem(FMassEntityHandle Entity, const FMythicNpcView& View) {
+    if (View.Frame.IsLooseItem()) {
+        auto* Items = GetWorld()->GetSubsystem<UMythicWorldItemVisualSubsystem>();
+        if (Items && IsForLocalPlayers(View)) Items->Show(Entity, View);
+    } else if (auto* Props = GetWorld()->GetSubsystem<UMythicPropSubsystem>()) {
+        Props->Show(Entity, View.Frame.Item, View.Frame.Pose());
+    }
+}
+
+void UMythicNpcReplicationSubsystem::Reveal(FMassEntityHandle Entity) {
+    auto* View = Views.Find(Entity);
+    if (!View || !View->bPrivate) return;
+    const bool bShown = IsForLocalPlayers(*View);
+    View->bPrivate = false;
+    if (!bShown) ShowItem(Entity, *View);
+}
+
+bool UMythicNpcReplicationSubsystem::IsFor(const FMythicNpcView& View, const AController* Viewer) const {
+    if (!View.bPrivate) return true;
+    const auto* Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    return Living && Living->GetSites()->IsFor(View.Frame.Instance, Viewer);
+}
+
+bool UMythicNpcReplicationSubsystem::IsForLocalPlayers(const FMythicNpcView& View) const {
+    return !View.bPrivate || FMythicMassViewers::Read(*GetWorld()).All().ContainsByPredicate([this, &View](const FMythicMassViewer& Viewer) {
+        return Viewer.bLocal && IsFor(View, Viewer.Controller.Get());
+    });
 }
 
 void UMythicNpcReplicationSubsystem::Withdraw(FMassEntityHandle Entity) {
@@ -519,8 +549,11 @@ void UMythicNpcReplicationSubsystem::Withdraw(FMassEntityHandle Entity) {
     Instances.RemoveAtSwap(Slot, 1, EAllowShrinking::No);
     MotionSlots.RemoveAtSwap(Slot);
     if (Instances.IsValidIndex(Slot)) Views.FindChecked(ByInstance.FindChecked(Instances[Slot])).Slot = Slot;
-    auto* Props = View->Frame.PlacedItem.IsNone() ? nullptr : GetWorld()->GetSubsystem<UMythicPropSubsystem>();
-    if (Props) Props->Hide(Entity);
+    if (View->Frame.IsLooseItem()) {
+        if (auto* Items = GetWorld()->GetSubsystem<UMythicWorldItemVisualSubsystem>()) Items->Hide(Entity);
+    } else if (!View->Frame.Item.IsNone()) {
+        if (auto* Props = GetWorld()->GetSubsystem<UMythicPropSubsystem>()) Props->Hide(Entity);
+    }
     Views.Remove(Entity);
 }
 
@@ -638,12 +671,20 @@ bool UMythicNpcReplicationSubsystem::PublishSite(FMassEntityHandle Entity, FMyth
     FMythicNpcView View;
     auto& Frame = View.Frame;
     Frame.Instance = Instance;
-    Frame.Presentation = EMythicMassPresentation::Site;
+    Frame.Presentation = Site.bLoose ? EMythicMassPresentation::LooseItem : EMythicMassPresentation::Site;
     Frame.PublicIdentity = Site.Identity.PrimaryAssetName;
-    Frame.PlacedItem = Site.PlacedItem;
+    Frame.Item = Site.Item;
+    View.bPrivate = Site.OnlyFor.IsValid();
     const double Ground = Site.Pose.GetLocation().Z;
     Frame.Motion.Location = FVector(Site.Anchor.X, Site.Anchor.Y, Ground).GridSnap(0.1);
-    Frame.Motion.Yaw = FRotator::CompressAxisToShort(Site.Pose.Rotator().Yaw);
+    const FRotator Facing = Site.Pose.Rotator();
+    Frame.Motion.Yaw = FRotator::CompressAxisToShort(Facing.Yaw);
+    if (Site.bLoose) {
+        // An item lies along the slope. A prop is modeled level.
+        Frame.Motion.Pitch = FRotator::CompressAxisToByte(Facing.Pitch);
+        Frame.Motion.Roll = FRotator::CompressAxisToByte(Facing.Roll);
+    }
+    if (Site.Throw && UMythicClockSubsystem::Now(*GetWorld()) < Site.Throw->Takeoff + Site.Throw->Duration) Frame.Motion.Flight = Site.Throw;
     Frame.AnchorHeight = static_cast<uint16>(FMath::Clamp(FMath::RoundToInt(Site.Anchor.Z - Ground), 0, MAX_uint16));
     Index(Entity, Views.Add(Entity, MoveTemp(View)));
     return true;

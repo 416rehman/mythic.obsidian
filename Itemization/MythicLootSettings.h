@@ -4,6 +4,7 @@
 #include "Engine/DeveloperSettings.h"
 #include "Engine/EngineTypes.h"
 #include "GameplayTagContainer.h"
+#include "Itemization/Loot/MythicWorldItemConfig.h"
 #include "World/Death/MythicDeathStakeTypes.h"
 #include "World/Fishing/MythicFishingMinigameRules.h"
 #include "World/Gathering/MythicYieldQuality.h"
@@ -11,7 +12,6 @@
 #include "MythicLootSettings.generated.h"
 
 class AMythicPlayerGravestone;
-class AMythicWorldItem;
 class UInventoryProfile;
 class UItemDefinition;
 class UMaterialInterface;
@@ -86,29 +86,13 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops")
     TSoftObjectPtr<UMythicLootTable> GlobalLootTable;
 
-    /** Authoritative world-item actor subclass spawned for every dropped or overflowing item by UMythicLootManagerSubsystem. Leaving this unset blocks world drop spawning safely on the server. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops")
-    TSoftClassPtr<AMythicWorldItem> DefaultWorldItemClass;
+    /** How dropped items land, look, glow and sound, and how players pick them up. */
+    UPROPERTY(Config, EditAnywhere, Category = "Drops")
+    FMythicWorldItemConfig WorldItems;
 
     /** Global multiplier applied to enemy loot drop rates, zero or higher. Raise above one for more generous drops or lower toward zero to tighten world item acquisition. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops", meta = (ClampMin = "0.0"))
     float DropRateMultiplier = 1.0f;
-
-    /** Maximum replicated world-item actors tracked by UMythicLootManagerSubsystem; the oldest surviving drop evicts at cap. Placed containers and stalls are excluded; zero disables spawning world drops. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops|Budget", meta = (ClampMin = "0"))
-    int32 MaxLiveWorldItems = 400;
-
-    /** World seconds a dropped item survives before despawning automatically, zero or higher. Zero disables timed expiry so only the MaxLiveWorldItems cap evicts older drops. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops|Budget", meta = (ClampMin = "0.0", Units = "s"))
-    float WorldItemLifetimeSeconds = 0.0f;
-
-    /** Distance in centimetres within which a world item's ground glow FX stays active on local views, zero or higher. Zero disables culling and keeps all dropped item effects active. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops|Budget", meta = (ClampMin = "0.0", Units = "cm"))
-    float WorldItemFXDistance = 4000.0f;
-
-    /** Seconds between client visibility significance passes for dropped world-item FX, at least 0.05s. Raise to reduce timer frequency or lower for snappier glow activation near drops. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops|Budget", meta = (ClampMin = "0.05", Units = "s"))
-    float WorldItemFXInterval = 0.33f;
 
     /** Maximum distance in centimetres between giver and recipient for a co-op item gift offer or acceptance, validated server-side. Raise for more forgiving co-op handoffs or lower to require adjacency. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Trading|Gifting", meta = (ClampMin = "1.0", Units = "cm"))
@@ -140,15 +124,15 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Drops", meta = (ClampMin = "1"))
     int32 PrivateDropSeconds;
 
-    /** Default pickup context action offered for live world drops without a per-actor override, preloaded at startup so interaction never stalls. Select another action definition to alter world-drop pickup behavior across all drops. */
+    /** Pickup action offered for items on the ground, preloaded at startup so interaction never stalls. Select another action definition to alter world-drop pickup behavior across all drops. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops")
     TSoftObjectPtr<UMythicContextActionDefinition> WorldItemPickupAction;
 
-    /** Default dismantle context action offered for live world drops without a per-actor override, preloaded at startup so interaction never stalls. Select another action definition to alter world-drop dismantling across all drops. */
+    /** Dismantle action offered for items on the ground, preloaded at startup so interaction never stalls. Select another action definition to alter world-drop dismantling across all drops. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops")
     TSoftObjectPtr<UMythicContextActionDefinition> WorldItemDismantleAction;
 
-    /** Default highlight overlay material applied when a player focuses a world drop without a per-actor override, preloaded on clients at startup. Assign a lightweight overlay material to change drop focus outlines globally. */
+    /** Overlay material on the item a player looks at, preloaded on clients at startup. Assign a lightweight overlay material to change drop focus outlines globally. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops")
     TSoftObjectPtr<UMaterialInterface> WorldItemFocusOverlayMaterial;
 
@@ -397,6 +381,7 @@ public:
     bool TryClampHarvestWorkMultiplier(double RawMultiplier, double &OutMultiplier) const;
     static bool CanSkin(const FMythicNpcHarvestYield &Yield);
     bool ValidateHarvest(TArray<FText> &OutErrors) const;
+    bool ValidateWorldItems(TArray<FText> &OutErrors) const;
 
 #if WITH_EDITOR
     virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;

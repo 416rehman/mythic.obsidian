@@ -21,7 +21,6 @@
 #include "Fragments/Passive/SocketsFragment.h"
 #include "Fragments/Passive/TalentFragment.h"
 #include "Fragments/Passive/YieldQualityFragment.h"
-#include "Itemization/Loot/MythicWorldItem.h"
 #include "Mythic/Mythic.h"
 #include "Engine/GameInstance.h"
 #include "Serialization/MemoryReader.h"
@@ -923,11 +922,7 @@ void UMythicItemInstance::ConsumeItem(int32 StackQty) {
 
     this->SetStackSize(this->GetStacks() - StackQty);
     if (this->GetStacks() <= 0) {
-        auto WorldItem = Cast<AMythicWorldItem>(this->GetOwningActor());
         this->Destroy();
-        if (WorldItem) {
-            WorldItem->Destroy();
-        }
     }
 }
 

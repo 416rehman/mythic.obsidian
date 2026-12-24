@@ -85,10 +85,11 @@ bool ULootReward::Give(FRewardContext &Context) const {
     const float QuantityFind = ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetItemQuantityFindAttribute());
     const FLootTierBonus TierBonus = PrepareLootRoll(MythicLootManager, PlayerController, LootContext->EnemyTierInt, QuantityFind,&LootContext->Credit);
 
+    const TScriptInterface<IInventoryProviderInterface> Receiver(LootContext->PutInInventory ? LootContext->PutInInventory->GetOwner() : nullptr);
     for (auto LootTable : OverridenLootSource.LootTables) {
         UE_LOG(Myth, Log, TEXT("LootReward::Give - Using loot source %s"), *LootTable->GetName());
         RequestLootFromSource(CommonRate, RareRate, EpicRate, LegendaryRate, MythicRate, GoldMult, PlayerController, LootContext->ItemLevel, LootTable,
-                              LootContext->PutInInventory, OverridenLootSource.IsPrivate, LootContext->SpawnLocation, MythicLootManager,
+                              Receiver, OverridenLootSource.IsPrivate, LootContext->SpawnLocation, MythicLootManager,
                               RarityFind, TierBonus);
     }
     if (OverridenLootSource.bSkipGlobal) {
@@ -104,7 +105,7 @@ bool ULootReward::Give(FRewardContext &Context) const {
 
     UE_LOG(Myth, Log, TEXT("LootReward::Give - Using global loot source"));
     RequestLootFromSource(CommonRate, RareRate, EpicRate, LegendaryRate, MythicRate, GoldMult, PlayerController, LootContext->ItemLevel,
-                          LootTable, LootContext->PutInInventory, OverridenLootSource.IsPrivate, LootContext->SpawnLocation,
+                          LootTable, Receiver, OverridenLootSource.IsPrivate, LootContext->SpawnLocation,
                           MythicLootManager, RarityFind, TierBonus);
 
     return true;
@@ -298,8 +299,7 @@ void ULootReward::RequestLootFromSource(float CommonRate, float RareRate, float 
             UE_LOG(Myth, Log, TEXT("LootReward::RequestLootFromSource - Item %s spawned in inventory"), *SelectedEntry.Item->GetName());
         }
         else {
-            FVector Offset(FMath::RandRange(-50.0f, 50.0f), FMath::RandRange(-50.0f, 50.0f), 0.0f);
-            if (!MythicLootManager->CreateAndSpawn(SelectedEntry.Item, SpawnLoc + Offset, TargetRecipient, DropLevel, StackSize, 100)) {
+            if (!MythicLootManager->CreateAndSpawn(SelectedEntry.Item, SpawnLoc, TargetRecipient, DropLevel, StackSize)) {
                 UE_LOG(Myth, Warning, TEXT("LootReward::RequestLootFromSource - Failed to spawn item %s"), *SelectedEntry.Item->GetName());
                 continue;
             }

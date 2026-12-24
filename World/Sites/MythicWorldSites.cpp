@@ -6,6 +6,7 @@
 #include "MassEntitySubsystem.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicPopulationSettings.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -93,6 +94,13 @@ void UMythicWorldSites::Remove(const FMythicEntityId& Id) {
     }
 }
 
+void UMythicWorldSites::Reveal(const FMythicEntityId& Id) {
+    auto* Site = Sites.Find(Id);
+    if (!Site) return;
+    if (Site->View.IsSet()) GetWorld()->GetSubsystemChecked<UMythicNpcReplicationSubsystem>()->Reveal(Site->View);
+    Site->OnlyFor.Reset();
+}
+
 FMassEntityHandle UMythicWorldSites::FindView(const FMythicEntityId& Id) const {
     const auto* Site = Sites.Find(Id);
     return Site ? Site->View : FMassEntityHandle();
@@ -105,6 +113,12 @@ const FMythicWorldSite* UMythicWorldSites::Resolve(FMythicEntityPresentationInst
     if (!Registry || !Views || !Registry->ResolveAuthorityEntity(Subject, Id)) return nullptr;
     const auto* Site = Sites.Find(Id);
     return Site && Site->View.IsSet() && Site->View == Views->Resolve(Subject) ? Site : nullptr;
+}
+
+bool UMythicWorldSites::IsFor(FMythicEntityPresentationInstance Subject, const AController* Viewer) const {
+    FMythicEntityId Id;
+    const auto* Site = Resolve(Subject, Id);
+    return Site && (!Site->OnlyFor.IsValid() || Site->OnlyFor == MythicCurrency::ResolveEntityId(Viewer));
 }
 
 void UMythicWorldSites::VisitNear(const FVector& Location, double Reach,

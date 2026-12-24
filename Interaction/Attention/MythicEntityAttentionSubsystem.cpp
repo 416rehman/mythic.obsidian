@@ -11,6 +11,7 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformTime.h"
 #include "Interaction/Attention/MythicEntityAttentionRules.h"
+#include "Interaction/MythicInteractionComponent.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationView.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -916,6 +917,12 @@ bool UMythicEntityAttentionSubsystem::BuildCandidate(
     const double NowSeconds, FCandidate &OutCandidate) {
     const FMythicEntityPresentationView Subject(GetTickableGameObjectWorld(), Instance, Component);
     if (!Subject.IsVisible()) return false;
+    if (Subject.GetLooseItem()) {
+        // An item out of reach has no label, so it must not take the focus from one in reach.
+        const APlayerController *Controller = GetLocalPlayer()->GetPlayerController(GetTickableGameObjectWorld());
+        const APawn *Pawn = Controller ? Controller->GetPawn().Get() : nullptr;
+        if (!Pawn || !UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, Subject.GetPresentationAnchorWorldLocation())) return false;
+    }
     const FVector AnchorLocation = Subject.GetInteractionWorldLocation();
     if (AnchorLocation.ContainsNaN()) {
         return false;

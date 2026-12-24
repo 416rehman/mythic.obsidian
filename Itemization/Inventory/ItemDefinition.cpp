@@ -4,11 +4,17 @@
 #include "Itemization/MythicTags_Inventory.h"
 #include "Mythic/Mythic.h"
 #include "Misc/DataValidation.h"
+#include "System/MythicAssetManager.h"
 
 UItemDefinition::UItemDefinition() {
     ItemType = ITEMIZATION_TYPE_MISC;
     Rarity = Common;
     StackSizeMax = 1;
+}
+
+UItemDefinition *UItemDefinition::FindLoaded(FName Name) {
+    const FPrimaryAssetId Id(UMythicAssetManager::ItemDefinitionType, Name);
+    return Cast<UItemDefinition>(UMythicAssetManager::Get().GetPrimaryAssetPath(Id).ResolveObject());
 }
 
 FLinearColor UItemDefinition::GetRarityColor(EItemRarity InRarity) {
@@ -29,6 +35,8 @@ FLinearColor UItemDefinition::GetRarityColor(EItemRarity InRarity) {
 }
 
 #if WITH_EDITOR
+#include "Engine/StaticMesh.h"
+#include "Materials/Material.h"
 #include "UObject/ObjectSaveContext.h"
 #include "Fragments/Actionable/AttackFragment.h"
 #include "Fragments/Actionable/ConsumableActionFragment.h"
@@ -229,6 +237,22 @@ EDataValidationResult UItemDefinition::IsDataValid(FDataValidationContext &Conte
                 "Weapon ItemType '{0}' is not an exact supported weapon class. Choose Sword, Axe, Daggers, Sickle, Spear, or Hammer; the generic Weapon parent cannot drive class-specific combat projection."),
             FText::FromString(ItemType.ToString())));
         Result = EDataValidationResult::Invalid;
+    }
+
+    const auto* Mesh = WorldMesh.LoadSynchronous();
+    if (!Mesh) {
+        Context.AddError(NSLOCTEXT("ItemDefinition", "MissingWorldMesh", "Choose a WorldMesh. Without one, the item is invisible on the ground."));
+        Result = EDataValidationResult::Invalid;
+    }
+    else {
+        for (const auto& Slot : Mesh->GetStaticMaterials()) {
+            const auto* Material = Slot.MaterialInterface ? Slot.MaterialInterface->GetMaterial() : nullptr;
+            if (Material && Material->GetUsageByFlag(MATUSAGE_InstancedStaticMeshes)) continue;
+            Context.AddError(FText::Format(NSLOCTEXT("ItemDefinition", "UnsharedMaterial",
+                "The WorldMesh {0} loses its material {1} in the packaged game. Turn on Used with Instanced Static Meshes in that material."),
+                FText::FromName(Mesh->GetFName()), FText::FromString(GetNameSafe(Material))));
+            Result = EDataValidationResult::Invalid;
+        }
     }
 
     if (ItemType.IsValid()) {

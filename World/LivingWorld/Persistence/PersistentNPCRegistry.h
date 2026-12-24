@@ -8,7 +8,6 @@
 #include "PersistentNPCRegistry.generated.h"
 
 class AMythicCorpse;
-class AMythicWorldItem;
 class UMythicItemFactorySubsystem;
 class UMythicLivingWorldSubsystem;
 
@@ -98,7 +97,8 @@ struct FMythicPendingPossessions {
     FVector Location = FVector::ZeroVector;
     TArray<FMythicPossessionLine> Lines;
     TWeakObjectPtr<AMythicCorpse> Body;
-    TWeakObjectPtr<AMythicWorldItem> Drop;
+    /** The last line, while it lies on the ground for players to take. */
+    FMythicEntityId Drop;
     int32 OrderIndex = INDEX_NONE;
 };
 

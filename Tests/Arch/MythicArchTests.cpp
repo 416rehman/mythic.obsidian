@@ -1125,24 +1125,6 @@ static bool CheckSettings(FAutomationTestBase &Test) {
         }
     }
 
-    if (const UClass *LootManager = FindObject<UClass>(FTopLevelAssetPath(MythicPackage, TEXT("MythicLootManagerSubsystem")))) {
-        for (const FName RetiredProp : {FName(TEXT("MaxLiveWorldItems")),
-                FName(TEXT("WorldItemLifetimeSeconds")), FName(TEXT("WorldItemFXDistance")), FName(TEXT("WorldItemFXInterval"))}) {
-            if (LootManager->FindPropertyByName(RetiredProp)) {
-                Report.Fail(TEXT("UMythicLootManagerSubsystem"),
-                            FString::Printf(TEXT("still declares retired %s"), *RetiredProp.ToString()),
-                            TEXT("Keep world-item tunables on UMythicLootSettings."));
-            }
-        }
-        if (const FProperty *DefaultItemProp = LootManager->FindPropertyByName(TEXT("DefaultWorldItemClass"))) {
-            if (DefaultItemProp->HasAnyPropertyFlags(CPF_Config)) {
-                Report.Fail(TEXT("UMythicLootManagerSubsystem"),
-                            TEXT("DefaultWorldItemClass still carries CPF_Config"),
-                            TEXT("Keep DefaultWorldItemClass Config on UMythicLootSettings and cache Transient in runtime."));
-            }
-        }
-    }
-
     const UClass *UserSettingsClass = FindObject<UClass>(FTopLevelAssetPath(TEXT("/Script/Engine.GameUserSettings")));
     for (TObjectIterator<UClass> It; It; ++It) {
         const UClass *Class = *It;

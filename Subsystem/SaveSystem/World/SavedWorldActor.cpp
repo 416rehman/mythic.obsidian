@@ -3,8 +3,6 @@
 #include "Settings/MythicPersistenceSettings.h"
 #include "MythicSaveableActor.h"
 #include "GameFramework/GameStateBase.h"
-#include "Itemization/Inventory/MythicItemInstance.h"
-#include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Subsystem/SaveSystem/MythicWorldSaveSubsystem.h"
 #include "WorldPartition/ActorInstanceGuids.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
@@ -149,7 +147,7 @@ bool FSerializedWorldActorHelper::SerializeAll(UWorld *World,
         Actor->Serialize(Ar);
 
         Saveable->SerializeCustomData(ActorData.CustomData);
-        if (Ar.IsError() || (Actor->IsA<AMythicWorldItem>() && ActorData.CustomData.IsEmpty())) {
+        if (Ar.IsError()) {
             UE_LOG(MythSaveLoad, Error, TEXT("SerializeAll rejected an incomplete actor capture for %s"), *Actor->GetName());
             return false;
         }
@@ -205,11 +203,6 @@ bool FSerializedWorldActorHelper::SerializeAll(UWorld *World,
     return true;
 }
 
-bool FSerializedWorldActorHelper::StageItem(FPreparedActor &Row, UObject &Outer, FName &Diagnostic) {
-    return AMythicWorldItem::StageSavedItem(Outer, Row.Record->ActorId, Row.Record->CustomData, Row.Item,
-                                            Row.Recipient, Row.PublicAt, Row.bAutoPickup, Diagnostic);
-}
-
 bool FSerializedWorldActorHelper::PreflightDeserialize(UWorld *World, const TArray<FSerializedWorldActorData> &InActors,
                                                        FName &OutDiagnosticCode) {
     PreparedWorld.Reset();
@@ -247,7 +240,6 @@ bool FSerializedWorldActorHelper::PreflightDeserialize(UWorld *World, const TArr
         Live.Add(Key, Actor);
     }
 
-    int32 Drops = 0;
     int64 Bytes = 0;
     TSet<FMythicEntityId> Keys;
     Keys.Reserve(InActors.Num());
@@ -266,7 +258,6 @@ bool FSerializedWorldActorHelper::PreflightDeserialize(UWorld *World, const TArr
         auto &Row = PreparedActors.AddDefaulted_GetRef();
         Row.Record = &Data;
         AActor *Actor = Live.FindRef(Data.ActorId);
-        UClass *ActorClass = nullptr;
         if (Actor) {
             if (!CastChecked<IMythicSaveableActor>(Actor)->ShouldCaptureWorldActor()
                 || Data.ActorClass != FSoftClassPath(Actor->GetClass())) {
@@ -274,43 +265,15 @@ bool FSerializedWorldActorHelper::PreflightDeserialize(UWorld *World, const TArr
                 return false;
             }
             Row.Live = Actor;
-            ActorClass = Actor->GetClass();
         } else if (Data.IsRuntime()) {
             auto &Class = SpawnClasses.FindOrAdd(Data.ActorClass);
             if (!Class.IsValid()) {
                 Class.Reset(Data.ActorClass.TryLoadClass<AActor>());
                 if (!SavedWorldActorPrivate::ValidateRuntimeSpawnClass(Class.Get(), OutDiagnosticCode)) return false;
             }
-            ActorClass = Class.Get();
-            Row.SpawnClass = ActorClass;
-        } else {
-            continue;
+            Row.SpawnClass = Class.Get();
         }
 
-        if (ActorClass->IsChildOf(AMythicWorldItem::StaticClass())) {
-            AActor *Outer = Actor ? Actor : World->GetGameState();
-            if (!Outer) {
-                OutDiagnosticCode = TEXT("WorldItemOwnerUnavailable");
-                return false;
-            }
-            if (!StageItem(Row, *Outer, OutDiagnosticCode)) return false;
-            if (Data.IsRuntime()) {
-                ++Drops;
-                if (auto *Drop = Cast<AMythicWorldItem>(Actor); Drop && Drop->RecipientId != Row.Recipient) {
-                    // A formerly public channel cannot be trusted to become owner-only in place.
-                    Orphans.Add(Drop);
-                    Row.Live.Reset();
-                    Row.SpawnClass = ActorClass;
-                }
-            }
-        }
-    }
-    if (Drops > 0) {
-        auto *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(World);
-        if (!Loot || !Loot->CanRestoreDrops(Drops)) {
-            OutDiagnosticCode = TEXT("SavedWorldItemCapacityExceeded");
-            return false;
-        }
     }
 
     for (const auto &Entry : Live) {
@@ -336,9 +299,6 @@ bool FSerializedWorldActorHelper::Apply(FPreparedActor &Row, AActor &Target) {
     Target.Serialize(Ar);
     if (Ar.IsError() || !Reader.AtEnd()) return false;
 
-    if (auto *Drop = Cast<AMythicWorldItem>(&Target)) {
-        return Drop->CommitStagedRestore(Row.Item.Get(), Row.Recipient, Row.PublicAt, Row.bAutoPickup);
-    }
     Saveable->DeserializeCustomData(Data.CustomData);
     return true;
 }
@@ -354,7 +314,6 @@ bool FSerializedWorldActorHelper::DeserializeAll(TArray<FSerializedWorldActorDat
         if (Actor && !Actor->Destroy()) return false;
     }
     int32 Spawned = 0;
-    auto *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(World);
     for (auto &Row : PreparedActors) {
         const auto &Data = *Row.Record;
         AActor *Target = Row.Live.Get();
@@ -365,17 +324,10 @@ bool FSerializedWorldActorHelper::DeserializeAll(TArray<FSerializedWorldActorDat
         if (Row.SpawnClass) {
             FActorSpawnParameters Params;
             Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-            Params.CustomPreSpawnInitialization = [Guid = Data.ActorId.GetAuthorityGuid(),
-                                                   bPrivate = Row.Recipient.IsValid()](AActor *Actor) {
-                if (bPrivate) Actor->bOnlyRelevantToOwner = true;
+            Params.CustomPreSpawnInitialization = [Guid = Data.ActorId.GetAuthorityGuid()](AActor *Actor) {
                 CastChecked<IMythicSaveableActor>(Actor)->SaveGuid = Guid;
             };
-            if (Row.Item.IsValid()) {
-                if (!Loot) return false;
-                Target = Loot->SpawnForRestore(Row.SpawnClass, Data.Transform, Params);
-            } else {
-                Target = World->SpawnActor<AActor>(Row.SpawnClass, Data.Transform, Params);
-            }
+            Target = World->SpawnActor<AActor>(Row.SpawnClass, Data.Transform, Params);
             ++Spawned;
         }
         if (!IsValid(Target) || !Apply(Row, *Target)) return false;
@@ -408,10 +360,8 @@ bool FSerializedWorldActorHelper::RestoreDeferredPlacedActors(ULevel *Level,
 
         FPreparedActor Row;
         Row.Record = &Data;
-        FName Diagnostic;
-        if ((Actor->IsA<AMythicWorldItem>() && !StageItem(Row, *Actor, Diagnostic)) || !Apply(Row, *Actor)) {
-            UE_LOG(MythSaveLoad, Error, TEXT("Rejected deferred actor %s [%s]"),
-                   *Data.ActorId.ToDebugString(), *Diagnostic.ToString());
+        if (!Apply(Row, *Actor)) {
+            UE_LOG(MythSaveLoad, Error, TEXT("Rejected deferred actor %s"), *Data.ActorId.ToDebugString());
             continue;
         }
         InOutDeferred.RemoveAtSwap(Index, EAllowShrinking::No);

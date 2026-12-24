@@ -58,7 +58,7 @@ bool UMythicPlacedProps::AddSite(const FMythicEntityId& Id) {
     Site.Anchor = Layout->Site->FindAnchor(Record.Pose, Layout->Body.TransformBy(Record.Pose));
     Site.Provider = this;
     Site.Settings = Layout->Site;
-    Site.PlacedItem = Record.Kind;
+    Site.Item = Record.Kind;
     if (!Living->GetSites()->Add(Id, MoveTemp(Site))) return false;
     LongestReach = FMath::Max(LongestReach, Layout->Body.Min.GetAbs().ComponentMax(Layout->Body.Max.GetAbs()).Size2D());
     return true;
@@ -74,8 +74,8 @@ bool UMythicPlacedProps::Covers(const FVector& Center, float Radius, float HalfH
     if (Records.IsEmpty()) return false;
     bool bCovered = false;
     Living->GetSites()->VisitNear(Center, LongestReach + Radius, [&](const FMythicEntityId&, const FMythicWorldSite& Site) {
-        if (Site.PlacedItem.IsNone()) return true;
-        auto Body = GetProps().FindLayout(Site.PlacedItem)->Body;
+        if (Site.Item.IsNone() || Site.bLoose) return true;
+        auto Body = GetProps().FindLayout(Site.Item)->Body;
         // The ground under a roof counts as well.
         Body.Min.Z = FMath::Min(Body.Min.Z, 0.);
         bCovered = Body.ExpandBy(FVector(Radius, Radius, HalfHeight)).IsInside(Site.Pose.InverseTransformPosition(Center));

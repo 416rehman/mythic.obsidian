@@ -4,7 +4,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Itemization/Inventory/Fragments/Passive/AffixesFragment.h"
-#include "Itemization/Loot/MythicWorldItem.h"
+#include "Player/MythicPlayerController.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -31,9 +31,8 @@ bool FMythicItemCorruptionTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    // A world item is what actually owns an item's fragments, and SetOwner requires an owner that replicates
-    // subobjects through the registered list - which a player state does not.
-    AActor *Owner = World->SpawnActor<AMythicWorldItem>();
+    // SetOwner requires an owner that replicates subobjects through the registered list, as a player's controller does.
+    AActor *Owner = World->SpawnActor<AMythicPlayerController>();
     if (!TestNotNull(TEXT("an owner spawned"), Owner) || !TestTrue(TEXT("the owner holds authority"), Owner->HasAuthority())) {
         return false;
     }

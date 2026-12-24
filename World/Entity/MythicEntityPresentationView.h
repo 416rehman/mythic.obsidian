@@ -3,6 +3,7 @@
 #include "World/Entity/MythicEntityPresentationState.h"
 
 struct FMythicNpcView;
+class UItemDefinition;
 
 // Resolve afresh for each read. A Mass bubble can drop or replace the backing row between frames.
 class MYTHIC_API FMythicEntityPresentationView {
@@ -13,6 +14,10 @@ public:
     bool IsValid() const { return Component || Npc; }
     bool IsVisible() const;
     bool IsNpcFighting() const;
+    /** True for a chest, a stall or an item on the ground, which has no actor. */
+    bool IsSite() const;
+    /** What this is when it is an item on the ground, or null. */
+    const UItemDefinition* GetLooseItem() const;
     AActor* GetOwner() const;
     UMythicEntityPresentationComponent* GetComponent() const { return Component; }
     FMythicEntityPresentationInstance GetPresentationInstance() const;

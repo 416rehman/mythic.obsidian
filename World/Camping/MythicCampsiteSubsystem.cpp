@@ -169,7 +169,7 @@ void UMythicCampsiteSubsystem::CollapsePiece(UMythicCampComponent *Piece) {
                         Recipient = OwnerPawn->GetController();
                     }
                 }
-                Loot->CreateAndSpawn(ItemDef, Owner->GetActorLocation(), Recipient, 1, 1, 100.0f);
+                Loot->CreateAndSpawn(ItemDef, Owner->GetActorLocation(), Recipient, 1, 1);
             }
         }
     }

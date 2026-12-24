@@ -5,7 +5,6 @@
 #include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
-#include "EngineUtils.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GameFramework/PlayerState.h"
@@ -33,7 +32,7 @@
 #include "Itemization/Inventory/MythicResidentGear.h"
 #include "Itemization/ItemizationSubsystem.h"
 #include "Itemization/MythicLootSettings.h"
-#include "Itemization/Loot/MythicWorldItem.h"
+#include "Itemization/Loot/MythicWorldItems.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Mass/MythicMassSignals.h"
 #include "MassEntityManager.h"
@@ -170,17 +169,35 @@ bool Checkpoint(UMythicPersistentNPCRegistry &Registry) {
     return !Ar.IsError() && Reader.AtEnd();
 }
 
-AMythicWorldItem *FindDrop(UWorld &World, int32 &Count, FGuid ItemId = {}) {
-    AMythicWorldItem *Drop = nullptr;
+/** Goods of a dead NPC on the ground, read back as an item. */
+struct FBelonging {
+    FMythicEntityId Id;
+    TStrongObjectPtr<UMythicItemInstance> Item;
+};
+
+FBelonging FindDrop(UWorld &World, int32 &Count, FGuid ItemId = {}) {
+    FBelonging Drop;
     Count = 0;
-    for (TActorIterator<AMythicWorldItem> It(&World); It; ++It) {
-        if (It->IsPossessionProjection() && !It->IsActorBeingDestroyed() && IsValid(It->ItemInstance)
-            && (!ItemId.IsValid() || It->ItemInstance->GetItemInstanceGuid() == ItemId)) {
-            Drop = *It;
-            ++Count;
-        }
+    for (const auto &[Id, Record] : UMythicWorldItems::Find(&World)->GetRecords()) {
+        TStrongObjectPtr<UMythicItemInstance> Item;
+        if (!Record.Victim.IsValid() || !Record.Item.Stage(&World, INDEX_NONE, Item)
+            || (ItemId.IsValid() && Item->GetItemInstanceGuid() != ItemId)) continue;
+        Drop = {Id, Item};
+        ++Count;
     }
     return Drop;
+}
+
+/** Null when the pack refused the item. */
+UMythicItemInstance *TakeDrop(AMythicPlayerController &Player, const FBelonging &Drop) {
+    if (UMythicWorldItems::Find(Player.GetWorld())->Take(Drop.Id, Player, false) != EMythicInventoryActionResult::Succeeded) return nullptr;
+    for (auto *Pack : Player.GetInventoryView()) {
+        for (const auto &Slot : Pack->GetAllSlots()) {
+            auto *Item = Slot.SlottedItemInstance.Get();
+            if (Item && Item->GetItemInstanceGuid() == Drop.Item->GetItemInstanceGuid()) return Item;
+        }
+    }
+    return nullptr;
 }
 
 bool FGuard::Spawn(UMythicLivingWorldSubsystem &Living, const FVector &Location) {
@@ -349,23 +366,22 @@ bool RunAuthority(UWorld &World, APlayerController &Observer) {
 
     Living->RetryNpcPossessions();
     int32 Count = 0;
-    auto *Drop = FindDrop(World, Count, ItemId);
-    if (!Drop || Count != 1 || Proof(*Drop->ItemInstance) != Expected) return false;
+    auto Drop = FindDrop(World, Count, ItemId);
+    if (Count != 1 || Proof(*Drop.Item) != Expected) return false;
     int32 Bytes = 0;
-    if (!Reload(World, *Living, Drop->GetSaveableActorId(), Bytes)
-        || !Registry->HasPendingPossessions(Id, Incident) || FindDrop(World, Count, ItemId)) return false;
+    if (!Reload(World, *Living, Drop.Id, Bytes)
+        || !Registry->HasPendingPossessions(Id, Incident) || (FindDrop(World, Count, ItemId), Count)) return false;
     UE_LOG(Myth, Display, TEXT("MythicPossessionQA reloaded"));
     Living->RetryNpcPossessions();
     Living->RetryNpcPossessions();
     Drop = FindDrop(World, Count, ItemId);
-    if (!Drop || Count != 1 || Proof(*Drop->ItemInstance) != Expected) return false;
-    auto *Destination = Player->GetInventoryForWorldItem(Drop);
-    auto *Recovered = Drop->ItemInstance;
-    if (!Destination || Destination->TryPickupWorldItem(Drop, false) != EMythicInventoryActionResult::Succeeded
-        || Recovered->GetInventoryComponent() != Destination || Proof(*Recovered) != Expected
+    if (Count != 1 || Proof(*Drop.Item) != Expected) return false;
+    const auto *Recovered = TakeDrop(*Player, Drop);
+    if (!Recovered || Proof(*Recovered) != Expected
         || Registry->HasPendingPossessions(Id, Incident)) return false;
     Living->RetryNpcPossessions();
-    if (FindDrop(World, Count, ItemId)) return false;
+    FindDrop(World, Count, ItemId);
+    if (Count) return false;
     int32 Copies = 0;
     for (auto It = World.GetPlayerControllerIterator(); It; ++It) {
         const auto *Provider = Cast<IInventoryProviderInterface>(It->Get());
@@ -416,7 +432,7 @@ bool MatchesIssue(const FMythicItemRoll &Roll, const UMythicItemInstance &Item) 
 }
 
 bool RecoverIssuedGear(FAutomationTestBase &Test, UMythicLivingWorldSubsystem &Living,
-        UMythicInventoryComponent &Destination, const FVector &Location) {
+        AMythicPlayerController &Player, const FVector &Location) {
     auto &World = *Living.GetWorld();
     auto &Registry = *Living.GetPersistentNPCRegistry();
     auto &Manager = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
@@ -444,12 +460,11 @@ bool RecoverIssuedGear(FAutomationTestBase &Test, UMythicLivingWorldSubsystem &L
     while (!Expected.IsEmpty()) {
         Living.RetryNpcPossessions();
         int32 Count;
-        auto *Drop = FindDrop(World, Count);
-        if (Count != 1 || !Drop || !Drop->ItemInstance) return false;
-        const auto Key = Drop->ItemInstance->GetItemInstanceGuid();
+        const auto Drop = FindDrop(World, Count);
+        if (Count != 1) return false;
+        const auto Key = Drop.Item->GetItemInstanceGuid();
         const auto *Roll = Expected.Find(Key);
-        if (!Roll || !MatchesIssue(*Roll, *Drop->ItemInstance)
-            || Destination.TryPickupWorldItem(Drop, false) != EMythicInventoryActionResult::Succeeded) return false;
+        if (!Roll || !MatchesIssue(*Roll, *Drop.Item) || !TakeDrop(Player, Drop)) return false;
         Expected.Remove(Key);
     }
     return !Registry.HasPendingPossessions(Id, Incident);
@@ -505,28 +520,24 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
     Living->RetryNpcPossessions();
     Living->RetryNpcPossessions();
     int32 Count;
-    auto *Drop = FindDrop(*World, Count);
-    if (!Test.TestTrue(TEXT("one local offer after repeated attempts"), Count == 1 && Drop && Drop->ItemInstance
-        && Drop->ItemInstance->GetItemInstanceGuid() == Guid)) return;
-    const FMythicEntityId DropId = Drop->GetSaveableActorId();
-    TArray<FSerializedWorldActorData> Actors;
-    Test.TestTrue(TEXT("the world actor save never duplicates goods held by Identity"),
-        FSerializedWorldActorHelper::SerializeAll(World, {}, Actors)
-        && !Actors.ContainsByPredicate([&](const auto &Row) { return Row.ActorId == DropId; }));
+    auto Drop = FindDrop(*World, Count);
+    if (!Test.TestTrue(TEXT("one local offer after repeated attempts"), Count == 1 && Drop.Item->GetItemInstanceGuid() == Guid)) return;
+    UMythicWorldItems::FCheckpoint Saved;
+    Test.TestTrue(TEXT("the save of loose items never duplicates goods held by Identity"),
+        UMythicWorldItems::Find(World)->CaptureCheckpoint(Saved) && Saved.Records.IsEmpty());
     if (!Test.TestTrue(TEXT("closed inventory rejects the complete item"), Destination->TryResetSlots()
-        && Destination->TryPickupWorldItem(Drop, false) == EMythicInventoryActionResult::InventoryFull
-        && IsValid(Drop) && Registry->HasPendingPossessions(Victim, Incident))) return;
+        && UMythicWorldItems::Find(World)->Take(Drop.Id, *Player, false) == EMythicInventoryActionResult::InventoryFull
+        && UMythicWorldItems::Find(World)->Find(Drop.Id) && Registry->HasPendingPossessions(Victim, Incident))) return;
     if (!Test.TestTrue(TEXT("checkpoint while on the ground"), Checkpoint(*Registry))) return;
-    Drop->Destroy();
+    UMythicWorldItems::Find(World)->Remove(Drop.Id);
     Living->RetryNpcPossessions();
     Drop = FindDrop(*World, Count);
     Destination->InitializeSlots();
     if (!Test.TestTrue(TEXT("relevant cell recovers an evicted projection"),
-        Count == 1 && Drop && Drop->ItemInstance && Drop->ItemInstance->GetItemInstanceGuid() == Guid)) return;
-    auto *Recovered = Drop->ItemInstance;
-    if (!Test.TestTrue(TEXT("an approved pickup transfers the exact instance"),
-        Destination->TryPickupWorldItem(Drop, false) == EMythicInventoryActionResult::Succeeded
-        && Recovered->GetInventoryComponent() == Destination && Recovered->GetItemInstanceGuid() == Guid)) return;
+        Count == 1 && Drop.Item->GetItemInstanceGuid() == Guid)) return;
+    auto *Recovered = TakeDrop(*Player, Drop);
+    if (!Test.TestTrue(TEXT("an approved pickup keeps the item's identity"),
+        Recovered && Recovered->GetInventoryComponent() == Destination)) return;
     const auto *RestoredWear = Recovered->GetFragment<UDurabilityFragment>();
     const auto *Affixes = Recovered->GetFragment<UAffixesFragment>();
     const auto *Sockets = Recovered->GetFragment<USocketsFragment>();
@@ -540,7 +551,8 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
         && Gem->SocketedAffixSnapshots[0].RollGuid == GemRoll);
     Test.TestTrue(TEXT("committed receipt stays consumed"), Checkpoint(*Registry) && !Registry->HasPendingPossessions(Victim, Incident));
     Living->RetryNpcPossessions();
-    Test.TestNull(TEXT("no replacement projection after pickup"), FindDrop(*World, Count));
+    FindDrop(*World, Count);
+    Test.TestEqual(TEXT("nothing replaces goods that were picked up"), Count, 0);
 
     const FGuid OtherIncident = FGuid::NewGuid();
     FGuard Second;
@@ -554,11 +566,11 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
     Living->RetryNpcPossessions();
     Drop = FindDrop(*World, Count);
     Test.TestTrue(TEXT("the saved belongings win over the starting kit"),
-        Count == 1 && Drop && Drop->ItemInstance && Drop->ItemInstance->GetItemInstanceGuid() == Guid
-        && Destination->TryPickupWorldItem(Drop, false) == EMythicInventoryActionResult::Succeeded
+        Count == 1 && Drop.Item->GetItemInstanceGuid() == Guid
+        && TakeDrop(*Player, Drop)
         && !Registry->HasPendingPossessions(Other, OtherIncident));
     Test.TestTrue(TEXT("A Mass guard drops the same rolled equipment after a checkpoint"),
-        RecoverIssuedGear(Test, *Living, *Destination, Location));
+        RecoverIssuedGear(Test, *Living, *Player, Location));
 }
 
 }

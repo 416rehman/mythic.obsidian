@@ -18,7 +18,7 @@
 #include "Itemization/MythicTags_Inventory.h"
 #include "Interaction/MythicInteractionComponent.h"
 #include "Mythic/Mythic.h"
-#include "Mythic/Itemization/Loot/MythicLootManagerSubsystem.h"
+#include "Itemization/Loot/MythicWorldItems.h"
 #include "ViewModels/InventoryVM.h"
 #include "ItemDefinition.h"
 #include "Mythic/Player/MythicPlayerController.h"
@@ -876,24 +876,29 @@ void UMythicInventoryComponent::NotifyOwnerItemAcquired(const UItemDefinition *I
     }
 }
 
-AMythicWorldItem *UMythicInventoryComponent::AddItem(UMythicItemInstance *ItemInstance, AController *TargetRecipient) {
+namespace {
+/** A controller stays where it was made, so goods fall beside its pawn. */
+FVector FindDropPoint(const AActor &Owner) {
+    const auto *Controller = Cast<AController>(&Owner);
+    const APawn *Pawn = Controller ? Controller->GetPawn().Get() : nullptr;
+    return Pawn ? Pawn->GetActorLocation() : Owner.GetActorLocation();
+}
+}
+
+EMythicItemDelivery UMythicInventoryComponent::AddItem(UMythicItemInstance *ItemInstance, AController *TargetRecipient) {
     if (!IsValid(ItemInstance) || IsOwnerMutationFrozen(GetOwner())
-        || IsItemMutationFrozen(ItemInstance)) return nullptr;
+        || IsItemMutationFrozen(ItemInstance)) return EMythicItemDelivery::Refused;
     auto OriginalQty = ItemInstance->GetStacks();
     auto PickupDef = ItemInstance->GetItemDefinition();
     auto AmountAdded = AddToAnySlot(ItemInstance);
 
     NotifyOwnerItemAcquired(PickupDef, AmountAdded);
+    if (AmountAdded == OriginalQty) return EMythicItemDelivery::Stored;
 
-    if (AmountAdded != OriginalQty) {
-        UMythicLootManagerSubsystem *LootManager = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
-        AMythicWorldItem *WorldItem = LootManager->Spawn(ItemInstance, GetOwner()->GetActorLocation(), 100, TargetRecipient);
-        if (WorldItem) {
-            return WorldItem;
-        }
-    }
-
-    return nullptr;
+    auto *Items = UMythicWorldItems::Find(GetWorld());
+    if (!Items || !Items->Drop(*ItemInstance, FindDropPoint(*GetOwner()), TargetRecipient).IsValid()) return EMythicItemDelivery::Refused;
+    ItemInstance->Destroy();
+    return EMythicItemDelivery::Dropped;
 }
 
 namespace {
@@ -1031,15 +1036,17 @@ bool UMythicInventoryComponent::TryChangeCarriedCurrency(AMythicPlayerController
     return !Remaining && !Plan.IsEmpty() && Plan[0].Inventory->CommitRetiringItems(Plan, false);
 }
 
-bool UMythicInventoryComponent::HasRoomForPickup(UMythicItemInstance *Item) const {
-    const UItemDefinition *Definition = Item->GetItemDefinition();
-    const bool bStackable = Definition && ShouldAttemptStackMerge(Definition->StackSizeMax);
-    for (int32 SlotIndex = 0; SlotIndex < Slots.Num(); ++SlotIndex) {
-        const UMythicItemInstance *Existing = Slots.Items[SlotIndex].SlottedItemInstance;
-        if (Existing ? bStackable && GetStackMergeCapacity(*Item, Existing) > 0
-                     : CanSlotAcceptItem(SlotIndex, Item)) {
-            return true;
-        }
+bool UMythicInventoryComponent::HasRoomFor(const UItemDefinition &Definition) const {
+    FGameplayTagContainer Types;
+    UMythicItemInstance::AppendTypeTags(Types, {}, &Definition, {});
+    const auto Occupant = [this](int32 Index) -> const UItemDefinition * {
+        const auto *Item = Slots.Items[Index].SlottedItemInstance.Get();
+        return Item ? Item->GetItemDefinition() : nullptr;
+    };
+    for (const auto &Slot : Slots.Items) {
+        const auto *Existing = Slot.SlottedItemInstance.Get();
+        if (Existing ? Existing->GetItemDefinition() == &Definition && Existing->GetStacks() < Definition.StackSizeMax
+                     : Slot.AcceptsType(Types) && Slot.AllowsCopy(Slots.Items, &Definition, Occupant)) return true;
     }
     return false;
 }
@@ -1485,7 +1492,7 @@ EMythicInventoryActionResult UMythicInventoryComponent::TryTransferPlayerItemToA
         : EMythicInventoryActionResult::StaleSource;
 }
 
-bool UMythicInventoryComponent::DropItem(int32 SlotIndex, const FVector &location, const float radius, AController *TargetRecipient) {
+bool UMythicInventoryComponent::DropItem(int32 SlotIndex, const FVector &location, AController *TargetRecipient) {
     if (IsOwnerMutationFrozen(GetOwner())) return false;
     AActor *lOwner = GetOwner();
     checkf(lOwner != nullptr, TEXT("DropItem:: Invalid Inventory Owner"));
@@ -1508,31 +1515,14 @@ bool UMythicInventoryComponent::DropItem(int32 SlotIndex, const FVector &locatio
         return false;
     }
 
-    UMythicLootManagerSubsystem *loot_manager = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(lOwner->GetWorld());
-
-    AMythicWorldItem *world_item = loot_manager->Spawn(item_instance, location, radius, TargetRecipient, false);
-    if (world_item == nullptr) {
-        return false;
-    }
-
-    if (world_item->ItemInstance != item_instance) {
-        UE_LOG(Myth, Error, TEXT("DropItem:: World item failed to take ownership of item instance"));
-        world_item->Destroy();
-        return false;
-    }
-
+    auto *Items = UMythicWorldItems::Find(GetWorld());
+    const auto Dropped = Items ? Items->Drop(*item_instance, location, TargetRecipient, false) : FMythicEntityId();
+    if (!Dropped.IsValid()) return false;
     if (!SetItemInSlot(SlotIndex, nullptr)) {
-        // Spawn may have temporarily adopted the instance. The staged unequip failed before changing the slot, so
-        // detach the world representation and restore the item's old inventory ownership as the rollback state.
-        world_item->ItemInstance = nullptr;
-        item_instance->SetOwner(this);
-        item_instance->SetInventory(this, SlotIndex);
-        world_item->Destroy();
+        Items->Remove(Dropped);
         return false;
     }
-
-    this->OnItemDropped.Broadcast(SlotIndex, world_item);
-
+    item_instance->Destroy();
     return true;
 }
 
@@ -1540,13 +1530,10 @@ EMythicInventoryActionResult UMythicInventoryComponent::DropItemQuantity(
     const FMythicInventorySourceLocator &Source,
     const int32 Quantity,
     const FVector &Location,
-    const float Radius,
     AController *TargetRecipient,
-    int32 &OutQuantityDropped,
-    AMythicWorldItem *&OutWorldItem) {
+    int32 &OutQuantityDropped) {
     if (IsOwnerMutationFrozen(GetOwner())) return EMythicInventoryActionResult::CommitFailed;
     OutQuantityDropped = 0;
-    OutWorldItem = nullptr;
 
     UMythicItemInstance *SourceItem = nullptr;
     const EMythicInventoryActionResult SourceResult = ResolveSourceLocator(Source, SourceItem);
@@ -1570,7 +1557,7 @@ EMythicInventoryActionResult UMythicInventoryComponent::DropItemQuantity(
     }
 
     if (Quantity == Source.ExpectedQuantity) {
-        if (!DropItem(Source.SlotIndex, Location, Radius, TargetRecipient)) {
+        if (!DropItem(Source.SlotIndex, Location, TargetRecipient)) {
             return EMythicInventoryActionResult::CommitFailed;
         }
         OutQuantityDropped = Quantity;
@@ -1582,103 +1569,12 @@ EMythicInventoryActionResult UMythicInventoryComponent::DropItemQuantity(
         return EMythicInventoryActionResult::CommitFailed;
     }
 
-    UMythicLootManagerSubsystem *LootManager = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
-    if (!LootManager) {
-        DroppedClone->MarkAsGarbage();
-        return EMythicInventoryActionResult::SpawnFailed;
-    }
-
-    AMythicWorldItem *WorldItem = LootManager->Spawn(
-        DroppedClone, Location, Radius, TargetRecipient, false);
-    if (!WorldItem || WorldItem->ItemInstance != DroppedClone
-        || DroppedClone->GetOwningActor() != WorldItem) {
-        if (WorldItem) {
-            WorldItem->ItemInstance = nullptr;
-            WorldItem->Destroy();
-        }
-        DroppedClone->MarkAsGarbage();
-        return EMythicInventoryActionResult::SpawnFailed;
-    }
-
-    // SetStackSize cannot fail after the exact identity/quantity validation above. Publishing the world clone first
-    // means every earlier failure leaves the source byte-for-byte unchanged; both mutations still complete in one
-    // authority call before replication can expose an intermediate state.
+    auto *Items = UMythicWorldItems::Find(GetWorld());
+    const bool bDropped = Items && Items->Drop(*DroppedClone, Location, TargetRecipient, false).IsValid();
+    DroppedClone->Destroy();
+    if (!bDropped) return EMythicInventoryActionResult::SpawnFailed;
     SourceItem->SetStackSize(Source.ExpectedQuantity - Quantity);
-    OnItemDropped.Broadcast(Source.SlotIndex, WorldItem);
-
     OutQuantityDropped = Quantity;
-    OutWorldItem = WorldItem;
-    return EMythicInventoryActionResult::Succeeded;
-}
-
-void UMythicInventoryComponent::PickupItem_Implementation(AMythicWorldItem *WorldItem) {
-    TryPickupWorldItem(WorldItem, true);
-}
-
-EMythicInventoryActionResult UMythicInventoryComponent::TryPickupWorldItem(
-    AMythicWorldItem *WorldItem, bool bNotifyOnFullRejection) {
-    AActor *InventoryOwner = GetOwner();
-    if (!InventoryOwner || !InventoryOwner->HasAuthority() || !IsValid(WorldItem)
-        || WorldItem->GetWorld() != GetWorld()) {
-        return EMythicInventoryActionResult::InvalidRequest;
-    }
-
-    AController *Controller = Cast<AController>(InventoryOwner);
-    const APawn *Pawn = Controller ? Controller->GetPawn().Get() : Cast<APawn>(InventoryOwner);
-    if (!IsValid(Pawn)) {
-        return EMythicInventoryActionResult::InvalidRequest;
-    }
-    if (!Controller) {
-        Controller = Pawn->GetController();
-    }
-
-    if (!WorldItem->AllowsRecipient(Controller)
-        || !UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, *WorldItem)) {
-        return EMythicInventoryActionResult::InvalidRequest;
-    }
-
-    UMythicItemInstance *Item = WorldItem->ItemInstance;
-    UItemDefinition *Definition = IsValid(Item) ? Item->GetItemDefinition() : nullptr;
-    if (!Definition || Item->GetStacks() <= 0 || IsOwnerMutationFrozen(InventoryOwner) || IsItemMutationFrozen(Item)) {
-        return EMythicInventoryActionResult::InvalidRequest;
-    }
-
-    const int32 OriginalQuantity = Item->GetStacks();
-    int32 AmountAdded = 0;
-    if (WorldItem->IsPossessionProjection()) {
-        auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(InventoryOwner->GetWorld());
-        if (Living && Living->CollectNpcPossession(*WorldItem, *this)) AmountAdded = OriginalQuantity;
-    } else {
-        AmountAdded = AddToAnySlot(Item);
-    }
-
-    if (AmountAdded < OriginalQuantity && (bNotifyOnFullRejection || AmountAdded > 0)) {
-        if (AMythicPlayerController *PlayerController = Cast<AMythicPlayerController>(Controller)) {
-            FMythicHudNotice Notice;
-            Notice.Kind = EMythicNoticeKind::Warning;
-            Notice.Text = NSLOCTEXT("MythicInventory", "PickupInventoryFull", "Inventory is full");
-            Notice.StackKey = TEXT("Inventory.Full");
-            PlayerController->ClientRaiseHudNotice(Notice);
-        }
-    }
-    if (AmountAdded <= 0) {
-        return EMythicInventoryActionResult::InventoryFull;
-    }
-
-    USoundBase *PickupSound = WorldItem->GetPickupSound();
-    if (AmountAdded >= OriginalQuantity) {
-        WorldItem->ItemInstance = nullptr;
-        WorldItem->Destroy();
-    }
-    else {
-        // Partial merge/split already reduced the original world-owned stack in place.
-        WorldItem->FlushNetDormancy();
-    }
-
-    NotifyOwnerItemAcquired(Definition, AmountAdded);
-    if (APlayerController *PlayerController = Cast<APlayerController>(Controller); IsValid(PlayerController) && PickupSound) {
-        PlayerController->ClientPlaySound(PickupSound);
-    }
     return EMythicInventoryActionResult::Succeeded;
 }
 
@@ -1974,7 +1870,7 @@ bool UMythicInventoryComponent::RemoveSlot(UInventorySlotDefinition *SlotDefinit
             UMythicItemInstance *Item = Slots.Items[i].SlottedItemInstance;
             if (Item) {
                 if (bDropItems) {
-                    if (!DropItem(i, GetOwner()->GetActorLocation())) {
+                    if (!DropItem(i, FindDropPoint(*GetOwner()))) {
                         continue;
                     }
                 }
