@@ -44,17 +44,18 @@ FUIActionBindingHandle UMythicContainerMenuWidget::BindKey(const UInputAction *A
     return RegisterUIActionBinding(Args);
 }
 
-void UMythicContainerMenuWidget::SetLists(UListView &Goods, UListView &Bag) {
-    GoodsSide = &Goods;
-    BagSide = &Bag;
-    for (UListView *List : {&Goods, &Bag}) {
+void UMythicContainerMenuWidget::SetLists(std::initializer_list<UListView *> InLists) {
+    for (UListView *List : InLists) {
+        Lists.Add(List);
         List->OnItemSelectionChanged().AddUObject(this, &ThisClass::HandleItemSelected, List);
+        // A row of text and pictures lets the mouse through unless the row itself can be hit.
+        List->OnEntryWidgetGenerated().AddLambda([](UUserWidget &Row) { Row.SetVisibility(ESlateVisibility::Visible); });
     }
 }
 
 void UMythicContainerMenuWidget::KeepPlace(UListView &List, UTextBlock &Empty, const int32 Selected) {
     const int32 Rows = List.GetNumItems();
-    // An empty list leaves its room to the other one. The list the player is on stays, to hold the focus.
+    // An empty list leaves its room to the others. The list the player is on stays, to hold the focus.
     const auto EmptyList = &List == CurrentList ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
     List.SetVisibility(Rows ? ESlateVisibility::Visible : EmptyList);
     Empty.SetVisibility(Rows ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
@@ -68,7 +69,8 @@ void UMythicContainerMenuWidget::KeepPlace(UListView &List, UTextBlock &Empty, c
 
 void UMythicContainerMenuWidget::ShowSelection() {
     if (!CurrentList) {
-        CurrentList = GoodsSide->GetNumItems() ? GoodsSide : BagSide;
+        const auto *Filled = Lists.FindByPredicate([](const UListView *List) { return List->GetNumItems() > 0; });
+        CurrentList = Filled ? *Filled : Lists.Last();
     }
     if (!CurrentList->GetNumItems()) {
         CurrentList->SetVisibility(ESlateVisibility::HitTestInvisible);
@@ -82,12 +84,15 @@ void UMythicContainerMenuWidget::ShowSelection() {
 void UMythicContainerMenuWidget::HandleItemSelected(UObject *Item, UListView *List) {
     if (Item) {
         CurrentList = List;
-        (List == GoodsSide ? BagSide : GoodsSide)->ClearSelection();
+        for (UListView *Other : Lists) {
+            if (Other != List) Other->ClearSelection();
+        }
         ShowActions();
     }
 }
 
 void UMythicContainerMenuWidget::ShowActions() {
+    ShowDetails();
     AcceptBinding.SetDisplayName(GetAcceptLabel());
     AcceptBinding.SetDisplayInActionBar(CanAccept());
     InteractBinding.SetDisplayName(GetInteractLabel());
@@ -110,8 +115,7 @@ void UMythicContainerMenuWidget::NativeOnDeactivated() {
     }
     AcceptBinding.Unregister();
     InteractBinding.Unregister();
-    GoodsSide->ClearSelection();
-    BagSide->ClearSelection();
+    for (UListView *List : Lists) List->ClearSelection();
     CurrentList = nullptr;
     Container.Reset();
     Patron.Reset();
@@ -126,7 +130,11 @@ void UMythicContainerMenuWidget::Watch(UMythicInventoryComponent *Inventory) {
 }
 
 void UMythicContainerMenuWidget::HandleSlotUpdated(int32 UpdatedSlotIndex) {
-    // One trade or transfer updates several slots. Redraw once after the last one.
+    // One trade or transfer updates several slots.
+    RefreshSoon();
+}
+
+void UMythicContainerMenuWidget::RefreshSoon() {
     if (!PendingRefresh.IsValid()) {
         PendingRefresh = GetWorld()->GetTimerManager().SetTimerForNextTick(this, &ThisClass::RefreshNow);
     }

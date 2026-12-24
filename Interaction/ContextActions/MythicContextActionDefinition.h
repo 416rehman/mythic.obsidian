@@ -28,6 +28,7 @@ enum class EMythicContextActionRangePolicy : uint8 {
 UENUM(BlueprintType)
 enum class EMythicContextActionLineOfSightPolicy : uint8 {
     NotRequired UMETA(DisplayName = "Not Required"),
+    /** From the character's eyes. They look down onto a bench or counter that a line from the waist would run into. */
     ViewerPawnToSubject UMETA(DisplayName = "Viewer Pawn to Subject"),
     ViewerInteractionOriginToSubject UMETA(DisplayName = "Viewer Interaction Origin to Subject")
 };

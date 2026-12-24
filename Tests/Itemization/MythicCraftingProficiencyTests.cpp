@@ -1,6 +1,6 @@
 
 #include "Misc/AutomationTest.h"
-#include "Itemization/Conversion/ConversionStationComponent.h"
+#include "Itemization/Conversion/ConversionRecipe.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicCraftingProficiencyTest,
@@ -8,7 +8,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicCraftingProficiencyTest::RunTest(const FString &Parameters) {
-    using S = UConversionStationComponent;
+    using S = UConversionRecipe;
 
     TestEqual(TEXT("a novice (level 0) gets just the base"), S::ComputeProficiencyScaledLevel(0, 5, 2, 0), 5);
     TestEqual(TEXT("scales: base 5 + 10×2 = 25"), S::ComputeProficiencyScaledLevel(10, 5, 2, 0), 25);
@@ -31,7 +31,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicCraftingXpTest::RunTest(const FString &Parameters) {
-    using S = UConversionStationComponent;
+    using S = UConversionRecipe;
 
     TestEqual(TEXT("no reward when the recipe grants 0 XP (conservative default)"), S::ComputeCraftingXpReward(0.0f, 1, 5, 0), 0.0f);
     TestEqual(TEXT("base reward, one cycle, no cap"), S::ComputeCraftingXpReward(10.0f, 1, 5, 0), 10.0f);

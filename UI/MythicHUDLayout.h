@@ -95,6 +95,10 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Menu")
     TSubclassOf<UMythicContainerMenuWidget> VendorMenuClass;
 
+    /** The window that opens at a crafting station. It lists what can be made there and the player's own orders. */
+    UPROPERTY(EditDefaultsOnly, Category = "Menu")
+    TSubclassOf<UMythicContainerMenuWidget> StationMenuClass;
+
     // ---- Tabbed menu shell ----
     /** The one screen behind Inventory, Character, Proficiencies, Map and the rest. */
     UPROPERTY(EditDefaultsOnly, Category = "Menu")

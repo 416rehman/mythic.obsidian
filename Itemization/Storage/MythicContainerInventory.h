@@ -56,14 +56,25 @@ public:
     /** Reads or writes what the container remembers besides its goods. */
     virtual void SerializeMemory(FArchive &Ar) {}
 
+    /** Brings the goods up to date with the time that passed while they were put away. */
+    virtual void CatchUp() {}
+
     /** Set for a container without an actor. */
     FMythicEntityId Subject;
 
-    /** Raised when the last visitor leaves. */
+    /** The player these goods belong to, where each player has their own. */
+    FMythicEntityId Holder;
+
+    /** Raised when the container is no longer in use. */
     FSimpleDelegate OnUnused;
+    void PutAwayIfUnused();
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
     virtual ELifetimeCondition GetReplicationCondition() const override;
+
+protected:
+    /** True while work goes on here with nobody looking. */
+    virtual bool IsBusy() const { return false; }
 
 private:
     UPROPERTY(Replicated)

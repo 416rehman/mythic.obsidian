@@ -2,14 +2,13 @@
 
 #include "CoreMinimal.h"
 #include "Blueprint/IUserObjectListEntry.h"
-#include "UI/Widgets/MythicContainerMenuWidget.h"
+#include "UI/Widgets/MythicTransferMenuWidget.h"
 #include "MythicStorageMenuWidget.generated.h"
 
 class UImage;
 class UItemSlotVM;
 class UListView;
 class UTextBlock;
-struct FMythicInventoryActionReceipt;
 
 /** One stack in a storage window. Pressing it moves the stack to the other side. */
 UCLASS(Abstract, meta = (DisableNativeTick))
@@ -38,13 +37,12 @@ protected:
 
 /** Takes items out of a chest and puts items into it. */
 UCLASS(Abstract, meta = (DisableNativeTick))
-class MYTHIC_API UMythicStorageMenuWidget : public UMythicContainerMenuWidget {
+class MYTHIC_API UMythicStorageMenuWidget : public UMythicTransferMenuWidget {
     GENERATED_BODY()
 
 protected:
     virtual void NativeOnInitialized() override;
     virtual void NativeOnActivated() override;
-    virtual void NativeOnDeactivated() override;
     virtual void Refresh() override;
     virtual FText GetAcceptLabel() const override;
     virtual FText GetInteractLabel() const override;
@@ -57,10 +55,6 @@ protected:
     /** Whose property this is, and that taking from it is theft. Hidden when nobody owns it. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UTextBlock> Txt_Owner;
-
-    /** Why the last request did not go through. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
-    TObjectPtr<UTextBlock> Txt_Problem;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UListView> ContainerList;
@@ -80,15 +74,4 @@ private:
     FText GetMoveLabel(bool bInContainer) const;
     void LabelRow(UUserWidget &Entry, bool bInContainer) const;
     void HandleItemClicked(UObject *Item);
-    void SendNext();
-
-    UFUNCTION()
-    void HandleReceipt(const FMythicInventoryActionReceipt &Receipt);
-
-    /** Rows pressed and not yet answered, oldest first. The server answers one inventory request at a time. */
-    UPROPERTY(Transient)
-    TArray<TObjectPtr<UItemSlotVM>> Moves;
-
-    bool bTakeAllPressed = false;
-    bool bAwaitingReceipt = false;
 };

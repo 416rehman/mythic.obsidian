@@ -38,9 +38,9 @@ public:
     TSoftObjectPtr<UMythicEntityIdentityDefinition> Identity;
 
     /**
-     * Where players aim to get the prompt, in centimeters from the prop. Zero is just above its meshes, which suits a
-     * chest. For something tall, drag the handle in the level to the front, such as over the edge of a counter. Keep it
-     * outside the collision, or the prop hides its own prompt.
+     * Where players aim to get the prompt, in centimeters from the prop. Zero is just above its meshes and their
+     * collision, which suits a chest. For something tall, drag the handle in the level to the front, such as over the
+     * edge of a counter. Keep it outside the collision, or the prop hides its own prompt.
      */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Site", meta = (MakeEditWidget))
     FVector AimPoint = FVector::ZeroVector;

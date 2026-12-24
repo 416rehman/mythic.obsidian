@@ -4,15 +4,16 @@
 #include "GameplayTagContainer.h"
 #include "ConversionTypes.h"
 #include "Itemization/MythicDataAsset.h"
+#include "Math/RandomStream.h"
 #include "ConversionRecipe.generated.h"
 
 class UItemDefinition;
 class UMythicItemInstance;
 class UTexture2D;
 class UProficiencyDefinition;
-class UConversionStationComponent;
 class AController;
 
+/** What an order started with. It decides how good each piece of it turns out. */
 struct FMythicConversionProductContext {
     int32 SnapshotInputLevel = 0;
 
@@ -24,7 +25,8 @@ struct FMythicConversionProductContext {
 
     AController *InstigatorController = nullptr;
 
-    UConversionStationComponent *Station = nullptr;
+    /** Decides every chance of one piece, so loading a save cannot change how it turns out. */
+    FRandomStream Rolls;
 };
 
 USTRUCT(BlueprintType)
@@ -43,7 +45,7 @@ struct MYTHIC_API FConversionIngredient {
     UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, meta=(ClampMin="1", ClampMax="9999"))
     int32 RequiredAmount = 1;
 
-    // FALSE = catalyst/tool: must be PRESENT each cycle but NOT consumed.
+    // FALSE = catalyst/tool: must be in the pack when the order starts, and stays there.
     UPROPERTY(EditDefaultsOnly, BlueprintReadWrite)
     bool bConsumed = true;
 
@@ -52,6 +54,10 @@ struct MYTHIC_API FConversionIngredient {
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadWrite)
     FGameplayTagContainer RequiredItemTags;
+
+    /** What players read where any fitting item will do, such as "Any metal". An exact item shows its own name instead. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, meta=(EditCondition="MatchMode == EConversionMatchMode::TypeQuery", EditConditionHides))
+    FText Name;
 
     // Editor-only readable label for array TitleProperty.
     UPROPERTY(VisibleAnywhere, Transient)
@@ -121,6 +127,9 @@ struct MYTHIC_API FConversionProduct {
 
     UPROPERTY(VisibleAnywhere, Transient)
     FString DisplayLabel;
+
+    /** What it is, or null for a changed item that keeps its kind. */
+    const UItemDefinition *GetDefinition() const;
 };
 
 USTRUCT(BlueprintType)
@@ -140,10 +149,12 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FFuelDefinition {
     GENERATED_BODY()
 
+    /** The item that burns. Its amount comes from the time the order takes, so Required Amount has no effect here. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, meta=(ShowOnlyInnerProperties))
     FConversionIngredient FuelMatch;
 
-    UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, meta=(ClampMin="0.0"))
+    /** Seconds of work one unit lasts. Higher values make an order need less fuel. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, meta=(ClampMin="0.1", Units="s"))
     float BurnSecondsPerUnit = 4.0f;
 
     UPROPERTY(VisibleAnywhere, Transient)
@@ -154,24 +165,15 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FConversionProcess {
     GENERATED_BODY()
 
-    UPROPERTY(EditDefaultsOnly, BlueprintReadWrite)
-    EConversionTrigger Trigger = EConversionTrigger::ManualSelect;
-
-    UPROPERTY(EditDefaultsOnly, BlueprintReadWrite)
-    EConversionTiming Timing = EConversionTiming::Timed;
-
-    UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, meta=(ClampMin="0.0", EditCondition="Timing != EConversionTiming::Instant", EditConditionHides))
+    /** World seconds one piece takes. The work goes on while the crafter is away or asleep. Zero makes the piece at once. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, meta=(ClampMin="0.0", Units="s"))
     float Duration = 3.0f;
 
-    UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, meta=(EditCondition="Timing == EConversionTiming::Continuous", EditConditionHides))
-    bool bRepeatWhileInputsAvailable = true;
-
-    UPROPERTY(EditDefaultsOnly, BlueprintReadWrite)
-    EConversionOutputRouting OutputRouting = EConversionOutputRouting::StationOutputSlots;
-
+    /** Turn on for work over a fire. The crafter's pack then also has to hold one of the Accepted Fuels when the order starts. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadWrite)
     bool bRequiresFuel = false;
 
+    /** What may burn. An order takes the first fuel in this list that the pack has enough of. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, meta=(EditCondition="bRequiresFuel", EditConditionHides, TitleProperty="DisplayLabel"))
     TArray<FFuelDefinition> AcceptedFuels;
 
@@ -234,6 +236,16 @@ public:
 
     bool MatchesInputs(const TArray<UMythicItemInstance *> &InInputs) const;
 
+    /** True when this player may make it at a station with these tags. Why says what they lack. It ignores their materials. */
+    bool IsAvailableTo(AController &Crafter, const FGameplayTagContainer &StationTags, FText &Why) const;
+
+    /** The input that each product changes, or no index for a product that is made new. */
+    TArray<int32, TInlineAllocator<4>> FindTransformedInputs() const;
+
+    /** Item level of a new product. Proficiency-scaled products are leveled by ComputeProficiencyScaledLevel. */
+    static int32 ResolveProductLevel(EProductLevelMode LevelMode, int32 InputLevel, int32 StationLevel, int32 FixedLevel);
+    static int32 ComputeProficiencyScaledLevel(int32 CrafterLevel, int32 BaseLevel, int32 PerLevelBonus, int32 MaxLevel);
+    static float ComputeCraftingXpReward(float BaseXpPerCraft, int32 Pieces, int32 CrafterLevel, int32 NoGainAtOrAboveLevel);
 
     virtual void PostProcessProduct(UMythicItemInstance *ProductInstance, const FMythicConversionProductContext &Context) const {}
 

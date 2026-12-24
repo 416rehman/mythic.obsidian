@@ -62,7 +62,11 @@ void UMythicContainerInventory::Admit(AMythicPlayerController &Visitor) {
 
 void UMythicContainerInventory::Dismiss(AMythicPlayerController &Visitor) {
     if (!VisitorGroup.IsNone()) Visitor.RemoveFromNetConditionGroup(VisitorGroup);
-    if (!IsOpen()) OnUnused.ExecuteIfBound();
+    PutAwayIfUnused();
+}
+
+void UMythicContainerInventory::PutAwayIfUnused() {
+    if (!IsOpen() && !IsBusy()) OnUnused.ExecuteIfBound();
 }
 
 void UMythicContainerInventory::ReportTheft(AActor &Thief) const {

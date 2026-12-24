@@ -3,15 +3,19 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "GameFramework/Pawn.h"
+#include "Itemization/Conversion/ConversionSubsystem.h"
 #include "Itemization/Inventory/InventoryProfile.h"
 #include "Itemization/Inventory/InventorySlotDefinition.h"
 #include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Inventory/MythicItemFactorySubsystem.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/ItemizationSubsystem.h"
 #include "Itemization/Storage/MythicContainerComponent.h"
 #include "Itemization/Storage/MythicContainerInventory.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
 #include "Misc/AutomationTest.h"
 #include "Player/MythicPlayerController.h"
+#include "Player/MythicPlayerState.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -37,7 +41,8 @@ public:
     }
 
     bool IsReady() const {
-        return Game->GetSubsystem<UItemizationSubsystem>()->AreItemCreationClosuresPrewarmed();
+        return Game->GetSubsystem<UItemizationSubsystem>()->AreItemCreationClosuresPrewarmed()
+            && Game->GetSubsystem<UConversionSubsystem>()->AreRecipesReady();
     }
 
     /** Puts a container into the world. Name is its public identity. */
@@ -55,8 +60,11 @@ public:
         return Test.TestTrue(TEXT("the container is a site"), Living->GetSites()->Add(Container, Spot));
     }
 
-    AMythicPlayerController *Join(int32 BagSlots = 2) const {
+    AMythicPlayerController *Join(int32 BagSlots = 2, const FGuid &Character = FGuid::NewGuid()) const {
         auto *Player = World->SpawnActor<AMythicPlayerController>();
+        auto *State = Player->GetPlayerState<AMythicPlayerState>();
+        State->SetPersistentCharacterId(Character.ToString());
+        State->AuthoritySetPersistentEntityId(FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, Character));
         auto *Pawn = World->SpawnActor<APawn>();
         auto *Body = NewObject<USceneComponent>(Pawn);
         Pawn->SetRootComponent(Body);
@@ -70,11 +78,23 @@ public:
     }
 
     UMythicContainerInventory *Open(AMythicPlayerController &Player) const {
-        auto *Goods = Living->GetStorage()->Open(Id);
+        auto *Goods = Living->GetStorage()->Open(Id, Player.GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId());
         return Goods && Player.OpenContainer(*Goods) ? Goods : nullptr;
     }
 
-    const UMythicWorldStorage::FRecord *Record() const { return Living->GetStorage()->FindRecord(Id); }
+    /** Puts a stack in the player's bag. */
+    UMythicItemInstance *Give(AMythicPlayerController &Player, const TCHAR *Path, int32 Quantity = 1) const {
+        auto *Bag = Player.GetInventoryView()[0];
+        FMythicCreateItemRequest Request;
+        Request.ItemDefinition = LoadItem(Path);
+        Request.OwningActor = Bag->GetOwner();
+        Request.Quantity = Quantity;
+        const auto Created = Game->GetSubsystem<UMythicItemFactorySubsystem>()->CreateItemReady(Request);
+        auto *Item = Created.IsSuccess() ? Created.Item.Get() : nullptr;
+        return Item && Bag->AddToAnySlot(Item) > 0 ? Item : nullptr;
+    }
+
+    const UMythicWorldStorage::FRecord *Record() const { return Living->GetStorage()->FindRecord({Id}); }
 
     static UInventoryProfile *MakeSlots(UObject &Outer, int32 Count) {
         auto *Profile = NewObject<UInventoryProfile>(&Outer);

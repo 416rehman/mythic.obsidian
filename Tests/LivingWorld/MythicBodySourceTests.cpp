@@ -14,7 +14,6 @@
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "Engine/Engine.h"
-#include "EngineUtils.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
@@ -24,7 +23,10 @@
 #include "Itemization/Inventory/Fragments/Passive/PlaceableFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
-#include "Itemization/Conversion/MythicConversionStation.h"
+#include "Itemization/Conversion/ConversionSubsystem.h"
+#include "Itemization/Conversion/MythicCraftingOrder.h"
+#include "Itemization/Conversion/MythicStationComponent.h"
+#include "Itemization/Conversion/MythicStationInventory.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
 #include "Itemization/Vendor/MythicVendorComponent.h"
 #include "Itemization/Vendor/MythicVendorInventory.h"
@@ -108,28 +110,29 @@ protected:
         return false;
     }
 
-    /** The stall in the loaded part of the village, or nothing yet. */
-    static FMythicEntityId FindStall(const UMythicLivingWorldSubsystem& Living, const APawn& Pawn) {
+    /** A place of one kind in the loaded part of the village, or nothing yet. */
+    template <typename SettingsType>
+    static FMythicEntityId FindSite(const UMythicLivingWorldSubsystem& Living, const APawn& Pawn) {
         constexpr double VillageReach = 100000.;
-        FMythicEntityId Stall;
-        Living.GetSites()->VisitNear(Pawn.GetActorLocation(), VillageReach, [&Stall](const auto& Id, const auto& Site) {
-            if (Cast<UMythicVendorComponent>(Site.Settings.Get())) Stall = Id;
-            return !Stall.IsValid();
+        FMythicEntityId Found;
+        Living.GetSites()->VisitNear(Pawn.GetActorLocation(), VillageReach, [&Found](const auto& Id, const auto& Site) {
+            if (Cast<SettingsType>(Site.Settings.Get())) Found = Id;
+            return !Found.IsValid();
         });
-        return Stall;
+        return Found;
     }
 
-    static bool Approach(const FMythicWorldSite& Stall, APawn& Pawn) {
+    static bool Approach(const FMythicWorldSite& Site, APawn& Pawn) {
         constexpr double ArmsLength = 80.;
-        const FVector Anchor = Stall.Anchor;
-        const FVector Counter = Anchor + Stall.Pose.GetRotation().GetForwardVector() * ArmsLength;
-        const FVector Feet(Counter.X, Counter.Y, Stall.Pose.GetLocation().Z);
+        const FVector Anchor = Site.Anchor;
+        const FVector Counter = Anchor + Site.Pose.GetRotation().GetForwardVector() * ArmsLength;
+        const FVector Feet(Counter.X, Counter.Y, Site.Pose.GetLocation().Z);
         return Pawn.TeleportTo(Feet + FVector::UpVector * Pawn.GetSimpleCollisionHalfHeight(), (Anchor - Counter).Rotation(), false, true);
     }
 
-    /** Uses the stall's prompt, as a player beside it does. */
-    static bool Trade(const UMythicLivingWorldSubsystem& Living, AMythicPlayerController& Visitor, const FMythicEntityId& Stall) {
-        const auto* View = Living.GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>()->Find(Living.GetSites()->FindView(Stall));
+    /** Uses a place's prompt, as a player beside it does. */
+    static bool Use(const UMythicLivingWorldSubsystem& Living, AMythicPlayerController& Visitor, const FMythicEntityId& Site) {
+        const auto* View = Living.GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>()->Find(Living.GetSites()->FindView(Site));
         if (!View) return false;
         auto* Storage = Living.GetStorage();
         TArray<FMythicContextActionOffer> Offers;
@@ -219,7 +222,7 @@ private:
         }
         if (!bBought) {
             Waiting = TEXT("village trade goods");
-            const auto Stall = FindStall(Living, Pawn);
+            const auto Stall = FindSite<UMythicVendorComponent>(Living, Pawn);
             if (!Living.GetVendors()->FindDuty(Stall)) return false;
             for (const auto& Entry : UMythicLootSettings::Get().StartingLoadout) {
                 if (!Test.TestTrue(TEXT("A new player receives each configured supply once"), Entry.Definition.IsValid() &&
@@ -235,7 +238,7 @@ private:
             if (!Test.TestTrue(TEXT("A merchant and a stall have distinct identities"),
                 Relations && Trader.IsValid() && Trader != Stall)) return true;
             const float Warmth = Relations->GetCurrentWarmth(Trader);
-            if (!Trade(Living, Keeper, Stall)) return false;
+            if (!Use(Living, Keeper, Stall)) return false;
             auto* Stock = GetOpenStall(Keeper);
             if (!Test.TestNotNull(TEXT("The keeper opens the stall"), Stock)) return true;
             const int32 Listing = Stock->GetAllSlots().IndexOfByPredicate([&Writ](const auto& Slot) {
@@ -282,34 +285,25 @@ private:
             auto* Panel = ActiveTradeMenu(Keeper);
             if (!Panel) return false;
             const auto* Stock = GetOpenStall(Keeper);
-            Test.TestTrue(TEXT("Repeated input keeps the same visit"), Trade(Living, Keeper, OpenStall)
+            Test.TestTrue(TEXT("Repeated input keeps the same visit"), Use(Living, Keeper, OpenStall)
                 && ActiveTradeMenu(Keeper) == Panel && Stock && GetOpenStall(Keeper) == Stock);
             Panel->DeactivateWidget();
             Test.TestNull(TEXT("Closing removes stock access"), GetOpenStall(Keeper));
             OpenStall = {};
         }
         Waiting = TEXT("the village workbench");
-        for (TActorIterator<AMythicConversionStation> It(&World); It; ++It) {
-            auto* Menu = NewObject<UConversionStationVM>(&Keeper);
-            Menu->InitializeForStation(It->GetConversionComponent(), &Keeper);
-            const auto Recipe = FGameplayTag::RequestGameplayTag(TEXT("Itemization.Recipe.Sheepfold"));
-            const auto* Match = Menu->GetRecipes().FindByPredicate([Recipe](const auto& Row) {
-                return Row->GetRecipeId() == Recipe;
-            });
-            if (!Match) {
-                Menu->Close();
-                continue;
-            }
-            if (!Test.TestTrue(TEXT("A new keeper can craft the kit without an unlock"), (*Match)->GetCanCraft())) return true;
-            const FVector Bench = It->GetActorLocation() + FVector(-15., 148., 90.);
-            if (!Pawn.TeleportTo(Bench, (It->GetActorLocation() - Bench).Rotation(), false, true)) return false;
-            Keeper.ServerOpenConversionStation(*It);
-            Menu->SelectRecipe(Recipe);
-            Menu->RequestStartSelected();
-            Menu->Close();
-            bQueued = true;
-            return false;
-        }
+        const auto Bench = FindSite<UMythicStationComponent>(Living, Pawn);
+        if (!Bench.IsValid() || !Approach(*Living.GetSites()->Find(Bench), Pawn) || !Use(Living, Keeper, Bench)) return false;
+        const auto* Station = Cast<UMythicStationInventory>(Keeper.GetOpenContainer());
+        const auto* Recipe = World.GetGameInstance()->GetSubsystem<UConversionSubsystem>()->GetRecipeById(
+            FGameplayTag::RequestGameplayTag(TEXT("Itemization.Recipe.Sheepfold")));
+        FText Why;
+        if (!Test.TestTrue(TEXT("A new keeper can craft the kit without an unlock"), Station && Recipe
+            && Recipe->IsAvailableTo(Keeper, Station->GetStationTags(), Why)
+            && FMythicCraftingOrder::CountAffordable(*Recipe, FMythicCraftingOrder::FindStacks(Keeper)) == 1)) return true;
+        Keeper.ServerStartCrafting(Recipe->RecipeId, 1);
+        if (!Test.TestEqual(TEXT("The bench takes the order"), Station->GetJobs().Num(), 1)) return true;
+        bQueued = true;
         return false;
     }
 
@@ -433,9 +427,9 @@ private:
         const bool bOpen = Stall.IsValid() && Vendors.FindDuty(Stall).IsSet();
         if (Stage == EStage::Opening) {
             Waiting = TEXT("an open stall");
-            Stall = FindStall(Living, Pawn);
+            Stall = FindSite<UMythicVendorComponent>(Living, Pawn);
             const auto Duty = Vendors.FindDuty(Stall);
-            if (!Duty || !Approach(*Living.GetSites()->Find(Stall), Pawn) || !Trade(Living, Visitor, Stall)) return false;
+            if (!Duty || !Approach(*Living.GetSites()->Find(Stall), Pawn) || !Use(Living, Visitor, Stall)) return false;
             const auto& Manager = World.GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
             Merchant = Vendors.GetKeeper(Stall);
             const auto Entity = Registry->FindEntity(Merchant);
@@ -462,7 +456,7 @@ private:
                 && Offers[0].Definition->bExplainWhenUnavailable && !Offers[0].Definition->UnavailableReasonFallback.IsEmpty());
             Test.TestNull(TEXT("The night shift closes the menu"), ActiveTradeMenu(Visitor));
             Test.TestTrue(TEXT("Nobody trades after hours"), !Visitor.GetOpenContainer() && Storage.CountOpen() == 0
-                && !Trade(Living, Visitor, Stall) && !Living.GetStorage()->Open(Stall));
+                && !Use(Living, Visitor, Stall) && !Living.GetStorage()->Open(Stall));
             Stage = EStage::Morning;
             Waiting = TEXT("the next shift");
             Clock->SetTimespan(FTimespan::FromDays(Clock->GetTimespan().GetDays()) + FTimespan::FromHours(9));
@@ -475,7 +469,7 @@ private:
             const auto Keeper = Registry->FindEntity(Merchant);
             if (!Living.MassCombat().CanReceive(World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager(),
                 {Keeper, Merchant})) return false;
-            Test.TestTrue(TEXT("A fresh visit opens the stall"), Trade(Living, Visitor, Stall));
+            Test.TestTrue(TEXT("A fresh visit opens the stall"), Use(Living, Visitor, Stall));
             const auto* Stock = GetOpenStall(Visitor);
             Test.TestTrue(TEXT("Same resident and goods after reopening"), Vendors.GetKeeper(Stall) == Merchant && Stock
                 && Stock->GetAllSlots()[Slot].SlottedItemInstance && Stock->GetAllSlots()[Slot].SlottedItemInstance->GetItemInstanceGuid() == Item);
@@ -491,7 +485,7 @@ private:
         if (Registry->Owns(Merchant) || !Living.GetPersistentNPCRegistry()->IsPermaDead(Merchant)) return false;
         Test.TestNull(TEXT("Death dismisses the menu"), ActiveTradeMenu(Visitor));
         Test.TestTrue(TEXT("Death closes the stall and ends the visit"),
-            !bOpen && !Visitor.GetOpenContainer() && Storage.CountOpen() == 0 && !Trade(Living, Visitor, Stall));
+            !bOpen && !Visitor.GetOpenContainer() && Storage.CountOpen() == 0 && !Use(Living, Visitor, Stall));
         return true;
     }
 };

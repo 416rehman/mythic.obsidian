@@ -39,10 +39,8 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
 
-#include "EngineUtils.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
-#include "Itemization/Conversion/MythicConversionStation.h"
-#include "Itemization/Conversion/ConversionStationComponent.h"
+#include "Itemization/Conversion/MythicStationInventory.h"
 #include "Itemization/MythicTags_Conversion.h"
 #include "Itemization/Storage/MythicStorageContainer.h"
 #include "World/Death/MythicCorpse.h"
@@ -245,7 +243,7 @@ bool MythicValidateContextActionSpatialRules(AMythicPlayerController *Controller
         const FVector TraceStart =
             Definition.LineOfSightPolicy
                     == EMythicContextActionLineOfSightPolicy::ViewerPawnToSubject
-                ? ViewerPawn->GetActorLocation()
+                ? ViewerPawn->GetPawnViewLocation()
                 : ViewLocation;
         if (World->LineTraceTestByChannel(
                 TraceStart, SubjectLocation,
@@ -1284,54 +1282,27 @@ TArray<FProficiencySummary> AMythicPlayerController::GetProficiencySummaries() c
     return Summaries;
 }
 
-bool AMythicPlayerController::ServerOpenConversionStation_Validate(AMythicConversionStation *Station) { return Station != nullptr; }
-
-void AMythicPlayerController::ServerOpenConversionStation_Implementation(AMythicConversionStation *Station) {
-    if (!HasAuthority() || !Station) {
-        return;
-    }
-    if (UConversionStationComponent *Comp = Station->GetConversionComponent()) {
-        Comp->Server_RegisterInstigator(this, GetPawn());
-    }
+bool AMythicPlayerController::ServerStartCrafting_Validate(FGameplayTag RecipeId, int32 Pieces) {
+    return RecipeId.IsValid() && Pieces > 0;
 }
 
-bool AMythicPlayerController::ServerConversionRequestStart_Validate(AMythicConversionStation *Station, FGameplayTag RecipeId, int32 Quantity) {
-    return Station != nullptr && RecipeId.IsValid() && Quantity >= 1 && Quantity <= 999;
+void AMythicPlayerController::ServerStartCrafting_Implementation(FGameplayTag RecipeId, int32 Pieces) {
+    auto *Station = Cast<UMythicStationInventory>(GetOpenContainer());
+    if (!CanUseOpenContainer(Station) || Station->Start(*this, RecipeId, Pieces)) return;
+    FMythicHudNotice Notice;
+    Notice.Kind = EMythicNoticeKind::Warning;
+    Notice.Text = NSLOCTEXT("MythicStation", "Refused", "That cannot be made right now");
+    ClientRaiseHudNotice(Notice);
 }
 
-void AMythicPlayerController::ServerConversionRequestStart_Implementation(AMythicConversionStation *Station, FGameplayTag RecipeId, int32 Quantity) {
-    if (!HasAuthority() || !Station) {
-        return;
-    }
-    if (UConversionStationComponent *Comp = Station->GetConversionComponent()) {
-        Comp->Server_RequestStart(this, RecipeId, Quantity);
-    }
+bool AMythicPlayerController::ServerCancelCrafting_Validate(int32 OrderNumber) {
+    return OrderNumber > 0;
 }
 
-bool AMythicPlayerController::ServerConversionCancelJob_Validate(AMythicConversionStation *Station, int32 JobId) {
-    return Station != nullptr && JobId > 0;
+void AMythicPlayerController::ServerCancelCrafting_Implementation(int32 OrderNumber) {
+    auto *Station = Cast<UMythicStationInventory>(GetOpenContainer());
+    if (CanUseOpenContainer(Station)) Station->Cancel(OrderNumber);
 }
-
-void AMythicPlayerController::ServerConversionCancelJob_Implementation(AMythicConversionStation *Station, int32 JobId) {
-    if (!HasAuthority() || !Station) {
-        return;
-    }
-    if (UConversionStationComponent *Comp = Station->GetConversionComponent()) {
-        Comp->Server_CancelJob(this, JobId);
-    }
-}
-
-bool AMythicPlayerController::ServerConversionSetAutoRepeat_Validate(AMythicConversionStation *Station, bool bRepeat) { return Station != nullptr; }
-
-void AMythicPlayerController::ServerConversionSetAutoRepeat_Implementation(AMythicConversionStation *Station, bool bRepeat) {
-    if (!HasAuthority() || !Station) {
-        return;
-    }
-    if (UConversionStationComponent *Comp = Station->GetConversionComponent()) {
-        Comp->Server_SetAutoRepeat(this, bRepeat);
-    }
-}
-
 
 void AMythicPlayerController::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
@@ -3640,28 +3611,10 @@ void AMythicPlayerController::ServerRerollItemAffixes_Implementation(UMythicItem
         return;
     }
 
-    {
-        bool bNearForge = false;
-        const APawn *MyPawn = GetPawn();
-        UWorld *World = GetWorld();
-        if (MyPawn && World) {
-            const FVector MyLoc = MyPawn->GetActorLocation();
-            for (TActorIterator<AMythicConversionStation> It(World); It && !bNearForge; ++It) {
-                AMythicConversionStation *Station = *It;
-                const UConversionStationComponent *Conv = Station ? Station->GetConversionComponent() : nullptr;
-                if (!Conv || !Conv->GetStationTags().HasTag(ITEMIZATION_STATION_FORGE)) {
-                    continue;
-                }
-                const float DistSq = FVector::DistSquared(MyLoc, Station->GetActorLocation());
-                if (IsWithinStationRange(DistSq, Conv->GetServerUseRangeSq())) {
-                    bNearForge = true;
-                }
-            }
-        }
-        if (!bNearForge) {
-            ClientNotifyTradeResult(EMythicTradeResult::RequiresStation);
-            return;
-        }
+    const auto *Station = Cast<UMythicStationInventory>(GetOpenContainer());
+    if (!CanUseOpenContainer(Station) || !Station->GetStationTags().HasTag(ITEMIZATION_STATION_FORGE)) {
+        ClientNotifyTradeResult(EMythicTradeResult::RequiresStation);
+        return;
     }
 
     int32 RerollCost = 0;
@@ -3684,10 +3637,6 @@ void AMythicPlayerController::ServerRerollItemAffixes_Implementation(UMythicItem
 
     const bool bCharged = TryChargeCurrency(RerollCost);
     ensureAlwaysMsgf(bCharged, TEXT("Reroll committed but the prevalidated currency debit of %d failed."), RerollCost);
-}
-
-bool AMythicPlayerController::IsWithinStationRange(float DistSq, float RangeSq) {
-    return RangeSq > 0.0f && DistSq <= RangeSq;
 }
 
 bool AMythicPlayerController::ServerSetItemAffixLocked_Validate(UMythicItemInstance *Item, int32 AffixIndex, bool bLocked) {

@@ -2,6 +2,7 @@
 
 #include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
+#include "PhysicsEngine/BodySetup.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Sites/MythicWorldSites.h"
@@ -29,11 +30,14 @@ FMythicSiteSpot UMythicSiteComponent::MakeSpot(const AActor& Prop) const {
     Spot.Anchor = Spot.Pose.TransformPosition(AimPoint);
     if (!AimPoint.IsZero()) return Spot;
     FBox Body(ForceInit);
-    Prop.ForEachComponent<UStaticMeshComponent>(false, [&Body](const UStaticMeshComponent* Mesh) {
-        if (!Mesh->IsEditorOnly()) Body += Mesh->CalcBounds(Mesh->GetComponentTransform()).GetBox();
+    Prop.ForEachComponent<UStaticMeshComponent>(false, [&Body](UStaticMeshComponent* Mesh) {
+        if (Mesh->IsEditorOnly()) return;
+        const auto& Pose = Mesh->GetComponentTransform();
+        Body += Mesh->CalcBounds(Pose).GetBox();
+        if (const auto* Collision = Mesh->GetBodySetup()) Body += Collision->AggGeom.CalcAABB(Pose);
     });
-    // One step above the top, so the line of sight to it never ends inside the mesh.
-    if (Body.IsValid) Spot.Anchor.Z += FMath::FloorToDouble(Body.Max.Z - Spot.Anchor.Z) + 1.;
+    // At least a centimeter above the top. Clients round the point, and a line of sight that grazes the prop is blocked.
+    if (Body.IsValid) Spot.Anchor.Z += FMath::CeilToDouble(Body.Max.Z - Spot.Anchor.Z) + 1.;
     return Spot;
 }
 

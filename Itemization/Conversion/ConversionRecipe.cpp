@@ -1,5 +1,8 @@
 #include "ConversionRecipe.h"
 
+#include "GAS/MythicTagComponent.h"
+#include "GameFramework/Controller.h"
+#include "Itemization/InventoryProviderInterface.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/Fragments/ItemFragment.h"
@@ -39,6 +42,10 @@ bool FConversionIngredient::MatchesInstance(const UMythicItemInstance *Inst) con
     return true;
 }
 
+const UItemDefinition *FConversionProduct::GetDefinition() const {
+    return Mode == EConversionProductMode::Create ? ItemDefinition.Get() : TransformToDefinition.Get();
+}
+
 bool UConversionRecipe::MatchesStation(const FGameplayTagContainer &StationOwnedTags) const {
     return Requirements.StationTagQuery.IsEmpty() || Requirements.StationTagQuery.Matches(StationOwnedTags);
 }
@@ -59,6 +66,63 @@ bool UConversionRecipe::MatchesInputs(const TArray<UMythicItemInstance *> &InInp
         }
     }
     return true;
+}
+
+bool UConversionRecipe::IsAvailableTo(AController &Crafter, const FGameplayTagContainer &StationTags, FText &Why) const {
+    if (!MatchesStation(StationTags)) {
+        Why = NSLOCTEXT("Conversion", "WrongStation", "Not available at this station");
+        return false;
+    }
+    const auto *Provider = Cast<IInventoryProviderInterface>(&Crafter);
+    if (!Requirements.InstigatorTagQuery.IsEmpty()
+        && (!Provider || !Requirements.InstigatorTagQuery.Matches(UMythicTagComponent::Read(Provider->GetSchematicsASC())))) {
+        Why = NSLOCTEXT("Conversion", "RecipeLocked", "Requires a schematic you have not learned");
+        return false;
+    }
+    return PassesDynamicGates(&Crafter, Why);
+}
+
+TArray<int32, TInlineAllocator<4>> UConversionRecipe::FindTransformedInputs() const {
+    TArray<int32, TInlineAllocator<4>> Transformed;
+    for (const FConversionProduct &Product : Products) {
+        int32 Chosen = INDEX_NONE;
+        for (int32 Index = 0; Product.Mode == EConversionProductMode::Transform && Chosen == INDEX_NONE && Index < Inputs.Num(); ++Index) {
+            const FConversionIngredient &Input = Inputs[Index];
+            const bool bMendable = Input.MatchMode == EConversionMatchMode::TypeQuery
+                || (Input.ExactItem.Get() && UItemDefinition::GetFragment<UDurabilityFragment>(Input.ExactItem.Get()));
+            if (Input.bConsumed && !Transformed.Contains(Index) && (!Product.bRepairToFull || bMendable)) Chosen = Index;
+        }
+        Transformed.Add(Chosen);
+    }
+    return Transformed;
+}
+
+int32 UConversionRecipe::ResolveProductLevel(EProductLevelMode LevelMode, int32 InputLevel, int32 StationLevel, int32 FixedLevel) {
+    switch (LevelMode) {
+    case EProductLevelMode::InheritInputLevel:
+        return InputLevel;
+    case EProductLevelMode::InheritStationLevel:
+        return StationLevel;
+    case EProductLevelMode::FixedLevel:
+    default:
+        return FixedLevel;
+    }
+}
+
+int32 UConversionRecipe::ComputeProficiencyScaledLevel(int32 CrafterLevel, int32 BaseLevel, int32 PerLevelBonus, int32 MaxLevel) {
+    const int64 Scaled = (int64)BaseLevel + (int64)FMath::Max(0, CrafterLevel) * (int64)FMath::Max(0, PerLevelBonus);
+    const int32 Level = (int32)FMath::Clamp<int64>(Scaled, 0, (int64)MAX_int32);
+    return MaxLevel > 0 ? FMath::Min(Level, MaxLevel) : Level;
+}
+
+float UConversionRecipe::ComputeCraftingXpReward(float BaseXpPerCraft, int32 Pieces, int32 CrafterLevel, int32 NoGainAtOrAboveLevel) {
+    if (BaseXpPerCraft <= 0.0f || Pieces <= 0) {
+        return 0.0f;
+    }
+    if (NoGainAtOrAboveLevel > 0 && CrafterLevel >= NoGainAtOrAboveLevel) {
+        return 0.0f;
+    }
+    return BaseXpPerCraft * (float)Pieces;
 }
 
 #if WITH_EDITOR
@@ -134,18 +198,29 @@ EDataValidationResult UConversionRecipe::IsDataValid(FDataValidationContext &Con
         Fail(TEXT("Recipe has no RecipeId (stable identity is required)."));
     }
 
-    if (Process.Timing == EConversionTiming::Timed && Process.Duration <= UE_KINDA_SMALL_NUMBER) {
-        Fail(TEXT("Timed recipe must have Duration > 0 (avoids divide-by-zero in progress)."));
+    if (Process.bRequiresFuel) {
+        if (Process.AcceptedFuels.IsEmpty()) {
+            Fail(TEXT("Recipe requires fuel but lists no AcceptedFuels."));
+        }
+        if (Process.Duration <= 0.f) {
+            Fail(TEXT("A recipe that requires fuel needs a Duration above 0, because the fuel it takes comes from the time."));
+        }
+        for (int32 i = 0; i < Process.AcceptedFuels.Num(); i++) {
+            if (Process.AcceptedFuels[i].BurnSecondsPerUnit <= 0.f) {
+                Fail(FString::Printf(TEXT("AcceptedFuels %d: BurnSecondsPerUnit must be above 0."), i));
+            }
+        }
     }
-    if (Process.Timing == EConversionTiming::Continuous && Process.Duration < 0.5f) {
-        Fail(TEXT("Continuous recipe must have Duration >= 0.5 (replication-rate floor)."));
+
+    for (int32 i = 0; i < Inputs.Num(); i++) {
+        if (Inputs[i].MatchMode == EConversionMatchMode::ExactItem) {
+            Inputs[i].ExactItem.LoadSynchronous();
+        }
+        else if (Inputs[i].Name.IsEmpty()) {
+            Fail(FString::Printf(TEXT("Input %d takes any fitting item, so it needs a Name that players can read."), i));
+        }
     }
-    if (Process.bRequiresFuel && Process.AcceptedFuels.Num() == 0) {
-        Fail(TEXT("Recipe requires fuel but lists no AcceptedFuels."));
-    }
-    if (Process.bRequiresFuel && Process.Timing == EConversionTiming::Instant) {
-        Fail(TEXT("Instant recipes cannot require fuel (a 0-duration cycle burns no fuel). Use Timed."));
-    }
+    const auto Transformed = FindTransformedInputs();
 
     for (int32 i = 0; i < Products.Num(); i++) {
         const FConversionProduct &P = Products[i];
@@ -168,8 +243,9 @@ EDataValidationResult UConversionRecipe::IsDataValid(FDataValidationContext &Con
             }
         }
         else {
-            if (ConsumedInputs == 0) {
-                Fail(FString::Printf(TEXT("Product %d (Transform): recipe has no consumed input to transform."), i));
+            if (Transformed[i] == INDEX_NONE) {
+                Fail(FString::Printf(TEXT("Product %d (Transform): no consumed input is left for it to change%s. Add one."), i,
+                                     P.bRepairToFull ? TEXT(" that has durability") : TEXT("")));
             }
             if (P.Probability < 1.f) {
                 Fail(FString::Printf(TEXT("Product %d (Transform): Probability must be 1.0 (transforms cannot be chance-based)."), i));
@@ -181,14 +257,9 @@ EDataValidationResult UConversionRecipe::IsDataValid(FDataValidationContext &Con
             }
 
             if (P.bRepairToFull) {
-                bool bAnyTypeQueryConsumed = false;
                 int32 DurableExactCount = 0;
                 for (const FConversionIngredient &In : Inputs) {
-                    if (!In.bConsumed) {
-                        continue;
-                    }
-                    if (In.MatchMode != EConversionMatchMode::ExactItem) {
-                        bAnyTypeQueryConsumed = true;
+                    if (!In.bConsumed || In.MatchMode != EConversionMatchMode::ExactItem) {
                         continue;
                     }
                     if (UItemDefinition *D = In.ExactItem.LoadSynchronous()) {
@@ -196,11 +267,6 @@ EDataValidationResult UConversionRecipe::IsDataValid(FDataValidationContext &Con
                             DurableExactCount++;
                         }
                     }
-                }
-                if (DurableExactCount == 0 && !bAnyTypeQueryConsumed) {
-                    Fail(FString::Printf(TEXT("Product %d (Transform): bRepairToFull is set but no consumed input can "
-                        "supply a durable item (no consumed ExactItem carries a UDurabilityFragment, "
-                        "and no TypeQuery consumed input) — the repair has nothing to repair."), i));
                 }
                 if (DurableExactCount > 1) {
                     Fail(FString::Printf(TEXT("Product %d (Transform): bRepairToFull is ambiguous — %d consumed ExactItem "

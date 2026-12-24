@@ -9,10 +9,12 @@
 #include "Itemization/Storage/MythicContainerInventory.h"
 #include "Mythic.h"
 #include "Player/MythicPlayerController.h"
+#include "Player/MythicPlayerState.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
+#include "Utility/MythicArchive.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
@@ -32,68 +34,75 @@ const UMythicContainerComponent *UMythicWorldStorage::FindSettings(const FMythic
     return Site ? Cast<UMythicContainerComponent>(Site->Settings.Get()) : nullptr;
 }
 
-UMythicContainerInventory *UMythicWorldStorage::Open(const FMythicEntityId &Id) {
-    const auto *Settings = FindSettings(Id);
+UMythicContainerInventory *UMythicWorldStorage::Open(const FMythicEntityId &Site, const FMythicEntityId &Visitor) {
+    const auto *Settings = FindSettings(Site);
     const auto *Items = GetWorld()->GetGameInstance()->GetSubsystem<UItemizationSubsystem>();
-    if (!Settings || !Settings->IsOpen(*Living, Id) || !Items || !Items->AreItemCreationClosuresPrewarmed()) return nullptr;
-    auto *Container = Opened.FindRef(Id).Get();
-    if (!Container) Container = Unpack(Id, *Settings);
-    if (Container) Restock(Id, *Settings, *Container);
+    if (!Settings || !Settings->IsOpen(*Living, Site) || !Items || !Items->AreItemCreationClosuresPrewarmed()) return nullptr;
+    const bool bPrivate = Settings->IsPrivate();
+    if (bPrivate && !Visitor.IsValid()) return nullptr;
+    const FKey Key{Site, bPrivate ? Visitor : FMythicEntityId()};
+    auto *Container = Opened.FindRef(Key).Get();
+    if (!Container) Container = Unpack(Key, *Settings);
+    if (!Container) return nullptr;
+    if (!bPrivate) Restock(Key, *Settings, *Container);
+    Container->CatchUp();
     return Container;
 }
 
-UMythicContainerInventory *UMythicWorldStorage::Unpack(const FMythicEntityId &Id, const UMythicContainerComponent &Settings) {
+UMythicContainerInventory *UMythicWorldStorage::Unpack(const FKey &Key, const UMythicContainerComponent &Settings) {
     auto *Host = AMythicLivingWorldReplicator::ForWorld(GetWorld());
     if (!Host) return nullptr;
     // The record keeps the goods it was opened with until the container closes.
-    const auto *Record = Records.Find(Id);
+    const auto *Record = Records.Find(Key);
     const bool bHasGoods = Record && !Record->Contents.IsEmpty();
     FSerializedInventoryData Saved;
-    if (bHasGoods && !Saved.ReadResident(Record->Contents, Id)) {
-        UE_LOG(MythSaveLoad, Error, TEXT("The saved goods of container %s cannot be read"), *Id.ToDebugString());
+    if (bHasGoods && !Saved.ReadResident(Record->Contents, Key.Site)) {
+        UE_LOG(MythSaveLoad, Error, TEXT("The saved goods of container %s cannot be read"), *Key.Site.ToDebugString());
         return nullptr;
     }
 
-    auto *Container = Settings.MakeGoods(*Host, *Living, Id);
+    auto *Container = Settings.MakeGoods(*Host, *Living, Key.Site);
     Container->InventoryProfile = Settings.Slots;
-    Container->Subject = Id;
+    Container->Subject = Key.Site;
+    Container->Holder = Key.Holder;
     UMythicContainerInventory::FPlace Place;
     if (const auto *Cover = Settings.Identity.LoadSynchronous()) Place.Name = Cover->PublicDisplayName;
     Place.Ownership = Settings.GetOwnership();
-    Place.Location = Living->GetSites()->Find(Id)->Anchor;
+    Place.Location = Living->GetSites()->Find(Key.Site)->Anchor;
     Place.Reach = Settings.Reach;
     Container->Describe(Place);
     if (Record && !Record->Memory.IsEmpty()) {
         FMemoryReader Reader(Record->Memory);
         Container->SerializeMemory(Reader);
-        if (Reader.IsError()) UE_LOG(MythSaveLoad, Error, TEXT("Container %s forgot everything but its goods"), *Id.ToDebugString());
+        if (Reader.IsError()) UE_LOG(MythSaveLoad, Error, TEXT("Container %s forgot everything but its goods"), *Key.Site.ToDebugString());
     }
     Container->SendToVisitorsOnly(NextGroup++);
     Container->SetIsReplicated(true);
     Container->RegisterComponent();
-    if (bHasGoods && !FSerializedInventoryData::Deserialize(Container, Saved, FMythicInventoryRestoreContext::Resident(Id))) {
+    if (bHasGoods && !FSerializedInventoryData::Deserialize(Container, Saved, FMythicInventoryRestoreContext::Resident(Key.Site))) {
         Container->DestroyComponent();
         return nullptr;
     }
-    Container->OnUnused.BindUObject(this, &ThisClass::PutAway, Id);
-    Opened.Add(Id, Container);
+    Container->OnUnused.BindUObject(this, &ThisClass::PutAway, Key);
+    Opened.Add(Key, Container);
     return Container;
 }
 
-void UMythicWorldStorage::Restock(const FMythicEntityId &Id, const UMythicContainerComponent &Settings, UMythicContainerInventory &Container) {
+void UMythicWorldStorage::Restock(const FKey &Key, const UMythicContainerComponent &Settings, UMythicContainerInventory &Container) {
     const double Now = UMythicClockSubsystem::Now(*GetWorld());
-    const auto Stock = Settings.GetStock(*Living, Id);
-    if (const auto *Record = Records.Find(Id)) {
+    const auto Stock = Settings.GetStock(*Living, Key.Site);
+    if (const auto *Record = Records.Find(Key)) {
         const bool bDue = Record->RestockTime > 0. && Record->RestockTime <= Now;
         if (!bDue || (Stock.bOnlyWhenEmpty && !Container.IsEmpty())) return;
     }
-    MythicContainerStock::Fill(Container, Stock, GetTypeHash(Id), Now);
-    Records.FindOrAdd(Id).RestockTime = Stock.GetNextDelivery(Now, 0., Container.IsEmpty());
+    MythicContainerStock::Fill(Container, Stock, GetTypeHash(Key.Site), Now);
+    Records.FindOrAdd(Key).RestockTime = Stock.GetNextDelivery(Now, 0., Container.IsEmpty());
 }
 
 bool UMythicWorldStorage::Write(UMythicContainerInventory &Container, FRecord &Record) const {
     const bool bEmpty = Container.IsEmpty();
-    if (const auto *Settings = FindSettings(Container.Subject)) {
+    const auto *Settings = FindSettings(Container.Subject);
+    if (Settings && !Settings->IsPrivate()) {
         Record.RestockTime = Settings->GetStock(*Living, Container.Subject)
             .GetNextDelivery(UMythicClockSubsystem::Now(*GetWorld()), Record.RestockTime, bEmpty);
     }
@@ -104,24 +113,33 @@ bool UMythicWorldStorage::Write(UMythicContainerInventory &Container, FRecord &R
     return bEmpty || FSerializedInventoryData().WriteResident(Container.GetAllSlots(), Container.Subject, Record.Contents);
 }
 
-void UMythicWorldStorage::PutAway(FMythicEntityId Id) {
-    auto *Container = Opened.FindRef(Id).Get();
+void UMythicWorldStorage::PutAway(FKey Key) {
+    auto *Container = Opened.FindRef(Key).Get();
     if (!Container) return;
-    auto &Kept = Records.FindOrAdd(Id);
     FRecord Record;
-    Record.RestockTime = Kept.RestockTime;
+    if (const auto *Kept = Records.Find(Key)) Record.RestockTime = Kept->RestockTime;
     if (!Write(*Container, Record)) {
-        UE_LOG(MythSaveLoad, Error, TEXT("The goods of container %s cannot be written, so it stays open"), *Id.ToDebugString());
+        UE_LOG(MythSaveLoad, Error, TEXT("The goods of container %s cannot be written, so it stays open"), *Key.Site.ToDebugString());
         return;
     }
-    Kept = MoveTemp(Record);
-    Opened.Remove(Id);
+    if (Key.Holder.IsValid() && Record.Contents.IsEmpty() && Record.Memory.IsEmpty()) {
+        // A shared container keeps an empty record, or its first goods would come again.
+        Records.Remove(Key);
+    } else {
+        Records.Add(Key, MoveTemp(Record));
+    }
+    Opened.Remove(Key);
     Container->TryResetSlots();
     Container->DestroyComponent();
 }
 
-void UMythicWorldStorage::Close(const FMythicEntityId &Id) {
-    if (auto *Container = Opened.FindRef(Id).Get()) Container->CloseForAll();
+void UMythicWorldStorage::Close(const FMythicEntityId &Site) {
+    TArray<UMythicContainerInventory *, TInlineAllocator<4>> Closing;
+    for (const auto &[Key, Weak] : Opened) {
+        auto *Container = Key.Site == Site ? Weak.Get() : nullptr;
+        if (Container) Closing.Add(Container);
+    }
+    for (auto *Container : Closing) Container->CloseForAll();
 }
 
 const UMythicContainerComponent *UMythicWorldStorage::ResolveSubject(FMythicEntityPresentationInstance Subject, FMythicEntityId &Id) const {
@@ -166,18 +184,20 @@ bool UMythicWorldStorage::ExecuteContextAction_Implementation(AController *Viewe
     if (!CanExecuteContextAction_Implementation(Viewer, Subject, Action, Revision, Failure)) return false;
     FMythicEntityId Id;
     ResolveSubject(Subject, Id);
-    auto *Container = Open(Id);
-    if (Container && CastChecked<AMythicPlayerController>(Viewer)->OpenContainer(*Container)) return true;
-    if (Container && !Container->IsOpen()) PutAway(Id);
+    auto *Player = CastChecked<AMythicPlayerController>(Viewer);
+    const auto *State = Player->GetPlayerState<AMythicPlayerState>();
+    auto *Container = Open(Id, State ? State->GetPersistentEntityId() : FMythicEntityId());
+    if (Container && Player->OpenContainer(*Container)) return true;
+    if (Container) Container->PutAwayIfUnused();
     Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
     return false;
 }
 
 bool UMythicWorldStorage::CaptureCheckpoint(FCheckpoint &Pending) const {
     Pending.Records = Records;
-    for (const auto &[Id, Weak] : Opened) {
+    for (const auto &[Key, Weak] : Opened) {
         auto *Container = Weak.Get();
-        if (Container && !Write(*Container, Pending.Records.FindOrAdd(Id))) return false;
+        if (Container && !Write(*Container, Pending.Records.FindOrAdd(Key))) return false;
     }
     return true;
 }
@@ -186,41 +206,32 @@ void UMythicWorldStorage::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending
     int32 Version = SaveVersion;
     int32 Count = Pending.Records.Num();
     Ar << Version << Count;
-    // An identity, a time and two empty rows of bytes.
-    constexpr int64 MinimumBytes = sizeof(uint8) + sizeof(FGuid) + sizeof(double) + 2 * sizeof(int32);
+    // Two identities, a time and two empty rows of bytes.
+    constexpr int64 MinimumBytes = 2 * (sizeof(uint8) + sizeof(FGuid)) + sizeof(double) + 2 * sizeof(int32);
     if (Version != SaveVersion || Count < 0 || (Ar.IsLoading() && Count > (Ar.TotalSize() - Ar.Tell()) / MinimumBytes)) {
         Ar.SetError();
         return;
     }
-    const auto VisitBytes = [&Ar](TArray<uint8> &Bytes) {
-        int32 Size = Bytes.Num();
-        Ar << Size;
-        if (Ar.IsError() || Size < 0 || (Ar.IsLoading() && Size > Ar.TotalSize() - Ar.Tell())) {
-            Ar.SetError();
-            return;
-        }
-        if (Ar.IsLoading()) Bytes.SetNumUninitialized(Size);
-        Ar.Serialize(Bytes.GetData(), Size);
-    };
-    const auto Visit = [&](FMythicEntityId &Id, FRecord &Record) {
-        Id.SerializeAuthority(Ar);
+    const auto Visit = [&Ar](FKey &Key, FRecord &Record) {
+        Key.Site.SerializeAuthority(Ar);
+        Key.Holder.SerializeAuthority(Ar);
         Ar << Record.RestockTime;
-        if (!Id.IsValid() || !FMath::IsFinite(Record.RestockTime) || Record.RestockTime < 0.) Ar.SetError();
-        if (!Ar.IsError()) VisitBytes(Record.Contents);
-        if (!Ar.IsError()) VisitBytes(Record.Memory);
+        if (!Key.Site.IsValid() || !FMath::IsFinite(Record.RestockTime) || Record.RestockTime < 0.) Ar.SetError();
+        if (!Ar.IsError()) MythicArchive::VisitBytes(Ar, Record.Contents);
+        if (!Ar.IsError()) MythicArchive::VisitBytes(Ar, Record.Memory);
         return !Ar.IsError();
     };
     if (Ar.IsLoading()) {
         Pending.Records.Reserve(Count);
         for (int32 Index = 0; Index < Count; ++Index) {
-            FMythicEntityId Id;
+            FKey Key;
             FRecord Record;
-            if (!Visit(Id, Record)) return;
-            Pending.Records.Add(Id, MoveTemp(Record));
+            if (!Visit(Key, Record)) return;
+            Pending.Records.Add(Key, MoveTemp(Record));
         }
     } else {
-        for (auto &[Id, Record] : Pending.Records) {
-            if (!Visit(Id, Record)) return;
+        for (const auto &[Key, Record] : Pending.Records) {
+            if (!Visit(const_cast<FKey &>(Key), const_cast<FRecord &>(Record))) return;
         }
     }
 }
@@ -228,7 +239,7 @@ void UMythicWorldStorage::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending
 void UMythicWorldStorage::InstallCheckpoint(FCheckpoint &&Pending) {
     const auto Closing = MoveTemp(Opened);
     Opened.Reset();
-    for (const auto &[Id, Weak] : Closing) {
+    for (const auto &[Key, Weak] : Closing) {
         auto *Container = Weak.Get();
         if (!Container) continue;
         Container->OnUnused.Unbind();

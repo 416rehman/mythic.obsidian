@@ -53,7 +53,7 @@ void UMythicCookingRecipe::PostProcessProduct(UMythicItemInstance *ProductInstan
 
     const float CritChance = FMythicCookingCore::PortionCritChance(
         Context.SnapshotCrafterProficiencyLevel, PortionCritBaseChance, PortionCritChancePerLevel, PortionCritMaxChance);
-    if (CritChance > 0.0f && MythicCombat::RollSucceeds(CritChance, FMath::FRand())) {
+    if (CritChance > 0.0f && MythicCombat::RollSucceeds(CritChance, Context.Rolls.FRand())) {
         const UItemDefinition *Def = ProductInstance->GetItemDefinition();
         if (Def && Def->StackSizeMax > 1 && ProductInstance->GetStacks() < Def->StackSizeMax) {
             ProductInstance->SetStackSize(ProductInstance->GetStacks() + 1);

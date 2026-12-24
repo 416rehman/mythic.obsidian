@@ -20,8 +20,6 @@
 #include "Iris/ReplicationSystem/Filtering/NetObjectFilterDefinitions.h"
 #include "Iris/ReplicationSystem/ObjectReplicationBridgeConfig.h"
 #include "Itemization/Affixes/MythicAffixTypes.h"
-#include "Itemization/Conversion/MythicConversionStation.h"
-#include "Itemization/Conversion/ConversionStationComponent.h"
 #include "Itemization/Inventory/Fragments/Actionable/ConsumableEffectFragment.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Loot/MythicWorldItem.h"
@@ -162,7 +160,6 @@ bool FMythicIrisRegisteredSubObjectListsTest::RunTest(const FString&) {
     CheckActorCdo(AMythicLivingWorldReplicator::StaticClass(), TEXT("AMythicLivingWorldReplicator uses registered subobject list"));
     CheckActorCdo(AMythicStorageContainer::StaticClass(), TEXT("AMythicStorageContainer uses registered subobject list"));
     CheckActorCdo(AMythicPlayerStall::StaticClass(), TEXT("AMythicPlayerStall uses registered subobject list"));
-    CheckActorCdo(AMythicConversionStation::StaticClass(), TEXT("AMythicConversionStation uses registered subobject list"));
     CheckActorCdo(AMythicCorpse::StaticClass(), TEXT("AMythicCorpse uses registered subobject list"));
     CheckActorCdo(AMythicPlayerGravestone::StaticClass(), TEXT("AMythicPlayerGravestone uses registered subobject list"));
     CheckActorCdo(AMythicHarvestReplicationCell::StaticClass(), TEXT("AMythicHarvestReplicationCell uses registered subobject list"));
@@ -193,8 +190,6 @@ bool FMythicIrisInventoryArrays::RunTest(const FString&) {
     };
     TestTrue(TEXT("Iris delivers inventory slot changes"),
         SendsChanges(UMythicInventoryComponent::StaticClass(), FMythicInventoryFastArray::StaticStruct()));
-    TestTrue(TEXT("Iris delivers crafting queue changes"),
-        SendsChanges(UConversionStationComponent::StaticClass(), FConversionJobArray::StaticStruct()));
 #endif
     return true;
 }

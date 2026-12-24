@@ -10,14 +10,24 @@ class UMythicLivingWorldSubsystem;
 
 /**
  * What every container without an actor holds. A container that nobody has opened has no record. The goods of one that
- * is open are a live inventory, sent only to the players looking into it.
+ * is in use are a live inventory, sent only to the players looking into it.
  */
 UCLASS()
 class MYTHIC_API UMythicWorldStorage final : public UObject, public IMythicContextActionProvider {
     GENERATED_BODY()
 
 public:
-    static constexpr int32 SaveVersion = 2;
+    static constexpr int32 SaveVersion = 3;
+
+    /** One set of goods. */
+    struct FKey {
+        FMythicEntityId Site;
+        /** The player they belong to, where each player has goods of their own. */
+        FMythicEntityId Holder;
+
+        bool operator==(const FKey &) const = default;
+        friend uint32 GetTypeHash(const FKey &Key) { return HashCombine(GetTypeHash(Key.Site), GetTypeHash(Key.Holder)); }
+    };
 
     struct FRecord {
         /** The saved slots, or nothing when the container is empty. */
@@ -29,16 +39,16 @@ public:
     };
 
     struct FCheckpoint {
-        TMap<FMythicEntityId, FRecord> Records;
+        TMap<FKey, FRecord> Records;
     };
 
     void Initialize(UMythicLivingWorldSubsystem &InLiving);
 
-    /** The live goods of a loaded container, or null when it cannot be opened. */
-    UMythicContainerInventory *Open(const FMythicEntityId &Id);
+    /** The live goods of a loaded container, or null when it cannot be opened. Visitor picks whose goods, where each player has their own. */
+    UMythicContainerInventory *Open(const FMythicEntityId &Site, const FMythicEntityId &Visitor = {});
     /** Sends every visitor away. */
-    void Close(const FMythicEntityId &Id);
-    const FRecord *FindRecord(const FMythicEntityId &Id) const { return Records.Find(Id); }
+    void Close(const FMythicEntityId &Site);
+    const FRecord *FindRecord(const FKey &Key) const { return Records.Find(Key); }
     int32 CountOpen() const { return Opened.Num(); }
 
     virtual void GatherContextActions_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
@@ -55,17 +65,17 @@ public:
 private:
     const UMythicContainerComponent *FindSettings(const FMythicEntityId &Id) const;
     const UMythicContainerComponent *ResolveSubject(FMythicEntityPresentationInstance Subject, FMythicEntityId &Id) const;
-    UMythicContainerInventory *Unpack(const FMythicEntityId &Id, const UMythicContainerComponent &Settings);
+    UMythicContainerInventory *Unpack(const FKey &Key, const UMythicContainerComponent &Settings);
     /** Adds the goods of a delivery that is due. */
-    void Restock(const FMythicEntityId &Id, const UMythicContainerComponent &Settings, UMythicContainerInventory &Container);
-    /** Writes the goods back to the record once nobody looks into them. */
-    void PutAway(FMythicEntityId Id);
+    void Restock(const FKey &Key, const UMythicContainerComponent &Settings, UMythicContainerInventory &Container);
+    /** Writes the goods back to the record once nobody uses them. */
+    void PutAway(FKey Key);
     bool Write(UMythicContainerInventory &Container, FRecord &Record) const;
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicLivingWorldSubsystem> Living;
 
-    TMap<FMythicEntityId, FRecord> Records;
-    TMap<FMythicEntityId, TWeakObjectPtr<UMythicContainerInventory>> Opened;
+    TMap<FKey, FRecord> Records;
+    TMap<FKey, TWeakObjectPtr<UMythicContainerInventory>> Opened;
     int32 NextGroup = 1;
 };

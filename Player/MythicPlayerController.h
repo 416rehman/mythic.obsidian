@@ -49,7 +49,6 @@ class UMythicEntityActionGrantComponent;
 class UMythicEntityAttentionSubsystem;
 class UMythicEntityCombatPresentationComponent;
 class UItemDefinition;
-class AMythicConversionStation;
 class AMythicStorageContainer;
 class AMythicPlayerStall;
 enum class EMythicTradeResult : uint8;
@@ -218,17 +217,13 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Progression")
     TArray<FProficiencySummary> GetProficiencySummaries() const;
 
-    UFUNCTION(Server, Reliable, WithValidation, Category = "Conversion")
-    void ServerOpenConversionStation(AMythicConversionStation *Station);
+    /** Orders pieces of a recipe at the crafting station this player has open. */
+    UFUNCTION(Server, Reliable, WithValidation, Category = "Crafting")
+    void ServerStartCrafting(FGameplayTag RecipeId, int32 Pieces);
 
-    UFUNCTION(Server, Reliable, WithValidation, Category = "Conversion")
-    void ServerConversionRequestStart(AMythicConversionStation *Station, FGameplayTag RecipeId, int32 Quantity);
-
-    UFUNCTION(Server, Reliable, WithValidation, Category = "Conversion")
-    void ServerConversionCancelJob(AMythicConversionStation *Station, int32 JobId);
-
-    UFUNCTION(Server, Reliable, WithValidation, Category = "Conversion")
-    void ServerConversionSetAutoRepeat(AMythicConversionStation *Station, bool bRepeat);
+    /** Stops one of this player's orders at the crafting station they have open. */
+    UFUNCTION(Server, Reliable, WithValidation, Category = "Crafting")
+    void ServerCancelCrafting(int32 OrderNumber);
 
     UFUNCTION(Server, Reliable, Category = "Storage")
     void ServerCloseContainer(uint8 VisitNumber);
@@ -677,8 +672,6 @@ public:
     /** Requests a server-validated crafting lock change for one affix on an owned item. */
     UFUNCTION(BlueprintCallable, Server, Reliable, WithValidation, Category = "Forge")
     void ServerSetItemAffixLocked(UMythicItemInstance *Item, int32 AffixIndex, bool bLocked);
-
-    static bool IsWithinStationRange(float DistSq, float RangeSq);
 
     /**
      * The first time a status is inflicted on this player, name it and say what it does. Sent once per status per

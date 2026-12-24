@@ -6,8 +6,6 @@
 #include "ConversionSubsystem.generated.h"
 
 class UConversionRecipe;
-class UMythicItemInstance;
-class UMythicCombatComponent;
 
 UCLASS()
 class MYTHIC_API UConversionSubsystem : public UGameInstanceSubsystem {
@@ -41,15 +39,9 @@ public:
     UFUNCTION(BlueprintCallable, Category="Conversion")
     UConversionRecipe *GetRecipeById(FGameplayTag RecipeId) const;
 
-    // All recipes whose station gate is satisfied by StationTags (instigator gating is presentation; locked
-    // recipes are still returned so the UI can show them greyed-out). InstigatorASC reserved for future use.
+    // Every recipe whose station gate is satisfied by StationTags, including the ones the player has not learned.
     UFUNCTION(BlueprintCallable, Category="Conversion")
-    void GetRecipesForStation(const FGameplayTagContainer &StationTags, const UMythicCombatComponent *InstigatorASC,
-                              TArray<UConversionRecipe *> &OutRecipes) const;
-
-    UConversionRecipe *FindMatchingRecipe(const FGameplayTagContainer &StationTags, const TArray<UMythicItemInstance *> &Inputs,
-                                          const UMythicCombatComponent *InstigatorASC,
-                                          const TArray<UConversionRecipe *> *RestrictTo) const;
+    void GetRecipesForStation(const FGameplayTagContainer &StationTags, TArray<UConversionRecipe *> &OutRecipes) const;
 
     const TArray<TObjectPtr<UConversionRecipe>> &GetAllRecipes() const { return CachedRecipes; }
 };

@@ -29,7 +29,7 @@ public:
     float Reach = 500.f;
 
     /** What is inside when it is first opened, and when more arrives. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Container")
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stock")
     FMythicStockRules Stock;
 
     /** Whose property the goods are. */
@@ -37,6 +37,9 @@ public:
 
     /** False while nobody can open it. The prompt stays and says so. */
     virtual bool IsOpen(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const { return true; }
+
+    /** True when each player has goods of their own here, left by their own work. Such a container has no deliveries. */
+    virtual bool IsPrivate() const { return false; }
 
     /** What a delivery brings now. */
     virtual FMythicStockRules GetStock(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const { return Stock; }

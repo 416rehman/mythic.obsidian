@@ -45,7 +45,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "Itemization/Conversion/ConversionStationComponent.h"
+#include "Itemization/Conversion/ConversionRecipe.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Rewards/LootReward.h"
 #include "World/LivingWorld/Dialogue/DialogueSelector.h"
@@ -2056,7 +2056,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicConversionProductLevelTest::RunTest(const FString &Parameters) {
-    using C = UConversionStationComponent;
+    using C = UConversionRecipe;
     TestEqual(TEXT("FixedLevel → FixedLevel"), C::ResolveProductLevel(EProductLevelMode::FixedLevel, 7, 4, 9), 9);
     TestEqual(TEXT("InheritInputLevel → input level"), C::ResolveProductLevel(EProductLevelMode::InheritInputLevel, 7, 4, 9), 7);
     TestEqual(TEXT("InheritStationLevel → station level (the fix)"), C::ResolveProductLevel(EProductLevelMode::InheritStationLevel, 7, 4, 9), 4);

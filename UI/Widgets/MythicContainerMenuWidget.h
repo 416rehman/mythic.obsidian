@@ -33,8 +33,11 @@ protected:
     virtual void Accept() PURE_VIRTUAL(UMythicContainerMenuWidget::Accept, );
     virtual void Interact() PURE_VIRTUAL(UMythicContainerMenuWidget::Interact, );
 
-    /** Names the two lists. Call once, before the window first opens. */
-    void SetLists(UListView &Goods, UListView &Bag);
+    /** Draws whatever describes the selected row. */
+    virtual void ShowDetails() {}
+
+    /** Names the lists, the one to start in first. Call once, before the window first opens. */
+    void SetLists(std::initializer_list<UListView *> InLists);
 
     /** Fills a list. The player keeps their place when the selected row leaves. */
     template <typename RowType>
@@ -44,10 +47,14 @@ protected:
         KeepPlace(List, Empty, Selected);
     }
 
-    /** Selects a row if none is, once both lists are filled. */
+    /** Selects a row if none is, once every list is filled. */
     void ShowSelection();
 
-    bool IsInBag() const { return CurrentList == BagSide; }
+    /** Redraws once, after the last change of this frame. */
+    void RefreshSoon();
+
+    /** True while the player is in this list. */
+    bool IsIn(const UListView &List) const { return CurrentList == &List; }
     UObject *GetSelectedRow() const { return CurrentList ? CurrentList->GetSelectedItem() : nullptr; }
 
     UMythicContainerInventory *GetContainer() const { return Container.Get(); }
@@ -65,12 +72,9 @@ private:
     void HandleSlotUpdated(int32 UpdatedSlotIndex);
 
     UPROPERTY(Transient)
-    TObjectPtr<UListView> GoodsSide;
+    TArray<TObjectPtr<UListView>> Lists;
 
-    UPROPERTY(Transient)
-    TObjectPtr<UListView> BagSide;
-
-    /** The side the player is on. It stays when that side empties, so a repeated press never acts on the other side. */
+    /** The list the player is in. It stays when that list empties, so a repeated press never acts on another one. */
     UPROPERTY(Transient)
     TObjectPtr<UListView> CurrentList;
 

@@ -71,8 +71,6 @@
 #include "World/GameDirector/MythicGameDirectorSubsystem.h"
 #include "World/LivingWorld/Chronicle/MythicWorldChronicleSubsystem.h"
 #include "World/Interactables/MythicToggleable.h"
-#include "Itemization/Conversion/MythicConversionStation.h"
-#include "Itemization/Conversion/ConversionStationComponent.h"
 #include "Itemization/Storage/MythicStorageContainer.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Input/MythicControlsComponent.h"
@@ -2424,35 +2422,6 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 }
             }
             Detail += FString::Printf(TEXT("{white}Containers: {yellow}%d{white}\n"), ContN);
-        }
-        {
-            int32 StationN = 0;
-            int32 ShownStation = 0;
-            for (TActorIterator<AMythicConversionStation> It(World); It; ++It) {
-                AMythicConversionStation *St = *It;
-                if (!St) {
-                    continue;
-                }
-                ++StationN;
-                if (ShownStation >= 4) {
-                    continue;
-                }
-                if (const UConversionStationComponent *Comp = St->GetConversionComponent()) {
-                    const FConversionFuelState &Fuel = Comp->GetFuelState();
-                    const FString Tags = Comp->GetStationTags().ToStringSimple();
-                    if (ShownStation == 0) {
-                        Detail += TEXT("\n{cyan}Conversion stations{white}\n");
-                    }
-                    ++ShownStation;
-                    Detail += FString::Printf(TEXT("  {white}%s jobs {yellow}%d{white} fuel %s{white} buf {yellow}%.1fs{white} {grey}[%s]{white}\n"),
-                                              Tags.IsEmpty() ? TEXT("(station)") : *Tags, Comp->GetJobs().Num(),
-                                              Fuel.bBurning ? TEXT("{green}burning") : TEXT("{grey}idle"),
-                                              Fuel.BufferedBurnSeconds, *St->GetName());
-                }
-            }
-            if (StationN > 0) {
-                Detail += FString::Printf(TEXT("{white}Conversion stations: {yellow}%d{white}\n"), StationN);
-            }
         }
         uint64 SimTick = 0;
         float SimInterval = 0.0f;

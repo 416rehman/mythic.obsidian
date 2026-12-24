@@ -8,7 +8,7 @@ struct FMythicWorldSections {
     enum class EId : uint8 {
         Clock, Weather, WorldRecord, Factions, Territory, Schemes, Identity, Settlements, Party, Placements, Domestic, PlayerEconomy, Conditions, Storage, Count
     };
-    static constexpr int32 LivingWorldSaveVersion = 20;
+    static constexpr int32 LivingWorldSaveVersion = 21;
     static constexpr int32 Count = static_cast<int32>(EId::Count);
 
     struct FSectionHeader {

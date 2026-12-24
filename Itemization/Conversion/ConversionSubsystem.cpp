@@ -1,12 +1,9 @@
 #include "ConversionSubsystem.h"
 
-#include "GAS/MythicCombatComponent.h"
 #include "ConversionRecipe.h"
 #include "Mythic.h"
 #include "Itemization/Inventory/ItemDefinition.h"
-#include "Itemization/Inventory/MythicItemInstance.h"
 #include "System/MythicAssetManager.h"
-#include "GAS/MythicTagComponent.h"
 
 void UConversionSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
@@ -110,61 +107,11 @@ UConversionRecipe *UConversionSubsystem::GetRecipeById(FGameplayTag RecipeId) co
     return Found ? *Found : nullptr;
 }
 
-void UConversionSubsystem::GetRecipesForStation(const FGameplayTagContainer &StationTags,
-                                                const UMythicCombatComponent *InstigatorASC,
-                                                TArray<UConversionRecipe *> &OutRecipes) const {
+void UConversionSubsystem::GetRecipesForStation(const FGameplayTagContainer &StationTags, TArray<UConversionRecipe *> &OutRecipes) const {
     OutRecipes.Reset();
     for (const TObjectPtr<UConversionRecipe> &Recipe : CachedRecipes) {
         if (Recipe && Recipe->MatchesStation(StationTags)) {
             OutRecipes.Add(Recipe);
         }
     }
-}
-
-UConversionRecipe *UConversionSubsystem::FindMatchingRecipe(const FGameplayTagContainer &StationTags,
-                                                            const TArray<UMythicItemInstance *> &Inputs,
-                                                            const UMythicCombatComponent *InstigatorASC,
-                                                            const TArray<UConversionRecipe *> *RestrictTo) const {
-    const auto &InstigatorTags = UMythicTagComponent::Read(InstigatorASC);
-
-    UConversionRecipe *Best = nullptr;
-
-    auto Consider = [&](UConversionRecipe *R) {
-        if (!R || !R->MatchesStation(StationTags)) {
-            return;
-        }
-        if (!R->Requirements.InstigatorTagQuery.IsEmpty()) {
-            if (!InstigatorASC || !R->Requirements.InstigatorTagQuery.Matches(InstigatorTags)) {
-                return;
-            }
-        }
-        if (!R->MatchesInputs(Inputs)) {
-            return;
-        }
-
-        if (!Best) {
-            Best = R;
-            return;
-        }
-        if (R->Process.Priority > Best->Process.Priority) {
-            Best = R;
-        }
-        else if (R->Process.Priority == Best->Process.Priority && R != Best
-            && R->RecipeId.ToString() < Best->RecipeId.ToString()) {
-            Best = R;
-        }
-    };
-
-    if (RestrictTo) {
-        for (UConversionRecipe *R : *RestrictTo) {
-            Consider(R);
-        }
-    }
-    else {
-        for (const TObjectPtr<UConversionRecipe> &R : CachedRecipes) {
-            Consider(R);
-        }
-    }
-
-    return Best;
 }

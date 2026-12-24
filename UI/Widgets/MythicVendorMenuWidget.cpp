@@ -14,7 +14,7 @@
 void UMythicVendorMenuWidget::NativeOnInitialized() {
     Super::NativeOnInitialized();
     ViewModel = UVendorMenuVM::CreateVendorMenuVM(this);
-    SetLists(*StockList, *SellList);
+    SetLists({StockList, SellList});
 }
 
 void UMythicVendorMenuWidget::Refresh() {
@@ -42,11 +42,11 @@ void UMythicVendorMenuWidget::Refresh() {
 }
 
 FText UMythicVendorMenuWidget::GetAcceptLabel() const {
-    return IsInBag() ? LOCTEXT("Sell", "Sell") : LOCTEXT("Buy", "Buy");
+    return IsIn(*SellList) ? LOCTEXT("Sell", "Sell") : LOCTEXT("Buy", "Buy");
 }
 
 FText UMythicVendorMenuWidget::GetInteractLabel() const {
-    return IsInBag() ? LOCTEXT("SellAll", "Sell all") : LOCTEXT("BuyAll", "Buy all");
+    return IsIn(*SellList) ? LOCTEXT("SellAll", "Sell all") : LOCTEXT("BuyAll", "Buy all");
 }
 
 bool UMythicVendorMenuWidget::CanAccept() const {

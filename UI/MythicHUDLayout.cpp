@@ -4,6 +4,7 @@
 
 #include "Blueprint/WidgetTree.h"
 #include "CommonUIExtensions.h"
+#include "Itemization/Conversion/MythicStationInventory.h"
 #include "Itemization/Vendor/MythicVendorInventory.h"
 #include "PrimaryGameLayout.h"
 #include "Widgets/CommonActivatableWidgetContainer.h"
@@ -474,9 +475,11 @@ void UMythicHUDLayout::PresentInteractionMenu(UMythicActivatableWidget *Menu) {
 }
 
 void UMythicHUDLayout::OpenContainerMenu(const UMythicContainerInventory &Container) {
+    TSubclassOf<UMythicContainerMenuWidget> MenuClass = StorageMenuClass;
+    if (Container.IsA<UMythicVendorInventory>()) MenuClass = VendorMenuClass;
+    if (Container.IsA<UMythicStationInventory>()) MenuClass = StationMenuClass;
     if (UPrimaryGameLayout *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(GetOwningPlayer())) {
-        Layout->PushWidgetToLayerStack<UMythicContainerMenuWidget>(TAG_UI_LAYER_MENU,
-            Container.IsA<UMythicVendorInventory>() ? VendorMenuClass : StorageMenuClass,
+        Layout->PushWidgetToLayerStack<UMythicContainerMenuWidget>(TAG_UI_LAYER_MENU, MenuClass,
             [](UMythicContainerMenuWidget &Menu) { Menu.ConfigureMenuDismissAction(); });
     }
 }

@@ -68,7 +68,7 @@ public:
     float FarmingXPOnHarvest = 10.0f;
 
     // Anti-grind: no Farming XP once the harvester's Farming level reaches/passes this (0 = no cap). Mirrors
-    // ConversionStationComponent's XpNoGainAtOrAboveLevel.
+    // UConversionRecipe's XpNoGainAtOrAboveLevel.
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Harvest")
     int32 XpNoGainAtOrAboveFarmingLevel = 0;
 

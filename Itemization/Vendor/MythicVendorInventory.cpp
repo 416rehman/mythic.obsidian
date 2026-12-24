@@ -26,6 +26,7 @@
 #include "World/Trading/MythicTradeContractTypes.h"
 #include "Itemization/MythicLootSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
+#include "Utility/MythicArchive.h"
 #include "GAS/MythicEventComponent.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicVendorInventory)
@@ -694,23 +695,12 @@ FMythicTradePlan UMythicVendorInventory::Server_ExecuteBuyback(AMythicPlayerCont
 }
 
 void UMythicVendorInventory::SerializeMemory(FArchive &Ar) {
-    const auto Visit = [&Ar](auto &Rows, int64 MinimumBytes, auto VisitRow) {
-        int32 Count = Rows.Num();
-        Ar << Count;
-        if (Ar.IsError() || Count < 0 || (Ar.IsLoading() && Count > (Ar.TotalSize() - Ar.Tell()) / MinimumBytes)) {
-            Ar.SetError();
-            return;
-        }
-        if (Ar.IsLoading()) Rows.SetNum(Count);
-        for (auto &Row : Rows) VisitRow(Row);
-        if (Ar.IsError()) Rows.Reset();
-    };
-    Visit(Buybacks, sizeof(FGuid) + sizeof(int32), [&Ar](FBuyback &Row) {
+    MythicArchive::VisitRows(Ar, Buybacks, sizeof(FGuid) + sizeof(int32), [&Ar](FBuyback &Row) {
         Ar << Row.Item << Row.PricePaid;
         if (Row.PricePaid < 0) Ar.SetError();
     });
     // The shortest name is its length alone.
-    Visit(Sold, sizeof(int32) + sizeof(float) + sizeof(double), [&Ar](FMythicSoldGoods &Row) {
+    MythicArchive::VisitRows(Ar, Sold, sizeof(int32) + sizeof(float) + sizeof(double), [&Ar](FMythicSoldGoods &Row) {
         Ar << Row.Type << Row.Units << Row.Time;
         if (!FMath::IsFinite(Row.Units) || Row.Units < 0.f || !FMath::IsFinite(Row.Time)) Ar.SetError();
     });

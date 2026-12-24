@@ -177,7 +177,7 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camping")
     FMythicCampingConfig Camping;
 
-    /** Maximum overall character level derived from summed proficiency ranks in ProficiencyComponent, ConversionStationComponent, and scaling bands. Raise carefully with curve tables. */
+    /** Maximum overall character level derived from summed proficiency ranks in ProficiencyComponent, recipes, and scaling bands. Raise carefully with curve tables. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Progression", meta = (ClampMin = "1"))
     int32 MaxLevel = 60;
 

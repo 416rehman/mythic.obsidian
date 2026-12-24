@@ -1,7 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "Itemization/Inventory/MythicItemFactorySubsystem.h"
-#include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Vendor/MythicVendorComponent.h"
 #include "Itemization/Vendor/MythicVendorInventory.h"
 #include "Itemization/Vendor/MythicWorldVendors.h"
@@ -42,17 +40,6 @@ UMythicVendorComponent *PlaceStall(FStorageStudy &Study) {
         || !Study.Test.TestTrue(TEXT("a merchant keeps the stall"), Study.Living->GetVendors()->GetKeeper(Study.Id).IsValid())) return nullptr;
     SetWorking(Study, true);
     return Stall;
-}
-
-UMythicItemInstance *Give(FStorageStudy &Study, AMythicPlayerController &Player, const TCHAR *Path, int32 Quantity) {
-    auto *Bag = Player.GetInventoryView()[0];
-    FMythicCreateItemRequest Request;
-    Request.ItemDefinition = FStorageStudy::LoadItem(Path);
-    Request.OwningActor = Bag->GetOwner();
-    Request.Quantity = Quantity;
-    const auto Created = Study.Game->GetSubsystem<UMythicItemFactorySubsystem>()->CreateItemReady(Request);
-    auto *Item = Created.IsSuccess() ? Created.Item.Get() : nullptr;
-    return Item && Bag->AddToAnySlot(Item) > 0 ? Item : nullptr;
 }
 
 void CheckStall(FStorageStudy &Study) {
@@ -125,7 +112,7 @@ void CheckSales(FStorageStudy &Study) {
     if (!Test.TestNotNull(TEXT("an open stall"), Goods)) return;
 
     constexpr const TCHAR *BladePath = TEXT("/Game/Mythic/Itemization/ItemDefinitions/Weapons/Sword_Wayfarer.Sword_Wayfarer");
-    auto *Sample = Give(Study, *Player, BladePath, 1);
+    auto *Sample = Study.Give(*Player, BladePath);
     if (!Test.TestNotNull(TEXT("a blade to compare prices with"), Sample)) return;
     const int32 Usual = Goods->GetSalePriceForItem(Sample, 1, Player);
     struct FSale {
@@ -134,7 +121,7 @@ void CheckSales(FStorageStudy &Study) {
     };
     TArray<FSale> Sales;
     for (int32 Index = 0; Index <= BuybackCapacity; ++Index) {
-        auto *Blade = Give(Study, *Player, BladePath, 1);
+        auto *Blade = Study.Give(*Player, BladePath);
         if (!Test.TestNotNull(TEXT("a blade to sell"), Blade)) return;
         const FGuid Item = Blade->GetItemInstanceGuid();
         const auto Plan = Goods->Server_ExecuteSell(Player, Bag, Blade->GetSlot(), 1);

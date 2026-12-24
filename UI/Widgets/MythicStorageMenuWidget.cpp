@@ -3,33 +3,16 @@
 #include "Components/Image.h"
 #include "Components/ListView.h"
 #include "Components/TextBlock.h"
-#include "Engine/LocalPlayer.h"
 #include "Itemization/Inventory/ItemDefinition.h"
-#include "Itemization/Inventory/MythicInventoryActionTypes.h"
-#include "Itemization/Inventory/ViewModels/InventoryVM.h"
 #include "Itemization/Inventory/ViewModels/ItemSlotVM.h"
 #include "Itemization/Storage/MythicContainerInventory.h"
 #include "Player/MythicPlayerController.h"
-#include "UI/Inventory/MythicInventoryInteractionCoordinator.h"
 #include "UI/MythicUIStyle.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 
 #define LOCTEXT_NAMESPACE "MythicStorage"
 
 namespace {
-void CollectStacks(UMythicInventoryComponent *Inventory, TArray<UItemSlotVM *> &OutStacks) {
-    const UInventoryVM *View = Inventory ? Inventory->GetViewModel() : nullptr;
-    if (!View) return;
-    for (const UInventoryTabVM *Tab : View->InventoryTabs) {
-        for (UItemSlotVM *Stack : Tab->Slots) {
-            const int32 Index = Stack->GetAbsoluteIndex();
-            if (Inventory->GetItem(Index) && Inventory->CanPlayerTakeFromSlot(Index)) {
-                OutStacks.Add(Stack);
-            }
-        }
-    }
-}
-
 void RedrawRows(const UListView &List) {
     // Slate only assigns new objects, so redraw the rows that stay.
     for (UUserWidget *Entry : List.GetDisplayedEntryWidgets()) {
@@ -62,34 +45,13 @@ void UMythicStorageMenuWidget::NativeOnInitialized() {
     BagList->OnEntryWidgetGenerated().AddUObject(this, &ThisClass::LabelRow, false);
     ContainerList->OnItemClicked().AddUObject(this, &ThisClass::HandleItemClicked);
     BagList->OnItemClicked().AddUObject(this, &ThisClass::HandleItemClicked);
-    SetLists(*ContainerList, *BagList);
+    SetLists({ContainerList, BagList});
 }
 
 void UMythicStorageMenuWidget::NativeOnActivated() {
     Super::NativeOnActivated();
-    AMythicPlayerController *Player = GetPatron();
-    if (!Player) return;
-    Player->OnInventoryActionReceiptReceived.AddDynamic(this, &ThisClass::HandleReceipt);
-    if (auto *Coordinator = Player->GetLocalPlayer()->GetSubsystem<UMythicInventoryInteractionCoordinator>()) {
-        Coordinator->SetFeedbackShownInWindow(true);
-    }
     // The text style puts its own colour back each time the window is built.
     Txt_Owner->SetColorAndOpacity(FMythicUIStyle::Get().Negative);
-    Txt_Problem->SetColorAndOpacity(FMythicUIStyle::Get().Negative);
-    Txt_Problem->SetText(FText::GetEmpty());
-}
-
-void UMythicStorageMenuWidget::NativeOnDeactivated() {
-    if (AMythicPlayerController *Player = GetPatron()) {
-        Player->OnInventoryActionReceiptReceived.RemoveDynamic(this, &ThisClass::HandleReceipt);
-        if (auto *Coordinator = Player->GetLocalPlayer()->GetSubsystem<UMythicInventoryInteractionCoordinator>()) {
-            Coordinator->SetFeedbackShownInWindow(false);
-        }
-    }
-    Moves.Reset();
-    bTakeAllPressed = false;
-    bAwaitingReceipt = false;
-    Super::NativeOnDeactivated();
 }
 
 void UMythicStorageMenuWidget::Refresh() {
@@ -130,7 +92,7 @@ FText UMythicStorageMenuWidget::GetMoveLabel(bool bInContainer) const {
 }
 
 FText UMythicStorageMenuWidget::GetAcceptLabel() const {
-    return GetMoveLabel(!IsInBag());
+    return GetMoveLabel(IsIn(*ContainerList));
 }
 
 FText UMythicStorageMenuWidget::GetInteractLabel() const {
@@ -142,10 +104,7 @@ void UMythicStorageMenuWidget::LabelRow(UUserWidget &Entry, bool bInContainer) c
 }
 
 void UMythicStorageMenuWidget::HandleItemClicked(UObject *Item) {
-    if (UItemSlotVM *Stack = Cast<UItemSlotVM>(Item)) {
-        Moves.AddUnique(Stack);
-        SendNext();
-    }
+    if (UItemSlotVM *Stack = Cast<UItemSlotVM>(Item)) Move(*Stack);
 }
 
 void UMythicStorageMenuWidget::Accept() {
@@ -153,39 +112,7 @@ void UMythicStorageMenuWidget::Accept() {
 }
 
 void UMythicStorageMenuWidget::Interact() {
-    bTakeAllPressed = true;
-    SendNext();
-}
-
-void UMythicStorageMenuWidget::SendNext() {
-    AMythicPlayerController *Player = GetPatron();
-    if (bAwaitingReceipt || !Player || !GetContainer()) return;
-    UMythicInventoryComponent *Stock = GetContainer();
-    // A host answers before the submit call returns.
-    bAwaitingReceipt = true;
-    if (bTakeAllPressed) {
-        bTakeAllPressed = false;
-        if (Player->SubmitInventoryTakeAll(Stock) > 0) return;
-    }
-    while (!Moves.IsEmpty()) {
-        UMythicInventoryComponent *Source = Moves[0]->TryGetOwningInventoryComponent();
-        const auto Item = Source ? Source->LocateItem(Moves[0]->GetAbsoluteIndex()) : FMythicInventorySourceLocator();
-        if (Item.IsStructurallyValid() && Player->SubmitInventoryTransfer(Item, Source == Stock ? nullptr : Stock) > 0) {
-            return;
-        }
-        Moves.RemoveAt(0);
-    }
-    bAwaitingReceipt = false;
-}
-
-void UMythicStorageMenuWidget::HandleReceipt(const FMythicInventoryActionReceipt &Receipt) {
-    Txt_Problem->SetText(Receipt.WasSuccessful() ? FText::GetEmpty()
-        : UMythicInventoryInteractionCoordinator::DescribeResult(Receipt.Result));
-    if (Receipt.Action == EMythicInventoryAction::Transfer && !Moves.IsEmpty()) {
-        Moves.RemoveAt(0);
-    }
-    bAwaitingReceipt = false;
-    SendNext();
+    TakeAll();
 }
 
 #undef LOCTEXT_NAMESPACE
