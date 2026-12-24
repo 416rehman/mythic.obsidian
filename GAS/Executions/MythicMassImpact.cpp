@@ -7,7 +7,7 @@
 #include "Stats/MythicStatDefinition.h"
 
 namespace MythicMassCombat {
-bool FImpactExecution::Describe(const UMythicItemizationDataRegistrySubsystem &Registry, TArray<FMassAbilityParameter> &Profile,
+bool FImpactExecution::Describe(const UMythicItemizationDataRegistrySubsystem &Registry, TArray<FMassAbilityStat> &Profile,
         TArray<FMassEffectSpec> &Specs, FText &Error) {
     const UMythicStatDefinition *Balances[] = {
         Registry.GetStatRegistry().FindBalance(UMythicAttributeSet_Defense::GetMaxShieldAttribute()),
@@ -35,7 +35,7 @@ bool FImpactExecution::Describe(const UMythicItemizationDataRegistrySubsystem &R
 }
 
 bool FImpactExecution::Compile(const UMythicItemizationDataRegistrySubsystem &Registry, FText &Error) {
-    TArray<FMassAbilityParameter> Profile;
+    TArray<FMassAbilityStat> Profile;
     TArray<FMassEffectSpec> Specs;
     return Describe(Registry, Profile, Specs, Error) && Program.Compile(Profile, {}, Error, Specs) && Effects.Compile(Specs, Error);
 }

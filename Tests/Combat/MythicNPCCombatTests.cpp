@@ -1403,7 +1403,7 @@ struct FNaturalStrikeStudy {
     FModifierValue Values[1];
 
     bool Prepare(FText &Error) {
-        const FMassAbilityParameter Parameters[]{{GAS_SETBYCALLER_RANGE, Reach}};
+        const FMassAbilityStat Parameters[]{{GAS_SETBYCALLER_RANGE, Reach}};
         FMassAbilityWorkspace Work;
         if (!Program.Compile(Parameters, {}, Error) || !Program.Initialize({Values, {}}, {}, Work)) return false;
         FMassAbilityActionSpec Attack;

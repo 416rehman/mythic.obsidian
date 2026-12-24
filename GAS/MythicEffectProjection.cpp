@@ -117,7 +117,7 @@ bool FMythicReactionProjection::Translate(const FMythicTriggerSpec& Rule, FText&
     }
     Spec.Listen = Rule.TriggerEvent;
     Spec.Response = Rule.StatusToApply;
-    Spec.Target = Rule.Target == EMythicTriggerTarget::Self ? EMassReactionSubject::Owner : EMassReactionSubject::Other;
+    Spec.Target = Rule.Target == EMythicTriggerTarget::Self ? EMassReactionParticipant::Owner : EMassReactionParticipant::Other;
     Spec.EveryNth = Rule.EveryNthEvent;
     Spec.Cooldown.Fixed = Rule.InternalCooldown;
     Spec.Targeting.MaxTargets = Rule.MaxTargets;
@@ -125,7 +125,7 @@ bool FMythicReactionProjection::Translate(const FMythicTriggerSpec& Rule, FText&
     Spec.TargetTags = Gate.TargetQuery;
     if (Gate.RequiredWorldTag.IsValid()) Spec.World = FGameplayTagQuery::MakeQuery_MatchTag(Gate.RequiredWorldTag);
     if (Gate.RequiredEventTag.IsValid()) Spec.Action = FGameplayTagQuery::MakeQuery_MatchTag(Gate.RequiredEventTag);
-    Spec.Ranges = {{EMassReactionSubject::Owner, GAS_MEASURE_HEALTH_FRACTION, Gate.SourceHealthMin, Gate.SourceHealthMax},
+    Spec.Ranges = {{EMassReactionParticipant::Owner, GAS_MEASURE_HEALTH_FRACTION, Gate.SourceHealthMin, Gate.SourceHealthMax},
         {Spec.Target, GAS_MEASURE_HEALTH_FRACTION, Gate.TargetHealthMin, Gate.TargetHealthMax}};
     if (!Spec.Validate(Error)) return false;
     *this = MoveTemp(Next);
@@ -510,7 +510,7 @@ const FMythicBoundedAttributePair* BindLimits(const FGameplayAttribute& Attribut
 #if WITH_EDITOR || WITH_DEV_AUTOMATION_TESTS
 namespace MythicEffectTranslation {
 bool ReadStat(const FGameplayAttribute& Attribute, const FMythicStatRegistry& Registry,
-              FMassAbilityParameter& Stat, FMassAbilityParameter& Capacity, FText& Error) {
+              FMassAbilityStat& Stat, FMassAbilityStat& Capacity, FText& Error) {
     const auto* Definition = Attribute.IsValid() ? Registry.FindStat(Attribute) : nullptr;
     if (!Definition || !Attribute.GetAttributeSetClass()->IsChildOf(UMythicAttributeSet::StaticClass())) {
         Error = LOCTEXT("Stat", "Choose a registered Mythic stat.");
@@ -592,7 +592,7 @@ bool FMythicPassiveProjection::Translate(const UGameplayEffect& Effect, const FM
     }
 
     FMythicPassiveProjection Next;
-    const auto Include = [&](const FMassAbilityParameter& Stat) {
+    const auto Include = [&](const FMassAbilityStat& Stat) {
         if (Stat.Key.IsValid() && !Next.Parameters.ContainsByPredicate([&](const auto& Row) { return Row.Key == Stat.Key; })) {
             Next.Parameters.Add(Stat);
         }
@@ -613,11 +613,11 @@ bool FMythicPassiveProjection::Translate(const UGameplayEffect& Effect, const FM
             Error = LOCTEXT("PassiveMagnitude", "Use a finite value determined at the selected level.");
             return false;
         }
-        FMassAbilityParameter Stat, Capacity;
+        FMassAbilityStat Stat, Capacity;
         if (!MythicEffectTranslation::ReadStat(Modifier.Attribute, Registry, Stat, Capacity, Error)) return false;
         Include(Stat);
         Include(Capacity);
-        Rule.Parameter = Stat.Key;
+        Rule.Stat = Stat.Key;
         Rule.Priority = Priority;
     }
     *this = MoveTemp(Next);
@@ -652,11 +652,11 @@ FText FMythicEffectProjection::Unsupported(const UGameplayEffect& Effect) {
     return {};
 }
 
-static FMassAbilityPreview PreviewTimedEffect(const FMassEffectSpec& Buff, TConstArrayView<FMassAbilityParameter> Inputs, float Seconds) {
+static FMassAbilityPreview PreviewTimedEffect(const FMassEffectSpec& Buff, TConstArrayView<FMassAbilityStat> Inputs, float Seconds) {
     auto* Effect = NewObject<UMassAbilityEffect>();
     Effect->Effect = Buff;
     auto* Profile = NewObject<UMassAbilityProfile>();
-    Profile->Parameters.Append(Inputs);
+    Profile->Stats.Append(Inputs);
     FMassAbilityPreviewEffect Step;
     Step.Effect = Effect;
     Step.WaitSeconds = Seconds;
@@ -719,7 +719,7 @@ bool FMythicEffectProjection::Bind(const UGameplayEffect& Effect, const FMythicS
             Error = LOCTEXT("Health", "Periodic healing needs a health balance and a non-negative amount.");
             return false;
         }
-        FMassAbilityParameter Unused;
+        FMassAbilityStat Unused;
         if (!MythicEffectTranslation::ReadStat(Maximum, Registry, Values[Capacity], Unused, Error)) return false;
         auto &Balance = Values[Recipient];
         Balance = {Health->StatTag, GetDefault<UMythicAttributeSet_Life>()->GetHealth()};

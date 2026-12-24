@@ -165,7 +165,7 @@ struct FSearch {
         const int32 Selected = Selection.Visit([&](const FTargetChoice &Choice) {
             const int32 I = Choice.Index;
             const auto &Id = Group.Subjects[I].Id;
-            if (!Group.Matches(I) || Participant(Group, I) != Choice.Subject || Id.GetAuthorityGuid() != Choice.Identity
+            if (!Group.Matches(I) || Participant(Group, I) != Choice.Participant || Id.GetAuthorityGuid() != Choice.Identity
                 || !UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Group.Fixture.World, Owner.Id, Id)) return false;
             Accepted.Add(I);
             return true;

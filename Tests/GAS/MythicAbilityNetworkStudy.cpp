@@ -47,8 +47,8 @@ using namespace UE::MassAbilities::Sync;
 
 constexpr uint32 Schema = 9;
 constexpr auto PowerStack = TEXT("/Game/Mythic/GAS/Effects/Buffs/GE_Buff_Power_Stacking.GE_Buff_Power_Stacking_C");
-constexpr FSubject Caster{1, 1};
-constexpr FSubject Viewer{2, 1};
+constexpr FParticipant Caster{1, 1};
+constexpr FParticipant Viewer{2, 1};
 constexpr uint32 FirstRecipient = Viewer.Number + 1;
 // A sustained cue watches its field on every subject, including the controlled character.
 enum EStudyField : uint32 {
@@ -79,7 +79,7 @@ constexpr int64 Complete = 5;
 
 enum class EVariant : uint32 { Standard, Heavy, Exhaust };
 
-FSubject Row(int32 Index, uint32 Generation = 1) {
+FParticipant Row(int32 Index, uint32 Generation = 1) {
     return {FirstRecipient + uint32(Index), Generation};
 }
 
@@ -91,7 +91,7 @@ struct FRegion {
     bool Contains(int32 I) const { return I >= First && I < End; }
     int32 Index() const { return First ? 1 : 0; }
     // Give distant observers a public cue source without revealing the NPC row.
-    FSubject Credit() const { return First ? Row(End) : Row(0); }
+    FParticipant Credit() const { return First ? Row(End) : Row(0); }
 };
 
 struct FScenario {
@@ -288,7 +288,7 @@ struct FChainResult {
     int32 Stacks = 0;
     int64 Time = 0;
 
-    void Publish(FServer &Server, FSubject Victim) const {
+    void Publish(FServer &Server, FParticipant Victim) const {
         Server.Publish({Victim, ChainParent}, Parent, EAudience::Public);
         Server.Publish({Victim, ChainStacks}, Stacks, EAudience::Public);
         Server.Publish({Victim, ChainTime}, Time, EAudience::Public);
@@ -362,7 +362,7 @@ struct FCasts {
 
     bool Initialize(const FScenario &Setup, const UMythicItemizationDataRegistrySubsystem *Stats) {
         auto *Profile = NewObject<UMassAbilityProfile>();
-        Profile->Parameters = {{GAS_SETBYCALLER_GENERIC, float(Setup.Limit)}, {GAS_SETBYCALLER_COST, float(Setup.Price(EVariant::Standard))}};
+        Profile->Stats = {{GAS_SETBYCALLER_GENERIC, float(Setup.Limit)}, {GAS_SETBYCALLER_COST, float(Setup.Price(EVariant::Standard))}};
         Command = Setup.Effect().GetClass()->GetFName();
         Skill = FGuid::NewDeterministicGuid(Setup.Effect().GetClass()->GetPathName());
         Gear = FGuid::NewDeterministicGuid(GAS_SETBYCALLER_COST.GetTag().ToString());
@@ -376,7 +376,7 @@ struct FCasts {
         auto *Equipment = NewObject<UMassAbilitySet>();
         Equipment->Modifiers = NewObject<UMassAbilityRuleSet>();
         auto &Rule = Equipment->Modifiers->Modifiers.AddDefaulted_GetRef();
-        Rule.Parameter = GAS_SETBYCALLER_COST;
+        Rule.Stat = GAS_SETBYCALLER_COST;
         Rule.Operation = EMassAbilityOperation::Override;
         Rule.Magnitude = Setup.Price(EVariant::Standard);
         auto *Listener = NewObject<UMassAbilityReaction>();
@@ -398,15 +398,15 @@ struct FCasts {
             auto &OnCritical = Bonus->Outcomes.AddDefaulted_GetRef();
             OnCritical.Outcome = GAS_HIT_TALENT;
             OnCritical.RequiresResults = FGameplayTagQuery::MakeQuery_MatchTag(GAS_HIT_CRITICAL);
-            ShareSlot = Profile->Parameters.Add({GAS_SETBYCALLER_DAMAGE, 0.f});
+            ShareSlot = Profile->Stats.Add({GAS_SETBYCALLER_DAMAGE, 0.f});
             ShareName = GAS_SETBYCALLER_DAMAGE.GetTag().GetTagName();
             Bonus->Modifiers = NewObject<UMassAbilityRuleSet>();
             auto &Share = Bonus->Modifiers->Modifiers.AddDefaulted_GetRef();
-            Share.Parameter = GAS_SETBYCALLER_DAMAGE;
+            Share.Stat = GAS_SETBYCALLER_DAMAGE;
             Share.RollName = ShareName;
             Share.Action = OnCritical.RequiresResults;
             auto &Gain = Bonus->Conversions.AddDefaulted_GetRef();
-            Gain.Fraction.Value = Share.Parameter;
+            Gain.Fraction.Value = Share.Stat;
             Gain.Action = FGameplayTagQuery::MakeQuery_MatchTag(GAS_HIT_TALENT);
             Gain.From = GAS_SETBYCALLER_GENERIC;
             Gain.To = GAS_SETBYCALLER_DAMAGE;
@@ -415,7 +415,7 @@ struct FCasts {
                 const auto *Capacity = Stats ? Stats->FindStat(UMythicAttributeSet_Utility::GetMaxStaminaAttribute()) : nullptr;
                 const auto *Stat = Capacity ? Stats->FindStat(Capacity->PairedStat.GetPrimaryAssetId()) : nullptr;
                 if (!Stat) return false;
-                StaminaSlot = Profile->Parameters.Add({Stat->StatTag, float(Setup.Stamina)});
+                StaminaSlot = Profile->Stats.Add({Stat->StatTag, float(Setup.Stamina)});
                 auto *SkillAsset = NewObject<UMassAbilityAction>();
                 auto &SkillSpec = SkillAsset->Action;
                 SkillSpec.Command = GAS_HIT_TALENT;
@@ -426,9 +426,9 @@ struct FCasts {
                 auto &Response = Trigger->Reaction;
                 Response.Listen = GAS_EVENT_DMG_DELIVERED;
                 Response.Action = Gain.Action;
-                Response.Ranges.Add({EMassReactionSubject::Owner, Share.Parameter,
+                Response.Ranges.Add({EMassReactionParticipant::Owner, Share.Stat,
                     FMath::Min(Setup.Share(true), Setup.Share(false)), FMath::Max(Setup.Share(true), Setup.Share(false))});
-                Response.Target = EMassReactionSubject::Other;
+                Response.Target = EMassReactionParticipant::Other;
                 Response.Response = SkillSpec.Command;
                 Response.bStartAction = true;
                 if (Setup.bFollowExtra) {
@@ -458,7 +458,7 @@ struct FCasts {
         return Loadout.IsValid();
     }
 
-    bool Equip(FSubject Subject, FBindings &State, const FScenario *Worn = nullptr) {
+    bool Equip(FParticipant Subject, FBindings &State, const FScenario *Worn = nullptr) {
         if (!State.Initialize(*Loadout, Work)) return false;
         const auto Rows = State.Rows();
         State.Skill = Loadout->Give(Subject, Skill, Rows, Work);
@@ -475,14 +475,14 @@ struct FCasts {
         return State.Command.IsValid();
     }
 
-    bool RemoveTalent(FSubject Subject, FBindings &State) {
+    bool RemoveTalent(FParticipant Subject, FBindings &State) {
         if (!Loadout->Revoke(State.Talent, Subject, State.Rows(), Work)) return false;
         State.Talent = {};
         ++Revocations;
         return true;
     }
 
-    bool Withdraw(FSubject Subject, FBindings &State) {
+    bool Withdraw(FParticipant Subject, FBindings &State) {
         if (State.Talent.IsValid() && !RemoveTalent(Subject, State)) return false;
         for (auto Handle : {State.Gear, State.Skill}) {
             if (!Loadout->Revoke(Handle, Subject, State.Rows(), Work)) return false;
@@ -531,7 +531,7 @@ struct FCasts {
 
 struct FCastSource {
     FMythicEntityId Id;
-    FSubject Subject;
+    FParticipant Subject;
     int32 Points = 0;
     int32 Casts = 0;
     FBindings Sets;
@@ -654,7 +654,7 @@ struct FFollowUps {
     bool OnHit(const FScenario &Setup, FAbilityLoadout &Kit, FCastSource &Source, int32 Index, bool bLocal,
             FMythicImpactRules &Rules, const TMap<FGameplayTag, float> &Parts, float Damage,
             FImpactBatch &Impacts, double &Absorbed, double &Injury) {
-        const FSubject Target = Row(Index);
+        const FParticipant Target = Row(Index);
         const auto Rows = Source.Sets.Rows();
         auto &Actions = Kit.Actions;
         const auto Admit = [&](const FReactionResponse &Response, FMassAbilityContext &Current) {
@@ -1207,7 +1207,7 @@ struct FRun {
         if (!Effects.Runtime.Remove(Value.Handle) || !Effects.Runtime.Poll(Effects.Runtime.GetTime(), Removal)) return false;
         const auto &Removed = Removal.Get();
         if (Record.Credit != Player.Id && Record.Credit != Npc.Id) return false;
-        const FSubject Credit = Record.Credit == Npc.Id ? Npc.Subject : Player.Subject;
+        const FParticipant Credit = Record.Credit == Npc.Id ? Npc.Subject : Player.Subject;
         return Removed.Change == EEffectChange::Removed && Removed.PreviousStacks == Record.Stacks
             && Removed.Effect.Spec.Target == Row(Index) && Removed.Effect.Spec.Source == Credit
             && Removed.Effect.Spec.Context == Record.Context && Effects.Resolve(Value, Removal)
@@ -1296,7 +1296,7 @@ struct FRun {
     }
 
     bool Execute(FPeer &Peer, const FIntent &Input, int64 Received) {
-        const FSubject Self = Peer.bCaster ? Caster : Viewer;
+        const FParticipant Self = Peer.bCaster ? Caster : Viewer;
         if (!Peer.Current() || Input.Instigator != Self || Input.Target != Caster) return false;
         auto &Server = Peer.Stream();
         if (Input.Action == Check && Stage == Expired && !Peer.bChecked) {
@@ -1684,7 +1684,7 @@ struct FObserver {
     int32 ConfirmedBonuses = 0;
     int32 CancelledBonuses = 0;
 
-    bool BonusCue(const FMassPresentedCue &Cue, FSubject Subject, const FScenario &Setup) {
+    bool BonusCue(const FMassPresentedCue &Cue, FParticipant Subject, const FScenario &Setup) {
         if (Cue.Phase != EMassCuePhase::Executed || Cue.Tag != GAS_HIT_TALENT || Cue.Payload < 0
             || (Subject != Caster && Subject != Region.Credit())) return false;
         if (Cue.Mode != EMassCueMode::Play && (Subject != Caster || !Cue.Input)) return false;
@@ -1755,7 +1755,7 @@ struct FObserver {
 
     void Play(TConstArrayView<FMassPresentedCue> Items, const FScenario &Setup) {
         for (const auto &Cue : Items) {
-            const FSubject Subject{uint32(Cue.Subject), uint32(Cue.Generation)};
+            const FParticipant Subject{uint32(Cue.Participant), uint32(Cue.Generation)};
             if (Cue.Code == Extra) {
                 if (!Setup.bContacts || !BonusCue(Cue, Subject, Setup)) {
                     UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy invalid contact feedback"));

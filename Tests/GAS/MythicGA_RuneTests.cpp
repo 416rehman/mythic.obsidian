@@ -922,7 +922,7 @@ bool FMythicRuneStillTest::RunTest(const FString &) {
     auto *Profile = NewObject<UMassAbilityProfile>();
     constexpr float Cost = 20.f;
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(), Cost);
-    Profile->Parameters = {{Range, BaseRadius}, {Cut, BaseDiscount}, {RuneTest_Stamina, Cost}};
+    Profile->Stats = {{Range, BaseRadius}, {Cut, BaseDiscount}, {RuneTest_Stamina, Cost}};
     auto *Rune = NewObject<UMassAbilitySet>();
     Rune->GrantedTags.AddTag(RuneTest_Equipped);
     auto *Wait = NewObject<UMassAbilityAction>();
@@ -1100,11 +1100,11 @@ bool FMythicRuneMotionTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("The unrolled rune has a positive critical chance bonus"), Gain > 0.f)) return false;
 
     auto *Profile = NewObject<UMassAbilityProfile>();
-    Profile->Parameters = {{GAS_HIT_CRITICAL, Base}};
+    Profile->Stats = {{GAS_HIT_CRITICAL, Base}};
     auto *Stride = NewObject<UMassAbilitySet>();
     Stride->Modifiers = NewObject<UMassAbilityRuleSet>();
     auto &Bonus = Stride->Modifiers->Modifiers.AddDefaulted_GetRef();
-    Bonus.Parameter = GAS_HIT_CRITICAL;
+    Bonus.Stat = GAS_HIT_CRITICAL;
     Bonus.Magnitude = Gain;
     FGameplayTagQueryExpression Condition;
     Condition.AllExprMatch()

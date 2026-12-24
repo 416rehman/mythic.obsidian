@@ -80,7 +80,7 @@ struct FComparison {
         const auto &Settings = UMythicCombatSettings::Get();
         const auto *Effect = Settings.FallDamageEffect.LoadSynchronous();
         const auto *Stat = Registry.FindStat(FDefense::GetMaxShieldAttribute());
-        TArray<FMassAbilityParameter> Layout;
+        TArray<FMassAbilityStat> Layout;
         TArray<FMassEffectSpec> Rules;
         if (!Effect || !Stat || !FImpactExecution::Describe(Registry, Layout, Rules, Error)) return false;
         Fixed.Reset(Effect->GetDefaultObject<UGameplayEffect>());
@@ -181,7 +181,7 @@ struct FComparison {
         if (!Impact.Pay(Rows, Peer, Row.Target, Incident, true, Row.Mass.Amount, &Paid)) return false;
         for (int32 J = 0; J < Paid.Num(); ++J) {
             const auto &Receipt = Paid[J];
-            if (J >= Grants || Receipt.Parameter != Shield || Receipt.Handle != Row.Groups[J] || Receipt.Context != uint64(J) + 1
+            if (J >= Grants || Receipt.Stat != Shield || Receipt.Handle != Row.Groups[J] || Receipt.Context != uint64(J) + 1
                 || Receipt.Source != (J == Short ? Peer : Row.Target) || Receipt.Amount <= 0
                 || Receipt.Remaining != Row.Strength[J] - Receipt.Amount) return false;
             Row.Mass.Paid[J] = Receipt.Amount;
@@ -314,7 +314,7 @@ struct FComparison {
             for (int32 I = 0; I < Count; ++I) {
                 const auto &Receipt = Paid[I];
                 if (Receipt.Handle != Handles[I] || Receipt.Source != Subjects[I].Target || Receipt.Context != uint64(I) + 1
-                    || Receipt.Parameter != Shield || Receipt.Amount != Reserve || Receipt.Remaining != 0.f) return false;
+                    || Receipt.Stat != Shield || Receipt.Amount != Reserve || Receipt.Remaining != 0.f) return false;
             }
             const double Checked = FPlatformTime::Seconds();
             for (auto Handle : Handles) if (!Effects.Remove(Handle)) return false;

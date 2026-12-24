@@ -57,7 +57,7 @@ bool BindCalculation(const FGameplayModifierInfo& Mod, TArray<FGameplayAttribute
 #if WITH_EDITOR || WITH_DEV_AUTOMATION_TESTS
 
 struct MYTHIC_API FMythicReactionProjection {
-    TArray<FMassAbilityParameter> Parameters;
+    TArray<FMassAbilityStat> Parameters;
     FMassReactionSpec Reaction;
 
     static const FMythicTriggerSpec* SingleRule(const UTalentDefinition& Talent, FText& Error);
@@ -68,7 +68,7 @@ struct MYTHIC_API FMythicReactionProjection {
 };
 
 struct MYTHIC_API FMythicPassiveProjection {
-    TArray<FMassAbilityParameter> Parameters;
+    TArray<FMassAbilityStat> Parameters;
     TArray<FMassAbilityModifier> Modifiers;
 
     bool Translate(const UGameplayEffect& Effect, const FMythicStatRegistry& Registry,
@@ -77,9 +77,9 @@ struct MYTHIC_API FMythicPassiveProjection {
 
 struct MYTHIC_API FMythicTagProjection {
     FMassEffectSpec Buff;
-    FMassAbilityParameter Duration;
+    FMassAbilityStat Duration;
 
-    TConstArrayView<FMassAbilityParameter> Layout() const {
+    TConstArrayView<FMassAbilityStat> Layout() const {
         return MakeArrayView(&Duration, Duration.Key.IsValid() ? 1 : 0);
     }
 
@@ -91,9 +91,9 @@ struct MYTHIC_API FMythicEffectProjection {
     enum EValue { Recipient, Amount, Lifetime, Capacity, Slots };
 
     FMassEffectSpec Buff;
-    FMassAbilityParameter Values[Slots];
+    FMassAbilityStat Values[Slots];
 
-    TConstArrayView<FMassAbilityParameter> Layout() const {
+    TConstArrayView<FMassAbilityStat> Layout() const {
         return MakeArrayView(Values, Values[Capacity].Key.IsValid() ? int32(Slots) : int32(Capacity));
     }
 

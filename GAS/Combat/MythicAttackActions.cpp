@@ -17,7 +17,7 @@ bool FAttackActions::Prepare(const UMythicItemizationDataRegistrySubsystem &Regi
     if (PlayRate.IsValid()) return true;
     const auto *Speed = Registry.FindStat(UMythicAttributeSet_Offense::GetAttackSpeedAttribute());
     if (!Speed) return false;
-    const FMassAbilityParameter Timing[]{{Speed->StatTag, 1.f}};
+    const FMassAbilityStat Timing[]{{Speed->StatTag, 1.f}};
     if (!Program.Compile(Timing, {}, Error)) return false;
     PlayRate = Speed->StatTag;
     return true;

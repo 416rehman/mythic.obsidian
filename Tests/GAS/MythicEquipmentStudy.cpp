@@ -54,7 +54,7 @@ bool Resolve(const FMythicActionAffixSnapshot &Snapshot, TSet<FGuid> &Winners, T
 
 FMassAbilityModifier ProjectRoll(const FMythicAppliedAffixState &Roll) {
     FMassAbilityModifier Rule;
-    Rule.Parameter = Roll.TargetStatTag;
+    Rule.Stat = Roll.TargetStatTag;
     Rule.Operation = static_cast<EMassAbilityOperation>(Roll.ModifierOp.GetValue());
     Rule.Magnitude = Roll.Magnitude;
     return Rule;
@@ -74,7 +74,7 @@ bool Compare(const FMythicActionAffixSnapshot &Snapshot, TMap<FGameplayAttribute
         || Winners.IsEmpty() || Subjects > MAX_int32 / Winners.Num()) return false;
 
     TArray<FGameplayAttribute> Attributes;
-    TArray<FMassAbilityParameter> Parameters;
+    TArray<FMassAbilityStat> Parameters;
     TArray<FMassAbilityModifier> Modifiers;
     TArray<FMassAbilitySourceView> Sources;
     Modifiers.Reserve(Winners.Num());
@@ -237,8 +237,8 @@ struct FOutfit {
             if (Bases.Contains(Key)) continue;
             const auto Attribute = Roll.TargetAttribute;
             const float Base = With.NonEquipmentBases.FindChecked(Attribute);
-            int32 Index = Profile.Parameters.IndexOfByPredicate([&](const auto &P) { return P.Key == Key; });
-            if (Index == INDEX_NONE) Index = Profile.Parameters.Add({Key, Base});
+            int32 Index = Profile.Stats.IndexOfByPredicate([&](const auto &P) { return P.Key == Key; });
+            if (Index == INDEX_NONE) Index = Profile.Stats.Add({Key, Base});
             Bases.Add(Key, Base);
             const auto *Removed = Before.Find(Attribute);
             Readings.Add({Index, After.FindChecked(Attribute), Removed ? *Removed : Base});
@@ -306,8 +306,8 @@ struct FTalentTransfer {
             const FName Key(*Def->GetPathName(), Expected.Num() + 1);
             if (!Rule || !Projected.Translate(*Rule, Error) || !Projected.ReadRolls(Grant, Copy, Rolls.Add(Key), Error)) return false;
             for (const auto &Parameter : Projected.Parameters) {
-                const auto *Prior = Profile->Parameters.FindByPredicate([&](const auto &P) { return P.Key == Parameter.Key; });
-                if (!Prior) Profile->Parameters.Add(Parameter);
+                const auto *Prior = Profile->Stats.FindByPredicate([&](const auto &P) { return P.Key == Parameter.Key; });
+                if (!Prior) Profile->Stats.Add(Parameter);
                 else if (Prior->Base != Parameter.Base) return false;
             }
             auto *Listener = NewObject<UMassAbilityReaction>(Set.Get());
@@ -426,7 +426,7 @@ struct FTalentTransfer {
     }
 
     bool Save(FParticipant Owner, FGuid Identity, FText &Error) {
-        if (!References.Subject(Owner, Identity)) return false;
+        if (!References.Participant(Owner, Identity)) return false;
         for (const auto &[Key, Inputs] : Rolls) {
             const int32 Definition = Kit->ReactionDefinition(Item, Key);
             if (!References.Define(Definition, FGuid::NewDeterministicGuid(Key.ToString()), 1)) return false;

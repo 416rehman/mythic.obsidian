@@ -4,7 +4,7 @@ namespace MythicMassCombat {
 
 bool FShieldGrants::Compile(FGameplayTag Balance, FGameplayTag Maximum, float Duration) {
     Shield = Balance;
-    const FMassAbilityParameter Layout[] = {{Shield, 0.f}, {Maximum, 0.f}};
+    const FMassAbilityStat Layout[] = {{Shield, 0.f}, {Maximum, 0.f}};
     static_assert(UE_ARRAY_COUNT(Layout) == Count);
     FMassEffectSpec Grant;
     Grant.Lifetime = EMassEffectLifetime::Timed;

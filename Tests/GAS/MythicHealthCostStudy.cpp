@@ -49,7 +49,7 @@ struct FPayments {
     }
 
     bool Compile(const UMythicItemizationDataRegistrySubsystem &Registry, float Fraction, FText &Error) {
-        FMassAbilityParameter Layout[Width];
+        FMassAbilityStat Layout[Width];
         const UMythicStatDefinition *Stats[]{
             Registry.GetStatRegistry().FindBalance(FLife::GetMaxHealthAttribute()),
             Registry.GetStatRegistry().FindBalance(FDefense::GetMaxShieldAttribute()),
@@ -63,7 +63,7 @@ struct FPayments {
         }
         Layout[Price].Key = GAS_SETBYCALLER_GENERIC;
         FMassAbilityModifier Rule;
-        Rule.Parameter = Layout[Price].Key;
+        Rule.Stat = Layout[Price].Key;
         Rule.Contributions.Add({Layout[Maximum].Key, Fraction});
         const auto *Class = UMythicAbilityCost_Health::StaticClass();
         const FMassAbilitySourceView Sources[]{{FGuid::NewDeterministicGuid(Class->GetPathName()), Class->GetFName(), MakeArrayView(&Rule, 1)}};

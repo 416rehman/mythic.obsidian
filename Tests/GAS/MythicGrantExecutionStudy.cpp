@@ -245,7 +245,7 @@ struct FTimedChain {
         Seed = First;
         Owner = Participant(Group, Source);
         Tag = Status.State;
-        FMassAbilityParameter Balance{GAS_STATE_HEALTH, InitialHealth};
+        FMassAbilityStat Balance{GAS_STATE_HEALTH, InitialHealth};
         Balance.Minimum = {EMassAbilityLimitMode::Fixed, 0.f, {}, true};
         FMassEffectSpec Spec;
         Spec.ApplicationTag = Status.Type;
@@ -428,7 +428,7 @@ struct FChain {
 
     bool Collect(UE::MassAbilities::FTargetSelection &Selector, const UE::MassAbilities::FTargetRequest &Targets,
             int32 Victim, TConstArrayView<int32> Matches, double Radius) const {
-        if (!Selector.Begin(Targets, Identities[Victim].Subject, Identities)) return false;
+        if (!Selector.Begin(Targets, Identities[Victim].Participant, Identities)) return false;
         const FVector &Origin = Bodies[Victim].Center;
         const FGameplayTagContainer Tags;
         for (int32 Index : Matches) {
@@ -441,7 +441,7 @@ struct FChain {
 
     bool Eligible(int32 Index, FSearch *Search, int32 Wave) const {
         const auto &Id = Group.Subjects[Index].Id;
-        if (Participant(Group, Index) != Identities[Index].Subject || Id.GetAuthorityGuid() != Identities[Index].Id) return false;
+        if (Participant(Group, Index) != Identities[Index].Participant || Id.GetAuthorityGuid() != Identities[Index].Id) return false;
         const auto Allowed = [&] {
             return Group.Matches(Index) && UMythicCombatRelationshipLibrary::CanHarm(World, Grant.Owner, Id);
         };
@@ -455,7 +455,7 @@ struct FChain {
     bool Select(int32 Victim, const FReactionResponse &Response, TArray<int32> &Recipients,
             FSearch *Search = nullptr, int32 Wave = 0, TConstArrayView<int32> Prepared = {}) {
         const auto &Targets = Response.Targets;
-        if (Response.Target != Participant(Group, Victim) || Response.Target != Identities[Victim].Subject) return false;
+        if (Response.Target != Participant(Group, Victim) || Response.Target != Identities[Victim].Participant) return false;
         if (Search && !Prepared.IsEmpty() && !Targets.Criteria && Targets.Radius == Grant.Rule.Radius
                 && Targets.MaxTargets == Prepared.Num()) {
             Recipients.Reset();
@@ -764,7 +764,7 @@ struct FChain {
             auto &Effects = *Runtime;
             // A saved pulse needs its recipient even after the previous applications leave the log.
             const uint64 Context = ((uint64(Slot) + 1) << 32) | uint32(Recipient);
-            const auto Request = Effects.RequestFor(Response, Identities[Recipient].Subject, Context);
+            const auto Request = Effects.RequestFor(Response, Identities[Recipient].Participant, Context);
             return Run.Timed->Apply(Effects, Request, Recipient, Row, Values.Duration);
         };
         for (int32 VictimSlot = 0; VictimSlot < Run.Victims.Num(); ++VictimSlot) {
@@ -1290,7 +1290,7 @@ struct FTrial : FChain {
                 }
                 Group.Subjects[I].Entity = {};
                 // Mass participants start at two. Keep the old life only for attributing its descendants.
-                Identities[I].Subject = {1, uint32(I + 1)};
+                Identities[I].Participant = {1, uint32(I + 1)};
                 continue;
             }
             auto &Spawn = Population.AddDefaulted_GetRef();
@@ -1313,7 +1313,7 @@ struct FTrial : FChain {
             if (!Loaded.IsValid() || !Body.Center.Equals(Loaded.Center) || Body.Radius != Loaded.Radius
                 || Body.HalfHeight != Loaded.HalfHeight) return Failed(*Index, TEXT("Changed combat shape or location"));
             Body = Loaded;
-            Identities[*Index].Subject = Participant(Group, *Index);
+            Identities[*Index].Participant = Participant(Group, *Index);
         }
         return Group.Matches(Source);
     }
@@ -1347,11 +1347,11 @@ struct FTrial : FChain {
         for (int32 I = 0; I < Bodies.Num(); ++I) {
             const int32 Index = bLoading ? Bodies.Num() - I - 1 : I;
             const auto &Identity = Identities[Index];
-            if (!Rules.Subject(Identity.Subject, Identity.Id)) return false;
+            if (!Rules.Participant(Identity.Participant, Identity.Id)) return false;
             const auto &Subject = Group.Subjects[Index];
             if (bLoading) Run.Search.Killed[Index] = Native.Living->GetPersistentNPCRegistry()->IsPermaDead(Subject.Id);
             if (Run.Search.Killed[Index]) continue;
-            if (!Group.Matches(Index) || !Effects.Subject(Identity.Subject, Identity.Id)) return false;
+            if (!Group.Matches(Index) || !Effects.Participant(Identity.Participant, Identity.Id)) return false;
             auto &Row = Trace.Groups[Index];
             auto &Health = Timed.Health[Index];
             if (bLoading) {
@@ -1400,12 +1400,12 @@ struct FTrial : FChain {
             const auto &Spec = Event.Effect.Spec;
             if (Event.Change != EEffectChange::Restored || !Spec.Context || Spec.Context >= uint64(Bodies.Num())) return false;
             const int32 Index = int32(Spec.Context);
-            if (!Expected[Index] || Spec.Target != Identities[Index].Subject || Spec.Source != Timed.Owner
+            if (!Expected[Index] || Spec.Target != Identities[Index].Participant || Spec.Source != Timed.Owner
                 || Spec.Stacks != Trace.Groups[Index].Stacks || Timed.Last[Index] != Spec.Context
                 || !Timed.Resolve(Runtime, Delivery, Index)) return false;
             Expected[Index] = false;
         }
-        const FReactionEvent Duplicate{Reaction.Grant.Owner, Identities[FirstVictim].Subject, Grant.Rule.TriggerEvent,
+        const FReactionEvent Duplicate{Reaction.Grant.Owner, Identities[FirstVictim].Participant, Grant.Rule.TriggerEvent,
             uint64(FirstVictim), State.Elapsed};
         const auto Result = Reaction.Deliver(Duplicate, {}, 1.f, 0.f, [](uint64) { return 0.f; },
             [](const FReactionResponse &) { return false; });

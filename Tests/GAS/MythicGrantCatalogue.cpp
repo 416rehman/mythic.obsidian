@@ -230,7 +230,7 @@ struct FCatalogue {
                     UE::MassAbilities::FAbilityReferences Refs;
                     FMassReactionCheckpoint Saved;
                     const auto Old = Active->Grant;
-                    if (!Refs.Subject(Old.Owner, Owner.Id.GetAuthorityGuid())
+                    if (!Refs.Participant(Old.Owner, Owner.Id.GetAuthorityGuid())
                         || !Refs.Define(Active->Definition, FGuid::NewDeterministicGuid(Talent.Definition->GetPathName()), 1)
                         || !Active->Batch.Reset() || !Active->Runtime.WriteCheckpoint(Refs, Active->Batch, At, Saved, Error)
                         || !Equip() || Active->Grant.Handle == Old.Handle || Active->Grant.Owner != Old.Owner
