@@ -33,6 +33,7 @@
 #include "Mass/Processors/MythicHusbandryProcessor.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
+#include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "System/MythicAssetManager.h"
@@ -425,7 +426,11 @@ private:
                 {Keeper, Merchant})) return false;
             IMythicInteractable::Execute_OnPrimaryInteract(&Stall, &Pawn);
             Test.TestTrue(TEXT("A fresh order could be placed"), Stall.Server_IsOpener(&Visitor));
-            Test.TestTrue(TEXT("The merchant can be killed"), MythicMassHit::NpcHitsNpc(Living, Keeper, Keeper, UE_BIG_NUMBER).bKilled);
+            // The first wound stores the merchant's health.
+            MythicMassHit::NpcHitsNpc(Living, Keeper, Keeper, GetDefault<UMythicCombatSettings>()->MinChipDamage);
+            FMythicCondition Body;
+            Test.TestTrue(TEXT("The merchant can be killed"), Living.ReadBodyCondition(Keeper, Merchant, Body)
+                && MythicMassHit::NpcHitsNpc(Living, Keeper, Keeper, Body.MaxHealth * 100.f).bKilled);
             Stage = EStage::Death;
             Waiting = TEXT("the merchant's death");
             return false;
