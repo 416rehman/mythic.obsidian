@@ -23,7 +23,6 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/OverlapResult.h"
-#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -32,10 +31,9 @@
 #include "Itemization/Inventory/Fragments/Passive/PlaceableFragment.h"
 #include "Materials/MaterialInterface.h"
 #include "NavigationSystem.h"
-#include "NavModifierComponent.h"
-#include "PhysicsEngine/BodySetup.h"
 #include "World/Camping/MythicInfluenceSourceComponent.h"
 #include "World/LivingWorld/Spawn/MythicSpawnProtectionComponent.h"
+#include "World/Props/MythicPlacedProps.h"
 
 FMythicPlacementParams::FMythicPlacementParams()
     : FMythicPlacementParams(UMythicIdentitySettings::Get()) {}
@@ -50,34 +48,6 @@ FMythicPlacementParams::FMythicPlacementParams(const UMythicIdentitySettings& Po
 
 namespace {
 constexpr float GoldenAngleRadians = UE_TWO_PI / (UE_GOLDEN_RATIO * UE_GOLDEN_RATIO);
-
-void RegisterStructureNavigation(AActor& Structure) {
-    if (Structure.FindComponentByClass<UNavModifierComponent>()) return;
-
-    bool bHasBlocker = false;
-    for (UActorComponent* Component : Structure.GetComponents()) {
-        auto* Body = Cast<UPrimitiveComponent>(Component);
-        if (!Body || !Body->IsRegistered() || !Body->IsCollisionEnabled() || !Body->CanEverAffectNavigation()) continue;
-
-        // The stock modifier gathers every navigation-relevant collision body, including overlap-only shelter volumes.
-        if (!Body->IsQueryCollisionEnabled() || Body->GetCollisionResponseToChannel(ECC_Pawn) != ECR_Block) {
-            Body->SetCanEverAffectNavigation(false);
-            continue;
-        }
-        if (const UBodySetup* Setup = Body->GetBodySetup()) {
-            const auto& Shapes = Setup->AggGeom;
-            bHasBlocker |= !Shapes.BoxElems.IsEmpty() || !Shapes.ConvexElems.IsEmpty()
-                || !Shapes.SphereElems.IsEmpty() || !Shapes.SphylElems.IsEmpty();
-        }
-    }
-
-    // Without simple collision the engine would block an arbitrary box at the actor origin.
-    if (bHasBlocker) {
-        auto* Modifier = NewObject<UNavModifierComponent>(&Structure);
-        Structure.AddInstanceComponent(Modifier);
-        Modifier->RegisterComponent();
-    }
-}
 
 bool IsSolidCover(const FHitResult& Hit) {
     const UPrimitiveComponent* Component = Hit.GetComponent();
@@ -190,7 +160,11 @@ EPlaceablePlacementResult FindDeployablePlacement(const UPlaceableFragment& Plac
     const FVector TraceEnd = AimOrigin + AimDirection.GetSafeNormal() * Placeable.MaxPlacementReach;
     FCollisionQueryParams Params(SCENE_QUERY_STAT(MythicDeployPlaceable), false, &Placer);
     FHitResult Hit;
-    const bool bHit = World->LineTraceSingleByChannel(Hit, AimOrigin, TraceEnd, ECC_Visibility, Params);
+    bool bHit = World->LineTraceSingleByChannel(Hit, AimOrigin, TraceEnd, ECC_Visibility, Params);
+    // A camera behind the player aims past the reach, so the item goes on the ground below the end of it.
+    if (!bHit && Placeable.bRequireGroundSurface) {
+        bHit = World->LineTraceSingleByChannel(Hit, TraceEnd, TraceEnd - FVector::UpVector * Placeable.MaxPlacementReach, ECC_Visibility, Params);
+    }
     const FVector Point = bHit ? Hit.ImpactPoint : TraceEnd;
     const float Clearance = Placeable.RequiredClearanceRadius;
     const FVector ClearanceCenter = bHit ? Point + Hit.ImpactNormal * (Clearance + UMythicIdentitySettings::Get().GroundClearance) : Point;
@@ -223,37 +197,6 @@ EPlaceablePlacementResult FindDeployablePlacement(const UPlaceableFragment& Plac
     const FVector Extent(Radius, Radius, Settings.GateHeight);
     return World->OverlapBlockingTestByChannel(Center + Up + FVector::UpVector * Extent.Z, Facing, ECC_Pawn,
         FCollisionShape::MakeBox(Extent), Params) ? EPlaceablePlacementResult::Obstructed : Result;
-}
-
-void RegisterDeployedFootprint(AActor& Structure) {
-    USceneComponent* Root = Structure.GetRootComponent();
-    if (!Structure.HasAuthority() || Structure.GetNetMode() == NM_Client || !Root) return;
-
-    RegisterStructureNavigation(Structure);
-    if (Structure.FindComponentByClass<UMythicSpawnProtectionComponent>() || Structure.FindComponentByClass<UMythicShelterAuraComponent>()) {
-        return;
-    }
-
-    FBox Footprint(ForceInit);
-    TInlineComponentArray<UStaticMeshComponent*> Meshes(&Structure);
-    for (const UStaticMeshComponent* Component : Meshes) {
-        const UStaticMesh* Mesh = Component->GetStaticMesh();
-        if (Mesh && Component->IsVisible() && !Component->bHiddenInGame && !Component->IsA<UInstancedStaticMeshComponent>()) {
-            const FTransform MeshToRoot = Component->GetComponentTransform().GetRelativeTransform(Root->GetComponentTransform());
-            Footprint += Mesh->GetBoundingBox().TransformBy(MeshToRoot);
-        }
-    }
-    if (!Footprint.IsValid || Footprint.GetExtent().ContainsNaN() || Footprint.GetExtent().IsNearlyZero()) {
-        return;
-    }
-    Footprint.Min.Z = FMath::Min(Footprint.Min.Z, 0.0);
-
-    auto* Protection = NewObject<UMythicSpawnProtectionComponent>(&Structure);
-    Structure.AddInstanceComponent(Protection);
-    Protection->SetupAttachment(Root);
-    Protection->SetRelativeLocation(Footprint.GetCenter());
-    Protection->InitBoxExtent(Footprint.GetExtent().ComponentMax(FVector(1.0f)));
-    Protection->RegisterComponent();
 }
 
 static EObservation Observe(const FMythicMassViewer& Viewer, const FVector& CapsuleCenter, float CapsuleRadius,
@@ -312,6 +255,10 @@ EMythicSpawnPlacementResult CheckSpawn(const UWorld* World, const FMythicPlaceme
     if (IgnoredActor) {
         Query.AddIgnoredActor(IgnoredActor);
     }
+
+    const auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto* Placed = Living && Params.bRespectSpawnProtection ? Living->GetPlacedProps() : nullptr;
+    if (Placed && Placed->Covers(CapsuleCenter, Radius, HalfHeight)) return EMythicSpawnPlacementResult::Protected;
 
     TArray<FOverlapResult> Overlaps;
     World->OverlapMultiByChannel(Overlaps, CapsuleCenter, FQuat::Identity, ECC_Pawn, Capsule, Query);

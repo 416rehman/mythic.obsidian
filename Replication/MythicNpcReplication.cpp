@@ -34,6 +34,8 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/Props/MythicPropSubsystem.h"
+#include "World/Sites/MythicWorldSites.h"
 #include <atomic>
 
 namespace {
@@ -503,6 +505,8 @@ void UMythicNpcReplicationSubsystem::Index(FMassEntityHandle Entity, FMythicNpcV
     ByInstance.Add(View.Frame.Instance, Entity);
     const auto& At = View.Frame.Motion.Location;
     if (LocalGrid) LocalGrid->Add(Entity, FBox(At, At));
+    auto* Props = View.Frame.PlacedItem.IsNone() ? nullptr : GetWorld()->GetSubsystem<UMythicPropSubsystem>();
+    if (Props) Props->Show(Entity, View.Frame.PlacedItem, View.Frame.Pose());
 }
 
 void UMythicNpcReplicationSubsystem::Withdraw(FMassEntityHandle Entity) {
@@ -515,6 +519,8 @@ void UMythicNpcReplicationSubsystem::Withdraw(FMassEntityHandle Entity) {
     Instances.RemoveAtSwap(Slot, 1, EAllowShrinking::No);
     MotionSlots.RemoveAtSwap(Slot);
     if (Instances.IsValidIndex(Slot)) Views.FindChecked(ByInstance.FindChecked(Instances[Slot])).Slot = Slot;
+    auto* Props = View->Frame.PlacedItem.IsNone() ? nullptr : GetWorld()->GetSubsystem<UMythicPropSubsystem>();
+    if (Props) Props->Hide(Entity);
     Views.Remove(Entity);
 }
 
@@ -627,18 +633,18 @@ void UMythicNpcReplicationSubsystem::Receive(FMassEntityHandle Entity, const FMy
     else if (bMoved) MoveInGrid(Entity, Before, View.Frame.Motion.Location);
 }
 
-bool UMythicNpcReplicationSubsystem::PublishSite(FMassEntityHandle Entity, FMythicEntityPresentationInstance Instance,
-    const FTransform& Pose, const FPrimaryAssetId& Identity, const FVector& Anchor) {
-    if (!Instance.IsValid() || !Identity.IsValid() || !Entity.IsSet() || Views.Contains(Entity)) return false;
+bool UMythicNpcReplicationSubsystem::PublishSite(FMassEntityHandle Entity, FMythicEntityPresentationInstance Instance, const FMythicWorldSite& Site) {
+    if (!Instance.IsValid() || !Site.Identity.IsValid() || !Entity.IsSet() || Views.Contains(Entity)) return false;
     FMythicNpcView View;
     auto& Frame = View.Frame;
     Frame.Instance = Instance;
     Frame.Presentation = EMythicMassPresentation::Site;
-    Frame.PublicIdentity = Identity.PrimaryAssetName;
-    const double Ground = Pose.GetLocation().Z;
-    Frame.Motion.Location = FVector(Anchor.X, Anchor.Y, Ground).GridSnap(0.1);
-    Frame.Motion.Yaw = FRotator::CompressAxisToShort(Pose.Rotator().Yaw);
-    Frame.AnchorHeight = static_cast<uint16>(FMath::Clamp(FMath::RoundToInt(Anchor.Z - Ground), 0, MAX_uint16));
+    Frame.PublicIdentity = Site.Identity.PrimaryAssetName;
+    Frame.PlacedItem = Site.PlacedItem;
+    const double Ground = Site.Pose.GetLocation().Z;
+    Frame.Motion.Location = FVector(Site.Anchor.X, Site.Anchor.Y, Ground).GridSnap(0.1);
+    Frame.Motion.Yaw = FRotator::CompressAxisToShort(Site.Pose.Rotator().Yaw);
+    Frame.AnchorHeight = static_cast<uint16>(FMath::Clamp(FMath::RoundToInt(Site.Anchor.Z - Ground), 0, MAX_uint16));
     Index(Entity, Views.Add(Entity, MoveTemp(View)));
     return true;
 }

@@ -44,6 +44,7 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
+#include "World/Props/MythicPlacedProps.h"
 #include "World/Sites/MythicWorldSites.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
 #include "Itemization/Vendor/MythicWorldVendors.h"
@@ -1125,6 +1126,8 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     Sites = NewObject<UMythicWorldSites>(this);
     Storage = NewObject<UMythicWorldStorage>(this);
     Storage->Initialize(*this);
+    PlacedProps = NewObject<UMythicPlacedProps>(this);
+    PlacedProps->Initialize(*this);
     Vendors = NewObject<UMythicWorldVendors>(this);
     Vendors->Initialize(*this);
     DomesticPopulation = NewObject<UMythicDomesticPopulation>(this);
@@ -1453,7 +1456,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             && Visit(EId::Domestic, Living.DomesticPopulation.Get(), Domestic)
             && Visit(EId::PlayerEconomy, &PlayerEconomy, PlayerEconomy)
             && Visit(EId::Conditions, &Conditions, Conditions)
-            && Visit(EId::Storage, Living.Storage.Get(), Containers);
+            && Visit(EId::Storage, Living.Storage.Get(), Containers)
+            && Visit(EId::PlacedProps, Living.PlacedProps.Get(), Props);
     }
 
     template <typename T, typename Storage>
@@ -1663,6 +1667,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     UMythicDesignerSpawnerRegistry::FCheckpoint Placements;
     UMythicDomesticPopulation::FCheckpoint Domestic;
     UMythicWorldStorage::FCheckpoint Containers;
+    UMythicPlacedProps::FCheckpoint Props;
     const UMythicLivingWorldSubsystem &Living;
     const uint64 PreparedRun = Living.SimulationRun;
     FSimulationEpoch Epoch;

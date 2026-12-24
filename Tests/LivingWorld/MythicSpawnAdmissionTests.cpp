@@ -645,19 +645,6 @@ bool FMythicSpawnProtectionPlacementTest::RunTest(const FString& Parameters) {
         Params.bRequireOutdoorSpace = true;
         TestEqual(TEXT("An ambient placement rejects the same roofed interior"),
             MythicPlacement::CheckSpawn(World, Params, LowerFloor), EMythicSpawnPlacementResult::Protected);
-        Params.bRequireOutdoorSpace = false;
-        MythicPlacement::RegisterDeployedFootprint(*Owner);
-        MythicPlacement::RegisterDeployedFootprint(*Owner);
-        TInlineComponentArray<UMythicSpawnProtectionComponent*> Footprints(Owner);
-        TestEqual(TEXT("Deploy registration adds one protection volume"), Footprints.Num(), 1);
-        TestEqual(TEXT("A deployed roof protects the footprint down to its placement surface"),
-            MythicPlacement::CheckSpawn(World, Params, LowerFloor), EMythicSpawnPlacementResult::Protected);
-        TestEqual(TEXT("The deployed protection respects the mesh footprint"),
-            MythicPlacement::CheckSpawn(World, Params, LowerFloor + FVector(500.0f, 0.0f, 0.0f)),
-            EMythicSpawnPlacementResult::Ready);
-        Owner->Destroy();
-        TestEqual(TEXT("Destroying the deployment releases the protection"),
-            MythicPlacement::CheckSpawn(World, Params, LowerFloor), EMythicSpawnPlacementResult::Ready);
     }
     World->DestroyWorld(false);
     return true;

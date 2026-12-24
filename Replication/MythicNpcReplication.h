@@ -19,6 +19,7 @@ struct FMythicCombatCapsule;
 struct FMythicMassViewer;
 class UMythicLivingWorldSubsystem;
 struct FMythicNpcView;
+struct FMythicWorldSite;
 class UMythicNpcReplicationSubsystem;
 
 USTRUCT()
@@ -73,6 +74,8 @@ struct FMythicNpcFrame {
     UPROPERTY() FMythicKindId KindId;
     UPROPERTY() uint8 Coat = 0;
     UPROPERTY() uint8 Phase = 0;
+    // Set for a site that a player put down. Its prop is built from this item, and other sites bring their own meshes.
+    UPROPERTY() FName PlacedItem;
 
     FTransform Pose() const;
     bool Intersects(const FMythicMassViewer& Viewer, float Lead) const;
@@ -359,9 +362,8 @@ public:
 #endif
     void ReceivePoses(uint32 Stamp, TConstArrayView<FMythicNpcPoseUpdate> Updates);
     void Receive(FMassEntityHandle Entity, const FMythicNpcFrame& Frame);
-    /** Anchor is the world position players aim at. The row stands on the ground below it. */
-    bool PublishSite(FMassEntityHandle Entity, FMythicEntityPresentationInstance Instance, const FTransform& Pose,
-        const FPrimaryAssetId& Identity, const FVector& Anchor);
+    /** The row stands on the ground below the point players aim at. */
+    bool PublishSite(FMassEntityHandle Entity, FMythicEntityPresentationInstance Instance, const FMythicWorldSite& Site);
     void Publish(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity);
     static void ConfigureMotion(FMassEntityQuery& Query);
     void Update(FMassEntityQuery& Query, FMassExecutionContext& Context);

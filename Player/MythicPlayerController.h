@@ -872,12 +872,10 @@ private:
     void OnPendingGiftExpired();
     bool IsWithinGiftRange(const AMythicPlayerController *Other) const;
 
-    void HandleDeployClassLoaded(FSoftObjectPath ClassPath, FMythicPendingDeploy Pending);
-
-    void FinishDeployPlaceable(UClass *DeployedClass, const FMythicPendingDeploy &Pending);
+    void FinishDeployPlaceable(const FMythicPendingDeploy Pending);
     bool HasDeploymentRoom();
     bool DeployPen(const FTransform& Gate);
-    AActor *SpawnDeployedPlaceable(UClass *DeployedClass, const FTransform &Transform);
+    bool DeployProp(UMythicItemInstance &Item, const FTransform &Pose);
 
     friend class UMythicCheatManager;
 
@@ -886,9 +884,6 @@ private:
     /** Maximum simultaneous placeables owned by this player; zero leaves deployment uncapped. */
     UPROPERTY(EditDefaultsOnly, Category = "Placeable")
     int32 MaxDeployedPlaceables = 0;
-
-    UPROPERTY()
-    TArray<TWeakObjectPtr<AActor>> DeployedPlaceables;
 
     void CheckZoneEntry();
 

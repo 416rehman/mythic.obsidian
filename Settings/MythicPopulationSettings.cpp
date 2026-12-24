@@ -27,6 +27,7 @@ void UMythicPopulationSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &Ou
     AddIfSet(FeedAction.ToSoftObjectPath());
     AddIfSet(BreedAction.ToSoftObjectPath());
     AddIfSet(CollectAction.ToSoftObjectPath());
+    AddIfSet(PackUpAction.ToSoftObjectPath());
     for (const auto& Pair : NpcTemplates) AddIfSet(Pair.Value.ToSoftObjectPath());
 }
 
@@ -52,6 +53,10 @@ EDataValidationResult UMythicPopulationSettings::IsDataValid(FDataValidationCont
         || PenSupports.IsEmpty() || PenSupports.ContainsByPredicate([](const FVector2D& Point) { return Point.ContainsNaN(); })
         || PenIdentity.IsNull() || StockAction.IsNull() || FeedAction.IsNull() || BreedAction.IsNull() || CollectAction.IsNull()) {
         Context.AddError(LOCTEXT("Pen", "Set gate identity and height, a footprint with ground samples and tolerance, capacity and the four husbandry actions."));
+        Result = EDataValidationResult::Invalid;
+    }
+    if (PackUpAction.IsNull()) {
+        Context.AddError(LOCTEXT("PackUp", "Set Pack Up Action. Without it, players cannot take back what they put down."));
         Result = EDataValidationResult::Invalid;
     }
     if (!HasValidAdmission()) {

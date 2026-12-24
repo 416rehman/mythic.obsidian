@@ -16,31 +16,26 @@
 #include "Player/MythicPlayerController.h"
 #include "UI/HUD/MythicHudNotice.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "World/Props/MythicPropLayout.h"
+#include "World/Props/MythicPropSubsystem.h"
 
 bool FMythicPlacementPreview::Begin(AMythicPlayerController& Player, UMythicInventoryComponent& From, int32 Slot) {
     APawn* Pawn = Player.GetPawn();
     auto* Item = From.GetItem(Slot);
     const auto* Definition = Item ? Item->GetItemDefinition() : nullptr;
-    const auto* Kit = Item ? Item->GetFragment<UPlaceableFragment>() : nullptr;
-    if (!Player.IsLocalController() || !Pawn || !Definition || Definition->WorldMesh.IsNull() || !Kit || !Kit->HasDeployment()
+    const auto* Kit = UPlaceableFragment::Find(Item);
+    if (!Player.IsLocalController() || !Pawn || !Definition || !Kit || !Kit->HasDeployment()
         || !Item->GetItemInstanceGuid().IsValid() || !From.CanPlayerTakeFromSlot(Slot)) return false;
     Cancel();
     Inventory = &From;
     Index = Slot;
     Source = Item->GetItemInstanceGuid();
-
-    auto* Mesh = NewObject<UStaticMeshComponent>(Pawn, NAME_None, RF_Transient);
-    Ghost = Mesh;
-    Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-    Mesh->SetCanEverAffectNavigation(false);
-    Mesh->SetCastShadow(false);
-    Mesh->SetOnlyOwnerSee(true);
-    Mesh->SetVisibility(false);
-    Mesh->RegisterComponent();
-    const auto Visual = Definition->WorldMesh;
-    if (auto* Ready = Visual.Get()) Mesh->SetStaticMesh(Ready);
-    else UAssetManager::GetStreamableManager().RequestAsyncLoad(Visual.ToSoftObjectPath(),
-        FStreamableDelegate::CreateWeakLambda(Mesh, [Mesh, Visual] { Mesh->SetStaticMesh(Visual.Get()); }));
+    Holder = Pawn;
+    if (!Kit->bLivestockPen) {
+        Pawn->GetWorld()->GetSubsystemChecked<UMythicPropSubsystem>()->Load(Definition->GetPrimaryAssetId().PrimaryAssetName, {});
+    } else if (!Definition->WorldMesh.Get()) {
+        MeshLoad = UAssetManager::GetStreamableManager().RequestAsyncLoad(Definition->WorldMesh.ToSoftObjectPath());
+    }
 
     const auto* Input = UCommonInputSubsystem::Get(Player.GetLocalPlayer());
     const bool bGamepad = Input && Input->GetCurrentInputType() == ECommonInputType::Gamepad;
@@ -55,16 +50,39 @@ bool FMythicPlacementPreview::Begin(AMythicPlayerController& Player, UMythicInve
     return true;
 }
 
+void FMythicPlacementPreview::AddGhosts(APawn& Pawn, const UItemDefinition& Definition, const UPlaceableFragment& Kit) {
+    const auto Add = [this, &Pawn](const UStaticMeshComponent* Look, const FTransform& Pose) {
+        auto* Mesh = NewObject<UStaticMeshComponent>(&Pawn, UStaticMeshComponent::StaticClass(), NAME_None, RF_Transient,
+            const_cast<UStaticMeshComponent*>(Look));
+        Mesh->SetMobility(EComponentMobility::Movable);
+        Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Mesh->SetCanEverAffectNavigation(false);
+        Mesh->SetCastShadow(false);
+        Mesh->SetOnlyOwnerSee(true);
+        Mesh->SetVisibility(false);
+        Mesh->RegisterComponent();
+        Ghosts.Add({Mesh, Pose});
+        return Mesh;
+    };
+    if (Kit.bLivestockPen) {
+        if (auto* Fence = Definition.WorldMesh.Get()) Add(nullptr, FTransform::Identity)->SetStaticMesh(Fence);
+        return;
+    }
+    const auto* Layout = Pawn.GetWorld()->GetSubsystemChecked<UMythicPropSubsystem>()->FindLayout(Definition.GetPrimaryAssetId().PrimaryAssetName);
+    if (!Layout) return;
+    for (const auto& Part : Layout->Meshes) Add(Part.Settings, Part.Pose);
+}
+
 void FMythicPlacementPreview::Update(AMythicPlayerController& Player, bool bConfirm) {
     APawn* Pawn = Player.GetPawn();
-    auto* Mesh = Ghost.Get();
     auto* From = Inventory.Get();
     auto* Item = From ? From->GetItem(Index) : nullptr;
-    const auto* Kit = Item && Item->GetItemInstanceGuid() == Source ? Item->GetFragment<UPlaceableFragment>() : nullptr;
-    if (!Pawn || !Mesh || Mesh->GetOwner() != Pawn || !Kit || Item->GetStacks() <= 0) {
+    const auto* Kit = Item && Item->GetItemInstanceGuid() == Source ? UPlaceableFragment::Find(Item) : nullptr;
+    if (!Pawn || Pawn != Holder.Get() || !Kit || Item->GetStacks() <= 0) {
         Cancel();
         return;
     }
+    if (Ghosts.IsEmpty()) AddGhosts(*Pawn, *Item->GetItemDefinition(), *Kit);
     FVector Eye;
     FRotator Aim;
     Pawn->GetActorEyesViewPoint(Eye, Aim);
@@ -79,22 +97,21 @@ void FMythicPlacementPreview::Update(AMythicPlayerController& Player, bool bConf
         Direction = ((bHit ? Hit.ImpactPoint : End) - Eye).GetSafeNormal(UE_SMALL_NUMBER, Direction);
     }
 
-    // A stationary reticle over a loaded mesh needs no repeated support or volume tests. Confirm always rechecks.
-    if (!bConfirm && Mesh->IsVisible() && LastEye.Equals(Eye) && LastDirection.Equals(Direction)) return;
+    // A stationary reticle over a visible ghost needs no repeated support or volume tests. Confirm always rechecks.
+    if (!bConfirm && bVisible && LastEye.Equals(Eye) && LastDirection.Equals(Direction)) return;
     LastEye = Eye;
     LastDirection = Direction;
     FTransform Pose;
     const auto Result = MythicPlacement::FindDeployablePlacement(*Kit, *Pawn, Eye, Direction, Pose);
     const bool bValid = Result == EPlaceablePlacementResult::Valid;
-    if (Mesh->GetStaticMesh()) {
-        const auto* Settings = GetDefault<UMythicLootSettings>();
-        auto* Blocked = Settings->BlockedPlacementMaterial.Get();
-        Mesh->SetWorldTransform(Pose);
-        if (bValid && Mesh->HasOverrideMaterials()) Mesh->EmptyOverrideMaterials();
-        if (!bValid && Blocked && !Mesh->HasOverrideMaterials()) {
-            for (int32 Slot = 0; Slot < Mesh->GetNumMaterials(); ++Slot) Mesh->SetMaterial(Slot, Blocked);
-        }
-        Mesh->SetVisibility(bValid || Blocked);
+    auto* Blocked = GetDefault<UMythicLootSettings>()->BlockedPlacementMaterial.Get();
+    bVisible = !Ghosts.IsEmpty() && (bValid || Blocked);
+    for (const auto& Ghost : Ghosts) {
+        auto* Mesh = Ghost.Mesh.Get();
+        if (!Mesh) continue;
+        Mesh->SetWorldTransform(Ghost.Pose * Pose);
+        Mesh->SetOverlayMaterial(bValid ? nullptr : Blocked);
+        Mesh->SetVisibility(bVisible);
     }
     if (bConfirm && bValid) {
         Player.ServerDeployPlaceable(From, Index, Source, Direction);
@@ -108,6 +125,8 @@ void FMythicPlacementPreview::Update(AMythicPlayerController& Player, bool bConf
 }
 
 void FMythicPlacementPreview::Cancel() {
-    if (auto* Mesh = Ghost.Get()) Mesh->DestroyComponent();
+    for (const auto& Ghost : Ghosts) {
+        if (auto* Mesh = Ghost.Mesh.Get()) Mesh->DestroyComponent();
+    }
     *this = {};
 }

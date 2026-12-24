@@ -27,18 +27,26 @@ FMythicSiteSpot UMythicSiteComponent::MakeSpot(const AActor& Prop) const {
     FMythicSiteSpot Spot;
     Spot.Id = FActorInstanceGuid::GetActorInstanceGuid(Prop);
     Spot.Pose = Prop.GetActorTransform();
-    Spot.Anchor = Spot.Pose.TransformPosition(AimPoint);
-    if (!AimPoint.IsZero()) return Spot;
     FBox Body(ForceInit);
     Prop.ForEachComponent<UStaticMeshComponent>(false, [&Body](UStaticMeshComponent* Mesh) {
-        if (Mesh->IsEditorOnly()) return;
-        const auto& Pose = Mesh->GetComponentTransform();
-        Body += Mesh->CalcBounds(Pose).GetBox();
-        if (const auto* Collision = Mesh->GetBodySetup()) Body += Collision->AggGeom.CalcAABB(Pose);
+        if (!Mesh->IsEditorOnly()) Body += MeasureMesh(*Mesh, Mesh->GetComponentTransform());
     });
-    // At least a centimeter above the top. Clients round the point, and a line of sight that grazes the prop is blocked.
-    if (Body.IsValid) Spot.Anchor.Z += FMath::CeilToDouble(Body.Max.Z - Spot.Anchor.Z) + 1.;
+    Spot.Anchor = FindAnchor(Spot.Pose, Body);
     return Spot;
+}
+
+FVector UMythicSiteComponent::FindAnchor(const FTransform& Pose, const FBox& Body) const {
+    auto Anchor = Pose.TransformPosition(AimPoint);
+    // At least a centimeter above the top. Clients round the point, and a line of sight that grazes the prop is blocked.
+    if (AimPoint.IsZero() && Body.IsValid) Anchor.Z += FMath::CeilToDouble(Body.Max.Z - Anchor.Z) + 1.;
+    return Anchor;
+}
+
+FBox UMythicSiteComponent::MeasureMesh(const UStaticMeshComponent& Mesh, const FTransform& Pose) {
+    auto Body = Mesh.CalcBounds(Pose).GetBox();
+    const auto* Shape = Mesh.GetStaticMesh().Get();
+    if (const auto* Collision = Shape ? Shape->GetBodySetup() : nullptr) Body += Collision->AggGeom.CalcAABB(Pose);
+    return Body;
 }
 
 void UMythicSiteComponent::BeginPlay() {

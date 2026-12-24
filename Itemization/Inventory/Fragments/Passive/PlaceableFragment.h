@@ -37,7 +37,7 @@ struct FPlaceablePlacementQuery {
     UPROPERTY(BlueprintReadWrite, Category = "Placeable")
     float SurfaceNormalZ = 1.0f;
 
-    // Distance (cm) from the placing player to the candidate point.
+    // Distance (cm) along the ground from the placing player to the candidate point.
     UPROPERTY(BlueprintReadWrite, Category = "Placeable")
     float DistanceFromInstigator = 0.0f;
 
@@ -68,7 +68,10 @@ class MYTHIC_API UPlaceableFragment : public UItemFragment {
     GENERATED_BODY()
 
 public:
-    DECLARE_FRAGMENT(Placeable)
+    /** How an item is put down, or null when it cannot be. Joined players read the same definition as the server. */
+    static const UPlaceableFragment *Find(const UMythicItemInstance *Item);
+
+    virtual bool NeedsInstance() const override { return false; }
 
     /** Deploy a grazing site through Population. Leave DeployedActorClass empty. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Placeable")
@@ -76,13 +79,19 @@ public:
 
     bool HasDeployment() const { return bLivestockPen == DeployedActorClass.IsNull(); }
 
-    // The actor deployed into the world when this item is placed. Soft so the (potentially heavy) deployable
-    // blueprint isn't pulled into memory merely by holding the item; the deploy action resolves it on use.
+    /**
+     * The prop players put down, such as a bench or a chest. Use a Blueprint of static meshes, lights, effects and one
+     * site component, with no graph. Players aim its own meshes before they confirm, every copy shares them, and its
+     * owner can pack it up again once it is empty. Leave this empty for a livestock pen.
+     */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Placeable")
     TSoftClassPtr<AActor> DeployedActorClass;
 
-    // Furthest (cm) from the player the item may be deployed. Defaults to the interaction reach (200cm) so placing
-    // feels consistent with other world interactions.
+    /**
+     * How far (cm) in front of the player the item can be put down. When the player aims further than this, the item
+     * goes on the ground below the end of the reach, at most this far down. Raise it for wide props that would
+     * otherwise stand against the player.
+     */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Placeable", meta = (ClampMin = "0.0"))
     float MaxPlacementReach = 200.0f;
 
@@ -124,4 +133,8 @@ public:
     static FPlaceablePreview DescribePlacement(EPlaceablePlacementResult Result);
 
     static FText DescribeDeployFailure(EPlaceableDeployResult DeployResult, EPlaceablePlacementResult PlacementResult);
+
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;
+#endif
 };

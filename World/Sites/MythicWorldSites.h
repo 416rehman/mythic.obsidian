@@ -3,6 +3,7 @@
 #include "Mass/EntityHandle.h"
 #include "UObject/PrimaryAssetId.h"
 #include "World/Entity/MythicEntityId.h"
+#include "World/Entity/MythicEntityPresentationTypes.h"
 #include "MythicWorldSites.generated.h"
 
 struct FMassEntityManager;
@@ -18,8 +19,10 @@ struct MYTHIC_API FMythicWorldSite {
     FVector Anchor = FVector::ZeroVector;
     /** Answers for the actions players can take here. */
     TWeakObjectPtr<UObject> Provider;
-    /** Null for a site made in play. */
+    /** Null for a pen, which has no prop. */
     TWeakObjectPtr<const UMythicSiteComponent> Settings;
+    /** The item this was before a player put it down. None for a place that the level or the world brought. */
+    FName PlacedItem;
     /** Set while a viewer is near. */
     FMassEntityHandle View;
 };
@@ -48,6 +51,8 @@ public:
 
     const FMythicWorldSite* Find(const FMythicEntityId& Id) const { return Sites.Find(Id); }
     FMassEntityHandle FindView(const FMythicEntityId& Id) const;
+    /** The site behind what a viewer sees, or null when it has left. */
+    const FMythicWorldSite* Resolve(FMythicEntityPresentationInstance Subject, FMythicEntityId& Id) const;
     bool IsEmpty() const { return Sites.IsEmpty(); }
 
     /** Visits the sites within Reach centimeters on the ground until Visit returns false. */

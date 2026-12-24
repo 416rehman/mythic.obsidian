@@ -36,6 +36,10 @@ struct FSerializedItemData {
     TArray<uint8> ByteData;
 
     bool Capture(UMythicItemInstance &Item);
+    /** Captures part of a stack that stays where it is. The caller removes that many. */
+    bool CapturePart(UMythicItemInstance &Item, int32 Count);
+    /** Reads or writes the captured item. */
+    void Visit(FArchive &Ar);
     bool Stage(UObject *ItemOuter, int32 Index, TStrongObjectPtr<UMythicItemInstance> &OutItem) const;
     static bool WritePayload(UMythicItemInstance &Item, FArchive &Writer);
     static bool StagePayload(UObject *ItemOuter, int32 Index, const FSoftClassPath &ClassPath,

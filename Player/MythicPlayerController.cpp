@@ -82,6 +82,8 @@
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Itemization/Inventory/Fragments/Passive/PlaceableFragment.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "World/Props/MythicPlacedProps.h"
+#include "World/Props/MythicPropSubsystem.h"
 #include "Engine/AssetManager.h"
 #include "Engine/GameInstance.h"
 #include "Engine/LocalPlayer.h"
@@ -2352,7 +2354,7 @@ void AMythicPlayerController::ServerDeployPlaceable_Implementation(UMythicInvent
 
     const bool bAuthorized = CanPlayerAccessInventory(Inventory);
     UMythicItemInstance *Item = Inventory->GetItem(SlotIndex);
-    const UPlaceableFragment *Placeable = Item ? Item->GetFragment<UPlaceableFragment>() : nullptr;
+    const UPlaceableFragment *Placeable = UPlaceableFragment::Find(Item);
     FVector AimOrigin;
     FRotator Eyes;
     MyPawn->GetActorEyesViewPoint(AimOrigin, Eyes);
@@ -2383,28 +2385,14 @@ void AMythicPlayerController::ServerDeployPlaceable_Implementation(UMythicInvent
     Pending.Item = Item;
     Pending.SlotIndex = SlotIndex;
 
-    if (UClass *Resident = Placeable->DeployedActorClass.Get()) {
-        FinishDeployPlaceable(Resident, Pending);
-        return;
-    }
-    const FSoftObjectPath ClassPath = Placeable->DeployedActorClass.ToSoftObjectPath();
-    UAssetManager::GetStreamableManager().RequestAsyncLoad(
-        ClassPath, FStreamableDelegate::CreateUObject(this, &AMythicPlayerController::HandleDeployClassLoaded, ClassPath, Pending));
+    World->GetSubsystemChecked<UMythicPropSubsystem>()->Load(Item->GetItemDefinition()->GetPrimaryAssetId().PrimaryAssetName,
+        FSimpleDelegate::CreateUObject(this, &AMythicPlayerController::FinishDeployPlaceable, Pending));
 }
 
-void AMythicPlayerController::HandleDeployClassLoaded(FSoftObjectPath ClassPath, FMythicPendingDeploy Pending) {
-    UClass *DeployedClass = Cast<UClass>(ClassPath.ResolveObject());
-    FinishDeployPlaceable(DeployedClass, Pending);
-}
-
-void AMythicPlayerController::FinishDeployPlaceable(UClass *DeployedClass, const FMythicPendingDeploy &Pending) {
-    if (!HasAuthority() || !DeployedClass) {
-        return;
-    }
-    UWorld *World = GetWorld();
+void AMythicPlayerController::FinishDeployPlaceable(const FMythicPendingDeploy Pending) {
     UMythicInventoryComponent *Inventory = Pending.Inventory.Get();
     UMythicItemInstance *Item = Pending.Item.Get();
-    if (!World || !Inventory || !Item) {
+    if (!Inventory || !Item) {
         return;
     }
 
@@ -2414,19 +2402,17 @@ void AMythicPlayerController::FinishDeployPlaceable(UClass *DeployedClass, const
         return;
     }
 
-    if (SpawnDeployedPlaceable(DeployedClass, Pending.SpawnTransform)) {
-        Item->ConsumeItem(1);
-    }
+    if (DeployProp(*Item, Pending.SpawnTransform)) Item->ConsumeItem(1);
 }
 
 bool AMythicPlayerController::HasDeploymentRoom() {
     if (MaxDeployedPlaceables <= 0) return true;
-    DeployedPlaceables.RemoveAll([](const TWeakObjectPtr<AActor>& P) { return !P.IsValid(); });
     const auto* Keeper = GetPlayerState<AMythicPlayerState>();
     const auto* Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     const auto* Population = Living ? Living->GetDomesticPopulation() : nullptr;
-    const int32 Sites = Population && Keeper ? Population->CountSites(Keeper->GetPersistentEntityId()) : 0;
-    if (CanDeployMore(DeployedPlaceables.Num() + Sites, MaxDeployedPlaceables)) return true;
+    if (!Population || !Keeper) return false;
+    const auto Id = Keeper->GetPersistentEntityId();
+    if (CanDeployMore(Living->GetPlacedProps()->CountOwned(Id) + Population->CountSites(Id), MaxDeployedPlaceables)) return true;
     ClientNotifyDeployRejected(NSLOCTEXT("Placeable", "DeployAtCap", "Build limit reached"));
     return false;
 }
@@ -2441,30 +2427,14 @@ bool AMythicPlayerController::DeployPen(const FTransform& Gate) {
     return false;
 }
 
-AActor *AMythicPlayerController::SpawnDeployedPlaceable(UClass *DeployedClass, const FTransform &Transform) {
-    UWorld *World = GetWorld();
-    APawn *MyPawn = GetPawn();
-    if (!HasAuthority() || !World || !IsValid(MyPawn) || !DeployedClass) {
-        return nullptr;
-    }
-
-    if (!HasDeploymentRoom()) return nullptr;
-
-    AActor *Deployed = World->SpawnActorDeferred<AActor>(DeployedClass, Transform, this, MyPawn,
-                                                         ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn);
-    if (!Deployed) {
-        return nullptr;
-    }
-    Deployed->FinishSpawning(Transform);
-    if (!IsValid(Deployed)) {
-        return nullptr;
-    }
-    MythicPlacement::RegisterDeployedFootprint(*Deployed);
-
-    if (MaxDeployedPlaceables > 0) {
-        DeployedPlaceables.Add(Deployed);
-    }
-    return Deployed;
+bool AMythicPlayerController::DeployProp(UMythicItemInstance &Item, const FTransform &Pose) {
+    const auto *Keeper = GetPlayerState<AMythicPlayerState>();
+    auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Placed = Living ? Living->GetPlacedProps() : nullptr;
+    if (!HasAuthority() || !Keeper || !Placed || !HasDeploymentRoom()) return false;
+    if (Placed->Place(Keeper->GetPersistentEntityId(), Item, Pose).IsValid()) return true;
+    ClientNotifyDeployRejected(NSLOCTEXT("Placeable", "CannotStand", "It cannot stand here."));
+    return false;
 }
 
 bool AMythicPlayerController::CanDeployMore(int32 CurrentValidCount, int32 MaxAllowed) {

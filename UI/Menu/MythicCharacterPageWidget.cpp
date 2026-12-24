@@ -1487,7 +1487,7 @@ void UMythicCharacterPageWidget::RefreshInventoryActionBar() {
                 bRelevant = true;
                 bEnabled = ActiveTargetSlotIndex != INDEX_NONE && !bPending;
             }
-            else if (Item->GetFragment<UPlaceableFragment>()) {
+            else if (UPlaceableFragment::Find(Item)) {
                 Label = NSLOCTEXT("MythicInventory", "PlaceAction", "Place");
                 bRelevant = true;
                 bEnabled = bCanMove && !bPending;
@@ -1598,7 +1598,7 @@ void UMythicCharacterPageWidget::HandlePrimaryInventoryAction() {
         SubmitMoveToSlot(Target->SlotIndex);
         return;
     }
-    if (Item->GetFragment<UPlaceableFragment>()) {
+    if (UPlaceableFragment::Find(Item)) {
         auto* Player = Cast<AMythicPlayerController>(GetOwningPlayer());
         if (!Player || !Player->ControlsComponent->BeginPlacement(*Inventory, SlotVM->GetAbsoluteIndex())) {
             SetFeedback(NSLOCTEXT("MythicInventory", "CannotPlace", "You cannot place this item here."), true);

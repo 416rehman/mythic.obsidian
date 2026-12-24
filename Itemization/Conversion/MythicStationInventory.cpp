@@ -52,13 +52,6 @@ void TrainCrafter(const AMythicPlayerController &Crafter, const UConversionRecip
     Context.AddTag(FGameplayTag::RequestGameplayTag(FMythicYieldQuality::QualityTagName(Quality)));
     Skills->GrantProficiencyXPWithContext(Recipe.CraftingProficiency, Xp, Context);
 }
-
-void VisitItem(FArchive &Ar, FSerializedItemData &Item) {
-    FString Class = Item.ItemClass.ToString();
-    Ar << Class;
-    if (Ar.IsLoading()) Item.ItemClass = FSoftClassPath(Class);
-    if (!Ar.IsError()) MythicArchive::VisitBytes(Ar, Item.ByteData);
-}
 }
 
 void UMythicStationInventory::Equip(const FGameplayTagContainer &InTags, int32 InLevel, int32 InMaxOrders) {
@@ -147,14 +140,10 @@ bool UMythicStationInventory::TakeInputs(const FMythicCraftingOrder &Order, FMyt
     int32 LowestLevel = MAX_int32;
     for (const auto &Take : Order.Takes) {
         if (IsItemMutationFrozen(Take.Item)) return false;
-        const bool bWholeStack = Take.Count == Take.Item->GetStacks();
-        auto *Kept = bWholeStack ? Take.Item : Take.Item->CloneForStackSplit(GetOwner(), Take.Count);
         auto &Held = Job.Held.AddDefaulted_GetRef();
         Held.Ingredient = Take.Ingredient;
         Held.Count = Take.Count;
-        const bool bSaved = Kept && Held.Item.Capture(*Kept);
-        if (Kept && !bWholeStack) Kept->MarkAsGarbage();
-        if (!bSaved) return false;
+        if (!Held.Item.CapturePart(*Take.Item, Take.Count)) return false;
         if (Take.Ingredient == FMythicCraftingOrder::Fuel) continue;
 
         LowestLevel = FMath::Min(LowestLevel, Take.Item->GetItemLevel());
@@ -402,7 +391,7 @@ void UMythicStationInventory::SerializeMemory(FArchive &Ar) {
     if (Ar.IsSaving() && Jobs.IsEmpty() && Waiting.IsEmpty()) return;
     // The shortest item is the lengths of its class and its bytes.
     constexpr int64 ItemBytes = 2 * sizeof(int32);
-    MythicArchive::VisitRows(Ar, Waiting, ItemBytes, [&Ar](FSerializedItemData &Item) { VisitItem(Ar, Item); });
+    MythicArchive::VisitRows(Ar, Waiting, ItemBytes, [&Ar](FSerializedItemData &Item) { Item.Visit(Ar); });
     if (Ar.IsError()) return;
     constexpr int64 JobBytes = 7 * sizeof(int32) + 4 * sizeof(float) + sizeof(double);
     MythicArchive::VisitRows(Ar, Jobs, JobBytes, [&Ar](FMythicCraftingJob &Job) {
@@ -416,7 +405,7 @@ void UMythicStationInventory::SerializeMemory(FArchive &Ar) {
         MythicArchive::VisitRows(Ar, Job.Held, ItemBytes + 2 * sizeof(int32), [&Ar](FMythicHeldInput &Held) {
             Ar << Held.Ingredient << Held.Count;
             if (Held.Count < 1) Ar.SetError();
-            if (!Ar.IsError()) VisitItem(Ar, Held.Item);
+            if (!Ar.IsError()) Held.Item.Visit(Ar);
         });
     });
     if (Ar.IsLoading()) {

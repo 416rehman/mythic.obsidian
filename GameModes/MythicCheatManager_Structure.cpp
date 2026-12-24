@@ -4,11 +4,14 @@
 #include "GameFramework/Pawn.h"
 #include "Itemization/Inventory/Fragments/Passive/PlaceableFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Mythic.h"
 #include "Player/MythicPlayerController.h"
 #include "System/MythicAssetManager.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "World/Props/MythicPropSubsystem.h"
 
 void UMythicCheatManager::MythSpawnStructure(const FString &ItemId) {
     const FString Name = ItemId.TrimStartAndEnd();
@@ -48,8 +51,7 @@ void UMythicCheatManager::MythSpawnStructure(const FString &ItemId) {
             return;
         }
 
-        const FSoftObjectPath ClassPath = Placeable->DeployedActorClass.ToSoftObjectPath();
-        auto Spawn = [ControllerRef, PawnRef, AimOrigin, AimDirection, Name, ClassPath,
+        auto Place = [ControllerRef, PawnRef, AimOrigin, AimDirection, Name,
                       DefinitionRef = TStrongObjectPtr<UItemDefinition>(Definition)]() {
             AMythicPlayerController *Owner = ControllerRef.Get();
             APawn *Placer = PawnRef.Get();
@@ -57,16 +59,7 @@ void UMythicCheatManager::MythSpawnStructure(const FString &ItemId) {
                 return;
             }
 
-            auto *DeployedClass = Cast<UClass>(ClassPath.ResolveObject());
-            if (!DeployedClass && !ClassPath.IsNull()) {
-                UE_LOG(Myth, Warning, TEXT(">>> Could not load the deployed actor for '%s'"), *Name);
-                return;
-            }
-
             const auto *Fragment = UItemDefinition::GetFragment<UPlaceableFragment>(DefinitionRef.Get());
-            if (!Fragment) {
-                return;
-            }
             FTransform Transform;
             const EPlaceablePlacementResult Result = MythicPlacement::FindDeployablePlacement(
                 *Fragment, *Placer, AimOrigin, AimDirection, Transform);
@@ -76,20 +69,15 @@ void UMythicCheatManager::MythSpawnStructure(const FString &ItemId) {
                 return;
             }
 
-            if (Fragment->bLivestockPen) {
-                if (Owner->DeployPen(Transform)) UE_LOG(Myth, Display, TEXT(">>> Placed %s at %s"), *Name, *Transform.GetLocation().ToCompactString());
-                return;
-            }
-            if (const AActor *Deployed = Owner->SpawnDeployedPlaceable(DeployedClass, Transform)) {
-                UE_LOG(Myth, Warning, TEXT(">>> Deployed %s at %s"), *Name, *Deployed->GetActorLocation().ToCompactString());
-            }
+            auto *Loot = Owner->GetWorld()->GetSubsystem<UMythicLootManagerSubsystem>();
+            auto *Item = Fragment->bLivestockPen ? nullptr : Loot->Create(DefinitionRef.Get(), 1, nullptr, 1);
+            const bool bPlaced = Item ? Owner->DeployProp(*Item, Transform) : Fragment->bLivestockPen && Owner->DeployPen(Transform);
+            if (Item) Item->Destroy();
+            if (bPlaced) UE_LOG(Myth, Display, TEXT(">>> Placed %s at %s"), *Name, *Transform.GetLocation().ToCompactString());
         };
 
-        if (Placeable->bLivestockPen || Placeable->DeployedActorClass.IsValid()) {
-            Spawn();
-        } else {
-            UAssetManager::GetStreamableManager().RequestAsyncLoad(ClassPath, FStreamableDelegate::CreateLambda(MoveTemp(Spawn)));
-        }
+        if (Placeable->bLivestockPen) Place();
+        else ControllerRef->GetWorld()->GetSubsystemChecked<UMythicPropSubsystem>()->Load(FName(*Name), FSimpleDelegate::CreateLambda(MoveTemp(Place)));
     };
 
     if (DefinitionPath.ResolveObject()) {

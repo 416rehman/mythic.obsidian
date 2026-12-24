@@ -98,6 +98,15 @@ FMassEntityHandle UMythicWorldSites::FindView(const FMythicEntityId& Id) const {
     return Site ? Site->View : FMassEntityHandle();
 }
 
+const FMythicWorldSite* UMythicWorldSites::Resolve(FMythicEntityPresentationInstance Subject, FMythicEntityId& Id) const {
+    const auto* World = GetWorld();
+    const auto* Registry = World ? World->GetSubsystem<UMythicEntityPresentationRegistry>() : nullptr;
+    const auto* Views = World ? World->GetSubsystem<UMythicNpcReplicationSubsystem>() : nullptr;
+    if (!Registry || !Views || !Registry->ResolveAuthorityEntity(Subject, Id)) return nullptr;
+    const auto* Site = Sites.Find(Id);
+    return Site && Site->View.IsSet() && Site->View == Views->Resolve(Subject) ? Site : nullptr;
+}
+
 void UMythicWorldSites::VisitNear(const FVector& Location, double Reach,
     TFunctionRef<bool(const FMythicEntityId&, const FMythicWorldSite&)> Visit) const {
     const auto Min = Sector(Location - FVector(Reach));
@@ -134,7 +143,7 @@ void UMythicWorldSites::Show(FMassEntityManager& Manager, TConstArrayView<FMythi
             Site.View = Batch[Index];
             Manager.GetFragmentDataChecked<FTransformFragment>(Site.View).GetMutableTransform() = Site.Pose;
             const auto Instance = Registry->AllocateAuthorityInstance(Id);
-            if (!Views->PublishSite(Site.View, Instance, Site.Pose, Site.Identity, Site.Anchor)) {
+            if (!Views->PublishSite(Site.View, Instance, Site)) {
                 Registry->ReleaseAuthorityInstance(Instance);
                 Failed.Add(Site.View);
                 Site.View = {};

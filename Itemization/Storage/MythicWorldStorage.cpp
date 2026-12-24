@@ -10,14 +10,12 @@
 #include "Mythic.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
-#include "Replication/MythicNpcReplication.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "Utility/MythicArchive.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
-#include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Sites/MythicWorldSites.h"
@@ -142,13 +140,25 @@ void UMythicWorldStorage::Close(const FMythicEntityId &Site) {
     for (auto *Container : Closing) Container->CloseForAll();
 }
 
+bool UMythicWorldStorage::IsEmpty(const FMythicEntityId &Site) const {
+    for (const auto &[Key, Weak] : Opened) {
+        if (Key.Site == Site && Weak.IsValid()) return false;
+    }
+    for (const auto &[Key, Record] : Records) {
+        if (Key.Site == Site && (!Record.Contents.IsEmpty() || !Record.Memory.IsEmpty())) return false;
+    }
+    return true;
+}
+
+void UMythicWorldStorage::Forget(const FMythicEntityId &Site) {
+    for (auto It = Records.CreateIterator(); It; ++It) {
+        if (It.Key().Site == Site) It.RemoveCurrent();
+    }
+}
+
 const UMythicContainerComponent *UMythicWorldStorage::ResolveSubject(FMythicEntityPresentationInstance Subject, FMythicEntityId &Id) const {
-    const auto *World = GetWorld();
-    const auto *Registry = World ? World->GetSubsystem<UMythicEntityPresentationRegistry>() : nullptr;
-    const auto *Views = World ? World->GetSubsystem<UMythicNpcReplicationSubsystem>() : nullptr;
-    if (!Registry || !Views || !Registry->ResolveAuthorityEntity(Subject, Id)) return nullptr;
-    const auto View = Living->GetSites()->FindView(Id);
-    return View.IsSet() && View == Views->Resolve(Subject) ? FindSettings(Id) : nullptr;
+    const auto *Site = Living->GetSites()->Resolve(Subject, Id);
+    return Site ? Cast<UMythicContainerComponent>(Site->Settings.Get()) : nullptr;
 }
 
 void UMythicWorldStorage::GatherContextActions_Implementation(AController *, FMythicEntityPresentationInstance Subject,

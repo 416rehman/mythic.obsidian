@@ -6,6 +6,7 @@
 
 class UMythicEntityIdentityDefinition;
 class UMythicLivingWorldSubsystem;
+class UStaticMeshComponent;
 
 /** One placed copy of a site. */
 USTRUCT()
@@ -49,6 +50,12 @@ public:
     virtual UObject* FindProvider(const UMythicLivingWorldSubsystem& Living) const PURE_VIRTUAL(UMythicSiteComponent::FindProvider, return nullptr;);
 
     FMythicSiteSpot MakeSpot(const AActor& Prop) const;
+
+    /** The world position players aim at. Body is around the meshes and collision of the copy that stands at Pose. */
+    FVector FindAnchor(const FTransform& Pose, const FBox& Body) const;
+
+    /** Around a mesh and its collision when it stands at Pose. */
+    static FBox MeasureMesh(const UStaticMeshComponent& Mesh, const FTransform& Pose);
 
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;

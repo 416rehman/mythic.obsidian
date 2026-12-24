@@ -24,9 +24,6 @@ bool UMythicPropCell::HasSameSettings(const UObject& A, const UObject& B) {
 
 void UMythicPropCell::Take(USceneComponent& Part, const FMythicPropSpot& Spot) {
     Part.SetRelativeTransform(FTransform::Identity);
-    Part.SetMobility(EComponentMobility::Movable);
-    // Copies made from these settings belong to their actor only when they count as native.
-    Part.CreationMethod = EComponentCreationMethod::Native;
     auto* Source = Sources.FindByPredicate([&Part](const FMythicPropSource& Row) { return HasSameSettings(*Row.Settings, Part); });
     if (!Source) {
         // Repeated cooks need the same name.

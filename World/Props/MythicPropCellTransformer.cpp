@@ -4,14 +4,12 @@
 
 #if WITH_EDITOR
 #include "Components/InstancedStaticMeshComponent.h"
-#include "Components/LocalLightComponent.h"
 #include "Engine/Level.h"
 #include "Engine/StaticMeshActor.h"
-#include "FXSystemComponent.h"
 #include "ISMPartition/ISMComponentBatcher.h"
-#include "ISMPartition/ISMComponentDescriptor.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "World/Props/MythicPropCell.h"
+#include "World/Props/MythicPropLayout.h"
 #include "World/Props/MythicPropScheduleComponent.h"
 #include "World/Props/MythicPropSubsystem.h"
 #include "World/Sites/MythicSiteComponent.h"
@@ -21,29 +19,6 @@
 #define LOCTEXT_NAMESPACE "MythicProp"
 
 namespace {
-/** Meshes that can share one component. The engine's description leaves out the last three settings. */
-struct FMeshKey {
-    explicit FMeshKey(const UStaticMeshComponent& Mesh)
-        : StepUp(Mesh.CanCharacterStepUpOn), DrawDistance(Mesh.LDMaxDrawDistance), Tags(Mesh.ComponentTags) {
-        Shared.InitFrom(&Mesh);
-    }
-
-    void InitComponent(UInstancedStaticMeshComponent& Instances) const {
-        Shared.InitComponent(&Instances);
-        Instances.CanCharacterStepUpOn = StepUp;
-        Instances.ComponentTags = Tags;
-        if (DrawDistance > 0.f) Instances.SetCullDistances(0, FMath::CeilToInt32(DrawDistance));
-    }
-
-    bool operator==(const FMeshKey& Other) const = default;
-    friend uint32 GetTypeHash(const FMeshKey& Key) { return GetTypeHash(Key.Shared); }
-
-    FISMComponentDescriptor Shared;
-    TEnumAsByte<ECanBeCharacterBase> StepUp;
-    float DrawDistance;
-    TArray<FName> Tags;
-};
-
 FText ReadName(const UActorComponent& Part) {
     auto Name = Part.GetName();
     Name.RemoveFromEnd(UActorComponent::ComponentTemplateNameSuffix);
@@ -54,12 +29,8 @@ FText ReadName(const AActor& Prop) {
     return Prop.IsTemplate() ? Prop.GetClass()->GetDisplayNameText() : FText::FromString(Prop.GetActorLabel());
 }
 
-bool Burns(const UActorComponent& Part) {
-    return Part.IsA<ULocalLightComponent>() || Part.IsA<UFXSystemComponent>();
-}
-
 bool CanShare(const UActorComponent& Part) {
-    if (Part.IsEditorOnly() || Burns(Part) || Part.IsA<UMythicPropScheduleComponent>() || Part.IsA<UMythicSiteComponent>()
+    if (Part.IsEditorOnly() || FMythicPropLayout::Burns(Part) || Part.IsA<UMythicPropScheduleComponent>() || Part.IsA<UMythicSiteComponent>()
         || Part.GetClass() == USceneComponent::StaticClass()) return true;
     const auto* Mesh = ExactCast<UStaticMeshComponent>(&Part);
     return Mesh && Mesh->IsVisible() && !Mesh->BodyInstance.bSimulatePhysics;
@@ -124,7 +95,7 @@ void UMythicPropCellTransformer::FindProblems(const AActor& Prop, TArray<FText>&
         Problems.Add(FText::Format(LOCTEXT("StaysActor", "Every copy of {0} stays an actor in play. {1}"), ReadName(Prop), Obstacle));
     }
     ForEachPart(Prop, [&Problems](const UActorComponent* Part) {
-        const auto* Scene = Burns(*Part) ? CastChecked<USceneComponent>(Part) : nullptr;
+        const auto* Scene = FMythicPropLayout::Burns(*Part) ? CastChecked<USceneComponent>(Part) : nullptr;
         if (Scene && UMythicPropSubsystem::ReadDrawDistance(*Scene) <= 0.f) {
             Problems.Add(FText::Format(LOCTEXT("Unlimited", "Set a max draw distance on {0}. Without one, every loaded copy stays on however far away it is."),
                 ReadName(*Part)));
@@ -169,7 +140,7 @@ TSet<AActor*> UMythicPropCellTransformer::FindProps(const ULevel& Level) const {
 
 void UMythicPropCellTransformer::Transform(ULevel* Level) {
     const auto Props = FindProps(*Level);
-    TMap<FMeshKey, FISMComponentBatcher> Meshes;
+    TMap<FMythicPropMeshKey, FISMComponentBatcher> Meshes;
     UMythicPropCell* Cell = nullptr;
     UMythicSiteCell* Sites = nullptr;
     for (auto& Slot : Level->Actors) {
@@ -191,8 +162,8 @@ void UMythicPropCellTransformer::Transform(ULevel* Level) {
         for (auto* Part : Parts) {
             if (Part->IsEditorOnly()) continue;
             if (const auto* Mesh = Cast<UStaticMeshComponent>(Part)) {
-                Meshes.FindOrAdd(FMeshKey(*Mesh)).Add(Mesh);
-            } else if (Burns(*Part)) {
+                Meshes.FindOrAdd(FMythicPropMeshKey(*Mesh)).Add(Mesh);
+            } else if (FMythicPropLayout::Burns(*Part)) {
                 if (!Cell) {
                     Cell = NewObject<UMythicPropCell>(Level);
                     Level->AddAssetUserData(Cell);

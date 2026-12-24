@@ -50,6 +50,10 @@ public:
     void Close(const FMythicEntityId &Site);
     const FRecord *FindRecord(const FKey &Key) const { return Records.Find(Key); }
     int32 CountOpen() const { return Opened.Num(); }
+    /** True when nobody has goods or work here and nobody is looking inside. */
+    bool IsEmpty(const FMythicEntityId &Site) const;
+    /** Drops what a container that is gone still remembers. */
+    void Forget(const FMythicEntityId &Site);
 
     virtual void GatherContextActions_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
         TArray<FMythicContextActionOffer> &Offers) const override;

@@ -1,6 +1,18 @@
 
 #include "Itemization/Inventory/Fragments/Passive/PlaceableFragment.h"
 
+#if WITH_EDITOR
+#include "Itemization/Storage/MythicContainerComponent.h"
+#include "Misc/DataValidation.h"
+#include "World/Props/MythicPropCellTransformer.h"
+#include "World/Props/MythicPropLayout.h"
+#endif
+
+const UPlaceableFragment *UPlaceableFragment::Find(const UMythicItemInstance *Item) {
+    UItemDefinition *Definition = Item ? Item->GetItemDefinition() : nullptr;
+    return Definition ? UItemDefinition::GetFragment<UPlaceableFragment>(Definition) : nullptr;
+}
+
 float UPlaceableFragment::GetMinSurfaceNormalZ() const {
     const float ClampedDegrees = FMath::Clamp(MaxGroundSlopeDegrees, 0.0f, 90.0f);
     return FMath::Cos(FMath::DegreesToRadians(ClampedDegrees));
@@ -69,7 +81,7 @@ FPlaceablePlacementQuery UPlaceableFragment::BuildPlacementQuery(const bool bDid
 
     Query.SurfaceNormalZ = bDidHit ? ImpactNormal.Z : 1.0f;
 
-    Query.DistanceFromInstigator = FVector::Dist(InstigatorLocation, CandidatePoint);
+    Query.DistanceFromInstigator = FVector::Dist2D(InstigatorLocation, CandidatePoint);
 
     Query.bHasBlockingOverlap = bHasBlockingOverlap;
     return Query;
@@ -125,3 +137,30 @@ FText UPlaceableFragment::DescribeDeployFailure(const EPlaceableDeployResult Dep
         return FText::GetEmpty();
     }
 }
+
+#if WITH_EDITOR
+EDataValidationResult UPlaceableFragment::IsDataValid(FDataValidationContext &Context) const {
+    TArray<FText> Problems;
+    UClass *Prop = DeployedActorClass.LoadSynchronous();
+    if (!HasDeployment()) {
+        Problems.Add(NSLOCTEXT("Placeable", "NoDeployment", "Choose a Deployed Actor Class or tick Livestock Pen. An item needs exactly one of them."));
+    } else if (Prop) {
+        UMythicPropCellTransformer::FindProblems(*Prop->GetDefaultObject<AActor>(), Problems);
+        const auto *Site = FMythicPropLayout(*Prop).Site;
+        const auto *Container = Cast<UMythicContainerComponent>(Site);
+        if (Container && !Container->Stock.Tables.IsEmpty()) {
+            Problems.Add(FText::Format(NSLOCTEXT("Placeable", "FreeGoods", "Clear the stock tables of {0}. Putting it down again would fill it for free."),
+                Prop->GetDisplayNameText()));
+        }
+        if (!Site) {
+            Problems.Add(FText::Format(NSLOCTEXT("Placeable", "NoSite", "Give {0} a site such as Mythic Storage. Players use its prompt, and pack it up there."),
+                Prop->GetDisplayNameText()));
+        }
+    } else if (!bLivestockPen) {
+        Problems.Add(NSLOCTEXT("Placeable", "MissingProp", "The Deployed Actor Class no longer exists. Choose another."));
+    }
+    for (const FText &Problem : Problems) Context.AddError(Problem);
+    return CombineDataValidationResults(Super::IsDataValid(Context),
+        Problems.IsEmpty() ? EDataValidationResult::Valid : EDataValidationResult::Invalid);
+}
+#endif

@@ -203,6 +203,7 @@ EDataValidationResult UItemDefinition::IsDataValid(FDataValidationContext &Conte
                     : FragmentError));
             Result = EDataValidationResult::Invalid;
         }
+        Result = CombineDataValidationResults(Result, Fragments[Index]->IsDataValid(Context));
         if (const auto* Attack=Cast<UAttackFragment>(Fragments[Index]); Attack && !Attack->IsSecondaryAttack()) ++AttackFragmentCount;
         AffixesFragmentCount += Cast<UAffixesFragment>(Fragments[Index]) ? 1 : 0;
     }

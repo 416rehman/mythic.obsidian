@@ -28,7 +28,7 @@ class AMythicPlayerState;
  * Bump on any change to the character save format. Nothing is migrated: a save of an older version is replaced by a new
  * character, and a newer version is refused and left on disk for the build that wrote it.
  */
-constexpr int32 CurrentCharacterSaveVersion = 26;
+constexpr int32 CurrentCharacterSaveVersion = 27;
 
 USTRUCT(BlueprintType)
 struct FSerializedCharacterData {

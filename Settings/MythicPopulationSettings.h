@@ -595,6 +595,10 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Husbandry")
     TSoftObjectPtr<UMythicContextActionDefinition> CollectAction;
 
+    /** Lets players take back what they put down, such as a crafting bench. Its hold time decides how easily that happens by accident. */
+    UPROPERTY(Config, EditAnywhere, Category = "Placed Props")
+    TSoftObjectPtr<UMythicContextActionDefinition> PackUpAction;
+
     /** Significance scoring weights, hysteresis, and tier promotion bounds for Mass NPC admission and embodiment cycles. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Significance")
     FMythicNpcSignificanceConfig Significance;

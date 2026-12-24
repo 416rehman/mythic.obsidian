@@ -7,6 +7,7 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
+#include "Utility/MythicArchive.h"
 #include "World/Entity/MythicEntityId.h"
 
 namespace {
@@ -59,6 +60,21 @@ bool FSerializedItemData::Capture(UMythicItemInstance &Item) {
     if (WritePayload(Item, Writer)) return true;
     ByteData.Reset();
     return false;
+}
+
+bool FSerializedItemData::CapturePart(UMythicItemInstance &Item, int32 Count) {
+    if (Count == Item.GetStacks()) return Capture(Item);
+    auto *Part = Item.CloneForStackSplit(Item.GetOwningActor(), Count);
+    const bool bSaved = Part && Capture(*Part);
+    if (Part) Part->MarkAsGarbage();
+    return bSaved;
+}
+
+void FSerializedItemData::Visit(FArchive &Ar) {
+    FString Class = ItemClass.ToString();
+    Ar << Class;
+    if (Ar.IsLoading()) ItemClass = FSoftClassPath(Class);
+    if (!Ar.IsError()) MythicArchive::VisitBytes(Ar, ByteData);
 }
 
 bool FSerializedItemData::WritePayload(UMythicItemInstance &Item, FArchive &Writer) {
