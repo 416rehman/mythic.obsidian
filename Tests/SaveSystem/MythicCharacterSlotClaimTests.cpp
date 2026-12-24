@@ -43,12 +43,15 @@
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
+#include "Serialization/MemoryWriter.h"
 #include "Subsystem/SaveSystem/MythicSaveGame.h"
+#include "Tests/Combat/MythicSessionRulesTestGameState.h"
 #include "Tests/SaveSystem/MythicSlotFrameFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Translators/MassCharacterMovementTranslators.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 
 namespace {
 using EClaim = FMythicCharacterSlotClaims::EClaimResult;
@@ -560,6 +563,16 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
         TestFalse(TEXT("the restart callback is released"), State->OnPersistentEntityIdentityReady().IsBoundToObject(Mode));
 
         UWorld *PlayerWorld = Pawn->GetWorld();
+        {
+            const MythicSessionFixture::FNetworkFrame BetweenFrames(*PlayerWorld->GetGameState<AMythicGameState>());
+            auto *Living = PlayerWorld->GetSubsystem<UMythicLivingWorldSubsystem>();
+            TArray<uint8> Saved;
+            FMemoryWriter Writer(Saved);
+            Living->SaveLivingWorld(Writer);
+            FName Problem;
+            TestTrue(TEXT("a world saved between frames with a player online can be loaded"),
+                     !Writer.IsError() && Living->PreflightLoadLivingWorld(Saved, Problem));
+        }
         auto *Mass = PlayerWorld->GetSubsystem<UMassEntitySubsystem>();
         auto *Players = PlayerWorld->GetSubsystem<UMythicPlayerRegistrySubsystem>();
         auto *Navigation = PlayerWorld->GetSubsystem<UMassNavigationSubsystem>();

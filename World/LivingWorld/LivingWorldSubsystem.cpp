@@ -1480,7 +1480,10 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             for (const auto &Member : Members.Value) Companions.Add(Member.PersistedEntityId);
         }
         for (auto &Row : Conditions.Rows) {
-            if (!FMythicConditionCheckpoint::Prepare(Row, Statuses, Epoch.WorldTime)) return false;
+            if (!FMythicConditionCheckpoint::Prepare(Row, Statuses, Epoch.WorldTime)) {
+                UE_LOG(LogMythLivingWorld, Error, TEXT("The saved health record of %s is not valid"), *Row.Subject.ToDebugString());
+                return false;
+            }
             if (Row.Subject.GetDomain() == EMythicEntityDomain::PlayerCharacter) continue;
             const auto *SubjectRecord = Identity->FindIdentityRecord(Row.Subject);
             if (!SubjectRecord || SubjectRecord->IsPermaDead()
@@ -1532,7 +1535,6 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     };
 
     bool Write(FMythicLivingWorldCapture &Captured, FString &Failure) {
-        if (!Living.GatherConditions(Conditions, Failure)) return false;
         FMemoryWriter Frozen(Captured.Frozen);
         int32 Written = 0;
         const bool bWritten = VisitSections([&](EId Id, auto *Owner, auto &Pending) {
@@ -1675,6 +1677,8 @@ TSharedPtr<FMythicLivingWorldCapture> UMythicLivingWorldSubsystem::CaptureLiving
         OnSimCommitted(false, SimulationRun);
     }
     FSaveFrame Frame(*this);
+    if (!GatherConditions(Frame.Conditions, Failure)) return nullptr;
+    // Between frames the clock keeps moving. Loading refuses a world with a record newer than its own time.
     Frame.Epoch.WorldTime = Clock->GetWorldTime();
     Frame.Epoch.NextTick = SimThread ? SimThread->GetNextTickTime()
                                      : Frame.Epoch.WorldTime + GetDefault<UMythicClockSettings>()->SimulationInterval();
