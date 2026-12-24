@@ -435,8 +435,13 @@ bool FindPlayerSite(APlayerController& Player, const UClass* PawnClass, TOptiona
     auto* World = Player.GetWorld();
     const auto* State = Player.GetPlayerState<AMythicPlayerState>();
     if (!World || !State || !Player.HasAuthority() || !PawnClass) return false;
+    const auto& Settings = UMythicIdentitySettings::Get();
+    FMythicPlacementParams Params(Settings);
+    SetCapsuleDimensions(PawnClass, Params);
+    const FVector Lift = FVector::UpVector * (Params.CapsuleHalfHeight + Settings.GroundClearance);
     if (!Death && State->GetLoginTransform()) {
         Site.Transform = *State->GetLoginTransform();
+        Site.Transform.AddToTranslation(Lift);
         return !Site.Transform.ContainsNaN();
     }
     TArray<APawn*> Allies;
@@ -449,7 +454,6 @@ bool FindPlayerSite(APlayerController& Player, const UClass* PawnClass, TOptiona
         return true;
     }
 
-    const auto& Settings = UMythicIdentitySettings::Get();
     const auto& Policy = Settings.PlayerPlacement;
     const auto& Band = Death ? Policy.Rise : Policy.Join;
     Site.Origin = Death ? Death.GetValue() : Allies[0]->GetActorLocation();
@@ -457,12 +461,9 @@ bool FindPlayerSite(APlayerController& Player, const UClass* PawnClass, TOptiona
     Site.MaxDistanceSq = FMath::Square(double(Band.Maximum));
     auto* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
     if (!Nav || !Policy.IsValid() || Site.Origin.ContainsNaN()) return false;
-    FMythicPlacementParams Params(Settings);
-    SetCapsuleDimensions(PawnClass, Params);
     Params.bRespectSpawnProtection = false;
     Params.bRequireOutdoorSpace = false;
     Params.bRequireConcealment = false;
-    const FVector Lift = FVector::UpVector * (Params.CapsuleHalfHeight + Settings.GroundClearance);
     const FVector Foot = Site.Origin - Lift;
     FNavLocation Anchor;
     if (!TryProjectPlacementAnchor(*World, *Nav, Params, Foot, Anchor)) {

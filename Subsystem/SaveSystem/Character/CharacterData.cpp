@@ -121,7 +121,9 @@ bool FSerializedCharacterData::Serialize(AActor *SourceActor, FSerializedCharact
 
     if (PC) {
         if (const APawn *Pawn = PC->GetPawn()) {
+            // Crouching or riding changes how high the pawn's center sits, but not the ground under it.
             OutData.SavedTransform = Pawn->GetActorTransform();
+            OutData.SavedTransform.SetLocation(Pawn->GetNavAgentLocation());
             OutData.bHasSavedTransform = true;
         }
     }
@@ -414,7 +416,9 @@ bool FSerializedCharacterData::Deserialize(AActor *TargetActor, const FSerialize
     }
 
     if (InData.bHasSavedTransform && RestorePawn.IsValid() && PC->GetPawn() == RestorePawn.Get()) {
-        RestorePawn->SetActorTransform(InData.SavedTransform, false, nullptr, ETeleportType::TeleportPhysics);
+        FTransform Standing = InData.SavedTransform;
+        Standing.AddToTranslation(RestorePawn->GetActorLocation() - RestorePawn->GetNavAgentLocation());
+        RestorePawn->SetActorTransform(Standing, false, nullptr, ETeleportType::TeleportPhysics);
     }
 
     UProficiencyComponent *ProfComp = nullptr;

@@ -207,8 +207,8 @@ struct FSerializedCharacterData {
     int32 SkillModifierCapacity = 0;
 
 
-    // Last world transform of the player's pawn, so a reload restores position and rotation instead of respawning
-    // at the default PlayerStart.
+    // The ground the player's pawn last stood on and the way it faced, so a reload returns there instead of
+    // respawning at the default PlayerStart.
     UPROPERTY(BlueprintReadWrite)
     FTransform SavedTransform = FTransform::Identity;
 

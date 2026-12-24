@@ -184,7 +184,8 @@ bool FMythicRestoreCancelsOwnedMantle::RunTest(const FString&) {
     TestTrue(TEXT("only the old mantle source is retired"),MantleSource->Status.HasFlag(ERootMotionSourceStatusFlags::MarkedForRemoval));
     TestTrue(TEXT("sibling source retains exact identity"),Move->GetRootMotionSourceByID(SiblingId)==Sibling);
     TestFalse(TEXT("sibling source is not canceled"),Sibling->Status.HasFlag(ERootMotionSourceStatusFlags::MarkedForRemoval));
-    TestTrue(TEXT("saved transform applies after cancellation"),Avatar->GetActorTransform().Equals(Saved.SavedTransform,0.01f));
+    TestTrue(TEXT("the saved place applies after cancellation"),Avatar->GetNavAgentLocation().Equals(Saved.SavedTransform.GetLocation(),0.01f)
+        && Avatar->GetActorQuat().Equals(Saved.SavedTransform.GetRotation(),0.01f));
     TestTrue(TEXT("same character incarnation retained"),State->GetPersistentEntityId()==Entity);
     // A real CMC update may move under the sibling source/gravity, but cannot
     // resume the old 130cm-forward mantle route from the restored -300cm origin.

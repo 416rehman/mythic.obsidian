@@ -6,6 +6,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
@@ -13,6 +14,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
+#include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicSessionSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "UObject/StrongObjectPtr.h"
@@ -30,6 +32,7 @@
 #include "World/Entity/MythicEntityId.h"
 #include "World/Harvesting/MythicHarvestReceiptLedgerComponent.h"
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
+#include "World/LivingWorld/Spawn/MythicPlacement.h"
 
 namespace MythicCharacterHandoverTestsPrivate {
 using FLoadResult = TSharedRef<TOptional<EMythicCharacterLoadResult>>;
@@ -162,7 +165,7 @@ UMythicLifeComponent *EnterBody(FMythicNpcTestWorld &Fixture) {
     return Fixture.Pawn->FindComponentByClass<UMythicLifeComponent>();
 }
 
-/** Wounds and moves the player, drops the connection, then signs in again. */
+/** Wounds, moves and crouches the player, drops the connection, then signs in again. */
 void LeaveAndReturn(FAutomationTestBase &Test, const TSharedRef<FMythicNpcTestWorld> &Fixture, const FString &Slot) {
     const FVector Stood(1200., -800., 300.);
     const TSharedRef<float> Wounded = MakeShared<float>(0.f);
@@ -173,15 +176,20 @@ void LeaveAndReturn(FAutomationTestBase &Test, const TSharedRef<FMythicNpcTestWo
         *Wounded = Life->GetHealth();
         Test.TestTrue(TEXT("the player is wounded"), *Wounded > 0.f && *Wounded < Life->GetMaxHealth());
         Fixture->Pawn->SetActorLocation(Stood);
+        auto *Move = Fixture->Pawn->GetCharacterMovement();
+        Move->SetMovementMode(MOVE_Walking);
+        Move->Crouch();
+        Test.TestTrue(TEXT("the crouched body sits lower"), Fixture->Pawn->GetActorLocation().Z < Stood.Z - 1.);
         Fixture->Controller->Destroy();
     }));
-    ADD_LATENT_AUTOMATION_COMMAND(FWhenCharacterIO(&Test, Fixture->Game.Get(), [&Test, Fixture, Slot, Stood]() {
-        const UMythicSaveGame *OnDisk = FMythicSlotFrameFixture::Read(Slot);
-        Test.TestTrue(TEXT("the character remembers where it stood"), OnDisk && OnDisk->CharacterData.bHasSavedTransform
-            && OnDisk->CharacterData.SavedTransform.GetLocation().Equals(Stood, 1.));
+    ADD_LATENT_AUTOMATION_COMMAND(FWhenCharacterIO(&Test, Fixture->Game.Get(), [&Test, Fixture, Slot]() {
         Test.TestTrue(TEXT("the player signs in again"), SignIn(*Fixture, Slot));
     }));
-    ADD_LATENT_AUTOMATION_COMMAND(FWhenCharacterIO(&Test, Fixture->Game.Get(), [&Test, Fixture, Slot, Wounded]() {
+    ADD_LATENT_AUTOMATION_COMMAND(FWhenCharacterIO(&Test, Fixture->Game.Get(), [&Test, Fixture, Slot, Stood, Wounded]() {
+        FMythicPlayerSite Site;
+        Test.TestTrue(TEXT("the player returns standing on the same ground"),
+            MythicPlacement::FindPlayerSite(*Fixture->Controller, AMythicCharacter_Player::StaticClass(), {}, 0, Site)
+            && Site.Transform.GetLocation().Equals(Stood, UMythicIdentitySettings::Get().GroundClearance + 1.));
         const auto *Life = EnterBody(*Fixture);
         if (Test.TestNotNull(TEXT("the returning player has a body"), Life)) {
             Test.TestEqual(TEXT("leaving heals nothing"), Life->GetHealth(), *Wounded);

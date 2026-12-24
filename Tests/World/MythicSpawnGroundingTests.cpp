@@ -57,8 +57,11 @@ bool FMythicPlayerPlacementTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("A return loads canonical identity"), State->AuthoritySetPersistentEntityId(Id, &Saved))) return false;
     FMythicPlayerSite Site;
     const auto *Class = AMythicCharacter_Player::StaticClass();
-    TestTrue(TEXT("A returning player keeps their site and facing without a start actor"),
-        MythicPlacement::FindPlayerSite(*Controller, Class, {}, 0, Site) && Site.Transform.Equals(Saved));
+    FTransform Standing = Saved;
+    Standing.AddToTranslation(FVector::UpVector * (GetDefault<AMythicCharacter_Player>()->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()
+        + UMythicIdentitySettings::Get().GroundClearance));
+    TestTrue(TEXT("A returning player stands on their saved ground and keeps their facing without a start actor"),
+        MythicPlacement::FindPlayerSite(*Controller, Class, {}, 0, Site) && Site.Transform.Equals(Standing));
     TestFalse(TEXT("A rise cannot use a login transform when navigation is absent"),
         MythicPlacement::FindPlayerSite(*Controller, Class, Saved.GetLocation(), 0, Site));
     State->FinishArrival();
