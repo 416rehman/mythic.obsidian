@@ -2,9 +2,11 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Components/BoxComponent.h"
+#include "Components/WidgetComponent.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedPlayerInput.h"
 #include "GameFramework/Character.h"
+#include "GameFramework/WorldSettings.h"
 #include "Input/MythicControlsComponent.h"
 #include "InputAction.h"
 #include "Interaction/MythicInteractionComponent.h"
@@ -62,10 +64,51 @@ struct FMythicControlsInteractionTestAccess {
         return Interaction.InteractionPromptWidget || Interaction.ActiveInteractionWidgetComponent;
     }
 
+    static void GivePromptWidget(UMythicInteractionComponent &Interaction) {
+        Interaction.InteractionPromptWidget = NewObject<UMythicInteractionPromptWidget>(&Interaction);
+    }
+
+    static const AActor *GetPromptOwner(const UMythicInteractionComponent &Interaction) {
+        return Interaction.ActiveInteractionWidgetComponent ? Interaction.ActiveInteractionWidgetComponent->GetOwner() : nullptr;
+    }
+
     static bool IsHolding(const UMythicControlsComponent &Controls, const UMythicInteractionComponent &Interaction) {
         return Controls.FocusedInteraction.Get() == &Interaction;
     }
 };
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicLateCharacterPromptTest, "Mythic.Interaction.LateCharacterPrompt",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicLateCharacterPromptTest::RunTest(const FString &) {
+    if (FPlatformProperties::IsServerOnly()) return true;
+    UGameInstance *Game = NewObject<UGameInstance>(GEngine);
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
+    UWorld *World = Game->GetWorld();
+    if (!World->AreActorsInitialized()) World->InitializeActorsForPlay(FURL());
+    World->GetWorldSettings()->NotifyBeginPlay();
+
+    AMythicPlayerController *Controller = World->SpawnActor<AMythicPlayerController>();
+    Controller->SetPlayer(NewObject<ULocalPlayer>(GEngine));
+    UMythicInteractionComponent *Interaction = NewObject<UMythicInteractionComponent>(Controller);
+    Controller->AddInstanceComponent(Interaction);
+    Interaction->RegisterComponent();
+    TestTrue(TEXT("The component starts before the character arrives"), Interaction->HasBegunPlay() && !Controller->GetPawn());
+    FMythicControlsInteractionTestAccess::GivePromptWidget(*Interaction);
+
+    // A remote client learns about its character through replication, which never possesses it.
+    ACharacter *First = World->SpawnActor<ACharacter>();
+    Controller->SetPawnFromRep(First);
+    TestEqual(TEXT("A character that arrives after its controller carries the prompt"),
+        FMythicControlsInteractionTestAccess::GetPromptOwner(*Interaction), static_cast<const AActor *>(First));
+    ACharacter *Second = World->SpawnActor<ACharacter>();
+    Controller->SetPawnFromRep(Second);
+    TestEqual(TEXT("A replacement character takes the prompt over"),
+        FMythicControlsInteractionTestAccess::GetPromptOwner(*Interaction), static_cast<const AActor *>(Second));
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicInteractableInputTest, "Mythic.Interaction.InteractableInput",

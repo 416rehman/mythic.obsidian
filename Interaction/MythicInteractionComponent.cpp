@@ -63,7 +63,7 @@ void UMythicInteractionComponent::BeginPlay() {
         PromptPool.SetDefaultPlayerController(OwningController);
         InteractionPromptWidget = PromptPool.GetOrCreateInstance(InteractionPromptWidgetClass);
     }
-    OwningController->GetOnNewPawnNotifier().AddUObject(this, &UMythicInteractionComponent::SetPromptOwner);
+    OwningController->OnPossessedPawnChanged.AddDynamic(this, &ThisClass::HandlePawnChanged);
     SetPromptOwner(OwningController->GetPawn());
     PauseInteractions(false);
 }
@@ -72,12 +72,16 @@ void UMythicInteractionComponent::EndPlay(
     const EEndPlayReason::Type EndPlayReason) {
     PauseInteractions(true);
     if (OwningController) {
-        OwningController->GetOnNewPawnNotifier().RemoveAll(this);
+        OwningController->OnPossessedPawnChanged.RemoveDynamic(this, &ThisClass::HandlePawnChanged);
     }
     SetPromptOwner(nullptr);
     InteractionPromptWidget = nullptr;
     PromptPool.ResetPool();
     Super::EndPlay(EndPlayReason);
+}
+
+void UMythicInteractionComponent::HandlePawnChanged(APawn *, APawn *NewPawn) {
+    SetPromptOwner(NewPawn);
 }
 
 void UMythicInteractionComponent::SetPromptOwner(APawn *Pawn) {

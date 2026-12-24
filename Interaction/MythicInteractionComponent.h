@@ -106,6 +106,8 @@ private:
         FMythicInteractionAction SecondaryAction;
     };
 
+    UFUNCTION()
+    void HandlePawnChanged(APawn *OldPawn, APawn *NewPawn);
     void SetPromptOwner(APawn *Pawn);
     AActor *GetFocusedInteractable() const;
     void PublishContextInteractionCandidate(AActor *Actor);
