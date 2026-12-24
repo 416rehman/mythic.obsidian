@@ -28,7 +28,7 @@ bool FMythicInventoryActionLocatorContractTest::RunTest(
               Source.IsStructurallyValid());
     Source.Inventory = Inventory;
     Source.SlotIndex = 7;
-    Source.ExpectedItemGuid = FGuid::NewGuid();
+    Source.ExpectedItem = NewObject<UMythicItemInstance>(GetTransientPackage());
     Source.ExpectedQuantity = 3;
     TestTrue(TEXT("a source requires inventory, slot, identity, and quantity"),
              Source.IsStructurallyValid());
@@ -49,12 +49,12 @@ bool FMythicInventoryActionLocatorContractTest::RunTest(
     OccupiedTarget.Inventory = Inventory;
     OccupiedTarget.SlotIndex = 9;
     OccupiedTarget.bExpectEmpty = false;
-    OccupiedTarget.ExpectedOccupantGuid = FGuid::NewGuid();
+    OccupiedTarget.ExpectedOccupant = Source.ExpectedItem;
     OccupiedTarget.ExpectedOccupantQuantity = 12;
     TestTrue(TEXT("an occupied target requires exact occupant identity"),
              OccupiedTarget.IsStructurallyValid());
-    OccupiedTarget.ExpectedOccupantGuid.Invalidate();
-    TestFalse(TEXT("an occupied target without a GUID fails closed"),
+    OccupiedTarget.ExpectedOccupant = nullptr;
+    TestFalse(TEXT("an occupied target without its item fails closed"),
               OccupiedTarget.IsStructurallyValid());
 
     FMythicInventoryActionReceipt Receipt;

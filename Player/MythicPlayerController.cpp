@@ -1333,11 +1333,6 @@ void AMythicPlayerController::ServerConversionSetAutoRepeat_Implementation(AMyth
 }
 
 
-bool AMythicPlayerController::ServerMoveItemBetweenInventories_Validate(UMythicInventoryComponent *Source, int32 SourceSlot, UMythicInventoryComponent *Target,
-                                                                        int32 TargetSlot) {
-    return Source != nullptr && Target != nullptr && SourceSlot >= 0 && TargetSlot >= -1;
-}
-
 bool AMythicPlayerController::CanUseOpenContainer(const AMythicStorageContainer *Container) const {
     return IsValid(Container) && Container->Server_IsOpener(this);
 }
@@ -1472,7 +1467,6 @@ int64 AMythicPlayerController::SubmitInventoryMove(
     FMythicInventoryActionSubmission Submission;
     Submission.Action = EMythicInventoryAction::Move;
     Submission.Inventory = Source.Inventory;
-    Submission.ItemGuid = Source.ExpectedItemGuid;
     Submission.SourceSlotIndex = Source.SlotIndex;
     Submission.TargetSlotIndex = Target.SlotIndex;
     Submission.RequestedQuantity = Source.ExpectedQuantity;
@@ -1489,14 +1483,8 @@ int64 AMythicPlayerController::SubmitInventoryMoveBySlots(
     const int32 SourceSlotIndex,
     UMythicInventoryComponent *TargetInventory,
     const int32 TargetSlotIndex) {
-    FMythicInventorySourceLocator Source;
-    Source.Inventory = SourceInventory;
-    Source.SlotIndex = SourceSlotIndex;
-    if (UMythicItemInstance *SourceItem = SourceInventory
-            ? SourceInventory->GetItem(SourceSlotIndex) : nullptr) {
-        Source.ExpectedItemGuid = SourceItem->GetItemInstanceGuid();
-        Source.ExpectedQuantity = SourceItem->GetStacks();
-    }
+    const FMythicInventorySourceLocator Source = SourceInventory
+        ? SourceInventory->LocateItem(SourceSlotIndex) : FMythicInventorySourceLocator();
 
     FMythicInventoryTargetLocator Target;
     Target.Inventory = TargetInventory;
@@ -1504,10 +1492,36 @@ int64 AMythicPlayerController::SubmitInventoryMoveBySlots(
     if (UMythicItemInstance *TargetItem = TargetInventory
             ? TargetInventory->GetItem(TargetSlotIndex) : nullptr) {
         Target.bExpectEmpty = false;
-        Target.ExpectedOccupantGuid = TargetItem->GetItemInstanceGuid();
+        Target.ExpectedOccupant = TargetItem;
         Target.ExpectedOccupantQuantity = TargetItem->GetStacks();
     }
     return SubmitInventoryMove(Source, Target);
+}
+
+int64 AMythicPlayerController::SubmitInventoryTransfer(
+    const FMythicInventorySourceLocator &Source,
+    UMythicInventoryComponent *Target) {
+    FMythicInventoryActionSubmission Submission;
+    Submission.Action = EMythicInventoryAction::Transfer;
+    Submission.Inventory = Source.Inventory;
+    Submission.SourceSlotIndex = Source.SlotIndex;
+    Submission.RequestedQuantity = Source.ExpectedQuantity;
+    const int64 RequestId = BeginInventoryActionSubmission(Submission);
+    if (RequestId > 0) {
+        ServerRequestInventoryTransfer(RequestId, Source, Target);
+    }
+    return RequestId;
+}
+
+int64 AMythicPlayerController::SubmitInventoryTakeAll(UMythicInventoryComponent *Container) {
+    FMythicInventoryActionSubmission Submission;
+    Submission.Action = EMythicInventoryAction::TakeAll;
+    Submission.Inventory = Container;
+    const int64 RequestId = BeginInventoryActionSubmission(Submission);
+    if (RequestId > 0) {
+        ServerRequestInventoryTakeAll(RequestId, Container);
+    }
+    return RequestId;
 }
 
 int64 AMythicPlayerController::SubmitInventorySplit(
@@ -1516,7 +1530,6 @@ int64 AMythicPlayerController::SubmitInventorySplit(
     FMythicInventoryActionSubmission Submission;
     Submission.Action = EMythicInventoryAction::Split;
     Submission.Inventory = Source.Inventory;
-    Submission.ItemGuid = Source.ExpectedItemGuid;
     Submission.SourceSlotIndex = Source.SlotIndex;
     Submission.RequestedQuantity = Quantity;
     const int64 RequestId = BeginInventoryActionSubmission(Submission);
@@ -1533,7 +1546,6 @@ int64 AMythicPlayerController::SubmitInventoryDropQuantity(
     FMythicInventoryActionSubmission Submission;
     Submission.Action = EMythicInventoryAction::DropQuantity;
     Submission.Inventory = Source.Inventory;
-    Submission.ItemGuid = Source.ExpectedItemGuid;
     Submission.SourceSlotIndex = Source.SlotIndex;
     Submission.RequestedQuantity = Quantity;
     const int64 RequestId = BeginInventoryActionSubmission(Submission);
@@ -1547,14 +1559,8 @@ int64 AMythicPlayerController::SubmitInventoryDropQuantity(
 int64 AMythicPlayerController::SubmitInventoryDropWholeSlot(
     UMythicInventoryComponent *Inventory,
     const int32 SlotIndex) {
-    FMythicInventorySourceLocator Source;
-    Source.Inventory = Inventory;
-    Source.SlotIndex = SlotIndex;
-    if (UMythicItemInstance *Item = Inventory
-            ? Inventory->GetItem(SlotIndex) : nullptr) {
-        Source.ExpectedItemGuid = Item->GetItemInstanceGuid();
-        Source.ExpectedQuantity = Item->GetStacks();
-    }
+    const FMythicInventorySourceLocator Source = Inventory
+        ? Inventory->LocateItem(SlotIndex) : FMythicInventorySourceLocator();
     return SubmitInventoryDropQuantity(Source, Source.ExpectedQuantity);
 }
 
@@ -1563,7 +1569,6 @@ int64 AMythicPlayerController::SubmitInventoryUse(
     FMythicInventoryActionSubmission Submission;
     Submission.Action = EMythicInventoryAction::Use;
     Submission.Inventory = Source.Inventory;
-    Submission.ItemGuid = Source.ExpectedItemGuid;
     Submission.SourceSlotIndex = Source.SlotIndex;
     Submission.RequestedQuantity = Source.ExpectedQuantity;
     const int64 RequestId = BeginInventoryActionSubmission(Submission);
@@ -1580,7 +1585,6 @@ int64 AMythicPlayerController::SubmitInventorySetJunk(
     FMythicInventoryActionSubmission Submission;
     Submission.Action = EMythicInventoryAction::SetJunk;
     Submission.Inventory = Source.Inventory;
-    Submission.ItemGuid = Source.ExpectedItemGuid;
     Submission.SourceSlotIndex = Source.SlotIndex;
     Submission.RequestedQuantity = Source.ExpectedQuantity;
     Submission.bDesiredManualJunk = bMarkedJunk;
@@ -1619,7 +1623,6 @@ void AMythicPlayerController::ServerRequestInventoryMove_Implementation(
     FMythicInventoryActionReceipt Receipt;
     Receipt.RequestId = RequestId;
     Receipt.Action = EMythicInventoryAction::Move;
-    Receipt.ItemGuid = Source.ExpectedItemGuid;
     Receipt.SourceSlotIndex = Source.SlotIndex;
     Receipt.TargetSlotIndex = Target.SlotIndex;
 
@@ -1640,6 +1643,68 @@ void AMythicPlayerController::ServerRequestInventoryMove_Implementation(
     CompleteInventoryActionRequest(Receipt);
 }
 
+void AMythicPlayerController::ServerRequestInventoryTransfer_Implementation(
+    const int64 RequestId,
+    const FMythicInventorySourceLocator &Source,
+    UMythicInventoryComponent *Target) {
+    if (ReplayCachedInventoryActionReceipt(RequestId)) {
+        return;
+    }
+
+    FMythicInventoryActionReceipt Receipt;
+    Receipt.RequestId = RequestId;
+    Receipt.Action = EMythicInventoryAction::Transfer;
+    Receipt.SourceSlotIndex = Source.SlotIndex;
+
+    if (!AcceptNewInventoryActionRequestId(RequestId) || !Source.IsStructurallyValid()) {
+        Receipt.Result = EMythicInventoryActionResult::InvalidRequest;
+    }
+    else if (!CanPlayerAccessInventory(Source.Inventory) || (Target && !CanPlayerAccessInventory(Target))) {
+        Receipt.Result = EMythicInventoryActionResult::UnauthorizedInventory;
+    }
+    else {
+        Receipt.Result = TransferItem(Source, Target, Receipt.QuantityProcessed);
+        if (Receipt.QuantityProcessed > 0) {
+            ReportTheftFrom(*Source.Inventory);
+        }
+    }
+    CompleteInventoryActionRequest(Receipt);
+}
+
+void AMythicPlayerController::ServerRequestInventoryTakeAll_Implementation(
+    const int64 RequestId, UMythicInventoryComponent *Container) {
+    if (ReplayCachedInventoryActionReceipt(RequestId)) {
+        return;
+    }
+
+    FMythicInventoryActionReceipt Receipt;
+    Receipt.RequestId = RequestId;
+    Receipt.Action = EMythicInventoryAction::TakeAll;
+
+    if (!AcceptNewInventoryActionRequestId(RequestId) || !Container) {
+        Receipt.Result = EMythicInventoryActionResult::InvalidRequest;
+    }
+    else if (!CanPlayerAccessInventory(Container)) {
+        Receipt.Result = EMythicInventoryActionResult::UnauthorizedInventory;
+    }
+    else {
+        Receipt.Result = EMythicInventoryActionResult::Succeeded;
+        for (int32 Slot = 0; Slot < Container->GetAllSlots().Num(); ++Slot) {
+            if (!Container->GetItem(Slot)) continue;
+            int32 Moved = 0;
+            const auto Result = TransferItem(Container->LocateItem(Slot), nullptr, Moved);
+            Receipt.QuantityProcessed += Moved;
+            if (Result != EMythicInventoryActionResult::Succeeded) {
+                Receipt.Result = Result;
+            }
+        }
+        if (Receipt.QuantityProcessed > 0) {
+            ReportTheftFrom(*Container);
+        }
+    }
+    CompleteInventoryActionRequest(Receipt);
+}
+
 void AMythicPlayerController::ServerRequestInventorySplit_Implementation(
     const int64 RequestId,
     const FMythicInventorySourceLocator &Source,
@@ -1651,7 +1716,6 @@ void AMythicPlayerController::ServerRequestInventorySplit_Implementation(
     FMythicInventoryActionReceipt Receipt;
     Receipt.RequestId = RequestId;
     Receipt.Action = EMythicInventoryAction::Split;
-    Receipt.ItemGuid = Source.ExpectedItemGuid;
     Receipt.SourceSlotIndex = Source.SlotIndex;
 
     if (!AcceptNewInventoryActionRequestId(RequestId)
@@ -1682,7 +1746,6 @@ void AMythicPlayerController::ServerRequestInventoryDropQuantity_Implementation(
     FMythicInventoryActionReceipt Receipt;
     Receipt.RequestId = RequestId;
     Receipt.Action = EMythicInventoryAction::DropQuantity;
-    Receipt.ItemGuid = Source.ExpectedItemGuid;
     Receipt.SourceSlotIndex = Source.SlotIndex;
 
     APawn *PlayerPawn = GetPawn();
@@ -1713,7 +1776,6 @@ void AMythicPlayerController::ServerRequestInventoryUse_Implementation(
     FMythicInventoryActionReceipt Receipt;
     Receipt.RequestId = RequestId;
     Receipt.Action = EMythicInventoryAction::Use;
-    Receipt.ItemGuid = Source.ExpectedItemGuid;
     Receipt.SourceSlotIndex = Source.SlotIndex;
 
     if (!AcceptNewInventoryActionRequestId(RequestId)
@@ -1741,7 +1803,6 @@ void AMythicPlayerController::ServerRequestInventorySetJunk_Implementation(
     FMythicInventoryActionReceipt Receipt;
     Receipt.RequestId = RequestId;
     Receipt.Action = EMythicInventoryAction::SetJunk;
-    Receipt.ItemGuid = Source.ExpectedItemGuid;
     Receipt.SourceSlotIndex = Source.SlotIndex;
 
     if (!AcceptNewInventoryActionRequestId(RequestId)
@@ -1806,28 +1867,20 @@ void AMythicPlayerController::ClientReceiveInventoryActionReceipt_Implementation
     OnInventoryActionReceiptReceived.Broadcast(Receipt);
 }
 
-void AMythicPlayerController::ServerMoveItemBetweenInventories_Implementation(UMythicInventoryComponent *Source, int32 SourceSlot,
-                                                                              UMythicInventoryComponent *Target, int32 TargetSlot) {
-    if (!HasAuthority() || !Source || !Target) {
-        return;
-    }
+EMythicInventoryActionResult AMythicPlayerController::TransferItem(
+    const FMythicInventorySourceLocator &Source, UMythicInventoryComponent *Target, int32 &OutMoved) {
+    const UMythicItemInstance *Item = Source.Inventory->GetItem(Source.SlotIndex);
+    if (!Item) return EMythicInventoryActionResult::StaleSource;
+    if (!Source.Inventory->CanPlayerTakeFromSlot(Source.SlotIndex)) return EMythicInventoryActionResult::SourceProtected;
+    if (!Target) Target = GetInventoryForItemDefinition(Item->GetItemDefinition());
+    return Target ? Source.Inventory->TryTransferPlayerItemToAnySlot(Source, Target, OutMoved)
+        : EMythicInventoryActionResult::IncompatibleTarget;
+}
 
-    if (!CanPlayerAccessInventory(Source) || !CanPlayerAccessInventory(Target)) {
-        return;
-    }
-
-    if (!Source->CanPlayerTakeFromSlot(SourceSlot)) {
-        return;
-    }
-
-    Source->SendItem(SourceSlot, Target, TargetSlot);
-
-    if (const AActor *SourceOwnerActor = Source->GetOwner()) {
-        if (const UMythicOwnershipComponent *Ownership = SourceOwnerActor->FindComponentByClass<UMythicOwnershipComponent>()) {
-            if (Ownership->IsOwned() && GetInventoryView().Contains(Target)) {
-                MythicTheftCrime::TrySubmitTheft(GetPawn(), const_cast<AActor *>(SourceOwnerActor), Ownership->GetOwnership());
-            }
-        }
+void AMythicPlayerController::ReportTheftFrom(const UMythicInventoryComponent &Container) {
+    if (IsPlayerOwnedInventory(&Container)) return;
+    if (auto *Ownership = Container.GetOwner()->FindComponentByClass<UMythicOwnershipComponent>()) {
+        Ownership->TrySubmitTheft(GetPawn());
     }
 }
 
@@ -2064,12 +2117,7 @@ void AMythicPlayerController::ServerSetItemJunk_Implementation(UMythicItemInstan
         return;
     }
 
-    FMythicInventorySourceLocator Source;
-    Source.Inventory = Inventory;
-    Source.SlotIndex = Item->GetSlot();
-    Source.ExpectedItemGuid = Item->GetItemInstanceGuid();
-    Source.ExpectedQuantity = Item->GetStacks();
-    Inventory->TrySetItemJunk(Source, bJunk);
+    Inventory->TrySetItemJunk(Inventory->LocateItem(Item->GetSlot()), bJunk);
 }
 
 bool AMythicPlayerController::ServerSellAllJunk_Validate(AMythicVendor *Vendor) {
@@ -2229,21 +2277,12 @@ void AMythicPlayerController::ServerRespondGift_Implementation(bool bAccept) {
         const int32 StacksBefore = OfferedItem->GetStacks();
         const int32 GiftQty = MythicGift::ComputeGiftQuantity(PendingGiftQuantity, StacksBefore);
 
+        const FMythicInventorySourceLocator GiftSource = SourceInv->LocateItem(SourceSlot);
         if (GiftQty >= StacksBefore) {
-            FMythicInventorySourceLocator GiftSource;
-            GiftSource.Inventory = SourceInv;
-            GiftSource.SlotIndex = SourceSlot;
-            GiftSource.ExpectedItemGuid = OfferedItem->GetItemInstanceGuid();
-            GiftSource.ExpectedQuantity = StacksBefore;
             SourceInv->TryTransferPlayerItemToAnySlot(GiftSource, DestInv, Moved);
             Result = MythicGift::ClassifyGiftMove(StacksBefore, Moved);
         }
         else {
-            FMythicInventorySourceLocator GiftSource;
-            GiftSource.Inventory = SourceInv;
-            GiftSource.SlotIndex = SourceSlot;
-            GiftSource.ExpectedItemGuid = OfferedItem->GetItemInstanceGuid();
-            GiftSource.ExpectedQuantity = StacksBefore;
             int32 SplitSlot = INDEX_NONE;
             if (SourceInv->TrySplitStackToFreeSlot(GiftSource, GiftQty, SplitSlot)
                 != EMythicInventoryActionResult::Succeeded) {
@@ -2253,12 +2292,7 @@ void AMythicPlayerController::ServerRespondGift_Implementation(bool bAccept) {
             else {
                 UMythicItemInstance *SplitItem = SourceInv->GetItem(SplitSlot);
                 if (SplitItem && SplitItem->GetItemDefinition() == OfferedDef) {
-                    FMythicInventorySourceLocator SplitSource;
-                    SplitSource.Inventory = SourceInv;
-                    SplitSource.SlotIndex = SplitSlot;
-                    SplitSource.ExpectedItemGuid = SplitItem->GetItemInstanceGuid();
-                    SplitSource.ExpectedQuantity = SplitItem->GetStacks();
-                    SourceInv->TryTransferPlayerItemToAnySlot(SplitSource, DestInv, Moved);
+                    SourceInv->TryTransferPlayerItemToAnySlot(SourceInv->LocateItem(SplitSlot), DestInv, Moved);
                 }
                 Result = MythicGift::ClassifyGiftMove(GiftQty, Moved);
             }
@@ -2461,31 +2495,24 @@ void AMythicPlayerController::ServerTakeCorpseLootItem_Implementation(
     if (!IsValid(Corpse) || !Corpse->Server_IsOpener(this) || !Corpse->CanReachLoot(*this)) {
         return;
     }
-    UMythicInventoryComponent *SourceInventory = Corpse->GetContainerInventory();
-    UMythicItemInstance *Item = SourceInventory ? SourceInventory->GetItem(Slot) : nullptr;
-    if (!Item || !Item->GetItemDefinition() || !SourceInventory->CanPlayerTakeFromSlot(Slot)) {
-        Corpse->ServerSendLoot(*this, false);
-        return;
+    FMythicInventorySourceLocator Locator = Corpse->GetContainerInventory()->LocateItem(Slot);
+    if (Locator.ExpectedItem && Locator.ExpectedItem->GetItemInstanceGuid() != ItemId) {
+        Locator.ExpectedItem = nullptr;
     }
-    UMythicInventoryComponent *TargetInventory = GetInventoryForItemDefinition(Item->GetItemDefinition());
-    if (!TargetInventory || !IsPlayerOwnedInventory(TargetInventory)) {
-        Corpse->ServerSendLoot(*this, false, NSLOCTEXT("MythicCorpseLoot", "CannotCarry", "You cannot carry this item."));
-        return;
-    }
-    FMythicInventorySourceLocator Locator;
-    Locator.Inventory = SourceInventory;
-    Locator.SlotIndex = Slot;
-    Locator.ExpectedItemGuid = ItemId;
     Locator.ExpectedQuantity = Quantity;
     int32 Moved = 0;
-    const EMythicInventoryActionResult Result = SourceInventory->TryTransferPlayerItemToAnySlot(Locator, TargetInventory, Moved);
+    const EMythicInventoryActionResult Result = TransferItem(Locator, nullptr, Moved);
     if (Moved > 0) {
         Corpse->ServerRefreshLoot();
-    } else {
-        const FText Status = Result == EMythicInventoryActionResult::InventoryFull
-            ? NSLOCTEXT("MythicCorpseLoot", "InventoryFull", "Inventory is full") : FText::GetEmpty();
-        Corpse->ServerSendLoot(*this, false, Status);
+        return;
     }
+    FText Status;
+    if (Result == EMythicInventoryActionResult::InventoryFull) {
+        Status = NSLOCTEXT("MythicCorpseLoot", "InventoryFull", "Inventory is full");
+    } else if (Result == EMythicInventoryActionResult::IncompatibleTarget) {
+        Status = NSLOCTEXT("MythicCorpseLoot", "CannotCarry", "You cannot carry this item.");
+    }
+    Corpse->ServerSendLoot(*this, false, Status);
 }
 
 void AMythicPlayerController::ServerCloseCorpseLoot_Implementation(AMythicCorpse *Corpse) {

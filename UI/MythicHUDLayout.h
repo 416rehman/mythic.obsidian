@@ -11,6 +11,7 @@
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnHUDRevealChanged, bool);
 
 class UMythicMenuShell;
+class UMythicStorageMenuWidget;
 class UMythicNameplateLayer;
 class UMythicCombatUtilityOverlay;
 class UOverlay;
@@ -72,6 +73,9 @@ public:
     UFUNCTION(BlueprintImplementableEvent, Category = MythicHUDLayout)
     bool PreEscapeMenuOpen();
 
+    /** Shows the storage window for the container this player just opened. */
+    void OpenStorageMenu();
+
     /** Public so Mythic.OpenMenu Escape can reach it; a UI change that cannot be opened cannot be checked. */
     void HandleEscapeAction();
 
@@ -80,6 +84,10 @@ protected:
     /** Escape-menu screen pushed by the HUD when Blueprint does not intercept the request. */
     UPROPERTY(EditDefaultsOnly)
     TSoftClassPtr<UCommonActivatableWidget> EscapeMenuClass;
+
+    /** The window that opens over a chest or any other plain container. */
+    UPROPERTY(EditDefaultsOnly, Category = "Menu")
+    TSubclassOf<UMythicStorageMenuWidget> StorageMenuClass;
 
     // ---- Tabbed menu shell ----
     /** The one screen behind Inventory, Character, Proficiencies, Map and the rest. */

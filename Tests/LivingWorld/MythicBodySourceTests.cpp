@@ -200,7 +200,7 @@ private:
             const int32 Pocket = Bag.GetAllSlots().IndexOfByPredicate([](const auto& Slot) { return Slot.IsEmptyPickupSlot(); });
             if (!Test.TestTrue(TEXT("The keeper can inspect the goods"), Vendor->Server_IsOpener(&Keeper)
                 && Listing != INDEX_NONE && Pocket != INDEX_NONE)) return true;
-            Keeper.ServerMoveItemBetweenInventories(Stock, Listing, &Bag, Pocket);
+            Keeper.SubmitInventoryTransfer(Stock->LocateItem(Listing), &Bag);
             if (!Test.TestNull(TEXT("Opening a shop never permits a free transfer"), Bag.GetItem(Pocket))) return true;
             auto* Menu = UVendorMenuVM::CreateVendorMenuVM(&Keeper);
             auto Buy = [&](FName Name, int32 Count) {

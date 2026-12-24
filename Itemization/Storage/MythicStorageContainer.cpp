@@ -20,6 +20,7 @@
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
+#include "UI/MythicHUDLayout.h"
 
 AMythicStorageContainer::AMythicStorageContainer() {
     PrimaryActorTick.bCanEverTick = false;
@@ -207,6 +208,12 @@ void AMythicStorageContainer::OnPrimaryInteract_Implementation(AActor *Interacto
     if (PC->IsLocalController() && PC->ActiveContainer.Get() != this) {
         PC->ActiveContainer = this;
         OnContainerOpened(PC);
+    }
+}
+
+void AMythicStorageContainer::OnContainerOpened_Implementation(APlayerController *Interactor) {
+    if (UMythicHUDLayout *HUD = CastChecked<AMythicPlayerController>(Interactor)->FindLocalHUDLayout()) {
+        HUD->OpenStorageMenu();
     }
 }
 

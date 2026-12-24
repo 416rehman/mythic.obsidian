@@ -27,6 +27,10 @@ enum class EMythicInventoryAction : uint8 {
     Use,
     SetJunk,
     Sort,
+    /** One stack between an open container and the player's bags. */
+    Transfer,
+    /** Everything in an open container that the player's bags have room for. */
+    TakeAll,
 };
 
 /** Stable, disclosure-safe outcome returned for an authoritative inventory request. */
@@ -62,13 +66,13 @@ enum class EMythicItemUsePurpose : uint8 { Inventory, Healing, Utility };
 
 /**
  * Identity-checked address of the item a player saw when submitting an action.
- * Slot index alone is never authority: the server also requires the same physical item GUID and quantity.
+ * Slot index alone is never authority: the server also requires the same physical item and quantity.
  */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicInventorySourceLocator {
     GENERATED_BODY()
 
-    /** Player-owned inventory expected to contain the source item. */
+    /** The player's inventory, or an open container for a transfer, expected to contain the source item. */
     UPROPERTY(BlueprintReadWrite, Category = "Mythic|Inventory|Action")
     TObjectPtr<UMythicInventoryComponent> Inventory = nullptr;
 
@@ -76,9 +80,9 @@ struct MYTHIC_API FMythicInventorySourceLocator {
     UPROPERTY(BlueprintReadWrite, Category = "Mythic|Inventory|Action")
     int32 SlotIndex = INDEX_NONE;
 
-    /** Stable physical item identity observed in Slot Index. */
+    /** Item observed in Slot Index. An item in a container has no owner to send its private GUID to. */
     UPROPERTY(BlueprintReadWrite, Category = "Mythic|Inventory|Action")
-    FGuid ExpectedItemGuid;
+    TObjectPtr<UMythicItemInstance> ExpectedItem = nullptr;
 
     /** Exact stack quantity observed when the request was submitted. */
     UPROPERTY(BlueprintReadWrite, Category = "Mythic|Inventory|Action")
@@ -88,7 +92,7 @@ struct MYTHIC_API FMythicInventorySourceLocator {
     EMythicItemUsePurpose UsePurpose = EMythicItemUsePurpose::Inventory;
 
     bool IsStructurallyValid() const {
-        return Inventory != nullptr && SlotIndex >= 0 && ExpectedItemGuid.IsValid()
+        return Inventory != nullptr && SlotIndex >= 0 && ExpectedItem != nullptr
             && ExpectedQuantity > 0;
     }
 };
@@ -113,9 +117,9 @@ struct MYTHIC_API FMythicInventoryTargetLocator {
     UPROPERTY(BlueprintReadWrite, Category = "Mythic|Inventory|Action")
     bool bExpectEmpty = true;
 
-    /** Stable occupant identity expected when bExpectEmpty is false; invalid for an expected-empty slot. */
+    /** Occupant expected when bExpectEmpty is false; null for an expected-empty slot. */
     UPROPERTY(BlueprintReadWrite, Category = "Mythic|Inventory|Action")
-    FGuid ExpectedOccupantGuid;
+    TObjectPtr<UMythicItemInstance> ExpectedOccupant = nullptr;
 
     /** Exact occupant quantity expected when bExpectEmpty is false; zero for an expected-empty slot. */
     UPROPERTY(BlueprintReadWrite, Category = "Mythic|Inventory|Action")
@@ -126,8 +130,8 @@ struct MYTHIC_API FMythicInventoryTargetLocator {
             return false;
         }
         return bExpectEmpty
-            ? !ExpectedOccupantGuid.IsValid() && ExpectedOccupantQuantity == 0
-            : ExpectedOccupantGuid.IsValid() && ExpectedOccupantQuantity > 0;
+            ? !ExpectedOccupant && ExpectedOccupantQuantity == 0
+            : ExpectedOccupant && ExpectedOccupantQuantity > 0;
     }
 };
 
@@ -151,10 +155,6 @@ struct MYTHIC_API FMythicInventoryActionReceipt {
     /** Disclosure-safe semantic outcome of the authoritative operation. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Inventory|Action")
     EMythicInventoryActionResult Result = EMythicInventoryActionResult::InvalidRequest;
-
-    /** Physical source identity the server validated, when one was available. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Inventory|Action")
-    FGuid ItemGuid;
 
     /** Source slot involved in the request, or INDEX_NONE for inventory-wide actions. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Inventory|Action")
@@ -194,10 +194,6 @@ struct MYTHIC_API FMythicInventoryActionSubmission {
     /** Player-owned inventory that supplied the source item, or the sorted inventory for a group-wide request. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Inventory|Action")
     TObjectPtr<UMythicInventoryComponent> Inventory = nullptr;
-
-    /** Stable physical item identity captured from the source locator; invalid for a group-wide sort. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Inventory|Action")
-    FGuid ItemGuid;
 
     /** Absolute source slot, or INDEX_NONE when the request applies to a carried group. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Inventory|Action")

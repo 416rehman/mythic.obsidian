@@ -123,8 +123,7 @@ void UMythicQuickUseComponent::UseSelected(bool bHealing) {
             auto *Item = Use.Effect->GetOwningItemInstance();
             if (Key.Definition != FSoftObjectPath(Item->GetItemDefinition()) || Key.Variant != Use.Config->QuickUseVariant
                 || Key.Rolls != Use.Effect->GetRolls()) continue;
-            FMythicInventorySourceLocator Source;
-            Source.Inventory=Inventory; Source.SlotIndex=Index; Source.ExpectedItemGuid=Item->GetItemInstanceGuid(); Source.ExpectedQuantity=Item->GetStacks();
+            FMythicInventorySourceLocator Source = Inventory->LocateItem(Index);
             Source.UsePurpose=bHealing ? EMythicItemUsePurpose::Healing:EMythicItemUsePurpose::Utility;
             PC->SubmitInventoryUse(Source); return;
         }

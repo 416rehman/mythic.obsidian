@@ -233,8 +233,8 @@ public:
     UFUNCTION(Server, Reliable, Category = "Storage")
     void ServerCloseContainer(AMythicStorageContainer *Container);
 
-    UFUNCTION(Server, Reliable, WithValidation, Category = "Storage")
-    void ServerMoveItemBetweenInventories(UMythicInventoryComponent *Source, int32 SourceSlot, UMythicInventoryComponent *Target, int32 TargetSlot);
+    /** The HUD drawn for this controller on its own machine; null on a server or before the HUD exists. */
+    UMythicHUDLayout *FindLocalHUDLayout();
 
     /**
      * Requests an identity-checked move, merge, or swap between two player-owned inventory slots and returns its
@@ -255,6 +255,19 @@ public:
         int32 SourceSlotIndex,
         UMythicInventoryComponent *TargetInventory,
         int32 TargetSlotIndex);
+
+    /**
+     * Requests moving one stack between the open container and the player's bags. Leave Target empty to put the stack
+     * in the bag that carries that kind of item. Taking from an owned container is reported as theft.
+     */
+    UFUNCTION(BlueprintCallable, Category = "Inventory|Actions")
+    int64 SubmitInventoryTransfer(
+        const FMythicInventorySourceLocator &Source,
+        UMythicInventoryComponent *Target);
+
+    /** Requests everything in the open container that the player's bags have room for. */
+    UFUNCTION(BlueprintCallable, Category = "Inventory|Actions")
+    int64 SubmitInventoryTakeAll(UMythicInventoryComponent *Container);
 
     /** Requests an identity-checked partial-stack split into a compatible free slot. */
     UFUNCTION(BlueprintCallable, Category = "Inventory|Actions")
@@ -300,6 +313,17 @@ public:
         int64 RequestId,
         const FMythicInventorySourceLocator &Source,
         const FMythicInventoryTargetLocator &Target);
+
+    /** Server-authoritative transfer between inventories this player may use now. */
+    UFUNCTION(Server, Reliable)
+    void ServerRequestInventoryTransfer(
+        int64 RequestId,
+        const FMythicInventorySourceLocator &Source,
+        UMythicInventoryComponent *Target);
+
+    /** Server-authoritative request to empty an open container into the player's bags. */
+    UFUNCTION(Server, Reliable)
+    void ServerRequestInventoryTakeAll(int64 RequestId, UMythicInventoryComponent *Container);
 
     /** Server-authoritative split request with exact source identity and quantity preconditions. */
     UFUNCTION(Server, Reliable)
@@ -714,9 +738,6 @@ private:
         void Reset() { *this = FPendingContextActionHold(); }
     };
 
-    /** The HUD drawn for this controller on its own machine; null on a server or before the HUD exists. */
-    UMythicHUDLayout *FindLocalHUDLayout();
-
     void KeepDisconnectReason(const FText &Reason) const;
 
     TWeakObjectPtr<UMythicHUDLayout> LocalHUDLayout;
@@ -786,6 +807,9 @@ private:
 
     bool CanUseOpenContainer(const AMythicStorageContainer *Container) const;
     bool CanPlayerAccessInventory(UMythicInventoryComponent *Inventory) const;
+    EMythicInventoryActionResult TransferItem(
+        const FMythicInventorySourceLocator &Source, UMythicInventoryComponent *Target, int32 &OutMoved);
+    void ReportTheftFrom(const UMythicInventoryComponent &Container);
 
     TWeakObjectPtr<UMythicCorpseLootWidget> CorpseLootWidget;
 

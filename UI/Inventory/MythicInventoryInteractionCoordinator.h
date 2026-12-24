@@ -51,9 +51,8 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Inventory|Interaction")
     void DetachFromController(AMythicPlayerController *Controller = nullptr);
 
-    /** Records whether the character inventory page can present feedback inline instead of through the HUD feed. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|Inventory|Interaction")
-    void SetCharacterInventoryPageActive(bool bActive);
+    /** An open inventory window shows feedback itself, so the HUD feed stays quiet. */
+    void SetFeedbackShownInWindow(bool bShown);
 
     /** True while the controller is awaiting the authoritative receipt for its one allowed mutation. */
     UFUNCTION(BlueprintPure, Category = "Mythic|Inventory|Interaction")
@@ -74,7 +73,7 @@ public:
     UPROPERTY(BlueprintAssignable, Category = "Mythic|Inventory|Interaction")
     FMythicInventoryInteractionPendingChanged OnPendingChanged;
 
-    /** Broadcast only for feedback that the active character page should present inline. */
+    /** Broadcast only for feedback that the open inventory window should present. */
     UPROPERTY(BlueprintAssignable, Category = "Mythic|Inventory|Interaction")
     FMythicInventoryInteractionFeedback OnFeedback;
 
@@ -105,7 +104,7 @@ private:
     bool bHasActiveSubmission = false;
 
     UPROPERTY(Transient)
-    bool bCharacterInventoryPageActive = false;
+    bool bFeedbackShownInWindow = false;
 
     /** Oldest-to-newest request IDs retained only to suppress duplicate presentation, never to cache receipts. */
     TArray<int64> PresentedReceiptIds;

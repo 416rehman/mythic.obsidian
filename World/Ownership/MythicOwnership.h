@@ -24,6 +24,9 @@ struct MYTHIC_API FMythicOwnership {
 
 
 namespace MythicTheftCrime {
+    /** True when taking from something with this owner is a crime under the current rules. */
+    MYTHIC_API bool IsTheft(const FMythicOwnership &Ownership);
+
     MYTHIC_API bool ShouldSubmitTheft(const FMythicOwnership &Ownership, const FGameplayTag &ThiefFactionTag, bool bEnabled);
 
     MYTHIC_API bool TrySubmitTheft(AActor *Instigator, AActor *OwnedActor, const FMythicOwnership &Ownership);

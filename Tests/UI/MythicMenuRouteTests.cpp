@@ -116,6 +116,11 @@ bool FMythicMenuRouteTest::RunTest(const FString &Parameters) {
     if (!TestTrue(TEXT("the project has a HUD layout to check"), Layouts.Num() > 0)) {
         return false;
     }
+    const auto *StorageMenu = CastFieldChecked<FClassProperty>(UMythicHUDLayout::StaticClass()->FindPropertyByName(TEXT("StorageMenuClass")));
+    for (const UMythicHUDLayout *Layout : Layouts) {
+        TestNotNull(*FString::Printf(TEXT("%s has a window for opened containers"), *Layout->GetName()),
+                    StorageMenu->GetObjectPropertyValue_InContainer(Layout));
+    }
 
     TestTrue(TEXT("the shell has pages"), TotalPages > 0);
     return true;

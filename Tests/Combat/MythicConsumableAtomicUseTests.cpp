@@ -37,8 +37,7 @@ void MakeConsumableTestSlots(UMythicInventoryComponent* Inventory,bool bPouch) {
     Inventory->InventoryProfile=Profile; Inventory->InitializeSlots();
 }
 FMythicInventorySourceLocator LocateUse(UMythicInventoryComponent* Inventory,int32 Slot,EMythicItemUsePurpose Purpose) {
-    FMythicInventorySourceLocator Source; Source.Inventory=Inventory; Source.SlotIndex=Slot; Source.UsePurpose=Purpose;
-    if (const auto* Item=Inventory->GetItem(Slot)) { Source.ExpectedItemGuid=Item->GetItemInstanceGuid(); Source.ExpectedQuantity=Item->GetStacks(); }
+    FMythicInventorySourceLocator Source=Inventory->LocateItem(Slot); Source.UsePurpose=Purpose;
     return Source;
 }
 bool SaveUseItemHasError(UMythicItemInstance* Item) {

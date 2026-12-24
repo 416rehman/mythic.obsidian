@@ -127,6 +127,12 @@ void AMythicPlayerStall::ResolveOwnerFromInstigator() {
     }
 }
 
+void AMythicPlayerStall::OnContainerOpened_Implementation(APlayerController *Interactor) {
+    if (IsStallOwner(Interactor)) {
+        Super::OnContainerOpened_Implementation(Interactor);
+    }
+}
+
 bool AMythicPlayerStall::IsStallOwner(const AController *Controller) const {
     if (OwnerPlayerKey.IsEmpty() || !Controller) {
         return false;

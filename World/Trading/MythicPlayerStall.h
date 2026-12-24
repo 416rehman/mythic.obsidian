@@ -24,6 +24,8 @@ public:
     virtual void DeserializeCustomData(const TArray<uint8> &InCustomData) override;
 
     virtual void OnSecondaryInteract_Implementation(AActor *Interactor) override;
+    /** Only the owner can move goods in and out. Everyone else buys. */
+    virtual void OnContainerOpened_Implementation(APlayerController *Interactor) override;
 
 
     // Is this controller the stall's owner (canonical-player-key match)? Owner-only verbs gate on this.

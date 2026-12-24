@@ -30,6 +30,10 @@ bool ShouldSubmitTheft(const FMythicOwnership &Ownership, const FGameplayTag &Th
     return true;
 }
 
+bool IsTheft(const FMythicOwnership &Ownership) {
+    return ShouldSubmitTheft(Ownership, FGameplayTag(), GetDefault<UMythicRelationsAndLawSettings>()->bOwnershipCrimeEnabled);
+}
+
 bool TrySubmitTheft(AActor *Instigator, AActor *OwnedActor, const FMythicOwnership &Ownership) {
     if (!Instigator || !OwnedActor) {
         return false;
@@ -42,12 +46,7 @@ bool TrySubmitTheft(AActor *Instigator, AActor *OwnedActor, const FMythicOwnersh
         return false;
     }
 
-    const UMythicRelationsAndLawSettings *Settings = GetDefault<UMythicRelationsAndLawSettings>();
-    const bool bEnabled = Settings ? Settings->bOwnershipCrimeEnabled : true;
-
-    const FGameplayTag ThiefFactionTag;
-
-    if (!ShouldSubmitTheft(Ownership, ThiefFactionTag, bEnabled)) {
+    if (!IsTheft(Ownership)) {
         return false;
     }
 
@@ -84,6 +83,8 @@ bool TrySubmitTheft(AActor *Instigator, AActor *OwnedActor, const FMythicOwnersh
     FMythicActionEvent Theft;
     Theft.Perpetrator = ThiefPawn ? ThiefPawn : Instigator;
     Theft.Victim = OwnedActor;
+    // An object's origin rests on the ground, where the terrain hides it from every witness.
+    if (const FBox Body = OwnedActor->GetComponentsBoundingBox(); Body.IsValid) Theft.IncidentLocation = Body.GetCenter();
     Theft.VictimFactionOverride = OwnerFactionId;
     Theft.ActionTag = TAG_LIVINGWORLD_ACTION_THEFT_STEAL;
     Theft.CategoryFlags = EMythicEventCategory::Crime;

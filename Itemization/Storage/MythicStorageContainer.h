@@ -51,7 +51,13 @@ public:
 
     bool IsActorInRange(const AActor *Actor) const;
 
+    const FText &GetContainerName() const { return ContainerName; }
+
     virtual bool IsAvailable() const { return true; }
+
+    /** The container stopped being usable while open, such as a shop closing for the night. */
+    FSimpleMulticastDelegate OnClosed;
+
     bool Server_IsOpener(const AMythicPlayerController *PC) const;
     void Server_RemoveOpener(AMythicPlayerController *PC);
 
@@ -99,17 +105,20 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Inventory")
     UMythicInventoryComponent *ContainerInventory;
 
+    /** The title players read at the top of this container's window, such as Village Chest. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Storage")
+    FText ContainerName = NSLOCTEXT("MythicStorage", "Chest", "Chest");
+
     // Interaction prompt data (same as the conversion station).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Use", "Use")};
+    FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Open", "Open")};
 
     // Squared distance within which a player may open / move items. <= 0 disables the range gate.
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Storage")
     float ServerUseRangeSq = 250000.0f; // 500cm
 
-    // Fired on the local interacting client so the Blueprint can push the dual-pane container WBP, binding the
-    // player inventory VM + GetContainerInventory()->GetViewModel(). (Editor handoff, same as the station.)
-    UFUNCTION(BlueprintImplementableEvent, Category = "Storage")
+    /** Runs for the player who opened this container. Shows the storage window unless a Blueprint shows its own. */
+    UFUNCTION(BlueprintNativeEvent, Category = "Storage")
     void OnContainerOpened(APlayerController *Interactor);
 
     static class AController *ResolveController(AActor *Interactor);

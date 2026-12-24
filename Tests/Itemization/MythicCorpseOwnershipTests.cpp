@@ -77,11 +77,7 @@ bool FMythicCorpseOwnershipTest::RunTest(const FString &Parameters) {
     TestFalse(TEXT("corpse does not register the private fragment"),
               Corpse->IsActorComponentReplicatedSubObjectRegistered(CorpseInventory, Fragment));
 
-    FMythicInventorySourceLocator Locator;
-    Locator.Inventory = CorpseInventory;
-    Locator.SlotIndex = Item->GetSlot();
-    Locator.ExpectedItemGuid = OriginalGuid;
-    Locator.ExpectedQuantity = Item->GetStacks();
+    const FMythicInventorySourceLocator Locator = CorpseInventory->LocateItem(Item->GetSlot());
     int32 Moved = 0;
     TestTrue(TEXT("the ordinary loot transaction moves the item"),
              CorpseInventory->TryTransferPlayerItemToAnySlot(Locator, PlayerInventory, Moved) == EMythicInventoryActionResult::Succeeded);

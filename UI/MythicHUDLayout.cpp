@@ -10,6 +10,7 @@
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
 #include "UI/Widgets/MythicCombatUtilityOverlay.h"
+#include "UI/Widgets/MythicStorageMenuWidget.h"
 #include "Components/PanelWidget.h"
 #include "Input/CommonUIInputTypes.h"
 #include "Input/CommonUIActionRouterBase.h"
@@ -468,6 +469,13 @@ void UMythicHUDLayout::PresentInteractionMenu(UMythicActivatableWidget *Menu) {
     if (UCommonActivatableWidgetContainerBase *Layer = Layout ? Layout->GetLayerWidget(TAG_UI_LAYER_MENU) : nullptr) {
         Menu->ConfigureMenuDismissAction();
         Layer->AddWidgetInstance(*Menu);
+    }
+}
+
+void UMythicHUDLayout::OpenStorageMenu() {
+    if (UPrimaryGameLayout *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(GetOwningPlayer())) {
+        Layout->PushWidgetToLayerStack<UMythicStorageMenuWidget>(TAG_UI_LAYER_MENU, StorageMenuClass,
+            [](UMythicStorageMenuWidget &Menu) { Menu.ConfigureMenuDismissAction(); });
     }
 }
 

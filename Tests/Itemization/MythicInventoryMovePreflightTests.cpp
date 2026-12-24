@@ -65,16 +65,17 @@ bool FMythicInventoryClientMovePreflightTest::RunTest(const FString &Parameters)
     FMythicInventorySourceLocator Source;
     Source.Inventory = Inventory;
     Source.SlotIndex = 0;
-    Source.ExpectedItemGuid = Item->GetItemInstanceGuid();
+    Source.ExpectedItem = Item;
     Source.ExpectedQuantity = 1;
     FMythicInventoryTargetLocator Target;
     Target.Inventory = Inventory;
     Target.SlotIndex = 1;
     const auto Validate = [&]() { return Inventory->ValidatePlayerMoveItem(Source, Target); };
+    const FGuid SourceGuid = Item->GetItemInstanceGuid();
     const auto Unchanged = [&]() {
         TestTrue(TEXT("preflight/rejection preserves the source pointer"), Slots[0].SlottedItemInstance == Item);
         TestTrue(TEXT("preflight/rejection preserves source membership"), Item->GetInventoryComponent() == Inventory && Item->GetSlot() == 0);
-        TestEqual(TEXT("preflight/rejection preserves source identity"), Item->GetItemInstanceGuid(), Source.ExpectedItemGuid);
+        TestEqual(TEXT("preflight/rejection preserves source identity"), Item->GetItemInstanceGuid(), SourceGuid);
         TestEqual(TEXT("preflight/rejection preserves source quantity"), Item->GetStacks(), 1);
     };
 
@@ -91,9 +92,9 @@ bool FMythicInventoryClientMovePreflightTest::RunTest(const FString &Parameters)
     TestNull(TEXT("rejected client mutation leaves destination empty"), Slots[1].SlottedItemInstance.Get());
     Unchanged();
 
-    Source.ExpectedItemGuid = FGuid::NewGuid();
-    TestEqual(TEXT("client rejects a stale source GUID"), Validate(), EMythicInventoryActionResult::StaleSource);
-    Source.ExpectedItemGuid = Item->GetItemInstanceGuid();
+    Source.ExpectedItem = Occupant;
+    TestEqual(TEXT("client rejects a source replaced by another item"), Validate(), EMythicInventoryActionResult::StaleSource);
+    Source.ExpectedItem = Item;
     Source.ExpectedQuantity = 2;
     TestEqual(TEXT("client rejects a stale source quantity"), Validate(), EMythicInventoryActionResult::StaleSource);
     Source.ExpectedQuantity = 1;
@@ -113,12 +114,12 @@ bool FMythicInventoryClientMovePreflightTest::RunTest(const FString &Parameters)
     Occupant->SetInventory(Inventory, 1);
     TestEqual(TEXT("client detects a destination filled since selection"), Validate(), EMythicInventoryActionResult::StaleTarget);
     Target.bExpectEmpty = false;
-    Target.ExpectedOccupantGuid = Occupant->GetItemInstanceGuid();
+    Target.ExpectedOccupant = Occupant;
     Target.ExpectedOccupantQuantity = 1;
     TestEqual(TEXT("client accepts an identity-checked compatible swap"), Validate(), EMythicInventoryActionResult::Succeeded);
-    Target.ExpectedOccupantGuid = FGuid::NewGuid();
+    Target.ExpectedOccupant = Item;
     TestEqual(TEXT("client rejects a replaced destination occupant"), Validate(), EMythicInventoryActionResult::StaleTarget);
-    Target.ExpectedOccupantGuid = Occupant->GetItemInstanceGuid();
+    Target.ExpectedOccupant = Occupant;
     Target.ExpectedOccupantQuantity = 2;
     TestEqual(TEXT("client rejects a changed destination quantity"), Validate(), EMythicInventoryActionResult::StaleTarget);
     Target.ExpectedOccupantQuantity = 1;

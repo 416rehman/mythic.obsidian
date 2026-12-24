@@ -316,6 +316,9 @@ public:
         const FMythicInventoryTargetLocator &Target,
         int32 &OutQuantityProcessed);
 
+    /** Address of the item in SlotIndex as it is now. Not structurally valid when the slot is empty. */
+    FMythicInventorySourceLocator LocateItem(int32 SlotIndex);
+
     /**
      * Transfers an identity-checked player item into compatible empty/stacking slots in deterministic order. This is
      * a native authority seam for server workflows that establish their own consent (for example accepted gifts); it

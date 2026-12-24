@@ -1211,7 +1211,7 @@ EMythicInventoryActionResult UMythicInventoryComponent::ResolveSourceLocator(
         return EMythicInventoryActionResult::InvalidSlot;
     }
     OutItem = Slots.Items[Source.SlotIndex].SlottedItemInstance;
-    if (!OutItem || OutItem->GetItemInstanceGuid() != Source.ExpectedItemGuid
+    if (!OutItem || OutItem != Source.ExpectedItem
         || OutItem->GetStacks() != Source.ExpectedQuantity
         || OutItem->GetInventoryComponent() != this
         || OutItem->GetSlot() != Source.SlotIndex) {
@@ -1241,8 +1241,7 @@ EMythicInventoryActionResult UMythicInventoryComponent::ResolveTargetLocator(
         }
         return EMythicInventoryActionResult::Succeeded;
     }
-    if (!OutOccupant
-        || OutOccupant->GetItemInstanceGuid() != Target.ExpectedOccupantGuid
+    if (!OutOccupant || OutOccupant != Target.ExpectedOccupant
         || OutOccupant->GetStacks() != Target.ExpectedOccupantQuantity
         || OutOccupant->GetInventoryComponent() != this
         || OutOccupant->GetSlot() != Target.SlotIndex) {
@@ -1387,6 +1386,17 @@ EMythicInventoryActionResult UMythicInventoryComponent::TryPlayerMoveItem(
     return EMythicInventoryActionResult::Succeeded;
 }
 
+FMythicInventorySourceLocator UMythicInventoryComponent::LocateItem(const int32 SlotIndex) {
+    FMythicInventorySourceLocator Source;
+    Source.Inventory = this;
+    Source.SlotIndex = SlotIndex;
+    if (UMythicItemInstance *Item = GetItem(SlotIndex)) {
+        Source.ExpectedItem = Item;
+        Source.ExpectedQuantity = Item->GetStacks();
+    }
+    return Source;
+}
+
 EMythicInventoryActionResult UMythicInventoryComponent::TryTransferPlayerItemToAnySlot(
     const FMythicInventorySourceLocator &Source,
     UMythicInventoryComponent *TargetInventory,
@@ -1402,7 +1412,8 @@ EMythicInventoryActionResult UMythicInventoryComponent::TryTransferPlayerItemToA
     if (Result != EMythicInventoryActionResult::Succeeded) {
         return Result;
     }
-    const FGuid SourceGuid = Source.ExpectedItemGuid;
+    const bool bCarriesType = SourceItem->GetItemDefinition()
+        && TargetInventory->CanAcceptItemType(SourceItem->GetItemDefinition()->ItemType);
 
     while (SourceItem && SourceItem->GetInventoryComponent() == this
            && SourceItem->GetSlot() == Source.SlotIndex) {
@@ -1427,10 +1438,7 @@ EMythicInventoryActionResult UMythicInventoryComponent::TryTransferPlayerItemToA
                 }
             }
 
-            FMythicInventorySourceLocator CurrentSource;
-            CurrentSource.Inventory = this;
-            CurrentSource.SlotIndex = Source.SlotIndex;
-            CurrentSource.ExpectedItemGuid = SourceGuid;
+            FMythicInventorySourceLocator CurrentSource = Source;
             CurrentSource.ExpectedQuantity = SourceItem->GetStacks();
 
             FMythicInventoryTargetLocator Target;
@@ -1438,7 +1446,7 @@ EMythicInventoryActionResult UMythicInventoryComponent::TryTransferPlayerItemToA
             Target.SlotIndex = TargetSlotIndex;
             Target.bExpectEmpty = TargetItem == nullptr;
             if (TargetItem) {
-                Target.ExpectedOccupantGuid = TargetItem->GetItemInstanceGuid();
+                Target.ExpectedOccupant = TargetItem;
                 Target.ExpectedOccupantQuantity = TargetItem->GetStacks();
             }
 
@@ -1449,13 +1457,16 @@ EMythicInventoryActionResult UMythicInventoryComponent::TryTransferPlayerItemToA
                 bMadeProgress = true;
                 break;
             }
-            LastRejection = Result;
+            // Slots made for other kinds of item don't mean this one has no place here.
+            if (Result != EMythicInventoryActionResult::IncompatibleTarget || !bCarriesType) {
+                LastRejection = Result;
+            }
         }
 
         UMythicItemInstance *CurrentItem = Slots.IsValidIndex(Source.SlotIndex)
             ? Slots.Items[Source.SlotIndex].SlottedItemInstance
             : nullptr;
-        if (!CurrentItem || CurrentItem->GetItemInstanceGuid() != SourceGuid) {
+        if (!CurrentItem || CurrentItem != Source.ExpectedItem) {
             return EMythicInventoryActionResult::Succeeded;
         }
         SourceItem = CurrentItem;

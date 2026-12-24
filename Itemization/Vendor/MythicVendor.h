@@ -46,7 +46,6 @@ public:
     virtual bool GetInteractionData_Implementation(AActor* Interactor, FMythicInteractionData& Data) const override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
     const FMythicEntityId& GetKeeperEntityId() const { return Keeper; }
-    FSimpleMulticastDelegate OnClosed;
 
     // What it costs the player to buy Quantity units of the item in StockSlotIndex (0 if the slot is empty/unpriced).
     // Pass Buyer to fold in their reputation discount/surcharge (null = base price; the UI should pass the local PC so the

@@ -72,10 +72,10 @@ void UMythicInventoryInteractionCoordinator::DetachFromController(
     }
 }
 
-void UMythicInventoryInteractionCoordinator::SetCharacterInventoryPageActive(
-    const bool bActive) {
-    bCharacterInventoryPageActive = bActive;
-    if (bActive && bHasActiveSubmission) {
+void UMythicInventoryInteractionCoordinator::SetFeedbackShownInWindow(
+    const bool bShown) {
+    bFeedbackShownInWindow = bShown;
+    if (bShown && bHasActiveSubmission) {
         OnPendingChanged.Broadcast(true, ActiveSubmission);
         OnFeedback.Broadcast(
             NSLOCTEXT("MythicInventory", "RequestPending", "Updating inventory..."),
@@ -102,11 +102,11 @@ FText UMythicInventoryInteractionCoordinator::DescribeResult(
     case EMythicInventoryActionResult::InventoryFull:
         return NSLOCTEXT(
             "MythicInventory", "RequestFull",
-            "There is no compatible free slot.");
+            "There is no room for that.");
     case EMythicInventoryActionResult::IncompatibleTarget:
         return NSLOCTEXT(
             "MythicInventory", "RequestIncompatible",
-            "That item cannot go in the selected slot.");
+            "That item cannot go there.");
     case EMythicInventoryActionResult::InvalidQuantity:
         return NSLOCTEXT(
             "MythicInventory", "RequestQuantityChanged",
@@ -145,7 +145,7 @@ void UMythicInventoryInteractionCoordinator::HandleInventoryActionSubmitted(
     ActiveSubmission = Submission;
     bHasActiveSubmission = true;
     OnPendingChanged.Broadcast(true, ActiveSubmission);
-    if (bCharacterInventoryPageActive) {
+    if (bFeedbackShownInWindow) {
         OnFeedback.Broadcast(
             NSLOCTEXT("MythicInventory", "RequestPending", "Updating inventory..."),
             false);
@@ -196,7 +196,7 @@ void UMythicInventoryInteractionCoordinator::HandleSlowRequest() {
     const FText Message = NSLOCTEXT(
         "MythicInventory", "RequestStillSyncing",
         "Still syncing inventory...");
-    if (bCharacterInventoryPageActive) {
+    if (bFeedbackShownInWindow) {
         OnFeedback.Broadcast(Message, false);
     }
     else if (AMythicPlayerController *Controller = BoundController.Get()) {
@@ -221,7 +221,7 @@ void UMythicInventoryInteractionCoordinator::ClearSlowTimer() {
 void UMythicInventoryInteractionCoordinator::PresentFeedback(
     const FText &Message,
     const bool bIsError) {
-    if (bCharacterInventoryPageActive) {
+    if (bFeedbackShownInWindow) {
         OnFeedback.Broadcast(Message, bIsError);
         return;
     }

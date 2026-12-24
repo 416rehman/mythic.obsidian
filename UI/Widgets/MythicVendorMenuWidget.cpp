@@ -4,81 +4,21 @@
 
 #include "Components/ListView.h"
 #include "Components/TextBlock.h"
-#include "TimerManager.h"
 #include "Itemization/Vendor/MythicVendor.h"
 #include "Itemization/Vendor/ViewModels/VendorViewModels.h"
 #include "Player/MythicPlayerController.h"
 
-void UMythicVendorMenuWidget::NativeOnActivated() {
-    Super::NativeOnActivated();
-    AMythicPlayerController *Patron = GetOwningPlayer<AMythicPlayerController>();
-    AMythicVendor *Vendor = Patron ? Cast<AMythicVendor>(Patron->ActiveContainer.Get()) : nullptr;
-    if (!Vendor || !Vendor->IsAvailable()) {
-        if (Vendor) Patron->ActiveContainer.Reset();
-        DeactivateWidget();
-        return;
-    }
-    BoundVendor = Vendor;
-    Vendor->OnClosed.AddUObject(this, &ThisClass::DeactivateWidget);
-    BoundPatron = Patron;
-    if (!ViewModel) {
-        ViewModel = UVendorMenuVM::CreateVendorMenuVM(this);
-    }
-
-    Watch(Vendor->GetContainerInventory());
-    for (UMythicInventoryComponent *Inventory : Patron->GetInventoryView()) {
-        Watch(Inventory);
-    }
-    Refresh();
-}
-
-void UMythicVendorMenuWidget::Watch(UMythicInventoryComponent *Inventory) {
-    if (Inventory && !WatchedInventories.Contains(Inventory)) {
-        Inventory->OnSlotUpdated.AddDynamic(this, &UMythicVendorMenuWidget::HandleSlotUpdated);
-        WatchedInventories.Add(Inventory);
-    }
-}
-
-void UMythicVendorMenuWidget::NativeOnDeactivated() {
-    if (UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(PendingRefresh);
-    }
-    for (const auto &Weak : WatchedInventories) {
-        if (UMythicInventoryComponent *Inventory = Weak.Get()) {
-            Inventory->OnSlotUpdated.RemoveDynamic(this, &UMythicVendorMenuWidget::HandleSlotUpdated);
-        }
-    }
-    WatchedInventories.Reset();
-    if (auto* Vendor = BoundVendor.Get()) {
-        Vendor->OnClosed.RemoveAll(this);
-        if (auto* Patron = BoundPatron.Get()) {
-            Patron->ServerCloseContainer(Vendor);
-            if (Patron->ActiveContainer.Get() == Vendor) Patron->ActiveContainer.Reset();
-        }
-    }
-    BoundVendor.Reset();
-    BoundPatron.Reset();
-    Super::NativeOnDeactivated();
+void UMythicVendorMenuWidget::NativeOnInitialized() {
+    Super::NativeOnInitialized();
+    ViewModel = UVendorMenuVM::CreateVendorMenuVM(this);
 }
 
 UWidget *UMythicVendorMenuWidget::NativeGetDesiredFocusTarget() const {
     return StockList && StockList->GetNumItems() ? StockList.Get() : SellList.Get();
 }
 
-void UMythicVendorMenuWidget::HandleSlotUpdated(int32 UpdatedSlotIndex) {
-    // A purchase updates the stock, bag and purse together. Requote once after the last slot change.
-    if (!PendingRefresh.IsValid()) {
-        PendingRefresh = GetWorld()->GetTimerManager().SetTimerForNextTick(this, &UMythicVendorMenuWidget::Refresh);
-    }
-}
-
 void UMythicVendorMenuWidget::Refresh() {
-    PendingRefresh.Invalidate();
-    if (!BoundVendor.IsValid() || !BoundPatron.IsValid()) {
-        DeactivateWidget();
-        return;
-    }
-    ViewModel->RefreshFromVendor(BoundVendor.Get(), BoundPatron.Get());
+    ViewModel->RefreshFromVendor(CastChecked<AMythicVendor>(GetContainer()), GetPatron());
     Txt_VendorName->SetText(ViewModel->GetVendorName());
     Txt_Wallet->SetText(ViewModel->GetWalletText());
     Txt_Standing->SetText(ViewModel->GetStandingText());

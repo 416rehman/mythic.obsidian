@@ -280,7 +280,7 @@ void UMythicCharacterPageWidget::NativeOnActivated() {
     }
     BindInventoryEvents();
     if (UMythicInventoryInteractionCoordinator *Coordinator = GetInventoryInteractionCoordinator()) {
-        Coordinator->SetCharacterInventoryPageActive(true);
+        Coordinator->SetFeedbackShownInWindow(true);
     }
     BindInventoryInputs();
     BindProgression();
@@ -635,7 +635,7 @@ void UMythicCharacterPageWidget::NativeOnDeactivated() {
     if (AppearanceEditor) AppearanceEditor->ForceClose();
     UnbindSkills();
     if (UMythicInventoryInteractionCoordinator *Coordinator = GetInventoryInteractionCoordinator()) {
-        Coordinator->SetCharacterInventoryPageActive(false);
+        Coordinator->SetFeedbackShownInWindow(false);
     }
     CloseInventoryModal(false);
     ResetInventoryInteractionState();
@@ -654,7 +654,7 @@ void UMythicCharacterPageWidget::NativeDestruct() {
     if (AppearanceEditor) AppearanceEditor->ForceClose();
     UnbindSkills();
     if (UMythicInventoryInteractionCoordinator *Coordinator = GetInventoryInteractionCoordinator()) {
-        Coordinator->SetCharacterInventoryPageActive(false);
+        Coordinator->SetFeedbackShownInWindow(false);
     }
     CloseInventoryModal(false);
     ResetInventoryInteractionState();
@@ -1143,14 +1143,10 @@ void UMythicCharacterPageWidget::RestoreSelectionByGuid(bool bRestoreFocus) {
 bool UMythicCharacterPageWidget::BuildSourceLocator(FMythicInventorySourceLocator &OutSource) const {
     UItemSlotVM *SlotVM = GetSelectedSlot();
     UMythicInventoryComponent *Inventory = GetInventoryComponent();
-    UMythicItemInstance *Item = SlotVM ? SlotVM->TryGetItemInstance() : nullptr;
-    if (!Inventory || !Item || !Item->GetItemInstanceGuid().IsValid() || Item->GetStacks() < 1) {
+    if (!Inventory || !SlotVM) {
         return false;
     }
-    OutSource.Inventory = Inventory;
-    OutSource.SlotIndex = SlotVM->GetAbsoluteIndex();
-    OutSource.ExpectedItemGuid = Item->GetItemInstanceGuid();
-    OutSource.ExpectedQuantity = Item->GetStacks();
+    OutSource = Inventory->LocateItem(SlotVM->GetAbsoluteIndex());
     return OutSource.IsStructurallyValid();
 }
 
@@ -1168,11 +1164,11 @@ bool UMythicCharacterPageWidget::BuildTargetLocator(
     OutTarget.SlotIndex = SlotIndex;
     OutTarget.bExpectEmpty = Entry.SlottedItemInstance == nullptr;
     if (Entry.SlottedItemInstance) {
-        OutTarget.ExpectedOccupantGuid = Entry.SlottedItemInstance->GetItemInstanceGuid();
+        OutTarget.ExpectedOccupant = Entry.SlottedItemInstance;
         OutTarget.ExpectedOccupantQuantity = Entry.SlottedItemInstance->GetStacks();
     }
     else {
-        OutTarget.ExpectedOccupantGuid.Invalidate();
+        OutTarget.ExpectedOccupant = nullptr;
         OutTarget.ExpectedOccupantQuantity = 0;
     }
     return OutTarget.IsStructurallyValid();
@@ -1830,7 +1826,7 @@ void UMythicCharacterPageWidget::BeginMoveTargetSelection() {
         SetFeedback(NSLOCTEXT("MythicInventory", "InvalidMoveSource", "That item is no longer available."), true);
         return;
     }
-    ActionSourceGuid = Source.ExpectedItemGuid;
+    ActionSourceGuid = Source.ExpectedItem->GetItemInstanceGuid();
     ActionSourceSlotIndex = Source.SlotIndex;
     ActiveTargetSlotIndex = INDEX_NONE;
     InventoryPageState = EInventoryPageState::MoveTarget;

@@ -3,24 +3,21 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "UI/MythicActivatableWidget.h"
+#include "UI/Widgets/MythicContainerMenuWidget.h"
 #include "MythicVendorMenuWidget.generated.h"
 
-class AMythicPlayerController;
-class AMythicVendor;
 class UListView;
-class UMythicInventoryComponent;
 class UTextBlock;
 class UVendorMenuVM;
 
 UCLASS()
-class MYTHIC_API UMythicVendorMenuWidget : public UMythicActivatableWidget {
+class MYTHIC_API UMythicVendorMenuWidget : public UMythicContainerMenuWidget {
     GENERATED_BODY()
 
 protected:
-    virtual void NativeOnActivated() override;
-    virtual void NativeOnDeactivated() override;
+    virtual void NativeOnInitialized() override;
     virtual UWidget *NativeGetDesiredFocusTarget() const override;
+    virtual void Refresh() override;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UTextBlock> Txt_VendorName;
@@ -45,23 +42,6 @@ protected:
     TObjectPtr<UTextBlock> Txt_SellEmpty;
 
 private:
-    void Refresh();
-    void Watch(UMythicInventoryComponent *Inventory);
-
-    UFUNCTION()
-    void HandleSlotUpdated(int32 UpdatedSlotIndex);
-
     UPROPERTY()
     TObjectPtr<UVendorMenuVM> ViewModel;
-
-    UPROPERTY()
-    TWeakObjectPtr<AMythicVendor> BoundVendor;
-
-    UPROPERTY()
-    TWeakObjectPtr<AMythicPlayerController> BoundPatron;
-
-    UPROPERTY()
-    TArray<TWeakObjectPtr<UMythicInventoryComponent>> WatchedInventories;
-
-    FTimerHandle PendingRefresh;
 };
