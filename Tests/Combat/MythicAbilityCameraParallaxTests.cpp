@@ -6,9 +6,11 @@
 #include "Components/CapsuleComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GameFramework/Character.h"
+#include "Mass/MythicCombatContactProxySubsystem.h"
 #include "Mass/MythicNpcPresentation.h"
 #include "Misc/ScopeExit.h"
 #include "Replication/MythicNpcReplication.h"
+#include "Settings/MythicCombatSettings.h"
 #include "Tests/Combat/MythicNpcTestWorld.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -73,6 +75,14 @@ bool FMythicAimAtBodyTest::RunTest(const FString&) {
         Screen->Stationary.Add(Instance, {});
         ON_SCOPE_EXIT { Screen->Stationary.Remove(Instance); };
         Test.TestTrue(TEXT("the aim goes to the body under the crosshair"), AimsAt(Body.Center));
+
+        auto* Contacts = World.GetSubsystem<UMythicCombatContactProxySubsystem>();
+        // Collision follows the body in steps, so the ray can reach it first.
+        const FVector Lagging = Body.Center - Ray * 30.;
+        Contacts->SyncCandidates({{Entity, {}, Lagging, Body.Radius, Body.HalfHeight, 0.f, true, 0.f}},
+            GetDefault<UMythicCombatSettings>()->ContactProxy);
+        Test.TestTrue(TEXT("the guard has a collision body"), Contacts->HasProxyForEntity(Entity));
+        Test.TestTrue(TEXT("the aim goes to the guard, not to the shared actor NPCs collide through"), AimsAt(Body.Center));
 
         auto* Player = World.SpawnActor<ACharacter>();
         Player->GetCapsuleComponent()->SetCollisionProfileName(UCollisionProfile::Pawn_ProfileName);

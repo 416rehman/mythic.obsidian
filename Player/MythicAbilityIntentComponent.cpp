@@ -17,6 +17,7 @@
 #include "Engine/World.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GameFramework/Pawn.h"
+#include "Mass/MythicCombatContactProxySubsystem.h"
 #include "Replication/MythicNpcReplication.h"
 #include "SceneView.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -234,6 +235,8 @@ bool UMythicAbilityIntentComponent::ResolveCameraAim(UWorld* World,AActor* Sourc
     FCollisionQueryParams Params(SCENE_QUERY_STAT(AbilityCameraIntent),false,Source); FHitResult Hit;
     FVector Point=World->LineTraceSingleByChannel(Hit,Camera,End,ECC_Visibility,Params) ? Hit.ImpactPoint : End;
     double Length=FVector::Distance(Camera,Point);
+    // NPCs collide through one shared actor, which stands at none of them. HasVisibleContact finds the NPC itself.
+    Params.AddIgnoredActor(UMythicCombatContactProxySubsystem::FindProxyActor(*World));
     // Bodies do not block that trace. The camera looks past anyone standing behind the player.
     const FVector Beside=Camera+Ray*FMath::Max(0.,FVector::DotProduct(Eye-Camera,Ray));
     if (World->LineTraceSingleByObjectType(Hit,Beside,Point,FCollisionObjectQueryParams(ECC_Pawn),Params)) {
