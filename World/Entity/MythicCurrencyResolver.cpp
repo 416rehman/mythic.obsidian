@@ -6,7 +6,6 @@
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
-#include "Itemization/Vendor/MythicVendor.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
@@ -203,12 +202,6 @@ FMythicFactionId ResolveActorFaction(const AActor *Actor, const UMythicFactionDa
     }
 
     const UWorld *World = Actor->GetWorld();
-    if (const AMythicVendor *Vendor = Cast<AMythicVendor>(Actor)) {
-        if (Vendor->GetVendorFaction().IsValid()) {
-            return Vendor->GetVendorFaction();
-        }
-    }
-
     if (const AMythicSettlement *Settlement = Cast<AMythicSettlement>(Actor)) {
         if (Settlement->GetSettlementData().GoverningFaction.IsValid()) {
             return Settlement->GetSettlementData().GoverningFaction;

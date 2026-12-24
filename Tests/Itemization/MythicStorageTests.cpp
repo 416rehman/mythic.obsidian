@@ -1,29 +1,17 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Engine/LocalPlayer.h"
-#include "GameFramework/Pawn.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
-#include "Itemization/Inventory/InventoryProfile.h"
-#include "Itemization/Inventory/InventorySlotDefinition.h"
-#include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
-#include "Itemization/ItemizationSubsystem.h"
-#include "Itemization/Storage/MythicContainerInventory.h"
 #include "Itemization/Storage/MythicStorageComponent.h"
-#include "Itemization/Storage/MythicWorldStorage.h"
-#include "Misc/AutomationTest.h"
-#include "Player/MythicPlayerController.h"
 #include "Rewards/LootReward.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
-#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "Tests/Itemization/MythicStorageStudy.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
-#include "World/Sites/MythicWorldSites.h"
 #if WITH_EDITOR
 #include "Engine/Level.h"
 #include "MassEntitySubsystem.h"
@@ -38,116 +26,22 @@ int32 CountStacks(const UMythicInventoryComponent &Inventory) {
     return Inventory.GetAllSlots().FilterByPredicate([](const auto &Slot) { return Slot.SlottedItemInstance != nullptr; }).Num();
 }
 
-/** A world with one chest that has no actor, and players standing beside it. */
-class FStorageStudy {
-public:
-    explicit FStorageStudy(FAutomationTestBase &InTest) : Test(InTest) {}
-
-    ~FStorageStudy() {
-        if (Game.IsValid()) DestroyOwnedAbilityTestWorld(Game.Get());
-    }
-
-    bool Start() {
-        Game.Reset(NewObject<UGameInstance>(GEngine));
-        Game->InitializeStandalone();
-        World = Game->GetWorld();
-        if (!Test.TestTrue(TEXT("an authoritative world"), World && World->SetGameMode(FURL()))) return false;
-        World->InitializeActorsForPlay(FURL());
-        Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
-        return Test.TestTrue(TEXT("a running Living World"), Living && Living->IsSystemActive());
-    }
-
-    bool IsReady() const {
-        return Game->GetSubsystem<UItemizationSubsystem>()->AreItemCreationClosuresPrewarmed();
-    }
-
-    bool Place(TArray<TObjectPtr<UMythicLootTable>> Tables, float RestockSeconds) {
-        World->BeginPlay();
-        Settings.Reset(NewObject<UMythicStorageComponent>());
-        Settings->Identity = TSoftObjectPtr<UMythicEntityIdentityDefinition>(FSoftObjectPath(
-            TEXT("/Game/Mythic/World/Entity/Identity/DA_Identity_Chest.DA_Identity_Chest")));
-        Settings->Slots = MakeSlots(*Settings, 3);
-        Settings->Ownership.OwnerFactionTag = FGameplayTag::RequestGameplayTag(TEXT("Faction.AzrianRepublic"));
-        Settings->Stock.Tables = MoveTemp(Tables);
-        Settings->Stock.RestockSeconds = RestockSeconds;
-        FMythicSiteSpot Spot;
-        Spot.Id = FGuid::NewGuid();
-        Spot.Pose = FTransform(FVector(35000., 42000., 15000.));
-        Spot.AnchorHeight = 80;
-        Id = UMythicWorldSites::MakeId(Spot.Id);
-        return Test.TestTrue(TEXT("the chest is a site"), Living->GetSites()->Add(*Settings, Spot));
-    }
-
-    AMythicPlayerController *Join() const {
-        auto *Player = World->SpawnActor<AMythicPlayerController>();
-        auto *Pawn = World->SpawnActor<APawn>();
-        auto *Body = NewObject<USceneComponent>(Pawn);
-        Pawn->SetRootComponent(Body);
-        Body->RegisterComponent();
-        Pawn->SetActorLocation(Living->GetSites()->Find(Id)->Pose.GetLocation() + FVector(100., 0., 0.));
-        Player->Possess(Pawn);
-        auto *Bag = Player->GetInventoryView()[0];
-        Bag->InventoryProfile = MakeSlots(*Bag, 2);
-        Bag->InitializeSlots();
-        return Player;
-    }
-
-    UMythicContainerInventory *Open(AMythicPlayerController &Player) const {
-        auto *Chest = Living->GetStorage()->Open(Id);
-        return Chest && Player.OpenContainer(*Chest) ? Chest : nullptr;
-    }
-
-    const UMythicWorldStorage::FRecord *Record() const { return Living->GetStorage()->FindRecord(Id); }
-
-    static UInventoryProfile *MakeSlots(UObject &Outer, int32 Count) {
-        auto *Profile = NewObject<UInventoryProfile>(&Outer);
-        FInventoryProfileEntry Entry;
-        Entry.SlotDefinition = NewObject<UInventorySlotDefinition>(Profile);
-        Entry.Count = Count;
-        FInventorySlotGroup Group;
-        Group.Slots.Add(Entry);
-        Profile->SlotGroups.Add(FGameplayTag::RequestGameplayTag(TEXT("Inventory.Group.Inv.Equipment")), Group);
-        return Profile;
-    }
-
-    static UItemDefinition *LoadItem(const TCHAR *Path) { return LoadObject<UItemDefinition>(nullptr, Path); }
-
-    FAutomationTestBase &Test;
-    TStrongObjectPtr<UGameInstance> Game;
-    TStrongObjectPtr<UMythicStorageComponent> Settings;
-    UWorld *World = nullptr;
-    UMythicLivingWorldSubsystem *Living = nullptr;
-    FMythicEntityId Id;
-};
-
-/** Runs a check once items can be created. */
-class FRunWhenItemsLoad final : public IAutomationLatentCommand {
-public:
-    FRunWhenItemsLoad(TSharedRef<FStorageStudy> InStudy, TFunction<void(FStorageStudy &)> InCheck)
-        : Study(InStudy), Check(MoveTemp(InCheck)) {}
-
-    virtual bool Update() override {
-        if (Study->IsReady()) {
-            Check(*Study);
-            return true;
-        }
-        const bool bLate = GetCurrentRunTime() > 60.;
-        if (bLate) Study->Test.AddError(TEXT("the items never became ready"));
-        return bLate;
-    }
-
-private:
-    TSharedRef<FStorageStudy> Study;
-    TFunction<void(FStorageStudy &)> Check;
-};
-
 constexpr const TCHAR *ApplePath = TEXT("/Game/Mythic/Itemization/ItemDefinitions/Consumables/Apple.Apple");
 constexpr const TCHAR *WoodPath = TEXT("/Game/Mythic/Itemization/ItemDefinitions/Materials/Wood.Wood");
 constexpr const TCHAR *StonePath = TEXT("/Game/Mythic/Itemization/ItemDefinitions/Materials/Stone.Stone");
 
+/** Puts down a chest that belongs to a faction. */
+bool PlaceChest(FStorageStudy &Study, TArray<TObjectPtr<UMythicLootTable>> Tables, float RestockSeconds) {
+    auto *Chest = NewObject<UMythicStorageComponent>();
+    Chest->Ownership.OwnerFactionTag = FGameplayTag::RequestGameplayTag(TEXT("Faction.AzrianRepublic"));
+    Chest->Stock.Tables = MoveTemp(Tables);
+    Chest->Stock.RestockSeconds = RestockSeconds;
+    return Study.Place(*Chest, TEXT("DA_Identity_Chest"), 3);
+}
+
 void CheckTransfers(FStorageStudy &Study) {
     auto &Test = Study.Test;
-    if (!Study.Place({}, 0.f)) return;
+    if (!PlaceChest(Study, {}, 0.f)) return;
     auto *Player = Study.Join();
     Player->SetAsLocalPlayerController();
     auto *Bag = Player->GetInventoryView()[0];
@@ -197,7 +91,7 @@ void CheckTransfers(FStorageStudy &Study) {
             Theft->WorldEvent.SecondaryFaction, Owner))) return;
     Test.TestTrue(TEXT("the world remembers which chest was robbed"), Theft->SubjectEntityId == Study.Id);
     const auto &Site = *Study.Living->GetSites()->Find(Study.Id);
-    Test.TestTrue(TEXT("witnesses look at a point the chest does not hide"), Theft->IncidentLocation.Equals(Site.GetAnchor()));
+    Test.TestTrue(TEXT("witnesses look at a point the chest does not hide"), Theft->IncidentLocation.Equals(Site.Anchor));
     Test.TestTrue(TEXT("the owner's people condemn it enough to report it"),
         FMythicMoralSignature::EvaluateActionSeverity(Theft->WorldEvent.MoralVector, Owner.Ideology,
             Owner.DisapproveThreshold, Owner.CondemnThreshold, Owner.HostileThreshold) >= EMythicMoralSeverity::Condemn);
@@ -230,7 +124,7 @@ void CheckRecords(FStorageStudy &Study) {
     Table->Entries.AddDefaulted_GetRef().Item = FStorageStudy::LoadItem(ApplePath);
     Table->Entries[0].OverrideDropChance = 1.f;
     constexpr float RestockSeconds = 600.f;
-    if (!Study.Place({Table}, RestockSeconds)) return;
+    if (!PlaceChest(Study, {Table}, RestockSeconds)) return;
     auto &Storage = *Study.Living->GetStorage();
     auto &Clock = *Study.World->GetSubsystem<UMythicClockSubsystem>();
     auto *First = Study.Join();
@@ -316,6 +210,8 @@ bool FMythicStorageDeliveryTest::RunTest(const FString &) {
     Rules.Tables.Add(NewObject<UMythicLootTable>());
     TestEqual(TEXT("an emptied container waits the full time"), Rules.GetNextDelivery(100., 0., true), 160.);
     TestEqual(TEXT("a delivery already under way keeps its time"), Rules.GetNextDelivery(130., 160., true), 160.);
+    TestEqual(TEXT("it also keeps its time while nobody supplies goods, as when a stall's keeper is off duty"),
+        FMythicStockRules().GetNextDelivery(130., 160., true), 160.);
     TestEqual(TEXT("goods left inside hold the next delivery back"), Rules.GetNextDelivery(130., 160., false), 0.);
     Rules.bOnlyWhenEmpty = false;
     TestEqual(TEXT("a container that is topped up does not wait to be empty"), Rules.GetNextDelivery(100., 0., false), 160.);
@@ -347,10 +243,10 @@ bool FMythicStorageBakeTest::RunTest(const FString &) {
         auto *Storage = Chest ? Chest->FindComponentByClass<UMythicStorageComponent>() : nullptr;
         if (!TestNotNull(TEXT("a placed chest"), Storage)) return false;
         if (Index == 1) Storage->Reach = EditedReach;
-        const auto Spot = UMythicSiteComponent::MakeSpot(*Chest);
+        const auto Spot = Storage->MakeSpot(*Chest);
         Places.Add(UMythicWorldSites::MakeId(Spot.Id), Spot.Pose);
         TestTrue(TEXT("players aim above the lid"),
-            Spot.Pose.GetLocation().Z + Spot.AnchorHeight > Chest->GetComponentsBoundingBox().Max.Z);
+            Spot.Anchor.Z > Chest->GetComponentsBoundingBox().Max.Z);
         // A streaming cell converts its actors before they join the world.
         Chest->UnregisterAllComponents();
     }

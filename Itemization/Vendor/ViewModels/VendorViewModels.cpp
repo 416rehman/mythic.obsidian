@@ -4,7 +4,7 @@
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
-#include "Itemization/Vendor/MythicVendor.h"
+#include "Itemization/Vendor/MythicVendorInventory.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Player/MythicFactionStandingComponent.h"
 #include "Player/MythicPlayerController.h"
@@ -67,7 +67,7 @@ void UVendorSellLineVM::RequestSellAll() {
 }
 
 void UVendorSellLineVM::RequestSell(int32 Count) {
-    AMythicVendor *V = Vendor.Get();
+    UMythicVendorInventory *V = Vendor.Get();
     AMythicPlayerController *PC = Patron.Get();
     UMythicInventoryComponent *Inv = SourceInventory.Get();
     if (!V || !PC || !Inv || SourceSlotIndex < 0 || Count <= 0) {
@@ -81,7 +81,7 @@ void UVendorStockLineVM::RequestBuyAll() {
 }
 
 void UVendorStockLineVM::RequestBuy(int32 Count) {
-    AMythicVendor *V = Vendor.Get();
+    UMythicVendorInventory *V = Vendor.Get();
     AMythicPlayerController *PC = Patron.Get();
     if (!V || !PC || SlotIndex < 0 || Count <= 0) {
         return;
@@ -109,20 +109,20 @@ UVendorMenuVM *UVendorMenuVM::CreateVendorMenuVM(UObject *Owner) {
     return NewObject<UVendorMenuVM>(Owner ? Owner : GetTransientPackage());
 }
 
-void UVendorMenuVM::RefreshFromVendor(AMythicVendor *Vendor, AMythicPlayerController *Patron) {
+void UVendorMenuVM::RefreshFromVendor(UMythicVendorInventory *Vendor, AMythicPlayerController *Patron) {
     if (!Vendor) {
         SetStockLines({});
         SetStockEmpty(true);
         return;
     }
 
-    SetVendorName(Vendor->VendorDisplayName);
+    SetVendorName(Vendor->GetPlaceName());
 
     const int32 Purse = Patron ? Patron->GetCarriedCurrency() : 0;
     SetWallet(Purse);
     SetWalletText(FText::AsNumber(Purse));
-    SetCanSell(Vendor->CanVendorBuyFromPlayers());
-    SetCanRepair(Vendor->CanVendorRepair());
+    SetCanSell(Vendor->ResolveCurrencyItemDefinition() != nullptr);
+    SetCanRepair(Vendor->GetTerms().bCanRepair);
 
     if (Vendor->HasReputationPricing()) {
         switch (Vendor->ResolvePatronTier(Patron)) {
@@ -145,17 +145,10 @@ void UVendorMenuVM::RefreshFromVendor(AMythicVendor *Vendor, AMythicPlayerContro
         SetStandingColor(StandingPlain);
     }
 
-    UMythicInventoryComponent *Stock = Vendor->GetContainerInventory();
-    if (!Stock) {
-        SetStockLines({});
-        SetStockEmpty(true);
-        return;
-    }
-
     TArray<TObjectPtr<UVendorStockLineVM>> Lines = MoveTemp(StockLines);
     int32 Written = 0;
 
-    const TArray<FMythicInventorySlotEntry> &Slots = Stock->GetAllSlots();
+    const TArray<FMythicInventorySlotEntry> &Slots = Vendor->GetAllSlots();
     for (int32 i = 0; i < Slots.Num(); ++i) {
         UMythicItemInstance *Item = Slots[i].SlottedItemInstance;
         if (!Item) {
@@ -209,8 +202,8 @@ void UVendorMenuVM::RefreshFromVendor(AMythicVendor *Vendor, AMythicPlayerContro
     RebuildSellLines(Vendor, Patron);
 }
 
-void UVendorMenuVM::RebuildSellLines(AMythicVendor *Vendor, AMythicPlayerController *Patron) {
-    if (!Vendor || !Patron || !Vendor->CanVendorBuyFromPlayers()) {
+void UVendorMenuVM::RebuildSellLines(UMythicVendorInventory *Vendor, AMythicPlayerController *Patron) {
+    if (!Vendor || !Patron || !Vendor->ResolveCurrencyItemDefinition()) {
         SetSellLines({});
         SetSellEmpty(true);
         return;

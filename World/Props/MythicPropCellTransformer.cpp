@@ -10,6 +10,7 @@
 #include "FXSystemComponent.h"
 #include "ISMPartition/ISMComponentBatcher.h"
 #include "ISMPartition/ISMComponentDescriptor.h"
+#include "PhysicsEngine/BodySetup.h"
 #include "World/Props/MythicPropCell.h"
 #include "World/Props/MythicPropScheduleComponent.h"
 #include "World/Props/MythicPropSubsystem.h"
@@ -73,6 +74,26 @@ void ForEachPart(const AActor& Prop, TFunctionRef<bool(const UActorComponent*)> 
         if (Part && !Visit(Part)) return;
     }
 }
+
+/** The mesh whose collision would stop a player's sight of the aim point, or null. */
+const UStaticMeshComponent* FindMeshAroundAim(const AActor& Prop) {
+    FVector Aim = FVector::ZeroVector;
+    ForEachPart(Prop, [&Aim](const UActorComponent* Part) {
+        if (const auto* Site = Cast<UMythicSiteComponent>(Part)) Aim = Site->AimPoint;
+        return Aim.IsZero();
+    });
+    if (Aim.IsZero()) return nullptr;
+    const UStaticMeshComponent* Found = nullptr;
+    ForEachPart(Prop, [&](const UActorComponent* Part) {
+        const auto* Mesh = Cast<UStaticMeshComponent>(Part);
+        const auto* Body = Mesh && Mesh->GetStaticMesh() ? Mesh->GetStaticMesh()->GetBodySetup() : nullptr;
+        if (!Body || Mesh->GetCollisionResponseToChannel(ECC_Visibility) != ECR_Block) return true;
+        const auto Pose = Prop.IsTemplate() ? Mesh->GetRelativeTransform() : Mesh->GetComponentTransform().GetRelativeTransform(Prop.GetActorTransform());
+        if (Body->GetShortestDistanceToPoint(Aim, Pose, true) <= 0.f) Found = Mesh;
+        return !Found;
+    });
+    return Found;
+}
 }
 
 FText UMythicPropCellTransformer::FindObstacle(const AActor& Prop) const {
@@ -110,6 +131,10 @@ void UMythicPropCellTransformer::FindProblems(const AActor& Prop, TArray<FText>&
         }
         return true;
     });
+    if (const auto* Mesh = FindMeshAroundAim(Prop)) {
+        Problems.Add(FText::Format(LOCTEXT("Aim", "Move Aim Point outside {0}, such as in front of it. Inside its collision, the prop hides its own prompt."),
+            ReadName(*Mesh)));
+    }
     auto* Partition = Prop.IsTemplate() ? nullptr : Prop.GetWorld()->GetWorldPartition();
     if (Partition && !Partition->HasRuntimeCellTransformerOfType(StaticClass())) {
         Problems.Add(FText::Format(LOCTEXT("Map", "{0} keeps every prop as an actor. In World Settings, add Mythic Props to Runtime Cells Transformer Stack."),
@@ -159,7 +184,7 @@ void UMythicPropCellTransformer::Transform(ULevel* Level) {
                 Sites = NewObject<UMythicSiteCell>(Level);
                 Level->AddAssetUserData(Sites);
             }
-            Sites->Take(*Site, UMythicSiteComponent::MakeSpot(*Prop));
+            Sites->Take(*Site, Site->MakeSpot(*Prop));
         }
         // A part keeps its place when its parent moves to the cell.
         for (auto* Part : Parts) Part->DetachFromComponent(FDetachmentTransformRules::KeepWorldTransform);

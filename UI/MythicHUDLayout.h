@@ -11,7 +11,8 @@
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnHUDRevealChanged, bool);
 
 class UMythicMenuShell;
-class UMythicStorageMenuWidget;
+class UMythicContainerInventory;
+class UMythicContainerMenuWidget;
 class UMythicNameplateLayer;
 class UMythicCombatUtilityOverlay;
 class UOverlay;
@@ -74,7 +75,8 @@ public:
     bool PreEscapeMenuOpen();
 
     /** Shows the storage window for the container this player just opened. */
-    void OpenStorageMenu();
+    /** Opens the window that fits what the player opened. */
+    void OpenContainerMenu(const UMythicContainerInventory &Container);
 
     /** Public so Mythic.OpenMenu Escape can reach it; a UI change that cannot be opened cannot be checked. */
     void HandleEscapeAction();
@@ -87,7 +89,11 @@ protected:
 
     /** The window that opens over a chest or any other plain container. */
     UPROPERTY(EditDefaultsOnly, Category = "Menu")
-    TSubclassOf<UMythicStorageMenuWidget> StorageMenuClass;
+    TSubclassOf<UMythicContainerMenuWidget> StorageMenuClass;
+
+    /** The window that opens over a market stall. It lists what the vendor sells and what they pay. */
+    UPROPERTY(EditDefaultsOnly, Category = "Menu")
+    TSubclassOf<UMythicContainerMenuWidget> VendorMenuClass;
 
     // ---- Tabbed menu shell ----
     /** The one screen behind Inventory, Character, Proficiencies, Map and the rest. */

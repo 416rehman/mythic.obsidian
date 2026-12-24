@@ -139,7 +139,7 @@ void AMythicStorageContainer::OnPrimaryInteract_Implementation(AActor *Interacto
 
 void AMythicStorageContainer::OnContainerOpened_Implementation(APlayerController *Interactor) {
     if (UMythicHUDLayout *HUD = CastChecked<AMythicPlayerController>(Interactor)->FindLocalHUDLayout()) {
-        HUD->OpenStorageMenu();
+        HUD->OpenContainerMenu(*GetContainerInventory());
     }
 }
 

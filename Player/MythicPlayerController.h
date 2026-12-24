@@ -51,7 +51,6 @@ class UMythicEntityCombatPresentationComponent;
 class UItemDefinition;
 class AMythicConversionStation;
 class AMythicStorageContainer;
-class AMythicVendor;
 class AMythicPlayerStall;
 enum class EMythicTradeResult : uint8;
 class UObjectiveDefinition;
@@ -436,11 +435,11 @@ public:
     // ---- Vendor RPCs (client-owned PC -> server-authoritative currency-gated trade) ----
     /** Buys stock into the player's inventory after server-side vendor, range, and currency validation. */
     UFUNCTION(BlueprintCallable, Server, Reliable, WithValidation, Category = "Vendor")
-    void ServerVendorBuy(AMythicVendor *Vendor, int32 StockSlotIndex, int32 Quantity);
+    void ServerVendorBuy(UMythicVendorInventory *Vendor, int32 StockSlotIndex, int32 Quantity);
 
     /** Sells an owned inventory item to the open vendor and credits the validated proceeds. */
     UFUNCTION(BlueprintCallable, Server, Reliable, WithValidation, Category = "Vendor")
-    void ServerVendorSell(AMythicVendor *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex, int32 Quantity);
+    void ServerVendorSell(UMythicVendorInventory *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex, int32 Quantity);
 
     /** Buys listed stock from an accessible teammate stall and transfers payment to the stall owner. */
     UFUNCTION(BlueprintCallable, Server, Reliable, WithValidation, Category = "Stall")
@@ -448,31 +447,22 @@ public:
 
     /** Repairs one owned durable item after validating vendor access, range, ownership, and currency. */
     UFUNCTION(BlueprintCallable, Server, Reliable, WithValidation, Category = "Vendor")
-    void ServerVendorRepair(AMythicVendor *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex);
+    void ServerVendorRepair(UMythicVendorInventory *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex);
 
     /** Repairs owned damaged items cheapest-first within the player's validated vendor budget. */
     UFUNCTION(BlueprintCallable, Server, Reliable, WithValidation, Category = "Vendor")
-    void ServerVendorRepairAll(AMythicVendor *Vendor, UMythicInventoryComponent *PlayerInventory);
+    void ServerVendorRepairAll(UMythicVendorInventory *Vendor, UMythicInventoryComponent *PlayerInventory);
 
-    // Buy back a recently-sold instance from the vendor's buyback ring (indexed by BuybackIndex) at the buyback price â€”
-    // the price it was sold for Ã— the vendor's small markup. Same authorization as buy (vendor open + in range). The
-    // vendor hands back the SAME instance (rolled affixes / item level / durability intact, never a re-mint); on a hard
-    // reject (unaffordable / already gone / no room) the standard trade-result callout is surfaced.
     /** Buys back the exact recently sold item instance after validating access, price, and inventory capacity. */
     UFUNCTION(BlueprintCallable, Server, Reliable, WithValidation, Category = "Vendor")
-    void ServerBuyback(AMythicVendor *Vendor, int32 BuybackIndex);
+    void ServerBuyback(UMythicVendorInventory *Vendor, UMythicItemInstance *Item);
 
     UFUNCTION(Server, Reliable, WithValidation, Category = "Itemization")
     void ServerSetItemJunk(UMythicItemInstance *Item, bool bJunk);
 
-    // Sell EVERY junk-flagged (manual OR auto), sellable item across the player's own inventories to Vendor, reusing the
-    // per-item vendor sell path (AMythicVendor::Server_ExecuteSell) â€” so it's exactly-once with no dupe/loss, and the
-    // vendor re-validates each item. Server-authoritative; the vendor must be open + in range (same gate as a manual
-    // sell). Bounded: a single forward pass over the slots (equipment/currency/non-takeable slots are skipped by the
-    // junk predicate). A successful sale already floats the "+N <currency>" callout per item, so no extra feedback here.
     /** Sells every eligible junk-marked item through the server-validated per-item vendor path. */
     UFUNCTION(BlueprintCallable, Server, Reliable, WithValidation, Category = "Vendor")
-    void ServerSellAllJunk(AMythicVendor *Vendor);
+    void ServerSellAllJunk(UMythicVendorInventory *Vendor);
 
     UFUNCTION(Server, Reliable, WithValidation, Category = "Gift")
     void ServerOfferGift(AMythicPlayerController *Recipient, UMythicInventoryComponent *SourceInv, int32 SourceSlotIndex, int32 Quantity = 0);

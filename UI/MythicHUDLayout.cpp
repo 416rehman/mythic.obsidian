@@ -4,13 +4,14 @@
 
 #include "Blueprint/WidgetTree.h"
 #include "CommonUIExtensions.h"
+#include "Itemization/Vendor/MythicVendorInventory.h"
 #include "PrimaryGameLayout.h"
 #include "Widgets/CommonActivatableWidgetContainer.h"
 #include "Components/NamedSlot.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
 #include "UI/Widgets/MythicCombatUtilityOverlay.h"
-#include "UI/Widgets/MythicStorageMenuWidget.h"
+#include "UI/Widgets/MythicContainerMenuWidget.h"
 #include "Components/PanelWidget.h"
 #include "Input/CommonUIInputTypes.h"
 #include "Input/CommonUIActionRouterBase.h"
@@ -472,10 +473,11 @@ void UMythicHUDLayout::PresentInteractionMenu(UMythicActivatableWidget *Menu) {
     }
 }
 
-void UMythicHUDLayout::OpenStorageMenu() {
+void UMythicHUDLayout::OpenContainerMenu(const UMythicContainerInventory &Container) {
     if (UPrimaryGameLayout *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(GetOwningPlayer())) {
-        Layout->PushWidgetToLayerStack<UMythicStorageMenuWidget>(TAG_UI_LAYER_MENU, StorageMenuClass,
-            [](UMythicStorageMenuWidget &Menu) { Menu.ConfigureMenuDismissAction(); });
+        Layout->PushWidgetToLayerStack<UMythicContainerMenuWidget>(TAG_UI_LAYER_MENU,
+            Container.IsA<UMythicVendorInventory>() ? VendorMenuClass : StorageMenuClass,
+            [](UMythicContainerMenuWidget &Menu) { Menu.ConfigureMenuDismissAction(); });
     }
 }
 

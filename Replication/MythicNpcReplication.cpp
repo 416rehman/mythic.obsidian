@@ -628,16 +628,17 @@ void UMythicNpcReplicationSubsystem::Receive(FMassEntityHandle Entity, const FMy
 }
 
 bool UMythicNpcReplicationSubsystem::PublishSite(FMassEntityHandle Entity, FMythicEntityPresentationInstance Instance,
-    const FTransform& Gate, const FPrimaryAssetId& Identity, uint16 AnchorHeight) {
+    const FTransform& Pose, const FPrimaryAssetId& Identity, const FVector& Anchor) {
     if (!Instance.IsValid() || !Identity.IsValid() || !Entity.IsSet() || Views.Contains(Entity)) return false;
     FMythicNpcView View;
     auto& Frame = View.Frame;
     Frame.Instance = Instance;
     Frame.Presentation = EMythicMassPresentation::Site;
     Frame.PublicIdentity = Identity.PrimaryAssetName;
-    Frame.Motion.Location = Gate.GetLocation().GridSnap(0.1);
-    Frame.Motion.Yaw = FRotator::CompressAxisToShort(Gate.Rotator().Yaw);
-    Frame.AnchorHeight = AnchorHeight;
+    const double Ground = Pose.GetLocation().Z;
+    Frame.Motion.Location = FVector(Anchor.X, Anchor.Y, Ground).GridSnap(0.1);
+    Frame.Motion.Yaw = FRotator::CompressAxisToShort(Pose.Rotator().Yaw);
+    Frame.AnchorHeight = static_cast<uint16>(FMath::Clamp(FMath::RoundToInt(Anchor.Z - Ground), 0, MAX_uint16));
     Index(Entity, Views.Add(Entity, MoveTemp(View)));
     return true;
 }

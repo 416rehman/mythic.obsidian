@@ -70,7 +70,7 @@ void UMythicDomesticPopulation::AddPen(const FMythicPen& Pen) {
     FMythicWorldSite Site;
     Site.Pose = Pen.Gate;
     Site.Identity = UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(Policy.PenIdentity);
-    Site.AnchorHeight = Policy.GateHeight;
+    Site.Anchor = Pen.Gate.GetLocation() + FVector(0., 0., Policy.GateHeight);
     Site.Provider = this;
     WorldOwner->GetSites()->Add(Pen.Id, MoveTemp(Site));
 }

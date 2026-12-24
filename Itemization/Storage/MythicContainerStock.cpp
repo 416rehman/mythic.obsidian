@@ -13,8 +13,9 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicContainerStock)
 
 double FMythicStockRules::GetNextDelivery(double Now, double Due, bool bEmpty) const {
-    if (Tables.IsEmpty() || RestockSeconds <= 0.f || (bOnlyWhenEmpty && !bEmpty)) return 0.;
-    return Due > 0. ? Due : Now + RestockSeconds;
+    if (bOnlyWhenEmpty && !bEmpty) return 0.;
+    if (Due > 0.) return Due;
+    return Tables.IsEmpty() || RestockSeconds <= 0.f ? 0. : Now + RestockSeconds;
 }
 
 namespace MythicContainerStock {

@@ -1,0 +1,46 @@
+#include "Itemization/Vendor/MythicVendorComponent.h"
+
+#include "GameFramework/Actor.h"
+#include "Itemization/Vendor/MythicVendorInventory.h"
+#include "Itemization/Vendor/MythicWorldVendors.h"
+#include "Rewards/LootReward.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MythicVendorComponent)
+
+#define LOCTEXT_NAMESPACE "MythicVendor"
+
+bool UMythicVendorComponent::IsOpen(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const {
+    return Living.GetVendors()->FindDuty(Id).IsSet();
+}
+
+FMythicStockRules UMythicVendorComponent::GetStock(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const {
+    auto Rules = Stock;
+    if (const auto Duty = Living.GetVendors()->FindDuty(Id)) {
+        Rules.Tables.Insert(Living.GetRoleCatalog().Find(Duty->Role)->TradeStock.Get(), 0);
+    }
+    return Rules;
+}
+
+UMythicContainerInventory *UMythicVendorComponent::MakeGoods(AActor &Host, const UMythicLivingWorldSubsystem &Living,
+    const FMythicEntityId &Id) const {
+    auto *Goods = NewObject<UMythicVendorInventory>(&Host);
+    const auto Duty = Living.GetVendors()->FindDuty(Id);
+    Goods->Staff(Terms, Living.GetVendors()->GetKeeper(Id), Duty ? Duty->Faction : FMythicFactionId());
+    return Goods;
+}
+
+#if WITH_EDITOR
+void UMythicVendorComponent::FindProblems(TArray<FText> &Problems) const {
+    Super::FindProblems(Problems);
+    const auto &Roles = MythicNpcSpawner::GetRoles();
+    const auto *Job = Roles.FindAssignment(KeeperAssignment);
+    const auto *Role = Job ? Roles.Find(Job->Role) : nullptr;
+    if (!Role || !Role->TradeStock.IsValid()) {
+        Problems.Add(LOCTEXT("Keeper", "Choose a Keeper Assignment whose role has Trade Stock. Without one, the stall never opens."));
+    }
+}
+#endif
+
+#undef LOCTEXT_NAMESPACE

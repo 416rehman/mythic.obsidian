@@ -48,7 +48,7 @@
 #include "World/Death/MythicCorpse.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Trading/MythicPlayerStall.h"
-#include "Itemization/Vendor/MythicVendor.h"
+#include "Itemization/Vendor/MythicVendorInventory.h"
 #include "Itemization/Inventory/MythicTrade.h"
 #include "Itemization/Inventory/MythicLootFilter.h"
 #include "Itemization/MythicTags_Inventory.h"
@@ -1391,7 +1391,7 @@ void AMythicPlayerController::ShowOpenContainer() {
     if (auto *Shop = Cast<AMythicStorageContainer>(Container->GetOwner())) {
         Shop->OnContainerOpened(this);
     } else if (UMythicHUDLayout *HUD = FindLocalHUDLayout()) {
-        HUD->OpenStorageMenu();
+        HUD->OpenContainerMenu(*Container);
     }
 }
 
@@ -1400,7 +1400,7 @@ bool AMythicPlayerController::CanPlayerAccessInventory(UMythicInventoryComponent
     if (IsPlayerOwnedInventory(Inventory)) return true;
     if (!CanUseOpenContainer(Cast<UMythicContainerInventory>(Inventory))) return false;
     // Buyers can inspect stock, but only a trade can transfer it.
-    if (Inventory->GetOwner()->IsA<AMythicVendor>()) return false;
+    if (Inventory->IsA<UMythicVendorInventory>()) return false;
     const auto *Stall = Cast<AMythicPlayerStall>(Inventory->GetOwner());
     return !Stall || (Stall->IsAvailable() && Stall->IsStallOwner(this));
 }
@@ -2034,15 +2034,12 @@ int32 AMythicPlayerController::GrantCurrencyOfDefinition(UItemDefinition *Curren
 }
 
 
-bool AMythicPlayerController::ServerVendorBuy_Validate(AMythicVendor *Vendor, int32 StockSlotIndex, int32 Quantity) {
+bool AMythicPlayerController::ServerVendorBuy_Validate(UMythicVendorInventory *Vendor, int32 StockSlotIndex, int32 Quantity) {
     return Vendor != nullptr && StockSlotIndex >= 0 && Quantity > 0;
 }
 
-void AMythicPlayerController::ServerVendorBuy_Implementation(AMythicVendor *Vendor, int32 StockSlotIndex, int32 Quantity) {
+void AMythicPlayerController::ServerVendorBuy_Implementation(UMythicVendorInventory *Vendor, int32 StockSlotIndex, int32 Quantity) {
     if (!HasAuthority() || !Vendor) {
-        return;
-    }
-    if (!Vendor->Server_IsOpener(this)) {
         return;
     }
     const FMythicTradePlan Plan = Vendor->Server_ExecuteBuy(this, StockSlotIndex, Quantity);
@@ -2051,17 +2048,14 @@ void AMythicPlayerController::ServerVendorBuy_Implementation(AMythicVendor *Vend
     }
 }
 
-bool AMythicPlayerController::ServerVendorSell_Validate(AMythicVendor *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex,
+bool AMythicPlayerController::ServerVendorSell_Validate(UMythicVendorInventory *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex,
                                                         int32 Quantity) {
     return Vendor != nullptr && PlayerInventory != nullptr && PlayerSlotIndex >= 0 && Quantity > 0;
 }
 
-void AMythicPlayerController::ServerVendorSell_Implementation(AMythicVendor *Vendor, UMythicInventoryComponent *PlayerInventory,
+void AMythicPlayerController::ServerVendorSell_Implementation(UMythicVendorInventory *Vendor, UMythicInventoryComponent *PlayerInventory,
                                                               int32 PlayerSlotIndex, int32 Quantity) {
     if (!HasAuthority() || !Vendor || !PlayerInventory) {
-        return;
-    }
-    if (!Vendor->Server_IsOpener(this)) {
         return;
     }
     if (!GetInventoryView().Contains(PlayerInventory)) {
@@ -2090,16 +2084,13 @@ void AMythicPlayerController::ServerStallBuy_Implementation(AMythicPlayerStall *
     }
 }
 
-bool AMythicPlayerController::ServerVendorRepair_Validate(AMythicVendor *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex) {
+bool AMythicPlayerController::ServerVendorRepair_Validate(UMythicVendorInventory *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex) {
     return Vendor != nullptr && PlayerInventory != nullptr && PlayerSlotIndex >= 0;
 }
 
-void AMythicPlayerController::ServerVendorRepair_Implementation(AMythicVendor *Vendor, UMythicInventoryComponent *PlayerInventory,
+void AMythicPlayerController::ServerVendorRepair_Implementation(UMythicVendorInventory *Vendor, UMythicInventoryComponent *PlayerInventory,
                                                                int32 PlayerSlotIndex) {
     if (!HasAuthority() || !Vendor || !PlayerInventory) {
-        return;
-    }
-    if (!Vendor->Server_IsOpener(this)) {
         return;
     }
     if (!GetInventoryView().Contains(PlayerInventory)) {
@@ -2118,15 +2109,12 @@ void AMythicPlayerController::ServerVendorRepair_Implementation(AMythicVendor *V
     }
 }
 
-bool AMythicPlayerController::ServerVendorRepairAll_Validate(AMythicVendor *Vendor, UMythicInventoryComponent *PlayerInventory) {
+bool AMythicPlayerController::ServerVendorRepairAll_Validate(UMythicVendorInventory *Vendor, UMythicInventoryComponent *PlayerInventory) {
     return Vendor != nullptr && PlayerInventory != nullptr;
 }
 
-void AMythicPlayerController::ServerVendorRepairAll_Implementation(AMythicVendor *Vendor, UMythicInventoryComponent *PlayerInventory) {
+void AMythicPlayerController::ServerVendorRepairAll_Implementation(UMythicVendorInventory *Vendor, UMythicInventoryComponent *PlayerInventory) {
     if (!HasAuthority() || !Vendor || !PlayerInventory) {
-        return;
-    }
-    if (!Vendor->Server_IsOpener(this)) {
         return;
     }
     if (!GetInventoryView().Contains(PlayerInventory)) {
@@ -2141,18 +2129,15 @@ void AMythicPlayerController::ServerVendorRepairAll_Implementation(AMythicVendor
     }
 }
 
-bool AMythicPlayerController::ServerBuyback_Validate(AMythicVendor *Vendor, int32 BuybackIndex) {
-    return Vendor != nullptr && BuybackIndex >= 0;
+bool AMythicPlayerController::ServerBuyback_Validate(UMythicVendorInventory *Vendor, UMythicItemInstance *Item) {
+    return Vendor != nullptr && Item != nullptr;
 }
 
-void AMythicPlayerController::ServerBuyback_Implementation(AMythicVendor *Vendor, int32 BuybackIndex) {
+void AMythicPlayerController::ServerBuyback_Implementation(UMythicVendorInventory *Vendor, UMythicItemInstance *Item) {
     if (!HasAuthority() || !Vendor) {
         return;
     }
-    if (!Vendor->Server_IsOpener(this)) {
-        return;
-    }
-    const FMythicTradePlan Plan = Vendor->Server_ExecuteBuyback(this, BuybackIndex);
+    const FMythicTradePlan Plan = Vendor->Server_ExecuteBuyback(this, Item);
     if (MythicTrade::IsFailureWorthShowing(Plan.Result)) {
         ClientNotifyTradeResult(Plan.Result);
     }
@@ -2175,15 +2160,12 @@ void AMythicPlayerController::ServerSetItemJunk_Implementation(UMythicItemInstan
     Inventory->TrySetItemJunk(Inventory->LocateItem(Item->GetSlot()), bJunk);
 }
 
-bool AMythicPlayerController::ServerSellAllJunk_Validate(AMythicVendor *Vendor) {
+bool AMythicPlayerController::ServerSellAllJunk_Validate(UMythicVendorInventory *Vendor) {
     return Vendor != nullptr;
 }
 
-void AMythicPlayerController::ServerSellAllJunk_Implementation(AMythicVendor *Vendor) {
+void AMythicPlayerController::ServerSellAllJunk_Implementation(UMythicVendorInventory *Vendor) {
     if (!HasAuthority() || !Vendor) {
-        return;
-    }
-    if (!Vendor->Server_IsOpener(this)) {
         return;
     }
 

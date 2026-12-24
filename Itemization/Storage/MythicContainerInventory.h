@@ -53,6 +53,9 @@ public:
     /** Submits the crime when these goods have an owner. */
     void ReportTheft(AActor &Thief) const;
 
+    /** Reads or writes what the container remembers besides its goods. */
+    virtual void SerializeMemory(FArchive &Ar) {}
+
     /** Set for a container without an actor. */
     FMythicEntityId Subject;
 

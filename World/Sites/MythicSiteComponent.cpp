@@ -22,19 +22,18 @@ UMythicWorldSites* FindSites(const UActorComponent& Site) {
 }
 }
 
-FMythicSiteSpot UMythicSiteComponent::MakeSpot(const AActor& Prop) {
+FMythicSiteSpot UMythicSiteComponent::MakeSpot(const AActor& Prop) const {
     FMythicSiteSpot Spot;
     Spot.Id = FActorInstanceGuid::GetActorInstanceGuid(Prop);
     Spot.Pose = Prop.GetActorTransform();
+    Spot.Anchor = Spot.Pose.TransformPosition(AimPoint);
+    if (!AimPoint.IsZero()) return Spot;
     FBox Body(ForceInit);
     Prop.ForEachComponent<UStaticMeshComponent>(false, [&Body](const UStaticMeshComponent* Mesh) {
         if (!Mesh->IsEditorOnly()) Body += Mesh->CalcBounds(Mesh->GetComponentTransform()).GetBox();
     });
-    if (Body.IsValid) {
-        // One step above the top, so the line of sight to it never ends inside the mesh.
-        const int32 Height = FMath::FloorToInt32(Body.Max.Z - Spot.Pose.GetLocation().Z) + 1;
-        Spot.AnchorHeight = FMath::Clamp(Height, 0, MAX_uint16);
-    }
+    // One step above the top, so the line of sight to it never ends inside the mesh.
+    if (Body.IsValid) Spot.Anchor.Z += FMath::FloorToDouble(Body.Max.Z - Spot.Anchor.Z) + 1.;
     return Spot;
 }
 

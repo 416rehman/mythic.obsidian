@@ -359,8 +359,9 @@ public:
 #endif
     void ReceivePoses(uint32 Stamp, TConstArrayView<FMythicNpcPoseUpdate> Updates);
     void Receive(FMassEntityHandle Entity, const FMythicNpcFrame& Frame);
-    bool PublishSite(FMassEntityHandle Entity, FMythicEntityPresentationInstance Instance, const FTransform& Gate,
-        const FPrimaryAssetId& Identity, uint16 AnchorHeight);
+    /** Anchor is the world position players aim at. The row stands on the ground below it. */
+    bool PublishSite(FMassEntityHandle Entity, FMythicEntityPresentationInstance Instance, const FTransform& Pose,
+        const FPrimaryAssetId& Identity, const FVector& Anchor);
     void Publish(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity);
     static void ConfigureMotion(FMassEntityQuery& Query);
     void Update(FMassEntityQuery& Query, FMassExecutionContext& Context);

@@ -14,17 +14,14 @@ class UMythicSiteComponent;
 struct MYTHIC_API FMythicWorldSite {
     FTransform Pose;
     FPrimaryAssetId Identity;
-    /** Centimeters from the ground to the point players aim at. */
-    uint16 AnchorHeight = 0;
+    /** The point players aim at. It is outside the prop, so the prop never hides it. */
+    FVector Anchor = FVector::ZeroVector;
     /** Answers for the actions players can take here. */
     TWeakObjectPtr<UObject> Provider;
     /** Null for a site made in play. */
     TWeakObjectPtr<const UMythicSiteComponent> Settings;
     /** Set while a viewer is near. */
     FMassEntityHandle View;
-
-    /** The point players aim at. It is just above the prop, so the prop never hides it. */
-    FVector GetAnchor() const { return Pose.GetLocation() + FVector(0., 0., AnchorHeight); }
 };
 
 /** Every site in the loaded part of the world, by place. Only sites near a viewer have a Mass row. */
@@ -33,9 +30,12 @@ class MYTHIC_API UMythicWorldSites final : public UObject {
     GENERATED_BODY()
 
 public:
+    DECLARE_MULTICAST_DELEGATE_OneParam(FOnSiteChange, const FMythicEntityId&);
+
+    /** Raised once a site can be found. */
+    FOnSiteChange OnArrived;
     /** Raised before a site leaves, as when its streaming cell unloads. */
-    DECLARE_MULTICAST_DELEGATE_OneParam(FOnLeaving, const FMythicEntityId&);
-    FOnLeaving OnLeaving;
+    FOnSiteChange OnLeaving;
 
     /** Reads the sites of every loaded level and follows the ones that stream. */
     void Start();

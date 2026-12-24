@@ -2,7 +2,7 @@
 #include "Misc/AutomationTest.h"
 #include "Itemization/Inventory/MythicCurrency.h"
 #include "Itemization/Inventory/MythicTrade.h"
-#include "Itemization/Vendor/MythicVendor.h"
+#include "Itemization/Vendor/MythicVendorInventory.h"
 #include "Player/MythicFactionStandingComponent.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -48,7 +48,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicVendorReputationPricingTest::RunTest(const FString &Parameters) {
     using namespace MythicCurrency;
-    using V = AMythicVendor;
+    using V = UMythicVendorInventory;
     using ET = EMythicStandingTier;
 
     TestEqual(TEXT("neutral with all-1.0 mults leaves the base unchanged"), V::ComputeReputationAdjustedMultiplier(1.25f, ET::Neutral, 1.0f, 1.0f, 1.0f), 1.25f);
@@ -290,7 +290,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicVendorTradingXpTest::RunTest(const FString &Parameters) {
-    using V = AMythicVendor;
+    using V = UMythicVendorInventory;
 
     TestEqual(TEXT("xp = per-coin * coins"), V::ComputeTradingXpReward(0.5f, 100, 3, 0), 50.0f);
     TestEqual(TEXT("zero per-coin -> 0 (inert default)"), V::ComputeTradingXpReward(0.0f, 100, 3, 0), 0.0f);

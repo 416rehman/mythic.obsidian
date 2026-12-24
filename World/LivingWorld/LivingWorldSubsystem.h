@@ -47,6 +47,7 @@ class UMythicDesignerSpawnerRegistry;
 class UMythicDomesticPopulation;
 class UMythicWorldSites;
 class UMythicWorldStorage;
+class UMythicWorldVendors;
 class UMythicFactionDatabaseSettings;
 class UMythicTerritoryGridSettings;
 class UMythicSocialGraph;
@@ -106,6 +107,7 @@ public:
     UMythicDomesticPopulation *GetDomesticPopulation() const { return DomesticPopulation; }
     UMythicWorldSites *GetSites() const { return Sites; }
     UMythicWorldStorage *GetStorage() const { return Storage; }
+    UMythicWorldVendors *GetVendors() const { return Vendors; }
 
     UMythicSocialGraph *GetSocialGraph() const { return SocialGraph; }
 
@@ -369,6 +371,9 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicWorldStorage> Storage;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicWorldVendors> Vendors;
 
     UPROPERTY()
     TObjectPtr<UMythicSocialGraph> SocialGraph;

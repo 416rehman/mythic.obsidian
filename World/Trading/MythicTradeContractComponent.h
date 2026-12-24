@@ -5,7 +5,7 @@
 #include "World/Trading/MythicTradeContractTypes.h"
 #include "MythicTradeContractComponent.generated.h"
 
-class AMythicVendor;
+class UMythicVendorInventory;
 class AMythicPlayerController;
 class AMythicPlayerState;
 class UMythicInventoryComponent;
@@ -37,12 +37,9 @@ public:
     UFUNCTION(Server, Reliable, WithValidation, BlueprintCallable, Category = "Trading")
     void ServerAbandonContract(const FGuid &ContractId);
 
-    // Hand contract goods to a delivery-accepting vendor: validates the vendor (bAcceptsDeliveries + interaction
-    // range) and the inventory (must be one of the owning player's), clamps to the contract's remaining units, then
-    // routes through AMythicVendor::Server_ExecuteDelivery (scarcity payout + GAS.Event.Deliver + P9 injection) and
-    // books the progress/completion here.
+    /** Hands contract goods to the vendor the player has open, if it accepts deliveries, and counts them. */
     UFUNCTION(Server, Reliable, WithValidation, BlueprintCallable, Category = "Trading")
-    void ServerDeliverToVendor(AMythicVendor *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex,
+    void ServerDeliverToVendor(UMythicVendorInventory *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex,
                                int32 Quantity, const FGuid &ContractId);
 
     // ── Reads (server + owning client) ──

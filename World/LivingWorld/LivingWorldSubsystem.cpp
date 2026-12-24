@@ -46,6 +46,7 @@
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/Sites/MythicWorldSites.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
+#include "Itemization/Vendor/MythicWorldVendors.h"
 #include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
 #include "Settings/MythicDecisionSettings.h"
@@ -1123,7 +1124,9 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     DesignerSpawnerRegistry->Initialize(*this);
     Sites = NewObject<UMythicWorldSites>(this);
     Storage = NewObject<UMythicWorldStorage>(this);
-    Storage->Initialize(*Sites);
+    Storage->Initialize(*this);
+    Vendors = NewObject<UMythicWorldVendors>(this);
+    Vendors->Initialize(*this);
     DomesticPopulation = NewObject<UMythicDomesticPopulation>(this);
     DomesticPopulation->Initialize(*this);
 

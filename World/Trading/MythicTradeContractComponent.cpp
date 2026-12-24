@@ -3,7 +3,7 @@
 
 #include "World/Trading/MythicTradeLedgerSubsystem.h"
 #include "World/Trading/MythicTags_Trading.h"
-#include "Itemization/Vendor/MythicVendor.h"
+#include "Itemization/Vendor/MythicVendorInventory.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicTrade.h"
 #include "Player/MythicPlayerState.h"
@@ -140,12 +140,12 @@ void UMythicTradeContractComponent::ServerAbandonContract_Implementation(const F
 }
 
 
-bool UMythicTradeContractComponent::ServerDeliverToVendor_Validate(AMythicVendor *Vendor, UMythicInventoryComponent *PlayerInventory,
+bool UMythicTradeContractComponent::ServerDeliverToVendor_Validate(UMythicVendorInventory *Vendor, UMythicInventoryComponent *PlayerInventory,
                                                                    int32 PlayerSlotIndex, int32 Quantity, const FGuid &ContractId) {
     return true;
 }
 
-void UMythicTradeContractComponent::ServerDeliverToVendor_Implementation(AMythicVendor *Vendor, UMythicInventoryComponent *PlayerInventory,
+void UMythicTradeContractComponent::ServerDeliverToVendor_Implementation(UMythicVendorInventory *Vendor, UMythicInventoryComponent *PlayerInventory,
                                                                          int32 PlayerSlotIndex, int32 Quantity, const FGuid &ContractId) {
     if (!IsAuthorityComponent() || !Vendor || !PlayerInventory || Quantity <= 0) {
         return;
@@ -153,10 +153,6 @@ void UMythicTradeContractComponent::ServerDeliverToVendor_Implementation(AMythic
     AMythicPlayerController *PC = ResolveOwningPC();
     AMythicPlayerState *PS = ResolveOwningPlayerState();
     if (!PC || !PS) {
-        return;
-    }
-    const APawn *Pawn = PC->GetPawn();
-    if (!Vendor->AcceptsDeliveries() || !Pawn || !Vendor->IsActorInRange(Pawn)) {
         return;
     }
     if (!PC->GetInventoryView().Contains(PlayerInventory)) {

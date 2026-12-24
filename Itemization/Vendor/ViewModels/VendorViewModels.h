@@ -7,7 +7,7 @@
 #include "MVVMViewModelBase.h"
 #include "VendorViewModels.generated.h"
 
-class AMythicVendor;
+class UMythicVendorInventory;
 class AMythicPlayerController;
 class UTexture2D;
 class UMythicInventoryComponent;
@@ -84,7 +84,7 @@ public:
 
     /** The vendor this line belongs to. Carried on the line so a list row needs nothing but its item object. */
     UPROPERTY(BlueprintReadOnly, Category = "Vendor")
-    TWeakObjectPtr<AMythicVendor> Vendor;
+    TWeakObjectPtr<UMythicVendorInventory> Vendor;
 
     /** The controller doing the buying. Weak: the screen outlives no player, but a stale line must not resurrect one. */
     UPROPERTY(BlueprintReadOnly, Category = "Vendor")
@@ -153,7 +153,7 @@ public:
     bool GetSellHasStack() const { return SellHasStack; }
 
     UPROPERTY(BlueprintReadOnly, Category = "Vendor")
-    TWeakObjectPtr<AMythicVendor> Vendor;
+    TWeakObjectPtr<UMythicVendorInventory> Vendor;
     UPROPERTY(BlueprintReadOnly, Category = "Vendor")
     TWeakObjectPtr<AMythicPlayerController> Patron;
     /** The player inventory this item lives in — the sell RPC is validated against the player's own bags. */
@@ -246,10 +246,10 @@ public:
      * does not churn UObjects while the player is scrolling.
      */
     UFUNCTION(BlueprintCallable, Category = "Vendor")
-    void RefreshFromVendor(AMythicVendor *Vendor, AMythicPlayerController *Patron);
+    void RefreshFromVendor(UMythicVendorInventory *Vendor, AMythicPlayerController *Patron);
 
 private:
-    void RebuildSellLines(AMythicVendor *Vendor, AMythicPlayerController *Patron);
+    void RebuildSellLines(UMythicVendorInventory *Vendor, AMythicPlayerController *Patron);
 
 public:
 

@@ -67,7 +67,7 @@ bool UMythicWorldSites::Add(const UMythicSiteComponent& Settings, const FMythicS
     FMythicWorldSite Site;
     Site.Pose = Spot.Pose;
     Site.Identity = UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(Settings.Identity);
-    Site.AnchorHeight = Spot.AnchorHeight;
+    Site.Anchor = Spot.Anchor;
     Site.Provider = Settings.FindProvider(*GetTypedOuter<UMythicLivingWorldSubsystem>());
     Site.Settings = &Settings;
     return Add(MakeId(Spot.Id), MoveTemp(Site));
@@ -79,6 +79,7 @@ bool UMythicWorldSites::Add(const FMythicEntityId& Id, FMythicWorldSite Site) {
     Sites.Add(Id, MoveTemp(Site));
     Sectors.Add(Cell, Id);
     GrownSectors.Add(Cell);
+    OnArrived.Broadcast(Id);
     return true;
 }
 
@@ -133,7 +134,7 @@ void UMythicWorldSites::Show(FMassEntityManager& Manager, TConstArrayView<FMythi
             Site.View = Batch[Index];
             Manager.GetFragmentDataChecked<FTransformFragment>(Site.View).GetMutableTransform() = Site.Pose;
             const auto Instance = Registry->AllocateAuthorityInstance(Id);
-            if (!Views->PublishSite(Site.View, Instance, Site.Pose, Site.Identity, Site.AnchorHeight)) {
+            if (!Views->PublishSite(Site.View, Instance, Site.Pose, Site.Identity, Site.Anchor)) {
                 Registry->ReleaseAuthorityInstance(Instance);
                 Failed.Add(Site.View);
                 Site.View = {};

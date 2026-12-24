@@ -19,9 +19,9 @@ struct MYTHIC_API FMythicSiteSpot {
     UPROPERTY()
     FTransform Pose;
 
-    /** Centimeters from the ground to the point players aim at. */
+    /** The world position players aim at. */
     UPROPERTY()
-    uint16 AnchorHeight = 0;
+    FVector Anchor = FVector::ZeroVector;
 };
 
 /**
@@ -37,10 +37,18 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Site")
     TSoftObjectPtr<UMythicEntityIdentityDefinition> Identity;
 
+    /**
+     * Where players aim to get the prompt, in centimeters from the prop. Zero is just above its meshes, which suits a
+     * chest. For something tall, drag the handle in the level to the front, such as over the edge of a counter. Keep it
+     * outside the collision, or the prop hides its own prompt.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Site", meta = (MakeEditWidget))
+    FVector AimPoint = FVector::ZeroVector;
+
     /** The object that answers for the actions players can take here. */
     virtual UObject* FindProvider(const UMythicLivingWorldSubsystem& Living) const PURE_VIRTUAL(UMythicSiteComponent::FindProvider, return nullptr;);
 
-    static FMythicSiteSpot MakeSpot(const AActor& Prop);
+    FMythicSiteSpot MakeSpot(const AActor& Prop) const;
 
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
