@@ -46,8 +46,16 @@ protected:
     virtual void Refresh() override;
     virtual FText GetAcceptLabel() const override;
     virtual FText GetInteractLabel() const override;
+    virtual bool CanInteract() const override;
     virtual void Accept() override;
     virtual void Interact() override;
+
+    /** What a row says on its right side. */
+    virtual FText GetRowLabel(const UItemSlotVM &Stack, bool bInContainer) const { return GetMoveLabel(bInContainer); }
+    /** True when a stack from the bags belongs in the list of things to put in. */
+    virtual bool CanStore(const UItemSlotVM &Stack) const { return true; }
+
+    bool IsInContainer() const { return IsIn(*ContainerList); }
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UTextBlock> Txt_ContainerName;
@@ -73,5 +81,6 @@ private:
     void ShowOwner();
     FText GetMoveLabel(bool bInContainer) const;
     void LabelRow(UUserWidget &Entry, bool bInContainer) const;
+    void RedrawRows(const UListView &List, bool bInContainer) const;
     void HandleItemClicked(UObject *Item);
 };

@@ -24,7 +24,6 @@
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/Ownership/MythicOwnership.h"
-#include "World/Trading/MythicPlayerStall.h"
 
 namespace MythicCurrency {
 namespace {
@@ -213,10 +212,6 @@ FMythicFactionId ResolveActorFaction(const AActor *Actor, const UMythicFactionDa
         if (const UMythicFactionDatabase *ResolvedDB = ResolveFactionDB(World, FactionDB)) {
             return ResolvedDB->FindFactionId(AuthoredTag);
         }
-    }
-
-    if (Actor->IsA<AMythicPlayerStall>()) {
-        return ResolveLocationFaction(World, Actor->GetActorLocation());
     }
 
     return FMythicFactionId();

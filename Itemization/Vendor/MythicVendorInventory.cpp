@@ -253,7 +253,13 @@ void UMythicVendorInventory::RecordSold(const FGameplayTag &Type, int32 Units) {
     MARK_PROPERTY_DIRTY_FROM_NAME(UMythicVendorInventory, Sold, this);
 }
 
-void UMythicVendorInventory::OnRep_Sold() {
+void UMythicVendorInventory::SetBuyPriceMultiplier(float Multiplier) {
+    Terms.BuyPriceMultiplier = Multiplier;
+    MARK_PROPERTY_DIRTY_FROM_NAME(UMythicVendorInventory, Terms, this);
+    OnRep_Prices();
+}
+
+void UMythicVendorInventory::OnRep_Prices() {
     // No slot changed, but the prices did.
     OnSlotUpdated.Broadcast(INDEX_NONE);
 }
@@ -287,9 +293,14 @@ float UMythicVendorInventory::ResolveEffectiveSellRate(AMythicPlayerController *
 
 int32 UMythicVendorInventory::GetBuyPriceForSlot(int32 StockSlotIndex, int32 Quantity, AMythicPlayerController *Buyer) const {
     const auto &Shelf = GetAllSlots();
-    const UMythicItemInstance *Item = Shelf.IsValidIndex(StockSlotIndex) ? Shelf[StockSlotIndex].SlottedItemInstance.Get() : nullptr;
+    return GetBuyPriceForItem(Shelf.IsValidIndex(StockSlotIndex) ? Shelf[StockSlotIndex].SlottedItemInstance.Get() : nullptr, Quantity, Buyer);
+}
+
+int32 UMythicVendorInventory::GetBuyPriceForItem(const UMythicItemInstance *Item, int32 Quantity, AMythicPlayerController *Buyer) const {
     const UItemDefinition *Def = Item ? Item->GetItemDefinition() : nullptr;
-    return Def ? MythicCurrency::ComputeBuyPrice(Def->Value, Quantity, ResolveEffectiveBuyMultiplier(Buyer, Def)) : 0;
+    // Nobody pays coins for coins.
+    if (!Def || Def->ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY)) return 0;
+    return MythicCurrency::ComputeBuyPrice(Def->Value, Quantity, ResolveEffectiveBuyMultiplier(Buyer, Def));
 }
 
 int32 UMythicVendorInventory::GetSalePriceForItem(const UMythicItemInstance *Item, int32 Quantity, AMythicPlayerController *Seller) const {

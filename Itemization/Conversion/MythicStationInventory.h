@@ -75,6 +75,7 @@ public:
     /** SERVER: gives back what the order has not used up. Burned fuel is spent. */
     void Cancel(int32 Number);
 
+    virtual bool IsOccupied() const override { return !Jobs.IsEmpty() || !Waiting.IsEmpty() || Super::IsOccupied(); }
     virtual void CatchUp() override;
     virtual void SerializeMemory(FArchive &Ar) override;
     virtual void OnComponentDestroyed(bool bDestroyingHierarchy) override;

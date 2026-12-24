@@ -203,7 +203,7 @@ void UVendorMenuVM::RefreshFromVendor(UMythicVendorInventory *Vendor, AMythicPla
 }
 
 void UVendorMenuVM::RebuildSellLines(UMythicVendorInventory *Vendor, AMythicPlayerController *Patron) {
-    if (!Vendor || !Patron || !Vendor->ResolveCurrencyItemDefinition()) {
+    if (!Vendor || !Patron || !Vendor->ResolveCurrencyItemDefinition() || Vendor->GetTerms().SellRate <= 0.f) {
         SetSellLines({});
         SetSellEmpty(true);
         return;

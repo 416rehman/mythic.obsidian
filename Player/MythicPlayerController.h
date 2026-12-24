@@ -49,8 +49,6 @@ class UMythicEntityActionGrantComponent;
 class UMythicEntityAttentionSubsystem;
 class UMythicEntityCombatPresentationComponent;
 class UItemDefinition;
-class AMythicStorageContainer;
-class AMythicPlayerStall;
 enum class EMythicTradeResult : uint8;
 class UObjectiveDefinition;
 
@@ -436,9 +434,9 @@ public:
     UFUNCTION(BlueprintCallable, Server, Reliable, WithValidation, Category = "Vendor")
     void ServerVendorSell(UMythicVendorInventory *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex, int32 Quantity);
 
-    /** Buys listed stock from an accessible teammate stall and transfers payment to the stall owner. */
-    UFUNCTION(BlueprintCallable, Server, Reliable, WithValidation, Category = "Stall")
-    void ServerStallBuy(AMythicPlayerStall *Stall, int32 StallSlotIndex, int32 Quantity);
+    /** Asks one step more or less for everything on this player's own stall, which they have open. */
+    UFUNCTION(Server, Reliable, Category = "Stall")
+    void ServerStepStallPrice(bool bUp);
 
     /** Repairs one owned durable item after validating vendor access, range, ownership, and currency. */
     UFUNCTION(BlueprintCallable, Server, Reliable, WithValidation, Category = "Vendor")

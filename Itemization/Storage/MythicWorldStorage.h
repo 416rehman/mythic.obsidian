@@ -17,7 +17,7 @@ class MYTHIC_API UMythicWorldStorage final : public UObject, public IMythicConte
     GENERATED_BODY()
 
 public:
-    static constexpr int32 SaveVersion = 3;
+    static constexpr int32 SaveVersion = 4;
 
     /** One set of goods. */
     struct FKey {
@@ -36,6 +36,8 @@ public:
         TArray<uint8> Memory;
         /** World time when more goods arrive, or zero for never. */
         double RestockTime = 0.;
+        /** True while somebody has goods, work or coins here. */
+        bool bOccupied = false;
     };
 
     struct FCheckpoint {
@@ -50,7 +52,7 @@ public:
     void Close(const FMythicEntityId &Site);
     const FRecord *FindRecord(const FKey &Key) const { return Records.Find(Key); }
     int32 CountOpen() const { return Opened.Num(); }
-    /** True when nobody has goods or work here and nobody is looking inside. */
+    /** True when nobody has goods, work or coins here and nobody is looking inside. */
     bool IsEmpty(const FMythicEntityId &Site) const;
     /** Drops what a container that is gone still remembers. */
     void Forget(const FMythicEntityId &Site);

@@ -12,15 +12,6 @@
 
 #define LOCTEXT_NAMESPACE "MythicStorage"
 
-namespace {
-void RedrawRows(const UListView &List) {
-    // Slate only assigns new objects, so redraw the rows that stay.
-    for (UUserWidget *Entry : List.GetDisplayedEntryWidgets()) {
-        CastChecked<UMythicStorageRowWidget>(Entry)->ShowStack();
-    }
-}
-}
-
 void UMythicStorageRowWidget::SetMoveLabel(const FText &Label) {
     Txt_Move->SetText(Label);
 }
@@ -61,13 +52,14 @@ void UMythicStorageMenuWidget::Refresh() {
     TArray<UItemSlotVM *> Stacks;
     CollectStacks(GetContainer(), Stacks);
     ShowRows(*ContainerList, *Txt_ContainerEmpty, Stacks);
-    RedrawRows(*ContainerList);
+    RedrawRows(*ContainerList, true);
     Stacks.Reset();
     for (UMythicInventoryComponent *Inventory : GetPatron()->GetInventoryView()) {
         CollectStacks(Inventory, Stacks);
     }
+    Stacks.RemoveAll([this](const UItemSlotVM *Stack) { return !CanStore(*Stack); });
     ShowRows(*BagList, *Txt_BagEmpty, Stacks);
-    RedrawRows(*BagList);
+    RedrawRows(*BagList, false);
     ShowSelection();
 }
 
@@ -99,8 +91,21 @@ FText UMythicStorageMenuWidget::GetInteractLabel() const {
     return IsTheft() ? LOCTEXT("StealAll", "Steal all") : LOCTEXT("TakeAll", "Take all");
 }
 
+bool UMythicStorageMenuWidget::CanInteract() const {
+    return ContainerList->GetNumItems() > 0;
+}
+
 void UMythicStorageMenuWidget::LabelRow(UUserWidget &Entry, bool bInContainer) const {
-    CastChecked<UMythicStorageRowWidget>(&Entry)->SetMoveLabel(GetMoveLabel(bInContainer));
+    auto &Row = *CastChecked<UMythicStorageRowWidget>(&Entry);
+    if (const auto *Stack = Row.GetListItem<UItemSlotVM>()) Row.SetMoveLabel(GetRowLabel(*Stack, bInContainer));
+}
+
+void UMythicStorageMenuWidget::RedrawRows(const UListView &List, bool bInContainer) const {
+    // Slate only assigns new objects, so redraw the rows that stay.
+    for (UUserWidget *Entry : List.GetDisplayedEntryWidgets()) {
+        CastChecked<UMythicStorageRowWidget>(Entry)->ShowStack();
+        LabelRow(*Entry, bInContainer);
+    }
 }
 
 void UMythicStorageMenuWidget::HandleItemClicked(UObject *Item) {

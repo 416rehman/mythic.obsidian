@@ -69,7 +69,7 @@ public:
     void GetOpenOfferKinds(TArray<FGameplayTag> &OutKinds) const;
 
     void SubmitTradeBeat(const FGameplayTag &EventTag, FMythicFactionId PrimaryFaction, const FVector &Location,
-                         float Significance);
+                         const FMythicEntityId &Trader = {});
 
 
     float ComputeCargoValueForPlayer(AMythicPlayerController *PC) const;
@@ -92,6 +92,8 @@ private:
 
     void SampleLedger(double NowSeconds);
     void EmitRumorBeat(double NowSeconds);
+    /** Lets residents shop at every player's stall once a shopping round has passed. */
+    void ShopAtStalls(double NowSeconds);
 
     bool IsAuthority() const;
 
@@ -105,6 +107,7 @@ private:
     TMap<int32, FMythicTradeLedgerEntry> LiveLedger;
     TMap<int32, FMythicTradeLedgerEntry> RumorSnapshot;
     double LastRumorSnapshotSeconds = -1.0e18;
+    int64 LastShoppingRound = INDEX_NONE;
 
     double LastRumorBeatSeconds[ResourceTypeCount] = {-1.0e18, -1.0e18, -1.0e18, -1.0e18};
 

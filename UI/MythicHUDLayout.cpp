@@ -474,10 +474,10 @@ void UMythicHUDLayout::PresentInteractionMenu(UMythicActivatableWidget *Menu) {
     }
 }
 
-void UMythicHUDLayout::OpenContainerMenu(const UMythicContainerInventory &Container) {
+void UMythicHUDLayout::OpenContainerMenu(const FMythicContainerVisit &Visit) {
     TSubclassOf<UMythicContainerMenuWidget> MenuClass = StorageMenuClass;
-    if (Container.IsA<UMythicVendorInventory>()) MenuClass = VendorMenuClass;
-    if (Container.IsA<UMythicStationInventory>()) MenuClass = StationMenuClass;
+    if (Visit.Container->IsA<UMythicVendorInventory>()) MenuClass = Visit.bMovesGoods ? OwnStallMenuClass : VendorMenuClass;
+    if (Visit.Container->IsA<UMythicStationInventory>()) MenuClass = StationMenuClass;
     if (UPrimaryGameLayout *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(GetOwningPlayer())) {
         Layout->PushWidgetToLayerStack<UMythicContainerMenuWidget>(TAG_UI_LAYER_MENU, MenuClass,
             [](UMythicContainerMenuWidget &Menu) { Menu.ConfigureMenuDismissAction(); });

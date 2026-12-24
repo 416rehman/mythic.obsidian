@@ -20,8 +20,7 @@ struct MYTHIC_API FMythicTradingConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "P9 Injection", meta = (ClampMin = "0.0"))
     float DeliveryUnitsToReservePerUnit = 1.0f;
 
-    /** Reserve units injected per player-stall unit SOLD (the K-surplus valve; C3 — the stall is the one
-     *  passive-sale surface). */
+    /** How much the reserve of the faction that holds the land grows for each unit residents buy at a player's stall, from zero. Raise it to let one stall feed a town, or set zero to keep sales out of the economy. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "P9 Injection", meta = (ClampMin = "0.0"))
     float StallUnitsToReservePerUnit = 1.0f;
 
@@ -61,21 +60,19 @@ struct MYTHIC_API FMythicTradingConfig {
     float ContractOfferLifetimeSeconds = 900.0f;
 
 
-    /** Seconds between stall sell-through drain passes while the stall is stocked (ONE re-armed timer; P7). */
+    /** World seconds between the times residents shop at players' stalls. Shorter gaps sell goods sooner. Works with Stall Base Sale Chance Per Drain. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stall", meta = (ClampMin = "5.0"))
     float StallDrainIntervalSeconds = 300.0f;
 
-    /** Per-stack chance a listed stack sells ONE unit per drain pass when listed exactly AT the fair scarcity price.
-     *  Under-pricing raises it (capped ×2 at half price), over-pricing kills it at StallPriceCeilingRatio. */
+    /** Chance from 0 to 1 that residents buy one unit of a stack each time they shop, when the owner asks exactly what it is worth. A bargain raises the chance to at most double, and a higher price lowers it. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stall", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float StallBaseSaleChancePerDrain = 0.25f;
 
-    /** Listed/fair price ratio at (or above) which nothing ever sells (2.0 = double the fair price finds no buyer). */
+    /** The price at which residents stop buying, as a multiple of what goods are worth, above one. Raise it to let owners ask more and still sell. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stall", meta = (ClampMin = "1.01"))
     float StallPriceCeilingRatio = 2.0f;
 
-    /** Cap on how many drain passes AWAY-TIME can accrue while the stall was unloaded (clock-safe P7 accrual:
-     *  48 × 300s = 4h of catch-up commerce max — generous, never an exploit farm). */
+    /** Most shopping rounds a stall catches up on at once, from zero, as after a long sleep. Raise it to sell more over long gaps, at the cost of a longer pause for the server. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stall", meta = (ClampMin = "0"))
     int32 StallMaxAccruedDrains = 48;
 

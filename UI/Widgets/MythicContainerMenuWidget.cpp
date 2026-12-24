@@ -37,9 +37,9 @@ void UMythicContainerMenuWidget::NativeOnActivated() {
     Refresh();
 }
 
-FUIActionBindingHandle UMythicContainerMenuWidget::BindKey(const UInputAction *Action, void (ThisClass::*Press)()) {
+FUIActionBindingHandle UMythicContainerMenuWidget::BindKey(const UInputAction *Action, FSimpleDelegate Press) {
     if (!Action) return {};
-    FBindUIActionArgs Args(Action, true, FSimpleDelegate::CreateUObject(this, Press));
+    FBindUIActionArgs Args(Action, true, MoveTemp(Press));
     Args.InputMode = ECommonInputMode::Menu;
     return RegisterUIActionBinding(Args);
 }

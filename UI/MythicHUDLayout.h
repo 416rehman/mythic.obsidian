@@ -11,13 +11,13 @@
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnHUDRevealChanged, bool);
 
 class UMythicMenuShell;
-class UMythicContainerInventory;
 class UMythicContainerMenuWidget;
 class UMythicNameplateLayer;
 class UMythicCombatUtilityOverlay;
 class UOverlay;
 class UNamedSlot;
 class UCommonUIActionRouterBase;
+struct FMythicContainerVisit;
 
 USTRUCT(BlueprintType)
 struct FMythicHUDElementRule {
@@ -74,9 +74,8 @@ public:
     UFUNCTION(BlueprintImplementableEvent, Category = MythicHUDLayout)
     bool PreEscapeMenuOpen();
 
-    /** Shows the storage window for the container this player just opened. */
     /** Opens the window that fits what the player opened. */
-    void OpenContainerMenu(const UMythicContainerInventory &Container);
+    void OpenContainerMenu(const FMythicContainerVisit &Visit);
 
     /** Public so Mythic.OpenMenu Escape can reach it; a UI change that cannot be opened cannot be checked. */
     void HandleEscapeAction();
@@ -94,6 +93,10 @@ protected:
     /** The window that opens over a market stall. It lists what the vendor sells and what they pay. */
     UPROPERTY(EditDefaultsOnly, Category = "Menu")
     TSubclassOf<UMythicContainerMenuWidget> VendorMenuClass;
+
+    /** The window that opens over a player's own stall. It lists their goods on sale and what else they could sell. Other players see the market stall window. */
+    UPROPERTY(EditDefaultsOnly, Category = "Menu")
+    TSubclassOf<UMythicContainerMenuWidget> OwnStallMenuClass;
 
     /** The window that opens at a crafting station. It lists what can be made there and the player's own orders. */
     UPROPERTY(EditDefaultsOnly, Category = "Menu")

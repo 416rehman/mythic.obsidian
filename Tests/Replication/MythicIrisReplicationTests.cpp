@@ -24,7 +24,6 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Loot/MythicWorldItem.h"
 #include "Itemization/Sockets/MythicSocketTypes.h"
-#include "Itemization/Storage/MythicStorageContainer.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/ScopeExit.h"
 #include "Modules/ModuleManager.h"
@@ -44,7 +43,6 @@
 #include "World/Harvesting/MythicHarvestReplicationCell.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/Morality/MoralSignature.h"
-#include "World/Trading/MythicPlayerStall.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicIrisConfigInvariantTest,
     "Mythic.Replication.Iris.ConfigAndInfoInvariant",
@@ -158,8 +156,6 @@ bool FMythicIrisRegisteredSubObjectListsTest::RunTest(const FString&) {
     CheckActorCdo(AMythicRiddenPawn::StaticClass(), TEXT("AMythicRiddenPawn uses registered subobject list"));
     CheckActorCdo(AMythicWorldItem::StaticClass(), TEXT("AMythicWorldItem uses registered subobject list"));
     CheckActorCdo(AMythicLivingWorldReplicator::StaticClass(), TEXT("AMythicLivingWorldReplicator uses registered subobject list"));
-    CheckActorCdo(AMythicStorageContainer::StaticClass(), TEXT("AMythicStorageContainer uses registered subobject list"));
-    CheckActorCdo(AMythicPlayerStall::StaticClass(), TEXT("AMythicPlayerStall uses registered subobject list"));
     CheckActorCdo(AMythicCorpse::StaticClass(), TEXT("AMythicCorpse uses registered subobject list"));
     CheckActorCdo(AMythicPlayerGravestone::StaticClass(), TEXT("AMythicPlayerGravestone uses registered subobject list"));
     CheckActorCdo(AMythicHarvestReplicationCell::StaticClass(), TEXT("AMythicHarvestReplicationCell uses registered subobject list"));

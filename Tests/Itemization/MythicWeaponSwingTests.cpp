@@ -26,7 +26,6 @@
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/MythicTags_Inventory.h"
-#include "Itemization/Storage/MythicStorageContainer.h"
 #include "Resources/MythicResourceISM.h"
 #include "Components/StaticMeshComponent.h"
 #include "Settings/MythicCombatSettings.h"
@@ -163,8 +162,7 @@ bool FMythicWeaponAttackSourceDomainTest::RunTest(
     const FString &Parameters) {
     using EDomain = EMythicAttackSourceDomain;
 
-    AMythicStorageContainer *ItemOwner =
-        NewObject<AMythicStorageContainer>(GetTransientPackage());
+    AActor *ItemOwner = NewObject<AActor>(GetTransientPackage());
     UMythicItemInstance *Item = NewObject<UMythicItemInstance>(ItemOwner);
     Item->SetOwner(ItemOwner);
     UItemDefinition *Definition = NewObject<UItemDefinition>(ItemOwner);

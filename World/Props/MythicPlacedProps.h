@@ -38,6 +38,7 @@ public:
 
     const FRecord* Find(const FMythicEntityId& Id) const { return Records.Find(Id); }
     int32 CountOwned(const FMythicEntityId& Owner) const;
+    const TMap<FMythicEntityId, FRecord>& GetRecords() const { return Records; }
 
     /** True when an upright capsule would stand in or under something players put down. */
     bool Covers(const FVector& Center, float Radius, float HalfHeight) const;

@@ -42,11 +42,9 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Conversion/MythicStationInventory.h"
 #include "Itemization/MythicTags_Conversion.h"
-#include "Itemization/Storage/MythicStorageContainer.h"
 #include "World/Death/MythicCorpse.h"
 #include "World/Entity/MythicCurrencyResolver.h"
-#include "World/Trading/MythicPlayerStall.h"
-#include "Itemization/Vendor/MythicVendorInventory.h"
+#include "Itemization/Vendor/MythicPlayerStallInventory.h"
 #include "Itemization/Inventory/MythicTrade.h"
 #include "Itemization/Inventory/MythicLootFilter.h"
 #include "Itemization/MythicTags_Inventory.h"
@@ -1324,6 +1322,7 @@ bool AMythicPlayerController::OpenContainer(UMythicContainerInventory &Container
     if (ContainerVisit.Container == &Container) return true;
     CloseContainer();
     ContainerVisit.Container = &Container;
+    ContainerVisit.bMovesGoods = Container.LetsMoveGoods(*this);
     ++ContainerVisit.Number;
     MARK_PROPERTY_DIRTY_FROM_NAME(AMythicPlayerController, ContainerVisit, this);
     Container.Admit(*this);
@@ -1359,23 +1358,14 @@ void AMythicPlayerController::OnRep_ContainerVisit() {
 }
 
 void AMythicPlayerController::ShowOpenContainer() {
-    const UMythicContainerInventory *Container = ContainerVisit.Container;
-    if (!Container) return;
-    if (auto *Shop = Cast<AMythicStorageContainer>(Container->GetOwner())) {
-        Shop->OnContainerOpened(this);
-    } else if (UMythicHUDLayout *HUD = FindLocalHUDLayout()) {
-        HUD->OpenContainerMenu(*Container);
-    }
+    if (!ContainerVisit.Container) return;
+    if (UMythicHUDLayout *HUD = FindLocalHUDLayout()) HUD->OpenContainerMenu(ContainerVisit);
 }
 
 bool AMythicPlayerController::CanPlayerAccessInventory(UMythicInventoryComponent *Inventory) const {
     if (!IsValid(Inventory)) return false;
     if (IsPlayerOwnedInventory(Inventory)) return true;
-    if (!CanUseOpenContainer(Cast<UMythicContainerInventory>(Inventory))) return false;
-    // Buyers can inspect stock, but only a trade can transfer it.
-    if (Inventory->IsA<UMythicVendorInventory>()) return false;
-    const auto *Stall = Cast<AMythicPlayerStall>(Inventory->GetOwner());
-    return !Stall || (Stall->IsAvailable() && Stall->IsStallOwner(this));
+    return ContainerVisit.bMovesGoods && CanUseOpenContainer(Cast<UMythicContainerInventory>(Inventory));
 }
 
 bool AMythicPlayerController::IsPlayerOwnedInventory(
@@ -2040,21 +2030,9 @@ void AMythicPlayerController::ServerVendorSell_Implementation(UMythicVendorInven
     }
 }
 
-bool AMythicPlayerController::ServerStallBuy_Validate(AMythicPlayerStall *Stall, int32 StallSlotIndex, int32 Quantity) {
-    return Stall != nullptr && StallSlotIndex >= 0 && Quantity > 0;
-}
-
-void AMythicPlayerController::ServerStallBuy_Implementation(AMythicPlayerStall *Stall, int32 StallSlotIndex, int32 Quantity) {
-    if (!HasAuthority() || !Stall) {
-        return;
-    }
-    if (!Stall->Server_IsOpener(this)) {
-        return;
-    }
-    const FMythicTradePlan Plan = Stall->Server_ExecuteStallPurchase(this, StallSlotIndex, Quantity);
-    if (MythicTrade::IsFailureWorthShowing(Plan.Result)) {
-        ClientNotifyTradeResult(Plan.Result);
-    }
+void AMythicPlayerController::ServerStepStallPrice_Implementation(bool bUp) {
+    auto *Stall = Cast<UMythicPlayerStallInventory>(GetOpenContainer());
+    if (ContainerVisit.bMovesGoods && CanUseOpenContainer(Stall)) Stall->StepPrice(bUp);
 }
 
 bool AMythicPlayerController::ServerVendorRepair_Validate(UMythicVendorInventory *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex) {

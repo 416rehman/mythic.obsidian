@@ -220,7 +220,7 @@ void UMythicTradeContractComponent::PayoutCompletion(const FMythicTradeContract 
         const AMythicPlayerController *PC = ResolveOwningPC();
         const APawn *Pawn = PC ? PC->GetPawn() : nullptr;
         Board->SubmitTradeBeat(TAG_TRADING_EVENT_CONTRACT_COMPLETED, Contract.FactionId,
-                               Pawn ? Pawn->GetActorLocation() : FVector::ZeroVector, 0.6f);
+                               Pawn ? Pawn->GetActorLocation() : FVector::ZeroVector);
     }
     UE_LOG(Myth, Log, TEXT("TradeContract: %s completed %s (+%.0f standing with faction %d)"), *GetNameSafe(GetOwner()),
            *Contract.QuestKind.ToString(), Contract.StandingReward, static_cast<int32>(Contract.FactionId.Index));

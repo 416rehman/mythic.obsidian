@@ -71,7 +71,7 @@
 #include "World/GameDirector/MythicGameDirectorSubsystem.h"
 #include "World/LivingWorld/Chronicle/MythicWorldChronicleSubsystem.h"
 #include "World/Interactables/MythicToggleable.h"
-#include "Itemization/Storage/MythicStorageContainer.h"
+#include "Itemization/Storage/MythicWorldStorage.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Input/MythicControlsComponent.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
@@ -2414,15 +2414,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             }
             Detail += FString::Printf(TEXT("{white}Toggleables: {yellow}%d{white} (on {green}%d{white})\n"), ToggN, ToggOn);
         }
-        {
-            int32 ContN = 0;
-            for (TActorIterator<AMythicStorageContainer> It(World); It; ++It) {
-                if (*It) {
-                    ++ContN;
-                }
-            }
-            Detail += FString::Printf(TEXT("{white}Containers: {yellow}%d{white}\n"), ContN);
-        }
+        Detail += FString::Printf(TEXT("{white}Containers in use: {yellow}%d{white}\n"), LW->GetStorage()->CountOpen());
         uint64 SimTick = 0;
         float SimInterval = 0.0f;
         bool bSimRunning = false;

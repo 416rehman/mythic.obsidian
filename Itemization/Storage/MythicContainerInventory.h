@@ -19,6 +19,10 @@ struct FMythicContainerVisit {
     /** Tells a visit from the next one to the same container. */
     UPROPERTY()
     uint8 Number = 0;
+
+    /** True when the player can take goods out and put goods in. Others can only look and trade. */
+    UPROPERTY()
+    bool bMovesGoods = false;
 };
 
 /** The goods in a container that players can open, and what its window shows about it. */
@@ -42,12 +46,19 @@ public:
 
     const FText &GetPlaceName() const { return PlaceName; }
     const FMythicOwnership &GetOwnership() const { return Ownership; }
+    const FVector &GetLocation() const { return Location; }
     bool IsInReach(const AActor *Visitor) const;
     bool IsEmpty() const;
 
+    /** True while somebody would lose goods, work or coins if this container went away. */
+    virtual bool IsOccupied() const { return !IsEmpty(); }
+
+    /** True when this player can take goods out and put goods in. */
+    virtual bool LetsMoveGoods(const AMythicPlayerController &Visitor) const { return true; }
+
     bool IsOpen() const;
     void CloseForAll();
-    void Admit(AMythicPlayerController &Visitor);
+    virtual void Admit(AMythicPlayerController &Visitor);
     void Dismiss(AMythicPlayerController &Visitor);
 
     /** Submits the crime when these goods have an owner. */

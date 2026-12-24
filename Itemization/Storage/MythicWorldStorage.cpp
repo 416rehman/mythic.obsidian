@@ -104,6 +104,7 @@ bool UMythicWorldStorage::Write(UMythicContainerInventory &Container, FRecord &R
         Record.RestockTime = Settings->GetStock(*Living, Container.Subject)
             .GetNextDelivery(UMythicClockSubsystem::Now(*GetWorld()), Record.RestockTime, bEmpty);
     }
+    Record.bOccupied = Container.IsOccupied();
     Record.Memory.Reset();
     FMemoryWriter Memory(Record.Memory);
     Container.SerializeMemory(Memory);
@@ -120,7 +121,7 @@ void UMythicWorldStorage::PutAway(FKey Key) {
         UE_LOG(MythSaveLoad, Error, TEXT("The goods of container %s cannot be written, so it stays open"), *Key.Site.ToDebugString());
         return;
     }
-    if (Key.Holder.IsValid() && Record.Contents.IsEmpty() && Record.Memory.IsEmpty()) {
+    if (Key.Holder.IsValid() && !Record.bOccupied) {
         // A shared container keeps an empty record, or its first goods would come again.
         Records.Remove(Key);
     } else {
@@ -145,7 +146,7 @@ bool UMythicWorldStorage::IsEmpty(const FMythicEntityId &Site) const {
         if (Key.Site == Site && Weak.IsValid()) return false;
     }
     for (const auto &[Key, Record] : Records) {
-        if (Key.Site == Site && (!Record.Contents.IsEmpty() || !Record.Memory.IsEmpty())) return false;
+        if (Key.Site == Site && Record.bOccupied) return false;
     }
     return true;
 }
@@ -216,8 +217,8 @@ void UMythicWorldStorage::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending
     int32 Version = SaveVersion;
     int32 Count = Pending.Records.Num();
     Ar << Version << Count;
-    // Two identities, a time and two empty rows of bytes.
-    constexpr int64 MinimumBytes = 2 * (sizeof(uint8) + sizeof(FGuid)) + sizeof(double) + 2 * sizeof(int32);
+    // Two identities, a time, a flag and two empty rows of bytes.
+    constexpr int64 MinimumBytes = 2 * (sizeof(uint8) + sizeof(FGuid)) + sizeof(double) + sizeof(uint32) + 2 * sizeof(int32);
     if (Version != SaveVersion || Count < 0 || (Ar.IsLoading() && Count > (Ar.TotalSize() - Ar.Tell()) / MinimumBytes)) {
         Ar.SetError();
         return;
@@ -225,7 +226,7 @@ void UMythicWorldStorage::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending
     const auto Visit = [&Ar](FKey &Key, FRecord &Record) {
         Key.Site.SerializeAuthority(Ar);
         Key.Holder.SerializeAuthority(Ar);
-        Ar << Record.RestockTime;
+        Ar << Record.RestockTime << Record.bOccupied;
         if (!Key.Site.IsValid() || !FMath::IsFinite(Record.RestockTime) || Record.RestockTime < 0.) Ar.SetError();
         if (!Ar.IsError()) MythicArchive::VisitBytes(Ar, Record.Contents);
         if (!Ar.IsError()) MythicArchive::VisitBytes(Ar, Record.Memory);

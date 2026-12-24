@@ -9,6 +9,8 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
+#include "World/Props/MythicPlacedProps.h"
+#include "World/Sites/MythicWorldSites.h"
 #include "World/POI/MythicPOIDiscoverySubsystem.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
@@ -16,6 +18,8 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Storage/MythicWorldStorage.h"
+#include "Itemization/Vendor/MythicPlayerStallComponent.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
@@ -71,11 +75,24 @@ void UMythicTradeLedgerSubsystem::HandleWorldSimCommitted() {
 
     SampleLedger(NowSeconds);
     EmitRumorBeat(NowSeconds);
+    ShopAtStalls(NowSeconds);
 
     for (int32 i = OpenOffers.Num() - 1; i >= 0; --i) {
         if (NowSeconds >= OpenOffers[i].ExpireTimeSeconds) {
             OpenOffers.RemoveAt(i);
         }
+    }
+}
+
+void UMythicTradeLedgerSubsystem::ShopAtStalls(double NowSeconds) {
+    const int64 Round = UMythicPlayerStallInventory::GetShoppingRound(NowSeconds);
+    if (Round == LastShoppingRound) return;
+    LastShoppingRound = Round;
+    for (const auto &[Id, Record] : LivingWorld->GetPlacedProps()->GetRecords()) {
+        const auto *Site = LivingWorld->GetSites()->Find(Id);
+        if (!Site || !Site->Settings.IsValid() || !Site->Settings->IsA<UMythicPlayerStallComponent>()) continue;
+        // Opening a stall settles its sales.
+        if (auto *Goods = LivingWorld->GetStorage()->Open(Id)) Goods->PutAwayIfUnused();
     }
 }
 
@@ -142,7 +159,7 @@ void UMythicTradeLedgerSubsystem::EmitRumorBeat(double NowSeconds) {
         ResolveSettlementAnchor(Entries[ToIdx].SettlementId, Anchor);
         FMythicFactionId Faction;
         Faction.Index = Entries[ToIdx].GoverningFactionIndex;
-        SubmitTradeBeat(TAG_TRADING_EVENT_RUMOR, Faction, Anchor, 0.55f);
+        SubmitTradeBeat(TAG_TRADING_EVENT_RUMOR, Faction, Anchor);
         LastRumorBeatSeconds[AxisOrd] = NowSeconds;
         UE_LOG(Myth, Log, TEXT("TradeLedger: rumor beat axis %d — settlement %d buys dear (+%.2f over settlement %d)"),
                AxisOrd, Entries[ToIdx].SettlementId, Differential, Entries[FromIdx].SettlementId);
@@ -233,7 +250,7 @@ int32 UMythicTradeLedgerSubsystem::RegisterContractOffer(FMythicTradeContractOff
 
     FVector Anchor = FVector::ZeroVector;
     ResolveSettlementAnchor(SettlementId, Anchor);
-    SubmitTradeBeat(TAG_TRADING_EVENT_CONTRACT_POSTED, Faction, Anchor, 0.55f);
+    SubmitTradeBeat(TAG_TRADING_EVENT_CONTRACT_POSTED, Faction, Anchor);
     UE_LOG(Myth, Log, TEXT("TradeLedger: contract offer %d posted (faction %d, settlement %d)"), OfferId,
            static_cast<int32>(Faction.Index), SettlementId);
     return OfferId;
@@ -255,7 +272,7 @@ void UMythicTradeLedgerSubsystem::GetOpenOfferKinds(TArray<FGameplayTag> &OutKin
 }
 
 void UMythicTradeLedgerSubsystem::SubmitTradeBeat(const FGameplayTag &EventTag, FMythicFactionId PrimaryFaction,
-                                                  const FVector &Location, float Significance) {
+                                                  const FVector &Location, const FMythicEntityId &Trader) {
     UMythicLivingWorldSubsystem *LWS = LivingWorld.Get();
     UWorld *World = GetWorld();
     if (!LWS || !World || !EventTag.IsValid()) {
@@ -264,7 +281,7 @@ void UMythicTradeLedgerSubsystem::SubmitTradeBeat(const FGameplayTag &EventTag, 
     FMythicWorldEvent Event;
     Event.EventTag = EventTag;
     Event.PrimaryFaction = PrimaryFaction;
-    Event.Significance = Significance;
+    Event.PerpEntityId = Trader;
     Event.CategoryFlags = EMythicEventCategory::Trade;
     if (UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid()) {
         Event.Cell = Grid->WorldToCell(Location);

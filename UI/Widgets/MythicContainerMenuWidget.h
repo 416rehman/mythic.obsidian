@@ -60,12 +60,18 @@ protected:
     UMythicContainerInventory *GetContainer() const { return Container.Get(); }
     AMythicPlayerController *GetPatron() const { return Patron.Get(); }
 
+    /** Gives an action a key while the window is open. */
+    template <typename WindowType>
+    FUIActionBindingHandle BindKey(const UInputAction *Action, void (WindowType::*Press)()) {
+        return BindKey(Action, FSimpleDelegate::CreateUObject(static_cast<WindowType *>(this), Press));
+    }
+
 private:
     void Watch(UMythicInventoryComponent *Inventory);
     void KeepPlace(UListView &List, UTextBlock &Empty, int32 Selected);
     void HandleItemSelected(UObject *Item, UListView *List);
     void ShowActions();
-    FUIActionBindingHandle BindKey(const UInputAction *Action, void (ThisClass::*Press)());
+    FUIActionBindingHandle BindKey(const UInputAction *Action, FSimpleDelegate Press);
     void RefreshNow();
 
     UFUNCTION()

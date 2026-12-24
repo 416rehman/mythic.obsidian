@@ -26,10 +26,14 @@
 #include "Tests/Combat/MythicTestBody.h"
 #include "GameplayTagContainer.h"
 #include "GameplayTagsManager.h"
+#include "HAL/FileManager.h"
+#include "Internationalization/Regex.h"
 #include "Interfaces/IPluginManager.h"
 #include "Misc/ConfigCacheIni.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Guid.h"
 #include "Misc/PackageName.h"
+#include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "Modules/ModuleManager.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
@@ -625,6 +629,30 @@ bool FMythicArchTestNamesTest::RunTest(const FString &) {
         }
     }
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArchConfigNamesTest, "Mythic.Arch.Config.ScriptNames",
+                                 EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+/** Unreal crashes when a server starts if the replication settings name a class that is gone. Other settings are ignored without a word. */
+bool FMythicArchConfigNamesTest::RunTest(const FString &) {
+    TArray<FString> Files;
+    IFileManager::Get().FindFiles(Files, *(FPaths::ProjectConfigDir() / TEXT("*.ini")), true, false);
+    const FRegexPattern Pattern(TEXT("/Script/(?:Mythic|MassAbilities)\\w*\\.\\w+"));
+    TSet<FString> Names;
+    for (const FString &File : Files) {
+        FString Text;
+        if (!TestTrue(File, FFileHelper::LoadFileToString(Text, *(FPaths::ProjectConfigDir() / File)))) return false;
+        FRegexMatcher Matcher(Pattern, Text);
+        while (Matcher.FindNext()) {
+            bool bSeen;
+            const FString &Name = Names.FindOrAdd(Matcher.GetCaptureGroup(0), &bSeen);
+            if (!bSeen && !FindObject<UField>(nullptr, *Name)) {
+                AddError(FString::Printf(TEXT("%s names %s, which does not exist. Remove the line or name the type that replaced it."), *File, *Name));
+            }
+        }
+    }
+    return TestTrue(TEXT("the project's settings name its own types"), Names.Num() > 0);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArchUniqueIdsTest, "Mythic.Arch.Data.UniqueIds",
