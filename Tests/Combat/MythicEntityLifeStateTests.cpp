@@ -31,7 +31,8 @@
 #include "Tests/Combat/MythicNpcTestWorld.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/Death/MythicCorpse.h"
+#include "World/Death/MythicCorpses.h"
+#include "Replication/MythicNpcReplication.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -115,7 +116,7 @@ bool ExerciseBodyImpact(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
         High.ImpactPoint = Shape.CenterAt(Location) + FVector::UpVector * Shape.HalfHeight / 2.;
         const auto Kill = MythicMassHit::PlayerHitsNpc(Living, Player, Victim, 1000000.f, false, Weapon, High);
         const auto *Body = Fixture.FindCorpse(Id);
-        return Kill.bKilled && Body ? Body->GetDeathMotion() : nullptr;
+        return Kill.bKilled && Body ? Body->Look->Fall.GetPtrOrNull() : nullptr;
     };
     const auto *Light = Fall(.5f, FVector(400., 0., 0.));
     const auto *Heavy = Fall(1.5f, FVector(400., 300., 0.));

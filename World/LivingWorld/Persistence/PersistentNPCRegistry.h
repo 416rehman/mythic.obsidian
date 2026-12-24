@@ -7,7 +7,6 @@
 #include "World/LivingWorld/NPCGeneration/MythicHabitat.h"
 #include "PersistentNPCRegistry.generated.h"
 
-class AMythicCorpse;
 class UMythicItemFactorySubsystem;
 class UMythicLivingWorldSubsystem;
 
@@ -96,7 +95,6 @@ struct FMythicPendingPossessions {
     FName Map;
     FVector Location = FVector::ZeroVector;
     TArray<FMythicPossessionLine> Lines;
-    TWeakObjectPtr<AMythicCorpse> Body;
     /** The last line, while it lies on the ground for players to take. */
     FMythicEntityId Drop;
     int32 OrderIndex = INDEX_NONE;
@@ -281,6 +279,7 @@ private:
     uint32 NextNameSeedSerial = 0;
     uint64 NextIdentityAllocationSequence = 1;
 
+    friend class UMythicCorpses;
     friend class UMythicLivingWorldSubsystem;
     friend struct FMythicResidentGear;
 #if WITH_DEV_AUTOMATION_TESTS

@@ -45,8 +45,7 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Spoor")
     USceneComponent *SceneRoot;
 
-    // Query-only collision proxy so the node is detected by the interaction sweep even before a BP assigns a visual
-    // (mirrors AMythicCorpse::InteractionBounds).
+    // Query-only collision proxy so the node is detected by the interaction sweep even before a BP assigns a visual.
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Spoor")
     USphereComponent *InteractionBounds;
 

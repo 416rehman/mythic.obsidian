@@ -11,7 +11,6 @@
 #include "Mass/MythicMassRowEvents.h"
 #include "MythicNpcKindDefinition.generated.h"
 
-class AMythicCorpse;
 class UGameplayEffect;
 class USkeletalMesh;
 struct FMythicNpcCombatSpec;
@@ -174,10 +173,6 @@ struct MYTHIC_API FMythicNpcBody {
     /** Death clip from the same rig. Modular outfits use their fitted death response instead. */
     UPROPERTY(EditDefaultsOnly, Category = "Death")
     TObjectPtr<UAnimSequence> Death;
-
-    /** Corpse that receives the final pose and possessions after death. */
-    UPROPERTY(EditDefaultsOnly, Category = "Death")
-    TSubclassOf<AMythicCorpse> Corpse;
 
     /** Experience before combat scaling. Zero gives no base award. */
     UPROPERTY(EditDefaultsOnly, Category = "Death", meta = (ClampMin = "0"))

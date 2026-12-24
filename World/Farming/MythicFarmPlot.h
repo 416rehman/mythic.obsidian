@@ -14,7 +14,6 @@ class USceneComponent;
 class UMythicItemInstance;
 class UMythicCropRegistry;
 class UProficiencyDefinition;
-class AMythicCorpse;
 
 USTRUCT(BlueprintType)
 struct FMythicPlotState {
@@ -192,7 +191,7 @@ private:
 
     UMythicItemInstance *FindMatchingFertilizer(AActor *Interactor, FGameplayTag &OutFertilizerTag) const;
 
-    AMythicCorpse *FindNearbyCorpse() const;
+    bool HasBodyNearby() const;
 
     int32 ResolveFarmingLevel(AActor *Interactor, UMythicCropDefinition *Crop) const;
 };

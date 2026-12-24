@@ -1,6 +1,9 @@
 
 #include "World/Hunting/MythicTags_Hunting.h"
 
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Proficiency_Hunting, "Proficiency.Hunting",
+                               "The Hunting proficiency track. Its level improves hides and meat.");
+
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_FieldActivity_ReadTracks, "FieldActivity.ReadTracks",
                                "GameplayEvent: channel-read a spoor trail node (UMythicGA_ReadTracks)");
 

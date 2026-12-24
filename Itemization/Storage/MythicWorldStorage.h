@@ -44,6 +44,10 @@ public:
         TMap<FKey, FRecord> Records;
     };
 
+    DECLARE_MULTICAST_DELEGATE_OneParam(FOnPutAway, const FMythicEntityId &);
+    /** Raised once the goods of a container are written back, because nobody looks inside anymore. */
+    FOnPutAway OnPutAway;
+
     void Initialize(UMythicLivingWorldSubsystem &InLiving);
 
     /** The live goods of a loaded container, or null when it cannot be opened. Visitor picks whose goods, where each player has their own. */
@@ -52,6 +56,8 @@ public:
     void Close(const FMythicEntityId &Site);
     const FRecord *FindRecord(const FKey &Key) const { return Records.Find(Key); }
     int32 CountOpen() const { return Opened.Num(); }
+    /** True while somebody is looking inside. */
+    bool IsOpen(const FMythicEntityId &Site) const;
     /** True when nobody has goods, work or coins here and nobody is looking inside. */
     bool IsEmpty(const FMythicEntityId &Site) const;
     /** Drops what a container that is gone still remembers. */

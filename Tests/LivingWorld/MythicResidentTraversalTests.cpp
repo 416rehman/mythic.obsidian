@@ -22,7 +22,6 @@
 #include "MassEntityView.h"
 #include "Knowledge/MythicCodexComponent.h"
 #include "Knowledge/MythicTags_Knowledge.h"
-#include "World/Death/MythicCorpse.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/Fragments/Passive/YieldQualityFragment.h"
@@ -685,85 +684,6 @@ bool FMythicSameKindContactTest::RunTest(const FString&) {
             TestTrue(TEXT("Both goats can be hit after changing terrain"), CheckContacts());
         });
     }));
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHarvestBatches, "Mythic.Hunting.HarvestBatches",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicHarvestBatches::RunTest(const FString&) {
-    FResidentViewWorld Fixture;
-    auto* World = Fixture.Start();
-    if (!World) return false;
-    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
-    auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
-    const UMythicNpcKindDefinition* Kind = nullptr;
-    for (const auto& Entry : Living->GetKindDefinitions()) {
-        if (Entry->Profile.Habitat == EMythicNpcHabitat::Wild && !Entry->Profile.HarvestYields.IsEmpty()) {
-            Kind = Entry.Get();
-            break;
-        }
-    }
-    if (!TestNotNull(TEXT("The shipped catalog has quarry"), Kind)) return false;
-    FMythicNpcSpawnRequest Request;
-    Request.Purpose = EMythicNpcPurpose::Ecology;
-    Request.Kind = Kind->Profile.KindTag;
-    Request.Location = FVector(35000., 42000., 15000.);
-    Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
-    FMythicNpcSpawn Row;
-    if (!MythicNpcSpawner::PrepareSpawn(*Living, Request, Row)) return false;
-    const auto Group = MythicNpcSpawner::CreateNpcs(Manager, {Row});
-    if (Group.Num() != 1) return false;
-    MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Group[0], Request.Location}});
-    FMythicCorpseIdentity Identity;
-    Identity.SourceEntityId = Row.Identity.GetEntityId();
-    Identity.SourceKind = Request.Kind;
-    Identity.DeathIncidentId = FGuid::NewGuid();
-    auto* Body = World->SpawnActor<AMythicCorpse>();
-    if (!Body) return false;
-    Body->ServerInitializeFromDeath(Identity, 1, FTransform(Request.Location));
-    if (!TestTrue(TEXT("The Mass body supplies a harvestable corpse"),
-        Body->ServerCaptureBody(Group[0], *Kind, false, FVector::ZeroVector, {}))) return false;
-    auto* Inventory = Body->GetContainerInventory();
-    if (!Inventory->GetNumSlots()) Inventory->InitializeSlots();
-    const int32 Slots = Inventory->CountEmptyPickupSlots(Inventory->GetNumSlots());
-    auto Yield = Kind->Profile.HarvestYields[0];
-    const int32 Stack = Yield.Item->StackSizeMax;
-    if (!TestTrue(TEXT("Real item and container can stack"), Slots > 0 && Stack > 0)) return false;
-    Yield.Quantity = Slots * Stack + 1;
-    Yield.LevelsPerUnit = 0;
-    Body->ServerInitializeHarvest({Yield});
-    auto* Hunter = FResidentViewWorld::Observer(*World, Request.Location - FVector::ForwardVector * 150., Request.Location);
-    if (!Hunter) return false;
-    FMythicInteractionData Prompt;
-    if (!TestTrue(TEXT("The player gets a Skin action"), IMythicInteractable::Execute_GetInteractionData(Body, Hunter->GetPawn(), Prompt))) return false;
-    if (!Inventory->TryResetSlots()) return false;
-    IMythicInteractable::Execute_OnPrimaryInteract(Body, Hunter->GetPawn());
-    TestTrue(TEXT("A failed first batch leaves the body unclaimed"), !Body->IsSkinned() && !Body->Server_IsOpener(Hunter));
-    Inventory->InitializeSlots();
-    IMythicInteractable::Execute_OnPrimaryInteract(Body, Hunter->GetPawn());
-    if (!TestTrue(TEXT("Skin opens the first batch"), Body->IsSkinned() && Body->HasSearchableLoot() && Body->Server_IsOpener(Hunter))) return false;
-    TOptional<EMythicYieldQuality> Grade;
-    TSet<FGuid> Items;
-    for (const int32 Expected : {Yield.Quantity - 1, 1}) {
-        int32 Units = 0;
-        for (int32 i = 0; i < Inventory->GetNumSlots(); ++i) {
-            auto* Item = Inventory->GetItem(i);
-            if (!Item) continue;
-            const auto Quality = UYieldQualityFragment::GetTierOfInstance(Item);
-            if (!Grade.IsSet()) Grade = Quality;
-            TestTrue(TEXT("The refill has fresh stacks of the original grade"), !Items.Contains(Item->GetItemInstanceGuid())
-                && Grade.GetValue() == Quality && Item->GetItemDefinition() == Yield.Item);
-            Items.Add(Item->GetItemInstanceGuid());
-            Units += Item->GetStacks();
-            Inventory->ServerRemoveItem(Item, Item->GetStacks());
-        }
-        TestEqual(TEXT("The batch pays its precise balance"), Units, Expected);
-        Body->ServerRefreshLoot();
-    }
-    IMythicInteractable::Execute_OnPrimaryInteract(Body, Hunter->GetPawn());
-    TestTrue(TEXT("A second skin cannot duplicate the last stack"), !Body->HasSearchableLoot()
-        && !IMythicInteractable::Execute_GetInteractionData(Body, Hunter->GetPawn(), Prompt));
     return true;
 }
 

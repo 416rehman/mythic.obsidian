@@ -27,8 +27,7 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/Death/MythicCorpse.h"
-#include "World/Death/MythicCorpseHazardSubsystem.h"
+#include "World/Death/MythicCorpseIdentity.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 
@@ -145,11 +144,20 @@ FMythicCondition FMythicNpcTestWorld::Read(FMassEntityHandle Entity) const {
     return Result;
 }
 
-const AMythicCorpse *FMythicNpcTestWorld::FindCorpse(const FMythicEntityId &Subject) const {
-    for (const auto &Body : World->GetSubsystem<UMythicCorpseHazardSubsystem>()->GetRegisteredCorpses()) {
-        if (Body.IsValid() && Body->GetSourceEntityId() == Subject) return Body.Get();
-    }
-    return nullptr;
+const UMythicCorpses::FRecord *FMythicNpcTestWorld::FindCorpse(const FMythicEntityId &Subject) const {
+    return Living->GetCorpses()->Find(Subject);
+}
+
+FMythicEntityId FMythicNpcTestWorld::LayBody(const FVector &Location) {
+    const auto Dying = Place(MythicTestIdentity::BanditRole(), EMythicEntityIdentityProvenance::Runtime, Location);
+    const auto &Identity = Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Dying);
+    FMythicCorpseIdentity Death;
+    Death.SourceEntityId = Identity.GetEntityId();
+    Death.SourceKind = Identity.GetKindTag();
+    Death.DeathIncidentId = FGuid::NewGuid();
+    const bool bLaid = Living->GetCorpses()->Lay(Death, Dying, FTransform(Location), FVector::ZeroVector, {});
+    Manager->DestroyEntity(Dying);
+    return bLaid ? Death.SourceEntityId : FMythicEntityId();
 }
 
 const UMythicStatusEffectDefinition *FMythicNpcTestWorld::FindStatus(EMythicStatusMeter Meter) const {

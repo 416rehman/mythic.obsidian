@@ -34,7 +34,8 @@
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/Entity/MythicCurrencyResolver.h"
-#include "World/Death/MythicCorpse.h"
+#include "World/Death/MythicCorpseIdentity.h"
+#include "World/Death/MythicCorpses.h"
 #include "World/Death/MythicCemeterySubsystem.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "World/LivingWorld/Acquaintance/MythicAvengerSubsystem.h"
@@ -260,27 +261,6 @@ void FMythicDeathRecord::NotifyMemory(UWorld *World, const FMythicCorpseIdentity
     }
 }
 
-void FMythicDeathRecord::CaptureCorpse(UWorld &World, const FMythicMassDeath &Death,
-        const FMythicCorpseIdentity &Identity, UMythicLivingWorldSubsystem *LivingWorld) {
-    const auto Configured = Death.Kind.Body.Corpse;
-    const auto SpawnClass = Configured ? Configured : TSubclassOf<AMythicCorpse>(AMythicCorpse::StaticClass());
-    FActorSpawnParameters Params;
-    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    auto *Body = World.SpawnActor<AMythicCorpse>(SpawnClass, Pose, Params);
-    if (Body) {
-        Body->ServerInitializeFromDeath(Identity, Identity.SourceTier, Pose);
-        if (!Body->ServerCaptureBody(Entity, Death.Kind, Death.bTrained, Velocity, Death.Impact)) {
-            Body->Destroy();
-            Body = nullptr;
-        } else {
-            Body->ServerInitializeHarvest(Death.Kind.Profile.HarvestYields);
-        }
-    }
-    if (LivingWorld) LivingWorld->SettleNpcPossessions(VictimId, IncidentId, Pose.GetLocation(), Body);
-    Corpse = Body;
-    if (Body) Body->ServerPublishLoot();
-}
-
 FGameplayTagContainer FMythicDeathRecord::CauseTags(FGameplayTag Origin, FGameplayTag Status, FGameplayTag State,
         bool bCritical, const FGameplayTagContainer &Facets, const FGameplayTagContainer &HitTags) {
     // Only the status that dealt the final damage can change the harvest. Other rolls were possible later effects.
@@ -449,7 +429,8 @@ bool FMythicDeathRecord::Settle(UWorld *World, const FVictim &Victim, AActor *Ki
         if (auto *Party = World->GetSubsystem<UMythicPartySubsystem>()) Party->RemoveCompanionFromAnyParty(VictimId);
     }
     if (Victim.Mass) {
-        CaptureCorpse(*World, *Victim.Mass, CorpseIdentity, bRecorded ? LivingWorld : nullptr);
+        LivingWorld->SettleNpcPossessions(VictimId, IncidentId, Pose.GetLocation());
+        LivingWorld->GetCorpses()->Lay(CorpseIdentity, Entity, Pose, Velocity, Victim.Mass->Impact);
     }
     if (bNonPlayerEntity) NotifyMemory(World, CorpseIdentity, KillerPS, KillerController, bKilledByOther ? Killer : nullptr);
     AwardCredit(*World, Victim, EnemyTierTag, CorpseIdentity.SourceTier, !bNonPlayerEntity || bHunted || bOutlaw);

@@ -39,10 +39,6 @@ struct FMythicCorpseHazardConfig {
     /** Scavenger lure weights, at least zero, in Fresh, Bloated, Decayed and Skeletal order. Raise a weight to favour that stage or lower it to draw fewer scavengers. */
     UPROPERTY(EditAnywhere, Category = "Carrion", meta = (ClampMin = "0"))
     FVector4f CarrionProfile = FVector4f(0, 0, 0, 0);
-
-    /** Live body limit on the server. Raise for more persistent corpses or lower to evict the oldest unlocked bodies sooner. Zero removes the limit. */
-    UPROPERTY(EditAnywhere, Category = "Budget", meta = (ClampMin = "0"))
-    int32 MaxActiveCorpses = 0;
 };
 
 struct FMythicCorpseHazardRules {
@@ -79,23 +75,5 @@ struct FMythicCorpseHazardRules {
     static float CarrionAttractiveness(int32 DecompStageInt, const FMythicCorpseHazardConfig &Cfg) {
         const int32 Stage = FMath::Clamp(DecompStageInt, 0, MaxStageInt);
         return FMath::Max(0.f, Cfg.CarrionAttractPerStage) * FMath::Max(0.f, Cfg.CarrionProfile[Stage]);
-    }
-
-    static bool ShouldEvictForCap(int32 LiveCount, int32 MaxActive) {
-        return MaxActive > 0 && LiveCount > MaxActive;
-    }
-
-    template <typename FReadAge>
-    static int32 PickEvictIndex(int32 Count, FReadAge &&EligibleAge) {
-        int32 Best = INDEX_NONE;
-        float Oldest = -1.f;
-        for (int32 Index = 0; Index < Count; ++Index) {
-            const float Age = EligibleAge(Index);
-            if (Age > Oldest) {
-                Oldest = Age;
-                Best = Index;
-            }
-        }
-        return Best;
     }
 };

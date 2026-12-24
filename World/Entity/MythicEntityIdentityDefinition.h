@@ -57,6 +57,12 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Identity")
     bool bSupportsInspection = true;
 
+    /** The word for a subject of this kind whose name the viewer does not know. */
+    static FText NameUnknown(FGameplayTag PublicKind);
+
+    /** What anyone who sees this subject calls it. */
+    FText GetNameOnSight() const;
+
     /** Returns the Asset Manager key used to discover all authored public identity definitions. */
     virtual FPrimaryAssetId GetPrimaryAssetId() const override;
 

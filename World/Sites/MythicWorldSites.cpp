@@ -75,7 +75,7 @@ bool UMythicWorldSites::Add(const UMythicSiteComponent& Settings, const FMythicS
 }
 
 bool UMythicWorldSites::Add(const FMythicEntityId& Id, FMythicWorldSite Site) {
-    if (!Id.IsValid() || !Site.Identity.IsValid() || !Site.Provider.IsValid() || Sites.Contains(Id)) return false;
+    if (!Id.IsValid() || !(Site.Body || Site.Identity.IsValid()) || !Site.Provider.IsValid() || Sites.Contains(Id)) return false;
     const auto Cell = Sector(Site.Pose.GetLocation());
     Sites.Add(Id, MoveTemp(Site));
     Sectors.Add(Cell, Id);
@@ -99,6 +99,13 @@ void UMythicWorldSites::Reveal(const FMythicEntityId& Id) {
     if (!Site) return;
     if (Site->View.IsSet()) GetWorld()->GetSubsystemChecked<UMythicNpcReplicationSubsystem>()->Reveal(Site->View);
     Site->OnlyFor.Reset();
+}
+
+void UMythicWorldSites::MarkEmpty(const FMythicEntityId& Id) {
+    auto* Site = Sites.Find(Id);
+    if (!Site) return;
+    Site->bEmpty = true;
+    if (Site->View.IsSet()) GetWorld()->GetSubsystemChecked<UMythicNpcReplicationSubsystem>()->MarkEmpty(Site->View);
 }
 
 FMassEntityHandle UMythicWorldSites::FindView(const FMythicEntityId& Id) const {
@@ -156,7 +163,9 @@ void UMythicWorldSites::Show(FMassEntityManager& Manager, TConstArrayView<FMythi
             auto& Site = Sites.FindChecked(Id);
             Site.View = Batch[Index];
             Manager.GetFragmentDataChecked<FTransformFragment>(Site.View).GetMutableTransform() = Site.Pose;
-            const auto Instance = Registry->AllocateAuthorityInstance(Id);
+            FMythicEntityPresentationInstance Instance;
+            // A body keeps the instance of the NPC that viewers saw die.
+            if (!Registry->FindAuthorityInstance(Id, Instance)) Instance = Registry->AllocateAuthorityInstance(Id);
             if (!Views->PublishSite(Site.View, Instance, Site)) {
                 Registry->ReleaseAuthorityInstance(Instance);
                 Failed.Add(Site.View);

@@ -838,7 +838,7 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
                 && !Action.Projection.ResolvedLabel.IsEmpty();
         });
     const bool bObservedDead =
-        PrimaryCue == EMythicNameplatePrimaryCue::Dead;
+        PrimaryCue == EMythicNameplatePrimaryCue::Dead || Subject.IsBody();
     OutEntry.bObservedDead = bObservedDead;
     const bool bDeliberateCorpseAttention = Observation.bFocused
         || Observation.bInteractionTarget;
@@ -1971,7 +1971,7 @@ void UMythicNameplateDirector::ScanInteractableMarkers(APlayerController &Contro
             if (InteractableMarkerSources.Num() >= InteractableMarkerCandidateCapacity) break;
             const auto Instance = Rows->Find(Entity)->Frame.Instance;
             const FMythicEntityPresentationView Site(&World, Instance);
-            if (!Site.IsSite() || !Site.IsVisible()) continue;
+            if (!Site.IsSite() || Site.IsBody() || !Site.IsVisible()) continue;
             FInteractableMarkerSource &Marker = InteractableMarkerSources.AddDefaulted_GetRef();
             Marker.Key.Object = &World;
             Marker.Key.Instance = Instance;
@@ -2436,18 +2436,11 @@ FText UMythicNameplateDirector::ResolveIdentity(
     if (PublicKind == EntityKindPlayer) {
         return GetDefault<UMythicSessionSettings>()->UnnamedPlayerName;
     }
-    if (PublicKind == EntityKindNpc) {
-        return LOCTEXT("UnknownNpc", "Stranger");
-    }
-    if (PublicKind == EntityKindConstruct) {
-        return LOCTEXT("UnknownConstruct", "Construct");
-    }
     if (PublicKind == EntityKindWorldObject) {
         const FMythicEntityPresentationView Subject(GetTickableGameObjectWorld(), Identity.Instance);
         if (const UItemDefinition *Item = Subject.GetLooseItem()) return Item->Name;
-        return LOCTEXT("UnknownWorldObject", "Object");
     }
-    return LOCTEXT("UnknownEntity", "Unknown");
+    return UMythicEntityIdentityDefinition::NameUnknown(PublicKind);
 }
 
 FText UMythicNameplateDirector::ResolveArchetypeLabel(

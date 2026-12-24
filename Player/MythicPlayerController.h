@@ -16,7 +16,6 @@
 #include "UI/HUD/MythicHudNotice.h"
 #include "World/Harvesting/MythicHarvestTypes.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
-#include "World/Death/MythicCorpseTypes.h"
 #include "Player/MythicGuestProof.h"
 #include "MythicPlayerController.generated.h"
 
@@ -40,8 +39,6 @@ DECLARE_DELEGATE_RetVal_FourParams(
 
 class AMythicRiddenPawn;
 class UMythicItemInstance;
-class AMythicCorpse;
-class UMythicCorpseLootWidget;
 class UMythicHarvestFocusComponent;
 class UMythicContextActionDefinition;
 class UMythicContextActionProjectionPolicy;
@@ -482,15 +479,6 @@ public:
     UFUNCTION(Server, Reliable, Category = "Interaction")
     void ServerInteractPrimary(AActor *Interactable);
 
-    UFUNCTION(Server, Reliable)
-    void ServerTakeCorpseLootItem(AMythicCorpse *Corpse, int32 Slot, FGuid ItemId, int32 Quantity);
-
-    UFUNCTION(Server, Reliable)
-    void ServerCloseCorpseLoot(AMythicCorpse *Corpse);
-
-    UFUNCTION(Client, Reliable)
-    void ClientUpdateCorpseLoot(AMythicCorpse *Corpse, const TArray<FMythicCorpseLootItem> &Items, const FText &Status, bool bOpen);
-
     void RetireSeat(AMythicRiddenPawn& Seat);
     virtual void ServerAcknowledgePossession_Implementation(APawn* Confirmed) override;
     virtual void PawnLeavingGame() override;
@@ -809,8 +797,6 @@ private:
     EMythicInventoryActionResult TransferItem(
         const FMythicInventorySourceLocator &Source, UMythicInventoryComponent *Target, int32 &OutMoved);
     void ReportTheftFrom(const UMythicInventoryComponent &Container);
-
-    TWeakObjectPtr<UMythicCorpseLootWidget> CorpseLootWidget;
 
     /** Returns true only for inventories owned directly by this player, excluding opened world containers. */
     bool IsPlayerOwnedInventory(const UMythicInventoryComponent *Inventory) const;

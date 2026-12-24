@@ -10,6 +10,7 @@
 class UAnimInstance;
 class UAnimSequence;
 class UItemDefinition;
+class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class USkeletalMesh;
 
@@ -34,6 +35,8 @@ struct FMythicAppearancePalette {
     UPROPERTY(EditAnywhere, BlueprintReadWrite) FLinearColor Swatch = FLinearColor::White;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) TArray<FMythicAppearanceScalar> Scalars;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) TArray<FMythicAppearanceVector> Vectors;
+
+    void Apply(UMaterialInstanceDynamic& Material) const;
 };
 USTRUCT(BlueprintType)
 struct FMythicAppearanceMaterial {

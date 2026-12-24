@@ -1,44 +1,189 @@
-
 #pragma once
 
-#include "CoreMinimal.h"
-#include "Engine/DataAsset.h"
-#include "MythicCorpseTypes.h"
+#include "World/Death/MythicCorpseTypes.h"
 #include "MythicCorpseConfig.generated.h"
 
-UCLASS(BlueprintType)
-class MYTHIC_API UMythicCorpseConfig : public UDataAsset {
+class UAnimSequence;
+class UInventoryProfile;
+class UMythicContextActionDefinition;
+class USkeletalMesh;
+
+/** The body that physics moves for people of one body type. The clothes follow it. */
+USTRUCT()
+struct FMythicCorpseRig {
     GENERATED_BODY()
 
-public:
-    // How a lethal hit and the victim's momentum throw a humanoid body. Creatures ignore it.
-    UPROPERTY(EditAnywhere, Category = "Corpse|Death Motion")
-    FMythicCorpseMotionSettings DeathMotion;
+    /** A whole body with a Physics Asset. The clothes of this body type need the same bone names. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    TSoftObjectPtr<USkeletalMesh> Mesh;
 
-    // Base seconds a Normal-tier corpse persists before it is destroyed. Tier scales this up via
-    // FMythicCorpseRules::DecayLifetimeForTier(Tier, DecayLifetime, DecayLifetimePerTier).
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Corpse|Decay", meta = (ClampMin = "1.0"))
-    float DecayLifetime = 300.0f;
+    /** The animation that holds the pose a person falls from. It needs the skeleton of the mesh. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    TSoftObjectPtr<UAnimSequence> Stance;
 
-    // Ascending ages (seconds) at which the corpse advances Fresh -> Bloated -> Decayed -> Skeletal. Three entries
-    // map cleanly onto the four stages; fewer entries simply cap the reachable stage.
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Corpse|Decay")
-    TArray<float> StageThresholds = {60.0f, 150.0f, 240.0f};
+    /** Seconds into the animation at which the fall takes its pose, from 0 up. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0.0", Units = "s"))
+    float StanceSeconds = 0.f;
+};
 
-    // Extra seconds of lifetime per enemy tier above Normal (Elite/Champion/Boss corpses linger longer).
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Corpse|Decay", meta = (ClampMin = "0.0"))
-    float DecayLifetimePerTier = 120.0f;
+/** The bones that a falling person's body needs, by their names in the meshes of the Rigs. */
+USTRUCT()
+struct FMythicCorpseBones {
+    GENERATED_BODY()
 
-    // If false, the corpse cannot be opened/looted (a pure decorative/raisable body).
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Corpse|Loot")
-    bool bLootable = true;
+    /** The bone the whole body turns around. The prompt of the body moves to where it comes to rest. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    FName Pelvis;
 
-    // If false, the corpse can never be raised by necromancy regardless of stage.
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Corpse|Necromancy")
-    bool bRaisable = true;
+    /** The upper spine, which bends a little as a standing body tips over. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    FName Chest;
 
-    // Latest decomp stage from which the corpse may still be raised (inclusive). Default Decayed: a Skeletal
-    // body is too far gone to reanimate as flesh.
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Corpse|Necromancy")
-    EMythicDecompStage MaxRaisableStage = EMythicDecompStage::Decayed;
+    /** The far end of the torso. Its height above the pelvis tells whether a body still stands. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    FName Head;
+
+    /** The left shoulder, which swings outward as a standing body tips over. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    FName LeftUpperArm;
+
+    /** The right shoulder, which swings outward as a standing body tips over. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    FName RightUpperArm;
+
+    /** The left elbow, which bends as a standing body tips over. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    FName LeftForearm;
+
+    /** The right elbow, which bends as a standing body tips over. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    FName RightForearm;
+
+    /** The left knee, which bends as a standing body tips over. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    FName LeftCalf;
+
+    /** The right knee, which bends as a standing body tips over. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    FName RightCalf;
+
+    /** The left ankle. It keeps the foot above the ground when the body lands. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    FName LeftFoot;
+
+    /** The right ankle. It keeps the foot above the ground when the body lands. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    FName RightFoot;
+};
+
+/** How the bodies of dead NPCs fall, lie, are searched and go away. */
+USTRUCT()
+struct FMythicCorpseConfig {
+    GENERATED_BODY()
+
+    static const FMythicCorpseConfig& Get();
+
+#if WITH_EDITOR
+    /** Names every setting that would leave bodies without goods, prompts or falls. */
+    void FindProblems(TArray<FText>& Problems) const;
+#endif
+
+    /** The prompt that opens a body with goods on it. The action sets its text, key and range. The range counts from where
+     * the NPC died, and a thrown body can land about 100 cm away, so allow for that. Without an action, nobody can search
+     * bodies. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    TSoftObjectPtr<UMythicContextActionDefinition> SearchAction;
+
+    /** The prompt that skins a body once its goods are gone. Only kinds with Harvest Yields offer it. Its range
+     * counts like that of Search Action. Without an action, nobody can skin bodies. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    TSoftObjectPtr<UMythicContextActionDefinition> SkinAction;
+
+    /** Slots in the window of a body. What does not fit follows once the first goods are taken. Let players take from the
+     * slots and not put anything in. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    TSoftObjectPtr<UInventoryProfile> Slots;
+
+    /** Centimeters a player can move away before the window closes. Keep it above the range of both actions, so searching
+     * at arm's length does not close it again. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0.0", Units = "cm"))
+    float Reach = 0.f;
+
+    /** Centimeters between the top of a lying body and its prompt, from 1 up. Raise it when prompts sink into bodies.
+     * Players must see this point to search the body. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "1.0", Units = "cm"))
+    float PromptClearance = 0.f;
+
+    /** Seconds a normal body lies in the world, above 0. Raise it to give players longer to come back for the goods. More
+     * bodies then draw predators, spread disease and dirty settlements at the same time. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "1.0", Units = "s"))
+    float LifetimeSeconds = 0.f;
+
+    /** Seconds each rank above normal adds to the lifetime, from 0 up. Raise it so elites and bosses lie longer. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0.0", Units = "s"))
+    float LifetimePerTierSeconds = 0.f;
+
+    /** Ages in seconds, in rising order, at which a body turns Bloated, Decayed and Skeletal. Later stages give worse hides
+     * and spread more disease. Lower them for faster rot. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    TArray<float> StageAges;
+
+    /** Seconds between checks on a body that is due to go while somebody searches or watches it, above 0. Lower it so
+     * bodies go sooner after players turn away. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0.1", Units = "s"))
+    float RetrySeconds = 0.f;
+
+    /** Longest time in seconds that being watched keeps a body that is due to go, from 0 up. Raise it so fewer bodies
+     * vanish in plain sight. A body that somebody searches always stays. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0.0", Units = "s"))
+    float WatchedSeconds = 0.f;
+
+    /** Shortest time in seconds a body takes to settle on the ground it fell on, above 0. Raise it for softer landings on
+     * slopes. A drop from a height takes as long as the fall does. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0.05", Units = "s"))
+    float SettleSeconds = 0.f;
+
+    /** How a lethal hit and the victim's own speed throw a person's body. Other kinds play their own death animation. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    FMythicCorpseMotionSettings Throw;
+
+    /** The body that physics moves for each body type of the outfits, such as Male and Female. People of a body type
+     * without one play the shared death animation. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    TMap<FName, FMythicCorpseRig> Rigs;
+
+    /** The bones that falling bodies use. Every mesh in Rigs needs them. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    FMythicCorpseBones Bones;
+
+    /** Farthest a death can be from a player's camera to fall with physics, in centimeters. Bodies farther away play the
+     * shared death animation, which costs much less. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0.0", Units = "cm"))
+    float ViewDistance = 0.f;
+
+    /** Distance from a player's camera, in centimeters, at which a body goes back to the shared death pose. Keep it well above
+     * View Distance, because the body changes its pose there. Raise it if players notice. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0.0", Units = "cm"))
+    float KeepDistance = 0.f;
+
+    /** Most bodies that fall with physics at the same time on one machine, from 0 up. The others play the shared death
+     * animation. Raise it for livelier battles, which costs frame time while many die at once. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0"))
+    int32 MaxFalls = 0;
+
+    /** Oldest death in seconds that can still start a fall, above 0. It lets players with a slow connection see falls. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0.0", Units = "s"))
+    float MaxStartAge = 0.f;
+
+    /** Shortest fall in seconds, above 0. Raise it if bodies freeze before they touch the ground. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0.0", Units = "s"))
+    float MinFallSeconds = 0.f;
+
+    /** Longest fall in seconds of game time, above Min Fall Seconds. Raise it if bodies freeze while they still roll. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0.0", Units = "s"))
+    float MaxFallSeconds = 0.f;
+
+    /** Longest fall in seconds of real time, above Max Fall Seconds. It ends falls on slow machines and in slow motion. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0.0", Units = "s"))
+    float MaxRealFallSeconds = 0.f;
 };

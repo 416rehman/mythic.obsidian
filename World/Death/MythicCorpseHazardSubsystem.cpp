@@ -1,6 +1,6 @@
 #include "MythicCorpseHazardSubsystem.h"
 
-#include "MythicCorpse.h"
+#include "World/Death/MythicCorpses.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 
@@ -21,7 +21,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogMythCorpseHazard, Log, All);
 
 struct UMythicCorpseHazardSubsystem::FExposureBatch {
     struct FEmitter {
-        TWeakObjectPtr<AMythicCorpse> Corpse;
+        FVector Location;
         float Severity;
     };
 
@@ -56,136 +56,57 @@ void UMythicCorpseHazardSubsystem::Initialize(FSubsystemCollectionBase &Collecti
     DiseaseDurationSeconds = static_cast<float>(Time->Cadences[Index].IntervalSeconds * Config.DiseaseDurationIntervals);
 }
 
-void UMythicCorpseHazardSubsystem::RefreshCadence() {
-    if (!Corpses.IsEmpty() && !Disease && DiseaseDurationSeconds > 0.f) {
+void UMythicCorpseHazardSubsystem::Watch() {
+    if (HazardCadence || DiseaseDurationSeconds <= 0.f || Config.DiseaseRadius <= 0.f || Config.DiseaseSeverityPerStage <= 0.f) return;
+    if (!Disease) {
         const auto *Game = GetWorld()->GetGameInstance();
         const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
         Disease = Registry ? Registry->FindStatus(GetDefault<UMythicWorldSimulationSettings>()->DiseaseStatus) : nullptr;
         if (!ensure(Disease && Disease->bWorldExposure)) Disease = nullptr;
     }
-    const bool bActive = !Corpses.IsEmpty() && Disease && Config.DiseaseRadius > 0.f
-        && Config.DiseaseSeverityPerStage > 0.f;
-    if (bActive == (HazardCadence != 0)) {
-        return;
-    }
-    if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
-        if (bActive) {
-            HazardCadence = Clock->RegisterCadence(CadenceId, TOptional<uint32>{},
-                FSimpleDelegate::CreateUObject(this, &ThisClass::TickHazards));
-        } else {
-            Clock->Cancel(HazardCadence);
-            HazardCadence = 0;
-        }
-    }
+    auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
+    if (!Disease || !Clock) return;
+    HazardCadence = Clock->RegisterCadence(CadenceId, TOptional<uint32>{}, FSimpleDelegate::CreateUObject(this, &ThisClass::TickHazards));
+}
+
+void UMythicCorpseHazardSubsystem::Rest() {
+    UMythicClockSubsystem::CancelHandle(GetWorld(), HazardCadence);
 }
 
 void UMythicCorpseHazardSubsystem::Deinitialize() {
-    Corpses.Reset();
-    RefreshCadence();
+    Rest();
     Super::Deinitialize();
 }
 
-void UMythicCorpseHazardSubsystem::RegisterCorpse(AMythicCorpse *Corpse) {
-    if (!IsValid(Corpse) || Corpse->GetWorld() != GetWorld() || !Corpse->HasAuthority() || GetWorld()->GetNetMode() == NM_Client) {
-        return;
-    }
-    const int32 Count = Corpses.Num();
-    if (Corpses.AddUnique(Corpse) == Count) {
-        EnforceCorpseCap();
-        RefreshCadence();
-    }
-}
-
-void UMythicCorpseHazardSubsystem::EnforceCorpseCap() {
-    const int32 Limit = Config.MaxActiveCorpses;
-    if (!FMythicCorpseHazardRules::ShouldEvictForCap(Corpses.Num(), Limit)) {
-        return;
-    }
-    Corpses.RemoveAllSwap([](const auto &Body) { return !Body.IsValid(); }, EAllowShrinking::No);
-    int32 Guard = Corpses.Num();
-    while (Corpses.Num() > Limit && Guard-- > 0) {
-        const int32 EvictIdx = FMythicCorpseHazardRules::PickEvictIndex(Corpses.Num(), [this](int32 Index) {
-            const AMythicCorpse *Body = Corpses[Index].Get();
-            return Body && !Body->Server_HasOpeners() && !Body->Server_IsChannelLocked()
-                ? Body->GetGameTimeSinceCreation() : -1.f;
-        });
-        if (EvictIdx == INDEX_NONE) {
-            break;
-        }
-        AMythicCorpse *Evict = Corpses[EvictIdx].Get();
-        Corpses.RemoveAtSwap(EvictIdx, 1, EAllowShrinking::No);
-        if (Evict) {
-            UE_LOG(LogMythCorpseHazard, Log, TEXT("CorpseHazard: cap %d exceeded — evicting oldest corpse %s (age %.0fs)"),
-                   Limit, *GetNameSafe(Evict), Evict->GetGameTimeSinceCreation());
-            Evict->Destroy();
-        }
-    }
-}
-
-void UMythicCorpseHazardSubsystem::UnregisterCorpse(AMythicCorpse *Corpse) {
-    if (!Corpse) {
-        return;
-    }
-    Corpses.RemoveSingleSwap(TWeakObjectPtr<AMythicCorpse>(Corpse), EAllowShrinking::No);
-    RefreshCadence();
-}
-
-int32 UMythicCorpseHazardSubsystem::GetRegisteredCorpseCount() const {
-    int32 N = 0;
-    for (const TWeakObjectPtr<AMythicCorpse> &P : Corpses) {
-        if (P.IsValid()) {
-            ++N;
-        }
-    }
-    return N;
-}
-
 void UMythicCorpseHazardSubsystem::TickHazards() {
-    UWorld *World = GetWorld();
-    if (!World || World->GetNetMode() == NM_Client) {
-        return;
-    }
-
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCorpseHazards);
-    Corpses.RemoveAllSwap([](const auto &Body) { return !Body.IsValid(); }, EAllowShrinking::No);
-    const int32 Num = Corpses.Num();
-    if (!Num) {
-        RefreshCadence();
+    auto &World = *GetWorld();
+    const auto *Bodies = UMythicCorpses::Find(&World);
+    if (!Bodies || Bodies->GetRecords().IsEmpty()) {
+        Rest();
         return;
     }
     if (!Exposure) Exposure = MakePimpl<FExposureBatch>();
     auto &Batch = *Exposure;
     Batch.Emitters.Reset();
-    for (const auto &Entry : Corpses) {
-        const auto *Body = Entry.Get();
-        if (!Body || Body->AreHazardSignalsMuted()) continue;
-        const float Level = FMythicCorpseHazardRules::DiseaseSeverity(static_cast<int32>(Body->GetDecompStage()), Config);
-        if (Level > 0.f) Batch.Emitters.Add({Entry, Level});
+    for (const auto &[Id, Record] : Bodies->GetRecords()) {
+        const float Level = FMythicCorpseHazardRules::DiseaseSeverity(static_cast<int32>(Bodies->GetStage(Record)), Config);
+        if (Level > 0.f) Batch.Emitters.Add({Record.GetLocation(), Level});
     }
     if (Batch.Emitters.IsEmpty()) return;
 
-    // Overlapping fields refresh one status at the strongest severity. A reaction can remove a corpse during delivery.
+    // Overlapping fields refresh one status at the strongest severity.
     Batch.Emitters.Sort([](const auto &A, const auto &B) { return A.Severity > B.Severity; });
     Batch.Seen.Reset();
     Batch.SeenActors.Reset();
     FMythicCombatQueryFilter Filter;
     Filter.bRequireAbilityTarget = true;
     for (const auto &Emitter : Batch.Emitters) {
-        auto *Body = Emitter.Corpse.Get();
-        if (!Body || Body->AreHazardSignalsMuted()) continue;
-        Filter.SourceActor = Body;
-        FMythicCombatQueryResolver::QuerySphere(*World, Body->GetActorLocation(), Config.DiseaseRadius, Filter, Batch.Hits);
+        FMythicCombatQueryResolver::QuerySphere(World, Emitter.Location, Config.DiseaseRadius, Filter, Batch.Hits);
         for (const auto &Hit : Batch.Hits) {
-            if (!IsValid(Body) || Body->AreHazardSignalsMuted()) break;
-            if (!Batch.First(Hit)) continue;
-            UMythicStatusRegistry::ApplyWorldExposure(Hit, Disease, *Body, Emitter.Severity, DiseaseDurationSeconds);
+            if (Batch.First(Hit)) UMythicStatusRegistry::ApplyWorldExposure(World, Hit, Disease, Emitter.Severity, DiseaseDurationSeconds);
         }
     }
-}
-
-UMythicLivingWorldSubsystem *UMythicCorpseHazardSubsystem::ResolveLivingWorld() const {
-    const UWorld *World = GetWorld();
-    return UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
 }
 
 float UMythicCorpseHazardSubsystem::GetSanitationPenaltyForLocation(const FVector &SettlementLocation) const {
@@ -194,46 +115,29 @@ float UMythicCorpseHazardSubsystem::GetSanitationPenaltyForLocation(const FVecto
     }
     const double RadiusSq = FMath::Square(static_cast<double>(Config.SanitationRadius));
     float Total = 0.0f;
-    for (const TWeakObjectPtr<AMythicCorpse> &P : Corpses) {
-        const AMythicCorpse *Corpse = P.Get();
-        if (!Corpse || Corpse->AreHazardSignalsMuted()) {
-            continue;
-        }
-        const double DistSq = FVector::DistSquared(Corpse->GetActorLocation(), SettlementLocation);
-        if (DistSq >= RadiusSq) {
-            continue;
-        }
-        const int32 StageInt = static_cast<int32>(Corpse->GetDecompStage());
-        const float Dist = static_cast<float>(FMath::Sqrt(DistSq));
-        Total += FMythicCorpseHazardRules::SanitationPenalty(StageInt, Dist, Config);
+    const auto *Bodies = UMythicCorpses::Find(GetWorld());
+    if (!Bodies) return 0.f;
+    for (const auto &[Id, Record] : Bodies->GetRecords()) {
+        const double DistSq = FVector::DistSquared(Record.GetLocation(), SettlementLocation);
+        if (DistSq >= RadiusSq) continue;
+        Total += FMythicCorpseHazardRules::SanitationPenalty(static_cast<int32>(Bodies->GetStage(Record)),
+            static_cast<float>(FMath::Sqrt(DistSq)), Config);
     }
     return Total;
-}
-
-float UMythicCorpseHazardSubsystem::GetSanitationPenaltyForSettlement(const FMythicCellCoord &SettlementCell) const {
-    UMythicLivingWorldSubsystem *LW = ResolveLivingWorld();
-    if (!LW) {
-        return 0.0f;
-    }
-    const UMythicTerritoryGrid *Grid = LW->GetTerritoryGrid();
-    if (!Grid) {
-        return 0.0f;
-    }
-    return GetSanitationPenaltyForLocation(Grid->CellToWorld(SettlementCell));
 }
 
 void UMythicCorpseHazardSubsystem::CollectCarrion(const UMythicTerritoryGrid &Grid, TMap<FMythicCellCoord, float> &Out) const {
     Out.Reset();
     const double Radius = Grid.GetCellSize();
     const FVector Extent(Radius, Radius, 0.);
-    for (const auto &Entry : Corpses) {
-        const auto *Corpse = Entry.Get();
-        if (!Corpse || Corpse->AreHazardSignalsMuted()) continue;
-        const float Value = FMythicCorpseHazardRules::CarrionAttractiveness(static_cast<int32>(Corpse->GetDecompStage()), Config);
+    const auto *Bodies = UMythicCorpses::Find(GetWorld());
+    if (!Bodies) return;
+    for (const auto &[Id, Record] : Bodies->GetRecords()) {
+        const float Value = FMythicCorpseHazardRules::CarrionAttractiveness(static_cast<int32>(Bodies->GetStage(Record)), Config);
         if (Value <= 0.f) continue;
 
         // Territory records have no elevation. Distance to sea level must not hide a kill on a slope.
-        const FVector At = Corpse->GetActorLocation();
+        const FVector At = Record.GetLocation();
         const auto First = Grid.WorldToCell(At - Extent);
         const auto Last = Grid.WorldToCell(At + Extent);
         for (int32 Y = First.Y; Y <= Last.Y; ++Y) {
@@ -244,23 +148,5 @@ void UMythicCorpseHazardSubsystem::CollectCarrion(const UMythicTerritoryGrid &Gr
                 }
             }
         }
-    }
-}
-
-void UMythicCorpseHazardSubsystem::GetCorpsesNear(const FVector &Origin, float Radius, TArray<AMythicCorpse *> &Out) const {
-    Out.Reset();
-    if (Radius <= 0.0f) {
-        return;
-    }
-    const float RadiusSq = Radius * Radius;
-    for (const TWeakObjectPtr<AMythicCorpse> &P : Corpses) {
-        AMythicCorpse *Corpse = P.Get();
-        if (!Corpse) {
-            continue;
-        }
-        if (FVector::DistSquared(Corpse->GetActorLocation(), Origin) > RadiusSq) {
-            continue;
-        }
-        Out.Add(Corpse);
     }
 }

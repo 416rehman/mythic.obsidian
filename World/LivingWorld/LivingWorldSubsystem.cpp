@@ -34,7 +34,6 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
-#include "World/Death/MythicCorpse.h"
 #include "World/Death/MythicCorpseHazardSubsystem.h"
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
@@ -45,6 +44,7 @@
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "Itemization/Loot/MythicWorldItems.h"
+#include "World/Death/MythicCorpses.h"
 #include "World/Props/MythicPlacedProps.h"
 #include "World/Sites/MythicWorldSites.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
@@ -171,6 +171,7 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
     StopSimulation();
     if (Sites) Sites->Stop();
     if (WorldItems) WorldItems->Stop();
+    if (Corpses) Corpses->Stop();
     if (SettlementRegistry) {
         SettlementRegistry->DetachForTravel();
     }
@@ -1132,6 +1133,8 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     PlacedProps->Initialize(*this);
     WorldItems = NewObject<UMythicWorldItems>(this);
     WorldItems->Initialize(*this);
+    Corpses = NewObject<UMythicCorpses>(this);
+    Corpses->Initialize(*this);
     Vendors = NewObject<UMythicWorldVendors>(this);
     Vendors->Initialize(*this);
     DomesticPopulation = NewObject<UMythicDomesticPopulation>(this);
@@ -1243,9 +1246,9 @@ TArray<FMythicWorldSimThread::FSanitation> UMythicLivingWorldSubsystem::SampleSe
     const UWorld *World = SimulationWorld.Get();
     const auto *Hazard = World ? World->GetSubsystem<UMythicCorpseHazardSubsystem>() : nullptr;
     TArray<FMythicWorldSimThread::FSanitation> Samples;
-    if (!Hazard || !TerritoryGrid || !SettlementRegistry || Hazard->GetRegisteredCorpseCount() <= 0) return Samples;
+    if (!Hazard || !TerritoryGrid || !SettlementRegistry || !Corpses || Corpses->GetRecords().IsEmpty()) return Samples;
 
-    // Only the game thread reads corpse actors. The worker applies each town's cost on every accepted step.
+    // Only the game thread reads bodies. The worker applies each town's cost on every accepted step.
     const UMythicSettlementRegistry::FReadScope Towns(*SettlementRegistry);
     for (const int32 Id : SettlementRegistry->GetActiveIds()) {
         const auto *Town = SettlementRegistry->GetSettlementData(Id);
@@ -1407,17 +1410,6 @@ bool UMythicLivingWorldSubsystem::CompleteEntityIdentityRestoreBarrier() {
             TryRetireEntityIdentity(EntityId);
         }
     }
-    if (PersistentNPCRegistry && !PersistentNPCRegistry->PendingPossessions.IsEmpty()) {
-        if (const auto *Hazards = World->GetSubsystem<UMythicCorpseHazardSubsystem>()) {
-            for (const auto &WeakBody : Hazards->GetRegisteredCorpses()) {
-                auto *Body = WeakBody.Get();
-                if (!Body || !Body->CanReceivePossessions()) continue;
-                auto *Pending = PersistentNPCRegistry->FindPossessions(Body->GetSourceEntityId());
-                if (Pending && Pending->Incident == Body->GetDeathIncidentId()) Pending->Body = Body;
-            }
-        }
-    }
-
     for (TActorIterator<AMythicDesignerSpawner> It(World); It; ++It) {
         It->CompleteLivingWorldRestore();
     }
@@ -1462,7 +1454,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             && Visit(EId::Conditions, &Conditions, Conditions)
             && Visit(EId::Storage, Living.Storage.Get(), Containers)
             && Visit(EId::PlacedProps, Living.PlacedProps.Get(), Props)
-            && Visit(EId::WorldItems, Living.WorldItems.Get(), LooseItems);
+            && Visit(EId::WorldItems, Living.WorldItems.Get(), LooseItems)
+            && Visit(EId::Corpses, Living.Corpses.Get(), Bodies);
     }
 
     template <typename T, typename Storage>
@@ -1674,6 +1667,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     UMythicWorldStorage::FCheckpoint Containers;
     UMythicPlacedProps::FCheckpoint Props;
     UMythicWorldItems::FCheckpoint LooseItems;
+    UMythicCorpses::FCheckpoint Bodies;
     const UMythicLivingWorldSubsystem &Living;
     const uint64 PreparedRun = Living.SimulationRun;
     FSimulationEpoch Epoch;

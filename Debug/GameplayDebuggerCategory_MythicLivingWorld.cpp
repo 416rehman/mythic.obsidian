@@ -48,8 +48,8 @@
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
 #include "World/LivingWorld/Encounters/EncounterTemplate.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
-#include "World/Death/MythicCorpse.h"
-#include "World/Death/MythicCorpseHazardSubsystem.h"
+#include "World/Death/MythicCorpses.h"
+#include "World/Sites/MythicWorldSites.h"
 
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
@@ -419,7 +419,6 @@ TSharedRef<FGameplayDebuggerCategory> FGameplayDebuggerCategory_MythicLivingWorl
 void FGameplayDebuggerCategory_MythicLivingWorld::FRepData::Serialize(FArchive &Ar) {
     Ar << Title;
     Ar << Summary;
-    Ar << CorpseIncident;
     Ar << bLocalInput << bLocalPopulation;
     Ar << bExpanded << bShowHelp << ViewRevision << Block << BlockCount;
 }
@@ -588,7 +587,6 @@ void FGameplayDebuggerCategory_MythicLivingWorld::OnInspectView() {
     Pinned = Subject;
     UpdateDecisionWatch(*World);
     LastTarget = Subject;
-    LastBodyLocation.Reset();
     bRefreshNearby = false;
     bShowHelp = false;
     SetInspectorVisible(true);
@@ -632,7 +630,6 @@ void FGameplayDebuggerCategory_MythicLivingWorld::OnTogglePin() {
         PinnedRecord.Reset();
         LastTarget = {};
         NearbyIndex = INDEX_NONE;
-        LastBodyLocation.Reset();
     } else {
         Pinned = LastTarget;
     }
@@ -867,27 +864,8 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectInspector(APlayerContro
     FMythicDebugEntity Target;
     if (bPinned) {
         Target = Resolve(Pinned, Mass);
-        const auto* Registry = LW.GetPersistentNPCRegistry();
-        if (!Target.Actor.IsValid() && LastBodyLocation.IsSet() && LastTarget.Id == Pinned.Id && Pinned.Id.IsValid()
-            && Registry && Registry->IsPermaDead(Pinned.Id)) {
-            if (const auto* Corpses = OwnerPC.GetWorld()->GetSubsystem<UMythicCorpseHazardSubsystem>()) {
-                TArray<AMythicCorpse*> Candidates;
-                Corpses->GetCorpsesNear(LastBodyLocation.GetValue(), 1500.f, Candidates);
-                for (AMythicCorpse* Corpse : Candidates) {
-                    if (IsValid(Corpse) && Corpse->GetSourceEntityId() == Pinned.Id) {
-                        Pinned = FromActor(Corpse);
-                        Target = Pinned;
-                        break;
-                    }
-                }
-            }
-            LastBodyLocation.Reset();
-        }
-    }
-    if (const AActor* Actor = Target.Actor.Get()) {
-        LastBodyLocation = Actor->GetActorLocation();
-    } else if (Target.Id != LastTarget.Id) {
-        LastBodyLocation.Reset();
+        // A body lies in the world under the id of the NPC that died.
+        if (!Target.Mass.IsSet() && !Target.Actor.IsValid()) Target.Mass = LW.GetSites()->FindView(Pinned.Id);
     }
     LastTarget = Target;
     FString DistanceLabel;
@@ -980,14 +958,13 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectInspector(APlayerContro
     }
     if (const AActor* Actor = Target.Actor.Get()) {
         AddShape(FGameplayDebuggerShape::MakeCircle(Actor->GetActorLocation() + FVector(0, 0, 15), FVector::UpVector, 45.f, FColor::Cyan));
-        if (const auto* Corpse = Cast<AMythicCorpse>(Actor); Corpse && InspectionTopic == EMythicInspectionTopic::Body) {
-            DataPack.CorpseIncident = Corpse->GetDeathIncidentId();
-            if (const auto* Motion = Corpse->GetDeathMotion()) {
-                const FVector Origin = Corpse->GetActorLocation() + FVector(0, 0, 45);
-                AddWorldShape(Origin + FVector(Motion->FallDirection) * 57.5f, FGameplayDebuggerShape::MakeSegment(Origin, Origin + FVector(Motion->FallDirection) * 115.f,
-                    3.f, FColor::Cyan, TEXT("fall direction")));
-            }
-        }
+    }
+    const auto* Bodies = InspectionTopic == EMythicInspectionTopic::Body ? LW.GetCorpses() : nullptr;
+    if (const auto* Body = Bodies ? Bodies->Find(Target.Id) : nullptr; Body && Body->Look->Fall) {
+        const FVector Origin = Body->GetLocation() + FVector(0, 0, 45);
+        const FVector Direction = Body->Look->Fall->FallDirection;
+        AddWorldShape(Origin + Direction * 57.5f, FGameplayDebuggerShape::MakeSegment(Origin, Origin + Direction * 115.f,
+            3.f, FColor::Cyan, TEXT("fall direction")));
     }
     DataPack.bLocalInput = InspectionTopic == EMythicInspectionTopic::Abilities;
     SetPanelText(Title, Header + TEXT("\n") + Detail + ControlsSummary());
@@ -997,7 +974,6 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicLivingWorldDebug_Collect);
     WorldLabels.Entries.Reset();
     PickMarkers.Reset();
-    DataPack.CorpseIncident.Invalidate();
     DataPack.bLocalInput = false;
     DataPack.bLocalPopulation = false;
     UWorld *World = OwnerPC ? OwnerPC->GetWorld() : nullptr;
@@ -2832,22 +2808,6 @@ void FGameplayDebuggerCategory_MythicLivingWorld::DrawData(APlayerController *Ow
                 Counts.Ready, Counts.Instances, Counts.ReadyPartTracks, Counts.PartInstances, Counts.ActiveMaterialBatches,
                 Counts.MaterialBatches, Counts.Moving, Counts.ActiveRowEvents);
         }
-    }
-    if (ObservedCorpse != DataPack.CorpseIncident) {
-        ObservedCorpse = DataPack.CorpseIncident;
-        LocalCorpse.Reset();
-        if (ObservedCorpse.IsValid() && OwnerPC) {
-            for (TActorIterator<AMythicCorpse> It(OwnerPC->GetWorld()); It; ++It) {
-                if (It->GetDeathIncidentId() == ObservedCorpse) {
-                    LocalCorpse = *It;
-                    break;
-                }
-            }
-        }
-    }
-    if (const auto* Corpse = LocalCorpse.Get()) {
-        LocalInfo += FString::Printf(TEXT("\n{white}Local death motion {yellow}%s {white}(%s)"),
-            *Corpse->GetLocalMotionState().ToString(), *Corpse->GetLocalMotionReason().ToString());
     }
     if (DataPack.bLocalInput) {
         const auto* Controls = OwnerPC ? OwnerPC->FindComponentByClass<UMythicControlsComponent>() : nullptr;

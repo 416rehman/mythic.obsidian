@@ -4,7 +4,6 @@
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
-#include "EngineUtils.h"
 #include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
@@ -31,7 +30,7 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/Death/MythicCorpse.h"
+#include "World/Death/MythicCorpses.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
@@ -41,10 +40,9 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 #if !UE_SERVER
-#include "Blueprint/WidgetTree.h"
-#include "PrimaryGameLayout.h"
 #include "Tests/MythicTestControls.h"
-#include "UI/Inventory/MythicCorpseLootWidget.h"
+#include "Itemization/Storage/MythicContainerInventory.h"
+#include "UI/Nameplate/MythicNameplateDirector.h"
 #endif
 
 bool FMythicHordeProbe::Place(UWorld& World, UMythicLivingWorldSubsystem& Living,
@@ -382,32 +380,44 @@ void FMythicHordeProbe::Observe(UWorld& World) {
         }
         return;
     }
-    if (OpenedCorpse.IsValid()) {
-        auto* Layout = UPrimaryGameLayout::GetPrimaryGameLayout(Player);
-        auto* Layer = Layout ? Layout->GetLayerWidget(FGameplayTag::RequestGameplayTag(TEXT("UI.Layer.Menu"))) : nullptr;
-        auto* Panel = Layer ? Cast<UMythicCorpseLootWidget>(Layer->GetActiveWidget()) : nullptr;
-        if (Panel && Panel->IsActivated() && Panel->IsShowing(OpenedCorpse.Get()) && Panel->WidgetTree) {
-            Panel->WidgetTree->ForEachWidget([this](UWidget* Widget) {
-                if (Widget->IsA<UMythicCorpseLootButton>()) ++LootButtons;
-            });
-        }
+    if (const auto* Goods = Cast<AMythicPlayerController>(Player)->GetOpenContainer()) {
+        bSearched = true;
+        int32 Items = 0;
+        for (const auto& Slot : Goods->GetAllSlots()) Items += Slot.SlottedItemInstance != nullptr;
+        LootButtons = Items;
         return;
     }
-    for (TActorIterator<AMythicCorpse> It(&World); It; ++It) {
-        FMythicInteractionData Interaction;
-        const auto Instance = It->GetSourceInstance();
-        if (!Deaths.Contains(Instance) || !PlayedHits.Contains(Instance) || !Views->HasCorpse(Instance) || !It->IsSkinnable()) continue;
-        if (!IMythicInteractable::Execute_GetInteractionData(*It, Pawn, Interaction)) {
-            Approach(It->GetActorLocation(), 0.);
-            return;
-        }
+    if (bSearched) return;
+    if (bInteractHeld) {
+        MythicTestControls::SendKey(*Player, EMythicControl::Interact, false);
+        bInteractHeld = false;
+        return;
+    }
+    const FMythicNpcView* Body = nullptr;
+    double Closest = TNumericLimits<double>::Max();
+    for (const auto& Pair : Views->GetViews()) {
+        const auto& Frame = Pair.Value.Frame;
+        if (!Frame.IsBody() || !Deaths.Contains(Frame.Instance) || !PlayedHits.Contains(Frame.Instance)) continue;
+        const double Distance = FVector::DistSquared(Pawn->GetActorLocation(), Frame.Motion.Location);
+        if (Distance >= Closest) continue;
+        Closest = Distance;
+        Body = &Pair.Value;
+    }
+    if (!Body) {
         Advance(false);
-        OpenedCorpse = *It;
-        UE_LOG(Myth, Display, TEXT("MythicHordeQA search distance=%.2f"), FVector::Distance(Pawn->GetActorLocation(), It->GetActorLocation()));
-        IMythicInteractable::Execute_OnPrimaryInteract(*It, Pawn);
+        return;
+    }
+    const auto* Director = Player->GetLocalPlayer()->GetSubsystem<UMythicNameplateDirector>();
+    const auto* Rail = Director ? Director->GetDisplayedInteractionActionRail() : nullptr;
+    const auto* Tap = Rail && Rail->Instance == Body->Frame.Instance ? Rail->FindInteractionAction(false) : nullptr;
+    if (!Tap || !Tap->bAvailable) {
+        Approach(Body->Frame.Motion.Location, Body->Frame.ContactRadius);
         return;
     }
     Advance(false);
+    UE_LOG(Myth, Display, TEXT("MythicHordeQA search distance=%.2f"), FMath::Sqrt(Closest));
+    MythicTestControls::SendKey(*Player, EMythicControl::Interact, true);
+    bInteractHeld = true;
 #endif
 }
 
@@ -420,7 +430,7 @@ void FMythicHordeProbe::Report() const {
     }
     UE_LOG(Myth, Display, TEXT("MythicHordeQA views=%d moving=%d instances=%d swung=%d reacted=%d died=%d interacted=%d "
         "playing=%d flinched=%d loot_buttons=%d slots=%d poses=%llu"), PeakEngaged, PeakMoving, PeakInstances, Swings.Num(), Reactions.Num(),
-        Deaths.Num(), OpenedCorpse.IsValid(), PlayedSwings.Num(), PlayedHits.Num(), LootButtons, PeakSlots, Poses);
+        Deaths.Num(), bSearched, PlayedSwings.Num(), PlayedHits.Num(), LootButtons, PeakSlots, Poses);
 }
 
 bool FMythicHordeProbe::ResolveCounter() {
@@ -463,18 +473,14 @@ bool FMythicHordeProbe::Finish(double Now) {
         UE_LOG(Myth, Display, TEXT("MythicHordeQA counter expired targets=%d"), Contacts.Num());
         return true;
     }
-    for (TActorIterator<AMythicCorpse> It(Game.Get()); It; ++It) {
-        if (!It->Server_IsOpener(PC)) continue;
-        const int32 Hits = Contacts.FindRef(It->GetSourceEntityId());
-        const auto* Inventory = It->GetContainerInventory();
+    if (const auto* Goods = PC->GetOpenContainer()) {
+        const auto* Bodies = UMythicCorpses::Find(Game.Get());
+        const auto* Body = Bodies ? Bodies->Find(Goods->Subject) : nullptr;
+        if (!Body) return false;
         int32 Items = 0;
-        if (Inventory) {
-            for (const auto& Slot : Inventory->GetAllSlots()) {
-                if (Slot.SlottedItemInstance) ++Items;
-            }
-        }
+        for (const auto& Slot : Goods->GetAllSlots()) Items += Slot.SlottedItemInstance != nullptr;
         UE_LOG(Myth, Display, TEXT("MythicHordeQA loot contacts=%d opened=1 harvested=%d items=%d"),
-            Hits, It->IsSkinned(), Items);
+            Contacts.FindRef(Goods->Subject), Body->bSkinned, Items);
         // Give the owning client time to receive the inventory and show it in the recording.
         LootVisibleUntil = Now + EventRetentionSeconds;
         return false;

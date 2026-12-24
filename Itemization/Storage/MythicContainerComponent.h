@@ -32,6 +32,9 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stock")
     FMythicStockRules Stock;
 
+    /** Title of the window. */
+    virtual FText GetPlaceName(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const;
+
     /** Whose property the goods are. */
     virtual FMythicOwnership GetOwnership() const { return {}; }
 

@@ -1,12 +1,12 @@
 #include "Misc/AutomationTest.h"
 
-#include "World/Death/MythicCorpseTypes.h"
+#include "World/Death/MythicCorpseConfig.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCorpseMotionTest, "Mythic.Combat.CorpseMotion.DirectionalLethalImpact",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FMythicCorpseMotionTest::RunTest(const FString& Parameters) {
-    FMythicCorpseMotionSettings Settings;
+    const auto& Settings = FMythicCorpseConfig::Get().Throw;
     FMythicLethalBodyImpact Hit;
     Hit.Source = EMythicCorpseImpactSource::HitContact;
     Hit.Direction = FVector::RightVector;
@@ -27,23 +27,23 @@ bool FMythicCorpseMotionTest::RunTest(const FString& Parameters) {
     const FMythicCorpseMotion Heavy = Resolve(85.f, 13);
     TestTrue(TEXT("authored heavier attack transfers more speed"), Heavy.ImpactVelocity.Size() > Light.ImpactVelocity.Size());
     TestTrue(TEXT("higher victim mass absorbs more of the same hit"), Resolve(160.f, 13).ImpactVelocity.Size() < Heavy.ImpactVelocity.Size());
-    const FMythicCorpsePresentation LightPresentation = Light.ResolvePresentation();
-    const FMythicCorpsePresentation HeavyPresentation = Heavy.ResolvePresentation();
+    const FMythicCorpsePresentation LightPresentation = Light.ResolvePresentation(Settings);
+    const FMythicCorpsePresentation HeavyPresentation = Heavy.ResolvePresentation(Settings);
     TestTrue(TEXT("a heavy strike launches the whole body faster"),
         HeavyPresentation.LaunchVelocity.Size2D() > 350.f && HeavyPresentation.LaunchVelocity.Size2D() > LightPresentation.LaunchVelocity.Size2D());
     TestTrue(TEXT("a heavy strike adds little lift compared with its horizontal motion"),
         HeavyPresentation.LaunchVelocity.Z < HeavyPresentation.LaunchVelocity.Size2D() * .25f);
     TestTrue(TEXT("identical kills generate repeatable client spin"),
-        HeavyPresentation.AngularVelocity.Equals(Resolve(85.f, 13).ResolvePresentation().AngularVelocity));
+        HeavyPresentation.AngularVelocity.Equals(Resolve(85.f, 13).ResolvePresentation(Settings).AngularVelocity));
     TestFalse(TEXT("a different death varies bank and twist"),
-        HeavyPresentation.AngularVelocity.Equals(Resolve(85.f, 22).ResolvePresentation().AngularVelocity));
+        HeavyPresentation.AngularVelocity.Equals(Resolve(85.f, 22).ResolvePresentation(Settings).AngularVelocity));
     TestTrue(TEXT("grounded slide follows impact strength without leaving the interaction area"),
-        HeavyPresentation.GroundSlide > LightPresentation.GroundSlide && HeavyPresentation.GroundSlide < HeavyPresentation.MaxTravel);
+        HeavyPresentation.GroundSlide > LightPresentation.GroundSlide && HeavyPresentation.GroundSlide < Settings.MaxTravel);
     const FMythicCorpseMotion Runner = Resolve(85.f, 13, FVector::ForwardVector * 400.f);
     TestTrue(TEXT("running momentum turns the fall forward compared with the same hit at rest"),
         Runner.FallDirection.X - Heavy.FallDirection.X > .35);
-    TestTrue(TEXT("running adds forward speed to the physical launch"), Runner.ResolvePresentation().LaunchVelocity.X > 230.f);
-    TestTrue(TEXT("running velocity is bounded"), Runner.CarriedVelocity.Size() <= 260.1);
+    TestTrue(TEXT("running adds forward speed to the physical launch"), Runner.ResolvePresentation(Settings).LaunchVelocity.X > 230.f);
+    TestTrue(TEXT("running velocity is bounded"), Runner.CarriedVelocity.Size() <= Settings.MaxCarriedSpeed + .1);
 
     Hit.Direction = -FVector::RightVector;
     const FMythicCorpseMotion Opposite = Resolve(85.f, 13);

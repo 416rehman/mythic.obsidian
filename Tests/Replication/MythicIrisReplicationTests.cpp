@@ -35,7 +35,6 @@
 #include "Replication/MythicNpcReplication.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/Package.h"
-#include "World/Death/MythicCorpse.h"
 #include "World/Death/MythicPlayerGravestone.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
@@ -154,7 +153,6 @@ bool FMythicIrisRegisteredSubObjectListsTest::RunTest(const FString&) {
     CheckActorCdo(AMythicCharacter_Player::StaticClass(), TEXT("AMythicCharacter_Player uses registered subobject list"));
     CheckActorCdo(AMythicRiddenPawn::StaticClass(), TEXT("AMythicRiddenPawn uses registered subobject list"));
     CheckActorCdo(AMythicLivingWorldReplicator::StaticClass(), TEXT("AMythicLivingWorldReplicator uses registered subobject list"));
-    CheckActorCdo(AMythicCorpse::StaticClass(), TEXT("AMythicCorpse uses registered subobject list"));
     CheckActorCdo(AMythicPlayerGravestone::StaticClass(), TEXT("AMythicPlayerGravestone uses registered subobject list"));
     CheckActorCdo(AMythicHarvestReplicationCell::StaticClass(), TEXT("AMythicHarvestReplicationCell uses registered subobject list"));
 

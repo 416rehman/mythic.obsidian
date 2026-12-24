@@ -916,12 +916,13 @@ bool UMythicEntityAttentionSubsystem::BuildCandidate(
     const FVector &ViewLocation, const FVector &ViewForward,
     const double NowSeconds, FCandidate &OutCandidate) {
     const FMythicEntityPresentationView Subject(GetTickableGameObjectWorld(), Instance, Component);
-    if (!Subject.IsVisible()) return false;
-    if (Subject.GetLooseItem()) {
-        // An item out of reach has no label, so it must not take the focus from one in reach.
+    if (!Subject.IsVisible() || Subject.IsEmptyBody()) return false;
+    if (Subject.GetLooseItem() || Subject.IsBody()) {
+        // What lies out of reach has no label, so it must not take the focus from something in reach.
         const APlayerController *Controller = GetLocalPlayer()->GetPlayerController(GetTickableGameObjectWorld());
         const APawn *Pawn = Controller ? Controller->GetPawn().Get() : nullptr;
-        if (!Pawn || !UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, Subject.GetPresentationAnchorWorldLocation())) return false;
+        if (!Pawn || !UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, Subject.GetPresentationAnchorWorldLocation(),
+            Subject.GetContactRadius())) return false;
     }
     const FVector AnchorLocation = Subject.GetInteractionWorldLocation();
     if (AnchorLocation.ContainsNaN()) {

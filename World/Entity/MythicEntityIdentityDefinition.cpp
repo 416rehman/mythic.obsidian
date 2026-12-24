@@ -3,6 +3,7 @@
 #include "Engine/AssetManager.h"
 #include "Misc/DataValidation.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/Entity/MythicEntityPresentationTags.h"
 
 const FPrimaryAssetType UMythicEntityIdentityDefinition::PrimaryAssetType(TEXT("MythicEntityIdentity"));
 
@@ -10,6 +11,18 @@ FPrimaryAssetId UMythicEntityIdentityDefinition::GetPrimaryAssetId() const {
     return IdentityTag.IsValid()
         ? FPrimaryAssetId(PrimaryAssetType, IdentityTag.GetTagName())
         : FPrimaryAssetId();
+}
+
+FText UMythicEntityIdentityDefinition::NameUnknown(FGameplayTag PublicKind) {
+    using namespace MythicEntityPresentationTags;
+    if (PublicKind == EntityKindNpc) return NSLOCTEXT("MythicEntityIdentity", "UnknownNpc", "Stranger");
+    if (PublicKind == EntityKindConstruct) return NSLOCTEXT("MythicEntityIdentity", "UnknownConstruct", "Construct");
+    if (PublicKind == EntityKindWorldObject) return NSLOCTEXT("MythicEntityIdentity", "UnknownWorldObject", "Object");
+    return NSLOCTEXT("MythicEntityIdentity", "UnknownEntity", "Unknown");
+}
+
+FText UMythicEntityIdentityDefinition::GetNameOnSight() const {
+    return bNameVisibleOnSight ? PublicDisplayName : NameUnknown(PublicKindTag);
 }
 
 FPrimaryAssetId UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(

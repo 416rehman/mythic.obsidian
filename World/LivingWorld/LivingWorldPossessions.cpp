@@ -16,7 +16,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Misc/ScopeExit.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
-#include "World/Death/MythicCorpse.h"
+#include "World/Death/MythicCorpses.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
@@ -77,8 +77,7 @@ bool FMythicPossessionLine::Stage(UWorld &World, const FMythicEntityId &Id, int3
     return false;
 }
 
-bool UMythicLivingWorldSubsystem::SettleNpcPossessions(
-    FMythicEntityId Id, FGuid Incident, FVector Location, AMythicCorpse *Body) {
+bool UMythicLivingWorldSubsystem::SettleNpcPossessions(FMythicEntityId Id, FGuid Incident, FVector Location) {
     check(IsInGameThread());
     UWorld *World = GetWorld();
     auto *Registry = PersistentNPCRegistry.Get();
@@ -91,14 +90,11 @@ bool UMythicLivingWorldSubsystem::SettleNpcPossessions(
 
     Registry->DeliveringPossessions.Add(Id);
     ON_SCOPE_EXIT { Registry->DeliveringPossessions.Remove(Id); };
-    if (!IsValid(Body) || Body->GetWorld() != World || Body->GetSourceEntityId() != Id
-        || Body->GetDeathIncidentId() != Incident || !Body->CanReceivePossessions()) Body = nullptr;
 
     auto &Pending = Registry->AddPossessions(Id);
     Pending.Incident = Incident;
     Pending.Map = PossessionMap(*World);
     Pending.Location = Location;
-    Pending.Body = Body;
     auto *Resident = Registry->FindMutableNpcInventory(Id);
     if (!Resident) return false;
     Resident->Gear.Reset();
@@ -130,20 +126,14 @@ bool UMythicLivingWorldSubsystem::SettleNpcPossessions(
     return true;
 }
 
-bool UMythicLivingWorldSubsystem::TransferNpcPossessionsToCorpse(AMythicCorpse &Body) {
+bool UMythicLivingWorldSubsystem::DeliverNpcPossessions(const FMythicEntityId &Id, const FGuid &Incident, UMythicInventoryComponent &Goods) {
     check(IsInGameThread());
-    const FMythicEntityId Id = Body.GetSourceEntityId();
     UWorld *World = GetWorld();
     auto *Registry = PersistentNPCRegistry.Get();
     auto *Pending = Registry ? Registry->FindPossessions(Id) : nullptr;
-    if (!Pending || !World || World->GetNetMode() == NM_Client || Registry->DeliveringPossessions.Contains(Id)
-        || WorldItems->Find(Pending->Drop)
-        || Pending->Incident != Body.GetDeathIncidentId() || Body.GetWorld() != World || !Body.CanReceivePossessions()
-        || (Pending->Body.IsValid() && Pending->Body.Get() != &Body) || Pending->Map != PossessionMap(*World)) return false;
+    if (!Pending || Pending->Incident != Incident || Registry->DeliveringPossessions.Contains(Id)) return false;
 
-    Pending->Body = &Body;
-    auto *Inventory = Body.GetContainerInventory();
-    const int32 Count = Inventory->CountEmptyPickupSlots(Pending->Lines.Num());
+    const int32 Count = Goods.CountEmptyPickupSlots(Pending->Lines.Num());
     if (!Count) return false;
     Registry->DeliveringPossessions.Add(Id);
     ON_SCOPE_EXIT { Registry->DeliveringPossessions.Remove(Id); };
@@ -158,7 +148,7 @@ bool UMythicLivingWorldSubsystem::TransferNpcPossessionsToCorpse(AMythicCorpse &
         if (!Pending->Lines[Index].Stage(*World, Id, Index, Item)) break;
         Batch.Add(Item.Get());
     }
-    if (Batch.Num() != Count || !Inventory->TryInsertItemsIntoEmptyCarriedSlots(Batch)) {
+    if (Batch.Num() != Count || !Goods.TryInsertItemsIntoEmptyCarriedSlots(Batch)) {
         for (auto *Item : Batch) DiscardStagedPossession(Item);
         return false;
     }
@@ -206,23 +196,14 @@ void UMythicLivingWorldSubsystem::RetryNpcPossessions() {
         if (Cursor >= Registry->PossessionOrder.Num()) Cursor = 0;
         const FMythicEntityId Id = Registry->PossessionOrder[Cursor++];
         auto *Pending = Registry->FindPossessions(Id);
-        if (Registry->DeliveringPossessions.Contains(Id) || Pending->Map != Map) continue;
+        // A body keeps the belongings until somebody opens it.
+        if (Registry->DeliveringPossessions.Contains(Id) || Pending->Map != Map || Corpses->Find(Id, Pending->Incident)) continue;
         const bool bObserved = Observed.Contains(TerritoryGrid->WorldToCell(Pending->Location));
         if (WorldItems->Find(Pending->Drop)) {
             if (!bObserved) WorldItems->Remove(Pending->Drop);
             continue;
         }
         if (!bObserved) continue;
-        if (auto *Body = Pending->Body.Get(); Body && Body->CanReceivePossessions()) {
-            if (Body->HasSearchableLoot()) continue;
-            if (TransferNpcPossessionsToCorpse(*Body)) {
-                Body->ServerPublishLoot(false);
-                continue;
-            }
-            // An empty, incompatible corpse must not strand the receipt until decomposition.
-            Pending->Body.Reset();
-            continue;
-        }
         Registry->DeliveringPossessions.Add(Id);
         ON_SCOPE_EXIT { Registry->DeliveringPossessions.Remove(Id); };
         TStrongObjectPtr<UMythicItemInstance> Item;

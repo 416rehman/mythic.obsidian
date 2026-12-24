@@ -5,6 +5,7 @@
 #include "GameplayTagContainer.h"
 #include "World/EnvironmentController/EnvironmentTypes.h"
 #include "World/Death/MythicCemeteryRules.h"
+#include "World/Death/MythicCorpseConfig.h"
 #include "World/Death/MythicCorpseHazard.h"
 #include "World/Death/MythicEpitaph.h"
 #include "World/Farming/MythicFarmingRules.h"
@@ -438,6 +439,10 @@ public:
     /** Season news significance from zero to one. Raise it for more prominent Chronicle entries, lower it for quieter entries or set it to zero to disable them. */
     UPROPERTY(Config, EditAnywhere, Category = "Weather", meta = (ClampMin = "0", ClampMax = "1"))
     float SeasonNewsSignificance;
+
+    /** How the bodies of dead NPCs fall, lie, are searched and go away. */
+    UPROPERTY(Config, EditAnywhere, Category = "Bodies")
+    FMythicCorpseConfig Bodies;
 
     /** Sets the cost and strength of corpse disease, settlement sanitation and carrion attraction.
      * Raise budgets to cover more bodies or lower them to reduce server work. */

@@ -5,10 +5,10 @@
 #include "Mass/EntityHandle.h"
 #include "Misc/AutomationTest.h"
 #include "UObject/StrongObjectPtr.h"
+#include "World/Death/MythicCorpses.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
 class AMythicCharacter_Player;
-class AMythicCorpse;
 class AMythicPlayerController;
 class AMythicPlayerState;
 class UGameInstance;
@@ -53,7 +53,9 @@ struct FMythicNpcTestWorld {
     /** Moves the clock, then ticks the whole world until every scheduled job inside that time has run. */
     void Step(double Seconds);
     FMythicCondition Read(FMassEntityHandle Entity) const;
-    const AMythicCorpse *FindCorpse(const FMythicEntityId &Subject) const;
+    const UMythicCorpses::FRecord *FindCorpse(const FMythicEntityId &Subject) const;
+    /** The body of a bandit who died at this place just now, without a killer. */
+    FMythicEntityId LayBody(const FVector &Location = FVector::ZeroVector);
     const UMythicStatusEffectDefinition *FindStatus(EMythicStatusMeter Meter) const;
 };
 

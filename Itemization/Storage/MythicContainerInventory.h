@@ -49,6 +49,8 @@ public:
     const FVector &GetLocation() const { return Location; }
     bool IsInReach(const AActor *Visitor) const;
     bool IsEmpty() const;
+    /** False for a container that players can only take from, such as a body. */
+    bool TakesGoods() const;
 
     /** True while somebody would lose goods, work or coins if this container went away. */
     virtual bool IsOccupied() const { return !IsEmpty(); }

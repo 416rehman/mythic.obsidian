@@ -32,13 +32,13 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "SkeletalRenderPublic.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/Death/MythicCorpseFallSubsystem.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "WorldPartition/WorldPartitionRuntimeCell.h"
 #include "WorldPartition/WorldPartitionStreamingSource.h"
 #include "WorldPartition/WorldPartitionSubsystem.h"
-
 
 TRACE_DECLARE_INT_COUNTER(MythicMassPartRequests, TEXT("Mythic/NpcPresentation/PlaybackRequests"));
 TRACE_DECLARE_INT_COUNTER(MythicMassPartResolves, TEXT("Mythic/NpcPresentation/ResolvedDescriptors"));
@@ -507,6 +507,7 @@ void UMythicNpcPresentationSubsystem::Refresh(float) {
     auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
     auto* Representation = World.GetSubsystem<UMassRepresentationSubsystem>();
     const auto* Live = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+    const auto* Falls = World.GetSubsystem<UMythicCorpseFallSubsystem>();
     if (!Mass || !Live || !Representation || Mass->GetEntityManager().RequiresDeferredCommands()) return;
     auto& Manager = Mass->GetMutableEntityManager();
     const auto& Viewers = FMythicMassViewers::Read(World);
@@ -515,7 +516,7 @@ void UMythicNpcPresentationSubsystem::Refresh(float) {
     Keep.Reset();
     for (const auto& [Agent, View] : Live->GetViews()) {
         const auto& Frame = View.Frame;
-        if (Live->HasCorpse(Frame.Instance)) continue;
+        if (Falls && Falls->IsShown(Frame.Instance)) continue;
         const double Distance = Viewers.LocalEyeDistanceSquared(Frame.Motion.Location);
         if (Distance > MaxSquared) continue;
         if (Frame.IsStationary()) {
@@ -666,6 +667,7 @@ void UMythicNpcPresentationProcessor::Execute(FMassEntityManager& EntityManager,
     auto* Representation = GetWorld()->GetSubsystem<UMassRepresentationSubsystem>();
     auto* Population = GetWorld()->GetSubsystem<UMythicNpcPresentationSubsystem>();
     const auto* Live = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    const auto* Falls = GetWorld()->GetSubsystem<UMythicCorpseFallSubsystem>();
     if (!Representation || !Population || !Live) return;
 
     const auto* VisComponent = Representation->GetVisualizationComponent();
@@ -687,7 +689,9 @@ void UMythicNpcPresentationProcessor::Execute(FMassEntityManager& EntityManager,
             auto& Motion = Motions[Index];
             const auto Entity = Chunk.GetEntity(Index);
             const auto* Row = Live->Find(Visual.Agent);
-            if (!Row || Row->Frame.Instance != Visual.Instance || Live->HasCorpse(Visual.Instance)
+            // A body takes over the row of the NPC under a new entity.
+            if (!Row || Row->Frame.Instance != Visual.Instance) Row = Live->FindView(Visual.Instance, &Visual.Agent);
+            if (!Row || (Falls && Falls->IsShown(Visual.Instance))
                 || Visual.Meshes.IsEmpty()
                 || Visual.Meshes.ContainsByPredicate([&](const auto Mesh) {
                     return !Infos.IsValidIndex(Mesh.ToIndex()) || !Infos[Mesh.ToIndex()].IsValid();

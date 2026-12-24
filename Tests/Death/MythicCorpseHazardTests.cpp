@@ -1,19 +1,18 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
-#include "Components/SphereComponent.h"
-#include "Engine/OverlapResult.h"
-#include "Interaction/MythicInteractionComponent.h"
-#include "Player/MythicCharacter_Player.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Death/MythicCorpseHazardSubsystem.h"
-#include "World/Death/MythicCorpse.h"
+#include "World/Death/MythicCorpses.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
+#include "Tests/Combat/MythicNpcTestWorld.h"
 #include "Tests/Combat/MythicStatusDamagePresentationTestTypes.h"
 #include "Tests/Combat/MythicTestBody.h"
 
@@ -42,7 +41,6 @@ bool FMythicCorpseHazardTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("cadence runs on both authority modes"), Row.IntervalSeconds > 0.
              && Row.BudgetFor(NM_DedicatedServer) > 0 && Row.BudgetFor(NM_ListenServer) > 0);
     TestTrue(TEXT("sickness lasts through the next sample"), Cfg.DiseaseDurationIntervals > 1.f);
-    TestTrue(TEXT("The server has a live corpse storage budget"), Cfg.MaxActiveCorpses > 0);
 
     {
         const float FreshNear = Rules::SanitationPenalty(Fresh, 0.0f, Cfg);
@@ -121,70 +119,6 @@ bool FMythicCorpseHazardTest::RunTest(const FString &Parameters) {
                   Rules::CarrionAttractiveness(Bloated, Scaled), 2.0f * A_Bloated);
     }
 
-    {
-        const auto PickEviction = [](const TArray<float> &Ages, const TArray<bool> &Locked) {
-            return Rules::PickEvictIndex(Ages.Num(), [&](int32 Index) {
-                return Locked.IsValidIndex(Index) && Locked[Index] ? -1.f : Ages[Index];
-            });
-        };
-        const int32 Cap = Cfg.MaxActiveCorpses;
-        TestFalse(TEXT("under cap ? no evict"), Rules::ShouldEvictForCap(Cap - 1, Cap));
-        TestFalse(TEXT("at cap ? no evict"), Rules::ShouldEvictForCap(Cap, Cap));
-        TestTrue(TEXT("over cap ? evict"), Rules::ShouldEvictForCap(Cap + 1, Cap));
-        TestFalse(TEXT("cap 0 disables"), Rules::ShouldEvictForCap(1000, 0));
-        TestFalse(TEXT("negative cap disables"), Rules::ShouldEvictForCap(1000, -5));
-
-        {
-            const TArray<float> Ages = {10.0f, 300.0f, 45.0f};
-            const TArray<bool> NoneLocked = {false, false, false};
-            TestEqual(TEXT("picks the oldest (largest age)"), PickEviction(Ages, NoneLocked), 1);
-        }
-
-        {
-            const TArray<float> Ages = {10.0f, 300.0f, 45.0f};
-            const TArray<bool> OldestLocked = {false, true, false};
-            TestEqual(TEXT("skips a locked oldest ? next-oldest unlocked"), PickEviction(Ages, OldestLocked), 2);
-        }
-
-        {
-            const TArray<float> Ages = {10.0f, 300.0f};
-            const TArray<bool> AllLocked = {true, true};
-            TestEqual(TEXT("all locked ? INDEX_NONE"), PickEviction(Ages, AllLocked), static_cast<int32>(INDEX_NONE));
-        }
-
-        {
-            const TArray<float> Empty;
-            const TArray<bool> EmptyLocks;
-            TestEqual(TEXT("empty ? INDEX_NONE"), PickEviction(Empty, EmptyLocks), static_cast<int32>(INDEX_NONE));
-        }
-
-        {
-            const TArray<float> Ties = {50.0f, 50.0f, 50.0f};
-            const TArray<bool> NoneLocked = {false, false, false};
-            TestEqual(TEXT("age ties ? lowest index"), PickEviction(Ties, NoneLocked), 0);
-        }
-
-        {
-            const TArray<float> Ages = {5.0f, 900.0f};
-            const TArray<bool> ShortLocks;
-            TestEqual(TEXT("missing lock entries ? unlocked"), PickEviction(Ages, ShortLocks), 1);
-        }
-
-        {
-            const bool bOpen1 = false, bChannelLocked1 = true;
-            const TArray<float> Ages = {10.0f, 900.0f, 300.0f};
-            const TArray<bool> Locked = {false, bOpen1 || bChannelLocked1, false};
-            TestEqual(TEXT("channel-locked (skinning) oldest is protected → next-oldest unlocked evicts"),
-                      PickEviction(Ages, Locked), 2);
-        }
-        {
-            const TArray<float> Ages = {120.0f, 900.0f};
-            const TArray<bool> Locked = {true, false || true};
-            TestEqual(TEXT("all bodies open-or-channel-locked → INDEX_NONE (cap yields)"),
-                      PickEviction(Ages, Locked), static_cast<int32>(INDEX_NONE));
-        }
-    }
-
     return true;
 }
 
@@ -192,77 +126,26 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCarrionMapTest, "Mythic.Death.CarrionOnS
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicCarrionMapTest::RunTest(const FString &) {
-    FAbilityCombatFixture Fixture;
-    const auto *Settings = UMythicWorldSimulationSettings::Get().TerritorySettings.LoadSynchronous();
-    auto *Hazards = Fixture.World->GetSubsystem<UMythicCorpseHazardSubsystem>();
-    auto *Body = Fixture.World->SpawnActor<AMythicCorpse>();
-    if (!TestTrue(TEXT("The shipped grid and corpse hazards are available"), Settings && Hazards && Body)) return false;
-    auto *Grid = NewObject<UMythicTerritoryGrid>(Fixture.World);
-    Grid->Initialize(Settings);
-    const FMythicCellCoord Home(Grid->GetWidth() / 2, Grid->GetHeight() / 2);
-    const FVector Ground = Grid->CellToWorld(Home);
-    const FVector Lift = FVector::UpVector * Grid->GetCellSize() * 2.;
-    const float Expected = FMythicCorpseHazardRules::CarrionAttractiveness(
-        static_cast<int32>(Body->GetDecompStage()), Hazards->GetConfig());
-    TMap<FMythicCellCoord, float> Cells;
-    Hazards->RegisterCorpse(Body);
-    for (const auto &Location : {Ground + Lift, Ground - Lift}) {
-        Body->SetActorLocation(Location);
-        Hazards->CollectCarrion(*Grid, Cells);
-        TestTrue(TEXT("Scavengers read the same source above and below sea level"), Expected > 0.f && Cells.FindRef(Home) == Expected);
-        TestFalse(TEXT("Outside the carrion radius"), Cells.Contains(FMythicCellCoord(Home.X + 1, Home.Y + 1)));
-    }
-    Hazards->UnregisterCorpse(Body);
-    Hazards->CollectCarrion(*Grid, Cells);
-    return TestTrue(TEXT("No stale pressure after the source goes away"), Cells.IsEmpty());
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCorpseReachTest, "Mythic.Arch.Interaction.CorpseReach",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicCorpseReachTest::RunTest(const FString &) {
-    FAbilityCombatFixture Fixture;
-    auto *Pawn = Fixture.World->SpawnActor<AMythicCharacter_Player>();
-    auto *Body = Fixture.World->SpawnActor<AMythicCorpse>();
-    const auto *Bounds = Body ? Body->FindComponentByClass<USphereComponent>() : nullptr;
-    if (!Pawn || !Bounds) return false;
-
-    const float Reach = GetDefault<UMythicInteractionComponent>()->InteractionRange;
-    Body->SetActorLocation(Pawn->GetActorLocation() + FVector::ForwardVector * Reach);
-    TestTrue(TEXT("A body at the prompt limit is in reach"),
-        UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, *Body) && Body->IsActorInRange(Pawn));
-    Body->AddActorWorldOffset(FVector::ForwardVector * Bounds->GetScaledSphereRadius());
-    TestFalse(TEXT("A body beyond prompt range cannot be searched or harvested"),
-        UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, *Body) || Body->IsActorInRange(Pawn));
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCorpseSightTest, "Mythic.Arch.Interaction.CorpseSight",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicCorpseSightTest::RunTest(const FString &) {
-    FAbilityCombatFixture Fixture;
-    auto *World = Fixture.World;
-    auto *Near = World->SpawnActor<AMythicCorpse>();
-    auto *Far = World->SpawnActor<AMythicCorpse>();
-    auto *Bounds = Near ? Near->FindComponentByClass<USphereComponent>() : nullptr;
-    if (!Far || !Bounds) return false;
-    const float Radius = Bounds->GetScaledSphereRadius();
-    const FVector Center = Bounds->GetComponentLocation();
-    const FVector Eye = Center + FVector::UpVector * (Radius * 2.f);
-    const FVector Target = Center - FVector::UpVector * Radius;
-    Far->SetActorLocation(Target);
-
-    TArray<FOverlapResult> Contacts;
-    World->OverlapMultiByChannel(Contacts, Center, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(Radius));
-    for (auto *Body : {Near, Far}) {
-        TestTrue(TEXT("Both bodies can receive interaction focus"),
-            Contacts.ContainsByPredicate([Body](const auto &Hit) { return Hit.GetActor() == Body; }));
-    }
-    FCollisionQueryParams Sight(SCENE_QUERY_STAT(MythicCorpseSight), true, Far);
-    TestFalse(TEXT("The nearer prompt leaves the farther body visible"),
-        World->LineTraceTestByChannel(Eye, Target, ECC_Visibility, Sight));
-    return true;
+    return RunNpcTest(*this, [](FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
+        const auto *Hazards = Fixture.World->GetSubsystem<UMythicCorpseHazardSubsystem>();
+        const auto &Grid = *Fixture.Living->GetTerritoryGrid();
+        const FMythicCellCoord Home(Grid.GetWidth() / 2, Grid.GetHeight() / 2);
+        const FVector Ground = Grid.CellToWorld(Home);
+        const FVector Lift = FVector::UpVector * Grid.GetCellSize() * 2.;
+        const float Expected = FMythicCorpseHazardRules::CarrionAttractiveness(
+            static_cast<int32>(EMythicDecompStage::Fresh), Hazards->GetConfig());
+        TMap<FMythicCellCoord, float> Cells;
+        for (const auto &Location : {Ground + Lift, Ground - Lift}) {
+            const auto Body = Fixture.LayBody(Location);
+            if (!Test.TestTrue(TEXT("A body lies there"), Body.IsValid())) return false;
+            Hazards->CollectCarrion(Grid, Cells);
+            Test.TestTrue(TEXT("Scavengers read the same source above and below sea level"), Expected > 0.f && Cells.FindRef(Home) == Expected);
+            Test.TestFalse(TEXT("Outside the carrion radius"), Cells.Contains(FMythicCellCoord(Home.X + 1, Home.Y + 1)));
+            Fixture.Living->GetCorpses()->Remove(Body);
+        }
+        Hazards->CollectCarrion(Grid, Cells);
+        return Test.TestTrue(TEXT("No stale pressure after the source goes away"), Cells.IsEmpty());
+    });
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWorldExposureTest, "Mythic.Arch.Combat.Status.WorldExposure",
@@ -271,8 +154,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWorldExposureTest, "Mythic.Arch.Combat.S
 bool FMythicWorldExposureTest::RunTest(const FString &) {
     FAbilityCombatFixture Fixture;
     auto *State = Fixture.World->SpawnActor<AMythicStatusDamageTestGameState>();
-    auto *Corpse = Fixture.World->SpawnActor<AMythicCorpse>();
-    if (!TestTrue(TEXT("the world owns its source and a physical corpse"), State && Corpse)) return false;
+    if (!TestNotNull(TEXT("the world state that owns every exposure"), State)) return false;
     Fixture.World->SetGameState(State);
     const auto *Settings = GetDefault<UMythicWorldSimulationSettings>();
     const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
@@ -302,18 +184,24 @@ bool FMythicWorldExposureTest::RunTest(const FString &) {
     const int32 Index = Time->FindCadence(Settings->CorpseHazardCadenceId);
     if (!Time->Cadences.IsValidIndex(Index)) return false;
     const float Duration = static_cast<float>(Time->Cadences[Index].IntervalSeconds * Config.DiseaseDurationIntervals);
+    FMythicCombatQueryHit Exposed;
+    Exposed.Kind = EMythicCombatQueryHitKind::Actor;
+    Exposed.Actor = Target->GetOwner();
+    const auto Expose = [&](float Severity) {
+        return UMythicStatusRegistry::ApplyWorldExposure(*Fixture.World, Exposed, Disease, Severity, Duration);
+    };
     if (!TestTrue(TEXT("the registry admits first exposure"),
-                  Registry->ApplyWorldExposure(*Target, Disease, *Corpse, Early, Duration))) return false;
+                  Expose(Early))) return false;
     const float EarlyPower = Target->GetNumericAttribute(Power);
     const float EarlyRegen = Target->GetNumericAttribute(Regen);
     if (!TestTrue(TEXT("resampling refreshes the existing stack at the new severity"),
-                  Registry->ApplyWorldExposure(*Target, Disease, *Corpse, Late, Duration)
+                  Expose(Late)
                   && Target->GetNumericAttribute(Power) < EarlyPower && Target->GetNumericAttribute(Regen) < EarlyRegen)) return false;
     const auto Active = FMythicTestBody::FindStatuses(*Target, *Disease);
     if (!TestEqual(TEXT("exactly one penalty"), Active.Num(), 1)) return false;
     const auto &Context = Active[0].Spec.Data->GetContext();
-    if (!TestTrue(TEXT("the world applied it and the corpse caused it"),
-        Context.GetOriginalInstigator() == State && Context.GetEffectCauser() == Corpse)) return false;
+    if (!TestTrue(TEXT("the world applied it and no actor caused it"),
+        Context.GetOriginalInstigator() == State && !Context.GetEffectCauser())) return false;
 
     const float LatePower = Target->GetNumericAttribute(Power);
     const float LateRegen = Target->GetNumericAttribute(Regen);
@@ -322,9 +210,8 @@ bool FMythicWorldExposureTest::RunTest(const FString &) {
         *Target, UMythicClockSubsystem::Now(*Fixture.World), Groups) && Groups.Num() == 1
         && Groups[0].bWorldSource && Groups[0].Level == Late && !Groups[0].Source.IsValid())) return false;
     if (!Registry->ClearCapturedGroups(*Target)) return false;
-    Corpse->Destroy();
     const auto &Group = Groups[0];
-    if (!TestTrue(TEXT("the original corpse need not survive the handoff"),
+    if (!TestTrue(TEXT("the next body takes the penalty over"),
                   Registry->ResumeGroup(*Target, Group, Group.Remaining, Group.FirstPulse))) return false;
     TestEqual(TEXT("Power survives handoff"), Target->GetNumericAttribute(Power), LatePower);
     TestEqual(TEXT("regeneration survives handoff"), Target->GetNumericAttribute(Regen), LateRegen);

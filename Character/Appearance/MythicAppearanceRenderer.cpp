@@ -11,7 +11,6 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Net/UnrealNetwork.h"
 #include "TimerManager.h"
-#include "World/Death/MythicCorpse.h"
 
 namespace {
 const FName BodyTag(TEXT("Mythic.Character.Body")), HeadTag(TEXT("Mythic.Character.OwnerHead"));
@@ -31,9 +30,6 @@ void UMythicAppearanceRenderer::GetLifetimeReplicatedProps(TArray<FLifetimePrope
 void UMythicAppearanceRenderer::BeginPlay() {
     Super::BeginPlay();
     Catalog=UMythicAppearanceCatalog::Get();
-    if (bPreparedAmbientBody && GetNetMode() != NM_DedicatedServer) {
-        AMythicCorpse::PreloadLocalRagdollRigs();
-    }
     if (auto* Character=Cast<AMythicCharacter>(GetOwner())) {
         TInlineComponentArray<USkeletalMeshComponent*> Components(Character);
         for (auto* Part:Components) if (Part!=Character->GetMesh() && Part->ComponentHasTag(BodyTag)) AuthoredBaseline.Add(Part);
@@ -331,9 +327,7 @@ void UMythicAppearanceRenderer::ApplyColors(const FMythicAppearancePublicState& 
             }
             const auto* Color=Row.Colors.FindByPredicate([&](const auto& C){return C.Channel==Binding.Channel;});
             const auto* Palette=Color?Catalog->FindPalette(Color->Palette,Binding.PaletteDomain):nullptr;
-            if (!Palette) continue;
-            for (const auto& P:Palette->Scalars) MID->SetScalarParameterValue(P.Parameter,P.Value);
-            for (const auto& P:Palette->Vectors) MID->SetVectorParameterValue(P.Parameter,P.Value);
+            if (Palette) Palette->Apply(*MID);
         }
     }
 }

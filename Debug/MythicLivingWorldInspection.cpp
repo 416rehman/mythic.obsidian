@@ -31,7 +31,7 @@
 #include "Mass/EntityFragments.h"
 #include "MassExecutionContext.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
-#include "World/Death/MythicCorpse.h"
+#include "World/Death/MythicCorpses.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -77,9 +77,6 @@ FString SafeText(FString Text) {
 }
 
 FMythicEntityId ReadId(const AActor& Actor) {
-    if (const auto* Corpse = Cast<AMythicCorpse>(&Actor)) {
-        return Corpse->GetSourceEntityId();
-    }
     if (const auto* Presentation = Actor.FindComponentByClass<UMythicEntityPresentationComponent>()) {
         if (Presentation->GetAuthorityEntityId().IsValid()) {
             return Presentation->GetAuthorityEntityId();
@@ -735,15 +732,16 @@ FString MythicLivingWorldInspection::ReadTopic(EMythicInspectionTopic Topic, con
             AddLine(Text, FString::Printf(TEXT("Health %.1f / %.1f | dead %s"),
                 Life->GetHealth(), Life->GetMaxHealth(), YesNo(Life->IsDead())));
         }
-        if (const auto* Corpse = Cast<AMythicCorpse>(Actor)) {
-            AddLine(Text, FString::Printf(TEXT("Death %s | decay %d | loot available %s"),
-                *Corpse->GetDeathIncidentId().ToString(EGuidFormats::Short), static_cast<int32>(Corpse->GetDecompStage()),
-                YesNo(Corpse->HasSearchableLoot())));
-            if (const auto* Motion = Corpse->GetDeathMotion()) {
+        const auto* Bodies = LW.GetCorpses();
+        if (const auto* Body = Bodies ? Bodies->Find(Target.Id) : nullptr) {
+            AddLine(Text, FString::Printf(TEXT("Death %s | decay %d | goods %s | can be skinned %s"),
+                *Body->Incident.ToString(EGuidFormats::Short), static_cast<int32>(Bodies->GetStage(*Body)),
+                YesNo(Bodies->HasGoods(Target.Id)), YesNo(Bodies->CanSkin(Target.Id))));
+            if (const auto& Fall = Body->Look->Fall) {
                 AddLine(Text, FString::Printf(TEXT("Impact %s | seed %u | contact (%d,%d) | weapon %.2f"),
-                    *EnumLabel(Motion->Source), Motion->Seed, Motion->ContactSide, Motion->ContactHeight, Motion->GetWeaponImpactScale()));
+                    *EnumLabel(Fall->Source), Fall->Seed, Fall->ContactSide, Fall->ContactHeight, Fall->GetWeaponImpactScale()));
                 AddLine(Text, FString::Printf(TEXT("Impact velocity %s | carried %s"),
-                    *Motion->ImpactVelocity.ToCompactString(), *Motion->CarriedVelocity.ToCompactString()));
+                    *Fall->ImpactVelocity.ToCompactString(), *Fall->CarriedVelocity.ToCompactString()));
             }
         }
         if (Actor) {

@@ -8,7 +8,6 @@
 #include "MythicDebugPopulation.h"
 #include "MythicLivingWorldInspection.h"
 
-class AMythicCorpse;
 class FMythicLivingWorldDecisionHistory;
 
 class FGameplayDebuggerCategory_MythicLivingWorld : public FGameplayDebuggerCategory {
@@ -25,7 +24,6 @@ private:
     struct FRepData {
         FString Title;
         FString Summary;
-        FGuid CorpseIncident;
         bool bLocalInput = false;
         bool bLocalPopulation = false;
         bool bExpanded = false;
@@ -112,9 +110,6 @@ private:
     int32 InspectViewInput = INDEX_NONE;
     int32 WatchViewInput = INDEX_NONE;
     TSet<FName> OtherCategoriesToRestore;
-    TOptional<FVector> LastBodyLocation;
-    FGuid ObservedCorpse;
-    TWeakObjectPtr<AMythicCorpse> LocalCorpse;
 
     void OnToggleEntities() { bShowEntities = !bShowEntities; }
     void OnToggleLabels() { bShowEntityLabels = !bShowEntityLabels; }

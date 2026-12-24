@@ -8,6 +8,7 @@
 #include "MythicWorldSites.generated.h"
 
 struct FMassEntityManager;
+struct FMythicNpcFrame;
 struct FMythicSiteSpot;
 class UMythicLivingWorldSubsystem;
 class UMythicSiteComponent;
@@ -28,6 +29,10 @@ struct MYTHIC_API FMythicWorldSite {
     bool bLoose = false;
     /** The one player who can see this. Invalid when everyone can. */
     FMythicEntityId OnlyFor;
+    /** What viewers see of a body that lies here, at rest. Null for every other site. */
+    TSharedPtr<const FMythicNpcFrame> Body;
+    /** True for a body with nothing left to take. */
+    bool bEmpty = false;
     /** How a dropped item reached this place. */
     TOptional<FMythicNpcFlightPath> Throw;
     /** Set while a viewer is near. */
@@ -57,6 +62,8 @@ public:
     void Remove(const FMythicEntityId& Id);
     /** Lets everyone see a site that one player could see. */
     void Reveal(const FMythicEntityId& Id);
+    /** Tells viewers that nothing is left to take from a body. */
+    void MarkEmpty(const FMythicEntityId& Id);
 
     const FMythicWorldSite* Find(const FMythicEntityId& Id) const { return Sites.Find(Id); }
     FMassEntityHandle FindView(const FMythicEntityId& Id) const;

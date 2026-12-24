@@ -228,6 +228,20 @@ bool CanIntroduce(const FMassEntityManager& Manager, const UMythicLivingWorldSub
     return MythicPlacement::CheckSpawn(World, Params, Center) == EMythicSpawnPlacementResult::Ready;
 }
 
+FBuild ResolveBuild(const FMassEntityManager& Manager, FMassEntityHandle Entity, const FMythicIdentityFragment& Identity,
+    const UMythicNpcKindDefinition& Kind) {
+    FBuild Result;
+    Result.Seed = Identity.GetNameSeed();
+    Result.Scale = Kind.Body.Scale;
+    if (!Manager.DoesEntityHaveElement<FMythicHabitatFragment>(Entity)) return Result;
+    Result.Seed = BodySeed(Manager, Entity, Identity, Kind.Profile);
+    Result.Individual = Kind.Presentation.Variation.Roll(Result.Seed);
+    const bool bMount = Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity);
+    Result.Scale = bMount ? Kind.Riding.Scale : Kind.Body.Scale * Result.Individual.BodyScale;
+    Result.Coat = bMount ? Kind.Riding.Coat : Result.Individual.CoatIndex;
+    return Result;
+}
+
 void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, TConstArrayView<FAgentSite> Sites) {
     UWorld* World = Manager.GetWorld();
     const auto& Settings = UMythicPopulationSettings::Get();
@@ -282,23 +296,20 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         const auto* Habitat = Manager.GetFragmentDataPtr<FMythicHabitatFragment>(Entity);
         auto& Fight = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Entity);
         const auto& Body = Kind->Body;
-        Animation.Scale = Body.Scale;
+        const auto Build = ResolveBuild(Manager, Entity, Identity, *Kind);
+        Animation.Scale = Build.Scale;
+        Animation.Seed = Build.Seed;
+        Animation.Coat = Build.Coat;
         Animation.LocomotionSet = Identity.GetKindTag();
-        Animation.Seed = Identity.GetNameSeed();
         Animation.StartedAt = Now;
         Agent.RoamRadius = RoamRadius(*Grid);
         if (Habitat) {
-            Animation.Seed = BodySeed(Manager, Entity, Identity, Kind->Profile);
             const auto& Look = Kind->Presentation;
-            const auto Roll = Look.Variation.Roll(Animation.Seed);
-            const bool bMount = Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity);
-            Animation.Scale = bMount ? Kind->Riding.Scale : Body.Scale * Roll.BodyScale;
             Agent.StrideScale = Animation.Scale;
             Agent.Speed = Look.WalkSpeed * Animation.Scale;
             Agent.RunSpeed = Look.RunSpeed * Animation.Scale;
-            Fight.bYoung = Roll.Age == EMythicNpcAge::Young;
-            Fight.Temperament = Roll.Temperament;
-            Animation.Coat = bMount ? Kind->Riding.Coat : Roll.CoatIndex;
+            Fight.bYoung = Build.Individual.Age == EMythicNpcAge::Young;
+            Fight.Temperament = Build.Individual.Temperament;
         } else {
             Walk.DefaultDesiredSpeed = Kind->Presentation.WalkSpeed;
             Agent.Speed = Manager.DoesEntityHaveElement<FMythicTravelerTag>(Entity)

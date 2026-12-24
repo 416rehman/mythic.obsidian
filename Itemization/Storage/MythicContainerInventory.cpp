@@ -46,6 +46,10 @@ bool UMythicContainerInventory::IsEmpty() const {
     return !GetAllSlots().ContainsByPredicate([](const FMythicInventorySlotEntry &Slot) { return Slot.SlottedItemInstance != nullptr; });
 }
 
+bool UMythicContainerInventory::TakesGoods() const {
+    return GetAllSlots().ContainsByPredicate([](const FMythicInventorySlotEntry &Slot) { return Slot.bCanPlayerPut; });
+}
+
 bool UMythicContainerInventory::IsOpen() const {
     bool bOpen = false;
     VisitOpeners(*this, [&bOpen](AMythicPlayerController &) { bOpen = true; });

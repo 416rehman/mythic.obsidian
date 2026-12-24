@@ -36,7 +36,7 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/Death/MythicCorpse.h"
+#include "World/Death/MythicCorpses.h"
 #include "World/Death/MythicCorpseHazardSubsystem.h"
 #include "Tests/Combat/MythicMassHit.h"
 #include "Tests/Combat/MythicSessionRulesTestGameState.h"
@@ -232,17 +232,12 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, FMythicWorldClockFixture 
     HealthLost += Kill.HealthLost;
     ReadCombat();
 
-    const AMythicCorpse *Corpse = nullptr;
-    int32 Corpses = 0;
-    for (const auto &Body : Server.World->GetSubsystem<UMythicCorpseHazardSubsystem>()->GetRegisteredCorpses()) {
-        if (!Body.IsValid() || Body->GetSourceEntityId() != Subject) continue;
-        Corpse = Body.Get();
-        ++Corpses;
-    }
-    if (!Test.TestTrue(TEXT("the last strike leaves one corpse"), Kill.bKilled && Corpses == 1)) return false;
-    Test.TestTrue(TEXT("the corpse lies where the guard stood"), FVector::Dist2D(Corpse->GetActorLocation(), Location) < 1.);
-    Test.TestTrue(TEXT("the corpse remembers a weapon kill"), Corpse->GetKillContext().CauseTags.HasTagExact(GAS_HIT_DIRECTWEAPON));
-    Test.TestEqual(TEXT("corpse grading receives the same strikes"), Corpse->GetKillContext().HitsTaken, Hits);
+    const auto &Bodies = Server.Living->GetCorpses()->GetRecords();
+    const auto *Corpse = Bodies.Find(Subject);
+    if (!Test.TestTrue(TEXT("the last strike leaves one corpse"), Kill.bKilled && Corpse && Bodies.Num() == 1)) return false;
+    Test.TestTrue(TEXT("the corpse lies where the guard stood"), FVector::Dist2D(Corpse->GetLocation(), Location) < 1.);
+    Test.TestTrue(TEXT("the corpse remembers a weapon kill"), Corpse->KillContext.CauseTags.HasTagExact(GAS_HIT_DIRECTWEAPON));
+    Test.TestEqual(TEXT("corpse grading receives the same strikes"), Corpse->KillContext.HitsTaken, Hits);
     if (!Test.TestEqual(TEXT("only the incident and permanent death were published"), Rows.Num(), 2)) return false;
     const auto &Fight = Rows[0];
     const auto &Death = Rows[1];

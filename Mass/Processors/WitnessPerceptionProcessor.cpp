@@ -18,7 +18,6 @@
 #include "World/LivingWorld/Threats/MythicPublicThreatSubsystem.h"
 #include "World/LivingWorld/Morality/MoralSignature.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
-#include "World/Death/MythicCorpse.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Engine/World.h"
 #include "Engine/HitResult.h"
@@ -30,23 +29,6 @@
 #include "Player/MythicPlayerState.h"
 
 namespace {
-bool HasClearWitnessSight(UWorld &World, const FVector &Eye, const FVector &Target, FCollisionQueryParams &Query,
-                          const FMythicEntityId &ThreatRemainsId = {}) {
-    if (!ThreatRemainsId.IsValid()) {
-        return !World.LineTraceTestByChannel(Eye, Target, ECC_Visibility, Query);
-    }
-    FHitResult Hit;
-    if (!World.LineTraceSingleByChannel(Hit, Eye, Target, ECC_Visibility, Query)) {
-        return true;
-    }
-    const auto *Corpse = Cast<AMythicCorpse>(Hit.GetActor());
-    if (!Corpse || Corpse->GetSourceEntityId() != ThreatRemainsId) {
-        return false;
-    }
-    Query.AddIgnoredActor(Corpse);
-    return !World.LineTraceTestByChannel(Eye, Target, ECC_Visibility, Query);
-}
-
 EMythicMoralSeverity JudgeAct(const FMythicMoralAction& Act, const FMythicFactionMoralProfile& Profile) {
     return FMythicMoralSignature::EvaluateActionSeverity(Act, Profile.Ideology,
         Profile.DisapproveThreshold, Profile.CondemnThreshold, Profile.HostileThreshold);
@@ -64,7 +46,6 @@ int32 CollectReports(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& L
     const double Now = UMythicClockSubsystem::Now(World);
     const bool bDefense = Pending.DefenseFaction.IsValid();
     const bool bAssault = Pending.CrimeKind == EMythicCrimeKind::Assault;
-    const auto Remains = bDefense || Pending.CrimeKind == EMythicCrimeKind::Murder ? Pending.SubjectEntityId : FMythicEntityId{};
     const FVector Face = Participant->GetPawnViewLocation();
     FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicWitnessCrime), false, Participant);
     Query.AddIgnoredActor(UMythicCombatContactProxySubsystem::FindProxyActor(World));
@@ -102,7 +83,7 @@ int32 CollectReports(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& L
             if (Offset.SizeSquared() > FMath::Square(Reach)) return false;
             if (!bVictim && FVector::DotProduct(Pose.GetRotation().GetForwardVector().GetSafeNormal2D(), Offset)
                 < Cosine * Offset.Size2D()) return false;
-            return HasClearWitnessSight(World, Eye, Point, Query, Remains);
+            return !World.LineTraceTestByChannel(Eye, Point, ECC_Visibility, Query);
         };
         if ((!bVictim && !Sees(Pending.IncidentLocation)) || !Sees(Face)) continue;
         if (!bDefense) {

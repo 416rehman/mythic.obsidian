@@ -27,12 +27,12 @@ bool UMythicInteractionComponent::IsWithinInteractionRange(const APawn &Pawn, co
     return Pawn.GetWorld() == Actor.GetWorld() && IsWithinInteractionRange(Pawn, Actor.GetActorLocation());
 }
 
-bool UMythicInteractionComponent::IsWithinInteractionRange(const APawn &Pawn, const FVector &Place) {
+bool UMythicInteractionComponent::IsWithinInteractionRange(const APawn &Pawn, const FVector &Place, float Extent) {
     const AController *Controller = Pawn.GetController();
     const UMythicInteractionComponent *Interaction = Controller
         ? Controller->FindComponentByClass<UMythicInteractionComponent>() : nullptr;
     const float Range = (Interaction ? Interaction : GetDefault<UMythicInteractionComponent>())->InteractionRange;
-    return FMath::IsFinite(Range) && Range > 0.0f && FVector::DistSquared(Pawn.GetActorLocation(), Place) <= FMath::Square(Range);
+    return FMath::IsFinite(Range) && Range > 0.0f && FVector::DistSquared(Pawn.GetActorLocation(), Place) <= FMath::Square(Range + Extent);
 }
 
 FVector UMythicInteractionComponent::ResolveActorPromptAnchor(const AActor &Actor, const USceneComponent &Attachment) {

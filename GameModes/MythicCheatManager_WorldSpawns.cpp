@@ -61,7 +61,7 @@ void PrintNpcSpawnCatalog(const UMythicLivingWorldSubsystem &LivingWorld) {
     if (const auto* Live = World->GetSubsystem<UMythicNpcReplicationSubsystem>()) {
         for (const auto& [Entity, View] : Live->GetViews()) {
             const auto& Frame = View.Frame;
-            if (Frame.IsStationary() || Live->HasCorpse(Frame.Instance)) continue;
+            if (!Frame.IsCharacter()) continue;
             auto& Row = Counts.FindOrAdd(Frame.KindId);
             ++Row.Active;
             Row.Drawn += Visuals && Visuals->IsDrawn(Frame.Instance);
@@ -88,7 +88,7 @@ void InspectAgents(UWorld& World, const UMythicLivingWorldSubsystem& Living, con
     TArray<FMythicCombatQueryHit> Found;
     for (const auto& [Entity, View] : Live->GetViews()) {
         const auto& Frame = View.Frame;
-        if (Frame.IsSite() || Live->HasCorpse(Frame.Instance)) continue;
+        if (Frame.IsSite()) continue;
         const bool bDrawn = Presentation && Presentation->IsDrawn(Frame.Instance);
         if (!bDrawn && (World.GetNetMode() != NM_DedicatedServer ||
             FVector::DistSquared(Viewer.GetActorLocation(), Frame.Motion.Location) > FMath::Square(UMythicPopulationSettings::Get().MaxDistance))) continue;
@@ -299,7 +299,7 @@ void UMythicCheatManager::MythSpawnNpc(const FString &Options) {
             FString Metrics;
             for (const auto& [Entity, View] : Local->GetViews()) {
                 const auto* Auth = Server->Find(Server->Resolve(View.Frame.Instance));
-                if (!Auth || !Auth->Frame.Vitality || Auth->Frame.IsStationary()) continue;
+                if (!Auth || !Auth->Frame.Vitality || !Auth->Frame.IsCharacter()) continue;
                 const FVector& Target = Auth->Frame.Motion.Location;
                 const double Distance = FVector::Dist(Pawn->GetActorLocation(), Target);
                 const double Gap = FVector::Dist(Target, View.Frame.Motion.Location);

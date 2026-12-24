@@ -47,6 +47,14 @@ bool FMythicEntityPresentationView::IsNpcFighting() const {
     return Npc && Npc->Frame.Motion.bEngaged;
 }
 
+bool FMythicEntityPresentationView::IsBody() const {
+    return Npc && Npc->Frame.IsBody();
+}
+
+bool FMythicEntityPresentationView::IsEmptyBody() const {
+    return IsBody() && Npc->Frame.bEmpty;
+}
+
 bool FMythicEntityPresentationView::IsSite() const {
     return Npc && Npc->Frame.IsSite();
 }
@@ -71,6 +79,10 @@ FVector FMythicEntityPresentationView::GetPresentationAnchorWorldLocation() cons
 
 FVector FMythicEntityPresentationView::GetInteractionWorldLocation() const {
     return Npc ? Npc->ContactAt(UMythicClockSubsystem::Now(*World)).Center : GetPresentationAnchorWorldLocation();
+}
+
+float FMythicEntityPresentationView::GetContactRadius() const {
+    return Npc ? Npc->Frame.ContactRadius : 0.f;
 }
 
 FGameplayTag FMythicEntityPresentationView::GetBestiaryPage() const {

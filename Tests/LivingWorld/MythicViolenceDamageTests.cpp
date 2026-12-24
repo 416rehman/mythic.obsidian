@@ -12,7 +12,6 @@
 #include "Tests/Combat/MythicMassHit.h"
 #include "Tests/Combat/MythicNpcTestWorld.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
-#include "World/Death/MythicCorpse.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -53,7 +52,7 @@ bool ExerciseViolence(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     const auto Kill = MythicMassHit::PlayerHitsNpc(Living, Player, Civilian, Lethal, true);
     const auto *Corpse = Fixture.FindCorpse(Wounded.Subject);
     if (!Test.TestTrue(TEXT("the last strike kills the civilian"), Kill.bKilled && Corpse)) return false;
-    const auto &Killed = Corpse->GetKillContext();
+    const auto &Killed = Corpse->KillContext;
     Test.TestEqual(TEXT("all three strikes count toward the corpse's quality"), Killed.HitsTaken, 3);
     Test.TestTrue(TEXT("the corpse remembers a critical killing blow"), Killed.bCriticalKill);
     Test.TestTrue(TEXT("overkill is the damage past the health that was left"), Killed.OverkillFraction > 0.f

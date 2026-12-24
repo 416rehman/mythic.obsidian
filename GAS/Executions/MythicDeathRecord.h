@@ -6,7 +6,6 @@
 #include "Mass/EntityHandle.h"
 #include "World/Hunting/MythicSkinningRules.h"
 
-class AMythicCorpse;
 class AMythicPlayerController;
 class AMythicPlayerState;
 class UMythicLifeComponent;
@@ -44,7 +43,6 @@ struct MYTHIC_API FMythicDeathRecord {
     FGameplayTag Origin;
     FGameplayTag Status;
     FMassEntityHandle Entity;
-    TWeakObjectPtr<AMythicCorpse> Corpse;
 
     FMythicDeathRecord() = default;
     FMythicDeathRecord(FMythicEntityId Victim, FMythicFactionId Faction, FGameplayTag Role, FMythicCellCoord At, bool bAffects = true)
@@ -67,8 +65,6 @@ private:
     void FindVictim(UMythicLifeComponent &Life, AActor &Owner, const UMythicLivingWorldSubsystem *Living);
     void CollectCredit(UWorld &World, AController *Controller, float Range);
     void AwardCredit(UWorld &World, const FVictim &Victim, FGameplayTag Tier, int32 Rank, bool bLoot) const;
-    void CaptureCorpse(UWorld &World, const FMythicMassDeath &Death, const FMythicCorpseIdentity &Identity,
-        UMythicLivingWorldSubsystem *LivingWorld);
     void NotifyMemory(UWorld *World, const FMythicCorpseIdentity &Identity,
         AMythicPlayerState *KillerPS, AController *Controller, AActor *Killer) const;
 };

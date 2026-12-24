@@ -7,7 +7,6 @@
 #include "MythicTags_Farming.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
-#include "EngineUtils.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
@@ -25,7 +24,8 @@
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Camping/MythicInfluenceSourceComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/Death/MythicCorpse.h"
+#include "Replication/MythicNpcReplication.h"
+#include "World/Death/MythicCorpses.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "World/LivingWorld/Pressure/MythicRegionalPressureSubsystem.h"
@@ -445,12 +445,14 @@ bool AMythicFarmPlot::ServerTryBury(AActor *Interactor) {
     if (!HasAuthority() || !IsEmpty()) {
         return false;
     }
-    AMythicCorpse *Corpse = FindNearbyCorpse();
-    if (!Corpse) {
+    auto *Bodies = UMythicCorpses::Find(GetWorld());
+    const auto Body = Bodies ? Bodies->FindNearest(GetActorLocation(), FarmingConfig.GraveburyRadius) : FMythicEntityId();
+    if (!Body.IsValid()) {
         return false;
     }
-    const FGameplayTag Essence = Corpse->GetSourceKind().IsValid() ? Corpse->GetSourceKind() : TAG_Farming_GraveEssence;
-    Corpse->ServerBurnCorpse();
+    const FGameplayTag Kind = Bodies->Find(Body)->Kind;
+    const FGameplayTag Essence = Kind.IsValid() ? Kind : TAG_Farming_GraveEssence;
+    Bodies->Remove(Body);
 
     PlotState.GraveEssenceTag = Essence;
     CommitPlotState();
@@ -596,27 +598,19 @@ UMythicItemInstance *AMythicFarmPlot::FindMatchingFertilizer(AActor *Interactor,
     return nullptr;
 }
 
-AMythicCorpse *AMythicFarmPlot::FindNearbyCorpse() const {
-    UWorld *World = GetWorld();
-    if (!World) {
-        return nullptr;
+bool AMythicFarmPlot::HasBodyNearby() const {
+    const auto *World = GetWorld();
+    if (HasAuthority()) {
+        const auto *Bodies = UMythicCorpses::Find(World);
+        return Bodies && Bodies->FindNearest(GetActorLocation(), FarmingConfig.GraveburyRadius).IsValid();
     }
-    const float RadiusSq = FMath::Square(FMath::Max(100.0f, FarmingConfig.GraveburyRadius));
-    const FVector PlotLoc = GetActorLocation();
-    AMythicCorpse *Best = nullptr;
-    float BestDistSq = RadiusSq;
-    for (TActorIterator<AMythicCorpse> It(World); It; ++It) {
-        AMythicCorpse *Corpse = *It;
-        if (!IsValid(Corpse)) {
-            continue;
-        }
-        const float DistSq = FVector::DistSquared(PlotLoc, Corpse->GetActorLocation());
-        if (DistSq <= BestDistSq) {
-            BestDistSq = DistSq;
-            Best = Corpse;
-        }
-    }
-    return Best;
+    const auto *Views = World ? World->GetSubsystem<UMythicNpcReplicationSubsystem>() : nullptr;
+    TArray<FMassEntityHandle> Nearby;
+    if (Views) Views->GatherNearby(GetActorLocation(), FarmingConfig.GraveburyRadius, Nearby);
+    return Nearby.ContainsByPredicate([this, Views](FMassEntityHandle Entity) {
+        const auto &Frame = Views->Find(Entity)->Frame;
+        return Frame.IsBody() && FVector::Dist(Frame.Motion.Location, GetActorLocation()) <= FarmingConfig.GraveburyRadius;
+    });
 }
 
 int32 AMythicFarmPlot::ResolveProficiencyLevel(AActor *Interactor, const UProficiencyDefinition *Proficiency) {
@@ -661,7 +655,7 @@ bool AMythicFarmPlot::GetInteractionData_Implementation(AActor *Interactor, FMyt
     else if (IsEmpty()) {
         UMythicCropDefinition *Crop = nullptr;
         const bool bHasSeed = FindMatchingSeed(Interactor, Crop) != nullptr;
-        if (!bHasSeed && FindNearbyCorpse()) {
+        if (!bHasSeed && HasBodyNearby()) {
             OutInteractionData.PrimaryAction = BuryAction;
         }
         else {

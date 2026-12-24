@@ -4,6 +4,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassEntityTraitBase.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "MythicNpcAgent.generated.h"
 
 struct FMassEntityManager;
@@ -11,6 +12,7 @@ struct FMythicDamageOriginRules;
 struct FMassEntityTemplate;
 class ALandscapeProxy;
 class UMythicLivingWorldSubsystem;
+class UMythicNpcKindDefinition;
 
 USTRUCT()
 struct MYTHIC_API FMythicNpcAnimationFragment : public FMassFragment {
@@ -193,6 +195,17 @@ namespace MythicNpcSpawner {
         Floor.bSampled = Floor.bPrecise = true;
     }
     };
+
+    /** The build an NPC was born with. It follows from who it is, so it is the same with and without an agent. */
+    struct FBuild {
+        /** Stays at its defaults for a kind without a habitat. */
+        FMythicNpcIndividual Individual;
+        uint32 Seed = 0;
+        float Scale = 1.f;
+        uint8 Coat = 0;
+    };
+    FBuild ResolveBuild(const FMassEntityManager& Manager, FMassEntityHandle Entity, const FMythicIdentityFragment& Identity,
+        const UMythicNpcKindDefinition& Kind);
 
     bool SupportsAgents(const FMassEntityTemplate& Definition);
     bool CanIntroduce(const FMassEntityManager& Manager, const UMythicLivingWorldSubsystem& Living,

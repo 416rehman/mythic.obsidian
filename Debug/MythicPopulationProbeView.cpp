@@ -319,7 +319,7 @@ FEncodeView SampleNpcView(FJsonObject& Out, UWorld& World, const FString& FocusI
     Samples.Reserve(Views->GetViews().Num());
     for (const auto& [Agent, View] : Views->GetViews()) {
         const auto& Frame = View.Frame;
-        if (Frame.IsStationary()) continue;
+        if (!Frame.IsCharacter()) continue;
         const auto Entity = Presentation->FindVisual(Frame.Instance);
         const auto* Visual = Manager.IsEntityActive(Entity) ? Manager.GetFragmentDataPtr<FMythicNpcVisual>(Entity) : nullptr;
         auto& Sample = Samples.AddDefaulted_GetRef();

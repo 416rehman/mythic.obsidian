@@ -16,6 +16,9 @@ public:
     bool IsNpcFighting() const;
     /** True for a chest, a stall or an item on the ground, which has no actor. */
     bool IsSite() const;
+    bool IsBody() const;
+    /** True for a body with nothing left to take. */
+    bool IsEmptyBody() const;
     /** What this is when it is an item on the ground, or null. */
     const UItemDefinition* GetLooseItem() const;
     AActor* GetOwner() const;
@@ -23,6 +26,8 @@ public:
     FMythicEntityPresentationInstance GetPresentationInstance() const;
     FVector GetPresentationAnchorWorldLocation() const;
     FVector GetInteractionWorldLocation() const;
+    /** How far it spreads around that point, in centimeters. */
+    float GetContactRadius() const;
     FMythicPublicIdentitySnapshot GetPublicIdentitySnapshot() const;
     FGameplayTag GetBestiaryPage() const;
     FMythicPublicVitalitySnapshot GetPublicVitalitySnapshot() const;

@@ -622,25 +622,18 @@ bool UMythicStatusRegistry::ComposeMagnitudes(FGameplayEffectSpec &Spec, const F
     return true;
 }
 
-bool UMythicStatusRegistry::ApplyWorldExposure(const FMythicCombatQueryHit &Target,
-        const UMythicStatusEffectDefinition *Definition, AActor &Causer, float Severity, float Duration) {
-    auto *World = Causer.GetWorld();
-    if (!World || !Causer.HasAuthority() || !Definition || !Definition->bWorldExposure) return false;
+bool UMythicStatusRegistry::ApplyWorldExposure(UWorld &World, const FMythicCombatQueryHit &Target,
+        const UMythicStatusEffectDefinition *Definition, float Severity, float Duration) {
+    if (World.GetNetMode() == NM_Client || !Definition || !Definition->bWorldExposure) return false;
     if (Target.Kind == EMythicCombatQueryHitKind::MassEntity) {
-        auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
-        auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
+        auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+        auto *Mass = World.GetSubsystem<UMassEntitySubsystem>();
         return Living && Mass && Living->MassCombat().ApplyExposure(Mass->GetMutableEntityManager(),
             {Target.MassEntity, Target.EntityId}, *Definition, Severity, Duration);
     }
     AActor *Actor = Target.Actor.Get();
     auto *ASC = Actor ? UMythicCombatComponent::Find(Actor) : nullptr;
-    return ASC && ApplyWorldExposure(*ASC, Definition, Causer, Severity, Duration);
-}
-
-bool UMythicStatusRegistry::ApplyWorldExposure(UMythicCombatComponent &Target, const UMythicStatusEffectDefinition *Definition,
-                                               AActor &Causer, float Severity, float Duration) {
-    if (!Definition || !Definition->bWorldExposure || !Causer.HasAuthority() || Target.GetWorld() != Causer.GetWorld()) return false;
-    return ApplyStatusEffect(&Target, Definition, nullptr, &Causer, Duration, {}, {}, Severity);
+    return ASC && ApplyStatusEffect(ASC, Definition, nullptr, nullptr, Duration, {}, {}, Severity);
 }
 
 namespace {
@@ -695,9 +688,9 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UMythicCombatComponent *TargetASC,
     if (!Definition->EffectToApply) return false;
 
     const bool bExposure = Definition->bWorldExposure;
-    if (bExposure && (Instigator || !Causer || !FMath::IsFinite(ExposureLevel) || ExposureLevel <= 0.f
+    if (bExposure && (Instigator || Causer || !FMath::IsFinite(ExposureLevel) || ExposureLevel <= 0.f
         || !FMath::IsFinite(DurationOverride) || DurationOverride <= 0.f)) return false;
-    // Physical hazards may own their own stack. An exposure always belongs to the world, even when a corpse caused it.
+    // Physical hazards may own their own stack. An exposure always belongs to the world, even when a body caused it.
     const auto *Parent = FMythicGameplayEffectContext::ExtractEffectContext(SourceContext);
     if (!MassSource && Parent) MassSource = Parent->MassSource;
     const auto &Key = Parent ? Parent->EventRolls() : RollKey;

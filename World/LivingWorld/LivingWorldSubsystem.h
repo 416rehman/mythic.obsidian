@@ -46,6 +46,7 @@ class UMythicPersistentNPCRegistry;
 class UMythicDesignerSpawnerRegistry;
 class UMythicDomesticPopulation;
 class UMythicPlacedProps;
+class UMythicCorpses;
 class UMythicWorldItems;
 class UMythicWorldSites;
 class UMythicWorldStorage;
@@ -54,7 +55,6 @@ class UMythicFactionDatabaseSettings;
 class UMythicTerritoryGridSettings;
 class UMythicSocialGraph;
 class UMythicSchemeEngine;
-class AMythicCorpse;
 class UMythicItemInstance;
 class UMythicInventoryComponent;
 struct FMythicResidentRecord;
@@ -111,6 +111,7 @@ public:
     UMythicWorldStorage *GetStorage() const { return Storage; }
     UMythicPlacedProps *GetPlacedProps() const { return PlacedProps; }
     UMythicWorldItems *GetWorldItems() const { return WorldItems; }
+    UMythicCorpses *GetCorpses() const { return Corpses; }
     UMythicWorldVendors *GetVendors() const { return Vendors; }
 
     UMythicSocialGraph *GetSocialGraph() const { return SocialGraph; }
@@ -180,8 +181,9 @@ public:
     void EnqueuePlayerResourceDelta(FMythicFactionId FactionId, EMythicResourceType Axis, float Delta);
 
     bool RegisterResident(const FMythicEntityId &EntityId, FMythicResidentRecord Resident);
-    bool SettleNpcPossessions(FMythicEntityId Id, FGuid Incident, FVector Location, AMythicCorpse *Body);
-    bool TransferNpcPossessionsToCorpse(AMythicCorpse &Body);
+    bool SettleNpcPossessions(FMythicEntityId Id, FGuid Incident, FVector Location);
+    /** Moves as many belongings of a dead NPC as fit from its record into the open goods of its body. */
+    bool DeliverNpcPossessions(const FMythicEntityId &Id, const FGuid &Incident, UMythicInventoryComponent &Goods);
     /** Moves the one belonging of a dead NPC that lies on the ground into a pack, and settles it. */
     bool CollectNpcPossession(const FMythicEntityId &Drop, UMythicItemInstance &Item, UMythicInventoryComponent &Destination);
     void RetryNpcPossessions();
@@ -382,6 +384,9 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicWorldItems> WorldItems;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicCorpses> Corpses;
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicWorldVendors> Vendors;

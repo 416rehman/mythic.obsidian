@@ -164,11 +164,8 @@ public:
                                   const MythicCombat::FHitRollKey &RollKey = {}, float ExposureLevel = 0.f,
                                   const MythicMassCombat::FAttack *MassSource = nullptr);
 
-    static bool ApplyWorldExposure(const FMythicCombatQueryHit &Target, const UMythicStatusEffectDefinition *Definition,
-                                   AActor &Causer, float Severity, float Duration);
-
-    static bool ApplyWorldExposure(UMythicCombatComponent &Target, const UMythicStatusEffectDefinition *Definition,
-                                   AActor &Causer, float Severity, float Duration);
+    static bool ApplyWorldExposure(UWorld &World, const FMythicCombatQueryHit &Target, const UMythicStatusEffectDefinition *Definition,
+                                   float Severity, float Duration);
 
     static bool RemoveMatching(UMythicCombatComponent &System, TFunctionRef<bool(const FGameplayEffectSpec &)> Matches);
     static void RemoveGrantedStatuses(UMythicCombatComponent &System, FGameplayTag Tag);

@@ -15,6 +15,11 @@ UObject *UMythicContainerComponent::FindProvider(const UMythicLivingWorldSubsyst
     return Living.GetStorage();
 }
 
+FText UMythicContainerComponent::GetPlaceName(const UMythicLivingWorldSubsystem &, const FMythicEntityId &) const {
+    const auto *Cover = Identity.LoadSynchronous();
+    return Cover ? Cover->PublicDisplayName : FText::GetEmpty();
+}
+
 UMythicContainerInventory *UMythicContainerComponent::MakeGoods(AActor &Host, const UMythicLivingWorldSubsystem &,
     const FMythicEntityId &) const {
     return NewObject<UMythicContainerInventory>(&Host);

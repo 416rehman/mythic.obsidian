@@ -32,7 +32,12 @@ EDataValidationResult UMythicWorldSimulationSettings::IsDataValid(FDataValidatio
     for (const FString &Error : Roles.Errors) {
         Context.AddError(FText::FromString(Error));
     }
-    if (!Roles.Errors.IsEmpty()) {
+    TArray<FText> BodyProblems;
+    Bodies.FindProblems(BodyProblems);
+    for (const FText &Problem : BodyProblems) {
+        Context.AddError(Problem);
+    }
+    if (!Roles.Errors.IsEmpty() || !BodyProblems.IsEmpty()) {
         Result = EDataValidationResult::Invalid;
     }
     return Result == EDataValidationResult::Invalid ? Result : EDataValidationResult::Valid;

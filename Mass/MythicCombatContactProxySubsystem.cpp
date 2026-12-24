@@ -190,7 +190,7 @@ void UMythicCombatContactProxySubsystem::PredictContacts(const FMythicMassViewer
             const auto* View = Views->Find(Entity);
             if (!View) continue;
             const auto& Frame = View->Frame;
-            if (Frame.IsSite() || !Frame.ContactRadius || !Frame.ContactHalfHeight || Views->HasCorpse(Frame.Instance)
+            if (Frame.IsSite() || !Frame.ContactRadius || !Frame.ContactHalfHeight
                 || Frame.Events.HasKind(EMythicMassRowEventKind::Death) || (Mounts && Mounts->IsRidden(Frame.Instance))) continue;
 
             const auto Shape = View->ContactAt(Now);

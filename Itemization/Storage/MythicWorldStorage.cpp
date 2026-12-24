@@ -64,7 +64,7 @@ UMythicContainerInventory *UMythicWorldStorage::Unpack(const FKey &Key, const UM
     Container->Subject = Key.Site;
     Container->Holder = Key.Holder;
     UMythicContainerInventory::FPlace Place;
-    if (const auto *Cover = Settings.Identity.LoadSynchronous()) Place.Name = Cover->PublicDisplayName;
+    Place.Name = Settings.GetPlaceName(*Living, Key.Site);
     Place.Ownership = Settings.GetOwnership();
     Place.Location = Living->GetSites()->Find(Key.Site)->Anchor;
     Place.Reach = Settings.Reach;
@@ -130,6 +130,7 @@ void UMythicWorldStorage::PutAway(FKey Key) {
     Opened.Remove(Key);
     Container->TryResetSlots();
     Container->DestroyComponent();
+    OnPutAway.Broadcast(Key.Site);
 }
 
 void UMythicWorldStorage::Close(const FMythicEntityId &Site) {
@@ -141,10 +142,15 @@ void UMythicWorldStorage::Close(const FMythicEntityId &Site) {
     for (auto *Container : Closing) Container->CloseForAll();
 }
 
-bool UMythicWorldStorage::IsEmpty(const FMythicEntityId &Site) const {
+bool UMythicWorldStorage::IsOpen(const FMythicEntityId &Site) const {
     for (const auto &[Key, Weak] : Opened) {
-        if (Key.Site == Site && Weak.IsValid()) return false;
+        if (Key.Site == Site && Weak.IsValid()) return true;
     }
+    return false;
+}
+
+bool UMythicWorldStorage::IsEmpty(const FMythicEntityId &Site) const {
+    if (IsOpen(Site)) return false;
     for (const auto &[Key, Record] : Records) {
         if (Key.Site == Site && Record.bOccupied) return false;
     }

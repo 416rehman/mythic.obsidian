@@ -54,8 +54,10 @@ void UMythicStorageMenuWidget::Refresh() {
     ShowRows(*ContainerList, *Txt_ContainerEmpty, Stacks);
     RedrawRows(*ContainerList, true);
     Stacks.Reset();
-    for (UMythicInventoryComponent *Inventory : GetPatron()->GetInventoryView()) {
-        CollectStacks(Inventory, Stacks);
+    const bool bTakesGoods = GetContainer()->TakesGoods();
+    Pane_Bag->SetVisibility(bTakesGoods ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+    if (bTakesGoods) {
+        for (UMythicInventoryComponent *Inventory : GetPatron()->GetInventoryView()) CollectStacks(Inventory, Stacks);
     }
     Stacks.RemoveAll([this](const UItemSlotVM *Stack) { return !CanStore(*Stack); });
     ShowRows(*BagList, *Txt_BagEmpty, Stacks);

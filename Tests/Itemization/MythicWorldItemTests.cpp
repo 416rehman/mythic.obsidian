@@ -2,10 +2,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "Engine/GameViewportClient.h"
-#include "Engine/LocalPlayer.h"
 #include "GameFramework/GameStateBase.h"
-#include "Interaction/Attention/MythicEntityAttentionSubsystem.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
 #include "Itemization/Loot/MythicWorldItems.h"
@@ -15,6 +12,7 @@
 #include "Replication/MythicNpcReplication.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "Tests/Interaction/MythicLocalViewer.h"
 #include "Tests/Itemization/MythicStorageStudy.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
@@ -270,32 +268,16 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWorldItemReachTest, "Mythic.Itemization.
 bool FMythicWorldItemReachTest::RunTest(const FString &) {
     StartDropTest(*this, [](FDropStudy &Drops) {
         auto &Test = Drops.Study.Test;
-        auto &Game = *Drops.Study.Game;
-        // A local player finds its world through its viewport.
-        auto *Viewport = NewObject<UGameViewportClient>(GEngine);
-        Viewport->Init(*Game.GetWorldContext(), &Game, false);
-        Game.GetWorldContext()->GameViewport = Viewport;
-        auto *Local = NewObject<ULocalPlayer>(GEngine);
-        Game.AddLocalPlayer(Local, FPlatformUserId::CreateFromInternalId(0));
         auto &Player = *Drops.Study.Join();
-        Player.SetPlayer(Local);
+        const FMythicLocalViewer Viewer(*Drops.Study.Game, Player);
         auto &Pawn = *Player.GetPawn();
 
         const auto Near = Drops.Drop(DroppedAxe, 1, Pawn.GetActorLocation());
         const FVector Place = Drops.Items->Find(Near)->Pose.GetLocation();
         const auto Far = Drops.Drop(DroppedAxe, 1, Place + FVector(450., 0., 0.));
         Pawn.SetActorLocation(Place);
-        auto &Attention = *Local->GetSubsystem<UMythicEntityAttentionSubsystem>();
-        const auto Aim = [&Attention](const FMythicEntityPresentationInstance &Item) {
-            FPlatformProcess::Sleep(1.f / Attention.GetAttentionConfiguration().DecisionRateHz);
-            Attention.SetInteractionTarget(Item);
-            Attention.Tick(0.f);
-            return Attention.GetFocusedInstance() == Item;
-        };
-        Test.TestFalse(TEXT("an item out of reach does not take the focus"), Aim(Drops.FindSubject(Far)));
-        Test.TestTrue(TEXT("one at the player's feet does"), Aim(Drops.FindSubject(Near)));
-        Game.RemoveLocalPlayer(Local);
-        Game.GetWorldContext()->GameViewport = nullptr;
+        Test.TestFalse(TEXT("an item out of reach does not take the focus"), Viewer.Focuses(Drops.FindSubject(Far)));
+        Test.TestTrue(TEXT("one at the player's feet does"), Viewer.Focuses(Drops.FindSubject(Near)));
     });
     return true;
 }

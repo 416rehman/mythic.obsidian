@@ -2,6 +2,7 @@
 
 #include "NativeGameplayTags.h"
 
+UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Proficiency_Hunting);
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_FieldActivity_ReadTracks);
 
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_GameplayCue_Hunting_Spoor_Revealed);

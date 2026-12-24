@@ -39,21 +39,6 @@ bool FMythicCorpseTest::RunTest(const FString &Parameters) {
     }
 
     {
-        const EMythicDecompStage MaxRaisable = EMythicDecompStage::Decayed;
-
-        TestTrue(TEXT("Fresh, not raised → raisable"),
-                 Rules::IsRaisable(EMythicDecompStage::Fresh, MaxRaisable, false));
-        TestTrue(TEXT("Decayed (== max), not raised → raisable"),
-                 Rules::IsRaisable(EMythicDecompStage::Decayed, MaxRaisable, false));
-        TestFalse(TEXT("Skeletal (> max) → not raisable"),
-                  Rules::IsRaisable(EMythicDecompStage::Skeletal, MaxRaisable, false));
-        TestFalse(TEXT("Fresh but already raised → not raisable"),
-                  Rules::IsRaisable(EMythicDecompStage::Fresh, MaxRaisable, true));
-        TestFalse(TEXT("Decayed but already raised → not raisable"),
-                  Rules::IsRaisable(EMythicDecompStage::Decayed, MaxRaisable, true));
-    }
-
-    {
         const float Base = 300.0f;
         const float PerTier = 120.0f;
 

@@ -628,7 +628,7 @@ FMythicNpcArrivalQuery::FMythicNpcArrivalQuery(const AMythicPlayerState& Player,
 
     // A hillside can put the final floor well above or below the party.
     for (const auto& [Entity, View] : Views->GetViews()) {
-        if (View.Frame.IsStationary() || Views->HasCorpse(View.Frame.Instance) || !Manager.IsEntityActive(Entity)) continue;
+        if (!View.Frame.IsCharacter() || !Manager.IsEntityActive(Entity)) continue;
         const FMassEntityView Row(Manager, Entity);
         const auto* Fight = Row.GetFragmentDataPtr<FMythicNpcFightFragment>();
         const auto* Route = Row.GetFragmentDataPtr<FMythicNpcAgentFragment>();
@@ -755,9 +755,9 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 Fight.SightIndex = INDEX_NONE;
                 const auto Entity = Chunk.GetEntity(i);
                 const auto* View = Views ? Views->Find(Entity) : nullptr;
-                if (!View || Views->HasCorpse(View->Frame.Instance)) continue;
+                if (!View) continue;
                 const auto Condition = ReadReadiness(*Living, Entity, Conditions[i], Ids[i].GetEntityId(), Fight, Now, Tuning, Views);
-                if (View->Frame.IsStationary() || Condition.Readiness <= 0.f) continue;
+                if (!View->Frame.IsCharacter() || Condition.Readiness <= 0.f) continue;
                 const auto& Pose = Transforms[i].GetTransform();
                 const auto Center = Shapes[i].CenterAt(Pose.GetLocation());
                 const uint64 Pack = Kinds.IsEmpty() ? 0 : Kinds[i].PackId;

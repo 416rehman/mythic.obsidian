@@ -8,7 +8,6 @@
 #include "World/Entity/MythicEntityPresentationTypes.h"
 
 class AMythicCharacter;
-class AMythicCorpse;
 struct FGameplayEventData;
 class UMythicLivingWorldSubsystem;
 
@@ -57,7 +56,8 @@ private:
     TSet<FMythicEntityPresentationInstance> Deaths;
     TSet<FMythicEntityPresentationInstance> PlayedSwings;
     TSet<FMythicEntityPresentationInstance> PlayedHits;
-    TWeakObjectPtr<AMythicCorpse> OpenedCorpse;
+    bool bSearched = false;
+    bool bInteractHeld = false;
     bool bAdvancing = false;
     int32 LootButtons = 0;
     int32 PeakEngaged = 0;

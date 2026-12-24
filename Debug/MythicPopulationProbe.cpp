@@ -385,7 +385,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         double BestDistance = DBL_MAX;
         for (const auto& [Entity, View] : Views->GetViews()) {
             const auto& Frame = View.Frame;
-            if (Frame.IsStationary() || !Frame.Vitality || !Manager.IsEntityActive(Entity) || Views->HasCorpse(Frame.Instance)) continue;
+            if (!Frame.IsCharacter() || !Frame.Vitality || !Manager.IsEntityActive(Entity)) continue;
             const auto* Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
             if (!Identity) continue;
             const auto& Id = Identity->GetEntityId();

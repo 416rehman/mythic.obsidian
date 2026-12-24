@@ -16,7 +16,6 @@
 #include "Mythic.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Tests/Itemization/MythicNpcPossessionProbe.h"
-#include "World/Death/MythicCorpse.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/GameModeBase.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
@@ -343,26 +342,10 @@ bool RunAuthority(UWorld &World, APlayerController &Observer) {
     const FString Expected = Proof(*Gift);
     const auto Id = Guard.NpcRow.Identity.GetEntityId();
     const FGuid Incident = FGuid::NewGuid();
-    const auto *Kind = Living->FindKind(Guard.NpcRow.Identity.GetKindTag());
-    if (Expected.IsEmpty() || !Kind || !Guard.Carry(*Living, *Gift) || !Guard.Die(*Living, Incident)) return false;
+    if (Expected.IsEmpty() || !Guard.Carry(*Living, *Gift) || !Guard.Die(*Living, Incident)) return false;
 
-    const FTransform Pose(Location);
-    FActorSpawnParameters Params;
-    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    auto *Body = World.SpawnActor<AMythicCorpse>(AMythicCorpse::StaticClass(), Pose, Params);
-    if (!Body) return false;
-    FMythicCorpseIdentity Identity;
-    Identity.SourceEntityId = Id;
-    Identity.DeathIncidentId = Incident;
-    Identity.RoleTag = Guard.NpcRow.Identity.GetRoleTag();
-    Body->ServerInitializeFromDeath(Identity, Identity.SourceTier, Pose);
-    const bool bCaptured = Body->ServerCaptureBody(Guard.Entity, *Kind, false, FVector::ZeroVector, {});
-    if (!Body->GetContainerInventory()->TryResetSlots()) return false;
-    if (!Living->SettleNpcPossessions(Id, Incident, Location, bCaptured ? Body : nullptr)
-        || !Registry->HasPendingPossessions(Id, Incident)) return false;
-    Body->ServerPublishLoot();
-    if (!Registry->HasPendingPossessions(Id, Incident) || !Body->Destroy()) return false;
-    UE_LOG(Myth, Display, TEXT("MythicPossessionQA escrow captured=%d"), bCaptured);
+    // Nobody lays a body here, so the belongings go to the ground.
+    if (!Living->SettleNpcPossessions(Id, Incident, Location) || !Registry->HasPendingPossessions(Id, Incident)) return false;
 
     Living->RetryNpcPossessions();
     int32 Count = 0;
@@ -454,7 +437,7 @@ bool RecoverIssuedGear(FAutomationTestBase &Test, UMythicLivingWorldSubsystem &L
     }
     const auto Incident = FGuid::NewGuid();
     if (!Expected.Contains(Weapon) || !Guard.Die(Living, Incident)
-        || !Living.SettleNpcPossessions(Id, Incident, Location, nullptr)
+        || !Living.SettleNpcPossessions(Id, Incident, Location)
         || !Checkpoint(Registry)) return false;
     Test.AddInfo(FString::Printf(TEXT("Items carried through a Mass death and checkpoint: %d"), Expected.Num()));
     while (!Expected.IsEmpty()) {
@@ -508,12 +491,12 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
     const FGuid Incident = FGuid::NewGuid();
     if (!Test.TestTrue(TEXT("the same guard has a terminal identity and Mass tag"), First.Die(*Living, Incident))) return;
     if (!Test.TestTrue(TEXT("missing body retains the exact items"),
-        Living->SettleNpcPossessions(Victim, Incident, Location, nullptr)
+        Living->SettleNpcPossessions(Victim, Incident, Location)
         && Registry->HasPendingPossessions(Victim, Incident))) return;
     Test.TestFalse(TEXT("repeating the same death cannot admit a second delivery"),
-        Living->SettleNpcPossessions(Victim, Incident, Location, nullptr));
+        Living->SettleNpcPossessions(Victim, Incident, Location));
     Test.TestFalse(TEXT("a second death cannot overwrite escrow"),
-        Living->SettleNpcPossessions(Victim, FGuid::NewGuid(), Location, nullptr));
+        Living->SettleNpcPossessions(Victim, FGuid::NewGuid(), Location));
     if (!Test.TestTrue(TEXT("reloading discarded the temporary profile and retained only the pending receipt"),
         Checkpoint(*Registry) && !Registry->FindNpcInventory(Victim) && Registry->HasPendingPossessions(Victim, Incident))) return;
 
@@ -561,7 +544,7 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
     const auto Other = Second.NpcRow.Identity.GetEntityId();
     MythicNpcSpawner::ReleaseAgents(Manager, MakeArrayView(&Second.Entity, 1));
     if (!Test.TestTrue(TEXT("a guard nobody is near can die"), Second.Die(*Living, OtherIncident)
-        && Living->SettleNpcPossessions(Other, OtherIncident, Location, nullptr)
+        && Living->SettleNpcPossessions(Other, OtherIncident, Location)
         && Checkpoint(*Registry))) return;
     Living->RetryNpcPossessions();
     Drop = FindDrop(*World, Count);

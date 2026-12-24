@@ -25,14 +25,49 @@ USTRUCT()
 struct FMythicCorpseMotionSettings {
     GENERATED_BODY()
 
-    UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "0", ClampMax = "520", Units = "cm/s"))
-    float ImpactSpeed = 315.f;
+    /** Centimeters per second an average hit gives an average body, from 0 up. Raise it for heavier blows. The share of
+     * health the hit took, the weapon and the weight of the victim change it further. */
+    UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "0", Units = "cm/s"))
+    float ImpactSpeed = 0.f;
 
+    /** Share of the victim's own speed that carries into the fall, from 0 to 1. Raise it so runners tumble further. */
     UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "0", ClampMax = "1"))
-    float MomentumRetention = .75f;
+    float MomentumRetention = 0.f;
 
-    UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "0", ClampMax = "25", Units = "deg"))
-    float ImpactYawVariation = 12.f;
+    /** Degrees the fall may turn away from the direction of the hit, from 0 to 90. Raise it so repeated kills look less
+     * alike. */
+    UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "0", ClampMax = "90", Units = "deg"))
+    float ImpactYawVariation = 0.f;
+
+    /** Weight in kilograms of a person of normal size, above 0. Heavier victims fly less far from the same hit. */
+    UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "1", Units = "kg"))
+    float ReferenceMassKg = 0.f;
+
+    /** Highest speed in centimeters per second a victim brings into the fall, above 0. Lower it when runners slide too far. */
+    UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "1", Units = "cm/s"))
+    float MaxCarriedSpeed = 0.f;
+
+    /** Highest speed in centimeters per second one hit adds, above 0. Lower it when strong hits throw bodies too far. */
+    UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "1", Units = "cm/s"))
+    float MaxImpactSpeed = 0.f;
+
+    /** Highest speed in centimeters per second of a body when the fall begins, above 0. It limits the hit and the victim's
+     * own speed together. */
+    UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "1", Units = "cm/s"))
+    float MaxLaunchSpeed = 0.f;
+
+    /** Farthest a body moves from where the person stood, in centimeters, above 0. Each player sees their own fall, so a
+     * larger value lets the same body lie in more different places. */
+    UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "1", Units = "cm"))
+    float MaxTravel = 0.f;
+
+    /** Centimeters before Max Travel at which a body starts to slow down, from 0 up. Raise it for a softer stop. */
+    UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "0", Units = "cm"))
+    float BrakeDistance = 0.f;
+
+    /** Share of the outward speed that braking takes away, from 0 to 1. Raise it so bodies stop sooner. */
+    UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "0", ClampMax = "1"))
+    float BrakeStrength = 0.f;
 };
 
 struct FMythicCorpsePresentation {
@@ -40,20 +75,19 @@ struct FMythicCorpsePresentation {
     FVector AngularVelocity = FVector::ZeroVector;
     float GroundSlide = 0.f;
     float GroundBankDegrees = 0.f;
-    float MaxTravel = 185.f;
 };
 
 USTRUCT()
 struct FMythicCorpseMotion {
     GENERATED_BODY()
 
-    UPROPERTY(SaveGame)
+    UPROPERTY()
     FVector_NetQuantizeNormal FallDirection = FVector::ZeroVector;
 
-    UPROPERTY(SaveGame)
+    UPROPERTY()
     uint32 Seed = 0;
 
-    UPROPERTY(SaveGame)
+    UPROPERTY()
     EMythicCorpseImpactSource Source = EMythicCorpseImpactSource::None;
 
     UPROPERTY()
@@ -63,10 +97,10 @@ struct FMythicCorpseMotion {
     FVector_NetQuantize10 ImpactVelocity = FVector::ZeroVector;
 
     // Signed normalized offsets across the body and above its center, quantized to [-100, 100].
-    UPROPERTY(SaveGame)
+    UPROPERTY()
     int8 ContactSide = 0;
 
-    UPROPERTY(SaveGame)
+    UPROPERTY()
     int8 ContactHeight = 0;
 
     UPROPERTY()
@@ -74,26 +108,9 @@ struct FMythicCorpseMotion {
 
     float GetWeaponImpactScale() const { return QuantizedWeaponImpactScale / 64.f; }
 
-    MYTHIC_API FMythicCorpsePresentation ResolvePresentation() const;
+    MYTHIC_API FMythicCorpsePresentation ResolvePresentation(const FMythicCorpseMotionSettings& Settings) const;
     static MYTHIC_API FMythicCorpseMotion Resolve(const FMythicLethalBodyImpact& Impact, const FVector& VictimVelocity,
         const FVector& Forward, float MassKg, uint32 Seed, const FMythicCorpseMotionSettings& Settings);
-};
-
-USTRUCT()
-struct FMythicCorpseLootItem {
-    GENERATED_BODY()
-
-    UPROPERTY()
-    FGuid ItemId;
-
-    UPROPERTY()
-    FText Name;
-
-    UPROPERTY()
-    int32 Slot = INDEX_NONE;
-
-    UPROPERTY()
-    int32 Quantity = 0;
 };
 
 UENUM(BlueprintType)
@@ -117,13 +134,6 @@ struct FMythicCorpseRules {
         }
         const int32 MaxStage = static_cast<int32>(EMythicDecompStage::Skeletal);
         return static_cast<EMythicDecompStage>(FMath::Clamp(Stage, 0, MaxStage));
-    }
-
-    static bool IsRaisable(EMythicDecompStage Stage, EMythicDecompStage MaxRaisableStage, bool bAlreadyRaised) {
-        if (bAlreadyRaised) {
-            return false;
-        }
-        return static_cast<uint8>(Stage) <= static_cast<uint8>(MaxRaisableStage);
     }
 
     static float DecayLifetimeForTier(int32 Tier, float BaseLifetime, float PerTier) {

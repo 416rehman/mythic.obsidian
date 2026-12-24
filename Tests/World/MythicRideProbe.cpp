@@ -37,6 +37,7 @@
 #include "Settings/MythicIdentitySettings.h"
 #include "UI/Nameplate/MythicNameplateDirector.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/Death/MythicCorpseFallSubsystem.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -70,7 +71,7 @@ FVector OpenCourse(const ACharacter& Body, const FVector& Preferred, float Dista
 }
 
 const UMythicContextActionDefinition* RideAction(const FMythicNpcFrame& Frame) {
-    if (Frame.IsStationary()) return nullptr;
+    if (!Frame.IsCharacter()) return nullptr;
     const auto* Kind = MythicNpcSpawner::GetKinds().Find(Frame.KindId);
     return Kind ? Kind->Riding.Action.Get() : nullptr;
 }
@@ -253,7 +254,7 @@ void FMythicRideProbe::Sample() const {
     if (!PC || !PC->PlayerCameraManager || !Rider) return;
     auto* World = Rider->GetWorld();
     const auto* Rows = World->GetSubsystem<UMythicNpcPresentationSubsystem>();
-    const auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    const auto* Falls = World->GetSubsystem<UMythicCorpseFallSubsystem>();
     const auto* Fades = World->GetSubsystem<UMythicCameraOcclusionSubsystem>();
     const auto* Camera = Rider->FindComponentByClass<UCameraComponent>();
     const auto* Shape = Rider->GetCapsuleComponent();
@@ -277,7 +278,7 @@ void FMythicRideProbe::Sample() const {
     const auto* Attached = Cast<AMythicRiddenPawn>(Rider->GetAttachParentActor());
     const bool bGrounded = Attached || FMath::Abs(Clearance(Position) - Shape->GetScaledCapsuleHalfHeight())
         <= Rider->GetCharacterMovement()->MaxStepHeight;
-    int32 Bodies = int32(Rows && Rows->IsDrawn(Instance)) + int32(Views && Views->HasCorpse(Instance));
+    int32 Bodies = int32(Rows && Rows->IsDrawn(Instance)) + int32(Falls && Falls->IsShown(Instance));
     for (TActorIterator<AMythicRiddenPawn> It(World); It; ++It) {
         if (It->GetOccupant().Instance == Instance && !It->IsHidden() && It->GetMesh()->IsVisible()) ++Bodies;
     }

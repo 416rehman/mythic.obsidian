@@ -1,0 +1,466 @@
+#include "World/Death/MythicCorpses.h"
+
+#include "Engine/World.h"
+#include "GameFramework/GameStateBase.h"
+#include "GameFramework/WorldSettings.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "Interaction/ContextActions/MythicContextActionDefinition.h"
+#include "Interaction/ContextActions/MythicTags_ContextActions.h"
+#include "Itemization/Inventory/InventoryProfile.h"
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Inventory/MythicItemFactorySubsystem.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/MythicLootSettings.h"
+#include "Itemization/Storage/MythicWorldStorage.h"
+#include "MassCommandBuffer.h"
+#include "MassCommands.h"
+#include "MassEntitySubsystem.h"
+#include "Mythic.h"
+#include "Player/MythicPlayerController.h"
+#include "Player/Proficiency/ProficiencyComponent.h"
+#include "Player/Proficiency/ProficiencyDefinition.h"
+#include "Replication/MythicNpcReplication.h"
+#include "Settings/MythicPopulationSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
+#include "Utility/MythicArchive.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/Death/MythicCorpseContainer.h"
+#include "World/Death/MythicCorpseHazardSubsystem.h"
+#include "World/Death/MythicCorpseIdentity.h"
+#include "World/Hunting/MythicTags_Hunting.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "World/Sites/MythicWorldSites.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MythicCorpses)
+
+namespace {
+const FMythicNpcHarvestYield* FindYield(const UMythicLivingWorldSubsystem& Living, const UMythicCorpses::FRecord& Record) {
+    const auto* Kind = Living.FindKind(Record.Kind);
+    const bool bLeft = Kind && Kind->Profile.HarvestYields.IsValidIndex(Record.Harvest.Row);
+    return bLeft ? &Kind->Profile.HarvestYields[Record.Harvest.Row] : nullptr;
+}
+
+void VisitName(FArchive& Ar, FName& Name) {
+    auto Text = Name.ToString();
+    Ar << Text;
+    if (Ar.IsError() || Text.Len() >= NAME_SIZE) {
+        Ar.SetError();
+        return;
+    }
+    Name = FName(*Text);
+}
+
+/** A tag that the game no longer has loads as none. */
+void VisitTag(FArchive& Ar, FGameplayTag& Tag) {
+    auto Name = Tag.GetTagName();
+    VisitName(Ar, Name);
+    if (Ar.IsLoading()) Tag = FGameplayTag::RequestGameplayTag(Name, false);
+}
+
+void VisitKill(FArchive& Ar, FMythicKillContext& Kill) {
+    uint8 bCritical = Kill.bCriticalKill;
+    Ar << bCritical << Kill.OverkillFraction << Kill.HitsTaken;
+    if (bCritical > 1 || !FMath::IsFinite(Kill.OverkillFraction) || Kill.HitsTaken < 0) Ar.SetError();
+    Kill.bCriticalKill = bCritical != 0;
+    TArray<FGameplayTag> Causes;
+    Kill.CauseTags.GetGameplayTagArray(Causes);
+    MythicArchive::VisitRows(Ar, Causes, sizeof(int32), [&Ar](FGameplayTag& Cause) { VisitTag(Ar, Cause); });
+    if (Ar.IsLoading()) Kill.CauseTags = FGameplayTagContainer::CreateFromArray(Causes);
+}
+
+void VisitHarvest(FArchive& Ar, FMythicSkinningProgress& Harvest, bool& bSkinned) {
+    uint8 Skinned = bSkinned;
+    auto Quality = static_cast<uint8>(Harvest.Quality);
+    Ar << Skinned << Harvest.Row << Harvest.UnitsLeft << Harvest.HuntingLevel << Quality;
+    if (Skinned > 1 || Harvest.Row < 0 || Harvest.UnitsLeft < 0 || Harvest.HuntingLevel < 0
+        || !StaticEnum<EMythicYieldQuality>()->IsValidEnumValue(Quality)) {
+        Ar.SetError();
+        return;
+    }
+    bSkinned = Skinned != 0;
+    Harvest.Quality = static_cast<EMythicYieldQuality>(Quality);
+}
+
+void VisitLook(FArchive& Ar, FMythicNpcFrame& Look) {
+    auto Location = FVector(Look.Motion.Location);
+    auto Rig = static_cast<uint8>(Look.Rig);
+    VisitName(Ar, Look.PublicIdentity);
+    Ar << Location << Look.Motion.Yaw << Look.Motion.Pitch << Look.Motion.Roll << Look.AnchorHeight << Look.ContactRadius
+        << Look.Scale << Rig << Look.Coat << Look.Phase;
+    VisitName(Ar, Look.Outfit.Frame);
+    // Every name is saved at least as its length.
+    MythicArchive::VisitRows(Ar, Look.Outfit.Parts, 2 * sizeof(int32), [&Ar](FMythicAppearancePartState& Part) {
+        VisitName(Ar, Part.Part);
+        MythicArchive::VisitRows(Ar, Part.Colors, 2 * sizeof(int32), [&Ar](FMythicAppearanceColor& Color) {
+            VisitName(Ar, Color.Channel);
+            VisitName(Ar, Color.Palette);
+        });
+    });
+    if (Ar.IsError() || Location.ContainsNaN() || Look.Scale.ContainsNaN() || !StaticEnum<EMythicNpcRig>()->IsValidEnumValue(Rig)
+        || Look.Outfit.Parts.Num() > MythicAppearanceLimits::Parts) {
+        Ar.SetError();
+        return;
+    }
+    Look.Motion.Location = Location;
+    Look.Rig = static_cast<EMythicNpcRig>(Rig);
+}
+}
+
+FVector UMythicCorpses::FRecord::GetLocation() const {
+    return Look->Motion.Location;
+}
+
+UMythicCorpses* UMythicCorpses::Find(const UWorld* World) {
+    const auto* Living = World ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    return Living ? Living->GetCorpses() : nullptr;
+}
+
+void UMythicCorpses::Initialize(UMythicLivingWorldSubsystem& InLiving) {
+    Living = &InLiving;
+    Settings = NewObject<UMythicCorpseSettings>(this);
+    Settings->OpenAction = FMythicCorpseConfig::Get().SearchAction.LoadSynchronous();
+    Settings->SkinAction = FMythicCorpseConfig::Get().SkinAction.LoadSynchronous();
+    Settings->Slots = FMythicCorpseConfig::Get().Slots.LoadSynchronous();
+    Settings->Reach = FMythicCorpseConfig::Get().Reach;
+    Living->GetStorage()->OnPutAway.AddUObject(this, &ThisClass::HandlePutAway);
+}
+
+void UMythicCorpses::Stop() {
+    UMythicClockSubsystem::CancelHandle(GetWorld(), DecayHandle);
+    Records.Reset();
+}
+
+bool UMythicCorpses::Lay(const FMythicCorpseIdentity& Identity, FMassEntityHandle Dying, const FTransform& Pose,
+    const FVector& Velocity, const FMythicLethalBodyImpact& Impact) {
+    auto& World = *GetWorld();
+    auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+    auto& Manager = World.GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
+    const auto* Seen = Views ? Views->Find(Dying) : nullptr;
+    FMythicNpcView View;
+    if (Seen) View = *Seen;
+    else if (!Views || !Views->DescribeNpc(Manager, *Living, Dying, View)) return false;
+
+    auto& Look = View.Frame;
+    if (!Look.IsCharacter()) return false;
+    const double Now = UMythicClockSubsystem::Now(World);
+    const FTransform Standing = Seen ? Seen->Sample(Now) : View.MeshOffset * Pose;
+    FVector Place = Standing.GetLocation();
+    FVector Up = FVector::UpVector;
+    FHitResult Ground;
+    const FVector Top = Place + FVector::UpVector * Look.ContactHalfHeight;
+    const FVector Bottom(Place.X, Place.Y, World.GetWorldSettings()->KillZ);
+    if (World.LineTraceSingleByObjectType(Ground, Top, Bottom, ECC_WorldStatic, FCollisionQueryParams(SCENE_QUERY_STAT(MythicCorpseRest)))) {
+        Place = Ground.ImpactPoint;
+        Up = Ground.ImpactNormal;
+    }
+    const float Heading = Standing.Rotator().Yaw;
+    const FQuat Facing = FQuat::FindBetweenNormals(FVector::UpVector, Up) * FQuat(FRotator(0., Heading, 0.));
+
+    Look.Presentation = EMythicMassPresentation::Body;
+    Look.Vitality = 0;
+    Look.Walk = 0;
+    Look.Run = 0;
+    Look.Motion = {};
+    Look.Motion.Location = Place.GridSnap(0.1);
+    Look.Motion.Face(Facing.Rotator());
+    if (!Look.Events.HasKind(EMythicMassRowEventKind::Death)) {
+        const FMythicMassRowEvent Death{Look.Events.LatestSequence() + 1, float(World.GetTimeSeconds()), 0.f, EMythicMassRowEventKind::Death, 0};
+        Look.Events.Push(Death, UMythicPopulationSettings::Get().LayersFor(Look.Rig).MaxEventsPerRow);
+    }
+    // A lying body is as thick as its capsule is wide, and it can fall to any side.
+    Look.AnchorHeight = static_cast<uint16>(FMath::RoundToInt(Look.ContactRadius + FMythicCorpseConfig::Get().PromptClearance));
+    Look.ContactRadius += Look.ContactHalfHeight;
+    Look.ContactHalfHeight = 0;
+    if (Look.Rig == EMythicNpcRig::Modular) {
+        const uint32 Seed = HashCombineFast(GetTypeHash(Identity.DeathIncidentId), GetTypeHash(Identity.SourceEntityId)) | 1u;
+        const float Mass = FMythicCorpseConfig::Get().Throw.ReferenceMassKg * FMath::Cube(Look.Scale.Z);
+        Look.Fall = FMythicCorpseMotion::Resolve(Impact, Velocity, Pose.GetRotation().GetForwardVector(), Mass, Seed, FMythicCorpseConfig::Get().Throw);
+    }
+
+    const auto& Id = Identity.SourceEntityId;
+    Remove(Id);
+    FRecord Record;
+    Record.Incident = Identity.DeathIncidentId;
+    Record.Kind = Identity.SourceKind;
+    Record.Tier = Identity.SourceTier;
+    Record.KillContext = Identity.KillContext;
+    Record.DiedAt = Now;
+    Record.Look = MakeShared<FMythicNpcFrame>(MoveTemp(Look));
+    Records.Add(Id, MoveTemp(Record));
+    if (!AddSite(Id)) {
+        Records.Remove(Id);
+        return false;
+    }
+    ScheduleDecay();
+    World.GetSubsystem<UMythicCorpseHazardSubsystem>()->Watch();
+    if (Manager.RequiresDeferredCommands()) {
+        Manager.Defer().PushCommand<FMassDeferredCreateCommand>([Sites = MakeWeakObjectPtr(Living->GetSites()), Id](FMassEntityManager& Rows) {
+            if (Sites.IsValid()) Sites->Show(Rows, Id);
+        });
+    } else {
+        Living->GetSites()->Show(Manager, Id);
+    }
+    return true;
+}
+
+bool UMythicCorpses::AddSite(const FMythicEntityId& Id) {
+    const auto& Record = Records.FindChecked(Id);
+    FMythicWorldSite Site;
+    Site.Pose = Record.Look->Pose();
+    Site.Identity = Record.Look->Cover();
+    Site.Anchor = Record.GetLocation() + FVector::UpVector * Record.Look->AnchorHeight;
+    Site.Provider = this;
+    Site.Settings = Settings;
+    Site.Body = Record.Look;
+    Site.bEmpty = IsEmpty(Id);
+    return Living->GetSites()->Add(Id, MoveTemp(Site));
+}
+
+void UMythicCorpses::HandlePutAway(const FMythicEntityId& Id) {
+    if (Records.Contains(Id) && IsEmpty(Id)) Living->GetSites()->MarkEmpty(Id);
+}
+
+void UMythicCorpses::Remove(const FMythicEntityId& Id) {
+    const auto* Record = Records.Find(Id);
+    if (!Record) return;
+    auto* Registry = Living->GetPersistentNPCRegistry();
+    if (Registry && Registry->HasPendingPossessions(Id, Record->Incident)) Registry->CompletePossessions(Id);
+    Records.Remove(Id);
+    Living->GetStorage()->Close(Id);
+    Living->GetStorage()->Forget(Id);
+    Living->GetSites()->Remove(Id);
+}
+
+const UMythicCorpses::FRecord* UMythicCorpses::Find(const FMythicEntityId& Id, const FGuid& Incident) const {
+    const auto* Record = Records.Find(Id);
+    return Record && Record->Incident == Incident ? Record : nullptr;
+}
+
+FMythicEntityId UMythicCorpses::FindNearest(const FVector& Location, double Reach) const {
+    FMythicEntityId Nearest;
+    double Closest = FMath::Square(Reach);
+    for (const auto& [Id, Record] : Records) {
+        const double Distance = FVector::DistSquared(Record.GetLocation(), Location);
+        if (Distance > Closest) continue;
+        Closest = Distance;
+        Nearest = Id;
+    }
+    return Nearest;
+}
+
+EMythicDecompStage UMythicCorpses::GetStage(const FRecord& Record) const {
+    return FMythicCorpseRules::StageForAge(UMythicClockSubsystem::Now(*GetWorld()) - Record.DiedAt, FMythicCorpseConfig::Get().StageAges);
+}
+
+bool UMythicCorpses::HasGoods(const FMythicEntityId& Id) const {
+    const auto* Record = Records.Find(Id);
+    if (!Record) return false;
+    const auto* Registry = Living->GetPersistentNPCRegistry();
+    return (Registry && Registry->HasPendingPossessions(Id, Record->Incident)) || !Living->GetStorage()->IsEmpty(Id)
+        || (Record->bSkinned && FindYield(*Living, *Record));
+}
+
+bool UMythicCorpses::CanSkin(const FMythicEntityId& Id) const {
+    const auto* Record = Records.Find(Id);
+    return Record && !Record->bSkinned && FindYield(*Living, *Record) && !HasGoods(Id);
+}
+
+void UMythicCorpses::Fill(const FMythicEntityId& Id, UMythicContainerInventory& Goods) {
+    auto* Record = Records.Find(Id);
+    if (!Record) return;
+    Living->DeliverNpcPossessions(Id, Record->Incident, Goods);
+    if (Goods.IsEmpty() && Record->bSkinned && FindYield(*Living, *Record)) FillHides(*Record, Goods);
+}
+
+bool UMythicCorpses::FillHides(FRecord& Record, UMythicContainerInventory& Goods) {
+    auto* Factory = GetWorld()->GetGameInstance()->GetSubsystem<UMythicItemFactorySubsystem>();
+    auto* Owner = GetWorld()->GetGameState();
+    if (!Factory || !Owner) return false;
+    auto Left = Record;
+    const int32 Free = Goods.CountEmptyPickupSlots(Goods.GetNumSlots());
+    TArray<UMythicItemInstance*> Hides;
+    Hides.Reserve(Free);
+    bool bMade = Free > 0;
+    while (bMade && Hides.Num() < Free) {
+        const auto* Yield = FindYield(*Living, Left);
+        if (!Yield) break;
+        const int64 Units = FMythicSkinningRules::ComputeYieldCount(Yield->Quantity, Left.Harvest.HuntingLevel, Left.Tier,
+            Yield->LevelsPerUnit, Yield->UnitsPerTier);
+        FMythicCreateItemRequest Request;
+        Request.ItemDefinition = Yield->Item;
+        Request.Quantity = Left.Harvest.TakeStack(Units, Yield->Item->StackSizeMax);
+        Request.OwningActor = Owner;
+        Request.YieldQualityOverride = Left.Harvest.Quality;
+        const auto Made = Factory->CreateItemReady(Request);
+        if (Made.IsSuccess()) Hides.Add(Made.Item);
+        bMade = Made.IsSuccess() && Made.Item->GetStacks() == Request.Quantity;
+    }
+    if (!bMade || Hides.IsEmpty() || !Goods.TryInsertItemsIntoEmptyCarriedSlots(Hides)) {
+        for (auto* Hide : Hides) Hide->Destroy();
+        UE_LOG(Myth, Error, TEXT("The hides of %s cannot be made. Check its Harvest Yields and the Slots in the Bodies settings"), *Record.Kind.ToString());
+        return false;
+    }
+    Record.Harvest = Left.Harvest;
+    return true;
+}
+
+bool UMythicCorpses::Skin(const FMythicEntityId& Id, AMythicPlayerController& Player) {
+    auto* Goods = Living->GetStorage()->Open(Id);
+    if (!Goods) return false;
+    if (!Player.OpenContainer(*Goods)) {
+        Goods->PutAwayIfUnused();
+        return false;
+    }
+    auto& Record = Records.FindChecked(Id);
+    if (const auto* Skills = Player.GetProficiencyComponent()) {
+        const auto* Track = Skills->Proficiencies.FindByPredicate([](const FProficiency& Row) {
+            return Row.Definition && Row.Definition->TrackTag == TAG_Proficiency_Hunting;
+        });
+        if (Track) Skills->TryGetLevelForDefinition(Track->Definition, Record.Harvest.HuntingLevel);
+    }
+    const auto& Loot = UMythicLootSettings::Get();
+    const FRandomStream Luck(static_cast<int32>(GetTypeHash(Record.Incident)));
+    Record.Harvest.Quality = FMythicSkinningRules::ResolveQuality(Record.KillContext, GetStage(Record), Record.Harvest.HuntingLevel,
+        Loot.YieldQuality, Loot.PeltQuality, Luck.FRand());
+    Record.bSkinned = FillHides(Record, *Goods);
+    if (!Record.bSkinned) Goods->CloseForAll();
+    return Record.bSkinned;
+}
+
+void UMythicCorpses::GatherContextActions_Implementation(AController*, FMythicEntityPresentationInstance Subject,
+    TArray<FMythicContextActionOffer>& Offers) const {
+    FMythicEntityId Id;
+    if (!Living->GetSites()->Resolve(Subject, Id) || !Records.Contains(Id)) return;
+    auto* Action = HasGoods(Id) ? Settings->OpenAction.Get() : CanSkin(Id) ? Settings->SkinAction.Get() : nullptr;
+    if (!Action) return;
+    auto& Offer = Offers.AddDefaulted_GetRef();
+    Offer.Definition = Action;
+    Offer.Availability = EMythicContextActionAvailability::Available;
+}
+
+bool UMythicCorpses::CanExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
+    FGameplayTag Action, int64 Revision, FGameplayTag& Failure) const {
+    TArray<FMythicContextActionOffer> Offers;
+    GatherContextActions_Implementation(Viewer, Subject, Offers);
+    if (Offers.ContainsByPredicate([Action](const FMythicContextActionOffer& Offer) { return Offer.GetActionTag() == Action; })) {
+        Failure = FGameplayTag();
+        return true;
+    }
+    Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
+    return false;
+}
+
+bool UMythicCorpses::ExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
+    FGameplayTag Action, int64 Revision, FGameplayTag& Failure) {
+    if (!CanExecuteContextAction_Implementation(Viewer, Subject, Action, Revision, Failure)) return false;
+    if (Settings->SkinAction && Settings->SkinAction->ActionTag == Action) {
+        FMythicEntityId Id;
+        Living->GetSites()->Resolve(Subject, Id);
+        if (Skin(Id, *CastChecked<AMythicPlayerController>(Viewer))) return true;
+        Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
+        return false;
+    }
+    return IMythicContextActionProvider::Execute_ExecuteContextAction(Living->GetStorage(), Viewer, Subject, Action, Revision, Failure);
+}
+
+double UMythicCorpses::GetDecayTime(const FRecord& Record) const {
+    return Record.DiedAt + FMythicCorpseRules::DecayLifetimeForTier(Record.Tier, FMythicCorpseConfig::Get().LifetimeSeconds, FMythicCorpseConfig::Get().LifetimePerTierSeconds);
+}
+
+void UMythicCorpses::ScheduleDecay(double Earliest) {
+    double Next = TNumericLimits<double>::Max();
+    for (const auto& [Id, Record] : Records) Next = FMath::Min(Next, GetDecayTime(Record));
+    Next = FMath::Max(Next, Earliest);
+    if (DecayHandle && Next == DecayAt) return;
+    UMythicClockSubsystem::CancelHandle(GetWorld(), DecayHandle);
+    auto* Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
+    if (!Clock || Records.IsEmpty()) return;
+    DecayAt = Next;
+    DecayHandle = Clock->ScheduleAt(Next, FSimpleDelegate::CreateUObject(this, &ThisClass::Decay));
+}
+
+void UMythicCorpses::Decay() {
+    DecayHandle = 0;
+    const double Now = UMythicClockSubsystem::Now(*GetWorld());
+    TArray<FMythicEntityId> Gone;
+    bool bWaiting = false;
+    for (const auto& [Id, Record] : Records) {
+        const double Overdue = Now - GetDecayTime(Record);
+        if (Overdue < 0.) continue;
+        const bool bWatched = Overdue < FMythicCorpseConfig::Get().WatchedSeconds
+            && MythicPlacement::IsObserved(GetWorld(), Record.GetLocation(), Record.Look->ContactRadius, Record.Look->AnchorHeight);
+        if (bWatched || Living->GetStorage()->IsOpen(Id)) bWaiting = true;
+        else Gone.Add(Id);
+    }
+    for (const auto& Id : Gone) Remove(Id);
+    ScheduleDecay(bWaiting ? Now + FMythicCorpseConfig::Get().RetrySeconds : 0.);
+}
+
+bool UMythicCorpses::CaptureCheckpoint(FCheckpoint& Pending) const {
+    Pending.Records = Records;
+    return true;
+}
+
+void UMythicCorpses::SerializeCheckpoint(FArchive& Ar, FCheckpoint& Pending) {
+    int32 Version = SaveVersion;
+    int32 Count = Pending.Records.Num();
+    Ar << Version << Count;
+    // An identity, an incident, the time and rank of the death, and where it lies.
+    constexpr int64 MinimumBytes = sizeof(uint8) + 2 * sizeof(FGuid) + sizeof(double) + sizeof(int32) + 3 * sizeof(double);
+    if (Version != SaveVersion || Count < 0 || (Ar.IsLoading() && Count > (Ar.TotalSize() - Ar.Tell()) / MinimumBytes)) {
+        Ar.SetError();
+        return;
+    }
+    const auto Visit = [&Ar](FMythicEntityId& Id, FRecord& Record) {
+        Id.SerializeAuthority(Ar);
+        Ar << Record.Incident << Record.Tier << Record.DiedAt;
+        if (Ar.IsError() || !Id.IsValid() || !Record.Incident.IsValid() || Record.Tier < 0 || !FMath::IsFinite(Record.DiedAt)) {
+            Ar.SetError();
+            return false;
+        }
+        VisitTag(Ar, Record.Kind);
+        VisitKill(Ar, Record.KillContext);
+        VisitHarvest(Ar, Record.Harvest, Record.bSkinned);
+        auto Look = Record.Look ? *Record.Look : FMythicNpcFrame();
+        if (!Ar.IsError()) VisitLook(Ar, Look);
+        if (Ar.IsLoading()) Record.Look = MakeShared<FMythicNpcFrame>(MoveTemp(Look));
+        return !Ar.IsError();
+    };
+    if (Ar.IsLoading()) {
+        Pending.Records.Reserve(Count);
+        for (int32 Index = 0; Index < Count; ++Index) {
+            FMythicEntityId Id;
+            FRecord Record;
+            if (!Visit(Id, Record)) return;
+            Pending.Records.Add(Id, MoveTemp(Record));
+        }
+    } else {
+        for (auto& [Id, Record] : Pending.Records) {
+            if (!Visit(const_cast<FMythicEntityId&>(Id), Record)) return;
+        }
+    }
+}
+
+void UMythicCorpses::InstallCheckpoint(FCheckpoint&& Pending) {
+    for (const auto& [Id, Record] : Records) Living->GetSites()->Remove(Id);
+    Stop();
+    Records = MoveTemp(Pending.Records);
+    for (auto It = Records.CreateIterator(); It; ++It) {
+        auto& Record = It.Value();
+        auto Look = *Record.Look;
+        Look.KindId = Living->GetKindRelations().Find(Record.Kind);
+        Look.Presentation = EMythicMassPresentation::Body;
+        Look.Vitality = 0;
+        // A death this short is already over, so the body lies still.
+        Look.Events.Push({1, 0.f, UE_KINDA_SMALL_NUMBER, EMythicMassRowEventKind::Death, 0}, 1);
+        Record.Look = MakeShared<FMythicNpcFrame>(MoveTemp(Look));
+        if (Living->FindKind(Record.Kind) && AddSite(It.Key())) continue;
+        UE_LOG(MythSaveLoad, Error, TEXT("Body %s cannot be shown: %s"), *It.Key().ToDebugString(), *Record.Kind.ToString());
+        It.RemoveCurrent();
+    }
+    ScheduleDecay();
+    if (!Records.IsEmpty()) GetWorld()->GetSubsystem<UMythicCorpseHazardSubsystem>()->Watch();
+}

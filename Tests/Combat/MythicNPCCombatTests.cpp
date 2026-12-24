@@ -10,7 +10,7 @@
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/WorldSettings.h"
 #include "Character/Appearance/MythicAppearanceCatalog.h"
-#include "World/Death/MythicCorpse.h"
+#include "World/Death/MythicCorpses.h"
 #include "World/Death/MythicCorpseHazardSubsystem.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -1328,24 +1328,26 @@ bool FMythicMassExposureTest::RunTest(const FString &) {
             Fixture->Activate(Entity);
             Fixture->IndexTargets();
             const FMythicStrikeTarget Npc{Entity, Fixture->Read(Entity).Subject};
-            auto *Strong = World.SpawnActor<AMythicCorpse>();
-            auto *Weak = World.SpawnActor<AMythicCorpse>();
+            const auto &Ages = FMythicCorpseConfig::Get().StageAges;
+            const double Early = Ages[static_cast<int32>(Config.DiseaseStartStage) - 1];
+            const auto Strong = Fixture->LayBody();
+            Clock->Restore(Clock->GetWorldTime() + Ages.Last() - Early);
+            const auto Weak = Fixture->LayBody();
+            Clock->Restore(Clock->GetWorldTime() + Early);
             const auto *Disease = Hazards->Disease.Get();
-            if (!TestTrue(TEXT("Both sources registered with the live status library"), Strong && Weak && Disease)) return;
+            if (!TestTrue(TEXT("Both bodies start the disease"), Strong.IsValid() && Weak.IsValid() && Disease)) return;
             FMythicCombatQueryFilter Filter;
             Filter.bRequireAbilityTarget = true;
-            Filter.SourceActor = Strong;
             TArray<FMythicCombatQueryHit> Nearby;
-            FMythicCombatQueryResolver::QuerySphere(World, Strong->GetActorLocation(), Config.DiseaseRadius, Filter, Nearby);
+            FMythicCombatQueryResolver::QuerySphere(World, Living.GetCorpses()->Find(Strong)->GetLocation(), Config.DiseaseRadius, Filter, Nearby);
             const auto *Player = Nearby.FindByPredicate([&](const auto &Hit) { return Hit.Actor.Get() == Fixture->Pawn; });
             const auto *Bandit = Nearby.FindByPredicate([&](const auto &Hit) { return Hit.MassEntity == Entity; });
             if (!TestTrue(TEXT("The player's grid and collision hits share one pawn while the bandit stays in Mass"),
                     Nearby.Num() == 2 && Player && Player->Kind == EMythicCombatQueryHitKind::Actor
                     && Bandit && Bandit->Kind == EMythicCombatQueryHitKind::MassEntity)) return;
-            Strong->SetDecompStage(EMythicDecompStage::Skeletal);
-            Weak->SetDecompStage(Config.DiseaseStartStage);
-            const auto Sample = [&](AMythicCorpse &Expected) {
-                const auto Level = FMythicCorpseHazardRules::DiseaseSeverity(static_cast<int32>(Expected.GetDecompStage()), Config);
+            const auto Sample = [&](const FMythicEntityId &Expected) {
+                const auto &Bodies = *Living.GetCorpses();
+                const auto Level = FMythicCorpseHazardRules::DiseaseSeverity(static_cast<int32>(Bodies.GetStage(*Bodies.Find(Expected))), Config);
                 Hazards->TickHazards();
                 TArray<FMythicPlayerEffect> Held;
                 if (const auto Effects = FMythicVitalSchedule::ForStatus(*ASC)) {
@@ -1357,8 +1359,7 @@ bool FMythicMassExposureTest::RunTest(const FString &) {
                 const auto Saved = Fixture->Read(Entity);
                 AddInfo(FString::Printf(TEXT("Exposure severity %.2f, player %.2f, NPC groups %d, healing %.3f"),
                     Level, Active ? Active->Level : 0.f, Saved.Statuses.Num(), Saved.Health.PerSecond));
-                if (!TestTrue(TEXT("One player penalty from the strongest nearby source"), Active && Active->Level == Level
-                    && Active->Context.GetEffectCauser() == &Expected)
+                if (!TestTrue(TEXT("One player penalty from the strongest nearby source"), Active && Active->Level == Level)
                     || !TestEqual(TEXT("One Mass penalty in the overlapping fields"), Saved.Statuses.Num(), 1)) return false;
                 const auto &Group = Saved.Statuses[0];
                 return TestTrue(TEXT("The world owns one renewable status"), Group.bWorldSource
@@ -1366,11 +1367,11 @@ bool FMythicMassExposureTest::RunTest(const FString &) {
                     && Group.Stacks == 1 && Group.Remaining == Hazards->DiseaseDurationSeconds && Group.Rolls.IsValid()
                     && Living.MassCombat().CanReceive(Manager, Npc));
             };
-            if (!Sample(*Strong)) return;
+            if (!Sample(Strong)) return;
             const float StrongRate = Fixture->Read(Entity).Health.PerSecond;
-            Strong->Destroy();
-            if (!Sample(*Weak)) return;
-            Weak->Destroy();
+            Living.GetCorpses()->Remove(Strong);
+            if (!Sample(Weak)) return;
+            Living.GetCorpses()->Remove(Weak);
             const auto Saved = Fixture->Read(Entity);
             TestTrue(TEXT("Lower severity restores part of the NPC's healing rate"), Saved.Health.PerSecond > StrongRate);
             MythicNpcSpawner::ReleaseAgents(Manager, MakeArrayView(&Entity, 1));
@@ -1760,7 +1761,8 @@ bool ExerciseVitality(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     Row.Values.Shield.Value = 0.f;
     const auto Kill = MythicMassHit::NpcHitsNpc(Living, Rival, Entity, 100.f);
     Test.TestTrue(TEXT("The last hit kills the guard"), Kill.bKilled && Fixture.Manager->DoesEntityHaveElement<FMythicDeadTag>(Entity));
-    Test.TestFalse(TEXT("Death immediately retires the living nameplate identity"), Views->Resolve(Instance).IsSet());
+    const auto *Body = Views->FindView(Instance);
+    Test.TestTrue(TEXT("Death immediately turns the living row into a body"), Body && Body->Frame.IsBody() && !Body->Frame.Vitality);
     return true;
 }
 }
@@ -2076,8 +2078,6 @@ bool FMythicPlayerEffectStatsTest::RunTest(const FString &) {
     Clock->SetPaused(true);
     auto *ASC = Fixture.Player->GetCombatComponent();
     const auto &Config = GetDefault<UMythicWorldSimulationSettings>()->CorpseHazards;
-    // Out of its own reach, so only this test exposes the player.
-    auto *Corpse = Fixture.World->SpawnActor<AMythicCorpse>(FVector::ForwardVector * Config.DiseaseRadius * 2.f, FRotator::ZeroRotator);
     const auto &Power = UMythicAttributeSet_Offense::GetPowerAttribute();
     const auto &Regen = UMythicAttributeSet_Defense::GetHealthRegenRateAttribute();
     const auto Read = [&](const FGameplayAttribute &Attribute) { return ASC->GetNumericAttribute(Attribute); };
@@ -2086,7 +2086,7 @@ bool FMythicPlayerEffectStatsTest::RunTest(const FString &) {
     const float Severity = FMythicCorpseHazardRules::DiseaseSeverity(FMythicCorpseHazardRules::MaxStageInt, Config);
     const auto *Effect = Disease->EffectToApply.GetDefaultObject();
     const auto *Weakness = Effect->Modifiers.FindByPredicate([&](const auto &Mod) { return Mod.Attribute == Power; });
-    if (!TestTrue(TEXT("Disease takes Power"), Corpse && Weakness
+    if (!TestTrue(TEXT("Disease takes Power"), Weakness
         && Weakness->ModifierMagnitude.GetStaticMagnitudeIfPossible(Severity, Drain) && Drain < 0.f)) return false;
     ASC->SetNumericAttributeBase(Power, Read(Power) - Drain * 2.f);
     ASC->SetNumericAttributeBase(Regen, 100.f);
@@ -2094,7 +2094,11 @@ bool FMythicPlayerEffectStatsTest::RunTest(const FString &) {
 
     const double Duration = GetDefault<UMythicCombatSettings>()->MinStatusDurationSeconds;
     const double Applied = Clock->GetWorldTime();
-    if (!TestTrue(TEXT("a corpse exposes the player"), Registry->ApplyWorldExposure(*ASC, Disease, *Corpse, Severity, Duration)
+    FMythicCombatQueryHit Exposed;
+    Exposed.Kind = EMythicCombatQueryHitKind::Actor;
+    Exposed.Actor = Fixture.Pawn;
+    const auto Expose = [&] { return UMythicStatusRegistry::ApplyWorldExposure(*Fixture.World, Exposed, Disease, Severity, Duration); };
+    if (!TestTrue(TEXT("a body exposes the player"), Expose()
         && CountHeldEffects(*ASC, Disease->EffectToApply) == 1)) return false;
     TestEqual(TEXT("Power drops by the authored amount"), Read(Power), Before[0] + Drain, UE_KINDA_SMALL_NUMBER);
     TestTrue(TEXT("the player heals slower"), Read(Regen) < Before[1]);
@@ -2107,7 +2111,7 @@ bool FMythicPlayerEffectStatsTest::RunTest(const FString &) {
     const auto *Term = Breakdown.Terms.FindByPredicate([&](const auto &Row) { return Row.Definition == Effect; });
     TestTrue(TEXT("the breakdown names Disease, its amount and its time left"), Term && Term->bCounts && Term->Magnitude == Drain
         && Term->Level == Severity && Term->ModifierIndex == int32(Weakness - Effect->Modifiers.GetData())
-        && Term->TimeRemaining > 0.f && Term->TimeRemaining <= Duration && Term->Context.GetEffectCauser() == Corpse);
+        && Term->TimeRemaining > 0.f && Term->TimeRemaining <= Duration && Term->Context.GetOriginalInstigator() == Fixture.World->GetGameState());
     TestTrue(TEXT("the listed terms add up to the live value"), Breakdown.Base == Before[0] && Breakdown.Evaluated == Read(Power)
         && Breakdown.Stored == Read(Power));
 
@@ -2149,7 +2153,7 @@ bool FMythicPlayerEffectStatsTest::RunTest(const FString &) {
     FMythicVitalSchedule::Drop(Fixture.World, Held);
     TestTrue(TEXT("both return together"), !Held.IsValid() && Read(Strength) == Hale[0] && Read(MaxHealth) == Hale[1]);
 
-    if (!Registry->ApplyWorldExposure(*ASC, Disease, *Corpse, Severity, Duration) || Read(Power) == Before[0]) return false;
+    if (!Expose() || Read(Power) == Before[0]) return false;
     Fixture.Pawn->GetEntityPresentationComponent_Implementation()->AuthorityDeactivateEmbodiment();
     TestEqual(TEXT("a player who leaves Mass leaves its changes behind"), Read(Power), Before[0]);
     return true;
@@ -2739,7 +2743,7 @@ bool ExerciseStatusDeadline(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixt
 
     const auto *Corpse = Fixture.FindCorpse(Saved.Subject);
     if (!Test.TestTrue(TEXT("The guard leaves a corpse"), Corpse != nullptr)) return false;
-    const auto &Kill = Corpse->GetKillContext();
+    const auto &Kill = Corpse->KillContext;
     Test.TestTrue(TEXT("The final status names the cause without counting as a strike"),
         Kill.CauseTags.HasTagExact(Status->StatusType) && Kill.CauseTags.HasTagExact(Status->GrantedStateTag) && !Kill.HitsTaken);
     if constexpr (Scenario == EDeadlineCase::Bleed) {

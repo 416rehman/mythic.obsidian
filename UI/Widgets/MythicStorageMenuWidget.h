@@ -70,6 +70,10 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UTextBlock> Txt_ContainerEmpty;
 
+    /** Everything about the player's bags. Hidden when the container takes nothing in. */
+    UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
+    TObjectPtr<UWidget> Pane_Bag;
+
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UListView> BagList;
 

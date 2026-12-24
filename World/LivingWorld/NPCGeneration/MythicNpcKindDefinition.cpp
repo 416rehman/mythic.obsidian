@@ -7,7 +7,6 @@
 #include "GameplayEffect.h"
 #include "GAS/Combat/MythicStartingStats.h"
 #include "GAS/MythicTags_GAS.h"
-#include "World/Death/MythicCorpse.h"
 #include "AI/MythicTags_AI.h"
 #include "Knowledge/MythicTags_Knowledge.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
@@ -54,7 +53,7 @@ const TCHAR *StrikeError(const FMythicNpcBody &Body, bool bModular) {
 }
 
 bool FMythicNpcBody::IsValid(bool bModular) const {
-    if (!Rig || !Corpse || Scale <= 0.f || !FMath::IsFinite(Scale) || Offset.ContainsNaN()
+    if (!Rig || Scale <= 0.f || !FMath::IsFinite(Scale) || Offset.ContainsNaN()
         || !(HalfHeight >= Radius && Radius > 0.f) || !FMath::IsFinite(HalfHeight)
         || !(GroundAlignment >= 0.f && GroundAlignment <= 1.f)
         || !(AccelerationSeconds > 0.f && FMath::IsFinite(AccelerationSeconds))

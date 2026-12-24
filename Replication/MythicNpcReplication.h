@@ -11,6 +11,7 @@
 #include "MassObserverProcessor.h"
 #include "MassReplicationProcessor.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "World/Death/MythicCorpseTypes.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
 #include "World/LivingWorld/NPCGeneration/MythicKindId.h"
 #include "MythicNpcReplication.generated.h"
@@ -35,6 +36,7 @@ struct FMythicNpcMotion {
     UPROPERTY() bool bHasSlot = false;
     UPROPERTY() TOptional<FMythicNpcFlightPath> Flight;
 
+    void Face(const FRotator& Facing);
     bool operator==(const FMythicNpcMotion& Other) const = default;
 };
 
@@ -50,7 +52,7 @@ struct FMythicNpcPoseUpdate {
 };
 
 UENUM()
-enum class EMythicMassPresentation : uint8 { Animated, Target, Site, LooseItem };
+enum class EMythicMassPresentation : uint8 { Animated, Target, Site, LooseItem, Body };
 
 USTRUCT()
 struct FMythicNpcFrame {
@@ -76,14 +78,21 @@ struct FMythicNpcFrame {
     UPROPERTY() uint8 Phase = 0;
     // The item on the ground, or the one a player put down as a prop. Other sites bring their own meshes.
     UPROPERTY() FName Item;
+    // How the lethal hit throws a person's body. Only a fresh death has it.
+    UPROPERTY() TOptional<FMythicCorpseMotion> Fall;
+    // Nothing is left to take from this body, so it has no prompt.
+    UPROPERTY() bool bEmpty = false;
 
     FTransform Pose() const;
     bool Intersects(const FMythicMassViewer& Viewer, float Lead) const;
     bool CanDeferStride(const FMythicNpcFrame& Published, const FMythicMassViewer& Viewer, float Lead) const;
     FPrimaryAssetId Cover() const;
-    bool IsStationary() const { return Presentation != EMythicMassPresentation::Animated; }
+    /** False for a body, which is a place to search. */
+    bool IsCharacter() const { return Presentation == EMythicMassPresentation::Animated; }
+    bool IsBody() const { return Presentation == EMythicMassPresentation::Body; }
+    bool IsStationary() const { return !IsCharacter() && !IsBody(); }
     bool IsLooseItem() const { return Presentation == EMythicMassPresentation::LooseItem; }
-    bool IsSite() const { return Presentation == EMythicMassPresentation::Site || IsLooseItem(); }
+    bool IsSite() const { return Presentation == EMythicMassPresentation::Site || IsLooseItem() || IsBody(); }
 };
 
 USTRUCT()
@@ -316,6 +325,8 @@ struct FMythicNpcView {
     bool ApplyPose(uint32 Stamp, const FMythicNpcPoseUpdate& Update, double Now);
     bool ApplySnapshot(const FMythicNpcFrame& Update, double Now);
     bool ApplyMotion(uint32 Generation, uint32 Stamp, const FMythicNpcMotion& Motion, double Now);
+    /** Moves the dead from where they stood to where they come to rest. */
+    void Settle(const FTransform& From, double Now);
     FMythicCombatCapsule ContactAt(double Now) const;
     FTransform Sample(double Now) const;
 };
@@ -349,6 +360,9 @@ public:
 
     const auto& GetViews() const { return Views; }
     const FMythicNpcView* Find(FMassEntityHandle Entity) const { return Views.Find(Entity); }
+    const FMythicNpcView* FindView(const FMythicEntityPresentationInstance& Instance, FMassEntityHandle* Entity = nullptr) const;
+    /** Moves a body on this machine to where its fall ended. */
+    void MoveBody(const FMythicEntityPresentationInstance& Instance, const FVector& Location);
     TConstArrayView<FMythicEntityPresentationInstance> GetInstances() const { return Instances; }
     FMassEntityHandle Resolve(FMythicEntityPresentationInstance Instance) const;
     void GatherNearby(const FVector& Center, double Radius, TArray<FMassEntityHandle>& Out) const;
@@ -358,18 +372,22 @@ public:
     void BeginFlight(FMassEntityHandle Entity, const FMythicNpcFlightPath& Path, const FTransform& Pose);
     void SetVitality(FMassEntityHandle Entity, float Fraction);
     void SetOutfit(FMassEntityHandle Entity, FMythicAppearancePublicState &&Outfit);
-    void ShowCorpse(FMythicEntityPresentationInstance Instance);
-    void HideCorpse(FMythicEntityPresentationInstance Instance) { Corpses.Remove(Instance); }
-    bool HasCorpse(FMythicEntityPresentationInstance Instance) const { return Corpses.Contains(Instance); }
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
     uint64 AppliedPoseCount = 0;
 #endif
     void ReceivePoses(uint32 Stamp, TConstArrayView<FMythicNpcPoseUpdate> Updates);
     void Receive(FMassEntityHandle Entity, const FMythicNpcFrame& Frame);
-    /** The row stands on the ground below the point players aim at. */
+    /**
+     * The row stands on the ground below the point players aim at.
+     * A body takes over the row of the NPC that just died, so viewers never lose sight of it.
+     */
     bool PublishSite(FMassEntityHandle Entity, FMythicEntityPresentationInstance Instance, const FMythicWorldSite& Site);
     /** Lets everyone see a row that one player could see. */
     void Reveal(FMassEntityHandle Entity);
+    /** Tells viewers that nothing is left to take from a body. */
+    void MarkEmpty(FMassEntityHandle Entity);
+    /** The public look of an NPC. False when its kind or outfit cannot be shown. */
+    bool DescribeNpc(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity, FMythicNpcView& View) const;
     /** False when the row is private to somebody else. */
     bool IsFor(const FMythicNpcView& View, const AController* Viewer) const;
     /** False for a private row of someone who plays on another machine. */
@@ -390,14 +408,15 @@ private:
     void Index(FMassEntityHandle Entity, FMythicNpcView& View);
     void ShowItem(FMassEntityHandle Entity, const FMythicNpcView& View);
     void Withdraw(FMassEntityHandle Entity);
+    void ShowFall(const FMythicNpcFrame& Frame) const;
+    /** Hands the rows clients already have from one entity to another. */
+    void MoveAgents(FMassEntityHandle From, FMassEntityHandle To);
     TMap<FMythicEntityPresentationInstance, FMassEntityHandle> ByInstance;
     TArray<FMythicEntityPresentationInstance> Instances;
     // Placement sites use the same public table without a motion fragment.
     TBitArray<> MotionSlots;
     TBitArray<> Missing;
     TMap<FMassEntityHandle, FMythicNpcView> Views;
-    // Actor and bubble channels can arrive in either order.
-    TSet<FMythicEntityPresentationInstance> Corpses;
     TArray<FMassEntityHandle> Expired;
     TSet<FMassEntityHandle> Retired;
     uint32 NextSequence = 1;

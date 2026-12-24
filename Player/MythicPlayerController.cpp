@@ -42,7 +42,6 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Conversion/MythicStationInventory.h"
 #include "Itemization/MythicTags_Conversion.h"
-#include "World/Death/MythicCorpse.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "Itemization/Vendor/MythicPlayerStallInventory.h"
 #include "Itemization/Inventory/MythicTrade.h"
@@ -62,7 +61,6 @@
 #include "UI/MythicDamageNumberSubsystem.h"
 #include "UI/MythicHUDLayout.h"
 #include "UI/Inventory/MythicInventoryInteractionCoordinator.h"
-#include "UI/Inventory/MythicCorpseLootWidget.h"
 #include "PrimaryGameLayout.h"
 #include "UObject/UObjectIterator.h"
 #include "World/Harvesting/MythicHarvestToolTypeDefinition.h"
@@ -2446,63 +2444,6 @@ void AMythicPlayerController::ServerInteractPrimary_Implementation(AActor *Inter
     const APawn *InteractingPawn = GetPawn();
     if (!IsValid(InteractingPawn) || !UMythicInteractionComponent::IsWithinInteractionRange(*InteractingPawn, *Interactable)) return;
     IMythicInteractable::Execute_OnPrimaryInteract(Interactable, this);
-}
-
-void AMythicPlayerController::ServerTakeCorpseLootItem_Implementation(
-    AMythicCorpse *Corpse, int32 Slot, FGuid ItemId, int32 Quantity) {
-    if (!IsValid(Corpse) || !Corpse->Server_IsOpener(this) || !Corpse->CanReachLoot(*this)) {
-        return;
-    }
-    FMythicInventorySourceLocator Locator = Corpse->GetContainerInventory()->LocateItem(Slot);
-    if (Locator.ExpectedItem && Locator.ExpectedItem->GetItemInstanceGuid() != ItemId) {
-        Locator.ExpectedItem = nullptr;
-    }
-    Locator.ExpectedQuantity = Quantity;
-    int32 Moved = 0;
-    const EMythicInventoryActionResult Result = TransferItem(Locator, nullptr, Moved);
-    if (Moved > 0) {
-        Corpse->ServerRefreshLoot();
-        return;
-    }
-    FText Status;
-    if (Result == EMythicInventoryActionResult::InventoryFull) {
-        Status = NSLOCTEXT("MythicCorpseLoot", "InventoryFull", "Inventory is full");
-    } else if (Result == EMythicInventoryActionResult::IncompatibleTarget) {
-        Status = NSLOCTEXT("MythicCorpseLoot", "CannotCarry", "You cannot carry this item.");
-    }
-    Corpse->ServerSendLoot(*this, false, Status);
-}
-
-void AMythicPlayerController::ServerCloseCorpseLoot_Implementation(AMythicCorpse *Corpse) {
-    if (IsValid(Corpse)) {
-        Corpse->Server_RemoveOpener(this);
-    }
-}
-
-void AMythicPlayerController::ClientUpdateCorpseLoot_Implementation(
-    AMythicCorpse *Corpse, const TArray<FMythicCorpseLootItem> &Items, const FText &Status, bool bOpen) {
-    if (!IsValid(Corpse)) {
-        return;
-    }
-    if (UMythicCorpseLootWidget *Current = CorpseLootWidget.Get(); Current && Current->IsActivated()) {
-        if (Current->IsShowing(Corpse)) {
-            Current->ShowContents(*Corpse, Items, Status);
-            return;
-        }
-        if (bOpen) {
-            Current->DeactivateWidget();
-        }
-    }
-    if (!bOpen) {
-        return;
-    }
-    if (UPrimaryGameLayout *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(this)) {
-        const FGameplayTag Layer = FGameplayTag::RequestGameplayTag(TEXT("UI.Layer.Menu"));
-        CorpseLootWidget = Layout->PushWidgetToLayerStack<UMythicCorpseLootWidget>(Layer,
-            UMythicCorpseLootWidget::StaticClass(), [&Corpse, &Items, &Status](UMythicCorpseLootWidget &Widget) {
-                Widget.ShowContents(*Corpse, Items, Status);
-            });
-    }
 }
 
 void AMythicPlayerController::ResetPendingContextActionHold() {

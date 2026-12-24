@@ -1,4 +1,5 @@
 #include "MythicAppearanceCatalog.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Misc/DataValidation.h"
 
@@ -32,6 +33,11 @@ const FMythicAppearanceGear* UMythicAppearanceCatalog::FindGear(const UItemDefin
     if (!Item) return nullptr;
     Index(); const int32* I=GearIndex.Find(FSoftObjectPath(Item)); return I?&Gear[*I]:nullptr;
 }
+void FMythicAppearancePalette::Apply(UMaterialInstanceDynamic& Material) const {
+    for (const auto& Row : Scalars) Material.SetScalarParameterValue(Row.Parameter, Row.Value);
+    for (const auto& Row : Vectors) Material.SetVectorParameterValue(Row.Parameter, Row.Value);
+}
+
 const FMythicAppearancePalette* UMythicAppearanceCatalog::FindPalette(FName Id,FName Domain) const {
     Index(); const int32* I=PaletteIndex.Find(Id);
     return I && (Domain.IsNone() || Palettes[*I].Domain==Domain)?&Palettes[*I]:nullptr;
